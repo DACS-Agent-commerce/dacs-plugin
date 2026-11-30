@@ -1,0 +1,7 @@
+{
+  "schemaVersion": 1,
+  "plugins": {
+    "http-mcp": { "sdkPolicyPrepares": ["root", "http-mcp"], "sdkPolicyRoots": [".", "http-mcp", "http-mcp/wallet-build"], "installRoots": [".", "http-mcp"] },
+    "stdio": { "sdkPolicyPrepares": ["root", "stdio"], "sdkPolicyRoots": [".", "stdio-mcp"], "installRoots": [".", "stdio-mcp"], "optionalBuyer": { "whenPresent": "stdio-mcp/buyer", "sdkPolicyPrepare": "buyer", "sdkPolicyRoots": ["stdio-mcp", "stdio-mcp/buyer"], "installRoot": "stdio-mcp/buyer" } }
+  }
+}
