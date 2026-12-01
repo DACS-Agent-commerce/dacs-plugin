@@ -14,8 +14,9 @@ const config = {primitives: [
 ]};
 
 // Files under a temp root; a minimal resolver: relative paths are local files,
-// builtins are builtins, and `client-pkg` is a package boundary. Like Node, `require` mode also
-// finds a `.ts` file for an extensionless specifier; `import` mode needs the extension.
+// builtins are builtins, and `client-pkg` is a package boundary. Like TypeScript's NodeNext
+// resolution and unlike Node's `require`, `require` mode also finds a `.ts` file for an
+// extensionless specifier; `import` mode needs the extension.
 function project(t, files, scanConfig = config) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'thin-scan-'));
   t.after(() => fs.rmSync(root, {recursive: true, force: true}));
