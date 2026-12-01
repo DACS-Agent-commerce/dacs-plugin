@@ -32,7 +32,7 @@ DACS_TEST_CHROME=/path/to/chrome npm run test:browser
 
 `npm run test:ci` runs the same files, browser files included, one process each ([CI.md](CI.md)). Without the browser variables the browser files report BLOCKED skips.
 
-`test/catalog-observed-at.test.mjs` checks directory observation freshness through projection and the SDK reader. Directory `catalogObservedAt` accepts non-negative safe-integer epoch milliseconds and legacy parseable date strings of at most 64 characters (including ISO-8601), normalized to numeric epoch milliseconds in projected summaries. Future observations and observations older than 24 hours fail freshness; malformed or missing values stay missing and fail closed as stale.
+The client's directory reader lists only rows that follow the Directory row contract. Directory `catalogObservedAt` is a non-negative safe-integer epoch milliseconds value; a date string is refused. Every row carries `transactionReadiness: { disposition: 'unassessed', reason }`. The offline fixture directory and `test/fixtures/listings.mjs` write rows in that shape, and `test/offline-directory-rows.test.mjs` checks the offline rows against the installed client. Future observations and observations older than 24 hours fail freshness.
 
 ### Installed offline tester package check (source tooling: Node >= 22.15)
 

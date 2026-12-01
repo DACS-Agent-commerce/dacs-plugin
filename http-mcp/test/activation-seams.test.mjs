@@ -5,7 +5,7 @@ import * as installedClient from '@kynesyslabs/dacs-client';
 import { createRefusalObject, readActivationSeams } from '../src/sdk/activation-seams.mjs';
 import { OperationError } from '../src/operations.mjs';
 
-const RECORDER = { part: 'P19r', name: 'createPurchaseEvidenceRecorder' };
+const RECORDER = { part: 'evidence-recorder', name: 'createPurchaseEvidenceRecorder' };
 
 test('the activation seams read the evidence recorder only from its subpath namespace and name it as missing when that is absent', () => {
   const installed = readActivationSeams();
@@ -31,7 +31,7 @@ test('the refusal object has exactly the listed names; passive names refuse not_
   assert.ok(Object.isFrozen(refusal));
   for (const name of passive) {
     // A passive reader answers synchronously, so its refusal is thrown at the call, which also rejects an awaiting caller.
-    assert.throws(() => refusal[name]({ operationId: 'op_1' }), (error) => error instanceof OperationError && error.code === 'not_configured' && error.message === 'sdk_part_missing: P19r createPurchaseEvidenceRecorder', name);
+    assert.throws(() => refusal[name]({ operationId: 'op_1' }), (error) => error instanceof OperationError && error.code === 'not_configured' && error.message === 'sdk_part_missing: evidence-recorder createPurchaseEvidenceRecorder', name);
   }
   const partOnly = createRefusalObject({ passive: ['status'], active: [], missing: { part: 'P19' } });
   assert.throws(() => partOnly.status(), (error) => error.code === 'not_configured' && error.message === 'sdk_part_missing: P19' && error.details.name === undefined, 'a part with no public name is named by its part alone');
