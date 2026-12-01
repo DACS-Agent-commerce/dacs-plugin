@@ -7,7 +7,7 @@ import { randomBytes } from 'node:crypto';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createCoordinateStore, createPurchaseService, createSqlitePurchaseStore, SellerUnavailableError } from '@kynesyslabs/dacs-client';
+import { PAID_WRITE_FEE_CEILING_OS, createCoordinateStore, createPurchaseService, createSqlitePurchaseStore, SellerUnavailableError } from '@kynesyslabs/dacs-client';
 import { openDatabase } from '../src/store/database.mjs';
 import { createOperationStore } from '../src/operations.mjs';
 import { ChallengeError, PURPOSES, createChallengeService } from '../src/wallet/challenges.mjs';
@@ -19,11 +19,13 @@ import { PASSIVE_READERS, purchaseOperation, purchaseService, startPortal } from
 const SOURCES = ['../src/portal/routes.mjs', '../src/portal/start-intent.mjs'].map((path) => readFileSync(new URL(path, import.meta.url), 'utf8'));
 const FAR_FUTURE = '2999-01-01T00:00:00.000Z';
 
-// The client's purchase service as the composition root builds it, with the plugin's stores.
+// The client's purchase service as the composition root builds it, with the plugin's stores. The pinned client takes the
+// host's per-write fee ceiling and a chain reader that answers `getTransactionFees`; construction calls neither.
 const operationStore = (db) => createOperationStore({ db, handoffSecret: randomBytes(32).toString('hex'), now: () => START });
 function clientService(db, { purposes = PURPOSES, challenges = {}, ops = operationStore(db) } = {}) {
-  return createPurchaseService({ admission: { binding: {}, currentLocal: () => ({}) }, db, config: {}, ops,
-    coordinates: createCoordinateStore({ db }), accounts: {}, verifier: {}, chain: {}, challenges, store: createSqlitePurchaseStore(), purposes, now: () => START });
+  return createPurchaseService({ admission: { binding: {}, currentLocal: () => ({}) }, db, config: {}, ops, feeCeilingOs: PAID_WRITE_FEE_CEILING_OS,
+    coordinates: createCoordinateStore({ db }), accounts: {}, verifier: {}, chain: { async getTransactionFees() { throw new Error('not called at construction'); } },
+    challenges, store: createSqlitePurchaseStore(), purposes, now: () => START });
 }
 
 const count = (db, table) => db.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get().n;
@@ -149,16 +151,19 @@ test('every call of an active method in routes.mjs and start-intent.mjs awaits i
     }
   }
   // At run time, against the candidate: every method but the passive readers returns a Promise that the client's hold
-  // rejects profile_not_admitted; the passive readers are not held, and all but verifyDeal (itself async) answer synchronously.
+  // rejects profile_not_admitted; the passive readers are not held, and all but the async ones answer synchronously. The pinned
+  // client also lists two async passive readers the portal does not call: nativePaymentLaneRead and verifyDealPassive.
+  const asyncPassive = ['verifyDeal', 'nativePaymentLaneRead', 'verifyDealPassive'];
   const db = openDatabase(':memory:');
   try {
     const service = clientService(db);
+    const passive = (name) => PASSIVE_READERS.includes(name) || asyncPassive.includes(name);
     for (const [name, member] of Object.entries(service).filter(([, value]) => typeof value === 'function')) {
       let result, held = false;
       try { result = member({ operationId: 'op-none', token: 'token-none', accountId: 'acct-none' }, 'token-none'); } catch { result = 'threw synchronously'; }
       if (result instanceof Promise) await result.catch((error) => { held = error.code === 'profile_not_admitted'; });
-      assert.equal(held, !PASSIVE_READERS.includes(name), `${name} is ${held ? '' : 'not '}held`);
-      if (PASSIVE_READERS.includes(name) && name !== 'verifyDeal') assert.equal(result instanceof Promise, false, `${name} answers synchronously`);
+      assert.equal(held, !passive(name), `${name} is ${held ? '' : 'not '}held`);
+      if (passive(name) && !asyncPassive.includes(name)) assert.equal(result instanceof Promise, false, `${name} answers synchronously`);
     }
   } finally {
     db.close();

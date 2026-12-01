@@ -198,7 +198,10 @@ export const PROTOCOL_EVENTS = new Set(['protocol_step', ...[...STEPS].map((step
   'protocol_seller_session_requested', 'protocol_seller_session_delegated', 'protocol_agreement_planned', 'protocol_agreement_signed',
   'protocol_wallet_anchor_intent', 'protocol_wallet_anchor_not_issued', 'protocol_agreement_public_projection_retained',
   'protocol_native_transfer_observed', 'protocol_native_wallet_guard_issued', 'protocol_check_not_saved', 'protocol_chain_pointer_kept',
-  'protocol_chain_readback_held', 'protocol_commitment_tuple_kept', 'protocol_delivery_deadline_overdue']);
+  'protocol_chain_readback_held', 'protocol_commitment_tuple_kept', 'protocol_delivery_deadline_overdue',
+  // The pinned client's seller-session and context events.
+  'protocol_context-challenge', 'protocol_identity_presented', 'protocol_seller_session_message_saved',
+  'protocol_seller_session_renewal_requested', 'protocol_seller_session_renewed']);
 const STATUSES = new Set(['agreement_pending', 'agreement_rejected', 'awaiting_approval', 'approved', 'payment_handoff', 'broadcast_reported',
   'payment_uncertain', 'settled_verified', 'payment_failed', 'payment_mismatch', 'expired', 'terms_changed', 'superseded', 'cancelled']);
 // verify_deal outcomes (purchases.mjs).
