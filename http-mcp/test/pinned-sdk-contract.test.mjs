@@ -49,8 +49,8 @@ function countingJournal(entries) {
 
 test('the pinned client exposes the stop, fee ceiling and evidence recorder purchase contracts', async () => {
   // The single paid-write fee ceiling: the fee-only 18 DEM contract, exported at the client root.
-  assert.notEqual(client.PAID_WRITE_FEE_CEILING_OS, '50000000000', 'the pin carries the old 50 DEM amount-plus-fee ceiling: P19fs2 is not merged into the pinned SDK');
-  assert.equal(client.PAID_WRITE_FEE_CEILING_OS, '18000000000', 'the pinned client root must export P19fs2\'s 18 DEM ceiling');
+  assert.notEqual(client.PAID_WRITE_FEE_CEILING_OS, '50000000000', 'the pin carries the old 50 DEM amount-plus-fee ceiling, not the fee-only one');
+  assert.equal(client.PAID_WRITE_FEE_CEILING_OS, '18000000000', 'the pinned client root must export the fee-only 18 DEM ceiling');
   assert.match(client.PAID_WRITE_FEE_CEILING_OS, POSITIVE_OS);
   const ceiling = { feeCeilingOs: client.PAID_WRITE_FEE_CEILING_OS, chain: feeReader };
 
