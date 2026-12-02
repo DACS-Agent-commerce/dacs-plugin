@@ -92,7 +92,8 @@ const prepare = (bin, user, idempotencyKey) => tool(bin, user, 'prepare_purchase
 test('the enabled testnet bin listens only after the pinned SDK inputs and startup binding settle', async (t) => {
   const { node, dataDir } = await world(t, 'gated');
   const bin = await spawnEnabled(t, { node, dataDir });
-  await node.requested;
+  const first = await Promise.race([node.requested.then(() => 'node read'), bin.closed.then(() => 'bin exited')]);
+  assert.equal(first, 'node read', bin.lines.join('\n'));
   await assert.rejects(fetch(`${bin.origin}/health`), 'no listener while the startup binding is open');
   assert.equal(bin.lines.some((line) => line.includes(LISTENING)), false);
   node.release();
