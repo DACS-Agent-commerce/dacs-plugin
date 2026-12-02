@@ -6,7 +6,6 @@
 // per createApp call the bin makes: `{ watched, sameNamespace, factoryIsFunction }`. No shipped file is changed.
 import { registerHooks } from 'node:module';
 
-const CALLS = Symbol.for('count-client-calls');
 const RPC_ENDPOINT = '@kynesyslabs/dacs-client/rpc-endpoint';
 const NODE_WALLET = '@kynesyslabs/dacs-client/node-wallet';
 const CLIENT_ROOT = '@kynesyslabs/dacs-client';
@@ -16,10 +15,10 @@ const BIN_FILE = '/bin/dacs-chatgpt-plugin.mjs';
 const APP_IMPORT = '../src/app.mjs';
 
 /** The calls counted so far in this process: `endpointChecks` (each argument object) and `owners` (`{ options, owner }`). */
-export const clientCalls = (globalThis[CALLS] ??= { endpointChecks: [], owners: [] });
+export const clientCalls = (globalThis.countClientCallsState ??= { endpointChecks: [], owners: [] });
 
 const dataModule = (source) => `data:text/javascript,${encodeURIComponent(source)}`;
-const calls = `globalThis[Symbol.for('count-client-calls')]`;
+const calls = 'globalThis.countClientCallsState';
 
 const wrappers = {
   [RPC_ENDPOINT]: (real) => dataModule(`export * from ${JSON.stringify(real)};
