@@ -4,6 +4,8 @@
 // fails. Requests to any other origin go to the real fixtures.
 import { TP1_APPROVED_IDENTITY_RECORD, TP1_REFUSED_FIXTURE_CHAIN_IDENTITIES } from '@kynesyslabs/dacs/wire';
 import { canonicalize } from '@kynesyslabs/dacs';
+import * as evidenceRecorder from '@kynesyslabs/dacs-client/purchase/evidence-recorder';
+import { loadConfig } from '../../src/config.mjs';
 import { startHarness } from './harness.mjs';
 
 export const NODE_ORIGIN = 'https://node.chain.invalid';
@@ -53,6 +55,15 @@ export function routedFetch(node, origins = []) {
 /** The configuration with SDK purchases on over NODE_ORIGIN; `settings` overrides any key. */
 export const switchedOn = (settings = {}) => (config) => ({ ...config, sdkPurchases: 'on', chain: { ...config.chain, rpcUrl: NODE_ORIGIN },
   tp1TransportAuthority: TRANSPORT_AUTHORITY, ...settings });
+
+/**
+ * A startHarness `configure` that loads the harness's own settings again through the real loadConfig with SDK purchases
+ * on over NODE_ORIGIN, the testnet network, TRANSPORT_AUTHORITY and the evidence recorder subpath the bin imports.
+ */
+export const loadedOn = () => (config) => loadConfig({ DACS_PUBLIC_ORIGIN: config.publicOrigin, DACS_ALLOW_INSECURE_LOCALHOST: '1',
+  DACS_OAUTH_COOKIE_KEYS: config.cookieKeys.join(','), DACS_DATA_DIR: config.dataDir, DACS_ALLOWED_REDIRECT_ORIGINS: config.allowedRedirectOrigins.join(','),
+  ...(config.directory ? { DACS_DIRECTORY_ORIGIN: config.directory.origin } : {}), DACS_SDK_PURCHASES: 'on', DACS_CHAIN_RPC_URL: NODE_ORIGIN,
+  DACS_CHAIN_NETWORK: 'demos-testnet', DACS_TP1_TRANSPORT_AUTHORITY: TRANSPORT_AUTHORITY }, { recorderNamespace: evidenceRecorder });
 
 /**
  * Starts the harness (with `env` and further createApp `appOptions`) with SDK purchases on and `node` behind the chain

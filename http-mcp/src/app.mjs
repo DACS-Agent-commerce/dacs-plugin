@@ -5,8 +5,8 @@
 //   *    /portal/*                                trusted wallet signing portal
 //   POST /mcp                                     MCP Streamable HTTP (2025 stateless + 2026 per-request)
 //
-// SDK purchases (DACS_SDK_PURCHASES) are off in every shipped configuration:
-// loadConfig refuses `on` until the switch-on path is validated. With the switch
+// SDK purchases (DACS_SDK_PURCHASES) are off by default and in a deployment
+// (docs/SWITCHES.md). With the switch
 // off the app builds no purchase service, wallet relay, seller transport or
 // listing verifier. Routes and tools get a refusal object with the client
 // purchase service's member names: its passive readers (views, status,
@@ -15,14 +15,16 @@
 // with reason sdk_purchases_off. Directory search, accounts, identity reads and
 // identity actions work as usual. The chain reader has only the identity read.
 //
-// A configuration with the switch on (test fixtures only) gets the switch-on
-// composition in src/sdk/switch-on.mjs: the startup TP-1 binding, one set of
-// client purchase objects per buyer session, and, with DACS_INTENT_APPROVAL on,
-// the Agreement CREATE delivery and its challenge, claim and pass routes, which
-// read KILL on every call and share the portal's relay capability store. Its
-// chain reader adds the client's public testnet reads, pinned to the SDK
-// record's chain identity. The native wallet relay stays unmounted: it needs a
-// server-held buyer key. The composition's process descriptor is returned as
+// With the switch on, the server bin builds the app through
+// src/sdk/enabled-bin-startup.mjs, and it gets the switch-on composition in
+// src/sdk/switch-on.mjs: the startup TP-1 binding, one set of client purchase
+// objects per buyer session, and, with DACS_INTENT_APPROVAL on, the Agreement
+// CREATE delivery and its challenge, claim and pass routes, which read KILL on
+// every call and share the portal's relay capability store. The client's own
+// purchase hold still refuses every purchase action. Its chain reader adds the
+// client's public testnet reads, pinned to the SDK record's chain identity. The
+// native wallet relay stays unmounted until a relay that needs no server-held
+// buyer key is mounted. The composition's process descriptor is returned as
 // `services.switchOn`.
 import express from 'express';
 import { AsyncLocalStorage } from 'node:async_hooks';
