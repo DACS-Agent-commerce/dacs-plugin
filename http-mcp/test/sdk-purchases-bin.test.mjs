@@ -72,6 +72,9 @@ async function startEnabled(t, options) {
   return bin;
 }
 
+/** Resolves 'node read' at the node's first request, or 'bin exited' if the bin exits first. */
+const firstOf = (node, bin) => Promise.race([node.requested.then(() => 'node read'), bin.closed.then(() => 'bin exited')]);
+
 const health = async (bin) => (await (await fetch(`${bin.origin}/health`)).json()).sdkPurchases;
 
 /** A second connection to the child's database, with the stores the child built over it. Closed after the test. */
@@ -92,8 +95,7 @@ const prepare = (bin, user, idempotencyKey) => tool(bin, user, 'prepare_purchase
 test('the enabled testnet bin listens only after the pinned SDK inputs and startup binding settle', async (t) => {
   const { node, dataDir } = await world(t, 'gated');
   const bin = await spawnEnabled(t, { node, dataDir });
-  const first = await Promise.race([node.requested.then(() => 'node read'), bin.closed.then(() => 'bin exited')]);
-  assert.equal(first, 'node read', bin.lines.join('\n'));
+  assert.equal(await firstOf(node, bin), 'node read', bin.lines.join('\n'));
   await assert.rejects(fetch(`${bin.origin}/health`), 'no listener while the startup binding is open');
   assert.equal(bin.lines.some((line) => line.includes(LISTENING)), false);
   node.release();
@@ -101,6 +103,21 @@ test('the enabled testnet bin listens only after the pinned SDK inputs and start
   assert.deepEqual(await health(bin), BOUND);
   assert.deepEqual(node.unexpected, [], 'only block reads');
   assert.ok(node.requests.length > 0);
+  assert.equal(await bin.stop(), 0);
+});
+
+test('an enabled bin killed during its startup binding starts again on the same data directory and binds once', async (t) => {
+  const { node: stalled, dataDir } = await world(t, 'gated');
+  const killed = await spawnEnabled(t, { node: stalled, dataDir });
+  assert.equal(await firstOf(stalled, killed), 'node read', killed.lines.join('\n'));
+  killed.child.kill('SIGKILL');
+  assert.deepEqual(await killed.closed, [null, 'SIGKILL']);
+  const node = await startEnabledHttpsNode({ directory: scratchDir(t, 'sdk-bin-restart-') });
+  t.after(() => node.close());
+  const bin = await startEnabled(t, { node, dataDir });
+  assert.deepEqual(await health(bin), BOUND);
+  assert.deepEqual([...stalled.unexpected, ...node.unexpected], [], 'only block reads, before and after the restart');
+  assert.equal(bin.lines.filter((line) => line.includes(BINDING_REFUSED)).length, 0);
   assert.equal(await bin.stop(), 0);
 });
 
