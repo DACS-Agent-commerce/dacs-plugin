@@ -66,6 +66,37 @@ test('package-lock.json integrity for each SDK package equals the candidate mani
   }
 });
 
+/** The problems of the SDK source pin: the lockfile's dacsSdkSourceCommit and the commit the CI workflow fetches. */
+function sourcePinProblems(lockfile, workflow) {
+  const commit = lockfile.dacsSdkSourceCommit;
+  if (commit === undefined) return ['package-lock.json has no dacsSdkSourceCommit (npm may drop the custom key; restore it)'];
+  if (typeof commit !== 'string' || !/^[0-9a-f]{40}$/.test(commit)) return ['dacsSdkSourceCommit is not a full 40-character commit'];
+  const fetched = [...workflow.matchAll(/dacs-sdk\.git ([0-9a-f]+)\s*$/gm)].map((match) => match[1]);
+  return fetched.length === 1 && fetched[0] === commit ? [] : [`CI fetches ${fetched.join(', ') || 'no SDK commit'}, not ${commit}`];
+}
+
+test('the plugin lock and CI checkout name the same merged SDK source commit', async (t) => {
+  const workflow = readFileSync(join(REPO_ROOT, '.github', 'workflows', 'http-mcp-tests.yml'), 'utf8');
+  assert.deepEqual(sourcePinProblems(lock, workflow), []);
+  assert.notEqual(lock.dacsSdkSourceCommit, '7a05b3497f1eb94125426d37a90d3e09b2290aa7', 'not the old pin');
+  const { dacsSdkSourceCommit, ...withoutKey } = lock;
+  assert.match(sourcePinProblems(withoutKey, workflow)[0], /has no dacsSdkSourceCommit/);
+  const other = `${dacsSdkSourceCommit.slice(0, 39)}${dacsSdkSourceCommit.endsWith('0') ? '1' : '0'}`;
+  assert.equal(sourcePinProblems({ ...lock, dacsSdkSourceCommit: other }, workflow).length, 1, 'a changed source commit refuses');
+  assert.equal(sourcePinProblems({ ...lock, dacsSdkSourceCommit: dacsSdkSourceCommit.slice(0, 12) }, workflow).length, 1, 'a short commit refuses');
+  assert.equal(sourcePinProblems(lock, workflow.replaceAll(dacsSdkSourceCommit, other)).length, 1, 'a changed CI commit refuses');
+
+  await t.test('the candidate archives were packed from that commit and match the lock', { skip }, () => {
+    const manifest = JSON.parse(readFileSync(join(candidateDir, 'MANIFEST.json'), 'utf8'));
+    assert.equal(manifest.sourceCommit, dacsSdkSourceCommit, 'MANIFEST.json names the SDK commit its archives were packed from');
+    const candidate = readCandidate(candidateDir, REPO_ROOT);
+    assert.ok(lockedClosure(lock, candidate).size > candidate.sdk.size);
+    const altered = structuredClone(lock);
+    altered.packages['node_modules/@kynesyslabs/dacs-client'].version = '0.1.0-alpha.1';
+    assert.throws(() => lockedClosure(altered, candidate), /differs from the candidate manifest/, 'a changed version refuses');
+  });
+});
+
 test('every SDK name the plugin imports from the client root, its node-wallet and durable-journal entries and the core resolves from the installed interim candidate without loading better-sqlite3', { skip }, async () => {
   const work = mkdtempSync(join(tmpdir(), 'candidate-pin-'));
   try {

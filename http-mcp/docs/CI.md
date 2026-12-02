@@ -73,6 +73,17 @@ file permissions can affect the resulting archive bytes. A digest mismatch is a
 reason to inspect the build recipe and candidate archive, keeping the existing
 lock integrity values as the comparison target.
 
+The SDK source commit is pinned twice: as the top-level `dacsSdkSourceCommit`
+string in `http-mcp/package-lock.json` and in the workflow's SDK fetch. The
+source commit names the pack input; the SHA-512 values name the bytes. The
+workflow fetches full history (no `--depth`), checks the checkout's `HEAD`
+against its own commit and then against the lockfile's `dacsSdkSourceCommit`,
+and requires `git merge-base --is-ancestor e8be7beeebb2796c31b0314c83cbc4b26550a78b HEAD`
+(the held transport facade's relay authorization option), all before the source
+install. npm may drop the custom key when it rewrites the lockfile; restore it,
+or the comparison refuses before the install. A local candidate directory's
+`MANIFEST.json` names the same commit as `sourceCommit`.
+
 The three source archives seed a dedicated temporary cache. `--prefer-offline`
 can still request missing data from the registry; it does not disable networking
 or relax integrity checks. Published dependencies still use the registry.

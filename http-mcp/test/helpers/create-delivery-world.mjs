@@ -3,7 +3,7 @@ import http from 'node:http';
 import express from 'express';
 import { createHash } from 'node:crypto';
 import { canonicalize } from '@kynesyslabs/dacs';
-import { DEVNET_AGREEMENT_KIND, DEVNET_AGREEMENT_PROFILE, createCoordinateStore, createProtocolPurchases, createSqlitePurchaseStore } from '@kynesyslabs/dacs-client';
+import { DEVNET_AGREEMENT_KIND, DEVNET_AGREEMENT_PROFILE, PAID_WRITE_FEE_CEILING_OS, createCoordinateStore, createProtocolPurchases, createSqlitePurchaseStore } from '@kynesyslabs/dacs-client';
 import { openDatabase } from '../../src/store/database.mjs';
 import { createAgreementCreateDelivery, CREATE_JOURNAL_HEADER } from '../../src/portal/agreement-create-delivery.mjs';
 import { createAgreementCreateRouter } from '../../src/portal/agreement-create-routes.mjs';
@@ -83,9 +83,11 @@ export async function signedClaim(post, world, record = world.start()) {
   return { token: 'purchase', challengeId: challenge.body.challengeId, signature: world.wallet.signHex(challenge.body.message) };
 }
 
-/** Constructs the installed client's protocol with the same factory the host composes. */
+/** Constructs the installed client's protocol with the same factory the host composes. The pinned client takes the host's
+ * per-write fee ceiling and a chain reader with `getTransactionFees`; construction calls neither. */
 export function installedProtocol(world, held, walletFactory = world.delivery.walletFactoryFor('purchase'), journal = held.journal) {
-  return createProtocolPurchases({ admission: held.admission, db: world.db,
+  return createProtocolPurchases({ admission: held.admission, db: world.db, feeCeilingOs: PAID_WRITE_FEE_CEILING_OS,
+    chain: { async getTransactionFees() { throw new Error('construction reads no fee'); } },
     ops: { get: world.load, getByHandoff: () => world.load(), history: () => [], transition: () => world.load() },
     coordinates: createCoordinateStore({ db: world.db }), store: createSqlitePurchaseStore(),
     dacsProtocol: { sellerEndpoint: () => 'https://seller.test/', walletAgreement: { rpcUrl: 'https://node.test/', network: 'testnet', journal,

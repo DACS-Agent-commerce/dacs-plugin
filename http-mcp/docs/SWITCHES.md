@@ -62,9 +62,16 @@ purchase hold.
    (the namespace `loadConfig` and `createApp` take as `recorderNamespace`). An
    export of that name at the client root does not count.
 3. With `switch_on_not_validated` in every other case, until the whole
-   switch-on path is validated. The client's passive purchase reader, its stop
-   seam, its fee-ceiling and wallet-handoff members and its HTTPS seller client
-   have no fixed public names yet, so `loadConfig` cannot look them up.
+   switch-on path is validated. The client's passive purchase reader and its
+   HTTPS seller client have no fixed public names yet, so `loadConfig` cannot
+   look them up.
+
+The shipped bin, only with `on`, imports the recorder subpath once before it
+reads the configuration and passes it to `loadConfig` as `recorderNamespace`.
+A client without that subpath is refused as the missing part above
+(`sdk_part_missing: evidence-recorder createPurchaseEvidenceRecorder`); any
+other import error stops the bin with its own error. With `off` it imports
+nothing.
 
 With `off`, the app builds no purchase service, wallet relay, seller transport
 or listing verifier:
@@ -82,6 +89,16 @@ Directory search, accounts, identity reads and identity actions work as usual.
 `loadConfig` refuses it) builds the switch-on composition in
 `src/sdk/switch-on.mjs`:
 
+- Before it opens the database it refuses to start with `fee_ceiling_required`
+  without a chain RPC or when the installed client exports no positive decimal
+  `PAID_WRITE_FEE_CEILING_OS`, `invalid_configuration` unless
+  `DACS_CHAIN_NETWORK` is the approved record's network, and
+  `wallet_bridge_unavailable` when the client has no
+  `@kynesyslabs/dacs-client/purchase/wallet-bridge` subpath.
+- Each buyer session's protocol purchases and purchase service take the same
+  synchronous `KILL` stop, that ceiling and the fee-capable public chain reader.
+  The session's wallet bridge selector has no wallet journal or Agreement
+  source, so it refuses `wallet_context_unavailable` and builds no bridge.
 - At startup it reads the participant enrollment file and binds the SDK's
   approved TP-1 identity record over the node at the root of
   `DACS_CHAIN_RPC_URL` (an `https` URL with no path, query or fragment), once,
@@ -105,8 +122,8 @@ Directory search, accounts, identity reads and identity actions work as usual.
   wallet is unlinked.
 - With `DACS_INTENT_APPROVAL` on, the Agreement CREATE delivery and its
   challenge, claim and pass routes are mounted. They read `KILL` on every call.
-  The native wallet relay is not mounted: it needs a node wallet session, which
-  holds a buyer key.
+  The native wallet relay is not mounted: its parts check refuses
+  `native_relay_not_wired`, since the server holds no buyer key.
 
 Purchases with `on` need each seller enrolled in the data directory's
 participant enrollment file ([PARTICIPANT-ENROLLMENT.md](PARTICIPANT-ENROLLMENT.md)).

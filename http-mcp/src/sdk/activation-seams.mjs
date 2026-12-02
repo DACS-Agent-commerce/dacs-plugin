@@ -11,7 +11,8 @@
 import * as installedClient from '@kynesyslabs/dacs-client';
 import { OperationError } from '@kynesyslabs/dacs-client';
 
-const EVIDENCE_RECORDER = Object.freeze({ part: 'P19r', name: 'createPurchaseEvidenceRecorder', namespace: 'recorder' });
+// A missing part is named by where it lives: the recorder by its subpath's own name, evidence-recorder.
+const EVIDENCE_RECORDER = Object.freeze({ part: 'evidence-recorder', name: 'createPurchaseEvidenceRecorder', namespace: 'recorder' });
 const NAMED_PARTS = Object.freeze([EVIDENCE_RECORDER]);
 // The client's passive purchase reader has no fixed public name, so a refusal names its part alone.
 const PASSIVE_READER = Object.freeze({ part: 'P19' });

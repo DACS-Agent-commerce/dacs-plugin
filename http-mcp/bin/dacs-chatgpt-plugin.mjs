@@ -5,9 +5,21 @@ import { loadConfig, ConfigError } from '../src/config.mjs';
 import { createApp } from '../src/app.mjs';
 import { createLogger } from '../src/util/log.mjs';
 
+// With SDK purchases on, the evidence recorder comes only from its package subpath, imported once before the
+// configuration is read. A client without that subpath leaves the namespace null, which loadConfig refuses as the
+// missing recorder part; any other import error stops the bin with its own cause. Off imports nothing.
+let recorderNamespace = null;
+if (process.env.DACS_SDK_PURCHASES === 'on') {
+  try {
+    recorderNamespace = await import('@kynesyslabs/dacs-client/purchase/evidence-recorder');
+  } catch (error) {
+    if (error?.code !== 'ERR_PACKAGE_PATH_NOT_EXPORTED') throw error;
+  }
+}
+
 let config;
 try {
-  config = loadConfig(process.env);
+  config = loadConfig(process.env, { recorderNamespace });
 } catch (error) {
   if (error instanceof ConfigError) {
     process.stderr.write(`configuration error: ${error.message}\n`);

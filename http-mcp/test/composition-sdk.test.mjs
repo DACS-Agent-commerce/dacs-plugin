@@ -18,7 +18,7 @@ import { createEphemeralWallet } from './fixtures/wallet.mjs';
 import { loadConfig } from '../src/config.mjs';
 import { createApp } from '../src/app.mjs';
 import { createLogger } from '../src/util/log.mjs';
-import { composeSdkPurchasesOn } from '../src/sdk/switch-on.mjs';
+import { composeSdkPurchasesOn, preflightSwitchOn } from '../src/sdk/switch-on.mjs';
 import { FIXTURE_CHAIN, NODE_ORIGIN, clientRefusal, prepareArgs, routedFetch, switchOnHarness, tp1Node } from './helpers/switch-on-world.mjs';
 
 const PACKAGE_ROOT = fileURLToPath(new URL('..', import.meta.url));
@@ -106,7 +106,7 @@ test('with DACS_SDK_PURCHASES off, the CREATE evidence routes answer 503 not_con
   for (const route of ['journal', 'result']) {
     const answer = await post(h, `/portal/api/purchase/${PURCHASE_ID}/agreement-create/${route}`, { token: 'handoff-token' });
     assert.ok(answer.status !== 404, 'the CREATE evidence router is not mounted: src/portal/agreement-create-evidence.mjs is absent');
-    assert.deepEqual([answer.status, answer.error, answer.message], [503, 'not_configured', 'sdk_part_missing: P19r createPurchaseEvidenceRecorder'], route);
+    assert.deepEqual([answer.status, answer.error, answer.message], [503, 'not_configured', 'sdk_part_missing: evidence-recorder createPurchaseEvidenceRecorder'], route);
   }
   assert.equal(databaseRows(h.app.db), before);
 });
@@ -257,7 +257,8 @@ const isHeld = (error) => error.code === 'profile_not_admitted' && error.cause =
 async function composeOver(t, h, node, origins) {
   const { db, services: { accounts, ops, coordinates, challenges, directory, chain } } = h.app;
   const composed = await composeSdkPurchasesOn({ config: h.config, db, accounts, ops, coordinates, challenges, directory, chain,
-    fetchImpl: routedFetch(node, origins), now: () => Date.now(), logger: createLogger({ level: 'error', sink: () => {} }), stopped: () => false });
+    fetchImpl: routedFetch(node, origins), now: () => Date.now(), logger: createLogger({ level: 'error', sink: () => {} }), stopped: () => false,
+    preflight: await preflightSwitchOn({ config: h.config }) });
   t.after(() => composed.close());
   return composed;
 }

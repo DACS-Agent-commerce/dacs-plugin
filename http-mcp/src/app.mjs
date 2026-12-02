@@ -39,7 +39,7 @@ import { createChallengeService } from './wallet/challenges.mjs';
 import { createOperationStore } from './operations.mjs';
 import { createDemosChainReader } from './sdk/chain-reader.mjs';
 import { createPurchasesOff, LISTING_VERIFICATION_OFF } from './sdk/activation-seams.mjs';
-import { composeSdkPurchasesOn, releasePreparedOwner } from './sdk/switch-on.mjs';
+import { composeSdkPurchasesOn, preflightSwitchOn, releasePreparedOwner } from './sdk/switch-on.mjs';
 import { createStopFileCheckSync } from './stop-file.mjs';
 import { createAgreementCreateRouter } from './portal/agreement-create-routes.mjs';
 import { createStartIntents } from './portal/start-intent.mjs';
@@ -75,12 +75,17 @@ const REMOVED_BROKER_OPTIONS = Object.freeze(['dacsProtocol', 'nativeWalletTrans
  * the composition `recorderNamespace`, the evidence recorder's subpath
  * namespace or null. `listingVerifierFactory` and `routerFactories`
  * (`{ portal, agreementCreate }`) replace the client's listing verifier and the
- * two router constructors for a direct test of the switch-on wiring. In either
+ * two router constructors for a direct test of the switch-on wiring, and
+ * `purchaseClientNamespace` (the client root's purchase factories and fee
+ * ceiling) and `walletBridgeNamespace` (the wallet bridge subpath) replace the
+ * installed client's for it. In either
  * composition it first rejects Tp1RecordCopyDrift when the browser's TP-1
  * record copy differs from the SDK's (src/tp1-record-copy.mjs). Rejects
  * TypeError before opening the database for a removed broker option or for
- * switch combinations that cannot run together; a prepared connection it did
- * not take is closed when it rejects.
+ * switch combinations that cannot run together, and with SDK purchases on
+ * preflightSwitchOn's ConfigError (fee_ceiling_required, invalid_configuration,
+ * wallet_bridge_unavailable); a prepared connection it did not take is closed
+ * when it rejects.
  */
 export async function createApp(options) {
   try {
@@ -93,13 +98,15 @@ export async function createApp(options) {
 
 async function assembleApp(options) {
   const { config, fetchImpl = globalThis.fetch, now = () => Date.now(), logger = createLogger({ level: config.logLevel }), preparedOwner = null, recorderNamespace = null,
-    listingVerifierFactory, routerFactories = { portal: createPortalRouter, agreementCreate: createAgreementCreateRouter } } = options;
+    listingVerifierFactory, routerFactories = { portal: createPortalRouter, agreementCreate: createAgreementCreateRouter }, purchaseClientNamespace, walletBridgeNamespace } = options;
   assertTp1RecordCopy();
   const removed = REMOVED_BROKER_OPTIONS.filter((name) => Object.hasOwn(options, name));
   if (removed.length > 0) throw new TypeError(`createApp takes no ${removed.join(', ')}: the client's Agreement CREATE goes only to the CREATE delivery`);
   if (config.sellerWriteBatches === 'on') throw new TypeError('seller write batches are held until native SDK preparation and batch transport integration are reviewed');
   if (config.showcaseReportView === true && config.showcaseLedger === true) throw new TypeError('the showcase report view and the showcase ledger cannot be enabled together');
   if (config.intentApproval === 'on' && config.portalAutoAdvance === 'on') throw new TypeError('DACS_INTENT_APPROVAL=on and DACS_PORTAL_AUTO_ADVANCE=on cannot be enabled together; turn one of them off');
+  // The fee ceiling, network and wallet bridge checks run before the database exists.
+  const preflight = config.sdkPurchases === 'on' ? await preflightSwitchOn({ config, purchaseClientNamespace, walletBridgeNamespace }) : null;
   const db = openDatabase(config.databasePath);
   const accounts = createAccountService({ db, builtinIssuer: config.builtinIssuer, now });
   const challenges = createChallengeService({ db, origin: config.publicOrigin, ttlSeconds: config.challengeTtlSeconds, now });
@@ -117,7 +124,7 @@ async function assembleApp(options) {
   // The CREATE delivery's write stop reads the KILL file at each call.
   const sdk = config.sdkPurchases === 'on'
     ? await composeSdkPurchasesOn({ config, db, accounts, ops, coordinates, challenges, directory, chain, fetchImpl, now, logger, preparedOwner, recorderNamespace,
-      listingVerifierFactory, stopped: createStopFileCheckSync({ dataDir: config.dataDir, logger }) })
+      listingVerifierFactory, stopped: createStopFileCheckSync({ dataDir: config.dataDir, logger }), preflight, purchaseClientNamespace })
     : null;
   const verifier = sdk?.verifier ?? LISTING_VERIFICATION_OFF;
   const purchases = sdk?.purchases ?? createPurchasesOff();

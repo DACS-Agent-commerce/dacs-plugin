@@ -10,7 +10,7 @@ import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import * as installedClient from '@kynesyslabs/dacs-client';
 import { ConfigError, SWITCHES, loadConfig } from '../src/config.mjs';
 import { createApp } from '../src/app.mjs';
@@ -26,7 +26,7 @@ const remoteChain = { DACS_CHAIN_RPC_URL: 'https://node.chain.invalid' };
 const on = { ...base, ...remoteChain, DACS_SDK_PURCHASES: 'on' };
 const entry = () => SWITCHES.find((s) => s.env === 'DACS_SDK_PURCHASES');
 const refusedWith = (code, message) => (error) => error instanceof ConfigError && error.code === code && error.message === message;
-const RECORDER_MISSING = 'sdk_part_missing: P19r createPurchaseEvidenceRecorder';
+const RECORDER_MISSING = 'sdk_part_missing: evidence-recorder createPurchaseEvidenceRecorder';
 // An inert stand-in for the recorder factory: requireSdkPurchaseParts only looks the name up.
 const inertRecorderFactory = () => { throw new Error('a placeholder is never called'); };
 // A stand-in for the recorder's package subpath namespace, the only place the recorder is looked up.
@@ -119,12 +119,38 @@ function scratchDir(t, prefix) {
 // A bin run sees only PATH and these settings, never the test's own environment.
 const binEnv = (dataDir, settings) => ({ PATH: process.env.PATH, DACS_OAUTH_COOKIE_KEYS: 'k'.repeat(64), DACS_DATA_DIR: dataDir, HOST: '127.0.0.1', ...settings });
 
-/** Runs the installed bin with the switch on to its exit. Returns its exit code, signal, output and the files left in its data directory. */
-function runBinOn(t, extra = {}) {
+/** Runs the installed bin (after `execArgv`, such as a test-only --import) with the switch on to its exit. Returns its exit code, signal, output and the files left in its data directory. */
+function runBinOn(t, extra = {}, execArgv = []) {
   const dataDir = scratchDir(t, 'sdk-switch-on-');
-  const run = spawnSync(process.execPath, [BIN], { env: binEnv(dataDir, { ...on, PORT: '0', ...extra }), encoding: 'utf8', timeout: 60_000 });
+  const run = spawnSync(process.execPath, [...execArgv, BIN], { env: binEnv(dataDir, { ...on, PORT: '0', ...extra }), encoding: 'utf8', timeout: 60_000 });
   return { status: run.status, signal: run.signal, stdout: run.stdout, stderr: run.stderr, dataFiles: readdirSync(dataDir) };
 }
+
+const RECORDER_SUBPATH = '@kynesyslabs/dacs-client/purchase/evidence-recorder';
+const RECORDER_MARK = 'test-hook: recorder subpath resolved';
+/**
+ * Writes a test-only ESM hook module for `node --import`: each resolution of the recorder subpath writes RECORDER_MARK to
+ * stderr; `mode` `absent` then fails it as a package without that export, `broken` with another import error. The
+ * shipped bin has no hook of its own.
+ */
+function recorderHook(t, mode) {
+  const file = join(scratchDir(t, 'sdk-switch-hook-'), `recorder-${mode}.mjs`);
+  writeFileSync(file, `import { registerHooks } from 'node:module';
+import { writeSync } from 'node:fs';
+registerHooks({ resolve(specifier, context, next) {
+  if (specifier === ${JSON.stringify(RECORDER_SUBPATH)}) {
+    writeSync(2, ${JSON.stringify(`${RECORDER_MARK}\n`)});
+    if (${JSON.stringify(mode)} === 'absent') throw Object.assign(new Error("Package subpath './purchase/evidence-recorder' is not defined by \\"exports\\""), { code: 'ERR_PACKAGE_PATH_NOT_EXPORTED' });
+    if (${JSON.stringify(mode)} === 'broken') throw Object.assign(new Error('the recorder subpath failed to load'), { code: 'ERR_TEST_RECORDER_BROKEN' });
+  }
+  return next(specifier, context);
+} });
+`);
+  return ['--import', pathToFileURL(file).href];
+}
+// The hook's marks, and the output without them.
+const marks = (stderr) => stderr.split('\n').filter((line) => line === RECORDER_MARK).length;
+const unmarked = (stderr) => stderr.split('\n').filter((line) => line !== RECORDER_MARK).join('\n');
 
 async function freePort() {
   const server = createServer();
@@ -134,11 +160,11 @@ async function freePort() {
   return port;
 }
 
-/** Starts the installed bin with every switch off and waits for its listening log line. Stopped with SIGTERM after the test. */
-async function startBinOff(t) {
+/** Starts the installed bin (after `execArgv`) with every switch off and waits for its listening log line. Stopped with SIGTERM after the test. */
+async function startBinOff(t, execArgv = []) {
   const port = await freePort();
   const origin = `http://127.0.0.1:${port}`;
-  const child = spawn(process.execPath, [BIN], {
+  const child = spawn(process.execPath, [...execArgv, BIN], {
     env: binEnv(scratchDir(t, 'sdk-switch-off-'), { DACS_PUBLIC_ORIGIN: origin, DACS_ALLOW_INSECURE_LOCALHOST: '1', DACS_ALLOWED_REDIRECT_ORIGINS: CALLBACK_ORIGIN, PORT: String(port) }),
     stdio: ['ignore', 'ignore', 'pipe'],
   });
@@ -147,29 +173,73 @@ async function startBinOff(t) {
     if (child.exitCode === null) child.kill('SIGTERM');
     await exited;
   });
+  const startup = [];
   for await (const line of createInterface({ input: child.stderr })) {
+    startup.push(line);
     if (line.includes('"event":"listening"')) break;
   }
   assert.equal(child.exitCode, null, 'the bin is still running');
-  return { origin, mcpUrl: `${origin}/mcp`, stop: async () => { child.kill('SIGTERM'); const [code] = await exited; return code; } };
+  return { origin, mcpUrl: `${origin}/mcp`, startup, stop: async () => { child.kill('SIGTERM'); const [code] = await exited; return code; } };
 }
 
-test('the actual installed bin with DACS_SDK_PURCHASES=on refuses through requireSdkPurchaseParts with code sdk_part_missing naming exactly the parts the installed pin lacks, the code and names the namespace test asserts for that namespace, exits 2, creates no database file and never listens; off boots and /health answers 200', async (t) => {
+test('the off bin skips the recorder import and the on bin resolves only the evidence recorder subpath', async (t) => {
+  // A package without the subpath: the one import before the configuration maps to the plain missing-recorder refusal.
+  const absent = runBinOn(t, {}, recorderHook(t, 'absent'));
+  assert.equal(marks(absent.stderr), 1, 'one recorder subpath import');
+  assert.deepEqual({ ...absent, stderr: unmarked(absent.stderr) }, { status: 2, signal: null, stdout: '', stderr: `configuration error: ${RECORDER_MISSING}\n`, dataFiles: [] });  // Any other import failure keeps its own error and is not mapped; the import runs before the configuration is read,
+  // so it is reported even for a configuration loadConfig refuses.
+  for (const extra of [{}, { DACS_PUBLIC_ORIGIN: 'not an origin' }]) {
+    const broken = runBinOn(t, extra, recorderHook(t, 'broken'));
+    assert.equal(marks(broken.stderr), 1);
+    assert.equal(broken.status, 1, broken.stderr);
+    assert.match(broken.stderr, /the recorder subpath failed to load/);
+    assert.match(broken.stderr, /ERR_TEST_RECORDER_BROKEN/);
+    assert.doesNotMatch(broken.stderr, /configuration error|sdk_part_missing/);
+    assert.deepEqual(broken.dataFiles, []);
+  }
+  // Off never imports the subpath, so a package without it still boots.
+  const bin = await startBinOff(t, recorderHook(t, 'absent'));
+  assert.equal(bin.startup.filter((line) => line === RECORDER_MARK).length, 0, 'the off bin imports no recorder');
+  assert.equal((await fetch(`${bin.origin}/health`)).status, 200);
+  assert.equal(await bin.stop(), 0);
+});
+
+test('the re-pinned SDK leaves the shipped purchase switch closed', async (t) => {
+  assert.equal(loadConfig(base).sdkPurchases, 'off', 'off is the default');
+  // The installed bin with the recorder subpath present still refuses on, before a database file or a listener.
   const refused = runBinOn(t);
-  assert.deepEqual(refused, { status: 2, signal: null, stdout: '', stderr: `configuration error: ${RECORDER_MISSING}\n`, dataFiles: [] });
+  assert.equal(refused.status, 2);
+  assert.equal(refused.signal, null);
+  assert.equal(refused.stdout, '');
+  assert.match(refused.stderr, /^configuration error: switch_on_not_validated: [^\n]+\n$/);
+  assert.deepEqual(refused.dataFiles, []);
+  assert.doesNotMatch(refused.stderr, /"event":"listening"/);
 
   const bin = await startBinOff(t);
   const health = await fetch(`${bin.origin}/health`);
   assert.equal(health.status, 200);
   assert.deepEqual((await health.json()).sdkPurchases, { switch: 'off', evidence: 'unavailable' });
   assert.equal(await bin.stop(), 0, 'SIGTERM stops the bin cleanly');
+
+  // The off composition attaches no public chain reader: its chain has the identity read only.
+  const dataDir = scratchDir(t, 'sdk-switch-off-reader-');
+  const config = loadConfig({ ...base, ...remoteChain, DACS_PUBLIC_ORIGIN: 'http://127.0.0.1:9', DACS_ALLOW_INSECURE_LOCALHOST: '1', DACS_DATA_DIR: dataDir });
+  let requests = 0;
+  const app = await createApp({ config, logger: silentLogger(), fetchImpl: async () => { requests += 1; throw new Error('no request is sent'); } });
+  t.after(() => app.close());
+  assert.equal(app.services.chain.getTransactionFees, undefined, 'no fee read');
+  assert.equal(app.services.chain.pinnedIdentity, null, 'no pinned public reader');
+  assert.equal(typeof app.services.chain.getIdentities, 'function');
+  assert.equal(requests, 0);
 });
 
-test('every shipped call of loadConfig (bin/dacs-chatgpt-plugin.mjs and bin/offline-fixtures/operator.mjs) passes one argument; an environment variable clientNamespace and an environment variable DACS_CLIENT_NAMESPACE, each holding a namespace path, leave the unhooked installed bin\'s on result, exit, database and listener state equal to a plain run on the same pin; and with the bin running off, a purchase tool call carrying a clientNamespace argument still refuses sdk_purchases_off and changes no configuration', async (t) => {
+test('every shipped call of loadConfig (bin/dacs-chatgpt-plugin.mjs and bin/offline-fixtures/operator.mjs) passes the environment, and in the bin only { recorderNamespace } as a second argument; an environment variable clientNamespace and an environment variable DACS_CLIENT_NAMESPACE, each holding a namespace path, leave the unhooked installed bin\'s on result, exit, database and listener state equal to a plain run on the same pin; and with the bin running off, a purchase tool call carrying a clientNamespace argument still refuses sdk_purchases_off and changes no configuration', async (t) => {
+  const allowedSecond = { 'bin/dacs-chatgpt-plugin.mjs': ['process.env, { recorderNamespace }'] };
   for (const file of SHIPPED_LOADCONFIG_CALLERS) {
     const calls = [...readFileSync(fileURLToPath(new URL(`../${file}`, import.meta.url)), 'utf8').matchAll(/\bloadConfig\(([^()]*)\)/g)].map((match) => match[1]);
     assert.ok(calls.length > 0, file);
-    assert.deepEqual(calls.filter((args) => args.includes(',') || args.trim() === ''), [], `${file} passes the environment alone`);
+    const allowed = allowedSecond[file] ?? [];
+    assert.deepEqual(calls.filter((args) => (args.includes(',') && !allowed.includes(args.trim())) || args.trim() === ''), [], `${file} passes the environment alone, or in the bin { recorderNamespace }`);
   }
 
   const namespaceFile = join(scratchDir(t, 'sdk-switch-namespace-'), 'namespace.mjs');
