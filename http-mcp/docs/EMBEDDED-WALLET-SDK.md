@@ -244,8 +244,8 @@ unknown. Bind, signature and execute calls are refused 403: no signed bytes pass
 
 No shipped composition mounts the native relay. The client's transport for it
 comes only from a node wallet session, which holds the buyer's key, and the
-server holds no buyer key. With `DACS_SDK_PURCHASES` on (a direct `createApp`
-only; see [SWITCHES.md](SWITCHES.md)), a purchase action needs a buyer session:
+server holds no buyer key. With `DACS_SDK_PURCHASES` on (see
+[SWITCHES.md](SWITCHES.md)), a purchase action needs a buyer session:
 an account and one of its wallets linked by the wallet-link challenge. The
 portal and the Agreement CREATE claim and pass routes mint and revoke relay
 capabilities in one shared store.

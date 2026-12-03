@@ -1,6 +1,7 @@
 // Environment configuration. Every live dependency is optional and reported as
 // explicitly unconfigured rather than silently replaced by a fixture.
 import { join } from 'node:path';
+import { TP1_APPROVED_IDENTITY_RECORD } from '@kynesyslabs/dacs/wire';
 import { SwitchFileError, loadSwitchFiles } from './switch-files.mjs';
 import { readActivationSeams } from './sdk/activation-seams.mjs';
 
@@ -110,15 +111,20 @@ function parseSwitches(env, { from = -Infinity, before = null } = {}) {
   return out;
 }
 
-// DACS_SDK_PURCHASES=on needs every named SDK purchase part in the client
-// namespace, and stays refused until the whole switch-on path is validated:
-// the client's passive reader and stop seam, its fee-ceiling and wallet-handoff
-// members and its HTTPS seller client have no fixed public names yet, so they
-// cannot be looked up here.
+// DACS_SDK_PURCHASES=on needs every SDK purchase part that has a fixed public
+// name: today the evidence recorder in its package subpath. The fee ceiling and
+// the wallet bridge are checked by createApp before it opens the database, and
+// the client's own purchase hold still refuses every purchase action.
 function requireSdkPurchaseParts(clientNamespace, recorderNamespace) {
   const [missing] = readActivationSeams(clientNamespace, { recorderNamespace }).missing;
   if (missing) throw new ConfigError(`sdk_part_missing: ${missing.part} ${missing.name}`, 'sdk_part_missing');
-  throw new ConfigError('switch_on_not_validated: DACS_SDK_PURCHASES=on is refused until the SDK purchase path is validated on the installed client', 'switch_on_not_validated');
+}
+
+// SDK purchases run only on the network of the SDK's approved TP-1 record, named explicitly.
+function requireSdkPurchasesNetwork(network) {
+  if (network !== TP1_APPROVED_IDENTITY_RECORD.network) {
+    throw new ConfigError(`sdk_purchases_network_invalid: DACS_SDK_PURCHASES=on needs DACS_CHAIN_NETWORK=${TP1_APPROVED_IDENTITY_RECORD.network}`, 'sdk_purchases_network_invalid');
+  }
 }
 
 // The second argument's `clientNamespace` is for tests only: it stands in for
@@ -248,6 +254,7 @@ export function loadConfig(env = process.env, { clientNamespace, recorderNamespa
   if (switches.sdkPurchases === 'on') {
     if (!isRemoteHttps(chainRpcUrl)) throw new ConfigError('DACS_SDK_PURCHASES=on requires an https, non-loopback DACS_CHAIN_RPC_URL');
     requireSdkPurchaseParts(clientNamespace, recorderNamespace);
+    requireSdkPurchasesNetwork(env.DACS_CHAIN_NETWORK);
   }
 
   const chainNetwork = env.DACS_CHAIN_NETWORK || 'demos-testnet';
