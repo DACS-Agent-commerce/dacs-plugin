@@ -9,7 +9,8 @@
 /** Time allowed to acquire the wallet fence before `tp1_fence_timeout`. */
 export const FENCE_TIMEOUT_MS = 10_000;
 
-// The largest delay `setTimeout` keeps; a longer one fires after 1 ms.
+// The largest delay `setTimeout` keeps. A longer one overflows, and the timer may then fire almost at once instead of
+// after the delay: Node replaces it with 1 ms, and browsers convert it to a signed 32-bit integer, which wraps.
 const MAX_TIMEOUT_MS = 2 ** 31 - 1;
 const FENCE_LOCK_PREFIX = 'dacs-wallet-effects:';
 const CONNECTION_REPLACEMENT_OPERATION = 'connection-replacement';
@@ -113,7 +114,7 @@ function requestLock(locks, name, clock, timeoutMs) {
  * `tp1_fence_timeout` (cause kept) after `timeoutMs`
  * and `eb_fence_failed` (cause kept) when the lock request or acquisition clock calls fail, including timer
  * cancellation, or `clock.setTimer` does not return a function. `createWalletFence` throws a `TypeError` for a
- * `locks` without `request`, a `clock` without `now` and `setTimer`, a `timeoutMs` that is not an integer from 1 to 2^31-1, or a `walletId` that is not a non-empty string.
+ * `locks` without `request`, a `clock` that lacks `now`, `setTimer` or both, a `timeoutMs` that is not an integer from 1 to 2^31-1, or a `walletId` that is not a non-empty string.
  */
 export function createWalletFence({ locks, walletId, clock = SYSTEM_CLOCK, timeoutMs = FENCE_TIMEOUT_MS }) {
   requireFunctions('locks', locks, ['request']);
