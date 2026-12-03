@@ -78,7 +78,7 @@ npm run lint --prefix tools/lint
 - `stdio-mcp/src/index.ts`: starts the MCP server over stdio (built to `stdio-mcp/dist/index.js`, the `demos-mcp` bin).
 - `stdio-mcp/src/server.ts`: `createServer` registers the tools.
 - `stdio-mcp/src/http_transport.ts`: HTTP transport for the same server.
-- `stdio-mcp/src/chain.ts`: the chain boundary; it imports the Demos SDK for every chain call. `stdio-mcp/src/index.ts` is the only other source file that imports the SDK (it uses `Demos` for `keystore create` and for the wallet factory that makes a new mnemonic and derives an address); no other file in `stdio-mcp/src/` does.
+- `stdio-mcp/src/chain.ts`: the chain boundary; it imports the Demos SDK for every chain call except the broadcast execution read, which `stdio-mcp/src/execution_read.ts` posts to the RPC itself under a byte cap and a deadline. The only other source files that import the SDK are `stdio-mcp/src/index.ts` (it uses `Demos` for `keystore create` and for the wallet factory that makes a new mnemonic and derives an address) and `stdio-mcp/src/storage_tx.ts` (it uses the static `@kynesyslabs/demosdk/storage` entry to build and check storage CREATE payloads, with no network); no other file in `stdio-mcp/src/` does.
 - `http-mcp/bin/dacs-chatgpt-plugin.mjs`: starts the HTTP app (`npm start` in `http-mcp`).
 - `http-mcp/src/app.mjs` and `http-mcp/src/mcp/server.mjs`: the HTTP app and its MCP tool surface.
 - `scripts/public-gate/gate.mjs` and `scripts/public-gate/history.mjs`: the gate on a commit and on history.
