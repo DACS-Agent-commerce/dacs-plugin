@@ -189,7 +189,8 @@ const STAGES = new Set(['identity', 'agreement-signing', 'agreement-anchored', '
   'delivered', 'awaiting-countersignature', 'completed', 'agreement-rejected', 'claim-rejected', 'evidence-rejected', 'delivery-rejected', 'bundle-rejected',
   'native-payment-evidence-held', 'seller-committed', 'payment-observed', 'pre-approval', 'handoff', 'handoff-reissue', 'wallet-native-lane-read']);
 // The client's note() and settle() steps (its protocol-purchases.mjs).
-const STEPS = new Set(['agreement', 'agreement-context', 'agreement-context-readback', 'chain-readback', 'commit-request', 'commitment', 'delivery', 'native-evidence']);
+const STEPS = new Set(['agreement', 'agreement-context', 'agreement-context-readback', 'chain-readback', 'commit-request', 'commitment', 'context-challenge', 'delivery',
+  'native-evidence']);
 // Every protocol event the client writes: save()'s default, protocol_<step> for
 // each step, and the literal events its protocol purchases, continuation
 // evidence and delivery deadline watch record. A history entry's data.event
@@ -200,7 +201,7 @@ export const PROTOCOL_EVENTS = new Set(['protocol_step', ...[...STEPS].map((step
   'protocol_native_transfer_observed', 'protocol_native_wallet_guard_issued', 'protocol_check_not_saved', 'protocol_chain_pointer_kept',
   'protocol_chain_readback_held', 'protocol_commitment_tuple_kept', 'protocol_delivery_deadline_overdue',
   // The pinned client's seller-session and context events.
-  'protocol_context-challenge', 'protocol_identity_presented', 'protocol_seller_session_message_saved',
+  'protocol_identity_presented', 'protocol_seller_session_message_saved',
   'protocol_seller_session_renewal_requested', 'protocol_seller_session_renewed']);
 const STATUSES = new Set(['agreement_pending', 'agreement_rejected', 'awaiting_approval', 'approved', 'payment_handoff', 'broadcast_reported',
   'payment_uncertain', 'settled_verified', 'payment_failed', 'payment_mismatch', 'expired', 'terms_changed', 'superseded', 'cancelled']);
