@@ -99,8 +99,8 @@ export class ConfirmationGate {
   }
 
   /**
-   * Best-effort approval-page revocation. Only the gate's own entries authorize an action, so a
-   * revocation failure must not skip gate cleanup, replace the caller's error or abort the caller.
+   * Best-effort synchronous approval-page revocation. A revocation failure must not
+   * skip the caller's gate cleanup, replace its error or interrupt verification/cancel.
    */
   private revokePage(id: string): void {
     try {
