@@ -120,7 +120,11 @@ export class ConfirmationGate {
         msg.approveUrl = await this.approval.register(preparedId, card ?? { headline: title, rows: lines.map((l, i) => [String(i + 1), l]), digest }, expiresAt);
         this.guard.register(msg.approveUrl.split('/a/')[1]);
       } catch (error) {
-        this.approval.revoke(preparedId);
+        try {
+          this.approval.revoke(preparedId);
+        } catch {
+          // A revocation failure must not retain the entry or replace the registration error.
+        }
         this.entries.delete(preparedId);
         throw error;
       }

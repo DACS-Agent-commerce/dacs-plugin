@@ -53,6 +53,42 @@ test('approval URL guard failure revokes and removes the pending entry', async (
   assert.equal(channel.deliver.mock.callCount(), 0);
 });
 
+for (const stage of ['approval registration', 'approval URL guard'] as const) {
+  test(`${stage} failure still removes the pending entry and preserves the error when revoke throws`, async (t) => {
+    const failure = new Error(`${stage} failed`);
+    class ThrowingRevokeApproval extends ApprovalServer {
+      override revoke(_preparedId: string): void { throw new Error('revocation failed'); }
+    }
+    const approval = new ThrowingRevokeApproval();
+    const guard = new SecretGuard();
+    const register = t.mock.method(approval, 'register', async () => {
+      if (stage === 'approval registration') throw failure;
+      return 'http://127.0.0.1/a/test-placeholder';
+    });
+    const revoke = t.mock.method(approval, 'revoke');
+    const guardRegister = t.mock.method(guard, 'register', (value) => {
+      if (value === 'test-placeholder') throw failure;
+    });
+    const channel = { name: 'test', deliver: t.mock.fn(async () => true) };
+    const gate = new ConfirmationGate([channel], 60_000, guard, Date.now, approval);
+
+    await assert.rejects(gate.issue('failed', 'digest', 'Confirm', []), (error: unknown) => error === failure);
+    assert.equal(gate.has('failed'), false);
+    assert.equal(revoke.mock.callCount(), 1);
+    assert.deepEqual(revoke.mock.calls[0]!.arguments, ['failed']);
+    assert.equal(channel.deliver.mock.callCount(), 0);
+    assert.throws(() => gate.verify('failed', undefined, 'digest'), /unknown, denied or already-used/);
+
+    register.mock.mockImplementation(async () => 'http://127.0.0.1/a/test-placeholder');
+    guardRegister.mock.restore();
+    const issued = await gate.issue('later', 'later-digest', 'Confirm', []);
+    assert.deepEqual(issued.deliveredVia, ['test']);
+    assert.equal(issued.approvalPage, true);
+    assert.equal(gate.has('later'), true);
+    assert.equal(gate.has('failed'), false);
+  });
+}
+
 test('approval during registration sees the pending entry', async (t) => {
   const approval = new ApprovalServer();
   const decision = t.mock.method(approval, 'setDecisionHandler');
