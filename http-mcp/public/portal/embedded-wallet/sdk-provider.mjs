@@ -79,8 +79,10 @@ const STORAGE_CHUNK_BYTES = 10240;
 const SDK_GAS_OS = OS_PER_DEM;
 // A network binding call is a small same-origin JSON exchange. It is cut at
 // this deadline, and its reply is read only up to this many bytes. The deadline
-// is longer than the longest single chain read the server allows (60 s), so a
-// slow but working server is not cut. The cut ends the wait only: the server
+// covers one chain read at the longest limit the server allows (60 s) plus
+// margin. One binding call can make several chain reads in a row, each with its
+// own limit, so a slow but working server can still take longer than this
+// deadline and be cut. The cut ends the wait only: the server
 // may still have acted on a call that was cut, and a lease granted by a cut
 // `signature` call is never learned by the wallet, so the wallet does not
 // release it.
