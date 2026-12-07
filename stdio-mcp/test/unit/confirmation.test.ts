@@ -89,6 +89,63 @@ for (const stage of ['approval registration', 'approval URL guard'] as const) {
   });
 }
 
+class RevokeThrowsApproval extends ApprovalServer {
+  override revoke(_preparedId: string): void { throw new Error('revocation failed'); }
+}
+
+test('a revocation failure does not stop no-delivery cleanup or replace its error', async (t) => {
+  const approval = new RevokeThrowsApproval();
+  t.mock.method(approval, 'register', async () => 'http://127.0.0.1/a/test-placeholder');
+  const revoke = t.mock.method(approval, 'revoke');
+  const card = { headline: 'Confirm', rows: [] as Array<[string, string]>, digest: 'digest' };
+  const gate = new ConfirmationGate([{ name: 'test', deliver: async () => false }], 60_000, new SecretGuard(), Date.now, approval);
+
+  await assert.rejects(gate.issue('undelivered', 'digest', 'Confirm', []), /no confirmation channel reached the human/);
+  assert.equal(gate.has('undelivered'), false);
+  assert.throws(() => gate.verify('undelivered', undefined, 'digest'), /unknown, denied or already-used/);
+  await assert.rejects(gate.issueInteractive('interactive', 'Confirm', [], card, { onApprove: async () => ({}) }), /no channel reached the human with the page link/);
+  assert.deepEqual(revoke.mock.calls.map((call) => call.arguments), [['undelivered'], ['interactive']]);
+});
+
+test('a revocation failure does not break code verification or cancel', async (t) => {
+  const approval = new RevokeThrowsApproval();
+  t.mock.method(approval, 'register', async () => 'http://127.0.0.1/a/test-placeholder');
+  const revoke = t.mock.method(approval, 'revoke');
+  const codes: string[] = [];
+  const channel = { name: 'test', deliver: async (message: { code: string }) => { codes.push(message.code); return true; } };
+  const gate = new ConfirmationGate([channel], 60_000, new SecretGuard(), Date.now, approval);
+
+  await gate.issue('by-code', 'digest', 'Confirm', []);
+  assert.equal(gate.verify('by-code', codes[0], 'digest'), 'out-of-band-code');
+  assert.equal(gate.has('by-code'), false);
+
+  await gate.issue('cancelled', 'digest', 'Confirm', []);
+  assert.equal(gate.cancel('cancelled'), true);
+  assert.equal(gate.has('cancelled'), false);
+  assert.throws(() => gate.verify('cancelled', codes[1], 'digest'), /unknown, denied or already-used/);
+  assert.deepEqual(revoke.mock.calls.map((call) => call.arguments), [['by-code'], ['cancelled']]);
+});
+
+test('a revocation failure does not break page approval or expiry', async (t) => {
+  const approval = new RevokeThrowsApproval();
+  const decision = t.mock.method(approval, 'setDecisionHandler');
+  t.mock.method(approval, 'register', async () => 'http://127.0.0.1/a/test-placeholder');
+  const revoke = t.mock.method(approval, 'revoke');
+  let now = 1_000;
+  const gate = new ConfirmationGate([{ name: 'test', deliver: async () => true }], 60_000, new SecretGuard(), () => now, approval);
+
+  await gate.issue('page', 'digest', 'Confirm', []);
+  decision.mock.calls[0]!.arguments[0]('page', true);
+  assert.equal(gate.verify('page', undefined, 'digest'), 'local-approval-page');
+  assert.equal(gate.has('page'), false);
+
+  await gate.issue('expiring', 'digest', 'Confirm', []);
+  now += 60_000;
+  assert.throws(() => gate.verify('expiring', undefined, 'digest'), /confirmation expired/);
+  assert.equal(gate.has('expiring'), false);
+  assert.deepEqual(revoke.mock.calls.map((call) => call.arguments), [['page'], ['expiring']]);
+});
+
 test('approval during registration sees the pending entry', async (t) => {
   const approval = new ApprovalServer();
   const decision = t.mock.method(approval, 'setDecisionHandler');
