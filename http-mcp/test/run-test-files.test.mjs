@@ -3,9 +3,10 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { mkdtempSync, readFileSync, writeFileSync, mkdirSync, copyFileSync, rmSync, existsSync, chmodSync, readdirSync, symlinkSync, realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { basename, dirname, join } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { carryOver, classify, discover, judge, matches, newState, readKnown, readExpected, normalizeExpectedMessage, record, CARRY_OVER, TIMEOUT, PROCESS, INCOMPLETE } from '../scripts/run-test-files.mjs';
+import fileReporter from '../scripts/test-file-reporter.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const runner = join(root, 'scripts/run-test-files.mjs');
@@ -35,6 +36,54 @@ async function run(dir, files, { known, expected, timeout = 10, cwd = root, env 
   });
   return { ...result, rows: existsSync(out) ? readFileSync(out, 'utf8').trim().split('\n').filter(Boolean).map(JSON.parse) : [] };
 }
+
+// The reporter's retention limit for a file's stderr.
+const DIAGNOSTIC_LIMIT = 16384;
+const loadFailureFile = 'test/load-failure.test.mjs';
+
+// Node's diagnostic for a missing import inside the run directory, padded with `frames` stack lines.
+function missingImport(frames = 0) {
+  return `Error [ERR_MODULE_NOT_FOUND]: Cannot find module '${join(process.cwd(), 'test/absent-module.mjs')}' imported from ${resolve(loadFailureFile)}\n`
+    + '    at frame (node:internal/modules/esm/resolve:1:1)\n'.repeat(frames)
+    + "  code: 'ERR_MODULE_NOT_FOUND',\n  url: 'file:///absent-module.mjs'\n}\n\nNode.js v22.0.0\n";
+}
+
+// The reporter's lines for a file that wrote the given stderr chunks and then failed with exit code 1.
+async function reportLoad(chunks) {
+  const events = [...chunks.map((message) => ({ type: 'test:stderr', data: { message } })),
+    { type: 'test:complete', data: { nesting: 0, name: loadFailureFile, file: resolve(loadFailureFile), details: { passed: false, error: { exitCode: 1, signal: null } } } }];
+  const lines = [];
+  for await (const line of fileReporter(events)) lines.push(JSON.parse(line));
+  return lines;
+}
+
+function slices(text, size) {
+  const parts = [];
+  for (let at = 0; at < text.length; at += size) parts.push(text.slice(at, at + size));
+  return parts;
+}
+
+test('a missing-import diagnostic within the stderr limit is a load failure, whole or in chunks', async () => {
+  const diagnostic = missingImport(2);
+  assert.ok(Buffer.byteLength(diagnostic) <= DIAGNOSTIC_LIMIT);
+  const exit = { type: 'test:exit', test: loadFailureFile, exitCode: 1, signal: null }, load = { type: 'test:load-failure', path: 'test/absent-module.mjs' };
+  assert.deepEqual(await reportLoad([diagnostic]), [exit, load]);
+  const half = Math.floor(diagnostic.length / 2);
+  assert.deepEqual(await reportLoad([diagnostic.slice(0, half), diagnostic.slice(half)]), [exit, load]);
+});
+
+test('one stderr chunk larger than the limit is never a load failure', async () => {
+  const diagnostic = missingImport(400);
+  assert.ok(Buffer.byteLength(diagnostic) > DIAGNOSTIC_LIMIT);
+  assert.deepEqual(await reportLoad([diagnostic]), [{ type: 'test:exit', test: loadFailureFile, exitCode: 1, signal: null }]);
+});
+
+test('stderr chunks that together cross the limit are never a load failure', async () => {
+  const diagnostic = missingImport(400), chunks = slices(diagnostic, 1024);
+  assert.ok(chunks.length > 1 && chunks.every((chunk) => Buffer.byteLength(chunk) <= DIAGNOSTIC_LIMIT));
+  assert.ok(Buffer.byteLength(diagnostic) > DIAGNOSTIC_LIMIT);
+  assert.deepEqual(await reportLoad(chunks), [{ type: 'test:exit', test: loadFailureFile, exitCode: 1, signal: null }]);
+});
 
 test('an exact known failure passes the gate and preserves test counts', async (t) => {
   const file = fixture('fail');
