@@ -10,6 +10,7 @@ const SMALL_REPLY_BYTES = 256;
 const MAX_TAG_CHAIN = 16;
 const TAG_REF_PREFIX = 'refs/tags/';
 const TAG_OBJECT_LINE = /^object ([0-9a-f]{40,64})\n/;
+const NON_COMMIT_TYPES = new Set(['blob', 'tree', 'tag']);
 const STDERR_CAPTURE_CHARS = 1024;
 const UTF8_DECODER = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 
@@ -74,12 +75,17 @@ async function git(options) {
   return result.stdout;
 }
 
-/** The error for an id that does not peel to a commit: not-a-commit when the object exists (a blob or a tree), unknown-commit when it does not. */
+/**
+ * The error for an id that does not peel to a commit: not-a-commit when the object is a blob, a tree or a tag, unknown-commit
+ * when it does not exist, and git-refused for any other object (such as a commit object git stores but cannot parse).
+ */
 async function missingCommitCause(small, commit) {
   const type = await runGit({ ...small, args: ['cat-file', '-t', commit] });
-  return type.status === 0
-    ? new GateInputError('not-a-commit', `--commit names a ${type.stdout.toString().trim()}, not a commit`)
-    : new GateInputError('unknown-commit', 'the repository has no such commit');
+  if (type.status !== 0) return new GateInputError('unknown-commit', 'the repository has no such commit');
+  const named = type.stdout.toString().trim();
+  return NON_COMMIT_TYPES.has(named)
+    ? new GateInputError('not-a-commit', `--commit names a ${named}, not a commit`)
+    : new GateInputError('git-refused', `git could not read the object --commit names as a commit (git reports its type as ${JSON.stringify(named)})`);
 }
 
 async function resolveTree(base, commit) {
