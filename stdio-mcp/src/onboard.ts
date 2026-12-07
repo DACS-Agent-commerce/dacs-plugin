@@ -107,6 +107,17 @@ function safeUnlink(p: string): void {
   }
 }
 
+/** Removes p. Returns null when it is gone (or was never there), else the error code that kept it on disk. */
+function unlinkOrReport(p: string): string | null {
+  try {
+    unlinkSync(p);
+    return null;
+  } catch (e) {
+    const code = (e as NodeJS.ErrnoException).code;
+    return code === 'ENOENT' ? null : (code ?? 'unknown error');
+  }
+}
+
 function phrasePage(address: string, mnemonic: string, verb: string): string {
   const words = mnemonic.split(' ');
   return (
@@ -398,8 +409,13 @@ export function registerOnboardTools(server: McpServer, d: OnboardDeps): void {
             }
             linkSync(tmp, path);
           } catch (e) {
-            if (remember) safeUnlink(config.keystorePassphraseFile!); // we created it a moment ago
-            if (fencedLate) return { error: 'This wallet is fenced for purchase-only use; no wallet is created.' };
+            // we created it a moment ago; a failed removal must be reported, never swallowed
+            const removalError = remember ? unlinkOrReport(config.keystorePassphraseFile!) : null;
+            const retainedNote = removalError
+              ? ` The remembered passphrase file could not be removed (${removalError}) and remains at ${config.keystorePassphraseFile!}; delete it before retrying.`
+              : '';
+            if (fencedLate) return { error: `This wallet is fenced for purchase-only use; no wallet is created.${retainedNote}` };
+            if (removalError) return { error: `No wallet was created (${printable((e as Error).message).slice(0, 200)}).${retainedNote}` };
             throw e;
           } finally {
             safeUnlink(tmp);
