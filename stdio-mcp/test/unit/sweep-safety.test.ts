@@ -39,7 +39,11 @@ test('a live lock older than 30 seconds is refused, not removed', () => {
     assert.ok(err instanceof SpendCapError);
     assert.match(err.message, /locked by another process/);
     assert.ok(err.message.includes(lock), 'the message names the lock file');
-    assert.match(err.message, /remove it if no other process is running/);
+    assert.match(err.message, /ask the person running the server to check that no other process uses the state directory/);
+    assert.ok(err.message.includes(`state directory ${dir} `), 'the message names the state directory');
+    assert.match(err.message, /remove the lock file themselves/);
+    assert.match(err.message, /do not delete it yourself/);
+    assert.doesNotMatch(err.message, /remove it if no other process is running/);
     return true;
   });
   assert.ok(existsSync(lock), 'the lock of a live process stays');
