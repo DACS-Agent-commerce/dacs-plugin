@@ -129,7 +129,6 @@ export function createModuleScanner(context) {
       }
       return ids.find(i => i.text === text) ?? null;
     };
-    const inModuleStatement = n => { let d = n; while (d && !ts.isVariableDeclaration(d)) d = d.parent; return !!d && ts.isVariableDeclarationList(d.parent) && ts.isVariableStatement(d.parent.parent) && ts.isSourceFile(d.parent.parent.parent); };
     const resolveBinding = id => { for (let s = id.parent; s; s = s.parent) { const hit = declaredIn(s, id.text); if (hit) return hit; } return null; };
     // A computed-key write of a function passed by reference (api[k] = helper, api[k] = ns.helper)
     // hides the exported name exactly like a function expression does. Data bindings stay exempt.
@@ -354,6 +353,11 @@ export function createModuleScanner(context) {
       if (ts.isFunctionDeclaration(n) || ts.isMethodDeclaration(n) || ts.isClassDeclaration(n) || ts.isVariableDeclaration(n) || (ts.isPropertyAssignment(n) && ts.isFunctionLike(unparen(n.initializer)))) primitive(n, n.name && (ts.isIdentifier(n.name) || ts.isStringLiteralLike(n.name)) ? n.name.text : ts.isComputedPropertyName(n.name ?? {}) && ts.isStringLiteralLike(unparen(n.name.expression)) ? unparen(n.name.expression).text : null);
       ts.forEachChild(n, walk);
     }; walk(ast);
+    // True only when the nearest VariableDeclaration at or above n (the walk does not stop at a function)
+    // sits in the declaration list of a VariableStatement whose parent is the source file: a top-level
+    // var, let or const statement, exported or not. A statement in a block or namespace, a for, for-in
+    // or for-of head, a catch-clause binding, or no VariableDeclaration above n gives false.
+    const inModuleStatement = n => { let d = n; while (d && !ts.isVariableDeclaration(d)) d = d.parent; return !!d && ts.isVariableDeclarationList(d.parent) && ts.isVariableStatement(d.parent.parent) && ts.isSourceFile(d.parent.parent.parent); };
     // A readback reference must sit inside a checked definition. Inside an unnamed function
     // (e.g. an inline tool callback) the function itself is checked; outside any function,
     // provenance cannot be established and the module is unverifiable.
