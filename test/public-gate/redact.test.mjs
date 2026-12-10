@@ -14,7 +14,7 @@ const DIAGNOSTIC_DIRS = ['scripts/public-gate', 'scripts/ci'];
 const EMITTER_FILE = path.join('scripts', 'public-gate', 'redact.mjs');
 const OUTPUT_SINK = /\bconsole\.|process\.std(?:out|err)\b|\b(?:writeFile|writeFileSync|appendFile|appendFileSync|createWriteStream|writeSync)\b/;
 // Exact-byte export and materialization writers are data writes, not diagnostics; later cards list theirs here.
-const EXACT_BYTE_WRITERS = [path.join('scripts', 'public-gate', 'secret-scan.mjs')];
+const EXACT_BYTE_WRITERS = [path.join('scripts', 'public-gate', 'secret-scan.mjs'), path.join('scripts', 'ci', 'preparation.mjs')];
 // The eval parser child answers its parent on stdout with line numbers and fixed cause names only; its error text goes through the emitter.
 const PARENT_PIPE_WRITERS = [path.join('scripts', 'public-gate', 'rules-eval-child.mjs')];
 
@@ -168,6 +168,13 @@ test('at this PR: gate `--scope` and the gate\'s own routes; later owners add th
       .filter((file) => file !== EMITTER_FILE && !EXACT_BYTE_WRITERS.includes(file) && !PARENT_PIPE_WRITERS.includes(file))
       .filter((file) => OUTPUT_SINK.test(readFileSync(path.join(REPO_ROOT, file), 'utf8')));
     assert.deepEqual(sinks, []);
+  });
+
+  await t.test('the exact-byte exception covers only the preparation writer, so the import-check wrapper stays under the diagnostic-sink scan', () => {
+    const preparation = readFileSync(path.join(REPO_ROOT, 'scripts', 'ci', 'preparation.mjs'), 'utf8');
+    assert.ok(EXACT_BYTE_WRITERS.includes(path.join('scripts', 'ci', 'preparation.mjs')));
+    assert.ok(!EXACT_BYTE_WRITERS.includes(path.join('scripts', 'ci', 'import-check.mjs')));
+    assert.doesNotMatch(preparation, /\bconsole\.|process\.std(?:out|err)\b|\bwriteDiagnostic\b/);
   });
 
   await t.test('a huge or malformed argument gives one bounded cause line and no echo', () => {
