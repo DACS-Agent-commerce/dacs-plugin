@@ -87,6 +87,8 @@ function requestLock(locks, name, clock, timeoutMs) {
           return undefined;
         }
         cancelTimer();
+        // An injected canceller may run the timeout callback synchronously; the wait has then expired, so grant nothing.
+        if (phase !== 'waiting') return undefined;
         phase = 'granted';
         return new Promise((releaseLock) => resolve(releaseLock));
       }).catch(fail);
