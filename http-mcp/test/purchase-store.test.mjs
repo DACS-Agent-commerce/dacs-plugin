@@ -87,7 +87,9 @@ async function runWorker(mode, path, argument) {
 function alteredFile(t, journalMode, statements) {
   const path = tempPath(t);
   openDatabase(path).close();
-  const raw = new DatabaseSync(path);
+  // Newer Node turns on SQLite defensive mode by default, which blocks the writable_schema edits some
+  // alterations make; older Node ignores the option.
+  const raw = new DatabaseSync(path, { defensive: false });
   raw.exec(`PRAGMA journal_mode = ${journalMode === 'wal' ? 'WAL' : 'DELETE'}`);
   for (const statement of statements) raw.exec(statement);
   if (journalMode === 'wal') t.after(() => raw.close());
