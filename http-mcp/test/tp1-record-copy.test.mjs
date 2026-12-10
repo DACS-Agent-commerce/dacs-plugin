@@ -16,6 +16,7 @@ import * as recordModule from '../public/portal/tp1-identity-record.mjs';
 import { TP1_IDENTITY_RECORD, TP1_IDENTITY_RECORD_DIGEST } from '../public/portal/tp1-identity-record.mjs';
 import { Tp1RecordCopyDrift, assertTp1RecordCopy } from '../src/tp1-record-copy.mjs';
 import { startHarness } from './helpers/harness.mjs';
+import { enabledBinEnv, spawnBin, startEnabledHttpsNode } from './helpers/enabled-https-node.mjs';
 
 const PACKAGE_DIR = fileURLToPath(new URL('..', import.meta.url));
 const RECORD_FILE = 'public/portal/tp1-identity-record.mjs';
@@ -109,7 +110,7 @@ function runBin(t, tree) {
   return { status: run.status, signal: run.signal, stderr: run.stderr, dataFiles: readdirSync(dataDir) };
 }
 
-// Builds the switch-on composition directly, past the bin's held loadConfig(on), and prints the refusal's code.
+// Builds the switch-on composition directly through createApp, with no network, and prints the refusal's code.
 const CONSTRUCTION_SCRIPT = `
 import { join } from 'node:path';
 import { loadConfig } from './src/config.mjs';
@@ -176,4 +177,54 @@ test('a one-byte change in the browser copy makes the server refuse to start wit
     child.kill('SIGTERM');
     assert.deepEqual(await exited, [0, null], 'SIGTERM stops the bin cleanly');
   });
+});
+
+/** A scripted HTTPS node that is never meant to be read, removed after the test. */
+async function unreadNode(t) {
+  const node = await startEnabledHttpsNode({ directory: scratchDir(t, 'tp1-record-node-') });
+  t.after(() => node.close());
+  return node;
+}
+
+test('a one-byte change in the browser copy makes the enabled server refuse to start with tp1_record_copy_drift', async (t) => {
+  const tree = packageTree(t, DRIFTS[0].edit);
+  const node = await unreadNode(t);
+  const dataDir = isolatedDataDir(t);
+  const run = spawnBin({ binPath: binPath(tree), env: enabledBinEnv({ node, dataDir, port: 9 }) });
+  const [status] = await run.closed;
+  assert.equal(status, 2, run.lines.join('\n'));
+  assert.equal(run.lines.at(-1), 'startup error: tp1_record_copy_drift');
+  assert.equal(run.lines.some((line) => line.includes('"event":"listening"')), false);
+  assert.deepEqual(readdirSync(dataDir), [], 'no database file is created');
+  assert.deepEqual(node.requests, [], 'the check runs before the startup binding reads the node');
+});
+
+// Runs the real enabled start from a drifted tree with the client-call counting hook, and prints what it left behind.
+const ENABLED_SCRIPT = `
+import { readdirSync } from 'node:fs';
+import { countClientCalls } from ${JSON.stringify(new URL('./helpers/count-client-calls.mjs', import.meta.url).href)};
+const calls = countClientCalls();
+const { loadConfig } = await import('./src/config.mjs');
+const { createApp } = await import('./src/app.mjs');
+const { createLogger } = await import('./src/util/log.mjs');
+const { prepareSwitchOnOwner } = await import('./src/sdk/switch-on.mjs');
+const { createEnabledApp } = await import('./src/sdk/enabled-bin-startup.mjs');
+const recorderNamespace = await import('@kynesyslabs/dacs-client/purchase/evidence-recorder');
+const dataDir = process.argv[2];
+const config = loadConfig({ DACS_PUBLIC_ORIGIN: 'https://plugin.example', DACS_OAUTH_COOKIE_KEYS: 'k'.repeat(64), DACS_DATA_DIR: dataDir, DACS_SDK_PURCHASES: 'on',
+  DACS_CHAIN_RPC_URL: 'https://node.chain.invalid', DACS_CHAIN_NETWORK: 'demos-testnet', DACS_TP1_TRANSPORT_AUTHORITY: 'tp1-node' }, { recorderNamespace });
+const fetchImpl = async () => { throw new TypeError('fetch failed: no network in this run'); };
+const code = await createEnabledApp({ config, recorderNamespace, prepareSwitchOnOwner, createApp, logger: createLogger({ level: 'error', sink: () => {} }), fetchImpl })
+  .then(() => 'started', (error) => error.code ?? null);
+const closed = (owner) => { try { owner.currentLocal(); return false; } catch (error) { return error.code === 'transport_closed'; } };
+process.stdout.write(JSON.stringify({ code, ownersConstructed: calls.owners.length, ownerClosed: calls.owners.every(({ owner }) => closed(owner)), databaseFiles: readdirSync(dataDir) }));
+`;
+
+test('a prepared owner is used once or released once before database opening', (t) => {
+  const tree = packageTree(t, DRIFTS[0].edit);
+  writeFileSync(join(tree, 'enabled-on.mjs'), ENABLED_SCRIPT);
+  const dataDir = isolatedDataDir(t);
+  const run = spawnSync(process.execPath, [join(tree, 'enabled-on.mjs'), dataDir], { env: { PATH: process.env.PATH }, encoding: 'utf8', timeout: BIN_TIMEOUT_MS });
+  assert.equal(run.status, 0, run.stderr);
+  assert.deepEqual(JSON.parse(run.stdout), { code: 'tp1_record_copy_drift', ownersConstructed: 1, ownerClosed: true, databaseFiles: [] });
 });
