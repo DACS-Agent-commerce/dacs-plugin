@@ -260,8 +260,15 @@ test('on the real carried manifest-and-lock pairs, http-mcp is published and a s
     const result = runSdkInput(['--prepare', 'stdio']);
     assert.equal(result.status, 0, result.stderr);
     assert.deepEqual(result.report.roots.map(({ root, state }) => [root, state]), [
-      ['.', 'none'], ['http-mcp', 'published'], ['http-mcp/wallet-build', 'published'], ['stdio-mcp', 'published'], ['stdio-mcp/buyer', 'absent'], ['tools/lint', 'none'],
+      ['.', 'none'], ['http-mcp', 'published'], ['http-mcp/wallet-build', 'published'], ['stdio-mcp', 'published'], ['stdio-mcp/buyer', 'published'], ['tools/lint', 'none'],
     ]);
+  });
+
+  await t.test('the real checkout\'s `--prepare stdio` reports `stdio-mcp/buyer` as `published` with `registry-exact-version-with-integrity`; the synthetic absent-buyer case remains `absent`', () => {
+    assert.deepEqual(stateOf(runSdkInput(['--prepare', 'stdio']), 'stdio-mcp/buyer'), { root: 'stdio-mcp/buyer', state: 'published', cause: 'registry-exact-version-with-integrity' });
+    const checkout = makeCheckout();
+    delete checkout.files['stdio-mcp/buyer'];
+    assert.equal(stateOf(runSdkInput(['--prepare', 'stdio'], writeCheckout(checkout)), 'stdio-mcp/buyer').state, 'absent');
   });
 
   await t.test('the http-mcp preparation reports the same root causes and is available', () => {

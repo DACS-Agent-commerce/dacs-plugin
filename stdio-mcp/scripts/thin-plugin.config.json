@@ -8,6 +8,12 @@
       "optional": true
     }
   ],
+  "pinnedPackages": [
+    {
+      "name": "@kynesyslabs/dacs",
+      "integrity": "sha512-BIEtkAJkG53JcAlvPQMdBaYAt7KjXM3eIKdZmeo775Xe0h/uOYn3Jv7Ref56BuRONX3neanAgCeNYTgcPequQw=="
+    }
+  ],
   "forbiddenDirs": [
     "src/dacs/"
   ],

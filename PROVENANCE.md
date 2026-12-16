@@ -745,6 +745,13 @@ Files: 763 (verbatim 485, edited 215, changed here 18, added 45).
 | `stdio-mcp/alignment/ALIGNMENT_CARD.md` | `fda9c38e1db10ce3e02dc8473ca8de44fc57b22f` | verbatim |
 | `stdio-mcp/alignment/index.d.mts` | `82ba8f6db732f3b1e051cdf33a9dd647112559b0` | verbatim |
 | `stdio-mcp/alignment/index.mjs` | `42de6adf6c8191b508ba55176c15ece2b5e18e9a` | verbatim |
+| `stdio-mcp/buyer/.nvmrc` | `de889f8c2e71ed4bdfc48f042e6265f8f67f6356` | edited: from the contributed buyer source (SHA-256 `95a87ee2410c09fcf21915573826d87db2bfc4ff19b1e9c42f3b1f3bf7c3cdcb`); Node 22.23.3, the version the stdio workflow runs |
+| `stdio-mcp/buyer/package.json` | `141ede8c5235a99b177df90b95d9da00d3e26f75` | edited: from the contributed buyer source (SHA-256 `25625470debb59551bec62bf8efcdbb7b72bcb1b46281630edeb90ab0c3b0d23`); the core SDK by exact registry version instead of a vendored `file:` archive; no server start script and no server dependencies yet; the core's Node range |
+| `stdio-mcp/buyer/package-lock.json` | `3e80ecdae9ec4d537144027490bb40e9d410fc6c` | added: generated from the core candidate's registry record and sha512 and its dependency records; replaces the contributed lock (SHA-256 `dc56f1455588c9caff03dd507c822bca7a37247c416efe67be27863432628824`) |
+| `stdio-mcp/buyer/src/journal.mjs` | `ecd230347b73921db699f335a04a00596594c914` | edited: from the contributed buyer source (SHA-256 `43c31e599cfd66667a21f183a75569b8ac57f2e12c44d476373833e34cd5a414`); one constructor from the keystore path; asynchronous calls; updates under the wallet lock with a nested-update refusal; a strict key schema instead of a secret-name list; one active holder for an outcome that may have left the process; retryable durable writes and an uncertain-commit state; a store with the three engine calls |
+| `stdio-mcp/buyer/test/buyer/install.test.mjs` | `bd38d9408debd4bc44f33fb8b418d3ff0cc51d38` | added: checks the buyer manifest, lock, checker pin and scripts against the approved core candidate |
+| `stdio-mcp/buyer/test/buyer/journal.test.mjs` | `12d8f7007f831b2a6c05b51043becfac6c75c071` | edited: from the contributed buyer source (SHA-256 `c1edd424d2bc26b9ed23f1fbc2d4b84af84c7eafe0be526b942f39529bc89480`); follows the journal's changes and adds fault, lock, schema and holder tests |
+| `stdio-mcp/buyer/test/installed/install-archive.test.mjs` | `95dd68dde18a4c0cff8ae5be52f26b1651c75292` | added: compares an installed core with the approved archive and its `./wire` export |
 | `stdio-mcp/commands/demos-attest.md` | `02bdbc279d52aaac7171e83bb508dacfc3e3227b` | verbatim |
 | `stdio-mcp/commands/demos-balance.md` | `826440407f8fc34e3838fcc56fd98abd217a70a4` | verbatim |
 | `stdio-mcp/commands/demos-buy.md` | `88ae81ae7d279a3ba2c1b4634b4e75648cc09d74` | verbatim |
