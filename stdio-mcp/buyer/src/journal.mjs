@@ -9,26 +9,25 @@
 //
 // Version 1 document:
 //   { version: 1, revision: n, active: purchaseId | null,
-//     entries:   { [purchaseId]: { termsHash, reservation: { id }, state, writes: { <key>: { state } } } },
+//     entries:   { [purchaseId]: { payment: <state>, agreementAnchor: <state> } },
 //     purchases: { [purchaseId]: { status } } }
+//   <state> is one of approved, issued, done, failed. The entry fields are only these two until the
+//   full record table is approved.
 // Only the keys of JOURNAL_RECORD_SCHEMA are accepted, at any depth, so no key, mnemonic or other
-// secret can be stored under any name. An `issued` or `unknown` agreement anchor or payment may have
-// left the process, so that entry must be the one `active` holder until its outcome is reconciled.
+// secret can be stored under any name. An `issued` agreement anchor or payment may have left the
+// process, so that entry must be the one `active` holder until its outcome is reconciled.
 import * as nodeFs from 'node:fs';
 import {AsyncLocalStorage} from 'node:async_hooks';
 import {randomBytes} from 'node:crypto';
 import {dirname} from 'node:path';
 
 const JOURNAL_VERSION = 1;
-const WRITE_KEYS = ['delegation', 'identityPresentation', 'agreementSignature', 'agreementAnchor', 'payment'];
-const WRITE_STATES = ['approved', 'issued', 'done', 'failed', 'unknown'];
-const ENTRY_STATES = ['reserved', 'starting', 'started', 'paying', 'executed', 'outcome_unknown', 'failed'];
-/** Writes that transmit; the three signatures stay local and never hold the lane. */
+/** Writes that transmit; an entry holds only these two until the full record table is approved. */
 const TRANSMITTING_KEYS = ['agreementAnchor', 'payment'];
-/** Write states whose outcome may have left the process: they hold the lane until reconciled. */
-const HOLDING_STATES = ['issued', 'unknown'];
+const WRITE_STATES = ['approved', 'issued', 'done', 'failed'];
+/** The write state whose outcome may have left the process: it holds the lane until reconciled. */
+const HOLDING_STATES = ['issued'];
 const PURCHASE_ID = /^[a-f0-9-]{36}$/;
-const HEX64 = /^[0-9a-f]{64}$/;
 const MAX_TEXT_LENGTH = 256;
 const MAX_RECORDS = 10_000;
 
@@ -41,21 +40,14 @@ export const JOURNAL_RECORD_SCHEMA = deepFreeze({fields: {
   version: {kind: 'version'},
   revision: {kind: 'revision'},
   active: {kind: 'active'},
-  entries: {each: {fields: {
-    termsHash: {kind: 'hex64'},
-    reservation: {fields: {id: {kind: 'text'}}},
-    state: {kind: 'entryState'},
-    writes: {fields: Object.fromEntries(WRITE_KEYS.map(key => [key, {fields: {state: {kind: 'writeState'}}}]))},
-  }}},
+  entries: {each: {fields: Object.fromEntries(TRANSMITTING_KEYS.map(key => [key, {kind: 'writeState'}]))}},
   purchases: {each: PURCHASE_RECORD},
 }});
 const LEAVES = {
   version: v => v === JOURNAL_VERSION,
   revision: v => Number.isSafeInteger(v) && v >= 0,
   active: v => v === null || (typeof v === 'string' && PURCHASE_ID.test(v)),
-  hex64: v => typeof v === 'string' && HEX64.test(v),
   text: v => typeof v === 'string' && v.length <= MAX_TEXT_LENGTH,
-  entryState: v => ENTRY_STATES.includes(v),
   writeState: v => WRITE_STATES.includes(v),
 };
 
@@ -86,7 +78,7 @@ function checkNode(node, value, path) {
     checkNode(child, value[key], [...path, key]);
   }
 }
-const holds = entry => TRANSMITTING_KEYS.some(key => HOLDING_STATES.includes(entry.writes[key].state));
+const holds = entry => TRANSMITTING_KEYS.some(key => HOLDING_STATES.includes(entry[key]));
 const holderOf = document => Object.keys(document.entries).filter(id => holds(document.entries[id]));
 
 /**
