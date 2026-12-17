@@ -325,8 +325,10 @@ const UNKNOWN_OUTCOME = {
   payment: (hash) => `Payment outcome unknown: the wallet may have sent transaction ${hash}. It was not retried. Check the purchase status in ChatGPT before doing anything else.`,
 };
 
-async function walletSend(tx, { kind = 'payment' } = {}) {
-  const res = await provider.request({ method: 'sendTransaction', params: [tx] });
+async function walletSend(tx, { kind = 'payment', effect } = {}) {
+  const request = { method: 'sendTransaction', params: [tx] };
+  if (effect && walletSource === 'embedded' && provider.isDacsEmbeddedWallet === true) request.effect = effect;
+  const res = await provider.request(request);
   // The embedded wallet's broadcast may have reached the node: never retried.
   // The hash is shown so the person can give it to verify_deal or re-check.
   if (res?.success === false && res.error?.code === 'outcome_unknown') {
@@ -837,7 +839,7 @@ async function purchaseFlow(id) {
     let txHash = null;
     try {
       if (view.evidence?.protocol?.nativePayment) offlineAgreementBroker?.useNativePaymentLane();
-      txHash = await walletSend(view.payload);
+      txHash = await walletSend(view.payload, { effect: { operationId: id } });
     } catch (error) {
       const reported = await api(`/portal/api/purchase/${id}/report`, { token, walletError: error.message, ...(view.evidence?.protocol?.nativePayment && error.txHash ? { txHash: error.txHash } : {}), ...(view.evidence?.protocol?.nativePayment && error.code ? { walletErrorCode: error.code } : {}) });
       // A native payment's report carries the wallet's code; the server

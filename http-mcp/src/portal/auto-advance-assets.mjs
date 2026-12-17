@@ -70,7 +70,7 @@ export function autoAdvancePortalSource(source){
   // nothing and makes no fallback /view read.
   purchase=purchase.slice(0,pollStart)+'  async function recheckUntilSettled(){const next=await purchaseAuto.check();purchaseAuto.live();return next ?? await api(`/portal/api/purchase/${id}/view`,{token});}\n'+purchase.slice(pollEnd);
   edit("    let txHash = null;", "    let txHash = null,walletAsked=false;");
-  edit("      txHash = await walletSend(view.payload);", "      if(!purchaseAuto.markWrite())throw Object.assign(new Error('This payment remains readback-only.'),{code:'outcome_unknown'});\n      walletAsked=true;\n      txHash = await walletSend(view.payload);\n      purchaseAuto.rememberHash(txHash);");
+  edit("      txHash = await walletSend(view.payload, { effect: { operationId: id } });", "      if(!purchaseAuto.markWrite())throw Object.assign(new Error('This payment remains readback-only.'),{code:'outcome_unknown'});\n      walletAsked=true;\n$&\n      purchaseAuto.rememberHash(txHash);");
   // A page closed before the payment request asked the wallet nothing, so it
   // reports nothing. A result from a wallet already asked is still reported,
   // whatever its error code: the page tracks the call itself.
