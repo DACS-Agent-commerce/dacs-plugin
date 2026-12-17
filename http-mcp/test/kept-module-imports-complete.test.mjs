@@ -16,11 +16,7 @@ const IMPORT = /(?:^|\n)\s*(?:import|export)\s[^'"`;]*?from\s*['"]([^'"]+)['"]|(
 const SCRIPT_SRC = /<script\b[^>]*\bsrc="([^"]+)"/g;
 // The portal's static mounts (src/portal/routes.mjs): a served URL names the file under the mounted directory.
 const SERVED = [['/portal/assets/intent/', 'public/portal-intent/'], ['/portal/assets/', 'public/portal/'], ['/portal/showcase/', 'public/showcase/']];
-// portal.js still names the browser broker, which this tree does not carry; the wallet's browser flow owns those two imports.
-const LISTED_UNRESOLVED = [
-  { file: 'public/portal/portal.js', specifier: '/portal/assets/offline-agreement-broker.mjs' },
-  { file: 'public/portal/portal.js', specifier: '/portal/assets/offline-agreement-broker.mjs' },
-];
+
 
 const sources = (dir) => readdirSync(dir).flatMap((name) => {
   const path = join(dir, name);
@@ -40,7 +36,7 @@ function target(file, specifier) {
   return mount ? join(root, mount[1], specifier.slice(mount[0].length)) : null;
 }
 
-test('no file under src, public, scripts or bin imports a not-carried path by static, dynamic or served-URL import, except the two listed portal.js imports of the not-carried browser broker', () => {
+test('no file under src, public, scripts or bin imports a not-carried path', () => {
   const files = ['src', 'public', 'scripts', 'bin'].flatMap((top) => sources(join(root, top)));
   assert.ok(files.some((file) => file.endsWith('.html')) && files.some((file) => file.endsWith('src/app.mjs')));
   const unresolved = [];
@@ -53,7 +49,7 @@ test('no file under src, public, scripts or bin imports a not-carried path by st
     }
   }
   assert.ok(served > 0, 'the scan read served-URL imports');
-  assert.deepEqual(unresolved, LISTED_UNRESOLVED);
+  assert.deepEqual(unresolved, []);
 });
 
 // Links one entry's module graph in a child process. Plugin files become source text modules that are never evaluated;
