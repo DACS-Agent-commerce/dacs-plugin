@@ -7,6 +7,7 @@ import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } 
 import { tmpdir } from 'node:os';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { RELAY_ACCESS_HEADER } from '../public/portal/embedded-wallet/tp1-pin.mjs';
 import { CANDIDATE_DIR_ENV } from '../scripts/candidate-archives.mjs';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
@@ -35,6 +36,10 @@ function target(file, specifier) {
   const mount = SERVED.find(([prefix]) => specifier.startsWith(prefix));
   return mount ? join(root, mount[1], specifier.slice(mount[0].length)) : null;
 }
+
+test('the browser pin exports the relay access header name', () => {
+  assert.equal(RELAY_ACCESS_HEADER, 'x-dacs-relay-access');
+});
 
 test('no file under src, public, scripts or bin imports a not-carried path', () => {
   const files = ['src', 'public', 'scripts', 'bin'].flatMap((top) => sources(join(root, top)));
