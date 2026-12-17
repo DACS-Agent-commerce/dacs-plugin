@@ -21,9 +21,10 @@ test('a revoked row without revocation ignores the old binding and reports revoc
   const row = activeRow({ status: 'revoked' });
   Object.defineProperty(row, 'revocationBinding', {
     enumerable: true,
-    get() { assert.fail('read the obsolete binding'); },
+    get() { throw new Error('read the obsolete binding'); },
   });
-  marked(row, 'revocation_missing');
+  const summary = marked(row, 'revocation_missing');
+  assert.deepEqual(summary.transactionReadiness, row.transactionReadiness);
 });
 
 test('a missing or non-object revocation is marked revocation_missing', () => {
@@ -98,8 +99,9 @@ test('invalid observations are omitted and missing or unknown status drops the r
   const row = activeRow();
   const observed = row.catalogObservedAt;
   delete row.catalogObservedAt;
-  for (const candidate of [row, ...[null, new Date(observed).toISOString(), Number.MAX_SAFE_INTEGER + 1, 0.5]
-    .map(catalogObservedAt => activeRow({ catalogObservedAt }))]) {
+  const invalid = [null, new Date(observed).toISOString(), Number.MAX_SAFE_INTEGER + 1, 0.5];
+  const candidates = invalid.map(catalogObservedAt => activeRow({ catalogObservedAt }));
+  for (const candidate of [row, ...candidates]) {
     const summary = projectSummary(candidate);
     assert.ok(!Object.hasOwn(summary, 'catalogObservedAt'));
     assert.equal(summary.contractProblem, undefined);
@@ -154,7 +156,8 @@ test('revocation errors take precedence in contract order without echoing unknow
   const members = Object.keys(revokedRow().revocation);
   for (const member of members.reverse()) {
     row.revocation[member] = null;
-    marked(row, `revocation_member_invalid:${member}`);
+    const summary = marked(row, `revocation_member_invalid:${member}`);
+    assert.ok(!Object.hasOwn(summary, 'transactionReadiness'));
   }
   marked(revokedRow({ revocation: { ...revokedRow().revocation, foreign: 1 } }), 'revocation_member_invalid:unknown');
   marked(revokedRow({ revocation: null, transactionReadiness: null }), 'revocation_missing');
@@ -254,7 +257,7 @@ test('malformed optional display fields use empty or absent values', () => {
 test('the version helper returns a safe integer of at least 1 unchanged and refuses everything else with null', () => {
   assert.equal(normalizeVersion.length, 1);
   assert.equal(normalizeVersion(), null);
-  for (const version of [1, 2, Number.MAX_SAFE_INTEGER, activeRow().version, 8, 42]) {
+  for (const version of [activeRow().version, 2, Number.MAX_SAFE_INTEGER, 8, 42]) {
     assert.equal(normalizeVersion(version), version);
   }
   for (const value of [undefined, null, '1', '01', '1.0', ' 1', '1e0', Object(1), NaN, Infinity, -Infinity,
@@ -296,8 +299,8 @@ test('seller projection validates its envelope and keeps row order', () => {
   }
   assert.deepEqual(projectSeller({
     ...answer,
-    get reputation() { assert.fail('read reputation'); },
-    get deals() { assert.fail('read deals'); },
+    get reputation() { throw new Error('read reputation'); },
+    get deals() { throw new Error('read deals'); },
   }), expected);
 
   for (const raw of [null, 1, [], { listings }, { seller: { primaryClaim: claim }, listings },
