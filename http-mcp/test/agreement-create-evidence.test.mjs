@@ -536,7 +536,7 @@ async function retirementWorld(t, answers = [], options) {
     approved: { contentHash, envelopeHash, logicalAddress, nonce } };
   return { ...seed, spy, get reads() { return reads; }, get db() { return w.db; }, unchanged,
     retire: (body = neverSigned, header) => send('retire', body, header),
-    events: () => w.delivery.events(deliveryId).map(({ createdAt, ...event }) => event),
+    events: () => w.delivery.events(deliveryId).map(({ seq, kind, body }) => ({ seq, kind, body })),
     append: (kind, body) => w.delivery.appendEvent({ deliveryId, kind, body }),
     put: () => send('journal', { token: seed.token, ...write(record) }),
     get: () => send('journal', { token: seed.token, op: 'get', lane }),
