@@ -159,7 +159,8 @@ test('a TP-1 transport whose binding carries the fixture chain identity makes ze
     const world = await tp1World(t);
     world.authority = () => json(authorityAnswer({ chainIdentity: DACS_STORAGE_ANCHOR_CHAIN_IDENTITY }));
     assert.deepEqual(await world.sign(), refused('tp1_identity_fixture'));
-    assert.deepEqual(await world.send(), refused('tp1_identity_fixture'));
+    assert.equal((await world.send()).error.code, 'held_for_review');
+    assert.equal(world.count('authority'), 1);
     nothingSignedOrRelayed(world);
   });
   await t.test('a bind answer with the fixture chain identity is refused before the transaction signature', async () => {
@@ -245,13 +246,13 @@ test('the first binding comes from the unsigned authority read, and no RPC authe
     const world = await tp1World(t);
     logDigests(t, world);
     const held = heldAuthority(world);
-    const sending = world.send();
+    const signing = world.sign();
     await held.requested;
     await settle();
     assert.deepEqual(world.log, ['authority']);
     held.answer(json(authorityAnswer()));
-    const answer = await sending;
-    assert.equal(answer.error.code, 'held_for_review');
+    const answer = await signing;
+    assert.equal(answer.error.code, 'tp1_effect_context_required');
     assert.deepEqual(world.log, ['authority']);
     const init = world.inits[0];
     assert.deepEqual([init.method, init.credentials, init.redirect, init.headers], ['GET', 'same-origin', 'error', undefined], 'the read is unsigned');
@@ -259,17 +260,17 @@ test('the first binding comes from the unsigned authority read, and no RPC authe
   await t.test('a refused first read returns its code with nothing signed or relayed', async (t) => {
     const world = await tp1World(t);
     world.authority = () => json({ error: 'tp1_authority_timeout' }, 409);
-    assert.deepEqual(await world.send(), refused('tp1_authority_timeout'));
+    assert.deepEqual(await world.sign(), refused('tp1_authority_timeout'));
     nothingSignedOrRelayed(world);
   });
   await t.test('a lock during the first read returns tp1_binding_required', async (t) => {
     const world = await tp1World(t);
     const held = heldAuthority(world);
-    const sending = world.send();
+    const signing = world.sign();
     await held.requested;
     world.session.lock();
     held.answer(json(authorityAnswer()));
-    assert.deepEqual(await sending, refused('tp1_binding_required'));
+    assert.deepEqual(await signing, refused('tp1_binding_required'));
     nothingSignedOrRelayed(world);
   });
   await t.test('a native readback waits for the first read and then reads once', async (t) => {
@@ -418,10 +419,12 @@ test('under an approved TP-1 transport the CREATE, a listing publication, a non-
     for (const method of ['addGithubIdentity', 'addTwitterIdentity', 'removeWeb2Identity']) assert.equal((await world.session.request({ method, params: ['test'] })).error.code, 'unsupported');
     nothingSignedOrRelayed(world);
   });
-  await t.test('with a failing authority read the CREATE returns the read\'s code', async (t) => {
+  await t.test('CREATE stays held without consulting a failing authority', async (t) => {
     const world = await tp1World(t);
     world.authority = () => json({ error: 'tp1_authority_failed' }, 409);
-    assert.deepEqual(await world.session.request({ method: 'sendTransaction', params: [{ kind: DACS_STORAGE_ANCHOR_KIND }] }), refused('tp1_authority_failed'));
+    const result = await world.session.request({ method: 'sendTransaction', params: [{ kind: DACS_STORAGE_ANCHOR_KIND }] });
+    assert.equal(result.error.code, 'held_for_review');
+    assert.deepEqual(world.log, []);
     nothingSignedOrRelayed(world);
   });
 });
@@ -558,6 +561,7 @@ test('the wallet classifies every request and records only effect signatures', a
   for (const tx of [...kinds.map((kind) => ({ kind })), { content: { type: 'native' } }, { content: { type: 'storageProgram' } }]) {
     assert.equal((await w.call('sendTransaction', tx)).error.code, 'held_for_review');
   }
+  assert.deepEqual(w.requests, []);
   const login = w.challenge('account-login');
   for (const message of ['plain', login.replace(location.origin, 'https://other.invalid'), login + '\npurpose: link-wallet']) {
     assert.equal((await w.call('sign', message)).error.code, 'tp1_effect_context_required');

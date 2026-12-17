@@ -34,7 +34,7 @@ test('a final stop withholds dispatch and a duplicate completion keeps its origi
   }
 });
 
-test('empty message and create histories are read only and malformed lanes refuse', async (t) => {
+test("readEffectHistory on a never-signed lane answers the named empty shape and writes nothing", async (t) => {
   const w = await messages(t);
   for (const lane of [w.lane, '["create","purchase"]']) {
     const before = w.indexedDB.committedRecords(lane);
@@ -51,7 +51,7 @@ test('empty message and create histories are read only and malformed lanes refus
   assert.ok(!JSON.stringify(data).includes('bytes'));
 });
 
-test('paired portal signatures and completion without an effect never sign or submit', { skip: chromeSkipReason() || false }, async (t) => {
+test("portal call sites under testnet-tp1: the identity-with-delegation, Agreement-with-anchor, broker-authentication and completion pairs sign nothing and post nothing", { skip: chromeSkipReason() || false }, async (t) => {
   const { page } = await openPortal(t, await testBrowser(t));
   let held = true;
   const posts = [];

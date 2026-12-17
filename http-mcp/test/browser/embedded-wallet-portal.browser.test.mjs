@@ -219,7 +219,7 @@ test('opt-in: a deliberate embedded choice survives later extension discovery; r
 
 import { openPortal, testBrowser } from '../helpers/portal-tp1.mjs';
 
-test('the mounted wallet refreshes approval and hands off one submission without retry', gate, async (t) => {
+test("the shipped purchase approval click dispatches once through the mounted embedded provider; the extension gate refuses before signing", gate, async (t) => {
   const browser = await testBrowser(t);
   for (const mode of ['approved', 'lost', 'refused', 'consumed', 'extension', 'simulated']) await t.test(mode, async (t) => {
     const { page, click, headers, log } = await openPortal(t, browser, { status: 'awaiting_approval' });

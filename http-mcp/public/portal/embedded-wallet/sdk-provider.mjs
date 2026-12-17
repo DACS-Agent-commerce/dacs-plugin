@@ -46,8 +46,7 @@
 //    refused session that answers every request but connect with its tp1_*
 //    code. An approved one reads the unsigned authority route before every
 //    signature and relay call. Effect signatures are committed before dispatch.
-//    Login and wallet link repeat the final checks without recording a lane.
-//    Transactions and identity writes remain held.
+//    Login and link skip recording. Transactions and identity writes stay held.
 //  - Network: the session's only network is its transport (the simulated
 //    relay, the pinned testnet, or the held testnet label).
 //  - Separately declared dacs-storage-anchor-create requests are offline-only:
@@ -973,6 +972,7 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
   async function resume(params, effect) {
     const lane = effectLane(params), [kind, , purpose, hash] = JSON.parse(lane);
     if (kind !== 'msg') throw new EmbeddedWalletError('held_for_review', HELD_MESSAGE);
+    await pin.ensure();
     const spec = messageEffect(effect, transport.pinVersion), { address, boundary } = live;
     if (purpose !== spec.purpose) throw refuse('eb_resume_not_allowed');
     await approved({ method: 'sign', address, message: 'Submit the retained signature for message hash ' + hash });
@@ -1141,9 +1141,9 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
   async function sendTransaction(params) {
     if (!Array.isArray(params) || params.length !== 1) throw new EmbeddedWalletError('invalid_params', 'sendTransaction expects params: [transaction]');
     const tx = params[0];
-    if (pin && (tx?.content?.type === 'native' || tx?.kind === DEVNET_AGREEMENT_STORAGE_KIND)) throw new EmbeddedWalletError('held_for_review', HELD_MESSAGE);
+    if (pin) throw new EmbeddedWalletError('held_for_review', HELD_MESSAGE);
     const sourceCreate=transport.devnetAgreement && (tx?.kind===DEVNET_AGREEMENT_STORAGE_KIND || (transport.devnetSettlement && tx?.kind===DEVNET_SETTLEMENT_STORAGE_KIND) || (transport.devnetDelivery && tx?.kind===DEVNET_DELIVERY_STORAGE_KIND) || (transport.devnetDemo && tx?.kind===DEVNET_DEMO_STORAGE_KIND));
-    if (transport.devnetNative && !sourceCreate && (tx?.kind === DACS_STORAGE_ANCHOR_KIND || tx?.content?.type !== 'native')) throw new EmbeddedWalletError('held_for_review',pin ? HELD_MESSAGE : 'the native-only source capability does not enable this CREATE, listing or identity write');
+    if (transport.devnetNative && !sourceCreate && (tx?.kind === DACS_STORAGE_ANCHOR_KIND || tx?.content?.type !== 'native')) throw new EmbeddedWalletError('held_for_review','the native-only source capability does not enable this CREATE, listing or identity write');
     if (tx?.kind === DACS_STORAGE_ANCHOR_KIND || sourceCreate) return storageProgramAnchor(tx);
     if (tx?.content?.type === 'storageProgram') return storageProgramCreate(tx);
     const { demos, address } = live;
@@ -1551,7 +1551,7 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
         }
         if (!live) throw new EmbeddedWalletError('locked', 'the wallet is locked');
         // Under a testnet pin nothing is prompted, signed or relayed before the authority reading admits the binding.
-        if (pin && ['sign', 'resumeEffect', 'getWeb2IdentityProofPayload', 'readNativeTransfer', 'sendTransaction'].includes(method)) await pin.ensure();
+        if (pin && ['sign', 'readNativeTransfer'].includes(method)) await pin.ensure();
         if(method === 'readNativeTransfer' && transport?.devnetNative) {
           if(!Array.isArray(params) || params.length !== 1 || !HASH.test(params[0]?.hash ?? '')) throw new EmbeddedWalletError('invalid_params','readNativeTransfer expects the retained public native hash');
           const { httpOk,result }=await postToNetworkBinding(transport.bindingUrl,{ headers:{ 'content-type':'application/json',...pin?.relayHeaders() },credentials:'same-origin',body:JSON.stringify({ phase:'readback',address:live.address,hash:params[0].hash }) }); if(!httpOk)throw new EmbeddedWalletError(result.error ?? 'readback_unavailable','native readback is unavailable; no resend is allowed');

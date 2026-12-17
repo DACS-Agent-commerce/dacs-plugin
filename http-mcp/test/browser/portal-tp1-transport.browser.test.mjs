@@ -106,9 +106,11 @@ test('the page repeats authority for login and holds proof requests', options, a
           await page.waitForFunction((count) => window.results.length === count, attempt);
           const { calls, results, events } = await log();
           assert.deepEqual(calls, Array(attempt).fill(method));
-          if (!code && method === proof) {
+          if (method === proof && profile === announced) {
+            assert.equal(results.at(-1).success, false);
             assert.equal(results.at(-1).error.code, 'unsupported');
-            assert.deepEqual(events, ['GET']);
+            assert.deepEqual(events, []);
+            assert.deepEqual(headers, []);
             continue;
           }
           assert.equal(results.at(-1).success, !code);
