@@ -80,7 +80,10 @@ export async function boundedJson(url, { method = 'POST', headers, body, maxByte
       text = new TextDecoder('utf-8', { fatal: true }).decode(buffer.subarray(0, used));
       json = JSON.parse(text);
     } catch (cause) { throw error('bounded_malformed', cause); }
-    if ((acceptText && !acceptText(text)) || accept(json, info) !== true) throw error('bounded_shape');
+    let accepted;
+    try { accepted = (!acceptText || acceptText(text)) && accept(json, info); }
+    catch (cause) { throw error('bounded_shape', cause); }
+    if (accepted !== true) throw error('bounded_shape');
     checkTime();
     return { status: info.status, json };
   }
@@ -98,10 +101,14 @@ export async function boundedJson(url, { method = 'POST', headers, body, maxByte
 
 /** Returns the promised result or rejects with bounded_timeout when the budget expires. */
 export async function withDeadline(promise, deadlineMs, clock = SYSTEM_CLOCK) {
+  const end = clock.now() + deadlineMs;
   const deadline = Promise.withResolvers();
   const cancel = clock.setTimer(() => deadline.reject(new BoundedHttpError('bounded_timeout')), deadlineMs);
-  try { return await Promise.race([promise, deadline.promise]); }
-  finally { cancel(); }
+  try {
+    const result = await Promise.race([promise, deadline.promise]);
+    if (clock.now() >= end) throw new BoundedHttpError('bounded_timeout');
+    return result;
+  } finally { cancel(); }
 }
 
 /** Retries transient read failures. Rejects the final failure or bounded_timeout at the aggregate deadline. */
@@ -114,8 +121,11 @@ export async function boundedRetry(attempt, { retries = 4, backoffCapMs = BACKOF
     } catch (error) {
       if (n >= retries || !(error instanceof BoundedHttpError) || !(error.code === 'bounded_network'
         || (error.code === 'bounded_status' && transient(error.status)))) throw error;
-      const delay = error.retryAfterMs ?? INITIAL_BACKOFF_MS * 2 ** n;
-      const wait = Math.min(delay, backoffCapMs, end - clock.now());
+      const remaining = end - clock.now();
+      if (remaining <= 0) break;
+      const delay = Number.isFinite(error.retryAfterMs) && error.retryAfterMs >= 0
+        ? error.retryAfterMs : INITIAL_BACKOFF_MS * 2 ** n;
+      const wait = Math.min(delay, backoffCapMs, remaining);
       await new Promise(resolve => { clock.setTimer(resolve, wait); });
     }
   }

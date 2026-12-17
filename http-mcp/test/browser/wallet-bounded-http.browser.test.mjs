@@ -135,3 +135,24 @@ test('the aggregate read deadline covers both backoff and an unfinished attempt'
     assert.equal(clock.pendingTimers(), 0);
   }
 });
+
+test('a late result cannot win when delivery of the deadline timer is delayed', async () => {
+  let now = 0;
+  const clock = { now: () => now, setTimer: () => () => {} };
+  const gate = createGate();
+  const outcome = withDeadline(gate.promise, 15, clock);
+  now = 15;
+  gate.open('late');
+  await assert.rejects(outcome, { code: 'bounded_timeout' });
+  await assert.rejects(boundedRetry(() => { now += 20; return 'late'; }, { clock, aggregateMs: 20 }),
+    { code: 'bounded_timeout' });
+});
+
+test('a body read failure preserves its status and a thrown shape check is not retried as a network error', async () => {
+  const cause = new Error('incomplete');
+  const body = new ReadableStream({ start(controller) { controller.error(cause); } });
+  await assert.rejects(read({ fetchImpl: () => new Response(body, { status: 504, headers: { 'Retry-After': '4' } }) }),
+    { code: 'bounded_network', cause, invoked: true, status: 504, retryAfterMs: 4000 });
+  await assert.rejects(read({ fetchImpl: () => Response.json({}), accept() { throw cause; } }),
+    { code: 'bounded_shape', cause, invoked: true, status: 200 });
+});

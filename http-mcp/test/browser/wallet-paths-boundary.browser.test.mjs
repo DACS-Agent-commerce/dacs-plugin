@@ -799,3 +799,20 @@ test('two tabs serialize CREATE journal work and refuse stale or foreign sign ha
     ['first sign', ['first', 'journal', 0], denied, denied, denied, 'first complete']);
   assert.deepEqual(await finish(second), ['second sign', ['second', 'journal', 0], 'second complete']);
 });
+
+test('a failed journal callback releases the wallet without signing and a fresh hold can run', async () => {
+  const w = transactionPass('create');
+  const nonceLane = JSON.stringify(['testnet', 'chain', 'wallet']);
+  let lock, stale;
+  await assert.rejects(w.boundary.transaction({ ...w.spec, sign(handle, journalLock) {
+    stale = handle;
+    lock = journalLock;
+    return journalLock(nonceLane, () => { throw Error('journal closed'); }, handle);
+  } }), /journal closed/);
+  assert.deepEqual(w.effects, []);
+  assert.deepEqual(w.rows(), []);
+  await assert.rejects(async () => lock(nonceLane, () => assert.fail('closed step ran'), stale), { code: 'tp1_fence_not_owned' });
+  const requests = w.locks.requests;
+  assert.equal(await lock(nonceLane, (...args) => args.length), 0);
+  assert.equal(w.locks.requests, requests + 1);
+});
