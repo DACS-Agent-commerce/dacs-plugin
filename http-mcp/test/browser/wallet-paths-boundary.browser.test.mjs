@@ -359,7 +359,7 @@ async function wallet(t, kind, { open = true, resume = false, profile = 'testnet
     w.indexedDB = w.indexedDB.restart();
     w.session = module.createSdkWalletSession({ DemosCtor: Recorded, validateMnemonic, transactionTransport,
       approve(prompt) { w.prompts.push(prompt); w.onConsent?.(); return true; }, anchorJournal: w.journal,
-      indexedDB: w.indexedDB, locks: createFakeLocks(), clock: createFakeClock() });
+      indexedDB: w.indexedDB, locks: open ? createFakeLocks() : undefined, clock: createFakeClock() });
     await w.session.importMnemonic(mnemonic);
     const sign = w.demos.crypto.sign.bind(w.demos.crypto);
     w.demos.crypto.sign = (...args) => { w.atInner?.(w.tx); return sign(...args); };

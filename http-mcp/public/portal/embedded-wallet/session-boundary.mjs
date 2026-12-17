@@ -14,7 +14,8 @@ export function connectionDigest(pin, transportRpcUrl, rpcUrl) {
 export function createSessionBoundary({ address, pin, readStopped, liveness, innerSigner, rpcUrl, transportRpcUrl,
   indexedDB, locks = globalThis.navigator?.locks, clock }) {
   const store = createDurableRecordStore({ indexedDB, locks });
-  const fence = createWalletFence({ walletId: address, locks, clock });
+  let fence;
+  const walletFence = () => fence ??= createWalletFence({ walletId: address, locks, clock });
   let active = false;
   async function callback(stage, work) {
     active = stage;
@@ -60,7 +61,7 @@ export function createSessionBoundary({ address, pin, readStopped, liveness, inn
         }
       },
     };
-    const pass = createDurableEffectBoundary({ indexedDB, locks, clock, fence, checks });
+    const pass = createDurableEffectBoundary({ indexedDB, locks, clock, fence: walletFence(), checks });
     if (transaction) {
       const stage = (name, before, transmit) => ({ name, send: (handle, saved) => callback(name, async () => {
         await before(Uint8Array.from(saved));
@@ -83,6 +84,6 @@ export function createSessionBoundary({ address, pin, readStopped, liveness, inn
     }
     return pass.runPass(request);
   }
-  return { transaction: spec => run(spec, false, true), replaceConnection: work => fence.replaceConnection(work),
+  return { transaction: spec => run(spec, false, true), replaceConnection: work => walletFence().replaceConnection(work),
     message: (spec) => run(spec, false), resume: (spec) => run(spec, true), history, inCallback: () => Boolean(active) };
 }
