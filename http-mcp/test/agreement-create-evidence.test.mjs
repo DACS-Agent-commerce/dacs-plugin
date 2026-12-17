@@ -266,8 +266,13 @@ test('a repeated wallet result after a lost answer returns the current count wit
   assert.deepEqual(w.events(), []);
 });
 
-async function killWriter({ w, h }, point) {
-  const child = fork(new URL('./helpers/create-evidence-world.mjs', import.meta.url), [], { stdio: ['ignore', 'ignore', 'inherit', 'ipc'] });
+async function killWriter({ w, h }, point, { otherBoot = false } = {}) {
+  const execArgv = otherBoot
+    ? [...process.execArgv, '--import', new URL('./helpers/other-boot.mjs', import.meta.url).href]
+    : process.execArgv;
+  const child = fork(new URL('./helpers/create-evidence-world.mjs', import.meta.url), [], {
+    execArgv, stdio: ['ignore', 'ignore', 'inherit', 'ipc'],
+  });
   const exit = once(child, 'exit');
   const message = once(child, 'message');
   child.send({ dir: h.dataDir, path: h.config.databasePath, point, id: w.id, body: point === 'projection' ? write(w.accepted) : w.report,
@@ -327,6 +332,37 @@ test('a live or unproven wallet lock prevents writes until its holder exits or a
   assert.equal(app.w.events().length, 2);
   journal.releaseAbandonedLock(lock);
   assert.deepEqual((await app.w.get()).record, app.w.pending);
+});
+
+test('a lock from another boot blocks repeated reads and writes until exact release lets a read repair the lane', async t => {
+  const app = await world(t), { w, h, ports, clock } = app;
+  await stored(w);
+  await killWriter(app, 'projection', { otherBoot: true });
+  const journal = openDurableWalletJournal({ path: w.journal().path, mode: 'open', lockTimeoutMs: 150 });
+  t.after(() => journal.close());
+  const origin = await mountEvidence(t, { ...ports, journal, now: clock.now, accounts: h.app.services.accounts });
+  const send = body => w.send('journal', body, w.capability, origin);
+  const get = { op: 'get', lane: w.lane };
+  const [lock] = journal.inspectLocks();
+  assert.equal(lock.key, w.key);
+  assert.equal(lock.holder, 'other-boot');
+  const events = w.events(), entries = await journal.entries();
+  assert.equal(events.length, 2);
+  assert.deepEqual(await w.current(), w.first);
+  for (let round = 0; round < 4; round++) {
+    for (const body of [get, write(w.first), write(w.accepted)]) {
+      await refused(send(body), 'journal_locked', 503);
+      assert.deepEqual(w.events(), events);
+      assert.deepEqual(await journal.entries(), entries);
+      assert.deepEqual(journal.inspectLocks(), [lock]);
+    }
+  }
+  assert.deepEqual(journal.releaseAbandonedLock(lock), { released: true, recordsChanged: 0 });
+  assert.deepEqual(await journal.entries(), entries);
+  assert.deepEqual(await send(get), { status: 200, record: w.pending });
+  assert.deepEqual(await w.current(), w.pending);
+  assert.deepEqual(w.events(), events);
+  assert.deepEqual(journal.inspectLocks(), []);
 });
 
 test('a receipt written under the lane lock survives delayed browser retries and repairs', async t => {
