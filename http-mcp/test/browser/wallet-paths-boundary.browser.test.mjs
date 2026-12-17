@@ -77,3 +77,599 @@ test('paired portal signatures and completion without an effect never sign or su
   assert.deepEqual(posts, ['request', 'identity', 'view', 'plan', 'request']);
   assert.equal(await page.evaluate(() => window.primitives), 0);
 });
+
+import { createSessionBoundary } from '../../public/portal/embedded-wallet/session-boundary.mjs';
+import { createInnerSigner } from '../../public/portal/embedded-wallet/inner-signer.mjs';
+import { createFakeIndexedDb } from '../helpers/indexeddb-double.mjs';
+import { createFakeClock, createFakeLocks, settle } from '../helpers/wallet-fence-doubles.mjs';
+
+function transactionPass(kind = 'pay') {
+  const identity = { operationId: 'purchase', approvalRevision: 'terms', pinVersion: 'original' };
+  const lane = JSON.stringify(kind === 'pay' ? [kind, 'purchase', 1] : [kind, 'purchase']);
+  const w = { clock: createFakeClock(), locks: createFakeLocks(), indexedDB: createFakeIndexedDb(),
+    digest: 'binding', effects: [], reads: 0, stopped: false, approved: true };
+  const innerSigner = createInnerSigner({ profile: 'testnet-tp1' });
+  const result = { signature: new Uint8Array(64) };
+  const demos = { crypto: { sign() { w.effects.push('sign'); return result; } } };
+  innerSigner.install(demos);
+  w.open = () => createSessionBoundary({ ...w, address: 'wallet', innerSigner, readStopped: () => w.stopped,
+    pin: { digest: () => w.digest, refresh: () => w.read?.(++w.reads) }, rpcUrl: () => 'relay', transportRpcUrl: 'relay', liveness: () => true });
+  w.boundary = w.open();
+  w.rows = () => w.indexedDB.committedRecords(lane);
+  w.spec = { identity, lane, approval: () => w.approved || 'approval_consumed',
+    async sign(arm) {
+      assert.equal(w.boundary.inCallback(), true);
+      const tx = { hash: 'digest', content: {} };
+      arm({ tx, signatureText: () => tx.hash, check: () => true });
+      const received = await demos.crypto.sign('ed25519', new TextEncoder().encode(tx.hash));
+      assert.equal(received, result);
+      tx.signature = { type: 'ed25519', data: '0x' + Buffer.from(received.signature).toString('hex') };
+      return tx;
+    },
+    beforeConfirm() { assert.equal(w.boundary.inCallback(), true); },
+    confirm() { w.effects.push('confirm'); },
+    beforeBroadcast() { assert.equal(w.boundary.inCallback(), true); },
+    broadcast() { w.effects.push('broadcast'); },
+  };
+  w.run = () => w.boundary.transaction(w.spec);
+  w.reopen = async () => {
+    const saved = w.rows(), effects = [...w.effects];
+    w.indexedDB = w.indexedDB.restart();
+    w.locks = createFakeLocks();
+    const next = w.open();
+    assert.equal((await next.history(lane)).records.length, saved.length);
+    await assert.rejects(next.resume(w.spec), { code: 'signed_relay_recovery_unavailable' });
+    assert.deepEqual(w.rows(), saved);
+    assert.deepEqual(w.effects, effects);
+  };
+  return w;
+}
+
+test('a binding change holds the signed CREATE before broadcast', async () => {
+  const w = transactionPass('create');
+  w.spec.confirm = () => { w.effects.push('confirm'); w.digest = 'other'; };
+  await assert.rejects(w.run(), { code: 'tp1_local_binding_changed' });
+  assert.deepEqual(w.effects, ['sign', 'confirm']);
+  assert.deepEqual(w.rows().map(r => r.kind), ['signed', 'confirm-started', 'confirm-acknowledged', 'signed-held']);
+  await w.reopen();
+});
+
+test('an older pin leaves a retained transaction readable but never reusable', async () => {
+  const w = transactionPass();
+  await w.run();
+  w.spec.identity.pinVersion = 'replacement';
+  assert.equal((await w.open().history(w.spec.lane)).identity.pinVersion, 'original');
+  await w.reopen();
+});
+
+test('a second purchase waiting ten seconds for the wallet fence times out without signing', async () => {
+  const w = transactionPass(), hold = Promise.withResolvers();
+  const first = w.open().replaceConnection(() => hold.promise);
+  w.spec.identity.operationId = 'second';
+  w.spec.lane = JSON.stringify(['pay', 'second', 1]);
+  const attempt = w.run();
+  await settle();
+  w.clock.advance(10_000);
+  await assert.rejects(attempt, { code: 'tp1_fence_timeout' });
+  hold.resolve();
+  await first;
+  assert.deepEqual(w.effects, []);
+});
+
+test('reconnecting while a transaction awaits authority invalidates its generation', async () => {
+  const w = transactionPass();
+  w.read = n => n === 1 && w.boundary.replaceConnection(() => {});
+  await assert.rejects(w.run(), { code: 'tp1_local_binding_changed' });
+  assert.deepEqual(w.effects, []);
+});
+
+test('stop and approval changes at the final authority read prevent signing or sending', async () => {
+  for (const at of [3, 5, 7]) for (const stop of [true, false]) {
+    const w = transactionPass();
+    w.read = n => { if (n === at) { w.stopped = stop; w.approved = stop; } };
+    await assert.rejects(w.run(), { code: stop ? 'writes_stopped' : 'approval_consumed' });
+    assert.deepEqual(w.effects, ['sign', 'confirm'].slice(0, (at - 3) / 2));
+    assert.equal(w.boundary.inCallback(), false);
+  }
+});
+
+test('a stopped payment remains held after reload and clearing the stop cannot send it', async () => {
+  const w = transactionPass();
+  const sign = w.spec.sign;
+  w.spec.sign = async arm => { const tx = await sign(arm); w.stopped = true; return tx; };
+  await assert.rejects(w.run(), { code: 'writes_stopped' });
+  assert.equal(w.rows().at(-1).kind, 'signed-held');
+  await w.reopen();
+  w.stopped = false;
+  await w.reopen();
+  await assert.rejects(w.run(), { code: 'eb_lane_not_empty' });
+  assert.deepEqual(w.effects, ['sign']);
+});
+
+test('a cut or failed commit before signature persistence sends nothing', async () => {
+  for (const cut of [true, false]) {
+    const w = transactionPass();
+    const signed = rows => rows[0]?.kind === 'signed';
+    if (cut) {
+      w.indexedDB.cutAt(signed, 'before');
+      void w.run();
+      await settle();
+      assert.equal(w.indexedDB.dead, true);
+    } else {
+      w.indexedDB.abortAt(signed, Error('write failed'));
+      await assert.rejects(w.run(), { code: 'eb_persist_failed' });
+    }
+    assert.deepEqual(w.indexedDB.restart().committedRecords(w.spec.lane), []);
+    assert.deepEqual(w.effects, ['sign']);
+  }
+});
+
+test('interrupted transaction stages never transmit again on restart', async () => {
+  const steps = ['signed', 'confirm-started', 'confirm-acknowledged', 'broadcast-started', 'broadcast-acknowledged'];
+  for (const [index, stage] of steps.entries()) for (const when of stage.endsWith('acknowledged') ? ['before', 'after'] : ['after']) {
+    const w = transactionPass();
+    w.indexedDB.cutAt(rows => rows[0]?.kind === stage, when);
+    void w.run();
+    await settle();
+    assert.equal(w.indexedDB.dead, true);
+    assert.equal(w.rows().at(-1).kind, steps[index - Number(when === 'before')]);
+    assert.deepEqual(w.effects, ['sign', 'confirm', 'broadcast'].slice(0, 1 + Math.floor(index / 2)));
+    await w.reopen();
+  }
+});
+
+test('lost confirmation and broadcast answers close their stages without retry', async () => {
+  for (const stage of ['confirm', 'broadcast']) {
+    const w = transactionPass(), cause = Error('lost');
+    w.spec[stage] = () => { w.effects.push(stage); throw cause; };
+    const { outcomes } = await w.run();
+    assert.equal(outcomes.at(-1).cause, cause);
+    assert.equal(w.rows().at(-1).kind, stage + '-unknown');
+    assert.deepEqual(w.effects, stage === 'confirm' ? ['sign', 'confirm'] : ['sign', 'confirm', 'broadcast']);
+    await w.reopen();
+  }
+});
+
+import { readFile } from 'node:fs/promises';
+import { authority, payment } from '../helpers/portal-tp1.mjs';
+import { anchorRequest, memoryAnchorJournal, FIXTURE_IDENTITY, digest } from '../helpers/dacs-storage-anchor-wallet-fixture.mjs';
+import { canonicalValue } from '../../public/portal/embedded-wallet/canonical-value.mjs';
+import { MAX_SIGNED_BYTES } from '../../public/portal/embedded-wallet/effect-records.mjs';
+
+const assets = new URL('../../public/portal/embedded-wallet/', import.meta.url);
+const { Demos, validateMnemonic } = await import(new URL('demos-runtime.mjs', assets));
+const source = await readFile(new URL('sdk-provider.mjs', assets), 'utf8');
+const held = "throw new EmbeddedWalletError('held_for_review', HELD_MESSAGE);";
+const sendGuard = "if (pin && (tx?.content?.type === 'native' || tx?.kind === DEVNET_AGREEMENT_STORAGE_KIND)) " + held;
+const resumeGuard = "if (kind !== 'msg') " + held;
+
+async function provider(open, resume) {
+  if (!open) return import(new URL('sdk-provider.mjs', assets));
+  let body = source;
+  for (const guard of resume ? [sendGuard, resumeGuard] : [sendGuard]) {
+    assert.equal(body.split(guard).length, 2);
+    body = body.replace(guard, '');
+  }
+  body = body.replaceAll("from './", "from '" + assets.href);
+  return import('data:text/javascript;base64,' + Buffer.from(body).toString('base64'));
+}
+
+async function agreement(buyer, binding) {
+  const seller = new Demos();
+  await seller.connectWallet(seller.newMnemonic(), { algorithm: 'ed25519' });
+  const parties = [buyer, seller].map((wallet, i) => ({
+    role: i ? 'seller' : 'buyer', primaryClaim: 'did:demos:agent:' + wallet.getAddress().slice(2),
+  }));
+  const artifact = { payeeBoundAgreementVersion: '1', derivedFromPattern: 'fixed-price', jobId: '0'.repeat(26), parties,
+    terms: { price: { currency: 'DEM', amount: '2.5' }, rail: { railId: 'demos-native:DEM', railVersion: 1 },
+      payoutBindings: [{ payeeAddress: seller.getAddress(), phaseIndex: 2, railId: 'demos-native:DEM' }] } };
+  const message = 'dacs-payee-bound-agreement:v1:' + digest(canonicalValue(artifact));
+  artifact.signatures = await Promise.all([buyer, seller].map(async (wallet, i) => ({
+    party: parties[i].primaryClaim, algorithm: 'ed25519',
+    value: Buffer.from((await wallet.signMessage(message)).data.replace(/^0x/, ''), 'hex').toString('base64url'),
+  })));
+  const request = anchorRequest(buyer.getAddress(), binding.network, { artifact, artifactKind: 'Agreement', logicalAddress: 'dacs3:agreement:' + artifact.jobId });
+  request.kind = 'devnet-agreement-storage-create';
+  request.profile = 'devnet-agreement';
+  request.transaction.content.chainIdentity = binding.chainIdentity;
+  request.transaction.content.data[1].metadata.networkBinding = binding;
+  return request;
+}
+
+async function wallet(t, kind, { open = true, resume = false, profile = 'testnet-tp1' } = {}) {
+  const tp = profile === 'testnet-tp1', simulated = profile === 'simulated-loopback';
+  const module = await provider(tp && open, resume);
+  const pin = transport(location.origin), network = tp ? pin.network : 'devnet-test';
+  const binding = { source: 'devnet-agreement-transport/v1', bindingVersion: 'dacs-demos-network-binding/v1',
+    network, chainIdentity: tp ? pin.chainIdentity : FIXTURE_IDENTITY, pinVersion: pin.pinVersion,
+    endpoint: 'https://node.invalid/', bindingId: 'b'.repeat(64), transportAuthority: 'TEST-authority' };
+  const transactionTransport = tp ? pin : simulated ? { profile, network, rpcUrl: location.origin + '/portal/api/wallet-rpc' }
+    : module.createDevnetAgreementWalletTransport({ profile, network, rpcUrl: pin.rpcUrl, bindingUrl: pin.bindingUrl, transportBinding: binding });
+  const buyer = new Demos(), mnemonic = buyer.newMnemonic();
+  await buyer.connectWallet(mnemonic, { algorithm: 'ed25519' });
+  const address = buyer.getAddress(), create = kind === 'create';
+  const request = simulated ? anchorRequest(address, network) : create ? await agreement(buyer, binding) : payment(address);
+  const lane = JSON.stringify(create ? [kind, 'purchase'] : [kind, 'purchase', 1]);
+  const journal = memoryAnchorJournal(), nonceLane = JSON.stringify([network, binding.chainIdentity, address]);
+  const w = { binding, request, journal, lane, nonceLane, events: [], prompts: [], inputs: [], confirms: [], reads: 0,
+    indexedDB: createFakeIndexedDb(), fee: { networkFee: 2, rpcFee: 3 },
+    network: { chainId: 7, simulated, chainIdentity: binding.chainIdentity, forks: { osDenomination: { activated: true }, signatureDomain: { activated: false } } } };
+  w.rows = () => w.indexedDB.committedRecords(lane);
+  const fetch = t.mock.method(globalThis, 'fetch', async (url, init) => {
+    if (url === '/portal/api/stop-state') return Response.json({ stopped: Boolean(w.stopped) });
+    if (String(url) === pin.authorityUrl) {
+      w.onRead?.(++w.reads);
+      return Response.json(authority(w.changed ? { network: 'changed' } : {}));
+    }
+    assert.equal(String(url), pin.bindingUrl);
+    const { phase } = JSON.parse(init.body);
+    w.events.push(phase);
+    return Response.json(w.phase?.(phase) ?? { binding, leaseId: 'lease' });
+  });
+  w.restore = () => fetch.mock.restore();
+  class Recorded extends Demos {
+    async connectWallet(...args) {
+      await super.connectWallet(...args);
+      w.demos = this;
+      const primitive = this.crypto.sign.bind(this.crypto);
+      this.crypto.sign = (...args) => { w.inputs.push(Buffer.from(args[1]).toString()); return primitive(...args); };
+    }
+    async signMessage(message, options) {
+      assert.equal(options.raw, true);
+      return { type: 'ed25519', data: '00'.repeat(64) };
+    }
+    async connect(url) { this.rpc_url = url; }
+    async nodeCall(name) {
+      if (name === 'getAddressNonce') return w.nonce ?? 0;
+      if (name === 'getNetworkParameters') return w.fee;
+      assert.equal(name, 'getNetworkInfo');
+      w.events.push('network');
+      return structuredClone(w.network);
+    }
+    async getNetworkInfo() { return w.answer ? w.answer() : this.nodeCall('getNetworkInfo'); }
+    async sign(tx, options) {
+      w.events.push('sign');
+      w.tx = tx;
+      const signed = await super.sign(tx, options);
+      w.signed = structuredClone(signed);
+      w.afterSign?.(signed);
+      return signed;
+    }
+    async confirm(tx) {
+      w.events.push('confirm');
+      w.confirms.push({ tx: JSON.stringify(tx), rows: w.rows() });
+      const transaction = structuredClone(tx);
+      w.confirm?.(transaction);
+      return { result: 200, response: { data: { valid: true, transaction } } };
+    }
+    async broadcast(validity) {
+      w.events.push('send');
+      w.sent = validity.response.data.transaction;
+      return w.lost ? null : { result: 200 };
+    }
+  }
+  w.reload = async () => {
+    w.session?.lock();
+    w.indexedDB = w.indexedDB.restart();
+    w.session = module.createSdkWalletSession({ DemosCtor: Recorded, validateMnemonic, transactionTransport,
+      approve(prompt) { w.prompts.push(prompt); w.onConsent?.(); return true; }, anchorJournal: journal,
+      indexedDB: w.indexedDB, locks: createFakeLocks(), clock: createFakeClock() });
+    await w.session.importMnemonic(mnemonic);
+    const sign = w.demos.crypto.sign.bind(w.demos.crypto);
+    w.demos.crypto.sign = (...args) => { w.atInner?.(w.tx); return sign(...args); };
+  };
+  await w.reload();
+  const effect = { operationId: 'purchase', approval: () => false };
+  w.send = (options = effect) => w.session.request({ method: 'sendTransaction', params: [request], effect: options });
+  w.resume = () => w.session.request({ method: 'resumeEffect', params: [{ lane }], effect: { ...effect, approval: () => true } });
+  return w;
+}
+
+test('the shipped wallet holds transactions and their resumes before consent', async (t) => {
+  assert.doesNotMatch(source, /allowTp1Transactions|armNestedRuntime/);
+  for (const kind of ['pay', 'create']) {
+    const w = await wallet(t, kind, { open: false });
+    for (const result of [await w.send(), await w.resume()]) {
+      assert.equal(result.error.code, 'held_for_review');
+      assert.match(result.error.message, /The external security review is on hold\./);
+    }
+    assert.deepEqual([w.events, w.inputs, w.prompts, w.rows()], [[], [], [], []]);
+    w.restore();
+  }
+});
+
+function checkStages(w, result) {
+  assert.equal(result.success, true, JSON.stringify(result.error));
+  assert.equal(result.data.hash, w.signed.hash);
+  assert.deepEqual(w.events.filter(e => e !== 'network'), ['bind', 'signature', 'sign', 'confirm', 'broadcast', 'send', 'release']);
+  assert.deepEqual(w.rows().map(r => r.kind), ['signed', 'confirm-started', 'confirm-acknowledged', 'broadcast-started', 'broadcast-acknowledged']);
+  const { rows, tx } = w.confirms[0];
+  assert.deepEqual(rows.map(r => r.kind), ['signed', 'confirm-started']);
+  assert.match(rows[0].approvalRevision, /^[a-f0-9]{64}$/);
+  assert.equal(Buffer.from(rows[0].bytes).toString(), tx);
+  assert.equal(tx, JSON.stringify(w.signed));
+  assert.deepEqual(w.sent, w.signed);
+}
+
+test('native payment commits the approved signed transfer before confirming and broadcasts once', async (t) => {
+  const w = await wallet(t, 'pay');
+  assert.equal((await w.send({})).error.code, 'tp1_effect_context_required');
+  checkStages(w, await w.send());
+  assert.equal(w.prompts[0].content.to, w.request.content.to);
+  assert.equal(w.prompts[0].content.debit.totalDem, '8.5');
+  assert.equal((await w.send()).error.code, 'eb_lane_not_empty');
+  assert.equal(w.inputs.length, 1);
+});
+
+test('Agreement CREATE commits the immutable operation before confirm and journals before broadcast', async (t) => {
+  const w = await wallet(t, 'create');
+  const get = w.journal.get;
+  w.journal.get = key => { assert.equal(key, w.nonceLane); w.events.push(get(key)?.stage ?? 'empty'); return get(key); };
+  const result = await w.send();
+  assert.ok(w.events.indexOf('empty') < w.events.indexOf('sign'));
+  assert.deepEqual(w.events.slice(-3), ['broadcast-started', 'send', 'release']);
+  w.events = w.events.filter(e => !['broadcast-started', 'empty'].includes(e));
+  checkStages(w, result);
+  assert.equal(get(w.nonceLane).stage, 'broadcast-accepted');
+  assert.equal(w.prompts[0].content.chainIdentity, w.binding.chainIdentity);
+  assert.equal(w.prompts[0].content.debit.totalDem, '7');
+  assert.equal(w.prompts[0].content.exactCreate, JSON.stringify(w.signed.content.data[1]));
+  assert.ok(w.events.lastIndexOf('network') < w.events.indexOf('confirm'));
+});
+
+test('transaction consent shows the review hold and only checked payment and binding fields', async (t) => {
+  for (const kind of ['create', 'pay']) {
+    const w = await wallet(t, kind);
+    const result = await w.send({ operationId: 'purchase', purpose: 'untrusted text', approval: () => false });
+    assert.equal(result.success, true, JSON.stringify(result.error));
+    assert.match(w.prompts[0].purpose, /The external security review is on hold\./);
+    assert.doesNotMatch(JSON.stringify(w.prompts), /untrusted text/);
+    assert.equal(w.prompts[0].content.networkBinding.chainIdentity, w.binding.chainIdentity);
+    w.restore();
+  }
+});
+
+test('a retained transaction refuses recovery without binding, signing or transmitting again', async (t) => {
+  for (const kind of ['pay', 'create']) {
+    const w = await wallet(t, kind, { resume: true });
+    w.lost = true;
+    const result = await w.send();
+    assert.equal(result.error.code, 'outcome_unknown');
+    assert.deepEqual(result.data, { hash: w.signed.hash, nonce: 1 });
+    const records = w.rows(), effects = [...w.events];
+    for (const reload of [false, true]) {
+      if (reload) await w.reload();
+      assert.equal((await w.resume()).error.code, 'signed_relay_recovery_unavailable');
+      assert.deepEqual(w.rows(), records);
+      assert.deepEqual(w.events, effects);
+      assert.equal(w.inputs.length, 1);
+      assert.equal(w.prompts.length, 1);
+    }
+    w.restore();
+  }
+});
+
+test('both existing CREATE transports finish network checks before confirmation and respect the nonce journal', async (t) => {
+  for (const profile of ['simulated-loopback', 'devnet-agreement']) {
+    const w = await wallet(t, 'create', { profile });
+    const previous = { hash: 'retained', nonce: 1, stage: 'broadcast-started' };
+    w.journal.put(w.nonceLane, previous);
+    const refused = await w.send();
+    assert.equal(refused.error.code, 'outcome_unknown');
+    assert.deepEqual(refused.data, { hash: previous.hash, nonce: 1 });
+    assert.ok(!w.events.includes('sign'));
+    w.journal.put(w.nonceLane, { ...previous, stage: 'broadcast-accepted' });
+    const result = await w.send();
+    assert.equal(result.success, true, JSON.stringify(result.error));
+    assert.ok(w.events.lastIndexOf('network') > w.events.indexOf('sign'));
+    assert.ok(w.events.lastIndexOf('network') < w.events.indexOf('confirm'));
+    assert.ok(w.events.indexOf('confirm') < w.events.indexOf('send'));
+    w.restore();
+  }
+});
+
+test('a different CREATE network or fork withholds confirmation and changed confirmation evidence prevents broadcast', async (t) => {
+  for (const field of ['simulated', 'chainId', 'chainIdentity', 'osDenomination', 'signatureDomain', 'signature']) {
+    const w = await wallet(t, 'create');
+    if (field === 'signature') w.confirm = tx => { tx.signature.data = ''; };
+    else w.afterSign = () => {
+      if (field in w.network.forks) w.network.forks[field].activated = !w.network.forks[field].activated;
+      else w.network[field] = 'changed';
+    };
+    const invoked = field === 'signature';
+    assert.equal((await w.send()).error.code, invoked ? 'confirm_rejected' : 'payload_mismatch');
+    assert.equal(w.rows().at(-1).kind, invoked ? 'confirm-unknown' : 'confirm-withheld');
+    assert.equal(w.confirms.length, Number(invoked));
+    assert.equal(w.sent, undefined);
+    w.restore();
+  }
+});
+
+test('an uncertain journal write withholds CREATE and prevents another signature', async (t) => {
+  const w = await wallet(t, 'create'), put = w.journal.put;
+  w.journal.put = (key, value) => put(key, { ...value, extra: true });
+  assert.equal((await w.send()).error.code, 'journal_error');
+  assert.equal(w.rows().at(-1).kind, 'broadcast-withheld');
+  assert.equal(w.sent, undefined);
+  await w.reload();
+  const refused = await w.send({ operationId: 'other' });
+  assert.equal(refused.error.code, 'outcome_unknown');
+  assert.deepEqual(refused.data, { hash: w.signed.hash, nonce: 1 });
+  assert.equal(w.events.filter(e => e === 'sign').length, 1);
+});
+
+test('a failed acceptance write keeps the issued nonce after reload', async (t) => {
+  const w = await wallet(t, 'create'), put = w.journal.put;
+  w.journal.put = (key, value) => {
+    if (value.stage === 'broadcast-accepted') throw Error('unavailable');
+    put(key, value);
+  };
+  assert.equal((await w.send()).error.code, 'outcome_unknown');
+  assert.equal(w.journal.get(w.nonceLane).stage, 'broadcast-started');
+  await w.reload();
+  assert.equal((await w.send({ operationId: 'other' })).error.code, 'outcome_unknown');
+  assert.equal(w.events.filter(e => e === 'send').length, 1);
+});
+
+test('a lost lease release cannot replace the payment result or cause a retry', async (t) => {
+  const w = await wallet(t, 'pay', { resume: true });
+  w.phase = phase => { if (phase === 'release') throw Error('lost'); };
+  checkStages(w, await w.send());
+  await w.reload();
+  assert.equal((await w.resume()).error.code, 'signed_relay_recovery_unavailable');
+  assert.equal(w.confirms.length, 1);
+});
+
+test('the wallet refuses a changed binding, stale nonce or changed fee before asking the SDK to sign', async (t) => {
+  for (const kind of ['create', 'pay']) for (const change of ['binding', 'nonce', 'fee']) {
+    const w = await wallet(t, kind);
+    w.onConsent = () => {
+      if (change === 'nonce') w.nonce = 1;
+      if (change === 'fee') w.fee.rpcFee++;
+      if (change === 'binding') w.phase = () => ({ binding: { ...w.binding, endpoint: 'https://other.invalid/' } });
+    };
+    assert.equal((await w.send()).success, false);
+    assert.equal(w.prompts.length, 1);
+    assert.equal(w.events.includes('sign'), false);
+    assert.deepEqual(w.rows(), []);
+    w.restore();
+  }
+});
+
+test('the CREATE plan accepts only the pinned Agreement and caps the complete write debit', async (t) => {
+  for (const change of ['kind', 'extra', 'identity', 'binding', 'over', 'limit']) {
+    const w = await wallet(t, 'create');
+    const c = w.request.transaction.content;
+    if (change === 'kind') w.request.artifactKind = 'Deliverable';
+    if (change === 'extra') w.request.extra = true;
+    if (change === 'identity') c.chainIdentity = 'other';
+    if (change === 'binding') c.data[1].metadata.networkBinding = { ...w.binding, bindingId: 'a'.repeat(64) };
+    w.fee.networkFee = change === 'over' ? 46 : 45;
+    const result = await w.send();
+    assert.equal(result.success, change === 'limit', change);
+    assert.equal(w.inputs.length, Number(change === 'limit'));
+    w.restore();
+  }
+});
+
+test('the runtime repeats wallet checks after each transaction preparation await', async (t) => {
+  for (const kind of ['pay', 'create']) for (const point of ['identity', 'edits', 'parameters', 'fork']) {
+    const w = await wallet(t, kind);
+    const demos = w.demos;
+    let reached = false;
+    const target = point === 'identity' ? demos.crypto : demos;
+    const method = { identity: 'getIdentity', edits: '_getNetworkParametersCached', parameters: '_isPostForkCached', fork: '_isSignatureDomainActiveCached' }[point];
+    const original = target[method].bind(target);
+    target[method] = async (...args) => {
+      if (w.tx) {
+        reached = true;
+        if (point === 'edits') assert.ok(w.tx.content.gcr_edits);
+        if (point === 'parameters') demos.rpc_url = 'foreign';
+        else w.stopped = true;
+      }
+      return original(...args);
+    };
+    const result = await w.send();
+    assert.equal(reached, true, point);
+    assert.equal(result.success, false);
+    assert.deepEqual(w.inputs, []);
+    w.restore();
+  }
+});
+
+test('final stop or authority changes block each transaction signer and transmitter', async (t) => {
+  for (const kind of ['pay', 'create']) for (const stage of ['sign', 'confirm', 'broadcast']) for (const stop of [true, false]) {
+    const w = await wallet(t, kind);
+    w.onRead = () => {
+      if (stage === 'sign' ? w.tx : w.rows().at(-1)?.kind === stage + '-started') {
+        w.stopped = stop;
+        w.changed = !stop;
+      }
+    };
+    const result = await w.send();
+    assert.equal(result.error.code, stop ? 'writes_stopped' : 'tp1_identity_unapproved');
+    assert.equal(w.inputs.length, Number(stage !== 'sign'));
+    assert.equal(w.confirms.length, Number(stage === 'broadcast'));
+    assert.equal(w.sent, undefined);
+    w.restore();
+  }
+});
+
+test('changed consent fields, edits and fees stop both transactions before the primitive', async (t) => {
+  for (const kind of ['pay', 'create']) for (const change of ['amount', 'recipient', 'fee', 'edits', 'nonce', 'owner', 'operation']) {
+    const w = await wallet(t, kind);
+    w.atInner = ({ content: c }) => {
+      if (change === 'amount') c.amount = '1';
+      if (change === 'recipient') c.to = w.demos.getAddress();
+      if (change === 'fee') c.transaction_fee.rpc_fee = '99999999999';
+      if (change === 'edits') c.gcr_edits = [];
+      if (change === 'nonce') c.nonce++;
+      if (change === 'owner') c.from = 'other';
+      if (change === 'operation') c.data[1].extra = true;
+    };
+    assert.equal((await w.send()).success, false, change);
+    assert.equal(w.prompts.length, 1);
+    assert.ok(w.events.includes('sign'));
+    assert.deepEqual(w.inputs, [], change);
+    w.restore();
+  }
+});
+
+test('only an explicit node fork answer can authorize the runtime transaction bytes', async (t) => {
+  for (const variant of ['active', 'inactive', 'unsafe', 'missing', 'absent', 'malformed', 'failed', 'unread', 'scalar']) {
+    const w = await wallet(t, 'pay');
+    const answer = structuredClone(w.network);
+    if (variant === 'active' || variant === 'unsafe') answer.forks.signatureDomain.activated = true;
+    if (variant === 'unsafe') answer.chainId = Number.MAX_SAFE_INTEGER + 1;
+    if (variant === 'missing') delete answer.forks;
+    if (variant === 'absent') delete answer.forks.signatureDomain;
+    if (variant === 'malformed') answer.forks.signatureDomain.activated = 1;
+    if (variant === 'unread') {
+      w.demos._isPostForkCached = async () => true;
+      w.demos._chainIdCached = async () => 7;
+      w.demos._isSignatureDomainActiveCached = async () => false;
+    }
+    let reads = 0;
+    w.answer = async () => {
+      reads++;
+      await settle();
+      if (variant === 'failed') throw Error('unreadable');
+      return variant === 'scalar' ? 1 : answer;
+    };
+    const result = await w.send();
+    const allowed = ['active', 'inactive'].includes(variant);
+    assert.equal(result.success, allowed, variant);
+    assert.equal(reads, Number(variant !== 'unread'));
+    if (allowed) {
+      checkStages(w, result);
+      assert.deepEqual(w.inputs, [(variant === 'active' ? 'demos-tx:v1:7:' : '') + w.signed.hash]);
+    } else assert.deepEqual(w.inputs, []);
+    w.restore();
+  }
+});
+
+test('a chain already seen active cannot return to bare hash signing', async (t) => {
+  const w = await wallet(t, 'pay');
+  w.network.forks.signatureDomain.activated = true;
+  await w.demos.getNetworkInfo();
+  w.network.forks.signatureDomain.activated = false;
+  assert.equal((await w.send()).success, false);
+  assert.ok(w.events.includes('sign'));
+  assert.deepEqual(w.inputs, []);
+});
+
+test('the signed artifact byte limit is checked before invoking the primitive', async (t) => {
+  for (const offset of [-1, 1]) {
+    const w = await wallet(t, 'pay');
+    w.atInner = tx => {
+      const expected = { ...tx, signature: { type: 'ed25519', data: '0x' + '0'.repeat(128) }, padding: '' };
+      tx.padding = 'a'.repeat(MAX_SIGNED_BYTES + offset - Buffer.byteLength(JSON.stringify(expected)));
+    };
+    await w.send();
+    assert.equal(w.inputs.length, Number(offset < 0));
+    if (offset < 0) assert.equal(w.rows()[0].bytes.length, MAX_SIGNED_BYTES - 1);
+    else assert.deepEqual(w.rows(), []);
+    assert.deepEqual(w.confirms, []);
+    w.restore();
+  }
+});
