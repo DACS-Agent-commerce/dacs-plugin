@@ -31,7 +31,7 @@ const { PUBLIC_ORIGIN, openHeldTransport, startRelay, testClock } = await import
 const { network, chainIdentity, pinVersion } = TP1_APPROVED_IDENTITY_RECORD;
 const AUTHORITY_MEMBERS = ['chainIdentity', 'network', 'observedAt', 'pinVersion', 'profile', 'recordDigest'];
 const PROFILE_PATH = '/portal/api/embedded-wallet/profile';
-const T0 = 1_800_000_000_000;
+const NOW_MS = 1_800_000_000_000;
 const logger = createLogger({ level: 'error', sink: () => {} });
 
 /** The real loadConfig result for testnet-tp1 over NODE_ORIGIN, with `publicOrigin` as the public origin. */
@@ -58,7 +58,7 @@ async function getJson(url, init = {}) {
 }
 
 /** The authority router alone over `readAuthority`, with a limit of `limit` requests a minute and the clock `clock`. */
-async function authorityRoute(t, readAuthority, { limit = 100, clock = testClock(T0), maxAgeMs = TP1_AUTHORITY_MAX_AGE_MS } = {}) {
+async function authorityRoute(t, readAuthority, { limit = 100, clock = testClock(NOW_MS), maxAgeMs = TP1_AUTHORITY_MAX_AGE_MS } = {}) {
   const app = express();
   app.use(createTp1AuthorityRouter({ config: { publicOrigin: PUBLIC_ORIGIN }, readAuthority, limiter: createRateLimiter({ limit, windowMs: 60_000, now: clock.now }),
     logger, maxAgeMs, now: clock.now }));
@@ -78,10 +78,10 @@ const coded = (code) => Object.assign(new Error(code), { code });
 test('the authority route answers the fixed shape unsigned and same-origin, is rate-limited, maps a failing binding to its tp1 code, creates no lease or effect, and the profile route announces testnet-tp1 only with the switch on', async (t) => {
   await t.test('the route answers the six members with no-store from the process reading alone', async (t) => {
     const reads = [];
-    const url = await authorityRoute(t, reading(T0, reads));
+    const url = await authorityRoute(t, reading(NOW_MS, reads));
     const answer = await getJson(url);
     assert.equal(answer.status, 200);
-    assert.deepEqual(answer.body, { profile: 'testnet-tp1', network, chainIdentity, pinVersion, recordDigest: TP1_IDENTITY_RECORD_DIGEST, observedAt: T0 });
+    assert.deepEqual(answer.body, { profile: 'testnet-tp1', network, chainIdentity, pinVersion, recordDigest: TP1_IDENTITY_RECORD_DIGEST, observedAt: NOW_MS });
     assert.deepEqual(Object.keys(answer.body).sort(), AUTHORITY_MEMBERS);
     assert.equal(answer.headers.get('cache-control'), 'no-store');
     assert.ok(Buffer.byteLength(answer.text) < 4096);
@@ -89,7 +89,7 @@ test('the authority route answers the fixed shape unsigned and same-origin, is r
   });
 
   await t.test('a query, auth headers and a same-origin request get the same answer', async (t) => {
-    const url = await authorityRoute(t, reading(T0));
+    const url = await authorityRoute(t, reading(NOW_MS));
     const plain = await getJson(url);
     const decorated = await getJson(`${url}?network=demos-mainnet&chainIdentity=${'0'.repeat(64)}`, {
       headers: { origin: PUBLIC_ORIGIN, identity: `ed25519:0x${'1'.repeat(64)}`, signature: '2'.repeat(128), timestamp: '1', authorization: 'Bearer test-value' } });
@@ -99,14 +99,14 @@ test('the authority route answers the fixed shape unsigned and same-origin, is r
 
   await t.test('another origin is refused wrong_origin before any read', async (t) => {
     const reads = [];
-    const answer = await getJson(await authorityRoute(t, reading(T0, reads)), { headers: { origin: 'https://other.example' } });
+    const answer = await getJson(await authorityRoute(t, reading(NOW_MS, reads)), { headers: { origin: 'https://other.example' } });
     assert.deepEqual([answer.status, answer.body], [403, { error: 'wrong_origin' }]);
     assert.deepEqual(reads, []);
   });
 
   await t.test('a request over the rate limit is refused rate_limited with no read', async (t) => {
     const reads = [];
-    const url = await authorityRoute(t, reading(T0, reads), { limit: 2 });
+    const url = await authorityRoute(t, reading(NOW_MS, reads), { limit: 2 });
     assert.equal((await getJson(url)).status, 200);
     assert.equal((await getJson(url)).status, 200);
     const over = await getJson(url);
@@ -123,10 +123,10 @@ test('the authority route answers the fixed shape unsigned and same-origin, is r
   });
 
   await t.test('the process reader answers the record, the observed chain identity, the digest and the time before its read', async () => {
-    const clock = testClock(T0);
+    const clock = testClock(NOW_MS);
     const observer = { observe: async (...args) => { assert.deepEqual(args, []); clock.at += 700; return { local: {}, chainIdentity, provenance: 'test' }; } };
     const readAuthority = createTp1ProcessReader({ observer, record: TP1_APPROVED_IDENTITY_RECORD, recordDigest: TP1_IDENTITY_RECORD_DIGEST, now: clock.now });
-    assert.deepEqual(await readAuthority(), { network, chainIdentity, pinVersion, recordDigest: TP1_IDENTITY_RECORD_DIGEST, observedAt: T0 });
+    assert.deepEqual(await readAuthority(), { network, chainIdentity, pinVersion, recordDigest: TP1_IDENTITY_RECORD_DIGEST, observedAt: NOW_MS });
   });
 
   await t.test('the process reader maps each failure to its tp1 code and keeps the cause', async () => {
@@ -139,7 +139,7 @@ test('the authority route answers the fixed shape unsigned and same-origin, is r
     ];
     for (const [cause, code] of rows) {
       const readAuthority = createTp1ProcessReader({ observer: { observe: async () => { throw cause; } }, record: TP1_APPROVED_IDENTITY_RECORD,
-        recordDigest: TP1_IDENTITY_RECORD_DIGEST, now: () => T0 });
+        recordDigest: TP1_IDENTITY_RECORD_DIGEST, now: () => NOW_MS });
       await assert.rejects(readAuthority(), (error) => error.code === code && error.cause === cause);
     }
   });
@@ -220,24 +220,24 @@ test('the authority route answers the fixed shape unsigned and same-origin, is r
 
 test('an authority observation older than the route\'s maxAgeMs, or from the future, is never answered: the route refuses tp1_authority_stale, and a cached observation inside maxAgeMs is answered with its own observedAt', async (t) => {
   await t.test('the boundary ages and a future observation', async (t) => {
-    for (const [observedAt, status] of [[T0, 200], [T0 - TP1_AUTHORITY_MAX_AGE_MS, 200], [T0 - TP1_AUTHORITY_MAX_AGE_MS - 1, 409], [T0 + 1, 409]]) {
+    for (const [observedAt, status] of [[NOW_MS, 200], [NOW_MS - TP1_AUTHORITY_MAX_AGE_MS, 200], [NOW_MS - TP1_AUTHORITY_MAX_AGE_MS - 1, 409], [NOW_MS + 1, 409]]) {
       const answer = await getJson(await authorityRoute(t, reading(observedAt)));
-      assert.equal(answer.status, status, `observedAt ${observedAt - T0}`);
+      assert.equal(answer.status, status, `observedAt ${observedAt - NOW_MS}`);
       assert.deepEqual(answer.body, status === 200 ? { ...answer.body, observedAt } : { error: 'tp1_authority_stale' });
     }
   });
 
   await t.test('a reader that keeps one observation is answered until it is maxAgeMs old and refused after', async (t) => {
-    const clock = testClock(T0);
-    const url = await authorityRoute(t, reading(T0), { clock });
-    assert.equal((await getJson(url)).body.observedAt, T0);
-    clock.at = T0 + TP1_AUTHORITY_MAX_AGE_MS;
-    assert.equal((await getJson(url)).body.observedAt, T0);
+    const clock = testClock(NOW_MS);
+    const url = await authorityRoute(t, reading(NOW_MS), { clock });
+    assert.equal((await getJson(url)).body.observedAt, NOW_MS);
+    clock.at = NOW_MS + TP1_AUTHORITY_MAX_AGE_MS;
+    assert.equal((await getJson(url)).body.observedAt, NOW_MS);
     clock.at += 1;
     assert.deepEqual((await getJson(url)).body, { error: 'tp1_authority_stale' });
   });
 
   await t.test('the route needs its maxAgeMs', () => {
-    assert.throws(() => createTp1AuthorityRouter({ config: { publicOrigin: PUBLIC_ORIGIN }, readAuthority: reading(T0), limiter: (_req, _res, next) => next(), logger }), TypeError);
+    assert.throws(() => createTp1AuthorityRouter({ config: { publicOrigin: PUBLIC_ORIGIN }, readAuthority: reading(NOW_MS), limiter: (_req, _res, next) => next(), logger }), TypeError);
   });
 });
