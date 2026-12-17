@@ -140,6 +140,14 @@ test('transport failures refuse closed (no fallback on timeouts, bad status, wro
   }
 });
 
+for(const create of [createTestnetReader,createTestnetAdmission]){
+  test(`${create.name} requires an explicit fetch when constructing a reader`,()=>{
+    for(const input of [{rpcUrl:RPC},options(undefined),options(null)]){
+      assert.throws(()=>create(input),{message:'rpc_fetch_required'});
+    }
+  });
+}
+
 test('reader: canonical https RPC only, no fetch and no record from env, policy enforced',async()=>{
   const saved={DACS_CHAIN_IDENTITY:process.env.DACS_CHAIN_IDENTITY,DEMOS_RPC_URL:process.env.DEMOS_RPC_URL};
   try{
@@ -170,7 +178,6 @@ test('reader: canonical https RPC only, no fetch and no record from env, policy 
       assert.equal(await admission.admit(),true);
       assert.deepEqual(node.calls.map(c=>c.target),[rpcUrl,rpcUrl,rpcUrl]);
     }
-    assert.throws(()=>createTestnetReader(options(null)),/rpc_fetch_required/);
     for(const limits of [{maxBytes:LIMIT+1},{timeoutMs:10_001},{maxBytes:NaN},{timeoutMs:0}])
       assert.throws(()=>createTestnetReader({...options(assert.fail),...limits}),/rpc_policy_refused/);
     await assert.rejects(createTestnetAdmission(options(fakeNode({one:blockOne(OTHER,OTHER_FIRST)}).fetchImpl)).admit(),refusedWith('identity_mismatch'));
@@ -444,7 +451,7 @@ test('live admission title has no node host and names the configured RPC and app
 
 test('live (DACS_LIVE_TESTNET=1): the configured testnet RPC binds with the approved DEC-16 record',{skip:process.env.DACS_LIVE_TESTNET!=='1'},async()=>{
   const rpcUrl=process.env.DEMOS_RPC_URL;
-  const reader=createTestnetReader({rpcUrl});
+  const reader=createTestnetReader({rpcUrl,fetchImpl:globalThis.fetch});
   const zero=await reader.getBlockByNumber(0,POLICY),one=await reader.getBlockByNumber(1,POLICY);
   assert.equal(zero.value,'error');
   assert.equal(one.value.response.hash,DEC16_BLOCK_ONE_HASH);
