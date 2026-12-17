@@ -46,8 +46,7 @@
 //    refused session that answers every request but connect with its tp1_*
 //    code. An approved one reads the unsigned authority route before every
 //    signature and relay call. Effect signatures are committed before dispatch.
-//    Login and wallet link repeat the final checks without recording a lane.
-//    Transactions and identity writes remain held.
+//    Login and link skip recording. Transactions and identity writes stay held.
 //  - Network: the session's only network is its transport (the simulated
 //    relay, the pinned testnet, or the held testnet label).
 //  - Separately declared dacs-storage-anchor-create requests are offline-only:
@@ -995,6 +994,7 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
     if (kind === 'pay' || kind === 'create') {
       throw new EmbeddedWalletError('signed_relay_recovery_unavailable', 'Read the retained transaction history. The wallet cannot resend it.');
     }
+    await pin.ensure();
     const spec = messageEffect(effect, transport.pinVersion), { address, boundary } = live;
     if (purpose !== spec.purpose) throw refuse('eb_resume_not_allowed');
     await approved({ method: 'sign', address, message: 'Submit the retained signature for message hash ' + hash });
@@ -1713,7 +1713,7 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
         }
         if (!live) throw new EmbeddedWalletError('locked', 'the wallet is locked');
         // Under a testnet pin nothing is prompted, signed or relayed before the authority reading admits the binding.
-        if (pin && ['sign', 'resumeEffect', 'getWeb2IdentityProofPayload', 'readNativeTransfer', 'sendTransaction'].includes(method)) await pin.ensure();
+        if (pin && ['sign', 'readNativeTransfer'].includes(method)) await pin.ensure();
         if(method === 'readNativeTransfer' && transport?.devnetNative) {
           if(!Array.isArray(params) || params.length !== 1 || !HASH.test(params[0]?.hash ?? '')) throw new EmbeddedWalletError('invalid_params','readNativeTransfer expects the retained public native hash');
           const { httpOk,result }=await postToNetworkBinding(transport.bindingUrl,{ headers:{ 'content-type':'application/json',...pin?.relayHeaders() },credentials:'same-origin',body:JSON.stringify({ phase:'readback',address:live.address,hash:params[0].hash }) }); if(!httpOk)throw new EmbeddedWalletError(result.error ?? 'readback_unavailable','native readback is unavailable; no resend is allowed');

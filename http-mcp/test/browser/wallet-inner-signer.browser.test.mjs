@@ -115,7 +115,7 @@ test('the inner signer refuses missing arms, unsupported algorithms, wrong bytes
   await transaction({});
 });
 
-test('only the permitted fork text signs and the stored transaction matches the runtime bytes', async () => {
+test("the inner signer permits only the node-derived transaction text: the bare hash while the fork is explicitly inactive, demos-tx:v1:<chainId>:<hash> once active, nothing when getNetworkInfo is unreadable or malformed, and the persisted artifact equals the runtime's signed object byte for byte", async () => {
   const node = (activated, chainId = 7) => ({ chainId, forks: { signatureDomain: { activated } } });
   for (const answer of [null, 1, {}, { forks: {} }, node(1), node(true, 2 ** 53), node(true, -1), node(true), node(false)]) {
     const permitted = typeof answer?.forks?.signatureDomain?.activated === 'boolean' ? txSignatureText(answer, hash) : null;
@@ -124,7 +124,7 @@ test('only the permitted fork text signs and the stored transaction matches the 
   }
 });
 
-test('page messages cannot arm authentication and nested signing needs a live callback and exact digest', async (t) => {
+test("a page cannot arm an RPC-authentication digest; the adapter permits only exact digest bytes inside a live boundary callback", async (t) => {
   const w = await messages(t);
   for (const text of [hash, 'demos-tx:v1:7:' + hash]) assert.equal((await w.call('sign', text)).error.code, 'transaction_preimage_refused');
   assert.equal((await w.call('sign', 'authenticate')).error.code, 'tp1_effect_context_required');
@@ -149,17 +149,17 @@ test('page messages cannot arm authentication and nested signing needs a live ca
   assert.equal(calls.length, 2);
 });
 
-test('storage writes stay held and identity writes and proof payloads refuse before consent', async (t) => {
+test("under TP-1, the existing native-only storage guard holds non-CREATE content before consent; identity writes and proof payload refuse unsupported", async (t) => {
   const w = await messages(t);
   for (const method of ['addGithubIdentity', 'addTwitterIdentity', 'removeWeb2Identity', 'getWeb2IdentityProofPayload']) {
     assert.equal((await w.session.request({ method, params: [] })).error.code, 'unsupported');
   }
   assert.equal((await w.call('sendTransaction', { content: { type: 'storageProgram' } })).error.code, 'held_for_review');
   assert.equal(w.consents.length + w.signatures.length, 0);
-  assert.ok(w.requests.every((url) => url === w.profile.authorityUrl));
+  assert.deepEqual(w.requests, []);
 });
 
-test('the runtime receives its primitive result and the page and record share the same signature', async (t) => {
+test("through the real runtime the signed record holds the 64 signature bytes of a message and the UTF-8 JSON of the signed transaction, while the runtime and the page receive the primitive's own result", async (t) => {
   const w = await messages(t);
   const result = await w.sign();
   assert.equal(w.received, w.result);

@@ -262,13 +262,11 @@ identity must equal the browser's record copy (`public/portal/tp1-identity-recor
 Otherwise the session is refused: every `request` but `connect` answers
 `tp1_identity_fixture`, `tp1_profile_malformed` or `tp1_identity_unapproved`.
 An admitted session (`./tp1-pin.mjs`) reads the unsigned authority route before
-`sign`, `getWeb2IdentityProofPayload`, `readNativeTransfer` and
-`sendTransaction`, again after each approval and right before each signer. It
+`sign`, message resume and `readNativeTransfer`, again after each approval and right before signing. It
 admits only an answer that equals the record, carries the copy's digest and was
-observed at most 10 s earlier, read within 4,096 bytes and 10 s. Transactions and identity writes are held.
-Only local login and link challenges omit `effect`. They still require consent and fresh authority and stop checks.
-Other messages require `{operationId, approvalRevision, purpose, approval, submit}` and purchase approval also requires `approvalRefresh`.
-The wallet records the signature before calling `submit`. An unknown submission requires readback.
+observed at most 10 s earlier, read within 4,096 bytes and 10 s. Transactions, pay and CREATE resumes, identity writes and proof requests refuse before HTTP.
+Only local login and link challenges omit `effect`. Consent and fresh authority and stop checks still apply.
+Other messages need `{operationId, approvalRevision, purpose, approval, submit}` plus `approvalRefresh` for purchase approval. Signatures are recorded before `submit`. Unknown outcomes require readback.
 
 Upstream methods actually used, in order (all public SDK 4.0.20 API):
 
