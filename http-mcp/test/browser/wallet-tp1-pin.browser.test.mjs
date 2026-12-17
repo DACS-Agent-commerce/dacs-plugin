@@ -163,10 +163,7 @@ test('a TP-1 transport whose binding carries the fixture chain identity makes ze
     nothingSignedOrRelayed(world);
   });
   await t.test('a bind answer with the fixture chain identity is refused before the transaction signature', async (t) => {
-    const world = await tp1World(t);
-    world.binding.bind = () => ({ binding: { ...BINDING, chainIdentity: DACS_STORAGE_ANCHOR_CHAIN_IDENTITY } });
-    assert.deepEqual(await world.send(), refused('tp1_local_binding_changed'));
-    assert.deepEqual([world.count('tx-sign'), world.count('approve'), world.count('signature'), world.count('release')], [0, 0, 0, 0]);
+    await checkPhase({ ...BINDING, chainIdentity: DACS_STORAGE_ANCHOR_CHAIN_IDENTITY });
   });
 });
 
@@ -195,48 +192,25 @@ test('a mainnet-labelled record, an unapproved self-made record and a refused ch
   });
 });
 
-test('the approved record gives signatures and transmissions on every browser path', async (t) => {
-  await t.test('a message is signed after one matching authority read', async (t) => {
-    const world = await tp1World(t);
-    const answer = await world.sign();
-    assert.equal(answer.success, true, JSON.stringify(answer));
-    assert.match(answer.data.signature, /^[0-9a-f]{128}$/);
-    assert.deepEqual(world.log, ['authority', 'approve', 'message']);
-    assert.deepEqual(world.session.getWriteProfile(), { profile: 'testnet-tp1', network, chainIdentity, pinVersion, evidenceMode: 'testnet-tp1-pinned',
-      methods: ['sendTransaction', 'readNativeTransfer'], transactionKinds: ['native-send'], nativeOnly: true });
-    assert.equal(world.session.getPublicAccount().evidenceMode, 'testnet-tp1-pinned');
-  });
-  await t.test('a native send whose three binding answers match passes the pin at every phase', async (t) => {
-    const world = await tp1World(t);
-    const answer = await world.send();
-    assert.equal(answer.success, true, JSON.stringify(answer));
-    assert.equal(world.chain.broadcasts.length, 1);
-    assert.deepEqual(world.log.filter((e) => ['authority', 'bind', 'signature', 'broadcast', 'release'].includes(e)), ['authority', 'bind', 'signature', 'broadcast', 'release']);
-    assert.ok(world.log.indexOf('rpc-auth') < world.log.indexOf('bind'));
-  });
-  for (const [phase, lease] of [['bind', false], ['signature', true], ['broadcast', true]]) {
-    await t.test(`a ${phase} answer that differs from the record is refused before the next step`, async (t) => {
-      const world = await tp1World(t);
-      const answerOf = world.binding[phase];
-      world.binding[phase] = (body) => ({ ...answerOf(body), binding: { ...BINDING, pinVersion: 'other-pin/1' } });
-      assert.deepEqual(await world.send(), refused('tp1_local_binding_changed'));
-      assert.equal(world.count('tx-sign'), phase === 'broadcast' ? 1 : 0);
-      assert.equal(world.chain.broadcasts.length, 0);
-      assert.equal(world.count('release'), lease ? 1 : 0);
-      assert.equal(world.count('rpc-auth'), phase === 'bind' ? 1 : 2, 'only the bind and signature requests are authenticated');
-    });
+async function checkPhase(binding, accepted = false) {
+  const origin = 'http://127.0.0.1:8080';
+  const pin = createTp1Pin({ transport: readTp1Transport(announced(origin), origin, DACS_STORAGE_ANCHOR_CHAIN_IDENTITY),
+    fetchImpl: async () => json(authorityAnswer()) });
+  await pin.ensure();
+  if (accepted) assert.equal(pin.check(binding), binding);
+  else assert.throws(() => pin.check(binding), { code: 'tp1_local_binding_changed' });
+}
+
+test('the approved pin checks every phase while native sends remain held', async (t) => {
+  const world = await tp1World(t);
+  assert.equal((await world.send()).error.code, 'held_for_review');
+  nothingSignedOrRelayed(world);
+  for (const phase of ['bind', 'signature', 'broadcast']) {
+    const { binding } = world.binding[phase]();
+    await checkPhase(binding, true);
+    await checkPhase({ ...binding, pinVersion: 'other-pin/1' });
   }
-  await t.test('a pending bind answer is checked before its hash and nonce are reported', async (t) => {
-    const pending = { hash: 'f'.repeat(64), nonce: 3 };
-    const differing = await tp1World(t);
-    differing.binding.bind = () => ({ pending, binding: { ...BINDING, chainIdentity: OTHER_CHAIN } });
-    assert.deepEqual(await differing.send(), refused('tp1_local_binding_changed'));
-    const matching = await tp1World(t);
-    matching.binding.bind = () => ({ pending, binding: BINDING });
-    const kept = await matching.send();
-    assert.deepEqual([kept.error.code, kept.data], ['outcome_unknown', pending]);
-    for (const world of [differing, matching]) assert.deepEqual([world.count('tx-sign'), world.count('approve'), world.count('signature'), world.count('release')], [0, 0, 0, 0]);
-  });
+  await checkPhase({ ...BINDING, chainIdentity: OTHER_CHAIN });
 });
 
 test('a binding answer whose chain identity, network or pin version differs from the record refuses before signing', async (t) => {
@@ -251,20 +225,17 @@ test('a binding answer whose chain identity, network or pin version differs from
     });
   }
   await t.test('a signature-phase answer with another chain identity is refused before the transaction signature', async (t) => {
-    const world = await tp1World(t);
-    world.binding.signature = () => ({ leaseId: 'lease-1', binding: { ...BINDING, chainIdentity: OTHER_CHAIN } });
-    assert.deepEqual(await world.send(), refused('tp1_local_binding_changed'));
-    assert.deepEqual([world.count('tx-sign'), world.count('release')], [0, 1]);
+    await checkPhase({ ...BINDING, chainIdentity: OTHER_CHAIN });
   });
   await t.test('one session unlocked twice reads the authority again after the second unlock', async (t) => {
     const world = await tp1World(t);
-    assert.equal((await world.sign()).success, true);
-    assert.equal((await world.sign()).success, true);
+    assert.equal((await world.sign()).error.code, 'tp1_effect_context_required');
+    assert.equal((await world.sign()).error.code, 'tp1_effect_context_required');
     assert.equal(world.count('authority'), 1, 'a fresh answer is used again');
     const phrase = world.session.exportMnemonicForUser();
     world.session.lock();
     await world.session.importMnemonic(phrase);
-    assert.equal((await world.sign()).success, true);
+    assert.equal((await world.sign()).error.code, 'tp1_effect_context_required');
     assert.equal(world.count('authority'), 2);
   });
 });
@@ -280,8 +251,8 @@ test('the first binding comes from the unsigned authority read, and no RPC authe
     assert.deepEqual(world.log, ['authority']);
     held.answer(json(authorityAnswer()));
     const answer = await sending;
-    assert.equal(answer.success, true, JSON.stringify(answer));
-    assert.deepEqual(world.log.slice(0, 4), ['authority', 'digest', 'rpc-auth', 'bind']);
+    assert.equal(answer.error.code, 'held_for_review');
+    assert.deepEqual(world.log, ['authority']);
     const init = world.inits[0];
     assert.deepEqual([init.method, init.credentials, init.redirect, init.headers], ['GET', 'same-origin', 'error', undefined], 'the read is unsigned');
   });
@@ -337,9 +308,9 @@ test('an authority answer that is late, oversized, not JSON, missing a member, u
     held.answer(json(authorityAnswer()));
     await settle();
     world.authority = () => json(authorityAnswer());
-    assert.equal((await world.sign()).success, true);
+    assert.equal((await world.sign()).error.code, 'tp1_effect_context_required');
     assert.equal(world.count('authority'), 2, 'the late answer installed nothing');
-    assert.equal(world.count('message'), 1);
+    assert.equal(world.count('message'), 0);
   });
   const rows = [
     ['4,097 bytes', () => json(JSON.stringify(authorityAnswer()).padEnd(4097)), 'tp1_authority_failed'],
@@ -365,7 +336,7 @@ test('an authority answer that is late, oversized, not JSON, missing a member, u
     }
     nothingSignedOrRelayed(world);
     world.authority = () => json(JSON.stringify(authorityAnswer()).padEnd(4096));
-    assert.equal((await world.sign()).success, true, '4,096 bytes is admitted');
+    assert.equal((await world.sign()).error.code, 'tp1_effect_context_required', '4,096 bytes is admitted');
   });
   await t.test('the pin contract: refresh always reads, failures drop the binding and advance the generation, digest follows the generation', async () => {
     let at = 1_000_000;
@@ -429,50 +400,14 @@ test('an authority answer that is late, oversized, not JSON, missing a member, u
   });
 });
 
-test('a delayed approval re-reads authority before each signature and native send signer', async (t) => {
-  let at;
-  const fakeClock = (world) => {
-    const realNow = Date.now;
-    at = realNow();
-    Date.now = () => at;
-    t.after(() => { Date.now = realNow; });
-    return world;
-  };
-  for (const [method, signer] of [['sign', 'message'], ['getWeb2IdentityProofPayload', 'proof']]) {
-    await t.test(`${method}: a failed fresh read after a long approval signs nothing, and a matching one signs once`, async (t) => {
-      const world = fakeClock(await tp1World(t));
-      const request = () => world.session.request({ method, params: method === 'sign' ? ['log in'] : [] });
-      world.approve = async () => { at += MAX_AGE_MS + 1; world.authority = () => json({ error: 'tp1_authority_failed' }, 409); return true; };
-      assert.deepEqual(await request(), refused('tp1_authority_failed'));
-      assert.equal(world.count(signer), 0);
-      world.authority = () => json(authorityAnswer());
-      world.approve = async () => { at += MAX_AGE_MS + 1; return true; };
-      assert.equal((await request()).success, true);
-      assert.equal(world.count(signer), 1);
-      assert.equal(world.count('authority'), 4, 'one read at entry and one after each approval');
-    });
-  }
-  await t.test('sendTransaction: a failed fresh read after a long approval stops before the signature phase', async (t) => {
-    const world = fakeClock(await tp1World(t));
-    logDigests(t, world);
-    world.approve = async () => { at += MAX_AGE_MS + 1; world.authority = () => json({ error: 'tp1_authority_failed' }, 409); return true; };
-    assert.deepEqual(await world.send(), refused('tp1_authority_failed'));
-    assert.deepEqual([world.count('rpc-auth'), world.count('signature'), world.count('tx-sign'), world.chain.broadcasts.length], [1, 0, 0, 0]);
-    assert.deepEqual(world.log.slice(world.log.indexOf('approve')), ['approve', 'authority'], 'nothing is prepared for the signature phase after the approval');
-  });
-  await t.test('sendTransaction: a long wait inside the RPC-authentication digest re-reads before that signature', async (t) => {
-    const world = fakeClock(await tp1World(t));
-    logDigests(t, world, () => { at += MAX_AGE_MS + 1; world.authority = () => json({ error: 'tp1_authority_failed' }, 409); });
-    assert.deepEqual(await world.send(), refused('tp1_authority_failed'));
-    assert.deepEqual([world.count('rpc-auth'), world.count('bind'), world.count('approve'), world.count('tx-sign')], [0, 0, 0, 0]);
-  });
-  await t.test('sendTransaction: a long lease wait and a failed read before the transaction signer stop before signing', async (t) => {
-    const world = fakeClock(await tp1World(t));
-    const lease = world.binding.signature;
-    world.binding.signature = (body) => { at += MAX_AGE_MS + 1; world.authority = () => json({ error: 'tp1_authority_failed' }, 409); return lease(body); };
-    assert.deepEqual(await world.send(), refused('tp1_authority_failed'));
-    assert.deepEqual([world.count('rpc-auth'), world.count('tx-sign'), world.chain.broadcasts.length, world.count('release')], [2, 0, 0, 1]);
-  });
+test('a delayed login approval refreshes the authority before signing', async (t) => {
+  const w = await messages(t);
+  const login = () => w.call('sign', w.challenge('account-login'));
+  w.authority = (read) => read === 2 ? json({ error: 'tp1_authority_failed' }, 409) : undefined;
+  assert.deepEqual(await login(), refused('tp1_authority_failed'));
+  assert.equal(w.signatures.length, 0);
+  assert.equal((await login()).success, true);
+  assert.equal(w.signatures.length, 1);
 });
 
 test('under an approved TP-1 transport the CREATE, a listing publication, a non-native sendTransaction and each identity write are refused before consent, with nothing signed and no binding or relay request', async (t) => {
@@ -496,20 +431,10 @@ test('a bind answer that differs from the record is refused even when nothing wa
     ['chainIdentity', { ...BINDING, chainIdentity: OTHER_CHAIN }], ['no binding', undefined]];
   for (const [name, binding] of rows) {
     await t.test(`${name}: refused before the answer is used`, async (t) => {
-      const world = await tp1World(t);
-      world.binding.bind = () => (binding === undefined ? {} : { binding });
-      assert.deepEqual(await world.send(), refused('tp1_local_binding_changed'));
-      assert.deepEqual(world.log, ['authority', 'rpc-auth', 'bind']);
-      assert.equal((await world.sign()).success, true);
-      assert.equal(world.count('authority'), 2, 'the next signing call reads the authority again');
+      await checkPhase(binding);
     });
   }
-  await t.test('the same answer equal to the record proceeds to the signature phase', async (t) => {
-    const world = await tp1World(t);
-    assert.equal((await world.send()).success, true);
-    assert.deepEqual(world.log.slice(0, 3), ['authority', 'rpc-auth', 'bind']);
-    assert.equal(world.count('signature'), 1);
-  });
+  await checkPhase(BINDING, true);
 });
 
 test('a refused testnet session ignores relay access without signing or sending', async (t) => {
@@ -579,9 +504,10 @@ test('the wallet sends relay access only to its origin and reports a denied bind
     await t.test(wrapped ? 'the first runtime POST carries access' : 'without the wrapper the runtime omits access', async (t) => {
       const world = await tp1World(t, { createSession: wrapped ? createSdkWalletSession : await sessionWithoutRpcWrapper() });
       world.session.setRelayAccess('current');
-      assert.equal((await world.send()).success, true);
-      assert.deepEqual(world.bindingHeaders, Array(4).fill('current'));
-      assert.ok(world.rpcHeaders.length > 0);
+      assert.equal((await world.send()).error.code, 'held_for_review');
+      assert.deepEqual(world.bindingHeaders, []);
+      await world.demos._doPost(world.origin + RPC_PATH, { method: 'nodeCall', params: [{ message: 'getNetworkInfo' }] }, {});
+      assert.equal(world.rpcHeaders.length, 1);
       assert.equal(world.rpcHeaders[0], wrapped ? 'current' : undefined);
     });
   }
@@ -599,13 +525,179 @@ test('the wallet sends relay access only to its origin and reports a denied bind
     assert.equal(Object.hasOwn(world.demos, '_doPost'), false);
     assert.deepEqual(world.log, []);
   });
-  await t.test('a denied bind stops the send before the transaction signature', async (t) => {
+  await t.test('a denied readback reports the relay refusal once', async (t) => {
     const world = await tp1World(t);
     world.session.setRelayAccess('expired');
-    world.binding.bind = () => json({ error: 'relay_access_denied' }, 403);
-    assert.equal((await world.send()).error.code, 'relay_access_denied');
+    world.binding.readback = () => json({ error: 'relay_access_denied' }, 403);
+    assert.equal((await world.send()).error.code, 'held_for_review');
+    assert.equal((await world.session.request({ method: 'readNativeTransfer', params: [{ hash: OTHER_CHAIN }] })).error.code, 'relay_access_denied');
     assert.deepEqual(world.bindingHeaders, ['expired']);
     assert.equal(world.count('tx-sign'), 0);
     assert.deepEqual(world.rpcHeaders, []);
   });
+});
+
+import { messages } from '../helpers/tp1-messages.mjs';
+import { createGate } from '../helpers/wallet-fence-doubles.mjs';
+import { createDurableRecordStore } from '../../public/portal/embedded-wallet/effect-records.mjs';
+
+test('the wallet classifies every request and records only effect signatures', async (t) => {
+  const w = await messages(t);
+  const source = await readFile(new URL('../../public/portal/embedded-wallet/sdk-provider.mjs', import.meta.url), 'utf8');
+  const methods = new Set([...source.matchAll(/method === '([^']+)'/g)].map((m) => m[1]));
+  for (const [, list] of source.matchAll(/const (?:IDENTITY_WRITES|TRANSACTION_METHODS|WRITES) = (\[.*?\]);/g)) {
+    for (const method of JSON.parse(list.replaceAll("'", '"'))) methods.add(method);
+  }
+  const unsupported = ['addGithubIdentity', 'addTwitterIdentity', 'addDiscordIdentity', 'addTelegramIdentity', 'removeWeb2Identity',
+    'inferWeb2Identity', 'inferXmIdentity', 'removeXmIdentity', 'signTransaction', 'pay', 'transfer', 'broadcast', 'confirm', 'getWeb2IdentityProofPayload'];
+  assert.deepEqual(methods, new Set([...unsupported, 'sign', 'connect', 'sendTransaction', 'readNativeTransfer', 'readEffectHistory', 'resumeEffect']));
+  for (const method of unsupported) assert.equal((await w.call(method)).error.code, 'unsupported');
+  const kinds = ['devnet-agreement-storage-create', 'devnet-settlement-evidence-storage-create', 'devnet-deliverable-storage-create',
+    'devnet-demo-artifact-storage-create', DACS_STORAGE_ANCHOR_KIND];
+  assert.deepEqual(new Set([...source.matchAll(/export const \w+_KIND = '([^']+)'/g)].map((m) => m[1])), new Set(kinds));
+  for (const tx of [...kinds.map((kind) => ({ kind })), { content: { type: 'native' } }, { content: { type: 'storageProgram' } }]) {
+    assert.equal((await w.call('sendTransaction', tx)).error.code, 'held_for_review');
+  }
+  const login = w.challenge('account-login');
+  for (const message of ['plain', login.replace(location.origin, 'https://other.invalid'), login + '\npurpose: link-wallet']) {
+    assert.equal((await w.call('sign', message)).error.code, 'tp1_effect_context_required');
+  }
+  for (const invalid of [{ approvalRefresh: undefined }, { purpose: 'delegation', approvalRefresh: 1 }, { approval: null },
+    { purpose: 'unknown' }, { submit: null }, { operationId: '' }, { approvalRevision: '' }, { approvalRevision: 'x'.repeat(129) }]) {
+    for (const request of [w.sign, w.resume]) assert.equal((await request(invalid)).error.code, 'invalid_params');
+  }
+  assert.equal(w.consents.length + w.signatures.length + w.sent.length + w.indexedDB.opens, 0);
+  for (const purpose of ['account-login', 'link-wallet']) assert.equal((await w.call('sign', w.challenge(purpose))).success, true);
+  assert.equal(w.indexedDB.opens, 0);
+  for (const purpose of ['identity-presentation', 'delegation', 'agreement', 'approval', 'create-claim', 'completion']) {
+    const result = await w.sign({ purpose });
+    assert.equal(result.data?.submitted, 'accepted', JSON.stringify(result));
+    assert.equal(w.indexedDB.committedRecords(w.lane.replace('"approval"', JSON.stringify(purpose))).at(-1).kind, 'dispatch-acknowledged');
+  }
+  assert.deepEqual([w.signatures.length, w.sent.length], [8, 6]);
+  await assert.rejects(w.demos.crypto.sign('ed25519', new Uint8Array(32)), { code: 'eb_inner_unarmed' });
+});
+
+async function heldMessage(t) {
+  const w = await messages(t);
+  w.afterSign = () => { w.stop = () => json({ stopped: true }); };
+  assert.equal((await w.sign()).error.code, 'writes_stopped');
+  w.stop = undefined;
+  await w.reload();
+  return w;
+}
+
+test('a different pin or approval revision cannot resume a held signature', async (t) => {
+  const w = await heldMessage(t);
+  assert.equal((await w.resume({ approvalRevision: 'changed' })).error.code, 'eb_resume_not_allowed');
+  const lane = w.lane.replace('purchase', 'earlier');
+  await createDurableRecordStore(w).append(lane, 0, { ...w.rows()[0], lane, operationId: 'earlier', pinVersion: 'retired' });
+  assert.equal((await w.resume({ operationId: 'earlier' }, lane)).error.code, 'eb_resume_not_allowed');
+  assert.equal((await w.history(lane)).data.identity.pinVersion, 'retired');
+  assert.equal(w.sent.length, 0);
+});
+
+test('a second purchase times out behind the wallet fence without signing', async (t) => {
+  const w = await messages(t), entered = createGate(), release = createGate();
+  const first = w.sign({ submit: () => { entered.open(); return release.promise; } });
+  await Promise.race([entered.promise, first.then(() => assert.fail('no dispatch'))]);
+  const second = w.sign({ operationId: 'other' });
+  while (w.locks.requests < 2) await settle();
+  w.clock.advance(10_000);
+  assert.equal((await second).error.code, 'tp1_fence_timeout');
+  release.open();
+  assert.equal((await first).success, true);
+  assert.equal(w.signatures.length, 1);
+});
+
+test('only the approved message bytes reach the inner signer', async (t) => {
+  const w = await messages(t);
+  const sign = w.demos.signMessage.bind(w.demos);
+  w.demos.signMessage = (_, options) => sign('different', options);
+  assert.equal((await w.sign()).error.code, 'eb_inner_bytes_mismatch');
+  assert.equal(w.signatures.length, 0);
+  w.demos.signMessage = sign;
+  assert.equal((await w.sign()).success, true);
+  assert.deepEqual(w.signatures[0][1], new TextEncoder().encode('approve the displayed terms'));
+});
+
+test('failed, late, malformed and oversized stop replies prevent signing', async (t) => {
+  const { createStopStateReader } = await import('../../public/portal/embedded-wallet/stop-state.mjs');
+  const w = await messages(t);
+  for (const stage of ['fetch', 'body']) {
+    let alarm, aborted, cancelled;
+    const pending = new Promise(() => {});
+    const read = createStopStateReader({ clock: w.clock.now, clearTimer() {}, setTimer(fn, ms) { assert.equal(ms, 10000); alarm = fn; },
+      fetchImpl: (path, init) => {
+        assert.deepEqual([path, init.method, init.redirect, init.credentials], ['/portal/api/stop-state', 'POST', 'error', 'same-origin']);
+        init.signal.onabort = () => { aborted = true; };
+        return stage === 'fetch' ? pending : new Response(new ReadableStream({ cancel() { cancelled = true; } }));
+      } });
+    const answer = read();
+    await settle();
+    w.clock.advance(10000);
+    alarm();
+    assert.equal(await answer, true);
+    assert.ok(aborted && (stage === 'fetch' || cancelled));
+    w.stop = () => json({ stopped: true });
+    assert.equal((await w.sign()).error.code, 'writes_stopped');
+  }
+  const body = '{"stopped":false}'.padEnd(257);
+  for (const response of [() => { throw Error(); }, () => json({ stopped: 'false' }), () => json({ stopped: false, extra: 0 }),
+    () => new Response(body), () => new Response(new ReadableStream({ start(c) {
+      c.enqueue(new TextEncoder().encode(body.slice(0, 256))); c.enqueue(Uint8Array.of(32)); c.close();
+    } }))]) {
+    w.stop = response;
+    assert.equal((await w.sign()).error.code, 'writes_stopped');
+  }
+  assert.equal(w.signatures.length, 0);
+});
+
+test('stop and authority changes at the final read prevent signing', async (t) => {
+  const w = await messages(t);
+  w.authority = (read) => read === 4 ? json({ error: 'tp1_authority_failed' }, 409) : undefined;
+  assert.equal((await w.sign()).error.code, 'tp1_authority_failed');
+  w.authority = () => { if (w.reads === 8) w.stop = () => json({ stopped: true }); };
+  assert.equal((await w.sign()).error.code, 'writes_stopped');
+  assert.equal(w.signatures.length, 0);
+});
+
+test('a stop after signing holds the signature across reload', async (t) => {
+  const w = await heldMessage(t);
+  assert.deepEqual((await w.history()).data.records.map((r) => r.kind), ['signed', 'signed-held']);
+  assert.deepEqual([w.sent.length, w.signatures.length], [0, 1]);
+});
+
+test('only a fresh matching approval can resume retained bytes once', async (t) => {
+  const w = await heldMessage(t), before = w.rows();
+  const reads = w.requests.length;
+  assert.equal((await w.resume({ approval: () => 'approval_consumed' })).error.code, 'approval_consumed');
+  assert.equal(w.requests[reads], w.profile.authorityUrl);
+  assert.equal((await w.resume({ approvalRefresh: async () => 'approval_consumed' })).error.code, 'approval_consumed');
+  assert.equal((await w.resume({ approvalRefresh: undefined })).error.code, 'invalid_params');
+  assert.equal((await w.resume({ purpose: 'delegation', approvalRefresh: undefined })).error.code, 'eb_resume_not_allowed');
+  assert.deepEqual(w.rows(), before);
+  assert.equal((await w.resume()).success, true);
+  assert.equal((await w.resume()).error.code, 'eb_resume_not_allowed');
+  assert.deepEqual(w.sent, [Buffer.from(before[0].bytes).toString('hex')]);
+  assert.equal(w.signatures.length, 1);
+  assert.ok(w.consents.at(-1).message.includes(JSON.parse(w.lane)[3]));
+});
+
+test('a started or unknown dispatch is never sent again', async (t) => {
+  const w = await messages(t);
+  const result = await w.sign({ submit() { throw Error('private'); } });
+  assert.equal(result.error.code, 'outcome_unknown');
+  assert.deepEqual(result.data, { lane: w.lane });
+  assert.equal(w.rows().at(-1).kind, 'dispatch-unknown');
+  await w.reload();
+  assert.equal((await w.resume()).error.code, 'eb_resume_not_allowed');
+  w.indexedDB.cutAt((rows) => rows[0]?.kind === 'dispatch-started', 'after');
+  const lane = w.lane.replace('purchase', 'cut');
+  void w.sign({ operationId: 'cut' });
+  while (!w.indexedDB.dead) await settle();
+  await w.reload();
+  assert.equal((await w.history(lane)).data.records.at(-1).kind, 'dispatch-started');
+  assert.equal((await w.resume({ operationId: 'cut' }, lane)).error.code, 'eb_resume_not_allowed');
+  assert.deepEqual(w.sent, []);
 });

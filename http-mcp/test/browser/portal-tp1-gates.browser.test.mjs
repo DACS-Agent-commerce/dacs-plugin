@@ -7,11 +7,12 @@ test('the page requires native payment support and a matching testnet domain bef
   const browser = await testBrowser(t);
   const action = 'Send payment from wallet';
   for (const source of [undefined, 'devnet-agreement-transport/v1']) {
-    await t.test(source ? 'a matching domain takes precedence over an agreement source' : 'a matching domain reaches the relay', async (t) => {
+    await t.test(source ? 'a matching domain takes precedence over an agreement source' : 'a matching domain reaches the held payment', async (t) => {
       const { page, click, headers } = await openPortal(t, browser, { source });
       await click(action);
-      await page.waitForFunction(() => window.results.length > 0);
-      assert.deepEqual(headers, ['handed']);
+      await page.waitForFunction(() => window.results.some((r) => r.error?.code === 'held_for_review'));
+      assert.deepEqual(headers, []);
+      assert.deepEqual(await page.evaluate(() => window.calls), ['sendTransaction']);
     });
   }
   for (const [name, domain, change] of [

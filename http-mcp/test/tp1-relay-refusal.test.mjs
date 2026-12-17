@@ -38,7 +38,7 @@ test('the native relay refuses signed phases once and admits passive readback wi
   session.setRelayAccess(capability);
   const sign = t.mock.method(Demos.prototype, 'sign');
   const result = await session.request({ method: 'sendTransaction', params: [payment(address)] });
-  assert.equal(result.error.code, denied);
+  assert.equal(result.error.code, 'held_for_review');
   assert.equal(sign.mock.callCount(), 0);
   for (const [path, body] of [[BINDING_PATH, { phase: 'signature', address }], [RPC_PATH, { method: 'execute' }]]) {
     const response = await relay.post(path, body, capability);
@@ -48,7 +48,7 @@ test('the native relay refuses signed phases once and admits passive readback wi
   clock.at += HOUR + 1;
   // The retained record has no such hash. Only an admitted passive read reaches this answer.
   assert.equal((await read()).error.code, 'not_issued');
-  assert.deepEqual(calls, [['readback', 403, undefined], ['bind', 403, capability], ['signature', 403, capability],
+  assert.deepEqual(calls, [['readback', 403, undefined], ['signature', 403, capability],
     ['execute', 403, capability], ['readback', 500, capability]]);
   assert.deepEqual(held.nodeRequests, []);
 });

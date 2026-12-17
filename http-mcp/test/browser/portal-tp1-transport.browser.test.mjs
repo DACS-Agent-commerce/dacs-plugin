@@ -84,7 +84,7 @@ test('the enabled bin serves a testnet page that passes all seven announcement m
   assert.deepEqual(node.unexpected, []);
 });
 
-test('the page signs login and proof requests only after a matching authority answer', options, async (t) => {
+test('the page repeats authority for login and holds proof requests', options, async (t) => {
   const browser = await testBrowser(t);
   await t.test('the page proof action refuses identity writes before a wallet request', async (t) => {
     const { page, click, log } = await openPortal(t, browser, { flow: 'identity', status: 'awaiting_public_proof' });
@@ -106,10 +106,15 @@ test('the page signs login and proof requests only after a matching authority an
           await page.waitForFunction((count) => window.results.length === count, attempt);
           const { calls, results, events } = await log();
           assert.deepEqual(calls, Array(attempt).fill(method));
+          if (!code && method === proof) {
+            assert.equal(results.at(-1).error.code, 'unsupported');
+            assert.deepEqual(events, ['GET']);
+            continue;
+          }
           assert.equal(results.at(-1).success, !code);
           assert.equal(results.at(-1).error?.code, code);
           if (code) assert.deepEqual(events, answer ? Array(attempt).fill('GET') : []);
-          else assert.deepEqual(events, ['GET', 'approve', method === 'sign' ? 'sign' : 'proof']);
+          else assert.deepEqual(events, ['GET', 'approve', 'sign', 'GET']);
           assert.deepEqual(headers, []);
         }
       });
