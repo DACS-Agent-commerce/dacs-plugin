@@ -6,7 +6,7 @@
 import express from 'express';
 import { canonicalize } from '@kynesyslabs/dacs';
 import { OperationError } from '../operations.mjs';
-import { CREATE_JOURNAL_HEADER } from './agreement-create-delivery.mjs';
+import { CREATE_JOURNAL_HEADER, retainedRetirementBinding } from './agreement-create-delivery.mjs';
 import { createLaneView, walletLane } from './agreement-create-lane.mjs';
 import { authenticate, readCanonicalBody } from './agreement-create-routes.mjs';
 import { AGREEMENT_CREATE_JOURNAL_MAX_BYTES as journalLimit, AGREEMENT_CREATE_RESULT_MAX_BYTES as resultLimit,
@@ -31,6 +31,39 @@ function parse(req, result) {
     if (body.record && Buffer.byteLength(canonicalize(body.record)) + headroom > journalLimit + headroom) fail('too_large');
   }
   return body;
+}
+
+function parseRetirement(req) {
+  const body = readCanonicalBody(req, ['token', 'hash', 'history']);
+  if (typeof body.token !== 'string' || !Array.isArray(body.history)
+    || (body.hash === null ? body.history.length !== 0 : !hashValid(body.hash))) fail('invalid_request');
+  return body;
+}
+
+async function readProof(readRetirementNonce, { network, chainIdentity, wallet, planned }) {
+  try {
+    const result = await readRetirementNonce({ network, chainIdentity, wallet });
+    if (result?.status === 'observed' && Number.isSafeInteger(result.nonce) && result.nonce > planned) {
+      return { planned, observed: result.nonce };
+    }
+  } catch { /* A failed read leaves the request pending. */ }
+  return null;
+}
+
+async function retireRequest(delivery, row, { hash, history }, readRetirementNonce) {
+  const binding = retainedRetirementBinding(row);
+  if (!binding) fail('evidence_conflict');
+  const { network, chainIdentity, wallet } = binding;
+  const lane = walletLane({ network, chainIdentity, address: wallet });
+  let nonceProof = null;
+  if (hash === null && typeof readRetirementNonce === 'function') {
+    const retained = delivery.events(row.delivery_id);
+    const latest = retained.findLast(event => event.kind === 'retirement');
+    if (latest?.body.state !== 'retired' && !retained.some(event => ['browser-stage', 'pass'].includes(event.kind))) {
+      nonceProof = await readProof(readRetirementNonce, binding);
+    }
+  }
+  return delivery.retire({ operationId: row.operation_id, hash, history, lane, nonceProof });
 }
 
 function validDebit(debit) {
@@ -128,22 +161,25 @@ async function resultRequest(res, recorder, deliveryId, { hash, nonce, state }) 
 
 /** Returns the passive CREATE router. Only the initial dispatch intent needs live effect authority. */
 export function createAgreementCreateEvidenceRouter({ delivery, journal, readPurchase, accounts, recorder = null,
-  logger = null, now = () => Date.now() }) {
+  logger = null, now = () => Date.now(), readRetirementNonce = null }) {
   const router = express.Router(), prefix = '/portal/api/purchase/:id/agreement-create';
   const view = journal && createLaneView({ journal });
   function mount(action, limit) {
     const raw = express.raw({ type: () => true, limit, inflate: false });
     router.post(`${prefix}/${action}`, raw, async (req, res) => {
-      const result = action === 'result', body = parse(req, result), id = req.params.id;
+      const id = req.params.id;
+      const body = action === 'retire' ? parseRetirement(req) : parse(req, action === 'result');
       const row = delivery.admitJournal({ operationId: id, presented: req.get(CREATE_JOURNAL_HEADER) });
       const operation = authenticate(readPurchase, accounts, id, body.token);
       if (operation.kind !== 'purchase' || operation.accountId !== row.account_id || row.wallet !== operation.terms.buyer.wallet) fail('not_found');
-      if (result) return resultRequest(res, recorder, operation.terms.protocol.jobId, body);
+      if (action === 'retire') return res.json({ retirement: await retireRequest(delivery, row, body, readRetirementNonce) });
+      if (action === 'result') return resultRequest(res, recorder, operation.terms.protocol.jobId, body);
       res.json(await journalRequest(delivery, view, row, body, now));
     });
   }
   mount('journal', journalLimit);
   mount('result', resultLimit);
+  mount('retire', resultLimit);
   router.use(prefix, (error, req, res, next) => {
     if (res.headersSent) return next(error);
     if (error.type === 'encoding.unsupported' || error.type === 'request.size.invalid') return res.status(400).json({ error: 'invalid_request' });

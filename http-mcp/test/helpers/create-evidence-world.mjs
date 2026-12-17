@@ -10,6 +10,7 @@ import { TP1_APPROVED_IDENTITY_RECORD as identity } from '@kynesyslabs/dacs/wire
 import * as recorderNamespace from '@kynesyslabs/dacs-client/purchase/evidence-recorder';
 import { openDurableWalletJournal } from '@kynesyslabs/dacs-client/wallet/durable-journal';
 import { createAgreementCreateEvidenceRouter } from '../../src/portal/agreement-create-evidence.mjs';
+import { walletLane } from '../../src/portal/agreement-create-lane.mjs';
 import { CREATE_JOURNAL_HEADER } from '../../src/portal/agreement-create-delivery.mjs';
 import { startHarness } from './harness.mjs';
 import { switchedOn, routedFetch, tp1Node } from './switch-on-world.mjs';
@@ -17,11 +18,12 @@ import { BUYER, HOUR, testClock } from './relay-world.mjs';
 import { deliveryWorld } from './create-delivery-world.mjs';
 
 /** Boots the process on a scripted node and can restart it with purchases off. */
-export async function evidenceApp(t, namespace = recorderNamespace) {
+export async function evidenceApp(t, namespace = recorderNamespace, off = {}) {
   const clock = testClock(), node = tp1Node();
   let active = true;
-  const h = await startHarness({ fetchImpl: routedFetch(node), env: { DACS_INTENT_APPROVAL: 'on' },
-    configure: config => active ? switchedOn()(config) : config,
+  const onFetch = routedFetch(node);
+  const h = await startHarness({ fetchImpl: (...args) => (!active && off.fetchImpl ? off.fetchImpl : onFetch)(...args), env: { DACS_INTENT_APPROVAL: 'on' },
+    configure: config => active ? switchedOn()(config) : { ...config, ...off.config },
     appOptions: { recorderNamespace: namespace, now: clock.now } });
   t.after(() => h.close());
   const { switchOn, clientJournal: journal } = h.app.services;
@@ -30,11 +32,11 @@ export async function evidenceApp(t, namespace = recorderNamespace) {
 }
 
 /** Seeds a claimed delivery through the on descriptor. Returns HTTP methods and independent store reads. */
-export async function claimEvidence({ h, clock, ports }, { nonce = 1, address = BUYER, request, record } = {}) {
+export async function claimEvidence({ h, clock, ports }, { nonce = 1, address = BUYER, request, record, network = identity.network,
+  jobId = request?.jobId ?? String(nonce).padStart(26, '0'),
+  chainIdentity = identity.chainIdentity.replace(/^0x/, '') } = {}) {
   const { db, services: { ops } } = h.app;
   const { delivery, starts } = ports, accountId = 'buyer';
-  const network = identity.network, chainIdentity = identity.chainIdentity.replace(/^0x/, '');
-  const jobId = request?.jobId ?? String(nonce).padStart(26, '0');
   const at = new Date(clock.now()).toISOString(), expiresAt = new Date(clock.now() + HOUR).toISOString();
   db.prepare("INSERT OR IGNORE INTO accounts (id, auth_issuer, auth_subject, created_at) VALUES (?, 'wallet', ?, ?)").run(accountId, accountId, at);
   db.prepare("INSERT OR IGNORE INTO wallets VALUES (?, ?, 'ed25519', ?, 'linked')").run(address, accountId, at);
@@ -232,4 +234,45 @@ export function finishedRecord(record) {
     nativeRead: { owner: from, programName: data[1].programName, valueHash: digest(data[1].data), metadataHash: digest(data[1].metadata), observedAt: max } };
   const anchorReceipt = demosWriteEvidenceToAnchorReceipt({ logicalAddress, contentHash, writer, evidence });
   return { ...record, stage: 'broadcast-accepted', anchorReceipt, observation: 'native-read-visible' };
+}
+
+/** Claims a retained request without invoking a signer. Fails if the delivery was not queued. */
+export async function seedNeverSigned(world, { planned = 7, chainIdentity = 'c1'.repeat(32), network = 'testnet' } = {}) {
+  const wallet = world.wallet.address, operationId = world.operationId ?? 'purchase';
+  const request = { ...world.request, network, transaction: { content: { chainIdentity, nonce: planned } } };
+  const handoff = world.delivery.walletFactoryFor(operationId)();
+  assert.equal((await handoff.request({ method: 'sendTransaction', params: [request] })).error.code, 'outcome_unknown');
+  const start = world.starts.issue(world.load(operationId), wallet);
+  assert.ok(world.delivery.bindStart({ operationId, start }));
+  const claim = world.delivery.claim({ operationId, start, consume() {}, mintRelay() {} });
+  return { token: 'purchase', capability: claim.journalCapability, wallet, lane: walletLane({ network, chainIdentity, address: wallet }),
+    planned, deliveryId: claim.delivery.id };
+}
+
+/** Returns a queued nonce reader. Each call consumes one value, promise or error. */
+export function retireSpy(answers) {
+  const calls = [];
+  return Object.assign(async binding => {
+    calls.push(binding);
+    const answer = answers.shift();
+    if (answer instanceof Error) throw answer;
+    return answer;
+  }, { calls });
+}
+
+/** Returns a local fetch double with mutable node replies and a log of RPC arguments. */
+export function retirementNodeDouble({ identity, nonce }) {
+  const fetchImpl = async (_, init) => {
+    const { method, params: [{ message, data }] } = JSON.parse(init.body);
+    assert.equal(method, 'nodeCall');
+    fetchImpl.calls.push({ message, data });
+    if (fetchImpl.throws) throw new TypeError('node refused');
+    const body = fetchImpl.status500 ? { result: 500 }
+      : message === 'getBlockByNumber' && data.blockNumber === 0 ? { result: 200, response: { number: 0, hash: fetchImpl.identity } }
+        : message === 'getAddressNonce' ? { result: 200, response: fetchImpl.nonce } : { result: 404 };
+    const headers = { 'content-type': 'application/json' };
+    if (fetchImpl.simulated) headers['x-dacs-simulation'] = 'fixture';
+    return new Response(JSON.stringify(body), { status: 200, headers });
+  };
+  return Object.assign(fetchImpl, { calls: [], identity, nonce });
 }
