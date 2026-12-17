@@ -97,10 +97,10 @@ function transactionPass(kind = 'pay') {
   w.boundary = w.open();
   w.rows = () => w.indexedDB.committedRecords(lane);
   w.spec = { identity, lane, approval: () => w.approved || 'approval_consumed',
-    async sign(arm) {
+    async sign(handle) {
       assert.equal(w.boundary.inCallback(), true);
       const tx = { hash: 'digest', content: {} };
-      arm({ tx, signatureText: () => tx.hash, check: () => true });
+      innerSigner.armStep({ handle, kind: 'transaction', tx, signatureText: () => tx.hash, check: () => true });
       const received = await demos.crypto.sign('ed25519', new TextEncoder().encode(tx.hash));
       assert.equal(received, result);
       tx.signature = { type: 'ed25519', data: '0x' + Buffer.from(received.signature).toString('hex') };
@@ -187,7 +187,7 @@ test('stop and approval changes at the final authority read prevent signing or s
 test('a stopped payment remains held after reload and clearing the stop cannot send it', async () => {
   const w = transactionPass();
   const sign = w.spec.sign;
-  w.spec.sign = async arm => { const tx = await sign(arm); w.stopped = true; return tx; };
+  w.spec.sign = async handle => { const tx = await sign(handle); w.stopped = true; return tx; };
   await assert.rejects(w.run(), { code: 'writes_stopped' });
   assert.equal(w.rows().at(-1).kind, 'signed-held');
   await w.reopen();
@@ -708,4 +708,94 @@ test('the consent revision binds signed network fields and excludes a refreshed 
   assert.equal((await w.send({ operationId: 'other' })).success, true);
   const next = w.indexedDB.committedRecords(JSON.stringify(['pay', 'other', 1]));
   assert.equal(next[0].approvalRevision, revision);
+});
+
+test('two tabs serialize CREATE journal work and refuse stale or foreign sign handles', { skip: chromeSkipReason(), timeout: 30000 }, async t => {
+  const context = await (await testBrowser(t)).newContext();
+  const { EMBEDDED_WALLET_DIR } = await import('../helpers/embedded-wallet-fixtures.mjs');
+  await context.route('http://127.0.0.1/**', route => {
+    const path = new URL(route.request().url()).pathname;
+    return path === '/' ? route.fulfill({ contentType: 'text/html', body: '<title>Journal</title>' })
+      : route.fulfill({ path: EMBEDDED_WALLET_DIR + path, contentType: 'text/javascript' });
+  });
+  async function tab() {
+    const page = await context.newPage();
+    await page.goto('http://127.0.0.1/');
+    await page.evaluate(async ({ network, chainIdentity }) => {
+      const { createSessionBoundary } = await import('/session-boundary.mjs');
+      const { createWalletFence } = await import('/wallet-fence.mjs');
+      const { ebSign } = await import('/effect-boundary.mjs');
+      const address = '0x' + 'a'.repeat(64);
+      const nonceLane = JSON.stringify([network, chainIdentity, address]);
+      const events = window.events = [];
+      const queued = window.queued = Promise.withResolvers();
+      const release = window.release = Promise.withResolvers();
+      const entered = window.entered = Promise.withResolvers();
+      window.start = operationId => {
+        const first = operationId === 'first';
+        const boundary = createSessionBoundary({
+          address: operationId === 'foreign' ? '0x' + 'b'.repeat(64) : address,
+          locks: { request(...args) { const result = navigator.locks.request(...args); queued.resolve(); return result; } },
+          readStopped: () => false, liveness: () => true, innerSigner: { disarm() {} },
+          rpcUrl: () => 'relay', transportRpcUrl: 'relay', pin: { digest: () => 'binding', refresh() {} },
+        });
+        let journal, handle;
+        async function refused(candidate) {
+          try { await journal(nonceLane, () => events.push('unexpected work'), candidate); }
+          catch (error) { return error.code; }
+          return 'accepted';
+        }
+        return boundary.transaction({
+          lane: JSON.stringify(['create', operationId]), identity: { operationId, approvalRevision: 'terms', pinVersion: 'pin' },
+          approval: () => true,
+          async sign(step, lock) {
+            events.push(operationId + ' sign');
+            handle = step;
+            journal = lock;
+            const tx = { hash: operationId };
+            if (operationId === 'foreign') {
+              window.foreign.resolve(handle);
+              await release.promise;
+            } else {
+              await journal(nonceLane, async (...args) => {
+                events.push([operationId, 'journal', args.length]);
+                if (first) {
+                  events.push(await refused(await window.foreign.promise));
+                  const other = createWalletFence({ walletId: 'other', locks: navigator.locks });
+                  events.push(await other.run(operationId, refused));
+                  entered.resolve();
+                  await release.promise;
+                }
+              }, handle);
+            }
+            await ebSign(() => new TextEncoder().encode(JSON.stringify(tx)), handle)();
+            return tx;
+          },
+          beforeConfirm() {}, async confirm() { if (first) events.push(await refused(handle)); },
+          beforeBroadcast() {}, broadcast() { events.push(operationId + ' complete'); },
+        });
+      };
+    }, transport());
+    return page;
+  }
+  const first = await tab(), second = await tab();
+  await first.evaluate(async () => {
+    window.foreign = Promise.withResolvers();
+    window.finished = Promise.all([window.start('first'), window.start('foreign')]);
+    await Promise.race([window.entered.promise, window.finished]);
+  });
+  assert.deepEqual(await second.evaluate(async () => {
+    window.finished = window.start('second');
+    await window.queued.promise;
+    return [window.events, (await navigator.locks.query()).pending.length];
+  }), [[], 1]);
+  const finish = page => page.evaluate(async () => {
+    window.release.resolve();
+    await window.finished;
+    return window.events;
+  });
+  const denied = 'tp1_fence_not_owned';
+  assert.deepEqual((await finish(first)).filter(event => !String(event).startsWith('foreign')),
+    ['first sign', ['first', 'journal', 0], denied, denied, denied, 'first complete']);
+  assert.deepEqual(await finish(second), ['second sign', ['second', 'journal', 0], 'second complete']);
 });
