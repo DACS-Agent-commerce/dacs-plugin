@@ -10,7 +10,7 @@ const names = ['dacs_search', 'dacs_get_listing', 'dacs_buy_prepare', 'dacs_buy'
 const families = ['canonical-json', 'artifact-crypto', 'job-id', 'agreement-hash', 'payment-state', 'execution-readback'];
 // The approved core candidate, copied from the owner's record rather than read from a manifest or lock.
 const CORE = '@kynesyslabs/dacs';
-const CORE_INTEGRITY = 'sha512-AbvHSfOVYGvq/hRPF4mjQrehT8KG8IoXZm6f98Y9p0cWDHsp5fh6/b5Q41q042lX3FprIyrc65vKsVVnPLlN1w==';
+const CORE_INTEGRITY = 'sha512-BIEtkAJkG53JcAlvPQMdBaYAt7KjXM3eIKdZmeo775Xe0h/uOYn3Jv7Ref56BuRONX3neanAgCeNYTgcPequQw==';
 
 /** A fixture whose server imports the core from a registry lock record with the given integrity, pinned to integrityOf('core'). */
 function coreFixture(t, integrity) {
