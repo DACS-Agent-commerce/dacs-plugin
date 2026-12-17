@@ -296,11 +296,11 @@ async function walletSign(message, effect) {
   if (typeof message !== 'string') throw new Error('sign message must be a string');
   const embedded = walletSource === 'embedded' && provider.isDacsEmbeddedWallet === true;
   const res = await provider.request({ method: 'sign', params: [message], ...(embedded && effect && { effect }) });
-  if (typeof res === 'string') return effect ? { signature: res } : res;
+  if (typeof res === 'string') return res;
   envelopeError(res);
   const sig = res?.data?.signature ?? res?.data?.data ?? (typeof res?.data === 'string' ? res.data : null) ?? res?.signature;
   if (typeof sig !== 'string') throw new Error('wallet did not return a signature');
-  if (effect) return embedded && Object.hasOwn(res.data ?? {}, 'submitted') ? { signature: sig, submitted: res.data.submitted } : { signature: sig };
+  if (embedded && effect && Object.hasOwn(res.data ?? {}, 'submitted')) return res.data;
   return sig;
 }
 
@@ -787,7 +787,7 @@ async function purchaseFlow(id) {
         // The server's re-checks passed; only a wallet on the bound network signs.
         needPaymentNetwork(t);
         log('Sign the exact purchase terms in your wallet.');
-        if (typeof provider.setRelayAccess !== 'function') throw new Error('The embedded wallet cannot accept payment access.');
+        if (t.domain?.mode !== 'simulated-fixture' && typeof provider.setRelayAccess !== 'function') throw new Error('The embedded wallet cannot accept payment access.');
         let current = true;
         const approval = () => (current && Date.parse(challenge.expiresAt) > Date.now()) || 'approval_consumed';
         const approvalRefresh = async () => {
@@ -800,10 +800,9 @@ async function purchaseFlow(id) {
           current = false;
           return next;
         };
-        const signed = await walletSign(challenge.message, { operationId: id, approvalRevision: challenge.challengeId,
-          purpose: 'approval', approval, approvalRefresh, submit: post });
-        const next = Object.hasOwn(signed, 'submitted') ? signed.submitted : await post(signed.signature);
-        provider.setRelayAccess(next.relayAccess?.capability);
+        const signed = await walletSign(challenge.message, { operationId: id, approvalRevision: challenge.challengeId, purpose: 'approval', approval, approvalRefresh, submit: post });
+        const next = typeof signed === 'string' ? await post(signed) : signed.submitted;
+        provider.setRelayAccess?.(next.relayAccess?.capability);
         log('Approval recorded.', 'ok');
         await pay(next);
       }));

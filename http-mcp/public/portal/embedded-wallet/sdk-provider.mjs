@@ -57,13 +57,13 @@
 //    durable journaling, arbitrary normative receipt hashes and purchase/adapter
 //    integration remain held. Existing Listing validation is unchanged.
 
+import { txSignatureText } from './tx-signature.mjs';
+import { TP1_EVIDENCE_MODE, TP1_TRANSPORT_PROFILE, Tp1PinError, createTp1Pin, readTp1Transport } from './tp1-pin.mjs';
 import { sha256Hex as sha256HexOfText } from './canonical-value.mjs';
 import { createInnerSigner } from './inner-signer.mjs';
 import { createSessionBoundary, connectionDigest } from './session-boundary.mjs';
 import { createStopStateReader } from './stop-state.mjs';
 import { EffectBoundaryRefusal, refuse } from './wallet-fence.mjs';
-import { txSignatureText } from './tx-signature.mjs';
-import { TP1_EVIDENCE_MODE, TP1_TRANSPORT_PROFILE, Tp1PinError, createTp1Pin, readTp1Transport } from './tp1-pin.mjs';
 
 const ADDRESS = /^0x[0-9a-f]{64}$/;
 const SIGNATURE_HEX = /^(0x)?[0-9a-f]{128}$/;
