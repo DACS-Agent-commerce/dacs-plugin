@@ -4,6 +4,7 @@ import test from 'node:test';
 import * as directory from '../../src/directory.mjs';
 import { activeRow, revokedRow } from './fixtures/directory-rows.mjs';
 
+const source = readFileSync(new URL('../../src/directory.mjs', import.meta.url), 'utf8');
 const { projectSummary, projectSeller, normalizeVersion, claimIdentity } = directory;
 const claim = activeRow().seller.primaryClaim;
 const otherClaim = 'did:demos:agent:' + 'ab'.repeat(32);
@@ -268,6 +269,7 @@ test('the version helper returns a safe integer of at least 1 unchanged and refu
 
 test('the claim helper returns a canonical Directory claim unchanged and refuses everything else with null', () => {
   assert.equal(claimIdentity.length, 1);
+  assert.doesNotMatch(source, /^\s*import\b/m);
   assert.equal(claimIdentity(), null);
   assert.equal(claimIdentity(claim), claim);
   assert.equal(claimIdentity(otherClaim), otherClaim);
@@ -336,6 +338,5 @@ test('the projection exports only the six Directory names and contains no host l
   assert.equal(projectSummary.length, 1);
   assert.deepEqual(directory.LISTING_ID, /^(?!\.+$)[A-Za-z0-9._~-]{1,128}$/);
   assert.deepEqual(directory.CLAIM, /^did:demos:agent:[0-9a-f]{64}$/);
-  const source = readFileSync(new URL('../../src/directory.mjs', import.meta.url), 'utf8');
   assert.doesNotMatch(source, /https?:\/\//i);
 });
