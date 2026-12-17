@@ -23,7 +23,7 @@ import { prepareSwitchOnOwner, tp1EndpointFromConfig } from '../src/sdk/switch-o
 
 const base = { DACS_PUBLIC_ORIGIN: 'https://plugin.example', DACS_OAUTH_COOKIE_KEYS: 'k'.repeat(32) };
 const remoteChain = { DACS_CHAIN_RPC_URL: 'https://node.chain.invalid' };
-const on = { ...base, ...remoteChain, DACS_SDK_PURCHASES: 'on' };
+const on = { ...base, ...remoteChain, DACS_SDK_PURCHASES: 'on', DACS_INTENT_APPROVAL: 'on' };
 const entry = () => SWITCHES.find((s) => s.env === 'DACS_SDK_PURCHASES');
 const refusedWith = (code, message) => (error) => error instanceof ConfigError && error.code === code && error.message === message;
 const RECORDER_MISSING = 'sdk_part_missing: evidence-recorder createPurchaseEvidenceRecorder';
@@ -94,7 +94,7 @@ test('loadConfig with the evidence recorder absent refuses DACS_SDK_PURCHASES=on
 test('with DACS_SDK_PURCHASES=on the chain RPC must be https and not loopback, checked before the SDK parts', () => {
   const message = 'DACS_SDK_PURCHASES=on requires an https, non-loopback DACS_CHAIN_RPC_URL';
   for (const chain of [{}, { DACS_CHAIN_RPC_URL: 'https://127.0.0.1:8443' }, { DACS_CHAIN_RPC_URL: 'https://localhost' }, { DACS_CHAIN_RPC_URL: 'http://localhost:9', DACS_ALLOW_INSECURE_LOCALHOST: '1' }]) {
-    const env = { ...base, ...chain, DACS_SDK_PURCHASES: 'on' };
+    const env = { ...base, ...chain, DACS_SDK_PURCHASES: 'on', DACS_INTENT_APPROVAL: 'on' };
     assert.throws(() => loadConfig(env, { recorderNamespace: recorderSubpath }), (error) => error instanceof ConfigError && error.message === message, JSON.stringify(chain));
     assert.equal(loadConfig({ ...env, DACS_SDK_PURCHASES: 'off' }).sdkPurchases, 'off', 'off keeps any chain RPC the other settings allow');
   }
@@ -279,4 +279,11 @@ test('with DACS_SDK_PURCHASES=on, a purchase reaches the SDK client purchase pat
   assert.equal(prepared.error, 'profile_not_admitted');
   assert.ok(node.reads.length > readsAtStartup, 'the buyer session bound over the node before the client answered');
   await assert.rejects(h.app.services.purchases.prepare(prepareArgs(h, user, 'switch-on-2')), (error) => error.code === 'profile_not_admitted' && error.cause === undefined);
+});
+
+test("the SDK purchases switch needs the intent approval switch and the refusal names both", () => {
+  for (const approval of [undefined, 'off']) {
+    assert.throws(() => loadConfig({ ...base, DACS_SDK_PURCHASES: 'on', DACS_INTENT_APPROVAL: approval }),
+      { name: ConfigError.name, message: 'DACS_SDK_PURCHASES=on requires DACS_INTENT_APPROVAL=on' });
+  }
 });

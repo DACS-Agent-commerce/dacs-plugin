@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { generateCanonicalJobId, canonicalize, sha256Hex } from '@kynesyslabs/dacs';
 import { applyIntentHooks } from '../../src/portal/intent-hooks.mjs';
 import { createIntentGate } from '../../public/portal-intent/gate.mjs';
+import { tp1WireProfile } from '../../public/portal/tp1-profile.mjs';
 import { checkSellerSessionDelegation } from '../../public/portal/seller-session-delegation.mjs';
 import { createEphemeralWallet } from '../fixtures/wallet.mjs';
 import { fixtureListing, fixtureLocator } from '../fixtures/listings.mjs';
@@ -90,7 +91,7 @@ export function viewFor(p, { now = Date.now(), recordId = 'rec_aaaaaaaaaaaaaaaaa
 
 // A seller session delegation payload for p, as seller-transport-auth.mjs builds it.
 export function delegationFor(p, address, { now = Date.now(), session = createEphemeralWallet(), notBefore = now - 1000, expiresAt = now + 3_600_000 } = {}) {
-  return { version: '1', kind: 'seller-session-delegation', buyer: `did:demos:agent:${address.slice(2)}`, sessionPublicKey: session.claim.slice('did:demos:agent:'.length), seller: p.seller.claim,
+  return { profile: tp1WireProfile(), version: '1', kind: 'seller-session-delegation', buyer: `did:demos:agent:${address.slice(2)}`, sessionPublicKey: session.claim.slice('did:demos:agent:'.length), seller: p.seller.claim,
     listingPin: { listingId: p.listing.listingId, version: p.listing.listingVersion, contentHash: p.terms.listing.contentHash }, jobId: p.jobId, notBefore, expiresAt };
 }
 

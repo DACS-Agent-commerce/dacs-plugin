@@ -21,7 +21,7 @@ const ENUMS = ['DACS_SHOWCASE_RECEIPT', 'DACS_SELLER_WRITE_BATCHES', 'DACS_DELIV
 const SEVEN = [...ENUMS, 'DACS_SHOWCASE_LEDGER', 'DACS_SHOWCASE_PUBLICATION_VIEW', 'DACS_WALLET_EXTENSION_PROBE'];
 const among = (switches, names) => switches.map((s) => s.env).filter((env) => names.includes(env));
 // Accepted values that a rule in loadConfig refuses on the bare environment (docs/SWITCHES.md), with that rule's message.
-const REFUSED_BY_RULE = { DACS_SDK_PURCHASES: { on: 'DACS_SDK_PURCHASES=on requires an https, non-loopback DACS_CHAIN_RPC_URL' } };
+const REFUSED_BY_RULE = { DACS_SDK_PURCHASES: { on: 'DACS_SDK_PURCHASES=on requires DACS_INTENT_APPROVAL=on' } };
 
 test('every switch is parsed by config and documented in SWITCHES.md', () => {
   const docs = readFileSync(new URL('../docs/SWITCHES.md', import.meta.url), 'utf8');

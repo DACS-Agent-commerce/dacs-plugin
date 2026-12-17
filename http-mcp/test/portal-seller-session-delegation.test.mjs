@@ -3,9 +3,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { canonicalize, generateCanonicalJobId } from '@kynesyslabs/dacs';
+import { canonicalize, generateCanonicalJobId, sha256Hex } from '@kynesyslabs/dacs';
 import { createEphemeralWallet } from './fixtures/wallet.mjs';
-import { sellerSessionDelegationSigningBytes } from '../src/dacs/seller-transport-auth.mjs';
+import * as wire from '@kynesyslabs/dacs/wire';
+import * as checker from '../public/portal/seller-session-delegation.mjs';
+import { buildIntent, delegationMessage } from '../public/portal-intent/intent.mjs';
+import { profile, purchase, now, party } from './helpers/tp1-create-content.mjs';
 import { checkSellerSessionDelegation, describeSellerSessionDelegation, SELLER_SESSION_DELEGATION_PREFIX } from '../public/portal/seller-session-delegation.mjs';
 
 const NOW = Date.UTC(2026, 9, 8, 12, 0, 0);
@@ -16,8 +19,8 @@ function fixture() {
   const jobId = generateCanonicalJobId();
   const listing = { listingId: 'operator-native-report', version: 1, contentHash: 'c'.repeat(64) };
   const terms = { buyer: { wallet: buyer.address }, seller: { claim: seller.claim }, listing: { ...listing, anchor: { kind: 'storage-program', locator: 'x' } }, protocol: { jobId } };
-  const payload = { version: '1', kind: 'seller-session-delegation', buyer: buyer.claim, sessionPublicKey: session.claim.slice('did:demos:agent:'.length), seller: seller.claim, listingPin: listing, jobId, notBefore: NOW - 1000, expiresAt: NOW + HOUR };
-  const request = (p = payload) => ({ payload: p, message: sellerSessionDelegationSigningBytes(p).toString('utf8') });
+  const payload = { profile, version: '1', kind: 'seller-session-delegation', buyer: buyer.claim, sessionPublicKey: session.claim.slice('did:demos:agent:'.length), seller: seller.claim, listingPin: listing, jobId, notBefore: NOW - 1000, expiresAt: NOW + HOUR };
+  const request = (p = payload) => ({ payload: p, message: wire.DACS_SELLER_HTTP_DOMAINS.delegation + canonicalize(p) });
   return { buyer, seller, session, jobId, listing, terms, payload, request };
 }
 
@@ -53,7 +56,7 @@ test('every scope mismatch with the purchase terms is refused before signing', (
   assert.throws(() => checkSellerSessionDelegation({ payload: sessionIsBuyer, message: `${SELLER_SESSION_DELEGATION_PREFIX}${canonicalize(sessionIsBuyer)}` }, f.terms, { now: NOW }), /session key/);
 });
 
-test('expiry outside the fixed bounds is refused', () => {
+test("a delegation lasting 24 hours is accepted and one lasting 24 hours and 1 millisecond is refused", () => {
   const f = fixture();
   const cases = {
     expired: [{ ...f.payload, notBefore: NOW - 2 * HOUR, expiresAt: NOW }, /already expired/],
@@ -68,9 +71,13 @@ test('expiry outside the fixed bounds is refused', () => {
   assert.ok(checkSellerSessionDelegation(f.request({ ...f.payload, notBefore: NOW, expiresAt: NOW + 24 * HOUR }), f.terms, { now: NOW }));
 });
 
-test('a message that is not exactly the canonical described payload is refused', () => {
+test("a message that is not canonical, has an extra or missing member, or names a non-canonical job id is refused", () => {
   const f = fixture(), { message } = f.request(), body = message.slice(SELLER_SESSION_DELEGATION_PREFIX.length);
+  const { profile: omitted, ...missing } = f.payload;
+  const jobId = f.jobId.toLowerCase().replace(/^./, '8');
+  assert.throws(() => checkSellerSessionDelegation(f.request({ ...f.payload, jobId }), { ...f.terms, protocol: { jobId } }, { now: NOW }), /job/);
   const refusals = {
+    missing: f.request(missing),
     wrongPrefix: { message: `dacs-chatgpt-plugin:seller-session-delegation:v2:${body}` },
     notJson: { message: `${SELLER_SESSION_DELEGATION_PREFIX}{` },
     whitespace: { message: `${SELLER_SESSION_DELEGATION_PREFIX}${JSON.stringify(JSON.parse(body), null, 1)}` },
@@ -78,7 +85,7 @@ test('a message that is not exactly the canonical described payload is refused',
     duplicateKey: { message: `${SELLER_SESSION_DELEGATION_PREFIX}{"buyer":"${createEphemeralWallet().claim}",${body.slice(1)}` },
     extraField: { message: `${SELLER_SESSION_DELEGATION_PREFIX}${canonicalize({ ...f.payload, scope: 'all' })}` },
     describedPayloadDiffers: { message, payload: { ...f.payload, expiresAt: f.payload.expiresAt + 1 } },
-    wrongKind: { message: sellerSessionDelegationSigningBytes(f.payload).toString('utf8').replace('"kind":"seller-session-delegation"', '"kind":"seller-session-delegation2"') },
+    wrongKind: { message: message.replace('"kind":"seller-session-delegation"', '"kind":"seller-session-delegation2"') },
   };
   for (const [name, request] of Object.entries(refusals)) {
     assert.throws(() => checkSellerSessionDelegation(request, f.terms, { now: NOW }), { code: 'delegation_refused' }, name);
@@ -95,4 +102,75 @@ test('the portal checks the delegation before any wallet signature in the Agreem
   assert.ok(check > 0 && check < flow.indexOf('walletSign('), 'the check precedes the first wallet signature');
   assert.ok(flow.indexOf('describeSellerSessionDelegation(delegation)') < flow.indexOf('walletSign(identity.signRequest.delegation.message)'));
   assert.doesNotMatch(flow, /JSON\.stringify\(identity\.signRequest\.delegation/);
+});
+
+test("a delegation under the wire prefix is accepted and matches the wire's signing bytes and digest", async () => {
+  const local = { endpoint: 'https://rpc.example.invalid/', transportAuthority: 'vector-authority', connectionId: 'vector-conn-1' };
+  const record = wire.TP1_APPROVED_IDENTITY_RECORD;
+  const binding = await wire.bindTp1Profile({ record, local, readAuthority: async (scope) => ({
+    local: scope.local, chainIdentity: record.chainIdentity, provenance: 'TEST-C0', sessionId: scope.sessionId,
+    participants: scope.participants.map(claim => ({ claim, profile: binding.profile, modules: wire.TESTNET_PROFILE_TP1.tuple })),
+  }) });
+  const { view, start } = purchase(checker.sameWireProfile);
+  const listingPin = { listingId: 'tp1-vector-listing', version: 1, contentHash: sha256Hex('contracts-vector-listing') };
+  const payload = { ...start.delegation.payload, listingPin, profile: binding.profile };
+  const bytes = await wire.sellerSessionDelegationSigningBytes(payload, binding, local);
+  assert.equal(bytes.length, 821);
+  assert.equal(sha256Hex(bytes), '5d43ce506fd18689880b65a345eadd9b1f0767d0103460e54e358e464bccf922');
+  assert.ok(checkSellerSessionDelegation({ payload, message: bytes.toString('utf8') }, { ...view.terms, listing: listingPin }, { now }));
+  const options = purchase(checker.sameWireProfile);
+  const intent = await buildIntent(options);
+  const derived = delegationMessage(intent, intent.delegation, { now, check: checkSellerSessionDelegation });
+  assert.deepEqual(Buffer.from(derived.message), await wire.sellerSessionDelegationSigningBytes(intent.delegation, binding, local));
+});
+
+test("a delegation under the old plugin prefix is refused before the wallet", () => {
+  const { payload, terms } = fixture();
+  for (const body of [payload, Object.fromEntries(Object.entries(payload).filter(([k]) => k !== 'profile'))]) {
+    const message = 'dacs-chatgpt-plugin:seller-session-delegation:v1:' + canonicalize(body);
+    assert.throws(() => checkSellerSessionDelegation({ message }, terms, { now: NOW }), /not a v1/);
+  }
+});
+
+async function checkBoth(changes, valid = false) {
+  const options = purchase(checker.sameWireProfile);
+  const payload = Object.assign(options.start.delegation.payload, changes);
+  if (!payload.profile) delete payload.profile;
+  const message = wire.DACS_SELLER_HTTP_DOMAINS.delegation + canonicalize(payload);
+  const standalone = () => checkSellerSessionDelegation({ payload, message }, options.view.terms, { now });
+  if (valid) {
+    assert.ok(standalone());
+    assert.deepEqual((await buildIntent(options)).delegation, payload);
+  } else {
+    assert.throws(standalone, { code: 'delegation_refused' });
+    await assert.rejects(buildIntent(options), { field: 'delegation' });
+  }
+}
+
+test("a delegation without a profile member or with another profile revision is refused", async () => {
+  await checkBoth({ profile: undefined });
+  await checkBoth({ profile: { ...profile, revision: 'TP-1.1' } });
+});
+
+test("a delegation whose profile differs in any one of its five members is refused", async () => {
+  for (const key of Object.keys(profile)) await checkBoth({ profile: { ...profile, [key]: 'other' } });
+  await checkBoth({ profile: { ...profile, extra: true } });
+});
+
+test("a delegation for another job or buyer, with buyer equal to seller, or with a session key equal to a party key is refused", async () => {
+  await checkBoth({ jobId: generateCanonicalJobId({ timestamp: now, entropy: Buffer.alloc(10, 4) }) });
+  await checkBoth({ buyer: party(4).claim });
+  for (const seed of [1, 2]) await checkBoth({ sessionPublicKey: party(seed).raw });
+  const f = fixture();
+  f.terms.seller.claim = f.buyer.claim;
+  assert.throws(() => checkSellerSessionDelegation(f.request({ ...f.payload, seller: f.buyer.claim }), f.terms, { now: NOW }), /seller/);
+});
+
+test("a delegation is valid from its start time up to but not including its expiry, in both checkers", async () => {
+  await checkBoth({ notBefore: now + 1 });
+  await checkBoth({ notBefore: now }, true);
+  await checkBoth({ expiresAt: now + 1 }, true);
+  await checkBoth({ expiresAt: now });
+  const intent = await buildIntent(purchase(checker.sameWireProfile));
+  assert.throws(() => delegationMessage(intent, intent.delegation, { now: intent.delegation.expiresAt, check: checkSellerSessionDelegation }), { field: 'delegation' });
 });
