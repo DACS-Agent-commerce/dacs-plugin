@@ -21,6 +21,7 @@ export const TP1_PIN_REFUSAL_MESSAGE = 'the testnet authority could not be verif
 
 const ANNOUNCED_KEYS = Object.freeze(['authorityUrl', 'bindingUrl', 'chainIdentity', 'network', 'pinVersion', 'profile', 'rpcUrl']);
 const AUTHORITY_KEYS = Object.freeze(['chainIdentity', 'network', 'observedAt', 'pinVersion', 'profile', 'recordDigest']);
+const RELAY_ACCESS_HEADER = 'x-dacs-relay-access';
 const ANNOUNCED_PATHS = Object.freeze({ rpcUrl: '/portal/api/devnet-native-wallet-rpc', bindingUrl: '/portal/api/devnet-native-wallet-binding', authorityUrl: TP1_AUTHORITY_PATH });
 const PAGE_ORIGIN = /^https?:\/\/[^/?#@]+$/;
 const TP1_CODE = /^tp1_[a-z0-9_]{1,59}$/;
@@ -78,16 +79,17 @@ async function readCappedText(body) {
 
 /**
  * Creates the pin of an approved transport from readTp1Transport (throws TypeError for any other). `clock.now()` is its
- * time and `setTimer`/`clearTimer` its deadline timer. Returns `{ ensure, refresh, check, digest, generation, reset }`:
+ * time and `setTimer`/`clearTimer` its deadline timer. Returns `{ ensure, refresh, check, digest, generation, reset, setRelayAccess, relayHeaders }`:
  * ensure() resolves the cached binding while it is fresh and otherwise reads the authority route; refresh() always
  * reads; check(binding) returns a binding answer whose network, chain identity and pin version equal the record;
- * digest() names the cached binding and its generation; generation() counts dropped bindings; reset() drops the binding.
+ * digest() names the cached binding and its generation; generation() counts dropped bindings; reset() drops the binding and relay access.
  * Every refusal is a Tp1PinError: tp1_binding_required, tp1_authority_timeout, tp1_authority_failed, tp1_authority_stale,
  * tp1_identity_fixture, tp1_identity_unapproved, tp1_local_binding_changed or the server's own tp1_* code.
  */
 export function createTp1Pin({ transport, fetchImpl = fetch, clock = { now: () => Date.now() }, setTimer = setTimeout, clearTimer = clearTimeout }) {
   if (!fixtureOfApproved.has(transport)) throw new TypeError('createTp1Pin needs an approved transport from readTp1Transport');
   const fixtureChainIdentity = fixtureOfApproved.get(transport);
+  let capability;
   let cached = null;
   let dropped = 0;
   const drop = () => { cached = null; dropped += 1; };
@@ -163,6 +165,13 @@ export function createTp1Pin({ transport, fetchImpl = fetch, clock = { now: () =
       return JSON.stringify([network, chainIdentity, pinVersion, dropped]);
     },
     generation: () => dropped,
-    reset: drop,
+    setRelayAccess(value) {
+      if (typeof value === 'string' && value) capability = value;
+    },
+    relayHeaders: () => capability ? { [RELAY_ACCESS_HEADER]: capability } : {},
+    reset() {
+      drop();
+      capability = undefined;
+    },
   });
 }

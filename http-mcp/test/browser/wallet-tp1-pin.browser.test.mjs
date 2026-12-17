@@ -555,7 +555,7 @@ test('replacing the wallet or starting a new session sends no previous capabilit
 async function sessionWithoutRpcWrapper() {
   const url = new URL('../../public/portal/embedded-wallet/sdk-provider.mjs', import.meta.url);
   const source = await readFile(url, 'utf8');
-  const wrapper = /^    if \(pin && typeof demos\._doPost[^]*?^    }\n/gm;
+  const wrapper = /^ {4}if \(pin && typeof demos\._doPost.*?^ {4}}\n/gms;
   assert.equal(source.match(wrapper)?.length, 1);
   const copy = source.replace(wrapper, '').replaceAll("from './", "from '" + new URL('.', url).href);
   return (await import('data:text/javascript;base64,' + Buffer.from(copy).toString('base64'))).createSdkWalletSession;
