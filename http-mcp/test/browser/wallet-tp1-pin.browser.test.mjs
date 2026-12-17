@@ -324,7 +324,7 @@ test('an authority answer that is late, oversized, not JSON, missing a member, u
     ['an observation from the future', () => json(authorityAnswer({ observedAt: Date.now() + 60_000 })), 'tp1_authority_stale'],
   ];
   for (const member of ['profile', 'network', 'chainIdentity', 'pinVersion', 'recordDigest', 'observedAt']) {
-    rows.push([`no ${member}`, () => { const answer = authorityAnswer(); delete answer[member]; return json(answer); }, 'tp1_authority_failed']);
+    rows.push([`no ${member}`, () => json(authorityAnswer({ [member]: undefined })), 'tp1_authority_failed']);
   }
   await t.test('each refused answer returns its code, signs nothing, and the next call reads again', async (t) => {
     const world = await tp1World(t);
