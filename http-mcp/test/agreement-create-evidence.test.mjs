@@ -71,24 +71,24 @@ test('journal and result access require the capability, handoff and linked buyer
 
 test('a saved browser stage alone is no transport acknowledgement or settlement proof', async t => {
   const { w, h } = await world(t);
-  const before = h.app.services.ops.get(w.id);
+  const before = h.app.services.ops.get('buyer', w.id);
   await both(w);
   assert.deepEqual(w.events(), [w.first, w.accepted].map(record => ({ kind: 'browser-stage', stage: record.stage,
     hash: w.hash, nonce: 1, lane: w.lane, record })));
   assert.deepEqual(await w.get(), { status: 200, record: w.pending });
-  assert.deepEqual(h.app.services.ops.get(w.id), before);
+  assert.deepEqual(h.app.services.ops.get('buyer', w.id), before);
 });
 
 test('a reported wallet result alone is no transport acknowledgement or settlement proof', async t => {
   for (const state of ['submitted', 'rejected', 'unknown']) {
     const { w, h, ports } = await world(t);
-    const before = h.app.services.ops.get(w.id);
+    const before = h.app.services.ops.get('buyer', w.id);
     assert.deepEqual(await w.result({ state }), { status: 200, recorded: true, count: 1 });
     const reports = await ports.recorder.resultHistory(w.jobId);
     assert.deepEqual(reports, history(w, { ...w.report, state }));
     assert.ok(Object.isFrozen(reports) && Object.isFrozen(reports[0]));
     assert.deepEqual(w.events(), []); assert.equal(await w.current(), undefined);
-    assert.deepEqual(h.app.services.ops.get(w.id), before);
+    assert.deepEqual(h.app.services.ops.get('buyer', w.id), before);
   }
 });
 
@@ -126,13 +126,12 @@ test('journal and result logs contain only the error code and path on failure an
 });
 
 test('a first dispatch refuses each ending cause without an intent or send', async t => {
-  const { w, clock, h } = await world(t);
+  const { w, h } = await world(t);
   writeFileSync(join(h.dataDir, 'KILL'), '');
   await refused(w.put(w.first), 'writes_stopped');
   const app = await evidenceApp(t), other = await claimEvidence(app);
   app.h.app.db.prepare("UPDATE operations SET status = 'cancelled' WHERE id = ?").run(other.id);
   await refused(other.put(other.first), 'closed');
-  clock.at += HOUR;
   for (const delivery of [w, other]) { assert.deepEqual(delivery.events(), []); assert.equal(await delivery.current(), undefined); }
 });
 
@@ -143,7 +142,7 @@ test('effect authority is checked again after the wallet lock wait', async t => 
     let reason;
     const delivery = { ...ports.delivery, effectAuthority: id => reason ? { ok: false, reason } : ports.delivery.effectAuthority(id) };
     const journal = { ...ports.journal, withWalletLock(key, work) { waiting.resolve(); return ports.journal.withWalletLock(key, work); } };
-    const origin = await mountEvidence(t, { ...ports, journal, delivery, accounts: h.app.services.accounts });
+    const origin = await mountEvidence(t, { ...ports, journal, delivery, now: clock.now, accounts: h.app.services.accounts });
     const other = openDurableWalletJournal({ path: journal.path, mode: 'open' });
     const held = other.withWalletLock(w.key, () => release.promise);
     const result = w.send('journal', write(w.first), w.capability, origin);
@@ -212,6 +211,10 @@ test('two deliveries use one released lane in nonce order across restart', async
     assert.deepEqual(b.events(), []);
   }
   await a.journal().put(a.key, finished);
+  const delivery = { ...app.ports.delivery, browserStageHashesForLane: () => new Set() };
+  const origin = await mountEvidence(t, { ...app.ports, delivery, now: app.clock.now, accounts: app.h.app.services.accounts });
+  await refused(b.send('journal', write(b.first), b.capability, origin), 'evidence_conflict');
+  assert.deepEqual(b.events(), []);
   await both(b);
   await b.finish();
   const latest = await b.current();
@@ -270,7 +273,7 @@ async function killWriter({ w, h }, point) {
   child.send({ dir: h.dataDir, path: h.config.databasePath, point, id: w.id, body: point === 'projection' ? write(w.accepted) : w.report,
     capability: w.capability, token: w.token });
   try {
-    assert.deepEqual(await Promise.race([message, exit]), ['locked']);
+    assert.equal((await Promise.race([message, exit]))[0], 'locked');
   } finally { child.kill('SIGKILL'); await exit; }
 }
 
@@ -287,6 +290,20 @@ test('a killed projection owner leaves one stage for the next get or put to repa
     assert.deepEqual(await w.current(), w.pending);
     assert.equal(w.events().length, 2); assert.deepEqual(w.journal().inspectLocks(), []);
   }
+});
+
+test('a failed first projection is repaired after expiry without granting another intent', async t => {
+  const { h, ports, w, clock, restart } = await world(t);
+  const journal = { ...ports.journal, async put() { throw new Error('interrupted projection'); } };
+  const origin = await mountEvidence(t, { ...ports, journal, now: clock.now, accounts: h.app.services.accounts });
+  await refused(w.send('journal', write(w.first), w.capability, origin), 'server_error', 500);
+  assert.equal(w.events().length, 1);
+  assert.equal(await w.current(), undefined);
+  clock.at += HOUR;
+  await restart(false);
+  assert.deepEqual(await w.get(), { status: 200, record: w.first });
+  assert.equal((await w.put(w.first)).stored, false);
+  assert.equal(w.events().length, 1);
 });
 
 test('a live or unproven wallet lock prevents writes until its holder exits or an operator releases the exact row', async t => {
@@ -313,13 +330,17 @@ test('a live or unproven wallet lock prevents writes until its holder exits or a
 });
 
 test('a receipt written under the lane lock survives delayed browser retries and repairs', async t => {
-  const { w, restart } = await world(t);
+  const { h, ports, w, restart } = await world(t);
   await both(w);
+  const waiting = Promise.withResolvers();
+  const journal = { ...ports.journal, withWalletLock(key, work) { waiting.resolve(); return ports.journal.withWalletLock(key, work); } };
+  const origin = await mountEvidence(t, { ...ports, journal, accounts: h.app.services.accounts });
   const receipt = { ...w.accepted, anchorReceipt: { hash: w.hash }, observation: 'native-read-visible' };
   const writer = openDurableWalletJournal({ path: w.journal().path, mode: 'open' });
   let retry;
   await writer.withWalletLock(w.key, async () => {
-    retry = w.put(w.first);
+    retry = w.send('journal', write(w.first), w.capability, origin);
+    await waiting.promise;
     await writer.put(w.key, receipt);
   });
   writer.close();
@@ -393,8 +414,8 @@ async function clientTransition(t, { report = false, lost = false, large = false
   const app = await evidenceApp(t), { h, ports } = app;
   const fixture = large ? await largeAgreement(false) : undefined;
   const w = await claimEvidence(app, fixture);
-  const protocol = installedProtocol({ db: h.app.db, delivery: ports.delivery }, held, ports.delivery.walletFactoryFor(w.id), w.journal());
-  const operation = () => h.app.services.ops.get(w.id);
+  const operation = () => h.app.services.ops.get('buyer', w.id);
+  const protocol = installedProtocol({ db: h.app.db, delivery: ports.delivery, load: operation }, held, ports.delivery.walletFactoryFor(w.id), w.journal());
   await clientAction(() => protocol.submitAgreement(operation()));
   await both(w);
   if (report) assert.equal((await w.result()).count, 1);

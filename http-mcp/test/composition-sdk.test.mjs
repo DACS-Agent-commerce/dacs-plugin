@@ -417,7 +417,7 @@ test('the app opens one bounded journal and serves retained evidence after an of
   h.app.db.prepare('DELETE FROM wallets WHERE address = ?').run(w.address);
   assert.equal((await w.get()).status, 404);
   const config = h.config;
-  await h.app.close();
+  journal.close();
   rmSync(journal.path);
   await assert.rejects(createApp({ config }), { code: 'journal-absent' });
   assert.ok(!readdirSync(config.dataDir).includes('wallet-journal.sqlite'));
@@ -439,7 +439,7 @@ test('the evidence router uses the seven switch-on ports and the passive reader 
     const w = await claimEvidence(app);
     assert.equal((await w.put(w.first)).stored, true);
     h.app.db.prepare("UPDATE operations SET handoff_expires_at = 'expired' WHERE id = ?").run(w.id);
-    const before = ops.get(w.id), events = w.events();
+    const before = ops.get('buyer', w.id), events = w.events();
     assert.deepEqual(ports.readPurchase(w.id, w.token), before);
     assert.deepEqual((await w.get()).record, w.first);
     assert.deepEqual(await journal.get(w.key), w.first);
@@ -453,7 +453,7 @@ test('the evidence router uses the seven switch-on ports and the passive reader 
         assert.deepEqual(await w.result(), { status: 503, error: 'not_configured', message: 'sdk_part_missing: P19r createPurchaseEvidenceRecorder' });
       }
     }
-    assert.deepEqual(h.app.services.ops.get(w.id), before);
+    assert.deepEqual(h.app.services.ops.get('buyer', w.id), before);
     assert.deepEqual(w.events(), events);
   }
 });

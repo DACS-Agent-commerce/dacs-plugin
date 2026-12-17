@@ -93,7 +93,7 @@ if (process.send) process.once('message', async ({ dir, path, point, id, body, c
     return stop();
   } };
   const recorder = recorderNamespace.createPurchaseEvidenceRecorder({ admission: { binding: {}, currentLocal: () => null }, journal: interrupted });
-  const origin = await mountEvidence({ after() {} }, { delivery: w.delivery, accounts: w.accounts, journal: interrupted, recorder, readPurchase: w.load });
+  const origin = await mountEvidence({ after() {} }, { delivery: w.delivery, accounts: w.accounts, journal: interrupted, recorder, readPurchase: operationId => ({ ...w.load(operationId), kind: 'purchase' }) });
   const route = point === 'projection' ? 'journal' : 'result';
   const response = await fetch(`${origin}/portal/api/purchase/${id}/agreement-create/${route}`, {
     method: 'POST', headers: { [CREATE_JOURNAL_HEADER]: capability }, body: canonicalize({ token, ...body }) });

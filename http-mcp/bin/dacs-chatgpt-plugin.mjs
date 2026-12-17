@@ -5,16 +5,12 @@ import { loadConfig, ConfigError } from '../src/config.mjs';
 import { createApp } from '../src/app.mjs';
 import { createLogger } from '../src/util/log.mjs';
 
-// With SDK purchases on, the evidence recorder comes only from its package subpath, imported once before the
-// configuration is read. A client without that subpath leaves the namespace null, which loadConfig refuses as the
-// missing recorder part; any other import error stops the bin with its own cause. Off imports nothing.
+// Resolve once before configuration. Only an absent subpath allows a passive start without a recorder.
 let recorderNamespace = null;
-if (process.env.DACS_SDK_PURCHASES === 'on') {
-  try {
-    recorderNamespace = await import('@kynesyslabs/dacs-client/purchase/evidence-recorder');
-  } catch (error) {
-    if (error?.code !== 'ERR_PACKAGE_PATH_NOT_EXPORTED') throw error;
-  }
+try {
+  recorderNamespace = await import('@kynesyslabs/dacs-client/purchase/evidence-recorder');
+} catch (error) {
+  if (error?.code !== 'ERR_PACKAGE_PATH_NOT_EXPORTED') throw error;
 }
 
 let config;
@@ -29,7 +25,7 @@ try {
 }
 
 const logger = createLogger({ level: config.logLevel });
-const { app, close } = await createApp({ config, logger });
+const { app, close } = await createApp({ config, logger, recorderNamespace });
 const server = app.listen(config.port, config.host, () => {
   const address = server.address();
   logger.info('listening', { host: address.address, port: address.port, mcp: config.mcpUrl, authMode: config.authMode });
