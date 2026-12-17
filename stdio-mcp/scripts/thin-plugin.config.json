@@ -11,7 +11,7 @@
   "pinnedPackages": [
     {
       "name": "@kynesyslabs/dacs",
-      "integrity": "sha512-BIEtkAJkG53JcAlvPQMdBaYAt7KjXM3eIKdZmeo775Xe0h/uOYn3Jv7Ref56BuRONX3neanAgCeNYTgcPequQw=="
+      "integrity": "sha512-AbvHSfOVYGvq/hRPF4mjQrehT8KG8IoXZm6f98Y9p0cWDHsp5fh6/b5Q41q042lX3FprIyrc65vKsVVnPLlN1w=="
     }
   ],
   "forbiddenDirs": [

@@ -9,7 +9,7 @@
 // Ported from the earlier buyer runtime binder.
 // ---------------------------------------------------------------------------
 
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { types } from 'node:util';
 
 // ---------------------------------------------------------------------------
@@ -65,8 +65,8 @@ const CONTEXT_KEYS = ['network', 'endpoint', 'transportAuthority', 'connectionId
 const RECORD_KEYS = ['bindingVersion', 'bindingId', ...EXPECTED_KEYS, 'connectionId', 'source', 'observedAt', 'expiresAt'];
 
 export class NetworkBindingError extends Error {
-  constructor(code, message) {
-    super(message);
+  constructor(code, message, { cause } = {}) {
+    super(message, cause === undefined ? undefined : { cause });
     this.name = 'NetworkBindingError';
     this.code = code;
   }
@@ -225,7 +225,8 @@ export function createDemosNetworkBinder({ expected: input, reader, fallback = n
 
   async function context(deadline) {
     let actual;
-    try { actual = await bounded(() => reader.getContext(), deadline); } catch { fail('unavailable', 'Transport context is unavailable'); }
+    try { actual = await bounded(() => reader.getContext(), deadline); }
+    catch (cause) { throw new NetworkBindingError('unavailable', 'Transport context is unavailable', { cause }); }
     const value = contextOf(actual);
     if (value.network !== expected.network || value.endpoint !== expected.endpoint
       || value.transportAuthority !== expected.transportAuthority) fail('transport_mismatch', 'The active transport differs from the reviewed network, endpoint or authority');
@@ -239,7 +240,7 @@ export function createDemosNetworkBinder({ expected: input, reader, fallback = n
     let receipt;
     try {
       receipt = await bounded(() => reader.getBlockByNumber(height, Object.freeze({ cache: 'no-store', redirect: 'error' })), deadline);
-    } catch { fail('unavailable', 'The identity read is unavailable'); }
+    } catch (cause) { throw new NetworkBindingError('unavailable', 'The identity read is unavailable', { cause }); }
     const read = record(receipt);
     exactKeys(read, ['value', 'context', 'observedAt', 'fromCache', 'redirected'], 'malformed_observation');
     if (read.fromCache !== false) fail('cached_observation', 'Cached or unspecified-cache identity reads are rejected');
@@ -335,3 +336,132 @@ export function createDemosNetworkBinder({ expected: input, reader, fallback = n
 // direct bounded HTTPS JSON call: no-store, redirect:'error', 10 s timeout,
 // 1 MiB body cap. The SDK's `call` never throws and swallows transport state
 // (redirects, cache), which the binder must see, so it is not used here.
+const READ_TIMEOUT_MS = 10_000;
+const READ_MAX_BYTES = 1024 * 1024;
+const ENVELOPE_KEYS = new Set(['result', 'response', 'extra', 'require_reply']);
+
+function canonicalRpcUrl(rpcUrl) {
+  let parsed;
+  try { parsed = new URL(rpcUrl); } catch { throw Error('rpc_url_refused'); }
+  if (parsed.href !== rpcUrl || parsed.protocol !== 'https:' || parsed.username || parsed.password
+    || rpcUrl.includes('?') || rpcUrl.includes('#')) throw Error('rpc_url_refused');
+  return parsed;
+}
+
+const plain = (value) => value !== null && typeof value === 'object' && !Array.isArray(value) && Object.getPrototypeOf(value) === Object.prototype;
+
+/** The block-zero fallback requires result 400 with the literal `error` response (inside an HTTP 200). */
+function isBlockZeroLiteralError(answer) {
+  return plain(answer) && answer.result === 400 && answer.response === 'error'
+    && Object.keys(answer).every((key) => ENVELOPE_KEYS.has(key));
+}
+
+async function readBounded(response, endpoint, maxBytes, signal) {
+  const reader = response?.body?.getReader?.();
+  const cancel = () => { reader?.cancel().catch(() => {}); };
+  try {
+    if (response?.redirected !== false || response.url !== endpoint) throw Error('rpc_route_refused');
+    if (response.status !== 200) throw Error('rpc_status_refused');
+    if (!reader) throw Error('rpc_stream_required');
+    const declared = Number(response.headers?.get?.('content-length') ?? 0);
+    if (!Number.isSafeInteger(declared) || declared < 0 || declared > maxBytes) throw Error('rpc_response_too_large');
+    signal.addEventListener('abort', cancel, { once: true });
+    const chunks = [];
+    let total = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      signal.throwIfAborted();
+      if (done) break;
+      total += value.byteLength;
+      if (total > maxBytes) throw Error('rpc_response_too_large');
+      chunks.push(value);
+    }
+    return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks)));
+  } catch (error) {
+    cancel();
+    throw error;
+  } finally { signal.removeEventListener('abort', cancel); }
+}
+
+/** Returns a bounded block reader. Refuses invalid endpoints, request policies and RPC replies. */
+export function createTestnetReader({ rpcUrl, fetchImpl = globalThis.fetch, now = () => Date.now(), timeoutMs = READ_TIMEOUT_MS, maxBytes = READ_MAX_BYTES } = {}) {
+  const url = canonicalRpcUrl(rpcUrl);
+  if (typeof fetchImpl !== 'function') throw Error('rpc_fetch_required');
+  if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > READ_TIMEOUT_MS
+    || !Number.isSafeInteger(maxBytes) || maxBytes < 1 || maxBytes > READ_MAX_BYTES) throw Error('rpc_policy_refused');
+  const endpoint = url.href;
+  const connectionId = `buyer-reader-${randomUUID()}`;
+  const context = () => ({ network: DEC16_TESTNET.network, endpoint, transportAuthority: url.host, connectionId });
+  async function post(body) {
+    const controller = new AbortController();
+    const { signal } = controller;
+    const deadline = Promise.withResolvers();
+    const timer = setTimeout(() => {
+      const error = Error('rpc_timeout');
+      deadline.reject(error);
+      controller.abort(error);
+    }, timeoutMs);
+    try {
+      const response = await Promise.race([deadline.promise, fetchImpl(endpoint, {
+        method: 'POST', body: JSON.stringify(body), cache: 'no-store', redirect: 'error', signal,
+        headers: { 'content-type': 'application/json', accept: 'application/json' },
+      })]);
+      return await Promise.race([deadline.promise, readBounded(response, endpoint, maxBytes, signal)]);
+    } finally { clearTimeout(timer); }
+  }
+  return Object.freeze({
+    getContext: async () => context(),
+    async getBlockByNumber(height, policy) {
+      if (policy?.cache !== 'no-store' || policy?.redirect !== 'error') throw Error('rpc_policy_refused');
+      if (!Number.isSafeInteger(height) || height < 0) throw Error('rpc_height_refused');
+      const current = context();
+      const answer = await post({ method: 'nodeCall', params: [{ message: 'getBlockByNumber', data: { blockNumber: height } }] });
+      let value;
+      if (height === 0 && isBlockZeroLiteralError(answer)) {
+        value = 'error';
+      } else if (plain(answer) && answer.result === 200 && plain(answer.response)
+        && answer.response.number === height && answer.response.id === height + 1) {
+        // The database row id is one higher than the block number. The binder treats id as a height.
+        const block = { ...answer.response };
+        delete block.id;
+        value = { ...answer, response: block };
+      } else throw Error('rpc_response_refused');
+      return { value, context: current, observedAt: now(), fromCache: false, redirected: false };
+    },
+  });
+}
+
+function refused(error) {
+  const wrapped = Error(ADMISSION_REFUSED, { cause: error });
+  wrapped.code = error instanceof NetworkBindingError ? error.code : 'unavailable';
+  return wrapped;
+}
+
+/** Returns a frozen admission and its fences. Failed observations throw testnet_admission_refused. */
+export function createTestnetAdmission({ rpcUrl, fetchImpl, now = () => Date.now(), reader: injectedReader, maxAgeMs, timeoutMs } = {}) {
+  const reader = injectedReader ?? createTestnetReader({ rpcUrl, fetchImpl, now, timeoutMs });
+  const url = canonicalRpcUrl(rpcUrl);
+  const expected = Object.freeze({ ...DEC16_TESTNET, endpoint: url.href, transportAuthority: url.host });
+  const binder = createDemosNetworkBinder({ expected, reader, fallback: DEC16_BLOCK_ONE_FALLBACK, now, maxAgeMs, timeoutMs });
+  const guarded = (operation) => async (...args) => {
+    let saved;
+    try { saved = await operation(...args); } catch (error) { throw refused(error); }
+    if (!saved || saved.chainIdentity !== DEC16_TESTNET.chainIdentity || saved.pinVersion !== DEC16_TESTNET.pinVersion) {
+      throw refused(new NetworkBindingError('identity_mismatch', 'Binding record differs from the DEC-16 record'));
+    }
+    return saved;
+  };
+  const bind = guarded(binder.bind);
+  const sameConnection = (operation) => guarded(async (saved) => {
+    const fresh = await operation(saved);
+    if (fresh.connectionId !== saved.connectionId) fail('connection_changed', 'The transport reconnected since binding');
+    return fresh;
+  });
+  const fences = Object.freeze({
+    beforeSignature: sameConnection(binder.beforeSignature),
+    beforeBroadcast: sameConnection(binder.beforeBroadcast),
+    recheck: guarded(binder.recheck),
+    recover: guarded(binder.recover),
+  });
+  return Object.freeze({ expected, bind, async admit() { await bind(); return true; }, fences });
+}

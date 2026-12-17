@@ -171,6 +171,8 @@ test('reader: canonical https RPC only, no fetch and no record from env, policy 
       assert.deepEqual(node.calls.map(c=>c.target),[rpcUrl,rpcUrl,rpcUrl]);
     }
     assert.throws(()=>createTestnetReader(options(null)),/rpc_fetch_required/);
+    for(const limits of [{maxBytes:LIMIT+1},{timeoutMs:10_001},{maxBytes:NaN},{timeoutMs:0}])
+      assert.throws(()=>createTestnetReader({...options(assert.fail),...limits}),/rpc_policy_refused/);
     await assert.rejects(createTestnetAdmission(options(fakeNode({one:blockOne(OTHER,OTHER_FIRST)}).fetchImpl)).admit(),refusedWith('identity_mismatch'));
   } finally {
     for(const key of ['DACS_CHAIN_IDENTITY','DEMOS_RPC_URL']){
@@ -434,8 +436,9 @@ test('repeated admission refuses a changed chain after success',async()=>{
 
 test('live admission title has no node host and names the configured RPC and approved record',()=>{
   const source=readFileSync(new URL(import.meta.url),'utf8');
-  const titles=[...source.matchAll(/^test\(['"](live [^'"]+)['"]/gm)].map(match=>match[1]);
-  assert.deepEqual(titles.filter(title=>title.startsWith('live (')),['live (DACS_LIVE_TESTNET=1): '+'the configured testnet RPC binds with the approved DEC-16 record']);
+  const titles=[...source.matchAll(/^test\(['"](live \([^'"]+)['"]/gm)].map(match=>match[1]);
+  assert.deepEqual(titles,['live (DACS_LIVE_TESTNET=1): '+'the configured testnet RPC binds with the approved DEC-16 record']);
+  for(const [url] of source.matchAll(/https?:\/\/[^'"]+/g))assert.match(new URL(url).hostname,/\.invalid$|^127\.0\.0\.1$/);
   assert.doesNotMatch(source,/\bnode\d+\.(?!invalid\b)[a-z0-9.-]+\.[a-z]+/i);
 });
 
