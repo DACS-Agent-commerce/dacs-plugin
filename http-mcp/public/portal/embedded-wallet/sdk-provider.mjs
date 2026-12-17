@@ -58,8 +58,8 @@
 //    durable journaling, arbitrary normative receipt hashes and purchase/adapter
 //    integration remain held. Existing Listing validation is unchanged.
 
-import { MAX_SIGNED_BYTES } from './effect-records.mjs';
 import { canonicalValue, sha256Hex as sha256HexOfText } from './canonical-value.mjs';
+import { MAX_SIGNED_BYTES } from './effect-records.mjs';
 import { createInnerSigner } from './inner-signer.mjs';
 import { createSessionBoundary, connectionDigest } from './session-boundary.mjs';
 import { createStopStateReader } from './stop-state.mjs';
@@ -1181,7 +1181,8 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
       const terms = create ? { kind: plan.kind, operation, contentHash: plan.contentHash, envelopeHash: plan.envelopeHash }
         : { kind: 'native', amountOs: (c ? osOf(c.amount, postFork) : plan.amountOs).toString(), to: c ? c.to.toLowerCase() : plan.to };
       return canonicalValue({ ...terms, owner: c ? c.from : address, nonce: c ? c.nonce : plan.nonce,
-        network: c?.network ?? network, chainIdentity: c?.chainIdentity ?? chainIdentity, pinVersion,
+        network: c && Object.hasOwn(c, 'network') ? c.network : network, pinVersion,
+        chainIdentity: c && Object.hasOwn(c, 'chainIdentity') ? c.chainIdentity : chainIdentity,
         debit: { totalOs: debit.totalOs.toString(), gasOs: debit.gasOs.toString(), amountOs: debit.amountOs.toString(),
           networkFeeOs: debit.networkFeeOs.toString(), rpcFeeOs: debit.rpcFeeOs.toString(), additionalFeeOs: debit.additionalFeeOs.toString() } });
     }
@@ -1240,7 +1241,10 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
     if (!Array.isArray(params) || params.length !== 1) throw new EmbeddedWalletError('invalid_params', 'sendTransaction expects params: [transaction]');
     const tx = params[0];
     if (pin && (tx?.content?.type === 'native' || tx?.kind === DEVNET_AGREEMENT_STORAGE_KIND)) throw new EmbeddedWalletError('held_for_review', HELD_MESSAGE);
-    const sourceCreate = (transport.tp1 && tx?.kind === DEVNET_AGREEMENT_STORAGE_KIND) || transport.devnetAgreement && (tx?.kind===DEVNET_AGREEMENT_STORAGE_KIND || (transport.devnetSettlement && tx?.kind===DEVNET_SETTLEMENT_STORAGE_KIND) || (transport.devnetDelivery && tx?.kind===DEVNET_DELIVERY_STORAGE_KIND) || (transport.devnetDemo && tx?.kind===DEVNET_DEMO_STORAGE_KIND));
+    const sourceCreate = ((transport.tp1 || transport.devnetAgreement) && tx?.kind === DEVNET_AGREEMENT_STORAGE_KIND)
+      || (transport.devnetSettlement && tx?.kind === DEVNET_SETTLEMENT_STORAGE_KIND)
+      || (transport.devnetDelivery && tx?.kind === DEVNET_DELIVERY_STORAGE_KIND)
+      || (transport.devnetDemo && tx?.kind === DEVNET_DEMO_STORAGE_KIND);
     if (transport.devnetNative && !sourceCreate && (tx?.kind === DACS_STORAGE_ANCHOR_KIND || tx?.content?.type !== 'native')) throw new EmbeddedWalletError('held_for_review',pin ? HELD_MESSAGE : 'the native-only source capability does not enable this CREATE, listing or identity write');
     const operationId = effect?.operationId;
     if (pin && !nonempty(operationId)) throw new EmbeddedWalletError('tp1_effect_context_required', 'This transaction needs an approved operation.');
@@ -1358,7 +1362,7 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
     const plan = await (pin ? tp1AgreementAnchorPlan : source ? devnetAgreementAnchorPlan : storageAnchorPlan)(request, address, transport);
     const expected = pin ? plan.transaction.content.data[1].metadata.networkBinding : transport.transportBinding;
     const chainIdentity = source ? expected.chainIdentity : DACS_STORAGE_ANCHOR_CHAIN_IDENTITY;
-    let binding,lease;
+    let binding, lease;
     async function sourcePhase(body) {
       const auth = ['bind', 'signature'].includes(body.phase) ? await sourceAuthHeaders(demos, address, pin) : null;
       if (auth) stillCurrent(started);
