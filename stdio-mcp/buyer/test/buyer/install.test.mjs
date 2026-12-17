@@ -6,7 +6,7 @@ import {readFileSync} from 'node:fs';
 const CORE = Object.freeze({
   name: '@kynesyslabs/dacs',
   version: '0.1.0-alpha.0',
-  integrity: 'sha512-BIEtkAJkG53JcAlvPQMdBaYAt7KjXM3eIKdZmeo775Xe0h/uOYn3Jv7Ref56BuRONX3neanAgCeNYTgcPequQw==',
+  integrity: 'sha512-AbvHSfOVYGvq/hRPF4mjQrehT8KG8IoXZm6f98Y9p0cWDHsp5fh6/b5Q41q042lX3FprIyrc65vKsVVnPLlN1w==',
 });
 const readJson = relative => JSON.parse(readFileSync(new URL(relative, import.meta.url), 'utf8'));
 const readText = relative => readFileSync(new URL(relative, import.meta.url), 'utf8');
