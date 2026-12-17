@@ -5,7 +5,7 @@
 // held for the independent security and live gates.
 //
 // Why it exists: the portal CSP is connect-src 'self', and the upstream
-// @kynesyslabs/demosdk 4.0.16 sends every node call through axios to the
+// @kynesyslabs/demosdk 4.0.20 sends every node call through axios to the
 // Demos instance's rpc_url (set by its public connect(rpc_url)). Pointing that
 // rpc_url at this route keeps the browser same-origin without CDN, CSP or
 // axios changes. The browser keeps the key: it signs locally and this route
@@ -85,6 +85,10 @@ function relayFailure(res, error, unknown) {
   return refusal ? res.status(refusal[0]).json(refusal[1]) : res.status(500).json(unknown(error));
 }
 
+/** Returns the wallet origin guard. Non-browser callers may omit Origin. */
+export { originGuard as sameOrigin };
+const originGuard = (config) => (req, res, next) => (!req.get('origin') || req.get('origin') === config.publicOrigin ? next() : res.status(403).json({ error: 'wrong_origin' }));
+
 // The native relay runs over the client's own transport (its node-wallet session's held facade), which owns the node
 // connection, its lane journal and its no-resend rule. Every call needs a relay capability (src/wallet/relay-access.mjs)
 // in the x-dacs-relay-access header, checked before the body is parsed and again just before the transport is called,
@@ -99,7 +103,7 @@ function createNativeRelayRouter({ config, logger, nativeTransport, relayAccess 
   const tp1Profile = tp1ProfileAnswer(config);
   if (tp1Profile) router.post(PROFILE_PATH, (_req, res) => res.json(tp1Profile));
   const json = express.json({ limit: '64kb' });
-  const sameOrigin = (req, res, next) => (!req.get('origin') || req.get('origin') === config.publicOrigin ? next() : res.status(403).json({ error: 'wrong_origin' }));
+  const sameOrigin = originGuard(config);
   const presented = (req) => req.get(RELAY_ACCESS_HEADER);
   // Checked before the body is parsed, so a caller without a capability never gets a body read.
   const capabilityShape = (req, res, next) => (CAPABILITY_SHAPE.test(presented(req) ?? '') ? next() : relayFailure(res, new RelayAccessError()));
@@ -242,7 +246,7 @@ export function createWalletRpcRouter({ config, fetchImpl = globalThis.fetch, lo
     }
   });
 
-  // GitHub user lookup that SDK 4.0.16 addGithubIdentity performs directly
+  // GitHub user lookup that SDK 4.0.20 addGithubIdentity performs directly
   // against api.github.com (GET /users/<name> -> login, id). The portal CSP
   // forbids that origin, so in this simulated profile the server reads the one
   // configured loopback origin instead and returns only {login, id}.

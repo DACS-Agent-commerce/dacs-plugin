@@ -25,7 +25,7 @@ test('the portal checks its stop file on every request and limits each origin cl
       }
     }
     unlinkSync(file);
-    chmodSync(app.dataDir, 0o755);
+    chmodSync(app.dataDir, 0o000);
     assert.deepEqual(await (await fetch(app.origin + path, { method: 'POST' })).json(), { stopped: true });
     chmodSync(app.dataDir, 0o700);
   }

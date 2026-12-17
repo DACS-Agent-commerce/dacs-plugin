@@ -45,8 +45,9 @@
 //    an announcement that differs from the browser's record copy gives a
 //    refused session that answers every request but connect with its tp1_*
 //    code. An approved one reads the unsigned authority route before every
-//    signature and relay call, again after each approval, and checks each
-//    native binding answer against the record. It sends only native DEM.
+//    signature and relay call. Effect signatures are committed before dispatch.
+//    Login and wallet link repeat the final checks without recording a lane.
+//    Transactions and identity writes remain held.
 //  - Network: the session's only network is its transport (the simulated
 //    relay, the pinned testnet, or the held testnet label).
 //  - Separately declared dacs-storage-anchor-create requests are offline-only:
@@ -57,6 +58,11 @@
 //    durable journaling, arbitrary normative receipt hashes and purchase/adapter
 //    integration remain held. Existing Listing validation is unchanged.
 
+import { sha256Hex as sha256HexOfText } from './canonical-value.mjs';
+import { createInnerSigner } from './inner-signer.mjs';
+import { createSessionBoundary, connectionDigest } from './session-boundary.mjs';
+import { createStopStateReader } from './stop-state.mjs';
+import { EffectBoundaryRefusal, refuse } from './wallet-fence.mjs';
 import { txSignatureText } from './tx-signature.mjs';
 import { TP1_EVIDENCE_MODE, TP1_TRANSPORT_PROFILE, Tp1PinError, createTp1Pin, readTp1Transport } from './tp1-pin.mjs';
 
@@ -81,7 +87,7 @@ const STORAGE_ADDRESS = /^stor-[0-9a-f]{40}$/;
 const PROGRAM_NAME = /^dacs1-[A-Za-z0-9_-]{1,1024}$/;
 // buildStorageProgramCreatePayload (src/dacs/wallet-transactions.mjs) fields.
 const STORAGE_CREATE_FIELDS = ['acl', 'data', 'encoding', 'metadata', 'operation', 'programName', 'salt', 'storageAddress', 'storageLocation'];
-// SDK 4.0.16 STORAGE_PROGRAM_CONSTANTS.PRICING_CHUNK_BYTES / FEE_PER_CHUNK and
+// SDK 4.0.20 STORAGE_PROGRAM_CONSTANTS.PRICING_CHUNK_BYTES / FEE_PER_CHUNK and
 // the fixed GCRGeneration gas edit (gasAmount = 1 DEM) on non-identity txs.
 const STORAGE_CHUNK_BYTES = 10240;
 const SDK_GAS_OS = OS_PER_DEM;
@@ -96,7 +102,7 @@ const BINDING_DEADLINE_MS = 70_000;
 const BINDING_MAX_BYTES = 262_144;
 // How much of the node's refusal text a confirm_rejected message carries.
 const CONFIRM_REASON_MAX_CHARS = 200;
-// SDK 4.0.16 Identities.formats.web2 prefixes for the two supported contexts.
+// SDK 4.0.20 Identities.formats.web2 prefixes for the two supported contexts.
 const PROOF_PREFIXES = {
   github: ['https://gist.github.com', 'https://raw.githubusercontent.com', 'https://gist.githubusercontent.com'],
   twitter: ['https://x.com', 'https://twitter.com'],
@@ -242,7 +248,7 @@ function osOf(value, postFork) {
 }
 
 // Everything a signed native send commits to debiting from this wallet. SDK
-// 4.0.16 Demos.sign writes the node's getNetworkParameters networkFee/rpcFee
+// 4.0.20 Demos.sign writes the node's getNetworkParameters networkFee/rpcFee
 // into transaction_fee as whole DEM (additional_fee 0); any other fee value
 // cannot be shown exactly before signing and is refused (null). A well-formed
 // positive additionalFee throws the specific wallet-version refusal.
@@ -273,7 +279,7 @@ function feesMatch(fees, debit, postFork) {
     && osOf(fees.additional_fee, postFork) === debit.additionalFeeOs;
 }
 
-// SDK 4.0.16 GCRGeneration for a native send, in order: the amount debit from
+// SDK 4.0.20 GCRGeneration for a native send, in order: the amount debit from
 // this wallet, the payee credit, the fixed gas debit (gasAmount 1 DEM) and the
 // nonce increment, each exactly {type, operation, isRollback, account, txhash,
 // amount}. Any other or extra edit is refused.
@@ -316,9 +322,34 @@ function confirmationMatches(validity, plan, debit, address, postFork) {
     && osOf(g.additional_fee, postFork) === debit.additionalFeeOs;
 }
 
-async function sha256HexOfText(value) {
-  const digest = await globalThis.crypto.subtle.digest('SHA-256', new TextEncoder().encode(value));
-  return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('');
+const purposes = new Set(['identity-presentation', 'delegation', 'agreement', 'approval', 'create-claim', 'completion']);
+const nonempty = (text) => typeof text === 'string' && text.length > 0;
+function messageEffect(effect, pinVersion) {
+  if (!effect) throw new EmbeddedWalletError('tp1_effect_context_required', 'This signature needs an approved operation.');
+  const { operationId, approvalRevision, purpose, approval, approvalRefresh, submit } = effect;
+  if (!nonempty(operationId) || !nonempty(approvalRevision) || approvalRevision.length > 128 || !purposes.has(purpose)
+    || typeof approval !== 'function' || typeof submit !== 'function'
+    || ((purpose === 'approval' || approvalRefresh !== undefined) && typeof approvalRefresh !== 'function')) {
+    throw new EmbeddedWalletError('invalid_params', 'Invalid message approval.');
+  }
+  return { identity: { operationId, approvalRevision, pinVersion }, purpose, approval, approvalRefresh, submit };
+}
+
+function effectLane(params) {
+  const lane = params?.[0]?.lane;
+  try {
+    const tuple = JSON.parse(lane), [kind, id, key, hash] = tuple;
+    if (Array.isArray(params) && params.length === 1 && JSON.stringify(tuple) === lane && nonempty(id)
+      && ((kind === 'msg' && tuple.length === 4 && purposes.has(key) && typeof hash === 'string' && HASH.test(hash))
+        || (kind === 'create' && tuple.length === 2) || (kind === 'pay' && tuple.length === 3 && Number.isSafeInteger(key) && key >= 0))) return lane;
+  } catch { /* Invalid lane. */ }
+  throw new EmbeddedWalletError('invalid_params', 'Invalid wallet lane.');
+}
+
+function submitted({ outcomes: [outcome] }, lane) {
+  if (outcome.state !== 'acknowledged') throw Object.assign(new EmbeddedWalletError('outcome_unknown',
+    'Submission outcome unknown. Check the retained history before continuing.'), { data: { lane } });
+  return outcome.result;
 }
 
 // The native source's bind and signature phases take the same RPC auth headers
@@ -406,7 +437,7 @@ function base64UrlOfText(value) {
 // The storage-program create the server hands over to publish a signed DACS
 // listing (src/dacs/wallet-transactions.mjs buildStorageProgramCreatePayload).
 // Only that exact shape is accepted, and the storage address must be the one
-// SDK 4.0.16 StorageProgram.deriveStorageAddress gives for this wallet:
+// SDK 4.0.20 StorageProgram.deriveStorageAddress gives for this wallet:
 // "stor-" + sha256(`${deployer}:${programName}:${nonce}:${salt}`)[0..40].
 async function storageCreatePlan(tx, address) {
   const content = tx?.content;
@@ -770,7 +801,7 @@ export function createDevnetAgreementWalletTransport(profile) {
   return Object.freeze(candidate);
 }
 
-// SDK 4.0.16 exact storage edit projection, including rollback flags, nonce,
+// SDK 4.0.20 exact storage edit projection, including rollback flags, nonce,
 // txhash carriers, duplicated metadata and the complete edit field sets.
 const anchorOs = (value, postFork, executed) => executed && postFork && Number.isSafeInteger(value) && value >= 0 ? BigInt(value) : osOf(value, postFork);
 const anchorInteger = (value, expected, executed) => value === expected || (executed && value === String(expected));
@@ -835,7 +866,7 @@ async function anchorSignatureMatches(signed, address, answer, activatedChains) 
   } catch { return false; }
 }
 
-// Proof URL checks as SDK 4.0.16 applies them (formats.web2 prefixes; the
+// Proof URL checks as SDK 4.0.20 applies them (formats.web2 prefixes; the
 // github handle is proof.split("/")[3]), plus the handle shape the server uses.
 function proofHandle(context, proofUrl) {
   if (typeof proofUrl !== 'string' || !PROOF_PREFIXES[context].some((prefix) => proofUrl.startsWith(`${prefix}/`))) {
@@ -846,7 +877,7 @@ function proofHandle(context, proofUrl) {
   return handle;
 }
 
-export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, transactionTransport, validateMnemonic, anchorJournal } = {}) {
+export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, transactionTransport, validateMnemonic, anchorJournal, indexedDB, locks, clock } = {}) {
   if (typeof DemosCtor !== 'function') throw new TypeError('createSdkWalletSession requires the Demos SDK class as DemosCtor');
   const transport = readTransport(transactionTransport), activatedChains = new Set();
   // The testnet pin of an approved testnet-tp1 transport; reset whenever the unlocked wallet is dropped.
@@ -906,6 +937,18 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
     }
     discard();
     live = { demos, address, mnemonic };
+    if (pin) {
+      const innerSigner = createInnerSigner({ profile: transport.profile }), started = generation;
+      innerSigner.install(demos);
+      const rpcUrl = () => demos.rpc_url, readStopped = createStopStateReader();
+      const liveness = () => {
+        if (generation !== started || live?.demos !== demos) return 'locked';
+        try { pin.digest(); return true; } catch { return 'tp1_binding_required'; }
+      };
+      const boundary = createSessionBoundary({ address, pin, readStopped, liveness, innerSigner, rpcUrl,
+        transportRpcUrl: transport.rpcUrl, indexedDB, locks, clock });
+      Object.assign(live, { boundary, innerSigner, rpcUrl, readStopped, liveness });
+    }
     return publicView();
   }
 
@@ -927,7 +970,16 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
     if (answer !== true) throw new EmbeddedWalletError('user_rejected', 'the request was not approved');
   }
 
-  async function sign(params) {
+  async function resume(params, effect) {
+    const lane = effectLane(params), [kind, , purpose, hash] = JSON.parse(lane);
+    if (kind !== 'msg') throw new EmbeddedWalletError('held_for_review', HELD_MESSAGE);
+    const spec = messageEffect(effect, transport.pinVersion), { address, boundary } = live;
+    if (purpose !== spec.purpose) throw refuse('eb_resume_not_allowed');
+    await approved({ method: 'sign', address, message: 'Submit the retained signature for message hash ' + hash });
+    return { submitted: submitted(await boundary.resume({ lane, ...spec }), lane) };
+  }
+
+  async function sign(params, effect) {
     const message = Array.isArray(params) ? params[0] : undefined;
     if (!Array.isArray(params) || params.length !== 1 || typeof message !== 'string') {
       throw new EmbeddedWalletError('invalid_params', 'sign expects params: [message string]');
@@ -941,10 +993,42 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
     if (signedText.startsWith('\uFEFF') || TX_HASH_MESSAGE.test(signedText) || signedText.startsWith(TX_DOMAIN_PREFIX)) {
       throw new EmbeddedWalletError('transaction_preimage_refused', 'a transaction hash or transaction signing string is not signed as a message');
     }
-    const { address } = live;
-    await approved({ method: 'sign', address, message });
-    if (pin) await pin.ensure();
-    const signed = await live.demos.signMessage(message, { algorithm: 'ed25519' });
+    const { address, demos, innerSigner, boundary, rpcUrl, readStopped, liveness } = live;
+    const prompt = () => approved({ method: 'sign', address, message });
+    const signMessage = async () => {
+      try { return await demos.signMessage(message, { algorithm: 'ed25519' }); }
+      catch (error) { if (pin && live?.demos !== demos) throw refuse('locked'); throw error; }
+    };
+    if (!pin) { await prompt(); return signatureAnswer(await signMessage(), address); }
+    const lines = message.split('\n'), bytes = new TextEncoder().encode(message);
+    if (lines[0] === location.host + ' requests a DACS wallet signature' && lines[4] === 'origin: ' + location.origin
+      && ['purpose: account-login', 'purpose: link-wallet'].includes(lines[5]) && lines.filter((line) => line.startsWith('purpose:')).length === 1) {
+      const digest = () => connectionDigest(pin, transport.rpcUrl, rpcUrl);
+      const before = digest(), version = pin.generation();
+      const checkStop = async () => { if (await readStopped() !== false) throw refuse('writes_stopped'); };
+      await checkStop();
+      await prompt();
+      innerSigner.armExempt({ bytes, async finalReads() { pin.check(await pin.refresh()); await checkStop(); },
+        finalNow() {
+          const admitted = liveness(); if (admitted !== true) throw refuse(admitted);
+          const current = digest();
+          if (!current || !before) throw refuse('tp1_local_binding_invalid');
+          if (current !== before || version !== pin.generation()) throw refuse('tp1_local_binding_changed');
+        } });
+      try { return signatureAnswer(await signMessage(), address); } finally { innerSigner.disarm(); }
+    }
+    const spec = messageEffect(effect, transport.pinVersion);
+    await prompt();
+    const lane = JSON.stringify(['msg', spec.identity.operationId, spec.purpose, await sha256HexOfText(message)]);
+    let answer;
+    const pass = await boundary.message({ ...spec, lane, bytes, async sign(arm) {
+      arm();
+      answer = signatureAnswer(await signMessage(), address);
+    } });
+    return { ...answer, submitted: submitted(pass, lane) };
+  }
+
+  function signatureAnswer(signed, address) {
     const signature = String(signed?.data ?? '').toLowerCase();
     if (signed?.type !== 'ed25519' || !SIGNATURE_HEX.test(signature)) {
       throw new EmbeddedWalletError('sdk_error', 'Demos SDK produced an unexpected signature format');
@@ -958,7 +1042,7 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
     if (Array.isArray(params) && params.length) throw new EmbeddedWalletError('invalid_params', 'getWeb2IdentityProofPayload takes no parameters');
     const { address } = live;
     await approved({ method: 'getWeb2IdentityProofPayload', address, purpose: 'Create the Demos web2 identity proof text (a local signature over "dw2p") for you to publish yourself. Nothing is sent.' });
-    // SDK 4.0.16 Identities.createWeb2ProofPayload signs locally; no RPC.
+    // SDK 4.0.20 Identities.createWeb2ProofPayload signs locally; no RPC.
     if (pin) await pin.ensure();
     const proof = await new IdentitiesCtor().createWeb2ProofPayload(live.demos);
     if (typeof proof !== 'string' || !proof.startsWith('demos:dw2p:ed25519:')) {
@@ -1057,8 +1141,9 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
   async function sendTransaction(params) {
     if (!Array.isArray(params) || params.length !== 1) throw new EmbeddedWalletError('invalid_params', 'sendTransaction expects params: [transaction]');
     const tx = params[0];
+    if (pin && (tx?.content?.type === 'native' || tx?.kind === DEVNET_AGREEMENT_STORAGE_KIND)) throw new EmbeddedWalletError('held_for_review', HELD_MESSAGE);
     const sourceCreate=transport.devnetAgreement && (tx?.kind===DEVNET_AGREEMENT_STORAGE_KIND || (transport.devnetSettlement && tx?.kind===DEVNET_SETTLEMENT_STORAGE_KIND) || (transport.devnetDelivery && tx?.kind===DEVNET_DELIVERY_STORAGE_KIND) || (transport.devnetDemo && tx?.kind===DEVNET_DEMO_STORAGE_KIND));
-    if (transport.devnetNative && !sourceCreate && (tx?.kind === DACS_STORAGE_ANCHOR_KIND || tx?.content?.type !== 'native')) throw new EmbeddedWalletError('held_for_review','the native-only source capability does not enable this CREATE, listing or identity write');
+    if (transport.devnetNative && !sourceCreate && (tx?.kind === DACS_STORAGE_ANCHOR_KIND || tx?.content?.type !== 'native')) throw new EmbeddedWalletError('held_for_review',pin ? HELD_MESSAGE : 'the native-only source capability does not enable this CREATE, listing or identity write');
     if (tx?.kind === DACS_STORAGE_ANCHOR_KIND || sourceCreate) return storageProgramAnchor(tx);
     if (tx?.content?.type === 'storageProgram') return storageProgramCreate(tx);
     const { demos, address } = live;
@@ -1363,7 +1448,7 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
       },
     });
     const identities = new IdentitiesCtor();
-    // SDK 4.0.16: inferWeb2Identity / removeWeb2Identity build the identity
+    // SDK 4.0.20: inferWeb2Identity / removeWeb2Identity build the identity
     // transaction, sign it and run confirm (node validation); no broadcast.
     // The add payload is exactly what addGithubIdentity/addTwitterIdentity pass.
     const validity = await confirmed(() => (remove
@@ -1448,7 +1533,7 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
       return live.mnemonic;
     },
 
-    async request({ method, params } = {}) {
+    async request({ method, params, effect } = {}) {
       try {
         if (typeof method !== 'string') throw new EmbeddedWalletError('invalid_params', 'method must be a string');
         // A refused testnet-tp1 announcement answers nothing but connect, before any held rule or approval.
@@ -1457,6 +1542,7 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
         if (transport?.held && isWrite) throw new EmbeddedWalletError('held_for_review', HELD_MESSAGE);
         const writable = Boolean(transport) && !transport.held && WRITES.includes(method) && (!transport.devnetNative || method === 'sendTransaction');
         if (!writable && isWrite) {
+          if (pin) throw new EmbeddedWalletError('unsupported', HELD_MESSAGE);
           if (transport) throw new EmbeddedWalletError('unsupported', `${method} is not supported by the embedded wallet`);
           throw new EmbeddedWalletError(
             transactionTransport ? 'unsupported' : 'not_configured',
@@ -1465,7 +1551,7 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
         }
         if (!live) throw new EmbeddedWalletError('locked', 'the wallet is locked');
         // Under a testnet pin nothing is prompted, signed or relayed before the authority reading admits the binding.
-        if (pin && ['sign', 'getWeb2IdentityProofPayload', 'readNativeTransfer', 'sendTransaction'].includes(method)) await pin.ensure();
+        if (pin && ['sign', 'resumeEffect', 'getWeb2IdentityProofPayload', 'readNativeTransfer', 'sendTransaction'].includes(method)) await pin.ensure();
         if(method === 'readNativeTransfer' && transport?.devnetNative) {
           if(!Array.isArray(params) || params.length !== 1 || !HASH.test(params[0]?.hash ?? '')) throw new EmbeddedWalletError('invalid_params','readNativeTransfer expects the retained public native hash');
           const { httpOk,result }=await postToNetworkBinding(transport.bindingUrl,{ headers:{ 'content-type':'application/json',...pin?.relayHeaders() },credentials:'same-origin',body:JSON.stringify({ phase:'readback',address:live.address,hash:params[0].hash }) }); if(!httpOk)throw new EmbeddedWalletError(result.error ?? 'readback_unavailable','native readback is unavailable; no resend is allowed');
@@ -1473,12 +1559,20 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
         }
         if (writable) return ok(await exclusive(() => write(method, params)));
         if (method === 'connect') return ok(live.address);
-        if (method === 'sign') return ok(await sign(params));
+        if (pin && method === 'getWeb2IdentityProofPayload') throw new EmbeddedWalletError('unsupported', HELD_MESSAGE);
+        if (pin && method === 'readEffectHistory') return ok(await live.boundary.history(effectLane(params)));
+        if (pin && method === 'resumeEffect') return ok(await resume(params, effect));
+        if (method === 'sign') return ok(await sign(params, effect));
         if (method === 'getWeb2IdentityProofPayload') return ok(await web2ProofPayload(params));
         throw new EmbeddedWalletError('unsupported', `${method} is not supported by the embedded wallet`);
       } catch (error) {
         // A pin refusal answers its tp1_* code and fixed message; its cause is not exposed.
         if (error instanceof Tp1PinError) return fail(error.code, error.message);
+        if (error instanceof EffectBoundaryRefusal && typeof error.code === 'string'
+          && /^(writes_stopped|locked|approval_consumed|stop_check_[a-z]+|(?:tp1|eb)_[a-z0-9_]{1,48})$/.test(error.code)) {
+          const refusal = new EmbeddedWalletError(error.code, 'The wallet refused this request.');
+          return fail(refusal.code, refusal.message);
+        }
         // A write that may have reached the node keeps its hash and nonce.
         if (error instanceof EmbeddedWalletError) return error.data ? { success: false, data: error.data, error: { code: error.code, message: error.message } } : fail(error.code, error.message);
         // SDK/approval errors are not echoed: they could carry request detail.

@@ -162,7 +162,7 @@ test('a TP-1 transport whose binding carries the fixture chain identity makes ze
     assert.deepEqual(await world.send(), refused('tp1_identity_fixture'));
     nothingSignedOrRelayed(world);
   });
-  await t.test('a bind answer with the fixture chain identity is refused before the transaction signature', async (t) => {
+  await t.test('a bind answer with the fixture chain identity is refused before the transaction signature', async () => {
     await checkPhase({ ...BINDING, chainIdentity: DACS_STORAGE_ANCHOR_CHAIN_IDENTITY });
   });
 });
@@ -224,7 +224,7 @@ test('a binding answer whose chain identity, network or pin version differs from
       nothingSignedOrRelayed(world);
     });
   }
-  await t.test('a signature-phase answer with another chain identity is refused before the transaction signature', async (t) => {
+  await t.test('a signature-phase answer with another chain identity is refused before the transaction signature', async () => {
     await checkPhase({ ...BINDING, chainIdentity: OTHER_CHAIN });
   });
   await t.test('one session unlocked twice reads the authority again after the second unlock', async (t) => {
@@ -324,7 +324,7 @@ test('an authority answer that is late, oversized, not JSON, missing a member, u
     ['an observation from the future', () => json(authorityAnswer({ observedAt: Date.now() + 60_000 })), 'tp1_authority_stale'],
   ];
   for (const member of ['profile', 'network', 'chainIdentity', 'pinVersion', 'recordDigest', 'observedAt']) {
-    rows.push([`no ${member}`, () => { const { [member]: _dropped, ...rest } = authorityAnswer(); return json(rest); }, 'tp1_authority_failed']);
+    rows.push([`no ${member}`, () => { const answer = authorityAnswer(); delete answer[member]; return json(answer); }, 'tp1_authority_failed']);
   }
   await t.test('each refused answer returns its code, signs nothing, and the next call reads again', async (t) => {
     const world = await tp1World(t);
@@ -430,7 +430,7 @@ test('a bind answer that differs from the record is refused even when nothing wa
   const rows = [['pinVersion', { ...BINDING, pinVersion: 'other-pin/1' }], ['network', { ...BINDING, network: 'demos-mainnet' }],
     ['chainIdentity', { ...BINDING, chainIdentity: OTHER_CHAIN }], ['no binding', undefined]];
   for (const [name, binding] of rows) {
-    await t.test(`${name}: refused before the answer is used`, async (t) => {
+    await t.test(`${name}: refused before the answer is used`, async () => {
       await checkPhase(binding);
     });
   }

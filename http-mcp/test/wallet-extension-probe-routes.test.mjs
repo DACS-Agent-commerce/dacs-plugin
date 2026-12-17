@@ -30,7 +30,7 @@ const legacy = {
   // Plus pay() throwing, for a handoff refused before signing, the server's explanation of the refusal
   // code (view.refusal.message) in place of the fixed text.
   // The pinned testnet transport, payment checks and relay access replace the two broker branches.
-  'portal.js': '6f70ea57123d455274865886ec04f0ea7362ae413446da71bc8a57a63b2522d0',
+  'portal.js': '85515cd9260aed2b8782d60136c86231204be6df5497c87d02baedd16b628137',
   'portal.css': '89a42fa639c0cdd45a5fdd51ec33a4a9fcb218f2017e8528615c263687d3cb49',
 };
 

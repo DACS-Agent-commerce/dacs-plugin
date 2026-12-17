@@ -8,6 +8,7 @@ import { txSignatureText } from '../../public/portal/embedded-wallet/tx-signatur
 test('identity lookup repeats authority, approval, stop and wallet checks at the primitive', async (t) => {
   const w = await messages(t);
   for (const purpose of ['account-login', 'link-wallet', 'approval']) {
+    w.effect.operationId = 'purchase';
     const sign = () => purpose === 'approval' ? w.sign() : w.call('sign', w.challenge(purpose));
     assert.equal(w.demos.rpc_url, null);
     assert.equal((await sign()).success, true);
@@ -30,6 +31,7 @@ test('identity lookup repeats authority, approval, stop and wallet checks at the
     }
     await w.reload();
   }
+  w.stops = 0;
   let live = true;
   w.stop = (n) => { if (n === 3) live = false; };
   assert.equal((await w.sign({ approval: () => live || 'approval_consumed' })).error.code, 'approval_consumed');
