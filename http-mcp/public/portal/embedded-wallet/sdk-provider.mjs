@@ -59,7 +59,6 @@
 //    integration remain held. Existing Listing validation is unchanged.
 
 import { canonicalValue, sha256Hex as sha256HexOfText } from './canonical-value.mjs';
-import { MAX_SIGNED_BYTES } from './effect-records.mjs';
 import { createInnerSigner } from './inner-signer.mjs';
 import { createSessionBoundary, connectionDigest } from './session-boundary.mjs';
 import { createStopStateReader } from './stop-state.mjs';
@@ -1176,8 +1175,8 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
 
   const review = pin ? ' The external security review is on hold.' : '';
   const maxWriteOs = 50n * OS_PER_DEM;
+  const maxSignedBytes = 1_048_576;
   const signatureShape = { type: 'ed25519', data: '0x' + '0'.repeat(128) };
-
   async function transactionConsent(operationId, plan, debit, address) {
     if (!pin) return null;
     const create = plan.kind === DEVNET_AGREEMENT_STORAGE_KIND;
@@ -1237,7 +1236,7 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
         check(content) {
           if (!matches(content) || !consent.matches(content)) return false;
           const artifact = JSON.stringify({ ...tx, signature: signatureShape });
-          return new TextEncoder().encode(artifact).length <= MAX_SIGNED_BYTES || 'eb_signed_bytes_invalid';
+          return new TextEncoder().encode(artifact).length <= maxSignedBytes || 'eb_signed_bytes_invalid';
         } });
     }
     try {
