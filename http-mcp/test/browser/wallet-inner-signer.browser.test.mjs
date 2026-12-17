@@ -182,9 +182,9 @@ test('transaction signing returns the primitive result and retains its exact ser
     let serialized;
     const sends = [];
     const pass = boundary.transaction({ lane, identity: { operationId, approvalRevision: 'terms', pinVersion: 'current' },
-      approval: () => true, async sign(arm) {
+      approval: () => true, async sign(handle) {
         const tx = { content: {}, hash };
-        arm({ tx, signatureText: () => hash, check: () => true });
+        signer.armStep({ handle, kind: 'transaction', tx, signatureText: () => hash, check: () => true });
         const received = await demos.crypto.sign('ed25519', new TextEncoder().encode(hash));
         assert.equal(received, result);
         tx.signature = { type: 'ed25519', data: '0x' + Buffer.from(received.signature).toString('hex') };
