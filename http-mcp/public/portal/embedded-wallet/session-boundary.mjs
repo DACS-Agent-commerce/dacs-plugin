@@ -15,8 +15,8 @@ export function createSessionBoundary({ address, pin, readStopped, liveness, inn
   indexedDB, locks = globalThis.navigator?.locks, clock }) {
   const store = createDurableRecordStore({ indexedDB, locks });
   let active = false;
-  async function callback(work) {
-    active = true;
+  async function callback(stage, work) {
+    active = stage;
     try { return await work(); } finally { innerSigner.disarm(); active = false; }
   }
   async function history(lane) {
@@ -36,7 +36,8 @@ export function createSessionBoundary({ address, pin, readStopped, liveness, inn
       throw new TypeError('missing message approval callbacks');
     }
     const checks = {
-      admission: liveness, stopped: readStopped,
+      stopped: readStopped,
+      admission() { const live = liveness(); return live === true && active === 'dispatch' ? approval() : live; },
       approval: (revision) => revision === identity.approvalRevision && approval(),
       connectionDigest: () => connectionDigest(pin, transportRpcUrl, rpcUrl),
       async readAuthority() {
@@ -50,16 +51,16 @@ export function createSessionBoundary({ address, pin, readStopped, liveness, inn
     const fence = createWalletFence({ walletId: address, locks, clock });
     const pass = createDurableEffectBoundary({ indexedDB, locks, clock, fence, checks });
     const request = { ...identity, lane, stages: [{ name: 'dispatch', send: (handle, signed) =>
-      callback(() => ebTransmit((saved) => submit(Array.from(saved, (b) => b.toString(16).padStart(2, '0')).join('')), handle)(signed)) }] };
+      callback('dispatch', () => ebTransmit((saved) => submit(Array.from(saved, (b) => b.toString(16).padStart(2, '0')).join('')), handle)(signed)) }] };
     if (resume) {
       const { signed } = await store.head(lane);
       if (!signed || signed.operationId !== operationId || signed.approvalRevision !== identity.approvalRevision
         || signed.pinVersion !== identity.pinVersion) throw refuse('eb_resume_not_allowed');
       request.retained = { bytes: signed.bytes };
     } else {
-      request.sign = (handle) => callback(() => sign(() => innerSigner.armStep({ handle, kind: 'message', bytes })));
+      request.sign = (handle) => callback('sign', () => sign(() => innerSigner.armStep({ handle, kind: 'message', bytes })));
     }
     return pass.runPass(request);
   }
-  return { message: (spec) => run(spec, false), resume: (spec) => run(spec, true), history, inCallback: () => active };
+  return { message: (spec) => run(spec, false), resume: (spec) => run(spec, true), history, inCallback: () => Boolean(active) };
 }

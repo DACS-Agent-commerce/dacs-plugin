@@ -601,12 +601,14 @@ test('a second purchase times out behind the wallet fence without signing', asyn
   const w = await messages(t), entered = createGate(), release = createGate();
   const first = w.sign({ submit: () => { entered.open(); return release.promise; } });
   await Promise.race([entered.promise, first.then(() => assert.fail('no dispatch'))]);
+  w.locks.ignoreAbort = true;
   const second = w.sign({ operationId: 'other' });
   while (w.locks.requests < 2) await settle();
   w.clock.advance(10_000);
   assert.equal((await second).error.code, 'tp1_fence_timeout');
   release.open();
   assert.equal((await first).success, true);
+  await settle();
   assert.equal(w.signatures.length, 1);
 });
 
@@ -644,6 +646,7 @@ test('failed, late, malformed and oversized stop replies prevent signing', async
   }
   const body = '{"stopped":false}'.padEnd(257);
   for (const response of [() => { throw Error(); }, () => json({ stopped: 'false' }), () => json({ stopped: false, extra: 0 }),
+    () => json({ stopped: false }, 403), () => json({ stopped: false }, 429), () => new Response('{"stopped":true,"stopped":false}'),
     () => new Response(body), () => new Response(new ReadableStream({ start(c) {
       c.enqueue(new TextEncoder().encode(body.slice(0, 256))); c.enqueue(Uint8Array.of(32)); c.close();
     } }))]) {

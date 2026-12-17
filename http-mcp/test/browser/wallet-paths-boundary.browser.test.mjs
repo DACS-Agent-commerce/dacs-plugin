@@ -18,6 +18,12 @@ test('a final stop withholds dispatch and a duplicate completion keeps its origi
   assert.deepEqual(duplicate, { success: false, data: null, error: { code: 'eb_lane_not_empty', message: 'The wallet refused this request.' } });
   assert.deepEqual(w.rows(), original);
   assert.deepEqual([w.signatures.length, w.sent.length], [1, 1]);
+  let approved = true;
+  w.stops = 0;
+  w.stop = (n) => { if (n === 5) approved = false; };
+  const revoked = await w.sign({ operationId: 'other', approval: () => approved || 'approval_consumed' });
+  assert.equal(revoked.error.code, 'approval_consumed');
+  assert.equal(w.sent.length, 1);
   const identity = { operationId: 'purchase', approvalRevision: 'terms', pinVersion: w.profile.pinVersion };
   const hash = 'b'.repeat(64);
   for (const lane of ['["pay","purchase",1]', '["create","purchase"]']) {
@@ -60,7 +66,9 @@ test('paired portal signatures and completion without an effect never sign or su
     const t = { domain: { mode: 'public-chain-read', network, chainIdentity }, buyer: { wallet: (await window.wallet.request({ method: 'connect' })).data } };
     try {
       if (name === 'broker') await window.walletSign('broker authentication');
-      else await window[name](t);
+      else if (name === 'planAgreement') await window.planAgreement(t);
+      else if (name === 'signAgreement') await window.signAgreement(t);
+      else await window.countersign(t);
     } catch (error) { return error.code ?? error.message; }
   }, { name, ...transport() });
   assert.equal(await invoke('countersign'), 'native_completion_held');
