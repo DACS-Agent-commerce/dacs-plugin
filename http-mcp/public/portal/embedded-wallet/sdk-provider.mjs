@@ -1361,20 +1361,18 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
     const plan = await (pin ? tp1AgreementAnchorPlan : source ? devnetAgreementAnchorPlan : storageAnchorPlan)(request, address, transport);
     const expected = pin ? plan.transaction.content.data[1].metadata.networkBinding : transport.transportBinding;
     const chainIdentity = source ? expected.chainIdentity : DACS_STORAGE_ANCHOR_CHAIN_IDENTITY;
-    let binding, lease;
-    async function sourcePhase(body) {
-      const auth = ['bind', 'signature'].includes(body.phase) ? await sourceAuthHeaders(demos, address, pin) : null;
+    let binding,lease;
+    const sourcePhase=async(body)=>{const auth=['bind', 'signature'].includes(body.phase) ? await sourceAuthHeaders(demos, address, pin) : null;
       if (auth) stillCurrent(started);
-      const { httpOk, result } = await postToNetworkBinding(transport.bindingUrl, {
+      const { httpOk, result: v } = await postToNetworkBinding(transport.bindingUrl, {
         headers: { 'content-type': 'application/json', ...auth, ...pin?.relayHeaders() },
         body: JSON.stringify({ ...body, address }), credentials: 'same-origin', redirect: 'error' });
       stillCurrent(started);
-      if (!httpOk || result.error) throw sourceRefusal(result.error ?? 'network_binding_required', 'fresh source network binding is unavailable');
-      if (pin && body.phase !== 'release' && anchorJson(pin.check(result.binding)) !== anchorJson(expected)) {
+      if (!httpOk || v.error) throw sourceRefusal(v.error ?? 'network_binding_required', 'fresh source network binding is unavailable');
+      if (pin && body.phase !== 'release' && anchorJson(pin.check(v.binding)) !== anchorJson(expected)) {
         throw new EmbeddedWalletError('network_binding_required', 'The Agreement binding changed.');
       }
-      return result;
-    }
+      return v;};
     if (source) {
       const bound = await sourcePhase({ phase: 'bind' });
       if (bound.pending) throw new EmbeddedWalletError('outcome_unknown','an issued source transaction requires readback, never resend');
