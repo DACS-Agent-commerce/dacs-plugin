@@ -65,6 +65,7 @@ import { createSessionBoundary, connectionDigest } from './session-boundary.mjs'
 import { createStopStateReader } from './stop-state.mjs';
 import { EffectBoundaryRefusal, refuse } from './wallet-fence.mjs';
 import { txSignatureText } from './tx-signature.mjs';
+import { boundedJson } from './bounded-http.mjs';
 import { TP1_EVIDENCE_MODE, TP1_TRANSPORT_PROFILE, Tp1PinError, createTp1Pin, readTp1Transport } from './tp1-pin.mjs';
 
 const ADDRESS = /^0x[0-9a-f]{64}$/;
@@ -413,9 +414,19 @@ async function readCappedJson(response) {
 
 // POSTs to the network binding endpoint. Returns { httpOk, result }: the HTTP
 // success flag and the parsed JSON body. Throws network_binding_unavailable
-// when the call outlasts BINDING_DEADLINE_MS or the reply is over the byte cap;
+// after 10 seconds on TP-1 or 70 seconds elsewhere, or above 262,144 bytes;
 // that error says the answer was not received, not that the call had no effect.
-async function postToNetworkBinding(url, init) {
+async function postToNetworkBinding(url, init, pin, clock) {
+  if (pin) {
+    try {
+      const { status, json } = await boundedJson(url, { ...init, maxBytes: BINDING_MAX_BYTES, accept: isPlainObject, clock });
+      return { httpOk: status >= 200 && status < 300, result: json };
+    } catch (error) {
+      if (error.code === 'bounded_timeout') throw new EmbeddedWalletError('network_binding_unavailable', 'the network binding did not answer in time; nothing is retried');
+      if (error.code === 'bounded_too_large') throw new EmbeddedWalletError('network_binding_unavailable', 'the network binding answered with more data than is allowed; nothing is retried');
+      throw error;
+    }
+  }
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), BINDING_DEADLINE_MS);
   try {
@@ -1201,7 +1212,9 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
     }
     stillCurrent(started);
     const approval = () => generation === started || 'locked';
-    const { outcomes } = await live.boundary.transaction({ ...steps, lane: consent.lane, identity: consent.identity, approval });
+    const { boundary, innerSigner } = live;
+    const sign = handle => steps.sign(spec => innerSigner.armStep({ ...spec, handle, kind: 'transaction' }));
+    const { outcomes } = await boundary.transaction({ ...steps, sign, lane: consent.lane, identity: consent.identity, approval });
     const final = outcomes.at(-1);
     if (final.state === 'unknown') throw final.cause;
     return final.result;
@@ -1256,7 +1269,7 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
     let networkFence=null, lease=null;
     const bindingCall = async (body) => {
       const auth=['bind','signature'].includes(body.phase) ? await sourceAuthHeaders(demos,address,pin) : null; if(auth) stillCurrent(started);
-      const { httpOk,result }=await postToNetworkBinding(transport.bindingUrl,{ headers:{ 'content-type':'application/json',...auth,...pin?.relayHeaders() },credentials:'same-origin',body:JSON.stringify({ address,...body }) }); stillCurrent(started);
+      const { httpOk,result }=await postToNetworkBinding(transport.bindingUrl,{ headers:{ 'content-type':'application/json',...auth,...pin?.relayHeaders() },credentials:'same-origin',body:JSON.stringify({ address,...body }) }, pin, clock); stillCurrent(started);
       if(!httpOk) throw sourceRefusal(result.error ?? 'network_binding_unavailable','the independently supplied network binding is unavailable; nothing is retried');
       return result;
     };
@@ -1368,7 +1381,7 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
       if (auth) stillCurrent(started);
       const { httpOk, result } = await postToNetworkBinding(transport.bindingUrl, {
         headers: { 'content-type': 'application/json', ...auth, ...pin?.relayHeaders() },
-        body: JSON.stringify({ ...body, address }), credentials: 'same-origin', redirect: 'error' });
+        body: JSON.stringify({ ...body, address }), credentials: 'same-origin', redirect: 'error' }, pin, clock);
       stillCurrent(started);
       if (!httpOk || result.error) throw sourceRefusal(result.error ?? 'network_binding_required', 'fresh source network binding is unavailable');
       if (pin && body.phase !== 'release' && anchorJson(pin.check(result.binding)) !== anchorJson(expected)) {
@@ -1716,7 +1729,7 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
         if (pin && ['sign', 'resumeEffect', 'getWeb2IdentityProofPayload', 'readNativeTransfer', 'sendTransaction'].includes(method)) await pin.ensure();
         if(method === 'readNativeTransfer' && transport?.devnetNative) {
           if(!Array.isArray(params) || params.length !== 1 || !HASH.test(params[0]?.hash ?? '')) throw new EmbeddedWalletError('invalid_params','readNativeTransfer expects the retained public native hash');
-          const { httpOk,result }=await postToNetworkBinding(transport.bindingUrl,{ headers:{ 'content-type':'application/json',...pin?.relayHeaders() },credentials:'same-origin',body:JSON.stringify({ phase:'readback',address:live.address,hash:params[0].hash }) }); if(!httpOk)throw new EmbeddedWalletError(result.error ?? 'readback_unavailable','native readback is unavailable; no resend is allowed');
+          const { httpOk,result }=await postToNetworkBinding(transport.bindingUrl,{ headers:{ 'content-type':'application/json',...pin?.relayHeaders() },credentials:'same-origin',body:JSON.stringify({ phase:'readback',address:live.address,hash:params[0].hash }) }, pin, clock); if(!httpOk)throw new EmbeddedWalletError(result.error ?? 'readback_unavailable','native readback is unavailable; no resend is allowed');
           return ok(result);
         }
         if (writable) return ok(await exclusive(() => write(method, params, effect)));
