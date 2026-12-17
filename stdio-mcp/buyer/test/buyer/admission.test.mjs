@@ -346,7 +346,7 @@ test('reader: a one-mebibyte body passes and one byte more is refused before dec
   }
   let reads=0,cancels=0;
   const response={url:RPC,status:200,redirected:false,headers:new Headers({'content-length':String(LIMIT+1)}),
-    body:new ReadableStream({pull(){reads++;},cancel(){cancels++;}},{highWaterMark:0})};
+    body:new ReadableStream({pull(controller){reads++;controller.close();},cancel(){cancels++;}},{highWaterMark:0})};
   await checkCause(createTestnetReader(options(async()=>response)),'rpc_response_too_large');
   assert.equal(cancels,1);
   assert.equal(reads,0);
