@@ -201,8 +201,10 @@ with `not_configured` if no validator was injected.
 | method | behaviour |
 | --- | --- |
 | `connect` | `data` = the address string only |
-| `sign` | `params: [message string]`; a message that is 64 hex characters in either case (with or without a `0x` or `0X` prefix) or starts with `demos-tx:v1:` is refused with `transaction_preimage_refused` before any approval, because those are transaction signing forms. The check reads the text the SDK signs, not the string passed: the SDK drops one leading U+FEFF, so `U+FEFF` + hash is refused, and so is any message that still starts with U+FEFF after that. Otherwise calls `approve({method:"sign", address, message})`, which must resolve to exactly `true`; signs the exact UTF-8 bytes with SDK `signMessage(…, {algorithm:"ed25519"})`; `data = {signature: <128 lowercase hex>, type: "ed25519", address}`. Accepted by `src/wallet/demos-signature.mjs` as hex, `0x`-hex or base64url. |
-| `getWeb2IdentityProofPayload` | needs `IdentitiesCtor` and approval; SDK `Identities.createWeb2ProofPayload` signs `"dw2p"` locally; `data` = `demos:dw2p:ed25519:0x<128 hex>` |
+| `sign` | `params: [message string]`; a message that is 64 hex characters in either case (with or without a `0x` or `0X` prefix) or starts with `demos-tx:v1:` is refused with `transaction_preimage_refused` before any approval, because those are transaction signing forms. The check reads the text the SDK signs, not the string passed: the SDK drops one leading U+FEFF, so `U+FEFF` + hash is refused, and so is any message that still starts with U+FEFF after that. On pinned testnet, effect signatures require an `effect` and return `submitted` after dispatch. Calls `approve({method:"sign", address, message})`, which must resolve to exactly `true`; signs the exact UTF-8 bytes with SDK `signMessage(…, {algorithm:"ed25519"})`; `data = {signature: <128 lowercase hex>, type: "ed25519", address}`. Accepted by `src/wallet/demos-signature.mjs` as hex, `0x`-hex or base64url. |
+| `resumeEffect` | Pinned testnet only. With `params: [{lane}]`, fresh consent and matching `effect`, submit a retained message signature once without signing again. |
+| `readEffectHistory` | Pinned testnet only. With `params: [{lane}]`, return the lane, identity, hash and ordered records without signature bytes. |
+| `getWeb2IdentityProofPayload` | Unsupported on pinned testnet. Other profiles need `IdentitiesCtor` and approval. SDK `Identities.createWeb2ProofPayload` signs `"dw2p"` locally; `data` = `demos:dw2p:ed25519:0x<128 hex>` |
 | `sendTransaction`, `addGithubIdentity`, `addTwitterIdentity`, `removeWeb2Identity` | without a transport: `not_configured`; with a transport not matching the shape below: `unsupported` (none of its members is called); with the simulated-loopback transport: the write path below |
 | `signTransaction`, `pay`, `transfer`, `broadcast`, `confirm`, `addDiscordIdentity`, `addTelegramIdentity`, `inferWeb2Identity`, `inferXmIdentity`, `removeXmIdentity` | always fail: `not_configured`, or `unsupported` when any `transactionTransport` was injected |
 | anything else | `unsupported` |
@@ -260,13 +262,11 @@ identity must equal the browser's record copy (`public/portal/tp1-identity-recor
 Otherwise the session is refused: every `request` but `connect` answers
 `tp1_identity_fixture`, `tp1_profile_malformed` or `tp1_identity_unapproved`.
 An admitted session (`./tp1-pin.mjs`) reads the unsigned authority route before
-`sign`, `getWeb2IdentityProofPayload`, `readNativeTransfer` and
-`sendTransaction`, again after each approval and right before each signer. It
+`sign`, message resume and `readNativeTransfer`, again after each approval and right before signing. It
 admits only an answer that equals the record, carries the copy's digest and was
-observed at most 10 s earlier, read within 4,096 bytes and 10 s. Each native
-`bind`, `signature` and `broadcast` answer must equal the record, or the send
-stops with `tp1_local_binding_changed`. A pin refusal answers its `tp1_*` code
-with one fixed message. Like the native transport, it sends native DEM only.
+observed at most 10 s earlier, read within 4,096 bytes and 10 s. Transactions, pay and CREATE resumes, identity writes and proof requests refuse before HTTP.
+Only local login and link challenges omit `effect`. Consent and fresh authority and stop checks still apply.
+Other messages need `{operationId, approvalRevision, purpose, approval, submit}` plus `approvalRefresh` for purchase approval. Signatures are recorded before `submit`. Unknown outcomes require readback.
 
 Upstream methods actually used, in order (all public SDK 4.0.20 API):
 

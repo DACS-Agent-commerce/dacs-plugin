@@ -1,4 +1,4 @@
-// The browser wallet's effect boundary; no production path loads this module.
+// The browser wallet's effect boundary, used by the session boundary.
 // Pre-checks authorize nothing after the wallet-fence wait; the pass repeats them under the fence.
 // The signer re-reads authority, then stop, then runs synchronous checks and the inner signature in one tick.
 // Private signed bytes are saved by CAS. Each stage checks before saving its -started intent, then

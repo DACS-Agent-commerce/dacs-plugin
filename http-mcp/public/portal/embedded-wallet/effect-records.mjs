@@ -12,7 +12,7 @@
 // browser profile is out of scope. `deriveDispatchHistory` reads the whole lane: an intent is cleared only by its
 // own pass's `-withheld`, and a later held or withheld record never clears an earlier intent, unknown or acknowledged
 // one. A lane holds at most MAX_LANE_RECORDS records and a full lane is terminal: records are never deleted, so no
-// further pass can run on it. An intent is accepted only while a slot remains for its outcome. No page loads this yet.
+// further pass can run on it. An intent is accepted only while a slot remains for its outcome. The session boundary loads this store.
 import { createEffectBoundary } from './effect-boundary.mjs';
 import { refuse } from './wallet-fence.mjs';
 
