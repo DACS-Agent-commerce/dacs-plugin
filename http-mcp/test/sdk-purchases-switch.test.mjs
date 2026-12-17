@@ -1,5 +1,5 @@
 // DACS_SDK_PURCHASES (src/switches/DACS_SDK_PURCHASES.switch): the plugin's own purchase switch is an off/on enum that is off by default and in a deployment.
-// loadConfig refuses `on` unless the chain RPC is a remote https node, every named SDK purchase part is in the client namespace, and the switch-on path is validated.
+// loadConfig refuses `on` unless intent approval is on, the chain RPC is a remote https node, every named SDK purchase part is in the client namespace, and the switch-on path is validated.
 // The installed bin runs unhooked: it refuses `on` before it opens a database or listens, and boots with the switch off.
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -284,6 +284,6 @@ test('with DACS_SDK_PURCHASES=on, a purchase reaches the SDK client purchase pat
 test("the SDK purchases switch needs the intent approval switch and the refusal names both", () => {
   for (const approval of [undefined, 'off']) {
     assert.throws(() => loadConfig({ ...base, DACS_SDK_PURCHASES: 'on', DACS_INTENT_APPROVAL: approval }),
-      { name: ConfigError.name, message: 'DACS_SDK_PURCHASES=on requires DACS_INTENT_APPROVAL=on' });
+      (error) => error instanceof ConfigError && error.message === 'DACS_SDK_PURCHASES=on requires DACS_INTENT_APPROVAL=on');
   }
 });

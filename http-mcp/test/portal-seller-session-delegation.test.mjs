@@ -56,7 +56,9 @@ test('every scope mismatch with the purchase terms is refused before signing', (
   assert.throws(() => checkSellerSessionDelegation({ payload: sessionIsBuyer, message: `${SELLER_SESSION_DELEGATION_PREFIX}${canonicalize(sessionIsBuyer)}` }, f.terms, { now: NOW }), /session key/);
 });
 
-test("a delegation lasting 24 hours is accepted and one lasting 24 hours and 1 millisecond is refused", () => {
+test("a delegation lasting 24 hours is accepted and one lasting 24 hours and 1 millisecond is refused", async () => {
+  await checkBoth({ notBefore: now, expiresAt: now + 24 * HOUR }, true);
+  await checkBoth({ notBefore: now, expiresAt: now + 24 * HOUR + 1 });
   const f = fixture();
   const cases = {
     expired: [{ ...f.payload, notBefore: NOW - 2 * HOUR, expiresAt: NOW }, /already expired/],
@@ -73,7 +75,8 @@ test("a delegation lasting 24 hours is accepted and one lasting 24 hours and 1 m
 
 test("a message that is not canonical, has an extra or missing member, or names a non-canonical job id is refused", () => {
   const f = fixture(), { message } = f.request(), body = message.slice(SELLER_SESSION_DELEGATION_PREFIX.length);
-  const { profile: omitted, ...missing } = f.payload;
+  const missing = { ...f.payload };
+  delete missing.profile;
   const jobId = f.jobId.toLowerCase().replace(/^./, '8');
   assert.throws(() => checkSellerSessionDelegation(f.request({ ...f.payload, jobId }), { ...f.terms, protocol: { jobId } }, { now: NOW }), /job/);
   const refusals = {

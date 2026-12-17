@@ -54,14 +54,15 @@ purchase hold.
 
 `loadConfig` refuses `on` in this order:
 
-1. Unless `DACS_CHAIN_RPC_URL` is an `https` URL on a host that is not loopback.
-2. With `sdk_part_missing: <part> <name>` while the installed client lacks a
+1. Unless `DACS_INTENT_APPROVAL=on` enables the single Start approval.
+2. Unless `DACS_CHAIN_RPC_URL` is an `https` URL on a host that is not loopback.
+3. With `sdk_part_missing: <part> <name>` while the installed client lacks a
    purchase part that has a fixed public name. Today that is one part: the
    evidence recorder, `createPurchaseEvidenceRecorder`, looked up only in its
    package subpath `@kynesyslabs/dacs-client/purchase/evidence-recorder`
    (the namespace `loadConfig` and `createApp` take as `recorderNamespace`). An
    export of that name at the client root does not count.
-3. With `switch_on_not_validated` in every other case, until the whole
+4. With `switch_on_not_validated` in every other case, until the whole
    switch-on path is validated. The client's passive purchase reader and its
    HTTPS seller client have no fixed public names yet, so `loadConfig` cannot
    look them up.

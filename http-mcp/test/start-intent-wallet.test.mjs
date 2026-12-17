@@ -11,6 +11,7 @@ import { attachIdentityPresentation } from '../src/dacs/listing.mjs';
 import { planAgreement } from '../src/dacs/purchase-protocol.mjs';
 import { verifyDemosSignature } from '../src/wallet/demos-signature.mjs';
 import { renderChallengeMessage, PURPOSES } from '../src/wallet/challenges.mjs';
+import { sameWireProfile } from '../public/portal/seller-session-delegation.mjs';
 import { DACS_SELLER_HTTP_DOMAINS } from '@kynesyslabs/dacs/wire';
 import { createEphemeralWallet } from './fixtures/wallet.mjs';
 
@@ -317,7 +318,7 @@ test('the seller session delegation is bound in the intent, shown in the dialog 
   p.terms.protocol.sellerTransport = { delegation: true };
   const payload = delegationFor(p, w.address, { now });
   const view = viewFor(p, { now, delegation: payload });
-  const intent = await buildIntent({ view, start: view.start, wallet: w.address, now });
+  const intent = await buildIntent({ view, start: view.start, wallet: w.address, now, sameWireProfile });
   assert.deepEqual([...intent.steps], ['identity', 'delegation', 'agreement', 'anchorAuthorization']);
   assert.ok(describeIntent(intent).includes(`App session key: ${payload.sessionPublicKey}`), 'the dialog shows the exact session key');
   assert.ok(describeIntent(intent).includes(`until ${new Date(payload.expiresAt).toISOString()}`), 'and its window');

@@ -23,13 +23,14 @@ async function vector(offset = 1) {
   const input = options(), intent = await portal.buildIntent(input);
   const listing = input.start.listing;
   const buyer = fixtureIdentityBundle(party(1), now);
-  const { presentation, ...bundle } = buyer;
+  const bundle = { ...buyer };
+  delete bundle.presentation;
   const challenge = { sessionNonce: bundle.sessionNonce, expiresAt: now + 600000 };
   const vet = (did) => ({ anchor: { kind: 'storage-program', locator: compositeVerificationAddress(intent.job, did) },
     contentHash: sha256Hex(`record-${did}-${offset}`), signer: intent.seller.did });
   const vetRefs = { buyer: vet(intent.buyer), seller: vet(intent.seller.did) };
   const generatedAt = now - offset;
-  const draft = deriveFixedPriceAgreement({ jobId: intent.job, verifiedListing: { disposition: 'verified', listing, pin: intent.listing },
+  const draft = deriveFixedPriceAgreement({ jobId: intent.job, verifiedListing: { disposition: 'verified', listing, pin: { ...intent.listing } },
     buyer: { identityBundle: buyer, vetRecordRef: vetRefs.buyer },
     seller: { identityBundle: listing.seller.identity, vetRecordRef: vetRefs.seller },
     selectedRail: { railId: 'demos-native:DEM', railVersion: 1 },
@@ -76,6 +77,8 @@ test("a well-shaped challenge object that the checker never returned is refused 
   const checked = portal.checkSellerChallenge(intent, challenge, now);
   await assert.rejects(portal.identityMessage(intent, bundle, { now, challenge: Object.freeze({ ...checked }) }), mismatch('challenge'));
   assert.ok(await portal.identityMessage(intent, bundle, { now, challenge: checked }));
+  const other = { ...bundle, sessionNonce: sha256Hex('another challenge') };
+  await assert.rejects(portal.identityMessage(intent, other, { now, challenge: checked }), mismatch('job'));
   await assert.rejects(portal.identityMessage(intent, bundle, { now, challenge: checked, resumeNonce: bundle.sessionNonce }), mismatch('challenge'));
   await assert.rejects(portal.identityMessage(intent, bundle, { now: checked.expiresAt, challenge: checked }), mismatch('expiry'));
 });
@@ -151,9 +154,12 @@ test("the approval's fee ceiling is the installed SDK's ceiling string, and a mi
   const intent = await build();
   assert.deepEqual(intent.fees, { perWriteOs: ceiling, totalOs: ceiling });
   assert.equal(intent.identity, null);
+  assert.deepEqual(intent.writes, [{ step: 'agreementCreate', nonce: 1 }]);
+  assert.ok(Object.isFrozen(intent.agreement) && Object.isFrozen(intent.delegation));
   assert.ok(!('generatedAt' in intent.agreement || 'deadline' in intent.agreement));
   const dialog = portal.describeIntent(intent);
   assert.match(dialog, /Transaction fee ceiling per write .*18 DEM\. Total debit ceiling .*storage fee: 18 DEM\./);
+  assert.match(dialog, /the one-time claim of this purchase's Agreement record request/);
   assert.match(dialog, /Buyer identity: presented later, to the seller's challenge/);
   assert.match(dialog, /Delivery deadline: 1 hour\(s\) after generation, from the Listing/);
   assert.doesNotMatch(dialog, /Agreement generated at/);
@@ -208,20 +214,37 @@ test("with the SDK switch on fixture and devnet terms get no start profile and a
   const expected = { kind: 'tp1', delegation: true, steps: ['delegation', 'identity', 'agreement', 'createClaim', 'agreementCreate'], writes: ['agreementCreate'] };
   assert.deepEqual(portal.intentProfile(terms, sdk), expected);
   assert.equal(portal.intentProfile(terms, { sdk: true }), null);
+  assert.equal(portal.intentProfile(terms, { ...sdk, sdk: null }), null);
   await assert.rejects(build({ sdk: null }), mismatch('profile'));
   for (const patch of [{ jobId: 'bad' }, { sellerTransport: null }, { wireProfile: {} }]) assert.equal(portal.intentProfile({ ...terms, protocol: { ...terms.protocol, ...patch } }, sdk), null);
   delete terms.protocol.agreementContext;
   assert.deepEqual(portal.intentProfile(terms, sdk), expected);
   for (const devnet of [true, false]) {
-    const protocol = { jobId: terms.protocol.jobId, profile: devnet ? portal.OFFLINE_PROFILE : portal.FIXTURE_PROFILE,
+    const protocol = { jobId: view.terms.protocol.jobId, profile: devnet ? portal.OFFLINE_PROFILE : portal.FIXTURE_PROFILE,
       transportBinding: devnet ? { source: portal.DEVNET_SOURCE } : undefined };
     const other = { protocol, domain: { mode: devnet ? 'public-chain-read' : 'simulated-fixture' } };
     assert.equal(portal.intentProfile(other, sdk), null);
     const kind = portal.intentProfile(other).kind;
     const intent = { profile: kind, purchase: view.id, buyer: party(1).claim, job: protocol.jobId };
-    const { presentation, ...bundle } = fixtureIdentityBundle(party(1), now);
+    const bundle = fixtureIdentityBundle(party(1), now);
+    delete bundle.presentation;
     bundle.sessionNonce = sha256Hex(`dacs-chatgpt-plugin:${view.id}:${intent.job}:${intent.buyer}:${now}`);
     assert.ok(await portal.identityMessage(intent, bundle, { now }));
+    const input = options();
+    const terms = input.view.terms;
+    terms.protocol = { ...protocol, sellerTransport: { delegation: true } };
+    if (!devnet) delete terms.protocol.transportBinding;
+    else Object.assign(terms.protocol.transportBinding, { network: record.network, chainIdentity: record.chainIdentity });
+    Object.assign(terms.domain, other.domain, { chainIdentity: record.chainIdentity });
+    input.view.termsHash = sha256Hex(canonicalize(terms));
+    input.start.identity = { bundle };
+    input.start.agreement = { generatedAt: now };
+    input.sdk = false;
+    const approved = await portal.buildIntent(input);
+    assert.equal(approved.profile, kind);
+    assert.equal(approved.fees.totalOs, devnet ? '4000000000' : '0');
+    input.start.delegation.payload.notBefore = now + 1;
+    await assert.rejects(portal.buildIntent(input), mismatch('delegation'));
   }
 });
 
@@ -233,6 +256,8 @@ test("the page's TP-1 profile copy equals the wire's constants and its comparato
   assert.deepEqual(page.TP1_IDENTITY_RECORD, record);
   assert.deepEqual(page.TP1_WIRE_PROFILE_KEYS, Object.keys(profile));
   assert.equal(page.sameWireProfile(profile), true);
+  assert.equal(page.isCanonicalJobId(options().view.terms.protocol.jobId), true);
+  assert.equal(page.isCanonicalJobId('8'.repeat(26)), false);
   for (const other of [null, [], { ...profile, other: 1 }, Object.create(profile), ...Object.keys(profile).map(k => ({ ...profile, [k]: null }))]) assert.equal(page.sameWireProfile(other), false);
 });
 
