@@ -39,12 +39,13 @@ function announced(origin, changes = {}) {
   return Object.fromEntries(Object.entries(all).filter(([, value]) => value !== undefined));
 }
 
-/** A loopback relay that forwards the SDK's RPC path to the simulated chain; the page origin becomes its origin. */
-async function startRpcRelay(t, chainUrl) {
+/** A loopback relay that forwards the SDK's RPC path to the simulated chain, logging each call as `node`; the page origin becomes its origin. */
+async function startRpcRelay(t, chainUrl, log) {
   const server = http.createServer(async (req, res) => {
     let body = '';
     for await (const chunk of req) body += chunk;
     if (req.url !== RPC_PATH) { res.writeHead(404); return res.end(); }
+    log.push('node');
     const headers = Object.fromEntries(['content-type', 'identity', 'signature', 'timestamp'].filter((k) => req.headers[k]).map((k) => [k, req.headers[k]]));
     const upstream = await fetch(chainUrl, { method: req.method, headers, ...(req.method === 'GET' ? {} : { body }) });
     res.writeHead(upstream.status, { 'content-type': 'application/json' });
@@ -65,13 +66,13 @@ async function startRpcRelay(t, chainUrl) {
 async function tp1World(t, { changes = {}, beforeSession = () => {} } = {}) {
   const chain = await startSdkChainFixture();
   t.after(() => chain.close());
-  const origin = await startRpcRelay(t, chain.url);
   const log = [], inits = [];
+  const origin = await startRpcRelay(t, chain.url, log);
   const world = { chain, origin, log, inits, approve: async () => true, authority: () => json(authorityAnswer()),
     binding: { bind: () => ({ binding: BINDING }), signature: () => ({ leaseId: 'lease-1', binding: BINDING }), broadcast: () => ({ binding: BINDING }), release: () => ({}), readback: () => ({ disposition: 'pending' }) } };
   const pageFetch = globalThis.fetch;
   globalThis.fetch = async (input, init = {}) => {
-    const url = new URL(String(input));
+    const url = new URL(input instanceof Request ? input.url : String(input));
     if (url.origin === origin && url.pathname === AUTHORITY_PATH) {
       log.push('authority');
       inits.push(init);
@@ -88,11 +89,12 @@ async function tp1World(t, { changes = {}, beforeSession = () => {} } = {}) {
   class LoggedDemos extends Demos {
     async signMessage(message, options) { log.push(options?.raw ? 'rpc-auth' : 'message'); return super.signMessage(message, options); }
     async sign(tx, options) { log.push('tx-sign'); return super.sign(tx, options); }
-    async connect(url) { log.push('connect'); return super.connect(url); }
-    async nodeCall(message, data) { log.push(`node:${message}`); return super.nodeCall(message, data); }
+  }
+  class LoggedIdentities extends Identities {
+    async createWeb2ProofPayload(demos) { log.push('proof'); return super.createWeb2ProofPayload(demos); }
   }
   beforeSession(world);
-  world.session = createSdkWalletSession({ DemosCtor: LoggedDemos, IdentitiesCtor: Identities, validateMnemonic,
+  world.session = createSdkWalletSession({ DemosCtor: LoggedDemos, IdentitiesCtor: LoggedIdentities, validateMnemonic,
     transactionTransport: announced(origin, typeof changes === 'function' ? changes(origin) : changes),
     approve: async (request) => { log.push('approve'); return world.approve(request); } });
   world.address = (await world.session.create()).address;
@@ -104,6 +106,14 @@ async function tp1World(t, { changes = {}, beforeSession = () => {} } = {}) {
   return world;
 }
 
+/** Logs each SHA-256 digest the page computes as `digest` (the RPC-authentication digest is one) and then runs `onDigest`. */
+function logDigests(t, world, onDigest = () => {}) {
+  const subtle = globalThis.crypto.subtle;
+  const digest = subtle.digest;
+  subtle.digest = (...args) => { world.log.push('digest'); onDigest(); return digest.apply(subtle, args); };
+  t.after(() => { delete subtle.digest; });
+}
+
 /** An authority read the test answers by hand: `requested` resolves once it starts; `answer(response)` resolves it. */
 function heldAuthority(world) {
   const held = {};
@@ -113,9 +123,9 @@ function heldAuthority(world) {
   return held;
 }
 
-/** Asserts that `world` made no approval, signature or relay request (authority reads are allowed). */
+/** Asserts that `world` made no approval, signature, node read or relay request (authority reads are allowed). */
 function nothingSignedOrRelayed(world) {
-  for (const event of ['approve', 'rpc-auth', 'message', 'tx-sign', 'bind', 'signature', 'broadcast', 'release', 'readback']) assert.equal(world.count(event), 0, event);
+  for (const event of ['approve', 'rpc-auth', 'message', 'proof', 'tx-sign', 'node', 'bind', 'signature', 'broadcast', 'release', 'readback']) assert.equal(world.count(event), 0, event);
 }
 
 /** Every public member of a refused session: nothing but connect answers, and nothing is approved, signed or read. */
@@ -257,10 +267,7 @@ test('a binding answer whose chain identity, network or pin version differs from
 test('the first binding comes from the unsigned authority read, and no RPC authentication is signed before a binding exists', async (t) => {
   await t.test('nothing is computed, prompted, signed or relayed while the first read is pending', async (t) => {
     const world = await tp1World(t);
-    const subtle = globalThis.crypto.subtle;
-    const digest = subtle.digest;
-    subtle.digest = (...args) => { world.log.push('digest'); return digest.apply(subtle, args); };
-    t.after(() => { delete subtle.digest; });
+    logDigests(t, world);
     const held = heldAuthority(world);
     const sending = world.send();
     await held.requested;
@@ -426,7 +433,7 @@ test('a delayed approval re-reads authority before each signature and native sen
     t.after(() => { Date.now = realNow; });
     return world;
   };
-  for (const [method, signer] of [['sign', 'message'], ['getWeb2IdentityProofPayload', 'message']]) {
+  for (const [method, signer] of [['sign', 'message'], ['getWeb2IdentityProofPayload', 'proof']]) {
     await t.test(`${method}: a failed fresh read after a long approval signs nothing, and a matching one signs once`, async (t) => {
       const world = fakeClock(await tp1World(t));
       const request = () => world.session.request({ method, params: method === 'sign' ? ['log in'] : [] });
@@ -442,9 +449,17 @@ test('a delayed approval re-reads authority before each signature and native sen
   }
   await t.test('sendTransaction: a failed fresh read after a long approval stops before the signature phase', async (t) => {
     const world = fakeClock(await tp1World(t));
+    logDigests(t, world);
     world.approve = async () => { at += MAX_AGE_MS + 1; world.authority = () => json({ error: 'tp1_authority_failed' }, 409); return true; };
     assert.deepEqual(await world.send(), refused('tp1_authority_failed'));
     assert.deepEqual([world.count('rpc-auth'), world.count('signature'), world.count('tx-sign'), world.chain.broadcasts.length], [1, 0, 0, 0]);
+    assert.deepEqual(world.log.slice(world.log.indexOf('approve')), ['approve', 'authority'], 'nothing is prepared for the signature phase after the approval');
+  });
+  await t.test('sendTransaction: a long wait inside the RPC-authentication digest re-reads before that signature', async (t) => {
+    const world = fakeClock(await tp1World(t));
+    logDigests(t, world, () => { at += MAX_AGE_MS + 1; world.authority = () => json({ error: 'tp1_authority_failed' }, 409); });
+    assert.deepEqual(await world.send(), refused('tp1_authority_failed'));
+    assert.deepEqual([world.count('rpc-auth'), world.count('bind'), world.count('approve'), world.count('tx-sign')], [0, 0, 0, 0]);
   });
   await t.test('sendTransaction: a long lease wait and a failed read before the transaction signer stop before signing', async (t) => {
     const world = fakeClock(await tp1World(t));
