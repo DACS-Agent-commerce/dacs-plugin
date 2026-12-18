@@ -1011,3 +1011,43 @@ test('CI failing-test list matches expected JSON in both directions', () => {
     .map(([, file, title, card, issue]) => [file, title, card, issue]);
   assert.deepEqual(bullets.sort(), entries.map(({ file, test, card, issue }) => [file, test, card, issue]).sort());
 });
+
+test('the events file holds exactly file, exit and per-title pass, fail, skip, todo and cancel counts', async t => {
+  const dir = setup(t), events = join(dir, 'events.jsonl'), file = fixture('pass');
+  writeFileSync(events, 'stale results\n');
+  const { code, rows, stderr } = await run(dir, ['--events', events, file]);
+  assert.equal(code, 0, stderr);
+  assert.equal(rows.length, 1);
+  assert.equal(Object.hasOwn(rows[0], 'events'), false);
+  assert.deepEqual(JSON.parse(readFileSync(events, 'utf8')), { file, exit: 0, events: {
+    'previous failure now passes': { pass: 1, fail: 0, skip: 0, todo: 0, cancel: 0 },
+    'skipped test': { pass: 0, fail: 0, skip: 1, todo: 0, cancel: 0 }
+  } });
+});
+
+test('a skipped, a todo, a cancelled and a repeated title count under their own keys', async t => {
+  const dir = setup(t), path = join(dir, 'events.jsonl'), file = fixture('event-counts');
+  const { code } = await run(dir, ['--events', path, file]);
+  assert.equal(code, 1);
+  const empty = { pass: 0, fail: 0, skip: 0, todo: 0, cancel: 0 };
+  assert.deepEqual(JSON.parse(readFileSync(path, 'utf8')), { file, exit: 1, events: {
+    skipped: { ...empty, skip: 1 },
+    pending: { ...empty, todo: 1 },
+    repeated: { ...empty, pass: 2 },
+    ['__proto__']: { ...empty, pass: 1 },
+    parent: { ...empty, fail: 1 },
+    'parent > unfinished': { ...empty, cancel: 1 }
+  } });
+});
+
+test('a late process failure is counted alongside a listed test failure', async t => {
+  const dir = setup(t), path = join(dir, 'events.jsonl'), file = fixture('late');
+  const { code, rows } = await run(dir, ['--events', path, file], {
+    known: [entry(file, failure)], env: { CI_RUNNER_LATE: 'exit-code' }
+  });
+  assert.equal(code, 1);
+  assert.deepEqual(rows[0].newFailures, [PROCESS]);
+  const { events } = JSON.parse(readFileSync(path, 'utf8'));
+  assert.equal(events[failure].fail, 1);
+  assert.equal(events[PROCESS].fail, 1);
+});

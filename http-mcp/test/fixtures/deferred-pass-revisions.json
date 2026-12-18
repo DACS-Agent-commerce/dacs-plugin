@@ -1,0 +1,6 @@
+{
+  "schema": 1,
+  "revisions": [
+    {"kind": "added-merged-row", "stage": "t27w", "file": "test/agreement-create-delivery.test.mjs", "test": "a later CREATE on the same wallet after app retirement still refuses wallet-fenced with the client journal unchanged", "card": "P41d4r", "old": null, "new": {"file": "test/agreement-create-delivery.test.mjs", "test": "a later CREATE on the same wallet after app retirement still refuses wallet-fenced with the client journal unchanged", "expect": "profile_not_admitted from @kynesyslabs/dacs-client@0.1.0-alpha.0", "card": "P41d4r", "issue": "DACS-Agent-commerce/dacs-plugin#434", "reason": "The installed client holds purchase actions before the wallet fence check."}, "reason": "The merged registry includes the wallet fence check after retirement."}
+  ]
+}
