@@ -68,6 +68,17 @@ purchase hold.
 With `DACS_EMBEDDED_WALLET_WRITES=testnet-held`, that profile's own check runs
 first and refuses an unset network with its own message.
 
+`DACS_EMBEDDED_WALLET_WRITES=testnet-tp1` (the embedded wallet's testnet pin)
+is refused with the switch off. With it on, its own checks run before the three
+above: `DACS_CHAIN_RPC_URL` must be an `https` root on a host that is not
+loopback, with no path or query, and `DACS_CHAIN_NETWORK` must be
+`demos-testnet`. Each is refused with `tp1_local_binding_invalid`. The server
+then announces the testnet-tp1 profile on `POST /portal/api/embedded-wallet/profile`
+and serves `GET /portal/api/tp1/authority`: an unsigned reading of the node's
+chain, taken over the composition's node connection and refused when it is
+more than 10 s old. The portal page does not hand this profile to the wallet,
+so the page's wallet still has no transport.
+
 `loadConfig` does not judge `DACS_TP1_TRANSPORT_AUTHORITY`. The bin hands it to
 the client's node connection, which refuses a missing or invalid value.
 

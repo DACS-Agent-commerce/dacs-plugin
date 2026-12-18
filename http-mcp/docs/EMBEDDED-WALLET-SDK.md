@@ -250,6 +250,24 @@ an account and one of its wallets linked by the wallet-link challenge. The
 portal and the Agreement CREATE claim and pass routes mint and revoke relay
 capabilities in one shared store.
 
+### The testnet pin (`testnet-tp1`)
+
+A `transactionTransport` with `profile: "testnet-tp1"` must have exactly the
+members `network`, `chainIdentity`, `pinVersion`, `rpcUrl`, `bindingUrl` and
+`authorityUrl` besides `profile`. Its three URLs must be the page's origin plus
+the native RPC, native binding and `/portal/api/tp1/authority` paths, and its
+identity must equal the browser's record copy (`public/portal/tp1-identity-record.mjs`).
+Otherwise the session is refused: every `request` but `connect` answers
+`tp1_identity_fixture`, `tp1_profile_malformed` or `tp1_identity_unapproved`.
+An admitted session (`./tp1-pin.mjs`) reads the unsigned authority route before
+`sign`, `getWeb2IdentityProofPayload`, `readNativeTransfer` and
+`sendTransaction`, again after each approval and right before each signer. It
+admits only an answer that equals the record, carries the copy's digest and was
+observed at most 10 s earlier, read within 4,096 bytes and 10 s. Each native
+`bind`, `signature` and `broadcast` answer must equal the record, or the send
+stops with `tp1_local_binding_changed`. A pin refusal answers its `tp1_*` code
+with one fixed message. Like the native transport, it sends native DEM only.
+
 Upstream methods actually used, in order (all public SDK 4.0.20 API):
 
 - payment: `connect`, `nodeCall("getNetworkParameters")`, approval of the
