@@ -14,7 +14,7 @@ import { createLaneView, walletLane } from '../src/portal/agreement-create-lane.
 import { AGREEMENT_CREATE_JOURNAL_MAX_BYTES as maximum, AGREEMENT_CREATE_FINISH_HEADROOM_BYTES as headroom,
   AGREEMENT_CREATE_JOURNAL_WRAPPER_BYTES as wrapper, AGREEMENT_CREATE_RESULT_MAX_BYTES as resultLimit } from '../public/portal/agreement-create-limits.mjs';
 import { seedNeverSigned, retireSpy, claimEvidence, evidenceApp, mountEvidence, largeAgreement, finishedRecord } from './helpers/create-evidence-world.mjs';
-import { deliveryWorld, serveDelivery, SIGNED_HASH, signedHistory, hashOf, installedProtocol } from './helpers/create-delivery-world.mjs';
+import { rethrowProtocolUnavailable, deliveryWorld, serveDelivery, SIGNED_HASH, signedHistory, hashOf, installedProtocol } from './helpers/create-delivery-world.mjs';
 import { HOUR, openHeldTransport } from './helpers/relay-world.mjs';
 import { clientAction } from './helpers/switch-on-world.mjs';
 
@@ -458,7 +458,12 @@ async function clientTransition(t, { report = false, lost = false, large = false
   const w = await claimEvidence(app, fixture);
   const operation = () => h.app.services.ops.get('buyer', w.id);
   const protocol = installedProtocol({ db: h.app.db, delivery: ports.delivery, load: operation }, held, ports.delivery.walletFactoryFor(w.id), w.journal());
-  await clientAction(() => protocol.submitAgreement(operation()));
+  try {
+    await clientAction(() => protocol.submitAgreement(operation()));
+  } catch (error) {
+    rethrowProtocolUnavailable(error);
+    throw error;
+  }
   await both(w);
   if (report) assert.equal((await w.result()).count, 1);
   if (lost) app.clock.at += HOUR;

@@ -11,11 +11,11 @@
 import * as installedClient from '@kynesyslabs/dacs-client';
 import { OperationError } from '@kynesyslabs/dacs-client';
 
-const FEE_CEILING = Object.freeze({ part: 'fee ceiling', name: 'PAID_WRITE_FEE_CEILING_OS' });
-const EVIDENCE_RECORDER = Object.freeze({ part: 'evidence-recorder', name: 'createPurchaseEvidenceRecorder' });
-const WALLET_BRIDGE = Object.freeze({ part: 'wallet bridge', name: 'createPurchaseWalletBridge' });
-const isFactory = value => typeof value === 'function';
-const isPositiveOs = value => typeof value === 'string' && /^[1-9][0-9]*$/.test(value);
+const NAMED_PARTS = Object.freeze([
+  { part: 'fee ceiling', name: 'PAID_WRITE_FEE_CEILING_OS', namespace: 'root', kind: 'decimal-string' },
+  { part: 'evidence-recorder', name: 'createPurchaseEvidenceRecorder', namespace: 'recorder', kind: 'function' },
+  { part: 'wallet bridge', name: 'createPurchaseWalletBridge', namespace: 'bridge', kind: 'function' },
+].map(Object.freeze));
 // The client's passive purchase reader has no fixed public name, so a refusal names its part alone.
 const PASSIVE_READER = Object.freeze({ part: 'P19' });
 // The client purchase service's passive readers, as its createPurchaseService documentation lists them, and its
@@ -29,18 +29,21 @@ export const PURCHASE_SERVICE_ACTIVE = Object.freeze(['prepare', 'issueApprovalC
  * Config omits bridgeNamespace. The app supplies it, using null when the
  * subpath is unavailable, so only the app checks the bridge.
  */
-export function readActivationSeams(rootNamespace = installedClient, { recorderNamespace, bridgeNamespace } = {}) {
+export function readActivationSeams(rootNamespace = installedClient, { recorderNamespace = null, bridgeNamespace } = {}) {
+  const namespaces = { root: rootNamespace, recorder: recorderNamespace, bridge: bridgeNamespace };
   const missing = [];
-  function read(namespace, part, valid) {
-    const value = namespace?.[part.name];
-    if (valid(value)) return value;
-    missing.push(part);
-    return null;
+  const found = {};
+  for (const { part, name, namespace, kind } of NAMED_PARTS) {
+    if (namespace === 'bridge' && bridgeNamespace === undefined) continue;
+    const value = namespaces[namespace]?.[name];
+    const valid = kind === 'decimal-string' ? typeof value === 'string' && /^[1-9][0-9]*$/.test(value) : typeof value === 'function';
+    if (valid) found[namespace] = value;
+    else missing.push(Object.freeze({ part, name }));
   }
   return Object.freeze({
-    feeCeilingOs: read(rootNamespace, FEE_CEILING, isPositiveOs),
-    evidenceRecorderFactory: read(recorderNamespace, EVIDENCE_RECORDER, isFactory),
-    walletBridgeFactory: bridgeNamespace === undefined ? null : read(bridgeNamespace, WALLET_BRIDGE, isFactory),
+    feeCeilingOs: found.root ?? null,
+    evidenceRecorderFactory: found.recorder ?? null,
+    walletBridgeFactory: found.bridge ?? null,
     missing: Object.freeze(missing),
   });
 }

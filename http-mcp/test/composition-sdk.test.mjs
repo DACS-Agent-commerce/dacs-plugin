@@ -256,7 +256,9 @@ test('after a successful startup binding, an authority reader that never answers
   assert.equal(databaseRows(h.app.db), rows, 'no action ran, before or after the late answer');
 });
 
-const isHeld = (error) => error.code === 'profile_not_admitted' && error.cause === undefined;
+// The previous testnet chain is absent from the current record's explicit refusal list.
+const PREVIOUS_CHAIN = '83082fbb733d76475a33a9f52fe3700d667a976c2d46bef33a149f47057f7dd4';
+const listingRefused = error => error.code === 'listing_not_transactable' && error.cause === undefined;
 
 /** A switch-on composition built directly over `h`'s parts and its node double; closed after the test. */
 async function composeOver(t, h, node, origins) {
@@ -270,30 +272,41 @@ async function composeOver(t, h, node, origins) {
 
 /**
  * A switch-on composition whose owner connection is closed after the startup binding and after linked user A's
- * session was bound by one held prepare. Linked user B has no session yet.
+ * session was bound by one prepare. Linked user B has no session yet.
  */
 async function closedOwnerSession(t) {
   const origins = [];
   const { h, node } = await switchOnHarness(t, { origins });
   const [a, b] = [await linkedUser(h), await linkedUser(h)];
   const composed = await composeOver(t, h, node, origins);
-  await assert.rejects(composed.purchases.prepare(prepareArgs(h, a, 'bind-a')), isHeld);
+  await assert.rejects(composed.purchases.prepare(prepareArgs(h, a, 'bind-a')), listingRefused);
   composed.close();
   return { h, node, a, b, composed, origins, reads: node.reads.length, rows: databaseRows(h.app.db) };
 }
 
-test('after a successful startup binding and while SDK purchase admission is held, each of the refused-authority setups (an authority reader naming the revision-1 chain, an authority reader that never answers, the owner connection closed after the startup binding) makes prepare_purchase reject profile_not_admitted with no cause at once, before any per-call authority read, with zero seller requests and zero action calls', async (t) => {
-  for (const setup of [(node) => { node.chainIdentity = TP1_REFUSED_CHAIN_IDENTITIES[0]; }, (node) => { node.mode = 'silent'; }]) {
+test('after a successful startup binding and with SDK purchase admission admitted, each refused-authority setup rejects profile_not_admitted with its cause, a bind after the owner closes is refused with transport_closed before any node read, and a bind over an open owner is not refused as held', async (t) => {
+  for (const cause of ['tp1_connection_unverified', 'tp1_authority_timeout']) {
     const { h, node, user, origins, reads, rows } = await boundSession(t);
-    setup(node);
-    await assert.rejects(h.app.services.purchases.prepare(prepareArgs(h, user)), isHeld);
-    assert.equal(node.reads.length, reads, 'no authority read for the call');
+    if (cause === 'tp1_connection_unverified') node.chainIdentity = PREVIOUS_CHAIN;
+    else {
+      node.mode = 'silent';
+      t.mock.timers.enable({ apis: ['setTimeout'] });
+    }
+    const refusal = assert.rejects(h.app.services.purchases.prepare(prepareArgs(h, user)),
+      error => error.code === 'profile_not_admitted' && error.cause?.code === cause);
+    if (node.mode === 'silent') {
+      await Promise.race([node.requested, refusal]);
+      t.mock.timers.tick(10_000);
+    }
+    await refusal;
+    if (node.mode === 'silent') t.mock.timers.reset();
+    assert.deepEqual(node.reads.slice(reads), ['getBlockByNumber']);
     assert.deepEqual(sellerOrigins(h, origins), []);
     assert.equal(databaseRows(h.app.db), rows);
   }
 
   const { h, node, a, b, composed, origins, reads, rows } = await closedOwnerSession(t);
-  await assert.rejects(composed.purchases.prepare(prepareArgs(h, a)), isHeld);
+  await assert.rejects(composed.purchases.prepare(prepareArgs(h, a)), error => error.code === 'profile_not_admitted' && error.cause?.code === 'transport_closed');
   // B's session would bind after the close: the closed owner refuses it before any node read, and the client's
   // transport_closed, not a tp1 code, answers as the bare tp1_authority_failed.
   await assert.rejects(composed.purchases.prepare(prepareArgs(h, b, 'bind-b')), (error) => error.code === 'tp1_authority_failed' && error.cause?.code === 'transport_closed');
@@ -301,11 +314,13 @@ test('after a successful startup binding and while SDK purchase admission is hel
   assert.deepEqual(sellerOrigins(h, origins), []);
   assert.equal(databaseRows(h.app.db), rows);
 
-  // With the owner left open, B's first bind reads the node and its call reaches the held client.
+  // A fresh owner lets B bind and reach listing verification.
   const open = await composeOver(t, h, node, origins);
   const opened = node.reads.length;
-  await assert.rejects(open.purchases.prepare(prepareArgs(h, b, 'bind-b')), isHeld);
-  assert.ok(node.reads.length > opened, 'B bound over the open owner');
+  await assert.rejects(open.purchases.prepare(prepareArgs(h, b, 'bind-b')), listingRefused);
+  assert.equal(node.reads.length - opened, 3, 'B binds and the purchase and verifier each check authority');
+  assert.deepEqual(sellerOrigins(h, origins), []);
+  assert.equal(databaseRows(h.app.db), rows);
 });
 
 test('after a successful startup binding, a closed owner connection makes prepare_purchase reject profile_not_admitted with cause code transport_closed and zero seller requests and zero action calls', async (t) => {
@@ -318,8 +333,7 @@ test('after a successful startup binding, a closed owner connection makes prepar
 
 // ---- SDK purchases on: the chain reads of the Listing verifier and the purchase service ----
 
-// The client's admission hold keeps the verifier and the purchase service from reading the chain, so these tests read
-// through the reader the app hands them (services.chain), as the verifier reads an anchor and a payment handoff its nonce.
+// Exercise the shared chain reader directly for anchor, transfer and nonce reads.
 const SDK_READS = ['readStorageProgram', 'networkIdentity', 'getAddressNonce', 'observeTransfer'];
 const PINNED = TP1_APPROVED_IDENTITY_RECORD.chainIdentity;
 const BUYER_NONCE = 7;

@@ -12,7 +12,7 @@ import { PURPOSES } from '../src/wallet/challenges.mjs';
 import { transaction } from '../src/store/database.mjs';
 import { deriveDispatchHistory } from '../public/portal/embedded-wallet/effect-records.mjs';
 import { createEphemeralWallet } from './fixtures/wallet.mjs';
-import { deliveryWorld, serveDelivery, signedClaim, installedProtocol, hashOf, SIGNED_HASH, signedHistory, HOUR } from './helpers/create-delivery-world.mjs';
+import { rethrowProtocolUnavailable, deliveryWorld, serveDelivery, signedClaim, installedProtocol, hashOf, SIGNED_HASH, signedHistory, HOUR } from './helpers/create-delivery-world.mjs';
 import { openHeldTransport, seedPurchase } from './helpers/relay-world.mjs';
 import { mountEvidence, seedNeverSigned } from './helpers/create-evidence-world.mjs';
 
@@ -552,6 +552,7 @@ test('a later CREATE on the same wallet after app retirement still refuses walle
   const protocol = installedProtocol(w, held, w.delivery.walletFactoryFor('second'));
   try {
     await assert.rejects(clientAction(() => protocol.submitAgreement(w.load('second'))), error => {
+      rethrowProtocolUnavailable(error);
       if (error.cause?.code === 'profile_not_admitted') throw error;
       return error.code === 'wallet-fenced';
     });

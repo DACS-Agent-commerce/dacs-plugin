@@ -49,18 +49,19 @@ run; the ledger switch has `order` 26 so that its parsed value is ready there.
 `DACS_SDK_PURCHASES` (`config.sdkPurchases`) is an `off`/`on` enum. It is `off`
 by default and in a deployment (`deployValue` is `off`); `1`, `true` and an
 empty value are refused. It is the plugin's own setting for running purchases
-through the SDK client's purchase service, and it does not change the client's
-purchase hold.
+through the SDK client's purchase service.
 
 `loadConfig` refuses `on` in this order:
 
 1. Unless `DACS_CHAIN_RPC_URL` is an `https` URL on a host that is not loopback.
 2. With `sdk_part_missing: <part> <name>` while the installed client lacks a
-   purchase part that has a fixed public name. Today that is one part: the
+   positive decimal `PAID_WRITE_FEE_CEILING_OS` string at its root or the
    evidence recorder, `createPurchaseEvidenceRecorder`, looked up only in its
    package subpath `@kynesyslabs/dacs-client/purchase/evidence-recorder`
    (the namespace `loadConfig` and `createApp` take as `recorderNamespace`). An
-   export of that name at the client root does not count.
+   export of that name at the client root does not count. Before opening
+   the database the app checks `createPurchaseWalletBridge` separately on
+   `@kynesyslabs/dacs-client/purchase/wallet-bridge`.
 3. With `sdk_purchases_network_invalid` unless `DACS_CHAIN_NETWORK` is set to
    `demos-testnet`, the network of the SDK's approved TP-1 record. With the
    switch off the network still defaults to `demos-testnet`.
@@ -71,10 +72,10 @@ first and refuses an unset network with its own message.
 `loadConfig` does not judge `DACS_TP1_TRANSPORT_AUTHORITY`. The bin hands it to
 the client's node connection, which refuses a missing or invalid value.
 
-With the switch on the server still holds no buyer key and mounts no native
-wallet relay, and the client's own purchase hold refuses every purchase
-action with `profile_not_admitted`. A listening server proves neither a
-purchase nor payment admission.
+With the switch on, the SDK admits actions only while the approved testnet
+binding is valid. A failed binding check refuses the action with
+`profile_not_admitted` and keeps the cause. The server holds no buyer key.
+The paid path and the native wallet relay remain unmounted.
 
 An enabled start looks like this. It is an example, not a deployment value:
 

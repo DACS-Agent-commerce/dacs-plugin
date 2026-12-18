@@ -290,11 +290,12 @@ test('with DACS_SDK_PURCHASES=on, a purchase reaches the SDK client purchase pat
   assert.equal((await (await fetch(`${h.origin}/health`)).json()).sdkPurchases.switch, 'on');
   const user = await linkedUser(h);
   const readsAtStartup = node.reads.length;
-  // The client's own purchase hold answers: the call went through the session's client purchase service.
+  // The client rechecks authority for both the purchase and its listing verification.
   const prepared = await tool(h, user, 'prepare_purchase', { listingId: 'fixture-report', version: 1, seller: user.wallet.claim, idempotencyKey: 'switch-on-1' });
-  assert.equal(prepared.error, 'profile_not_admitted');
-  assert.ok(node.reads.length > readsAtStartup, 'the buyer session bound over the node before the client answered');
-  await assert.rejects(h.app.services.purchases.prepare(prepareArgs(h, user, 'switch-on-2')), (error) => error.code === 'profile_not_admitted' && error.cause === undefined);
+  assert.deepEqual([prepared.error, prepared.cause], ['listing_not_transactable', undefined]);
+  assert.equal(node.reads.length - readsAtStartup, 3, 'the buyer bound once and checked authority twice');
+  await assert.rejects(h.app.services.purchases.prepare(prepareArgs(h, user, 'switch-on-2')), (error) => error.code === 'listing_not_transactable' && error.cause === undefined);
+  assert.equal(node.reads.length - readsAtStartup, 5);
 });
 
 test('the enabled app forwards its pinned public fee reader to both factories', async (t) => {
@@ -310,7 +311,8 @@ test('the enabled app forwards its pinned public fee reader to both factories', 
   t.after(() => h.close());
   assert.equal(h.config.sdkPurchases, 'on', 'the real loadConfig result');
   const user = await linkedUser(h);
-  await assert.rejects(h.app.services.purchases.prepare(prepareArgs(h, user, 'fee-reader-1')), (error) => error.code === 'profile_not_admitted');
+  await assert.rejects(h.app.services.purchases.prepare(prepareArgs(h, user, 'fee-reader-1')), (error) => error.code === 'listing_not_transactable' && error.cause === undefined);
+  assert.equal(node.reads.length, 4);
   assert.deepEqual([built.service.length, built.protocol.length], [1, 1], 'one buyer-session pair');
   const [[service], [protocol]] = [built.service, built.protocol];
   const chain = h.app.services.chain;

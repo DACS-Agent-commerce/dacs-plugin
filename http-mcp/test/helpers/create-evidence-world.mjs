@@ -192,11 +192,12 @@ function signingNode(buyer, nonce) {
       return tx;
     }
     confirm(transaction) { return { result: 200, response: { data: { transaction, valid: true } } }; }
+    broadcast() { return { result: 200 }; }
   };
 }
 
-/** Captures a real wallet plan before egress, including the six approval amounts. */
-export async function largeAgreement(alternate) {
+/** Captures the wallet's issued plan, optionally completing a simulated send through a supplied journal. */
+export async function largeAgreement(alternate, journal) {
   const buyer = party('buyer'), request = requestFor(buyer, alternate);
   const { nonce, data } = request.transaction.content, { networkBinding } = data[1].metadata;
   const origin = 'https://portal.invalid', saved = globalThis.fetch, location = globalThis.location;
@@ -208,9 +209,17 @@ export async function largeAgreement(alternate) {
     const session = createSdkWalletSession({ DemosCtor: signingNode(buyer, nonce), validateMnemonic: () => true, approve: () => true,
       transactionTransport: { network, profile: request.profile, transportBinding: networkBinding, ...(settlementPublication ? { settlementPublication } : {}),
         rpcUrl: origin + '/portal/api/devnet-native-wallet-rpc', bindingUrl: origin + '/portal/api/devnet-native-wallet-binding' },
-      anchorJournal: { withWalletLock: (_, run) => run(), get: () => undefined, put: (_, issued) => { record = issued; } } });
+      anchorJournal: { withWalletLock: journal?.withWalletLock ?? ((_, run) => run()), get: journal?.get ?? (() => undefined),
+        async put(lane, issued) {
+          if (issued.stage === 'broadcast-started') record = issued;
+          if (journal) {
+            await journal.put(lane, issued);
+            assert.equal(JSON.stringify(await journal.get(lane)), JSON.stringify(issued));
+          }
+        } } });
     await session.importMnemonic('fixture');
     const result = await session.request({ method: 'sendTransaction', params: [request] });
+    if (journal) assert.equal(result.success, true, result.error?.message);
     assert.ok(record, JSON.stringify(result));
     assert.equal(record.stage, 'broadcast-started');
     assert.deepEqual(record.approved.debit, { storageFeeOs: os(3), gasOs: os(1), networkFeeOs: os(max), rpcFeeOs: os(max),

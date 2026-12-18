@@ -93,10 +93,12 @@ test("the refreshed wallet's largest supported issued records are kept exactly b
     rmSync(dir, { recursive: true, force: true });
   });
   for (const alternate of [false, true]) {
-    const { record } = await largeAgreement(alternate);
-    const accepted = { ...record, stage: 'broadcast-accepted' };
+    const { record } = await largeAgreement(alternate, journal);
+    const accepted = await journal.get(record.lane);
+    assert.deepEqual(accepted, { ...record, stage: 'broadcast-accepted' });
+    assert.equal(Object.keys(accepted.approved.debit).length, 6);
     const finished = finishedRecord(record);
-    const key = 'sr2/wallet/' + record.lane;
+    const key = record.lane;
     assert.equal(bytes(record), alternate ? 227226 : 539360);
     assert.equal(bytes(accepted), bytes(record) + 1);
     assert.equal(bytes(finished), alternate ? 228980 : 541099);
@@ -105,13 +107,12 @@ test("the refreshed wallet's largest supported issued records are kept exactly b
       const body = { token: 'x'.repeat(43), op: 'put', lane: issued.lane, record: issued };
       assert.equal(bytes(body), bytes(issued) + wrapper);
       assert.ok(bytes(body) <= maximum);
+      assert.ok(Buffer.byteLength(JSON.stringify(issued)) + wrapper + headroom <= maxValueBytes);
     }
     await journal.withWalletLock(key, async () => {
-      for (const value of [record, accepted, finished]) {
-        assert.ok(bytes(value) <= maxValueBytes);
-        await journal.put(key, value);
-        assert.deepEqual(await journal.get(key), value);
-      }
+      assert.ok(bytes(finished) <= maxValueBytes);
+      await journal.put(key, finished);
+      assert.deepEqual(await journal.get(key), finished);
     });
   }
 });
@@ -467,4 +468,65 @@ test('repeatable guard witnesses retain controls and catch envelope-hash and nod
       else { assert.equal(out.success, true, 'wrong implementation accepts the independently prepared negative'); assert.equal(negative.chain.record.broadcastAttempts.length, 1); }
     }
   });
+});
+
+test('an issued anchor that cannot be retained exactly never broadcasts', async t => {
+  const journal = memoryAnchorJournal();
+  const wallet = await setup(t, { journal: { ...journal, get(lane) {
+    const saved = journal.get(lane);
+    return saved && { ...saved, approved: { ...saved.approved, debit: null } };
+  } } });
+  failed(await send(wallet, wallet.request()), 'journal_error');
+  assert.equal(wallet.chain.record.broadcastAttempts.length, 0);
+  assert.equal(journal.snapshot()[0][1].stage, 'broadcast-started');
+});
+
+function durableAnchor(t) {
+  const dir = mkdtempSync(join(tmpdir(), 'anchor-reopen-'));
+  const path = join(dir, 'journal.db');
+  let journal = openDurableWalletJournal({ path, mode: 'create' });
+  t.after(() => { journal.close(); rmSync(dir, { recursive: true, force: true }); });
+  return { journal, reopen() {
+    const expectedJournalId = journal.journalId;
+    journal.close();
+    journal = openDurableWalletJournal({ path, mode: 'open', expectedJournalId });
+    return journal;
+  } };
+}
+
+test('a lost anchor answer or accepted write leaves a durable fence after reopening', async t => {
+  for (const loseAnswer of [true, false]) {
+    const disk = durableAnchor(t);
+    const wallet = await setup(t, { journal: { ...disk.journal, async put(lane, value) {
+      if (value.stage === 'broadcast-accepted') throw new Error('accepted write failed');
+      await disk.journal.put(lane, value);
+    } } });
+    wallet.chain.faults.dropAfterApply = loseAnswer;
+    const request = wallet.request();
+    failed(await send(wallet, request), 'outcome_unknown');
+    const mnemonic = wallet.session.exportMnemonicForUser();
+    wallet.session.lock();
+    const journal = disk.reopen();
+    const restored = shipped.createSdkWalletSession({ DemosCtor: Demos, validateMnemonic, transactionTransport: wallet.transport,
+      anchorJournal: journal, approve: () => assert.fail('an issued anchor cannot be approved again') });
+    t.after(() => restored.lock());
+    await restored.importMnemonic(mnemonic);
+    failed(await send({ session: restored }, request), 'outcome_unknown');
+    assert.equal(wallet.chain.record.broadcastAttempts.length, 1);
+  }
+});
+
+test('both anchor stages keep the approved debit across a journal restart', async t => {
+  const disk = durableAnchor(t), stages = [];
+  const wallet = await setup(t, { journal: { ...disk.journal, async put(lane, value) {
+    await disk.journal.put(lane, value);
+    stages.push(await disk.journal.get(lane));
+  } } });
+  assert.equal((await send(wallet, wallet.request())).success, true);
+  assert.deepEqual(stages.map(r => r.stage), ['broadcast-started', 'broadcast-accepted']);
+  const retained = await disk.reopen().get(stages[0].lane);
+  assert.deepEqual(retained, stages[1]);
+  assert.deepEqual(retained.approved.debit, stages[0].approved.debit);
+  assert.equal(retained.approved.debit.totalOs, wallet.approvals[0].content.debit.totalOs);
+  assert.equal(wallet.chain.record.broadcastAttempts.length, 1);
 });

@@ -102,6 +102,10 @@ Two small MCP Apps views come with the tools: `ui://dacs/listings-v3.html` (`ui:
 
 ### DACS protocol purchase (offline fixture slice, not reviewed)
 
+`DACS_SDK_PURCHASES` defaults to `off` and is deployed off. When enabled,
+the SDK checks the approved testnet binding on each action. The paid path
+and the native wallet relay remain unmounted.
+
 In v1, `prepare_purchase` with `protocol: "dacs-pay-dem"` ran one fixed-price native-DEM DACS purchase with a seller agent acting as phase orchestrator, when the app was created with the programmatic `dacsProtocol` option. The v2 app takes no such option and builds purchases only through the SDK client. With `DACS_SDK_PURCHASES` off, as in every shipped configuration, every purchase action answers `sdk_purchases_off`. The points below describe the v1 slice.
 
 - **Agreement first.** In the portal the user's wallet signs, in order: an IdentityBundle presentation, the SDK-planned payee-bound Agreement, and an SR-2 write authorization for the Agreement anchor. The pinned SDK's durable exchange carries the proposal to the seller agent, which re-derives the Agreement from its own Listing and refuses any changed price, payee, Listing or job. The seller then anchors a FinalityCommitmentRecord.
