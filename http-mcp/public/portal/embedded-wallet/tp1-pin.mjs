@@ -7,6 +7,7 @@
 // than TP1_AUTHORITY_MAX_AGE_MS ago. Each later binding answer of a native send
 // is compared with the record again. The record copy is the only authority: a
 // server answer, URL or stored value can at most equal it.
+import { boundedJson } from './bounded-http.mjs';
 import { TP1_IDENTITY_RECORD, TP1_IDENTITY_RECORD_DIGEST } from '../tp1-identity-record.mjs';
 
 export const TP1_TRANSPORT_PROFILE = 'testnet-tp1';
@@ -60,23 +61,6 @@ export function readTp1Transport(candidate, origin, fixtureChainIdentity) {
   return approved;
 }
 
-// Reads a reply body as text, refusing it as soon as it passes TP1_AUTHORITY_MAX_BYTES.
-async function readCappedText(body) {
-  const reader = body.getReader();
-  const decoder = new TextDecoder();
-  let text = '', size = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) return text + decoder.decode();
-    size += value.byteLength;
-    if (size > TP1_AUTHORITY_MAX_BYTES) {
-      await reader.cancel().catch(() => {});
-      throw new Error('the authority answer is over the byte limit');
-    }
-    text += decoder.decode(value, { stream: true });
-  }
-}
-
 /**
  * Creates the pin of an approved transport from readTp1Transport (throws TypeError for any other). `clock.now()` is its
  * time and `setTimer`/`clearTimer` its deadline timer. Returns `{ ensure, refresh, check, digest, generation, reset, setRelayAccess, relayHeaders }`:
@@ -103,32 +87,23 @@ export function createTp1Pin({ transport, fetchImpl = fetch, clock = { now: () =
     return Object.freeze({ ...answer });
   }
 
-  async function answerOf(signal) {
-    let response, text, answer;
-    try {
-      response = await fetchImpl(transport.authorityUrl, { method: 'GET', credentials: 'same-origin', redirect: 'error', cache: 'no-store', signal });
-      text = await readCappedText(response.body);
-      answer = JSON.parse(text);
-    } catch (error) {
-      throw new Tp1PinError('tp1_authority_failed', error);
-    }
-    if (!response.ok) throw new Tp1PinError(TP1_CODE.test(answer?.error ?? '') ? answer.error : 'tp1_authority_failed');
-    return admit(answer);
-  }
-
-  // One authority read under its own deadline timer: when the timer fires the request is aborted and the read
-  // rejects tp1_authority_timeout at once; an answer that arrives later is ignored.
   async function readWithinDeadline() {
-    const controller = new AbortController();
-    let timer;
-    const deadline = new Promise((_resolve, reject) => {
-      timer = setTimer(() => { controller.abort(); reject(new Tp1PinError('tp1_authority_timeout')); }, TP1_AUTHORITY_DEADLINE_MS);
-    });
+    let reply;
     try {
-      return await Promise.race([answerOf(controller.signal), deadline]);
-    } finally {
-      clearTimer(timer);
+      reply = await boundedJson(transport.authorityUrl, {
+        method: 'GET', cache: 'no-store', fetchImpl, maxBytes: TP1_AUTHORITY_MAX_BYTES, deadlineMs: TP1_AUTHORITY_DEADLINE_MS,
+        clock: { now: () => clock.now(), setTimer(callback, ms) {
+          const timer = setTimer(callback, ms);
+          return () => clearTimer(timer);
+        } },
+        accept: answer => answer !== null && typeof answer === 'object' && !Array.isArray(answer),
+      });
+    } catch (error) {
+      throw new Tp1PinError(error.code === 'bounded_timeout' ? 'tp1_authority_timeout' : 'tp1_authority_failed', error);
     }
+    const { status, json } = reply;
+    if (status < 200 || status >= 300) throw new Tp1PinError(TP1_CODE.test(json.error ?? '') ? json.error : 'tp1_authority_failed');
+    return admit(json);
   }
 
   // Reads and caches a binding. A failure drops the cached one; a reset during the read installs nothing.

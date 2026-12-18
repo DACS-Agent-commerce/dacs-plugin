@@ -1,6 +1,6 @@
 import { createWalletFence, refuse } from './wallet-fence.mjs';
 import { createDurableEffectBoundary, createDurableRecordStore } from './effect-records.mjs';
-import { ebTransmit } from './effect-boundary.mjs';
+import { ebTransmit, passHoldFor } from './effect-boundary.mjs';
 /** Returns the current pin and connection digest, or null for a missing or foreign endpoint. */
 export function connectionDigest(pin, transportRpcUrl, rpcUrl) {
   try {
@@ -63,12 +63,21 @@ export function createSessionBoundary({ address, pin, readStopped, liveness, inn
     };
     const pass = createDurableEffectBoundary({ indexedDB, locks, clock, fence: walletFence(), checks });
     if (transaction) {
+      function underFence(work, handle) {
+        const hold = handle === undefined ? undefined : passHoldFor(handle, operationId);
+        return walletFence().run(operationId, () => work(), hold?.capability);
+      }
+      // The nonce lane selects journal records. Only the enclosing operation owns the fence.
+      function withWalletLock(_lane, work, handle) {
+        return underFence(work, handle);
+      }
+      const journalLock = (lane, work, stepHandle) => withWalletLock(lane, work, stepHandle);
       const stage = (name, before, transmit) => ({ name, send: (handle, saved) => callback(name, async () => {
         await before(Uint8Array.from(saved));
         return ebTransmit(transmit, handle)(saved);
       }) });
       return pass.runPass({ ...identity, lane, sign: handle => callback('sign', async () => {
-        const signed = await sign(spec => innerSigner.armStep({ ...spec, handle, kind: 'transaction' }));
+        const signed = await sign(handle, journalLock);
         signedText = JSON.stringify(signed) ?? '';
       }), stages: [stage('confirm', beforeConfirm, confirm), stage('broadcast', beforeBroadcast, broadcast)] });
     }
