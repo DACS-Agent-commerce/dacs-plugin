@@ -27,6 +27,28 @@ If the client committed its handoff before the delivery was stored, resume remai
 readback-only and a claim challenge reports `delivery_missing`. Start a new purchase.
 The host supplies mounting and the admission, binding and stop inputs.
 
+## Journal and results
+
+Send canonical JSON to `POST /portal/api/purchase/:id/agreement-create/journal` or
+`…/result` with the handoff token and the claim's `x-dacs-create-journal` header.
+The linked buyer can read and report after expiry, closure or switch-off. The first
+`broadcast-started` needs live authority under the lane lock. Only its matching
+`broadcast-accepted` can follow. Retries preserve both original stages.
+The app appends history first, then projects one value at `sr2/wallet/` plus the
+JSON array of network, chain identity and address. Browser acceptance stays
+`sr2-readback-pending`. A read or retry repairs an interrupted projection.
+Only authenticated client readback establishes a receipt. Result reports are
+unverified, with room for eight distinct reports per job in the client journal.
+Neither route sends a transaction. The journal body limit is 539606 bytes,
+with 1754 extra bytes for the finished value. Results allow 64 KiB.
+
+If the journal reports `journal_locked`, inspect `journal.inspectLocks()`.
+The client reclaims a proven exited holder. For an unproven holder, independently
+confirm the old process has exited, including across boots or PID namespaces.
+Only then call `journal.releaseAbandonedLock({ key, instance, fence })` with
+that row's values. Read the lane again without resending. A retained delivery
+requires its original `wallet-journal.sqlite` on startup.
+
 ## Upgrade
 
 The two delivery tables are added under schema version 3 with no migration. A version 3

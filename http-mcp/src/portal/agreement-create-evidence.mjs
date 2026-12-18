@@ -1,0 +1,160 @@
+// The app commits the browser's two stages as immutable, unverified evidence.
+// The client holds one snapshot per [network, chain identity, wallet]. Under
+// its lock, project after the app commit and repair before returning a snapshot.
+// Browser acceptance stays pending until the client writes a verified receipt.
+// The public limits include every escaped artifact copy and reserve finish space.
+import express from 'express';
+import { canonicalize } from '@kynesyslabs/dacs';
+import { OperationError } from '../operations.mjs';
+import { CREATE_JOURNAL_HEADER } from './agreement-create-delivery.mjs';
+import { createLaneView, walletLane } from './agreement-create-lane.mjs';
+import { authenticate, readCanonicalBody } from './agreement-create-routes.mjs';
+import { AGREEMENT_CREATE_JOURNAL_MAX_BYTES as journalLimit, AGREEMENT_CREATE_RESULT_MAX_BYTES as resultLimit,
+  AGREEMENT_CREATE_FINISH_HEADROOM_BYTES as headroom } from '../../public/portal/agreement-create-limits.mjs';
+
+const started = 'broadcast-started', accepted = 'broadcast-accepted', pending = 'sr2-readback-pending';
+const amounts = ['storageFeeOs', 'gasOs', 'networkFeeOs', 'rpcFeeOs', 'additionalFeeOs', 'totalOs'];
+const fail = code => { throw new OperationError(code, code); };
+const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+const equal = (left, right) => canonicalize(left) === canonicalize(right);
+const hashValid = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
+const journalKeys = body => body.op === 'put' ? ['token', 'op', 'lane', 'record'] : ['token', 'op', 'lane'];
+
+function parse(req, result) {
+  const body = readCanonicalBody(req, result ? ['token', 'hash', 'nonce', 'state'] : journalKeys);
+  if (typeof body.token !== 'string') fail('invalid_request');
+  if (result) {
+    if (!hashValid(body.hash) || !Number.isSafeInteger(body.nonce) || body.nonce < 0
+      || !['submitted', 'rejected', 'unknown'].includes(body.state)) fail('invalid_request');
+  } else {
+    if (typeof body.lane !== 'string' || !(body.op === 'get' || (body.op === 'put' && object(body.record)))) fail('invalid_request');
+    if (body.record && Buffer.byteLength(canonicalize(body.record)) + headroom > journalLimit + headroom) fail('too_large');
+  }
+  return body;
+}
+
+function validDebit(debit) {
+  return object(debit) && Object.keys(debit).length === amounts.length
+    && amounts.every(key => typeof debit[key] === 'string' && /^(0|[1-9][0-9]*)$/.test(debit[key]));
+}
+
+function checkFirst(record, lane, request) {
+  const { approved, nonce, hash, signedTransaction } = record;
+  if (!['contentHash', 'envelopeHash', 'logicalAddress'].every(key => typeof request[key] === 'string' && request[key])) fail('evidence_conflict');
+  if (record.stage !== started || record.lane !== lane || !hashValid(hash) || !object(signedTransaction)
+    || signedTransaction.hash !== hash || !Number.isSafeInteger(nonce) || nonce < 1 || nonce !== request.transaction.content.nonce
+    || !object(approved) || approved.nonce !== nonce || approved.contentHash !== request.contentHash
+    || approved.envelopeHash !== request.envelopeHash || approved.logicalAddress !== request.logicalAddress
+    || ('debit' in approved && !validDebit(approved.debit)) || 'anchorReceipt' in record || 'observation' in record) fail('evidence_conflict');
+}
+
+function released(current) {
+  return current.stage === accepted && object(current.anchorReceipt) && current.observation === 'native-read-visible';
+}
+
+function canReplace(current, record, delivery, deliveryId) {
+  return current.lane === record.lane && current.hash !== record.hash && released(current)
+    && Number.isSafeInteger(current.nonce) && current.nonce < record.nonce
+    && delivery.browserStageHashesForLane({ lane: record.lane, excludeDeliveryId: deliveryId }).has(current.hash);
+}
+
+// A first put can follow a released delivery. After a crash the same proof
+// permits completing that projection. Older retries can only see the new lane.
+async function project(view, delivery, deliveryId, current, record) {
+  const { lane } = record;
+  if (current !== undefined) {
+    if (current.hash !== record.hash) {
+      if (record.stage !== started || !canReplace(current, record, delivery, deliveryId)) return current;
+    } else {
+      if (released(current) || equal(current, record) || equal(current, { ...record, stage: pending })) return current;
+      if (record.stage !== accepted || !equal(current, { ...record, stage: started })) fail('evidence_conflict');
+    }
+  }
+  await view.put(lane, record);
+  return view.get(lane);
+}
+
+function requireAuthority(delivery, row) {
+  const authority = delivery.effectAuthority(row.operation_id);
+  if (!authority.ok) fail(authority.reason);
+}
+
+async function journalRequest(delivery, view, row, { lane, record }, now) {
+  const request = JSON.parse(Buffer.from(row.request_bytes).toString('utf8'));
+  if (lane !== walletLane({ network: request.network, chainIdentity: request.transaction.content.chainIdentity, address: row.wallet })) fail('not_found');
+  if (record?.stage === started && !delivery.events(row.id).some(event => event.kind === 'browser-stage')) {
+    checkFirst(record, lane, request);
+    requireAuthority(delivery, row);
+  }
+  return view.withWalletLock(lane, async () => {
+    const history = delivery.events(row.id);
+    const stages = history.filter(event => event.kind === 'browser-stage').map(event => event.body.record);
+    if (stages.some(previous => !object(previous))) fail('evidence_conflict');
+    const latest = stages.at(-1);
+    const retry = record && stages.some(previous => equal(previous, record));
+    if (record && latest && !retry && (stages.length !== 1 || !equal({ ...latest, stage: accepted }, record))) fail('evidence_conflict');
+    let current = await view.get(lane);
+    if (latest) current = await project(view, delivery, row.id, current, latest);
+    if (!record) return { record: current === undefined ? null : current };
+    if (retry) return { record: current, stored: false };
+    if (stages.length === 0) {
+      checkFirst(record, lane, request);
+      if (current !== undefined && !canReplace(current, record, delivery, row.id)) fail('evidence_conflict');
+      requireAuthority(delivery, row);
+      const pass = history.findLast(event => event.kind === 'pass');
+      if (!((pass?.body.expiresAt ?? row.claim_expires_at) > now())) fail('expired');
+    }
+    const { stage, hash, nonce } = record;
+    delivery.appendEvent({ deliveryId: row.id, kind: 'browser-stage', body: { stage, hash, nonce, lane, record } });
+    if (!latest) {
+      await view.put(lane, record);
+      return { record, stored: true };
+    }
+    return { record: await project(view, delivery, row.id, current, record), stored: true };
+  });
+}
+
+async function resultRequest(res, recorder, deliveryId, { hash, nonce, state }) {
+  if (!recorder) return res.status(503).json({ error: 'not_configured', message: 'sdk_part_missing: P19r createPurchaseEvidenceRecorder' });
+  const result = await recorder.recordWalletResult({ deliveryId, hash, nonce, state });
+  switch (result.status) {
+    case 'recorded':
+    case 'repeat': return res.json({ recorded: true, count: result.count });
+    case 'evidence_limit': return res.status(409).json({ error: 'evidence_limit', count: result.count });
+    case 'invalid_report': return fail('invalid_request');
+    default: throw new Error('unexpected recorder status');
+  }
+}
+
+/** Returns the passive CREATE router. Only the initial dispatch intent needs live effect authority. */
+export function createAgreementCreateEvidenceRouter({ delivery, journal, readPurchase, accounts, recorder = null,
+  logger = null, now = () => Date.now() }) {
+  const router = express.Router(), prefix = '/portal/api/purchase/:id/agreement-create';
+  const view = journal && createLaneView({ journal });
+  function mount(action, limit) {
+    const raw = express.raw({ type: () => true, limit, inflate: false });
+    router.post(`${prefix}/${action}`, raw, async (req, res) => {
+      const result = action === 'result', body = parse(req, result), id = req.params.id;
+      const row = delivery.admitJournal({ operationId: id, presented: req.get(CREATE_JOURNAL_HEADER) });
+      const operation = authenticate(readPurchase, accounts, id, body.token);
+      if (operation.kind !== 'purchase' || operation.accountId !== row.account_id || row.wallet !== operation.terms.buyer.wallet) fail('not_found');
+      if (result) return resultRequest(res, recorder, operation.terms.protocol.jobId, body);
+      res.json(await journalRequest(delivery, view, row, body, now));
+    });
+  }
+  mount('journal', journalLimit);
+  mount('result', resultLimit);
+  router.use(prefix, (error, req, res, next) => {
+    if (res.headersSent) return next(error);
+    if (error.type === 'encoding.unsupported' || error.type === 'request.size.invalid') return res.status(400).json({ error: 'invalid_request' });
+    if (error.type === 'entity.too.large' || error.code === 'too_large') return res.status(413).json({ error: 'invalid_request' });
+    if (error.code === 'journal-busy') return res.status(503).json({ error: 'journal_locked' });
+    if (error instanceof OperationError) {
+      const status = error.code === 'not_found' ? 404 : error.code === 'invalid_request' ? 400 : error.code === 'not_configured' ? 503 : 409;
+      return res.status(status).json({ error: error.code, message: status === 503 ? error.message : error.code });
+    }
+    logger?.error('agreement_create_error', { code: 'server_error', path: req.originalUrl.split('?')[0] });
+    res.status(500).json({ error: 'server_error' });
+  });
+  return router;
+}
