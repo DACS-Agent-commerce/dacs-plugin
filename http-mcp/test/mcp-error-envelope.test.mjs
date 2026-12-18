@@ -6,13 +6,8 @@ import { createMcpServerFactory } from '../src/mcp/server.mjs';
 import { decodeSellerDataEnvelope, sellerData, SELLER_DATA_MAX } from '../src/mcp/seller-content.mjs';
 import { OperationError } from '../src/operations.mjs';
 import { OutboundError } from '../src/util/http.mjs';
-import { outsideEnvelopes } from './helpers/model-report.mjs';
+import { outsideEnvelopes, renderedMessage } from './helpers/model-report.mjs';
 import { cases, config, ctx, logger, setup } from './fixtures/mcp-seller-content.mjs';
-
-function renderedMessage(message) {
-  const { label, text } = sellerData(message);
-  return label + '\n' + text;
-}
 
 // Exercise the tool boundary without sockets, a wallet or a chain connection.
 const payloads = [

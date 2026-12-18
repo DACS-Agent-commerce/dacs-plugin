@@ -11,6 +11,7 @@ import { join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { TP1_APPROVED_IDENTITY_RECORD, TP1_REFUSED_CHAIN_IDENTITIES, TP1_REFUSED_FIXTURE_CHAIN_IDENTITIES, bindTp1Profile } from '@kynesyslabs/dacs/wire';
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
+import { renderedMessage } from './helpers/model-report.mjs';
 import { startHarness } from './helpers/harness.mjs';
 import { linkedUser, seedSellerListing, tool, toolRaw } from './helpers/flows.mjs';
 import { databaseRows } from './helpers/database-rows.mjs';
@@ -87,7 +88,7 @@ test('with DACS_SDK_PURCHASES off, purchase views, status, readback and /report 
   }
   for (const name of ['get_purchase_status', 'verify_deal']) {
     const answer = await tool(h, user, name, { operationId: PURCHASE_ID });
-    assert.deepEqual([answer.error, answer.message], ['not_configured', PASSIVE_READER_MISSING], name);
+    assert.deepEqual([answer.error, answer.message], ['not_configured', renderedMessage(PASSIVE_READER_MISSING)], name);
   }
   const report = await post(h, `/portal/api/purchase/${PURCHASE_ID}/report`, { token: 'handoff-token', txHash: `0x${'ab'.repeat(32)}` });
   assert.deepEqual([report.status, report.error, report.details], [503, 'not_configured', { reason: 'sdk_purchases_off' }]);

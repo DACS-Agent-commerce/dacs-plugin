@@ -203,11 +203,15 @@ test('the starter choices: walkthrough never transacts; live only where live pur
   });
 });
 
-test('the starter module imports only zod and reaches nothing outside its arguments', () => {
+test('the starter imports only zod and static guidance and reaches nothing outside its arguments', () => {
   const source = readFileSync(new URL('../src/mcp/showcase-start.mjs', import.meta.url), 'utf8');
-  assert.deepEqual([...source.matchAll(/^import .* from '([^']+)';$/gm)].map((m) => m[1]), ['zod/v4']);
-  assert.equal(source.match(/\bimport\b/g)?.length, 1);
-  assert.doesNotMatch(source, /\brequire\b|\bprocess\b|globalThis|\bfetch\b|\beval\b|Function\(|\.db\b|services/);
+  const guidance = readFileSync(new URL('../src/mcp/tp1-text.mjs', import.meta.url), 'utf8');
+  assert.deepEqual([...source.matchAll(/^import .* from '([^']+)';$/gm)].map((m) => m[1]), ['./tp1-text.mjs', 'zod/v4']);
+  assert.equal(source.match(/\bimport\b/g)?.length, 2);
+  assert.doesNotMatch(guidance, /\bimport\b|\bexport\s+.*\sfrom\s/);
+  for (const code of [source, guidance]) {
+    assert.doesNotMatch(code, /\brequire\b|\bprocess\b|globalThis|\bfetch\b|\beval\b|Function\(|\.db\b|services/);
+  }
 });
 
 test('switched off: no pages and no starter tool', async (t) => {

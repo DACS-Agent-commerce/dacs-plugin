@@ -11,9 +11,9 @@ import { OutboundError } from '../src/util/http.mjs';
 import { createPurchasesOff } from '../src/sdk/activation-seams.mjs';
 import { createMcpServerFactory, INSTRUCTIONS } from '../src/mcp/server.mjs';
 import { showcaseChoices } from '../src/mcp/showcase-start.mjs';
-import { sellerData, SELLER_DATA_LABEL, SELLER_DATA_MAX } from '../src/mcp/seller-content.mjs';
+import { sellerData, SELLER_DATA_MAX } from '../src/mcp/seller-content.mjs';
 import { cases, config, ctx, hostileText, injection, logger, setup } from './fixtures/mcp-seller-content.mjs';
-import { outsideEnvelopes } from './helpers/model-report.mjs';
+import { outsideEnvelopes, renderedMessage } from './helpers/model-report.mjs';
 import { startHarness } from './helpers/harness.mjs';
 import { switchOnHarness } from './helpers/switch-on-world.mjs';
 
@@ -207,11 +207,6 @@ test('At seller commitment, awaiting approval and Agreement anchoring, verify_de
   }
 });
 
-function labelled(value) {
-  const { text, truncated } = sellerData(value);
-  return SELLER_DATA_LABEL + '\n' + text + (truncated ? '\n[Seller data truncated]' : '');
-}
-
 test('Tool refusals return readable strings with bounded seller text, recovery guidance and funding details', async (t) => {
   const refuse = refusals(t);
   const unresolved = 'the seller reports this operation is unresolved and needs the seller operator; it is not retried automatically';
@@ -222,25 +217,25 @@ test('Tool refusals return readable strings with bounded seller text, recovery g
   const altered = Object.assign(new SellerUnavailableError(hostileText), { causeCode: hostileText });
   const invalid = message => Object.assign(new OperationError('invalid_state', 'refused'), { message });
   for (const [error, code, expected, cause] of [
-    [new OperationError('not_found', 'No purchase'), 'not_found', labelled('No purchase')],
-    [new OperationError('profile_not_admitted', 'Held', undefined, { cause: { code: 'runtime_unsupported' } }), 'profile_not_admitted', labelled('Held'), 'runtime_unsupported'],
+    [new OperationError('not_found', 'No purchase'), 'not_found', renderedMessage('No purchase')],
+    [new OperationError('profile_not_admitted', 'Held', undefined, { cause: { code: 'runtime_unsupported' } }), 'profile_not_admitted', renderedMessage('Held'), 'runtime_unsupported'],
     [new OperationError('sdk_purchases_off', hostileText), 'sdk_purchases_off', offText],
-    [new AccountError('account_closed', 'Reconnect'), 'account_closed', labelled('Reconnect')],
-    [new NotConfiguredError('node'), 'not_configured', labelled('node is not configured on this server')],
-    [new OutboundError('invalid', 'bad reply'), 'upstream_invalid', labelled('upstream invalid: bad reply')],
-    [new OutboundError('unavailable', 'timeout'), 'upstream_unavailable', labelled('upstream unavailable: timeout')],
+    [new AccountError('account_closed', 'Reconnect'), 'account_closed', renderedMessage('Reconnect')],
+    [new NotConfiguredError('node'), 'not_configured', renderedMessage('node is not configured on this server')],
+    [new OutboundError('invalid', 'bad reply'), 'upstream_invalid', renderedMessage('upstream invalid: bad reply')],
+    [new OutboundError('unavailable', 'timeout'), 'upstream_unavailable', renderedMessage('upstream unavailable: timeout')],
     [new SellerRefusedError('refused', hostileText, 409), 'seller_refused', 'the seller refused this request', 'refused'],
-    [new SellerUnavailableError(unresolved, 'status-5xx'), 'seller_unavailable', labelled(unresolved), 'status-5xx'],
-    [new SellerUnavailableError(unavailable, 'response-auth'), 'seller_unavailable', labelled(unavailable), 'response-auth'],
-    [new SellerTlsUnusableError('Check TLS'), 'seller_unavailable', labelled('Check TLS'), 'tls'],
-    [new SellerUnavailableError(long), 'seller_unavailable', labelled(long), 'other'],
-    [altered, 'seller_unavailable', labelled(hostileText)],
+    [new SellerUnavailableError(unresolved, 'status-5xx'), 'seller_unavailable', renderedMessage(unresolved), 'status-5xx'],
+    [new SellerUnavailableError(unavailable, 'response-auth'), 'seller_unavailable', renderedMessage(unavailable), 'response-auth'],
+    [new SellerTlsUnusableError('Check TLS'), 'seller_unavailable', renderedMessage('Check TLS'), 'tls'],
+    [new SellerUnavailableError(long), 'seller_unavailable', renderedMessage(long), 'other'],
+    [altered, 'seller_unavailable', renderedMessage(hostileText)],
     [new Error(hostileText), 'internal_error', 'The server failed to complete this request.'],
     ...[{}, 1, '', undefined].map(value => [invalid(value), 'invalid_state', 'The request was refused (invalid_state).']),
     [Object.assign(new SellerUnavailableError('missing'), { message: null }), 'seller_unavailable', 'The request was refused (seller_unavailable).', 'other'],
     [Object.assign(new OutboundError('invalid', 'missing'), { message: {} }), 'upstream_invalid', 'The request was refused (upstream_invalid).'],
     [new OperationError('invalid code', ''), 'invalid code', 'The request was refused (unknown).'],
-    [funding, funding.code, labelled(funding.message)],
+    [funding, funding.code, renderedMessage(funding.message)],
   ]) {
     const { result, body } = await refuse(error, 'prepare_purchase');
     assert.equal(typeof body.message, 'string', code);
