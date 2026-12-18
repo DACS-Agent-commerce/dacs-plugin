@@ -46,7 +46,7 @@ export function signedListing(overrides = {}, {claim = CLAIM, priv = PRIV} = {})
 }
 function row(listing, overrides = {}) {
   return {listingId: listing.listingId, version: listing.listingVersion, contentHash: contentHash(listing), status: 'active', catalogObservedAt: NOW - 3_600_000,
-    anchor: {kind: 'demos-storage-program', locator: LOCATOR}, seller: {primaryClaim: listing.seller.identity.presentedBy, displayName: 'x'}, title: 'Fixture', 
+    anchor: {kind: 'demos-storage-program', locator: LOCATOR}, seller: {primaryClaim: listing.seller.identity.presentedBy, displayName: 'x'}, title: 'Fixture',
     transactionReadiness: {disposition: 'unassessed', reason: 'fixture'}, ...overrides};
 }
 
@@ -604,7 +604,7 @@ test('Listing validity rejects notBefore in the future through both tools',async
   assert.equal((await setup({listing:signedListing({validity:{notBefore:NOW,notAfter:NOW}})}).get()).verified,true);
 });
 
-test('normalizes values only and changing an unknown member name breaks the signed Listing',async t=>{
+test('changing an unknown member name breaks the signature even when its value is normalized',async t=>{
   assert.equal(canonicalize({'e\u0301':'e\u0301'}),'{"e\u0301":"é"}');
   const listing=signedListing({extension:{'e\u0301':'e\u0301'}});
   const normalized=structuredClone(listing); normalized.extension['e\u0301']='é';
