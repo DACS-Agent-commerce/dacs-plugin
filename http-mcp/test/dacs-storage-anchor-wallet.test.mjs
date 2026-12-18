@@ -159,6 +159,20 @@ test('exact storage fee chunk boundary and 24 KiB relay-safe/name bounds', async
   assert.equal(w.approvals.length, 0);
 });
 
+test('an unavailable signing fork answer refuses before SDK signing, confirmation or broadcast', async (t) => {
+  let signCalls = 0;
+  class MissingFork extends Demos {
+    async getNetworkInfo() { return null; }
+    async sign(...args) { signCalls++; return super.sign(...args); }
+  }
+  const w = await setup(t, { DemosCtor: MissingFork });
+  const result = await send(w, w.request());
+  failed(result, 'payload_mismatch');
+  assert.equal(result.data, null);
+  assert.equal(signCalls, 0);
+  assert.deepEqual([w.chain.record.confirms.length, w.chain.record.broadcastAttempts.length, w.chain.record.accepted.length], [0, 0, 0]);
+});
+
 test('browser CF-1 snapshot agrees with the pinned SDK; non-JSON or mutable members are refused', async (t) => {
   const w = await setup(t);
   const cases = [
@@ -189,10 +203,8 @@ test('browser CF-1 snapshot agrees with the pinned SDK; non-JSON or mutable memb
   assert.equal(a.exactStorageBytes, JSON.stringify(w.chain.record.accepted[0].content.data[1].data), 'the approval shows the actual JSON storage bytes, including numeric-key ordering');
   assert.equal(JSON.parse(a.exactStorageBytes).text, 'ASCII exact bytes');
   assert.equal(a.storageBytes, Buffer.byteLength(a.exactStorageBytes));
-  // Exact upstream limitation, not permission to weaken the UTF-8 hash check:
-  // 4.0.16's signed hash differs from SHA256(UTF8(JSON.stringify(content)))
-  // when non-ASCII strings are present. The scoped wallet rejects it locally.
-  await t.test('non-ASCII packaged SDK hash mismatch is held before confirm/send', async (s) => {
+  // demosdk 4.0.34 websdk/demosclass.js:920 and encryption/Hashing.js:24-38 hash UTF-8.
+  await t.test('non-ASCII CREATE requires the exact UTF-8 digest before confirm/send', async (s) => {
     let captured;
     class Capture extends Demos { async sign(...args) { captured = await super.sign(...args); return captured; } }
     const x = await setup(s, { DemosCtor: Capture });
@@ -200,13 +212,30 @@ test('browser CF-1 snapshot agrees with the pinned SDK; non-JSON or mutable memb
     const request = x.request({ artifact: value });
     assert.equal(request.contentHash, contentHash(value));
     assert.equal(request.envelopeHash, digest(canonicalize(value)));
-    failed(await send(x, request), 'payload_mismatch');
+    const result = await send(x, request);
+    assert.equal(result.success, true, JSON.stringify(result));
     const expectedUtf8Hash = digest(JSON.stringify(captured.content));
-    assert.notEqual(captured.hash, expectedUtf8Hash, 'independent UTF-8 digest exposes the upstream mismatch');
-    s.diagnostic(`packaged SDK hash ${captured.hash}; independent SHA256 UTF-8 content hash ${expectedUtf8Hash}; payload_mismatch before confirm/broadcast`);
+    assert.equal(captured.hash, expectedUtf8Hash);
+    assert.equal(result.data.hash, expectedUtf8Hash);
     assert.equal(captured.content.data[1].data.text, 'Caf\u00e9 \u{1f680}');
-    assert.equal(x.chain.record.confirms.length, 0);
-    assert.equal(x.chain.record.broadcastAttempts.length, 0);
+    assert.equal(x.approvals[0].content.exactStorageBytes, JSON.stringify(captured.content.data[1].data));
+    assert.equal(x.chain.record.confirms.length, 1);
+    assert.deepEqual(x.chain.record.broadcastAttempts, [expectedUtf8Hash]);
+
+    // A correctly signed hash over different bytes must still be held locally.
+    class WrongEncoding extends Demos {
+      async sign(...args) {
+        const signed = await super.sign(...args);
+        signed.hash = digest(JSON.stringify(signed.content).normalize('NFD'));
+        assert.notEqual(signed.hash, digest(JSON.stringify(signed.content)));
+        signed.signature = await this.signMessage(signed.hash, { algorithm: 'ed25519', raw: true });
+        return signed;
+      }
+    }
+    const altered = await setup(s, { DemosCtor: WrongEncoding });
+    failed(await send(altered, altered.request({ artifact: value })), 'payload_mismatch');
+    assert.equal(altered.chain.record.confirms.length, 0);
+    assert.equal(altered.chain.record.broadcastAttempts.length, 0);
   });
 });
 

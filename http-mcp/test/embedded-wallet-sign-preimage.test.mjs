@@ -46,16 +46,14 @@ const refusal = (res, label) => { assert.equal(res.success, false, label); asser
 const BOM = '\uFEFF';
 const PREIMAGE = /^(0x)?[0-9a-fA-F]{64}$/;
 const isPreimage = (text) => PREIMAGE.test(text) || text.startsWith('demos-tx:v1:');
-// Every way the bytes handed to the SDK crypto can be read: as plain UTF-8, as the
-// SDK reads them (a default TextDecoder drops one leading U+FEFF), and with every
-// leading U+FEFF dropped.
+// Check the signed bytes and what a verifier dropping one or all marks would see.
 const readings = (bytes) => {
   const once = new TextDecoder().decode(bytes);
   return [Buffer.from(bytes).toString('utf8'), once, once.replace(/^\uFEFF+/, '')];
 };
 const preimageReached = (handed) => handed.some((bytes) => readings(bytes).some(isPreimage));
-// The text the SDK signs for a message, from the bytes it was handed.
-const signedText = (bytes) => new TextDecoder().decode(bytes);
+// demosdk 4.0.34 encryption/unifiedCrypto.js:18,313 preserves the mark in the Ed25519 input.
+const signedText = (bytes) => new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
 
 const MIXED = HASH.slice(0, 20).toUpperCase() + HASH.slice(20);
 const HASHES = [['lowercase', HASH], ['uppercase', HASH.toUpperCase()], ['mixed-case', MIXED]];
@@ -99,9 +97,7 @@ for (const [label, message] of [
   });
 }
 
-// The SDK decodes the message with a default TextDecoder before it signs, which
-// drops one leading U+FEFF: "\uFEFF" + hash is signed as exactly the hash. The
-// refusal is decided on the text the SDK signs, so none of these reach the signer.
+// Even a verifier that strips a mark must never see a signed transaction preimage.
 for (const [label, leading] of [['one', BOM], ['two', BOM + BOM], ['three', BOM.repeat(3)]]) {
   test(`sign refuses every transaction form behind ${label} leading U+FEFF before consent`, async (t) => {
     const { wallet, signed, handed, approvals } = await setup();
@@ -181,6 +177,7 @@ test('sign: U+FEFF inside or after a hash is kept by the SDK and signs verbatim;
       assert.equal(res.success, true, label);
       assert.equal(handed.length, calls + 1, label);
       assert.equal(preimageReached([handed.at(-1)]), false, label);
+      assert.equal(signedText(handed.at(-1)), message);
       assert.equal(verifyDemosSignature({ address, message: signedText(handed.at(-1)), signature: res.data.signature }), true, label);
       messages.push(message);
     }
@@ -237,17 +234,23 @@ for (const [name, char] of [['U+200B', '\u200B'], ['U+200C', '\u200C'], ['U+200D
   }
 }
 
-// The SDK crypto is handed the encoded message with the mark; the SDK then decodes
-// it with a default TextDecoder, which drops one leading U+FEFF, so the signature
-// is over the text without the mark.
-test('SDK signs the exact bytes: one leading U+FEFF before ordinary text is dropped and nothing else changes', async () => {
-  for (const text of ['hello', 'please sign it', `dacs-evidence:v1:${HASH}`, `${HASH} and more`, ` ${HASH}`, `x ${HASH}`]) {
+// The SDK protocol guard still uses a default decoder (websdk/utils/txSignaturePreimage.js:120-125).
+test('a marked DACS proof is refused before approval or signing', async (t) => {
+  const { wallet, signed, handed, approvals } = await setup();
+  t.after(() => wallet.lock());
+  const message = BOM + `dacs-evidence:v1:${HASH}`;
+  refusal(await wallet.request({ method: 'sign', params: [message] }), message);
+  assert.deepEqual([approvals.length, signed.length, handed.length], [0, 0, 0]);
+});
+
+test('SDK signs the exact bytes including one leading U+FEFF before ordinary text', async () => {
+  for (const text of ['hello', 'please sign it', `note: dacs-evidence:v1:${HASH}`, `${HASH} and more`, ` ${HASH}`, `x ${HASH}`]) {
     const label = JSON.stringify(text);
     const { bytes, signedOver } = await signOnce(BOM + text);
     assert.deepEqual([...bytes], [...utf8(BOM + text)], label);
     assert.equal(isPreimage(text), false, label);
-    assert.equal(signedOver(text), true, `${label}: signed as the text without the mark`);
-    assert.equal(signedOver(BOM + text), false, `${label}: not signed with the mark`);
+    assert.equal(signedOver(text), false, `${label}: stripping the mark invalidates the signature`);
+    assert.equal(signedOver(BOM + text), true, `${label}: signed with the mark`);
   }
 });
 
@@ -384,7 +387,7 @@ test('property: no input reaches the SDK signer as a hash or a demos-tx:v1: stri
     if (kind === 4) return `${pick(['sign ', 'proof of ', ''])}${hash}${pick([' and more', '0', ''])}`;
     return `dacs-evidence:v1:${hash}`;
   };
-  const sdkText = (message) => new TextDecoder().decode(new TextEncoder().encode(message));
+  const verifierText = (message) => new TextDecoder().decode(new TextEncoder().encode(message));
   let refused = 0, ok = 0, rawStringPasses = 0;
   const CASES = 2400;
   for (let i = 0; i < CASES; i += 1) {
@@ -392,8 +395,8 @@ test('property: no input reaches the SDK signer as a hash or a demos-tx:v1: stri
     if (rand() < 0.4) { const at = Math.floor(rand() * message.length); message = message.slice(0, at) + pick(pieces) + message.slice(at); }
     message = lead() + message + noise();
     const calls = handed.length, asked = approvals.length;
-    // A check on the raw string passes this message, yet the SDK would sign a transaction form.
-    const rawStringMisses = !isPreimage(message) && isPreimage(sdkText(message));
+    // A check on the raw string passes this message, yet a verifier dropping the mark sees a transaction form.
+    const rawStringMisses = !isPreimage(message) && isPreimage(verifierText(message));
     const res = await wallet.request({ method: 'sign', params: [message] });
     if (rawStringMisses) {
       rawStringPasses += 1;
@@ -409,6 +412,7 @@ test('property: no input reaches the SDK signer as a hash or a demos-tx:v1: stri
     ok += 1;
     assert.equal(handed.length, calls + 1);
     assert.equal(preimageReached(handed.slice(calls)), false, JSON.stringify(message));
+    assert.equal(signedText(handed.at(-1)), message);
     assert.equal(verifyDemosSignature({ address, message: signedText(handed.at(-1)), signature: res.data.signature }), true, JSON.stringify(message));
   }
   // Not vacuous: the generator hit messages a raw-string check passes, and each was refused above.

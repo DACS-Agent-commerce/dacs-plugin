@@ -252,7 +252,9 @@ import { transactionDomainCases } from './helpers/transaction-domain-cases.mjs';
 transactionDomainCases('browser provider', async (t) => {
   const domain = { active: false, chainId: 1 };
   let form = 'bare';
+  let signCalls = 0;
   class SelectedForm extends Demos {
+    async sign(...args) { signCalls++; return super.sign(...args); }
     // The node's raw answer: the real SDK itself refuses an answer with no osDenomination fork.
     async getNetworkInfo() { return this.nodeCall('getNetworkInfo'); }
     async _isPostForkCached() { return true; }
@@ -267,8 +269,12 @@ transactionDomainCases('browser provider', async (t) => {
     delete domain.forks;
     if (answer.forks === null || typeof answer.forks !== 'object' || Array.isArray(answer.forks)) domain.forks = answer.forks;
     else domain.answer = answer.forks.signatureDomain;
-    const before = w.chain.broadcasts.length;
+    const before = w.chain.broadcasts.length, beforeSign = signCalls;
     const result = await w.send();
+    if (!Object.hasOwn(answer, 'forks')) {
+      assert.equal(signCalls, beforeSign, 'no SDK sign call without fork information');
+      assert.equal(result.data, null);
+    }
     if (result.success) return 'valid';    assert.equal(result.error.code, 'payload_mismatch', JSON.stringify(result));
     assert.equal(w.chain.broadcasts.length, before, 'refusal sends nothing');
     return 'invalid';

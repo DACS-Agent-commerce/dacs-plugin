@@ -803,14 +803,11 @@ async function signWithNetworkAnswer(demos, tx, options) {
   let read;
   demos.getNetworkInfo = () => (read ??= Promise.resolve().then(() => original.call(demos)).catch(() => null));
   try {
-    const signed = await demos.sign(tx, options);
-    return { signed, answer: await read };
-  } catch (error) {
-    // The SDK now refuses invalid chain IDs before it returns a signature.
-    if (read && txSignatureText(await read, '') === null) {
-      throw new EmbeddedWalletError('payload_mismatch', 'the node did not establish the signing domain; nothing was sent');
+    const answer = await demos.getNetworkInfo();
+    if (typeof answer?.forks?.osDenomination?.activated !== 'boolean' || txSignatureText(answer, '') === null) {
+      throw new EmbeddedWalletError('payload_mismatch', 'the node did not establish the signing rules; nothing was signed or sent');
     }
-    throw error;
+    return { signed: await demos.sign(tx, options), answer };
   } finally {
     if (own) demos.getNetworkInfo = original; else delete demos.getNetworkInfo;
   }
