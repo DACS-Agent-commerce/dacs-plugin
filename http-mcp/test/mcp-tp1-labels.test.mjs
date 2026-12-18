@@ -11,7 +11,7 @@ import { OutboundError } from '../src/util/http.mjs';
 import { createPurchasesOff } from '../src/sdk/activation-seams.mjs';
 import { createMcpServerFactory, INSTRUCTIONS } from '../src/mcp/server.mjs';
 import { showcaseChoices } from '../src/mcp/showcase-start.mjs';
-import { sellerData, SELLER_DATA_MAX } from '../src/mcp/seller-content.mjs';
+import { sellerData, SELLER_DATA_INSTRUCTIONS, SELLER_DATA_MAX } from '../src/mcp/seller-content.mjs';
 import { cases, config, ctx, hostileText, injection, logger, setup } from './fixtures/mcp-seller-content.mjs';
 import { outsideEnvelopes, renderedMessage } from './helpers/model-report.mjs';
 import { startHarness } from './helpers/harness.mjs';
@@ -65,6 +65,7 @@ test('Both purchase modes publish TP-1 testnet instructions and status guidance 
     const { tools } = await client.listTools();
     const tool = name => tools.find(entry => entry.name === name);
     assert.equal(client.getInstructions(), INSTRUCTIONS);
+    assert.ok(INSTRUCTIONS.endsWith(' ' + SELLER_DATA_INSTRUCTIONS));
     assertLabels(client.getInstructions(), 'instructions');
     assertLabels(tool('get_purchase_status').description, 'status description');
     for (const { description } of tools) {
@@ -82,6 +83,11 @@ test('Both purchase modes publish TP-1 testnet instructions and status guidance 
   services.purchases.prepare = input => { prepared.push(input); return result; };
   const server = toolsFor(t, services, { sdkPurchases: 'on', showcaseWalkthrough: 'on' });
   const prepare = server._registeredTools.prepare_purchase;
+  for (const auth of [{}, { http: { authInfo: { scopes: [] } } }]) {
+    const denied = await prepare.handler({}, auth);
+    assert.ok(denied._meta['mcp/www_authenticate']);
+  }
+  assert.equal(prepared.length, 0);
   await prepare.handler({}, ctx);
   await prepare.handler({ protocol: 'dacs-sr2-wallet-agreement' }, ctx);
   assert.ok(!Object.hasOwn(prepared[0], 'protocol'));
@@ -196,15 +202,19 @@ test('At seller commitment, awaiting approval and Agreement anchoring, verify_de
   const server = toolsFor(t, services);
   operation.terms.protocol = { profile: 'dacs-sr2-wallet-agreement', jobId: 'job' };
   result.approvalUrl = 'https://portal.invalid/approve';
-  for (const [status, stage] of [['agreement_pending', 'seller-committed'], ['awaiting_approval', 'seller-committed'], ['agreement_pending', 'agreement-anchored']]) {
+  for (const [status, stage] of [['agreement_pending', 'seller-committed'], ['awaiting_approval', undefined], ['agreement_pending', 'agreement-anchored']]) {
     operation.status = status;
-    operation.state.protocol = { stage };
+    operation.state.protocol = stage ? { stage } : {};
     const answer = await call(server, 'verify_deal');
     assert.equal(answer.structuredContent.next, heldText);
     assert.equal(answer.structuredContent.approvalUrl, null);
     assert.ok(answer.content[0].text.includes(heldText));
     assert.doesNotMatch(JSON.stringify(answer), /fresh.*readback|portal\.invalid|approve the exact/i);
   }
+  operation.status = 'settled_verified';
+  operation.state.protocol = { stage: 'payment-observed' };
+  const observed = await call(server, 'verify_deal');
+  assert.notEqual(observed.structuredContent.next, heldText);
 });
 
 test('Tool refusals return readable strings with bounded seller text, recovery guidance and funding details', async (t) => {

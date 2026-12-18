@@ -462,6 +462,7 @@ test('enabled and default instructions describe partial v2 and the result the mo
   delivery.deliverableRef.contentHash = delivery.payloadHash = contentHash(delivery.report);
   delivery.anchorReceipt = { nativeAddress: `stor-${'b'.repeat(40)}`, blockRef: { id: 'a'.repeat(64), height: '1', timestamp: 1 } };
   const server = (showcaseReportView, sdkPurchases) => createMcpServerFactory({ config: { ...stubConfig, showcaseReportView, sdkPurchases }, services, logger: stubLogger })();
+  assert.equal(createHash('sha256').update(INSTRUCTIONS).digest('hex'), '3a5222f84a3847eb35a229279019488ed11869f9886c48bd93ba9a0582c95a0d');
   assert.match(INSTRUCTIONS, /Payment is held/);
   assert.match(INSTRUCTIONS, /no payment approval or handoff is offered/i);
   assert.match(server(false, 'on')._registeredTools.prepare_purchase.description, /Payment is held/);
