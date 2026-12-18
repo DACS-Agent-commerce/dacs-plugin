@@ -1,0 +1,235 @@
+import assert from 'node:assert/strict';
+import express from 'express';
+import { once } from 'node:events';
+import { join } from 'node:path';
+import { generateKeyPairSync, sign } from 'node:crypto';
+import { createSdkWalletSession, DEVNET_SETTLEMENT_POLICY } from '../../public/portal/embedded-wallet/sdk-provider.mjs';
+import { canonicalize, sha256Hex, demosSignedTransactionProofHash, demosWriteEvidenceToAnchorReceipt } from '@kynesyslabs/dacs';
+import { DEVNET_AGREEMENT_KIND, DEVNET_AGREEMENT_PROFILE } from '@kynesyslabs/dacs-client';
+import { TP1_APPROVED_IDENTITY_RECORD as identity } from '@kynesyslabs/dacs/wire';
+import * as recorderNamespace from '@kynesyslabs/dacs-client/purchase/evidence-recorder';
+import { openDurableWalletJournal } from '@kynesyslabs/dacs-client/wallet/durable-journal';
+import { createAgreementCreateEvidenceRouter } from '../../src/portal/agreement-create-evidence.mjs';
+import { CREATE_JOURNAL_HEADER } from '../../src/portal/agreement-create-delivery.mjs';
+import { startHarness } from './harness.mjs';
+import { switchedOn, routedFetch, tp1Node } from './switch-on-world.mjs';
+import { BUYER, HOUR, testClock } from './relay-world.mjs';
+import { deliveryWorld } from './create-delivery-world.mjs';
+
+/** Boots the process on a scripted node and can restart it with purchases off. */
+export async function evidenceApp(t, namespace = recorderNamespace) {
+  const clock = testClock(), node = tp1Node();
+  let active = true;
+  const h = await startHarness({ fetchImpl: routedFetch(node), env: { DACS_INTENT_APPROVAL: 'on' },
+    configure: config => active ? switchedOn()(config) : config,
+    appOptions: { recorderNamespace: namespace, now: clock.now } });
+  t.after(() => h.close());
+  const { switchOn, clientJournal: journal } = h.app.services;
+  const ports = switchOn.createSwitchOnEvidencePorts({ journal });
+  return { h, clock, ports, async restart(on = true) { active = on; await h.restart(); } };
+}
+
+/** Seeds a claimed delivery through the on descriptor. Returns HTTP methods and independent store reads. */
+export async function claimEvidence({ h, clock, ports }, { nonce = 1, address = BUYER, request, record } = {}) {
+  const { db, services: { ops } } = h.app;
+  const { delivery, starts } = ports, accountId = 'buyer';
+  const network = identity.network, chainIdentity = identity.chainIdentity.replace(/^0x/, '');
+  const jobId = request?.jobId ?? String(nonce).padStart(26, '0');
+  const at = new Date(clock.now()).toISOString(), expiresAt = new Date(clock.now() + HOUR).toISOString();
+  db.prepare("INSERT OR IGNORE INTO accounts (id, auth_issuer, auth_subject, created_at) VALUES (?, 'wallet', ?, ?)").run(accountId, accountId, at);
+  db.prepare("INSERT OR IGNORE INTO wallets VALUES (?, ?, 'ed25519', ?, 'linked')").run(address, accountId, at);
+  const terms = { buyer: { accountId, wallet: address }, network, protocol: { jobId } };
+  const { operation, handoffToken: token } = ops.createIdempotent({ accountId, kind: 'purchase', idempotencyKey: jobId,
+    request: { jobId }, status: 'agreement_pending', terms, termsHash: 'terms', expiresAt, state: { protocol: { stage: 'agreement-signing' } } });
+  const { id } = operation;
+  db.prepare('UPDATE operations SET handoff_expires_at = ?, job_id = ? WHERE id = ?').run(expiresAt, jobId, id);
+  const plan = { contentHash: sha256Hex(jobId), envelopeHash: sha256Hex(id), logicalAddress: `dacs3:agreement:${jobId}` };
+  const value = request ?? { ...plan, kind: DEVNET_AGREEMENT_KIND, profile: DEVNET_AGREEMENT_PROFILE, artifactKind: 'Agreement',
+    owner: `did:demos:agent:${address.slice(2)}`, jobId, network, transaction: { content: { nonce, chainIdentity } } };
+  const wallet = delivery.walletFactoryFor(id)();
+  assert.equal((await wallet.request({ method: 'sendTransaction', params: [value] })).error.code, 'outcome_unknown');
+  const start = starts.issue(operation, address);
+  assert.ok(delivery.bindStart({ operationId: id, start }));
+  const claimed = delivery.claim({ operationId: id, start, consume() {}, mintRelay() {} });
+  const capability = claimed.journalCapability;
+  const lane = JSON.stringify([network, chainIdentity, address]), key = 'sr2/wallet/' + lane;
+  const hash = record?.hash ?? sha256Hex('transaction-' + jobId);
+  const first = record ?? { lane, stage: 'broadcast-started', nonce, hash, signedTransaction: { hash, content: 'public bytes' }, approved: { ...plan, nonce } };
+  const accepted = { ...first, stage: 'broadcast-accepted' }, pending = { ...first, stage: 'sr2-readback-pending' };
+  const report = { hash, nonce: first.nonce, state: 'submitted' };
+  const journal = () => h.app.services.clientJournal;
+  const events = () => h.app.db.prepare('SELECT kind, body FROM agreement_create_events WHERE delivery_id = ? ORDER BY seq')
+    .all(claimed.delivery.id).map(row => ({ kind: row.kind, ...JSON.parse(row.body) }));
+  const send = async (route, body, header = capability, origin = h.origin) => {
+    const response = await fetch(`${origin}/portal/api/purchase/${id}/agreement-create/${route}`, {
+      method: 'POST', headers: { 'content-type': 'application/json', [CREATE_JOURNAL_HEADER]: header },
+      body: typeof body === 'string' || Buffer.isBuffer(body) ? body : canonicalize({ token, ...body }) });
+    return { status: response.status, ...await response.json() };
+  };
+  return { id, address, key, jobId, lane, hash, first, accepted, pending, report, capability, token, events, send, journal,
+    get: () => send('journal', { op: 'get', lane }), put: entry => send('journal', { op: 'put', lane, record: entry }),
+    result: (fields = {}) => send('result', { ...report, ...fields }), current: () => journal().get(key),
+    finish: async () => journal().withWalletLock(key, () => journal().put(key,
+      { ...accepted, anchorReceipt: { transactionRef: { value: hash } }, observation: 'native-read-visible' })) };
+}
+
+/** Serves the evidence router with controlled gate, journal or recorder timing. */
+export async function mountEvidence(t, options) {
+  const app = express();
+  app.use(createAgreementCreateEvidenceRouter(options));
+  const server = app.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  return 'http://127.0.0.1:' + server.address().port;
+}
+
+// Stop the child at a real journal write while it still holds the lock.
+if (process.send) process.once('message', async ({ dir, path, point, id, body, capability, token }) => {
+  const w = deliveryWorld({ path, seed: false });
+  const journal = openDurableWalletJournal({ path: join(dir, 'wallet-journal.sqlite'), mode: 'open' });
+  const stop = () => { process.send('locked'); return new Promise(() => {}); };
+  const interrupted = { ...journal, put: stop, async appendUnderLock(...args) {
+    if (point === 'after') await journal.appendUnderLock(...args);
+    return stop();
+  } };
+  const recorder = recorderNamespace.createPurchaseEvidenceRecorder({ admission: { binding: {}, currentLocal: () => null }, journal: interrupted });
+  const origin = await mountEvidence({ after() {} }, { delivery: w.delivery, accounts: w.accounts, journal: interrupted, recorder, readPurchase: operationId => ({ ...w.load(operationId), kind: 'purchase' }) });
+  const route = point === 'projection' ? 'journal' : 'result';
+  const response = await fetch(`${origin}/portal/api/purchase/${id}/agreement-create/${route}`, {
+    method: 'POST', headers: { [CREATE_JOURNAL_HEADER]: capability }, body: canonicalize({ token, ...body }) });
+  throw new Error(await response.text());
+});
+
+const size = value => Buffer.byteLength(canonicalize(value));
+const digest = value => sha256Hex(canonicalize(value));
+const max = Number.MAX_SAFE_INTEGER;
+const os = value => String(BigInt(value) * 1_000_000_000n);
+function party(role) {
+  const { privateKey, publicKey } = generateKeyPairSync('ed25519');
+  const hex = publicKey.export({ format: 'der', type: 'spki' }).subarray(-32).toString('hex');
+  return { role, address: '0x' + hex, primaryClaim: 'did:demos:agent:' + hex, signBytes: text => sign(null, Buffer.from(text), privateKey) };
+}
+
+// The handoff accepts only Agreement. The wallet checks two parties and two
+// Ed25519 signatures, the fixed-price rail and payout, a 26-byte job id,
+// the derived logical and storage addresses, and a 24 KiB artifact. A quote
+// or backslash costs two bytes and escapes twice more in each string copy.
+// Put the free bytes into the shortest extension first, then into a TEST
+// publication label up to the delivery's 64 KiB cap (wallet cap 96 KiB).
+function envelope(buyer, jobId, alternate) {
+  const seller = party('seller'), parties = [buyer, seller];
+  const scope = { payeeBoundAgreementVersion: '1', derivedFromPattern: 'fixed-price', jobId,
+    parties: parties.map(({ role, primaryClaim }) => ({ role, primaryClaim })),
+    terms: { price: { currency: 'DEM' }, rail: { railId: 'demos-native:DEM', railVersion: 1 },
+      payoutBindings: [{ payeeAddress: seller.address, phaseIndex: 2, railId: 'demos-native:DEM' }] } };
+  const signatures = parties.map(({ primaryClaim }) => ({ party: primaryClaim, algorithm: 'ed25519', value: 'x'.repeat(86) }));
+  const key = alternate ? 'schemaUrl' : '';
+  scope[key] = alternate ? 'https://schema.invalid/é/' : '';
+  const remaining = 24576 - size({ ...scope, signatures });
+  scope[key] += (alternate ? '\\' : '"').repeat(Math.floor(remaining / 2)) + 'x'.repeat(remaining % 2);
+  const contentHash = digest(scope);
+  parties.forEach(({ signBytes }, i) => { signatures[i].value = signBytes('dacs-payee-bound-agreement:v1:' + contentHash).toString('base64url'); });
+  const artifact = { ...scope, signatures };
+  assert.equal(size(artifact), 24576);
+  return { artifact, contentHash, envelopeHash: digest(artifact) };
+}
+
+function requestFor(buyer, alternate) {
+  const { network, chainIdentity, pinVersion } = identity;
+  const jobId = '1'.repeat(26), logicalAddress = 'dacs3:agreement:' + jobId;
+  const { artifact, contentHash, envelopeHash } = envelope(buyer, jobId, alternate);
+  const nonce = alternate ? max : 1, timestamp = nonce, from = buyer.address;
+  const programName = logicalAddress.replaceAll(':', '%3A');
+  const to = 'stor-' + sha256Hex(`${from}:${programName}:${nonce}:`).slice(0, 40);
+  const endpoint = 'https://a/', transportAuthority = 'a', bindingVersion = 'dacs-demos-network-binding/v1';
+  const settlementPublication = { policy: DEVNET_SETTLEMENT_POLICY, artifactKind: 'SettlementEvidence',
+    phase: 'pay-dem', railId: 'demos-native:DEM', phaseIndex: 2, authority: 'TEST-' };
+  const networkBinding = { source: 'devnet-agreement-transport/v1', bindingVersion, network, chainIdentity, pinVersion, endpoint, transportAuthority,
+    bindingId: sha256Hex(JSON.stringify([bindingVersion, network, chainIdentity, pinVersion, endpoint, transportAuthority])),
+    ...(!alternate ? { settlementPublication } : {}) };
+  const metadata = { logicalAddress, contentHash, envelopeHash, artifactKind: 'Agreement', networkBinding };
+  const op = { operation: 'CREATE_STORAGE_PROGRAM', storageAddress: to, programName, encoding: 'json', data: artifact,
+    metadata, acl: { mode: 'public' }, salt: '', storageLocation: 'onchain' };
+  const content = { type: 'storageProgram', from, to, amount: 0, nonce, timestamp, network, chainIdentity, data: ['storageProgram', op],
+    ...(alternate ? { from_ed25519_address: from } : {}), transaction_fee: { network_fee: 0, rpc_fee: 0, additional_fee: 0, rpc_address: null } };
+  const request = { kind: DEVNET_AGREEMENT_KIND, profile: DEVNET_AGREEMENT_PROFILE, network, owner: buyer.primaryClaim,
+    artifactKind: 'Agreement', jobId, logicalAddress, contentHash, envelopeHash, transaction: { content, signature: null, hash: '', status: '', blockNumber: null } };
+  if (!alternate) {
+    const room = 65536 - size(request);
+    settlementPublication.authority += '"'.repeat(Math.floor(room / 2)) + 'x'.repeat(room % 2);
+    assert.equal(size(request), 65536);
+  }
+  return request;
+}
+
+// A node double signs the wallet's planned transaction with the four SDK edits.
+// The two fees are safe whole-DEM integers. Their OS values are 25
+// digits, their sum uses 26, gas and three storage chunks each use 10, and additional fee uses 1.
+function signingNode(buyer, nonce) {
+  return class {
+    connectWallet() {}
+    getAddress() { return buyer.address; }
+    connect(url) { this.rpc_url = url; }
+    getNetworkInfo() { return { forks: { osDenomination: { activated: true } } }; }
+    nodeCall(method) {
+      if (method === 'getAddressNonce') return nonce - 1;
+      if (method === 'getNetworkParameters') return { networkFee: max, rpcFee: max };
+      return this.getNetworkInfo();
+    }
+    signMessage(text) { return { type: 'ed25519', data: '0x' + buyer.signBytes(text).toString('hex') }; }
+    async sign(tx) {
+      await this.getNetworkInfo();
+      const c = tx.content, variables = c.data[1], sender = c.from;
+      const edit = (type, operation, amount) => ({ type, operation, amount, account: sender, isRollback: false, txhash: '' });
+      c.from_ed25519_address = sender; c.amount = '0';
+      c.transaction_fee = { network_fee: os(max), rpc_fee: os(max), additional_fee: '0', rpc_address: null };
+      c.gcr_edits = [edit('balance', 'remove', os(3)), { type: 'storageProgram', target: c.to, isRollback: false, txhash: '',
+        context: { operation: variables.operation, sender, data: { variables, metadata: variables.metadata } } },
+      edit('balance', 'remove', os(1)), edit('nonce', 'add', 1)];
+      tx.hash = sha256Hex(JSON.stringify(c)); tx.signature = this.signMessage(tx.hash);
+      return tx;
+    }
+    confirm(transaction) { return { result: 200, response: { data: { transaction, valid: true } } }; }
+  };
+}
+
+/** Captures a real wallet plan before egress, including the six approval amounts. */
+export async function largeAgreement(alternate) {
+  const buyer = party('buyer'), request = requestFor(buyer, alternate);
+  const { nonce, data } = request.transaction.content, { networkBinding } = data[1].metadata;
+  const origin = 'https://portal.invalid', saved = globalThis.fetch, location = globalThis.location;
+  let record;
+  try {
+    globalThis.location = { origin };
+    const { chainIdentity, bindingId, network, bindingVersion, settlementPublication } = networkBinding;
+    globalThis.fetch = async () => Response.json({ binding: { chainIdentity, bindingId, network, bindingVersion } });
+    const session = createSdkWalletSession({ DemosCtor: signingNode(buyer, nonce), validateMnemonic: () => true, approve: () => true,
+      transactionTransport: { network, profile: request.profile, transportBinding: networkBinding, ...(settlementPublication ? { settlementPublication } : {}),
+        rpcUrl: origin + '/portal/api/devnet-native-wallet-rpc', bindingUrl: origin + '/portal/api/devnet-native-wallet-binding' },
+      anchorJournal: { withWalletLock: (_, run) => run(), get: () => undefined, put: (_, issued) => { record = issued; } } });
+    await session.importMnemonic('fixture');
+    const result = await session.request({ method: 'sendTransaction', params: [request] });
+    assert.ok(record, JSON.stringify(result));
+    assert.equal(record.stage, 'broadcast-started');
+    record.approved.debit = { storageFeeOs: record.approved.storageFeeOs, gasOs: os(1), networkFeeOs: os(max), rpcFeeOs: os(max),
+      additionalFeeOs: '0', totalOs: os(2n * BigInt(max) + 4n) };
+    assert.deepEqual(Object.values(record.approved.debit).map(v => v.length), [10, 10, 25, 25, 1, 26]);
+    return { request, record, address: buyer.address };
+  } finally {
+    globalThis.fetch = saved;
+    if (location === undefined) delete globalThis.location; else globalThis.location = location;
+  }
+}
+
+/** Adds the core portable receipt and the client's native observation at maximal integer widths. */
+export function finishedRecord(record) {
+  const { hash, nonce, signedTransaction, approved: { owner: writer, logicalAddress, contentHash } } = record;
+  const { from, to, data, chainIdentity } = signedTransaction.content;
+  const evidence = { evidenceVersion: '1', chainIdentity, writer: from, logicalName: logicalAddress, nativeAddress: to,
+    operation: 'create', nonce, transactionRef: hash, signedTransaction: canonicalize(signedTransaction),
+    signedTransactionHash: demosSignedTransactionProofHash(signedTransaction), blockNumber: max, blockHash: 'b'.repeat(64),
+    blockTimestamp: Math.floor(max / 1000) * 1000, finalityProof: '{}', finalityProofHash: sha256Hex('{}'),
+    nativeRead: { owner: from, programName: data[1].programName, valueHash: digest(data[1].data), metadataHash: digest(data[1].metadata), observedAt: max } };
+  const anchorReceipt = demosWriteEvidenceToAnchorReceipt({ logicalAddress, contentHash, writer, evidence });
+  return { ...record, stage: 'broadcast-accepted', anchorReceipt, observation: 'native-read-visible' };
+}

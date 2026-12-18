@@ -20,6 +20,13 @@ const REPORT_FILE_EXPRESSION = '${{ runner.temp }}/gate-report/report.json';
 const PINNED_ACTION = /^[\w.-]+\/[\w.-]+@[0-9a-f]{40}\s+# v\d+\.\d+\.\d+$/;
 
 const literal = (text) => text.replaceAll(/[$.{|}]/g, '\\$&');
+// The SDK source commit the plugin pins, read from the http-mcp lockfile: CI fetches exactly this commit.
+const SDK_SOURCE_COMMIT = JSON.parse(readFileSync(path.join(REPO_ROOT, 'http-mcp', 'package-lock.json'), 'utf8')).dacsSdkSourceCommit;
+const SDK_FETCH = 'fetch https://github.com/DACS-Agent-commerce/dacs-sdk.git';
+// The SDK head whose held transport facade takes the relay authorization option; the pin must descend from it.
+const RELAY_FACADE_HEAD = 'e8be7beeebb2796c31b0314c83cbc4b26550a78b';
+const LOCK_COMPARISON = 'test "$(node -p "require(\'./package-lock.json\').dacsSdkSourceCommit")" = "$(git -C "$sdk_source" rev-parse HEAD)"';
+const ANCESTRY = `git -C "$sdk_source" merge-base --is-ancestor ${RELAY_FACADE_HEAD} HEAD`;
 
 const stepIndex = (steps, marker) => {
   const found = steps.map((step, index) => (step.includes(marker) ? index : -1)).filter((index) => index >= 0);
@@ -148,7 +155,7 @@ test('the http-mcp job runs sdk-input before both installs, http-mcp and wallet-
 test('http-mcp builds the pinned SDK archives outside the checkout, validates their lock digests, and seeds the npm cache before installing', () => {
   const workflow = readWorkflow(HTTP_WORKFLOW);
   const steps = stepsOf(workflow);
-  const preparation = steps.findIndex((step) => step.includes('fetch --depth 1 https://github.com/DACS-Agent-commerce/dacs-sdk.git'));
+  const preparation = steps.findIndex((step) => step.includes(SDK_FETCH));
   const validation = steps.findIndex((step) => commandOf(step) === HTTP_VALIDATION);
   const cache = steps.findIndex((step) => step.includes('npm cache add'));
   const install = steps.findIndex((step) => (commandOf(step) ?? '').startsWith('npm ci --ignore-scripts --omit=optional'));
@@ -156,7 +163,7 @@ test('http-mcp builds the pinned SDK archives outside the checkout, validates th
   assert.match(steps[preparation], /npm -v.*10\.9\.9/);
   assert.match(steps[preparation], /npm install --global npm@10\.9\.9/);
   assert.match(steps[preparation], /test "\$\(npm -v\)" = "10\.9\.9"/);
-  assert.match(steps[preparation], /umask 022[\s\S]*git -C "\$sdk_source" fetch --depth 1 https:\/\/github\.com\/DACS-Agent-commerce\/dacs-sdk\.git 7a05b3497f1eb94125426d37a90d3e09b2290aa7/);
+  assert.match(steps[preparation], new RegExp(`umask 022[\\s\\S]*git -C "\\$sdk_source" fetch https://github\\.com/DACS-Agent-commerce/dacs-sdk\\.git ${SDK_SOURCE_COMMIT}`));
   assert.match(steps[preparation], /\$RUNNER_TEMP\/http-mcp-sdk-candidate/);
   const sourceInstalls = [...steps[preparation].matchAll(/cd "\$sdk_source" && (npm ci[^)\n]*)/g)].map((m) => m[1]);
   assert.equal(sourceInstalls.length, 1);
@@ -170,7 +177,7 @@ test('http-mcp builds the pinned SDK archives outside the checkout, validates th
 
 function assertHttpSdkSetup(workflow) {
   const steps = stepsOf(workflow);
-  const preparation = steps[stepIndex(steps, 'fetch --depth 1 https://github.com/DACS-Agent-commerce/dacs-sdk.git')];
+  const preparation = steps[stepIndex(steps, SDK_FETCH)];
   const commandLines = (step) => step.split('\n').map((line) => line.trim()
     .replace(/("[^"]*"|'[^']*')|\s+#.*$/g, (match, quoted) => quoted ?? '')
     .replace(/^run: /, '')).filter((line) => line && !line.startsWith('#'));
@@ -187,9 +194,14 @@ function assertHttpSdkSetup(workflow) {
   }
 
   const checkout = position('git -C "$sdk_source" checkout -q --detach FETCH_HEAD');
-  const verified = position('test "$(git -C "$sdk_source" rev-parse HEAD)" = "7a05b3497f1eb94125426d37a90d3e09b2290aa7"');
+  const verified = position(`test "$(git -C "$sdk_source" rev-parse HEAD)" = "${SDK_SOURCE_COMMIT}"`);
   const sourceInstall = commands.findIndex((line) => line.startsWith('(cd "$sdk_source" && npm ci'));
   assert.ok(checkout < verified && verified < sourceInstall, 'the fetched commit is verified after checkout and before anything is installed from it');
+  position(`git -C "$sdk_source" ${SDK_FETCH} ${SDK_SOURCE_COMMIT}`);
+  const compared = position(LOCK_COMPARISON);
+  assert.ok(checkout < compared && compared < sourceInstall, 'the lockfile commit is compared with the checkout before anything is installed from it');
+  const ancestry = position(ANCESTRY);
+  assert.ok(verified < ancestry && ancestry < sourceInstall, 'the ancestry of the checkout is checked after its commit is verified and before anything is installed from it');
 
   const cacheOf = (step, prefix) => {
     const lines = commandLines(step).filter((line) => line.startsWith(prefix));
@@ -204,6 +216,43 @@ function assertHttpSdkSetup(workflow) {
 
 test('http-mcp setup verifies the fetched SDK commit, packs the published demosdk at the locked version before candidate validation, and seeds the cache directory the install reads', () => {
   assertHttpSdkSetup(readWorkflow(HTTP_WORKFLOW));
+});
+
+test('the plugin lock and CI checkout name the same merged SDK source commit', () => {
+  assert.match(SDK_SOURCE_COMMIT, /^[0-9a-f]{40}$/, 'the lockfile names a full SDK source commit');
+  assert.notEqual(SDK_SOURCE_COMMIT, '7a05b3497f1eb94125426d37a90d3e09b2290aa7', 'not the old pin');
+  const workflow = readWorkflow(HTTP_WORKFLOW);
+  const fetched = [...workflow.matchAll(/dacs-sdk\.git ([0-9a-f]+)\s*$/gm)].map((match) => match[1]);
+  assert.deepEqual(fetched, [SDK_SOURCE_COMMIT], 'CI fetches exactly the lockfile commit, once');
+  assert.doesNotThrow(() => assertHttpSdkSetup(workflow));
+  const other = `${SDK_SOURCE_COMMIT.slice(0, 39)}${SDK_SOURCE_COMMIT.endsWith('0') ? '1' : '0'}`;
+  assert.throws(() => assertHttpSdkSetup(workflow.replaceAll(SDK_SOURCE_COMMIT, other)), 'a CI checkout of another commit than the lockfile names');
+  assert.throws(() => assertHttpSdkSetup(workflow.replace(`${LOCK_COMPARISON}\n`, '')), 'no lockfile comparison');
+  const lines = workflow.split('\n');
+  const comparison = lines.findIndex((line) => line.trim() === LOCK_COMPARISON);
+  const install = lines.findIndex((line) => line.includes('(cd "$sdk_source" && npm ci'));
+  const moved = [...lines.slice(0, comparison), ...lines.slice(comparison + 1, install + 1), lines[comparison], ...lines.slice(install + 1)].join('\n');
+  assert.throws(() => assertHttpSdkSetup(moved), 'the lockfile comparison placed after the source install');
+});
+
+test('the CI checkout of the pinned SDK source descends from the held facade relay head', () => {
+  const workflow = readWorkflow(HTTP_WORKFLOW);
+  const fetchLine = workflow.split('\n').find((line) => line.includes(SDK_FETCH));
+  assert.ok(fetchLine, 'the SDK fetch line');
+  assert.doesNotMatch(fetchLine, /--depth/, 'a shallow clone cannot answer ancestry');
+  assert.doesNotThrow(() => assertHttpSdkSetup(workflow));
+  const lines = workflow.split('\n');
+  const ancestry = lines.findIndex((line) => line.trim() === ANCESTRY);
+  const install = lines.findIndex((line) => line.includes('(cd "$sdk_source" && npm ci'));
+  const moved = [...lines.slice(0, ancestry), ...lines.slice(ancestry + 1, install + 1), lines[ancestry], ...lines.slice(install + 1)].join('\n');
+  for (const [label, text] of [
+    ['the ancestry line removed', workflow.replace(`${ANCESTRY}\n`, '')],
+    ['the short SHA', workflow.replace(ANCESTRY, ANCESTRY.replace(RELAY_FACADE_HEAD, RELAY_FACADE_HEAD.slice(0, 8)))],
+    ['a changed SHA', workflow.replace(ANCESTRY, ANCESTRY.replace(RELAY_FACADE_HEAD, `${RELAY_FACADE_HEAD.slice(0, 39)}0`))],
+    ['the ancestry line after the source install', moved],
+  ]) {
+    assert.throws(() => assertHttpSdkSetup(text), label);
+  }
 });
 
 test('http-mcp setup checks ignore cache examples in comments and require executable cache seeding', () => {

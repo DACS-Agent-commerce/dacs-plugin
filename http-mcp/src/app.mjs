@@ -5,8 +5,8 @@
 //   *    /portal/*                                trusted wallet signing portal
 //   POST /mcp                                     MCP Streamable HTTP (2025 stateless + 2026 per-request)
 //
-// SDK purchases (DACS_SDK_PURCHASES) are off in every shipped configuration:
-// loadConfig refuses `on` until the switch-on path is validated. With the switch
+// SDK purchases (DACS_SDK_PURCHASES) are off by default and in a deployment
+// (docs/SWITCHES.md). With the switch
 // off the app builds no purchase service, wallet relay, seller transport or
 // listing verifier. Routes and tools get a refusal object with the client
 // purchase service's member names: its passive readers (views, status,
@@ -15,15 +15,23 @@
 // with reason sdk_purchases_off. Directory search, accounts, identity reads and
 // identity actions work as usual. The chain reader has only the identity read.
 //
-// A configuration with the switch on (test fixtures only) gets the switch-on
-// composition in src/sdk/switch-on.mjs: the startup TP-1 binding, one set of
-// client purchase objects per buyer session, and, with DACS_INTENT_APPROVAL on,
-// the Agreement CREATE delivery and its challenge, claim and pass routes, which
-// read KILL on every call and share the portal's relay capability store. Its
-// chain reader adds the client's public testnet reads, pinned to the SDK
-// record's chain identity. The native wallet relay stays unmounted: it needs a
-// server-held buyer key. The composition's process descriptor is returned as
+// With the switch on, the server bin builds the app through
+// src/sdk/enabled-bin-startup.mjs, and it gets the switch-on composition in
+// src/sdk/switch-on.mjs: the startup TP-1 binding, one set of client purchase
+// objects per buyer session, and, with DACS_INTENT_APPROVAL on, the Agreement
+// CREATE delivery and its challenge, claim and pass routes, which read KILL on
+// every call and share the portal's relay capability store. The client's own
+// purchase hold still refuses every purchase action. Its chain reader adds the
+// client's public testnet reads, pinned to the SDK record's chain identity. The
+// native wallet relay stays unmounted until a relay that needs no server-held
+// buyer key is mounted. The composition's process descriptor is returned as
 // `services.switchOn`.
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
+import { openDurableWalletJournal } from '@kynesyslabs/dacs-client/wallet/durable-journal';
+import { AGREEMENT_CREATE_JOURNAL_MAX_BYTES, AGREEMENT_CREATE_FINISH_HEADROOM_BYTES } from '../public/portal/agreement-create-limits.mjs';
+import { createAgreementCreateDelivery } from './portal/agreement-create-delivery.mjs';
+import { createAgreementCreateEvidenceRouter } from './portal/agreement-create-evidence.mjs';
 import express from 'express';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomBytes } from 'node:crypto';
@@ -39,7 +47,7 @@ import { createChallengeService } from './wallet/challenges.mjs';
 import { createOperationStore } from './operations.mjs';
 import { createDemosChainReader } from './sdk/chain-reader.mjs';
 import { createPurchasesOff, LISTING_VERIFICATION_OFF } from './sdk/activation-seams.mjs';
-import { composeSdkPurchasesOn, releasePreparedOwner } from './sdk/switch-on.mjs';
+import { composeSdkPurchasesOn, preflightSwitchOn, releasePreparedOwner } from './sdk/switch-on.mjs';
 import { createStopFileCheckSync } from './stop-file.mjs';
 import { createAgreementCreateRouter } from './portal/agreement-create-routes.mjs';
 import { createStartIntents } from './portal/start-intent.mjs';
@@ -56,6 +64,26 @@ import { createRateLimiter, clientAddress } from './util/rate-limit.mjs';
 import { PURCHASE_POLL_DRAIN_MS } from './portal/purchase-poll.mjs';
 import { createPurchaseStepLog } from './util/purchase-step-log.mjs';
 import { assertTp1RecordCopy } from './tp1-record-copy.mjs';
+
+function openClientJournal({ config, db }) {
+  const path = join(config.dataDir, 'wallet-journal.sqlite');
+  const retained = db.prepare('SELECT 1 FROM agreement_create_deliveries LIMIT 1').get();
+  const mode = retained || existsSync(path) ? 'open' : 'create';
+  return openDurableWalletJournal({ path, mode,
+    maxValueBytes: AGREEMENT_CREATE_JOURNAL_MAX_BYTES + AGREEMENT_CREATE_FINISH_HEADROOM_BYTES });
+}
+
+function passiveEvidencePorts({ db, starts, ops, journal, recorderNamespace, now }) {
+  const gates = { purchasesOn: () => false, stopped: () => true, bindingCause: () => 'sdk_purchases_off' };
+  const delivery = createAgreementCreateDelivery({ db, starts, gates, now });
+  const readPurchase = (id, token) => {
+    const operation = ops.getByHandoff(id, token);
+    return operation?.kind === 'purchase' && operation.id === id ? operation : null;
+  };
+  const factory = recorderNamespace?.createPurchaseEvidenceRecorder;
+  const recorder = factory && journal ? factory({ admission: { binding: {}, currentLocal: () => null }, journal }) : null;
+  return { delivery, journal, readPurchase, recorder };
+}
 
 function serverSecret(db, name) {
   const row = db.prepare('SELECT value FROM secrets WHERE name = ?').get(name);
@@ -75,12 +103,17 @@ const REMOVED_BROKER_OPTIONS = Object.freeze(['dacsProtocol', 'nativeWalletTrans
  * the composition `recorderNamespace`, the evidence recorder's subpath
  * namespace or null. `listingVerifierFactory` and `routerFactories`
  * (`{ portal, agreementCreate }`) replace the client's listing verifier and the
- * two router constructors for a direct test of the switch-on wiring. In either
+ * two router constructors for a direct test of the switch-on wiring, and
+ * `purchaseClientNamespace` (the client root's purchase factories and fee
+ * ceiling) and `walletBridgeNamespace` (the wallet bridge subpath) replace the
+ * installed client's for it. In either
  * composition it first rejects Tp1RecordCopyDrift when the browser's TP-1
  * record copy differs from the SDK's (src/tp1-record-copy.mjs). Rejects
  * TypeError before opening the database for a removed broker option or for
- * switch combinations that cannot run together; a prepared connection it did
- * not take is closed when it rejects.
+ * switch combinations that cannot run together, and with SDK purchases on
+ * preflightSwitchOn's ConfigError (fee_ceiling_required, invalid_configuration,
+ * wallet_bridge_unavailable); a prepared connection it did not take is closed
+ * when it rejects.
  */
 export async function createApp(options) {
   try {
@@ -93,13 +126,15 @@ export async function createApp(options) {
 
 async function assembleApp(options) {
   const { config, fetchImpl = globalThis.fetch, now = () => Date.now(), logger = createLogger({ level: config.logLevel }), preparedOwner = null, recorderNamespace = null,
-    listingVerifierFactory, routerFactories = { portal: createPortalRouter, agreementCreate: createAgreementCreateRouter } } = options;
+    listingVerifierFactory, routerFactories = { portal: createPortalRouter, agreementCreate: createAgreementCreateRouter }, purchaseClientNamespace, walletBridgeNamespace } = options;
   assertTp1RecordCopy();
   const removed = REMOVED_BROKER_OPTIONS.filter((name) => Object.hasOwn(options, name));
   if (removed.length > 0) throw new TypeError(`createApp takes no ${removed.join(', ')}: the client's Agreement CREATE goes only to the CREATE delivery`);
   if (config.sellerWriteBatches === 'on') throw new TypeError('seller write batches are held until native SDK preparation and batch transport integration are reviewed');
   if (config.showcaseReportView === true && config.showcaseLedger === true) throw new TypeError('the showcase report view and the showcase ledger cannot be enabled together');
   if (config.intentApproval === 'on' && config.portalAutoAdvance === 'on') throw new TypeError('DACS_INTENT_APPROVAL=on and DACS_PORTAL_AUTO_ADVANCE=on cannot be enabled together; turn one of them off');
+  // The fee ceiling, network and wallet bridge checks run before the database exists.
+  const preflight = config.sdkPurchases === 'on' ? await preflightSwitchOn({ config, purchaseClientNamespace, walletBridgeNamespace }) : null;
   const db = openDatabase(config.databasePath);
   const accounts = createAccountService({ db, builtinIssuer: config.builtinIssuer, now });
   const challenges = createChallengeService({ db, origin: config.publicOrigin, ttlSeconds: config.challengeTtlSeconds, now });
@@ -117,12 +152,13 @@ async function assembleApp(options) {
   // The CREATE delivery's write stop reads the KILL file at each call.
   const sdk = config.sdkPurchases === 'on'
     ? await composeSdkPurchasesOn({ config, db, accounts, ops, coordinates, challenges, directory, chain, fetchImpl, now, logger, preparedOwner, recorderNamespace,
-      listingVerifierFactory, stopped: createStopFileCheckSync({ dataDir: config.dataDir, logger }) })
+      listingVerifierFactory, stopped: createStopFileCheckSync({ dataDir: config.dataDir, logger }), preflight, purchaseClientNamespace })
     : null;
   const verifier = sdk?.verifier ?? LISTING_VERIFICATION_OFF;
   const purchases = sdk?.purchases ?? createPurchasesOff();
   const intents = config.intentApproval === 'on';
-  const startIntents = intents ? sdk?.starts ?? createStartIntents({ purchases, accounts, chain, now }) : null;
+  const starts = sdk?.starts ?? createStartIntents({ purchases, accounts, chain, now });
+  const startIntents = intents ? starts : null;
   const createDelivery = sdk && intents ? sdk.delivery : null;
   // Historical owner history and nonce-proven cancellation; no publication writer.
   const agents = createLegacyPublicationService({ db, ops, coordinates, chain });
@@ -195,7 +231,7 @@ async function assembleApp(options) {
         chain: chain ? { configured: true, rpcOrigin: chain.rpcOrigin, network: chain.network } : { configured: false },
         externalIssuer: config.authMode === 'external' ? { configured: true, issuer } : { configured: false },
       },
-      // No evidence recorder is composed in either composition, so no purchase evidence is recorded.
+      // A retained delivery can have a passive recorder in either mode. Its reports do not establish eligibility.
       // With the switch on, `binding` is the startup TP-1 binding: bound with its record id, or refused with its code.
       sdkPurchases: { switch: config.sdkPurchases, evidence: 'unavailable', ...(sdk ? { binding: sdk.bindingState } : {}) },
       sdk: SDK_PROVENANCE,
@@ -254,6 +290,20 @@ async function assembleApp(options) {
   });
   const portalRouter = routerFactories.portal(routeInputs.portal);
   app.use(portalRouter);
+  let clientJournal = null, clientJournalOpens = 0, purgeTimer;
+  try {
+    if (sdk || db.prepare('SELECT 1 FROM agreement_create_deliveries LIMIT 1').get()) {
+      clientJournalOpens++;
+      clientJournal = openClientJournal({ config, db });
+    }
+    const { delivery, journal, readPurchase, recorder } = sdk
+      ? sdk.createSwitchOnEvidencePorts({ journal: clientJournal })
+      : passiveEvidencePorts({ db, starts, ops, journal: clientJournal, recorderNamespace, now });
+    app.use(createAgreementCreateEvidenceRouter({ delivery, journal, readPurchase, accounts, recorder, logger, now }));
+  } catch (error) {
+    await close();
+    throw error;
+  }
   if (routeInputs.agreementCreate) app.use(routerFactories.agreementCreate(routeInputs.agreementCreate));
 
   // Anonymous MCP calls are allowed (public discovery tools). A presented
@@ -277,7 +327,7 @@ async function assembleApp(options) {
 
   app.use((_req, res) => res.status(404).json({ error: 'not_found' }));
 
-  const purgeTimer = setInterval(() => authServer?.purgeExpired(), 10 * 60 * 1000);
+  purgeTimer = setInterval(() => authServer?.purgeExpired(), 10 * 60 * 1000);
   purgeTimer.unref();
 
   async function close() {
@@ -289,10 +339,11 @@ async function assembleApp(options) {
     if (!await portalRouter.drainPurchasePolls({ timeoutMs: PURCHASE_POLL_DRAIN_MS })) logger.warn('portal_poll_drain_timeout', { timeoutMs: PURCHASE_POLL_DRAIN_MS });
     purchaseSteps.close();
     await mcpHandler.close();
+    clientJournal?.close();
     sdk?.close();
     db.close();
   }
 
   const switchOn = sdk ? Object.freeze({ ...sdk, routeInputs }) : null;
-  return { app, close, db, services: { ...services, challenges, coordinates, chain, switchOn }, authServer, issuer, protectedResourceMetadata };
+  return { app, close, db, services: { ...services, challenges, coordinates, chain, switchOn, clientJournal, clientJournalOpens }, authServer, issuer, protectedResourceMetadata };
 }

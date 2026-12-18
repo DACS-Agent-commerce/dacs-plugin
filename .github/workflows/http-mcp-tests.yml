@@ -63,9 +63,14 @@ jobs:
           archive_dir="$RUNNER_TEMP/http-mcp-sdk-candidate"
           mkdir -p "$sdk_source" "$archive_dir"
           git -C "$sdk_source" init -q
-          git -C "$sdk_source" fetch --depth 1 https://github.com/DACS-Agent-commerce/dacs-sdk.git 7a05b3497f1eb94125426d37a90d3e09b2290aa7
+          # Full history: the ancestry check below cannot be answered by a shallow clone.
+          git -C "$sdk_source" fetch https://github.com/DACS-Agent-commerce/dacs-sdk.git bac497604b30ab88a35a8baa93498f649c88b80f
           git -C "$sdk_source" checkout -q --detach FETCH_HEAD
-          test "$(git -C "$sdk_source" rev-parse HEAD)" = "7a05b3497f1eb94125426d37a90d3e09b2290aa7"
+          test "$(git -C "$sdk_source" rev-parse HEAD)" = "bac497604b30ab88a35a8baa93498f649c88b80f"
+          # The lockfile names the same SDK source commit as this checkout.
+          test "$(node -p "require('./package-lock.json').dacsSdkSourceCommit")" = "$(git -C "$sdk_source" rev-parse HEAD)"
+          # The pinned source carries the held transport facade's relay authorization option.
+          git -C "$sdk_source" merge-base --is-ancestor e8be7beeebb2796c31b0314c83cbc4b26550a78b HEAD
           # No dependency install scripts run before the archives are checked against the lock.
           (cd "$sdk_source" && npm ci --ignore-scripts --no-audit --no-fund)
           (

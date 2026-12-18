@@ -51,7 +51,8 @@ export function fixtureLocator(seed) {
   return `stor-${createHash('sha256').update(seed).digest('hex').slice(0, 40)}`;
 }
 
-export function summaryFor(listing, locator, { status = 'active', observedAt = new Date().toISOString() } = {}) {
+// A Directory row for `listing`; `observedAt` is in epoch milliseconds, as the client's directory reader requires.
+export function summaryFor(listing, locator, { status = 'active', observedAt = Date.now() } = {}) {
   return {
     listingId: listing.listingId,
     version: listing.listingVersion,
@@ -64,6 +65,7 @@ export function summaryFor(listing, locator, { status = 'active', observedAt = n
     artifactProfile: 'dacs-v0.1',
     status,
     catalogObservedAt: observedAt,
+    transactionReadiness: { disposition: 'unassessed', reason: 'TEST directory row' },
     inspection: { artifactType: 'directory-service-profile', maturity: 'listed', href: '/x' },
   };
 }

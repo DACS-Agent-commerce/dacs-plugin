@@ -61,10 +61,57 @@ purchase hold.
    package subpath `@kynesyslabs/dacs-client/purchase/evidence-recorder`
    (the namespace `loadConfig` and `createApp` take as `recorderNamespace`). An
    export of that name at the client root does not count.
-3. With `switch_on_not_validated` in every other case, until the whole
-   switch-on path is validated. The client's passive purchase reader, its stop
-   seam, its fee-ceiling and wallet-handoff members and its HTTPS seller client
-   have no fixed public names yet, so `loadConfig` cannot look them up.
+3. With `sdk_purchases_network_invalid` unless `DACS_CHAIN_NETWORK` is set to
+   `demos-testnet`, the network of the SDK's approved TP-1 record. With the
+   switch off the network still defaults to `demos-testnet`.
+
+With `DACS_EMBEDDED_WALLET_WRITES=testnet-held`, that profile's own check runs
+first and refuses an unset network with its own message.
+
+`loadConfig` does not judge `DACS_TP1_TRANSPORT_AUTHORITY`. The bin hands it to
+the client's node connection, which refuses a missing or invalid value.
+
+With the switch on the server still holds no buyer key and mounts no native
+wallet relay, and the client's own purchase hold refuses every purchase
+action with `profile_not_admitted`. A listening server proves neither a
+purchase nor payment admission.
+
+An enabled start looks like this. It is an example, not a deployment value:
+
+```sh
+DACS_SDK_PURCHASES=on
+DACS_CHAIN_RPC_URL=https://demos-testnet-rpc.example.invalid
+DACS_CHAIN_NETWORK=demos-testnet
+DACS_EMBEDDED_WALLET_WRITES=testnet-held
+DACS_TP1_TRANSPORT_AUTHORITY=tp1-node
+DACS_INTENT_APPROVAL=on
+DACS_PORTAL_AUTO_ADVANCE=off
+```
+
+The bin then checks the node endpoint, opens one node connection and builds
+the app, which binds the SDK's approved TP-1 record once, within 10 s, before
+the server listens. Failures before the server listens print one line on
+stderr and exit with status 2, with no database file and no listener:
+
+| Failure | Line |
+| --- | --- |
+| a `loadConfig` refusal above | `configuration error: <message>` |
+| an endpoint or transport authority the client refuses | `startup error: tp1_local_binding_invalid` |
+| a browser TP-1 record copy that differs from the SDK's | `startup error: tp1_record_copy_drift` |
+| no usable fee ceiling, wallet bridge or network in the installed client | `configuration error: <message or name>` (`fee_ceiling_required`, `wallet_bridge_unavailable`, `invalid_configuration`) |
+
+Any other error keeps its stack and does not exit with status 2. A startup
+binding that times out, cannot reach the node, cannot read
+`participant-enrollment.json` or is not verified does not stop the server: it
+listens, `/health` shows `sdkPurchases.binding` as `{ state: 'refused', code }`,
+and every purchase action answers that code until a restart.
+
+The shipped bin, only with `on`, imports the recorder subpath once before it
+reads the configuration and passes it to `loadConfig` as `recorderNamespace`.
+A client without that subpath is refused as the missing part above
+(`sdk_part_missing: evidence-recorder createPurchaseEvidenceRecorder`); any
+other import error stops the bin with its own error. With `off` it imports
+nothing.
 
 With `off`, the app builds no purchase service, wallet relay, seller transport
 or listing verifier:
@@ -82,6 +129,16 @@ Directory search, accounts, identity reads and identity actions work as usual.
 `loadConfig` refuses it) builds the switch-on composition in
 `src/sdk/switch-on.mjs`:
 
+- Before it opens the database it refuses to start with `fee_ceiling_required`
+  without a chain RPC or when the installed client exports no positive decimal
+  `PAID_WRITE_FEE_CEILING_OS`, `invalid_configuration` unless
+  `DACS_CHAIN_NETWORK` is the approved record's network, and
+  `wallet_bridge_unavailable` when the client has no
+  `@kynesyslabs/dacs-client/purchase/wallet-bridge` subpath.
+- Each buyer session's protocol purchases and purchase service take the same
+  synchronous `KILL` stop, that ceiling and the fee-capable public chain reader.
+  The session's wallet bridge selector has no wallet journal or Agreement
+  source, so it refuses `wallet_context_unavailable` and builds no bridge.
 - At startup it reads the participant enrollment file and binds the SDK's
   approved TP-1 identity record over the node at the root of
   `DACS_CHAIN_RPC_URL` (an `https` URL with no path, query or fragment), once,
@@ -105,8 +162,8 @@ Directory search, accounts, identity reads and identity actions work as usual.
   wallet is unlinked.
 - With `DACS_INTENT_APPROVAL` on, the Agreement CREATE delivery and its
   challenge, claim and pass routes are mounted. They read `KILL` on every call.
-  The native wallet relay is not mounted: it needs a node wallet session, which
-  holds a buyer key.
+  The native wallet relay is not mounted: its parts check refuses
+  `native_relay_not_wired`, since the server holds no buyer key.
 
 Purchases with `on` need each seller enrolled in the data directory's
 participant enrollment file ([PARTICIPANT-ENROLLMENT.md](PARTICIPANT-ENROLLMENT.md)).

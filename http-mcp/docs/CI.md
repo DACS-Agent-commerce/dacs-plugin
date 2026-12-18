@@ -73,6 +73,17 @@ file permissions can affect the resulting archive bytes. A digest mismatch is a
 reason to inspect the build recipe and candidate archive, keeping the existing
 lock integrity values as the comparison target.
 
+The SDK source commit is pinned twice: as the top-level `dacsSdkSourceCommit`
+string in `http-mcp/package-lock.json` and in the workflow's SDK fetch. The
+source commit names the pack input; the SHA-512 values name the bytes. The
+workflow fetches full history (no `--depth`), checks the checkout's `HEAD`
+against its own commit and then against the lockfile's `dacsSdkSourceCommit`,
+and requires `git merge-base --is-ancestor e8be7beeebb2796c31b0314c83cbc4b26550a78b HEAD`
+(the held transport facade's relay authorization option), all before the source
+install. npm may drop the custom key when it rewrites the lockfile; restore it,
+or the comparison refuses before the install. A local candidate directory's
+`MANIFEST.json` names the same commit as `sourceCommit`.
+
 The three source archives seed a dedicated temporary cache. `--prefer-offline`
 can still request missing data from the registry; it does not disable networking
 or relax integrity checks. Published dependencies still use the registry.
@@ -319,13 +330,16 @@ numerous.
 
 The switch-on tests (`test/switch-on-*.test.mjs`, `test/composition-sdk.test.mjs`,
 `test/composition-sessions.test.mjs`) call `createApp` directly with SDK
-purchases on, because `loadConfig` refuses `on`, over a scripted node on an
-`.invalid` origin. The pinned client holds every purchase action, so they check
-the startup binding, the refusals, the buyer sessions and the wiring, never an
-admitted purchase. The pinned client has no evidence-recorder subpath: the
-recorder lookup is tested with a stand-in namespace. Tests that need an
-admitted purchase are listed under "Failing tests not covered by the baseline"
-until a pin admits one.
+purchases on, because they need a scripted node and a hand-built config. The
+node is a double on an `.invalid` origin. The pinned client holds every purchase
+action, so they check the startup binding, the refusals, the buyer sessions and
+the wiring, never an admitted purchase. The pinned client supplies the
+evidence-recorder subpath; the recorder lookup rows that need a missing or
+broken subpath use a stand-in namespace or a module hook.
+`test/sdk-purchases-bin.test.mjs` runs the installed server bin with the switch
+on over a scripted node on real HTTPS at `127.0.0.2`, trusted through
+`NODE_EXTRA_CA_CERTS`. Tests that need an admitted purchase are listed under
+"Failing tests not covered by the baseline" until a pin admits one.
 
 ### Tests owned by the P303 cards
 
@@ -392,7 +406,11 @@ package as `@scope/name@version`. A `.` or `..` segment is refused anywhere in
 - `test/purchase-readback-cache.test.mjs` — config enables purchase reuse only with 1, default off — P46 — DACS-Agent-commerce/dacs-plugin#323
 - `test/mcp-resource-contract.test.mjs` — widget host expects the served GitHub signals resource URI — P46 — DACS-Agent-commerce/dacs-plugin#324
 - `test/purchase-receipt-sdk.test.mjs` — a stored receipt the SDK's readable-receipt check rejects (missing version, writer or evidence; malformed member) exports no anchor state, block or transaction, and an indeterminate receipt exports its preserved receipt hash only and is never shown as the current state — P41c1r — DACS-Agent-commerce/dacs-plugin#322
-- `test/composition-sdk.test.mjs` — with DACS_SDK_PURCHASES off, the CREATE evidence routes answer 503 not_configured with zero writes when the installed client has no evidence recorder — P41c2 — DACS-Agent-commerce/dacs-plugin#438
+- `test/agreement-create-evidence.test.mjs` — through the installed client's public bridge and the real store, both browser stages, the client's recheck and its receipt transition reach payment eligibility, and readback and a restart then show the exact lane mapping, the current-record projection and a history holding both browser records, and a second delivery in the same lane starts over that released record, projects its own stages and completes the same way — P41d4r — DACS-Agent-commerce/dacs-plugin#434
+- `test/agreement-create-evidence.test.mjs` — the same flow with the browser's answer lost, and with effect authority ended after broadcast-started, keeps journal access and completes the client's transition with no further effect — P41d4r — DACS-Agent-commerce/dacs-plugin#434
+- `test/agreement-create-evidence.test.mjs` — a submitted wallet result after the accepted CREATE makes the purchase eligible through the admitted client — P41d4r — DACS-Agent-commerce/dacs-plugin#434
+- `test/agreement-create-evidence.test.mjs` — a repeated wallet result after the browser loses its answer changes no count and the admitted client recovers payment eligibility — P41d4r — DACS-Agent-commerce/dacs-plugin#434
+- `test/agreement-create-evidence.test.mjs` — the largest supported Agreement record, with a long schemaUrl and worst-case escaping, fits the journal limit and is retained, the client's finished record for it with its largest admitted anchorReceipt and observation is retained by the same configured journal bound through the real client transition, and a record whose artifact is under 24 KiB but whose envelope is over 64 KiB is retained too — P41d4r — DACS-Agent-commerce/dacs-plugin#434
 - `test/composition-sdk.test.mjs` — after a successful startup binding, an authority reader naming the revision-1 chain makes prepare_purchase reject profile_not_admitted, with the original refusal as its cause and cause code tp1_connection_unverified, and zero seller requests — P41d — DACS-Agent-commerce/dacs-plugin#434
 - `test/composition-sdk.test.mjs` — after a successful startup binding, an authority reader that never answers makes prepare_purchase reject profile_not_admitted with cause code tp1_authority_timeout at 10,000 ms and zero action calls, and a late answer changes nothing — P41d — DACS-Agent-commerce/dacs-plugin#434
 - `test/composition-sdk.test.mjs` — after a successful startup binding, a closed owner connection makes prepare_purchase reject profile_not_admitted with cause code transport_closed and zero seller requests and zero action calls — P41d — DACS-Agent-commerce/dacs-plugin#434

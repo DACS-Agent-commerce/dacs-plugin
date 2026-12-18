@@ -8,19 +8,23 @@
 // admission that admits no purchase action.
 //
 // After a successful startup binding, each buyer session (an account and one of
-// its linked wallets) gets its own authority reader, binding, listing verifier
-// and purchase service. They are built on the session's first
+// its linked wallets) gets its own authority reader, binding, listing verifier,
+// protocol purchases and purchase service. They are built on the session's first
 // purchase action and never shared. A session's claim is its wallet's, which the
 // wallet-link challenge proved; a wallet named in a request only selects among
 // the account's own linked wallets. A call for a wallet its account no longer
 // owns, or by an expired handoff link, answers not_found before any session.
-// The server holds no buyer key and opens no
-// wallet journal. The client's passive purchase reader, stop seam, fee ceiling,
-// HTTPS seller client and wallet handoff have no public names yet, so they are
+// Both purchase factories take the same synchronous KILL stop, the installed
+// client's paid-write fee ceiling and the fee-capable chain reader. The server
+// holds no buyer key and opens no wallet journal, so the session's wallet bridge
+// selector has no wallet context and builds no bridge. The client's passive
+// purchase reader and HTTPS seller client have no public names yet, so they are
 // not composed here, and the native wallet relay stays unmounted.
 import { TP1_APPROVED_IDENTITY_RECORD, bindTp1Profile } from '@kynesyslabs/dacs/wire';
-import { OperationError, createAuthorityReader, createListingVerifier, createPurchaseService } from '@kynesyslabs/dacs-client';
+import * as installedClient from '@kynesyslabs/dacs-client';
+import { OperationError, createAuthorityReader, createListingVerifier } from '@kynesyslabs/dacs-client';
 import { createNodeAuthorityCapability, createNodeTransportOwner } from '@kynesyslabs/dacs-client/node-wallet';
+import { ConfigError } from '../config.mjs';
 import { purchaseStore } from '../store/database.mjs';
 import { claimForAddress } from '../wallet/demos-signature.mjs';
 import { PURPOSES } from '../wallet/challenges.mjs';
@@ -36,6 +40,95 @@ const TP1_CODE = /^tp1_[a-z0-9_]{1,59}$/;
 const LOCAL_BINDING_INVALID = 'tp1_local_binding_invalid';
 // Node connections prepared before createApp, each with the configuration object it was prepared for.
 const preparedOwners = new WeakMap();
+// A fee ceiling as the client takes it: a positive decimal OS amount.
+const POSITIVE_OS_AMOUNT = /^[1-9][0-9]*$/;
+// The operation fields a wallet bridge is bound to; the client reads each from every operation.
+const BINDING_FIELDS = Object.freeze(['id', 'accountId', 'wallet', 'jobId']);
+// The shipped wallet context: none. No buyer-wallet journal or Agreement source capability is admitted yet.
+const HELD_WALLET_CONTEXT = () => null;
+
+const feeCeilingRequired = (why) => new ConfigError(`fee_ceiling_required: ${why}`, 'fee_ceiling_required');
+
+/**
+ * Returns the wallet bridge factory: `createPurchaseWalletBridge` of `walletBridgeNamespace` when given (tests), else of
+ * the installed client's `@kynesyslabs/dacs-client/purchase/wallet-bridge` subpath, imported here. Rejects ConfigError
+ * wallet_bridge_unavailable when the package does not export that subpath or the namespace has no such function; any
+ * other import error rejects unchanged.
+ */
+export async function resolveWalletBridgeFactory({ walletBridgeNamespace } = {}) {
+  let namespace = walletBridgeNamespace;
+  if (namespace === undefined) {
+    try {
+      namespace = await import('@kynesyslabs/dacs-client/purchase/wallet-bridge');
+    } catch (error) {
+      if (error?.code !== 'ERR_PACKAGE_PATH_NOT_EXPORTED') throw error;
+      namespace = null;
+    }
+  }
+  if (typeof namespace?.createPurchaseWalletBridge !== 'function') {
+    throw new ConfigError('wallet_bridge_unavailable: the installed client has no wallet bridge subpath with createPurchaseWalletBridge', 'wallet_bridge_unavailable');
+  }
+  return namespace.createPurchaseWalletBridge;
+}
+
+/**
+ * The SDK purchases on checks createApp runs before it opens the database. In order it rejects ConfigError
+ * fee_ceiling_required when `config.chain` is absent (no fee reader can exist); invalid_configuration unless
+ * `config.chain.network` is the approved record's network; fee_ceiling_required unless the installed client root
+ * (`purchaseClientNamespace` when given) exports PAID_WRITE_FEE_CEILING_OS as a positive decimal OS amount; and
+ * resolveWalletBridgeFactory's refusals. Resolves a frozen `{ feeCeilingOs, createPurchaseWalletBridge }`. Opens
+ * nothing and builds no reader or session object.
+ */
+export async function preflightSwitchOn({ config, purchaseClientNamespace = installedClient, walletBridgeNamespace }) {
+  if (!config.chain) throw feeCeilingRequired('SDK purchases need a chain reader that reads the network fee');
+  if (config.chain.network !== TP1_APPROVED_IDENTITY_RECORD.network) {
+    throw new ConfigError(`invalid_configuration: DACS_CHAIN_NETWORK must be ${TP1_APPROVED_IDENTITY_RECORD.network}, the approved record's network`, 'invalid_configuration');
+  }
+  const feeCeilingOs = purchaseClientNamespace.PAID_WRITE_FEE_CEILING_OS;
+  if (typeof feeCeilingOs !== 'string' || !POSITIVE_OS_AMOUNT.test(feeCeilingOs)) {
+    throw feeCeilingRequired('the installed client exports no positive decimal PAID_WRITE_FEE_CEILING_OS');
+  }
+  const createPurchaseWalletBridge = await resolveWalletBridgeFactory({ walletBridgeNamespace });
+  return Object.freeze({ feeCeilingOs, createPurchaseWalletBridge });
+}
+
+// The four binding fields of `operation`, or OperationError wallet_operation_binding_invalid when one is missing or not a string.
+function operationBinding(operation) {
+  const binding = { id: operation?.id, accountId: operation?.accountId, wallet: operation?.terms?.buyer?.wallet, jobId: operation?.terms?.protocol?.jobId };
+  if (BINDING_FIELDS.some((field) => typeof binding[field] !== 'string')) {
+    throw new OperationError('wallet_operation_binding_invalid', 'the purchase has no id, account, buyer wallet or job id to bind a wallet bridge to');
+  }
+  return Object.freeze(binding);
+}
+
+/**
+ * Returns the session protocol's `bridgeFor(operation)`: one wallet bridge per operation id, built with
+ * `createPurchaseWalletBridge({ walletFactory })`, whose callback returns `{ rpcUrl, network, journal, sourceCapability,
+ * requestWallet }` with the journal and source capability `contextOf()` answers and `requestWalletFor(operation.id)`.
+ * A later call for the same id whose id, account, buyer wallet and job id are equal strings returns the same bridge.
+ * Throws OperationError wallet_operation_binding_invalid for a missing or non-string field,
+ * wallet_operation_binding_changed when a field differs from the cached bridge's (which is kept), and
+ * wallet_context_unavailable when `contextOf()` answers no context; none of them builds a bridge.
+ */
+export function createBridgeSelector({ createPurchaseWalletBridge, contextOf, requestWalletFor, rpcUrl, network }) {
+  const bridges = new Map();
+  return function bridgeFor(operation) {
+    const binding = operationBinding(operation);
+    const cached = bridges.get(binding.id);
+    if (cached) {
+      if (BINDING_FIELDS.some((field) => cached.binding[field] !== binding[field])) {
+        throw new OperationError('wallet_operation_binding_changed', 'the purchase no longer matches the wallet bridge built for it');
+      }
+      return cached.bridge;
+    }
+    const context = contextOf();
+    if (!context) throw new OperationError('wallet_context_unavailable', 'no buyer wallet journal or Agreement source is admitted, so no wallet bridge is built');
+    const { journal, sourceCapability } = context;
+    const bridge = createPurchaseWalletBridge({ walletFactory: () => ({ rpcUrl, network, journal, sourceCapability, requestWallet: requestWalletFor(binding.id) }) });
+    bridges.set(binding.id, { binding, bridge });
+    return bridge;
+  };
+}
 
 /**
  * Returns the TP-1 node endpoint for `config`: the chain RPC URL's origin and
@@ -163,10 +256,21 @@ function buyerResolver({ ops, accounts, now }) {
  * node connection. `preparedOwner` is a prepareSwitchOnOwner handle and
  * `recorderNamespace` the evidence recorder's subpath namespace, or null;
  * `listingVerifierFactory` replaces the client's createListingVerifier.
- * Never rejects for a failed binding; rejects only with a database error.
+ * `preflight` is preflightSwitchOn's result; `stopped` the synchronous KILL
+ * stop. Each buyer session's protocol purchases and purchase service, from
+ * `purchaseClientNamespace` (the installed client root by default), take that
+ * one `stopped`, the preflight's `feeCeilingOs` and `chain`; the protocol's
+ * wallet bridge selector answers no wallet context. Rejects ConfigError
+ * fee_ceiling_required, before anything is built, when `chain` has no
+ * getTransactionFees. Never rejects for a failed binding; otherwise rejects
+ * only with a database error.
  */
-export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordinates, challenges, directory, chain, fetchImpl, now, logger, stopped,
-  preparedOwner = null, recorderNamespace = null, listingVerifierFactory = createListingVerifier }) {
+export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordinates, challenges, directory, chain, fetchImpl, now, logger, stopped, preflight,
+  purchaseClientNamespace = installedClient, preparedOwner = null, recorderNamespace = null, listingVerifierFactory = createListingVerifier }) {
+  // Both purchase factories compare each paid write's network fee with the ceiling, so the chain reader must read it.
+  if (typeof chain?.getTransactionFees !== 'function') throw feeCeilingRequired('the chain reader does not read the network fee');
+  const { feeCeilingOs, createPurchaseWalletBridge } = preflight;
+  const { createPurchaseService, createProtocolPurchases } = purchaseClientNamespace;
   const shared = { db, config, ops, coordinates, accounts, chain, challenges, now, logger, store: purchaseStore, purposes: PURPOSES };
   const registered = new Set();
   const listings = Object.freeze({ isRegistered: (seller) => registered.has(seller) });
@@ -218,7 +322,14 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
       } catch (error) {
         throw new OperationError(tp1Code(error), 'the TP-1 binding for this purchase session failed', undefined, { cause: error });
       }
-      return createPurchaseService({ ...shared, ...objectsFor(binding) });
+      const objects = objectsFor(binding);
+      const { rpcUrl, network } = config.chain;
+      const bridgeFor = createBridgeSelector({ createPurchaseWalletBridge, contextOf: HELD_WALLET_CONTEXT, requestWalletFor: (operationId) => delivery.walletFactoryFor(operationId),
+        rpcUrl, network });
+      // One protocol per session, built with the service's own stop, ceiling and chain; no journal or source is admitted.
+      const protocol = createProtocolPurchases({ admission: objects.admission, db, ops, coordinates, store: purchaseStore, fetchImpl, now, stopped, feeCeilingOs, chain,
+        dacsProtocol: { walletAgreement: { bridgeFor, rpcUrl, network, journal: null, sourceCapability: null } } });
+      return createPurchaseService({ ...shared, ...objects, protocol, stopped, feeCeilingOs });
     },
   });
   const buyerFor = buyerResolver({ ops, accounts, now });
@@ -266,11 +377,29 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
 }
 
 /**
- * Throws OperationError sdk_part_missing naming the client parts the native
- * wallet relay needs before it can be mounted with no server-held buyer key:
- * P19's keyless stop seam and P19f's fee ceiling. The installed client has
- * neither, so it always throws, before any wallet session or transport exists.
+ * Checks the client parts the native wallet relay needs: the client root's
+ * PAID_WRITE_FEE_CEILING_OS as a positive decimal OS amount and the evidence
+ * recorder subpath's createPurchaseEvidenceRecorder (`clientNamespace` and
+ * `recorderNamespace` stand in for the installed root and subpath). Rejects
+ * OperationError sdk_part_missing naming the first missing part. With both
+ * present it still rejects OperationError native_relay_not_wired: the relay
+ * needs a keyless wallet handoff, and the server holds no buyer key. It
+ * rejects before any wallet session or transport exists.
  */
-export function requireNativeRelayParts() {
-  throw new OperationError('sdk_part_missing', 'sdk_part_missing: P19 stopped; P19f feeCeilingOs');
+export async function requireNativeRelayParts({ clientNamespace = installedClient, recorderNamespace } = {}) {
+  if (typeof clientNamespace.PAID_WRITE_FEE_CEILING_OS !== 'string' || !POSITIVE_OS_AMOUNT.test(clientNamespace.PAID_WRITE_FEE_CEILING_OS)) {
+    throw new OperationError('sdk_part_missing', 'sdk_part_missing: client PAID_WRITE_FEE_CEILING_OS');
+  }
+  let recorder = recorderNamespace;
+  if (recorder === undefined) {
+    try {
+      recorder = await import('@kynesyslabs/dacs-client/purchase/evidence-recorder');
+    } catch (error) {
+      if (error?.code !== 'ERR_PACKAGE_PATH_NOT_EXPORTED') throw error;
+      recorder = null;
+    }
+  }
+  const [missing] = readActivationSeams(clientNamespace, { recorderNamespace: recorder }).missing;
+  if (missing) throw new OperationError('sdk_part_missing', `sdk_part_missing: ${missing.part} ${missing.name}`);
+  throw new OperationError('native_relay_not_wired', 'native_relay_not_wired: the native wallet relay needs a keyless wallet handoff, so it is not mounted');
 }
