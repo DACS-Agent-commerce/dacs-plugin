@@ -105,7 +105,7 @@ test('state A: every fixture row live with one exact failure and a non-null file
   w.refused();
 });
 
-test('state B: any mix of the eight delivery and handoff rows absent by one exact pass each is accepted, with its failed siblings live, and a pass on a live sibling is refused', t => {
+test('state B: any mix of the eight D and H rows absent by one exact pass each is accepted, with its failed siblings live, and a pass on a live sibling is refused', t => {
   const [first, second, third] = delivery;
   const w = setup(t);
   w.remove(first);
@@ -123,7 +123,7 @@ test('state B: any mix of the eight delivery and handoff rows absent by one exac
   w.accepted('B', delivery.slice(0, 7));
 });
 
-test('state C: all eight delivery and handoff rows absent is accepted, and state D needs the additional recovery row absent when one is registered', t => {
+test('state C: all eight D and H rows absent is accepted, and state D needs the H5 row absent when one is registered', t => {
   const w = setup(t);
   w.remove(...delivery);
   w.accepted('C', delivery);
@@ -136,7 +136,7 @@ test('state C: all eight delivery and handoff rows absent is accepted, and state
   early.refused();
 });
 
-test('state E: the client-transition groups and the later wallet row removed after state C are accepted, with or without a later wallet row registered, and before state C they are refused', t => {
+test('state E: the R-row groups and the T27w row removed after state C are accepted, with or without a T27w row registered, and before state C they are refused', t => {
   for (const later of [false, true]) {
     const w = setup(t, { later });
     w.remove(...transitions);
@@ -185,7 +185,7 @@ test('a live row needs one exact failure, a file line and a non-null exit', t =>
   checkEvidence(w, delivery[0], fail, 'A', []);
 });
 
-test('a removed row without exactly one pass, or with a fail, skip, todo or cancel event, a duplicate pass, a missing title, a prefix-titled neighbour, a missing file line or, for an E-cohort or additional recovery row, a nonzero exit is refused', t => {
+test('a removed row without exactly one pass, or with a fail, skip, todo or cancel event, a duplicate pass, a missing title, a prefix-titled neighbour, a missing file line or, for an E-cohort or H5 row, a nonzero exit is refused', t => {
   const w = setup(t);
   w.remove(...delivery);
   checkEvidence(w, delivery[0], pass, 'C', delivery);
@@ -251,7 +251,7 @@ test('a coordinated deletion after an expect revision is rebuilt from the frozen
   w.refused();
 });
 
-test('the later wallet row is added by a revision with the identity its producer merged, refused while it passes and is still live, and removed on its exact pass in state E', t => {
+test('the T27w row is added by a revision with the identity its producer merged, refused while it passes and is still live, and removed on its exact pass in state E', t => {
   const w = setup(t);
   const row = w.wallet;
   assert.equal(row.card, 'P41d4r');
@@ -341,7 +341,7 @@ test('the command audits the committed files, prints the state and exits 1 on a 
   assert.equal(run().status, 2);
 });
 
-test('an absent delivery or handoff row whose file exits 1 is accepted only when every failing title is a registry row still live in that file, and a process failure, an unlisted failing title, no failing title or another exit is refused', t => {
+test('an absent D or H row whose file exits 1 is accepted only when every failing title is a registry row still live in that file, and a process failure, an unlisted failing title, no failing title or another exit is refused', t => {
   const w = setup(t, { later: false });
   const [first, , third] = delivery;
   const line = w.lines.get(first.file);

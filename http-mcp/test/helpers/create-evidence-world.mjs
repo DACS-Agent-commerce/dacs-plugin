@@ -213,8 +213,8 @@ export async function largeAgreement(alternate) {
     const result = await session.request({ method: 'sendTransaction', params: [request] });
     assert.ok(record, JSON.stringify(result));
     assert.equal(record.stage, 'broadcast-started');
-    record.approved.debit = { storageFeeOs: record.approved.storageFeeOs, gasOs: os(1), networkFeeOs: os(max), rpcFeeOs: os(max),
-      additionalFeeOs: '0', totalOs: os(2n * BigInt(max) + 4n) };
+    assert.deepEqual(record.approved.debit, { storageFeeOs: os(3), gasOs: os(1), networkFeeOs: os(max), rpcFeeOs: os(max),
+      additionalFeeOs: '0', totalOs: os(2n * BigInt(max) + 4n) });
     assert.deepEqual(Object.values(record.approved.debit).map(v => v.length), [10, 10, 25, 25, 1, 26]);
     return { request, record, address: buyer.address };
   } finally {

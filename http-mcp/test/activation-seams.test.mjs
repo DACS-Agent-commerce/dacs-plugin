@@ -46,3 +46,34 @@ test('the refusal object has exactly the listed names; passive names refuse not_
 test('a name listed as both passive and active is refused when the refusal object is built', () => {
   assert.throws(() => createRefusalObject({ passive: ['status'], active: ['status'], missing: RECORDER }), TypeError);
 });
+
+test('the fee ceiling reads missing unless it is a positive decimal string', () => {
+  const recorderNamespace = { createPurchaseEvidenceRecorder() {} };
+  for (const value of [undefined, null, 18000000000, 0, '0', '01', '-1', '1.5', '18 DEM', ' 1', '']) {
+    const parts = readActivationSeams({ PAID_WRITE_FEE_CEILING_OS: value }, { recorderNamespace });
+    assert.deepEqual(parts.missing, [{ part: 'fee ceiling', name: 'PAID_WRITE_FEE_CEILING_OS' }], String(value));
+    assert.equal(parts.feeCeilingOs, null);
+  }
+  for (const value of ['1', '18000000000']) {
+    const parts = readActivationSeams({ PAID_WRITE_FEE_CEILING_OS: value }, { recorderNamespace });
+    assert.deepEqual(parts.missing, []);
+    assert.equal(parts.feeCeilingOs, value);
+  }
+});
+
+test('the wallet bridge is read only from the bridge namespace and is not read when none is given', () => {
+  const root = { ...installedClient, get createPurchaseWalletBridge() { throw new Error('read the client root'); } };
+  const recorderNamespace = { createPurchaseEvidenceRecorder() {} };
+  const config = readActivationSeams(root, { recorderNamespace });
+  assert.equal(config.walletBridgeFactory, null);
+  assert.deepEqual(config.missing, []);
+  for (const bridgeNamespace of [null, {}, { createPurchaseWalletBridge: true }]) {
+    const parts = readActivationSeams(root, { recorderNamespace, bridgeNamespace });
+    assert.equal(parts.walletBridgeFactory, null);
+    assert.deepEqual(parts.missing, [{ part: 'wallet bridge', name: 'createPurchaseWalletBridge' }]);
+  }
+  const bridgeNamespace = { createPurchaseWalletBridge() {} };
+  const parts = readActivationSeams(root, { recorderNamespace, bridgeNamespace });
+  assert.equal(parts.walletBridgeFactory, bridgeNamespace.createPurchaseWalletBridge);
+  assert.deepEqual(parts.missing, []);
+});

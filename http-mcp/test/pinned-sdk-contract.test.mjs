@@ -8,6 +8,7 @@ import { readFileSync, realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { TP1_APPROVED_IDENTITY_RECORD } from '@kynesyslabs/dacs/wire';
 import * as client from '@kynesyslabs/dacs-client';
+import { createRefusalObject, readActivationSeams } from '../src/sdk/activation-seams.mjs';
 
 const ROOT_URL = import.meta.resolve('@kynesyslabs/dacs-client');
 const PACKAGE_DIR = realpathSync(fileURLToPath(new URL('..', ROOT_URL)));
@@ -145,4 +146,21 @@ test('the installed wallet bridge subpath resolves from the SDK archive and expo
   const bridge = await import('@kynesyslabs/dacs-client/purchase/wallet-bridge');
   assert.deepEqual(Object.keys(bridge), ['createPurchaseWalletBridge']);
   assert.equal(typeof bridge.createPurchaseWalletBridge, 'function');
+});
+
+test('each fixed SDK part refuses by its plain label when omitted', async () => {
+  const recorderNamespace = await import('@kynesyslabs/dacs-client/purchase/evidence-recorder');
+  const bridgeNamespace = await import('@kynesyslabs/dacs-client/purchase/wallet-bridge');
+  const options = { recorderNamespace, bridgeNamespace };
+  assert.deepEqual(readActivationSeams(client, options).missing, []);
+  for (const [part, name, root, namespaces] of [
+    ['fee ceiling', 'PAID_WRITE_FEE_CEILING_OS', {}, options],
+    ['evidence-recorder', 'createPurchaseEvidenceRecorder', client, { bridgeNamespace }],
+    ['wallet bridge', 'createPurchaseWalletBridge', client, { recorderNamespace, bridgeNamespace: null }],
+  ]) {
+    const { missing } = readActivationSeams(root, namespaces);
+    assert.deepEqual(missing, [{ part, name }]);
+    const refusal = createRefusalObject({ passive: ['status'], active: [], missing: missing[0] });
+    assert.throws(() => refusal.status(), { code: 'not_configured', message: `sdk_part_missing: ${part} ${name}` });
+  }
 });

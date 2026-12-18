@@ -1026,7 +1026,7 @@ test('the events file holds exactly file, exit and per-title pass, fail, skip, t
 });
 
 test('a skipped, a todo, a cancelled and a repeated title count under their own keys', async t => {
-  const dir = setup(t), path = join(dir, 'events.jsonl'), file = fixture('event-counts');
+  const dir = setup(t), path = join(dir, 'events.jsonl'), file = 'test/fixtures/ci-runner/event-counts.mjs';
   const { code } = await run(dir, ['--events', path, file]);
   assert.equal(code, 1);
   const empty = { pass: 0, fail: 0, skip: 0, todo: 0, cancel: 0 };
