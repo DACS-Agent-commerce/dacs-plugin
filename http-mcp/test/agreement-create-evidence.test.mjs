@@ -421,10 +421,14 @@ test('the larger accepted put fills the journal limit and either stage one byte 
     const gap = record === w.first ? delta : 0;
     assert.equal(bytes(body), maximum - gap);
     assert.equal(bytes(record), maximum - wrapper - gap);
-    const larger = { ...body, token: w.token + 'x'.repeat(gap + 1) };
+    const larger = structuredClone(body);
+    larger.record.signedTransaction.signature.data += '0'.repeat(gap + 1);
+    assert.equal(larger.token, w.token);
+    assert.equal(bytes(larger.record), maximum - wrapper + 1);
     assert.equal(bytes(larger), maximum + 1);
     await refused(w.send('journal', larger), 'invalid_request', 413);
-    assert.deepEqual(w.events(), []); assert.equal(await w.current(), undefined);
+    assert.deepEqual(w.events(), []);
+    assert.deepEqual(await w.journal().entries(), []);
   }
   await both(w);
 });

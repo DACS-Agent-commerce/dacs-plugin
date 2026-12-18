@@ -1,11 +1,28 @@
-// The client owns the sr2/wallet/ namespace and serializes projections
-// with its own receipt writes. Accepted browser stages remain pending.
-import { createWalletLaneView } from '@kynesyslabs/dacs-client/wallet/durable-journal';
+/** The client identifies a wallet lane by this ordered JSON tuple. */
+export function walletLane({ network, chainIdentity, address }) {
+  return JSON.stringify([network, chainIdentity, address]);
+}
 
-/** Returns the client's JSON lane for a network, chain identity and wallet. */
-export { walletLane } from '@kynesyslabs/dacs-client/wallet/durable-journal';
+const walletKey = lane => 'sr2/wallet/' + lane;
 
-/** Returns the client's locking view. Writes reject with journal-error on a readback mismatch. */
+/** Use the same key as the client's receipt writes for both storage and locking. */
 export function createLaneView({ journal }) {
-  return createWalletLaneView({ journal });
+  return {
+    get(lane) {
+      return journal.get(walletKey(lane));
+    },
+    async put(lane, record) {
+      // Only client readback can turn a browser acceptance into a receipt.
+      const value = record.stage === 'broadcast-accepted' ? { ...record, stage: 'sr2-readback-pending' } : record;
+      const key = walletKey(lane);
+      const expected = JSON.stringify(value);
+      await journal.put(key, value);
+      if (JSON.stringify(await journal.get(key)) !== expected) {
+        throw Object.assign(new Error('Wallet journal readback mismatch'), { code: 'journal-error' });
+      }
+    },
+    withWalletLock(lane, work) {
+      return journal.withWalletLock(walletKey(lane), work);
+    },
+  };
 }
