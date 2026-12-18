@@ -82,16 +82,14 @@ Takes no input and returns
 `livePurchaseComposed` is one value for the whole server. Each choice has
 `id`, `title`, `realTransactions`, `url`, `startWith`, `needs` and `note`.
 
-`livePurchaseComposed` is true only when the app is built for the live
-testnet purchase (`showcaseLivePurchase` in `src/app.mjs`): the Agreement
-transport, the native seller commitment and native DEM delivery are present
-(`devnetLivePurchase`), and the purchase protocol can prepare that purchase
-(`protocol.supportsMode('dacs-sr2-wallet-agreement')`, which needs the seller
-endpoint resolver). Both demo launchers are retired and refuse startup. Equivalent programmatic
-compositions can supply these capabilities. The packaged entry point
-`bin/dacs-chatgpt-plugin.mjs` never does. The extra
-protocol check applies to this tool only: the MCP server instructions and
-`prepare_purchase` still follow `devnetLivePurchase` as before.
+The showcase reports a live purchase setup only when its caller supplies
+that capability. The packaged app leaves it off. Both demo launchers
+are retired and refuse startup.
+
+The MCP instructions describe TP-1 testnet only. With `DACS_SDK_PURCHASES`
+off, `prepare_purchase` says purchases are not enabled. With it on, the
+tool accepts the optional `dacs-sr2-wallet-agreement` protocol. Payment
+is held because independent commitment finality is unavailable.
 
 - **walkthrough:** `realTransactions: false`, `url` is
   `<DACS_PUBLIC_ORIGIN>/portal/showcase/`.
@@ -176,8 +174,8 @@ is attached and the operator listens, and afterwards it serves the pages and
 reports the live purchase setup. The same composition with only the seller
 endpoint resolver, or only native DEM delivery, removed reports
 `livePurchaseComposed: false`. The switch is read before the operator's first
-`await`. At the MCP server factory, `prepare_purchase`'s live default protocol
-follows `devnetLivePurchase` alone. It buys nothing.
+`await`. The showcase setting does not select a purchase protocol.
+The MCP server forwards an omitted protocol unchanged.
 
 Neither shows how ChatGPT presents the tool's choices: that needs a manual
 pass in ChatGPT.

@@ -199,7 +199,7 @@ test('the starter choices: walkthrough never transacts; live only where live pur
     id: 'live-testnet-purchase', title: 'Make a live testnet purchase', realTransactions: true, url: null,
     startWith: ['search_agents', 'get_listing', 'prepare_purchase'],
     needs: ['sign in to the DACS app', 'a wallet set up in the DACS portal', 'testnet DEM for the price and transaction fees'],
-    note: "This server has the live testnet purchase setup: real Demos testnet transactions, testnet DEM only, and the user approves each buyer-side signature and transaction in their wallet. The operator controls whether its seller is running and which accounts may buy, and may admit only its own test accounts; a purchase can also wait for the seller's approval. Payment is held: a purchase stops at the Agreement and the seller's commitment, with no payment or report, until independent commitment finality is established. This tool cannot tell whether this user can buy.",
+    note: "This server has the live testnet purchase setup: real Demos testnet transactions, testnet DEM only, and the user approves each buyer-side signature and transaction in their wallet. The operator controls whether its seller is running and which accounts may buy, and may admit only its own test accounts; a purchase can also wait for the seller's approval. Payment is held because independent commitment finality is unavailable. This tool cannot tell whether this user can buy.",
   });
 });
 

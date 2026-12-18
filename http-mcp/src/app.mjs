@@ -172,7 +172,7 @@ async function assembleApp(options) {
   };
 
   const services = { accounts, ops, directory, verifier, purchases, agents, identities, identityActions, sellerIdentities, linkSecret };
-  const factory = createMcpServerFactory({ config, services, logger, devnetLivePurchase: false });
+  const factory = createMcpServerFactory({ config, services, logger });
   const maxRequestBodySize = 256 * 1024;
   const mcpHandler = createMcpHandler(factory, { legacy: 'stateless', maxRequestBodySize, onerror: (error) => logger.warn('mcp_protocol_error', { message: error.message }) });
   const nodeMcp = toNodeHandler(mcpHandler, { maxRequestBodySize, onerror: (error) => logger.error('mcp_adapter_error', { message: error.message }) });
