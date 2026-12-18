@@ -11,7 +11,7 @@ import { countClientCalls } from './helpers/count-client-calls.mjs';
 const calls = countClientCalls();
 const { TP1_APPROVED_IDENTITY_RECORD } = await import('@kynesyslabs/dacs/wire');
 const installedClient = await import('@kynesyslabs/dacs-client');
-const { DEVNET_NATIVE_RPC_PATH, OperationError } = installedClient;
+const { DEVNET_NATIVE_BINDING_PATH, DEVNET_NATIVE_RPC_PATH, OperationError } = installedClient;
 const recorderNamespace = await import('@kynesyslabs/dacs-client/purchase/evidence-recorder');
 const { ConfigError, loadConfig } = await import('../src/config.mjs');
 const { createApp } = await import('../src/app.mjs');
@@ -169,10 +169,15 @@ test('createEnabledApp passes no signed relay until its producer exists', async 
   await new Promise((resolve) => server.once('listening', resolve));
   const readsAfterStartup = node.reads.length;
   const origin = `http://127.0.0.1:${server.address().port}`;
-  for (const phase of ['bind', 'signature', 'execute']) {
-    const response = await fetch(`${origin}${DEVNET_NATIVE_RPC_PATH}`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-dacs-signature': 'ab'.repeat(32) },
-      body: JSON.stringify({ phase, signature: 'ab'.repeat(32) }) });
-    assert.deepEqual([response.status, (await response.json()).error], [404, 'not_found'], phase);
+  const signature = 'ab'.repeat(32);
+  const headers = { 'content-type': 'application/json', 'x-dacs-signature': signature };
+  for (const path of [DEVNET_NATIVE_BINDING_PATH, DEVNET_NATIVE_RPC_PATH, '/portal/api/devnet-native-wallet-profile']) {
+    for (const request of [{ phase: 'bind' }, { phase: 'signature' }, { method: 'execute' }]) {
+      const response = await fetch(`${origin}${path}`, { method: 'POST', headers, body: JSON.stringify({ ...request, signature }) });
+      assert.deepEqual([response.status, (await response.json()).error], [404, 'not_found'], `POST ${path} ${request.phase ?? request.method}`);
+    }
   }
+  const probe = await fetch(`${origin}${DEVNET_NATIVE_RPC_PATH}`);
+  assert.deepEqual([probe.status, (await probe.json()).error], [404, 'not_found'], `GET ${DEVNET_NATIVE_RPC_PATH}`);
   assert.equal(node.reads.length, readsAfterStartup, 'nothing reached the node after startup');
 });
