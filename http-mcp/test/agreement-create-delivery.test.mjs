@@ -510,3 +510,19 @@ test('the old offline-agreement broker purpose and statement stay beside the cla
 test('the delivery doc says a version 3 file from an earlier build needs a fresh data directory', () => {
   assert.match(readFileSync(new URL('../docs/agreement-create-delivery.md', import.meta.url), 'utf8'), /needs a fresh data directory/);
 });
+
+test('a saved unknown or unmatched confirmation refuses recovery without changing relay access', async t => {
+  for (const stages of [[], ['started', 'acknowledged'], ['unknown'], ['started'], ['acknowledged'], ['started', 'unknown'], ['started', 'other']]) {
+    const { w, post, answer } = await claimedWorld(t), deliveryId = answer.delivery.id;
+    for (const phase of stages) w.delivery.appendEvent({ deliveryId, kind: 'browser-stage',
+      body: { hash: SIGNED_HASH, stage: phase === 'other' ? 'confirm-acknowledged' : `confirm-${phase}`, passId: phase === 'other' ? 'other' : 'approval' } });
+    const body = passBody(w), before = passState(w, deliveryId);
+    const response = await post('pass', body, { journal: answer.journalCapability });
+    if (!stages.length || stages.includes('acknowledged') && stages.includes('started')) {
+      assert.equal(response.status, 200); assert.ok(response.body.relayAccess);
+    } else {
+      assert.equal(response.status, 409); assert.equal(response.body.error, 'readback_only');
+      assert.equal(response.body.relayAccess, undefined); assert.deepEqual(passState(w, deliveryId), before);
+    }
+  }
+});

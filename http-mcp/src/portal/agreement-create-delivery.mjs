@@ -171,6 +171,11 @@ export function createAgreementCreateDelivery({ db, starts, gates, now = () => D
             : record.kind.includes('-') ? record.stage !== record.kind.split('-')[0] : record.stage !== undefined))
         || retained.some(event => ['browser-stage', 'pass'].includes(event.kind) && event.body.hash && event.body.hash !== hash)) fail('history_invalid');
       if (retainedAttemptOpen(retained, hash)) fail('broadcast_unproven');
+      const saved = retained.flatMap(({ kind, body }) => {
+        const match = kind === 'browser-stage' && /^(dispatch|confirm|broadcast)-(started|acknowledged|unknown|withheld)$/.exec(body.stage);
+        return match ? [{ kind: body.stage, stage: match[1], passId: body.passId }] : [];
+      });
+      if (dispatchVerdict(saved).confirmation === 'unknown') fail('readback_only');
       const verdict = dispatchVerdict(history);
       if (!verdict.signed || !verdict.neverDispatched || verdict.confirmation === 'unknown') fail('readback_only');
       if (retained.filter(event => event.kind === 'pass').length >= CREATE_PASS_LIMIT) fail('pass_limit');
@@ -179,8 +184,17 @@ export function createAgreementCreateDelivery({ db, starts, gates, now = () => D
       return { seq, expiresAt, relayAccess: mintRelay() };
     });
   }
+  // Read only the hashes belonging to other deliveries of this wallet, under the lane lock.
+  const laneHashes = db.prepare(`SELECT DISTINCT json_extract(e.body, '$.hash') AS hash
+    FROM agreement_create_events e JOIN agreement_create_deliveries d ON d.delivery_id = e.delivery_id
+    WHERE e.kind = 'browser-stage' AND d.delivery_id <> ? AND d.wallet = ?
+      AND json_extract(e.body, '$.lane') = ?`);
+  function browserStageHashesForLane({ lane, excludeDeliveryId }) {
+    const [, , wallet] = JSON.parse(lane);
+    return transaction(db, () => new Set(laneHashes.all(excludeDeliveryId, wallet, lane).map(row => row.hash)));
+  }
   return { walletFactory: () => ({ request, getPublicAccount: () => null, getWriteProfile: () => null }), walletFactoryFor,
-    forOperation: operationId => view(stored.get(operationId)) ?? null, bindStart, claim, admitJournal, appendPass, events, effectAuthority, gate,
+    forOperation: operationId => view(stored.get(operationId)) ?? null, bindStart, claim, admitJournal, appendPass, events, browserStageHashesForLane, effectAuthority, gate,
     appendEvent: ({ deliveryId, kind, body }) => transaction(db, () => {
       if (!['browser-stage', 'result', 'retirement'].includes(kind)) fail('invalid_event');
       return append(deliveryId, kind, body);

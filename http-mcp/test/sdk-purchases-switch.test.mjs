@@ -207,7 +207,7 @@ async function startBinOff(t, execArgv = []) {
   return { origin, mcpUrl: `${origin}/mcp`, startup, stop: async () => { child.kill('SIGTERM'); const [code] = await exited; return code; } };
 }
 
-test('the off bin skips the recorder import and the on bin resolves only the evidence recorder subpath', async (t) => {
+test('both bins resolve the recorder namespace once', async (t) => {
   // A package without the subpath: the one import before the configuration maps to the plain missing-recorder refusal.
   const absent = runBinOn(t, {}, recorderHook(t, 'absent'));
   assert.equal(marks(absent.stderr), 1, 'one recorder subpath import');
@@ -222,9 +222,9 @@ test('the off bin skips the recorder import and the on bin resolves only the evi
     assert.doesNotMatch(broken.stderr, /configuration error|sdk_part_missing/);
     assert.deepEqual(broken.dataFiles, []);
   }
-  // Off never imports the subpath, so a package without it still boots.
+  // Off tolerates the absent recorder.
   const bin = await startBinOff(t, recorderHook(t, 'absent'));
-  assert.equal(bin.startup.filter((line) => line === RECORDER_MARK).length, 0, 'the off bin imports no recorder');
+  assert.equal(bin.startup.filter((line) => line === RECORDER_MARK).length, 1, 'one recorder subpath import while off');
   assert.equal((await fetch(`${bin.origin}/health`)).status, 200);
   assert.equal(await bin.stop(), 0);
 });
