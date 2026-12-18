@@ -62,6 +62,7 @@ test('account A\'s request naming wallet B, which is B\'s linked wallet, is refu
   const { h, node } = await switchOnHarness(t);
   const [a, b] = [await linkedUser(h), await linkedUser(h)];
   await assert.rejects(prepare(h, b, 'b-1'), listingRefused);
+  assert.equal(node.reads.length, 4);
   const reads = node.reads.length;
   const rows = databaseRows(h.app.db);
   await assert.rejects(prepare(h, a, 'a-names-b', { walletAddress: b.wallet.address }), (error) => error.code === 'not_found');
@@ -81,6 +82,7 @@ test('a purchase session that ends mid-operation lets the call in flight finish 
   node.release();
   node.mode = 'answer';
   await assert.rejects(inFlight, error => error.code === 'wallet_required' && error.cause === undefined, 'the call in flight reached the client on its session\'s objects');
+  assert.equal(node.reads.length, 3);
   const reads = node.reads.length;
   await assert.rejects(prepare(h, user, 'after-end'), (error) => error.code === 'not_found');
   assert.equal(node.reads.length, reads, 'the ended session bound nothing new');

@@ -43,6 +43,7 @@ test('a portal purchase action whose stored handoff expiry has passed, is missin
   assert.equal(node.reads.length, reads, 'no buyer session was bound');
   const open = seedHandoffPurchase(h, { accountId, wallet: user.wallet.address, key: 'open' });
   await assert.rejects(h.app.services.purchases.prepareHandoff({ operationId: open.id, token: open.token }), clientRefusal('invalid_state'), 'an open handoff reaches the client');
+  assert.equal(node.reads.length - reads, 2);
 });
 
 test('an expired MCP bearer token is refused 401 before any purchase session lookup or node read', async (t) => {
@@ -67,6 +68,7 @@ test("account A's purchase naming B's linked wallet is refused not_found on the 
   const { h, node } = await switchOnHarness(t);
   const [a, b] = [await linkedUser(h), await linkedUser(h)];
   await assert.rejects(h.app.services.purchases.prepare(prepareArgs(h, b, 'b-1')), clientRefusal('listing_not_transactable'), 'B\'s session is bound');
+  assert.equal(node.reads.length, 4);
   const crossed = seedHandoffPurchase(h, { accountId: accountOf(h, a), wallet: b.wallet.address, key: 'crossed' });
   const reads = node.reads.length;
   const rows = databaseRows(h.app.db);
@@ -95,6 +97,7 @@ test("the purchase facade routes every member by startup state and buyer session
   assertPassiveAsOff(purchases, proven, 'bound');
   await assert.rejects(purchases.prepare({ ...prepareArgs(h, user), accountId: 'acct_without_wallets' }), refusedWith('not_found'), 'no proven session: prepare');
   await assert.rejects(purchases.prepare(prepareArgs(h, user)), clientRefusal('unpaid_purchase_account_limit'), 'proven session: prepare');
+  assert.equal(node.reads.length, 3);
   for (const name of ACTIONS) {
     await assert.rejects(purchases[name]({ operationId: unproven.id, token: unproven.token }), refusedWith('not_found'), `no proven session: ${name}`);
     const rows = databaseRows(h.app.db), reads = node.reads.length;
@@ -116,7 +119,9 @@ test("after buyer session A ends by unlinking its wallet, A's next action refuse
   const [a, b] = [await linkedUser(h), await linkedUser(h)];
   const purchaseOfA = seedHandoffPurchase(h, { accountId: accountOf(h, a), wallet: a.wallet.address, key: 'a' });
   await assert.rejects(h.app.services.purchases.prepareHandoff({ operationId: purchaseOfA.id, token: purchaseOfA.token }), clientRefusal('invalid_state'), 'A\'s session is bound');
+  assert.equal(node.reads.length, 3);
   await assert.rejects(h.app.services.purchases.prepare(prepareArgs(h, b, 'b-1')), clientRefusal('listing_not_transactable'), 'B\'s session is bound');
+  assert.equal(node.reads.length, 6);
   h.app.db.prepare('DELETE FROM wallets WHERE address = ?').run(a.wallet.address);
   const reads = node.reads.length;
   const rows = databaseRows(h.app.db);
@@ -127,6 +132,7 @@ test("after buyer session A ends by unlinking its wallet, A's next action refuse
   assert.equal(databaseRows(h.app.db), rows);
   await assert.rejects(h.app.services.purchases.prepare(prepareArgs(h, b, 'b-2')), clientRefusal('listing_not_transactable'), 'B is still served by its own session');
   assert.equal(node.reads.length - reads, 2, 'B rechecked purchase and verifier authority without binding again');
+  assert.equal(databaseRows(h.app.db), rows);
 });
 
 test('a restart after a buyer session bound and before any effect sends and writes nothing on its own, and the reopened app binds a session again only on the next action', async (t) => {
@@ -135,6 +141,7 @@ test('a restart after a buyer session bound and before any effect sends and writ
   const user = await linkedUser(h);
   const purchase = seedHandoffPurchase(h, { accountId: accountOf(h, user), wallet: user.wallet.address });
   await assert.rejects(h.app.services.purchases.prepareHandoff({ operationId: purchase.id, token: purchase.token }), clientRefusal('invalid_state'));
+  assert.equal(node.reads.length, 3);
   const rows = databaseRows(h.app.db);
   await h.restart();
   const reads = node.reads.length;
@@ -144,4 +151,5 @@ test('a restart after a buyer session bound and before any effect sends and writ
   assert.deepEqual(origins.filter((origin) => ![NODE_ORIGIN, h.chain.url, h.directory.url].includes(origin)), [], 'no seller request');
   await assert.rejects(h.app.services.purchases.prepareHandoff({ operationId: purchase.id, token: purchase.token }), clientRefusal('invalid_state'));
   assert.equal(node.reads.length - reads, 2, 'the next action bound a new session and checked authority');
+  assert.equal(databaseRows(h.app.db), rows);
 });
