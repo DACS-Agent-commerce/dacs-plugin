@@ -167,7 +167,7 @@ function requestFor(buyer, alternate) {
 // A node double signs the wallet's planned transaction with the four SDK edits.
 // The two fees are safe whole-DEM integers. Their OS values are 25
 // digits, their sum uses 26, gas and three storage chunks each use 10, and additional fee uses 1.
-function signingNode(buyer, nonce) {
+function signingNode(buyer, nonce, acceptBroadcast) {
   return class {
     connectWallet() {}
     getAddress() { return buyer.address; }
@@ -192,11 +192,15 @@ function signingNode(buyer, nonce) {
       return tx;
     }
     confirm(transaction) { return { result: 200, response: { data: { transaction, valid: true } } }; }
+    broadcast() {
+      if (!acceptBroadcast) throw new Error('leave the issued record pending');
+      return { result: 200 };
+    }
   };
 }
 
-/** Captures a real wallet plan before egress, including the six approval amounts. */
-export async function largeAgreement(alternate) {
+/** Captures a pending wallet plan, or completes a simulated send through the supplied journal. */
+export async function largeAgreement(alternate, journal) {
   const buyer = party('buyer'), request = requestFor(buyer, alternate);
   const { nonce, data } = request.transaction.content, { networkBinding } = data[1].metadata;
   const origin = 'https://portal.invalid', saved = globalThis.fetch, location = globalThis.location;
@@ -205,12 +209,23 @@ export async function largeAgreement(alternate) {
     globalThis.location = { origin };
     const { chainIdentity, bindingId, network, bindingVersion, settlementPublication } = networkBinding;
     globalThis.fetch = async () => Response.json({ binding: { chainIdentity, bindingId, network, bindingVersion } });
-    const session = createSdkWalletSession({ DemosCtor: signingNode(buyer, nonce), validateMnemonic: () => true, approve: () => true,
+    const session = createSdkWalletSession({ DemosCtor: signingNode(buyer, nonce, Boolean(journal)), validateMnemonic: () => true, approve: () => true,
       transactionTransport: { network, profile: request.profile, transportBinding: networkBinding, ...(settlementPublication ? { settlementPublication } : {}),
         rpcUrl: origin + '/portal/api/devnet-native-wallet-rpc', bindingUrl: origin + '/portal/api/devnet-native-wallet-binding' },
-      anchorJournal: { withWalletLock: (_, run) => run(), get: () => undefined, put: (_, issued) => { record = issued; } } });
+      anchorJournal: {
+        withWalletLock: (lane, run) => journal ? journal.withWalletLock(lane, run) : run(),
+        get: lane => journal?.get(lane),
+        put(lane, issued) {
+          if (issued.stage === 'broadcast-started') record = issued;
+          return journal?.put(lane, issued);
+        },
+      } });
     await session.importMnemonic('fixture');
     const result = await session.request({ method: 'sendTransaction', params: [request] });
+    if (journal) {
+      assert.equal(result.success, true, JSON.stringify(result.error));
+      assert.equal(result.data.status, 'broadcast_accepted');
+    }
     assert.ok(record, JSON.stringify(result));
     assert.equal(record.stage, 'broadcast-started');
     assert.deepEqual(record.approved.debit, { storageFeeOs: os(3), gasOs: os(1), networkFeeOs: os(max), rpcFeeOs: os(max),

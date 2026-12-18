@@ -4,10 +4,14 @@
 // option, the Agreement challenge scope and the wallet bridge subpath.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync, realpathSync } from 'node:fs';
+import { mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { TP1_APPROVED_IDENTITY_RECORD } from '@kynesyslabs/dacs/wire';
 import * as client from '@kynesyslabs/dacs-client';
+import { loadConfig, ConfigError } from '../src/config.mjs';
+import { createApp } from '../src/app.mjs';
 import { createRefusalObject, readActivationSeams } from '../src/sdk/activation-seams.mjs';
 
 const ROOT_URL = import.meta.resolve('@kynesyslabs/dacs-client');
@@ -148,7 +152,7 @@ test('the installed wallet bridge subpath resolves from the SDK archive and expo
   assert.equal(typeof bridge.createPurchaseWalletBridge, 'function');
 });
 
-test('each fixed SDK part refuses by its plain label when omitted', async () => {
+test('each fixed SDK part refuses by its plain label when omitted', async t => {
   const recorderNamespace = await import('@kynesyslabs/dacs-client/purchase/evidence-recorder');
   const bridgeNamespace = await import('@kynesyslabs/dacs-client/purchase/wallet-bridge');
   const options = { recorderNamespace, bridgeNamespace };
@@ -162,5 +166,29 @@ test('each fixed SDK part refuses by its plain label when omitted', async () => 
     assert.deepEqual(missing, [{ part, name }]);
     const refusal = createRefusalObject({ passive: ['status'], active: [], missing: missing[0] });
     assert.throws(() => refusal.status(), { code: 'not_configured', message: `sdk_part_missing: ${part} ${name}` });
+  }
+
+  const dir = mkdtempSync(join(tmpdir(), 'purchase-parts-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const env = { DACS_PUBLIC_ORIGIN: 'https://plugin.example', DACS_OAUTH_COOKIE_KEYS: 'k'.repeat(32),
+    DACS_DATA_DIR: dir, DACS_SDK_PURCHASES: 'on', DACS_CHAIN_RPC_URL: 'https://node.chain.invalid', DACS_CHAIN_NETWORK: 'demos-testnet' };
+  const withoutCeiling = { ...client };
+  delete withoutCeiling.PAID_WRITE_FEE_CEILING_OS;
+  const feeError = { code: 'fee_ceiling_required', message: /^fee_ceiling_required: fee ceiling PAID_WRITE_FEE_CEILING_OS/ };
+  assert.throws(() => loadConfig(env, { clientNamespace: withoutCeiling, recorderNamespace }), feeError);
+  for (const value of ['0', '18 DEM', 18, null, '-1', '01', '1.5']) {
+    const clientNamespace = { ...client, PAID_WRITE_FEE_CEILING_OS: value };
+    assert.throws(() => loadConfig(env, { clientNamespace, recorderNamespace }), feeError);
+    assert.throws(() => loadConfig(env, { clientNamespace }), feeError, 'the fee check comes first');
+  }
+  for (const recorder of [null, {}, { createPurchaseEvidenceRecorder: true }]) {
+    assert.throws(() => loadConfig(env, { recorderNamespace: recorder }),
+      { code: 'sdk_part_missing', message: 'sdk_part_missing: evidence-recorder createPurchaseEvidenceRecorder' });
+  }
+  const config = loadConfig(env, { recorderNamespace });
+  for (const walletBridgeNamespace of [null, {}, { createPurchaseWalletBridge: true }]) {
+    await assert.rejects(createApp({ config, recorderNamespace, walletBridgeNamespace }),
+      error => error instanceof ConfigError && error.code === 'wallet_bridge_unavailable' && error.message.includes('createPurchaseWalletBridge'));
+    assert.deepEqual(readdirSync(dir), [], 'no database file');
   }
 });

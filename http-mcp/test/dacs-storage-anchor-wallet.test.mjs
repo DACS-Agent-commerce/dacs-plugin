@@ -92,26 +92,42 @@ test("the refreshed wallet's largest supported issued records are kept exactly b
     journal.close();
     rmSync(dir, { recursive: true, force: true });
   });
+  const keyFor = lane => 'sr2/wallet/' + lane;
   for (const alternate of [false, true]) {
-    const { record } = await largeAgreement(alternate);
-    const accepted = { ...record, stage: 'broadcast-accepted' };
+    const writes = [];
+    const { record } = await largeAgreement(alternate, {
+      withWalletLock: (lane, run) => journal.withWalletLock(keyFor(lane), run),
+      get: lane => journal.get(keyFor(lane)),
+      async put(lane, issued) {
+        const key = keyFor(lane);
+        await journal.put(key, issued);
+        writes.push({ lane, issued: clone(issued), retained: await journal.get(key) });
+      },
+    });
+    assert.deepEqual(writes.map(write => write.issued.stage), ['broadcast-started', 'broadcast-accepted']);
+    const accepted = writes[1].issued;
+    assert.deepEqual(accepted, { ...record, stage: 'broadcast-accepted' });
     const finished = finishedRecord(record);
-    const key = 'sr2/wallet/' + record.lane;
+    const key = keyFor(record.lane);
     assert.equal(bytes(record), alternate ? 227226 : 539360);
     assert.equal(bytes(accepted), bytes(record) + 1);
+    assert.equal(bytes(accepted) + wrapper, alternate ? 227472 : maximum);
     assert.equal(bytes(finished), alternate ? 228980 : 541099);
+    assert.equal(bytes(finished) - bytes(record), alternate ? headroom : 1739);
     assert.ok(bytes(finished) - bytes(record) <= headroom);
-    for (const issued of [record, accepted]) {
+    for (const { lane, issued, retained } of writes) {
+      assert.equal(lane, issued.lane);
+      assert.deepEqual(retained, issued);
+      assert.ok(bytes(issued) <= maxValueBytes);
       const body = { token: 'x'.repeat(43), op: 'put', lane: issued.lane, record: issued };
       assert.equal(bytes(body), bytes(issued) + wrapper);
       assert.ok(bytes(body) <= maximum);
     }
     await journal.withWalletLock(key, async () => {
-      for (const value of [record, accepted, finished]) {
-        assert.ok(bytes(value) <= maxValueBytes);
-        await journal.put(key, value);
-        assert.deepEqual(await journal.get(key), value);
-      }
+      assert.deepEqual(await journal.get(key), accepted);
+      assert.ok(bytes(finished) <= maxValueBytes);
+      await journal.put(key, finished);
+      assert.deepEqual(await journal.get(key), finished);
     });
   }
 });
