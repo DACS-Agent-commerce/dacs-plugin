@@ -1,6 +1,7 @@
 // Environment configuration. Every live dependency is optional and reported as
 // explicitly unconfigured rather than silently replaced by a fixture.
 import { join } from 'node:path';
+import { TP1_APPROVED_IDENTITY_RECORD } from '@kynesyslabs/dacs/wire';
 import { SwitchFileError, loadSwitchFiles } from './switch-files.mjs';
 import { readActivationSeams } from './sdk/activation-seams.mjs';
 
@@ -110,15 +111,33 @@ function parseSwitches(env, { from = -Infinity, before = null } = {}) {
   return out;
 }
 
-// DACS_SDK_PURCHASES=on needs every named SDK purchase part in the client
-// namespace, and stays refused until the whole switch-on path is validated:
-// the client's passive reader and stop seam, its fee-ceiling and wallet-handoff
-// members and its HTTPS seller client have no fixed public names yet, so they
-// cannot be looked up here.
+// DACS_SDK_PURCHASES=on needs every SDK purchase part that has a fixed public
+// name: today the evidence recorder in its package subpath. The fee ceiling and
+// the wallet bridge are checked by createApp before it opens the database, and
+// the client's own purchase hold still refuses every purchase action.
 function requireSdkPurchaseParts(clientNamespace, recorderNamespace) {
   const [missing] = readActivationSeams(clientNamespace, { recorderNamespace }).missing;
   if (missing) throw new ConfigError(`sdk_part_missing: ${missing.part} ${missing.name}`, 'sdk_part_missing');
-  throw new ConfigError('switch_on_not_validated: DACS_SDK_PURCHASES=on is refused until the SDK purchase path is validated on the installed client', 'switch_on_not_validated');
+}
+
+// The testnet pin announces the SDK record's testnet to the embedded wallet, so it runs only with SDK purchases on,
+// over an https root node URL (no path or query) and that network named explicitly.
+function requireTp1WalletSettings(env, sdkPurchases, chainRpcUrl) {
+  if (sdkPurchases !== 'on') throw new ConfigError('DACS_EMBEDDED_WALLET_WRITES=testnet-tp1 requires DACS_SDK_PURCHASES=on');
+  if (!isRemoteHttps(chainRpcUrl) || new URL(chainRpcUrl).pathname !== '/' || new URL(chainRpcUrl).search) {
+    throw new ConfigError('DACS_EMBEDDED_WALLET_WRITES=testnet-tp1 requires DACS_CHAIN_RPC_URL to be an https, non-loopback root with no path or query', 'tp1_local_binding_invalid');
+  }
+  if (env.DACS_CHAIN_NETWORK !== TP1_APPROVED_IDENTITY_RECORD.network) {
+    throw new ConfigError(`DACS_EMBEDDED_WALLET_WRITES=testnet-tp1 requires DACS_CHAIN_NETWORK=${TP1_APPROVED_IDENTITY_RECORD.network}`, 'tp1_local_binding_invalid');
+  }
+  if (env.DACS_EMBEDDED_WALLET_GITHUB_API_ORIGIN) throw new ConfigError('DACS_EMBEDDED_WALLET_GITHUB_API_ORIGIN applies only to the simulated-loopback profile');
+}
+
+// SDK purchases run only on the network of the SDK's approved TP-1 record, named explicitly.
+function requireSdkPurchasesNetwork(network) {
+  if (network !== TP1_APPROVED_IDENTITY_RECORD.network) {
+    throw new ConfigError(`sdk_purchases_network_invalid: DACS_SDK_PURCHASES=on needs DACS_CHAIN_NETWORK=${TP1_APPROVED_IDENTITY_RECORD.network}`, 'sdk_purchases_network_invalid');
+  }
 }
 
 // The second argument's `clientNamespace` is for tests only: it stands in for
@@ -219,8 +238,13 @@ export function loadConfig(env = process.env, { clientNamespace, recorderNamespa
   // the held state with the configured (non-loopback, https) chain and an
   // explicit network label. Un-holding needs a reviewed source change after
   // the security review and live gates, never a setting.
+  //
+  // "testnet-tp1" announces the testnet pin to the embedded wallet
+  // (src/portal/tp1-authority.mjs): the wallet signs and relays only while the
+  // server's unsigned authority reading equals its own copy of the SDK's
+  // approved record. It needs SDK purchases on (requireTp1WalletSettings).
   const embeddedWalletWrites = env.DACS_EMBEDDED_WALLET_WRITES || 'off';
-  if (!['off', 'simulated-loopback', 'testnet-held'].includes(embeddedWalletWrites)) throw new ConfigError('DACS_EMBEDDED_WALLET_WRITES must be off, simulated-loopback or testnet-held');
+  if (!['off', 'simulated-loopback', 'testnet-held', 'testnet-tp1'].includes(embeddedWalletWrites)) throw new ConfigError('DACS_EMBEDDED_WALLET_WRITES must be off, simulated-loopback, testnet-held or testnet-tp1');
   let embeddedWallet = { writes: 'off', githubApiOrigin: null };
   let embeddedWalletTestnet = { profile: 'off' };
   if (embeddedWalletWrites === 'testnet-held') {
@@ -244,11 +268,16 @@ export function loadConfig(env = process.env, { clientNamespace, recorderNamespa
     }
     embeddedWallet = { writes: 'simulated-loopback', githubApiOrigin };
   }
+  if (embeddedWalletWrites === 'testnet-tp1') {
+    requireTp1WalletSettings(env, switches.sdkPurchases, chainRpcUrl);
+    embeddedWallet = { writes: 'testnet-tp1', githubApiOrigin: null };
+  }
 
   // SDK purchases read the chain from a remote node over https only.
   if (switches.sdkPurchases === 'on') {
     if (!isRemoteHttps(chainRpcUrl)) throw new ConfigError('DACS_SDK_PURCHASES=on requires an https, non-loopback DACS_CHAIN_RPC_URL');
     requireSdkPurchaseParts(clientNamespace, recorderNamespace);
+    requireSdkPurchasesNetwork(env.DACS_CHAIN_NETWORK);
   }
 
   const chainNetwork = env.DACS_CHAIN_NETWORK || 'demos-testnet';

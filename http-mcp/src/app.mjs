@@ -5,8 +5,8 @@
 //   *    /portal/*                                trusted wallet signing portal
 //   POST /mcp                                     MCP Streamable HTTP (2025 stateless + 2026 per-request)
 //
-// SDK purchases (DACS_SDK_PURCHASES) are off in every shipped configuration:
-// loadConfig refuses `on` until the switch-on path is validated. With the switch
+// SDK purchases (DACS_SDK_PURCHASES) are off by default and in a deployment
+// (docs/SWITCHES.md). With the switch
 // off the app builds no purchase service, wallet relay, seller transport or
 // listing verifier. Routes and tools get a refusal object with the client
 // purchase service's member names: its passive readers (views, status,
@@ -15,15 +15,19 @@
 // with reason sdk_purchases_off. Directory search, accounts, identity reads and
 // identity actions work as usual. The chain reader has only the identity read.
 //
-// A configuration with the switch on (test fixtures only) gets the switch-on
-// composition in src/sdk/switch-on.mjs: the startup TP-1 binding, one set of
-// client purchase objects per buyer session, and, with DACS_INTENT_APPROVAL on,
-// the Agreement CREATE delivery and its challenge, claim and pass routes, which
-// read KILL on every call and share the portal's relay capability store. Its
-// chain reader adds the client's public testnet reads, pinned to the SDK
-// record's chain identity. The native wallet relay stays unmounted: it needs a
-// server-held buyer key. The composition's process descriptor is returned as
-// `services.switchOn`.
+// With the switch on, the server bin builds the app through
+// src/sdk/enabled-bin-startup.mjs, and it gets the switch-on composition in
+// src/sdk/switch-on.mjs: the startup TP-1 binding, one set of client purchase
+// objects per buyer session, and, with DACS_INTENT_APPROVAL on, the Agreement
+// CREATE delivery and its challenge, claim and pass routes, which read KILL on
+// every call and share the portal's relay capability store. The client's own
+// purchase hold still refuses every purchase action. Its chain reader adds the
+// client's public testnet reads, pinned to the SDK record's chain identity. The
+// native wallet relay stays unmounted until a relay that needs no server-held
+// buyer key is mounted. The composition's process descriptor is returned as
+// `services.switchOn`. With DACS_EMBEDDED_WALLET_WRITES=testnet-tp1 it also
+// serves GET /portal/api/tp1/authority, the embedded wallet's unsigned
+// authority reading, observed afresh over the composition's one node connection.
 import express from 'express';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomBytes } from 'node:crypto';
@@ -33,6 +37,8 @@ import { hostHeaderValidation, originValidation } from '@modelcontextprotocol/ex
 import { TP1_APPROVED_IDENTITY_RECORD } from '@kynesyslabs/dacs/wire';
 import { createCoordinateStore, createDirectoryClient, SDK_PROVENANCE } from '@kynesyslabs/dacs-client';
 import { createDemosPublicChainReader } from '@kynesyslabs/dacs-client/substrate/demos';
+import { createNodeObserver } from '@kynesyslabs/dacs-client/node-wallet';
+import { TP1_IDENTITY_RECORD_DIGEST } from '../public/portal/tp1-identity-record.mjs';
 import { openDatabase } from './store/database.mjs';
 import { createAccountService } from './accounts.mjs';
 import { createChallengeService } from './wallet/challenges.mjs';
@@ -40,8 +46,9 @@ import { createOperationStore } from './operations.mjs';
 import { createDemosChainReader } from './sdk/chain-reader.mjs';
 import { createPurchasesOff, LISTING_VERIFICATION_OFF } from './sdk/activation-seams.mjs';
 import { composeSdkPurchasesOn, preflightSwitchOn, releasePreparedOwner } from './sdk/switch-on.mjs';
-import { createStopFileCheckSync } from './stop-file.mjs';
+import { createStopFileCheck, createStopFileCheckSync } from './stop-file.mjs';
 import { createAgreementCreateRouter } from './portal/agreement-create-routes.mjs';
+import { TP1_AUTHORITY_MAX_AGE_MS, createTp1AuthorityRouter, createTp1ProcessReader } from './portal/tp1-authority.mjs';
 import { createStartIntents } from './portal/start-intent.mjs';
 import { createLegacyPublicationService } from './legacy-publications.mjs';
 import { createSellerIdentityReader } from './seller-identities.mjs';
@@ -66,6 +73,8 @@ function serverSecret(db, name) {
 
 // Options of the in-process Agreement brokers this app no longer composes.
 const REMOVED_BROKER_OPTIONS = Object.freeze(['dacsProtocol', 'nativeWalletTransport', 'devnetAgreementTransport', 'offlineAgreementBroker']);
+// Testnet authority reads a client address may make per minute; the embedded wallet reads it before its signatures.
+const TP1_AUTHORITY_READS_PER_MINUTE = 240;
 
 /**
  * Builds the app for `config`: the Express `app`, an async `close`, the
@@ -78,7 +87,9 @@ const REMOVED_BROKER_OPTIONS = Object.freeze(['dacsProtocol', 'nativeWalletTrans
  * two router constructors for a direct test of the switch-on wiring, and
  * `purchaseClientNamespace` (the client root's purchase factories and fee
  * ceiling) and `walletBridgeNamespace` (the wallet bridge subpath) replace the
- * installed client's for it. In either
+ * installed client's for it. `nodeObserverFactory` (the client's
+ * createNodeObserver by default) builds the testnet authority route's node
+ * observer over the composition's node connection. In either
  * composition it first rejects Tp1RecordCopyDrift when the browser's TP-1
  * record copy differs from the SDK's (src/tp1-record-copy.mjs). Rejects
  * TypeError before opening the database for a removed broker option or for
@@ -98,7 +109,8 @@ export async function createApp(options) {
 
 async function assembleApp(options) {
   const { config, fetchImpl = globalThis.fetch, now = () => Date.now(), logger = createLogger({ level: config.logLevel }), preparedOwner = null, recorderNamespace = null,
-    listingVerifierFactory, routerFactories = { portal: createPortalRouter, agreementCreate: createAgreementCreateRouter }, purchaseClientNamespace, walletBridgeNamespace } = options;
+    listingVerifierFactory, routerFactories = { portal: createPortalRouter, agreementCreate: createAgreementCreateRouter }, purchaseClientNamespace, walletBridgeNamespace,
+    nodeObserverFactory = createNodeObserver } = options;
   assertTp1RecordCopy();
   const removed = REMOVED_BROKER_OPTIONS.filter((name) => Object.hasOwn(options, name));
   if (removed.length > 0) throw new TypeError(`createApp takes no ${removed.join(', ')}: the client's Agreement CREATE goes only to the CREATE delivery`);
@@ -253,12 +265,21 @@ async function assembleApp(options) {
   // The routers' options; with the switch on, both hold the composition's one relay capability store.
   const routeInputs = Object.freeze({
     portal: Object.freeze({ config, db, authServer, accounts, challenges, purchases, identityActions, sellerIdentities, linkSecret, logger,
+      stopped: createStopFileCheck({ dataDir: config.dataDir, logger }),
       authenticateProbeBearer: async (header) => verifyBearerToken(header, { verifier: await getVerifier(), resourceMetadataUrl: prmUrl }), chain, fetchImpl, now,
       timeline: purchaseSteps, startIntents, createDelivery, relayAccess: sdk?.relayAccess ?? null, startupRefusal: sdk?.startupRefusal ?? null }),
     agreementCreate: createDelivery
       ? Object.freeze({ delivery: createDelivery, challenges, purchases, accounts, relayAccess: sdk.relayAccess, starts: startIntents, logger, now })
       : null,
   });
+  // The testnet pin's authority reading: one observer and reader for the process, over the composition's one node
+  // connection, which the composition alone closes. Without a connection the route is absent and the wallet refuses.
+  if (sdk?.owner && config.embeddedWallet.writes === 'testnet-tp1') {
+    const readAuthority = createTp1ProcessReader({ observer: nodeObserverFactory({ owner: sdk.owner, clock: { now } }), record: TP1_APPROVED_IDENTITY_RECORD,
+      recordDigest: TP1_IDENTITY_RECORD_DIGEST, now });
+    app.use(createTp1AuthorityRouter({ config, readAuthority, limiter: createRateLimiter({ limit: TP1_AUTHORITY_READS_PER_MINUTE, windowMs: 60_000, now }), logger,
+      maxAgeMs: TP1_AUTHORITY_MAX_AGE_MS, now }));
+  }
   const portalRouter = routerFactories.portal(routeInputs.portal);
   app.use(portalRouter);
   if (routeInputs.agreementCreate) app.use(routerFactories.agreementCreate(routeInputs.agreementCreate));

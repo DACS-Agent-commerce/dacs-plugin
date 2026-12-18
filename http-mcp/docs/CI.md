@@ -330,13 +330,16 @@ numerous.
 
 The switch-on tests (`test/switch-on-*.test.mjs`, `test/composition-sdk.test.mjs`,
 `test/composition-sessions.test.mjs`) call `createApp` directly with SDK
-purchases on, because `loadConfig` refuses `on`, over a scripted node on an
-`.invalid` origin. The pinned client holds every purchase action, so they check
-the startup binding, the refusals, the buyer sessions and the wiring, never an
-admitted purchase. The pinned client has no evidence-recorder subpath: the
-recorder lookup is tested with a stand-in namespace. Tests that need an
-admitted purchase are listed under "Failing tests not covered by the baseline"
-until a pin admits one.
+purchases on, because they need a scripted node and a hand-built config. The
+node is a double on an `.invalid` origin. The pinned client holds every purchase
+action, so they check the startup binding, the refusals, the buyer sessions and
+the wiring, never an admitted purchase. The pinned client supplies the
+evidence-recorder subpath; the recorder lookup rows that need a missing or
+broken subpath use a stand-in namespace or a module hook.
+`test/sdk-purchases-bin.test.mjs` runs the installed server bin with the switch
+on over a scripted node on real HTTPS at `127.0.0.2`, trusted through
+`NODE_EXTRA_CA_CERTS`. Tests that need an admitted purchase are listed under
+"Failing tests not covered by the baseline" until a pin admits one.
 
 ### Tests owned by the P303 cards
 

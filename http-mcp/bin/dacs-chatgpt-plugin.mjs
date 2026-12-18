@@ -1,9 +1,11 @@
 #!/usr/bin/env node
 // Starts the DACS ChatGPT plugin server. Configuration comes only from the
 // environment (see .env.example); nothing here reads wallet or credential files.
-import { loadConfig, ConfigError } from '../src/config.mjs';
+import { loadConfig } from '../src/config.mjs';
 import { createApp } from '../src/app.mjs';
 import { createLogger } from '../src/util/log.mjs';
+import { createEnabledApp, startupFailure } from '../src/sdk/enabled-bin-startup.mjs';
+import { prepareSwitchOnOwner } from '../src/sdk/switch-on.mjs';
 
 // With SDK purchases on, the evidence recorder comes only from its package subpath, imported once before the
 // configuration is read. A client without that subpath leaves the namespace null, which loadConfig refuses as the
@@ -17,19 +19,26 @@ if (process.env.DACS_SDK_PURCHASES === 'on') {
   }
 }
 
+// A refused setting, node connection or startup check ends the process with one line and status 2, before any
+// listener; any other error keeps its stack. With SDK purchases on, the app is built over the one node connection
+// and the namespace imported above, and resolves only after its bounded startup binding has settled.
 let config;
+let logger;
+let app;
+let close;
 try {
   config = loadConfig(process.env, { recorderNamespace });
+  logger = createLogger({ level: config.logLevel });
+  ({ app, close } = config.sdkPurchases === 'on'
+    ? await createEnabledApp({ config, recorderNamespace, prepareSwitchOnOwner, createApp, logger })
+    : await createApp({ config, logger }));
 } catch (error) {
-  if (error instanceof ConfigError) {
-    process.stderr.write(`configuration error: ${error.message}\n`);
-    process.exit(2);
-  }
-  throw error;
+  const line = startupFailure(error);
+  if (line === null) throw error;
+  process.stderr.write(`${line}\n`);
+  process.exit(2);
 }
 
-const logger = createLogger({ level: config.logLevel });
-const { app, close } = await createApp({ config, logger });
 const server = app.listen(config.port, config.host, () => {
   const address = server.address();
   logger.info('listening', { host: address.address, port: address.port, mcp: config.mcpUrl, authMode: config.authMode });
