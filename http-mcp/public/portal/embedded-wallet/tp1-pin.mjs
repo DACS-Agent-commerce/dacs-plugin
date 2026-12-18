@@ -22,7 +22,7 @@ export const TP1_PIN_REFUSAL_MESSAGE = 'the testnet authority could not be verif
 
 const ANNOUNCED_KEYS = Object.freeze(['authorityUrl', 'bindingUrl', 'chainIdentity', 'network', 'pinVersion', 'profile', 'rpcUrl']);
 const AUTHORITY_KEYS = Object.freeze(['chainIdentity', 'network', 'observedAt', 'pinVersion', 'profile', 'recordDigest']);
-const RELAY_ACCESS_HEADER = 'x-dacs-relay-access';
+export const RELAY_ACCESS_HEADER = 'x-dacs-relay-access';
 const ANNOUNCED_PATHS = Object.freeze({ rpcUrl: '/portal/api/devnet-native-wallet-rpc', bindingUrl: '/portal/api/devnet-native-wallet-binding', authorityUrl: TP1_AUTHORITY_PATH });
 const PAGE_ORIGIN = /^https?:\/\/[^/?#@]+$/;
 const TP1_CODE = /^tp1_[a-z0-9_]{1,59}$/;

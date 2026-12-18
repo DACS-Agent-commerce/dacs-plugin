@@ -46,8 +46,7 @@
 //    refused session that answers every request but connect with its tp1_*
 //    code. An approved one reads the unsigned authority route before every
 //    signature and relay call. Effect signatures are committed before dispatch.
-//    Login and wallet link repeat the final checks without recording a lane.
-//    Transactions and identity writes remain held.
+//    Login and link skip recording. Transactions and identity writes stay held.
 //  - Network: the session's only network is its transport (the simulated
 //    relay, the pinned testnet, or the held testnet label).
 //  - Separately declared dacs-storage-anchor-create requests are offline-only:
@@ -58,14 +57,14 @@
 //    durable journaling, arbitrary normative receipt hashes and purchase/adapter
 //    integration remain held. Existing Listing validation is unchanged.
 
+import { txSignatureText } from './tx-signature.mjs';
+import { TP1_EVIDENCE_MODE, TP1_TRANSPORT_PROFILE, Tp1PinError, createTp1Pin, readTp1Transport } from './tp1-pin.mjs';
 import { canonicalValue, sha256Hex as sha256HexOfText } from './canonical-value.mjs';
 import { createInnerSigner } from './inner-signer.mjs';
 import { createSessionBoundary, connectionDigest } from './session-boundary.mjs';
 import { createStopStateReader } from './stop-state.mjs';
 import { EffectBoundaryRefusal, refuse } from './wallet-fence.mjs';
-import { txSignatureText } from './tx-signature.mjs';
 import { boundedJson } from './bounded-http.mjs';
-import { TP1_EVIDENCE_MODE, TP1_TRANSPORT_PROFILE, Tp1PinError, createTp1Pin, readTp1Transport } from './tp1-pin.mjs';
 
 const ADDRESS = /^0x[0-9a-f]{64}$/;
 const SIGNATURE_HEX = /^(0x)?[0-9a-f]{128}$/;
@@ -1005,6 +1004,7 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
     if (kind === 'pay' || kind === 'create') {
       throw new EmbeddedWalletError('signed_relay_recovery_unavailable', 'Read the retained transaction history. The wallet cannot resend it.');
     }
+    await pin.ensure();
     const spec = messageEffect(effect, transport.pinVersion), { address, boundary } = live;
     if (purpose !== spec.purpose) throw refuse('eb_resume_not_allowed');
     await approved({ method: 'sign', address, message: 'Submit the retained signature for message hash ' + hash });
@@ -1374,20 +1374,18 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
     const plan = await (pin ? tp1AgreementAnchorPlan : source ? devnetAgreementAnchorPlan : storageAnchorPlan)(request, address, transport);
     const expected = pin ? plan.transaction.content.data[1].metadata.networkBinding : transport.transportBinding;
     const chainIdentity = source ? expected.chainIdentity : DACS_STORAGE_ANCHOR_CHAIN_IDENTITY;
-    let binding, lease;
-    async function sourcePhase(body) {
-      const auth = ['bind', 'signature'].includes(body.phase) ? await sourceAuthHeaders(demos, address, pin) : null;
+    let binding,lease;
+    const sourcePhase=async(body)=>{const auth=['bind', 'signature'].includes(body.phase) ? await sourceAuthHeaders(demos, address, pin) : null;
       if (auth) stillCurrent(started);
-      const { httpOk, result } = await postToNetworkBinding(transport.bindingUrl, {
+      const { httpOk, result: v } = await postToNetworkBinding(transport.bindingUrl, {
         headers: { 'content-type': 'application/json', ...auth, ...pin?.relayHeaders() },
         body: JSON.stringify({ ...body, address }), credentials: 'same-origin', redirect: 'error' }, pin, clock);
       stillCurrent(started);
-      if (!httpOk || result.error) throw sourceRefusal(result.error ?? 'network_binding_required', 'fresh source network binding is unavailable');
-      if (pin && body.phase !== 'release' && anchorJson(pin.check(result.binding)) !== anchorJson(expected)) {
+      if (!httpOk || v.error) throw sourceRefusal(v.error ?? 'network_binding_required', 'fresh source network binding is unavailable');
+      if (pin && body.phase !== 'release' && anchorJson(pin.check(v.binding)) !== anchorJson(expected)) {
         throw new EmbeddedWalletError('network_binding_required', 'The Agreement binding changed.');
       }
-      return result;
-    }
+      return v;};
     if (source) {
       const bound = await sourcePhase({ phase: 'bind' });
       if (bound.pending) throw new EmbeddedWalletError('outcome_unknown','an issued source transaction requires readback, never resend');
@@ -1725,7 +1723,7 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
         }
         if (!live) throw new EmbeddedWalletError('locked', 'the wallet is locked');
         // Under a testnet pin nothing is prompted, signed or relayed before the authority reading admits the binding.
-        if (pin && ['sign', 'resumeEffect', 'getWeb2IdentityProofPayload', 'readNativeTransfer', 'sendTransaction'].includes(method)) await pin.ensure();
+        if (pin && ['sign', 'readNativeTransfer'].includes(method)) await pin.ensure();
         if(method === 'readNativeTransfer' && transport?.devnetNative) {
           if(!Array.isArray(params) || params.length !== 1 || !HASH.test(params[0]?.hash ?? '')) throw new EmbeddedWalletError('invalid_params','readNativeTransfer expects the retained public native hash');
           const { httpOk,result }=await postToNetworkBinding(transport.bindingUrl,{ headers:{ 'content-type':'application/json',...pin?.relayHeaders() },credentials:'same-origin',body:JSON.stringify({ phase:'readback',address:live.address,hash:params[0].hash }) }, pin, clock); if(!httpOk)throw new EmbeddedWalletError(result.error ?? 'readback_unavailable','native readback is unavailable; no resend is allowed');

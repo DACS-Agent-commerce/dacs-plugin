@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 
-test('wallet labels and shipped runtime chunks agree with the browser manifest', () => {
+test("the embedded browser runtime is bound to its manifest version: runtime-manifest.json's sdk.version, the shipped runtime chunks and every runtime label in the wallet sources agree; the server's own demosdk dependency is not part of the check", () => {
   const root = new URL('../public/portal/embedded-wallet/', import.meta.url);
   const manifest = JSON.parse(readFileSync(new URL('runtime-manifest.json', root)));
   const version = manifest.sdk.version;

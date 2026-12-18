@@ -34,7 +34,7 @@ test('a final stop withholds dispatch and a duplicate completion keeps its origi
   }
 });
 
-test('empty message and create histories are read only and malformed lanes refuse', async (t) => {
+test("readEffectHistory on a never-signed lane answers the named empty shape and writes nothing", async (t) => {
   const w = await messages(t);
   for (const lane of [w.lane, '["create","purchase"]']) {
     const before = w.indexedDB.committedRecords(lane);
@@ -51,7 +51,7 @@ test('empty message and create histories are read only and malformed lanes refus
   assert.ok(!JSON.stringify(data).includes('bytes'));
 });
 
-test('paired portal signatures and completion without an effect never sign or submit', { skip: chromeSkipReason() || false }, async (t) => {
+test("portal call sites under testnet-tp1: the identity-with-delegation, Agreement-with-anchor, broker-authentication and completion pairs sign nothing and post nothing", { skip: chromeSkipReason() || false }, async (t) => {
   const { page } = await openPortal(t, await testBrowser(t));
   let held = true;
   const posts = [];
@@ -357,9 +357,10 @@ async function wallet(t, kind, { open = true, resume = false, profile = 'testnet
   w.reload = async () => {
     w.session?.lock();
     w.indexedDB = w.indexedDB.restart();
+    w.locks = open ? createFakeLocks() : undefined;
     w.session = module.createSdkWalletSession({ DemosCtor: Recorded, validateMnemonic, transactionTransport,
       approve(prompt) { w.prompts.push(prompt); w.onConsent?.(); return true; }, anchorJournal: w.journal,
-      indexedDB: w.indexedDB, locks: open ? createFakeLocks() : undefined, clock: createFakeClock() });
+      indexedDB: w.indexedDB, locks: w.locks, clock: createFakeClock() });
     await w.session.importMnemonic(mnemonic);
     const sign = w.demos.crypto.sign.bind(w.demos.crypto);
     w.demos.crypto.sign = (...args) => { w.atInner?.(w.tx); return sign(...args); };
@@ -397,7 +398,7 @@ function checkStages(w, result) {
   assert.deepEqual(w.sent, w.signed);
 }
 
-test('native payment commits the approved signed transfer before confirming and broadcasts once', async (t) => {
+test('TP-1 native provider wiring signs, retains and holds a native transaction', async (t) => {
   const w = await wallet(t, 'pay');
   assert.equal((await w.send({})).error.code, 'tp1_effect_context_required');
   checkStages(w, await w.send());
@@ -407,12 +408,42 @@ test('native payment commits the approved signed transfer before confirming and 
   assert.equal(w.inputs.length, 1);
 });
 
-test('Agreement CREATE commits the immutable operation before confirm and journals before broadcast', async (t) => {
+test('TP-1 Agreement CREATE provider wiring commits the signed record before confirm', async (t) => {
   const w = await wallet(t, 'create');
-  const get = w.journal.get;
-  w.journal.get = key => { assert.equal(key, w.nonceLane); w.events.push(get(key)?.stage ?? 'empty'); return get(key); };
+  const { get, put, withWalletLock } = w.journal;
+  const { request } = w.locks;
+  const order = [];
+  let fenced = false, journalLocked = false;
+  w.onConsent = () => order.push('consent');
+  w.locks.request = (name, options, work) => request(name, options, async lock => {
+    if (name !== 'dacs-wallet-effects:' + w.demos.getAddress()) return work(lock);
+    fenced = true;
+    order.push('fence');
+    try { return await work(lock); } finally { fenced = false; }
+  });
+  w.journal.withWalletLock = (key, work) => withWalletLock(key, async () => {
+    assert.equal(key, w.nonceLane);
+    journalLocked = true;
+    try { return await work(); } finally { journalLocked = false; }
+  });
+  function access(key, action) {
+    assert.equal(key, w.nonceLane);
+    assert.ok(fenced && journalLocked, action);
+    order.push(action);
+  }
+  w.journal.get = key => {
+    const row = get(key);
+    access(key, 'read ' + (row?.stage ?? 'empty'));
+    w.events.push(row?.stage ?? 'empty');
+    return row;
+  };
+  w.journal.put = (key, row) => {
+    access(key, 'write ' + row.stage);
+    return put(key, row);
+  };
   const result = await w.send();
   assert.equal(result.success, true, JSON.stringify(result.error));
+  assert.deepEqual(order, ['fence', 'consent', 'fence', 'read empty', 'write broadcast-started', 'read broadcast-started', 'write broadcast-accepted']);
   assert.ok(w.events.includes('empty') && w.events.indexOf('empty') < w.events.indexOf('sign'));
   assert.deepEqual(w.events.slice(-3), ['broadcast-started', 'send', 'release']);
   w.events = w.events.filter(e => !['broadcast-started', 'empty'].includes(e));
@@ -436,7 +467,7 @@ test('transaction consent shows the review hold and only checked payment and bin
   }
 });
 
-test('a retained transaction refuses recovery without binding, signing or transmitting again', async (t) => {
+test('a retained TP-1 signed lane resumes as readback only', async (t) => {
   for (const kind of ['pay', 'create']) {
     const w = await wallet(t, kind, { resume: true });
     w.lost = true;
@@ -456,7 +487,7 @@ test('a retained transaction refuses recovery without binding, signing or transm
   }
 });
 
-test('both existing CREATE transports finish network checks before confirmation and respect the nonce journal', async (t) => {
+test('the existing non-TP-1 CREATE paths make their final `getNetworkInfo` read before `confirmTx`, and perform no node read between confirmation and broadcast', async (t) => {
   for (const profile of ['simulated-loopback', 'devnet-agreement']) {
     const w = await wallet(t, 'create', { profile });
     const previous = { hash: 'retained', nonce: 1, stage: 'broadcast-started' };
@@ -669,15 +700,15 @@ test('a chain already seen active cannot return to bare hash signing', async (t)
 });
 
 test('the signed artifact byte limit is checked before invoking the primitive', async (t) => {
-  for (const offset of [-1, 1]) {
-    const w = await wallet(t, 'pay');
+  for (const kind of ['pay', 'create']) for (const offset of [-1, 0, 1]) {
+    const w = await wallet(t, kind);
     w.atInner = tx => {
       const expected = { ...tx, signature: { type: 'ed25519', data: '0x' + '0'.repeat(128) }, padding: '' };
       tx.padding = 'a'.repeat(MAX_SIGNED_BYTES + offset - Buffer.byteLength(JSON.stringify(expected)));
     };
     await w.send();
-    assert.equal(w.inputs.length, Number(offset < 0));
-    if (offset < 0) assert.equal(w.rows()[0].bytes.length, MAX_SIGNED_BYTES - 1);
+    assert.equal(w.inputs.length, Number(offset <= 0));
+    if (offset <= 0) assert.equal(w.rows()[0].bytes.length, MAX_SIGNED_BYTES + offset);
     else assert.deepEqual(w.rows(), []);
     assert.deepEqual(w.confirms, []);
     w.restore();
@@ -816,3 +847,79 @@ test('a failed journal callback releases the wallet without signing and a fresh 
   assert.equal(await lock(nonceLane, (...args) => args.length), 0);
   assert.equal(w.locks.requests, requests + 1);
 });
+
+for (const kind of ['pay', 'create']) {
+  test(kind + ' refuses an approvalRevision computed from the post-sign projection before the inner signer runs', async (t) => {
+    const w = await wallet(t, kind);
+    const { network, chainIdentity, pinVersion } = w.binding;
+    const { contentHash, envelopeHash } = w.request;
+    function revision(content) {
+      const amountOs = kind === 'pay' ? content.amount : '1000000000';
+      const operation = structuredClone(content.data[1]);
+      if (kind === 'create') delete operation.metadata.networkBinding;
+      const terms = kind === 'create' ? { kind: w.request.kind, operation, contentHash, envelopeHash }
+        : { kind: 'native', amountOs, to: content.to };
+      return digest(canonicalValue({ ...terms, owner: content.from, nonce: content.nonce, network, pinVersion,
+        chainIdentity: content.chainIdentity ?? chainIdentity,
+        debit: { amountOs, gasOs: '1000000000', networkFeeOs: '2000000000', rpcFeeOs: '3000000000',
+          additionalFeeOs: '0', totalOs: String(BigInt(amountOs) + 6000000000n) } }));
+    }
+    const plan = (w.request.transaction ?? w.request).content;
+    const approved = revision(plan);
+    const postSign = revision({ ...plan, chainIdentity: 'different' });
+    assert.notEqual(approved, postSign);
+    let observed;
+    w.atInner = tx => {
+      tx.content.chainIdentity = 'different';
+      observed = revision(tx.content);
+    };
+    const result = await w.send({ operationId: 'purchase', approvalRevision: postSign });
+    assert.equal(observed, postSign);
+    assert.equal(result.error.code, 'eb_inner_content_mismatch');
+    assert.deepEqual(w.inputs, []);
+    assert.deepEqual(w.rows(), []);
+    assert.deepEqual(w.confirms, []);
+    assert.equal(w.sent, undefined);
+    w.atInner = null;
+    w.events.length = 0;
+    checkStages(w, await w.send());
+    assert.equal(w.rows()[0].approvalRevision, approved);
+  });
+
+  test(kind + ' refuses retained valid bare-hash signatures when the node fork fields are missing or malformed', async (t) => {
+    const variants = {
+      missingForks: answer => { delete answer.forks; },
+      malformedForks: answer => { answer.forks = []; },
+      missingDomain: answer => { delete answer.forks.signatureDomain; },
+      malformedDomain: answer => { answer.forks.signatureDomain = null; },
+      missingActivation: answer => { delete answer.forks.signatureDomain.activated; },
+      malformedActivation: answer => { answer.forks.signatureDomain.activated = 0; },
+    };
+    for (const [change, invalidate] of Object.entries(variants)) {
+      const w = await wallet(t, kind);
+      const answer = structuredClone(w.network);
+      w.answer = () => answer;
+      let reads;
+      w.afterSign = () => {
+        reads = w.events.filter(event => event === 'network').length;
+        invalidate(answer);
+      };
+      const result = await w.send();
+      assert.equal(result.error?.code, 'payload_mismatch', change);
+      assert.deepEqual(w.inputs, [w.signed.hash]);
+      const rows = w.rows();
+      assert.deepEqual(rows.map(row => row.kind), ['signed', 'confirm-started', 'confirm-withheld']);
+      const saved = JSON.parse(Buffer.from(rows[0].bytes).toString());
+      assert.deepEqual(saved, w.signed);
+      assert.equal(digest(JSON.stringify(saved.content)), saved.hash);
+      const key = await crypto.subtle.importKey('raw', Buffer.from(w.demos.getAddress().slice(2), 'hex'), 'Ed25519', false, ['verify']);
+      assert.ok(await crypto.subtle.verify('Ed25519', key, Buffer.from(saved.signature.data.slice(2), 'hex'), Buffer.from(saved.hash)));
+      // A later CREATE network check must not mask a missing check of the signed record.
+      assert.equal(w.events.filter(event => event === 'network').length, reads);
+      assert.ok(!w.events.includes('broadcast'));
+      assert.deepEqual(w.confirms, []);
+      assert.equal(w.sent, undefined);
+      w.restore();
+    }
+  });
+}
