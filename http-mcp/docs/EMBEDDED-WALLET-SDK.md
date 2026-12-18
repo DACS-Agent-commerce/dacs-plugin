@@ -37,12 +37,10 @@ and exports are the same as the earlier single-file build; consumers
 (`main.mjs`, `embedded-wallet-bridge.mjs`, tests) import `./demos-runtime.mjs`
 unchanged.
 
-The runtime is a local module graph: the entry plus 9 files in
-`runtime-chunks/` (8 chunks and the built entry chunk; 1,076,532 bytes in
-total with the entry, against about 3.1 MB for the earlier single file). Five
-files load when the entry is imported. Four load only through the SDK's own
-`import()` calls. Every import is a
-relative path inside the graph: no bare package names, URLs or CDN. The
+The runtime consists of `demos-runtime.mjs` and 15 files in `runtime-chunks/`,
+including the built entry chunk. Importing `demos-runtime.mjs` loads nine of
+these files. The SDK loads the other six through its own `import()` calls.
+Every import uses a relative path inside the graph. The
 build refuses externals, and `runtime-manifest.json` lists every file. Unresolvable
 Node builtins pulled in by unrelated SDK features (ZK `snarkjs`/`ffjavascript`,
 `fastfile`, `node-seal`, `falcon-sign`, `ejs`; the SDK itself maps

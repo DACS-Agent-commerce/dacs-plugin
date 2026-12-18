@@ -18,6 +18,7 @@ import { createHash, createPublicKey, verify as edVerify } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { createRequire, registerHooks } from 'node:module';
 import { pathToFileURL } from 'node:url';
+import { RUNTIME_SDK } from '../../scripts/embedded-wallet-runtime.mjs';
 
 export const REQUIRE = process.env.DACS_EMBEDDED_WALLET_REQUIRE === '1';
 
@@ -129,7 +130,7 @@ export function installLoopbackOnlyGuard() {
 }
 
 // ---------------------------------------------------------------------------
-// Installed SDK (public npm @kynesyslabs/demosdk 4.0.20 in wallet-build/).
+// Installed SDK from wallet-build/, checked against the shipped runtime.
 // ---------------------------------------------------------------------------
 const buildDir = new URL('../../wallet-build/', import.meta.url);
 const sdkDir = new URL('node_modules/@kynesyslabs/demosdk/', buildDir);
@@ -161,7 +162,7 @@ export async function loadInstalledSdk() {
   hookSdkResolution();
   const require = createRequire(new URL('package.json', buildDir));
   const version = JSON.parse(readFileSync(new URL('package.json', sdkDir), 'utf8')).version;
-  if (version !== '4.0.20') throw new Error(`expected @kynesyslabs/demosdk 4.0.20, found ${version}`);
+  if (version !== RUNTIME_SDK.version) throw new Error(`expected ${RUNTIME_SDK.name} ${RUNTIME_SDK.version}, found ${version}`);
   const { Demos } = await import(pathToFileURL(require.resolve('@kynesyslabs/demosdk/websdk')).href);
   const { Identities } = await import(new URL('build/abstraction/Identities.js', sdkDir).href);
   const { validateMnemonic: bip39Validate } = await import(pathToFileURL(require.resolve('@scure/bip39')).href);

@@ -22,7 +22,7 @@ An MCP server and a Claude Code plugin for the Demos Network.
   receipts can be anchored.
 
 Testnet is the default and writes are off by default. The server is built on
-`@kynesyslabs/demosdk` 4.0.17 and the official `@modelcontextprotocol/sdk`.
+`@kynesyslabs/demosdk` 4.0.34 and the official `@modelcontextprotocol/sdk`.
 
 > Status: 0.1.0, pre-release. The code has not been externally audited. Use it
 > only with testnet keys until it has been.

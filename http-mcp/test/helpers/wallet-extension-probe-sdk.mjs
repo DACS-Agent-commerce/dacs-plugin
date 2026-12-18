@@ -1,4 +1,4 @@
-// Real bundled SDK 4.0.20 sign() (public/portal/embedded-wallet/demos-runtime.mjs)
+// Real bundled SDK sign() (public/portal/embedded-wallet/demos-runtime.mjs)
 // for the probe tests, offline. Without a node fee quote the SDK derives its own
 // fee from its edits. The fork mode selects its pre- or
 // post-fork serializer, as a node's getNetworkInfo would. Nothing is broadcast.

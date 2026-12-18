@@ -6,6 +6,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import { RUNTIME_LABEL, RUNTIME_SDK, RUNTIME_SDK_LABEL } from '../scripts/embedded-wallet-runtime.mjs';
+import { loadInstalledSdk, SDK_MISSING_REASON } from './helpers/embedded-wallet-flow-fixtures.mjs';
 
 const VERSION = '4.0.34';
 const INTEGRITY = 'sha512-9vuFPerOgnUtxwtlr60nkvBoxbAxceNZe0QyS4RSAsvuCwk93g9khLuSOkrx8h+sAHFGIG/0Eqhrf4qOIFn2EQ==';
@@ -16,6 +17,10 @@ const json = (path) => JSON.parse(read(path));
 test('wallet-build pins exactly demosdk 4.0.34', () => {
   assert.deepEqual(json('../wallet-build/package.json').dependencies, { '@kynesyslabs/demosdk': VERSION, esbuild: '0.25.12' });
   assert.match(read('../wallet-build/build.mjs'), /const EXPECTED = \{ '@kynesyslabs\/demosdk': '4\.0\.34', esbuild: '0\.25\.12' \}/);
+});
+
+test('the wallet flow loads the installed SDK at the pinned version', { skip: SDK_MISSING_REASON ?? false }, async () => {
+  assert.equal((await loadInstalledSdk()).version, VERSION);
 });
 
 test('the lock resolves demosdk 4.0.34 from the registry with its recorded integrity', () => {

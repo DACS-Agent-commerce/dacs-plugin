@@ -174,7 +174,9 @@ test('real shipped graph: closed, local, pinned, content-named, with lazy chunks
   assert.equal(manifest.entry, RUNTIME_ENTRY);
   for (const { path } of manifest.files) if (path !== RUNTIME_ENTRY) assert.match(path, new RegExp(`^${RUNTIME_CHUNK_DIR}/(chunk|entry)-[A-Z0-9]{8}\\.mjs$`), path);
   const { eager, lazy } = runtimeLoadSets(manifest);
-  assert.ok(eager.includes(RUNTIME_ENTRY) && lazy.length > 0, 'eager entry plus lazily loaded chunks');
+  assert.ok(eager.includes(RUNTIME_ENTRY));
+  assert.equal(eager.filter((path) => path !== RUNTIME_ENTRY).length, 9);
+  assert.equal(lazy.length, 6);
   assert.ok(manifest.shippedPackages.includes('@kynesyslabs/demosdk@4.0.34'));
   assert.ok(!manifest.shippedPackages.some((id) => id.startsWith('node-seal@')), 'node-seal code is not shipped');
   for (const id of manifest.shippedPackages) assert.ok(manifest.noticePackages.includes(id), `notices cover ${id}`);
