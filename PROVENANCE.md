@@ -52,7 +52,7 @@ Two small pieces are adapted from other sources.
   - docs and configuration: `http-mcp/README.md` (its "Provenance" section), `http-mcp/docs/CHATGPT-DEVELOPER-MODE.md`, `DEPLOYMENT-CHECKLIST.md`, `OFFLINE-TESTER.md`, `OVERNIGHT-CORE.md`, `OVERNIGHT-UI.md` and `TESTER-DASHBOARD.md` (all under `http-mcp/docs/`), and `http-mcp/.env.example` (the directory origin setting).
 - The `validateListingArtifact` wiring is adapted from an earlier demo, which was our own code.
 
-Files: 772 (verbatim 482, edited 221, changed here 18, added 51).
+Files: 773 (verbatim 482, edited 223, changed here 18, added 50).
 
 | Path | Blob | Disposition |
 | --- | --- | --- |
@@ -749,10 +749,11 @@ Files: 772 (verbatim 482, edited 221, changed here 18, added 51).
 | `stdio-mcp/buyer/package.json` | `141ede8c5235a99b177df90b95d9da00d3e26f75` | edited: from the contributed buyer source (SHA-256 `25625470debb59551bec62bf8efcdbb7b72bcb1b46281630edeb90ab0c3b0d23`); the core SDK by exact registry version instead of a vendored `file:` archive; no server start script and no server dependencies yet; the core's Node range |
 | `stdio-mcp/buyer/package-lock.json` | `a787daf439da0a89fdaa7da8ca4487e182e8d7c0` | added: generated from the core candidate's registry record and sha512 and its dependency records; replaces the contributed lock (SHA-256 `dc56f1455588c9caff03dd507c822bca7a37247c416efe67be27863432628824`); changed here: pin the rebuilt core archive |
 | `stdio-mcp/buyer/src/admission.mjs` | `5417f6a14d14959b0f0a171dd623da661bba43c9` | edited: ported from the earlier buyer runtime (source SHA-256 `4cf82b9355d0d2ae1261a62ab58bd2fbc801499e35940180a924bbf2b8f11f23`). Reword comments, enforce canonical HTTPS, bound streaming reads, retain reader errors and check the saved connection at both effect fences. |
-| `stdio-mcp/buyer/src/directory.mjs` | `75c0bd5a344b8b8b21a0d2fdb2cd1c4aa0c20774` | added: new buyer Directory projection from the approved specification (coordinator sign-off, checks/cleared.tsv row P56.134a) |
+| `stdio-mcp/buyer/src/directory.mjs` | `abc9c563b323df9f031314da70abdfb9f97db856` | edited: combine the buyer projections with bounded Directory reads, required HTTPS origins, coded errors and duplicate evidence |
 | `stdio-mcp/buyer/src/journal.mjs` | `ecd230347b73921db699f335a04a00596594c914` | edited: from the contributed buyer source (SHA-256 `43c31e599cfd66667a21f183a75569b8ac57f2e12c44d476373833e34cd5a414`); one constructor from the keystore path; asynchronous calls; updates under the wallet lock with a nested-update refusal; a strict key schema instead of a secret-name list; one active holder for an outcome that may have left the process; retryable durable writes and an uncertain-commit state; a store with the three engine calls |
 | `stdio-mcp/buyer/test/buyer/admission.test.mjs` | `c8614faf25d6416ef352c495748aaac7e8931476` | edited: ported from the earlier buyer runtime (source SHA-256 `2fafe48ec6a20e88f0be2c86e06e270c6d745e03c036e6ff02aad9da500b854e`). Use reserved hosts, deterministic clocks and a configured live endpoint. Compare the SDK record and check reader limits, causes, repeat reads and saved bindings at both fences. |
-| `stdio-mcp/buyer/test/buyer/directory.test.mjs` | `d40ba20c56a33783bc8d242d291475edbf23c611` | added: new tests for the buyer Directory projection and its input limits |
+| `stdio-mcp/buyer/test/buyer/directory.test.mjs` | `972ac2da203988ec4a97d4231e249c833b6ccb38` | edited: integrate offline client and transport tests with the buyer projection tests and check response limits and duplicate handling |
+| `stdio-mcp/buyer/test/buyer/fixtures/directory-duplicates.mjs` | `94bcca798274b88c6b05e91107929939c1f30d77` | added: matching Directory rows in both orders for contract and observation checks |
 | `stdio-mcp/buyer/test/buyer/fixtures/directory-rows.mjs` | `46a4950628961af87f50693f1e151cef1dd540d1` | added: new Directory row builders based on the stdio Directory test fixtures |
 | `stdio-mcp/buyer/test/buyer/install.test.mjs` | `40a68be89bbfaa16e01ffa08ea39aa95a75860e7` | added: checks the buyer manifest, lock, checker pin and scripts against the approved core candidate; changed here: pin the rebuilt core archive |
 | `stdio-mcp/buyer/test/buyer/journal.test.mjs` | `12d8f7007f831b2a6c05b51043becfac6c75c071` | edited: from the contributed buyer source (SHA-256 `c1edd424d2bc26b9ed23f1fbc2d4b84af84c7eafe0be526b942f39529bc89480`); follows the journal's changes and adds fault, lock, schema and holder tests |
