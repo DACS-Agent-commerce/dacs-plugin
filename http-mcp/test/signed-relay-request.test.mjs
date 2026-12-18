@@ -76,6 +76,10 @@ test('wallet authentication accepts only the exact same-wallet header inside the
   for (const timestamp of ['01', '-1', '+1', '1.0', 'abc', '1'.repeat(17), String(START - 120001), String(START + 120001)]) {
     assert.deepEqual(auth(signHeaders(timestamp)), refused('timestamp_invalid'));
   }
+  const other = generateKeyPairSync('ed25519');
+  const message = Buffer.from(digest(identity + ':' + headers.timestamp));
+  const signature = sign(null, message, other.privateKey).toString('hex');
+  assert.deepEqual(auth({ ...headers, signature }), refused('signature_invalid'));
   assert.deepEqual(auth({ ...headers, signature: 'invalid' }), refused('signature_invalid'));
   assert.deepEqual(auth({ ...headers, timestamp: String(START + 1) }), refused('signature_invalid'));
 });
@@ -220,12 +224,12 @@ async function acceptedCreate(t, postFork, bytes) {
   });
   t.after(() => session.lock());
   const { address: wallet } = await session.create();
-  const request = anchorRequest(wallet, network);
+  let request = anchorRequest(wallet, network);
   if (bytes) {
     const artifact = { artifactType: 'Agreement', body: '', jobId: request.jobId };
     artifact.body += 'a'.repeat(bytes - Buffer.byteLength(canonicalize(artifact)));
     assert.equal(Buffer.byteLength(canonicalize(artifact)), bytes);
-    Object.assign(request, anchorRequest(wallet, network, { artifact }));
+    request = anchorRequest(wallet, network, { artifact });
   }
   const requestBytes = canonicalize(request);
   const answer = await session.request({ method: 'sendTransaction', params: [request] });
@@ -247,6 +251,10 @@ test('payment and create fee checks add the three signed fee members and refuse 
       if (omit) delete c.transaction_fee[omit];
     }));
     assert.deepEqual(withFees({}), ok);
+    const zeroFees = changed(input, (c) => {
+      c.transaction_fee = { network_fee: 0, rpc_fee: 0, additional_fee: 0, rpc_address: null };
+    });
+    assert.deepEqual(compare({ ...zeroFees, feeCeilingOs: '0' }), ok);
     for (const patch of [{ rpc_fee: '6000000001' }, { network_fee: 19 }, { additional_fee: 7 }, { rpc_fee: 19 }]) {
       assert.deepEqual(withFees(patch), refused('fee_refused'));
     }
@@ -339,17 +347,23 @@ test('create comparison accepts the retained request with only the permitted add
       const wrong = changed(input, (c, e) => { e[0].amount = String(other * 1e9); });
       assert.deepEqual(relay.compareCreate(wrong), mismatch);
     }
-    if (bytes === 24576) {
+    if (bytes === 10240 || bytes === 24576) {
       const request = JSON.parse(input.requestBytes);
       const artifact = request.transaction.content.data[1].data;
-      artifact.body += 'a';
-      assert.equal(Buffer.byteLength(canonicalize(artifact)), 24577);
+      // A one-byte increase with no change in string length crosses the fee tier or the cap.
+      artifact.body = 'é' + artifact.body.slice(1);
+      assert.equal(Buffer.byteLength(canonicalize(artifact)), bytes + 1);
       const updated = anchorRequest(input.wallet, request.network, { artifact });
-      const oversized = changed(input, (c, e) => {
+      const larger = changed(input, (c, e) => {
         c.data = updated.transaction.content.data;
         e[1].context.data = { variables: c.data[1], metadata: c.data[1].metadata };
       });
-      assert.deepEqual(relay.compareCreate({ ...oversized, requestBytes: canonicalize(updated) }), mismatch);
+      larger.requestBytes = canonicalize(updated);
+      assert.deepEqual(relay.compareCreate(larger), mismatch);
+      if (bytes === 10240) {
+        const adjusted = changed(larger, (c, e) => { e[0].amount = '2000000000'; });
+        assert.deepEqual(relay.compareCreate(adjusted), ok);
+      }
     }
   }
 });
