@@ -222,14 +222,14 @@ async function acceptedCreate(t, postFork, bytes) {
   const { address: wallet } = await session.create();
   const request = anchorRequest(wallet, network);
   if (bytes) {
-    const artifact = { artifactType: 'Agreement', jobId: request.jobId, body: 'é' };
+    const artifact = { artifactType: 'Agreement', body: '', jobId: request.jobId };
     artifact.body += 'a'.repeat(bytes - Buffer.byteLength(canonicalize(artifact)));
     assert.equal(Buffer.byteLength(canonicalize(artifact)), bytes);
     Object.assign(request, anchorRequest(wallet, network, { artifact }));
   }
   const requestBytes = canonicalize(request);
   const answer = await session.request({ method: 'sendTransaction', params: [request] });
-  assert.equal(answer.success, true, answer.error?.code);
+  assert.equal(answer.success, true, [bytes, answer.error?.code, answer.error?.message].join(' '));
   const [transaction] = chain.record.accepted;
   const { gcr_edits: edits } = transaction.content;
   assert.deepEqual(edits.map((e) => e.type), ['balance', 'storageProgram', 'balance', 'nonce']);
