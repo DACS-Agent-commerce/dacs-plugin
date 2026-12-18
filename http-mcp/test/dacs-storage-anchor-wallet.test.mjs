@@ -1,4 +1,4 @@
-// Source-aware offline compatibility evidence. Real packaged demosdk 4.0.20
+// Source-aware offline compatibility evidence. Real packaged demosdk 4.0.34
 // signing through the unchanged real plugin relay to a test-owned SDK-wire
 // fixture. Approval callbacks here are test adapters; browser proof is separate.
 import test from 'node:test';
@@ -43,7 +43,7 @@ function failed(result, code) {
 }
 
 test('explicit anchor kind: actual SDK signing, independent owner, exact bytes and complete debit; pre/post fork controls', async (t) => {
-  assert.equal(JSON.parse(readFileSync(new URL('../public/portal/embedded-wallet/runtime-manifest.json', import.meta.url))).sdk.version, '4.0.20');
+  assert.equal(JSON.parse(readFileSync(new URL('../public/portal/embedded-wallet/runtime-manifest.json', import.meta.url))).sdk.version, '4.0.34');
   assert.equal(shipped.DACS_STORAGE_ANCHOR_CHAIN_IDENTITY, FIXTURE_IDENTITY);
   for (const postFork of [true, false]) await t.test(postFork ? 'post-fork OS strings' : 'pre-fork whole DEM', async (s) => {
     const w = await setup(s, { fixture: { postFork } });
@@ -244,7 +244,7 @@ test('actual signer alterations cannot issue a payload with hidden debit, storag
     class Altered extends Demos {
       async sign(...args) {
         const signed = await super.sign(...args); change(signed);
-        if (resign) { signed.hash = digest(JSON.stringify(signed.content)); signed.signature = await this.signMessage(signed.hash, { algorithm: 'ed25519' }); }
+        if (resign) { signed.hash = digest(JSON.stringify(signed.content)); signed.signature = await this.signMessage(signed.hash, { algorithm: 'ed25519', raw: true }); }
         return signed;
       }
     }

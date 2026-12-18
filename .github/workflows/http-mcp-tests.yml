@@ -64,9 +64,9 @@ jobs:
           mkdir -p "$sdk_source" "$archive_dir"
           git -C "$sdk_source" init -q
           # Full history: the ancestry check below cannot be answered by a shallow clone.
-          git -C "$sdk_source" fetch https://github.com/DACS-Agent-commerce/dacs-sdk.git bac497604b30ab88a35a8baa93498f649c88b80f
+          git -C "$sdk_source" fetch https://github.com/DACS-Agent-commerce/dacs-sdk.git 82132e5b075ddabbb92767d3525207b15af4f07e
           git -C "$sdk_source" checkout -q --detach FETCH_HEAD
-          test "$(git -C "$sdk_source" rev-parse HEAD)" = "bac497604b30ab88a35a8baa93498f649c88b80f"
+          test "$(git -C "$sdk_source" rev-parse HEAD)" = "82132e5b075ddabbb92767d3525207b15af4f07e"
           # The lockfile names the same SDK source commit as this checkout.
           test "$(node -p "require('./package-lock.json').dacsSdkSourceCommit")" = "$(git -C "$sdk_source" rev-parse HEAD)"
           # The pinned source carries the held transport facade's relay authorization option.
@@ -82,9 +82,8 @@ jobs:
             cd ../dacs-node
             npm pack --json --pack-destination "$archive_dir" > /dev/null
           )
-          # The plugin pins demosdk 4.0.23; the wallet-build root, also checked by --prepare http-mcp, pins 4.0.20.
-          npm pack @kynesyslabs/demosdk@4.0.23 --silent --pack-destination "$archive_dir" > /dev/null
-          npm pack @kynesyslabs/demosdk@4.0.20 --silent --pack-destination "$archive_dir" > /dev/null
+          # Both roots verify the same demosdk archive.
+          npm pack @kynesyslabs/demosdk@4.0.34 --silent --pack-destination "$archive_dir" > /dev/null
       # The candidate gate hashes the source archives and the published wallet SDK
       # against their lockfile pins before any package is placed in the npm cache.
       - name: Validate the SDK input before the http-mcp install
@@ -92,7 +91,7 @@ jobs:
       - name: Seed the SDK archives in a fresh npm cache
         run: |
           for name in dacs dacs-client dacs-node; do
-            npm cache add "$RUNNER_TEMP/http-mcp-sdk-candidate/kynesyslabs-${name}-0.1.0-alpha.0.tgz" --cache "$RUNNER_TEMP/http-mcp-npm-cache"
+            npm cache add "$RUNNER_TEMP/http-mcp-sdk-candidate/kynesyslabs-${name}-0.1.0-alpha.0.1.tgz" --cache "$RUNNER_TEMP/http-mcp-npm-cache"
           done
       - run: npm ci --ignore-scripts --omit=optional --no-audit --no-fund --prefer-offline --cache "$RUNNER_TEMP/http-mcp-npm-cache"
       - name: Validate the SDK input before the wallet-build install

@@ -15,7 +15,7 @@
 //  - one fixed destination (the configured chain RPC), no redirects, timeout,
 //    request and response byte caps, no retry;
 //  - only the SDK calls the embedded wallet makes: nodeCall getNetworkInfo,
-//    getNetworkParameters, getAddressNonce, getTweet, and execute
+//    getNetworkParameters, getAddressNonce, getLastBlockNumber, getTweet, and execute
 //    confirmTx/broadcastTx (native send, identity change and the
 //    storage-program create that publishes a seller listing; the fixture
 //    validates each); anything else is refused with 403;
@@ -40,7 +40,7 @@ export const WALLET_RPC_PATH = '/portal/api/wallet-rpc';
 const SIMULATION_HEADER = 'x-dacs-simulation';
 // A relay capability's form: 32 bytes in unpadded base64url.
 const CAPABILITY_SHAPE = /^[A-Za-z0-9_-]{43}$/;
-const NODE_CALLS = new Set(['getNetworkInfo', 'getNetworkParameters', 'getAddressNonce', 'getTweet']);
+const NODE_CALLS = new Set(['getNetworkInfo', 'getNetworkParameters', 'getAddressNonce', 'getLastBlockNumber', 'getTweet']);
 const EXECUTE_EXTRAS = new Set(['confirmTx', 'broadcastTx']);
 const AUTH_HEADERS = {
   identity: /^(ed25519|falcon|ml-dsa):(0x)?[0-9a-f]*$/i,

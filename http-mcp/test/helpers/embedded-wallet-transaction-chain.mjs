@@ -96,6 +96,8 @@ export async function startSdkChainFixture({ osDenominationActivated = true, net
 
   function nodeCall(message, data) {
     switch (message) {
+      case 'getLastBlockNumber':
+        return blocks.length;
       case 'getNetworkInfo':
         if ('forks' in domain) return { chainId: domain.chainId, ...(domain.forks === undefined ? {} : { forks: domain.forks }) };
         return { chainId: domain.chainId, forks: { osDenomination: { activated: osDenominationActivated },

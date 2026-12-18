@@ -3,7 +3,7 @@
 // live hosts.
 //
 // Contract (docs/EMBEDDED-WALLET-SDK.md):
-//  - DemosCtor is the upstream @kynesyslabs/demosdk 4.0.20 `Demos` class (the
+//  - DemosCtor is the upstream @kynesyslabs/demosdk 4.0.34 `Demos` class (the
 //    browser build is ./demos-runtime.mjs). Its local wallet primitives are
 //    used for every session: newMnemonic, connectWallet(…, {algorithm:"ed25519"}),
 //    getAddress, signMessage, disconnect. Creating, importing and signing
@@ -781,7 +781,8 @@ function anchorEditsMatch(edits, plan, address, postFork, txHash = '') {
 }
 
 function anchorContentMatches(c, plan, debit, address, postFork, txHash = '') {
-  if (!hasKeys(c, [...ANCHOR_CONTENT_FIELDS, 'from_ed25519_address', 'gcr_edits'])) return false;
+  if (!hasKeys(c, [...ANCHOR_CONTENT_FIELDS, 'from_ed25519_address', 'gcr_edits', 'reference_block'])
+    || !Number.isSafeInteger(c.reference_block) || c.reference_block < 0) return false;
   const initial = plan.transaction.content;
   return c.type === 'storageProgram' && c.from === address && c.from_ed25519_address === address && c.to === plan.storageAddress
     && anchorInteger(c.nonce, plan.nonce, Boolean(txHash)) && anchorInteger(c.timestamp, initial.timestamp, Boolean(txHash)) && anchorOs(c.amount, postFork, Boolean(txHash)) === 0n && JSON.stringify(c.data) === plan.data
@@ -804,6 +805,12 @@ async function signWithNetworkAnswer(demos, tx, options) {
   try {
     const signed = await demos.sign(tx, options);
     return { signed, answer: await read };
+  } catch (error) {
+    // The SDK now refuses invalid chain IDs before it returns a signature.
+    if (read && txSignatureText(await read, '') === null) {
+      throw new EmbeddedWalletError('payload_mismatch', 'the node did not establish the signing domain; nothing was sent');
+    }
+    throw error;
   } finally {
     if (own) demos.getNetworkInfo = original; else delete demos.getNetworkInfo;
   }
@@ -909,16 +916,20 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
     }
     // A transaction is authorised by a signature over its hash, or over
     // "demos-tx:v1:<chainId>:<hash>". Message signing never produces either.
-    // The SDK signs the text TextDecoder(TextEncoder(message)), which drops one
-    // leading U+FEFF, so the checks run on that text. A U+FEFF still leading it
-    // would be dropped again by a later decode: refused too.
+    // The SDK preserves a leading U+FEFF. Also refuse transaction forms
+    // seen by verifiers that drop it when decoding the signed bytes.
     const signedText = new TextDecoder().decode(new TextEncoder().encode(message));
-    if (signedText.startsWith('\uFEFF') || TX_HASH_MESSAGE.test(signedText) || signedText.startsWith(TX_DOMAIN_PREFIX)) {
+    // Only the approved DACS protocol formats need the upstream raw signing option.
+    const raw = /^dacs-(?:bundle-presentation|payee-bound-agreement|listing|evidence|composite|finality-commitment):v1:[0-9a-f]{64}$/.test(message)
+      || message.startsWith('dacs-chatgpt-plugin:seller-session-delegation:v1:{')
+      || message.startsWith('dacs-chatgpt-plugin/fixture-sr2-write/v1:dacs3:agreement:');
+    if ((!raw && /^(?:dacs-|demos-l2ps:|l2ps-settlement:|l2ps-im:|demos-web2:|dw2p$)/.test(signedText))
+      || signedText.startsWith('\uFEFF') || TX_HASH_MESSAGE.test(signedText) || signedText.startsWith(TX_DOMAIN_PREFIX)) {
       throw new EmbeddedWalletError('transaction_preimage_refused', 'a transaction hash or transaction signing string is not signed as a message');
     }
     const { address } = live;
     await approved({ method: 'sign', address, message });
-    const signed = await live.demos.signMessage(message, { algorithm: 'ed25519' });
+    const signed = await live.demos.signMessage(message, { algorithm: 'ed25519', raw });
     const signature = String(signed?.data ?? '').toLowerCase();
     if (signed?.type !== 'ed25519' || !SIGNATURE_HEX.test(signature)) {
       throw new EmbeddedWalletError('sdk_error', 'Demos SDK produced an unexpected signature format');
@@ -931,9 +942,9 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
     if (typeof IdentitiesCtor !== 'function') throw new EmbeddedWalletError('not_configured', 'Demos Identities is not available in this runtime');
     if (Array.isArray(params) && params.length) throw new EmbeddedWalletError('invalid_params', 'getWeb2IdentityProofPayload takes no parameters');
     const { address } = live;
-    await approved({ method: 'getWeb2IdentityProofPayload', address, purpose: 'Create the Demos web2 identity proof text (a local signature over "dw2p") for you to publish yourself. Nothing is sent.' });
-    // SDK 4.0.16 Identities.createWeb2ProofPayload signs locally; no RPC.
-    const proof = await new IdentitiesCtor().createWeb2ProofPayload(live.demos);
+    await approved({ method: 'getWeb2IdentityProofPayload', address, purpose: 'Create a legacy Demos proof over "dw2p". It is not bound to a handle and cannot be used on networks requiring bound proofs. Nothing is sent.' });
+    // This parameterless local operation explicitly requests the legacy proof shown above.
+    const proof = await new IdentitiesCtor().createWeb2ProofPayload(live.demos, undefined, { legacy: true });
     if (typeof proof !== 'string' || !proof.startsWith('demos:dw2p:ed25519:')) {
       throw new EmbeddedWalletError('sdk_error', 'Demos SDK produced an unexpected proof format');
     }
@@ -1090,8 +1101,9 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
     let signed, answer;
     try {
       ({ signed, answer } = await signWithNetworkAnswer(demos, structuredClone(tx), { nonce: plan.nonce }));
-    } catch {
+    } catch (error) {
       stillCurrent(started);
+      if (error instanceof EmbeddedWalletError) throw error;
       throw new EmbeddedWalletError('sdk_error', 'the Demos SDK could not sign this transaction; nothing was sent');
     }
     stillCurrent(started);
@@ -1166,7 +1178,7 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
       if(transport.devnetAgreement){lease=await sourcePhase({phase:'signature',binding});binding=lease.binding;}
       let signed, answer;
       try { ({ signed, answer } = await signWithNetworkAnswer(demos, structuredClone(plan.transaction), { nonce: plan.nonce })); }
-      catch { stillCurrent(started); throw new EmbeddedWalletError('sdk_error', 'the SDK could not sign the anchor; nothing was sent'); }
+      catch (error) { stillCurrent(started); if (error instanceof EmbeddedWalletError) throw error; throw new EmbeddedWalletError('sdk_error', 'the SDK could not sign the anchor; nothing was sent'); }
       stillCurrent(started);
       if (demos.rpc_url !== transport.rpcUrl || !anchorContentMatches(signed?.content, plan, debit, address, postFork) || !await anchorSignatureMatches(signed, address, answer, activatedChains)) {
         throw new EmbeddedWalletError('payload_mismatch', 'the signed anchor differs from the approved scope, CREATE, network or debit; nothing was sent');
@@ -1417,7 +1429,7 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
           if (transport) throw new EmbeddedWalletError('unsupported', `${method} is not supported by the embedded wallet`);
           throw new EmbeddedWalletError(
             transactionTransport ? 'unsupported' : 'not_configured',
-            `${method} is not available in the embedded wallet: Demos SDK 4.0.20 sends it through its own network client, so a loopback-only path is not proven. Use the Demos wallet extension.`,
+            `${method} is not available in the embedded wallet: Demos SDK 4.0.34 sends it through its own network client, so a loopback-only path is not proven. Use the Demos wallet extension.`,
           );
         }
         if (!live) throw new EmbeddedWalletError('locked', 'the wallet is locked');

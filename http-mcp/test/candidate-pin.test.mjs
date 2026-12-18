@@ -36,8 +36,8 @@ test('package.json pins the SDK packages to exact candidate versions with no fil
   assert.equal(pkg.bundledDependencies, undefined);
   assert.equal(existsSync(join(PACKAGE_ROOT, 'vendor')), false);
   assert.equal(execFileSync('git', ['ls-files', '*.tgz'], { cwd: REPO_ROOT, encoding: 'utf8' }), '', 'no archive is committed');
-  assert.equal(pkg.dependencies['@kynesyslabs/demosdk'], '4.0.23');
-  assert.equal(pkg.overrides['@kynesyslabs/demosdk'], '4.0.23');
+  assert.equal(pkg.dependencies['@kynesyslabs/demosdk'], '4.0.34');
+  assert.equal(pkg.overrides['@kynesyslabs/demosdk'], '4.0.34');
   assert.equal(pkg.dependencies.viem, '2.57.18');
 
   await t.test('the versions equal the candidate manifest', { skip }, () => {

@@ -31,9 +31,9 @@
     "check:package": "node ./scripts/check-package.mjs"
   },
   "dependencies": {
-    "@kynesyslabs/dacs": "0.1.0-alpha.0",
-    "@kynesyslabs/dacs-client": "0.1.0-alpha.0",
-    "@kynesyslabs/demosdk": "4.0.23",
+    "@kynesyslabs/dacs": "0.1.0-alpha.0.1",
+    "@kynesyslabs/dacs-client": "0.1.0-alpha.0.1",
+    "@kynesyslabs/demosdk": "4.0.34",
     "@modelcontextprotocol/client": "2.2.0",
     "@modelcontextprotocol/core": "2.2.0",
     "@modelcontextprotocol/express": "2.0.1",
@@ -51,7 +51,7 @@
     "playwright-core": "1.56.1"
   },
   "overrides": {
-    "@kynesyslabs/demosdk": "4.0.23"
+    "@kynesyslabs/demosdk": "4.0.34"
   },
   "repository": {
     "type": "git",

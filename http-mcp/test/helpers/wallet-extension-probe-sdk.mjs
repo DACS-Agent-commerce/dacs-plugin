@@ -25,6 +25,7 @@ export async function createSdkWallet() {
   let networkInfo = { chainId: 7, forks: { osDenomination: { activated: true }, signatureDomain: { activated: false } } };
   demos._getNetworkParametersCached = async () => networkParameters;
   demos._isPostForkCached = async () => postFork;
+  demos.getLastBlockNumber = async () => 1;
   demos.getNetworkInfo = async () => networkInfo;
   return {
     address,

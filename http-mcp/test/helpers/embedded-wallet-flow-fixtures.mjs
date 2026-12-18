@@ -274,6 +274,8 @@ export async function startSdkChainFixture({ postFork = true } = {}) {
     switch (message) {
       case 'getAddressNonce':
         return nonces.get(String(data.address).toLowerCase()) ?? 0;
+      case 'getLastBlockNumber':
+        return blocks.length;
       case 'getNetworkInfo':
         return { chainId: 7, forks: { osDenomination: { activated: postFork, activationHeight: 0 }, signatureDomain: { activated: false, activationHeight: 0 } }, chainHead: blocks.length, simulated: true };
       case 'getNetworkParameters':
