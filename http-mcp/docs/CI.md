@@ -326,6 +326,28 @@ seller-disposition payment-path case and 57 other `main-defect` entries.
 The baseline is not a list of the failures in this tree, which are far more
 numerous.
 
+### Auditing deferred tests
+
+The runner's `--events test-events.jsonl` writes one line per file with its exit
+code and pass, failure, skip, todo and cancellation counts for each full title.
+CI uploads this file and runs `node scripts/audit-deferred-passes.mjs test-events.jsonl`
+after the test gate passes. Regenerate the file for each run. It carries no SDK identity.
+
+The baseline is the frozen copy in `test/fixtures/deferred-pass-allowlist-frozen.json`
+with the entries in `deferred-pass-revisions.json` applied in order. The working
+allowlist must match that result. The audit rejects extra entries under current
+or retired registry labels listed in `SEGMENT` in the audit script. Each listed
+test still in the registry needs one failure and a recorded exit. Each removal
+needs one pass. No other outcome for that title is allowed in either case.
+
+- A keeps every row, including the browser tests that stay in all states.
+- B removes some delivery or handoff rows. Their file may exit 1 only if a remaining
+  registry failure explains it and all failures and cancellations are still listed.
+- C removes all eight delivery and handoff rows under the same exit rule.
+- D also removes the optional recovery group, when present.
+- E then removes one or more complete groups of client tests, grouped by file.
+  Without a recovery group, E follows C. Recovery and client removals require exit 0.
+
 ### Switch-on tests at the pinned SDK
 
 The switch-on tests (`test/switch-on-*.test.mjs`, `test/composition-sdk.test.mjs`,

@@ -3,8 +3,14 @@
 // fixture. Approval callbacks here are test adapters; browser proof is separate.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { contentHash, canonicalize, logicalToStorageProgramName } from '@kynesyslabs/dacs';
+import { openDurableWalletJournal } from '@kynesyslabs/dacs-client/wallet/durable-journal';
+import { largeAgreement, finishedRecord } from './helpers/create-evidence-world.mjs';
+import { AGREEMENT_CREATE_JOURNAL_MAX_BYTES as maximum, AGREEMENT_CREATE_FINISH_HEADROOM_BYTES as headroom,
+  AGREEMENT_CREATE_JOURNAL_WRAPPER_BYTES as wrapper } from '../public/portal/agreement-create-limits.mjs';
 import * as shipped from '../public/portal/embedded-wallet/sdk-provider.mjs';
 import { describeRequest } from '../public/portal/embedded-wallet/approval.mjs';
 import { startHarness } from './helpers/harness.mjs';
@@ -41,6 +47,90 @@ function failed(result, code) {
   assert.equal(result.success, false, JSON.stringify(result));
   assert.equal(result.error.code, code, result.error.message);
 }
+
+function recordingJournal() {
+  const journal = memoryAnchorJournal(), puts = [];
+  return { ...journal, puts, put(lane, record) {
+    const write = { lane, record: clone(record) };
+    puts.push(write);
+    journal.put(lane, record);
+    write.retained = journal.get(lane);
+  } };
+}
+
+test('the issued and the sent record of an anchor both keep the approved debit as six exact decimal strings, after the fork and before it', async t => {
+  for (const postFork of [true, false]) await t.test(postFork ? 'post-fork' : 'pre-fork', async s => {
+    const journal = recordingJournal();
+    const w = await setup(s, { journal, fixture: { postFork, networkFee: 2, rpcFee: 3 } });
+    const result = await send(w, w.request());
+    assert.equal(result.success, true, result.error?.message);
+    assert.equal(w.approvals.length, 1);
+    const shown = w.approvals[0].content.debit;
+    const os = dem => String(BigInt(dem) * 1_000_000_000n);
+    assert.deepEqual(journal.puts.map(({ record }) => record.stage), ['broadcast-started', 'broadcast-accepted']);
+    for (const { lane, record, retained } of journal.puts) {
+      assert.equal(record.lane, lane);
+      assert.deepEqual(retained, record);
+      assert.deepEqual(record.approved.debit, {
+        storageFeeOs: '1000000000', gasOs: '1000000000', networkFeeOs: '2000000000',
+        rpcFeeOs: '3000000000', additionalFeeOs: '0', totalOs: '7000000000',
+      });
+      assert.deepEqual(record.approved.debit, {
+        storageFeeOs: os(shown.storageFeeDem), gasOs: os(shown.sdkGasDem), networkFeeOs: os(shown.networkFeeDem),
+        rpcFeeOs: os(shown.rpcFeeDem), additionalFeeOs: os(shown.additionalFeeDem), totalOs: shown.totalOs,
+      });
+    }
+  });
+});
+
+test("the refreshed wallet's largest supported issued records are kept exactly by the bounded journal and fit both journal limits", async t => {
+  const bytes = value => Buffer.byteLength(canonicalize(value));
+  const dir = mkdtempSync(join(tmpdir(), 'anchor-journal-'));
+  const maxValueBytes = maximum + headroom;
+  const journal = openDurableWalletJournal({ path: join(dir, 'wallet.sqlite'), mode: 'create', maxValueBytes });
+  t.after(() => {
+    journal.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const keyFor = lane => 'sr2/wallet/' + lane;
+  for (const alternate of [false, true]) {
+    const writes = [];
+    const { record } = await largeAgreement(alternate, {
+      withWalletLock: (lane, run) => journal.withWalletLock(keyFor(lane), run),
+      get: lane => journal.get(keyFor(lane)),
+      async put(lane, issued) {
+        const key = keyFor(lane);
+        await journal.put(key, issued);
+        writes.push({ lane, issued: clone(issued), retained: await journal.get(key) });
+      },
+    });
+    assert.deepEqual(writes.map(write => write.issued.stage), ['broadcast-started', 'broadcast-accepted']);
+    const accepted = writes[1].issued;
+    assert.deepEqual(accepted, { ...record, stage: 'broadcast-accepted' });
+    const finished = finishedRecord(record);
+    const key = keyFor(record.lane);
+    assert.equal(bytes(record), alternate ? 227226 : 539360);
+    assert.equal(bytes(accepted), bytes(record) + 1);
+    assert.equal(bytes(accepted) + wrapper, alternate ? 227472 : maximum);
+    assert.equal(bytes(finished), alternate ? 228980 : 541099);
+    assert.equal(bytes(finished) - bytes(record), alternate ? headroom : 1739);
+    assert.ok(bytes(finished) - bytes(record) <= headroom);
+    for (const { lane, issued, retained } of writes) {
+      assert.equal(lane, issued.lane);
+      assert.deepEqual(retained, issued);
+      assert.ok(bytes(issued) <= maxValueBytes);
+      const body = { token: 'x'.repeat(43), op: 'put', lane: issued.lane, record: issued };
+      assert.equal(bytes(body), bytes(issued) + wrapper);
+      assert.ok(bytes(body) <= maximum);
+    }
+    await journal.withWalletLock(key, async () => {
+      assert.deepEqual(await journal.get(key), accepted);
+      assert.ok(bytes(finished) <= maxValueBytes);
+      await journal.put(key, finished);
+      assert.deepEqual(await journal.get(key), finished);
+    });
+  }
+});
 
 test('explicit anchor kind: actual SDK signing, independent owner, exact bytes and complete debit; pre/post fork controls', async (t) => {
   assert.equal(JSON.parse(readFileSync(new URL('../public/portal/embedded-wallet/runtime-manifest.json', import.meta.url))).sdk.version, '4.0.20');
@@ -195,7 +285,7 @@ test('browser CF-1 snapshot agrees with the pinned SDK; non-JSON or mutable memb
   await t.test('non-ASCII packaged SDK hash mismatch is held before confirm/send', async (s) => {
     let captured;
     class Capture extends Demos { async sign(...args) { captured = await super.sign(...args); return captured; } }
-    const x = await setup(s, { DemosCtor: Capture });
+    const x = await setup(s, { DemosCtor: Capture, journal: recordingJournal() });
     const value = { artifactType: 'Agreement', jobId: 'offline-sr2-job', text: 'Cafe\u0301 \u{1f680}' };
     const request = x.request({ artifact: value });
     assert.equal(request.contentHash, contentHash(value));
@@ -204,6 +294,7 @@ test('browser CF-1 snapshot agrees with the pinned SDK; non-JSON or mutable memb
     const expectedUtf8Hash = digest(JSON.stringify(captured.content));
     assert.notEqual(captured.hash, expectedUtf8Hash, 'independent UTF-8 digest exposes the upstream mismatch');
     s.diagnostic(`packaged SDK hash ${captured.hash}; independent SHA256 UTF-8 content hash ${expectedUtf8Hash}; payload_mismatch before confirm/broadcast`);
+    assert.deepEqual(x.journal.puts, []);
     assert.equal(captured.content.data[1].data.text, 'Caf\u00e9 \u{1f680}');
     assert.equal(x.chain.record.confirms.length, 0);
     assert.equal(x.chain.record.broadcastAttempts.length, 0);
@@ -219,7 +310,9 @@ test('approval must explicitly accept; locking, changed nonce/network/fees and i
     ['denomination drift', (_r, { chain }) => { chain.faults.postFork = false; return true; }, 'payload_mismatch'],
     ['fee drift', (_r, { chain }) => { chain.faults.networkFee = 12; return true; }, 'payload_mismatch'],
   ]) await t.test(name, async (s) => {
-    const w = await setup(s, { decide }); failed(await send(w, w.request()), code);
+    const w = await setup(s, { decide, journal: recordingJournal() });
+    failed(await send(w, w.request()), code);
+    assert.deepEqual(w.journal.puts, []);
     assert.equal(w.chain.record.broadcastAttempts.length, 0);
     assert.equal(w.chain.record.confirms.length, 0);
   });
@@ -248,8 +341,9 @@ test('actual signer alterations cannot issue a payload with hidden debit, storag
         return signed;
       }
     }
-    const w = await setup(s, { DemosCtor: Altered });
+    const w = await setup(s, { DemosCtor: Altered, journal: recordingJournal() });
     failed(await send(w, w.request()), 'payload_mismatch');
+    assert.deepEqual(w.journal.puts, []);
     assert.equal(w.approvals.length, 1);
     assert.equal(w.chain.record.confirms.length, 0);
     assert.equal(w.chain.record.broadcastAttempts.length, 0);
@@ -283,9 +377,10 @@ test('confirmation retains every approved field, projection and debit; changed r
     ['edit hidden property', (d) => { d.transaction.content.gcr_edits[2].hidden = 'charge'; }],
   ];
   for (const [name, change] of cases) await t.test(name, async (s) => {
-    const w = await setup(s);
+    const w = await setup(s, { journal: recordingJournal() });
     w.chain.faults.confirmation = (response) => change(response.data);
     failed(await send(w, w.request()), 'confirm_rejected');
+    assert.deepEqual(w.journal.puts, []);
     assert.equal(w.approvals.length, 1);
     assert.equal(w.chain.record.confirms.length, 1);
     assert.equal(w.chain.record.broadcastAttempts.length, 0);

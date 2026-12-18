@@ -11,9 +11,11 @@
 import * as installedClient from '@kynesyslabs/dacs-client';
 import { OperationError } from '@kynesyslabs/dacs-client';
 
-// A missing part is named by where it lives: the recorder by its subpath's own name, evidence-recorder.
-const EVIDENCE_RECORDER = Object.freeze({ part: 'evidence-recorder', name: 'createPurchaseEvidenceRecorder', namespace: 'recorder' });
-const NAMED_PARTS = Object.freeze([EVIDENCE_RECORDER]);
+const FEE_CEILING = Object.freeze({ part: 'fee ceiling', name: 'PAID_WRITE_FEE_CEILING_OS' });
+const EVIDENCE_RECORDER = Object.freeze({ part: 'evidence-recorder', name: 'createPurchaseEvidenceRecorder' });
+const WALLET_BRIDGE = Object.freeze({ part: 'wallet bridge', name: 'createPurchaseWalletBridge' });
+const isFactory = value => typeof value === 'function';
+const isPositiveOs = value => typeof value === 'string' && /^[1-9][0-9]*$/.test(value);
 // The client's passive purchase reader has no fixed public name, so a refusal names its part alone.
 const PASSIVE_READER = Object.freeze({ part: 'P19' });
 // The client purchase service's passive readers, as its createPurchaseService documentation lists them, and its
@@ -23,19 +25,23 @@ export const PURCHASE_SERVICE_ACTIVE = Object.freeze(['prepare', 'issueApprovalC
   'reportWalletResult', 'cancel', 'agreementIdentity', 'agreementPlan', 'agreementSubmit', 'completionRequest', 'completionCountersign', 'protocolRecheck']);
 
 /**
- * Reads the named SDK purchase parts: root parts from `rootNamespace` (the
- * installed client by default) and the evidence recorder from
- * `recorderNamespace`, its subpath's namespace or null when the subpath is
- * absent. Returns a frozen `{ evidenceRecorderFactory, missing }`: the
- * evidence recorder factory or null, and the `{ part, name }` of each named
- * part that is not a function in its namespace.
+ * The root supplies the fee ceiling. Factories belong to their own subpaths.
+ * Config omits bridgeNamespace. The app supplies it, using null when the
+ * subpath is unavailable, so only the app checks the bridge.
  */
-export function readActivationSeams(rootNamespace = installedClient, { recorderNamespace = null } = {}) {
-  const namespaces = { root: rootNamespace, recorder: recorderNamespace ?? {} };
-  const present = ({ name, namespace }) => typeof namespaces[namespace][name] === 'function';
+export function readActivationSeams(rootNamespace = installedClient, { recorderNamespace, bridgeNamespace } = {}) {
+  const missing = [];
+  function read(namespace, part, valid) {
+    const value = namespace?.[part.name];
+    if (valid(value)) return value;
+    missing.push(part);
+    return null;
+  }
   return Object.freeze({
-    evidenceRecorderFactory: present(EVIDENCE_RECORDER) ? namespaces.recorder[EVIDENCE_RECORDER.name] : null,
-    missing: Object.freeze(NAMED_PARTS.filter((part) => !present(part)).map(({ part, name }) => Object.freeze({ part, name }))),
+    feeCeilingOs: read(rootNamespace, FEE_CEILING, isPositiveOs),
+    evidenceRecorderFactory: read(recorderNamespace, EVIDENCE_RECORDER, isFactory),
+    walletBridgeFactory: bridgeNamespace === undefined ? null : read(bridgeNamespace, WALLET_BRIDGE, isFactory),
+    missing: Object.freeze(missing),
   });
 }
 

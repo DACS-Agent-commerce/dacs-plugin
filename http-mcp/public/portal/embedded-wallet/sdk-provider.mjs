@@ -1190,7 +1190,15 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
       stillCurrent(started);
       // A failed/ambiguous persistence operation prevents sending. Preserve
       // the issued lane even when the broadcast answer is lost or refused.
-      const issued = { lane, stage: 'broadcast-started', nonce: plan.nonce, hash: signed.hash, signedTransaction: structuredClone(signed), approved: { ...structuredClone(plan), storageFeeOs: plan.storageFeeOs.toString() } };
+      const storageFeeOs = plan.storageFeeOs.toString();
+      const approved = {
+        ...structuredClone(plan), storageFeeOs,
+        debit: {
+          storageFeeOs, gasOs: debit.gasOs.toString(), networkFeeOs: debit.networkFeeOs.toString(),
+          rpcFeeOs: debit.rpcFeeOs.toString(), additionalFeeOs: debit.additionalFeeOs.toString(), totalOs: debit.totalOs.toString(),
+        },
+      };
+      const issued = { lane, stage: 'broadcast-started', nonce: plan.nonce, hash: signed.hash, signedTransaction: structuredClone(signed), approved };
       await journal.put(lane, issued);
       const retained = await journal.get(lane);
       if (JSON.stringify(retained) !== JSON.stringify(issued)) throw new EmbeddedWalletError('journal_error', 'the issued anchor was not retained exactly; nothing was sent');

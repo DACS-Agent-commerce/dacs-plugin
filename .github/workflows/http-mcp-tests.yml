@@ -155,5 +155,6 @@ jobs:
           path: |
             http-mcp/test-results.runner.txt
             http-mcp/test-results.jsonl
+            http-mcp/test-events.jsonl
             http-mcp/test-results.jsonl.failures/*.tap
           if-no-files-found: warn

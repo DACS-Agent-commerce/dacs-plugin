@@ -40,8 +40,6 @@ const TP1_CODE = /^tp1_[a-z0-9_]{1,59}$/;
 const LOCAL_BINDING_INVALID = 'tp1_local_binding_invalid';
 // Node connections prepared before createApp, each with the configuration object it was prepared for.
 const preparedOwners = new WeakMap();
-// A fee ceiling as the client takes it: a positive decimal OS amount.
-const POSITIVE_OS_AMOUNT = /^[1-9][0-9]*$/;
 // The operation fields a wallet bridge is bound to; the client reads each from every operation.
 const BINDING_FIELDS = Object.freeze(['id', 'accountId', 'wallet', 'jobId']);
 // The shipped wallet context: none. No buyer-wallet journal or Agreement source capability is admitted yet.
@@ -65,10 +63,11 @@ export async function resolveWalletBridgeFactory({ walletBridgeNamespace } = {})
       namespace = null;
     }
   }
-  if (typeof namespace?.createPurchaseWalletBridge !== 'function') {
+  const { walletBridgeFactory } = readActivationSeams(null, { bridgeNamespace: namespace });
+  if (!walletBridgeFactory) {
     throw new ConfigError('wallet_bridge_unavailable: the installed client has no wallet bridge subpath with createPurchaseWalletBridge', 'wallet_bridge_unavailable');
   }
-  return namespace.createPurchaseWalletBridge;
+  return walletBridgeFactory;
 }
 
 /**
@@ -84,8 +83,8 @@ export async function preflightSwitchOn({ config, purchaseClientNamespace = inst
   if (config.chain.network !== TP1_APPROVED_IDENTITY_RECORD.network) {
     throw new ConfigError(`invalid_configuration: DACS_CHAIN_NETWORK must be ${TP1_APPROVED_IDENTITY_RECORD.network}, the approved record's network`, 'invalid_configuration');
   }
-  const feeCeilingOs = purchaseClientNamespace.PAID_WRITE_FEE_CEILING_OS;
-  if (typeof feeCeilingOs !== 'string' || !POSITIVE_OS_AMOUNT.test(feeCeilingOs)) {
+  const { feeCeilingOs } = readActivationSeams(purchaseClientNamespace);
+  if (!feeCeilingOs) {
     throw feeCeilingRequired('the installed client exports no positive decimal PAID_WRITE_FEE_CEILING_OS');
   }
   const createPurchaseWalletBridge = await resolveWalletBridgeFactory({ walletBridgeNamespace });
@@ -387,7 +386,7 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
  * rejects before any wallet session or transport exists.
  */
 export async function requireNativeRelayParts({ clientNamespace = installedClient, recorderNamespace } = {}) {
-  if (typeof clientNamespace.PAID_WRITE_FEE_CEILING_OS !== 'string' || !POSITIVE_OS_AMOUNT.test(clientNamespace.PAID_WRITE_FEE_CEILING_OS)) {
+  if (!readActivationSeams(clientNamespace).feeCeilingOs) {
     throw new OperationError('sdk_part_missing', 'sdk_part_missing: client PAID_WRITE_FEE_CEILING_OS');
   }
   let recorder = recorderNamespace;
