@@ -230,6 +230,7 @@ test('Tool refusals return readable strings with bounded seller text, recovery g
     [new OperationError('not_found', 'No purchase'), 'not_found', renderedMessage('No purchase')],
     [new OperationError('profile_not_admitted', 'Held', undefined, { cause: { code: 'runtime_unsupported' } }), 'profile_not_admitted', renderedMessage('Held'), 'runtime_unsupported'],
     [new OperationError('sdk_purchases_off', hostileText), 'sdk_purchases_off', offText],
+    [new OperationError('not_configured', hostileText, { reason: 'sdk_purchases_off' }), 'not_configured', renderedMessage(hostileText)],
     [new AccountError('account_closed', 'Reconnect'), 'account_closed', renderedMessage('Reconnect')],
     [new NotConfiguredError('node'), 'not_configured', renderedMessage('node is not configured on this server')],
     [new OutboundError('invalid', 'bad reply'), 'upstream_invalid', renderedMessage('upstream invalid: bad reply')],

@@ -62,6 +62,7 @@ test('with DACS_SDK_PURCHASES off the app boots, read-only tools answer, and eve
     assert.ok(!answer.isError, `${name}: ${answer.content[0]?.text}`);
   }
   const verification = await tool(h, null, 'get_listing', { listingId: listing.listingId, version: listing.version, seller: listing.seller });
+  assert.equal(verification.message, 'listing verification is off while SDK purchases are off');
   assert.deepEqual([verification.error, verification.details], ['not_configured', { reason: 'sdk_purchases_off' }]);
 
   const before = databaseRows(h.app.db);
