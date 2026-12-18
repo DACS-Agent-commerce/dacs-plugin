@@ -305,6 +305,8 @@ const rail = 'demos-native';
 const ownAddress = paymentEvidenceAddress('job', rail, 2);
 const codeFields = {
   'lastAttempt.outcome': [(p, r, v) => { p.attempts = [{ at: 'fixture', step: 'claim', outcome: v }]; }, (s) => s.protocol.lastAttempt.outcome, 'indeterminate'],
+  // The client notes a refused or unavailable seller context challenge under this step.
+  'lastAttempt.step': [(p, r, v) => { p.attempts = [{ at: 'fixture', step: v, outcome: 'refused' }]; }, (s) => s.protocol.lastAttempt.step, 'context-challenge'],
   'history[].data.outcome': [(p, r, v) => { r.history = [{ seq: 1, at: 'fixture', type: 'protocol_claim', data: { stage: 'awaiting-claim', outcome: v } }]; }, (s) => s.history[0].data.outcome, 'verified-fixture-native-read'],
   'nativeEvidence.sellerStatus': [(p, r, v) => { p.nativeEvidence.sellerStatus = v; }, (s) => s.protocol.nativeEvidence.sellerStatus, 'payment-evidenced'],
   'nativeEvidence.delivery': [(p, r, v) => { p.nativeEvidence.delivery = v; }, (s) => s.protocol.nativeEvidence.delivery, 'delivery-ready'],
@@ -319,6 +321,7 @@ const otherSettlements = [`demos:${'a'.repeat(64)}`, `evm:1:${'f'.repeat(64)}:0`
 // Code-shaped and near-miss values that a generic "looks like a code" rule would pass.
 const nearMisses = {
   'lastAttempt.outcome': ['HELD', 'present'], 'history[].data.outcome': ['delivered', 'held '],
+  'lastAttempt.step': ['protocol_context-challenge', 'Context-Challenge', 'context-challenge ', 'context_challenge', 'claim'],
   'nativeEvidence.sellerStatus': ['delivered', 'pending'], 'nativeEvidence.delivery': ['verified', 'Delivered'],
   'nativeEvidence.anchorAttempt': ['issued-twice', ['issued-once'], { attempt: 'issued-once' }, JSON.parse(`{"__proto__":{"note":"${injection}"}}`)],
   'nativeEvidence.evidenceAddress': [paymentEvidenceAddress('other-job', rail, 2), `${ownAddress}:resolved`, paymentEvidenceAddress('job', rail, 3)],
