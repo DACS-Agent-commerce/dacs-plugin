@@ -145,9 +145,10 @@ function checkFees(fee, ceiling) {
 const CONTENT_KEYS = ['type', 'from', 'to', 'amount', 'data', 'nonce', 'timestamp', 'transaction_fee'];
 const CREATE_KEYS = [...CONTENT_KEYS, 'network', 'chainIdentity'];
 
-function matchesBase(retained, signed, wallet, keys) {
+function matchesBase(retained, signed, wallet, create) {
+  const keys = create ? CREATE_KEYS : CONTENT_KEYS;
   const added = ['from_ed25519_address', 'gcr_edits'];
-  if (Object.hasOwn(signed, 'custom_charges')) {
+  if (!create && Object.hasOwn(signed, 'custom_charges')) {
     if (signed.custom_charges !== null) return false;
     added.push('custom_charges');
   }
@@ -181,7 +182,7 @@ export function comparePayment(input) {
   try {
     if (typeof payload !== 'string') return mismatch();
     const stored = JSON.parse(payload), signed = transaction.content;
-    if (!exact(stored, TX_KEYS) || !matchesBase(stored.content, signed, wallet, CONTENT_KEYS)) return mismatch();
+    if (!exact(stored, TX_KEYS) || !matchesBase(stored.content, signed, wallet, false)) return mismatch();
     const { amount, to, data } = stored.content;
     const value = os(amount);
     if (signed.type !== 'native' || signed.nonce !== expectedNonce || signed.amount !== amount || value === null
@@ -201,11 +202,12 @@ function storageEdit(edit, content) {
     && JSON.stringify(context.data.metadata) === JSON.stringify(operation.metadata);
 }
 
+const CREATE_KINDS = ['dacs-storage-anchor-create', 'devnet-agreement-storage-create'];
 const REQUEST_KEYS = ['kind', 'profile', 'network', 'owner', 'artifactKind', 'jobId', 'logicalAddress', 'contentHash', 'envelopeHash', 'transaction'];
 const zero = (amount) => amount === 0 || amount === '0';
 
 function matchesCreate(retained, signed, wallet) {
-  return matchesBase(retained, signed, wallet, CREATE_KEYS)
+  return matchesBase(retained, signed, wallet, true)
     && zero(retained.amount) && zero(signed.amount) && signed.type === 'storageProgram'
     && signed.from === retained.from && signed.to === retained.to && signed.network === retained.network
     && signed.chainIdentity === retained.chainIdentity && isDeepStrictEqual(signed.data, retained.data);
@@ -221,7 +223,7 @@ export function compareCreate(input) {
     if (!exact(request, REQUEST_KEYS) || canonicalize(request) !== text || request.owner !== 'did:demos:agent:' + bare(wallet)
       || !exact(request.transaction, TX_KEYS) || !matchesCreate(request.transaction.content, signed, wallet)) return mismatch();
     const retained = request.transaction.content, operation = retained.data[1];
-    if (request.kind !== 'dacs-storage-anchor-create' || request.network !== retained.network
+    if (!CREATE_KINDS.includes(request.kind) || request.network !== retained.network
       || !Array.isArray(retained.data) || retained.data.length !== 2 || retained.data[0] !== 'storageProgram'
       || operation.operation !== 'CREATE_STORAGE_PROGRAM' || operation.storageAddress !== retained.to
       || !record(operation.data) || !record(operation.metadata)) return mismatch();

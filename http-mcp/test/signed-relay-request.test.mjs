@@ -279,6 +279,34 @@ function checkCreate(input) {
   assert.equal(JSON.stringify(input), before);
 }
 
+function agreementCreate(input) {
+  const request = JSON.parse(input.requestBytes);
+  request.kind = 'devnet-agreement-storage-create';
+  request.profile = 'devnet-agreement';
+  return { ...input, requestBytes: canonicalize(request) };
+}
+
+test('create comparison accepts retained Agreement bytes and refuses unrelated request kinds', async (t) => {
+  for (const postFork of [true, false]) {
+    const input = agreementCreate(await acceptedCreate(t, postFork));
+    checkCreate(input);
+    const request = JSON.parse(input.requestBytes);
+    request.kind = 'devnet-settlement-evidence-storage-create';
+    assert.deepEqual(relay.compareCreate({ ...input, requestBytes: canonicalize(request) }), mismatch);
+  }
+});
+
+test('neither anchor nor Agreement CREATE permits a thirteenth null custom_charges member', async (t) => {
+  for (const postFork of [true, false]) {
+    const anchor = await acceptedCreate(t, postFork);
+    for (const input of [anchor, agreementCreate(anchor)]) {
+      const extra = changed(input, (content) => { content.custom_charges = null; });
+      acceptedForms(extra.transaction);
+      assert.deepEqual(relay.compareCreate(extra), mismatch);
+    }
+  }
+});
+
 function checkAmounts(input, nonzero) {
   const set = (content, value) => {
     if (value === undefined) delete content.amount;
