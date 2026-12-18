@@ -8,9 +8,8 @@
 // state (status, locked, address, network, evidence mode, error code) and the
 // local provider object. The recovery phrase and password stay inside the
 // wallet UI. Nothing here touches window.demos or the extension discovery
-// events. Transactions and identity writes stay unavailable unless the portal
-// passes the server's simulated-loopback profile as transactionTransport
-// (rpcUrl is the server's same-origin relay; see src/portal/wallet-rpc.mjs).
+// events. The portal can supply a simulated loopback transport or a pinned
+// testnet transport for native transfers. Only simulation allows identity writes.
 
 // The SDK's own recovery-phrase check (validateMnemonic from demos-runtime.mjs)
 // is required: without it importMnemonic, and so unlock, fails closed.
@@ -36,8 +35,7 @@ async function chooseStore({ createIndexedDbVaultStore, createMemoryVaultStore }
 
 // Mounts the wallet UI into root. Returns the UI handle {ready, lock,
 // getPublicState, destroy}. Callback failures never break the wallet.
-// transactionTransport (optional): {profile:"simulated-loopback", rpcUrl,
-// network, resolveGithubUser?} built by the portal from the server profile.
+// The optional transactionTransport carries the server's simulated, held or pinned testnet profile.
 export async function openEmbeddedWallet(root, { onPublicState, onProviderReady, transactionTransport, anchorJournal } = {}) {
   const ui = await import('./embedded-wallet/ui.mjs');
   const vaultStore = await chooseStore(ui);

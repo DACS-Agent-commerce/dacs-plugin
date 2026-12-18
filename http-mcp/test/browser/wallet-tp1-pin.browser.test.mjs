@@ -4,6 +4,7 @@
 // RPC-authentication signature, message signature and transaction signature is logged in order.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
 import http from 'node:http';
 import { TP1_REFUSED_FIXTURE_CHAIN_IDENTITIES } from '@kynesyslabs/dacs/wire';
 import { TP1_IDENTITY_RECORD, TP1_IDENTITY_RECORD_DIGEST } from '../../public/portal/tp1-identity-record.mjs';
@@ -40,12 +41,13 @@ function announced(origin, changes = {}) {
 }
 
 /** A loopback relay that forwards the SDK's RPC path to the simulated chain, logging each call as `node`; the page origin becomes its origin. */
-async function startRpcRelay(t, chainUrl, log) {
+async function startRpcRelay(t, chainUrl, log, rpcHeaders) {
   const server = http.createServer(async (req, res) => {
     let body = '';
     for await (const chunk of req) body += chunk;
     if (req.url !== RPC_PATH) { res.writeHead(404); return res.end(); }
     log.push('node');
+    if (req.method === 'POST') rpcHeaders.push(req.headers['x-dacs-relay-access']);
     const headers = Object.fromEntries(['content-type', 'identity', 'signature', 'timestamp'].filter((k) => req.headers[k]).map((k) => [k, req.headers[k]]));
     const upstream = await fetch(chainUrl, { method: req.method, headers, ...(req.method === 'GET' ? {} : { body }) });
     res.writeHead(upstream.status, { 'content-type': 'application/json' });
@@ -63,12 +65,12 @@ async function startRpcRelay(t, chainUrl, log) {
  * answers each authority read and `world.binding[phase](body)` each binding call; `world.approve(request)` answers each
  * prompt. `world.log` lists every event in order; `world.inits` the authority reads' request options.
  */
-async function tp1World(t, { changes = {}, beforeSession = () => {} } = {}) {
+async function tp1World(t, { changes = {}, beforeSession = () => {}, createSession = createSdkWalletSession } = {}) {
   const chain = await startSdkChainFixture();
   t.after(() => chain.close());
-  const log = [], inits = [];
-  const origin = await startRpcRelay(t, chain.url, log);
-  const world = { chain, origin, log, inits, approve: async () => true, authority: () => json(authorityAnswer()),
+  const log = [], inits = [], rpcHeaders = [], bindingHeaders = [];
+  const origin = await startRpcRelay(t, chain.url, log, rpcHeaders);
+  const world = { chain, origin, log, inits, rpcHeaders, bindingHeaders, approve: async () => true, authority: () => json(authorityAnswer()),
     binding: { bind: () => ({ binding: BINDING }), signature: () => ({ leaseId: 'lease-1', binding: BINDING }), broadcast: () => ({ binding: BINDING }), release: () => ({}), readback: () => ({ disposition: 'pending' }) } };
   const pageFetch = globalThis.fetch;
   globalThis.fetch = async (input, init = {}) => {
@@ -81,12 +83,15 @@ async function tp1World(t, { changes = {}, beforeSession = () => {} } = {}) {
     if (url.origin === origin && url.pathname === BINDING_PATH) {
       const body = JSON.parse(init.body);
       log.push(body.phase);
-      return json(await world.binding[body.phase](body));
+      bindingHeaders.push(init.headers['x-dacs-relay-access']);
+      const answer = await world.binding[body.phase](body);
+      return answer instanceof Response ? answer : json(answer);
     }
     return pageFetch(input, init);
   };
   t.after(() => { globalThis.fetch = pageFetch; });
   class LoggedDemos extends Demos {
+    async connectWallet(...args) { world.demos = this; return super.connectWallet(...args); }
     async signMessage(message, options) { log.push(options?.raw ? 'rpc-auth' : 'message'); return super.signMessage(message, options); }
     async sign(tx, options) { log.push('tx-sign'); return super.sign(tx, options); }
   }
@@ -94,7 +99,7 @@ async function tp1World(t, { changes = {}, beforeSession = () => {} } = {}) {
     async createWeb2ProofPayload(demos) { log.push('proof'); return super.createWeb2ProofPayload(demos); }
   }
   beforeSession(world);
-  world.session = createSdkWalletSession({ DemosCtor: LoggedDemos, IdentitiesCtor: LoggedIdentities, validateMnemonic,
+  world.session = createSession({ DemosCtor: LoggedDemos, IdentitiesCtor: LoggedIdentities, validateMnemonic,
     transactionTransport: announced(origin, typeof changes === 'function' ? changes(origin) : changes),
     approve: async (request) => { log.push('approve'); return world.approve(request); } });
   world.address = (await world.session.create()).address;
@@ -504,5 +509,103 @@ test('a bind answer that differs from the record is refused even when nothing wa
     assert.equal((await world.send()).success, true);
     assert.deepEqual(world.log.slice(0, 3), ['authority', 'rpc-auth', 'bind']);
     assert.equal(world.count('signature'), 1);
+  });
+});
+
+test('a refused testnet session ignores relay access without signing or sending', async (t) => {
+  const world = await tp1World(t, { changes: { chainIdentity: OTHER_CHAIN } });
+  assert.equal(world.session.setRelayAccess('unused'), undefined);
+  for (const method of PUBLIC_METHODS) {
+    assert.deepEqual(await world.session.request({ method, params: [] }), refused('tp1_identity_unapproved'));
+  }
+  assert.deepEqual(world.log, []);
+  assert.equal(Object.hasOwn(world.demos, '_doPost'), false);
+});
+
+const readTransfer = (session) => session.request({ method: 'readNativeTransfer', params: [{ hash: 'ab'.repeat(32) }] });
+
+test('reopening the wallet drops the cached authority and relay capability', async (t) => {
+  const world = await tp1World(t);
+  const { session } = world;
+  session.setRelayAccess('before-lock');
+  assert.equal((await readTransfer(session)).success, true);
+  const phrase = session.exportMnemonicForUser();
+  session.lock();
+  await session.importMnemonic(phrase);
+  assert.equal((await readTransfer(session)).success, true);
+  assert.deepEqual(world.bindingHeaders, ['before-lock', undefined]);
+  assert.deepEqual(world.log, ['authority', 'readback', 'authority', 'readback']);
+});
+
+test('replacing the wallet or starting a new session sends no previous capability', async (t) => {
+  const first = await tp1World(t);
+  first.session.setRelayAccess('before-replacement');
+  await first.session.create();
+  assert.deepEqual(first.log, []);
+  await readTransfer(first.session);
+  assert.deepEqual(first.bindingHeaders, [undefined]);
+  first.session.setRelayAccess('before-reload');
+  const next = await tp1World(t);
+  assert.deepEqual(next.log, []);
+  await readTransfer(next.session);
+  assert.deepEqual(next.bindingHeaders, [undefined]);
+  assert.deepEqual(next.log, ['authority', 'readback']);
+});
+
+async function sessionWithoutRpcWrapper() {
+  const url = new URL('../../public/portal/embedded-wallet/sdk-provider.mjs', import.meta.url);
+  const source = await readFile(url, 'utf8');
+  const wrapper = /^ {4}if \(pin && typeof demos\._doPost.*?^ {4}}\n/gms;
+  assert.equal(source.match(wrapper)?.length, 1);
+  const copy = source.replace(wrapper, '').replaceAll("from './", "from '" + new URL('.', url).href);
+  return (await import('data:text/javascript;base64,' + Buffer.from(copy).toString('base64'))).createSdkWalletSession;
+}
+
+test('the wallet sends relay access only to its origin and reports a denied binding once', async (t) => {
+  await t.test('the pin ignores empty values and clears the header on reset', () => {
+    const origin = 'https://portal.example';
+    const transport = readTp1Transport(announced(origin), origin, DACS_STORAGE_ANCHOR_CHAIN_IDENTITY);
+    const pin = createTp1Pin({ transport });
+    assert.deepEqual(pin.relayHeaders(), {});
+    pin.setRelayAccess('first');
+    for (const value of [undefined, '', 3]) {
+      pin.setRelayAccess(value);
+      assert.deepEqual(pin.relayHeaders(), { 'x-dacs-relay-access': 'first' });
+    }
+    pin.reset();
+    assert.deepEqual(pin.relayHeaders(), {});
+  });
+  for (const wrapped of [true, false]) {
+    await t.test(wrapped ? 'the first runtime POST carries access' : 'without the wrapper the runtime omits access', async (t) => {
+      const world = await tp1World(t, { createSession: wrapped ? createSdkWalletSession : await sessionWithoutRpcWrapper() });
+      world.session.setRelayAccess('current');
+      assert.equal((await world.send()).success, true);
+      assert.deepEqual(world.bindingHeaders, Array(4).fill('current'));
+      assert.ok(world.rpcHeaders.length > 0);
+      assert.equal(world.rpcHeaders[0], wrapped ? 'current' : undefined);
+    });
+  }
+  await t.test('a different origin receives no capability', async (t) => {
+    const world = await tp1World(t);
+    const received = [];
+    const other = await startRpcRelay(t, world.chain.url, [], received);
+    world.session.setRelayAccess('local');
+    await world.demos._doPost(other + RPC_PATH, { method: 'nodeCall', params: [{ message: 'getNetworkInfo' }] }, {});
+    assert.deepEqual(received, [undefined]);
+  });
+  await t.test('a held session installs no header or RPC wrapper', async (t) => {
+    const world = await tp1World(t, { changes: { profile: 'testnet-held' } });
+    assert.equal(world.session.setRelayAccess('unused'), undefined);
+    assert.equal(Object.hasOwn(world.demos, '_doPost'), false);
+    assert.deepEqual(world.log, []);
+  });
+  await t.test('a denied bind stops the send before the transaction signature', async (t) => {
+    const world = await tp1World(t);
+    world.session.setRelayAccess('expired');
+    world.binding.bind = () => json({ error: 'relay_access_denied' }, 403);
+    assert.equal((await world.send()).error.code, 'relay_access_denied');
+    assert.deepEqual(world.bindingHeaders, ['expired']);
+    assert.equal(world.count('tx-sign'), 0);
+    assert.deepEqual(world.rpcHeaders, []);
   });
 });
