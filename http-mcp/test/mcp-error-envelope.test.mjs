@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import { createMcpServerFactory } from '../src/mcp/server.mjs';
 import { decodeSellerDataEnvelope, sellerData, SELLER_DATA_MAX } from '../src/mcp/seller-content.mjs';
 import { OperationError } from '../src/operations.mjs';
+import { LISTING_VERIFICATION_OFF } from '../src/sdk/activation-seams.mjs';
 import { OutboundError } from '../src/util/http.mjs';
 import { outsideEnvelopes, renderedMessage } from './helpers/model-report.mjs';
 import { cases, config, ctx, logger, setup } from './fixtures/mcp-seller-content.mjs';
@@ -55,6 +56,20 @@ test('public discovery errors also envelope upstream and known-operation message
     assert.equal(JSON.parse(result.content[0].text).message, renderedMessage(expected));
     assert.equal(outsideEnvelopes(result).includes('remote-marker'), false);
   }
+});
+
+test('get_listing labels the disabled verifier message and preserves the refusal reason', async (t) => {
+  const { services } = setup();
+  services.verifier = LISTING_VERIFICATION_OFF;
+  const server = createMcpServerFactory({ config, services, logger })();
+  t.after(() => server.close());
+  const result = await server._registeredTools.get_listing.handler(cases.get_listing, ctx);
+  assert.equal(result.isError, true);
+  assert.deepEqual(JSON.parse(result.content[0].text), {
+    error: 'not_configured',
+    message: renderedMessage('listing verification is off while SDK purchases are off'),
+    details: { reason: 'sdk_purchases_off' },
+  });
 });
 
 test('long top-level error text is bounded and never reappears as an unwrapped summary', async (t) => {

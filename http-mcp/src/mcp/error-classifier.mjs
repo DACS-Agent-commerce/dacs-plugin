@@ -6,9 +6,6 @@ import { allowlistedCause, sellerRefusalCode } from '../util/allowlisted-cause.m
 import { sellerData } from './seller-content.mjs';
 import { PURCHASES_OFF_TEXT } from './tp1-text.mjs';
 
-// The dashboard displays only the first line. Only this local listing refusal
-// can be printed directly. Other diagnostics may quote a seller.
-const LISTING_OFF = 'listing verification is off while SDK purchases are off';
 const hasMessage = value => typeof value === 'string' && value.trim().length > 0;
 
 function refusal(code, message, { fixed = false, details, cause, buyerFunding, known = true } = {}) {
@@ -25,10 +22,6 @@ export function classifyToolError(error) {
   if (error instanceof OperationError || error instanceof AccountError) {
     if (error instanceof OperationError && error.code === 'sdk_purchases_off') {
       return refusal(error.code, PURCHASES_OFF_TEXT, { fixed: true });
-    }
-    if (error instanceof OperationError && error.code === 'not_configured' &&
-        error.details?.reason === 'sdk_purchases_off' && error.message === LISTING_OFF) {
-      return refusal(error.code, LISTING_OFF, { fixed: true, details: error.details });
     }
     const cause = error instanceof OperationError && error.code === 'profile_not_admitted' ? allowlistedCause(error) : undefined;
     return refusal(error.code, error.message, { details: error.details, buyerFunding: error.buyerFunding, cause });
