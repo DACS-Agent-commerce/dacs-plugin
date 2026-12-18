@@ -1,10 +1,12 @@
+import { isDeepStrictEqual } from 'node:util';
+
 /** Matches a Directory listing ID other than an all-dot path segment. */
 export const LISTING_ID = /^(?!\.+$)[A-Za-z0-9._~-]{1,128}$/;
 /** Matches the canonical agent claim spelling used by the Directory. */
 export const CLAIM = /^did:demos:agent:[0-9a-f]{64}$/;
 
 const HASH = /^[0-9a-f]{64}$/;
-const MAX_SELLER_ROWS = 200;
+const SELLER_HISTORY_MAX_ROWS = 200;
 const MAX_CLAIM_BYTES = 1024;
 const MAX_REVOCATION_ID_BYTES = 128;
 const MAX_ADDRESS = 512;
@@ -197,9 +199,268 @@ export function projectSeller(raw) {
   if (primaryClaim === null) return null;
 
   const listings = [];
-  for (const row of raw.listings.slice(0, MAX_SELLER_ROWS)) {
+  for (const row of raw.listings.slice(0, SELLER_HISTORY_MAX_ROWS)) {
     const summary = projectSummary(row);
     if (summary !== null) listings.push(summary);
   }
   return { seller: { primaryClaim }, listings };
+}
+
+/** Response header that marks simulated evidence. */
+export const SIMULATION_HEADER = 'x-dacs-simulation';
+/** Evidence mode before a simulation marker is received. */
+export const EVIDENCE_PUBLIC = 'public-directory-read';
+/** Evidence mode after a simulation marker is received. */
+export const EVIDENCE_SIMULATED = 'simulated-fixture';
+const MODEL_OUTPUT_MAX_BYTES = 128 * 1024;
+
+/** Returns a bare Directory claim with its scheme normalized, or null. */
+export function canonicalClaim(value) {
+  return typeof value === 'string' ? claimIdentity(value.replace(/^[dD][iI][dD]:/, 'did:')) : null;
+}
+
+/** Returns whether two valid claims identify the same seller. */
+export function sameClaim(left, right) {
+  const claim = canonicalClaim(left);
+  return claim !== null && claim === canonicalClaim(right);
+}
+
+/** Decimal cursor syntax before the safe integer check. */
+export const SAFE_DECIMAL = /^(0|[1-9][0-9]{0,15})$/;
+/** Returns whether the cursor represents a safe unsigned decimal integer. */
+export const safeCursor = value => SAFE_DECIMAL.test(String(value)) && Number.isSafeInteger(Number(value));
+const JSON_TYPE = /^application\/(?:[\w.+-]+\+)?json\b/i;
+
+const DIRECTORY_CAUSE_CODES = Object.freeze(new Set([
+  'directory_origin_required', 'directory_origin_invalid', 'directory_origin_mismatch',
+  'directory_timeout', 'directory_network_failed', 'directory_http_status', 'directory_redirect_refused',
+  'directory_content_type_invalid', 'directory_encoding_invalid', 'directory_json_invalid',
+  'directory_response_too_large', 'directory_list_oversize', 'directory_listing_not_found',
+  'directory_listing_ambiguous', 'directory_response_invalid',
+]));
+
+function fail(message, causeCode = message, { status, cause } = {}) {
+  const error = new Error(message, cause === undefined ? {} : { cause });
+  error.causeCode = DIRECTORY_CAUSE_CODES.has(causeCode) ? causeCode : 'directory_response_invalid';
+  if (error.causeCode === 'directory_http_status') error.status = status;
+  return error;
+}
+
+function boundModelResult(result) {
+  while (Buffer.byteLength(JSON.stringify(result), 'utf8') > MODEL_OUTPUT_MAX_BYTES) {
+    if (!result.listings.length) throw fail('directory_response_invalid');
+    result.listings.pop();
+    result.rejected += 1;
+  }
+  return result;
+}
+
+/** Returns a canonical HTTPS origin or throws a required or invalid origin error. */
+export function parseDirectoryOrigin(origin) {
+  if (origin === undefined || origin === '') throw fail('directory_origin_required');
+  const url = URL.parse(origin);
+  if (url?.protocol !== 'https:' || url.origin !== origin) {
+    throw fail('directory_origin_refused', 'directory_origin_invalid');
+  }
+  return url.origin;
+}
+
+/** Returns UTF-8 text or throws a coded size, stream or decoding error. */
+export async function readCapped(response, maxBytes, timedOut = () => false) {
+  const declared = response.headers.get('content-length');
+  if (declared !== null && Number(declared) > maxBytes) {
+    response.body?.cancel?.().catch(() => {});
+    throw fail('directory_response_too_large');
+  }
+  if (!response.body) return '';
+  const decoder = new TextDecoder('utf-8', { fatal: true });
+  let reader;
+  let total = 0;
+  let text = '';
+  try {
+    for (;;) {
+      let chunk;
+      try {
+        reader ??= response.body.getReader();
+        chunk = await reader.read();
+      } catch (cause) {
+        throw fail('directory_response_invalid', timedOut() ? 'directory_timeout' : 'directory_network_failed', { cause });
+      }
+      if (!chunk.done) total += chunk.value.byteLength;
+      if (total > maxBytes) throw fail('directory_response_too_large');
+      try {
+        if (chunk.done) return text + decoder.decode();
+        text += decoder.decode(chunk.value, { stream: true });
+      } catch (cause) {
+        throw fail('directory_response_invalid', 'directory_encoding_invalid', { cause });
+      }
+    }
+  } catch (error) {
+    reader?.cancel().catch(() => {});
+    throw error;
+  }
+}
+
+function checkResponse(response, origin) {
+  const { status, url } = response;
+  if (url && URL.parse(url)?.origin !== origin) throw fail('directory_origin_refused', 'directory_origin_mismatch');
+  if (status >= 300 && status < 400) throw fail('directory_response_invalid', 'directory_redirect_refused');
+  if (!Number.isInteger(status) || status < 100 || status > 599) throw fail('directory_response_invalid');
+  if (!response.ok) {
+    const message = status === 404 ? 'directory_not_found' : 'directory_unavailable';
+    throw fail(message, 'directory_http_status', { status });
+  }
+  if (!JSON_TYPE.test(response.headers.get('content-type') ?? '')) {
+    throw fail('directory_response_invalid', 'directory_content_type_invalid');
+  }
+}
+
+/** Returns parsed JSON from a bounded GET or throws a coded Directory error. */
+export async function fetchDirectoryJson(url, { origin, fetchImpl, timeoutMs, maxBytes, onResponse }) {
+  const target = URL.parse(url);
+  if (!target || target.origin !== origin) throw fail('directory_origin_refused', 'directory_origin_mismatch');
+  const controller = new AbortController();
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, timeoutMs);
+  try {
+    let response;
+    try {
+      response = await fetchImpl(target.href, {
+        method: 'GET',
+        headers: { accept: 'application/json' },
+        redirect: 'error',
+        credentials: 'omit',
+        cache: 'no-store',
+        signal: controller.signal,
+      });
+    } catch (cause) {
+      throw fail('directory_unavailable', timedOut ? 'directory_timeout' : 'directory_network_failed', { cause });
+    }
+    try {
+      onResponse?.(response);
+      checkResponse(response, origin);
+    } catch (error) {
+      response.body?.cancel().catch(() => {});
+      throw error;
+    }
+    const text = await readCapped(response, maxBytes, () => timedOut);
+    try {
+      return JSON.parse(text);
+    } catch (cause) {
+      throw fail('directory_response_invalid', 'directory_json_invalid', { cause });
+    }
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function matchesListing(row, { listingId, version, seller }) {
+  return row?.listingId === listingId && normalizeVersion(row.version) === version
+    && sameClaim(row.seller?.primaryClaim, seller);
+}
+
+/** Returns a summary with all matching observations or throws for invalid, excessive, missing or ambiguous history. */
+export function selectSummaryFromSellerHistory(body, args, projectRow) {
+  if (!isRecord(body) || !Array.isArray(body.listings)) throw fail('directory_response_invalid');
+  if (body.listings.length > SELLER_HISTORY_MAX_ROWS) throw fail('directory_list_oversize');
+  const catalogObservations = [];
+  let marked;
+  let selected;
+  let ambiguous = false;
+  for (const raw of body.listings) {
+    const summary = projectRow(raw);
+    if (!summary || !matchesListing(summary, args)) continue;
+    catalogObservations.push(summary.catalogObservedAt ?? null);
+    if (summary.contractProblem) {
+      if (!marked || summary.contractProblem < marked.contractProblem) marked = summary;
+      continue;
+    }
+    if (selected && (selected.contentHash !== summary.contentHash || selected.anchor.locator !== summary.anchor.locator
+        || selected.status !== summary.status || !isDeepStrictEqual(selected.revocationBinding, summary.revocationBinding))) {
+      ambiguous = true;
+    }
+    if (!selected || (summary.catalogObservedAt ?? -1) < (selected.catalogObservedAt ?? -1)) selected = summary;
+  }
+  // A later marked row takes precedence over conflicts between valid rows.
+  if (marked) return { ...marked, catalogObservations };
+  if (ambiguous) throw fail('directory_listing_ambiguous');
+  if (!selected) throw fail('directory_not_found', 'directory_listing_not_found');
+  return { ...selected, catalogObservations };
+}
+
+/** Returns a frozen discovery client or throws for invalid configuration. */
+export function createDirectoryClient({ origin, timeoutMs = 8000, maxBytes = 1_000_000, fetchImpl = globalThis.fetch } = {}) {
+  const base = parseDirectoryOrigin(origin);
+  if (typeof fetchImpl !== 'function') throw Error('directory_fetch_unavailable');
+  if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 60_000) throw Error('directory_timeout_refused');
+  if (!Number.isSafeInteger(maxBytes) || maxBytes < 1 || maxBytes > 4_000_000) throw Error('directory_max_bytes_refused');
+  let simulated = false;
+  const evidenceMode = () => (simulated ? EVIDENCE_SIMULATED : EVIDENCE_PUBLIC);
+  const get = path => fetchDirectoryJson(`${base}${path}`, {
+    origin: base, fetchImpl, timeoutMs, maxBytes,
+    onResponse: (response) => { if (response.headers.get(SIMULATION_HEADER)) simulated = true; },
+  });
+  const sellerHistory = claim => get(`/api/dacs/sellers/${encodeURIComponent(claim)}`);
+
+  async function search({ query, category, primaryClaim, limit = 20, cursor } = {}) {
+    const filter = canonicalClaim(primaryClaim);
+    if (primaryClaim !== undefined && !filter) throw Error('invalid_seller_claim');
+    if (cursor !== undefined && !safeCursor(cursor)) throw Error('invalid_cursor');
+    const params = new URLSearchParams({ profile: 'dacs-v0.1', limit: String(Math.min(Math.max(Number(limit) || 20, 1), 50)) });
+    if (typeof query === 'string' && query.length > 0) params.set('q', query.slice(0, 200));
+    if (typeof category === 'string' && category.length > 0) params.set('category', category.slice(0, 64));
+    if (filter) params.set('primaryClaim', filter);
+    if (cursor !== undefined) params.set('cursor', String(cursor));
+    const body = await get(`/api/dacs/listings?${params}`);
+    if (!isRecord(body) || !Array.isArray(body.listings)) throw fail('directory_response_invalid');
+    const listings = [];
+    let rejected = 0;
+    for (const raw of body.listings.slice(0, SELLER_HISTORY_MAX_ROWS)) {
+      const projected = projectSummary(raw);
+      if (!projected) rejected += 1;
+      else if (!filter || sameClaim(projected.seller.primaryClaim, filter)) listings.push(projected);
+    }
+    return boundModelResult({
+      evidenceMode: evidenceMode(),
+      discoveryOnly: true,
+      verified: false,
+      listings,
+      rejected,
+      cursor: typeof body.cursor === 'string' && safeCursor(body.cursor) ? body.cursor : undefined,
+      total: Number.isSafeInteger(body.total) ? body.total : undefined,
+    });
+  }
+
+  // Seller history retains revoked rows and is not discovery's paged active-only
+  // surface. Search the full bounded response before any display projection cap.
+  async function findSummary({ listingId, version, seller }) {
+    const wanted = normalizeVersion(version);
+    seller = canonicalClaim(seller);
+    if (typeof listingId !== 'string' || !LISTING_ID.test(listingId) || wanted === null || !seller) throw Error('invalid_listing_coordinates');
+    const body = await sellerHistory(seller);
+    return selectSummaryFromSellerHistory(body, { listingId, version: wanted, seller }, projectSummary);
+  }
+
+  async function seller(primaryClaim) {
+    primaryClaim = canonicalClaim(primaryClaim);
+    if (!primaryClaim) throw Error('invalid_seller_claim');
+    const body = await sellerHistory(primaryClaim);
+    const projected = projectSeller(body);
+    if (!projected) throw fail('directory_response_invalid');
+    const rejected = Math.min(body.listings.length, SELLER_HISTORY_MAX_ROWS) - projected.listings.length;
+    return boundModelResult({
+      evidenceMode: evidenceMode(), discoveryOnly: true, verified: false, found: true, ...projected, rejected,
+    });
+  }
+
+  return Object.freeze({
+    origin: base,
+    get evidenceMode() { return evidenceMode(); },
+    search,
+    findSummary,
+    seller,
+  });
 }
