@@ -1,6 +1,6 @@
 // DACS_SDK_PURCHASES (src/switches/DACS_SDK_PURCHASES.switch): the plugin's own purchase switch is an off/on enum that is off by default and in a deployment.
-// loadConfig refuses `on` unless the chain RPC is a remote https node, every named SDK purchase part is in the client namespace, and the switch-on path is validated.
-// The installed bin runs unhooked: it refuses `on` before it opens a database or listens, and boots with the switch off.
+// loadConfig refuses `on` unless the chain RPC is a remote https node, every named SDK purchase part is in the client namespace, and the network is demos-testnet.
+// The installed bin boots with the switch off here; test/sdk-purchases-bin.test.mjs runs it with the switch on.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
@@ -15,9 +15,10 @@ import * as installedClient from '@kynesyslabs/dacs-client';
 import { ConfigError, SWITCHES, loadConfig } from '../src/config.mjs';
 import { createApp } from '../src/app.mjs';
 import { createLogger } from '../src/util/log.mjs';
-import { CALLBACK_ORIGIN } from './helpers/harness.mjs';
+import { TP1_APPROVED_IDENTITY_RECORD } from '@kynesyslabs/dacs/wire';
+import { CALLBACK_ORIGIN, startHarness } from './helpers/harness.mjs';
 import { linkedUser, tool, toolRaw } from './helpers/flows.mjs';
-import { TRANSPORT_AUTHORITY, prepareArgs, switchOnHarness } from './helpers/switch-on-world.mjs';
+import { NODE_ORIGIN, TRANSPORT_AUTHORITY, loadedOn, prepareArgs, routedFetch, switchOnHarness, tp1Node } from './helpers/switch-on-world.mjs';
 import { createNodeTransportOwner } from '@kynesyslabs/dacs-client/node-wallet';
 import { prepareSwitchOnOwner, tp1EndpointFromConfig } from '../src/sdk/switch-on.mjs';
 
@@ -77,15 +78,39 @@ test('DACS_SDK_PURCHASES accepts only off or on, and 1, true and the empty strin
   }
 });
 
-test('loadConfig with the evidence recorder absent refuses DACS_SDK_PURCHASES=on with sdk_part_missing naming its part, the installed namespace refuses the same way, with every named part present it refuses switch_on_not_validated, and off is accepted', () => {
+test('loadConfig accepts SDK purchases on only with the exact pinned recorder and operator inputs', async () => {
+  const recorderNamespace = await import('@kynesyslabs/dacs-client/purchase/evidence-recorder');
+  const enabled = { ...on, DACS_CHAIN_NETWORK: 'demos-testnet', DACS_EMBEDDED_WALLET_WRITES: 'testnet-held', DACS_TP1_TRANSPORT_AUTHORITY: 'Not A Token!' };
+  const config = loadConfig(enabled, { recorderNamespace });
+  assert.ok(Object.isFrozen(config));
+  assert.equal(config.sdkPurchases, 'on');
+  assert.equal(config.chain.network, 'demos-testnet');
+  assert.equal(config.tp1TransportAuthority, 'Not A Token!', 'the authority is kept exactly as set; the node connection judges it');
+  const writesOff = { ...enabled, DACS_EMBEDDED_WALLET_WRITES: 'off' };
+  assert.equal(loadConfig(writesOff, { recorderNamespace }).sdkPurchases, 'on');
+
+  // The missing recorder, in the client root or not at all, keeps its named refusal.
   const withoutRecorder = { ...installedClient };
   delete withoutRecorder.createPurchaseEvidenceRecorder;
-  assert.throws(() => loadConfig(on, { clientNamespace: withoutRecorder }), refusedWith('sdk_part_missing', RECORDER_MISSING));
-  assert.equal(typeof installedClient.createPurchaseEvidenceRecorder, 'undefined', 'the installed client has no evidence recorder yet');
-  assert.throws(() => loadConfig(on), refusedWith('sdk_part_missing', RECORDER_MISSING));
   const rootOnly = { ...installedClient, createPurchaseEvidenceRecorder: inertRecorderFactory };
-  assert.throws(() => loadConfig(on, { clientNamespace: rootOnly }), refusedWith('sdk_part_missing', RECORDER_MISSING), 'a root export is not the recorder subpath');
-  assert.throws(() => loadConfig(on, { recorderNamespace: recorderSubpath }), (error) => error instanceof ConfigError && error.code === 'switch_on_not_validated' && error.message.startsWith('switch_on_not_validated: '));
+  assert.equal(typeof installedClient.createPurchaseEvidenceRecorder, 'undefined', 'the client root has no evidence recorder');
+  for (const clientNamespace of [withoutRecorder, rootOnly, undefined]) {
+    assert.throws(() => loadConfig(enabled, { clientNamespace }), refusedWith('sdk_part_missing', RECORDER_MISSING));
+  }
+  // The network must be named, and must be the approved record's.
+  const networkRefused = (error) => error instanceof ConfigError && error.code === 'sdk_purchases_network_invalid' && error.message.startsWith('sdk_purchases_network_invalid: ');
+  const noNetwork = { ...writesOff };
+  delete noNetwork.DACS_CHAIN_NETWORK;
+  assert.throws(() => loadConfig(noNetwork, { recorderNamespace }), networkRefused, 'no network');
+  assert.throws(() => loadConfig({ ...enabled, DACS_CHAIN_NETWORK: 'demos-mainnet' }, { recorderNamespace }), networkRefused, 'demos-mainnet');
+  // The chain RPC rules come first.
+  assert.throws(() => loadConfig({ ...writesOff, DACS_CHAIN_RPC_URL: 'http://node.chain.invalid' }, { recorderNamespace }),
+    (error) => error instanceof ConfigError && error.message.startsWith('DACS_CHAIN_RPC_URL must use https'));
+  assert.throws(() => loadConfig({ ...writesOff, DACS_CHAIN_RPC_URL: 'https://127.0.0.1:8443' }, { recorderNamespace }),
+    (error) => error instanceof ConfigError && error.message === 'DACS_SDK_PURCHASES=on requires an https, non-loopback DACS_CHAIN_RPC_URL');
+  // Off loads the same inputs, with the default network when none is set.
+  const off = loadConfig({ ...noNetwork, DACS_SDK_PURCHASES: 'off' }, { recorderNamespace });
+  assert.deepEqual([off.sdkPurchases, off.chain.network], ['off', 'demos-testnet']);
   for (const clientNamespace of [withoutRecorder, rootOnly, undefined]) {
     assert.equal(loadConfig({ ...base, ...remoteChain }, { clientNamespace, recorderNamespace: recorderSubpath }).sdkPurchases, 'off');
   }
@@ -204,17 +229,8 @@ test('the off bin skips the recorder import and the on bin resolves only the evi
   assert.equal(await bin.stop(), 0);
 });
 
-test('the re-pinned SDK leaves the shipped purchase switch closed', async (t) => {
+test('the installed bin boots with SDK purchases off, and the off composition attaches no public chain reader', async (t) => {
   assert.equal(loadConfig(base).sdkPurchases, 'off', 'off is the default');
-  // The installed bin with the recorder subpath present still refuses on, before a database file or a listener.
-  const refused = runBinOn(t);
-  assert.equal(refused.status, 2);
-  assert.equal(refused.signal, null);
-  assert.equal(refused.stdout, '');
-  assert.match(refused.stderr, /^configuration error: switch_on_not_validated: [^\n]+\n$/);
-  assert.deepEqual(refused.dataFiles, []);
-  assert.doesNotMatch(refused.stderr, /"event":"listening"/);
-
   const bin = await startBinOff(t);
   const health = await fetch(`${bin.origin}/health`);
   assert.equal(health.status, 200);
@@ -279,4 +295,35 @@ test('with DACS_SDK_PURCHASES=on, a purchase reaches the SDK client purchase pat
   assert.equal(prepared.error, 'profile_not_admitted');
   assert.ok(node.reads.length > readsAtStartup, 'the buyer session bound over the node before the client answered');
   await assert.rejects(h.app.services.purchases.prepare(prepareArgs(h, user, 'switch-on-2')), (error) => error.code === 'profile_not_admitted' && error.cause === undefined);
+});
+
+test('the enabled app forwards its pinned public fee reader to both factories', async (t) => {
+  const built = { service: [], protocol: [] };
+  const spy = (name, list) => (options) => {
+    list.push(options);
+    return installedClient[name](options);
+  };
+  const purchaseClientNamespace = { ...installedClient, createPurchaseService: spy('createPurchaseService', built.service), createProtocolPurchases: spy('createProtocolPurchases', built.protocol) };
+  const recorderNamespace = await import('@kynesyslabs/dacs-client/purchase/evidence-recorder');
+  const node = tp1Node();
+  const h = await startHarness({ fetchImpl: routedFetch(node), configure: loadedOn(), appOptions: { purchaseClientNamespace, recorderNamespace } });
+  t.after(() => h.close());
+  assert.equal(h.config.sdkPurchases, 'on', 'the real loadConfig result');
+  const user = await linkedUser(h);
+  await assert.rejects(h.app.services.purchases.prepare(prepareArgs(h, user, 'fee-reader-1')), (error) => error.code === 'profile_not_admitted');
+  assert.deepEqual([built.service.length, built.protocol.length], [1, 1], 'one buyer-session pair');
+  const [[service], [protocol]] = [built.service, built.protocol];
+  const chain = h.app.services.chain;
+  for (const options of [service, protocol]) {
+    assert.equal(options.chain, chain, 'the app\'s one chain reader');
+    assert.equal(options.stopped, service.stopped, 'one stop callback');
+    assert.equal(options.feeCeilingOs, installedClient.PAID_WRITE_FEE_CEILING_OS);
+  }
+  assert.equal(typeof service.stopped, 'function');
+  assert.equal(chain.pinnedIdentity, TP1_APPROVED_IDENTITY_RECORD.chainIdentity, 'the public reader is pinned to the approved record');
+  assert.deepEqual([chain.network, chain.rpcOrigin], ['demos-testnet', NODE_ORIGIN]);
+  // The fee read goes through the public reader to the configured node.
+  const readsBefore = node.reads.length;
+  await chain.getTransactionFees().catch(() => {});
+  assert.ok(node.reads.length > readsBefore, 'the fee read reached the node');
 });
