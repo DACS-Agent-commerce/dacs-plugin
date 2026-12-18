@@ -14,7 +14,6 @@ import { catalogSurfaces, contractRefusal, directoryCauseOf } from './listing-ev
 export const DEM_RAIL = Object.freeze({ railId: 'demos-native:DEM', railVersion: 1 });
 /** Number of decimal places in a DEM amount. */
 export const DEM_DECIMALS = 9;
-const HEX64 = /^[0-9a-f]{64}$/;
 const LOCATOR = /^stor-[0-9a-f]{40}$/;
 const MAX_ARTIFACT_BYTES = 64 * 1024;
 

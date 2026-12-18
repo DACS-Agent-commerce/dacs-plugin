@@ -776,7 +776,7 @@ test('the Directory client reports bounded causes for header and body timeouts, 
     ['directory_timeout', (url,{signal}) => new Response(new ReadableStream({pull(controller) {
       signal.addEventListener('abort', () => controller.error(Error(upstream)));
       t.mock.timers.tick(100);
-    }}), {headers})],
+    }}, {highWaterMark:0}), {headers})],
     ['directory_network_failed', () => { throw Error(upstream); }],
     ['directory_http_status', () => new Response(upstream, {headers,status:503}), 503],
     ['directory_json_invalid', () => new Response(upstream, {headers})],
