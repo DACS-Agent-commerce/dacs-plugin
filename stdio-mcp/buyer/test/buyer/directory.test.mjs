@@ -9,6 +9,7 @@ import {
 } from './fixtures/directory-duplicates.mjs';
 
 const { createDirectoryClient, fetchDirectoryJson, parseDirectoryOrigin, readCapped, selectSummaryFromSellerHistory } = directory;
+const source = readFileSync(new URL('../../src/directory.mjs', import.meta.url), 'utf8');
 const { projectSummary, projectSeller, normalizeVersion, claimIdentity } = directory;
 const claim = activeRow().seller.primaryClaim;
 const otherClaim = 'did:demos:agent:' + 'ab'.repeat(32);
@@ -344,7 +345,7 @@ test('the Directory module exports only the projection and client interface and 
   assert.equal(projectSummary.length, 1);
   assert.deepEqual(directory.LISTING_ID, /^(?!\.+$)[A-Za-z0-9._~-]{1,128}$/);
   assert.deepEqual(directory.CLAIM, /^did:demos:agent:[0-9a-f]{64}$/);
-  const source = readFileSync(new URL('../../src/directory.mjs', import.meta.url), 'utf8');
+  assert.deepEqual(source.match(/^\s*import\b.*/gm), ["import { isDeepStrictEqual } from 'node:util';"]);
   assert.doesNotMatch(source, /https?:\/\//i);
 });
 
