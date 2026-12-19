@@ -94,12 +94,17 @@ export async function signedClaim(post, world, record = world.start()) {
   return { token: 'purchase', challengeId: challenge.body.challengeId, signature: world.wallet.signHex(challenge.body.message) };
 }
 
-/** Constructs the installed client's protocol with the same factory the host composes. The pinned client takes the host's
- * per-write fee ceiling and a chain reader with `getTransactionFees`; construction calls neither. */
-export function installedProtocol(world, held, walletFactory = world.delivery.walletFactoryFor('purchase'), journal = held.journal) {
+/** Constructs the installed protocol without reading fees. The seeded wallet and its fixed-text service belong together.
+ * A caller supplying another purchase's wallet provides no Listing context for it. */
+export function installedProtocol(world, held, walletFactory = undefined, journal = held.journal) {
   const { feeCeilingOs = PAID_WRITE_FEE_CEILING_OS, chain = feeReader(WORLD_NETWORK_FEE_OS) } = world;
-  return createProtocolPurchases({ admission: held.admission, db: world.db, feeCeilingOs, chain,
-    listingVerifier: createListingVerifier({ admission: held.admission, chain }), service: { kind: 'fixed-text' },
+  const listing = {};
+  if (walletFactory === undefined) {
+    walletFactory = world.delivery.walletFactoryFor('purchase');
+    listing.listingVerifier = createListingVerifier({ admission: held.admission, chain });
+    listing.service = { kind: 'fixed-text' };
+  }
+  return createProtocolPurchases({ admission: held.admission, db: world.db, feeCeilingOs, chain, ...listing,
     ops: { get: world.load, getByHandoff: () => world.load(), history: () => [], transition: () => world.load() },
     coordinates: createCoordinateStore({ db: world.db }), store: createSqlitePurchaseStore(),
     dacsProtocol: { walletAgreement: { rpcUrl: 'https://node.test/', network: 'testnet', journal,

@@ -29,8 +29,8 @@ after(async () => {
 test("a network fee above the delivery world's ceiling refuses an Agreement submission with write-fee-cap before any delivery is recorded", async t => {
   const world = deliveryWorld({ networkFeeOs: BigInt(PAID_WRITE_FEE_CEILING_OS) + 1n });
   t.after(world.close);
-  const protocol = installedProtocol(world, held);
   const rows = databaseRows(world.db);
+  const protocol = installedProtocol(world, held);
   await assert.rejects(protocol.submitAgreement(world.load()), error => error.code === 'write-fee-cap' && error.cause === undefined);
   assert.equal(world.chain.feeReads, 1);
   assert.equal(world.delivery.forOperation('purchase'), null);
@@ -55,7 +55,7 @@ function approvedHandoff(h, user, key) {
   return { operationId: id, token };
 }
 
-// The reader adds one DEM of gas and one DEM of RPC fees to the network fee.
+// Reserve one DEM each for gas and the RPC fee.
 const feesFor = totalDem => ({ networkFee: Number(totalDem) - 2, rpcFee: 1 });
 const settle = call => call.then(() => ({}), error => ({ error }));
 
@@ -77,7 +77,8 @@ test('with the switch on, a network fee above the fee ceiling refuses the paymen
   const { h, origins } = await switchOnHarness(t, { node });
   const request = approvedHandoff(h, await linkedUser(h), 'over-limit');
   const { clientJournal, ops, purchases } = h.app.services;
-  const rows = databaseRows(h.app.db), history = ops.history(request.operationId), entries = await clientJournal.entries();
+  const rows = databaseRows(h.app.db), history = ops.history(request.operationId);
+  const entries = await clientJournal.entries();
   const { error } = await settle(purchases.prepareHandoff(request));
   assert.equal(error.code, 'write-fee-cap');
   assert.equal(error.cause, undefined);
