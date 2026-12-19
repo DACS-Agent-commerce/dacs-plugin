@@ -76,10 +76,18 @@ test('with the switch on, a network fee above the fee ceiling refuses the paymen
   const node = tp1Node({ fees: feesFor(ceilingDem + 1n) });
   const { h, origins } = await switchOnHarness(t, { node });
   const request = approvedHandoff(h, await linkedUser(h), 'over-limit');
-  const { clientJournal, ops, purchases } = h.app.services;
+  const { clientJournal, ops, purchases, switchOn } = h.app.services;
+  const { journal } = switchOn.createSwitchOnEvidencePorts({ journal: clientJournal });
+  assert.equal(journal, clientJournal);
   const rows = databaseRows(h.app.db), history = ops.history(request.operationId);
-  const entries = await clientJournal.entries();
+  const entries = await journal.entries();
+  // Unchanged entries alone would miss a read or a write of the same value.
+  const calls = ['get', 'put', 'entries', 'withWalletLock', 'close'].map(name => [name, t.mock.method(journal, name).mock]);
   const { error } = await settle(purchases.prepareHandoff(request));
+  for (const [name, spy] of calls) {
+    spy.restore();
+    assert.equal(spy.callCount(), 0, `handoff called journal.${name}`);
+  }
   assert.equal(error.code, 'write-fee-cap');
   assert.equal(error.cause, undefined);
   assert.deepEqual(node.reads.filter(name => name !== 'getBlockByNumber'), ['getNetworkParameters']);
