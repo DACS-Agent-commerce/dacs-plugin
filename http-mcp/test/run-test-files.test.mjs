@@ -608,7 +608,7 @@ test('record keeps results, tells the file summary from the closing one, and ref
 
 test('the clean install exception does not excuse a different SDK release', () => {
   const expected = readExpected(join(root, 'test/expected-until-card.json'));
-  const { file, test: title } = [...expected.values()].find(entry => entry.issue.endsWith('#326'));
+  const { file, test: title } = [...expected.values()].find(entry => entry.issue === 'DACS-Agent-commerce/dacs-plugin#326');
   const error = 'Clean install failed: @kynesyslabs/dacs@0.1.0-alpha.1 is not in this registry';
   const result = judge(file, { failures: [{ test: title, error }], passing: [], seen: [title], exit: 1 }, new Map(), expected);
   assert.deepEqual(result.newFailures, [title]);
