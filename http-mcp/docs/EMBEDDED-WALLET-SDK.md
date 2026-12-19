@@ -249,10 +249,20 @@ simulation header (writes only after it was observed), never answers
 bodies or headers. CSP stays `connect-src 'self'`; no axios or SDK change.
 
 The SDK reads `getLastBlockNumber` for the transaction's reference block.
-For native sends and storage CREATE, the wallet checks the fork rules in
-the SDK's `getNetworkInfo()` answer before signing. Without a usable answer
-it refuses. SDK 4.0.34 can return the last answer from the same RPC after a
-failed refresh, so signing can proceed with cached fork rules.
+SDK 4.0.34 checks fork rules during signing. After a failed refresh, it can
+reuse the last network answer from the same RPC.
+
+For native sends and storage anchors (`storageProgramAnchor`), the wallet
+also checks the SDK's `getNetworkInfo()` answer before calling `demos.sign`
+and refuses without usable fork rules. On the anchor path, the wallet checks
+the signed CREATE against the exact bytes shown for approval. Before
+confirmation it independently computes SHA-256 over the UTF-8 bytes of
+`JSON.stringify(signed.content)` and compares the result with `signed.hash`.
+
+For a seller listing (`storageProgramCreate`), the wallet shows a listing
+summary and byte count. It calls `demos.sign` directly and relies on the SDK
+for fork checks. The wallet checks the returned payload, fees and hash format
+without independently recomputing the hash.
 
 The native relay (`/portal/api/devnet-native-wallet-rpc` and `-binding`) is
 mounted only by a composition root that passes the client's own transport. Each

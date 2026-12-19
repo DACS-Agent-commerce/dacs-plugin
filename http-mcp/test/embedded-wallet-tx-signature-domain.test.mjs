@@ -8,6 +8,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import { createHash, createPublicKey, verify } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import * as providerModule from '../public/portal/embedded-wallet/sdk-provider.mjs';
 import { startSdkChainFixture } from './helpers/embedded-wallet-transaction-chain.mjs';
 import { startAnchorFixture, anchorRequest, memoryAnchorJournal, FIXTURE_IDENTITY } from './helpers/dacs-storage-anchor-wallet-fixture.mjs';
@@ -126,7 +127,7 @@ test('CREATE, fork inactive: the bare-hash control still verifies and is sent on
   assert.equal(verifiesOver(w.address, out.data.hash, w.chain.record.accepted[0].signature.data), true);
 });
 
-test('CREATE reads the reference block height and hashes the UTF-8 content', async (t) => {
+test('anchor CREATE reads the reference block height and hashes the UTF-8 content', async (t) => {
   const w = await createSession(t);
   const artifact = { artifactType: 'Agreement', jobId: 'offline-sr2-job', text: 'café' };
   const request = anchorRequest(w.address, 'demos-testnet', { artifact });
@@ -137,6 +138,41 @@ test('CREATE reads the reference block height and hashes the UTF-8 content', asy
   assert.equal(content.reference_block, 1);
   assert.match(JSON.stringify(content), /café/);
   assert.equal(hash, sha256(JSON.stringify(content)));
+});
+
+test('seller listing approval shows a summary and byte count and leaves the fork lookup to the SDK', async (t) => {
+  let enteredSign = false;
+  class StopAtSign extends Demos {
+    async sign() {
+      enteredSign = true;
+      throw new Error('stop at SDK entry');
+    }
+  }
+  const w = await createSession(t, { DemosCtor: StopAtSign });
+  const { transaction, logicalAddress, owner } = w.request();
+  const { content } = transaction;
+  const programName = `dacs1-${Buffer.from(logicalAddress).toString('base64url')}`;
+  content.to = `stor-${sha256(`${w.address}:${programName}:${content.nonce}:`).slice(0, 40)}`;
+  const listing = { seller: { identity: { presentedBy: owner } }, offering: { title: 'café' } };
+  Object.assign(content.data[1], { programName, storageAddress: content.to, metadata: { logicalAddress }, data: listing });
+  const out = await w.session.request({ method: 'sendTransaction', params: [transaction] });
+  refusedBeforeAnyEffect(w, out, 'sdk_error');
+  assert.equal(enteredSign, true);
+  assert.deepEqual(w.chain.record.calls, ['nodeCall:getNetworkParameters']);
+  const approval = w.approvals.at(-1).content;
+  assert.equal(approval.listing.title, 'café');
+  assert.equal(approval.listingBytes, Buffer.byteLength(JSON.stringify(listing)));
+  assert.equal(Object.hasOwn(approval, 'exactStorageBytes'), false);
+});
+
+test('the wallet guide distinguishes anchor verification from seller listing signing', () => {
+  const guide = readFileSync(new URL('../docs/EMBEDDED-WALLET-SDK.md', import.meta.url), 'utf8');
+  const paragraphs = guide.split(/\r?\n\r?\n/).map((text) => text.replace(/\s+/g, ' '));
+  const anchor = paragraphs.find((text) => text.includes('storageProgramAnchor'));
+  const listing = paragraphs.find((text) => text.includes('storageProgramCreate'));
+  assert.ok(anchor && listing && anchor !== listing, 'document each storage path separately');
+  assert.match(anchor, /getNetworkInfo.*exact bytes.*independently.*SHA-256.*UTF-8/);
+  assert.match(listing, /SDK.*fork.*hash format.*without independently recomputing/);
 });
 
 test('CREATE can reach signing on the same RPC’s cached fork answer after a failed SDK refresh', async (t) => {
