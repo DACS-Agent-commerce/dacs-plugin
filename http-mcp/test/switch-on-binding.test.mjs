@@ -86,15 +86,21 @@ test('after a successful startup binding, the recheck and Start routes and the C
   assert.equal(databaseRows(h.app.db), rows);
 });
 
-test('after a successful startup binding, the wallet report answers 503 not_configured naming the client\'s hold, and 404 not_found for a purchase with no proven buyer session, with nothing written', async (t) => {
-  const { h } = await switchOnHarness(t);
+test('after a successful startup binding, the wallet report answers 409 invalid_state for the awaiting purchase, and 404 not_found for a purchase with no proven buyer session, with nothing written', async (t) => {
+  const { h, node, observe } = await switchOnHarness(t);
   const [a, b] = [await linkedUser(h), await linkedUser(h)];
   const own = seedHandoffPurchase(h, { accountId: accountOf(h, a), wallet: a.wallet.address, key: 'own' });
   const crossed = seedHandoffPurchase(h, { accountId: accountOf(h, a), wallet: b.wallet.address, key: 'crossed' });
   const rows = databaseRows(h.app.db);
-  const held = await postJson(h, `/portal/api/purchase/${own.id}/report`, { token: own.token, txHash: TX_HASH });
-  assert.deepEqual([held.status, held.body.error, held.body.details?.reason], [503, 'not_configured', 'profile_not_admitted']);
+  const check = observe();
+  const report = await postJson(h, `/portal/api/purchase/${own.id}/report`, { token: own.token, txHash: TX_HASH });
+  check(2);
+  assert.deepEqual([report.status, report.body.error, report.body.details?.reason, report.body.cause], [409, 'invalid_state', undefined, undefined]);
+  assert.equal(node.reads.length, 3);
+  assert.equal(databaseRows(h.app.db), rows);
   const unproven = await postJson(h, `/portal/api/purchase/${crossed.id}/report`, { token: crossed.token, txHash: TX_HASH });
-  assert.deepEqual([unproven.status, unproven.body.error], [404, 'not_found']);
+  check(0);
+  assert.deepEqual([unproven.status, unproven.body.error, unproven.body.cause], [404, 'not_found', undefined]);
+  assert.equal(node.reads.length, 3);
   assert.equal(databaseRows(h.app.db), rows);
 });

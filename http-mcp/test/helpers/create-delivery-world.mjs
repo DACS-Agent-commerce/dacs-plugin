@@ -3,7 +3,7 @@ import http from 'node:http';
 import express from 'express';
 import { createHash } from 'node:crypto';
 import { canonicalize } from '@kynesyslabs/dacs';
-import { DEVNET_AGREEMENT_KIND, DEVNET_AGREEMENT_PROFILE, PAID_WRITE_FEE_CEILING_OS, createCoordinateStore, createProtocolPurchases, createSqlitePurchaseStore } from '@kynesyslabs/dacs-client';
+import { OperationError, DEVNET_AGREEMENT_KIND, DEVNET_AGREEMENT_PROFILE, PAID_WRITE_FEE_CEILING_OS, createCoordinateStore, createProtocolPurchases, createSqlitePurchaseStore } from '@kynesyslabs/dacs-client';
 import { openDatabase } from '../../src/store/database.mjs';
 import { createAgreementCreateDelivery, CREATE_JOURNAL_HEADER } from '../../src/portal/agreement-create-delivery.mjs';
 import { createAgreementCreateRouter } from '../../src/portal/agreement-create-routes.mjs';
@@ -90,8 +90,16 @@ export function installedProtocol(world, held, walletFactory = world.delivery.wa
     chain: { async getTransactionFees() { throw new Error('construction reads no fee'); } },
     ops: { get: world.load, getByHandoff: () => world.load(), history: () => [], transition: () => world.load() },
     coordinates: createCoordinateStore({ db: world.db }), store: createSqlitePurchaseStore(),
-    dacsProtocol: { sellerEndpoint: () => 'https://seller.test/', walletAgreement: { rpcUrl: 'https://node.test/', network: 'testnet', journal,
+    dacsProtocol: { walletAgreement: { rpcUrl: 'https://node.test/', network: 'testnet', journal,
       walletFactory, sourceCapability: held.transport, signer: null } } });
+}
+
+/** Annotate only the installed client's unconfigured submission. Leave all other failures to the caller. */
+export function rethrowProtocolUnavailable(error) {
+  if (error instanceof OperationError && error.code === 'dacs_protocol_unavailable' && error.cause === undefined && error.details === undefined &&
+      error.message === 'source-bound DACS protocol purchases are not configured on this server; nothing was prepared') {
+    throw new Error('dacs_protocol_unavailable from @kynesyslabs/dacs-client@0.1.0-alpha.1', { cause: error });
+  }
 }
 
 export { HOUR };

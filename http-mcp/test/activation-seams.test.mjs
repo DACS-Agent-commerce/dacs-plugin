@@ -49,7 +49,7 @@ test('a name listed as both passive and active is refused when the refusal objec
 
 test('the fee ceiling reads missing unless it is a positive decimal string', () => {
   const recorderNamespace = { createPurchaseEvidenceRecorder() {} };
-  for (const value of [undefined, null, 18000000000, 0, '0', '01', '-1', '1.5', '18 DEM', ' 1', '']) {
+  for (const value of [undefined, null, 18000000000, 0, '0', '01', '-1', '1.5', '18 DEM', '18e9', ' 1', '']) {
     const parts = readActivationSeams({ PAID_WRITE_FEE_CEILING_OS: value }, { recorderNamespace });
     assert.deepEqual(parts.missing, [{ part: 'fee ceiling', name: 'PAID_WRITE_FEE_CEILING_OS' }], String(value));
     assert.equal(parts.feeCeilingOs, null);

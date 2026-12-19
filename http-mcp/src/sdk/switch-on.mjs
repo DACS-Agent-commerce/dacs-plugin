@@ -63,7 +63,7 @@ export async function resolveWalletBridgeFactory({ walletBridgeNamespace } = {})
       namespace = null;
     }
   }
-  const { walletBridgeFactory } = readActivationSeams(null, { bridgeNamespace: namespace });
+  const { walletBridgeFactory } = readActivationSeams(undefined, { bridgeNamespace: namespace });
   if (!walletBridgeFactory) {
     throw new ConfigError('wallet_bridge_unavailable: the installed client has no wallet bridge subpath with createPurchaseWalletBridge', 'wallet_bridge_unavailable');
   }
