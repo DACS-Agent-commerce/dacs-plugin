@@ -1,7 +1,9 @@
 /**
- * The chain boundary. Every chain read and write goes through @kynesyslabs/demosdk here,
- * behind two small interfaces so the tool layer can be unit-tested with a mock
- * (index.ts also imports the SDK, for keystore creation and the wallet factory):
+ * The chain boundary. Chain reads and writes go through @kynesyslabs/demosdk here, except the
+ * broadcast execution read, which execution_read.ts posts to the RPC itself so it can bound it.
+ * They sit behind two small interfaces so the tool layer can be unit-tested with a mock
+ * (index.ts also imports the SDK, for keystore creation and the wallet factory, and storage_tx.ts
+ * imports its static storage entry to build and check storage CREATE payloads, with no network):
  *
  *   ChainReader — unauthenticated reads (no wallet).
  *   Wallet      — the only object that can sign. It is created lazily on the
@@ -16,6 +18,7 @@ import { maybeParseJson } from './json.js';
 import { denomination } from '@kynesyslabs/demosdk';
 import { createHash } from 'node:crypto';
 import { canonicalBytes } from './dacs/jcs.js';
+import { READ_MAX_BYTES, readExecutionRpc } from './execution_read.js';
 import type { SecretGuard } from './secrets.js';
 
 export interface NetworkInfo {
@@ -177,9 +180,9 @@ function sanitizeError(e: unknown, guard: SecretGuard): Error {
   return new Error(guard.redact(msg).slice(0, 500));
 }
 
-// One deadline, byte cap and collection limit for a status read and the execution read that follows it.
+// One deadline, byte cap and collection limit for a status read and the execution read that follows it
+// (in a broadcast wait, one such window per poll, never later than the outer wait).
 const READ_DEADLINE_MS = 10_000;
-const READ_MAX_BYTES = 1024 * 1024;
 const READ_MAX_ITEMS = 256;
 
 /**
@@ -462,7 +465,7 @@ export class DemosChain implements ChainReader {
       const kp = (await (d as any).crypto?.getIdentity?.('ed25519').catch(() => null)) as { privateKey?: Uint8Array } | null;
       if (!kp?.privateKey || kp.privateKey.length < 32) throw new Error('could not register the derived signing key with the output guard; refusing to open the wallet');
       this.guard.registerEd25519PrivateKey(kp.privateKey);
-      return new DemosWallet(d, await this.osDenominationActive(), this.guard);
+      return new DemosWallet(d, await this.osDenominationActive(), this.guard, this.rpcUrl);
     } catch (e) {
       throw sanitizeError(e, this.guard);
     }
@@ -475,7 +478,7 @@ class DemosWallet implements Wallet {
   private preflight: ((tx: any) => void) | null = null;
   private transmittedHash: string | null = null;
 
-  constructor(private readonly d: Demos, private readonly osActive: boolean, private readonly guard: SecretGuard) {
+  constructor(private readonly d: Demos, private readonly osActive: boolean, private readonly guard: SecretGuard, private readonly rpcUrl: string) {
     this.address = d.getAddress().toLowerCase();
     // Every SDK path that sends a signed tx to the node goes through demos.confirm(signedTx)
     // (programmatic runner, Identities builders). Interpose: nothing signed leaves this
@@ -641,18 +644,20 @@ class DemosWallet implements Wallet {
     let notExecuted = ''; // why an included transaction is not yet success
     while (Date.now() < deadline) {
       await new Promise((r) => setTimeout(r, 2_000));
+      // this poll's status read and execution read share one window, never later than the outer wait
+      const readDeadline = Math.min(Date.now() + READ_DEADLINE_MS, deadline);
       let st: any = null;
       try {
-        st = await boundedRead(() => this.d.nodeCall('getTransactionStatus', { hash: p.hash }), deadline);
+        st = await boundedRead(() => this.d.nodeCall('getTransactionStatus', { hash: p.hash }), readDeadline);
       } catch {
         continue;
       }
       if (st?.state === 'failed') return { txHash: p.hash, state: 'failed', detail: 'node reported failed' };
       if (st?.state !== 'included') continue;
-      // inclusion is only a location hint: read the same hash back (never resend) under the same deadline
+      // inclusion is only a location hint: read the same hash back (never resend) in what is left of the window
       let ex: Execution;
       try {
-        ex = judgeExecution(await boundedRead(() => this.d.getTxByHash(p.hash), deadline), p.hash, st.blockNumber, p, this.osActive);
+        ex = judgeExecution(await readExecutionRpc(this.rpcUrl, 'getTxByHash', { hash: p.hash }, readDeadline), p.hash, st.blockNumber, p, this.osActive);
       } catch (e) {
         ex = { state: 'unproven', cause: `execution read failed: ${sanitizeError(e, this.guard).message.slice(0, 120)}` };
       }
