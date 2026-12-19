@@ -12,7 +12,7 @@ import { fileURLToPath } from 'node:url';
 import { TP1_APPROVED_IDENTITY_RECORD, TP1_REFUSED_CHAIN_IDENTITIES, TP1_REFUSED_FIXTURE_CHAIN_IDENTITIES, bindTp1Profile } from '@kynesyslabs/dacs/wire';
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
 import { renderedMessage } from './helpers/model-report.mjs';
-import { evidenceApp, claimEvidence } from './helpers/create-evidence-world.mjs';
+import { evidenceApp, claimEvidence, retirementNodeDouble } from './helpers/create-evidence-world.mjs';
 import { createPurchaseEvidenceRecorder } from '@kynesyslabs/dacs-client/purchase/evidence-recorder';
 import { AGREEMENT_CREATE_JOURNAL_MAX_BYTES, AGREEMENT_CREATE_FINISH_HEADROOM_BYTES } from '../public/portal/agreement-create-limits.mjs';
 import { startHarness } from './helpers/harness.mjs';
@@ -458,4 +458,56 @@ test('the evidence router uses the seven switch-on ports and the passive reader 
     assert.deepEqual(h.app.services.ops.get('buyer', w.id), before);
     assert.deepEqual(w.events(), events);
   }
+});
+
+test("the off app's retire route reads the account nonce once per authenticated never-signed request through the pinned public reader bound to the retained request, and any failure leaves the retirement pending", async t => {
+  const identity = 'c1'.repeat(32), node = retirementNodeDouble({ identity, nonce: 8 });
+  const config = { chain: { rpcUrl: 'https://node.test/', network: 'testnet', timeoutMs: 1000 } };
+  const app = await evidenceApp(t, undefined, { config, fetchImpl: node });
+  const options = { network: 'testnet', chainIdentity: identity, nonce: 7 };
+  const first = await claimEvidence(app, options);
+  const second = await claimEvidence(app, { ...options, nonce: 6 });
+  const devnet = await claimEvidence(app, { ...options, network: 'devnet', nonce: 5 });
+  const failures = [{ identity: 'de'.repeat(32) }, { simulated: true }, { throws: true }, { status500: true },
+    { nonce: -1 }, { nonce: '8' }, { nonce: 7 }];
+  const cases = [];
+  for (const [index, fault] of failures.entries()) {
+    const jobId = String(index + 10).padStart(26, '0');
+    cases.push({ fault, w: await claimEvidence(app, { ...options, jobId }) });
+  }
+  await app.restart(false);
+  assert.deepEqual(node.calls, []);
+  const body = { hash: null, history: [] };
+  const retire = w => w.send('retire', body);
+  assert.equal((await first.send('retire', { ...body, token: 'wrong' })).status, 404);
+  assert.equal((await first.send('retire', body, second.capability)).status, 404);
+  const db = app.h.app.db;
+  db.exec('SAVEPOINT owner');
+  db.prepare('DELETE FROM wallets WHERE address = ?').run(first.address);
+  assert.equal((await retire(first)).status, 404);
+  db.exec('ROLLBACK TO owner; RELEASE owner');
+  assert.deepEqual(node.calls, []);
+  assert.deepEqual(first.events(), []);
+  for (const w of [first, second]) {
+    const answer = await retire(w);
+    assert.deepEqual(node.calls.splice(0), [{ message: 'getBlockByNumber', data: { blockNumber: 0 } },
+      { message: 'getAddressNonce', data: { address: w.address } }]);
+    assert.deepEqual(answer, { status: 200, retirement: { state: 'retired' } });
+  }
+  async function checkPending(w) {
+    assert.deepEqual(await retire(w), { status: 200, retirement: { state: 'pending-retirement' } });
+    assert.deepEqual(w.events().map(({ kind, state }) => [kind, state]), [['retirement', 'pending']]);
+  }
+  for (const { fault, w } of cases) {
+    Object.assign(node, { identity, nonce: 8, simulated: false, throws: false, status500: false }, fault);
+    await checkPending(w);
+    assert.equal(node.calls[0].message, 'getBlockByNumber');
+    node.calls.length = 0;
+  }
+  node.nonce = 8;
+  await checkPending(devnet);
+  config.chain = null;
+  await app.restart(false);
+  await checkPending(cases[0].w);
+  assert.deepEqual(node.calls, []);
 });

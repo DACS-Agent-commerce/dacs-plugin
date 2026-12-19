@@ -13,7 +13,7 @@
 // readback) answer not_configured naming the client part they need, and every
 // purchase action answers sdk_purchases_off. get_listing answers not_configured
 // with reason sdk_purchases_off. Directory search, accounts, identity reads and
-// identity actions work as usual. The chain reader has only the identity read.
+// identity actions work as usual. The identity reader has no purchase methods.
 //
 // With the switch on, the server bin builds the app through
 // src/sdk/enabled-bin-startup.mjs, and it gets the switch-on composition in
@@ -299,7 +299,17 @@ async function assembleApp(options) {
     const { delivery, journal, readPurchase, recorder } = sdk
       ? sdk.createSwitchOnEvidencePorts({ journal: clientJournal })
       : passiveEvidencePorts({ db, starts, ops, journal: clientJournal, recorderNamespace, now });
-    app.use(createAgreementCreateEvidenceRouter({ delivery, journal, readPurchase, accounts, recorder, logger, now }));
+    // A retained delivery pins its own chain, including after a restart with purchases off.
+    const readRetirementNonce = async ({ network, chainIdentity, wallet }) => {
+      if (!config.chain) return { status: 'unavailable' };
+      try {
+        const reader = createDemosPublicChainReader({ rpcUrl: config.chain.rpcUrl, network, pinnedIdentity: chainIdentity,
+          timeoutMs: config.chain.timeoutMs, fetchImpl });
+        const nonce = await reader.getAddressNonce(wallet);
+        return Number.isSafeInteger(nonce) && nonce >= 0 ? { status: 'observed', nonce } : { status: 'unavailable' };
+      } catch { return { status: 'unavailable' }; }
+    };
+    app.use(createAgreementCreateEvidenceRouter({ delivery, journal, readPurchase, accounts, recorder, logger, now, readRetirementNonce }));
   } catch (error) {
     await close();
     throw error;

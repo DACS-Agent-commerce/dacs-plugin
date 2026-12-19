@@ -1,9 +1,11 @@
+import { tmpdir } from 'node:os';
+import { opsHealth } from '../src/ops/health.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { fork } from 'node:child_process';
 import { join } from 'node:path';
-import { writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { canonicalize } from '@kynesyslabs/dacs';
 import { openDurableWalletJournal } from '@kynesyslabs/dacs-client/wallet/durable-journal';
@@ -11,8 +13,8 @@ import { createPurchaseEvidenceRecorder } from '@kynesyslabs/dacs-client/purchas
 import { createLaneView, walletLane } from '../src/portal/agreement-create-lane.mjs';
 import { AGREEMENT_CREATE_JOURNAL_MAX_BYTES as maximum, AGREEMENT_CREATE_FINISH_HEADROOM_BYTES as headroom,
   AGREEMENT_CREATE_JOURNAL_WRAPPER_BYTES as wrapper, AGREEMENT_CREATE_RESULT_MAX_BYTES as resultLimit } from '../public/portal/agreement-create-limits.mjs';
-import { claimEvidence, evidenceApp, mountEvidence, largeAgreement, finishedRecord } from './helpers/create-evidence-world.mjs';
-import { installedProtocol } from './helpers/create-delivery-world.mjs';
+import { seedNeverSigned, retireSpy, claimEvidence, evidenceApp, mountEvidence, largeAgreement, finishedRecord } from './helpers/create-evidence-world.mjs';
+import { deliveryWorld, serveDelivery, SIGNED_HASH, signedHistory, hashOf, installedProtocol } from './helpers/create-delivery-world.mjs';
 import { HOUR, openHeldTransport } from './helpers/relay-world.mjs';
 import { clientAction } from './helpers/switch-on-world.mjs';
 
@@ -488,3 +490,293 @@ test("a repeated wallet result after the browser loses its answer changes no cou
 
 test("the largest supported Agreement record, with a long schemaUrl and worst-case escaping, fits the journal limit and is retained, the client's finished record for it with its largest admitted anchorReceipt and observation is retained by the same configured journal bound through the real client transition, and a record whose artifact is under 24 KiB but whose envelope is over 64 KiB is retained too",
   t => clientTransition(t, { large: true }));
+
+const neverSigned = { token: 'purchase', hash: null, history: [] };
+const signed = { ...neverSigned, hash: SIGNED_HASH, history: signedHistory };
+const observed = nonce => ({ status: 'observed', nonce });
+const unavailable = { status: 'unavailable' };
+const retirement = state => ({ status: 200, retirement: { state } });
+const pendingRetirement = retirement('pending-retirement'), retired = retirement('retired');
+
+async function retirementWorld(t, answers = [], options) {
+  const dir = mkdtempSync(join(tmpdir(), 'retirement-')), databasePath = join(dir, 'app.db');
+  const path = join(dir, 'journal.db'), spy = answers && retireSpy(answers);
+  let w = deliveryWorld({ path: databasePath }), journal = openDurableWalletJournal({ path, mode: 'create' });
+  // Health selects purchase ids and requires a creation event.
+  const operationId = 'pur_' + 'a'.repeat(16);
+  w.db.prepare('UPDATE operations SET id = ?').run(operationId);
+  w.db.prepare(`INSERT INTO operation_events (operation_id, seq, at, type, data)
+    SELECT id, 1, created_at, 'created', json_object('status', status) FROM operations`).run();
+  const sign = t.mock.method(w.wallet, 'signHex'), seed = await seedNeverSigned({ ...w, operationId }, options);
+  const initial = await journal.entries();
+  let post, origin, reads = 0, mints = 0;
+  async function mount() {
+    const relayAccess = { ...w.relayAccess, mint(input) { mints++; return w.relayAccess.mint(input); } };
+    post = await serveDelivery(t, { ...w, relayAccess });
+    const { delivery, accounts, purchases, clock } = w;
+    const admit = delivery.admitJournal;
+    delivery.admitJournal = input => { reads++; return admit(input); };
+    origin = await mountEvidence(t, { delivery, accounts, journal, now: clock.now, readRetirementNonce: spy,
+      readPurchase: (id, token) => token === seed.token ? { ...purchases.portalOperation(id, token), kind: 'purchase' } : null });
+  }
+  await mount();
+  async function unchanged() {
+    assert.equal(sign.mock.callCount(), 0);
+    assert.equal(mints, 0);
+    assert.deepEqual(await journal.entries(), initial);
+  }
+  t.after(async () => {
+    try { await unchanged(); } finally { journal.close(); w.close(); rmSync(dir, { recursive: true, force: true }); }
+  });
+  async function send(action, body, header = seed.capability) {
+    const response = await fetch(origin + '/portal/api/purchase/' + operationId + '/agreement-create/' + action, {
+      method: 'POST', headers: header === null ? {} : { 'x-dacs-create-journal': header },
+      body: typeof body === 'string' ? body : canonicalize(body) });
+    return { status: response.status, ...await response.json() };
+  }
+  const { lane, planned: nonce, deliveryId } = seed;
+  const { contentHash, envelopeHash, logicalAddress } = w.request;
+  const record = { lane, nonce, hash: SIGNED_HASH, stage: 'broadcast-started', signedTransaction: { hash: SIGNED_HASH },
+    approved: { contentHash, envelopeHash, logicalAddress, nonce } };
+  return { ...seed, spy, get reads() { return reads; }, get db() { return w.db; }, unchanged,
+    retire: (body = neverSigned, header) => send('retire', body, header),
+    events: () => w.delivery.events(deliveryId).map(({ seq, kind, body }) => ({ seq, kind, body })),
+    append: (kind, body) => w.delivery.appendEvent({ deliveryId, kind, body }),
+    put: () => send('journal', { token: seed.token, ...write(record) }),
+    get: () => send('journal', { token: seed.token, op: 'get', lane }),
+    retainPass() {
+      const start = { ...w.starts.issue(w.load(operationId), seed.wallet), recovery: true };
+      w.delivery.appendPass({ operationId, start, hash: SIGNED_HASH, history: signedHistory, mintRelay() {} });
+    },
+    pass() {
+      const start = { ...w.starts.issue(w.load(operationId), seed.wallet), recovery: true };
+      w.starts.get = () => start;
+      w.starts.current = () => start;
+      return post('pass', { ...signed, start: start.id }, { id: operationId, journal: seed.capability });
+    },
+    view: async () => (await post('view', { token: seed.token }, { id: operationId })).body.delivery,
+    health: () => opsHealth({ databasePath, now: w.clock.now() }).purchases.find(row => row.purchaseId === operationId).createRetirement,
+    async restart() {
+      await unchanged();
+      journal.close();
+      w.close();
+      w = deliveryWorld({ path: databasePath, seed: false, wallet: w.wallet, clock: w.clock });
+      journal = openDurableWalletJournal({ path, mode: 'open' });
+      await mount();
+    } };
+}
+
+function expectedEvents(w, state, { hash, history } = neverSigned) {
+  const events = [{ seq: 1, kind: 'retirement', body: { state: 'pending', lane: w.lane, nonce: w.planned, hash,
+    historyDigest: hashOf(canonicalize(history)) } }];
+  if (state === 'retired') events.push({ seq: 2, kind: 'retirement', body: { state, hash: null,
+    proofs: { lane: { browserStages: 0 }, absence: null, nonce: { planned: w.planned, observed: w.planned + 1 } } } });
+  return events;
+}
+
+test('a never-dispatched CREATE is kept as a durable pending retirement, released only after the exact lane, absence and nonce proofs, retried without any signature, and a history with a possible dispatch is refused readback_only', async t => {
+  const s = await retirementWorld(t, [observed(8)]);
+  for (let i = 0; i < 2; i++) {
+    assert.deepEqual(await s.retire(signed), pendingRetirement);
+    assert.deepEqual(s.events(), expectedEvents(s, 'pending', signed));
+    assert.deepEqual(s.spy.calls, []);
+  }
+  for (const [answers, answer] of [[null, pendingRetirement], [[observed(7)], pendingRetirement], [[observed(8)], retired]]) {
+    const w = await retirementWorld(t, answers);
+    assert.deepEqual(await w.retire(), answer);
+    if (answers) assert.deepEqual(w.spy.calls, [{ network: 'testnet', chainIdentity: 'c1'.repeat(32), wallet: w.wallet }]);
+    await refused(w.put(), 'evidence_conflict');
+    assert.deepEqual(await w.get(), { status: 200, record: null });
+    const pass = await w.pass();
+    assert.deepEqual([pass.status, pass.body.error, pass.body.relayAccess], [409, 'readback_only', undefined]);
+    assert.deepEqual(w.events(), expectedEvents(w, answer.retirement.state));
+  }
+  const w = await retirementWorld(t);
+  for (const stage of ['broadcast', 'confirm']) {
+    await refused(w.retire({ ...signed, history: [...signedHistory, { seq: 2, kind: stage + '-started', stage, passId: 'approval' }] }), 'readback_only');
+  }
+  assert.deepEqual(w.events(), []);
+  w.retainPass();
+  await refused(w.retire({ ...signed, hash: 'ab'.repeat(32) }), 'readback_only');
+  await refused(w.retire(), 'readback_only');
+  assert.deepEqual(w.spy.calls, []);
+  assert.equal(w.events().length, 1);
+  for (const stage of ['broadcast-started', 'confirm-unknown', 'confirm-acknowledged', 'broadcast-accepted']) {
+    const retained = await retirementWorld(t);
+    retained.append('browser-stage', { hash: SIGNED_HASH, stage });
+    await refused(retained.retire(), 'readback_only');
+    await refused(retained.retire(signed), 'readback_only');
+    assert.equal(retained.events().length, 1);
+    assert.deepEqual(retained.spy.calls, []);
+  }
+});
+
+async function assertLatest(w, answer) {
+  const { state } = answer.retirement;
+  assert.deepEqual(w.events(), expectedEvents(w, state));
+  assert.equal(w.health(), state);
+  assert.equal((await w.view()).retirement, state);
+  await w.unchanged();
+}
+
+function heldRead() {
+  const started = Promise.withResolvers(), answer = Promise.withResolvers();
+  return { started: started.promise, resolve: answer.resolve,
+    read: { then(resolve) { started.resolve(); resolve(answer.promise); } } };
+}
+
+test('a retire request after retirement answers retired from the stored event and appends nothing, whether its nonce proof holds, is unavailable or completes after another request retired the delivery', async t => {
+  for (const retry of [observed(9), unavailable]) {
+    const w = await retirementWorld(t, [observed(8), retry]);
+    assert.deepEqual(await w.retire(), retired);
+    await assertLatest(w, retired);
+    assert.deepEqual(await w.retire(), retired);
+    assert.deepEqual(await w.retire(signed), retired);
+    await refused(w.retire({ ...signed, history: [{ ...signedHistory[0], seq: 2 }] }), 'history_invalid');
+    assert.equal(w.spy.calls.length, 1);
+    await assertLatest(w, retired);
+  }
+  for (const [first, second] of [[unavailable, observed(8)], [observed(8), observed(8)], [unavailable, unavailable]]) {
+    const a = heldRead(), b = heldRead(), w = await retirementWorld(t, [a.read, b.read, unavailable]);
+    const early = w.retire();
+    await a.started;
+    const late = w.retire();
+    await b.started;
+    b.resolve(second);
+    const answer = second === unavailable ? pendingRetirement : retired;
+    assert.deepEqual(await late, answer);
+    a.resolve(first);
+    assert.deepEqual(await early, answer);
+    assert.equal(w.spy.calls.length, 2);
+    await assertLatest(w, answer);
+    assert.deepEqual(await w.retire(), answer);
+    assert.equal(w.spy.calls.length, answer === retired ? 2 : 3);
+    await assertLatest(w, answer);
+  }
+});
+
+test('a retire request with a malformed history, a null hash beside a history, an unusable retained request or the wrong authority is refused before any nonce read or write', async t => {
+  const w = await retirementWorld(t, [observed(8)]);
+  const held = { kind: 'signed-held', stage: 'dispatch', passId: 'approval' };
+  const entry = signedHistory[0];
+  for (const history of [[{ ...entry, seq: 2 }], [{ ...entry, kind: 'other' }], [{ ...held, seq: 1 }, { ...entry, seq: 2 }],
+    [entry, ...Array.from({ length: 64 }, (_, index) => ({ ...held, seq: index + 2 }))]]) {
+    await refused(w.retire({ ...signed, history }), 'history_invalid');
+  }
+  for (const body of [{ ...signed, hash: null }, { ...neverSigned, extra: true }, ' ' + canonicalize(neverSigned),
+    { ...signed, hash: 'a'.repeat(63) }, { ...neverSigned, token: null }, { ...signed, history: {} }, { token: 'purchase', hash: null }]) {
+    await refused(w.retire(body), 'invalid_request', 400);
+  }
+  await refused(w.retire({ ...neverSigned, token: 'wrong' }), 'not_found', 404);
+  for (const header of [null, 'wrong']) await refused(w.retire(neverSigned, header), 'not_found', 404);
+  const replace = w.db.prepare('UPDATE agreement_create_deliveries SET request_bytes = ?');
+  const content = { chainIdentity: 'c1'.repeat(32), nonce: 7 };
+  for (const invalid of [['exact request'], { ...content, nonce: -1 }, { ...content, nonce: '7' },
+    { ...content, chainIdentity: 'AB'.repeat(32) }, { ...content, nonce: 1.5 }]) {
+    replace.run(Buffer.from(canonicalize({ network: 'testnet', transaction: { content: invalid } })));
+    await refused(w.retire(), 'evidence_conflict');
+  }
+  replace.run(Buffer.from(canonicalize({ network: '', transaction: { content } })));
+  await refused(w.retire(), 'evidence_conflict');
+  w.db.prepare("INSERT INTO accounts (id, auth_issuer, auth_subject, created_at) SELECT 'other', auth_issuer, 'other', created_at FROM accounts LIMIT 1").run();
+  w.db.exec("UPDATE wallets SET account_id = 'other'");
+  await refused(w.retire(), 'not_found', 404);
+  w.db.exec("UPDATE operations SET account_id = 'other'");
+  await refused(w.retire(), 'not_found', 404);
+  assert.deepEqual(w.spy.calls, []);
+  assert.deepEqual(w.events(), []);
+  await w.unchanged();
+});
+
+test("the purchase view reports a CREATE delivery's retirement as null, pending-retirement or retired from its latest retirement event, and keeps it after a restart", async t => {
+  const w = await retirementWorld(t, [observed(7), observed(8)]);
+  const delivery = await w.view();
+  assert.deepEqual(Object.keys(delivery), ['id', 'state', 'retirement']);
+  assert.deepEqual(delivery, { id: w.deliveryId, state: 'claimed', retirement: null });
+  assert.deepEqual(await w.retire(), pendingRetirement);
+  assert.equal((await w.view()).retirement, 'pending-retirement');
+  assert.deepEqual(await w.retire(), retired);
+  assert.equal((await w.view()).retirement, 'retired');
+  await w.restart();
+  assert.equal((await w.view()).retirement, 'retired');
+});
+
+test('the retire route accepts a 65,536-byte body and refuses a 65,537-byte body with 413 before any read or write', async t => {
+  const w = await retirementWorld(t);
+  const history = [...signedHistory, ...Array.from({ length: 63 }, (_, index) =>
+    ({ seq: index + 2, kind: 'signed-held', stage: 'dispatch', passId: 'approval' }))];
+  const body = { ...signed, history };
+  history[1].passId += 'a'.repeat(65536 - bytes(body));
+  assert.equal(bytes(body), 65536);
+  const full = canonicalize(body);
+  history[1].passId += 'a';
+  await refused(w.retire(body), 'invalid_request', 413);
+  await refused(w.retire(' '.repeat(70000)), 'invalid_request', 413);
+  assert.equal(w.reads, 0);
+  assert.deepEqual(w.events(), []);
+  assert.deepEqual(await w.retire(full), pendingRetirement);
+  assert.equal(w.events().length, 1);
+  assert.equal(w.events()[0].body.state, 'pending');
+  assert.deepEqual(w.spy.calls, []);
+});
+
+test("ops health reports the retire route's own events as pending-retirement and retired, and a malformed retirement event as malformed", async t => {
+  const w = await retirementWorld(t, [unavailable, observed(8), unavailable]);
+  assert.equal(w.health(), 'none');
+  for (const answer of [pendingRetirement, retired, retired]) {
+    assert.deepEqual(await w.retire(), answer);
+    assert.equal(w.health(), answer.retirement.state);
+  }
+  const other = await retirementWorld(t);
+  other.append('retirement', { state: 'retired', hash: null });
+  assert.equal(other.health(), 'malformed');
+});
+
+test('a failed nonce read stays pending across restart and a later proof closes the delivery', async t => {
+  const w = await retirementWorld(t, [new Error('read failed'), observed('8'), observed(8.5), observed(8)]);
+  assert.deepEqual(await w.retire(), pendingRetirement);
+  await w.restart();
+  for (let i = 0; i < 2; i++) {
+    assert.deepEqual(await w.retire(), pendingRetirement);
+    assert.deepEqual(w.events(), expectedEvents(w, 'pending'));
+  }
+  assert.deepEqual(await w.retire(), retired);
+  await assertLatest(w, retired);
+});
+
+async function interruptedInsert(t, state) {
+  const w = await retirementWorld(t, [observed(8), observed(8)]);
+  w.db.exec(`CREATE TEMP TRIGGER interrupt_retirement BEFORE INSERT ON agreement_create_events
+    WHEN json_extract(NEW.body, '$.state') = '${state}' BEGIN SELECT RAISE(ABORT, 'interrupted'); END`);
+  await refused(w.retire(), 'server_error', 500);
+  assert.deepEqual(w.events(), []);
+  await w.restart();
+  assert.deepEqual(w.events(), []);
+  assert.deepEqual(await w.retire(), retired);
+  assert.equal(w.spy.calls.length, 2);
+  await assertLatest(w, retired);
+}
+
+test('an interrupted retirement before its first event leaves a fresh proof to read on restart', t => interruptedInsert(t, 'pending'));
+
+test('a failure between pending and retired rolls back both events before restart', t => interruptedInsert(t, 'retired'));
+
+test('a lost retirement response replays after restart without another nonce read or write', async t => {
+  const w = await retirementWorld(t, [observed(8)]);
+  await w.retire();
+  await w.restart();
+  assert.deepEqual(w.events(), expectedEvents(w, 'retired'));
+  assert.deepEqual(await w.retire(), retired);
+  assert.equal(w.spy.calls.length, 1);
+  await assertLatest(w, retired);
+});
+
+test('a dispatch recorded during the nonce read prevents retirement', async t => {
+  const read = heldRead(), w = await retirementWorld(t, [read.read]);
+  const response = w.retire();
+  await Promise.race([read.started, response]);
+  w.append('browser-stage', { stage: 'broadcast-started', hash: SIGNED_HASH });
+  read.resolve(observed(8));
+  await refused(response, 'readback_only');
+  assert.deepEqual(w.events().map(event => event.kind), ['browser-stage']);
+});
