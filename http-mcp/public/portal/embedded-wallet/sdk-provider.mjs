@@ -906,6 +906,28 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
     if (answer !== true) throw new EmbeddedWalletError('user_rejected', 'the request was not approved');
   }
 
+  // A portal hostname can itself start with the reserved "dacs-" prefix.
+  // Match the login message from challenges.mjs and routes.mjs, including
+  // the binding fields in their sorted order. The server verifies freshness.
+  function isPortalLogin(message, address) {
+    const origin = globalThis.location?.origin;
+    if (!message.startsWith('dacs-') || !origin || origin === 'null' || message.includes('\r')) return false;
+    const prefix = [
+      `${new URL(origin).host} requests a DACS wallet signature`, '',
+      'Sign in to your DACS plugin account with this wallet. This does not move funds.', '',
+      `origin: ${origin}`, 'purpose: account-login', `address: ${address}`,
+      'account: new-or-existing-by-wallet', '',
+    ].join('\n');
+    if (!message.startsWith(prefix)) return false;
+    const fields = message.slice(prefix.length).split('\n');
+    const [client, interaction, resource, scopes, nonce, issued, expires] = fields;
+    return fields.length === 7 && /^client: .+$/.test(client) && /^interaction: .+$/.test(interaction)
+      && resource === `resource: ${origin}/mcp` && /^scopes: .+$/.test(scopes)
+      && /^nonce: [A-Za-z0-9_-]{22}$/.test(nonce)
+      && /^issued-at: \d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(issued)
+      && /^expires-at: \d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(expires);
+  }
+
   async function sign(params) {
     const message = Array.isArray(params) ? params[0] : undefined;
     if (!Array.isArray(params) || params.length !== 1 || typeof message !== 'string') {
@@ -919,7 +941,8 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
     // Only the approved DACS protocol formats need the upstream raw signing option.
     const raw = /^dacs-(?:bundle-presentation|payee-bound-agreement|listing|evidence|composite|finality-commitment):v1:[0-9a-f]{64}$/.test(message)
       || message.startsWith('dacs-chatgpt-plugin:seller-session-delegation:v1:{')
-      || message.startsWith('dacs-chatgpt-plugin/fixture-sr2-write/v1:dacs3:agreement:');
+      || message.startsWith('dacs-chatgpt-plugin/fixture-sr2-write/v1:dacs3:agreement:')
+      || isPortalLogin(message, live.address);
     if ((!raw && /^(?:dacs-|demos-l2ps:|l2ps-settlement:|l2ps-im:|demos-web2:|dw2p$)/.test(signedText))
       || signedText.startsWith('\uFEFF') || TX_HASH_MESSAGE.test(signedText) || signedText.startsWith(TX_DOMAIN_PREFIX)) {
       throw new EmbeddedWalletError('transaction_preimage_refused', 'a transaction hash or transaction signing string is not signed as a message');

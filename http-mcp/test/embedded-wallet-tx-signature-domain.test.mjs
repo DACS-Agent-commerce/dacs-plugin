@@ -126,6 +126,39 @@ test('CREATE, fork inactive: the bare-hash control still verifies and is sent on
   assert.equal(verifiesOver(w.address, out.data.hash, w.chain.record.accepted[0].signature.data), true);
 });
 
+test('CREATE reads the reference block height and hashes the UTF-8 content', async (t) => {
+  const w = await createSession(t);
+  const artifact = { artifactType: 'Agreement', jobId: 'offline-sr2-job', text: 'café' };
+  const request = anchorRequest(w.address, 'demos-testnet', { artifact });
+  const result = await w.session.request({ method: 'sendTransaction', params: [request] });
+  assert.equal(result.success, true, JSON.stringify(result.error));
+  assert.ok(w.chain.record.calls.includes('nodeCall:getLastBlockNumber'));
+  const { content, hash } = w.chain.record.accepted[0];
+  assert.equal(content.reference_block, 1);
+  assert.match(JSON.stringify(content), /café/);
+  assert.equal(hash, sha256(JSON.stringify(content)));
+});
+
+test('CREATE can reach signing on the same RPC’s cached fork answer after a failed SDK refresh', async (t) => {
+  let now = Date.now(), reads = 0, signCalls = 0;
+  t.mock.method(Date, 'now', () => now);
+  class CachedFork extends Demos {
+    async nodeCall(method, ...args) {
+      // Only the SDK fork lookup omits the data argument. Leave the portal's
+      // separate network and denomination checks on the loopback fixture.
+      if (method === 'getNetworkInfo' && !args.length && ++reads > 1) return null;
+      return super.nodeCall(method, ...args);
+    }
+    async sign() { signCalls++; throw new Error('test signer disabled'); }
+  }
+  const w = await createSession(t, { DemosCtor: CachedFork, domain: { active: false, chainId: 7 } });
+  refusedBeforeAnyEffect(w, await sendCreate(w), 'sdk_error');
+  assert.deepEqual([reads, signCalls], [1, 1]);
+  now += 30_500;
+  refusedBeforeAnyEffect(w, await sendCreate(w), 'sdk_error');
+  assert.deepEqual([reads, signCalls], [2, 2]);
+});
+
 test('CREATE: the check uses the network answer the SDK signed with, not a later read of the node', async (t) => {
   // The node says "inactive" while the SDK signs; right after, its answer (and the SDK's
   // cached copy) says "active". The signature is over the bare hash, as the answer the

@@ -5,7 +5,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import * as providerModule from '../public/portal/embedded-wallet/sdk-provider.mjs';
-import { renderChallengeMessage, PURPOSES } from '../src/wallet/challenges.mjs';
+import { createChallengeService, renderChallengeMessage, PURPOSES } from '../src/wallet/challenges.mjs';
 import { verifyDemosSignature } from '../src/wallet/demos-signature.mjs';
 
 const { createSdkWalletSession, createDevnetNativeWalletTransport } = providerModule;
@@ -284,6 +284,50 @@ test('sign: NFC and NFKC variants of demos-tx:v1: and of a hash sign verbatim', 
     assert.equal(verifyDemosSignature({ address, message: message.normalize('NFKC'), signature: res.data.signature }), false, message);
   }
   assert.equal(approvals.length, variants.length);
+});
+
+test('reserved protocol messages are refused before approval or signing', async (t) => {
+  const { wallet, signed, handed, approvals } = await setup();
+  t.after(() => wallet.lock());
+  for (const message of [`dacs-unknown:v1:${HASH}`, 'demos-l2ps:foo', 'l2ps-settlement:foo', 'l2ps-im:foo', 'demos-web2:foo', 'dw2p']) {
+    refusal(await wallet.request({ method: 'sign', params: [message] }), message);
+  }
+  assert.deepEqual([approvals.length, signed.length, handed.length], [0, 0, 0]);
+});
+
+test('a dacs- portal can sign its own login challenge only after approval', async (t) => {
+  const previous = globalThis.location;
+  t.after(() => { globalThis.location = previous; });
+  const approvals = [];
+  let accept = false;
+  const { wallet, signed, handed, address } = await setup({ approve: (request) => { approvals.push(request); return accept; } });
+  t.after(() => wallet.lock());
+  for (const origin of ['https://dacs-plugin.example.invalid', 'https://dacs-shop.example.org:8443']) {
+    globalThis.location = new URL(origin);
+    const challenges = createChallengeService({ db: { prepare: () => ({ run() {} }) }, origin, ttlSeconds: 300 });
+    const { message } = challenges.issue({ purpose: PURPOSES.LOGIN, address,
+      binding: { client: 'fixture', interaction: 'login-1', resource: `${origin}/mcp`, scopes: 'openid' } });
+    const before = signed.length, prompts = approvals.length;
+    for (const other of [
+      message.replace(globalThis.location.host, 'dacs-other.example.org'),
+      message.replace(`origin: ${origin}`, 'origin: https://dacs-other.example.org'),
+      message.replace(`resource: ${origin}`, 'resource: https://dacs-other.example.org'),
+      message.replace(address, PAYEE), message.replace('account-login', 'unknown'),
+      message.replace('Sign in', 'Sign something else'), message.replace('nonce: ', 'nonce: x'), message + '\nextra', BOM + message,
+    ]) refusal(await wallet.request({ method: 'sign', params: [other] }), other);
+    assert.deepEqual([approvals.length, signed.length, handed.length], [prompts, before, before]);
+    accept = false;
+    const denied = await wallet.request({ method: 'sign', params: [message] });
+    assert.equal(denied.error.code, 'user_rejected');
+    assert.deepEqual([signed.length, handed.length], [before, before]);
+    accept = true;
+    const result = await wallet.request({ method: 'sign', params: [message] });
+    assert.equal(result.success, true, JSON.stringify(result.error));
+    const prompt = { method: 'sign', address, message };
+    assert.deepEqual(approvals.slice(prompts), [prompt, prompt]);
+    assert.deepEqual(handed[before], Buffer.from(message, 'utf8'));
+    assert.equal(verifyDemosSignature({ address, message, signature: result.data.signature }), true);
+  }
 });
 
 test('ordinary messages still sign after exact approval: DACS agreement, portal challenge, and text that merely holds a hash', async (t) => {
