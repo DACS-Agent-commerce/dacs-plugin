@@ -31,6 +31,7 @@ const NETWORK_PARAMETERS = { networkFee: 1, rpcFee: 0 };
 function demosRefusingConfirm(message) {
   return class extends Demos {
     async connect(url) { this.rpc_url = url; return true; }
+    async getLastBlockNumber() { return 1; }
     async nodeCall(name) { return name === 'getNetworkParameters' ? NETWORK_PARAMETERS : null; }
     async getNetworkInfo() { return NETWORK_INFO; }
     async confirm() { throw new Error(message); }

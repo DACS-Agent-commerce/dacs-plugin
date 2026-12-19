@@ -336,7 +336,9 @@ export class DemosChain implements ChainReader {
     let tx: any = null;
     let txReadErr: unknown = null;
     try {
-      tx = await boundedRead(() => d.getTxByHash(hash), deadlineAt);
+      // The SDK's getTxByHash throws away the HTTP error body. Keep it so
+      // only a 404 with proof of a completed search counts as absence.
+      tx = await boundedRead(() => d.nodeCall('getTxByHash', { hash }), deadlineAt);
     } catch (e) {
       tx = null;
       txReadErr = e;
@@ -362,13 +364,12 @@ export class DemosChain implements ChainReader {
       return typeof body.checkedThroughBlock === 'number' || body.state === 'unknown' || body.state === 'not_found';
     };
     const envelopeError = (x: any) => (x.response instanceof Error ? x.response : new Error(`node returned result ${x.result}`));
-    let txErr: unknown = null;
     if (isEnvelope(status)) {
       if (!searchedAbsent(status)) statusErr = envelopeError(status);
       status = null;
     }
     if (isEnvelope(tx)) {
-      if (!searchedAbsent(tx)) txErr = envelopeError(tx);
+      if (!searchedAbsent(tx)) txReadErr = envelopeError(tx);
       tx = null;
     }
     const contentRaw = tx?.content;
@@ -377,7 +378,7 @@ export class DemosChain implements ChainReader {
     // that the transaction exists; only transaction content or a known state is.
     const found = !!content || (status && typeof status === 'object' && typeof status.state === 'string' && status.state !== 'not_found' && status.state !== 'unknown');
     // An error on either read is surfaced unless the other read shows the transaction.
-    if (!found && (statusErr || txErr)) throw sanitizeError(statusErr ?? txErr, this.guard);
+    if (!found && (statusErr || txReadErr)) throw sanitizeError(statusErr ?? txReadErr, this.guard);
     let state: string = typeof status?.state === 'string' ? status.state : found ? 'unknown' : 'not_found';
     let executed = false;
     let detail: string | undefined;
@@ -604,7 +605,9 @@ class DemosWallet implements Wallet {
   }
 
   async signUtf8(message: string): Promise<Uint8Array> {
-    const s = await this.d.signMessage(message, { algorithm: 'ed25519' });
+    // DACS signatures cover the exact domain and artifact hash, without a personal-message prefix.
+    const raw = /^dacs-(?:agreement|payee-bound-agreement|bundle-presentation|listing):v1:[0-9a-f]{64}$/.test(message);
+    const s = await this.d.signMessage(message, { algorithm: 'ed25519', raw });
     const hex = String(s.data).replace(/^0x/, '');
     const sig = Uint8Array.from(Buffer.from(hex, 'hex'));
     if (sig.length !== 64) throw new Error('unexpected signature length from wallet');

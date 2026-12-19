@@ -74,7 +74,7 @@
   {
     "file": "test/overnight-package.test.mjs",
     "test": "source -> reproducible npm tarball -> clean install -> documented `npx dacs-chatgpt-plugin` cold start, HTTP + MCP, Ctrl-C; bin-shim restart, SIGTERM",
-    "expect": "Clean install failed: @kynesyslabs/dacs@0.1.0-alpha.0 is not in this registry",
+    "expect": "Clean install failed: @kynesyslabs/dacs@0.1.0-alpha.1 is not in this registry",
     "card": "P42aa",
     "issue": "DACS-Agent-commerce/dacs-plugin#326",
     "reason": "The pinned SDK package is unavailable in the public registry."

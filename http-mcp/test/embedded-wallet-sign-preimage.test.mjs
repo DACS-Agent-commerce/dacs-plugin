@@ -5,7 +5,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import * as providerModule from '../public/portal/embedded-wallet/sdk-provider.mjs';
-import { renderChallengeMessage, PURPOSES } from '../src/wallet/challenges.mjs';
+import { newId } from '../src/util/ids.mjs';
+import { createChallengeService, renderChallengeMessage, PURPOSES } from '../src/wallet/challenges.mjs';
 import { verifyDemosSignature } from '../src/wallet/demos-signature.mjs';
 
 const { createSdkWalletSession, createDevnetNativeWalletTransport } = providerModule;
@@ -46,16 +47,14 @@ const refusal = (res, label) => { assert.equal(res.success, false, label); asser
 const BOM = '\uFEFF';
 const PREIMAGE = /^(0x)?[0-9a-fA-F]{64}$/;
 const isPreimage = (text) => PREIMAGE.test(text) || text.startsWith('demos-tx:v1:');
-// Every way the bytes handed to the SDK crypto can be read: as plain UTF-8, as the
-// SDK reads them (a default TextDecoder drops one leading U+FEFF), and with every
-// leading U+FEFF dropped.
+// Check the signed bytes and what a verifier dropping one or all marks would see.
 const readings = (bytes) => {
   const once = new TextDecoder().decode(bytes);
   return [Buffer.from(bytes).toString('utf8'), once, once.replace(/^\uFEFF+/, '')];
 };
 const preimageReached = (handed) => handed.some((bytes) => readings(bytes).some(isPreimage));
-// The text the SDK signs for a message, from the bytes it was handed.
-const signedText = (bytes) => new TextDecoder().decode(bytes);
+// demosdk 4.0.34 encryption/unifiedCrypto.js:18,313 preserves the mark in the Ed25519 input.
+const signedText = (bytes) => new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
 
 const MIXED = HASH.slice(0, 20).toUpperCase() + HASH.slice(20);
 const HASHES = [['lowercase', HASH], ['uppercase', HASH.toUpperCase()], ['mixed-case', MIXED]];
@@ -99,9 +98,7 @@ for (const [label, message] of [
   });
 }
 
-// The SDK decodes the message with a default TextDecoder before it signs, which
-// drops one leading U+FEFF: "\uFEFF" + hash is signed as exactly the hash. The
-// refusal is decided on the text the SDK signs, so none of these reach the signer.
+// Even a verifier that strips a mark must never see a signed transaction preimage.
 for (const [label, leading] of [['one', BOM], ['two', BOM + BOM], ['three', BOM.repeat(3)]]) {
   test(`sign refuses every transaction form behind ${label} leading U+FEFF before consent`, async (t) => {
     const { wallet, signed, handed, approvals } = await setup();
@@ -181,6 +178,7 @@ test('sign: U+FEFF inside or after a hash is kept by the SDK and signs verbatim;
       assert.equal(res.success, true, label);
       assert.equal(handed.length, calls + 1, label);
       assert.equal(preimageReached([handed.at(-1)]), false, label);
+      assert.equal(signedText(handed.at(-1)), message);
       assert.equal(verifyDemosSignature({ address, message: signedText(handed.at(-1)), signature: res.data.signature }), true, label);
       messages.push(message);
     }
@@ -237,17 +235,23 @@ for (const [name, char] of [['U+200B', '\u200B'], ['U+200C', '\u200C'], ['U+200D
   }
 }
 
-// The SDK crypto is handed the encoded message with the mark; the SDK then decodes
-// it with a default TextDecoder, which drops one leading U+FEFF, so the signature
-// is over the text without the mark.
-test('SDK signs the exact bytes: one leading U+FEFF before ordinary text is dropped and nothing else changes', async () => {
-  for (const text of ['hello', 'please sign it', `dacs-evidence:v1:${HASH}`, `${HASH} and more`, ` ${HASH}`, `x ${HASH}`]) {
+// The SDK protocol guard still uses a default decoder (websdk/utils/txSignaturePreimage.js:120-125).
+test('a marked DACS proof is refused before approval or signing', async (t) => {
+  const { wallet, signed, handed, approvals } = await setup();
+  t.after(() => wallet.lock());
+  const message = BOM + `dacs-evidence:v1:${HASH}`;
+  refusal(await wallet.request({ method: 'sign', params: [message] }), message);
+  assert.deepEqual([approvals.length, signed.length, handed.length], [0, 0, 0]);
+});
+
+test('SDK signs the exact bytes including one leading U+FEFF before ordinary text', async () => {
+  for (const text of ['hello', 'please sign it', `note: dacs-evidence:v1:${HASH}`, `${HASH} and more`, ` ${HASH}`, `x ${HASH}`]) {
     const label = JSON.stringify(text);
     const { bytes, signedOver } = await signOnce(BOM + text);
     assert.deepEqual([...bytes], [...utf8(BOM + text)], label);
     assert.equal(isPreimage(text), false, label);
-    assert.equal(signedOver(text), true, `${label}: signed as the text without the mark`);
-    assert.equal(signedOver(BOM + text), false, `${label}: not signed with the mark`);
+    assert.equal(signedOver(text), false, `${label}: stripping the mark invalidates the signature`);
+    assert.equal(signedOver(BOM + text), true, `${label}: signed with the mark`);
   }
 });
 
@@ -281,6 +285,89 @@ test('sign: NFC and NFKC variants of demos-tx:v1: and of a hash sign verbatim', 
     assert.equal(verifyDemosSignature({ address, message: message.normalize('NFKC'), signature: res.data.signature }), false, message);
   }
   assert.equal(approvals.length, variants.length);
+});
+
+test('reserved protocol messages are refused before approval or signing', async (t) => {
+  const { wallet, signed, handed, approvals } = await setup();
+  t.after(() => wallet.lock());
+  for (const message of [`dacs-unknown:v1:${HASH}`, 'demos-l2ps:foo', 'l2ps-settlement:foo', 'l2ps-im:foo', 'demos-web2:foo', 'dw2p']) {
+    refusal(await wallet.request({ method: 'sign', params: [message] }), message);
+  }
+  assert.deepEqual([approvals.length, signed.length, handed.length], [0, 0, 0]);
+});
+
+test('a dacs- portal can sign its own login challenge only after approval', async (t) => {
+  const previous = globalThis.location;
+  t.after(() => { globalThis.location = previous; });
+  const approvals = [];
+  let accept = false;
+  const { wallet, signed, handed, address } = await setup({ approve: (request) => { approvals.push(request); return accept; } });
+  t.after(() => wallet.lock());
+  for (const origin of ['https://dacs-plugin.example.invalid', 'https://dacs-shop.example.org:8443']) {
+    globalThis.location = new URL(origin);
+    const challenges = createChallengeService({ db: { prepare: () => ({ run() {} }) }, origin, ttlSeconds: 300 });
+    const { message } = challenges.issue({ purpose: PURPOSES.LOGIN, address,
+      binding: { client: 'fixture', interaction: 'login-1', resource: `${origin}/mcp`, scopes: 'openid' } });
+    const before = signed.length, prompts = approvals.length;
+    for (const other of [
+      message.replace(globalThis.location.host, 'dacs-other.example.org'),
+      message.replace(`origin: ${origin}`, 'origin: https://dacs-other.example.org'),
+      message.replace(`resource: ${origin}`, 'resource: https://dacs-other.example.org'),
+      message.replace(address, PAYEE), message.replace('account-login', 'unknown'),
+      message.replace('Sign in', 'Sign something else'), message.replace('nonce: ', 'nonce: x'), message + '\nextra', BOM + message,
+    ]) refusal(await wallet.request({ method: 'sign', params: [other] }), other);
+    assert.deepEqual([approvals.length, signed.length, handed.length], [prompts, before, before]);
+    accept = false;
+    const denied = await wallet.request({ method: 'sign', params: [message] });
+    assert.equal(denied.error.code, 'user_rejected');
+    assert.deepEqual([signed.length, handed.length], [before, before]);
+    accept = true;
+    const result = await wallet.request({ method: 'sign', params: [message] });
+    assert.equal(result.success, true, JSON.stringify(result.error));
+    const prompt = { method: 'sign', address, message };
+    assert.deepEqual(approvals.slice(prompts), [prompt, prompt]);
+    assert.deepEqual(handed[before], Buffer.from(message, 'utf8'));
+    assert.equal(verifyDemosSignature({ address, message, signature: result.data.signature }), true);
+  }
+});
+
+test('a dacs- portal can link the unlocked wallet only after approval of the exact challenge', async (t) => {
+  const previous = globalThis.location;
+  t.after(() => { globalThis.location = previous; });
+  const approvals = [];
+  let accept = false;
+  const { wallet, address, signed, handed } = await setup({ approve: (request) => { approvals.push(request); return accept; } });
+  t.after(() => wallet.lock());
+  const origin = 'https://dacs-plugin.example.invalid';
+  globalThis.location = new URL(origin);
+  const challenges = createChallengeService({ db: { prepare: () => ({ run() {} }) }, origin, ttlSeconds: 300 });
+  for (const context of ['none linked yet', `1 linked, first ${PAYEE.slice(0, 10)}…${PAYEE.slice(-6)}`]) {
+    const accountId = newId('acct');
+    const { message } = challenges.issue({ purpose: PURPOSES.LINK_WALLET, address, accountId,
+      binding: { 'link-expires': String(Date.now() + 600000), 'link-nonce': 'A'.repeat(22), 'account-wallets': context } });
+    const before = signed.length, prompts = approvals.length;
+    for (const other of [
+      message.replace(globalThis.location.host, 'dacs-other.example.org'),
+      message.replace(`origin: ${origin}`, 'origin: https://dacs-other.example.org'),
+      message.replace(address, PAYEE), message.replace('link-wallet', 'account-login'),
+      message.replace('Link this wallet', 'Approve'), message.replace(accountId, 'new-or-existing-by-wallet'),
+      message.replace(context, 'unknown'), message.replace('link-expires: ', 'link-expires: x'),
+      message.replace('link-nonce: ', 'link-nonce: x'), message.replace('\nnonce: ', '\nnonce: x'),
+      message + '\nextra', BOM + message,
+    ]) refusal(await wallet.request({ method: 'sign', params: [other] }), other);
+    assert.equal(approvals.length, prompts);
+    accept = false;
+    const denied = await wallet.request({ method: 'sign', params: [message] });
+    assert.equal(denied.error.code, 'user_rejected');
+    assert.deepEqual([signed.length, handed.length], [before, before]);
+    accept = true;
+    const result = await wallet.request({ method: 'sign', params: [message] });
+    assert.equal(result.success, true, JSON.stringify(result.error));
+    const prompt = { method: 'sign', address, message };
+    assert.deepEqual(approvals.slice(prompts), [prompt, prompt]);
+    assert.deepEqual(handed[before], Buffer.from(message, 'utf8'));
+    assert.equal(verifyDemosSignature({ address, message, signature: result.data.signature }), true);
+  }
 });
 
 test('ordinary messages still sign after exact approval: DACS agreement, portal challenge, and text that merely holds a hash', async (t) => {
@@ -384,7 +471,7 @@ test('property: no input reaches the SDK signer as a hash or a demos-tx:v1: stri
     if (kind === 4) return `${pick(['sign ', 'proof of ', ''])}${hash}${pick([' and more', '0', ''])}`;
     return `dacs-evidence:v1:${hash}`;
   };
-  const sdkText = (message) => new TextDecoder().decode(new TextEncoder().encode(message));
+  const verifierText = (message) => new TextDecoder().decode(new TextEncoder().encode(message));
   let refused = 0, ok = 0, rawStringPasses = 0;
   const CASES = 2400;
   for (let i = 0; i < CASES; i += 1) {
@@ -392,8 +479,8 @@ test('property: no input reaches the SDK signer as a hash or a demos-tx:v1: stri
     if (rand() < 0.4) { const at = Math.floor(rand() * message.length); message = message.slice(0, at) + pick(pieces) + message.slice(at); }
     message = lead() + message + noise();
     const calls = handed.length, asked = approvals.length;
-    // A check on the raw string passes this message, yet the SDK would sign a transaction form.
-    const rawStringMisses = !isPreimage(message) && isPreimage(sdkText(message));
+    // A check on the raw string passes this message, yet a verifier dropping the mark sees a transaction form.
+    const rawStringMisses = !isPreimage(message) && isPreimage(verifierText(message));
     const res = await wallet.request({ method: 'sign', params: [message] });
     if (rawStringMisses) {
       rawStringPasses += 1;
@@ -409,6 +496,7 @@ test('property: no input reaches the SDK signer as a hash or a demos-tx:v1: stri
     ok += 1;
     assert.equal(handed.length, calls + 1);
     assert.equal(preimageReached(handed.slice(calls)), false, JSON.stringify(message));
+    assert.equal(signedText(handed.at(-1)), message);
     assert.equal(verifyDemosSignature({ address, message: signedText(handed.at(-1)), signature: res.data.signature }), true, JSON.stringify(message));
   }
   // Not vacuous: the generator hit messages a raw-string check passes, and each was refused above.

@@ -11,10 +11,10 @@ Nothing here is security approval, v0.1 acceptance or a version bump.
 | --- | --- |
 | `public/portal/embedded-wallet/sdk-provider.mjs` | `createSdkWalletSession` adapter over the Demos SDK |
 | `public/portal/embedded-wallet/tx-signature.mjs` | served browser module: the rule that picks a transaction's signature form (bare hash or `demos-tx:v1:<chainId>:<hash>`) from the node's network answer |
-| `public/portal/embedded-wallet/demos-runtime.mjs` | GENERATED stable entry of the browser build of upstream `@kynesyslabs/demosdk` 4.0.20; re-exports the built entry chunk and carries the third-party notices |
+| `public/portal/embedded-wallet/demos-runtime.mjs` | GENERATED stable entry of the browser build of upstream `@kynesyslabs/demosdk` 4.0.34; re-exports the built entry chunk and carries the third-party notices |
 | `public/portal/embedded-wallet/runtime-chunks/*.mjs` | GENERATED content-named esbuild chunks of the same build (eager and lazily imported) |
 | `public/portal/embedded-wallet/runtime-manifest.json` | GENERATED public list of every graph file: bytes, SHA-256, local static/dynamic imports, SDK/esbuild identity |
-| `wallet-build/package.json` | isolated build package, exactly `{"@kynesyslabs/demosdk":"4.0.20","esbuild":"0.25.12"}`, no scripts |
+| `wallet-build/package.json` | isolated build package, exactly `{"@kynesyslabs/demosdk":"4.0.34","esbuild":"0.25.12"}`, no scripts |
 | `wallet-build/entry.mjs`, `shims.mjs`, `build.mjs` | build inputs and the reproducible build |
 | `scripts/embedded-wallet-runtime.mjs` | shared graph-manifest helper: serializer, specifier scanner, closure check |
 | `test/embedded-wallet-sdk.test.mjs` | functional tests against the installed SDK and the built runtime |
@@ -26,7 +26,7 @@ separate package and is not part of the runtime package.
 
 ## Runtime label
 
-`demos-runtime.mjs` is the unmodified public npm `@kynesyslabs/demosdk@4.0.20`
+`demos-runtime.mjs` is the unmodified public npm `@kynesyslabs/demosdk@4.0.34`
 bundled by esbuild 0.25.12 for `platform: browser`, ESM, es2022, minified,
 with code splitting (`splitting: true`). It
 is NOT the V2 `kynesyslabs-demosdk-v2-runtime-4.0.16.tgz` server-only profile.
@@ -37,12 +37,10 @@ and exports are the same as the earlier single-file build; consumers
 (`main.mjs`, `embedded-wallet-bridge.mjs`, tests) import `./demos-runtime.mjs`
 unchanged.
 
-The runtime is a local module graph: the entry plus 9 files in
-`runtime-chunks/` (8 chunks and the built entry chunk; 1,076,532 bytes in
-total with the entry, against about 3.1 MB for the earlier single file). Five
-files load when the entry is imported. Four load only through the SDK's own
-`import()` calls. Every import is a
-relative path inside the graph: no bare package names, URLs or CDN. The
+The runtime consists of `demos-runtime.mjs` and 15 files in `runtime-chunks/`,
+including the built entry chunk. Importing `demos-runtime.mjs` loads nine of
+these files. The SDK loads the other six through its own `import()` calls.
+Every import uses a relative path inside the graph. The
 build refuses externals, and `runtime-manifest.json` lists every file. Unresolvable
 Node builtins pulled in by unrelated SDK features (ZK `snarkjs`/`ffjavascript`,
 `fastfile`, `node-seal`, `falcon-sign`, `ejs`; the SDK itself maps
@@ -201,11 +199,29 @@ with `not_configured` if no validator was injected.
 | method | behaviour |
 | --- | --- |
 | `connect` | `data` = the address string only |
-| `sign` | `params: [message string]`; a message that is 64 hex characters in either case (with or without a `0x` or `0X` prefix) or starts with `demos-tx:v1:` is refused with `transaction_preimage_refused` before any approval, because those are transaction signing forms. The check reads the text the SDK signs, not the string passed: the SDK drops one leading U+FEFF, so `U+FEFF` + hash is refused, and so is any message that still starts with U+FEFF after that. Otherwise calls `approve({method:"sign", address, message})`, which must resolve to exactly `true`; signs the exact UTF-8 bytes with SDK `signMessage(…, {algorithm:"ed25519"})`; `data = {signature: <128 lowercase hex>, type: "ed25519", address}`. Accepted by `src/wallet/demos-signature.mjs` as hex, `0x`-hex or base64url. |
+| `sign` | Takes `params: [message string]`. After the checks below, `approve({method:"sign", address, message})` must resolve to exactly `true`. SDK `signMessage` signs the exact UTF-8 bytes with Ed25519, preserving a leading U+FEFF. Returns `data = {signature: <128 lowercase hex>, type: "ed25519", address}`. The server accepts hex, `0x`-hex or base64url. |
 | `getWeb2IdentityProofPayload` | needs `IdentitiesCtor` and approval; SDK `Identities.createWeb2ProofPayload` signs `"dw2p"` locally; `data` = `demos:dw2p:ed25519:0x<128 hex>` |
 | `sendTransaction`, `addGithubIdentity`, `addTwitterIdentity`, `removeWeb2Identity` | without a transport: `not_configured`; with a transport not matching the shape below: `unsupported` (none of its members is called); with the simulated-loopback transport: the write path below |
 | `signTransaction`, `pay`, `transfer`, `broadcast`, `confirm`, `addDiscordIdentity`, `addTelegramIdentity`, `inferWeb2Identity`, `inferXmIdentity`, `removeXmIdentity` | always fail: `not_configured`, or `unsupported` when any `transactionTransport` was injected |
 | anything else | `unsupported` |
+
+Before approval, `sign` checks the text as a decoder that drops one leading
+U+FEFF would see it. This check leaves the signed bytes unchanged. It returns
+`transaction_preimage_refused` for another leading U+FEFF, a 64-digit hex
+hash (case insensitive, optional `0x` or `0X`), the exact text `dw2p`, or
+text starting with `demos-tx:v1:`, `demos-l2ps:`, `l2ps-settlement:`, `l2ps-im:`,
+`demos-web2:` or `dacs-`.
+
+The only exceptions to the `dacs-` refusal use `raw: true` after approval.
+They must match the original text without a leading mark.
+
+- A `dacs-<kind>:v1:` prefix followed by exactly 64 lowercase hex digits,
+  where the kind is `bundle-presentation`, `payee-bound-agreement`, `listing`,
+  `evidence`, `composite` or `finality-commitment`.
+- The prefix `dacs-chatgpt-plugin:seller-session-delegation:v1:{` or
+  `dacs-chatgpt-plugin/fixture-sr2-write/v1:dacs3:agreement:`.
+- The portal's `account-login` and `link-wallet` challenges for the current
+  origin and unlocked wallet when the hostname starts with `dacs-`.
 
 Error codes: `locked`, `busy`, `invalid_params`, `invalid_mnemonic`,
 `transaction_preimage_refused` (`sign` only),
@@ -226,11 +242,17 @@ portal takes from `POST /portal/api/embedded-wallet/profile`: the server's
 same-origin relay `/portal/api/wallet-rpc` (`src/portal/wallet-rpc.mjs`). The
 relay exists only with `DACS_EMBEDDED_WALLET_WRITES=simulated-loopback`, which
 config accepts only with a loopback `DACS_CHAIN_RPC_URL`; it forwards only
-`nodeCall` `getNetworkInfo`/`getNetworkParameters`/`getAddressNonce`/`getTweet`
+`nodeCall` `getNetworkInfo`/`getNetworkParameters`/`getAddressNonce`/`getLastBlockNumber`/`getTweet`
 and `execute` `confirmTx`/`broadcastTx` to that one URL, requires the fixture
 simulation header (writes only after it was observed), never answers
 502/503/504 (statuses the SDK's `_doPost` retries automatically) and logs no
 bodies or headers. CSP stays `connect-src 'self'`; no axios or SDK change.
+
+The SDK reads `getLastBlockNumber` for the transaction's reference block.
+For native sends and storage CREATE, the wallet checks the fork rules in
+the SDK's `getNetworkInfo()` answer before signing. Without a usable answer
+it refuses. SDK 4.0.34 can return the last answer from the same RPC after a
+failed refresh, so signing can proceed with cached fork rules.
 
 The native relay (`/portal/api/devnet-native-wallet-rpc` and `-binding`) is
 mounted only by a composition root that passes the client's own transport. Each
@@ -250,7 +272,7 @@ an account and one of its wallets linked by the wallet-link challenge. The
 portal and the Agreement CREATE claim and pass routes mint and revoke relay
 capabilities in one shared store.
 
-Upstream methods actually used, in order (all public SDK 4.0.20 API):
+Upstream methods actually used, in order (all public SDK 4.0.34 API):
 
 - payment: `connect`, `nodeCall("getNetworkParameters")`, approval of the
   complete debit, `sign(serverPayload, {nonce})`, `confirm(signed)`,
@@ -288,8 +310,9 @@ Upstream methods actually used, in order (all public SDK 4.0.20 API):
 Assumptions and limits: `confirm` (node validation) is treated as executing
 nothing; whether a live node charges the gas edit and the `transaction_fee`
 fields separately is unknown, so the shown total is everything the signed
-transaction commits to, an upper bound; the payload hash uses SDK `Hashing.sha256` (forge, binary string
-encoding), identical to UTF-8 only for ASCII content; post-fork amounts are OS
+transaction commits to, an upper bound. SDK `Hashing.sha256` hashes the UTF-8
+bytes of `JSON.stringify(signed.content)`, including non-ASCII text.
+Post-fork amounts are OS
 strings (`getNetworkInfo` `osDenomination.activated`). After `broadcast` has
 started the answer is `broadcast_accepted`, `broadcast_rejected` (node's own
 4xx result) or `outcome_unknown` with `{hash, nonce}`; nothing retries. A

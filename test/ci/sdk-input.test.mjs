@@ -138,7 +138,7 @@ test('a published exact version is available, including wallet-build\'s approved
     const candidates = makeTempDir('candidates');
     const archive = 'candidate archive bytes';
     sdkRecord(checkout, 'stdio-mcp', DEMOSDK).integrity = integrityOf(archive);
-    writeFileSync(path.join(candidates, 'kynesyslabs-demosdk-4.0.17.tgz'), archive);
+    writeFileSync(path.join(candidates, 'kynesyslabs-demosdk-4.0.34.tgz'), archive);
     const dir = writeCheckout(checkout);
     const before = snapshotTree(dir);
     const result = runSdkInput(['--prepare', 'stdio', '--candidate-dir', candidates], dir);
@@ -152,7 +152,7 @@ test('a published exact version is available, including wallet-build\'s approved
     const missing = runSdkInput(['--prepare', 'stdio', '--candidate-dir', candidates], writeCheckout(makeCheckout()));
     assert.equal(missing.status, 2);
     assert.equal(stateOf(missing, 'stdio-mcp').cause, 'candidate-archive-missing');
-    writeFileSync(path.join(candidates, 'kynesyslabs-demosdk-4.0.17.tgz'), 'other bytes');
+    writeFileSync(path.join(candidates, 'kynesyslabs-demosdk-4.0.34.tgz'), 'other bytes');
     const differs = runSdkInput(['--prepare', 'stdio', '--candidate-dir', candidates], writeCheckout(makeCheckout()));
     assert.equal(differs.status, 2);
     assert.equal(stateOf(differs, 'stdio-mcp').cause, 'candidate-archive-sha512-mismatch');
@@ -255,7 +255,14 @@ test('a malformed package.json or lock in any inventoried root, wallet-build inc
   });
 });
 
-test('on the real carried manifest-and-lock pairs, http-mcp is published and a stdio preparation is available, and both reports exist with their causes; the optional registry peer range in http-mcp\'s lock is not a refused resolution; a forbidden spec planted in the unrelated http-mcp root still refuses before any installation; a path constraint in any position is refused', async (t) => {
+test('on the real carried manifest-and-lock pairs, http-mcp is published and a stdio preparation is available, and both reports exist with their causes; the exact optional registry peer in http-mcp\'s lock is not a refused resolution; a forbidden spec planted in the unrelated http-mcp root still refuses before any installation; a path constraint in any position is refused', async (t) => {
+  await t.test('stdio, HTTP and the embedded wallet resolve the same pinned Demos SDK', () => {
+    for (const root of ['stdio-mcp', 'http-mcp', 'http-mcp/wallet-build']) {
+      assert.equal(carried[root]['package.json'].dependencies[DEMOSDK], '4.0.34', root);
+      assert.equal(carried[root]['package-lock.json'].packages[lockKey(DEMOSDK)].version, '4.0.34', root);
+    }
+  });
+
   await t.test('the stdio preparation is available and reports http-mcp published in the same report', () => {
     const result = runSdkInput(['--prepare', 'stdio']);
     assert.equal(result.status, 0, result.stderr);
@@ -275,9 +282,9 @@ test('on the real carried manifest-and-lock pairs, http-mcp is published and a s
     for (const prepare of ['root', 'buyer']) assert.equal(runSdkInput(['--prepare', prepare]).status, 0, prepare);
   });
 
-  await t.test('the optional registry peer range in http-mcp\'s lock is not a refused resolution', () => {
+  await t.test('the exact optional registry peer in http-mcp\'s lock is not a refused resolution', () => {
     const peers = carried['http-mcp']['package-lock.json'].packages[lockKey(`${SDK_SCOPE}/dacs`)].peerDependencies;
-    assert.equal(peers[DEMOSDK], '^4.0.17');
+    assert.equal(peers[DEMOSDK], '4.0.34');
     assert.notEqual(stateOf(runSdkInput(['--prepare', 'stdio']), 'http-mcp').state, 'refused');
   });
 
@@ -537,7 +544,7 @@ test('a candidate archive over the size cap is unverifiable even when its pin ma
     const checkout = makeCheckout();
     const candidates = makeTempDir('candidates');
     sdkRecord(checkout, 'stdio-mcp').integrity = zerosIntegrity(pinnedBytes);
-    writeSparse(path.join(candidates, 'kynesyslabs-demosdk-4.0.17.tgz'), size);
+    writeSparse(path.join(candidates, 'kynesyslabs-demosdk-4.0.34.tgz'), size);
     return runSdkInput(['--prepare', 'stdio', '--candidate-dir', candidates], writeCheckout(checkout));
   };
 

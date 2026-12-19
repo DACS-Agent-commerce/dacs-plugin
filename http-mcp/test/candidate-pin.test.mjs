@@ -36,8 +36,8 @@ test('package.json pins the SDK packages to exact candidate versions with no fil
   assert.equal(pkg.bundledDependencies, undefined);
   assert.equal(existsSync(join(PACKAGE_ROOT, 'vendor')), false);
   assert.equal(execFileSync('git', ['ls-files', '*.tgz'], { cwd: REPO_ROOT, encoding: 'utf8' }), '', 'no archive is committed');
-  assert.equal(pkg.dependencies['@kynesyslabs/demosdk'], '4.0.23');
-  assert.equal(pkg.overrides['@kynesyslabs/demosdk'], '4.0.23');
+  assert.equal(pkg.dependencies['@kynesyslabs/demosdk'], '4.0.34');
+  assert.equal(pkg.overrides['@kynesyslabs/demosdk'], '4.0.34');
   assert.equal(pkg.dependencies.viem, '2.57.18');
 
   await t.test('the versions equal the candidate manifest', { skip }, () => {
@@ -75,10 +75,14 @@ function sourcePinProblems(lockfile, workflow) {
   return fetched.length === 1 && fetched[0] === commit ? [] : [`CI fetches ${fetched.join(', ') || 'no SDK commit'}, not ${commit}`];
 }
 
-test('the plugin lock and CI checkout name the same merged SDK source commit', async (t) => {
+test('the plugin lock and CI use the reviewed SDK source and matching archive versions', async (t) => {
   const workflow = readFileSync(join(REPO_ROOT, '.github', 'workflows', 'http-mcp-tests.yml'), 'utf8');
   assert.deepEqual(sourcePinProblems(lock, workflow), []);
-  assert.notEqual(lock.dacsSdkSourceCommit, '7a05b3497f1eb94125426d37a90d3e09b2290aa7', 'not the old pin');
+  assert.equal(lock.dacsSdkSourceCommit, '698f5cb93ec78bf2b4f000f200699fe9fea5fceb');
+  for (const name of ['dacs', 'dacs-client', 'dacs-node']) {
+    const { version } = lock.packages[`node_modules/@kynesyslabs/${name}`];
+    assert.equal(version, '0.1.0-alpha.1', name);
+  }
   const { dacsSdkSourceCommit, ...withoutKey } = lock;
   assert.match(sourcePinProblems(withoutKey, workflow)[0], /has no dacsSdkSourceCommit/);
   const other = `${dacsSdkSourceCommit.slice(0, 39)}${dacsSdkSourceCommit.endsWith('0') ? '1' : '0'}`;
@@ -92,7 +96,7 @@ test('the plugin lock and CI checkout name the same merged SDK source commit', a
     const candidate = readCandidate(candidateDir, REPO_ROOT);
     assert.ok(lockedClosure(lock, candidate).size > candidate.sdk.size);
     const altered = structuredClone(lock);
-    altered.packages['node_modules/@kynesyslabs/dacs-client'].version = '0.1.0-alpha.1';
+    altered.packages['node_modules/@kynesyslabs/dacs-client'].version = '0.1.0-alpha.2';
     assert.throws(() => lockedClosure(altered, candidate), /differs from the candidate manifest/, 'a changed version refuses');
   });
 });

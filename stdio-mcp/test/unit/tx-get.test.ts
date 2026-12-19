@@ -18,8 +18,7 @@ const tx404 = { result: 404, response: { checkedThroughBlock: 12 }, require_repl
 function chainWith(status: unknown, tx: unknown): DemosChain {
   const c = new DemosChain('http://127.0.0.1:1', new SecretGuard());
   (c as any).demos = {
-    nodeCall: async () => status,
-    getTxByHash: async () => tx,
+    nodeCall: async (method: string) => method === 'getTxByHash' ? tx : status,
   };
   return c;
 }
