@@ -54,9 +54,10 @@ through the SDK client's purchase service.
 `loadConfig` refuses `on` in this order:
 
 1. Unless `DACS_CHAIN_RPC_URL` is an `https` URL on a host that is not loopback.
-2. With `sdk_part_missing: <part> <name>` while the installed client lacks a
-   positive decimal `PAID_WRITE_FEE_CEILING_OS` string at its root or the
-   evidence recorder, `createPurchaseEvidenceRecorder`, looked up only in its
+2. With `fee_ceiling_required` if the installed client lacks a positive decimal
+   `PAID_WRITE_FEE_CEILING_OS` string at its root. It then checks for the
+   evidence recorder and reports `sdk_part_missing` if it is absent. The
+   factory, `createPurchaseEvidenceRecorder`, is looked up only in its
    package subpath `@kynesyslabs/dacs-client/purchase/evidence-recorder`
    (the namespace `loadConfig` and `createApp` take as `recorderNamespace`). An
    export of that name at the client root does not count. Before opening
