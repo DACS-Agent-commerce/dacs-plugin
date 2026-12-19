@@ -172,13 +172,13 @@ test('pre-app enabled bin failures exit with their own code and no listening soc
   }
 });
 
-test('the enabled bin refuses an unusable installed fee ceiling before the database opens and names the missing SDK part', async (t) => {
+test('the enabled bin refuses an unusable installed fee ceiling before the database opens and names the required fee ceiling', async (t) => {
   for (const rootCeiling of ['0', '18 DEM']) {
     const { node, dataDir } = await world(t);
     const bin = await spawnEnabled(t, { node, dataDir, execArgv: registrationArgs({ rootCeiling }) });
     const [status] = await bin.closed;
     assert.equal(status, 2, bin.lines.join('\n'));
-    assert.equal(bin.lines.at(-1), 'configuration error: sdk_part_missing: fee ceiling PAID_WRITE_FEE_CEILING_OS');
+    assert.equal(bin.lines.at(-1), 'configuration error: fee_ceiling_required: fee ceiling PAID_WRITE_FEE_CEILING_OS must be a positive decimal string');
     assert.equal(bin.lines.some((line) => line.includes(LISTENING)), false);
     assert.deepEqual(readdirSync(dataDir), [], 'no database file');
     assert.deepEqual(node.requests, [], 'no node request');

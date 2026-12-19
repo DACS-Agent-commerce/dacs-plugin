@@ -4,14 +4,14 @@
 // option, the Agreement challenge scope and the wallet bridge subpath.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, rmSync, statSync, readFileSync, realpathSync } from 'node:fs';
+import { readdirSync, mkdtempSync, rmSync, statSync, readFileSync, realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { bindTp1Profile, TP1_APPROVED_IDENTITY_RECORD } from '@kynesyslabs/dacs/wire';
 import { createRequire } from 'node:module';
 import { relative, dirname, join, isAbsolute } from 'node:path';
 import { tmpdir } from 'node:os';
 import { DatabaseSync } from 'node:sqlite';
-import { loadConfig, SWITCHES } from '../src/config.mjs';
+import { loadConfig, ConfigError, SWITCHES } from '../src/config.mjs';
 import { createApp } from '../src/app.mjs';
 import { startHarness } from './helpers/harness.mjs';
 import { linkedUser } from './helpers/flows.mjs';
@@ -170,23 +170,31 @@ test('each fixed SDK part refuses by its plain label when omitted', async (t) =>
     const refusal = createRefusalObject({ passive: ['status'], active: [], missing: missing[0] });
     assert.throws(() => refusal.status(), { code: 'not_configured', message: `sdk_part_missing: ${part} ${name}` });
   }
-  const dir = mkdtempSync(join(tmpdir(), 'parts-'));
+
+  const dir = mkdtempSync(join(tmpdir(), 'purchase-parts-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const env = { DACS_PUBLIC_ORIGIN: 'http://127.0.0.1:9', DACS_ALLOW_INSECURE_LOCALHOST: '1', DACS_OAUTH_COOKIE_KEYS: 'k'.repeat(64),
+  const env = { DACS_PUBLIC_ORIGIN: 'https://plugin.example', DACS_OAUTH_COOKIE_KEYS: 'k'.repeat(32),
     DACS_DATA_DIR: dir, DACS_SDK_PURCHASES: 'on', DACS_CHAIN_RPC_URL: 'https://node.chain.invalid', DACS_CHAIN_NETWORK: 'demos-testnet' };
-  const withoutFee = { ...client };
-  delete withoutFee.PAID_WRITE_FEE_CEILING_OS;
-  for (const root of [withoutFee, ...[18000000000, '0', '', '18e9'].map(value => ({ ...client, PAID_WRITE_FEE_CEILING_OS: value }))]) {
-    assert.throws(() => loadConfig(env, { clientNamespace: root, recorderNamespace }),
-      { code: 'sdk_part_missing', message: 'sdk_part_missing: fee ceiling PAID_WRITE_FEE_CEILING_OS' });
+  const withoutCeiling = { ...client };
+  delete withoutCeiling.PAID_WRITE_FEE_CEILING_OS;
+  const feeError = { code: 'fee_ceiling_required', message: /^fee_ceiling_required: fee ceiling PAID_WRITE_FEE_CEILING_OS/ };
+  assert.throws(() => loadConfig(env, { clientNamespace: withoutCeiling, recorderNamespace }), feeError);
+  for (const value of ['0', '18 DEM', 18, null, '-1', '01', '1.5', 18000000000, '', '18e9']) {
+    const clientNamespace = { ...client, PAID_WRITE_FEE_CEILING_OS: value };
+    assert.throws(() => loadConfig(env, { clientNamespace, recorderNamespace }), feeError);
+    assert.throws(() => loadConfig(env, { clientNamespace }), feeError, 'the fee check comes first');
   }
-  assert.throws(() => loadConfig(env, { recorderNamespace: {} }),
-    { code: 'sdk_part_missing', message: 'sdk_part_missing: evidence-recorder createPurchaseEvidenceRecorder' });
+  for (const recorder of [null, {}, { createPurchaseEvidenceRecorder: true }]) {
+    assert.throws(() => loadConfig(env, { recorderNamespace: recorder }),
+      { code: 'sdk_part_missing', message: 'sdk_part_missing: evidence-recorder createPurchaseEvidenceRecorder' });
+  }
   const config = loadConfig(env, { recorderNamespace });
-  for (const purchaseClientNamespace of [client, { ...client, ...bridgeNamespace }]) {
-    await assert.rejects(createApp({ config, recorderNamespace, purchaseClientNamespace, walletBridgeNamespace: {} }),
-      { code: 'wallet_bridge_unavailable' });
-    assert.equal(existsSync(config.databasePath), false);
+  for (const [purchaseClientNamespace, walletBridgeNamespace] of [
+    [client, null], [client, {}], [client, { createPurchaseWalletBridge: true }], [{ ...client, ...bridgeNamespace }, {}],
+  ]) {
+    await assert.rejects(createApp({ config, recorderNamespace, purchaseClientNamespace, walletBridgeNamespace }),
+      error => error instanceof ConfigError && error.code === 'wallet_bridge_unavailable' && error.message.includes('createPurchaseWalletBridge'));
+    assert.deepEqual(readdirSync(dir), [], 'no database file');
   }
 });
 
