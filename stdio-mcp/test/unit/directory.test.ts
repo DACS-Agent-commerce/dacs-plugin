@@ -10,7 +10,7 @@ import path from 'node:path';
 import type { AddressInfo } from 'node:net';
 import { harness, MNEMONIC } from '../helpers.js';
 import { DEFAULT_DIRECTORY_URL, loadConfig } from '../../src/config.js';
-import { createDirectoryClient, DirectoryError, type DirectoryQuery } from '../../src/directory.js';
+import { createDirectoryClient, DirectoryError, LISTING_ID_INPUT, type DirectoryQuery } from '../../src/directory.js';
 // ajv is a devDependency; the schemas are the Directory's own (see the fixture's header)
 import Ajv2020 from 'ajv/dist/2020.js';
 import { listingSummarySchema, scanProgressSchema } from '../fixtures/directory-contract.js';
@@ -414,6 +414,22 @@ test('a seller claim in a hit is kept up to 1024 UTF-8 bytes and refused above i
   }
   await searchRefused(() => searchPage([withClaim(claimOfBytes(1025))]), '1025 bytes');
   await searchRefused(() => searchPage([withClaim(CLAIM_PREFIX + 'é'.repeat(500))]), '1080 bytes in 580 characters');
+});
+
+test('a hit whose listing id demos_dacs_listing_check would refuse is refused whole', async () => {
+  const good = summary(1);
+  const refused = ['.', '..', 'svc 1', 'svc/1', '../admin', 'svc?x=1', 'svc-é', '', 'x'.repeat(129)];
+  for (const listingId of refused) {
+    assert.equal(LISTING_ID_INPUT.safeParse(listingId).success, false, JSON.stringify(listingId));
+    await searchRefused(() => searchPage([good, { ...good, listingId }]), JSON.stringify(listingId));
+  }
+  const accepted = ['A-z0_9.~', '...', 'x'.repeat(128)];
+  const dir = await searchPage(accepted.map((listingId) => ({ ...good, listingId })));
+  try {
+    assert.deepEqual((await createDirectoryClient(dir.url).search({})).listings.map((l) => l.listingId), accepted);
+  } finally {
+    await dir.close();
+  }
 });
 
 test('long free text is cut to its bound, never refused', async () => {
