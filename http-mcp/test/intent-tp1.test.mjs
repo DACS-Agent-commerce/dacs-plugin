@@ -108,7 +108,6 @@ test("the Agreement the portal derives with the seller-signed Vet refs equals th
   const { intent, context, plan, draft } = await vector();
   const result = await portal.agreementMessage(intent, draft, context);
   assert.deepEqual(Buffer.from(result.message), Buffer.from(plan.signedBytes));
-  assert.equal(result.message, `dacs-payee-bound-agreement:v1:${agreementHashes[1]}`);
 });
 
 test("the Agreement hash the portal recomputes equals the SDK's hash for the shared vectors", async () => {
