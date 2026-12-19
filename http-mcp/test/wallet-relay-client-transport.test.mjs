@@ -61,6 +61,7 @@ test('stale-clock, replayed and cancelled-transfer refusals from the client map 
     const [status, body] = rpcAuthRefusal(error) ?? transferRefusal(error);
     assert.equal(status, 409);
     assert.equal(body.error, code);
+    assert.equal(body.cause, undefined);
   }
   // A read reaches the node once. A release without a binding fails before any node call.
   const db = openDatabase(':memory:');
@@ -116,7 +117,7 @@ test('the relay accepts the held facade over each transport the client\'s node-w
     const relay = await startRelay({ db, transport, clock, relayAccess });
     t.after(() => relay.close());
     const capability = relayAccess.mint({ operationId: 'op-relay', phases: RELAY_PHASES }).capability;
-    assert.equal((await relay.post(BINDING_PATH, readback(), capability)).body.error, 'not_issued', 'readback reaches the transport');
+    await assertForwarded(held, relay, capability, BINDING_PATH, readback());
     await assertForwarded(held, relay, capability, RPC_PATH, nodeRead);
   }
   for (const other of [{}, [], () => {}, { ...held.transport }, Object.create(held.transport), new Proxy(held.transport, {})]) {

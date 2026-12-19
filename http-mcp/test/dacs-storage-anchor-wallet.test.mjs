@@ -6,9 +6,10 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { contentHash, canonicalize, logicalToStorageProgramName } from '@kynesyslabs/dacs';
+import { contentHash, canonicalize, demosSignedTransactionProofHash, demosWriteEvidenceToAnchorReceipt, logicalToStorageProgramName } from '@kynesyslabs/dacs';
 import { openDurableWalletJournal } from '@kynesyslabs/dacs-client/wallet/durable-journal';
-import { largeAgreement, finishedRecord } from './helpers/create-evidence-world.mjs';
+import { createEphemeralWallet } from './fixtures/wallet.mjs';
+import { TP1_IDENTITY_RECORD } from '../public/portal/tp1-identity-record.mjs';
 import { AGREEMENT_CREATE_JOURNAL_MAX_BYTES as maximum, AGREEMENT_CREATE_FINISH_HEADROOM_BYTES as headroom,
   AGREEMENT_CREATE_JOURNAL_WRAPPER_BYTES as wrapper } from '../public/portal/agreement-create-limits.mjs';
 import * as shipped from '../public/portal/embedded-wallet/sdk-provider.mjs';
@@ -83,6 +84,114 @@ test('the issued and the sent record of an anchor both keep the approved debit a
   });
 });
 
+// Exercise both bounds in agreement-create-limits. Short integers leave room
+// for escaped publication metadata. Wide integers maximize receipt growth.
+const widest = Number.MAX_SAFE_INTEGER;
+const encodedBytes = value => Buffer.byteLength(JSON.stringify(value));
+function fillLimit(object, key, character, remaining) {
+  object[key] += character.repeat(Math.floor(remaining / 2)) + 'x'.repeat(remaining % 2);
+}
+
+function limitRequest(buyer, wide) {
+  const seller = createEphemeralWallet();
+  const { network, chainIdentity, pinVersion } = TP1_IDENTITY_RECORD;
+  const jobId = '1'.repeat(26);
+  const nonce = wide ? widest : 1;
+  const parties = [{ role: 'buyer', primaryClaim: buyer.claim }, { role: 'seller', primaryClaim: seller.claim }];
+  const key = wide ? 'schemaUrl' : '';
+  const artifact = {
+    payeeBoundAgreementVersion: '1', derivedFromPattern: 'fixed-price', jobId, parties,
+    terms: { price: { currency: 'DEM' }, rail: { railId: 'demos-native:DEM', railVersion: 1 },
+      payoutBindings: [{ payeeAddress: seller.address, phaseIndex: 2, railId: 'demos-native:DEM' }] },
+    [key]: wide ? 'https://schema.invalid/é/' : '',
+    signatures: parties.map(({ primaryClaim }) => ({ party: primaryClaim, algorithm: 'ed25519', value: 'x'.repeat(86) })),
+  };
+  fillLimit(artifact, key, wide ? '\\' : '"', 24 * 1024 - encodedBytes(artifact));
+  const options = { artifact, nonce, artifactKind: 'Agreement', logicalAddress: 'dacs3:agreement:' + jobId };
+  const message = 'dacs-payee-bound-agreement:v1:' + anchorRequest(buyer.address, network, options).contentHash;
+  for (const [i, wallet] of [buyer, seller].entries()) artifact.signatures[i].value = wallet.signBytes(message).toString('base64url');
+  assert.equal(encodedBytes(artifact), 24 * 1024);
+  const request = anchorRequest(buyer.address, network, options);
+  request.kind = shipped.DEVNET_AGREEMENT_STORAGE_KIND;
+  request.profile = shipped.DEVNET_AGREEMENT_TRANSPORT_PROFILE;
+  const content = request.transaction.content;
+  Object.assign(content, { chainIdentity, timestamp: nonce });
+  const bindingVersion = 'dacs-demos-network-binding/v1', endpoint = 'https://a/', transportAuthority = 'a';
+  const bindingId = digest(JSON.stringify([bindingVersion, network, chainIdentity, pinVersion, endpoint, transportAuthority]));
+  const binding = { source: 'devnet-agreement-transport/v1', bindingVersion, network, chainIdentity, pinVersion, endpoint, transportAuthority, bindingId };
+  op(request).metadata.networkBinding = binding;
+  if (wide) content.from_ed25519_address = buyer.address;
+  else {
+    binding.settlementPublication = { policy: shipped.DEVNET_SETTLEMENT_POLICY, artifactKind: 'SettlementEvidence',
+      phase: 'pay-dem', railId: 'demos-native:DEM', phaseIndex: 2, authority: 'TEST-' };
+    fillLimit(binding.settlementPublication, 'authority', '"', 64 * 1024 - encodedBytes(request));
+    assert.equal(encodedBytes(request), 64 * 1024);
+  }
+  return request;
+}
+
+async function sendLimitRequest(wide, anchorJournal) {
+  const buyer = createEphemeralWallet(), request = limitRequest(buyer, wide);
+  const transportBinding = op(request).metadata.networkBinding;
+  const { settlementPublication, network, bindingId, bindingVersion, chainIdentity } = transportBinding;
+  const fee = String(BigInt(widest) * 1_000_000_000n);
+  class SigningNode {
+    connectWallet() {}
+    getAddress() { return buyer.address; }
+    connect(url) { this.rpc_url = url; }
+    getNetworkInfo() { return { forks: { osDenomination: { activated: true } } }; }
+    nodeCall(method) {
+      if (method === 'getAddressNonce') return request.transaction.content.nonce - 1;
+      if (method === 'getNetworkParameters') return { networkFee: widest, rpcFee: widest };
+      return this.getNetworkInfo();
+    }
+    signMessage(text) { return { type: 'ed25519', data: buyer.signHex(text) }; }
+    async sign(tx) {
+      await this.getNetworkInfo();
+      const c = tx.content, variables = c.data[1], sender = c.from;
+      const edit = (type, operation, amount) => ({ type, operation, amount, account: sender, isRollback: false, txhash: '' });
+      c.from_ed25519_address = sender;
+      c.amount = '0';
+      c.transaction_fee = { network_fee: fee, rpc_fee: fee, additional_fee: '0', rpc_address: null };
+      c.gcr_edits = [edit('balance', 'remove', '3000000000'), { type: 'storageProgram', target: c.to, isRollback: false, txhash: '',
+        context: { operation: variables.operation, sender, data: { variables, metadata: variables.metadata } } },
+      edit('balance', 'remove', '1000000000'), edit('nonce', 'add', 1)];
+      tx.hash = digest(JSON.stringify(c));
+      tx.signature = this.signMessage(tx.hash);
+      return tx;
+    }
+    confirm(transaction) { return { result: 200, response: { data: { transaction, valid: true } } }; }
+    broadcast() { return { result: 200 }; }
+  }
+  const origin = globalThis.location.origin;
+  const savedFetch = globalThis.fetch;
+  try {
+    globalThis.fetch = async () => Response.json({ binding: { network, bindingId, bindingVersion, chainIdentity } });
+    const wallet = shipped.createSdkWalletSession({ DemosCtor: SigningNode, validateMnemonic: () => true, approve: () => true, anchorJournal,
+      transactionTransport: { network, profile: request.profile, transportBinding, ...(settlementPublication ? { settlementPublication } : {}),
+        rpcUrl: origin + '/portal/api/devnet-native-wallet-rpc', bindingUrl: origin + '/portal/api/devnet-native-wallet-binding' } });
+    await wallet.importMnemonic('fixture');
+    const result = await wallet.request({ method: 'sendTransaction', params: [request] });
+    assert.equal(result.success, true, JSON.stringify(result.error));
+    assert.equal(result.data.status, 'broadcast_accepted');
+  } finally { globalThis.fetch = savedFetch; }
+}
+
+function finishAtLimit(accepted) {
+  const { signedTransaction, hash, nonce, approved } = accepted;
+  const { chainIdentity, from, to, data } = signedTransaction.content;
+  const { programName, data: artifact, metadata } = data[1];
+  const { logicalAddress, contentHash, owner: writer } = approved;
+  const evidence = {
+    evidenceVersion: '1', operation: 'create', chainIdentity, writer: from, logicalName: logicalAddress, nativeAddress: to,
+    nonce, transactionRef: hash, signedTransaction: canonicalize(signedTransaction), signedTransactionHash: demosSignedTransactionProofHash(signedTransaction),
+    blockNumber: widest, blockTimestamp: widest - widest % 1000, blockHash: 'b'.repeat(64), finalityProof: '{}', finalityProofHash: digest('{}'),
+    nativeRead: { owner: from, programName, valueHash: digest(canonicalize(artifact)), metadataHash: digest(canonicalize(metadata)), observedAt: widest },
+  };
+  const anchorReceipt = demosWriteEvidenceToAnchorReceipt({ logicalAddress, contentHash, writer, evidence });
+  return { ...accepted, anchorReceipt, observation: 'native-read-visible' };
+}
+
 test("the refreshed wallet's largest supported issued records are kept exactly by the bounded journal and fit both journal limits", async t => {
   const bytes = value => Buffer.byteLength(canonicalize(value));
   const dir = mkdtempSync(join(tmpdir(), 'anchor-journal-'));
@@ -95,7 +204,7 @@ test("the refreshed wallet's largest supported issued records are kept exactly b
   const keyFor = lane => 'sr2/wallet/' + lane;
   for (const alternate of [false, true]) {
     const writes = [];
-    const { record } = await largeAgreement(alternate, {
+    await sendLimitRequest(alternate, {
       withWalletLock: (lane, run) => journal.withWalletLock(keyFor(lane), run),
       get: lane => journal.get(keyFor(lane)),
       async put(lane, issued) {
@@ -105,10 +214,11 @@ test("the refreshed wallet's largest supported issued records are kept exactly b
       },
     });
     assert.deepEqual(writes.map(write => write.issued.stage), ['broadcast-started', 'broadcast-accepted']);
-    const accepted = writes[1].issued;
+    const record = writes[0].issued, accepted = writes[1].issued;
+    assert.deepEqual(Object.values(record.approved.debit).map(value => value.length), [10, 10, 25, 25, 1, 26]);
     assert.equal(Object.keys(accepted.approved.debit).length, 6);
     assert.deepEqual(accepted, { ...record, stage: 'broadcast-accepted' });
-    const finished = finishedRecord(record);
+    const finished = finishAtLimit(accepted);
     const key = keyFor(record.lane);
     assert.equal(bytes(record), alternate ? 227226 : 539360);
     assert.equal(bytes(accepted), bytes(record) + 1);

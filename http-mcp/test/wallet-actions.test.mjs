@@ -8,6 +8,7 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PAID_WRITE_FEE_CEILING_OS, createCoordinateStore, createPurchaseService, createSqlitePurchaseStore, SellerUnavailableError } from '@kynesyslabs/dacs-client';
+import { databaseRows } from './helpers/database-rows.mjs';
 import { openDatabase } from '../src/store/database.mjs';
 import { createOperationStore } from '../src/operations.mjs';
 import { ChallengeError, PURPOSES, createChallengeService } from '../src/wallet/challenges.mjs';
@@ -57,9 +58,14 @@ test('approve consumes the wallet-signed challenge once, and a second approve wi
   const portal = await startPortal({ db, id: operation.id, purchases: clientService(db, { challenges, ops }), relayAccess });
   t.after(async () => { await portal.close(); db.close(); });
 
+  const rows = databaseRows(db);
+  const requests = t.mock.method(globalThis, 'fetch').mock;
   // An unbound service cannot consume the challenge, even on a repeat.
   for (let attempt = 0; attempt < 2; attempt += 1) {
     const answer = await portal.post('approve', { token: handoffToken, challengeId: issued.challengeId, signature });
+    assert.equal(databaseRows(db), rows);
+    assert.deepEqual(requests.calls.map(call => call.arguments[0]), [`${portal.origin}/portal/api/purchase/${operation.id}/approve`]);
+    requests.resetCalls();
     assert.equal(answer.status, 409);
     assert.deepEqual([answer.body.error, answer.body.cause], ['profile_not_admitted', 'tp1_binding_required']);
     assert.equal(db.prepare('SELECT consumed_at FROM challenges WHERE id = ?').get(issued.challengeId).consumed_at, null);
@@ -140,7 +146,7 @@ test('/completion/request returns the client\'s operation and the exact completi
   assert.deepEqual(answer.body.signRequest, { kind: 'completed-bundle', message, anchorMessage: 'anchor bytes' });
 });
 
-test('every call of an active method in routes.mjs and start-intent.mjs awaits it, and every passive reader keeps its synchronous signature, against the client\'s passive-reader list', async () => {
+test('every call of an active method in routes.mjs and start-intent.mjs awaits it, and every passive reader keeps its synchronous signature, against the client\'s passive-reader list', async t => {
   // Statically: an active call is awaited, or is the value an async handler returns or hands to the purchase poll, both of
   // which await it; a passive reader is never awaited.
   for (const source of SOURCES) {
@@ -156,6 +162,8 @@ test('every call of an active method in routes.mjs and start-intent.mjs awaits i
   const db = openDatabase(':memory:');
   try {
     const service = clientService(db);
+    const requests = t.mock.method(globalThis, 'fetch').mock;
+    const rows = databaseRows(db);
     const passive = (name) => PASSIVE_READERS.includes(name) || asyncPassive.includes(name);
     for (const [name, member] of Object.entries(service).filter(([, value]) => typeof value === 'function')) {
       let result;
@@ -167,6 +175,8 @@ test('every call of an active method in routes.mjs and start-intent.mjs awaits i
         await result.catch(error => assert.notEqual(error.code, 'profile_not_admitted', name));
       }
 
+      assert.equal(databaseRows(db), rows, name);
+      assert.equal(requests.callCount(), 0, name);
       if (passive(name) && !asyncPassive.includes(name)) assert.equal(result instanceof Promise, false, `${name} answers synchronously`);
     }
   } finally {

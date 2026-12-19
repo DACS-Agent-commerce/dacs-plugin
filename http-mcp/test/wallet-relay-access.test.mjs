@@ -11,6 +11,7 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { openDatabase } from '../src/store/database.mjs';
 import { RELAY_LIVE_LIMIT, RELAY_PHASES, RelayAccessError, createRelayAccess } from '../src/wallet/relay-access.mjs';
+import { databaseRows } from './helpers/database-rows.mjs';
 import { assertForwarded, BINDING_PATH, BUYER, HOUR, OTHER_WALLET, RPC_PATH, START, TX_HASH, nodeRead, openHeldTransport, readback, release, seedPurchase, startRelay, testClock } from './helpers/relay-world.mjs';
 import { purchaseOperation, purchaseService, startPortal } from './helpers/portal-world.mjs';
 
@@ -43,10 +44,19 @@ async function until(condition) {
   assert.ok(condition(), 'the awaited state was not reached');
 }
 
+async function assertExpired(relay, path, body, capability) {
+  const rows = databaseRows(relay.db), sent = held.nodeRequests.length;
+  const answer = await relay.post(path, body, capability);
+  assert.ok(refusedByRelay(answer));
+  assert.equal(answer.body.cause, undefined);
+  assert.equal(databaseRows(relay.db), rows);
+  assert.equal(held.nodeRequests.length, sent);
+}
+
 test("a relay call carrying a live capability for the purchase's bound wallet is forwarded once to the client's native transport", async (t) => {
   const w = await relayWorld(t);
   const capability = w.mint();
-  assert.ok(readFromRetainedRecord(await w.relay.post(BINDING_PATH, readback(), capability)));
+  await assertForwarded(held, w.relay, capability, BINDING_PATH, readback());
   await assertForwarded(held, w.relay, capability, BINDING_PATH, release());
   await assertForwarded(held, w.relay, capability, RPC_PATH, nodeRead);
   assert.equal(w.nodeRequestsSent(), 1);
@@ -76,10 +86,10 @@ test('a capability past its handoff expiry is refused, and readback with it answ
   const w = await relayWorld(t);
   const capability = w.mint();
   w.clock.at = START + HOUR;
-  assert.ok(refusedByRelay(await w.relay.post(RPC_PATH, nodeRead, capability)));
-  assert.ok(refusedByRelay(await w.relay.post(BINDING_PATH, { phase: 'bind', address: BUYER }, capability)));
+  await assertExpired(w.relay, RPC_PATH, nodeRead, capability);
+  await assertExpired(w.relay, BINDING_PATH, { phase: 'bind', address: BUYER }, capability);
   // Readback goes to the transport's passive retained-record read.
-  assert.ok(readFromRetainedRecord(await w.relay.post(BINDING_PATH, readback(), capability)));
+  await assertForwarded(held, w.relay, capability, BINDING_PATH, readback());
   // Releasing a lease never signs or resends, so it still reaches the transport.
   await assertForwarded(held, w.relay, capability, BINDING_PATH, release());
   assert.throws(() => w.mint(), RelayAccessError, 'a handoff past its expiry gets no capability');
@@ -121,10 +131,10 @@ test('capabilities are stored hashed and survive restart, and a pre-restart capa
   const relay = await startRelay({ db, transport: held.transport, clock });
   t.after(async () => { await relay.close(); db.close(); });
   await assertForwarded(held, relay, minted.capability, RPC_PATH, nodeRead);
-  assert.ok(readFromRetainedRecord(await relay.post(BINDING_PATH, readback(), minted.capability)));
+  await assertForwarded(held, relay, minted.capability, BINDING_PATH, readback());
   clock.at = Date.parse(minted.expiresAt);
-  assert.ok(refusedByRelay(await relay.post(RPC_PATH, nodeRead, minted.capability)));
-  assert.ok(readFromRetainedRecord(await relay.post(BINDING_PATH, readback(), minted.capability)));
+  await assertExpired(relay, RPC_PATH, nodeRead, minted.capability);
+  await assertForwarded(held, relay, minted.capability, BINDING_PATH, readback());
 });
 
 test('a relay body over 64 KiB is refused before parsing', async (t) => {

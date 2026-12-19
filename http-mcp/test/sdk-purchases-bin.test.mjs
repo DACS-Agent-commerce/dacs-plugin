@@ -12,6 +12,7 @@ import { TP1_APPROVED_IDENTITY_RECORD } from '@kynesyslabs/dacs/wire';
 import { openDatabase } from '../src/store/database.mjs';
 import { createAccountService } from '../src/accounts.mjs';
 import { createOperationStore } from '../src/operations.mjs';
+import { startDirectoryFixture } from './fixtures/directory-server.mjs';
 import { linkedUser, tool } from './helpers/flows.mjs';
 import { databaseRows } from './helpers/database-rows.mjs';
 import { postJson, seedHandoffPurchase } from './helpers/switch-on-world.mjs';
@@ -69,6 +70,13 @@ async function startEnabled(t, options) {
   const bin = await spawnEnabled(t, options);
   assert.equal(await bin.listening, true, bin.lines.join('\n'));
   return bin;
+}
+
+// An empty directory lets the admitted client run its Listing checks.
+async function startWithDirectory(t, node, dataDir, settings = {}) {
+  const directory = await startDirectoryFixture();
+  t.after(() => directory.close());
+  return startEnabled(t, { node, dataDir, settings: { ...settings, DACS_DIRECTORY_ORIGIN: directory.url } });
 }
 
 /** Resolves 'node read' at the node's first request, or 'bin exited' if the bin exits first. */
@@ -178,7 +186,7 @@ test('the enabled bin refuses an unusable installed fee ceiling before the datab
     const bin = await spawnEnabled(t, { node, dataDir, execArgv: registrationArgs({ rootCeiling }) });
     const [status] = await bin.closed;
     assert.equal(status, 2, bin.lines.join('\n'));
-    assert.equal(bin.lines.at(-1), 'configuration error: fee_ceiling_required: fee ceiling PAID_WRITE_FEE_CEILING_OS must be a positive decimal string');
+    assert.equal(bin.lines.at(-1), 'configuration error: sdk_part_missing: fee ceiling PAID_WRITE_FEE_CEILING_OS');
     assert.equal(bin.lines.some((line) => line.includes(LISTENING)), false);
     assert.deepEqual(readdirSync(dataDir), [], 'no database file');
     assert.deepEqual(node.requests, [], 'no node request');
@@ -188,7 +196,7 @@ test('the enabled bin refuses an unusable installed fee ceiling before the datab
 test('a real KILL file stops CREATE delivery while the bin remains live', async (t) => {
   const { node, dataDir } = await world(t);
   writeFileSync(join(dataDir, 'KILL'), '');
-  const bin = await startEnabled(t, { node, dataDir, settings: INTENT_ROUTES });
+  const bin = await startWithDirectory(t, node, dataDir, INTENT_ROUTES);
   const user = await linkedUser(bin);
   const store = childStore(t, bin);
   const purchase = store.seed(user, { key: 'kill' });
@@ -200,6 +208,7 @@ test('a real KILL file stops CREATE delivery while the bin remains live', async 
   }
   assert.equal(node.requests.length, readsBefore, 'the stopped routes read nothing');
   assert.equal((await prepare(bin, user, 'enabled-kill-1')).error, 'unpaid_purchase_account_limit', 'the seeded purchase already occupies the account slot');
+  assert.deepEqual(node.requests.slice(readsBefore), Array(2).fill('getBlockByNumber'));
   assert.deepEqual(node.unexpected, [], 'no write reached the node');
   assert.equal(databaseRows(store.db), rows, 'no purchase or journal row');
   assert.equal((await fetch(`${bin.origin}/health`)).status, 200);
@@ -246,9 +255,13 @@ test('the enabled bin preserves session authority, expiry and the SDK handoff st
 
 test('the enabled bin reaches the SDK Listing check', async (t) => {
   const { node, dataDir } = await world(t);
-  const bin = await startEnabled(t, { node, dataDir });
+  const bin = await startWithDirectory(t, node, dataDir);
   assert.equal((await health(bin)).switch, 'on');
   const user = await linkedUser(bin);
+  const { db } = childStore(t, bin);
+  const rows = databaseRows(db), reads = node.requests.length;
   assert.equal((await prepare(bin, user, 'enabled-listing-1')).error, 'listing_not_transactable');
+  assert.deepEqual(node.requests.slice(reads), Array(3).fill('getBlockByNumber'));
+  assert.equal(databaseRows(db), rows);
   assert.deepEqual(node.unexpected, []);
 });

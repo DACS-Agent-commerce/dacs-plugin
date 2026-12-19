@@ -3,6 +3,7 @@
 // database with purchases in it, a test clock, and the relay mounted on a loopback server.
 import assert from 'node:assert/strict';
 import http from 'node:http';
+import { databaseRows } from './database-rows.mjs';
 import { createHash } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -96,19 +97,23 @@ export async function startRelay({ db, transport, clock, logger = recordingLogge
     return { status: response.status, body: parsed };
   }
   return {
-    origin, post, relayAccess, logger, requestTargets,
+    origin, post, relayAccess, logger, requestTargets, db,
     close: () => new Promise((resolve) => { server.close(resolve); server.closeAllConnections(); }),
   };
 }
 
-/** Check the relay answer and all outbound requests for one read or lease release. */
+/** Check the relay answer and all outbound requests for one node read, retained readback or lease release. */
 export async function assertForwarded(held, relay, capability, path, body) {
+  const rows = databaseRows(relay.db);
   const start = held.nodeRequests.length;
   const answer = await relay.post(path, body, capability);
-  const sent = held.nodeRequests.slice(start).map(request => JSON.parse(request.body));
-  assert.deepEqual(sent, body === nodeRead ? [nodeRead] : []);
+  assert.equal(databaseRows(relay.db), rows);
+  const sent = held.nodeRequests.slice(start).map(({ url, body }) => ({ origin: new URL(url).origin, body: JSON.parse(body) }));
+  assert.deepEqual(sent, body === nodeRead ? [{ origin: 'https://node.test', body: nodeRead }] : []);
   if (body === nodeRead) {
     assert.deepEqual(answer, { status: 200, body: { result: 200, response: { chainId: 1 }, require_reply: false, extra: null } });
+  } else if (body.phase === 'readback') {
+    assert.deepEqual([answer.status, answer.body.error, answer.body.cause], [500, 'not_issued', undefined]);
   } else {
     assert.equal(answer.status, 500);
     assert.equal(answer.body.error, 'network_binding_unavailable');

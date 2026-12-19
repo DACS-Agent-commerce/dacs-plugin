@@ -1,12 +1,13 @@
 // Run from the HTTP package against one verified offline installation.
 import assert from 'node:assert/strict';
-import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { pathToFileURL } from 'node:url';
 import { TP1_IDENTITY_RECORD, TP1_IDENTITY_RECORD_DIGEST } from '../public/portal/tp1-identity-record.mjs';
+import { inventory } from './candidate-imports.mjs';
 import { SWITCHES } from '../src/config.mjs';
 
 const root = resolve(process.argv[2]);
@@ -41,29 +42,7 @@ async function check(name, run) {
   catch (error) { report[name] = { error: error.code ?? error.message }; }
 }
 
-async function inventory() {
-  const names = new Map();
-  for (const dir of ['src', 'bin', 'public']) {
-    for (const path of readdirSync(dir, { recursive: true }).filter(file => file.endsWith('.mjs'))) {
-      const imports = /(?:import|export)\s*\{([^{}]+)\}\s*from\s*['"](@kynesyslabs\/dacs(?:-client)?[^'"]*)['"]/g;
-      for (const [, list, entry] of read(join(dir, path)).matchAll(imports)) {
-        const members = names.get(entry) ?? new Set();
-        for (const field of list.split(',')) if (field.trim()) members.add(field.trim().split(/\s/)[0]);
-        names.set(entry, members);
-      }
-    }
-  }
-  names.set('@kynesyslabs/dacs-client/purchase/wallet-bridge', ['createPurchaseWalletBridge']);
-  names.set('@kynesyslabs/dacs-client/purchase/evidence-recorder', ['createPurchaseEvidenceRecorder']);
-  const present = [], absent = [];
-  for (const [entry, fields] of names) {
-    const module = await candidate(entry);
-    for (const field of fields) (module[field] === undefined ? absent : present).push(entry + '#' + field);
-  }
-  return { present: present.sort(), absent: absent.sort() };
-}
-
-await check('imports', inventory);
+await check('imports', () => inventory(candidate));
 await check('recorder', async () => {
   const recorder = await candidate('@kynesyslabs/dacs-client/purchase/evidence-recorder');
   if (!recorder.createPurchaseEvidenceRecorder) return 'absent';

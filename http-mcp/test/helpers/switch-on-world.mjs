@@ -2,6 +2,8 @@
 // with the switch turned on after loadConfig, a remote node RPC origin and a scripted TP-1 node double behind it.
 // The node double answers the chain-identity block reads the client's authority reader sends; every other request
 // fails. Requests to any other origin go to the real fixtures.
+import assert from 'node:assert/strict';
+import { databaseRows } from './database-rows.mjs';
 import { TP1_APPROVED_IDENTITY_RECORD, TP1_REFUSED_FIXTURE_CHAIN_IDENTITIES } from '@kynesyslabs/dacs/wire';
 import { canonicalize } from '@kynesyslabs/dacs';
 import * as evidenceRecorder from '@kynesyslabs/dacs-client/purchase/evidence-recorder';
@@ -65,6 +67,23 @@ export const loadedOn = () => (config) => loadConfig({ DACS_PUBLIC_ORIGIN: confi
   ...(config.directory ? { DACS_DIRECTORY_ORIGIN: config.directory.origin } : {}), DACS_SDK_PURCHASES: 'on', DACS_CHAIN_RPC_URL: NODE_ORIGIN,
   DACS_CHAIN_NETWORK: 'demos-testnet', DACS_TP1_TRANSPORT_AUTHORITY: TRANSPORT_AUTHORITY }, { recorderNamespace: evidenceRecorder });
 
+// Capture each call separately. A later call cannot offset an extra read or
+// undo a write and leave the test looking unchanged.
+export function observePurchases(h, node, origins, count) {
+  const rows = databaseRows(h.app.db);
+  if (count !== undefined) assert.equal(JSON.parse(rows).reduce((n, [, entries]) => n + entries.length, 0), count);
+  let reads = node.reads.length, sent = origins.length;
+  return expectedReads => {
+    assert.equal(databaseRows(h.app.db), rows);
+    assert.deepEqual(node.reads.slice(reads), Array(expectedReads).fill('getBlockByNumber'));
+    const requests = origins.slice(sent);
+    assert.equal(requests.filter(origin => origin === NODE_ORIGIN).length, expectedReads);
+    assert.deepEqual(requests.filter(origin => ![NODE_ORIGIN, h.chain.url, h.directory.url].includes(origin)), [], 'no seller request');
+    reads = node.reads.length;
+    sent = origins.length;
+  };
+}
+
 /**
  * Starts the harness (with `env` and further createApp `appOptions`) with SDK purchases on and `node` behind the chain
  * RPC origin. Closed after the test.
@@ -72,7 +91,7 @@ export const loadedOn = () => (config) => loadConfig({ DACS_PUBLIC_ORIGIN: confi
 export async function switchOnHarness(t, { node = tp1Node(), settings = {}, origins = [], env = {}, appOptions = {} } = {}) {
   const h = await startHarness({ env, fetchImpl: routedFetch(node, origins), configure: switchedOn(settings), appOptions });
   t.after(() => h.close());
-  return { h, node, origins };
+  return { h, node, origins, observe: count => observePurchases(h, node, origins, count) };
 }
 
 const isHold = (error) => error?.code === 'profile_not_admitted' && error.cause === undefined;
