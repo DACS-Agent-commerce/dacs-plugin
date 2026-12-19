@@ -907,7 +907,7 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
   }
 
   // A portal hostname can itself start with the reserved "dacs-" prefix.
-  // Match the login message from challenges.mjs and routes.mjs, including
+  // Match the portal challenges from challenges.mjs and routes.mjs, including
   // the binding fields in their sorted order. The server verifies freshness.
   function isPortalLogin(message, address) {
     const origin = globalThis.location?.origin;
@@ -923,9 +923,31 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
     const [client, interaction, resource, scopes, nonce, issued, expires] = fields;
     return fields.length === 7 && /^client: .+$/.test(client) && /^interaction: .+$/.test(interaction)
       && resource === `resource: ${origin}/mcp` && /^scopes: .+$/.test(scopes)
-      && /^nonce: [A-Za-z0-9_-]{22}$/.test(nonce)
+      && validChallengeSuffix(nonce, issued, expires);
+  }
+
+  function validChallengeSuffix(nonce, issued, expires) {
+    return /^nonce: [A-Za-z0-9_-]{22}$/.test(nonce)
       && /^issued-at: \d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(issued)
       && /^expires-at: \d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(expires);
+  }
+
+  function isPortalLink(message, address) {
+    const origin = globalThis.location?.origin;
+    if (!message.startsWith('dacs-') || !origin || origin === 'null' || message.includes('\r')) return false;
+    const prefix = [
+      `${new URL(origin).host} requests a DACS wallet signature`, '',
+      'Link this wallet to the DACS plugin account below. Only sign if you started this from your own ChatGPT conversation: the account holder will be able to sign in with this wallet. This does not move funds.', '',
+      `origin: ${origin}`, 'purpose: link-wallet', `address: ${address}`, '',
+    ].join('\n');
+    if (!message.startsWith(prefix)) return false;
+    const fields = message.slice(prefix.length).split('\n');
+    const [account, wallets, linkExpires, linkNonce, nonce, issued, expires] = fields;
+    return fields.length === 7 && /^account: acct_[A-Za-z0-9_-]{16}$/.test(account)
+      && /^account-wallets: (?:none linked yet|[1-9]\d* linked, first 0x[a-f0-9]{8}…[a-f0-9]{6})$/.test(wallets)
+      && /^link-expires: [1-9]\d{12}$/.test(linkExpires)
+      && /^link-nonce: [A-Za-z0-9_-]{22}$/.test(linkNonce)
+      && validChallengeSuffix(nonce, issued, expires);
   }
 
   async function sign(params) {
@@ -942,7 +964,8 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
     const raw = /^dacs-(?:bundle-presentation|payee-bound-agreement|listing|evidence|composite|finality-commitment):v1:[0-9a-f]{64}$/.test(message)
       || message.startsWith('dacs-chatgpt-plugin:seller-session-delegation:v1:{')
       || message.startsWith('dacs-chatgpt-plugin/fixture-sr2-write/v1:dacs3:agreement:')
-      || isPortalLogin(message, live.address);
+      || isPortalLogin(message, live.address)
+      || isPortalLink(message, live.address);
     if ((!raw && /^(?:dacs-|demos-l2ps:|l2ps-settlement:|l2ps-im:|demos-web2:|dw2p$)/.test(signedText))
       || signedText.startsWith('\uFEFF') || TX_HASH_MESSAGE.test(signedText) || signedText.startsWith(TX_DOMAIN_PREFIX)) {
       throw new EmbeddedWalletError('transaction_preimage_refused', 'a transaction hash or transaction signing string is not signed as a message');

@@ -220,8 +220,8 @@ They must match the original text without a leading mark.
   `evidence`, `composite` or `finality-commitment`.
 - The prefix `dacs-chatgpt-plugin:seller-session-delegation:v1:{` or
   `dacs-chatgpt-plugin/fixture-sr2-write/v1:dacs3:agreement:`.
-- The portal's account-login challenge for the current origin and unlocked
-  wallet when the hostname starts with `dacs-`.
+- The portal's `account-login` and `link-wallet` challenges for the current
+  origin and unlocked wallet when the hostname starts with `dacs-`.
 
 Error codes: `locked`, `busy`, `invalid_params`, `invalid_mnemonic`,
 `transaction_preimage_refused` (`sign` only),
