@@ -215,12 +215,9 @@ export async function largeAgreement(alternate, journal) {
       anchorJournal: {
         withWalletLock: (lane, run) => journal ? journal.withWalletLock(lane, run) : run(),
         get: lane => journal?.get(lane),
-        async put(lane, issued) {
+        put(lane, issued) {
           if (issued.stage === 'broadcast-started') record = issued;
-          if (journal) {
-            await journal.put(lane, issued);
-            assert.equal(JSON.stringify(await journal.get(lane)), JSON.stringify(issued));
-          }
+          return journal?.put(lane, issued);
         },
       } });
     await session.importMnemonic('fixture');

@@ -54,8 +54,8 @@ through the SDK client's purchase service.
 `loadConfig` refuses `on` in this order:
 
 1. Unless `DACS_CHAIN_RPC_URL` is an `https` URL on a host that is not loopback.
-2. With `fee_ceiling_required` if the installed client lacks a positive decimal
-   `PAID_WRITE_FEE_CEILING_OS` string at its root. It then checks for the
+2. With `sdk_part_missing: fee ceiling PAID_WRITE_FEE_CEILING_OS` if the client
+   root lacks a positive decimal string for the fee ceiling. It then checks for the
    evidence recorder and reports `sdk_part_missing` if it is absent. The
    factory, `createPurchaseEvidenceRecorder`, is looked up only in its
    package subpath `@kynesyslabs/dacs-client/purchase/evidence-recorder`
@@ -100,7 +100,7 @@ stderr and exit with status 2, with no database file and no listener:
 | a `loadConfig` refusal above | `configuration error: <message>` |
 | an endpoint or transport authority the client refuses | `startup error: tp1_local_binding_invalid` |
 | a browser TP-1 record copy that differs from the SDK's | `startup error: tp1_record_copy_drift` |
-| no usable fee ceiling, wallet bridge or network in the installed client | `configuration error: <message or name>` (`fee_ceiling_required`, `wallet_bridge_unavailable`, `invalid_configuration`) |
+| app preflight without a fee reader, wallet bridge or valid network | `configuration error: <message or name>` (`fee_ceiling_required`, `wallet_bridge_unavailable`, `invalid_configuration`) |
 
 Any other error keeps its stack and does not exit with status 2. A startup
 binding that times out, cannot reach the node, cannot read

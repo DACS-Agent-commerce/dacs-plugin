@@ -177,9 +177,9 @@ test('each fixed SDK part refuses by its plain label when omitted', async (t) =>
     DACS_DATA_DIR: dir, DACS_SDK_PURCHASES: 'on', DACS_CHAIN_RPC_URL: 'https://node.chain.invalid', DACS_CHAIN_NETWORK: 'demos-testnet' };
   const withoutCeiling = { ...client };
   delete withoutCeiling.PAID_WRITE_FEE_CEILING_OS;
-  const feeError = { code: 'fee_ceiling_required', message: /^fee_ceiling_required: fee ceiling PAID_WRITE_FEE_CEILING_OS/ };
+  const feeError = { code: 'sdk_part_missing', message: 'sdk_part_missing: fee ceiling PAID_WRITE_FEE_CEILING_OS' };
   assert.throws(() => loadConfig(env, { clientNamespace: withoutCeiling, recorderNamespace }), feeError);
-  for (const value of ['0', '18 DEM', 18, null, '-1', '01', '1.5', 18000000000, '', '18e9']) {
+  for (const value of ['0', '18 DEM', 18, null, '-1', '01', '1.5', 18000000000, '', '18e9', ' 18', '18 ', undefined, {}, true]) {
     const clientNamespace = { ...client, PAID_WRITE_FEE_CEILING_OS: value };
     assert.throws(() => loadConfig(env, { clientNamespace, recorderNamespace }), feeError);
     assert.throws(() => loadConfig(env, { clientNamespace }), feeError, 'the fee check comes first');

@@ -606,6 +606,15 @@ test('record keeps results, tells the file summary from the closing one, and ref
   assert.equal(named.failures.length, 5, 'a status is judged when the file ends, not recorded as a failure');
 });
 
+test('the clean install exception does not excuse a different SDK release', () => {
+  const expected = readExpected(join(root, 'test/expected-until-card.json'));
+  const { file, test: title } = [...expected.values()].find(entry => entry.issue.endsWith('#326'));
+  const error = 'Clean install failed: @kynesyslabs/dacs@0.1.0-alpha.1 is not in this registry';
+  const result = judge(file, { failures: [{ test: title, error }], passing: [], seen: [title], exit: 1 }, new Map(), expected);
+  assert.deepEqual(result.newFailures, [title]);
+  assert.deepEqual(result.expectedUntilCard, []);
+});
+
 test('judge excuses a sentinel only with its expected cause and leaves stale checks to complete files', () => {
   const file = 'test/a.test.mjs';
   const known = new Map([[JSON.stringify([file, PROCESS]), entry(file, PROCESS, 'exit code 1')]]);

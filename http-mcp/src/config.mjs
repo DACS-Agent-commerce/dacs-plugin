@@ -114,10 +114,7 @@ function parseSwitches(env, { from = -Infinity, before = null } = {}) {
 // Config checks the root fee ceiling and recorder subpath. The app resolves
 // the wallet bridge and checks the network before opening the database.
 function requireSdkPurchaseParts(clientNamespace, recorderNamespace) {
-  const { feeCeilingOs, missing: [missing] } = readActivationSeams(clientNamespace, { recorderNamespace });
-  if (!feeCeilingOs) {
-    throw new ConfigError('fee_ceiling_required: fee ceiling PAID_WRITE_FEE_CEILING_OS must be a positive decimal string', 'fee_ceiling_required');
-  }
+  const { missing: [missing] } = readActivationSeams(clientNamespace, { recorderNamespace });
   if (missing) throw new ConfigError(`sdk_part_missing: ${missing.part} ${missing.name}`, 'sdk_part_missing');
 }
 

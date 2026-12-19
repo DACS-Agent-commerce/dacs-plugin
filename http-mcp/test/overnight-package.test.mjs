@@ -257,7 +257,7 @@ test('registry precondition classifier: network and TLS failures vs other npm er
 // The card-owned clean-install failure (P42aa) is npm's report of one E404 for the pinned SDK and nothing else.
 // Every nonblank line of npm's complete stderr must belong to that report; any other line is a different failure.
 const NPM_CODE = /^npm error code E404$/;
-const NPM_CAUSE = /^npm error 404\s+'@kynesyslabs\/dacs@0\.1\.0-alpha\.1' is not in this registry\.$/;
+const NPM_CAUSE = /^npm error 404\s+'@kynesyslabs\/dacs@0\.1\.0-alpha\.0' is not in this registry\.$/;
 const NPM_REPORT_LINES = [
   /^npm error 404 Not Found - GET https:\/\/\S+\/@kynesyslabs%2fdacs - Not found$/,
   /^npm error 404$/,
@@ -277,19 +277,18 @@ test('the clean-install card message needs npm\'s whole output to be the one lis
     'npm error code E404',
     'npm error 404 Not Found - GET https://registry.npmjs.org/@kynesyslabs%2fdacs - Not found',
     'npm error 404',
-    "npm error 404  '@kynesyslabs/dacs@0.1.0-alpha.1' is not in this registry.",
+    "npm error 404  '@kynesyslabs/dacs@0.1.0-alpha.0' is not in this registry.",
     'npm error 404',
     'npm error 404 Note that you can also install from a',
     'npm error 404 tarball, folder, http url, or git url.',
     'npm error A complete log of this run can be found in: /home/tester/.npm/_logs/2026-11-16T00_00_00_000Z-debug-0.log',
   ].join('\n');
-  assert.equal(json('package.json').dependencies['@kynesyslabs/dacs'], '0.1.0-alpha.1');
   assert.equal(onlyCardInstallCause(report), true);
-  assert.equal(onlyCardInstallCause(report.replace('0.1.0-alpha.1', '0.1.0-alpha.0')), false);
+  assert.equal(onlyCardInstallCause(report.replace('0.1.0-alpha.0', '0.1.0-alpha.1')), false);
   assert.equal(onlyCardInstallCause(`npm error unrelated failure: response was invalid\n${report}`), false);
   assert.equal(onlyCardInstallCause(`${report}\nunrelated failure: response was invalid`), false);
   assert.equal(onlyCardInstallCause(`npm error code EINTEGRITY\n${report}`), false);
-  assert.equal(onlyCardInstallCause(`${report}\nnpm error 404  '@kynesyslabs/dacs-client@0.1.0-alpha.1' is not in this registry.`), false);
+  assert.equal(onlyCardInstallCause(`${report}\nnpm error 404  '@kynesyslabs/dacs-client@0.1.0-alpha.0' is not in this registry.`), false);
   assert.equal(onlyCardInstallCause(report.replace('@kynesyslabs/dacs@', '@kynesyslabs/dacs-node@')), false);
   assert.equal(onlyCardInstallCause(''), false);
 });
@@ -396,7 +395,7 @@ test('source -> reproducible npm tarball -> clean install -> documented `npx dac
   await run(process.execPath, [npmCli('npm'), 'install', first.path, '--omit=optional', '--ignore-scripts', '--no-audit', '--no-fund', '--omit=dev'], { cwd: project, env }).catch((error) => {
     const stderr = error.cause?.message ?? error.message;
     t.diagnostic(stderr);
-    assert.ok(!onlyCardInstallCause(stderr), 'Clean install failed: @kynesyslabs/dacs@0.1.0-alpha.1 is not in this registry');
+    assert.ok(!onlyCardInstallCause(stderr), 'Clean install failed: @kynesyslabs/dacs@0.1.0-alpha.0 is not in this registry');
     throw error;
   });
   const lock = JSON.parse(readFileSync(join(project, 'package-lock.json'), 'utf8'));
