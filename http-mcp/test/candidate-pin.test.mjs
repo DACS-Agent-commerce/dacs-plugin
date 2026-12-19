@@ -79,9 +79,17 @@ test('the plugin lock and CI use the reviewed SDK source and matching archive ve
   const workflow = readFileSync(join(REPO_ROOT, '.github', 'workflows', 'http-mcp-tests.yml'), 'utf8');
   assert.deepEqual(sourcePinProblems(lock, workflow), []);
   assert.equal(lock.dacsSdkSourceCommit, '698f5cb93ec78bf2b4f000f200699fe9fea5fceb');
-  for (const name of ['dacs', 'dacs-client', 'dacs-node']) {
-    const { version } = lock.packages[`node_modules/@kynesyslabs/${name}`];
+  // Keep the reviewed archive bytes pinned even when no candidate directory is supplied.
+  // CI checks out and installs with umask 022, then packs with umask 077.
+  const archives = {
+    dacs: 'sha512-5dUG1VVyst2R+mimBXWZdOGu2N1aEX7KvWUz11Mj6PCn8G+QErxodhmWGlqnj3x+H/dhy8UAyCYNRX4fsBy3pA==',
+    'dacs-client': 'sha512-3iMN1L9Qn1CemMkj9y46UaASKk6dztXS3DxkWb7PwurnMVSRxMIllQ7ncK0sqynaapsm/mvXDC0vS99Oy7vsYQ==',
+    'dacs-node': 'sha512-2qijm4dPlVP04Lq6b6mzkrifseQqEwvqKnW/n0R36HqQe/+7xqpAzbehiBE4YAfprBwcwIrcHw6o8Cez/5Trpg==',
+  };
+  for (const [name, expected] of Object.entries(archives)) {
+    const { version, integrity } = lock.packages[`node_modules/@kynesyslabs/${name}`];
     assert.equal(version, '0.1.0-alpha.1', name);
+    assert.equal(integrity, expected, name);
   }
   const { dacsSdkSourceCommit, ...withoutKey } = lock;
   assert.match(sourcePinProblems(withoutKey, workflow)[0], /has no dacsSdkSourceCommit/);
