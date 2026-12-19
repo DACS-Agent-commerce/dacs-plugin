@@ -1,7 +1,6 @@
 // The installed server bin with DACS_SDK_PURCHASES=on over a scripted TP-1 node on real HTTPS (test/helpers/enabled-https-node.mjs).
 // Each child sees only its own environment: no injected fetch, node object or module, except where a row loads the
-// client-call counting hook with --import. The client's own purchase hold answers every purchase action, so these rows
-// prove startup, refusals and routing, never a purchase.
+// client-call counting hook with --import. These rows prove startup, refusals and routing, never a purchase.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
@@ -173,13 +172,13 @@ test('pre-app enabled bin failures exit with their own code and no listening soc
   }
 });
 
-test('the enabled bin refuses an unusable installed fee ceiling before the database opens and exits with its own code', async (t) => {
+test('the enabled bin refuses an unusable installed fee ceiling before the database opens and names the missing SDK part', async (t) => {
   for (const rootCeiling of ['0', '18 DEM']) {
     const { node, dataDir } = await world(t);
     const bin = await spawnEnabled(t, { node, dataDir, execArgv: registrationArgs({ rootCeiling }) });
     const [status] = await bin.closed;
     assert.equal(status, 2, bin.lines.join('\n'));
-    assert.ok(bin.lines.at(-1).startsWith('configuration error: ') && bin.lines.at(-1).includes('fee_ceiling_required'), bin.lines.at(-1));
+    assert.equal(bin.lines.at(-1), 'configuration error: sdk_part_missing: fee ceiling PAID_WRITE_FEE_CEILING_OS');
     assert.equal(bin.lines.some((line) => line.includes(LISTENING)), false);
     assert.deepEqual(readdirSync(dataDir), [], 'no database file');
     assert.deepEqual(node.requests, [], 'no node request');
@@ -200,7 +199,7 @@ test('a real KILL file stops CREATE delivery while the bin remains live', async 
     assert.deepEqual([answer.status, answer.body.error], [409, 'writes_stopped'], route);
   }
   assert.equal(node.requests.length, readsBefore, 'the stopped routes read nothing');
-  assert.equal((await prepare(bin, user, 'enabled-kill-1')).error, 'profile_not_admitted', 'the client hold answers before the stop');
+  assert.equal((await prepare(bin, user, 'enabled-kill-1')).error, 'unpaid_purchase_account_limit', 'the seeded purchase already occupies the account slot');
   assert.deepEqual(node.unexpected, [], 'no write reached the node');
   assert.equal(databaseRows(store.db), rows, 'no purchase or journal row');
   assert.equal((await fetch(`${bin.origin}/health`)).status, 200);
@@ -224,14 +223,14 @@ test('the enabled bin preserves each settled startup refusal on every effect ent
   assert.equal(databaseRows(store.db), rows, 'no seller, action or journal write');
 });
 
-test('the enabled bin preserves session authority, expiry and the held SDK refusal', async (t) => {
+test('the enabled bin preserves session authority, expiry and the SDK handoff state check', async (t) => {
   const { node, dataDir } = await world(t);
   const bin = await startEnabled(t, { node, dataDir });
   const [a, b] = [await linkedUser(bin), await linkedUser(bin)];
   const store = childStore(t, bin);
   const own = store.seed(a, { key: 'own' });
-  const held = await postJson(bin, `/portal/api/purchase/${own.id}/handoff`, { token: own.token });
-  assert.deepEqual([held.status, held.body.error, held.body.cause], [409, 'profile_not_admitted', undefined], 'A reaches the held client');
+  const handoff = await postJson(bin, `/portal/api/purchase/${own.id}/handoff`, { token: own.token });
+  assert.deepEqual([handoff.status, handoff.body.error, handoff.body.cause], [409, 'invalid_state', undefined], 'A has not approved the purchase');
   const reads = node.requests.length;
   assert.equal((await tool(bin, b, 'cancel_wallet_handoff', { operationId: own.id })).error, 'not_found', 'B cannot name A\'s purchase');
   assert.equal(node.requests.length, reads, 'B\'s refusal reads nothing');
@@ -245,11 +244,11 @@ test('the enabled bin preserves session authority, expiry and the held SDK refus
   assert.deepEqual(node.unexpected, []);
 });
 
-test('the enabled bin reaches the held SDK purchase service', async (t) => {
+test('the enabled bin reaches the SDK Listing check', async (t) => {
   const { node, dataDir } = await world(t);
   const bin = await startEnabled(t, { node, dataDir });
   assert.equal((await health(bin)).switch, 'on');
   const user = await linkedUser(bin);
-  assert.equal((await prepare(bin, user, 'enabled-held-1')).error, 'profile_not_admitted');
+  assert.equal((await prepare(bin, user, 'enabled-listing-1')).error, 'listing_not_transactable');
   assert.deepEqual(node.unexpected, []);
 });
