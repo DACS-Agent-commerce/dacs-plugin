@@ -11,17 +11,26 @@ import { switchOnHarness } from './helpers/switch-on-world.mjs';
 
 const listingRequest = (seller) => ({ listingId: 'verified', version: 1, seller });
 
-test('with the switch on and the pinned client, get_listing leaves the seller unregistered before and after the client\'s held verifier refusal', async (t) => {
-  const { h } = await switchOnHarness(t);
+test('with the switch on and the pinned client, get_listing keeps the seller unregistered on mismatched bytes or indeterminate payment authority', async (t) => {
+  const { h, node } = await switchOnHarness(t);
   const user = await linkedUser(h);
   const seller = createEphemeralWallet();
   const listing = fixtureListing(seller, { listingId: 'verified' });
   const locator = fixtureLocator(`${seller.address}:${listing.listingId}:${listing.listingVersion}`);
-  h.chain.seedStorage(locator, { data: listing, owner: seller.address });
+  node.programs.set(locator, { data: { ...listing, listingVersion: 2 }, owner: seller.address });
   h.directory.add(summaryFor(listing, locator), listing);
   const { listings } = h.app.services.switchOn;
   assert.equal(listings.isRegistered(seller.claim), false, 'empty at start');
-  assert.ok((await tool(h, user, 'get_listing', listingRequest(seller.claim))).error, 'the pinned client refuses the verification');
+  const refused = await tool(h, user, 'get_listing', listingRequest(seller.claim));
+  assert.equal(refused.transactable, false);
+  assert.equal(refused.checks.find(c => c.name === 'chain-readback-equals-directory-detail').ok, false);
+  assert.equal(listings.isRegistered(seller.claim), false);
+  node.programs.set(locator, { data: listing, owner: seller.address });
+  const verified = await tool(h, user, 'get_listing', listingRequest(seller.claim));
+  assert.equal(verified.standardReaderInput, 'chain-readback');
+  assert.equal(verified.checks.find(c => c.name === 'chain-readback-equals-directory-detail').ok, true);
+  assert.deepEqual([verified.transactable, verified.disposition], [false, 'indeterminate']);
+  assert.match(verified.checks.find(c => c.name === 'standard-reader-verified').detail, /malformed-rail-authority/);
   assert.equal(listings.isRegistered(seller.claim), false);
 });
 

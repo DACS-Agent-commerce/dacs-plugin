@@ -188,7 +188,9 @@ test('no configuration key, environment variable or tool argument can supply an 
 // ---- SDK purchases on: the startup binding and each session's binding ----
 
 const healthOf = async (h) => (await (await fetch(`${h.origin}/health`)).json()).sdkPurchases;
-// A record the SDK has not approved: the approved record under another revision.
+// The installed SDK no longer lists this historical identity in its refusal array.
+const REVISION_ONE_CHAIN = '83082fbb733d76475a33a9f52fe3700d667a976c2d46bef33a149f47057f7dd4';
+// The approved record under an unapproved revision.
 const REVISION_ONE = { ...TP1_APPROVED_IDENTITY_RECORD, recordId: 'dacs-demos-testnet-identity/revision-1', pinVersion: 'dacs-demos-testnet-identity/revision-1' };
 const LOCAL = { endpoint: `${NODE_ORIGIN}/`, transportAuthority: 'tp1-node', connectionId: 'test-connection' };
 // The origins of requests that went neither to the node double nor to the chain and directory fixtures.
@@ -233,7 +235,7 @@ async function boundSession(t) {
 
 test('after a successful startup binding, an authority reader naming the revision-1 chain makes prepare_purchase reject profile_not_admitted, with the original refusal as its cause and cause code tp1_connection_unverified, and zero seller requests', async (t) => {
   const { h, node, user, origins } = await boundSession(t);
-  node.chainIdentity = TP1_REFUSED_CHAIN_IDENTITIES[0];
+  node.chainIdentity = REVISION_ONE_CHAIN;
   const error = await clientRefusal(() => h.app.services.purchases.prepare({ ...prepareArgs(h, user), ...ABSENT_LISTING }));
   assert.deepEqual([error.code, error.cause?.code], ['profile_not_admitted', 'tp1_connection_unverified']);
   assert.deepEqual(sellerOrigins(h, origins), []);
@@ -251,7 +253,7 @@ test('after a successful startup binding, an authority reader that never answers
   assert.equal(databaseRows(h.app.db), rows, 'no action ran, before or after the late answer');
 });
 
-const isHeld = (error) => error.code === 'profile_not_admitted' && error.cause === undefined;
+const isAbsent = (error) => error.code === 'listing_not_transactable' && error.cause === undefined;
 
 /** A switch-on composition built directly over `h`'s parts and its node double; closed after the test. */
 async function composeOver(t, h, node, origins) {
@@ -265,30 +267,31 @@ async function composeOver(t, h, node, origins) {
 
 /**
  * A switch-on composition whose owner connection is closed after the startup binding and after linked user A's
- * session was bound by one held prepare. Linked user B has no session yet.
+ * session was bound by one absent Listing request. Linked user B has no session yet.
  */
 async function closedOwnerSession(t) {
   const origins = [];
   const { h, node } = await switchOnHarness(t, { origins });
   const [a, b] = [await linkedUser(h), await linkedUser(h)];
   const composed = await composeOver(t, h, node, origins);
-  await assert.rejects(composed.purchases.prepare(prepareArgs(h, a, 'bind-a')), isHeld);
+  await assert.rejects(composed.purchases.prepare(prepareArgs(h, a, 'bind-a')), isAbsent);
   composed.close();
   return { h, node, a, b, composed, origins, reads: node.reads.length, rows: databaseRows(h.app.db) };
 }
 
-test('after a successful startup binding and while SDK purchase admission is held, each of the refused-authority setups (an authority reader naming the revision-1 chain, an authority reader that never answers, the owner connection closed after the startup binding) makes prepare_purchase reject profile_not_admitted with no cause at once, before any per-call authority read, with zero seller requests and zero action calls', async (t) => {
-  for (const setup of [(node) => { node.chainIdentity = TP1_REFUSED_CHAIN_IDENTITIES[0]; }, (node) => { node.mode = 'silent'; }]) {
+test('after binding, each purchase rechecks authority and preserves a changed chain, timeout or closed connection as its cause with zero seller requests and zero action calls', async (t) => {
+  for (const [mode, code] of [['wrong-chain', 'tp1_connection_unverified'], ['silent', 'tp1_authority_timeout']]) {
     const { h, node, user, origins, reads, rows } = await boundSession(t);
-    setup(node);
-    await assert.rejects(h.app.services.purchases.prepare(prepareArgs(h, user)), isHeld);
-    assert.equal(node.reads.length, reads, 'no authority read for the call');
+    if (mode === 'wrong-chain') node.chainIdentity = FIXTURE_CHAIN;
+    else node.mode = mode;
+    await assert.rejects(h.app.services.purchases.prepare(prepareArgs(h, user)), (error) => error.code === 'profile_not_admitted' && error.cause?.code === code);
+    assert.ok(node.reads.length > reads, 'the client checked current authority');
     assert.deepEqual(sellerOrigins(h, origins), []);
     assert.equal(databaseRows(h.app.db), rows);
   }
 
   const { h, node, a, b, composed, origins, reads, rows } = await closedOwnerSession(t);
-  await assert.rejects(composed.purchases.prepare(prepareArgs(h, a)), isHeld);
+  await assert.rejects(composed.purchases.prepare(prepareArgs(h, a)), (error) => error.code === 'profile_not_admitted' && error.cause?.code === 'transport_closed');
   // B's session would bind after the close: the closed owner refuses it before any node read, and the client's
   // transport_closed, not a tp1 code, answers as the bare tp1_authority_failed.
   await assert.rejects(composed.purchases.prepare(prepareArgs(h, b, 'bind-b')), (error) => error.code === 'tp1_authority_failed' && error.cause?.code === 'transport_closed');
@@ -296,10 +299,10 @@ test('after a successful startup binding and while SDK purchase admission is hel
   assert.deepEqual(sellerOrigins(h, origins), []);
   assert.equal(databaseRows(h.app.db), rows);
 
-  // With the owner left open, B's first bind reads the node and its call reaches the held client.
+  // With the owner left open, B's first bind reads the node and its call reaches the admitted client.
   const open = await composeOver(t, h, node, origins);
   const opened = node.reads.length;
-  await assert.rejects(open.purchases.prepare(prepareArgs(h, b, 'bind-b')), isHeld);
+  await assert.rejects(open.purchases.prepare(prepareArgs(h, b, 'bind-b')), isAbsent);
   assert.ok(node.reads.length > opened, 'B bound over the open owner');
 });
 
@@ -313,8 +316,7 @@ test('after a successful startup binding, a closed owner connection makes prepar
 
 // ---- SDK purchases on: the chain reads of the Listing verifier and the purchase service ----
 
-// The client's admission hold keeps the verifier and the purchase service from reading the chain, so these tests read
-// through the reader the app hands them (services.chain), as the verifier reads an anchor and a payment handoff its nonce.
+// Exercise the reader the app gives the verifier and purchase service for anchors and nonces.
 const SDK_READS = ['readStorageProgram', 'networkIdentity', 'getAddressNonce', 'observeTransfer'];
 const PINNED = TP1_APPROVED_IDENTITY_RECORD.chainIdentity;
 const BUYER_NONCE = 7;

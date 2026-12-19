@@ -17,9 +17,8 @@
 // Both purchase factories take the same synchronous KILL stop, the installed
 // client's paid-write fee ceiling and the fee-capable chain reader. The server
 // holds no buyer key and opens no wallet journal, so the session's wallet bridge
-// selector has no wallet context and builds no bridge. The client's passive
-// purchase reader and HTTPS seller client have no public names yet, so they are
-// not composed here, and the native wallet relay stays unmounted.
+// selector has no wallet context and builds no bridge. The passive purchase
+// reader is not composed here, and the native wallet relay stays unmounted.
 import { TP1_APPROVED_IDENTITY_RECORD, bindTp1Profile } from '@kynesyslabs/dacs/wire';
 import * as installedClient from '@kynesyslabs/dacs-client';
 import { OperationError, createAuthorityReader, createListingVerifier } from '@kynesyslabs/dacs-client';
@@ -329,7 +328,18 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
       // One protocol per session, built with the service's own stop, ceiling and chain; no journal or source is admitted.
       const protocol = createProtocolPurchases({ admission: objects.admission, db, ops, coordinates, store: purchaseStore, fetchImpl, now, stopped, feeCeilingOs, chain,
         dacsProtocol: { walletAgreement: { bridgeFor, rpcUrl, network, journal: null, sourceCapability: null } } });
-      return createPurchaseService({ ...shared, ...objects, protocol, stopped, feeCeilingOs });
+      // A new purchase needs portalEvidence to return its approval link. Keep the
+      // client's admission, stop and Listing checks, but refuse before funding
+      // reads or an insert while the host has no passive reader. Rechecks name
+      // their existing purchase and still use the session's verifier.
+      const verifier = { async verify(request) {
+        const result = await objects.verifier.verify(request);
+        if (result.transactable && request.purchaseId === undefined) {
+          throw new OperationError('not_configured', 'sdk_part_missing: P19', { part: 'P19' });
+        }
+        return result;
+      } };
+      return createPurchaseService({ ...shared, admission: objects.admission, verifier, protocol, stopped, feeCeilingOs });
     },
   });
   const buyerFor = buyerResolver({ ops, accounts, now });

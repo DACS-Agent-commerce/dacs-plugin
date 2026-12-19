@@ -20,12 +20,17 @@ const answer = (response) => new Response(JSON.stringify({ result: 200, response
  * lists the node message of every request it received; `requested` resolves at the first request after it was last reset.
  */
 export function tp1Node({ chainIdentity = TP1_APPROVED_IDENTITY_RECORD.chainIdentity, mode = 'answer' } = {}) {
-  const node = { chainIdentity, mode, reads: [], releases: [] };
+  const node = { chainIdentity, mode, reads: [], releases: [], programs: new Map() };
   let notify;
   node.reset = () => { node.requested = new Promise((resolve) => { notify = resolve; }); };
   node.reset();
   node.release = () => { for (const release of node.releases.splice(0)) release(); };
-  node.fetch = async (_input, init) => {
+  node.fetch = async (input, init) => {
+    const locator = node.programs.size && /^\/storage-program\/(stor-[0-9a-f]{40})$/.exec(new URL(String(input)).pathname)?.[1];
+    if (locator && node.programs.has(locator)) {
+      node.reads.push(`storage-program ${locator}`);
+      return Response.json({ success: true, programName: 'fixture', ...node.programs.get(locator) });
+    }
     const call = JSON.parse(init.body).params?.[0];
     node.reads.push(call?.message);
     notify();

@@ -1,7 +1,6 @@
 // SDK purchases on: the startup binding's inputs and the buyer sessions. Each session is an account and one of its
 // linked wallets, bound over the node on its first purchase action and never shared. The node is a scripted double
-// on an .invalid origin; the client holds every purchase action, so a call that reaches it is refused
-// profile_not_admitted with no cause.
+// on an .invalid origin. The admitted client checks the absent Listing after binding.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -13,7 +12,7 @@ import { linkedUser } from './helpers/flows.mjs';
 import { databaseRows } from './helpers/database-rows.mjs';
 import { FIXTURE_CHAIN, accountOf, prepareArgs, switchOnHarness, tp1Node } from './helpers/switch-on-world.mjs';
 
-const HELD = (error) => error.code === 'profile_not_admitted' && error.cause === undefined;
+const ABSENT = (error) => error.code === 'listing_not_transactable' && error.cause === undefined;
 const healthOf = async (h) => (await (await fetch(`${h.origin}/health`)).json()).sdkPurchases;
 const prepare = (h, user, key, extra = {}) => h.app.services.purchases.prepare({ ...prepareArgs(h, user, key), ...extra });
 
@@ -44,13 +43,14 @@ test('each buyer session binds once on its own first purchase action, and sessio
   const { h, node } = await switchOnHarness(t);
   const [a, b] = [await linkedUser(h), await linkedUser(h)];
   const startup = node.reads.length;
-  await assert.rejects(prepare(h, a, 'a-1'), HELD);
+  await assert.rejects(prepare(h, a, 'a-1'), ABSENT);
   const afterA = node.reads.length;
   assert.ok(afterA > startup, 'session A bound');
-  await assert.rejects(prepare(h, a, 'a-2'), HELD);
-  assert.equal(node.reads.length, afterA, 'session A reuses its own binding');
-  await assert.rejects(prepare(h, b, 'b-1'), HELD);
-  assert.ok(node.reads.length > afterA, 'session B bound for itself, never on A\'s reader');
+  await assert.rejects(prepare(h, a, 'a-2'), ABSENT);
+  assert.deepEqual(node.reads.slice(afterA), ['getBlockByNumber', 'getBlockByNumber'], 'service and verifier recheck the existing binding');
+  const beforeB = node.reads.length;
+  await assert.rejects(prepare(h, b, 'b-1'), ABSENT);
+  assert.equal(node.reads.length - beforeB, afterA - startup, 'B binds for itself and makes both checks');
   const bound = node.reads.length;
   const purchaseOfA = 'pur_AAAAAAAAAAAAAAAA';
   seedPurchase(h, { id: purchaseOfA, accountId: accountOf(h, a), wallet: a.wallet.address });
@@ -62,7 +62,7 @@ test('each buyer session binds once on its own first purchase action, and sessio
 test('account A\'s request naming wallet B, which is B\'s linked wallet, is refused and never reaches B\'s reader', async (t) => {
   const { h, node } = await switchOnHarness(t);
   const [a, b] = [await linkedUser(h), await linkedUser(h)];
-  await assert.rejects(prepare(h, b, 'b-1'), HELD);
+  await assert.rejects(prepare(h, b, 'b-1'), ABSENT);
   const reads = node.reads.length;
   const rows = databaseRows(h.app.db);
   await assert.rejects(prepare(h, a, 'a-names-b', { walletAddress: b.wallet.address }), (error) => error.code === 'not_found');
@@ -81,7 +81,7 @@ test('a purchase session that ends mid-operation lets the call in flight finish 
   h.app.db.prepare('DELETE FROM wallets WHERE address = ?').run(user.wallet.address);
   node.release();
   node.mode = 'answer';
-  await assert.rejects(inFlight, HELD, 'the call in flight reached the client on its session\'s objects');
+  await assert.rejects(inFlight, { code: 'wallet_required' }, 'the call in flight reached the client on its session\'s objects');
   const reads = node.reads.length;
   await assert.rejects(prepare(h, user, 'after-end'), (error) => error.code === 'not_found');
   assert.equal(node.reads.length, reads, 'the ended session bound nothing new');
@@ -101,7 +101,7 @@ test('a process restart while a purchase session is binding loses nothing, and t
   node.release();
   assert.notEqual(await interrupted, undefined, 'the interrupted call did not complete');
   const reads = node.reads.length;
-  await assert.rejects(prepare(h, user, 'after-restart'), HELD);
+  await assert.rejects(prepare(h, user, 'after-restart'), ABSENT);
   assert.ok(node.reads.length > reads, 'the new process bound a new session');
   assert.equal(databaseRows(h.app.db), rows, 'the interrupted call wrote nothing');
 });
@@ -114,7 +114,7 @@ test("a buyer session whose binding is refused rejects with the refusal's own ba
   await assert.rejects(prepare(h, user, 'refused-session'), (error) => error.code === 'tp1_connection_unverified');
   node.chainIdentity = TP1_APPROVED_IDENTITY_RECORD.chainIdentity;
   const reads = node.reads.length;
-  await assert.rejects(prepare(h, user, 'rebound-session'), HELD);
+  await assert.rejects(prepare(h, user, 'rebound-session'), ABSENT);
   assert.ok(node.reads.length > reads, 'the refused session was not kept, so the next call bound a new one');
 });
 

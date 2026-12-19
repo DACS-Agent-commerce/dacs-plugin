@@ -54,6 +54,8 @@ test('the pinned client exposes the stop, fee ceiling and evidence recorder purc
   assert.match(client.PAID_WRITE_FEE_CEILING_OS, POSITIVE_OS);
   const ceiling = { feeCeilingOs: client.PAID_WRITE_FEE_CEILING_OS, chain: feeReader };
 
+  assert.equal(constructionCode(client.createProtocolPurchases, { ...ceiling, stopped: syncStop, store: client.createSqlitePurchaseStore(),
+    dacsProtocol: { sellerEndpoint: () => 'https://seller.example.invalid/' } }), 'sellerEndpoint is no longer accepted');
   for (const factory of [client.createPurchaseService, client.createProtocolPurchases]) {
     assert.equal(typeof factory, 'function');
     // The construction refusals, in their order: stop, then passive-only, then the fee ceiling and its reader.
@@ -115,10 +117,8 @@ test('the pinned client exposes the wallet-free node RPC endpoint check', async 
 test('the pinned client\'s held transport facade takes the relay authorization option', async () => {
   const nodeWallet = await import('@kynesyslabs/dacs-client/node-wallet');
   assert.equal(typeof nodeWallet.createHeldTransportFacade, 'function');
-  const session = installedText('wallet/node-wallet-session.mjs');
-  const facade = session.slice(session.indexOf('export function createHeldTransportFacade'));
-  assert.ok(facade.length < session.length, 'the installed session file declares the held facade');
-  const body = facade.slice(0, facade.indexOf('\nexport ', 1));
+  const body = nodeWallet.createHeldTransportFacade.toString();
+  assert.match(body, /function createHeldTransportFacade\(/);
   assert.match(body, /rpc\(body, headers, relayOptions\)/);
   assert.match(body, /relay_authorization_nested/);
   const { relayPassContext } = await import(installedFile('wallet/pass-context.mjs'));
