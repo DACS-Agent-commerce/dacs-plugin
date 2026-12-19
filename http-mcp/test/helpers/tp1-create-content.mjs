@@ -16,11 +16,11 @@ export function party(seed) {
 }
 
 /** A signed Listing and a Start without any later-stage inputs. */
-export function purchase(sameWireProfile, title) {
+export function purchase(sameWireProfile, { title, verifiedListing } = {}) {
   const buyer = party(1), seller = party(2), wallet = buyer.address;
   const jobId = generateCanonicalJobId({ timestamp: now, entropy: Buffer.alloc(10, 0x11) });
-  const listing = fixtureListing(seller, { now, title });
-  const pin = { listingId: listing.listingId, version: 1, contentHash: contentHash(listing) };
+  const listing = verifiedListing ? verifiedListing.listing : fixtureListing(seller, { now, title });
+  const pin = verifiedListing ? verifiedListing.pin : { listingId: listing.listingId, version: listing.listingVersion, contentHash: contentHash(listing) };
   const payload = { version: '1', kind: 'seller-session-delegation', buyer: buyer.claim, seller: seller.claim, jobId, listingPin: pin,
     sessionPublicKey: party(3).raw, profile, notBefore: now - 30000, expiresAt: now + 3600000 };
   const rail = 'demos-native:DEM', network = record.network;

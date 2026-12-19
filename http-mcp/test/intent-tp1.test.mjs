@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  canonicalize, sha256Hex, compositeVerificationAddress, identityBundleHash,
+  canonicalize, sha256Hex, generateCanonicalJobId, identityBundleHash,
   deriveFixedPriceAgreement, createFixedPriceAgreementSigningPlan,
 } from '@kynesyslabs/dacs';
 import { PAID_WRITE_FEE_CEILING_OS as ceiling } from '@kynesyslabs/dacs-client';
@@ -9,9 +9,20 @@ import { TP1_APPROVED_IDENTITY_RECORD as record } from '@kynesyslabs/dacs/wire';
 import * as checker from '../public/portal/seller-session-delegation.mjs';
 import * as portal from '../public/portal-intent/intent.mjs';
 import { fixtureIdentityBundle } from './fixtures/listings.mjs';
+import c0 from './fixtures/c0-agreement.json' with { type: 'json' };
 import { purchase, now, party, profile, captureWalletDebit, tp1CreateContent } from './helpers/tp1-create-content.mjs';
 
-const options = (title) => purchase(checker.sameWireProfile, title);
+// Exported from dacs-sdk bac497604, test/kit-client/fixtures.mjs:
+// { input: contextInput({ listing: await k4Listing() }), freshSellerBundle: freshSellerBundle(), wirePin: LISTING_PIN }.
+// Independently checked SHA-256 of each canonical draft at T0 minus the retained challenge offset in ms.
+const agreementHashes = {
+  0: '5630dd87694335a8974b1cb98c4c81b4d81a47174827b342048926a8d4e69e06',
+  1: 'e822a7797c78b79a7237bb3c51efbf40fc946d11dc3dd246630c16cdbbdeb2ce',
+  2000: '639c95c473c72b7170de1ebee9de54a9c38c80646f57cdc23aba24df6702090e',
+  60000: '39ac1656cae32aaf443f5c5ef12aee8db463fc64e43c75833c2422629f311069',
+};
+
+const options = (title) => purchase(checker.sameWireProfile, { title });
 const build = (overrides = {}) => portal.buildIntent({ ...options(), ...overrides });
 const mismatch = (field) => ({ name: 'IntentMismatch', field });
 const room = (intent, total = BigInt(ceiling) * 2n) => ({ ...intent, fees: { ...intent.fees, totalOs: String(total) } });
@@ -20,26 +31,21 @@ const debit = { storageFeeOs: '1000000000', sdkGasDem: '1', networkFeeDem: '15',
 const over = { ...debit, networkFeeDem: '15.000000001', transactionFeeOs: '18000000001', totalOs: '19000000001', totalDem: '19.000000001' };
 
 async function vector(offset = 1) {
-  const input = options(), intent = await portal.buildIntent(input);
-  const listing = input.start.listing;
-  const buyer = fixtureIdentityBundle(party(1), now);
+  const input = structuredClone(c0.input);
+  const intent = await portal.buildIntent(purchase(checker.sameWireProfile, { verifiedListing: input.verifiedListing }));
+  const { listing } = input.verifiedListing;
+  const buyer = input.buyer.identityBundle;
   const bundle = { ...buyer };
   delete bundle.presentation;
   const challenge = { sessionNonce: bundle.sessionNonce, expiresAt: now + 600000 };
-  const vet = (did) => ({ anchor: { kind: 'storage-program', locator: compositeVerificationAddress(intent.job, did) },
-    contentHash: sha256Hex(`record-${did}-${offset}`), signer: intent.seller.did });
-  const vetRefs = { buyer: vet(intent.buyer), seller: vet(intent.seller.did) };
-  const generatedAt = now - offset;
-  const draft = deriveFixedPriceAgreement({ jobId: intent.job, verifiedListing: { disposition: 'verified', listing, pin: { ...intent.listing } },
-    buyer: { identityBundle: buyer, vetRecordRef: vetRefs.buyer },
-    seller: { identityBundle: listing.seller.identity, vetRecordRef: vetRefs.seller },
-    selectedRail: { railId: 'demos-native:DEM', railVersion: 1 },
-    payoutBindings: [{ railId: 'demos-native:DEM', phaseIndex: 2, payeeAddress: intent.seller.address }], generatedAt });
+  const vetRefs = { buyer: input.buyer.vetRecordRef, seller: input.seller.vetRecordRef };
+  const generatedAt = input.generatedAt - offset;
+  const draft = deriveFixedPriceAgreement({ ...input, generatedAt });
   const plan = createFixedPriceAgreementSigningPlan(draft);
-  const context = { challengeGeneratedAt: generatedAt, bundleHash: identityBundleHash(buyer), presentedAt: now, now, vetRefs };
+  const context = { challengeGeneratedAt: generatedAt, bundleHash: identityBundleHash(buyer), presentedAt: buyer.presentedAt, now, vetRefs };
   const check = (scope, block, spentOs = 0n, changes = {}) => portal.checkAgreementCreate(scope,
     { ...tp1CreateContent(scope, plan, block), ...changes }, { agreementHash: plan.agreementHash, spentOs, tp1IdentityRecord: record });
-  return { intent, context, draft, plan, check, listing, bundle, challenge };
+  return { intent, context, draft, plan, check, listing, buyer, bundle, challenge };
 }
 
 test("the installed SDK's exported fee ceiling equals the ceiling the portal's rows are sized for, and a CREATE whose whole transaction fee is exactly that ceiling passes the portal's per-write check (test-only session total) while one OS over, or a whole fee above it with the network part within it, is refused for its fee", async (t) => {
@@ -83,41 +89,67 @@ test("a well-shaped challenge object that the checker never returned is refused 
   await assert.rejects(portal.identityMessage(intent, bundle, { now: checked.expiresAt, challenge: checked }), mismatch('expiry'));
 });
 
+test("the Agreement uses the shared C0 Listing, its content pin, both identity bundles and seller-signed Vet refs", async () => {
+  const { intent, context, listing, buyer: presentation, draft } = await vector();
+  const { jobId, verifiedListing, buyer, seller } = c0.input;
+  assert.equal(intent.job, jobId);
+  assert.deepEqual(intent.listing, verifiedListing.pin);
+  assert.deepEqual(listing, verifiedListing.listing);
+  assert.deepEqual(listing.seller.identity, seller.identityBundle);
+  assert.deepEqual(presentation, buyer.identityBundle);
+  assert.equal(context.bundleHash, identityBundleHash(buyer.identityBundle));
+  assert.deepEqual(context.vetRefs, { buyer: buyer.vetRecordRef, seller: seller.vetRecordRef });
+  assert.equal((await portal.agreementMessage(intent, draft, context)).agreementHash, agreementHashes[1]);
+  // The wire delegation's synthetic pin cannot identify the signed K4 Listing.
+  await assert.rejects(portal.agreementMessage(intent, { ...draft, listingRef: c0.wirePin }, context), mismatch('listing'));
+});
+
 test("the Agreement the portal derives with the seller-signed Vet refs equals the SDK's derivation for the same inputs", async () => {
   const { intent, context, plan, draft } = await vector();
   const result = await portal.agreementMessage(intent, draft, context);
   assert.deepEqual(Buffer.from(result.message), Buffer.from(plan.signedBytes));
+  assert.equal(result.message, `dacs-payee-bound-agreement:v1:${agreementHashes[1]}`);
 });
 
 test("the Agreement hash the portal recomputes equals the SDK's hash for the shared vectors", async () => {
-  for (const offset of [1, 2000, 60000]) {
+  for (const offset of [0, 1, 2000, 60000]) {
     const { intent, context, plan, draft, listing } = await vector(offset);
+    assert.equal(plan.agreementHash, agreementHashes[offset]);
     assert.equal(intent.agreement.sellerBundleHash, identityBundleHash(listing.seller.identity));
     const reordered = Object.fromEntries(Object.entries(draft).reverse());
     assert.equal((await portal.agreementMessage(intent, reordered, context)).agreementHash, plan.agreementHash);
   }
 });
 
+async function acceptedVector() {
+  const v = await vector();
+  const result = await portal.agreementMessage(v.intent, v.draft, v.context);
+  assert.ok(result);
+  assert.equal(result.agreementHash, agreementHashes[1]);
+  return v;
+}
+
 test("an Agreement draft generated at the retained challenge time, before the identity presentation, is accepted", async () => {
-  const { intent, context, draft } = await vector();
+  const { context, draft } = await acceptedVector();
   assert.ok(draft.generatedAt < context.presentedAt);
-  assert.ok(await portal.agreementMessage(intent, draft, context));
 });
 
 test("an Agreement draft with another generation time, no retained time or a time outside the Listing window is refused", async () => {
-  const { intent, context, draft } = await vector();
+  const { intent, context, draft } = await acceptedVector();
   for (const challengeGeneratedAt of [undefined, now]) {
     await assert.rejects(portal.agreementMessage(intent, draft, { ...context, challengeGeneratedAt }), mismatch('agreement'));
   }
-  for (const generatedAt of [intent.agreement.validity.notBefore - 1, now + 300001]) {
+  const { notBefore, notAfter } = intent.agreement.validity;
+  for (const [generatedAt, clock] of [[notBefore - 1, now], [now + 300001, now], [notAfter + 1, notAfter + 1]]) {
     const terms = { ...draft.terms, deadline: generatedAt + intent.agreement.deadlineAfterMs };
-    await assert.rejects(portal.agreementMessage(intent, { ...draft, generatedAt, terms }, { ...context, challengeGeneratedAt: generatedAt }), mismatch('agreement'));
+    await assert.rejects(portal.agreementMessage(intent, { ...draft, generatedAt, terms }, { ...context, now: clock, challengeGeneratedAt: generatedAt }), mismatch('agreement'));
   }
 });
 
 test("an Agreement draft that binds a fresh or re-signed seller presentation, or another seller bundle than the Listing's, is refused as a party mismatch", async () => {
-  const { intent, context, draft, listing } = await vector();
-  for (const hash of [identityBundleHash(fixtureIdentityBundle(party(2), now)), sha256Hex(canonicalize(listing.seller.identity)), identityBundleHash(fixtureIdentityBundle(party(4), now))]) {
+  const { intent, context, draft, listing } = await acceptedVector();
+  for (const hash of [identityBundleHash(c0.freshSellerBundle), identityBundleHash(fixtureIdentityBundle(party(2), now)),
+    sha256Hex(canonicalize(listing.seller.identity)), identityBundleHash(fixtureIdentityBundle(party(4), now))]) {
     const changed = structuredClone(draft);
     changed.parties[1].bundleHash = hash;
     await assert.rejects(portal.agreementMessage(intent, changed, context), mismatch('parties'));
@@ -132,13 +164,15 @@ test("the start dialog line is the exported seller-signed Vet label word for wor
 });
 
 test("a Vet ref with other keys, another job's or party's address, the buyer as signer or the not-performed placeholder is refused", async () => {
-  const { intent, context, draft } = await vector();
+  const { intent, context, draft } = await acceptedVector();
+  const otherJob = generateCanonicalJobId({ timestamp: now, entropy: Buffer.alloc(10, 0x12) });
   for (const [index, role] of ['buyer', 'seller'].entries()) {
     const { anchor } = context.vetRefs[role];
     const party = draft.parties[index].primaryClaim;
     const placeholder = sha256Hex(canonicalize({ marker: 'dacs-chatgpt-plugin/vet-not-performed/v1', jobId: intent.job, party }));
     for (const patch of [{ extra: true }, { signer: intent.buyer }, { signer: undefined }, { contentHash: placeholder }, { contentHash: 'A'.repeat(64) },
       { anchor: { ...anchor, extra: true } }, { anchor: { ...anchor, kind: 'other' } }, { anchor: { ...anchor, locator: anchor.locator.replace(intent.job, 'another') } },
+      { anchor: { ...anchor, locator: anchor.locator.replace(intent.job, otherJob) } },
       { anchor: draft.parties[1 - index].vetRecordRef.anchor }]) {
       const bad = { ...context.vetRefs[role], ...patch };
       if (!bad.signer) delete bad.signer;
