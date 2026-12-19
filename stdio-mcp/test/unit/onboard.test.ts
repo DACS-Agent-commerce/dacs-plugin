@@ -415,6 +415,37 @@ test('a crash before onboard.json is written still leads to backup recovery; key
 });
 
 
+test('onboard: a failed removal of the remembered passphrase file after a failed publish names the retained path', async (t) => {
+  const fs = (await import('node:fs')).default;
+  const { syncBuiltinESMExports } = await import('node:module');
+  const h = await harness(NO_KEY, { approval: true, walletFactory: factory() });
+  t.after(() => h.approval?.stop());
+  const ksPath = join(h.config.stateDir, 'wallet.keystore.json');
+  const pfPath = join(h.config.stateDir, 'wallet.passphrase');
+  // a dangling symlink at the keystore path: existsSync() is false, so creation proceeds, but link() fails (EEXIST)
+  fs.symlinkSync(join(h.config.stateDir, 'missing-target'), ksPath);
+  const prepared = await h.call('demos_onboard_create_wallet');
+  assert.equal(prepared.isError, false, prepared.text);
+  const url = h.channel.last().approveUrl!;
+  const realUnlink = fs.unlinkSync;
+  t.mock.method(fs, 'unlinkSync', (p: Parameters<typeof fs.unlinkSync>[0]) => {
+    if (String(p) === pfPath) throw Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' });
+    return realUnlink(p);
+  });
+  syncBuiltinESMExports();
+  let res: { status: number; body: string };
+  try {
+    res = await http(url + '/approve', 'POST', { passphrase: PASS, confirm: PASS, remember: 'on' });
+  } finally {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+  }
+  assert.match(res.body, /no wallet was created/i);
+  assert.match(res.body, /could not be removed \(EACCES\)[^]*wallet\.passphrase/);
+  assert.equal(existsSync(pfPath), true, 'the passphrase file is retained and reported');
+  assert.equal(fs.lstatSync(ksPath).isSymbolicLink(), true, 'no keystore was published');
+});
+
 for (const marker of ['STOP', 'KILL']) {
   test(`onboard: ${marker} during address lookup refuses wallet creation without files`, async () => {
     const wf = factory();
