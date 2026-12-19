@@ -1,6 +1,6 @@
 // SDK purchases on, over the pinned client: what the switch-on composition gives the client's two purchase factories
 // (one synchronous KILL stop, the installed paid-write fee ceiling and the fee-capable public chain reader), the
-// pre-database start checks, and the per-operation wallet bridge selector. Purchases stay held by the client: nothing
+// pre-database start checks, and the per-operation wallet bridge selector. The fixture Listing is unverified. Nothing
 // here admits a purchase, builds a wallet bridge from real context, signs or sends.
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -21,7 +21,7 @@ import { linkedUser } from './helpers/flows.mjs';
 import { NODE_ORIGIN, prepareArgs, routedFetch, seedHandoffPurchase, switchOnHarness, switchedOn, tp1Node } from './helpers/switch-on-world.mjs';
 
 const silentLogger = () => createLogger({ level: 'error', sink: () => {} });
-const HELD = (error) => error?.code === 'profile_not_admitted';
+const listingRefused = (error) => error?.code === 'listing_not_transactable' && error.cause === undefined;
 
 function scratchDir(t, prefix) {
   const directory = mkdtempSync(join(tmpdir(), prefix));
@@ -53,13 +53,12 @@ function bridgeSpy() {
   return { calls, namespace: { createPurchaseWalletBridge: (options) => { calls.push(options); return Object.freeze({}); } } };
 }
 
-/**
- * Asserts that since the counts taken before a held purchase call the only requests were the buyer session's TP-1 binding
- * reads of the node's blocks: no request to a seller origin, and no node call that reads a balance, fee or nonce or submits a payment.
- */
-function assertOnlyBindingReads({ origins, node, originsBefore, readsBefore }, what) {
-  assert.deepEqual(origins.slice(originsBefore).filter((origin) => origin !== NODE_ORIGIN), [], `${what}: no seller or other origin was contacted`);
-  assert.deepEqual(node.reads.slice(readsBefore).filter((message) => message !== 'getBlockByNumber'), [], `${what}: no payment or other node call, only the binding's block reads`);
+// A new session binds once. Each prepare rechecks authority for the purchase and the Listing.
+// The verifier can consult the fixture directory, but no request may reach a seller or a payment RPC.
+function assertOnlyBindingReads({ h, origins, node, originsBefore, readsBefore }, expectedReads, what) {
+  const directory = new URL(h.directory.url).origin;
+  assert.deepEqual(origins.slice(originsBefore).filter(origin => origin !== NODE_ORIGIN && origin !== directory), [], `${what}: no seller or other origin was contacted`);
+  assert.deepEqual(node.reads.slice(readsBefore), Array(expectedReads).fill('getBlockByNumber'), `${what}: only authority block reads`);
 }
 
 /** A purchase operation as the client's store returns it: the four binding fields the selector reads, all strings. */
@@ -119,7 +118,7 @@ test('the pinned purchase factories take the same synchronous stop source and th
   assert.equal(h.app.services.switchOn.startupResult.ok, true);
   assert.deepEqual([calls.service.length, calls.protocol.length], [0, 0], 'nothing is built before a purchase action');
   const user = await linkedUser(h);
-  await assert.rejects(h.app.services.purchases.prepare(prepareArgs(h, user, 'pinned-1')), HELD);
+  await assert.rejects(h.app.services.purchases.prepare(prepareArgs(h, user, 'pinned-1')), listingRefused);
   assert.deepEqual([calls.service.length, calls.protocol.length], [1, 1]);
   const [{ options: service }] = calls.service;
   const [{ options: protocol, built: protocolObject }] = calls.protocol;
@@ -169,7 +168,7 @@ test('the pinned factories reject an async stop seam and keep the KILL source sy
   const { namespace, calls } = factorySpies();
   const { h } = await switchOnHarness(t, { appOptions: { purchaseClientNamespace: namespace } });
   const user = await linkedUser(h);
-  await assert.rejects(h.app.services.purchases.prepare(prepareArgs(h, user, 'stop-1')), HELD);
+  await assert.rejects(h.app.services.purchases.prepare(prepareArgs(h, user, 'stop-1')), listingRefused);
   const stopped = calls.service[0].options.stopped;
   assert.equal(calls.protocol[0].options.stopped, stopped);
   // The KILL file makes the same callback answer true, synchronously; removing it answers false again.
@@ -198,15 +197,15 @@ test('the pinned factories reject an async stop seam and keep the KILL source sy
   assert.deepEqual(touched, []);
 });
 
-test('the held purchase path refuses before any wallet bridge is built while no source capability is admitted', async (t) => {
+test('preparing an unverified Listing refuses before any wallet bridge is built while no source capability is admitted', async (t) => {
   const { namespace, calls } = factorySpies();
   const bridge = bridgeSpy();
   const origins = [];
   const { h, node } = await switchOnHarness(t, { origins, appOptions: { purchaseClientNamespace: namespace, walletBridgeNamespace: bridge.namespace } });
   const user = await linkedUser(h);
   const [originsBefore, readsBefore] = [origins.length, node.reads.length];
-  await assert.rejects(h.app.services.purchases.prepare(prepareArgs(h, user, 'held-1')), HELD);
-  assertOnlyBindingReads({ origins, node, originsBefore, readsBefore }, 'the held prepare');
+  await assert.rejects(h.app.services.purchases.prepare(prepareArgs(h, user, 'held-1')), listingRefused);
+  assertOnlyBindingReads({ h, origins, node, originsBefore, readsBefore }, 3, 'the refused prepare');
   const [{ options, built: protocol }] = calls.protocol;
   const { walletAgreement } = options.dacsProtocol;
   assert.equal(walletAgreement.sourceCapability, null);
@@ -220,24 +219,24 @@ test('the held purchase path refuses before any wallet bridge is built while no 
 });
 
 test('two purchases select separate bridges through one buyer-session protocol and journal', async (t) => {
-  // (a) The real held protocol: one protocol and one service per proven buyer session, a separate pair for another session.
+  // (a) The installed protocol: one protocol and one service per proven buyer session, a separate pair for another session.
   const { namespace, calls } = factorySpies();
   const bridge = bridgeSpy();
   const origins = [];
   const { h, node } = await switchOnHarness(t, { origins, appOptions: { purchaseClientNamespace: namespace, walletBridgeNamespace: bridge.namespace } });
   const [first, second] = [await linkedUser(h), await linkedUser(h)];
   const [originsBefore, readsBefore] = [origins.length, node.reads.length];
-  await assert.rejects(h.app.services.purchases.prepare(prepareArgs(h, first, 'a')), HELD);
-  await assert.rejects(h.app.services.purchases.prepare(prepareArgs(h, first, 'b')), HELD);
+  await assert.rejects(h.app.services.purchases.prepare(prepareArgs(h, first, 'a')), listingRefused);
+  await assert.rejects(h.app.services.purchases.prepare(prepareArgs(h, first, 'b')), listingRefused);
   assert.deepEqual([calls.service.length, calls.protocol.length], [1, 1], 'purchases A and B share the session pair');
-  await assert.rejects(h.app.services.purchases.prepare(prepareArgs(h, second, 'c')), HELD);
+  await assert.rejects(h.app.services.purchases.prepare(prepareArgs(h, second, 'c')), listingRefused);
   assert.deepEqual([calls.service.length, calls.protocol.length], [2, 2]);
   assert.notEqual(calls.protocol[1].built, calls.protocol[0].built);
   assert.notEqual(calls.service[1].built, calls.service[0].built);
   assert.equal(calls.service[0].options.protocol, calls.protocol[0].built);
   assert.equal(calls.service[1].options.protocol, calls.protocol[1].built);
   assert.deepEqual(bridge.calls, []);
-  assertOnlyBindingReads({ origins, node, originsBefore, readsBefore }, 'the held purchases');
+  assertOnlyBindingReads({ h, origins, node, originsBefore, readsBefore }, 8, 'the refused purchases');
 
   // (b) The selector over an injected test context and a spy receiver standing in for the walletAgreement configuration.
   const journal = laneJournal();
@@ -321,9 +320,9 @@ test('one buyer session builds one protocol and one purchase service that share 
   const { h, node } = await switchOnHarness(t, { origins, appOptions: { purchaseClientNamespace: namespace, walletBridgeNamespace: bridge.namespace } });
   const [a, b] = [await linkedUser(h), await linkedUser(h)];
   const [originsBefore, readsBefore] = [origins.length, node.reads.length];
-  for (const key of ['session-one', 'session-two']) await assert.rejects(h.app.services.purchases.prepare(prepareArgs(h, a, key)), HELD);
+  for (const key of ['session-one', 'session-two']) await assert.rejects(h.app.services.purchases.prepare(prepareArgs(h, a, key)), listingRefused);
   assert.deepEqual([calls.service.length, calls.protocol.length], [1, 1], 'two actions of one session build one pair');
-  await assert.rejects(h.app.services.purchases.prepare(prepareArgs(h, b, 'session-three')), HELD);
+  await assert.rejects(h.app.services.purchases.prepare(prepareArgs(h, b, 'session-three')), listingRefused);
   assert.deepEqual([calls.service.length, calls.protocol.length], [2, 2], 'another linked wallet builds its own pair');
   const [{ options: service }] = calls.service;
   const [{ options: protocol, built: protocolObject }] = calls.protocol;
@@ -341,7 +340,7 @@ test('one buyer session builds one protocol and one purchase service that share 
   assert.throws(() => protocol.dacsProtocol.walletAgreement.bridgeFor(h.app.services.ops.get(accountId, stored.id)),
     (error) => error.code === 'wallet_context_unavailable' && error.name === 'OperationError');
   assert.deepEqual(bridge.calls, [], 'no wallet bridge was built');
-  assertOnlyBindingReads({ origins, node, originsBefore, readsBefore }, 'the held session');
+  assertOnlyBindingReads({ h, origins, node, originsBefore, readsBefore }, 8, 'the buyer session');
 });
 
 /** An atomic buyer-wallet journal double whose withWalletLock runs each lane's work one at a time; `locks` counts lock takes. */
@@ -469,7 +468,7 @@ test('a missing wallet bridge subpath or export refuses at start and other impor
   const { h } = await switchOnHarness(t, { appOptions: { purchaseClientNamespace: namespace } });
   assert.equal(h.app.services.switchOn.startupResult.ok, true);
   const user = await linkedUser(h);
-  await assert.rejects(h.app.services.purchases.prepare(prepareArgs(h, user, 'installed-bridge')), HELD);
+  await assert.rejects(h.app.services.purchases.prepare(prepareArgs(h, user, 'installed-bridge')), listingRefused);
   assert.throws(() => calls.protocol[0].options.dacsProtocol.walletAgreement.bridgeFor(operation('op_a', { wallet: user.wallet.address })),
     (error) => error.code === 'wallet_context_unavailable');
 });
