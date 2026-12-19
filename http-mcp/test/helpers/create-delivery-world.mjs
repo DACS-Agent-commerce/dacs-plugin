@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import express from 'express';
 import { createHash } from 'node:crypto';
+import { createPurchaseWalletBridge } from '@kynesyslabs/dacs-client/purchase/wallet-bridge';
 import { canonicalize } from '@kynesyslabs/dacs';
 import { DEVNET_AGREEMENT_KIND, DEVNET_AGREEMENT_PROFILE, PAID_WRITE_FEE_CEILING_OS, createCoordinateStore, createProtocolPurchases, createSqlitePurchaseStore } from '@kynesyslabs/dacs-client';
 import { openDatabase } from '../../src/store/database.mjs';
@@ -19,11 +20,11 @@ export const SIGNED_HASH = 'd3'.repeat(32);
 export const signedHistory = [{ seq: 1, kind: 'signed', passId: 'approval' }];
 
 /** A real app database and challenge service, with purchase and gate inputs controlled by the test. */
-export function deliveryWorld({ path = ':memory:', wallet = createEphemeralWallet(), clock = testClock(), seed = true } = {}) {
+export function deliveryWorld({ path = ':memory:', wallet = createEphemeralWallet(), clock = testClock(), seed = true, network = 'testnet' } = {}) {
   const db = openDatabase(path), logger = recordingLogger();
   if (seed) seedPurchase(db, { operationId: 'purchase', wallet: wallet.address });
   if (seed) {
-    const terms = { buyer: { accountId: 'acct-relay', wallet: wallet.address }, network: 'testnet', protocol: { jobId: 'job-purchase' } };
+    const terms = { buyer: { accountId: 'acct-relay', wallet: wallet.address }, network, protocol: { jobId: 'job-purchase' } };
     db.prepare("UPDATE operations SET status = 'agreement_pending', terms = ?, job_id = ?, state = ? WHERE id = 'purchase'")
       .run(JSON.stringify(terms), terms.protocol.jobId, JSON.stringify({ protocol: { stage: 'agreement-signing', planned: { draft: {}, plan: { agreementHash: 'agreement-hash' } } } }));
     db.prepare("INSERT INTO wallets VALUES (?, 'acct-relay', 'ed25519', ?, 'link-challenge')").run(wallet.address, new Date(clock.now()).toISOString());
@@ -50,7 +51,7 @@ export function deliveryWorld({ path = ':memory:', wallet = createEphemeralWalle
   const challenges = createChallengeService({ db, origin: PUBLIC_ORIGIN, ttlSeconds: 60, now: clock.now });
   const relayAccess = createRelayAccess({ db, now: clock.now });
   const start = () => starts.issue(load(), wallet.address);
-  const request = { kind: DEVNET_AGREEMENT_KIND, profile: DEVNET_AGREEMENT_PROFILE, network: 'testnet', owner: `did:demos:agent:${wallet.address.slice(2)}`,
+  const request = { kind: DEVNET_AGREEMENT_KIND, profile: DEVNET_AGREEMENT_PROFILE, network, owner: `did:demos:agent:${wallet.address.slice(2)}`,
     artifactKind: 'Agreement', jobId: 'job-purchase', logicalAddress: 'agreement', contentHash: 'content', envelopeHash: 'envelope', transaction: { content: ['exact request'] } };
   const send = (value = request) => delivery.walletFactoryFor('purchase')({ anchorJournal: null }).request({ method: 'sendTransaction', params: [value] });
   let closed = false;
@@ -90,8 +91,16 @@ export function installedProtocol(world, held, walletFactory = world.delivery.wa
     chain: { async getTransactionFees() { throw new Error('construction reads no fee'); } },
     ops: { get: world.load, getByHandoff: () => world.load(), history: () => [], transition: () => world.load() },
     coordinates: createCoordinateStore({ db: world.db }), store: createSqlitePurchaseStore(),
-    dacsProtocol: { sellerEndpoint: () => 'https://seller.test/', walletAgreement: { rpcUrl: 'https://node.test/', network: 'testnet', journal,
+    dacsProtocol: { walletAgreement: { rpcUrl: 'https://node.test/', network: 'testnet', journal,
       walletFactory, sourceCapability: held.transport, signer: null } } });
+}
+
+// The installed protocol has no service or Listing eligibility reader here.
+// Drive the independently exported, operation-bound CREATE bridge directly.
+export function installedBridge(world, held, id = 'purchase', journal = held.journal) {
+  const { network, endpoint: rpcUrl } = held.transport.pins;
+  return createPurchaseWalletBridge({ walletFactory: () => ({ network, rpcUrl, sourceCapability: held.transport, journal,
+    requestWallet: world.delivery.walletFactoryFor(id) }) });
 }
 
 export { HOUR };

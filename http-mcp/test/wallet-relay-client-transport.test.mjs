@@ -62,18 +62,16 @@ test('stale-clock, replayed and cancelled-transfer refusals from the client map 
     assert.equal(status, 409);
     assert.equal(body.error, code);
   }
-  // Through the relay, the client's hold refusal is a 409 too, with no cause it does not carry.
+  // An admitted request reaches the registered client. A release needs no node read.
   const db = openDatabase(':memory:');
   seedPurchase(db, { operationId: 'op-relay' });
   const relay = await startRelay({ db, transport: held.transport, clock: testClock() });
   t.after(async () => { await relay.close(); db.close(); });
   const capability = relay.relayAccess.mint({ operationId: 'op-relay', phases: RELAY_PHASES }).capability;
-  for (const [path, body] of [[RPC_PATH, nodeRead], [BINDING_PATH, release()]]) {
-    const answer = await relay.post(path, body, capability);
-    assert.equal(answer.status, 409);
-    assert.equal(answer.body.error, 'profile_not_admitted');
-    assert.equal(Object.hasOwn(answer.body, 'cause'), false);
-  }
+  const sent = held.nodeRequests.length;
+  assert.deepEqual(await relay.post(RPC_PATH, nodeRead, capability), { status: 200, body: { result: 200, response: { chainId: 7 } } });
+  assert.deepEqual(await relay.post(BINDING_PATH, release(), capability), { status: 200, body: { released: true } });
+  assert.equal(held.nodeRequests.length, sent + 1);
 });
 
 test('the simulated-loopback relay still refuses writes until the chain answers with the simulation header', async (t) => {
@@ -120,7 +118,7 @@ test('the relay accepts the held facade over each transport the client\'s node-w
     t.after(() => relay.close());
     const capability = relayAccess.mint({ operationId: 'op-relay', phases: RELAY_PHASES }).capability;
     assert.equal((await relay.post(BINDING_PATH, readback(), capability)).body.error, 'not_issued', 'readback reaches the transport');
-    assert.equal((await relay.post(RPC_PATH, nodeRead, capability)).body.error, 'profile_not_admitted', 'an RPC call reaches the transport');
+    assert.deepEqual(await relay.post(RPC_PATH, nodeRead, capability), { status: 200, body: { result: 200, response: { chainId: 7 } } });
   }
   for (const other of [{}, [], () => {}, { ...held.transport }, Object.create(held.transport), new Proxy(held.transport, {})]) {
     assert.throws(() => createWalletRpcRouter({ config, nativeTransport: other, relayAccess }), TypeError);

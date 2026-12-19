@@ -1,7 +1,6 @@
 // The native wallet relay admits only the wallet bound to a live purchase handoff, through a capability minted
 // with the handoff and presented in the x-dacs-relay-access header. The relay runs over the client's own held
-// transport facade, so while the client holds purchase actions every active call is refused profile_not_admitted
-// and only the passive readback reads the transport's retained record; the node double answers nothing.
+// transport facade. Only an authorized RPC reaches the node double. Readback and release are local.
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
@@ -37,8 +36,9 @@ async function relayWorld(t, { purchases = [{ operationId: 'op-relay' }], wrapAc
 // What each answer shows about how far the call went.
 const refusedByRelay = (answer) => answer.status === 403 && answer.body?.error === 'relay_access_denied';
 const readFromRetainedRecord = (answer) => answer.status === 500 && answer.body?.error === 'not_issued';
-const heldByClient = (answer) => answer.status === 409 && answer.body?.error === 'profile_not_admitted';
-const reachedTransport = (answer) => readFromRetainedRecord(answer) || heldByClient(answer);
+const released = { status: 200, body: { released: true } };
+const network = { status: 200, body: { result: 200, response: { chainId: 7 } } };
+const reachedTransport = (answer) => readFromRetainedRecord(answer) || answer.status === 200;
 const settles = () => new Promise((resolve) => setImmediate(resolve));
 async function until(condition) {
   for (let turn = 0; turn < 1000 && !condition(); turn += 1) await settles();
@@ -49,9 +49,11 @@ test("a relay call carrying a live capability for the purchase's bound wallet is
   const w = await relayWorld(t);
   const capability = w.mint();
   assert.ok(readFromRetainedRecord(await w.relay.post(BINDING_PATH, readback(), capability)));
-  assert.ok(heldByClient(await w.relay.post(BINDING_PATH, release(), capability)));
-  assert.ok(heldByClient(await w.relay.post(RPC_PATH, nodeRead, capability)));
+  assert.deepEqual(await w.relay.post(BINDING_PATH, release(), capability), released);
   assert.equal(w.nodeRequestsSent(), 0);
+  assert.deepEqual(await w.relay.post(RPC_PATH, nodeRead, capability), network);
+  assert.equal(w.nodeRequestsSent(), 1);
+  assert.deepEqual(JSON.parse(held.nodeRequests.at(-1).body), nodeRead);
 });
 
 test("a relay call with no capability, an unknown one or another purchase's capability is refused relay_access_denied and forwards nothing", async (t) => {
@@ -80,10 +82,10 @@ test('a capability past its handoff expiry is refused, and readback with it answ
   w.clock.at = START + HOUR;
   assert.ok(refusedByRelay(await w.relay.post(RPC_PATH, nodeRead, capability)));
   assert.ok(refusedByRelay(await w.relay.post(BINDING_PATH, { phase: 'bind', address: BUYER }, capability)));
-  // Readback goes to the transport's passive retained-record read, never to walletBinding (which the hold refuses).
+  // Readback goes to the transport's passive retained-record read, never to walletBinding.
   assert.ok(readFromRetainedRecord(await w.relay.post(BINDING_PATH, readback(), capability)));
   // Releasing a lease never signs or resends, so it still reaches the transport.
-  assert.ok(heldByClient(await w.relay.post(BINDING_PATH, release(), capability)));
+  assert.deepEqual(await w.relay.post(BINDING_PATH, release(), capability), released);
   assert.throws(() => w.mint(), RelayAccessError, 'a handoff past its expiry gets no capability');
   assert.equal(w.nodeRequestsSent(), 0);
 });
@@ -122,7 +124,7 @@ test('capabilities are stored hashed and survive restart, and a pre-restart capa
   const clock = testClock(START + 1);
   const relay = await startRelay({ db, transport: held.transport, clock });
   t.after(async () => { await relay.close(); db.close(); });
-  assert.ok(heldByClient(await relay.post(RPC_PATH, nodeRead, minted.capability)));
+  assert.deepEqual(await relay.post(RPC_PATH, nodeRead, minted.capability), network);
   assert.ok(readFromRetainedRecord(await relay.post(BINDING_PATH, readback(), minted.capability)));
   clock.at = Date.parse(minted.expiresAt);
   assert.ok(refusedByRelay(await relay.post(RPC_PATH, nodeRead, minted.capability)));

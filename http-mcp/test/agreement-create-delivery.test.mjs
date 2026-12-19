@@ -12,7 +12,7 @@ import { PURPOSES } from '../src/wallet/challenges.mjs';
 import { transaction } from '../src/store/database.mjs';
 import { deriveDispatchHistory } from '../public/portal/embedded-wallet/effect-records.mjs';
 import { createEphemeralWallet } from './fixtures/wallet.mjs';
-import { deliveryWorld, serveDelivery, signedClaim, installedProtocol, hashOf, SIGNED_HASH, signedHistory, HOUR } from './helpers/create-delivery-world.mjs';
+import { deliveryWorld, serveDelivery, signedClaim, installedProtocol, installedBridge, hashOf, SIGNED_HASH, signedHistory, HOUR } from './helpers/create-delivery-world.mjs';
 import { openHeldTransport, seedPurchase } from './helpers/relay-world.mjs';
 
 let held, journalDir;
@@ -28,6 +28,9 @@ function fileFor(t) {
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   return join(dir, 'app.db');
 }
+// The tagged test artifact exercises the wallet request boundary only.
+const agreement = w => ({ artifact: { artifactType: 'Agreement', jobId: w.request.jobId }, artifactKind: 'Agreement',
+  logicalAddress: w.request.logicalAddress, writer: w.request.owner });
 const row = w => w.db.prepare('SELECT * FROM agreement_create_deliveries').get();
 const count = w => w.db.prepare('SELECT count(*) AS n FROM agreement_create_deliveries').get().n;
 const relayMint = w => () => w.relayAccess.mint({ operationId: 'purchase', phases: ['rpc'], expiresAt: w.starts.current('purchase').expiresAt });
@@ -155,16 +158,29 @@ test("a crash after the claim and before the wallet's answer leaves the delivery
 });
 
 test("the wallet-request seam records the delivery and returns outcome_unknown at once, and Agreement submission through the installed client resolves to the queued pending operation and its delivery id while every challenge and claim call is withheld", async t => {
-  const w = worldFor(t); const protocol = installedProtocol(w, held);
-  const operation = await clientAction(() => protocol.submitAgreement(w.load()));
-  assert.equal(operation.state.protocol.stage, 'agreement-pending'); assert.ok(w.delivery.forOperation(operation.id));
+  const w = worldFor(t, { network: held.transport.pins.network });
+  const protocol = installedProtocol(w, held);
+  assert.equal(protocol.available, false);
+  await assert.rejects(protocol.submitAgreement(w.load()), { code: 'dacs_protocol_unavailable' });
+  assert.equal(count(w), 0);
+  const result = await installedBridge(w, held).anchor(agreement(w));
+  assert.deepEqual([result.status, result.code], ['indeterminate', 'outcome_unknown']);
+  const operation = w.load();
+  assert.deepEqual([operation.status, operation.state.protocol.stage], ['agreement_pending', 'agreement-signing']);
+  assert.ok(w.delivery.forOperation(operation.id).id);
+  assert.equal(count(w), 1);
 });
 
 test("after submission has resolved, the same delivery is claimed sequentially through the installed client, and a later explicit recheck reconciles it by readback with exactly one delivery", async t => {
-  const w = worldFor(t), protocol = installedProtocol(w, held);
-  await clientAction(() => protocol.submitAgreement(w.load()));
+  const w = worldFor(t, { network: held.transport.pins.network }), bridge = installedBridge(w, held);
+  const input = agreement(w);
+  assert.equal((await bridge.anchor(input)).code, 'outcome_unknown');
   const post = await serveDelivery(t, w); const claimed = await post('claim', await signedClaim(post, w)); assert.ok(claimed.body.request);
-  await protocol.recheck(w.load()); assert.equal(count(w), 1);
+  const deliveryId = row(w).delivery_id;
+  assert.equal(claimed.body.delivery.id, deliveryId);
+  assert.equal((await bridge.resume(input)).code, 'authorization-required');
+  assert.equal(row(w).delivery_id, deliveryId);
+  assert.equal(count(w), 1);
 });
 
 test("after a lost Agreement-submit response, with no process killed, /view readback with only the account session and the handoff token returns the same retained delivery id, and a resubmission records no second delivery", async t => {
@@ -357,9 +373,12 @@ test('a wallet without getPublicAccount or getWriteProfile fails construction wi
 });
 
 test('a second buyer on one protocol object is refused by the client', async t => {
-  const w = worldFor(t), protocol = installedProtocol(w, held), other = createEphemeralWallet();
-  const operation = w.load(); operation.terms.buyer.wallet = other.address;
-  const result = await clientAction(() => protocol.submitAgreement(operation)); assert.equal(result.error?.code, 'wrong-writer'); assert.equal(count(w), 0);
+  const w = worldFor(t, { network: held.transport.pins.network }), other = createEphemeralWallet();
+  const bridge = installedBridge(w, held);
+  await assert.rejects(bridge.anchor({ ...agreement(w), writer: other.claim }), { code: 'wrong-writer' });
+  assert.equal(count(w), 0);
+  assert.equal((await bridge.anchor(agreement(w))).code, 'outcome_unknown');
+  assert.equal(count(w), 1);
 });
 
 test('a kill between the client handoff commit and the delivery commit leaves no delivery, reissues no handoff, and the purchase stays read-back-only', async t => {

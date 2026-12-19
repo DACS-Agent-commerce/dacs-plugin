@@ -1,5 +1,5 @@
 // The native wallet relay's test world: the client's own held transport facade (a node-wallet session built
-// from the client's public entries) over a node double that records every request and answers none, the app
+// from the client's public entries) over a read-only node double, the app
 // database with purchases in it, a test clock, and the relay mounted on a loopback server.
 import http from 'node:http';
 import { createHash } from 'node:crypto';
@@ -32,7 +32,7 @@ export function testClock(at = START) {
 
 /** The relay's request bodies. */
 export const readback = (address = BUYER) => ({ phase: 'readback', address, hash: TX_HASH });
-export const release = (address = BUYER) => ({ phase: 'release', address });
+export const release = (address = BUYER) => ({ phase: 'release', address, leaseId: 'test-lease' });
 export const nodeRead = { method: 'nodeCall', params: [{ message: 'getNetworkInfo', data: {} }] };
 
 /** Adds an account and a purchase in its payment handoff, bound to `wallet`, with its handoff open until `handoffExpiresAt`. */
@@ -48,12 +48,20 @@ export function seedPurchase(db, { operationId, accountId = 'acct-relay', wallet
  * Opens the client's held transport facade from its public entries, with the admission it was built under.
  * `nodeRequests` lists every request the transport sent to the node double.
  */
-export async function openHeldTransport() {
+export async function openHeldTransport({ readNode } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'relay-transport-'));
   const nodeRequests = [];
   const owner = createNodeTransportOwner({ endpoint: 'https://node.test/', transportAuthority: 'node-test', fetchImpl: async (input, init) => {
     nodeRequests.push({ url: String(input), body: init?.body ?? null });
-    throw new Error('the node double answers nothing');
+    const call = init?.body && JSON.parse(init.body).params[0];
+    const answer = readNode?.(new URL(input), call);
+    if (answer !== undefined) return Response.json(answer);
+    if (call.message === 'getBlockByNumber') return Response.json({ result: 200, response: {
+      number: call.data.blockNumber, status: 'confirmed', hash: TP1_APPROVED_IDENTITY_RECORD.chainIdentity, content: {} } });
+    if (call.message === 'searchStoragePrograms') return Response.json({ result: 200, response: [] });
+    if (call.message === 'getAddressNonce') return Response.json({ result: 200, response: 0 });
+    if (call.message === 'getNetworkInfo') return Response.json({ result: 200, response: { chainId: 7 } });
+    throw new Error('unexpected node request');
   } });
   const local = owner.currentLocal();
   const readAuthority = async () => ({ local, chainIdentity: TP1_APPROVED_IDENTITY_RECORD.chainIdentity, provenance: 'relay-test', sessionId: null, participants: [] });
