@@ -11,7 +11,8 @@ import { attachIdentityPresentation } from '../src/dacs/listing.mjs';
 import { planAgreement } from '../src/dacs/purchase-protocol.mjs';
 import { verifyDemosSignature } from '../src/wallet/demos-signature.mjs';
 import { renderChallengeMessage, PURPOSES } from '../src/wallet/challenges.mjs';
-import { sellerSessionDelegationSigningBytes } from '../src/dacs/seller-transport-auth.mjs';
+import { sameWireProfile } from '../public/portal/seller-session-delegation.mjs';
+import { DACS_SELLER_HTTP_DOMAINS } from '@kynesyslabs/dacs/wire';
 import { createEphemeralWallet } from './fixtures/wallet.mjs';
 
 const mismatch = (field) => (error) => error instanceof IntentMismatch && error.field === field && /^Nothing was signed: /.test(error.message);
@@ -268,7 +269,7 @@ test('the Agreement CREATE is allowed once, only within the fee ceiling, at the 
   // The total ceiling counts what earlier covered writes already spent.
   const { checkAgreementCreate } = await import('../public/portal-intent/intent.mjs');
   await assert.rejects(checkAgreementCreate(intent, content({ debit: { totalOs: '1' } }), { agreementHash: planned.plan.agreementHash, spentOs: FEE_CEILING_PER_WRITE_OS }), mismatch('fee'));
-  assert.ok(await checkAgreementCreate(intent, content(), { agreementHash: planned.plan.agreementHash, spentOs: FEE_CEILING_PER_WRITE_OS - 3_000_000_000n }));
+  assert.deepEqual(await checkAgreementCreate(intent, content(), { agreementHash: planned.plan.agreementHash, spentOs: FEE_CEILING_PER_WRITE_OS - 3_000_000_000n }), { chargedOs: 3_000_000_000n });
   // A native DEM transfer is never covered by the Start.
   await w.gate.open(await buildIntent({ view, start: view.start, wallet: w.address, now: Date.now() }));
   assert.equal(await w.gate.approve({ method: 'sendTransaction', address: w.address, content: { action: 'native DEM transfer' } }), false);
@@ -317,7 +318,7 @@ test('the seller session delegation is bound in the intent, shown in the dialog 
   p.terms.protocol.sellerTransport = { delegation: true };
   const payload = delegationFor(p, w.address, { now });
   const view = viewFor(p, { now, delegation: payload });
-  const intent = await buildIntent({ view, start: view.start, wallet: w.address, now });
+  const intent = await buildIntent({ view, start: view.start, wallet: w.address, now, sameWireProfile });
   assert.deepEqual([...intent.steps], ['identity', 'delegation', 'agreement', 'anchorAuthorization']);
   assert.ok(describeIntent(intent).includes(`App session key: ${payload.sessionPublicKey}`), 'the dialog shows the exact session key');
   assert.ok(describeIntent(intent).includes(`until ${new Date(payload.expiresAt).toISOString()}`), 'and its window');
@@ -330,7 +331,7 @@ test('the seller session delegation is bound in the intent, shown in the dialog 
   await assert.rejects(w.gate.signDelegation({ ...payload, notBefore: payload.notBefore - 1 }), mismatch('delegation'));
   assert.equal(signedMessages.length, before);
   await w.gate.signDelegation(payload);
-  assert.equal(signedMessages.at(-1), sellerSessionDelegationSigningBytes(payload).toString('utf8'), 'the derived bytes are the server signing bytes');
+  assert.equal(signedMessages.at(-1), DACS_SELLER_HTTP_DOMAINS.delegation + canonicalize(payload), 'the derived bytes are the server signing bytes');
   w.gate.finish();
 });
 
