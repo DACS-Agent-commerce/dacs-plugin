@@ -192,7 +192,9 @@ export function createServer(deps: Deps): McpServer {
   const throwIfToolFailed = (result: any) => { if (result?.isError) throw new Error(String(result.content?.[0]?.text ?? 'tool failed').replace(/^Error: /, '')); return result; };
   // Installed before keyless/onboarding registration. All transports inherit this wrapper.
   const registerTool = server.registerTool.bind(server) as any;
-  (server as any).registerTool = (name: string, spec: any, handler: any) => registerTool(name,
+  /** A mainnet setup with no explicit DACS_DIRECTORY_URL gets no Directory discovery tools. */
+  const directoryToolSkipped = (name: string): boolean => config.directoryConfigured === false && /^demos_dacs_(discover|listing_check)$/.test(name);
+  (server as any).registerTool = (name: string, spec: any, handler: any) => directoryToolSkipped(name) ? undefined : registerTool(name,
     {...spec, description: (spec.description ?? '') + (spec.annotations?.readOnlyHint ? '' : ' Alignment: demos://alignment/card; code decides and records conduct.')},
     async (args: any, extra: any) => {
       try {
