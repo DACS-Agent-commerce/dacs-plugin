@@ -59,6 +59,9 @@ test('every scope mismatch with the purchase terms is refused before signing', (
 test("a delegation lasting 24 hours is accepted and one lasting 24 hours and 1 millisecond is refused", async () => {
   await checkBoth({ notBefore: now, expiresAt: now + 24 * HOUR }, true);
   await checkBoth({ notBefore: now, expiresAt: now + 24 * HOUR + 1 });
+});
+
+test('expiry outside the fixed bounds is refused', () => {
   const f = fixture();
   const cases = {
     expired: [{ ...f.payload, notBefore: NOW - 2 * HOUR, expiresAt: NOW }, /already expired/],
@@ -74,13 +77,19 @@ test("a delegation lasting 24 hours is accepted and one lasting 24 hours and 1 m
 });
 
 test("a message that is not canonical, has an extra or missing member, or names a non-canonical job id is refused", () => {
-  const f = fixture(), { message } = f.request(), body = message.slice(SELLER_SESSION_DELEGATION_PREFIX.length);
+  const f = fixture();
   const missing = { ...f.payload };
   delete missing.profile;
+  for (const request of [{ message: f.request().message + ' ' }, f.request({ ...f.payload, scope: 'all' }), f.request(missing)]) {
+    assert.throws(() => checkSellerSessionDelegation(request, f.terms, { now: NOW }), { code: 'delegation_refused' });
+  }
   const jobId = f.jobId.toLowerCase().replace(/^./, '8');
   assert.throws(() => checkSellerSessionDelegation(f.request({ ...f.payload, jobId }), { ...f.terms, protocol: { jobId } }, { now: NOW }), /job/);
+});
+
+test('a message that is not exactly the canonical described payload is refused', () => {
+  const f = fixture(), { message } = f.request(), body = message.slice(SELLER_SESSION_DELEGATION_PREFIX.length);
   const refusals = {
-    missing: f.request(missing),
     wrongPrefix: { message: `dacs-chatgpt-plugin:seller-session-delegation:v2:${body}` },
     notJson: { message: `${SELLER_SESSION_DELEGATION_PREFIX}{` },
     whitespace: { message: `${SELLER_SESSION_DELEGATION_PREFIX}${JSON.stringify(JSON.parse(body), null, 1)}` },

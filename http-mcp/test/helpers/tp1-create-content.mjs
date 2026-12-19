@@ -16,10 +16,10 @@ export function party(seed) {
 }
 
 /** A signed Listing and a Start without any later-stage inputs. */
-export function purchase(sameWireProfile, { title, verifiedListing } = {}) {
+export function purchase(sameWireProfile, { title, listingId, verifiedListing } = {}) {
   const buyer = party(1), seller = party(2), wallet = buyer.address;
   const jobId = generateCanonicalJobId({ timestamp: now, entropy: Buffer.alloc(10, 0x11) });
-  const listing = verifiedListing ? verifiedListing.listing : fixtureListing(seller, { now, title });
+  const listing = verifiedListing ? verifiedListing.listing : fixtureListing(seller, { now, title, listingId });
   const pin = verifiedListing ? verifiedListing.pin : { listingId: listing.listingId, version: listing.listingVersion, contentHash: contentHash(listing) };
   const payload = { version: '1', kind: 'seller-session-delegation', buyer: buyer.claim, seller: seller.claim, jobId, listingPin: pin,
     sessionPublicKey: party(3).raw, profile, notBefore: now - 30000, expiresAt: now + 3600000 };
@@ -34,7 +34,7 @@ export function purchase(sameWireProfile, { title, verifiedListing } = {}) {
   return { view, start, wallet, now, sdk: true, sameWireProfile, tp1IdentityRecord: record, paidWriteFeeCeilingOs: PAID_WRITE_FEE_CEILING_OS };
 }
 
-/** Capture the packaged wallet's debit over a loopback chain, declining before signing. */
+/** Capture the entire approval content, including the wallet's debit, before declining. */
 export async function captureWalletDebit(t, networkFee) {
   const { startHarness } = await import('./harness.mjs');
   const { createSdkWalletSession } = await import('../../public/portal/embedded-wallet/sdk-provider.mjs');
@@ -46,20 +46,20 @@ export async function captureWalletDebit(t, networkFee) {
   const h = await startHarness({ chain, env: { DACS_EMBEDDED_WALLET_WRITES: 'simulated-loopback' } });
   t.after(() => h.close());
   const network = h.config.chain.network;
-  let debit;
+  let content;
   const session = createSdkWalletSession({ DemosCtor: Demos, IdentitiesCtor: Identities, validateMnemonic, anchorJournal: memoryAnchorJournal(),
     transactionTransport: { profile: 'simulated-loopback', network, rpcUrl: `${h.origin}/portal/api/wallet-rpc` },
-    approve: async (request) => { debit = structuredClone(request.content.debit); return false; } });
+    approve: async (request) => { content = structuredClone(request.content); return false; } });
   t.after(() => session.lock());
   const account = await session.create();
   const answer = await session.request({ method: 'sendTransaction', params: [anchorRequest(account.address, network, { artifactKind: 'Agreement' })] });
-  if (!debit) throw new Error(answer.error?.message ?? 'no debit shown');
-  return debit;
+  if (!content?.debit) throw new Error(answer.error?.message ?? 'no debit shown');
+  return content;
 }
 
-/** Pair a wallet debit with the approved scope and checked Agreement bytes. */
-export function tp1CreateContent(intent, plan, debit) {
-  return { kind: 'devnet-agreement-storage-create', artifactKind: 'Agreement', network: record.network, chainIdentity: record.chainIdentity,
+/** Replace only the write scope and Agreement bytes in the approval content. */
+export function tp1CreateContent(intent, plan, content) {
+  return { ...content, kind: 'devnet-agreement-storage-create', network: record.network, chainIdentity: record.chainIdentity,
     jobId: intent.job, logicalAddress: `dacs3:agreement:${intent.job}`, owner: intent.buyer, wallet: intent.wallet,
-    nonce: intent.writes[0].nonce, contentHash: plan.agreementHash, exactStorageBytes: canonicalize(plan.draft), debit };
+    nonce: intent.writes[0].nonce, contentHash: plan.agreementHash, exactStorageBytes: canonicalize(plan.draft) };
 }

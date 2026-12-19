@@ -20,8 +20,8 @@ const SRC = new URL('../src/', import.meta.url);
 const ENUMS = ['DACS_SHOWCASE_RECEIPT', 'DACS_SELLER_WRITE_BATCHES', 'DACS_DELIVERY_DEADLINE_WATCH', 'DACS_SHOWCASE_WALKTHROUGH'];
 const SEVEN = [...ENUMS, 'DACS_SHOWCASE_LEDGER', 'DACS_SHOWCASE_PUBLICATION_VIEW', 'DACS_WALLET_EXTENSION_PROBE'];
 const among = (switches, names) => switches.map((s) => s.env).filter((env) => names.includes(env));
-// Accepted values that a rule in loadConfig refuses on the bare environment (docs/SWITCHES.md), with that rule's message.
-const REFUSED_BY_RULE = { DACS_SDK_PURCHASES: { on: 'DACS_SDK_PURCHASES=on requires DACS_INTENT_APPROVAL=on' } };
+// With intent approval enabled, SDK purchases still require a remote HTTPS RPC.
+const REFUSED_BY_RULE = { DACS_SDK_PURCHASES: { on: 'DACS_SDK_PURCHASES=on requires an https, non-loopback DACS_CHAIN_RPC_URL' } };
 
 test('every switch is parsed by config and documented in SWITCHES.md', () => {
   const docs = readFileSync(new URL('../docs/SWITCHES.md', import.meta.url), 'utf8');
@@ -34,7 +34,8 @@ test('every switch is parsed by config and documented in SWITCHES.md', () => {
     for (const field of Object.keys(s)) assert.ok(docs.includes(`| \`${field}\` |`), `${s.env}: SWITCHES.md describes ${field}`);
     const entry = view[s.env];
     assert.equal(entry.operator, true, s.env);
-    const parse = (value) => loadConfig({ ...base, [s.env]: value })[s.configKey];
+    const env = s.env === 'DACS_SDK_PURCHASES' ? { ...base, DACS_INTENT_APPROVAL: 'on' } : base;
+    const parse = (value) => loadConfig({ ...env, [s.env]: value })[s.configKey];
     if (s.kind === 'flag') {
       assert.equal(loadConfig(base)[s.configKey], false, `${s.env} default`);
       for (const value of [undefined, '', '0', 'true', 'yes', '01', ' 1']) assert.equal(parse(value), false, `${s.env}=${value}`);

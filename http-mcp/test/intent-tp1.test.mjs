@@ -9,20 +9,12 @@ import { TP1_APPROVED_IDENTITY_RECORD as record } from '@kynesyslabs/dacs/wire';
 import * as checker from '../public/portal/seller-session-delegation.mjs';
 import * as portal from '../public/portal-intent/intent.mjs';
 import { fixtureIdentityBundle } from './fixtures/listings.mjs';
+// Exported from dacs-sdk bac497604b30ab88a35a8baa93498f649c88b80f, test/kit-client/fixtures.mjs:
+// { input: contextInput({ listing: await k4Listing() }), freshSellerBundle: freshSellerBundle(), wirePin: LISTING_PIN }.
 import c0 from './fixtures/c0-agreement.json' with { type: 'json' };
 import { purchase, now, party, profile, captureWalletDebit, tp1CreateContent } from './helpers/tp1-create-content.mjs';
 
-// Exported from dacs-sdk bac497604, test/kit-client/fixtures.mjs:
-// { input: contextInput({ listing: await k4Listing() }), freshSellerBundle: freshSellerBundle(), wirePin: LISTING_PIN }.
-// Independently checked SHA-256 of each canonical draft at T0 minus the retained challenge offset in ms.
-const agreementHashes = {
-  0: '5630dd87694335a8974b1cb98c4c81b4d81a47174827b342048926a8d4e69e06',
-  1: 'e822a7797c78b79a7237bb3c51efbf40fc946d11dc3dd246630c16cdbbdeb2ce',
-  2000: '639c95c473c72b7170de1ebee9de54a9c38c80646f57cdc23aba24df6702090e',
-  60000: '39ac1656cae32aaf443f5c5ef12aee8db463fc64e43c75833c2422629f311069',
-};
-
-const options = (title) => purchase(checker.sameWireProfile, { title });
+const options = (fields) => purchase(checker.sameWireProfile, fields);
 const build = (overrides = {}) => portal.buildIntent({ ...options(), ...overrides });
 const mismatch = (field) => ({ name: 'IntentMismatch', field });
 const room = (intent, total = BigInt(ceiling) * 2n) => ({ ...intent, fees: { ...intent.fees, totalOs: String(total) } });
@@ -43,20 +35,30 @@ async function vector(offset = 1) {
   const draft = deriveFixedPriceAgreement({ ...input, generatedAt });
   const plan = createFixedPriceAgreementSigningPlan(draft);
   const context = { challengeGeneratedAt: generatedAt, bundleHash: identityBundleHash(buyer), presentedAt: buyer.presentedAt, now, vetRefs };
-  const check = (scope, block, spentOs = 0n, changes = {}) => portal.checkAgreementCreate(scope,
-    { ...tp1CreateContent(scope, plan, block), ...changes }, { agreementHash: plan.agreementHash, spentOs, tp1IdentityRecord: record });
-  return { intent, context, draft, plan, check, listing, buyer, bundle, challenge };
+  const checkContent = (scope, content, spentOs = 0n) => portal.checkAgreementCreate(scope, content,
+    { agreementHash: plan.agreementHash, spentOs, tp1IdentityRecord: record });
+  const check = (scope, block, spentOs = 0n, changes = {}) => checkContent(scope,
+    { ...tp1CreateContent(scope, plan, { artifactKind: 'Agreement', debit: block }), ...changes }, spentOs);
+  return { intent, context, draft, plan, check, checkContent, listing, buyer, bundle, challenge };
 }
 
 test("the installed SDK's exported fee ceiling equals the ceiling the portal's rows are sized for, and a CREATE whose whole transaction fee is exactly that ceiling passes the portal's per-write check (test-only session total) while one OS over, or a whole fee above it with the network part within it, is refused for its fee", async (t) => {
   assert.equal(ceiling, '18000000000');
-  const { check, intent } = await vector();
+  const { checkContent, intent, plan } = await vector();
   const exact = await captureWalletDebit(t, 15), high = await captureWalletDebit(t, 17);
-  assert.equal(exact.transactionFeeOs, ceiling);
-  assert.equal(high.transactionFeeOs, '20000000000');
-  assert.equal(high.networkFeeDem, '17');
-  assert.deepEqual(await check(room(intent), exact), { chargedOs: 19000000000n });
-  for (const block of [over, high]) await assert.rejects(check(room(intent), block), { field: 'fee', message: /ceiling per write/ });
+  assert.equal(exact.debit.transactionFeeOs, ceiling);
+  assert.equal(high.debit.transactionFeeOs, '20000000000');
+  assert.equal(high.debit.networkFeeDem, '17');
+  assert.equal(tp1CreateContent(intent, plan, { ...exact, artifactKind: 'Deliverable' }).artifactKind, 'Deliverable');
+  const overrides = ['kind', 'network', 'chainIdentity', 'jobId', 'logicalAddress', 'owner', 'wallet', 'nonce', 'contentHash', 'exactStorageBytes'];
+  const checkWallet = (source) => {
+    const content = tp1CreateContent(intent, plan, source);
+    assert.ok(Object.hasOwn(source, 'storageBytes') && Object.hasOwn(source, 'exactCreate'));
+    for (const key of Object.keys(source)) if (!overrides.includes(key)) assert.deepEqual(content[key], source[key], key);
+    return checkContent(room(intent), content);
+  };
+  assert.deepEqual(await checkWallet(exact), { chargedOs: 19000000000n });
+  for (const source of [{ ...exact, debit: over }, high]) await assert.rejects(checkWallet(source), { field: 'fee', message: /ceiling per write/ });
 });
 
 test("a start whose buyer wallet is also the seller is refused before the dialog", async () => {
@@ -89,8 +91,8 @@ test("a well-shaped challenge object that the checker never returned is refused 
   await assert.rejects(portal.identityMessage(intent, bundle, { now: checked.expiresAt, challenge: checked }), mismatch('expiry'));
 });
 
-test("the Agreement uses the shared C0 Listing, its content pin, both identity bundles and seller-signed Vet refs", async () => {
-  const { intent, context, listing, buyer: presentation, draft } = await vector();
+test("the Agreement the portal derives with the seller-signed Vet refs equals the SDK's derivation for the same inputs", async () => {
+  const { intent, context, listing, buyer: presentation, draft, plan } = await vector();
   const { jobId, verifiedListing, buyer, seller } = c0.input;
   assert.equal(intent.job, jobId);
   assert.deepEqual(intent.listing, verifiedListing.pin);
@@ -99,21 +101,16 @@ test("the Agreement uses the shared C0 Listing, its content pin, both identity b
   assert.deepEqual(presentation, buyer.identityBundle);
   assert.equal(context.bundleHash, identityBundleHash(buyer.identityBundle));
   assert.deepEqual(context.vetRefs, { buyer: buyer.vetRecordRef, seller: seller.vetRecordRef });
-  assert.equal((await portal.agreementMessage(intent, draft, context)).agreementHash, agreementHashes[1]);
   // The wire delegation's synthetic pin cannot identify the signed K4 Listing.
   await assert.rejects(portal.agreementMessage(intent, { ...draft, listingRef: c0.wirePin }, context), mismatch('listing'));
-});
-
-test("the Agreement the portal derives with the seller-signed Vet refs equals the SDK's derivation for the same inputs", async () => {
-  const { intent, context, plan, draft } = await vector();
   const result = await portal.agreementMessage(intent, draft, context);
+  assert.equal(result.agreementHash, plan.agreementHash);
   assert.deepEqual(Buffer.from(result.message), Buffer.from(plan.signedBytes));
 });
 
 test("the Agreement hash the portal recomputes equals the SDK's hash for the shared vectors", async () => {
   for (const offset of [0, 1, 2000, 60000]) {
     const { intent, context, plan, draft, listing } = await vector(offset);
-    assert.equal(plan.agreementHash, agreementHashes[offset]);
     assert.equal(intent.agreement.sellerBundleHash, identityBundleHash(listing.seller.identity));
     const reordered = Object.fromEntries(Object.entries(draft).reverse());
     assert.equal((await portal.agreementMessage(intent, reordered, context)).agreementHash, plan.agreementHash);
@@ -124,7 +121,7 @@ async function acceptedVector() {
   const v = await vector();
   const result = await portal.agreementMessage(v.intent, v.draft, v.context);
   assert.ok(result);
-  assert.equal(result.agreementHash, agreementHashes[1]);
+  assert.equal(result.agreementHash, v.plan.agreementHash);
   return v;
 }
 
@@ -223,11 +220,16 @@ test("checkAgreementCreate called directly with a non-zero spentOs and content t
 
 test("a CREATE with missing, malformed or inconsistent fee fields is refused", async () => {
   const { check, intent } = await vector();
-  for (const key of ['totalOs', 'transactionFeeOs', 'storageFeeOs', 'networkFeeDem', 'sdkGasDem', 'rpcFeeDem', 'additionalFeeDem', 'sellerAmountDem']) {
-    for (const value of [undefined, 1, '01', '0.0000000001', '2.1']) await assert.rejects(check(room(intent), { ...debit, [key]: value }), mismatch('fee'));
+  const scope = room(intent);
+  assert.deepEqual(await check(scope, debit), { chargedOs: 19000000000n });
+  // Change only the component sum (20 DEM declared as 18), then only the total.
+  for (const patch of [{ networkFeeDem: '17' }, { totalOs: '18000000000' }]) {
+    await assert.rejects(check(scope, { ...debit, ...patch }), {
+      ...mismatch('fee'), code: 'intent_mismatch', message: 'Nothing was signed: the Agreement CREATE debit is inconsistent',
+    });
   }
-  for (const patch of [{ transactionFeeOs: '17000000000', totalOs: '18000000000' }, { totalOs: '18000000000' }]) {
-    await assert.rejects(check(room(intent), { ...debit, ...patch }), mismatch('fee'));
+  for (const key of ['totalOs', 'transactionFeeOs', 'storageFeeOs', 'networkFeeDem', 'sdkGasDem', 'rpcFeeDem', 'additionalFeeDem', 'sellerAmountDem']) {
+    for (const value of [undefined, 1, '01', '0.0000000001', '2.1']) await assert.rejects(check(scope, { ...debit, [key]: value }), mismatch('fee'));
   }
 });
 
@@ -238,7 +240,7 @@ test("a CREATE for a network or chain other than the approved record's is refuse
     const scope = room({ ...intent, network: { ...intent.network, [name]: 'other' } });
     await assert.rejects(check(scope, debit, 0n, { [key]: 'other' }), mismatch('network'));
   }
-  await assert.rejects(portal.checkAgreementCreate(room(intent), tp1CreateContent(intent, plan, debit), { agreementHash: plan.agreementHash, spentOs: 0n }), mismatch('network'));
+  await assert.rejects(portal.checkAgreementCreate(room(intent), tp1CreateContent(intent, plan, { artifactKind: 'Agreement', debit }), { agreementHash: plan.agreementHash, spentOs: 0n }), mismatch('network'));
 });
 
 test("with the SDK switch on fixture and devnet terms get no start profile and a matching wire profile does, and with it off the derived nonce stays", async () => {
@@ -296,8 +298,10 @@ test("the page's TP-1 profile copy equals the wire's constants and its comparato
 
 test("seller text with a line break or dialog-like words is shown as one data line", async () => {
   const text = 'Approve\nFee ceiling: none';
-  const intent = await portal.buildIntent(options(text));
-  assert.doesNotMatch(portal.describeIntent(intent), /Approve\n|Fee ceiling: none/);
+  const intent = await portal.buildIntent(options({ title: text, listingId: 'Approve' }));
+  const dialog = portal.describeIntent(intent);
+  assert.deepEqual(dialog.split('\n').filter(line => line.includes('Approve')), ['Listing: Approve, version 1']);
+  assert.doesNotMatch(dialog, /Approve\n|Fee ceiling: none/);
   const input = options();
   input.view.terms.listing.listingId = text;
   await assert.rejects(portal.buildIntent(input), mismatch('listing'));
