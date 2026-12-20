@@ -10,6 +10,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import express from 'express';
 import { countClientCalls } from './helpers/count-client-calls.mjs';
+import { databaseRows } from './helpers/database-rows.mjs';
 
 const calls = countClientCalls();
 const { TP1_APPROVED_IDENTITY_RECORD } = await import('@kynesyslabs/dacs/wire');
@@ -25,7 +26,7 @@ const { createRateLimiter } = await import('../src/util/rate-limit.mjs');
 const { prepareSwitchOnOwner, tp1EndpointFromConfig } = await import('../src/sdk/switch-on.mjs');
 const { createWalletRpcRouter } = await import('../src/portal/wallet-rpc.mjs');
 const { TP1_AUTHORITY_MAX_AGE_MS, TP1_AUTHORITY_PATH, createTp1AuthorityRouter, createTp1ProcessReader, tp1ProfileAnswer } = await import('../src/portal/tp1-authority.mjs');
-const { NODE_ORIGIN, TRANSPORT_AUTHORITY, routedFetch, tp1Node } = await import('./helpers/switch-on-world.mjs');
+const { NODE_ORIGIN, TRANSPORT_AUTHORITY, postJson, routedFetch, seedHandoffPurchase, tp1Node } = await import('./helpers/switch-on-world.mjs');
 const { PUBLIC_ORIGIN, openHeldTransport, startRelay, testClock } = await import('./helpers/relay-world.mjs');
 
 const { network, chainIdentity, pinVersion } = TP1_APPROVED_IDENTITY_RECORD;
@@ -116,11 +117,45 @@ test('the authority route answers the fixed shape unsigned and same-origin, is r
 
   await t.test('a failing reader answers 409 with its tp1 code, never a 5xx', async (t) => {
     for (const [error, code] of [[coded('tp1_authority_timeout'), 'tp1_authority_timeout'], [coded('tp1_identity_unapproved'), 'tp1_identity_unapproved'],
+      [new NetworkBindingError('identity_mismatch', 'another chain'), 'tp1_identity_unapproved'],
+      [new NetworkBindingError('conflicting_identity', 'two chains'), 'tp1_identity_unapproved'],
       [new TypeError('the node could not be read'), 'tp1_authority_failed'], [coded('transport_mismatch'), 'tp1_authority_failed']]) {
       const answer = await getJson(await authorityRoute(t, async () => { throw error; }));
       assert.deepEqual([answer.status, answer.body], [409, { error: code }]);
     }
   });
+
+  await t.test('a refusal code can fill the response byte budget but cannot exceed it', async (t) => {
+    const full = 'tp1_'.padEnd(4096 - JSON.stringify({ error: '' }).length, 'x');
+    for (const [code, expected] of [[full, full], [`${full}x`, 'tp1_authority_failed']]) {
+      const answer = await getJson(await authorityRoute(t, async () => { throw coded(code); }));
+      assert.equal(answer.status, 409);
+      assert.ok(Buffer.byteLength(answer.text) <= 4096);
+      assert.equal(answer.body.error, expected);
+    }
+  });
+
+  const longCode = `tp1_${'a'.repeat(60)}`;
+  const failures = [
+    ['an array code', coded(['tp1_authority_stale']), 'tp1_authority_failed'],
+    ['an empty code suffix', coded('tp1_'), 'tp1_authority_failed'],
+    ['a long refusal code', coded(longCode), longCode],
+  ];
+  for (const code of ['identity_mismatch', 'conflicting_identity']) {
+    failures.push([`an unrelated ${code}`, Object.assign(new TypeError('read failed'), { code }), 'tp1_authority_failed']);
+  }
+  for (const [name, cause, code] of failures) {
+    const reject = async () => { throw cause; };
+    await t.test(`the route classifies ${name}`, async (t) => {
+      const answer = await getJson(await authorityRoute(t, reject));
+      assert.deepEqual([answer.status, answer.body], [409, { error: code }]);
+    });
+    await t.test(`the process reader classifies ${name} and keeps the cause`, async () => {
+      const readAuthority = createTp1ProcessReader({ observer: { observe: reject }, record: TP1_APPROVED_IDENTITY_RECORD,
+        recordDigest: TP1_IDENTITY_RECORD_DIGEST, now: () => NOW_MS });
+      await assert.rejects(readAuthority(), (error) => error.code === code && error.cause === cause);
+    });
+  }
 
   await t.test('the process reader answers the record, the observed chain identity, the digest and the time before its read', async () => {
     const clock = testClock(NOW_MS);
@@ -182,7 +217,8 @@ test('the authority route answers the fixed shape unsigned and same-origin, is r
     assert.equal(config.chain.rpcUrl, NODE_ORIGIN);
     assert.equal(tp1EndpointFromConfig(config), `${NODE_ORIGIN}/`);
     const node = tp1Node();
-    const fetchImpl = routedFetch(node);
+    const origins = [];
+    const fetchImpl = routedFetch(node, origins);
     const ownersBefore = calls.owners.length;
     const preparedOwner = prepareSwitchOnOwner({ config, fetchImpl });
     const observed = [];
@@ -202,6 +238,19 @@ test('the authority route answers the fixed shape unsigned and same-origin, is r
     assert.equal(answer.status, 200, answer.text);
     assert.equal(answer.body.recordDigest, TP1_IDENTITY_RECORD_DIGEST);
     assert.equal(answer.body.chainIdentity, chainIdentity);
+
+    // An open handoff for a linked buyer reaches the client's purchase hold on this same app.
+    const wallet = `0x${'ab'.repeat(32)}`;
+    const { id: accountId } = built.services.accounts.loginWithWallet({ address: wallet, challengeId: 'chl_tp1' });
+    const { id, token } = seedHandoffPurchase({ app: built }, { accountId, wallet });
+    const before = databaseRows(built.db);
+    const held = await postJson({ origin }, `/portal/api/purchase/${id}/handoff`, { token }, host.headers);
+    assert.deepEqual(held, { status: 409, body: { error: 'profile_not_admitted',
+      message: 'Purchase actions are held: no coordinated Standard release and authenticated session/participant profile tuple is admitted.' } });
+    assert.equal(databaseRows(built.db), before, 'the held handoff changed no rows');
+    assert.deepEqual([...new Set(origins)], [NODE_ORIGIN], 'no seller request');
+    assert.deepEqual([...new Set(node.reads)], ['getBlockByNumber'], 'only block reads');
+
     node.mode = 'unreachable';
     const failed = await getJson(`${origin}${TP1_AUTHORITY_PATH}`, host);
     assert.deepEqual([failed.status, failed.body], [409, { error: 'tp1_authority_failed' }]);

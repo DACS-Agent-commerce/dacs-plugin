@@ -1,12 +1,6 @@
-// The embedded wallet's testnet pin (TP-1). A server announces the testnet-tp1
-// profile; the wallet admits it only when it names exactly the network, chain
-// identity and pin version of the browser's own record copy
-// (../tp1-identity-record.mjs). Before anything is signed or relayed, the pin
-// reads the server's unsigned authority route and admits its answer only when
-// it equals the record, carries the record copy's digest and was observed less
-// than TP1_AUTHORITY_MAX_AGE_MS ago. Each later binding answer of a native send
-// is compared with the record again. The record copy is the only authority: a
-// server answer, URL or stored value can at most equal it.
+// The embedded wallet checks the testnet-tp1 profile and each native binding
+// against the browser's own record. Before signing or relaying, it also needs
+// a fresh unsigned authority reading matching the record and its digest.
 import { boundedJson } from './bounded-http.mjs';
 import { TP1_IDENTITY_RECORD, TP1_IDENTITY_RECORD_DIGEST } from '../tp1-identity-record.mjs';
 
@@ -25,9 +19,11 @@ const AUTHORITY_KEYS = Object.freeze(['chainIdentity', 'network', 'observedAt', 
 export const RELAY_ACCESS_HEADER = 'x-dacs-relay-access';
 const ANNOUNCED_PATHS = Object.freeze({ rpcUrl: '/portal/api/devnet-native-wallet-rpc', bindingUrl: '/portal/api/devnet-native-wallet-binding', authorityUrl: TP1_AUTHORITY_PATH });
 const PAGE_ORIGIN = /^https?:\/\/[^/?#@]+$/;
-const TP1_CODE = /^tp1_[a-z0-9_]{1,59}$/;
 // The fixture chain identity each approved transport was read with; createTp1Pin takes only these transports.
 const fixtureOfApproved = new WeakMap();
+
+/** Returns the server's TP-1 code or tp1_authority_failed for a missing or malformed value, without coercion. */
+export const tp1RefusalCode = (code) => typeof code === 'string' && /^tp1_[a-z0-9_]+$/.test(code) ? code : 'tp1_authority_failed';
 
 /** A pin refusal: `code` is a tp1_* code and the message is TP1_PIN_REFUSAL_MESSAGE; `cause`, when given, stays on the error only. */
 export class Tp1PinError extends Error {
@@ -37,7 +33,8 @@ export class Tp1PinError extends Error {
   }
 }
 
-const hasExactKeys = (value, keys) => value !== null && typeof value === 'object' && !Array.isArray(value) && Object.keys(value).sort().join() === keys.join();
+const hasExactKeys = (value, keys) => value !== null && typeof value === 'object' && !Array.isArray(value)
+  && Reflect.ownKeys(value).length === keys.length && keys.every((key) => Object.hasOwn(value, key));
 const matchesRecord = (value) => value.network === TP1_IDENTITY_RECORD.network && value.chainIdentity === TP1_IDENTITY_RECORD.chainIdentity
   && value.pinVersion === TP1_IDENTITY_RECORD.pinVersion;
 
@@ -80,8 +77,9 @@ export function createTp1Pin({ transport, fetchImpl = fetch, clock = { now: () =
   const young = (at) => { const age = clock.now() - at; return age >= 0 && age <= TP1_AUTHORITY_MAX_AGE_MS; };
 
   function admit(answer) {
-    if (!hasExactKeys(answer, AUTHORITY_KEYS) || answer.profile !== TP1_TRANSPORT_PROFILE || !Number.isSafeInteger(answer.observedAt)) throw new Tp1PinError('tp1_authority_failed');
+    if (!hasExactKeys(answer, AUTHORITY_KEYS) || answer.profile !== TP1_TRANSPORT_PROFILE) throw new Tp1PinError('tp1_authority_failed');
     if (answer.chainIdentity === fixtureChainIdentity) throw new Tp1PinError('tp1_identity_fixture');
+    if (!Number.isSafeInteger(answer.observedAt)) throw new Tp1PinError('tp1_authority_failed');
     if (!matchesRecord(answer) || answer.recordDigest !== TP1_IDENTITY_RECORD_DIGEST) throw new Tp1PinError('tp1_identity_unapproved');
     if (!young(answer.observedAt)) throw new Tp1PinError('tp1_authority_stale');
     return Object.freeze({ ...answer });
@@ -102,7 +100,7 @@ export function createTp1Pin({ transport, fetchImpl = fetch, clock = { now: () =
       throw new Tp1PinError(error.code === 'bounded_timeout' ? 'tp1_authority_timeout' : 'tp1_authority_failed', error);
     }
     const { status, json } = reply;
-    if (status < 200 || status >= 300) throw new Tp1PinError(TP1_CODE.test(json.error ?? '') ? json.error : 'tp1_authority_failed');
+    if (status < 200 || status >= 300) throw new Tp1PinError(tp1RefusalCode(json.error));
     return admit(json);
   }
 
