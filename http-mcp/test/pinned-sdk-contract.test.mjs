@@ -176,7 +176,7 @@ test('each fixed SDK part refuses by its plain label when omitted', async t => {
   delete withoutCeiling.PAID_WRITE_FEE_CEILING_OS;
   const feeError = { code: 'fee_ceiling_required', message: /^fee_ceiling_required: fee ceiling PAID_WRITE_FEE_CEILING_OS/ };
   assert.throws(() => loadConfig(env, { clientNamespace: withoutCeiling, recorderNamespace }), feeError);
-  for (const value of ['0', '18 DEM', 18, null, '-1', '01', '1.5']) {
+  for (const value of ['0', '18 DEM', 18, null, '-1', '01', '1.5', 18000000000, '18e9']) {
     const clientNamespace = { ...client, PAID_WRITE_FEE_CEILING_OS: value };
     assert.throws(() => loadConfig(env, { clientNamespace, recorderNamespace }), feeError);
     assert.throws(() => loadConfig(env, { clientNamespace }), feeError, 'the fee check comes first');
@@ -186,8 +186,10 @@ test('each fixed SDK part refuses by its plain label when omitted', async t => {
       { code: 'sdk_part_missing', message: 'sdk_part_missing: evidence-recorder createPurchaseEvidenceRecorder' });
   }
   const config = loadConfig(env, { recorderNamespace });
-  for (const walletBridgeNamespace of [null, {}, { createPurchaseWalletBridge: true }]) {
-    await assert.rejects(createApp({ config, recorderNamespace, walletBridgeNamespace }),
+  for (const [purchaseClientNamespace, walletBridgeNamespace] of [
+    [client, null], [client, {}], [client, { createPurchaseWalletBridge: true }], [{ ...client, ...bridgeNamespace }, {}],
+  ]) {
+    await assert.rejects(createApp({ config, recorderNamespace, purchaseClientNamespace, walletBridgeNamespace }),
       error => error instanceof ConfigError && error.code === 'wallet_bridge_unavailable' && error.message.includes('createPurchaseWalletBridge'));
     assert.deepEqual(readdirSync(dir), [], 'no database file');
   }
