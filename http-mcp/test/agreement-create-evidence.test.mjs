@@ -1,0 +1,782 @@
+import { tmpdir } from 'node:os';
+import { opsHealth } from '../src/ops/health.mjs';
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import { fork } from 'node:child_process';
+import { join } from 'node:path';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { DatabaseSync } from 'node:sqlite';
+import { canonicalize } from '@kynesyslabs/dacs';
+import { openDurableWalletJournal } from '@kynesyslabs/dacs-client/wallet/durable-journal';
+import { createPurchaseEvidenceRecorder } from '@kynesyslabs/dacs-client/purchase/evidence-recorder';
+import { createLaneView, walletLane } from '../src/portal/agreement-create-lane.mjs';
+import { AGREEMENT_CREATE_JOURNAL_MAX_BYTES as maximum, AGREEMENT_CREATE_FINISH_HEADROOM_BYTES as headroom,
+  AGREEMENT_CREATE_JOURNAL_WRAPPER_BYTES as wrapper, AGREEMENT_CREATE_RESULT_MAX_BYTES as resultLimit } from '../public/portal/agreement-create-limits.mjs';
+import { seedNeverSigned, retireSpy, claimEvidence, evidenceApp, mountEvidence, largeAgreement, finishedRecord } from './helpers/create-evidence-world.mjs';
+import { deliveryWorld, serveDelivery, SIGNED_HASH, signedHistory, hashOf, installedProtocol } from './helpers/create-delivery-world.mjs';
+import { HOUR, openHeldTransport } from './helpers/relay-world.mjs';
+import { clientAction } from './helpers/switch-on-world.mjs';
+
+const bytes = value => Buffer.byteLength(canonicalize(value));
+const write = record => ({ op: 'put', lane: record.lane, record });
+const history = (w, ...reports) => reports.map((report, index) => ({ deliveryId: w.jobId, ...report, seq: index + 1, verified: false }));
+const refused = async (result, code, status = 409) => {
+  const answer = await result;
+  assert.deepEqual([answer.status, answer.error], [status, code], JSON.stringify(answer).slice(0, 160));
+  return answer;
+};
+async function stored(w, record = w.first, expected = record) {
+  assert.deepEqual(await w.put(record), { status: 200, record: expected, stored: true });
+  assert.deepEqual(await w.current(), expected);
+}
+async function both(w) {
+  await stored(w);
+  await stored(w, w.accepted, w.pending);
+}
+async function world(t) {
+  const app = await evidenceApp(t);
+  return { ...app, w: await claimEvidence(app) };
+}
+
+test('expiry and closure preserve empty reads and matching broadcast acceptance', async t => {
+  for (const reason of ['expired', 'closed']) {
+    const { h, w, clock } = await world(t);
+    assert.deepEqual(await w.get(), { status: 200, record: null });
+    await stored(w);
+    if (reason === 'closed') h.app.db.prepare("UPDATE operations SET status = 'cancelled' WHERE id = ?").run(w.id);
+    else clock.at += HOUR;
+    assert.deepEqual(await w.get(), { status: 200, record: w.first });
+    await stored(w, w.accepted, w.pending);
+  }
+});
+
+test('results remain reportable after expiry and closure', async t => {
+  const { w, h, clock } = await world(t);
+  clock.at += HOUR;
+  assert.equal((await w.result()).count, 1);
+  h.app.db.prepare("UPDATE operations SET status = 'cancelled' WHERE id = ?").run(w.id);
+  assert.equal((await w.result({ state: 'unknown' })).count, 2);
+});
+
+test('journal and result access require the capability, handoff and linked buyer', async t => {
+  const { h, w } = await world(t);
+  for (const [route, body] of [['journal', { lane: w.lane, op: 'get' }], ['journal', write(w.first)], ['result', w.report]]) {
+    for (const wrong of ['', 'x'.repeat(43), w.token]) await refused(w.send(route, body, wrong), 'not_found', 404);
+    await refused(w.send(route, { ...body, token: w.capability }), 'not_found', 404);
+    h.app.db.prepare('DELETE FROM wallets WHERE address = ?').run(w.address);
+    await refused(w.send(route, body), 'not_found', 404);
+    h.app.db.prepare("INSERT INTO wallets VALUES (?, 'buyer', 'ed25519', 'linked', 'link')").run(w.address);
+  }
+  assert.deepEqual(w.events(), []); assert.deepEqual(await w.journal().entries(), []);
+});
+
+test('a saved browser stage alone is no transport acknowledgement or settlement proof', async t => {
+  const { w, h } = await world(t);
+  const before = h.app.services.ops.get('buyer', w.id);
+  await both(w);
+  assert.deepEqual(w.events(), [w.first, w.accepted].map(record => ({ kind: 'browser-stage', stage: record.stage,
+    hash: w.hash, nonce: 1, lane: w.lane, record })));
+  assert.deepEqual(await w.get(), { status: 200, record: w.pending });
+  assert.deepEqual(h.app.services.ops.get('buyer', w.id), before);
+});
+
+test('a reported wallet result alone is no transport acknowledgement or settlement proof', async t => {
+  for (const state of ['submitted', 'rejected', 'unknown']) {
+    const { w, h, ports } = await world(t);
+    const before = h.app.services.ops.get('buyer', w.id);
+    assert.deepEqual(await w.result({ state }), { status: 200, recorded: true, count: 1 });
+    const reports = await ports.recorder.resultHistory(w.jobId);
+    assert.deepEqual(reports, history(w, { ...w.report, state }));
+    assert.ok(Object.isFrozen(reports) && Object.isFrozen(reports[0]));
+    assert.deepEqual(w.events(), []); assert.equal(await w.current(), undefined);
+    assert.deepEqual(h.app.services.ops.get('buyer', w.id), before);
+  }
+});
+
+test('body limits and canonical member checks run before authentication or storage', async t => {
+  const { w } = await world(t);
+  assert.equal(resultLimit, 65536);
+  for (const [route, size] of [['journal', maximum], ['result', resultLimit]]) {
+    await refused(w.send(route, Buffer.alloc(size + 1), ''), 'invalid_request', 413);
+    await refused(w.send(route, Buffer.alloc(size), ''), 'invalid_request', 400);
+    for (const body of ['{}', 'null', '[]', ' { }', { token: false }, { ...w.report, extra: true }, { ...write(w.first), extra: true }]) {
+      await refused(w.send(route, body, ''), 'invalid_request', 400);
+    }
+  }
+  for (const body of [{ op: 'get', lane: 3 }, { ...write(w.first), op: 'get' }, { op: 'put', lane: w.lane }, { ...write([]), lane: w.lane },
+    { ...write(w.first), record: null }, { op: 'bad', lane: w.lane }, { op: 'get', lane: w.lane, token: 3 },
+    canonicalize({ token: w.token, ...write(w.first) }) + ' ']) await refused(w.send('journal', body, ''), 'invalid_request', 400);
+  for (const patch of [{ hash: 'A'.repeat(64) }, { hash: 0 }, { nonce: '0' }, { nonce: -1 }, { state: 'paid' }, { token: null }]) {
+    await refused(w.send('result', { ...w.report, ...patch }, ''), 'invalid_request', 400);
+  }
+  assert.deepEqual(w.events(), []); assert.deepEqual(await w.journal().entries(), []);
+});
+
+test('journal and result logs contain only the error code and path on failure and no public record or capability', async t => {
+  const { w, h, ports } = await world(t), logs = [];
+  const fail = () => { throw new Error(w.capability + w.hash); };
+  const origin = await mountEvidence(t, { ...ports, accounts: h.app.services.accounts, readPurchase: fail, logger: { error: (...args) => logs.push(args) } });
+  await stored(w);
+  await refused(w.put({ ...w.first, stage: 'other' }), 'evidence_conflict');
+  for (const [route, body] of [['journal', write(w.first)], ['result', w.report]]) {
+    await refused(w.send(route, body, w.capability, origin), 'server_error', 500);
+    const [, fields] = logs.at(-1);
+    assert.deepEqual(fields, { path: `/portal/api/purchase/${w.id}/agreement-create/${route}`, code: 'server_error' });
+  }
+  for (const secret of [w.capability, w.hash, w.first.signedTransaction.content, w.token]) assert.ok(!JSON.stringify([h.logs, logs]).includes(secret));
+});
+
+test('a first dispatch refuses each ending cause without an intent or send', async t => {
+  const { w, h } = await world(t);
+  writeFileSync(join(h.dataDir, 'KILL'), '');
+  await refused(w.put(w.first), 'writes_stopped');
+  const app = await evidenceApp(t), other = await claimEvidence(app);
+  app.h.app.db.prepare("UPDATE operations SET status = 'cancelled' WHERE id = ?").run(other.id);
+  await refused(other.put(other.first), 'closed');
+  for (const delivery of [w, other]) { assert.deepEqual(delivery.events(), []); assert.equal(await delivery.current(), undefined); }
+});
+
+test('effect authority is checked again after the wallet lock wait', async t => {
+  for (const cause of ['expired', 'writes_stopped', 'tp1_connection_unverified', 'binding_unreadable', 'not_claimed', null]) {
+    const { ports, w, h, clock } = await world(t);
+    const waiting = Promise.withResolvers(), release = Promise.withResolvers();
+    let reason;
+    const delivery = { ...ports.delivery, effectAuthority: id => reason ? { ok: false, reason } : ports.delivery.effectAuthority(id) };
+    const journal = { ...ports.journal, withWalletLock(key, work) { waiting.resolve(); return ports.journal.withWalletLock(key, work); } };
+    const origin = await mountEvidence(t, { ...ports, journal, delivery, now: clock.now, accounts: h.app.services.accounts });
+    const other = openDurableWalletJournal({ path: journal.path, mode: 'open' });
+    const held = other.withWalletLock(w.key, () => release.promise);
+    const result = w.send('journal', write(w.first), w.capability, origin);
+    await waiting.promise;
+    if (cause === 'expired') clock.at += HOUR;
+    else if (cause === 'writes_stopped') writeFileSync(join(h.dataDir, 'KILL'), '');
+    else reason = cause;
+    release.resolve(); await held; other.close();
+    if (cause) await refused(result, cause);
+    else assert.equal((await result).stored, true);
+    assert.equal(w.events().length, cause ? 0 : 1);
+    assert.deepEqual(await w.current(), cause ? undefined : w.first);
+  }
+});
+
+test('only a bound first stage and its matching acceptance are stored once', async t => {
+  const { w } = await world(t);
+  const { approved } = w.first;
+  for (const patch of [{ lane: 'another' }, ...Object.keys(approved).map(key => ({ approved: { ...approved, [key]: 'other' } })),
+    { stage: 'broadcast-accepted' }, { stage: 'verified' }, { signedTransaction: null }, { hash: '' }, { nonce: 2 },
+    { observation: 'visible' }, { anchorReceipt: {} }]) await refused(w.put({ ...w.first, ...patch }), 'evidence_conflict');
+  assert.deepEqual(w.events(), []); assert.equal(await w.current(), undefined);
+  await stored(w);
+  for (const patch of [{ hash: 'a'.repeat(64) }, { signedTransaction: {} }, { approved: {} }]) {
+    await refused(w.put({ ...w.accepted, ...patch }), 'evidence_conflict');
+  }
+  await stored(w, w.accepted, w.pending);
+  for (const record of [w.first, w.accepted]) assert.deepEqual(await w.put(record), { status: 200, stored: false, record: w.pending });
+  await refused(w.put(w.pending), 'evidence_conflict');
+  assert.equal(w.events().length, 2); assert.deepEqual(await w.current(), w.pending);
+});
+
+test('the first six approved decimal amounts survive projection and cannot be changed', async t => {
+  const { w } = await world(t);
+  const debit = { storageFeeOs: '100', gasOs: '1', networkFeeOs: '3', rpcFeeOs: '0', additionalFeeOs: '0', totalOs: '104' };
+  const withDebit = value => ({ ...w.first, approved: { ...w.first.approved, debit: value } });
+  const missing = { ...debit }; delete missing.rpcFeeOs;
+  for (const invalid of [null, [], missing, { ...debit, more: '1' }, ...[1, '01', '', '-1'].map(gasOs => ({ ...debit, gasOs }))]) {
+    await refused(w.put(withDebit(invalid)), 'evidence_conflict');
+  }
+  assert.deepEqual(w.events(), []); assert.equal(await w.current(), undefined);
+  await stored(w, withDebit(debit));
+  await refused(w.put(withDebit({ ...debit, gasOs: '2' })), 'evidence_conflict');
+  assert.deepEqual(w.events().map(event => event.record.approved.debit), [debit]);
+  assert.deepEqual((await w.current()).approved.debit, debit);
+});
+
+test('the recorder refuses a ninth distinct report without overwriting history', async t => {
+  const { w, ports } = await world(t);
+  for (let nonce = 0; nonce < 8; nonce++) assert.equal((await w.result({ nonce })).count, nonce + 1);
+  const before = await ports.recorder.resultHistory(w.jobId);
+  assert.equal((await refused(w.result({ nonce: 8 }), 'evidence_limit')).count, 8);
+  assert.equal((await w.result()).count, 8);
+  assert.deepEqual(await ports.recorder.resultHistory(w.jobId), before); assert.deepEqual(w.events(), []);
+});
+
+test('two deliveries use one released lane in nonce order across restart', async t => {
+  const app = await evidenceApp(t), a = await claimEvidence(app), b = await claimEvidence(app, { nonce: 2 });
+  await both(a);
+  await refused(b.put(b.first), 'evidence_conflict');
+  await a.finish();
+  const finished = await a.current();
+  for (const patch of [{ hash: b.hash }, { hash: 'f'.repeat(64) }, { observation: null }, { anchorReceipt: null }, { nonce: 2 }, { lane: 'other' }]) {
+    await a.journal().put(a.key, { ...finished, ...patch });
+    await refused(b.put(b.first), 'evidence_conflict');
+    assert.deepEqual(b.events(), []);
+  }
+  await a.journal().put(a.key, finished);
+  const delivery = { ...app.ports.delivery, browserStageHashesForLane: () => new Set() };
+  const origin = await mountEvidence(t, { ...app.ports, delivery, now: app.clock.now, accounts: app.h.app.services.accounts });
+  await refused(b.send('journal', write(b.first), b.capability, origin), 'evidence_conflict');
+  assert.deepEqual(b.events(), []);
+  await both(b);
+  await b.finish();
+  const latest = await b.current();
+  await app.restart();
+  assert.deepEqual(await a.get(), { status: 200, record: latest });
+  assert.equal((await a.put(a.first)).stored, false);
+  assert.deepEqual(await b.current(), latest);
+  for (const w of [a, b]) assert.deepEqual(w.events().map(e => e.record), [w.first, w.accepted]);
+});
+
+test('a finished record without matching earlier app history on the lane cannot be taken over', async t => {
+  const app = await evidenceApp(t), a = await claimEvidence(app), b = await claimEvidence(app, { nonce: 2 });
+  await a.finish();
+  await refused(b.put(b.first), 'evidence_conflict');
+  const deliveryId = app.ports.delivery.forOperation(a.id).id;
+  app.ports.delivery.appendEvent({ deliveryId, kind: 'browser-stage', body: { ...a.first, lane: 'other', record: a.first } });
+  await refused(b.put(b.first), 'evidence_conflict');
+  assert.deepEqual(b.events(), []);
+});
+
+test('a submitted wallet result is recorded once through the mounted result route', async t => {
+  const { ports, w } = await world(t);
+  await both(w);
+  assert.equal((await w.result()).count, 1);
+  assert.deepEqual(await ports.recorder.resultHistory(w.jobId), history(w, w.report));
+  assert.deepEqual(w.events().map(event => event.kind), ['browser-stage', 'browser-stage']);
+});
+
+test('lost answers leave the retained stage readable after effect authority ends', async t => {
+  const { w, restart, clock } = await world(t);
+  await stored(w); clock.at += HOUR;
+  await restart(false);
+  assert.deepEqual(await w.get(), { status: 200, record: w.first });
+  assert.equal((await w.put(w.first)).stored, false);
+  await stored(w, w.accepted, w.pending);
+  await w.finish();
+  assert.equal((await w.get()).record.stage, 'broadcast-accepted');
+  assert.equal(w.events().length, 2);
+});
+
+test('a repeated wallet result after a lost answer returns the current count without another report through the mounted result route', async t => {
+  const { w, ports, clock } = await world(t);
+  await w.result(); clock.at += HOUR;
+  assert.equal((await w.result()).count, 1);
+  assert.deepEqual(await ports.recorder.resultHistory(w.jobId), history(w, w.report));
+  const other = { ...w.report, state: 'unknown' };
+  await w.result(other); assert.equal((await w.result()).count, 2);
+  assert.deepEqual(await ports.recorder.resultHistory(w.jobId), history(w, w.report, other));
+  assert.deepEqual(w.events(), []);
+});
+
+async function killWriter({ w, h }, point, { otherBoot = false } = {}) {
+  const execArgv = otherBoot
+    ? [...process.execArgv, '--import', new URL('./helpers/other-boot.mjs', import.meta.url).href]
+    : process.execArgv;
+  const child = fork(new URL('./helpers/create-evidence-world.mjs', import.meta.url), [], {
+    execArgv, stdio: ['ignore', 'ignore', 'inherit', 'ipc'],
+  });
+  const exit = once(child, 'exit');
+  const message = once(child, 'message');
+  child.send({ dir: h.dataDir, path: h.config.databasePath, point, id: w.id, body: point === 'projection' ? write(w.accepted) : w.report,
+    capability: w.capability, token: w.token });
+  try {
+    assert.equal((await Promise.race([message, exit]))[0], 'locked');
+  } finally { child.kill('SIGKILL'); await exit; }
+}
+
+test('a killed projection owner leaves one stage for the next get or put to repair', async t => {
+  for (const action of ['get', 'put']) {
+    const app = await world(t), { w } = app;
+    await stored(w);
+    await killWriter(app, 'projection');
+    assert.equal(w.events().length, 2); assert.deepEqual(await w.current(), w.first);
+    await app.restart(false);
+    assert.equal(w.journal().inspectLocks()[0].holder, 'exited');
+    const result = action === 'get' ? await w.get() : await w.put(w.first);
+    assert.deepEqual(result.record, w.pending);
+    assert.deepEqual(await w.current(), w.pending);
+    assert.equal(w.events().length, 2); assert.deepEqual(w.journal().inspectLocks(), []);
+  }
+});
+
+test('a failed first projection is repaired after expiry without granting another intent', async t => {
+  const { h, ports, w, clock, restart } = await world(t);
+  const journal = { ...ports.journal, async put() { throw new Error('interrupted projection'); } };
+  const origin = await mountEvidence(t, { ...ports, journal, now: clock.now, accounts: h.app.services.accounts });
+  await refused(w.send('journal', write(w.first), w.capability, origin), 'server_error', 500);
+  assert.equal(w.events().length, 1);
+  assert.equal(await w.current(), undefined);
+  clock.at += HOUR;
+  await restart(false);
+  assert.deepEqual(await w.get(), { status: 200, record: w.first });
+  assert.equal((await w.put(w.first)).stored, false);
+  assert.equal(w.events().length, 1);
+});
+
+test('a live or unproven wallet lock prevents writes until its holder exits or an operator releases the exact row', async t => {
+  const { w } = await world(t);
+  const other = openDurableWalletJournal({ path: w.journal().path, mode: 'open' });
+  await other.withWalletLock(w.key, async () => {
+    await refused(w.put(w.first), 'journal_locked', 503);
+    assert.deepEqual(w.events(), []); assert.equal(await w.current(), undefined);
+  });
+  other.close();
+  await stored(w);
+  const app = await world(t);
+  await stored(app.w); await killWriter(app, 'projection');
+  const journal = app.w.journal(), raw = new DatabaseSync(journal.path);
+  raw.prepare('UPDATE locks SET instance = substr(instance, 1, 32)').run();
+  raw.close();
+  const [lock] = journal.inspectLocks();
+  assert.notEqual(lock.holder, 'exited');
+  await refused(app.w.get(), 'journal_locked', 503);
+  assert.deepEqual(await app.w.current(), app.w.first);
+  assert.equal(app.w.events().length, 2);
+  journal.releaseAbandonedLock(lock);
+  assert.deepEqual((await app.w.get()).record, app.w.pending);
+});
+
+test('a lock from another boot blocks repeated reads and writes until exact release lets a read repair the lane', async t => {
+  const app = await world(t), { w, h, ports, clock } = app;
+  await stored(w);
+  await killWriter(app, 'projection', { otherBoot: true });
+  const journal = openDurableWalletJournal({ path: w.journal().path, mode: 'open', lockTimeoutMs: 150 });
+  t.after(() => journal.close());
+  const origin = await mountEvidence(t, { ...ports, journal, now: clock.now, accounts: h.app.services.accounts });
+  const send = body => w.send('journal', body, w.capability, origin);
+  const get = { op: 'get', lane: w.lane };
+  const [lock] = journal.inspectLocks();
+  assert.equal(lock.key, w.key);
+  assert.equal(lock.holder, 'other-boot');
+  const events = w.events(), entries = await journal.entries();
+  assert.equal(events.length, 2);
+  assert.deepEqual(await w.current(), w.first);
+  for (let round = 0; round < 4; round++) {
+    for (const body of [get, write(w.first), write(w.accepted)]) {
+      await refused(send(body), 'journal_locked', 503);
+      assert.deepEqual(w.events(), events);
+      assert.deepEqual(await journal.entries(), entries);
+      assert.deepEqual(journal.inspectLocks(), [lock]);
+    }
+  }
+  assert.deepEqual(journal.releaseAbandonedLock(lock), { released: true, recordsChanged: 0 });
+  assert.deepEqual(await journal.entries(), entries);
+  assert.deepEqual(await send(get), { status: 200, record: w.pending });
+  assert.deepEqual(await w.current(), w.pending);
+  assert.deepEqual(w.events(), events);
+  assert.deepEqual(journal.inspectLocks(), []);
+});
+
+test('a receipt written under the lane lock survives delayed browser retries and repairs', async t => {
+  const { h, ports, w, restart } = await world(t);
+  await both(w);
+  const waiting = Promise.withResolvers();
+  const journal = { ...ports.journal, withWalletLock(key, work) { waiting.resolve(); return ports.journal.withWalletLock(key, work); } };
+  const origin = await mountEvidence(t, { ...ports, journal, accounts: h.app.services.accounts });
+  const receipt = { ...w.accepted, anchorReceipt: { hash: w.hash }, observation: 'native-read-visible' };
+  const writer = openDurableWalletJournal({ path: w.journal().path, mode: 'open' });
+  let retry;
+  await writer.withWalletLock(w.key, async () => {
+    retry = w.send('journal', write(w.first), w.capability, origin);
+    await waiting.promise;
+    await writer.put(w.key, receipt);
+  });
+  writer.close();
+  assert.equal((await retry).stored, false);
+  await restart(false);
+  assert.deepEqual(await w.get(), { status: 200, record: receipt });
+  assert.equal(w.events().length, 2);
+});
+
+test('a kill around the result append retains the whole report or none and starts no continuation', async t => {
+  for (const point of ['before', 'after']) {
+    const app = await world(t), { w } = app;
+    await killWriter(app, point); await app.restart(false);
+    const recorder = createPurchaseEvidenceRecorder({ journal: w.journal(), admission: { binding: {}, currentLocal: () => null } });
+    assert.deepEqual(await recorder.resultHistory(w.jobId), point === 'before' ? [] : history(w, w.report));
+    assert.equal((await w.result()).count, 1);
+    assert.deepEqual(await recorder.resultHistory(w.jobId), history(w, w.report));
+    assert.deepEqual(w.events(), []); assert.equal(await w.current(), undefined);
+  }
+});
+
+test('the lane view checks each stored value and the route refuses another lane', async t => {
+  const { w } = await world(t);
+  const [network, chainIdentity, address] = JSON.parse(w.lane);
+  assert.equal(walletLane({ network, chainIdentity, address }), w.lane);
+  const journal = w.journal(), view = createLaneView({ journal });
+  assert.equal(await view.get(w.lane), undefined);
+  for (const body of [{ op: 'get', lane: 'another' }, { ...write(w.first), lane: 'another' }]) await refused(w.send('journal', body), 'not_found', 404);
+  await view.withWalletLock(w.lane, () => view.put(w.lane, w.accepted));
+  assert.deepEqual(await journal.get(w.key), w.pending);
+  const wrong = createLaneView({ journal: { ...journal, get: async () => w.first } });
+  await assert.rejects(wrong.put(w.lane, w.accepted), { code: 'journal-error' });
+});
+
+test('the larger accepted put fills the journal limit and either stage one byte over is refused', async t => {
+  const fixture = await largeAgreement(false), app = await evidenceApp(t), w = await claimEvidence(app, fixture);
+  const delta = 'broadcast-accepted'.length - 'broadcast-started'.length;
+  for (const record of [w.first, w.accepted]) {
+    const body = { token: w.token, ...write(record) };
+    const gap = record === w.first ? delta : 0;
+    assert.equal(bytes(body), maximum - gap);
+    assert.equal(bytes(record), maximum - wrapper - gap);
+    const larger = structuredClone(body);
+    larger.record.signedTransaction.signature.data += '0'.repeat(gap + 1);
+    assert.equal(larger.token, w.token);
+    assert.equal(bytes(larger.record), maximum - wrapper + 1);
+    assert.equal(bytes(larger), maximum + 1);
+    await refused(w.send('journal', larger), 'invalid_request', 413);
+    assert.deepEqual(w.events(), []);
+    assert.deepEqual(await w.journal().entries(), []);
+  }
+  await both(w);
+});
+
+test('two worst case wallet plans and the largest portable receipt fit the bounded journal across restart', async t => {
+  for (const alternate of [false, true]) {
+    const fixture = await largeAgreement(alternate), app = await evidenceApp(t), w = await claimEvidence(app, fixture);
+    assert.equal(bytes({ token: w.token, ...write(w.accepted) }), alternate ? 227472 : maximum);
+    assert.ok(bytes(w.accepted) + headroom <= maximum + headroom);
+    await both(w);
+    const finished = finishedRecord(w.first);
+    assert.ok(bytes(finished) <= maximum + headroom);
+    if (alternate) assert.equal(bytes(finished) - bytes(w.first), headroom);
+    await w.journal().withWalletLock(w.key, () => w.journal().put(w.key, finished));
+    await app.restart(false);
+    assert.deepEqual(await w.current(), finished);
+  }
+});
+
+// The installed purchase client controls admission. Exercise its public action
+// before checking the mounted evidence and the client's readback transition.
+async function clientTransition(t, { report = false, lost = false, large = false } = {}) {
+  const held = await openHeldTransport();
+  t.after(() => held.close());
+  const app = await evidenceApp(t), { h, ports } = app;
+  const fixture = large ? await largeAgreement(false) : undefined;
+  const w = await claimEvidence(app, fixture);
+  const operation = () => h.app.services.ops.get('buyer', w.id);
+  const protocol = installedProtocol({ db: h.app.db, delivery: ports.delivery, load: operation }, held, ports.delivery.walletFactoryFor(w.id), w.journal());
+  await clientAction(() => protocol.submitAgreement(operation()));
+  await both(w);
+  if (report) assert.equal((await w.result()).count, 1);
+  if (lost) app.clock.at += HOUR;
+  await protocol.recheck(operation());
+  if (report) {
+    if (lost) assert.equal((await w.result()).count, 1);
+    assert.deepEqual(await ports.recorder.resultHistory(w.jobId), history(w, w.report));
+  }
+  assert.deepEqual(w.events().map(event => event.record), [w.first, w.accepted]);
+  const current = await w.current();
+  assert.ok(current.anchorReceipt && current.observation);
+  assert.equal(current.stage, 'broadcast-accepted');
+  assert.ok(bytes(current) <= maximum + headroom);
+  await app.restart(false);
+  assert.deepEqual((await w.get()).record, current);
+}
+
+test("through the installed client's public bridge and the real store, both browser stages, the client's recheck and its receipt transition reach payment eligibility, and readback and a restart then show the exact lane mapping, the current-record projection and a history holding both browser records, and a second delivery in the same lane starts over that released record, projects its own stages and completes the same way",
+  t => clientTransition(t, {}));
+
+test("the same flow with the browser's answer lost, and with effect authority ended after broadcast-started, keeps journal access and completes the client's transition with no further effect",
+  t => clientTransition(t, { lost: true }));
+
+test("a submitted wallet result after the accepted CREATE makes the purchase eligible through the admitted client",
+  t => clientTransition(t, { report: true }));
+
+test("a repeated wallet result after the browser loses its answer changes no count and the admitted client recovers payment eligibility",
+  t => clientTransition(t, { report: true, lost: true }));
+
+test("the largest supported Agreement record, with a long schemaUrl and worst-case escaping, fits the journal limit and is retained, the client's finished record for it with its largest admitted anchorReceipt and observation is retained by the same configured journal bound through the real client transition, and a record whose artifact is under 24 KiB but whose envelope is over 64 KiB is retained too",
+  t => clientTransition(t, { large: true }));
+
+const neverSigned = { token: 'purchase', hash: null, history: [] };
+const signed = { ...neverSigned, hash: SIGNED_HASH, history: signedHistory };
+const observed = nonce => ({ status: 'observed', nonce });
+const unavailable = { status: 'unavailable' };
+const retirement = state => ({ status: 200, retirement: { state } });
+const pendingRetirement = retirement('pending-retirement'), retired = retirement('retired');
+
+async function retirementWorld(t, answers = [], options) {
+  const dir = mkdtempSync(join(tmpdir(), 'retirement-')), databasePath = join(dir, 'app.db');
+  const path = join(dir, 'journal.db'), spy = answers && retireSpy(answers);
+  let w = deliveryWorld({ path: databasePath }), journal = openDurableWalletJournal({ path, mode: 'create' });
+  // Health selects purchase ids and requires a creation event.
+  const operationId = 'pur_' + 'a'.repeat(16);
+  w.db.prepare('UPDATE operations SET id = ?').run(operationId);
+  w.db.prepare(`INSERT INTO operation_events (operation_id, seq, at, type, data)
+    SELECT id, 1, created_at, 'created', json_object('status', status) FROM operations`).run();
+  const sign = t.mock.method(w.wallet, 'signHex'), seed = await seedNeverSigned({ ...w, operationId }, options);
+  const initial = await journal.entries();
+  let post, origin, reads = 0, mints = 0;
+  async function mount() {
+    const relayAccess = { ...w.relayAccess, mint(input) { mints++; return w.relayAccess.mint(input); } };
+    post = await serveDelivery(t, { ...w, relayAccess });
+    const { delivery, accounts, purchases, clock } = w;
+    const admit = delivery.admitJournal;
+    delivery.admitJournal = input => { reads++; return admit(input); };
+    origin = await mountEvidence(t, { delivery, accounts, journal, now: clock.now, readRetirementNonce: spy,
+      readPurchase: (id, token) => token === seed.token ? { ...purchases.portalOperation(id, token), kind: 'purchase' } : null });
+  }
+  await mount();
+  async function unchanged() {
+    assert.equal(sign.mock.callCount(), 0);
+    assert.equal(mints, 0);
+    assert.deepEqual(await journal.entries(), initial);
+  }
+  t.after(async () => {
+    try { await unchanged(); } finally { journal.close(); w.close(); rmSync(dir, { recursive: true, force: true }); }
+  });
+  async function send(action, body, header = seed.capability) {
+    const response = await fetch(origin + '/portal/api/purchase/' + operationId + '/agreement-create/' + action, {
+      method: 'POST', headers: header === null ? {} : { 'x-dacs-create-journal': header },
+      body: typeof body === 'string' ? body : canonicalize(body) });
+    return { status: response.status, ...await response.json() };
+  }
+  const { lane, planned: nonce, deliveryId } = seed;
+  const { contentHash, envelopeHash, logicalAddress } = w.request;
+  const record = { lane, nonce, hash: SIGNED_HASH, stage: 'broadcast-started', signedTransaction: { hash: SIGNED_HASH },
+    approved: { contentHash, envelopeHash, logicalAddress, nonce } };
+  return { ...seed, spy, get reads() { return reads; }, get db() { return w.db; }, unchanged,
+    retire: (body = neverSigned, header) => send('retire', body, header),
+    events: () => w.delivery.events(deliveryId).map(({ seq, kind, body }) => ({ seq, kind, body })),
+    append: (kind, body) => w.delivery.appendEvent({ deliveryId, kind, body }),
+    put: () => send('journal', { token: seed.token, ...write(record) }),
+    get: () => send('journal', { token: seed.token, op: 'get', lane }),
+    retainPass() {
+      const start = { ...w.starts.issue(w.load(operationId), seed.wallet), recovery: true };
+      w.delivery.appendPass({ operationId, start, hash: SIGNED_HASH, history: signedHistory, mintRelay() {} });
+    },
+    pass() {
+      const start = { ...w.starts.issue(w.load(operationId), seed.wallet), recovery: true };
+      w.starts.get = () => start;
+      w.starts.current = () => start;
+      return post('pass', { ...signed, start: start.id }, { id: operationId, journal: seed.capability });
+    },
+    view: async () => (await post('view', { token: seed.token }, { id: operationId })).body.delivery,
+    health: () => opsHealth({ databasePath, now: w.clock.now() }).purchases.find(row => row.purchaseId === operationId).createRetirement,
+    async restart() {
+      await unchanged();
+      journal.close();
+      w.close();
+      w = deliveryWorld({ path: databasePath, seed: false, wallet: w.wallet, clock: w.clock });
+      journal = openDurableWalletJournal({ path, mode: 'open' });
+      await mount();
+    } };
+}
+
+function expectedEvents(w, state, { hash, history } = neverSigned) {
+  const events = [{ seq: 1, kind: 'retirement', body: { state: 'pending', lane: w.lane, nonce: w.planned, hash,
+    historyDigest: hashOf(canonicalize(history)) } }];
+  if (state === 'retired') events.push({ seq: 2, kind: 'retirement', body: { state, hash: null,
+    proofs: { lane: { browserStages: 0 }, absence: null, nonce: { planned: w.planned, observed: w.planned + 1 } } } });
+  return events;
+}
+
+test('a never-dispatched CREATE is kept as a durable pending retirement, released only after the exact lane, absence and nonce proofs, retried without any signature, and a history with a possible dispatch is refused readback_only', async t => {
+  const s = await retirementWorld(t, [observed(8)]);
+  for (let i = 0; i < 2; i++) {
+    assert.deepEqual(await s.retire(signed), pendingRetirement);
+    assert.deepEqual(s.events(), expectedEvents(s, 'pending', signed));
+    assert.deepEqual(s.spy.calls, []);
+  }
+  for (const [answers, answer] of [[null, pendingRetirement], [[observed(7)], pendingRetirement], [[observed(8)], retired]]) {
+    const w = await retirementWorld(t, answers);
+    assert.deepEqual(await w.retire(), answer);
+    if (answers) assert.deepEqual(w.spy.calls, [{ network: 'testnet', chainIdentity: 'c1'.repeat(32), wallet: w.wallet }]);
+    await refused(w.put(), 'evidence_conflict');
+    assert.deepEqual(await w.get(), { status: 200, record: null });
+    const pass = await w.pass();
+    assert.deepEqual([pass.status, pass.body.error, pass.body.relayAccess], [409, 'readback_only', undefined]);
+    assert.deepEqual(w.events(), expectedEvents(w, answer.retirement.state));
+  }
+  const w = await retirementWorld(t);
+  for (const stage of ['broadcast', 'confirm']) {
+    await refused(w.retire({ ...signed, history: [...signedHistory, { seq: 2, kind: stage + '-started', stage, passId: 'approval' }] }), 'readback_only');
+  }
+  assert.deepEqual(w.events(), []);
+  w.retainPass();
+  await refused(w.retire({ ...signed, hash: 'ab'.repeat(32) }), 'readback_only');
+  await refused(w.retire(), 'readback_only');
+  assert.deepEqual(w.spy.calls, []);
+  assert.equal(w.events().length, 1);
+  for (const stage of ['broadcast-started', 'confirm-unknown', 'confirm-acknowledged', 'broadcast-accepted']) {
+    const retained = await retirementWorld(t);
+    retained.append('browser-stage', { hash: SIGNED_HASH, stage });
+    await refused(retained.retire(), 'readback_only');
+    await refused(retained.retire(signed), 'readback_only');
+    assert.equal(retained.events().length, 1);
+    assert.deepEqual(retained.spy.calls, []);
+  }
+});
+
+async function assertLatest(w, answer) {
+  const { state } = answer.retirement;
+  assert.deepEqual(w.events(), expectedEvents(w, state));
+  assert.equal(w.health(), state);
+  assert.equal((await w.view()).retirement, state);
+  await w.unchanged();
+}
+
+function heldRead() {
+  const started = Promise.withResolvers(), answer = Promise.withResolvers();
+  return { started: started.promise, resolve: answer.resolve,
+    read: { then(resolve) { started.resolve(); resolve(answer.promise); } } };
+}
+
+test('a retire request after retirement answers retired from the stored event and appends nothing, whether its nonce proof holds, is unavailable or completes after another request retired the delivery', async t => {
+  for (const retry of [observed(9), unavailable]) {
+    const w = await retirementWorld(t, [observed(8), retry]);
+    assert.deepEqual(await w.retire(), retired);
+    await assertLatest(w, retired);
+    assert.deepEqual(await w.retire(), retired);
+    assert.deepEqual(await w.retire(signed), retired);
+    await refused(w.retire({ ...signed, history: [{ ...signedHistory[0], seq: 2 }] }), 'history_invalid');
+    assert.equal(w.spy.calls.length, 1);
+    await assertLatest(w, retired);
+  }
+  for (const [first, second] of [[unavailable, observed(8)], [observed(8), observed(8)], [unavailable, unavailable]]) {
+    const a = heldRead(), b = heldRead(), w = await retirementWorld(t, [a.read, b.read, unavailable]);
+    const early = w.retire();
+    await a.started;
+    const late = w.retire();
+    await b.started;
+    b.resolve(second);
+    const answer = second === unavailable ? pendingRetirement : retired;
+    assert.deepEqual(await late, answer);
+    a.resolve(first);
+    assert.deepEqual(await early, answer);
+    assert.equal(w.spy.calls.length, 2);
+    await assertLatest(w, answer);
+    assert.deepEqual(await w.retire(), answer);
+    assert.equal(w.spy.calls.length, answer === retired ? 2 : 3);
+    await assertLatest(w, answer);
+  }
+});
+
+test('a retire request with a malformed history, a null hash beside a history, an unusable retained request or the wrong authority is refused before any nonce read or write', async t => {
+  const w = await retirementWorld(t, [observed(8)]);
+  const held = { kind: 'signed-held', stage: 'dispatch', passId: 'approval' };
+  const entry = signedHistory[0];
+  for (const history of [[{ ...entry, seq: 2 }], [{ ...entry, kind: 'other' }], [{ ...held, seq: 1 }, { ...entry, seq: 2 }],
+    [entry, ...Array.from({ length: 64 }, (_, index) => ({ ...held, seq: index + 2 }))]]) {
+    await refused(w.retire({ ...signed, history }), 'history_invalid');
+  }
+  for (const body of [{ ...signed, hash: null }, { ...neverSigned, extra: true }, ' ' + canonicalize(neverSigned),
+    { ...signed, hash: 'a'.repeat(63) }, { ...neverSigned, token: null }, { ...signed, history: {} }, { token: 'purchase', hash: null }]) {
+    await refused(w.retire(body), 'invalid_request', 400);
+  }
+  await refused(w.retire({ ...neverSigned, token: 'wrong' }), 'not_found', 404);
+  for (const header of [null, 'wrong']) await refused(w.retire(neverSigned, header), 'not_found', 404);
+  const replace = w.db.prepare('UPDATE agreement_create_deliveries SET request_bytes = ?');
+  const content = { chainIdentity: 'c1'.repeat(32), nonce: 7 };
+  for (const invalid of [['exact request'], { ...content, nonce: -1 }, { ...content, nonce: '7' },
+    { ...content, chainIdentity: 'AB'.repeat(32) }, { ...content, nonce: 1.5 }]) {
+    replace.run(Buffer.from(canonicalize({ network: 'testnet', transaction: { content: invalid } })));
+    await refused(w.retire(), 'evidence_conflict');
+  }
+  replace.run(Buffer.from(canonicalize({ network: '', transaction: { content } })));
+  await refused(w.retire(), 'evidence_conflict');
+  w.db.prepare("INSERT INTO accounts (id, auth_issuer, auth_subject, created_at) SELECT 'other', auth_issuer, 'other', created_at FROM accounts LIMIT 1").run();
+  w.db.exec("UPDATE wallets SET account_id = 'other'");
+  await refused(w.retire(), 'not_found', 404);
+  w.db.exec("UPDATE operations SET account_id = 'other'");
+  await refused(w.retire(), 'not_found', 404);
+  assert.deepEqual(w.spy.calls, []);
+  assert.deepEqual(w.events(), []);
+  await w.unchanged();
+});
+
+test("the purchase view reports a CREATE delivery's retirement as null, pending-retirement or retired from its latest retirement event, and keeps it after a restart", async t => {
+  const w = await retirementWorld(t, [observed(7), observed(8)]);
+  const delivery = await w.view();
+  assert.deepEqual(Object.keys(delivery), ['id', 'state', 'retirement']);
+  assert.deepEqual(delivery, { id: w.deliveryId, state: 'claimed', retirement: null });
+  assert.deepEqual(await w.retire(), pendingRetirement);
+  assert.equal((await w.view()).retirement, 'pending-retirement');
+  assert.deepEqual(await w.retire(), retired);
+  assert.equal((await w.view()).retirement, 'retired');
+  await w.restart();
+  assert.equal((await w.view()).retirement, 'retired');
+});
+
+test('the retire route accepts a 65,536-byte body and refuses a 65,537-byte body with 413 before any read or write', async t => {
+  const w = await retirementWorld(t);
+  const history = [...signedHistory, ...Array.from({ length: 63 }, (_, index) =>
+    ({ seq: index + 2, kind: 'signed-held', stage: 'dispatch', passId: 'approval' }))];
+  const body = { ...signed, history };
+  history[1].passId += 'a'.repeat(65536 - bytes(body));
+  assert.equal(bytes(body), 65536);
+  const full = canonicalize(body);
+  history[1].passId += 'a';
+  await refused(w.retire(body), 'invalid_request', 413);
+  await refused(w.retire(' '.repeat(70000)), 'invalid_request', 413);
+  assert.equal(w.reads, 0);
+  assert.deepEqual(w.events(), []);
+  assert.deepEqual(await w.retire(full), pendingRetirement);
+  assert.equal(w.events().length, 1);
+  assert.equal(w.events()[0].body.state, 'pending');
+  assert.deepEqual(w.spy.calls, []);
+});
+
+test("ops health reports the retire route's own events as pending-retirement and retired, and a malformed retirement event as malformed", async t => {
+  const w = await retirementWorld(t, [unavailable, observed(8), unavailable]);
+  assert.equal(w.health(), 'none');
+  for (const answer of [pendingRetirement, retired, retired]) {
+    assert.deepEqual(await w.retire(), answer);
+    assert.equal(w.health(), answer.retirement.state);
+  }
+  const other = await retirementWorld(t);
+  other.append('retirement', { state: 'retired', hash: null });
+  assert.equal(other.health(), 'malformed');
+});
+
+test('a failed nonce read stays pending across restart and a later proof closes the delivery', async t => {
+  const w = await retirementWorld(t, [new Error('read failed'), observed('8'), observed(8.5), observed(8)]);
+  assert.deepEqual(await w.retire(), pendingRetirement);
+  await w.restart();
+  for (let i = 0; i < 2; i++) {
+    assert.deepEqual(await w.retire(), pendingRetirement);
+    assert.deepEqual(w.events(), expectedEvents(w, 'pending'));
+  }
+  assert.deepEqual(await w.retire(), retired);
+  await assertLatest(w, retired);
+});
+
+async function interruptedInsert(t, state) {
+  const w = await retirementWorld(t, [observed(8), observed(8)]);
+  w.db.exec(`CREATE TEMP TRIGGER interrupt_retirement BEFORE INSERT ON agreement_create_events
+    WHEN json_extract(NEW.body, '$.state') = '${state}' BEGIN SELECT RAISE(ABORT, 'interrupted'); END`);
+  await refused(w.retire(), 'server_error', 500);
+  assert.deepEqual(w.events(), []);
+  await w.restart();
+  assert.deepEqual(w.events(), []);
+  assert.deepEqual(await w.retire(), retired);
+  assert.equal(w.spy.calls.length, 2);
+  await assertLatest(w, retired);
+}
+
+test('an interrupted retirement before its first event leaves a fresh proof to read on restart', t => interruptedInsert(t, 'pending'));
+
+test('a failure between pending and retired rolls back both events before restart', t => interruptedInsert(t, 'retired'));
+
+test('a lost retirement response replays after restart without another nonce read or write', async t => {
+  const w = await retirementWorld(t, [observed(8)]);
+  await w.retire();
+  await w.restart();
+  assert.deepEqual(w.events(), expectedEvents(w, 'retired'));
+  assert.deepEqual(await w.retire(), retired);
+  assert.equal(w.spy.calls.length, 1);
+  await assertLatest(w, retired);
+});
+
+test('a dispatch recorded during the nonce read prevents retirement', async t => {
+  const read = heldRead(), w = await retirementWorld(t, [read.read]);
+  const response = w.retire();
+  await Promise.race([read.started, response]);
+  w.append('browser-stage', { stage: 'broadcast-started', hash: SIGNED_HASH });
+  read.resolve(observed(8));
+  await refused(response, 'readback_only');
+  assert.deepEqual(w.events().map(event => event.kind), ['browser-stage']);
+});

@@ -11,6 +11,10 @@ import { join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { TP1_APPROVED_IDENTITY_RECORD, TP1_REFUSED_CHAIN_IDENTITIES, TP1_REFUSED_FIXTURE_CHAIN_IDENTITIES, bindTp1Profile } from '@kynesyslabs/dacs/wire';
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
+import { renderedMessage } from './helpers/model-report.mjs';
+import { evidenceApp, claimEvidence, retirementNodeDouble } from './helpers/create-evidence-world.mjs';
+import { createPurchaseEvidenceRecorder } from '@kynesyslabs/dacs-client/purchase/evidence-recorder';
+import { AGREEMENT_CREATE_JOURNAL_MAX_BYTES, AGREEMENT_CREATE_FINISH_HEADROOM_BYTES } from '../public/portal/agreement-create-limits.mjs';
 import { startHarness } from './helpers/harness.mjs';
 import { linkedUser, seedSellerListing, tool, toolRaw } from './helpers/flows.mjs';
 import { databaseRows } from './helpers/database-rows.mjs';
@@ -61,6 +65,7 @@ test('with DACS_SDK_PURCHASES off the app boots, read-only tools answer, and eve
     assert.ok(!answer.isError, `${name}: ${answer.content[0]?.text}`);
   }
   const verification = await tool(h, null, 'get_listing', { listingId: listing.listingId, version: listing.version, seller: listing.seller });
+  assert.equal(verification.message, renderedMessage('listing verification is off while SDK purchases are off'));
   assert.deepEqual([verification.error, verification.details], ['not_configured', { reason: 'sdk_purchases_off' }]);
 
   const before = databaseRows(h.app.db);
@@ -87,7 +92,7 @@ test('with DACS_SDK_PURCHASES off, purchase views, status, readback and /report 
   }
   for (const name of ['get_purchase_status', 'verify_deal']) {
     const answer = await tool(h, user, name, { operationId: PURCHASE_ID });
-    assert.deepEqual([answer.error, answer.message], ['not_configured', PASSIVE_READER_MISSING], name);
+    assert.deepEqual([answer.error, answer.message], ['not_configured', renderedMessage(PASSIVE_READER_MISSING)], name);
   }
   const report = await post(h, `/portal/api/purchase/${PURCHASE_ID}/report`, { token: 'handoff-token', txHash: `0x${'ab'.repeat(32)}` });
   assert.deepEqual([report.status, report.error, report.details], [503, 'not_configured', { reason: 'sdk_purchases_off' }]);
@@ -100,13 +105,15 @@ test('with DACS_SDK_PURCHASES off, purchase views, status, readback and /report 
   assert.deepEqual(status.sdkPurchases, { switch: 'off', evidence: 'unavailable' });
 });
 
-test('with DACS_SDK_PURCHASES off, the CREATE evidence routes answer 503 not_configured with zero writes when the installed client has no evidence recorder', async (t) => {
+test('off returns 404 not_found without a delivery and writes nothing', async (t) => {
   const { h } = await offApp(t);
   const before = databaseRows(h.app.db);
-  for (const route of ['journal', 'result']) {
-    const answer = await post(h, `/portal/api/purchase/${PURCHASE_ID}/agreement-create/${route}`, { token: 'handoff-token' });
-    assert.ok(answer.status !== 404, 'the CREATE evidence router is not mounted: src/portal/agreement-create-evidence.mjs is absent');
-    assert.deepEqual([answer.status, answer.error, answer.message], [503, 'not_configured', 'sdk_part_missing: evidence-recorder createPurchaseEvidenceRecorder'], route);
+  assert.equal(h.app.services.clientJournal, null);
+  assert.equal(h.app.services.clientJournalOpens, 0);
+  const token = 'handoff-token';
+  for (const [route, body] of [['journal', { lane: 'empty', op: 'get', token }], ['result', { hash: 'a'.repeat(64), nonce: 1, state: 'unknown', token }]]) {
+    const answer = await post(h, `/portal/api/purchase/${PURCHASE_ID}/agreement-create/${route}`, body);
+    assert.deepEqual([answer.status, answer.error], [404, 'not_found']);
   }
   assert.equal(databaseRows(h.app.db), before);
 });
@@ -387,4 +394,122 @@ test('with SDK purchases on, the app\'s chain reader refuses a storage read and 
   await assert.rejects(chain.readStorageProgram(ANCHOR), isMismatch);
   await assert.rejects(chain.getAddressNonce(createEphemeralWallet().address), isMismatch);
   assert.deepEqual(node.reads.slice(before), ['getBlockByNumber', 'getBlockByNumber']);
+});
+
+test('the app opens one bounded journal and serves retained evidence after an off restart', async t => {
+  const app = await evidenceApp(t), { h } = app;
+  const w = await claimEvidence(app), other = await claimEvidence(app, { nonce: 2 });
+  assert.equal((await w.put(w.first)).stored, true);
+  await app.restart(false);
+  const { clientJournal: journal, clientJournalOpens } = h.app.services;
+  assert.equal(clientJournalOpens, 1);
+  const budget = AGREEMENT_CREATE_JOURNAL_MAX_BYTES + AGREEMENT_CREATE_FINISH_HEADROOM_BYTES;
+  await journal.put('exact', 'a'.repeat(budget - 2));
+  assert.equal(await journal.get('exact'), 'a'.repeat(budget - 2));
+  await assert.rejects(journal.put('large', 'a'.repeat(budget - 1)), { code: 'journal-capacity' });
+  assert.equal(await journal.get('large'), undefined);
+  const body = { op: 'get', lane: w.lane };
+  assert.equal((await w.send('journal', body, '')).status, 404);
+  assert.equal((await w.send('journal', { ...body, token: 'wrong' })).status, 404);
+  assert.deepEqual(await w.get(), { status: 200, record: w.first });
+  assert.equal((await w.put(w.accepted)).stored, true);
+  assert.deepEqual(await journal.get(w.key), w.pending);
+  assert.equal((await w.result()).count, 1);
+  assert.equal((await other.put(other.first)).error, 'sdk_purchases_off');
+  assert.deepEqual(other.events(), []);
+  assert.equal((await fetch(h.origin + '/portal/assets/agreement-create-limits.mjs')).status, 200);
+  h.app.db.prepare('DELETE FROM wallets WHERE address = ?').run(w.address);
+  assert.equal((await w.get()).status, 404);
+  const config = h.config;
+  journal.close();
+  rmSync(journal.path);
+  await assert.rejects(createApp({ config }), { code: 'journal-absent' });
+  assert.ok(!readdirSync(config.dataDir).includes('wallet-journal.sqlite'));
+});
+
+test('the evidence router uses the seven switch-on ports and the passive reader without refreshing expiry', async t => {
+  const calls = [];
+  const namespace = { createPurchaseEvidenceRecorder(options) { calls.push(options); return createPurchaseEvidenceRecorder(options); } };
+  for (const recorder of [namespace, null]) {
+    const app = await evidenceApp(t, recorder), { h, ports } = app;
+    const { switchOn, purchases, chain, clientJournal: journal, clientJournalOpens, ops } = h.app.services;
+    assert.equal(clientJournalOpens, 1);
+    assert.equal(switchOn.createSwitchOnEvidencePorts({ journal }), ports);
+    assert.deepEqual(Object.keys(ports).sort(), ['chain', 'delivery', 'journal', 'purchases', 'readPurchase', 'recorder', 'starts']);
+    for (const [name, value] of Object.entries({ journal, purchases, chain, delivery: switchOn.delivery, starts: switchOn.starts })) assert.equal(ports[name], value);
+    assert.equal(calls.length, 1);
+    if (recorder) assert.equal(calls[0].journal, journal);
+    else assert.equal(ports.recorder, null);
+    const w = await claimEvidence(app);
+    assert.equal((await w.put(w.first)).stored, true);
+    h.app.db.prepare("UPDATE operations SET handoff_expires_at = 'expired' WHERE id = ?").run(w.id);
+    const before = ops.get('buyer', w.id), events = w.events();
+    assert.deepEqual(ports.readPurchase(w.id, w.token), before);
+    assert.deepEqual((await w.get()).record, w.first);
+    assert.deepEqual(await journal.get(w.key), w.first);
+    if (recorder) {
+      assert.equal((await w.result()).count, 1);
+      assert.equal((await ports.recorder.resultHistory(w.jobId)).length, 1);
+    } else {
+      for (const on of [true, false]) {
+        if (!on) await app.restart(false);
+        assert.equal((await w.send('result', w.report, '')).status, 404);
+        assert.deepEqual(await w.result(), { status: 503, error: 'not_configured', message: 'sdk_part_missing: P19r createPurchaseEvidenceRecorder' });
+      }
+    }
+    assert.deepEqual(h.app.services.ops.get('buyer', w.id), before);
+    assert.deepEqual(w.events(), events);
+  }
+});
+
+test("the off app's retire route reads the account nonce once per authenticated never-signed request through the pinned public reader bound to the retained request, and any failure leaves the retirement pending", async t => {
+  const identity = 'c1'.repeat(32), node = retirementNodeDouble({ identity, nonce: 8 });
+  const config = { chain: { rpcUrl: 'https://node.test/', network: 'testnet', timeoutMs: 1000 } };
+  const app = await evidenceApp(t, undefined, { config, fetchImpl: node });
+  const options = { network: 'testnet', chainIdentity: identity, nonce: 7 };
+  const first = await claimEvidence(app, options);
+  const second = await claimEvidence(app, { ...options, nonce: 6 });
+  const devnet = await claimEvidence(app, { ...options, network: 'devnet', nonce: 5 });
+  const failures = [{ identity: 'de'.repeat(32) }, { simulated: true }, { throws: true }, { status500: true },
+    { nonce: -1 }, { nonce: '8' }, { nonce: 7 }];
+  const cases = [];
+  for (const [index, fault] of failures.entries()) {
+    const jobId = String(index + 10).padStart(26, '0');
+    cases.push({ fault, w: await claimEvidence(app, { ...options, jobId }) });
+  }
+  await app.restart(false);
+  assert.deepEqual(node.calls, []);
+  const body = { hash: null, history: [] };
+  const retire = w => w.send('retire', body);
+  assert.equal((await first.send('retire', { ...body, token: 'wrong' })).status, 404);
+  assert.equal((await first.send('retire', body, second.capability)).status, 404);
+  const db = app.h.app.db;
+  db.exec('SAVEPOINT owner');
+  db.prepare('DELETE FROM wallets WHERE address = ?').run(first.address);
+  assert.equal((await retire(first)).status, 404);
+  db.exec('ROLLBACK TO owner; RELEASE owner');
+  assert.deepEqual(node.calls, []);
+  assert.deepEqual(first.events(), []);
+  for (const w of [first, second]) {
+    const answer = await retire(w);
+    assert.deepEqual(node.calls.splice(0), [{ message: 'getBlockByNumber', data: { blockNumber: 0 } },
+      { message: 'getAddressNonce', data: { address: w.address } }]);
+    assert.deepEqual(answer, { status: 200, retirement: { state: 'retired' } });
+  }
+  async function checkPending(w) {
+    assert.deepEqual(await retire(w), { status: 200, retirement: { state: 'pending-retirement' } });
+    assert.deepEqual(w.events().map(({ kind, state }) => [kind, state]), [['retirement', 'pending']]);
+  }
+  for (const { fault, w } of cases) {
+    Object.assign(node, { identity, nonce: 8, simulated: false, throws: false, status500: false }, fault);
+    await checkPending(w);
+    assert.equal(node.calls[0].message, 'getBlockByNumber');
+    node.calls.length = 0;
+  }
+  node.nonce = 8;
+  await checkPending(devnet);
+  config.chain = null;
+  await app.restart(false);
+  await checkPending(cases[0].w);
+  assert.deepEqual(node.calls, []);
 });
