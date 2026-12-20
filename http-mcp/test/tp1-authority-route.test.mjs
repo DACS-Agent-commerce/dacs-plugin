@@ -117,11 +117,45 @@ test('the authority route answers the fixed shape unsigned and same-origin, is r
 
   await t.test('a failing reader answers 409 with its tp1 code, never a 5xx', async (t) => {
     for (const [error, code] of [[coded('tp1_authority_timeout'), 'tp1_authority_timeout'], [coded('tp1_identity_unapproved'), 'tp1_identity_unapproved'],
+      [new NetworkBindingError('identity_mismatch', 'another chain'), 'tp1_identity_unapproved'],
+      [new NetworkBindingError('conflicting_identity', 'two chains'), 'tp1_identity_unapproved'],
       [new TypeError('the node could not be read'), 'tp1_authority_failed'], [coded('transport_mismatch'), 'tp1_authority_failed']]) {
       const answer = await getJson(await authorityRoute(t, async () => { throw error; }));
       assert.deepEqual([answer.status, answer.body], [409, { error: code }]);
     }
   });
+
+  await t.test('a refusal code can fill the response byte budget but cannot exceed it', async (t) => {
+    const full = 'tp1_'.padEnd(4096 - JSON.stringify({ error: '' }).length, 'x');
+    for (const [code, expected] of [[full, full], [`${full}x`, 'tp1_authority_failed']]) {
+      const answer = await getJson(await authorityRoute(t, async () => { throw coded(code); }));
+      assert.equal(answer.status, 409);
+      assert.ok(Buffer.byteLength(answer.text) <= 4096);
+      assert.equal(answer.body.error, expected);
+    }
+  });
+
+  const longCode = `tp1_${'a'.repeat(60)}`;
+  const failures = [
+    ['an array code', coded(['tp1_authority_stale']), 'tp1_authority_failed'],
+    ['an empty code suffix', coded('tp1_'), 'tp1_authority_failed'],
+    ['a long refusal code', coded(longCode), longCode],
+  ];
+  for (const code of ['identity_mismatch', 'conflicting_identity']) {
+    failures.push([`an unrelated ${code}`, Object.assign(new TypeError('read failed'), { code }), 'tp1_authority_failed']);
+  }
+  for (const [name, cause, code] of failures) {
+    const reject = async () => { throw cause; };
+    await t.test(`the route classifies ${name}`, async (t) => {
+      const answer = await getJson(await authorityRoute(t, reject));
+      assert.deepEqual([answer.status, answer.body], [409, { error: code }]);
+    });
+    await t.test(`the process reader classifies ${name} and keeps the cause`, async () => {
+      const readAuthority = createTp1ProcessReader({ observer: { observe: reject }, record: TP1_APPROVED_IDENTITY_RECORD,
+        recordDigest: TP1_IDENTITY_RECORD_DIGEST, now: () => NOW_MS });
+      await assert.rejects(readAuthority(), (error) => error.code === code && error.cause === cause);
+    });
+  }
 
   await t.test('the process reader answers the record, the observed chain identity, the digest and the time before its read', async () => {
     const clock = testClock(NOW_MS);
