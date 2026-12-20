@@ -21,7 +21,7 @@ const PAGE_ORIGIN = /^https?:\/\/[^/?#@]+$/;
 const fixtureOfApproved = new WeakMap();
 
 /** Returns the server's TP-1 code or tp1_authority_failed for a missing or malformed value, without coercion. */
-export const tp1RefusalCode = (code) => typeof code === 'string' && /^tp1_[a-z0-9_]+$/.test(code) ? code : 'tp1_authority_failed';
+const tp1RefusalCode = (code) => typeof code === 'string' && /^tp1_[a-z0-9_]+$/.test(code) ? code : 'tp1_authority_failed';
 
 /** A pin refusal: `code` is a tp1_* code and the message is TP1_PIN_REFUSAL_MESSAGE; `cause`, when given, stays on the error only. */
 export class Tp1PinError extends Error {
