@@ -74,6 +74,10 @@ async function tp1World(t, { changes = {}, beforeSession = () => {}, createSessi
     binding: { bind: () => ({ binding: BINDING }), signature: () => ({ leaseId: 'lease-1', binding: BINDING }), broadcast: () => ({ binding: BINDING }), release: () => ({}), readback: () => ({ disposition: 'pending' }) } };
   const pageFetch = globalThis.fetch;
   globalThis.fetch = async (input, init = {}) => {
+    if (input === '/portal/api/stop-state' && init.method === 'POST' && world.stop) {
+      log.push('stop');
+      return world.stop();
+    }
     const url = new URL(input instanceof Request ? input.url : String(input));
     if (url.origin === origin && url.pathname === AUTHORITY_PATH) {
       log.push('authority');
@@ -107,7 +111,7 @@ async function tp1World(t, { changes = {}, beforeSession = () => {}, createSessi
   world.count = (event) => log.filter((e) => e === event).length;
   world.send = () => world.session.request({ method: 'sendTransaction', params: [{ content: { type: 'native', from: world.address, to: PAYEE, amount: AMOUNT_OS,
     nonce: chain.nonceOf(world.address) + 1, data: ['native', { nativeOperation: 'send', args: [PAYEE, AMOUNT_OS] }] }, signature: null, hash: '', status: '', blockNumber: null }] });
-  world.sign = () => world.session.request({ method: 'sign', params: ['log in to the portal'] });
+  world.sign = (message = 'log in to the portal') => world.session.request({ method: 'sign', params: [message] });
   return world;
 }
 
@@ -172,6 +176,7 @@ test('a mainnet-labelled record, an unapproved self-made record and a refused ch
   const refusedChain = TP1_REFUSED_FIXTURE_CHAIN_IDENTITIES.find((id) => id !== chainIdentity);
   const rows = [
     ['a mainnet-labelled record', { network: 'demos-mainnet' }, 'tp1_identity_unapproved'],
+    ['one key named chainIdentity,network', { chainIdentity: undefined, network: undefined, 'chainIdentity,network': network }, 'tp1_profile_malformed'],
     ['a self-made record', { chainIdentity: OTHER_CHAIN, pinVersion: 'self-made/1' }, 'tp1_identity_unapproved'],
     ['a refused chain', { chainIdentity: refusedChain }, refusedChain === DACS_STORAGE_ANCHOR_CHAIN_IDENTITY ? 'tp1_identity_fixture' : 'tp1_identity_unapproved'],
   ];
@@ -313,6 +318,37 @@ test('an authority answer that is late, oversized, not JSON, missing a member, u
     assert.equal(world.count('authority'), 2, 'the late answer installed nothing');
     assert.equal(world.count('message'), 0);
   });
+  const longCode = `tp1_${'a'.repeat(60)}`;
+  for (const [name, answer, code] of [
+    ['one key named chainIdentity,network', () => json(authorityAnswer({ chainIdentity: undefined, network: undefined, 'chainIdentity,network': network })), 'tp1_authority_failed'],
+    ['a fixture identity with an invalid time', () => json(authorityAnswer({ chainIdentity: DACS_STORAGE_ANCHOR_CHAIN_IDENTITY, observedAt: null })), 'tp1_identity_fixture'],
+    ['the approved identity with an invalid time', () => json(authorityAnswer({ observedAt: null })), 'tp1_authority_failed'],
+    ['an array as the error code', () => json({ error: ['tp1_authority_stale'] }, 409), 'tp1_authority_failed'],
+    ['an empty code suffix', () => json({ error: 'tp1_' }, 409), 'tp1_authority_failed'],
+    ['a long server refusal code', () => json({ error: longCode }, 409), longCode],
+  ]) {
+    await t.test(`${name} refuses the signature and permits a fresh read`, async (t) => {
+      const world = await tp1World(t);
+      world.authority = answer;
+      assert.deepEqual(await world.sign(), refused(code));
+      assert.equal(world.count('authority'), 1);
+      nothingSignedOrRelayed(world);
+
+      world.authority = () => json(authorityAnswer());
+      const retry = await world.sign();
+      assert.equal(retry.success, false);
+      assert.equal(retry.error.code, 'tp1_effect_context_required');
+      assert.equal(world.count('authority'), 2);
+      nothingSignedOrRelayed(world);
+
+      world.stop = () => json({ stopped: false });
+      const login = `${new URL(world.origin).host} requests a DACS wallet signature\n\nLogin\n\norigin: ${world.origin}\npurpose: account-login\naddress: ${world.address}`;
+      assert.equal((await world.sign(login)).success, true);
+      assert.equal(world.count('authority'), 3);
+      assert.deepEqual(world.inits.map(({ method }) => method), ['GET', 'GET', 'GET']);
+      assert.deepEqual(world.log, ['authority', 'authority', 'stop', 'approve', 'message', 'authority', 'stop']);
+    });
+  }
   const rows = [
     ['4,097 bytes', () => json(JSON.stringify(authorityAnswer()).padEnd(4097)), 'tp1_authority_failed'],
     ['malformed JSON', () => json('{"profile":'), 'tp1_authority_failed'],
