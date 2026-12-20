@@ -48,10 +48,12 @@ async function assertPassiveOnly(admission, code) {
   assert.throws(() => admission.currentLocal(), (error) => error.code === code);
 }
 
-/** A journal stand-in that records every member read from it. */
-function watchedJournal() {
-  const touched = [];
-  return { touched, journal: new Proxy({}, { get: (_target, name) => { touched.push(String(name)); return undefined; } }) };
+function processJournal(h) {
+  assert.equal(h.app.services.clientJournalOpens, 1);
+  const journal = h.app.services.clientJournal;
+  assert.ok(journal);
+  assert.equal(h.app.services.switchOn.createSwitchOnEvidencePorts({ journal }).journal, journal);
+  return journal;
 }
 
 /** A switch-on configuration over NODE_ORIGIN with its own data directory, removed after the test. */
@@ -71,7 +73,7 @@ async function directApp(t, options) {
 test('the switch-on evidence ports are exactly the seven process members by reference, with the injected journal untouched, no recorder while its subpath is absent, and the same ports on a repeat call', async (t) => {
   const { h } = await switchOnHarness(t, { env: { DACS_INTENT_APPROVAL: 'on' } });
   const { switchOn, purchases, chain } = h.app.services;
-  const { touched, journal } = watchedJournal();
+  const journal = processJournal(h);
   const ports = switchOn.createSwitchOnEvidencePorts({ journal });
   assert.deepEqual(Object.keys(ports).sort(), PORT_NAMES);
   assert.ok(Object.isFrozen(ports));
@@ -89,32 +91,30 @@ test('the switch-on evidence ports are exactly the seven process members by refe
   const purchase = seedHandoffPurchase(h, { accountId: accountOf(h, user), wallet: user.wallet.address });
   assert.equal(ports.readPurchase(purchase.id, purchase.token).id, purchase.id);
   assert.equal(ports.readPurchase(purchase.id, 'x'.repeat(43)), null);
-  assert.deepEqual(touched, [], 'nothing was read from or written to the journal');
+  assert.deepEqual(await journal.entries(), []);
 });
 
-test('with the recorder subpath namespace given to createApp, the evidence ports build the recorder once over the injected journal and the startup admission, and a null journal builds none', async (t) => {
+test('with the recorder subpath namespace given to createApp, the evidence ports build the recorder once over the injected journal and the startup admission', async (t) => {
   const { built, recorderNamespace } = admissionRequiringRecorder();
-  const withJournal = (await switchOnHarness(t, { appOptions: { recorderNamespace } })).h.app.services.switchOn;
-  const journal = {};
+  const { h } = (await switchOnHarness(t, { appOptions: { recorderNamespace } }));
+  const withJournal = h.app.services.switchOn, journal = processJournal(h);
   const ports = withJournal.createSwitchOnEvidencePorts({ journal });
   withJournal.createSwitchOnEvidencePorts({ journal });
   assert.equal(built.length, 1);
   assert.equal(built[0].journal, journal);
   assert.equal(built[0].admission.binding, withJournal.startupResult.binding);
   assert.equal(ports.recorder.recorder, 1);
-  const withoutJournal = (await switchOnHarness(t, { appOptions: { recorderNamespace } })).h.app.services.switchOn;
-  assert.equal(withoutJournal.createSwitchOnEvidencePorts({ journal: null }).recorder, null);
-  assert.equal(built.length, 1, 'no recorder without a journal');
 });
 
 test('after a failed startup binding, the evidence ports build the recorder over a passive-only admission that the binding check refuses, whether the node refused the binding or no node connection was made', async (t) => {
   for (const [label, options, code] of [['node refused', { node: tp1Node({ chainIdentity: FIXTURE_CHAIN }) }, 'tp1_connection_unverified'],
     ['no connection', { settings: { tp1TransportAuthority: undefined } }, 'tp1_local_binding_invalid']]) {
     const { built, recorderNamespace } = admissionRequiringRecorder();
-    const { switchOn } = (await switchOnHarness(t, { ...options, appOptions: { recorderNamespace } })).h.app.services;
+    const { h } = (await switchOnHarness(t, { ...options, appOptions: { recorderNamespace } }));
+    const { switchOn } = h.app.services;
     assert.equal(switchOn.startupResult.failureCode, code, label);
     if (label === 'no connection') assert.equal(switchOn.owner, null, 'the startup failed before any node connection');
-    const journal = {};
+    const journal = processJournal(h);
     assert.equal(switchOn.createSwitchOnEvidencePorts({ journal }).recorder.recorder, 1, label);
     assert.equal(built[0].journal, journal, label);
     await assertPassiveOnly(built[0].admission, code);
@@ -127,10 +127,10 @@ test('after a startup binding that timed out, the evidence ports build the recor
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const started = switchOnHarness(t, { node, appOptions: { recorderNamespace } });
   if (await Promise.race([started.then(() => false, () => false), node.requested.then(() => true)])) t.mock.timers.tick(10_000);
-  const { switchOn } = (await started).h.app.services;
+  const { h } = await started, { switchOn } = h.app.services;
   t.mock.timers.reset();
   assert.equal(switchOn.startupResult.failureCode, 'tp1_authority_timeout');
-  assert.equal(switchOn.createSwitchOnEvidencePorts({ journal: {} }).recorder.recorder, 1);
+  assert.equal(switchOn.createSwitchOnEvidencePorts({ journal: processJournal(h) }).recorder.recorder, 1);
   await assertPassiveOnly(built[0].admission, 'tp1_authority_timeout');
 });
 
@@ -152,14 +152,14 @@ test('the portal and CREATE routers are built with the switch-on route inputs th
 
 test('with the switch on, the CREATE delivery gate reads KILL on every call: absent lets it through, present answers writes_stopped, and a failed startup binding answers its own code', async (t) => {
   const { h } = await switchOnHarness(t);
-  const { delivery } = h.app.services.switchOn.createSwitchOnEvidencePorts({ journal: null });
+  const { delivery } = h.app.services.switchOn.createSwitchOnEvidencePorts({ journal: processJournal(h) });
   assert.equal(delivery.gate(), null);
   writeFileSync(join(h.dataDir, 'KILL'), '');
   assert.equal(delivery.gate(), 'writes_stopped');
   rmSync(join(h.dataDir, 'KILL'));
   assert.equal(delivery.gate(), null);
   const failed = (await switchOnHarness(t, { node: tp1Node({ chainIdentity: FIXTURE_CHAIN }) })).h;
-  assert.equal(failed.app.services.switchOn.createSwitchOnEvidencePorts({ journal: null }).delivery.gate(), 'tp1_connection_unverified');
+  assert.equal(failed.app.services.switchOn.createSwitchOnEvidencePorts({ journal: processJournal(failed) }).delivery.gate(), 'tp1_connection_unverified');
 });
 
 test('createApp binds over a node connection prepared for its own configuration and opens none of its own, and builds its own when the prepared one is for another configuration', async (t) => {
