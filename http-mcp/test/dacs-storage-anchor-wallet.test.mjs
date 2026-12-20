@@ -219,6 +219,12 @@ test("the refreshed wallet's largest supported issued records are kept exactly b
     for (const { lane, text, retained } of writes) {
       assert.equal(JSON.stringify(retained), text);
       assert.equal(lane, retained.lane);
+      // Both shapes pay 3 DEM for storage, 1 for gas and two maximum safe integer fees.
+      assert.deepEqual(retained.approved.debit, {
+        storageFeeOs: '3000000000', gasOs: '1000000000',
+        networkFeeOs: '9007199254740991000000000', rpcFeeOs: '9007199254740991000000000',
+        additionalFeeOs: '0', totalOs: '18014398509481986000000000',
+      });
       const bodyBytes = encodedBytes({ token: 'x'.repeat(43), op: 'put', lane, record: retained });
       assert.equal(bodyBytes, Buffer.byteLength(text) + wrapper);
       assert.ok(bodyBytes <= maximum);
