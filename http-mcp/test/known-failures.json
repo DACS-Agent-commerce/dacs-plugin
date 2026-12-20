@@ -50,55 +50,6 @@
   },
   {
     "file": "test/dacs-storage-anchor-wallet.test.mjs",
-    "test": "actual signer alterations cannot issue a payload with hidden debit, storage edit, signature, fees or network changes > extra debit",
-    "reason": "Imports a changed copy of the shipped wallet from a data: URL, which cannot resolve the wallet's relative ./tx-signature.mjs import. Card P55a ports or retires this test.",
-    "class": "main-defect",
-    "expect": "the SDK could not sign the anchor; nothing was sent\n+ actual - expected\n\n+ 'sdk_error'\n- 'payload_mismatch'\n"
-  },
-  {
-    "file": "test/dacs-storage-anchor-wallet.test.mjs",
-    "test": "actual signer alterations cannot issue a payload with hidden debit, storage edit, signature, fees or network changes > rollback",
-    "reason": "Imports a changed copy of the shipped wallet from a data: URL, which cannot resolve the wallet's relative ./tx-signature.mjs import. Card P55a ports or retires this test.",
-    "class": "main-defect",
-    "expect": "the SDK could not sign the anchor; nothing was sent\n+ actual - expected\n\n+ 'sdk_error'\n- 'payload_mismatch'\n"
-  },
-  {
-    "file": "test/dacs-storage-anchor-wallet.test.mjs",
-    "test": "actual signer alterations cannot issue a payload with hidden debit, storage edit, signature, fees or network changes > storage edit",
-    "reason": "Imports a changed copy of the shipped wallet from a data: URL, which cannot resolve the wallet's relative ./tx-signature.mjs import. Card P55a ports or retires this test.",
-    "class": "main-defect",
-    "expect": "the SDK could not sign the anchor; nothing was sent\n+ actual - expected\n\n+ 'sdk_error'\n- 'payload_mismatch'\n"
-  },
-  {
-    "file": "test/dacs-storage-anchor-wallet.test.mjs",
-    "test": "actual signer alterations cannot issue a payload with hidden debit, storage edit, signature, fees or network changes > hidden fee",
-    "reason": "Imports a changed copy of the shipped wallet from a data: URL, which cannot resolve the wallet's relative ./tx-signature.mjs import. Card P55a ports or retires this test.",
-    "class": "main-defect",
-    "expect": "the SDK could not sign the anchor; nothing was sent\n+ actual - expected\n\n+ 'sdk_error'\n- 'payload_mismatch'\n"
-  },
-  {
-    "file": "test/dacs-storage-anchor-wallet.test.mjs",
-    "test": "actual signer alterations cannot issue a payload with hidden debit, storage edit, signature, fees or network changes > network",
-    "reason": "Imports a changed copy of the shipped wallet from a data: URL, which cannot resolve the wallet's relative ./tx-signature.mjs import. Card P55a ports or retires this test.",
-    "class": "main-defect",
-    "expect": "the SDK could not sign the anchor; nothing was sent\n+ actual - expected\n\n+ 'sdk_error'\n- 'payload_mismatch'\n"
-  },
-  {
-    "file": "test/dacs-storage-anchor-wallet.test.mjs",
-    "test": "actual signer alterations cannot issue a payload with hidden debit, storage edit, signature, fees or network changes > nonce",
-    "reason": "Imports a changed copy of the shipped wallet from a data: URL, which cannot resolve the wallet's relative ./tx-signature.mjs import. Card P55a ports or retires this test.",
-    "class": "main-defect",
-    "expect": "the SDK could not sign the anchor; nothing was sent\n+ actual - expected\n\n+ 'sdk_error'\n- 'payload_mismatch'\n"
-  },
-  {
-    "file": "test/dacs-storage-anchor-wallet.test.mjs",
-    "test": "actual signer alterations cannot issue a payload with hidden debit, storage edit, signature, fees or network changes",
-    "reason": "Imports a changed copy of the shipped wallet from a data: URL, which cannot resolve the wallet's relative ./tx-signature.mjs import. Card P55a ports or retires this test.",
-    "class": "main-defect",
-    "expect": "6 subtests failed"
-  },
-  {
-    "file": "test/dacs-storage-anchor-wallet.test.mjs",
     "test": "repeatable guard witnesses retain controls and catch envelope-hash and node-charge guard removal > invalid_params",
     "reason": "Imports a changed copy of the shipped wallet from a data: URL, which cannot resolve the wallet's relative ./tx-signature.mjs import. Card P55a ports or retires this test.",
     "class": "main-defect",

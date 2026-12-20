@@ -308,8 +308,8 @@ wrote to stderr or any line it wrote to stdout all stay failures. When the file
 loads again its entry fails the run as a known failure that now passes, and is
 removed.
 
-`test/known-failures.json` holds 240 entries: 182 carry-over entries, the
-seller-disposition payment-path case and 57 other `main-defect` entries.
+`test/known-failures.json` holds 233 entries: 182 carry-over entries, the
+seller-disposition payment-path case and 50 other `main-defect` entries.
 
 - The seller-disposition case was recorded in the source repository as
   observing 7 CREATEs instead of 5. That entry does not describe this
@@ -331,15 +331,18 @@ numerous.
 The switch-on tests (`test/switch-on-*.test.mjs`, `test/composition-sdk.test.mjs`,
 `test/composition-sessions.test.mjs`) call `createApp` directly with SDK
 purchases on, because they need a scripted node and a hand-built config. The
-node is a double on an `.invalid` origin. The pinned client holds every purchase
-action, so they check the startup binding, the refusals, the buyer sessions and
-the wiring, never an admitted purchase. The pinned client supplies the
+node is a double on an `.invalid` origin. The pinned client admits a verified
+`testnet-tp1` binding and rechecks authority on each action. Purchases default
+to off. With the switch on, a new approval still requires the passive evidence
+reader. The tests check that its absence stops preparation before a purchase
+is stored. The pinned client supplies the
 evidence-recorder subpath; the recorder lookup rows that need a missing or
 broken subpath use a stand-in namespace or a module hook.
 `test/sdk-purchases-bin.test.mjs` runs the installed server bin with the switch
 on over a scripted node on real HTTPS at `127.0.0.2`, trusted through
-`NODE_EXTRA_CA_CERTS`. Tests that need an admitted purchase are listed under
-"Failing tests not covered by the baseline" until a pin admits one.
+`NODE_EXTRA_CA_CERTS`. The Agreement CREATE tests exercise the installed wallet
+bridge separately. A verified receipt alone cannot release a native payment
+that the transport never issued.
 
 ### Tests owned by the P303 cards
 
@@ -399,23 +402,9 @@ package as `@scope/name@version`. A `.` or `..` segment is refused anywhere in
 - `test/embedded-wallet-contract.test.mjs` — loopback transactionTransport lifecycle: real bundled SDK sends once, then lock removes authority [loopback-simulated] — P41a2a — DACS-Agent-commerce/dacs-plugin#322
 - `test/portal-delivery-evidence-label.test.mjs` — "Delivered" claims only the verified report, and delivery evidence is shown separately for every server state — P53c2 — DACS-Agent-commerce/dacs-plugin#325
 - `test/overnight-package.test.mjs` — source -> reproducible npm tarball -> clean install -> documented `npx dacs-chatgpt-plugin` cold start, HTTP + MCP, Ctrl-C; bin-shim restart, SIGTERM — P42aa — DACS-Agent-commerce/dacs-plugin#326
-- `test/agreement-create-delivery.test.mjs` — a later CREATE on the same wallet after app retirement still refuses wallet-fenced with the client journal unchanged — P41d4r — DACS-Agent-commerce/dacs-plugin#434
-- `test/agreement-create-delivery.test.mjs` — the wallet-request seam records the delivery and returns outcome_unknown at once, and Agreement submission through the installed client resolves to the queued pending operation and its delivery id while every challenge and claim call is withheld — P41d — DACS-Agent-commerce/dacs-plugin#434
-- `test/agreement-create-delivery.test.mjs` — after submission has resolved, the same delivery is claimed sequentially through the installed client, and a later explicit recheck reconciles it by readback with exactly one delivery — P41d — DACS-Agent-commerce/dacs-plugin#434
-- `test/agreement-create-delivery.test.mjs` — a second buyer on one protocol object is refused by the client — P41d — DACS-Agent-commerce/dacs-plugin#434
-- `test/agreement-create-delivery.test.mjs` — a kill between the client handoff commit and the delivery commit leaves no delivery, reissues no handoff, and the purchase stays read-back-only — P41d — DACS-Agent-commerce/dacs-plugin#434
 - `test/purchase-readback-cache.test.mjs` — config enables purchase reuse only with 1, default off — P46 — DACS-Agent-commerce/dacs-plugin#323
 - `test/mcp-resource-contract.test.mjs` — widget host expects the served GitHub signals resource URI — P46 — DACS-Agent-commerce/dacs-plugin#324
 - `test/purchase-receipt-sdk.test.mjs` — a stored receipt the SDK's readable-receipt check rejects (missing version, writer or evidence; malformed member) exports no anchor state, block or transaction, and an indeterminate receipt exports its preserved receipt hash only and is never shown as the current state — P41c1r — DACS-Agent-commerce/dacs-plugin#322
-- `test/agreement-create-evidence.test.mjs` — through the installed client's public bridge and the real store, both browser stages, the client's recheck and its receipt transition reach payment eligibility, and readback and a restart then show the exact lane mapping, the current-record projection and a history holding both browser records, and a second delivery in the same lane starts over that released record, projects its own stages and completes the same way — P41d4r — DACS-Agent-commerce/dacs-plugin#434
-- `test/agreement-create-evidence.test.mjs` — the same flow with the browser's answer lost, and with effect authority ended after broadcast-started, keeps journal access and completes the client's transition with no further effect — P41d4r — DACS-Agent-commerce/dacs-plugin#434
-- `test/agreement-create-evidence.test.mjs` — a submitted wallet result after the accepted CREATE makes the purchase eligible through the admitted client — P41d4r — DACS-Agent-commerce/dacs-plugin#434
-- `test/agreement-create-evidence.test.mjs` — a repeated wallet result after the browser loses its answer changes no count and the admitted client recovers payment eligibility — P41d4r — DACS-Agent-commerce/dacs-plugin#434
-- `test/agreement-create-evidence.test.mjs` — the largest supported Agreement record, with a long schemaUrl and worst-case escaping, fits the journal limit and is retained, the client's finished record for it with its largest admitted anchorReceipt and observation is retained by the same configured journal bound through the real client transition, and a record whose artifact is under 24 KiB but whose envelope is over 64 KiB is retained too — P41d4r — DACS-Agent-commerce/dacs-plugin#434
-- `test/composition-sdk.test.mjs` — after a successful startup binding, an authority reader naming the revision-1 chain makes prepare_purchase reject profile_not_admitted, with the original refusal as its cause and cause code tp1_connection_unverified, and zero seller requests — P41d — DACS-Agent-commerce/dacs-plugin#434
-- `test/composition-sdk.test.mjs` — after a successful startup binding, an authority reader that never answers makes prepare_purchase reject profile_not_admitted with cause code tp1_authority_timeout at 10,000 ms and zero action calls, and a late answer changes nothing — P41d — DACS-Agent-commerce/dacs-plugin#434
-- `test/composition-sdk.test.mjs` — after a successful startup binding, a closed owner connection makes prepare_purchase reject profile_not_admitted with cause code transport_closed and zero seller requests and zero action calls — P41d — DACS-Agent-commerce/dacs-plugin#434
-- `test/start-listing-verified.test.mjs` — with the switch on, the Start response for a verified Listing carries exactly the verified bytes — P41d — DACS-Agent-commerce/dacs-plugin#434
 - `test/portal-auto-assets.test.mjs` — auto-advance config defaults off, rejects typos, and matches its deployment contract entry — P46 — DACS-Agent-commerce/dacs-plugin#323
 - `test/showcase-walkthrough.test.mjs` — switch: default off, strict off/on, env contract and example — P46 — DACS-Agent-commerce/dacs-plugin#323
 - `test/wallet-extension-probe-routes.test.mjs` — probe switch requires exactly 1, stays off by default, and its contract entry matches config — P46 — DACS-Agent-commerce/dacs-plugin#323

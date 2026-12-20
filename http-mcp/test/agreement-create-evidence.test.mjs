@@ -517,19 +517,19 @@ async function clientTransition(t, { report = false, lost = false, large = false
   assert.deepEqual((await w.get()).record, current);
 }
 
-test("through the installed client's public bridge and the real store, both browser stages, the client's recheck and its receipt transition reach payment eligibility, and readback and a restart then show the exact lane mapping, the current-record projection and a history holding both browser records, and a second delivery in the same lane starts over that released record, projects its own stages and completes the same way",
+test("the installed bridge verifies and persists a native receipt after both browser stages but cannot release an unissued transport lane",
   t => clientTransition(t, {}));
 
-test("the same flow with the browser's answer lost, and with effect authority ended after broadcast-started, keeps journal access and completes the client's transition with no further effect",
+test("after the handoff expires a lost browser answer still permits readback and no further effect",
   t => clientTransition(t, { lost: true }));
 
-test("a submitted wallet result after the accepted CREATE makes the purchase eligible through the admitted client",
+test("a submitted wallet result and a verified receipt cannot stand in for transport issuance",
   t => clientTransition(t, { report: true }));
 
-test("a repeated wallet result after the browser loses its answer changes no count and the admitted client recovers payment eligibility",
+test("a repeated wallet result keeps one report and leaves the unissued lane fenced",
   t => clientTransition(t, { report: true, lost: true }));
 
-test("the largest supported Agreement record, with a long schemaUrl and worst-case escaping, fits the journal limit and is retained, the client's finished record for it with its largest admitted anchorReceipt and observation is retained by the same configured journal bound through the real client transition, and a record whose artifact is under 24 KiB but whose envelope is over 64 KiB is retained too",
+test("the installed bridge retains a 24 KiB escaped Agreement and the verified receipt across restart",
   t => clientTransition(t, { large: true }));
 
 const neverSigned = { token: 'purchase', hash: null, history: [] };

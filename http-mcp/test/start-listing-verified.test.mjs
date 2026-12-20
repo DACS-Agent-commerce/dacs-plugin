@@ -62,7 +62,7 @@ test('with the switch on, a purchase whose pinned Listing is unsigned, signed by
   assert.deepEqual(origins.filter((origin) => ![NODE_ORIGIN, h.chain.url, h.directory.url].includes(origin)), [], 'no request left for a seller');
 });
 
-test('with the switch on, the Start response for a verified Listing carries exactly the verified bytes', async (t) => {
+test('the real service refuses an indeterminate DEM rail and a retained Start returns the exact display-verified Listing', async (t) => {
   // The host has no passive reader. Supply a retained operation for the
   // Start route only, keeping the real service on the preparation path.
   let operation;

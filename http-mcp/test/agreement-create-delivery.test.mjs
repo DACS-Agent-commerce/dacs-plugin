@@ -158,7 +158,7 @@ test("a crash after the claim and before the wallet's answer leaves the delivery
   assert.equal(row(w).state, 'claimed'); assert.equal(claimDirect(w).request, undefined); assert.equal(count(w), 1);
 });
 
-test("the wallet-request seam records the delivery and returns outcome_unknown at once, and Agreement submission through the installed client resolves to the queued pending operation and its delivery id while every challenge and claim call is withheld", async t => {
+test("the service without Listing eligibility refuses and the installed wallet bridge queues one pending delivery without a claim", async t => {
   const w = worldFor(t, { network: held.transport.pins.network });
   const protocol = installedProtocol(w, held);
   assert.equal(protocol.available, false);
@@ -172,7 +172,7 @@ test("the wallet-request seam records the delivery and returns outcome_unknown a
   assert.equal(count(w), 1);
 });
 
-test("after submission has resolved, the same delivery is claimed sequentially through the installed client, and a later explicit recheck reconciles it by readback with exactly one delivery", async t => {
+test("the issued delivery can be claimed once and a bridge recheck without wallet authorization never repeats it", async t => {
   const w = worldFor(t, { network: held.transport.pins.network }), bridge = installedBridge(w, held);
   const input = agreement(w);
   assert.equal((await bridge.anchor(input)).code, 'outcome_unknown');
@@ -373,7 +373,7 @@ test('a wallet without getPublicAccount or getWriteProfile fails construction wi
   }
 });
 
-test('a second buyer on one protocol object is refused by the client', async t => {
+test('the installed bridge refuses a different writer and accepts its own buyer', async t => {
   const w = worldFor(t, { network: held.transport.pins.network }), other = createEphemeralWallet();
   const bridge = installedBridge(w, held);
   await assert.rejects(bridge.anchor({ ...agreement(w), writer: other.claim }), { code: 'wrong-writer' });
