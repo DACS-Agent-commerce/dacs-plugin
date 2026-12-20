@@ -548,9 +548,9 @@ test('a saved unknown or unmatched confirmation refuses recovery without changin
 });
 
 test('a later CREATE on the same wallet after app retirement still refuses wallet-fenced with the client journal unchanged', async t => {
-  const w = worldFor(t), { journal } = held;
+  const w = worldFor(t, { network: held.transport.pins.network }), { journal } = held;
   const { pins, transportBinding } = held.transport;
-  const { token, capability, planned, wallet } = await seedNeverSigned(w, { chainIdentity: pins.chainIdentity });
+  const { token, capability, planned, wallet } = await seedNeverSigned(w, { chainIdentity: pins.chainIdentity, network: pins.network });
   // The handoff double queues the app request. Retain the client's unresolved writer alongside it.
   const scope = canonicalize([new URL(pins.endpoint).origin, pins.chainIdentity, transportBinding.bindingId]);
   const writer = w.request.owner, logicalAddress = w.request.logicalAddress;
@@ -569,8 +569,11 @@ test('a later CREATE on the same wallet after app retirement still refuses walle
   w.db.prepare("UPDATE operations SET status = 'agreement_pending', terms = ?, job_id = ?, state = ? WHERE id = 'second'")
     .run(JSON.stringify(terms), terms.protocol.jobId, JSON.stringify(w.load().state));
   const protocol = installedProtocol(w, held, w.delivery.walletFactoryFor('second'));
+  const bridge = installedBridge(w, held, 'second');
   try {
-    await assert.rejects(clientAction(() => protocol.submitAgreement(w.load('second'))), error => {
+    await assert.rejects(clientAction(() => protocol.submitAgreement(w.load('second'))), { code: 'dacs_protocol_unavailable' });
+    await assert.rejects(bridge.anchor({ ...agreement(w), logicalAddress: 'dacs3:agreement:second-job',
+      artifact: { artifactType: 'Agreement', jobId: 'second-job' } }), error => {
       if (error.cause?.code === 'profile_not_admitted') throw error;
       return error.code === 'wallet-fenced';
     });

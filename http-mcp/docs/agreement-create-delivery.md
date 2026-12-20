@@ -40,7 +40,7 @@ JSON array of network, chain identity and address. Browser acceptance stays
 `sr2-readback-pending`. A read or retry repairs an interrupted projection.
 Only authenticated client readback establishes a receipt. Result reports are
 unverified, with room for eight distinct reports per job in the client journal.
-Neither route sends a transaction. The journal body limit is 539606 bytes,
+Neither route sends a transaction. The journal body limit is 539641 bytes,
 with 1754 extra bytes for the finished value. Results allow 64 KiB.
 
 If the journal reports `journal_locked`, inspect `journal.inspectLocks()`.

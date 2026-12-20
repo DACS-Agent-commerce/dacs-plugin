@@ -6,7 +6,7 @@ export const REGISTER_LABELS = Object.freeze({
   L4: 'declaration only; seller cards say "Seller key: self-certified Demos agent key"',
   G1: 'Agreement terms are publicly readable on testnet',
   G2: 'declaration only',
-  G3: 'declaration only',
+  G3: 'The seller writes and signs both Vet records as orchestrator (known testnet gap G3); the buyer-written Vet arrives in N1.',
   G4: 'declaration only',
   G5: 'Delivered · audit record not produced in TP-1',
   G6: 'declaration only',
@@ -30,8 +30,7 @@ const labels = Object.entries(REGISTER_LABELS).map(([id, label]) => `${id}: ${la
 
 /** The first line is also the guidance for interpreting get_purchase_status. */
 export const TP1_INSTRUCTION_LINES = Object.freeze([
-  `TP-1 testnet only. The seller writes both Vet records as orchestrator (G3: ${G3_VET_LABEL}). ` +
-    `Use these register labels to interpret results. They do not say which stages a purchase has reached.\n${labels}`,
+  `TP-1 testnet only. Use these register labels to interpret results. They do not say which stages a purchase has reached.\n${labels}`,
   'search_agents and get_listing are public discovery tools and directory results are hints. Only get_listing verifies a listing through chain readback and the DACS reader.',
   'When purchases are enabled, prepare_purchase binds fixed-price DEM terms on Demos testnet. The user opens the approval link and approves each signature and Agreement CREATE in their wallet. Never approve on their behalf.',
   HELD_PAYMENT_TEXT,

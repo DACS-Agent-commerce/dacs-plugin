@@ -32,7 +32,7 @@ export async function evidenceApp(t, namespace = recorderNamespace, off = {}) {
 }
 
 /** Seeds a claimed delivery through the on descriptor. Returns HTTP methods and independent store reads. */
-export async function claimEvidence({ h, clock, ports }, { nonce = 1, address = BUYER, request, record, network = identity.network,
+export async function claimEvidence({ h, clock, ports }, { nonce = 1, address = BUYER, request, record, issue, network = identity.network,
   jobId = request?.jobId ?? String(nonce).padStart(26, '0'),
   chainIdentity = identity.chainIdentity.replace(/^0x/, '') } = {}) {
   const { db, services: { ops } } = h.app;
@@ -49,7 +49,8 @@ export async function claimEvidence({ h, clock, ports }, { nonce = 1, address = 
   const value = request ?? { ...plan, kind: DEVNET_AGREEMENT_KIND, profile: DEVNET_AGREEMENT_PROFILE, artifactKind: 'Agreement',
     owner: `did:demos:agent:${address.slice(2)}`, jobId, network, transaction: { content: { nonce, chainIdentity } } };
   const wallet = delivery.walletFactoryFor(id)();
-  assert.equal((await wallet.request({ method: 'sendTransaction', params: [value] })).error.code, 'outcome_unknown');
+  if (issue) record = await issue({ id, jobId });
+  else assert.equal((await wallet.request({ method: 'sendTransaction', params: [value] })).error.code, 'outcome_unknown');
   const start = starts.issue(operation, address);
   assert.ok(delivery.bindStart({ operationId: id, start }));
   const claimed = delivery.claim({ operationId: id, start, consume() {}, mintRelay() {} });
@@ -106,7 +107,7 @@ const size = value => Buffer.byteLength(canonicalize(value));
 const digest = value => sha256Hex(canonicalize(value));
 const max = Number.MAX_SAFE_INTEGER;
 const os = value => String(BigInt(value) * 1_000_000_000n);
-function party(role) {
+export function party(role) {
   const { privateKey, publicKey } = generateKeyPairSync('ed25519');
   const hex = publicKey.export({ format: 'der', type: 'spki' }).subarray(-32).toString('hex');
   return { role, address: '0x' + hex, primaryClaim: 'did:demos:agent:' + hex, signBytes: text => sign(null, Buffer.from(text), privateKey) };
@@ -167,12 +168,12 @@ function requestFor(buyer, alternate) {
 // A node double signs the wallet's planned transaction with the four SDK edits.
 // The two fees are safe whole-DEM integers. Their OS values are 25
 // digits, their sum uses 26, gas and three storage chunks each use 10, and additional fee uses 1.
-function signingNode(buyer, nonce) {
+export function signingNode(buyer, nonce, referenceBlock = max) {
   return class {
     connectWallet() {}
     getAddress() { return buyer.address; }
     connect(url) { this.rpc_url = url; }
-    getNetworkInfo() { return { forks: { osDenomination: { activated: true } } }; }
+    getNetworkInfo() { return { forks: { osDenomination: { activated: true }, signatureDomain: { activated: false } } }; }
     nodeCall(method) {
       if (method === 'getAddressNonce') return nonce - 1;
       if (method === 'getNetworkParameters') return { networkFee: max, rpcFee: max };
@@ -183,7 +184,7 @@ function signingNode(buyer, nonce) {
       await this.getNetworkInfo();
       const c = tx.content, variables = c.data[1], sender = c.from;
       const edit = (type, operation, amount) => ({ type, operation, amount, account: sender, isRollback: false, txhash: '' });
-      c.from_ed25519_address = sender; c.amount = '0';
+      c.reference_block = referenceBlock; c.from_ed25519_address = sender; c.amount = '0';
       c.transaction_fee = { network_fee: os(max), rpc_fee: os(max), additional_fee: '0', rpc_address: null };
       c.gcr_edits = [edit('balance', 'remove', os(3)), { type: 'storageProgram', target: c.to, isRollback: false, txhash: '',
         context: { operation: variables.operation, sender, data: { variables, metadata: variables.metadata } } },
