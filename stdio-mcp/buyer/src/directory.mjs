@@ -372,11 +372,7 @@ export function selectSummaryFromSellerHistory(body, args, projectRow) {
   let ambiguous = false;
   for (const raw of body.listings) {
     const summary = projectRow(raw);
-    if (!summary) {
-      if (matchesListing(raw, args)) throw fail('directory_response_invalid');
-      continue;
-    }
-    if (!matchesListing(summary, args)) continue;
+    if (!summary || !matchesListing(summary, args)) continue;
     catalogObservations.push(summary.catalogObservedAt ?? null);
     if (summary.contractProblem) {
       if (!marked || summary.contractProblem < marked.contractProblem) marked = summary;

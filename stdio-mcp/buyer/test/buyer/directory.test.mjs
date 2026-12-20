@@ -9,6 +9,7 @@ import {
 } from './fixtures/directory-duplicates.mjs';
 
 const { createDirectoryClient, fetchDirectoryJson, parseDirectoryOrigin, readCapped, selectSummaryFromSellerHistory } = directory;
+const source = readFileSync(new URL('../../src/directory.mjs', import.meta.url), 'utf8');
 const { projectSummary, projectSeller, normalizeVersion, claimIdentity } = directory;
 const claim = activeRow().seller.primaryClaim;
 const otherClaim = 'did:demos:agent:' + 'ab'.repeat(32);
@@ -344,7 +345,7 @@ test('the Directory module exports only the projection and client interface and 
   assert.equal(projectSummary.length, 1);
   assert.deepEqual(directory.LISTING_ID, /^(?!\.+$)[A-Za-z0-9._~-]{1,128}$/);
   assert.deepEqual(directory.CLAIM, /^did:demos:agent:[0-9a-f]{64}$/);
-  const source = readFileSync(new URL('../../src/directory.mjs', import.meta.url), 'utf8');
+  assert.deepEqual(source.match(/^\s*import\b.*/gm), ["import { isDeepStrictEqual } from 'node:util';"]);
   assert.doesNotMatch(source, /https?:\/\//i);
 });
 
@@ -619,10 +620,36 @@ test('a successful history read without matching id, version and seller reports 
   await assert.rejects(history(rows), refusal('directory_not_found', 'directory_listing_not_found'));
 });
 
-test('a matching row that cannot be projected refuses the history even beside a valid match', async () => {
-  for (const rows of bothOrders(catalogRow(), catalogRow({ contentHash: 'invalid' }))) {
-    await assert.rejects(history(rows), refusal('directory_response_invalid'));
+for (const [reason, fields] of [
+  ['invalid hash', { contentHash: 'invalid' }],
+  ['missing anchor', { anchor: null }],
+  ['invalid status', { status: 'unknown' }],
+  ['noncanonical seller', { seller: { primaryClaim: upperScheme } }],
+]) {
+  const discarded = catalogRow({ ...fields, catalogObservedAt: 1 });
+  test(`findSummary reports no match when the only row cannot be projected (${reason})`, async () => {
+    assert.equal(projectSummary(discarded), null);
+    await assert.rejects(history([discarded]), refusal('directory_not_found', 'directory_listing_not_found'));
+  });
+
+  test(`findSummary keeps only the projected match and its observation in either order (${reason})`, async () => {
+    const valid = catalogRow();
+    for (const rows of bothOrders(valid, discarded)) {
+      assert.deepEqual(await history(rows), { ...projectSummary(valid), catalogObservations: [valid.catalogObservedAt] });
+    }
+  });
+}
+
+test('a discarded row never masks a projected contract problem', async () => {
+  const marked = catalogRow({ transactionReadiness: null });
+  for (const rows of bothOrders(marked, catalogRow({ anchor: null }))) {
+    assert.equal((await history(rows)).contractProblem, 'transaction_readiness_invalid');
   }
+});
+
+test('a discarded row never masks ambiguous projected matches', async () => {
+  const rows = [catalogRow(), revokedReport(), catalogRow({ anchor: null })];
+  await assert.rejects(history(rows), refusal('directory_listing_ambiguous'));
 });
 
 test('seller rethrows HTTP 404 with status and preserves the original network failure', async () => {

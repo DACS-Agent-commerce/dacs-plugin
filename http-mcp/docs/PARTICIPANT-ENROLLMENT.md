@@ -7,8 +7,8 @@ reads the file's entries through `participantImplementations.entriesFor(claim)`,
 and `loadParticipantEnrollment` in `src/sdk/participant-enrollment.mjs` loads
 them.
 
-With `DACS_SDK_PURCHASES` set to `off`, the only value the server accepts today
-(see [SWITCHES.md](SWITCHES.md)), the server does not read the file. The
+With `DACS_SDK_PURCHASES` set to `off`, its default (see
+[SWITCHES.md](SWITCHES.md)), the server does not read the file. The
 switch-on composition loads it once at startup; a file it refuses refuses the
 startup binding with the file's own code, so every purchase action answers
 that code.

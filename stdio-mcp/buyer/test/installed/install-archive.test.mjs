@@ -13,7 +13,7 @@ import {fileURLToPath, pathToFileURL} from 'node:url';
 const CORE = Object.freeze({
   name: '@kynesyslabs/dacs',
   archive: 'kynesyslabs-dacs-0.1.0-alpha.0.tgz',
-  integrity: 'sha512-AbvHSfOVYGvq/hRPF4mjQrehT8KG8IoXZm6f98Y9p0cWDHsp5fh6/b5Q41q042lX3FprIyrc65vKsVVnPLlN1w==',
+  integrity: 'sha512-BIEtkAJkG53JcAlvPQMdBaYAt7KjXM3eIKdZmeo775Xe0h/uOYn3Jv7Ref56BuRONX3neanAgCeNYTgcPequQw==',
 });
 const TAR_TIMEOUT_MS = 60_000;
 const installed = fileURLToPath(new URL(`../../node_modules/${CORE.name}`, import.meta.url));

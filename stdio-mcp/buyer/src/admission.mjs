@@ -383,8 +383,8 @@ async function readBounded(response, endpoint, maxBytes, signal) {
   } finally { signal.removeEventListener('abort', cancel); }
 }
 
-/** Returns a bounded block reader. Refuses invalid endpoints, request policies and RPC replies. */
-export function createTestnetReader({ rpcUrl, fetchImpl = globalThis.fetch, now = () => Date.now(), timeoutMs = READ_TIMEOUT_MS, maxBytes = READ_MAX_BYTES } = {}) {
+/** Returns a bounded block reader using the caller's fetch implementation. */
+export function createTestnetReader({ rpcUrl, fetchImpl, now = () => Date.now(), timeoutMs = READ_TIMEOUT_MS, maxBytes = READ_MAX_BYTES } = {}) {
   const url = canonicalRpcUrl(rpcUrl);
   if (typeof fetchImpl !== 'function') throw Error('rpc_fetch_required');
   if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > READ_TIMEOUT_MS
