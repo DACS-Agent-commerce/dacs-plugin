@@ -34,9 +34,8 @@ const LISTINGS_SHA256 = {
 };
 const REPORT_HTML = uiHtml(uiResources({ reportView: true }).find((r) => r.uri === REPORT_STATUS_RESOURCE_URI));
 const base = { DACS_PUBLIC_ORIGIN: 'https://plugin.example', DACS_OAUTH_COOKIE_KEYS: 'k'.repeat(32) };
-// V2 instructions include unavailable publication and the coming seller kit,
-// followed by the report-view sentence. Identity switches do not alter them.
-const REPORT_INSTRUCTIONS_SHA256 = '9c5cbf2d150a9386d222bff527b96067fe077a4a856609f6f5d74d02e05997b1';
+// TP-1 instructions followed by the report guidance, identical across identity switches.
+const REPORT_INSTRUCTIONS_SHA256 = '84db9b5a3e1f7c3b0bd63326c3063bd324a75d552c8ef82451493df8e9797b16';
 
 async function surface(config) {
   const server = createMcpServerFactory({ config: { publicOrigin: 'https://plugin.example', ...config }, services: { accounts: {}, agents: {} }, logger: { info() {}, error() {} } })();

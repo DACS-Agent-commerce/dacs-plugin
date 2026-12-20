@@ -1,5 +1,5 @@
 // Browser tests that drive a purchase call requireSdkPurchases right before their first purchase step. They boot the
-// app through loadConfig, which still refuses SDK purchases on, so src/app.mjs builds its off composition: listing
+// app through loadConfig with SDK purchases at their default, off, so src/app.mjs builds its off composition: listing
 // verification and every purchase action refuse sdk_purchases_off, and such a test stops here with one fixed line
 // instead of a page timeout, after the steps before it have run. Its test/expected-until-card.json entry names the card that composes purchases again; that card removes
 // the call together with the entry.
