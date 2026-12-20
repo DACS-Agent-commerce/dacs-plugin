@@ -33,14 +33,13 @@ export async function testBrowser(t) {
   return (await launchTestChrome(cleanups)).browser;
 }
 
-// Keep the provider the page actually receives. Record prompts and signer calls
-// separately so a refusal after consent or signing cannot pass as an early one.
-function recordBridge(source) {
-  return source.replace('const ui = await import', `
+// Intent-enabled purchases open the wallet in intent/start.mjs. Both openers
+// receive the transport and provider callback and use the bridge's session factory.
+function recordWalletModule(source) {
+  return source.replace(/^export async function openEmbeddedWallet\(.*\) \{$/m, `$&
     window.transport = transactionTransport;
     const ready = onProviderReady;
-    onProviderReady = (provider) => { window.wallet = provider; ready(provider); };
-    const ui = await import`).replace('return createSdkWalletSession(', `
+    onProviderReady = (provider) => { window.wallet = provider; ready(provider); };`).replace('return createSdkWalletSession(', `
     class RecordingDemos extends Demos {
       async signMessage(message, options) {
         window.events.push(options.raw ? 'auth' : 'sign');
@@ -106,9 +105,9 @@ export async function openPortal(t, browser, { bin, flow = 'purchase', status = 
     if (name.startsWith('/portal/assets/')) {
       const file = name.slice('/portal/assets/'.length);
       if (file === 'portal.js' && reverted) return route.fulfill({ body: reverted, contentType: 'text/javascript' });
-      if (file === 'embedded-wallet-bridge.mjs') {
+      if (file === 'embedded-wallet-bridge.mjs' || file === 'intent/start.mjs') {
         const original = bin ? await (await route.fetch()).text() : await readFile(new URL(file, assets), 'utf8');
-        return route.fulfill({ body: recordBridge(original), contentType: 'text/javascript' });
+        return route.fulfill({ body: recordWalletModule(original), contentType: 'text/javascript' });
       }
       return bin ? route.continue() : route.fulfill({ path: new URL(file, assets).pathname });
     }

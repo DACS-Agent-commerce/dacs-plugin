@@ -75,6 +75,7 @@ test('the enabled bin serves a testnet page that passes all seven announcement m
   t.after(async () => { bin.child.kill(); await bin.closed; await node.close(); });
   assert.ok(await bin.listening, bin.lines.join('\n'));
   const { page, requests } = await openPortal(t, browser, { bin: env.DACS_PUBLIC_ORIGIN });
+  assert.ok(requests.some((r) => r.url.endsWith('/portal/assets/intent/start.mjs') && r.method === 'GET'));
   assert.ok(requests.some((r) => r.url.endsWith('/embedded-wallet/profile') && r.method === 'POST'));
   assert.deepEqual(await page.evaluate(() => window.transport), transport(env.DACS_PUBLIC_ORIGIN));
   const profile = await page.evaluate(() => window.wallet.writeProfile());
