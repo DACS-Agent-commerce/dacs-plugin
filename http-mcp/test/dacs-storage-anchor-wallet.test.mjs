@@ -66,7 +66,7 @@ test('explicit anchor kind: actual SDK signing, independent owner, exact bytes a
     assert.equal(a.exactStorageBytes, canonicalize(op(r).data));
     assert.equal(a.exactCreate, JSON.stringify(JSON.parse(canonicalize(op(r)))));
     assert.equal(a.storageBytes, Buffer.byteLength(a.exactStorageBytes));
-    assert.deepEqual([a.debit.storageFeeDem, a.debit.sdkGasDem, a.debit.networkFeeDem, a.debit.rpcFeeDem, a.debit.additionalFeeDem, a.debit.totalDem, a.debit.totalOs], ['1', '1', '2', '3', '0', '7', '7000000000']);
+    assert.deepEqual([a.debit.storageFeeDem, a.debit.sdkGasDem, a.debit.networkFeeDem, a.debit.rpcFeeDem, a.debit.additionalFeeDem, a.debit.totalDem, a.debit.totalOs, a.debit.transactionFeeOs, a.debit.storageFeeOs], ['1', '1', '2', '3', '0', '7', '7000000000', '6000000000', '1000000000']);
     const rendered = describeRequest(w.approvals[0]);
     for (const exact of [r.logicalAddress, r.owner, r.contentHash, r.envelopeHash, a.exactStorageBytes.replaceAll('"', '\\"'), '7000000000']) assert.ok(rendered.content.includes(exact));
     const signed = w.chain.record.accepted[0];

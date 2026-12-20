@@ -1,0 +1,205 @@
+{
+  "input": {
+    "jobId": "01M5YKPJG0248H248H248H248H",
+    "verifiedListing": {
+      "disposition": "verified",
+      "listing": {
+        "acceptedRails": [
+          {
+            "railId": "demos-native:DEM",
+            "railVersion": 1
+          }
+        ],
+        "buyerRequirement": {
+          "preferredPresentation": "any",
+          "required": [],
+          "requirementVersion": "1"
+        },
+        "dacsVersion": "1",
+        "listingId": "fixture-report",
+        "listingVersion": 1,
+        "offering": {
+          "category": "services.market-report",
+          "deliverable": {
+            "accessModel": "public",
+            "kind": "storage-program",
+            "schemaUrl": "urn:fixture"
+          },
+          "description": "SIMULATED fixture listing for local tests.",
+          "tags": [
+            "fixture"
+          ],
+          "title": "Fixture market report"
+        },
+        "pipeline": [
+          {
+            "kind": "negotiate-fixed-price"
+          },
+          {
+            "kind": "commit-payee-bound-agreement"
+          },
+          {
+            "kind": "pay-dem",
+            "parameters": {
+              "rail": "demos-native:DEM"
+            }
+          },
+          {
+            "kind": "deliver-storage-program"
+          }
+        ],
+        "pricing": {
+          "kind": "fixed",
+          "price": {
+            "amount": "2.5",
+            "currency": "DEM"
+          }
+        },
+        "requiredCapabilities": [
+          "SR-1",
+          "SR-2"
+        ],
+        "seller": {
+          "displayName": "Fixture Seller",
+          "identity": {
+            "bundleVersion": "1",
+            "claims": [
+              {
+                "ref": "did:demos:agent:8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394"
+              }
+            ],
+            "presentation": {
+              "kind": "per-claim",
+              "signatures": [
+                {
+                  "ref": "did:demos:agent:8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394",
+                  "signature": "Dq977eGW-WhFPwHlqozAepvmakm4nVCXDC8LL_XJR3pndeYLpw5eK1QfaiZXwXykxopiP4Bm83TrXQV6QcvhAw"
+                }
+              ]
+            },
+            "presentedAt": 1793016000000,
+            "presentedBy": "did:demos:agent:8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394",
+            "sessionNonce": "1308bcf0e95a37f3a44929774a06807bbca58b5db4568b222cafbc67fca60871"
+          },
+          "publicEndpoint": "https://seller.example/agent"
+        },
+        "terms": {
+          "cancellationPolicy": "pre-commit",
+          "deadlineSecAfterCommit": 3600,
+          "transcriptDisclosurePolicy": "encrypted-anchored-recommended"
+        },
+        "validity": {
+          "notAfter": 1793707200000,
+          "notBefore": 1793102340000
+        },
+        "signature": {
+          "algorithm": "ed25519",
+          "signer": "did:demos:agent:8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394",
+          "value": "lT7ycKfl22eSLGsptZ9EUKqnbZaSR9x3-FnEWeGnWw43zTlwyj1GPHuLDEHDfKcErm_P219BlxbppeHlG9fJAA"
+        }
+      },
+      "pin": {
+        "listingId": "fixture-report",
+        "version": 1,
+        "contentHash": "a1d34a78bcd2d0ccc3b172ed1c2cb446559c40d81593fc63a154ab988bcea741"
+      }
+    },
+    "buyer": {
+      "identityBundle": {
+        "bundleVersion": "1",
+        "presentedBy": "did:demos:agent:8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c",
+        "presentedAt": 1793102400000,
+        "sessionNonce": "db0997a165b9e9971df96386d38734633d906d00e2e898bd41e425a4e5059834",
+        "claims": [
+          {
+            "ref": "did:demos:agent:8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c"
+          }
+        ],
+        "presentation": {
+          "kind": "per-claim",
+          "signatures": [
+            {
+              "ref": "did:demos:agent:8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c",
+              "signature": "RY-eF9ctoIEGPJ5lmrbQf0Gp_dsQoiqD21cu381b2c5W0kYqV1U24pNqwzE3PeePEePYjHmaFnFcm-fswJLBAw"
+            }
+          ]
+        }
+      },
+      "vetRecordRef": {
+        "anchor": {
+          "kind": "storage-program",
+          "locator": "dacs2:composite:01M5YKPJG0248H248H248H248H:did%3Ademos%3Aagent%3A8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c"
+        },
+        "contentHash": "23e42c7b78bf326a6528b310c8bc1a8c1ced254a873fefcb6012b8e0ca89e69c",
+        "signer": "did:demos:agent:8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394"
+      }
+    },
+    "seller": {
+      "identityBundle": {
+        "bundleVersion": "1",
+        "claims": [
+          {
+            "ref": "did:demos:agent:8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394"
+          }
+        ],
+        "presentation": {
+          "kind": "per-claim",
+          "signatures": [
+            {
+              "ref": "did:demos:agent:8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394",
+              "signature": "Dq977eGW-WhFPwHlqozAepvmakm4nVCXDC8LL_XJR3pndeYLpw5eK1QfaiZXwXykxopiP4Bm83TrXQV6QcvhAw"
+            }
+          ]
+        },
+        "presentedAt": 1793016000000,
+        "presentedBy": "did:demos:agent:8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394",
+        "sessionNonce": "1308bcf0e95a37f3a44929774a06807bbca58b5db4568b222cafbc67fca60871"
+      },
+      "vetRecordRef": {
+        "anchor": {
+          "kind": "storage-program",
+          "locator": "dacs2:composite:01M5YKPJG0248H248H248H248H:did%3Ademos%3Aagent%3A8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394"
+        },
+        "contentHash": "d3d2803fd3f6975dd8591d899cfcd2ba7bfc10a5db563f622452343ed10da012",
+        "signer": "did:demos:agent:8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394"
+      }
+    },
+    "selectedRail": {
+      "railId": "demos-native:DEM",
+      "railVersion": 1
+    },
+    "payoutBindings": [
+      {
+        "railId": "demos-native:DEM",
+        "phaseIndex": 2,
+        "payeeAddress": "0x8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394"
+      }
+    ],
+    "generatedAt": 1793102400000
+  },
+  "freshSellerBundle": {
+    "bundleVersion": "1",
+    "presentedBy": "did:demos:agent:8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394",
+    "presentedAt": 1793102400000,
+    "sessionNonce": "6b1150e2d73e1d62a5237a08e83b94aad5e96a7e8930c9c3899715d59b3e90b6",
+    "claims": [
+      {
+        "ref": "did:demos:agent:8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394"
+      }
+    ],
+    "presentation": {
+      "kind": "per-claim",
+      "signatures": [
+        {
+          "ref": "did:demos:agent:8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394",
+          "signature": "nkbm48aKpoq-psk9-vo7vxBAPi48BkcCnCNpOmFIwuwihH_P-C5ntMku1GpFo0NDoemKFR5iusViBIX09MHUBg"
+        }
+      ]
+    }
+  },
+  "wirePin": {
+    "listingId": "tp1-vector-listing",
+    "version": 1,
+    "contentHash": "77647174c3ef5ffc6d2f65c7eacb687efb9be55e7483e4ab8d039fcb74f49441"
+  }
+}

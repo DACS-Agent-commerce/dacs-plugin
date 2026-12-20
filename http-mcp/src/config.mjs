@@ -213,6 +213,7 @@ export function loadConfig(env = process.env, { clientNamespace, recorderNamespa
   // Auto-advance serves purchase pages its own portal.js rewrite and keeps its
   // own wallet-request journal and CREATE action, neither held to a Start.
   if (intentApproval === 'on' && switches.portalAutoAdvance === 'on') throw new ConfigError('DACS_INTENT_APPROVAL=on and DACS_PORTAL_AUTO_ADVANCE=on cannot be enabled together; turn one of them off');
+  if (switches.sdkPurchases === 'on' && intentApproval !== 'on') throw new ConfigError('DACS_SDK_PURCHASES=on requires DACS_INTENT_APPROVAL=on');
 
   // Identity add/remove stays held until real-wallet compatibility, the proof
   // format and the wallet network are established. "simulated-fixture-only"
