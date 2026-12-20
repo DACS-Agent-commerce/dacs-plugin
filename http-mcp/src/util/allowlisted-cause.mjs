@@ -7,3 +7,11 @@ export function allowlistedCause(error) {
   const code = error?.cause?.code;
   return typeof code === 'string' && ADMISSION_CAUSE.test(code) ? code : undefined;
 }
+
+const SELLER_CODE = /^[a-z0-9_]{1,64}$/;
+
+/** Returns a plain seller refusal code, or undefined for other values. */
+export function sellerRefusalCode(error) {
+  const code = error?.code;
+  return typeof code === 'string' && SELLER_CODE.test(code) ? code : undefined;
+}

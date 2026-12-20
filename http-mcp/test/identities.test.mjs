@@ -8,7 +8,7 @@ import { startHarness } from './helpers/harness.mjs';
 import { linkedUser, tool, toolRaw } from './helpers/flows.mjs';
 import { createIdentityService, projectIdentities, IDENTITY_READ_LIMITS } from '../src/identities.mjs';
 import { createDemosChainReader } from '../src/sdk/chain-reader.mjs';
-import { decodeSellerDataEnvelope } from '../src/mcp/seller-content.mjs';
+import { SELLER_DATA_LABEL } from '../src/mcp/seller-content.mjs';
 
 let h;
 before(async () => {
@@ -98,7 +98,8 @@ test('an unavailable chain is a tool error, never a successful empty identity li
       assert.equal(raw.structuredContent, undefined, 'no structured success');
       const body = JSON.parse(raw.content[0].text);
       assert.equal(body.error, 'identity_reads_unavailable');
-      assert.match(decodeSellerDataEnvelope(body.message), /unknown, not empty/);
+      assert.ok(body.message.startsWith(SELLER_DATA_LABEL + '\n<DACS_SELLER_DATA_JSON>\n'));
+      assert.match(body.message, /unknown, not empty/);
       assert.equal(body.details.wallets[0].address, user.wallet.address);
       assert.ok(body.details.wallets[0].error);
     } finally {

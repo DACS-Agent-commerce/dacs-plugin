@@ -199,15 +199,19 @@ test('the starter choices: walkthrough never transacts; live only where live pur
     id: 'live-testnet-purchase', title: 'Make a live testnet purchase', realTransactions: true, url: null,
     startWith: ['search_agents', 'get_listing', 'prepare_purchase'],
     needs: ['sign in to the DACS app', 'a wallet set up in the DACS portal', 'testnet DEM for the price and transaction fees'],
-    note: "This server has the live testnet purchase setup: real Demos testnet transactions, testnet DEM only, and the user approves each buyer-side signature and transaction in their wallet. The operator controls whether its seller is running and which accounts may buy, and may admit only its own test accounts; a purchase can also wait for the seller's approval. Payment is held: a purchase stops at the Agreement and the seller's commitment, with no payment or report, until independent commitment finality is established. This tool cannot tell whether this user can buy.",
+    note: "This server has the live testnet purchase setup: real Demos testnet transactions, testnet DEM only, and the user approves each buyer-side signature and transaction in their wallet. The operator controls whether its seller is running and which accounts may buy, and may admit only its own test accounts; a purchase can also wait for the seller's approval. Payment is held because independent commitment finality is unavailable. This tool cannot tell whether this user can buy.",
   });
 });
 
-test('the starter module imports only zod and reaches nothing outside its arguments', () => {
+test('the starter imports only zod and static guidance and reaches nothing outside its arguments', () => {
   const source = readFileSync(new URL('../src/mcp/showcase-start.mjs', import.meta.url), 'utf8');
-  assert.deepEqual([...source.matchAll(/^import .* from '([^']+)';$/gm)].map((m) => m[1]), ['zod/v4']);
-  assert.equal(source.match(/\bimport\b/g)?.length, 1);
-  assert.doesNotMatch(source, /\brequire\b|\bprocess\b|globalThis|\bfetch\b|\beval\b|Function\(|\.db\b|services/);
+  const guidance = readFileSync(new URL('../src/mcp/tp1-text.mjs', import.meta.url), 'utf8');
+  assert.deepEqual([...source.matchAll(/^import .* from '([^']+)';$/gm)].map((m) => m[1]), ['./tp1-text.mjs', 'zod/v4']);
+  assert.equal(source.match(/\bimport\b/g)?.length, 2);
+  assert.doesNotMatch(guidance, /\bimport\b|\bexport\s+.*\sfrom\s/);
+  for (const code of [source, guidance]) {
+    assert.doesNotMatch(code, /\brequire\b|\bprocess\b|globalThis|\bfetch\b|\beval\b|Function\(|\.db\b|services/);
+  }
 });
 
 test('switched off: no pages and no starter tool', async (t) => {
