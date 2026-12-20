@@ -6,13 +6,14 @@
 import express from 'express';
 import { TP1_APPROVED_IDENTITY_RECORD } from '@kynesyslabs/dacs/wire';
 import { DEVNET_NATIVE_BINDING_PATH, DEVNET_NATIVE_RPC_PATH, NetworkBindingError, OperationError } from '@kynesyslabs/dacs-client';
-import { TP1_AUTHORITY_MAX_BYTES, TP1_AUTHORITY_PATH, TP1_TRANSPORT_PROFILE, tp1RefusalCode } from '../../public/portal/embedded-wallet/tp1-pin.mjs';
+import { TP1_AUTHORITY_MAX_BYTES, TP1_AUTHORITY_PATH, TP1_TRANSPORT_PROFILE } from '../../public/portal/embedded-wallet/tp1-pin.mjs';
 
 export { TP1_AUTHORITY_MAX_AGE_MS, TP1_AUTHORITY_PATH } from '../../public/portal/embedded-wallet/tp1-pin.mjs';
 
 // The allowed code characters and JSON envelope are all single-byte ASCII.
 const MAX_CODE_BYTES = TP1_AUTHORITY_MAX_BYTES - JSON.stringify({ error: '' }).length;
 const UNAPPROVED_CHAIN = new Set(['identity_mismatch', 'conflicting_identity']);
+const tp1RefusalCode = (code) => typeof code === 'string' && /^tp1_[a-z0-9_]+$/.test(code) ? code : 'tp1_authority_failed';
 const tp1CodeOf = (error) => error instanceof NetworkBindingError && UNAPPROVED_CHAIN.has(error.code)
   ? 'tp1_identity_unapproved' : tp1RefusalCode(error?.code);
 

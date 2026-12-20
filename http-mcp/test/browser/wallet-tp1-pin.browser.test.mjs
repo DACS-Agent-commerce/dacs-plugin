@@ -151,6 +151,14 @@ async function assertRefusedSession(t, changes, code) {
   assert.equal(world.count('authority'), 0, 'a refused session reads no authority');
 }
 
+test('the TP-1 browser pin exports exactly the ten public names', async () => {
+  const pin = await import('../../public/portal/embedded-wallet/tp1-pin.mjs');
+  assert.deepEqual(Object.keys(pin), [
+    'TP1_AUTHORITY_DEADLINE_MS', 'TP1_AUTHORITY_MAX_AGE_MS', 'TP1_AUTHORITY_MAX_BYTES', 'TP1_AUTHORITY_PATH',
+    'TP1_EVIDENCE_MODE', 'TP1_PIN_REFUSAL_MESSAGE', 'TP1_TRANSPORT_PROFILE', 'Tp1PinError', 'createTp1Pin', 'readTp1Transport',
+  ]);
+});
+
 test('a TP-1 transport whose binding carries the fixture chain identity makes zero signatures and zero relay transmissions', async (t) => {
   await t.test('an announcement with the fixture chain identity builds a refused session', async (t) => {
     await assertRefusedSession(t, { chainIdentity: DACS_STORAGE_ANCHOR_CHAIN_IDENTITY }, 'tp1_identity_fixture');
