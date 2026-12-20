@@ -1,7 +1,4 @@
-/**
- * The broadcast execution read: one `getTxByHash` nodeCall posted to the configured RPC, bounded in bytes before
- * decoding and in time by the caller's absolute deadline, with redirects refused. It only reads; it never sends.
- */
+/** Read broadcast execution evidence from the configured RPC within a byte cap and an absolute deadline. */
 
 /** The largest node answer, in bytes, a chain read accepts: here the raw reply body, before decoding. */
 export const READ_MAX_BYTES = 1_048_576;
@@ -35,12 +32,17 @@ function checkResponse(response: Response, rpcUrl: string): ReadableStream<Uint8
   return response.body;
 }
 
-/** Read the whole body, refusing it before byte READ_MAX_BYTES + 1 is kept. */
-async function readCapped(reader: ReadableStreamDefaultReader<Uint8Array>, aborted: Promise<never>): Promise<Uint8Array> {
+// Buffered reads can keep resolving before the timeout callback gets a turn.
+function inTime<T>(value: T, deadlineAt: number): T {
+  if (Date.now() >= deadlineAt) throw new Error('read timed out');
+  return value;
+}
+
+async function readCapped(reader: ReadableStreamDefaultReader<Uint8Array>, aborted: Promise<never>, deadlineAt: number): Promise<Uint8Array> {
   const chunks: Uint8Array[] = [];
   let total = 0;
   for (;;) {
-    const { done, value } = await Promise.race([reader.read(), aborted]);
+    const { done, value } = inTime(await Promise.race([reader.read(), aborted]), deadlineAt);
     if (done) return Buffer.concat(chunks);
     total += value.byteLength;
     if (total > READ_MAX_BYTES) throw new Error('execution read reply over the size cap');
@@ -90,8 +92,9 @@ export async function readExecutionRpc(rpcUrl: string, message: string, data: { 
       }),
       aborted,
     ]);
-    reader = checkResponse(response, rpcUrl).getReader();
-    return decodeReply(await readCapped(reader, aborted));
+    reader = checkResponse(inTime(response, deadlineAt), rpcUrl).getReader();
+    const bytes = inTime(await readCapped(reader, aborted, deadlineAt), deadlineAt);
+    return inTime(decodeReply(bytes), deadlineAt);
   } finally {
     clearTimeout(timer);
     controller.abort();

@@ -1,11 +1,11 @@
-import { test } from 'node:test';
+import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { copyFileSync, mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Demos } from '@kynesyslabs/demosdk/websdk';
 import { harness, readLedgerFile, ADDR_B, MNEMONIC, type Harness, type LedgerReservation } from '../helpers.js';
-import { RPC_URL, mockExecutionRpc, settle, stalled } from '../execution-rpc.js';
+import { RPC_URL, httpReply, mockExecutionRpc, rpcBody, settle, stalled } from '../execution-rpc.js';
 import { SpendLedger } from '../../src/spend.js';
 import { SecretGuard } from '../../src/secrets.js';
 import { DemosChain, type BroadcastResult } from '../../src/chain.js';
@@ -162,8 +162,18 @@ test('settlement by outcome: pending keeps the whole reservation open even when 
 });
 
 test('submit: a lost execution readback leaves the payment pending, the reservation open after a restart, and nothing sent again', async (t) => {
-  // The real DemosWallet.broadcast: the SDK accepts the send and reports inclusion, the SDK's own getTxByHash is never
-  // used, and every execution read over the RPC is lost (no answer; the request ends only when its signal aborts).
+  await pendingAfterRestart(t, 'lost');
+});
+
+for (const outcome of ['confirmed', 'failed', 'failed status'] as const) {
+  test(`submit: a late ${outcome} reply keeps the reservation open after restart without another send`, async (t) => {
+    const restarted = await pendingAfterRestart(t, outcome);
+    assert.equal(restarted.wallet.broadcasts.length, 0);
+  });
+}
+
+async function pendingAfterRestart(t: TestContext, outcome: 'lost' | 'confirmed' | 'failed' | 'failed status') {
+  // The SDK accepts the send. Each poll loses its execution reply or receives a terminal answer too late.
   const sdk = { send: 0, confirm: 0 };
   t.mock.method(Demos.prototype, 'connect', async () => true);
   t.mock.method(Demos.prototype, 'connectWallet', async function (this: any) {
@@ -174,14 +184,27 @@ test('submit: a lost execution readback leaves the payment pending, the reservat
   t.mock.method(Demos.prototype, 'getNetworkInfo', async () => ({ forks: { osDenomination: { activated: true } } }));
   t.mock.method(Demos.prototype, 'confirm', async () => { sdk.confirm++; return {}; });
   t.mock.method(Demos.prototype, 'broadcast', async () => { sdk.send++; return { result: 200 }; });
-  t.mock.method(Demos.prototype, 'nodeCall', async () => ({ state: 'included', blockNumber: 7 }));
+  t.mock.method(Demos.prototype, 'nodeCall', async () => {
+    if (outcome !== 'failed status') return { state: 'included', blockNumber: 7 };
+    t.mock.timers.setTime(Date.now() + 10_001);
+    return { state: 'failed' };
+  });
   t.mock.method(Demos.prototype, 'getTxByHash', async () => { throw new Error('the broadcast execution read must not go through the SDK'); });
-  const rpc = mockExecutionRpc(t, stalled);
+  let reply: string;
+  const rpc = mockExecutionRpc(t, outcome === 'lost' ? stalled : async () => {
+    t.mock.timers.setTime(Date.now() + 10_001);
+    return httpReply(reply);
+  });
   const realWallet = await new DemosChain(RPC_URL, new SecretGuard()).openWallet(MNEMONIC);
 
-  // First server: a 1 DEM pay reserves 3 DEM of the 5 DEM cap, and its readback is lost.
+  // First server: a 1 DEM pay reserves 3 DEM of the 5 DEM cap.
   const h = await harness({ DEMOS_DAILY_CAP_DEM: '5' });
-  h.wallet.broadcast = (p) => realWallet.broadcast(p);
+  h.wallet.broadcast = (p) => {
+    const { amountOs, ...content } = p.content;
+    const fee = { network_fee: String(p.feeOs), rpc_fee: '0', additional_fee: '0' };
+    reply = rpcBody({ hash: p.hash, blockNumber: 7, status: outcome, content: { ...content, amount: String(amountOs), transaction_fee: fee } });
+    return realWallet.broadcast(p);
+  };
   const releases = countReleases(h);
   const prepared = await h.call('demos_tx_prepare', PAY_ONE_DEM);
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.parse(NOW) });
@@ -191,12 +214,16 @@ test('submit: a lost execution readback leaves the payment pending, the reservat
   t.mock.timers.reset();
   const text = (submitted.content as Array<{ text: string }>).map((c) => c.text).join('\n');
   assert.equal(JSON.parse(text).status, 'pending');
-  assert.match(text, /execution not established/);
+  assert.match(text, outcome === 'failed status' ? /inclusion not observed/ : /execution not established/);
   assert.match(text, /do not resubmit/);
   assert.equal(sdk.send, 1);
   assert.equal(sdk.confirm, 0);
-  assert.ok(rpc.calls > 0, 'the execution was read over the RPC');
-  assert.equal(rpc.maxInFlight, 1);
+  if (outcome === 'failed status') {
+    assert.equal(rpc.calls, 0);
+  } else {
+    assert.ok(rpc.calls > 0, 'the execution was read over the RPC');
+    assert.equal(rpc.maxInFlight, 1);
+  }
   assert.equal(rpc.aborts.length, rpc.calls, 'every lost read was aborted at its poll window');
   assert.equal(releases(), 0);
   assert.deepEqual((readLedgerFile(h.config.stateDir).reservations ?? []).map(partsOf), [RESERVED_ROW]);
@@ -220,4 +247,5 @@ test('submit: a lost execution readback leaves the payment pending, the reservat
   assert.equal(sdk.confirm, 0);
   assert.equal(h2.wallet.prepares, 0);
   assert.deepEqual((readLedgerFile(h2.config.stateDir).reservations ?? []).map(partsOf), [RESERVED_ROW]);
-});
+  return h2;
+}

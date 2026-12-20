@@ -649,6 +649,7 @@ class DemosWallet implements Wallet {
       let st: any = null;
       try {
         st = await boundedRead(() => this.d.nodeCall('getTransactionStatus', { hash: p.hash }), readDeadline);
+        if (Date.now() >= readDeadline) continue;
       } catch {
         continue;
       }

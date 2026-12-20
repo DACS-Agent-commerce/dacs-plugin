@@ -266,6 +266,61 @@ test('broadcast wait: the status read and the execution read share one ten-secon
   assert.equal(calls.confirm, 0);
 });
 
+for (const late of ['confirmed', 'failed', 'failed status']) {
+  test(`broadcast wait: a late ${late} reply cannot settle the first poll`, async (t) => {
+    let polls = 0;
+    const status = async () => {
+      if (++polls === 1) {
+        if (late === 'failed status') {
+          t.mock.timers.setTime(Date.now() + 10_001);
+          return { state: 'failed' };
+        }
+        t.mock.timers.setTime(Date.now() + 9_950);
+      }
+      return included;
+    };
+    const { r, calls, rpc } = await broadcastWith(t, status, async () => {
+      if (polls > 1) return httpReply(rpcBody(stored()));
+      // The final KiB of a buffered reply arrives just outside the shared window,
+      // while the read promises are still completing ahead of the timer callback.
+      const bytes = Buffer.from(rpcBody(stored({ status: late })).padStart(1_048_576));
+      let offset = 0;
+      return httpReply(new ReadableStream({
+        pull(controller) {
+          if (offset === bytes.length) return controller.close();
+          if (offset === bytes.length - 1024) t.mock.timers.setTime(Date.now() + 51);
+          controller.enqueue(bytes.subarray(offset, offset + 16));
+          offset += 16;
+        },
+      }, { highWaterMark: 0 }));
+    });
+    assert.equal(r.state, 'included');
+    assert.deepEqual(calls, { status: 2, send: 1, confirm: 0 });
+    assert.equal(rpc.calls, late === 'failed status' ? 1 : 2);
+  });
+}
+
+for (const { accepted, ends } of [
+  { accepted: true, ends: [12, 24, 36, 48, 60] },
+  { accepted: true, ends: [2, 14, 26, 38, 50, 60] },
+  { accepted: false, ends: [12, 20] },
+]) {
+  for (const status of ['confirmed', 'failed']) {
+    test(`broadcast wait: ${status} replies at the cutoff stay pending (polls ending at ${ends} s)`, async (t) => {
+      const { r, calls, rpc, startedAt } = await broadcastWith(t, async () => included, async (_, n) => {
+        // A quick first miss shifts the last window so the 60 s wait clips it.
+        if (n === 0 && ends[0] === 2) return httpReply(rpcBody(null));
+        t.mock.timers.setTime(ends[n] * 1000);
+        return httpReply(rpcBody(stored({ status })));
+      }, accepted);
+      assert.equal(r.state, 'pending');
+      assert.match(r.detail ?? '', /execution read failed: read timed out.*do not resubmit/);
+      assert.deepEqual(rpc.aborts.map(a => a.atMs - startedAt), ends.map(s => s * 1000));
+      assert.deepEqual(calls, { status: ends.length, send: 1, confirm: 0 });
+    });
+  }
+}
+
 test("broadcast wait: a poll's read window never ends after the outer wait", async (t) => {
   const { r, calls, rpc, elapsedMs } = await broadcastWith(t, () => new Promise(() => {}), answer(stored()), false);
   assert.equal(calls.status, 2, 'one status read per poll window: 2-12 s, then 14-20 s');
@@ -387,6 +442,62 @@ for (const [name, reply, cause] of [
     assert.equal(calls.confirm, 0);
   });
 }
+
+const stages = ['headers', 'chunk', 'EOF', 'assembly', 'decode'];
+for (const stage of stages) {
+  for (const elapsed of [10_000, 10_001]) {
+    test(`execution read stops at ${stage} after ${elapsed} ms even if the timer has not run`, async (t) => {
+      t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+      const seen: string[] = [];
+      function reach(step: string) {
+        seen.push(step);
+        if (step === stage) t.mock.timers.setTime(elapsed);
+      }
+      const bytes = Buffer.from(rpcBody(stored()));
+      const stream = new ReadableStream<Uint8Array>({
+        pull(controller) {
+          if (seen.includes('chunk')) {
+            reach('EOF');
+            controller.close();
+          } else {
+            reach('chunk');
+            controller.enqueue(bytes);
+          }
+        },
+      }, { highWaterMark: 0 });
+      const response = httpReply(stream);
+      const rpc = mockExecutionRpc(t, async () => { reach('headers'); return response; });
+      const concat = Buffer.concat;
+      t.mock.method(Buffer, 'concat', (...args: Parameters<typeof concat>) => {
+        const result = concat(...args);
+        reach('assembly');
+        return result;
+      });
+      const parse = JSON.parse;
+      t.mock.method(JSON, 'parse', (text: string) => {
+        const result = parse(text);
+        reach('decode');
+        return result;
+      });
+      await assert.rejects(readExecutionRpc(RPC_URL, 'getTxByHash', { hash: HASH }, 10_000), /read timed out/);
+      assert.deepEqual(seen, stages.slice(0, stages.indexOf(stage) + 1));
+      assert.equal(rpc.inFlight, 0);
+      assert.equal(stream.locked, false);
+    });
+  }
+}
+
+test('concurrent execution reads enforce their own deadlines at the same instant', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  const rpc = mockExecutionRpc(t, answer(stored()));
+  const read = (deadline: number) => readExecutionRpc(RPC_URL, 'getTxByHash', { hash: HASH }, deadline);
+  const due = read(10_000);
+  const later = read(10_001);
+  t.mock.timers.setTime(10_000);
+  await assert.rejects(due, /read timed out/);
+  assert.deepEqual(await later, stored());
+  assert.equal(rpc.inFlight, 0);
+});
 
 test('the execution read refuses a deadline that has already passed without calling fetch', async (t) => {
   const rpc = mockExecutionRpc(t, answer(stored()));
