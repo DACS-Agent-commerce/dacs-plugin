@@ -7,11 +7,9 @@ import {dirname, join} from 'node:path';
 import {randomUUID} from 'node:crypto';
 import {createPurchaseJournal, createPurchaseStore, durableWrite, validateJournal, JOURNAL_RECORD_SCHEMA} from '../../src/journal.mjs';
 
-const WRITE_KEYS = ['delegation', 'identityPresentation', 'agreementSignature', 'agreementAnchor', 'payment'];
 const EMPTY = {version: 1, revision: 0, active: null, entries: {}, purchases: {}};
-const freshWrites = () => Object.fromEntries(WRITE_KEYS.map(k => [k, {state: 'approved'}]));
-const entry = (over = {}) => ({termsHash: 'f'.repeat(64), reservation: {id: randomUUID()}, state: 'reserved', writes: freshWrites(), ...over});
-const withWrite = (key, state) => entry({writes: {...freshWrites(), [key]: {state}}});
+const entry = (over = {}) => ({payment: 'approved', agreementAnchor: 'approved', ...over});
+const withWrite = (key, state) => entry({[key]: state});
 
 /** node:fs that records fsync targets and fails one armed call (a write fails after writing half its bytes). */
 function faultyFs() {
@@ -88,11 +86,11 @@ test('compare-and-set: a moved on-disk revision refuses the update; writes bump 
   const synced = fault.fsyncs.slice(before);
   assert.equal(synced.length, 2); assert.match(synced[0], /\.purchases\.json\.\d+\.[0-9a-f]{12}\.tmp$/); assert.equal(synced[1], h.paths.directory);
   const other = h.another(); await other.read();
-  await other.update(x => { x.entries[id].writes.delegation.state = 'issued'; });
-  await assert.rejects(h.journal.update(x => { x.entries[id].writes.delegation.state = 'failed'; }), /^Error: purchase_journal_conflict$/);
-  assert.equal(h.onDisk().entries[id].writes.delegation.state, 'issued', 'the conflicting write was not applied');
+  await other.update(x => { x.entries[id].payment = 'issued'; });
+  await assert.rejects(h.journal.update(x => { x.entries[id].payment = 'failed'; }), /^Error: purchase_journal_conflict$/);
+  assert.equal(h.onDisk().entries[id].payment, 'issued', 'the conflicting write was not applied');
   assert.equal((await h.journal.read()).revision, 2);
-  assert.equal((await h.journal.update(x => { x.entries[id].writes.delegation.state = 'done'; })).revision, 3);
+  assert.equal((await h.journal.update(x => { x.entries[id].payment = 'done'; })).revision, 3);
   await assert.rejects(h.another().update(() => {}), /^Error: purchase_journal_conflict$/, 'a handle that never read has no revision to compare');
 });
 
@@ -108,7 +106,7 @@ test('durableWrite replaces a file with the given bytes at mode 0600 and leaves 
 test('an update that produces an invalid shape or returns a value is refused and never written', async t => {
   const h = setup(t); await h.journal.open();
   await assert.rejects(h.journal.update(x => { x.active = 'not-an-id'; }), /^Error: purchase_journal_write_refused$/);
-  await assert.rejects(h.journal.update(x => { x.entries[randomUUID()] = {...entry(), termsHash: 'x'}; }), /^Error: purchase_journal_write_refused$/);
+  await assert.rejects(h.journal.update(x => { x.entries[randomUUID()] = {...entry(), agreementAnchor: 'x'}; }), /^Error: purchase_journal_write_refused$/);
   await assert.rejects(h.journal.update(x => { x.entries[randomUUID()] = withWrite('payment', 'sent'); }), /^Error: purchase_journal_write_refused$/);
   await assert.rejects(h.journal.update(() => ({})), /^Error: purchase_journal_write_refused$/);
   await assert.rejects(h.journal.update(x => { x.entries[randomUUID()] = 'x'; throw Error('mutator failed'); }), /mutator failed/);
@@ -130,15 +128,16 @@ for (const [name, content] of [['truncated JSON', '{"version":1,"revision":0,"ac
     assert.equal(readFileSync(h.paths.journal, 'utf8'), content, 'a corrupt journal is never rewritten');
   });
 
-test('validateJournal pins the write-state and entry-state vocabularies and returns the document it accepts', () => {
+test('validateJournal accepts an entry of only payment and agreementAnchor, pins their states and returns the document it accepts', () => {
   assert.equal(validateJournal(EMPTY), EMPTY);
   const id = randomUUID();
   for (const state of ['approved', 'done', 'failed']) assert.ok(validateJournal({...EMPTY, entries: {[id]: withWrite('agreementAnchor', state)}}));
-  for (const state of ['issued', 'unknown']) assert.ok(validateJournal({...EMPTY, active: id, entries: {[id]: withWrite('payment', state)}}));
-  assert.throws(() => validateJournal({...EMPTY, entries: {[id]: withWrite('payment', 'unknown')}}), /^Error: purchase_journal_active_holder_invalid$/, 'an unknown outcome holds the lane like an issued one');
-  assert.throws(() => validateJournal({...EMPTY, entries: {[id]: entry({writes: {...freshWrites(), extra: {state: 'done'}}})}}), /^Error: purchase_journal_field_unknown$/);
-  assert.throws(() => validateJournal({...EMPTY, entries: {[id]: entry({state: 'paid'})}}), /^Error: purchase_journal_unreadable$/);
-  assert.throws(() => validateJournal({...EMPTY, entries: {[id]: {...entry(), writes: {delegation: {state: 'approved'}}}}}), /^Error: purchase_journal_unreadable$/);
+  assert.ok(validateJournal({...EMPTY, active: id, entries: {[id]: {payment: 'issued', agreementAnchor: 'approved'}}}), 'the interim holder entry is accepted');
+  assert.ok(validateJournal({...EMPTY, active: id, entries: {[id]: withWrite('payment', 'issued')}}));
+  assert.throws(() => validateJournal({...EMPTY, entries: {[id]: withWrite('payment', 'unknown')}}), /^Error: purchase_journal_unreadable$/, 'a state outside the vocabulary is refused');
+  for (const key of ['termsHash', 'reservation', 'state', 'writes', 'delegation'])
+    assert.throws(() => validateJournal({...EMPTY, entries: {[id]: entry({[key]: 'x'})}}), /^Error: purchase_journal_field_unknown$/, `${key} is not part of the interim entry`);
+  assert.throws(() => validateJournal({...EMPTY, entries: {[id]: {payment: 'approved'}}}), /^Error: purchase_journal_unreadable$/);
   assert.throws(() => validateJournal({...EMPTY, active: randomUUID()}), /^Error: purchase_journal_unreadable$/, 'active must name an entry');
   assert.throws(() => validateJournal({...EMPTY, entries: {'../x': entry()}}), /^Error: purchase_journal_unreadable$/);
 });
@@ -204,11 +203,11 @@ test('an injected failure at a partial write, at the file fsync and at the renam
     await h.journal.open();
     await h.journal.update(x => { x.entries[id] = entry(); });
     fault.arm(kind, /\.tmp$/);
-    await assert.rejects(h.journal.update(x => { x.entries[id].state = 'starting'; }), e => e.code === 'EIO' && e.message === 'injected EIO', kind);
+    await assert.rejects(h.journal.update(x => { x.entries[id].payment = 'done'; }), e => e.code === 'EIO' && e.message === 'injected EIO', kind);
     assert.equal(h.onDisk().revision, 1, kind);
-    assert.equal(h.onDisk().entries[id].state, 'reserved', kind);
+    assert.equal(h.onDisk().entries[id].payment, 'approved', kind);
     assert.deepEqual(temps(h.dir), [], kind);
-    const retry = await h.journal.update(x => { x.entries[id].state = 'starting'; });
+    const retry = await h.journal.update(x => { x.entries[id].payment = 'done'; });
     assert.equal(retry.revision, 2, kind);
     assert.deepEqual(h.onDisk(), retry, kind);
     assert.deepEqual(temps(h.dir), [], kind);
@@ -221,11 +220,11 @@ test('a failed directory fsync after the rename reports purchase_journal_commit_
   await h.journal.update(x => { x.entries[id] = entry(); });
   const stale = h.another(); await stale.read();
   fault.arm('fsync', h.paths.directory);
-  await assert.rejects(h.journal.update(x => { x.entries[id].state = 'starting'; }),
+  await assert.rejects(h.journal.update(x => { x.entries[id].payment = 'done'; }),
     e => e.code === 'purchase_journal_commit_uncertain' && e.message === 'purchase_journal_commit_uncertain' && e.cause?.code === 'EIO');
   assert.equal(h.onDisk().revision, 2);
-  await assert.rejects(h.journal.update(x => { x.entries[id].state = 'failed'; }), /^Error: purchase_journal_commit_uncertain$/);
-  await assert.rejects(stale.update(x => { x.entries[id].state = 'failed'; }), /^Error: purchase_journal_conflict$/);
+  await assert.rejects(h.journal.update(x => { x.entries[id].payment = 'failed'; }), /^Error: purchase_journal_commit_uncertain$/);
+  await assert.rejects(stale.update(x => { x.entries[id].payment = 'failed'; }), /^Error: purchase_journal_conflict$/);
   fault.arm('fsync', h.paths.journal);
   await assert.rejects(h.journal.read(), e => e.message === 'purchase_journal_commit_uncertain' && e.cause?.code === 'EIO', 'a failed reconciliation stays uncertain');
   await assert.rejects(h.journal.update(() => {}), /^Error: purchase_journal_commit_uncertain$/);
@@ -233,10 +232,10 @@ test('a failed directory fsync after the rename reports purchase_journal_commit_
   const seen = await h.journal.read();
   assert.deepEqual(fault.fsyncs.slice(before), [h.paths.journal, h.paths.directory]);
   assert.equal(seen.revision, 2);
-  assert.equal(seen.entries[id].state, 'starting');
-  const next = await h.journal.update(x => { assert.equal(x.entries[id].state, 'starting'); x.entries[id].state = 'started'; });
+  assert.equal(seen.entries[id].payment, 'done');
+  const next = await h.journal.update(x => { assert.equal(x.entries[id].payment, 'done'); x.entries[id].payment = 'failed'; });
   assert.equal(next.revision, 3);
-  assert.equal(h.onDisk().entries[id].state, 'started');
+  assert.equal(h.onDisk().entries[id].payment, 'failed');
 });
 
 test('a failed first write in open() leaves no init marker and the next open creates the journal; a temp file left by a crashed writer with the same pid does not block a write', async t => {
@@ -295,8 +294,6 @@ test('table: journal and wallet-entry writes refuse each of signingKey, privateK
   const places = [
     [x => x, ''],
     [x => x.entries[id], `entries.${id}.`],
-    [x => x.entries[id].reservation, `entries.${id}.reservation.`],
-    [x => x.entries[id].writes.payment, `entries.${id}.writes.payment.`],
     [x => x.purchases[buyer], `purchases.${buyer}.`],
   ];
   for (const name of [...SECRET_NAMES, 'note']) for (const spelling of new Set([name, name.toLowerCase(), name.toUpperCase()])) {
@@ -331,7 +328,7 @@ test('table over journal documents: an entry with payment issued, or with agreem
     await assert.rejects(h.journal.update(x => { x.active = idle; }), /^Error: purchase_journal_active_holder_invalid$/);
     await assert.rejects(h.journal.update(x => { delete x.entries[holder]; x.active = null; }), /^Error: purchase_journal_active_holder_invalid$/, `${key}: removing the holder is not a reconciliation`);
     assert.equal(readFileSync(h.paths.journal, 'utf8'), bytes, `${key}: refused updates write nothing`);
-    const released = await h.journal.update(x => { x.entries[holder].writes[key].state = 'done'; x.active = null; });
+    const released = await h.journal.update(x => { x.entries[holder][key] = 'done'; x.active = null; });
     assert.equal(released.active, null, `${key}: a reconciled outcome releases the holder`);
   }
 });

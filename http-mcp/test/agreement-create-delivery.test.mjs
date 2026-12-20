@@ -14,6 +14,7 @@ import { deriveDispatchHistory } from '../public/portal/embedded-wallet/effect-r
 import { createEphemeralWallet } from './fixtures/wallet.mjs';
 import { deliveryWorld, serveDelivery, signedClaim, installedProtocol, hashOf, SIGNED_HASH, signedHistory, HOUR } from './helpers/create-delivery-world.mjs';
 import { openHeldTransport, seedPurchase } from './helpers/relay-world.mjs';
+import { mountEvidence, seedNeverSigned } from './helpers/create-evidence-world.mjs';
 
 let held, journalDir;
 before(async () => {
@@ -169,7 +170,7 @@ test("after submission has resolved, the same delivery is claimed sequentially t
 
 test("after a lost Agreement-submit response, with no process killed, /view readback with only the account session and the handoff token returns the same retained delivery id, and a resubmission records no second delivery", async t => {
   const w = worldFor(t); await w.send(); const post = await serveDelivery(t, w); const view = await post('view', { token: 'purchase' });
-  assert.deepEqual(view.body.delivery, { id: row(w).delivery_id, state: 'issued' });
+  assert.deepEqual(view.body.delivery, { id: row(w).delivery_id, state: 'issued', retirement: null });
   await w.send(); assert.deepEqual((await post('view', { token: 'purchase' })).body.delivery, view.body.delivery); assert.equal(count(w), 1);
 });
 
@@ -509,4 +510,50 @@ test('the old offline-agreement broker purpose and statement stay beside the cla
 
 test('the delivery doc says a version 3 file from an earlier build needs a fresh data directory', () => {
   assert.match(readFileSync(new URL('../docs/agreement-create-delivery.md', import.meta.url), 'utf8'), /needs a fresh data directory/);
+});
+
+test('a saved unknown or unmatched confirmation refuses recovery without changing relay access', async t => {
+  for (const stages of [[], ['started', 'acknowledged'], ['unknown'], ['started'], ['acknowledged'], ['started', 'unknown'], ['started', 'other']]) {
+    const { w, post, answer } = await claimedWorld(t), deliveryId = answer.delivery.id;
+    for (const phase of stages) w.delivery.appendEvent({ deliveryId, kind: 'browser-stage',
+      body: { hash: SIGNED_HASH, stage: phase === 'other' ? 'confirm-acknowledged' : `confirm-${phase}`, passId: phase === 'other' ? 'other' : 'approval' } });
+    const body = passBody(w), before = passState(w, deliveryId);
+    const response = await post('pass', body, { journal: answer.journalCapability });
+    if (!stages.length || stages.includes('acknowledged') && stages.includes('started')) {
+      assert.equal(response.status, 200); assert.ok(response.body.relayAccess);
+    } else {
+      assert.equal(response.status, 409); assert.equal(response.body.error, 'readback_only');
+      assert.equal(response.body.relayAccess, undefined); assert.deepEqual(passState(w, deliveryId), before);
+    }
+  }
+});
+
+test('a later CREATE on the same wallet after app retirement still refuses wallet-fenced with the client journal unchanged', async t => {
+  const w = worldFor(t), { journal } = held;
+  const { pins, transportBinding } = held.transport;
+  const { token, capability, planned, wallet } = await seedNeverSigned(w, { chainIdentity: pins.chainIdentity });
+  // The handoff double queues the app request. Retain the client's unresolved writer alongside it.
+  const scope = canonicalize([new URL(pins.endpoint).origin, pins.chainIdentity, transportBinding.bindingId]);
+  const writer = w.request.owner, logicalAddress = w.request.logicalAddress;
+  const planId = hashOf(canonicalize([scope, writer, logicalAddress]));
+  await journal.put('sr2/adapter/' + planId, { scope, planId, writer, logicalAddress, nonce: planned, stage: 'prepared' });
+  const origin = await mountEvidence(t, { ...w, journal,
+    readPurchase: (id, value) => ({ ...w.purchases.portalOperation(id, value), kind: 'purchase' }),
+    readRetirementNonce: async () => ({ status: 'observed', nonce: planned + 1 }) });
+  const before = await journal.entries();
+  const response = await fetch(origin + '/portal/api/purchase/purchase/agreement-create/retire', { method: 'POST',
+    headers: { 'x-dacs-create-journal': capability }, body: canonicalize({ token, hash: null, history: [] }) });
+  assert.deepEqual(await response.json(), { retirement: { state: 'retired' } });
+  assert.deepEqual(await journal.entries(), before);
+  seedPurchase(w.db, { operationId: 'second', wallet });
+  const terms = { ...w.load().terms, protocol: { jobId: 'second-job' } };
+  w.db.prepare("UPDATE operations SET status = 'agreement_pending', terms = ?, job_id = ?, state = ? WHERE id = 'second'")
+    .run(JSON.stringify(terms), terms.protocol.jobId, JSON.stringify(w.load().state));
+  const protocol = installedProtocol(w, held, w.delivery.walletFactoryFor('second'));
+  try {
+    await assert.rejects(clientAction(() => protocol.submitAgreement(w.load('second'))), error => {
+      if (error.cause?.code === 'profile_not_admitted') throw error;
+      return error.code === 'wallet-fenced';
+    });
+  } finally { assert.deepEqual(await journal.entries(), before); }
 });
