@@ -10,6 +10,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import express from 'express';
 import { countClientCalls } from './helpers/count-client-calls.mjs';
+import { databaseRows } from './helpers/database-rows.mjs';
 
 const calls = countClientCalls();
 const { TP1_APPROVED_IDENTITY_RECORD } = await import('@kynesyslabs/dacs/wire');
@@ -25,7 +26,7 @@ const { createRateLimiter } = await import('../src/util/rate-limit.mjs');
 const { prepareSwitchOnOwner, tp1EndpointFromConfig } = await import('../src/sdk/switch-on.mjs');
 const { createWalletRpcRouter } = await import('../src/portal/wallet-rpc.mjs');
 const { TP1_AUTHORITY_MAX_AGE_MS, TP1_AUTHORITY_PATH, createTp1AuthorityRouter, createTp1ProcessReader, tp1ProfileAnswer } = await import('../src/portal/tp1-authority.mjs');
-const { NODE_ORIGIN, TRANSPORT_AUTHORITY, routedFetch, tp1Node } = await import('./helpers/switch-on-world.mjs');
+const { NODE_ORIGIN, TRANSPORT_AUTHORITY, postJson, routedFetch, seedHandoffPurchase, tp1Node } = await import('./helpers/switch-on-world.mjs');
 const { PUBLIC_ORIGIN, openHeldTransport, startRelay, testClock } = await import('./helpers/relay-world.mjs');
 
 const { network, chainIdentity, pinVersion } = TP1_APPROVED_IDENTITY_RECORD;
@@ -182,7 +183,8 @@ test('the authority route answers the fixed shape unsigned and same-origin, is r
     assert.equal(config.chain.rpcUrl, NODE_ORIGIN);
     assert.equal(tp1EndpointFromConfig(config), `${NODE_ORIGIN}/`);
     const node = tp1Node();
-    const fetchImpl = routedFetch(node);
+    const origins = [];
+    const fetchImpl = routedFetch(node, origins);
     const ownersBefore = calls.owners.length;
     const preparedOwner = prepareSwitchOnOwner({ config, fetchImpl });
     const observed = [];
@@ -202,6 +204,19 @@ test('the authority route answers the fixed shape unsigned and same-origin, is r
     assert.equal(answer.status, 200, answer.text);
     assert.equal(answer.body.recordDigest, TP1_IDENTITY_RECORD_DIGEST);
     assert.equal(answer.body.chainIdentity, chainIdentity);
+
+    // An open handoff for a linked buyer reaches the client's purchase hold on this same app.
+    const wallet = `0x${'ab'.repeat(32)}`;
+    const { id: accountId } = built.services.accounts.loginWithWallet({ address: wallet, challengeId: 'chl_tp1' });
+    const { id, token } = seedHandoffPurchase({ app: built }, { accountId, wallet });
+    const before = databaseRows(built.db);
+    const held = await postJson({ origin }, `/portal/api/purchase/${id}/handoff`, { token }, host.headers);
+    assert.deepEqual(held, { status: 409, body: { error: 'profile_not_admitted',
+      message: 'Purchase actions are held: no coordinated Standard release and authenticated session/participant profile tuple is admitted.' } });
+    assert.equal(databaseRows(built.db), before, 'the held handoff changed no rows');
+    assert.deepEqual([...new Set(origins)], [NODE_ORIGIN], 'no seller request');
+    assert.deepEqual([...new Set(node.reads)], ['getBlockByNumber'], 'only block reads');
+
     node.mode = 'unreachable';
     const failed = await getJson(`${origin}${TP1_AUTHORITY_PATH}`, host);
     assert.deepEqual([failed.status, failed.body], [409, { error: 'tp1_authority_failed' }]);
