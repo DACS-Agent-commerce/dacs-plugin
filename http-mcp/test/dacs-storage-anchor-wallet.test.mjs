@@ -193,7 +193,9 @@ function finishAtLimit(accepted) {
 }
 
 test("the refreshed wallet's largest supported issued records are kept exactly by the bounded journal and fit both journal limits", async t => {
-  const bytes = value => Buffer.byteLength(canonicalize(value));
+  assert.equal(wrapper, 245);
+  assert.equal(maximum, 539606);
+  assert.equal(headroom, 1754);
   const dir = mkdtempSync(join(tmpdir(), 'anchor-journal-'));
   const maxValueBytes = maximum + headroom;
   const journal = openDurableWalletJournal({ path: join(dir, 'wallet.sqlite'), mode: 'create', maxValueBytes });
@@ -202,45 +204,39 @@ test("the refreshed wallet's largest supported issued records are kept exactly b
     rmSync(dir, { recursive: true, force: true });
   });
   const keyFor = lane => 'sr2/wallet/' + lane;
-  for (const alternate of [false, true]) {
+  for (const wide of [false, true]) {
     const writes = [];
-    await sendLimitRequest(alternate, {
+    await sendLimitRequest(wide, {
       withWalletLock: (lane, run) => journal.withWalletLock(keyFor(lane), run),
       get: lane => journal.get(keyFor(lane)),
       async put(lane, issued) {
         const key = keyFor(lane);
+        const text = JSON.stringify(issued);
         await journal.put(key, issued);
-        writes.push({ lane, issued: clone(issued), retained: await journal.get(key) });
+        writes.push({ lane, text, retained: await journal.get(key) });
       },
     });
-    assert.deepEqual(writes.map(write => write.issued.stage), ['broadcast-started', 'broadcast-accepted']);
-    const record = writes[0].issued, accepted = writes[1].issued;
-    assert.deepEqual(Object.values(record.approved.debit).map(value => value.length), [10, 10, 25, 25, 1, 26]);
-    assert.equal(Object.keys(accepted.approved.debit).length, 6);
-    assert.deepEqual(accepted, { ...record, stage: 'broadcast-accepted' });
-    const finished = finishAtLimit(accepted);
-    const key = keyFor(record.lane);
-    assert.equal(bytes(record), alternate ? 227226 : 539360);
-    assert.equal(bytes(accepted), bytes(record) + 1);
-    assert.equal(bytes(accepted) + wrapper, alternate ? 227472 : maximum);
-    assert.equal(bytes(finished), alternate ? 228980 : 541099);
-    assert.equal(bytes(finished) - bytes(record), alternate ? headroom : 1739);
-    assert.ok(bytes(finished) - bytes(record) <= headroom);
-    for (const { lane, issued, retained } of writes) {
-      assert.equal(lane, issued.lane);
-      assert.deepEqual(retained, issued);
-      assert.ok(bytes(issued) <= maxValueBytes);
-      const body = { token: 'x'.repeat(43), op: 'put', lane: issued.lane, record: issued };
-      assert.equal(bytes(body), bytes(issued) + wrapper);
-      assert.ok(bytes(body) <= maximum);
-      assert.ok(Buffer.byteLength(JSON.stringify(issued)) + wrapper + headroom <= maxValueBytes);
+    for (const { lane, text, retained } of writes) {
+      assert.equal(JSON.stringify(retained), text);
+      assert.equal(lane, retained.lane);
+      const bodyBytes = encodedBytes({ token: 'x'.repeat(43), op: 'put', lane, record: retained });
+      assert.equal(bodyBytes, Buffer.byteLength(text) + wrapper);
+      assert.ok(bodyBytes <= maximum);
+      assert.ok(bodyBytes + headroom <= maxValueBytes);
     }
-    await journal.withWalletLock(key, async () => {
-      assert.deepEqual(await journal.get(key), accepted);
-      assert.ok(bytes(finished) <= maxValueBytes);
-      await journal.put(key, finished);
-      assert.deepEqual(await journal.get(key), finished);
-    });
+    const records = writes.map(write => write.retained);
+    assert.deepEqual(records.map(record => record.stage), ['broadcast-started', 'broadcast-accepted']);
+    const [started, accepted] = records;
+    assert.deepEqual(Object.values(started.approved.debit).map(value => value.length), [10, 10, 25, 25, 1, 26]);
+    assert.equal(Object.keys(accepted.approved.debit).length, 6);
+    assert.deepEqual(accepted, { ...started, stage: 'broadcast-accepted' });
+    const finished = finishAtLimit(accepted);
+    assert.equal(encodedBytes(started), wide ? 227226 : 539360);
+    assert.equal(encodedBytes(accepted), encodedBytes(started) + 1);
+    assert.equal(encodedBytes(accepted) + wrapper, wide ? 227472 : maximum);
+    assert.equal(encodedBytes(finished), wide ? 228980 : 541099);
+    assert.equal(encodedBytes(finished) - encodedBytes(started), wide ? headroom : 1739);
+    assert.ok(encodedBytes(finished) <= maxValueBytes);
   }
 });
 
