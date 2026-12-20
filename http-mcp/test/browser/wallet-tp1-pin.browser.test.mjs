@@ -74,6 +74,10 @@ async function tp1World(t, { changes = {}, beforeSession = () => {}, createSessi
     binding: { bind: () => ({ binding: BINDING }), signature: () => ({ leaseId: 'lease-1', binding: BINDING }), broadcast: () => ({ binding: BINDING }), release: () => ({}), readback: () => ({ disposition: 'pending' }) } };
   const pageFetch = globalThis.fetch;
   globalThis.fetch = async (input, init = {}) => {
+    if (input === '/portal/api/stop-state' && init.method === 'POST' && world.stop) {
+      log.push('stop');
+      return world.stop();
+    }
     const url = new URL(input instanceof Request ? input.url : String(input));
     if (url.origin === origin && url.pathname === AUTHORITY_PATH) {
       log.push('authority');
@@ -107,7 +111,7 @@ async function tp1World(t, { changes = {}, beforeSession = () => {}, createSessi
   world.count = (event) => log.filter((e) => e === event).length;
   world.send = () => world.session.request({ method: 'sendTransaction', params: [{ content: { type: 'native', from: world.address, to: PAYEE, amount: AMOUNT_OS,
     nonce: chain.nonceOf(world.address) + 1, data: ['native', { nativeOperation: 'send', args: [PAYEE, AMOUNT_OS] }] }, signature: null, hash: '', status: '', blockNumber: null }] });
-  world.sign = () => world.session.request({ method: 'sign', params: ['log in to the portal'] });
+  world.sign = (message = 'log in to the portal') => world.session.request({ method: 'sign', params: [message] });
   return world;
 }
 
@@ -327,10 +331,22 @@ test('an authority answer that is late, oversized, not JSON, missing a member, u
       const world = await tp1World(t);
       world.authority = answer;
       assert.deepEqual(await world.sign(), refused(code));
+      assert.equal(world.count('authority'), 1);
       nothingSignedOrRelayed(world);
+
       world.authority = () => json(authorityAnswer());
-      assert.equal((await world.sign()).success, true);
+      const retry = await world.sign();
+      assert.equal(retry.success, false);
+      assert.equal(retry.error.code, 'tp1_effect_context_required');
       assert.equal(world.count('authority'), 2);
+      nothingSignedOrRelayed(world);
+
+      world.stop = () => json({ stopped: false });
+      const login = `${new URL(world.origin).host} requests a DACS wallet signature\n\nLogin\n\norigin: ${world.origin}\npurpose: account-login\naddress: ${world.address}`;
+      assert.equal((await world.sign(login)).success, true);
+      assert.equal(world.count('authority'), 3);
+      assert.deepEqual(world.inits.map(({ method }) => method), ['GET', 'GET', 'GET']);
+      assert.deepEqual(world.log, ['authority', 'authority', 'stop', 'approve', 'message', 'authority', 'stop']);
     });
   }
   const rows = [
