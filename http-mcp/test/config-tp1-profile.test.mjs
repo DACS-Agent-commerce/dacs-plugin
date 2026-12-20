@@ -8,7 +8,7 @@ import { ConfigError, loadConfig } from '../src/config.mjs';
 
 const ENABLED = Object.freeze({
   DACS_PUBLIC_ORIGIN: 'https://plugin.example', DACS_OAUTH_COOKIE_KEYS: 'k'.repeat(64), DACS_DATA_DIR: '/nonexistent-not-opened',
-  DACS_SDK_PURCHASES: 'on', DACS_CHAIN_RPC_URL: 'https://node.example', DACS_CHAIN_NETWORK: 'demos-testnet',
+  DACS_SDK_PURCHASES: 'on', DACS_INTENT_APPROVAL: 'on', DACS_CHAIN_RPC_URL: 'https://node.example', DACS_CHAIN_NETWORK: 'demos-testnet',
   DACS_TP1_TRANSPORT_AUTHORITY: 'tp1-node', DACS_EMBEDDED_WALLET_WRITES: 'testnet-tp1',
 });
 // An evidence recorder subpath without createPurchaseEvidenceRecorder: the on-mode check after the TP-1 check refuses it.

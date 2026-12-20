@@ -56,6 +56,43 @@ function retainedAttemptOpen(retained, hash) {
   return open.length > 0;
 }
 
+const validHash = hash => typeof hash === 'string' && /^[a-f0-9]{64}$/.test(hash);
+const latestRetirement = retained => retained.findLast(event => event.kind === 'retirement')?.body;
+const retirementBlocks = retained => ['pending', 'retired'].includes(latestRetirement(retained)?.state);
+
+function historyShapeValid(history) {
+  return Array.isArray(history) && history.length <= HISTORY_LIMIT
+    && !history.some((record, index) => !record || record.seq !== index + 1 || typeof record.passId !== 'string' || !record.passId
+      || typeof record.kind !== 'string' || (record.stage !== undefined && typeof record.stage !== 'string')
+      || Object.keys(record).some(key => !['seq', 'kind', 'stage', 'passId'].includes(key)) || (record.kind === 'signed' && index !== 0)
+      || !/^(signed|signed-held|observed|(?:dispatch|confirm|broadcast)-(?:started|acknowledged|unknown|withheld))$/.test(record.kind)
+      || (record.kind === 'signed-held' ? !['dispatch', 'confirm', 'broadcast'].includes(record.stage)
+        : record.kind.includes('-') ? record.stage !== record.kind.split('-')[0] : record.stage !== undefined));
+}
+
+function unknownConfirmation(retained) {
+  const saved = retained.flatMap(({ kind, body }) => {
+    const match = kind === 'browser-stage' && /^(dispatch|confirm|broadcast)-(started|acknowledged|unknown|withheld)$/.exec(body.stage);
+    return match ? [{ kind: body.stage, stage: match[1], passId: body.passId }] : [];
+  });
+  return dispatchVerdict(saved).confirmation === 'unknown';
+}
+
+function safeSignedHistory(history) {
+  const verdict = dispatchVerdict(history);
+  return verdict.signed && verdict.neverDispatched && verdict.confirmation !== 'unknown';
+}
+
+/** Returns the stored request's nonce binding, or null for missing or malformed request bytes. */
+export function retainedRetirementBinding(row) {
+  try {
+    const { network, transaction } = JSON.parse(Buffer.from(row.request_bytes).toString('utf8'));
+    const { chainIdentity, nonce: planned } = transaction.content;
+    if (typeof network !== 'string' || !network || !validHash(chainIdentity) || !Number.isSafeInteger(planned) || planned < 0) return null;
+    return { network, chainIdentity, planned, wallet: row.wallet };
+  } catch { return null; }
+}
+
 /** Creates the synchronous app store and the client's immediate wallet handoff. Store errors propagate. */
 export function createAgreementCreateDelivery({ db, starts, gates, now = () => Date.now(), random = randomBytes }) {
   const stored = db.prepare('SELECT * FROM agreement_create_deliveries WHERE operation_id = ?');
@@ -153,6 +190,40 @@ export function createAgreementCreateDelivery({ db, starts, gates, now = () => D
       || !timingSafeEqual(Buffer.from(row.journal_capability_hash, 'hex'), Buffer.from(capabilityHash(presented), 'hex'))) fail('not_found');
     return { ...row, ...view(row) };
   }
+  function forOperation(operationId) {
+    const delivery = view(stored.get(operationId));
+    if (!delivery) return null;
+    const state = latestRetirement(events(delivery.id))?.state;
+    return { ...delivery, retirement: state === 'pending' ? 'pending-retirement' : state === 'retired' ? state : null };
+  }
+
+  function retire({ operationId, hash, history, lane, nonceProof }) {
+    return transaction(db, () => {
+      const row = stored.get(operationId);
+      if (row?.state !== 'claimed') fail('not_found');
+      const binding = retainedRetirementBinding(row);
+      if (!binding) fail('evidence_conflict');
+      if (!historyShapeValid(history)) fail('history_invalid');
+      const retained = events(row.delivery_id), latest = latestRetirement(retained);
+      // A concurrent request can finish while this one waits for the node.
+      if (latest?.state === 'retired') return { state: 'retired' };
+      if (retained.some(({ kind, body }) => kind === 'browser-stage' && body.stage === 'broadcast-accepted')
+        || retainedAttemptOpen(retained, hash) || unknownConfirmation(retained)
+        || retained.some(({ kind, body }) => ['browser-stage', 'pass'].includes(kind) && (hash === null || body.hash !== hash))
+        || (hash !== null && !safeSignedHistory(history))) fail('readback_only');
+
+      const { planned } = binding;
+      const pending = { state: 'pending', hash, lane, nonce: planned, historyDigest: sha256Hex(canonicalize(history)) };
+      if (latest?.state !== 'pending' || canonicalize(latest) !== canonicalize(pending)) append(row.delivery_id, 'retirement', pending);
+      // A signed request also needs proof of absence, which the public reader cannot supply.
+      if (hash !== null || history.length || nonceProof?.planned !== planned
+        || !Number.isSafeInteger(nonceProof.observed) || nonceProof.observed <= planned) return { state: 'pending-retirement' };
+      append(row.delivery_id, 'retirement', { state: 'retired', hash: null,
+        proofs: { lane: { browserStages: 0 }, absence: null, nonce: { planned, observed: nonceProof.observed } } });
+      return { state: 'retired' };
+    });
+  }
+
   function appendPass({ operationId, start, hash, history, mintRelay }) {
     return transaction(db, () => {
       const row = stored.get(operationId), operation = purchase.get(operationId);
@@ -161,28 +232,31 @@ export function createAgreementCreateDelivery({ db, starts, gates, now = () => D
       if (!live(operation, start)) fail('start_not_live');
       if (start.recovery !== true) fail('start_not_recovery');
       const retained = events(row.delivery_id);
-      if (retained.some(event => event.kind === 'browser-stage' && event.body.stage === 'broadcast-accepted')) fail('readback_only');
-      if (typeof hash !== 'string' || !/^[a-f0-9]{64}$/.test(hash) || !Array.isArray(history) || history.length > HISTORY_LIMIT
-        || history.some((record, index) => !record || record.seq !== index + 1 || typeof record.passId !== 'string' || !record.passId
-          || typeof record.kind !== 'string' || (record.stage !== undefined && typeof record.stage !== 'string')
-          || Object.keys(record).some(key => !['seq', 'kind', 'stage', 'passId'].includes(key)) || (record.kind === 'signed' && index !== 0)
-          || !/^(signed|signed-held|observed|(?:dispatch|confirm|broadcast)-(?:started|acknowledged|unknown|withheld))$/.test(record.kind)
-          || (record.kind === 'signed-held' ? !['dispatch', 'confirm', 'broadcast'].includes(record.stage)
-            : record.kind.includes('-') ? record.stage !== record.kind.split('-')[0] : record.stage !== undefined))
+      if (retirementBlocks(retained) || retained.some(event => event.kind === 'browser-stage' && event.body.stage === 'broadcast-accepted')) fail('readback_only');
+      if (!validHash(hash) || !historyShapeValid(history)
         || retained.some(event => ['browser-stage', 'pass'].includes(event.kind) && event.body.hash && event.body.hash !== hash)) fail('history_invalid');
       if (retainedAttemptOpen(retained, hash)) fail('broadcast_unproven');
-      const verdict = dispatchVerdict(history);
-      if (!verdict.signed || !verdict.neverDispatched || verdict.confirmation === 'unknown') fail('readback_only');
+      if (unknownConfirmation(retained) || !safeSignedHistory(history)) fail('readback_only');
       if (retained.filter(event => event.kind === 'pass').length >= CREATE_PASS_LIMIT) fail('pass_limit');
       const expiresAt = expiry(operation, start);
       const seq = append(row.delivery_id, 'pass', { startRecordId: start.id, expiresAt, hash, withheldDigest: sha256Hex(canonicalize(history)) });
       return { seq, expiresAt, relayAccess: mintRelay() };
     });
   }
+  // Read only the hashes belonging to other deliveries of this wallet, under the lane lock.
+  const laneHashes = db.prepare(`SELECT DISTINCT json_extract(e.body, '$.hash') AS hash
+    FROM agreement_create_events e JOIN agreement_create_deliveries d ON d.delivery_id = e.delivery_id
+    WHERE e.kind = 'browser-stage' AND d.delivery_id <> ? AND d.wallet = ?
+      AND json_extract(e.body, '$.lane') = ?`);
+  function browserStageHashesForLane({ lane, excludeDeliveryId }) {
+    const [, , wallet] = JSON.parse(lane);
+    return transaction(db, () => new Set(laneHashes.all(excludeDeliveryId, wallet, lane).map(row => row.hash)));
+  }
   return { walletFactory: () => ({ request, getPublicAccount: () => null, getWriteProfile: () => null }), walletFactoryFor,
-    forOperation: operationId => view(stored.get(operationId)) ?? null, bindStart, claim, admitJournal, appendPass, events, effectAuthority, gate,
+    forOperation, retire, bindStart, claim, admitJournal, appendPass, events, browserStageHashesForLane, effectAuthority, gate,
     appendEvent: ({ deliveryId, kind, body }) => transaction(db, () => {
       if (!['browser-stage', 'result', 'retirement'].includes(kind)) fail('invalid_event');
+      if (kind === 'browser-stage' && retirementBlocks(events(deliveryId))) fail('evidence_conflict');
       return append(deliveryId, kind, body);
     }) };
 }
