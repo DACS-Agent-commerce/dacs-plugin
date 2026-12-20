@@ -1,5 +1,5 @@
 // The browser tests that drive a purchase stop at requireSdkPurchases while SDK purchases are off. This file needs no
-// browser: it checks the guard against the off app and that the guarded tests and their expected-until-card entries
+// browser: it checks the guard against the off and the enabled app and that the guarded tests and their expected-until-card entries
 // are the same set, so a guarded test without an entry, or an entry for a test that no longer stops there, fails here
 // before a browser run.
 import { test } from 'node:test';
@@ -9,6 +9,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { startHarness } from './helpers/harness.mjs';
 import { requireSdkPurchases, SDK_PURCHASES_OFF } from './helpers/sdk-purchases.mjs';
+import { switchOnHarness } from './helpers/switch-on-world.mjs';
 import { judge, readExpected } from '../scripts/run-test-files.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -30,6 +31,17 @@ test('requireSdkPurchases refuses with its one listed line while the app runs wi
   assert.equal(health.sdkPurchases.switch, 'off');
   await assert.rejects(requireSdkPurchases(h.origin), (error) => error.message === SDK_PURCHASES_OFF);
   assert.ok(!SDK_PURCHASES_OFF.includes('\n'), 'one line');
+});
+
+test('the purchase guard recognizes a healthy enabled app and retains the off refusal', async (t) => {
+  const { h } = await switchOnHarness(t);
+  const health = await (await fetch(`${h.origin}/health`)).json();
+  assert.equal(health.sdkPurchases.switch, 'on');
+  assert.equal(health.sdkPurchases.binding.state, 'bound');
+  await requireSdkPurchases(h.origin);
+  const off = await startHarness();
+  t.after(() => off.close());
+  await assert.rejects(requireSdkPurchases(off.origin), (error) => error.message === SDK_PURCHASES_OFF);
 });
 
 test('every browser test that stops at requireSdkPurchases has one expected entry with that line, and every such entry names one', () => {

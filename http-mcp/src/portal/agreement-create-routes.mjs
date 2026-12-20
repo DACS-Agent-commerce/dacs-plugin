@@ -7,6 +7,25 @@ import { CREATE_JOURNAL_HEADER } from './agreement-create-delivery.mjs';
 
 const BODY_LIMIT = 64 * 1024;
 const fail = code => { throw new OperationError(code, code); };
+
+/** Returns the canonical object or throws invalid_request before any state read. */
+export function readCanonicalBody(req, members) {
+  try {
+    const body = JSON.parse(req.body.toString('utf8'));
+    const keys = typeof members === 'function' ? members(body) : members;
+    if (body && typeof body === 'object' && !Array.isArray(body) && Object.keys(body).length === keys.length
+      && keys.every(key => Object.hasOwn(body, key)) && Buffer.from(canonicalize(body)).equals(req.body)) return body;
+  } catch { /* Malformed JSON or a value outside the canonical domain. */ }
+  fail('invalid_request');
+}
+
+/** Returns the handoff purchase or throws not_found if the linked buyer no longer owns it. */
+export function authenticate(readOperation, accounts, id, token) {
+  const operation = readOperation(id, token);
+  if (!operation || operation.id !== id || accounts.walletOwner(operation.terms.buyer.wallet) !== operation.accountId) fail('not_found');
+  return operation;
+}
+
 /** Returns the standalone challenge, one-use claim and recovery-pass router. No request bytes or capabilities are logged. */
 export function createAgreementCreateRouter({ delivery, challenges, purchases, accounts, relayAccess, starts, logger = null, now = () => Date.now() }) {
   const router = express.Router(), prefix = '/portal/api/purchase/:id/agreement-create';
@@ -14,21 +33,11 @@ export function createAgreementCreateRouter({ delivery, challenges, purchases, a
   const binding = (operation, start, retained) => ({ operation: operation.id, 'terms-hash': operation.termsHash,
     'agreement-hash': operation.state.protocol.planned.plan.agreementHash, start: start.id, delivery: retained.id,
     'request-hash': retained.requestHash, 'delivery-expires': String(Math.min(start.expiresAt, Date.parse(operation.expiresAt))) });
-  function authenticate(req) {
-    const operation = purchases.portalOperation(req.params.id, req.body.token);
-    if (accounts.walletOwner(operation.terms.buyer.wallet) !== operation.accountId) fail('not_found');
-    return operation;
-  }
   function route(action, members, handler) {
     router.post(`${prefix}/${action}`, raw, (req, res) => {
       try {
-        const bytes = Buffer.isBuffer(req.body) ? req.body.toString('utf8') : '';
-        let body;
-        try { body = JSON.parse(bytes); } catch { fail('invalid_request'); }
-        let canonical = null;
-        try { canonical = body && !Array.isArray(body) ? Buffer.from(canonicalize(body)) : null; } catch { /* a number JSON allows but JCS cannot hold */ }
-        if (!body || Array.isArray(body) || Object.keys(body).sort().join(',') !== members.slice().sort().join(',')
-          || !canonical?.equals(req.body) || members.filter(key => key !== 'history').some(key => typeof body[key] !== 'string')) fail('invalid_request');
+        const body = readCanonicalBody(req, members);
+        if (members.some(key => key !== 'history' && typeof body[key] !== 'string')) fail('invalid_request');
         req.body = body;
         const refusal = delivery.gate();
         // A failed startup TP-1 binding answers its own tp1_* code; any other binding cause stays profile_not_admitted.
@@ -36,7 +45,7 @@ export function createAgreementCreateRouter({ delivery, challenges, purchases, a
         if (refusal) {
           const error = new OperationError('profile_not_admitted', 'profile_not_admitted'); error.cause = { code: refusal }; throw error;
         }
-        const operation = authenticate(req), answer = handler(req, operation);
+        const operation = authenticate(purchases.portalOperation, accounts, req.params.id, body.token), answer = handler(req, operation);
         const status = ['closed', 'expired'].includes(answer.delivery?.state) ? 409 : 200;
         res.status(status).json(answer);
       } catch (error) {
