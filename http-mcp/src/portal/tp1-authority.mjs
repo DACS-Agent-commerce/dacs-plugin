@@ -5,17 +5,16 @@
 // call and writes nothing.
 import express from 'express';
 import { TP1_APPROVED_IDENTITY_RECORD } from '@kynesyslabs/dacs/wire';
-import { DEVNET_NATIVE_BINDING_PATH, DEVNET_NATIVE_RPC_PATH, OperationError } from '@kynesyslabs/dacs-client';
-import { TP1_AUTHORITY_PATH, TP1_TRANSPORT_PROFILE } from '../../public/portal/embedded-wallet/tp1-pin.mjs';
+import { DEVNET_NATIVE_BINDING_PATH, DEVNET_NATIVE_RPC_PATH, NetworkBindingError, OperationError } from '@kynesyslabs/dacs-client';
+import { TP1_AUTHORITY_MAX_BYTES, TP1_AUTHORITY_PATH, TP1_TRANSPORT_PROFILE, tp1RefusalCode } from '../../public/portal/embedded-wallet/tp1-pin.mjs';
 
 export { TP1_AUTHORITY_MAX_AGE_MS, TP1_AUTHORITY_PATH } from '../../public/portal/embedded-wallet/tp1-pin.mjs';
 
-const TP1_CODE = /^tp1_[a-z0-9_]{1,59}$/;
-// The network binder's refusals of a node whose chain is not the record's.
+// The allowed code characters and JSON envelope are all single-byte ASCII.
+const MAX_CODE_BYTES = TP1_AUTHORITY_MAX_BYTES - JSON.stringify({ error: '' }).length;
 const UNAPPROVED_CHAIN = new Set(['identity_mismatch', 'conflicting_identity']);
-
-// A failure's tp1_* code: its own, tp1_identity_unapproved for another chain, else tp1_authority_failed.
-const tp1CodeOf = (error) => (TP1_CODE.test(error?.code ?? '') ? error.code : UNAPPROVED_CHAIN.has(error?.code) ? 'tp1_identity_unapproved' : 'tp1_authority_failed');
+const tp1CodeOf = (error) => error instanceof NetworkBindingError && UNAPPROVED_CHAIN.has(error.code)
+  ? 'tp1_identity_unapproved' : tp1RefusalCode(error?.code);
 
 /**
  * Returns `readAuthority()`, one fresh node observation per call through `observer` (the client's createNodeObserver
@@ -53,8 +52,10 @@ export function createTp1AuthorityRouter({ config, readAuthority, limiter, logge
     try {
       reading = await readAuthority();
     } catch (error) {
-      logger?.info('tp1_authority_refused', { code: tp1CodeOf(error) });
-      return res.status(409).json({ error: tp1CodeOf(error) });
+      const refusal = tp1CodeOf(error);
+      const code = refusal.length <= MAX_CODE_BYTES ? refusal : 'tp1_authority_failed';
+      logger?.info('tp1_authority_refused', { code });
+      return res.status(409).json({ error: code });
     }
     const age = now() - reading.observedAt;
     if (!(age >= 0 && age <= maxAgeMs)) return res.status(409).json({ error: 'tp1_authority_stale' });
