@@ -510,8 +510,37 @@ test('the execution read refuses any method but getTxByHash and any data but one
   const later = Date.now() + 10_000;
   await assert.rejects(readExecutionRpc(RPC_URL, 'broadcastTx', { hash: HASH }, later), /only getTxByHash/);
   await assert.rejects(readExecutionRpc(RPC_URL, 'getTxByHash', { hash: HASH, extra: 1 }, later), /exactly one hash/);
+  await assert.rejects(readExecutionRpc(RPC_URL, 'getTxByHash', { hash: HASH, [Symbol()]: 1 }, later), /exactly one hash/);
+  await assert.rejects(readExecutionRpc(RPC_URL, 'getTxByHash', Object.defineProperty({ hash: HASH }, 'extra', { value: 1 }), later), /exactly one hash/);
   await assert.rejects(readExecutionRpc(RPC_URL, 'getTxByHash', { hash: 7 }, later), /exactly one hash/);
   assert.equal(rpc.calls, 0);
+});
+
+test('the execution read refuses an inherited hash with an unrelated own key before fetch', async (t) => {
+  const rpc = mockExecutionRpc(t, answer(stored()));
+  const data = Object.setPrototypeOf({ other: 1 }, { hash: HASH });
+  await assert.rejects(readExecutionRpc(RPC_URL, 'getTxByHash', data, Date.now() + 10_000), /exactly one hash/);
+  assert.equal(rpc.calls, 0);
+});
+
+for (const [name, data] of [
+  ['a non-enumerable own hash', Object.defineProperty({ hash: HASH }, 'hash', { enumerable: false })],
+  ['an inherited toJSON', Object.setPrototypeOf({ hash: HASH }, { toJSON: () => ({ other: 1 }) })],
+] as const) {
+  test(`the execution read posts the checked hash with ${name}`, async (t) => {
+    const rpc = mockExecutionRpc(t, answer(stored()));
+    await readExecutionRpc(RPC_URL, 'getTxByHash', data, Date.now() + 10_000);
+    assert.deepEqual(JSON.parse(String(rpc.requests[0]?.init.body)).params[0].data, { hash: HASH });
+  });
+}
+
+test('the execution read takes the hash from a getter only once', async (t) => {
+  const rpc = mockExecutionRpc(t, answer(stored()));
+  let reads = 0;
+  const data = { get hash() { return ++reads === 1 ? HASH : 'changed'; } };
+  await readExecutionRpc(RPC_URL, 'getTxByHash', data, Date.now() + 10_000);
+  assert.equal(reads, 1);
+  assert.deepEqual(JSON.parse(String(rpc.requests[0]?.init.body)).params[0].data, { hash: HASH });
 });
 
 // ---------------------------------------------------------------------------

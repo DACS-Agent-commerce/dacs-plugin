@@ -66,15 +66,15 @@ function decodeReply(bytes: Uint8Array): unknown {
 }
 
 /**
- * Post `{method: 'nodeCall', params: [{type: 'nodeCall', message, data}]}` to `rpcUrl` and return the node's decoded
- * `response`. Only `getTxByHash` with data of exactly `{hash}` is accepted. `deadlineAt` (epoch ms) bounds the
- * request and every body chunk; the request is aborted and its reader released on every exit.
- * @throws Error naming the cause: deadline reached, timed out, redirect, another URL, HTTP status, size cap,
- * no body, not JSON, node result or no response.
+ * Post a `getTxByHash` nodeCall to `rpcUrl` and return the decoded `response`. Data must have one own key, a string `hash`.
+ * `deadlineAt` (epoch ms) bounds the request and every body chunk. Every exit aborts the request and releases its reader.
+ * @throws Error for invalid input, deadline expiry, redirects, another URL, HTTP errors, oversized or malformed replies.
  */
 export async function readExecutionRpc(rpcUrl: string, message: string, data: { hash: string }, deadlineAt: number, fetchImpl: typeof fetch = globalThis.fetch): Promise<unknown> {
   if (message !== READ_METHOD) throw new Error('execution read accepts only getTxByHash');
-  if (Reflect.ownKeys(data).length !== 1 || typeof data.hash !== 'string') throw new Error('execution read takes exactly one hash');
+  const keys = Reflect.ownKeys(data);
+  const hash = keys.length === 1 && keys[0] === 'hash' ? data.hash : undefined;
+  if (typeof hash !== 'string') throw new Error('execution read takes exactly one hash');
   const remainingMs = deadlineAt - Date.now();
   if (remainingMs <= 0) throw new Error('read deadline reached');
   const controller = new AbortController();
@@ -86,7 +86,7 @@ export async function readExecutionRpc(rpcUrl: string, message: string, data: { 
       fetchImpl(rpcUrl, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ method: 'nodeCall', params: [{ type: 'nodeCall', message, data }] }),
+        body: JSON.stringify({ method: 'nodeCall', params: [{ type: 'nodeCall', message, data: { hash } }] }),
         redirect: 'manual',
         signal: controller.signal,
       }),
