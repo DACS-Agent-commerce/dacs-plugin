@@ -1406,6 +1406,8 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
           ...(plan.artifactKind==='Deliverable'?{deliveryBinding:plan.transaction.content.data[1].metadata.deliveryBinding}:{}),
           storageBytes: plan.storageBytes, exactStorageBytes: plan.exactStorageBytes, exactCreate: plan.exactCreate,
           nonce: plan.nonce, timestamp: plan.transaction.content.timestamp, debit: { storageFeeDem: formatDem(plan.storageFeeOs), ...debitView(debit), sellerAmountDem: '0',
+            transactionFeeOs: (debit.gasOs + debit.networkFeeOs + debit.rpcFeeOs + debit.additionalFeeOs).toString(),
+            storageFeeOs: plan.storageFeeOs.toString(),
             note: 'Complete debit: storage fee, SDK gas, network fee, RPC fee and zero additional fee. Exact CREATE bytes, signed fields and every edit are checked before one broadcast.' },
           network: transport.network, chainIdentity, ...(source ? {networkBinding:expected}:{}), evidence: source ? 'Explicit TEST/source pin; not independent review or consensus finality' : EVIDENCE_LABEL, sending: SENDING_NOTE } });
     }
