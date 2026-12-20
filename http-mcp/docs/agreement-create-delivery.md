@@ -2,7 +2,8 @@
 
 The client's wallet handoff stores one canonical request per purchase and returns
 `outcome_unknown` immediately. It signs and sends nothing. Its public random delivery
-id survives a lost response; authenticated purchase views expose only its id and state.
+id survives a lost response. Authenticated purchase views expose its id, state and
+retirement. Retirement is null until the first retirement event.
 
 The standalone router uses the purchase handoff token, linked buyer wallet and live
 Start. The buyer signs an `agreement-create-claim` challenge binding the purchase,
@@ -27,9 +28,47 @@ If the client committed its handoff before the delivery was stored, resume remai
 readback-only and a claim challenge reports `delivery_missing`. Start a new purchase.
 The host supplies mounting and the admission, binding and stop inputs.
 
+## Journal and results
+
+Send canonical JSON to `POST /portal/api/purchase/:id/agreement-create/journal` or
+`…/result` with the handoff token and the claim's `x-dacs-create-journal` header.
+The linked buyer can read and report after expiry, closure or switch-off. The first
+`broadcast-started` needs live authority under the lane lock. Only its matching
+`broadcast-accepted` can follow. Retries preserve both original stages.
+The app appends history first, then projects one value at `sr2/wallet/` plus the
+JSON array of network, chain identity and address. Browser acceptance stays
+`sr2-readback-pending`. A read or retry repairs an interrupted projection.
+Only authenticated client readback establishes a receipt. Result reports are
+unverified, with room for eight distinct reports per job in the client journal.
+Neither route sends a transaction. The journal body limit is 539606 bytes,
+with 1754 extra bytes for the finished value. Results allow 64 KiB.
+
+If the journal reports `journal_locked`, inspect `journal.inspectLocks()`.
+The client reclaims a proven exited holder. For an unproven holder, independently
+confirm the old process has exited, including across boots or PID namespaces.
+Only then call `journal.releaseAbandonedLock({ key, instance, fence })` with
+that row's values. Read the lane again without resending. A retained delivery
+requires its original `wallet-journal.sqlite` on startup.
+
 ## Upgrade
 
 The two delivery tables are added under schema version 3 with no migration. A version 3
 data file written by an earlier build lacks them and is refused with
 `purchase_state_schema_mismatch`. This pre-release build needs a fresh data directory;
 the earlier file is not changed.
+
+## Retirement
+
+For a claimed delivery, post canonical JSON with `token`, `hash` and `history` to
+`/portal/api/purchase/:id/agreement-create/retire` with the same journal header
+and linked wallet. The limit is 64 KiB. A possible dispatch requires readback.
+A signed request stays `pending-retirement` because the reader cannot prove
+the transaction absent. For a never-signed request send a null hash and empty
+history. With no browser stage or pass, the app reads the wallet nonce on the
+retained request's pinned testnet. Only a nonce above the planned value closes
+the delivery. A failed read leaves it pending. Retry the same request to check again.
+
+The response gives `retirement.state`. Both `pending-retirement` and `retired`
+block new browser stages and recovery passes. Reads and result reports remain
+available. A retry after `retired` returns that state without another nonce read.
+The client wallet fence remains. A new CREATE on that wallet can still be refused.

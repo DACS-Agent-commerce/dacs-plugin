@@ -39,7 +39,7 @@ function tp1Config(t, publicOrigin = 'https://plugin.example') {
   const dataDir = mkdtempSync(join(tmpdir(), 'tp1-authority-'));
   t.after(() => rmSync(dataDir, { recursive: true, force: true }));
   return loadConfig({ DACS_PUBLIC_ORIGIN: publicOrigin, DACS_ALLOW_INSECURE_LOCALHOST: '1', DACS_OAUTH_COOKIE_KEYS: 'k'.repeat(64), DACS_DATA_DIR: dataDir,
-    DACS_SDK_PURCHASES: 'on', DACS_CHAIN_RPC_URL: NODE_ORIGIN, DACS_CHAIN_NETWORK: 'demos-testnet', DACS_TP1_TRANSPORT_AUTHORITY: TRANSPORT_AUTHORITY,
+    DACS_SDK_PURCHASES: 'on', DACS_INTENT_APPROVAL: 'on', DACS_CHAIN_RPC_URL: NODE_ORIGIN, DACS_CHAIN_NETWORK: 'demos-testnet', DACS_TP1_TRANSPORT_AUTHORITY: TRANSPORT_AUTHORITY,
     DACS_EMBEDDED_WALLET_WRITES: 'testnet-tp1' }, { recorderNamespace });
 }
 
