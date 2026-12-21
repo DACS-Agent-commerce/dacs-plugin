@@ -159,6 +159,9 @@ export function mountEmbeddedWallet(root, { sessionFactory, vaultStore = createM
         return null;
       }
     },
+    setRelayAccess(capability) {
+      live?.session.setRelayAccess(capability);
+    },
     async request(args) {
       const current = live;
       if (!current) return providerError('locked', 'The embedded wallet is locked.');
