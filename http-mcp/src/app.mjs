@@ -52,7 +52,7 @@ import { createOperationStore } from './operations.mjs';
 import { createDemosChainReader } from './sdk/chain-reader.mjs';
 import { createPurchasesOff, LISTING_VERIFICATION_OFF } from './sdk/activation-seams.mjs';
 import { composeSdkPurchasesOn, preflightSwitchOn, releasePreparedOwner } from './sdk/switch-on.mjs';
-import { createStopFileCheckSync } from './stop-file.mjs';
+import { createStopFileCheck, createStopFileCheckSync } from './stop-file.mjs';
 import { createAgreementCreateRouter } from './portal/agreement-create-routes.mjs';
 import { TP1_AUTHORITY_MAX_AGE_MS, createTp1AuthorityRouter, createTp1ProcessReader } from './portal/tp1-authority.mjs';
 import { createStartIntents } from './portal/start-intent.mjs';
@@ -292,6 +292,7 @@ async function assembleApp(options) {
   // The routers' options; with the switch on, both hold the composition's one relay capability store.
   const routeInputs = Object.freeze({
     portal: Object.freeze({ config, db, authServer, accounts, challenges, purchases, identityActions, sellerIdentities, linkSecret, logger,
+      stopped: createStopFileCheck({ dataDir: config.dataDir, logger }),
       authenticateProbeBearer: async (header) => verifyBearerToken(header, { verifier: await getVerifier(), resourceMetadataUrl: prmUrl }), chain, fetchImpl, now,
       timeline: purchaseSteps, startIntents, createDelivery, relayAccess: sdk?.relayAccess ?? null, startupRefusal: sdk?.startupRefusal ?? null }),
     agreementCreate: createDelivery

@@ -41,6 +41,15 @@ function recordWalletModule(source) {
     const ready = onProviderReady;
     onProviderReady = (provider) => { window.wallet = provider; ready(provider); };`).replace('return createSdkWalletSession(', `
     class RecordingDemos extends Demos {
+      async connectWallet(...args) {
+        await super.connectWallet(...args);
+        const lookup = this.crypto.getIdentity.bind(this.crypto), sign = this.crypto.sign.bind(this.crypto);
+        this.crypto.getIdentity = async (...input) => {
+          if (window.pauseLookup) await new Promise(resolve => { window.releaseLookup = resolve; });
+          return lookup(...input);
+        };
+        this.crypto.sign = (...input) => { window.primitives++; return sign(...input); };
+      }
       async signMessage(message, options) {
         window.events.push(options.raw ? 'auth' : 'sign');
         return super.signMessage(message, options);
@@ -55,6 +64,7 @@ function recordWalletModule(source) {
     const request = session.request.bind(session);
     session.request = async (args) => {
       window.calls.push(args.method);
+      if (args.effect) window.effect = args.effect;
       const result = await request(args);
       window.results.push(result);
       return result;
@@ -73,10 +83,11 @@ export async function openPortal(t, browser, { bin, flow = 'purchase', status = 
   const origin = bin ?? pageOrigin;
   const terms = { network, listing: {}, buyer: {}, seller: {}, price: {}, protocol: { transportBinding: { source } },
     domain: { mode: 'public-chain-read', network, chainIdentity, ...domain } };
-  const view = { terms, status, scopes: [], evidence: {} };
+  const view = { id: 'example', termsHash: 'terms', terms, status, scopes: [], evidence: {} };
   const headers = [];
   let address;
   await page.addInitScript(() => {
+    window.primitives = 0;
     window.events = [];
     window.calls = [];
     window.results = [];
@@ -94,7 +105,7 @@ export async function openPortal(t, browser, { bin, flow = 'purchase', status = 
     assert.equal(calls.length, 2);
     const call = calls[removeCall === 'approve' ? 0 : 1];
     reverted = original.slice(0, call.index) + original.slice(call.index + call[0].length);
-    assert.equal(reverted.match(/\.setRelayAccess/g).length, 1);
+    assert.equal([...reverted.matchAll(/^ +provider.*\.setRelayAccess.*;$/gm)].length, 1);
   }
   await page.route('**/*', async (route) => {
     const req = route.request();
@@ -104,7 +115,14 @@ export async function openPortal(t, browser, { bin, flow = 'purchase', status = 
     if (name === path) return bin ? route.continue() : route.fulfill({ path: new URL('index.html', assets).pathname });
     if (name.startsWith('/portal/assets/')) {
       const file = name.slice('/portal/assets/'.length);
-      if (file === 'portal.js' && reverted) return route.fulfill({ body: reverted, contentType: 'text/javascript' });
+      if (file === 'portal.js' && !bin) {
+        const original = reverted ?? await readFile(new URL(file, assets), 'utf8');
+        const body = original.replace('async function pay(view) {', 'async function pay(view) { window.payCalls++;')
+          .replace('async function savedPlan()', `Object.assign(window, { walletSign, signAgreement, planAgreement, countersign,
+            useProvider(value, source) { provider = value; walletSource = source; }, payCalls: 0 });
+          async function savedPlan()`);
+        return route.fulfill({ body, contentType: 'text/javascript' });
+      }
       if (file === 'embedded-wallet-bridge.mjs' || file === 'intent/start.mjs') {
         const original = bin ? await (await route.fetch()).text() : await readFile(new URL(file, assets), 'utf8');
         return route.fulfill({ body: recordWalletModule(original), contentType: 'text/javascript' });
@@ -114,8 +132,11 @@ export async function openPortal(t, browser, { bin, flow = 'purchase', status = 
     const json = (value) => route.fulfill({ json: value });
     if (name.endsWith('/embedded-wallet/profile')) return bin ? route.continue() : json(profile ?? { writes: 'testnet-tp1', ...transport(origin) });
     if (name.endsWith('/tp1/authority')) return answer === 'abort' ? route.abort() : json(authority(answer));
+    if (name.endsWith('/stop-state')) return json({ stopped: false });
     if (name.endsWith('/view')) return json(view);
-    if (name.endsWith('/challenge')) return json({ message: 'confirm terms', challengeId: 'example' });
+    if (name.endsWith('/challenge')) return json({ message: flow === 'authorize'
+      ? url.host + ' requests a DACS wallet signature\n\nLogin\n\norigin: ' + origin + '\npurpose: account-login\naddress: ' + address
+      : 'confirm terms', challengeId: 'example', expiresAt: new Date(8640000000000000).toISOString() });
     if (name.endsWith('/complete')) return json({ redirectTo: '#done' });
     if (name.endsWith('/approve') || name.endsWith('/handoff')) {
       return json({ ...view, payload: payment(address), relayAccess: { capability: name.endsWith('/approve') ? 'approved' : 'handed' } });
@@ -138,6 +159,7 @@ export async function openPortal(t, browser, { bin, flow = 'purchase', status = 
   } catch (error) {
     throw new Error(consoleErrors.join('\n') || 'wallet connection failed', { cause: error });
   }
+  if (flow === 'purchase' && !bin) await page.waitForFunction(() => typeof window.walletSign === 'function');
   await page.evaluate(() => { window.calls.length = window.results.length = 0; });
   assert.equal(requests.some(({ url }) => url.includes('offline-agreement-broker')), false);
   return { page, scope, password, headers, requests,

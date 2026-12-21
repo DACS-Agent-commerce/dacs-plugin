@@ -292,13 +292,15 @@ function needPaymentNetwork(terms) {
 // The reviewed Demos wallet 0.5.7 source (pin cafb747) reads sign params[0] as
 // the plain message string, so that is exactly what is sent. Source
 // compatibility only: not confirmed against an installed wallet.
-async function walletSign(message) {
+async function walletSign(message, effect) {
   if (typeof message !== 'string') throw new Error('sign message must be a string');
-  const res = await provider.request({ method: 'sign', params: [message] });
+  const embedded = walletSource === 'embedded' && provider.isDacsEmbeddedWallet === true;
+  const res = await provider.request({ method: 'sign', params: [message], ...(embedded && effect && { effect }) });
   if (typeof res === 'string') return res;
   envelopeError(res);
   const sig = res?.data?.signature ?? res?.data?.data ?? (typeof res?.data === 'string' ? res.data : null) ?? res?.signature;
   if (typeof sig !== 'string') throw new Error('wallet did not return a signature');
+  if (embedded && effect && Object.hasOwn(res.data ?? {}, 'submitted')) return res.data;
   return sig;
 }
 
@@ -785,8 +787,21 @@ async function purchaseFlow(id) {
         // The server's re-checks passed; only a wallet on the bound network signs.
         needPaymentNetwork(t);
         log('Sign the exact purchase terms in your wallet.');
-        const signature = await walletSign(challenge.message);
-        const next = await api(`/portal/api/purchase/${id}/approve`, { token, challengeId: challenge.challengeId, signature });
+        if (t.domain?.mode !== 'simulated-fixture' && typeof provider.setRelayAccess !== 'function') throw new Error('The embedded wallet cannot accept payment access.');
+        let current = true;
+        const approval = () => (current && Date.parse(challenge.expiresAt) > Date.now()) || 'approval_consumed';
+        const approvalRefresh = async () => {
+          const fresh = await api(`/portal/api/purchase/${id}/view`, { token }).catch(() => null);
+          current &&= fresh?.id === id && fresh.status === 'awaiting_approval' && !!view.termsHash && fresh.termsHash === view.termsHash;
+          return approval();
+        };
+        const post = async (signature) => {
+          const next = await api(`/portal/api/purchase/${id}/approve`, { token, challengeId: challenge.challengeId, signature });
+          current = false;
+          return next;
+        };
+        const signed = await walletSign(challenge.message, { operationId: id, approvalRevision: challenge.challengeId, purpose: 'approval', approval, approvalRefresh, submit: post });
+        const next = typeof signed === 'string' ? await post(signed) : signed.submitted;
         provider.setRelayAccess?.(next.relayAccess?.capability);
         log('Approval recorded.', 'ok');
         await pay(next);

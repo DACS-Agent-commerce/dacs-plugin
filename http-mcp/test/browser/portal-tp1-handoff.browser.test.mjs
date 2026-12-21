@@ -13,7 +13,10 @@ test('approval and handoff each supply their own capability to the first relay r
       await t.test(`${site} ${removed ? 'without forwarding sends no header' : 'forwards its answer'}`, async (t) => {
         const { page, headers, click } = await openPortal(t, browser, { status, removeCall: removed ? site : undefined });
         await click(action);
-        await page.waitForFunction(() => window.results.some((r) => r.error?.code === 'relay_access_denied'));
+        await page.waitForFunction(() => window.results.some((r) => r.error?.code === 'held_for_review'));
+        assert.deepEqual(headers, []);
+        assert.equal(await page.evaluate(() => window.primitives), site === 'approve' ? 1 : 0);
+        await page.evaluate(() => window.wallet.request({ method: 'readNativeTransfer', params: [{ hash: 'ab'.repeat(32) }] }));
         assert.deepEqual(headers, [removed ? undefined : capability]);
       });
     }

@@ -168,7 +168,7 @@ export function mountEmbeddedWallet(root, { sessionFactory, vaultStore = createM
       const method = args?.method;
       if (typeof method !== 'string' || !method) return providerError('invalid_request', 'method is required');
       try {
-        return await current.session.request({ method, params: args.params });
+        return await current.session.request({ method, params: args.params, ...(Object.hasOwn(args, 'effect') && { effect: args.effect }) });
       } catch {
         return providerError('wallet_error', 'The embedded wallet could not complete this request.');
       }
