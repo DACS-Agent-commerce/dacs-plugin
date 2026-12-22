@@ -8,7 +8,14 @@ text. It never imports or runs the modules it checks.
 
 The checker starts from five tools: `dacs_search`, `dacs_get_listing`,
 `dacs_buy_prepare`, `dacs_buy` and `dacs_purchase_status`. It reads the modules
-configured for each tool and follows their imports. It reports:
+configured for each tool and follows their imports. `src/server.ts` has to
+register all five. The buyer's modules are read when they are present:
+
+- `buyer/src/tools-discovery.mjs` has to register `dacs_search` and
+  `dacs_get_listing`;
+- `buyer/src/server.mjs` has to register `dacs_buy` and `dacs_purchase_status`.
+
+No buyer module registers `dacs_buy_prepare`. The checker reports:
 
 - a module that does not register its tool, or does not reach the
   `@kynesyslabs/dacs-client` package (a type-only import does not count);
@@ -65,14 +72,22 @@ Without a build and an installed `buyer/`, the report has extra
 
 | Family | Keys | What it counts |
 | --- | --- | --- |
-| `graph` | `violations`, `unverifiable`, `status`, `rules` | Findings in a module reached from a tool. |
-| `inventory` | `violations`, `unverifiable`, `status`, `rules` | Findings about a manifest, lock, configuration or tool entry. |
+| `graph` | `violations`, `unverifiable`, `status`, `rules` | Findings in a tool's module or in a file it imports, a missing registration included. |
+| `inventory` | `violations`, `unverifiable`, `status`, `rules` | All other findings, such as those about a manifest, a lock or the configuration. |
 | `overall` | `violations`, `unverifiable`, `status`, `exitCode` | All findings together. |
 
 `rules` counts the findings of each rule. A finding has a `rule`, `file`, `line`
-and `detail`, plus `entry`, `chain` and `chainKind`. In a `graph` finding,
-`chain` is the shortest import path from a tool's module to the file. An
-`inventory` finding has no import path, and its `entry` is `null`.
+and `detail`. At the end of a check, each finding also gets an `entry`, a `chain`
+and a `chainKind`, and `chainKind` decides the family:
+
+- `import`: a `graph` finding. `chain` is the shortest import path from a tool's
+  module to the file.
+- `inventory`: an `inventory` finding. It has no import path, and its `entry` is
+  `null`.
+
+A bad argument or an unreadable configuration ends before that. The one finding,
+`configuration-or-check-failure`, has only the first four fields and counts as
+`inventory`.
 
 ## Inventory
 
@@ -102,21 +117,25 @@ kinds of local code are separate from the report's families above:
 
 ## Waivers
 
-A line comment on a declaration, or on the line before it, allows that one
-function for that one kind of code:
+A line comment allows one kind of code in a declaration that starts on the
+comment's own line or on the next line:
 
 ```js
 // thin-plugin-waiver primitive:<family> -- <reason>
 ```
 
+Put it on a line of its own, right before the declaration. At the end of a line
+of code, it also covers a declaration that starts on the next line.
+
 `<family>` is a kind from the table above. The reason needs at least eight
 characters. Every waiver in use is listed in `waivers`. An unused waiver, or one
 with a shorter reason, is a violation.
 
-A waiver never covers a whole file or the function's callers. A function that
-calls a waived `execution-readback` function, even through an alias or an
-import, is reported in turn. A readback waived for display therefore cannot
-quietly decide that a payment was made.
+A waiver never covers a whole file or the function's callers. Using a waived
+`execution-readback` function, even through an alias or an import, gives a new
+finding: a violation in the function that uses it, or `unverifiable` where the
+checker cannot follow the reference. A readback waived for display therefore
+cannot quietly decide that a payment was made.
 
 ## The signing and transmission seam
 
@@ -157,5 +176,6 @@ A pass needs at least these three to be resolved:
 - `missing-handler-registration`: `src/server.ts`, the plugin's entry, registers
   none of the five tools.
 - `entry-does-not-reach-client`: every module of a tool must reach
-  `@kynesyslabs/dacs-client` through imports that run. While anything else is
-  unverifiable, this is reported as `entry-client-unverifiable` instead.
+  `@kynesyslabs/dacs-client` through imports that run. If something was already
+  unverifiable when a tool is checked, that tool gets
+  `entry-client-unverifiable` instead. One report can hold both.
