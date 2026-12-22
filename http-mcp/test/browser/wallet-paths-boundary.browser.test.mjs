@@ -821,6 +821,49 @@ test('a failed journal callback releases the wallet without signing and a fresh 
   assert.equal(w.locks.requests, requests + 1);
 });
 
+test("the send step's journal lock runs CREATE journal work only under its live send handle", async () => {
+  const w = transactionPass('create'), tab = w.open(), other = transactionPass('create'), journal = memoryAnchorJournal();
+  const nonceLane = JSON.stringify(['testnet', 'chain', 'wallet']), issued = { stage: 'broadcast-started', hash: 'digest' };
+  const order = [], release = Promise.withResolvers(), foreign = Promise.withResolvers();
+  let lock, second;
+  // Refused before the work runs, whatever handle the caller adds.
+  const refused = async (handle) => assert.rejects(async () => lock(nonceLane, () => assert.fail('the journal work ran'), handle), { code: 'tp1_fence_not_owned' });
+  const elsewhere = other.boundary.transaction({ ...other.spec, async beforeBroadcast() { foreign.resolve(other.boundary.sendStep()); await release.promise; } });
+  const { handle: foreignHandle } = await foreign.promise;
+  await w.boundary.transaction({ ...w.spec, async beforeBroadcast() {
+    ({ journalLock: lock } = w.boundary.sendStep());
+    second = tab.transaction({ ...w.spec, identity: { ...w.spec.identity, operationId: 'next' }, lane: '["create","next"]',
+      async sign() { order.push('second tab'); await refused(); throw new Error('nothing to sign'); } });
+    second.catch(() => {});
+    for (let turn = 0; turn < 5; turn++) await settle();
+    const { requests } = w.locks;
+    await lock(nonceLane, async () => {
+      await journal.put(nonceLane, issued);
+      await settle();
+      assert.deepEqual(await journal.get(nonceLane), issued);
+      order.push('journal');
+    });
+    assert.equal(w.locks.requests, requests, 'the work runs under the lock the pass already holds');
+    assert.deepEqual([w.effects, w.rows().at(-1).kind], [['sign', 'confirm'], 'broadcast-started']);
+  }, broadcast: () => { order.push('broadcast'); return w.spec.broadcast(); } });
+  await assert.rejects(second, /nothing to sign/);
+  assert.deepEqual(order, ['journal', 'broadcast', 'second tab']);
+  await refused();
+  await refused(foreignHandle);
+  release.resolve();
+  await elsewhere;
+  assert.deepEqual(w.effects, ['sign', 'confirm', 'broadcast']);
+});
+
+test('no authentication can be prepared outside a running transaction', async () => {
+  const w = transactionPass();
+  await assert.rejects(w.boundary.authTail(), { code: 'eb_effect_outside_stage' });
+  await w.run();
+  const reads = w.reads;
+  await assert.rejects(w.boundary.authTail(), { code: 'eb_effect_outside_stage' });
+  assert.deepEqual([w.reads, w.effects], [reads, ['sign', 'confirm', 'broadcast']]);
+});
+
 for (const kind of ['pay', 'create']) {
   test(kind + ' refuses an approvalRevision computed from the post-sign projection before the inner signer runs', async (t) => {
     const w = await wallet(t, kind);
