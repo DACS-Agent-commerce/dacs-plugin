@@ -66,7 +66,7 @@ import { createSessionBoundary, connectionDigest } from './session-boundary.mjs'
 import { createStopStateReader } from './stop-state.mjs';
 import { EffectBoundaryRefusal, refuse } from './wallet-fence.mjs';
 import { boundedJson } from './bounded-http.mjs';
-import { EmbeddedWalletError, SAVED_CAUSES, boundaryAnswer, confirmationClass } from './outcome-classes.mjs';
+import { EmbeddedWalletError, SAVED_CAUSES, boundaryAnswer, confirmationClass, knownRefusal } from './outcome-classes.mjs';
 import { authHeaders, installEffectTransport } from './effect-transport.mjs';
 import { createRpcAuthClock } from './rpc-auth-clock.mjs';
 
@@ -361,9 +361,10 @@ function broadcastUnknown(hash, nonce, cause) {
 
 // What a failed send answers. Once the broadcast started, only the broadcast's own answer, which names the
 // transaction, stands; any other failure leaves the outcome unknown. `attempt` is written by runTransaction.
+// When the outcome could not be saved, the broadcast's earlier failure is the cause, not the save.
 function sendFailure(attempt, error, hash, nonce) {
   if (!attempt.started) return error;
-  const first = attempt.failure ?? error;
+  const first = error?.code === 'eb_persist_failed' ? attempt.failure ?? error : error;
   return first instanceof EmbeddedWalletError && first.data ? first : broadcastUnknown(hash, nonce, first);
 }
 
@@ -1226,24 +1227,33 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
   async function openLane(operationId, plan, started, context) {
     if (!pin) return;
     Object.assign(context, { lane: transactionLane(operationId, plan), boundary: live.boundary });
-    context.openingKinds = (await context.boundary.history(context.lane)).records.map(({ kind }) => kind);
+    const { hash, records } = await context.boundary.history(context.lane);
+    Object.assign(context, { openingHash: hash, openingKinds: records.map(({ kind }) => kind) });
     await checkOpenBroadcast(operationId, plan, started);
   }
 
   // The public answer of a testnet-tp1 payment or CREATE that did not finish, from its lane's saved records.
-  async function laneAnswer(error, { lane, boundary, hash, nonce, openingKinds, resume }) {
+  async function laneAnswer(error, { lane, boundary, hash, nonce, openingHash, openingKinds, resume }) {
     let history = null;
     try { history = await boundary.history(lane); } catch { /* An unreadable history leaves the state to the rule for it. */ }
-    const records = history?.records, held = records?.findLast(({ kind }) => kind === 'signed-held' || kind.endsWith('-withheld'));
-    const answer = boundaryAnswer(error, { lane, hash: hash ?? history?.hash ?? undefined, nonce,
-      kinds: records ? records.map(({ kind }) => kind) : hash ? undefined : openingKinds, suspended: held?.cause && { lane, kind: held.kind, code: held.cause.code } });
+    const records = history?.records;
+    const held = records?.findLast(({ kind }) => kind === 'signed-held' || kind.endsWith('-withheld'));
+    // `hash` is set before the confirm request can leave. Without it this request sent nothing, and the kinds read
+    // before signing still show all that can have been sent; with it, only a readable history can prove anything.
+    const answer = boundaryAnswer(error, { lane, hash: hash ?? history?.hash ?? openingHash ?? undefined, nonce,
+      kinds: records ? records.map(({ kind }) => kind) : hash ? undefined : openingKinds,
+      suspended: held?.cause && { lane, kind: held.kind, code: held.cause.code } });
     const code = resume ? error.code : answer.code, cause = answer.cause !== code && answer.cause;
     return { success: false, data: { ...answer.data, state: answer.state }, error: { code, message: resume ? error.message : answer.message, ...(cause && { cause }) } };
   }
 
   // Marks `attempt` when the broadcast starts and keeps the broadcast's own failure for sendFailure.
-  async function runTransaction(consent, started, attempt, { confirm, broadcast, ...rest }) {
-    const steps = { ...rest, async confirm() {
+  async function runTransaction(consent, started, attempt, { confirm, beforeBroadcast, broadcast, ...rest }) {
+    const steps = { ...rest, beforeBroadcast: () => beforeBroadcast().catch((error) => {
+      // The lane saves this refusal. A code the relay made up is dropped, or the record would show it as the wallet's own.
+      if (pin && error?.fromRelay && !knownRefusal(error)) error.code = 'relay_refusal';
+      throw error;
+    }), async confirm() {
       try { return await confirm(); } catch (error) { attempt.confirmation = error; throw error; }
     }, async broadcast() {
       attempt.started = true;
@@ -1406,6 +1416,7 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
     };
     const beforeBroadcast = async () => {
       if (transport.devnetNative) {
+        // The relay reserves this one confirmed hash for this lease and binding. A changed answer broadcasts nothing.
         const fresh=await bindingCall({ phase:'broadcast',leaseId:lease.leaseId,hash:signed.hash });
         pin?.check(fresh.binding);
         if((pin && fresh.leaseId !== lease.leaseId) || CLAIM_MEMBERS.some((k) => fresh.binding?.[k] !== lease.binding?.[k])) throw new EmbeddedWalletError('network_binding_unavailable','the fenced transport changed before native broadcast');

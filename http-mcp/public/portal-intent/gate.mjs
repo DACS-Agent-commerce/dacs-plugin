@@ -248,7 +248,10 @@ export function createIntentGate({ approve, checkDelegation = null, now = () => 
         // testnet-tp1 made by the effect transport through signEffectAuth).
         async call(method, message, data, extra, ...rest) {
           const auth = method === 'nodeCall' ? null : String(extra), outer = this.#effect;
-          return fenced(async () => { this.#effect = auth; try { return await super.call(method, message, data, extra, ...rest); } finally { this.#effect = outer; } }, auth);
+          return fenced(async () => {
+            this.#effect = auth;
+            try { return await super.call(method, message, data, extra, ...rest); } finally { this.#effect = outer; }
+          }, auth);
         }
         // The effect transport's authentication, counted by the confirmTx or broadcastTx call around it.
         async signEffectAuth(message, options) {

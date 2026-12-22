@@ -1,9 +1,7 @@
 import { createWalletFence, refuse } from './wallet-fence.mjs';
 import { createDurableEffectBoundary, createDurableRecordStore } from './effect-records.mjs';
 import { ebTransmit, passHoldFor } from './effect-boundary.mjs';
-import { withDeadline } from './bounded-http.mjs';
-// A message submission still open after this long ends the dispatch stage unknown.
-const DISPATCH_DEADLINE_MS = 10_000;
+import { BOUNDED_DEADLINE_MS, withDeadline } from './bounded-http.mjs';
 /** Returns the current pin and connection digest, or null for a missing or foreign endpoint. */
 export function connectionDigest(pin, transportRpcUrl, rpcUrl) {
   try {
@@ -113,9 +111,10 @@ export function createSessionBoundary({ address, pin, readStopped, liveness, inn
         signedText = JSON.stringify(signed) ?? '';
       }), stages: [stage('confirm', beforeConfirm, confirm), stage('broadcast', beforeBroadcast, broadcast)] }).finally(() => { if (tail === own) tail = null; });
     }
+    // A submission still open at the deadline ends its stage unknown and frees the wallet. Its late answer is dropped.
     const request = { ...identity, lane, stages: [{ name: 'dispatch', send: (handle, signed) =>
       callback('dispatch', () => ebTransmit((saved) => withDeadline(submit(Array.from(saved, (b) => b.toString(16).padStart(2, '0')).join('')),
-        DISPATCH_DEADLINE_MS, clock), handle)(signed)) }] };
+        BOUNDED_DEADLINE_MS, clock), handle)(signed)) }] };
     if (resume) {
       const { signed } = await store.head(lane);
       if (!signed || signed.operationId !== operationId || signed.approvalRevision !== identity.approvalRevision

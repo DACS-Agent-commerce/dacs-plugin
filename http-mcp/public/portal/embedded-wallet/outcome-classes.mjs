@@ -22,14 +22,14 @@ export const SAVED_CAUSES = new Set(['writes_stopped', 'stop_check_failed', 'sto
 const CONFIRM_FAILURES = new Set(['confirm_rejected', 'confirm_unknown']);
 const HASH = /^[0-9a-f]{64}$/;
 const MESSAGES = { eb_persist_failed: 'The wallet could not save its record of this payment, so it sent nothing.' };
-const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
+/** Whether a value is an object and not an array or null. */
+export const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
 const codeOf = (error) => { try { return typeof error?.code === 'string' ? error.code : null; } catch { return null; } };
 /** The code of a refusal the wallet may show, or null. */
 export function knownRefusal(error) {
-  let code, relay;
-  try { code = error?.code; relay = error?.fromRelay === true; } catch { return null; }
-  if (typeof code !== 'string') return null;
-  if (relay || RELAY_REFUSAL.has(code)) return RELAY_REFUSAL.has(code) ? code : null;
+  const code = codeOf(error);
+  if (code === null) return null;
+  if (error.fromRelay === true || RELAY_REFUSAL.has(code)) return RELAY_REFUSAL.has(code) ? code : null;
   if (WALLET_REFUSAL.has(code)) return code;
   return TYPED_REFUSAL.test(code) && [EffectBoundaryRefusal, Tp1PinError, EmbeddedWalletError].some((own) => error instanceof own) ? code : null;
 }
@@ -53,9 +53,11 @@ export function boundaryAnswer(result, { lane, hash, nonce, kinds, suspended } =
   const latest = Array.isArray(result?.outcomes) ? result.outcomes.at(-1) : undefined;
   if (latest?.state === 'acknowledged') return { code: null, message: '', state: 'acknowledged', data };
   const code = latest ? null : codeOf(result), known = latest ? null : knownRefusal(result);
-  let state = latest || code === 'outcome_unknown' || kinds === undefined ? 'unknown'
-    : neverLeftWallet(kinds) ? 'withheld' : fields.hash === undefined && !kinds.includes('signed') ? 'held' : 'unknown';
-  if (!known) state = 'unknown';
+  // Only the lane's saved records can show that nothing left the wallet. Records that cannot be read, a hash without
+  // a clear outcome and a code that is not known all leave the state unknown.
+  let state = 'unknown';
+  if (known && kinds && neverLeftWallet(kinds)) state = 'withheld';
+  else if (known && kinds && fields.hash === undefined && !kinds.includes('signed')) state = 'held';
   if (state !== 'unknown') {
     const cause = knownRefusal(result.cause);
     return { code: known, message: MESSAGES[known] ?? 'The wallet refused this request. Nothing was sent.', state, data, ...(cause && cause !== known && { cause }) };
