@@ -13,7 +13,7 @@ import { createAnsweringSeller, payableParts, seedDelegatedPurchase } from './an
 import { deliveryWorld, serveDelivery, signedClaim, composedProtocol, serviceParts, recordWalletCalls, hashOf } from './create-delivery-world.mjs';
 import { claimEvidence, evidenceApp, issueCreate, mountEvidence, signedCreateRecord } from './create-evidence-world.mjs';
 import { openHeldTransport, testClock } from './relay-world.mjs';
-import { SELLER_ENDPOINT, serveSeller } from './seller-connection.mjs';
+import { assertSellerRedirected, SELLER_ENDPOINT, serveSeller } from './seller-connection.mjs';
 import { createStorageNode } from './storage-node.mjs';
 
 export const JOB = '1'.repeat(26), SECOND_JOB = '2'.repeat(26);
@@ -27,9 +27,15 @@ async function sellerWorld(t, clock, agreementBytes) {
   return { clock, node, held, broadcasts, seller: createAnsweringSeller({ held, clock, node, agreementBytes }) };
 }
 
+// Both calls that may contact the seller at the public test address first check that the address is redirected to this machine.
+function redirectedOnly(protocol) {
+  const checked = method => async (...args) => { assertSellerRedirected(); return protocol[method](...args); };
+  return { ...protocol, submitAgreement: checked('submitAgreement'), recheck: checked('recheck') };
+}
+
 /**
  * The app's delivery and evidence routes over their own stores, and purchases whose seller is at `endpoint`. The test serves the
- * seller itself. `calls` lists the wallet requests the client made.
+ * seller itself, and a purchase from the public test address fails unless it does. `calls` lists the wallet requests the client made.
  */
 export async function deliveryFlow(t, endpoint = SELLER_ENDPOINT) {
   const world = await sellerWorld(t, testClock()), { clock, held, seller } = world;
@@ -42,7 +48,7 @@ export async function deliveryFlow(t, endpoint = SELLER_ENDPOINT) {
   async function purchase(jobId, wallet = w.wallet) {
     const seeded = await seedDelegatedPurchase(w, held, seller, { wallet, jobId, endpoint, ...parts }), { id, token } = seeded;
     w.db.prepare('UPDATE operations SET handoff_token_hash = ? WHERE id = ?').run(hashOf(token), id);
-    const protocol = composedProtocol(w, held, w.delivery.walletFactoryFor(id), journal, parts);
+    const composed = composedProtocol(w, held, w.delivery.walletFactoryFor(id), journal, parts), protocol = endpoint === SELLER_ENDPOINT ? redirectedOnly(composed) : composed;
     assert.equal(protocol.available, true);
     const signature = { agreementSignature: wallet.signHex(seeded.agreementMessage) }, protocolState = () => seeded.read().state.protocol;
     return { ...seeded, protocol, signature, protocolState,
@@ -84,7 +90,7 @@ export async function payableFlow(t, agreementBytes) {
     const { clientJournal: journal } = h.app.services, { network, endpoint: rpcUrl } = held.transport.pins;
     const bridgeFor = createBridgeSelector({ createPurchaseWalletBridge, contextOf: () => ({ journal, sourceCapability: held.transport }),
       requestWalletFor: operationId => app.ports.delivery.walletFactoryFor(operationId), rpcUrl, network });
-    const protocol = composedProtocol(store, held, null, journal, { ...parts, bridgeFor });
+    const protocol = redirectedOnly(composedProtocol(store, held, null, journal, { ...parts, bridgeFor }));
     const w = await claimEvidence(app, { address: buyer.address, jobId, async issue() {
       await protocol.submitAgreement(seeded.read(), { agreementSignature: buyer.signHex(seeded.agreementMessage) });
       assert.match(seeded.read().state.protocol.attempts.at(-1).reason, /outcome_unknown/);

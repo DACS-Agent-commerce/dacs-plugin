@@ -26,6 +26,16 @@ test('the installed client refuses a seller at a private address before it opens
   assert.deepEqual([seller.commands, calls, deliveries()], [[], [], []]);
 });
 
+test('a purchase from the public test address fails before any connection while nothing redirects that address', async t => {
+  const { seller, calls, deliveries, purchase } = await deliveryFlow(t), bought = await purchase(JOB);
+  const connect = t.mock.method(net.Socket.prototype, 'connect', () => { throw new Error('no test may connect here'); });
+  const notRedirected = /the seller address is not redirected to this machine/;
+  await assert.rejects(bought.submit(), notRedirected);
+  await assert.rejects(bought.recheck(), notRedirected);
+  assert.equal(connect.mock.callCount(), 0);
+  assert.deepEqual([seller.commands, calls, deliveries()], [[], [], []]);
+});
+
 test('the installed client sends no request to a seller whose certificate names another address', async t => {
   const { seller, calls, purchase } = await deliveryFlow(t), bought = await purchase(JOB);
   const { connects, requests } = await serveSeller(t, seller.answer, { certificateAddress: '192.0.2.1' });
