@@ -405,12 +405,17 @@ for(const stage of ['headers','body']){
         return true;
       });
       await ready.promise;
-      await assert.rejects(admission.bind(),refusedWith('binding_busy'));
+      stall=false;
+      advance(5_000-elapsed);
+      // A call made now waits behind the stalled one and keeps its own deadline.
+      const reads=node.calls.length, waiting=admission.bind();
       advance(9_999-elapsed);
       assert.equal(signal.aborted,false);
+      assert.equal(node.calls.length,reads);
       advance(1);
       await result;
-      stall=false;
+      assert.equal((await waiting).chainIdentity,IDENTITY);
+      assert.deepEqual(node.calls.slice(reads).map(c=>c.height),[0,1]);
       assert.equal(await admission.admit(),true);
     });
   }
@@ -494,6 +499,109 @@ test('admission handle binds and passes its saved record through nested fences',
     state.active.connectionId=saved.connectionId;
   }
   assert.equal(effects,2);
+});
+
+test('overlapping calls take turns and each makes its own fresh check',async()=>{
+  const {reader,state}=binderFixture(), saved=await createTestnetAdmission({reader,...options(assert.fail)}).bind();
+  let running=0, most=0;
+  const heights=[], slow={...reader,async getBlockByNumber(height,policy){
+    heights.push(height);
+    most=Math.max(most,++running);
+    await new Promise(resolve=>setImmediate(resolve));
+    running--;
+    return reader.getBlockByNumber(height,policy);
+  }};
+  const admission=createTestnetAdmission({reader:slow,rpcUrl:RPC,now:()=>state.time});
+  const {beforeSignature,beforeBroadcast,recheck,recover}=admission.fences;
+  const results=await Promise.all([admission.admit(),beforeSignature(saved),admission.bind(),beforeBroadcast(saved),recheck(saved),recover(saved)]);
+  assert.equal(results[0],true);
+  for(const fresh of results.slice(1))assert.equal(fresh.chainIdentity,IDENTITY);
+  assert.deepEqual(heights,[0,1,0,1,0,1,0,1,0,1,0,1]);
+  assert.equal(most,1);
+});
+
+test('a refused check does not decide the calls that wait behind it',async()=>{
+  const answers=[blockOne(OTHER,OTHER_FIRST),blockOne(),blockOne(OTHER,OTHER_FIRST)];
+  const fetchImpl=(target,init)=>{
+    const height=JSON.parse(init.body).params[0].data.blockNumber;
+    return fakeNode(height===1?{one:answers.shift()}:{}).fetchImpl(target,init);
+  };
+  const admission=createTestnetAdmission(options(fetchImpl));
+  const [first,second,third]=await Promise.allSettled([admission.admit(),admission.admit(),admission.admit()]);
+  assert.ok(refusedWith('identity_mismatch')(first.reason));
+  assert.equal(second.value,true);
+  assert.ok(refusedWith('identity_mismatch')(third.reason));
+  assert.equal(answers.length,0);
+});
+
+test('a call whose deadline passes while it waits is refused without a read and leaves the queue usable',async t=>{
+  t.mock.timers.enable({apis:['setTimeout']});
+  let elapsed=0;
+  t.mock.method(performance,'now',()=>elapsed);
+  const advance=ms=>{elapsed+=ms;t.mock.timers.tick(ms);};
+  const {reader,state}=binderFixture(), saved=await createTestnetAdmission({reader,...options(assert.fail)}).bind();
+  const started=Promise.withResolvers(), release=Promise.withResolvers();
+  let reads=0;
+  const held={...reader,async getBlockByNumber(height,policy){
+    if(++reads===1){started.resolve();await release.promise;}
+    return reader.getBlockByNumber(height,policy);
+  }};
+  const expected={...DEC16_TESTNET,endpoint:ENDPOINT,transportAuthority:'node.invalid'};
+  const binder=createDemosNetworkBinder({expected,reader:held,fallback:DEC16_BLOCK_ONE_FALLBACK,now:()=>state.time,timeoutMs:1_000});
+  const first=assert.rejects(binder.bind(),err('unavailable'));
+  await started.promise;
+  const waiting=[binder.beforeSignature(saved),binder.beforeBroadcast(saved)].map(call=>assert.rejects(call,err('unavailable')));
+  advance(1_000);
+  await Promise.all([first,...waiting]);
+  assert.equal(reads,1);
+  release.resolve();
+  assert.equal((await binder.beforeSignature(saved)).chainIdentity,IDENTITY);
+  assert.equal(reads,3);
+});
+
+test('an admission that runs out of time on a read that never answers leaves nothing that blocks the next one',async t=>{
+  t.mock.timers.enable({apis:['setTimeout']});
+  let elapsed=0;
+  t.mock.method(performance,'now',()=>elapsed);
+  const advance=ms=>{elapsed+=ms;t.mock.timers.tick(ms);};
+  const never=new Promise(()=>{}), expected={...DEC16_TESTNET,endpoint:ENDPOINT,transportAuthority:'node.invalid'};
+  for(const method of ['getContext','getBlockByNumber']) {
+    const {reader,state}=binderFixture(), saved=await createTestnetAdmission({reader,...options(assert.fail)}).bind();
+    const started=Promise.withResolvers();
+    let hangs=true;
+    const stuck={...reader,async [method](...args){
+      if(hangs){hangs=false;started.resolve();await never;}
+      return reader[method](...args);
+    }};
+    const binder=createDemosNetworkBinder({expected,reader:stuck,fallback:DEC16_BLOCK_ONE_FALLBACK,now:()=>state.time,timeoutMs:1_000});
+    const refused=assert.rejects(binder.bind(),err('unavailable'));
+    await started.promise;
+    advance(1_000);
+    await refused;
+    // No time passes from here on, so a call left waiting would never settle.
+    for(const call of [()=>binder.bind(),()=>binder.beforeSignature(saved),()=>binder.beforeBroadcast(saved)]) {
+      assert.equal((await call()).chainIdentity,IDENTITY,method);
+    }
+  }
+});
+
+test('a saved binding that expires while its fence waits is refused before a read',async()=>{
+  const {reader,state,binder}=binderFixture(), saved=await binder.bind();
+  const started=Promise.withResolvers(), release=Promise.withResolvers();
+  let reads=0;
+  const expected={...DEC16_TESTNET,endpoint:ENDPOINT,transportAuthority:'node.invalid'};
+  const slow=createDemosNetworkBinder({expected,fallback:DEC16_BLOCK_ONE_FALLBACK,now:()=>state.time,maxAgeMs:1000,reader:{...reader,async getBlockByNumber(height,policy){
+    if(++reads===1){started.resolve();await release.promise;}
+    return reader.getBlockByNumber(height,policy);
+  }}});
+  const first=slow.bind();
+  await started.promise;
+  const fence=assert.rejects(slow.beforeSignature(saved),err('stale_observation'));
+  state.time+=1_001;
+  release.resolve();
+  await first;
+  await fence;
+  assert.equal(reads,2);
 });
 
 test('an interrupted admission leaves no success for a restarted caller',async()=>{
