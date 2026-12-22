@@ -1159,7 +1159,12 @@ async function stopsSends(t, code, change, places, purchase) {
 const EVERY_PAYMENT_PHASE = PHASES.map(phase => ['payment', phase]);
 
 row('the same recorded Approval 1 authorizes exactly one anchor CREATE, rebuilt from its material and bound to the approved terms', async t => {
-  const w = await createWorld(t);
+  const w = await createWorld(t), late = makePurchase(), deadlineAt = NOW + 61 * MINUTE;
+  put(late.operation, 'state.protocol.planned.plan.draft.terms.deadline', deadlineAt);
+  rebuildSaved(late.operation);
+  late.approval1.agreement.deadlineAt = deadlineAt;
+  let lateCreate;
+  await paidStep(w, 'anchor-create', async ({input}) => { lateCreate = w.decide(await w.preview(input)); }, {purchase: late});
   await paidStep(w, 'anchor-create', async ({owner, purchase, input}) => {
     const {id, operation} = purchase, shown = w.decide(await w.preview(input)), plan = 'state.protocol.planned.plan.draft.';
     for (const [path, value] of [['terms.price.amount', '2'], ['terms.payoutBindings.0.payeeAddress', OTHER_PAYEE], ['terms.deadline', NOW + 61 * MINUTE],
@@ -1175,6 +1180,11 @@ row('the same recorded Approval 1 authorizes exactly one anchor CREATE, rebuilt 
       w.operations.set(id, other);
       await refuses(w, BAD_MATERIAL, () => w.record(owner, shown));
     }
+    // This CREATE matches the saved Agreement exactly, but neither has the deadline of Approval 1.
+    const changed = structuredClone(operation);
+    changed.state.protocol.planned = structuredClone(late.operation.state.protocol.planned);
+    w.operations.set(id, changed);
+    await refuses(w, BAD_MATERIAL, () => w.record(owner, {...lateCreate, purchaseId: id, operationId: id}));
     w.operations.set(id, operation);
     const run = await w.runPaid(owner, input);
     await sendsOnce(w, run);
