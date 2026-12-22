@@ -52,7 +52,7 @@ Two small pieces are adapted from other sources.
   - docs and configuration: `http-mcp/README.md` (its "Provenance" section), `http-mcp/docs/CHATGPT-DEVELOPER-MODE.md`, `DEPLOYMENT-CHECKLIST.md`, `OFFLINE-TESTER.md`, `OVERNIGHT-CORE.md`, `OVERNIGHT-UI.md` and `TESTER-DASHBOARD.md` (all under `http-mcp/docs/`), and `http-mcp/.env.example` (the directory origin setting).
 - The `validateListingArtifact` wiring is adapted from an earlier demo, which was our own code.
 
-Files: 848 (verbatim 477, edited 247, changed here 27, added 97).
+Files: 851 (verbatim 477, edited 247, changed here 27, added 100).
 
 | Path | Blob | Disposition |
 | --- | --- | --- |
@@ -752,12 +752,13 @@ Files: 848 (verbatim 477, edited 247, changed here 27, added 97).
 | `stdio-mcp/buyer/expected-failures.json` | `fe51488c7066f6687ef680d6bfaa4f7768ef205c` | added: empty list of expected buyer test failures |
 | `stdio-mcp/buyer/known-failures.json` | `fe51488c7066f6687ef680d6bfaa4f7768ef205c` | added: an empty list; no buyer test may fail. |
 | `stdio-mcp/buyer/package-lock.json` | `83d4199f07827413890c6faf74b0f1a308710be3` | added: registry lock for the pinned core, client and node, MCP and zod, with the avsc override. Replaces the contributed lock (SHA-256 `dc56f1455588c9caff03dd507c822bca7a37247c416efe67be27863432628824`). |
-| `stdio-mcp/buyer/package.json` | `38b1b1680357010cf27902d0dc7dad166dc93a3d` | edited: from the contributed buyer manifest (SHA-256 `25625470debb59551bec62bf8efcdbb7b72bcb1b46281630edeb90ab0c3b0d23`). Use the registry core, client and node by exact version, the core's Node range, MCP and zod, without a start script; then changed here: the avsc override, and every module in `src` in the package |
+| `stdio-mcp/buyer/package.json` | `ae32a33ab9f6b88d7b8e28be919b7dbc4a8b0924` | edited: from the contributed buyer manifest (SHA-256 `25625470debb59551bec62bf8efcdbb7b72bcb1b46281630edeb90ab0c3b0d23`). Use the registry core, client and node by exact version, the core's Node range, MCP and zod, without a start script; then changed here: the avsc override, and every module in `src` in the package |
 | `stdio-mcp/buyer/scripts/demo-offline.mjs` | `6fa57fdc3dbed652716e4477c49cad1b600025df` | edited: from the contributed buyer source (SHA-256 `345e3e322ebd4644d10f2acb33dfb04d219207778f8ed26a7b5d6fdc398f0c5d`), run the offline demonstration on a private terminal. |
 | `stdio-mcp/buyer/scripts/demo-pty.py` | `ab96e5e6a145df9d711f1e1518c23b048d138d68` | added: attach a controlling terminal to the local demonstration. |
 | `stdio-mcp/buyer/src/activation.mjs` | `6ae1ad80bc3f030bc45816e929ff67fd05e506a8` | added: keeps the plugin's own purchase switch on hold, apart from the SDK's |
 | `stdio-mcp/buyer/src/adapters.mjs` | `5d2ce4b1c7430010286fbcd91ca57d6231453c57` | edited: from `src/adapters.mjs` (blob `09f64f8bbbabcf2f1449718ddc4bfd031cb14886`). The loopback reader aborts a slow request or body and discards late results. Both simulated actions record their step. |
 | `stdio-mcp/buyer/src/admission.mjs` | `7a92eec250ca8cd5b265da83965c6e36909aed7a` | edited: ported from the earlier buyer runtime (source SHA-256 `4cf82b9355d0d2ae1261a62ab58bd2fbc801499e35940180a924bbf2b8f11f23`). Reword comments, require an injected fetch, enforce canonical HTTPS, bound streaming reads, retain reader errors, check the saved connection at both effect fences and let overlapping checks take turns within their own deadlines. |
+| `stdio-mcp/buyer/src/approval-records.mjs` | `53287fbc2f49c52bc8effdcd3097837716095458` | added: builds, checks and reads the buyer approval records |
 | `stdio-mcp/buyer/src/approval-terminal.mjs` | `d635fb4be4720f7ef5b2fbef2d8390fc4fb672a2` | added: acquire the controlling terminal and check complete writes. Prepare and revoke links under each lease. |
 | `stdio-mcp/buyer/src/chain-reader.mjs` | `d3c0af68112df34c96a3a757475f2c9514f480a8` | added: read one storage program or one account from the testnet RPC, with a deadline, a size limit and no redirects |
 | `stdio-mcp/buyer/src/demo.mjs` | `cd9d71b26cfa97cb531f14a0c5398a01b03b69dd` | edited: from the contributed buyer source (SHA-256 `e7b7c5f886943a6ea7bf58fca8b93829afcdb4de50ad5ff7c9efe7aff0117a8c`), use local approvals and keep simulated receipts separate from tool results. |
@@ -781,9 +782,11 @@ Files: 848 (verbatim 477, edited 247, changed here 27, added 97).
 | `stdio-mcp/buyer/src/wallet.mjs` | `c46cda8045843bcaba26cb1ff220d29ac3d7bf41` | edited: from `3540f0975beaf6944b25a182be41ae8c316e1ad4` at `stdio-mcp/buyer/src/wallet.mjs` (source SHA-256 `8dffbc3469459e37af3a08b8852ef66ae154c45ee809c7d00df64fc7a6780d35`). The wallet checks storage creation against the approved terms and a separate transaction preview. Changed here to re-export the purchase-only actions; then changed here: use the offline fee and shared price bound |
 | `stdio-mcp/buyer/src/write-fee.mjs` | `000736512f42410167aa061afa6e7204fe1a2051` | added: offline fee in DEM and base units |
 | `stdio-mcp/buyer/test/buyer/admission.test.mjs` | `3408b3c5dc94e54b11e2c2a0b7c366e54e474596` | edited: ported from the earlier buyer runtime (source SHA-256 `2fafe48ec6a20e88f0be2c86e06e270c6d745e03c036e6ff02aad9da500b854e`). Use reserved hosts, deterministic clocks and a configured live endpoint. Compare the SDK record and check fetch injection, reader limits, causes, repeat reads, saved bindings at both fences and overlapping checks. |
+| `stdio-mcp/buyer/test/buyer/approval-records.test.mjs` | `eb34d150e073063863d9cf474aef85101a7df9c4` | added: tests of the buyer approval records |
 | `stdio-mcp/buyer/test/buyer/approval-terminal.test.mjs` | `1dc7e40b187c9cead79e496a00aa3c71968b2382` | added: detached terminal and injected file operations exercise lease failures and closure. Check order, disconnects, stopped writes and the fee cap through the buyer. |
 | `stdio-mcp/buyer/test/buyer/budget.test.mjs` | `c9055f2546a920c4f5f1662b8bdfe311579003a7` | added: tests of the stage debits and the fee ceiling; then changed here: reservation, rollover, binding and recovery cases |
 | `stdio-mcp/buyer/test/buyer/chain-reader.test.mjs` | `500a4eec008101417cb3e1e6c3abbf9e60f9a236` | added: check the chain reader's requests, limits, refusals and cleanup |
+| `stdio-mcp/buyer/test/buyer/delegation-fixture.mjs` | `c6b8ecc1901e10725f72137012718bcc55c09677` | added: a synthetic session delegation for the approval record tests |
 | `stdio-mcp/buyer/test/buyer/demo.test.mjs` | `b85d811d35e48b655950737e77eaac1a8533dbb9` | edited: from the contributed buyer source (SHA-256 `ca5a214e71342c8048529fff4694ec710c101d766f9945fa8bcf950d7b444a24`), use the buyer launcher and isolated temporary directory. |
 | `stdio-mcp/buyer/test/buyer/directory.test.mjs` | `2129ad32f9660ffda227348aecc5e11466c75eea` | edited: integrate offline client and transport tests with the buyer projection tests and check response limits and duplicate handling |
 | `stdio-mcp/buyer/test/buyer/engine-writes.test.mjs` | `98062d27522221ce7558a6c4b806018efa234525` | added: exercise real journal saves, coordinate checks, budget waits and restart behaviour |

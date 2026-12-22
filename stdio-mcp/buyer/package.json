@@ -20,6 +20,7 @@
     "src/activation.mjs",
     "src/adapters.mjs",
     "src/admission.mjs",
+    "src/approval-records.mjs",
     "src/approval-terminal.mjs",
     "src/chain-reader.mjs",
     "src/demo.mjs",
