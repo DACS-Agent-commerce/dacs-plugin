@@ -1335,6 +1335,14 @@ row('any other save during the fence read, or between the claim and any later ph
     await refuses(w, CONFLICT, attempt, {journal: false});
     assert.deepEqual({...savedMarks(w, input), revision: null}, {revision: null, active: null, entry, slot}, save);
   });
+  // The other save may also land right after the claim's own, before the claim is read back.
+  await everyPaid(t, async ({w, owner, input}) => {
+    const {shown} = await w.runPaid(owner, input, 'permit');
+    w.onUpdate = () => { w.onUpdate = null; return writeElsewhere(w, owner); };
+    await refuses(w, CONFLICT, () => w.claim(owner, shown), {journal: false});
+    assert.equal(savedMarks(w, input).slot, 'issued');
+    await refusesPhases(w, UNCLAIMED);
+  });
   await stopsSends(t, UNCLAIMED, ({w, owner}) => writeElsewhere(w, owner), [['anchor-create', 'confirmTx'], ...EVERY_PAYMENT_PHASE]);
 });
 
