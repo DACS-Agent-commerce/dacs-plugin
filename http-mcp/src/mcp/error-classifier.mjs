@@ -6,6 +6,9 @@ import { allowlistedCause, sellerRefusalCode } from '../util/allowlisted-cause.m
 import { sellerData } from './seller-content.mjs';
 import { PURCHASES_OFF_TEXT } from './tp1-text.mjs';
 
+// Refusals whose whole message is this server's own fixed text (src/sdk/purchase-hold.mjs).
+const FIXED_REFUSALS = new Set(['purchase_path_held', 'agreement_mode_required']);
+
 const hasMessage = value => typeof value === 'string' && value.trim().length > 0;
 
 function refusal(code, message, { fixed = false, details, cause, buyerFunding, known = true } = {}) {
@@ -23,6 +26,7 @@ export function classifyToolError(error) {
     if (error instanceof OperationError && error.code === 'sdk_purchases_off') {
       return refusal(error.code, PURCHASES_OFF_TEXT, { fixed: true });
     }
+    if (error instanceof OperationError && FIXED_REFUSALS.has(error.code)) return refusal(error.code, error.message, { fixed: true });
     const cause = error instanceof OperationError && error.code === 'profile_not_admitted' ? allowlistedCause(error) : undefined;
     return refusal(error.code, error.message, { details: error.details, buyerFunding: error.buyerFunding, cause });
   }

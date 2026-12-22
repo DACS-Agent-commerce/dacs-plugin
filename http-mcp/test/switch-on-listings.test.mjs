@@ -11,7 +11,7 @@ import { switchOnHarness } from './helpers/switch-on-world.mjs';
 
 const listingRequest = (seller) => ({ listingId: 'verified', version: 1, seller });
 
-test('with the switch on and the pinned client, get_listing leaves the seller unregistered before and after the client\'s held verifier refusal', async (t) => {
+test('with the switch on and the pinned client, get_listing leaves the seller unregistered without chain readback', async (t) => {
   const { h } = await switchOnHarness(t);
   const user = await linkedUser(h);
   const seller = createEphemeralWallet();
@@ -21,7 +21,9 @@ test('with the switch on and the pinned client, get_listing leaves the seller un
   h.directory.add(summaryFor(listing, locator), listing);
   const { listings } = h.app.services.switchOn;
   assert.equal(listings.isRegistered(seller.claim), false, 'empty at start');
-  assert.ok((await tool(h, user, 'get_listing', listingRequest(seller.claim))).error, 'the pinned client refuses the verification');
+  const result = await tool(h, user, 'get_listing', listingRequest(seller.claim));
+  assert.equal(result.transactable, false);
+  assert.equal(result.eligibility, 'not-transactable');
   assert.equal(listings.isRegistered(seller.claim), false);
 });
 

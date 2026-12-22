@@ -199,7 +199,7 @@ export function createDemosNetworkBinder({ expected: input, reader, fallback = n
     Object.freeze(fallbackPolicy);
   }
   const id = bindingId(expected);
-  let busy = false;
+  let lastTurn = Promise.resolve();
   const clock = () => timestamp(now(), 'invalid_clock');
   const fresh = (observedAt, at) => {
     timestamp(observedAt, 'stale_observation');
@@ -277,11 +277,16 @@ export function createDemosNetworkBinder({ expected: input, reader, fallback = n
     return saved;
   }
 
+  // Overlapping calls take turns in call order. The wait counts against the
+  // call's own deadline, and each call then makes its own fresh observation.
   async function observe(saved = undefined, recovery = false) {
-    if (busy) fail('binding_busy', 'A network identity observation is already in progress');
-    busy = true;
+    const deadline = performance.now() + timeoutMs;
+    const previous = lastTurn;
+    const turn = Promise.withResolvers();
+    // A call that stops waiting must not let a later one pass the running one.
+    lastTurn = previous.then(() => turn.promise);
     try {
-      const deadline = performance.now() + timeoutMs;
+      await bounded(() => previous, deadline);
       if (saved !== undefined) persisted(saved, { allowExpired: recovery });
       const connection = await context(deadline);
       const zero = await read(0, connection, deadline);
@@ -316,7 +321,7 @@ export function createDemosNetworkBinder({ expected: input, reader, fallback = n
         bindingVersion: DEMOS_NETWORK_BINDING_VERSION, bindingId: id, ...expected,
         connectionId: connection.connectionId, source: Object.freeze(source), observedAt, expiresAt,
       });
-    } finally { busy = false; }
+    } finally { turn.resolve(); }
   }
 
   return Object.freeze({
