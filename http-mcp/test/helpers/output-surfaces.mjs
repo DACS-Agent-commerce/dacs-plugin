@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { readFileSync, readdirSync, realpathSync } from 'node:fs';
-import { cp, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import express from 'express';
 import { auth } from '@modelcontextprotocol/client';
 import { contentHash } from '@kynesyslabs/dacs';
@@ -32,23 +32,38 @@ const parser = realpathSync(require.resolve('typescript'));
 const title = 'the inventory lists every retained surface that can carry outside text and fails when a surface is added without a row';
 const source = file => readFileSync(join(root, file), 'utf8');
 
+async function copyTree(from, to) {
+  await mkdir(to);
+  const entries = (await readdir(from, { withFileTypes: true })).filter(item => item.name !== 'node_modules');
+  const batch = 16;
+  for (let i = 0; i < entries.length; i += batch) {
+    await Promise.all(entries.slice(i, i + batch).map(item => {
+      const copy = item.isDirectory() ? copyTree : copyFile;
+      return copy(join(from, item.name), join(to, item.name));
+    }));
+  }
+}
+
 /** Copy the plugin and link only its installed dependencies. Reject ambiguous edits before spawning. */
 export async function mirrorSource({ edits }) {
   const dir = await mkdtemp(join(tmpdir(), 'output-'));
   const cwd = join(dir, 'http-mcp');
   const dispose = () => rm(dir, { recursive: true, force: true });
   try {
-    await cp(root, cwd, { recursive: true, filter: path => !path.endsWith('/node_modules') });
+    await copyTree(root, cwd);
     await symlink(join(root, 'node_modules'), join(cwd, 'node_modules'));
     for (const { file, find, replace } of edits) {
       const path = join(cwd, file), original = await readFile(path, 'utf8');
       if (original.split(find).length !== 2) throw new Error('mirror_edit_not_unique');
       await writeFile(path, original.replace(find, () => replace));
     }
+    const env = { ...process.env, OUTPUT_INVENTORY_CHILD: '1', INVENTORY_PARSER: parser };
+    delete env.NODE_TEST_CONTEXT;
+    delete env.NODE_PATH;
     const runInventory = () => new Promise((resolve, reject) => {
       execFile(process.execPath, ['--test', '--test-concurrency=1', '--test-reporter=tap', '--test-name-pattern=^' + title + '$',
         'test/untrusted-output-inventory.test.mjs'], { cwd, timeout: 60000,
-        env: { ...process.env, OUTPUT_INVENTORY_CHILD: '1', INVENTORY_PARSER: parser } }, (error, stdout, stderr) => {
+        env }, (error, stdout, stderr) => {
         if (error && (error.signal || error.code !== 1)) reject(error);
         else resolve({ code: error?.code ?? 0, output: stdout + stderr });
       });
@@ -273,7 +288,7 @@ function scan(found) {
   const files = ['src/app.mjs', 'src/accounts.mjs', 'src/identities.mjs', 'src/wallet/challenges.mjs', 'public/portal/embedded-wallet/tp1-pin.mjs',
     ...readdirSync(join(root, 'src/portal'), { recursive: true }).filter(file => file.endsWith('.mjs')).map(file => 'src/portal/' + file)]
     .map(file => ts.createSourceFile(file, source(file), ts.ScriptTarget.Latest, true, ts.ScriptKind.JS));
-  const check = shapeScanner(files);
+  const check = shapeScanner(files), handlers = [];
   const constants = new Map(Object.entries({ DEVNET_NATIVE_BINDING_PATH, DEVNET_NATIVE_RPC_PATH }));
   for (const file of files) visit(file, node => {
     if (ts.isVariableDeclaration(node) && node.initializer && ts.isStringLiteral(node.initializer)) constants.set(node.name.text, node.initializer.text);
@@ -311,10 +326,14 @@ function scan(found) {
         const key = method + ' ' + (file.fileName.endsWith('wallet-extension-probe.mjs') ? probe : '') + path;
         found.add(key);
         const handler = node.arguments.at(-1);
-        if (ts.isCallExpression(handler) && handler.expression.getText() === 'api') check(key, handler.arguments[0]);
+        if (ts.isCallExpression(handler) && handler.expression.getText() === 'api') handlers.push([key, handler.arguments[0]]);
       }
     });
   }
+  // Report changes to the common purchase projection at its view route first.
+  const view = 'POST ' + purchase + 'view';
+  handlers.sort(([a], [b]) => Number(b === view) - Number(a === view));
+  for (const [key, handler] of handlers) check(key, handler);
 }
 
 function branches(path) {
@@ -401,13 +420,16 @@ async function errorAnswers(call, purchases, discovered) {
     const result = await call('get_purchase_status', true), body = JSON.parse(result.content[0].text);
     classify(discovered, 'mcp:failure', body);
     assert.equal(body.error, code);
+    assert.equal(result.content.length, error.buyerFunding ? 2 : 1);
     assert.equal(typeof body.message, 'string');
-    assert.equal(body.cause, causeCode ?? undefined, 'mcp:failure#cause');
+    if (body.cause !== undefined) assert.equal(typeof body.cause, 'string');
+    if (body.cause !== (causeCode ?? undefined)) assert.fail('mcp:failure#cause');
     assert.deepEqual(Object.keys(body).sort(), ['error', 'message', ...(causeCode ? ['cause'] : []), ...(error.details || code === 'seller_refused' ? ['details'] : [])].sort());
     assert.doesNotMatch(JSON.stringify(result), /private/);
     if (fixed) assert.ok(!body.message.includes(canary));
     else if (body.message.includes(canary)) assert.match(body.message, /<DACS_SELLER_DATA_JSON>\n.*outside-sample.*\n<\/DACS_SELLER_DATA_JSON>/);
     if (code === 'seller_refused') assert.ok(body.details.sellerMessage.text.includes(canary));
+    if (causeCode === 'runtime_unsupported') assert.match(body.message, /Purchase actions are held/);
     if (error.buyerFunding) classify(discovered, 'mcp:failure', { ...result.structuredContent, 'content[1]': result.content[1].text });
   }
 }
@@ -416,7 +438,8 @@ async function drive(world, services, wallet, harness) {
   const { config, call, request, origin, operation, discovered } = world;
   for (const name of Object.keys(world.tools)) {
     const result = await call(name);
-    classify(discovered, 'mcp:' + name, { ...result.structuredContent, 'content[0]': result.content[0].text });
+    const content = Object.fromEntries(result.content.map(({ text }, i) => ['content[' + i + ']', text]));
+    classify(discovered, 'mcp:' + name, { ...result.structuredContent, ...content });
   }
   await world.errors();
   classify(discovered, 'portal:error-body', await world.refusal(HOSTILE.instruction), 'error');
@@ -436,8 +459,8 @@ async function drive(world, services, wallet, harness) {
   if (config.intentApproval === 'off' && config.portalAutoAdvance === 'off') {
     const scope = 'dacs.account.read', provider = new TestOAuthProvider({ scope });
     assert.equal(await auth(provider, { serverUrl: harness.mcpUrl, scope }), 'REDIRECT');
-    const { view, challenge, redirectTo } = await beginAuthorizationInBrowser({ authorizationUrl: provider.authorizationUrl, wallet, origin });
-    for (const [name, body] of Object.entries({ view, challenge, complete: { redirectTo } })) classify(discovered, 'portal:POST ' + authorize + name, body, 'answer');
+    await beginAuthorizationInBrowser({ authorizationUrl: provider.authorizationUrl, wallet, origin });
+    for (const name of words('view challenge complete')) classify(discovered, 'portal:POST ' + authorize + name, world.consent.get(name), 'answer');
     const accountId = operation.accountId, nonce = 'n'.repeat(22), expires = Date.now() + 600000;
     const credentials = end => ({ accountId, nonce, expires: end, token: linkToken(harness.app.services.linkSecret, accountId, end, nonce) });
     const check = async (action, params) => {
@@ -477,11 +500,22 @@ async function compose(env, mounted) {
     agreementPlan: () => ({ operation, request: { message: text } }), agreementSubmit: () => result,
     completionRequest: () => ({ operation, request: { message: text } }), completionCountersign: () => result, protocolRecheck: () => result };
   const identityOp = { id: 'identity', terms: { username: text }, state: {}, status: 'prepared', expiresAt: 'fixture' };
+  const consent = new Map();
   const portal = options => {
     const identityActions = { ...options.identityActions, opened: () => identityOp, connected: () => identityOp, submitProof: () => identityOp,
       request: () => ({ operation: identityOp, walletRequest: { message: text } }), report: () => ({ operation: identityOp }), cancel: () => identityOp };
-    return createPortalRouter({ ...options, purchases, identityActions, sellerIdentities,
+    const router = express.Router();
+    router.use((req, res, next) => {
+      if (req.path.startsWith('/portal/authorize/') && req.method === 'POST') {
+        const send = res.json.bind(res);
+        res.json = body => { consent.set(req.path.split('/').at(-1), body); return send(body); };
+      }
+      next();
+    });
+    const routes = createPortalRouter({ ...options, purchases, identityActions, sellerIdentities,
       startIntents: options.startIntents && createStartIntents({ ...options, purchases }) });
+    router.drainPurchasePolls = routes.drainPurchasePolls;
+    return router.use(routes);
   };
   const harness = await startHarness({ env, appOptions: { routerFactories: { portal } } });
   try {
@@ -515,7 +549,7 @@ async function compose(env, mounted) {
     };
     const request = async (path, params, status = 200) => {
       const url = path.replace(':id', operation.id);
-      const response = await fetch(origin + url, { method: 'POST', headers: { origin, 'content-type': 'application/json' },
+      const response = await fetch(origin + url, { method: 'POST', headers: { origin, connection: 'close', 'content-type': 'application/json' },
         body: JSON.stringify(params ?? { token: stored.handoffToken, address: wallet.address, intent: world.intent }) });
       const body = await response.json();
       assert.equal(response.status, status, url + ' ' + (body.error ?? ''));
@@ -528,7 +562,7 @@ async function compose(env, mounted) {
     };
     const here = new Set();
     walkRoutes(app.router, here);
-    const world = { ops, app, config, operation, result, protocol, identity, origin, tools, call, request, refusal, here, mounted,
+    const world = { consent, summary, verification, db: harness.app.db, ops, app, config, operation, result, protocol, identity, origin, tools, call, request, refusal, here, mounted,
       errors: () => errorAnswers(call, services.purchases, world.discovered), post: action => request(purchase + action), drive: () => drive(world, services, wallet, harness), close: () => harness.close() };
     return world;
   } catch (error) { await harness.close(); throw error; }

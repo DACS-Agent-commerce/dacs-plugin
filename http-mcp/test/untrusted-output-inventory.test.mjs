@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import { readFileSync } from 'node:fs';
+import { transaction } from '../src/store/database.mjs';
 import { contentHash } from '@kynesyslabs/dacs';
 import * as seller from '../src/mcp/seller-content.mjs';
 import * as saved from '../src/portal/saved-state-view.mjs';
@@ -51,7 +52,7 @@ test('the inventory lists every retained surface that can carry outside text and
     [server, 'error: code, message: rendered', 'error: code, message: rendered, hint: message', 'mcp:failure#hint'],
     [server, '...(cause ? { cause } : {}),', '', 'mcp:failure#cause'],
     [routes, 'delivery: deliveryView(operation.id)', "sellerNote: 'outside', delivery: deliveryView(operation.id)", 'portal:POST ' + purchasePath + '/view#answer.sellerNote'],
-    [routes, '...errorBody(error, status),', '...errorBody(error, status), echo: error.message,', 'portal:error-body#error.echo'],
+    [routes, '...body, ...(error.details', '...body, echo: error.message, ...(error.details', 'portal:error-body#error.echo'],
     [routes, 'return purchaseView(operation, {}, identity);', 'if (req.body.echo) return res.status(202).json({ echo: req.body.echo }); return purchaseView(operation, {}, identity);', 'branch:POST ' + purchasePath + '/view#202-echo'],
   ]) await checkMirror([{ file, find, replace }], diagnostic);
 });
@@ -75,25 +76,28 @@ function checkEnvelope(value, preview = false) {
   return decoded;
 }
 
-async function reports(world) {
+async function reports(world, expanding = false) {
   const { delivery } = world.protocol;
   const report = delivery.report;
   const fit = seller.SELLER_REPORT_MAX - seller.escapeJson(report).length;
   for (const size of [fit, fit + 1]) {
-    report.body = [HOSTILE.instruction + 'x'.repeat(size)];
+    const fill = expanding ? '\u{E0049}'.repeat(Math.floor(size / 12)) + 'x'.repeat(size % 12) : 'x'.repeat(size);
+    report.body = [HOSTILE.instruction + fill];
     const line = seller.escapeJson(report);
     assert.equal(line.length, size === fit ? 131072 : 131073);
     delivery.deliverableRef.contentHash = contentHash(report);
     for (const tool of purchaseTools) {
-      const { structuredContent, content } = await world.call(tool);
+      const { structuredContent, content, isError } = await world.call(tool);
       const wrapper = structuredContent.protocol.delivery.report;
       assert.ok(content[0].text.includes(wrapper.text));
       if (size === fit) {
         assert.deepEqual(modelReport(wrapper), report);
         assert.equal(wrapper.text.split('\n')[1], line);
       } else {
+        assert.equal(isError, false);
         const preview = checkEnvelope(wrapper, true);
-        assert.ok(line.startsWith(preview) && preview.length > 130000);
+        assert.ok(line.startsWith(preview) && preview.length > (expanding ? 110000 : 130000));
+        assert.doesNotMatch(preview, /\\u[0-9a-f]{0,3}$|\\ud[89ab][0-9a-f]{2}$/);
         assert.ok(content[0].text.endsWith(wrapper.label + '\n' + wrapper.text));
         assert.doesNotMatch(content[0].text, /contentHash:|coordinates:|full seller|DACS_SELLER_REPORT_JSON/);
         if (world.config.showcaseReportView) assert.match(content[0].text, /hash verified.*text truncated/i);
@@ -149,8 +153,18 @@ test("oversized seller text is truncated with a marker inside the envelope on ev
   }
   assert.equal(seller.SELLER_DATA_TEXT_MAX, 12 * cap + 2);
   await worlds(async world => {
-    if (world.config.showcaseLedger) await projections(world);
-    else await reports(world);
+    if (world.config.showcaseLedger) return projections(world);
+    const input = HOSTILE.oversized;
+    const { summary, verification } = world;
+    Object.assign(summary, { title: input, category: input, description: input, tags: [input], pricingHint: { priceHint: input, currency: input } });
+    summary.seller.displayName = input;
+    verification.validity = input;
+    verification.listing = { offering: { title: input, description: input }, seller: { publicEndpoint: input } };
+    const [listing] = (await world.call('search_agents')).structuredContent.results;
+    const detail = (await world.call('get_listing')).structuredContent;
+    for (const key of ['sellerName', 'title', 'category', 'description', 'tags', 'priceHint', 'currency']) checkEnvelope(listing[key]);
+    for (const key of ['title', 'description', 'publicEndpoint', 'validity']) checkEnvelope(detail[key]);
+    await reports(world, true);
   }, ['default', 'ledger', 'report']);
 });
 
@@ -172,8 +186,10 @@ function counted(target, limit = cap) {
 
 async function history(world) {
   const { ops } = world, { id } = world.operation;
-  const record = () => ops.record(id, 'verify_deal', { outcome: 'held', reason: HOSTILE.instruction });
-  for (let i = ops.history(id).length; i < cap; i++) record();
+  const record = () => ops.appendEvent(id, 'verify_deal', { outcome: 'held', reason: HOSTILE.instruction });
+  transaction(world.db, () => {
+    for (let i = ops.history(id).length; i < cap; i++) record();
+  });
   for (const cut of [false, true]) {
     if (cut) record();
     const events = ops.history(id);
@@ -182,6 +198,7 @@ async function history(world) {
     assert.equal(Object.hasOwn(out, 'historyTruncated'), cut);
     assert.equal(out.historyTruncated, cut || undefined);
     assert.equal(out.history.length, cap);
+    assert.equal(out.history[0].seq, events[cut ? 1 : 0].seq);
     const expected = events.slice(-cap);
     assert.deepEqual(out.history, seller.sellerContentForModel({ history: expected }, { purchase: true }).history);
     assert.equal(out.history.at(-1).data.reason.text, seller.sellerData(HOSTILE.instruction).text);
@@ -255,6 +272,9 @@ test("seller JSON data holding an array of 200,000 elements, an object of 200,00
   assert.equal(Object.keys(copy).length, cap);
   assert.deepEqual(copy[cap - 1], seller.sellerData(cap - 1));
   await worlds(async world => {
+    if (world.config.showcaseReportView) return reports(world);
+    if (world.config.showcaseLedger) return projections(world);
+    const listing = world.operation.terms.listing;
     for (const cut of [false, true]) {
       for (const viaRoute of [false, true]) {
         const { proxy, reads } = counted(cut ? { ...ordinary, [cap]: 0 } : ordinary);
@@ -264,8 +284,9 @@ test("seller JSON data holding an array of 200,000 elements, an object of 200,00
         assert.deepEqual(reads, { lists: 1, descriptors: cap, values: cap });
       }
     }
+    world.operation.terms.listing = listing;
     await history(world);
-  }, ['default']);
+  }, ['default', 'report', 'ledger']);
   const source = readFileSync(new URL('../src/mcp/seller-content.mjs', import.meta.url), 'utf8');
   assert.ok(source.indexOf('contentHash(delivery.report)') < source.indexOf('escapeJson(delivery.report)'));
 });
