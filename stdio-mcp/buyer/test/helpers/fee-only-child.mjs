@@ -17,8 +17,12 @@ const expiresAt = new Date(Date.now() + 60_000).toISOString();
 const operation = {
   id: operationId, accountId, kind: 'purchase', status: 'approved', expiresAt,
   terms: {buyer: {wallet: 'buyer'}, seller: {claim: 'seller', payee: 'seller'},
-    listing: {listingId: 'listing', version: '1'}, price: {amountOs: '19000000000'}},
+    listing: {listingId: 'listing', version: '1'}, price: {amountOs: '19000000000'},
+    protocol: {profile: 'dacs-chatgpt-plugin/sr2-wallet-agreement/v1', sellerAgreementProjection: 'public-signed-create',
+      nativePayment: 'native-dem-once-after-public-agreement-and-fixture-commitment'}},
 };
+// An Agreement payment is prepared inside its wallet's lane. No other payment runs here, so the lane only runs the work.
+const protocol = {withNativePaymentLane: (_operation, work) => work()};
 const db = new DatabaseSync(':memory:');
 try {
   db.exec(PURCHASE_STATE_SCHEMA);
@@ -32,7 +36,7 @@ try {
   const service = createPurchaseService({
     admission: {binding, currentLocal: () => local}, db, coordinates: createCoordinateStore({db}),
     ops: {getByHandoff: (id, value) => id === operationId && value === token ? operation : null},
-    config: {}, accounts: {}, challenges: {}, store: createSqlitePurchaseStore(),
+    config: {}, accounts: {}, challenges: {}, protocol, store: createSqlitePurchaseStore(),
     purposes: {APPROVE_PURCHASE: 'purchase-approval'}, feeCeilingOs: '18000000000',
     chain: {network: 'testnet', getTransactionFees: async () => BigInt(process.argv[2]),
       getAddressBalance: async () => 100_000_000_000n},

@@ -62,6 +62,38 @@ test('the installed client admits a paid write priced above 18 DEM when its full
   }
 });
 
+/** Runs one step of a purchase whose seller holds the session key, in its own process. */
+function sellerHeld(input) {
+  const child = spawnSync(process.execPath, ['--no-warnings', 'test/helpers/seller-held-entry.mjs', JSON.stringify(input)],
+    {cwd: buyer, timeout: 30_000, killSignal: 'SIGKILL', encoding: 'utf8'});
+  assert.equal(child.status, 0, child.stderr);
+  return JSON.parse(child.stdout);
+}
+
+// Regression coverage: the client held these rules before this version too. Each control takes one rule out of the client's code.
+test("a seller-held session without a buyer approval reader is refused seller_agent_unavailable, one with both methods goes on, the client's own reader answers a saved purchase and refuses another account's, and one whose revision is not the hash of the signed delegation is refused approval_unreadable before any request", async t => {
+  const begin = [['POST', '/dacs/v1/sessions/begin']], identity = [['POST', '/dacs/v1/sessions/identity']];
+  await t.test('a session needs both methods of the approval reader', () => {
+    for (const methods of [[], ['readBeginState'], ['read']]) {
+      assert.deepEqual(sellerHeld({step: 'begin', methods}), {code: 'seller_agent_unavailable', requests: []}, methods.join());
+    }
+    assert.deepEqual(sellerHeld({step: 'begin'}), {code: 'seller_https_failed', requests: begin});
+    const cut = {from: "if (typeof approval?.readBeginState !== 'function' || typeof approval.read !== 'function') {", to: 'if (false) {'};
+    assert.deepEqual(sellerHeld({step: 'begin', methods: [], cut}), {code: 'seller_https_failed', requests: begin});
+  });
+  await t.test('a later request needs the revision of the signed delegation', () => {
+    assert.deepEqual(sellerHeld({step: 'identity'}), {code: 'seller_https_failed', requests: identity});
+    assert.deepEqual(sellerHeld({step: 'identity', rev: 'changed'}), {code: 'approval_unreadable', requests: []});
+    const cut = {from: 'if (returned !== rev) throw unreadable(answer);', to: ''};
+    assert.notEqual(sellerHeld({step: 'identity', rev: 'changed', cut}).code, 'approval_unreadable');
+  });
+  await t.test("the client's own approval reader answers for one purchase of one account", () => {
+    const missing = {current: false, code: 'approval_missing'}, {own, expected, ...answers} = sellerHeld({step: 'own-reader'});
+    assert.deepEqual(own, expected);
+    assert.deepEqual(answers, {sameBinding: true, otherAccount: missing, otherPurchase: missing});
+  });
+});
+
 test('the installed client ships the testnet purchase admission, and its identity presentation signs the nonce of the seller challenge', async () => {
   const source = join(buyer, 'node_modules', candidates[1].name, 'src/dacs');
   const load = file => import(pathToFileURL(join(source, file)).href);
