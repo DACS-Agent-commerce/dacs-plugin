@@ -135,7 +135,7 @@ Files: 829 (verbatim 477, edited 239, changed here 23, added 90).
 | `http-mcp/docs/SR2-PAIRED-ABSENT-PROVENANCE.md` | `0590240d97237215551c6b264945919ac5501f78` | verbatim |
 | `http-mcp/docs/START-INTENT.md` | `06a9696c413716341d31912f8fd294a761d7d142` | verbatim |
 | `http-mcp/docs/STORAGE-PROGRAM-BINDING-OMISSION-READBACK.md` | `e7d9c358e0f892e3b47eaeb857b9eeb355f3a125` | edited: public wording: internal review, process, PR and private-path references removed or reworded; further public wording |
-| `http-mcp/docs/SWITCHES.md` | `547a9b89ae7a9be377375535144157fa9451e7a0` | edited: "this PR" wording replaced by a description; further public wording |
+| `http-mcp/docs/SWITCHES.md` | `2c641083230aa0c1da00e425b9aa7e8510ca6013` | edited: "this PR" wording replaced by a description; further public wording; then changed here: edits up to this blob, the last that a buyer session also ends when its wallet is linked again |
 | `http-mcp/docs/TESTER-DASHBOARD.md` | `1beab6f78d92fbe01b4312cf3da21aac9396ae10` | edited: public wording: internal review, process, PR and private-path references removed or reworded |
 | `http-mcp/docs/TESTER-QUICKSTART.md` | `ad5e77e9fc666f8dd383503beab9e9690c9667d3` | edited: public wording: internal review, process, PR and private-path references removed or reworded; status given in the exact public sentence; directory name in a command corrected |
 | `http-mcp/docs/TESTING.md` | `9194126bed7438a1432673c2bfd639ccb48d7b2e` | edited: a "state of this repository" note; install directory corrected; then changed here: the mention of the provenance file says "source checkout" |

@@ -222,7 +222,8 @@ const notFound = () => new OperationError('not_found', 'operation not found');
 // that are not live. A removed entry is dropped once: deleted and handed to `dispose(session)` in the same turn, so a
 // later entry for the same key never shares its parts. A stale build answers not_found and publishes nothing; a failed
 // one waits for its own cleanup and keeps its error. A call that already holds a session's objects keeps them.
-function createBuyerSessions({ live, shuttingDown, build, dispose }) {
+// An entry keeps the wallet link it was made for (`linkOf`), so a wallet linked again gets a new session, not the old one.
+function createBuyerSessions({ live, linkOf, shuttingDown, build, dispose }) {
   const sessions = new Map();
   function drop(entry) {
     if (sessions.get(entry.key.session) === entry) {
@@ -238,7 +239,7 @@ function createBuyerSessions({ live, shuttingDown, build, dispose }) {
     entry = sessions.get(session);
     if (!entry) {
       for (const other of [...sessions.values()]) if (!live(other)) drop(other);
-      const created = { accountId, wallet, bound: null };
+      const created = { accountId, wallet, link: linkOf(wallet), bound: null };
       created.key = Object.freeze({ session, current: () => !shuttingDown() && live(created) && sessions.get(session) === created });
       sessions.set(session, created);
       created.objects = build(wallet, created.key).then((bound) => {
@@ -476,7 +477,8 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
   const walletParts = createSessionWalletParts({ journalOf: () => boundJournal, owner, stopped, feeCeilingOs, keylessPurchaseSource, missing, logger });
 
   const { open, lookup, settled } = createBuyerSessions({
-    live: ({ accountId, wallet }) => accounts.walletOwner(wallet) === accountId,
+    live: ({ accountId, wallet, link }) => accounts.walletOwner(wallet) === accountId && accounts.walletLinkGeneration(wallet) === link,
+    linkOf: accounts.walletLinkGeneration,
     // Set by close() below, before its first await.
     shuttingDown: () => closing,
     dispose: (session) => walletParts.closeSession(session),

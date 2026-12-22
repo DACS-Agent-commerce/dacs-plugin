@@ -982,3 +982,130 @@ test("with the purchase path open the page's automatic recheck reserves the purc
   assert.deepEqual([refused.status, refused.body.error], [409, 'recovery_held']);
   assert.deepEqual([world.captured.protocols.length, world.captured.sources.length, rechecks], [1, 1, 1]);
 });
+
+// A new link of the same wallet. These imports stand here so that the lines above keep their numbers.
+const { createLaneView } = await import('../src/portal/agreement-create-lane.mjs');
+const { recordingClient } = await import('./helpers/switch-on-world.mjs');
+const built = ({ captured }) => [captured.sources.length, captured.protocols.length, captured.services.size];
+let newLinks = 0;
+
+/** Removes `buyer`'s wallet link and links the wallet to `accountId` through the account service, with a new link challenge. */
+function linkAgain(world, buyer, accountId = buyer.accountId) {
+  walletLink(world, buyer).unlink();
+  assert.deepEqual(world.h.app.services.accounts.linkWallet({ accountId, address: buyer.wallet, challengeId: `new-link-${++newLinks}` }), { linked: true, alreadyLinked: false });
+}
+
+test('a wallet unlinked and linked again to the same account ends its old buyer session, and the next call opens one new session', async (t) => {
+  const world = await admittedSessionWorld(t);
+  const buyer = await world.linkBuyer();
+  const old = await world.openSession(buyer);
+  assert.deepEqual(built(world), [1, 1, 1]);
+  linkAgain(world, buyer);
+  const fresh = await world.openSession(buyer);
+  assert.equal(await sourceClosed(old.sourceCapability), true, "the old link's source closed");
+  assert.deepEqual(built(world), [2, 2, 2], 'one new source, protocol and service');
+  assert.notEqual(fresh.sourceCapability, old.sourceCapability);
+  // Linking a wallet that is already linked keeps its link, so the session stays.
+  assert.equal(world.h.app.services.accounts.linkWallet({ accountId: buyer.accountId, address: buyer.wallet, challengeId: 'unused' }).alreadyLinked, true);
+  assert.equal((await world.openSession(buyer)).sourceCapability, fresh.sourceCapability);
+  assert.deepEqual(built(world), [2, 2, 2], 'the second call reuses the new session');
+  assert.equal(await sourceClosed(fresh.sourceCapability), false);
+});
+
+test('a session still being built when its wallet is unlinked and linked again answers not_found, is not published and leaves no open source', async (t) => {
+  const world = await admittedSessionWorld(t);
+  const buyer = await world.linkBuyer();
+  const start = () => world.h.app.services.purchases.prepare(world.prepareArgs(buyer)).then(() => null, (error) => error);
+  // The link changes while the build waits for the node.
+  world.node.mode = 'gated';
+  world.node.reset();
+  const binding = start();
+  await world.node.requested;
+  linkAgain(world, buyer);
+  world.node.mode = 'answer';
+  world.node.release();
+  assert.equal((await binding)?.code, 'not_found');
+  assert.deepEqual(built(world), [0, 0, 0], 'the old build stopped after its binding');
+  // The link changes while the build waits for its source, and a new session opens before the old source exists.
+  const building = gate(), entered = gate();
+  world.hooks.beforeSource = async () => { world.hooks.beforeSource = undefined; entered.release(); await building.promise; };
+  const late = start();
+  await entered.promise;
+  linkAgain(world, buyer);
+  const fresh = await world.openSession(buyer);
+  building.release();
+  assert.equal((await late)?.code, 'not_found');
+  assert.equal(await sourceClosed(world.captured.sources[0].sourceCapability), true, "the old build's source closed");
+  assert.equal(await sourceClosed(fresh.sourceCapability), false);
+  assert.equal((await world.openSession(buyer)).sourceCapability, fresh.sourceCapability);
+  assert.deepEqual(built(world), [2, 1, 1], 'only the new session has a protocol and a service');
+});
+
+test("after a new wallet link neither a status read nor the relay's lookup returns the old buyer session", async (t) => {
+  const recorder = recordingClient();
+  const world = await admittedSessionWorld(t, { appOptions: { purchaseClientNamespace: recorder.purchaseClientNamespace } });
+  const buyer = await world.linkBuyer();
+  const { ops, purchases, switchOn, clientJournal } = world.h.app.services;
+  const { operation: { id: operationId } } = ops.createIdempotent(purchaseArgs(world.h, buyer.user));
+  const access = { accountId: buyer.accountId, operationId, wallet: buyer.wallet };
+  const transportFor = switchOn.createNativeTransportFor({ journal: clientJournal, delivery: switchOn.delivery });
+  const relayRequest = () => ({ phase: 'execute', admit: () => access });
+  const statusReader = () => { purchases.status(buyer.accountId, operationId); return recorder.calls.at(-1).reader; };
+  const old = await world.openSession(buyer);
+  const request = relayRequest();
+  await transportFor(access, request);
+  request.check();
+  assert.equal(statusReader(), false, "the open session's service answers the status");
+  linkAgain(world, buyer);
+  assert.equal(statusReader(), true, 'the process reader answers the status');
+  assert.throws(() => request.check(), { code: 'relay_access_denied' }, 'a relay request of the old link stops');
+  await assert.rejects(transportFor(access, relayRequest()), { code: 'relay_access_denied' });
+  assert.equal(await sourceClosed(old.sourceCapability), true, "the relay's lookup closed the old source");
+  assert.deepEqual(built(world), [1, 1, 1], 'neither reader opened a session');
+  await request.close();
+});
+
+test('a paid purchase keeps its payment hash, stage and records after a new wallet link of the same account, and another account that holds the link gets not_found', async (t) => {
+  let lane;
+  // The client's own lane read refuses here, because the session has no Listing verifier or service. This one reads the retained
+  // lane record from the journal the new session was given.
+  const recorder = recordingClient({ session: { nativePaymentLaneRead: () => createLaneView({ journal: world.captured.protocols.at(-1).dacsProtocol.walletAgreement.journal }).get(lane) } });
+  const world = await admittedSessionWorld(t, { appOptions: { purchaseClientNamespace: recorder.purchaseClientNamespace } });
+  const buyer = await world.linkBuyer(), other = await world.linkBuyer();
+  const { ops, coordinates, purchases, clientJournal } = world.h.app.services;
+  const args = purchaseArgs(world.h, buyer.user, { key: 'paid', jobId: 'job-paid' });
+  args.state.protocol.stage = 'seller-committed';
+  const { operation: { id: operationId }, handoffToken: token } = ops.createIdempotent({ ...args, status: 'broadcast_reported' });
+  const txHash = 'd'.repeat(64);
+  coordinates.save({ operationId, kind: 'purchase', network: args.terms.network, from: buyer.wallet, target: args.terms.seller.payee, nonceFence: 0, expectedNonce: 1, payload: {} });
+  coordinates.reportHash(operationId, txHash);
+  ({ lane } = await world.retainedPurchase(buyer, { seeded: { operationId, handoffToken: token } }));
+  const view = () => postJson(world.h, `/portal/api/purchase/${operationId}/view`, { token });
+  const laneRead = () => purchases.nativePaymentLaneRead({ operationId, token, key: 'lane' });
+  const found = async () => {
+    const status = purchases.status(buyer.accountId, operationId), page = await view();
+    return { status: [status.operation.status, status.coordinates.reportedTxHash, status.protocol.stage],
+      page: [page.status, page.body.status, page.body.evidence.reportedTxHash, page.body.evidence.protocol.stage], lane: await laneRead() };
+  };
+  // Every record except the link itself, the journal, and each wallet request, node write and seller request.
+  const kept = async () => ({ rows: JSON.parse(databaseRows(world.h.app.db)).filter(([name]) => !['wallets', 'oidc_models'].includes(name)), journal: await clientJournal.entries(),
+    effects: [world.captured.bridges.length, world.counters.walletRequests, world.counters.sellerRequests, world.node.writes.length] });
+  await world.openSession(buyer);
+  const before = await found(), records = await kept();
+  assert.deepEqual(before, { status: ['broadcast_reported', txHash, 'seller-committed'], page: [200, 'broadcast_reported', txHash, 'seller-committed'],
+    lane: { stage: 'issued', nonce: 1, hash: 'ab'.repeat(32) } });
+  assert.equal(recoveryRow(world.h, operationId).state, 'active');
+  assert.deepEqual(records.effects, [0, 0, 0, 0]);
+  linkAgain(world, buyer);
+  for (let read = 0; read < 2; read += 1) assert.deepEqual(await found(), before, 'the same purchase, payment and lane record');
+  assert.deepEqual(built(world), [2, 2, 2], 'the lane read opened the new session');
+  assert.deepEqual(await kept(), records);
+
+  linkAgain(world, buyer, other.accountId);
+  assert.throws(() => purchases.status(other.accountId, operationId), { code: 'not_found' });
+  await assert.rejects(purchases.verifyDeal({ accountId: other.accountId, operationId }), { code: 'not_found' });
+  const page = await view();
+  assert.deepEqual([page.status, page.body.error], [404, 'not_found']);
+  await assert.rejects(laneRead(), { code: 'not_found' });
+  assert.deepEqual(await kept(), records);
+});

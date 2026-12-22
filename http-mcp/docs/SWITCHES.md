@@ -199,9 +199,9 @@ Directory search, accounts, identity reads and identity actions work as usual.
   has expired, answers `not_found` before either refusal. Each buyer session (an
   account and one of its linked wallets) gets its own client purchase objects,
   bound on its first payment lane read or, behind the hold, purchase action or
-  page recheck. A session ends when its wallet is unlinked. The server has no seller
-  approval reader, so the client refuses the seller session before contacting the
-  seller.
+  page recheck. A session ends when its wallet is unlinked or linked again. The
+  server has no seller approval reader, so the client refuses the seller session
+  before contacting the seller.
 - A payment lane read with a live link may open the buyer session, also for a
   purchase held after a restart, and only reads through it. The page's recheck
   opens one only when neither the path nor the purchase is held, and only after
