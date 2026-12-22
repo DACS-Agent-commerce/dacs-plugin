@@ -13,7 +13,7 @@ import { transaction } from '../src/store/database.mjs';
 import { deriveDispatchHistory } from '../public/portal/embedded-wallet/effect-records.mjs';
 import { createEphemeralWallet } from './fixtures/wallet.mjs';
 import { rethrowUnsignedSubmission } from './helpers/unsigned-submission.mjs';
-import { rethrowProtocolUnavailable, deliveryWorld, serveDelivery, signedClaim, installedProtocol, composedProtocol, installedBridge, serviceParts, recordWalletCalls, hashOf, SIGNED_HASH, signedHistory, HOUR } from './helpers/create-delivery-world.mjs';
+import { rethrowProtocolUnavailable, deliveryWorld, serveDelivery, signedClaim, installedProtocol, composedProtocol, installedBridge, limitKeepingFactory, serviceParts, recordWalletCalls, hashOf, SIGNED_HASH, signedHistory, HOUR } from './helpers/create-delivery-world.mjs';
 import { bridgeReads, openHeldTransport, seedPurchase } from './helpers/relay-world.mjs';
 import { mountEvidence, seedNeverSigned, seedPlannedAgreement } from './helpers/create-evidence-world.mjs';
 
@@ -762,7 +762,7 @@ test('a later CREATE on the same wallet after app retirement still refuses walle
   const terms = { ...w.load().terms, protocol: { jobId: 'second-job' } };
   w.db.prepare("UPDATE operations SET status = 'agreement_pending', terms = ?, job_id = ?, state = ? WHERE id = 'second'")
     .run(JSON.stringify(terms), terms.protocol.jobId, JSON.stringify(w.load().state));
-  const protocol = installedProtocol(w, held, w.delivery.walletFactoryFor('second'));
+  const protocol = installedProtocol(w, held, limitKeepingFactory(w.delivery.walletFactoryFor('second'), w.wallet));
   try {
     await assert.rejects(clientAction(() => protocol.submitAgreement(w.load('second'))), error => {
       rethrowProtocolUnavailable(error);

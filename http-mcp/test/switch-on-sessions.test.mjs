@@ -9,7 +9,8 @@ import './helpers/lift-purchase-hold.mjs';
 // These cases look behind the purchase hold; purchase-hold.test.mjs covers the hold itself.
 const { linkedUser, tool } = await import('./helpers/flows.mjs');
 const { databaseRows } = await import('./helpers/database-rows.mjs');
-const { FIXTURE_CHAIN, NODE_ORIGIN, accountOf, capturedClient, openClientService, postJson, prepareArgs, seedHandoffPurchase, switchOnHarness, tp1Node } = await import('./helpers/switch-on-world.mjs');
+const { agreementModeServer } = await import('./helpers/installed-purchases.mjs');
+const { FIXTURE_CHAIN, NODE_ORIGIN, accountOf, postJson, prepareArgs, seedHandoffPurchase, switchOnHarness, tp1Node } = await import('./helpers/switch-on-world.mjs');
 
 const clientRefusal = code => error => error.code === code && error.cause === undefined;
 const sessionRefusals = {
@@ -185,17 +186,13 @@ test('a restart after a buyer session bound and before any effect sends and writ
   assert.equal(databaseRows(h.app.db), rows);
 });
 
-// Without a wallet context the client refuses an Agreement purchase before it counts the unpaid ones, so the limit is
-// asked of the client service the server composed.
+// The server hands the client no wallet context yet, and without one the client refuses an Agreement purchase before it counts
+// the unpaid ones. So this session's client gets those parts from the test.
 test('the composed client service refuses a second unpaid purchase for the same account and writes nothing', async (t) => {
-  const { services, purchaseClientNamespace } = capturedClient();
-  const { h, node, observe } = await switchOnHarness(t, { appOptions: { purchaseClientNamespace } });
-  const user = await linkedUser(h), service = await openClientService(h, user, services);
+  const { h, node, observe, user, service } = await agreementModeServer(t);
   seedHandoffPurchase(h, { accountId: accountOf(h, user), wallet: user.wallet.address });
-  const args = prepareArgs(h, user, 'second-unpaid');
-  delete args.protocol;
   const check = observe(), reads = node.reads.length, rows = databaseRows(h.app.db);
-  await assert.rejects(service.prepare(args), clientRefusal('unpaid_purchase_account_limit'));
+  await assert.rejects(service.prepare(prepareArgs(h, user, 'second-unpaid')), clientRefusal('unpaid_purchase_account_limit'));
   check(1);
   assert.equal(node.reads.length - reads, 1);
   assert.equal(databaseRows(h.app.db), rows);

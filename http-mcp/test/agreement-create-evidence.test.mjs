@@ -17,7 +17,7 @@ const { createLaneView, walletLane } = await import('../src/portal/agreement-cre
 const { AGREEMENT_CREATE_JOURNAL_MAX_BYTES: maximum, AGREEMENT_CREATE_FINISH_HEADROOM_BYTES: headroom,
   AGREEMENT_CREATE_JOURNAL_WRAPPER_BYTES: wrapper, AGREEMENT_CREATE_RESULT_MAX_BYTES: resultLimit } = await import('../public/portal/agreement-create-limits.mjs');
 const { party, signedAgreement, signingNode, issueCreate, seedNeverSigned, retireSpy, claimEvidence, evidenceApp, mountEvidence, largeAgreement, wideSignedEnvelope, finishedRecord } = await import('./helpers/create-evidence-world.mjs');
-const { rethrowProtocolUnavailable, deliveryWorld, serveDelivery, SIGNED_HASH, signedHistory, hashOf, installedProtocol, composedProtocol, installedBridge, recordWalletCalls } = await import('./helpers/create-delivery-world.mjs');
+const { rethrowProtocolUnavailable, deliveryWorld, serveDelivery, SIGNED_HASH, signedHistory, hashOf, installedProtocol, composedProtocol, installedBridge, limitKeepingFactory, recordWalletCalls } = await import('./helpers/create-delivery-world.mjs');
 const { HOUR, bridgeReads, openHeldTransport } = await import('./helpers/relay-world.mjs');
 const { clientAction } = await import('./helpers/switch-on-world.mjs');
 
@@ -608,7 +608,7 @@ async function admittedTransition(t, { report = false, lost = false, large = fal
   const fixture = large ? await largeAgreement(false) : undefined;
   const w = await claimEvidence(app, fixture);
   const operation = () => h.app.services.ops.get('buyer', w.id);
-  const protocol = installedProtocol({ db: h.app.db, delivery: ports.delivery, load: operation }, held, ports.delivery.walletFactoryFor(w.id), w.journal());
+  const protocol = installedProtocol({ db: h.app.db, delivery: ports.delivery, load: operation }, held, limitKeepingFactory(ports.delivery.walletFactoryFor(w.id)), w.journal());
   try {
     await clientAction(() => protocol.submitAgreement(operation()));
   } catch (error) {
