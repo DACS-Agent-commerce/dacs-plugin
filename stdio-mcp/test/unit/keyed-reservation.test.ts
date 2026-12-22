@@ -321,7 +321,9 @@ test('a held ledger lock blocks all keyed writes without changing the ledger', (
   const { at, dir, lock, unchanged } = fixture(t);
   at().reserveKeyed(anchor, storage, 'store');
   writeFileSync(lock, 'held');
-  const message = `spend ledger is locked by another process (lock file ${lock}); if it stays locked, ask the person running the server to check that no other process uses the state directory ${dir} and to remove the lock file themselves; do not delete it yourself`;
+  const message = 'spend ledger is locked by another process. If it stays locked, ask the person running the server to check ' +
+    'that no other process uses the state directory and only then to remove the lock file themselves. ' +
+    `For safety, do not delete it yourself. Server state directory ${dir} (lock file ${lock}).`;
   const child = `
     import assert from 'node:assert/strict';
     import { SpendLedger, SpendCapError } from '${new URL('../../src/spend.ts', import.meta.url)}';
