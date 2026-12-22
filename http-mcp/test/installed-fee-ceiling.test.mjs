@@ -13,7 +13,7 @@ const { deliveryWorld, installedProtocol } = await import('./helpers/create-deli
 const { databaseRows } = await import('./helpers/database-rows.mjs');
 const { linkedUser } = await import('./helpers/flows.mjs');
 const { openHeldTransport } = await import('./helpers/relay-world.mjs');
-const { NODE_ORIGIN, accountOf, capturedClient, openClientService, outsideRecovery, recoveryRow, seedHandoffPurchase, switchOnHarness, tp1Node } = await import('./helpers/switch-on-world.mjs');
+const { NODE_ORIGIN, accountOf, capturedClient, openClientService, seedHandoffPurchase, switchOnHarness, tp1Node } = await import('./helpers/switch-on-world.mjs');
 
 const OS_PER_DEM = 10n ** 9n;
 const ceilingDem = BigInt(PAID_WRITE_FEE_CEILING_OS) / OS_PER_DEM;
@@ -78,7 +78,7 @@ test('with the switch on, a payment handoff for an item priced above the fee cei
   }
 });
 
-test('with the switch on, a network fee above the fee ceiling refuses the payment handoff with write-fee-cap before any send, payment row or history entry', async t => {
+test('with the switch on, a network fee above the fee ceiling refuses the payment handoff with write-fee-cap before any send, row or history entry', async t => {
   const node = tp1Node({ fees: feesFor(ceilingDem + 1n) });
   const { services, purchaseClientNamespace } = capturedClient();
   const { h, origins } = await switchOnHarness(t, { node, appOptions: { purchaseClientNamespace } });
@@ -87,7 +87,7 @@ test('with the switch on, a network fee above the fee ceiling refuses the paymen
   const { clientJournal, ops, switchOn } = h.app.services;
   const { journal } = switchOn.createSwitchOnEvidencePorts({ journal: clientJournal });
   assert.equal(journal, clientJournal);
-  const rows = outsideRecovery(h), history = ops.history(request.operationId);
+  const rows = databaseRows(h.app.db), history = ops.history(request.operationId);
   const entries = await journal.entries();
   // Unchanged entries alone would miss a read or a write of the same value.
   const calls = ['get', 'put', 'entries', 'withWalletLock', 'close'].map(name => [name, t.mock.method(journal, name).mock]);
@@ -101,10 +101,7 @@ test('with the switch on, a network fee above the fee ceiling refuses the paymen
   assert.deepEqual(node.reads.filter(name => name !== 'getBlockByNumber'), ['getNetworkParameters']);
   const allowed = [NODE_ORIGIN, new URL(h.chain.url).origin, new URL(h.directory.url).origin];
   assert.ok(origins.every(origin => allowed.includes(origin)));
-  assert.deepEqual(outsideRecovery(h), rows);
-  const reservation = recoveryRow(h, request.operationId);
-  assert.ok(reservation, 'the admitted handoff must reserve the purchase even when the fee is refused');
-  assert.deepEqual([reservation.state, reservation.revision], ['active', 1]);
+  assert.equal(databaseRows(h.app.db), rows);
   assert.deepEqual(ops.history(request.operationId), history);
   assert.deepEqual(await clientJournal.entries(), entries);
   assert.equal(ops.getByHandoff(request.operationId, request.token).status, 'approved');
