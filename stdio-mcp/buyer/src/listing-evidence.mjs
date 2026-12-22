@@ -14,6 +14,11 @@ const DIRECTORY_CAUSES = new Set([
   'directory_listing_ambiguous', 'directory_response_invalid',
 ]);
 
+/** Returns true only for the Listing anchor kind published by the Directory. */
+export function isListingAnchorKind(kind) {
+  return kind === 'storage-program';
+}
+
 /** Returns a safe refusal for a marked row, or null when the row has no mark. */
 export function contractRefusal({ contractProblem }) {
   if (contractProblem === undefined) return null;

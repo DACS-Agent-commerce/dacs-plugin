@@ -7,7 +7,7 @@ export function activeRow(overrides = {}) {
     listingId: 'svc-1',
     version: 1,
     contentHash,
-    anchor: { kind: 'demos-storage-program', locator: `dacs1listing-${contentHash}` },
+    anchor: { kind: 'storage-program', locator: `dacs1listing-${contentHash}` },
     seller: { primaryClaim: `did:demos:agent:${contentHash}`, displayName: 'Seller 1' },
     offering: { title: 'Service 1', category: 'ai.translation', tags: ['text', 't1'], rails: ['demos-native:DEM'] },
     pricing: { kind: 'fixed', priceHint: '1.5', currency: 'DEM', unit: 'job' },

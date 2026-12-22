@@ -1,4 +1,5 @@
 import {test} from 'node:test';
+import indexedRow from './fixtures/indexed-row.json' with { type: 'json' };
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 
@@ -46,7 +47,7 @@ export function signedListing(overrides = {}, {claim = CLAIM, priv = PRIV} = {})
 }
 function row(listing, overrides = {}) {
   return {listingId: listing.listingId, version: listing.listingVersion, contentHash: contentHash(listing), status: 'active', catalogObservedAt: NOW - 3_600_000,
-    anchor: {kind: 'demos-storage-program', locator: LOCATOR}, seller: {primaryClaim: listing.seller.identity.presentedBy, displayName: 'x'}, title: 'Fixture',
+    anchor: {kind: 'storage-program', locator: LOCATOR}, seller: {primaryClaim: listing.seller.identity.presentedBy, displayName: 'x'}, title: 'Fixture',
     transactionReadiness: {disposition: 'unassessed', reason: 'fixture'}, ...overrides};
 }
 
@@ -699,15 +700,23 @@ async function assertMarked(listing, rows, reason) {
   assert.deepEqual([result.reason, result.verified, result.purchasable], [reason, false, false]);
   assert.deepEqual(result.checks, [{check:'directory_summary', decision:'fail', detail:reason}]);
 }
-test('a demos-storage-program row maps to storage-program and an unknown kind is refused before reading', async () => {
-  const listing = signedListing(), result = await connected(listing, [row(listing)]).get();
+test('a storage-program row from the Directory indexer verifies against the signed Listing', async () => {
+  const {get, reads} = connected(signedListing(), [indexedRow]);
+  const result = await get();
   assert.deepEqual([result.verified, result.anchor.kind, result.anchor.locator], [true,'storage-program',LOCATOR]);
-  const bad = connected(listing, [row(listing, {anchor:{kind:'storage-program', locator:LOCATOR}})]);
-  const refused = await bad.get();
-  assert.deepEqual([refused.verified, refused.purchasable, refused.reason], [false, false, 'listing_not_verified']);
-  assert.ok(!('anchor' in refused));
-  assert.deepEqual(bad.reads, []);
+  assert.deepEqual(reads, [LOCATOR]);
 });
+for (const kind of ['demos-storage-program', 'unknown']) {
+  test(`a ${kind} Listing anchor is refused before reading`, async () => {
+    const listing = signedListing();
+    const bad = connected(listing, [row(listing, {anchor:{kind, locator:LOCATOR}})]);
+    const refused = await bad.get();
+    assert.deepEqual([refused.verified, refused.purchasable, refused.reason], [false, false, 'listing_not_verified']);
+    assert.deepEqual(refused.checks, [{check:'directory_summary', decision:'fail', detail:'listing_not_verified'}]);
+    assert.ok(!('anchor' in refused));
+    assert.deepEqual(bad.reads, []);
+  });
+}
 test("a revoked row bound to another Listing's content hash, and a correctly bound one, both block with the marker verified", async () => {
   const {listing, marker, binding} = revocationFixture();
   for (const correct of [false, true]) {
