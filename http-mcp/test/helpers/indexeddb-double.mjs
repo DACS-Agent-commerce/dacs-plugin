@@ -23,7 +23,7 @@ export function createFakeIndexedDb({ strictDurability = true, data = new Map() 
     cutAt(match, when) { idb.cut = { match, when }; },
     // Abort the next commits whose `records` writes satisfy `match`, after their requests have succeeded.
     abortAt(match, error) { idb.abortRule = { match, error }; },
-    // After `after` more reads of the `records` store, every later read request of it fails.
+    // After `after` more reads of a lane's history, every later one fails. Writes keep working.
     failReads(after = 0) { idb.readsLeft = after; },
     openTransactionCount: () => idb.transactions.filter((tx) => tx.state === 'active').length,
     committedRecords(lane) {
@@ -101,7 +101,8 @@ export function createFakeIndexedDb({ strictDurability = true, data = new Map() 
     });
     return {
       get: (wanted) => enqueue(tx, () => {
-        if (name === 'records' && idb.readsLeft !== undefined && idb.readsLeft-- <= 0) throw new DOMException('the read failed', 'UnknownError');
+        // A history read opens a read-only transaction and starts with the lane's head.
+        if (name === 'heads' && tx.mode === 'readonly' && idb.readsLeft !== undefined && idb.readsLeft-- <= 0) throw new DOMException('the read failed', 'UnknownError');
         const row = (tx.working.get(name) ?? definition.rows).get(key(wanted));
         return row === undefined ? undefined : structuredClone(row);
       }),
