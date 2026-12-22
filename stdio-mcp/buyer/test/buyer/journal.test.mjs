@@ -867,3 +867,75 @@ test("A new wallet gets no owner before open and a lost journal refuses the call
   fs.unlinkSync(paths.journal);
   await assert.rejects(j.withLock(assert.fail), {code: 'purchase_journal_missing_reconciliation_required'});
 });
+
+const SDK_ID = 'pur_ABCDEFGHIJKLMNOP', OTHER_SDK_ID = 'pur_abcdef0123456_-Z';
+const reservedEntry = reservation => entry({...walletFields(), reservation});
+
+/** Tries a change as an update and as a file written by hand. Each is refused with the bytes unchanged and without naming the ID. */
+async function refusesOnWriteAndOpen({journal, paths, another}, id, change) {
+  const refusal = code => error => {
+    assert.equal(error.code, code);
+    assert.ok(id === '' || !inspect(error, {depth: null}).includes(id));
+    return true;
+  };
+  await refusesWithoutChange(paths, () => journal.update(change), refusal('purchase_journal_write_refused'));
+  const before = readFileSync(paths.journal), document = JSON.parse(before);
+  change(document);
+  writeFileSync(paths.journal, JSON.stringify(document));
+  for (const operation of [() => another().open(), () => another().read()])
+    await refusesWithoutChange(paths, operation, refusal('purchase_journal_unreadable'));
+  writeFileSync(paths.journal, before);
+}
+
+test('an entry never mixes the SDK purchase ID with a UUID', async t => {
+  const world = setup(t), {journal, paths, another} = world, uuid = randomUUID();
+  await journal.open();
+  for (const [id, reservation] of [[SDK_ID, randomUUID()], [SDK_ID, OTHER_SDK_ID], [uuid, SDK_ID]])
+    await refusesOnWriteAndOpen(world, reservation, doc => { doc.entries[id] = reservedEntry(reservation); });
+  await refusesWithoutChange(paths, () => journal.update(doc => { doc.entries[SDK_ID] = reservedEntry(uuid); doc.extra = true; }),
+    {code: 'purchase_journal_field_unknown', path: 'extra'});
+  const allowed = {
+    [SDK_ID]: reservedEntry(SDK_ID), [uuid]: reservedEntry(randomUUID()),
+    [OTHER_SDK_ID]: entry(), [randomUUID()]: entry(),
+  };
+  for (const [id, value] of Object.entries(allowed)) {
+    await journal.update(doc => { doc.entries[id] = value; });
+    assert.deepEqual((await another().open()).entries[id], value);
+  }
+  assert.deepEqual((await another().open()).entries, allowed);
+});
+
+test('an entry or active holder with an unknown ID form is refused on write and on reopen', async t => {
+  const world = setup(t);
+  await world.journal.open();
+  for (const id of [SDK_ID.slice(0, -1), SDK_ID + 'Q', SDK_ID.replace('pur_', 'PUR_'), SDK_ID + ' ', SDK_ID.replace('pur_', 'bad_'),
+    'a'.repeat(35), 'a'.repeat(37), '../x', '']) {
+    await refusesOnWriteAndOpen(world, id, doc => { doc.entries[id] = entry(); });
+    await refusesOnWriteAndOpen(world, id, doc => { doc.entries[id] = entry(); doc.active = id; });
+  }
+});
+
+test('the purchase store and its records still refuse an SDK purchase ID', async t => {
+  const world = setup(t), {journal, paths} = world, store = createPurchaseStore(journal);
+  await journal.open();
+  await journal.update(doc => { doc.entries[SDK_ID] = reservedEntry(SDK_ID); });
+  for (const call of [() => store.savePurchase(SDK_ID, {status: 'started'}), () => store.getPurchase(SDK_ID)])
+    await refusesWithoutChange(paths, call, {code: 'purchase_record_refused'});
+  await refusesOnWriteAndOpen(world, SDK_ID, doc => { doc.purchases[SDK_ID] = {status: 'started'}; });
+});
+
+test('a journal with UUID purchases opens unchanged and its next save keeps every entry', async t => {
+  const {paths, another} = setup(t);
+  const held = '11111111-1111-4111-8111-111111111111', approved = '22222222-2222-4222-8222-222222222222';
+  const bytes = `{"version":2,"revision":7,"active":"${held}","entries":{`
+    + `"${held}":{"termsHash":"${'a'.repeat(64)}","state":"paying","reservation":"33333333-3333-4333-8333-333333333333",`
+    + `"payee":"0x${'b'.repeat(64)}","amountOs":"1000000000","feeCeilingOs":"300000000","agreementAnchor":"done","payment":"issued"},`
+    + `"${approved}":{"payment":"approved","agreementAnchor":"approved"}},"purchases":{"${held}":{"status":"started"}}}`;
+  writeFileSync(paths.marker, '');
+  writeFileSync(paths.journal, bytes);
+  const journal = another(), before = JSON.parse(bytes);
+  for (const operation of [journal.open, journal.read]) assert.deepEqual(await operation(), before);
+  assert.equal(readFileSync(paths.journal, 'utf8'), bytes);
+  assert.equal(await createPurchaseStore(journal).savePurchase(approved, {status: 'started'}), 8);
+  assert.deepEqual(await another().open(), {...before, revision: 8, purchases: {...before.purchases, [approved]: {status: 'started'}}});
+});
