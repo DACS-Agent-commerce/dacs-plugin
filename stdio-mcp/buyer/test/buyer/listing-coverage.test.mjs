@@ -30,13 +30,14 @@ test('only the named Listing cases are owed to P49b3a1a outside the buyer test g
   assert.equal(titles.length, 47);
   assert.equal(new Set(titles).size, titles.length);
   assert.deepEqual(titles, owed.cases.map(entry => entry.title));
+  const due = [];
   for (const {title, missing, card} of owed.cases) {
     assert.equal(card, 'P49b3a1a', title);
     const modules = [missing].flat();
     for (const path of modules) assert.match(path, /^src\/(server|tools-discovery|engine|protocol)\.mjs$/, title);
-    assert.ok(modules.some(path => !existsSync(join(stdio, 'buyer', path))),
-      `${title}: every module it waited for exists, so it must run`);
+    if (modules.every(path => existsSync(join(stdio, 'buyer', path)))) due.push(title);
   }
+  assert.deepEqual(due, [], 'every module these cases waited for exists, so they must run');
 });
 
 test('the Listing cases wait only while the real Listing reader cannot load', async () => {

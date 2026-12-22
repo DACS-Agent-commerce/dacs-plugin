@@ -323,19 +323,21 @@ function findHash(value, depth = 0) {
 }
 
 const UNKNOWN_OUTCOME = {
-  payment: (hash) => `Payment outcome unknown: the wallet may have sent transaction ${hash}. It was not retried. Check the purchase status in ChatGPT before doing anything else.`,
+  payment: (hash, order) => `Payment outcome unknown: the wallet may have sent transaction ${hash}. It was not retried. Do not start another payment. Keep your order number: ${order}. This page shows the payment once the server finds it on the chain.`,
 };
 
 // The pinned wallet answers these before it signs anything.
 const NOTHING_SIGNED = new Set(['user_rejected', 'held_for_review']);
 
+// The pinned wallet keeps a record of each send, so this browser must be able to note the payment before asking it.
+const notesPayments = () => provider.writeProfile?.()?.profile === 'testnet-tp1';
+
 async function walletSend(tx, { kind = 'payment', effect } = {}) {
   const request = { method: 'sendTransaction', params: [tx] };
   if (effect && walletSource === 'embedded' && provider.isDacsEmbeddedWallet === true) request.effect = effect;
   const id = effect?.operationId, nonce = tx.content?.nonce;
-  // The pinned wallet keeps a record of each send. This page may close before
-  // the wallet answers, so the payment is noted before the wallet is asked.
-  const noted = provider.writeProfile?.()?.profile === 'testnet-tp1';
+  // This page may close before the wallet answers, so the payment is noted before the wallet is asked.
+  const noted = notesPayments();
   const send = async () => {
     const res = await provider.request(request);
     // The embedded wallet's broadcast may have reached the node: never retried.
@@ -343,7 +345,7 @@ async function walletSend(tx, { kind = 'payment', effect } = {}) {
     if (res?.success === false && res.error?.code === 'outcome_unknown') {
       const hash = typeof res.data?.hash === 'string' ? res.data.hash : 'unknown';
       paymentNotes.write(id, { nonce, txHash: findHash(res.data) });
-      throw Object.assign(new Error(UNKNOWN_OUTCOME[kind](hash)), { txHash: hash === 'unknown' ? null : hash }, { outcomeUnknown: true });
+      throw Object.assign(new Error(UNKNOWN_OUTCOME[kind](hash, id)), { txHash: hash === 'unknown' ? null : hash }, { outcomeUnknown: true });
     }
     // Any other failure keeps the note this call made: it may name an earlier attempt, or come after the confirm request.
     if (noted && res?.success === false && NOTHING_SIGNED.has(res.error?.code)) paymentNotes.clear(id);
@@ -715,12 +717,12 @@ async function purchaseFlow(id) {
       paymentNotes.clear(id);
       log('The wallet record shows that this payment never left the wallet.');
     } else if (kinds.length) paymentNotes.write(id, { nonce, txHash: findHash(res.data) });
-    else log('This wallet has no record of this payment. That does not prove that nothing was sent, so the payment stays blocked here. If you closed the page before you approved it, cancel the purchase in ChatGPT; the server checks first that nothing was sent.', 'warn');
+    else log(`This wallet has no record of this payment, but it may already have been sent. Do not start another payment. Keep your order number: ${id}. This page shows the payment once the server finds it on the chain.`, 'warn');
     render(await api(`/portal/api/purchase/${id}/view`, { token }));
   }
   // Shown in place of every payment action while a payment may have been sent.
   const paymentWarning = ({ nonce, txHash }) => (txHash
-    ? [el('p', { class: 'warn', role: 'alert' }, UNKNOWN_OUTCOME.payment(txHash))]
+    ? [el('p', { class: 'warn', role: 'alert' }, UNKNOWN_OUTCOME.payment(txHash, id))]
     : [el('p', { class: 'warn', role: 'alert' }, 'This payment may have been sent, and this page has no answer from the wallet. Unlock the wallet that was asked and check its record before doing anything else.'),
       action('Check this payment in your wallet', () => checkPayment(nonce))]);
   let lastSellerIdentity;
@@ -817,6 +819,7 @@ async function purchaseFlow(id) {
     } else if (view.status === 'awaiting_approval') {
       nodes.push(action(simLabel('Approve exact terms'), async () => {
         needWallet({ writes: 'payment' });
+        if (notesPayments()) await paymentNotes.requireNotes(id);
         let challenge;
         try {
           challenge = await api(`/portal/api/purchase/${id}/challenge`, { token, address });
@@ -856,6 +859,7 @@ async function purchaseFlow(id) {
       nodes.push(action(simLabel('Send payment from wallet'), async () => {
         needWallet({ writes: 'payment' });
         needPaymentNetwork(t);
+        if (notesPayments()) await paymentNotes.requireNotes(id);
         const next = await api(`/portal/api/purchase/${id}/handoff`, { token });
         provider.setRelayAccess?.(next.relayAccess?.capability);
         await pay(next);
@@ -907,7 +911,7 @@ async function purchaseFlow(id) {
       // decides from the operator's own records.
       render(reported);
       // The refusals below say that nothing was sent. That is not known here.
-      if (error.outcomeUnknown || paymentNotes.read(id)) throw error;
+      if (error.outcomeUnknown || error.notAsked || paymentNotes.read(id)) throw error;
       // A native payment cancelled meanwhile: the server refuses the wallet's
       // lane read and the operator's source refuses its transfer (signature
       // lease, confirmTx, broadcast), so this attempt was not sent. An earlier
@@ -920,7 +924,7 @@ async function purchaseFlow(id) {
       // terms of another purchase's cancelled payment, so the operator's
       // source refused it and this purchase was not cancelled.
       if (view.evidence?.protocol?.nativePayment && reported.status === 'payment_handoff') {
-        throw new Error('The operator refused this attempt at its transfer, so it was not sent: the transfer has the same terms as a cancelled purchase\'s payment. This purchase was not cancelled. Cancel it (cancel_wallet_handoff) and prepare it again: the new purchase pays at a new nonce.');
+        throw new Error(`The operator refused this attempt at its transfer, so it was not sent: the transfer has the same terms as a cancelled purchase's payment. This purchase was not cancelled. Do not start another payment. Keep your order number: ${id}.`);
       }
       throw error;
     }

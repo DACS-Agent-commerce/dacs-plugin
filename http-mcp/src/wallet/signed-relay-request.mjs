@@ -145,14 +145,23 @@ function checkFees(fee, ceiling) {
 const CONTENT_KEYS = ['type', 'from', 'to', 'amount', 'data', 'nonce', 'timestamp', 'transaction_fee'];
 const CREATE_KEYS = [...CONTENT_KEYS, 'network', 'chainIdentity'];
 
+// The block height the SDK signs into every transaction. A retained request
+// that already names a height must name the signed one.
+function heightMatches(retained, signed) {
+  const height = signed.reference_block;
+  return Number.isSafeInteger(height) && height >= 0
+    && (!Object.hasOwn(retained, 'reference_block') || retained.reference_block === height);
+}
+
 function matchesBase(retained, signed, wallet, create) {
   const keys = create ? CREATE_KEYS : CONTENT_KEYS;
-  const added = ['from_ed25519_address', 'gcr_edits'];
+  const added = ['from_ed25519_address', 'gcr_edits', 'reference_block'];
   if (!create && Object.hasOwn(signed, 'custom_charges')) {
     if (signed.custom_charges !== null) return false;
     added.push('custom_charges');
   }
-  if (!exact(retained, keys) || !exact(signed, [...keys, ...added])) return false;
+  const retainedKeys = record(retained) && Object.hasOwn(retained, 'reference_block') ? [...keys, 'reference_block'] : keys;
+  if (!exact(retained, retainedKeys) || !exact(signed, [...keys, ...added]) || !heightMatches(retained, signed)) return false;
   const fee = retained.transaction_fee;
   return feeShape(fee) && fee.network_fee === 0 && fee.rpc_fee === 0 && fee.additional_fee === 0
     && sameWallet(retained.from, wallet) && sameWallet(signed.from, wallet) && sameWallet(signed.from_ed25519_address, wallet)

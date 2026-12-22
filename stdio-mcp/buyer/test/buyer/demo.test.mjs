@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
 import {fileURLToPath} from 'node:url';
+import {cli} from './pty-child.test.mjs';
 const exec=promisify(execFile),entry=fileURLToPath(new URL('../../scripts/demo-offline.mjs',import.meta.url));
 const options={env:{TMPDIR:process.env.TMPDIR,PATH:process.env.PATH??'/usr/bin:/bin'},timeout:20_000};
 test('offline executable drives real stdio and Start/Pay pages to fixture delivery and zero-spend receipt',async()=>{
@@ -16,6 +17,13 @@ test('offline --fail demonstrates exact expiry/drift refusals without delivery o
   assert.ok(stdout.includes('Expired approval refused: Approval expired; run prepare again'));
   assert.ok(stdout.includes('Price drift refused: quote_changed'));
   assert.ok(!stdout.includes('Delivered result'));assert.ok(!stdout.includes('Receipt (simulated)'));assert.ok(!stdout.includes('/a/'));
+});
+test('the offline demo buyer is composed by the production factory',async()=>{
+  const [demo,production]=await Promise.all([cli({demo:true}),cli()]);
+  assert.equal(production.events[0],'offline');
+  assert.deepEqual(demo.events,production.events);
+  assert.deepEqual(demo.names,production.names);
+  assert.equal(demo.status.structuredContent.status,'simulated_complete');
 });
 test('demo refuses unexpected arguments',async()=>{
   await assert.rejects(exec(process.execPath,[entry,'--live'],options),error=>error.code===1 && error.stderr.includes('Usage:'));

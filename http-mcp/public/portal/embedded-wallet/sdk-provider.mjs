@@ -3,7 +3,7 @@
 // live hosts.
 //
 // Contract (docs/EMBEDDED-WALLET-SDK.md):
-//  - DemosCtor is the upstream @kynesyslabs/demosdk 4.0.20 `Demos` class (the
+//  - DemosCtor is the upstream @kynesyslabs/demosdk 4.0.34 `Demos` class (the
 //    browser build is ./demos-runtime.mjs). Its local wallet primitives are
 //    used for every session: newMnemonic, connectWallet(…, {algorithm:"ed25519"}),
 //    getAddress, signMessage, disconnect. Creating, importing and signing
@@ -66,12 +66,66 @@ import { createSessionBoundary, connectionDigest } from './session-boundary.mjs'
 import { createStopStateReader } from './stop-state.mjs';
 import { EffectBoundaryRefusal, refuse } from './wallet-fence.mjs';
 import { boundedJson } from './bounded-http.mjs';
+import { TP1_IDENTITY_RECORD } from '../tp1-identity-record.mjs';
 
 const ADDRESS = /^0x[0-9a-f]{64}$/;
 const SIGNATURE_HEX = /^(0x)?[0-9a-f]{128}$/;
 const HASH = /^[0-9a-f]{64}$/;
 const TX_HASH_MESSAGE = /^(0x)?[0-9a-f]{64}$/i;
 const TX_DOMAIN_PREFIX = 'demos-tx:v1:';
+const RANDOM_ID = /^[A-Za-z0-9_-]{22}$/;
+const ACCOUNT_ID = /^acct_[A-Za-z0-9_-]{16}$/;
+const PURCHASE_ID = /^pur_[A-Za-z0-9_-]{16}$/;
+const SELLER_CLAIM_PREFIX = 'did:demos:agent:';
+// A challenge's `binding` lists each field in the order the server sorts them,
+// with the form of its value: a pattern, or a function that writes the only
+// value allowed from the message's other fields.
+
+// The Agreement record claim of agreement-create-routes.mjs.
+const AGREEMENT_CLAIM = Object.freeze({
+  purpose: 'agreement-create-claim',
+  statement: "Claim this purchase's one Agreement record request with this wallet. This signature sends nothing by itself; your wallet will ask separately before any transaction is sent.",
+  binding: Object.freeze([
+    ['account', ACCOUNT_ID],
+    ['agreement-hash', HASH],
+    ['delivery', RANDOM_ID],
+    ['delivery-expires', /^[1-9]\d{12}$/],
+    ['operation', PURCHASE_ID],
+    ['request-hash', HASH],
+    ['start', RANDOM_ID],
+    ['terms-hash', HASH],
+  ]),
+});
+// The purchase approval of the DACS client (approvalBinding in its
+// purchases.mjs). The client refuses a price above Number.MAX_SAFE_INTEGER OS.
+// The network and chain come from the browser's own testnet record.
+const purchaseApproval = (dacsFields) => Object.freeze({
+  purpose: 'approve-purchase',
+  statement: 'Approve exactly this DEM testnet purchase. Your wallet will ask separately before any transaction is sent.',
+  binding: Object.freeze([
+    ['account', ACCOUNT_ID],
+    ['amount', ({ 'amount-os': os }) => Number.isSafeInteger(Number(os)) && `${formatDem(BigInt(os))} DEM`],
+    ['amount-os', /^[1-9]\d*$/],
+    ['commitment', HASH],
+    ...dacsFields,
+    ['listing', /^(?!\.+@)[A-Za-z0-9._~-]{1,128}@v[1-9]\d{0,15}$/],
+    ['listing-hash', HASH],
+    ['network', () => TP1_IDENTITY_RECORD.network],
+    ['network-identity', () => `genesis ${TP1_IDENTITY_RECORD.chainIdentity}`],
+    ['operation', PURCHASE_ID],
+    ['payee', ({ seller }) => `0x${seller.slice(SELLER_CLAIM_PREFIX.length)}`],
+    ['rail', () => 'demos-native:DEM'],
+    ['seller', new RegExp(`^${SELLER_CLAIM_PREFIX}[0-9a-f]{64}$`)],
+    ['terms-hash', HASH],
+  ]),
+});
+// A DACS purchase's approval has all four dacs-* fields; any other has none.
+const PORTAL_CHALLENGES = Object.freeze([AGREEMENT_CLAIM, purchaseApproval([]), purchaseApproval([
+  ['dacs-agreement', HASH],
+  ['dacs-commitment', HASH],
+  ['dacs-commitment-signer', ({ seller }) => seller],
+  ['dacs-job', /^[0-7][0-9A-HJKMNP-TV-Z]{25}$/],
+])]);
 const HANDLE = /^[A-Za-z0-9_-]{1,39}$/;
 const OS_STRING = /^(0|[1-9][0-9]*)$/;
 const IDENTITY_WRITES = ['addGithubIdentity', 'addTwitterIdentity', 'addDiscordIdentity', 'addTelegramIdentity', 'removeWeb2Identity', 'inferWeb2Identity', 'inferXmIdentity', 'removeXmIdentity'];
@@ -88,7 +142,7 @@ const STORAGE_ADDRESS = /^stor-[0-9a-f]{40}$/;
 const PROGRAM_NAME = /^dacs1-[A-Za-z0-9_-]{1,1024}$/;
 // buildStorageProgramCreatePayload (src/dacs/wallet-transactions.mjs) fields.
 const STORAGE_CREATE_FIELDS = ['acl', 'data', 'encoding', 'metadata', 'operation', 'programName', 'salt', 'storageAddress', 'storageLocation'];
-// SDK 4.0.20 STORAGE_PROGRAM_CONSTANTS.PRICING_CHUNK_BYTES / FEE_PER_CHUNK and
+// SDK 4.0.34 STORAGE_PROGRAM_CONSTANTS.PRICING_CHUNK_BYTES / FEE_PER_CHUNK and
 // the fixed GCRGeneration gas edit (gasAmount = 1 DEM) on non-identity txs.
 const STORAGE_CHUNK_BYTES = 10240;
 const SDK_GAS_OS = OS_PER_DEM;
@@ -105,7 +159,7 @@ const BINDING_DEADLINE_MS = 70_000;
 const BINDING_MAX_BYTES = 262_144;
 // How much of the node's refusal text a confirm_rejected message carries.
 const CONFIRM_REASON_MAX_CHARS = 200;
-// SDK 4.0.20 Identities.formats.web2 prefixes for the two supported contexts.
+// SDK 4.0.34 Identities.formats.web2 prefixes for the two supported contexts.
 const PROOF_PREFIXES = {
   github: ['https://gist.github.com', 'https://raw.githubusercontent.com', 'https://gist.githubusercontent.com'],
   twitter: ['https://x.com', 'https://twitter.com'],
@@ -251,7 +305,7 @@ function osOf(value, postFork) {
 }
 
 // Everything a signed native send commits to debiting from this wallet. SDK
-// 4.0.20 Demos.sign writes the node's getNetworkParameters networkFee/rpcFee
+// 4.0.34 Demos.sign writes the node's getNetworkParameters networkFee/rpcFee
 // into transaction_fee as whole DEM (additional_fee 0); any other fee value
 // cannot be shown exactly before signing and is refused (null). A well-formed
 // positive additionalFee throws the specific wallet-version refusal.
@@ -282,7 +336,7 @@ function feesMatch(fees, debit, postFork) {
     && osOf(fees.additional_fee, postFork) === debit.additionalFeeOs;
 }
 
-// SDK 4.0.20 GCRGeneration for a native send, in order: the amount debit from
+// SDK 4.0.34 GCRGeneration for a native send, in order: the amount debit from
 // this wallet, the payee credit, the fixed gas debit (gasAmount 1 DEM) and the
 // nonce increment, each exactly {type, operation, isRollback, account, txhash,
 // amount}. Any other or extra edit is refused.
@@ -467,7 +521,7 @@ function base64UrlOfText(value) {
 // The storage-program create the server hands over to publish a signed DACS
 // listing (src/dacs/wallet-transactions.mjs buildStorageProgramCreatePayload).
 // Only that exact shape is accepted, and the storage address must be the one
-// SDK 4.0.20 StorageProgram.deriveStorageAddress gives for this wallet:
+// SDK 4.0.34 StorageProgram.deriveStorageAddress gives for this wallet:
 // "stor-" + sha256(`${deployer}:${programName}:${nonce}:${salt}`)[0..40].
 async function storageCreatePlan(tx, address) {
   const content = tx?.content;
@@ -842,7 +896,7 @@ export function createDevnetAgreementWalletTransport(profile) {
   return Object.freeze(candidate);
 }
 
-// SDK 4.0.20 exact storage edit projection, including rollback flags, nonce,
+// SDK 4.0.34 exact storage edit projection, including rollback flags, nonce,
 // txhash carriers, duplicated metadata and the complete edit field sets.
 const anchorOs = (value, postFork, executed) => executed && postFork && Number.isSafeInteger(value) && value >= 0 ? BigInt(value) : osOf(value, postFork);
 const anchorInteger = (value, expected, executed) => value === expected || (executed && value === String(expected));
@@ -866,7 +920,8 @@ function anchorEditsMatch(edits, plan, address, postFork, txHash = '') {
 }
 
 function anchorContentMatches(c, plan, debit, address, postFork, txHash = '') {
-  if (!hasKeys(c, [...ANCHOR_CONTENT_FIELDS, 'from_ed25519_address', 'gcr_edits'])) return false;
+  if (!hasKeys(c, [...ANCHOR_CONTENT_FIELDS, 'from_ed25519_address', 'gcr_edits', 'reference_block'])
+    || !Number.isSafeInteger(c.reference_block) || c.reference_block < 0) return false;
   const initial = plan.transaction.content;
   return c.type === 'storageProgram' && c.from === address && c.from_ed25519_address === address && c.to === plan.storageAddress
     && anchorInteger(c.nonce, plan.nonce, Boolean(txHash)) && anchorInteger(c.timestamp, initial.timestamp, Boolean(txHash)) && anchorOs(c.amount, postFork, Boolean(txHash)) === 0n && JSON.stringify(c.data) === plan.data
@@ -880,18 +935,51 @@ function anchorContentMatches(c, plan, debit, address, postFork, txHash = '') {
 // does not say which, or that gives no safe chain id when active, selects
 // nothing (null): no signature verifies. There is no second form to fall back to.
 
+const establishesSigningRules = (answer) => typeof answer?.forks?.osDenomination?.activated === 'boolean' && txSignatureText(answer, '') !== null;
+
+// The unit of the signed amounts is bound to the signed block height: with
+// osDenomination active, the height signed must be at or above the activation
+// height in that same answer. A missing or malformed height is refused.
+const heightFixesUnit = (answer, height) => {
+  const { activated, activationHeight } = answer?.forks?.osDenomination ?? {};
+  return activated === false || (activated === true && Number.isSafeInteger(activationHeight) && activationHeight >= 0
+    && Number.isSafeInteger(height) && height >= activationHeight);
+};
+
 // Demos.sign reads the node's network answer several times; this makes it read
-// once, and hands that one answer back for the check of what it signed.
+// once, and hands that one answer back for the check of what it signed. An SDK
+// that signs without asking gets no answer, so its signature matches nothing.
+// With `onAnswer` the inner signer refuses before the key is used unless the SDK
+// read an answer that sets the rules and signs a height that fixes the unit;
+// without it both are checked here, the height as the SDK reads it to sign.
 async function signWithNetworkAnswer(demos, tx, options, onAnswer) {
   const own = Object.hasOwn(demos, 'getNetworkInfo'), original = demos.getNetworkInfo;
-  let read;
-  demos.getNetworkInfo = () => (read ??= Promise.resolve().then(() => original.call(demos)).catch(() => null)
-    .then(answer => { onAnswer?.(answer); return answer; }));
+  const ownHeight = Object.hasOwn(demos, 'getLastBlockNumber'), originalHeight = demos.getLastBlockNumber;
+  let read, asked;
+  const refused = (message) => new EmbeddedWalletError('payload_mismatch', message);
+  const readOnce = () => (read ??= Promise.resolve().then(() => original.call(demos)).catch(() => null));
+  demos.getNetworkInfo = async () => {
+    const answer = await readOnce();
+    asked = answer;
+    if (establishesSigningRules(answer)) onAnswer?.(answer);
+    return answer;
+  };
   try {
+    if (!onAnswer) {
+      const answer = await readOnce();
+      if (!establishesSigningRules(answer)) throw refused('the node did not establish the signing rules; nothing was signed or sent');
+      demos.getLastBlockNumber = async () => {
+        const height = await originalHeight.call(demos);
+        if (!heightFixesUnit(answer, height)) throw refused('the block height to sign does not fix the unit of the amounts; nothing was signed or sent');
+        return height;
+      };
+    }
     const signed = await demos.sign(tx, options);
-    return { signed, answer: await read };
+    if (!onAnswer && !heightFixesUnit(await read, signed?.content?.reference_block)) throw refused('the signed block height does not fix the unit of the amounts; nothing was sent');
+    return { signed, answer: asked };
   } finally {
     if (own) demos.getNetworkInfo = original; else delete demos.getNetworkInfo;
+    if (ownHeight) demos.getLastBlockNumber = originalHeight; else delete demos.getLastBlockNumber;
   }
 }
 
@@ -914,7 +1002,7 @@ async function anchorSignatureMatches(signed, address, answer, activatedChains, 
   } catch { return false; }
 }
 
-// Proof URL checks as SDK 4.0.20 applies them (formats.web2 prefixes; the
+// Proof URL checks as SDK 4.0.34 applies them (formats.web2 prefixes; the
 // github handle is proof.split("/")[3]), plus the handle shape the server uses.
 function proofHandle(context, proofUrl) {
   if (typeof proofUrl !== 'string' || !PROOF_PREFIXES[context].some((prefix) => proofUrl.startsWith(`${prefix}/`))) {
@@ -1031,6 +1119,69 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
     return { submitted: submitted(await boundary.resume({ lane, ...spec }), lane) };
   }
 
+  // A portal hostname can itself start with the reserved "dacs-" prefix.
+  // Match the portal challenges from challenges.mjs and routes.mjs, including
+  // the binding fields in their sorted order. The server verifies freshness.
+  function isPortalLogin(message, address) {
+    const origin = globalThis.location?.origin;
+    if (!message.startsWith('dacs-') || !origin || origin === 'null' || message.includes('\r')) return false;
+    const prefix = [
+      `${new URL(origin).host} requests a DACS wallet signature`, '',
+      'Sign in to your DACS plugin account with this wallet. This does not move funds.', '',
+      `origin: ${origin}`, 'purpose: account-login', `address: ${address}`,
+      'account: new-or-existing-by-wallet', '',
+    ].join('\n');
+    if (!message.startsWith(prefix)) return false;
+    const fields = message.slice(prefix.length).split('\n');
+    const [client, interaction, resource, scopes, nonce, issued, expires] = fields;
+    return fields.length === 7 && /^client: .+$/.test(client) && /^interaction: .+$/.test(interaction)
+      && resource === `resource: ${origin}/mcp` && /^scopes: .+$/.test(scopes)
+      && validChallengeSuffix(nonce, issued, expires);
+  }
+
+  function validChallengeSuffix(nonce, issued, expires) {
+    return /^nonce: [A-Za-z0-9_-]{22}$/.test(nonce)
+      && /^issued-at: \d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(issued)
+      && /^expires-at: \d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(expires);
+  }
+
+  function isPortalLink(message, address) {
+    const origin = globalThis.location?.origin;
+    if (!message.startsWith('dacs-') || !origin || origin === 'null' || message.includes('\r')) return false;
+    const prefix = [
+      `${new URL(origin).host} requests a DACS wallet signature`, '',
+      'Link this wallet to the DACS plugin account below. Only sign if you started this from your own ChatGPT conversation: the account holder will be able to sign in with this wallet. This does not move funds.', '',
+      `origin: ${origin}`, 'purpose: link-wallet', `address: ${address}`, '',
+    ].join('\n');
+    if (!message.startsWith(prefix)) return false;
+    const fields = message.slice(prefix.length).split('\n');
+    const [account, wallets, linkExpires, linkNonce, nonce, issued, expires] = fields;
+    return fields.length === 7 && /^account: acct_[A-Za-z0-9_-]{16}$/.test(account)
+      && /^account-wallets: (?:none linked yet|[1-9]\d* linked, first 0x[a-f0-9]{8}…[a-f0-9]{6})$/.test(wallets)
+      && /^link-expires: [1-9]\d{12}$/.test(linkExpires)
+      && /^link-nonce: [A-Za-z0-9_-]{22}$/.test(linkNonce)
+      && validChallengeSuffix(nonce, issued, expires);
+  }
+
+  // Matches one whole challenge by position: this portal's header for the
+  // unlocked wallet, every binding field in its form, the closing lines, no more.
+  function isPortalChallenge(message, address, { purpose, statement, binding }) {
+    const origin = globalThis.location?.origin;
+    if (!message.startsWith('dacs-') || !origin || origin === 'null') return false;
+    const prefix = [
+      `${new URL(origin).host} requests a DACS wallet signature`, '', statement, '',
+      `origin: ${origin}`, `purpose: ${purpose}`, `address: ${address}`, '',
+    ].join('\n');
+    if (!message.startsWith(prefix)) return false;
+    const lines = message.slice(prefix.length).split('\n');
+    if (lines.length !== binding.length + 3 || !binding.every(([name], index) => lines[index].startsWith(`${name}: `))) return false;
+    const fields = Object.fromEntries(binding.map(([name], index) => [name, lines[index].slice(name.length + 2)]));
+    // The patterns run first, so a function reads only well-formed fields.
+    return binding.every(([name, form]) => typeof form === 'function' || form.test(fields[name]))
+      && binding.every(([name, form]) => typeof form !== 'function' || form(fields) === fields[name])
+      && validChallengeSuffix(...lines.slice(binding.length));
+  }
+
   async function sign(params, effect) {
     const message = Array.isArray(params) ? params[0] : undefined;
     if (!Array.isArray(params) || params.length !== 1 || typeof message !== 'string') {
@@ -1038,17 +1189,24 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
     }
     // A transaction is authorised by a signature over its hash, or over
     // "demos-tx:v1:<chainId>:<hash>". Message signing never produces either.
-    // The SDK signs the text TextDecoder(TextEncoder(message)), which drops one
-    // leading U+FEFF, so the checks run on that text. A U+FEFF still leading it
-    // would be dropped again by a later decode: refused too.
+    // The SDK preserves a leading U+FEFF. Also refuse transaction forms
+    // seen by verifiers that drop it when decoding the signed bytes.
     const signedText = new TextDecoder().decode(new TextEncoder().encode(message));
-    if (signedText.startsWith('\uFEFF') || TX_HASH_MESSAGE.test(signedText) || signedText.startsWith(TX_DOMAIN_PREFIX)) {
+    // Only the approved DACS protocol formats need the upstream raw signing option.
+    const raw = /^dacs-(?:bundle-presentation|payee-bound-agreement|listing|evidence|composite|finality-commitment):v1:[0-9a-f]{64}$/.test(message)
+      || message.startsWith('dacs-seller-http:v1:delegation:{')
+      || message.startsWith('dacs-chatgpt-plugin/fixture-sr2-write/v1:dacs3:agreement:')
+      || isPortalLogin(message, live.address)
+      || isPortalLink(message, live.address)
+      || PORTAL_CHALLENGES.some((challenge) => isPortalChallenge(message, live.address, challenge));
+    if ((!raw && /^(?:dacs-|demos-l2ps:|l2ps-settlement:|l2ps-im:|demos-web2:|dw2p$)/.test(signedText))
+      || signedText.startsWith('\uFEFF') || TX_HASH_MESSAGE.test(signedText) || signedText.startsWith(TX_DOMAIN_PREFIX)) {
       throw new EmbeddedWalletError('transaction_preimage_refused', 'a transaction hash or transaction signing string is not signed as a message');
     }
     const { address, demos, innerSigner, boundary, rpcUrl, readStopped, liveness } = live;
     const prompt = () => approved({ method: 'sign', address, message });
     const signMessage = async () => {
-      try { return await demos.signMessage(message, { algorithm: 'ed25519' }); }
+      try { return await demos.signMessage(message, { algorithm: 'ed25519', raw }); }
       catch (error) { if (pin && live?.demos !== demos) throw refuse('locked'); throw error; }
     };
     if (!pin) { await prompt(); return signatureAnswer(await signMessage(), address); }
@@ -1093,10 +1251,10 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
     if (typeof IdentitiesCtor !== 'function') throw new EmbeddedWalletError('not_configured', 'Demos Identities is not available in this runtime');
     if (Array.isArray(params) && params.length) throw new EmbeddedWalletError('invalid_params', 'getWeb2IdentityProofPayload takes no parameters');
     const { address } = live;
-    await approved({ method: 'getWeb2IdentityProofPayload', address, purpose: 'Create the Demos web2 identity proof text (a local signature over "dw2p") for you to publish yourself. Nothing is sent.' });
-    // SDK 4.0.20 Identities.createWeb2ProofPayload signs locally; no RPC.
+    await approved({ method: 'getWeb2IdentityProofPayload', address, purpose: 'Create a legacy Demos proof over "dw2p". It is not bound to a handle and cannot be used on networks requiring bound proofs. Nothing is sent.' });
+    // This parameterless local operation explicitly requests the legacy proof shown above.
     if (pin) await pin.ensure();
-    const proof = await new IdentitiesCtor().createWeb2ProofPayload(live.demos);
+    const proof = await new IdentitiesCtor().createWeb2ProofPayload(live.demos, undefined, { legacy: true });
     if (typeof proof !== 'string' || !proof.startsWith('demos:dw2p:ed25519:')) {
       throw new EmbeddedWalletError('sdk_error', 'Demos SDK produced an unexpected proof format');
     }
@@ -1264,16 +1422,16 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
       await pin.ensure();
       arm({ tx, signatureText: () => readableForkAnswer(network) ? txSignatureText(network, tx.hash, activatedChains) : null,
         check(content) {
-          if (!matches(content) || !consent.matches(content)) return false;
+          if (!matches(content) || !consent.matches(content) || !heightFixesUnit(network, content.reference_block)) return false;
           const artifact = JSON.stringify({ ...tx, signature: signatureShape });
           return new TextEncoder().encode(artifact).length <= maxSignedBytes || 'eb_signed_bytes_invalid';
         } });
     }
     try {
-      return await signWithNetworkAnswer(demos, tx, { nonce }, answer => { network = answer; });
+      return await signWithNetworkAnswer(demos, tx, { nonce }, pin && (answer => { network = answer; }));
     } catch (error) {
       stillCurrent(started);
-      if (error instanceof EffectBoundaryRefusal) throw error;
+      if (error instanceof EffectBoundaryRefusal || error instanceof EmbeddedWalletError) throw error;
       const anchor = transaction.content.type === 'storageProgram';
       throw new EmbeddedWalletError('sdk_error', anchor ? 'the SDK could not sign the anchor; nothing was sent' : 'the Demos SDK could not sign this transaction; nothing was sent');
     }
@@ -1667,7 +1825,7 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
       },
     });
     const identities = new IdentitiesCtor();
-    // SDK 4.0.20: inferWeb2Identity / removeWeb2Identity build the identity
+    // SDK 4.0.34: inferWeb2Identity / removeWeb2Identity build the identity
     // transaction, sign it and run confirm (node validation); no broadcast.
     // The add payload is exactly what addGithubIdentity/addTwitterIdentity pass.
     const validity = await confirmed(() => (remove
@@ -1765,7 +1923,7 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
           if (transport) throw new EmbeddedWalletError('unsupported', `${method} is not supported by the embedded wallet`);
           throw new EmbeddedWalletError(
             transactionTransport ? 'unsupported' : 'not_configured',
-            `${method} is not available in the embedded wallet: Demos SDK 4.0.20 sends it through its own network client, so a loopback-only path is not proven. Use the Demos wallet extension.`,
+            `${method} is not available in the embedded wallet: Demos SDK 4.0.34 sends it through its own network client, so a loopback-only path is not proven. Use the Demos wallet extension.`,
           );
         }
         if (!live) throw new EmbeddedWalletError('locked', 'the wallet is locked');
