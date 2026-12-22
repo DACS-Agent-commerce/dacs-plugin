@@ -128,8 +128,9 @@ async function stopPolicy(stateDir) {
   };
 }
 
-/** Return a registered, unconnected buyer. Refuse invalid modes or failed runtime setup. */
-export async function createBuyerServerFromEnv(env, { terminal, runtimeDeps, transport, clock = Date.now } = {}) {
+/** Return a registered, unconnected buyer. Refuse invalid modes or failed runtime setup.
+ * The observer receives each approval step, purchase or refusal. Tool results never include it. */
+export async function createBuyerServerFromEnv(env, { terminal, runtimeDeps, transport, clock = Date.now, observe } = {}) {
   const mode = env.DACS_BUYER_WALLET_MODE;
   const offline = mode === undefined || mode === 'offline';
   if (!offline && mode !== 'keystore') throw Error('wallet_mode_refused');
@@ -145,16 +146,17 @@ export async function createBuyerServerFromEnv(env, { terminal, runtimeDeps, tra
   const stateDir = runtime.config?.stateDir ?? (path && !path.startsWith('${') ? path : join(homedir(), '.demos-mcp'));
   const { createBuyer } = await import('./engine.mjs');
   const engine = createBuyer({ ...inputs, stateDir, now: clock });
-  return bindBuyerSession(engine, { ...inputs, stateDir, terminal, transport, clock });
+  return bindBuyerSession(engine, { ...inputs, stateDir, terminal, transport, clock, observe });
 }
 
-/** Bind the CLI or demo engine to local decisions. Return an unconnected server or reject setup. */
-export async function bindBuyerSession(engine, { directory, verifier, stateDir, terminal = createApprovalTerminal(), transport, clock }) {
+async function bindBuyerSession(engine, { directory, verifier, stateDir, terminal = createApprovalTerminal(), transport, clock, observe }) {
+  const report = event => observe?.({ ...event, walletCalls: engine.diagnostics().walletCalls });
   const stopped = await stopPolicy(stateDir);
   const { approvalCard, createPageApproval } = await import('./page.mjs');
   const page = createPageApproval({ now: clock });
   const disconnect = new AbortController();
   async function approve(step, view) {
+    report({ step });
     const card = approvalCard(step, view);
     const now = clock();
     if (!Number.isSafeInteger(now) || now < 0) throw Error('approval_expiry_invalid');
@@ -166,8 +168,13 @@ export async function bindBuyerSession(engine, { directory, verifier, stateDir, 
     const decision = await withApprovalTerminal(terminal, request);
     return decision === true && !disconnect.signal.aborted && !stopped();
   }
+  async function buy(coords) {
+    const purchase = await engine.buy(coords, approve).catch(error => { report({ error }); throw error; });
+    report({ purchase });
+    return purchaseView(purchase);
+  }
   const buyer = Object.freeze({
-    buy: async coords => purchaseView(await engine.buy(coords, approve)),
+    buy,
     status: async purchaseId => purchaseView(await engine.status(purchaseId)),
   });
   const registered = createBuyerServer({ buyer, ...discovery(engine, { directory, verifier }), terminal, transport, clock });
