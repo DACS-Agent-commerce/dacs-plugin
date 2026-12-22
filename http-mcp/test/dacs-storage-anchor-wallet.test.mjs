@@ -239,10 +239,10 @@ test("the refreshed wallet's largest supported issued records are kept exactly b
     assert.equal(Object.keys(accepted.approved.debit).length, 6);
     assert.deepEqual(accepted, { ...started, stage: 'broadcast-accepted' });
     const finished = finishAtLimit(accepted);
-    assert.equal(encodedBytes(started), wide ? 227226 : 539360);
+    assert.equal(encodedBytes(started), wide ? 227261 : 539395);
     assert.equal(encodedBytes(accepted), encodedBytes(started) + 1);
-    assert.equal(encodedBytes(accepted) + wrapper, wide ? 227472 : maximum);
-    assert.equal(encodedBytes(finished), wide ? 228980 : 541099);
+    assert.equal(encodedBytes(accepted) + wrapper, wide ? 227507 : maximum);
+    assert.equal(encodedBytes(finished), wide ? 229015 : 541134);
     assert.equal(encodedBytes(finished) - encodedBytes(started), wide ? headroom : 1739);
     assert.ok(encodedBytes(finished) <= maxValueBytes);
   }

@@ -26,6 +26,7 @@ const publicKeyOf = claim => createPublicKey({ format: 'jwk', key: { kty: 'OKP',
 const verifies = (claim, bytes, signature) => verify(null, Buffer.from(bytes), publicKeyOf(claim), signature);
 const pinOf = listing => ({ listingId: listing.listingId, version: listing.listingVersion, contentHash: contentHash(listing) });
 const canonicalBytes = value => Buffer.byteLength(canonicalize(value));
+const digest = value => sha256Hex(canonicalize(value));
 // JSON escapes a quote, so each one costs two bytes, and more again in every string that holds the JSON.
 const quotes = room => '"'.repeat(Math.floor(room / 2)) + 'x'.repeat(room % 2);
 
@@ -201,6 +202,10 @@ export async function seedDelegatedPurchase({ db, ops, clock }, held, seller, { 
     planned: { draft, plan, agreementMessage, anchorAddress: fixedPriceAgreementLogicalAddress(jobId), anchorMessage: null } };
   const { operation: { id }, handoffToken: token } = ops.createIdempotent({ accountId, kind: 'purchase', idempotencyKey: jobId, request: { jobId }, status: 'agreement_pending', terms, termsHash: 'terms',
     expiresAt: new Date(now + 2 * HOUR).toISOString(), state: { protocol } });
-  db.prepare('UPDATE operations SET handoff_expires_at = ?, job_id = ? WHERE id = ?').run(new Date(now + HOUR).toISOString(), jobId, id);
+  // The client saves this approval when the session begins and the wallet signs the delegation, and checks it before each seller request.
+  const { sessionBegin, sessionDelegation } = protocol, deadline = now + 2 * HOUR;
+  sessionBegin.approvalSnapshot = { purchaseId: id, buyer: wallet.claim, bindingDigest: digest(held.admission.binding), signedRev: digest(sessionDelegation),
+    originalDeadline: deadline, currentDeadline: deadline, expiresAt: sessionBegin.scope.expiresAt, approved: null };
+  db.prepare('UPDATE operations SET handoff_expires_at = ?, job_id = ?, state = ? WHERE id = ?').run(new Date(now + HOUR).toISOString(), jobId, JSON.stringify({ protocol }), id);
   return { id, token, agreementMessage, read: () => ops.get(accountId, id), history: type => ops.history(id).filter(event => event.type === type).map(event => event.data) };
 }

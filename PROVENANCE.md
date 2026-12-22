@@ -361,7 +361,7 @@ Files: 835 (verbatim 453, edited 239, changed here 38, added 105).
 | `http-mcp/test/dacs-offline-browser-broker-coverage.test.mjs` | `f5af04210c5711b44df5142b8da5dabf8a784af7` | verbatim |
 | `http-mcp/test/dacs-offline-browser-broker.test.mjs` | `d155af03d8b3ccc59d4ec5597879d48ea9c62d38` | verbatim |
 | `http-mcp/test/dacs-plugin-purchase.test.mjs` | `152af444bebee938ddf5cdc70113e5727e4e82a3` | edited here: the test that read `paymentEvidence` fields raw from the model copy now decodes the seller-data envelope and asserts the same values |
-| `http-mcp/test/dacs-storage-anchor-wallet.test.mjs` | `5d99b8b1eb61bce2d60904788895fd604c3d1972` | changed here after a verbatim import: expects the UTF-8 content hash of SDK 4.0.34; tests added for a missing fork answer, for altered signed content and for the signed block height against the activation height |
+| `http-mcp/test/dacs-storage-anchor-wallet.test.mjs` | `62ed29fbf3144b72f107e49c8a1d5b31030b149f` | changed here after a verbatim import: expects the UTF-8 content hash of SDK 4.0.34; tests added for a missing fork answer, for altered signed content and for the signed block height against the activation height |
 | `http-mcp/test/delivery-deadline-watch.test.mjs` | `1218c3923cad3db36b2a93cc73421828d1d48caa` | verbatim |
 | `http-mcp/test/demos-signature-encoding.test.mjs` | `823bb2d481f5610c38727169e32e70d32e916855` | changed here after a verbatim import: a test that a missing or null argument to the signature check returns false; tests that a message that is not a string returns false |
 | `http-mcp/test/denied-agreement-recovery.browser.test.mjs` | `4e802d0430ff0cd1ef9738c38024460537c76dcd` | verbatim |
