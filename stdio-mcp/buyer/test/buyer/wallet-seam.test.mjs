@@ -93,7 +93,9 @@ test('the built buyer package imports the production wallet seam without the pro
   inspect(seam);
   const contract = new URL('./protocol-contract.mjs', runtime);
   assert.deepEqual(dependencies(contract), []);
-  assert.deepEqual({...await import(contract)}, {MAX_PRICE_OS: 3_000_000_000n});
+  const {protocolSupport, ...values} = await import(contract);
+  assert.equal(typeof protocolSupport, 'function');
+  assert.deepEqual(values, {MAX_PRICE_OS: 3_000_000_000n});
 });
 
 test('the wallet seam exports the runtime floor and keystore action factory with their public shapes', async t => {

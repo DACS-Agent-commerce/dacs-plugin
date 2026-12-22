@@ -14,7 +14,7 @@ export function claimForAddress(address) {
   demand(typeof address === 'string' && PAYEE.test(address), 'invalid_buyer_address');
   return 'did:demos:agent:' + address.slice(2);
 }
-// listing.mjs imports the excluded protocol module and has a different claim conversion contract.
+// The wallet and engine must not load the Listing reader, whose claim conversion also has a different contract.
 /** Decode a seller or buyer claim, throwing if the public key is invalid. */
 export function addressForClaim(claim) {
   const key = canonicalDemosAgentPublicKey(claim);

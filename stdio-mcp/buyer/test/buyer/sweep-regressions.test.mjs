@@ -1,5 +1,4 @@
 import { session, keyless, directory, answer } from './pty-child.test.mjs';
-import { loadListingReader } from './listing-reader-hook.mjs';
 import { verifiedListingTerms } from '../../src/listing-terms.mjs';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
@@ -102,7 +101,6 @@ test('offline Directory environment starts and reports missing chain verificatio
   assert.deepEqual(s.events, ['offline']);
 });
 test('composed runtime, server and keyless real seam expose identity and hold before approvals/loader', async t => {
-  await loadListingReader();
   const { env, clock, runtimeDeps } = keyless(directory(t));
   const s = await session(t, { env, deps: { clock, runtimeDeps } });
   assert.equal(s.wallet.buyerClaim(), 'did:demos:agent:' + 'b'.repeat(64));

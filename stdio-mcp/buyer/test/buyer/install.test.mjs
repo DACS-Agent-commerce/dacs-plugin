@@ -133,11 +133,7 @@ test('every file of the packed buyer loads in its own process with only the inst
     }
   }
   await Promise.all(Array.from({length: 4}, load));
-  for (const line of failed.sort()) t.diagnostic(line);
-  // The Listing reader still imports a module that does not exist.
-  assert.deepEqual({failed: failed.map(line => line.split(':')[0]), outside},
-    {failed: ['src/listing.mjs'], outside: ['src/listing.mjs -> ./protocol.mjs']});
-  assert.match(failed[0], /Cannot find module .*src\/protocol\.mjs/);
+  assert.deepEqual({failed: failed.sort(), outside}, {failed: [], outside: []});
 });
 
 test('the packed buyer lists the guards, activation and fee modules with every earlier file, and a packed consumer can import them', t => {
