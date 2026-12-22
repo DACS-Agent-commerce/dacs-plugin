@@ -17,11 +17,11 @@
 //
 // With the switch on, the server bin builds the app through
 // src/sdk/enabled-bin-startup.mjs, and it gets the switch-on composition in
-// src/sdk/switch-on.mjs: the startup TP-1 binding, one set of client purchase
-// objects per buyer session, and, with DACS_INTENT_APPROVAL on, the Agreement
+// src/sdk/switch-on.mjs. It shares a lazy passive reader under the startup
+// TP-1 binding and builds a separate purchase service for each buyer session.
+// With DACS_INTENT_APPROVAL on, it also builds the Agreement
 // CREATE delivery and its challenge, claim and pass routes, which read KILL on
-// every call and share the portal's relay capability store. The client's own
-// purchase hold still refuses every purchase action. Its chain reader adds the
+// every call and share the portal's relay capability store. The chain reader adds the
 // client's public testnet reads, pinned to the SDK record's chain identity. The
 // native wallet relay stays unmounted until a relay that needs no server-held
 // buyer key is mounted. The composition's process descriptor is returned as

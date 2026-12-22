@@ -155,13 +155,23 @@ Directory search, accounts, identity reads and identity actions work as usual.
   `tp1_authority_failed` when the node could not be read. The wallet report
   answers 503 `not_configured` with that code as `details.reason`. `/health`
   reports `binding: { state: "refused", code }`, or `{ state: "bound", recordId }`.
-- After a successful binding, purchase views still answer as with `off`. Each
-  buyer session (an account and one of its linked wallets) gets its own client
-  purchase objects, bound on its first purchase action; the client then holds
-  the action (`profile_not_admitted`, and 503 for the wallet report). A call for
-  a wallet its account does not own, or by a portal link whose handoff has
-  expired, answers `not_found` before any session. A session ends when its
-  wallet is unlinked.
+- After a successful binding, the purchase page and status tools can read
+  saved purchases. A purchase action or a payment lane read can open a buyer
+  session for the account and its linked wallet. Until then, status and
+  evidence use a shared read-only service. Unlinking the wallet ends access
+  to the page and verification. The account can still read its own status.
+- New purchase links last seven days from creation. Save or print the report
+  before the link expires. Approval has its own, shorter deadline. Without a
+  live link, the page, `get_purchase_status` and `verify_deal` return
+  `not_found`. In `get_account_status`, purchases among the account's 20 most
+  recent operations still show their ID, last saved status, listing, amount
+  and update time. The transaction hash, receipt and delivery are unavailable.
+- ChatGPT's `verify_deal` only reads the saved purchase. A supplied hash must
+  match the recorded hash. The read-only service has no transfer reader, so
+  the observation is unavailable. It cannot confirm or settle a payment.
+  The page's automatic recheck is unavailable with SDK purchases on.
+  The server has no seller approval reader, so the client refuses the
+  seller session before contacting the seller.
 - With `DACS_INTENT_APPROVAL` on, the Agreement CREATE delivery and its
   challenge, claim and pass routes are mounted. They read `KILL` on every call.
   The native wallet relay is not mounted: its parts check refuses

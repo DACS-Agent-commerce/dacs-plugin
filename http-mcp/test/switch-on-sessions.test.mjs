@@ -474,8 +474,11 @@ test('verify_deal always reads from the passive service and never starts, approv
       const recorded = order === paid || order === settled;
       const result = await order.raw('verify_deal', recorded ? { txHash } : {});
       assert.ok(!result.isError, result.content[0].text);
-      assert.deepEqual(calls.map(c => [c.reader, c.name]), [[true, 'verifyDeal']]);
-      const { verification } = await calls.pop().result;
+      const expected = [[true, 'verifyDeal']];
+      if (order === signed) expected.push([!warm, 'portalEvidence']);
+      assert.deepEqual(calls.map(c => [c.reader, c.name]), expected);
+      const { verification } = await calls[0].result;
+      calls.length = 0;
       assert.equal(verification.outcome, 'readback_only');
       assert.equal(verification.termsMatch, null);
       if (recorded) {
@@ -538,18 +541,21 @@ test('the purchase page and both status tools say when the link expires and to s
 
 test('automatic recheck uses the buyer session and both callers discard a result if access changes', async t => {
   for (const page of [false, true]) {
-    for (const change of ['none', 'unlink', 'remove', 'expire', 'expired']) {
-      const entered = Promise.withResolvers(), release = Promise.withResolvers();
-      const pause = async (read, args) => {
-        const result = page ? { operation: ops.get(args.accountId, args.operationId), verification: { outcome: 'page-result' } } : await read(args);
-        entered.resolve();
-        await release.promise;
-        return result;
-      };
-      const { h, ops, accountId, clock, unlink, save, calls } = await readerApp(t, {
-        env: autoEnv, session: { verifyDeal: pause }, passive: { verifyDeal: pause },
-      });
-      const { operationId, token, portal, raw } = save();
+    let entered, release;
+    const pause = async (read, args) => {
+      const result = page ? { operation: ops.get(args.accountId, args.operationId), verification: { outcome: 'page-result' } } : await read(args);
+      entered.resolve();
+      await release.promise;
+      return result;
+    };
+    const { h, ops, accountId, clock, unlink, save, calls } = await readerApp(t, {
+      env: autoEnv, session: { verifyDeal: pause }, passive: { verifyDeal: pause },
+    });
+    for (const change of ['none', 'remove', 'expire', 'expired', 'unlink']) {
+      entered = Promise.withResolvers();
+      release = Promise.withResolvers();
+      calls.length = 0;
+      const { operationId, token, portal, raw } = save({ key: change });
       if (change === 'expired') clock.value += 7 * DAY_MS;
       const work = page ? portal('auto/recheck') : raw('verify_deal');
       await Promise.race([entered.promise, work]);

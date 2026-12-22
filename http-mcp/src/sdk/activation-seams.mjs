@@ -16,11 +16,11 @@ const NAMED_PARTS = Object.freeze([
   { part: 'evidence-recorder', name: 'createPurchaseEvidenceRecorder', namespace: 'recorder', kind: 'function' },
   { part: 'wallet bridge', name: 'createPurchaseWalletBridge', namespace: 'bridge', kind: 'function' },
 ].map(Object.freeze));
-// The client's passive purchase reader has no fixed public name, so a refusal names its part alone.
+// The passive readers refuse while purchases are off or the startup binding failed.
 const PASSIVE_READER = Object.freeze({ part: 'P19' });
 // The client purchase service's passive readers, as its createPurchaseService documentation lists them, and its
 // other members, each a purchase action.
-export const PURCHASE_SERVICE_PASSIVE = Object.freeze(['status', 'portalOperation', 'portalEvidence', 'verifyDeal', 'planRunning']);
+export const PURCHASE_SERVICE_PASSIVE = Object.freeze(['status', 'portalOperation', 'portalEvidence', 'verifyDeal', 'planRunning', 'nativePaymentLaneRead']);
 export const PURCHASE_SERVICE_ACTIVE = Object.freeze(['prepare', 'issueApprovalChallenge', 'approve', 'prepareHandoff', 'nativePaymentLane',
   'reportWalletResult', 'cancel', 'agreementIdentity', 'agreementPlan', 'agreementSubmit', 'completionRequest', 'completionCountersign', 'protocolRecheck']);
 

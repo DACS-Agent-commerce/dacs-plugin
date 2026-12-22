@@ -321,6 +321,7 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
     termsHash: operation.termsHash,
     delivery: deliveryView(operation.id),
     expiresAt: operation.expiresAt,
+    linkExpiresAt: operation.handoffExpiresAt ?? null,
     evidence: savedStateView(purchases.portalEvidence(operation), EVIDENCE_MEMBERS),
     // Only while this process runs the purchase's Agreement plan step.
     ...(purchases.planRunning?.(operation) ? { planRunning: true } : {}),
