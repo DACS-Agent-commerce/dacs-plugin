@@ -172,7 +172,10 @@ export async function retainCreate(h, operationId, { wallet, retained, stage }, 
   await clientJournal.put('devnet/native-transfer/' + stage.hash, { ...stage.record, networkBinding });
 }
 
-/** Builds an enabled app over one scripted node. Each bind goes through the normal buyer session producer. */
+/**
+ * Builds an enabled app over one scripted node. Each bind goes through the normal buyer session producer, so a test that
+ * binds imports lift-purchase-hold.mjs first.
+ */
 export async function mountedRelay(t, { appOptions = {}, env = {}, node, settings } = {}) {
   const { switchOnHarness, tp1Node } = await import('./switch-on-world.mjs');
   const clock = testClock(), logger = recordingLogger(), sends = [];
@@ -203,5 +206,5 @@ export async function mountedRelay(t, { appOptions = {}, env = {}, node, setting
   }
   t.after(() => assert.deepEqual(sends, []));
   return { h, sdk, node, clock, origins, logger, mint, purchase, post,
-    bind: (operationId, accountId = 'buyer') => sdk().purchases.prepare({ operationId, accountId }) };
+    bind: (operationId, accountId = 'buyer') => sdk().purchases.prepare({ operationId, accountId, protocol: 'dacs-sr2-wallet-agreement' }) };
 }
