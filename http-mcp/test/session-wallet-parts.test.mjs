@@ -769,6 +769,20 @@ test("a late failed build cannot dispose of a replacement buyer's source", async
   const sources = late.captured.sources.length;
   assert.equal((await late.openSession(c)).sourceCapability, kept.sourceCapability);
   assert.equal(late.captured.sources.length, sources);
+  // In the parts too, a build that fails after its session was replaced leaves the replacement's entry alone.
+  const fake = fakeSources();
+  const parts = fake.parts();
+  const held = gate();
+  fake.gates.push(held);
+  const stale = parts.partsFor({ session: 'a', admission: {} }).then(() => null, (error) => error);
+  fake.built[0].fail = refused;
+  parts.closeSession('a');
+  const replacing = await parts.partsFor({ session: 'a', admission: {} });
+  held.release();
+  assert.equal(await stale, refused);
+  assert.equal(await parts.partsFor({ session: 'a', admission: {} }), replacing, "the replacement is still the session's parts");
+  await parts.close();
+  assert.deepEqual(fake.built.map(({ closes }) => closes), [0, 1], 'the replacement source closed with the process');
 });
 
 test("a build that finishes late closes only the session it opened and leaves the buyer's other wallet session open and usable", async (t) => {
@@ -881,6 +895,19 @@ test('a refused or failing source construction gives no parts, drops the session
   assert.equal(JSON.stringify(await journal.entries()), entries);
   await world.openSession(buyer);
   assert.equal(calls, 3);
+  // The parts drop a failed build's entry themselves: the same session builds again with no session close.
+  const fake = fakeSources();
+  const parts = fake.parts();
+  const held = gate();
+  fake.gates.push(held);
+  const refusal = new OperationError('profile_not_admitted', 'the source is not admitted');
+  const first = parts.partsFor({ session: 'a', admission: {} }).then(() => null, (error) => error);
+  fake.built[0].fail = refusal;
+  held.release();
+  assert.equal(await first, refusal);
+  const again = await parts.partsFor({ session: 'a', admission: {} }).then((value) => value, () => null);
+  assert.equal(fake.built.length, 2, 'the same session built again');
+  assert.equal(again?.sourceCapability, fake.built[1].sourceCapability);
 });
 
 test('with the purchase path open the page\'s automatic recheck reserves the purchase before it opens the session, and a purchase held after a restart is only read', async (t) => {
