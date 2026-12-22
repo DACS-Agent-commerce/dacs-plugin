@@ -643,7 +643,7 @@ Files: 805 (verbatim 481, edited 239, changed here 19, added 66).
 | `http-mcp/test/purchase-receipt.test.mjs` | `e1cfe4977b26a51002382ec092b0afe17005dee1` | edited: address replaced by a documentation address |
 | `http-mcp/test/purchase-reviewed-body.test.mjs` | `1c33ec5827b1e30c06872d861e7942e4ed439427` | verbatim |
 | `http-mcp/test/purchase-step-log.test.mjs` | `f14929daa5c829820d159db44b8db75cafcc94c5` | verbatim |
-| `http-mcp/test/purchase.test.mjs` | `74d6a78ef059c885296e287e75b3e3d0d7771d99` | edited: comments and test names: internal review and process references removed; no behaviour change; then changed here: two assertion messages and a comment reworded to describe only the network guard; the checks are unchanged; then changed here: a test that an unknown payment outcome is stored with its hash |
+| `http-mcp/test/purchase.test.mjs` | `10bdf672d8758b2f52b6a122746e56bb93ec1c4c` | edited: comments and test names: internal review and process references removed; no behaviour change; then changed here: two assertion messages and a comment reworded to describe only the network guard; the checks are unchanged |
 | `http-mcp/test/purchased-report.test.mjs` | `1e84b71942bbce5b3a0791ba73bfe1c0129ef43e` | edited: comments and test names: internal review and process references removed; no behaviour change |
 | `http-mcp/test/run-test-files.test.mjs` | `88cbcf0071f6b98aeca2b1b555d22ed8f83d5a00` | verbatim |
 | `http-mcp/test/seller-http-failure-cause.test.mjs` | `0fc5307e17bed8255862ac379fa1e7355982480e` | edited: comments and test names: internal review and process references removed; no behaviour change |

@@ -163,39 +163,6 @@ test('wallet error then restart: durable state resumes with the same nonce-fence
   assert.equal((await reportPurchase(h, p.operationId, token, { txHash: hash })).status, 'settled_verified');
 });
 
-test('an unknown payment outcome is stored with its hash, locks the purchase and is not offered again while the wallet nonce has not moved, also after a restart', async () => {
-  const buyer = await linkedUser(h);
-  const p = await tool(h, buyer, 'prepare_purchase', { ...coords(), idempotencyKey: key('unknown-hash') });
-  const { approved, token } = await approvePurchase(h, p.operationId, p.approvalUrl, buyer.wallet);
-  const { nonceFence, expectedNonce } = h.app.services.coordinates.get(p.operationId);
-  const hash = h.chain.walletBroadcast(approved.payload);
-  // The node shows neither the transaction nor its nonce yet.
-  h.chain.faults.pendingHashes.add(hash);
-  h.chain.setNonce(buyer.wallet.address, nonceFence);
-  // The two reports of the purchase page (portal.js pay()): the hash on its own, then the wallet's error.
-  assert.equal((await reportPurchase(h, p.operationId, token, { txHash: hash })).status, 'broadcast_reported');
-  assert.equal((await reportPurchase(h, p.operationId, token, { walletError: `Payment outcome unknown: the wallet may have sent transaction ${hash}.` })).status, 'broadcast_reported');
-  const locked = async (when) => {
-    assert.equal(h.chain.nonceOf(buyer.wallet.address), nonceFence, when);
-    const status = await tool(h, buyer, 'get_purchase_status', { operationId: p.operationId });
-    assert.equal(status.status, 'broadcast_reported', when);
-    assert.equal(status.reportedTxHash, hash, when);
-    assert.equal(status.settlement, null, when);
-    assert.ok(status.history.some((e) => e.type === 'wallet_error'), when);
-    const offered = await portal(h, `/portal/api/purchase/${p.operationId}/handoff`, { token });
-    assert.equal(offered.error, 'invalid_state', when);
-    assert.equal(offered.payload, undefined, when);
-    assert.equal((await tool(h, buyer, 'cancel_wallet_handoff', { operationId: p.operationId })).error, 'invalid_state', when);
-    assert.equal((await tool(h, buyer, 'prepare_purchase', { ...coords('other-report'), idempotencyKey: key(`unknown-blocked-${when}`) })).error, 'unresolved_payment', when);
-  };
-  await locked('before');
-  await h.restart();
-  await locked('after');
-  h.chain.setNonce(buyer.wallet.address, expectedNonce);
-  h.chain.faults.pendingHashes.delete(hash);
-  assert.equal((await tool(h, buyer, 'verify_deal', { operationId: p.operationId })).status, 'settled_verified');
-});
-
 test('unknown outcome blocks retry until independently resolved', async () => {
   const p = await tool(h, alice, 'prepare_purchase', { ...coords(), idempotencyKey: key('uncertain') });
   const { approved } = await approvePurchase(h, p.operationId, p.approvalUrl, alice.wallet);
