@@ -227,6 +227,14 @@ test('nested lock records and lock root specs are checked', t => {
   assert.ok(r.violations.some(v => v.rule === 'non-registry-lock-spec'));
 });
 
+test('a lock record whose key has a dot segment does not make its package a boundary', t => {
+  const f = fixture(t);
+  f.change('package-lock.json', p => { p.packages[`./${lockKey}`] = p.packages[lockKey]; delete p.packages[lockKey]; });
+  const r = f.run();
+  assert.equal(r.exitCode, 1);
+  assert.ok(r.entries.every(e => !e.reachesClient));
+});
+
 test('manifest-lock drift, a missing lock record and a missing client fail', t => {
   const f = fixture(t); f.change('package-lock.json', p => { delete p.packages[lockKey]; delete p.packages[''].dependencies; });
   assert.deepEqual(rules(f.run().violations).filter(r => r.startsWith('m')).sort(), ['manifest-lock-mismatch', 'missing-lock-resolution']);
