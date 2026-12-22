@@ -39,11 +39,18 @@ function missingModulePath(stderr) {
 export default async function* reporter(events) {
   const suites = [];
   const stderr = [];
-  let summarized = false, started = false, stderrBytes = 0;
+  let summarized = false, started = false, stderrBytes = 0, stderrOverflow = false;
   for await (const { type, data } of events) {
-    if (type === 'test:stderr' && stderrBytes <= MAX_DIAGNOSTIC_BYTES) {
-      stderrBytes += Buffer.byteLength(data.message);
-      stderr.push(data.message);
+    // Retain at most MAX_DIAGNOSTIC_BYTES: a chunk that would cross it drops everything kept and marks the output oversized.
+    if (type === 'test:stderr' && !stderrOverflow) {
+      const chunkBytes = Buffer.byteLength(data.message);
+      if (stderrBytes + chunkBytes > MAX_DIAGNOSTIC_BYTES) {
+        stderrOverflow = true;
+        stderr.length = 0;
+      } else {
+        stderrBytes += chunkBytes;
+        stderr.push(data.message);
+      }
     }
     // Output on stdout means the file ran code before the failure, so the failure is not only a load failure.
     if (type === 'test:stdout') started = true;
@@ -58,7 +65,7 @@ export default async function* reporter(events) {
     } else if (type === 'test:complete' && data.nesting === 0 && data.file === resolve(data.name)) {
       const error = data.details.passed ? { exitCode: 0, signal: null } : data.details.error;
       yield `${JSON.stringify({ type: 'test:exit', test: data.name, exitCode: error?.exitCode, signal: error?.signal })}\n`;
-      const path = !started && !data.details.passed && error?.exitCode === 1 && stderrBytes <= MAX_DIAGNOSTIC_BYTES ? missingModulePath(stderr.join('')) : undefined;
+      const path = !started && !data.details.passed && error?.exitCode === 1 && !stderrOverflow ? missingModulePath(stderr.join('')) : undefined;
       if (path !== undefined) yield `${JSON.stringify({ type: 'test:load-failure', path })}\n`;
     } else if (type === 'test:diagnostic' && data.file && ASYNC_AFTER_END.test(data.message)) {
       yield `${JSON.stringify({ type: 'test:late', error: data.message })}\n`;

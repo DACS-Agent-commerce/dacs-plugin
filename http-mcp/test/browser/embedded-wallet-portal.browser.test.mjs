@@ -278,6 +278,14 @@ test("the shipped purchase approval click dispatches once through the mounted em
     assert.deepEqual(await page.evaluate(() => [window.effect.operationId, window.effect.purpose, window.effect.approvalRevision,
       typeof window.effect.approvalRefresh, typeof window.effect.submit]), ['example', 'approval', 'example', 'function', 'function']);
     assert.equal(await page.evaluate(() => window.primitives), mode === 'consumed' ? 0 : 1);
+    if (mode === 'approved') {
+      // The wallet's own approval answer, read back through walletSign.
+      const signed = await page.evaluate(() => {
+        window.useProvider({ isDacsEmbeddedWallet: true, request: async () => window.results[0] }, 'embedded');
+        return window.walletSign('confirm terms', {});
+      });
+      assert.deepEqual(signed, { signature: results[0].data.signature, submitted: results[0].data.submitted });
+    }
     if (mode === 'consumed') assert.equal(results[0].error.code, 'approval_consumed');
     else if (!paid) {
       assert.equal(results[0].error.code, 'outcome_unknown');
