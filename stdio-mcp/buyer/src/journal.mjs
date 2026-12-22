@@ -37,6 +37,7 @@ const MAX_RECORDS = 10_000;
 
 const INVALID = 'purchase_journal_unreadable';
 const UNCERTAIN = 'purchase_journal_commit_uncertain';
+const CALLBACK_WRITE = {ownerCode: 'journal_update_not_locked', inCallback: true};
 
 const PURCHASE_RECORD = {fields: {status: {kind: 'text'}}};
 const text = {kind: 'text'}, amount = {kind: 'amount'}, optionalText = {...text, optional: true};
@@ -246,9 +247,9 @@ async function withWalletLock(fs, lockPath, fn) {
 }
 
 /**
- * Creates the journal handle for one keystore. Construction touches no file. update and withLock take
- * the wallet lock themselves, so either one called while its caller holds that lock refuses
- * journal_update_not_locked.
+ * Creates the journal handle for one keystore. Construction touches no file. Without an explicit
+ * owner, update and withLock take the wallet lock themselves and refuse journal_update_not_locked
+ * if their caller already holds it.
  * Returns a handle with these operations:
  * - open(): under the wallet lock, creates the journal and its init marker once, or reads them.
  * - read(): the current document.
@@ -259,6 +260,12 @@ async function withWalletLock(fs, lockPath, fn) {
  *   `active` off it, refuses purchase_journal_active_holder_invalid; an unknown key refuses
  *   purchase_journal_field_unknown; any other invalid result refuses purchase_journal_write_refused.
  *   Calls on one handle run in turn, each mutator seeing the latest document.
+ * - update(mutator, {expectedRevision, owner}): queues the same edit alongside updateUnderOwner.
+ *   Requires the live owner in its withLock callback or refuses journal_update_not_locked.
+ *   A missing or invalid revision throws TypeError('expected_revision_invalid'). The revision must
+ *   match both disk and the owner's view and be safe to increment, or the call refuses
+ *   purchase_journal_conflict before mutation. Success publishes the new view and returns the
+ *   frozen document after the directory sync.
  * - withLock(fn, {owner}): runs fn under the lock, reusing an explicit live owner when supplied.
  *   A new lock passes fn a capability only for an initialized journal. It expires on return.
  * - isLive(owner) checks that capability. isInOwnerCallback(owner) also checks the async context.
@@ -339,7 +346,18 @@ export function createPurchaseJournal({keystorePath, fsImpl = nodeFs}) {
     if (uncertain) settle(p);
     return remember(readDocument(p));
   }
-  async function update(mutator) {
+  async function update(mutator, options) {
+    if (options !== undefined) {
+      if (options === null || typeof options !== 'object') {
+        throw journalError(CALLBACK_WRITE.ownerCode);
+      }
+      const {owner} = options;
+      requireOwner(owner, CALLBACK_WRITE);
+      const expected = options.expectedRevision;
+      if (!LEAVES.revision(expected)) throw new TypeError('expected_revision_invalid');
+      return queueOwnerUpdate(owner, mutator, expected, CALLBACK_WRITE);
+    }
+
     const p = resolvePaths();
     if (holding(p.lock)) throw journalError('journal_update_not_locked');
     return withWalletLock(fs, p.lock, async () => {
@@ -350,12 +368,12 @@ export function createPurchaseJournal({keystorePath, fsImpl = nodeFs}) {
     });
   }
   /** What an update does to its private copy: mutate it, refuse a bad result, raise the revision once, write durably. */
-  async function change(p, next, mutator, owner) {
+  async function change(p, next, mutator, owner, checks) {
     const {revision} = next, held = heldEntry(next);
     if (await mutator(next) !== undefined) throw journalError('purchase_journal_write_refused');
     try { checkCandidate(next, revision, held); } catch (error) { throw error.code === INVALID ? journalError('purchase_journal_write_refused', error) : error; }
     next.revision = revision + 1;
-    if (owner) requireOwner(owner);
+    if (owner) requireOwner(owner, checks);
     try { commit(p, next); } catch (error) {
       if (owner && error.code === UNCERTAIN) active.view = null;
       throw error;
@@ -372,28 +390,38 @@ export function createPurchaseJournal({keystorePath, fsImpl = nodeFs}) {
   const writing = new AsyncLocalStorage();
   const isLive = owner => !!active?.view && active.owner === owner;
   const isInOwnerCallback = owner => isLive(owner) && active.token === heldLocks.getStore()?.get(paths.lock);
-  function requireOwner(owner) {
-    if (!active || active.owner !== owner) throw journalError('purchase_lane_owner_required');
-    if (!active.view) throw journalError(UNCERTAIN);
+  // Lane writes require a live owner. Explicit revision checks also require its callback context.
+  function requireOwner(owner, {ownerCode = 'purchase_lane_owner_required', inCallback = false} = {}) {
+    // Keep an uncertain commit distinguishable from a missing or expired owner.
+    if (active && active.owner === owner && !active.view) throw journalError(UNCERTAIN);
+    if (!isLive(owner) || (inCallback && !isInOwnerCallback(owner))) throw journalError(ownerCode);
     return active.view;
   }
   const liveView = () => requireOwner(active?.owner);
   function viewOf({revision, reservations = [], moves = [], settlementIntents = []}) {
     return deepFreeze({revision, reservations, moves, settlementIntents});
   }
-  function commitUnderOwner(owner, mutator, expected) {
-    const view = requireOwner(owner);
+  function commitUnderOwner(owner, mutator, expected, checks) {
+    const view = requireOwner(owner, checks);
     const next = readDocument(paths);
-    if (next.revision !== view.revision || (expected !== undefined && next.revision !== expected))
+    const invalidExpectation = expected !== undefined &&
+      (next.revision !== expected || !LEAVES.revision(expected + 1));
+    if (next.revision !== view.revision || invalidExpectation) {
       throw journalError('purchase_journal_conflict');
-    return writing.run(owner, () => change(paths, next, mutator, owner));
+    }
+    return writing.run(owner, () => change(paths, next, mutator, owner, checks));
+  }
+  // Wait for earlier writes to publish their views before comparing revisions.
+  // A mutator cannot queue another write behind itself.
+  function queueOwnerUpdate(owner, mutator, expected, checks) {
+    if (writing.getStore() === owner) throw journalError('journal_update_not_locked');
+    const result = active.tail.then(() => commitUnderOwner(owner, mutator, expected, checks));
+    active.tail = result.catch(() => {});
+    return result;
   }
   async function updateUnderOwner(owner, mutator) {
     requireOwner(owner);
-    if (writing.getStore() === owner) throw journalError('journal_update_not_locked');
-    const result = active.tail.then(() => commitUnderOwner(owner, mutator));
-    active.tail = result.catch(() => {});
-    return result;
+    return queueOwnerUpdate(owner, mutator);
   }
   async function withLock(fn, {owner} = {}) {
     if (owner !== undefined) { requireOwner(owner); return fn(owner); }

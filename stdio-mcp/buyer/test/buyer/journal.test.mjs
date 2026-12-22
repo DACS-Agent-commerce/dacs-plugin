@@ -1,8 +1,8 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {spawn} from "node:child_process";
-import {once} from "node:events";
-import {setImmediate} from "node:timers/promises";
+import {spawn} from 'node:child_process';
+import {once} from 'node:events';
+import {setImmediate} from 'node:timers/promises';
 import * as fs from 'node:fs';
 import {mkdtempSync, writeFileSync, readFileSync, existsSync, rmSync, statSync, utimesSync, readdirSync, realpathSync} from 'node:fs';
 import {tmpdir} from 'node:os';
@@ -1011,7 +1011,7 @@ test("two owner-scoped journal updaters at one revision have exactly one winner"
     const started = Promise.withResolvers(), resume = Promise.withResolvers();
     const winner = t.mock.fn(async () => { started.resolve(); await resume.promise; });
     const loser = t.mock.fn(nothing);
-    const compete = (handle, owner) => handle.update(loser, {owner, expectedRevision});
+    const compete = (writer, owner) => writer.update(loser, {owner, expectedRevision});
     let refused;
     const first = journal.withLock(async owner => {
       reset();
@@ -1078,7 +1078,7 @@ test("a plain nested journal update still refuses immediately and a foreign proc
 });
 
 test("owner-scoped journal update preserves invalid-proposal and uncertain-commit refusals", async t => {
-  const {journal, another, paths, bytes, writes, reset, fault, onDisk} = await observedJournal(t);
+  const {journal, another, paths, bytes, writes, reset, assertIdle, fault, onDisk} = await observedJournal(t);
   const id = randomUUID(), issued = withWrite('payment', 'issued');
   await journal.update(doc => { doc.active = id; doc.entries[id] = issued; });
   const before = bytes();
@@ -1098,7 +1098,7 @@ test("owner-scoped journal update preserves invalid-proposal and uncertain-commi
     assert.deepEqual(bytes(), before);
     const uncalled = t.mock.fn(nothing);
     fault.arm('read', paths.journal);
-    await assert.rejects(update(uncalled), {code: 'purchase_journal_unreadable', cause: {code: 'EIO'}});
+    await assert.rejects(update(uncalled), e => e.code === 'purchase_journal_unreadable' && e.cause?.code === 'EIO');
     for (const [invalid, error] of [['{', {code: 'purchase_journal_unreadable'}],
       [JSON.stringify({...onDisk(), extra: true}), unknownField]]) {
       writeFileSync(paths.journal, invalid);
@@ -1121,13 +1121,13 @@ test("owner-scoped journal update preserves invalid-proposal and uncertain-commi
     }
     reset();
     fault.arm('fsync', paths.directory);
-    await assert.rejects(update(nothing), {...uncertainCommit, cause: {code: 'EIO'}});
+    await assert.rejects(update(nothing), e => e.code === uncertainCommit.code && e.cause?.code === 'EIO');
     assert.equal(writes(), 1);
     assert.equal(onDisk().revision, 2);
     reset();
     await assert.rejects(update(uncalled), uncertainCommit);
     assert.equal(uncalled.mock.callCount(), 0);
-    assert.deepEqual(fault.fsyncs, []);
+    assertIdle();
   });
   await journal.withLock(async owner => {
     assert.equal(journal.liveView().revision, 2);
