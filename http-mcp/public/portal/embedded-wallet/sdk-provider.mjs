@@ -1545,7 +1545,7 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
     };
     const beforeBroadcast = async () => {
       const claim = source && await sourcePhase({ phase: 'broadcast', leaseId: lease.leaseId, hash: signed.hash });
-      if (tp1 && (claim.leaseId !== lease.leaseId || !sameBinding(claim.binding, lease.binding))) throw new EmbeddedWalletError('network_binding_required', 'The Agreement binding changed before broadcast.');
+      if (tp1 && claim.leaseId !== lease.leaseId) throw new EmbeddedWalletError('network_binding_required', 'The Agreement lease changed before broadcast.');
       stillCurrent(started);
       // A failed/ambiguous persistence operation prevents sending. Preserve
       // the issued lane even when the broadcast answer is lost or refused.
