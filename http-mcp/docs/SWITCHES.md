@@ -153,8 +153,10 @@ Directory search, accounts, identity reads and identity actions work as usual.
   `@kynesyslabs/dacs-client/purchase/wallet-bridge` subpath.
 - Each buyer session's protocol purchases and purchase service take the same
   synchronous `KILL` stop, that ceiling and the fee-capable public chain reader.
-  The session's wallet bridge selector has no wallet journal or Agreement
-  source, so it refuses `wallet_context_unavailable` and builds no bridge.
+  The session's protocol and each wallet bridge it builds take the app's one
+  wallet journal and the session's keyless source, which holds no key and reads
+  the node at its own pinned endpoint. No seller address is configured: the
+  client reads it from the verified Listing.
 - At startup it reads the participant enrollment file and binds the SDK's
   approved TP-1 identity record over the node at the root of
   `DACS_CHAIN_RPC_URL` (an `https` URL with no path, query or fragment), once,
@@ -200,6 +202,11 @@ Directory search, accounts, identity reads and identity actions work as usual.
   page recheck. A session ends when its wallet is unlinked. The server has no seller
   approval reader, so the client refuses the seller session before contacting the
   seller.
+- A payment lane read with a live link may open the buyer session, also for a
+  purchase held after a restart, and only reads through it. The page's recheck
+  opens one only when neither the path nor the purchase is held, and only after
+  the recovery gate has reserved the purchase. `get_purchase_status` reports
+  `recoveryHeld: true` for a purchase held after a restart.
 - With `DACS_INTENT_APPROVAL` on, the Agreement CREATE delivery and its
   challenge, claim and pass routes are mounted. They read `KILL` on every call,
   before the hold.

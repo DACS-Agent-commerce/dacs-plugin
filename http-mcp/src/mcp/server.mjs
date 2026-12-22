@@ -485,7 +485,7 @@ export function createMcpServerFactory({ config, services, logger, showcaseLiveP
       outputSchema: purchaseOut.extend({
         approval: z.object({ signer: z.string(), approvedAt: z.string(), termsHash: z.string() }).nullable(),
         expectedNonce: z.number().nullable(), reportedTxHash: z.string().nullable(), settlement: z.record(z.string(), z.unknown()).nullable(),
-        history: z.array(historyItem),
+        history: z.array(historyItem), recoveryHeld: z.boolean(),
       }),
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
       _meta: { securitySchemes: oauth(SCOPES.ACCOUNT_READ), ui: { resourceUri: statusResourceUri }, 'openai/outputTemplate': statusResourceUri },
@@ -498,7 +498,10 @@ export function createMcpServerFactory({ config, services, logger, showcaseLiveP
       const out = {
         ...summarize(r.operation, canAct ? r.approvalUrl : null, r.coordinates?.observation?.chainMode), approval: r.approval, expectedNonce: r.coordinates?.expectedNonce ?? null,
         reportedTxHash: r.coordinates?.reportedTxHash ?? null, settlement: r.coordinates?.verifiedAt ? r.coordinates.observation : null, history: r.history,
+        recoveryHeld: r.recoveryHeld === true,
       };
+      // A purchase held after a restart may still have a payment open; the buyer must not pay it again.
+      if (out.recoveryHeld) out.next = `${out.next} This purchase is on hold after a restart. A payment may still be open. Do not pay again.`;
       return purchaseResult(out, `Purchase ${out.operationId}: ${out.status}. ${out.next}${layerText(out.protocol)}`, linkReminder(out));
     }));
 

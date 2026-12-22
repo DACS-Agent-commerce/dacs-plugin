@@ -274,13 +274,15 @@ test('after a successful startup binding, an authority reader that never answers
 // The previous testnet chain is absent from the current record's explicit refusal list.
 const PREVIOUS_CHAIN = '83082fbb733d76475a33a9f52fe3700d667a976c2d46bef33a149f47057f7dd4';
 
-/** A switch-on composition built directly over `h`'s parts and its node double; closed after the test. */
+/** A switch-on composition built directly over `h`'s parts, journal and node double; closed after the test. */
 async function composeOver(t, h, node, origins) {
-  const { db, services: { accounts, ops, coordinates, challenges, directory, chain } } = h.app;
+  const { db, services: { accounts, ops, coordinates, challenges, directory, chain, clientJournal } } = h.app;
   const composed = await composeSdkPurchasesOn({ config: h.config, db, accounts, ops, coordinates, challenges, directory, chain,
     fetchImpl: routedFetch(node, origins), now: () => Date.now(), logger: createLogger({ level: 'error', sink: () => {} }), stopped: () => false,
     preflight: await preflightSwitchOn({ config: h.config }) });
   composed.installRecoveryGate({ beforeAdmittedEffect: composed.reserveEffectIds });
+  // Its buyer sessions build their sources over the harness journal.
+  composed.createSwitchOnEvidencePorts({ journal: clientJournal });
   t.after(() => composed.close());
   return composed;
 }
@@ -295,7 +297,7 @@ async function closedOwnerSession(t) {
   const [a, b] = [await linkedUser(h), await linkedUser(h)];
   const composed = await composeOver(t, h, node, origins);
   await assert.rejects(composed.purchases.prepare(prepareArgs(h, a, 'bind-a')), prepareRefused);
-  composed.close();
+  await composed.close();
   return { h, node, a, b, composed, origins, reads: node.reads.length, rows: databaseRows(h.app.db) };
 }
 
@@ -333,7 +335,7 @@ test('after a successful startup binding and with SDK purchase admission admitte
   const open = await composeOver(t, h, node, origins);
   const opened = node.reads.length;
   await assert.rejects(open.purchases.prepare(prepareArgs(h, b, 'bind-b')), prepareRefused);
-  assert.equal(node.reads.length - opened, 2, 'B binds and the purchase checks authority');
+  assert.equal(node.reads.length - opened, 3, 'B binds, its source reads the authority and the purchase checks authority');
   assert.deepEqual(sellerOrigins(h, origins), []);
   assert.equal(databaseRows(h.app.db), rows);
 });
