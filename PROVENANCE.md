@@ -782,7 +782,7 @@ Files: 841 (verbatim 474, edited 239, changed here 28, added 100).
 | `stdio-mcp/buyer/test/buyer/budget.test.mjs` | `c9055f2546a920c4f5f1662b8bdfe311579003a7` | added: tests of the stage debits and the fee ceiling |
 | `stdio-mcp/buyer/test/buyer/delegation-fixture.mjs` | `c6b8ecc1901e10725f72137012718bcc55c09677` | added: a synthetic session delegation for the approval record tests |
 | `stdio-mcp/buyer/test/buyer/directory.test.mjs` | `2129ad32f9660ffda227348aecc5e11466c75eea` | edited: integrate offline client and transport tests with the buyer projection tests and check response limits and duplicate handling |
-| `stdio-mcp/buyer/test/buyer/engine-writes.test.mjs` | `18428e4a47fb31dea8f9c87027612e16d621a1b6` | added: exercise real journal saves, coordinate checks, budget waits and restart behaviour |
+| `stdio-mcp/buyer/test/buyer/engine-writes.test.mjs` | `01b3799e5c0ac03f8c28b202245d7049db7a84c3` | added: exercise real journal saves, coordinate checks, budget waits and restart behaviour |
 | `stdio-mcp/buyer/test/buyer/engine.test.mjs` | `5e7d171671a9dd4406f8e18c1ebb1042111a9a72` | changed here after a verbatim import: check text versions, seller identities, concurrent reads and the retained outcome on save failure |
 | `stdio-mcp/buyer/test/buyer/fixtures/directory-duplicates.mjs` | `94bcca798274b88c6b05e91107929939c1f30d77` | added: matching Directory rows in both orders for contract and observation checks |
 | `stdio-mcp/buyer/test/buyer/fixtures/directory-rows.mjs` | `9df03f6470350d31fe887c3adeadc5130e80ea54` | added: new Directory row builders based on the stdio Directory test fixtures |
