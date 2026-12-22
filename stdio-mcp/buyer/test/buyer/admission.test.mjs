@@ -188,6 +188,45 @@ test('reader: canonical https RPC only, no fetch and no record from env, policy 
   }
 });
 
+const longLabel='a'.repeat(60);
+const hostPrefix=`${longLabel}.${longLabel}.`;
+for(const [kind,hosts] of [
+  ['IPv6',['[::1]','[2001:db8::1]','[2001:db8::1]:8443']],
+  ['long DNS',['a','b'].map(last=>hostPrefix+'b'.repeat(30)+last+'.invalid')],
+  ['other canonical',['_node.invalid','node+rpc.invalid']],
+]){
+  test(`admission binds distinct ${kind} authorities and keeps the full endpoint`,async()=>{
+    const authorities=new Set();
+    for(const host of hosts){
+      const rpcUrl=`${new URL(RPC).protocol}//${host}/rpc`;
+      const node=fakeNode({url:rpcUrl});
+      const input={rpcUrl,fetchImpl:node.fetchImpl,now};
+      const reader=createTestnetReader(input);
+      const admission=createTestnetAdmission(input);
+      const saved=await admission.bind();
+      const {transportAuthority}=await reader.getContext();
+      assert.equal(saved.transportAuthority,transportAuthority);
+      assert.equal(admission.expected.transportAuthority,transportAuthority);
+      authorities.add(transportAuthority);
+      assert.equal(saved.endpoint,rpcUrl);
+      await admission.fences.recheck(saved);
+      assert.deepEqual(node.calls.map(call=>call.target),Array(4).fill(rpcUrl));
+      const different=createTestnetAdmission({reader,rpcUrl:rpcUrl+'/other',now});
+      await assert.rejects(different.bind(),refusedWith('transport_mismatch'));
+    }
+    assert.equal(authorities.size,hosts.length);
+  });
+}
+
+test('a 160-character DNS authority keeps its original value',async()=>{
+  const host=hostPrefix+'b'.repeat(30)+'.invalid';
+  assert.equal(host.length,160);
+  const rpcUrl=`${new URL(RPC).protocol}//${host}/`;
+  const node=fakeNode({url:rpcUrl,zero:zeroBlock()});
+  const saved=await createTestnetAdmission({rpcUrl,fetchImpl:node.fetchImpl,now}).bind();
+  assert.equal(saved.transportAuthority,host);
+});
+
 test('the retired testnet revision-one chain is refused',async()=>{
   const RETIRED='83082fbb733d76475a33a9f52fe3700d667a976c2d46bef33a149f47057f7dd4', RETIRED_FIRST='47a6a699c77647637811c2b38febb9b67edff544104fd598d3fc4c8dbddea94c';
   const retired=createTestnetAdmission(options(fakeNode({one:blockOne(RETIRED,RETIRED_FIRST)}).fetchImpl));
@@ -327,6 +366,55 @@ test('reader: a stalled response body is cancelled by the single ten-second dead
     assert.equal(cancelled,stall==='body');
   }
 });
+
+for(const stage of ['headers','body']){
+  for(const [operation,height] of [
+    ['admit',0],['bind',1],['beforeSignature',0],['beforeBroadcast',1],['recheck',0],['recover',1],
+  ]){
+    test(`${operation} stops stalled block ${height} ${stage} at the observation deadline with rpc_timeout`,async t=>{
+      t.mock.timers.enable({apis:['setTimeout']});
+      let elapsed=0;
+      t.mock.method(performance,'now',()=>elapsed);
+      const advance=ms=>{elapsed+=ms;t.mock.timers.tick(ms);};
+      const node=fakeNode(), ready=Promise.withResolvers();
+      let stall=false, signal, cancelled=false;
+      const fetchImpl=async(target,init)=>{
+        const block=JSON.parse(init.body).params[0].data.blockNumber;
+        if(!stall)return node.fetchImpl(target,init);
+        if(block!==height){
+          advance(3_000);
+          return node.fetchImpl(target,init);
+        }
+        signal=init.signal;
+        if(stage==='headers'){ready.resolve();return new Promise(()=>{});}
+        const body=new ReadableStream({pull(){ready.resolve();},cancel(){cancelled=true;}},{highWaterMark:0});
+        return {url:target,redirected:false,status:200,body};
+      };
+      const input=options(fetchImpl);
+      if(operation==='recover')input.reader=createTestnetReader(input);
+      const admission=createTestnetAdmission(input);
+      const saved=await admission.bind();
+      stall=true;
+      const attempt=operation in admission ? admission[operation]() : admission.fences[operation](saved);
+      const result=assert.rejects(attempt,error=>{
+        assert.ok(refusedWith('unavailable')(error));
+        assert.equal(signal.aborted,true);
+        assert.equal(cancelled,stage==='body');
+        assert.equal(error.cause.cause.message,'rpc_timeout');
+        assert.equal(error.cause.cause,signal.reason);
+        return true;
+      });
+      await ready.promise;
+      await assert.rejects(admission.bind(),refusedWith('binding_busy'));
+      advance(9_999-elapsed);
+      assert.equal(signal.aborted,false);
+      advance(1);
+      await result;
+      stall=false;
+      assert.equal(await admission.admit(),true);
+    });
+  }
+}
 
 test('reader: a one-mebibyte body passes and one byte more is refused before decoding',async t=>{
   const first=Buffer.from(JSON.stringify(BLOCK_ZERO_400));
