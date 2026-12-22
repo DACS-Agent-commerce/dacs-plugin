@@ -61,6 +61,13 @@ function removeSdkInput(checkout, root) {
   for (const key of Object.keys(pair['package-lock.json'].packages).filter((name) => name.startsWith(lockKey(`${SDK_SCOPE}/`)))) delete pair['package-lock.json'].packages[key];
 }
 
+/** Leaves stdio-mcp one SDK archive, demosdk 4.0.17, so one candidate file decides the answer. Returns the checkout. */
+function pinOnlyDemosdk(checkout) {
+  removeSdkInput(checkout, 'stdio-mcp');
+  addPublished(checkout, 'stdio-mcp', DEMOSDK, '4.0.17');
+  return checkout;
+}
+
 /** Gives http-mcp the file:vendor SDK entry it carried before its SDK packages were pinned to registry versions. */
 function plantLegacy(checkout) {
   removeSdkInput(checkout, 'http-mcp');
@@ -138,6 +145,7 @@ test('a published exact version is available, including wallet-build\'s approved
     const checkout = makeCheckout();
     const candidates = makeTempDir('candidates');
     const archive = 'candidate archive bytes';
+    pinOnlyDemosdk(checkout);
     sdkRecord(checkout, 'stdio-mcp', DEMOSDK).integrity = integrityOf(archive);
     writeFileSync(path.join(candidates, 'kynesyslabs-demosdk-4.0.17.tgz'), archive);
     const dir = writeCheckout(checkout);
@@ -150,11 +158,12 @@ test('a published exact version is available, including wallet-build\'s approved
 
   await t.test('a candidate archive that is missing or differs from the pin makes the preparation unavailable with its cause', () => {
     const candidates = makeTempDir('candidates');
-    const missing = runSdkInput(['--prepare', 'stdio', '--candidate-dir', candidates], writeCheckout(makeCheckout()));
+    const pinned = () => writeCheckout(pinOnlyDemosdk(makeCheckout()));
+    const missing = runSdkInput(['--prepare', 'stdio', '--candidate-dir', candidates], pinned());
     assert.equal(missing.status, 2);
     assert.equal(stateOf(missing, 'stdio-mcp').cause, 'candidate-archive-missing');
     writeFileSync(path.join(candidates, 'kynesyslabs-demosdk-4.0.17.tgz'), 'other bytes');
-    const differs = runSdkInput(['--prepare', 'stdio', '--candidate-dir', candidates], writeCheckout(makeCheckout()));
+    const differs = runSdkInput(['--prepare', 'stdio', '--candidate-dir', candidates], pinned());
     assert.equal(differs.status, 2);
     assert.equal(stateOf(differs, 'stdio-mcp').cause, 'candidate-archive-sha512-mismatch');
   });
@@ -542,7 +551,7 @@ function zerosIntegrity(size) {
 test('a candidate archive over the size cap is unverifiable even when its pin matches the bytes before the cap, and one at the cap is hashed whole', async (t) => {
   const MAX_ARCHIVE_BYTES = 256 * 1024 * 1024;
   const stage = (size, pinnedBytes) => {
-    const checkout = makeCheckout();
+    const checkout = pinOnlyDemosdk(makeCheckout());
     const candidates = makeTempDir('candidates');
     sdkRecord(checkout, 'stdio-mcp').integrity = zerosIntegrity(pinnedBytes);
     writeSparse(path.join(candidates, 'kynesyslabs-demosdk-4.0.17.tgz'), size);
