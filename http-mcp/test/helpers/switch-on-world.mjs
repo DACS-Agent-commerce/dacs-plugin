@@ -280,6 +280,8 @@ export function purchaseArgs(h, user, { key = 'order', jobId, at = Date.now() } 
     preparedAt: new Date(at).toISOString(), approvalExpiresAt: expiresAt, protocol: { profile: AGREEMENT_PROFILE, jobId: jobId ?? null } };
   const state = { preparedVerification: { checks: [], evidence: { chainMode: domain.mode } } };
   const request = { listingId, version, seller, wallet, protocol: 'dacs-sr2-wallet-agreement' };
+  // prepare always saves the Agreement's progress with its terms.
+  state.protocol = { stage: 'identity', attempts: [] };
   if (jobId) {
     const write = { kind: 'agreement-create', network, from: wallet, nonceFence: 0, expectedNonce: 1, jobId };
     state.protocol = { stage: 'agreement-signing', attempts: [], anchorWrite: { ...write, reservedWriteId: sha256Hex(canonicalize(write)) } };
