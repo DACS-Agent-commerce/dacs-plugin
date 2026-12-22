@@ -320,7 +320,7 @@ test('actual SDK Identities: web2 proof payload is produced locally after approv
 
 test('built demos-runtime.mjs graph is closed and local, labelled and carries notices', { skip: BUNDLE_BLOCKED }, () => {
   const text = readFileSync(bundleUrl, 'utf8');
-  assert.match(text.slice(0, 600), /unmodified upstream @kynesyslabs\/demosdk 4\.0\.34/);
+  assert.match(text.slice(0, 600), /unmodified upstream @kynesyslabs\/demosdk 4\.0\.35/);
   assert.match(text.slice(0, 600), /Not the V2 server-only modified runtime/);
   // Every file of the generated graph, as shipped: exact bytes, only local
   // relative imports, closure from the entry equal to the declared file set.
@@ -328,7 +328,7 @@ test('built demos-runtime.mjs graph is closed and local, labelled and carries no
   assert.doesNotMatch(text, /\bimport\s*\(\s*["'`]https?:/);
   assert.doesNotMatch(text, /from\s*["']https?:/);
   const notices = text.slice(text.lastIndexOf('THIRD-PARTY NOTICES'));
-  assert.match(notices, /@kynesyslabs\/demosdk@4\.0\.34 — license: MIT/);
+  assert.match(notices, /@kynesyslabs\/demosdk@4\.0\.35 — license: MIT/);
   assert.match(notices, /@scure\/bip39@/);
 });
 
