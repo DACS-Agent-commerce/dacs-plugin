@@ -1,0 +1,179 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {randomUUID} from 'node:crypto';
+import fs, {existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync} from 'node:fs';
+import {syncBuiltinESMExports} from 'node:module';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {setImmediate} from 'node:timers/promises';
+import {createPurchaseJournal, createPurchaseStore} from '../../src/journal.mjs';
+import {loadWallet} from './wallet-protocol-stand-in-hook.mjs';
+
+const {createKeystoreWalletActions} = await loadWallet();
+
+const terms = {price: {amount: '1'}, payee: '0x' + 'a'.repeat(64)};
+const record = {status: 'agreement_anchored'};
+const entry = () => ({
+  termsHash: 'a'.repeat(64), state: 'started', reservation: randomUUID(), payee: terms.payee,
+  amountOs: '1000000000', feeCeilingOs: '300000000', agreementAnchor: 'done', payment: 'approved',
+});
+
+function setup(t) {
+  const stateDir = mkdtempSync(join(tmpdir(), 'buyer-wallet-'));
+  t.after(() => rmSync(stateDir, {recursive: true, force: true}));
+  const key = join(stateDir, 'keystore'), link = join(stateDir, 'link');
+  writeFileSync(key, JSON.stringify({address: '0x' + 'b'.repeat(64)}));
+  symlinkSync(key, link);
+  const calls = [];
+  const unexpected = name => () => { calls.push(name); throw Error(name); };
+  t.after(() => assert.deepEqual(calls, []));
+  const open = (keystorePath = key) => createKeystoreWalletActions({
+    config: {network: 'testnet', writesEnabled: true, stateDir, keystorePath, dailyCapOs: 3_000_000_000n},
+    admitTestnet: unexpected('admit'), bindTestnet: unexpected('bind'),
+    loadKeystore: unexpected('load'), openWallet: unexpected('open'),
+    fences: {beforeSignature: unexpected('sign'), beforeBroadcast: unexpected('send')},
+  });
+  const file = key + '.purchases.json';
+  return {key, link, file, open, bytes: () => readFileSync(file), journal: () => createPurchaseJournal({keystorePath: key})};
+}
+
+/** Records the name of each `node:fs` call that opens or reads `file`, under any path to it, in every module until the test ends. */
+function watchReads(t, file) {
+  const reads = [], target = realpathSync(file), restore = [];
+  const resolve = path => { try { return realpathSync(path); } catch { return null; } };
+  for (const [owner, prefix] of [[fs, ''], [fs.promises, 'promises.']])
+    for (const name of ['open', 'openSync', 'readFile', 'readFileSync', 'createReadStream', 'copyFile', 'copyFileSync', 'cp', 'cpSync']) {
+      const original = owner[name];
+      if (typeof original !== 'function') continue;
+      owner[name] = function (from, ...rest) {
+        if (typeof from !== 'number' && resolve(from) === target) reads.push(prefix + name);
+        return Reflect.apply(original, this, [from, ...rest]);
+      };
+      restore.push(() => { owner[name] = original; });
+    }
+  syncBuiltinESMExports();
+  t.after(() => { for (const undo of restore) undo(); syncBuiltinESMExports(); });
+  return reads;
+}
+
+test('a wallet restart after fencing finishes initialization and keeps a missing journal closed', async t => {
+  const {key, file, open, journal} = setup(t);
+  await assert.rejects(open(key + '.absent'), {code: 'ENOENT'});
+  assert.equal(existsSync(file), false);
+  writeFileSync(key + '.purchase-only', '');
+  await open();
+  assert.equal((await journal().open()).revision, 0);
+  rmSync(file);
+  await assert.rejects(open(), {code: 'purchase_journal_missing_reconciliation_required'});
+  assert.ok(existsSync(key + '.purchase-only'));
+  assert.equal(existsSync(file), false);
+});
+
+test('a stored purchase entry survives a real reopen', async t => {
+  for (const issued of [null, 'payment', 'agreementAnchor']) {
+    const {open, journal} = setup(t);
+    const id = randomUUID(), saved = entry(), writer = journal();
+    if (issued) saved[issued] = 'issued';
+    await writer.open();
+    await writer.update(doc => { doc.entries[id] = saved; doc.active = issued ? id : null; });
+    const first = await open();
+    await first.store.savePurchase(id, record);
+    const second = await open();
+    assert.deepEqual(await second.store.getPurchase(id), record);
+    assert.deepEqual((await journal().open()).entries[id], saved);
+    const check = purchaseId => second.checkBudget(terms, '300000000', 0n, purchaseId);
+    const invalid = {message: 'purchase_reservation_invalid'};
+    await assert.rejects(check(id), issued ? invalid : {name: 'TypeError', message: 'ledger.checkReservation is not a function'});
+    await assert.rejects(check(randomUUID()), invalid);
+    await assert.rejects(check('bad-id'), invalid);
+  }
+});
+
+test("a wallet's purchase save waits for another holder of the same keystore lock", async t => {
+  const {key, link, open, journal, bytes} = setup(t);
+  const id = randomUUID(), holder = createPurchaseJournal({keystorePath: link});
+  const {revision} = await holder.open();
+  const wallet = await open(link), before = bytes();
+  assert.ok(existsSync(key + '.purchase-only'));
+  const entered = Promise.withResolvers(), release = Promise.withResolvers();
+  const holding = holder.withLock(async () => { entered.resolve(); await release.promise; });
+  let save, settled = false;
+  const observe = () => { settled = true; };
+  try {
+    await Promise.race([entered.promise, holding]);
+    save = wallet.store.savePurchase(id, record);
+    save.then(observe, observe);
+    await new Promise(resolve => setTimeout(resolve, 50));
+    await setImmediate();
+    assert.equal(settled, false);
+    assert.deepEqual(bytes(), before);
+    assert.equal(JSON.parse(bytes()).revision, revision);
+  } finally {
+    release.resolve();
+    await holding;
+    await save;
+  }
+  assert.equal(await save, revision + 1);
+  const fresh = journal();
+  assert.equal((await fresh.open()).revision, revision + 1);
+  assert.deepEqual(await createPurchaseStore(fresh).getPurchase(id), record);
+});
+
+async function refuses(wallet, error) {
+  const before = wallet.bytes();
+  await assert.rejects(wallet.open(), error);
+  assert.deepEqual(wallet.bytes(), before);
+  assert.equal(existsSync(wallet.key + '.purchase-budget'), false);
+}
+
+test('a failed or rejected journal open stops the wallet before any payload is built', async t => {
+  const wallet = setup(t), id = randomUUID();
+  const original = await wallet.journal().open();
+  const withEntry = patch => ({entries: {[id]: {...entry(), ...patch}}});
+  for (const [invalid, code] of [
+    [withEntry({payment: 'issued'}), 'purchase_journal_active_holder_invalid'],
+    [withEntry({payment: 'unknown'}), 'purchase_journal_unreadable'],
+    [withEntry({writes: {payment: {state: 'approved'}}}), 'purchase_journal_field_unknown'],
+    [{purchases: {[id]: {...record, payment: 'issued'}}}, 'purchase_journal_field_unknown'],
+  ]) {
+    writeFileSync(wallet.file, JSON.stringify({...original, ...invalid, version: 2}));
+    await refuses(wallet, {code, message: code});
+  }
+  writeFileSync(wallet.file, JSON.stringify(original));
+  writeFileSync(wallet.key + '.purchase-lock', 'held');
+  await refuses(wallet, {code: 'journal_locked'});
+});
+
+test('an earlier journal refuses the wallet with a message that says what to do', async t => {
+  const wallet = setup(t), original = await wallet.journal().open();
+  const code = 'purchase_journal_unreadable';
+  const message = 'This keystore already has a purchase journal this version cannot read. It was not changed. Move the journal and its marker aside and keep them, or use a new keystore.';
+  const id = randomUUID();
+  writeFileSync(wallet.file, JSON.stringify({...original, version: 1, purchases: {[id]: record}}));
+  await refuses(wallet, {code, message});
+  for (const content of ['{"version":2,', JSON.stringify({...original, version: 3})]) {
+    writeFileSync(wallet.file, content);
+    await refuses(wallet, {code, message: code});
+  }
+  writeFileSync(wallet.file, JSON.stringify(original));
+  rmSync(wallet.key + '.purchase-initialized');
+  await refuses(wallet, {code, message: code});
+});
+
+test('every paid action refuses, and neither opening nor calling one loads a key or asks for a signature', async t => {
+  const {key, open, bytes} = setup(t), reads = watchReads(t, key);
+  const wallet = await open(), before = bytes(), left = wallet.remainingOs();
+  const held = {message: 'funded_purchase_unavailable'};
+  for (const action of ['start', 'purchase'])
+    for (const input of [undefined, {purchaseId: randomUUID(), intent: {}, approval: {}}])
+      await assert.rejects(wallet[action](input), held);
+  await assert.rejects(wallet.execute({method: 'sendTransaction'}), {message: 'purchase_only_operation_refused'});
+  assert.deepEqual(Object.keys(wallet).filter(name => typeof wallet[name] === 'function').sort(),
+    ['buyerClaim', 'checkBudget', 'execute', 'purchase', 'remainingOs', 'start']);
+  assert.deepEqual(wallet.calls, []);
+  assert.deepEqual(reads, [], 'the keystore file is never opened');
+  assert.deepEqual(bytes(), before);
+  assert.equal(wallet.remainingOs(), left);
+  wallet.buyerClaim();
+  assert.ok(reads.includes('readFileSync'), 'the watch sees the one call that reads the public address');
+});

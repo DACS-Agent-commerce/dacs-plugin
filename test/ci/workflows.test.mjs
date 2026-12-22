@@ -382,7 +382,7 @@ const ARCHIVE_SCRIPT = 'scripts/ci/sdk-archives.mjs';
 const ARCHIVE_COMMAND = `node ${ARCHIVE_SCRIPT} "$RUNNER_TEMP/stdio-sdk-candidate" "$RUNNER_TEMP/stdio-sdk-work"`;
 const BUYER_VALIDATION = 'node ../scripts/ci/sdk-input.mjs --prepare buyer --candidate-dir "$RUNNER_TEMP/stdio-sdk-candidate"';
 
-/** Asserts that one job prepares the archives, and that the buyer job checks the shared files against the locks before its first install and then runs both suites. */
+/** Asserts that one job prepares the archives, and that the buyer job checks the shared files against the locks before its first install, builds stdio and then runs both suites. */
 function assertBuyerSetup(text) {
   const split = text.indexOf('\n  buyer:\n');
   assert.ok(split > 0, 'the buyer job follows the archive job');
@@ -404,8 +404,9 @@ function assertBuyerSetup(text) {
   assert.ok(steps[restore + 2].includes('npm cache add'));
   for (const index of [restore + 3, restore + 4]) assert.ok(commandOf(steps[index]).startsWith('npm ci --ignore-scripts'));
   assert.match(steps[restore + 4], /working-directory: stdio-mcp\/buyer/);
-  assert.equal(commandOf(steps[restore + 5]), 'npm run test:buyer');
-  assert.match(steps[restore + 6], /^ {8}run: npm run test:buyer:installed$/m);
+  assert.equal(commandOf(steps[restore + 5]), 'npm run build', 'the suite gets the compiled stdio files');
+  assert.equal(commandOf(steps[restore + 6]), 'npm run test:buyer');
+  assert.match(steps[restore + 7], /^ {8}run: npm run test:buyer:installed$/m);
   assert.doesNotMatch(text, /^\s*(?:- )?(?:if|continue-on-error|restore-keys):|\|\||set \+e/m, 'nothing is skipped, tolerated or restored under another key');
 }
 
@@ -416,6 +417,7 @@ test('stdio-buyer.yml shares the pinned SDK archives, checks them before any ins
   assert.throws(() => assertBuyerSetup(text.replace('          fail-on-cache-miss: true\n', '')), 'missing files are tolerated');
   assert.throws(() => assertBuyerSetup(text.replace("'scripts/ci/sdk-archives.mjs', ", '')), 'a key without the pin');
   assert.throws(() => assertBuyerSetup(text.replace('    needs: sdk\n', '')), 'no wait for the archives');
+  assert.throws(() => assertBuyerSetup(text.replace('      - run: npm run build\n', '')), 'no build before the suite');
   assert.throws(() => assertBuyerSetup(text.replace('      - run: npm run test:buyer\n', '')), 'no buyer suite');
   assert.throws(() => assertBuyerSetup(text.replace('        run: npm run test:buyer:installed', '        run: npm run test:buyer:installed || true')), 'a tolerated failure');
   assert.deepEqual([...pathFilter(text, 'pull_request')].sort(), ['.github/workflows/stdio-buyer.yml', 'stdio-mcp/**', ...SHARED_INPUT_PATHS].sort());

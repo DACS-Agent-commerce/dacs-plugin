@@ -7,12 +7,12 @@
 // every buyer process for that wallet. The lock is never stolen on age: a crashed holder needs an
 // operator to reconcile and remove it.
 //
-// Version 1 document:
-//   { version: 1, revision: n, active: purchaseId | null,
+// Version 2 document:
+//   { version: 2, revision: n, active: purchaseId | null,
 //     entries:   { [purchaseId]: { payment: <state>, agreementAnchor: <state> } },
 //     purchases: { [purchaseId]: { status } } }
-//   <state> is one of approved, issued, done, failed. The entry fields are only these two until the
-//   full record table is approved.
+//   <state> is one of approved, issued, done, failed. A wallet entry also holds termsHash, state,
+//   reservation, payee, amountOs and feeCeilingOs together. Saving a status leaves the entry alone.
 // Only the keys of JOURNAL_RECORD_SCHEMA are accepted, at any depth, so no key, mnemonic or other
 // secret can be stored under any name. An `issued` agreement anchor or payment may have left the
 // process, so that entry must be the one `active` holder until its outcome is reconciled, and no update
@@ -23,8 +23,8 @@ import {randomBytes} from 'node:crypto';
 import {dirname} from 'node:path';
 import {isDeepStrictEqual} from 'node:util';
 
-const JOURNAL_VERSION = 1;
-/** Writes that transmit; an entry holds only these two until the full record table is approved. */
+const JOURNAL_VERSION = 2;
+/** Only these writes can hold a purchase active. */
 const TRANSMITTING_KEYS = ['agreementAnchor', 'payment'];
 const WRITE_STATES = ['approved', 'issued', 'done', 'failed'];
 /** The write state whose outcome may have left the process: it holds the lane until reconciled. */
@@ -42,7 +42,13 @@ export const JOURNAL_RECORD_SCHEMA = deepFreeze({fields: {
   version: {kind: 'version'},
   revision: {kind: 'revision'},
   active: {kind: 'active'},
-  entries: {each: {fields: Object.fromEntries(TRANSMITTING_KEYS.map(key => [key, {kind: 'writeState'}]))}},
+  entries: {each: {
+    fields: Object.fromEntries(TRANSMITTING_KEYS.map(key => [key, {kind: 'writeState'}])),
+    group: {
+      termsHash: {kind: 'hash'}, state: {kind: 'purchaseState'}, reservation: {kind: 'reservation'},
+      payee: {kind: 'payee'}, amountOs: {kind: 'amount'}, feeCeilingOs: {kind: 'amount'},
+    },
+  }},
   purchases: {each: PURCHASE_RECORD},
 }});
 const LEAVES = {
@@ -51,6 +57,11 @@ const LEAVES = {
   active: v => v === null || (typeof v === 'string' && PURCHASE_ID.test(v)),
   text: v => typeof v === 'string' && v.length <= MAX_TEXT_LENGTH,
   writeState: v => WRITE_STATES.includes(v),
+  hash: v => typeof v === 'string' && /^[0-9a-f]{64}$/.test(v),
+  purchaseState: v => ['reserved', 'starting', 'started', 'paying', 'executed', 'failed'].includes(v),
+  reservation: v => typeof v === 'string' && PURCHASE_ID.test(v),
+  payee: v => typeof v === 'string' && /^0x[0-9a-f]{64}$/.test(v),
+  amount: v => typeof v === 'string' && /^(0|[1-9][0-9]{0,38})$/.test(v),
 };
 
 /** An Error whose message and `code` are the short code; no value from a document enters it or its cause. */
@@ -70,16 +81,19 @@ const plain = v => !!v && typeof v === 'object' && Object.getPrototypeOf(v) === 
  */
 function matches(node, value, path) {
   const isObject = value !== null && typeof value === 'object';
+  // A partial group leaves its keys outside the schema, just like any other unknown field.
+  const fields = isObject && node.group && Object.keys(node.group).every(key => Object.hasOwn(value, key))
+    ? {...node.fields, ...node.group} : node.fields;
   if (isObject && !node.each) {
-    const unknown = Object.keys(value).find(key => !Object.hasOwn(node.fields ?? {}, key));
+    const unknown = Object.keys(value).find(key => !Object.hasOwn(fields ?? {}, key));
     if (unknown !== undefined) throw journalError('purchase_journal_field_unknown', undefined, {path: [...path, unknown].join('.')});
   }
   if (node.kind) return LEAVES[node.kind](value);
   if (!isObject) return false;
-  const keys = Object.keys(node.each ? value : node.fields);
+  const keys = Object.keys(node.each ? value : fields);
   let valid = plain(value) && (!node.each || (keys.length <= MAX_RECORDS && keys.every(key => PURCHASE_ID.test(key))));
   for (const key of keys) {
-    const child = node.each ?? node.fields[key];
+    const child = node.each ?? fields[key];
     // A fault does not end the loop, so an unknown key behind it is still named.
     valid = Object.hasOwn(value, key) && matches(child, value[key], [...path, key]) && valid;
     // Another version has its own schema, so this one does not judge the rest of that document.
@@ -100,7 +114,7 @@ function checkActive(document) {
 }
 
 /**
- * Validates a whole version-1 document and returns it.
+ * Validates a whole version-2 document and returns it.
  * Throws purchase_journal_field_unknown (with the key `path`) for a key outside JOURNAL_RECORD_SCHEMA at
  * any depth, purchase_journal_active_holder_invalid unless the one entry holding an outcome is `active`,
  * and purchase_journal_unreadable for any other shape error or another version.
@@ -246,6 +260,7 @@ export function createPurchaseJournal({keystorePath, fsImpl = nodeFs}) {
     let document;
     // The parser's error quotes the text it read, so it is not kept as the cause.
     try { document = JSON.parse(text); } catch { throw journalError(INVALID); }
+    if (document?.version === 1) throw journalError(INVALID, undefined, {earlierVersion: true});
     validateJournal(document);
     // An uncertain handle gets here only after settle(), so that state ends with a validated read and not before.
     uncertain = false;
