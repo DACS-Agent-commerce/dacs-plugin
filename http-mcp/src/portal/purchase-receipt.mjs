@@ -1,5 +1,5 @@
 import { types } from 'node:util';
-import { compositeVerificationAddress } from '@kynesyslabs/dacs';
+import { compositeVerificationAddress, isReadableAnchorReceipt } from '@kynesyslabs/dacs';
 import { AGREEMENT_CONTEXT_SOURCE, DEM_DELIVERY_CONTEXT_SOURCE, isDemDeliveryContextAuthority, isOperatorContextAuthority, networkIdentityLabel,
   normalizeDemAmount, protocolView, PURCHASE_STATUS_HELP, usesAgreementContext, usesNativeDemDelivery, usesNativePaymentEvidence, vetNotPerformedRef } from '@kynesyslabs/dacs-client';
 import { OperationError } from '../operations.mjs';
@@ -97,8 +97,10 @@ class List { constructor(items, max) { this.items = items; this.max = max; Objec
 const path = (entries) => Object.freeze(Object.assign(Object.create(null), entries));
 const fields = (...names) => Object.fromEntries(names.map(name => [name, VALUE]));
 const REF = path({ anchor: path(fields('kind', 'locator')), contentHash: VALUE });
-const RECEIPT = path({ ...fields('logicalAddress', 'nativeAddress', 'contentHash', 'observedAt', 'substrate', 'finalityProfile', 'observationDisposition', 'state'),
-  transactionRef: path(fields('kind', 'value')), blockRef: path(fields('id', 'height', 'timestamp')) });
+// Include optional members so the SDK can reject malformed values in the stored receipt.
+const PAIR = path(fields('kind', 'value'));
+const RECEIPT = path({ ...fields('receiptVersion', 'logicalAddress', 'nativeAddress', 'contentHash', 'writer', 'nonce', 'observedAt', 'substrate', 'finalityProfile', 'observationDisposition', 'preservedReceiptHash', 'state'),
+  transactionRef: PAIR, replacementTransactionRef: PAIR, evidence: PAIR, blockRef: path(fields('id', 'height', 'timestamp')) });
 const PARTIES = new List(path({ role: VALUE, vetRecordRef: path({ ...REF, signer: VALUE }) }), 4);
 const READ = path({
   ...fields('accountId', 'kind', 'id', 'status'), terms: WHOLE,
@@ -317,7 +319,11 @@ function receipt(c) {
 
 export function buildPurchaseReceipt(operation, options) { return project(receipt, operation, options); }
 
-function artifact(kind, ref, r, { checkedHash = null, checkedAt = null, method = null, rpcOrigin = null, scope = null, reason = null, txHash = null, blockNumber = null } = {}) {
+function artifact(kind, ref, stored, { checkedHash = null, checkedAt = null, method = null, rpcOrigin = null, scope = null, reason = null, txHash = null, blockNumber = null } = {}) {
+  const readable = isReadableAnchorReceipt(stored);
+  const established = readable && stored.observationDisposition === 'established';
+  const demos = known(SUBSTRATES, stored?.substrate) !== null && known(FINALITY_PROFILES, stored?.finalityProfile) !== null;
+  const r = !established || !demos ? null : stored;
   const storage = refValid(ref) ? ref.anchor.locator : locator(r?.logicalAddress);
   const transaction = hash(r?.transactionRef?.value) ?? hash(txHash);
   const native = locator(r?.nativeAddress) && r.nativeAddress.startsWith('stor-') ? r.nativeAddress : null;
@@ -325,12 +331,12 @@ function artifact(kind, ref, r, { checkedHash = null, checkedAt = null, method =
   // A missing slot carries no metadata at all, whatever the stored receipt holds.
   const kept = (v) => recorded ? v : null;
   const receiptTx = hash(r?.transactionRef?.value) !== null;
-  const demos = known(SUBSTRATES, r?.substrate) !== null && known(FINALITY_PROFILES, r?.finalityProfile) !== null;
   return { kind, status: recorded ? 'recorded' : 'missing', reason: text(reason) ?? (recorded ? null : 'No well-formed stored reference is available.'),
     reference: { storage: storage ? { kind: 'storage-program', value: storage } : null,
       nativeStorage: native ? { kind: 'demos-storage', value: native } : null,
       transaction: transaction ? { kind: receiptTx ? known(TRANSACTION_KINDS, r.transactionRef.kind) : 'demos-transaction', value: transaction } : null },
     block: { number: kept(integer(blockNumber) ?? (typeof r?.blockRef?.height === 'string' && /^\d{1,16}$/.test(r.blockRef.height) ? integer(Number(r.blockRef.height)) : null)), id: kept(text(r?.blockRef?.id, 128)), timestamp: kept(time(r?.blockRef?.timestamp)) },
+    receiptHash: kept(readable && !established ? hash(stored.preservedReceiptHash) : null), evidence: kept(stored != null && r === null ? 'unverified' : null),
     checkedHash: kept(hash(checkedHash) ?? (refValid(ref) ? ref.contentHash : hash(r?.contentHash))),
     observation: { checkedAt: kept(iso(checkedAt)), recordedAt: kept(time(r?.observedAt)), method: kept(text(method)), rpcOrigin: kept(origin(rpcOrigin)), scope: kept(text(scope, 400)),
       substrate: kept(known(SUBSTRATES, r?.substrate)), finalityProfile: kept(known(FINALITY_PROFILES, r?.finalityProfile)), disposition: kept(demos ? known(DISPOSITIONS, r?.observationDisposition) : null), state: kept(demos ? known(ANCHOR_STATES, r?.state) : null) } };

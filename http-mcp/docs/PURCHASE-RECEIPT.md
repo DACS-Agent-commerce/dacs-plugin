@@ -195,17 +195,19 @@ Evidence fields and sources:
 | `generatedAt`, `observationStatement` | Same generation time and statement as receipt |
 | `receipt` | Entire receipt schema above |
 | `artifacts[].kind`, `.status`, `.reason` | Fixed slot kind; `recorded` only with usable storage/transaction reference, else `missing`; fixed hold wording (below) or the fixed missing reason; stored reason text is never copied |
-| `artifacts[].reference.storage.kind`, `.value` | `storage-program`, exact ref anchor locator or receipt logicalAddress |
+| `artifacts[].reference.storage.kind`, `.value` | `storage-program`, exact ref anchor locator or exported receipt logicalAddress |
 | `artifacts[].reference.nativeStorage.kind`, `.value` | `demos-storage`, exact receipt nativeAddress |
 | `artifacts[].reference.transaction.kind`, `.value` | Receipt transactionRef value with its kind if the kind is `demos-storage-program` (else null), or `demos-transaction` and stored transfer txHash; no URL |
 | `artifacts[].block.number`, `.id`, `.timestamp` | Recorded slots only: transfer blockNumber or receipt blockRef height, id, timestamp |
 | `artifacts[].checkedHash` | Recorded slots only: explicit checked hash below, else valid ref contentHash, else receipt contentHash |
+| `artifacts[].evidence` | `unverified` when a stored receipt is not proof of the anchor's state: it fails the SDK's receipt check, its observation is not established, or it names a substrate or finality profile this export does not know. Every receipt-derived field in the row is then null, except `artifacts[].receiptHash`. Null when the receipt is accepted, when no receipt is stored, and in a missing slot. |
+| `artifacts[].receiptHash` | The preserved hash of a readable receipt whose observation is not established. Null in every other case, including a receipt that fails the SDK's check, even if it carries a hash. |
 | `artifacts[].observation.checkedAt` | Stored plugin ISO verification time below; null if unavailable |
 | `artifacts[].observation.recordedAt` | Recorded slots only: receipt observedAt in epoch milliseconds (retained original observation) |
 | `artifacts[].observation.method` | Known preparation/readback/provider-reference path; null if absent evidence readback |
 | `artifacts[].observation.rpcOrigin` | Recorded slots only, and only a bare origin without credentials/query/path; no link. Listing: stored prepare-time chainRpcOrigin. The origin of the `devnet-agreement-transport/v1` endpoint (stored as the root URL `<origin>/`; any other stored form names none) is named for the Agreement, and for the payment evidence, Deliverable and delivery evidence only when the client's terms select a native read for that record (native payment evidence, native DEM delivery); the commitment and any other record name none |
 | `artifacts[].observation.scope` | Recorded slots only, one line of at most 400 characters: stored prepare-time chainMode, applicable protocolView finality limit, the Vet statement, payment tuple-only limit, or downgraded delivery warning |
-| `artifacts[].observation.substrate`, `.finalityProfile`, `.disposition`, `.state` | Recorded slots only, and only from fixed vocabularies, else null. Substrate: `demos` (the SDK's native Demos receipt). finalityProfile: `demos-bft-confirmed-native-read`. Disposition (`established` or `indeterminate`) and state are exported only for a receipt with both of those values; any other substrate or finality profile shows null for all four. State: the SDK anchor lifecycle states (`submitted`, `accepted`, `included`, `finalized`, `rejected`, `dropped`, `replaced`, `expired`, `reorged`). Labels do not establish consensus finality |
+| `artifacts[].observation.substrate`, `.finalityProfile`, `.disposition`, `.state` | Recorded slots only, and only from fixed vocabularies, else null. Substrate: `demos` (the SDK's native Demos receipt). finalityProfile: `demos-bft-confirmed-native-read`. Disposition (`established`) and state are exported only for a receipt with both of those values; any other substrate or finality profile shows null for all four. State: the SDK anchor lifecycle states (`submitted`, `accepted`, `included`, `finalized`, `rejected`, `dropped`, `replaced`, `expired`, `reorged`). Labels do not establish consensus finality |
 | `bundle.bundleHash`, `.finalisedAt`, `.verifiedAt`, `.buyerCounterSignature`, `.sellerSignature` | Stored bundle fields, if a bundle hash exists; only well-formed signatures, no signing messages or wallet authorization secrets |
 | `limits.finality`, `.vet` | Applicable protocolView finality limit, and the Vet statement; fallback not-established/not-recorded |
 | `limits.humanAcceptance` | `not-recorded` |
@@ -227,7 +229,7 @@ Artifact slots use these paths under `state.protocol` unless noted:
 | buyer-completion-copy, seller-completion-copy | `bundle.buyerCopyRef`, `.sellerCopyRef` / none / reference hash / `.verifiedAt` only when both copies verified |
 
 Missing slots remain present. They keep the fixed `reference`, `block` and
-`observation` containers, but every leaf beneath them, plus `checkedHash`, is
+`observation` containers, but every leaf beneath them, plus `checkedHash`, `evidence` and `receiptHash`, is
 null, whatever the stored receipt holds; only `kind`, `status` and the fixed
 `reason` are non-null. The plugin currently does not
 retain every native receipt, RPC tuple or check time in operation rows; this
@@ -307,6 +309,7 @@ artifacts[].block.id
 artifacts[].block.number
 artifacts[].block.timestamp
 artifacts[].checkedHash
+artifacts[].evidence
 artifacts[].kind
 artifacts[].observation
 artifacts[].observation.checkedAt
@@ -319,6 +322,7 @@ artifacts[].observation.scope
 artifacts[].observation.state
 artifacts[].observation.substrate
 artifacts[].reason
+artifacts[].receiptHash
 artifacts[].reference
 artifacts[].reference.nativeStorage
 artifacts[].reference.nativeStorage.kind
