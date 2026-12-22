@@ -3,10 +3,10 @@ import {execFileSync} from 'node:child_process';
 import * as fs from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
+import {test} from 'node:test';
 import {fileURLToPath, pathToFileURL} from 'node:url';
 import {isPurchaseOperationId} from '@kynesyslabs/dacs-client';
 import * as journalModule from '../../src/journal.mjs';
-import {test} from 'node:test';
 import {canonicalize, sha256Hex} from '@kynesyslabs/dacs';
 import * as records from '../../src/approval-records.mjs';
 import {createRealDelegation} from './delegation-fixture.mjs';
@@ -885,7 +885,7 @@ test('open rejects malformed approval sections', async t => {
     doc => { slotOf(doc, example.slot).request = slotOf(doc, example.slot).request.replace('100', '101'); },
     ...[false, true].map(done => doc => {
       const slot = slotOf(doc, example.slot);
-      doc.useIntents[purchaseId][example.slot + '#1'] = done ? {...closedSlot(slot), writeState: 'issued'} : slot;
+      doc.useIntents[purchaseId][replacedSlot(example.slot, 1)] = done ? {...closedSlot(slot), writeState: 'issued'} : slot;
     }),
   ]) await h.malformed(edit);
 });
@@ -1354,7 +1354,7 @@ test('a stale unsigned approval gets a fresh preview and exactly one later write
         for (const key of ['originalRequest', 'material'])
           await h.refuses(() => h.update(world.replace({...fresh, [key]: {...fresh[key], extra: true}})), spent);
         await h.raw(doc => { doc.useIntents[purchaseId][slot] = slotOf(sectionOf(fresh), slot); });
-        await h.raw(doc => { doc.useIntents[purchaseId][slot + '#1'] = closedSlot(before); });
+        await h.raw(doc => { doc.useIntents[purchaseId][replacedSlot(slot, 1)] = closedSlot(before); });
       }
       await h.update(world.replace(fresh));
       assert.deepEqual(slotOf(h.disk(), replacedSlot(slot, i)), closedSlot(before));
@@ -1379,7 +1379,7 @@ test('a write that may have been signed is never replaced, signed or sent again,
     const actions = name => [s => markIssued(s, {purchaseId, slot: name}),
       s => replaceStaleIntent(s, {purchaseId, slot: name, kept: encode(example)})];
     if (stop === 'claim') {
-      for (const name of ['1:session-begin', slot + '#1', 'unknown'])
+      for (const name of ['1:session-begin', replacedSlot(slot, 1), 'unknown'])
         for (const action of actions(name)) await h.refuses(() => h.update(action), unknown);
       for (const action of actions(slot)) await h.refuses(() => h.update(action), refusal('approval_intent_missing'));
     }
@@ -1402,6 +1402,8 @@ test('a write that may have been signed is never replaced, signed or sent again,
       }
     });
     const bytes = h.bytes(), counts = {...world.counts};
+    assert.equal(counts.signatures, Number(stop === 'signature' || stop === 'lost'));
+    assert.equal(counts.sends, Number(stop === 'lost'));
     world.advance();
     const loaded = readSlot(sections(await h.reopen()), paidCase(kind));
     assert.deepEqual(loaded.originalRequest, paidCase(kind).originalRequest);
