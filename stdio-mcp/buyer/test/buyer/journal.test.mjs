@@ -36,7 +36,7 @@ function faultyFs() {
       },
       fsyncSync(fd) { fsyncs.push(opened.get(fd)); if (trips('fsync', opened.get(fd))) throw eio(); return fs.fsyncSync(fd); },
       renameSync(from, to) { if (trips('rename', from)) throw eio(); return fs.renameSync(from, to); },
-      readFileSync(target, ...rest) { if (trips('read', target)) throw eio(); return fs.readFileSync(target, ...rest); },
+      readSync(fd, ...rest) { if (trips('read', opened.get(fd))) throw eio(); return fs.readSync(fd, ...rest); },
     },
   };
 }
@@ -881,7 +881,9 @@ async function observedJournal(t) {
   const fault = faultyFs(), fixture = setup(t, fault.fs);
   await fixture.journal.open();
   const opens = t.mock.method(fault.fs, 'openSync').mock;
-  const reads = t.mock.method(fault.fs, 'readFileSync').mock;
+  const reads = t.mock.method(fault.fs, 'readSync').mock;
+  // One journal read takes several readSync calls. Only its first call fills the buffer from offset 0.
+  const journalReads = () => reads.calls.filter(call => call.arguments[2] === 0).length;
   const bytes = () => readFileSync(fixture.paths.journal);
   const writes = () => opens.calls.filter(call => call.arguments[0].endsWith('.tmp')).length;
   function reset() {
@@ -895,7 +897,7 @@ async function observedJournal(t) {
     assert.deepEqual(fault.fsyncs, []);
   }
   reset();
-  return {...fixture, fault, bytes, reads, writes, reset, assertIdle};
+  return {...fixture, fault, bytes, journalReads, writes, reset, assertIdle};
 }
 
 test("owner-scoped journal update refuses a stale disk revision before the mutator with no write", async t => {
@@ -1010,7 +1012,7 @@ test("owner-scoped journal update outside its live withLock callback refuses wit
 
 test("two owner-scoped journal updaters at one revision have exactly one winner", async t => {
   for (const sameOwner of [false, true]) {
-    const {journal, another, onDisk, writes, reads, reset} = await observedJournal(t);
+    const {journal, another, onDisk, writes, journalReads, reset} = await observedJournal(t);
     const second = another(), {revision: expectedRevision} = await second.read();
     const started = Promise.withResolvers(), resume = Promise.withResolvers();
     const winner = t.mock.fn(async () => { started.resolve(); await resume.promise; });
@@ -1029,7 +1031,7 @@ test("two owner-scoped journal updaters at one revision have exactly one winner"
     });
     async function checkWaiting() {
       await nextTurn();
-      assert.equal(reads.callCount(), 1);
+      assert.equal(journalReads(), 1);
       assert.equal(writes(), 0);
       assert.equal(loser.mock.callCount(), 0);
       resume.resolve();
@@ -1103,11 +1105,10 @@ test("owner-scoped journal update preserves invalid-proposal and uncertain-commi
       await assert.rejects(update(edit), holderError);
     assert.deepEqual(bytes(), before);
     const uncalled = t.mock.fn(nothing);
-    fault.fs.readFileSync.mock.mockImplementationOnce(() => JSON.stringify({...EMPTY, entries: null}));
-    await assert.rejects(update(uncalled), {code: 'purchase_journal_unreadable'});
     fault.arm('read', paths.journal);
     await assert.rejects(update(uncalled), e => e.code === 'purchase_journal_unreadable' && e.cause?.code === 'EIO');
     for (const [invalid, error] of [['{', {code: 'purchase_journal_unreadable'}],
+      [JSON.stringify({...EMPTY, entries: null}), {code: 'purchase_journal_unreadable'}],
       [JSON.stringify({...onDisk(), extra: true}), unknownField]]) {
       writeFileSync(paths.journal, invalid);
       await assert.rejects(update(uncalled), error);

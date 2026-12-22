@@ -62,8 +62,8 @@ function packedBuyer(t) {
   // The manifest names each module, so a new one that is left out fails here.
   const files = readdirSync(join(buyer, 'src')).map(name => 'src/' + name).sort();
   for (const name of ['activation', 'fees', 'guards', 'wallet']) assert.ok(files.includes(`src/${name}.mjs`), name);
-  assert.deepEqual(readJson('../../package.json').files.toSorted(), files);
-  assert.deepEqual(pack('--dry-run').files.map(entry => entry.path).sort(), ['package.json', ...files]);
+  assert.deepEqual(readJson('../../package.json').files.toSorted(), ['dist/storage_tx.js', ...files]);
+  assert.deepEqual(pack('--dry-run').files.map(entry => entry.path).sort(), ['dist/storage_tx.js', 'package.json', ...files]);
   const {filename} = pack('--pack-destination', dir);
   const modules = join(dir, 'node_modules'), dest = join(modules, readJson('../../package.json').name);
   mkdirSync(dest, {recursive: true});

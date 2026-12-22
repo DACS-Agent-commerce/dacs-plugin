@@ -14,7 +14,7 @@ import { createWordingMatcher, hasValidTextConfig, ISSUE_RULE_ID, REPORT_RULE_ID
 import { hasValidSecretConfig, SECRET_RULE_ID, scanSecrets, secretScanIdentity } from './secret-scan.mjs';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
-const GATE_SOURCES = ['scripts/lib/choice.mjs', 'scripts/lib/run-bounded.mjs', ...['check-report', 'classify', 'gate', 'history', 'history-secrets', 'objects', 'redact', 'rules-address', 'rules-eval', 'rules-eval-child', 'rules-files', 'rules-private', 'rules-text', 'secret-scan'].map((name) => `scripts/public-gate/${name}.mjs`)];
+const GATE_SOURCES = ['scripts/ci/checker-report.mjs', 'scripts/lib/choice.mjs', 'scripts/lib/run-bounded.mjs', ...['check-report', 'classify', 'gate', 'history', 'history-secrets', 'objects', 'redact', 'rules-address', 'rules-eval', 'rules-eval-child', 'rules-files', 'rules-private', 'rules-text', 'secret-scan'].map((name) => `scripts/public-gate/${name}.mjs`)];
 const LIMIT_NAMES = ['maxTreeObjects', 'maxBlobBytes', 'maxTotalBlobBytes', 'maxListingBytes', 'maxPrivateListBytes', 'maxPrivateEntries', 'maxWordingListBytes', 'maxWordingEntries', 'maxReportEntries', 'maxHistoryCommits', 'maxHistoryOccurrences', 'gitDeadlineMs', 'scanDeadlineMs', 'secretScanDeadlineMs', 'secretScanOutputBytes', 'maxScanReportBytes', 'maxEvalUnitBytes', 'maxEvalBatchBytes', 'evalDeadlineMs', 'maxEvalOutputBytes'];
 const SCOPES = ['generic', 'complete'];
 const FLAGS = ['--repo', '--commit', '--scope', '--private-list', '--wording-list', '--private-evidence', '--expected-root', '--out', '--gitleaks', '--gitleaks-sha256'];

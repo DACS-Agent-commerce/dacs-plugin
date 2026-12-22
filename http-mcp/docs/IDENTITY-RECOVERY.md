@@ -62,7 +62,7 @@ actions blocked until readback shows the change, and are never called
 rejected:
 
 * the embedded wallet's `outcome_unknown` (the broadcast may have reached the
-  node) and `broadcast_rejected` (it was sent and the node refused it);
+  node), and `broadcast_rejected` from an earlier version of that wallet;
 * catch-all errors (`internal_error`, `wallet_error`) and any other or missing
   code, thrown provider errors, timeouts, closed windows and unrecognized
   responses;

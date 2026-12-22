@@ -169,7 +169,7 @@
   },
   {
     "file": "test/embedded-wallet-transaction.test.mjs",
-    "test": "purchase: a refused broadcast is broadcast_rejected; a lost answer is outcome_unknown, never retried, and readback still settles it",
+    "test": "purchase: a refused broadcast and a lost answer are outcome_unknown, never retried, and readback still settles it",
     "reason": "Drives a purchase or a listing verification on the loopback fixtures; createApp builds only the SDK purchases off composition, so the step refuses (sdk_purchases_off, or get_listing not_configured). Card P55a ports or retires this test.",
     "class": "main-defect",
     "expect": "{\"error\":\"sdk_purchases_off\",\"message\":\"Purchases are not enabled on this server.\",\"raw\":{\"content\":[{\"type\":\"text\",\"text\":\"{\\\"error\\\":\\\"sdk_purchases_off\\\",\\\"message\\\":\\\"Purchases are not enabled on this server.\\\"}\"}],\"isError\":true}}\n+ actual - expected\n\n+ undefined\n- 'awaiting_approval'\n"
