@@ -6,17 +6,15 @@ const source = new URL('../../src/chain-reader.mjs', import.meta.url);
 const rpcUrl = 'https://rpc.invalid/node';
 const address = '0x' + 'Ab'.repeat(32);
 const locator = 'stor-' + 'a'.repeat(40);
-const storage = 'getStorageProgram';
-const nonce = 'getAddressNonce';
+const storage = 'getStorageProgram', nonce = 'getAddressNonce';
 const reply = (response, result = 200) => Response.json({ result, response });
 const refused = message => ({ name: 'Error', message });
 let api, calls, admissions;
 beforeEach(async () => {
-  api = await import(source);
   calls = [];
   admissions = 0;
+  api = await import(source);
 });
-
 function reader(answer, options = {}) {
   const admission = { async admit() { admissions++; return true; } };
   async function fetchImpl(url, request) {
@@ -25,7 +23,6 @@ function reader(answer, options = {}) {
   }
   return api.createChainReader({ admission, rpcUrl, fetchImpl, ...options });
 }
-
 afterEach(() => {
   const ids = new Set();
   for (const { url, method, headers, body, signal, redirect, cache } of calls) {
@@ -41,7 +38,6 @@ afterEach(() => {
   }
   assert.equal(ids.size, calls.length);
 });
-
 function checkCall(message, data) {
   assert.equal(calls.length, 1);
   const body = JSON.parse(calls[0].body);
@@ -71,7 +67,7 @@ test('storageRead returns null for a missing program and refuses a private one',
   assert.deepEqual([admissions, calls.length], [4, 4]);
 });
 
-test('addressInfo reads the exact nonce with getAddressNonce and refuses a balance-only or malformed answer', async () => {
+test('addressInfo reads the exact nonce with getAddressNonce and refuses a balance-only or malformed answer', async t => {
   let response = 7;
   const chain = reader(message => reply(message === 'getAddressInfo' ? { balance: '1' } : response));
   for (const bad of [null, [address], address.slice(2), address.slice(1), address.slice(0, -1), address + 'a', '0x' + 'g'.repeat(64)])
@@ -86,6 +82,10 @@ test('addressInfo reads the exact nonce with getAddressNonce and refuses a balan
   for (response of [-1, 1.5, '7', 'abc', Number.MAX_SAFE_INTEGER + 1, null, undefined, {}, { balance: '1' }, { nonce: '7' }])
     await assert.rejects(chain.addressInfo(address), refused('address_info_malformed'));
   await assert.rejects(reader(() => reply(7, 403)).addressInfo(address), refused('address_info_failed'));
+  const parse = JSON.parse;
+  t.mock.method(JSON, 'parse', text => parse(text, (key, value) => key === 'response' ? Object.create(value) : value));
+  response = { nonce: 7 };
+  await assert.rejects(chain.addressInfo(address), refused('address_info_malformed'));
   assert.ok(calls.every(call => JSON.parse(call.body).params[0].message === nonce));
 });
 
@@ -98,8 +98,7 @@ test('every read waits for testnet admission and makes no fetch when admission r
     const reads = [chain.addressInfo(address), chain.storageRead(locator)];
     await Promise.resolve();
     assert.equal(calls.length, 0);
-    if (value === failure) gate.reject(failure);
-    else gate.resolve(value);
+    if (value === failure) gate.reject(failure); else gate.resolve(value);
     if (value === true) await Promise.all(reads);
     else for (const read of reads) await assert.rejects(read, value === failure ? error => error === failure : refused(failure.message));
   }
@@ -119,8 +118,7 @@ test('the reader accepts only a canonical https RPC URL and reads nothing from t
     assert.equal(await reader(() => reply(null)).storageRead(locator), null);
     checkCall(storage, { storageAddress: locator });
   } finally {
-    if (previous === undefined) delete process.env.DEMOS_RPC_URL;
-    else process.env.DEMOS_RPC_URL = previous;
+    if (previous === undefined) delete process.env.DEMOS_RPC_URL; else process.env.DEMOS_RPC_URL = previous;
   }
 });
 
@@ -150,12 +148,13 @@ test('one ten-second deadline covers headers and body and cancels a stalled body
     assert.equal(cancel.mock.callCount(), 1);
   }
   assert.equal(await reader(() => reply(null)).storageRead(locator), null);
+  t.mock.timers.tick(10_000);
+  assert.equal(calls.at(-1).signal.aborted, false);
   assert.deepEqual([admissions, calls.length], [3, 3]);
 });
 
 test('a one-mebibyte body passes and one byte more is refused before decoding', async t => {
-  const size = 1_048_576;
-  const bytes = Buffer.from('{"result":200}'.padEnd(size));
+  const size = 1_048_576, bytes = Buffer.from('{"result":200}'.padEnd(size));
   assert.equal(await reader(() => new Response(bytes)).storageRead(locator), null);
   const decode = t.mock.method(TextDecoder.prototype, 'decode');
   for (const declared of [true, false]) {
@@ -172,7 +171,7 @@ test('a one-mebibyte body passes and one byte more is refused before decoding', 
 });
 
 test('redirects, bad statuses and malformed envelopes refuse closed', async () => {
-  for (const status of [301, 404, 500, 200]) {
+  for (const status of [199, 300, 301, 404, 500, 200]) {
     const response = Object.defineProperty(reply(7), 'status', { value: status });
     Object.defineProperty(response, 'redirected', { value: status === 200 });
     await assert.rejects(reader(() => response).addressInfo(address), refused('chain_rpc_status'));
@@ -180,7 +179,8 @@ test('redirects, bad statuses and malformed envelopes refuse closed', async () =
   }
   await assert.rejects(reader(() => { throw Error('node detail'); }).addressInfo(address), refused('chain_rpc_status'));
   const broken = new ReadableStream({ start(controller) { controller.error(Error('node detail')); } });
-  for (const text of [broken, null, 'bad', 'null', '[]', '{}', '{"result":"200"}', '{"result":null}', '{"result":1e999}'])
+  const invalidUtf8 = Buffer.from('{"result":200,"response":7,"extra":"\xff"}', 'latin1');
+  for (const text of [invalidUtf8, broken, null, 'bad', 'null', '[]', '{}', '{"result":"200"}', '{"result":null}', '{"result":1e999}'])
     await assert.rejects(reader(() => new Response(text)).addressInfo(address), refused('chain_rpc_malformed'));
   assert.equal((await reader(() => Response.json({ result: 200, response: 7 }, { status: 201 })).addressInfo(address)).nonce, 7);
 });

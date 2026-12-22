@@ -50,7 +50,7 @@ export function createChainReader({ admission, rpcUrl, fetchImpl, timeoutMs = 10
       if (typeof address !== 'string' || !/^0x[\da-fA-F]{64}$/.test(address)) throw Error('address_invalid');
       const { result, response } = await post('getAddressNonce', { address });
       if (result !== 200) throw Error('address_info_failed');
-      const nonce = typeof response === 'number' ? response : Object.getOwnPropertyDescriptor(response ?? {}, 'nonce')?.value;
+      const nonce = response != null && Object.hasOwn(response, 'nonce') ? response.nonce : response;
       if (!Number.isSafeInteger(nonce) || nonce < 0) throw Error('address_info_malformed');
       return Object.freeze({ address, nonce });
     },
