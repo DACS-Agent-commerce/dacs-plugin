@@ -224,7 +224,8 @@ test('a valid bare signature cannot verify a retained transaction with an unread
   const { readFile } = await import('node:fs/promises');
   const { createHash, generateKeyPairSync, sign } = await import('node:crypto');
   const file = new URL('../../public/portal/embedded-wallet/sdk-provider.mjs', import.meta.url);
-  const body = (await readFile(file, 'utf8')).replaceAll("from './", "from '" + new URL('.', file).href) + '\nexport { anchorSignatureMatches };';
+  const body = (await readFile(file, 'utf8')).replaceAll("from './", "from '" + new URL('.', file).href)
+    .replaceAll("from '../", "from '" + new URL('..', file).href) + '\nexport { anchorSignatureMatches };';
   const { anchorSignatureMatches } = await import('data:text/javascript;base64,' + Buffer.from(body).toString('base64'));
   const pair = generateKeyPairSync('ed25519');
   const address = '0x' + Buffer.from(pair.publicKey.export({ format: 'jwk' }).x, 'base64url').toString('hex');

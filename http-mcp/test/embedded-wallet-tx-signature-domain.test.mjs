@@ -195,6 +195,16 @@ test('CREATE can reach signing on the same RPC’s cached fork answer after a fa
   assert.deepEqual([reads, signCalls], [2, 2]);
 });
 
+test('CREATE: a signature made without asking the node for its signing rules is refused, though the bytes would match', async (t) => {
+  class NeverAsks extends Demos {
+    async _isPostForkCached() { return true; }
+    async _chainIdCached() { return 7; }
+    async _isSignatureDomainActiveCached() { return false; }
+  }
+  const w = await createSession(t, { DemosCtor: NeverAsks, domain: { active: false, chainId: 7 } });
+  refusedBeforeAnyEffect(w, await sendCreate(w));
+});
+
 test('CREATE verifies the signing answer but refuses a fork change before confirmation', async (t) => {
   let original;
   const domain = { active: false, chainId: 7 };

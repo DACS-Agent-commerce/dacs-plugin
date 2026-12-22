@@ -96,6 +96,7 @@ function payment(amount = 2) {
   const edit = (operation, account, value, type = 'balance') =>
     ({ type, operation, account, amount: value, txhash: '', isRollback: false });
   content.from_ed25519_address = wallet;
+  content.reference_block = 41;
   content.gcr_edits = [edit('remove', wallet, amount), edit('add', to, amount),
     edit('remove', wallet, typeof amount === 'string' ? '1000000000' : 1), edit('add', wallet, 1, 'nonce')];
   content.transaction_fee.network_fee = 1;
@@ -110,6 +111,71 @@ function changed(input, change) {
   rehash(copy.transaction);
   return copy;
 }
+
+// A native send signed by the bundled SDK itself; only the node's answers are stand-ins.
+async function signedPayment(postFork) {
+  class Wallet extends Demos {
+    async connect(url) { this.rpc_url = url; }
+    async nodeCall(name) {
+      if (name === 'getAddressNonce') return 2;
+      if (name === 'getLastBlockNumber') return 41;
+      if (name === 'getNetworkParameters') return { networkFee: 1, rpcFee: 2 };
+      assert.equal(name, 'getNetworkInfo');
+      return { chainId: 7, forks: { osDenomination: { activated: postFork }, signatureDomain: { activated: false } } };
+    }
+  }
+  const demos = new Wallet();
+  await demos.connect('http://127.0.0.1/');
+  await demos.connectWallet(demos.newMnemonic(), { algorithm: 'ed25519' });
+  const wallet = demos.getAddress(), to = OTHER_WALLET, amount = postFork ? '2000000000' : 2;
+  const unsigned = { content: { type: 'native', from: wallet, to, amount, nonce: 3, timestamp: START,
+    data: ['native', { nativeOperation: 'send', args: [to, amount] }],
+    transaction_fee: { network_fee: 0, rpc_fee: 0, additional_fee: 0, rpc_address: null } },
+  signature: null, hash: '', status: '', blockNumber: null };
+  const payload = JSON.stringify(unsigned);
+  const transaction = await demos.sign(structuredClone(unsigned), { nonce: 3 });
+  return { transaction, payload, expectedNonce: 3, wallet, feeCeilingOs };
+}
+
+const recordHeight = (input, height) => {
+  const field = Object.hasOwn(input, 'payload') ? 'payload' : 'requestBytes', stored = JSON.parse(input[field]);
+  (stored.transaction ?? stored).content.reference_block = height;
+  return { ...input, [field]: field === 'payload' ? JSON.stringify(stored) : canonicalize(stored) };
+};
+
+// The one rule for the block height the SDK signs, for payments and CREATEs alike.
+function checkHeight(compare, input) {
+  const height = input.transaction.content.reference_block;
+  assert.ok(Number.isSafeInteger(height) && height > 0);
+  assert.deepEqual(compare(input), ok, 'the SDK signed this height; the retained request names none');
+  assert.deepEqual(compare(changed(input, (c) => { c.reference_block = 0; })), ok);
+  assert.deepEqual(compare(changed(input, (c) => { delete c.reference_block; })), mismatch);
+  for (const value of [-1, 0.5, String(height), Number.MAX_SAFE_INTEGER + 1, null, undefined, true, [height]]) {
+    assert.deepEqual(compare(changed(input, (c) => { c.reference_block = value; })), mismatch, String(value));
+  }
+  for (const name of ['referenceBlock', 'expiry_block', 'chainId']) {
+    assert.deepEqual(compare(changed(input, (c) => { c[name] = height; })), mismatch, name);
+  }
+  assert.deepEqual(compare(recordHeight(input, height)), ok);
+  for (const other of [height + 1, height - 1, String(height), null]) {
+    assert.deepEqual(compare(recordHeight(input, other)), mismatch, String(other));
+  }
+  assert.deepEqual(compare(changed(recordHeight(input, height), (c) => { delete c.reference_block; })), mismatch);
+  const altered = structuredClone(input.transaction);
+  altered.content.reference_block++;
+  for (const body of [confirm(altered), broadcast(altered)]) assert.deepEqual(relay.readSignedTransaction({ body }), badTransaction);
+}
+
+test('payment and CREATE comparisons require the block height the SDK really signed and refuse any other form of it', async (t) => {
+  for (const postFork of [true, false]) {
+    const paid = await signedPayment(postFork);
+    assert.equal(paid.transaction.content.reference_block, 41);
+    acceptedForms(paid.transaction);
+    checkHeight(relay.comparePayment, paid);
+    const created = await acceptedCreate(t, postFork);
+    for (const input of [created, agreementCreate(created)]) checkHeight(relay.compareCreate, input);
+  }
+});
 
 test('payment comparison accepts the retained payload with only the permitted additions and refuses any other change', () => {
   assert.deepEqual(relay.checkTransfer({ transfer, coordinate }), ok);
@@ -296,7 +362,7 @@ test('create comparison accepts retained Agreement bytes and refuses unrelated r
   }
 });
 
-test('neither anchor nor Agreement CREATE permits a thirteenth null custom_charges member', async (t) => {
+test('neither anchor nor Agreement CREATE permits a fourteenth null custom_charges member', async (t) => {
   for (const postFork of [true, false]) {
     const anchor = await acceptedCreate(t, postFork);
     for (const input of [anchor, agreementCreate(anchor)]) {

@@ -4,8 +4,6 @@
 import { boundedJson } from './bounded-http.mjs';
 import { TP1_IDENTITY_RECORD, TP1_IDENTITY_RECORD_DIGEST } from '../tp1-identity-record.mjs';
 
-export { TP1_IDENTITY_RECORD };
-
 export const TP1_TRANSPORT_PROFILE = 'testnet-tp1';
 export const TP1_EVIDENCE_MODE = 'testnet-tp1-pinned';
 export const TP1_AUTHORITY_PATH = '/portal/api/tp1/authority';

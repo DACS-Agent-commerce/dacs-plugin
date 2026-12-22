@@ -58,13 +58,14 @@
 //    integration remain held. Existing Listing validation is unchanged.
 
 import { txSignatureText } from './tx-signature.mjs';
-import { TP1_EVIDENCE_MODE, TP1_IDENTITY_RECORD, TP1_TRANSPORT_PROFILE, Tp1PinError, createTp1Pin, readTp1Transport } from './tp1-pin.mjs';
+import { TP1_EVIDENCE_MODE, TP1_TRANSPORT_PROFILE, Tp1PinError, createTp1Pin, readTp1Transport } from './tp1-pin.mjs';
 import { canonicalValue, sha256Hex as sha256HexOfText } from './canonical-value.mjs';
 import { createInnerSigner } from './inner-signer.mjs';
 import { createSessionBoundary, connectionDigest } from './session-boundary.mjs';
 import { createStopStateReader } from './stop-state.mjs';
 import { EffectBoundaryRefusal, refuse } from './wallet-fence.mjs';
 import { boundedJson } from './bounded-http.mjs';
+import { TP1_IDENTITY_RECORD } from '../tp1-identity-record.mjs';
 
 const ADDRESS = /^0x[0-9a-f]{64}$/;
 const SIGNATURE_HEX = /^(0x)?[0-9a-f]{128}$/;
@@ -916,19 +917,29 @@ function anchorContentMatches(c, plan, debit, address, postFork, txHash = '') {
 // does not say which, or that gives no safe chain id when active, selects
 // nothing (null): no signature verifies. There is no second form to fall back to.
 
+const establishesSigningRules = (answer) => typeof answer?.forks?.osDenomination?.activated === 'boolean' && txSignatureText(answer, '') !== null;
+
 // Demos.sign reads the node's network answer several times; this makes it read
-// once, and hands that one answer back for the check of what it signed.
+// once, and hands that one answer back for the check of what it signed. An SDK
+// that signs without asking gets no answer, so its signature matches nothing.
+// With `onAnswer` the inner signer refuses before the key is used unless the
+// SDK read an answer that sets the rules; without it that is checked here first.
 async function signWithNetworkAnswer(demos, tx, options, onAnswer) {
   const own = Object.hasOwn(demos, 'getNetworkInfo'), original = demos.getNetworkInfo;
-  let read;
-  demos.getNetworkInfo = () => (read ??= Promise.resolve().then(() => original.call(demos)).catch(() => null)
-    .then(answer => { onAnswer?.(answer); return answer; }));
+  let read, asked;
+  const readOnce = () => (read ??= Promise.resolve().then(() => original.call(demos)).catch(() => null));
+  demos.getNetworkInfo = async () => {
+    const answer = await readOnce();
+    asked = answer;
+    if (establishesSigningRules(answer)) onAnswer?.(answer);
+    return answer;
+  };
   try {
-    const answer = await demos.getNetworkInfo();
-    if (typeof answer?.forks?.osDenomination?.activated !== 'boolean' || txSignatureText(answer, '') === null) {
+    if (!onAnswer && !establishesSigningRules(await readOnce())) {
       throw new EmbeddedWalletError('payload_mismatch', 'the node did not establish the signing rules; nothing was signed or sent');
     }
-    return { signed: await demos.sign(tx, options), answer };
+    const signed = await demos.sign(tx, options);
+    return { signed, answer: asked };
   } finally {
     if (own) demos.getNetworkInfo = original; else delete demos.getNetworkInfo;
   }
@@ -1369,7 +1380,7 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
         } });
     }
     try {
-      return await signWithNetworkAnswer(demos, tx, { nonce }, answer => { network = answer; });
+      return await signWithNetworkAnswer(demos, tx, { nonce }, pin && (answer => { network = answer; }));
     } catch (error) {
       stillCurrent(started);
       if (error instanceof EffectBoundaryRefusal || error instanceof EmbeddedWalletError) throw error;
