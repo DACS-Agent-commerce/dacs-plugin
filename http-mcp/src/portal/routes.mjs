@@ -100,6 +100,7 @@ export function linkToken(secret, accountId, expires, nonce) {
 // handoff token authenticates, else null. The routes that read the purchase through the passive reader before any
 // action (recheck and the Start routes) answer it first.
 export function createPortalRouter({ config, db, authServer, accounts, challenges, purchases, identityActions, sellerIdentities, linkSecret, logger, authenticateProbeBearer, chain, fetchImpl = globalThis.fetch, now = () => Date.now(), offlineAgreementBroker = null, timeline = createPurchaseStepLog({ logger }), relayAccess = null, createDelivery = null,
+  nativeTransportFor = null, nativeProfile = null, signedAdmission = null, signedTransport = null,
   startIntents = config.intentApproval === 'on' ? createStartIntents({ purchases, accounts, chain, now }) : null, startupRefusal = null }) {
   const router = express.Router();
   const purchasePoll=createPurchasePoll(),signTimes=new Map();
@@ -128,7 +129,8 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
   router.use('/portal/assets', express.static(PUBLIC_DIR, { index: false, fallthrough: false, maxAge: 0 }));
   if (config.showcaseWalkthrough === 'on') router.use('/portal/showcase', express.static(SHOWCASE_DIR, { index: 'index.html', fallthrough: true, maxAge: 0 }));
   // Embedded wallet profile + simulated-loopback-only SDK RPC relay.
-  router.use(createWalletRpcRouter({ config, fetchImpl, logger, offlineAgreementBroker }));
+  router.use(createWalletRpcRouter({ config, fetchImpl, logger, offlineAgreementBroker,
+    nativeTransportFor, relayAccess, nativeProfile, signedAdmission, signedTransport }));
   if (offlineAgreementBroker) router.use(offlineAgreementBroker.router);
 
   // The report view marks every shell, including the auto-advance purchase shell.
