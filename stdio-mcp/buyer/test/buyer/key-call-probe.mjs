@@ -5,7 +5,6 @@ import {readFileSync, renameSync, writeFileSync} from 'node:fs';
 import {registerHooks} from 'node:module';
 import {routeToFixture} from './fixture-node.mjs';
 
-const STATE = Symbol.for('dacs.test.key-call-probe');
 const BARE_HASH = /^[0-9a-f]{64}$/;
 /** The modules whose key entries are wrapped, by path under the SDK's build folder, with the class each one exports. */
 const TARGETS = {'websdk/demosclass.js': 'Demos', 'encryption/Cryptography.js': 'Cryptography'};
@@ -16,9 +15,9 @@ export function readKeyCallCounts(countsPath) {
   return JSON.parse(readFileSync(countsPath + '.key', 'utf8'));
 }
 
-/** Throw unless this process loaded the probe and both key entries of the wallet SDK went through it. */
+/** Throw unless this process loaded the probe (`globalThis.dacsKeyCallProbe`) and both key entries of the wallet SDK went through it. */
 export function requireKeyCallProbe() {
-  const wrapped = globalThis[STATE]?.wrapped ?? [];
+  const wrapped = globalThis.dacsKeyCallProbe?.wrapped ?? [];
   if (Object.values(TARGETS).some(name => !wrapped.includes(name))) throw new Error('the key probe did not wrap the wallet SDK');
 }
 
@@ -45,7 +44,7 @@ function wrapCryptography(Cryptography, context, count) {
 
 /** Wrap the wallet SDK's key entries before it loads. Throws for another archive or a second install. */
 export function installKeyCallProbe({countsPath, expectedArchiveIntegrity}) {
-  if (globalThis[STATE]) throw new Error('the key probe is already installed');
+  if (globalThis.dacsKeyCallProbe) throw new Error('the key probe is already installed');
   const installed = JSON.parse(readFileSync(lockfile, 'utf8')).packages['node_modules/@kynesyslabs/demosdk'];
   if (installed.integrity !== expectedArchiveIntegrity) throw new Error('the installed wallet SDK is not the expected archive');
   const counts = {artifactSignatures: 0, transactionSignatures: 0, rpcSignatures: 0}, context = new AsyncLocalStorage();
@@ -56,7 +55,7 @@ export function installKeyCallProbe({countsPath, expectedArchiveIntegrity}) {
   };
   const count = kind => { counts[kind]++; save(); };
   const wrapped = [];
-  globalThis[STATE] = {wrapped, wrap(name, value) {
+  globalThis.dacsKeyCallProbe = {wrapped, wrap(name, value) {
     if (name === 'Demos') wrapDemos(value, context);
     else wrapCryptography(value, context, count);
     wrapped.push(name);
@@ -67,7 +66,7 @@ export function installKeyCallProbe({countsPath, expectedArchiveIntegrity}) {
     if (!target) return result;
     const name = TARGETS[target];
     return {...result, source: `${Buffer.from(result.source).toString('utf8')}
-globalThis[Symbol.for('dacs.test.key-call-probe')].wrap('${name}', ${name});`};
+globalThis.dacsKeyCallProbe.wrap('${name}', ${name});`};
   }});
   save();
 }

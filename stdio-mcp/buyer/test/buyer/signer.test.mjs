@@ -62,9 +62,9 @@ const writeElsewhere = (w, owner) => {
   const {id, approval1} = makePurchase();
   return w.journal.updateApprovals(owner, section => addBinding(section, {purchaseId: id, approval: 1, binding: approval1}));
 };
-/** node:fs whose next journal write fails once, at the sync of the new file or of its directory. */
+/** node:fs whose next journal write fails once, at the sync of the new file or of its directory. `onSync` runs during every write. */
 function failingFs() {
-  const paths = new Map(), state = {armed: null, created: 0};
+  const paths = new Map(), state = {armed: null, created: 0, onSync: null};
   return {state, fsImpl: {...fs,
     openSync(path, ...rest) {
       const fd = fs.openSync(path, ...rest);
@@ -73,6 +73,7 @@ function failingFs() {
       return fd;
     },
     fsyncSync(fd) {
+      state.onSync?.();
       if (state.armed !== paths.get(fd)) return fs.fsyncSync(fd);
       state.armed = null;
       throw Object.assign(new Error('EIO'), {code: 'EIO'});
@@ -250,7 +251,7 @@ row('an approval whose expiresAt is missing, NaN, a string, negative or unsafe r
 });
 
 row('approval expiry crossed during the use-intent write, an approval write or the reservation save signs nothing and refuses approval_expired, and a write that does not read back at its own revision is refused', async t => {
-  const w = await createWorld(t), expiresAt = NOW + MINUTE, cross = () => { w.now = expiresAt; };
+  const {state, fsImpl} = failingFs(), w = await createWorld(t, {fsImpl}), expiresAt = NOW + MINUTE, cross = () => { w.now = expiresAt; };
   await everyKind(w, async ({owner, sign}) => {
     w.onUpdate = () => writeElsewhere(w, owner);
     await refuses(w, CONFLICT, sign, {journal: false});
@@ -271,6 +272,23 @@ row('approval expiry crossed during the use-intent write, an approval write or t
     await w.prepare(owner, purchase);
     cross();
     for (const approval of [1, 2]) await refuses(w, 'approval_expired', () => w.step(owner, purchase, approval, assert.fail));
+  });
+  w.reset();
+  // The approval is still valid when the reservation starts and expires while its journal save runs, inside an open step.
+  for (const kind of MESSAGE_KINDS) await w.journal.withLock(async owner => {
+    const purchase = makePurchase({expiresAt}), approval = approvalOf(kind), input = await w.input(purchase, kind);
+    await w.prepare(owner, purchase, {reserve: false});
+    await w.step(owner, purchase, approval, async () => {
+      let saves = 0;
+      state.onSync = () => { if (saves++ === 0) { assert.ok(w.now < expiresAt); cross(); } };
+      await w.prepare(owner, purchase, {approvals: []});
+      state.onSync = null;
+      assert.ok(saves > 0, 'the reservation was saved');
+      await refuses(w, 'approval_expired', () => w.sign(owner, input));
+    }, {stages: []});
+    await refuses(w, 'approval_expired', () => w.step(owner, purchase, approval, assert.fail));
+    assert.deepEqual(w.intents(owner, purchase), []);
+    w.reset();
   });
 });
 
@@ -780,19 +798,34 @@ row('a step under a missing, closed or expired re-approval is refused before it 
 
 row('capacity exhaustion retains completed records and refuses a new approval', async t => {
   const {state, fsImpl} = failingFs(), w = await createWorld(t, {fsImpl}), waiting = makePurchase(), refused = w.add(makePurchase());
+  const fileSize = () => fs.statSync(w.journalFile).size;
   await everyKind(w, async ({owner, purchase, kind, sign}) => {
     await sign();
     await w.guard.closeBinding(owner, {purchaseId: purchase.id, approval: approvalOf(kind)});
   });
-  await w.journal.withLock(owner => w.prepare(owner, waiting));
-  const sizeOf = value => Buffer.byteLength(JSON.stringify(value)), entrySize = sizeOf({[randomUUID()]: walletEntry()}) - 1;
-  await w.journal.read();
-  const full = await w.journal.update(document => {
-    const count = Math.floor((PURCHASE_JOURNAL_MAX_BYTES - sizeOf(document)) / entrySize) - 1;
-    for (let n = 0; n < count; n++) document.entries[randomUUID()] = walletEntry();
+  // With room, a purchase of the same shape is approved, reserved and signed once. Its saves give the sizes used below.
+  const control = makePurchase(), sizes = [fileSize()], controlInput = await w.input(control, 'delegation');
+  await w.journal.withLock(async owner => {
+    await w.prepare(owner, control, {approvals: [1], reserve: false});
+    sizes.push(fileSize());
+    await w.prepare(owner, control, {approvals: []});
+    sizes.push(fileSize());
+    const before = w.effects();
+    await w.step(owner, control, 1, () => w.sign(owner, controlInput));
+    sizes.push(fileSize());
+    const {grants, artifactSignatures} = w.effects();
+    assert.deepEqual([grants, artifactSignatures], [before.grants + 1, before.artifactSignatures + 1]);
   });
-  const room = PURCHASE_JOURNAL_MAX_BYTES - sizeOf(full);
-  assert.ok(room >= 0 && room < sizeOf(refused.approval1), 'the journal fits and one more approval does not');
+  const [binding, reservation, intent] = [1, 2, 3].map(n => sizes[n] - sizes[n - 1]);
+  await w.reopen();
+  await w.journal.withLock(owner => assert.deepEqual(w.intents(owner, control), ['1:delegation']));
+  // Fill the file until one approval and its reservation still fit, and the first use of that approval does not.
+  const sizeOf = value => Buffer.byteLength(JSON.stringify(value)), entrySize = sizeOf({[randomUUID()]: walletEntry()}) - 1;
+  const spare = 64, count = Math.floor((PURCHASE_JOURNAL_MAX_BYTES - fileSize() - binding - reservation - spare) / entrySize);
+  await w.journal.update(document => { for (let n = 0; n < count; n++) document.entries[randomUUID()] = walletEntry(); });
+  await w.journal.withLock(owner => w.prepare(owner, waiting, {approvals: [1]}));
+  const full = await w.journal.read(), room = PURCHASE_JOURNAL_MAX_BYTES - fileSize();
+  assert.ok(room >= 0 && room < Math.min(binding, intent), 'the approval fits, and neither its first use nor one more approval does');
   const tooLarge = error => {
     assert.deepEqual([error.message, error.code, error.cause],
       ['purchase journal update larger than 1048576 bytes', 'purchase_journal_invalid', undefined]);
@@ -804,6 +837,7 @@ row('capacity exhaustion retains completed records and refuses a new approval', 
     await w.journal.withLock(async owner => {
       await assert.rejects(w.guard.recordApproval1(owner, refused.approval1), tooLarge);
       await assert.rejects(w.step(owner, waiting, 1, () => w.sign(owner, input)), tooLarge);
+      assert.deepEqual(w.intents(owner, waiting), []);
       assert.deepEqual(w.section(owner), {approvals: full.approvals, useIntents: full.useIntents});
     });
     assert.deepEqual({...w.effects(), created: state.created}, start);
@@ -833,6 +867,13 @@ row('the first wallet message is signed only when it rebuilds from the saved pur
       for (const side of ['material', 'saved']) await refused({[side]: true, path: at(path), value});
     const expired = operation => { for (const part of ['scope', 'proofPayload']) put(operation, at(part + '.expiresAt'), NOW); rebuildSaved(operation); };
     await refused({material: expired, saved: expired});
+    // Both sides agree and the message matches here, so only the exact shape of the kept request can refuse.
+    const textExpiry = operation => {
+      for (const part of ['scope', 'proofPayload']) put(operation, at(part + '.expiresAt'), String(NOW + 30 * MINUTE));
+      rebuildSaved(operation);
+    };
+    const extraMember = operation => { put(operation, at('proofPayload.note'), 'extra'); rebuildSaved(operation); };
+    for (const change of [textExpiry, extraMember]) await refused({material: change, saved: change});
     for (const [path, value] of [['requestId', 'other'], ['scope.agreementHash', 'a'.repeat(64)], ['scope.expiresAt', NOW + 31 * MINUTE]])
       await refused({material: true, saved: true, path: at(path), value});
     for (const change of [operation => put(operation, at('proofPayload.scopeHash'), 'a'.repeat(64)), operation => { delete operation.state.protocol.sessionBegin; },
@@ -935,7 +976,8 @@ row('an approval proof with a changed amount is refused with no signature', t =>
 ]));
 
 row('an approval proof with a changed seller is refused with no signature', t => refusesProof(t, [
-  shown('seller', OTHER_CLAIM), shown('payee', OTHER_PAYEE), shown('operation', 'other'), shown('listing', 'approved-identity@v2'),
+  shown('seller', OTHER_CLAIM), shown('payee', OTHER_PAYEE), shown('operation', 'other'),
+  ({approval1: {listingPin}, approval2}) => { approval2.challenge.binding.listing = `${listingPin.listingId}@v${listingPin.version + 1}`; },
   shown('listing-hash', 'a'.repeat(64)), shown('terms-hash', 'a'.repeat(64)),
   ({approval2}) => { approval2.challenge.purpose = 'other'; }, ({approval2}) => { approval2.challenge.address = OTHER_PAYEE; },
   ({approval2}) => { approval2.challenge.expiresAt = new Date(NOW).toISOString(); },
@@ -952,14 +994,18 @@ row('a second use of an approval proof is refused with no signature', async t =>
   await inStep(w, 2, async ({owner}) => {
     await w.guard.expect(owner, input);
     const {message} = input.walletRequest;
-    const answers = await Promise.allSettled([w.approve(input.walletRequest), w.approve({...input.walletRequest})]);
-    assert.deepEqual(answers.map(({status}) => status).sort(), ['fulfilled', 'rejected']);
+    // Two wallet requests wait together. The second observes the network after the first, finds the use saved and never reaches the key.
+    const ask = () => w.session.wallet.request({method: 'sign', params: [message]});
+    const answers = await Promise.allSettled([ask(), ask()]);
+    assert.equal(answers.filter(({status, value}) => status === 'fulfilled' && value.success === true).length, 1);
+    assert.equal(w.refusal.code, CONFLICT);
+    assert.equal(w.artifacts(), start + 1, 'the key signs once');
     await refuses(w, SPENT, () => w.request(message));
     for (const repeat of [input, other, malformed]) await refuses(w, SPENT, () => w.guard.expect(owner, repeat));
   }, {purchase});
   const again = {purchase: makePurchase()}, proof = await w.input(again.purchase, 'approval-proof');
   await inStep(w, 2, async ({owner}) => { await w.sign(owner, proof); await refuses(w, SPENT, () => w.sign(owner, proof)); }, again);
-  assert.equal(w.artifacts(), start + 1);
+  assert.equal(w.artifacts(), start + 2);
   for (let round = 0; round < 2; round++) {
     await w.journal.withLock(owner => w.step(owner, purchase, 2, () => refuses(w, SPENT, () => sign(owner))));
     await w.reopen();
