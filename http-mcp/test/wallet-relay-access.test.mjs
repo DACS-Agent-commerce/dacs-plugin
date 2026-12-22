@@ -1,30 +1,32 @@
 // The native wallet relay admits only the wallet bound to a live purchase handoff, through a capability minted
-// with the handoff and presented in the x-dacs-relay-access header. The relay runs over the client's own held
-// transport facade. The node answers only network info. Readback uses the retained record.
+// with the handoff. The mounted route uses keyless views. Direct fixtures exercise the header and body checks.
+import './helpers/purchase-admission-hook.mjs';
+import { setAdmission } from './helpers/purchase-admission-double.mjs';
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { openDatabase } from '../src/store/database.mjs';
-import { RELAY_LIVE_LIMIT, RELAY_PHASES, RelayAccessError, createRelayAccess } from '../src/wallet/relay-access.mjs';
-import { databaseRows } from './helpers/database-rows.mjs';
-import { assertForwarded, BINDING_PATH, BUYER, HOUR, OTHER_WALLET, RPC_PATH, START, TX_HASH, nodeRead, openHeldTransport, readback, release, seedPurchase, startRelay, testClock } from './helpers/relay-world.mjs';
-import { purchaseOperation, purchaseService, startPortal } from './helpers/portal-world.mjs';
 
-let held;
+const client = await import('@kynesyslabs/dacs-client');
+const { createPortalRouter } = await import('../src/portal/routes.mjs');
+const { openDatabase } = await import('../src/store/database.mjs');
+const { RELAY_LIVE_LIMIT, RELAY_PHASES, RelayAccessError, createRelayAccess } = await import('../src/wallet/relay-access.mjs');
+const { databaseRows } = await import('./helpers/database-rows.mjs');
+const { mountedRelay, retainCreate, signedCreate, BINDING_PATH, BUYER, HOUR, OTHER_WALLET, RPC_PATH, START, TX_HASH, nodeRead, openHeldTransport, readback, release, seedPurchase, startRelay, testClock } = await import('./helpers/relay-world.mjs');
+const { purchaseOperation, purchaseService, startPortal } = await import('./helpers/portal-world.mjs');
+
+let held, fixture;
 before(async () => { held = await openHeldTransport(); });
 after(async () => { await held.close(); });
 
-async function relayWorld(t, { purchases = [{ operationId: 'op-relay' }], wrapAccess = (access) => access } = {}) {
+async function relayWorld(t, { purchases = [{ operationId: 'op-relay' }] } = {}) {
   const db = openDatabase(':memory:');
   for (const purchase of purchases) seedPurchase(db, purchase);
   const clock = testClock();
   const access = createRelayAccess({ db, now: clock.now });
-  const relay = await startRelay({ db, transport: held.transport, clock, relayAccess: wrapAccess(access) });
+  const relay = await startRelay({ db, transport: held.transport, clock, relayAccess: access });
   const sentBefore = held.nodeRequests.length;
   t.after(async () => { await relay.close(); db.close(); });
   return {
@@ -36,30 +38,43 @@ async function relayWorld(t, { purchases = [{ operationId: 'op-relay' }], wrapAc
 
 // What each answer shows about how far the call went.
 const refusedByRelay = (answer) => answer.status === 403 && answer.body?.error === 'relay_access_denied';
-const readFromRetainedRecord = (answer) => answer.status === 500 && answer.body?.error === 'not_issued';
-const reachedTransport = answer => readFromRetainedRecord(answer) || answer.status === 200 || answer.body?.error === 'network_binding_unavailable';
+const readFromRetainedRecord = answer => answer.status === 200 && answer.body.hash === fixture.stage.hash && answer.body.noResend;
+
+async function bound(t) {
+  fixture ??= await signedCreate();
+  const admitted = [], selected = [];
+  const routerFactories = { portal(options) {
+    return createPortalRouter({ ...options,
+      relayAccess: { ...options.relayAccess, admit(input) { admitted.push(input.phase); return options.relayAccess.admit(input); } },
+      nativeTransportFor(...args) { selected.push(args[0].operationId); return options.nativeTransportFor(...args); } });
+  } };
+  const w = await mountedRelay(t, { appOptions: { routerFactories,
+    purchaseClientNamespace: { ...client, createPurchaseService: () => ({ prepare() {} }) } } });
+  const capability = w.purchase('op-relay', fixture.wallet);
+  await w.bind('op-relay');
+  await retainCreate(w.h, 'op-relay', fixture);
+  const checks = [];
+  const delivery = w.sdk().delivery, verify = delivery.hasReadbackHash;
+  delivery.hasReadbackHash = input => { checks.push(input.hash); return verify(input); };
+  w.node.reads.length = 0;
+  return { ...w, admitted, selected, checks, capability, body: { phase: 'readback', address: fixture.wallet, hash: fixture.stage.hash } };
+}
 const settles = () => new Promise((resolve) => setImmediate(resolve));
 async function until(condition) {
   for (let turn = 0; turn < 1000 && !condition(); turn += 1) await settles();
   assert.ok(condition(), 'the awaited state was not reached');
 }
 
-async function assertExpired(relay, path, body, capability) {
-  const rows = databaseRows(relay.db), sent = held.nodeRequests.length;
-  const answer = await relay.post(path, body, capability);
-  assert.ok(refusedByRelay(answer));
-  assert.equal(answer.body.cause, undefined);
-  assert.equal(databaseRows(relay.db), rows);
-  assert.equal(held.nodeRequests.length, sent);
-}
-
 test("a relay call carrying a live capability for the purchase's bound wallet is forwarded once to the client's native transport", async (t) => {
-  const w = await relayWorld(t);
-  const capability = w.mint();
-  await assertForwarded(held, w.relay, capability, BINDING_PATH, readback());
-  await assertForwarded(held, w.relay, capability, BINDING_PATH, release());
-  await assertForwarded(held, w.relay, capability, RPC_PATH, nodeRead);
-  assert.equal(w.nodeRequestsSent(), 1);
+  const w = await bound(t);
+  const rows = databaseRows(w.h.app.db);
+  assert.ok(readFromRetainedRecord(await w.post(BINDING_PATH, w.body, w.capability)));
+  assert.equal(databaseRows(w.h.app.db), rows);
+  assert.ok(refusedByRelay(await w.post(BINDING_PATH, release(fixture.wallet), w.capability)));
+  assert.equal((await w.post(RPC_PATH, nodeRead, w.capability)).status, 200);
+  assert.equal(w.selected.length, 2);
+  assert.equal(w.node.reads.filter(name => name === 'getNetworkInfo').length, 2);
+  assert.deepEqual(w.checks, [w.body.hash, w.body.hash]);
 });
 
 test("a relay call with no capability, an unknown one or another purchase's capability is refused relay_access_denied and forwards nothing", async (t) => {
@@ -83,17 +98,13 @@ test("a relay call with no capability, an unknown one or another purchase's capa
 });
 
 test('a capability past its handoff expiry is refused, and readback with it answers only from the retained record', async (t) => {
-  const w = await relayWorld(t);
-  const capability = w.mint();
-  w.clock.at = START + HOUR;
-  await assertExpired(w.relay, RPC_PATH, nodeRead, capability);
-  await assertExpired(w.relay, BINDING_PATH, { phase: 'bind', address: BUYER }, capability);
-  // Readback goes to the transport's passive retained-record read.
-  await assertForwarded(held, w.relay, capability, BINDING_PATH, readback());
-  // Releasing a lease never signs or resends, so it still reaches the transport.
-  await assertForwarded(held, w.relay, capability, BINDING_PATH, release());
-  assert.throws(() => w.mint(), RelayAccessError, 'a handoff past its expiry gets no capability');
-  assert.equal(w.nodeRequestsSent(), 0);
+  const w = await bound(t);
+  w.clock.at += HOUR;
+  assert.ok(refusedByRelay(await w.post(RPC_PATH, nodeRead, w.capability)));
+  for (const phase of ['bind', 'release']) assert.ok(refusedByRelay(await w.post(BINDING_PATH, { phase, address: fixture.wallet }, w.capability)));
+  assert.equal(w.selected.length, 0);
+  assert.ok(readFromRetainedRecord(await w.post(BINDING_PATH, w.body, w.capability)));
+  assert.throws(() => w.mint('op-relay', RELAY_PHASES), RelayAccessError);
 });
 
 test("a relay body naming a wallet other than the capability's wallet is refused before the transport is called", async (t) => {
@@ -106,12 +117,9 @@ test("a relay body naming a wallet other than the capability's wallet is refused
 });
 
 test('capabilities are stored hashed and survive restart, and a pre-restart capability works only inside its window', async (t) => {
-  const dir = mkdtempSync(join(tmpdir(), 'relay-restart-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const path = join(dir, 'state.db');
-  const seeded = openDatabase(path);
-  seedPurchase(seeded, { operationId: 'op-relay' });
-  seeded.close();
+  const w = await bound(t);
+  const path = w.h.config.databasePath;
+  w.sdk().relayAccess.revokeOperation('op-relay');
   // Minted by another process, which then exits.
   const mintScript = `
     const { openDatabase } = await import(${JSON.stringify(pathToFileURL(join(import.meta.dirname, '../src/store/database.mjs')).href)});
@@ -122,19 +130,21 @@ test('capabilities are stored hashed and survive restart, and a pre-restart capa
   const minted = JSON.parse(execFileSync(process.execPath, ['--disable-warning=ExperimentalWarning', '--input-type=module', '-e', mintScript], { encoding: 'utf8' }));
   assert.equal(minted.expiresAt, new Date(START + HOUR).toISOString());
 
-  const db = openDatabase(path);
+  const db = w.h.app.db;
   const rows = db.prepare('SELECT * FROM relay_capabilities').all();
   assert.equal(rows.length, 1);
   assert.equal(rows[0].capability_hash, createHash('sha256').update(`dacs-relay-access:${minted.capability}`).digest('hex'));
   assert.doesNotMatch(JSON.stringify(rows), new RegExp(minted.capability), 'the capability itself is never stored');
-  const clock = testClock(START + 1);
-  const relay = await startRelay({ db, transport: held.transport, clock });
-  t.after(async () => { await relay.close(); db.close(); });
-  await assertForwarded(held, relay, minted.capability, RPC_PATH, nodeRead);
-  await assertForwarded(held, relay, minted.capability, BINDING_PATH, readback());
-  clock.at = Date.parse(minted.expiresAt);
-  await assertExpired(relay, RPC_PATH, nodeRead, minted.capability);
-  await assertForwarded(held, relay, minted.capability, BINDING_PATH, readback());
+  setAdmission('held');
+  await w.h.restart();
+  await w.bind('op-relay');
+  w.node.reads.length = 0;
+  const answer = await w.post(RPC_PATH, nodeRead, minted.capability);
+  assert.deepEqual([answer.status, answer.body.error], [409, 'profile_not_admitted']);
+  assert.ok(!w.node.reads.includes('getNetworkInfo'));
+  w.clock.at = Date.parse(minted.expiresAt);
+  assert.ok(refusedByRelay(await w.post(RPC_PATH, nodeRead, minted.capability)));
+  assert.ok(readFromRetainedRecord(await w.post(BINDING_PATH, w.body, minted.capability)));
 });
 
 test('a relay body over 64 KiB is refused before parsing', async (t) => {
@@ -164,24 +174,23 @@ test('the access log and relay logs never contain the capability value', async (
 });
 
 test('two concurrent relay calls on one capability reach the transport in order and never as two broadcasts of the same bytes', async (t) => {
-  const admitted = [];
-  const w = await relayWorld(t, { wrapAccess: (access) => ({ ...access, admit: (request) => { admitted.push(request.phase); return access.admit(request); } }) });
-  const capability = w.mint();
-  // Holding the node connection's fence keeps the first call inside the transport.
-  const fence = await held.owner.acquireConnectionFence();
+  const w = await bound(t);
+  const fence = await w.sdk().owner.acquireConnectionFence();
   const settled = [];
-  const first = w.relay.post(BINDING_PATH, readback(), capability).then((answer) => { settled.push('first'); return answer; });
-  await until(() => admitted.length === 2);
-  const second = w.relay.post(BINDING_PATH, readback(), capability).then((answer) => { settled.push('second'); return answer; });
-  await until(() => admitted.length === 3);
-  for (let turn = 0; turn < 50; turn += 1) await settles();
-  assert.equal(admitted.length, 3, 'the second call waits in the relay, unadmitted for the transport, while the first is inside it');
-  fence.release();
-  assert.ok(readFromRetainedRecord(await first));
-  assert.ok(readFromRetainedRecord(await second));
+  const call = name => w.post(BINDING_PATH, w.body, w.capability).then(answer => { settled.push(name); return answer; });
+  const first = call('first');
+  await until(() => w.checks.length === 1);
+  const initial = w.admitted.length;
+  const second = call('second');
+  try {
+    await until(() => w.admitted.length >= initial + 1);
+    assert.equal(w.admitted.length, initial + 1);
+    assert.equal(w.selected.length, 1);
+  } finally { fence.release(); }
+  for (const result of await Promise.all([first, second])) assert.ok(readFromRetainedRecord(result));
   assert.deepEqual(settled, ['first', 'second']);
-  assert.equal(admitted.length, 4);
-  assert.equal(w.nodeRequestsSent(), 0, 'nothing was broadcast');
+  assert.equal(w.selected.length, 2);
+  assert.deepEqual(w.checks, Array(4).fill(w.body.hash));
 });
 
 test('an upstream failure answers 500 with the outcome-unknown body and never a status the wallet SDK retries', async (t) => {
@@ -192,13 +201,17 @@ test('an upstream failure answers 500 with the outcome-unknown body and never a 
   const relay = await startRelay({ db, transport: closed.transport, clock });
   t.after(async () => { await relay.close(); db.close(); await closed.close(); });
   const capability = relay.relayAccess.mint({ operationId: 'op-relay', phases: RELAY_PHASES }).capability;
-  // The node connection is gone: the transport cannot read, and nothing is retried.
-  closed.owner.close();
+  // A closed SDK view with the process owner still current is an upstream failure.
+  await closed.transport.close();
   const answer = await relay.post(BINDING_PATH, readback(), capability);
   assert.equal(answer.status, 500);
   assert.equal(answer.body.error, 'transport_closed');
   assert.match(answer.body.message, /nothing is retried/);
   assert.equal(closed.nodeRequests.length, 0);
+  const w = await bound(t);
+  w.sdk().owner.close();
+  assert.ok(refusedByRelay(await w.post(BINDING_PATH, w.body, w.capability)));
+  assert.deepEqual(w.node.reads, []);
   for (const body of [readback(), release(), nodeRead]) {
     const path = body === nodeRead ? RPC_PATH : BINDING_PATH;
     assert.ok(![502, 503, 504].includes((await relay.post(path, body, capability)).status));
@@ -238,28 +251,27 @@ test('a repeated handoff recovers relay access for the same live handoff, accoun
 });
 
 test('closure, revocation or expiry during the relay wait forwards nothing that needs live access, and an expired readback stays a retained-record read', async (t) => {
-  for (const [change, path, body, expected] of [
-    ['revoked', BINDING_PATH, release(), refusedByRelay],
-    ['handoff closed', RPC_PATH, nodeRead, refusedByRelay],
-    ['expired', RPC_PATH, nodeRead, refusedByRelay],
-    ['expired', BINDING_PATH, readback(), readFromRetainedRecord],
-  ]) {
-    const admitted = [];
-    const w = await relayWorld(t, { wrapAccess: (access) => ({ ...access, admit: (request) => { admitted.push(request.phase); return access.admit(request); } }) });
-    const capability = w.mint();
-    const fence = await held.owner.acquireConnectionFence();
-    const first = w.relay.post(BINDING_PATH, readback(), capability);
-    await until(() => admitted.length === 2);
-    const waiting = w.relay.post(path, body, capability);
-    await until(() => admitted.length === 3);
-    if (change === 'revoked') w.access.revokeOperation('op-relay');
-    if (change === 'handoff closed') w.db.prepare('UPDATE operations SET handoff_expires_at = ? WHERE id = ?').run(new Date(START - 1).toISOString(), 'op-relay');
-    if (change === 'expired') w.clock.at = START + HOUR;
-    fence.release();
-    assert.ok(readFromRetainedRecord(await first));
-    const answer = await waiting;
-    assert.ok(expected(answer), `${change}: ${JSON.stringify(answer)}`);
-    if (expected === refusedByRelay) assert.ok(!reachedTransport(answer));
-    assert.equal(w.nodeRequestsSent(), 0);
+  for (const change of ['revoked', 'handoff closed', 'expired', 'unlink', 'closed', 'expired readback']) {
+    const w = await bound(t);
+    const fence = await w.sdk().owner.acquireConnectionFence();
+    const first = w.post(BINDING_PATH, w.body, w.capability);
+    await until(() => w.checks.length === 1);
+    const initial = w.admitted.length, db = w.h.app.db;
+    const retained = change === 'expired readback';
+    const waiting = w.post(retained ? BINDING_PATH : RPC_PATH, retained ? w.body : nodeRead, w.capability);
+    try {
+      await until(() => w.admitted.length >= initial + 1);
+      assert.equal(w.selected.length, 1);
+      if (change === 'revoked') w.sdk().relayAccess.revokeOperation('op-relay');
+      if (change === 'closed') w.sdk().owner.close();
+      if (change === 'unlink') db.prepare('DELETE FROM wallets').run();
+      if (change === 'handoff closed') db.prepare('UPDATE operations SET handoff_expires_at = ?').run(new Date(START - 1).toISOString());
+      if (change.startsWith('expired')) w.clock.at += HOUR;
+    } finally { fence.release(); }
+    const lost = ['revoked', 'closed', 'unlink'].includes(change);
+    assert.ok((lost ? refusedByRelay : readFromRetainedRecord)(await first), change);
+    assert.ok((retained ? readFromRetainedRecord : refusedByRelay)(await waiting), change);
+    assert.equal(w.node.reads.filter(name => name === 'getNetworkInfo').length, retained ? 2 : 1);
+    assert.equal(w.node.reads.filter(name => name === 'getTransactionStatus').length, retained ? 2 : change === 'closed' ? 0 : 1);
   }
 });

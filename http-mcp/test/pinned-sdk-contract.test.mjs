@@ -125,8 +125,11 @@ test('the pinned client exposes the wallet-free node RPC endpoint check', async 
 test('the pinned client\'s held transport facade takes the relay authorization option', async () => {
   const nodeWallet = await import('@kynesyslabs/dacs-client/node-wallet');
   assert.equal(typeof nodeWallet.createHeldTransportFacade, 'function');
-  const body = installedText('wallet/held-transport-facade.mjs');
-  assert.match(body, /export function createHeldTransportFacade/);
+  const source = installedText('wallet/held-transport-facade.mjs');
+  const start = source.indexOf('export function createHeldTransportFacade');
+  assert.ok(start >= 0);
+  const end = source.indexOf('export ', start + 1);
+  const body = source.slice(start, end < 0 ? undefined : end);
   assert.match(body, /rpc\(body, headers, relayOptions\)/);
   assert.match(body, /relay_authorization_nested/);
   const { relayPassContext } = await import(installedFile('wallet/pass-context.mjs'));
@@ -323,4 +326,10 @@ test('the admitted pin keeps the paid path unmounted with the shipped switch off
     assert.equal(reply.status, 404);
   }
   assert.deepEqual(calls, []);
+});
+
+test('the installed client package exports the keyless signed relay transport from its root and its wallet subpath', async () => {
+  assert.equal(typeof client.createKeylessSignedRelayTransport, 'function');
+  const nodeWallet = await import('@kynesyslabs/dacs-client/node-wallet');
+  assert.equal(client.createKeylessSignedRelayTransport, nodeWallet.createKeylessSignedRelayTransport);
 });

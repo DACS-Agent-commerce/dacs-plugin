@@ -75,7 +75,7 @@ test("account A's purchase naming B's linked wallet is refused not_found on the 
   const check = observe();
   await assert.rejects(h.app.services.purchases.prepare(prepareArgs(h, b, 'b-1')), clientRefusal('listing_not_transactable'), 'B\'s session is bound');
   check(3);
-  assert.equal(node.reads.length, 4);
+  assert.deepEqual(node.reads, Array(5).fill('getBlockByNumber'));
   const crossed = seedHandoffPurchase(h, { accountId: accountOf(h, a), wallet: b.wallet.address, key: 'crossed' });
   const reads = node.reads.length;
   const rows = databaseRows(h.app.db);
@@ -114,7 +114,7 @@ test("the purchase facade routes every member by startup state and buyer session
   check(0);
   await assert.rejects(purchases.prepare(prepareArgs(h, user)), clientRefusal('unpaid_purchase_account_limit'), 'proven session: prepare');
   check(2);
-  assert.equal(node.reads.length, 3);
+  assert.deepEqual(node.reads, Array(4).fill('getBlockByNumber'));
   for (const name of ACTIONS) {
     await assert.rejects(purchases[name]({ operationId: unproven.id, token: unproven.token }), clientRefusal('not_found'), `no proven session: ${name}`);
     check(0);
@@ -142,10 +142,10 @@ test("after buyer session A ends by unlinking its wallet, A's next action refuse
   const check = observe();
   await assert.rejects(h.app.services.purchases.prepareHandoff({ operationId: purchaseOfA.id, token: purchaseOfA.token }), clientRefusal('invalid_state'), 'A\'s session is bound');
   check(2);
-  assert.equal(node.reads.length, 3);
+  assert.deepEqual(node.reads, Array(4).fill('getBlockByNumber'));
   await assert.rejects(h.app.services.purchases.prepare(prepareArgs(h, b, 'b-1')), clientRefusal('listing_not_transactable'), 'B\'s session is bound');
   check(3);
-  assert.equal(node.reads.length, 6);
+  assert.deepEqual(node.reads, Array(7).fill('getBlockByNumber'));
   h.app.db.prepare('DELETE FROM wallets WHERE address = ?').run(a.wallet.address);
   const remaining = observe();
   const reads = node.reads.length;
@@ -171,7 +171,7 @@ test('a restart after a buyer session bound and before any effect sends and writ
   const check = observe();
   await assert.rejects(h.app.services.purchases.prepareHandoff({ operationId: purchase.id, token: purchase.token }), clientRefusal('invalid_state'));
   check(2);
-  assert.equal(node.reads.length, 3);
+  assert.deepEqual(node.reads, Array(4).fill('getBlockByNumber'));
   const rows = databaseRows(h.app.db);
   await h.restart();
   const reopened = observe();
