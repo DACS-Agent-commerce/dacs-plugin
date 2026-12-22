@@ -12,7 +12,7 @@
 // browser profile is out of scope. `deriveDispatchHistory` reads the whole lane: an intent is cleared only by its
 // own pass's `-withheld`, and a later held or withheld record never clears an earlier intent, unknown or acknowledged
 // one. A lane holds at most MAX_LANE_RECORDS records and a full lane is terminal: records are never deleted, so no
-// further pass can run on it. An intent is accepted only while a slot remains for its outcome. No page loads this yet.
+// further pass can run on it. An intent is accepted only while a slot remains for its outcome. The session boundary loads this store.
 import { createEffectBoundary } from './effect-boundary.mjs';
 import { refuse } from './wallet-fence.mjs';
 
@@ -20,7 +20,11 @@ import { refuse } from './wallet-fence.mjs';
 export const EFFECT_RECORDS_DB_NAME = 'dacs-wallet-effects-v1';
 /** Largest `signed` record, in bytes. */
 export const MAX_SIGNED_BYTES = 1_048_576;
-/** Most records one lane may hold; the next append is refused `eb_lane_full`. A full lane stays full. */
+/**
+ * Most records one lane may hold. A record appended to a full lane is refused `eb_lane_full`, and a full lane stays
+ * full. An intent is refused `eb_lane_full` one slot early, once the lane holds 63 records: it needs INTENT_SLOTS
+ * free slots, its own and one for its outcome.
+ */
 export const MAX_LANE_RECORDS = 64;
 /** Slots an intent needs: its own and one for its outcome, so a request is never sent without room to record it. */
 const INTENT_SLOTS = 2;
@@ -209,9 +213,10 @@ export function deriveDispatchHistory(laneRecords) {
  * (every record of the lane) and `ready()`. `ready()` refuses before any signer call when Web Locks or IndexedDB is
  * missing (`eb_web_locks_unavailable`, `eb_indexeddb_unavailable`, cause kept) or a transaction does not report
  * strict durability (`eb_durability_unavailable`). `append` rejects with `eb_revision_conflict` when another writer
- * moved the lane, `eb_record_invalid`, `eb_record_out_of_sequence`, `eb_lane_full`, or `eb_persist_failed` (cause
- * kept) when the transaction aborts; a record whose transaction did not complete is not persisted. A lane whose head
- * and records disagree is refused `eb_lane_corrupt`. A bad `lane` or `expectedRevision` throws a `TypeError`.
+ * moved the lane, `eb_record_invalid`, `eb_record_out_of_sequence`, `eb_lane_full` (the lane is full, or the record
+ * is an intent and fewer than INTENT_SLOTS slots remain for it and its outcome), or `eb_persist_failed` (cause kept)
+ * when the transaction aborts; a record whose transaction did not complete is not persisted. A lane whose head and
+ * records disagree is refused `eb_lane_corrupt`. A bad `lane` or `expectedRevision` throws a `TypeError`.
  */
 export function createDurableRecordStore({ indexedDB = globalThis.indexedDB, locks = globalThis.navigator?.locks } = {}) {
   let opening;
