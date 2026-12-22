@@ -715,7 +715,7 @@ async function purchaseFlow(id) {
       paymentNotes.clear(id);
       log('The wallet record shows that this payment never left the wallet.');
     } else if (kinds.length) paymentNotes.write(id, { nonce, txHash: findHash(res.data) });
-    else log('This wallet has no record of this payment. That does not prove that nothing was sent, so the payment stays blocked here. If you closed the page before you approved it, cancel the purchase in ChatGPT; the server checks first that nothing was sent.', 'warn');
+    else log(`This wallet has no record of this payment, but it may already have been sent. Do not start another payment. Keep your order number: ${id}. This page shows the payment once the server finds it on the chain.`, 'warn');
     render(await api(`/portal/api/purchase/${id}/view`, { token }));
   }
   // Shown in place of every payment action while a payment may have been sent.
@@ -920,7 +920,7 @@ async function purchaseFlow(id) {
       // terms of another purchase's cancelled payment, so the operator's
       // source refused it and this purchase was not cancelled.
       if (view.evidence?.protocol?.nativePayment && reported.status === 'payment_handoff') {
-        throw new Error('The operator refused this attempt at its transfer, so it was not sent: the transfer has the same terms as a cancelled purchase\'s payment. This purchase was not cancelled. Cancel it (cancel_wallet_handoff) and prepare it again: the new purchase pays at a new nonce.');
+        throw new Error(`The operator refused this attempt at its transfer, so it was not sent: the transfer has the same terms as a cancelled purchase's payment. This purchase was not cancelled. Do not start another payment. Keep your order number: ${id}.`);
       }
       throw error;
     }

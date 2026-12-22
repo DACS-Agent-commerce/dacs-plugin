@@ -126,7 +126,8 @@ for (const auto of [false, true]) {
       if (outcome === 'sent') checkWarning(h, false);
       if (outcome === 'unsent') assert.deepEqual(h.buttons(), ['Send payment from wallet']);
       if (outcome === 'unread' || outcome === 'empty') assert.deepEqual(h.buttons(), [CHECK]);
-      assert.equal(/no record of this payment\. That does not prove/.test(h.log()), outcome === 'empty');
+      assert.equal(/no record of this payment, but it may already have been sent\. Do not start another payment\. Keep your order number: TEST\./.test(h.log()), outcome === 'empty');
+      assert.doesNotMatch(h.log(), /cancel/i);
       assert.deepEqual(shared.keys(), outcome === 'unsent' ? [] : ['dacs:payment:TEST']);
       assert.deepEqual(h.reports(), []);
     }
@@ -184,7 +185,8 @@ for (const auto of [false, true]) {
       await h.start();
       await h.click('Send payment from wallet');
       assert.deepEqual(h.reports(), [{ token: 'TEST', walletError: `TEST ${code}`, walletErrorCode: code }]);
-      assert.match(h.log(), /The operator refused this attempt at its transfer, so it was not sent/);
+      assert.match(h.log(), /The operator refused this attempt at its transfer, so it was not sent.*Do not start another payment\. Keep your order number: TEST\./);
+      assert.doesNotMatch(h.log(), /Cancel it|cancel_wallet_handoff|prepare it again/);
       assert.doesNotMatch(h.text() + h.log(), /may have been sent|may have sent/);
       assert.deepEqual(shared.keys(), []);
     }
