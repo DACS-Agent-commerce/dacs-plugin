@@ -1,12 +1,14 @@
 import { createHash } from 'node:crypto';
 import { constants, createReadStream } from 'node:fs';
-import { chmod, copyFile, lstat, mkdir, open, readFile, readdir, realpath, stat, writeFile } from 'node:fs/promises';
+import { chmod, copyFile, lstat, mkdir, open, readFile, readdir, readlink, realpath, stat, writeFile } from 'node:fs/promises';
+import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { isDeepStrictEqual } from 'node:util';
 import { isolatedNpmEnv } from '../../http-mcp/scripts/candidate-archives.mjs';
 import { runBounded } from '../lib/run-bounded.mjs';
 import { loadConfig } from '../public-gate/gate.mjs';
-import { decodeUtf8Strict, GateInputError, readCommitObjects } from '../public-gate/objects.mjs';
+import { decodeUtf8Strict, FULL_OBJECT_ID, GateInputError, readCommitObjects } from '../public-gate/objects.mjs';
 import { MAX_ARCHIVE_BYTES, candidateArchiveName, checkSdkInput, neededSdkArchiveRecords } from './sdk-input.mjs';
 
 const SCRIPT_DIRECTORY = path.dirname(fileURLToPath(import.meta.url));
@@ -20,7 +22,12 @@ const SHA256_HEX = /^[0-9a-f]{64}$/;
 const METADATA_KEYS = 'afterSha256,beforeSha256,path';
 const SDK_INPUT_UNAVAILABLE = 2;
 const SEED_DEADLINE_MS = 120_000;
-const SEED_OUTPUT_BYTES = 1024 * 1024;
+const NPM_TIMEOUT_MS = 300_000;
+const MAX_INSTALLED_FILE_BYTES = 256 * 1024 * 1024;
+const INSTALL_ARGS = ['ci', '--ignore-scripts', '--prefer-offline', '--no-audit', '--no-fund'];
+const DIST = 'stdio-mcp/dist';
+const CHECKER = 'stdio-mcp/scripts/check-thin-plugin.mjs';
+const NPM_OUTPUT_BYTES = 1024 * 1024;
 
 /** A refusal with a stable `cause`; `detail` (exitCode, rootCause, report) stays on the error for private diagnosis. */
 class PreparationError extends GateInputError {
@@ -227,14 +234,19 @@ async function stageArchive(source, staged) {
   return { integrity: `sha512-${digest.toString('base64')}`, archiveSha512: digest.toString('hex') };
 }
 
-/** Stages each distinct needed archive in the run directory, re-checks it against its lock pin and seeds the isolated npm cache from the staged copy. Returns the archive records. */
-async function stageAndSeedArchives({ records, candidateDir, runDir, workDir, signal }) {
+function distinctArchives(records) {
   const distinct = new Map();
   for (const record of records) {
     const name = candidateArchiveName(record);
     if (distinct.has(name) && distinct.get(name).integrity !== record.integrity) throw mismatch(`two SDK records disagree about ${name}`);
     distinct.set(name, record);
   }
+  return distinct;
+}
+
+/** Stages each distinct needed archive in the run directory, re-checks it against its lock pin and seeds the isolated npm cache from the staged copy. Returns the archive records. */
+async function stageAndSeedArchives({ records, candidateDir, runDir, workDir, signal }) {
+  const distinct = distinctArchives(records);
   const stagingDir = path.join(runDir, 'archives');
   await mkdir(stagingDir, { mode: 0o700 });
   const archives = [];
@@ -245,7 +257,7 @@ async function stageAndSeedArchives({ records, candidateDir, runDir, workDir, si
   }
   const env = isolatedNpmEnv(workDir);
   for (const name of distinct.keys()) {
-    const result = await runBounded({ command: 'npm', args: ['cache', 'add', path.join(stagingDir, name)], cwd: workDir, env, maxOutputBytes: SEED_OUTPUT_BYTES, deadlineMs: SEED_DEADLINE_MS, signal });
+    const result = await runBounded({ command: 'npm', args: ['cache', 'add', path.join(stagingDir, name)], cwd: workDir, env, maxOutputBytes: NPM_OUTPUT_BYTES, deadlineMs: SEED_DEADLINE_MS, signal });
     if (result.status !== 0) throw new PreparationError('cache-seed-failed', `npm cache add exited ${result.status ?? result.signal}`);
   }
   return archives;
@@ -276,6 +288,16 @@ async function requireCandidateInputs(externalPreparation, candidateDir) {
   if (typeof candidateDir !== 'string' || !await isDirectory(candidateDir)) throw sdkUnavailable('candidate-archive-missing', 'candidate mode needs a candidate archive directory');
 }
 
+function sourceRecord(rows, metadataChanges, candidate) {
+  return { filesDigest: filesDigestOf(rows), metadataChanges, materializedFrom: candidate ? 'external-preparation' : 'git-objects' };
+}
+
+function checkRequest(plugin, mode, metadataChanges) {
+  if (!PLUGINS.includes(plugin) || !MODES.includes(mode) || (mode === 'published' && metadataChanges.length > 0)) {
+    throw new PreparationError('bad-preparation-request', 'plugin must be http-mcp or stdio, mode published or candidate, and metadata changes belong to candidate mode');
+  }
+}
+
 /**
  * Binds the bytes to check to the target commit in a new run directory. `plugin` is `http-mcp` or `stdio`. In `published` mode the
  * target's blobs are written from Git objects. In `candidate` mode `externalPreparation.directory` must equal the target except for
@@ -289,9 +311,7 @@ async function requireCandidateInputs(externalPreparation, candidateDir) {
  * limit or the object reader's, or run-bounded's (subprocess-timeout, subprocess-output-limit, subprocess-spawn-failed, interrupted).
  */
 export async function bindImportSource({ repo, targetCommit, plugin, mode, externalPreparation, metadataChanges = [], candidateDir, runDir, signal }) {
-  if (!PLUGINS.includes(plugin) || !MODES.includes(mode) || (mode === 'published' && metadataChanges.length > 0)) {
-    throw new PreparationError('bad-preparation-request', 'plugin must be http-mcp or stdio, mode published or candidate, and metadata changes belong to candidate mode');
-  }
+  checkRequest(plugin, mode, metadataChanges);
   const candidate = mode === 'candidate';
   if (candidate) await requireCandidateInputs(externalPreparation, candidateDir);
   const changes = candidate ? checkMetadataChanges(metadataChanges) : [];
@@ -320,11 +340,259 @@ export async function bindImportSource({ repo, targetCommit, plugin, mode, exter
       target: { commit: target.commit, tree: target.tree },
       plugin,
       mode,
-      source: { filesDigest: filesDigestOf(rows), metadataChanges: changes, materializedFrom: candidate ? 'external-preparation' : 'git-objects' },
+      source: sourceRecord(rows, changes, candidate),
       candidatePreparation: record,
       archives,
       installRoots,
       cacheDir,
     },
   };
+}
+
+const installationMismatch = (message) => new PreparationError('installation-mismatch', message);
+const encodedDigest = (kind, rows) => sha256Hex(`dacs-import-${kind}-v1\n${JSON.stringify(rows)}`);
+const modulesAt = (root) => path.posix.join(root, 'node_modules');
+const exists = (file) => lstat(file).then(() => true, (error) => {
+  if (error.code === 'ENOENT') return false;
+  throw error;
+});
+
+function checkInterrupted(signal) {
+  if (signal?.aborted) throw new PreparationError('interrupted', 'preparation interrupted');
+}
+
+// Hash link text, but check the destination without traversing it as a subtree.
+async function outputEntries(sourceRoot, relativeRoot, refuse) {
+  const root = sourcePath(sourceRoot, relativeRoot);
+  const run = path.dirname(await realpath(sourceRoot));
+  const rows = [];
+  const visit = async (directory) => {
+    for (const raw of await readdir(path.join(root, directory), { encoding: 'buffer' })) {
+      const name = decodeUtf8Strict(raw);
+      if (!isRelativePath(name)) throw refuse('unsafe output file name');
+      const file = path.posix.join(directory, name);
+      const location = sourcePath(root, file);
+      const info = await lstat(location);
+      if (info.isDirectory()) {
+        await visit(file);
+        continue;
+      }
+      const link = info.isSymbolicLink();
+      if (link) {
+        const target = await realpath(location);
+        if (target !== run && !target.startsWith(run + path.sep)) throw refuse(`${file} links outside the run`);
+      } else if (!info.isFile()) throw refuse(`${file} is a special file`);
+      if (info.size > MAX_INSTALLED_FILE_BYTES) throw new PreparationError('limit:maxInstalledFileBytes', `${file} exceeds the file size limit`);
+      const bytes = link ? await readlink(location, { encoding: 'buffer' }) : await readFile(location);
+      rows.push([file, link ? 'l' : 'f', bytes.length, sha256Hex(bytes)]);
+    }
+  };
+  try {
+    if (!(await lstat(root)).isDirectory()) throw refuse(`${relativeRoot} is not a directory`);
+    await visit('');
+  } catch (error) {
+    if (error instanceof GateInputError) throw error;
+    throw refuse(`cannot read ${relativeRoot} (${error.code})`);
+  }
+  if (!rows.some(([, kind]) => kind === 'f')) throw refuse(`${relativeRoot} has no regular files`);
+  return sortedByPath(rows, ([file]) => file);
+}
+
+async function installationOf(sourceRoot, root) {
+  const entries = await outputEntries(sourceRoot, modulesAt(root), installationMismatch);
+  return { root, entriesDigest: encodedDigest('install', [root, entries]), entriesCount: entries.length };
+}
+
+async function parserOf(sourceRoot, installations, cause) {
+  const root = await realpath(sourceRoot);
+  const checker = createRequire(sourcePath(root, CHECKER));
+  const unavailable = new PreparationError(cause, 'the checker cannot resolve TypeScript from the installed roots');
+  let file;
+  try {
+    file = await realpath(checker.resolve('typescript'));
+  } catch {
+    throw unavailable;
+  }
+  const supplier = installations.find((item) => file.startsWith(sourcePath(root, modulesAt(item.root)) + path.sep));
+  if (!supplier) throw unavailable;
+  return { root: supplier.root, installationDigest: supplier.entriesDigest };
+}
+
+async function generatedOf(sourceRoot, plugin) {
+  if (plugin !== 'stdio') return null;
+  const entries = await outputEntries(sourceRoot, DIST, mismatch);
+  return { root: DIST, entries, producer: { command: 'npm run build', node: process.version, cwd: 'stdio-mcp' } };
+}
+
+function identityOf({ target, plugin, mode, runtime, source, candidatePreparation, archives, installations, parser, generated }) {
+  const metadataRows = (changes) => changes.map(({ path, beforeSha256, afterSha256 }) => [path, beforeSha256, afterSha256]);
+  const candidate = candidatePreparation;
+  return encodedDigest('preparation', [
+    1, target.commit, target.tree, plugin, mode, runtime.node, source.filesDigest, metadataRows(source.metadataChanges),
+    candidate && [candidate.target.commit, candidate.target.tree, metadataRows(candidate.metadataChanges)],
+    archives.map(({ name, version, integrity, archiveSha512 }) => [name, version, integrity, archiveSha512]),
+    installations.map(({ root, entriesDigest, entriesCount }) => [root, entriesDigest, entriesCount]),
+    [parser.root, parser.installationDigest],
+    generated && [generated.root, generated.entries, generated.producer.command, generated.producer.node, generated.producer.cwd],
+  ]);
+}
+
+function completeRecord({ target, plugin, mode, source, candidatePreparation, archives }, installations, parser, generated) {
+  const record = {
+    schemaVersion: 1, target, plugin, mode, runtime: { node: process.version }, source, candidatePreparation,
+    archives: [...archives].sort((a, b) => byPathBytes(a.name, b.name) || byPathBytes(a.version, b.version)),
+    installations, parser, generated,
+  };
+  return { ...record, preparationIdentity: identityOf(record), complete: true };
+}
+
+async function runNpm(cwd, args, env, signal, cause) {
+  const result = await runBounded({ command: 'npm', args, cwd, env, signal, maxOutputBytes: NPM_OUTPUT_BYTES, deadlineMs: NPM_TIMEOUT_MS });
+  if (result.status !== 0) throw new PreparationError(cause, `npm ${args[0]} exited ${result.status ?? result.signal}`);
+}
+
+/**
+ * Binds and installs fresh inputs with bindImportSource's options and builds stdio.
+ * Returns { runDir, sourceRoot, record } only on completion. Rejects with a GateInputError
+ * for binding, install, parser or build failures, including interruption.
+ */
+export async function prepareImportInputs(options) {
+  try {
+    const { runDir, sourceRoot, binding } = await bindImportSource(options);
+    const { signal } = options;
+    const { plugin, cacheDir, installRoots } = binding;
+    const env = { ...isolatedNpmEnv(path.dirname(cacheDir)), npm_config_cache: cacheDir };
+    if (plugin === 'stdio' && await exists(sourcePath(sourceRoot, DIST))) throw mismatch('stdio already has build output');
+    const rows = await readRows(sourceRoot, { limits: loadConfig().limits });
+    if (filesDigestOf(rows) !== binding.source.filesDigest) throw mismatch('source changed before installation');
+    const installations = [];
+    for (const root of installRoots) {
+      await runNpm(sourcePath(sourceRoot, root), INSTALL_ARGS, env, signal, 'install-nonzero');
+      installations.push(await installationOf(sourceRoot, root));
+    }
+    const parser = await parserOf(sourceRoot, installations, 'parser-unavailable');
+    if (plugin === 'stdio') await runNpm(path.join(sourceRoot, 'stdio-mcp'), ['run', 'build'], env, signal, 'build-nonzero');
+    const generated = await generatedOf(sourceRoot, plugin);
+    checkInterrupted(signal);
+    return { runDir, sourceRoot, record: completeRecord(binding, installations, parser, generated) };
+  } catch (error) {
+    if (error instanceof GateInputError) throw error;
+    throw mismatch(`cannot prepare inputs (${error.code ?? error.name})`);
+  }
+}
+
+const validId = (id) => typeof id === 'string' && FULL_OBJECT_ID.test(id);
+const validTarget = (value) => hasExactKeys(value, 'commit,tree') && validId(value.commit) && validId(value.tree);
+const validChanges = (changes) => isDeepStrictEqual(changes, checkMetadataChanges(changes));
+const validRoot = (root) => ['.', 'http-mcp', 'stdio-mcp', 'stdio-mcp/buyer'].includes(root);
+
+function validEntry(row) {
+  if (!Array.isArray(row) || row.length !== 4) return false;
+  const [file, kind, size, digest] = row;
+  return isRelativePath(file) && file.isWellFormed() && !file.includes('\0') && (kind === 'f' || kind === 'l')
+    && Number.isSafeInteger(size) && size >= 0 && isSha256(digest);
+}
+
+function validGenerated(value) {
+  return hasExactKeys(value, 'entries,producer,root') && value.root === DIST
+    && Array.isArray(value.entries) && value.entries.every(validEntry) && value.entries.some(([, kind]) => kind === 'f')
+    && hasExactKeys(value.producer, 'command,cwd,node') && value.producer.command === 'npm run build'
+    && value.producer.cwd === 'stdio-mcp' && typeof value.producer.node === 'string';
+}
+
+function validInstallation(item) {
+  return hasExactKeys(item, 'entriesCount,entriesDigest,root') && validRoot(item.root)
+    && isSha256(item.entriesDigest) && Number.isSafeInteger(item.entriesCount) && item.entriesCount > 0;
+}
+
+function validArchive(item) {
+  return hasExactKeys(item, 'archiveSha512,integrity,name,version') && typeof item.name === 'string' && typeof item.version === 'string'
+    && typeof item.integrity === 'string' && /^sha512-[A-Za-z0-9+/]{86}==$/.test(item.integrity)
+    && typeof item.archiveSha512 === 'string' && /^[0-9a-f]{128}$/.test(item.archiveSha512);
+}
+
+// Check the saved shape and its own list order before comparing any installation.
+function checkSavedRecord(record) {
+  const keys = 'archives,candidatePreparation,complete,generated,installations,mode,parser,plugin,preparationIdentity,runtime,schemaVersion,source,target';
+  if (!hasExactKeys(record, keys)) throw mismatch('incomplete or unexpected preparation fields');
+  const { target, plugin, mode, runtime, source, candidatePreparation, archives, installations, parser, generated } = record;
+  const candidate = mode === 'candidate';
+  const valid = record.schemaVersion === 1 && record.complete === true && validTarget(target)
+    && PLUGINS.includes(plugin) && MODES.includes(mode) && hasExactKeys(runtime, 'node') && typeof runtime.node === 'string'
+    && hasExactKeys(source, 'filesDigest,materializedFrom,metadataChanges') && isSha256(source.filesDigest)
+    && source.materializedFrom === (candidate ? 'external-preparation' : 'git-objects') && validChanges(source.metadataChanges)
+    && (candidate ? hasExactKeys(candidatePreparation, 'metadataChanges,target') && validTarget(candidatePreparation.target)
+      && validChanges(candidatePreparation.metadataChanges) : candidatePreparation === null && !source.metadataChanges.length)
+    && Array.isArray(archives) && archives.every(validArchive) && (candidate || !archives.length)
+    && Array.isArray(installations) && installations.length > 0 && installations.every(validInstallation)
+    && hasExactKeys(parser, 'installationDigest,root') && validRoot(parser.root) && isSha256(parser.installationDigest)
+    && (plugin === 'stdio' ? validGenerated(generated) : generated === null);
+  if (!valid || record.preparationIdentity !== identityOf(record)) throw mismatch('invalid preparation record or identity');
+}
+
+async function verifiedArchives(sourceRoot, prepares, candidate) {
+  const directory = path.join(path.dirname(sourceRoot), 'archives');
+  if (candidate) {
+    if (!(await lstat(directory)).isDirectory()) throw mismatch('expected a staged archive directory');
+  } else if (await exists(directory)) throw mismatch('published inputs have an archive directory');
+  const records = await checkSdkPolicy({ sourceRoot, prepares, candidateDir: candidate ? directory : undefined }).catch((error) => {
+    if (error.cause === 'sdk-input-refused' || error.cause === 'sdk-input-unavailable') throw mismatch('SDK inputs no longer match their pins');
+    throw error;
+  });
+  const distinct = distinctArchives(records);
+  if (candidate) {
+    const names = await readdir(directory);
+    if (names.length !== distinct.size || names.some((name) => !distinct.has(name))) throw mismatch('the staged archive list differs');
+  }
+  // Policy has just compared the staged bytes with each lock integrity.
+  return [...distinct.values()].map(({ name, version, integrity }) => ({
+    name, version, integrity, archiveSha512: Buffer.from(integrity.slice('sha512-'.length), 'base64').toString('hex'),
+  }));
+}
+
+async function verifiedBinding({ sourceRoot, repo, targetCommit, plugin, mode, changes, signal }, { prepares, installRoots }) {
+  const limits = loadConfig().limits;
+  const git = await readTarget({ repo, targetCommit, limits, signal });
+  const skip = new Set(installRoots.map(modulesAt));
+  if (plugin === 'stdio') skip.add(DIST);
+  const rows = await readRows(sourceRoot, { skip, limits });
+  requireSameSource(rowsOfTarget(git), rows, changes);
+  const target = { commit: git.commit, tree: git.tree };
+  const candidate = mode === 'candidate';
+  return {
+    target, plugin, mode,
+    source: sourceRecord(rows, changes, candidate),
+    candidatePreparation: candidate ? { target, metadataChanges: changes } : null,
+    archives: await verifiedArchives(sourceRoot, prepares, candidate),
+  };
+}
+
+/**
+ * Rechecks a saved record against the caller's target, the staged archives and the installed and built trees without writing.
+ * Returns { sourceRoot, pluginRoot, checkerPath } as absolute paths, or rejects with a GateInputError.
+ * The caller checks whether the checker itself exists before starting it.
+ */
+export async function verifyPreparedImportInputs({ sourceRoot, record, repo, targetCommit, plugin, mode, metadataChanges = [], signal }) {
+  try {
+    checkRequest(plugin, mode, metadataChanges);
+    const changes = checkMetadataChanges(metadataChanges);
+    if (path.basename(sourceRoot) !== 'source' || !(await lstat(sourceRoot)).isDirectory()) throw mismatch('expected a source directory');
+    const root = await realpath(sourceRoot);
+    checkSavedRecord(record);
+    const entry = await resolveEntry((await readInventory())[plugin], root);
+    const installations = [];
+    for (const name of entry.installRoots) installations.push(await installationOf(root, name));
+    if (!isDeepStrictEqual(installations, record.installations)) throw installationMismatch('installed files differ');
+    const parser = await parserOf(root, installations, 'installation-mismatch');
+    if (!isDeepStrictEqual(parser, record.parser)) throw installationMismatch('the parser supplier differs');
+    const binding = await verifiedBinding({ sourceRoot: root, repo, targetCommit, plugin, mode, changes, signal }, entry);
+    const generated = await generatedOf(root, plugin);
+    checkInterrupted(signal);
+    if (!isDeepStrictEqual(record, completeRecord(binding, installations, parser, generated))) throw mismatch('the saved preparation differs');
+    const pluginRoot = path.join(root, plugin === 'stdio' ? 'stdio-mcp' : plugin);
+    return { sourceRoot: root, pluginRoot, checkerPath: sourcePath(root, CHECKER) };
+  } catch (error) {
+    if (error instanceof GateInputError) throw error;
+    throw mismatch(`cannot verify inputs (${error.code ?? error.name})`);
+  }
 }
