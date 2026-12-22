@@ -142,35 +142,7 @@
   {
     "file": "test/embedded-wallet-transaction.test.mjs",
     "test": "purchase: real SDK sign -> confirm -> one broadcast; the server settles only from its own readback",
-    "reason": "Drives a purchase or a listing verification on the loopback fixtures; createApp builds only the SDK purchases off composition, so the step refuses (sdk_purchases_off, or get_listing not_configured). Card P55a ports or retires this test.",
-    "class": "main-defect",
-    "expect": "{\"error\":\"sdk_purchases_off\",\"message\":\"Purchases are not enabled on this server.\",\"raw\":{\"content\":[{\"type\":\"text\",\"text\":\"{\\\"error\\\":\\\"sdk_purchases_off\\\",\\\"message\\\":\\\"Purchases are not enabled on this server.\\\"}\"}],\"isError\":true}}\n+ actual - expected\n\n+ undefined\n- 'awaiting_approval'\n"
-  },
-  {
-    "file": "test/embedded-wallet-transaction.test.mjs",
-    "test": "purchase: rejecting or locking during approval signs and sends nothing",
-    "reason": "Drives a purchase or a listing verification on the loopback fixtures; createApp builds only the SDK purchases off composition, so the step refuses (sdk_purchases_off, or get_listing not_configured). Card P55a ports or retires this test.",
-    "class": "main-defect",
-    "expect": "{\"error\":\"sdk_purchases_off\",\"message\":\"Purchases are not enabled on this server.\",\"raw\":{\"content\":[{\"type\":\"text\",\"text\":\"{\\\"error\\\":\\\"sdk_purchases_off\\\",\\\"message\\\":\\\"Purchases are not enabled on this server.\\\"}\"}],\"isError\":true}}\n+ actual - expected\n\n+ undefined\n- 'awaiting_approval'\n"
-  },
-  {
-    "file": "test/embedded-wallet-transaction.test.mjs",
-    "test": "purchase: payload for another wallet and malformed payloads are refused before approval",
-    "reason": "Drives a purchase or a listing verification on the loopback fixtures; createApp builds only the SDK purchases off composition, so the step refuses (sdk_purchases_off, or get_listing not_configured). Card P55a ports or retires this test.",
-    "class": "main-defect",
-    "expect": "{\"error\":\"sdk_purchases_off\",\"message\":\"Purchases are not enabled on this server.\",\"raw\":{\"content\":[{\"type\":\"text\",\"text\":\"{\\\"error\\\":\\\"sdk_purchases_off\\\",\\\"message\\\":\\\"Purchases are not enabled on this server.\\\"}\"}],\"isError\":true}}\n+ actual - expected\n\n+ undefined\n- 'awaiting_approval'\n"
-  },
-  {
-    "file": "test/embedded-wallet-transaction.test.mjs",
-    "test": "purchase: a node validation refusal is confirm_rejected and nothing is broadcast",
-    "reason": "Drives a purchase or a listing verification on the loopback fixtures; createApp builds only the SDK purchases off composition, so the step refuses (sdk_purchases_off, or get_listing not_configured). Card P55a ports or retires this test.",
-    "class": "main-defect",
-    "expect": "{\"error\":\"sdk_purchases_off\",\"message\":\"Purchases are not enabled on this server.\",\"raw\":{\"content\":[{\"type\":\"text\",\"text\":\"{\\\"error\\\":\\\"sdk_purchases_off\\\",\\\"message\\\":\\\"Purchases are not enabled on this server.\\\"}\"}],\"isError\":true}}\n+ actual - expected\n\n+ undefined\n- 'awaiting_approval'\n"
-  },
-  {
-    "file": "test/embedded-wallet-transaction.test.mjs",
-    "test": "purchase: a refused broadcast is broadcast_rejected; a lost answer is outcome_unknown, never retried, and readback still settles it",
-    "reason": "Drives a purchase or a listing verification on the loopback fixtures; createApp builds only the SDK purchases off composition, so the step refuses (sdk_purchases_off, or get_listing not_configured). Card P55a ports or retires this test.",
+    "reason": "Drives a purchase or a listing verification on the loopback fixtures; createApp builds only the SDK purchases off composition, so the step refuses (sdk_purchases_off, or get_listing not_configured). Card P41d4rb ports or retires this test.",
     "class": "main-defect",
     "expect": "{\"error\":\"sdk_purchases_off\",\"message\":\"Purchases are not enabled on this server.\",\"raw\":{\"content\":[{\"type\":\"text\",\"text\":\"{\\\"error\\\":\\\"sdk_purchases_off\\\",\\\"message\\\":\\\"Purchases are not enabled on this server.\\\"}\"}],\"isError\":true}}\n+ actual - expected\n\n+ undefined\n- 'awaiting_approval'\n"
   },
@@ -247,35 +219,35 @@
   {
     "file": "test/overnight-acceptance.test.mjs",
     "test": "OA-N0b oracle witnesses: classification, missing transfer, failed-on-chain transfer is not settled",
-    "reason": "Drives a purchase or a listing verification on the loopback fixtures; createApp builds only the SDK purchases off composition, so the step refuses (sdk_purchases_off, or get_listing not_configured). Card P55a ports or retires this test.",
+    "reason": "Drives a purchase or a listing verification on the loopback fixtures; createApp builds only the SDK purchases off composition, so the step refuses (sdk_purchases_off, or get_listing not_configured). Card P41d4rb ports or retires this test.",
     "class": "main-defect",
     "expect": "prepare_purchase expected success, got tool_error sdk_purchases_off: Purchases are not enabled on this server."
   },
   {
     "file": "test/overnight-acceptance.test.mjs",
     "test": "OA-N2 a listing changed after prepare is not approvable (terms_changed, nothing signed); the new terms and a new seller address are shown and paid",
-    "reason": "Drives a purchase or a listing verification on the loopback fixtures; createApp builds only the SDK purchases off composition, so the step refuses (sdk_purchases_off, or get_listing not_configured). Card P55a ports or retires this test.",
+    "reason": "Drives a purchase or a listing verification on the loopback fixtures; createApp builds only the SDK purchases off composition, so the step refuses (sdk_purchases_off, or get_listing not_configured). Card P41d4rb ports or retires this test.",
     "class": "main-defect",
     "expect": "prepare_purchase expected success, got tool_error sdk_purchases_off: Purchases are not enabled on this server."
   },
   {
     "file": "test/overnight-acceptance.test.mjs",
     "test": "OA-N4a restart during payment handoff: same payload re-issued, one transfer, settled only after readback",
-    "reason": "Drives a purchase or a listing verification on the loopback fixtures; createApp builds only the SDK purchases off composition, so the step refuses (sdk_purchases_off, or get_listing not_configured). Card P55a ports or retires this test.",
+    "reason": "Drives a purchase or a listing verification on the loopback fixtures; createApp builds only the SDK purchases off composition, so the step refuses (sdk_purchases_off, or get_listing not_configured). Card P41d4rb ports or retires this test.",
     "class": "main-defect",
     "expect": "prepare_purchase expected success, got tool_error sdk_purchases_off: Purchases are not enabled on this server."
   },
   {
     "file": "test/overnight-acceptance.test.mjs",
     "test": "OA-N4b wallet rejection and cancellation are terminal and truthful across restart",
-    "reason": "Drives a purchase or a listing verification on the loopback fixtures; createApp builds only the SDK purchases off composition, so the step refuses (sdk_purchases_off, or get_listing not_configured). Card P55a ports or retires this test.",
+    "reason": "Drives a purchase or a listing verification on the loopback fixtures; createApp builds only the SDK purchases off composition, so the step refuses (sdk_purchases_off, or get_listing not_configured). Card P41d4rb ports or retires this test.",
     "class": "main-defect",
     "expect": "prepare_purchase expected success, got tool_error sdk_purchases_off: Purchases are not enabled on this server."
   },
   {
     "file": "test/overnight-acceptance.test.mjs",
     "test": "OA-N5b prepare_purchase: short key, unknown listing, reused key and self-purchase are refused; the valid control prepares",
-    "reason": "Drives a purchase or a listing verification on the loopback fixtures; createApp builds only the SDK purchases off composition, so the step refuses (sdk_purchases_off, or get_listing not_configured). Card P55a ports or retires this test.",
+    "reason": "Drives a purchase or a listing verification on the loopback fixtures; createApp builds only the SDK purchases off composition, so the step refuses (sdk_purchases_off, or get_listing not_configured). Card P41d4rb ports or retires this test.",
     "class": "main-defect",
     "expect": "Expected values to be strictly equal:\n+ actual - expected\n\n+ 'sdk_purchases_off'\n- 'listing_not_transactable'\n"
   },
