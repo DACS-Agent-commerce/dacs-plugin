@@ -4,6 +4,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash, randomBytes } from 'node:crypto';
+import { generateCanonicalJobId } from '@kynesyslabs/dacs';
+import { TP1_APPROVED_IDENTITY_RECORD } from '@kynesyslabs/dacs/wire';
+import { contentHash, networkIdentityLabel, normalizeDemAmount } from '@kynesyslabs/dacs-client';
+// The client's own approval binding and claim-to-address rule, which its package entry does not export.
+import { approvalBinding, PURCHASE_RAIL } from '../node_modules/@kynesyslabs/dacs-client/src/purchases.mjs';
+import { addressForClaim } from '../node_modules/@kynesyslabs/dacs-client/src/signatures.mjs';
 import * as providerModule from '../public/portal/embedded-wallet/sdk-provider.mjs';
 import { SELLER_SESSION_DELEGATION_PREFIX } from '../public/portal/seller-session-delegation.mjs';
 import { newId } from '../src/util/ids.mjs';
@@ -469,31 +475,131 @@ function alteredChallenges(message, badValues) {
   return altered;
 }
 
-test('a dacs- portal refuses every altered Agreement record claim before approval', async (t) => {
+// Each text `alter(message)` lists is refused before approval on a dacs- portal, and the unaltered challenge of `request(address)` signs.
+async function assertAlteredRefused(t, request, alter) {
   const { wallet, signed, handed, approvals, address } = await setup();
   t.after(() => wallet.lock());
   restoreLocationAfter(t);
-  const [origin, otherOrigin] = DACS_ORIGINS;
+  const [origin] = DACS_ORIGINS;
   globalThis.location = new URL(origin);
-  const message = issueAt(origin, claimRequest(address));
-  const altered = [
-    ['another portal', issueAt(otherOrigin, claimRequest(address))],
-    ['another host line', message.replace(new URL(origin).host, new URL(otherOrigin).host)],
-    ['another origin line', message.replace(`origin: ${origin}`, `origin: ${otherOrigin}`)],
-    ['another scheme', message.replace(`origin: ${origin}`, `origin: ${origin.replace('https', 'http')}`)],
-    ['another wallet', issueAt(origin, claimRequest(PAYEE))],
-    ['another purpose', message.replace(`purpose: ${PURPOSES.AGREEMENT_CREATE_CLAIM}`, `purpose: ${PURPOSES.OFFLINE_AGREEMENT_BROKER}`)],
-    ['another statement', message.replace('This signature sends nothing', 'This signature sends everything')],
-    ...alteredChallenges(message, BAD_CLAIM_VALUES),
-  ];
-  for (const [label, text] of altered) {
+  const message = issueAt(origin, request(address));
+  for (const [label, text] of alter(message, address)) {
     assert.notEqual(text, message, label);
     refusal(await wallet.request({ method: 'sign', params: [text] }), label);
   }
   assert.deepEqual([approvals.length, signed.length, handed.length], [0, 0, 0]);
-  // The unaltered claim is accepted, so each refusal above is for its alteration.
+  // The unaltered challenge is accepted, so each refusal above is for its alteration.
   assert.equal((await wallet.request({ method: 'sign', params: [message] })).success, true);
+}
+
+// The challenge of `request` with another header, and every alteration of its later lines.
+const alteredInFull = (request, badValues) => (message, address) => {
+  const [origin, otherOrigin] = DACS_ORIGINS, { purpose } = request(address);
+  return [
+    ['another portal', issueAt(otherOrigin, request(address))],
+    ['another host line', message.replace(new URL(origin).host, new URL(otherOrigin).host)],
+    ['another origin line', message.replace(`origin: ${origin}`, `origin: ${otherOrigin}`)],
+    ['another scheme', message.replace(`origin: ${origin}`, `origin: ${origin.replace('https', 'http')}`)],
+    ['another wallet', issueAt(origin, request(PAYEE))],
+    ['another purpose', message.replace(`purpose: ${purpose}`, `purpose: ${PURPOSES.OFFLINE_AGREEMENT_BROKER}`)],
+    ['another statement', message.replace('will ask separately', 'will not ask separately')],
+    ...alteredChallenges(message, badValues),
+  ];
+};
+
+test('a dacs- portal refuses every altered Agreement record claim before approval', (t) => assertAlteredRefused(t, claimRequest, alteredInFull(claimRequest, BAD_CLAIM_VALUES)));
+
+const SELLER = `did:demos:agent:${'5e'.repeat(32)}`, OTHER_SELLER = `did:demos:agent:${'a1'.repeat(32)}`;
+// The purchase approval as the pinned client binds it, for terms made the way its prepare makes them.
+function approvalRequest(address, { price = '2.5', dacs = false } = {}) {
+  const { network, chainIdentity } = TP1_APPROVED_IDENTITY_RECORD, accountId = newId('acct');
+  const terms = {
+    network, rail: PURCHASE_RAIL, domain: { network, rail: PURCHASE_RAIL, mode: 'public-chain-read', chainIdentity }, buyer: { accountId, wallet: address },
+    seller: { claim: SELLER, payee: addressForClaim(SELLER) }, listing: { listingId: 'market-report.v2', version: 3, contentHash: contentHash({ listing: 'fixture' }) },
+    price: normalizeDemAmount(price), ...(dacs ? { protocol: { jobId: generateCanonicalJobId() } } : {}),
+  };
+  const state = dacs ? { protocol: { agreement: { hash: contentHash({ agreement: 'fixture' }) }, commitment: { contentHash: contentHash({ commitment: 'fixture' }), signer: SELLER } } } : {};
+  return { purpose: PURPOSES.APPROVE_PURCHASE, address, accountId, binding: approvalBinding({ id: newId('pur'), accountId, terms, termsHash: contentHash(terms), state }) };
+}
+const dacsApprovalRequest = (address) => approvalRequest(address, { dacs: true });
+const DACS_FIELDS = ['dacs-agreement', 'dacs-commitment', 'dacs-commitment-signer', 'dacs-job'];
+
+test('a dacs- portal signs the exact bytes of a purchase approval, with and without its DACS fields, only after approval', async (t) => {
+  const approvals = [];
+  let accept = false;
+  const { wallet, signed, handed, options, address } = await setup({ approve: (request) => { approvals.push(request); return accept; } });
+  t.after(() => wallet.lock());
+  restoreLocationAfter(t);
+  // Whole, fractional, the smallest and the largest price the client accepts.
+  const requests = ['3', '2.5', '0.000000001', '9007199.254740991'].flatMap((price) => [false, true].map((dacs) => approvalRequest(address, { price, dacs })));
+  for (const origin of DACS_ORIGINS) {
+    globalThis.location = new URL(origin);
+    for (const request of requests) {
+      const message = issueAt(origin, request);
+      assert.equal(DACS_FIELDS.every((name) => message.includes(`\n${name}: `)), Object.hasOwn(request.binding, 'dacs-job'));
+      const before = signed.length, prompts = approvals.length;
+      accept = false;
+      const denied = await wallet.request({ method: 'sign', params: [message] });
+      assert.equal(denied.error.code, 'user_rejected', message);
+      assert.deepEqual([signed.length, handed.length], [before, before]);
+      accept = true;
+      const result = await wallet.request({ method: 'sign', params: [message] });
+      assert.equal(result.success, true, JSON.stringify(result.error));
+      const prompt = { method: 'sign', address, message };
+      assert.deepEqual(approvals.slice(prompts), [prompt, prompt]);
+      assert.deepEqual(handed.slice(before), [Buffer.from(message, 'utf8')]);
+      assert.deepEqual(options.slice(before), [{ algorithm: 'ed25519', raw: true }]);
+      assert.equal(verifyDemosSignature({ address, message, signature: result.data.signature }), true);
+    }
+  }
 });
+
+const BAD_CLAIMS = [OTHER_SELLER, SELLER.toUpperCase(), SELLER.replace('did', 'DID'), SELLER.slice(0, -1), `${SELLER}0`, addressForClaim(SELLER)];
+const BAD_APPROVAL_VALUES = {
+  account: BAD_CLAIM_VALUES.account,
+  amount: ['2.50 DEM', '02.5 DEM', '2,5 DEM', '+2.5 DEM', '25e-1 DEM', '2.5', '2.5 dem', '2.5  DEM', '2.5 DEM (testnet)', '2.6 DEM', '2500000000 DEM'],
+  'amount-os': ['0', '-2500000000', '02500000000', '2500000000.0', '2.5e9', '0x9502f900', '2_500_000_000', '2500000001', 'NaN', '9'.repeat(400)],
+  commitment: BAD_HASHES,
+  'dacs-agreement': BAD_HASHES,
+  'dacs-commitment': BAD_HASHES,
+  'dacs-commitment-signer': BAD_CLAIMS,
+  'dacs-job': [`8${'A'.repeat(25)}`, `0${'A'.repeat(24)}`, `0${'A'.repeat(26)}`, `0${'a'.repeat(25)}`, `0${'I'.repeat(25)}`],
+  listing: ['market-report', ...[['market-report', '3'], ['market-report', 'v0'], ['market-report', 'v03'], ['market-report', 'v1.5'], ['', 'v3'], ['.', 'v3'], ['..', 'v3'], ['market report', 'v3'],
+    ['market@', 'v3'], ['a'.repeat(129), 'v3'], ['marché', 'v3']].map(([id, version]) => `${id}@${version}`)],
+  'listing-hash': BAD_HASHES,
+  network: ['testnet', 'mainnet', 'demos-devnet', 'DEMOS-TESTNET'],
+  // The client's label for a purchase with no bound chain or no identity, then a simulated chain, another chain and other spellings.
+  'network-identity': [networkIdentityLabel(null), networkIdentityLabel({ chainIdentity: null }), networkIdentityLabel({}), 'SIMULATED fixture (no real chain identity)', networkIdentityLabel({ chainIdentity: HASH }),
+    TP1_APPROVED_IDENTITY_RECORD.chainIdentity, `genesis 0x${TP1_APPROVED_IDENTITY_RECORD.chainIdentity}`, `genesis ${TP1_APPROVED_IDENTITY_RECORD.chainIdentity.toUpperCase()}`],
+  operation: badIds('pur'),
+  payee: [PAYEE, addressForClaim(OTHER_SELLER), addressForClaim(SELLER).slice(2), addressForClaim(SELLER).toUpperCase(), SELLER],
+  rail: ['demos-native', 'demos-native:dem', 'evm:USDC', 'demos-native:DEM@1'],
+  seller: BAD_CLAIMS,
+  'terms-hash': BAD_HASHES,
+  nonce: BAD_RANDOM_IDS,
+  'issued-at': BAD_TIMES,
+  'expires-at': BAD_TIMES,
+};
+const BAD_PLAIN_APPROVAL_VALUES = Object.fromEntries(Object.entries(BAD_APPROVAL_VALUES).filter(([name]) => !DACS_FIELDS.includes(name)));
+
+test('a dacs- portal refuses every altered purchase approval before approval', (t) => assertAlteredRefused(t, approvalRequest, alteredInFull(approvalRequest, BAD_PLAIN_APPROVAL_VALUES)));
+
+test('a dacs- portal refuses every altered purchase approval with DACS fields before approval', (t) => assertAlteredRefused(t, dacsApprovalRequest, alteredInFull(dacsApprovalRequest, BAD_APPROVAL_VALUES)));
+
+test('a dacs- portal refuses a purchase approval with only some of its four DACS fields before approval', (t) => assertAlteredRefused(t, dacsApprovalRequest, (message) => {
+  const lines = message.split('\n'), partial = [];
+  for (let kept = 1; kept < 2 ** DACS_FIELDS.length - 1; kept += 1) {
+    const dropped = DACS_FIELDS.filter((_, bit) => !(kept & (1 << bit)));
+    partial.push([`without ${dropped.join(', ')}`, lines.filter((line) => !dropped.some((name) => line.startsWith(`${name}: `))).join('\n')]);
+  }
+  assert.equal(partial.length, 14);
+  return partial;
+}));
+
+test('a dacs- portal refuses a purchase approval whose two amounts disagree, or whose price is above the client\'s limit, before approval', (t) => assertAlteredRefused(t, approvalRequest, (message) => [
+  ['2.5', '2500000001'], ['2.500000001', '2500000000'], ['2.5', '25000000000'], ['25', '2500000000'], ['2.50', '2500000000'], ['3.0', '3000000000'], ['3.', '3000000000'], ['.5', '500000000'],
+  ['0', '0'], ['9007199.254740992', '9007199254740992'], ['9007199.254740993', '9007199254740993'],
+].map(([amount, os]) => [`${amount} DEM, ${os} OS`, message.replace(/^amount: .*$/m, `amount: ${amount} DEM`).replace(/^amount-os: .*$/m, `amount-os: ${os}`)])));
 
 test('a dacs- portal refuses the offline Agreement session challenge before approval', async (t) => {
   const { wallet, signed, handed, approvals, address } = await setup();

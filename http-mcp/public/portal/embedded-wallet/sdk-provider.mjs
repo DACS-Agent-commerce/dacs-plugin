@@ -64,6 +64,7 @@ import { createInnerSigner } from './inner-signer.mjs';
 import { createSessionBoundary, connectionDigest } from './session-boundary.mjs';
 import { createStopStateReader } from './stop-state.mjs';
 import { EffectBoundaryRefusal, refuse } from './wallet-fence.mjs';
+import { TP1_IDENTITY_RECORD } from '../tp1-identity-record.mjs';
 
 const ADDRESS = /^0x[0-9a-f]{64}$/;
 const SIGNATURE_HEX = /^(0x)?[0-9a-f]{128}$/;
@@ -71,22 +72,58 @@ const HASH = /^[0-9a-f]{64}$/;
 const TX_HASH_MESSAGE = /^(0x)?[0-9a-f]{64}$/i;
 const TX_DOMAIN_PREFIX = 'demos-tx:v1:';
 const RANDOM_ID = /^[A-Za-z0-9_-]{22}$/;
-// The Agreement record claim of agreement-create-routes.mjs. `binding` lists
-// each field in the order the server sorts them, with the form of its value.
+const ACCOUNT_ID = /^acct_[A-Za-z0-9_-]{16}$/;
+const PURCHASE_ID = /^pur_[A-Za-z0-9_-]{16}$/;
+const SELLER_CLAIM_PREFIX = 'did:demos:agent:';
+// A challenge's `binding` lists each field in the order the server sorts them,
+// with the form of its value: a pattern, or a function that writes the only
+// value allowed from the message's other fields.
+
+// The Agreement record claim of agreement-create-routes.mjs.
 const AGREEMENT_CLAIM = Object.freeze({
   purpose: 'agreement-create-claim',
   statement: "Claim this purchase's one Agreement record request with this wallet. This signature sends nothing by itself; your wallet will ask separately before any transaction is sent.",
   binding: Object.freeze([
-    ['account', /^acct_[A-Za-z0-9_-]{16}$/],
+    ['account', ACCOUNT_ID],
     ['agreement-hash', HASH],
     ['delivery', RANDOM_ID],
     ['delivery-expires', /^[1-9]\d{12}$/],
-    ['operation', /^pur_[A-Za-z0-9_-]{16}$/],
+    ['operation', PURCHASE_ID],
     ['request-hash', HASH],
     ['start', RANDOM_ID],
     ['terms-hash', HASH],
   ]),
 });
+// The purchase approval of the DACS client (approvalBinding in its
+// purchases.mjs). The client refuses a price above Number.MAX_SAFE_INTEGER OS.
+// The network and chain come from the browser's own testnet record.
+const purchaseApproval = (dacsFields) => Object.freeze({
+  purpose: 'approve-purchase',
+  statement: 'Approve exactly this DEM testnet purchase. Your wallet will ask separately before any transaction is sent.',
+  binding: Object.freeze([
+    ['account', ACCOUNT_ID],
+    ['amount', ({ 'amount-os': os }) => Number.isSafeInteger(Number(os)) && `${formatDem(BigInt(os))} DEM`],
+    ['amount-os', /^[1-9]\d*$/],
+    ['commitment', HASH],
+    ...dacsFields,
+    ['listing', /^(?!\.+@)[A-Za-z0-9._~-]{1,128}@v[1-9]\d{0,15}$/],
+    ['listing-hash', HASH],
+    ['network', () => TP1_IDENTITY_RECORD.network],
+    ['network-identity', () => `genesis ${TP1_IDENTITY_RECORD.chainIdentity}`],
+    ['operation', PURCHASE_ID],
+    ['payee', ({ seller }) => `0x${seller.slice(SELLER_CLAIM_PREFIX.length)}`],
+    ['rail', () => 'demos-native:DEM'],
+    ['seller', new RegExp(`^${SELLER_CLAIM_PREFIX}[0-9a-f]{64}$`)],
+    ['terms-hash', HASH],
+  ]),
+});
+// A DACS purchase's approval has all four dacs-* fields; any other has none.
+const PORTAL_CHALLENGES = Object.freeze([AGREEMENT_CLAIM, purchaseApproval([]), purchaseApproval([
+  ['dacs-agreement', HASH],
+  ['dacs-commitment', HASH],
+  ['dacs-commitment-signer', ({ seller }) => seller],
+  ['dacs-job', /^[0-7][0-9A-HJKMNP-TV-Z]{25}$/],
+])]);
 const HANDLE = /^[A-Za-z0-9_-]{1,39}$/;
 const OS_STRING = /^(0|[1-9][0-9]*)$/;
 const IDENTITY_WRITES = ['addGithubIdentity', 'addTwitterIdentity', 'addDiscordIdentity', 'addTelegramIdentity', 'removeWeb2Identity', 'inferWeb2Identity', 'inferXmIdentity', 'removeXmIdentity'];
@@ -1057,8 +1094,11 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
     ].join('\n');
     if (!message.startsWith(prefix)) return false;
     const lines = message.slice(prefix.length).split('\n');
-    return lines.length === binding.length + 3
-      && binding.every(([name, form], index) => lines[index].startsWith(`${name}: `) && form.test(lines[index].slice(name.length + 2)))
+    if (lines.length !== binding.length + 3 || !binding.every(([name], index) => lines[index].startsWith(`${name}: `))) return false;
+    const fields = Object.fromEntries(binding.map(([name], index) => [name, lines[index].slice(name.length + 2)]));
+    // The patterns run first, so a function reads only well-formed fields.
+    return binding.every(([name, form]) => typeof form === 'function' || form.test(fields[name]))
+      && binding.every(([name, form]) => typeof form !== 'function' || form(fields) === fields[name])
       && validChallengeSuffix(...lines.slice(binding.length));
   }
 
@@ -1078,7 +1118,7 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
       || message.startsWith('dacs-chatgpt-plugin/fixture-sr2-write/v1:dacs3:agreement:')
       || isPortalLogin(message, live.address)
       || isPortalLink(message, live.address)
-      || isPortalChallenge(message, live.address, AGREEMENT_CLAIM);
+      || PORTAL_CHALLENGES.some((challenge) => isPortalChallenge(message, live.address, challenge));
     if ((!raw && /^(?:dacs-|demos-l2ps:|l2ps-settlement:|l2ps-im:|demos-web2:|dw2p$)/.test(signedText))
       || signedText.startsWith('\uFEFF') || TX_HASH_MESSAGE.test(signedText) || signedText.startsWith(TX_DOMAIN_PREFIX)) {
       throw new EmbeddedWalletError('transaction_preimage_refused', 'a transaction hash or transaction signing string is not signed as a message');

@@ -222,14 +222,25 @@ They must match the original text without a leading mark.
   `evidence`, `composite` or `finality-commitment`.
 - The prefix `dacs-seller-http:v1:delegation:{` or
   `dacs-chatgpt-plugin/fixture-sr2-write/v1:dacs3:agreement:`.
-- The portal's `account-login`, `link-wallet` and `agreement-create-claim`
-  challenges for the current origin and unlocked wallet when the hostname
-  starts with `dacs-`. An `agreement-create-claim` must match in full: the
-  exact statement, every binding field in sorted order with a value of the
-  form the server issues, the nonce and the two times, and nothing after them.
+- The portal's `account-login`, `link-wallet`, `agreement-create-claim` and
+  `approve-purchase` challenges for the current origin and unlocked wallet when
+  the hostname starts with `dacs-`. An `agreement-create-claim` or
+  `approve-purchase` must match in full: the exact statement, every binding
+  field in sorted order with a value of the form the server issues, the nonce
+  and the two times, and nothing after them.
 
-On such a host the wallet refuses the portal's `approve-purchase` and
-`offline-agreement-browser-session` challenges.
+An `approve-purchase` on such a host must also agree with itself and with the
+wallet's own testnet record (`../tp1-identity-record.mjs`):
+
+- `amount` is `amount-os` written in DEM with no trailing zeros, and the price
+  is at most 9007199254740991 OS.
+- `payee` is the address in the `seller` claim, and `dacs-commitment-signer` is
+  the seller.
+- `network` and `network-identity` name the recorded testnet and its genesis.
+- The four `dacs-*` fields are all there, for a DACS purchase, or all absent.
+
+On such a host the wallet refuses the portal's
+`offline-agreement-browser-session` challenge.
 
 Error codes: `locked`, `busy`, `invalid_params`, `invalid_mnemonic`,
 `transaction_preimage_refused` (`sign` only),
