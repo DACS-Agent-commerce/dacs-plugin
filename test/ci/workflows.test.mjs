@@ -484,6 +484,7 @@ test('sdk-archives.mjs names one full SDK commit, and refuses restored files tha
     assert.notEqual(status, 0);
     const report = JSON.parse(stdout);
     assert.equal(report.archives, 'restored');
+    assert.equal(report.next, 'delete the stdio-sdk-archives cache entry, then run this job again');
     assert.equal(report.roots.find(({ root }) => root === 'stdio-mcp/buyer').cause, 'candidate-archive-sha512-mismatch');
     assert.deepEqual(readdirSync(work), [], 'nothing was built');
   } finally {
