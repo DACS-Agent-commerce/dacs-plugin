@@ -29,6 +29,8 @@ export function createChainReader({ admission, rpcUrl, fetchImpl, timeoutMs = 10
   const url = typeof rpcUrl === 'string' && URL.canParse(rpcUrl) && new URL(rpcUrl);
   if (!url || url.href !== rpcUrl || url.protocol !== 'https:' || url.username || url.password || /[?#]/.test(rpcUrl)) throw Error('chain_rpc_url_invalid');
   if (typeof fetchImpl !== 'function' || typeof admission?.admit !== 'function') throw Error('chain_reader_config_invalid');
+  // An admission proves the chain of its own node only.
+  if (admission.expected?.endpoint !== rpcUrl) throw Error('chain_admission_node_mismatch');
   async function post(message, data) {
     if (await admission.admit() !== true) throw Error('testnet_admission_refused');
     const body = JSON.stringify({ method: 'nodeCall', params: [{ message, data, muid: 'chain-' + randomUUID() }] });

@@ -74,17 +74,50 @@ function clientEventNames() {
   return names;
 }
 
-test('every history event name the client can write is either in PROTOCOL_EVENTS or rendered inside the seller-data envelope, and PROTOCOL_EVENTS holds no name the client does not write', () => {
+const historicalEvents = ['protocol_seller_session_renewal_requested', 'protocol_seller_session_renewed'];
+
+test('PROTOCOL_EVENTS contains every event the client writes and exactly two historical seller session events', () => {
   const written = clientEventNames();
   assert.ok(written.has('protocol_step') && written.has('protocol_check_not_saved') && written.has('protocol_commitment'), 'the scan finds the client\'s events');
   for (const name of written) {
     const shown = modelCopy({ event: name }).history[0].data.event;
     assert.ok(PROTOCOL_EVENTS.has(name) ? shown === name : enveloped(shown), name);
   }
-  assert.deepEqual([...PROTOCOL_EVENTS].filter((name) => !written.has(name)).sort(), []);
+  // Comparing the difference also catches either historical event being written again.
+  assert.deepEqual([...PROTOCOL_EVENTS].filter((name) => !written.has(name)).sort(), historicalEvents);
   assert.deepEqual([...written].filter((name) => !PROTOCOL_EVENTS.has(name)).sort(), []);
   const unknown = modelCopy({ event: 'protocol_TEST_not_written' }).history[0].data.event;
   assert.ok(enveloped(unknown), 'a name the client never writes is wrapped');
+});
+
+test('the installed client\'s code contains no seller session renewal event name', () => {
+  const named = (pattern) => clientSources().flatMap((source) => source.match(pattern) ?? []);
+  assert.notDeepEqual(named(/protocol_seller_session_requested/g), [], 'the search reads the client\'s session events');
+  // The writer scan reads some literals only. This also finds a name in a constant, in other quotes or in a nested call.
+  assert.deepEqual(named(/protocol_seller_session_renew\w*/g), []);
+});
+
+test('historical seller session events stay raw as history types and inside checks that were not saved', () => {
+  for (const name of historicalEvents) {
+    const history = [
+      { seq: 1, at: 'TEST', type: name, data: {} },
+      { seq: 2, at: 'TEST', type: 'protocol_check_not_saved', data: { event: name } },
+    ];
+    const [saved, stale] = sellerContentForModel({ history }, { purchase: true }).history;
+    assert.equal(saved.type, name);
+    assert.equal(stale.type, 'protocol_check_not_saved');
+    assert.equal(stale.data.event, name);
+  }
+});
+
+test('near matches for historical seller session events stay inside the seller-data envelope', () => {
+  for (const name of historicalEvents) {
+    for (const value of [name.toUpperCase(), `${name} `, `${name}_extra`]) {
+      const shown = modelCopy({ event: value }).history[0].data.event;
+      assert.ok(enveloped(shown), value);
+      assert.equal(decodeSellerDataEnvelope(shown), value);
+    }
+  }
 });
 
 test('every step the installed client notes or settles stays raw as protocol.lastAttempt.step, and any other step is wrapped', () => {

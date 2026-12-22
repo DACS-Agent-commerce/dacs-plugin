@@ -40,7 +40,7 @@ export const CORE_INTERFACE = Object.freeze({
   // §4 exact error codes.
   codes: Object.freeze({
     rejected: 'user_rejected', locked: 'locked', notConfigured: 'not_configured', unknown: 'outcome_unknown',
-    confirmRejected: 'confirm_rejected', broadcastRejected: 'broadcast_rejected',
+    confirmRejected: 'confirm_rejected',
   }),
 });
 
