@@ -130,14 +130,29 @@ test('the purchase facade routes every member by startup state and buyer session
     check(1);
   }
 
+  const { operation: { accountId, id }, handoffToken: token } = h.app.services.ops.createIdempotent(purchaseArgs(h, user));
+  const read = { accountId, operationId: id };
+  const linked = observe();
+  const snapshot = portalOperation(id, token);
+  assert.ok(purchases.status(accountId, id).approvalUrl);
+  assert.equal(purchases.portalEvidence(snapshot).actionable, true);
+  assert.equal(purchases.planRunning(snapshot), false);
+  assert.equal((await purchases.verifyDeal(read)).verification.outcome, 'readback_only');
+  await assert.rejects(purchases.nativePaymentLaneRead({ operationId: id, token }), { code: 'dacs_protocol_unavailable' });
+  linked(0);
+
   h.app.db.prepare('DELETE FROM wallets WHERE address = ?').run(user.wallet.address);
   const unlinked = observe();
   for (const name of ACTIONS) {
     await assert.rejects(purchases[name]({ operationId: proven.id, token: proven.token }), clientRefusal('not_found'), `unlinked: ${name}`);
     unlinked(0);
   }
-  assert.throws(() => portalOperation(proven.id, proven.token), { code: 'not_found' });
-  await assert.rejects(purchases.nativePaymentLaneRead({ operationId: proven.id, token: proven.token }), { code: 'not_found' });
+  assert.throws(() => portalOperation(id, token), { code: 'not_found' });
+  assert.equal(purchases.status(accountId, id).approvalUrl, null);
+  assert.equal(purchases.portalEvidence(snapshot).actionable, false);
+  assert.equal(purchases.planRunning(snapshot), false);
+  await assert.rejects(purchases.verifyDeal(read), { code: 'not_found' });
+  await assert.rejects(purchases.nativePaymentLaneRead({ operationId: id, token }), { code: 'not_found' });
   unlinked(0);
 });
 
@@ -527,8 +542,10 @@ test('the purchase page and both status tools say when the link expires and to s
     assert.ok(text.endsWith((name === 'verify_deal' ? savePayment + ' ' : '') + linkReminder(expiry)));
     assert.ok(!text.includes(token));
   }
-  for (const [status, linkExpiresAt] of [['awaiting_approval', expiry], ['settled_verified', expiry], ['delivered', expiry], ['awaiting_approval', null]]) {
-    const page = portalHarness({ ...body, status, linkExpiresAt }, async () => ({ ok: false }));
+  const delivered = { stage: 'completed', bundle: { buyerSignature: 'TEST-signature', buyerCopyReadBack: true } };
+  for (const [status, linkExpiresAt, protocol] of [['awaiting_approval', expiry], ['settled_verified', expiry],
+    ['settled_verified', expiry, delivered], ['awaiting_approval', null]]) {
+    const page = portalHarness({ ...body, status, linkExpiresAt, evidence: { ...body.evidence, protocol } }, async () => ({ ok: false }));
     await page.start();
     const text = page.document.getElementById('flow').text;
     page.destroy();
