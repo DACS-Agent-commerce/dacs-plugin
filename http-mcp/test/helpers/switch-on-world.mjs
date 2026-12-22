@@ -290,6 +290,19 @@ export function purchaseArgs(h, user, { key = 'order', jobId, at = Date.now() } 
     subjectId: seller + '/' + listingId + '/v' + version, terms, termsHash: contentHash(terms), ...(jobId ? { jobId } : {}), expiresAt, state };
 }
 
+/** One check per passive reader of `purchases`, by name: each reads the purchase `saved` (from createIdempotent) that purchaseArgs built. */
+export function passiveReads(purchases, { operation: { id, accountId }, handoffToken: token }) {
+  const saved = () => purchases.portalOperation(id, token);
+  return {
+    portalOperation: () => assert.equal(saved().id, id),
+    status: () => assert.equal(purchases.status(accountId, id).operation.id, id),
+    portalEvidence: () => assert.equal(purchases.portalEvidence(saved()).protocol.stage, 'identity'),
+    planRunning: () => assert.equal(purchases.planRunning(saved()), false),
+    verifyDeal: async () => assert.equal((await purchases.verifyDeal({ accountId, operationId: id })).verification.outcome, 'readback_only'),
+    nativePaymentLaneRead: () => assert.rejects(purchases.nativePaymentLaneRead({ operationId: id, token, key: 'lane' }), { code: 'dacs_protocol_unavailable' }),
+  };
+}
+
 /** Records each installed factory and service call. Overrides can pause a result or stand in for wallet work. */
 export function recordingClient({ session = {}, passive = {}, missing } = {}) {
   const factories = [], calls = [];

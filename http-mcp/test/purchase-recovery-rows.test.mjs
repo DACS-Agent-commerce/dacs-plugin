@@ -10,7 +10,7 @@ const { sha256Hex } = await import('../src/util/ids.mjs');
 const { PURCHASE_SERVICE_ACTIVE, PURCHASE_SERVICE_PASSIVE } = await import('../src/sdk/activation-seams.mjs');
 const { composeSdkPurchasesOn, preflightSwitchOn } = await import('../src/sdk/switch-on.mjs');
 const { linkedUser } = await import('./helpers/flows.mjs');
-const { AGREEMENT_PROFILE, capturedClient, prepareArgs, prepareRefused, recoveryRow, recoveryWorld, routedFetch, signingPurchase, verifiedListing, verifiedPrepare } = await import('./helpers/switch-on-world.mjs');
+const { AGREEMENT_PROFILE, capturedClient, passiveReads, prepareArgs, prepareRefused, purchaseArgs, recoveryRow, recoveryWorld, routedFetch, signingPurchase, verifiedListing, verifiedPrepare } = await import('./helpers/switch-on-world.mjs');
 const { databaseRows } = await import('./helpers/database-rows.mjs');
 
 const effects = PURCHASE_SERVICE_ACTIVE.filter(name => name !== 'prepare');
@@ -40,7 +40,10 @@ test("the gate runs exactly once before each admitted action, never for prepare 
     assert.deepEqual(calls.splice(0), [{ effect, operationId: args.operationId, wallet: world.wallet, accountId: world.accountId }]);
   }
   assert.equal(world.node.reads.length, reads);
-  for (const name of PURCHASE_SERVICE_PASSIVE) assert.throws(() => sdk.purchases[name](args), expectCode('not_configured'));
+  const readers = passiveReads(sdk.purchases, world.h.app.services.ops.createIdempotent(purchaseArgs(world.h, world.user)));
+  assert.deepEqual(Object.keys(readers).sort(), [...PURCHASE_SERVICE_PASSIVE].sort());
+  for (const read of Object.values(readers)) await read();
+  assert.deepEqual(calls, []);
   await assert.rejects(sdk.purchases.prepare(prepareArgs(world.h, world.user)), prepareRefused);
   assert.deepEqual(calls, []);
 });
