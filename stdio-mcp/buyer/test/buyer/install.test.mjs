@@ -1,7 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
-import {mkdtempSync, readFileSync, rmSync, symlinkSync} from 'node:fs';
+import {mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
@@ -54,13 +54,14 @@ test('both manifests, both lock files and the checker config pin core, client an
   assert.throws(() => checkPins(manifest, lock, pinnedPackages), assert.AssertionError);
 });
 
-test('the packed buyer lists the guards, activation and fee modules with every earlier file, and a packed consumer can import them', t => {
+test('the packed buyer holds every module in src and nothing else, and a packed consumer can import the guards, activation and fee modules', t => {
   const dir = mkdtempSync(join(tmpdir(), 'packed-buyer-'));
   t.after(() => rmSync(dir, {recursive: true, force: true}));
   const pack = (...args) => JSON.parse(execFileSync('npm', ['pack', '--json', '--ignore-scripts', '--offline', ...args],
     {cwd: buyer, encoding: 'utf8', timeout: 30_000}))[0];
-  const modules = ['activation', 'admission', 'directory', 'fees', 'guards', 'journal', 'listing-evidence', 'listing'];
-  const files = modules.map(name => 'src/' + name + '.mjs');
+  // The manifest names each module, so a new one that is left out fails here.
+  const files = readdirSync(join(buyer, 'src')).map(name => 'src/' + name).sort();
+  for (const name of ['activation', 'fees', 'guards', 'wallet']) assert.ok(files.includes(`src/${name}.mjs`), name);
   assert.deepEqual(readJson('../../package.json').files.toSorted(), files);
   assert.deepEqual(pack('--dry-run').files.map(entry => entry.path).sort(), ['package.json', ...files]);
   const {filename} = pack('--pack-destination', dir);

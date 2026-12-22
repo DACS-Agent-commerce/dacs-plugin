@@ -99,14 +99,16 @@ Actions jobs start once the repository is public. Until then the same commands
 run in our own runs, and a run counts only for the exact head it names. The
 `stdio-mcp` workflow runs on pull requests and branch pushes that touch
 `stdio-mcp/`, the workflow, `scripts/ci/`, `package.json` or `package-lock.json`.
-On both Node 20.19.0 and 22.23.3 legs, the job switches to Node 22.22.2 and
-npm 11.19.0 to build the pinned SDK commit and pack core, client, node and
-the locked demosdk. It restores the leg's runtime, validates the archives
-against the lock with `sdk-input`, seeds a fresh npm cache and installs from
-it. Type checking, unit tests, thin-plugin tests and the build follow.
-The lint job uses the same packs, validates both roots, builds stdio and
-runs the buyer tests including the installed archive checks before linting.
-Neither workflow has a recorded Actions result for this setup.
+It tests on Node 20.19.0 and 22.23.3. Each leg first switches to Node 22.22.2
+and runs `scripts/ci/sdk-archives.mjs`, which packs core, client and node from
+the pinned SDK commit with npm 11.19.0, adds the locked demosdk, and checks
+every archive against the sha512 in both stdio locks. An archive cache keyed by
+the pin and those locks saves the build on later runs; restored archives are
+checked the same way. The job then restores the leg's runtime, validates the
+archives with `sdk-input`, seeds a fresh npm cache and installs from it. Type
+checking, unit tests, thin-plugin tests and the build follow. The lint job
+prepares the same archives, installs and lints. The buyer tests, including the
+installed archive checks, run only in `stdio-buyer.yml`.
 
 ## State of this repository
 

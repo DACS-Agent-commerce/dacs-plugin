@@ -62,6 +62,19 @@ test('the installed client admits a paid write priced above 18 DEM when its full
   }
 });
 
+test('the installed client ships the testnet purchase admission, and its identity presentation signs the nonce of the seller challenge', async () => {
+  const source = join(buyer, 'node_modules', candidates[1].name, 'src/dacs');
+  const load = file => import(pathToFileURL(join(source, file)).href);
+  assert.equal((await load('purchase-admission-state.mjs')).PURCHASE_ADMISSION, 'testnet-tp1');
+  // The client before the delegation-first change took no nonce here and made its own.
+  const {buildUnsignedIdentityBundle} = await load('listing.mjs');
+  const address = '0x' + 'b'.repeat(64), presentedAt = '2026-01-01T00:00:00.000Z', sessionNonce = 'c'.repeat(64);
+  assert.equal(buildUnsignedIdentityBundle({address, presentedAt, sessionNonce}).bundle.sessionNonce, sessionNonce);
+  for (const refused of [undefined, 'c'.repeat(63), 'C'.repeat(64)]) {
+    assert.throws(() => buildUnsignedIdentityBundle({address, presentedAt, sessionNonce: refused}), TypeError);
+  }
+});
+
 test('the core archive matches its recorded digest and the installed copy, the candidate and installed archives carry the exports the buyer imports, and the installed history subpath loads', async t => {
   const archive = candidateArchive(CORE);
   assert.throws(() => candidateArchive({...CORE, integrity: previousCoreDigest}), assert.AssertionError);
