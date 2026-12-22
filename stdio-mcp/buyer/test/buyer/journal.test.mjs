@@ -32,6 +32,7 @@ function faultyFs() {
       },
       fsyncSync(fd) { fsyncs.push(opened.get(fd)); if (trips('fsync', opened.get(fd))) throw eio(); return fs.fsyncSync(fd); },
       renameSync(from, to) { if (trips('rename', from)) throw eio(); return fs.renameSync(from, to); },
+      readFileSync(target, ...rest) { if (trips('read', target)) throw eio(); return fs.readFileSync(target, ...rest); },
     },
   };
 }
@@ -236,6 +237,49 @@ test('a failed directory fsync after the rename reports purchase_journal_commit_
   const next = await h.journal.update(x => { assert.equal(x.entries[id].payment, 'done'); x.entries[id].payment = 'failed'; });
   assert.equal(next.revision, 3);
   assert.equal(h.onDisk().entries[id].payment, 'failed');
+});
+
+/** A handle whose update from revision 1 (`previous`) to 2 (`committed`) was renamed into place, but whose directory fsync failed. */
+async function setupUncertain(t) {
+  const fault = faultyFs(), h = setup(t, fault.fs), id = randomUUID();
+  await h.journal.open();
+  await h.journal.update(x => { x.entries[id] = entry(); });
+  const previous = readFileSync(h.paths.journal, 'utf8');
+  fault.arm('fsync', h.paths.directory);
+  await assert.rejects(h.journal.update(x => { x.entries[id].payment = 'done'; }), /^Error: purchase_journal_commit_uncertain$/);
+  return {...h, fault, id, previous, committed: readFileSync(h.paths.journal, 'utf8')};
+}
+
+const changed = (json, change) => { const document = JSON.parse(json); change(document); return JSON.stringify(document); };
+for (const method of ['read', 'open'])
+  for (const [problem, damage, code, causeCode] of [
+    ['a failed file read', h => h.fault.arm('read', h.paths.journal), 'purchase_journal_unreadable', 'EIO'],
+    ['truncated JSON', h => writeFileSync(h.paths.journal, h.committed.slice(0, 20)), 'purchase_journal_unreadable'],
+    ['a key outside the schema', h => writeFileSync(h.paths.journal, changed(h.committed, x => { x.note = 'x'; })), 'purchase_journal_field_unknown'],
+    ['an issued outcome without its active holder', h => writeFileSync(h.paths.journal, changed(h.committed, x => { x.entries[h.id].payment = 'issued'; })), 'purchase_journal_active_holder_invalid'],
+    ['no init marker', h => rmSync(h.paths.marker), 'purchase_journal_unreadable'],
+  ])
+    test(`after an uncertain commit, ${method}() meeting ${problem} leaves the handle uncertain: update refuses until a later ${method}() fsyncs again and returns the revision on disk`, async t => {
+      const h = await setupUncertain(t);
+      damage(h);
+      await assert.rejects(h.journal[method](), e => e.code === code && (causeCode === undefined || e.cause?.code === causeCode));
+      writeFileSync(h.paths.journal, h.committed); writeFileSync(h.paths.marker, '');
+      await assert.rejects(h.journal.update(() => assert.fail('a refused update must not run its mutator')), /^Error: purchase_journal_commit_uncertain$/);
+      const before = h.fault.fsyncs.length;
+      assert.equal((await h.journal[method]()).revision, 2);
+      assert.deepEqual(h.fault.fsyncs.slice(before), [h.paths.journal, h.paths.directory]);
+      assert.equal((await h.journal.update(x => { x.entries[h.id].payment = 'failed'; })).revision, 3);
+    });
+
+test('an uncertain handle that read an invalid journal does not update a previous revision put back in its place until it has read it', async t => {
+  const h = await setupUncertain(t);
+  writeFileSync(h.paths.journal, h.committed.slice(0, 20));
+  await assert.rejects(h.journal.read(), /^Error: purchase_journal_unreadable$/);
+  writeFileSync(h.paths.journal, h.previous);
+  await assert.rejects(h.journal.update(x => { x.entries[h.id].payment = 'failed'; }), /^Error: purchase_journal_commit_uncertain$/);
+  assert.equal(readFileSync(h.paths.journal, 'utf8'), h.previous, 'the refused update writes nothing');
+  assert.equal((await h.journal.read()).revision, 1);
+  assert.equal((await h.journal.update(x => { x.entries[h.id].payment = 'failed'; })).revision, 2);
 });
 
 test('a failed first write in open() leaves no init marker and the next open creates the journal; a temp file left by a crashed writer with the same pid does not block a write', async t => {

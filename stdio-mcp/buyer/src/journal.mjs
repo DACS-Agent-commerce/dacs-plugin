@@ -201,11 +201,13 @@ export function createPurchaseJournal({keystorePath, fsImpl = nodeFs}) {
     if (!fs.existsSync(p.marker)) throw journalError(INVALID);
     let document;
     try { document = JSON.parse(text); } catch (cause) { throw journalError(INVALID, cause); }
-    return validateJournal(document);
+    validateJournal(document);
+    // An uncertain handle gets here only after settle(), so that state ends with a validated read and not before.
+    uncertain = false;
+    return document;
   }
   function settle(p) {
     try { syncPath(fs, p.journal); syncPath(fs, p.directory); } catch (cause) { throw journalError(UNCERTAIN, cause); }
-    uncertain = false;
   }
   function remember(document) {
     expectedRevision = document.revision;
