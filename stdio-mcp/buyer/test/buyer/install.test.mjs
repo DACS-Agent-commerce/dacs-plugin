@@ -1,34 +1,74 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {readFileSync} from 'node:fs';
+import {execFileSync} from 'node:child_process';
+import {mkdtempSync, readFileSync, rmSync, symlinkSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {fileURLToPath} from 'node:url';
 
-// The approved core candidate, copied from the owner's record rather than read from the files it checks.
-const CORE = Object.freeze({
-  name: '@kynesyslabs/dacs',
-  version: '0.1.0-alpha.0',
-  integrity: 'sha512-BIEtkAJkG53JcAlvPQMdBaYAt7KjXM3eIKdZmeo775Xe0h/uOYn3Jv7Ref56BuRONX3neanAgCeNYTgcPequQw==',
-});
+const candidates = [
+  {name: '@kynesyslabs/dacs', version: '0.1.0-alpha.1',
+    integrity: 'sha512-e4xoj0zMvTdg9QHUOKj0uYz5cAbAiX22jtcOtYNbitLxkI9wb4EyB3vJWyj2H9lttk/GfbN8GVmMgqGDabL3AA=='},
+  {name: '@kynesyslabs/dacs-client', version: '0.1.0-alpha.1',
+    integrity: 'sha512-tIfghDq7GkreP4cKjQ0k+pqQalNyrzcB+HxbPHQZfS9Hyer+0vg4NHNAWKtB2cb4S//1+4FmRWUMrt+s/ttysQ=='},
+  {name: '@kynesyslabs/dacs-node', version: '0.1.0-alpha.1',
+    integrity: 'sha512-4HjyJITNEJq7PtQfSQSzDhYrEtzD8ulPE9uPUsxbfEPcD4EzYpNKUa0eU564OzY2p1lR505W02mDwp6zRuRI8A=='},
+];
+const buyer = fileURLToPath(new URL('../..', import.meta.url));
 const readJson = relative => JSON.parse(readFileSync(new URL(relative, import.meta.url), 'utf8'));
 const readText = relative => readFileSync(new URL(relative, import.meta.url), 'utf8');
 
-test('buyer manifest pins the core candidate by exact version and sha512, with no vendor or http-mcp path', () => {
-  const manifest = readJson('../../package.json'), lock = readJson('../../package-lock.json');
-  const config = readJson('../../../scripts/thin-plugin.config.json'), stdio = readJson('../../../package.json');
-  assert.deepEqual(manifest.dependencies, {[CORE.name]: CORE.version});
+function checkPins(manifest, lock, pins) {
   assert.equal(lock.lockfileVersion, 3);
   assert.deepEqual(lock.packages[''].dependencies, manifest.dependencies);
-  const core = lock.packages[`node_modules/${CORE.name}`];
-  assert.equal(core.version, CORE.version);
-  assert.equal(core.resolved, `https://registry.npmjs.org/${CORE.name}/-/dacs-${CORE.version}.tgz`);
-  assert.equal(core.integrity, CORE.integrity);
-  assert.equal(core.link, undefined);
+  assert.equal(pins.filter(pin => pin.name === candidates[0].name).length, 1);
+  assert.deepEqual(pins, candidates.map(({name, integrity}) => ({name, integrity})));
+  for (const {name, version, integrity} of candidates) {
+    assert.equal(manifest.dependencies[name], version);
+    const record = lock.packages[`node_modules/${name}`];
+    assert.equal(record.version, version);
+    assert.equal(record.resolved, `https://registry.npmjs.org/${name}/-/${name.split('/')[1]}-${version}.tgz`);
+    assert.equal(record.integrity, integrity);
+    assert.equal(record.name ?? name, name);
+  }
   for (const [key, record] of Object.entries(lock.packages)) if (key !== '') {
     assert.match(record.resolved, /^https:\/\/registry\.npmjs\.org\//, key);
     assert.match(record.integrity, /^sha512-/, key);
+    assert.equal(record.link, undefined);
   }
+}
+
+test('both manifests, both lock files and the checker config pin core, client and node to the same independent versions and sha512 values, with exactly one core entry', () => {
+  const {pinnedPackages} = readJson('../../../scripts/thin-plugin.config.json');
+  const stdio = readJson('../../../package.json');
+  const manifest = readJson('../../package.json'), lock = readJson('../../package-lock.json');
+  assert.deepEqual(manifest.dependencies, Object.fromEntries(candidates.map(({name, version}) => [name, version])));
+  checkPins(stdio, readJson('../../../package-lock.json'), pinnedPackages);
+  checkPins(manifest, lock, pinnedPackages);
   for (const text of [readText('../../package.json'), readText('../../package-lock.json')]) assert.doesNotMatch(text, /file:|vendor|http-mcp|\.\.\//);
-  assert.deepEqual(config.pinnedPackages.filter(p => p.name === CORE.name), [{name: CORE.name, integrity: CORE.integrity}]);
   assert.equal(stdio.scripts['test:buyer'], 'node --test --test-concurrency=1 buyer/test/buyer/*.test.mjs');
   assert.equal(stdio.scripts['test:buyer:installed'], 'node --test buyer/test/installed/install-archive.test.mjs');
   assert.equal(readText('../../.nvmrc'), '22.23.3\n');
+  assert.throws(() => checkPins(manifest, lock, [...pinnedPackages, pinnedPackages[0]]), assert.AssertionError);
+  lock.packages['node_modules/@kynesyslabs/dacs'].integrity = 'sha512-changed';
+  assert.throws(() => checkPins(manifest, lock, pinnedPackages), assert.AssertionError);
+});
+
+test('the packed buyer lists the guards, activation and fee modules with every earlier file, and a packed consumer can import them', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'packed-buyer-'));
+  t.after(() => rmSync(dir, {recursive: true, force: true}));
+  const pack = (...args) => JSON.parse(execFileSync('npm', ['pack', '--json', '--ignore-scripts', '--offline', ...args],
+    {cwd: buyer, encoding: 'utf8', timeout: 30_000}))[0];
+  const modules = ['activation', 'admission', 'directory', 'fees', 'guards', 'journal', 'listing-evidence', 'listing'];
+  const files = modules.map(name => 'src/' + name + '.mjs');
+  assert.deepEqual(readJson('../../package.json').files.toSorted(), files);
+  assert.deepEqual(pack('--dry-run').files.map(entry => entry.path).sort(), ['package.json', ...files]);
+  const {filename} = pack('--pack-destination', dir);
+  execFileSync('tar', ['-xzf', filename], {cwd: dir, timeout: 30_000});
+  symlinkSync(join(buyer, 'node_modules'), join(dir, 'node_modules'), 'dir');
+  execFileSync(process.execPath, ['--input-type=module', '-e', `
+    import './package/src/activation.mjs';
+    import './package/src/guards.mjs';
+    import './package/src/fees.mjs';
+  `], {cwd: dir, timeout: 30_000});
 });

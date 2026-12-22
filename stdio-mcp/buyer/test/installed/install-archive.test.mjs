@@ -1,5 +1,5 @@
-// Runs only after installation, through `npm run test:buyer:installed`. It needs the approved core
-// archive in DACS_BUYER_CANDIDATE_DIR and the installed buyer root; a missing input fails the run.
+// Runs only after installation, through `npm run test:buyer:installed`. It needs the approved candidate
+// archives in DACS_BUYER_CANDIDATE_DIR and the installed buyer root; a missing input fails the run.
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {spawnSync} from 'node:child_process';
@@ -9,12 +9,20 @@ import {tmpdir} from 'node:os';
 import {join, relative} from 'node:path';
 import {fileURLToPath, pathToFileURL} from 'node:url';
 
-// The approved core candidate, copied from the owner's record rather than read from the manifest or lock.
-const CORE = Object.freeze({
-  name: '@kynesyslabs/dacs',
-  archive: 'kynesyslabs-dacs-0.1.0-alpha.0.tgz',
-  integrity: 'sha512-BIEtkAJkG53JcAlvPQMdBaYAt7KjXM3eIKdZmeo775Xe0h/uOYn3Jv7Ref56BuRONX3neanAgCeNYTgcPequQw==',
-});
+const candidates = [
+  {name: '@kynesyslabs/dacs', version: '0.1.0-alpha.1',
+    integrity: 'sha512-e4xoj0zMvTdg9QHUOKj0uYz5cAbAiX22jtcOtYNbitLxkI9wb4EyB3vJWyj2H9lttk/GfbN8GVmMgqGDabL3AA==',
+    archive: 'kynesyslabs-dacs-0.1.0-alpha.1.tgz'},
+  {name: '@kynesyslabs/dacs-client', version: '0.1.0-alpha.1',
+    integrity: 'sha512-tIfghDq7GkreP4cKjQ0k+pqQalNyrzcB+HxbPHQZfS9Hyer+0vg4NHNAWKtB2cb4S//1+4FmRWUMrt+s/ttysQ==',
+    archive: 'kynesyslabs-dacs-client-0.1.0-alpha.1.tgz'},
+  {name: '@kynesyslabs/dacs-node', version: '0.1.0-alpha.1',
+    integrity: 'sha512-4HjyJITNEJq7PtQfSQSzDhYrEtzD8ulPE9uPUsxbfEPcD4EzYpNKUa0eU564OzY2p1lR505W02mDwp6zRuRI8A==',
+    archive: 'kynesyslabs-dacs-node-0.1.0-alpha.1.tgz'},
+];
+const [CORE] = candidates;
+const previousCoreDigest = 'sha512-BIEtkAJkG53JcAlvPQMdBaYAt7KjXM3eIKdZmeo775Xe0h/uOYn3Jv7Ref56BuRONX3neanAgCeNYTgcPequQw==';
+const buyer = fileURLToPath(new URL('../..', import.meta.url));
 const TAR_TIMEOUT_MS = 60_000;
 const installed = fileURLToPath(new URL(`../../node_modules/${CORE.name}`, import.meta.url));
 
@@ -27,13 +35,54 @@ function fileDigests(root) {
   }).sort(([a], [b]) => a.localeCompare(b)));
 }
 
-test('installed core files and `./wire` export match the approved archive under `test:buyer:installed`; absent archive or install fails', async t => {
-  const candidateDir = process.env.DACS_BUYER_CANDIDATE_DIR;
-  assert.ok(candidateDir, 'DACS_BUYER_CANDIDATE_DIR must name the approved archive directory');
-  const archive = join(candidateDir, CORE.archive);
-  assert.ok(existsSync(archive), `${CORE.archive} must be in DACS_BUYER_CANDIDATE_DIR`);
-  assert.ok(existsSync(join(installed, 'package.json')), 'the buyer root must be installed');
-  assert.equal(`sha512-${createHash('sha512').update(readFileSync(archive)).digest('base64')}`, CORE.integrity);
+function candidateArchive(record) {
+  const directory = process.env.DACS_BUYER_CANDIDATE_DIR;
+  assert.ok(directory, 'DACS_BUYER_CANDIDATE_DIR must name the approved archive directory');
+  const archive = join(directory, record.archive);
+  assert.ok(existsSync(archive), record.archive);
+  const digest = 'sha512-' + createHash('sha512').update(readFileSync(archive)).digest('base64');
+  assert.equal(digest, record.integrity);
+  return archive;
+}
+
+test('the installed client admits a paid write priced above 18 DEM when its full fee is within 18 DEM, passes a fee of exactly 18 DEM, and refuses a fee one OS over with write-fee-cap before the listing is read', () => {
+  const client = join(buyer, 'node_modules', candidates[1].name);
+  assert.ok(existsSync(join(client, 'package.json')));
+  for (const record of candidates) candidateArchive(record);
+  const hook = fileURLToPath(new URL('../helpers/client-hold-hook.mjs', import.meta.url));
+  for (const [fee, result, reads] of [['1000000000', 'listing', 1], ['18000000000', 'listing', 1],
+    ['18000000001', 'write-fee-cap', 0]]) {
+    const child = spawnSync(process.execPath, ['test/helpers/fee-only-child.mjs', fee], {
+      cwd: buyer, timeout: 30_000, killSignal: 'SIGKILL', encoding: 'utf8',
+      env: {...process.env, NODE_ENV: 'test', NODE_OPTIONS: `--import="${hook}"`,
+        DACS_TEST_CLIENT_STATE_FILE: join(client, 'src/dacs/purchase-admission-state.mjs')},
+    });
+    assert.equal(child.status, 0, child.stderr);
+    assert.deepEqual(JSON.parse(child.stdout), {reads, result}, fee);
+  }
+});
+
+test('the core archive matches its recorded digest and the installed copy, the candidate and installed archives carry the exports the buyer imports, and the installed history subpath loads', async t => {
+  const archive = candidateArchive(CORE);
+  assert.throws(() => candidateArchive({...CORE, integrity: previousCoreDigest}), assert.AssertionError);
+  for (const record of candidates) {
+    const packed = spawnSync('tar', ['-xOzf', candidateArchive(record), 'package/package.json'],
+      {encoding: 'utf8', timeout: TAR_TIMEOUT_MS});
+    assert.equal(packed.status, 0, packed.stderr);
+    const copy = JSON.parse(readFileSync(join(buyer, 'node_modules', record.name, 'package.json'), 'utf8'));
+    const original = JSON.parse(packed.stdout);
+    assert.equal(original.name, record.name);
+    assert.equal(original.version, record.version);
+    assert.deepEqual(copy, original);
+    if (record === CORE) assert.ok(copy.exports['./write-attempt-guard']);
+    if (record === candidates[1]) assert.ok(copy.exports['./wallet/effect-history']);
+  }
+  const history = await import('@kynesyslabs/dacs-client/wallet/effect-history');
+  for (const key of ['createEffectHistoryReader', 'classifyDispatchHistory', 'withCheckedOperationHistory', 'nativeWalletLaneKey']) {
+    assert.equal(typeof history[key], 'function', key);
+  }
+  assert.equal('createEffectHistory' in history, false);
+  assert.equal((await import('@kynesyslabs/dacs-client')).PAID_WRITE_FEE_CEILING_OS, '18000000000');
 
   const extracted = mkdtempSync(join(tmpdir(), 'buyer-core-')); t.after(() => rmSync(extracted, {recursive: true, force: true}));
   const tar = spawnSync('tar', ['-xzf', archive, '-C', extracted], {encoding: 'utf8', timeout: TAR_TIMEOUT_MS});

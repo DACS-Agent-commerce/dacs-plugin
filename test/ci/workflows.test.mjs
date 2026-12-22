@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, readFileSync, readdirSync, truncateSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
+import { checkSdkInput } from '../../scripts/ci/sdk-input.mjs';
 import { REPO_ROOT } from '../lib/gate-fixtures.mjs';
 import { WORKFLOW_DIRECTORY, commandOf, directoryOf, inventoryRoots, makeJobCheckout, readWorkflow, runSteps, stepsOf, workflows } from '../lib/workflow-fixtures.mjs';
 
@@ -271,26 +273,17 @@ test('http-mcp setup checks ignore cache examples in comments and require execut
 });
 
 const STDIO_WORKFLOW = 'stdio-mcp.yml';
-const STDIO_VALIDATION = 'node ../scripts/ci/sdk-input.mjs --prepare stdio';
 /**
  * The SHA-256 of .github/workflows/stdio-mcp.yml. Provenance: written fresh in this PR from stdio's workflow tests; no carried source.
  * A change to the file must update this value in the same PR.
  */
 const STDIO_WORKFLOW_SHA256 = '2a57e8c585ce2b91a22af0955759c79f1552d6c1990eb1c83f56f4d393c66204';
 
-test('stdio-mcp.yml matches its own recorded SHA-256 (written fresh in this PR from stdio\'s workflow tests, no carried source), runs the validation step after setup-node and before npm ci, and has the three shared-input additions in both the push and pull-request filters', async (t) => {
+test('stdio keeps its recorded workflow digest and both path filters', async (t) => {
   const text = readWorkflow(STDIO_WORKFLOW);
 
   await t.test('the file\'s bytes are the recorded ones', () => {
     assert.equal(createHash('sha256').update(readFileSync(path.join(WORKFLOW_DIRECTORY, STDIO_WORKFLOW))).digest('hex'), STDIO_WORKFLOW_SHA256);
-  });
-
-  await t.test('the validation is the only step between setup-node and npm ci', () => {
-    const steps = stepsOf(text);
-    const validation = steps.findIndex((step) => commandOf(step) === STDIO_VALIDATION);
-    assert.equal(steps.filter((step) => commandOf(step) === STDIO_VALIDATION).length, 1);
-    assert.equal(validation, stepIndex(steps, 'actions/setup-node@') + 1);
-    assert.equal(validation + 1, stepIndex(steps, 'run: npm ci --ignore-scripts'));
   });
 
   await t.test('both the pull-request and push filters hold the plugin folder, the workflow and the shared validation inputs', () => {
@@ -301,7 +294,7 @@ test('stdio-mcp.yml matches its own recorded SHA-256 (written fresh in this PR f
 });
 
 const LINT_WORKFLOW = 'lint.yml';
-const LINT_VALIDATION = 'node scripts/ci/sdk-input.mjs --prepare stdio';
+const LINT_VALIDATION = 'node scripts/ci/sdk-input.mjs --prepare stdio --candidate-dir "$RUNNER_TEMP/stdio-sdk-candidate"';
 
 test('lint.yml runs on the pinned ubuntu-24.04 image, like the other plugin workflows that pin it', () => {
   const jobs = readWorkflow(LINT_WORKFLOW).split('\n').filter((line) => /^\s+runs-on:/.test(line));
@@ -313,14 +306,116 @@ test('public-gate.yml runs on the pinned ubuntu-24.04 image, like the other plug
   assert.deepEqual(jobs, ['    runs-on: ubuntu-24.04']);
 });
 
-test('lint.yml validates the stdio SDK input after setup-node and directly before the install that reads it; an unavailable input stops the job before any npm call', () => {
+const candidateJobs = [STDIO_WORKFLOW, LINT_WORKFLOW];
+const seed = 'for archive in kynesyslabs-dacs-0.1.0-alpha.1.tgz kynesyslabs-dacs-client-0.1.0-alpha.1.tgz kynesyslabs-dacs-node-0.1.0-alpha.1.tgz kynesyslabs-demosdk-4.0.34.tgz; do npm cache add "$RUNNER_TEMP/stdio-sdk-candidate/$archive" --cache "$RUNNER_TEMP/stdio-npm-cache"; done';
+const stdioInstall = 'npm ci --ignore-scripts --no-audit --no-fund --prefer-offline --cache "$RUNNER_TEMP/stdio-npm-cache"';
+const candidateSteps = file => stepsOf(readWorkflow(file));
+
+test('stdio and lint pack the pinned SDK commit on Node 22.22.2 with npm 11.19.0, validate the archives, seed a fresh cache and install from it', () => {
+  for (const file of candidateJobs) {
+    const steps = candidateSteps(file);
+    const setups = steps.flatMap((step, index) => step.includes('actions/setup-node@') ? [index] : []);
+    const matrix = file === STDIO_WORKFLOW;
+    assert.equal(setups.length, matrix ? 3 : 2);
+    const [pack, restore] = setups.slice(-2);
+    assert.equal(pack, matrix ? 2 : 1);
+    assert.match(steps[pack], /node-version: "22\.22\.2"/);
+    assert.ok(steps[restore].includes(matrix ? 'node-version: ${{ matrix.node-version }}' : 'node-version: "22.23.3"'));
+    const commands = steps.slice(pack + 1, restore).map(commandOf);
+    assert.deepEqual(commands.slice(0, 14), [
+      'npm install -g npm@11.19.0 --no-audit --no-fund',
+      'test "$(npm --version)" = "11.19.0"',
+      'git init -q "$RUNNER_TEMP/stdio-sdk-source"',
+      'git -C "$RUNNER_TEMP/stdio-sdk-source" fetch --depth 1 https://github.com/DACS-Agent-commerce/dacs-sdk.git 0bf0bf85289fe4ebfbe453cc890ea6b6a744d12f',
+      'git -C "$RUNNER_TEMP/stdio-sdk-source" checkout -q --detach FETCH_HEAD',
+      'test "$(git -C "$RUNNER_TEMP/stdio-sdk-source" rev-parse HEAD)" = "0bf0bf85289fe4ebfbe453cc890ea6b6a744d12f"',
+      'cd "$RUNNER_TEMP/stdio-sdk-source" && npm ci --ignore-scripts --no-audit --no-fund',
+      'cd "$RUNNER_TEMP/stdio-sdk-source" && test ! -e dist && test ! -e packages/dacs-node/dist && test ! -e packages/create-dacs-agent/dist && mkdir -p "$RUNNER_TEMP/stdio-sdk-candidate"',
+      'cd "$RUNNER_TEMP/stdio-sdk-source" && npm run build',
+      'cd "$RUNNER_TEMP/stdio-sdk-source" && npm run host:build',
+      'cd "$RUNNER_TEMP/stdio-sdk-source" && npm run generator:build',
+      'cd "$RUNNER_TEMP/stdio-sdk-source" && npm pack --ignore-scripts --json --pack-destination "$RUNNER_TEMP/stdio-sdk-candidate"',
+      'cd "$RUNNER_TEMP/stdio-sdk-source" && npm pack --ignore-scripts --json --pack-destination "$RUNNER_TEMP/stdio-sdk-candidate" --workspace @kynesyslabs/dacs-client',
+      'cd "$RUNNER_TEMP/stdio-sdk-source" && npm pack --ignore-scripts --json --pack-destination "$RUNNER_TEMP/stdio-sdk-candidate" --workspace @kynesyslabs/dacs-node',
+    ]);
+    const validation = matrix ? 'node ../scripts/ci/sdk-input.mjs --prepare stdio --candidate-dir "$RUNNER_TEMP/stdio-sdk-candidate"' : LINT_VALIDATION;
+    assert.deepEqual(steps.slice(restore + 1, restore + 4).map(commandOf),
+      [validation, seed, matrix ? stdioInstall : stdioInstall.replace('npm ci', 'npm ci --prefix stdio-mcp')]);
+    for (const step of steps.slice(pack)) assert.doesNotMatch(step, /^\s*(?:if|continue-on-error):|\|\||set \+e/m);
+  }
+});
+
+test('stdio and lint pack the published demosdk at each locked version before the archives are validated', () => {
+  const versions = new Set(['stdio-mcp', 'stdio-mcp/buyer'].flatMap(dir => {
+    const lock = JSON.parse(readFileSync(path.join(REPO_ROOT, dir, 'package-lock.json')));
+    return Object.entries(lock.packages).filter(([key]) => key.endsWith('node_modules/@kynesyslabs/demosdk')).map(([, r]) => r.version);
+  }));
+  assert.ok(versions.size);
+  for (const file of candidateJobs) {
+    const steps = candidateSteps(file);
+    const start = stepIndex(steps, '--workspace @kynesyslabs/dacs-node') + 1;
+    const restore = steps.findLastIndex(step => step.includes('actions/setup-node@'));
+    assert.deepEqual(steps.slice(start, restore).map(commandOf), [...versions].map(version =>
+      `npm pack @kynesyslabs/demosdk@${version} --silent --pack-destination "$RUNNER_TEMP/stdio-sdk-candidate"`));
+    assert.ok(restore < stepIndex(steps, '--prepare stdio'));
+  }
+});
+
+test('a missing or altered candidate archive stops both workflows before any install, and removing the seed step fails even when the candidate version is not in the registry', async () => {
+  const repo = makeJobCheckout();
+  const candidateDir = path.join(repo, 'stdio-sdk-candidate');
+  const cwd = path.join(repo, 'stdio-mcp'), cache = path.join(repo, 'cache');
+  const name = '@kynesyslabs/demosdk', version = '0.0.0-local';
+  const archive = path.join(candidateDir, 'kynesyslabs-demosdk-' + version + '.tgz');
+  mkdirSync(path.join(candidateDir, 'package'), {recursive: true});
+  writeFileSync(path.join(candidateDir, 'package/package.json'), JSON.stringify({name, version}));
+  const bytes = execFileSync('tar', ['-czf', '-', 'package'], {cwd: candidateDir});
+  const manifest = {name: 'example', version, dependencies: {[name]: version}};
+  const record = {version, resolved: `https://registry.npmjs.org/${name}/-/demosdk-${version}.tgz`,
+    integrity: 'sha512-' + createHash('sha512').update(bytes).digest('base64')};
+  writeFileSync(path.join(cwd, 'package.json'), JSON.stringify(manifest));
+  writeFileSync(path.join(cwd, 'package-lock.json'), JSON.stringify({lockfileVersion: 3,
+    packages: {'': manifest, [`node_modules/${name}`]: record}}));
+  const check = () => checkSdkInput({prepare: 'stdio', candidateDir, repo});
+  for (const cause of ['candidate-archive-missing', 'candidate-archive-sha512-mismatch', 'candidate-archive-too-large']) {
+    if (cause === 'candidate-archive-sha512-mismatch') writeFileSync(archive, Buffer.concat([bytes, Buffer.of(0)]));
+    if (cause === 'candidate-archive-too-large') truncateSync(archive, 256 * 1024 * 1024 + 1);
+    const {exitCode, report} = await check();
+    assert.equal(exitCode, 2);
+    assert.equal(report.roots.find(row => row.root === 'stdio-mcp').cause, cause);
+    for (const file of candidateJobs) {
+      const text = readWorkflow(file).replaceAll('$RUNNER_TEMP', repo);
+      const steps = stepsOf(text);
+      const {runs, npmCalls} = runSteps(repo, text, steps.slice(stepIndex(steps, '--prepare stdio')));
+      assert.equal(runs.length, 1);
+      assert.equal(runs[0].status, 2);
+      assert.equal(npmCalls, '');
+    }
+  }
+  writeFileSync(archive, bytes);
+  assert.equal((await check()).exitCode, 0);
+  const npm = (...args) => spawnSync('npm', [...args, '--ignore-scripts', '--offline', '--cache', cache],
+    {cwd, encoding: 'utf8', timeout: 30_000});
+  assert.match(npm('ci').stderr, /ENOTCACHED/);
+  assert.equal(npm('cache', 'add', archive).status, 0);
+  assert.equal(npm('ci').status, 0);
+});
+
+test('lint validates the stdio and buyer archives, installs both from the seeded cache, builds stdio and runs both buyer test commands in order', () => {
   const text = readWorkflow(LINT_WORKFLOW);
   const steps = stepsOf(text);
-  const validation = steps.findIndex((step) => commandOf(step) === LINT_VALIDATION);
-  assert.equal(steps.filter((step) => commandOf(step) === LINT_VALIDATION).length, 1);
-  assert.equal(validation, stepIndex(steps, 'actions/setup-node@') + 1);
-  assert.equal(validation + 1, stepIndex(steps, 'npm ci --prefix stdio-mcp'));
-  assert.doesNotMatch(steps[validation], /^\s*(?:if|continue-on-error):|\|\||set \+e/m, 'the validation is neither skipped nor tolerated');
+  const validation = stepIndex(steps, LINT_VALIDATION);
+  assert.deepEqual(steps.slice(validation).map(commandOf), [
+    LINT_VALIDATION, seed,
+    'npm ci --prefix stdio-mcp --ignore-scripts --no-audit --no-fund --prefer-offline --cache "$RUNNER_TEMP/stdio-npm-cache"',
+    'node scripts/ci/sdk-input.mjs --prepare buyer --candidate-dir "$RUNNER_TEMP/stdio-sdk-candidate"',
+    'npm ci --prefix stdio-mcp/buyer --ignore-scripts --no-audit --no-fund --prefer-offline --cache "$RUNNER_TEMP/stdio-npm-cache"',
+    'npm run build --prefix stdio-mcp',
+    'npm run test:buyer --prefix stdio-mcp',
+    'DACS_BUYER_CANDIDATE_DIR="$RUNNER_TEMP/stdio-sdk-candidate" npm run test:buyer:installed --prefix stdio-mcp',
+    'npm ci --prefix tools/lint --ignore-scripts',
+    'npm run lint --prefix tools/lint',
+  ]);
 
   const checkout = makeJobCheckout(({ editJson }) => editJson('stdio-mcp', 'package.json', (manifest) => { manifest.dependencies = { ...manifest.dependencies, '@kynesyslabs/demosdk': '^4.0.16' }; }));
   const { runs, npmCalls } = runSteps(checkout, text, steps.slice(validation));

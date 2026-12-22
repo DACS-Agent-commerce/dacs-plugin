@@ -72,6 +72,11 @@ test('workflow: each pin in stdio-mcp.yml is the commit of the release in its co
   for (const [pin, release] of Object.entries(RELEASES)) assert.ok(text.includes(`uses: ${pin} # ${release}`), `${pin} # ${release} is listed but not used`);
 });
 
+test('workflow: the checkout pin is used once, the setup-node pin three times and no other action is used', { skip }, () => {
+  const uses = [...fs.readFileSync(WORKFLOW, 'utf8').matchAll(/^\s*- uses: ([^@]+)@/gm)].map((match) => match[1]);
+  assert.deepEqual(uses, ['actions/checkout', 'actions/setup-node', 'actions/setup-node', 'actions/setup-node']);
+});
+
 test('workflow: the release check accepts a listed pin and refuses another SHA, repo or release', () => {
   const [pin, release] = Object.entries(RELEASES)[0]!;
   const [repo] = pin.split('@');
