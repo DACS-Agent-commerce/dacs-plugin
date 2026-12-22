@@ -495,7 +495,7 @@ test('a real budget refusal stops Start', async t => {
   }
 });
 
-const markers = ['KILL', 'STOP'];
+const stops = [['KILL'], ['STOP'], ['KILL', 'STOP']];
 async function interrupt(t, step, point, change, index = step * 3) {
   const h = await setup(t), wallet = await keystore(h);
   const reached = Promise.withResolvers(), release = Promise.withResolvers();
@@ -523,14 +523,14 @@ async function interrupt(t, step, point, change, index = step * 3) {
     if (change === 'expiry' && point === 'save') h.time = h.offer.expiresAt;
     if (change === 'deadline') h.time = h.offer.expiresAt;
     if (change === 'listing') h.verified.listing.pricing.price.amount = '2';
-    if (markers.includes(change)) fs.writeFileSync(join(h.stateDir, change), '');
+    if (stops.includes(change)) for (const marker of change) fs.writeFileSync(join(h.stateDir, marker), '');
   });
   if (!change) {
     assert.equal((await operation).status, stages[5]);
     assert.deepEqual(h.calls.map(c => c.method), ['start', 'purchase']);
     assert.deepEqual(saved(h), stages);
   } else {
-    const message = markers.includes(change) ? 'Writes are stopped' : change === 'listing' ? 'quote_changed' :
+    const message = stops.includes(change) ? 'Writes are stopped' : change === 'listing' ? 'quote_changed' :
       change === 'deadline' ? 'quote_expired_or_unbounded' : EXPIRED;
     await assert.rejects(operation, {message});
     assert.equal(h.calls.length, step - 1);
@@ -545,7 +545,7 @@ test('an unanswered budget check holds Start and Pay', async t => {
 
 test('expiry, a changed Listing or a stop during the budget check stops the wallet step', async t => {
   for (const step of [1,2]) {
-    for (const change of ['expiry','listing',...markers,'deadline']) await interrupt(t, step, 'budget', change);
-    for (const change of ['expiry',...markers]) await interrupt(t, step, 'save', change);
+    for (const change of ['expiry','listing',...stops,'deadline']) await interrupt(t, step, 'budget', change);
+    for (const change of [null,'expiry',...stops]) await interrupt(t, step, 'save', change);
   }
 });

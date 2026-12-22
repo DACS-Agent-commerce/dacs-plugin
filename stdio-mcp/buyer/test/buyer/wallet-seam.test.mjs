@@ -291,13 +291,13 @@ test('a valid fee counts once against the retained payment reservation', awaitin
 test('the wallet seam checks stop and funded hold before purchase effects', async t => {
   const {open, dir, config, bytes, budget} = await fixture(t);
   const wallet = await open(), before = bytes();
-  for (const location of [dir, config.stateDir]) for (const marker of ['KILL', 'STOP']) {
-    const stop = join(location, marker);
-    fs.writeFileSync(stop, '');
+  for (const location of [dir, config.stateDir]) for (const markers of [['KILL'], ['STOP'], ['KILL', 'STOP']]) {
+    const stops = markers.map(marker => join(location, marker));
+    for (const stop of stops) fs.writeFileSync(stop, '');
     for (const value of [fee, undefined]) await assert.rejects(wallet.checkBudget(terms, value), {message: 'Writes are stopped'});
     for (const action of [wallet.start, wallet.purchase]) await assert.rejects(action(), {message: 'funded_purchase_unavailable'});
     await assert.rejects(wallet.execute(), {message: 'purchase_only_operation_refused'});
-    fs.unlinkSync(stop);
+    for (const stop of stops) fs.unlinkSync(stop);
   }
   await (await open()).checkBudget(terms, fee);
   assert.deepEqual(bytes(), before);
