@@ -201,7 +201,8 @@ const CHECKS = {
       const key = /^\s*(?:-\s+)?([a-z-]+):(?:\s|$)/.exec(line)?.[1];
       assert.ok(key !== undefined && JOB_KEYS.has(key), `not a key this job uses: ${line.trim()}`);
       const bare = line.replace(/\$\{\{.*?\}\}/g, '');
-      assert.ok(!/[{}]|(^|\s)[&*!]\S|:\s+[|>][-+0-9]*$/.test(bare), `a flow mapping, anchor, alias, tag or block scalar: ${line.trim()}`);
+      const yaml = line.startsWith('      - run: ') ? bare.replaceAll(' && ', ' ') : bare;
+      assert.ok(!/[{}]|(^|\s)[&*!]\S|:\s+[|>][-+0-9]*$/.test(yaml), `a flow mapping, anchor, alias, tag or block scalar: ${line.trim()}`);
       // A quote inside a flow sequence's other values can offset the count above.
       assert.ok(line === MATRIX || !/[[\]]/.test(bare), `a flow sequence other than the Node matrix: ${line.trim()}`);
     }
@@ -274,7 +275,7 @@ test('package.json: the scripts CI runs are the typecheck, unit tests, thin-plug
  */
 function unrunCiClaims(markdown: string, runs: string[]): string[] {
   const out: string[] = [];
-  for (const sentence of markdown.split(/\n\s*\n/).flatMap((p) => p.replace(/\s+/g, ' ').split(/(?<=[.;!?])\s+/))) {
+  for (const sentence of markdown.split(/\n\s*\n|\n(?=\|)/).flatMap((p) => p.replace(/\s+/g, ' ').split(/(?<=[.;!?])\s+/))) {
     if (!/\bCI\b/.test(sentence)) continue;
     for (const clause of sentence.split(/(?:[,;]|\bbut\b|\band(?=\s+CI\b))\s*/i)) {
       for (const m of clause.matchAll(/`(npm (?:ci|test|pack|cache add|run [\w:-]+)[^`]*)`|\b(npm (?:ci|test|pack|cache add|run [\w:-]+))\b/g)) {
@@ -316,6 +317,7 @@ test('docs: a CI claim naming npm pack or npm cache add is checked against the w
   assert.ok(docs.includes(path.join(dir, 'SECURITY.md')), 'no SECURITY.md');
   for (const doc of docs) assert.deepEqual(unrunCiClaims(fs.readFileSync(doc, 'utf8'), [...stdio, ...lint]), [], doc);
   for (const command of ['npm pack', 'npm cache add']) {
+    assert.deepEqual(unrunCiClaims(`CI runs \`${command}\`.`, ['echo ' + command]), [command]);
     assert.deepEqual(unrunCiClaims(`CI runs ${command}.`, []), [command]);
     assert.deepEqual(unrunCiClaims(`CI runs \`${command}\`.`, stdio), []);
   }

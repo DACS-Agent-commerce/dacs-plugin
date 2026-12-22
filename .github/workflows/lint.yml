@@ -19,15 +19,33 @@ jobs:
 
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
+          node-version: "22.22.2"
+      - run: npm install -g npm@11.19.0 --no-audit --no-fund
+      - run: test "$(npm --version)" = "11.19.0"
+      - run: git init -q "$RUNNER_TEMP/stdio-sdk-source"
+      - run: git -C "$RUNNER_TEMP/stdio-sdk-source" fetch --depth 1 https://github.com/DACS-Agent-commerce/dacs-sdk.git 0bf0bf85289fe4ebfbe453cc890ea6b6a744d12f
+      - run: git -C "$RUNNER_TEMP/stdio-sdk-source" checkout -q --detach FETCH_HEAD
+      - run: test "$(git -C "$RUNNER_TEMP/stdio-sdk-source" rev-parse HEAD)" = "0bf0bf85289fe4ebfbe453cc890ea6b6a744d12f"
+      - run: cd "$RUNNER_TEMP/stdio-sdk-source" && npm ci --ignore-scripts --no-audit --no-fund
+      - run: cd "$RUNNER_TEMP/stdio-sdk-source" && test ! -e dist && test ! -e packages/dacs-node/dist && test ! -e packages/create-dacs-agent/dist && mkdir -p "$RUNNER_TEMP/stdio-sdk-candidate"
+      - run: cd "$RUNNER_TEMP/stdio-sdk-source" && npm run build
+      - run: cd "$RUNNER_TEMP/stdio-sdk-source" && npm run host:build
+      - run: cd "$RUNNER_TEMP/stdio-sdk-source" && npm run generator:build
+      - run: cd "$RUNNER_TEMP/stdio-sdk-source" && npm pack --ignore-scripts --json --pack-destination "$RUNNER_TEMP/stdio-sdk-candidate"
+      - run: cd "$RUNNER_TEMP/stdio-sdk-source" && npm pack --ignore-scripts --json --pack-destination "$RUNNER_TEMP/stdio-sdk-candidate" --workspace @kynesyslabs/dacs-client
+      - run: cd "$RUNNER_TEMP/stdio-sdk-source" && npm pack --ignore-scripts --json --pack-destination "$RUNNER_TEMP/stdio-sdk-candidate" --workspace @kynesyslabs/dacs-node
+      - run: npm pack @kynesyslabs/demosdk@4.0.34 --silent --pack-destination "$RUNNER_TEMP/stdio-sdk-candidate"
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
           node-version: "22.23.3"
-
-      # An SDK input that cannot be verified stops the job here, before any install.
-      - run: node scripts/ci/sdk-input.mjs --prepare stdio
-
-      - name: Install
-        run: |
-          npm ci --prefix stdio-mcp --ignore-scripts
-          npm ci --prefix tools/lint --ignore-scripts
-
+      - run: node scripts/ci/sdk-input.mjs --prepare stdio --candidate-dir "$RUNNER_TEMP/stdio-sdk-candidate"
+      - run: for archive in kynesyslabs-dacs-0.1.0-alpha.1.tgz kynesyslabs-dacs-client-0.1.0-alpha.1.tgz kynesyslabs-dacs-node-0.1.0-alpha.1.tgz kynesyslabs-demosdk-4.0.34.tgz; do npm cache add "$RUNNER_TEMP/stdio-sdk-candidate/$archive" --cache "$RUNNER_TEMP/stdio-npm-cache"; done
+      - run: npm ci --prefix stdio-mcp --ignore-scripts --no-audit --no-fund --prefer-offline --cache "$RUNNER_TEMP/stdio-npm-cache"
+      - run: node scripts/ci/sdk-input.mjs --prepare buyer --candidate-dir "$RUNNER_TEMP/stdio-sdk-candidate"
+      - run: npm ci --prefix stdio-mcp/buyer --ignore-scripts --no-audit --no-fund --prefer-offline --cache "$RUNNER_TEMP/stdio-npm-cache"
+      - run: npm run build --prefix stdio-mcp
+      - run: npm run test:buyer --prefix stdio-mcp
+      - run: DACS_BUYER_CANDIDATE_DIR="$RUNNER_TEMP/stdio-sdk-candidate" npm run test:buyer:installed --prefix stdio-mcp
+      - run: npm ci --prefix tools/lint --ignore-scripts
       - name: Lint
         run: npm run lint --prefix tools/lint

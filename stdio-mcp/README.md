@@ -22,7 +22,7 @@ An MCP server and a Claude Code plugin for the Demos Network.
   receipts can be anchored.
 
 Testnet is the default and writes are off by default. The server is built on
-`@kynesyslabs/demosdk` 4.0.17 and the official `@modelcontextprotocol/sdk`.
+`@kynesyslabs/demosdk` 4.0.34 and the official `@modelcontextprotocol/sdk`.
 
 > Status: 0.1.0, pre-release. The code has not been externally audited. Use it
 > only with testnet keys until it has been.
@@ -37,13 +37,9 @@ run against a live wallet or node.
   `src/config.ts`), and the faucet address defaults to a reserved placeholder.
   In the Quick start below, the faucet, identity and test-payment steps
   therefore do not complete. The rest of the page describes the design.
-- **What has been checked:** the unit tests pass (mocked SDK, no network). The
-  integration tests, the type check, the build and the Claude Code plugin
-  validation have not been run for this import.
-- **The CI workflow is `.github/workflows/stdio-mcp.yml`.** It runs the type
-  check, the unit tests and the build. The workflow-pin and workflow-settings
-  unit tests skip without the workflow file. Nothing has run it yet: Actions
-  jobs start once the repository is public.
+- **The SDK candidate is unpublished.** Use the [source build](#install).
+  The stdio and lint workflows have no recorded Actions result for this setup.
+  The buyer's purchase switch is held.
 - **There is no built-in RPC.** Read-only use takes `DEMOS_RPC_URL`. The
   mainnet opt-in described below exists in the code, but has not been tried.
 
@@ -51,12 +47,9 @@ run against a live wallet or node.
 
 The faucet, identity and test-payment steps in step 2 need a testnet write or a
 faucet request, which this release refuses, so they do not complete (see "State
-of this release"). The build in step 1 has not been run for this import.
+of this release").
 
-1. **Install** (Node.js ≥ 20.19). The package is in the `stdio-mcp/` directory:
-   ```bash
-   git clone <this repo> && cd <repo>/stdio-mcp && npm ci && npm run build
-   ```
+1. **Install** from a full checkout using the [candidate setup](#install).
    Then in Claude Code, add that directory as the marketplace:
    ```text
    /plugin marketplace add /absolute/path/to/<repo>/stdio-mcp
@@ -180,11 +173,32 @@ to bypass human approval yet; see [docs/MANDATES.md](docs/MANDATES.md).
 
 ## Install
 
-Requires Node.js ≥ 20.19.
+Plain `npm ci` cannot fetch the unpublished SDK packages. Use a full checkout
+and the commands in [the stdio workflow](../.github/workflows/stdio-mcp.yml).
+Set `RUNNER_TEMP` to a new temporary directory outside the checkout. Run the
+steps from `stdio-mcp/` in separate shells or subshells so each starts there.
+
+1. With Node 22.22.2 and npm 11.19.0, fetch and verify SDK commit
+   `0bf0bf85289fe4ebfbe453cc890ea6b6a744d12f`. Install its locked build dependencies
+   with scripts disabled, check for a clean build tree, then build core, host
+   and generator. Pack core, client and node into `$RUNNER_TEMP/stdio-sdk-candidate`
+   and pack the published demosdk 4.0.34 there too. Use the workflow's flags
+   and a file creation mask of `022` to reproduce the archive digests.
+2. Switch back to Node 22.23.3. The workflow also runs the stdio checks on
+   Node 20.19.0, which can warn about unsupported engines. The SDK packages
+   require Node `^22.22.2 || ^24.15.0`. Use a supported version for the buyer.
+3. Validate the archives before adding them to a fresh cache. Run the workflow's
+   `npm cache add` loop only if validation succeeds, then install and build.
 
 ```bash
-git clone <this repo> && cd <repo>/stdio-mcp
-npm ci && npm run build
+set -e
+node ../scripts/ci/sdk-input.mjs --prepare stdio --candidate-dir "$RUNNER_TEMP/stdio-sdk-candidate"
+for archive in kynesyslabs-dacs-0.1.0-alpha.1.tgz kynesyslabs-dacs-client-0.1.0-alpha.1.tgz \
+  kynesyslabs-dacs-node-0.1.0-alpha.1.tgz kynesyslabs-demosdk-4.0.34.tgz; do
+  npm cache add "$RUNNER_TEMP/stdio-sdk-candidate/$archive" --cache "$RUNNER_TEMP/stdio-npm-cache"
+done
+npm ci --ignore-scripts --no-audit --no-fund --prefer-offline --cache "$RUNNER_TEMP/stdio-npm-cache"
+npm run build
 npm test                    # unit tests (mocked SDK, no network)
 npm run test:integration    # read-only test; needs DEMOS_RPC_URL; not run for this import
 ```
@@ -222,14 +236,12 @@ again in `/config`, and enter any secrets again.
 ```
 
 **GitHub route.** Claude Code copies the plugin without `dist/` or
-`node_modules/`. The first start of the server writes the build command to Claude
-Code's MCP log. Run `npm ci && npm run build` in the installed plugin's folder
-(Claude Code's `${CLAUDE_PLUGIN_ROOT}`); `/mcp` shows the server's status. Then
-restart Claude Code or run `/mcp`.
+`node_modules/`. Use the [candidate setup](#install) from a full checkout at the same revision.
+Run the validated cache install and build in the installed plugin folder
+(`${CLAUDE_PLUGIN_ROOT}`). Then restart Claude Code or run `/mcp`.
 
-**Local-clone route.** Claude Code loads the plugin from the clone, in place, so
-nothing is copied. If `stdio-mcp/dist/` is not built yet, build it once in the
-clone's `stdio-mcp/` folder with the same command, `npm ci && npm run build`.
+**Local-clone route.** Claude Code loads the plugin in place. Follow the
+[same setup](#install) in the clone's `stdio-mcp/` folder.
 Then restart Claude Code or run `/mcp`.
 
 Then run `/demos:demos-find <what you want>`. It is written to search and check, using

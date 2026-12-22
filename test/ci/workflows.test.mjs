@@ -273,11 +273,8 @@ test('http-mcp setup checks ignore cache examples in comments and require execut
 });
 
 const STDIO_WORKFLOW = 'stdio-mcp.yml';
-/**
- * The SHA-256 of .github/workflows/stdio-mcp.yml. Provenance: written fresh in this PR from stdio's workflow tests; no carried source.
- * A change to the file must update this value in the same PR.
- */
-const STDIO_WORKFLOW_SHA256 = '2a57e8c585ce2b91a22af0955759c79f1552d6c1990eb1c83f56f4d393c66204';
+// Keep the recorded digest in sync with the workflow's bytes.
+const STDIO_WORKFLOW_SHA256 = 'b39d4f0b55cdc322181c7c58753f15a747fa227633baece103d4c25fff9a62e7';
 
 test('stdio keeps its recorded workflow digest and both path filters', async (t) => {
   const text = readWorkflow(STDIO_WORKFLOW);
@@ -309,7 +306,10 @@ test('public-gate.yml runs on the pinned ubuntu-24.04 image, like the other plug
 const candidateJobs = [STDIO_WORKFLOW, LINT_WORKFLOW];
 const seed = 'for archive in kynesyslabs-dacs-0.1.0-alpha.1.tgz kynesyslabs-dacs-client-0.1.0-alpha.1.tgz kynesyslabs-dacs-node-0.1.0-alpha.1.tgz kynesyslabs-demosdk-4.0.34.tgz; do npm cache add "$RUNNER_TEMP/stdio-sdk-candidate/$archive" --cache "$RUNNER_TEMP/stdio-npm-cache"; done';
 const stdioInstall = 'npm ci --ignore-scripts --no-audit --no-fund --prefer-offline --cache "$RUNNER_TEMP/stdio-npm-cache"';
-const candidateSteps = file => stepsOf(readWorkflow(file));
+function candidateSteps(file) {
+  const text = readWorkflow(file);
+  return stepsOf(text.slice(text.indexOf('    steps:')));
+}
 
 test('stdio and lint pack the pinned SDK commit on Node 22.22.2 with npm 11.19.0, validate the archives, seed a fresh cache and install from it', () => {
   for (const file of candidateJobs) {

@@ -71,8 +71,10 @@ test('the stop check stops on each kill file, a bad state directory, a missing k
 });
 
 test('the stop check treats every kind of marker entry as stopped, reads the keystore path fresh on every call, and refuses malformed options', t => {
-  for (const options of [undefined, null, 2, 'invalid', {}]) check(createGuards(options), true);
   const options = workspace(t);
+  for (const value of [undefined, null, 2, 'invalid', {}, Object.assign(() => {}, options)]) {
+    check(createGuards(value), true);
+  }
   const {root, target, markers, keystorePath} = options;
   const guards = createGuards(options);
   const entries = [
