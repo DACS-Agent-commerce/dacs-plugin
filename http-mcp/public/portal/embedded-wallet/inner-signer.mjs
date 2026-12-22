@@ -2,8 +2,7 @@ import { ebSign } from './effect-boundary.mjs';
 import { refuse } from './wallet-fence.mjs';
 
 const utf8 = new TextEncoder();
-// An ed25519 signature's length; the placeholder is all zero bytes.
-const RUNTIME_AUTH_PLACEHOLDER_BYTES = 64;
+const RUNTIME_AUTH_PLACEHOLDER_BYTES = 64; // An ed25519 signature's length. The placeholder is all zero bytes.
 const matches = (bytes, expected) => expected instanceof Uint8Array && bytes instanceof Uint8Array
   && expected.length === bytes.length && expected.every((byte, i) => byte === bytes[i]);
 

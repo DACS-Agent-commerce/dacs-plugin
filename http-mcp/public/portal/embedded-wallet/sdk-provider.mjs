@@ -46,7 +46,7 @@
 //    refused session that answers every request but connect with its tp1_*
 //    code. An approved one reads the unsigned authority route before every
 //    signature and relay call. Effect signatures are committed before dispatch.
-//    Login and link skip recording. Transactions and identity writes stay held.
+//    Login and link skip recording. Listing and identity writes stay held.
 //  - Network: the session's only network is its transport (the simulated
 //    relay, the pinned testnet, or the held testnet label).
 //  - Separately declared dacs-storage-anchor-create requests are offline-only:
@@ -1234,8 +1234,7 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
 
   // The public answer of a testnet-tp1 payment or CREATE that did not finish, from its lane's saved records.
   async function laneAnswer(error, { lane, boundary, hash, nonce, openingHash, openingKinds, resume }) {
-    const history = await boundary.history(lane).catch(() => null); // unreadable: the rule for it below decides the state
-    const records = history?.records;
+    const history = await boundary.history(lane).catch(() => null), records = history?.records;
     const held = records?.findLast(({ kind }) => kind === 'signed-held' || kind.endsWith('-withheld'));
     // `hash` is set before the confirm request can leave. Without it this request sent nothing, and the kinds read
     // before signing still show all that can have been sent; with it, only a readable history can prove anything.
