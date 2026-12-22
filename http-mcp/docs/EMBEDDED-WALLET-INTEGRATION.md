@@ -25,7 +25,9 @@ retained. The server adds the explicitly gated profile and fixture relay describ
 By default (`DACS_EMBEDDED_WALLET_WRITES` unset/`off`) the portal answers
 `/portal/api/embedded-wallet/profile` with `{writes:"off"}` and the embedded
 wallet keeps refusing payments, publication and identity changes before any
-request. With `DACS_EMBEDDED_WALLET_WRITES=simulated-loopback` (accepted only
+request. If that answer cannot be read or is not recognized, no wallet opens and
+the person can choose it again.
+With `DACS_EMBEDDED_WALLET_WRITES=simulated-loopback` (accepted only
 with a loopback `DACS_CHAIN_RPC_URL`; identity changes also need
 `DACS_IDENTITY_WRITES=simulated-fixture-only`, GitHub add a loopback
 `DACS_EMBEDDED_WALLET_GITHUB_API_ORIGIN`), `portal.js` passes the profile to
