@@ -2,14 +2,17 @@
 // Only the node, the saved purchase and the page's selection check are stand-ins.
 import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
+import {createPrivateKey, createPublicKey, sign as signBytes} from 'node:crypto';
 import * as fs from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {inspect, isDeepStrictEqual} from 'node:util';
-import {canonicalize, createFixedPriceAgreementSigningPlan, fixedPriceAgreementSignedBytes, sha256Hex} from '@kynesyslabs/dacs';
+import {
+  canonicalize, createFixedPriceAgreementSigningPlan, fixedPriceAgreementLogicalAddress, fixedPriceAgreementSignedBytes, sha256Hex,
+} from '@kynesyslabs/dacs';
 import {buildUnsignedIdentityBundle, PAID_WRITE_FEE_CEILING_OS, purchaseApprovalChallengeText} from '@kynesyslabs/dacs-client';
-import {createNodeTransportOwner, createNodeWalletSession, openKeystoreWalletSession} from '@kynesyslabs/dacs-client/node-wallet';
+import {createNodeTransportOwner, createNodeWalletSession, keylessAgreementProfile, openKeystoreWalletSession} from '@kynesyslabs/dacs-client/node-wallet';
 import {openDurableWalletJournal} from '@kynesyslabs/dacs-client/wallet/durable-journal';
 import {
   sellerSessionDelegationSigningBytes, TESTNET_PROFILE_TP1, TP1_APPROVED_IDENTITY_RECORD, TP1_BASE_REVISION, TP1_PROFILE_ID, TP1_PROFILE_REVISION,
@@ -18,12 +21,13 @@ import {entropyToMnemonic} from '@scure/bip39';
 import {wordlist} from '@scure/bip39/wordlists/english.js';
 import {encryptMnemonic, writeKeystore} from '../../../dist/keystore.js';
 import {SpendLedger} from '../../../dist/spend.js';
+import {buildStorageProgramCreatePayload} from '../../dist/storage_tx.js';
 import {createTestnetAdmission} from '../../src/admission.mjs';
 import {createApprovalGuard} from '../../src/approval-guard.mjs';
 import {bindStdioTestnet, createGuards} from '../../src/guards.mjs';
 import {createPurchaseJournal} from '../../src/journal.mjs';
 import {createReservationLane} from '../../src/reservation-lane.mjs';
-import {createFixtureNode, FIXTURE_ENDPOINT, readFixtureCounts} from './fixture-node.mjs';
+import {createFixtureNode, FIXTURE_ENDPOINT, readFixtureCounts, setFixture} from './fixture-node.mjs';
 import {requireKeyCallProbe} from './key-call-probe.mjs';
 
 export const MINUTE = 60_000;
@@ -33,19 +37,22 @@ export const NOW = MIDNIGHT - 5 * MINUTE;
 export const DEM = 1_000_000_000n;
 export const START_KINDS = ['session-begin', 'delegation', 'identity-presentation', 'agreement-signature'];
 export const MESSAGE_KINDS = [...START_KINDS, 'approval-proof'];
+export const PAID_KINDS = ['anchor-create', 'payment'];
 const claim = address => 'did:demos:agent:' + address.slice(2);
 const copy = value => structuredClone(value);
 const json = value => JSON.parse(JSON.stringify(value));
 /** The public address of the wallet below. The wallet session refuses to open for any other. */
 export const BUYER_ADDRESS = '0xc6daef40e1d433c82885c850e5cd8fe321654d8625eac544aa49ca767c2f23be';
-const PAYEE_ADDRESS = '0x' + 'cd'.repeat(32);
+// The seller signs the Agreement too, so the payee is the address of a key made from this fixed seed.
+const sellerKey = createPrivateKey({format: 'der', type: 'pkcs8', key: Buffer.concat([Buffer.from('302e020100300506032b657004220420', 'hex'), Buffer.alloc(32, 5)])});
+const PAYEE_ADDRESS = '0x' + createPublicKey(sellerKey).export({format: 'der', type: 'spki'}).subarray(-32).toString('hex');
 const JOB_ID = '01K7FZ8Q9W3V5T2R1N0M8K6J4H';
 const RAIL = 'demos-native:DEM';
 const PASSPHRASE = 'fixture passphrase';
-const {chainIdentity, pinVersion} = TP1_APPROVED_IDENTITY_RECORD;
+const {network, chainIdentity, pinVersion} = TP1_APPROVED_IDENTITY_RECORD;
 const PROFILE = {id: TP1_PROFILE_ID, revision: TP1_PROFILE_REVISION, base: TP1_BASE_REVISION, chainIdentity, pinVersion};
 
-let purchases = 0;
+let purchases = 0, openedWallets = 0;
 /** Return a new purchase ID. */
 export const newPurchaseId = () => 'pur_' + String(++purchases).padStart(16, '0');
 
@@ -62,13 +69,13 @@ export function rebuildSaved(operation) {
   return operation;
 }
 
-function savedPurchase(id) {
+function savedPurchase(id, padding) {
   const buyer = claim(BUYER_ADDRESS), seller = claim(PAYEE_ADDRESS), expiresAt = NOW + 30 * MINUTE;
   const listingPin = {listingId: 'approved-identity', version: 1, contentHash: 'd'.repeat(64)};
   const price = {amount: '1', currency: 'DEM', amountOs: String(DEM)};
   const scope = {buyer, seller, jobId: JOB_ID, listingPin, contextScopeHash: 'c'.repeat(64), agreementHash: null, route: 'begin', expiresAt};
   const party = (role, primaryClaim) => ({role, primaryClaim, bundleHash: 'e'.repeat(64),
-    vetRecordRef: {anchor: {kind: 'https', locator: 'https://example.invalid/vet'}, contentHash: 'f'.repeat(64)}});
+    vetRecordRef: {anchor: {kind: 'https', locator: 'https://example.invalid/vet' + 'x'.repeat(padding)}, contentHash: 'f'.repeat(64)}});
   const draft = {
     payeeBoundAgreementVersion: '1', derivedFromPattern: 'fixed-price', jobId: JOB_ID, listingRef: listingPin, generatedAt: NOW,
     parties: [party('buyer', buyer), party('seller', seller)],
@@ -90,9 +97,9 @@ function savedPurchase(id) {
   }));
 }
 
-/** Build one saved purchase with the two approvals a buyer would give for it. */
-export function makePurchase({id = newPurchaseId(), expiresAt = NOW + 10 * MINUTE} = {}) {
-  const operation = savedPurchase(id), {terms, termsHash} = operation;
+/** Build one saved purchase with the two approvals a buyer would give for it. `padding` bytes make its Agreement larger. */
+export function makePurchase({id = newPurchaseId(), expiresAt = NOW + 10 * MINUTE, padding = 0} = {}) {
+  const operation = savedPurchase(id, padding), {terms, termsHash} = operation;
   const {claim: seller, payee} = terms.seller, buyer = claim(BUYER_ADDRESS), pin = terms.listing;
   const shared = {purchaseId: id, operationId: id, address: BUYER_ADDRESS, buyer, seller, jobId: JOB_ID, listingPin: pin, expiresAt};
   const parties = [{role: 'buyer', primaryClaim: buyer}, {role: 'seller', primaryClaim: seller}];
@@ -123,9 +130,14 @@ const participantAuthority = async ({local, sessionId, participants}) => ({
   participants: participants.map(name => ({claim: name, profile: PROFILE, modules: TESTNET_PROFILE_TP1.tuple})),
 });
 
+/** The wallet's signature of each signed Agreement, by plan. The same plan always gives the same signature. */
+const buyerSignatures = new Map();
+const NO_FEE = {network_fee: 0, rpc_fee: 0, additional_fee: 0, rpc_address: null};
+const unsignedTransaction = content => ({content: {...content, nonce: 1, timestamp: NOW, transaction_fee: NO_FEE}, signature: null, hash: '', status: '', blockNumber: null});
+
 /**
- * Open a wallet, its journals and a guard. The caller moves time with `now` and `elapsed`, and injects faults with
- * `onFence`, `onUpdate`, `onView`, `localReader`, `allowed` and `fsImpl`; `reset` clears them.
+ * Open a wallet, its journals and a guard. The caller moves time with `now` and `elapsed`, changes the node with `node`, and
+ * injects faults with `onFence`, `onUpdate`, `onView`, `onPhase`, `onEgress`, `localReader`, `allowed` and `fsImpl`; `reset` clears them.
  * Everything is closed and removed through `t.after`.
  */
 export async function createWorld(t, {wallet = true, fsImpl = fs, ports = {}} = {}) {
@@ -133,18 +145,28 @@ export async function createWorld(t, {wallet = true, fsImpl = fs, ports = {}} = 
   requireKeyCallProbe();
   const dir = fs.mkdtempSync(join(tmpdir(), 'signer-')), keystorePath = keystore(dir), stateDir = join(dir, 'state');
   const countsPath = process.env.SIGNER_COUNTS, kill = join(stateDir, 'KILL');
-  const w = {grants: 0, dir, keystorePath, operations: new Map(), journalFile: keystorePath + '.purchases.json',
+  const w = {grants: 0, decisions: 0, permits: 0, dir, keystorePath, operations: new Map(), journalFile: keystorePath + '.purchases.json',
     stop: () => fs.writeFileSync(kill, ''),
+    node: settings => setFixture(countsPath, settings),
     reset() {
       fs.rmSync(kill, {force: true});
-      Object.assign(w, {now: NOW, elapsed: 0, allowed: null, onFence: null, onUpdate: null, onView: null, localReader: null});
+      w.node(null);
+      Object.assign(w, {now: NOW, elapsed: 0, allowed: null, onFence: null, onUpdate: null, onView: null, onPhase: null, onEgress: null, localReader: null});
     }};
   w.reset();
   const closers = [() => fs.rmSync(dir, {recursive: true, force: true})];
   t.after(async () => { for (const close of closers.reverse()) await close(); });
 
   const day = () => new Date(w.now);
-  w.owner = createNodeTransportOwner({endpoint: FIXTURE_ENDPOINT, transportAuthority: 'fixture-authority', fetchImpl: globalThis.fetch});
+  /** Every request that logged in to the node with a wallet signature, as it was sent. */
+  w.logins = [];
+  const fetchImpl = (input, init) => {
+    const headers = Object.fromEntries(new Headers(init?.headers));
+    // A plain read has an empty timestamp and no real signature.
+    if (headers.timestamp) w.logins.push({stamp: `${headers.identity}:${headers.timestamp}`, headers, body: init.body});
+    return globalThis.fetch(input, init);
+  };
+  w.owner = createNodeTransportOwner({endpoint: FIXTURE_ENDPOINT, transportAuthority: 'fixture-authority', fetchImpl});
   closers.push(() => w.owner.close());
   w.binding = await bindStdioTestnet({local: w.owner.currentLocal(), readAuthority: participantAuthority});
   const admission = createTestnetAdmission({rpcUrl: FIXTURE_ENDPOINT, fetchImpl: globalThis.fetch, now: () => w.now});
@@ -164,11 +186,16 @@ export async function createWorld(t, {wallet = true, fsImpl = fs, ports = {}} = 
         const result = await journal.updateApprovals(...args);
         await w.onUpdate?.(result);
         return result;
+      },
+      async updateUnderOwner(...args) {
+        const result = await journal.updateUnderOwner(...args);
+        await w.onUpdate?.(result);
+        return result;
       }};
     const ledger = new SpendLedger(join(dir, 'budget'), 2000n * DEM, day);
     const lane = createReservationLane({ledger, journal, clock: day});
     const guard = createApprovalGuard({
-      journal: observed, lane, guards: createGuards({stateDir, keystorePath}), clock: {now: () => w.now}, monotonic: () => w.elapsed,
+      journal: observed, lane: {...lane, egressAllowed(scope) { w.onEgress?.(); return lane.egressAllowed(scope); }}, guards: createGuards({stateDir, keystorePath}), clock: {now: () => w.now}, monotonic: () => w.elapsed,
       admission: {
         async bind() { w.trace.push('bind'); return admission.bind(); },
         fences: {async beforeSignature(saved) {
@@ -212,11 +239,13 @@ export async function createWorld(t, {wallet = true, fsImpl = fs, ports = {}} = 
     }
   };
   w.openWallet = async () => {
+    // Every wallet here has the same key and the same fixed time, and the node answers each signed request only once.
+    const ahead = 10 * ++openedWallets;
     const wallets = openDurableWalletJournal({path: join(dir, 'wallet.sqlite'), mode: fs.existsSync(join(dir, 'wallet.sqlite')) ? 'open' : 'create'});
     const session = await openKeystoreWalletSession({
       owner: w.owner, journal: wallets, keystorePath, passphrase: PASSPHRASE, expectedAddress: BUYER_ADDRESS, approve: w.approve,
       identityRecord: TP1_APPROVED_IDENTITY_RECORD, listings: {isRegistered: () => false}, purchases: {findByJobId: () => null},
-      participantImplementations: {entriesFor: () => []}, stopped: () => false, feeCeilingOs: PAID_WRITE_FEE_CEILING_OS, clock: {now: () => w.now},
+      participantImplementations: {entriesFor: () => []}, stopped: () => false, feeCeilingOs: PAID_WRITE_FEE_CEILING_OS, clock: {now: () => w.now + ahead},
     });
     closers.push(async () => { await session.close(); wallets.close(); });
     return session;
@@ -227,7 +256,7 @@ export async function createWorld(t, {wallet = true, fsImpl = fs, ports = {}} = 
   w.section = owner => w.journal.approvalView(owner);
   w.intents = (owner, purchase) => Object.keys(w.section(owner).useIntents[purchase.id] ?? {});
   /** What a refusal must leave alone: key calls, sends, grants, today's spending and the saved journal. */
-  w.effects = () => ({...readFixtureCounts(countsPath), grants: w.grants, spent: w.ledger.spentToday(), journal: fs.readFileSync(w.journalFile, 'utf8')});
+  w.effects = () => ({...readFixtureCounts(countsPath), grants: w.grants, permits: w.permits, spent: w.ledger.spentToday(), journal: fs.readFileSync(w.journalFile, 'utf8')});
   w.artifacts = () => readFixtureCounts(countsPath).artifactSignatures;
 
   /** Prepare a purchase as Start and Pay would: record each approval, then reserve and bind the anchor. */
@@ -281,6 +310,95 @@ export async function createWorld(t, {wallet = true, fsImpl = fs, ports = {}} = 
   };
   w.delegationMessage = async payload =>
     Buffer.from(await sellerSessionDelegationSigningBytes(payload, w.binding, w.owner.currentLocal())).toString('utf8');
+  /** Prepare a purchase up to its paid write. A payment's stage is bound and its entry is written as Start leaves it. */
+  w.preparePaid = async (owner, purchase, kind, {bind = true, entry = true, approvals} = {}) => {
+    const {id, approval2: {payee, priceOs, feeCeilingOs}, operation: {termsHash}} = purchase;
+    await w.prepare(owner, purchase, {approvals});
+    if (kind !== 'payment') return;
+    if (bind) await w.bindPayment(owner, purchase);
+    if (entry) await w.journal.updateUnderOwner(owner, document => {
+      document.entries[id] = {payment: 'approved', agreementAnchor: 'done', termsHash, state: 'started', reservation: id, payee, amountOs: priceOs, feeCeilingOs};
+    });
+  };
+  w.bindPayment = (owner, {id}) =>
+    w.lane.bindReservedWrite(owner, {purchaseId: id, operationId: id, stage: 'payment', reservedWriteId: `dem-transfer:${BUYER_ADDRESS}:1`});
+  /** The Agreement with both parties' signatures. The wallet signs each plan once, through the guard. */
+  w.agreement = async (owner, purchase) => {
+    const {plan} = purchase.operation.state.protocol.planned, [buyer, seller] = plan.draft.parties.map(party => party.primaryClaim);
+    if (!buyerSignatures.has(plan.planHash)) buyerSignatures.set(plan.planHash, await w.sign(owner, await w.input(purchase, 'agreement-signature')));
+    const signature = (party, bytes) => ({party, algorithm: 'ed25519', value: bytes.toString('base64url')});
+    return {...plan.draft, signatures: [signature(buyer, Buffer.from(buyerSignatures.get(plan.planHash), 'hex')),
+      signature(seller, signBytes(null, fixedPriceAgreementSignedBytes(plan), sellerKey))]};
+  };
+  /** The unsigned wallet request and the material the driver would hand over for one paid write. */
+  w.paidInput = async (owner, purchase, kind) => {
+    const {id, approval1: {buyer, jobId}, approval2: {payee, priceOs, feeCeilingOs}} = purchase;
+    const input = (approval, transaction, material) => json({purchaseId: id, approval, kind, operationId: id,
+      originalRequest: {method: 'sendTransaction', params: [transaction]}, material: {...material, feeCeilingOs}});
+    if (kind === 'payment') {
+      const networkBinding = {network, chainIdentity, pinVersion, ...w.owner.currentLocal()};
+      return input(2, unsignedTransaction({type: 'native', from: BUYER_ADDRESS, to: payee, amount: priceOs,
+        data: ['native', {nativeOperation: 'send', args: [payee, priceOs]}]}), {transactionSummary: {from: BUYER_ADDRESS, to: payee, amountOs: priceOs, network, networkBinding}});
+    }
+    const {transportBinding: networkBinding} = keylessAgreementProfile({binding: w.binding, publicOrigin: 'https://wallet.example.invalid'});
+    const data = await w.agreement(owner, purchase), logicalAddress = fixedPriceAgreementLogicalAddress(jobId);
+    const hashes = {contentHash: purchase.operation.state.protocol.planned.plan.agreementHash, envelopeHash: sha256Hex(canonicalize(data))};
+    const createPreimage = buildStorageProgramCreatePayload({deployer: BUYER_ADDRESS, logicalAddress, nonce: 1, data, networkBinding, ...hashes});
+    const transaction = unsignedTransaction({type: 'storageProgram', from: BUYER_ADDRESS, to: createPreimage.storageAddress, amount: 0,
+      data: ['storageProgram', createPreimage], network, chainIdentity});
+    return input(1, {kind: 'devnet-agreement-storage-create', profile: 'devnet-agreement', network, owner: buyer, artifactKind: 'Agreement', jobId,
+      logicalAddress, ...hashes, transaction}, {createPreimage});
+  };
+  /** Ask the installed wallet for a preview. `shown` is what the page shows and the guard records; `prepared` stays with the wallet. */
+  w.preview = async input => {
+    const {content, prepared} = await w.session.wallet.preparePaidWrite(input.originalRequest, {feeCeilingOs: PAID_WRITE_FEE_CEILING_OS});
+    w.trace.push('preview');
+    return {prepared, shown: {...input, content}};
+  };
+  /** The buyer's decision on exactly this preview. */
+  w.decide = ({shown}) => { w.decisions++; w.trace.push('decision'); return shown; };
+  w.permit = async ({prepared, shown}) => {
+    const permit = await w.session.wallet.authorizePaidWrite(prepared, shown.content);
+    w.permits++;
+    w.trace.push('permit');
+    return permit;
+  };
+  w.record = async (owner, shown) => {
+    const saved = await w.guard.recordPreparedWrite(owner, shown);
+    w.trace.push('record');
+    return saved;
+  };
+  w.refresh = async (owner, shown) => {
+    const saved = await w.guard.refreshPreparedWrite(owner, shown);
+    w.trace.push('refresh');
+    return saved;
+  };
+  w.claim = async (owner, {purchaseId, approval, kind, operationId}) => {
+    const saved = await w.guard.claimPreparedWrite(owner, {purchaseId, approval, kind, operationId});
+    w.trace.push('claim');
+    return saved;
+  };
+  /** Take one paid write through the driver's calls up to `last`: 'record', 'permit' or 'claim'. */
+  w.runPaid = async (owner, input, last = 'claim') => {
+    const view = await w.preview(input), shown = w.decide(view), saved = await w.record(owner, shown);
+    if (last === 'record') return {view, shown, saved};
+    const permit = await w.permit(view);
+    return {view, shown, permit, saved: last === 'claim' ? await w.claim(owner, shown) : saved};
+  };
+  /** Send one permitted request in its own effect pass. `onPhase` runs before the guard's final check of each phase. */
+  w.send = async (originalRequest, permit) => {
+    w.refusal = undefined;
+    const fence = await w.owner.acquireConnectionFence();
+    const finalCheck = input => {
+      w.trace.push(input.phase);
+      try { return w.guard.finalCheck(input); } catch (error) { w.refusal = error; throw error; }
+    };
+    try {
+      const pass = w.session.effectPass({fence, deadline: w.now + 10_000, refreshAuthority: async ({phase}) => { await w.onPhase?.(phase); },
+        finalStop: () => {}, synchronousChecks: [finalCheck], feeCeilingOs: PAID_WRITE_FEE_CEILING_OS});
+      return await w.session.runInEffectPass(pass, () => w.session.wallet.request(originalRequest, {paidApproval: permit}));
+    } finally { await fence.release(); }
+  };
   /** A renewal of the saved delegation with a new key, and its matching page selection. */
   w.renewal = async (purchase, change = {}, expiresAt = NOW + 25 * MINUTE) => {
     const payload = {...copy(purchase.operation.state.protocol.sessionDelegation.payload), sessionPublicKey: sha256Hex('renewed'), notBefore: NOW, ...change};
@@ -294,6 +412,49 @@ export async function createWorld(t, {wallet = true, fsImpl = fs, ports = {}} = 
     return {...input, approval: 'R', material: {...input.material, payload}, walletRequest: {...input.walletRequest, message}};
   };
   return w;
+}
+
+/** Prepare a purchase for one paid write, open its step and run `work` there with the unsigned request. */
+export const paidStep = (w, kind, work, {purchase = makePurchase(), prepare, ...step} = {}) => w.journal.withLock(async owner => {
+  await w.preparePaid(owner, purchase, kind, prepare);
+  return w.step(owner, purchase, kind === 'payment' ? 2 : 1,
+    async handle => work({w, owner, purchase, kind, handle, input: await w.paidInput(owner, purchase, kind)}), step);
+});
+/** Run `work` for the anchor CREATE of Start and for the payment of Pay, each in a new world. */
+export async function everyPaid(t, work, options = () => ({})) {
+  for (const kind of PAID_KINDS) {
+    const {world, ...step} = options(kind);
+    await paidStep(await createWorld(t, world), kind, work, step);
+  }
+}
+
+/** Send one claimed write and require exactly one transaction signature and one send. */
+export async function sendsOnce(w, {shown, permit}) {
+  const {transactionSignatures, dispatches, rpcSignatures, ...start} = w.effects(), answer = await w.send(shown.originalRequest, permit);
+  assert.equal(answer.success, true, JSON.stringify(answer));
+  const {rpcSignatures: logins, ...end} = w.effects();
+  assert.deepEqual(end, {...start, transactionSignatures: transactionSignatures + 1, dispatches: dispatches + 1});
+  assert.ok(logins > rpcSignatures, 'the wallet logs in to the node with its own signatures');
+}
+/**
+ * Send one claimed write, run `change` at the last authority check of `phase` and require the guard's refusal there. Nothing is sent, and
+ * the key is not used again: a stop at `sign` leaves no transaction signature, and a later one only the signature made before it.
+ */
+export async function stopsAt(w, {shown, permit}, phase, code, change) {
+  const start = w.effects();
+  let atPhase;
+  w.onPhase = async now => {
+    if (now !== phase) return;
+    await change();
+    atPhase = w.effects();
+  };
+  const answer = await w.send(shown.originalRequest, permit);
+  assert.equal(answer.success, false, JSON.stringify(answer));
+  assert.equal(w.refusal?.code, code, w.refusal?.stack);
+  assert.deepEqual(w.effects(), atPhase);
+  const {transactionSignatures, dispatches, spent} = start;
+  assert.deepEqual([atPhase.transactionSignatures, atPhase.dispatches, atPhase.spent],
+    [transactionSignatures + (phase === 'sign' ? 0 : 1), dispatches, spent]);
 }
 
 /** Require one refusal that signs nothing, sends nothing, grants nothing and leaves spending and the journal alone. */

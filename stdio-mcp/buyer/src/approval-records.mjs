@@ -439,21 +439,40 @@ function nextArchive(slots, slot) {
   return slot + '#' + n;
 }
 
-function freshPreview(before, after) {
-  if (before.writeState !== 'approved' || after.writeState !== 'approved') return false;
-  const old = JSON.parse(before.request), fresh = JSON.parse(after.request);
-  const height = old.content.content.referenceBlock;
-  return uint(height) && height !== fresh.content.content.referenceBlock &&
-    old.operationId === fresh.operationId && paidContentMatches(old.content, fresh.content) &&
-    before.originalRequest === after.originalRequest && same(before.material, after.material);
+/**
+ * What a fresh preview may show differently: the chain height, the network fee and the total built from it. An anchor
+ * CREATE may also name another fee limit. The limit of a payment is part of its approval and never changes.
+ */
+const FRESH_DEBIT = {networkFeeDem: string, totalDem: string, totalOs: os};
+const FRESH_DETAILS = {'anchor-create': {referenceBlock: uint, feeCeilingOs: os}, payment: {referenceBlock: uint}};
+
+function withoutMembers(value, tests) {
+  for (const [name, test] of Object.entries(tests)) {
+    requireValid(test(value[name]));
+    delete value[name];
+  }
 }
 
-/** Archive an unissued preview and replace only its height. Refuse changes to the approved transaction. */
+/** Everything of a stored preview that a fresh one must repeat. The purpose names the total, so that number is left out of it. */
+function repeatedPart(kind, {request, material, originalRequest}) {
+  const kept = JSON.parse(request), preview = kept.content, details = preview.content, limits = {...material};
+  requireValid(callback(preview));
+  preview.purpose = preview.purpose.replace(`Total debit ${details.debit.totalDem} DEM`, 'Total debit');
+  withoutMembers(details.debit, FRESH_DEBIT);
+  withoutMembers(details, FRESH_DETAILS[kind]);
+  if (FRESH_DETAILS[kind].feeCeilingOs) delete limits.feeCeilingOs;
+  return {kept, limits, originalRequest};
+}
+
+const freshPreview = (kind, before, after) => before.writeState === 'approved' && after.writeState === 'approved' &&
+  same(repeatedPart(kind, before), repeatedPart(kind, after));
+
+/** Archive an unissued preview and replace it with a fresh one. Refuse changes to the approved transaction. */
 export function replaceStaleIntent(section, {purchaseId, slot, kept}) {
   const {records, slots, current} = unissued(section, purchaseId, slot);
   const intent = intentFor(slot, kept, current.bindingHash, true);
   if (checked(invalid, () => same(current, intent))) return section;
-  if (!checked(spent, () => freshPreview(current, intent))) refuse(spent);
+  if (!checked(spent, () => freshPreview(parseSlot(slot).kind, current, intent))) refuse(spent);
   return commitSection(section, purchaseId, records, {...slots, [nextArchive(slots, slot)]: hashesOnly(current), [slot]: intent});
 }
 
@@ -505,14 +524,14 @@ function checkSlots(before, after, records) {
     requireValid(next);
     if (same(old, next)) continue;
     requireValid(!old.closed);
-    const {approval, round} = parseSlot(name);
+    const {approval, round, kind} = parseSlot(name);
     const binding = records[approval];
     if (binding.closed || (round && round < binding.round)) {
       requireValid(same(next, hashesOnly(old)));
     } else if (old.writeState === 'approved' && next.writeState === 'issued') {
       requireValid(same(next, {...old, writeState: 'issued'}));
     } else {
-      requireValid(freshPreview(old, next));
+      requireValid(freshPreview(kind, old, next));
       const archive = nextArchive(before, name);
       requireValid(same(after[archive], hashesOnly(old)));
       archives.add(archive);

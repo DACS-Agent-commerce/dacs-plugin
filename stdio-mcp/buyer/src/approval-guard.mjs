@@ -1,9 +1,11 @@
 // Decides whether the wallet may sign one message of an approved purchase. The buyer gives Approval 1 before Start and
 // Approval 2 before Pay. A renewal ('R') replaces only the seller session delegation. The guard rebuilds each message from
-// the saved purchase, compares it byte for byte and stores the request before the wallet signs. It refuses every paid write.
+// the saved purchase, compares it byte for byte and stores the request before the wallet signs. The two paid writes go
+// through approval-paid-writes.mjs, which uses the same checks.
 import {canonicalize, fixedPriceAgreementSignedBytes, sha256Hex} from '@kynesyslabs/dacs';
 import {buildUnsignedIdentityBundle, normalizeDemAmount, PAID_WRITE_FEE_CEILING_OS, purchaseApprovalChallengeText} from '@kynesyslabs/dacs-client';
 import {sellerSessionDelegationSigningBytes} from '@kynesyslabs/dacs/wire';
+import {createPaidWrites} from './approval-paid-writes.mjs';
 import {
   addBinding, addIntent, APPROVAL_KINDS, approvalBinding, closeSlots, keptRequest, MAX_SIGN_BYTES, readKeptRequest, replaceReapprovalRound, stageOf,
 } from './approval-records.mjs';
@@ -52,6 +54,22 @@ function sameParties(approved, drafted, scope) {
     approved.every((party, index) => matches(party, drafted[index], ['role', 'primaryClaim', ...Object.keys(party)])) &&
     ['buyer', 'seller'].every(role => drafted.some(party => party.role === role && party.primaryClaim === scope[role]));
 }
+/** The text both parties sign for the approved Agreement. False when the plan differs from Approval 1; a damaged plan throws. */
+function agreementMessage(plan, approved) {
+  const {agreement} = approved, {jobId, listingRef, parties, terms} = plan.draft, {payoutBindings: [payout, ...others]} = terms;
+  return jobId === approved.jobId && same(listingRef, approved.listingPin) &&
+    others.length === 0 && payout.payeeAddress === agreement.payee && payout.railId === agreement.rail && terms.rail.railId === agreement.rail &&
+    terms.deadline === agreement.deadlineAt && terms.price.currency === 'DEM' && normalizeDemAmount(terms.price.amount).amountOs === agreement.priceOs &&
+    sameParties(agreement.parties, parties, approved) && utf8(fixedPriceAgreementSignedBytes(plan));
+}
+/** Whether the challenge of a payment names exactly the approved purchase. */
+function challengeApproved(fields, operation, approved) {
+  const {listingId, version, contentHash} = approved.listingPin, shown = fields.binding;
+  return fields.purpose === 'approve-purchase' && fields.address === approved.address &&
+    shown.operation === approved.operationId && shown.seller === approved.seller && shown.payee === approved.payee &&
+    shown['amount-os'] === approved.priceOs && shown.listing === `${listingId}@v${version}` && shown['listing-hash'] === contentHash &&
+    shown['terms-hash'] === operation.termsHash && shown.amount === `${operation.terms.price.amount} DEM`;
+}
 
 /**
  * One check per message kind. Each compares the offered material with the saved purchase and the approval, and returns
@@ -82,18 +100,11 @@ const CHECKS = {
       matches(challengeScope, approved, SCOPE) && {message, expiresAt};
   },
   'agreement-signature'({material: {plan}, saved, approved}) {
-    const {agreement} = approved, {jobId, listingRef, parties, terms} = plan.draft, {payoutBindings: [payout, ...others]} = terms;
-    return same(plan, saved.planned.plan) && jobId === approved.jobId && same(listingRef, approved.listingPin) &&
-      others.length === 0 && payout.payeeAddress === agreement.payee && payout.railId === agreement.rail && terms.rail.railId === agreement.rail &&
-      terms.deadline === agreement.deadlineAt && terms.price.currency === 'DEM' && normalizeDemAmount(terms.price.amount).amountOs === agreement.priceOs &&
-      sameParties(agreement.parties, parties, approved) && {message: utf8(fixedPriceAgreementSignedBytes(plan)), expiresAt: Infinity};
+    const message = same(plan, saved.planned.plan) && agreementMessage(plan, approved);
+    return message && {message, expiresAt: Infinity};
   },
   [PROOF]({material: {challengeFields: fields}, operation, approved}) {
-    const {listingId, version, contentHash} = approved.listingPin, shown = fields.binding;
-    return same(fields, approved.challenge) && fields.purpose === 'approve-purchase' && fields.address === approved.address &&
-      shown.operation === approved.operationId && shown.seller === approved.seller && shown.payee === approved.payee &&
-      shown['amount-os'] === approved.priceOs && shown.listing === `${listingId}@v${version}` && shown['listing-hash'] === contentHash &&
-      shown['terms-hash'] === operation.termsHash && shown.amount === `${operation.terms.price.amount} DEM` &&
+    return same(fields, approved.challenge) && challengeApproved(fields, operation, approved) &&
       {message: purchaseApprovalChallengeText(fields), expiresAt: Date.parse(fields.expiresAt)};
   },
 };
@@ -106,17 +117,24 @@ const CHECKS = {
  * - recordReapproval(owner, renewal) uses up the page selection first, then resolves {revision, round, payloadHash}.
  * - beginStep(owner, {purchaseId, operationId, deadlineAt, approval, stillCovers}) returns {end()}. One step is open at a time.
  * - expect(owner, input) checks and remembers one request. approve(request) resolves true for exactly that request.
- * - finalCheck({phase}) refuses every transaction, because this guard claims no paid write.
+ * - recordPreparedWrite(owner, {purchaseId, approval, kind, operationId, content, material, originalRequest}) resolves {revision} once
+ *   the wallet's preview of a paid write is stored. A stored one refuses every repeat, identical bytes included.
+ * - refreshPreparedWrite(owner, input) takes the same input and replaces that preview in the same step, before its claim. Only the
+ *   height, the network fee and its totals may differ, and for the anchor CREATE its fee limit. The buyer approves each preview first.
+ * - claimPreparedWrite(owner, {purchaseId, approval, kind, operationId}) resolves {revision} once the write is marked `issued`. A step
+ *   tries it once, after the permit and right before the wallet request. Nothing undoes it, and later the write is only read back.
+ * - finalCheck({phase}) returns only for the paid write this step claimed, while nothing was saved since. It throws otherwise.
  * - requireOpenApproval({purchaseId, approval}) and reapproval(purchaseId) read under the last owner given to the guard.
- * - retained({purchaseId, approval, kind}) resolves the stored request, also after a restart. It never signs.
+ * - retained({purchaseId, approval, kind}) resolves the stored request, also after a restart. It never signs. For a paid write it is
+ *   {operationId, content, originalRequest, writeState}.
  * - closeBinding(owner, {purchaseId, approval}) resolves the revision of the first close, also while stopped or closed.
  * - lastRefusal(purchaseId) returns {code, at} or null. close() refuses every later use with wallet_closed.
  */
 export function createApprovalGuard(ports) {
   const {journal, lane, guards, admission, clock, monotonic, binding, currentLocal, readOperation, consumeApprovedSelection, assertPayeeAllowed} = ports;
-  const functions = [journal?.withLock, journal?.isLive, journal?.liveView, journal?.approvalView, journal?.updateApprovals, lane?.coverage,
-    lane?.egressAllowed, guards?.effectsStoppedReason, admission?.bind, admission?.fences?.beforeSignature, clock?.now, monotonic, currentLocal,
-    readOperation, consumeApprovedSelection, assertPayeeAllowed];
+  const functions = [journal?.withLock, journal?.isLive, journal?.liveView, journal?.approvalView, journal?.updateApprovals,
+    journal?.updateUnderOwner, journal?.read, lane?.coverage, lane?.egressAllowed, guards?.effectsStoppedReason, admission?.bind,
+    admission?.fences?.beforeSignature, clock?.now, monotonic, currentLocal, readOperation, consumeApprovedSelection, assertPayeeAllowed];
   if (!functions.every(port => typeof port === 'function') || typeof binding?.localDigest !== 'string') throw new TypeError('approval guard port missing');
   const refusals = new Map();
   let closed = false, current = null, lastOwner;
@@ -193,15 +211,20 @@ export function createApprovalGuard(ports) {
     return open;
   }
 
+  /** Read the saved purchase and require it to be the approved one. */
+  function approvedOperation(purchaseId, approved) {
+    const operation = readOperation(purchaseId), {buyer, seller, listing: {listingId, version, contentHash}, price, protocol} = operation.terms;
+    const {priceOs, payee} = approved.agreement ?? approved;
+    demand(operation.id === approved.operationId && buyer.wallet === approved.address && seller.claim === approved.seller &&
+      seller.payee === payee && price.amountOs === priceOs && protocol.jobId === approved.jobId &&
+      same({listingId, version, contentHash}, approved.listingPin), BAD_MATERIAL);
+    return operation;
+  }
   /** Compare a request with the saved purchase and the approval. Returns the rebuilt message and its expiry. */
   function checkMaterial(kind, {request, material}, {purchaseId, approved, renewal}) {
     return matching(() => {
-      const operation = readOperation(purchaseId), {buyer, seller, listing: {listingId, version, contentHash}, price, protocol} = operation.terms;
-      const {priceOs, payee} = approved.agreement ?? approved;
-      return operation.id === approved.operationId && buyer.wallet === approved.address && request.address === approved.address &&
-        seller.claim === approved.seller && seller.payee === payee && price.amountOs === priceOs && protocol.jobId === approved.jobId &&
-        same({listingId, version, contentHash}, approved.listingPin) &&
-        CHECKS[kind]({material, request, operation, saved: operation.state.protocol, approved, renewal});
+      const operation = approvedOperation(purchaseId, approved);
+      return request.address === approved.address && CHECKS[kind]({material, request, operation, saved: operation.state.protocol, approved, renewal});
     });
   }
   async function delegationMessage(payload) {
@@ -288,13 +311,13 @@ export function createApprovalGuard(ports) {
     return Object.freeze({end() { if (current === step) current = null; }});
   }
 
-  const checkMessage = (approval, kind) => demand(APPROVAL_KINDS[approval]?.includes(kind) && stageOf(kind) === null, UNKNOWN);
+  const checkKind = (approval, kind) => demand(APPROVAL_KINDS[approval]?.includes(kind), UNKNOWN);
 
   async function expect(owner, {purchaseId, approval, kind, operationId, walletRequest, material, ...others}) {
     const step = current, open = checkNow(step, null);
     demand(owner === step.owner, 'purchase_lane_owner_required');
-    demand(Object.keys(others).length === 0, UNKNOWN);
-    checkMessage(approval, kind);
+    checkKind(approval, kind);
+    demand(Object.keys(others).length === 0 && stageOf(kind) === null, UNKNOWN);
     demand(purchaseId === step.purchaseId && operationId === step.operationId && approval === step.approval, BAD_BINDING);
     const slot = `${approval === 'R' ? 'R' + open.renewal.round : approval}:${kind}`, used = open.slots[slot];
     demand(!used || kind !== PROOF, SPENT);
@@ -338,12 +361,15 @@ export function createApprovalGuard(ports) {
     return true;
   }
 
+  const paid = createPaidWrites({journal, binding, currentStep: () => current, stored, checkNow, checkCovered, checkNetwork, commit, insertIntent,
+    approvedOperation, agreementMessage, challengeApproved, refuse, demand, same, matches});
+
   function finalCheck({phase}) {
-    checkStep(current);
+    const open = checkStep(current);
     demand(TRANSACTION_PHASES.includes(phase), UNKNOWN);
     // A renewal opens one message and no transaction. Without a registered stage it may only read.
     if (current.approval === 'R') checkCovered(current, STAGES);
-    refuse('approval_write_unclaimed');
+    paid.checkClaimed(current, open);
   }
   const requireOpenApproval = scope => { checkOpen(); openApproval(lastOwner, scope); };
   function reapproval(purchaseId) {
@@ -355,8 +381,9 @@ export function createApprovalGuard(ports) {
 
   async function retained({purchaseId, approval, kind}) {
     demand(!closed, 'wallet_closed');
-    checkMessage(approval, kind);
+    checkKind(approval, kind);
     const read = async owner => {
+      if (stageOf(kind) !== null) return paid.read(owner, {purchaseId, approval, kind});
       const kept = readKeptRequest(journal.approvalView(owner), {purchaseId, approval, kind});
       // The stored request may be past its expiry: reading it back authorizes nothing.
       await rebuild(kind, kept, {purchaseId, ...stored(owner, purchaseId, approval)});
@@ -386,6 +413,7 @@ export function createApprovalGuard(ports) {
   return Object.freeze({
     recordApproval1: noted((owner, input) => recordApproval(owner, 1, input)), recordApproval2: noted((owner, input) => recordApproval(owner, 2, input)),
     recordReapproval: noted(recordReapproval), beginStep: noted(beginStep), expect: noted(expect), closeBinding: noted(closeBinding),
+    recordPreparedWrite: noted(paid.record), refreshPreparedWrite: noted(paid.refresh), claimPreparedWrite: noted(paid.claim),
     approve: noted(approve, inStep), finalCheck: noted(finalCheck, inStep),
     requireOpenApproval: noted(requireOpenApproval, ofInput), retained: noted(retained, ofInput), reapproval,
     lastRefusal: purchaseId => refusals.get(purchaseId) ?? null,
