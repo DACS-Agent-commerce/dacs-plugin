@@ -21,7 +21,7 @@ export function autoAdvancePortalSource(source){
   // claimed right before the call, and a claim refuses after teardown; every
   // signature, including the later ones of a step, also checks here. A
   // signature that returns after teardown is dropped: nothing is submitted.
-  replace("  const res = await provider.request({ method: 'sign', params: [message] });", "  purchaseAuto?.live();\n  const res = await provider.request({ method: 'sign', params: [message] });\n  purchaseAuto?.live();");
+  replace("  const res = await provider.request({ method: 'sign', params: [message], ...(embedded && effect && { effect }) });", "  purchaseAuto?.live();\n$&\n  purchaseAuto?.live();");
   replace("for (const b of document.querySelectorAll(LOCKABLE)) b.disabled = false;", "for (const b of document.querySelectorAll(LOCKABLE)) b.disabled = purchaseAuto?.recovering===true;");
   // An action that waited for a read during teardown does not start.
   replace("    const all = [...document.querySelectorAll(LOCKABLE)];", "    await purchaseAuto?.pause();\n    if(purchaseAuto?.disposed)return;\n    const all = [...document.querySelectorAll(LOCKABLE)];");
@@ -45,7 +45,8 @@ export function autoAdvancePortalSource(source){
   // saved after a 202 still lets this tab ask for the Agreement signature.
   edit("    const presentation = await walletSign(", `    ${once('agreement-plan-presentation')}    const presentation = await walletSign(`);
   edit("    const agreementSignature = await walletSign(", `    ${once('agreement-signature')}    const agreementSignature = await walletSign(`);
-  edit("        const signature = await walletSign(challenge.message);", `        ${once('approval')}        const signature = await walletSign(challenge.message);`);
+  edit("        const signed = await walletSign(challenge.message,", `        ${once('approval')}$&`);
+  edit("        const post = async (signature) => {", "$&\n          purchaseAuto.live();");
   edit("    const bundleSignature = await walletSign(", `    ${once('bundle')}    const bundleSignature = await walletSign(`);
   // The broker session lives only in this page's memory. After a reload the
   // standalone CREATE authenticates through the broker's own flow first. The
@@ -69,7 +70,7 @@ export function autoAdvancePortalSource(source){
   // nothing and makes no fallback /view read.
   purchase=purchase.slice(0,pollStart)+'  async function recheckUntilSettled(){const next=await purchaseAuto.check();purchaseAuto.live();return next ?? await api(`/portal/api/purchase/${id}/view`,{token});}\n'+purchase.slice(pollEnd);
   edit("    let txHash = null;", "    let txHash = null,walletAsked=false;");
-  edit("      txHash = await walletSend(view.payload);", "      if(!purchaseAuto.markWrite())throw Object.assign(new Error('This payment remains readback-only.'),{code:'outcome_unknown'});\n      walletAsked=true;\n      txHash = await walletSend(view.payload);\n      purchaseAuto.rememberHash(txHash);");
+  edit("      txHash = await walletSend(view.payload, { effect: { operationId: id } });", "      if(!purchaseAuto.markWrite())throw Object.assign(new Error('This payment remains readback-only.'),{code:'outcome_unknown'});\n      walletAsked=true;\n$&\n      purchaseAuto.rememberHash(txHash);");
   // A page closed before the payment request asked the wallet nothing, so it
   // reports nothing. A result from a wallet already asked is still reported,
   // whatever its error code: the page tracks the call itself.

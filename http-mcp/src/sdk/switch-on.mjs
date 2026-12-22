@@ -348,9 +348,11 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
   const starts = createStartIntents({ purchases, accounts, chain, now });
   const delivery = createAgreementCreateDelivery({ db, starts, gates: { purchasesOn: () => true, stopped, bindingCause: () => startupResult.failureCode }, now });
   const recorderFactory = readActivationSeams(undefined, { recorderNamespace }).evidenceRecorderFactory;
-  // The admission the evidence recorder takes after a failed startup binding. The recorder checks only its shape. It
-  // admits no purchase action: bindTp1Profile did not make its binding, so the wire's binding check refuses it, and its
-  // currentLocal throws the startup failure.
+  // The admission handed to the evidence recorder after a failed startup binding. The plugin establishes only this: the
+  // admission and its binding are frozen, binding.state is 'refused' with the startup failure code, and currentLocal
+  // throws the startup refusal. The admission goes to the recorder factory alone, never to a purchase factory. What
+  // the recorder checks is the client's, not the plugin's: the plugin relies on the client's recorder checking only the
+  // admission's shape. With no recorder factory or no journal, no recorder is built and nothing checks this admission.
   const passiveOnlyAdmission = () => Object.freeze({ binding: Object.freeze({ state: 'refused', code: startupResult.failureCode }),
     currentLocal: () => { throw refused(); } });
   let ports = null;
