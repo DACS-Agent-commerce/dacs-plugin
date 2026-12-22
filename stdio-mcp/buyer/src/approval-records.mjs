@@ -347,3 +347,189 @@ export function readKeptRequest(section, selector) {
   if (result === null) refuse('approval_slot_closed');
   return freeze(result);
 }
+
+const spent = 'approval_write_spent';
+const slotClosed = 'approval_slot_closed';
+const same = (left, right) => canonicalize(left) === canonicalize(right);
+
+function purchaseRecords(section, id) {
+  if (!isPurchaseOperationId(id)) refuse(badBinding);
+  return {records: section.approvals?.[id] ?? {}, slots: section.useIntents?.[id] ?? {}};
+}
+
+function commitSection({approvals = {}, useIntents = {}}, id, records, slots) {
+  const next = {approvals: {...approvals, [id]: records}, useIntents: {...useIntents}};
+  if (slots) next.useIntents[id] = slots;
+  validateApprovalSection(next);
+  return freeze(structuredClone(next));
+}
+
+/** Add a binding once. Return the same section on a repeat and refuse changes or closed bindings. */
+export function addBinding(section, {purchaseId, approval, binding}) {
+  if (approval !== 1 && approval !== 2) refuse(unknown);
+  const {records} = purchaseRecords(section, purchaseId);
+  const json = canonicalize(approvalBinding({approval, binding}));
+  if (binding.purchaseId !== purchaseId) refuse(badBinding);
+  const current = records[approval];
+  if (current?.closed) refuse('approval_binding_closed');
+  if (current) {
+    if (current.binding !== json) refuse('approval_binding_changed');
+    return section;
+  }
+  const record = {version: 1, closed: false, binding: json, bindingHash: sha256Hex(json)};
+  return commitSection(section, purchaseId, {...records, [approval]: record});
+}
+
+function intentFor(slot, kept, bindingHash, paid) {
+  if (!object(kept)) refuse(invalid);
+  const {slot: name, ...body} = kept;
+  if (name !== slot || Object.keys(body).some(key => ['version', 'closed', 'writeState', 'bindingHash'].includes(key))) refuse(invalid);
+  return {version: 1, closed: false, bindingHash, ...body, ...paid ? {writeState: 'approved'} : {}};
+}
+
+/** Keep one complete request. Return the input on a repeat and refuse conflicting bytes. */
+export function addIntent(section, {purchaseId, slot, kept}) {
+  const {records, slots} = purchaseRecords(section, purchaseId);
+  const descriptor = parseSlot(slot);
+  if (!descriptor || descriptor.replaced) refuse(unknown);
+  const {approval, round, paid} = descriptor;
+  const binding = records[approval], current = slots[slot];
+  if (!binding) refuse('approval_binding_missing');
+  if (binding.closed || current?.closed || (round && round < binding.round)) refuse(slotClosed);
+  if (round && round !== binding.round) refuse(unknown);
+  const intent = intentFor(slot, kept, binding.bindingHash, paid);
+  if (current) {
+    validateApprovalSection(section);
+    checked(invalid, () => readSlot(slot, intent, records, readBindings(purchaseId, records)));
+    if (!same(intent, paid ? {...current, writeState: 'approved'} : current)) refuse(spent);
+    return section;
+  }
+  return commitSection(section, purchaseId, records, {...slots, [slot]: intent});
+}
+
+function unissued(section, purchaseId, slot) {
+  const {records, slots} = purchaseRecords(section, purchaseId);
+  const descriptor = parseSlot(slot);
+  if (!descriptor?.paid || descriptor.replaced) refuse(unknown);
+  const binding = records[descriptor.approval], current = slots[slot];
+  if (!binding) refuse('approval_binding_missing');
+  if (binding.closed || current?.closed) refuse(slotClosed);
+  if (!current) refuse('approval_intent_missing');
+  if (current.writeState !== 'approved') refuse('approval_write_issued');
+  return {records, slots, current};
+}
+
+/** Claim an approved paid request once. An issued or uncertain request cannot be claimed again. */
+export function markIssued(section, {purchaseId, slot}) {
+  const {records, slots, current} = unissued(section, purchaseId, slot);
+  return commitSection(section, purchaseId, records, {...slots, [slot]: {...current, writeState: 'issued'}});
+}
+
+function hashesOnly({version, bindingHash, requestHash, materialHashes, originalRequestHash, writeState}) {
+  return {version, closed: true, bindingHash, requestHash, materialHashes,
+    ...originalRequestHash ? {originalRequestHash, writeState: writeState ?? 'issued'} : {}};
+}
+
+function nextArchive(slots, slot) {
+  let n = 1;
+  while (slots[slot + '#' + n]) n++;
+  return slot + '#' + n;
+}
+
+function freshPreview(before, after) {
+  if (before.writeState !== 'approved' || after.writeState !== 'approved') return false;
+  const old = JSON.parse(before.request), fresh = JSON.parse(after.request);
+  const height = old.content.content.referenceBlock;
+  return uint(height) && height !== fresh.content.content.referenceBlock &&
+    old.operationId === fresh.operationId && paidContentMatches(old.content, fresh.content) &&
+    before.originalRequest === after.originalRequest && same(before.material, after.material);
+}
+
+/** Archive an unissued preview and replace only its height. Refuse changes to the approved transaction. */
+export function replaceStaleIntent(section, {purchaseId, slot, kept}) {
+  const {records, slots, current} = unissued(section, purchaseId, slot);
+  const intent = intentFor(slot, kept, current.bindingHash, true);
+  if (checked(invalid, () => same(current, intent))) return section;
+  if (!checked(spent, () => freshPreview(current, intent))) refuse(spent);
+  return commitSection(section, purchaseId, records, {...slots, [nextArchive(slots, slot)]: hashesOnly(current), [slot]: intent});
+}
+
+function closeOwned(slots, approval, round) {
+  const prefix = (approval === 'R' ? 'R' + round : approval) + ':';
+  return Object.fromEntries(Object.entries(slots).map(([name, intent]) =>
+    [name, name.startsWith(prefix) && !intent.closed ? hashesOnly(intent) : intent]));
+}
+
+/** Advance a renewal and close the previous slot together. Refuse skipped rounds or changed scope. */
+export function replaceReapprovalRound(section, {purchaseId, binding}) {
+  const {records, slots} = purchaseRecords(section, purchaseId);
+  if (!records[1]) refuse('approval_binding_missing');
+  if (positive(binding?.round) && binding.round > MAX_REAPPROVAL_ROUNDS) refuse('approval_round_limit');
+  const next = reapprovalBinding(binding), round = records.R?.round ?? 0;
+  if (next.round !== round + 1 || !matches(next, JSON.parse(records[1].binding), ['operationId', 'listingPin', 'seller', 'jobId']))
+    refuse(badBinding);
+  return commitSection(section, purchaseId, {...records, R: next}, closeOwned(slots, 'R', round));
+}
+
+/** Close a binding and remove its slot bodies once. Refuse missing bindings or invalid first revisions. */
+export function closeSlots(section, {purchaseId, approval, closedRevision}) {
+  if (![1, 2, 'R'].includes(approval)) refuse(unknown);
+  const {records, slots} = purchaseRecords(section, purchaseId);
+  const binding = records[approval];
+  if (!binding) refuse('approval_binding_missing');
+  if (binding.closed) return section;
+  if (!positive(closedRevision)) refuse(badBinding);
+  return commitSection(section, purchaseId, {...records, [approval]: {...binding, closed: true, closedRevision}},
+    closeOwned(slots, approval, binding.round));
+}
+
+function checkBindings(before, after) {
+  for (const key of Object.keys(before)) requireValid(after[key]);
+  for (const [key, record] of Object.entries(after)) {
+    const old = before[key];
+    if (!old || (key === 'R' && record.round !== old.round)) {
+      requireValid(!record.closed && (key !== 'R' || record.round === (old?.round ?? 0) + 1));
+    } else if (!old.closed && record.closed) {
+      requireValid(same(record, {...old, closed: true, closedRevision: record.closedRevision}));
+    } else requireValid(same(record, old));
+  }
+}
+
+function checkSlots(before, after, records) {
+  const archives = new Set();
+  for (const [name, old] of Object.entries(before)) {
+    const next = after[name];
+    requireValid(next);
+    if (same(old, next)) continue;
+    requireValid(!old.closed);
+    const {approval, round} = parseSlot(name);
+    const binding = records[approval];
+    if (binding.closed || (round && round < binding.round)) {
+      requireValid(same(next, hashesOnly(old)));
+    } else if (old.writeState === 'approved' && next.writeState === 'issued') {
+      requireValid(same(next, {...old, writeState: 'issued'}));
+    } else {
+      requireValid(freshPreview(old, next));
+      const archive = nextArchive(before, name);
+      requireValid(same(after[archive], hashesOnly(old)));
+      archives.add(archive);
+    }
+  }
+  for (const [name, intent] of Object.entries(after)) {
+    if (before[name] || archives.has(name)) continue;
+    requireValid(!intent.closed && (!parseSlot(name).paid || intent.writeState === 'approved'));
+  }
+}
+
+/** Refuse deletions and any change outside a close, renewal, paid claim or fresh preview. */
+export function checkApprovalTransition(prev, next) {
+  checked('approval_transition_invalid', () => {
+    validateApprovalSection(next);
+    for (const key of ['approvals', 'useIntents'])
+      for (const id of Object.keys(prev[key] ?? {})) requireValid(next[key]?.[id]);
+    for (const [id, records] of Object.entries(next.approvals ?? {})) {
+      checkBindings(prev.approvals?.[id] ?? {}, records);
+      checkSlots(prev.useIntents?.[id] ?? {}, next.useIntents?.[id] ?? {}, records);
+    }
+  });
+}

@@ -7,6 +7,8 @@
     "node": "^22.22.2 || ^24.15.0"
   },
   "scripts": {
+    "prepack": "node scripts/stage-config.mjs",
+    "pretest": "node scripts/stage-config.mjs",
     "test": "node --test --test-concurrency=1 test/buyer/*.test.mjs"
   },
   "dependencies": {
@@ -15,6 +17,7 @@
     "@kynesyslabs/dacs-node": "0.1.0-alpha.1"
   },
   "files": [
+    "dist/storage_tx.js",
     "src/activation.mjs",
     "src/adapters.mjs",
     "src/admission.mjs",
