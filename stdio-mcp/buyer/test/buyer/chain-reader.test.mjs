@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { createTestnetAdmission, DEC16_BLOCK_ONE_HASH, DEC16_TESTNET } from '../../src/admission.mjs';
 
 const source = new URL('../../src/chain-reader.mjs', import.meta.url);
 const rpcUrl = 'https://rpc.invalid/node';
@@ -16,7 +17,7 @@ beforeEach(async () => {
   api = await import(source);
 });
 function reader(answer, options = {}) {
-  const admission = { async admit() { admissions++; return true; } };
+  const admission = { expected: { endpoint: rpcUrl }, async admit() { admissions++; return true; } };
   async function fetchImpl(url, request) {
     calls.push({ url, ...request });
     return answer(JSON.parse(request.body).params[0].message);
@@ -92,7 +93,7 @@ test('addressInfo reads the exact nonce with getAddressNonce and refuses a balan
 test('every read waits for testnet admission and makes no fetch when admission refuses', async () => {
   const failure = Error('testnet_admission_refused');
   let gate;
-  const chain = reader(() => reply(7), { admission: { admit: () => gate.promise } });
+  const chain = reader(() => reply(7), { admission: { expected: { endpoint: rpcUrl }, admit: () => gate.promise } });
   for (const value of [failure, false, undefined, 1, 'true', {}, true]) {
     gate = Promise.withResolvers();
     const reads = [chain.addressInfo(address), chain.storageRead(locator)];
@@ -104,6 +105,60 @@ test('every read waits for testnet admission and makes no fetch when admission r
   }
   assert.equal(calls.length, 2);
 });
+
+test('an admission for a different node is refused before any read', async () => {
+  const admit = async () => { admissions++; return true; };
+  for (const expected of [undefined, null, {}, { endpoint: undefined }, { endpoint: 'https://rpc.invalid/' }, { endpoint: rpcUrl + '/' }, { endpoint: 'https://other.invalid/node' }])
+    assert.throws(() => reader(() => reply(7), { admission: { expected, admit } }), refused('chain_admission_node_mismatch'));
+  const other = createTestnetAdmission({ rpcUrl: 'https://other.invalid/node', fetchImpl: assert.fail });
+  assert.throws(() => reader(() => reply(7), { admission: other }), refused('chain_admission_node_mismatch'));
+  assert.deepEqual([admissions, calls.length], [0, 0]);
+});
+
+// The real admission and the real reader share one fake node, as the buyer does.
+function testnetNode() {
+  const messages = [], blocks = [
+    { result: 400, response: 'error', extra: 'Block number not provided', require_reply: false },
+    { result: 200, response: { id: 2, number: 1, hash: DEC16_BLOCK_ONE_HASH, status: 'confirmed', content: { previousHash: DEC16_TESTNET.chainIdentity } } },
+  ];
+  const node = { messages, hold: null };
+  node.fetchImpl = async (url, request) => {
+    const { message, data } = JSON.parse(request.body).params[0];
+    messages.push(message === 'getBlockByNumber' ? data.blockNumber : message);
+    if (message === node.hold?.message) { node.hold.reached.resolve(); await node.hold.release.promise; }
+    const answer = message === 'getBlockByNumber' ? blocks[data.blockNumber]
+      : { result: 200, response: message === nonce ? 7 : { data: { price: 2 } } };
+    const { status, headers, body } = Response.json(answer);
+    return { url, status, headers, body, redirected: false };
+  };
+  node.holdAt = message => (node.hold = { message, reached: Promise.withResolvers(), release: Promise.withResolvers() });
+  node.admission = createTestnetAdmission({ rpcUrl, fetchImpl: node.fetchImpl });
+  node.chain = api.createChainReader({ admission: node.admission, rpcUrl, fetchImpl: node.fetchImpl });
+  return node;
+}
+
+test('real admission: overlapping reads all succeed, each after its own check', async () => {
+  const { chain, messages } = testnetNode();
+  const [first, info, second] = await Promise.all([chain.storageRead(locator), chain.addressInfo(address), chain.storageRead('other')]);
+  assert.deepEqual([first.data, info.nonce, second.data], [{ price: 2 }, 7, { price: 2 }]);
+  for (const [message, count] of [[0, 3], [1, 3], [storage, 2], [nonce, 1]])
+    assert.equal(messages.filter(sent => sent === message).length, count);
+});
+
+for (const stage of ['getBlockByNumber', storage]) {
+  test(`real admission: a read held at ${stage} does not refuse the signature or broadcast fence`, async () => {
+    const node = testnetNode(), saved = await node.admission.bind();
+    const { reached, release } = node.holdAt(stage);
+    const read = node.chain.storageRead(locator);
+    await reached.promise;
+    const fences = [node.admission.fences.beforeSignature(saved), node.admission.fences.beforeBroadcast(saved)];
+    if (stage === storage) await Promise.all(fences);
+    release.resolve();
+    for (const fresh of await Promise.all(fences)) assert.equal(fresh.chainIdentity, DEC16_TESTNET.chainIdentity);
+    assert.deepEqual((await read).data, { price: 2 });
+    assert.equal(node.messages.filter(sent => sent === 0).length, 4);
+  });
+}
 
 test('the reader accepts only a canonical https RPC URL and reads nothing from the environment', async () => {
   const previous = process.env.DEMOS_RPC_URL;

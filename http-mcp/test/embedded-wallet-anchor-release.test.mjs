@@ -140,7 +140,8 @@ for (const name of ['source-phase-fence', 'source-phase-answer-fence']) {
 
 async function startAnchor(t, { drop = false, rejectBind = false } = {}) {
   const served = applyIntentHooks(fileURLToPath(portal)).get(asset).body.toString();
-  const source = served.replaceAll("from './", "from '" + new URL('embedded-wallet/', portal).href);
+  const source = served.replaceAll("from './", "from '" + new URL('embedded-wallet/', portal).href)
+    .replaceAll("from '../", "from '" + portal.href);
   const provider = await import('data:text/javascript;base64,' + Buffer.from(source).toString('base64'));
   const checks = [];
   class FencedDemos extends Demos {

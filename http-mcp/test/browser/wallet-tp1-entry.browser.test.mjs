@@ -15,6 +15,29 @@ const transactionTransport = { profile: 'testnet-tp1', network, chainIdentity, p
   rpcUrl: origin + '/portal/api/devnet-native-wallet-rpc', bindingUrl: origin + '/portal/api/devnet-native-wallet-binding',
   authorityUrl: origin + '/portal/api/tp1/authority' };
 
+test('sign-in and linking work while this device\'s clock is at most 10 s from the server\'s, and are refused unprompted beyond that', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: 1_800_000_000_000 });
+  let serverAheadMs = 0, prompts = 0;
+  t.mock.method(globalThis, 'fetch', async (url) => Response.json(String(url).endsWith('/stop-state') ? { stopped: false }
+    : { profile: 'testnet-tp1', network, chainIdentity, pinVersion, recordDigest: TP1_IDENTITY_RECORD_DIGEST, observedAt: Date.now() + serverAheadMs }));
+  const session = createSdkWalletSession({ DemosCtor: Demos, validateMnemonic, transactionTransport, approve: () => { prompts += 1; return true; } });
+  const mnemonic = new Demos().newMnemonic();
+  for (const [ahead, code] of [[0], [1_000], [10_000], [10_001, 'tp1_clock_mismatch'], [-10_000], [-10_001, 'tp1_authority_stale']]) {
+    for (const purpose of ['account-login', 'link-wallet']) {
+      serverAheadMs = ahead;
+      prompts = 0;
+      session.lock();
+      const { address } = await session.importMnemonic(mnemonic);
+      const answer = await session.request({ method: 'sign',
+        params: [`${location.host} requests a DACS wallet signature\n\nLogin\n\norigin: ${origin}\npurpose: ${purpose}\naddress: ${address}`] });
+      const label = `${purpose}, server ahead by ${ahead} ms`;
+      assert.equal(answer.error?.code, code, label);
+      assert.equal(prompts, code ? 0 : 1, label);
+      if (code === 'tp1_clock_mismatch') assert.match(answer.error.message, /check this device's date and time/);
+    }
+  }
+});
+
 test('TP-1 refuses held paths before HTTP and checks authority first on supported paths', async (t) => {
   const calls = [];
   let admitted = true;

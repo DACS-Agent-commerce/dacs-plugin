@@ -5,7 +5,7 @@
 // held for the independent security and live gates.
 //
 // Why it exists: the portal CSP is connect-src 'self', and the upstream
-// @kynesyslabs/demosdk 4.0.20 sends every node call through axios to the
+// @kynesyslabs/demosdk 4.0.34 sends every node call through axios to the
 // Demos instance's rpc_url (set by its public connect(rpc_url)). Pointing that
 // rpc_url at this route keeps the browser same-origin without CDN, CSP or
 // axios changes. The browser keeps the key: it signs locally and this route
@@ -15,7 +15,7 @@
 //  - one fixed destination (the configured chain RPC), no redirects, timeout,
 //    request and response byte caps, no retry;
 //  - only the SDK calls the embedded wallet makes: nodeCall getNetworkInfo,
-//    getNetworkParameters, getAddressNonce, getTweet, and execute
+//    getNetworkParameters, getAddressNonce, getLastBlockNumber, getTweet, and execute
 //    confirmTx/broadcastTx (native send, identity change and the
 //    storage-program create that publishes a seller listing; the fixture
 //    validates each); anything else is refused with 403;
@@ -43,7 +43,7 @@ export const WALLET_RPC_PATH = '/portal/api/wallet-rpc';
 const SIMULATION_HEADER = 'x-dacs-simulation';
 // A relay capability's form: 32 bytes in unpadded base64url.
 const CAPABILITY_SHAPE = /^[A-Za-z0-9_-]{43}$/;
-const NODE_CALLS = new Set(['getNetworkInfo', 'getNetworkParameters', 'getAddressNonce', 'getTweet']);
+const NODE_CALLS = new Set(['getNetworkInfo', 'getNetworkParameters', 'getAddressNonce', 'getLastBlockNumber', 'getTweet']);
 const EXECUTE_EXTRAS = new Set(['confirmTx', 'broadcastTx']);
 const AUTH_HEADERS = {
   identity: /^(ed25519|falcon|ml-dsa):(0x)?[0-9a-f]*$/i,
@@ -245,7 +245,7 @@ export function createWalletRpcRouter({ config, fetchImpl = globalThis.fetch, lo
     }
   });
 
-  // GitHub user lookup that SDK 4.0.20 addGithubIdentity performs directly
+  // GitHub user lookup that SDK 4.0.34 addGithubIdentity performs directly
   // against api.github.com (GET /users/<name> -> login, id). The portal CSP
   // forbids that origin, so in this simulated profile the server reads the one
   // configured loopback origin instead and returns only {login, id}.

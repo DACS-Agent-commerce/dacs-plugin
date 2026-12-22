@@ -31,7 +31,8 @@ const PUBLIC_METHODS = ['sign', 'getWeb2IdentityProofPayload', 'sendTransaction'
 
 const json = (value, status = 200) => new Response(typeof value === 'string' ? value : JSON.stringify(value), { status, headers: { 'content-type': 'application/json' } });
 const authorityAnswer = (changes = {}) => ({ profile: 'testnet-tp1', network, chainIdentity, pinVersion, recordDigest: TP1_IDENTITY_RECORD_DIGEST, observedAt: Date.now(), ...changes });
-const refused = (code) => ({ success: false, data: null, error: { code, message: TP1_PIN_REFUSAL_MESSAGE } });
+const CLOCK_MESSAGE = 'this device\'s clock and the server\'s differ too much; check this device\'s date and time, then try again; nothing was signed or relayed';
+const refused = (code, message = TP1_PIN_REFUSAL_MESSAGE) => ({ success: false, data: null, error: { code, message } });
 const settle = () => new Promise((resolve) => setImmediate(resolve));
 
 /** The seven announced members for `origin`, with `changes` applied (an undefined value removes the member). */
@@ -368,17 +369,17 @@ test('an authority answer that is late, oversized, not JSON, missing a member, u
     ['the server\'s stale refusal', () => json({ error: 'tp1_authority_stale' }, 409), 'tp1_authority_stale'],
     ['another profile', () => json(authorityAnswer({ profile: 'testnet-held' })), 'tp1_authority_failed'],
     ['an observation 10,001 ms old', () => json(authorityAnswer({ observedAt: Date.now() - MAX_AGE_MS - 1 })), 'tp1_authority_stale'],
-    ['an observation from the future', () => json(authorityAnswer({ observedAt: Date.now() + 60_000 })), 'tp1_authority_stale'],
+    ['an observation from the future', () => json(authorityAnswer({ observedAt: Date.now() + 60_000 })), 'tp1_clock_mismatch', CLOCK_MESSAGE],
   ];
   for (const member of ['profile', 'network', 'chainIdentity', 'pinVersion', 'recordDigest', 'observedAt']) {
     rows.push([`no ${member}`, () => json(authorityAnswer({ [member]: undefined })), 'tp1_authority_failed']);
   }
   await t.test('each refused answer returns its code, signs nothing, and the next call reads again', async (t) => {
     const world = await tp1World(t);
-    for (const [name, answer, code] of rows) {
+    for (const [name, answer, code, message] of rows) {
       const before = world.count('authority');
       world.authority = answer;
-      assert.deepEqual(await world.sign(), refused(code), name);
+      assert.deepEqual(await world.sign(), refused(code, message), name);
       assert.equal(world.count('authority'), before + 1, name);
     }
     nothingSignedOrRelayed(world);
@@ -439,11 +440,29 @@ test('an authority answer that is late, oversized, not JSON, missing a member, u
     await assert.rejects(pin.ensure(), { code: 'tp1_authority_stale' });
     const generation = pin.generation();
     assert.throws(() => pin.digest(), { code: 'tp1_binding_required' }, 'a failed fresh read drops the old binding');
-    observedAt = at + 1;
-    await assert.rejects(pin.ensure(), { code: 'tp1_authority_stale' });
+    observedAt = at + MAX_AGE_MS + 1;
+    await assert.rejects(pin.ensure(), { code: 'tp1_clock_mismatch' });
     assert.equal(pin.generation(), generation + 1);
     answer = () => json(authorityAnswer({ observedAt: at }));
     await pin.ensure();
+  });
+  await t.test('an observation 10,000 ms ahead of this device\'s clock is admitted and does not lengthen the cache', async () => {
+    let at = 1_000_000, reads = 0;
+    const observedAt = at + MAX_AGE_MS;
+    const transport = readTp1Transport(announced('http://127.0.0.1:1'), 'http://127.0.0.1:1', DACS_STORAGE_ANCHOR_CHAIN_IDENTITY);
+    const pin = createTp1Pin({ transport, fetchImpl: async () => { reads += 1; return json(authorityAnswer({ observedAt })); }, clock: { now: () => at } });
+    await pin.ensure();
+    await pin.ensure();
+    assert.equal(reads, 1, 'reused at once although the observation is ahead');
+    at += MAX_AGE_MS;
+    await pin.ensure();
+    assert.equal(reads, 1, 'cached for 10,000 ms from the read');
+    at += 1;
+    await pin.ensure();
+    assert.equal(reads, 2, 'read again at 10,001 ms');
+    at -= 1;
+    await pin.ensure();
+    assert.equal(reads, 3, 'read again when this device\'s clock steps back');
   });
 });
 
@@ -531,7 +550,8 @@ async function sessionWithoutRpcWrapper() {
   const source = await readFile(url, 'utf8');
   const wrapper = /^ {4}if \(pin && typeof demos\._doPost.*?^ {4}}\n/gms;
   assert.equal(source.match(wrapper)?.length, 1);
-  const copy = source.replace(wrapper, '').replaceAll("from './", "from '" + new URL('.', url).href);
+  const copy = source.replace(wrapper, '').replaceAll("from './", "from '" + new URL('.', url).href)
+    .replaceAll("from '../", "from '" + new URL('..', url).href);
   return (await import('data:text/javascript;base64,' + Buffer.from(copy).toString('base64'))).createSdkWalletSession;
 }
 

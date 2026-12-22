@@ -109,7 +109,7 @@ test('refresh token rotation keeps the same profile', async () => {
 test('scope enforcement: a read-only link cannot prepare purchases', async () => {
   const wallet = createEphemeralWallet();
   const { provider } = await linkAccount({ harness: h, wallet, scope: 'dacs.account.read' });
-  const { data } = await rawCall(provider.tokens().access_token, 'prepare_purchase', { listingId: 'x-listing', version: 1, seller: `did:demos:agent:${'a'.repeat(64)}`, idempotencyKey: 'scope-test-1' });
+  const { data } = await rawCall(provider.tokens().access_token, 'prepare_purchase', { listingId: 'x-listing', version: 1, seller: `did:demos:agent:${'a'.repeat(64)}`, idempotencyKey: 'scope-test-1', protocol: 'dacs-sr2-wallet-agreement' });
   assert.equal(data.result.isError, true);
   assert.match(data.result._meta['mcp/www_authenticate'][0], /error="insufficient_scope".*scope="dacs.purchases.write"/);
 });
