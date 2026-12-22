@@ -49,8 +49,8 @@ run; the ledger switch has `order` 26 so that its parsed value is ready there.
 `DACS_SDK_PURCHASES` (`config.sdkPurchases`) is an `off`/`on` enum. It is `off`
 by default and in a deployment (`deployValue` is `off`); `1`, `true` and an
 empty value are refused. It is the plugin's own setting for running purchases
-through the SDK client's purchase service, and it does not change the client's
-purchase hold.
+through the SDK client's purchase service. The installed client admits purchase
+actions on its approved testnet only, and this switch does not change that.
 
 `loadConfig` refuses `on` in this order:
 
@@ -86,9 +86,10 @@ signed phases.
 the client's node connection, which refuses a missing or invalid value.
 
 With the switch on the server still holds no buyer key and mounts no native
-wallet relay, and the client's own purchase hold refuses every purchase
-action with `profile_not_admitted`. A listening server proves neither a
-purchase nor payment admission.
+wallet relay. It refuses a new purchase with `not_configured`
+(`sdk_part_missing: P19`) until it has a passive purchase reader. An action on
+a stored purchase reaches the client's own checks. A listening server proves
+neither a purchase nor payment admission.
 
 An enabled start looks like this. It is an example, not a deployment value:
 
@@ -169,8 +170,9 @@ Directory search, accounts, identity reads and identity actions work as usual.
   reports `binding: { state: "refused", code }`, or `{ state: "bound", recordId }`.
 - After a successful binding, purchase views still answer as with `off`. Each
   buyer session (an account and one of its linked wallets) gets its own client
-  purchase objects, bound on its first purchase action; the client then holds
-  the action (`profile_not_admitted`, and 503 for the wallet report). A call for
+  purchase objects, bound on its first purchase action; the client then applies
+  its own admission, state and input checks (before approval, a handoff or a
+  wallet report answers 409 `invalid_state`). A call for
   a wallet its account does not own, or by a portal link whose handoff has
   expired, answers `not_found` before any session. A session ends when its
   wallet is unlinked.

@@ -239,15 +239,14 @@ test('the authority route answers the fixed shape unsigned and same-origin, is r
     assert.equal(answer.body.recordDigest, TP1_IDENTITY_RECORD_DIGEST);
     assert.equal(answer.body.chainIdentity, chainIdentity);
 
-    // An open handoff for a linked buyer reaches the client's purchase hold on this same app.
+    // An open handoff for a linked buyer reaches the client's own state check on this same app, before approval.
     const wallet = `0x${'ab'.repeat(32)}`;
     const { id: accountId } = built.services.accounts.loginWithWallet({ address: wallet, challengeId: 'chl_tp1' });
     const { id, token } = seedHandoffPurchase({ app: built }, { accountId, wallet });
     const before = databaseRows(built.db);
     const held = await postJson({ origin }, `/portal/api/purchase/${id}/handoff`, { token }, host.headers);
-    assert.deepEqual(held, { status: 409, body: { error: 'profile_not_admitted',
-      message: 'Purchase actions are held: no coordinated Standard release and authenticated session/participant profile tuple is admitted.' } });
-    assert.equal(databaseRows(built.db), before, 'the held handoff changed no rows');
+    assert.deepEqual(held, { status: 409, body: { error: 'invalid_state', message: 'purchase is awaiting_approval' } });
+    assert.equal(databaseRows(built.db), before, 'the refused handoff changed no rows');
     assert.deepEqual([...new Set(origins)], [NODE_ORIGIN], 'no seller request');
     assert.deepEqual([...new Set(node.reads)], ['getBlockByNumber'], 'only block reads');
 

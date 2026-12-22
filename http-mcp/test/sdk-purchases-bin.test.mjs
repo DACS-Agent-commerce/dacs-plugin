@@ -1,6 +1,6 @@
 // The installed server bin with DACS_SDK_PURCHASES=on over a scripted TP-1 node on real HTTPS (test/helpers/enabled-https-node.mjs).
 // Each child sees only its own environment: no injected fetch, node object or module, except where a row loads the
-// client-call counting hook with --import. The client's own purchase hold answers every purchase action, so these rows
+// client-call counting hook with --import. No row has an approved purchase or a configured directory, so these rows
 // prove startup, refusals and routing, never a purchase.
 import test from 'node:test';
 import assert from 'node:assert/strict';
