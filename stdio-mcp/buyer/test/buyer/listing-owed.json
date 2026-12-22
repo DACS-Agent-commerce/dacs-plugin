@@ -2,9 +2,9 @@
   "file": "owed/listing.test.mjs",
   "cases": [
     {"title": "registerDiscoveryTools registers two read-only tools whose arguments never name an origin, URL or wallet", "missing": "src/tools-discovery.mjs", "card": "P49b3a1a"},
-    {"title": "valid outer Listing rejects wrong inner key at identity step, with zero Start/Pay", "missing": ["src/engine.mjs", "src/protocol.mjs"], "card": "P49b3a1a"},
-    {"title": "valid outer Listing rejects wrong bundle hash at identity step, with zero Start/Pay", "missing": ["src/engine.mjs", "src/protocol.mjs"], "card": "P49b3a1a"},
-    {"title": "valid outer Listing rejects swapped presentation signature at identity step, with zero Start/Pay", "missing": ["src/engine.mjs", "src/protocol.mjs"], "card": "P49b3a1a"},
+    {"title": "valid outer Listing rejects wrong inner key at identity step, with zero Start/Pay", "missing": "src/protocol.mjs", "card": "P49b3a1a"},
+    {"title": "valid outer Listing rejects wrong bundle hash at identity step, with zero Start/Pay", "missing": "src/protocol.mjs", "card": "P49b3a1a"},
+    {"title": "valid outer Listing rejects swapped presentation signature at identity step, with zero Start/Pay", "missing": "src/protocol.mjs", "card": "P49b3a1a"},
     {"title": "discovery and planning share price, pipeline and deadline support limits", "missing": "src/protocol.mjs", "card": "P49b3a1a"},
     {"title": "dot-only SDK Listing IDs are refused before reads and by the discovery tool schema", "missing": "src/tools-discovery.mjs", "card": "P49b3a1a"},
     {"title": "a Directory simulation header cannot make a Listing purchasable; the local wallet mode decides", "missing": "src/server.mjs", "card": "P49b3a1a"},
