@@ -109,6 +109,7 @@ const PLUGIN_SCHEMA = [
     signed_at INTEGER,
     lease_hash TEXT,
     confirmed_hash TEXT,
+    confirmed_canonical_hash TEXT,
     CHECK ((lane_stage = 'signed') = (first_signed_phase IS NOT NULL))
   )`,
   `CREATE TABLE IF NOT EXISTS signed_relay_auth (
@@ -145,7 +146,9 @@ const PLUGIN_SCHEMA = [
 // Thrown when an existing app database does not hold exactly the schema this build creates.
 class PurchaseStateSchemaError extends Error {
   constructor(detail) {
-    super(`purchase state schema mismatch: ${detail}`);
+    super(`purchase state schema mismatch: ${detail}. This app database was made by a different version, so this version cannot open it. ` +
+      'Nothing in the file was changed. It may hold an unfinished purchase: keep the file, and check that purchase before buying again. ' +
+      'To start without it, use a new data directory.');
     this.code = 'purchase_state_schema_mismatch';
   }
 }
