@@ -1,7 +1,8 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
-import {existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync} from 'node:fs';
+import fs, {existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync} from 'node:fs';
+import {syncBuiltinESMExports} from 'node:module';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {setImmediate} from 'node:timers/promises';
@@ -34,6 +35,25 @@ function setup(t) {
   });
   const file = key + '.purchases.json';
   return {key, link, file, open, bytes: () => readFileSync(file), journal: () => createPurchaseJournal({keystorePath: key})};
+}
+
+/** Records the name of each `node:fs` call that opens or reads `file`, under any path to it, in every module until the test ends. */
+function watchReads(t, file) {
+  const reads = [], target = realpathSync(file), restore = [];
+  const resolve = path => { try { return realpathSync(path); } catch { return null; } };
+  for (const [owner, prefix] of [[fs, ''], [fs.promises, 'promises.']])
+    for (const name of ['open', 'openSync', 'readFile', 'readFileSync', 'createReadStream', 'copyFile', 'copyFileSync', 'cp', 'cpSync']) {
+      const original = owner[name];
+      if (typeof original !== 'function') continue;
+      owner[name] = function (from, ...rest) {
+        if (typeof from !== 'number' && resolve(from) === target) reads.push(prefix + name);
+        return Reflect.apply(original, this, [from, ...rest]);
+      };
+      restore.push(() => { owner[name] = original; });
+    }
+  syncBuiltinESMExports();
+  t.after(() => { for (const undo of restore) undo(); syncBuiltinESMExports(); });
+  return reads;
 }
 
 test('a wallet restart after fencing finishes initialization and keeps a missing journal closed', async t => {
@@ -141,7 +161,8 @@ test('an earlier journal refuses the wallet with a message that says what to do'
 });
 
 test('every paid action refuses, and neither opening nor calling one loads a key or asks for a signature', async t => {
-  const {open, bytes} = setup(t), wallet = await open(), before = bytes(), left = wallet.remainingOs();
+  const {key, open, bytes} = setup(t), reads = watchReads(t, key);
+  const wallet = await open(), before = bytes(), left = wallet.remainingOs();
   const held = {message: 'funded_purchase_unavailable'};
   for (const action of ['start', 'purchase'])
     for (const input of [undefined, {purchaseId: randomUUID(), intent: {}, approval: {}}])
@@ -150,6 +171,9 @@ test('every paid action refuses, and neither opening nor calling one loads a key
   assert.deepEqual(Object.keys(wallet).filter(name => typeof wallet[name] === 'function').sort(),
     ['buyerClaim', 'checkBudget', 'execute', 'purchase', 'remainingOs', 'start']);
   assert.deepEqual(wallet.calls, []);
+  assert.deepEqual(reads, [], 'the keystore file is never opened');
   assert.deepEqual(bytes(), before);
   assert.equal(wallet.remainingOs(), left);
+  wallet.buyerClaim();
+  assert.ok(reads.includes('readFileSync'), 'the watch sees the one call that reads the public address');
 });
