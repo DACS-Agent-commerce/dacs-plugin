@@ -673,3 +673,219 @@ test('every version 1 journal is refused whatever it holds, and its bytes stay t
   await refusesWithoutChange(paths, () => another().open(), {code: 'journal_locked'});
   assert.equal(readFileSync(paths.lock, 'utf8'), 'held');
 });
+
+test('an optional reservation section may be absent or empty, and one of another shape is refused on write and on reopen', async t => {
+  const {journal, paths, another} = setup(t);
+  const row = {stage: 'anchor', key: JSON.stringify(['purchase', 'anchor']), purchaseId: 'purchase', intentId: 'intent',
+    state: 'open', parts: {priceOs: '0', networkFeeOs: '1', storageFeeOs: '2'}};
+  await journal.open();
+  const saved = await journal.update(doc => { doc.reservations = [row]; });
+  for (const change of [
+    d => { d.reservations = {}; }, d => { d.moves = {}; }, d => { d.reservations[0].code = {}; },
+    d => { d.reservations[0].ledgerRevision = {}; }, d => { d.reservations[0].binding = []; },
+    d => { d.reservations[0].binding = {operationId: {}}; }, d => { delete d.reservations[0].parts; },
+  ]) {
+    await refusesWithoutChange(paths, () => journal.update(change), {code: 'purchase_journal_write_refused'});
+    const wrong = structuredClone(saved);
+    change(wrong);
+    writeFileSync(paths.journal, JSON.stringify(wrong));
+    await refusesWithoutChange(paths, () => another().open(), {code: 'purchase_journal_unreadable'});
+    writeFileSync(paths.journal, JSON.stringify(saved));
+  }
+  await journal.update(d => { d.reservations[0].binding = {}; d.moves = []; });
+  assert.deepEqual((await another().open()).reservations, [{...row, binding: {}}]);
+});
+
+const ownerRequired = {code: 'purchase_lane_owner_required'};
+const nestedWrite = {code: 'journal_update_not_locked'};
+const nothing = () => {};
+const purchase = {purchaseId: 'purchase', priceOs: 1n, storageReserveOs: 0n};
+
+async function reservationLane(journal, dir) {
+  const {createReservationLane} = await import('../../src/reservation-lane.mjs');
+  const {SpendLedger} = await import('../../../dist/spend.js');
+  const clock = () => new Date(0);
+  return createReservationLane({journal, ledger: new SpendLedger(dir, 50_000_000_000n, clock), clock});
+}
+
+test("Wallet owners nest explicitly, queue outside callers and expire on return", async t => {
+  const {journal: j, another} = setup(t), other = another();
+  await j.open();
+  const start = Promise.withResolvers(), end = Promise.withResolvers();
+  let called = false;
+  const held = j.withLock(async owner => {
+    assert.ok(j.isLive(owner));
+    assert.equal(await j.withLock(o => o, {owner}), owner);
+    await assert.rejects(other.withLock(assert.fail, {owner}), ownerRequired);
+    const unawaited = j.withLock(assert.fail);
+    await assert.rejects(j.withLock(assert.fail), nestedWrite);
+    await assert.rejects(unawaited, nestedWrite);
+    const views = [];
+    await Promise.all([1, 2].map(n => j.updateUnderOwner(owner, doc => {
+      assert.equal(doc.revision, n - 1);
+      views.push(j.liveView().revision);
+    })));
+    assert.deepEqual(views, [0, 1]);
+    assert.equal(j.liveView().revision, 2);
+    start.resolve(owner);
+    await end.promise;
+  });
+  const owner = await Promise.race([start.promise, held]);
+  const queued = j.withLock(() => { called = true; });
+  await Promise.resolve();
+  assert.equal(called, false);
+  end.resolve();
+  await Promise.all([held, queued]);
+  assert.ok(called);
+  assert.equal(j.isLive(owner), false);
+  assert.throws(j.liveView, ownerRequired);
+  await assert.rejects(j.withLock(assert.fail, {owner}), ownerRequired);
+});
+
+test("journal owner callback guard rejects an escaped live owner", async t => {
+  let calls = 0;
+  const counted = Object.fromEntries(Object.entries(fs).map(([k, v]) =>
+    [k, typeof v !== 'function' ? v : (...args) => { calls++; return v(...args); }]));
+  const {journal: j, another} = setup(t, counted), foreign = another();
+  await j.open();
+  const start = Promise.withResolvers(), end = Promise.withResolvers();
+  const held = j.withLock(async owner => {
+    const before = calls;
+    assert.equal(j.isInOwnerCallback(owner), true);
+    await Promise.resolve();
+    assert.equal(j.isInOwnerCallback(owner), true);
+    await j.withLock(o => assert.equal(j.isInOwnerCallback(o), true), {owner});
+    assert.equal(foreign.isInOwnerCallback(owner), false);
+    for (const token of [null, undefined, {}]) assert.equal(j.isInOwnerCallback(token), false);
+    start.resolve(owner);
+    await end.promise;
+    assert.equal(calls, before);
+  });
+  const owner = await Promise.race([start.promise, held]);
+  assert.equal(j.isLive(owner), true);
+  assert.equal(j.isInOwnerCallback(owner), false);
+  await j.withLock(o => assert.equal(j.isInOwnerCallback(o), false), {owner});
+  end.resolve();
+  await held;
+  assert.equal(j.isInOwnerCallback(owner), false);
+});
+
+test("Owner writes publish only durable revisions and reconcile an uncertain rename on reacquisition", async t => {
+  const fault = faultyFs(), {journal: j, paths, dir, onDisk} = setup(t, fault.fs);
+  await j.open();
+  const pause = Promise.withResolvers(), resume = Promise.withResolvers();
+  const lane = await reservationLane({...j, async updateUnderOwner(...args) {
+    if (j.liveView().revision === 1) { pause.resolve(); await resume.promise; }
+    return j.updateUnderOwner(...args);
+  }}, dir);
+  const bytes = () => readFileSync(paths.journal), uncertain = {code: 'purchase_journal_commit_uncertain'};
+  const dead = await j.withLock(async owner => {
+    const initial = j.liveView();
+    let linked = false;
+    const pending = lane.reserveForPurchase(owner, purchase);
+    assert.ok(pending instanceof Promise);
+    const result = pending.then(() => { linked = true; });
+    await Promise.race([pause.promise, result]);
+    assert.equal(linked, false);
+    const open = j.liveView();
+    assert.ok(Object.isFrozen(open.reservations[0].parts));
+    assert.deepEqual(open.reservations.map(r => r.state), ['open', 'open']);
+    assert.deepEqual(onDisk().reservations, open.reservations);
+    resume.resolve();
+    await result;
+    const view = j.liveView(), before = bytes();
+    assert.deepEqual([initial.revision, open.revision, view.revision], [0, 1, 2]);
+    assert.deepEqual(view.reservations.map(r => [r.state, r.ledgerRevision]), [['linked', 0], ['linked', 0]]);
+    assert.deepEqual(onDisk().reservations, view.reservations);
+    await assert.rejects(j.update(assert.fail), nestedWrite);
+    await assert.rejects(j.updateUnderOwner(owner, () => j.updateUnderOwner(owner, assert.fail)), nestedWrite);
+    const cause = new Error('stop');
+    await assert.rejects(j.updateUnderOwner(owner, () => { throw cause; }), e => e === cause);
+    for (const section of ['reservations', 'moves']) {
+      await assert.rejects(j.updateUnderOwner(owner, doc => { doc[section] = [{extra: true}]; }),
+        {code: 'purchase_journal_field_unknown', path: section + '.0.extra'});
+    }
+    assert.deepEqual(bytes(), before);
+    writeFileSync(paths.journal, changed(before, d => { d.revision++; }));
+    const moved = bytes(), conflict = 'purchase_journal_conflict';
+    await assert.rejects(j.updateUnderOwner(owner, assert.fail), {code: conflict, message: conflict});
+    assert.deepEqual(bytes(), moved);
+    assert.equal(j.liveView(), view);
+    writeFileSync(paths.journal, before);
+    fault.arm('fsync', paths.directory);
+    await assert.rejects(j.updateUnderOwner(owner, nothing), uncertain);
+    assert.throws(j.liveView, uncertain);
+    await assert.rejects(j.updateUnderOwner(owner, assert.fail), uncertain);
+    assert.throws(() => lane.coverage({...purchase, stage: 'anchor'}), uncertain);
+    return owner;
+  });
+  const saved = bytes();
+  await assert.rejects(j.updateUnderOwner(dead, assert.fail), ownerRequired);
+  assert.deepEqual(bytes(), saved);
+  await j.withLock(() => {
+    assert.equal(j.liveView().revision, 3);
+    assert.equal(j.liveView().reservations.length, 2);
+    assert.deepEqual(fault.fsyncs.slice(-2), [paths.journal, paths.directory]);
+  });
+});
+
+test("Existing journal entries and the active holder survive the first reservation without a format change", async t => {
+  const {journal: j, paths, dir} = setup(t);
+  const id = randomUUID(), active = withWrite('agreementAnchor', 'issued');
+  const old = {...EMPTY, revision: 3, entries: {[id]: active}, active: id, purchases: {[id]: {status: 'started'}}};
+  const bytes = JSON.stringify(old, null, 2);
+  writeFileSync(paths.journal, bytes);
+  writeFileSync(paths.marker, '');
+  assert.deepEqual(await j.open(), old);
+  assert.deepEqual(await j.read(), old);
+  await j.withLock(() => assert.deepEqual(j.liveView(), {revision: 3, reservations: [], moves: [], settlementIntents: []}));
+  assert.equal(readFileSync(paths.journal, 'utf8'), bytes);
+  assert.deepEqual(await j.update(nothing), {...old, revision: 4});
+  const lane = await reservationLane(j, dir);
+  await j.withLock(owner => lane.reserveForPurchase(owner, purchase));
+  const {reservations, moves, ...kept} = await j.read();
+  assert.deepEqual(kept, {...old, revision: 6});
+  assert.equal(reservations.length, 2);
+  assert.deepEqual(moves, []);
+});
+
+test("Owner writes protect issued entries, stale handles and callbacks ending mid-write", async t => {
+  const {journal: j, another, paths} = setup(t), stale = another(), id = randomUUID();
+  await stale.open();
+  await j.open();
+  await j.update(doc => { doc.active = id; doc.entries[id] = withWrite('payment', 'issued'); });
+  const gate = Promise.withResolvers(), started = Promise.withResolvers();
+  let pending, queued;
+  await stale.withLock(async owner => {
+    const before = readFileSync(paths.journal), view = stale.liveView();
+    for (const edit of [() => true, d => { d.revision++; }, d => { d.purchases = null; }])
+      await assert.rejects(stale.updateUnderOwner(owner, edit), {code: 'purchase_journal_write_refused'});
+    for (const edit of [d => { delete d.entries[id]; }, d => { d.entries[id].payment = 'done'; },
+      d => { d.entries[id].agreementAnchor = 'failed'; }])
+      await assert.rejects(stale.updateUnderOwner(owner, edit), {code: 'purchase_journal_active_holder_invalid'});
+    assert.deepEqual(readFileSync(paths.journal), before);
+    assert.equal(stale.liveView(), view);
+    await stale.updateUnderOwner(owner, nothing);
+    pending = stale.updateUnderOwner(owner, async () => { started.resolve(); await gate.promise; });
+    queued = stale.updateUnderOwner(owner, assert.fail);
+    await started.promise;
+  });
+  const saved = readFileSync(paths.journal);
+  gate.resolve();
+  await Promise.all([pending, queued].map(p => assert.rejects(p, ownerRequired)));
+  await assert.rejects(stale.update(assert.fail), {code: 'purchase_journal_conflict'});
+  assert.deepEqual(readFileSync(paths.journal), saved);
+});
+
+test("A new wallet gets no owner before open and a lost journal refuses the callback", async t => {
+  const {journal: j, paths} = setup(t);
+  await j.withLock(async owner => {
+    assert.equal(owner, undefined);
+    assert.equal(j.isLive(owner), false);
+    await assert.rejects(j.updateUnderOwner(owner, assert.fail), ownerRequired);
+    assert.equal(existsSync(paths.journal), false);
+    assert.deepEqual(await j.open(), EMPTY);
+  });
+  fs.unlinkSync(paths.journal);
+  await assert.rejects(j.withLock(assert.fail), {code: 'purchase_journal_missing_reconciliation_required'});
+});
