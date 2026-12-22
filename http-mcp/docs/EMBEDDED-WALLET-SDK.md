@@ -249,7 +249,8 @@ execute calls receive 403. The relay forwards no signed bytes.
 No shipped composition mounts the native relay. The client's transport for it
 comes only from a node wallet session, which holds the buyer's key, and the
 server holds no buyer key. With `DACS_SDK_PURCHASES` on (see
-[SWITCHES.md](SWITCHES.md)), a purchase action needs a buyer session:
+[SWITCHES.md](SWITCHES.md)), the paid purchase path is held. Behind that hold a
+purchase action needs a buyer session:
 an account and one of its wallets linked by the wallet-link challenge. The
 portal and the Agreement CREATE claim and pass routes mint and revoke relay
 capabilities in one shared store.
