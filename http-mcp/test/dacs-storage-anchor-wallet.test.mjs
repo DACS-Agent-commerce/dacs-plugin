@@ -260,6 +260,33 @@ test('approval must explicitly accept; locking, changed nonce/network/fees and i
   assert.equal(w.chain.record.accepted[0].content.data[1].data.terms.amount, '2.5', 'signs the captured exact bytes');
 });
 
+test('CREATE outside the testnet pin: a height that does not fix the unit is refused before the key is used', async t => {
+  for (const [height, activationHeight, allowed] of [[1, 0, true], [0, 0, true], [5, 5, true], [4, 5, false],
+    [1, undefined, false], [1, null, false], [1, '0', false], [1, -1, false], [1, 1.5, false], [null, 0, false], ['1', 0, false]]) {
+    let keyUses = 0;
+    const w = await setup(t, { DemosCtor: class extends Demos {
+      async sign(...args) {
+        const primitive = this.crypto.sign;
+        this.crypto.sign = (...input) => { keyUses++; return primitive.apply(this.crypto, input); };
+        try { return await super.sign(...args); } finally { this.crypto.sign = primitive; }
+      }
+    } });
+    Object.assign(w.chain.faults, { height, activationHeight });
+    const result = await send(w, w.request());
+    if (allowed) assert.equal(result.success, true, JSON.stringify(result.error)); else failed(result, 'payload_mismatch');
+    assert.deepEqual([keyUses, w.chain.record.confirms.length, w.chain.record.broadcastAttempts.length], Array(3).fill(Number(allowed)));
+  }
+});
+
+test('CREATE outside the testnet pin: a signed height below the activation height is refused though the SDK read no height', async t => {
+  const w = await setup(t, { DemosCtor: class extends Demos { async _signingReferenceBlock() { return 4; } } });
+  w.chain.faults.activationHeight = 5;
+  failed(await send(w, w.request()), 'payload_mismatch');
+  assert.deepEqual([w.chain.record.confirms, w.chain.record.broadcastAttempts], [[], []]);
+  w.chain.faults.activationHeight = 4;
+  assert.equal((await send(w, w.request())).success, true);
+});
+
 // Capture what actually left the signer. The provider can map more than one
 // failure to payload_mismatch, including an invalid signature.
 function observedSigner(change, resign, attempts) {

@@ -298,14 +298,14 @@ async function wallet(t, kind, { open = true, resume = false, profile = 'testnet
   const journal = memoryAnchorJournal(), nonceLane = JSON.stringify([network, binding.chainIdentity, address]);
   const w = { binding, request, journal, lane, nonceLane, events: [], prompts: [], inputs: [], confirms: [], reads: 0, heights: 0, height: 41,
     indexedDB: createFakeIndexedDb(), fee: { networkFee: 2, rpcFee: 3 },
-    network: { chainId: 7, simulated, chainIdentity: binding.chainIdentity, forks: { osDenomination: { activated: true }, signatureDomain: { activated: false } } } };
+    network: { chainId: 7, simulated, chainIdentity: binding.chainIdentity, forks: { osDenomination: { activated: true, activationHeight: 0 }, signatureDomain: { activated: false } } } };
   w.rows = () => w.indexedDB.committedRecords(lane);
   const fetch = t.mock.method(globalThis, 'fetch', async (url, init) => {
     if (url === '/portal/api/stop-state') return Response.json({ stopped: Boolean(w.stopped) });
     if (String(url) === pin.authorityUrl) {
       w.reads++;
       w.onRead?.(w.reads);
-      return Response.json(authority(w.changed ? { network: 'changed' } : {}));
+      return Response.json(authority(w.changed ? { network: 'changed' } : w.genesis ? { chainIdentity: w.genesis } : {}));
     }
     assert.equal(String(url), pin.bindingUrl);
     const { phase } = JSON.parse(init.body);
@@ -706,6 +706,39 @@ test('a node that does not answer the block height gets no signature', async (t)
     w.height = 41;
     assert.equal((await w.send()).success, true, 'the same request is signed once the node answers');
     assert.equal(w.signed.content.reference_block, 41);
+    w.restore();
+  }
+});
+
+test('the unit of the signed amounts is bound to the signed block height', async (t) => {
+  const missing = Symbol('missing');
+  for (const kind of ['pay', 'create']) {
+    for (const activation of [missing, undefined, null, -1, 1.5, '0', Number.MAX_SAFE_INTEGER + 1, {}, 42]) {
+      const w = await wallet(t, kind), fork = w.network.forks.osDenomination;
+      if (activation === missing) delete fork.activationHeight; else fork.activationHeight = activation;
+      const result = await w.send();
+      assert.equal(result.error?.code, 'eb_inner_content_mismatch', kind + ' ' + String(activation));
+      assert.equal(w.tx.content.reference_block, 41);
+      assert.deepEqual([w.inputs, w.rows(), w.confirms, w.sent], [[], [], [], undefined]);
+      w.restore();
+    }
+    for (const [height, activation] of [[0, 0], [41, 0], [41, 40], [41, 41]]) {
+      const w = await wallet(t, kind);
+      w.height = height;
+      w.network.forks.osDenomination.activationHeight = activation;
+      checkStages(w, await w.send());
+      assert.equal(w.signed.content.reference_block, height);
+      w.restore();
+    }
+  }
+});
+
+test('another genesis with the same chain number and a valid activation height gets no signature', async (t) => {
+  for (const kind of ['pay', 'create']) {
+    const w = await wallet(t, kind);
+    w.genesis = 'e'.repeat(64);
+    assert.equal((await w.send()).error?.code, 'tp1_identity_unapproved');
+    assert.deepEqual([w.network.chainId, w.inputs, w.rows(), w.confirms, w.sent], [7, [], [], [], undefined]);
     w.restore();
   }
 });

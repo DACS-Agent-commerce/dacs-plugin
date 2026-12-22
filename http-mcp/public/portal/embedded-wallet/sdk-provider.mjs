@@ -919,14 +919,26 @@ function anchorContentMatches(c, plan, debit, address, postFork, txHash = '') {
 
 const establishesSigningRules = (answer) => typeof answer?.forks?.osDenomination?.activated === 'boolean' && txSignatureText(answer, '') !== null;
 
+// The unit of the signed amounts is bound to the signed block height: with
+// osDenomination active, the height signed must be at or above the activation
+// height in that same answer. A missing or malformed height is refused.
+const heightFixesUnit = (answer, height) => {
+  const { activated, activationHeight } = answer?.forks?.osDenomination ?? {};
+  return activated === false || (activated === true && Number.isSafeInteger(activationHeight) && activationHeight >= 0
+    && Number.isSafeInteger(height) && height >= activationHeight);
+};
+
 // Demos.sign reads the node's network answer several times; this makes it read
 // once, and hands that one answer back for the check of what it signed. An SDK
 // that signs without asking gets no answer, so its signature matches nothing.
-// With `onAnswer` the inner signer refuses before the key is used unless the
-// SDK read an answer that sets the rules; without it that is checked here first.
+// With `onAnswer` the inner signer refuses before the key is used unless the SDK
+// read an answer that sets the rules and signs a height that fixes the unit;
+// without it both are checked here, the height as the SDK reads it to sign.
 async function signWithNetworkAnswer(demos, tx, options, onAnswer) {
   const own = Object.hasOwn(demos, 'getNetworkInfo'), original = demos.getNetworkInfo;
+  const ownHeight = Object.hasOwn(demos, 'getLastBlockNumber'), originalHeight = demos.getLastBlockNumber;
   let read, asked;
+  const refused = (message) => new EmbeddedWalletError('payload_mismatch', message);
   const readOnce = () => (read ??= Promise.resolve().then(() => original.call(demos)).catch(() => null));
   demos.getNetworkInfo = async () => {
     const answer = await readOnce();
@@ -935,13 +947,21 @@ async function signWithNetworkAnswer(demos, tx, options, onAnswer) {
     return answer;
   };
   try {
-    if (!onAnswer && !establishesSigningRules(await readOnce())) {
-      throw new EmbeddedWalletError('payload_mismatch', 'the node did not establish the signing rules; nothing was signed or sent');
+    if (!onAnswer) {
+      const answer = await readOnce();
+      if (!establishesSigningRules(answer)) throw refused('the node did not establish the signing rules; nothing was signed or sent');
+      demos.getLastBlockNumber = async () => {
+        const height = await originalHeight.call(demos);
+        if (!heightFixesUnit(answer, height)) throw refused('the block height to sign does not fix the unit of the amounts; nothing was signed or sent');
+        return height;
+      };
     }
     const signed = await demos.sign(tx, options);
+    if (!onAnswer && !heightFixesUnit(await read, signed?.content?.reference_block)) throw refused('the signed block height does not fix the unit of the amounts; nothing was sent');
     return { signed, answer: asked };
   } finally {
     if (own) demos.getNetworkInfo = original; else delete demos.getNetworkInfo;
+    if (ownHeight) demos.getLastBlockNumber = originalHeight; else delete demos.getLastBlockNumber;
   }
 }
 
@@ -1374,7 +1394,7 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
       await pin.ensure();
       arm({ tx, signatureText: () => readableForkAnswer(network) ? txSignatureText(network, tx.hash, activatedChains) : null,
         check(content) {
-          if (!matches(content) || !consent.matches(content)) return false;
+          if (!matches(content) || !consent.matches(content) || !heightFixesUnit(network, content.reference_block)) return false;
           const artifact = JSON.stringify({ ...tx, signature: signatureShape });
           return new TextEncoder().encode(artifact).length <= maxSignedBytes || 'eb_signed_bytes_invalid';
         } });

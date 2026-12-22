@@ -118,7 +118,7 @@ export async function startOvernightChain({ networkFee = 0, rpcFee = 0, osDenomi
       case 'getLastBlockNumber':
         return blocks.length;
       case 'getNetworkInfo':
-        return { network: 'overnight-core-fixture', simulated: true, chainId: 7, forks: { osDenomination: { activated: osDenominationActivated }, signatureDomain: { activated: false } } };
+        return { network: 'overnight-core-fixture', simulated: true, chainId: 7, forks: { osDenomination: { activated: osDenominationActivated, activationHeight: 0 }, signatureDomain: { activated: false } } };
       case 'getNetworkParameters':
         return { networkFee, rpcFee };
       case 'getAddressNonce':
