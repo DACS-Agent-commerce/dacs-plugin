@@ -124,11 +124,11 @@ test('the reader accepts only a canonical https RPC URL and reads nothing from t
 
 test('one ten-second deadline covers headers and body and cancels a stalled body', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
+  const nextTurn = () => new Promise(resolve => setImmediate(resolve));
   for (const [stall, timeoutMs] of [['headers', 20], ['body', undefined]]) {
     const headers = Promise.withResolvers(), started = Promise.withResolvers();
     const chunk = Promise.withResolvers(), reading = Promise.withResolvers();
-    const cancel = t.mock.fn(async () => {});
-    const stream = { read: t.mock.fn(() => { reading.resolve(); return chunk.promise; }), cancel };
+    const stream = { read: t.mock.fn(() => { reading.resolve(); return chunk.promise; }), cancel: t.mock.fn(async () => {}) };
     const response = { status: 200, headers: new Headers(), body: { getReader: () => stream } };
     const chain = reader(() => { started.resolve(); return headers.promise; }, { timeoutMs });
     const read = chain.storageRead(locator);
@@ -138,14 +138,14 @@ test('one ten-second deadline covers headers and body and cancels a stalled body
     if (stall === 'body') { headers.resolve(response); await reading.promise; }
     assert.equal(signal.aborted, false);
     t.mock.timers.tick(1);
-    await assert.rejects(read, refused('chain_rpc_timeout'));
+    await assert.rejects(Promise.race([read, nextTurn()]), refused('chain_rpc_timeout'));
     assert.equal(signal.aborted, true);
-    if (stall === 'body') assert.equal(cancel.mock.callCount(), 1);
+    if (stall === 'body') assert.equal(stream.cancel.mock.callCount(), 1);
     headers.resolve(response);
     chunk.resolve({ value: Buffer.from('{"result":200}'), done: false });
-    await new Promise(resolve => setImmediate(resolve));
+    await nextTurn();
     assert.equal(stream.read.mock.callCount(), stall === 'body' ? 1 : 0);
-    assert.equal(cancel.mock.callCount(), 1);
+    assert.equal(stream.cancel.mock.callCount(), 1);
   }
   assert.equal(await reader(() => reply(null)).storageRead(locator), null);
   t.mock.timers.tick(10_000);
