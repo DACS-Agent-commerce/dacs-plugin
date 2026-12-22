@@ -2,7 +2,7 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
 import {once} from 'node:events';
-import {setImmediate} from 'node:timers/promises';
+import {setImmediate as nextTurn} from 'node:timers/promises';
 import * as fs from 'node:fs';
 import {mkdtempSync, writeFileSync, readFileSync, existsSync, rmSync, statSync, utimesSync, readdirSync, realpathSync} from 'node:fs';
 import {tmpdir} from 'node:os';
@@ -1028,7 +1028,7 @@ test("two owner-scoped journal updaters at one revision have exactly one winner"
       return pending;
     });
     async function checkWaiting() {
-      await setImmediate();
+      await nextTurn();
       assert.equal(reads.callCount(), 1);
       assert.equal(writes(), 0);
       assert.equal(loser.mock.callCount(), 0);
@@ -1189,7 +1189,7 @@ test("owner-scoped journal update refuses an escaped live owner outside its call
     assert.equal(journal.isInOwnerCallback(owner), false);
     reset();
     const result = journal.update(edit, {owner, expectedRevision: 0});
-    await assert.rejects(Promise.race([result, setImmediate()]), nestedWrite);
+    await assert.rejects(Promise.race([result, nextTurn()]), nestedWrite);
     assertIdle();
   } finally {
     end.resolve();
