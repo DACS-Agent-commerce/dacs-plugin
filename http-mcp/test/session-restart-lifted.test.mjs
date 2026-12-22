@@ -52,7 +52,7 @@ test('a purchase with no recovery row after a restart is held the same way and b
   assert.deepEqual(builds(world), [0, 0, 0]);
 });
 
-test('a purchase made after a restart opens one session over the reopened journal and stops at the first input this card does not give', async (t) => {
+test('a purchase made after a restart opens one session over the reopened journal and stops where the Listing verifier and service are missing', async (t) => {
   const { world, buyer } = await restartedWorld(t);
   const journal = await journalBytes(world), rows = purchaseRows(world);
   await assert.rejects(world.h.app.services.purchases.prepare({ ...world.prepareArgs(buyer), protocol: OFFLINE_AGREEMENT_MODE }), prepareRefused);

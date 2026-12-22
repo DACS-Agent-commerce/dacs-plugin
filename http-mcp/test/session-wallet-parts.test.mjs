@@ -413,7 +413,7 @@ test("the session's own journal and source make the offline mode available once 
   assert.equal(isolatedProtocol(options, { listingVerifier: null }).supportsMode(OFFLINE_AGREEMENT_MODE), false);
   assert.equal(isolatedProtocol(options, { service: null }).supportsMode(OFFLINE_AGREEMENT_MODE), false);
   const [production] = world.captured.services.keys();
-  assert.equal(production.supportsMode(OFFLINE_AGREEMENT_MODE), false, "the session's own protocol at this head");
+  assert.equal(production.supportsMode(OFFLINE_AGREEMENT_MODE), false, "the session's own protocol has no Listing verifier or service");
 });
 
 // Regression coverage of the client's wallet bridge; it passes with this server's wiring reverted.
