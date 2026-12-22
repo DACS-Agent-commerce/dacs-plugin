@@ -1,0 +1,37 @@
+# EXAMPLE ONLY: this file is not an installed workflow and not a gate. Nothing runs it.
+#
+# It shows the steps for the pending "Checker regression suite" row of the command matrix in the
+# root README.md. The planned owner of that row is .github/workflows/import-check.yml. Once that
+# job is delivered, it replaces this example.
+name: thin-plugin-example
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  checker:
+    name: Checker regression suite
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: stdio-mcp
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '22.23.3'
+      # Checks the SDK pins of both stdio-mcp/ and stdio-mcp/buyer/ before any install.
+      - run: node ../scripts/ci/sdk-input.mjs --prepare buyer
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      # The buyer's core SDK package is not on the npm registry yet, so this install fails unless
+      # the checked archive is already in the npm cache. stdio-buyer.yml packs, checks and seeds it.
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+        working-directory: stdio-mcp/buyer
+      - run: npm run build
+      - run: node --test test/thin-plugin.test.mjs

@@ -52,7 +52,7 @@ Two small pieces are adapted from other sources.
   - docs and configuration: `http-mcp/README.md` (its "Provenance" section), `http-mcp/docs/CHATGPT-DEVELOPER-MODE.md`, `DEPLOYMENT-CHECKLIST.md`, `OFFLINE-TESTER.md`, `OVERNIGHT-CORE.md`, `OVERNIGHT-UI.md` and `TESTER-DASHBOARD.md` (all under `http-mcp/docs/`), and `http-mcp/.env.example` (the directory origin setting).
 - The `validateListingArtifact` wiring is adapted from an earlier demo, which was our own code.
 
-Files: 825 (verbatim 481, edited 245, changed here 21, added 78).
+Files: 834 (verbatim 481, edited 247, changed here 23, added 83).
 
 | Path | Blob | Disposition |
 | --- | --- | --- |
@@ -819,6 +819,8 @@ Files: 825 (verbatim 481, edited 245, changed here 21, added 78).
 | `stdio-mcp/commands/demos-onboard.md` | `7c2f187772845f801d0cced18a967a0c52442a2c` | verbatim |
 | `stdio-mcp/commands/demos-verify-receipt.md` | `3859eb3b0c8375a3e08cff9d0d733e87b0a3c47e` | verbatim |
 | `stdio-mcp/docs/MANDATES.md` | `ddfa22924388adcc07fc785ab870aebc1e3b6631` | verbatim |
+| `stdio-mcp/docs/thin-plugin-workflow.yml` | `25c25737093ce99e7cc9056449dc1e2be9a8df4a` | added: an example of the pending checker job, written fresh; it is not an installed workflow |
+| `stdio-mcp/docs/thin-plugin.md` | `0c169aaa8feb41f9877620b7cb553ced5bb52c0f` | added: the guide to the purchase-path checker, written fresh from the checker's source |
 | `stdio-mcp/package-lock.json` | `0214468e7e282c0249daa85cf6c73881539dd534` | changed here after a verbatim import: declares ajv, which a Directory unit test imports, as a devDependency |
 | `stdio-mcp/package.json` | `ecdcce716332b806c97017745c9e8e891ac31d05` | changed here after a verbatim import: add the buyer test command with per-title failure checks. Add the buyer launch command. |
 | `stdio-mcp/scripts/launch.mjs` | `dce5b8037684221b23a52eabcd7928d8bef33ef6` | changed here after a verbatim import: quotes the plugin folder for a POSIX shell in the missing-build command |
@@ -855,7 +857,7 @@ Files: 825 (verbatim 481, edited 245, changed here 21, added 78).
 | `stdio-mcp/test/helpers.ts` | `9bd6aeb48172ea1f463bd65da96acdcca4b6bc13` | edited: mock RPC uses a reserved .invalid host and counts as the known testnet as a test double |
 | `stdio-mcp/test/integration/testnet-read.test.ts` | `c98ead67551b8f5e1f2233eae41e26cb973f5abd` | edited: RPC comes from DEMOS_RPC_URL; the test skips without it |
 | `stdio-mcp/test/live/testnet-write-cycle.ts` | `4a99ee144a5127dc8d1affdcba71c68f0d73a3eb` | edited: RPC comes from DEMOS_RPC_URL; the driver skips without it |
-| `stdio-mcp/test/thin-plugin-inventory.test.mjs` | `c230c18eb3f6c8f1776abee97c29cf0efdcff77e` | changed here: check the optional module for each buyer tool. |
+| `stdio-mcp/test/thin-plugin-inventory.test.mjs` | `51a51bf62d63caf8c9e39cedeae39032d200106e` | changed here: check the optional module for each buyer tool; then changed here: compare the checker guide and its example workflow with the checker. |
 | `stdio-mcp/test/unit/alignment.test.ts` | `f62adb8006b99354890e944d356b2a5cbd98b742` | edited: comments and test names: internal review and process references removed; no behaviour change |
 | `stdio-mcp/test/unit/confirmation.test.ts` | `3596e7646f5cc20a7cd08d3c98b43ce3a5d71d0b` | edited: comments and test names: internal review and process references removed; no behaviour change |
 | `stdio-mcp/test/unit/dacs.test.ts` | `f715e0f401dae8394945cfcc0aeef516aa46d25f` | edited: comments and test names: internal review and process references removed; no behaviour change; then changed here: a test added for ordinary, wrong-message and small-order keys on a domain signature |
