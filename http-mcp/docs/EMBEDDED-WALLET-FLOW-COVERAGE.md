@@ -81,7 +81,7 @@ exercised on the combined source above:
   `getTweet`, then `execute` with `confirmTx` and `broadcastTx`. Every fixture response
   carries `x-dacs-simulation: fixture`.
 - Error codes: `user_rejected`, `locked`, `not_configured`, `confirm_rejected`,
-  `broadcast_rejected`, `outcome_unknown` (which carries the hash; never retried).
+  `outcome_unknown` (which carries the hash; never retried).
 
 Expected outcomes stay independent of core: exactly one broadcast, readback-only
 settlement, no resend after an unknown outcome, no external host, and no console

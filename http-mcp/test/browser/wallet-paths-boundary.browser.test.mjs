@@ -351,7 +351,7 @@ async function wallet(t, kind, { open = true, resume = false, profile = 'testnet
     async broadcast(validity) {
       w.events.push('send');
       w.sent = validity.response.data.transaction;
-      return w.lost ? null : { result: 200 };
+      return w.lost ? null : { result: w.nodeAnswer ?? 200 };
     }
   }
   w.reload = async () => {
@@ -556,6 +556,76 @@ test('a lost lease release cannot replace the payment result or cause a retry', 
   await w.reload();
   assert.equal((await w.resume()).error.code, 'signed_relay_recovery_unavailable');
   assert.equal(w.confirms.length, 1);
+});
+
+const savesOutcome = rows => /^broadcast-(acknowledged|unknown)$/.test(rows[0]?.kind);
+// The answer names the transaction that was signed and sent, and nothing is signed, sent or asked twice.
+function checkSentOnce(w, result, code, message) {
+  assert.equal(result.success, false);
+  assert.deepEqual(result.data, { hash: w.signed.hash, nonce: 1 });
+  assert.equal(result.error.code, code);
+  assert.match(result.error.message, message);
+  assert.deepEqual([w.inputs.length, w.prompts.length, w.events.filter(e => e === 'send').length], [1, 1, 1]);
+}
+
+for (const kind of ['pay', 'create']) {
+  for (const [answer, code, message] of [['accepted', 'outcome_unknown', /may or may not have reached the node/],
+    ['lost', 'outcome_unknown', /may or may not have reached the node/], ['refused', 'outcome_unknown', /may or may not have reached the node/]]) {
+    test(`${kind}: a failed save after the broadcast was ${answer} answers ${code} with the hash and nonce`, async (t) => {
+      const w = await wallet(t, kind);
+      w.lost = answer === 'lost';
+      if (answer === 'refused') w.nodeAnswer = 400;
+      w.indexedDB.abortAt(savesOutcome, Error('the disk is full'));
+      checkSentOnce(w, await w.send(), code, message);
+      assert.equal(w.rows().at(-1).kind, 'broadcast-started');
+      assert.equal(w.journal.get(w.nonceLane)?.stage, kind === 'pay' ? undefined : answer === 'accepted' ? 'broadcast-accepted' : 'broadcast-started');
+    });
+  }
+
+  test(`${kind}: a failed save before the broadcast keeps the refusal and sends nothing`, async (t) => {
+    for (const stage of ['signed', 'confirm-started', 'confirm-acknowledged', 'broadcast-started']) {
+      const w = await wallet(t, kind);
+      w.indexedDB.abortAt(rows => rows[0]?.kind === stage, Error('the disk is full'));
+      assert.deepEqual(await w.send(), { success: false, data: null, error: { code: 'eb_persist_failed', message: 'The wallet refused this request.' } }, stage);
+      assert.equal(w.sent, undefined);
+      w.restore();
+    }
+  });
+
+  test(`${kind}: a wallet closed between send and save reports the saved transaction and never asks, signs or sends again`, async (t) => {
+    const w = await wallet(t, kind), closed = Promise.withResolvers();
+    w.indexedDB.cutAt(rows => savesOutcome(rows) && (closed.resolve(), true), 'before');
+    await Promise.race([closed.promise, w.send()]);
+    // A new process holds none of the old one's journal locks.
+    w.journal = memoryAnchorJournal(w.journal.snapshot());
+    const records = w.rows(), journal = w.journal.snapshot();
+    assert.equal(records.at(-1).kind, 'broadcast-started');
+    // Once the sent transaction is included, the node reports the next nonce.
+    for (const nonce of [0, 1]) {
+      await w.reload();
+      w.nonce = nonce;
+      checkSentOnce(w, await w.send(), 'outcome_unknown', /may or may not have reached the node/);
+      assert.deepEqual([w.rows(), w.journal.snapshot()], [records, journal]);
+    }
+  });
+}
+
+test('a journal lock lost after the CREATE was sent answers an unknown outcome', async (t) => {
+  const w = await wallet(t, 'create'), { withWalletLock } = w.journal;
+  w.journal.withWalletLock = async (...args) => { await withWalletLock(...args); throw Error('lock lost'); };
+  checkSentOnce(w, await w.send(), 'outcome_unknown', /may or may not have reached the node/);
+});
+
+test('a node refusal after the send is an unknown outcome, also after a reload', async (t) => {
+  for (const kind of ['pay', 'create']) for (const status of [400, 408, 429, 499]) {
+    const w = await wallet(t, kind);
+    w.nodeAnswer = status;
+    checkSentOnce(w, await w.send(), 'outcome_unknown', /may or may not have reached the node/);
+    assert.equal(w.rows().at(-1).kind, 'broadcast-unknown');
+    await w.reload();
+    checkSentOnce(w, await w.send(), 'outcome_unknown', /may or may not have reached the node/);
+    w.restore();
+  }
 });
 
 test('the wallet refuses a changed binding, stale nonce or changed fee before asking the SDK to sign', async (t) => {

@@ -38,9 +38,12 @@ function jobFacts(text) {
   const validationCommand = /sdk-input\.mjs --prepare (\S+)(?: --candidate-dir \S+)?$/m;
   const validation = steps.findIndex((step) => validationCommand.test(step));
   const installs = steps.flatMap((step, index) => (commandLines(step).some((line) => line.startsWith('npm ci')) ? [{ index, directory: directoryOf(text, step) }] : []));
+  // A Node release that a later setup-node step replaces before the first install only packs the SDK archives; the suites never run on it.
+  const setups = steps.slice(0, installs[0]?.index).filter((step) => step.includes('uses: actions/setup-node@'));
+  const suiteText = setups.slice(0, -1).reduce((rest, step) => rest.replace(step, ''), text);
   return {
     steps,
-    runtimes: [...new Set([...text.matchAll(/^\s+node-version: (.+)$/gm)].flatMap((match) => match[1].match(VERSION) ?? []))],
+    runtimes: [...new Set([...suiteText.matchAll(/^\s+node-version: (.+)$/gm)].flatMap((match) => match[1].match(VERSION) ?? []))],
     target: validationCommand.exec(steps[validation] ?? '')?.[1],
     validatedBeforeInstalls: validation >= 0 && installs.length > 0 && installs.every(({ index }) => index > validation),
     installDirectories: installs.map(({ directory }) => directory),

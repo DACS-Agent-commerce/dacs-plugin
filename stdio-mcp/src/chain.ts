@@ -339,7 +339,8 @@ export class DemosChain implements ChainReader {
     let tx: any = null;
     let txReadErr: unknown = null;
     try {
-      tx = await boundedRead(() => d.getTxByHash(hash), deadlineAt);
+      // The SDK's own getTxByHash throws on an error reply and drops the node's status and body, which are read below.
+      tx = await boundedRead(() => d.nodeCall('getTxByHash', { hash }), deadlineAt);
     } catch (e) {
       tx = null;
       txReadErr = e;
@@ -380,7 +381,8 @@ export class DemosChain implements ChainReader {
     // that the transaction exists; only transaction content or a known state is.
     const found = !!content || (status && typeof status === 'object' && typeof status.state === 'string' && status.state !== 'not_found' && status.state !== 'unknown');
     // An error on either read is surfaced unless the other read shows the transaction.
-    if (!found && (statusErr || txErr)) throw sanitizeError(statusErr ?? txErr, this.guard);
+    const readErr = statusErr ?? txErr ?? txReadErr;
+    if (!found && readErr) throw sanitizeError(readErr, this.guard);
     let state: string = typeof status?.state === 'string' ? status.state : found ? 'unknown' : 'not_found';
     let executed = false;
     let detail: string | undefined;
