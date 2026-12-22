@@ -35,7 +35,7 @@ const LISTINGS_SHA256 = {
 const REPORT_HTML = uiHtml(uiResources({ reportView: true }).find((r) => r.uri === REPORT_STATUS_RESOURCE_URI));
 const base = { DACS_PUBLIC_ORIGIN: 'https://plugin.example', DACS_OAUTH_COOKIE_KEYS: 'k'.repeat(32) };
 // TP-1 instructions followed by the report guidance, identical across identity switches.
-const REPORT_INSTRUCTIONS_SHA256 = '84db9b5a3e1f7c3b0bd63326c3063bd324a75d552c8ef82451493df8e9797b16';
+const REPORT_INSTRUCTIONS_SHA256 = '7d6a16afe95a250711175c6ce3264c64e1e1aba8fbfbcfed1464352da0f30c78';
 
 async function surface(config) {
   const server = createMcpServerFactory({ config: { publicOrigin: 'https://plugin.example', ...config }, services: { accounts: {}, agents: {} }, logger: { info() {}, error() {} } })();

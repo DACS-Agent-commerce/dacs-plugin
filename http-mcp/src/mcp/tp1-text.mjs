@@ -6,7 +6,7 @@ export const REGISTER_LABELS = Object.freeze({
   L4: 'declaration only; seller cards say "Seller key: self-certified Demos agent key"',
   G1: 'Agreement terms are publicly readable on testnet',
   G2: 'declaration only',
-  G3: 'declaration only',
+  G3: 'The seller writes and signs both Vet records as orchestrator (known testnet gap G3); the buyer-written Vet arrives in N1.',
   G4: 'declaration only',
   G5: 'Delivered · audit record not produced in TP-1',
   G6: 'declaration only',
