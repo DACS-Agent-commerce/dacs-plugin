@@ -337,8 +337,9 @@ test('MCP buy rejects qualified sellers and accepts large safe Listing versions 
   const args={listingId:listing.listingId,version:listing.listingVersion,seller:CLAIM};
   for(const [field,value] of Object.entries({seller:CLAIM+'?foo=bar',version:'1000000000'})) {
     const refused=await s.call('dacs_buy',{...args,[field]:value});
-    assert.equal(refused.isError,true);assert.equal(refused.structuredContent,undefined);
-    assert.match(refused.content[0].text,RegExp(`Input validation error: Invalid arguments for tool dacs_buy: .* at ${field}$`));
+    const refusal={error:'invalid_listing_coordinates',message:field+':wrong'};
+    assert.equal(refused.isError,true);assert.deepEqual(refused.structuredContent,refusal);
+    assert.deepEqual(refused.content,[{type:'text',text:JSON.stringify(refusal)}]);
     assert.equal(s.reason,undefined,'the engine is never asked');assert.deepEqual(s.approvals,[]);
   }
   const result=await s.call('dacs_buy',args);
