@@ -21,6 +21,7 @@
     "src/activation.mjs",
     "src/adapters.mjs",
     "src/admission.mjs",
+    "src/approval-guard.mjs",
     "src/approval-records.mjs",
     "src/chain-reader.mjs",
     "src/directory.mjs",
