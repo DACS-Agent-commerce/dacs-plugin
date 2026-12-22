@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import './helpers/lift-purchase-hold.mjs';
 
 const { canonicalize } = await import('@kynesyslabs/dacs');
-const { OFFLINE_AGREEMENT_MODE } = await import('@kynesyslabs/dacs-client');
+const { DEVNET_AGREEMENT_KIND, DEVNET_AGREEMENT_PROFILE, OFFLINE_AGREEMENT_MODE } = await import('@kynesyslabs/dacs-client');
 const { databaseRows } = await import('./helpers/database-rows.mjs');
 const { prepareRefused, recoveryRow } = await import('./helpers/switch-on-world.mjs');
 const { admittedSessionWorld } = await import('./helpers/admitted-session.mjs');
@@ -97,11 +97,16 @@ test('a purchase seeded with a claimed delivery reads back as claimed through th
   const buyer = await world.linkBuyer();
   const seeded = await world.seedPurchase({ ...buyer, claimedDelivery: true });
   const { operationId, delivery } = seeded;
+  assert.deepEqual(Object.keys(delivery).sort(), ['id', 'journalCapability', 'requestHash', 'startId']);
+  // The CREATE request the seed sends, written out here so the stored bytes are checked against it.
+  const request = { kind: DEVNET_AGREEMENT_KIND, profile: DEVNET_AGREEMENT_PROFILE, artifactKind: 'Agreement', network: 'demos-testnet',
+    owner: 'did:demos:agent:' + buyer.wallet.slice(2), jobId: `job-${operationId}`, logicalAddress: 'agreement', contentHash: 'content',
+    envelopeHash: 'envelope', transaction: { content: ['exact request'] } };
   const check = (store) => {
     const found = store.forOperation(operationId);
     assert.deepEqual(found, { id: delivery.id, state: 'claimed', requestHash: delivery.requestHash, retirement: null });
     const admitted = store.admitJournal({ operationId, presented: delivery.journalCapability });
-    assert.equal(Buffer.from(admitted.request_bytes).toString(), canonicalize(delivery.request));
+    assert.equal(Buffer.from(admitted.request_bytes).toString(), canonicalize(request));
     assert.throws(() => store.admitJournal({ operationId, presented: 'x'.repeat(43) }), { code: 'not_found' });
   };
   const { switchOn } = world.h.app.services;

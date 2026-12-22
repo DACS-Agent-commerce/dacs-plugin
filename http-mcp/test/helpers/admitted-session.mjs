@@ -205,7 +205,7 @@ export async function admittedSessionWorld(t, { node = tp1Node(), settings = {},
      * Saves an Agreement purchase of `wallet` for `accountId` in `status`. With `claimedDelivery: true` it first reserves
      * the recovery row, then writes one claimed CREATE delivery through the real delivery and Start stores under that
      * row's ids. Resolves `{ operationId, handoffToken, delivery }`, `delivery` being null without the option and
-     * otherwise `{ id, journalCapability, startId, requestHash, request }`, `request` being the CREATE request value.
+     * otherwise `{ id, journalCapability, startId, requestHash }`.
      */
     async seedPurchase({ accountId, wallet, status = 'agreement_pending', claimedDelivery } = {}) {
       if (![undefined, false, true].includes(claimedDelivery)) throw new TypeError('claimedDelivery is true or false');
@@ -232,7 +232,7 @@ export async function admittedSessionWorld(t, { node = tp1Node(), settings = {},
         const { journalCapability } = switchOn.delivery.claim({ operationId, start, consume: () => {}, mintRelay: () => null });
         const row = h.app.db.prepare('SELECT delivery_id, request_hash FROM agreement_create_deliveries WHERE operation_id = ?').get(operationId);
         assert.equal(row.delivery_id, deliveryId);
-        delivery = { id: row.delivery_id, journalCapability, startId: start.id, requestHash: row.request_hash, request: value };
+        delivery = { id: row.delivery_id, journalCapability, startId: start.id, requestHash: row.request_hash };
       }
       h.app.db.prepare('UPDATE operations SET status = ? WHERE id = ?').run(status, operationId);
       return { operationId, handoffToken, delivery };
