@@ -92,7 +92,7 @@ test('the plugin lock and CI checkout name the same merged SDK source commit', a
     const candidate = readCandidate(candidateDir, REPO_ROOT);
     assert.ok(lockedClosure(lock, candidate).size > candidate.sdk.size);
     const altered = structuredClone(lock);
-    altered.packages['node_modules/@kynesyslabs/dacs-client'].version = '0.1.0-alpha.1';
+    altered.packages['node_modules/@kynesyslabs/dacs-client'].version = '0.1.0-alpha.0';
     assert.throws(() => lockedClosure(altered, candidate), /differs from the candidate manifest/, 'a changed version refuses');
   });
 });

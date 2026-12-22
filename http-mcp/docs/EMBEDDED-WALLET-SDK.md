@@ -214,7 +214,7 @@ Error codes: `locked`, `busy`, `invalid_params`, `invalid_mnemonic`,
 `not_configured`, `user_rejected`, `unsupported`, `sdk_error`, `internal_error`
 (SDK/approval exceptions are not echoed), plus for writes `wrong_wallet`,
 `identity_mismatch`, `upstream_unavailable`, `payload_mismatch`,
-`confirm_rejected`, `broadcast_rejected`, `outcome_unknown`. Locking or
+`confirm_rejected`, `outcome_unknown`. Locking or
 replacing the wallet while an approval is pending yields `locked`/`busy` and
 nothing is signed.
 
@@ -249,7 +249,8 @@ execute calls receive 403. The relay forwards no signed bytes.
 No shipped composition mounts the native relay. The client's transport for it
 comes only from a node wallet session, which holds the buyer's key, and the
 server holds no buyer key. With `DACS_SDK_PURCHASES` on (see
-[SWITCHES.md](SWITCHES.md)), a purchase action needs a buyer session:
+[SWITCHES.md](SWITCHES.md)), the paid purchase path is held. Behind that hold a
+purchase action needs a buyer session:
 an account and one of its wallets linked by the wallet-link challenge. The
 portal and the Agreement CREATE claim and pass routes mint and revoke relay
 capabilities in one shared store.
@@ -266,7 +267,11 @@ Otherwise the session is refused: every `request` but `connect` answers
 An admitted session (`./tp1-pin.mjs`) reads the unsigned authority route before
 `sign`, message resume and `readNativeTransfer`, again after each approval and right before signing. It
 admits only an answer that equals the record, carries the copy's digest and was
-observed at most 10 s earlier, read within 4,096 bytes and 10 s. Transactions, pay and CREATE resumes, identity writes and proof requests refuse before HTTP.
+observed at most 10 s earlier, read within 4,096 bytes and 10 s. The server's clock
+sets the observation time, so the wallet also admits a time up to 10 s ahead of the
+device's clock. A later one refuses with `tp1_clock_mismatch` and asks the person to
+check the device's date and time. The wallet reuses a reading for at most 10 s
+from its own read. Transactions, pay and CREATE resumes, identity writes and proof requests refuse before HTTP.
 Only local login and link challenges omit `effect`. Consent and fresh authority and stop checks still apply.
 Other messages need `{operationId, approvalRevision, purpose, approval, submit}` plus `approvalRefresh` for purchase approval. Signatures are recorded before `submit`. Unknown outcomes require readback.
 
@@ -311,8 +316,23 @@ fields separately is unknown, so the shown total is everything the signed
 transaction commits to, an upper bound; the payload hash uses SDK `Hashing.sha256` (forge, binary string
 encoding), identical to UTF-8 only for ASCII content; post-fork amounts are OS
 strings (`getNetworkInfo` `osDenomination.activated`). After `broadcast` has
-started the answer is `broadcast_accepted`, `broadcast_rejected` (node's own
-4xx result) or `outcome_unknown` with `{hash, nonce}`; nothing retries. A
+started the answer is `broadcast_accepted` or `outcome_unknown` with
+`{hash, nonce}`; nothing retries. A refusal by the node (a 4xx result) is
+`outcome_unknown` too: the node or a relay already had the transaction. After a
+reload the pinned wallet answers `outcome_unknown` again, from its saved record,
+for a payment or CREATE whose broadcast started and was not accepted. The
+purchase page keeps the nonce and hash of a payment that may have been sent in
+`localStorage` (`dacs:payment:<operation id>`) and shows a warning in place of
+its payment actions. One tab at a time asks the wallet for a payment. Before the
+server hands a payment out, the page checks that this browser can keep that note
+and hold a lock (`navigator.locks`). If it cannot, the page says that the wallet
+was not asked, and reports no wallet error to the server. The page
+removes the note only when the wallet answers `user_rejected` or
+`held_for_review` to that same request, or when its record shows that the signed
+payment never left it. A started confirm request, an empty record and one that
+cannot be read keep the note. The warning ends when the server finds the payment
+on the chain, or finds that another transaction used its nonce on a network
+where that rules the payment out. A
 wallet result is never settlement or identity proof; the server decides from
 its own readback. Verified only against the loopback fixture in
 `test/helpers/embedded-wallet-transaction-chain.mjs`; never against a real

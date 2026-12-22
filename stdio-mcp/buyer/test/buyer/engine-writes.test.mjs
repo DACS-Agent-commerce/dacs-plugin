@@ -150,6 +150,11 @@ async function refusedRecords(t, h, row) {
       target.privateKey = 'unlisted-value';
     }, prefix + 'privateKey');
   }
+  // A section with optional fields of its own is still required.
+  for (const path of objects(row).map(prefix => prefix.slice(0, -1).split('.'))) {
+    const key = path.pop();
+    if (!/^\d+$/.test(key)) await bad(r => { delete path.reduce((obj, k) => obj[k], r)[key]; });
+  }
   for (const change of [
     r => r.purchaseId = randomUUID(), r => r.startReceipt.purchaseId = randomUUID(), r => r.receipt.purchaseId = randomUUID(),
     r => r.status = 'planning', r => r.updatedAt = -1, r => r.coords.version = '1', r => r.terms.version = 0,
