@@ -208,7 +208,8 @@ test('a real KILL file stops CREATE delivery while the bin remains live', async 
   }
   assert.equal(node.requests.length, readsBefore, 'the stopped routes read nothing');
   assert.equal((await prepare(bin, user, 'enabled-kill-1')).error, 'writes_stopped');
-  assert.deepEqual(node.requests.slice(readsBefore), Array(2).fill('getBlockByNumber'));
+  // Opening the buyer's session reads the chain once. The client then checks the stop before its own binding read.
+  assert.deepEqual(node.requests.slice(readsBefore), ['getBlockByNumber']);
   assert.deepEqual(node.unexpected, [], 'no write reached the node');
   assert.equal(databaseRows(store.db), rows, 'no purchase or journal row');
   assert.equal((await fetch(`${bin.origin}/health`)).status, 200);
