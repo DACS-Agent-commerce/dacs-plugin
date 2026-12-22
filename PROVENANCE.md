@@ -52,7 +52,7 @@ Two small pieces are adapted from other sources.
   - docs and configuration: `http-mcp/README.md` (its "Provenance" section), `http-mcp/docs/CHATGPT-DEVELOPER-MODE.md`, `DEPLOYMENT-CHECKLIST.md`, `OFFLINE-TESTER.md`, `OVERNIGHT-CORE.md`, `OVERNIGHT-UI.md` and `TESTER-DASHBOARD.md` (all under `http-mcp/docs/`), and `http-mcp/.env.example` (the directory origin setting).
 - The `validateListingArtifact` wiring is adapted from an earlier demo, which was our own code.
 
-Files: 779 (verbatim 482, edited 225, changed here 18, added 54).
+Files: 780 (verbatim 482, edited 226, changed here 18, added 54).
 
 | Path | Blob | Disposition |
 | --- | --- | --- |
@@ -754,9 +754,9 @@ Files: 779 (verbatim 482, edited 225, changed here 18, added 54).
 | `stdio-mcp/buyer/src/listing-evidence.mjs` | `e3a753979569a2da32e6668c471a0f782baf6ae5` | added: project Directory problems, catalog observations and bounded error details |
 | `stdio-mcp/buyer/src/listing.mjs` | `6205b58e0094f59ce06478855e96987e0870a1ad` | edited: check Directory problems and anchor kinds before reads, retain every observation and report bounded Directory causes |
 | `stdio-mcp/buyer/test/buyer/admission.test.mjs` | `7b1a7ce52b8c365e33a55a8d59e1fe70d0506b93` | edited: ported from the earlier buyer runtime (source SHA-256 `2fafe48ec6a20e88f0be2c86e06e270c6d745e03c036e6ff02aad9da500b854e`). Use reserved hosts, deterministic clocks and a configured live endpoint. Compare the SDK record and check fetch injection, reader limits, causes, repeat reads and saved bindings at both fences. |
-| `stdio-mcp/buyer/test/buyer/directory.test.mjs` | `1301a5e2350041ea3d641406bb2af860eb8cd2a7` | edited: integrate offline client and transport tests with the buyer projection tests and check response limits and duplicate handling |
+| `stdio-mcp/buyer/test/buyer/directory.test.mjs` | `2129ad32f9660ffda227348aecc5e11466c75eea` | edited: integrate offline client and transport tests with the buyer projection tests and check response limits and duplicate handling |
 | `stdio-mcp/buyer/test/buyer/fixtures/directory-duplicates.mjs` | `94bcca798274b88c6b05e91107929939c1f30d77` | added: matching Directory rows in both orders for contract and observation checks |
-| `stdio-mcp/buyer/test/buyer/fixtures/directory-rows.mjs` | `46a4950628961af87f50693f1e151cef1dd540d1` | added: new Directory row builders based on the stdio Directory test fixtures |
+| `stdio-mcp/buyer/test/buyer/fixtures/directory-rows.mjs` | `9df03f6470350d31fe887c3adeadc5130e80ea54` | added: new Directory row builders based on the stdio Directory test fixtures |
 | `stdio-mcp/buyer/test/buyer/install.test.mjs` | `bd38d9408debd4bc44f33fb8b418d3ff0cc51d38` | added: checks the buyer manifest, lock, checker pin and scripts against the approved core candidate |
 | `stdio-mcp/buyer/test/buyer/journal.test.mjs` | `5eaccbc0b81e8ac108aa3ff96f7f22ae463a41b5` | edited: from the contributed buyer source (SHA-256 `c1edd424d2bc26b9ed23f1fbc2d4b84af84c7eafe0be526b942f39529bc89480`), compared with its later revision (SHA-256 `65acb83779b367906f80b616372c86443275401d5a9443730c57fa2cc138f83a`); follows the journal's changes and adds fault, lock, schema and holder tests |
 | `stdio-mcp/buyer/test/buyer/listing-evidence.test.mjs` | `e0f92e710beed07d7da9e006f506341111bfde12` | added: check contract marks, ordered observations and error filtering |
@@ -807,6 +807,7 @@ Files: 779 (verbatim 482, edited 225, changed here 18, added 54).
 | `stdio-mcp/test/unit/alignment.test.ts` | `f62adb8006b99354890e944d356b2a5cbd98b742` | edited: comments and test names: internal review and process references removed; no behaviour change |
 | `stdio-mcp/test/unit/confirmation.test.ts` | `3596e7646f5cc20a7cd08d3c98b43ce3a5d71d0b` | edited: comments and test names: internal review and process references removed; no behaviour change |
 | `stdio-mcp/test/unit/dacs.test.ts` | `f715e0f401dae8394945cfcc0aeef516aa46d25f` | edited: comments and test names: internal review and process references removed; no behaviour change; then changed here: a test added for ordinary, wrong-message and small-order keys on a domain signature |
+| `stdio-mcp/test/unit/directory.test.ts` | `acf316d50630fb2b49555715a4a537181b6e1d34` | edited: use the Directory storage-program kind for Listing and revocation marker test anchors |
 | `stdio-mcp/test/unit/guard.test.ts` | `21da5541cc58f8fce07313f3c4b821d411134a33` | edited: comments and test names: internal review and process references removed; no behaviour change |
 | `stdio-mcp/test/unit/keyless-http.test.ts` | `9574b7eaceef3f45a1f00da924317a4532234dbf` | verbatim |
 | `stdio-mcp/test/unit/keystore-and-reads.test.ts` | `d8e40a28f796868c2cd55a0b34f4eb8cb60f67d2` | verbatim |
