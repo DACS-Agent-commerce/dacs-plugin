@@ -3,7 +3,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
-import { portalHarness, tabStorage } from './helpers/portal-auto-harness.mjs';
+import { portalHarness, tabLocks, tabStorage } from './helpers/portal-auto-harness.mjs';
 
 const HASH = 'a'.repeat(64);
 const PINNED = { profile: 'testnet-tp1', evidenceMode: 'testnet-tp1-pinned', network: 'TEST', chainIdentity: 'b'.repeat(64), methods: ['sendTransaction'] };
@@ -103,14 +103,20 @@ for (const auto of [false, true]) {
   test(`${entry} page: a page closed during the send warns after a reload until the wallet's record is read`, async () => {
     const lane = '["pay","TEST",7]', CHECK = 'Check this payment in your wallet';
     const history = (...kinds) => ({ success: true, data: { lane, hash: kinds.length ? HASH : null, records: kinds.map((kind) => ({ kind })) } });
-    for (const [answer, outcome] of [[history('signed', 'broadcast-started'), 'sent'], [history(), 'unsent'],
-      [history('signed', 'broadcast-started', 'broadcast-withheld'), 'unsent'], [refusal('locked'), 'unread']]) {
+    const confirmed = ['signed', 'confirm-started', 'confirm-acknowledged'];
+    for (const [answer, outcome] of [
+      ...[[], ['broadcast-started'], ['broadcast-started', 'broadcast-withheld'], ['broadcast-started', 'broadcast-unknown'], ['signed-held']]
+        .map((then) => [history(...confirmed, ...then), 'sent']),
+      [history('signed', 'confirm-started'), 'sent'], [history('signed', 'confirm-started', 'confirm-unknown'), 'sent'], [history('observed'), 'sent'], [history('signed', 'observed'), 'sent'],
+      [history('signed'), 'unsent'], [history('signed', 'signed-held'), 'unsent'], [history('signed', 'confirm-started', 'confirm-withheld'), 'unsent'],
+      [history(), 'empty'], [refusal('locked'), 'unread']]) {
       const shared = tabStorage(), asked = Promise.withResolvers();
       const closed = open({ auto, shared, wallet: () => { asked.resolve(); return new Promise(() => {}); } });
       await closed.start();
       void closed.click('Send payment from wallet');
       await asked.promise;
-      const h = open({ auto, shared, wallet: () => answer });
+      // The closed tab holds no lock any more.
+      const h = open({ auto, shared, locks: tabLocks({}), wallet: () => answer });
       await h.start();
       assert.match(h.text(), /This payment may have been sent/);
       assert.doesNotMatch(h.text(), FORBIDDEN);
@@ -119,7 +125,9 @@ for (const auto of [false, true]) {
       assert.deepEqual(JSON.parse(JSON.stringify(h.wallet)), [{ method: 'readEffectHistory', params: [{ lane }] }]);
       if (outcome === 'sent') checkWarning(h, false);
       if (outcome === 'unsent') assert.deepEqual(h.buttons(), ['Send payment from wallet']);
-      if (outcome === 'unread') assert.deepEqual(h.buttons(), [CHECK]);
+      if (outcome === 'unread' || outcome === 'empty') assert.deepEqual(h.buttons(), [CHECK]);
+      assert.equal(/no record of this payment\. That does not prove/.test(h.log()), outcome === 'empty');
+      assert.deepEqual(shared.keys(), outcome === 'unsent' ? [] : ['dacs:payment:TEST']);
       assert.deepEqual(h.reports(), []);
     }
   });
@@ -134,8 +142,44 @@ for (const auto of [false, true]) {
     checkWarning(later, auto);
   });
 
+  test(`${entry} page: two tabs that ask at the same moment reach the wallet once`, async () => {
+    for (const evidence of [NATIVE, {}]) {
+      const shared = tabStorage(), answered = Promise.withResolvers();
+      const tabs = [0, 1].map(() => open({ auto, shared, evidence, wallet: () => answered.promise }));
+      await Promise.all(tabs.map((h) => h.start()));
+      const clicks = tabs.map((h) => h.click('Send payment from wallet'));
+      const second = await Promise.race(tabs.map((h, index) => clicks[index].then(() => h)));
+      assert.equal(tabs[0].wallet.length + tabs[1].wallet.length, 1);
+      assert.equal(second.wallet.length, 0);
+      assert.match(second.log(), /The wallet was not asked again\./);
+      assert.match(second.text(), /This payment may have been sent/);
+      assert.doesNotMatch(second.text() + second.log(), FORBIDDEN);
+      assert.deepEqual(second.reports(), []);
+      // While the first tab is still asking, the second one does not read the wallet's record either.
+      await second.click('Check this payment in your wallet');
+      assert.equal(second.wallet.length, 0);
+      answered.resolve(unknownOutcome);
+      await Promise.all(clicks);
+      assert.equal(tabs[0].wallet.length + tabs[1].wallet.length, 1);
+      assert.deepEqual(JSON.parse(shared.getItem('dacs:payment:TEST')), { nonce: 7, txHash: HASH });
+    }
+  });
+
+  test(`${entry} page: a wallet failure that does not prove that nothing was signed keeps the warning`, async () => {
+    for (const code of ['broadcast_rejected', 'confirm_rejected', 'eb_persist_failed', 'eb_lane_not_empty', 'locked', 'stale_plan', 'payment_cancelled']) {
+      const shared = tabStorage(), h = open({ auto, shared, wallet: () => refusal(code) });
+      await h.start();
+      await h.click('Send payment from wallet');
+      assert.deepEqual(h.reports(), [{ token: 'TEST', walletError: `TEST ${code}`, walletErrorCode: code }]);
+      assert.match(h.text(), /This payment may have been sent/, code);
+      assert.deepEqual(h.buttons(), ['Check this payment in your wallet', ...recheck(auto)], code);
+      assert.doesNotMatch(h.log(), /refused this attempt|not sent/, code);
+      assert.deepEqual(JSON.parse(shared.getItem('dacs:payment:TEST')), { nonce: 7, txHash: null });
+    }
+  });
+
   test(`${entry} page: a definite wallet refusal keeps today's report and leaves no warning`, async () => {
-    for (const code of ['broadcast_rejected', 'user_rejected', 'eb_persist_failed', 'held_for_review']) {
+    for (const code of ['user_rejected', 'held_for_review']) {
       const shared = tabStorage(), h = open({ auto, shared, wallet: () => refusal(code) });
       await h.start();
       await h.click('Send payment from wallet');
@@ -156,14 +200,41 @@ test('the pinned wallet is not asked when this browser cannot remember the payme
   assert.match(h.log(), /could not record the payment, so the wallet was not asked\. Nothing was sent\./);
 });
 
-test('a refused second attempt does not remove the note of an earlier one', async () => {
-  const shared = tabStorage(), stale = open({ auto: false, shared, wallet: () => refusal('busy') });
-  await stale.start();
-  const sent = open({ auto: false, shared, wallet: () => unknownOutcome });
-  await sent.start();
-  await sent.click('Send payment from wallet');
-  await stale.click('Send payment from wallet');
-  checkWarning(stale, false);
+test('a tab that cannot see the note of another tab yet still does not ask the wallet', async () => {
+  // Browsers do not say when a second tab sees what the first one stored.
+  const shared = tabStorage(), late = tabStorage(), locks = tabLocks({}), asked = Promise.withResolvers();
+  const first = open({ auto: false, shared, locks, wallet: () => { asked.resolve(); return new Promise(() => {}); } });
+  const second = open({ auto: false, shared: late, locks, wallet: () => unknownOutcome });
+  await Promise.all([first.start(), second.start()]);
+  void first.click('Send payment from wallet');
+  await asked.promise;
+  await second.click('Send payment from wallet');
+  assert.deepEqual([second.wallet, second.reports(), late.keys()], [[], [], []]);
+  assert.match(second.log(), /another tab is asking a wallet for it\. The wallet was not asked again\./);
+  assert.doesNotMatch(second.log(), /refused this attempt|not sent/);
+});
+
+test('a tab opened before an earlier payment does not ask any wallet again', async () => {
+  const unpinned = { profile: 'simulated-loopback', network: 'TEST', evidenceMode: 'simulated-fixture', methods: ['sendTransaction'] };
+  for (const [profile, domain] of [[PINNED, DOMAIN], [unpinned, { mode: 'simulated-fixture', network: 'TEST' }]]) for (const evidence of [NATIVE, {}]) {
+    const shared = tabStorage(), stale = open({ auto: false, shared, evidence, profile, domain, wallet: () => refusal('user_rejected') });
+    await stale.start();
+    const sent = open({ auto: false, shared, evidence, wallet: () => unknownOutcome });
+    await sent.start();
+    await sent.click('Send payment from wallet');
+    await stale.click('Send payment from wallet');
+    assert.deepEqual([stale.wallet, stale.reports()], [[], []]);
+    checkWarning(stale, false);
+    assert.deepEqual(JSON.parse(shared.getItem('dacs:payment:TEST')), { nonce: 7, txHash: HASH });
+  }
+});
+
+test('the pinned wallet is not asked in a browser without locks', async () => {
+  const shared = tabStorage(), h = open({ auto: false, shared, locks: null, evidence: {}, wallet: () => unknownOutcome });
+  await h.start();
+  await h.click('Send payment from wallet');
+  assert.deepEqual([h.wallet, shared.keys()], [[], []]);
+  assert.match(h.log(), /could not record the payment, so the wallet was not asked\. Nothing was sent\./);
 });
 
 test('a wallet without its own records leaves a note only for an unknown outcome', async () => {

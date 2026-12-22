@@ -34,7 +34,7 @@ const legacy = {
   // An approval signature comes back as the signature and the submitted answer only.
   // The embedded wallet opens only after a readable, recognized profile answer and can be chosen again after a failure.
   // A payment that may have been sent is noted in the browser and shown as a warning in place of the payment actions.
-  'portal.js': '9c6e94d3f9defba95cd6356d5e7c995c68a24d0a2f6dad64d0c730f968583d43',
+  'portal.js': '07367913d8d546e378755a8c72e28214feff85432a574f7355a3f0e007c0b20d',
   'portal.css': '89a42fa639c0cdd45a5fdd51ec33a4a9fcb218f2017e8528615c263687d3cb49',
 };
 

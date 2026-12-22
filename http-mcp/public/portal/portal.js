@@ -11,7 +11,7 @@
 // writes or pinned native testnet payments. The held profile refuses writes.
 // All rendering uses textContent; server data is never parsed as HTML.
 
-import { createPaymentNotes } from './payment-notes.mjs';
+import { createPaymentNotes, neverLeftWallet } from './payment-notes.mjs';
 import { renderShowcaseProgress } from './showcase-progress.mjs';
 import { sellerNamePanel } from './seller-name.mjs';
 import { sellerIdentityPanel } from './seller-identity.mjs';
@@ -54,7 +54,7 @@ let embeddedWritesConfigured = false; // server profile is simulated-loopback
 let embeddedTestnetHeld = false; // server profile is the held testnet profile
 let offlineAgreementBroker = null; // explicit loopback public-envelope client
 const WRITE_METHODS = ['sendTransaction', 'addGithubIdentity', 'addTwitterIdentity', 'removeWeb2Identity'];
-const paymentNotes = createPaymentNotes(() => localStorage);
+const paymentNotes = createPaymentNotes(() => localStorage, () => navigator.locks);
 
 function discoverProvider() {
   return new Promise((resolve) => {
@@ -326,25 +326,34 @@ const UNKNOWN_OUTCOME = {
   payment: (hash) => `Payment outcome unknown: the wallet may have sent transaction ${hash}. It was not retried. Check the purchase status in ChatGPT before doing anything else.`,
 };
 
+// The pinned wallet answers these before it signs anything.
+const NOTHING_SIGNED = new Set(['user_rejected', 'held_for_review']);
+
 async function walletSend(tx, { kind = 'payment', effect } = {}) {
   const request = { method: 'sendTransaction', params: [tx] };
   if (effect && walletSource === 'embedded' && provider.isDacsEmbeddedWallet === true) request.effect = effect;
   const id = effect?.operationId, nonce = tx.content?.nonce;
   // The pinned wallet keeps a record of each send. This page may close before
   // the wallet answers, so the payment is noted before the wallet is asked.
-  const noted = provider.writeProfile?.()?.profile === 'testnet-tp1' && paymentNotes.open(id, nonce);
-  const res = await provider.request(request);
-  // The embedded wallet's broadcast may have reached the node: never retried.
-  // The hash is shown so the person can give it to verify_deal or re-check.
-  if (res?.success === false && res.error?.code === 'outcome_unknown') {
-    const hash = typeof res.data?.hash === 'string' ? res.data.hash : 'unknown';
-    paymentNotes.write(id, { nonce, txHash: findHash(res.data) });
-    throw Object.assign(new Error(UNKNOWN_OUTCOME[kind](hash)), { txHash: hash === 'unknown' ? null : hash }, { outcomeUnknown: true });
-  }
-  if (noted && res?.success === false) paymentNotes.clear(id);
-  envelopeError(res);
-  if (noted) paymentNotes.write(id, { nonce, txHash: findHash(res) });
-  return findHash(res);
+  const noted = provider.writeProfile?.()?.profile === 'testnet-tp1';
+  const send = async () => {
+    const res = await provider.request(request);
+    // The embedded wallet's broadcast may have reached the node: never retried.
+    // The hash is shown so the person can give it to verify_deal or re-check.
+    if (res?.success === false && res.error?.code === 'outcome_unknown') {
+      const hash = typeof res.data?.hash === 'string' ? res.data.hash : 'unknown';
+      paymentNotes.write(id, { nonce, txHash: findHash(res.data) });
+      throw Object.assign(new Error(UNKNOWN_OUTCOME[kind](hash)), { txHash: hash === 'unknown' ? null : hash }, { outcomeUnknown: true });
+    }
+    // Any other failure keeps the note this call made: it may name an earlier attempt, or come after the confirm request.
+    if (noted && res?.success === false && NOTHING_SIGNED.has(res.error?.code)) paymentNotes.clear(id);
+    envelopeError(res);
+    if (noted) paymentNotes.write(id, { nonce, txHash: findHash(res) });
+    return findHash(res);
+  };
+  if (noted) return paymentNotes.once(id, nonce, send);
+  paymentNotes.refuseNoted(id);
+  return send();
 }
 
 // ---------------- server API ----------------
@@ -698,15 +707,15 @@ async function purchaseFlow(id) {
   // Reads the wallet's own record of a payment this page got no answer for. Nothing is signed or sent.
   async function checkPayment(nonce) {
     needWallet();
-    const res = await provider.request({ method: 'readEffectHistory', params: [{ lane: JSON.stringify(['pay', id, nonce]) }] });
+    const res = await paymentNotes.alone(id, () => provider.request({ method: 'readEffectHistory', params: [{ lane: JSON.stringify(['pay', id, nonce]) }] }));
     envelopeError(res);
     const kinds = res?.data?.records?.map((record) => record.kind);
     if (!kinds) throw new Error('This wallet keeps no payment record. Connect the embedded wallet that was asked to pay.');
-    if (kinds.includes('broadcast-started') && !kinds.includes('broadcast-withheld')) paymentNotes.write(id, { nonce, txHash: res.data.hash });
-    else {
+    if (neverLeftWallet(kinds)) {
       paymentNotes.clear(id);
-      log('The wallet record shows that this payment was not sent.');
-    }
+      log('The wallet record shows that this payment never left the wallet.');
+    } else if (kinds.length) paymentNotes.write(id, { nonce, txHash: findHash(res.data) });
+    else log('This wallet has no record of this payment. That does not prove that nothing was sent, so the payment stays blocked here. If you closed the page before you approved it, cancel the purchase in ChatGPT; the server checks first that nothing was sent.', 'warn');
     render(await api(`/portal/api/purchase/${id}/view`, { token }));
   }
   // Shown in place of every payment action while a payment may have been sent.
@@ -862,6 +871,7 @@ async function purchaseFlow(id) {
   // outcome got through. The server keeps the hash given with an error only for a native payment. For any other payment
   // the hash goes first and on its own: the server stores it and reads it back, also if the error text is lost.
   async function reportWalletError(view, error) {
+    if (error.notAsked) return view;
     const native = view.evidence?.protocol?.nativePayment;
     let latest = view;
     const report = async (body) => {

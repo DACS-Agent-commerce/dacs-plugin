@@ -214,7 +214,7 @@ Error codes: `locked`, `busy`, `invalid_params`, `invalid_mnemonic`,
 `not_configured`, `user_rejected`, `unsupported`, `sdk_error`, `internal_error`
 (SDK/approval exceptions are not echoed), plus for writes `wrong_wallet`,
 `identity_mismatch`, `upstream_unavailable`, `payload_mismatch`,
-`confirm_rejected`, `broadcast_rejected`, `outcome_unknown`. Locking or
+`confirm_rejected`, `outcome_unknown`. Locking or
 replacing the wallet while an approval is pending yields `locked`/`busy` and
 nothing is signed.
 
@@ -316,13 +316,20 @@ fields separately is unknown, so the shown total is everything the signed
 transaction commits to, an upper bound; the payload hash uses SDK `Hashing.sha256` (forge, binary string
 encoding), identical to UTF-8 only for ASCII content; post-fork amounts are OS
 strings (`getNetworkInfo` `osDenomination.activated`). After `broadcast` has
-started the answer is `broadcast_accepted`, `broadcast_rejected` (node's own
-4xx result) or `outcome_unknown` with `{hash, nonce}`; nothing retries. After a
+started the answer is `broadcast_accepted` or `outcome_unknown` with
+`{hash, nonce}`; nothing retries. A refusal by the node (a 4xx result) is
+`outcome_unknown` too: the node or a relay already had the transaction. After a
 reload the pinned wallet answers `outcome_unknown` again, from its saved record,
-for a payment or CREATE whose broadcast started and has no definite answer. The
+for a payment or CREATE whose broadcast started and was not accepted. The
 purchase page keeps the nonce and hash of a payment that may have been sent in
 `localStorage` (`dacs:payment:<operation id>`) and shows a warning in place of
-its payment actions. A
+its payment actions. One tab at a time asks the wallet for a payment. The page
+removes the note only when the wallet answers `user_rejected` or
+`held_for_review` to that same request, or when its record shows that the signed
+payment never left it. A started confirm request, an empty record and one that
+cannot be read keep the note. The warning ends when the server finds the payment
+on the chain, or finds that another transaction used its nonce on a network
+where that rules the payment out. A
 wallet result is never settlement or identity proof; the server decides from
 its own readback. Verified only against the loopback fixture in
 `test/helpers/embedded-wallet-transaction-chain.mjs`; never against a real
