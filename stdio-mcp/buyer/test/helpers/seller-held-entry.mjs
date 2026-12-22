@@ -121,8 +121,8 @@ async function readOwn() {
   assert.equal(typeof client.createDelegatedPurchaseApprovalReader, 'function', 'the installed client has its own approval reader');
   const {operation: begun} = await protocol.sessionBeginRequest(savePurchase(), buyer.address), {id} = await saveSession(begun);
   const readerFor = (accountId, purchaseId) => client.createDelegatedPurchaseApprovalReader({db, accountId, purchaseId, binding});
-  const {binding: answered, ...own} = readerFor(ACCOUNT, id).read(id), {binding: _binding, ...expected} = readApproval(id);
-  return {own, expected, sameBinding: answered === binding, otherAccount: readerFor('another', id).read(id),
+  const own = readerFor(ACCOUNT, id).read(id);
+  return {own, expected: readApproval(id), sameBinding: own.binding === binding, otherAccount: readerFor('another', id).read(id),
     otherPurchase: readerFor(ACCOUNT, id).read(`${id.slice(0, -1)}${id.endsWith('0') ? '1' : '0'}`)};
 }
 

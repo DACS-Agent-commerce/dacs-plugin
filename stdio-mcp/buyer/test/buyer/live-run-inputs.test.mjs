@@ -33,8 +33,8 @@ test('the live purchase script refuses an unknown, missing or wrongly typed sett
   assert.deepEqual(read(good), good);
   assert.throws(() => read({...good, payees: good.payee}), {message: 'unknown setting: payees'});
   for (const key of Object.keys(good)) {
-    const {[key]: _left, ...rest} = good;
-    assert.throws(() => read(rest), {message: `missing setting: ${key}`});
+    // JSON leaves an undefined value out.
+    assert.throws(() => read({...good, [key]: undefined}), {message: `missing setting: ${key}`});
     for (const wrong of [null, true, '', [good[key]], typeof good[key] === 'number' ? String(good[key]) : 7]) {
       assert.throws(() => read({...good, [key]: wrong}), {message: `refused setting: ${key}`}, `${key}: ${JSON.stringify(wrong)}`);
     }

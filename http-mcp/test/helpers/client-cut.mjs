@@ -14,8 +14,9 @@ const CUT = 'DACS_TEST_CLIENT_CUT', SELF = fileURLToPath(import.meta.url);
  * hold `from` exactly once. Fails unless the case then fails with `message`.
  */
 export async function assertCutFails({ name, file, from, to, message }) {
-  const { NODE_TEST_CONTEXT: _context, ...env } = process.env, output = [];
-  const child = spawn(process.execPath, ['--no-warnings', SELF], { env: { ...env, [CUT]: JSON.stringify({ name, file, from, to }) } });
+  // The child reports as a test run of its own, not as a part of this one.
+  const env = { ...process.env, NODE_TEST_CONTEXT: undefined, [CUT]: JSON.stringify({ name, file, from, to }) }, output = [];
+  const child = spawn(process.execPath, ['--no-warnings', SELF], { env });
   for (const stream of [child.stdout, child.stderr]) stream.on('data', chunk => output.push(chunk));
   const [code] = await once(child, 'close'), text = Buffer.concat(output).toString();
   assert.equal(code, 1, `the case ${name} passed on the changed client:\n${text}`);
