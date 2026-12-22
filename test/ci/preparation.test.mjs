@@ -365,6 +365,30 @@ test('a preparation for another target, an extra or changed source file, a chang
     assert.equal(result.binding.source.filesDigest, digestOf(rowsOf(edited)));
   });
 
+  await t.test('a claimed record with the same values in another key order is accepted', async (t) => {
+    fakeNpm(t);
+    const fixture = candidateCase({ external });
+    const { path: file, beforeSha256, afterSha256 } = right;
+    const record = { metadataChanges: [{ afterSha256, path: file, beforeSha256 }], target: { tree: fixture.repo.tree, commit: fixture.repo.commit } };
+    const result = await bindImportSource(candidateOptions(fixture, { metadataChanges: [right], externalPreparation: { directory: fixture.preparation, record } }));
+    assert.deepEqual(result.binding.candidatePreparation, record);
+  });
+
+  await t.test('two SDK packages with one archive file name are a preparation mismatch even when their integrity is equal', async (t) => {
+    const calls = fakeNpm(t);
+    const files = sourceFiles();
+    const manifest = JSON.parse(files['stdio-mcp/package.json']);
+    const lock = JSON.parse(files['stdio-mcp/package-lock.json']);
+    for (const [name, version] of [['@kynesyslabs/tool', '1.0.0-2.0.0'], ['@kynesyslabs/tool-1.0.0', '2.0.0']]) {
+      manifest.dependencies[name] = version;
+      lock.packages[''].dependencies[name] = version;
+      lock.packages[`node_modules/${name}`] = { version, resolved: `https://registry.npmjs.org/${name}/-/${name.split('/')[1]}-${version}.tgz`, integrity: sha512Integrity(ARCHIVE_BYTES) };
+    }
+    const fixture = candidateCase({ files: { ...files, 'stdio-mcp/package.json': JSON.stringify(manifest), 'stdio-mcp/package-lock.json': JSON.stringify(lock) } });
+    writeFileSync(path.join(fixture.archives, 'kynesyslabs-tool-1.0.0-2.0.0.tgz'), ARCHIVE_BYTES);
+    await assertRefused(bindImportSource(candidateOptions(fixture)), calls, mismatch);
+  });
+
   await t.test('node_modules outside an installation root is a preparation mismatch', async (t) => {
     const calls = fakeNpm(t);
     const fixture = candidateCase({ external: { ...sourceFiles(), 'http-mcp/wallet-build/node_modules/dep/index.js': 'installed\n' } });
