@@ -30,10 +30,12 @@ async function checkMirror(edits, diagnostic) {
 
 test('the inventory lists every retained surface that can carry outside text and fails when a surface is added without a row', async () => {
   const pending = new Set(PENDING_P46B);
-  const observed = new Set();
+  const observed = new Set(), reached = new Set();
   await worlds(async world => {
     const found = discoverSurfaces(world);
     await world.drive();
+    if (!process.env.OUTPUT_INVENTORY_CHILD && ['default', 'intent'].includes(world.name)) await world.shapes();
+    for (const shape of world.reached) reached.add(shape);
     for (const { id, field } of found) {
       const entry = PENDING_P46B.find(row => row.id === id && row.field === field);
       if (entry) pending.delete(entry);
@@ -44,6 +46,7 @@ test('the inventory lists every retained surface that can carry outside text and
   for (const entry of pending) assert.equal(entry.composition, 'switch-on', 'stale: ' + entry.id);
   for (const row of SURFACES) if (row.status === 'live') assert.ok(observed.has(row.id), row.id);
   if (process.env.OUTPUT_INVENTORY_CHILD) return;
+  for (const { id, branches, unreachable } of SURFACES) if (branches) assert.deepEqual(branches.filter(label => !reached.has(id + '#' + label)), unreachable, 'fixtures: ' + id);
   for (const find of ['missing literal', 'const ']) {
     await assert.rejects(mirrorSource({ edits: [{ file: server, find, replace: '' }] }), { message: 'mirror_edit_not_unique' });
   }

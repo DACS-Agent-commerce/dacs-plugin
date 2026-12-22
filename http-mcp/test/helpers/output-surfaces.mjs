@@ -341,22 +341,27 @@ function scan(found) {
   for (const [key, handler] of handlers) check(key, handler);
 }
 
+// Key combinations in the source that no request can get: a relay capability comes only with a payload and a refusal only without one,
+// automatic advance is refused together with Start approval, and its recheck route is mounted only with it.
+const cannotAnswer = (action, keys) => (keys.includes('relayAccess') && keys.includes('refusal'))
+  || (action.startsWith('intent/') && keys.includes('autoAdvance')) || (action === 'auto/recheck' && !keys.includes('autoAdvance'));
+/** The return shapes of a route in source order, and those of them that no request can get. */
 function branches(path) {
-  const keys = new Set(words(json[path]).map(field => field.split('.')[0].replace('[]', '')));
-  if (path === link + 'view') return ['200-state', '200-state-1', '200-state-2', '200-expiresAt,state', branch(keys)];
-  if (path === link + 'complete') return [branch(keys), branch(keys) + '-1'];
-  if (path === authorize + 'view') return [branch(keys), branch([...keys].filter(key => key !== 'clientNote'))];
-  if (!path.startsWith(purchase)) return [branch(keys)];
+  const keys = new Set(words(json[path]).map(field => field.split('.')[0].replace('[]', ''))), all = labels => ({ branches: labels, unreachable: [] });
+  if (path === link + 'view') return all(['200-state', '200-state-1', '200-state-2', '200-expiresAt,state', branch(keys)]);
+  if (path === link + 'complete') return all([branch(keys), branch(keys) + '-1']);
+  if (path === authorize + 'view') return all([branch(keys), branch([...keys].filter(key => key !== 'clientNote'))]);
+  if (!path.startsWith(purchase)) return all([branch(keys)]);
   const action = path.slice(purchase.length);
-  if (standalone.includes(action)) return ['200-sdk'];
+  if (standalone.includes(action)) return all(['200-sdk']);
   let answers = [words(purchaseKeys)];
   for (const option of words('planRunning autoAdvance showcaseProgress')) answers = combine(answers, [[], [option]]);
   answers = combine(answers, [[], ['sellerName'], ['sellerName', 'sellerIdentity']]);
   if (['approve', 'handoff'].includes(action)) answers = combine(answers, [['payload'], ['payload', 'refusal'], ['payload', 'relayAccess'], ['payload', 'relayAccess', 'refusal']]);
   else answers = combine(answers, [[...keys].filter(key => !words(purchaseKeys + ' ' + optional).includes(key))]);
-  return answers.map(keys => branch(keys));
+  return { branches: answers.map(keys => branch(keys)), unreachable: answers.filter(keys => cannotAnswer(action, keys)).map(keys => branch(keys)) };
 }
-for (const row of SURFACES) if (json[row.route?.path]) row.branches = branches(row.route.path);
+for (const row of SURFACES) if (json[row.route?.path]) Object.assign(row, branches(row.route.path));
 
 function leaves(value, path = '') {
   if (!value || typeof value !== 'object' || !Object.keys(value).length) return [[path, value]];
@@ -369,6 +374,12 @@ function classify(discovered, id, body, prefix) {
     const fixed = !String(value).includes(canary) && row.fixed.includes(field);
     assert.ok(fixed || row.fields.includes(field) || PENDING_P46B.some(entry => entry.id === id && entry.field === field), 'unclassified: ' + id + '#' + field);
   }
+}
+
+/** Record the return shape that a fixture reached. `label` names it where several returns of one route have the same keys. */
+function reach(world, id, { keys, status }, label = standalone.some(action => id.endsWith('/' + action)) && id.includes(purchase) ? '200-sdk' : branch(keys, status)) {
+  assert.ok(SURFACES.find(item => item.id === id).branches.includes(label), 'branch:' + id + '#' + label);
+  world.reached.add(id + '#' + label);
 }
 
 /** Collect registered routes and tools and independently check plugin response sites. */
@@ -468,29 +479,68 @@ async function drive(world, services, wallet, harness) {
     const body = await row.drive(world);
     if (body.start) world.intent = body.start.intent.id;
     classify(discovered, row.id, body, 'answer');
+    reach(world, row.id, world.fixture.answer);
   }
   if (config.intentApproval === 'off' && config.portalAutoAdvance === 'off') {
     const scope = 'dacs.account.read', provider = new TestOAuthProvider({ scope });
     assert.equal(await auth(provider, { serverUrl: harness.mcpUrl, scope }), 'REDIRECT');
     await beginAuthorizationInBrowser({ authorizationUrl: provider.authorizationUrl, wallet, origin });
-    for (const name of words('view challenge complete')) classify(discovered, 'portal:POST ' + authorize + name, world.consent.get(name), 'answer');
+    for (const name of words('view challenge complete')) {
+      classify(discovered, 'portal:POST ' + authorize + name, world.consent.get(name), 'answer');
+      reach(world, 'portal:POST ' + authorize + name, { keys: Object.keys(world.consent.get(name)) });
+    }
     const accountId = operation.accountId, nonce = 'n'.repeat(22), expires = Date.now() + 600000;
     const credentials = end => ({ accountId, nonce, expires: end, token: linkToken(harness.app.services.linkSecret, accountId, end, nonce) });
-    const check = async (action, params) => {
+    const check = async (action, params, expected = {}, label) => {
       const body = await request(link + action, params);
       classify(discovered, 'portal:POST ' + link + action, body, 'answer');
+      for (const [key, value] of Object.entries(expected)) assert.equal(body[key], value, action + ' ' + key);
+      reach(world, 'portal:POST ' + link + action, world.fixture.answer, label);
       return body;
     };
-    for (const params of [{}, { ...credentials(expires), token: '' }, credentials(1), credentials(expires)]) await check('view', params);
-    const issued = await check('challenge', { ...credentials(expires), address: wallet.address });
-    await check('complete', { ...credentials(expires), challengeId: issued.challengeId, signature: wallet.signHex(issued.message) });
-    await check('view', credentials(expires));
+    const complete = async (signer, linked, alreadyLinked, label) => {
+      const issued = await check('challenge', { ...linked, address: signer.address });
+      await check('complete', { ...linked, challengeId: issued.challengeId, signature: signer.signHex(issued.message) }, { alreadyLinked }, label);
+    };
+    await check('view', {}, { state: 'invalid' });
+    await check('view', { ...credentials(expires), token: '' }, { state: 'invalid' }, '200-state-1');
+    await check('view', credentials(1), { state: 'expired' });
+    await check('view', credentials(expires), { state: 'valid' });
+    const second = 'm'.repeat(22), another = createEphemeralWallet();
+    await complete(wallet, credentials(expires), true);
+    await complete(another, { ...credentials(expires), nonce: second, token: linkToken(harness.app.services.linkSecret, accountId, expires, second) }, false, '200-address,alreadyLinked,linked-1');
+    await check('view', credentials(expires), { state: 'used' }, '200-state-2');
   }
+}
+
+/** Request every purchase route once in each combination of the optional answer members that its composition allows. */
+async function driveShapes(world) {
+  const { config, fixture, identity, discovered } = world, intent = config.intentApproval === 'on';
+  const rows = SURFACES.filter(row => row.branches && row.route.path.startsWith(purchase) && !standalone.includes(row.route.path.slice(purchase.length)));
+  try {
+    for (const portalAutoAdvance of intent ? ['off'] : ['off', 'on']) for (const showcaseLedger of [false, true]) for (const sellerIdentities of ['off', 'on']) for (const relay of [false, true]) {
+      fixture.useRouter({ portalAutoAdvance, showcaseLedger, sellerIdentities }, relay);
+      for (const planRunning of [false, true]) for (const cached of sellerIdentities === 'on' ? [identity, null] : [identity]) {
+        Object.assign(fixture, { planRunning, identity: cached });
+        for (const row of rows) {
+          const action = row.route.path.slice(purchase.length), handsOff = ['approve', 'handoff'].includes(action);
+          if (action.startsWith('intent/') !== intent || (action === 'auto/recheck' && portalAutoAdvance === 'off') || (relay && !handsOff)) continue;
+          for (const handoff of handsOff ? [{ payload: { message: HOSTILE.instruction } }, { payload: null, refused: 'payment_terms_cancelled' }] : [null]) {
+            fixture.handoff = handoff;
+            const body = await row.drive(world);
+            if (body.start) world.intent = body.start.intent.id;
+            classify(discovered, row.id, body, 'answer');
+            reach(world, row.id, fixture.answer);
+          }
+        }
+      }
+    }
+  } finally { fixture.reset(); }
 }
 
 const envs = { default: {}, intent: { DACS_INTENT_APPROVAL: 'on' }, auto: { DACS_PORTAL_AUTO_ADVANCE: 'on' },
   ledger: { DACS_SELLER_IDENTITIES: 'on', DACS_IDENTITY_GITHUB_SIGNALS: 'on', DACS_SHOWCASE_LEDGER: '1' },
-  report: { DACS_SHOWCASE_REPORT_VIEW: '1' } };
+  report: { DACS_SHOWCASE_REPORT_VIEW: '1', DACS_ALLOW_LOOPBACK_REDIRECTS: '1' } };
 
 async function compose(env, mounted) {
   const { operation, services, summary, verification, result } = setup({ current: true, listing: true });
@@ -500,15 +550,16 @@ async function compose(env, mounted) {
   const identity = { status: 'observed', label: 'fixture', otherAssociations: 0, unrecognizedEntries: 0,
     evidence: { mode: 'simulated-fixture', network: null, rpcOrigin: null, observedAt: 'fixture', note: 'fixture', readLimits: IDENTITY_READ_LIMITS },
     identities: { github: [{ value: text, url: HOSTILE.link, signals }], x: [], domains: [] } };
-  const sellerIdentities = { read: () => identity, cached: () => identity, search: rows => rows.map(item => ({ ...item, sellerIdentity: identity })) };
+  const unused = { planRunning: false, identity, handoff: null, router: null }, fixture = { ...unused, reset: () => Object.assign(fixture, unused) };
+  const sellerIdentities = { read: () => fixture.identity, cached: () => fixture.identity, search: rows => rows.map(item => ({ ...item, sellerIdentity: identity })) };
   const report = { kind: 'dacs-chatgpt-plugin/fixture-test-report', title: text, body: [text] };
   const protocol = { ...operation.state.protocol, layers: { service: 'test-report-delivered-and-verified' } };
   protocol.delivery.report = report;
   protocol.delivery.deliverableRef.contentHash = contentHash(report);
   const portalEvidence = () => ({ protocol, paymentMode: 'simulated-fixture' });
-  const purchases = { ...services.purchases, portalEvidence, planRunning: () => false,
+  const purchases = { ...services.purchases, portalEvidence, planRunning: () => fixture.planRunning,
     issueApprovalChallenge: () => ({ message: text }), nativePaymentLane: () => ({ state: 'held' }),
-    approve: () => ({ operation, payload: null, refused: 'payment_terms_cancelled' }), prepareHandoff: () => ({ operation, payload: { message: text } }),
+    approve: () => ({ operation, ...(fixture.handoff ?? { payload: null, refused: 'payment_terms_cancelled' }) }), prepareHandoff: () => ({ operation, ...(fixture.handoff ?? { payload: { message: text } }) }),
     reportWalletResult: async () => result, agreementIdentity: () => ({ operation, message: text }),
     agreementPlan: () => ({ operation, request: { message: text } }), agreementSubmit: () => result,
     completionRequest: () => ({ operation, request: { message: text } }), completionCountersign: () => result, protocolRecheck: () => result };
@@ -519,16 +570,26 @@ async function compose(env, mounted) {
       request: () => ({ operation: identityOp, walletRequest: { message: text } }), report: () => ({ operation: identityOp }), cancel: () => identityOp };
     const router = express.Router();
     router.use((req, res, next) => {
-      if (req.path.startsWith('/portal/authorize/') && req.method === 'POST') {
+      if (req.method === 'POST') {
         const send = res.json.bind(res);
-        res.json = body => { consent.set(req.path.split('/').at(-1), body); return send(body); };
+        res.json = body => {
+          fixture.answer = { keys: Object.keys(body), status: res.statusCode };
+          if (req.path.startsWith('/portal/authorize/')) consent.set(req.path.split('/').at(-1), body);
+          return send(body);
+        };
       }
+      if (fixture.router) return fixture.router(req, res, next);
       next();
     });
-    const routes = createPortalRouter({ ...options, purchases, identityActions, sellerIdentities,
-      startIntents: options.startIntents && createStartIntents({ ...options, purchases }) });
-    router.drainPurchasePolls = routes.drainPurchasePolls;
-    return router.use(routes);
+    const build = more => createPortalRouter({ ...options, purchases, identityActions, sellerIdentities,
+      startIntents: options.startIntents && createStartIntents({ ...options, purchases }), ...more });
+    const built = [build()];
+    // The same router with other switches; relayAccess is present when a server has the payment relay.
+    fixture.useRouter = (switches, relay) => {
+      built.push(fixture.router = build({ config: { ...options.config, ...switches }, relayAccess: relay ? { mint: () => 'fixture' } : null }));
+    };
+    router.drainPurchasePolls = async drain => { for (const routes of built) await routes.drainPurchasePolls(drain); };
+    return router.use(built[0]);
   };
   const harness = await startHarness({ env, appOptions: { routerFactories: { portal } } });
   try {
@@ -576,7 +637,7 @@ async function compose(env, mounted) {
     };
     const here = new Set();
     walkRoutes(app.router, here);
-    const world = { consent, summary, verification, db: harness.app.db, ops, app, config, operation, result, protocol, identity, origin, tools, resources, call, request, refusal, here, mounted,
+    const world = { fixture, reached: new Set(), shapes: () => driveShapes(world), consent, summary, verification, db: harness.app.db, ops, app, config, operation, result, protocol, identity, origin, tools, resources, call, request, refusal, here, mounted,
       errors: () => errorAnswers(call, services.purchases, world.discovered), post: action => request(purchase + action), drive: () => drive(world, services, wallet, harness), close: () => harness.close() };
     return world;
   } catch (error) { await harness.close(); throw error; }
@@ -593,7 +654,7 @@ export async function worlds(run, names = ['ledger', 'default', 'intent', 'auto'
   };
   try {
     for (const name of names) {
-      const world = await compose(envs[name], mounted);
+      const world = Object.assign(await compose(envs[name], mounted), { name });
       try { await run(world); } finally { await world.close(); }
     }
     if (mounted.size) for (const { route } of SURFACES) {
