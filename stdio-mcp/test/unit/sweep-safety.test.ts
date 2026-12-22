@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { harness, readLedgerFile, ADDR_B } from '../helpers.js';
@@ -9,6 +9,7 @@ import { SpendCapError, SpendLedger } from '../../src/spend.js';
 const CAP_OS = 1_000_000n;
 const TODAY = '2026-10-05';
 const LOCK_AGE_MS = 120_000;
+const SERVER_ERROR_LIMIT = 800;
 
 type Row = Record<string, unknown>;
 
@@ -29,6 +30,39 @@ function assertDayTotalsHold(dir: string): void {
   for (const [day, sum] of sums) assert.ok(sum <= BigInt(f.days[day] ?? '0'), `reservations of ${day} exceed its total`);
 }
 
+function assertLockWarning(message: string): void {
+  assert.match(message, /locked by another process/);
+  assert.match(message, /ask the person running the server to check that no other process uses the state directory/);
+  assert.match(message, /remove the lock file themselves/);
+  assert.match(message, /do not delete it yourself/);
+  assert.doesNotMatch(message, /remove it if no other process is running/);
+}
+
+for (const [label, segment] of [['ASCII', 's'.repeat(100)], ['multibyte', '🌱'.repeat(50)]] as const) {
+  test(`the server error limit preserves the lock warning for a long ${label} state path`, (t) => {
+    const dir = join(stateDir(), ...Array<string>(9).fill(segment));
+    assert.ok(dir.length > SERVER_ERROR_LIMIT);
+    mkdirSync(dir, { recursive: true });
+    const lock = `${ledgerPath(dir)}.lock`;
+    writeFileSync(lock, 'held');
+    let now = 0;
+    t.mock.method(Date, 'now', () => (now += LOCK_AGE_MS));
+
+    assert.throws(() => ledgerAt(dir).reserve(parts(10n, 5n), 'x'), (err: unknown) => {
+      assert.ok(err instanceof SpendCapError);
+      // The server slices the message before adding its error prefix.
+      const visible = err.message.slice(0, SERVER_ERROR_LIMIT);
+      assertLockWarning(visible);
+      assert.match(visible, /spend-ledger\.json\.lock/);
+      assert.equal(visible, err.message);
+      assert.equal(Buffer.from(visible).toString('utf8'), visible, 'no character was split');
+      return true;
+    });
+    assert.equal(readFileSync(lock, 'utf8'), 'held');
+    assert.equal(existsSync(ledgerPath(dir)), false);
+  });
+}
+
 test('a live lock older than 30 seconds is refused, not removed', () => {
   const dir = stateDir();
   const lock = `${ledgerPath(dir)}.lock`;
@@ -37,13 +71,9 @@ test('a live lock older than 30 seconds is refused, not removed', () => {
   utimesSync(lock, old, old);
   assert.throws(() => ledgerAt(dir).reserve(parts(10n, 5n), 'x'), (err: unknown) => {
     assert.ok(err instanceof SpendCapError);
-    assert.match(err.message, /locked by another process/);
+    assertLockWarning(err.message);
     assert.ok(err.message.includes(lock), 'the message names the lock file');
-    assert.match(err.message, /ask the person running the server to check that no other process uses the state directory/);
     assert.ok(err.message.includes(`state directory ${dir} `), 'the message names the state directory');
-    assert.match(err.message, /remove the lock file themselves/);
-    assert.match(err.message, /do not delete it yourself/);
-    assert.doesNotMatch(err.message, /remove it if no other process is running/);
     return true;
   });
   assert.ok(existsSync(lock), 'the lock of a live process stays');
