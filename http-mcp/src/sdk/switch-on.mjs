@@ -29,6 +29,7 @@ import { claimForAddress } from '../wallet/demos-signature.mjs';
 import { PURPOSES } from '../wallet/challenges.mjs';
 import { createRelayAccess, handoffExpiry, RelayAccessError } from '../wallet/relay-access.mjs';
 import { createAgreementCreateDelivery } from '../portal/agreement-create-delivery.mjs';
+import { bindingDigestOf, createRecoveryReaders, createRecoveryRows, validRecoveryId } from './purchase-recovery.mjs';
 import { createStartIntents } from '../portal/start-intent.mjs';
 import { PURCHASE_SERVICE_ACTIVE, PURCHASE_SERVICE_PASSIVE, createPurchasesOff, readActivationSeams } from './activation-seams.mjs';
 import { loadParticipantEnrollment } from './participant-enrollment.mjs';
@@ -274,7 +275,7 @@ function buyerResolver({ ops, accounts, now }) {
  * only with a database error.
  */
 export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordinates, challenges, directory, chain, fetchImpl, now, logger, stopped, preflight,
-  purchaseClientNamespace = installedClient, preparedOwner = null, recorderNamespace = null, listingVerifierFactory = createListingVerifier }) {
+  held = new Map(), purchaseClientNamespace = installedClient, preparedOwner = null, recorderNamespace = null, listingVerifierFactory = createListingVerifier }) {
   // Both purchase factories compare each paid write's network fee with the ceiling, so the chain reader must read it.
   if (typeof chain?.getTransactionFees !== 'function') throw feeCeilingRequired('the chain reader does not read the network fee');
   const { feeCeilingOs, createPurchaseWalletBridge } = preflight;
@@ -340,6 +341,21 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
       return { binding, service: createPurchaseService({ ...shared, ...objects, protocol, stopped, feeCeilingOs }) };
     },
   });
+  const rows = createRecoveryRows({ db, now });
+  const digest = startupResult.ok && bindingDigestOf(startupResult.binding);
+  function currentBindingDigest() {
+    if (!startupResult.ok) throw refused();
+    return digest;
+  }
+  const reserveEffectIds = args => rows.reserve({ ...args, accounts, currentBindingDigest });
+  let beforeAdmittedEffect;
+  function installRecoveryGate(gate) {
+    if (beforeAdmittedEffect) throw new TypeError('recovery_gate_already_installed');
+    if (!gate || !Object.hasOwn(gate, 'beforeAdmittedEffect') || typeof gate.beforeAdmittedEffect !== 'function' || Reflect.ownKeys(gate).length !== 1) {
+      throw new TypeError('expected only beforeAdmittedEffect');
+    }
+    beforeAdmittedEffect = gate.beforeAdmittedEffect;
+  }
   const buyerFor = buyerResolver({ ops, accounts, now });
   const passive = createPurchasesOff();
   const facade = {};
@@ -347,14 +363,29 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
   for (const name of PURCHASE_SERVICE_ACTIVE) {
     facade[name] = async (args) => {
       if (!startupResult.ok) throw refused();
+      if (name !== 'prepare' && !validRecoveryId(args?.operationId)) {
+        throw new OperationError('invalid_request', 'a purchase id is required');
+      }
       const { accountId, wallet } = buyerFor(args);
+      if (name !== 'prepare') {
+        if (!beforeAdmittedEffect) throw new OperationError('recovery_gate_missing', 'purchase admission is not ready');
+        beforeAdmittedEffect({ operationId: args.operationId, accountId, wallet, effect: name });
+      }
       const service = await open(accountId, wallet);
       return service[name](args);
     };
   }
   const purchases = Object.freeze(facade);
-  const starts = createStartIntents({ purchases, accounts, chain, now });
-  const delivery = createAgreementCreateDelivery({ db, starts, gates: { purchasesOn: () => true, stopped, bindingCause: () => startupResult.failureCode }, now });
+  const starts = createStartIntents({ purchases, accounts, chain, now, reservedStartId: id => rows.get(id)?.start_id ?? null });
+  const delivery = createAgreementCreateDelivery({ db, starts, now, gates: {
+    purchasesOn: () => true, stopped, bindingCause: () => startupResult.failureCode,
+    recoveryHeld: id => held.has(id), followStart: rows.followStart,
+    deliveryIdFor(id) {
+      const row = rows.get(id);
+      if (!row) throw new OperationError('recovery_row_missing', 'delivery requires a purchase reservation');
+      return row.delivery_id;
+    },
+  } });
   const recorderFactory = readActivationSeams(undefined, { recorderNamespace }).evidenceRecorderFactory;
   // The admission the evidence recorder takes after a failed startup binding. The recorder checks only its shape. It
   // admits no purchase action: bindTp1Profile did not make its binding, so the wire's binding check refuses it, and its
@@ -444,6 +475,7 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
 
   let ports = null;
   return Object.freeze({
+    reserveEffectIds, installRecoveryGate, currentBindingDigest, ...createRecoveryReaders({ db, accounts }),
     startupResult, owner, listings, purchases, starts, delivery, relayAccess: createRelayAccess({ db, now }),
     bindingState: startupResult.ok ? { state: 'bound', recordId: TP1_APPROVED_IDENTITY_RECORD.recordId } : { state: 'refused', code: startupResult.failureCode },
     verifier: atStartup?.verifier ?? Object.freeze({ verify: async () => { throw refused(); } }),

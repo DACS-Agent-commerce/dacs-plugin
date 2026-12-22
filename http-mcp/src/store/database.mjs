@@ -109,6 +109,20 @@ const PLUGIN_SCHEMA = [
      body TEXT NOT NULL, created_at TEXT NOT NULL,
      PRIMARY KEY (delivery_id, seq)
    )`,
+  `CREATE TABLE IF NOT EXISTS purchase_session_recovery (
+     operation_id TEXT PRIMARY KEY REFERENCES operations(id),
+     account_id TEXT NOT NULL, wallet TEXT NOT NULL,
+     binding_generation TEXT NOT NULL, startup_binding_digest TEXT NOT NULL,
+     delivery_id TEXT NOT NULL, start_id TEXT NOT NULL,
+     state TEXT NOT NULL CHECK (state IN ('active','recovering','recovered','terminal')),
+     revision INTEGER NOT NULL CHECK (revision >= 1),
+     created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+   )`,
+  `CREATE TRIGGER IF NOT EXISTS purchase_session_recovery_fixed BEFORE UPDATE ON purchase_session_recovery
+     WHEN NEW.operation_id IS NOT OLD.operation_id OR NEW.account_id IS NOT OLD.account_id OR NEW.wallet IS NOT OLD.wallet
+       OR NEW.binding_generation IS NOT OLD.binding_generation OR NEW.startup_binding_digest IS NOT OLD.startup_binding_digest
+       OR NEW.delivery_id IS NOT OLD.delivery_id OR NEW.revision IS NOT OLD.revision + 1 OR OLD.state = 'terminal'
+     BEGIN SELECT RAISE(ABORT, 'purchase_session_recovery row is fixed'); END`,
 ];
 
 // Thrown when an existing app database does not hold exactly the schema this build creates.

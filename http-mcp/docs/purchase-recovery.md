@@ -1,0 +1,42 @@
+# Purchase readback after restart
+
+With SDK purchases on, the app reserves Start and Agreement CREATE delivery ids
+before the first action on an existing purchase. Preparing a purchase creates
+the operation without signing or sending. It does not reserve those ids.
+
+The app keeps one recovery row per admitted purchase in its database.
+It binds the account, wallet, wallet link challenge and startup binding.
+The binding covers the profile, approved record digest, endpoint and transport
+authority. Reconnecting to the same endpoint can change the connection id.
+The delivery id stays fixed. The Start id follows a successful delivery rebind.
+
+## What startup reads
+
+Startup holds every unfinished purchase before serving requests. It compares
+the saved context and ids, then reads local event summaries and the retained
+wallet journal lane. It never signs, sends, confirms or resumes the purchase.
+The log event `purchase_recovery_readback` describes local records only.
+Even a finished lane records only the presence of a receipt and an observation.
+
+An `active` row reserves the ids. A `recovering` row records the start of
+readback. A `recovered` row records its completion. Startup repeats readback
+for all three states. A `terminal` row is final and excluded from recovery.
+A paid purchase awaiting a countersignature still needs action. Settlement
+becomes final for recovery only after completion and buyer copy readback.
+A cancelled purchase stays eligible for readback because payment may arrive late.
+
+## Holds
+
+A held purchase remains read-back-only. There is no automatic or operator release.
+Actions refuse with `recovery_held`. Its cause can be `recovery_readback_only`,
+`recovery_row_missing`, a startup binding failure, or a readback refusal.
+Changed details give `recovery_account_changed`, `recovery_wallet_changed`,
+`recovery_generation_changed`, `recovery_ids_changed` or `recovery_binding_changed`.
+A journal failure gives `recovery_readback_failed`. A stale revision gives
+`recovery_conflict`. Before gate installation, actions refuse with `recovery_gate_missing`.
+
+After a restart, a purchase waiting for a payment result never resolves by itself.
+Its retained payment record blocks every new purchase from the same wallet, and a transfer that landed remains unverified.
+Waiting for expiry does not release it. This applies to `payment_handoff`,
+`broadcast_reported` and `payment_uncertain`. A new purchase from that wallet
+fails with `unresolved_payment`, including after another restart.

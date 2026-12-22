@@ -498,3 +498,15 @@ test('purchase_commit_lost_response_reuses_handoff', (t) => {
   assert.throws(() => restarted.coordinates.save({ operationId: lost.operation.id, ...COORDINATES }), isUniqueViolation);
   assert.equal(restarted.db.prepare('SELECT COUNT(*) AS n FROM write_coordinates').get().n, 1);
 });
+
+test("a new data file has the recovery table and an existing version 3 file without it is refused purchase_state_schema_mismatch", t => {
+  const path = tempPath(t), db = openDatabase(path);
+  assert.equal(db.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get().value, '3');
+  assert.deepEqual(db.prepare('SELECT * FROM purchase_session_recovery').all(), []);
+  db.exec('DROP TABLE purchase_session_recovery');
+  db.close();
+  const before = fileState(path);
+  assert.throws(() => openDatabase(path), error => error.code === 'purchase_state_schema_mismatch'
+    && error.message.includes('purchase_session_recovery is missing'));
+  assert.deepEqual(fileState(path), before);
+});

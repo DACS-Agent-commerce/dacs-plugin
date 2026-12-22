@@ -77,10 +77,17 @@ export const loadedOn = () => (config) => loadConfig({ DACS_PUBLIC_ORIGIN: confi
 // Capture each call separately. A later call cannot offset an extra read or
 // undo a write and leave the test looking unchanged.
 export function observePurchases(h, node, origins, count) {
-  const rows = databaseRows(h.app.db);
+  let rows = databaseRows(h.app.db);
   if (count !== undefined) assert.equal(JSON.parse(rows).reduce((n, [, entries]) => n + entries.length, 0), count);
   let reads = node.reads.length, sent = origins.length;
-  return expectedReads => {
+  return (expectedReads, reservedId) => {
+    if (reservedId) {
+      const expected = JSON.parse(rows);
+      const reservation = recoveryRow(h, reservedId);
+      assert.deepEqual([reservation.state, reservation.revision], ['active', 1]);
+      expected.find(([name]) => name === 'purchase_session_recovery')[1].push(reservation);
+      rows = JSON.stringify(expected);
+    }
     assert.equal(databaseRows(h.app.db), rows);
     assert.deepEqual(node.reads.slice(reads), Array(expectedReads).fill('getBlockByNumber'));
     const requests = origins.slice(sent);
@@ -150,3 +157,70 @@ export async function postJson(h, path, body, headers = {}) {
 /** prepare's arguments for `user`'s account and a fixture listing. */
 export const prepareArgs = (h, user, idempotencyKey = 'switch-on') => ({ accountId: accountOf(h, user), listingId: 'fixture-report', version: 1,
   seller: user.wallet.claim, idempotencyKey });
+
+/** Reads the saved reservation or returns undefined before the first admission. */
+export function recoveryRow(h, operationId) {
+  return h.app.db.prepare('SELECT * FROM purchase_session_recovery WHERE operation_id = ?').get(operationId);
+}
+
+/** Snapshots all app records except the separately checked recovery rows. */
+export function outsideRecovery(h) {
+  return JSON.parse(databaseRows(h.app.db)).filter(([name]) => name !== 'purchase_session_recovery');
+}
+
+/** Observes the installed client's entry and outcome without changing its arguments or result. */
+export async function recoveryWorld(t, actions = ['prepareHandoff'], settings = {}, listingVerifierFactory) {
+  const installed = await import('@kynesyslabs/dacs-client');
+  const entries = [];
+  const purchaseClientNamespace = { ...installed, createPurchaseService(options) {
+    const service = installed.createPurchaseService(options);
+    const observed = { ...service };
+    for (const action of actions) observed[action] = async args => {
+      const entry = { action, args, row: args.operationId && recoveryRow(h, args.operationId) };
+      entries.push(entry);
+      try { return entry.value = await service[action](args); }
+      catch (error) { entry.error = error; throw error; }
+    };
+    return observed;
+  } };
+  const { linkedUser } = await import('./flows.mjs');
+  const { h, node, origins } = await switchOnHarness(t, { settings, appOptions: { purchaseClientNamespace, listingVerifierFactory } });
+  const user = await linkedUser(h);
+  const signatures = t.mock.method(user.wallet, 'signHex').mock;
+  const accountId = accountOf(h, user), wallet = user.wallet.address;
+  const seed = (key = 'seeded', handoffExpiresAt) => {
+    const { id, token } = seedHandoffPurchase(h, { accountId, wallet, key, handoffExpiresAt });
+    return { operationId: id, token };
+  };
+  const reserve = ({ operationId }) => h.app.services.switchOn.reserveEffectIds({ operationId, accountId, wallet, effect: 'prepareHandoff' });
+  const effects = () => ({ signatures: signatures.callCount(), nodeWrites: node.reads.filter(name => /write|send|broadcast|confirm/i.test(name)),
+    sellerRequests: origins.filter(origin => ![NODE_ORIGIN, h.chain.url, h.directory.url].includes(origin)) });
+  return { h, user, accountId, wallet, entries, seed, reserve, effects, node, origins };
+}
+
+/** Seeds a signing operation and returns the request to use with the real delivery factory. */
+export async function signingPurchase({ h, seed, wallet }) {
+  const { deliveryWorld } = await import('./create-delivery-world.mjs');
+  const fixture = deliveryWorld();
+  const args = seed(), chainIdentity = TP1_APPROVED_IDENTITY_RECORD.chainIdentity;
+  const { terms, state } = fixture.load();
+  const request = { ...fixture.request, owner: 'did:demos:agent:' + wallet.slice(2), transaction: { content: { chainIdentity } } };
+  fixture.close();
+  h.app.db.prepare(`UPDATE operations SET status = 'agreement_pending', job_id = ?, state = ?,
+    terms = json_set(terms, '$.network', ?) WHERE id = ?`).run(request.jobId, JSON.stringify(state), terms.network, args.operationId);
+  const send = () => h.app.services.switchOn.delivery.walletFactoryFor(args.operationId)().request({ method: 'sendTransaction', params: [request] });
+  return { args, send };
+}
+
+/** Supplies a verified listing to the real client when testing payment admission independently of rail resolution. */
+export function verifiedListing() {
+  return { verify: async ({ seller }) => ({ transactable: true, payee: '0x' + seller.slice(-64), contentHash: 'ab'.repeat(32),
+    anchor: 'fixture', price: { amount: '1', amountOs: '1000000000' } }) };
+}
+
+/** Returns fresh-key prepare calls from a buyer to a different fixture wallet. */
+export async function verifiedPrepare({ h, user }, purchases = null) {
+  const { createEphemeralWallet } = await import('../fixtures/wallet.mjs');
+  const seller = createEphemeralWallet();
+  return key => (purchases ?? h.app.services.purchases).prepare({ ...prepareArgs(h, user, key), seller: seller.claim });
+}

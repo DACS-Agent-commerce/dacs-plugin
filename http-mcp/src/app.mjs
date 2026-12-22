@@ -45,6 +45,7 @@ import { createChallengeService } from './wallet/challenges.mjs';
 import { createOperationStore } from './operations.mjs';
 import { createDemosChainReader } from './sdk/chain-reader.mjs';
 import { createPurchasesOff, LISTING_VERIFICATION_OFF } from './sdk/activation-seams.mjs';
+import { createRecoveryGate, createRecoveryRows, recoverAtStartup, watchClosings } from './sdk/purchase-recovery.mjs';
 import { composeSdkPurchasesOn, preflightSwitchOn, releasePreparedOwner } from './sdk/switch-on.mjs';
 import { createStopFileCheckSync } from './stop-file.mjs';
 import { createAgreementCreateRouter } from './portal/agreement-create-routes.mjs';
@@ -149,10 +150,28 @@ async function assembleApp(options) {
     : null;
   const chain = config.chain ? createDemosChainReader({ ...config.chain, fetchImpl, chainReads }) : null;
   // The CREATE delivery's write stop reads the KILL file at each call.
+  const held = new Map();
   const sdk = config.sdkPurchases === 'on'
-    ? await composeSdkPurchasesOn({ config, db, accounts, ops, coordinates, challenges, directory, chain, fetchImpl, now, logger, preparedOwner, recorderNamespace,
+    ? await composeSdkPurchasesOn({ held, config, db, accounts, ops, coordinates, challenges, directory, chain, fetchImpl, now, logger, preparedOwner, recorderNamespace,
       listingVerifierFactory, stopped: createStopFileCheckSync({ dataDir: config.dataDir, logger }), preflight, purchaseClientNamespace })
     : null;
+  let clientJournal = null, clientJournalOpens = 0, stopWatching;
+  if (sdk) {
+    try {
+      clientJournalOpens++;
+      clientJournal = openClientJournal({ config, db });
+      await recoverAtStartup({ descriptor: sdk, journal: clientJournal, db, held, logger, now });
+      sdk.installRecoveryGate({ beforeAdmittedEffect: createRecoveryGate({ descriptor: sdk, held }) });
+      stopWatching = watchClosings({ ops, rows: createRecoveryRows({ db, now }), logger });
+    } catch (error) {
+      const failures = [error];
+      try { await sdk.close(); } catch (failure) { failures.push(failure); }
+      clientJournal?.close();
+      db.close();
+      if (failures.length > 1) throw new AggregateError(failures, 'startup recovery cleanup failed');
+      throw error;
+    }
+  }
   const verifier = sdk?.verifier ?? LISTING_VERIFICATION_OFF;
   const purchases = sdk?.purchases ?? createPurchasesOff();
   const intents = config.intentApproval === 'on';
@@ -278,9 +297,9 @@ async function assembleApp(options) {
     app.use('/oauth', (req, res) => authServer.callback(req, res));
   }
 
-  let clientJournal = null, clientJournalOpens = 0, purgeTimer, routeInputs, portalRouter, tp1Relay = null;
+  let purgeTimer, routeInputs, portalRouter, tp1Relay = null;
   try {
-    if (sdk || db.prepare('SELECT 1 FROM agreement_create_deliveries LIMIT 1').get()) {
+    if (!sdk && db.prepare('SELECT 1 FROM agreement_create_deliveries LIMIT 1').get()) {
       clientJournalOpens++;
       clientJournal = openClientJournal({ config, db });
     }
@@ -348,6 +367,7 @@ async function assembleApp(options) {
   purgeTimer.unref();
 
   async function close() {
+    stopWatching?.();
     clearInterval(purgeTimer);
     // Let in-flight portal rechecks finish before their dependencies close,
     // but never for longer than the bound: a hung seller call must not hold

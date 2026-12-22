@@ -10,7 +10,7 @@ import { deliveryWorld, installedProtocol } from './helpers/create-delivery-worl
 import { databaseRows } from './helpers/database-rows.mjs';
 import { linkedUser } from './helpers/flows.mjs';
 import { openHeldTransport } from './helpers/relay-world.mjs';
-import { NODE_ORIGIN, accountOf, seedHandoffPurchase, switchOnHarness, tp1Node } from './helpers/switch-on-world.mjs';
+import { NODE_ORIGIN, outsideRecovery, recoveryRow, accountOf, seedHandoffPurchase, switchOnHarness, tp1Node } from './helpers/switch-on-world.mjs';
 
 const OS_PER_DEM = 10n ** 9n;
 const ceilingDem = BigInt(PAID_WRITE_FEE_CEILING_OS) / OS_PER_DEM;
@@ -72,14 +72,14 @@ test('with the switch on, a payment handoff for an item priced above the fee cei
   }
 });
 
-test('with the switch on, a network fee above the fee ceiling refuses the payment handoff with write-fee-cap before any send, row or history entry', async t => {
+test('with the switch on, a network fee above the fee ceiling refuses the payment handoff with write-fee-cap before any send, payment row or history entry', async t => {
   const node = tp1Node({ fees: feesFor(ceilingDem + 1n) });
   const { h, origins } = await switchOnHarness(t, { node });
   const request = approvedHandoff(h, await linkedUser(h), 'over-limit');
   const { clientJournal, ops, purchases, switchOn } = h.app.services;
   const { journal } = switchOn.createSwitchOnEvidencePorts({ journal: clientJournal });
   assert.equal(journal, clientJournal);
-  const rows = databaseRows(h.app.db), history = ops.history(request.operationId);
+  const rows = outsideRecovery(h), history = ops.history(request.operationId);
   const entries = await journal.entries();
   // Unchanged entries alone would miss a read or a write of the same value.
   const calls = ['get', 'put', 'entries', 'withWalletLock', 'close'].map(name => [name, t.mock.method(journal, name).mock]);
@@ -93,7 +93,9 @@ test('with the switch on, a network fee above the fee ceiling refuses the paymen
   assert.deepEqual(node.reads.filter(name => name !== 'getBlockByNumber'), ['getNetworkParameters']);
   const allowed = [NODE_ORIGIN, new URL(h.chain.url).origin, new URL(h.directory.url).origin];
   assert.ok(origins.every(origin => allowed.includes(origin)));
-  assert.equal(databaseRows(h.app.db), rows);
+  assert.deepEqual(outsideRecovery(h), rows);
+  const reservation = recoveryRow(h, request.operationId);
+  assert.deepEqual([reservation.state, reservation.revision], ['active', 1]);
   assert.deepEqual(ops.history(request.operationId), history);
   assert.deepEqual(await clientJournal.entries(), entries);
   assert.equal(ops.getByHandoff(request.operationId, request.token).status, 'approved');
