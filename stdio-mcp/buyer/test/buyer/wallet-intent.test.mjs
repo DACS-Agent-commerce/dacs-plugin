@@ -1,5 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
+import {createHash} from 'node:crypto';
 import {canonicalize, contentHash, sha256Hex} from '@kynesyslabs/dacs/canonical';
 import {buildStorageProgramCreatePayload, storageFeeOs} from '../../../dist/storage_tx.js';
 import {makeIntent} from './wallet-worker.mjs';
@@ -53,6 +54,13 @@ test('captureIntent accepts the unchanged approved anchor and refuses each chang
     {...transport, networkBinding: {}}, {...transport, networkBinding: {chainIdentity: 'x'.repeat(64)}}])
     assert.throws(() => captureIntent(intent, invalid), refused);
   assert.throws(() => captureIntent({get writes() { throw Error('intent cloned first'); }}), refused);
+
+  // A top bit in one signed character, or a list holding the payee, is not the approved value.
+  const identity = Buffer.from(intent.writes[1].bytes, 'hex');
+  identity[identity.length - 1] |= 0x80;
+  const highBit = structuredClone(intent);
+  Object.assign(highBit.writes[1], {bytes: identity.toString('hex'), messageHash: createHash('sha256').update(identity).digest('hex')});
+  for (const changed of [highBit, {...intent, payee: [intent.payee]}]) assert.throws(() => captureIntent(changed, transport), refused);
 
   function check(patch) {
     const changed = structuredClone(intent);

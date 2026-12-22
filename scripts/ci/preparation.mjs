@@ -100,7 +100,7 @@ async function createRunDirectory(runDir, repo) {
 }
 
 /** Validates the metadata-change list and returns it sorted by path bytes. Throws preparation-mismatch for a malformed, repeated or dist item. */
-function checkMetadataChanges(changes) {
+export function checkMetadataChanges(changes) {
   if (!Array.isArray(changes)) throw mismatch('metadata changes must be an array');
   const paths = new Set();
   for (const change of changes) {
@@ -511,8 +511,8 @@ function validArchive(item) {
     && typeof item.archiveSha512 === 'string' && /^[0-9a-f]{128}$/.test(item.archiveSha512);
 }
 
-// Check the saved shape and its own list order before comparing any installation.
-function checkSavedRecord(record) {
+/** Checks a saved record's exact shape, its list order and its identity, without reading any prepared file. Throws preparation-mismatch. */
+export function checkSavedRecord(record) {
   const keys = 'archives,candidatePreparation,complete,generated,installations,mode,parser,plugin,preparationIdentity,runtime,schemaVersion,source,target';
   if (!hasExactKeys(record, keys)) throw mismatch('incomplete or unexpected preparation fields');
   const { target, plugin, mode, runtime, source, candidatePreparation, archives, installations, parser, generated } = record;

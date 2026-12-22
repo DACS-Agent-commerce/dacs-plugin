@@ -255,7 +255,7 @@ async function provider(open, resume) {
     assert.equal(body.split(guard).length, 2);
     body = body.replace(guard, '');
   }
-  body = body.replaceAll("from './", "from '" + assets.href);
+  body = body.replaceAll("from './", "from '" + assets.href).replaceAll("from '../", "from '" + new URL('../', assets).href);
   return import('data:text/javascript;base64,' + Buffer.from(body).toString('base64'));
 }
 
@@ -271,7 +271,7 @@ async function agreement(buyer, binding) {
   const message = 'dacs-payee-bound-agreement:v1:' + digest(canonicalValue(artifact));
   artifact.signatures = await Promise.all([buyer, seller].map(async (wallet, i) => ({
     party: parties[i].primaryClaim, algorithm: 'ed25519',
-    value: Buffer.from((await wallet.signMessage(message)).data.replace(/^0x/, ''), 'hex').toString('base64url'),
+    value: Buffer.from((await wallet.signMessage(message, { algorithm: 'ed25519', raw: true })).data.replace(/^0x/, ''), 'hex').toString('base64url'),
   })));
   const request = anchorRequest(buyer.getAddress(), binding.network, { artifact, artifactKind: 'Agreement', logicalAddress: 'dacs3:agreement:' + artifact.jobId });
   request.kind = 'devnet-agreement-storage-create';
@@ -296,16 +296,16 @@ async function wallet(t, kind, { open = true, resume = false, profile = 'testnet
   const request = simulated ? anchorRequest(address, network) : create ? await agreement(buyer, binding) : payment(address);
   const lane = JSON.stringify(create ? [kind, 'purchase'] : [kind, 'purchase', 1]);
   const journal = memoryAnchorJournal(), nonceLane = JSON.stringify([network, binding.chainIdentity, address]);
-  const w = { binding, request, journal, lane, nonceLane, events: [], prompts: [], inputs: [], confirms: [], reads: 0,
+  const w = { binding, request, journal, lane, nonceLane, events: [], prompts: [], inputs: [], confirms: [], reads: 0, heights: 0, height: 41,
     indexedDB: createFakeIndexedDb(), fee: { networkFee: 2, rpcFee: 3 },
-    network: { chainId: 7, simulated, chainIdentity: binding.chainIdentity, forks: { osDenomination: { activated: true }, signatureDomain: { activated: false } } } };
+    network: { chainId: 7, simulated, chainIdentity: binding.chainIdentity, forks: { osDenomination: { activated: true, activationHeight: 0 }, signatureDomain: { activated: false } } } };
   w.rows = () => w.indexedDB.committedRecords(lane);
   const fetch = t.mock.method(globalThis, 'fetch', async (url, init) => {
     if (url === '/portal/api/stop-state') return Response.json({ stopped: Boolean(w.stopped) });
     if (String(url) === pin.authorityUrl) {
       w.reads++;
       w.onRead?.(w.reads);
-      return Response.json(authority(w.changed ? { network: 'changed' } : {}));
+      return Response.json(authority(w.changed ? { network: 'changed' } : w.genesis ? { chainIdentity: w.genesis } : {}));
     }
     assert.equal(String(url), pin.bindingUrl);
     const { phase } = JSON.parse(init.body);
@@ -328,6 +328,12 @@ async function wallet(t, kind, { open = true, resume = false, profile = 'testnet
     async nodeCall(name) {
       if (name === 'getAddressNonce') return w.nonce ?? 0;
       if (name === 'getNetworkParameters') return w.fee;
+      if (name === 'getLastBlockNumber') {
+        // The SDK reads the height while it signs, never between a confirmation and its broadcast.
+        assert.ok(w.events.lastIndexOf('sign') > w.events.lastIndexOf('confirm'));
+        w.heights++;
+        return w.height;
+      }
       assert.equal(name, 'getNetworkInfo');
       w.events.push('network');
       return structuredClone(w.network);
@@ -351,7 +357,7 @@ async function wallet(t, kind, { open = true, resume = false, profile = 'testnet
     async broadcast(validity) {
       w.events.push('send');
       w.sent = validity.response.data.transaction;
-      return w.lost ? null : { result: 200 };
+      return w.lost ? null : { result: w.nodeAnswer ?? 200 };
     }
   }
   w.reload = async () => {
@@ -558,6 +564,76 @@ test('a lost lease release cannot replace the payment result or cause a retry', 
   assert.equal(w.confirms.length, 1);
 });
 
+const savesOutcome = rows => /^broadcast-(acknowledged|unknown)$/.test(rows[0]?.kind);
+// The answer names the transaction that was signed and sent, and nothing is signed, sent or asked twice.
+function checkSentOnce(w, result, code, message) {
+  assert.equal(result.success, false);
+  assert.deepEqual(result.data, { hash: w.signed.hash, nonce: 1 });
+  assert.equal(result.error.code, code);
+  assert.match(result.error.message, message);
+  assert.deepEqual([w.inputs.length, w.prompts.length, w.events.filter(e => e === 'send').length], [1, 1, 1]);
+}
+
+for (const kind of ['pay', 'create']) {
+  for (const [answer, code, message] of [['accepted', 'outcome_unknown', /may or may not have reached the node/],
+    ['lost', 'outcome_unknown', /may or may not have reached the node/], ['refused', 'outcome_unknown', /may or may not have reached the node/]]) {
+    test(`${kind}: a failed save after the broadcast was ${answer} answers ${code} with the hash and nonce`, async (t) => {
+      const w = await wallet(t, kind);
+      w.lost = answer === 'lost';
+      if (answer === 'refused') w.nodeAnswer = 400;
+      w.indexedDB.abortAt(savesOutcome, Error('the disk is full'));
+      checkSentOnce(w, await w.send(), code, message);
+      assert.equal(w.rows().at(-1).kind, 'broadcast-started');
+      assert.equal(w.journal.get(w.nonceLane)?.stage, kind === 'pay' ? undefined : answer === 'accepted' ? 'broadcast-accepted' : 'broadcast-started');
+    });
+  }
+
+  test(`${kind}: a failed save before the broadcast keeps the refusal and sends nothing`, async (t) => {
+    for (const stage of ['signed', 'confirm-started', 'confirm-acknowledged', 'broadcast-started']) {
+      const w = await wallet(t, kind);
+      w.indexedDB.abortAt(rows => rows[0]?.kind === stage, Error('the disk is full'));
+      assert.deepEqual(await w.send(), { success: false, data: null, error: { code: 'eb_persist_failed', message: 'The wallet refused this request.' } }, stage);
+      assert.equal(w.sent, undefined);
+      w.restore();
+    }
+  });
+
+  test(`${kind}: a wallet closed between send and save reports the saved transaction and never asks, signs or sends again`, async (t) => {
+    const w = await wallet(t, kind), closed = Promise.withResolvers();
+    w.indexedDB.cutAt(rows => savesOutcome(rows) && (closed.resolve(), true), 'before');
+    await Promise.race([closed.promise, w.send()]);
+    // A new process holds none of the old one's journal locks.
+    w.journal = memoryAnchorJournal(w.journal.snapshot());
+    const records = w.rows(), journal = w.journal.snapshot();
+    assert.equal(records.at(-1).kind, 'broadcast-started');
+    // Once the sent transaction is included, the node reports the next nonce.
+    for (const nonce of [0, 1]) {
+      await w.reload();
+      w.nonce = nonce;
+      checkSentOnce(w, await w.send(), 'outcome_unknown', /may or may not have reached the node/);
+      assert.deepEqual([w.rows(), w.journal.snapshot()], [records, journal]);
+    }
+  });
+}
+
+test('a journal lock lost after the CREATE was sent answers an unknown outcome', async (t) => {
+  const w = await wallet(t, 'create'), { withWalletLock } = w.journal;
+  w.journal.withWalletLock = async (...args) => { await withWalletLock(...args); throw Error('lock lost'); };
+  checkSentOnce(w, await w.send(), 'outcome_unknown', /may or may not have reached the node/);
+});
+
+test('a node refusal after the send is an unknown outcome, also after a reload', async (t) => {
+  for (const kind of ['pay', 'create']) for (const status of [400, 408, 429, 499]) {
+    const w = await wallet(t, kind);
+    w.nodeAnswer = status;
+    checkSentOnce(w, await w.send(), 'outcome_unknown', /may or may not have reached the node/);
+    assert.equal(w.rows().at(-1).kind, 'broadcast-unknown');
+    await w.reload();
+    checkSentOnce(w, await w.send(), 'outcome_unknown', /may or may not have reached the node/);
+    w.restore();
+  }
+});
+
 test('the wallet refuses a changed binding, stale nonce or changed fee before asking the SDK to sign', async (t) => {
   for (const kind of ['create', 'pay']) for (const change of ['binding', 'nonce', 'fee']) {
     const w = await wallet(t, kind);
@@ -684,6 +760,55 @@ test('only an explicit node fork answer can authorize the runtime transaction by
       checkStages(w, result);
       assert.deepEqual(w.inputs, [(variant === 'active' ? 'demos-tx:v1:7:' : '') + w.signed.hash]);
     } else assert.deepEqual(w.inputs, []);
+    w.restore();
+  }
+});
+
+test('a node that does not answer the block height gets no signature', async (t) => {
+  for (const kind of ['pay', 'create']) for (const height of [undefined, null, -1, 1.5, '41', Number.MAX_SAFE_INTEGER + 1, { result: 500 }]) {
+    const w = await wallet(t, kind);
+    w.height = height;
+    const result = await w.send();
+    assert.equal(result.error?.code, 'sdk_error', kind + ' ' + JSON.stringify(height));
+    assert.ok(w.events.includes('sign'));
+    assert.equal(w.heights, 1);
+    assert.deepEqual([w.inputs, w.rows(), w.confirms, w.sent], [[], [], [], undefined]);
+    w.height = 41;
+    assert.equal((await w.send()).success, true, 'the same request is signed once the node answers');
+    assert.equal(w.signed.content.reference_block, 41);
+    w.restore();
+  }
+});
+
+test('the unit of the signed amounts is bound to the signed block height', async (t) => {
+  const missing = Symbol('missing');
+  for (const kind of ['pay', 'create']) {
+    for (const activation of [missing, undefined, null, -1, 1.5, '0', Number.MAX_SAFE_INTEGER + 1, {}, 42]) {
+      const w = await wallet(t, kind), fork = w.network.forks.osDenomination;
+      if (activation === missing) delete fork.activationHeight; else fork.activationHeight = activation;
+      const result = await w.send();
+      assert.equal(result.error?.code, 'eb_inner_content_mismatch', kind + ' ' + String(activation));
+      assert.equal(w.tx.content.reference_block, 41);
+      assert.deepEqual([w.inputs, w.rows(), w.confirms, w.sent], [[], [], [], undefined]);
+      w.restore();
+    }
+    for (const [height, activation] of [[0, 0], [41, 0], [41, 40], [41, 41]]) {
+      const w = await wallet(t, kind);
+      w.height = height;
+      w.network.forks.osDenomination.activationHeight = activation;
+      checkStages(w, await w.send());
+      assert.equal(w.signed.content.reference_block, height);
+      w.restore();
+    }
+  }
+});
+
+test('another genesis with the same chain number and a valid activation height gets no signature', async (t) => {
+  for (const kind of ['pay', 'create']) {
+    const w = await wallet(t, kind);
+    w.genesis = 'e'.repeat(64);
+    assert.equal((await w.send()).error?.code, 'tp1_identity_unapproved');
+    assert.deepEqual([w.network.chainId, w.inputs, w.rows(), w.confirms, w.sent], [7, [], [], [], undefined]);
     w.restore();
   }
 });

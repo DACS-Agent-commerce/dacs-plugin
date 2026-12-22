@@ -64,7 +64,7 @@ export function captureIntent(intent, transport) {
     || !Number.isSafeInteger(l.version) || l.version<=0 || typeof l.contentHash!=='string' || !HEX64.test(l.contentHash)
     || typeof l.seller!=='string' || !SELLER.test(l.seller) || typeof l.anchorLocator!=='string' || l.anchorLocator.length===0 || l.anchorLocator.length>512) bad();
   if(v.network!=='demos-testnet' || v.rail!=='pay-dem' || v.price?.kind!=='fixed' || v.price.currency!=='DEM'
-    || typeof v.price.amount!=='string' || !PAYEE.test(v.payee) || v.feeCeiling!==FEE_CEILING_DEM || !Number.isSafeInteger(v.expiresAt)) bad();
+    || typeof v.price.amount!=='string' || typeof v.payee!=='string' || !PAYEE.test(v.payee) || v.feeCeiling!==FEE_CEILING_DEM || !Number.isSafeInteger(v.expiresAt)) bad();
   let amount; try { amount=demToOs(v.price.amount); } catch { bad(); }
   if(amount<=0n || amount>MAX_PRICE_OS) bad();
   if(!Array.isArray(v.writes) || v.writes.length!==4) bad();
@@ -79,7 +79,7 @@ export function captureIntent(intent, transport) {
   if(i?.kind!=='identity-presentation' || typeof i.messageHash!=='string' || !HEX64.test(i.messageHash)) bad();
   const presentationBytes=hexBytes(i);
   if(sha256hex(presentationBytes)!==i.messageHash || !presentationBytes.equals(Buffer.concat([Buffer.from(PRESENTATION_DOMAIN,'utf8'),presentationBytes.subarray(Buffer.byteLength(PRESENTATION_DOMAIN))]))
-    || presentationBytes.length!==Buffer.byteLength(PRESENTATION_DOMAIN)+64 || !HEX64.test(presentationBytes.subarray(Buffer.byteLength(PRESENTATION_DOMAIN)).toString('ascii'))) bad();
+    || presentationBytes.length!==Buffer.byteLength(PRESENTATION_DOMAIN)+64 || !HEX64.test(presentationBytes.subarray(Buffer.byteLength(PRESENTATION_DOMAIN)).toString('latin1'))) bad();
   if(a?.kind!=='agreement-signature' || typeof a.agreementHash!=='string' || !HEX64.test(a.agreementHash)
     || (a.separator!==undefined && !AGREEMENT_SEPARATORS.includes(a.separator))) bad();
   const separator=a.separator ?? AGREEMENT_SEPARATORS[0];

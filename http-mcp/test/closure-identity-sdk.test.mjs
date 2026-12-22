@@ -1,6 +1,6 @@
 // Closure (identity recovery) with the REAL pinned embedded wallet: the actual
 // public/portal/embedded-wallet/sdk-provider.mjs session over the installed
-// upstream @kynesyslabs/demosdk 4.0.20 (wallet-build/), through the plugin's
+// upstream @kynesyslabs/demosdk 4.0.34 (wallet-build/), through the plugin's
 // same-origin relay to a SIMULATED loopback node that records every call.
 // It shows which wallet answers happen before any broadcast (the node log has
 // no broadcastTx), that the server then closes the action instead of
@@ -41,7 +41,7 @@ registerHooks({
 
 async function loadSdk() {
   const require = createRequire(new URL('package.json', buildDir));
-  assert.equal(JSON.parse(readFileSync(new URL('package.json', sdkDir), 'utf8')).version, '4.0.20');
+  assert.equal(JSON.parse(readFileSync(new URL('package.json', sdkDir), 'utf8')).version, '4.0.34');
   const { Demos } = await import(pathToFileURL(require.resolve('@kynesyslabs/demosdk/websdk')).href);
   const { Identities } = await import(new URL('build/abstraction/Identities.js', sdkDir).href);
   const { validateMnemonic: bip39Validate } = await import(pathToFileURL(require.resolve('@scure/bip39')).href);
@@ -221,7 +221,7 @@ test('a declined approval [sdk-real] is still rejected_before_send', { skip: SDK
 test('ambiguous broadcast answers [sdk-real] stay unknown, keep the wallet blocked, and are never retried; a write that did land is settled by readback', { skip: SDK_BLOCKED }, async () => {
   const cases = [
     ['lost connection before the node applied it', 'broadcastDropBeforeApply', 'outcome_unknown', 'readback_pending'],
-    ['node refused the broadcast', 'broadcastRefuse', 'broadcast_rejected', 'readback_pending'],
+    ['node refused the broadcast', 'broadcastRefuse', 'outcome_unknown', 'readback_pending'],
     ['node applied it, answer lost', 'broadcastDropAfterApply', 'outcome_unknown', 'association_observed'],
   ];
   for (const [label, fault, code, status] of cases) {
