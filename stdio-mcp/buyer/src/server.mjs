@@ -14,10 +14,16 @@ const purchaseView = z.object({
 const fields = Object.keys(coordinates.shape);
 const problems = new Set(['extra', ...fields.flatMap(name => [name + ':missing', name + ':wrong', name + ':extra'])]);
 
+class MissingCoordinates extends Error {
+  constructor(missing) {
+    super('listing_coordinates_required');
+    this.fields = missing;
+  }
+}
+
 function coordinateRefusal(error) {
-  if (error?.message === 'listing_coordinates_required') {
-    const missing = fields.filter(name => error.fields?.includes(name));
-    return { error: 'listing_coordinates_required', message: 'Missing ' + missing.join(', ') };
+  if (error instanceof MissingCoordinates) {
+    return { error: 'listing_coordinates_required', message: 'Missing ' + error.fields.join(', ') };
   }
   if (error?.message === 'invalid_listing_coordinates' && Array.isArray(error.fields)) {
     const safe = new Set(error.fields.filter(problem => problems.has(problem)));
@@ -42,7 +48,7 @@ export function createBuyerServer(deps) {
   }, toolHandler(async ({ listingId, version, seller }) => {
     const coords = { listingId, version, seller };
     const missing = fields.filter(name => coords[name] === undefined);
-    if (missing.length) throw Object.assign(Error('listing_coordinates_required'), { fields: missing });
+    if (missing.length) throw new MissingCoordinates(missing);
     return purchaseView.parse(await buyer.buy(coords));
   }, coordinateRefusal));
 

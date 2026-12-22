@@ -52,12 +52,12 @@ test('buy and status handlers pass the agreed arguments to the buyer and return 
   const calls = [];
   let refusal;
   const view = { purchaseId, status: 'pending', outcome: null };
-  function record(...args) {
-    calls.push(args);
+  function record(method, ...args) {
+    calls.push([method, ...args]);
     if (refusal) throw Error(refusal);
     return { ...view, url: link, sellerText: 'private' };
   }
-  const call = await tools(t, { buyer: { buy: record, status: record } });
+  const call = await tools(t, { buyer: { buy: record.bind(null, 'buy'), status: record.bind(null, 'status') } });
   expectResult(await call('dacs_buy', coords), view);
   view.outcome = 'refused';
   expectResult(await call('dacs_purchase_status', { purchaseId }), view);
@@ -67,7 +67,7 @@ test('buy and status handlers pass the agreed arguments to the buyer and return 
   for (const args of [{}, { purchaseId: '' }, { purchaseId, request: 'custom' }]) {
     assert.equal((await call('dacs_purchase_status', args)).isError, true);
   }
-  assert.deepEqual(calls, [[coords], [purchaseId]]);
+  assert.deepEqual(calls, [['buy', coords], ['status', purchaseId]]);
   for (refusal of ['funded_purchase_unavailable', 'approval_expiry_invalid', 'directory_origin_required',
     'testnet_admission_refused', 'approval_terminal_unavailable']) {
     expectResult(await call('dacs_buy', coords), { error: refusal }, true);
@@ -102,7 +102,7 @@ test('unknown buyer errors map to buyer_operation_refused without raw text or ap
   let message;
   const fail = async () => { throw Error(message); };
   const call = await tools(t, { buyer: { buy: fail, status: fail }, directoryClient: { search: fail }, getListing: fail });
-  for (message of ['private_token', 'seller refused ' + link]) {
+  for (message of ['private_token', 'seller refused ' + link, 'listing_coordinates_required']) {
     for (const [i, args] of [{}, coords, coords, { purchaseId }].entries()) {
       expectResult(await call(names[i], args), { error: 'buyer_operation_refused' }, true);
     }
@@ -119,7 +119,7 @@ test('discovery handlers bound inputs and preserve closed Listing causes without
     const params = new URL(url).searchParams;
     assert.equal(params.get('primaryClaim'), seller);
     assert.equal(params.get('limit'), '20');
-    return Response.json({ listings: [row, { ...row, revocation: {} }], raw: link });
+    return Response.json({ listings: [row, { ...row, revocation: {} }, ...Array(200).fill(row)], raw: link });
   } });
   const getListing = (...args) => { reads++; assert.deepEqual(args, [coords]); return listing; };
   const call = await tools(t, { directoryClient, getListing, buyer: { buy: touch, status: touch },
@@ -133,6 +133,7 @@ test('discovery handlers bound inputs and preserve closed Listing causes without
   }
   assert.equal(reads, 0);
   const search = await call('dacs_search', { seller });
+  assert.equal(search.structuredContent.listings.length, 200);
   assert.equal(search.structuredContent.listings[0].title, 'Report');
   assert.equal(search.structuredContent.listings[1].contractProblem, 'revocation_on_active_row');
   assert.equal(search.structuredContent.verified, false);
