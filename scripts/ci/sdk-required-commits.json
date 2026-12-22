@@ -1,0 +1,10 @@
+[
+  { "commit": "5c76207a3bedfcdcbd666501f4d3e03d0b7e73c3", "why": "a seller-held session needs a buyer approval reader" },
+  { "commit": "5fb6680bc62ba883e0edec4a073d65dc536edf88", "why": "demosdk 4.0.35 and session-delegation revision" },
+  { "commit": "5e738acebd386bcfe37ddd33a6c5f80de1dd5dcd", "why": "release of an unsent Agreement" },
+  { "commit": "12f5785e6d49b5fb1b791fd102487913c5340a84", "why": "recovery of a withheld payment" },
+  { "commit": "586ac940139486cdf2b87c0fd33f5c590b0bfbed", "why": "the Agreement mode for every purchase" },
+  { "commit": "fb0d7ce81cbc1a6d96334f85e3e3921ee11dd41d", "why": "a DEM payment stays held until it is found" },
+  { "commit": "e8be7beeebb2796c31b0314c83cbc4b26550a78b", "why": "relay option of the transport facade" },
+  { "commit": "5fb6680bc62ba883e0edec4a073d65dc536edf88", "why": "earlier pins and delegation-first presentation" }
+]

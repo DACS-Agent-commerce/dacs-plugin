@@ -6,7 +6,10 @@
   "type": "module",
   "license": "UNLICENSED",
   "dependencies": {
-    "@kynesyslabs/demosdk": "4.0.34",
+    "@kynesyslabs/demosdk": "4.0.35",
     "esbuild": "0.25.12"
+  },
+  "overrides": {
+    "avsc": "5.4.7"
   }
 }

@@ -98,7 +98,7 @@ export function fieldDiffs(expected, actual) {
   visit(expected, actual, '$');
   return diffs.map((d) => ({ path: d.path, kind: d.kind }));
 }
-// The bundled SDK's sign() (4.0.34) always sets content.gcr_edits, adds
+// The bundled SDK's sign() (4.0.35) always sets content.gcr_edits, adds
 // content.from_ed25519_address (the signing key) when absent and replaces the
 // transaction_fee values. It then serializes the whole content in one fork
 // mode: pre-fork, amounts and fees are DEM numbers; post-fork, they are decimal

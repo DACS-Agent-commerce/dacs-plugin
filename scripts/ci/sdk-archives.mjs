@@ -4,18 +4,20 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { writeRecord } from '../public-gate/redact.mjs';
 import { checkSdkInput } from './sdk-input.mjs';
+import { checkSdkSource } from './sdk-source.mjs';
 
 /**
- * Prepares the SDK archives that the stdio and buyer locks name but the public registry does not hold.
+ * Prepares the SDK archives that the plugin locks name but the public registry does not hold.
  * Usage: node scripts/ci/sdk-archives.mjs <archive directory> <work directory>
- * An empty archive directory is filled from the pinned SDK commit; a filled one (a restored cache) is used as it is.
- * Either way every archive must then match its sha512 in the committed locks, or this exits with sdk-input's status.
+ * An empty archive directory is filled from the pinned SDK commit, once its history holds every commit of sdk-required-commits.json;
+ * a filled one (a restored cache) is used as it is. Either way every archive must then match its sha512 in the committed stdio and
+ * buyer locks, or this exits with sdk-input's status.
  */
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const SDK_REPOSITORY = 'https://github.com/DACS-Agent-commerce/dacs-sdk.git';
 /** The one place that names the SDK pin and the tools its archives are packed with. A new pin changes this and the locks together. */
 const PIN = {
-  commit: '0bf0bf85289fe4ebfbe453cc890ea6b6a744d12f',
+  commit: '586ac940139486cdf2b87c0fd33f5c590b0bfbed',
   node: '22.22.2',
   npm: '11.19.0',
   /** Umask while packing: the packed file modes are part of the archive's sha512. */
@@ -49,10 +51,14 @@ async function buildArchives() {
   const source = path.join(work, 'sdk-source');
   await mkdir(source);
   run('git', ['init', '-q'], { cwd: source });
-  run('git', ['fetch', '--depth', '1', SDK_REPOSITORY, PIN.commit], { cwd: source });
+  // Full history: a shallow clone cannot show which commits the pin holds.
+  run('git', ['fetch', SDK_REPOSITORY, PIN.commit], { cwd: source });
   run('git', ['checkout', '-q', '--detach', 'FETCH_HEAD'], { cwd: source });
   const fetched = run('git', ['rev-parse', 'HEAD'], { cwd: source, capture: true });
   if (fetched !== PIN.commit) throw new Error(`fetched ${fetched}, not the pinned SDK commit`);
+  const { dacsSdkSourceCommit } = JSON.parse(await readFile(path.join(REPO_ROOT, 'http-mcp', 'package-lock.json'), 'utf8'));
+  const required = JSON.parse(await readFile(path.join(REPO_ROOT, 'scripts', 'ci', 'sdk-required-commits.json'), 'utf8'));
+  checkSdkSource({ source, commit: PIN.commit, lockCommit: dacsSdkSourceCommit, required });
 
   run('npm', ['ci', '--ignore-scripts', '--no-audit', '--no-fund'], { cwd: source, env });
   for (const script of PIN.builds) run('npm', ['run', script], { cwd: source, env });
