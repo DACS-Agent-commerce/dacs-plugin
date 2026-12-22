@@ -435,3 +435,24 @@ test('the fixture seller renews its default offer only at expiry', async () => {
   assert.deepEqual(await seller.list(), [fixtureOffer(time)]);
   assert.deepEqual(await fixed.list(), [offer]);
 });
+
+test('an unreadable approval card returns a bad request without disclosing its link', {timeout: 2000}, async t => {
+  const h = setup(t);
+  const link = await h.display(h.page.prepare({card: {...card, digest: undefined}, expiresAt: 2000, stopped: () => false}));
+  const response = await request(link.url);
+  assert.equal(response.status, 400);
+  assert.equal(response.text, 'Bad request');
+  await cancel(link);
+});
+
+test('the fixture accepts one hundred listings and refuses a longer list', async t => {
+  let count = 100;
+  const origin = await listenOnLoopback(t, (_req, res) => {
+    res.setHeader('x-dacs-simulation', EVIDENCE_MODE);
+    res.end(JSON.stringify(Array(count).fill(fixtureOffer(1000))));
+  });
+  const seller = createLoopbackSeller(origin);
+  assert.equal((await seller.list()).length, 100);
+  count++;
+  await assert.rejects(seller.list(), {message: 'invalid_listings'});
+});

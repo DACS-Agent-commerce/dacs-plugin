@@ -103,7 +103,10 @@ function serve(active, req, res) {
     return entry.finish(failure);
   }
   const [, token, action] = match;
-  if (req.method === 'GET' && !action) return send(res, 200, cardPage(entry.card, token));
+  if (req.method === 'GET' && !action) {
+    try { return send(res, 200, cardPage(entry.card, token)); }
+    catch { return send(res, 400, 'Bad request'); }
+  }
   if (req.method !== 'POST' || !action || action === 'ack') return send(res, 405, 'Method not allowed');
   decide(entry, req, res, action === 'approve');
 }

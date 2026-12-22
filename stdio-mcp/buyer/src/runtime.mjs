@@ -4,8 +4,7 @@ import { ADMISSION_REFUSED, createTestnetAdmission, createTestnetReader } from '
 import { createDirectoryClient, parseDirectoryOrigin } from './directory.mjs';
 import { createFixtureSeller, createLoopbackSeller, createOfflineWallet } from './adapters.mjs';
 
-function env(e, key) {
-  const value = e?.[key];
+function env(value) {
   if (typeof value !== 'string') return undefined;
   const trimmed = value.trim();
   // an unset Claude Code plugin option can arrive as an empty string or an unsubstituted reference
@@ -15,12 +14,13 @@ const truthy = (value) => value !== undefined && ['1', 'true', 'yes', 'on'].incl
 
 /** Return the configured HTTPS origin or throw the Directory parser's refusal. */
 export function directoryOrigin(value) {
-  return parseDirectoryOrigin(env({value}, 'value'));
+  return parseDirectoryOrigin(env(value));
 }
 
 // Observe only wiring and outcomes. Never forward the environment or config to the observer.
 function observeCalls(observe) {
   return function call(fn, receiver, ...args) {
+    if (!observe) return Reflect.apply(fn, receiver, args);
     const [option] = args;
     const event = {fn, receiver, phase: 'enter'};
     if (fn === requirePurchaseRuntime) event.nodeVersion = option;
@@ -33,15 +33,15 @@ function observeCalls(observe) {
       const {fences, admitTestnet, bindTestnet} = option;
       Object.assign(event, {keys: Object.keys(option), fences, admitTestnet, bindTestnet});
     }
-    observe?.(event);
+    observe(event);
     const result = Reflect.apply(fn, receiver, args);
-    if (fn === createTestnetAdmission) observe?.({fn, phase: 'return', value: result});
+    if (fn === createTestnetAdmission) observe({fn, phase: 'return', value: result});
     if (!receiver && fn !== createKeystoreWalletActions) return result;
     return result.then(value => {
-      observe?.({fn, phase: 'return', value});
+      observe({fn, phase: 'return', value});
       return value;
     }, error => {
-      observe?.({fn, phase: 'throw', error});
+      observe({fn, phase: 'throw', error});
       throw error;
     });
   };
@@ -61,14 +61,14 @@ export async function createPurchaseRuntime(e = process.env, {
   }
   if (mode !== 'keystore') throw Error('wallet_mode_refused');
   call(requirePurchaseRuntime, undefined, nodeVersion);
-  if ((env(e, 'DEMOS_NETWORK') ?? 'testnet').toLowerCase() === 'mainnet' || truthy(env(e, 'DEMOS_ALLOW_MAINNET'))) throw Error('mainnet_refused');
+  if ((env(e.DEMOS_NETWORK) ?? 'testnet').toLowerCase() === 'mainnet' || truthy(env(e.DEMOS_ALLOW_MAINNET))) throw Error('mainnet_refused');
   let config;
   try { config = call(loadConfig, undefined, e); } catch (error) { throw Error('purchase_configuration_refused', { cause: error }); }
   if (config.network !== 'testnet' || config.allowMainnet) throw Error('mainnet_refused');
   if (config.purchaseOnly !== true) throw Error('purchase_only_mode_required');
   if (config.mnemonicFile) throw Error('mnemonic_file_refused');
   if (typeof config.keystorePath !== 'string' || !config.keystorePath) throw Error('keystore_path_required');
-  const origin = call(parseDirectoryOrigin, undefined, env(e, 'DACS_DIRECTORY_ORIGIN'));
+  const origin = call(parseDirectoryOrigin, undefined, env(e.DACS_DIRECTORY_ORIGIN));
   const directory = call(createDirectoryClient, undefined, {origin, fetchImpl});
   const {rpcUrl} = config;
   let reader;
