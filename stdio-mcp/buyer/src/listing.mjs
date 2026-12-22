@@ -8,7 +8,7 @@ import { isListing } from '@kynesyslabs/dacs/artifacts';
 import { validateListingArtifact, isVerifiedListingAdmission } from '@kynesyslabs/dacs';
 import {protocolSupport, MAX_PRICE_OS} from './protocol.mjs';
 import { CLAIM, EVIDENCE_SIMULATED, LISTING_ID, normalizeVersion, canonicalClaim, sameClaim } from './directory.mjs';
-import { catalogSurfaces, contractRefusal, directoryCauseOf } from './listing-evidence.mjs';
+import { catalogSurfaces, contractRefusal, directoryCauseOf, isListingAnchorKind } from './listing-evidence.mjs';
 
 /** Native rail used for the fixed DEM price check. */
 export const DEM_RAIL = Object.freeze({ railId: 'demos-native:DEM', railVersion: 1 });
@@ -214,7 +214,7 @@ export function createListingVerifier({ directory, chain, now = Date.now, wallet
       return refuse('listing_unanchored');
     }
     const problem = contractRefusal(summary);
-    if (problem || summary.anchor.kind !== 'demos-storage-program') {
+    if (problem || !isListingAnchorKind(summary.anchor.kind)) {
       const reason = problem?.reason ?? 'listing_not_verified';
       checks.push({ check: 'directory_summary', decision: 'fail', detail: reason });
       return refuse(reason);
