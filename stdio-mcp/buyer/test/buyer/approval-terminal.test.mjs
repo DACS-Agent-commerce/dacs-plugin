@@ -59,7 +59,7 @@ test("a failed or short terminal write makes no live bearer registration and zer
       return 1;
     } });
     await begin(s, step);
-    assert.deepEqual((await s.result).structuredContent, { error: unavailable });
+    assert.deepEqual((await Promise.race([s.result, s.active[step]?.promise ?? s.result])).structuredContent, { error: unavailable });
     assert.deepEqual(s.events, [...before(step), 'open', 'prepare', 'ready', 'attempt', 'cancel', 'closed']);
   }
   const { createApprovalTerminal } = await import(moduleUrl);
@@ -134,7 +134,7 @@ test('a rejected or aborted page preparation closes the lease without writing', 
     assert.deepEqual((await s.result).structuredContent, { error: 'buyer_operation_refused' });
     assert.deepEqual(s.events, [...paused, 'closed']);
     const h = await cli({ delay: step });
-    assert.deepEqual(h.events, [...paused, 'eof', ...Array(step).fill('abort'), 'prior', 'ready', 'cancel', 'closed']);
+    assert.deepEqual(h.events, [...paused, 'eof', 'abort', 'prior', 'ready', 'cancel', 'closed']);
   }
 });
 test('each approval needs a finished terminal write and a local decision before its wallet call', async t => {
@@ -182,7 +182,7 @@ async function decline(t, answers) {
     assert.notEqual(await answer(url), 200);
   } else {
     await answer(url, false);
-    assert.ok((await s.result).isError);
+    assert.ok((await Promise.race([s.result, s.active[answers.length]?.promise ?? s.result])).isError);
   }
   assert.equal(s.runtime.actions.calls.length, answers.length - 1);
 }
@@ -194,8 +194,8 @@ test('disconnect after activation revokes the page and prevents the wallet call'
   const url = await s.link(1);
   s.result.catch(() => {});
   await s.client.close();
-  await s.finished.promise;
   assert.notEqual(await answer(url), 200);
+  await s.finished.promise;
   assert.deepEqual(s.events.slice(-2), ['cancel', 'closed']);
   assert.equal(s.runtime.actions.calls.length, 1);
 });

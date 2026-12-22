@@ -101,7 +101,10 @@ async function scenario(kind, links, write) {
     assert.equal(receipt.transactionHash, null);
     write('Status: simulated_complete; wallet calls 2 (Start, Pay); actual spend 0.');
     assert.equal(receipt.purchaseId, purchaseId);
-    write('Delivered result (fixture; not DACS-verified): ' + delivery);
+    offer.result = delivery;
+    const delivered = await createLoopbackSeller(origin).quote(coords.listingId);
+    assert.equal(delivered.result, delivery);
+    write('Delivered result (fixture; not DACS-verified): ' + delivered.result);
     write('Receipt (simulated): ' + JSON.stringify(receipt));
   } finally {
     await client.close();

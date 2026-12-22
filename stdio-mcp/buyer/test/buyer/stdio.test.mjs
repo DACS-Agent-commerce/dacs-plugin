@@ -263,11 +263,15 @@ test('concurrent duplicate dacs_buy reserves one purchase flow', async () => {
 async function withoutTerminal(elicit) {
   const h = await cli({ detached: true, elicit });
   expectResult(h.buy, { error: 'approval_terminal_unavailable' }, true);
-  assert.deepEqual(h.events.slice(0, -3), ['offline', 'reserved']);
+  assert.deepEqual(h.events, ['offline', 'reserved', 'eof', 'abort', 'prior']);
 }
 test('client without human elicitation fails closed', () => withoutTerminal(false));
 test('the default CLI without a controlling terminal refuses approval with zero wallet effects', () => withoutTerminal(true));
-test('without a terminal, dacs_buy refuses with approval_terminal_unavailable and no wallet call', () => withoutTerminal(false));
+test('without a terminal, dacs_buy refuses with approval_terminal_unavailable and no wallet call', async () => {
+  const h = await cli({ detached: true });
+  assert.equal(h.buy.structuredContent.error, 'approval_terminal_unavailable');
+  assert.deepEqual(effects(h.events), []);
+});
 
 test('keystore setup shares the admission endpoint and refuses a missing verifier without fallback', async t => {
   const register = t.mock.method(McpServer.prototype, 'registerTool');

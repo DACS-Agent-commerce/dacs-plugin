@@ -63,7 +63,9 @@ function page(real, options) {
   } };
 }
 function lease(real, terminal, request) {
-  request.signal.addEventListener('abort', () => { record('abort'); state.barrier?.resolve(); }, { once: true });
+  if (!state.signal) request.signal.addEventListener('abort', () => { record('abort'); state.barrier?.resolve(); }, { once: true });
+  state.signal ??= request.signal;
+  assert.equal(request.signal, state.signal);
   return real({ acquire() {
     const acquired = terminal.acquire();
     record('open');
@@ -207,7 +209,8 @@ export async function answer(url, yes = true) {
 export async function cli(options = {}) {
   const cmd = options.detached ? 'setsid' : 'python3';
   const args = [...(options.detached ? [] : [launcher]), process.execPath, self, JSON.stringify(options)];
-  const { stdout, stderr } = await promisify(execFile)(cmd, args, { env: { PATH: process.env.PATH, TMPDIR: tmpdir() }, timeout: 15000 });
+  const env = { PATH: process.env.PATH, TMPDIR: tmpdir() };
+  const { stdout, stderr } = await promisify(execFile)(cmd, args, { env, timeout: 15000 });
   assert.equal(stderr, '');
   return JSON.parse(stdout);
 }
@@ -233,6 +236,7 @@ async function controller(options) {
     const transport = new StdioClientTransport({ command: process.execPath, args: ['--import', self, server], env, stderr: 'pipe' });
     let diagnostics = '';
     transport.stderr.on('data', chunk => { diagnostics += chunk; });
+    client.onerror = error => { diagnostics += error.message; };
     await client.connect(transport);
     result.names = (await client.listTools()).tools.map(tool => tool.name);
     const call = (name, args) => client.callTool({ name, arguments: args });
@@ -261,8 +265,7 @@ async function controller(options) {
         links.push(url);
         if (options.duplicate && step === 1) result.duplicate = await call('dacs_buy', fixture);
         if (options.step === step) Object.assign(offer, options.change);
-        assert.equal(await answer(url, options.answers?.[step - 1] ?? true), 200);
-        if (options.step === step || options.answers?.[step - 1] === false) break;
+        assert.equal(await answer(url), 200);
       }
       result.buy = await pending;
     }

@@ -10,8 +10,8 @@ master, slave = pty.openpty()
 try:
     fcntl.ioctl(slave, termios.TIOCSCTTY, 0)
     # Keep the slave open between the Start and Pay leases.
-    os.set_inheritable(slave, True)
-    os.set_inheritable(master, True)
+    for descriptor in (slave, master):
+        os.set_inheritable(descriptor, True)
     os.environ["DEMO_MASTER"] = str(master)
     os.execv(sys.argv[1], sys.argv[1:])
 finally:

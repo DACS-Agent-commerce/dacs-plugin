@@ -1,7 +1,6 @@
 #!/usr/bin/env node
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-
 const args = process.argv.slice(2);
 if (args.length > 1 || (args.length && args[0] !== '--fail')) {
   console.error('Usage: node buyer/scripts/demo-offline.mjs [--fail]');

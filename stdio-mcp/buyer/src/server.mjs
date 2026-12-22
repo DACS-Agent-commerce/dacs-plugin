@@ -121,12 +121,11 @@ async function stopPolicy(stateDir) {
   const { join } = await import('node:path');
   const { markerPresent } = await import('../../dist/config.js');
   const { killSwitchEngaged } = await import('../../dist/mandates.js');
-  const stopped = () => {
+  return () => {
     try {
       return killSwitchEngaged(stateDir) !== false || markerPresent(join(stateDir, 'STOP')) !== false;
     } catch { return true; }
   };
-  return stopped;
 }
 
 /** Return a registered, unconnected buyer. Refuse invalid modes or failed runtime setup. */
@@ -141,8 +140,7 @@ export async function createBuyerServerFromEnv(env, { terminal, runtimeDeps, tra
   } : env, runtimeDeps);
   const inputs = offline ? await offlineInputs(runtime, env.DACS_DIRECTORY_ORIGIN, runtimeDeps?.fetchImpl)
     : await verifiedInputs(runtime, clock);
-  const { join } = await import('node:path');
-  const { homedir } = await import('node:os');
+  const [{ join }, { homedir }] = await Promise.all([import('node:path'), import('node:os')]);
   const path = env.DEMOS_STATE_DIR?.trim();
   const stateDir = runtime.config?.stateDir ?? (path && !path.startsWith('${') ? path : join(homedir(), '.demos-mcp'));
   const { createBuyer } = await import('./engine.mjs');
