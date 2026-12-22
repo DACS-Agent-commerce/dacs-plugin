@@ -10,7 +10,7 @@
  */
 import { mkdirSync, readFileSync, renameSync, writeFileSync, existsSync, openSync, closeSync, unlinkSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { osToDem } from './amount.js';
 
 /** The parts of one reservation, in OS. Together they are the approved maximum. */
@@ -23,6 +23,8 @@ export interface ReservationParts {
 const PART_KEYS = ['priceOs', 'networkFeeOs', 'storageFeeOs'] as const;
 const DECIMAL = /^[0-9]+$/;
 const UTC_DAY = /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/;
+// Leave room for the submit reminder within the server's 800 UTF-16 code units.
+const LOCK_MESSAGE_LIMIT = 700;
 
 /** An open reservation as stored: its parts are decimal strings. */
 interface ReservationRecord {
@@ -293,8 +295,14 @@ export class SpendLedger {
         fd = openSync(lock, 'wx', 0o600);
       } catch {
         if (Date.now() > until) {
+          const warning =
+            'spend ledger is locked by another process. If it stays locked, ask the person running the server to check ' +
+            'that no other process uses the state directory and only then to remove the lock file themselves. ' +
+            'For safety, do not delete it yourself.';
+          const details = ` Server state directory ${dirname(this.path)} (lock file ${lock}).`;
+          const message = warning + details;
           throw new SpendCapError(
-            `spend ledger is locked by another process (lock file ${lock}); if it stays locked, ask the person running the server to check that no other process uses the state directory ${dirname(this.path)} and to remove the lock file themselves; do not delete it yourself`,
+            message.length <= LOCK_MESSAGE_LIMIT ? message : `${warning} The lock file is ${basename(lock)}.`,
             'purchase_budget_locked_reconcile_before_retry',
           );
         }
