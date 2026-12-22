@@ -65,8 +65,8 @@ node fees, nonce and the SIMULATED label. After `demos.sign(tx, {nonce})` it
 checks the signed content and the SDK's `gcr_edits` (one storage create of
 this payload at this address; balance removals of exactly the storage fee
 and the gas edit) or answers `payload_mismatch` without confirming. Results
-are unchanged: `broadcast_accepted`, `broadcast_rejected`,
-`outcome_unknown` (with hash and nonce; never retried) or a pre-send error.
+are `broadcast_accepted`, `outcome_unknown` (with hash and nonce; never
+retried) or a pre-send error.
 
 ### Wording in the simulated profile
 
