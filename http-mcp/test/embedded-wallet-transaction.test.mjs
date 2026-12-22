@@ -296,13 +296,13 @@ test('purchase: a node validation refusal is confirm_rejected and nothing is bro
   buyer.wallet.session.lock();
 });
 
-test('purchase: a refused broadcast is broadcast_rejected; a lost answer is outcome_unknown, never retried, and readback still settles it', { skip: SDK_BLOCKED }, async () => {
+test('purchase: a refused broadcast and a lost answer are outcome_unknown, never retried, and readback still settles it', { skip: SDK_BLOCKED }, async () => {
   const buyer = await buyerWithEmbedded();
   const p = await approvedPurchase(buyer);
   chain.faults.broadcastRefuse = true;
   let mark = chain.calls.length;
   const refused = await buyer.wallet.session.request({ method: 'sendTransaction', params: [p.payload] });
-  assert.equal(refused.error.code, 'broadcast_rejected');
+  assert.equal(refused.error.code, 'outcome_unknown');
   assert.match(refused.data.hash, /^[0-9a-f]{64}$/);
   assert.deepEqual(executes(mark), ['execute:confirmTx', 'execute:broadcastTx']);
   chain.faults.broadcastRefuse = false;

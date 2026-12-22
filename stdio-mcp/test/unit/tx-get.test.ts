@@ -18,7 +18,11 @@ const tx404 = { result: 404, response: { checkedThroughBlock: 12 }, require_repl
 function chainWith(status: unknown, tx: unknown): DemosChain {
   const c = new DemosChain('http://127.0.0.1:1', new SecretGuard());
   (c as any).demos = {
-    nodeCall: async (method: string) => method === 'getTxByHash' ? tx : status,
+    nodeCall: async (message: string) => {
+      const reply = message === 'getTxByHash' ? tx : status;
+      if (reply instanceof Error) throw reply;
+      return reply;
+    },
   };
   return c;
 }
@@ -74,5 +78,14 @@ test('a failed transaction lookup (500) is an error unless the status shows the 
   await assert.rejects(chainWith({ state: 'unknown' }, lookupFailed).getTx(HASH));
   await assert.rejects(chainWith(status404, lookupFailed).getTx(HASH));
   const r = await chainWith({ state: 'confirmed', blockNumber: 7 }, lookupFailed).getTx(HASH);
+  assert.equal(r.found, true);
+});
+
+test('a transaction lookup that throws or times out is an error, never "not found", unless the status shows the transaction', async () => {
+  const thrown = new Error('read timed out');
+  for (const status of [{ state: 'unknown' }, { state: 'not_found' }, status404]) {
+    await assert.rejects(chainWith(status, thrown).getTx(HASH), /read timed out/);
+  }
+  const r = await chainWith({ state: 'confirmed', blockNumber: 7 }, thrown).getTx(HASH);
   assert.equal(r.found, true);
 });

@@ -76,7 +76,7 @@ A user signs in by signing a fresh, one-use wallet challenge. The challenge is b
 | `prepare_purchase` | `dacs.purchases.write` | write, idempotent, open-world; does not approve or pay |
 | `get_purchase_status` | `dacs.account.read` | read-only |
 | `verify_deal` | `dacs.purchases.write` | write (status only), idempotent, open-world |
-| `cancel_wallet_handoff` | `dacs.purchases.write` / `dacs.agents.write` | write (status only), idempotent, open-world; allowed only while the wallet nonce proves nothing was sent |
+| `cancel_wallet_handoff` | `dacs.purchases.write` / `dacs.agents.write` | write (status only), idempotent, open-world; for an unsent publication, allowed only while the wallet nonce proves nothing was sent; a purchase is refused while the purchase path is held |
 | `get_identities` | `dacs.account.read` | read-only, open-world; public on-chain identity links of your own linked wallets, with raw-response hash and observation time |
 | `start_identity_action` | `dacs.identities.write` (proposed, offline candidate) | write (prepares only), idempotent, open-world; **held** unless `DACS_IDENTITY_WRITES=simulated-fixture-only` and the chain is a simulated fixture |
 
