@@ -96,6 +96,27 @@ set `GITLEAKS_BIN` to the binary the bounded installer placed, or put it on
 `export DACS_TEST_CHROME="$(cd http-mcp && node -p "require('playwright-core').chromium.executablePath()")"`;
 without it the row is unverifiable.
 
+## Preparing inputs for the import check
+
+[`prepareImportInputs`](scripts/ci/preparation.mjs) creates a fresh directory
+outside the checkout. It reads a target commit from Git or checks a candidate
+source tree against that commit and the declared metadata changes. It stages
+candidate archives against the lockfile pins and uses a private npm cache.
+It runs `npm ci --ignore-scripts` at the repository root and in the selected
+plugin, including the buyer package when present for stdio. It then builds
+stdio with `npm run build` in the new source tree.
+
+The returned record identifies the target, source files, archives, Node version
+and TypeScript installation used by the checker. Each installation digest covers
+the sorted file paths, sizes, file contents and link text under `node_modules`.
+The stdio record also lists the files in `dist` and the command that built them.
+
+A saved record describes one run. Before using it, call
+`verifyPreparedImportInputs` with the intended repository, commit, plugin, mode
+and metadata changes. It compares the record with Git and the files on disk
+and returns the source, plugin and checker paths. Neither function starts the
+checker. If preparation fails, retry in a new directory.
+
 ## CI
 
 Actions jobs start once the repository is public. Until then the same commands
