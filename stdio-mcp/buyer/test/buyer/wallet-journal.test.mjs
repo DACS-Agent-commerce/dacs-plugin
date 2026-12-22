@@ -61,7 +61,7 @@ test('a stored purchase entry survives a real reopen', async t => {
     const second = await open();
     assert.deepEqual(await second.store.getPurchase(id), record);
     assert.deepEqual((await journal().open()).entries[id], saved);
-    const check = purchaseId => second.checkBudget(terms, '0.3', 0n, purchaseId);
+    const check = purchaseId => second.checkBudget(terms, '300000000', 0n, purchaseId);
     const invalid = {message: 'purchase_reservation_invalid'};
     await assert.rejects(check(id), issued ? invalid : {name: 'TypeError', message: 'ledger.checkReservation is not a function'});
     await assert.rejects(check(randomUUID()), invalid);
