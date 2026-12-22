@@ -71,7 +71,7 @@ test('the stdio job\'s own preparation commands, run with a forbidden SDK spec i
     mkdirSync(candidates);
     const checkout = makeJobCheckout(({ editJson }) => editJson(STDIO_JOB.root, 'package-lock.json', (lock) => {
       for (const [key, record] of Object.entries(lock.packages)) {
-        const name = key.replace('node_modules/', '');
+        const name = key.slice(key.lastIndexOf('node_modules/') + 'node_modules/'.length);
         if (!name.startsWith('@kynesyslabs/') || record.integrity === undefined) continue;
         archives.push(candidateArchiveName({ name, version: record.version }));
         record.integrity = `sha512-${createHash('sha512').update(name).digest('base64')}`;
