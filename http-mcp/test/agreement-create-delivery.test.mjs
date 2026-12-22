@@ -12,9 +12,9 @@ import { PURPOSES } from '../src/wallet/challenges.mjs';
 import { transaction } from '../src/store/database.mjs';
 import { deriveDispatchHistory } from '../public/portal/embedded-wallet/effect-records.mjs';
 import { createEphemeralWallet } from './fixtures/wallet.mjs';
-import { deliveryWorld, serveDelivery, signedClaim, installedProtocol, installedBridge, recordWalletCalls, hashOf, SIGNED_HASH, signedHistory, HOUR } from './helpers/create-delivery-world.mjs';
+import { deliveryWorld, serveDelivery, signedClaim, installedProtocol, installedBridge, serviceParts, recordWalletCalls, hashOf, SIGNED_HASH, signedHistory, HOUR } from './helpers/create-delivery-world.mjs';
 import { openHeldTransport, seedPurchase } from './helpers/relay-world.mjs';
-import { mountEvidence, seedNeverSigned } from './helpers/create-evidence-world.mjs';
+import { mountEvidence, seedNeverSigned, seedPlannedAgreement } from './helpers/create-evidence-world.mjs';
 
 let held, journalDir;
 before(async () => {
@@ -402,6 +402,41 @@ test('the installed bridge refuses a different writer and accepts its own buyer'
   assert.equal((await bridge.anchor(agreement(w))).code, 'outcome_unknown');
   assert.equal(calls.length, 1);
   assert.equal(count(w), 1);
+});
+
+async function signingWorld(t) {
+  const w = worldFor(t, { network: held.transport.pins.network }), parts = serviceParts();
+  const purchase = seedPlannedAgreement(w, held, { wallet: w.wallet, jobId: '1'.repeat(26), ...parts }), calls = recordWalletCalls(w.delivery);
+  const protocol = installedProtocol(w, held, w.delivery.walletFactoryFor(purchase.id), held.journal, parts), entries = await held.journal.entries();
+  assert.equal(protocol.available, true);
+  const untouched = async () => {
+    assert.deepEqual([calls, count(w)], [[], 0]);
+    assert.deepEqual(await held.journal.entries(), entries);
+  };
+  return { w, purchase, protocol, untouched, sign: wallet => ({ agreementSignature: wallet.signHex(purchase.agreementMessage) }) };
+}
+
+test("a second buyer on one available protocol is refused with nothing saved and no wallet request, and the purchase's own buyer is then accepted", async t => {
+  const { w, purchase, protocol, untouched, sign } = await signingWorld(t), other = createEphemeralWallet();
+  const before = purchase.read(), renamed = structuredClone(before);
+  renamed.terms.buyer.wallet = other.address;
+  for (const operation of [renamed, before]) await assert.rejects(protocol.submitAgreement(operation, sign(other)), { code: 'bad_signature' });
+  assert.deepEqual(purchase.read(), before);
+  assert.deepEqual(purchase.history(), ['created']);
+  await protocol.submitAgreement(before, sign(w.wallet));
+  assert.deepEqual(purchase.read().state.protocol.signatures, { agreement: sign(w.wallet).agreementSignature });
+  await untouched();
+});
+
+test('a signed Agreement whose seller cannot be reached is saved once and makes no wallet request, also on a later recheck', async t => {
+  const { w, purchase, protocol, untouched, sign } = await signingWorld(t);
+  await protocol.submitAgreement(purchase.read(), sign(w.wallet));
+  await protocol.recheck(purchase.read());
+  const { status, state: { protocol: { stage, walletAnchor, attempts } } } = purchase.read();
+  assert.deepEqual([status, stage, walletAnchor], ['agreement_pending', 'agreement-signing', undefined]);
+  assert.deepEqual(attempts.map(({ step, outcome, dispatched }) => [step, outcome, dispatched]), Array(2).fill(['agreement', 'indeterminate', false]));
+  assert.equal(purchase.history().filter(type => type === 'protocol_agreement_signed').length, 1);
+  await untouched();
 });
 
 test('a kill between the client handoff commit and the delivery commit leaves no delivery, reissues no handoff, and the purchase stays read-back-only', async t => {

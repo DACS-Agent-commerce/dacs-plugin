@@ -4,7 +4,8 @@ import express from 'express';
 import { createHash } from 'node:crypto';
 import { createPurchaseWalletBridge } from '@kynesyslabs/dacs-client/purchase/wallet-bridge';
 import { canonicalize } from '@kynesyslabs/dacs';
-import { DEVNET_AGREEMENT_KIND, DEVNET_AGREEMENT_PROFILE, PAID_WRITE_FEE_CEILING_OS, createCoordinateStore, createProtocolPurchases, createSqlitePurchaseStore } from '@kynesyslabs/dacs-client';
+import { DEVNET_AGREEMENT_KIND, DEVNET_AGREEMENT_PROFILE, PAID_WRITE_FEE_CEILING_OS, createCoordinateStore, createProtocolPurchases, createSourceDemoSellerTransport, createSqlitePurchaseStore } from '@kynesyslabs/dacs-client';
+import { createOperationStore } from '../../src/operations.mjs';
 import { openDatabase } from '../../src/store/database.mjs';
 import { createAgreementCreateDelivery, CREATE_JOURNAL_HEADER } from '../../src/portal/agreement-create-delivery.mjs';
 import { createAgreementCreateRouter } from '../../src/portal/agreement-create-routes.mjs';
@@ -22,6 +23,7 @@ export const signedHistory = [{ seq: 1, kind: 'signed', passId: 'approval' }];
 /** A real app database and challenge service, with purchase and gate inputs controlled by the test. */
 export function deliveryWorld({ path = ':memory:', wallet = createEphemeralWallet(), clock = testClock(), seed = true, network = 'testnet' } = {}) {
   const db = openDatabase(path), logger = recordingLogger();
+  const ops = createOperationStore({ db, handoffSecret: 'TEST-only-delivery'.repeat(2), now: clock.now });
   if (seed) seedPurchase(db, { operationId: 'purchase', wallet: wallet.address });
   if (seed) {
     const terms = { buyer: { accountId: 'acct-relay', wallet: wallet.address }, network, protocol: { jobId: 'job-purchase' } };
@@ -55,7 +57,7 @@ export function deliveryWorld({ path = ':memory:', wallet = createEphemeralWalle
     artifactKind: 'Agreement', jobId: 'job-purchase', logicalAddress: 'agreement', contentHash: 'content', envelopeHash: 'envelope', transaction: { content: ['exact request'] } };
   const send = (value = request) => delivery.walletFactoryFor('purchase')({ anchorJournal: null }).request({ method: 'sendTransaction', params: [value] });
   let closed = false;
-  return { db, logger, load, wallet, clock, purchases, accounts, starts, start, gateState, gates, delivery, challenges, relayAccess, request, send, close: () => { if (!closed) { closed = true; db.close(); } } };
+  return { db, ops, logger, load, wallet, clock, purchases, accounts, starts, start, gateState, gates, delivery, challenges, relayAccess, request, send, close: () => { if (!closed) { closed = true; db.close(); } } };
 }
 
 /** Mounts both the standalone effect router and the existing purchase view on loopback. */
@@ -84,19 +86,33 @@ export async function signedClaim(post, world, record = world.start()) {
   return { token: 'purchase', challengeId: challenge.body.challengeId, signature: world.wallet.signHex(challenge.body.message) };
 }
 
-/** Constructs the installed client's protocol with the same factory the host composes. The pinned client takes the host's
- * per-write fee ceiling and a chain reader with `getTransactionFees`; construction calls neither. */
-export function installedProtocol(world, held, walletFactory = world.delivery.walletFactoryFor('purchase'), journal = held.journal) {
-  return createProtocolPurchases({ admission: held.admission, db: world.db, feeCeilingOs: PAID_WRITE_FEE_CEILING_OS,
-    chain: { async getTransactionFees() { throw new Error('construction reads no fee'); } },
-    ops: { get: world.load, getByHandoff: () => world.load(), history: () => [], transition: () => world.load() },
-    coordinates: createCoordinateStore({ db: world.db }), store: createSqlitePurchaseStore(),
-    dacsProtocol: { walletAgreement: { rpcUrl: 'https://node.test/', network: 'testnet', journal,
-      walletFactory, sourceCapability: held.transport, signer: null } } });
+/**
+ * Constructs the installed client's protocol with the same factory the host composes, over the world's operation store and the
+ * held transport's own network and endpoint. The pinned client takes the host's per-write fee ceiling and a chain reader with
+ * `getTransactionFees`; construction calls neither. Without `parts` the protocol has no Listing eligibility reader, so its
+ * service is unavailable; `serviceParts` makes it available.
+ */
+export function installedProtocol(world, held, walletFactory = world.delivery.walletFactoryFor('purchase'), journal = held.journal,
+  { listingVerifier, service, sellerTransport, chain = { async getTransactionFees() { throw new Error('construction reads no fee'); } } } = {}) {
+  const { network, endpoint: rpcUrl } = held.transport.pins;
+  return createProtocolPurchases({ admission: held.admission, db: world.db, ops: world.ops, feeCeilingOs: PAID_WRITE_FEE_CEILING_OS, chain,
+    coordinates: createCoordinateStore({ db: world.db }), store: createSqlitePurchaseStore(), now: world.clock.now, listingVerifier, service,
+    dacsProtocol: { sellerTransport, walletAgreement: { rpcUrl, network, journal, walletFactory, sourceCapability: held.transport, signer: null } } });
 }
 
-// The installed protocol has no service or Listing eligibility reader here.
-// Drive the independently exported, operation-bound CREATE bridge directly.
+/** The seller endpoint of `serviceParts`. The client's seller connector admits public addresses only, so nothing is sent to it. */
+export const UNREACHABLE_SELLER = 'https://127.0.0.1/';
+
+/** The parts that make the installed protocol's service available: Listing eligibility, a fee reader and a declared seller transport. */
+export function serviceParts() {
+  const unused = name => () => { throw new Error(`Agreement submission does not use ${name}`); };
+  return { listingVerifier: { verify: unused('the Listing verifier') }, service: { kind: 'fixed-text' }, chain: { getTransactionFees: async () => 1n },
+    sellerTransport: createSourceDemoSellerTransport({ authority: 'TEST-seller', delegatedCommandsFor: () => ({ endpoint: UNREACHABLE_SELLER }),
+      sessionPolicyFor: unused('a session policy'), endpointProofFor: unused('an endpoint proof'), effectBoundary: { signerFor: unused('a session signer') } }) };
+}
+
+// Drives the independently exported, operation-bound CREATE bridge directly.
+// The service asks the bridge only after a seller has answered.
 export function installedBridge(world, held, id = 'purchase', journal = held.journal) {
   const { network, endpoint: rpcUrl } = held.transport.pins;
   return createPurchaseWalletBridge({ walletFactory: () => ({ network, rpcUrl, sourceCapability: held.transport, journal,

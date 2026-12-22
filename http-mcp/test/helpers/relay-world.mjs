@@ -46,9 +46,9 @@ export function seedPurchase(db, { operationId, accountId = 'acct-relay', wallet
 
 /**
  * Opens the client's held transport facade from its public entries, with the admission it was built under.
- * `nodeRequests` lists every request the transport sent to the node double.
+ * `nodeRequests` lists every request the transport sent to the node double. The default fee ceiling admits no paid write.
  */
-export async function openHeldTransport({ readNode } = {}) {
+export async function openHeldTransport({ readNode, feeCeilingOs = '1', clock } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'relay-transport-'));
   const nodeRequests = [];
   const owner = createNodeTransportOwner({ endpoint: 'https://node.test/', transportAuthority: 'node-test', fetchImpl: async (input, init) => {
@@ -69,7 +69,7 @@ export async function openHeldTransport({ readNode } = {}) {
   const journal = openDurableWalletJournal({ path: join(dir, 'journal.db'), mode: 'create' });
   const admission = { binding, currentLocal: owner.currentLocal };
   const session = await createNodeWalletSession({ admission, owner, journal,
-    key: new TextEncoder().encode(TEST_PHRASE), approve: async () => false, stopped: () => false, feeCeilingOs: '1' });
+    key: new TextEncoder().encode(TEST_PHRASE), approve: async () => false, stopped: () => false, feeCeilingOs, clock });
   return {
     transport: session.transport, admission, owner, nodeRequests,
     async close() { await session.close(); journal.close(); owner.close(); rmSync(dir, { recursive: true, force: true }); },

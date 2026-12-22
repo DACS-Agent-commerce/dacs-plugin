@@ -4,7 +4,8 @@ import { once } from 'node:events';
 import { join } from 'node:path';
 import { generateKeyPairSync, sign } from 'node:crypto';
 import { createSdkWalletSession, DEVNET_SETTLEMENT_POLICY } from '../../public/portal/embedded-wallet/sdk-provider.mjs';
-import { canonicalize, sha256Hex, demosSignedTransactionProofHash, demosWriteEvidenceToAnchorReceipt } from '@kynesyslabs/dacs';
+import { canonicalize, sha256Hex, createFixedPriceAgreementSigningPlan, demosSignedTransactionProofHash, demosWriteEvidenceToAnchorReceipt,
+  fixedPriceAgreementSignedBytes } from '@kynesyslabs/dacs';
 import { DEVNET_AGREEMENT_KIND, DEVNET_AGREEMENT_PROFILE } from '@kynesyslabs/dacs-client';
 import { TP1_APPROVED_IDENTITY_RECORD as identity } from '@kynesyslabs/dacs/wire';
 import * as recorderNamespace from '@kynesyslabs/dacs-client/purchase/evidence-recorder';
@@ -12,10 +13,11 @@ import { openDurableWalletJournal } from '@kynesyslabs/dacs-client/wallet/durabl
 import { createAgreementCreateEvidenceRouter } from '../../src/portal/agreement-create-evidence.mjs';
 import { walletLane } from '../../src/portal/agreement-create-lane.mjs';
 import { CREATE_JOURNAL_HEADER } from '../../src/portal/agreement-create-delivery.mjs';
+import { fixtureIdentityBundle } from '../fixtures/listings.mjs';
 import { startHarness } from './harness.mjs';
 import { switchedOn, routedFetch, tp1Node } from './switch-on-world.mjs';
 import { BUYER, HOUR, testClock } from './relay-world.mjs';
-import { deliveryWorld } from './create-delivery-world.mjs';
+import { deliveryWorld, UNREACHABLE_SELLER } from './create-delivery-world.mjs';
 
 /** Boots the process on a scripted node and can restart it with purchases off. */
 export async function evidenceApp(t, namespace = recorderNamespace, off = {}) {
@@ -63,9 +65,11 @@ export async function claimEvidence({ h, clock, ports }, { nonce = 1, address = 
   const journal = () => h.app.services.clientJournal;
   const events = () => h.app.db.prepare('SELECT kind, body FROM agreement_create_events WHERE delivery_id = ? ORDER BY seq')
     .all(claimed.delivery.id).map(row => ({ kind: row.kind, ...JSON.parse(row.body) }));
+  // Each request opens its own connection. The wallet journal's disk syncs block this process, client and server alike.
+  // After a block longer than the server's keep-alive time, a reused connection is already closed and fetch fails unsent.
   const send = async (route, body, header = capability, origin = h.origin, discard = false) => {
     const response = await fetch(`${origin}/portal/api/purchase/${id}/agreement-create/${route}`, {
-      method: 'POST', headers: { 'content-type': 'application/json', [CREATE_JOURNAL_HEADER]: header },
+      method: 'POST', headers: { 'content-type': 'application/json', connection: 'close', [CREATE_JOURNAL_HEADER]: header },
       body: typeof body === 'string' || Buffer.isBuffer(body) ? body : canonicalize({ token, ...body }) });
     if (discard) {
       // The server has committed. Discard its reply without parsing it.
@@ -139,6 +143,29 @@ export function signedAgreement(buyer, seller, jobId, target, escape) {
   for (const [i, signer] of parties.entries()) signatures[i].value = signer.signBytes(message).toString('base64url');
   assert.equal(size(artifact), target);
   return artifact;
+}
+
+/**
+ * Stores a purchase of `wallet` at agreement-signing with a planned Agreement, through the app's operation store. The seller
+ * session's capability and delegation are fixture values, which only a seller checks. Returns the purchase id and the message to sign.
+ */
+export function seedPlannedAgreement({ db, ops, clock }, held, { wallet, jobId, sellerTransport }) {
+  const seller = party('seller'), now = clock.now(), expiresAt = now + HOUR, accountId = 'acct-relay';
+  const { signatures, ...draft } = signedAgreement({ ...wallet, role: 'buyer', primaryClaim: wallet.claim }, seller, jobId, 2048, '"');
+  assert.equal(signatures.length, 2);
+  const plan = createFixedPriceAgreementSigningPlan(draft), agreementMessage = Buffer.from(fixedPriceAgreementSignedBytes(plan)).toString();
+  const { listingRef: listingPin } = draft, listing = { seller: { publicEndpoint: UNREACHABLE_SELLER } };
+  const terms = { buyer: { accountId, wallet: wallet.address }, seller: { claim: seller.primaryClaim, payee: seller.address }, network: held.transport.pins.network,
+    protocol: { jobId, profile: 'dacs-chatgpt-plugin/sr2-wallet-agreement/v1', sellerAgent: new URL(UNREACHABLE_SELLER).origin,
+      sellerTransport: sellerTransport.declaration, transportBinding: held.transport.transportBinding } };
+  const protocol = { stage: 'agreement-signing', listing, buyerBundle: fixtureIdentityBundle(wallet, now),
+    planned: { draft, plan, agreementMessage, anchorAddress: 'dacs3:agreement:' + jobId, anchorMessage: null },
+    sessionCommandCapability: { token: 'TEST-capability', scope: {}, generation: 1, expiresAt }, sessionDelegation: { payload: { expiresAt }, signature: 'TEST-delegation' },
+    sessionBegin: { scope: { jobId, buyer: wallet.claim, seller: seller.primaryClaim, listingPin, contextScopeHash: 'c'.repeat(64), agreementHash: null, expiresAt } } };
+  const { operation: { id } } = ops.createIdempotent({ accountId, kind: 'purchase', idempotencyKey: jobId, request: { jobId }, status: 'agreement_pending',
+    terms, termsHash: 'terms', expiresAt: new Date(expiresAt).toISOString(), state: { protocol } });
+  db.prepare('UPDATE operations SET handoff_expires_at = expires_at, job_id = ? WHERE id = ?').run(jobId, id);
+  return { id, agreementMessage, read: () => ops.get(accountId, id), history: () => ops.history(id).map(event => event.type) };
 }
 
 // The handoff accepts only Agreement. The wallet checks two parties and two
@@ -223,6 +250,22 @@ export function signingNode(buyer, nonce, referenceBlock = max, orderContent = v
     }
     confirm(transaction) { return { result: 200, response: { data: { transaction, valid: true } } }; }
   };
+}
+
+/** Sends a signed CREATE through the held transport with the wallet's own calls, so the transport retains its issued record itself. */
+export async function issueCreate(transport, buyer, signed, clock) {
+  const { address } = buyer, identity = 'ed25519:' + address;
+  let at = clock.now();
+  const headers = () => {
+    const timestamp = String(at++);
+    return { identity, timestamp, signature: '0x' + buyer.signBytes(sha256Hex(identity + ':' + timestamp)).toString('hex') };
+  };
+  const execute = (extra, data) => transport.rpc({ method: 'execute', params: [{ extra, data }] }, headers());
+  const { binding } = await transport.walletBinding({ phase: 'bind', address }, headers());
+  const { leaseId } = await transport.walletBinding({ phase: 'signature', address, binding }, headers());
+  const confirmation = await execute('confirmTx', signed);
+  await transport.walletBinding({ phase: 'broadcast', address, leaseId, hash: signed.hash });
+  return execute('broadcastTx', confirmation);
 }
 
 /** Captures a real wallet plan before egress, including the six approval amounts. */

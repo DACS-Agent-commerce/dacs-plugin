@@ -13,7 +13,7 @@ import { createPurchaseEvidenceRecorder } from '@kynesyslabs/dacs-client/purchas
 import { createLaneView, walletLane } from '../src/portal/agreement-create-lane.mjs';
 import { AGREEMENT_CREATE_JOURNAL_MAX_BYTES as maximum, AGREEMENT_CREATE_FINISH_HEADROOM_BYTES as headroom,
   AGREEMENT_CREATE_JOURNAL_WRAPPER_BYTES as wrapper, AGREEMENT_CREATE_RESULT_MAX_BYTES as resultLimit } from '../public/portal/agreement-create-limits.mjs';
-import { party, signedAgreement, signingNode, seedNeverSigned, retireSpy, claimEvidence, evidenceApp, mountEvidence, largeAgreement, wideSignedEnvelope, finishedRecord } from './helpers/create-evidence-world.mjs';
+import { party, signedAgreement, signingNode, issueCreate, seedNeverSigned, retireSpy, claimEvidence, evidenceApp, mountEvidence, largeAgreement, wideSignedEnvelope, finishedRecord } from './helpers/create-evidence-world.mjs';
 import { deliveryWorld, serveDelivery, SIGNED_HASH, signedHistory, hashOf, installedProtocol, installedBridge, recordWalletCalls } from './helpers/create-delivery-world.mjs';
 import { HOUR, openHeldTransport } from './helpers/relay-world.mjs';
 import { clientAction } from './helpers/switch-on-world.mjs';
@@ -474,6 +474,9 @@ function readCreate(signed, url, call) {
   const { data, metadata, programName, storageAddress } = c.data[1];
   if (url.pathname === '/storage-program/' + storageAddress) return { success: true, storageAddress, programName, owner: c.from,
     data, metadata, createdByTx: signed.hash, interactionTxs: [signed.hash] };
+  if (call.extra === 'confirmTx') return { result: 200, response: { data: { valid: true, transaction: call.data, gas_operation: null, reference_block: 7 } } };
+  if (call.extra === 'broadcastTx') return { result: 200, response: {} };
+  if (call.message === 'getTransactionStatus' && call.data.hash === signed.hash) return { result: 200, response: { state: 'included', blockNumber: 8 } };
   if (call.message === 'getTxByHash' && call.data.hash === signed.hash) return { result: 200, response: { ...signed, blockNumber: 8, status: 'confirmed' } };
   if (call.message === 'getNetworkInfo') return { result: 200, response: { forks: { osDenomination: { activated: true }, signatureDomain: { activated: false } } } };
   if (call.message === 'getBlockByNumber' && call.data.blockNumber === 8) return { result: 200, response: {
@@ -481,11 +484,11 @@ function readCreate(signed, url, call) {
     validation_data: { chainIdentity: c.chainIdentity } } };
 }
 
-async function clientTransition(t, { report = false, lost = false, large = false, interrupt = false } = {}) {
+async function clientTransition(t, { report = false, lost = false, large = false, interrupt = false, issued = false } = {}) {
   let signed, bridge, input;
-  const held = await openHeldTransport({ readNode: (url, call) => readCreate(signed, url, call) });
-  t.after(() => held.close());
   const app = await evidenceApp(t), { h, ports } = app;
+  const held = await openHeldTransport({ readNode: (url, call) => readCreate(signed, url, call), feeCeilingOs: '1'.padEnd(30, '0'), clock: app.clock });
+  t.after(() => held.close());
   const calls = recordWalletCalls(ports.delivery);
   const buyer = party('buyer');
   const w = await claimEvidence(app, { address: buyer.address, async issue({ id, jobId }) {
@@ -512,7 +515,7 @@ async function clientTransition(t, { report = false, lost = false, large = false
       approved: { ...request, nonce: 1, transaction: answer.plan.unsignedTransaction } };
   } });
   const operation = () => h.app.services.ops.get('buyer', w.id);
-  const protocol = installedProtocol({ db: h.app.db, delivery: ports.delivery, load: operation }, held, ports.delivery.walletFactoryFor(w.id), w.journal());
+  const protocol = installedProtocol({ db: h.app.db, ops: h.app.services.ops, clock: app.clock }, held, ports.delivery.walletFactoryFor(w.id), w.journal());
   await assert.rejects(clientAction(() => protocol.submitAgreement(operation())), { code: 'dacs_protocol_unavailable' });
   const counts = () => [calls.length, h.app.db.prepare('SELECT count(*) AS n FROM operations').get().n,
     h.app.db.prepare('SELECT count(*) AS n FROM agreement_create_deliveries').get().n];
@@ -543,6 +546,14 @@ async function clientTransition(t, { report = false, lost = false, large = false
   // A verified portable receipt is retained, but a browser report cannot
   // substitute for issuance in the independent native transport journal.
   assert.deepEqual([readback.status, readback.code], ['indeterminate', 'not_issued']);
+  if (issued) {
+    assert.equal((await issueCreate(held.transport, buyer, signed, app.clock)).writeProof.receipt.hash, signed.hash);
+    for (const again of [await bridge.resume(input), await bridge.resume(input)]) {
+      assert.deepEqual([again.status, again.plan.stage, again.plan.transactionHash], ['native-read-visible', 'verified', signed.hash]);
+      assert.deepEqual(again.artifact, input.artifact);
+    }
+    assert.equal(held.nodeRequests.filter(({ body }) => body?.includes('"broadcastTx"')).length, 1);
+  }
   if (report) {
     if (lost) assert.equal((await w.result()).count, 1);
     assert.deepEqual(await ports.recorder.resultHistory(w.jobId), history(w, w.report));
@@ -575,6 +586,12 @@ test("a submitted wallet result and a verified receipt cannot stand in for trans
 
 test("a repeated wallet result after a lost answer keeps one report, and readback still answers not_issued",
   t => clientTransition(t, { report: true, lost: true }));
+
+test("the installed bridge reads a CREATE back as visible only after the held transport issued it, with one wallet request, one delivery and one broadcast",
+  t => clientTransition(t, { issued: true }));
+
+test("after a lost and repeated wallet result and an expired handoff, the installed bridge still reads the issued CREATE back with no second effect",
+  t => clientTransition(t, { report: true, lost: true, issued: true }));
 
 test("the installed bridge retains a 24 KiB escaped Agreement and the verified receipt across restart",
   t => clientTransition(t, { large: true }));
