@@ -14,6 +14,9 @@
 // wallet-link challenge proved; a wallet named in a request only selects among
 // the account's own linked wallets. A call for a wallet its account no longer
 // owns, or by an expired handoff link, answers not_found before any session.
+// The paid purchase path is held (./purchase-hold.mjs): every purchase action, and
+// the delivery of a saved Agreement CREATE, refuses before a session is built. A
+// purchase outside the Agreement mode is refused with or without that hold.
 // Both purchase factories take the same synchronous KILL stop, the installed
 // client's paid-write fee ceiling and the fee-capable chain reader. The server
 // holds no buyer key and opens no wallet journal, so the session's wallet bridge
@@ -33,6 +36,7 @@ import { createAgreementCreateDelivery } from '../portal/agreement-create-delive
 import { createStartIntents } from '../portal/start-intent.mjs';
 import { PURCHASE_SERVICE_ACTIVE, PURCHASE_SERVICE_PASSIVE, createPurchasesOff, readActivationSeams } from './activation-seams.mjs';
 import { loadParticipantEnrollment } from './participant-enrollment.mjs';
+import { assertAgreementMode, assertPurchasePathOpen, purchasePathHeld } from './purchase-hold.mjs';
 
 // The deadline for one TP-1 binding, at startup and for each buyer session.
 const BINDING_DEADLINE_MS = 10_000;
@@ -218,7 +222,8 @@ function createBuyerSessions({ live, build }) {
 
 // The linked wallet a purchase call acts for, or OperationError not_found. A call naming an operation acts for that
 // operation's buyer wallet: by handoff token (portal), whose handoff must still be open, or by account (MCP). prepare
-// acts for the requested or only wallet of the account. Either way the account must own the wallet.
+// acts for the requested or only wallet of the account. Either way the account must own the wallet. The answer carries
+// the named operation, if any.
 function buyerResolver({ ops, accounts, now }) {
   const notFound = () => new OperationError('not_found', 'operation not found');
   const owned = (accountId, wallet) => {
@@ -231,7 +236,7 @@ function buyerResolver({ ops, accounts, now }) {
       const byHandoff = Object.hasOwn(args, 'token');
       const operation = byHandoff ? ops.getByHandoff(args.operationId, args.token) : ops.get(args.accountId, args.operationId);
       if (!operation || (byHandoff && !handoffOpen(operation))) throw notFound();
-      return owned(operation.accountId, operation.terms?.buyer?.wallet);
+      return { ...owned(operation.accountId, operation.terms?.buyer?.wallet), operation };
     }
     const wallets = accounts.listWallets(args.accountId).map((w) => w.address);
     const wallet = args.walletAddress ?? (wallets.length === 1 ? wallets[0] : null);
@@ -335,17 +340,22 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
   const passive = createPurchasesOff();
   const facade = {};
   for (const name of PURCHASE_SERVICE_PASSIVE) facade[name] = passive[name];
+  // Every member that is not a passive reader is a purchase action: it needs the Agreement mode and an open purchase path
+  // before any buyer session, node read or client call.
   for (const name of PURCHASE_SERVICE_ACTIVE) {
     facade[name] = async (args) => {
       if (!startupResult.ok) throw refused();
-      const { accountId, wallet } = buyerFor(args);
+      const { accountId, wallet, operation } = buyerFor(args);
+      assertAgreementMode(name, { args, operation });
+      assertPurchasePathOpen();
       const service = await open(accountId, wallet);
       return service[name](args);
     };
   }
   const purchases = Object.freeze(facade);
   const starts = createStartIntents({ purchases, accounts, chain, now });
-  const delivery = createAgreementCreateDelivery({ db, starts, gates: { purchasesOn: () => true, stopped, bindingCause: () => startupResult.failureCode }, now });
+  const delivery = createAgreementCreateDelivery({ db, starts, gates: { purchasesOn: () => true, stopped, bindingCause: () => startupResult.failureCode,
+    pathHeld: purchasePathHeld }, now });
   const recorderFactory = readActivationSeams(undefined, { recorderNamespace }).evidenceRecorderFactory;
   // The admission handed to the evidence recorder after a failed startup binding. The plugin establishes only this: the
   // admission and its binding are frozen, binding.state is 'refused' with the startup failure code, and currentLocal

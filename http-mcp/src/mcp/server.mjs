@@ -15,6 +15,7 @@ import { IDENTITY_NOTE, IDENTITY_KINDS, IDENTITY_READ_LIMITS, IDENTITY_WRITE_SCO
 import { sellerIdentityText } from '../seller-identities.mjs';
 import { GITHUB_VET_STATUS, GITHUB_DISPLAY_ONLY_PREFIX } from '../identity-signals/github.mjs';
 import { linkToken } from '../portal/routes.mjs';
+import { AGREEMENT_MODE } from '../sdk/purchase-hold.mjs';
 import { uiResources, SHOWCASE_STATUS_RESOURCE_URI, uiHtml, LISTINGS_RESOURCE_URI, SIGNALS_LISTINGS_RESOURCE_URI, STATUS_RESOURCE_URI, REPORT_STATUS_RESOURCE_URI } from './ui.mjs';
 import { registerShowcaseStart } from './showcase-start.mjs';
 import { sellerContentForModel, sellerData, escapeJson, SELLER_DATA_INSTRUCTIONS, VERIFY_OUTCOMES, modelErrorMessage, modelBuyerFunding, modelSellerIdentity, priceForSummary, priceForAccount } from './seller-content.mjs';
@@ -454,7 +455,7 @@ export function createMcpServerFactory({ config, services, logger, showcaseLiveP
         ? `TP-1 testnet only. Re-verify a fixed-price DEM listing and bind the Agreement terms. The user approves signatures and Agreement CREATE in their own wallet. ${HELD_PAYMENT_TEXT}`
         : PURCHASES_OFF_TEXT,
       inputSchema: z.object({ listingId, version: z.number().int().min(1), seller: claim, idempotencyKey, walletAddress: walletAddress.optional(),
-        protocol: z.enum(['dacs-sr2-wallet-agreement']).optional().describe('TP-1 testnet Agreement approved in the user’s wallet') }).strict(),
+        protocol: z.enum([AGREEMENT_MODE]).describe('TP-1 testnet Agreement approved in the user’s wallet') }).strict(),
       outputSchema: purchaseOut.extend({ created: z.boolean() }),
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
       _meta: { securitySchemes: oauth(SCOPES.PURCHASES_WRITE), ui: { resourceUri: statusResourceUri }, 'openai/outputTemplate': statusResourceUri },
