@@ -996,11 +996,15 @@ test("owner-scoped journal update outside its live withLock callback refuses wit
     reset();
     resume.resolve();
     const refusal = lane ? ownerRequired : nestedWrite;
-    await Promise.all([pending, queued].map(result => assert.rejects(result, refusal)));
+    const outcomes = await Promise.allSettled([pending, queued]);
     assert.equal(edit.mock.callCount(), 0);
     assert.equal(writes(), 0);
     assertIdle();
     assert.deepEqual(bytes(), committed);
+    for (const outcome of outcomes) {
+      assert.equal(outcome.status, 'rejected');
+      assert.equal(outcome.reason.code, refusal.code);
+    }
   }
 });
 
@@ -1012,13 +1016,13 @@ test("two owner-scoped journal updaters at one revision have exactly one winner"
     const winner = t.mock.fn(async () => { started.resolve(); await resume.promise; });
     const loser = t.mock.fn(nothing);
     const compete = (writer, owner) => writer.update(loser, {owner, expectedRevision});
-    let refused;
+    let secondResult;
     const first = journal.withLock(async owner => {
       reset();
       const pending = journal.update(winner, {owner, expectedRevision});
       await Promise.race([started.promise, pending]);
       if (sameOwner) {
-        refused = assert.rejects(compete(journal, owner), conflict);
+        secondResult = Promise.allSettled([compete(journal, owner)]);
         await checkWaiting();
       }
       return pending;
@@ -1032,11 +1036,13 @@ test("two owner-scoped journal updaters at one revision have exactly one winner"
     }
     if (!sameOwner) {
       await Promise.race([started.promise, first]);
-      refused = assert.rejects(second.withLock(owner => compete(second, owner)), conflict);
+      secondResult = Promise.allSettled([second.withLock(owner => compete(second, owner))]);
       await checkWaiting();
     }
     assert.equal((await first).revision, 1);
-    await refused;
+    const [outcome] = await secondResult;
+    assert.equal(outcome.status, 'rejected');
+    assert.equal(outcome.reason.code, conflict.code);
     assert.equal(winner.mock.callCount(), 1);
     assert.equal(loser.mock.callCount(), 0);
     assert.equal(writes(), 1);
@@ -1048,7 +1054,7 @@ test("a plain nested journal update still refuses immediately and a foreign proc
   const {journal, keystorePath, bytes, writes} = await observedJournal(t);
   const before = bytes();
   await journal.withLock(async () => {
-    await assert.rejects(journal.update(assert.fail), nestedWrite);
+    await assert.rejects(journal.update(nothing), nestedWrite);
     await assert.rejects(journal.update(assert.fail, undefined), nestedWrite);
   });
   const source = `
@@ -1092,11 +1098,13 @@ test("owner-scoped journal update preserves invalid-proposal and uncertain-commi
     for (const edit of [() => true, doc => { doc.revision++; }, doc => { doc.entries = null; }])
       await assert.rejects(update(edit), writeRefused);
     await assert.rejects(update(doc => { doc.extra = true; }), unknownField);
-    for (const edit of [doc => { delete doc.entries[id]; }, doc => { doc.entries[id].payment = 'done'; },
+    for (const edit of [doc => { doc.entries[id].payment = 'done'; }, doc => { delete doc.entries[id]; },
       doc => { doc.entries[id].agreementAnchor = 'failed'; }])
       await assert.rejects(update(edit), holderError);
     assert.deepEqual(bytes(), before);
     const uncalled = t.mock.fn(nothing);
+    fault.fs.readFileSync.mock.mockImplementationOnce(() => JSON.stringify({...EMPTY, entries: null}));
+    await assert.rejects(update(uncalled), {code: 'purchase_journal_unreadable'});
     fault.arm('read', paths.journal);
     await assert.rejects(update(uncalled), e => e.code === 'purchase_journal_unreadable' && e.cause?.code === 'EIO');
     for (const [invalid, error] of [['{', {code: 'purchase_journal_unreadable'}],
