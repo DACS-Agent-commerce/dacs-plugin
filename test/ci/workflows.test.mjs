@@ -493,7 +493,7 @@ test('sdk-archives.mjs names one full SDK commit, and refuses restored files tha
 
 test('stdio and lint pack the pinned SDK commit on Node 22.22.2 with npm 11.19.0, validate the archives, seed a fresh cache and install from it', () => {
   const script = readFileSync(path.join(REPO_ROOT, ARCHIVE_SCRIPT), 'utf8');
-  assert.match(script, /commit: '0bf0bf85289fe4ebfbe453cc890ea6b6a744d12f',\n  node: '22\.22\.2',\n  npm: '11\.19\.0',/);
+  assert.match(script, /commit: '0bf0bf85289fe4ebfbe453cc890ea6b6a744d12f',\n {2}node: '22\.22\.2',\n {2}npm: '11\.19\.0',/);
   const buyerSteps = stepsOf(readWorkflow(BUYER_WORKFLOW));
   assert.match(buyerSteps.find((step) => step.includes('actions/setup-node@')), /node-version: "22\.22\.2"/);
   const shared = buyerSteps.find((step) => step.includes('actions/cache@')).split('\n').slice(0, 4).join('\n');
