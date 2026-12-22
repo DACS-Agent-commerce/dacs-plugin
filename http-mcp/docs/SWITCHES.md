@@ -81,8 +81,9 @@ and serves `GET /portal/api/tp1/authority`: an unsigned reading of the node's
 chain, taken over the composition's node connection and refused when it is
 more than 10 s old. The portal passes the announcement to the wallet for
 validation. Native payments require a matching testnet and chain. The wallet
-keeps relay access only for the current unlock. The native relay still refuses
-signed phases.
+keeps relay access only for the current unlock. The native relay admits signed
+phases only through signed admission over the registered keyless relay, and only
+while the purchase path is open; otherwise they return 403.
 
 `loadConfig` does not judge `DACS_TP1_TRANSPORT_AUTHORITY`. The bin hands it to
 the client's node connection, which refuses a missing or invalid value.
@@ -189,7 +190,8 @@ Directory search, accounts, identity reads and identity actions work as usual.
 - The [native wallet relay](EMBEDDED-WALLET-SDK.md) uses the bound process
   connection and the app's journal. A failed binding or a public origin other
   than canonical HTTPS leaves the server running but refuses native requests.
-  Signed phases and lease release return 403. With the shipped switch value
+  Lease release returns 403. Signed phases return 403 unless signed admission
+  was built over the registered keyless relay. With the shipped switch value
   `off`, the native paths stay unmounted.
 
 Purchases with `on` need each seller enrolled in the data directory's

@@ -243,8 +243,15 @@ network information, network parameters and the linked wallet's nonce.
 
 After expiry or restart, readback still requires the linked wallet, a matching
 signed CREATE stage for this purchase and a retained journal entry. It never
-resends. Release, bind, signature, `broadcast` claims and execute return 403 `relay_access_denied`.
-Client refusals such as `profile_not_admitted` return 409. The body limit is
+resends. Release returns 403 `relay_access_denied`. So do bind, signature, the
+`broadcast` claim and execute, unless the app built signed admission over the
+registered keyless relay and the purchase path is open. Then each is admitted
+once at its turn in the purchase's queue, against the capability's grant and a
+fresh RPC authentication from the linked wallet. The claim names the exact
+confirmed hash and is accepted once; a repeated or other-hash claim returns 403
+and logs only its phase and cause. After a restart a signed lane is read back
+only: a payment hash through its retained signed confirmation. Client refusals
+such as `profile_not_admitted` return 409. The body limit is
 64 KiB (413). An unknown outcome returns 500 and is never retried.
 
 The portal's approve and handoff answers include the capability as

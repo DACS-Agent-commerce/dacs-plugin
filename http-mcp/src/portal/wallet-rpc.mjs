@@ -34,6 +34,7 @@ import { isDevnetAgreementTransport } from '@kynesyslabs/dacs-client/node-wallet
 import { fetchBoundedJson, OutboundError } from '../util/http.mjs';
 import { allowlistedCause } from '../util/allowlisted-cause.mjs';
 import { RELAY_ACCESS_HEADER, RelayAccessError } from '../wallet/relay-access.mjs';
+import { purchasePathHeld } from '../sdk/purchase-hold.mjs';
 import { tp1ProfileAnswer } from './tp1-authority.mjs';
 
 const PROFILE_PATH = '/portal/api/embedded-wallet/profile';
@@ -52,6 +53,9 @@ const AUTH_HEADERS = {
 };
 const GITHUB_HANDLE = /^[A-Za-z0-9-]{1,39}$/;
 const RESPONSE_LIMIT = 4 * 1024 * 1024;
+// The wallet phases that need signed admission: the two signing phases and the claim of a confirmed hash for broadcast.
+const SIGNED_BINDING_PHASES = new Set(['bind', 'signature', 'broadcast']);
+const PLAIN_CODE = /^[a-z0-9_]{1,64}$/;
 
 const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 
@@ -89,20 +93,26 @@ function relayFailure(res, error, unknown) {
 export { originGuard as sameOrigin };
 const originGuard = (config) => (req, res, next) => (!req.get('origin') || req.get('origin') === config.publicOrigin ? next() : res.status(403).json({ error: 'wrong_origin' }));
 
-// Each buyer call uses a registered keyless view. The public profile comes from the process binding.
+// Each passive buyer call uses a registered keyless view. The public profile comes from the process binding.
 // Only retained readback survives expiry. The keyless route refuses lease release before selecting a view.
-// Bind, signature, broadcast claims and execute are refused 403: no signed bytes are forwarded. Bodies are capped at 64 KiB;
+// Bind, signature, broadcast claims and execute are refused 403 unless the router has signed admission and the registered
+// transport. Then each one is admitted once at its turn in the purchase's queue and sent to that transport in the same tick;
+// the purchase hold refuses them first. Bodies are capped at 64 KiB;
 // failures are never 502/503/504, never retried, and never logged with a capability.
 // With the testnet pin configured (tp1ProfileAnswer) it also answers the embedded-wallet profile route with that profile.
-function createNativeRelayRouter({ config, logger, nativeTransport, nativeTransportFor, nativeProfile, relayAccess }) {
+function createNativeRelayRouter({ config, logger, nativeTransport, nativeTransportFor, nativeProfile, relayAccess, signedAdmission, signedTransport }) {
   if (nativeTransport !== null && (nativeTransportFor !== null || !isDevnetAgreementTransport(nativeTransport))) {
     throw new TypeError('the native wallet relay requires one registered transport or one resolver');
+  }
+  if (signedTransport !== null && (nativeTransportFor === null || !isDevnetAgreementTransport(signedTransport))) {
+    throw new TypeError('the signed relay requires the resolver and the registered transport');
   }
   if (!relayAccess) throw new TypeError('the native wallet relay requires relayAccess');
   const router = express.Router();
   const tp1Profile = tp1ProfileAnswer(config);
   if (tp1Profile) router.post(PROFILE_PATH, (_req, res) => res.json(tp1Profile));
-  const json = express.json({ limit: '64kb' });
+  // Signed admission hashes the exact bytes the parser read.
+  const json = express.json({ limit: '64kb', verify: (req, _res, bytes) => { req.rawBody = bytes; } });
   const sameOrigin = originGuard(config);
   const presented = (req) => req.get(RELAY_ACCESS_HEADER);
   // Checked before the body is parsed, so a caller without a capability never gets a body read.
@@ -144,6 +154,38 @@ function createNativeRelayRouter({ config, logger, nativeTransport, nativeTransp
       }
     });
   }
+  // A signed call: the hold, the exact Origin and a live capability before the queue; the capability again, then admission
+  // once at the turn (it burns the authentication), then `send` in the same tick. Every refusal is RelayAccessError.
+  function signedRelayed(req, { wallet, phase }, admitSigned, send) {
+    if (purchasePathHeld()) throw Object.assign(new RelayAccessError(), { causeCode: 'purchase_path_held' });
+    if (req.get('origin') !== config.publicOrigin) throw new RelayAccessError();
+    const headers = { identity: req.get('identity'), timestamp: req.get('timestamp'), signature: req.get('signature') };
+    const admit = () => {
+      const access = relayAccess.admit({ presented: presented(req), wallet, phase });
+      if (!access.live) throw new RelayAccessError();
+      return access;
+    };
+    const first = admit();
+    return inQueue(first.operationId, () => {
+      const access = admit();
+      if (access.operationId !== first.operationId || access.accountId !== first.accountId || access.wallet !== first.wallet) throw new RelayAccessError();
+      const { requestHash } = admitSigned({ access, rawBody: req.rawBody, body: req.body, headers });
+      return send({ access, headers, requestHash });
+    });
+  }
+  // The lease of a signature answer is recorded before the answer leaves; a refused record drops the answer.
+  const signedBinding = (body) => async ({ access, headers }) => {
+    const answer = await signedTransport.walletBinding(body, headers);
+    if (body.phase === 'signature') signedAdmission.recordLease({ access, leaseId: answer?.leaseId });
+    return answer;
+  };
+  const signedExecute = (body) => ({ access, headers, requestHash }) => signedTransport.rpc(body, headers,
+    { currentAuthorization: signedAdmission.currentAuthorization({ access, requestHash, nativeTransport: signedTransport }) });
+  // Logs only the phase and a plain cause code: admission's own cause for a refusal, else the transport's code.
+  function signedRefused(phase, error) {
+    const code = error instanceof RelayAccessError ? error.causeCode : error?.code;
+    logger?.warn('native_wallet_signed_refused', { phase, cause: PLAIN_CODE.test(code ?? '') ? code : 'signed_relay_refused' });
+  }
 
   router.post('/portal/api/devnet-native-wallet-profile', sameOrigin, (_req, res) => {
     if (nativeTransport) return res.json(nativeTransport.profile(config.publicOrigin));
@@ -155,6 +197,14 @@ function createNativeRelayRouter({ config, logger, nativeTransport, nativeTransp
     // Lane-resolution proofs are server-only (cancel/settlement); the browser reads back {phase,address,hash}.
     if (['failedNonceFence', 'consumedByHash'].some((name) => Object.hasOwn(body, name))) return res.status(400).json({ error: 'invalid_params' });
     const { phase, address, hash } = body;
+    if (signedAdmission && SIGNED_BINDING_PHASES.has(phase)) {
+      try {
+        return res.json(await signedRelayed(req, { wallet: address, phase }, signedAdmission.admitBinding, signedBinding(body)));
+      } catch (error) {
+        signedRefused(phase, error);
+        return relayFailure(res, error, () => ({ error: 'network_binding_unavailable', message: 'native transport binding failed or its outcome is unknown; nothing is retried' }));
+      }
+    }
     try {
       // A broadcast claim can authorize a send. Like bind and signature it requires signed admission.
       if (phase !== 'readback' && !(nativeTransport && phase === 'release')) throw new RelayAccessError();
@@ -166,16 +216,25 @@ function createNativeRelayRouter({ config, logger, nativeTransport, nativeTransp
       return relayFailure(res, error, (cause) => ({ error: cause.code ?? 'network_binding_unavailable', message: 'native transport binding/readback is held; nothing is retried' }));
     }
   });
+  const executeUnknown = () => ({ result: 500, response: 'native transport held or outcome unknown; read back, never resend', require_reply: false, extra: null });
   router.post(DEVNET_NATIVE_RPC_PATH, sameOrigin, capabilityShape, json, async (req, res) => {
+    const method = relayedCall(req.body);
+    if (signedAdmission && method?.startsWith('execute:')) {
+      try {
+        return res.json(await signedRelayed(req, { wallet: null, phase: 'rpc' }, signedAdmission.admitExecute, signedExecute(req.body)));
+      } catch (error) {
+        signedRefused(method.slice('execute:'.length), error);
+        return relayFailure(res, error, executeUnknown);
+      }
+    }
     try {
-      const method = relayedCall(req.body);
       if (!method?.startsWith('nodeCall:') || method === 'nodeCall:getTweet') throw new RelayAccessError();
       const wallet = method === 'nodeCall:getAddressNonce' ? req.body.params[0].data?.address : null;
       if (method === 'nodeCall:getAddressNonce' && typeof wallet !== 'string') throw new RelayAccessError();
       return res.json(await relayed(req, { wallet, phase: 'rpc' }, view => view.rpc(req.body, authHeaders(req))));
     } catch (error) {
       logger?.info('native_wallet_rpc_held', { code: error.code ?? 'unavailable' });
-      return relayFailure(res, error, () => ({ result: 500, response: 'native transport held or outcome unknown; read back, never resend', require_reply: false, extra: null }));
+      return relayFailure(res, error, executeUnknown);
     }
   });
   return router;
@@ -183,12 +242,16 @@ function createNativeRelayRouter({ config, logger, nativeTransport, nativeTransp
 
 /**
  * Returns one native router with a per-session resolver and separate profile or a fixed registered
- * transport. Throws TypeError for conflicting transports or missing access. Signed options are inert.
+ * transport. With the resolver, `signedAdmission` and `signedTransport` (the registered transport admission checks)
+ * together turn on the signed phases; with both null they stay refused. Throws TypeError for conflicting transports,
+ * missing access, or only one of the two signed options.
  * The native router answers the embedded-wallet profile route only for the testnet pin.
  * Without a transport the embedded wallet keeps its configured simulated or held routes.
  */
 export function createWalletRpcRouter({ config, fetchImpl = globalThis.fetch, logger, offlineAgreementBroker = null,
   nativeTransport = null, nativeTransportFor = null, relayAccess = null, nativeProfile = null, signedAdmission = null, signedTransport = null }) {
+  if ((signedAdmission === null) !== (signedTransport === null)) throw new TypeError('signed relay needs both signedAdmission and signedTransport');
+  if (signedTransport !== null && nativeTransport === null && nativeTransportFor === null) throw new TypeError('the signed relay requires the native wallet relay');
   if (nativeTransport !== null || nativeTransportFor !== null) {
     return createNativeRelayRouter({ config, logger, nativeTransport, nativeTransportFor, relayAccess, nativeProfile, signedAdmission, signedTransport });
   }

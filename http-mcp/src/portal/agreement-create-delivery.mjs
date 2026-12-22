@@ -95,9 +95,14 @@ export function retainedRetirementBinding(row) {
   } catch { return null; }
 }
 
-/** Creates the synchronous app store and the client's immediate wallet handoff. Store errors propagate. */
-export function createAgreementCreateDelivery({ db, starts, gates, now = () => Date.now(), random = randomBytes }) {
+/**
+ * Creates the synchronous app store and the client's immediate wallet handoff. Store errors propagate. `signedLane` is
+ * the signed relay's lane reader, or null; a recovery pass on a lane it reports signed is refused.
+ */
+export function createAgreementCreateDelivery({ db, starts, gates, now = () => Date.now(), random = randomBytes, signedLane = null }) {
   const stored = db.prepare('SELECT * FROM agreement_create_deliveries WHERE operation_id = ?');
+  const signedPayment = db.prepare(`SELECT 1 FROM signed_relay_grants WHERE operation_id = ? AND kind = 'pay' AND wallet = ?
+    AND lane_stage = 'signed' AND confirmed_hash = ?`);
   const purchase = db.prepare("SELECT * FROM operations WHERE id = ? AND kind = 'purchase'");
   const byJob = db.prepare("SELECT id FROM operations WHERE job_id = ? AND kind = 'purchase'");
   const insert = db.prepare(`INSERT INTO agreement_create_deliveries
@@ -197,9 +202,11 @@ export function createAgreementCreateDelivery({ db, starts, gates, now = () => D
       || !timingSafeEqual(Buffer.from(row.journal_capability_hash, 'hex'), Buffer.from(capabilityHash(presented), 'hex'))) fail('not_found');
     return { ...row, ...view(row) };
   }
-  // The event can outlive a failed journal projection. A pass or a reported hash alone proves nothing.
+  // The event can outlive a failed journal projection. A pass or a reported hash alone proves nothing. A payment hash
+  // is associated only by the confirmation admission recorded for this wallet's own signed payment grant.
   async function hasReadbackHash({ operationId, wallet, hash, chainId }) {
     try {
+      if (validHash(hash) && signedPayment.get(operationId, wallet, hash)) return true;
       const row = stored.get(operationId);
       if (!row || row.operation_id !== operationId || row.wallet !== wallet || row.state !== 'claimed' || !validHash(hash)) return false;
       const bytes = Buffer.from(row.request_bytes).toString('utf8');
@@ -254,6 +261,8 @@ export function createAgreementCreateDelivery({ db, starts, gates, now = () => D
   function appendPass({ operationId, start, hash, history, mintRelay }) {
     requireOpen();
     return transaction(db, () => {
+      // A lane that signed through the relay is read back only: no pass, no capability.
+      if (signedLane?.({ operationId, kind: 'create' }) === 'signed') fail('signed_relay_recovery_unavailable');
       const row = stored.get(operationId), operation = purchase.get(operationId);
       if (row?.state !== 'claimed') fail('not_claimed');
       if (closed(operation)) fail('closed');
