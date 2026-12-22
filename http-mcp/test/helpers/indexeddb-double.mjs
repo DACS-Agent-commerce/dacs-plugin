@@ -23,6 +23,8 @@ export function createFakeIndexedDb({ strictDurability = true, data = new Map() 
     cutAt(match, when) { idb.cut = { match, when }; },
     // Abort the next commits whose `records` writes satisfy `match`, after their requests have succeeded.
     abortAt(match, error) { idb.abortRule = { match, error }; },
+    // After `after` more reads of the `records` store, every later read request of it fails.
+    failReads(after = 0) { idb.readsLeft = after; },
     openTransactionCount: () => idb.transactions.filter((tx) => tx.state === 'active').length,
     committedRecords(lane) {
       const rows = idb.data.get(EFFECT_RECORDS_DB_NAME)?.stores.get('records')?.rows ?? new Map();
@@ -89,17 +91,22 @@ export function createFakeIndexedDb({ strictDurability = true, data = new Map() 
       if (!tx.working.has(name)) tx.working.set(name, new Map(definition.rows));
       return tx.working.get(name);
     };
-    const write = (value, overwrite) => enqueue(tx, () => {
-      const rowKey = key(keyOf(definition.keyPath, value));
+    // A store without a key path takes its key as the second argument.
+    const write = (value, overwrite, outOfLine) => enqueue(tx, () => {
+      const rowKey = key(definition.keyPath === undefined ? outOfLine : keyOf(definition.keyPath, value));
       if (!overwrite && rows().has(rowKey)) throw new DOMException('the key already exists', 'ConstraintError');
       rows().set(rowKey, structuredClone(value));
       tx.writes.push({ store: name, value: structuredClone(value) });
       return rowKey;
     });
     return {
-      get: (wanted) => enqueue(tx, () => { const row = (tx.working.get(name) ?? definition.rows).get(key(wanted)); return row === undefined ? undefined : structuredClone(row); }),
-      add: (value) => write(value, false),
-      put: (value) => write(value, true),
+      get: (wanted) => enqueue(tx, () => {
+        if (name === 'records' && idb.readsLeft !== undefined && idb.readsLeft-- <= 0) throw new DOMException('the read failed', 'UnknownError');
+        const row = (tx.working.get(name) ?? definition.rows).get(key(wanted));
+        return row === undefined ? undefined : structuredClone(row);
+      }),
+      add: (value, outOfLine) => write(value, false, outOfLine),
+      put: (value, outOfLine) => write(value, true, outOfLine),
     };
   }
 
@@ -117,7 +124,7 @@ export function createFakeIndexedDb({ strictDurability = true, data = new Map() 
           objectStore: (name) => objectStore(tx, name),
           abort: () => abort(tx),
         };
-        if (!storeNames.every((name) => idb.data.get(dbName).stores.has(name))) throw new DOMException('no such object store', 'NotFoundError');
+        if (![storeNames].flat().every((name) => idb.data.get(dbName).stores.has(name))) throw new DOMException('no such object store', 'NotFoundError');
         idb.transactions.push(tx);
         setImmediate(() => { tx.creationWindow = false; if (tx.pending === 0) finish(tx); });
         return tx;
@@ -134,7 +141,7 @@ export function createFakeIndexedDb({ strictDurability = true, data = new Map() 
       if (idb.dead) return;
       if (!idb.data.has(dbName)) {
         idb.data.set(dbName, { stores: new Map() });
-        request.result = { createObjectStore: (name, { keyPath }) => idb.data.get(dbName).stores.set(name, { keyPath, rows: new Map() }) };
+        request.result = { createObjectStore: (name, { keyPath } = {}) => idb.data.get(dbName).stores.set(name, { keyPath, rows: new Map() }) };
         request.onupgradeneeded?.();
       }
       request.result = connection(dbName);

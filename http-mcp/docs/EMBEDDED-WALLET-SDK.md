@@ -336,7 +336,10 @@ removes the note only when the wallet answers `user_rejected` or
 payment never left it. A started confirm request, an empty record and one that
 cannot be read keep the note. The warning ends when the server finds the payment
 on the chain, or finds that another transaction used its nonce on a network
-where that rules the payment out. A
+where that rules the payment out. On `testnet-tp1` a payment or CREATE that may
+have been sent always answers `outcome_unknown` with its hash, nonce and
+`data.state`; `confirm_rejected`, `confirm_unknown` and other known codes appear
+only as `error.cause`. `resumeEffect` answers `signed_relay_recovery_unavailable`. A
 wallet result is never settlement or identity proof; the server decides from
 its own readback. Verified only against the loopback fixture in
 `test/helpers/embedded-wallet-transaction-chain.mjs`; never against a real

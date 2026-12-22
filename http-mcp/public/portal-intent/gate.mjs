@@ -33,7 +33,7 @@
 import {
   IntentMismatch, describeIntent, identityMessage, delegationMessage, agreementMessage,
   anchorAuthorizationMessage, brokerChallengeMessage, checkAgreementCreate,
-  OPERATOR_AUTH_SIGNATURES, OPERATOR_AUTH_TOTAL,
+  OPERATOR_AUTH_SIGNATURES, OPERATOR_AUTH_TOTAL, TP1_BROADCAST_CLAIM_AUTH_SIGNATURES,
 } from './intent.mjs';
 
 export const INTENT_APPROVAL_METHOD = 'approvePurchaseIntent';
@@ -205,8 +205,8 @@ export function createIntentGate({ approve, checkDelegation = null, now = () => 
       }
       if (auth !== null) {
         const used = (scope.auth.get(auth) ?? 0) + 1;
-        const bound = Object.hasOwn(OPERATOR_AUTH_SIGNATURES, auth) ? OPERATOR_AUTH_SIGNATURES[auth] : 0;
-        if (used > bound) throw new IntentMismatch('step', `the wallet was asked for more than the ${OPERATOR_AUTH_TOTAL} operator RPC auth signatures the Agreement record uses (another ${auth} one)`);
+        const bound = auth === 'broadcastClaim' ? TP1_BROADCAST_CLAIM_AUTH_SIGNATURES : Object.hasOwn(OPERATOR_AUTH_SIGNATURES, auth) ? OPERATOR_AUTH_SIGNATURES[auth] : 0;
+        if (used > bound) throw new IntentMismatch('step', `the wallet was asked for more than the ${OPERATOR_AUTH_TOTAL + (scope.tp1 ? TP1_BROADCAST_CLAIM_AUTH_SIGNATURES : 0)} operator RPC auth signatures the Agreement record uses (another ${auth} one)`);
         // broadcastTx only once the record is issued; the others only before.
         if ((auth === 'broadcastTx') !== scope.issued) throw new IntentMismatch('step', `the wallet was asked for the ${auth} operator RPC auth signature ${scope.issued ? 'after' : 'before'} the Agreement record was issued`);
         scope.auth.set(auth, used);
@@ -240,12 +240,27 @@ export function createIntentGate({ approve, checkDelegation = null, now = () => 
         return answer;
       };
       return class FencedDemos extends DemosCtor {
+        #effect = null; #claim = null;
         // The source bind and signature auth (sdk-provider.mjs sourceAuthHeaders).
         async signMessage(message, options) { return fenced(() => super.signMessage(message, options), 'source'); }
         // Every node request the SDK makes: reads (nodeCall), and confirmTx and
-        // broadcastTx, which Demos.call signs with an operator RPC auth
-        // signature of its own.
-        async call(method, message, data, extra, ...rest) { return fenced(() => super.call(method, message, data, extra, ...rest), method === 'nodeCall' ? null : String(extra)); }
+        // broadcastTx, which carry one operator RPC auth signature each (on
+        // testnet-tp1 made by the effect transport through signEffectAuth).
+        async call(method, message, data, extra, ...rest) {
+          const auth = method === 'nodeCall' ? null : String(extra), outer = this.#effect;
+          return fenced(async () => { this.#effect = auth; try { return await super.call(method, message, data, extra, ...rest); } finally { this.#effect = outer; } }, auth);
+        }
+        // The effect transport's authentication, counted by the confirmTx or broadcastTx call around it.
+        async signEffectAuth(message, options) {
+          if (this.#effect !== 'confirmTx' && this.#effect !== 'broadcastTx') throw new WalletError('eb_effect_outside_stage', 'the wallet authenticates a node request only inside its confirmation or broadcast');
+          return DemosCtor.prototype.signMessage.call(this, message, options);
+        }
+        // The testnet-tp1 broadcast claim's authentication. In a CREATE request it needs that request's own broadcast phase.
+        async signClaimAuth(message, options) {
+          const scope = createRequest;
+          if (scope && (this.#claim !== scope || scope.issued)) throw new IntentMismatch('step', 'the wallet was asked for a broadcast claim signature outside the Agreement record\'s broadcast phase');
+          return fenced(() => super.signMessage(message, options), 'broadcastClaim');
+        }
         async connect(url) { return fenced(() => super.connect(url)); }
         // The CREATE transaction's own signature.
         async sign(transaction, options) { return fenced(() => super.sign(transaction, options)); }
@@ -253,10 +268,16 @@ export function createIntentGate({ approve, checkDelegation = null, now = () => 
         // (src/portal/intent-hooks.mjs), before anything is sent. bind,
         // signature and broadcast are held to the Start. release is not: it
         // only frees the source lease, signs nothing and sends nothing for the
-        // record, and must still run after a refusal.
-        holdSourcePhase(phase) {
+        // record, and must still run after a refusal. On testnet-tp1 the
+        // broadcast phase opens the one claim scope; `finish` closes it.
+        holdSourcePhase(phase, { tp1 = false, finish = false } = {}) {
           const scope = createRequest;
           if (!scope || phase === 'release') return;
+          if (tp1 && phase === 'broadcast') {
+            if (!finish && this.#claim) throw new IntentMismatch('step', 'the Agreement record\'s broadcast phase is already open');
+            scope.tp1 = true;
+            this.#claim = finish ? null : scope;
+          }
           holdCreate(scope, WalletError);
         }
       };

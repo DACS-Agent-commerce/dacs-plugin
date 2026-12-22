@@ -66,9 +66,15 @@ import { createSessionBoundary, connectionDigest } from './session-boundary.mjs'
 import { createStopStateReader } from './stop-state.mjs';
 import { EffectBoundaryRefusal, refuse } from './wallet-fence.mjs';
 import { boundedJson } from './bounded-http.mjs';
+import { EmbeddedWalletError, SAVED_CAUSES, boundaryAnswer, confirmationClass } from './outcome-classes.mjs';
+import { authHeaders, installEffectTransport } from './effect-transport.mjs';
+import { createRpcAuthClock } from './rpc-auth-clock.mjs';
 
 const ADDRESS = /^0x[0-9a-f]{64}$/;
 const SIGNATURE_HEX = /^(0x)?[0-9a-f]{128}$/;
+// Binding phases with RPC authentication (testnet-tp1 adds its broadcast claim), and the members a claim must repeat.
+const AUTHENTICATED_PHASES = Object.freeze({ source: ['bind', 'signature'], tp1: ['bind', 'signature', 'broadcast'] });
+const CLAIM_MEMBERS = ['network', 'chainIdentity', 'bindingId', 'endpoint', 'transportAuthority', 'connectionId'];
 const HASH = /^[0-9a-f]{64}$/;
 const TX_HASH_MESSAGE = /^(0x)?[0-9a-f]{64}$/i;
 const TX_DOMAIN_PREFIX = 'demos-tx:v1:';
@@ -133,12 +139,7 @@ const HELD_MESSAGE = 'Testnet writes are held. The external security review is o
 const EVIDENCE_LABEL = 'SIMULATED loopback fixture (not Demos testnet; no real funds)';
 const SENDING_NOTE = 'Signed in this page, validated by the node, then broadcast exactly once. Never retried automatically; the server confirms the result from its own chain readback.';
 
-export class EmbeddedWalletError extends Error {
-  constructor(code, message) {
-    super(message);
-    this.code = code;
-  }
-}
+export { EmbeddedWalletError };
 
 function ok(data) {
   return { success: true, data, error: null };
@@ -378,17 +379,15 @@ function submitted({ outcomes: [outcome] }, lane) {
 // Module-private: the digest is built here from the wallet and the timestamp,
 // never from a caller-supplied string, and `sign` cannot reach this function.
 // The digest is 64 hex characters, which the SDK refuses to sign as a message
-// unless the protocol option `raw` is set. Under a testnet pin, the pin is
-// checked again right before the signer, after the digest's own wait.
-async function signRpcAuthDigest(demos, address, timestamp, pin) {
+// unless the protocol option `raw` is set.
+async function signRpcAuthDigest(demos, address, timestamp) {
   const digest = await sha256HexOfText(`ed25519:${address}:${timestamp}`);
-  if (pin) await pin.ensure();
   return demos.signMessage(digest, { algorithm: 'ed25519', raw: true });
 }
 
-async function sourceAuthHeaders(demos, address, pin) {
+async function sourceAuthHeaders(demos, address) {
   const identity = `ed25519:${address}`, timestamp = String(Date.now());
-  const signed = await signRpcAuthDigest(demos, address, timestamp, pin);
+  const signed = await signRpcAuthDigest(demos, address, timestamp);
   const signature = String(signed?.data ?? '').toLowerCase();
   if (signed?.type !== 'ed25519' || !SIGNATURE_HEX.test(signature)) throw new EmbeddedWalletError('sdk_error', 'the wallet could not authenticate its source binding request; nothing was signed or sent');
   return { identity, timestamp, signature: signature.replace(/^0x/, '') };
@@ -397,10 +396,10 @@ async function sourceAuthHeaders(demos, address, pin) {
 // The source refuses auth headers stamped more than 2 minutes from its clock;
 // say so plainly rather than as an unavailable binding.
 function sourceRefusal(code, fallback) {
-  return new EmbeddedWalletError(code, code === 'wallet_auth_stale'
+  return Object.assign(new EmbeddedWalletError(code, code === 'wallet_auth_stale'
     ? 'the operator refused this wallet\'s request time: this device\'s clock is more than 2 minutes off. Correct the clock and try again; nothing was signed or sent.'
     : code === 'payment_cancelled' ? 'the operator refused this transfer: it has the terms of a cancelled payment. This attempt was refused and not sent. An earlier attempt may have been sent; the purchase\'s readback shows it.'
-    : fallback);
+    : fallback), { fromRelay: true });
 }
 
 // The node's reason from a "[Confirm] ..." refusal, for the confirm_rejected
@@ -442,6 +441,7 @@ async function postToNetworkBinding(url, init, pin, clock) {
     } catch (error) {
       if (error.code === 'bounded_timeout') throw new EmbeddedWalletError('network_binding_unavailable', 'the network binding did not answer in time; nothing is retried');
       if (error.code === 'bounded_too_large') throw new EmbeddedWalletError('network_binding_unavailable', 'the network binding answered with more data than is allowed; nothing is retried');
+      if (String(error.code).startsWith('bounded_')) throw new EmbeddedWalletError('network_binding_unavailable', 'the network binding could not be read; nothing is retried');
       throw error;
     }
   }
@@ -967,14 +967,6 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
 
   async function open(mnemonic) {
     const demos = new DemosCtor();
-    if (pin && typeof demos._doPost === 'function') {
-      const post = demos._doPost.bind(demos);
-      const origin = new URL(transport.rpcUrl).origin;
-      demos._doPost = (url, body, headers, ...options) => {
-        if (new URL(url, origin).origin === origin) headers = { ...headers, ...pin.relayHeaders() };
-        return post(url, body, headers, ...options);
-      };
-    }
     const getNetworkInfo = demos.getNetworkInfo?.bind(demos);
     if (getNetworkInfo) demos.getNetworkInfo = async () => { const answer = await getNetworkInfo(); txSignatureText(answer, '', activatedChains); return answer; };
     await demos.connectWallet(mnemonic, { algorithm: 'ed25519' });
@@ -985,18 +977,21 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
     }
     discard();
     live = { demos, address, mnemonic };
-    if (pin) {
+    // A session that cannot install its signer, boundary, clock or transport is dropped: no instance without them stays reachable.
+    if (pin) try {
       const innerSigner = createInnerSigner({ profile: transport.profile }), started = generation;
-      innerSigner.install(demos);
       const rpcUrl = () => demos.rpc_url, readStopped = createStopStateReader();
       const liveness = () => {
         if (generation !== started || live?.demos !== demos) return 'locked';
         try { pin.digest(); return true; } catch { return 'tp1_binding_required'; }
       };
       const boundary = createSessionBoundary({ address, pin, readStopped, liveness, innerSigner, rpcUrl,
-        transportRpcUrl: transport.rpcUrl, indexedDB, locks, clock });
-      Object.assign(live, { boundary, innerSigner, rpcUrl, readStopped, liveness });
-    }
+        transportRpcUrl: transport.rpcUrl, indexedDB, locks, clock, savedCauses: SAVED_CAUSES });
+      innerSigner.install(demos, { sendStepLive: () => boundary.sendStep() !== null });
+      const auth = { demos, address, rpcAuthClock: createRpcAuthClock({ walletId: address, indexedDB }), innerSigner, sessionBoundary: boundary };
+      installEffectTransport(demos, { ...auth, pin, transportRpcUrl: transport.rpcUrl, clock });
+      Object.assign(live, { boundary, innerSigner, rpcUrl, readStopped, liveness, auth });
+    } catch (error) { discard(); throw error; }
     return publicView();
   }
 
@@ -1018,10 +1013,10 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
     if (answer !== true) throw new EmbeddedWalletError('user_rejected', 'the request was not approved');
   }
 
-  async function resume(params, effect) {
+  async function resume(params, effect, context) {
     const lane = effectLane(params), [kind, , purpose, hash] = JSON.parse(lane);
-    if (kind !== 'msg') throw new EmbeddedWalletError('held_for_review', HELD_MESSAGE);
     if (kind === 'pay' || kind === 'create') {
+      Object.assign(context, { lane, boundary: live.boundary, resume: true });
       throw new EmbeddedWalletError('signed_relay_recovery_unavailable', 'Read the retained transaction history. The wallet cannot resend it.');
     }
     await pin.ensure();
@@ -1163,9 +1158,11 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
       validity = await run();
     } catch (error) {
       if (/^\[Confirm\]/.test(String(error?.message))) throw new EmbeddedWalletError('confirm_rejected', `the node refused to validate this transaction; it was not broadcast${confirmRefusalSuffix(error.message)}`);
+      if (pin) throw new EmbeddedWalletError('confirm_unknown', 'the node gave no clear answer to the validation; it was not broadcast');
       stillCurrent(started);
       throw new EmbeddedWalletError('upstream_unavailable', 'the transaction could not be validated by the configured node; it was not broadcast');
     }
+    if (pin && confirmationClass(validity) === 'unknown') throw new EmbeddedWalletError('confirm_unknown', 'the node gave no clear answer to the validation; it was not broadcast');
     const tx = validity?.response?.data?.transaction;
     if (validity?.result !== 200 || validity?.response?.data?.valid !== true || !tx || typeof tx.hash !== 'string' || !HASH.test(tx.hash.toLowerCase().replace(/^0x/, ''))) {
       throw new EmbeddedWalletError('confirm_rejected', 'the node did not validate this transaction; it was not broadcast');
@@ -1219,16 +1216,36 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
 
   // After a reload the saved record answers for a broadcast that started: nothing is asked, signed or sent again.
   async function checkOpenBroadcast(operationId, plan, started) {
-    if (!pin) return;
     stillCurrent(started);
     const open = await live.boundary.openBroadcast(transactionLane(operationId, plan));
     if (open) throw broadcastUnknown(open.hash, open.nonce);
     stillCurrent(started);
   }
 
+  // Sets the request's lane and reads its saved record kinds before anything can be signed. A failed read signs nothing.
+  async function openLane(operationId, plan, started, context) {
+    if (!pin) return;
+    Object.assign(context, { lane: transactionLane(operationId, plan), boundary: live.boundary });
+    context.openingKinds = (await context.boundary.history(context.lane)).records.map(({ kind }) => kind);
+    await checkOpenBroadcast(operationId, plan, started);
+  }
+
+  // The public answer of a testnet-tp1 payment or CREATE that did not finish, from its lane's saved records.
+  async function laneAnswer(error, { lane, boundary, hash, nonce, openingKinds, resume }) {
+    let history = null;
+    try { history = await boundary.history(lane); } catch { /* An unreadable history leaves the state to the rule for it. */ }
+    const records = history?.records, held = records?.findLast(({ kind }) => kind === 'signed-held' || kind.endsWith('-withheld'));
+    const answer = boundaryAnswer(error, { lane, hash: hash ?? history?.hash ?? undefined, nonce,
+      kinds: records ? records.map(({ kind }) => kind) : hash ? undefined : openingKinds, suspended: held?.cause && { lane, kind: held.kind, code: held.cause.code } });
+    const code = resume ? error.code : answer.code, cause = answer.cause !== code && answer.cause;
+    return { success: false, data: { ...answer.data, state: answer.state }, error: { code, message: resume ? error.message : answer.message, ...(cause && { cause }) } };
+  }
+
   // Marks `attempt` when the broadcast starts and keeps the broadcast's own failure for sendFailure.
-  async function runTransaction(consent, started, attempt, { broadcast, ...rest }) {
-    const steps = { ...rest, async broadcast() {
+  async function runTransaction(consent, started, attempt, { confirm, broadcast, ...rest }) {
+    const steps = { ...rest, async confirm() {
+      try { return await confirm(); } catch (error) { attempt.confirmation = error; throw error; }
+    }, async broadcast() {
       attempt.started = true;
       try { return await broadcast(); } catch (error) { attempt.failure = error; throw error; }
     } };
@@ -1245,7 +1262,7 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
     const sign = handle => steps.sign(spec => innerSigner.armStep({ ...spec, handle, kind: 'transaction' }));
     const { outcomes } = await boundary.transaction({ ...steps, sign, lane: consent.lane, identity: consent.identity, approval });
     const final = outcomes.at(-1);
-    if (final.state === 'unknown') throw final.cause;
+    if (final.state === 'unknown') throw attempt.confirmation ?? attempt.failure ?? final.cause;
     return final.result;
   }
 
@@ -1279,10 +1296,9 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
     }
   }
 
-  async function sendTransaction(params, effect) {
+  async function sendTransaction(params, effect, context) {
     if (!Array.isArray(params) || params.length !== 1) throw new EmbeddedWalletError('invalid_params', 'sendTransaction expects params: [transaction]');
     const tx = params[0];
-    if (pin && (tx?.content?.type === 'native' || tx?.kind === DEVNET_AGREEMENT_STORAGE_KIND)) throw new EmbeddedWalletError('held_for_review', HELD_MESSAGE);
     const sourceCreate = ((transport.tp1 || transport.devnetAgreement) && tx?.kind === DEVNET_AGREEMENT_STORAGE_KIND)
       || (transport.devnetSettlement && tx?.kind === DEVNET_SETTLEMENT_STORAGE_KIND)
       || (transport.devnetDelivery && tx?.kind === DEVNET_DELIVERY_STORAGE_KIND)
@@ -1290,33 +1306,37 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
     if (transport.devnetNative && !sourceCreate && (tx?.kind === DACS_STORAGE_ANCHOR_KIND || tx?.content?.type !== 'native')) throw new EmbeddedWalletError('held_for_review',pin ? HELD_MESSAGE : 'the native-only source capability does not enable this CREATE, listing or identity write');
     const operationId = effect?.operationId;
     if (pin && !nonempty(operationId)) throw new EmbeddedWalletError('tp1_effect_context_required', 'This transaction needs an approved operation.');
-    if (tx?.kind === DACS_STORAGE_ANCHOR_KIND || sourceCreate) return storageProgramAnchor(tx, operationId);
+    if (tx?.kind === DACS_STORAGE_ANCHOR_KIND || sourceCreate) return storageProgramAnchor(tx, operationId, context);
     if (tx?.content?.type === 'storageProgram') return storageProgramCreate(tx);
-    const { demos, address } = live;
+    const { demos, address, auth: rpcAuth } = live;
     const started = generation;
     const plan = nativeSendPlan(tx, address);
-    await checkOpenBroadcast(operationId, plan, started);
+    await openLane(operationId, plan, started, context);
     let networkFence=null, lease=null;
     const bindingCall = async (body) => {
-      const auth=['bind','signature'].includes(body.phase) ? await sourceAuthHeaders(demos,address,pin) : null; if(auth) stillCurrent(started);
+      const auth=!AUTHENTICATED_PHASES[pin ? 'tp1' : 'source'].includes(body.phase) ? null
+        : pin ? await authHeaders({ ...rpcAuth, claimCall: body.phase === 'broadcast' }) : await sourceAuthHeaders(demos,address); if(auth) stillCurrent(started);
       const { httpOk,result }=await postToNetworkBinding(transport.bindingUrl,{ headers:{ 'content-type':'application/json',...auth,...pin?.relayHeaders() },credentials:'same-origin',body:JSON.stringify({ address,...body }) }, pin, clock); stillCurrent(started);
       if(!httpOk) throw sourceRefusal(result.error ?? 'network_binding_unavailable','the independently supplied network binding is unavailable; nothing is retried');
       return result;
     };
-    if(transport.devnetNative) {
+    // Under a testnet pin the bind runs in the pass's sign callback, after consent shows the pin's identity.
+    const bind = async () => {
       const bound=await bindingCall({ phase:'bind' });
       // Under a testnet pin every binding answer equals the record before it is used, a pending one included.
       pin?.check(bound.binding);
       if(bound.pending) throw Object.assign(new EmbeddedWalletError('outcome_unknown','an issued native transfer is retained; read it back, never resend'),{ data:{ hash:bound.pending.hash,nonce:bound.pending.nonce } });
       networkFence=bound.binding;
       if(networkFence?.bindingVersion !== 'dacs-demos-network-binding/v1' || networkFence.network !== transport.network || !HASH.test(networkFence.chainIdentity ?? '')) throw new EmbeddedWalletError('network_binding_unavailable','the actual network-binding capability did not return an authenticated source pin');
-    }
+    };
+    if(transport.devnetNative && !pin) await bind();
     await connectRpc(demos, started);
     if(transport.devnetNative && await nextNonce(demos,started,address) !== plan.nonce) throw new EmbeddedWalletError('stale_plan','the actual native wallet nonce differs; nothing was signed');
     const fee = await nodeRead(demos, started, 'getNetworkParameters', {}, (v) => typeof v?.networkFee === 'number' && typeof v?.rpcFee === 'number');
     const debit = nativeDebit(plan, fee);
     if (!debit) throw new EmbeddedWalletError('unsupported', 'the node reported fees this wallet cannot show exactly before signing; nothing was signed');
     const consent = await transactionConsent(operationId, plan, debit, address);
+    const pinned = pin && await pin.ensure();
     await approvedWrite(started, {
       method: 'sendTransaction',
       address,
@@ -1331,7 +1351,7 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
         debit: debitView(debit),
         network: transport.network,
         evidence: transport.devnetNative ? 'Explicit source-supplied network pin; native signature is NOT chain/purchase-bound; single-node readback is not finality.' : EVIDENCE_LABEL,
-        ...(transport.devnetNative ? { networkBinding:{ network:networkFence.network,chainIdentity:networkFence.chainIdentity,pinVersion:networkFence.pinVersion,endpoint:networkFence.endpoint,transportAuthority:networkFence.transportAuthority,connectionId:networkFence.connectionId } } : {}),
+        ...(transport.devnetNative ? { networkBinding:pinned ? { network:pinned.network,chainIdentity:pinned.chainIdentity,pinVersion:pinned.pinVersion } : { network:networkFence.network,chainIdentity:networkFence.chainIdentity,pinVersion:networkFence.pinVersion,endpoint:networkFence.endpoint,transportAuthority:networkFence.transportAuthority,connectionId:networkFence.connectionId } } : {}),
         sending: SENDING_NOTE,
       },
     });
@@ -1347,6 +1367,7 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
       if (transport.devnetNative) {
         // Only a timestamped payload has a stable transfer digest. Otherwise the SDK stamps it.
         const prepared=Number.isSafeInteger(tx.content.timestamp) && tx.content.timestamp > 0;
+        if (pin) await bind();
         if (pin) await pin.ensure();
         const transfer = prepared && { nonce: plan.nonce, to: plan.to, amountOs: plan.amountOs.toString(), payloadDigest: await nativePayloadDigest(tx.content) };
         lease = await bindingCall({ phase: 'signature', binding: networkFence, ...(transfer && { transfer }) });
@@ -1362,6 +1383,7 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
     };
     const beforeConfirm = async bytes => {
       if (bytes) signed = JSON.parse(new TextDecoder().decode(bytes));
+      if (pin) Object.assign(context, { hash: signed?.hash, nonce: plan.nonce });
       if (!matches(signed?.content) || typeof signed.hash !== 'string' || !HASH.test(signed.hash) || signed.signature?.type !== 'ed25519') {
         throw new EmbeddedWalletError('payload_mismatch', 'the signed transaction differs from what was approved; nothing was sent');
       }
@@ -1386,7 +1408,7 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
       if (transport.devnetNative) {
         const fresh=await bindingCall({ phase:'broadcast',leaseId:lease.leaseId,hash:signed.hash });
         pin?.check(fresh.binding);
-        for(const k of ['network','chainIdentity','bindingId','endpoint','transportAuthority','connectionId']) if(fresh.binding?.[k] !== lease.binding?.[k]) throw new EmbeddedWalletError('network_binding_unavailable','the fenced transport changed before native broadcast');
+        if((pin && fresh.leaseId !== lease.leaseId) || CLAIM_MEMBERS.some((k) => fresh.binding?.[k] !== lease.binding?.[k])) throw new EmbeddedWalletError('network_binding_unavailable','the fenced transport changed before native broadcast');
       }
     };
     const attempt = {};
@@ -1400,17 +1422,18 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
     }
   }
 
-  async function storageProgramAnchor(request, operationId) {
+  async function storageProgramAnchor(request, operationId, context) {
     if (!journal) throw new EmbeddedWalletError('not_configured', 'an explicit atomic anchor journal is required');
-    const { demos, address } = live;
+    const { demos, address, auth: rpcAuth } = live;
     const started = generation;
-    const source = transport.devnetAgreement || transport.tp1;
+    const source = transport.devnetAgreement || transport.tp1, tp1 = transport.profile === TP1_TRANSPORT_PROFILE;
     const plan = await (pin ? tp1AgreementAnchorPlan : source ? devnetAgreementAnchorPlan : storageAnchorPlan)(request, address, transport);
-    await checkOpenBroadcast(operationId, plan, started);
+    await openLane(operationId, plan, started, context);
     const expected = pin ? plan.transaction.content.data[1].metadata.networkBinding : transport.transportBinding;
     const chainIdentity = source ? expected.chainIdentity : DACS_STORAGE_ANCHOR_CHAIN_IDENTITY;
     let binding,lease;
-    const sourcePhase=async(body)=>{const auth=['bind', 'signature'].includes(body.phase) ? await sourceAuthHeaders(demos, address, pin) : null;
+    const sourcePhase=async(body)=>{const auth=!AUTHENTICATED_PHASES[pin ? 'tp1' : 'source'].includes(body.phase) ? null
+        : pin ? await authHeaders({ ...rpcAuth, claimCall: body.phase === 'broadcast' }) : await sourceAuthHeaders(demos, address);
       if (auth) stillCurrent(started);
       const { httpOk, result: v } = await postToNetworkBinding(transport.bindingUrl, {
         headers: { 'content-type': 'application/json', ...auth, ...pin?.relayHeaders() },
@@ -1421,8 +1444,9 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
         throw new EmbeddedWalletError('network_binding_required', 'The Agreement binding changed.');
       }
       return v;};
-    if (source) {
-      const bound = await sourcePhase({ phase: 'bind' });
+    if(transport.devnetAgreement&&!tp1){const bound=await sourcePhase({ phase: 'bind' }); takeBinding(bound);}
+    // Under a testnet pin the bind runs in the pass's sign callback. A pending transaction is only read back.
+    function takeBinding(bound) {
       if (bound.pending) throw new EmbeddedWalletError('outcome_unknown','an issued source transaction requires readback, never resend');
       binding = bound.binding;
       if (binding.chainIdentity !== expected.chainIdentity || binding.bindingId !== expected.bindingId) {
@@ -1451,6 +1475,7 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
         rpcFeeOs: debit.rpcFeeOs.toString(), additionalFeeOs: debit.additionalFeeOs.toString(), totalOs: debit.totalOs.toString(),
       });
       consent = await transactionConsent(operationId, plan, debit, address);
+      if (pin) pin.check(await pin.ensure());
       await approvedWrite(started, { method: 'sendTransaction', address,
         purpose: `Create immutable ${plan.artifactKind} for job ${plan.jobId}. Total debit ${formatDem(debit.totalOs)} DEM (${source ? 'explicit independently supplied source pin; single node, finality not established' : 'SIMULATED fixture; no real consensus'}).${review}`,
         content: { kind: plan.kind, action: 'immutable DACS storage anchor CREATE', artifactKind: plan.artifactKind, jobId: plan.jobId,
@@ -1467,6 +1492,7 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
     let signed, answer, validity, issued, originalSignedBytes;
     const matches = content => anchorContentMatches(content, plan, debit, address, postFork);
     const sign = async arm => {
+      if (tp1) takeBinding(await sourcePhase({ phase: 'bind' }));
       if (pin) await checkNonceLane();
       if (demos.rpc_url !== transport.rpcUrl) throw new EmbeddedWalletError('payload_mismatch', 'the approved anchor RPC route changed; nothing was signed');
       const recheckedNetwork = await nodeRead(demos, started, 'getNetworkInfo', {}, (v) => isPlainObject(v));
@@ -1482,6 +1508,7 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
     };
     const beforeConfirm = async bytes => {
       if (bytes) signed = JSON.parse(new TextDecoder().decode(bytes));
+      if (pin) Object.assign(context, { hash: signed?.hash, nonce: plan.nonce });
       if (demos.rpc_url !== transport.rpcUrl || !matches(signed?.content) || !await anchorSignatureMatches(signed, address, answer, activatedChains, transport.tp1)) {
         throw new EmbeddedWalletError('payload_mismatch', 'the signed anchor differs from the approved scope, CREATE, network or debit; nothing was sent');
       }
@@ -1508,7 +1535,10 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
       if (source && JSON.stringify(data.transaction) !== originalSignedBytes) throw new EmbeddedWalletError('confirm_rejected', 'the original signed CREATE bytes changed');
     };
     const beforeBroadcast = async () => {
-      if (source) await sourcePhase({ phase: 'broadcast', leaseId: lease.leaseId, hash: signed.hash });
+      const claim = source && await sourcePhase({ phase: 'broadcast', leaseId: lease.leaseId, hash: signed.hash });
+      if (tp1 && (claim.leaseId !== lease.leaseId || CLAIM_MEMBERS.some((k) => claim.binding?.[k] !== lease.binding?.[k]))) {
+        throw new EmbeddedWalletError('network_binding_required', 'The Agreement binding changed before broadcast.');
+      }
       stillCurrent(started);
       // A failed/ambiguous persistence operation prevents sending. Preserve
       // the issued lane even when the broadcast answer is lost or refused.
@@ -1685,8 +1715,8 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
     return broadcastOnce(demos, validity, nonce);
   }
 
-  async function write(method, params, effect) {
-    const run = () => method === 'sendTransaction' ? sendTransaction(params, effect) : identityWrite(method, params);
+  async function write(method, params, effect, context) {
+    const run = () => method === 'sendTransaction' ? sendTransaction(params, effect, context) : identityWrite(method, params);
     // The native source transport consumes its injected durable public host
     // journal. It must not reuse or reinterpret the synthetic SR-2 lane.
     if(transport.devnetNative && !transport.devnetAgreement) return run();
@@ -1753,6 +1783,8 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
     },
 
     async request({ method, params, effect } = {}) {
+      // A testnet-tp1 payment or CREATE sets its lane here before signing, then its hash and nonce once signed.
+      const context = {};
       try {
         if (typeof method !== 'string') throw new EmbeddedWalletError('invalid_params', 'method must be a string');
         // A refused testnet-tp1 announcement answers nothing but connect, before any held rule or approval.
@@ -1776,15 +1808,16 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
           const { httpOk,result }=await postToNetworkBinding(transport.bindingUrl,{ headers:{ 'content-type':'application/json',...pin?.relayHeaders() },credentials:'same-origin',body:JSON.stringify({ phase:'readback',address:live.address,hash:params[0].hash }) }, pin, clock); if(!httpOk)throw new EmbeddedWalletError(result.error ?? 'readback_unavailable','native readback is unavailable; no resend is allowed');
           return ok(result);
         }
-        if (writable) return ok(await exclusive(() => write(method, params, effect)));
+        if (writable) return ok(await exclusive(() => write(method, params, effect, context)));
         if (method === 'connect') return ok(live.address);
         if (pin && method === 'getWeb2IdentityProofPayload') throw new EmbeddedWalletError('unsupported', HELD_MESSAGE);
         if (pin && method === 'readEffectHistory') return ok(await live.boundary.history(effectLane(params)));
-        if (pin && method === 'resumeEffect') return ok(await resume(params, effect));
+        if (pin && method === 'resumeEffect') return ok(await resume(params, effect, context));
         if (method === 'sign') return ok(await sign(params, effect));
         if (method === 'getWeb2IdentityProofPayload') return ok(await web2ProofPayload(params));
         throw new EmbeddedWalletError('unsupported', `${method} is not supported by the embedded wallet`);
       } catch (error) {
+        if (context.lane) return laneAnswer(error, context);
         // A pin refusal answers its tp1_* code and fixed message; its cause is not exposed.
         if (error instanceof Tp1PinError) return fail(error.code, error.message);
         if (error instanceof EffectBoundaryRefusal && typeof error.code === 'string'
