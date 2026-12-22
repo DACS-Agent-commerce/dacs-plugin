@@ -227,9 +227,15 @@ export function sameClaim(left, right) {
 
 /** Decimal cursor syntax before the safe integer check. */
 export const SAFE_DECIMAL = /^(0|[1-9][0-9]{0,15})$/;
+function cursorText(value) {
+  let text;
+  try { text = String(value); } catch { return undefined; }
+  return SAFE_DECIMAL.test(text) && Number.isSafeInteger(Number(text)) ? text : undefined;
+}
+
 /** Returns whether the cursor represents a safe unsigned decimal integer. */
-export const safeCursor = value => SAFE_DECIMAL.test(String(value)) && Number.isSafeInteger(Number(value));
-const JSON_TYPE = /^application\/(?:[\w.+-]+\+)?json\b/i;
+export const safeCursor = value => cursorText(value) !== undefined;
+const JSON_TYPE = /^application\/(?:[\w.+-]+\+)?json[ \t]*(?:;|$)/i;
 
 const DIRECTORY_CAUSE_CODES = Object.freeze(new Set([
   'directory_origin_required', 'directory_origin_invalid', 'directory_origin_mismatch',
@@ -258,7 +264,7 @@ function boundModelResult(result) {
 /** Returns a canonical HTTPS origin or throws a required or invalid origin error. */
 export function parseDirectoryOrigin(origin) {
   if (origin === undefined || origin === '') throw fail('directory_origin_required');
-  const url = URL.parse(origin);
+  const url = typeof origin === 'string' ? URL.parse(origin) : null;
   if (url?.protocol !== 'https:' || url.origin !== origin) {
     throw fail('directory_origin_refused', 'directory_origin_invalid');
   }
@@ -408,12 +414,13 @@ export function createDirectoryClient({ origin, timeoutMs = 8000, maxBytes = 1_0
   async function search({ query, category, primaryClaim, limit = 20, cursor } = {}) {
     const filter = canonicalClaim(primaryClaim);
     if (primaryClaim !== undefined && !filter) throw Error('invalid_seller_claim');
-    if (cursor !== undefined && !safeCursor(cursor)) throw Error('invalid_cursor');
+    const pageCursor = cursor === undefined ? undefined : cursorText(cursor);
+    if (cursor !== undefined && pageCursor === undefined) throw Error('invalid_cursor');
     const params = new URLSearchParams({ profile: 'dacs-v0.1', limit: String(Math.min(Math.max(Number(limit) || 20, 1), 50)) });
     if (typeof query === 'string' && query.length > 0) params.set('q', query.slice(0, 200));
     if (typeof category === 'string' && category.length > 0) params.set('category', category.slice(0, 64));
     if (filter) params.set('primaryClaim', filter);
-    if (cursor !== undefined) params.set('cursor', String(cursor));
+    if (pageCursor !== undefined) params.set('cursor', pageCursor);
     const body = await get(`/api/dacs/listings?${params}`);
     if (!isRecord(body) || !Array.isArray(body.listings)) throw fail('directory_response_invalid');
     const listings = [];

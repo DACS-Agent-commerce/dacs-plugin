@@ -481,6 +481,64 @@ test('createDirectoryClient without an origin refuses directory_origin_required 
   assert.equal(calls.length, 0);
 });
 
+for (const [name, read] of [
+  ['search', client => client.search()],
+  ['seller', client => client.seller(claim)],
+  ['findSummary', client => client.findSummary(lookup)],
+]) {
+  test(`${name} requires the entire media subtype to be JSON before parameters`, async () => {
+    for (const type of ['application/json+xml', 'application/json-other', 'application/json.xml',
+      'application/problem+json+zip', 'application/problem+json-other; charset=utf-8', 'application/json, text/plain']) {
+      const client = clientFor(() => json({ listings: [catalogRow()] }, { headers: { 'content-type': type } }));
+      await assert.rejects(read(client), refusal('directory_response_invalid', 'directory_content_type_invalid'));
+    }
+  });
+}
+
+test('search accepts JSON and structured JSON with optional parameters', async () => {
+  for (const type of ['application/json', 'application/json; charset=utf-8', 'Application/Problem+JSON',
+    'application/vnd.dacs.v1+json \t; charset=UTF-8']) {
+    const client = clientFor(() => json({ listings: [] }, { headers: { 'content-type': type } }));
+    assert.deepEqual((await client.search()).listings, []);
+  }
+});
+
+for (const [name, parse] of [
+  ['origin parser', parseDirectoryOrigin],
+  ['client', value => createDirectoryClient({ origin: value, fetchImpl: assert.fail })],
+]) {
+  test(`the ${name} refuses non-string origins without converting them`, () => {
+    let converted = false;
+    const convertible = { toString() { converted = true; return origin; } };
+    for (const value of [{ toString: 'x' }, Object.create(null), convertible, null, false, 0, [origin], new URL(origin), Symbol()]) {
+      assert.throws(() => parse(value), refusal('directory_origin_refused', 'directory_origin_invalid'));
+    }
+    assert.equal(converted, false);
+  });
+}
+
+const unconvertibleCursors = [{ toString: 'x' }, Object.create(null), { [Symbol.toPrimitive]() { throw Error(marker); } }];
+
+test('safeCursor returns false when cursor conversion fails', () => {
+  for (const cursor of unconvertibleCursors) assert.equal(directory.safeCursor(cursor), false);
+});
+
+test('search refuses unconvertible cursors before fetch', async () => {
+  const { fetchImpl, calls } = fakeFetch(assert.fail);
+  const client = createDirectoryClient({ origin, fetchImpl });
+  for (const cursor of unconvertibleCursors) await assert.rejects(client.search({ cursor }), { message: 'invalid_cursor' });
+  assert.equal(calls.length, 0);
+});
+
+test('search sends the same decimal cursor it validated', async () => {
+  let conversions = 0;
+  const cursor = { toString() { return ++conversions === 1 ? '17' : 'invalid'; } };
+  const { fetchImpl, calls } = fakeFetch(() => json({ listings: [] }));
+  await createDirectoryClient({ origin, fetchImpl }).search({ cursor });
+  assert.equal(new URL(calls[0].url).searchParams.get('cursor'), '17');
+  assert.equal(conversions, 1);
+});
+
 test('the origin parser and client require canonical HTTPS origins and bounded read options', () => {
   assert.equal(parseDirectoryOrigin(origin), origin);
   assert.equal(createDirectoryClient({ origin }).origin, origin);
