@@ -473,7 +473,7 @@ Files: 809 (verbatim 478, edited 239, changed here 22, added 70).
 | `http-mcp/test/helpers/claude-native-payment-coverage-flow.mjs` | `5c9ff5ad7ee45c4df33f99b7c49590381cbe169a` | verbatim |
 | `http-mcp/test/helpers/claude-native-readback-current-fixture.mjs` | `b1a107cce0657e1e3b69fac8ff627f0e13568372` | verbatim |
 | `http-mcp/test/helpers/claude-node2-current-coverage-fixture.mjs` | `fbc9910d7d43851f90cdebbe75287bcb38a59b9a` | verbatim |
-| `http-mcp/test/helpers/closure-acceptance-identity.mjs` | `187079f45a73e2dd56cde0f5b5131ae663d168e6` | edited: public wording: internal process and layout references reworded
+| `http-mcp/test/helpers/closure-acceptance-identity.mjs` | `3e2a0615dae5d6f641e933f92e595ae045c5af3f` | edited: public wording: internal process and layout references reworded; then changed here: a refused broadcast is expected as `outcome_unknown` |
 | `http-mcp/test/helpers/current-broker-interactions-browser.mjs` | `3a5849ab3719e6081a0d7894caa919810b3df873` | verbatim |
 | `http-mcp/test/helpers/current-broker-interactions-interop.mjs` | `25701e9664131f904fea68b0ffccb1321d61241c` | edited: default seller reference path replaced by a neutral absolute path; header comment: internal reference paths and manifest name removed |
 | `http-mcp/test/helpers/current-broker-interactions.mjs` | `2926448f6d3377e2de395be177a6bd71aa9ba92e` | verbatim |
@@ -509,7 +509,7 @@ Files: 809 (verbatim 478, edited 239, changed here 22, added 70).
 | `http-mcp/test/helpers/durable-wallet-journal-child.mjs` | `e40dec6bf6740d4b0bb55e84e38d5428b7d26937` | verbatim |
 | `http-mcp/test/helpers/durable-wallet-journal-sr2-fixture.mjs` | `c35e7affc754a58a39a4dfc983733fed171cbb21` | verbatim |
 | `http-mcp/test/helpers/embedded-wallet-fixtures.mjs` | `bdc32d246028de91fc58e0e7b32c5b328d62a439` | edited: comment: internal process wording removed |
-| `http-mcp/test/helpers/embedded-wallet-flow-fixtures.mjs` | `ecd441ef105d11a5ee1db375ec4efd305475d778` | edited: public wording: internal process and layout references reworded
+| `http-mcp/test/helpers/embedded-wallet-flow-fixtures.mjs` | `9adf868faec7193076f1a358ea8417742094fd57` | edited: public wording: internal process and layout references reworded; then changed here: a refused broadcast is expected as `outcome_unknown` |
 | `http-mcp/test/helpers/embedded-wallet-transaction-chain.mjs` | `217525fe85d2dfd6b7b1efc01d1a1616b399f8f3` | verbatim |
 | `http-mcp/test/helpers/env-contract-view.mjs` | `c275aeb31278349c33e9aa4bd8c562644351dca7` | verbatim |
 | `http-mcp/test/helpers/finalized-payment.mjs` | `ee482c1b5f09d69c1b63eb8257210e199916ba8d` | verbatim |
