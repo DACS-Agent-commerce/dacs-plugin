@@ -52,12 +52,12 @@ Two small pieces are adapted from other sources.
   - docs and configuration: `http-mcp/README.md` (its "Provenance" section), `http-mcp/docs/CHATGPT-DEVELOPER-MODE.md`, `DEPLOYMENT-CHECKLIST.md`, `OFFLINE-TESTER.md`, `OVERNIGHT-CORE.md`, `OVERNIGHT-UI.md` and `TESTER-DASHBOARD.md` (all under `http-mcp/docs/`), and `http-mcp/.env.example` (the directory origin setting).
 - The `validateListingArtifact` wiring is adapted from an earlier demo, which was our own code.
 
-Files: 763 (verbatim 485, edited 215, changed here 18, added 45).
+Files: 765 (verbatim 485, edited 215, changed here 18, added 47).
 
 | Path | Blob | Disposition |
 | --- | --- | --- |
 | `.claude-plugin/marketplace.json` | `962a6540cf0180218a2889d2cac035b4c7b4f638` | added: a marketplace at the repository root that lists the stdio plugin |
-| `.github/workflows/stdio-mcp.yml` | `ca22aadab7ce48e3185b934abe5d5d6eaa320e8a` | added: written fresh from stdio's workflow tests; no carried source |
+| `.github/workflows/stdio-mcp.yml` | `9a0110b8cb0014c086356a65a7057873be5a8ed5` | added: written fresh from stdio's workflow tests; no carried source; then changed here: a step runs `npm run test:thin-plugin` after the unit tests |
 | `.gitignore` | `d82b03e30be4d89a5be65cbc8506d7236ba57cf1` | added: ignore rules for dependencies, build output, logs and local environment files |
 | `.gitleaksignore` | `9b718d6f403ed4776ff4c9df40a00ab63a608a6c` | added: exact secret-scanner exceptions for a generated bundle and a byte-identical public conformance vector, each with its reason |
 | `LICENSE` | `a2ad961723d947d17fbc0281d345ae276fd94496` | added: MIT license, same text and holder as the DACS-Standard repository |
@@ -267,7 +267,7 @@ Files: 763 (verbatim 485, edited 215, changed here 18, added 45).
 | `http-mcp/src/util/rate-limit.mjs` | `d113add7109a56e78bc191994649826ab5820b5f` | verbatim |
 | `http-mcp/src/util/text.mjs` | `1d922fed1da018ce9a4296d97bb50323e5eb67f6` | verbatim |
 | `http-mcp/src/wallet/challenges.mjs` | `f13872ca91c08dc5cc75023dfa720b84ad21ac75` | verbatim |
-| `http-mcp/src/wallet/demos-signature.mjs` | `d0e7be2dfe0aa845e1086ba1ee1f03e4d94c3fd6` | changed here after a verbatim import: refuses small-order and non-canonical public keys before verifying; a missing or null argument returns false |
+| `http-mcp/src/wallet/demos-signature.mjs` | `5b3acd2cc78964139ddbc2afc0c178c8383d4477` | changed here after a verbatim import: refuses small-order and non-canonical public keys before verifying; a missing or null argument returns false; a message that is not a string returns false |
 | `http-mcp/src/wallet/demos-transaction-signature.mjs` | `864fcf8266d32bad8b99be94ed733a42f3ef17ac` | added: verifies a transaction signature in the form the node's network answer selects; used by ops health |
 | `http-mcp/src/wallet/write-batch.mjs` | `e810076db644040fda924b3e140506891b5e5bd6` | edited: comments and test names: internal review and process references removed; no behaviour change |
 | `http-mcp/test/README.md` | `1c563f44954939b8052877aad255ebfcbd9e00f9` | verbatim |
@@ -356,7 +356,7 @@ Files: 763 (verbatim 485, edited 215, changed here 18, added 45).
 | `http-mcp/test/dacs-plugin-purchase.test.mjs` | `152af444bebee938ddf5cdc70113e5727e4e82a3` | edited here: the test that read `paymentEvidence` fields raw from the model copy now decodes the seller-data envelope and asserts the same values |
 | `http-mcp/test/dacs-storage-anchor-wallet.test.mjs` | `0863efaa3157ed4f6321496fb93a5072be1781da` | verbatim |
 | `http-mcp/test/delivery-deadline-watch.test.mjs` | `1218c3923cad3db36b2a93cc73421828d1d48caa` | verbatim |
-| `http-mcp/test/demos-signature-encoding.test.mjs` | `3bc532f591f543d245c7df4def6dd0a01e584e94` | changed here after a verbatim import: a test that a missing or null argument to the signature check returns false |
+| `http-mcp/test/demos-signature-encoding.test.mjs` | `823bb2d481f5610c38727169e32e70d32e916855` | changed here after a verbatim import: a test that a missing or null argument to the signature check returns false; tests that a message that is not a string returns false |
 | `http-mcp/test/denied-agreement-recovery.browser.test.mjs` | `4e802d0430ff0cd1ef9738c38024460537c76dcd` | verbatim |
 | `http-mcp/test/denied-agreement-recovery.test.mjs` | `2af3357dc0509b9872f977385a2c754993d112a4` | edited: comments: references to internal records not carried removed |
 | `http-mcp/test/devnet-agreement-transport.browser.test.mjs` | `4004fe7e0cafb02ce9fc44ba219ce67aa74417fd` | verbatim |
@@ -736,7 +736,7 @@ Files: 763 (verbatim 485, edited 215, changed here 18, added 45).
 | `stdio-mcp/.gitignore` | `db95153686d0c7bbbc1ffe2b84468bf9a5f979af` | verbatim |
 | `stdio-mcp/.mcp.json` | `8d95666d475cae1188a491e6992c2690d13fc309` | changed here after a verbatim import: passes the DACS Directory URL option to the server as `DACS_DIRECTORY_URL` |
 | `stdio-mcp/LICENSE` | `7d73a34f494ae4d87e549308c2b4559497dc7ffb` | verbatim |
-| `stdio-mcp/README.md` | `41975918c7f4c9404ba9f101c09e66e2e554dd24` | edited: no link to the network site; no built-in RPC default; testnet writes and faucet requests are refused in this release; no references to documents that are not carried; keystore examples use neutral paths; a "state of this release" note; install directory corrected; flows this release refuses marked; then changed here: the note on the CI workflow names the workflow file; an "Install in Claude Code" section and `/demos-find` in the command lists; then changed here: the install section says the GitHub form needs the root marketplace on the default branch and gives the local-clone form, says to remove an added `stdio-mcp` marketplace first, and the install and onboarding steps use the full command names `/demos:demos-find` and `/demos:demos-onboard`; then changed here: the remove step warns that saved settings and secrets are deleted, and the copy-and-build text is scoped to the GitHub route, with the local clone built in place; then changed here: both command lists name all six commands, adding `/demos:demos-onboard`, in the full `/demos:` form |
+| `stdio-mcp/README.md` | `748708df8c73e0eefe095d60d88e79bbb7c8b4ca` | edited: no link to the network site; no built-in RPC default; testnet writes and faucet requests are refused in this release; no references to documents that are not carried; keystore examples use neutral paths; a "state of this release" note; install directory corrected; flows this release refuses marked; then changed here: the note on the CI workflow names the workflow file; an "Install in Claude Code" section and `/demos-find` in the command lists; then changed here: the install section says the GitHub form needs the root marketplace on the default branch and gives the local-clone form, says to remove an added `stdio-mcp` marketplace first, and the install and onboarding steps use the full command names `/demos:demos-find` and `/demos:demos-onboard`; then changed here: the remove step warns that saved settings and secrets are deleted, and the copy-and-build text is scoped to the GitHub route, with the local clone built in place; then changed here: both command lists name all six commands, adding `/demos:demos-onboard`, in the full `/demos:` form; then changed here: the layout line names `index.ts` and `storage_tx.ts` as the other source files that import the Demos SDK |
 | `stdio-mcp/SECURITY.md` | `cac70e9a8a008d0486383627ac513e46b29ea410` | edited: testnet writes and faucet requests are refused in this release; vulnerability reports point to GitHub's private vulnerability reporting; live-run claim marked as made in the source repository; the CI description corrected to this tree; then changed here: the CI description names the workflow file; then changed here: the "What this does NOT protect" list numbers its eleven items 1 to 11, without a second 7 |
 | `stdio-mcp/adapters/HOSTS.md` | `bb8adfc1574c71436b8ce455afb09a03af360b70` | verbatim |
 | `stdio-mcp/adapters/claude/README.md` | `a83699c03384cb7e060e0a4444babad1042e19c2` | verbatim |
@@ -759,7 +759,7 @@ Files: 763 (verbatim 485, edited 215, changed here 18, added 45).
 | `stdio-mcp/skills/demos-safe-flow/SKILL.md` | `0f73a1740f64355ed641c0713465207c2279599c` | verbatim |
 | `stdio-mcp/src/amount.ts` | `85820ceb4cd07d5908d3f19ea3174cd1dbbe42c5` | verbatim |
 | `stdio-mcp/src/approval.ts` | `9a37e218785429f7ca053d9c712545f17981575d` | verbatim |
-| `stdio-mcp/src/chain.ts` | `92350147045521dcd898b5879104530ff8c61d03` | edited: comment no longer points to a document that is not carried |
+| `stdio-mcp/src/chain.ts` | `20b5978b4656b35e604d508c1cbfa52a2cfe381c` | edited: comment no longer points to a document that is not carried; then changed here: each broadcast poll gives its status read and execution read one 10-second window, never later than the outer wait, and the execution read goes through `execution_read.ts` |
 | `stdio-mcp/src/config.ts` | `19daa6098ca649b93edc6c48a0507285ffcf7b49` | edited: no built-in RPC or faucet host (reserved .invalid placeholders); testnet host list empty (testnet writes are refused); refusal message names no opt-in; behaviour change: testnet writes off a known testnet RPC are refused even with the mainnet opt-in |
 | `stdio-mcp/src/confirm-text.ts` | `2455d73648c54fb36a56b1f062cada9d21d051db` | verbatim |
 | `stdio-mcp/src/confirm.ts` | `7c44f6252cb80892e651b12530f21114436a4e5f` | verbatim |
@@ -768,6 +768,7 @@ Files: 763 (verbatim 485, edited 215, changed here 18, added 45).
 | `stdio-mcp/src/dacs/listing.ts` | `52f6be56eddeeca84a0040845b93684218f7036a` | changed here after a verbatim import: a presentation signature is checked only for a canonical key that is not of small order |
 | `stdio-mcp/src/dacs/sig.ts` | `1d07c61362c43c25caeeda5f9db53347ad40576a` | changed here after a verbatim import: adds isUsableKey; domain signatures are checked only for a canonical key that is not of small order |
 | `stdio-mcp/src/dacs/verify.ts` | `d8ea0735bba5ebb2de6c11eaa25cb3dc488b4205` | verbatim |
+| `stdio-mcp/src/execution_read.ts` | `3687e77e9c7aabc69fc57cc368476072ffd747e9` | added: the broadcast execution read, posted to the configured RPC with a byte cap before decoding, a deadline and redirects refused |
 | `stdio-mcp/src/http_transport.ts` | `316faaa22aeb893f8f83bb167f4752ffe895dcfc` | verbatim |
 | `stdio-mcp/src/index.ts` | `43f30e8a2061ca84ef3726ef6d99acd71d27530f` | verbatim |
 | `stdio-mcp/src/json.ts` | `6e881379ecb79fcd997f7585bea7af2380f3688e` | verbatim |
@@ -781,6 +782,7 @@ Files: 763 (verbatim 485, edited 215, changed here 18, added 45).
 | `stdio-mcp/src/secrets.ts` | `ca0c3736baf1961a77fab94f9db8844749de64f5` | verbatim |
 | `stdio-mcp/src/server.ts` | `7c8b12f3932a46d9d702236cd010913963e105ff` | verbatim; changed here: share the existing STOP/KILL marker predicate with onboarding |
 | `stdio-mcp/src/spend.ts` | `dd1827a0826ac41bcd91562779ffcfeffa696e93` | verbatim |
+| `stdio-mcp/src/storage_tx.ts` | `9b7dc80438415ec47d414e60bc668633f3ba1b74` | added: the storage CREATE helpers for one Agreement anchor (program name, address, static fee, the exact payload and its check against independently approved values) |
 | `stdio-mcp/test/fixtures/listing-preserve-unknown-v0.1.json` | `6e64f1110858e005b52b2fe8559810bd41514943` | verbatim |
 | `stdio-mcp/test/helpers.ts` | `9bd6aeb48172ea1f463bd65da96acdcca4b6bc13` | edited: mock RPC uses a reserved .invalid host and counts as the known testnet as a test double |
 | `stdio-mcp/test/integration/testnet-read.test.ts` | `c98ead67551b8f5e1f2233eae41e26cb973f5abd` | edited: RPC comes from DEMOS_RPC_URL; the test skips without it |
@@ -798,7 +800,7 @@ Files: 763 (verbatim 485, edited 215, changed here 18, added 45).
 | `stdio-mcp/test/unit/prism.test.ts` | `ac59a60af9c7a9cbda4c63a29f9488b8b231c667` | edited: comments and test names: internal review and process references removed; no behaviour change; then changed here: a header comment reworded to neutral text; no behaviour change |
 | `stdio-mcp/test/unit/spend-and-policy.test.ts` | `9534816425ca70e4e6735189201237ac082c1c20` | edited: testnet RPC example replaced by a reserved .invalid host; adds the sanitized-defaults guard test; adds a regression check that the mainnet opt-in does not open testnet writes |
 | `stdio-mcp/test/unit/workflow-pins.test.ts` | `3c95e96a4644ac45ee572216ba7947fb3e3eab5d` | edited: header comment: internal identifiers removed; skip message and comment reworded; then changed here: the skip wording says "without the workflow file" |
-| `stdio-mcp/test/unit/workflow-settings.test.ts` | `eb1574cba478076e8f10b9e1ae79ceb578da73b0` | edited: header comment: internal identifiers removed; skip message and comment reworded; then changed here: the shared-input path filters and the SDK input validation step are expected, with two refusal cases |
+| `stdio-mcp/test/unit/workflow-settings.test.ts` | `2791037a9b11bedcd401b94305a6e952e9300ac4` | edited: header comment: internal identifiers removed; skip message and comment reworded; then changed here: the shared-input path filters and the SDK input validation step are expected, with two refusal cases; then changed here: the `npm run test:thin-plugin` step and its script are expected, with a refusal case for dropping the step |
 | `stdio-mcp/tsconfig.json` | `3cf94395ce469d74d6c8ba7abcb763df04e51863` | verbatim |
 | `test/ci/carry-state.test.mjs` | `ad09f5acfeaac7b1623e4400bc8e984326a0817d` | added: tests of the public-content gate and of the carried-file inventory |
 | `test/ci/claude-install.test.mjs` | `beae889edc2a3426d946f7929442f24bd25e7b3a` | added: tests of the root marketplace, the plugin manifest and the `/demos-find` command |

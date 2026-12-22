@@ -263,6 +263,12 @@ function claimText(v: unknown, what: string): string {
   if (!claimFits(claim)) throw shapeError(what);
   return claim;
 }
+/** A listing id is passed back to `demos_dacs_listing_check`, so one that tool would refuse is refused here. */
+function listingIdText(v: unknown, what: string): string {
+  const id = requiredText(v, what);
+  if (!LISTING_ID_INPUT.safeParse(id).success) throw shapeError(what);
+  return id;
+}
 /** The pricing members the tools return; a member that is present must have the schema's type. */
 function parsePricing(raw: Record<string, unknown>, what: string): ListingPricing {
   const pricing: ListingPricing = {};
@@ -296,7 +302,7 @@ function parseSummary(raw: unknown, index: number): ListingSummary {
   if ((status === 'revoked') !== (hit.revocation !== undefined)) throw shapeError(`${at}.revocation`);
   const revoked = status === 'revoked' ? { revoked: true, revokedListingContentHash: revokedContentHash(hit.revocation, `${at}.revocation`) } as const : {};
   return {
-    listingId: nonEmptyText(hit.listingId, `${at}.listingId`),
+    listingId: listingIdText(hit.listingId, `${at}.listingId`),
     version: requiredInteger(hit.version, 1, `${at}.version`),
     status,
     ...revoked,

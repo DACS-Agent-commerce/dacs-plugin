@@ -26,11 +26,20 @@ const KINDS = new Set(['signed', 'signed-held', ...STAGES.flatMap((stage) => ['s
 const nonemptyString = (value) => typeof value === 'string' && value !== '';
 const sameBytes = (a, b) => a instanceof Uint8Array && b instanceof Uint8Array && a.length === b.length && a.every((byte, index) => byte === b[index]);
 
-function runCheck(checks, name, ...args) {
-  try { return checks[name](...args); } catch (cause) { throw refuse('eb_check_failed', cause); }
+// The refusal is the answer; a promise that rejects later must not also surface as an unhandled rejection.
+function quietThenable(value) {
+  try { if (typeof value?.then === 'function') value.then(undefined, () => {}); } catch {}
 }
+function runCheck(checks, name, ...args) {
+  let answer;
+  try { answer = checks[name](...args); } catch (cause) { throw refuse('eb_check_failed', cause); }
+  if (answer !== true) quietThenable(answer);
+  return answer;
+}
+// Only a nonempty string of at most MAX_CAUSE_MESSAGE_LENGTH characters can name a refusal code.
 function enforce(answer) {
-  if (answer !== true) throw nonemptyString(answer) ? refuse(answer) : refuse('eb_check_invalid', answer);
+  if (answer === true) return;
+  throw nonemptyString(answer) && answer.length <= MAX_CAUSE_MESSAGE_LENGTH ? refuse(answer) : refuse('eb_check_invalid', answer);
 }
 function describeCause(error) {
   let code = 'unknown', message = 'Unprintable cause';
@@ -103,11 +112,8 @@ function createPass({ fence, checks, clock, stoppedCode }, { operationId, approv
   // The digest is the connection binding: only a nonempty string can name one, so any other answer fails closed.
   const readDigest = () => {
     const value = runCheck(checks, 'connectionDigest');
-    if (!nonemptyString(value)) {
-      // The refusal is the answer; a promise that rejects later must not also surface as an unhandled rejection.
-      try { if (typeof value?.then === 'function') value.then(undefined, () => {}); } catch {}
-      throw refuse('tp1_local_binding_invalid', value);
-    }
+    // runCheck has already quieted a thenable answer, so refusing it cannot leave an unhandled rejection.
+    if (!nonemptyString(value)) throw refuse('tp1_local_binding_invalid', value);
     return value;
   };
   const binding = { digest: readDigest(), generation: fence.connectionGeneration };
@@ -138,7 +144,7 @@ function createPass({ fence, checks, clock, stoppedCode }, { operationId, approv
         if (error instanceof EffectBoundaryRefusal) throw error;
         let code;
         try { code = error?.code; } catch {}
-        const usable = typeof code === 'string' && code.length <= MAX_CAUSE_MESSAGE_LENGTH;
+        const usable = nonemptyString(code) && code.length <= MAX_CAUSE_MESSAGE_LENGTH;
         throw refuse(usable ? code : 'tp1_authority_failed', error);
       }
     },
@@ -285,8 +291,9 @@ function snapshotRequest(request) {
 
 /**
  * Creates an unwired wallet pass runner with injected fence, checks and record store. admission and approval return
- * true or a refusal code; stopped returns boolean, readAuthority resolves for a current binding; when it rejects with
- * an error that is not a refusal, a string error code of at most 200 characters becomes the refusal code, otherwise
+ * true or a nonempty refusal code of at most 200 characters; any other answer refuses eb_check_invalid with the answer
+ * as the cause. stopped returns boolean, readAuthority resolves for a current binding; when it rejects with
+ * an error that is not a refusal, a nonempty string error code of at most 200 characters becomes the refusal code, otherwise
  * tp1_authority_failed; a refusal it throws is passed on as it is. connectionDigest
  * synchronously returns a nonempty string; any other answer refuses tp1_local_binding_invalid. Approval receives the
  * captured revision. runPass requires nonempty string operationId/pinVersion/approvalRevision/lane and either
