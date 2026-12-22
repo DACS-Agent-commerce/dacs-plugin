@@ -56,14 +56,6 @@
     "reason": "The deploy package validation script is absent."
   },
   {
-    "file": "test/embedded-wallet-contract.test.mjs",
-    "test": "loopback transactionTransport lifecycle: real bundled SDK sends once, then lock removes authority [loopback-simulated]",
-    "expect": "Cannot find module 'src/dacs/wallet-transactions.mjs'",
-    "card": "P41a2a",
-    "issue": "DACS-Agent-commerce/dacs-plugin#322",
-    "reason": "The test imports src/dacs/wallet-transactions.mjs, which is not carried."
-  },
-  {
     "file": "test/portal-delivery-evidence-label.test.mjs",
     "test": "\"Delivered\" claims only the verified report, and delivery evidence is shown separately for every server state",
     "expect": "ENOENT: no such file or directory, open 'src/dacs/dem-delivery-consumer.mjs'",
@@ -134,14 +126,6 @@
     "card": "P46",
     "issue": "DACS-Agent-commerce/dacs-plugin#324",
     "reason": "The deploy package's MCP Apps browser test is absent."
-  },
-  {
-    "file": "test/purchase-receipt-sdk.test.mjs",
-    "test": "a stored receipt the SDK's readable-receipt check rejects (missing version, writer or evidence; malformed member) exports no anchor state, block or transaction, and an indeterminate receipt exports its preserved receipt hash only and is never shown as the current state",
-    "expect": "isReadableAnchorReceipt is absent from @kynesyslabs/dacs-client@0.1.0-alpha.0",
-    "card": "P41c1r",
-    "issue": "DACS-Agent-commerce/dacs-plugin#322",
-    "reason": "The receipt export gate waits for a public readable-receipt check on the client."
   },
   {
     "file": "test/agreement-create-evidence.test.mjs",
