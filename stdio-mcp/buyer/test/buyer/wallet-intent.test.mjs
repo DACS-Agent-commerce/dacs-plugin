@@ -80,4 +80,12 @@ test('captureIntent accepts the unchanged approved anchor and refuses each chang
     assert.throws(() => check(replacement), refused);
   }
   assert.throws(() => check({...rebuilt({logicalAddress: long}), logicalAddress: long}), refused);
+
+  // Change one derived payload field alone, with an outer hash that matches it.
+  const otherEnd = value => value.slice(0, -1) + (value.endsWith('0') ? '1' : '0');
+  for (const field of ['programName', 'storageAddress']) {
+    assert.equal(typeof anchor.payload[field], 'string', field);
+    const payload = {...structuredClone(anchor.payload), [field]: otherEnd(anchor.payload[field])};
+    assert.throws(() => check({payload, createPayloadHash: contentHash(payload)}), refused, field);
+  }
 });
