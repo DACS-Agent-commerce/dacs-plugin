@@ -73,7 +73,7 @@ whether the row is delivered or still pending.
 | http-mcp, browser files included | `npm run test:ci` in `http-mcp` | pack the pinned SDK source, `sdk-input --prepare http-mcp` against its archives, then `npm ci --omit=optional` with the seeded cache in `http-mcp` and `npm ci` in `http-mcp/wallet-build` | 22.23.3 in the pinned container | `http-mcp-tests.yml` | P54b1c | delivered |
 | stdio typecheck and unit tests | `npm run typecheck`, `npm test` in `stdio-mcp` | `sdk-input --prepare stdio`, then `npm ci` in `stdio-mcp` | 20.19.0 and 22.23.3 | `stdio-mcp.yml` | P54b2 | delivered |
 | Checker regression suite | `node --test test/thin-plugin.test.mjs` in `stdio-mcp`, when present | run-owned preparation: stdio's root (and the buyer root) installed and `npm run build` | 22.23.3 | `import-check.yml` | P54c2 | pending: P54c2 |
-| W-6 import check, both plugins | `node scripts/ci/import-check.mjs prepare`, `check`, `finalize`, per plugin | per plugin: `sdk-input`, materialization, fresh installs and, for stdio, the build | 22.23.3 | `import-check.yml` | P54c1a, P54c1b, P54c2 | pending: P54c2 |
+| W-6 import check, both plugins | `node scripts/ci/import-check.mjs` with `prepare --plugin <name>` and `check --plugin <name>` for `http-mcp` and `stdio`, then `finalize` | per plugin: `sdk-input`, materialization, fresh installs and, for stdio, the build | 22.23.3 | `import-check.yml` | P54c1a, P54c1b, P54c2 | pending: P54c2 |
 | Buyer execution suite | `node --test --test-concurrency=1 buyer/test/buyer/*.test.mjs` in `stdio-mcp`, when present | `sdk-input --prepare buyer`, then stdio's root and the buyer root installed and `npm run build` in stdio | 22.23.3 | `import-check.yml`, buyer job | P54c2 | pending: P54c2 |
 | Buyer runtime refusal on the floor | the buyer's refusal tests only, once they exist | `sdk-input --prepare buyer`, install both stdio and buyer roots, and `npm run build` in stdio on the floor leg before refusal tests only | 20.19.0 | `import-check.yml`, buyer-floor job | P54c2 | pending: P54c2 |
 
@@ -116,6 +116,39 @@ A saved record describes one run. Before using it, call
 and metadata changes. It compares the record with Git and the files on disk
 and returns the source, plugin and checker paths. Neither function starts the
 checker. If preparation fails, retry in a new directory.
+
+## Running the import check
+
+`node scripts/ci/import-check.mjs` runs the import checker on a prepared copy of
+each plugin. Run `prepare --plugin <name>` and `check --plugin <name>` for
+`http-mcp` and `stdio`, one command at a time, then `finalize`. `--repo` names
+the top folder of another Git checkout. No step repeats, and a killed command
+leaves its run root unusable, so start again in a new one.
+
+| Input, after `DACS_IMPORT_CHECK_` | Value |
+| --- | --- |
+| `RUN_ROOT` | absolute path of an existing directory outside the repository that only its owner can write |
+| `MODE` | `published` checks the commit's own files; `candidate` checks a tree that differs from it only in listed files |
+| `TARGET_COMMIT` | the full 40-character commit id |
+| `PRIVATE_LIST` | absolute path of a file outside the repository, one text per line that no report may show |
+| `EXTERNAL_PREPARATION`, `METADATA_CHANGES`, `CANDIDATE_DIR` | `candidate` only, all three: the tree, a JSON array of `path`, `beforeSha256` and `afterSha256`, and the folder of SDK archives, which may be empty |
+
+A run passes only if every step finishes for both plugins. Each preparation is
+complete, and is checked again against that command's inputs before the checker
+starts. The checker exits 0 with one valid report that lists entries and no
+violation or unverifiable item. The saved evidence still matches its check, and
+both `import-check-<folder>.json` reports are written. A violation is `fail`
+(exit 1). Anything else is `unverifiable` (exit 2), and the report's `cause` says why:
+
+| Cause | Action |
+| --- | --- |
+| `checker-suite-failed`, `checker-unverifiable` | read the checker's findings in the report's `evidence` |
+| `preparation-failed`, `preparation-mismatch`, `installation-mismatch` | fix the install, the listed changes or the SDK pins; leave the run root alone between commands |
+| `checker-absent`, `config-invalid` | commit the checker or the plugin's `scripts/thin-plugin.config.json` |
+| `not-run`, `check-incomplete`, `interrupted` | run every step again in a new run root |
+| any other | the checker's output, time or exit broke a limit or rule, or a report could not be written or cleared of private text |
+
+A file over its size limit is refused, never cut, and the plugin is unverifiable.
 
 ## CI
 
