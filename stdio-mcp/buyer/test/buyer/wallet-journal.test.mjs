@@ -4,7 +4,7 @@ import {randomUUID} from 'node:crypto';
 import {existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {setImmediate, setTimeout} from 'node:timers/promises';
+import {setImmediate} from 'node:timers/promises';
 import {createPurchaseJournal, createPurchaseStore} from '../../src/journal.mjs';
 import {createKeystoreWalletActions} from '../../src/wallet.mjs';
 
@@ -81,7 +81,7 @@ test("a wallet's purchase save waits for another holder of the same keystore loc
     await Promise.race([entered.promise, holding]);
     save = wallet.store.savePurchase(id, record);
     save.then(observe, observe);
-    await setTimeout(50);
+    await new Promise(resolve => setTimeout(resolve, 50));
     await setImmediate();
     assert.equal(settled, false);
     assert.deepEqual(bytes(), before);
