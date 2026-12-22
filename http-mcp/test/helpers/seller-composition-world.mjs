@@ -10,7 +10,9 @@ import { join } from 'node:path';
 const STATE = Symbol.for('TEST-seller-composition');
 const state = "globalThis[Symbol.for('TEST-seller-composition')]";
 const SWITCH_ON = new URL('../../src/sdk/switch-on.mjs', import.meta.url).href;
-const PRIVATE_PARTS = 'createBuyerSessions, buyerResolver, createSellerActionGate, createProtocolSlot, effectBoundary, buyerBegins';
+// The client's name for a wallet handoff of the Agreement anchor create embedded in its session.
+const EMBEDDED_CREATE = 'embedded-storage-anchor-create';
+const PRIVATE_PARTS = 'createBuyerSessions, buyerResolver, createSellerActionGate, createProtocolSlot, effectBoundary, sellerSessionParts';
 const CONNECTOR = `export const createSellerHttpsConnector = () => ({ send: (request) => ${state}.send(request) });`;
 // [the client module that imports, the module it imports, what it gets in place of that module's own export].
 const SEAMS = [
@@ -49,7 +51,7 @@ const { openDurableWalletJournal } = await import('@kynesyslabs/dacs-client/wall
 // The same module the installed factories check their native capabilities against, and the lane keys beside it.
 const native = await import(new URL('./devnet-native-transport.mjs', import.meta.resolve('@kynesyslabs/dacs-client/node-wallet')));
 const { walletLane, walletLaneKey } = await import(new URL('./wallet-lane.mjs', import.meta.resolve('@kynesyslabs/dacs-client/node-wallet')));
-const { createBuyerSessions, buyerResolver, createSellerActionGate, createProtocolSlot, effectBoundary, buyerBegins } = await import(SWITCH_ON);
+const { createBuyerSessions, buyerResolver, createSellerActionGate, createProtocolSlot, effectBoundary, sellerSessionParts } = await import(SWITCH_ON);
 const { PURCHASE_SERVICE_ACTIVE } = await import('../../src/sdk/activation-seams.mjs');
 const { createPortalRouter } = await import('../../src/portal/routes.mjs');
 const { createAgreementCreateRouter } = await import('../../src/portal/agreement-create-routes.mjs');
@@ -61,7 +63,7 @@ const { NODE_ORIGIN, TRANSPORT_AUTHORITY, tp1Node } = await import('./switch-on-
 const { createEphemeralWallet } = await import('../fixtures/wallet.mjs');
 const { fixtureListing } = await import('../fixtures/listings.mjs');
 
-export { buyerBegins, client, effectBoundary };
+export { client, effectBoundary, sellerSessionParts };
 export const MINUTE = 60_000;
 // Ahead of any wall clock that runs these tests, so a check against the later of the two clocks reads this one.
 export const START = Date.UTC(2096, 0, 1);
@@ -358,14 +360,14 @@ export async function sellerComposition(t) {
       agreement: { agreement, agreementHash, agreementRef: { anchor: { kind: 'storage-program', locator: logicalAddress }, contentHash: agreementHash }, anchorReceipt } };
     jobs.set(jobId, job);
     const { journal } = world.sessionOf(order.buyer);
-    await journal.put(`sr2/adapter/TEST-${jobId}`, { stage: 'verified', authorizationProfile: 'embedded-storage-anchor-create', logicalAddress, writer: wallet.claim, transactionHash: create.hash, hash: agreementHash, authorizedTransaction: create });
+    await journal.put(`sr2/adapter/TEST-${jobId}`, { stage: 'verified', authorizationProfile: EMBEDDED_CREATE, logicalAddress, writer: wallet.claim, transactionHash: create.hash, hash: agreementHash, authorizedTransaction: create });
     const lane = walletLane({ network: RECORD.network, chainIdentity: RECORD.chainIdentity, address: wallet.address });
     await journal.put(walletLaneKey(lane), { lane, stage: 'broadcast-accepted', nonce: 1, hash: create.hash, signedTransaction: { hash: create.hash, content: { from: wallet.address, nonce: 1 } } });
     world.nonce = 1;
     const payload = { version: '1', kind: 'seller-session-delegation', buyer: wallet.claim, sessionPublicKey: sellerSession.address.slice(2), seller: seller.claim, listingPin: pin, jobId, notBefore: START - 30_000, expiresAt, profile: sellerBinding.profile };
     const sessionDelegation = { payload, signature: base64url(wallet.signBytes(await wire.sellerSessionDelegationSigningBytes(payload, sellerBinding, local))) };
     world.save(order, { stage: 'agreement-signing', planned: { plan: { agreementHash }, draft: agreement, anchorAddress: logicalAddress }, signatures: { agreement: 'TEST-retained-contribution' }, sessionDelegation,
-      sessionCommandCapability: { token: 'TEST-session-capability', scope, generation: 1, expiresAt }, agreementBinding: { agreementHash },
+      sessionCommandCapability: { token: 'TEST-cap', scope, generation: 1, expiresAt }, agreementBinding: { agreementHash },
       sessionBegin: { ...sessionBegin, approvalSnapshot: { ...approvalSnapshot, signedRev: digest(sessionDelegation) } } });
     return job;
   };

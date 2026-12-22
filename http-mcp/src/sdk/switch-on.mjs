@@ -74,8 +74,9 @@ const ORDER_ACTIONS = new Set([...BEGIN_ACTIONS, 'issueApprovalChallenge', 'agre
 const COMPLETION_ACTIONS = new Set(['completionRequest', 'completionCountersign']);
 // These continue a paid purchase once its seller commitment is saved; before it, a recheck continues the order.
 const COMMITTED_ACTIONS = new Set(['reportWalletResult', 'cancel', 'protocolRecheck']);
-// The private begin entry of each composed facade, keyed by that facade. No route or tool reaches it.
-const buyerBegins = new WeakMap();
+// The private seller-session parts of each composed facade, keyed by that facade: its begin entry, its protocol factory
+// slot and the delegated effect boundary. No route or tool reaches them.
+const sellerSessionParts = new WeakMap();
 const DECIMAL_OS = /^(?:0|[1-9][0-9]*)$/;
 // The two service declarations the client's protocol factory takes.
 const TP1_SERVICES = Object.freeze([
@@ -775,12 +776,15 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
   const purchases = Object.freeze(facade);
   // A seller session's two begin steps for the buyer `accountId` and `wallet`, behind the same admission as a purchase
   // action; throws TypeError for any other action and not_found when the purchase is another buyer's.
-  buyerBegins.set(purchases, async function dispatchBuyerBegin({ accountId, wallet, action, args }) {
+  async function dispatchBuyerBegin({ accountId, wallet, action, args }) {
     assertBeginAction(action);
     const buyer = admitAction(action, args);
     if (buyer.accountId !== accountId || buyer.wallet !== wallet) throw notFound();
     return sellerGate.dispatchBuyerBegin({ accountId, wallet, action, args });
-  });
+  }
+  // The slot takes only the verifier and admission of a session this facade opened.
+  const buildProtocolForBuyer = createProtocolSlot({ createProtocolPurchases, sessionOf: sellerGate.sessionOf });
+  sellerSessionParts.set(purchases, Object.freeze({ dispatchBuyerBegin, buildProtocolForBuyer, effectBoundary }));
   const starts = createStartIntents({ purchases, accounts, chain, now, reservedStartId: id => rows.get(id)?.start_id ?? null });
   const delivery = createAgreementCreateDelivery({ db, starts, now, gates: {
     purchasesOn: () => true, stopped, bindingCause: () => startupResult.failureCode, pathHeld: purchasePathHeld,

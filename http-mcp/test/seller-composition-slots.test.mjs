@@ -4,7 +4,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { AsyncResource } from 'node:async_hooks';
-import { FEE_CAPS, FIXED_TEXT, MINUTE, SELLER_ORIGIN, START, buyerBegins, client, effectBoundary, gateway, sellerComposition } from './helpers/seller-composition-world.mjs';
+import { FEE_CAPS, FIXED_TEXT, MINUTE, SELLER_ORIGIN, START, client, effectBoundary, gateway, sellerComposition, sellerSessionParts } from './helpers/seller-composition-world.mjs';
 
 const NEW_ORDER = ['read', 'read', 'verify', 'verified', 'read', 'policy'];
 const NOTHING = { entered: [], sent: [], forbidden: [] };
@@ -449,8 +449,17 @@ test('seller action preflight stops at the purchase approval deadline', async (t
   await t.test('a settled purchase asks its saved seller for payment evidence after the Listing is revoked, in a reopened session', async () => {
     const { order, hash } = await settledOrder(), other = await settledOrder();
     world.sale = revoked;
-    await world.reopen(order.buyer);
-    world.atEntry = () => assertNotRecovering(other.order);
+    const { before } = await world.reopen(order.buyer);
+    let invoked = 0;
+    await assert.rejects(gate.dispatchBuyerProtocolAction({ operation: world.row(order), binding: before.binding, action: 'protocolRecheck', invoke: () => { invoked++; } }),
+      { code: 'tp1_local_binding_changed' });
+    assert.equal(invoked, 0, 'the replaced session dispatches nothing');
+    world.atEntry = () => {
+      assertNotRecovering(other.order);
+      const operation = world.row(order), { binding } = world.sessionOf(order.buyer);
+      assert.equal(gate.isBuyerRecovery({ operation, binding }), true);
+      for (const stale of [before.binding, { ...binding }]) assert.equal(gate.isBuyerRecovery({ operation, binding: stale }), false, 'a replaced or copied binding');
+    };
     const answer = await world.post(order, 'protocol/recheck');
     assert.deepEqual([answer.status, answer.body.status], [200, 'settled_verified']);
     assertContinued(order, 'protocolRecheck', hash);
@@ -591,14 +600,23 @@ test('delegated seller commands never request a buyer session signer', async (t)
 test('the shipped composition holds both begin steps before a buyer session opens', async (t) => {
   const { linkedUser } = await import('./helpers/flows.mjs');
   const { accountOf, seedHandoffPurchase, switchOnHarness } = await import('./helpers/switch-on-world.mjs');
-  const { h, node, observe } = await switchOnHarness(t);
+  let factoryCalls = 0;
+  const purchaseClientNamespace = { ...client, createProtocolPurchases(options) { factoryCalls++; return client.createProtocolPurchases(options); } };
+  const { h, node, observe } = await switchOnHarness(t, { appOptions: { purchaseClientNamespace } });
   const user = await linkedUser(h), buyer = { accountId: accountOf(h, user), wallet: user.wallet.address };
   const { id: operationId, token } = seedHandoffPurchase(h, buyer), check = observe(), reads = node.reads.length;
-  const begin = buyerBegins.get(h.app.services.purchases);
+  const { dispatchBuyerBegin, buildProtocolForBuyer, effectBoundary: boundary } = sellerSessionParts.get(h.app.services.purchases);
   for (const action of ['agreementBeginRequest', 'agreementBeginAccept']) {
     assert.equal(Object.hasOwn(h.app.services.purchases, action), false, 'no route or tool can reach it');
-    await assert.rejects(begin({ ...buyer, action, args: { operationId, token } }), { code: 'purchase_path_held' });
+    await assert.rejects(dispatchBuyerBegin({ ...buyer, action, args: { operationId, token } }), { code: 'purchase_path_held' });
     check(0);
   }
+  await assert.rejects(dispatchBuyerBegin({ ...buyer, action: 'agreementIdentity', args: { operationId, token } }), TypeError);
+  check(0);
   assert.equal(node.reads.length, reads, 'no buyer session was bound');
+  // The composition's slot takes only a verifier of a session it opened, and its effect boundary never signs.
+  const verifier = h.app.services.switchOn.verifier, local = h.app.services.switchOn.owner.currentLocal;
+  assert.throws(() => buildProtocolForBuyer({ ...buyer, admission: { binding: h.app.services.switchOn.startupResult.binding, currentLocal: local }, listingVerifier: verifier }), TypeError);
+  assert.equal(factoryCalls, 0);
+  assert.throws(() => boundary({ binding: {}, currentLocal: local, stopped: () => false, feeCeilingOs: client.PAID_WRITE_FEE_CEILING_OS }).signerFor(), { code: 'session_signer_unsupported' });
 });

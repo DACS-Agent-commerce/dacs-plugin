@@ -20,11 +20,12 @@ const { createStartIntents } = await import('../src/portal/start-intent.mjs');
 const { OFFLINE_PROFILE, DEVNET_SOURCE } = await import('../public/portal-intent/intent.mjs');
 
 const clientRefusal = code => error => error.code === code && error.cause === undefined;
+// A step of a new order on a purchase that saved no Listing stops at the seller gate, before the client.
 const sessionRefusals = {
-  issueApprovalChallenge: 'agreement_payment_held', approve: 'agreement_payment_held', prepareHandoff: 'agreement_payment_held',
-  nativePaymentLane: 'native_payment_lane_held', reportWalletResult: 'agreement_payment_held', cancel: 'not_found', agreementIdentity: 'dacs_protocol_unavailable',
-  agreementPlan: 'dacs_protocol_unavailable', agreementSubmit: 'dacs_protocol_unavailable', completionRequest: 'dacs_protocol_unavailable',
-  completionCountersign: 'dacs_protocol_unavailable', protocolRecheck: 'dacs_protocol_unavailable',
+  issueApprovalChallenge: 'seller_listing_unverified', approve: 'agreement_payment_held', prepareHandoff: 'agreement_payment_held',
+  nativePaymentLane: 'native_payment_lane_held', reportWalletResult: 'agreement_payment_held', cancel: 'not_found', agreementIdentity: 'seller_listing_unverified',
+  agreementPlan: 'seller_listing_unverified', agreementSubmit: 'seller_listing_unverified', completionRequest: 'dacs_protocol_unavailable',
+  completionCountersign: 'dacs_protocol_unavailable', protocolRecheck: 'seller_listing_unverified',
 };
 const PASSIVE = ['status', 'portalOperation', 'portalEvidence', 'verifyDeal', 'planRunning', 'nativePaymentLaneRead'];
 // Every purchase action except prepare, each called with a purchase id and its handoff token.
@@ -132,7 +133,8 @@ test('the purchase facade routes every member by startup state and buyer session
     await assert.rejects(purchases[name]({ operationId: unproven.id, token: unproven.token }), clientRefusal('not_found'), `no proven session: ${name}`);
     check(0);
     await assert.rejects(purchases[name]({ operationId: proven.id, token: proven.token }), clientRefusal(sessionRefusals[name]), `proven session: ${name}`);
-    check(1, name === ACTIONS[0] ? proven.id : undefined);
+    // The client reads the node once per call; the seller gate refuses before it.
+    check(sessionRefusals[name] === 'seller_listing_unverified' ? 0 : 1, name === ACTIONS[0] ? proven.id : undefined);
   }
 
   const { operation: { accountId, id }, handoffToken: token } = h.app.services.ops.createIdempotent(purchaseArgs(h, user));
@@ -324,7 +326,8 @@ test('after a successful startup binding, the recheck, Start and CREATE routes p
   const user = await linkedUser(h);
   const purchase = seedHandoffPurchase(h, { accountId: accountOf(h, user), wallet: user.wallet.address });
   const rows = outsideRecovery(h);
-  const expected = { 'protocol/recheck': 'dacs_protocol_unavailable', 'intent/start': 'intent_unsupported', 'intent/plan': 'intent_refused', 'intent/sign': 'intent_refused',
+  // The recheck of a purchase with no seller commitment is a new order step, and this one saved no Listing to verify.
+  const expected = { 'protocol/recheck': 'seller_listing_unverified', 'intent/start': 'intent_unsupported', 'intent/plan': 'intent_refused', 'intent/sign': 'intent_refused',
     'agreement-create/challenge': 'start_not_live', 'agreement-create/claim': 'delivery_missing', 'agreement-create/pass': 'not_found' };
   const bodies = { 'agreement-create/challenge': { start: 's' }, 'agreement-create/claim': { challengeId: 'c', signature: 's' },
     'agreement-create/pass': { hash: 'h', history: [], start: 's' } };
@@ -333,7 +336,7 @@ test('after a successful startup binding, the recheck, Start and CREATE routes p
       { ...bodies[route] ?? { address: user.wallet.address, intent: 'intent', signature: 'signature' }, token: purchase.token });
     assert.equal(answer.body.error, code, route);
   }
-  assert.equal(rechecks, 1);
+  assert.equal(rechecks, 0, 'the seller gate refused before the client');
   assert.equal(admissions, 1);
   assert.equal(h.app.db.prepare('SELECT COUNT(*) AS n FROM relay_capabilities').get().n, 0, 'no relay capability was minted');
   assert.deepEqual(outsideRecovery(h), rows);
@@ -379,7 +382,8 @@ test('portalOperation returns the stored purchase synchronously, with its retain
   assert.equal(node.reads.length, reads);
   assert.equal(purchases.status(accountId, operationId).operation.status, 'expired');
   assert.equal(databaseRows(h.app.db), before);
-  await assert.rejects(purchases.issueApprovalChallenge({ operationId, token, address: wallet }), { code: 'agreement_payment_held' });
+  // The challenge is a new order step: the session's fresh verification of the saved Listing refuses it before the client.
+  await assert.rejects(purchases.issueApprovalChallenge({ operationId, token, address: wallet }), { code: 'listing_not_transactable' });
 });
 
 test('portalOperation and the lane read answer not_found before any session for a wrong, short or missing token, an unknown id, another kind of operation, a noncanonical, missing or passed expiry on either clock, and a wrong or unlinked wallet', async t => {
