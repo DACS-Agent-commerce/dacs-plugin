@@ -211,6 +211,7 @@ test("primitives come from stdio's config at run time; a missing, unreadable or 
 
   for (const [label, files] of [
     ['a missing stdio config', without(STDIO_CONFIG)],
+    ['a stdio config that cannot be read as a file', { ...without(STDIO_CONFIG), [`${STDIO_CONFIG}/entry`]: '{}' }],
     ['a stdio config that is not JSON', { ...FILES, [STDIO_CONFIG]: '{' }],
     ['an empty primitives list', { ...FILES, [STDIO_CONFIG]: '{"primitives":[]}' }],
     ['primitives that are not a list', { ...FILES, [STDIO_CONFIG]: '{"primitives":{"length":1}}' }],

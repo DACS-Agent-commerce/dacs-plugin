@@ -133,11 +133,12 @@ leaves its run root unusable, so start again in a new one.
 | `PRIVATE_LIST` | absolute path of a file outside the repository, one text per line that no report may show |
 | `EXTERNAL_PREPARATION`, `METADATA_CHANGES`, `CANDIDATE_DIR` | `candidate` only, all three: the tree, a JSON array of `path`, `beforeSha256` and `afterSha256`, and the folder of SDK archives, which may be empty |
 
-A run passes only if every step finishes for both plugins. Each preparation is
-complete, and is checked again against that command's inputs before the checker
-starts. The checker exits 0 with one valid report that lists entries and no
-violation or unverifiable item. The saved evidence still matches its check, and
-both `import-check-<folder>.json` reports are written. A violation is `fail`
+A run passes only if every step finishes for both plugins, in one run on one commit
+and tree. Each preparation has a complete schema 1 record; its source, installation,
+generated output and parser are checked again against that command's inputs before the
+checker starts. The checker ends normally with exit 0 and exactly one valid report that
+lists entries and no violation or unverifiable item. The saved evidence still matches its
+check, and that run writes both `import-check-<folder>.json` reports. A violation is `fail`
 (exit 1). Anything else is `unverifiable` (exit 2), and the report's `cause` says why:
 
 | Cause | Action |
