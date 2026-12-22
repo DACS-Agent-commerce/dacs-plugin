@@ -15,7 +15,7 @@ const ARCHIVE_NAME = 'kynesyslabs-demosdk-4.0.16.tgz';
 const ARCHIVE_BYTES = 'bytes of the sdk archive';
 const CHANGED_FILE = 'stdio-mcp/src/server.ts';
 const ORIGINAL_SERVER = 'export const server = 1;\n';
-const CHANGED_SERVER = 'export const server = 2;\n';
+const CHANGED_SERVER = 'export const server = 20;\n';
 const EXECUTABLE_FILES = { 'scripts/run.sh': '100755' };
 const DIGEST_PREFIX = 'dacs-import-source-v1\n';
 
@@ -38,6 +38,9 @@ function sourceFiles() {
 
 const withBuyer = (files) => ({ ...files, 'stdio-mcp/buyer/package.json': '{"name":"buyer"}', 'stdio-mcp/buyer/package-lock.json': '{"lockfileVersion":3,"packages":{"":{"name":"buyer"}}}' });
 
+/** `files` with a buyer whose own manifest and lock pin the SDK, so an archive is needed even when the stdio root is refused. */
+const withSdkBuyer = (files) => ({ ...files, 'stdio-mcp/buyer/package.json': files['stdio-mcp/package.json'], 'stdio-mcp/buyer/package-lock.json': files['stdio-mcp/package-lock.json'] });
+
 function writeTree(dir, files) {
   for (const [file, content] of Object.entries(files)) {
     mkdirSync(path.dirname(path.join(dir, file)), { recursive: true });
@@ -47,7 +50,8 @@ function writeTree(dir, files) {
   return dir;
 }
 
-const commitOf = (files) => createRepo(Object.entries(files).map(([file, content]) => ({ path: file, content, mode: modeOf(file) })));
+const entriesOf = (files) => Object.entries(files).map(([file, content]) => ({ path: file, content, mode: modeOf(file) }));
+const commitOf = (files) => createRepo(entriesOf(files));
 
 /** A target commit, an external preparation holding `external` (default: the target's own files) and the archive directory. */
 function candidateCase({ files = sourceFiles(), external = files, archive = ARCHIVE_BYTES } = {}) {
@@ -89,6 +93,13 @@ async function assertRefused(promise, calls, expected, label) {
     return true;
   }, label);
   assert.deepEqual(calls(), [], label);
+}
+
+/** The control of a refusal: the same case with its one wrong input put right reaches the cache seed, in a new run directory. */
+async function assertReachesSeed(options, calls, label) {
+  await bindImportSource({ ...options, runDir: path.join(makeTempDir('runs'), 'run') });
+  assert.equal(calls().length, 1, label);
+  assert.match(calls()[0], /^cache add /, label);
 }
 
 const digestOf = (rows) => sha256(Buffer.concat([Buffer.from(DIGEST_PREFIX), Buffer.from(JSON.stringify(rows))]));
@@ -225,10 +236,10 @@ test('a preparation for another target, an extra or changed source file, a chang
   const sourceCases = [
     ['an extra source file', (files) => ({ ...files, 'stdio-mcp/src/extra.ts': 'extra\n' })],
     ['a changed source file or an uncommitted source difference', changedServer],
-    ['a changed config file', (files) => ({ ...files, 'stdio-mcp/package.json': '{"name":"changed"}' })],
+    ['a changed config file', (files) => ({ ...files, 'stdio-mcp/package.json': JSON.stringify({ ...JSON.parse(files['stdio-mcp/package.json']), private: true }) })],
     ['a missing source file', (files) => Object.fromEntries(Object.entries(files).filter(([file]) => file !== 'README.md'))],
     ['a pre-existing dist file', (files) => ({ ...files, 'stdio-mcp/dist/index.js': 'built\n' })],
-    ['a preparation of another target', () => ({ 'unrelated.txt': 'another tree\n' })],
+    ['a preparation of another target', (files) => ({ ...files, 'README.md': 'another target\n', 'unrelated.txt': 'another tree\n' })],
   ];
   for (const [label, makeExternal] of sourceCases) {
     await t.test(`${label} is a preparation mismatch`, async (t) => {
@@ -261,23 +272,25 @@ test('a preparation for another target, an extra or changed source file, a chang
 
   const external = changedServer(sourceFiles());
   const right = changeFor(ORIGINAL_SERVER, CHANGED_SERVER);
+  // Each list is wrong in one way only: the preparation is otherwise the one its other items describe.
   const metadataCases = [
     ['an unrecorded change', []],
     ['a wrong before digest', [changeFor('other', CHANGED_SERVER)]],
     ['a wrong after digest', [changeFor(ORIGINAL_SERVER, 'other')]],
-    ['equal before and after digests', [changeFor(ORIGINAL_SERVER, ORIGINAL_SERVER)]],
+    ['equal before and after digests', [changeFor(ORIGINAL_SERVER, ORIGINAL_SERVER)], { external: sourceFiles(), corrected: [] }],
     ['a duplicate path', [right, right]],
-    ['a malformed path', [{ ...right, path: '../stdio-mcp/src/server.ts' }]],
-    ['a directory instead of a file path', [{ ...right, path: 'stdio-mcp/src' }]],
+    ['a malformed path', [right, { ...right, path: '../stdio-mcp/src/server.ts' }]],
+    ['a directory instead of a file path', [right, { ...right, path: 'stdio-mcp/src' }]],
     ['a malformed digest', [{ ...right, afterSha256: sha256(CHANGED_SERVER).toUpperCase() }]],
     ['an extra key', [{ ...right, note: 'why' }]],
-    ['a path the target does not hold', [changeFor('a', 'b', 'new-file.txt')]],
+    ['a path the target does not hold', [right, changeFor('a', 'b', 'new-file.txt')]],
   ];
-  for (const [label, metadataChanges] of metadataCases) {
+  for (const [label, metadataChanges, { external: prepared = external, corrected = [right] } = {}] of metadataCases) {
     await t.test(`a metadata change list with ${label} is a preparation mismatch`, async (t) => {
       const calls = fakeNpm(t);
-      const fixture = candidateCase({ external });
+      const fixture = candidateCase({ external: prepared });
       await assertRefused(bindImportSource(candidateOptions(fixture, { metadataChanges })), calls, mismatch);
+      await assertReachesSeed(candidateOptions(fixture, { metadataChanges: corrected }), calls);
     });
   }
 
@@ -317,15 +330,15 @@ test('a preparation for another target, an extra or changed source file, a chang
 
   const sdkCases = [
     ['a committed local-path SDK spec is refused with exit 1', { cause: 'sdk-input-refused', exitCode: 1, rootCause: 'local-path-spec' },
-      () => ({ ...sourceFiles(), 'stdio-mcp/package.json': JSON.stringify({ name: 'fixture', dependencies: { [SDK]: 'file:../sdk.tgz' } }) }), ARCHIVE_BYTES],
-    ['an archive off its lock pin is unavailable with exit 2 and its own cause', { cause: 'sdk-input-unavailable', exitCode: 2, rootCause: 'candidate-archive-sha512-mismatch' }, sourceFiles, 'other bytes'],
-    ['a missing archive is unavailable with exit 2', { cause: 'sdk-input-unavailable', exitCode: 2, rootCause: 'candidate-archive-missing' }, sourceFiles, null],
+      withSdkBuyer(sourceFiles()), { 'stdio-mcp/package.json': JSON.stringify({ name: 'fixture', dependencies: { [SDK]: 'file:../sdk.tgz' } }) }, ARCHIVE_BYTES],
+    ['an archive off its lock pin is unavailable with exit 2 and its own cause', { cause: 'sdk-input-unavailable', exitCode: 2, rootCause: 'candidate-archive-sha512-mismatch' }, sourceFiles(), {}, 'other bytes'],
+    ['a missing archive is unavailable with exit 2', { cause: 'sdk-input-unavailable', exitCode: 2, rootCause: 'candidate-archive-missing' }, sourceFiles(), {}, null],
   ];
-  for (const [label, expected, makeFiles, archive] of sdkCases) {
+  for (const [label, expected, files, wrongFiles, archive] of sdkCases) {
     await t.test(label, async (t) => {
       const calls = fakeNpm(t);
-      const files = makeFiles();
-      await assertRefused(bindImportSource(candidateOptions(candidateCase({ files, archive }))), calls, expected);
+      await assertRefused(bindImportSource(candidateOptions(candidateCase({ files: { ...files, ...wrongFiles }, archive }))), calls, expected);
+      await assertReachesSeed(candidateOptions(candidateCase({ files })), calls);
     });
   }
 
@@ -435,23 +448,28 @@ test('a run directory that already exists, lies inside the checkout or inside a 
 
 test('a tree with a symlink, a submodule, a path that is not valid UTF-8 or two paths that are the same after normalization is refused before any file is written', async (t) => {
   const calls = fakeNpm(t);
+  const files = sourceFiles();
+  const control = candidateCase({ files });
+  // The third item is what a preparation can hold for the entry; for the two equal paths it is exactly what the target holds.
   const cases = [
-    ['a symlink', [{ path: 'link', content: 'README.md', mode: '120000' }]],
-    ['a submodule', [{ path: 'module', content: 'd'.repeat(40), mode: '160000' }]],
-    ['a path that is not valid UTF-8', [{ path: Buffer.from([0x66, 0xff, 0x2e, 0x74]), content: 'x' }]],
-    ['paths equal after normalization', [{ path: 'café.txt', content: 'composed' }, { path: 'café.txt', content: 'decomposed' }]],
+    ['a symlink', [{ path: 'link', content: 'README.md', mode: '120000' }], { link: 'README.md' }],
+    ['a submodule', [{ path: 'module', content: 'd'.repeat(40), mode: '160000' }], {}],
+    ['a path that is not valid UTF-8', [{ path: Buffer.from([0x66, 0xff, 0x2e, 0x74]), content: 'x' }], {}],
+    ['paths equal after normalization', [{ path: 'café.txt', content: 'composed' }, { path: 'café.txt', content: 'decomposed' }], { 'café.txt': 'composed', 'café.txt': 'decomposed' }],
   ];
-  for (const [label, entries] of cases) {
-    const repo = createRepo([{ path: 'README.md', content: 'readme\n' }, ...entries]);
-    const runDir = path.join(makeTempDir('runs'), 'run');
-    const options = { repo: repo.dir, targetCommit: repo.commit, plugin: 'stdio', mode: 'published', runDir };
-    await assertRefused(bindImportSource(options), calls, { cause: 'source-tree-refused' }, label);
-    assert.equal(existsSync(path.join(runDir, 'source')), false, label);
+  for (const [label, entries, prepared] of cases) {
+    const repo = createRepo([...entriesOf(files), ...entries]);
+    const preparation = writeTree(makeTempDir('external'), { ...files, ...prepared });
+    const candidate = candidateOptions({ ...control, repo, preparation, runDir: path.join(makeTempDir('runs'), 'run') });
+    const published = { repo: repo.dir, targetCommit: repo.commit, plugin: 'stdio', mode: 'published', runDir: path.join(makeTempDir('runs'), 'run') };
+    for (const options of [published, candidate]) {
+      await assertRefused(bindImportSource(options), calls, { cause: 'source-tree-refused' }, `${label}, ${options.mode}`);
+      assert.equal(existsSync(path.join(options.runDir, 'source')), false, `${label}, ${options.mode}`);
+    }
   }
 
-  // Only candidate mode seeds the cache. Check that the same spy sees that call.
-  await bindImportSource(candidateOptions(candidateCase()));
-  assert.match(calls()[0], /^cache add /);
+  // The same files and archive without the bad entry.
+  await assertReachesSeed(candidateOptions(control), calls);
 });
 
 test('a target that is not a full commit id or names no commit is refused with the object reader\'s cause', async (t) => {
