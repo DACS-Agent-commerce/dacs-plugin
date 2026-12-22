@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { compositeVerificationAddress } from '@kynesyslabs/dacs';
+import { compositeVerificationAddress, isReadableAnchorReceipt } from '@kynesyslabs/dacs';
 import * as client from '@kynesyslabs/dacs-client';
 import { buildPurchaseReceipt, exportPurchaseEvidence } from '../src/portal/purchase-receipt.mjs';
 
@@ -59,18 +59,22 @@ test('a receipt whose evidence names a fixture substrate or finality profile is 
     const label = JSON.stringify(change);
     assert.equal(row.observation.state, null, `${label}: no anchor state is shown`);
     assert.equal(row.observation.disposition, null, label);
+    assert.deepEqual([row.evidence, row.receiptHash], ['unverified', null], label);
+    assert.deepEqual([row.reference.nativeStorage, row.reference.transaction, row.observation.recordedAt,
+      row.observation.substrate, row.observation.finalityProfile], [null, null, null, null, null], label);
+    assert.deepEqual(row.block, { number: null, id: null, timestamp: null }, label);
     assert.ok(!JSON.stringify(row).includes('fixture'), `${label}: no fixture vocabulary is exported`);
     assert.ok(!JSON.stringify(row).includes('finalized'), label);
   }
 });
 
 test('a stored receipt the SDK\'s readable-receipt check rejects (missing version, writer or evidence; malformed member) exports no anchor state, block or transaction, and an indeterminate receipt exports its preserved receipt hash only and is never shown as the current state', () => {
-  assert.ok(typeof client.isReadableAnchorReceipt === 'function', 'isReadableAnchorReceipt is absent from @kynesyslabs/dacs-client@0.1.0-alpha.0');
+  assert.ok(typeof isReadableAnchorReceipt === 'function', 'isReadableAnchorReceipt is absent from @kynesyslabs/dacs');
   const without = (key) => { const receipt = demosReceipt(); delete receipt[key]; return receipt; };
   const rejected = { 'missing version': without('receiptVersion'), 'missing writer': without('writer'), 'missing evidence': without('evidence'),
     'malformed block height': { ...demosReceipt(), blockRef: { id: 'f'.repeat(64), height: '042' } }, 'malformed state': { ...demosReceipt(), state: 'settled' } };
   for (const [label, receipt] of Object.entries(rejected)) {
-    assert.equal(client.isReadableAnchorReceipt(receipt), false, label);
+    assert.equal(isReadableAnchorReceipt(receipt), false, label);
     const row = artifactOf(purchase({ receipt }), 'Deliverable');
     assert.equal(row.observation.state, null, label);
     assert.deepEqual(row.block, { number: null, id: null, timestamp: null }, label);
@@ -79,12 +83,51 @@ test('a stored receipt the SDK\'s readable-receipt check rejects (missing versio
   }
   const preservedReceiptHash = 'd'.repeat(64);
   const indeterminate = { ...demosReceipt(), state: 'submitted', observationDisposition: 'indeterminate', preservedReceiptHash };
-  assert.equal(client.isReadableAnchorReceipt(indeterminate), true);
+  assert.equal(isReadableAnchorReceipt(indeterminate), true);
   const row = artifactOf(purchase({ receipt: indeterminate }), 'Deliverable');
   assert.equal(row.receiptHash, preservedReceiptHash);
   assert.equal(row.evidence, 'unverified');
   assert.equal(row.observation.state, null);
   assert.equal(row.reference.transaction, null);
+});
+
+test('a stored receipt is judged with its optional members as stored, and a rejected or indeterminate receipt exports no anchor metadata in any of the five receipt slots', () => {
+  const bad = { nonce: '', preservedReceiptHash: 'not-a-hash', replacementTransactionRef: { kind: 'demos-storage-program' }, blockRef: { id: 'f'.repeat(64), height: '42', timestamp: -1 } };
+  for (const [member, value] of Object.entries(bad)) {
+    const receipt = { ...demosReceipt(), [member]: value };
+    assert.equal(isReadableAnchorReceipt(receipt), false, member);
+    assert.equal(artifactOf(purchase({ receipt }), 'Deliverable').evidence, 'unverified', member);
+  }
+  const slots = {
+    Agreement: ['agreement', 'anchorReceipt'],
+    commitment: ['commitment', 'anchorReceipt'],
+    'payment-evidence': ['paymentEvidence', 'anchorReceipt'],
+    Deliverable: ['delivery', 'anchorReceipt'],
+    'delivery-evidence': ['delivery', 'evidenceReceipt'],
+  };
+  const rejected = demosReceipt(); delete rejected.writer;
+  const indeterminate = { ...demosReceipt(), observationDisposition: 'indeterminate', preservedReceiptHash: 'd'.repeat(64) };
+  const recorded = ['finalized', 42, true, true, at, null, null];
+  const unverified = [null, null, false, false, null, 'unverified', null];
+  for (const [kind, [step, slot]] of Object.entries(slots)) {
+    for (const [receipt, expected] of [[demosReceipt(), recorded], [rejected, unverified], [indeterminate, unverified.with(-1, indeterminate.preservedReceiptHash)]]) {
+      const op = purchase(), p = op.state.protocol;
+      p.paymentEvidence = { ref: ref('payment-evidence') };
+      p.delivery.evidenceRef = ref('delivery-evidence');
+      p[step][slot] = receipt;
+      const row = artifactOf(op, kind);
+      assert.deepEqual([row.observation.state, row.block.number, row.reference.transaction !== null,
+        row.reference.nativeStorage !== null, row.observation.recordedAt, row.evidence, row.receiptHash], expected, kind);
+      assert.equal(row.status, 'recorded', kind);
+    }
+  }
+  const unreadable = { ...indeterminate }; delete unreadable.writer;
+  const noHash = artifactOf(purchase({ receipt: unreadable }), 'Deliverable');
+  assert.deepEqual([noHash.evidence, noHash.receiptHash], ['unverified', null], 'a rejected receipt exports no hash, even one it carries');
+  const keys = (row) => [row.status, row.evidence, row.receiptHash];
+  assert.deepEqual(keys(artifactOf(purchase(), 'Listing')), ['recorded', null, null], 'no stored receipt');
+  const bare = purchase(); bare.state.protocol.paymentEvidence = { anchorReceipt: indeterminate };
+  assert.deepEqual(keys(artifactOf(bare, 'payment-evidence')), ['missing', null, null], 'a missing slot carries nothing from its receipt');
 });
 
 test('a Vet ref at another job\'s composite address or equal to the not-performed placeholder is not shown as this purchase\'s Vet', () => {

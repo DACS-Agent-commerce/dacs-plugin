@@ -323,7 +323,10 @@ reload the pinned wallet answers `outcome_unknown` again, from its saved record,
 for a payment or CREATE whose broadcast started and was not accepted. The
 purchase page keeps the nonce and hash of a payment that may have been sent in
 `localStorage` (`dacs:payment:<operation id>`) and shows a warning in place of
-its payment actions. One tab at a time asks the wallet for a payment. The page
+its payment actions. One tab at a time asks the wallet for a payment. Before the
+server hands a payment out, the page checks that this browser can keep that note
+and hold a lock (`navigator.locks`). If it cannot, the page says that the wallet
+was not asked, and reports no wallet error to the server. The page
 removes the note only when the wallet answers `user_rejected` or
 `held_for_review` to that same request, or when its record shows that the signed
 payment never left it. A started confirm request, an empty record and one that

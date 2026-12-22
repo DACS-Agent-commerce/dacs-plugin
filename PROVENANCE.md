@@ -52,7 +52,7 @@ Two small pieces are adapted from other sources.
   - docs and configuration: `http-mcp/README.md` (its "Provenance" section), `http-mcp/docs/CHATGPT-DEVELOPER-MODE.md`, `DEPLOYMENT-CHECKLIST.md`, `OFFLINE-TESTER.md`, `OVERNIGHT-CORE.md`, `OVERNIGHT-UI.md` and `TESTER-DASHBOARD.md` (all under `http-mcp/docs/`), and `http-mcp/.env.example` (the directory origin setting).
 - The `validateListingArtifact` wiring is adapted from an earlier demo, which was our own code.
 
-Files: 829 (verbatim 477, edited 239, changed here 23, added 90).
+Files: 829 (verbatim 474, edited 239, changed here 26, added 90).
 
 | Path | Blob | Disposition |
 | --- | --- | --- |
@@ -82,7 +82,7 @@ Files: 829 (verbatim 477, edited 239, changed here 23, added 90).
 | `http-mcp/bin/offline-fixtures/tester-ui/dashboard.js` | `1b518aa2253517a41e0b152c334c6606dbcc762e` | verbatim |
 | `http-mcp/bin/offline-fixtures/tester-ui/index.html` | `1affc91c0383a8891ffaa9aa8d87569901e06f5a` | verbatim |
 | `http-mcp/docs/CHATGPT-DEVELOPER-MODE.md` | `d59ae0969c74048f55fc4a5fdcfce145a9495dc6` | edited: public wording: internal review, process, PR and private-path references removed or reworded; further public wording |
-| `http-mcp/docs/CI.md` | `d69786a1c6ebb173c59b4fd64b09188a5df3ae61` | edited: public wording: internal review, process, PR and private-path references removed or reworded; further public wording; a "state of this repository" note; baseline and discovery-count text corrected to this tree; a private commit id removed; then changed here: the baseline entry count; a list of the tests owned by the P303 cards and a list of failing tests the baseline does not cover; one mention of the provenance file says "source checkout"; then changed here: the baseline entry counts follow the removal of the probe routes test's switch-off entry |
+| `http-mcp/docs/CI.md` | `ad679b026c7de37a4d4a0549fdc48296c08b854a` | edited: public wording: internal review, process, PR and private-path references removed or reworded; further public wording; a "state of this repository" note; baseline and discovery-count text corrected to this tree; a private commit id removed; then changed here: the baseline entry count; a list of tests grouped by owner and a list of failing tests the baseline does not cover; one mention of the provenance file says "source checkout"; then changed here: the baseline entry counts follow the removal of the probe routes test's switch-off entry; then changed here: remove the passing receipt and wallet checks from the failing tests |
 | `http-mcp/docs/CONNECT-OTHER-CLIENTS.md` | `b9baac786e7c40bb2453aabd2088ea63a3f8ef9a` | verbatim |
 | `http-mcp/docs/CURRENT-TESTER-PACKAGE.md` | `eb83facc209e15cbac39d5b6a33dfc2799a9c525` | edited: public wording: internal review, process, PR and private-path references removed or reworded; the tarball and original-artifact lookup described as the test now does it |
 | `http-mcp/docs/DEPLOYMENT-CHECKLIST.md` | `b37f6a7471a9c24f4c20d265c3a796498e0cbd86` | edited: public wording: internal review, process, PR and private-path references removed or reworded; then changed here: the container item names the root `Dockerfile` and its `/data` layout instead of the deploy bundle, which is not carried |
@@ -120,7 +120,7 @@ Files: 829 (verbatim 477, edited 239, changed here 23, added 90).
 | `http-mcp/docs/OVERNIGHT-UI.md` | `f93b4a1ea1dec840feae013dbda1f6127ba37ebe` | edited: public wording: internal review, process, PR and private-path references removed or reworded |
 | `http-mcp/docs/PUBLIC-SR2-PROJECTION.md` | `9b44e06734ab928d41c7ac517e5ac161f4701cca` | edited: public wording: internal review, process, PR and private-path references removed or reworded |
 | `http-mcp/docs/PURCHASE-READBACK-CACHE.md` | `77db1bf32cf47ae94d3cf7a12998bf0acf205270` | edited: public wording: internal review, process, PR and private-path references removed or reworded |
-| `http-mcp/docs/PURCHASE-RECEIPT.md` | `4c40f35844d1e1601a2be2b1844a839990811103` | edited: public wording: internal review, process, PR and private-path references removed or reworded |
+| `http-mcp/docs/PURCHASE-RECEIPT.md` | `197bad70e821af1198f63b192a1e3bac6c858499` | edited: public wording: internal review, process, PR and private-path references removed or reworded; then changed here: document unverified evidence and the preserved receipt hash |
 | `http-mcp/docs/PURCHASED-REPORT-VIEW.md` | `b630c492303611c1da04fdc95966b17719927fed` | edited: public wording: internal review, process, PR and private-path references removed or reworded; then changed here: the four seller fields that reach the model raw are named as a known gap; then changed again: those four fields are described as labelled seller text and the known-gap note is removed; no behaviour change |
 | `http-mcp/docs/SELLER-POLICY-AND-DELIVERY-EVIDENCE.md` | `c2d72575e79f76d500cc356919c2d69cca894b2c` | verbatim |
 | `http-mcp/docs/SELLER-SESSION-DELEGATION.md` | `8fd3ab45639a1072833b4759b5111ecfeb5ca912` | edited: reference to a document that is not carried removed; decision dates removed |
@@ -241,7 +241,7 @@ Files: 829 (verbatim 477, edited 239, changed here 23, added 90).
 | `http-mcp/src/portal/intent-hooks.mjs` | `32ff5094e0fefc710c722169cb5230141e3b6acf` | verbatim |
 | `http-mcp/src/portal/purchase-auto-advance.mjs` | `30549b5bef0d6092fd7276abfd653b999c8b9c3f` | edited: comments and test names: internal review and process references removed; no behaviour change |
 | `http-mcp/src/portal/purchase-poll.mjs` | `b7802bdd40bd1b23b6f66ad98868fbde77fdeef8` | verbatim |
-| `http-mcp/src/portal/purchase-receipt.mjs` | `578ebf3530ab83d348b81c58f3a663967cc89ea3` | verbatim |
+| `http-mcp/src/portal/purchase-receipt.mjs` | `b5ca613b54b63a151d678e533a65a5a54811aae7` | changed here: check stored anchor receipts with the SDK before exporting metadata |
 | `http-mcp/src/portal/routes.mjs` | `491e2d5e442108413c238d0e6cb4a2153574ebd9` | edited: comments and test names: internal review and process references removed; no behaviour change |
 | `http-mcp/src/portal/start-intent.mjs` | `b7b64329439ae584731ddad5a3467d10972819b5` | verbatim |
 | `http-mcp/src/portal/wallet-extension-probe.mjs` | `fb8eba958202544a63b35f16ef7c4f99fa503dc3` | verbatim |
@@ -392,7 +392,7 @@ Files: 829 (verbatim 477, edited 239, changed here 23, added 90).
 | `http-mcp/test/durability.test.mjs` | `ab817bf97eb80c3f87dd767309a8ce87ca96ec86` | verbatim |
 | `http-mcp/test/durable-wallet-journal.test.mjs` | `8b3228f152227f6f8042c595422805c21e41282e` | verbatim |
 | `http-mcp/test/embedded-wallet-bundle.test.mjs` | `09abb7403b97fba1ca6b022d692217a65f15262b` | edited: public wording: internal process and layout references reworded; then changed here: host WebAssembly calls are settled once before the controls measure
-| `http-mcp/test/embedded-wallet-contract.test.mjs` | `31d105b6b8efb545f175b1f8588879a15be20e87` | verbatim |
+| `http-mcp/test/embedded-wallet-contract.test.mjs` | `ff6476644517a25fe668fadcc7ae6b810363cd6b` | changed here: exercise the bundled wallet with a native send payload |
 | `http-mcp/test/embedded-wallet-flow.test.mjs` | `cdd8f085a37939b2759c6eff241c44c7290ae393` | edited: public wording: internal process and layout references reworded
 | `http-mcp/test/embedded-wallet-package.test.mjs` | `27053f3f9d8e8ffdea9557099656bc3c7edb19e5` | edited: address replaced by a documentation address; one exclusion label renamed |
 | `http-mcp/test/embedded-wallet-runtime.test.mjs` | `000f825048b2d8bb2271b8bd9528e6b1324600b0` | verbatim |
@@ -646,7 +646,7 @@ Files: 829 (verbatim 477, edited 239, changed here 23, added 90).
 | `http-mcp/test/purchase-step-log.test.mjs` | `f14929daa5c829820d159db44b8db75cafcc94c5` | verbatim |
 | `http-mcp/test/purchase.test.mjs` | `69cc870939a3bd7bbc7c1f311825492f29171422` | edited: comments and test names: internal review and process references removed; no behaviour change; then changed here: two assertion messages and a comment reworded to describe only the network guard; the checks are unchanged; then changed here: a refused broadcast is expected as `outcome_unknown` |
 | `http-mcp/test/purchased-report.test.mjs` | `1e84b71942bbce5b3a0791ba73bfe1c0129ef43e` | edited: comments and test names: internal review and process references removed; no behaviour change |
-| `http-mcp/test/run-test-files.test.mjs` | `88cbcf0071f6b98aeca2b1b555d22ed8f83d5a00` | verbatim |
+| `http-mcp/test/run-test-files.test.mjs` | `2e22fd81b823094275b46f025a5eab97d60d7750` | changed here: check the expected list size after removing two passing tests |
 | `http-mcp/test/seller-http-failure-cause.test.mjs` | `0fc5307e17bed8255862ac379fa1e7355982480e` | edited: comments and test names: internal review and process references removed; no behaviour change |
 | `http-mcp/test/seller-identities-integration.test.mjs` | `32f9623cf450814a63ef5365303a563026783904` | edited: comments and test names: internal review and process references removed; no behaviour change |
 | `http-mcp/test/seller-identities.test.mjs` | `6b238bf07d060456501035d6dcfe7636e8f8dbb2` | edited: comments and test names: internal review and process references removed; no behaviour change; then changed here: the sliced page render is given an empty set of payment notes |
