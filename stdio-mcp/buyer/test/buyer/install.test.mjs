@@ -14,7 +14,9 @@ const readText = relative => readFileSync(new URL(relative, import.meta.url), 'u
 test('buyer manifest pins the core candidate by exact version and sha512, with no vendor or http-mcp path', () => {
   const manifest = readJson('../../package.json'), lock = readJson('../../package-lock.json');
   const config = readJson('../../../scripts/thin-plugin.config.json'), stdio = readJson('../../../package.json');
-  assert.deepEqual(manifest.dependencies, {[CORE.name]: CORE.version});
+  assert.deepEqual(manifest.dependencies, {[CORE.name]: CORE.version, '@modelcontextprotocol/sdk': '1.32.1', zod: '^3.25.76'});
+  assert.equal(lock.packages['node_modules/@modelcontextprotocol/sdk'].version, '1.32.1');
+  assert.equal(lock.packages['node_modules/zod'].version, '3.25.76');
   assert.equal(lock.lockfileVersion, 3);
   assert.deepEqual(lock.packages[''].dependencies, manifest.dependencies);
   const core = lock.packages[`node_modules/${CORE.name}`];

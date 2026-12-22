@@ -75,6 +75,7 @@
     { "path": "stdio-mcp/package-lock.json", "rule": "R-HOST", "value": "gitcoin.co", "context": "url", "reason": "funding link in a dependency's metadata" },
     { "path": "stdio-mcp/package-lock.json", "rule": "R-HOST", "value": "migrate-to.irys.xyz", "context": "url", "reason": "funding link in a dependency's metadata" },
     { "path": "stdio-mcp/package-lock.json", "rule": "R-HOST", "value": "opencollective.com", "context": "url", "reason": "funding link in a dependency's metadata" },
+    { "path": "stdio-mcp/buyer/package-lock.json", "rule": "R-HOST", "value": "opencollective.com", "context": "url", "reason": "funding link in a dependency's metadata" },
     { "path": "stdio-mcp/package-lock.json", "rule": "R-HOST", "value": "paulmillr.com", "context": "url", "reason": "funding link in a dependency's metadata" },
     { "path": "stdio-mcp/package-lock.json", "rule": "R-HOST", "value": "paypal.me", "context": "url", "reason": "funding link in a dependency's metadata" },
     { "path": "stdio-mcp/package-lock.json", "rule": "R-HOST", "value": "www.buymeacoffee.com", "context": "url", "reason": "funding link in a dependency's metadata" },

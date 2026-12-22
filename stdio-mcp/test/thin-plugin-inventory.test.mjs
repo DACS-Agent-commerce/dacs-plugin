@@ -34,6 +34,12 @@ test('the inventory keeps all five entries, each on the required server module',
     assert.deepEqual(required, [{file: 'src/server.ts', registration: entry.name}], entry.name);
     assert.ok(entry.modules.filter(m => m.optional).every(m => m.file.startsWith('buyer/')), entry.name);
   }
+  for (const entry of config.entries) {
+    const optional = entry.modules.filter(module => module.optional).map(module => module.file);
+    const discovery = ['dacs_search', 'dacs_get_listing'].includes(entry.name);
+    const file = discovery ? 'buyer/src/tools-discovery.mjs' : 'buyer/src/server.mjs';
+    assert.deepEqual(optional, entry.name === 'dacs_buy_prepare' ? [] : [file]);
+  }
   const pairs = config.entries.flatMap(e => e.modules.map(m => `${m.file}:${m.registration}`));
   assert.equal(new Set(pairs).size, pairs.length);
 });
