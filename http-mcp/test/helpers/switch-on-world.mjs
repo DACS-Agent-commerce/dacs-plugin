@@ -156,7 +156,7 @@ export function seedHandoffPurchase(h, { accountId, wallet, key = 'seeded', hand
   return { id: operation.id, token: handoffToken };
 }
 
-/** Whether `error` is the client's refusal of an Agreement purchase in a buyer session that has no wallet context. */
+/** Whether `error` is the client's refusal of an Agreement purchase whose session protocol has no Listing verifier or service. */
 export const prepareRefused = (error) => error?.code === 'dacs_protocol_unavailable' && error.cause === undefined;
 
 /** The installed client namespace with its purchase service factory wrapped: `services` lists each service it built. */
