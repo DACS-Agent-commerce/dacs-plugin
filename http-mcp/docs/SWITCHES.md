@@ -169,15 +169,23 @@ Directory search, accounts, identity reads and identity actions work as usual.
   `tp1_authority_failed` when the node could not be read. The wallet report
   answers 503 `not_configured` with that code as `details.reason`. `/health`
   reports `binding: { state: "refused", code }`, or `{ state: "bound", recordId }`.
-- After a successful binding, purchase views still answer as with `off`. Each
+- After a successful binding, purchase views still answer as with `off`. The paid
+  purchase path is held: every purchase action answers `purchase_path_held`
+  (409 on the portal, the wallet report included) before a buyer session is
+  built, the node is read or anything is written. So do the challenge, claim and
+  pass routes of a saved Agreement CREATE. The hold is a constant in
+  `src/sdk/purchase-hold.mjs`; no setting opens it.
+- A purchase needs the Agreement mode (`protocol: "dacs-sr2-wallet-agreement"`),
+  which `prepare_purchase` requires. A saved purchase without it answers
+  `agreement_mode_required` to every purchase action, with or without the hold.
+- A call for a wallet its account does not own, or by a portal link whose handoff
+  has expired, answers `not_found` before either refusal. Behind the hold, each
   buyer session (an account and one of its linked wallets) gets its own client
-  purchase objects, bound on its first purchase action; the client then holds
-  the action (`profile_not_admitted`, and 503 for the wallet report). A call for
-  a wallet its account does not own, or by a portal link whose handoff has
-  expired, answers `not_found` before any session. A session ends when its
+  purchase objects, bound on its first purchase action. A session ends when its
   wallet is unlinked.
 - With `DACS_INTENT_APPROVAL` on, the Agreement CREATE delivery and its
-  challenge, claim and pass routes are mounted. They read `KILL` on every call.
+  challenge, claim and pass routes are mounted. They read `KILL` on every call,
+  before the hold.
   The native wallet relay is not mounted: its parts check refuses
   `native_relay_not_wired`, since the server holds no buyer key.
 
