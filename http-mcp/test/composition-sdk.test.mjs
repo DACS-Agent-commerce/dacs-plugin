@@ -238,7 +238,7 @@ async function boundSession(t) {
 
 test('after a successful startup binding, an authority reader naming the revision-1 chain makes prepare_purchase reject profile_not_admitted, with the original refusal as its cause and cause code tp1_connection_unverified, and zero seller requests', async (t) => {
   const { h, node, user, origins } = await boundSession(t);
-  node.chainIdentity = TP1_REFUSED_CHAIN_IDENTITIES[0];
+  node.chainIdentity = PREVIOUS_CHAIN;
   const error = await clientRefusal(() => h.app.services.purchases.prepare({ ...prepareArgs(h, user), ...ABSENT_LISTING }));
   assert.deepEqual([error.code, error.cause?.code], ['profile_not_admitted', 'tp1_connection_unverified']);
   assert.deepEqual(sellerOrigins(h, origins), []);
