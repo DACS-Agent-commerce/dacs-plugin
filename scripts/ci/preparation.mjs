@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { isolatedNpmEnv } from '../../http-mcp/scripts/candidate-archives.mjs';
 import { runBounded } from '../lib/run-bounded.mjs';
 import { loadConfig } from '../public-gate/gate.mjs';
-import { GateInputError, readCommitObjects } from '../public-gate/objects.mjs';
+import { decodeUtf8Strict, GateInputError, readCommitObjects } from '../public-gate/objects.mjs';
 import { MAX_ARCHIVE_BYTES, candidateArchiveName, checkSdkInput, neededSdkArchiveRecords } from './sdk-input.mjs';
 
 const SCRIPT_DIRECTORY = path.dirname(fileURLToPath(import.meta.url));
@@ -39,6 +39,7 @@ const sameList = (value, expected) => Array.isArray(value) && value.length === e
 const byPathBytes = (first, second) => Buffer.compare(Buffer.from(first), Buffer.from(second));
 const sortedByPath = (items, key = (item) => item.path) => [...items].sort((first, second) => byPathBytes(key(first), key(second)));
 const sha256Hex = (bytes) => createHash('sha256').update(bytes).digest('hex');
+const isSha256 = (value) => typeof value === 'string' && SHA256_HEX.test(value);
 const sourcePath = (root, file) => path.join(root, ...file.split('/'));
 const isDirectory = (directory) => stat(directory).then((found) => found.isDirectory(), () => false);
 const isRelativePath = (value) => typeof value === 'string' && value.split('/').every((segment) => segment !== '' && segment !== '.' && segment !== '..' && !segment.includes('\\'));
@@ -93,14 +94,14 @@ async function createRunDirectory(runDir, repo) {
 
 /** Validates the metadata-change list and returns it sorted by path bytes. Throws preparation-mismatch for a malformed, repeated or dist item. */
 function checkMetadataChanges(changes) {
+  if (!Array.isArray(changes)) throw mismatch('metadata changes must be an array');
   const paths = new Set();
-  const valid = Array.isArray(changes) && changes.every((change) => {
+  for (const change of changes) {
     const fine = hasExactKeys(change, METADATA_KEYS) && isRelativePath(change.path) && !change.path.split('/').includes('dist')
-      && SHA256_HEX.test(change.beforeSha256) && SHA256_HEX.test(change.afterSha256) && change.beforeSha256 !== change.afterSha256 && !paths.has(change.path);
+      && isSha256(change.beforeSha256) && isSha256(change.afterSha256) && change.beforeSha256 !== change.afterSha256 && !paths.has(change.path);
+    if (!fine) throw mismatch('a metadata change is malformed, repeated, equal before and after, or under dist');
     paths.add(change.path);
-    return fine;
-  });
-  if (!valid) throw mismatch('a metadata change is malformed, repeated, equal before and after, or under dist');
+  }
   return sortedByPath(changes).map(({ path: file, beforeSha256, afterSha256 }) => ({ path: file, beforeSha256, afterSha256 }));
 }
 
@@ -128,18 +129,26 @@ async function readFileRow(root, file, limits) {
 }
 
 /** Walks `root` without following links and returns its regular files as rows { path, mode, size, sha256 } sorted by path bytes. Directories in `skip` are not entered. */
-async function readRows(root, { skip = new Set(), limits }) {
+async function readRows(root, { skip = new Set(), rejectDist = false, limits }) {
+  if ((await lstat(root)).isSymbolicLink()) throw mismatch('the preparation root is a link');
   const rows = [];
-  let visited = 0;
+  let directoryBytes = 0;
   let totalBytes = 0;
   const visit = async (relative) => {
-    for (const name of await readdir(path.join(root, relative))) {
+    for (const rawName of await readdir(path.join(root, relative), { encoding: 'buffer' })) {
+      const name = decodeUtf8Strict(rawName);
+      if (name === null) throw mismatch('a preparation path is not valid UTF-8');
       const file = relative === '' ? name : `${relative}/${name}`;
-      if (++visited > limits.maxTreeObjects) throw new GateInputError('limit:maxTreeObjects', `the tree holds more than ${limits.maxTreeObjects} entries`);
       const info = await lstat(sourcePath(root, file));
       if (info.isDirectory()) {
-        if (!skip.has(file)) await visit(file);
+        if (skip.has(file)) continue;
+        // Git lists files only. Each directory name and slash fits inside at least one listed path, except for empty directories.
+        directoryBytes += rawName.length + 1;
+        if (directoryBytes > limits.maxListingBytes) throw new GateInputError('limit:maxListingBytes', 'directory names exceed the listing byte limit');
+        await visit(file);
       } else if (info.isFile()) {
+        if (rejectDist && relative.split('/').includes('dist')) throw mismatch(`${file} is under dist`);
+        if (rows.length >= limits.maxTreeObjects) throw new GateInputError('limit:maxTreeObjects', `the tree holds more than ${limits.maxTreeObjects} files`);
         rows.push(await readFileRow(root, file, limits));
         totalBytes += rows.at(-1).size;
         if (totalBytes > limits.maxTotalBlobBytes) throw new GateInputError('limit:maxTotalBlobBytes', `the files hold more than ${limits.maxTotalBlobBytes} bytes`);
@@ -253,7 +262,7 @@ async function verifyExternalPreparation({ externalPreparation, entry, target, c
   const installed = [...entry.installRoots, entry.optionalBuyer?.installRoot].filter((root) => root !== undefined);
   const preparation = path.resolve(externalPreparation.directory);
   const skip = new Set(installed.map((root) => (root === '.' ? 'node_modules' : `${root}/node_modules`)));
-  const rows = await readRows(preparation, { skip, limits });
+  const rows = await readRows(preparation, { skip, rejectDist: true, limits });
   requireSameSource(rowsOfTarget(target), rows, changes);
   return { rows, record, preparation };
 }

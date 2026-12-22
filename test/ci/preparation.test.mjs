@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
+import fs from 'node:fs';
 import fsPromises from 'node:fs/promises';
 import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
@@ -112,6 +113,112 @@ function mutateWrittenSource(t, runDir, mutate) {
     syncBuiltinESMExports();
   });
 }
+
+async function assertMismatchBeforeCopy(t, options) {
+  const calls = fakeNpm(t);
+  await assertRefused(bindImportSource(options), calls, { cause: 'preparation-mismatch' });
+  assert.equal(existsSync(path.join(options.runDir, 'source')), false);
+}
+
+for (const [plugin, file] of [['stdio', 'stdio-mcp/dist/index.js'], ['http-mcp', 'dist/nested/index.js']]) {
+  test(`candidate refuses ${file} before copying even when it matches the target`, async (t) => {
+    const fixture = candidateCase({ files: { ...sourceFiles(), [file]: 'built\n' } });
+    await assertMismatchBeforeCopy(t, candidateOptions(fixture, { plugin }));
+  });
+}
+
+test('only external files below dist are excluded from otherwise matching sources', async (t) => {
+  fakeNpm(t);
+  const files = { ...sourceFiles(), 'lib/dist': 'file', 'dist-src/\uFEFFname': 'source', 'src/\uFFFD': 'valid UTF-8' };
+  const fixture = candidateCase({ files, external: { ...files, 'stdio-mcp/node_modules/pkg/dist/index.js': 'ignored' } });
+  mkdirSync(path.join(fixture.preparation, 'dist'));
+  const { binding } = await bindImportSource(candidateOptions(fixture));
+  assert.equal(binding.source.filesDigest, digestOf(rowsOf(files)));
+  const published = publishedCase({ ...files, 'dist/index.js': 'committed' });
+  const { sourceRoot } = await bindImportSource(published.options);
+  assert.equal(readFileSync(path.join(sourceRoot, 'dist/index.js'), 'utf8'), 'committed');
+});
+
+for (const kind of ['live', 'dangling']) {
+  test(`candidate refuses a ${kind} symlink as the external root before copying`, async (t) => {
+    const fixture = candidateCase();
+    const link = path.join(makeTempDir('links'), 'external');
+    symlinkSync(kind === 'live' ? fixture.preparation : 'missing', link);
+    await assertMismatchBeforeCopy(t, candidateOptions(fixture, { externalPreparation: { directory: link + path.sep } }));
+  });
+}
+
+for (const [label, metadataChanges] of [
+  ['null', [null]],
+  ['undefined', [undefined]],
+  ['a missing slot', Array(1)],
+  ['a non-string before digest', [{ ...changeFor('a', 'b'), beforeSha256: { toString: null } }]],
+  ['a non-string after digest', [{ ...changeFor('a', 'b'), afterSha256: { toString: null } }]],
+]) {
+  test(`candidate reports a preparation mismatch for ${label} in metadata changes`, async (t) => {
+    await assertMismatchBeforeCopy(t, candidateOptions(candidateCase(), { metadataChanges }));
+  });
+}
+
+function addInvalidName(dir) {
+  writeFileSync(Buffer.concat([Buffer.from(`${dir}/`), Buffer.from([0xff])]), 'invalid');
+}
+
+test('candidate refuses a nested invalid UTF-8 name before looking it up', async (t) => {
+  const fixture = candidateCase();
+  addInvalidName(path.join(fixture.preparation, 'stdio-mcp', 'src'));
+  await assertMismatchBeforeCopy(t, candidateOptions(fixture));
+});
+
+test('the written source recheck refuses invalid UTF-8 names before lookup', async (t) => {
+  const calls = fakeNpm(t);
+  const fixture = candidateCase();
+  mutateWrittenSource(t, fixture.runDir, addInvalidName);
+  await assertRefused(bindImportSource(candidateOptions(fixture)), calls, { cause: 'preparation-mismatch' });
+});
+
+// Exercise the real listing and filesystem walks at the boundary with a small Git tree.
+function setGateLimits(t, limits) {
+  const configPath = path.join(REPO_ROOT, 'public-gate.config.json');
+  const read = fs.readFileSync;
+  const config = JSON.parse(read(configPath));
+  Object.assign(config.limits, limits);
+  const bytes = Buffer.from(JSON.stringify(config));
+  mock.method(fs, 'readFileSync', (file, ...args) => file === configPath ? bytes : read(file, ...args));
+  syncBuiltinESMExports();
+  t.after(() => {
+    mock.restoreAll();
+    syncBuiltinESMExports();
+  });
+}
+
+for (const mode of ['published', 'candidate']) {
+  test(`${mode} walks accept exactly maxTreeObjects files plus directories`, async (t) => {
+    fakeNpm(t);
+    const files = { ...sourceFiles(), 'a/b/c/d/e/f/g/h/i/j/k/l/m/file': 'nested' };
+    setGateLimits(t, { maxTreeObjects: Object.keys(files).length });
+    const options = mode === 'published' ? publishedCase(files).options : candidateOptions(candidateCase({ files }));
+    const { binding } = await bindImportSource(options);
+    assert.equal(binding.source.filesDigest, digestOf(rowsOf(files)));
+  });
+}
+
+test('candidate rejects one regular file beyond maxTreeObjects', async (t) => {
+  const calls = fakeNpm(t);
+  const fixture = candidateCase();
+  setGateLimits(t, { maxTreeObjects: Object.keys(fixture.files).length });
+  writeFileSync(path.join(fixture.preparation, 'extra'), 'extra');
+  await assertRefused(bindImportSource(candidateOptions(fixture)), calls, { cause: 'limit:maxTreeObjects' });
+});
+
+test('candidate bounds directory traversal separately even with no extra files', async (t) => {
+  const calls = fakeNpm(t);
+  const fixture = candidateCase();
+  setGateLimits(t, { maxListingBytes: 2048 });
+  mkdirSync(path.join(fixture.preparation, ...Array(12).fill('d'.repeat(180))), { recursive: true });
+  await assertRefused(bindImportSource(candidateOptions(fixture)), calls, { cause: 'limit:maxListingBytes' });
+  assert.equal(existsSync(fixture.runDir), true, 'the Git listing passed before the external walk');
+});
 
 test('a preparation for another target, an extra or changed source file, a changed config, an uncommitted source difference, an unrecorded metadata change, or a record whose claimed target differs from its contents is unverifiable with cause preparation-mismatch; an archive off its pin preserves the SDK-input unavailable cause and exit 2', async (t) => {
   const mismatch = { cause: 'preparation-mismatch' };
