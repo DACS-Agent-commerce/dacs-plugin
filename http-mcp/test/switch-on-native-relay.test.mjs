@@ -11,7 +11,7 @@ import { countClientCalls } from './helpers/count-client-calls.mjs';
 
 const owners = countClientCalls().owners;
 const trace = globalThis.relayObservations = {};
-beforeEach(() => Object.assign(trace, { views: [], closed: [], rpc: [], binding: [], profiles: [], sessions: [], gate: null }));
+beforeEach(() => Object.assign(trace, { views: [], closed: [], rpc: [], binding: [], profiles: [], sessions: [], writes: 0, journalCloses: 0, gate: null }));
 // Observe the registered view in place. Wrapping it would change the identity the router checks.
 const observations = registerHooks({
   load(url, context, next) {
@@ -24,6 +24,12 @@ const observations = registerHooks({
         .replace('return inner.rpc(body, headers);', `${observe}.rpc.push(body); const answer = await inner.rpc(body, headers); await ${observe}.gate?.('rpc'); return answer;`)
         .replace('return inner.binding(checked);', `${observe}.binding.push(checked); const answer = await inner.binding(checked); await ${observe}.gate?.('binding'); return answer;`)
         .replace('const pins = approvedPins(binding);', `${observe}.profiles.push(binding); const pins = approvedPins(binding);`);
+      return { ...loaded, source };
+    }
+    if (url.endsWith('/wallet/durable-journal.mjs')) {
+      const source = String(loaded.source)
+        .replace(/async function (put|appendUnderLock)\([^)]*\) \{/g, `$& ${observe}.writes++;`)
+        .replace('function close() {', `$& ${observe}.journalCloses++;`);
       return { ...loaded, source };
     }
     if (url.endsWith('/src/sdk/switch-on.mjs')) {
@@ -289,6 +295,7 @@ test("native relay readback after expiry or restart uses only retained state and
   await refuse(w.post(BINDING_PATH, release(w.fixture.wallet), w.capability));
   closedViews(0);
   retainedResult(await w.retained(), w.fixture);
+  assert.equal(trace.writes, 1, 'only the seeded record was written');
   const original = w.sdk().owner;
   const previous = w.sdk().tp1Relay;
   closedViews(1);
@@ -302,6 +309,8 @@ test("native relay readback after expiry or restart uses only retained state and
   for (let i = 0; i < 2; i++) retainedResult(await w.retained(), w.fixture);
   assert.equal(w.services.length, 1);
   closedViews(3);
+  assert.equal(trace.writes, 1, 'restart and repeat readback wrote no entry');
+  assert.equal(trace.journalCloses, 1);
   const absent = await seeded(t, w.fixture, { entry: false });
   const result = await absent.retained();
   assert.deepEqual([result.status, result.body.error], [500, 'not_issued']);
@@ -502,8 +511,16 @@ test("native relay is refused while SDK purchases are off", async t => {
   assert.deepEqual(sent, []);
   const profile = await fetch(h.origin + '/portal/api/embedded-wallet/profile', { method: 'POST' });
   assert.equal((await profile.json()).writes, 'simulated-loopback');
-  const w = await world(t);
+  const w = await seeded(t);
   assert.equal((await fetch(w.h.origin + RPC_PATH)).status, 200);
+  for (const body of reads(w.fixture.wallet)) assert.equal((await w.rpc(body)).status, 200);
+  retainedResult(await w.retained(), w.fixture);
+  await refuse(w.post(BINDING_PATH, release(w.fixture.wallet), w.capability));
+  closedViews(4);
+  for (const { view } of trace.views) {
+    assert.ok(Object.isFrozen(view) && isDevnetAgreementTransport(view));
+    assert.deepEqual(Object.keys(view).sort(), ['binding', 'close', 'rpc', 'walletBinding']);
+  }
 });
 
 async function enabled(t, mode) {
