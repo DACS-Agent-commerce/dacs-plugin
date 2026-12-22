@@ -258,7 +258,7 @@ test('a request refused before its lane is known keeps its own code and message,
   const create = await transactionWallet(t, 'create');
   create.fee.networkFee = 46;
   const over = await create.send();
-  assert.deepEqual([over.error.code, over.data], ['unsupported', { lane: create.lane, state: 'held' }]);
+  assert.deepEqual([over.error?.code, over.data], ['unsupported', { lane: create.lane, state: 'held' }]);
   assert.deepEqual([create.rows(), create.prompts, create.inputs], [[], [], []]);
 });
 

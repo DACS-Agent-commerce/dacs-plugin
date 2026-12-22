@@ -679,7 +679,7 @@ test('a second purchase times out behind the wallet fence without signing', asyn
   const second = w.sign({ operationId: 'other' });
   while (w.locks.requests < 2) await settle();
   w.clock.advance(10_000);
-  assert.equal((await second).error.code, 'tp1_fence_timeout');
+  assert.equal((await second).error?.code, 'tp1_fence_timeout');
   // The first submission was still open at the same moment, past its own dispatch deadline: it ends unknown.
   const answer = await first;
   assert.deepEqual([answer.error.code, answer.data], ['outcome_unknown', { lane: w.lane }]);

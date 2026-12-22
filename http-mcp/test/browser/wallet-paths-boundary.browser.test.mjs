@@ -413,7 +413,7 @@ test('a different CREATE network or fork withholds confirmation and changed conf
       else w.network[field] = 'changed';
     };
     const invoked = field === 'signature', answer = await w.send();
-    assert.deepEqual([answer.error.code, answer.error.cause, answer.data.state], invoked ? ['outcome_unknown', 'confirm_rejected', 'unknown'] : ['payload_mismatch', undefined, 'withheld']);
+    assert.deepEqual([answer.error?.code, answer.error?.cause, answer.data.state], invoked ? ['outcome_unknown', 'confirm_rejected', 'unknown'] : ['payload_mismatch', undefined, 'withheld']);
     assert.equal(w.rows().at(-1).kind, invoked ? 'confirm-unknown' : 'confirm-withheld');
     assert.equal(w.confirms.length, Number(invoked));
     assert.equal(w.sent, undefined);
@@ -425,7 +425,7 @@ test('an uncertain journal write withholds CREATE and prevents another signature
   const w = await wallet(t, 'create'), put = w.journal.put;
   w.journal.put = (key, value) => put(key, { ...value, extra: true });
   const first = await w.send();
-  assert.deepEqual([first.error.code, first.error.cause, first.data.state], ['outcome_unknown', 'journal_error', 'unknown']);
+  assert.deepEqual([first.error?.code, first.error?.cause, first.data.state], ['outcome_unknown', 'journal_error', 'unknown']);
   assert.equal(w.rows().at(-1).kind, 'broadcast-withheld');
   assert.equal(w.sent, undefined);
   await w.reload();
@@ -692,7 +692,7 @@ test('the signed artifact byte limit is checked before invoking the primitive', 
 test('a CREATE without a journal or with a pending nonce does not reach signing', async (t) => {
   const w = await wallet(t, 'create');
   w.phase = () => ({ binding: w.observe(), pending: true });
-  assert.equal((await w.send()).error.code, 'outcome_unknown');
+  assert.equal((await w.send()).error?.code, 'outcome_unknown');
   w.journal = null;
   await w.reload();
   assert.equal((await w.send()).error.code, 'not_configured');
