@@ -37,6 +37,11 @@ export interface Config {
   faucetAmountDem: number;
   /** Origin of the public DACS Directory the read-only discovery tools query. */
   directoryUrl: string;
+  /**
+   * Whether the discovery tools may be registered: always on testnet; on mainnet only with an
+   * explicit DACS_DIRECTORY_URL (the default Directory is testnet). Unset means true.
+   */
+  directoryConfigured?: boolean;
   /** Serve a local approval page (approval off the chat channel). */
   approvalPage: boolean;
   approvalBind: string;
@@ -168,6 +173,9 @@ export function loadConfig(e: NodeJS.ProcessEnv = process.env): Config {
   // never echo the value: it is operator input of any length
   if (walletMode !== undefined && walletMode !== 'purchase-only') throw new Error('DEMOS_WALLET_MODE must be unset or purchase-only');
 
+  // the default Directory is testnet: a mainnet setup gets discovery only from an explicit Directory
+  const directoryRaw = env(e, 'DACS_DIRECTORY_URL');
+
   return {
     purchaseOnly: walletMode === 'purchase-only',
     network,
@@ -189,7 +197,8 @@ export function loadConfig(e: NodeJS.ProcessEnv = process.env): Config {
     faucetApiUrl: env(e, 'DEMOS_FAUCET_API_URL') ?? 'https://faucet-api.invalid/api/request',
     faucetPageUrl: env(e, 'DEMOS_FAUCET_PAGE_URL') ?? 'https://faucet.invalid',
     faucetAmountDem: faucetAmount,
-    directoryUrl: directoryOrigin(env(e, 'DACS_DIRECTORY_URL') ?? DEFAULT_DIRECTORY_URL),
+    directoryUrl: directoryOrigin(directoryRaw ?? DEFAULT_DIRECTORY_URL),
+    directoryConfigured: network === 'testnet' || directoryRaw !== undefined,
     approvalPage,
     approvalBind,
     approvalPort,

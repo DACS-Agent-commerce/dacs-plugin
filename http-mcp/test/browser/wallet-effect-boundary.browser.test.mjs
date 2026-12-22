@@ -296,6 +296,65 @@ test('K0-B1 to K0-B11 on the browser boundary: authority and stop deadlines, a l
   });
 });
 
+// Runs `run`, then lets one macrotask pass so any unhandled rejection it left behind is reported.
+async function collectUnhandled(run) {
+  const unhandled = [];
+  const onUnhandled = (reason) => { unhandled.push(reason); };
+  process.on('unhandledRejection', onUnhandled);
+  try {
+    const outcome = await run();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    return { outcome, unhandled };
+  } finally { process.off('unhandledRejection', onUnhandled); }
+}
+
+test('check answers become bounded refusals without unhandled rejections', async (t) => {
+  for (const name of ['admission', 'approval']) await t.test(`a ${name} check returning a promise that rejects later refuses eb_check_invalid and leaves no unhandled rejection`, async () => {
+    const world = createWorld();
+    const failure = new Error(`${name} rejected late`);
+    let answer;
+    world.checks[name] = () => { answer = Promise.reject(failure); return answer; };
+    const { outcome, unhandled } = await collectUnhandled(() => world.settled(world.runPass()));
+    assertRefusal(outcome.error, 'eb_check_invalid');
+    assert.equal(outcome.error.cause, answer);
+    assert.deepEqual(unhandled, []);
+    assert.deepEqual([world.counts.signer, world.counts.transport], [0, 0]);
+    assert.ok(await world.fenceIsFree());
+  });
+
+  await t.test('an oversized string answer refuses eb_check_invalid and keeps the answer as the cause', async () => {
+    const world = createWorld();
+    const oversized = 'x'.repeat(100_000);
+    world.state.admission = oversized;
+    const { error } = await world.settled(world.runPass());
+    assertRefusal(error, 'eb_check_invalid');
+    assert.equal(error.cause, oversized);
+    assert.equal(world.counts.signer, 0);
+    assert.ok(await world.fenceIsFree());
+  });
+
+  await t.test('a string answer of exactly 200 characters is still the refusal code', async () => {
+    const world = createWorld();
+    const code = 'c'.repeat(200);
+    world.state.admission = code;
+    const { error } = await world.settled(world.runPass());
+    assertRefusal(error, code);
+    assert.equal(world.counts.signer, 0);
+  });
+
+  await t.test('an authority error with an empty code refuses tp1_authority_failed with the cause', async () => {
+    const world = createWorld();
+    const failure = Object.assign(new Error('authority failed without a code'), { code: '' });
+    world.on('authority', 1, () => { throw failure; });
+    const { error } = await world.settled(world.runPass());
+    assertRefusal(error, 'tp1_authority_failed');
+    assert.equal(error.cause, failure);
+    assert.deepEqual([world.counts.signer, world.counts.transport], [0, 0]);
+    assert.ok(await world.fenceIsFree());
+  });
+});
+
 const barrierRows = [
   { name: 'K0-F1 a fenced replacement queued before the pass runs first; EB5r refuses tp1_local_binding_changed', queueBefore: (w) => w.background.push(w.fence.replaceConnection(async () => { w.state.digest = 'digest-2'; })), code: 'tp1_local_binding_changed', signer: 0, kinds: [] },
   { name: 'K0-F2 a reconnect that bypasses the fence while waiting refuses tp1_local_binding_changed', waiting: (w) => { w.state.digest = 'digest-2'; }, code: 'tp1_local_binding_changed', signer: 0, kinds: [] },

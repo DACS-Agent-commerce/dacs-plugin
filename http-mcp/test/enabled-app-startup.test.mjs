@@ -33,7 +33,7 @@ function scratchDir(t) {
 
 /** The real loadConfig result with SDK purchases on over NODE_ORIGIN, in its own data directory. */
 const enabledConfig = (t) => loadConfig({ DACS_PUBLIC_ORIGIN: 'http://127.0.0.1:9', DACS_ALLOW_INSECURE_LOCALHOST: '1', DACS_OAUTH_COOKIE_KEYS: 'k'.repeat(64),
-  DACS_DATA_DIR: scratchDir(t), DACS_SDK_PURCHASES: 'on', DACS_CHAIN_RPC_URL: NODE_ORIGIN, DACS_CHAIN_NETWORK: 'demos-testnet',
+  DACS_DATA_DIR: scratchDir(t), DACS_SDK_PURCHASES: 'on', DACS_INTENT_APPROVAL: 'on', DACS_CHAIN_RPC_URL: NODE_ORIGIN, DACS_CHAIN_NETWORK: 'demos-testnet',
   DACS_TP1_TRANSPORT_AUTHORITY: TRANSPORT_AUTHORITY }, { recorderNamespace });
 
 /** Wraps `fn` so that `seen` lists the argument object of each call. */

@@ -11,6 +11,7 @@ import { join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { TP1_APPROVED_IDENTITY_RECORD, TP1_REFUSED_CHAIN_IDENTITIES, TP1_REFUSED_FIXTURE_CHAIN_IDENTITIES, bindTp1Profile } from '@kynesyslabs/dacs/wire';
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
+import { renderedMessage } from './helpers/model-report.mjs';
 import { evidenceApp, claimEvidence, retirementNodeDouble } from './helpers/create-evidence-world.mjs';
 import { createPurchaseEvidenceRecorder } from '@kynesyslabs/dacs-client/purchase/evidence-recorder';
 import { AGREEMENT_CREATE_JOURNAL_MAX_BYTES, AGREEMENT_CREATE_FINISH_HEADROOM_BYTES } from '../public/portal/agreement-create-limits.mjs';
@@ -64,6 +65,7 @@ test('with DACS_SDK_PURCHASES off the app boots, read-only tools answer, and eve
     assert.ok(!answer.isError, `${name}: ${answer.content[0]?.text}`);
   }
   const verification = await tool(h, null, 'get_listing', { listingId: listing.listingId, version: listing.version, seller: listing.seller });
+  assert.equal(verification.message, renderedMessage('listing verification is off while SDK purchases are off'));
   assert.deepEqual([verification.error, verification.details], ['not_configured', { reason: 'sdk_purchases_off' }]);
 
   const before = databaseRows(h.app.db);
@@ -90,7 +92,7 @@ test('with DACS_SDK_PURCHASES off, purchase views, status, readback and /report 
   }
   for (const name of ['get_purchase_status', 'verify_deal']) {
     const answer = await tool(h, user, name, { operationId: PURCHASE_ID });
-    assert.deepEqual([answer.error, answer.message], ['not_configured', PASSIVE_READER_MISSING], name);
+    assert.deepEqual([answer.error, answer.message], ['not_configured', renderedMessage(PASSIVE_READER_MISSING)], name);
   }
   const report = await post(h, `/portal/api/purchase/${PURCHASE_ID}/report`, { token: 'handoff-token', txHash: `0x${'ab'.repeat(32)}` });
   assert.deepEqual([report.status, report.error, report.details], [503, 'not_configured', { reason: 'sdk_purchases_off' }]);

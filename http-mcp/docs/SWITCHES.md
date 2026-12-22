@@ -53,8 +53,9 @@ through the SDK client's purchase service.
 
 `loadConfig` refuses `on` in this order:
 
-1. Unless `DACS_CHAIN_RPC_URL` is an `https` URL on a host that is not loopback.
-2. With `sdk_part_missing: fee ceiling PAID_WRITE_FEE_CEILING_OS` if the client
+1. Unless `DACS_INTENT_APPROVAL=on` enables the single Start approval.
+2. Unless `DACS_CHAIN_RPC_URL` is an `https` URL on a host that is not loopback.
+3. With `sdk_part_missing: fee ceiling PAID_WRITE_FEE_CEILING_OS` if the client
    root lacks a positive decimal string for the fee ceiling. It then checks for the
    evidence recorder and reports `sdk_part_missing` if it is absent. The
    factory, `createPurchaseEvidenceRecorder`, is looked up only in its
@@ -63,12 +64,25 @@ through the SDK client's purchase service.
    export of that name at the client root does not count. Before opening
    the database the app checks `createPurchaseWalletBridge` separately on
    `@kynesyslabs/dacs-client/purchase/wallet-bridge`.
-3. With `sdk_purchases_network_invalid` unless `DACS_CHAIN_NETWORK` is set to
+4. With `sdk_purchases_network_invalid` unless `DACS_CHAIN_NETWORK` is set to
    `demos-testnet`, the network of the SDK's approved TP-1 record. With the
    switch off the network still defaults to `demos-testnet`.
 
 With `DACS_EMBEDDED_WALLET_WRITES=testnet-held`, that profile's own check runs
 first and refuses an unset network with its own message.
+
+`DACS_EMBEDDED_WALLET_WRITES=testnet-tp1` (the embedded wallet's testnet pin)
+is refused with the switch off. With it on, its own checks run before the three
+above: `DACS_CHAIN_RPC_URL` must be an `https` root on a host that is not
+loopback, with no path or query, and `DACS_CHAIN_NETWORK` must be
+`demos-testnet`. Each is refused with `tp1_local_binding_invalid`. The server
+then announces the testnet-tp1 profile on `POST /portal/api/embedded-wallet/profile`
+and serves `GET /portal/api/tp1/authority`: an unsigned reading of the node's
+chain, taken over the composition's node connection and refused when it is
+more than 10 s old. The portal passes the announcement to the wallet for
+validation. Native payments require a matching testnet and chain. The wallet
+keeps relay access only for the current unlock. The native relay still refuses
+signed phases.
 
 `loadConfig` does not judge `DACS_TP1_TRANSPORT_AUTHORITY`. The bin hands it to
 the client's node connection, which refuses a missing or invalid value.

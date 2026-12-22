@@ -17,16 +17,17 @@ import { purchaseOperation, purchaseService, startPortal } from './helpers/porta
 
 let held;
 before(async () => { held = await openHeldTransport(); });
-after(async () => { await held.close(); });
+after(async () => { await held?.close(); });
 
 async function relayWorld(t, { purchases = [{ operationId: 'op-relay' }], wrapAccess = (access) => access } = {}) {
   const db = openDatabase(':memory:');
+  let relay;
+  t.after(async () => { try { await relay?.close(); } finally { db.close(); } });
   for (const purchase of purchases) seedPurchase(db, purchase);
   const clock = testClock();
   const access = createRelayAccess({ db, now: clock.now });
-  const relay = await startRelay({ db, transport: held.transport, clock, relayAccess: wrapAccess(access) });
+  relay = await startRelay({ db, transport: held.transport, clock, relayAccess: wrapAccess(access) });
   const sentBefore = held.nodeRequests.length;
-  t.after(async () => { await relay.close(); db.close(); });
   return {
     db, clock, relay, access,
     mint: (operationId = 'op-relay', phases = RELAY_PHASES) => access.mint({ operationId, phases }).capability,
@@ -216,24 +217,48 @@ test('bind, signature and execute calls are refused relay_access_denied and send
   assert.equal(w.nodeRequestsSent(), 0);
 });
 
+test('a router without signed admission refuses the broadcast claim', async (t) => {
+  let admissions = 0;
+  const w = await relayWorld(t, { wrapAccess: (access) => ({
+    ...access,
+    admit(args) { admissions += 1; return access.admit(args); },
+  }) });
+  const capability = w.mint();
+  assert.equal(w.access.admit({ presented: capability, wallet: BUYER, phase: 'broadcast' }).live, true);
+  const claim = { address: BUYER, phase: 'broadcast', leaseId: 'a'.repeat(32), hash: TX_HASH };
+  assert.ok(refusedByRelay(await w.relay.post(BINDING_PATH, claim, capability)));
+  assert.equal(admissions, 0);
+  assert.equal(w.nodeRequestsSent(), 0);
+});
+
 test('a repeated handoff recovers relay access for the same live handoff, account, operation and wallet, keeping at most four live capabilities', async (t) => {
   const db = openDatabase(':memory:');
+  let portal;
+  t.after(async () => { try { await portal?.close(); } finally { db.close(); } });
   seedPurchase(db, { operationId: 'op-relay' });
   const clock = testClock();
   const relayAccess = createRelayAccess({ db, now: clock.now });
   // The client re-issues the same payload while its nonce fence holds.
   const { service, calls } = purchaseService({ operation: purchaseOperation('op-relay', 'payment_handoff'), answers: { prepareHandoff: { operation: purchaseOperation('op-relay', 'payment_handoff'), payload: { hash: TX_HASH } } } });
-  const portal = await startPortal({ db, purchases: service, relayAccess });
-  t.after(async () => { await portal.close(); db.close(); });
+  portal = await startPortal({ db, purchases: service, relayAccess });
   const handoffs = [];
   for (let attempt = 0; attempt < RELAY_LIVE_LIMIT + 1; attempt += 1) handoffs.push(await portal.post('handoff'));
   assert.equal(calls.filter(({ name }) => name === 'prepareHandoff').length, RELAY_LIVE_LIMIT + 1);
-  const capabilities = handoffs.map(({ status, body }) => { assert.equal(status, 200); return body.relayAccess.capability; });
+  const capabilities = handoffs.map(({ status, body }) => {
+    assert.equal(status, 200);
+    assert.deepEqual(Object.keys(body.relayAccess).sort(), ['capability', 'expiresAt']);
+    return body.relayAccess.capability;
+  });
   assert.equal(new Set(capabilities).size, capabilities.length);
   assert.throws(() => relayAccess.admit({ presented: capabilities[0], wallet: BUYER, phase: 'readback' }), RelayAccessError, 'the oldest is dropped');
   for (const capability of capabilities.slice(1)) {
     const admitted = relayAccess.admit({ presented: capability, wallet: BUYER, phase: 'readback' });
-    assert.deepEqual({ ...admitted }, { accountId: 'acct-relay', operationId: 'op-relay', wallet: BUYER, phases: [...RELAY_PHASES], expiresAt: new Date(START + HOUR).toISOString(), live: true });
+    const capabilityHash = createHash('sha256').update(`dacs-relay-access:${capability}`).digest('hex');
+    assert.ok(db.prepare('SELECT 1 FROM relay_capabilities WHERE capability_hash = ?').get(capabilityHash));
+    assert.ok(Object.isFrozen(admitted));
+    assert.equal(typeof admitted.recheck, 'function');
+    assert.equal(admitted.recheck(), true);
+    assert.deepEqual({ ...admitted }, { capabilityHash, recheck: admitted.recheck, accountId: 'acct-relay', operationId: 'op-relay', wallet: BUYER, phases: [...RELAY_PHASES], expiresAt: new Date(START + HOUR).toISOString(), live: true });
   }
 });
 

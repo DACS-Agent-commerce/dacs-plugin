@@ -1,0 +1,15 @@
+{
+  "name": "dacs-stdio-offline-buyer",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": "^22.22.2 || ^24.15.0"
+  },
+  "scripts": {
+    "test": "node --test --test-concurrency=1 test/buyer/*.test.mjs"
+  },
+  "dependencies": {
+    "@kynesyslabs/dacs": "0.1.0-alpha.0"
+  }
+}
