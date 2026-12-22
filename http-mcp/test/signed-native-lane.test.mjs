@@ -3,10 +3,19 @@ import './helpers/lift-purchase-hold.mjs';
 import { transport, holdNext } from './helpers/signed-transport-calls.mjs';
 import test, { beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
+const { sha256Hex } = await import('@kynesyslabs/dacs');
+const client = await import('@kynesyslabs/dacs-client');
+const { openDurableWalletJournal } = await import('@kynesyslabs/dacs-client/wallet/durable-journal');
+const { createOperationStore } = await import('../src/operations.mjs');
 const { RelayAccessError, RELAY_PHASES } = await import('../src/wallet/relay-access.mjs');
 const { SIGNED_HASH, signedClaim, signedHistory } = await import('./helpers/create-delivery-world.mjs');
-const { signedWorld, approvePayment, issue, lane, sendCreate, payable, finish, routes } = await import('./helpers/signed-relay-world.mjs');
+const { signedWorld, approvePayment, issue, lane, sendCreate, payable, finish, sendPayment, routes } = await import('./helpers/signed-relay-world.mjs');
+const { appWorld } = await import('./helpers/signed-app-world.mjs');
+const { openHeldTransport } = await import('./helpers/relay-world.mjs');
 
 const denied = { status: 403, body: { error: 'relay_access_denied', message: 'relay access denied' } };
 const count = (s, table, where = '1') => s.w.db.prepare(`SELECT count(*) AS n FROM ${table} WHERE ${where}`).get().n;
@@ -31,6 +40,29 @@ async function claimed(t, admission) {
 // A world with the payment approved and its handoff saved.
 const paying = async t => { const s = await signedWorld(t); approvePayment(s.w); return s; };
 
+// The installed client's purchase service with its native payment lane, over the world's own database. The world's purchase gets the
+// terms of a native Agreement payment and the store's own handoff `token`.
+async function installedService(t, s) {
+  const held = await openHeldTransport(), dir = mkdtempSync(join(tmpdir(), 'installed-handoff-')), { admission, transport: source } = held;
+  const journal = openDurableWalletJournal({ path: join(dir, 'journal.sqlite'), mode: 'create' });
+  t.after(async () => { journal.close(); await held.close(); rmSync(dir, { recursive: true, force: true }); });
+  const { db } = s.w, now = s.clock.now, { network, chainIdentity } = source.pins, stopped = () => false, feeCeilingOs = client.PAID_WRITE_FEE_CEILING_OS;
+  const terms = { ...s.w.load().terms, network, domain: { mode: 'public-chain-read', chainIdentity }, protocol: { profile: 'dacs-chatgpt-plugin/sr2-wallet-agreement/v1',
+    nativePayment: 'native-dem-once-after-public-agreement-and-fixture-commitment', sellerAgreementProjection: 'public-signed-create', transportBinding: source.transportBinding } };
+  const unread = name => async () => assert.fail(`the second handoff read ${name}`);
+  const chain = { network, pinnedIdentity: chainIdentity, getTransactionFees: unread('the fee'), networkIdentity: unread('the chain'), getAddressNonce: unread('the nonce') };
+  const ops = createOperationStore({ db, handoffSecret: 'TEST-'.repeat(8), now }), coordinates = client.createCoordinateStore({ db, now }), store = client.createSqlitePurchaseStore();
+  const token = ops.handoffTokenFor('purchase');
+  db.prepare("UPDATE operations SET terms=?, handoff_token_hash=? WHERE id='purchase'").run(JSON.stringify(terms), sha256Hex('dacs-handoff-hash:' + token));
+  const shared = { admission, db, ops, coordinates, store, now, stopped, feeCeilingOs, chain };
+  const protocol = client.createProtocolPurchases({ ...shared, buyerAccess: { assertWallet() {} }, receiptFeeCeilings: { payFeeCeilingOs: feeCeilingOs, anchorFeeCeilingOs: feeCeilingOs },
+    buyerMandateCapOs: '100000000000', dacsProtocol: { walletAgreement: { rpcUrl: source.pins.endpoint, network, journal, walletFactory: s.w.delivery.walletFactoryFor('purchase'), sourceCapability: source, signer: null },
+      nativeAgreementPayment: source, nativeSellerCommitment: client.createDevnetNativeCommitmentCapability({ authority: 'TEST-RUN-signed-handoff', binding: admission.binding }) } });
+  const service = client.createPurchaseService({ ...shared, accounts: s.w.accounts, challenges: s.w.challenges, verifier: { verify: unread('the Listing') }, protocol,
+    purposes: { APPROVE_PURCHASE: 'approve' }, config: { publicOrigin: 'https://plugin.test', demAmountEncoding: 'os-string' } });
+  return { service, ops, token };
+}
+
 test('an approve answer with a payload carries one capability and one grant in one transaction', async t => {
   const s = await paying(t), answer = await (await routes(t, s))('handoff', { token: 'purchase' });
   assert.equal(answer.status, 200, JSON.stringify(answer.body));
@@ -47,11 +79,14 @@ test('a failed grant after the capability mint rolls the capability back', async
 });
 
 test('a second approve of the same payment mints nothing and a signed lane answers a conflict with no payload', async t => {
-  const s = await paying(t), post = await routes(t, s);
-  assert.equal((await post('handoff', { token: 'purchase' })).status, 200);
-  s.w.purchases.prepareHandoff = async () => ({ operation: s.w.load(), payload: null });
-  const second = await post('handoff', { token: 'purchase' });
-  assert.deepEqual([second.status, second.body.payload, second.body.relayAccess, count(s, 'relay_capabilities')], [200, null, undefined, 1]);
+  const s = await paying(t), post = await routes(t, s), { service, ops, token } = await installedService(t, s);
+  s.w.purchases.portalOperation = (id, value) => ops.getByHandoff(id, value);
+  assert.equal((await post('handoff', { token })).status, 200);
+  // The payment is handed over and saved, so the second approve runs the installed client's own handoff.
+  s.w.purchases.prepareHandoff = args => service.prepareHandoff(args);
+  const second = await post('handoff', { token });
+  assert.deepEqual([second.status, second.body.payload, second.body.relayAccess, count(s, 'relay_capabilities'), count(s, 'signed_relay_grants')], [200, null, undefined, 1, 1]);
+  assert.deepEqual(ops.history('purchase').map(entry => entry.type), ['handoff_readback_only']);
   s.w.db.exec("UPDATE signed_relay_grants SET lane_stage='signed', first_signed_phase='bind', signed_at=1");
   s.w.purchases.prepareHandoff = async () => ({ operation: s.w.load(), payload: { transaction: 'payment' } });
   const conflict = await post('handoff', { token: 'purchase' });
@@ -126,6 +161,8 @@ test('two capabilities for one payment lane let only the first signed phase win'
   const binds = await Promise.all([lane(s, answer.body.relayAccess).bind(), lane(s, second).bind()]);
   assert.deepEqual([binds[0].status, binds[1], transport.calls], [200, denied, ['bind']]);
   assert.equal(count(s, 'signed_relay_grants', "lane_stage='signed'"), 1);
+  // The database holds the same rule without the admission.
+  assert.throws(() => s.w.db.exec("UPDATE signed_relay_grants SET lane_stage='signed', first_signed_phase='bind', signed_at=1 WHERE lane_stage='unsigned'"), /UNIQUE constraint failed/);
 });
 
 test('a payment hash is read back after a restart only through the retained signed confirmation', async t => {
@@ -143,4 +180,46 @@ test('a payment hash is read back after a restart only through the retained sign
   s.node.during = () => s.w.relayAccess.revokeOperation('purchase');
   assert.deepEqual(await p.steps.readback(p.tx.hash), denied);
   assert.equal(s.node.confirms.length + s.node.broadcasts.length, sends);
+  await awaitsEachAssociation(t);
 });
+
+// The mounted passive route of the app with its association answered by hand: `asks` lists each check, its input and its settlers.
+async function awaitsEachAssociation(t) {
+  const s = await appWorld(t), p = await sendPayment(s, await payable(s, await sendCreate(s))), asks = [], associated = s.w.delivery.hasReadbackHash;
+  s.w.delivery.hasReadbackHash = input => new Promise((resolve, reject) => asks.push({ input, resolve, reject, own: () => associated(input) }));
+  const settle = () => new Promise(resolve => setTimeout(resolve, 50));
+  const reads = () => s.node.calls.filter(name => ['getTransactionStatus', 'getTxByHash'].includes(name)).length;
+  // Starts a readback and stops at its check `n`, the earlier one answered by the real association.
+  async function upTo(n) {
+    asks.length = 0;
+    const world = { before: reads(), answer: null };
+    world.done = p.steps.readback(p.tx.hash).then(answer => { world.answer = answer; return answer; });
+    for (let i = 0; i <= n; i++) {
+      while (asks.length <= i && !world.answer) await settle();
+      assert.equal(asks.length, i + 1, JSON.stringify(world.answer));
+      if (i < n) asks[i].resolve(asks[i].own());
+    }
+    await settle();
+    return world;
+  }
+  const sent = s.node.confirms.length + s.node.broadcasts.length, input = { operationId: 'purchase', wallet: s.wallet.address, hash: p.tx.hash, chainId: 1 };
+  const first = await upTo(0);
+  assert.deepEqual([reads() - first.before, first.answer, await asks[0].own()], [0, null, true]);
+  asks[0].resolve(true);
+  while (asks.length < 2 && !first.answer) await settle();
+  await settle();
+  assert.deepEqual([reads() > first.before, first.answer, asks.map(ask => ask.input)], [true, null, [input, input]]);
+  asks[1].resolve(true);
+  const read = await first.done;
+  assert.deepEqual([read.status, read.body.disposition, read.body.receipt.hash], [200, 'included', p.tx.hash]);
+  for (const n of [0, 1]) for (const refuse of [ask => ask.resolve(false), ask => ask.resolve('yes'), ask => ask.reject(new Error('the association is unreadable'))]) {
+    const world = await upTo(n);
+    refuse(asks[n]);
+    while (asks.length === n + 1 && !world.answer) await settle();
+    assert.deepEqual([world.answer, asks.length], [denied, n + 1]);
+  }
+  // With no CREATE delivery at all, the payment is still associated by its own signed confirmation.
+  s.w.delivery.hasReadbackHash = associated;
+  s.w.db.exec('DELETE FROM agreement_create_events; DELETE FROM agreement_create_deliveries');
+  assert.deepEqual([(await p.steps.readback(p.tx.hash)).status, s.node.confirms.length + s.node.broadcasts.length], [200, sent]);
+}

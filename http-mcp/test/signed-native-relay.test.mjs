@@ -3,9 +3,6 @@ import './helpers/lift-purchase-hold.mjs';
 import { transport, holdNext } from './helpers/signed-transport-calls.mjs';
 import test, { beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { registerHooks } from 'node:module';
 
 // A test that sets `refuseSignedAdmission` makes the admission constructor refuse its inputs.
@@ -14,20 +11,13 @@ registerHooks({ load(url, context, next) {
   return url.endsWith('/src/wallet/signed-relay-admission.mjs') ? { ...loaded, source: String(loaded.source).replace('stopped, clientNamespace, feeCeilingOs, now } = {}) {', refuse) } : loaded;
 } });
 const { sha256Hex } = await import('@kynesyslabs/dacs');
-const client = await import('@kynesyslabs/dacs-client');
-const recorderNamespace = await import('@kynesyslabs/dacs-client/purchase/evidence-recorder');
 const express = (await import('express')).default;
-const { createApp } = await import('../src/app.mjs');
-const { prepareSwitchOnOwner } = await import('../src/sdk/switch-on.mjs');
-const { createEnabledApp } = await import('../src/sdk/enabled-bin-startup.mjs');
-const { loadConfig } = await import('../src/config.mjs');
 const { createPortalRouter } = await import('../src/portal/routes.mjs');
 const { createWalletRpcRouter } = await import('../src/portal/wallet-rpc.mjs');
-const { createAgreementCreateRouter } = await import('../src/portal/agreement-create-routes.mjs');
 const { startHarness } = await import('./helpers/harness.mjs');
-const { NODE_ORIGIN, TRANSPORT_AUTHORITY, routedFetch, tp1Node } = await import('./helpers/switch-on-world.mjs');
 const { BINDING_PATH, RPC_PATH, recordingLogger } = await import('./helpers/relay-world.mjs');
 const { signedWorld, confirm, broadcast, fee, createFlow, finish, sendCreate, storeRecord, readCreate, payable, sendPayment } = await import('./helpers/signed-relay-world.mjs');
+const { appWorld, enabledApp } = await import('./helpers/signed-app-world.mjs');
 
 const denied = { status: 403, body: { error: 'relay_access_denied', message: 'relay access denied' } };
 const unknown = { status: 500, body: { result: 500, response: 'native transport held or outcome unknown; read back, never resend', require_reply: false, extra: null } };
@@ -207,7 +197,23 @@ test('signed relay checks stop, binding and grant again at the final send barrie
   assert.throws(() => authorize({ ...checks[0].input, nativeTransport: { ...s.w.nativeTransport } })(), { causeCode: 'signed_relay_refused' });
   assert.deepEqual([await during(() => s.w.relayAccess.revokeOperation('purchase')), s.node.confirms.length], [denied, 0]);
   for (const { check } of checks) assert.throws(check, { causeCode: 'signed_relay_refused' });
+  await ownerClosesDuringSend(t);
 });
+
+// In the app, the node connection closes during the held send: the callback the send was given authorized it before and refuses now.
+async function ownerClosesDuringSend(t) {
+  const s = await appWorld(t), f = await createFlow(s), checks = [], authorize = s.w.admission.currentAuthorization;
+  s.w.admission.currentAuthorization = input => { const check = authorize(input); checks.push(check); return check; };
+  f.leaseId = await f.steps.lease();
+  const held = holdNext(), pending = f.steps.confirm(f.tx); await held.reached;
+  assert.deepEqual([checks.length, checks[0]()], [1, true]);
+  s.w.owner.close(); held.open();
+  assert.notEqual((await pending).status, 200);
+  assert.throws(checks[0], { causeCode: 'signed_relay_refused' });
+  // Nothing else changed: the capability is live, its grant holds the lane, and the node was sent nothing.
+  assert.deepEqual([s.w.relayAccess.admit({ presented: f.relay.capability, wallet: null, phase: 'signature' }).live, grantOf(s, f.relay).lane_stage, s.node.confirms, s.node.broadcasts],
+    [true, 'signed', [], []]);
+}
 
 test('a dropped answer after a confirmed send leaves the SDK journal as the only record and no second send follows', async t => {
   const s = await signedWorld(t), f = await createFlow(s);
@@ -228,34 +234,13 @@ test('signed relay persists only credential hashes and logs no credential or sig
 });
 
 test('a queued signed request sends nothing after the app closes', async t => {
-  const s = await signedWorld(t), f = await createFlow(s);
+  const s = await appWorld(t), f = await createFlow(s);
   f.leaseId = await f.steps.lease();
   const held = holdNext(), first = f.steps.confirm(f.tx);
   await held.reached;
-  const queued = f.steps.confirm(f.tx); await settle(); await s.w.nativeTransport.close(); held.open();
-  assert.deepEqual([await first, await queued, s.node.confirms], [unknown, unknown, []]);
+  const queued = f.steps.confirm(f.tx); await settle(); await s.close(); held.open();
+  assert.deepEqual([(await first).status, await queued, s.node.confirms, s.node.broadcasts], [409, unknown, [], []]);
 });
-
-// The enabled app over a node double; `relay: 'reject'` makes the keyless relay factory fail.
-async function enabledApp(t, { relay } = {}) {
-  const dir = mkdtempSync(join(tmpdir(), 'signed-app-')), logger = recordingLogger(), node = tp1Node(), captured = {};
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const config = loadConfig({ DACS_PUBLIC_ORIGIN: 'https://127.0.0.1:9443', DACS_ALLOW_INSECURE_LOCALHOST: '1', DACS_DATA_DIR: dir, DACS_OAUTH_COOKIE_KEYS: 'k'.repeat(64),
-    DACS_SDK_PURCHASES: 'on', DACS_INTENT_APPROVAL: 'on', DACS_CHAIN_RPC_URL: NODE_ORIGIN, DACS_CHAIN_NETWORK: 'demos-testnet', DACS_TP1_TRANSPORT_AUTHORITY: TRANSPORT_AUTHORITY }, { recorderNamespace });
-  const purchaseClientNamespace = { ...client, async createKeylessSignedRelayTransport(options) {
-    if (relay === 'reject') throw new client.OperationError('keyless_relay_options_invalid', 'invalid options');
-    return client.createKeylessSignedRelayTransport(options);
-  } };
-  const routerFactories = { portal: options => createPortalRouter(captured.portal = options), agreementCreate: options => createAgreementCreateRouter(captured.agreementCreate = options) };
-  const app = await createEnabledApp({ config, recorderNamespace, prepareSwitchOnOwner, logger, fetchImpl: routedFetch(node),
-    createApp: options => createApp({ ...options, purchaseClientNamespace, routerFactories }) });
-  const server = app.app.listen(0, '127.0.0.1');
-  t.after(app.close); t.after(() => new Promise(resolve => server.close(resolve)));
-  await new Promise(resolve => server.once('listening', resolve));
-  const post = (path, body) => fetch(`http://127.0.0.1:${server.address().port}${path}`, { method: 'POST', body: JSON.stringify(body),
-    headers: { origin: config.publicOrigin, 'content-type': 'application/json', 'x-dacs-relay-access': 'A'.repeat(43) } }).then(async response => ({ status: response.status, body: await response.json() }));
-  return { app, sdk: app.services.switchOn, node, logger, post, ...captured };
-}
 
 // Every signed phase answers 403 with no binding code and reaches no node.
 async function signedRefused(world) {
@@ -296,6 +281,11 @@ test('passive reads and signed writes share one native route and no second nativ
   walk(world.app.app.router.stack);
   assert.deepEqual([`post ${RPC_PATH}`, `post ${BINDING_PATH}`, `get ${RPC_PATH}`].map(name => routes.filter(route => route === name).length), [1, 1, 1]);
   assert.ok(world.portal.signedAdmission && world.portal.signedTransport);
+  // The one route serves both: each signed phase on the registered transport, and a readback on the passive resolver alone.
+  const s = await appWorld(t), p = await sendPayment(s, await payable(s, await sendCreate(s))), signed = effects(s);
+  assert.deepEqual([signed, s.passive], [[10, 2, 2], []]);
+  const read = await p.steps.readback(p.tx.hash);
+  assert.deepEqual([read.status, read.body.disposition, read.body.receipt?.hash, s.passive, effects(s)], [200, 'included', p.tx.hash, ['readback'], signed]);
 });
 
 test('a router given only one of signed admission and the registered transport refuses to build', async t => {

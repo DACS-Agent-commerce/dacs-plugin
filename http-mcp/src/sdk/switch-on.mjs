@@ -457,8 +457,9 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
           if (info?.result === 200 && Number.isSafeInteger(id) && id >= 0) chainId = id;
         } catch { /* The SDK also holds this read when purchase admission is held. */ }
         check();
+        // Anything but true refuses, a rejection included.
         request.verify = async () => {
-          if (await delivery.hasReadbackHash({ operationId, wallet, hash, chainId }) !== true) throw new RelayAccessError();
+          if (await delivery.hasReadbackHash({ operationId, wallet, hash, chainId }).catch(() => false) !== true) throw new RelayAccessError();
           check();
         };
         await request.verify();

@@ -35,7 +35,7 @@ const zeroFee = { network_fee: 0, rpc_fee: 0, additional_fee: 0, rpc_address: nu
 
 // A node double answering the relay's reads and recording each confirm and broadcast; `mode` drops an answer after the
 // send, and a set `during(name)` runs before each answer.
-function signedNode() {
+export function signedNode() {
   const node = { calls: [], confirms: [], broadcasts: [], applied: new Map(), nonce: 0, mode: 'accept' };
   node.fetch = async (url, init) => {
     if (init.body === undefined) {
@@ -69,13 +69,35 @@ function signedNode() {
   return node;
 }
 
+/**
+ * The buyer's requests to `origin()`: `post(path, body, { capability, headers, origin })` with fresh wallet authentication from
+ * `header(address, at)`, each kept in `sent`, and `signTx(content)`, the content signed by the buyer's own wallet.
+ */
+export function buyerRequests({ wallet, clock, origin: target, publicOrigin, sent = [] }) {
+  let tick = 0;
+  function header(address = wallet().address, at = clock.now() + ++tick) {
+    const identity = 'ed25519:' + address, timestamp = String(at);
+    const headers = { identity, timestamp, signature: wallet().signHex(sha256Hex(identity + ':' + timestamp)).slice(2) };
+    sent.push(headers);
+    return headers;
+  }
+  async function post(path, body, { capability, headers = header(), origin = publicOrigin } = {}) {
+    const response = await fetch(target() + path, { method: 'POST', body: typeof body === 'string' ? body : JSON.stringify(body),
+      headers: { 'content-type': 'application/json', ...(origin && { origin }), ...(capability && { [RELAY_ACCESS_HEADER]: capability }), ...headers } });
+    return { status: response.status, body: await response.json().catch(() => null) };
+  }
+  const signTx = content => ({ content, signature: { type: 'ed25519', data: wallet().signHex(sha256Hex(JSON.stringify(content))).slice(2) },
+    hash: sha256Hex(JSON.stringify(content)), status: '', blockNumber: null });
+  return { header, post, signTx };
+}
+
 /** Opens the world, its router without signed options if `signed` is false; `restart()` reopens it all over the same files. `post(path,
  * body, { capability, headers, origin })` calls the router with fresh wallet authentication from `header(address, at)`; `state` holds the stop flag and verdict. */
 export async function signedWorld(t, { signed = true } = {}) {
   // The relay checks RPC authentication against the wall clock, so the test clock starts there and moves only by hand.
   const dir = mkdtempSync(join(tmpdir(), 'signed-relay-')), clock = testClock(Date.now()), node = signedNode(), logger = recordingLogger();
   const state = { stopped: false, verdict: null, opened: [], headers: [] }, stopped = () => state.stopped;
-  let wallet, tick = 0, w;
+  let wallet, w;
   const closeAll = async () => { for (const close of state.opened.splice(0).reverse()) await close(); };
   t.after(async () => { await closeAll(); rmSync(dir, { recursive: true, force: true }); });
   async function open(seed) {
@@ -90,8 +112,12 @@ export async function signedWorld(t, { signed = true } = {}) {
       readAuthority: async () => ({ local, chainIdentity: CHAIN, provenance: 'signed-relay-test', sessionId: null, participants: [] }) });
     const journal = openDurableWalletJournal({ path: join(dir, 'journal.sqlite'), mode: seed ? 'create' : 'open' }), admitted = { binding, currentLocal: owner.currentLocal };
     const { nativeTransport } = await clientNamespace.createKeylessSignedRelayTransport({ admission: admitted, owner, journal, stopped, feeCeilingOs: CEILING });
+    const bound = () => {
+      try { if (owner.currentLocal() === local) return { current: true, binding }; } catch { /* The connection has closed. */ }
+      return { current: false, code: 'tp1_local_binding_changed' };
+    };
     const admission = createSignedRelayAdmission({ db: delivery.db, relayAccess: delivery.relayAccess, accounts: delivery.accounts, delivery: delivery.delivery,
-      signedLane, registeredNativeTransport: nativeTransport, currentBinding: () => state.verdict ?? { current: true, binding }, stopped, clientNamespace, feeCeilingOs: CEILING, now: clock.now });
+      signedLane, registeredNativeTransport: nativeTransport, currentBinding: () => state.verdict ?? bound(), stopped, clientNamespace, feeCeilingOs: CEILING, now: clock.now });
     // Passive readback only, checked as the mounted resolver does: the retained association before the read and after it.
     async function nativeTransportFor({ operationId, wallet: address }, request) {
       if (request.phase !== 'readback') throw new RelayAccessError();
@@ -111,20 +137,8 @@ export async function signedWorld(t, { signed = true } = {}) {
       transportBinding: keylessAgreementProfile({ binding, publicOrigin: 'https://plugin.test' }).transportBinding });
   }
   await open(true);
-  function header(address = wallet.address, at = clock.now() + ++tick) {
-    const identity = 'ed25519:' + address, timestamp = String(at);
-    const headers = { identity, timestamp, signature: wallet.signHex(sha256Hex(identity + ':' + timestamp)).slice(2) };
-    state.headers.push(headers);
-    return headers;
-  }
-  async function post(path, body, { capability, headers = header(), origin = PUBLIC_ORIGIN } = {}) {
-    const response = await fetch(w.origin + path, { method: 'POST', body: typeof body === 'string' ? body : JSON.stringify(body),
-      headers: { 'content-type': 'application/json', ...(origin && { origin }), ...(capability && { [RELAY_ACCESS_HEADER]: capability }), ...headers } });
-    return { status: response.status, body: await response.json().catch(() => null) };
-  }
-  const signTx = content => ({ content, signature: { type: 'ed25519', data: wallet.signHex(sha256Hex(JSON.stringify(content))).slice(2) },
-    hash: sha256Hex(JSON.stringify(content)), status: '', blockNumber: null });
-  return { get w() { return w; }, get wallet() { return wallet; }, clock, node, logger, state, restart: () => open(false), header, post, signTx };
+  return { get w() { return w; }, get wallet() { return wallet; }, clock, node, logger, state, restart: () => open(false),
+    ...buyerRequests({ wallet: () => wallet, clock, origin: () => w.origin, publicOrigin: PUBLIC_ORIGIN, sent: state.headers }) };
 }
 
 /** Saves the payment handoff the admission compares against: terms, approval and the unsigned transfer at `nonce`. */

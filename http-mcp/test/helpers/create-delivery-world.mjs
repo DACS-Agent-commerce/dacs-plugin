@@ -27,22 +27,28 @@ function feeReader(networkFeeOs) {
   return chain;
 }
 
+/** Adds `wallet`'s linked account and its purchase 'purchase', whose Agreement is ready to sign. */
+export function seedAgreement(db, wallet, { at, handoffExpiresAt }) {
+  seedPurchase(db, { operationId: 'purchase', wallet: wallet.address, handoffExpiresAt });
+  const terms = { buyer: { accountId: 'acct-relay', wallet: wallet.address }, network: 'testnet', protocol: { jobId: 'job-purchase' } };
+  db.prepare("UPDATE operations SET status = 'agreement_pending', terms = ?, job_id = ?, state = ? WHERE id = 'purchase'")
+    .run(JSON.stringify(terms), terms.protocol.jobId, JSON.stringify({ protocol: { stage: 'agreement-signing', planned: { draft: {}, plan: { agreementHash: 'agreement-hash' } } } }));
+  db.prepare("INSERT INTO wallets VALUES (?, 'acct-relay', 'ed25519', ?, 'link-challenge')").run(wallet.address, new Date(at).toISOString());
+}
+
+/** The purchase `id` as the operation store returns it, or undefined. */
+export function loadPurchase(db, id) {
+  const row = db.prepare('SELECT * FROM operations WHERE id = ?').get(id);
+  return row && { id: row.id, accountId: row.account_id, status: row.status, terms: JSON.parse(row.terms), termsHash: row.terms_hash,
+    state: JSON.parse(row.state), expiresAt: row.expires_at };
+}
+
 /** A real app database and challenge service, with purchase, fee and gate inputs controlled by the test. */
 export function deliveryWorld({ path = ':memory:', wallet = createEphemeralWallet(), clock = testClock(), seed = true,
   feeCeilingOs = PAID_WRITE_FEE_CEILING_OS, networkFeeOs = WORLD_NETWORK_FEE_OS, signedLane = null } = {}) {
   const db = openDatabase(path), logger = recordingLogger();
-  if (seed) seedPurchase(db, { operationId: 'purchase', wallet: wallet.address });
-  if (seed) {
-    const terms = { buyer: { accountId: 'acct-relay', wallet: wallet.address }, network: 'testnet', protocol: { jobId: 'job-purchase' } };
-    db.prepare("UPDATE operations SET status = 'agreement_pending', terms = ?, job_id = ?, state = ? WHERE id = 'purchase'")
-      .run(JSON.stringify(terms), terms.protocol.jobId, JSON.stringify({ protocol: { stage: 'agreement-signing', planned: { draft: {}, plan: { agreementHash: 'agreement-hash' } } } }));
-    db.prepare("INSERT INTO wallets VALUES (?, 'acct-relay', 'ed25519', ?, 'link-challenge')").run(wallet.address, new Date(clock.now()).toISOString());
-  }
-  const load = (id = 'purchase') => {
-    const row = db.prepare('SELECT * FROM operations WHERE id = ?').get(id);
-    return row && { id: row.id, accountId: row.account_id, status: row.status, terms: JSON.parse(row.terms), termsHash: row.terms_hash,
-      state: JSON.parse(row.state), expiresAt: row.expires_at };
-  };
+  if (seed) seedAgreement(db, wallet, { at: clock.now() });
+  const load = (id = 'purchase') => loadPurchase(db, id);
   const purchases = {
     portalOperation(id, token) {
       const row = db.prepare('SELECT handoff_token_hash FROM operations WHERE id = ?').get(id);
