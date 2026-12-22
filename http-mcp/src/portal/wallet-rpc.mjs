@@ -93,7 +93,7 @@ const originGuard = (config) => (req, res, next) => (!req.get('origin') || req.g
 // connection, its lane journal and its no-resend rule. Every call needs a relay capability (src/wallet/relay-access.mjs)
 // in the x-dacs-relay-access header, checked before the body is parsed and again just before the transport is called,
 // after any wait behind the same purchase's earlier call. Once it or its handoff expires it admits only lease releases
-// and readbacks (which read the retained record and never send). Bind, signature and execute are refused 403: no signed
+// and readbacks (which read the retained record and never send). Bind, signature, broadcast claims and execute are refused 403: no signed
 // bytes are forwarded. Bodies are capped at 64 KiB; failures are never 502/503/504, never retried, and never logged with a capability.
 // With the testnet pin configured (tp1ProfileAnswer) it also answers the embedded-wallet profile route with that profile.
 function createNativeRelayRouter({ config, logger, nativeTransport, relayAccess }) {
@@ -134,9 +134,8 @@ function createNativeRelayRouter({ config, logger, nativeTransport, relayAccess 
     if (['failedNonceFence', 'consumedByHash'].some((name) => Object.hasOwn(body, name))) return res.status(400).json({ error: 'invalid_params' });
     const { phase, address, hash } = body;
     try {
-      // bind and signature would carry wallet-signed bytes; a readback reads only the transport's retained record; a
-      // lease release never signs or resends.
-      if (phase === 'bind' || phase === 'signature') throw new RelayAccessError();
+      // A broadcast claim can authorize a send. Like bind and signature it requires signed admission.
+      if (phase === 'bind' || phase === 'signature' || phase === 'broadcast') throw new RelayAccessError();
       const call = phase === 'readback' ? () => nativeTransport.binding({ phase, address, hash }) : () => nativeTransport.walletBinding(body, authHeaders(req));
       return res.json(await relayed(req, { wallet: address, phase, needsLive: false }, call));
     } catch (error) {

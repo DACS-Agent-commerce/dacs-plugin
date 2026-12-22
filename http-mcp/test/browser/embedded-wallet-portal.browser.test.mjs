@@ -243,6 +243,12 @@ test("the shipped purchase approval click dispatches once through the mounted em
       if (mode === 'simulated') window.useProvider({ ...window.wallet, isDacsEmbeddedWallet: true,
         request: (args) => args.method === 'sign' ? { data: { signature: 'signature' } } : window.wallet.request(args) }, 'embedded');
     }, mode);
+    await page.evaluate(() => {
+      Object.defineProperty(window, 'effect', { get: () => window.approvalEffect, set(value) {
+        if (value.purpose) window.approvalEffect = value;
+        else window.paymentEffect = value;
+      } });
+    });
     await click('Approve exact terms');
     if (mode === 'consumed') {
       await page.waitForFunction(() => window.releaseLookup);
@@ -263,6 +269,7 @@ test("the shipped purchase approval click dispatches once through the mounted em
     assert.equal(posts, ['extension', 'consumed'].includes(mode) ? 0 : 1);
     assert.equal(await page.evaluate(() => window.payCalls), Number(paid));
     if (paid) {
+      assert.deepEqual(await page.evaluate(() => window.paymentEffect), { operationId: 'example' });
       assert.equal(results.at(-1).error.code, 'held_for_review');
       await page.evaluate(() => window.wallet.request({ method: 'readNativeTransfer', params: [{ hash: 'ab'.repeat(32) }] }));
       assert.deepEqual(headers, ['approved']);

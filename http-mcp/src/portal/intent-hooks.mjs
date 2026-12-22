@@ -62,8 +62,8 @@ export const INTENT_HOOKS = Object.freeze([
   // Keep a successfully granted signature lease before the recheck can throw,
   // so the session's existing finally still releases it after a dropped Start.
   Object.freeze({ asset: 'embedded-wallet/sdk-provider.mjs', name: 'source-phase-answer-fence',
-    anchor: 'return v;};\n    if(transport.devnetAgreement){const bound=await sourcePhase',
-    replacement: "if(body.phase==='signature')lease=v;return v;}finally{demos.holdSourcePhase?.(body.phase);}};\n    if(transport.devnetAgreement){const bound=await sourcePhase" }),
+    anchor: 'return v;};',
+    replacement: "if(body.phase==='signature')lease=v;return v;}finally{demos.holdSourcePhase?.(body.phase);}};" }),
 ]);
 export const INTENT_HOOK_ASSETS = Object.freeze([...new Set(INTENT_HOOKS.map((h) => h.asset))]);
 

@@ -185,3 +185,59 @@ test("through the real runtime the signed record holds the 64 signature bytes of
   assert.equal((await w.sign({ operationId: 'bad' })).error.code, 'eb_signed_bytes_invalid');
   assert.deepEqual(w.indexedDB.committedRecords(w.lane.replace('purchase', 'bad')), []);
 });
+
+test('transaction signing returns the primitive result and retains its exact serialized artifact', async (t) => {
+  const { createSessionBoundary } = await import('../../public/portal/embedded-wallet/session-boundary.mjs');
+  const w = await messages(t);
+  for (const change of [false, true]) {
+    const { signer, demos, result } = await adapter();
+    const boundary = createSessionBoundary({ ...w, innerSigner: signer, liveness: () => true, readStopped: () => false,
+      pin: { digest: () => 'binding', refresh() {} }, rpcUrl: () => 'relay', transportRpcUrl: 'relay' });
+    const operationId = change ? 'changed' : 'matching';
+    const lane = JSON.stringify(['pay', operationId, 1]);
+    let serialized;
+    const sends = [];
+    const pass = boundary.transaction({ lane, identity: { operationId, approvalRevision: 'terms', pinVersion: 'current' },
+      approval: () => true, async sign(handle) {
+        const tx = { content: {}, hash };
+        signer.armStep({ handle, kind: 'transaction', tx, signatureText: () => hash, check: () => true });
+        const received = await demos.crypto.sign('ed25519', new TextEncoder().encode(hash));
+        assert.equal(received, result);
+        tx.signature = { type: 'ed25519', data: '0x' + Buffer.from(received.signature).toString('hex') };
+        serialized = JSON.stringify(tx);
+        return change ? { ...tx, status: 'changed' } : tx;
+      },
+      beforeConfirm() {}, confirm(bytes) { sends.push(bytes); },
+      beforeBroadcast() {}, broadcast(bytes) { sends.push(bytes); },
+    });
+    if (change) await assert.rejects(pass, { code: 'payload_mismatch' });
+    else assert.deepEqual((await pass).outcomes.map(o => o.state), ['acknowledged', 'acknowledged']);
+    const rows = w.indexedDB.committedRecords(lane);
+    assert.equal(Buffer.from(rows[0].bytes).toString(), serialized);
+    assert.equal(sends.length, change ? 0 : 2);
+    for (const bytes of sends) assert.deepEqual(bytes, rows[0].bytes);
+    if (change) assert.equal(rows.some(r => r.kind.endsWith('-started')), false);
+  }
+});
+
+test('a valid bare signature cannot verify a retained transaction with an unreadable testnet fork', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const { createHash, generateKeyPairSync, sign } = await import('node:crypto');
+  const file = new URL('../../public/portal/embedded-wallet/sdk-provider.mjs', import.meta.url);
+  const body = (await readFile(file, 'utf8')).replaceAll("from './", "from '" + new URL('.', file).href) + '\nexport { anchorSignatureMatches };';
+  const { anchorSignatureMatches } = await import('data:text/javascript;base64,' + Buffer.from(body).toString('base64'));
+  const pair = generateKeyPairSync('ed25519');
+  const address = '0x' + Buffer.from(pair.publicKey.export({ format: 'jwk' }).x, 'base64url').toString('hex');
+  for (const type of ['native', 'storageProgram']) {
+    const content = { type }, hash = createHash('sha256').update(JSON.stringify(content)).digest('hex');
+    const signature = { type: 'ed25519', data: '0x' + sign(null, Buffer.from(hash), pair.privateKey).toString('hex') };
+    const signed = { content, hash, signature, status: '', blockNumber: null };
+    const verify = (answer, tp1) => anchorSignatureMatches(signed, address, answer, new Set(), tp1);
+    assert.equal(await verify({ forks: { signatureDomain: { activated: false } } }, true), true);
+    for (const answer of [{}, { forks: {} }]) {
+      assert.equal(await verify(answer, false), true);
+      assert.equal(await verify(answer, true), false);
+    }
+    for (const answer of [null, [], { forks: { signatureDomain: { activated: 0 } } }]) assert.equal(await verify(answer, true), false);
+  }
+});

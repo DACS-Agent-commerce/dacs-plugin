@@ -287,11 +287,13 @@ The native relay (`/portal/api/devnet-native-wallet-rpc` and `-binding`) is
 mounted only by a composition root that passes the client's own transport. Each
 call carries a relay capability in the `x-dacs-relay-access` header. The portal's
 approve and handoff answers include one, as `relayAccess: {capability, expiresAt}`,
-whenever they hand the wallet a payment payload. It admits only that purchase's
+whenever they hand the wallet a payment payload. The capability hash stays
+on the server. The capability admits only that purchase's
 wallet until its handoff expires; after that, only lease releases and readbacks.
 Answers: 403 `relay_access_denied`, 409 for a client refusal (including
 `profile_not_admitted`), 413 for a body over 64 KiB, 500 when the outcome is
-unknown. Bind, signature and execute calls are refused 403: no signed bytes pass.
+unknown. Without signed admission, bind, signature, `broadcast` claims and
+execute calls receive 403. The relay forwards no signed bytes.
 
 No shipped composition mounts the native relay. The client's transport for it
 comes only from a node wallet session, which holds the buyer's key, and the
