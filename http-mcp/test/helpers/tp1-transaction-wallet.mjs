@@ -87,6 +87,10 @@ export async function transactionWallet(t, kind, { profile = 'testnet-tp1', exte
     indexedDB: createFakeIndexedDb(), fee: { networkFee: 2, rpcFee: 3 },
     network: { chainId: 7, simulated, chainIdentity: binding.chainIdentity, forks: { osDenomination: { activated: true }, signatureDomain: { activated: false } } } };
   w.rows = () => w.indexedDB.committedRecords(lane);
+  // The relay looks at the chain again for every answer, so only the members of `binding` and the connection repeat.
+  let observedAt = 1_800_000_000_000;
+  w.observe = () => ({ ...binding, connectionId: 'connection', source: { kind: 'stabilised-genesis', blockNumber: 0, blockHash: binding.chainIdentity },
+    observedAt: ++observedAt, expiresAt: observedAt + 30_000 });
   const fetch = t.mock.method(globalThis, 'fetch', async (url, init) => {
     if (url === '/portal/api/stop-state') {
       w.stopReads++;
@@ -103,10 +107,7 @@ export async function transactionWallet(t, kind, { profile = 'testnet-tp1', exte
     const { phase } = JSON.parse(init.body);
     w.events.push(phase);
     w.bindingHeaders.push(init.headers);
-    // The relay looks at the chain again for every answer, so only the members of `binding` repeat.
-    const observedAt = 1_800_000_000_000 + w.events.length, observed = { ...binding, connectionId: 'connection',
-      source: { kind: 'stabilised-genesis', blockNumber: 0, blockHash: binding.chainIdentity }, observedAt, expiresAt: observedAt + 30_000 };
-    const answer = await w.phase?.(phase, init) ?? { binding: observed, leaseId: 'lease' };
+    const answer = await w.phase?.(phase, init) ?? { binding: w.observe(), leaseId: 'lease' };
     return answer instanceof Response ? answer : Response.json(answer);
   });
   // The relay's answers to the runtime's own confirmTx and broadcastTx.

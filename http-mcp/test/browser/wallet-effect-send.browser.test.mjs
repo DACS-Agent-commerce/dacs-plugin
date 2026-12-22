@@ -388,7 +388,7 @@ test('every binding call of a payment or CREATE is bounded in time and size, ref
 test('a binding answer is accepted by its status alone, from 200 to 299', async (t) => {
   for (const kind of KINDS) for (const [status, sent] of [[299, true], [300, false]]) {
     const w = await transactionWallet(t, kind);
-    w.phase = () => Response.json({ binding: w.binding, leaseId: 'lease' }, { status });
+    w.phase = () => Response.json({ binding: w.observe(), leaseId: 'lease' }, { status });
     assert.equal((await w.send()).success, sent);
     w.restore();
   }

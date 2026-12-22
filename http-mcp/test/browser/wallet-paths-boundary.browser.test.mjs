@@ -536,7 +536,7 @@ test('the wallet refuses a changed binding, stale nonce or changed fee before as
       if (change === 'nonce') w.nonce = 1;
       if (change === 'fee') w.fee.rpcFee++;
       // The bind now runs after consent, in the pass; the binding changes between it and the signature lease.
-      if (change === 'binding') w.phase = (phase) => phase === 'bind' ? undefined : { binding: { ...w.binding, endpoint: 'https://other.invalid/' } };
+      if (change === 'binding') w.phase = (phase) => phase === 'bind' ? undefined : { binding: { ...w.observe(), endpoint: 'https://other.invalid/' }, leaseId: 'lease' };
     };
     assert.equal((await w.send()).success, false);
     assert.equal(w.prompts.length, 1);
@@ -690,7 +690,7 @@ test('the signed artifact byte limit is checked before invoking the primitive', 
 
 test('a CREATE without a journal or with a pending nonce does not reach signing', async (t) => {
   const w = await wallet(t, 'create');
-  w.phase = () => ({ binding: w.binding, pending: true });
+  w.phase = () => ({ binding: w.observe(), pending: true });
   assert.equal((await w.send()).error.code, 'outcome_unknown');
   w.journal = null;
   await w.reload();

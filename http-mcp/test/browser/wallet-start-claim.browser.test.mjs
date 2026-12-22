@@ -102,11 +102,11 @@ test('a Start allows one claim signature and stops after a drop', async (t) => {
   });
 
   await t.test('a claim answered for another binding or lease is not broadcast', async (t) => {
-    for (const change of [(w) => ({ binding: { ...w.binding, bindingId: 'c'.repeat(64) }, leaseId: 'lease' }), (w) => ({ binding: w.binding, leaseId: 'other' })]) {
+    for (const change of [{ binding: { bindingId: 'c'.repeat(64) } }, { binding: { connectionId: 'other' } }, { leaseId: 'other' }]) {
       const w = await startWallet(t, 'create');
-      w.phase = (phase) => (phase === 'broadcast' ? change(w) : undefined);
+      w.phase = (phase) => (phase === 'broadcast' ? { leaseId: 'lease', ...change, binding: { ...w.observe(), ...change.binding } } : undefined);
       const answer = await w.start();
-      assert.deepEqual([answer.success, posts(w), w.auths.length], [false, ['confirmTx'], 4]);
+      assert.deepEqual([answer.success, posts(w), w.auths.length], [false, ['confirmTx'], 4], JSON.stringify(change));
       w.restore();
     }
   });

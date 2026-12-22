@@ -212,7 +212,7 @@ for (const kind of KINDS) {
 
   test(`${kind}: another transaction still open at the relay answers unknown before this request signs`, async (t) => {
     const w = await transactionWallet(t, kind), pending = { hash: 'd'.repeat(64), nonce: 9 };
-    w.phase = (phase) => (phase === 'bind' ? { binding: w.binding, pending } : undefined);
+    w.phase = (phase) => (phase === 'bind' ? { binding: w.observe(), pending } : undefined);
     const answer = await w.send();
     assert.deepEqual([answer.error.code, answer.data.state], ['outcome_unknown', 'unknown']);
     if (kind === 'pay') assert.deepEqual([answer.data.hash, answer.data.nonce], [pending.hash, pending.nonce]);
