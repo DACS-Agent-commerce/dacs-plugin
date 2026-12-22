@@ -875,7 +875,7 @@ test('the session source and the process relay use the one journal', async (t) =
   assert.equal(ports.journal, parts.journal);
 });
 
-test('with the protocol\'s other capabilities absent a prepare refuses with its named cause and no effect', async (t) => {
+test("with the protocol's other capabilities absent a prepare refuses with its named cause and no effect", async (t) => {
   const world = await admittedSessionWorld(t);
   const buyer = await world.linkBuyer();
   const rows = purchaseRows(world);
@@ -938,7 +938,7 @@ test('a refused or failing source construction gives no parts, drops the session
   assert.equal(again?.sourceCapability, fake.built[1].sourceCapability);
 });
 
-test('with the purchase path open the page\'s automatic recheck reserves the purchase before it opens the session, and a purchase held after a restart is only read', async (t) => {
+test("with the purchase path open the page's automatic recheck reserves the purchase before it opens the session, and a purchase held after a restart is only read", async (t) => {
   // The gate is looked up at the call.
   const direct = await admittedSessionWorld(t);
   const buyer = await direct.linkBuyer();
