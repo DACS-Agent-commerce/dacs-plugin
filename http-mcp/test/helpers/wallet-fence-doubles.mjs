@@ -1,5 +1,14 @@
 // Doubles for the browser wallet fence: a controllable clock with timers and a Web Locks manager.
 export const settle = () => new Promise((resolve) => setImmediate(resolve));
+/** Awaits `work` for a bounded number of event-loop turns, so a missing deadline or a held lock fails a test instead of hanging it. */
+export async function within(work, what = 'the call is still open') {
+  let open = true;
+  const done = Promise.resolve(work).finally(() => { open = false; });
+  done.catch(() => {});
+  for (let turn = 0; open && turn < 2_000; turn++) await settle();
+  if (open) throw new Error(what);
+  return done;
+}
 
 export function createGate() {
   let open;

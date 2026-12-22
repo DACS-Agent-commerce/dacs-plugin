@@ -4,7 +4,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import { checkAuthentication, clockRows, transactionWallet } from '../helpers/tp1-transaction-wallet.mjs';
-import { settle } from '../helpers/wallet-fence-doubles.mjs';
+import { settle, within } from '../helpers/wallet-fence-doubles.mjs';
 import { createSdkWalletSession } from '../../public/portal/embedded-wallet/sdk-provider.mjs';
 import { EFFECT_REPLY_MAX_BYTES, installEffectTransport } from '../../public/portal/embedded-wallet/effect-transport.mjs';
 import { AGREEMENT_CREATE_JOURNAL_MAX_BYTES } from '../../public/portal/agreement-create-limits.mjs';
@@ -308,7 +308,7 @@ test('a send whose answer never ends is given up after ten seconds, stays unknow
     await settle();
     assert.equal(answer, undefined, name);
     w.clock.advance(1);
-    await sending;
+    await within(sending, `${kind} ${extra}: the send is still open after ten seconds, with ${name}`);
     checkUnknown(w, answer, extra);
     const records = w.rows();
     assert.equal(records.at(-1).cause.code, 'bounded_timeout');
@@ -361,7 +361,8 @@ test('every binding call of a payment or CREATE is bounded in time and size, ref
     w.phase = (name, init) => {
       inits[name] = init;
       if (name !== phase) return undefined;
-      return fault === 'stalled' ? new Promise(() => {}) : new Response(new Uint8Array(BINDING_MAX_BYTES + 1).fill(32));
+      // The large answer is a complete, correct one, so only its size can refuse it.
+      return fault === 'stalled' ? new Promise(() => {}) : { binding: w.observe(), leaseId: 'lease', padding: ' '.repeat(BINDING_MAX_BYTES) };
     };
     let answer;
     const sending = w.send().then((value) => { answer = value; });
@@ -372,9 +373,9 @@ test('every binding call of a payment or CREATE is bounded in time and size, ref
       assert.equal(answer, undefined);
       w.clock.advance(1);
     }
-    await sending;
+    await within(sending, `${kind} ${phase}: the binding call is still open after ten seconds`);
     if (phase === 'release') assert.equal(answer.success, true, 'a lost release cannot change the payment\'s result');
-    else assert.deepEqual([answer.error.code, answer.error.cause, answer.data.state], outcome[phase]);
+    else assert.deepEqual([answer.error?.code, answer.error?.cause, answer.data.state], outcome[phase], `${kind} ${phase} ${fault}`);
     assert.equal(w.events.filter((event) => event === phase).length, 1);
     for (const [name, { redirect, credentials, headers }] of Object.entries(inits)) {
       assert.deepEqual([redirect, credentials, headers['x-dacs-relay-access']], ['error', 'same-origin', 'test relay']);
@@ -402,7 +403,7 @@ test('the wallet sends nothing to an address that is not its approved relay', as
   const calls = () => globalThis.fetch.mock.callCount(), read = (url) => w.demos._doPost(url, node('getNetworkInfo'), {});
   const before = calls();
   for (const url of [other, 'http://127.0.0.1:8081' + path, 'https://127.0.0.1' + path, 'http://127.0.0.1@127.0.0.2' + path, null, undefined, '', path]) {
-    await assert.rejects(read(url), { code: 'tp1_local_binding_invalid' }, String(url));
+    await assert.rejects(within(read(url)), { code: 'tp1_local_binding_invalid' }, String(url));
   }
   assert.equal(calls(), before);
   assert.deepEqual(await read(w.rpcUrl), { data: { result: 200, response: 1 } });
@@ -434,9 +435,9 @@ test('a connection moved just before a confirmation or broadcast withholds it: n
       async broadcast(validity) { move(this, 'broadcastTx'); return super.broadcast(validity); }
     } });
     const answer = await w.send(), last = w.rows().at(-1);
+    assert.deepEqual(spent(), before, `${kind} ${extra}`);
     assert.deepEqual([last.kind, last.cause.code], [STAGES[extra] + '-withheld', 'tp1_local_binding_invalid']);
     assert.equal(answer.data.hash, w.signed.hash);
-    assert.deepEqual(spent(), before);
     w.restore();
   }
 });

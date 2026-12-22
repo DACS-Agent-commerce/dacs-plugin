@@ -137,8 +137,7 @@ test("a page cannot arm an RPC-authentication digest; the adapter permits only e
   const bytes = Uint8Array.of(1), inCallback = () => boundary.inCallback(), check = () => true;
   const sign = (value) => demos.crypto.sign('ed25519', value);
   for (const predicate of [undefined, inCallback]) assert.throws(() => signer.armNested({ bytes, inCallback: predicate, check }), { code: 'eb_inner_unarmed' });
-  let submitted = false;
-  await boundary.message({ ...w.effect, lane: w.lane, bytes, identity: { ...w.effect, pinVersion: 'p' },
+  const { outcomes: [submission] } = await boundary.message({ ...w.effect, lane: w.lane, bytes, identity: { ...w.effect, pinVersion: 'p' },
     sign: (arm) => { arm(); return sign(bytes); }, async submit() {
       assert.throws(() => signer.armNested({ bytes, inCallback }), { code: 'eb_inner_unarmed' });
       signer.armNested({ bytes, inCallback, check });
@@ -152,9 +151,8 @@ test("a page cannot arm an RPC-authentication digest; the adapter permits only e
       signer.armNested({ bytes, inCallback, check });
       await sign(bytes);
       signer.armNested({ bytes, inCallback, check });
-      submitted = true;
     } });
-  assert.equal(submitted, true);
+  assert.equal(submission.state, 'acknowledged', submission.cause?.message);
   await assert.rejects(sign(bytes), { code: 'eb_inner_unarmed' });
   assert.equal(calls.length, 2);
 });

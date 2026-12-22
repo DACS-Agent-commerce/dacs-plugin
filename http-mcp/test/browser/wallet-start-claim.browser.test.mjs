@@ -93,7 +93,7 @@ test('a Start allows one claim signature and stops after a drop', async (t) => {
       arrange();
       const answer = await w.start();
       assert.equal(answer.success, false, name);
-      assert.equal(w.gate.lastRefusal.field, field, name);
+      assert.equal(w.gate.lastRefusal?.field, field, name);
       assert.deepEqual([w.auths.length, w.events.filter((event) => event === 'broadcast').length, posts(w)], [4, claims, ['confirmTx']], name);
       assert.equal(w.rows().at(-1).kind, 'broadcast-withheld');
       assert.deepEqual(w.journal.snapshot(), [], 'the CREATE was never issued');
@@ -113,11 +113,12 @@ test('a Start allows one claim signature and stops after a drop', async (t) => {
 
   await t.test('on another profile the broadcast phase opens no claim', async (t) => {
     const w = await startWallet(t, 'create', { profile: 'devnet-agreement' });
-    let asked = 0;
-    w.phase = async (phase) => { if (phase === 'broadcast') { asked++; await assert.rejects(w.claim(), { field: 'step' }); } };
+    const claims = [];
+    w.phase = async (phase) => { if (phase === 'broadcast') claims.push(await w.claim().then(() => 'signed', (error) => error.field)); };
     const answer = await w.start();
+    assert.deepEqual(claims, ['step']);
     assert.equal(answer.success, true, JSON.stringify(answer.error));
-    assert.deepEqual([asked, w.signers.filter((name) => name !== 'signClaimAuth'), w.auths.length], [1, ['signMessage', 'signMessage'], 2]);
+    assert.deepEqual([claims.length, w.signers.filter((name) => name !== 'signClaimAuth'), w.auths.length], [1, ['signMessage', 'signMessage'], 2]);
   });
 });
 

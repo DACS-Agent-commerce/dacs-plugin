@@ -83,7 +83,7 @@ test("portal call sites under testnet-tp1: the identity-with-delegation, Agreeme
 import { createSessionBoundary } from '../../public/portal/embedded-wallet/session-boundary.mjs';
 import { createInnerSigner } from '../../public/portal/embedded-wallet/inner-signer.mjs';
 import { createFakeIndexedDb } from '../helpers/indexeddb-double.mjs';
-import { createFakeClock, createFakeLocks, settle } from '../helpers/wallet-fence-doubles.mjs';
+import { createFakeClock, createFakeLocks, settle, within } from '../helpers/wallet-fence-doubles.mjs';
 import { ebTransmit } from '../../public/portal/embedded-wallet/effect-boundary.mjs';
 
 function transactionPass(kind = 'pay') {
@@ -837,12 +837,12 @@ test("the send step's journal lock runs CREATE journal work only under its live 
     second.catch(() => {});
     for (let turn = 0; turn < 5; turn++) await settle();
     const { requests } = w.locks;
-    await lock(nonceLane, async () => {
+    await within(lock(nonceLane, async () => {
       await journal.put(nonceLane, issued);
       await settle();
       assert.deepEqual(await journal.get(nonceLane), issued);
       order.push('journal');
-    });
+    }), 'the journal work waits for the lock its own pass holds');
     assert.equal(w.locks.requests, requests, 'the work runs under the lock the pass already holds');
     assert.deepEqual([w.effects, w.rows().at(-1).kind], [['sign', 'confirm'], 'broadcast-started']);
   }, broadcast: () => { order.push('broadcast'); return w.spec.broadcast(); } });

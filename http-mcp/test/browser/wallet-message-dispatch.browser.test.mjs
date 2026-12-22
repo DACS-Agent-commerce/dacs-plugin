@@ -3,7 +3,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { messages } from '../helpers/tp1-messages.mjs';
-import { settle } from '../helpers/wallet-fence-doubles.mjs';
+import { settle, within } from '../helpers/wallet-fence-doubles.mjs';
 
 test('a message submission that never answers ends unknown after ten seconds and frees the wallet', async (t) => {
   for (const late of ['resolve', 'reject']) {
@@ -15,8 +15,8 @@ test('a message submission that never answers ends unknown after ten seconds and
     await settle();
     assert.equal(answer, undefined);
     w.clock.advance(1);
-    await signing;
-    assert.deepEqual([answer.success, answer.error.code, answer.data], [false, 'outcome_unknown', { lane: w.lane }]);
+    await within(signing, 'the submission is still open after ten seconds');
+    assert.deepEqual([answer.success, answer.error?.code, answer.data], [false, 'outcome_unknown', { lane: w.lane }]);
     const records = w.rows();
     assert.deepEqual(records.map(({ kind }) => kind), ['signed', 'dispatch-started', 'dispatch-unknown']);
 
@@ -64,7 +64,7 @@ test('a retained approval signature is submitted once, and only under a current 
   status = 'approved';
   const stale = approve(), authorityReads = () => w.requests.filter((url) => String(url) === w.profile.authorityUrl).length, reads = authorityReads();
   assert.equal(stale.approval(), true);
-  assert.equal((await w.resume(stale)).error.code, 'approval_consumed');
+  assert.equal((await w.resume(stale)).error?.code, 'approval_consumed');
   assert.equal(stale.approval(), 'approval_consumed');
   assert.deepEqual([w.sent.length, w.signatures.length, views], [0, 1, 1]);
   assert.ok(authorityReads() > reads, 'the authority is read as well');

@@ -162,7 +162,7 @@ test('a payment without its saved Agreement record is refused and nothing is sen
   assert.equal((await p.create()).success, true);
   const [calls, confirms, broadcasts] = p.effects();
   const answer = await p.pay();
-  assert.deepEqual([answer.success, answer.error.code, answer.data.state], [false, 'outcome_unknown', 'unknown']);
+  assert.deepEqual([answer.success, answer.error?.code, answer.data.state], [false, 'outcome_unknown', 'unknown']);
   assert.deepEqual(refusals(p.s), [{ phase: 'confirmTx', cause: 'signed_relay_create_unreadable' }]);
   assert.deepEqual([p.names(), registered.calls.slice(calls), p.grant().confirmed_hash], [['bind', 'signature', 'confirmTx'], ['bind', 'signature'], null]);
   const requests = p.requests.length;

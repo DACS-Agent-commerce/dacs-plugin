@@ -77,7 +77,7 @@ for (const kind of KINDS) {
     const early = await transactionWallet(t, kind);
     early.onStop = () => { if (early.tx) early.stopped = true; };
     const held = await early.send();
-    assert.deepEqual([held.error.code, held.error.cause, held.data], ['writes_stopped', undefined, { lane: early.lane, state: 'held' }]);
+    assert.deepEqual([held.error?.code, held.error?.cause, held.data], ['writes_stopped', undefined, { lane: early.lane, state: 'held' }]);
     assert.deepEqual([early.inputs, early.rows(), posts(early)], [[], [], []]);
     // Nothing was signed, so a new request may pay once the stop is gone.
     early.onStop = undefined;
@@ -214,7 +214,7 @@ for (const kind of KINDS) {
     const w = await transactionWallet(t, kind), pending = { hash: 'd'.repeat(64), nonce: 9 };
     w.phase = (phase) => (phase === 'bind' ? { binding: w.observe(), pending } : undefined);
     const answer = await w.send();
-    assert.deepEqual([answer.error.code, answer.data.state], ['outcome_unknown', 'unknown']);
+    assert.deepEqual([answer.error?.code, answer.data.state], ['outcome_unknown', 'unknown']);
     if (kind === 'pay') assert.deepEqual([answer.data.hash, answer.data.nonce], [pending.hash, pending.nonce]);
     assert.deepEqual([w.inputs, w.rows(), posts(w)], [[], [], []]);
   });
