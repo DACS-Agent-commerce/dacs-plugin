@@ -63,7 +63,7 @@ const PUBLIC_SETTINGS = new Map([
   ['DACS_CIMD_ALLOWED_HOSTS', listOf(isHost)], ['DACS_OAUTH_ISSUER', isOrigin], ['DACS_OAUTH_JWKS_URI', isOrigin],
   ['DACS_OAUTH_SCOPE_CLAIM', isLabel], ['DACS_OAUTH_REQUIRE_AT_JWT', isFlag], ['DACS_DIRECTORY_ORIGIN', isOrigin],
   ['DACS_CHAIN_RPC_URL', isOrigin], ['DACS_CHAIN_NETWORK', isLabel], ['DACS_DEM_AMOUNT_ENCODING', oneOf('os-string', 'dem-number')],
-  ['DACS_IDENTITY_WRITES', oneOf('held', 'simulated-fixture-only')], ['DACS_EMBEDDED_WALLET_WRITES', oneOf('off', 'simulated-loopback', 'testnet-held')],
+  ['DACS_IDENTITY_WRITES', oneOf('held', 'simulated-fixture-only')], ['DACS_EMBEDDED_WALLET_WRITES', oneOf('off', 'simulated-loopback', 'testnet-held', 'testnet-tp1')],
   ['DACS_EMBEDDED_WALLET_GITHUB_API_ORIGIN', isOrigin], ['DACS_RATE_LIMIT_PER_MINUTE', integerIn(10, 100000)],
   ['DACS_LOG_LEVEL', oneOf('debug', 'info', 'warn', 'error', 'silent')],
 ]);

@@ -6,7 +6,9 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {setImmediate} from 'node:timers/promises';
 import {createPurchaseJournal, createPurchaseStore} from '../../src/journal.mjs';
-import {createKeystoreWalletActions} from '../../src/wallet.mjs';
+import {loadWallet} from './wallet-protocol-stand-in-hook.mjs';
+
+const {createKeystoreWalletActions} = await loadWallet();
 
 const terms = {price: {amount: '1'}, payee: '0x' + 'a'.repeat(64)};
 const record = {status: 'agreement_anchored'};
@@ -59,7 +61,7 @@ test('a stored purchase entry survives a real reopen', async t => {
     const second = await open();
     assert.deepEqual(await second.store.getPurchase(id), record);
     assert.deepEqual((await journal().open()).entries[id], saved);
-    const check = purchaseId => second.checkBudget(terms, '300000000', 0n, purchaseId);
+    const check = purchaseId => second.checkBudget(terms, '0.3', 0n, purchaseId);
     const invalid = {message: 'purchase_reservation_invalid'};
     await assert.rejects(check(id), issued ? invalid : {name: 'TypeError', message: 'ledger.checkReservation is not a function'});
     await assert.rejects(check(randomUUID()), invalid);
@@ -136,4 +138,18 @@ test('an earlier journal refuses the wallet with a message that says what to do'
   writeFileSync(wallet.file, JSON.stringify(original));
   rmSync(wallet.key + '.purchase-initialized');
   await refuses(wallet, {code, message: code});
+});
+
+test('every paid action refuses, and neither opening nor calling one loads a key or asks for a signature', async t => {
+  const {open, bytes} = setup(t), wallet = await open(), before = bytes(), left = wallet.remainingOs();
+  const held = {message: 'funded_purchase_unavailable'};
+  for (const action of ['start', 'purchase'])
+    for (const input of [undefined, {purchaseId: randomUUID(), intent: {}, approval: {}}])
+      await assert.rejects(wallet[action](input), held);
+  await assert.rejects(wallet.execute({method: 'sendTransaction'}), {message: 'purchase_only_operation_refused'});
+  assert.deepEqual(Object.keys(wallet).filter(name => typeof wallet[name] === 'function').sort(),
+    ['buyerClaim', 'checkBudget', 'execute', 'purchase', 'remainingOs', 'start']);
+  assert.deepEqual(wallet.calls, []);
+  assert.deepEqual(bytes(), before);
+  assert.equal(wallet.remainingOs(), left);
 });
