@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { CHECK_STATUS } from '../helpers/approved-record.mjs';
 import { chromeSkipReason, uiLock, uiUnlock } from '../helpers/embedded-wallet-fixtures.mjs';
 import { openPortal, testBrowser } from '../helpers/portal-tp1.mjs';
 
@@ -36,19 +37,21 @@ const options = { skip: chromeSkipReason() || false };
 const APPROVE = 'Approve exact terms', SEND = 'Send payment from wallet';
 const RECORD = 'dacs:approved:example', NOTE = 'dacs:payment:example';
 const OTHER = '0x' + '72'.repeat(32), HASH = 'ab'.repeat(32);
-const NEVER_ASKED = /Nothing was paid, and your wallet was not asked\. Cancel this purchase in ChatGPT\. Once ChatGPT says it is cancelled, you can prepare it again\./;
-const MAY_HAVE_ASKED = /Your wallet was not asked this time\. .*Do not buy it again\. .*verify_deal/;
-const NO_RECORD = /This browser has no record of the terms you approved, so the payment cannot be checked\./;
+const paymentDiffers = (field) => `The payment does not match the purchase you approved (${field}). ${CHECK_STATUS}`;
+const textDiffers = (field) => `The text to sign does not match the terms shown (${field}). ${CHECK_STATUS}`;
+const NO_RECORD = `This browser has no record of the terms you approved, so the payment cannot be checked. ${CHECK_STATUS} You can also open this purchase in the browser where you approved it.`;
 const steps = (requests) => requests.map(({ url }) => new URL(url).pathname.split('/').at(-1));
 const stored = (page, key) => page.evaluate((name) => localStorage.getItem(name), key);
 const store = (page, key, value) => page.evaluate(([name, text]) => localStorage.setItem(name, text), [key, value]);
 const sends = (page) => page.evaluate(() => window.calls.filter((method) => method === 'sendTransaction').length);
 const answered = (page, count = 1) => page.waitForFunction((n) => window.results.filter((r) => r.error?.code === 'held_for_review').length === n, count);
-/** Returns the page's last refusal once it is shown. */
-async function refusal(page) {
+/** Waits for the page's refusal and checks that it is exactly this text after the time of day. */
+async function refused(page, refusal) {
   const line = page.locator('#log .bad').last();
   await line.waitFor();
-  return line.innerText();
+  const text = await line.innerText();
+  assert.ok(text.endsWith(` ${refusal}`), text);
+  assert.doesNotMatch(text, /prepare|Nothing was paid|verify_deal/);
 }
 /** Changes the payment in the answers to an approval and to a handoff. */
 const changePayment = (change) => (step, value) => {
@@ -70,9 +73,7 @@ test('the page asks the wallet for nothing when a payment field differs from the
       await t.test(`${action}: ${name}`, async (t) => {
         const { page, click, requests } = await openPortal(t, browser, { status, respond: changePayment(change) });
         await click(action);
-        const text = await refusal(page);
-        assert.ok(text.includes(`The payment does not match the purchase you approved (${field}).`), text);
-        assert.match(text, NEVER_ASKED);
+        await refused(page, paymentDiffers(field));
         assert.equal(await sends(page), 0);
         assert.ok(!steps(requests).includes('report'));
         assert.equal(await stored(page, NOTE), null);
@@ -98,9 +99,7 @@ test('the page asks for no signature when the text differs from the displayed te
       const { page, click, requests, log } = await openPortal(t, browser, { status: 'awaiting_approval',
         respond: (step, value) => (step === 'challenge' ? { ...value, message: change(value.message) } : value) });
       await click(APPROVE);
-      const text = await refusal(page);
-      assert.ok(text.includes(`The text to sign does not match the terms shown (${field}).`), text);
-      assert.match(text, NEVER_ASKED);
+      await refused(page, textDiffers(field));
       assert.deepEqual(await log(), { calls: [], events: [], results: [] });
       assert.ok(!steps(requests).includes('approve'));
       assert.equal(await stored(page, RECORD), null);
@@ -131,7 +130,7 @@ test('after a reload the page still compares with the approval, and without a re
       await page.waitForFunction(() => window.calls.includes('connect'));
       assert.equal(await stored(page, RECORD), record);
       await click(SEND);
-      if (change) assert.ok((await refusal(page)).includes('(amount)'));
+      if (change) await refused(page, paymentDiffers('amount'));
       else await answered(page);
       assert.equal(await sends(page), change ? 0 : 1);
     });
@@ -145,10 +144,7 @@ test('after a reload the page still compares with the approval, and without a re
       const { page, click, requests } = await openPortal(t, browser);
       await change(page);
       await click(SEND);
-      const text = await refusal(page);
-      assert.match(text, NO_RECORD);
-      assert.match(text, NEVER_ASKED);
-      assert.match(text, /Or open the purchase in the browser where you approved it\./);
+      await refused(page, NO_RECORD);
       assert.ok(!steps(requests).includes('handoff'));
       assert.equal(await sends(page), 0);
     });
@@ -173,40 +169,40 @@ test('a second attempt is compared again', options, async (t) => {
 
 test('after an earlier payment request a refusal points to the check of the payment and never to a new purchase', options, async (t) => {
   const browser = await testBrowser(t);
-  for (const [sign, later, noted] of [
-    ['another tab moved the purchase to the handoff', (view) => ({ ...view, status: 'payment_handoff' })],
-    ['a payment note', (view) => view, true],
-    ['a reported transaction', (view) => ({ ...view, evidence: { reportedTxHash: HASH } })],
-    ['a purchase state that cannot be read', () => null],
-    ['no sign of an earlier request', (view) => view],
-  ]) {
-    for (const reason of ['a different payment', 'no record']) {
-      await t.test(`${sign}, ${reason}`, async (t) => {
-        // Each sign appears after the page is drawn and before the click, as another tab would cause it.
-        let drawn = false;
-        const { page, click } = await openPortal(t, browser, { approval: reason !== 'no record',
-          respond: (step, value) => (drawn && step === 'view' ? later(value) : anotherAmount(step, value)) });
-        drawn = true;
-        if (noted) await store(page, NOTE, JSON.stringify({ nonce: 1, txHash: null }));
-        await click(SEND);
-        const text = await refusal(page);
-        assert.ok(text.includes(reason === 'no record' ? 'This browser has no record' : '(amount)'), text);
-        if (sign === 'no sign of an earlier request') assert.match(text, NEVER_ASKED);
-        else {
-          assert.match(text, MAY_HAVE_ASKED);
-          assert.doesNotMatch(text, /prepare|Nothing was paid/);
-        }
-        assert.equal(await sends(page), 0);
-      });
-    }
+  for (const [name, { approval = true, noted = false, handoff = {} }] of Object.entries({
+    'a payment note, a different payment': { noted: true },
+    'a payment note, no record': { noted: true, approval: false },
+    'a handoff that was given out before': { handoff: { status: 'payment_handoff' } },
+    'a handoff that names a reported transaction': { handoff: { evidence: { reportedTxHash: HASH } } },
+  })) {
+    await t.test(name, async (t) => {
+      const { page, click, requests } = await openPortal(t, browser, { approval,
+        respond: (step, value) => anotherAmount(step, step === 'handoff' ? { ...value, ...handoff } : value) });
+      // Another tab writes its note after this page is drawn: a page drawn with a note offers no payment button.
+      if (noted) await store(page, NOTE, JSON.stringify({ nonce: 1, txHash: null }));
+      await click(SEND);
+      await refused(page, approval ? paymentDiffers('amount') : NO_RECORD);
+      assert.equal(steps(requests).includes('handoff'), approval);
+      assert.equal(await sends(page), 0);
+    });
   }
-  await t.test('the answer to this approval is not an earlier request', async (t) => {
+  await t.test('a different payment in the answer to the approval', async (t) => {
     const { page, click } = await openPortal(t, browser, { status: 'awaiting_approval',
       respond: (step, value) => anotherAmount(step, step === 'approve' ? { ...value, status: 'payment_handoff' } : value) });
     await click(APPROVE);
-    assert.match(await refusal(page), NEVER_ASKED);
+    await refused(page, paymentDiffers('amount'));
     assert.equal(await sends(page), 0);
   });
+});
+
+test('a refusal never offers a new purchase by itself', options, async (t) => {
+  // The purchase is approved, with no payment note and no reported transaction. That does not prove that nothing was paid.
+  const { page, click, requests } = await openPortal(t, await testBrowser(t), { approval: false });
+  assert.equal(await stored(page, NOTE), null);
+  await click(SEND);
+  await refused(page, NO_RECORD);
+  assert.ok(!steps(requests).includes('handoff'));
+  assert.equal(await sends(page), 0);
 });
 
 test('the saved terms hold nothing else and are removed when the purchase ends', options, async (t) => {
@@ -248,9 +244,7 @@ test('the saved terms hold nothing else and are removed when the purchase ends',
     const earlier = (await stored(page, RECORD)).replace('"termsHash":"terms"', '"termsHash":"earlier"');
     await store(page, RECORD, earlier);
     await click(APPROVE);
-    const text = await refusal(page);
-    assert.ok(text.includes('The text to sign does not match the terms shown (earlier approval).'), text);
-    assert.match(text, NEVER_ASKED);
+    await refused(page, textDiffers('earlier approval'));
     assert.deepEqual((await log()).calls, []);
     assert.equal(await stored(page, RECORD), earlier);
   });

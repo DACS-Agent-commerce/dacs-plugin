@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { CHECK_STATUS } from '../helpers/approved-record.mjs';
 import { chromeSkipReason } from '../helpers/embedded-wallet-fixtures.mjs';
 import { openPortal, testBrowser } from '../helpers/portal-tp1.mjs';
 
@@ -50,9 +51,8 @@ test('a wallet on another network than the approval is not asked, and the text f
       const line = page.locator('#log .bad').last();
       await line.waitFor();
       const text = await line.innerText();
-      assert.ok(text.includes('The connected wallet cannot be matched to the network of the purchase you approved.'), text);
-      if (noted) assert.doesNotMatch(text, /Nothing/);
-      else assert.match(text, /Nothing was paid, and your wallet was not asked\./);
+      assert.ok(text.endsWith(` The connected wallet cannot be matched to the network of the purchase you approved. ${CHECK_STATUS}`), text);
+      assert.doesNotMatch(text, /Nothing/);
       assert.deepEqual(await page.evaluate(() => window.calls), action === approve ? ['sign'] : []);
       assert.equal(requests.some(({ url }) => url.endsWith('/handoff')), step === 'handoff');
     });

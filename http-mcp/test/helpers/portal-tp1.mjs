@@ -78,8 +78,8 @@ function recordWalletModule(source) {
 /**
  * Opens the portal assets with scripted route answers, or uses the listening bin for the page and profile.
  * `approval` saves the buyer's approval of the unchanged domain in the page's storage. `respond(step, value)` returns the
- * answer to one purchase request, or null to leave it unanswered. `changeOnAnswer` changes the wallet session's network
- * profile while its `step` is being answered.
+ * answer to one purchase request. `changeOnAnswer` changes the wallet session's network profile while its `step` is being
+ * answered.
  */
 export async function openPortal(t, browser, { bin, flow = 'purchase', status = 'approved', profile, domain, source, answer, removeCall,
   approval = status === 'approved', respond = (_step, value) => value, changeOnAnswer, token = 'example' } = {}) {
@@ -140,8 +140,7 @@ export async function openPortal(t, browser, { bin, flow = 'purchase', status = 
     const step = name.split('/').at(-1);
     const purchase = async (value) => {
       if (changeOnAnswer?.step === step) await page.evaluate((change) => { window.profileChange = change; }, changeOnAnswer.change);
-      const answered = respond(step, structuredClone(value));
-      return answered ? json(answered) : route.abort();
+      return json(respond(step, structuredClone(value)));
     };
     if (name.endsWith('/embedded-wallet/profile')) return bin ? route.continue() : json(profile ?? { writes: 'testnet-tp1', ...transport(origin) });
     if (name.endsWith('/tp1/authority')) return answer === 'abort' ? route.abort() : json(authority(answer));
