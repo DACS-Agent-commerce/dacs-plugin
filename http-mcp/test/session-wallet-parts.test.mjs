@@ -433,10 +433,11 @@ async function pendingLane(t) {
   };
   const a = await purchase('a'), b = await purchase('b');
   const held = gate(), reached = gate();
-  world.hooks.beforeWalletRequest = async () => { reached.release(); await held.promise; };
+  // Only A's request is held, so a request from B would go on and fail an assertion rather than wait.
+  world.hooks.beforeWalletRequest = async () => { world.hooks.beforeWalletRequest = undefined; reached.release(); await held.promise; };
   const anchoredA = a.bridge.anchor(a.input).then((value) => ({ value }), (error) => ({ error }));
   await reached.promise;
-  return { world, a, b, anchoredA, release: () => { world.hooks.beforeWalletRequest = undefined; held.release(); } };
+  return { world, a, b, anchoredA, release: () => held.release() };
 }
 
 test('a pending wallet request on one purchase fences another on the shared buyer lane through the session protocol', async (t) => {
@@ -791,6 +792,21 @@ test("a build that finishes late closes only the session it opened and leaves th
   const protocols = world.captured.protocols.length;
   await assert.rejects(purchases.prepare(args(second.wallet, 'again')), prepareRefused);
   assert.equal(world.captured.protocols.length, protocols, "the other wallet's session is reused");
+
+  // The other wallet's session is open first; the late build's wallet is unlinked while its protocol is being built.
+  const warm = await admittedSessionWorld(t);
+  const owner = await warm.linkBuyer(), spare = await warm.linkBuyer();
+  warm.h.app.db.prepare('UPDATE wallets SET account_id = ? WHERE address = ?').run(owner.accountId, spare.wallet);
+  const warmArgs = (wallet, key) => ({ ...warm.prepareArgs(owner, key), walletAddress: wallet });
+  await assert.rejects(warm.h.app.services.purchases.prepare(warmArgs(spare.wallet, 'open')), prepareRefused);
+  const [open] = warm.captured.sources;
+  warm.hooks.beforeProtocol = () => { warm.hooks.beforeProtocol = undefined; walletLink(warm, owner).unlink(); };
+  assert.equal((await warm.h.app.services.purchases.prepare(warmArgs(owner.wallet, 'late')).catch((error) => error))?.code, 'not_found');
+  assert.equal(await sourceClosed(open.sourceCapability), false, "the other wallet's source stays open");
+  assert.equal(await sourceClosed(warm.captured.sources[1].sourceCapability), true, 'the late build closed its own source');
+  const built = warm.captured.protocols.length;
+  await assert.rejects(warm.h.app.services.purchases.prepare(warmArgs(spare.wallet, 'again')), prepareRefused);
+  assert.equal(warm.captured.protocols.length, built, "the other wallet's session is reused");
 });
 
 test('a session whose protocol construction fails closes the source it built', async (t) => {
