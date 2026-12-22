@@ -32,7 +32,7 @@
 //    identity facts the SDK reads), then one deliberate approval of the exact
 //    content, then SDK sign, SDK confirm (node validation, nothing executed),
 //    then exactly one SDK broadcast. Once broadcast has started the result is
-//    success, broadcast_rejected or outcome_unknown, never retried here. A
+//    success or outcome_unknown, never retried here. A
 //    wallet result is not settlement, publication or identity proof: the
 //    server decides from its own chain readback.
 //  - A native DEM send shows its complete debit before approval (seller
@@ -1185,11 +1185,7 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
     }
     const status = res && typeof res === 'object' ? res.result : null;
     if (status === 200) return { hash, nonce, status: 'broadcast_accepted', ...(transport.devnetNative && res.writeProof?.disposition==='included' && res.writeProof.receipt?.hash===hash ? {writeProof:structuredClone(res.writeProof)} : {}), evidenceMode: transport.devnetNative ? DEVNET_NATIVE_EVIDENCE_MODE : TRANSPORT_EVIDENCE_MODE };
-    // The node's own JSON answer with a 4xx result. The SDK reports transport
-    // failures (including relay refusals) as result 500: unknown.
-    if (Number.isInteger(status) && status >= 400 && status < 500) {
-      throw Object.assign(new EmbeddedWalletError('broadcast_rejected', 'the node answered the broadcast with a refusal; check the status with the server before doing anything else'), { data: { hash, nonce } });
-    }
+    // Any other answer, also a refusal, comes after the node or a relay was given the transaction: only the chain settles it.
     throw broadcastUnknown(hash, nonce);
   }
 

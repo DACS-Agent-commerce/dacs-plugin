@@ -30,10 +30,10 @@ export function createSessionBoundary({ address, pin, readStopped, liveness, inn
     const records = rows.map(({ seq, kind, stage, passId }) => ({ seq, kind, ...(stage && { stage }), passId }));
     return { lane, identity: { operationId, pinVersion, approvalRevision }, hash, records };
   }
-  // The saved transaction whose broadcast started without a saved definite answer, or null.
+  // The saved transaction whose broadcast started and was not saved as accepted or withheld, or null.
   async function openBroadcast(lane) {
     const rows = await store.history(lane), last = rows.at(-1);
-    if (last?.kind !== 'broadcast-started' && (last?.kind !== 'broadcast-unknown' || last.cause?.code === 'broadcast_rejected')) return null;
+    if (!['broadcast-started', 'broadcast-unknown'].includes(last?.kind)) return null;
     const { hash, content } = JSON.parse(new TextDecoder().decode(rows[0].bytes));
     return { hash, nonce: content.nonce };
   }
