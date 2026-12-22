@@ -2,6 +2,11 @@
 import { purchaseApprovalChallengeText } from '@kynesyslabs/dacs-client';
 import { approvedPayment, createApprovedPayments } from '../../public/portal/approved-payment.mjs';
 
+/** What the page tells the buyer after the reason, each time it does not ask the wallet for a payment. */
+export const CHECK_STATUS = 'Your wallet was not asked for the payment this time. A payment for this purchase may already have been sent. Do not buy it again. '
+  + 'Check the purchase status in ChatGPT. Also look in your wallet\'s history for this payment; if it is there, keep its transaction hash. '
+  + 'Start a new purchase only if the purchase status tells you to.';
+
 /** Returns the text a wallet signs to approve these terms. */
 export function approvalMessage({ id, terms, termsHash, address }) {
   return purchaseApprovalChallengeText({ origin: 'http://127.0.0.1:8080', purpose: 'purchase-approval', address,

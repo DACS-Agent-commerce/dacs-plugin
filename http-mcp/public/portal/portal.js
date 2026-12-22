@@ -333,13 +333,21 @@ const NOTHING_SIGNED = new Set(['user_rejected', 'held_for_review']);
 
 const NO_APPROVAL = 'This browser has no record of the terms you approved, so the payment cannot be checked.';
 const OTHER_NETWORK = 'The connected wallet cannot be matched to the network of the purchase you approved.';
-const NEVER_ASKED = 'Nothing was paid, and your wallet was not asked. Cancel this purchase in ChatGPT. Once ChatGPT says it is cancelled, you can prepare it again.';
-const MAY_HAVE_ASKED = 'Your wallet was not asked this time. But a payment for this purchase may already have been sent. Do not buy it again. Look in your wallet\'s history and give the transaction hash to verify_deal in ChatGPT, or check the purchase status there. If ChatGPT says that no payment was sent, you can cancel this purchase there; it checks once more before it cancels.';
+const CHECK_STATUS = 'Your wallet was not asked for the payment this time. A payment for this purchase may already have been sent. Do not buy it again. Check the purchase status in ChatGPT. Also look in your wallet\'s history for this payment; if it is there, keep its transaction hash. Start a new purchase only if the purchase status tells you to.';
 // The statuses in which a purchase ends: no payment follows, so its approval record is removed.
 const ENDED = new Set(['settled_verified', 'payment_failed', 'payment_mismatch', 'expired', 'terms_changed', 'cancelled', 'superseded', 'agreement_rejected']);
 
+// Stops an attempt before the wallet is asked for the payment. This page cannot know whether another tab or an earlier
+// attempt already asked for one, so every refusal sends the buyer to the purchase status.
+function refuse(reason) {
+  const firstBrowser = reason === NO_APPROVAL ? ' You can also open this purchase in the browser where you approved it.' : '';
+  throw new Error(`${reason} ${CHECK_STATUS}${firstBrowser}`);
+}
+
 async function walletSend(tx, { kind = 'payment', effect } = {}) {
-  if (kind === 'payment') matchApproved(approvedPayments.read(effect?.operationId), tx, address);
+  if (kind === 'payment') {
+    try { matchApproved(approvedPayments.read(effect?.operationId), tx, address); } catch (error) { refuse(error.message); }
+  }
   const request = { method: 'sendTransaction', params: [tx] };
   if (effect && walletSource === 'embedded' && provider.isDacsEmbeddedWallet === true) request.effect = effect;
   const id = effect?.operationId, nonce = tx.content?.nonce;
@@ -599,14 +607,6 @@ async function purchaseFlow(id) {
   const needBoundWallet = (t) => {
     if (address !== t.buyer.wallet) throw new Error('connect the wallet bound to this purchase');
   };
-  // The purchase as the server gave it just before the current attempt to pay; null when it could not be read.
-  let before = null;
-  // Stops an attempt before the wallet is asked. Only a purchase for which no payment request can have gone out is called unpaid.
-  function refuse(reason) {
-    const asked = paymentNotes.read(id) !== null || Boolean(before?.evidence?.reportedTxHash) || !['awaiting_approval', 'approved'].includes(before?.status);
-    const elsewhere = reason === NO_APPROVAL ? ' Or open the purchase in the browser where you approved it.' : '';
-    throw new Error(`${reason} ${asked ? MAY_HAVE_ASKED : NEVER_ASKED + elsewhere}`);
-  }
   // The saved approval of this purchase, for a wallet session on the approved network.
   function approvedRecord() {
     const record = approvedPayments.read(id);
@@ -866,7 +866,6 @@ async function purchaseFlow(id) {
         }
         // The server's re-checks passed; only a wallet on the bound network signs.
         needPaymentNetwork(t);
-        before = view;
         let approved;
         try { approved = newApproval(t, view.termsHash, challenge.message); } catch (error) { refuse(error.message); }
         log('Sign the exact purchase terms in your wallet.');
@@ -895,9 +894,7 @@ async function purchaseFlow(id) {
     } else if (view.status === 'approved' || view.status === 'payment_handoff') {
       nodes.push(action(simLabel('Send payment from wallet'), async () => {
         needWallet({ writes: 'payment' });
-        // Another tab may have moved the purchase since this page was drawn. A handoff gives a native payment out only
-        // once, so the approval and the wallet's network are checked before it.
-        before = await api(`/portal/api/purchase/${id}/view`, { token }).catch(() => null);
+        // A handoff gives a native payment out only once, so the approval and the wallet's network are checked before it.
         try { approvedRecord(); } catch (error) { refuse(error.message); }
         const next = await api(`/portal/api/purchase/${id}/handoff`, { token });
         provider.setRelayAccess?.(next.relayAccess?.capability);
@@ -944,7 +941,7 @@ async function purchaseFlow(id) {
       matchTerms(record, view.terms);
       matchApproved(record, view.payload, address);
     } catch (error) {
-      render(view);
+      try { render(view); } catch { /* An answer without terms cannot be drawn. The refusal is still shown. */ }
       refuse(error.message);
     }
     log('Confirm the transfer in your wallet.');

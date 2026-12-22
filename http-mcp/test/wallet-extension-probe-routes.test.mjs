@@ -35,7 +35,7 @@ const legacy = {
   // The embedded wallet opens only after a readable, recognized profile answer and can be chosen again after a failure.
   // A payment that may have been sent is noted in the browser and shown as a warning in place of the payment actions.
   // Each payment is compared with the purchase the buyer approved before the wallet is asked.
-  'portal.js': 'd37492b83a2c17eb83eec395cf93d73f29a5ec141f020e265aea5ef4e1edf61c',
+  'portal.js': 'ceb1744dd6a688bfeb512afe046b91a53ac41b7c248071b101dfbfb4587cb6df',
   'portal.css': '89a42fa639c0cdd45a5fdd51ec33a4a9fcb218f2017e8528615c263687d3cb49',
 };
 

@@ -64,10 +64,6 @@ export function autoAdvancePortalSource(source){
   edit("    if (view.status === 'agreement_pending') {", "    if(purchaseAuto.readbackOnly(view)){\n      nodes.push(el('p',{},purchaseAuto.signatureAsked(view)?'This tab already asked your wallet for this signature. It will not be requested again; checking whether it was recorded.':'Checking payment readback. No approval or transfer will be repeated.'),view.verification?.outcome==='hash_required'?el('p',{},'Use your wallet history and verify_deal to supply the transaction hash. Recovery remains readback-only.'):null,recheckAction());\n    } else if (view.status === 'agreement_pending') {");
   edit("if (!ev.protocol?.notSaved && (!agreementOnly || ['identity', 'agreement-signing'].includes(ev.protocol.stage)))", "if (!ev.protocol?.notSaved && view.autoAdvance?.requiresSignature===true)");
   edit("ev.protocol?.stage === 'awaiting-countersignature' && !ev.protocol.notSaved && !ev.protocol.bundle?.counterSigned ? action", "purchaseAuto.signatureAsked(view) ? el('p',{},'This tab already asked your wallet to counter-sign. It will not be requested again; checking whether it was recorded.') : ev.protocol?.stage === 'awaiting-countersignature' && !ev.protocol.notSaved && !ev.protocol.bundle?.counterSigned && view.autoAdvance?.requiresSignature!==false ? action");
-  // A payment this tab already asked for counts as one that may have been sent, and a purchase state read that ends after
-  // teardown leads to no handoff.
-  edit("paymentNotes.read(id) !== null ||", "$& purchaseAuto.asked('payment') ||");
-  edit("        before = await api(`/portal/api/purchase/${id}/view`, { token }).catch(() => null);", "$&\n        purchaseAuto.live();");
   const pollStart=purchase.indexOf('  async function recheckUntilSettled() {'),pollEnd=purchase.indexOf('  const recheckAction =',pollStart);
   if(pollStart<0||pollEnd<pollStart)throw new Error('portal recheck helper drift');
   // A check that ends after teardown, or finds the page closed, renders

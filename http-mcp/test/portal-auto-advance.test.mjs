@@ -7,6 +7,7 @@ import {autoAdvancePortalPage,autoAdvancePortalSource} from '../src/portal/auto-
 import {createPurchaseAutoAdvance,createPurchaseWalletIdle,purchasePhase} from '../src/portal/purchase-auto-advance.mjs';
 import {mountEmbeddedWallet} from '../public/portal/embedded-wallet/ui.mjs';
 import {Node,fakeDocument,fakeClock,flush} from './helpers/portal-auto-dom.mjs';
+import {CHECK_STATUS} from './helpers/approved-record.mjs';
 import {portalHarness,tabStorage} from './helpers/portal-auto-harness.mjs';
 
 const pending=(stage='agreement-anchored',status='agreement_pending')=>({status,autoAdvance:{requiresSignature:false},evidence:{protocol:{stage}}});
@@ -592,7 +593,7 @@ test('a matching payment is sent once and reported, and a different one is not, 
       await h.start();
       await clickAction(h);
       assert.deepEqual(methods(h), ['sign']);
-      assert.match(h.document.getElementById('log').text, /does not match the purchase you approved \(amount\)\. Nothing was paid/);
+      assert.ok(h.document.getElementById('log').text.endsWith(` The payment does not match the purchase you approved (amount). ${CHECK_STATUS}`), h.document.getElementById('log').text);
       assert.deepEqual([reportBodies(h), h.shared.notes(), h.storage.getItem('dacs:auto:TEST:payment')], [[], [], null]);
     });
   }
@@ -600,50 +601,62 @@ test('a matching payment is sent once and reported, and a different one is not, 
 
 test('every sender in the page compares, not only the buttons', async () => {
   const pinned = { domain: { mode: 'public-chain-read', network: 'TEST', chainIdentity: CHAIN }, profile: { profile: 'testnet-tp1', evidenceMode: 'testnet-tp1-pinned', network: 'TEST', chainIdentity: CHAIN, methods: ['sendTransaction'] } };
-  for (const [name, options, change, refusal] of [
+  for (const [name, options, change, field] of [
     ['matching', {}, () => {}, null],
-    ['another recipient', {}, (content) => { content.to = `0x${'9'.repeat(64)}`; }, /\(recipient\)/],
-    ['no approval in this browser', { approval: false }, () => {}, /\(approval record\)/],
+    ['another recipient', {}, (content) => { content.to = `0x${'9'.repeat(64)}`; }, 'recipient'],
+    ['no approval in this browser', { approval: false }, () => {}, 'approval record'],
   ]) {
     const h = portalHarness({ status: 'approved' }, approving(), { auto: false, ...pinned, ...options }), payload = h.payment();
     change(payload.content);
     const sent = vm.runInContext('walletSend', h.context)(payload, { effect: { operationId: 'TEST' } });
-    if (refusal) await assert.rejects(sent, refusal, name);
+    if (field) await assert.rejects(sent, { message: `The payment does not match the purchase you approved (${field}). ${CHECK_STATUS}` }, name);
     else assert.equal(await sent, HASH);
-    assert.equal(h.wallet.length, refusal ? 0 : 1, name);
-    assert.deepEqual(h.shared.notes(), refusal ? [] : ['dacs:payment:TEST'], name);
+    assert.equal(h.wallet.length, field ? 0 : 1, name);
+    assert.deepEqual(h.shared.notes(), field ? [] : ['dacs:payment:TEST'], name);
   }
 });
 
-test('a payment that this tab already asked for is never called unpaid', async () => {
-  for (const asked of [false, true]) {
-    const h = portalHarness({ status: 'approved' }, async (_path, _body, enrich) => ({ ok: true, data: { ...enrich({ status: 'payment_handoff' }), payload: {} } }));
-    await h.start();
-    if (asked) h.storage.setItem('dacs:auto:TEST:payment', 'asked');
-    await clickAction(h);
-    assert.equal(h.wallet.length, 0);
-    const log = h.document.getElementById('log').text;
-    assert.match(log, asked ? /\(currency\)\. Your wallet was not asked this time\. .*Do not buy it again\./ : /\(currency\)\. Nothing was paid/);
-    if (asked) assert.doesNotMatch(log, /Nothing was paid|prepare/);
-    h.destroy();
+test('every refusal shows the same message, word for word', async (t) => {
+  const approved = { status: 'approved' };
+  // Answers a handoff that `change` may alter.
+  const handing = (change) => async (_path, _body, enrich) => {
+    const view = { ...enrich({ status: 'payment_handoff' }), payload: enrich.payment() };
+    change(view);
+    return { ok: true, data: view };
+  };
+  const onOtherNetwork = ({ context: { fakeProvider } }) => {
+    const session = fakeProvider.writeProfile();
+    fakeProvider.writeProfile = () => ({ ...session, network: 'other' });
+  };
+  for (const [name, { initial = approved, answer = approving(), options = {}, prepare = () => {}, steps, refusal }] of Object.entries({
+    'the text to sign differs': { initial: ready(), answer: async () => ({ ok: true, data: { challengeId: 'TEST-challenge', message: 'TEST-message' } }), steps: ['view', 'challenge'],
+      refusal: `The text to sign does not match the terms shown (purchase). ${CHECK_STATUS}` },
+    'the payment after an approval differs': { initial: ready(), answer: approving((content) => { content.amount = '5'; }), steps: ['view', 'challenge', 'approve'],
+      refusal: `The payment does not match the purchase you approved (amount). ${CHECK_STATUS}` },
+    'the payment after a handoff differs': { answer: handing((view) => { view.payload.content.from = `0x${'9'.repeat(64)}`; }), steps: ['view', 'handoff'],
+      refusal: `The payment does not match the purchase you approved (payer). ${CHECK_STATUS}` },
+    'the answer has a payment and no terms': { answer: handing((view) => { delete view.terms; }), steps: ['view', 'handoff'],
+      refusal: `The payment does not match the purchase you approved (network). ${CHECK_STATUS}` },
+    'the wallet is on another network': { prepare: onOtherNetwork, steps: ['view'],
+      refusal: `The connected wallet cannot be matched to the network of the purchase you approved. ${CHECK_STATUS}` },
+    'the wallet changes its network while the handoff is answered': { answer: handing(() => {}), steps: ['view', 'handoff'],
+      prepare(h) { const { fetch } = h.context; h.context.fetch = (...request) => { onOtherNetwork(h); return fetch(...request); }; },
+      refusal: `The connected wallet cannot be matched to the network of the purchase you approved. ${CHECK_STATUS}` },
+    'this browser has no approval': { options: { approval: false }, steps: ['view'],
+      refusal: `This browser has no record of the terms you approved, so the payment cannot be checked. ${CHECK_STATUS} You can also open this purchase in the browser where you approved it.` },
+  })) for (const auto of [false, true]) {
+    await t.test(`${auto ? 'automatic' : 'ordinary'} page: ${name}`, async () => {
+      const h = portalHarness(initial, answer, { auto, ...options });
+      h.context.Date = class extends Date { toLocaleTimeString() { return 'TEST-time'; } };
+      await h.start();
+      prepare(h);
+      await clickAction(h);
+      assert.equal(h.document.getElementById('log').children.at(-1).text, `TEST-time ${refusal}`);
+      assert.deepEqual(h.requests.map((request) => request.path.split('/').at(-1)), steps);
+      assert.ok(!methods(h).includes('sendTransaction'));
+      assert.deepEqual([h.shared.notes(), h.storage.getItem('dacs:auto:TEST:payment')], [[], null]);
+    });
   }
-});
-
-test('a purchase state read that ends after pagehide asks for no handoff', async () => {
-  const h = portalHarness({ status: 'approved' }, async (_path, _body, enrich) => ({ ok: true, data: { ...enrich({ status: 'payment_handoff' }), payload: enrich.payment() } }));
-  await h.start();
-  const shown = h.document.getElementById('flow').text, record = h.shared.getItem(RECORD), { fetch } = h.context;
-  let release;
-  h.context.fetch = async (...request) => { await new Promise((resolve) => { release = resolve; }); return fetch(...request); };
-  const action = clickAction(h);
-  await flush();
-  assert.ok(release, 'the button reads the purchase state first');
-  h.destroy();
-  release();
-  await action;
-  assert.ok(!h.requests.some((r) => r.path.endsWith('/handoff')));
-  assert.equal(h.wallet.length, 0);
-  assert.deepEqual([h.document.getElementById('flow').text, h.document.getElementById('log').text, h.shared.getItem(RECORD)], [shown, '', record]);
 });
 
 test('an approval whose answer was lost is given again after a reload and pays once', async () => {
