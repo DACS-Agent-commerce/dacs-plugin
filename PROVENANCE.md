@@ -814,7 +814,7 @@ Files: 818 (verbatim 482, edited 239, changed here 18, added 79).
 | `stdio-mcp/skills/demos-safe-flow/SKILL.md` | `0f73a1740f64355ed641c0713465207c2279599c` | verbatim |
 | `stdio-mcp/src/amount.ts` | `85820ceb4cd07d5908d3f19ea3174cd1dbbe42c5` | verbatim |
 | `stdio-mcp/src/approval.ts` | `9a37e218785429f7ca053d9c712545f17981575d` | verbatim |
-| `stdio-mcp/src/chain.ts` | `20b5978b4656b35e604d508c1cbfa52a2cfe381c` | edited: comment no longer points to a document that is not carried; then changed here: each broadcast poll gives its status read and execution read one 10-second window, never later than the outer wait, and the execution read goes through `execution_read.ts` |
+| `stdio-mcp/src/chain.ts` | `d1873c7b6aede4cbbbd5ca60797e5c2cc6e847be` | edited: comment no longer points to a document that is not carried; then changed here: each broadcast poll gives its status read and execution read one 10-second window, never later than the outer wait, and the execution read goes through `execution_read.ts`; a transaction lookup keeps the node's own error reply, and one that throws is an error, not "not found" |
 | `stdio-mcp/src/config.ts` | `19daa6098ca649b93edc6c48a0507285ffcf7b49` | edited: no built-in RPC or faucet host (reserved .invalid placeholders); testnet host list empty (testnet writes are refused); refusal message names no opt-in; behaviour change: testnet writes off a known testnet RPC are refused even with the mainnet opt-in |
 | `stdio-mcp/src/confirm-text.ts` | `2455d73648c54fb36a56b1f062cada9d21d051db` | verbatim |
 | `stdio-mcp/src/confirm.ts` | `7c44f6252cb80892e651b12530f21114436a4e5f` | verbatim |
