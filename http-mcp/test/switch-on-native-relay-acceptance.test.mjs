@@ -211,7 +211,7 @@ test('preparing an Agreement purchase refuses before any wallet bridge is built 
   const { walletAgreement } = options.dacsProtocol;
   assert.equal(walletAgreement.sourceCapability, null);
   assert.equal(walletAgreement.journal, null);
-  // The client's own hold: with no source the offline Agreement mode is unavailable, so prepareTerms refuses before bridgeFor.
+  // With no source the offline Agreement mode is unavailable, so prepareTerms refuses before bridgeFor.
   assert.equal(protocol.supportsMode(OFFLINE_AGREEMENT_MODE), false);
   // The shipped selector answers no wallet context and builds nothing.
   assert.throws(() => walletAgreement.bridgeFor(operation('op_a', { wallet: user.wallet.address })),

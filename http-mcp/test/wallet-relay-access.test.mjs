@@ -12,7 +12,7 @@ import { pathToFileURL } from 'node:url';
 import { openDatabase } from '../src/store/database.mjs';
 import { RELAY_LIVE_LIMIT, RELAY_PHASES, RelayAccessError, createRelayAccess } from '../src/wallet/relay-access.mjs';
 import { databaseRows } from './helpers/database-rows.mjs';
-import { assertForwarded, BINDING_PATH, BUYER, HOUR, OTHER_WALLET, RPC_PATH, START, TX_HASH, nodeRead, openHeldTransport, readback, release, seedPurchase, startRelay, testClock } from './helpers/relay-world.mjs';
+import { assertForwarded, BINDING_PATH, BUYER, HOUR, OTHER_WALLET, RPC_PATH, START, TX_HASH, nodeRead, openHeldTransport, readback, release, leasedRelease, seedPurchase, startRelay, testClock } from './helpers/relay-world.mjs';
 import { purchaseOperation, purchaseService, startPortal } from './helpers/portal-world.mjs';
 
 let held;
@@ -59,6 +59,7 @@ test("a relay call carrying a live capability for the purchase's bound wallet is
   const capability = w.mint();
   await assertForwarded(held, w.relay, capability, BINDING_PATH, readback());
   await assertForwarded(held, w.relay, capability, BINDING_PATH, release());
+  await assertForwarded(held, w.relay, capability, BINDING_PATH, leasedRelease());
   await assertForwarded(held, w.relay, capability, RPC_PATH, nodeRead);
   assert.equal(w.nodeRequestsSent(), 1);
 });
@@ -93,6 +94,7 @@ test('a capability past its handoff expiry is refused, and readback with it answ
   await assertForwarded(held, w.relay, capability, BINDING_PATH, readback());
   // Releasing a lease never signs or resends, so it still reaches the transport.
   await assertForwarded(held, w.relay, capability, BINDING_PATH, release());
+  await assertForwarded(held, w.relay, capability, BINDING_PATH, leasedRelease());
   assert.throws(() => w.mint(), RelayAccessError, 'a handoff past its expiry gets no capability');
   assert.equal(w.nodeRequestsSent(), 0);
 });
