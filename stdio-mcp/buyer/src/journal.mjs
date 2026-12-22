@@ -297,14 +297,19 @@ export function createPurchaseJournal({keystorePath, fsImpl = nodeFs}) {
     if (holding(p.lock)) throw journalError('journal_update_not_locked');
     return withWalletLock(fs, p.lock, async () => {
       if (uncertain) throw journalError(UNCERTAIN);
-      const next = readDocument(p), {revision} = next, held = heldEntry(next);
-      if (expectedRevision === null || revision !== expectedRevision) throw journalError('purchase_journal_conflict');
-      if (await mutator(next) !== undefined) throw journalError('purchase_journal_write_refused');
-      try { checkCandidate(next, revision, held); } catch (error) { throw error.code === INVALID ? journalError('purchase_journal_write_refused', error) : error; }
-      next.revision = revision + 1;
-      commit(p, next);
-      return remember(next);
+      const next = readDocument(p);
+      if (expectedRevision === null || next.revision !== expectedRevision) throw journalError('purchase_journal_conflict');
+      return remember(await change(p, next, mutator));
     });
+  }
+  /** What an update does to its private copy: mutate it, refuse a bad result, raise the revision once, write durably. */
+  async function change(p, next, mutator) {
+    const {revision} = next, held = heldEntry(next);
+    if (await mutator(next) !== undefined) throw journalError('purchase_journal_write_refused');
+    try { checkCandidate(next, revision, held); } catch (error) { throw error.code === INVALID ? journalError('purchase_journal_write_refused', error) : error; }
+    next.revision = revision + 1;
+    commit(p, next);
+    return next;
   }
   async function withLock(fn) {
     const p = resolvePaths();
