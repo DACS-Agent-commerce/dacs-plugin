@@ -79,6 +79,7 @@ test('indeterminate wallet send and lost report recheck its hash; no second paym
   h.context.fakeProvider.request=async req=>{h.wallet.push(req);return{success:false,data:{hash:'a'.repeat(64)},error:{code:'outcome_unknown'}};};
   await h.start();const oldButton=h.document.getElementById('flow').querySelector('button[data-action]');await oldButton.fire('click');assert.equal(oldButton.disabled,true);const before=h.requests.length;await oldButton.fire('click');assert.equal(h.requests.length,before);await h.clock.advance(500);
   await oldButton.fire('click');assert.equal(h.wallet.length,1);assert.equal(h.wallet[0].method,'sendTransaction');assert.equal(h.requests.find(req=>req.path.endsWith('/auto/recheck')).body.txHash,'a'.repeat(64));
+  assert.equal(h.wallet[0].effect.operationId,'TEST');
   assert.doesNotMatch(h.document.getElementById('flow').text,/Approve exact terms|Send payment from wallet/);assert.doesNotMatch(h.document.getElementById('log').text,/TEST dropped HTTP/);h.destroy();
 });
 
