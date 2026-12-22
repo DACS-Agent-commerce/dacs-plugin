@@ -582,6 +582,7 @@ test("Invalid inputs, duplicate steps and missing or expired owners grant no aut
   const lane = createReservationLane({...w, ...hooks});
   for (const name of ['clock', ...Object.keys(hooks)])
     for (const bad of [false, null, undefined]) assert.throws(() => createReservationLane({...w, [name]: bad}), invalid);
+  for (const bad of [false, null, undefined, {}]) assert.throws(() => createReservationLane({...w, readUnsentStart: bad}), invalid);
   const noOwner = async owner => {
     await assert.rejects(lane.reserveForPurchase(owner, order), ownerRequired);
     await assert.rejects(lane.rolloverIfDue(owner, move), ownerRequired);
