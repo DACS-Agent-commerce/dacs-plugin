@@ -76,13 +76,13 @@ function encode(value, limit = MAX_SIGN_BYTES) {
 
 const pin = shape({listingId: text(128), version: positive, contentHash: hex});
 const shared = {operationId: text(128), seller: text(256), listingPin: pin, jobId: text(128), expiresAt: uint};
-const parties = {buyer: text(256), purchaseId: isPurchaseOperationId, address: text(256), ...shared};
+const purchase = {buyer: text(256), purchaseId: isPurchaseOperationId, address: text(256), ...shared};
 const terms = {priceOs: os, payee: text(256)};
 const agreement = shape({...terms, rail: text(64), deadlineAt: uint,
   parties: list => Array.isArray(list) && list.length >= 2 && list.length <= 8 && list.every(object)});
 const bindingShapes = {
-  1: shape({...parties, agreement}),
-  2: shape({...parties, ...terms, challenge: object, feeCeilingOs: os}),
+  1: shape({...purchase, agreement}),
+  2: shape({...purchase, ...terms, challenge: object, feeCeilingOs: os}),
 };
 const roundNumber = n => positive(n) && n <= MAX_REAPPROVAL_ROUNDS;
 const renewal = shape({...shared, round: roundNumber, sessionPublicKey: hex, messageSha256: hex});
@@ -125,7 +125,7 @@ const materials = {
   'identity-presentation': {bundleSession: object, challenge: object},
   'agreement-signature': {plan: object},
   'approval-proof': {challengeFields: object},
-  'anchor-create': {feeCeilingOs: os, createPreimage: op => object(op) && object(op.data) && !!encode(op.data, MAX_CREATE_DATA_BYTES)},
+  'anchor-create': {feeCeilingOs: os, createPreimage: op => object(op) && object(op.data)},
   payment: {feeCeilingOs: os, transactionSummary: shape({from: text(256), to: text(256), amountOs: os,
     network: text(256), networkBinding: object})},
 };
@@ -147,7 +147,8 @@ const callback = shape({method: m => m === 'sendTransaction', address: text(256)
 const normalizedAddress = value => value.toLowerCase().replace(/^0x/, '');
 const sameAddress = (a, b) => string(a) && string(b) && normalizedAddress(a) === normalizedAddress(b);
 const amountOs = value => positive(value) ? String(BigInt(value) * OS_PER_DEM) : value;
-const unsigned = shape({content: object, signature: s => s === null, hash: h => h === '', status: s => s === '', blockNumber: b => b === null});
+const unsigned = shape({content: object, signature: s => s === null, hash: h => h === '',
+  status: s => s === '', blockNumber: b => b === null});
 const envelope = {kind: k => k === 'devnet-agreement-storage-create', network: text(256), owner: text(256),
   artifactKind: k => k === 'Agreement', jobId: text(128), logicalAddress: text(256), contentHash: hex, envelopeHash: hex};
 const create = shape({...envelope, profile: p => p === 'devnet-agreement', transaction: unsigned});
@@ -174,6 +175,7 @@ function checkPaid(kind, preview, material, original) {
       [tx.amount, op.args[1]].every(amount => amountOs(amount) === summary.amountOs) &&
       matches(summary, details, ['amountOs', 'network', 'networkBinding']));
   } else {
+    encode(material.createPreimage.data, MAX_CREATE_DATA_BYTES);
     requireValid(tx.type === 'storageProgram' && op.operation === 'CREATE_STORAGE_PROGRAM' &&
       canonicalize(op) === canonicalize(material.createPreimage) && tx.timestamp === details.timestamp &&
       matches(input, details, Object.keys(envelope)));
@@ -277,11 +279,14 @@ function readSlot(slot, intent, records, bindings) {
   else requireValid((!round || round === record.round) && bindingHash === record.bindingHash);
   const hashes = {version, closed, bindingHash, requestHash, materialHashes};
   requireValid(shape(mapValues(materials[kind], () => hex))(materialHashes));
-  const state = Object.hasOwn(intent, 'writeState') ? intent.writeState : 'issued';
+  const hasState = Object.hasOwn(intent, 'writeState');
+  // A missing open state cannot prove that the wallet was never called.
+  const state = hasState ? intent.writeState : 'issued';
   if (paid) {
+    requireValid(!closed || hasState);
     requireValid(hex(intent.originalRequestHash) && (state === 'approved' || (!replaced && state === 'issued')));
     hashes.originalRequestHash = intent.originalRequestHash;
-    if (Object.hasOwn(intent, 'writeState')) hashes.writeState = state;
+    if (hasState) hashes.writeState = state;
   }
   if (closed) {
     requireValid(canonicalize(intent) === canonicalize(hashes));
@@ -312,12 +317,15 @@ function inspectSection(section, selector) {
       const bindings = readBindings(id, records);
       const slots = Object.hasOwn(useIntents, id) ? useIntents[id] : {};
       requireValid(object(slots));
+      let requestedSlot;
+      if (selector?.purchaseId === id && [1, 2, 'R'].includes(selector.approval) &&
+          APPROVAL_KINDS[selector.approval].includes(selector.kind)) {
+        const owner = selector.approval === 'R' ? `R${bindings.R?.round}` : selector.approval;
+        requestedSlot = `${owner}:${selector.kind}`;
+      }
       for (const [slot, intent] of Object.entries(slots)) {
         const decoded = readSlot(slot, intent, records, bindings);
-        if (selector?.purchaseId === id && [1, 2, 'R'].includes(selector.approval) && string(selector.kind)) {
-          const owner = selector.approval === 'R' ? `R${bindings.R?.round}` : selector.approval;
-          if (slot === `${owner}:${selector.kind}`) result = decoded;
-        }
+        if (slot === requestedSlot) result = decoded;
       }
     }
     return result;

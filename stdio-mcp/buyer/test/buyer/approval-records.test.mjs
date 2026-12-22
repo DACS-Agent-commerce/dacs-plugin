@@ -15,6 +15,7 @@ const priceOs = '1000000000';
 const feeCeilingOs = '18000000000';
 const timestamp = 1_700_000_000_000;
 const paidKinds = ['anchor-create', 'payment'];
+const replacedSlot = (slot, index) => slot + '#' + index;
 const refusal = code => ({code, message: code});
 const badBinding = refusal('approval_binding_invalid');
 const badMaterial = refusal('approval_material_invalid');
@@ -300,7 +301,9 @@ async function renewalSection(round, change = () => {}) {
   assertFrozen(renewal);
   const body = {version: 1, ...binding};
   assert.deepEqual(renewal, {...body, bindingHash: sha256Hex(canonicalize(body)), closed: false});
-  const section = sectionOf(messageCase());
+  const first = messageCase();
+  first.binding = approvalBinding({approval: 1, binding: first.binding});
+  const section = sectionOf(first);
   section.approvals[purchaseId].R = renewal;
   const {slot, ...fields} = keptRequest({slot: `R${round}:delegation`, request, material: {payload, bindingDigests}});
   section.useIntents[purchaseId] = {[slot]: {version: 1, closed: false, bindingHash: renewal.bindingHash, ...fields}};
@@ -454,9 +457,12 @@ test('the write state of a paid slot is read strictly and a missing state counts
       rejectsSection(section, approval, kind);
       delete slots[slot][key];
     }
-    slots[slot + '#1'] = closedSlot(open);
+    slots[replacedSlot(slot, 1)] = closedSlot(open);
     rejectsSection(section, approval, kind);
-    delete slots[slot + '#1'];
+    delete slots[replacedSlot(slot, 1)];
+    delete slots[slot].writeState;
+    rejectsSection(section, approval, kind);
+    slots[slot].writeState = 'issued';
     delete slots[slot].originalRequestHash;
     rejectsSection(section, approval, kind);
   }
@@ -490,7 +496,7 @@ test('the section validator refuses every bound and shape it states', async () =
   const last = slots['R256:delegation'];
   slots['R1:delegation'] = {...closedSlot(last), bindingHash: 'f'.repeat(64)};
   validateApprovalSection(section);
-  for (const slot of ['R0:delegation', 'R01:delegation', 'R257:delegation', 'R1:delegation#1', 'R2:delegation']) {
+  for (const slot of ['R0:delegation', 'R01:delegation', 'R257:delegation', replacedSlot('R1:delegation', 1), 'R2:delegation']) {
     slots[slot] = slot === 'R2:delegation' ? last : closedSlot(last);
     rejectsSection(section, 'R', 'delegation');
     delete slots[slot];
@@ -523,14 +529,14 @@ test('the section validator refuses every bound and shape it states', async () =
     assert.deepEqual(readKeptRequest(valid, {purchaseId, approval, kind}).request.content, request.content);
     const entries = valid.useIntents[purchaseId];
     for (const suffix of ['1', '9999', '0', '01', '10000']) {
-      entries[slot + '#' + suffix] = closedSlot(entries[slot]);
+      entries[replacedSlot(slot, suffix)] = closedSlot(entries[slot]);
       if (['1', '9999'].includes(suffix)) validateApprovalSection(valid);
       else rejectsSection(valid, approval, kind);
-      delete entries[slot + '#' + suffix];
+      delete entries[replacedSlot(slot, suffix)];
     }
-    entries[slot + '#1'] = entries[slot];
+    entries[replacedSlot(slot, 1)] = entries[slot];
     rejectsSection(valid, approval, kind);
-    delete entries[slot + '#1'];
+    delete entries[replacedSlot(slot, 1)];
     Object.assign(valid.approvals[purchaseId][approval], {closed: true, closedRevision: 1});
     rejectsSection(valid, approval, kind);
     const envelope = {...example, request: originalRequest};
