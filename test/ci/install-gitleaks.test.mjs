@@ -186,6 +186,8 @@ test('by default the installer waits exactly its first retry delay, then tries o
   assert.ok(retry, 'the installer scheduled a retry after the 503');
   assert.equal(retry.delay, DOWNLOAD_RETRY_DELAYS_MS[0]);
   t.mock.timers.tick(retry.delay - 1);
+  // One event-loop turn, so an attempt that did not wait for the timer is seen here. A correct installer cannot move on in it.
+  await new Promise((resolve) => { setImmediate(resolve); });
   assert.equal(retry.fire.mock.callCount(), 0);
   assert.equal(calls.length, 1, 'no second attempt before the first delay has passed');
   t.mock.timers.tick(1);
