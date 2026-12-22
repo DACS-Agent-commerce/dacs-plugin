@@ -131,7 +131,7 @@ async function approvedPurchase({ user, wallet }, price = '2') {
   const seller = createEphemeralWallet();
   const listingId = key('ewt');
   seedSellerListing(h, seller, { listingId, price });
-  const prepared = await tool(h, user, 'prepare_purchase', { listingId, version: 1, seller: seller.claim, idempotencyKey: key('buy'), walletAddress: wallet.address });
+  const prepared = await tool(h, user, 'prepare_purchase', { listingId, version: 1, seller: seller.claim, idempotencyKey: key('buy'), walletAddress: wallet.address, protocol: 'dacs-sr2-wallet-agreement' });
   assert.equal(prepared.status, 'awaiting_approval', JSON.stringify(prepared));
   const url = new URL(prepared.approvalUrl);
   const id = url.pathname.split('/').pop();
@@ -296,13 +296,13 @@ test('purchase: a node validation refusal is confirm_rejected and nothing is bro
   buyer.wallet.session.lock();
 });
 
-test('purchase: a refused broadcast is broadcast_rejected; a lost answer is outcome_unknown, never retried, and readback still settles it', { skip: SDK_BLOCKED }, async () => {
+test('purchase: a refused broadcast and a lost answer are outcome_unknown, never retried, and readback still settles it', { skip: SDK_BLOCKED }, async () => {
   const buyer = await buyerWithEmbedded();
   const p = await approvedPurchase(buyer);
   chain.faults.broadcastRefuse = true;
   let mark = chain.calls.length;
   const refused = await buyer.wallet.session.request({ method: 'sendTransaction', params: [p.payload] });
-  assert.equal(refused.error.code, 'broadcast_rejected');
+  assert.equal(refused.error.code, 'outcome_unknown');
   assert.match(refused.data.hash, /^[0-9a-f]{64}$/);
   assert.deepEqual(executes(mark), ['execute:confirmTx', 'execute:broadcastTx']);
   chain.faults.broadcastRefuse = false;

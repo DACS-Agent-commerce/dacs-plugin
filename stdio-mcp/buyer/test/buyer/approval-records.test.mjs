@@ -636,6 +636,7 @@ test('paid records compare the unsigned transaction with the preview and materia
         ({d}) => { d.from = payee; }, ({d}) => { d.to = address; }, ({d}) => { d.amountOs = '1'; },
         ({d}) => { d.network = 'other'; }, ({s}) => { s.networkBinding.pinVersion = 'other'; },
         ({s}) => { s.extra = 1; }, ({c, op}) => { c.amount = op.args[1] = '01000000000'; },
+        ({c, d}) => { d.timestamp = c.timestamp++; }, ({c, d}) => { d.timestamp = String(c.timestamp); }, ({d}) => { d.timestamp = null; },
       ] : [
         ({t}) => { t.profile = 'other'; }, ({t}) => { t.extra = true; }, ({c}) => { c.timestamp++; },
         ({op}) => { op.operation = 'other'; }, ({op}) => { op.data.jobId = 'other'; },
@@ -673,6 +674,9 @@ test('paid records compare the unsigned transaction with the preview and materia
     }
     const {slot, request, material} = example;
     assert.throws(() => keptRequest({slot, request, material}), badMaterial);
+    const dated = paidCase(kind);
+    dated.request.content.content.timestamp = timestamp;
+    validateApprovalSection(sectionOf(dated, keptRequest(inputOf(dated))));
   }
 });
 
@@ -716,6 +720,7 @@ test('reload checks canonical text, every digest and exact material keys before 
     slot => { slot.requestHash = 'a'.repeat(64); }, slot => { slot.originalRequestHash = 'a'.repeat(64); },
     slot => { slot.materialHashes.feeCeilingOs = 'a'.repeat(64); }, slot => { delete slot.materialHashes.transactionSummary; },
     slot => { slot.materialHashes.other = 'a'.repeat(64); }, slot => { slot.request += ' '; slot.requestHash = sha256Hex(slot.request); },
+    slot => { slot.originalRequest = slot.originalRequest.replace(`${timestamp}`, `${timestamp + 1}`); },
     slot => { slot.originalRequest = 'bad'; }, slot => { delete slot.originalRequest; }, slot => { delete slot.originalRequestHash; },
     slot => { slot.material.feeCeilingOs += ' '; slot.materialHashes.feeCeilingOs = sha256Hex(slot.material.feeCeilingOs); },
   ]) {
@@ -1036,6 +1041,7 @@ test('approval transitions are checked on every journal write path', async t => 
   const other = await journalCase(t);
   const released = await h.lock(async (owner, save) => {
     await other.lock(denied);
+    for (const transition of [1, undefined]) await h.refuses(() => h.journal.updateApprovals(owner, transition), transitionError);
     await h.refuses(() => save(null), transitionError);
     await h.refuses(() => h.journal.update(() => {}), refusal('journal_update_not_locked'));
     assert.deepEqual(Object.keys(h.journal.liveView()).sort(), ['moves', 'reservations', 'revision', 'settlementIntents']);
@@ -1329,6 +1335,7 @@ test('a stale unsigned approval gets a fresh preview and exactly one later write
     await h.update(bind(approval));
     await h.update(insert(example));
     assert.deepEqual(await h.update(world.replace(example)), {revision: 2, unchanged: true});
+    await h.refuses(() => h.update(s => replaceStaleIntent(s, {purchaseId, slot, kept: {...encode(example), extra: 1n}})), invalid);
     for (let i = 1; i <= rounds; i++) {
       world.advance();
       assert.throws(() => world.permit(example), {code: 'paid_approval_stale'});

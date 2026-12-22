@@ -25,6 +25,7 @@
     "src/approval-records.mjs",
     "src/chain-reader.mjs",
     "src/directory.mjs",
+    "src/engine.mjs",
     "src/fees.mjs",
     "src/guards.mjs",
     "src/journal.mjs",

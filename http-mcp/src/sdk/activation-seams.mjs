@@ -11,9 +11,11 @@
 import * as installedClient from '@kynesyslabs/dacs-client';
 import { OperationError } from '@kynesyslabs/dacs-client';
 
-// A missing part is named by where it lives: the recorder by its subpath's own name, evidence-recorder.
-const EVIDENCE_RECORDER = Object.freeze({ part: 'evidence-recorder', name: 'createPurchaseEvidenceRecorder', namespace: 'recorder' });
-const NAMED_PARTS = Object.freeze([EVIDENCE_RECORDER]);
+const NAMED_PARTS = Object.freeze([
+  { part: 'fee ceiling', name: 'PAID_WRITE_FEE_CEILING_OS', namespace: 'root', kind: 'decimal-string' },
+  { part: 'evidence-recorder', name: 'createPurchaseEvidenceRecorder', namespace: 'recorder', kind: 'function' },
+  { part: 'wallet bridge', name: 'createPurchaseWalletBridge', namespace: 'bridge', kind: 'function' },
+].map(Object.freeze));
 // The client's passive purchase reader has no fixed public name, so a refusal names its part alone.
 const PASSIVE_READER = Object.freeze({ part: 'P19' });
 // The client purchase service's passive readers, as its createPurchaseService documentation lists them, and its
@@ -23,19 +25,26 @@ export const PURCHASE_SERVICE_ACTIVE = Object.freeze(['prepare', 'issueApprovalC
   'reportWalletResult', 'cancel', 'agreementIdentity', 'agreementPlan', 'agreementSubmit', 'completionRequest', 'completionCountersign', 'protocolRecheck']);
 
 /**
- * Reads the named SDK purchase parts: root parts from `rootNamespace` (the
- * installed client by default) and the evidence recorder from
- * `recorderNamespace`, its subpath's namespace or null when the subpath is
- * absent. Returns a frozen `{ evidenceRecorderFactory, missing }`: the
- * evidence recorder factory or null, and the `{ part, name }` of each named
- * part that is not a function in its namespace.
+ * The root supplies the fee ceiling. Factories belong to their own subpaths.
+ * Config omits bridgeNamespace. The app supplies it, using null when the
+ * subpath is unavailable, so only the app checks the bridge.
  */
-export function readActivationSeams(rootNamespace = installedClient, { recorderNamespace = null } = {}) {
-  const namespaces = { root: rootNamespace, recorder: recorderNamespace ?? {} };
-  const present = ({ name, namespace }) => typeof namespaces[namespace][name] === 'function';
+export function readActivationSeams(rootNamespace = installedClient, { recorderNamespace = null, bridgeNamespace } = {}) {
+  const namespaces = { root: rootNamespace, recorder: recorderNamespace, bridge: bridgeNamespace };
+  const missing = [];
+  const found = {};
+  for (const { part, name, namespace, kind } of NAMED_PARTS) {
+    if (namespace === 'bridge' && bridgeNamespace === undefined) continue;
+    const value = namespaces[namespace]?.[name];
+    const valid = kind === 'decimal-string' ? typeof value === 'string' && /^[1-9][0-9]*$/.test(value) : typeof value === 'function';
+    if (valid) found[namespace] = value;
+    else missing.push(Object.freeze({ part, name }));
+  }
   return Object.freeze({
-    evidenceRecorderFactory: present(EVIDENCE_RECORDER) ? namespaces.recorder[EVIDENCE_RECORDER.name] : null,
-    missing: Object.freeze(NAMED_PARTS.filter((part) => !present(part)).map(({ part, name }) => Object.freeze({ part, name }))),
+    feeCeilingOs: found.root ?? null,
+    evidenceRecorderFactory: found.recorder ?? null,
+    walletBridgeFactory: found.bridge ?? null,
+    missing: Object.freeze(missing),
   });
 }
 
