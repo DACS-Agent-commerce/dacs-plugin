@@ -12,6 +12,7 @@ import { PURPOSES } from '../src/wallet/challenges.mjs';
 import { transaction } from '../src/store/database.mjs';
 import { deriveDispatchHistory } from '../public/portal/embedded-wallet/effect-records.mjs';
 import { createEphemeralWallet } from './fixtures/wallet.mjs';
+import { rethrowUnsignedSubmission } from './helpers/unsigned-submission.mjs';
 import { rethrowProtocolUnavailable, deliveryWorld, serveDelivery, signedClaim, installedProtocol, hashOf, SIGNED_HASH, signedHistory, HOUR } from './helpers/create-delivery-world.mjs';
 import { openHeldTransport, seedPurchase } from './helpers/relay-world.mjs';
 import { mountEvidence, seedNeverSigned } from './helpers/create-evidence-world.mjs';
@@ -157,13 +158,13 @@ test("a crash after the claim and before the wallet's answer leaves the delivery
 
 test("the wallet-request seam records the delivery and returns outcome_unknown at once, and Agreement submission through the installed client resolves to the queued pending operation and its delivery id while every challenge and claim call is withheld", async t => {
   const w = worldFor(t); const protocol = installedProtocol(w, held);
-  const operation = await clientAction(() => protocol.submitAgreement(w.load()));
+  const operation = await clientAction(() => protocol.submitAgreement(w.load()).catch(rethrowUnsignedSubmission));
   assert.equal(operation.state.protocol.stage, 'agreement-pending'); assert.ok(w.delivery.forOperation(operation.id));
 });
 
 test("after submission has resolved, the same delivery is claimed sequentially through the installed client, and a later explicit recheck reconciles it by readback with exactly one delivery", async t => {
   const w = worldFor(t), protocol = installedProtocol(w, held);
-  await clientAction(() => protocol.submitAgreement(w.load()));
+  await clientAction(() => protocol.submitAgreement(w.load()).catch(rethrowUnsignedSubmission));
   const post = await serveDelivery(t, w); const claimed = await post('claim', await signedClaim(post, w)); assert.ok(claimed.body.request);
   await protocol.recheck(w.load()); assert.equal(count(w), 1);
 });
@@ -360,7 +361,7 @@ test('a wallet without getPublicAccount or getWriteProfile fails construction wi
 test('a second buyer on one protocol object is refused by the client', async t => {
   const w = worldFor(t), protocol = installedProtocol(w, held), other = createEphemeralWallet();
   const operation = w.load(); operation.terms.buyer.wallet = other.address;
-  const result = await clientAction(() => protocol.submitAgreement(operation)); assert.equal(result.error?.code, 'wrong-writer'); assert.equal(count(w), 0);
+  const result = await clientAction(() => protocol.submitAgreement(operation).catch(rethrowUnsignedSubmission)); assert.equal(result.error?.code, 'wrong-writer'); assert.equal(count(w), 0);
 });
 
 test('a kill between the client handoff commit and the delivery commit leaves no delivery, reissues no handoff, and the purchase stays read-back-only', async t => {

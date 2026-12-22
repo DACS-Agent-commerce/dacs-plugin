@@ -244,6 +244,16 @@ test('after a successful startup binding, an authority reader naming the revisio
   assert.deepEqual(sellerOrigins(h, origins), []);
 });
 
+test("after a successful startup binding, the first chain identity on the SDK's refused list makes prepare_purchase reject profile_not_admitted with a coded cause, zero seller requests and unchanged rows", async t => {
+  const { h, node, user, origins, rows } = await boundSession(t);
+  node.chainIdentity = TP1_REFUSED_CHAIN_IDENTITIES[0];
+  const error = await clientRefusal(() => h.app.services.purchases.prepare({ ...prepareArgs(h, user), ...ABSENT_LISTING }));
+  assert.equal(error.code, 'profile_not_admitted');
+  assert.match(error.cause?.code, /^[a-z][a-z0-9_]+$/);
+  assert.deepEqual(sellerOrigins(h, origins), []);
+  assert.equal(databaseRows(h.app.db), rows);
+});
+
 test('after a successful startup binding, an authority reader that never answers makes prepare_purchase reject profile_not_admitted with cause code tp1_authority_timeout at 10,000 ms and zero action calls, and a late answer changes nothing', async (t) => {
   const { h, node, user, rows } = await boundSession(t);
   node.mode = 'gated';

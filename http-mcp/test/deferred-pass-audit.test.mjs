@@ -14,6 +14,7 @@ const frozen = readFileSync(new URL('./fixtures/' + frozenFile, import.meta.url)
 const read = path => JSON.parse(readFileSync(new URL(path, import.meta.url)));
 const baseline = JSON.parse(frozen).rows;
 const delivery = baseline.filter(row => row.card === 'P41d');
+const removed = [];
 const transitions = baseline.filter(row => row.file === 'test/agreement-create-evidence.test.mjs');
 const browser = baseline.filter(row => row.card === 'P42aa2b');
 const fail = { pass: 0, fail: 1, skip: 0, todo: 0, cancel: 0 };
@@ -32,6 +33,9 @@ function setup(t, { later = true } = {}) {
   const fixture = read('./fixtures/deferred-pass-allowlist.json');
   const log = read('./fixtures/deferred-pass-revisions.json');
   const registry = read('./expected-until-card.json');
+  const missing = fixture.rows.filter(row => delivery.some(item => same(item, row)) && !registry.some(item => same(item, row)));
+  assert.deepEqual(missing.map(identity), removed.map(identity));
+  registry.push(...missing.map(row => ({ ...row })));
   const added = log.revisions.find(entry => entry.stage === 't27w');
   if (!later && added) {
     for (const rows of [registry, fixture.rows, log.revisions]) {
@@ -325,6 +329,7 @@ test('a results file with extra keys, a repeated file line, a partial last line 
 
 test('the command audits the committed files, prints the state and exits 1 on a problem', t => {
   const w = setup(t);
+  w.remove(...removed);
   w.save();
   const run = (...args) => spawnSync(process.execPath, [script, ...args], { cwd: w.dir, encoding: 'utf8' });
   const path = w.paths.resultsPath, before = readFileSync(path);
@@ -333,7 +338,7 @@ test('the command audits the committed files, prints the state and exits 1 on a 
   assert.match(result.stdout, /\bA\b/);
   assert.equal(run(path).stdout, result.stdout);
   assert.deepEqual(readFileSync(path), before);
-  w.remove(delivery[0]);
+  delete w.lines.get(delivery[0].file).events[delivery[0].test];
   w.save();
   const bad = run(path);
   assert.equal(bad.status, 1);
