@@ -15,11 +15,13 @@
 //   full record table is approved.
 // Only the keys of JOURNAL_RECORD_SCHEMA are accepted, at any depth, so no key, mnemonic or other
 // secret can be stored under any name. An `issued` agreement anchor or payment may have left the
-// process, so that entry must be the one `active` holder until its outcome is reconciled.
+// process, so that entry must be the one `active` holder until its outcome is reconciled, and no update
+// may change or remove it.
 import * as nodeFs from 'node:fs';
 import {AsyncLocalStorage} from 'node:async_hooks';
 import {randomBytes} from 'node:crypto';
 import {dirname} from 'node:path';
+import {isDeepStrictEqual} from 'node:util';
 
 const JOURNAL_VERSION = 1;
 /** Writes that transmit; an entry holds only these two until the full record table is approved. */
@@ -51,7 +53,7 @@ const LEAVES = {
   writeState: v => WRITE_STATES.includes(v),
 };
 
-/** An Error whose message and `code` are the short code; values never enter it. */
+/** An Error whose message and `code` are the short code; no value from a document enters it or its cause. */
 function journalError(code, cause, details) {
   return Object.assign(new Error(code, cause === undefined ? undefined : {cause}), {code}, details);
 }
@@ -61,38 +63,74 @@ function deepFreeze(value) {
 }
 const plain = v => !!v && typeof v === 'object' && Object.getPrototypeOf(v) === Object.prototype;
 
-/** Checks a value against a schema node; unknown keys are refused before anything else at that level. */
+/**
+ * Whether a value has the shape of a schema node. A key the schema does not name throws
+ * purchase_journal_field_unknown with its path, at any depth and whatever else is wrong. An array index
+ * counts as a key, so the search goes no deeper than the schema.
+ */
+function matches(node, value, path) {
+  const isObject = value !== null && typeof value === 'object';
+  if (isObject && !node.each) {
+    const unknown = Object.keys(value).find(key => !Object.hasOwn(node.fields ?? {}, key));
+    if (unknown !== undefined) throw journalError('purchase_journal_field_unknown', undefined, {path: [...path, unknown].join('.')});
+  }
+  if (node.kind) return LEAVES[node.kind](value);
+  if (!isObject) return false;
+  const keys = Object.keys(node.each ? value : node.fields);
+  let valid = plain(value) && (!node.each || (keys.length <= MAX_RECORDS && keys.every(key => PURCHASE_ID.test(key))));
+  for (const key of keys) {
+    const child = node.each ?? node.fields[key];
+    // A fault does not end the loop, so an unknown key behind it is still named.
+    valid = Object.hasOwn(value, key) && matches(child, value[key], [...path, key]) && valid;
+    // Another version has its own schema, so this one does not judge the rest of that document.
+    if (child.kind === 'version' && !valid) return false;
+  }
+  return valid;
+}
 function checkNode(node, value, path) {
-  if (node.kind) { if (!LEAVES[node.kind](value)) throw journalError(INVALID); return; }
-  if (!plain(value)) throw journalError(INVALID);
-  if (node.each) {
-    const keys = Object.keys(value);
-    if (keys.length > MAX_RECORDS || !keys.every(key => PURCHASE_ID.test(key))) throw journalError(INVALID);
-    for (const key of keys) checkNode(node.each, value[key], [...path, key]);
-    return;
-  }
-  const unknown = Object.keys(value).find(key => !Object.hasOwn(node.fields, key));
-  if (unknown !== undefined) throw journalError('purchase_journal_field_unknown', undefined, {path: [...path, unknown].join('.')});
-  for (const [key, child] of Object.entries(node.fields)) {
-    if (!Object.hasOwn(value, key)) throw journalError(INVALID);
-    checkNode(child, value[key], [...path, key]);
-  }
+  if (!matches(node, value, path)) throw journalError(INVALID);
 }
 const holds = entry => TRANSMITTING_KEYS.some(key => HOLDING_STATES.includes(entry[key]));
 const holderOf = document => Object.keys(document.entries).filter(id => holds(document.entries[id]));
-
-/**
- * Validates a whole version-1 document and returns it.
- * Throws purchase_journal_field_unknown (with the key `path`) for a key outside JOURNAL_RECORD_SCHEMA,
- * purchase_journal_active_holder_invalid unless the one entry holding an outcome is `active`, and
- * purchase_journal_unreadable for any other shape error.
- */
-export function validateJournal(document) {
-  checkNode(JOURNAL_RECORD_SCHEMA, document, []);
+/** Checks that `active` names an entry, and that it names the one entry holding an outcome if there is one. */
+function checkActive(document) {
   if (document.active !== null && !Object.hasOwn(document.entries, document.active)) throw journalError(INVALID);
   const holders = holderOf(document);
   if (holders.length > 1 || (holders.length === 1 && document.active !== holders[0])) throw journalError('purchase_journal_active_holder_invalid');
+}
+
+/**
+ * Validates a whole version-1 document and returns it.
+ * Throws purchase_journal_field_unknown (with the key `path`) for a key outside JOURNAL_RECORD_SCHEMA at
+ * any depth, purchase_journal_active_holder_invalid unless the one entry holding an outcome is `active`,
+ * and purchase_journal_unreadable for any other shape error or another version.
+ */
+export function validateJournal(document) {
+  checkNode(JOURNAL_RECORD_SCHEMA, document, []);
+  checkActive(document);
   return document;
+}
+
+/** A copy of the entry holding an outcome, taken before a mutator edits the document in place, or null. */
+function heldEntry(document) {
+  const [id] = holderOf(document);
+  return id === undefined ? null : {id, entry: structuredClone(document.entries[id])};
+}
+/**
+ * Refuses an update that changed or removed the held entry. Its outcome may have left the process and an
+ * update brings no evidence of what became of it, so the entry stays as it was and checkActive keeps
+ * `active` on it. Nothing else decides whether such an entry may change: evidence from the outcome's own
+ * source belongs here.
+ */
+function requireHeldEntry(held, document) {
+  if (held && !isDeepStrictEqual(document.entries[held.id], held.entry)) throw journalError('purchase_journal_active_holder_invalid');
+}
+/** Checks what a mutator left while it still carries the revision it was read at, which must be able to rise by one. */
+function checkCandidate(document, revision, held) {
+  checkNode(JOURNAL_RECORD_SCHEMA, document, []);
+  if (document.revision !== revision || !LEAVES.revision(revision + 1)) throw journalError(INVALID);
+  requireHeldEntry(held, document);
+  checkActive(document);
 }
 
 function syncPath(fs, path) {
@@ -175,8 +213,11 @@ async function withWalletLock(fs, lockPath, fn) {
  * - read(): the current document.
  * - update(mutator): under the lock, rereads, refuses purchase_journal_conflict unless the revision
  *   equals the one this handle last read or committed, lets `mutator` edit a private copy in place
- *   (it must return nothing), validates, bumps the revision and writes durably. Calls on one handle
- *   run in turn, each mutator seeing the latest document.
+ *   (it must return nothing and leave `revision` alone), validates it, then bumps the revision and
+ *   writes durably. A result that changes or removes the entry with an `issued` write, or moves
+ *   `active` off it, refuses purchase_journal_active_holder_invalid; an unknown key refuses
+ *   purchase_journal_field_unknown; any other invalid result refuses purchase_journal_write_refused.
+ *   Calls on one handle run in turn, each mutator seeing the latest document.
  * - withLock(fn): runs fn under the wallet lock and resolves to its result.
  * Documents are returned deep-frozen. After purchase_journal_commit_uncertain the handle refuses
  * updates until a read has fsynced the journal and its directory and read the actual revision.
@@ -203,7 +244,8 @@ export function createPurchaseJournal({keystorePath, fsImpl = nodeFs}) {
     }
     if (!fs.existsSync(p.marker)) throw journalError(INVALID);
     let document;
-    try { document = JSON.parse(text); } catch (cause) { throw journalError(INVALID, cause); }
+    // The parser's error quotes the text it read, so it is not kept as the cause.
+    try { document = JSON.parse(text); } catch { throw journalError(INVALID); }
     validateJournal(document);
     // An uncertain handle gets here only after settle(), so that state ends with a validated read and not before.
     uncertain = false;
@@ -255,14 +297,11 @@ export function createPurchaseJournal({keystorePath, fsImpl = nodeFs}) {
     if (holding(p.lock)) throw journalError('journal_update_not_locked');
     return withWalletLock(fs, p.lock, async () => {
       if (uncertain) throw journalError(UNCERTAIN);
-      const next = readDocument(p);
-      if (expectedRevision === null || next.revision !== expectedRevision) throw journalError('purchase_journal_conflict');
-      const [holder] = holderOf(next);
+      const next = readDocument(p), {revision} = next, held = heldEntry(next);
+      if (expectedRevision === null || revision !== expectedRevision) throw journalError('purchase_journal_conflict');
       if (await mutator(next) !== undefined) throw journalError('purchase_journal_write_refused');
-      next.revision = expectedRevision + 1;
-      try { validateJournal(next); } catch (error) { throw error.code === INVALID ? journalError('purchase_journal_write_refused', error) : error; }
-      // Removing the holding entry would drop its unreconciled outcome along with it.
-      if (holder !== undefined && !Object.hasOwn(next.entries, holder)) throw journalError('purchase_journal_active_holder_invalid');
+      try { checkCandidate(next, revision, held); } catch (error) { throw error.code === INVALID ? journalError('purchase_journal_write_refused', error) : error; }
+      next.revision = revision + 1;
       commit(p, next);
       return remember(next);
     });
@@ -288,7 +327,9 @@ export function createPurchaseStore(journal) {
   async function savePurchase(id, record) {
     requireId(id);
     let copy;
-    try { copy = structuredClone(record); checkNode(PURCHASE_RECORD, copy, ['purchase']); } catch (cause) { throw journalError('purchase_record_refused', cause); }
+    // The clone error quotes the value it cannot copy, so it is not kept as the cause.
+    try { copy = structuredClone(record); } catch { throw journalError('purchase_record_refused'); }
+    try { checkNode(PURCHASE_RECORD, copy, ['purchase']); } catch (cause) { throw journalError('purchase_record_refused', cause); }
     await journal.read();
     const saved = await journal.update(document => {
       if (!Object.hasOwn(document.purchases, id) && Object.keys(document.purchases).length >= MAX_RECORDS) throw journalError('purchase_store_full');
