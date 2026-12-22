@@ -1,7 +1,7 @@
 import {isListing} from '@kynesyslabs/dacs/artifacts';
 import {canonicalize, canonicalizeDecimal, contentHash, listingAddress, sha256Hex} from '@kynesyslabs/dacs/canonical';
 import {canonicalDemosAgentPublicKey, sameCanonicalClaimIdentity} from '@kynesyslabs/dacs/identity';
-import {demToOs} from '../../dist/amount.js';
+import {demToOs} from '../dist/amount.js';
 import {CLAIM, LISTING_ID} from './directory.mjs';
 import {MAX_PRICE_OS} from './protocol-contract.mjs';
 import {PAYEE} from './payee.mjs';

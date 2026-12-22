@@ -119,8 +119,8 @@ function discovery(engine, { directory, verifier }) {
 
 async function stopPolicy(stateDir) {
   const { join } = await import('node:path');
-  const { markerPresent } = await import('../../dist/config.js');
-  const { killSwitchEngaged } = await import('../../dist/mandates.js');
+  const { markerPresent } = await import('../dist/config.js');
+  const { killSwitchEngaged } = await import('../dist/mandates.js');
   return () => {
     try {
       return killSwitchEngaged(stateDir) !== false || markerPresent(join(stateDir, 'STOP')) !== false;

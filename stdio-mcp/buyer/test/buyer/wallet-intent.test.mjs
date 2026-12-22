@@ -2,7 +2,7 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {canonicalize, contentHash, sha256Hex} from '@kynesyslabs/dacs/canonical';
-import {buildStorageProgramCreatePayload, storageFeeOs} from '../../../dist/storage_tx.js';
+import {buildStorageProgramCreatePayload, storageFeeOs} from '../../dist/storage_tx.js';
 import {makeIntent} from './wallet-worker.mjs';
 
 import {captureIntent, transportFor} from '../../src/wallet.mjs';

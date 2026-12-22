@@ -8,7 +8,7 @@ import {isBuiltin, syncBuiltinESMExports} from 'node:module';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import ts from 'typescript';
-import {SpendLedger} from '../../../dist/spend.js';
+import {SpendLedger} from '../../dist/spend.js';
 import {createPurchaseJournal} from '../../src/journal.mjs';
 
 const runtime = new URL('../../src/runtime.mjs', import.meta.url);
@@ -86,7 +86,7 @@ test('the built buyer package imports the production wallet seam without the pro
         continue;
       }
       assert.ok(['./journal.mjs', './approval-records.mjs', './payee.mjs', './purchase-record.mjs', './directory.mjs',
-        '../../dist/spend.js', '../../dist/amount.js', './amount.js'].includes(specifier), specifier);
+        '../dist/spend.js', '../dist/amount.js', './amount.js'].includes(specifier), specifier);
       inspect(new URL(specifier, url));
     }
   }
