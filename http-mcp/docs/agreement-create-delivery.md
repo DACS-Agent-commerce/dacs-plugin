@@ -55,7 +55,8 @@ requires its original `wallet-journal.sqlite` on startup.
 Schema version 3 requires the delivery tables and the signed relay grant's canonical
 confirmation hash column. The app refuses a different schema at startup with
 `purchase_state_schema_mismatch` and leaves the file unchanged. Keep it and check
-for an unfinished purchase before buying again. To start without it, use a new data directory.
+for an unfinished purchase before buying again. To start without it, this build
+needs a fresh data directory.
 
 ## Retirement
 
