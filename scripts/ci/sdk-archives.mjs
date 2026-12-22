@@ -70,5 +70,7 @@ await mkdir(work, { recursive: true });
 const restored = (await readdir(archives)).length > 0;
 if (!restored) await buildArchives();
 const { exitCode, report } = await checkSdkInput({ prepare: 'buyer', candidateDir: archives });
-await writeRecord(`${JSON.stringify({ archives: restored ? 'restored' : 'built', ...report }, null, 2)}\n`, 'sdk-input.stdout');
+// A restored cache is never packed again here, so a rerun alone cannot repair a wrong one.
+const next = restored && exitCode !== 0 ? { next: 'delete the stdio-sdk-archives cache entry, then run this job again' } : {};
+await writeRecord(`${JSON.stringify({ archives: restored ? 'restored' : 'built', ...next, ...report }, null, 2)}\n`, 'sdk-input.stdout');
 process.exitCode = exitCode;

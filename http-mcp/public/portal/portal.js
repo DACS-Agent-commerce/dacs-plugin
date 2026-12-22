@@ -176,13 +176,10 @@ function sameSourceBinding(a,b){
 }
 // The wallet validates the entire testnet announcement, including unexpected
 // fields. A malformed announcement must still select the testnet reader.
+// Only `writes: 'off'` opens a wallet without a transport. A failed read or an
+// answer this page does not recognize throws: an unpinned wallet still signs.
 async function embeddedTransport() {
-  let profile;
-  try {
-    profile = await api('/portal/api/embedded-wallet/profile');
-  } catch {
-    return undefined;
-  }
+  const profile = await api('/portal/api/embedded-wallet/profile');
   if (profile?.writes === 'testnet-tp1') {
     const { writes, ...transport } = profile;
     return transport.profile === writes ? transport : { profile: writes };
@@ -190,14 +187,9 @@ async function embeddedTransport() {
   if (profile?.testnet?.profile === 'held' && typeof profile.testnet.network === 'string' && profile.testnet.network) {
     return { profile: 'testnet-held', network: profile.testnet.network };
   }
-  if (profile?.writes !== 'simulated-loopback' || typeof profile.rpcUrl !== 'string') return undefined;
-  let rpc;
-  try {
-    rpc = new URL(profile.rpcUrl);
-  } catch {
-    return undefined;
-  }
-  if (rpc.origin !== location.origin) return undefined;
+  if (profile?.writes === 'off') return undefined;
+  const rpc = profile?.writes === 'simulated-loopback' && typeof profile.rpcUrl === 'string' ? new URL(profile.rpcUrl) : null;
+  if (rpc?.origin !== location.origin) throw new Error('The server’s embedded wallet settings were not recognized, so no wallet was opened.');
   return {
     profile: 'simulated-loopback',
     rpcUrl: rpc.href,
@@ -224,7 +216,8 @@ async function detectSimulatedProfile() {
 }
 
 async function useEmbeddedWallet() {
-  if (walletSource === 'embedded') return;
+  // Hidden while a wallet is opening or open; shown again after a failure.
+  if ($('embedded-choice').hidden) return;
   walletSource = 'embedded';
   forgetConnection();
   $('embedded-choice').hidden = true;
@@ -242,7 +235,11 @@ async function useEmbeddedWallet() {
     embedded = await openEmbeddedWallet($('embedded-wallet'), { onPublicState: onEmbeddedState, onProviderReady: onEmbeddedProvider, transactionTransport });
     await embedded.ready;
   } catch (error) {
-    walletState('embedded_unavailable', 'The experimental embedded wallet could not be loaded on this page.');
+    // The person may have gone back to the extension while this was loading.
+    if (walletSource === 'embedded') {
+      walletState('embedded_unavailable', 'The experimental embedded wallet could not be loaded on this page.');
+      $('embedded-choice').hidden = false;
+    }
     throw error;
   }
 }
