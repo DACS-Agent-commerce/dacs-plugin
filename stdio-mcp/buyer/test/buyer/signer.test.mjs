@@ -583,17 +583,25 @@ row('a guard request after close refuses wallet_closed', async t => {
   }
 });
 
-row('Approval 2 refuses any fee ceiling except the installed one, and any purchase that differs from Approval 1', async t => {
-  const w = await createWorld(t);
+row('Approval 2 records any fee limit up to the installed one exactly, and refuses every other limit and any purchase that differs from Approval 1', async t => {
+  const w = await createWorld(t), ceiling = BigInt(PAID_WRITE_FEE_CEILING_OS);
   await w.journal.withLock(async owner => {
     const {approval1, approval2} = makePurchase(), record = change => () => w.guard.recordApproval2(owner, {...approval2, ...change});
     await refuses(w, 'approval_binding_invalid', record({}));
     await w.guard.recordApproval1(owner, approval1);
-    const ceiling = BigInt(PAID_WRITE_FEE_CEILING_OS);
-    for (const change of [{feeCeilingOs: String(ceiling - 1n)}, {feeCeilingOs: String(ceiling + 1n)}, {feeCeilingOs: undefined}, {priceOs: '2'},
-      {payee: OTHER_PAYEE}, {seller: OTHER_CLAIM}, {buyer: OTHER_CLAIM}, {jobId: 'other'}, {operationId: 'other'}, {address: OTHER_PAYEE}])
-      await refuses(w, 'approval_binding_invalid', record(change));
+    await refuses(w, 'approval_binding_invalid', () => w.guard.recordApproval2(owner, without(approval2, ['feeCeilingOs'])));
+    for (const feeCeilingOs of [undefined, null, '', '0', '-1', '+1', '01', '1.0', ' 1', '1 ', 1, Number(ceiling), String(ceiling + 1n), '9'.repeat(39)])
+      await refuses(w, 'approval_binding_invalid', record({feeCeilingOs}));
+    for (const change of [{priceOs: '2'}, {payee: OTHER_PAYEE}, {seller: OTHER_CLAIM}, {buyer: OTHER_CLAIM}, {jobId: 'other'}, {operationId: 'other'},
+      {address: OTHER_PAYEE}]) await refuses(w, 'approval_binding_invalid', record(change));
     await record({})();
+    for (const feeCeilingOs of ['1', String(ceiling - 1n), String(ceiling)]) {
+      const {id, ...purchase} = makePurchase({feeCeilingOs});
+      await w.guard.recordApproval1(owner, purchase.approval1);
+      await w.guard.recordApproval2(owner, purchase.approval2);
+      const {approvals} = JSON.parse(fs.readFileSync(w.journalFile, 'utf8'));
+      assert.deepEqual(JSON.parse(approvals[id][2].binding), purchase.approval2);
+    }
   });
 });
 
@@ -1085,6 +1093,14 @@ const priced = parts => ({content}, {debit}) => {
   Object.assign(debit, {totalDem: String(total), totalOs: String(BigInt(total) * DEM)});
   content.purpose = content.purpose.replace(`Total debit ${totalDem} DEM`, `Total debit ${total} DEM`);
 };
+/** Raise one part of a shown debit, and its total with it, by one OS, the smallest amount there is. */
+const oneOsMore = name => ({content}, {debit}) => {
+  const {totalDem} = debit;
+  Object.assign(debit, {[name]: `${debit[name]}.000000001`, totalDem: `${totalDem}.000000001`, totalOs: String(BigInt(debit.totalOs) + 1n)});
+  content.purpose = content.purpose.replace(`Total debit ${totalDem} DEM`, `Total debit ${debit.totalDem} DEM`);
+};
+/** Name this fee limit in the record and in the preview. */
+const limitedTo = feeCeilingOs => (copy, details) => { details.feeCeilingOs = copy.material.feeCeilingOs = feeCeilingOs; };
 const paidCopy = {
   nonce: (shown, details) => { for (const place of [details, transactionOf(shown)]) place.nonce = 2; details.observedNonce = 2; },
   receiver(shown, details) {
@@ -1601,9 +1617,14 @@ row('the fee limit covers the transaction fee and not the price or the storage f
     for (const [name, value] of [['networkFeeDem', '2'], ['totalDem', '9'], ['totalOs', '1'], ['networkFeeDem', '1.0000000001'], ['networkFeeDem', '1e0'], ['totalOs', 3]])
       await refused(BAD_MATERIAL, (copy, {debit}) => { debit[name] = value; });
     if (kind === 'anchor-create') for (const storageFeeDem of ['0', '2']) await refused(BAD_MATERIAL, priced({storageFeeDem}));
-    const ceiling = String(BigInt(PAID_WRITE_FEE_CEILING_OS) - 1n);
-    await refused(BAD_MATERIAL, (copy, details) => { details.feeCeilingOs = copy.material.feeCeilingOs = ceiling; });
-    await refused(BAD_MATERIAL, (copy, details) => { details.feeCeilingOs = ceiling; });
+    // The record and the preview name one limit. A payment's is also the approved one, and none is above the installed one.
+    const ceiling = BigInt(PAID_WRITE_FEE_CEILING_OS);
+    for (const other of [ceiling - 1n, ceiling + 1n].map(String)) {
+      await refused(BAD_MATERIAL, (copy, details) => { details.feeCeilingOs = other; });
+      await refused(BAD_MATERIAL, copy => { copy.material.feeCeilingOs = other; });
+      if (kind === 'payment' || BigInt(other) > ceiling) await refused(BAD_MATERIAL, limitedTo(other));
+    }
+    for (const other of ['0', '01', '1.0', undefined, Number(ceiling)]) await refused(BAD_MATERIAL, limitedTo(other));
   });
   // One DEM of gas and seventeen for the network are exactly the limit. The price comes on top.
   const w = await createWorld(t);
@@ -1613,6 +1634,87 @@ row('the fee limit covers the transaction fee and not the price or the storage f
     assert.equal(run.shown.content.content.debit.totalDem, '19');
     await sendsOnce(w, run);
   });
+});
+
+const withLimit = limitOs => ({purchase: makePurchase({feeCeilingOs: String(limitOs)})});
+
+row('a payment and a CREATE with a lower fee limit are recorded with exactly that limit, and the wallet pass opened with it sends each once', async t => {
+  // The installed wallet counts the storage of a CREATE against its limit too, so this one needs a DEM more.
+  const limits = {'anchor-create': 3n * DEM, payment: 2n * DEM};
+  await everyPaid(t, async ({w, owner, purchase, kind, input}) => {
+    const run = await w.runPaid(owner, input), {content} = run.shown, {material} = savedSlots(w, input)[slotOf(input)], limitOs = String(limits[kind]);
+    assert.deepEqual([content.content.feeCeilingOs, JSON.parse(material.feeCeilingOs)], [limitOs, limitOs]);
+    assert.deepEqual((await w.guard.retained(input)).content, content);
+    await sendsOnce(w, run);
+    assert.equal(w.permits, 1);
+    // The day's reservation is still two full limits, two DEM of storage and the price of one.
+    assert.equal(w.ledger.spentToday(), 2n * BigInt(PAID_WRITE_FEE_CEILING_OS) + 3n * DEM);
+    const {entries} = JSON.parse(fs.readFileSync(w.journalFile, 'utf8'));
+    if (kind === 'payment') assert.equal(entries[purchase.id].feeCeilingOs, PAID_WRITE_FEE_CEILING_OS);
+  }, kind => withLimit(limits[kind]));
+});
+
+row('a payment whose fee limit is one unit below or above the one of Approval 2 is refused before the wallet, also as a fresh preview', async t => {
+  const limitOs = 5n * DEM, w = await createWorld(t);
+  await paidStep(w, 'payment', async ({owner, input}) => {
+    const others = [limitOs - 1n, limitOs + 1n, BigInt(PAID_WRITE_FEE_CEILING_OS)].map(String), refusesOthers = async (code, save) => {
+      for (const other of others) {
+        const shown = w.decide(await w.preview({...input, material: {...input.material, feeCeilingOs: other}}));
+        assert.equal(shown.content.content.feeCeilingOs, other);
+        await refuses(w, code, () => save(owner, shown));
+      }
+    };
+    await refusesOthers(BAD_MATERIAL, w.record);
+    assert.equal(savedMarks(w, input).slot, null);
+    await w.runPaid(owner, input, 'record');
+    w.node({height: 2});
+    await refusesOthers(SPENT, w.refresh);
+    const view = await w.preview(input), shown = w.decide(view);
+    await w.refresh(owner, shown);
+    const permit = await w.permit(view);
+    await w.claim(owner, shown);
+    await sendsOnce(w, {shown, permit});
+    assert.equal(w.permits, 1);
+  }, withLimit(limitOs));
+});
+
+row('a CREATE may get another fee limit with its fresh preview, and is sent once under the last one', async t => {
+  const w = await createWorld(t);
+  await paidStep(w, 'anchor-create', async ({owner, input}) => {
+    await w.runPaid(owner, input, 'record');
+    w.node({networkFee: 2, height: 2});
+    const feeCeilingOs = String(4n * DEM), view = await w.preview({...input, material: {...input.material, feeCeilingOs}}), shown = w.decide(view);
+    await w.refresh(owner, shown);
+    assert.equal((await w.guard.retained(input)).content.content.feeCeilingOs, feeCeilingOs);
+    const permit = await w.permit(view);
+    await w.claim(owner, shown);
+    await sendsOnce(w, {shown, permit});
+  }, withLimit(5n * DEM));
+});
+
+row("fees one unit above a write's own limit are refused although the installed limit covers them, and room under a limit never covers a wrong price", async t => {
+  await everyPaid(t, async ({w, owner, kind, input}) => {
+    // One DEM of gas and four for the network are exactly the limit of five.
+    w.node({networkFee: 4});
+    const view = await w.preview(input), shown = w.decide(view);
+    await refuses(w, BAD_MATERIAL, () => w.record(owner, altered(shown, oneOsMore('networkFeeDem'))));
+    assert.equal(savedMarks(w, input).slot, null);
+    await w.record(owner, shown);
+    if (kind === 'anchor-create') return;
+    const permit = await w.permit(view);
+    await w.claim(owner, shown);
+    await sendsOnce(w, {shown, permit});
+  }, () => withLimit(5n * DEM));
+  const w = await createWorld(t);
+  await paidStep(w, 'payment', async ({owner, input}) => {
+    const run = w.decide(await w.preview(input)), amountOs = String(DEM + 1n), dearer = structuredClone(input);
+    transactionOf(dearer).amount = transactionOf(dearer).data[1].args[1] = dearer.material.transactionSummary.amountOs = amountOs;
+    const shown = w.decide(await w.preview(dearer)), {debit} = shown.content.content;
+    assert.deepEqual([shown.content.content.amountOs, debit.sellerAmountDem, debit.totalOs], [amountOs, '1.000000001', String(3n * DEM + 1n)]);
+    for (const wrong of [shown, altered(run, oneOsMore('sellerAmountDem')), altered(run, (copy, details) => { details.amountDem = '1.000000001'; })])
+      await refuses(w, BAD_MATERIAL, () => w.record(owner, wrong));
+    await sendsOnce(w, await w.runPaid(owner, input));
+  }, withLimit(5n * DEM));
 });
 
 row('of two identical paid records only one is saved, and another valid preview, another payee or a second payment is refused', async t => {
@@ -1725,7 +1827,7 @@ row('A new block before the write asks the buyer again and sends once', async t 
 });
 
 row('A changed network fee asks the buyer again and sends once', async t => {
-  for (const [before, after] of [[1, 3], [3, 1]]) await everyPaid(t, async ({w, owner, input}) => {
+  for (const [before, after] of [[1, 3], [3, 1]]) await everyPaid(t, async ({w, owner, kind, input}) => {
     w.node({networkFee: before});
     const first = await w.runPaid(owner, input, 'record');
     w.node({networkFee: after, height: 2});
@@ -1734,8 +1836,9 @@ row('A changed network fee asks the buyer again and sends once', async t => {
     assert.deepEqual([first, {shown}].map(run => run.shown.content.content.debit.networkFeeDem), [String(before), String(after)]);
     await refuses(w, 'paid_approval_mismatch', () => w.permit({prepared: view.prepared, shown: first.shown}));
     for (const name of ['nonce', 'receiver', 'amount', 'network']) await refuses(w, SPENT, () => w.refresh(owner, altered(shown, paidCopy[name])));
-    const ceiling = String(BigInt(PAID_WRITE_FEE_CEILING_OS) - 1n);
-    await refuses(w, SPENT, () => w.refresh(owner, altered(shown, (copy, details) => { details.feeCeilingOs = copy.material.feeCeilingOs = ceiling; })));
+    // The limit of a payment never changes. A CREATE may get another one, but its record and its preview must name the same.
+    const other = String(BigInt(PAID_WRITE_FEE_CEILING_OS) - 1n);
+    await refuses(w, SPENT, () => w.refresh(owner, altered(shown, kind === 'payment' ? limitedTo(other) : (copy, details) => { details.feeCeilingOs = other; })));
     // The refused permit used up that preview, so the wallet shows the same one again.
     const again = await w.preview(input);
     assert.deepEqual(again.shown, shown);

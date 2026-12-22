@@ -3,9 +3,9 @@
 // the saved purchase, compares it byte for byte and stores the request before the wallet signs. The two paid writes go
 // through approval-paid-writes.mjs, which uses the same checks.
 import {canonicalize, fixedPriceAgreementSignedBytes, sha256Hex} from '@kynesyslabs/dacs';
-import {buildUnsignedIdentityBundle, normalizeDemAmount, PAID_WRITE_FEE_CEILING_OS, purchaseApprovalChallengeText} from '@kynesyslabs/dacs-client';
+import {buildUnsignedIdentityBundle, normalizeDemAmount, purchaseApprovalChallengeText} from '@kynesyslabs/dacs-client';
 import {sellerSessionDelegationSigningBytes} from '@kynesyslabs/dacs/wire';
-import {createPaidWrites} from './approval-paid-writes.mjs';
+import {createPaidWrites, withinFeeCeiling} from './approval-paid-writes.mjs';
 import {
   addBinding, addIntent, APPROVAL_KINDS, approvalBinding, closeSlots, keptRequest, MAX_SIGN_BYTES, readKeptRequest, replaceReapprovalRound, stageOf,
 } from './approval-records.mjs';
@@ -113,7 +113,8 @@ const CHECKS = {
  * Create the guard. Every port is required; a missing one throws TypeError. Two of them are checks that throw to refuse
  * and must return undefined: `consumeApprovedSelection(selection, approved)` uses up one page selection, and
  * `assertPayeeAllowed(payee)` applies the user's list. A refused method throws a coded error and grants nothing:
- * - recordApproval1/2(owner, binding) resolve {revision} once the approval is durable and read back.
+ * - recordApproval1/2(owner, binding) resolve {revision} once the approval is durable and read back. The feeCeilingOs of Approval 2
+ *   is the limit the SDK gave this payment, at most the installed one. The payment is recorded only with exactly that limit.
  * - recordReapproval(owner, renewal) uses up the page selection first, then resolves {revision, round, payloadHash}.
  * - beginStep(owner, {purchaseId, operationId, deadlineAt, approval, stillCovers}) returns {end()}. One step is open at a time.
  * - expect(owner, input) checks and remembers one request. approve(request) resolves true for exactly that request.
@@ -249,8 +250,8 @@ export function createApprovalGuard(ports) {
     checkOpen();
     const approved = approvalBinding({approval, binding: input}), {purchaseId} = approved, terms = approved.agreement ?? approved;
     const {approved: first} = stored(owner, purchaseId, 1);
-    // Approval 2 can never be changed, so a wrong ceiling or another purchase would stay with it.
-    demand(approval === 1 || (approved.feeCeilingOs === PAID_WRITE_FEE_CEILING_OS && first &&
+    // Approval 2 can never be changed, so a fee limit that is too high or another purchase would stay with it.
+    demand(approval === 1 || (withinFeeCeiling(approved.feeCeilingOs) && first &&
       matches(approved, first, [...SCOPE, 'operationId', 'address']) && matches(terms, first.agreement, ['payee', 'priceOs'])), BAD_BINDING);
     checkUnexpired(approved.expiresAt);
     checkPayee(terms.payee);

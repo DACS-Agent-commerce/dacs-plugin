@@ -97,8 +97,11 @@ function savedPurchase(id, padding) {
   }));
 }
 
-/** Build one saved purchase with the two approvals a buyer would give for it. `padding` bytes make its Agreement larger. */
-export function makePurchase({id = newPurchaseId(), expiresAt = NOW + 10 * MINUTE, padding = 0} = {}) {
+/**
+ * Build one saved purchase with the two approvals a buyer would give for it. `padding` bytes make its Agreement larger, and
+ * `feeCeilingOs` is the limit the SDK gave its paid writes.
+ */
+export function makePurchase({id = newPurchaseId(), expiresAt = NOW + 10 * MINUTE, padding = 0, feeCeilingOs = PAID_WRITE_FEE_CEILING_OS} = {}) {
   const operation = savedPurchase(id, padding), {terms, termsHash} = operation;
   const {claim: seller, payee} = terms.seller, buyer = claim(BUYER_ADDRESS), pin = terms.listing;
   const shared = {purchaseId: id, operationId: id, address: BUYER_ADDRESS, buyer, seller, jobId: JOB_ID, listingPin: pin, expiresAt};
@@ -112,7 +115,7 @@ export function makePurchase({id = newPurchaseId(), expiresAt = NOW + 10 * MINUT
   return {
     id, operation,
     approval1: copy({...shared, agreement: {priceOs: terms.price.amountOs, payee, rail: RAIL, deadlineAt: NOW + 60 * MINUTE, parties}}),
-    approval2: copy({...shared, priceOs: terms.price.amountOs, payee, challenge, feeCeilingOs: PAID_WRITE_FEE_CEILING_OS}),
+    approval2: copy({...shared, priceOs: terms.price.amountOs, payee, challenge, feeCeilingOs}),
   };
 }
 
@@ -312,12 +315,14 @@ export async function createWorld(t, {wallet = true, fsImpl = fs, ports = {}} = 
     Buffer.from(await sellerSessionDelegationSigningBytes(payload, w.binding, w.owner.currentLocal())).toString('utf8');
   /** Prepare a purchase up to its paid write. A payment's stage is bound and its entry is written as Start leaves it. */
   w.preparePaid = async (owner, purchase, kind, {bind = true, entry = true, approvals} = {}) => {
-    const {id, approval2: {payee, priceOs, feeCeilingOs}, operation: {termsHash}} = purchase;
+    const {id, approval2: {payee, priceOs}, operation: {termsHash}} = purchase;
     await w.prepare(owner, purchase, {approvals});
     if (kind !== 'payment') return;
     if (bind) await w.bindPayment(owner, purchase);
+    // The entry keeps the installed limit, as the reservation does. Only the approval and the write have the lower one.
     if (entry) await w.journal.updateUnderOwner(owner, document => {
-      document.entries[id] = {payment: 'approved', agreementAnchor: 'done', termsHash, state: 'started', reservation: id, payee, amountOs: priceOs, feeCeilingOs};
+      document.entries[id] = {payment: 'approved', agreementAnchor: 'done', termsHash, state: 'started', reservation: id, payee, amountOs: priceOs,
+        feeCeilingOs: PAID_WRITE_FEE_CEILING_OS};
     });
   };
   w.bindPayment = (owner, {id}) =>
@@ -349,9 +354,12 @@ export async function createWorld(t, {wallet = true, fsImpl = fs, ports = {}} = 
     return input(1, {kind: 'devnet-agreement-storage-create', profile: 'devnet-agreement', network, owner: buyer, artifactKind: 'Agreement', jobId,
       logicalAddress, ...hashes, transaction}, {createPreimage});
   };
-  /** Ask the installed wallet for a preview. `shown` is what the page shows and the guard records; `prepared` stays with the wallet. */
+  /**
+   * Ask the installed wallet for a preview under the write's own fee limit. `shown` is what the page shows and the guard records;
+   * `prepared` stays with the wallet.
+   */
   w.preview = async input => {
-    const {content, prepared} = await w.session.wallet.preparePaidWrite(input.originalRequest, {feeCeilingOs: PAID_WRITE_FEE_CEILING_OS});
+    const {content, prepared} = await w.session.wallet.preparePaidWrite(input.originalRequest, {feeCeilingOs: input.material.feeCeilingOs});
     w.trace.push('preview');
     return {prepared, shown: {...input, content}};
   };
@@ -385,8 +393,8 @@ export async function createWorld(t, {wallet = true, fsImpl = fs, ports = {}} = 
     const permit = await w.permit(view);
     return {view, shown, permit, saved: last === 'claim' ? await w.claim(owner, shown) : saved};
   };
-  /** Send one permitted request in its own effect pass. `onPhase` runs before the guard's final check of each phase. */
-  w.send = async (originalRequest, permit) => {
+  /** Send one permitted request in its own effect pass with this fee limit. `onPhase` runs before the guard's final check of each phase. */
+  w.send = async (originalRequest, permit, feeCeilingOs = PAID_WRITE_FEE_CEILING_OS) => {
     w.refusal = undefined;
     const fence = await w.owner.acquireConnectionFence();
     const finalCheck = input => {
@@ -395,7 +403,7 @@ export async function createWorld(t, {wallet = true, fsImpl = fs, ports = {}} = 
     };
     try {
       const pass = w.session.effectPass({fence, deadline: w.now + 10_000, refreshAuthority: async ({phase}) => { await w.onPhase?.(phase); },
-        finalStop: () => {}, synchronousChecks: [finalCheck], feeCeilingOs: PAID_WRITE_FEE_CEILING_OS});
+        finalStop: () => {}, synchronousChecks: [finalCheck], feeCeilingOs});
       return await w.session.runInEffectPass(pass, () => w.session.wallet.request(originalRequest, {paidApproval: permit}));
     } finally { await fence.release(); }
   };
@@ -430,7 +438,7 @@ export async function everyPaid(t, work, options = () => ({})) {
 
 /** Send one claimed write and require exactly one transaction signature and one send. */
 export async function sendsOnce(w, {shown, permit}) {
-  const {transactionSignatures, dispatches, rpcSignatures, ...start} = w.effects(), answer = await w.send(shown.originalRequest, permit);
+  const {transactionSignatures, dispatches, rpcSignatures, ...start} = w.effects(), answer = await w.send(shown.originalRequest, permit, shown.material.feeCeilingOs);
   assert.equal(answer.success, true, JSON.stringify(answer));
   const {rpcSignatures: logins, ...end} = w.effects();
   assert.deepEqual(end, {...start, transactionSignatures: transactionSignatures + 1, dispatches: dispatches + 1});
@@ -448,7 +456,7 @@ export async function stopsAt(w, {shown, permit}, phase, code, change) {
     await change();
     atPhase = w.effects();
   };
-  const answer = await w.send(shown.originalRequest, permit);
+  const answer = await w.send(shown.originalRequest, permit, shown.material.feeCeilingOs);
   assert.equal(answer.success, false, JSON.stringify(answer));
   assert.equal(w.refusal?.code, code, w.refusal?.stack);
   assert.deepEqual(w.effects(), atPhase);

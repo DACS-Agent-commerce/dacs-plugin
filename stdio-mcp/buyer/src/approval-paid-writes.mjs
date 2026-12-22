@@ -42,10 +42,12 @@ function osOfDem(text) {
   const [, whole, fraction = ''] = DEM_AMOUNT.exec(text);
   return BigInt(whole + fraction.padEnd(9, '0'));
 }
-/** The parts add up to the total, and what is left after the approved amount is a fee within the ceiling. */
-function debitCovers({note, totalDem, totalOs, ...parts}, amountOs) {
+/** Whether a write may name this fee limit. The approval records accept only canonical positive amounts, so the upper bound is left to check. */
+export const withinFeeCeiling = limitOs => BigInt(limitOs) <= FEE_CEILING_OS;
+/** The parts add up to the total, and what is left after the approved amount is a fee within the write's own limit. */
+function debitCovers({note, totalDem, totalOs, ...parts}, amountOs, limitOs) {
   const total = Object.values(parts).reduce((sum, part) => sum + osOfDem(part), 0n), feeOs = total - amountOs;
-  return typeof note === 'string' && totalOs === String(total) && osOfDem(totalDem) === total && feeOs >= 0n && feeOs <= FEE_CEILING_OS;
+  return typeof note === 'string' && totalOs === String(total) && osOfDem(totalDem) === total && feeOs >= 0n && feeOs <= BigInt(limitOs);
 }
 /** The transaction carries nothing beyond what the wallet's own planner writes, and proposes no fee of its own. */
 function plainTransaction({content}, names, address) {
@@ -87,14 +89,15 @@ export function createPaidWrites({
         contentHashProfile: CONTENT_HASH_PROFILE, chainIdentity, networkBinding: declared};
       return agreementMessage(plan, approved) && matches(expected, shown, Object.keys(expected)) && same(JSON.parse(shown.exactCreate), create) &&
         same(JSON.parse(shown.exactStorageBytes), create.data) && osOfDem(shown.debit.sellerAmountDem) === 0n &&
-        osOfDem(shown.debit.storageFeeDem) === storageOs && debitCovers(shown.debit, storageOs);
+        osOfDem(shown.debit.storageFeeDem) === storageOs && debitCovers(shown.debit, storageOs, shown.feeCeilingOs);
     },
     payment({shown, approved, operation, connectionId}) {
       const {address, payee, priceOs, challenge} = approved, price = BigInt(priceOs);
       const expected = {from: address, to: payee, amountOs: priceOs,
         networkBinding: {network, chainIdentity, pinVersion, endpoint, transportAuthority, connectionId}};
       return challengeApproved(challenge, operation, approved) && matches(expected, shown, Object.keys(expected)) &&
-        osOfDem(shown.amountDem) === price && osOfDem(shown.debit.sellerAmountDem) === price && debitCovers(shown.debit, price);
+        osOfDem(shown.amountDem) === price && osOfDem(shown.debit.sellerAmountDem) === price &&
+        debitCovers(shown.debit, price, approved.feeCeilingOs);
     },
   };
 
@@ -114,7 +117,9 @@ export function createPaidWrites({
     requireMatch(BAD_MATERIAL, () => address === approved.address && hasExactly(shown, write.details) && hasExactly(shown.debit, write.debit) &&
       shown.action === write.action && shown.nonceSource === write.nonceSource && shown.network === network &&
       ['evidence', 'sending'].every(name => typeof shown[name] === 'string') && isCount(shown.referenceBlock) &&
-      shown.feeCeilingOs === PAID_WRITE_FEE_CEILING_OS &&
+      // The SDK gives each write its own limit. A payment's was approved with it, and a CREATE's came with its request.
+      shown.feeCeilingOs === material.feeCeilingOs && withinFeeCeiling(shown.feeCeilingOs) &&
+      (approval === 1 || shown.feeCeilingOs === approved.feeCeilingOs) &&
       TERMS[kind]({shown, material, approved, operation: approvedOperation(purchaseId, approved), connectionId}));
   }
 
