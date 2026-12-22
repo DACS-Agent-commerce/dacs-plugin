@@ -407,11 +407,32 @@ test('effect gates run before state; a tp1 binding cause answers its own code an
   const w = worldFor(t), post = await serveDelivery(t, w);
   w.purchases.portalOperation = () => { throw new Error('state was read'); };
   for (const [patch, error, cause] of [[{ on: false }, 'sdk_purchases_off'], [{ on: true, cause: 'tp1_local_binding_changed' }, 'tp1_local_binding_changed'],
-    [{ cause: 'binding_unreadable' }, 'profile_not_admitted', 'binding_unreadable'], [{ cause: null, stopped: true }, 'writes_stopped']]) {
+    [{ cause: 'binding_unreadable' }, 'profile_not_admitted', 'binding_unreadable'], [{ cause: null, stopped: true }, 'writes_stopped'],
+    [{ stopped: false, held: true }, 'purchase_path_held'], [{ held: undefined }, 'purchase_path_held']]) {
     Object.assign(w.gateState, patch);
     const result = await post('challenge', { token: 'purchase', start: 'start' }); assert.equal(result.status, 409); assert.equal(result.body.error, error);
     if (cause) assert.equal(result.body.cause, cause);
   }
+});
+
+test('while the purchase path is held, a saved Agreement CREATE is not handed out by its routes or by the delivery itself, and stays unclaimed', async t => {
+  const w = worldFor(t); await w.send(); const post = await serveDelivery(t, w), start = w.start();
+  const signed = await signedClaim(post, w, start), saved = row(w);
+  w.gateState.held = true;
+  let effects = 0;
+  const effect = () => { effects += 1; };
+  for (const [route, body] of [['challenge', { token: 'purchase', start: start.id }], ['claim', signed], ['pass', { token: 'purchase', start: start.id, hash: SIGNED_HASH, history: [] }]]) {
+    const answer = await post(route, body);
+    assert.deepEqual([answer.status, answer.body], [409, { error: 'purchase_path_held', message: 'purchase_path_held' }], route);
+  }
+  assert.throws(() => w.delivery.claim({ operationId: 'purchase', start, consume: effect, mintRelay: effect }), { code: 'purchase_path_held' });
+  assert.throws(() => w.delivery.appendPass({ operationId: 'purchase', start, hash: SIGNED_HASH, history: [], mintRelay: effect }), { code: 'purchase_path_held' });
+  assert.deepEqual(w.delivery.effectAuthority('purchase'), { ok: false, reason: 'purchase_path_held' });
+  assert.equal(effects, 0);
+  assert.deepEqual(row(w), saved);
+  assert.equal(saved.state, 'issued');
+  w.gateState.held = false;
+  assert.ok((await post('claim', signed)).body.request, 'only the hold refused it');
 });
 
 test('effect authority requires a claimed open purchase and its current unexpired Start', async t => {

@@ -5,11 +5,14 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { OperationError } from '@kynesyslabs/dacs-client';
 import { canonicalize } from '@kynesyslabs/dacs';
-import { createEphemeralWallet } from './fixtures/wallet.mjs';
-import { fixtureListing, fixtureLocator, summaryFor } from './fixtures/listings.mjs';
-import { linkedUser, tool } from './helpers/flows.mjs';
-import { databaseRows } from './helpers/database-rows.mjs';
-import { NODE_ORIGIN, accountOf, clientAction, switchOnHarness, tp1Node } from './helpers/switch-on-world.mjs';
+import './helpers/lift-purchase-hold.mjs';
+
+// These cases look behind the purchase hold; purchase-hold.test.mjs covers the hold itself.
+const { createEphemeralWallet } = await import('./fixtures/wallet.mjs');
+const { fixtureListing, fixtureLocator, summaryFor } = await import('./fixtures/listings.mjs');
+const { linkedUser } = await import('./helpers/flows.mjs');
+const { databaseRows } = await import('./helpers/database-rows.mjs');
+const { NODE_ORIGIN, accountOf, capturedClient, clientAction, openClientService, switchOnHarness, tp1Node } = await import('./helpers/switch-on-world.mjs');
 
 const BUYER_NONCE = 7;
 
@@ -68,19 +71,23 @@ const HOSTILE = {
 test('with the switch on, a purchase whose pinned Listing is unsigned, signed by another key, or changed after signing (price raised with the old signature kept) is refused by the server before any Start response or signed request', async (t) => {
   const origins = [];
   const programs = new Map();
-  const { h, node } = await switchOnHarness(t, { node: readingNode(programs), origins, env: { DACS_INTENT_APPROVAL: 'on' } });
+  const { services, purchaseClientNamespace } = capturedClient();
+  const { h, node } = await switchOnHarness(t, { node: readingNode(programs), origins, env: { DACS_INTENT_APPROVAL: 'on' }, appOptions: { purchaseClientNamespace } });
   const user = await linkedUser(h);
+  // Without a wallet context the server refuses an Agreement purchase before it reads the Listing, so the Listing check
+  // is asked of the client service the server composed.
+  const service = await openClientService(h, user, services);
   const seller = createEphemeralWallet();
   assert.equal(await h.app.services.chain.getAddressNonce(user.wallet.address), BUYER_NONCE);
   for (const [label, build] of Object.entries(HOSTILE)) {
     const listing = build(seller);
     const locator = publish(h, programs, seller, listing);
     const rows = databaseRows(h.app.db);
-    const prepared = await tool(h, user, 'prepare_purchase', { listingId: listing.listingId, version: 1, seller: seller.claim, idempotencyKey: `hostile-${listing.listingId}` });
-    assert.ok(prepared.error, `${label}: refused`);
-    assert.equal(prepared.error, 'listing_not_transactable', label);
+    const refused = await service.prepare({ accountId: accountOf(h, user), listingId: listing.listingId, version: 1, seller: seller.claim, idempotencyKey: `hostile-${listing.listingId}` })
+      .then(() => assert.fail(`${label}: prepared`), (error) => error);
+    assert.equal(refused.code, 'listing_not_transactable', label);
     assert.ok(node.reads.includes(`storage-program ${locator}`), label);
-    const checks = prepared.details.checks;
+    const { checks } = refused.details;
     assert.ok(checks.some(check => check.name === 'chain-readback-equals-directory-detail' && check.ok), label);
     assert.deepEqual(checks.filter(check => !check.ok).map(check => check.name), ['standard-reader-verified'], label);
     assert.equal(databaseRows(h.app.db), rows, `${label}: no purchase, so no Start can be issued`);

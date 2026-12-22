@@ -95,6 +95,37 @@ const PLUGIN_SCHEMA = [
      created_at TEXT NOT NULL
    )`,
   `CREATE INDEX IF NOT EXISTS relay_capabilities_by_operation ON relay_capabilities(operation_id)`,
+  `CREATE TABLE IF NOT EXISTS signed_relay_grants (
+    capability_hash TEXT PRIMARY KEY,
+    operation_id TEXT NOT NULL,
+    account_id TEXT NOT NULL,
+    wallet TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('pay','create')),
+    approved_hash TEXT NOT NULL,
+    issuer TEXT NOT NULL CHECK (issuer IN ('handoff','claim')),
+    expires_at INTEGER NOT NULL,
+    lane_stage TEXT NOT NULL DEFAULT 'unsigned' CHECK (lane_stage IN ('unsigned','signed')),
+    first_signed_phase TEXT CHECK (first_signed_phase IN ('bind','signature','confirmTx','broadcastTx')),
+    signed_at INTEGER,
+    lease_hash TEXT,
+    confirmed_hash TEXT,
+    CHECK ((lane_stage = 'signed') = (first_signed_phase IS NOT NULL))
+  )`,
+  `CREATE TABLE IF NOT EXISTS signed_relay_auth (
+    auth_hash TEXT PRIMARY KEY,
+    capability_hash TEXT NOT NULL REFERENCES signed_relay_grants(capability_hash),
+    request_hash TEXT NOT NULL,
+    phase TEXT NOT NULL CHECK (phase IN ('bind','signature','confirmTx','broadcast','broadcastTx')),
+    admitted_at INTEGER NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS signed_relay_by_lane ON signed_relay_grants(operation_id, kind)`,
+  `CREATE UNIQUE INDEX IF NOT EXISTS signed_relay_one_signed_per_lane
+    ON signed_relay_grants(operation_id, kind) WHERE lane_stage = 'signed'`,
+  `CREATE UNIQUE INDEX IF NOT EXISTS signed_relay_one_signature
+    ON signed_relay_auth(capability_hash) WHERE phase = 'signature'`,
+  `CREATE UNIQUE INDEX IF NOT EXISTS signed_relay_one_broadcast_claim
+    ON signed_relay_auth(capability_hash) WHERE phase = 'broadcast'`,
+  `CREATE INDEX IF NOT EXISTS signed_relay_auth_by_time ON signed_relay_auth(admitted_at)`,
   `CREATE TABLE IF NOT EXISTS agreement_create_deliveries (
      delivery_id TEXT PRIMARY KEY, operation_id TEXT NOT NULL UNIQUE,
      account_id TEXT NOT NULL, wallet TEXT NOT NULL, terms_hash TEXT NOT NULL, kind TEXT NOT NULL,

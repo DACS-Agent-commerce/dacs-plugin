@@ -115,10 +115,10 @@ export function createIntentGate({ approve, checkDelegation = null, now = () => 
         if (!create || used.has('agreementCreate')) throw new IntentMismatch('write', 'no wallet write is expected now');
         current('agreementCreate');
         if (request.address !== intent.wallet) throw new IntentMismatch('parties', 'the wallet write is for a different wallet');
-        const { totalOs } = await checkAgreementCreate(intent, request.content, { agreementHash: create.agreementHash, spentOs });
+        const { chargedOs } = await checkAgreementCreate(intent, request.content, { agreementHash: create.agreementHash, spentOs });
         alive(mine);
         current('agreementCreate');
-        spentOs += totalOs;
+        spentOs += chargedOs;
         used.add('agreementCreate');
         create = null;
         issuing = mine;

@@ -116,6 +116,20 @@ function readPackageJson(archive, entry) {
   throw new Error(`archive has no package.json: ${entry.filename}`);
 }
 
+/**
+ * Reads each package in `names` from `archiveDir` as { entry, archive, packageJson } for startClosureRegistry. Throws when the lockfile
+ * has no sha512 pin for a name, or when its archive is missing, differs from that pin or holds another package.
+ */
+export function pinnedArchives({ archiveDir, lock, names }) {
+  return names.map((name) => {
+    const record = lock.packages?.[`${MODULES_PREFIX}${name}`];
+    if (!record || !SHA512_INTEGRITY.test(record.integrity)) throw new Error(`${name} has no sha512 pin in the lockfile`);
+    const entry = { name, version: record.version, filename: archiveFilename(name, record.version), integrity: record.integrity };
+    const archive = readArchive(archiveDir, entry);
+    return { entry, archive, packageJson: readPackageJson(archive, entry) };
+  });
+}
+
 /** Starts a loopback registry serving the version metadata and archive of each `served` item ({ entry, archive, packageJson }) and 404 for anything else. Resolves { url, requests, close }. */
 export async function startClosureRegistry(served) {
   const requests = [];
