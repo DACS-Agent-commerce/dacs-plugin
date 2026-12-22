@@ -22,12 +22,14 @@
 // With DACS_INTENT_APPROVAL on, it also builds the Agreement
 // CREATE delivery and its challenge, claim and pass routes, which read KILL on
 // every call and share the portal's relay capability store. The paid purchase
-// path is held (src/sdk/purchase-hold.mjs). Its chain reader adds the client's
-// public testnet reads, pinned to the SDK record's chain identity. The native
-// relay mounts passive reads and retained readback only. Its signed transport
-// remains separate from the router. The composition's process descriptor is
-// returned as `services.switchOn`. With DACS_EMBEDDED_WALLET_WRITES=testnet-tp1
-// it also serves GET /portal/api/tp1/authority, the embedded wallet's unsigned
+// path is held (src/sdk/purchase-hold.mjs). Behind that hold, a new purchase is
+// refused while the client has no passive reader for its approval link. Its
+// chain reader adds the client's public testnet reads, pinned to the SDK
+// record's chain identity. The native relay mounts passive reads and retained
+// readback only. Its signed transport remains separate from the router. The
+// composition's process descriptor is returned as `services.switchOn`. With
+// DACS_EMBEDDED_WALLET_WRITES=testnet-tp1 it also serves
+// GET /portal/api/tp1/authority, the embedded wallet's unsigned
 // authority reading, observed afresh over the composition's one node connection.
 import { keylessAgreementProfile } from '@kynesyslabs/dacs-client/node-wallet';
 import { existsSync } from 'node:fs';

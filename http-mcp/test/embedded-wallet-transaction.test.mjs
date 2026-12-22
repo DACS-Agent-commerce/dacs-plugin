@@ -1,5 +1,5 @@
 // Embedded wallet transactions with the REAL upstream @kynesyslabs/demosdk
-// 4.0.20 (installed in wallet-build/): sdk-provider.mjs signs, confirms and
+// 4.0.34 (installed in wallet-build/): sdk-provider.mjs signs, confirms and
 // broadcasts through the plugin server's same-origin relay
 // (/portal/api/wallet-rpc, simulated-loopback profile) to a SIMULATED loopback
 // Demos node that verifies hash, Ed25519 signature, request auth and nonce
@@ -42,7 +42,7 @@ registerHooks({
 
 async function loadSdk() {
   const require = createRequire(new URL('package.json', buildDir));
-  assert.equal(JSON.parse(readFileSync(new URL('package.json', sdkDir), 'utf8')).version, '4.0.20');
+  assert.equal(JSON.parse(readFileSync(new URL('package.json', sdkDir), 'utf8')).version, '4.0.34');
   const { Demos } = await import(pathToFileURL(require.resolve('@kynesyslabs/demosdk/websdk')).href);
   const { Identities } = await import(new URL('build/abstraction/Identities.js', sdkDir).href);
   const { validateMnemonic: bip39Validate } = await import(pathToFileURL(require.resolve('@scure/bip39')).href);
@@ -296,13 +296,13 @@ test('purchase: a node validation refusal is confirm_rejected and nothing is bro
   buyer.wallet.session.lock();
 });
 
-test('purchase: a refused broadcast is broadcast_rejected; a lost answer is outcome_unknown, never retried, and readback still settles it', { skip: SDK_BLOCKED }, async () => {
+test('purchase: a refused broadcast and a lost answer are outcome_unknown, never retried, and readback still settles it', { skip: SDK_BLOCKED }, async () => {
   const buyer = await buyerWithEmbedded();
   const p = await approvedPurchase(buyer);
   chain.faults.broadcastRefuse = true;
   let mark = chain.calls.length;
   const refused = await buyer.wallet.session.request({ method: 'sendTransaction', params: [p.payload] });
-  assert.equal(refused.error.code, 'broadcast_rejected');
+  assert.equal(refused.error.code, 'outcome_unknown');
   assert.match(refused.data.hash, /^[0-9a-f]{64}$/);
   assert.deepEqual(executes(mark), ['execute:confirmTx', 'execute:broadcastTx']);
   chain.faults.broadcastRefuse = false;

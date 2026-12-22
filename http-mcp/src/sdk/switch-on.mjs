@@ -24,7 +24,8 @@
 // fee-capable chain reader. The server holds no buyer key. Each passive relay call
 // gets a keyless view over the process connection and the app's journal. The signed
 // facade stays separate. The purchase bridge selector has no wallet context and
-// builds no bridge.
+// builds no bridge. A new purchase is refused while the installed client has no
+// passive reader for its approval link.
 import { TP1_APPROVED_IDENTITY_RECORD, bindTp1Profile } from '@kynesyslabs/dacs/wire';
 import * as installedClient from '@kynesyslabs/dacs-client';
 import { OperationError, createAuthorityReader, createListingVerifier } from '@kynesyslabs/dacs-client';
@@ -307,6 +308,8 @@ function createPassiveReaders({ ops, accounts, now, open, settled, buildReader, 
     return service && sessionMember(name, service);
   }
   return {
+    // Not a facade member: throws the missing-reader refusal unless the client's passive service has `name`.
+    requireReader,
     portalOperation(id, token) {
       const operation = byLink(id, token);
       tokens.set(operation, token);
@@ -448,7 +451,16 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
       // One protocol per session, built with the service's own stop, ceiling and chain; no journal or source is admitted.
       const protocol = createProtocolPurchases({ admission: objects.admission, db, ops, coordinates, store: purchaseStore, fetchImpl, now, stopped, feeCeilingOs, chain,
         dacsProtocol: { walletAgreement: { bridgeFor, rpcUrl, network, journal: null, sourceCapability: null } } });
-      return { binding, service: createPurchaseService({ ...shared, ...objects, protocol, stopped, feeCeilingOs }) };
+      // A new purchase needs portalEvidence to return its approval link. Keep the
+      // client's admission, stop and Listing checks, but refuse before funding
+      // reads or an insert while the client has no such passive reader. Rechecks
+      // name their existing purchase and still use the session's verifier.
+      const verifier = { async verify(request) {
+        const result = await objects.verifier.verify(request);
+        if (result.transactable && request.purchaseId === undefined) passive.requireReader('portalEvidence');
+        return result;
+      } };
+      return { binding, service: createPurchaseService({ ...shared, admission: objects.admission, verifier, protocol, stopped, feeCeilingOs }) };
     },
   });
   const rows = createRecoveryRows({ db, now });

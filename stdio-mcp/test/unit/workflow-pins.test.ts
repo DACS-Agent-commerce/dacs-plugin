@@ -26,6 +26,7 @@ const PINNED = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_./-]+@[0-9a-f]{40}$/;
 const RELEASES: Record<string, string> = {
   'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1': 'v7.0.1',
   'actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1': 'v7.1.0',
+  'actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9': 'v6.1.0',
 };
 
 /** True if the text is only printable ASCII and LF or CRLF line ends. */
@@ -70,6 +71,11 @@ test('workflow: each pin in stdio-mcp.yml is the commit of the release in its co
   const text = fs.readFileSync(WORKFLOW, 'utf8');
   assert.deepEqual(unlistedPins(text), []);
   for (const [pin, release] of Object.entries(RELEASES)) assert.ok(text.includes(`uses: ${pin} # ${release}`), `${pin} # ${release} is listed but not used`);
+});
+
+test('workflow: the checkout and cache pins are used once, the setup-node pin three times and no other action is used', { skip }, () => {
+  const uses = [...fs.readFileSync(WORKFLOW, 'utf8').matchAll(/^\s*- uses: ([^@]+)@/gm)].map((match) => match[1]);
+  assert.deepEqual(uses, ['actions/checkout', 'actions/setup-node', 'actions/setup-node', 'actions/cache', 'actions/setup-node']);
 });
 
 test('workflow: the release check accepts a listed pin and refuses another SHA, repo or release', () => {
