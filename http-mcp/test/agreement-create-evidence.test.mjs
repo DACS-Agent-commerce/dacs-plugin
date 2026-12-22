@@ -1,5 +1,4 @@
 import { tmpdir } from 'node:os';
-import { opsHealth } from '../src/ops/health.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
@@ -10,13 +9,17 @@ import { DatabaseSync } from 'node:sqlite';
 import { canonicalize } from '@kynesyslabs/dacs';
 import { openDurableWalletJournal } from '@kynesyslabs/dacs-client/wallet/durable-journal';
 import { createPurchaseEvidenceRecorder } from '@kynesyslabs/dacs-client/purchase/evidence-recorder';
-import { createLaneView, walletLane } from '../src/portal/agreement-create-lane.mjs';
-import { AGREEMENT_CREATE_JOURNAL_MAX_BYTES as maximum, AGREEMENT_CREATE_FINISH_HEADROOM_BYTES as headroom,
-  AGREEMENT_CREATE_JOURNAL_WRAPPER_BYTES as wrapper, AGREEMENT_CREATE_RESULT_MAX_BYTES as resultLimit } from '../public/portal/agreement-create-limits.mjs';
-import { seedNeverSigned, retireSpy, claimEvidence, evidenceApp, mountEvidence, largeAgreement, finishedRecord } from './helpers/create-evidence-world.mjs';
-import { rethrowProtocolUnavailable, deliveryWorld, serveDelivery, SIGNED_HASH, signedHistory, hashOf, installedProtocol } from './helpers/create-delivery-world.mjs';
-import { HOUR, openHeldTransport } from './helpers/relay-world.mjs';
-import { clientAction } from './helpers/switch-on-world.mjs';
+import './helpers/lift-purchase-hold.mjs';
+
+// These cases look behind the purchase hold; purchase-hold.test.mjs covers the hold itself.
+const { opsHealth } = await import('../src/ops/health.mjs');
+const { createLaneView, walletLane } = await import('../src/portal/agreement-create-lane.mjs');
+const { AGREEMENT_CREATE_JOURNAL_MAX_BYTES: maximum, AGREEMENT_CREATE_FINISH_HEADROOM_BYTES: headroom,
+  AGREEMENT_CREATE_JOURNAL_WRAPPER_BYTES: wrapper, AGREEMENT_CREATE_RESULT_MAX_BYTES: resultLimit } = await import('../public/portal/agreement-create-limits.mjs');
+const { seedNeverSigned, retireSpy, claimEvidence, evidenceApp, mountEvidence, largeAgreement, finishedRecord } = await import('./helpers/create-evidence-world.mjs');
+const { rethrowProtocolUnavailable, deliveryWorld, serveDelivery, SIGNED_HASH, signedHistory, hashOf, installedProtocol } = await import('./helpers/create-delivery-world.mjs');
+const { HOUR, openHeldTransport } = await import('./helpers/relay-world.mjs');
+const { clientAction } = await import('./helpers/switch-on-world.mjs');
 
 const bytes = value => Buffer.byteLength(canonicalize(value));
 const write = record => ({ op: 'put', lane: record.lane, record });

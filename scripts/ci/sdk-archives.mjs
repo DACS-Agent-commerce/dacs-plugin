@@ -1,0 +1,74 @@
+import { spawnSync } from 'node:child_process';
+import { mkdir, readFile, readdir } from 'node:fs/promises';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { writeRecord } from '../public-gate/redact.mjs';
+import { checkSdkInput } from './sdk-input.mjs';
+
+/**
+ * Prepares the SDK archives that the stdio and buyer locks name but the public registry does not hold.
+ * Usage: node scripts/ci/sdk-archives.mjs <archive directory> <work directory>
+ * An empty archive directory is filled from the pinned SDK commit; a filled one (a restored cache) is used as it is.
+ * Either way every archive must then match its sha512 in the committed locks, or this exits with sdk-input's status.
+ */
+const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
+const SDK_REPOSITORY = 'https://github.com/DACS-Agent-commerce/dacs-sdk.git';
+/** The one place that names the SDK pin and the tools its archives are packed with. A new pin changes this and the locks together. */
+const PIN = {
+  commit: '7a05b3497f1eb94125426d37a90d3e09b2290aa7',
+  node: '22.23.3',
+  npm: '10.9.9',
+  /** Umask while packing: the packed file modes are part of the archive's sha512. */
+  packUmask: 0o077,
+  builds: [],
+  packs: [[]],
+};
+
+const [archives, work] = process.argv.slice(2).map((directory) => path.resolve(directory));
+if (!archives || !work) throw new Error('usage: sdk-archives.mjs <archive directory> <work directory>');
+
+/** Runs one command to its end, or throws. */
+function run(command, args, options = {}) {
+  const { status, signal, error, stdout } = spawnSync(command, args, { stdio: ['ignore', options.capture ? 'pipe' : 'inherit', 'inherit'], encoding: 'utf8', cwd: options.cwd ?? work, env: options.env ?? process.env });
+  if (error || status !== 0) throw new Error(`${command} ${args.join(' ')}: ${error?.message ?? signal ?? `exit ${status}`}`);
+  return stdout?.trim();
+}
+
+async function buildArchives() {
+  if (process.versions.node !== PIN.node) throw new Error(`Node ${PIN.node} packs this pin, not ${process.versions.node}`);
+  // npm goes into its own folder: replacing the npm that is running can break it half-way.
+  const tools = path.join(work, 'npm-client');
+  await mkdir(tools, { recursive: true });
+  run('npm', ['install', '--prefix', tools, '--ignore-scripts', '--no-audit', '--no-fund', `npm@${PIN.npm}`]);
+  const env = { ...process.env, PATH: `${path.join(tools, 'node_modules', '.bin')}${path.delimiter}${process.env.PATH}` };
+  const npmVersion = run('npm', ['--version'], { env, capture: true });
+  if (npmVersion !== PIN.npm) throw new Error(`npm ${PIN.npm} packs this pin, not ${npmVersion}`);
+
+  // The checkout and the build get the runner's usual file modes on every machine.
+  process.umask(0o022);
+  const source = path.join(work, 'sdk-source');
+  await mkdir(source);
+  run('git', ['init', '-q'], { cwd: source });
+  run('git', ['fetch', '--depth', '1', SDK_REPOSITORY, PIN.commit], { cwd: source });
+  run('git', ['checkout', '-q', '--detach', 'FETCH_HEAD'], { cwd: source });
+  const fetched = run('git', ['rev-parse', 'HEAD'], { cwd: source, capture: true });
+  if (fetched !== PIN.commit) throw new Error(`fetched ${fetched}, not the pinned SDK commit`);
+
+  run('npm', ['ci', '--ignore-scripts', '--no-audit', '--no-fund'], { cwd: source, env });
+  for (const script of PIN.builds) run('npm', ['run', script], { cwd: source, env });
+  process.umask(PIN.packUmask);
+  for (const args of PIN.packs) run('npm', ['pack', '--json', '--pack-destination', archives, ...args], { cwd: source, env, capture: true });
+  process.umask(0o022);
+
+  // The published wallet SDK is checked against the lock like the others.
+  const lock = JSON.parse(await readFile(path.join(REPO_ROOT, 'stdio-mcp', 'package-lock.json'), 'utf8'));
+  run('npm', ['pack', `@kynesyslabs/demosdk@${lock.packages['node_modules/@kynesyslabs/demosdk'].version}`, '--ignore-scripts', '--silent', '--pack-destination', archives], { env });
+}
+
+await mkdir(archives, { recursive: true });
+await mkdir(work, { recursive: true });
+const restored = (await readdir(archives)).length > 0;
+if (!restored) await buildArchives();
+const { exitCode, report } = await checkSdkInput({ prepare: 'buyer', candidateDir: archives });
+await writeRecord(`${JSON.stringify({ archives: restored ? 'restored' : 'built', ...report }, null, 2)}\n`, 'sdk-input.stdout');
+process.exitCode = exitCode;

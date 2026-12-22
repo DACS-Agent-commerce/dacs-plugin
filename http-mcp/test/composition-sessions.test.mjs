@@ -8,11 +8,13 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { canonicalize } from '@kynesyslabs/dacs';
 import { TP1_APPROVED_IDENTITY_RECORD } from '@kynesyslabs/dacs/wire';
-import { linkedUser } from './helpers/flows.mjs';
-import { databaseRows } from './helpers/database-rows.mjs';
-import { FIXTURE_CHAIN, accountOf, prepareArgs, switchOnHarness, tp1Node } from './helpers/switch-on-world.mjs';
+import './helpers/lift-purchase-hold.mjs';
 
-const listingRefused = error => error.code === 'listing_not_transactable' && error.cause === undefined;
+// These cases look behind the purchase hold; purchase-hold.test.mjs covers the hold itself.
+const { linkedUser } = await import('./helpers/flows.mjs');
+const { databaseRows } = await import('./helpers/database-rows.mjs');
+const { FIXTURE_CHAIN, accountOf, prepareArgs, prepareRefused, switchOnHarness, tp1Node } = await import('./helpers/switch-on-world.mjs');
+
 const healthOf = async (h) => (await (await fetch(`${h.origin}/health`)).json()).sdkPurchases;
 const prepare = (h, user, key, extra = {}) => h.app.services.purchases.prepare({ ...prepareArgs(h, user, key), ...extra });
 
@@ -44,16 +46,16 @@ test('each buyer session binds once on its own first purchase action, and sessio
   const [a, b] = [await linkedUser(h), await linkedUser(h)];
   const startup = node.reads.length;
   const check = observe();
-  await assert.rejects(prepare(h, a, 'a-1'), listingRefused);
-  check(3);
-  const afterA = node.reads.length;
-  assert.equal(afterA - startup, 3, 'session A bound and both actions checked authority');
-  await assert.rejects(prepare(h, a, 'a-2'), listingRefused);
+  await assert.rejects(prepare(h, a, 'a-1'), prepareRefused);
   check(2);
-  assert.equal(node.reads.length - afterA, 2, 'the purchase and verifier recheck authority without rebinding A');
-  await assert.rejects(prepare(h, b, 'b-1'), listingRefused);
-  check(3);
-  assert.equal(node.reads.length - afterA, 5, 'B also bound its own session');
+  const afterA = node.reads.length;
+  assert.equal(afterA - startup, 2, 'session A bound and the purchase checked authority');
+  await assert.rejects(prepare(h, a, 'a-2'), prepareRefused);
+  check(1);
+  assert.equal(node.reads.length - afterA, 1, 'the purchase rechecks authority without rebinding A');
+  await assert.rejects(prepare(h, b, 'b-1'), prepareRefused);
+  check(2);
+  assert.equal(node.reads.length - afterA, 3, 'B also bound its own session');
   const bound = node.reads.length;
   const purchaseOfA = 'pur_AAAAAAAAAAAAAAAA';
   seedPurchase(h, { id: purchaseOfA, accountId: accountOf(h, a), wallet: a.wallet.address });
@@ -69,9 +71,9 @@ test('account A\'s request naming wallet B, which is B\'s linked wallet, is refu
   const { h, node, observe } = await switchOnHarness(t);
   const [a, b] = [await linkedUser(h), await linkedUser(h)];
   const check = observe();
-  await assert.rejects(prepare(h, b, 'b-1'), listingRefused);
-  check(3);
-  assert.deepEqual(node.reads, Array(5).fill('getBlockByNumber'));
+  await assert.rejects(prepare(h, b, 'b-1'), prepareRefused);
+  check(2);
+  assert.deepEqual(node.reads, Array(4).fill('getBlockByNumber'));
   const reads = node.reads.length;
   const rows = databaseRows(h.app.db);
   await assert.rejects(prepare(h, a, 'a-names-b', { walletAddress: b.wallet.address }), (error) => error.code === 'not_found' && error.cause === undefined);
@@ -116,9 +118,9 @@ test('a process restart while a purchase session is binding loses nothing, and t
   assert.notEqual(await interrupted, undefined, 'the interrupted call did not complete');
   const reads = node.reads.length;
   const check = observe();
-  await assert.rejects(prepare(h, user, 'after-restart'), listingRefused);
-  check(3);
-  assert.equal(node.reads.length - reads, 3, 'the new process bound a new session');
+  await assert.rejects(prepare(h, user, 'after-restart'), prepareRefused);
+  check(2);
+  assert.equal(node.reads.length - reads, 2, 'the new process bound a new session');
   assert.equal(databaseRows(h.app.db), rows, 'the interrupted call wrote nothing');
 });
 
@@ -132,9 +134,9 @@ test("a buyer session whose binding is refused rejects with the refusal's own ba
   check(1);
   node.chainIdentity = TP1_APPROVED_IDENTITY_RECORD.chainIdentity;
   const reads = node.reads.length;
-  await assert.rejects(prepare(h, user, 'rebound-session'), listingRefused);
-  check(3);
-  assert.equal(node.reads.length - reads, 3, 'the next call bound a new session');
+  await assert.rejects(prepare(h, user, 'rebound-session'), prepareRefused);
+  check(2);
+  assert.equal(node.reads.length - reads, 2, 'the next call bound a new session');
 });
 
 test('the operation store finds a saved purchase by its job id, writes nothing, and answers null for an unknown job', async (t) => {

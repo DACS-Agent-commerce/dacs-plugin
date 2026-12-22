@@ -4,14 +4,17 @@
 // origin. A proven session reaches the client's own operation checks.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { linkedUser, tool } from './helpers/flows.mjs';
-import { databaseRows } from './helpers/database-rows.mjs';
-import { FIXTURE_CHAIN, NODE_ORIGIN, accountOf, postJson, prepareArgs, seedHandoffPurchase, switchOnHarness, tp1Node } from './helpers/switch-on-world.mjs';
+import './helpers/lift-purchase-hold.mjs';
+
+// These cases look behind the purchase hold; purchase-hold.test.mjs covers the hold itself.
+const { linkedUser, tool } = await import('./helpers/flows.mjs');
+const { databaseRows } = await import('./helpers/database-rows.mjs');
+const { FIXTURE_CHAIN, NODE_ORIGIN, accountOf, capturedClient, openClientService, postJson, prepareArgs, seedHandoffPurchase, switchOnHarness, tp1Node } = await import('./helpers/switch-on-world.mjs');
 
 const clientRefusal = code => error => error.code === code && error.cause === undefined;
 const sessionRefusals = {
-  issueApprovalChallenge: 'wrong_wallet', prepareHandoff: 'invalid_state', nativePaymentLane: 'native_payment_lane_held',
-  reportWalletResult: 'invalid_tx_hash', cancel: 'not_found', agreementIdentity: 'dacs_protocol_unavailable',
+  issueApprovalChallenge: 'agreement_payment_held', approve: 'agreement_payment_held', prepareHandoff: 'agreement_payment_held',
+  nativePaymentLane: 'native_payment_lane_held', reportWalletResult: 'agreement_payment_held', cancel: 'not_found', agreementIdentity: 'dacs_protocol_unavailable',
   agreementPlan: 'dacs_protocol_unavailable', agreementSubmit: 'dacs_protocol_unavailable', completionRequest: 'dacs_protocol_unavailable',
   completionCountersign: 'dacs_protocol_unavailable', protocolRecheck: 'dacs_protocol_unavailable',
 };
@@ -46,7 +49,7 @@ test('a portal purchase action whose stored handoff expiry has passed, is missin
   assert.equal(node.reads.length, reads, 'no buyer session was bound');
   const open = seedHandoffPurchase(h, { accountId, wallet: user.wallet.address, key: 'open' });
   const check = observe();
-  await assert.rejects(h.app.services.purchases.prepareHandoff({ operationId: open.id, token: open.token }), clientRefusal('invalid_state'), 'an open handoff reaches the client');
+  await assert.rejects(h.app.services.purchases.prepareHandoff({ operationId: open.id, token: open.token }), clientRefusal('agreement_payment_held'), 'an open handoff reaches the client');
   check(2);
   assert.equal(node.reads.length - reads, 2);
 });
@@ -55,7 +58,7 @@ test('an expired MCP bearer token is refused 401 before any purchase session loo
   const { h, node } = await switchOnHarness(t);
   const user = await linkedUser(h);
   const reads = node.reads.length;
-  const call = { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'prepare_purchase', arguments: { listingId: 'fixture-report', version: 1, seller: user.wallet.claim, idempotencyKey: 'expired' } } };
+  const call = { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'prepare_purchase', arguments: { listingId: 'fixture-report', version: 1, seller: user.wallet.claim, idempotencyKey: 'expired', protocol: 'dacs-sr2-wallet-agreement' } } };
   t.mock.timers.enable({ apis: ['Date'], now: Date.now() + DAY_MS });
   let response;
   try {
@@ -73,9 +76,9 @@ test("account A's purchase naming B's linked wallet is refused not_found on the 
   const { h, node, observe } = await switchOnHarness(t);
   const [a, b] = [await linkedUser(h), await linkedUser(h)];
   const check = observe();
-  await assert.rejects(h.app.services.purchases.prepare(prepareArgs(h, b, 'b-1')), clientRefusal('listing_not_transactable'), 'B\'s session is bound');
-  check(3);
-  assert.deepEqual(node.reads, Array(5).fill('getBlockByNumber'));
+  await assert.rejects(h.app.services.purchases.prepare(prepareArgs(h, b, 'b-1')), clientRefusal('dacs_protocol_unavailable'), 'B\'s session is bound');
+  check(2);
+  assert.deepEqual(node.reads, Array(4).fill('getBlockByNumber'));
   const crossed = seedHandoffPurchase(h, { accountId: accountOf(h, a), wallet: b.wallet.address, key: 'crossed' });
   const reads = node.reads.length;
   const rows = databaseRows(h.app.db);
@@ -112,17 +115,13 @@ test("the purchase facade routes every member by startup state and buyer session
   assertPassiveAsOff(purchases, proven, 'bound', check);
   await assert.rejects(purchases.prepare({ ...prepareArgs(h, user), accountId: 'acct_without_wallets' }), clientRefusal('not_found'), 'no proven session: prepare');
   check(0);
-  await assert.rejects(purchases.prepare(prepareArgs(h, user)), clientRefusal('unpaid_purchase_account_limit'), 'proven session: prepare');
+  await assert.rejects(purchases.prepare(prepareArgs(h, user)), clientRefusal('dacs_protocol_unavailable'), 'proven session: prepare');
   check(2);
   assert.deepEqual(node.reads, Array(4).fill('getBlockByNumber'));
   for (const name of ACTIONS) {
     await assert.rejects(purchases[name]({ operationId: unproven.id, token: unproven.token }), clientRefusal('not_found'), `no proven session: ${name}`);
     check(0);
-    // This minimal handoff has no seller claim for approval.
-    const expected = name === 'approve' ? error => error instanceof TypeError
-      && error.message === "Cannot read properties of undefined (reading 'claim')" && error.cause === undefined
-      : clientRefusal(sessionRefusals[name]);
-    await assert.rejects(purchases[name]({ operationId: proven.id, token: proven.token }), expected, `proven session: ${name}`);
+    await assert.rejects(purchases[name]({ operationId: proven.id, token: proven.token }), clientRefusal(sessionRefusals[name]), `proven session: ${name}`);
     check(1);
   }
 
@@ -140,12 +139,12 @@ test("after buyer session A ends by unlinking its wallet, A's next action refuse
   const [a, b] = [await linkedUser(h), await linkedUser(h)];
   const purchaseOfA = seedHandoffPurchase(h, { accountId: accountOf(h, a), wallet: a.wallet.address, key: 'a' });
   const check = observe();
-  await assert.rejects(h.app.services.purchases.prepareHandoff({ operationId: purchaseOfA.id, token: purchaseOfA.token }), clientRefusal('invalid_state'), 'A\'s session is bound');
+  await assert.rejects(h.app.services.purchases.prepareHandoff({ operationId: purchaseOfA.id, token: purchaseOfA.token }), clientRefusal('agreement_payment_held'), 'A\'s session is bound');
   check(2);
   assert.deepEqual(node.reads, Array(4).fill('getBlockByNumber'));
-  await assert.rejects(h.app.services.purchases.prepare(prepareArgs(h, b, 'b-1')), clientRefusal('listing_not_transactable'), 'B\'s session is bound');
-  check(3);
-  assert.deepEqual(node.reads, Array(7).fill('getBlockByNumber'));
+  await assert.rejects(h.app.services.purchases.prepare(prepareArgs(h, b, 'b-1')), clientRefusal('dacs_protocol_unavailable'), 'B\'s session is bound');
+  check(2);
+  assert.deepEqual(node.reads, Array(6).fill('getBlockByNumber'));
   h.app.db.prepare('DELETE FROM wallets WHERE address = ?').run(a.wallet.address);
   const remaining = observe();
   const reads = node.reads.length;
@@ -157,9 +156,9 @@ test("after buyer session A ends by unlinking its wallet, A's next action refuse
   assert.equal(node.reads.length, reads, 'the ended session bound nothing and read nothing');
   assert.equal(h.app.db.prepare('SELECT COUNT(*) AS n FROM agreement_create_events').get().n, 0);
   assert.equal(databaseRows(h.app.db), rows);
-  await assert.rejects(h.app.services.purchases.prepare(prepareArgs(h, b, 'b-2')), clientRefusal('listing_not_transactable'), 'B is still served by its own session');
-  remaining(2);
-  assert.equal(node.reads.length - reads, 2, 'B rechecked purchase and verifier authority without binding again');
+  await assert.rejects(h.app.services.purchases.prepare(prepareArgs(h, b, 'b-2')), clientRefusal('dacs_protocol_unavailable'), 'B is still served by its own session');
+  remaining(1);
+  assert.equal(node.reads.length - reads, 1, 'B rechecked authority without binding again');
   assert.equal(databaseRows(h.app.db), rows);
 });
 
@@ -169,7 +168,7 @@ test('a restart after a buyer session bound and before any effect sends and writ
   const user = await linkedUser(h);
   const purchase = seedHandoffPurchase(h, { accountId: accountOf(h, user), wallet: user.wallet.address });
   const check = observe();
-  await assert.rejects(h.app.services.purchases.prepareHandoff({ operationId: purchase.id, token: purchase.token }), clientRefusal('invalid_state'));
+  await assert.rejects(h.app.services.purchases.prepareHandoff({ operationId: purchase.id, token: purchase.token }), clientRefusal('agreement_payment_held'));
   check(2);
   assert.deepEqual(node.reads, Array(4).fill('getBlockByNumber'));
   const rows = databaseRows(h.app.db);
@@ -180,8 +179,24 @@ test('a restart after a buyer session bound and before any effect sends and writ
   assert.equal(node.reads.length, reads, 'the restarted app bound no session on its own');
   assert.equal(databaseRows(h.app.db), rows, 'nothing was written on its own');
   assert.deepEqual(origins.filter((origin) => ![NODE_ORIGIN, h.chain.url, h.directory.url].includes(origin)), [], 'no seller request');
-  await assert.rejects(h.app.services.purchases.prepareHandoff({ operationId: purchase.id, token: purchase.token }), clientRefusal('invalid_state'));
+  await assert.rejects(h.app.services.purchases.prepareHandoff({ operationId: purchase.id, token: purchase.token }), clientRefusal('agreement_payment_held'));
   reopened(2);
   assert.equal(node.reads.length - reads, 2, 'the next action bound a new session and checked authority');
+  assert.equal(databaseRows(h.app.db), rows);
+});
+
+// Without a wallet context the client refuses an Agreement purchase before it counts the unpaid ones, so the limit is
+// asked of the client service the server composed.
+test('the composed client service refuses a second unpaid purchase for the same account and writes nothing', async (t) => {
+  const { services, purchaseClientNamespace } = capturedClient();
+  const { h, node, observe } = await switchOnHarness(t, { appOptions: { purchaseClientNamespace } });
+  const user = await linkedUser(h), service = await openClientService(h, user, services);
+  seedHandoffPurchase(h, { accountId: accountOf(h, user), wallet: user.wallet.address });
+  const args = prepareArgs(h, user, 'second-unpaid');
+  delete args.protocol;
+  const check = observe(), reads = node.reads.length, rows = databaseRows(h.app.db);
+  await assert.rejects(service.prepare(args), clientRefusal('unpaid_purchase_account_limit'));
+  check(1);
+  assert.equal(node.reads.length - reads, 1);
   assert.equal(databaseRows(h.app.db), rows);
 });

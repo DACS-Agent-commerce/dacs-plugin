@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { contentHash } from '@kynesyslabs/dacs';
+import { sellerData, SELLER_DATA_LABEL } from '../../src/mcp/seller-content.mjs';
 
 // Characters that must never appear raw between the seller-data markers.
 export const UNSAFE = /[<>\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}\u{FE00}-\u{FE0F}\u{E0000}-\u{E007F}\u{E0100}-\u{E01EF}]/u;
@@ -48,9 +49,18 @@ export function decodeSellerData(value) {
 }
 
 // Model-visible text with every envelope removed: what is left is plugin-authored.
+/** Returns the labelled string expected for a tool error, including any truncation marker. */
+export function renderedMessage(message) {
+  const { text, truncated } = sellerData(message);
+  return SELLER_DATA_LABEL + '\n' + text + (truncated ? '\n[Seller data truncated]' : '');
+}
+
 // The whole result counts, _meta included: a host may pass any of it to the model.
 export function outsideEnvelopes(result) {
   const strip = (value) => {
+    if (typeof value === 'string' && value.startsWith(SELLER_DATA_LABEL + '\n')) {
+      return value.replace(/\n<DACS_SELLER_DATA_JSON>\n[^\n]*\n<\/DACS_SELLER_DATA_JSON>/, '');
+    }
     if (!value || typeof value !== 'object') return value;
     if (Array.isArray(value)) return value.map(strip);
     if (typeof value.text === 'string' && /^<DACS_SELLER_(DATA|REPORT)_JSON>\n/.test(value.text)) return null;

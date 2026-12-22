@@ -3,6 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
+import { createWorld } from '../../http-mcp/test/helpers/effect-boundary-doubles.mjs';
 import { REPO_ROOT } from '../lib/gate-fixtures.mjs';
 
 const ALLOWLIST = [
@@ -11,8 +12,18 @@ const ALLOWLIST = [
   'http-mcp/test/',
   'test/ci/effect-boundary-unwired.test.mjs',
 ];
-const GUARD_MESSAGE = 'This module must not be wired to a page or route until its sign and send tails re-read authority; '
-  + 'remove this guard in the PR that adds that re-read.';
+// The signer and transmitter both re-read authority and stop at the effect tail.
+// Require their exact imports and keep checking the rest of each adapter.
+const ADAPTER_IMPORTS = new Map([
+  ['http-mcp/public/portal/embedded-wallet/inner-signer.mjs', [
+    "import { ebSign } from './effect-boundary.mjs';",
+  ]],
+  ['http-mcp/public/portal/embedded-wallet/session-boundary.mjs', [
+    "import { createDurableEffectBoundary, createDurableRecordStore } from './effect-records.mjs';",
+    "import { ebTransmit, passHoldFor } from './effect-boundary.mjs';",
+  ]],
+]);
+const GUARD_MESSAGE = 'Only the reviewed wallet adapters may import the effect modules.';
 
 function matchesUnwiredModule(file, source) {
   if (ALLOWLIST.some((allowed) => allowed.endsWith('/') ? file.startsWith(allowed) : file === allowed)) return false;
@@ -20,14 +31,58 @@ function matchesUnwiredModule(file, source) {
 }
 
 function assertUnwired(files) {
-  const wired = files.filter(({ file, source }) => matchesUnwiredModule(file, source)).map(({ file }) => file);
+  const wired = [];
+  for (const { file, source } of files) {
+    const expected = ADAPTER_IMPORTS.get(file);
+    if (expected) {
+      const imports = source.split(/\r?\n/).filter((line) => matchesUnwiredModule(file, line));
+      assert.deepEqual(imports, expected, `${GUARD_MESSAGE}\n${file}`);
+    } else if (matchesUnwiredModule(file, source)) wired.push(file);
+  }
   assert.deepEqual(wired, [], `${GUARD_MESSAGE}\n${wired.join('\n')}`);
 }
 
 test('effect modules stay unwired in the tracked tree', () => {
   const files = execFileSync('git', ['-C', REPO_ROOT, 'ls-files', '-z'], { encoding: 'utf8' }).split('\0').filter(Boolean);
+  for (const file of ADAPTER_IMPORTS.keys()) assert.ok(files.includes(file), file);
   assertUnwired(files.map((file) => ({ file, source: readFileSync(path.join(REPO_ROOT, file), 'utf8') })));
 });
+
+for (const tail of ['sign', 'send']) {
+  test(`the ${tail} tail must re-read authority before invoking the primitive`, async () => {
+    const world = createWorld();
+    const revoke = () => {
+      world.checks.readAuthority = async () => {
+        throw Object.assign(new Error('authority revoked'), { code: 'authority_revoked' });
+      };
+    };
+    const sign = (handle) => {
+      if (tail === 'sign') revoke();
+      return world.sign(handle);
+    };
+    const send = (handle, bytes) => {
+      if (tail === 'send') revoke();
+      return world.send(handle, bytes);
+    };
+    await assert.rejects(world.runPass({ sign, stages: [{ name: 'dispatch', send }] }), { code: 'authority_revoked' });
+    assert.equal(world.counts.signer, tail === 'sign' ? 0 : 1);
+    assert.equal(world.counts.transport, 0);
+  });
+}
+
+for (const [file, imports] of ADAPTER_IMPORTS) {
+  test(`${file} must have exactly the reviewed effect imports`, () => {
+    const check = (lines) => assertUnwired([{ file, source: lines.join('\n') }]);
+    check(imports);
+    for (const line of imports) {
+      assert.throws(() => check(imports.filter((entry) => entry !== line)), assert.AssertionError);
+      assert.throws(() => check([...imports, line]), assert.AssertionError);
+    }
+    for (const name of ['effect-boundary', 'effect-records']) {
+      assert.throws(() => check([...imports, `await import('./${name}.mjs');`]), assert.AssertionError);
+    }
+  });
+}
 
 for (const moduleName of ['effect-boundary.mjs', 'effect-records.mjs']) {
   const target = `../portal/embedded-wallet/${moduleName}`;
@@ -93,7 +148,7 @@ for (const moduleName of ['effect-boundary.mjs', 'effect-records.mjs']) {
     }
   });
 
-  test(`rejects an in-memory fixture page importing ${moduleName} with the removal instruction`, () => {
+  test(`rejects an in-memory fixture page importing ${moduleName} with the wiring restriction`, () => {
     const page = { file: 'http-mcp/public/fixture.html', source: `<script type="module">import '${target}';</script>` };
     assert.throws(() => assertUnwired([page]), (error) => {
       assert.ok(error.message.includes(GUARD_MESSAGE));

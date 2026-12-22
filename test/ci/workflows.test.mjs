@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { REPO_ROOT } from '../lib/gate-fixtures.mjs';
@@ -276,7 +278,7 @@ const STDIO_VALIDATION = 'node ../scripts/ci/sdk-input.mjs --prepare stdio';
  * The SHA-256 of .github/workflows/stdio-mcp.yml. Provenance: written fresh in this PR from stdio's workflow tests; no carried source.
  * A change to the file must update this value in the same PR.
  */
-const STDIO_WORKFLOW_SHA256 = '23de4d28a16310c6f369a8f88ab7f79e1765cdf8f0f2fe6341a141cab54eec5f';
+const STDIO_WORKFLOW_SHA256 = '2a57e8c585ce2b91a22af0955759c79f1552d6c1990eb1c83f56f4d393c66204';
 
 test('stdio-mcp.yml matches its own recorded SHA-256 (written fresh in this PR from stdio\'s workflow tests, no carried source), runs the validation step after setup-node and before npm ci, and has the three shared-input additions in both the push and pull-request filters', async (t) => {
   const text = readWorkflow(STDIO_WORKFLOW);
@@ -373,4 +375,70 @@ test('dependency roots: every directory any workflow job installs, builds or tes
   await t.test('an unlisted pair fails and a pair under a fixtures folder does not', () => {
     assert.deepEqual(unlistedPairs(['http-mcp', 'packages/extra', 'test/fixtures/sample'], roots), ['packages/extra']);
   });
+});
+
+const BUYER_WORKFLOW = 'stdio-buyer.yml';
+const ARCHIVE_SCRIPT = 'scripts/ci/sdk-archives.mjs';
+const ARCHIVE_COMMAND = `node ${ARCHIVE_SCRIPT} "$RUNNER_TEMP/stdio-sdk-candidate" "$RUNNER_TEMP/stdio-sdk-work"`;
+const BUYER_VALIDATION = 'node ../scripts/ci/sdk-input.mjs --prepare buyer --candidate-dir "$RUNNER_TEMP/stdio-sdk-candidate"';
+
+/** Asserts that one job prepares the archives, and that the buyer job checks the shared files against the locks before its first install, builds stdio and then runs both suites. */
+function assertBuyerSetup(text) {
+  const split = text.indexOf('\n  buyer:\n');
+  assert.ok(split > 0, 'the buyer job follows the archive job');
+  const [archiveSteps, steps] = [stepsOf(text.slice(0, split)), stepsOf(text.slice(split))];
+  assert.match(text.slice(split), /^ {4}needs: sdk$/m, 'the buyer job waits for the archives');
+  assert.equal(commandOf(archiveSteps.at(-1)), ARCHIVE_COMMAND);
+
+  const caches = [archiveSteps.at(-2), steps.find((step) => step.includes('actions/cache@'))];
+  const setting = (step, name) => step?.match(new RegExp(`^ {10}${name}: (.+)$`, 'm'))?.[1];
+  assert.ok(caches.every((step) => step?.includes('actions/cache@')), 'both jobs use the cache');
+  assert.equal(setting(caches[0], 'key'), setting(caches[1], 'key'));
+  assert.equal(setting(caches[0], 'path'), setting(caches[1], 'path'));
+  for (const input of [ARCHIVE_SCRIPT, 'stdio-mcp/package-lock.json', 'stdio-mcp/buyer/package-lock.json']) assert.ok(setting(caches[0], 'key').includes(`'${input}'`), `the key covers ${input}`);
+  assert.equal(setting(caches[1], 'fail-on-cache-miss'), 'true');
+
+  const restore = steps.indexOf(caches[1]);
+  assert.equal(commandOf(steps[restore + 1]), BUYER_VALIDATION, 'the check follows the restore');
+  assert.ok(steps.slice(0, restore).every((step) => !/\bnpm (?:ci|install|cache|run|pack)\b/.test(step)), 'no npm command runs before the check');
+  assert.ok(steps[restore + 2].includes('npm cache add'));
+  for (const index of [restore + 3, restore + 4]) assert.ok(commandOf(steps[index]).startsWith('npm ci --ignore-scripts'));
+  assert.match(steps[restore + 4], /working-directory: stdio-mcp\/buyer/);
+  assert.equal(commandOf(steps[restore + 5]), 'npm run build', 'the suite gets the compiled stdio files');
+  assert.equal(commandOf(steps[restore + 6]), 'npm run test:buyer');
+  assert.match(steps[restore + 7], /^ {8}run: npm run test:buyer:installed$/m);
+  assert.doesNotMatch(text, /^\s*(?:- )?(?:if|continue-on-error|restore-keys):|\|\||set \+e/m, 'nothing is skipped, tolerated or restored under another key');
+}
+
+test('stdio-buyer.yml shares the pinned SDK archives, checks them before any install, and runs both buyer suites without a skipped or tolerated step', () => {
+  const text = readWorkflow(BUYER_WORKFLOW);
+  assertBuyerSetup(text);
+  assert.throws(() => assertBuyerSetup(text.replace(`      - run: ${BUYER_VALIDATION}\n`, '')), 'no check of the shared files');
+  assert.throws(() => assertBuyerSetup(text.replace('          fail-on-cache-miss: true\n', '')), 'missing files are tolerated');
+  assert.throws(() => assertBuyerSetup(text.replace("'scripts/ci/sdk-archives.mjs', ", '')), 'a key without the pin');
+  assert.throws(() => assertBuyerSetup(text.replace('    needs: sdk\n', '')), 'no wait for the archives');
+  assert.throws(() => assertBuyerSetup(text.replace('      - run: npm run build\n', '')), 'no build before the suite');
+  assert.throws(() => assertBuyerSetup(text.replace('      - run: npm run test:buyer\n', '')), 'no buyer suite');
+  assert.throws(() => assertBuyerSetup(text.replace('        run: npm run test:buyer:installed', '        run: npm run test:buyer:installed || true')), 'a tolerated failure');
+  assert.deepEqual([...pathFilter(text, 'pull_request')].sort(), ['.github/workflows/stdio-buyer.yml', 'stdio-mcp/**', ...SHARED_INPUT_PATHS].sort());
+});
+
+test('sdk-archives.mjs names one full SDK commit, and refuses restored files that do not match the locks instead of using or rebuilding them', () => {
+  const script = readFileSync(path.join(REPO_ROOT, ARCHIVE_SCRIPT), 'utf8');
+  assert.equal([...script.matchAll(/\b[0-9a-f]{40}\b/g)].length, 1);
+  const directory = mkdtempSync(path.join(tmpdir(), 'sdk-archives-'));
+  try {
+    const [archives, work] = [path.join(directory, 'archives'), path.join(directory, 'work')];
+    mkdirSync(archives);
+    const { version } = JSON.parse(readFileSync(path.join(REPO_ROOT, 'stdio-mcp', 'buyer', 'package-lock.json'), 'utf8')).packages['node_modules/@kynesyslabs/dacs'];
+    writeFileSync(path.join(archives, `kynesyslabs-dacs-${version}.tgz`), 'changed');
+    const { status, stdout } = spawnSync(process.execPath, [ARCHIVE_SCRIPT, archives, work], { cwd: REPO_ROOT, encoding: 'utf8' });
+    assert.notEqual(status, 0);
+    const report = JSON.parse(stdout);
+    assert.equal(report.archives, 'restored');
+    assert.equal(report.roots.find(({ root }) => root === 'stdio-mcp/buyer').cause, 'candidate-archive-sha512-mismatch');
+    assert.deepEqual(readdirSync(work), [], 'nothing was built');
+  } finally {
+    rmSync(directory, { recursive: true });
+  }
 });
