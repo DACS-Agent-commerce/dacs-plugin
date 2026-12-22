@@ -858,6 +858,24 @@ async function purchaseFlow(id) {
     }
     flow(...compact(...nodes));
   };
+  // Reports a wallet error and returns the last view the server answered, or `view` when no report of an unknown
+  // outcome got through. The server keeps the hash given with an error only for a native payment. For any other payment
+  // the hash goes first and on its own: the server stores it and reads it back, also if the error text is lost.
+  async function reportWalletError(view, error) {
+    const native = view.evidence?.protocol?.nativePayment;
+    let latest = view;
+    const report = async (body) => {
+      try {
+        latest = await api(`/portal/api/purchase/${id}/report`, { token, ...body });
+      } catch (failure) {
+        if (!error.outcomeUnknown) throw failure;
+        log('The wallet result could not be reported to the server.', 'warn');
+      }
+    };
+    if (error.outcomeUnknown && error.txHash && !native) await report({ txHash: error.txHash });
+    await report({ walletError: error.message, ...(native && error.txHash ? { txHash: error.txHash } : {}), ...(native && error.code ? { walletErrorCode: error.code } : {}) });
+    return latest;
+  }
   async function pay(view) {
     if (!view.payload) {
       render(view);
@@ -874,16 +892,7 @@ async function purchaseFlow(id) {
       if (view.evidence?.protocol?.nativePayment) offlineAgreementBroker?.useNativePaymentLane();
       txHash = await walletSend(view.payload, { effect: { operationId: id } });
     } catch (error) {
-      let latest = view;
-      const report = (body) => api(`/portal/api/purchase/${id}/report`, { token, ...body }).then((answer) => { latest = answer; return answer; }).catch((failure) => {
-        if (!error.outcomeUnknown) throw failure;
-        log('The wallet result could not be reported to the server.', 'warn');
-        return latest;
-      });
-      // The server keeps the hash given with an error only for a native payment. For any other payment the hash goes
-      // first and on its own: the server stores it with the purchase and reads it back, also if the error text is lost.
-      if (error.outcomeUnknown && error.txHash && !view.evidence?.protocol?.nativePayment) await report({ txHash: error.txHash });
-      const reported = await report({ walletError: error.message, ...(view.evidence?.protocol?.nativePayment && error.txHash ? { txHash: error.txHash } : {}), ...(view.evidence?.protocol?.nativePayment && error.code ? { walletErrorCode: error.code } : {}) });
+      const reported = await reportWalletError(view, error);
       // A native payment's report carries the wallet's code; the server
       // decides from the operator's own records.
       render(reported);
