@@ -70,6 +70,8 @@ test('the pinned client exposes the stop, fee ceiling and evidence recorder purc
   assert.match(client.PAID_WRITE_FEE_CEILING_OS, POSITIVE_OS);
   const ceiling = { feeCeilingOs: client.PAID_WRITE_FEE_CEILING_OS, chain: feeReader };
 
+  assert.equal(constructionCode(client.createProtocolPurchases, { ...ceiling, stopped: syncStop, store: client.createSqlitePurchaseStore(),
+    dacsProtocol: { sellerEndpoint: () => 'https://seller.example.invalid/' } }), 'sellerEndpoint is no longer accepted');
   for (const factory of [client.createPurchaseService, client.createProtocolPurchases]) {
     assert.equal(typeof factory, 'function');
     // The construction refusals, in their order: stop, then passive-only, then the fee ceiling and its reader.

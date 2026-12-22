@@ -58,7 +58,7 @@ export async function startAnchorFixture({ postFork = true, networkFee = 2, rpcF
   const programs = new Map();
   const confirmed = new Map();
   const record = { calls: [], confirms: [], broadcastAttempts: [], accepted: [] };
-  const faults = { networkFee, rpcFee, postFork, chainIdentity: FIXTURE_IDENTITY, simulated: true, marker: true,
+  const faults = { networkFee, rpcFee, postFork, chainIdentity: FIXTURE_IDENTITY, simulated: true, marker: true, height: 1, activationHeight: 0,
     confirmation: null, dropAfterApply: false, beforeNetworkParameters: null };
   function signatureValid(tx) {
     try {
@@ -111,9 +111,10 @@ export async function startAnchorFixture({ postFork = true, networkFee = 2, rpcF
     if (parsed.method === 'nodeCall') {
       if (call.message === 'getAddressInfo') return send(200, envelope({ balance: '1000000000000' }));
       if (call.message === 'getAddressNonce') return send(200, envelope(nonces.get(call.data.address) ?? 0));
+      if (call.message === 'getLastBlockNumber') return send(200, envelope(faults.height));
       if (call.message === 'getNetworkInfo') return send(200, envelope({ simulated: faults.simulated, chainIdentity: faults.chainIdentity,
         chainId: domain.chainId,
-        forks: { osDenomination: { activated: faults.postFork, activationHeight: 0 },
+        forks: { osDenomination: { activated: faults.postFork, activationHeight: faults.activationHeight },
           ...('answer' in domain ? (domain.answer === undefined ? {} : { signatureDomain: domain.answer }) : { signatureDomain: { activated: domain.active, activationHeight: 0 } }) } }));
       if (call.message === 'getNetworkParameters') {
         faults.beforeNetworkParameters?.();

@@ -24,7 +24,8 @@
 // fee-capable chain reader. The server holds no buyer key. Each passive relay call
 // gets a keyless view over the process connection and the app's journal. The signed
 // facade stays separate. The purchase bridge selector has no wallet context and
-// builds no bridge.
+// builds no bridge. A new purchase is refused while the installed client has no
+// passive reader for its approval link.
 //
 // Every action that can reach a seller passes one gate in its buyer session. A
 // step of a new order needs a fresh Listing verification by that session, read
@@ -573,6 +574,8 @@ function createPassiveReaders({ ops, accounts, now, open, settled, buildReader, 
     return service && sessionMember(name, service);
   }
   return {
+    // Not a facade member: throws the missing-reader refusal unless the client's passive service has `name`.
+    requireReader,
     portalOperation(id, token) {
       const operation = byLink(id, token);
       tokens.set(operation, token);
@@ -708,7 +711,16 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
         throw new OperationError(tp1Code(error), 'the TP-1 binding for this purchase session failed', undefined, { cause: error });
       }
       const { admission, verifier: listingVerifier } = objectsFor(binding);
-      const verifier = sellerGate.sessionVerifier(listingVerifier, { accountId, wallet, admission });
+      // A new purchase needs portalEvidence to return its approval link. Keep the
+      // client's admission, stop and Listing checks, but refuse before funding
+      // reads or an insert while the client has no such passive reader. Rechecks
+      // name their existing purchase and still use the session's verifier. The
+      // seller gate's own query names none, so without that reader it refuses too.
+      const verifier = sellerGate.sessionVerifier({ async verify(request) {
+        const result = await listingVerifier.verify(request);
+        if (result.transactable && request.purchaseId === undefined) passive.requireReader('portalEvidence');
+        return result;
+      } }, { accountId, wallet, admission });
       const { rpcUrl, network } = config.chain;
       const bridgeFor = createBridgeSelector({ createPurchaseWalletBridge, contextOf: HELD_WALLET_CONTEXT, requestWalletFor: (operationId) => delivery.walletFactoryFor(operationId),
         rpcUrl, network });

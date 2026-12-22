@@ -29,12 +29,17 @@ const answer = (response) => new Response(JSON.stringify({ result: 200, response
  */
 export function tp1Node({ chainIdentity = TP1_APPROVED_IDENTITY_RECORD.chainIdentity, mode = 'answer',
   fees = DEFAULT_NODE_FEES, balanceOs = DEFAULT_NODE_BALANCE_OS } = {}) {
-  const node = { chainIdentity, mode, fees, balanceOs, reads: [], releases: [] };
+  const node = { chainIdentity, mode, fees, balanceOs, reads: [], releases: [], programs: new Map() };
   let notify;
   node.reset = () => { node.requested = new Promise((resolve) => { notify = resolve; }); };
   node.reset();
   node.release = () => { for (const release of node.releases.splice(0)) release(); };
-  node.fetch = async (_input, init) => {
+  node.fetch = async (input, init) => {
+    const locator = node.programs.size && /^\/storage-program\/(stor-[0-9a-f]{40})$/.exec(new URL(String(input)).pathname)?.[1];
+    if (locator && node.programs.has(locator)) {
+      node.reads.push(`storage-program ${locator}`);
+      return Response.json({ success: true, programName: 'fixture', ...node.programs.get(locator) });
+    }
     const call = JSON.parse(init.body).params?.[0];
     node.reads.push(call?.message);
     notify();
@@ -159,11 +164,18 @@ export function seedHandoffPurchase(h, { accountId, wallet, key = 'seeded', hand
 /** Whether `error` is the client's refusal of an Agreement purchase in a buyer session that has no wallet context. */
 export const prepareRefused = (error) => error?.code === 'dacs_protocol_unavailable' && error.cause === undefined;
 
-/** The installed client namespace with its purchase service factory wrapped: `services` lists each service it built. */
-export function capturedClient() {
+/**
+ * The installed client namespace with its purchase service factory wrapped: `services` lists each service it built.
+ * `missing` names a member its passive-only service then lacks, as in a client without that reader.
+ */
+export function capturedClient({ missing } = {}) {
   const services = [];
   const createPurchaseService = (options) => {
-    const service = installedClient.createPurchaseService(options);
+    let service = installedClient.createPurchaseService(options);
+    if (missing && options.passiveOnly === true) {
+      service = { ...service };
+      delete service[missing];
+    }
     services.push(service);
     return service;
   };

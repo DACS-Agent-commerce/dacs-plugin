@@ -1,7 +1,7 @@
 # Directory Listing fixture
 
 `indexed-row.json` contains the first and only Listing summary returned by
-`indexRegistration` for the deterministic signed Listing in `listing.test.mjs`.
+`indexRegistration` for the deterministic signed Listing in `listing.mjs`, beside it.
 The storage and identity reads use local doubles. The JSON is written directly
 from the indexer result, with two-space indentation and a final newline.
 
@@ -16,7 +16,8 @@ from the indexer result, with two-space indentation and a final newline.
 Use the Community checkout above. Set `BUYER_TEST` to the absolute path of
 `stdio-mcp/buyer/test/buyer` in this repository. Run these commands from
 `reference-implementations/dacs-directory`. The script takes just the signing
-imports and fixture builder from the test, leaving the test runner out.
+imports and the fixture builder from `fixtures/listing.mjs`, leaving the reader
+and the Directory client out.
 
 ```sh
 bash scripts/setup-sdk.sh
@@ -28,7 +29,7 @@ script="$(mktemp ./index-offline-XXXXXXXX.mts)"
 trap 'rm -f "$script"' EXIT
 {
   sed -n -e '/^import .*node:crypto/p' -e '/^import .*@kynesyslabs\/dacs\//p' \
-    -e '/^const SEED = /,/^function row(/ { /^function row(/!p; }' "$BUYER_TEST/listing.test.mjs"
+    -e '/^const SEED = /,/^function row(/ { /^function row(/!p; }' "$BUYER_TEST/fixtures/listing.mjs"
   cat <<'TS'
 import assert from 'node:assert/strict';
 import { writeFileSync } from 'node:fs';

@@ -91,6 +91,9 @@ With the switch on, the SDK admits actions only while the approved testnet
 binding is valid. A failed binding check refuses the action with
 `profile_not_admitted` and keeps the cause. The server holds no buyer key.
 The native wallet relay serves passive reads. The paid path stays unmounted.
+Behind the purchase hold, a new purchase that passes every other check still
+answers `not_configured` (`sdk_part_missing: P19`) when the installed client
+has no passive reader for its approval link.
 
 An enabled start looks like this. It is an example, not a deployment value:
 
