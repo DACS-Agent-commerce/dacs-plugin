@@ -11,13 +11,16 @@ import { createRequire } from 'node:module';
 import { relative, dirname, join, isAbsolute } from 'node:path';
 import { tmpdir } from 'node:os';
 import { DatabaseSync } from 'node:sqlite';
-import { loadConfig, ConfigError, SWITCHES } from '../src/config.mjs';
-import { createApp } from '../src/app.mjs';
-import { startHarness } from './helpers/harness.mjs';
-import { linkedUser } from './helpers/flows.mjs';
-import { loadedOn, prepareArgs, routedFetch, tp1Node } from './helpers/switch-on-world.mjs';
 import * as client from '@kynesyslabs/dacs-client';
-import { createRefusalObject, readActivationSeams } from '../src/sdk/activation-seams.mjs';
+import './helpers/lift-purchase-hold.mjs';
+
+// These cases look behind the purchase hold; purchase-hold.test.mjs covers the hold itself.
+const { loadConfig, ConfigError, SWITCHES } = await import('../src/config.mjs');
+const { createApp } = await import('../src/app.mjs');
+const { startHarness } = await import('./helpers/harness.mjs');
+const { linkedUser } = await import('./helpers/flows.mjs');
+const { loadedOn, prepareArgs, routedFetch, tp1Node } = await import('./helpers/switch-on-world.mjs');
+const { createRefusalObject, readActivationSeams } = await import('../src/sdk/activation-seams.mjs');
 
 const ROOT_URL = import.meta.resolve('@kynesyslabs/dacs-client');
 const PACKAGE_DIR = realpathSync(fileURLToPath(new URL('..', ROOT_URL)));
@@ -174,7 +177,7 @@ test('each fixed SDK part refuses by its plain label when omitted', async (t) =>
   const dir = mkdtempSync(join(tmpdir(), 'purchase-parts-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const env = { DACS_PUBLIC_ORIGIN: 'https://plugin.example', DACS_OAUTH_COOKIE_KEYS: 'k'.repeat(32),
-    DACS_DATA_DIR: dir, DACS_SDK_PURCHASES: 'on', DACS_CHAIN_RPC_URL: 'https://node.chain.invalid', DACS_CHAIN_NETWORK: 'demos-testnet' };
+    DACS_DATA_DIR: dir, DACS_SDK_PURCHASES: 'on', DACS_INTENT_APPROVAL: 'on', DACS_CHAIN_RPC_URL: 'https://node.chain.invalid', DACS_CHAIN_NETWORK: 'demos-testnet' };
   const withoutCeiling = { ...client };
   delete withoutCeiling.PAID_WRITE_FEE_CEILING_OS;
   const feeError = { code: 'sdk_part_missing', message: 'sdk_part_missing: fee ceiling PAID_WRITE_FEE_CEILING_OS' };
@@ -265,7 +268,7 @@ test('the final admitted pin exposes one 18 DEM fee ceiling to both purchase fac
   const recorderNamespace = await import('@kynesyslabs/dacs-client/purchase/evidence-recorder');
   const h = await startHarness({ configure: loadedOn(), fetchImpl: routedFetch(tp1Node()), appOptions: { purchaseClientNamespace, recorderNamespace } });
   t.after(() => h.close());
-  await assert.rejects(h.app.services.purchases.prepare(prepareArgs(h, await linkedUser(h))), { code: 'listing_not_transactable' });
+  await assert.rejects(h.app.services.purchases.prepare(prepareArgs(h, await linkedUser(h))), { code: 'dacs_protocol_unavailable' });
   assert.deepEqual(built.map(([name]) => name).sort(), ['createProtocolPurchases', 'createPurchaseService']);
   for (const [, options] of built) {
     assert.equal(options.feeCeilingOs, client.PAID_WRITE_FEE_CEILING_OS);

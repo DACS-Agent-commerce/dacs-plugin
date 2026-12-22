@@ -27,6 +27,9 @@ const sha512 = i => { const m = typeof i === 'string' && i.match(/^sha512-([A-Za
 const packageName = s => s.startsWith('@') ? s.split('/').slice(0, 2).join('/') : s.split('/')[0];
 const within = (r, p) => p === r || p.startsWith(r + path.sep);
 const statusOf = code => code === 0 ? 'pass' : code === 1 ? 'violation' : 'unverifiable';
+// Absent, or a list of {name, integrity} SDK pins with one entry per name; anything else is a config error, never dropped.
+const validPins = list => list === undefined || (Array.isArray(list) && list.every(p => p && typeof p.name === 'string' && /^@kynesyslabs\/[\w.-]+$/.test(p.name) && sha512(p.integrity))
+  && new Set(list.map(p => p.name)).size === list.length);
 
 export function checkThinPlugin(root, config) {
   root = fs.realpathSync(root);
@@ -35,7 +38,7 @@ export function checkThinPlugin(root, config) {
   const issue = (list, rule, file, line = 0, detail = '') => list.push({rule, file: rel(file), line, detail});
   const readJson = p => { try { return JSON.parse(fs.readFileSync(p, 'utf8')); } catch { issue(unverifiable, 'unreadable-json', p); return null; } };
   const safeFile = p => { try { const real = fs.realpathSync(p); if (!within(root, real)) return null; return fs.statSync(real).isFile() ? real : null; } catch { return null; } };
-  if (!config || !Array.isArray(config.entries) || !config.entries.length || !Array.isArray(config.primitives) || !config.primitives.length || !Array.isArray(config.dependencyRoots) || !config.dependencyRoots.length) {
+  if (!config || !Array.isArray(config.entries) || !config.entries.length || !Array.isArray(config.primitives) || !config.primitives.length || !Array.isArray(config.dependencyRoots) || !config.dependencyRoots.length || !validPins(config.pinnedPackages)) {
     issue(unverifiable, 'invalid-config', path.join(root, 'scripts/thin-plugin.config.json'));
     return finish();
   }
@@ -59,7 +62,9 @@ export function checkThinPlugin(root, config) {
   };
   // The installed copy must name the package it is installed as, so an alias cannot stand in for it.
   const installedAs = (dir, key, name) => { const m = safeFile(path.join(dir, key, 'package.json')); if (!m) return false; try { return JSON.parse(fs.readFileSync(m, 'utf8')).name === name; } catch { return false; } };
-  const pins = new Map((Array.isArray(config.pinnedPackages) ? config.pinnedPackages : []).filter(p => p && typeof p.name === 'string' && /^@kynesyslabs\/[\w.-]+$/.test(p.name) && sha512(p.integrity)).map(p => [p.name, p.integrity]));
+  const pins = new Map((config.pinnedPackages ?? []).map(p => [p.name, p.integrity]));
+  // A pinned name is trusted only under its pinned integrity, whatever its resolution.
+  const pinDiffers = (name, value) => pins.has(name) && value.integrity !== pins.get(name);
   // A pinned record: the exact pinned integrity, not a link, an exact version, its own name (when it
   // carries one) and a tarball, either a file: archive or the registry URL of that same name.
   const pinnedRecord = (value, name) => pins.has(name) && !value.link && value.integrity === pins.get(name) && (value.name === undefined || value.name === name) && exactVersion.test(value.version ?? '')
@@ -89,7 +94,8 @@ export function checkThinPlugin(root, config) {
       const name = match?.[1] ?? (key && value.name?.startsWith('@kynesyslabs/') ? value.name : null);
       const pinned = !!name && key === `node_modules/${name}` && pinnedHere.has(name);
       const keyName = installedKey(key) ? packageName(key.slice(key.lastIndexOf('node_modules/') + 'node_modules/'.length)) : null;
-      if (keyName && !value.link && ownerOf(path.resolve(dir, key)) === dir && installedAs(dir, key, keyName)
+      if (name && pinDiffers(name, value)) issue(violations, 'pinned-integrity-mismatch', l, 0, `packages[${JSON.stringify(key)}] (${name})`);
+      if (keyName && !value.link && ownerOf(path.resolve(dir, key)) === dir && installedAs(dir, key, keyName) && !pinDiffers(keyName, value)
         && ((registry(value.resolved, keyName) && typeof value.integrity === 'string') || pinned)) registryPackages.add(path.resolve(dir, key));
       if (name && !pinned && (value.link || !exactVersion.test(value.version ?? '') || (value.name !== undefined && value.name !== (match?.[1] ?? name)) || !registry(value.resolved, match?.[1] ?? name) || typeof value.integrity !== 'string' || !/^sha(?:256|384|512)-/.test(value.integrity))) {
         issue(violations, 'non-registry-lock-resolution', l, 0, `packages[${JSON.stringify(key)}] (${name})`);

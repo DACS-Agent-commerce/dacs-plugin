@@ -41,7 +41,7 @@ test('with the switch on, a node that cannot be reached at startup latches tp1_a
     await assert.rejects(h.app.services.purchases.prepare({ accountId: 'acct_1' }), (error) => error.code === code && error.details?.cause === cause, `${label}: the failure's own code`);
     const { user, purchase } = await buyerWithPurchase(h);
     const rows = databaseRows(h.app.db);
-    const prepared = await tool(h, user, 'prepare_purchase', { listingId: 'fixture-report', version: 1, seller: user.wallet.claim, idempotencyKey: 'startup-failed' });
+    const prepared = await tool(h, user, 'prepare_purchase', { listingId: 'fixture-report', version: 1, seller: user.wallet.claim, idempotencyKey: 'startup-failed', protocol: 'dacs-sr2-wallet-agreement' });
     assert.equal(prepared.error, code, `${label}: prepare_purchase`);
     assert.equal((await tool(h, user, 'cancel_wallet_handoff', { operationId: purchase.id })).error, code, `${label}: cancel_wallet_handoff`);
     const report = await postJson(h, `/portal/api/purchase/${purchase.id}/report`, { token: purchase.token, txHash: TX_HASH });
@@ -66,7 +66,7 @@ test('with the switch on and the startup binding refused, the recheck and Start 
   assert.equal(databaseRows(h.app.db), rows);
 });
 
-test('after a successful startup binding, the recheck and Start routes and the CREATE challenge, claim and pass answer the passive reader\'s 503 not_configured before any Start, buyer session, relay capability or write', async (t) => {
+test('after a successful startup binding, the recheck and Start routes answer the passive reader\'s 503 not_configured and the CREATE challenge, claim and pass answer 409 purchase_path_held, before any Start, buyer session, relay capability or write', async (t) => {
   const { h, node } = await switchOnHarness(t, { env: { DACS_INTENT_APPROVAL: 'on' } });
   const { user, purchase } = await buyerWithPurchase(h);
   const reads = node.reads.length;
@@ -79,14 +79,14 @@ test('after a successful startup binding, the recheck and Start routes and the C
     pass: { hash: 'h', history: [], start: 's', token: purchase.token } };
   for (const [route, body] of Object.entries(createBodies)) {
     const answer = await postJson(h, `/portal/api/purchase/${purchase.id}/agreement-create/${route}`, body);
-    assert.deepEqual([answer.status, answer.body.error], [503, 'not_configured'], `CREATE ${route}`);
+    assert.deepEqual([answer.status, answer.body.error], [409, 'purchase_path_held'], `CREATE ${route}`);
   }
   assert.equal(node.reads.length, reads, 'no buyer session was bound');
   assert.equal(h.app.db.prepare('SELECT COUNT(*) AS n FROM relay_capabilities').get().n, 0, 'no relay capability was minted');
   assert.equal(databaseRows(h.app.db), rows);
 });
 
-test('after a successful startup binding, the wallet report answers 409 invalid_state for the awaiting purchase, and 404 not_found for a purchase with no proven buyer session, with nothing written', async (t) => {
+test('after a successful startup binding, the wallet report answers 409 purchase_path_held before a buyer session or node read, and 404 not_found for a purchase with no proven buyer session, with nothing written', async (t) => {
   const { h, node, observe } = await switchOnHarness(t);
   const [a, b] = [await linkedUser(h), await linkedUser(h)];
   const own = seedHandoffPurchase(h, { accountId: accountOf(h, a), wallet: a.wallet.address, key: 'own' });
@@ -94,13 +94,13 @@ test('after a successful startup binding, the wallet report answers 409 invalid_
   const rows = databaseRows(h.app.db);
   const check = observe();
   const report = await postJson(h, `/portal/api/purchase/${own.id}/report`, { token: own.token, txHash: TX_HASH });
-  check(2);
-  assert.deepEqual([report.status, report.body.error, report.body.details?.reason, report.body.cause], [409, 'invalid_state', undefined, undefined]);
-  assert.equal(node.reads.length, 3);
+  check(0);
+  assert.deepEqual([report.status, report.body.error, report.body.details?.reason, report.body.cause], [409, 'purchase_path_held', undefined, undefined]);
+  assert.equal(node.reads.length, 1);
   assert.equal(databaseRows(h.app.db), rows);
   const unproven = await postJson(h, `/portal/api/purchase/${crossed.id}/report`, { token: crossed.token, txHash: TX_HASH });
   check(0);
   assert.deepEqual([unproven.status, unproven.body.error, unproven.body.cause], [404, 'not_found', undefined]);
-  assert.equal(node.reads.length, 3);
+  assert.equal(node.reads.length, 1);
   assert.equal(databaseRows(h.app.db), rows);
 });

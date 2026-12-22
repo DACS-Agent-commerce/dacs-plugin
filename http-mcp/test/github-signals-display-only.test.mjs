@@ -124,7 +124,7 @@ test('signals on: search_agents, prepare_purchase, portal, v4 App and schemas sh
     const node={innerHTML:''};vm.runInNewContext(`${ESC_HELPER}${LISTINGS_RENDER};render(data)`,{document:{getElementById:()=>node},data:search.structuredContent});
     assert.ok(node.innerHTML.includes(`<span>${PREFIX} GitHub account`),'v4 App shows the prefix');assert.ok(node.innerHTML.indexOf(PREFIX)<node.innerHTML.indexOf('17 stars'),'v4 App: prefix before the numbers');
 
-    const user=await linkedUser(h),prepared=await toolRaw(h,user,'prepare_purchase',{seller:seller.claim,listingId,version:1,idempotencyKey:'github-display-only'});assert.ok(!prepared.isError,prepared.content?.[0]?.text);
+    const user=await linkedUser(h),prepared=await toolRaw(h,user,'prepare_purchase',{seller:seller.claim,listingId,version:1,idempotencyKey:'github-display-only',protocol:'dacs-sr2-wallet-agreement'});assert.ok(!prepared.isError,prepared.content?.[0]?.text);
     check(prepared.structuredContent.sellerIdentity.identities.github[0].signals,prepared.content[0].text,'prepare_purchase');
 
     const view=await portal(h,`/portal/api/purchase/${prepared.structuredContent.operationId}/view`,{token:tokenFrom(prepared.structuredContent.approvalUrl)});
