@@ -5,9 +5,8 @@
  * not reset the cap; an unreadable ledger blocks writes (fail closed).
  * Days are UTC.
  *
- * Each day has a debit total. Every open reservation is also a record of its own
- * (price, network fee and storage fee) charged to the day it was made, so a release
- * frees only that record's parts, whenever and in whichever process it runs.
+ * Each reservation tracks its own parts and charged day. A purchase stage can
+ * move to a later day while open. Closing it keeps any actual spend charged.
  */
 import { mkdirSync, readFileSync, renameSync, writeFileSync, existsSync, openSync, closeSync, unlinkSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
@@ -34,13 +33,35 @@ interface ReservationRecord {
   storageFeeOs: string;
 }
 
-interface LedgerFile {
+/** Parts charged to each purchase stage, including its own network fee. */
+export const STAGE_PARTS = { anchor: ['storageFeeOs', 'networkFeeOs'], payment: ['priceOs', 'networkFeeOs'] } as const;
+/** A separately reserved purchase write. */
+export type ReservationStage = keyof typeof STAGE_PARTS;
+type Parts<T> = Record<keyof ReservationParts, T>;
+interface StageRecord<T> {
+  key: string;
+  purchaseId: string;
+  stage: ReservationStage;
+  day: string;
+  parts: Parts<T>;
+  remaining: Parts<T>;
+  revision: number;
+  released: boolean;
+  settlements: { id: string; revision: number; prior: Parts<T>; retained: Parts<T>; released: boolean }[];
+  moves: { id: string; revision: number; fromDay: string; toDay: string; amountOs: T }[];
+}
+
+/** A stage's current debit and event history, with amounts in OS. */
+export type KeyedReservation = StageRecord<bigint>;
+
+interface LedgerFile<T = bigint> {
   version: 1;
   days: Record<string, string>;
   reservations?: ReservationRecord[];
+  keyedReservations?: StageRecord<T>[];
 }
 
-const partsOf = (r: ReservationRecord): ReservationParts => ({ priceOs: BigInt(r.priceOs), networkFeeOs: BigInt(r.networkFeeOs), storageFeeOs: BigInt(r.storageFeeOs) });
+const partsOf = (r: Parts<string>): ReservationParts => ({ priceOs: BigInt(r.priceOs), networkFeeOs: BigInt(r.networkFeeOs), storageFeeOs: BigInt(r.storageFeeOs) });
 const totalOs = (p: ReservationParts): bigint => p.priceOs + p.networkFeeOs + p.storageFeeOs;
 const clampOs = (v: bigint, max: bigint): bigint => (v < 0n ? 0n : v > max ? max : v);
 
@@ -54,10 +75,82 @@ function isReservationRecord(r: unknown): r is ReservationRecord {
 }
 
 export class SpendCapError extends Error {
-  constructor(message: string) {
+  constructor(message: string, readonly code?: string) {
     super(message);
     this.name = 'SpendCapError';
   }
+}
+
+function reconcile(message = 'spend ledger is corrupted; writes are blocked'): never {
+  throw new SpendCapError(message, 'purchase_budget_reconciliation_required');
+}
+
+function refuse(code = 'purchase_reservation_invalid'): never {
+  throw new SpendCapError(code.replaceAll('_', ' '), code);
+}
+
+const nonempty = (id: unknown) => typeof id === 'string' && id !== '';
+const isStage = (stage: unknown): stage is ReservationStage => stage === 'anchor' || stage === 'payment';
+const equalParts = (a: ReservationParts, b: ReservationParts) => PART_KEYS.every(k => a[k] === b[k]);
+const increases = (a: ReservationParts, b: ReservationParts) => PART_KEYS.some(k => a[k] > b[k]);
+
+/** Encode the opaque purchase ID and stage, throwing SpendCapError for invalid inputs. */
+export function reservationKey(purchaseId: string, stage: ReservationStage): string {
+  if (!nonempty(purchaseId) || !isStage(stage)) refuse();
+  return JSON.stringify([purchaseId, stage]);
+}
+
+function decodeKey(key: string): { purchaseId: string; stage: ReservationStage } {
+  let pair: unknown;
+  try { pair = JSON.parse(key); } catch { refuse(); }
+  if (!Array.isArray(pair) || reservationKey(pair[0], pair[1]) !== key) refuse();
+  return { purchaseId: pair[0], stage: pair[1] };
+}
+
+function validParts(p: ReservationParts, stage: ReservationStage): boolean {
+  return !!p && Object.keys(p).length === PART_KEYS.length && PART_KEYS.every(k =>
+    typeof p[k] === 'bigint' && p[k] >= 0n && (p[k] === 0n || STAGE_PARTS[stage].some(part => part === k)));
+}
+
+function storedParts(p: Parts<string>): ReservationParts {
+  if (!p || Object.keys(p).length !== PART_KEYS.length || !PART_KEYS.every(k => isDecimal(p[k]))) reconcile();
+  return partsOf(p);
+}
+
+function readStage(r: StageRecord<string>, days: LedgerFile['days']): KeyedReservation {
+  const charged = (day: string) => typeof day === 'string' && UTC_DAY.test(day) && days[day] !== undefined &&
+    Number.isFinite(Date.parse(day)) && new Date(day).toISOString().startsWith(day);
+  if (!r || !nonempty(r.purchaseId) || !isStage(r.stage) || reservationKey(r.purchaseId, r.stage) !== r.key ||
+      !charged(r.day) || !Array.isArray(r.settlements) || !Array.isArray(r.moves)) reconcile();
+  const parts = storedParts(r.parts), remaining = storedParts(r.remaining);
+  if (!validParts(parts, r.stage) || totalOs(parts) === 0n) reconcile();
+  const settlements = r.settlements.map(s => {
+    if (!s || typeof s.released !== 'boolean' || 'amountOs' in s) reconcile();
+    return { ...s, prior: storedParts(s.prior), retained: storedParts(s.retained) };
+  });
+  const moves = r.moves.map(m => {
+    if (!m || !isDecimal(m.amountOs) || !charged(m.fromDay) || !charged(m.toDay)) reconcile();
+    return { ...m, amountOs: BigInt(m.amountOs) };
+  });
+  // Replay both histories together so a move is checked against the debit at that revision.
+  const events = [...settlements, ...moves].sort((a, b) => a.revision - b.revision);
+  const ids = new Set<string>();
+  let held = parts, day: string | undefined, released = false;
+  for (const event of events) {
+    if (released || !nonempty(event.id) || ids.has(event.id) || event.revision !== ids.size + 1) reconcile();
+    ids.add(event.id);
+    if ('amountOs' in event) {
+      if ((day && event.fromDay !== day) || event.toDay <= event.fromDay || event.amountOs !== totalOs(held)) reconcile();
+      day = event.toDay;
+    } else {
+      if (!equalParts(event.prior, held) || increases(event.retained, held) ||
+          (!event.released && !equalParts(event.retained, held))) reconcile();
+      held = event.retained;
+      released = event.released;
+    }
+  }
+  if (r.revision !== events.length || r.released !== released || !equalParts(remaining, held) || (day && day !== r.day)) reconcile();
+  return { ...r, parts, remaining, settlements, moves };
 }
 
 export class SpendLedger {
@@ -110,37 +203,44 @@ export class SpendLedger {
     try {
       parsed = JSON.parse(readFileSync(this.path, 'utf8'));
     } catch {
-      throw new SpendCapError(`spend ledger ${this.path} is unreadable; writes are blocked until it is fixed or removed by the human`);
+      reconcile(`spend ledger ${this.path} is unreadable; writes are blocked until it is fixed or removed by the human`);
     }
-    const f = parsed as LedgerFile;
-    if (f?.version !== 1 || typeof f.days !== 'object' || f.days === null) {
-      throw new SpendCapError(`spend ledger ${this.path} has an unknown format; writes are blocked`);
+    const f = parsed as LedgerFile<string>;
+    if (f?.version !== 1 || typeof f.days !== 'object' || f.days === null || Array.isArray(f.days)) {
+      reconcile(`spend ledger ${this.path} has an unknown format; writes are blocked`);
     }
     for (const v of Object.values(f.days)) {
-      if (!isDecimal(v)) throw new SpendCapError('spend ledger is corrupted; writes are blocked');
+      if (!isDecimal(v)) reconcile();
     }
-    this.checkReservations(f);
-    return f;
+    if (f.keyedReservations !== undefined && !Array.isArray(f.keyedReservations)) reconcile();
+    const ledger = { ...f, keyedReservations: f.keyedReservations?.map(r => readStage(r, f.days)) };
+    this.checkReservations(ledger);
+    return ledger;
   }
 
   /**
-   * Every reservation record must be well formed with a unique id, and the open
-   * reservations charged to a day must not add up to more than that day's total.
+   * Open reservations and all retained stage debits share the same daily total.
    * A total above their sum is older debit and stays charged. Nothing is rewritten.
    */
   private checkReservations(f: LedgerFile): void {
     const records: unknown = f.reservations === undefined ? [] : f.reservations;
-    if (!Array.isArray(records)) throw new SpendCapError('spend ledger is corrupted; writes are blocked');
+    if (!Array.isArray(records)) reconcile();
     const ids = new Set<string>();
     const openOsByDay = new Map<string, bigint>();
     for (const r of records) {
-      if (!isReservationRecord(r) || ids.has(r.id)) throw new SpendCapError('spend ledger is corrupted; writes are blocked');
+      if (!isReservationRecord(r) || ids.has(r.id)) reconcile();
       ids.add(r.id);
       openOsByDay.set(r.day, (openOsByDay.get(r.day) ?? 0n) + totalOs(partsOf(r)));
     }
+    const keys = new Set<string>();
+    for (const r of f.keyedReservations ?? []) {
+      if (keys.has(r.key)) reconcile();
+      keys.add(r.key);
+      openOsByDay.set(r.day, (openOsByDay.get(r.day) ?? 0n) + totalOs(r.remaining));
+    }
     for (const [day, openOs] of openOsByDay) {
       if (openOs > BigInt(f.days[day] ?? '0')) {
-        throw new SpendCapError(`spend ledger: the open reservations charged to ${day} add up to more than that day's total; ${day} needs reconciliation by the human; writes are blocked`);
+        reconcile(`spend ledger: the open reservations charged to ${day} add up to more than that day's total; ${day} needs reconciliation by the human; writes are blocked`);
       }
     }
   }
@@ -157,10 +257,15 @@ export class SpendLedger {
   /** Throws SpendCapError if spending `os` now would exceed today's cap. */
   check(os: bigint, what: string): void {
     if (os < 0n) throw new SpendCapError('negative spend');
-    const spent = this.spentToday();
-    if (spent + os > this.capOs) {
+    this.checkCap(this.spentToday(), os, what);
+  }
+
+  private checkCap(spent: bigint, os: bigint, what: string): void {
+    const cap = this.capOs;
+    if (spent + os > cap) {
       throw new SpendCapError(
-        `${what} needs ${osToDem(os)} DEM but only ${osToDem(this.capOs - spent > 0n ? this.capOs - spent : 0n)} DEM of today's ${osToDem(this.capOs)} DEM cap remains (DEMOS_DAILY_CAP_DEM)`,
+        `${what} needs ${osToDem(os)} DEM but only ${osToDem(cap > spent ? cap - spent : 0n)} DEM of today's ${osToDem(cap)} DEM cap remains (DEMOS_DAILY_CAP_DEM)`,
+        'purchase_budget_cap_exceeded',
       );
     }
   }
@@ -181,6 +286,7 @@ export class SpendLedger {
         if (Date.now() > until) {
           throw new SpendCapError(
             `spend ledger is locked by another process (lock file ${lock}); if it stays locked, ask the person running the server to check that no other process uses the state directory ${dirname(this.path)} and to remove the lock file themselves; do not delete it yourself`,
+            'purchase_budget_locked_reconcile_before_retry',
           );
         }
         const t = Date.now() + 25;
@@ -229,15 +335,123 @@ export class SpendLedger {
     });
   }
 
+  /** Read a stage or return undefined if absent. Inconsistent ledgers throw SpendCapError. */
+  keyed(key: string): KeyedReservation | undefined {
+    return this.keyedAll().find(r => r.key === key);
+  }
+
+  /** Return all stages, including closed ones. Inconsistent ledgers throw SpendCapError. */
+  keyedAll(): KeyedReservation[] {
+    return this.read().keyedReservations ?? [];
+  }
+
+  private debit(f: LedgerFile, day: string, amount: bigint, what: string): void {
+    const spent = BigInt(f.days[day] ?? '0');
+    this.checkCap(spent, amount, what);
+    f.days[day] = (spent + amount).toString();
+  }
+
+  /** Reserve a stage once. Return its current record on replay or throw SpendCapError on conflict or refusal. */
+  reserveKeyed(key: string, parts: ReservationParts, what: string): KeyedReservation {
+    return this.withLock(() => {
+      const f = this.read();
+      const { purchaseId, stage } = decodeKey(key);
+      if (!validParts(parts, stage) || totalOs(parts) === 0n) refuse();
+      const records = f.keyedReservations ??= [];
+      const previous = records.find(r => r.key === key);
+      if (previous) {
+        if (!equalParts(previous.parts, parts)) refuse('purchase_reservation_key_conflict');
+        return previous;
+      }
+      const day = this.day();
+      this.debit(f, day, totalOs(parts), what);
+      const record: KeyedReservation = {
+        key, purchaseId, stage, day, parts: { ...parts }, remaining: { ...parts },
+        revision: 0, released: false, settlements: [], moves: [],
+      };
+      records.push(record);
+      this.write(f, day);
+      return record;
+    });
+  }
+
+  /** Set absolute retained amounts and return the stage. Invalid reductions or conflicting events throw SpendCapError. */
+  settle(key: string, settlementId: string, retained: ReservationParts, options: { release?: boolean }): KeyedReservation {
+    return this.withLock(() => {
+      const f = this.read();
+      const r = f.keyedReservations?.find(row => row.key === key);
+      if (!r) refuse('purchase_reservation_missing');
+      if (!nonempty(settlementId) || !validParts(retained, r.stage) || !options) refuse();
+      const { release = false } = options;
+      if (typeof release !== 'boolean') refuse();
+      const previous = r.settlements.find(s => s.id === settlementId);
+      if (previous && equalParts(previous.retained, retained) && previous.released === release) return r;
+      if (previous || r.moves.some(m => m.id === settlementId)) refuse('purchase_reservation_id_conflict');
+      if (r.released) refuse('purchase_reservation_released');
+      const prior = r.remaining;
+      if (increases(retained, prior) || (!release && !equalParts(retained, prior))) refuse('purchase_reservation_invalid_retention');
+      const today = this.day();
+      const difference = totalOs(prior) - totalOs(retained);
+      f.days[r.day] = (BigInt(f.days[r.day] ?? '0') - difference).toString();
+      r.remaining = { ...retained };
+      r.released = release;
+      r.settlements.push({ id: settlementId, revision: ++r.revision, prior, retained: r.remaining, released: release });
+      this.write(f, today);
+      return r;
+    });
+  }
+
+  /** Move an open debit to today once. Return the stage or throw SpendCapError if the move is refused. */
+  rollover(key: string, moveId: string): KeyedReservation {
+    return this.withLock(() => {
+      const f = this.read();
+      const r = f.keyedReservations?.find(row => row.key === key);
+      if (!r) refuse('purchase_reservation_missing');
+      if (!nonempty(moveId)) refuse();
+      if (r.released) refuse('purchase_reservation_released');
+      if (r.settlements.some(s => s.id === moveId)) refuse('purchase_reservation_id_conflict');
+      const toDay = this.day(), fromDay = r.day;
+      if (r.moves.some(m => m.id === moveId) || toDay === fromDay) return r;
+      if (toDay < fromDay) refuse();
+      const amountOs = totalOs(r.remaining);
+      this.debit(f, toDay, amountOs, 'rollover');
+      f.days[fromDay] = (BigInt(f.days[fromDay] ?? '0') - amountOs).toString();
+      r.moves.push({ id: moveId, revision: ++r.revision, fromDay, toDay, amountOs });
+      r.day = toDay;
+      this.write(f, toDay);
+      return r;
+    });
+  }
+
+  /** Return today's covered revision or throw SpendCapError without acquiring the writer lock. */
+  egressSnapshot(key: string, stage: ReservationStage): { day: string; revision: number } {
+    const r = this.keyed(key);
+    if (!r || r.stage !== stage) refuse();
+    if (r.day !== this.day()) refuse('purchase_reservation_day_changed');
+    if (r.released || !equalParts(r.remaining, r.parts) || totalOs(r.remaining) === 0n) refuse();
+    return { day: r.day, revision: r.revision };
+  }
+
+  /** Reread coverage synchronously and throw SpendCapError if the step's snapshot is stale. */
+  stillCovers(key: string, stage: ReservationStage, snapshot: { day: string; revision: number }): void {
+    const current = this.egressSnapshot(key, stage);
+    if (current.day !== snapshot.day) refuse('purchase_reservation_day_changed');
+    if (current.revision !== snapshot.revision) refuse();
+  }
+
   /** Persist the ledger, retaining yesterday for small backward clock steps across UTC midnight. */
-  private write(f: LedgerFile): void {
-    const yesterday = new Date(`${this.day()}T00:00:00.000Z`);
+  private write(f: LedgerFile, today = this.day()): void {
+    const yesterday = new Date(`${today}T00:00:00.000Z`);
     yesterday.setUTCDate(yesterday.getUTCDate() - 1);
     const oldestSettledDay = yesterday.toISOString().slice(0, 10);
     const openDays = new Set((f.reservations ?? []).map((r) => r.day));
+    for (const r of f.keyedReservations ?? []) {
+      openDays.add(r.day);
+      for (const move of r.moves) openDays.add(move.fromDay);
+    }
     for (const d of Object.keys(f.days)) if (d < oldestSettledDay && !openDays.has(d)) delete f.days[d];
     const tmp = `${this.path}.${process.pid}.tmp`;
-    writeFileSync(tmp, JSON.stringify(f, null, 2), { mode: 0o600 });
+    writeFileSync(tmp, JSON.stringify(f, (_, v: unknown) => typeof v === 'bigint' ? v.toString() : v, 2), { mode: 0o600 });
     renameSync(tmp, this.path);
   }
 
