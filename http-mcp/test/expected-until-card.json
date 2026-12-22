@@ -90,7 +90,7 @@
   {
     "file": "test/agreement-create-delivery.test.mjs",
     "test": "the wallet-request seam records the delivery and returns outcome_unknown at once, and Agreement submission through the installed client resolves to the queued pending operation and its delivery id while every challenge and claim call is withheld",
-    "expect": "profile_not_admitted from @kynesyslabs/dacs-client@0.1.0-alpha.0",
+    "expect": "invalid_state: sign the Agreement first from @kynesyslabs/dacs-client@0.1.0-alpha.1",
     "card": "P41d",
     "issue": "DACS-Agent-commerce/dacs-plugin#434",
     "reason": "The pinned client holds purchase actions; final candidate validation owns admitted execution."
@@ -98,7 +98,7 @@
   {
     "file": "test/agreement-create-delivery.test.mjs",
     "test": "after submission has resolved, the same delivery is claimed sequentially through the installed client, and a later explicit recheck reconciles it by readback with exactly one delivery",
-    "expect": "profile_not_admitted from @kynesyslabs/dacs-client@0.1.0-alpha.0",
+    "expect": "invalid_state: sign the Agreement first from @kynesyslabs/dacs-client@0.1.0-alpha.1",
     "card": "P41d",
     "issue": "DACS-Agent-commerce/dacs-plugin#434",
     "reason": "The pinned client holds purchase actions; final candidate validation owns admitted execution."
@@ -106,15 +106,7 @@
   {
     "file": "test/agreement-create-delivery.test.mjs",
     "test": "a second buyer on one protocol object is refused by the client",
-    "expect": "profile_not_admitted from @kynesyslabs/dacs-client@0.1.0-alpha.0",
-    "card": "P41d",
-    "issue": "DACS-Agent-commerce/dacs-plugin#434",
-    "reason": "The pinned client holds purchase actions; final candidate validation owns admitted execution."
-  },
-  {
-    "file": "test/agreement-create-delivery.test.mjs",
-    "test": "a kill between the client handoff commit and the delivery commit leaves no delivery, reissues no handoff, and the purchase stays read-back-only",
-    "expect": "profile_not_admitted from @kynesyslabs/dacs-client@0.1.0-alpha.0",
+    "expect": "invalid_state: sign the Agreement first from @kynesyslabs/dacs-client@0.1.0-alpha.1",
     "card": "P41d",
     "issue": "DACS-Agent-commerce/dacs-plugin#434",
     "reason": "The pinned client holds purchase actions; final candidate validation owns admitted execution."
@@ -184,33 +176,9 @@
     "reason": "The installed client holds purchase actions. This replay requires an admitted client."
   },
   {
-    "file": "test/composition-sdk.test.mjs",
-    "test": "after a successful startup binding, an authority reader naming the revision-1 chain makes prepare_purchase reject profile_not_admitted, with the original refusal as its cause and cause code tp1_connection_unverified, and zero seller requests",
-    "expect": "profile_not_admitted from @kynesyslabs/dacs-client@0.1.0-alpha.0",
-    "card": "P41d",
-    "issue": "DACS-Agent-commerce/dacs-plugin#434",
-    "reason": "The pinned client holds purchase actions before any per-call authority read; final candidate validation (P41d) owns admitted execution."
-  },
-  {
-    "file": "test/composition-sdk.test.mjs",
-    "test": "after a successful startup binding, an authority reader that never answers makes prepare_purchase reject profile_not_admitted with cause code tp1_authority_timeout at 10,000 ms and zero action calls, and a late answer changes nothing",
-    "expect": "profile_not_admitted from @kynesyslabs/dacs-client@0.1.0-alpha.0",
-    "card": "P41d",
-    "issue": "DACS-Agent-commerce/dacs-plugin#434",
-    "reason": "The pinned client holds purchase actions before any per-call authority read; final candidate validation (P41d) owns admitted execution."
-  },
-  {
-    "file": "test/composition-sdk.test.mjs",
-    "test": "after a successful startup binding, a closed owner connection makes prepare_purchase reject profile_not_admitted with cause code transport_closed and zero seller requests and zero action calls",
-    "expect": "profile_not_admitted from @kynesyslabs/dacs-client@0.1.0-alpha.0",
-    "card": "P41d",
-    "issue": "DACS-Agent-commerce/dacs-plugin#434",
-    "reason": "The pinned client holds purchase actions before any per-call read of the closed owner; once P41d and P35 lift the hold, the call must reject with the client's transport_closed cause."
-  },
-  {
     "file": "test/start-listing-verified.test.mjs",
     "test": "with the switch on, the Start response for a verified Listing carries exactly the verified bytes",
-    "expect": "profile_not_admitted from @kynesyslabs/dacs-client@0.1.0-alpha.0",
+    "expect": "dacs_protocol_unavailable at prepare from @kynesyslabs/dacs-client@0.1.0-alpha.1",
     "card": "P41d",
     "issue": "DACS-Agent-commerce/dacs-plugin#434",
     "reason": "The pinned client holds prepare, so no purchase reaches a Start; final candidate validation (P41d) owns admitted execution."

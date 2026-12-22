@@ -14,7 +14,7 @@ const frozen = readFileSync(new URL('./fixtures/' + frozenFile, import.meta.url)
 const read = path => JSON.parse(readFileSync(new URL(path, import.meta.url)));
 const baseline = JSON.parse(frozen).rows;
 const delivery = baseline.filter(row => row.card === 'P41d');
-const removed = [];
+const removed = [delivery[3], delivery[4], delivery[5], delivery[6]];
 const transitions = baseline.filter(row => row.file === 'test/agreement-create-evidence.test.mjs');
 const browser = baseline.filter(row => row.card === 'P42aa2b');
 const fail = { pass: 0, fail: 1, skip: 0, todo: 0, cancel: 0 };
@@ -335,7 +335,7 @@ test('the command audits the committed files, prints the state and exits 1 on a 
   const path = w.paths.resultsPath, before = readFileSync(path);
   const result = run(path);
   assert.equal(result.status, 0, result.stderr);
-  assert.match(result.stdout, /\bA\b/);
+  assert.match(result.stdout, /\bB\b/);
   assert.equal(run(path).stdout, result.stdout);
   assert.deepEqual(readFileSync(path), before);
   delete w.lines.get(delivery[0].file).events[delivery[0].test];
