@@ -56,6 +56,11 @@ function keepsCause(scenario, plugin, cause, runCause = null) {
   assert.equal(reported(scenario, plugin, 'unverifiable', cause), null);
 }
 
+/** Asserts that a checker started `times` times and that each one was the committed file. */
+function ranCommittedChecker(scenario, times) {
+  assert.deepEqual(scenario.starts().map((start) => start.sha256), Array(times).fill(sha256(FILES[CHECKER])));
+}
+
 function rewrite(scenario, parts, change) {
   const file = path.join(scenario.runRoot, ...parts);
   writeFileSync(file, JSON.stringify(change(JSON.parse(readFileSync(file, 'utf8')))));
@@ -153,6 +158,7 @@ test('a plugin passes only after a normal exit 0 with one complete schema-valid 
       const orders = answer(status);
       scenario.order('http-mcp', orders);
       check(scenario, 'http-mcp', status);
+      ranCommittedChecker(scenario, 1);
       const attempt = attemptOf(scenario, 'http-mcp');
       assert.deepEqual([attempt.status, attempt.cause, attempt.evidenceSha256], [status, cause, sha256(scenario.text('http-mcp', EVIDENCE))]);
       finalize(scenario, status === 'fail' ? 'fail' : 'unverifiable');
@@ -178,7 +184,7 @@ test('a plugin passes only after a normal exit 0 with one complete schema-valid 
       const scenario = preparedRun();
       scenario.order('http-mcp', orders);
       check(scenario, 'http-mcp', 'unverifiable');
-      assert.equal(scenario.starts().length, 1);
+      ranCommittedChecker(scenario, 1);
       keepsCause(scenario, 'http-mcp', cause);
     });
   }
@@ -466,6 +472,7 @@ test("a bound stub checker emits runtime-built private-list values in violations
     const results = [];
     for (const args of [...PLUGINS.map((plugin) => ['prepare', '--plugin', plugin]), ...PLUGINS.map((plugin) => ['check', '--plugin', plugin]), ['finalize']]) results.push(scenario.run(args));
     assert.deepEqual(results.map(({ status }) => status), [0, 0, 1, 1, 1]);
+    ranCommittedChecker(scenario, 2);
     const published = [...PLUGINS.map((plugin) => scenario.text(plugin, EVIDENCE)), ...PLUGINS.map((plugin) => scenario.text(reportFile(plugin))), ...results.flatMap(({ stdout, stderr }) => [stdout, stderr])];
     for (const text of published) for (const value of [shared, inHttp, inStdio]) assert.equal(text.includes(value), false);
 
@@ -537,7 +544,7 @@ test('a separate-process finalize binds both final reports to the published targ
     ['evidence over its size limit', (scenario) => truncateSync(path.join(scenario.runRoot, ...evidence), IMPORT_CHECK_LIMITS.evidenceBytes + 1)],
     ['evidence with an extra field and a matching digest', (scenario) => replaceEvidence(scenario, (value) => ({ ...value, note: 'extra' }))],
     ['evidence of a violation under a recorded pass', (scenario) => replaceEvidence(scenario, (value) => ({ ...value, report: JSON.parse(answer('fail').stdout), process: { status: 1, signal: null }, cause: 'checker-suite-failed' }))],
-    ['a check record of another run',(scenario) => rewrite(scenario, attempt, (state) => ({ ...state, runIdentity: 'b'.repeat(32) }))],
+    ['a check record of another run', (scenario) => rewrite(scenario, attempt, (state) => ({ ...state, runIdentity: 'b'.repeat(32) }))],
     ['a check record naming another preparation', (scenario) => rewrite(scenario, attempt, (state) => ({ ...state, preparationIdentity: 'c'.repeat(64) }))],
     ['an open attempt that also carries a pass and its evidence digest', (scenario) => rewrite(scenario, attempt, (state) => ({ ...state, state: 'in-progress' }))],
   ]) {
