@@ -271,7 +271,8 @@ test('payment: a payload for another wallet and malformed payloads are refused b
   const changed = (change) => { const copy = structuredClone(payment); change(copy.content); return copy; };
   assert.equal((await sendWith(wallet, changed((content) => { content.from = `0x${'2'.repeat(64)}`; }))).error.code, 'wrong_wallet');
   for (const [label, change] of [
-    ['another transaction type', (content) => { content.type = 'storageProgram'; }],
+    ['another transaction type', (content) => { content.type = 'web2Request'; }],
+    ['a storage transaction type', (content) => { content.type = 'storageProgram'; }],
     ['another amount in the transfer', (content) => { content.data[1].args[1] = '1'; }],
     ['another recipient in the transfer', (content) => { content.data[1].args[0] = `0x${'3'.repeat(64)}`; }],
   ]) assert.equal((await sendWith(wallet, changed(change))).error.code, 'invalid_params', label);
