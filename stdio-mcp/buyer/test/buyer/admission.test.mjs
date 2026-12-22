@@ -559,6 +559,32 @@ test('a call whose deadline passes while it waits is refused without a read and 
   assert.equal(reads,3);
 });
 
+test('an admission that runs out of time on a read that never answers leaves nothing that blocks the next one',async t=>{
+  t.mock.timers.enable({apis:['setTimeout']});
+  let elapsed=0;
+  t.mock.method(performance,'now',()=>elapsed);
+  const advance=ms=>{elapsed+=ms;t.mock.timers.tick(ms);};
+  const never=new Promise(()=>{}), expected={...DEC16_TESTNET,endpoint:ENDPOINT,transportAuthority:'node.invalid'};
+  for(const method of ['getContext','getBlockByNumber']) {
+    const {reader,state}=binderFixture(), saved=await createTestnetAdmission({reader,...options(assert.fail)}).bind();
+    const started=Promise.withResolvers();
+    let hangs=true;
+    const stuck={...reader,async [method](...args){
+      if(hangs){hangs=false;started.resolve();await never;}
+      return reader[method](...args);
+    }};
+    const binder=createDemosNetworkBinder({expected,reader:stuck,fallback:DEC16_BLOCK_ONE_FALLBACK,now:()=>state.time,timeoutMs:1_000});
+    const refused=assert.rejects(binder.bind(),err('unavailable'));
+    await started.promise;
+    advance(1_000);
+    await refused;
+    // No time passes from here on, so a call left waiting would never settle.
+    for(const call of [()=>binder.bind(),()=>binder.beforeSignature(saved),()=>binder.beforeBroadcast(saved)]) {
+      assert.equal((await call()).chainIdentity,IDENTITY,method);
+    }
+  }
+});
+
 test('a saved binding that expires while its fence waits is refused before a read',async()=>{
   const {reader,state,binder}=binderFixture(), saved=await binder.bind();
   const started=Promise.withResolvers(), release=Promise.withResolvers();
