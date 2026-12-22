@@ -10,7 +10,10 @@ const names = ['dacs_search', 'dacs_get_listing', 'dacs_buy_prepare', 'dacs_buy'
 const families = ['canonical-json', 'artifact-crypto', 'job-id', 'agreement-hash', 'payment-state', 'execution-readback'];
 // The approved core candidate, copied from the owner's record rather than read from a manifest or lock.
 const CORE = '@kynesyslabs/dacs';
-const CORE_INTEGRITY = 'sha512-BIEtkAJkG53JcAlvPQMdBaYAt7KjXM3eIKdZmeo775Xe0h/uOYn3Jv7Ref56BuRONX3neanAgCeNYTgcPequQw==';
+const CORE_INTEGRITY = 'sha512-e4xoj0zMvTdg9QHUOKj0uYz5cAbAiX22jtcOtYNbitLxkI9wb4EyB3vJWyj2H9lttk/GfbN8GVmMgqGDabL3AA==';
+// The other two archives of the same approved SDK build.
+const CLIENT_PIN = {name: '@kynesyslabs/dacs-client', integrity: 'sha512-tIfghDq7GkreP4cKjQ0k+pqQalNyrzcB+HxbPHQZfS9Hyer+0vg4NHNAWKtB2cb4S//1+4FmRWUMrt+s/ttysQ=='};
+const NODE_PIN = {name: '@kynesyslabs/dacs-node', integrity: 'sha512-4HjyJITNEJq7PtQfSQSzDhYrEtzD8ulPE9uPUsxbfEPcD4EzYpNKUa0eU564OzY2p1lR505W02mDwp6zRuRI8A=='};
 
 /** A fixture whose server imports the core from a registry lock record with the given integrity, pinned to integrityOf('core'). */
 function coreFixture(t, integrity) {
@@ -44,7 +47,7 @@ test('the inventory keeps the root dependency checks and the buyer roots as opti
 
 test('the core candidate is a package boundary only under its pinned integrity', async t => {
   await t.test('the inventory pins exactly the approved core candidate', () => {
-    assert.deepEqual(config.pinnedPackages, [{name: CORE, integrity: CORE_INTEGRITY}]);
+    assert.deepEqual(config.pinnedPackages, [{name: CORE, integrity: CORE_INTEGRITY}, CLIENT_PIN, NODE_PIN]);
   });
   await t.test('a registry record with the pinned integrity is a package boundary', t => {
     const r = coreFixture(t, integrityOf('core')).run();

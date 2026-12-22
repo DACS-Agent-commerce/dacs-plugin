@@ -178,12 +178,14 @@ and the commands in [the stdio workflow](../.github/workflows/stdio-mcp.yml).
 Set `RUNNER_TEMP` to a new temporary directory outside the checkout. Run the
 steps from `stdio-mcp/` in separate shells or subshells so each starts there.
 
-1. With Node 22.22.2 and npm 11.19.0, fetch and verify SDK commit
-   `0bf0bf85289fe4ebfbe453cc890ea6b6a744d12f`. Install its locked build dependencies
-   with scripts disabled, check for a clean build tree, then build core, host
-   and generator. Pack core, client and node into `$RUNNER_TEMP/stdio-sdk-candidate`
-   and pack the published demosdk 4.0.34 there too. Use the workflow's flags
-   and a file creation mask of `022` to reproduce the archive digests.
+1. With Node 22.22.2, prepare the archives. The script installs npm 11.19.0 in its
+   own folder, builds the pinned SDK commit, packs core, client, node and the locked
+   demosdk, and checks each archive against the sha512 in the stdio and buyer locks:
+
+   ```bash
+   node ../scripts/ci/sdk-archives.mjs "$RUNNER_TEMP/stdio-sdk-candidate" "$RUNNER_TEMP/stdio-sdk-work"
+   ```
+
 2. Switch back to Node 22.23.3. The workflow also runs the stdio checks on
    Node 20.19.0, which can warn about unsupported engines. The SDK packages
    require Node `^22.22.2 || ^24.15.0`. Use a supported version for the buyer.

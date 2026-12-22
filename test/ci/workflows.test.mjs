@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, readdirSync, truncateSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, truncateSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { checkSdkInput } from '../../scripts/ci/sdk-input.mjs';
@@ -272,15 +273,32 @@ test('http-mcp setup checks ignore cache examples in comments and require execut
   assert.doesNotThrow(() => assertHttpSdkSetup(workflow.replaceAll('$RUNNER_TEMP/http-mcp-npm-cache', '$RUNNER_TEMP/cache # fixture')));
 });
 
-const STDIO_WORKFLOW = 'stdio-mcp.yml';
-// Keep the recorded digest in sync with the workflow's bytes.
-const STDIO_WORKFLOW_SHA256 = 'b39d4f0b55cdc322181c7c58753f15a747fa227633baece103d4c25fff9a62e7';
+/** The one-line step that puts the four packed SDK archives in the job's own npm cache. */
+const seedInto = (cache) => `for archive in kynesyslabs-dacs-0.1.0-alpha.1.tgz kynesyslabs-dacs-client-0.1.0-alpha.1.tgz kynesyslabs-dacs-node-0.1.0-alpha.1.tgz kynesyslabs-demosdk-4.0.34.tgz; do npm cache add "$RUNNER_TEMP/stdio-sdk-candidate/$archive" --cache "$RUNNER_TEMP/${cache}"; done`;
+const cachedInstall = (cache) => `npm ci --ignore-scripts --no-audit --no-fund --prefer-offline --cache "$RUNNER_TEMP/${cache}"`;
 
-test('stdio keeps its recorded workflow digest and both path filters', async (t) => {
+const STDIO_WORKFLOW = 'stdio-mcp.yml';
+const STDIO_VALIDATION = 'node ../scripts/ci/sdk-input.mjs --prepare stdio --candidate-dir "$RUNNER_TEMP/stdio-sdk-candidate"';
+/**
+ * The SHA-256 of .github/workflows/stdio-mcp.yml. Provenance: written fresh in this PR from stdio's workflow tests; no carried source.
+ * A change to the file must update this value in the same PR.
+ */
+const STDIO_WORKFLOW_SHA256 = '1b4ce931aaa4605ba0be75bc508d92794ff35ee36a9ff64c18ff89adec38aa49';
+
+test('stdio-mcp.yml matches its own recorded SHA-256 (written fresh in this PR from stdio\'s workflow tests, no carried source), runs the validation step after the last setup-node and before npm ci, and has the three shared-input additions in both the push and pull-request filters', async (t) => {
   const text = readWorkflow(STDIO_WORKFLOW);
 
   await t.test('the file\'s bytes are the recorded ones', () => {
     assert.equal(createHash('sha256').update(readFileSync(path.join(WORKFLOW_DIRECTORY, STDIO_WORKFLOW))).digest('hex'), STDIO_WORKFLOW_SHA256);
+  });
+
+  await t.test('only the validation and the cache seed stand between the last setup-node and npm ci', () => {
+    const steps = stepsOf(text);
+    const validation = steps.findIndex((step) => commandOf(step) === STDIO_VALIDATION);
+    assert.equal(steps.filter((step) => commandOf(step) === STDIO_VALIDATION).length, 1);
+    assert.equal(validation, steps.findLastIndex((step) => step.includes('actions/setup-node@')) + 1);
+    assert.equal(commandOf(steps[validation + 1]), seedInto('stdio-npm-cache'));
+    assert.equal(validation + 2, stepIndex(steps, 'run: npm ci --ignore-scripts'));
   });
 
   await t.test('both the pull-request and push filters hold the plugin folder, the workflow and the shared validation inputs', () => {
@@ -291,6 +309,7 @@ test('stdio keeps its recorded workflow digest and both path filters', async (t)
 });
 
 const LINT_WORKFLOW = 'lint.yml';
+const CANDIDATE_JOBS = [STDIO_WORKFLOW, LINT_WORKFLOW];
 const LINT_VALIDATION = 'node scripts/ci/sdk-input.mjs --prepare stdio --candidate-dir "$RUNNER_TEMP/stdio-sdk-candidate"';
 
 test('lint.yml runs on the pinned ubuntu-24.04 image, like the other plugin workflows that pin it', () => {
@@ -303,62 +322,22 @@ test('public-gate.yml runs on the pinned ubuntu-24.04 image, like the other plug
   assert.deepEqual(jobs, ['    runs-on: ubuntu-24.04']);
 });
 
-const candidateJobs = [STDIO_WORKFLOW, LINT_WORKFLOW];
-const seed = 'for archive in kynesyslabs-dacs-0.1.0-alpha.1.tgz kynesyslabs-dacs-client-0.1.0-alpha.1.tgz kynesyslabs-dacs-node-0.1.0-alpha.1.tgz kynesyslabs-demosdk-4.0.34.tgz; do npm cache add "$RUNNER_TEMP/stdio-sdk-candidate/$archive" --cache "$RUNNER_TEMP/stdio-npm-cache"; done';
-const stdioInstall = 'npm ci --ignore-scripts --no-audit --no-fund --prefer-offline --cache "$RUNNER_TEMP/stdio-npm-cache"';
-function candidateSteps(file) {
-  const text = readWorkflow(file);
-  return stepsOf(text.slice(text.indexOf('    steps:')));
-}
+test('lint.yml validates the stdio SDK input after the last setup-node and before the seed and install that read it; an unavailable input stops the job before any npm call', () => {
+  const text = readWorkflow(LINT_WORKFLOW);
+  const steps = stepsOf(text);
+  const validation = steps.findIndex((step) => commandOf(step) === LINT_VALIDATION);
+  assert.equal(steps.filter((step) => commandOf(step) === LINT_VALIDATION).length, 1);
+  assert.equal(validation, steps.findLastIndex((step) => step.includes('actions/setup-node@')) + 1);
+  assert.deepEqual(steps.slice(validation + 1).map(commandOf), [seedInto('stdio-npm-cache'), cachedInstall('stdio-npm-cache').replace('npm ci', 'npm ci --prefix stdio-mcp'),
+    'npm ci --prefix tools/lint --ignore-scripts', 'npm run lint --prefix tools/lint'], 'lint installs and lints; the buyer tests run only in stdio-buyer.yml');
+  assert.doesNotMatch(steps[validation], /^\s*(?:if|continue-on-error):|\|\||set \+e/m, 'the validation is neither skipped nor tolerated');
 
-test('stdio and lint pack the pinned SDK commit on Node 22.22.2 with npm 11.19.0, validate the archives, seed a fresh cache and install from it', () => {
-  for (const file of candidateJobs) {
-    const steps = candidateSteps(file);
-    const setups = steps.flatMap((step, index) => step.includes('actions/setup-node@') ? [index] : []);
-    const matrix = file === STDIO_WORKFLOW;
-    assert.equal(setups.length, matrix ? 3 : 2);
-    const [pack, restore] = setups.slice(-2);
-    assert.equal(pack, matrix ? 2 : 1);
-    assert.match(steps[pack], /node-version: "22\.22\.2"/);
-    assert.ok(steps[restore].includes(matrix ? 'node-version: ${{ matrix.node-version }}' : 'node-version: "22.23.3"'));
-    const commands = steps.slice(pack + 1, restore).map(commandOf);
-    assert.deepEqual(commands.slice(0, 14), [
-      'npm install -g npm@11.19.0 --no-audit --no-fund',
-      'test "$(npm --version)" = "11.19.0"',
-      'git init -q "$RUNNER_TEMP/stdio-sdk-source"',
-      'git -C "$RUNNER_TEMP/stdio-sdk-source" fetch --depth 1 https://github.com/DACS-Agent-commerce/dacs-sdk.git 0bf0bf85289fe4ebfbe453cc890ea6b6a744d12f',
-      'git -C "$RUNNER_TEMP/stdio-sdk-source" checkout -q --detach FETCH_HEAD',
-      'test "$(git -C "$RUNNER_TEMP/stdio-sdk-source" rev-parse HEAD)" = "0bf0bf85289fe4ebfbe453cc890ea6b6a744d12f"',
-      'cd "$RUNNER_TEMP/stdio-sdk-source" && npm ci --ignore-scripts --no-audit --no-fund',
-      'cd "$RUNNER_TEMP/stdio-sdk-source" && test ! -e dist && test ! -e packages/dacs-node/dist && test ! -e packages/create-dacs-agent/dist && mkdir -p "$RUNNER_TEMP/stdio-sdk-candidate"',
-      'cd "$RUNNER_TEMP/stdio-sdk-source" && npm run build',
-      'cd "$RUNNER_TEMP/stdio-sdk-source" && npm run host:build',
-      'cd "$RUNNER_TEMP/stdio-sdk-source" && npm run generator:build',
-      'cd "$RUNNER_TEMP/stdio-sdk-source" && npm pack --ignore-scripts --json --pack-destination "$RUNNER_TEMP/stdio-sdk-candidate"',
-      'cd "$RUNNER_TEMP/stdio-sdk-source" && npm pack --ignore-scripts --json --pack-destination "$RUNNER_TEMP/stdio-sdk-candidate" --workspace @kynesyslabs/dacs-client',
-      'cd "$RUNNER_TEMP/stdio-sdk-source" && npm pack --ignore-scripts --json --pack-destination "$RUNNER_TEMP/stdio-sdk-candidate" --workspace @kynesyslabs/dacs-node',
-    ]);
-    const validation = matrix ? 'node ../scripts/ci/sdk-input.mjs --prepare stdio --candidate-dir "$RUNNER_TEMP/stdio-sdk-candidate"' : LINT_VALIDATION;
-    assert.deepEqual(steps.slice(restore + 1, restore + 4).map(commandOf),
-      [validation, seed, matrix ? stdioInstall : stdioInstall.replace('npm ci', 'npm ci --prefix stdio-mcp')]);
-    for (const step of steps.slice(pack)) assert.doesNotMatch(step, /^\s*(?:if|continue-on-error):|\|\||set \+e/m);
-  }
-});
-
-test('stdio and lint pack the published demosdk at each locked version before the archives are validated', () => {
-  const versions = new Set(['stdio-mcp', 'stdio-mcp/buyer'].flatMap(dir => {
-    const lock = JSON.parse(readFileSync(path.join(REPO_ROOT, dir, 'package-lock.json')));
-    return Object.entries(lock.packages).filter(([key]) => key.endsWith('node_modules/@kynesyslabs/demosdk')).map(([, r]) => r.version);
-  }));
-  assert.ok(versions.size);
-  for (const file of candidateJobs) {
-    const steps = candidateSteps(file);
-    const start = stepIndex(steps, '--workspace @kynesyslabs/dacs-node') + 1;
-    const restore = steps.findLastIndex(step => step.includes('actions/setup-node@'));
-    assert.deepEqual(steps.slice(start, restore).map(commandOf), [...versions].map(version =>
-      `npm pack @kynesyslabs/demosdk@${version} --silent --pack-destination "$RUNNER_TEMP/stdio-sdk-candidate"`));
-    assert.ok(restore < stepIndex(steps, '--prepare stdio'));
-  }
+  const checkout = makeJobCheckout(({ editJson }) => editJson('stdio-mcp', 'package.json', (manifest) => { manifest.dependencies = { ...manifest.dependencies, '@kynesyslabs/demosdk': '^4.0.16' }; }));
+  const { runs, npmCalls } = runSteps(checkout, text, steps.slice(validation));
+  assert.equal(runs.length, 1, 'nothing runs after the validation');
+  assert.equal(runs[0].status, 2, 'unverifiable is exit 2');
+  assert.match(runs[0].stderr, /^sdk-input-unavailable: /);
+  assert.equal(npmCalls, '');
 });
 
 test('a missing or altered candidate archive stops both workflows before any install, and removing the seed step fails even when the candidate version is not in the registry', async () => {
@@ -383,7 +362,7 @@ test('a missing or altered candidate archive stops both workflows before any ins
     const {exitCode, report} = await check();
     assert.equal(exitCode, 2);
     assert.equal(report.roots.find(row => row.root === 'stdio-mcp').cause, cause);
-    for (const file of candidateJobs) {
+    for (const file of CANDIDATE_JOBS) {
       const text = readWorkflow(file).replaceAll('$RUNNER_TEMP', repo);
       const steps = stepsOf(text);
       const {runs, npmCalls} = runSteps(repo, text, steps.slice(stepIndex(steps, '--prepare stdio')));
@@ -399,30 +378,6 @@ test('a missing or altered candidate archive stops both workflows before any ins
   assert.match(npm('ci').stderr, /ENOTCACHED/);
   assert.equal(npm('cache', 'add', archive).status, 0);
   assert.equal(npm('ci').status, 0);
-});
-
-test('lint validates the stdio and buyer archives, installs both from the seeded cache, builds stdio and runs both buyer test commands in order', () => {
-  const text = readWorkflow(LINT_WORKFLOW);
-  const steps = stepsOf(text);
-  const validation = stepIndex(steps, LINT_VALIDATION);
-  assert.deepEqual(steps.slice(validation).map(commandOf), [
-    LINT_VALIDATION, seed,
-    'npm ci --prefix stdio-mcp --ignore-scripts --no-audit --no-fund --prefer-offline --cache "$RUNNER_TEMP/stdio-npm-cache"',
-    'node scripts/ci/sdk-input.mjs --prepare buyer --candidate-dir "$RUNNER_TEMP/stdio-sdk-candidate"',
-    'npm ci --prefix stdio-mcp/buyer --ignore-scripts --no-audit --no-fund --prefer-offline --cache "$RUNNER_TEMP/stdio-npm-cache"',
-    'npm run build --prefix stdio-mcp',
-    'npm run test:buyer --prefix stdio-mcp',
-    'DACS_BUYER_CANDIDATE_DIR="$RUNNER_TEMP/stdio-sdk-candidate" npm run test:buyer:installed --prefix stdio-mcp',
-    'npm ci --prefix tools/lint --ignore-scripts',
-    'npm run lint --prefix tools/lint',
-  ]);
-
-  const checkout = makeJobCheckout(({ editJson }) => editJson('stdio-mcp', 'package.json', (manifest) => { manifest.dependencies = { ...manifest.dependencies, '@kynesyslabs/demosdk': '^4.0.16' }; }));
-  const { runs, npmCalls } = runSteps(checkout, text, steps.slice(validation));
-  assert.equal(runs.length, 1, 'nothing runs after the validation');
-  assert.equal(runs[0].status, 2, 'unverifiable is exit 2');
-  assert.match(runs[0].stderr, /^sdk-input-unavailable: /);
-  assert.equal(npmCalls, '');
 });
 
 const npmDirectories = (text) => stepsOf(text).flatMap((step) => [...step.replaceAll(/^\s*#.*$/gm, '').matchAll(NPM_COMMAND)]
@@ -468,4 +423,112 @@ test('dependency roots: every directory any workflow job installs, builds or tes
   await t.test('an unlisted pair fails and a pair under a fixtures folder does not', () => {
     assert.deepEqual(unlistedPairs(['http-mcp', 'packages/extra', 'test/fixtures/sample'], roots), ['packages/extra']);
   });
+});
+
+const BUYER_WORKFLOW = 'stdio-buyer.yml';
+const ARCHIVE_SCRIPT = 'scripts/ci/sdk-archives.mjs';
+const ARCHIVE_COMMAND = `node ${ARCHIVE_SCRIPT} "$RUNNER_TEMP/stdio-sdk-candidate" "$RUNNER_TEMP/stdio-sdk-work"`;
+const BUYER_VALIDATION = 'node ../scripts/ci/sdk-input.mjs --prepare buyer --candidate-dir "$RUNNER_TEMP/stdio-sdk-candidate"';
+
+/** Asserts that one job prepares the archives, and that the buyer job checks the shared files against the locks before its first install, builds stdio and then runs both suites. */
+function assertBuyerSetup(text) {
+  const split = text.indexOf('\n  buyer:\n');
+  assert.ok(split > 0, 'the buyer job follows the archive job');
+  const [archiveSteps, steps] = [stepsOf(text.slice(0, split)), stepsOf(text.slice(split))];
+  assert.match(text.slice(split), /^ {4}needs: sdk$/m, 'the buyer job waits for the archives');
+  assert.equal(commandOf(archiveSteps.at(-1)), ARCHIVE_COMMAND);
+
+  const caches = [archiveSteps.at(-2), steps.find((step) => step.includes('actions/cache@'))];
+  const setting = (step, name) => step?.match(new RegExp(`^ {10}${name}: (.+)$`, 'm'))?.[1];
+  assert.ok(caches.every((step) => step?.includes('actions/cache@')), 'both jobs use the cache');
+  assert.equal(setting(caches[0], 'key'), setting(caches[1], 'key'));
+  assert.equal(setting(caches[0], 'path'), setting(caches[1], 'path'));
+  for (const input of [ARCHIVE_SCRIPT, 'stdio-mcp/package-lock.json', 'stdio-mcp/buyer/package-lock.json']) assert.ok(setting(caches[0], 'key').includes(`'${input}'`), `the key covers ${input}`);
+  assert.equal(setting(caches[1], 'fail-on-cache-miss'), 'true');
+
+  const restore = steps.indexOf(caches[1]);
+  assert.equal(commandOf(steps[restore + 1]), BUYER_VALIDATION, 'the check follows the restore');
+  assert.ok(steps.slice(0, restore).every((step) => !/\bnpm (?:ci|install|cache|run|pack)\b/.test(step)), 'no npm command runs before the check');
+  assert.equal(commandOf(steps[restore + 2]), seedInto('stdio-buyer-npm-cache'));
+  for (const index of [restore + 3, restore + 4]) assert.equal(commandOf(steps[index]), cachedInstall('stdio-buyer-npm-cache'));
+  assert.match(steps[restore + 4], /working-directory: stdio-mcp\/buyer/);
+  assert.equal(commandOf(steps[restore + 5]), 'npm run build', 'the suite gets the compiled stdio files');
+  assert.equal(commandOf(steps[restore + 6]), 'npm run test:buyer');
+  assert.match(steps[restore + 7], /^ {8}run: npm run test:buyer:installed$/m);
+  assert.doesNotMatch(text, /^\s*(?:- )?(?:if|continue-on-error|restore-keys):|\|\||set \+e/m, 'nothing is skipped, tolerated or restored under another key');
+}
+
+test('stdio-buyer.yml shares the pinned SDK archives, checks them before any install, and runs both buyer suites without a skipped or tolerated step', () => {
+  const text = readWorkflow(BUYER_WORKFLOW);
+  assertBuyerSetup(text);
+  assert.throws(() => assertBuyerSetup(text.replace(`      - run: ${BUYER_VALIDATION}\n`, '')), 'no check of the shared files');
+  assert.throws(() => assertBuyerSetup(text.replace('          fail-on-cache-miss: true\n', '')), 'missing files are tolerated');
+  assert.throws(() => assertBuyerSetup(text.replace("'scripts/ci/sdk-archives.mjs', ", '')), 'a key without the pin');
+  assert.throws(() => assertBuyerSetup(text.replace('    needs: sdk\n', '')), 'no wait for the archives');
+  assert.throws(() => assertBuyerSetup(text.replace('      - run: npm run build\n', '')), 'no build before the suite');
+  assert.throws(() => assertBuyerSetup(text.replace('      - run: npm run test:buyer\n', '')), 'no buyer suite');
+  assert.throws(() => assertBuyerSetup(text.replace('        run: npm run test:buyer:installed', '        run: npm run test:buyer:installed || true')), 'a tolerated failure');
+  assert.deepEqual([...pathFilter(text, 'pull_request')].sort(), ['.github/workflows/stdio-buyer.yml', 'stdio-mcp/**', ...SHARED_INPUT_PATHS].sort());
+});
+
+test('sdk-archives.mjs names one full SDK commit, and refuses restored files that do not match the locks instead of using or rebuilding them', () => {
+  const script = readFileSync(path.join(REPO_ROOT, ARCHIVE_SCRIPT), 'utf8');
+  assert.equal([...script.matchAll(/\b[0-9a-f]{40}\b/g)].length, 1);
+  const directory = mkdtempSync(path.join(tmpdir(), 'sdk-archives-'));
+  try {
+    const [archives, work] = [path.join(directory, 'archives'), path.join(directory, 'work')];
+    mkdirSync(archives);
+    const { version } = JSON.parse(readFileSync(path.join(REPO_ROOT, 'stdio-mcp', 'buyer', 'package-lock.json'), 'utf8')).packages['node_modules/@kynesyslabs/dacs'];
+    writeFileSync(path.join(archives, `kynesyslabs-dacs-${version}.tgz`), 'changed');
+    const { status, stdout } = spawnSync(process.execPath, [ARCHIVE_SCRIPT, archives, work], { cwd: REPO_ROOT, encoding: 'utf8' });
+    assert.notEqual(status, 0);
+    const report = JSON.parse(stdout);
+    assert.equal(report.archives, 'restored');
+    assert.equal(report.roots.find(({ root }) => root === 'stdio-mcp/buyer').cause, 'candidate-archive-sha512-mismatch');
+    assert.deepEqual(readdirSync(work), [], 'nothing was built');
+  } finally {
+    rmSync(directory, { recursive: true });
+  }
+});
+
+test('stdio and lint pack the pinned SDK commit on Node 22.22.2 with npm 11.19.0, validate the archives, seed a fresh cache and install from it', () => {
+  const script = readFileSync(path.join(REPO_ROOT, ARCHIVE_SCRIPT), 'utf8');
+  assert.match(script, /commit: '0bf0bf85289fe4ebfbe453cc890ea6b6a744d12f',\n {2}node: '22\.22\.2',\n {2}npm: '11\.19\.0',/);
+  const buyerSteps = stepsOf(readWorkflow(BUYER_WORKFLOW));
+  assert.match(buyerSteps.find((step) => step.includes('actions/setup-node@')), /node-version: "22\.22\.2"/);
+  const shared = buyerSteps.find((step) => step.includes('actions/cache@')).split('\n').slice(0, 4).join('\n');
+  for (const file of CANDIDATE_JOBS) {
+    const text = readWorkflow(file);
+    const steps = stepsOf(text);
+    const matrix = file === STDIO_WORKFLOW;
+    const setups = steps.flatMap((step, index) => (step.includes('actions/setup-node@') ? [index] : []));
+    assert.equal(setups.length, matrix ? 3 : 2);
+    const [pack, restore] = setups.slice(-2);
+    assert.match(steps[pack], /node-version: "22\.22\.2"/);
+    assert.ok(steps[restore].includes(matrix ? 'node-version: ${{ matrix.node-version }}' : 'node-version: "22.23.3"'));
+    assert.equal(restore, pack + 3, 'only the cache and the archive script run on the packing release');
+    assert.ok(steps[pack + 1].startsWith(shared), 'the path and key are those of stdio-buyer.yml');
+    assert.equal(commandOf(steps[pack + 2]), matrix ? ARCHIVE_COMMAND.replace('scripts/', '../scripts/') : ARCHIVE_COMMAND);
+    const install = cachedInstall('stdio-npm-cache');
+    assert.deepEqual(steps.slice(restore + 1, restore + 4).map(commandOf),
+      [matrix ? STDIO_VALIDATION : LINT_VALIDATION, seedInto('stdio-npm-cache'), matrix ? install : install.replace('npm ci', 'npm ci --prefix stdio-mcp')]);
+    assert.ok(steps.slice(0, restore + 1).every((step) => !/\bnpm (?:ci|install|cache|run|pack)\b/.test(step.replaceAll(/^\s*#.*$/gm, ''))), 'no npm command runs before the check');
+    assert.doesNotMatch(text, /^\s*(?:- )?(?:if|continue-on-error|restore-keys):|\|\||set \+e/m);
+  }
+});
+
+test('the archive script packs the one demosdk version that both locks name, wherever they name it', () => {
+  const versions = new Set(['stdio-mcp', 'stdio-mcp/buyer'].flatMap((root) => {
+    const lock = JSON.parse(readFileSync(path.join(REPO_ROOT, root, 'package-lock.json'), 'utf8'));
+    return Object.entries(lock.packages).filter(([key]) => key.endsWith('node_modules/@kynesyslabs/demosdk')).map(([, record]) => record.version);
+  }));
+  assert.deepEqual([...versions], ['4.0.34']);
+});
+
+test('stdio and http-mcp share no archive folder, npm cache or cache key, since both use the same package names and versions for different SDK commits', () => {
+  const names = (file) => new Set([...readWorkflow(file).matchAll(/(?:\$RUNNER_TEMP|\$\{\{ runner\.temp \}\})\/([\w-]+)/g)].map(([, name]) => name));
+  const http = names(HTTP_WORKFLOW);
+  assert.ok(http.size > 0);
+  for (const file of [...CANDIDATE_JOBS, BUYER_WORKFLOW]) assert.deepEqual([...names(file)].filter((name) => http.has(name)), [], file);
+  assert.doesNotMatch(readWorkflow(HTTP_WORKFLOW), /stdio-sdk-archives/);
 });

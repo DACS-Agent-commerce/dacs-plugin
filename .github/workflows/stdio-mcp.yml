@@ -50,21 +50,14 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: "22.22.2"
-      - run: npm install -g npm@11.19.0 --no-audit --no-fund
-      - run: test "$(npm --version)" = "11.19.0"
-      - run: git init -q "$RUNNER_TEMP/stdio-sdk-source"
-      - run: git -C "$RUNNER_TEMP/stdio-sdk-source" fetch --depth 1 https://github.com/DACS-Agent-commerce/dacs-sdk.git 0bf0bf85289fe4ebfbe453cc890ea6b6a744d12f
-      - run: git -C "$RUNNER_TEMP/stdio-sdk-source" checkout -q --detach FETCH_HEAD
-      - run: test "$(git -C "$RUNNER_TEMP/stdio-sdk-source" rev-parse HEAD)" = "0bf0bf85289fe4ebfbe453cc890ea6b6a744d12f"
-      - run: cd "$RUNNER_TEMP/stdio-sdk-source" && npm ci --ignore-scripts --no-audit --no-fund
-      - run: cd "$RUNNER_TEMP/stdio-sdk-source" && test ! -e dist && test ! -e packages/dacs-node/dist && test ! -e packages/create-dacs-agent/dist && mkdir -p "$RUNNER_TEMP/stdio-sdk-candidate"
-      - run: cd "$RUNNER_TEMP/stdio-sdk-source" && npm run build
-      - run: cd "$RUNNER_TEMP/stdio-sdk-source" && npm run host:build
-      - run: cd "$RUNNER_TEMP/stdio-sdk-source" && npm run generator:build
-      - run: cd "$RUNNER_TEMP/stdio-sdk-source" && npm pack --ignore-scripts --json --pack-destination "$RUNNER_TEMP/stdio-sdk-candidate"
-      - run: cd "$RUNNER_TEMP/stdio-sdk-source" && npm pack --ignore-scripts --json --pack-destination "$RUNNER_TEMP/stdio-sdk-candidate" --workspace @kynesyslabs/dacs-client
-      - run: cd "$RUNNER_TEMP/stdio-sdk-source" && npm pack --ignore-scripts --json --pack-destination "$RUNNER_TEMP/stdio-sdk-candidate" --workspace @kynesyslabs/dacs-node
-      - run: npm pack @kynesyslabs/demosdk@4.0.34 --silent --pack-destination "$RUNNER_TEMP/stdio-sdk-candidate"
+      # The SDK packages are not on the public registry, so they are packed from their own commit on the Node release that
+      # packs it, and shared with stdio-buyer.yml. The key covers the pin and both locks, so another pin never reuses these files.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/stdio-sdk-candidate
+          key: stdio-sdk-archives-${{ hashFiles('scripts/ci/sdk-archives.mjs', 'stdio-mcp/package-lock.json', 'stdio-mcp/buyer/package-lock.json') }}
+      # Packs what is missing, then checks every archive's sha512 against the locks.
+      - run: node ../scripts/ci/sdk-archives.mjs "$RUNNER_TEMP/stdio-sdk-candidate" "$RUNNER_TEMP/stdio-sdk-work"
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: ${{ matrix.node-version }}

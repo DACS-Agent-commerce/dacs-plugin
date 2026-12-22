@@ -42,7 +42,7 @@ const summary = (n: number, title = `Service ${n}`): Summary => ({
   listingId: `svc-${n}`,
   version: n,
   contentHash: hashOf(n),
-  anchor: { kind: 'demos-storage-program', locator: `dacs1listing-${hashOf(n)}` },
+  anchor: { kind: 'storage-program', locator: `dacs1listing-${hashOf(n)}` },
   seller: { primaryClaim: `did:demos:agent:${hashOf(n)}`, displayName: `Seller ${n}` },
   offering: { title, category: 'ai.translation', tags: ['text', `t${n}`], rails: ['demos-native:DEM'] },
   pricing: { kind: 'fixed', priceHint: `${n}.5`, currency: 'DEM', unit: 'job' },
@@ -58,7 +58,7 @@ const revokedSummary = (n: number): Summary => {
     status: 'revoked',
     revocation: {
       sellerPrimaryClaim: s.seller.primaryClaim, listingId: s.listingId, listingVersion: s.version, listingContentHash: s.contentHash,
-      logicalAddress: `dacs1-revoked:${s.listingId}`, markerAnchor: { kind: 'demos-storage-program', locator: `dacs1-revoked-${hashOf(n)}` },
+      logicalAddress: `dacs1-revoked:${s.listingId}`, markerAnchor: { kind: 'storage-program', locator: `dacs1-revoked-${hashOf(n)}` },
       markerContentHash: hashOf(n + 1),
     },
   };

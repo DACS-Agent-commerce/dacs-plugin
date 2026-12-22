@@ -5,9 +5,10 @@ import {mkdtempSync, writeFileSync, readFileSync, existsSync, rmSync, statSync, 
 import {tmpdir} from 'node:os';
 import {dirname, join} from 'node:path';
 import {randomUUID} from 'node:crypto';
+import {inspect} from 'node:util';
 import {createPurchaseJournal, createPurchaseStore, durableWrite, validateJournal, JOURNAL_RECORD_SCHEMA} from '../../src/journal.mjs';
 
-const EMPTY = {version: 1, revision: 0, active: null, entries: {}, purchases: {}};
+const EMPTY = {version: 2, revision: 0, active: null, entries: {}, purchases: {}};
 const entry = (over = {}) => ({payment: 'approved', agreementAnchor: 'approved', ...over});
 const withWrite = (key, state) => entry({[key]: state});
 
@@ -91,7 +92,9 @@ test('compare-and-set: a moved on-disk revision refuses the update; writes bump 
   await assert.rejects(h.journal.update(x => { x.entries[id].payment = 'failed'; }), /^Error: purchase_journal_conflict$/);
   assert.equal(h.onDisk().entries[id].payment, 'issued', 'the conflicting write was not applied');
   assert.equal((await h.journal.read()).revision, 2);
-  assert.equal((await h.journal.update(x => { x.entries[id].payment = 'done'; })).revision, 3);
+  await assert.rejects(h.journal.update(x => { x.entries[id].payment = 'done'; }), /^Error: purchase_journal_active_holder_invalid$/, 'an update cannot settle an issued payment');
+  assert.equal(h.onDisk().revision, 2);
+  assert.equal((await h.journal.update(x => { x.purchases[id] = {status: 'paying'}; })).revision, 3);
   await assert.rejects(h.another().update(() => {}), /^Error: purchase_journal_conflict$/, 'a handle that never read has no revision to compare');
 });
 
@@ -114,11 +117,11 @@ test('an update that produces an invalid shape or returns a value is refused and
   assert.deepEqual(h.onDisk(), EMPTY);
 });
 
-for (const [name, content] of [['truncated JSON', '{"version":1,"revision":0,"active":null,"entries":{'], ['wrong version', '{"version":2,"revision":0,"active":null,"entries":{},"purchases":{}}'],
-  ['string version', '{"version":"1","revision":0,"active":null,"entries":{},"purchases":{}}'], ['prototype shape without revision', '{"version":1,"active":null,"entries":{}}'],
-  ['missing active', '{"version":1,"revision":0,"entries":{},"purchases":{}}'], ['active false', '{"version":1,"revision":0,"active":false,"entries":{},"purchases":{}}'],
-  ['negative revision', '{"version":1,"revision":-1,"active":null,"entries":{},"purchases":{}}'],
-  ['array entries', '{"version":1,"revision":0,"active":null,"entries":[],"purchases":{}}'], ['array purchases', '{"version":1,"revision":0,"active":null,"entries":{},"purchases":[]}']])
+for (const [name, content] of [['truncated JSON', '{"version":2,"revision":0,"active":null,"entries":{'], ['wrong version', '{"version":3,"revision":0,"active":null,"entries":{},"purchases":{}}'],
+  ['string version', '{"version":"2","revision":0,"active":null,"entries":{},"purchases":{}}'], ['prototype shape without revision', '{"version":2,"active":null,"entries":{}}'],
+  ['missing active', '{"version":2,"revision":0,"entries":{},"purchases":{}}'], ['active false', '{"version":2,"revision":0,"active":false,"entries":{},"purchases":{}}'],
+  ['negative revision', '{"version":2,"revision":-1,"active":null,"entries":{},"purchases":{}}'],
+  ['array entries', '{"version":2,"revision":0,"active":null,"entries":[],"purchases":{}}'], ['array purchases', '{"version":2,"revision":0,"active":null,"entries":{},"purchases":[]}']])
   test(`corrupt journal (${name}) blocks reads, writes and the store`, async t => {
     const h = setup(t); await h.journal.open(); writeFileSync(h.paths.journal, content);
     const store = createPurchaseStore(h.journal);
@@ -292,11 +295,11 @@ test('a failed first write in open() leaves no init marker and the next open cre
   assert.deepEqual(await h.journal.open(), EMPTY);
   assert.ok(existsSync(h.paths.marker));
   const leftover = `${h.paths.journal}.${process.pid}.tmp`;
-  writeFileSync(leftover, '{"version":1,"revision":99');
+  writeFileSync(leftover, '{"version":2,"revision":99');
   const id = randomUUID();
   assert.equal((await h.journal.update(x => { x.entries[id] = entry(); })).revision, 1);
   assert.equal(h.onDisk().revision, 1);
-  assert.equal(readFileSync(leftover, 'utf8'), '{"version":1,"revision":99', 'a leftover temp file is never read or replaced');
+  assert.equal(readFileSync(leftover, 'utf8'), '{"version":2,"revision":99', 'a leftover temp file is never read or replaced');
   const late = faultyFs(), fresh = setup(t, late.fs);
   late.arm('fsync', fresh.paths.directory, 1);
   await assert.rejects(fresh.journal.open(), e => e.code === 'purchase_journal_commit_uncertain');
@@ -411,7 +414,7 @@ test('table: journal and wallet-entry writes refuse each of signingKey, privateK
   assert.ok(!SECRET_NAMES.some(name => JSON.stringify(JOURNAL_RECORD_SCHEMA).toLowerCase().includes(`"${name.toLowerCase()}"`)), 'no schema field collides with a secret name');
 });
 
-test('table over journal documents: an entry with payment issued, or with agreementAnchor issued, while active is null, while another entry is active, or with two entries active, each refuses validateJournal and nothing is written; exactly one active holder that is that entry passes as the control; an update that clears or moves active while that outcome is unreconciled refuses', async t => {
+test('table over journal documents: an entry with payment issued, or with agreementAnchor issued, while active is null, while another entry is active, or with two entries active, each refuses validateJournal and nothing is written; exactly one active holder that is that entry passes as the control; an update that clears or moves active, or relabels or removes that entry, while that outcome is unreconciled refuses', async t => {
   for (const key of ['payment', 'agreementAnchor']) {
     const [holder, idle] = [randomUUID(), randomUUID()];
     const issued = () => withWrite(key, 'issued');
@@ -431,8 +434,242 @@ test('table over journal documents: an entry with payment issued, or with agreem
     await assert.rejects(h.journal.update(x => { x.active = null; }), /^Error: purchase_journal_active_holder_invalid$/);
     await assert.rejects(h.journal.update(x => { x.active = idle; }), /^Error: purchase_journal_active_holder_invalid$/);
     await assert.rejects(h.journal.update(x => { delete x.entries[holder]; x.active = null; }), /^Error: purchase_journal_active_holder_invalid$/, `${key}: removing the holder is not a reconciliation`);
+    await assert.rejects(h.journal.update(x => { x.entries[holder][key] = 'done'; x.active = null; }), /^Error: purchase_journal_active_holder_invalid$/, `${key}: relabelling the outcome is not a reconciliation`);
     assert.equal(readFileSync(h.paths.journal, 'utf8'), bytes, `${key}: refused updates write nothing`);
-    const released = await h.journal.update(x => { x.entries[holder][key] = 'done'; x.active = null; });
-    assert.equal(released.active, null, `${key}: a reconciled outcome releases the holder`);
   }
+});
+
+test('an update cannot change an entry whose payment or agreement anchor is issued: relabelling, rewriting, removing or replacing it, or clearing or moving active, refuses purchase_journal_active_holder_invalid with the bytes unchanged, before and after a reopen', async t => {
+  for (const [key, other] of [['payment', 'agreementAnchor'], ['agreementAnchor', 'payment']]) {
+    const h = setup(t), reopened = h.another(), [held, idle] = [randomUUID(), randomUUID()];
+    await h.journal.open();
+    await h.journal.update(x => { x.entries = {[held]: withWrite(key, 'issued'), [idle]: entry()}; x.active = held; });
+    await reopened.open();
+    const bytes = readFileSync(h.paths.journal, 'utf8');
+    const relabels = ['approved', 'done', 'failed'].flatMap(state => [
+      [`${key} set to ${state}`, x => { x.entries[held][key] = state; }],
+      [`${key} set to ${state} and active cleared`, x => { x.entries[held][key] = state; x.active = null; }],
+    ]);
+    for (const [label, change] of [...relabels,
+      [`${other} rewritten`, x => { x.entries[held][other] = 'done'; }],
+      ['the entry removed', x => { delete x.entries[held]; }],
+      ['the entry removed and active cleared', x => { delete x.entries[held]; x.active = null; }],
+      ['the entry moved to another id', x => { x.entries[idle] = x.entries[held]; delete x.entries[held]; x.active = idle; }],
+      ['active cleared', x => { x.active = null; }],
+      ['active moved', x => { x.active = idle; }],
+      ['a second purchase issued', x => { x.entries[idle].payment = 'issued'; }],
+      ['the outcome settled while a second purchase is issued', x => { x.entries[held][key] = 'done'; x.entries[idle].payment = 'issued'; x.active = idle; }],
+    ])
+      for (const [handle, journal] of [['same handle', h.journal], ['reopened handle', reopened]]) {
+        await assert.rejects(journal.update(change), /^Error: purchase_journal_active_holder_invalid$/, `${key}, ${handle}: ${label}`);
+        assert.equal(readFileSync(h.paths.journal, 'utf8'), bytes, `${key}, ${handle}: ${label}`);
+      }
+    const saved = await reopened.update(x => { x.entries[held] = withWrite(key, 'issued'); x.entries[idle].payment = 'failed'; });
+    assert.deepEqual(saved, {...EMPTY, revision: 2, active: held, entries: {[held]: withWrite(key, 'issued'), [idle]: withWrite('payment', 'failed')}}, `${key}: writing the same entry again beside another change commits`);
+  }
+});
+
+test('a purchase is approved, issued, saved and reopened, and the first commit after the reopen lands: each update raises the revision once and the issued entry stays active', async t => {
+  const h = setup(t), [id, later] = [randomUUID(), randomUUID()];
+  assert.equal((await h.journal.open()).revision, 0);
+  assert.equal((await h.journal.update(x => { x.entries[id] = entry(); x.active = id; })).revision, 1);
+  assert.equal((await h.journal.update(x => { x.entries[id].payment = 'issued'; })).revision, 2);
+  assert.equal(await createPurchaseStore(h.journal).savePurchase(id, {status: 'paying'}), 3);
+  const reopened = h.another(), issued = {...EMPTY, active: id, entries: {[id]: withWrite('payment', 'issued')}, purchases: {[id]: {status: 'paying'}}};
+  assert.deepEqual(await reopened.open(), {...issued, revision: 3});
+  assert.equal((await reopened.update(x => { x.entries[later] = entry(); })).revision, 4);
+  assert.equal(await createPurchaseStore(reopened).savePurchase(id, {status: 'outcome pending'}), 5);
+  assert.deepEqual(h.onDisk(), {...issued, revision: 5, entries: {...issued.entries, [later]: entry()}, purchases: {[id]: {status: 'outcome pending'}}});
+});
+
+test('update refuses a mutator that leaves a revision other than the one it read, valid or not, with the bytes unchanged', async t => {
+  const h = setup(t), id = randomUUID(); await h.journal.open();
+  await h.journal.update(x => { x.entries[id] = entry(); });
+  const bytes = readFileSync(h.paths.journal, 'utf8');
+  for (const revision of [-1, 1.5, NaN, '1', null, undefined, 0, 2, 7]) {
+    await assert.rejects(h.journal.update(x => { x.revision = revision; }), /^Error: purchase_journal_write_refused$/, `revision ${revision}`);
+    assert.equal(readFileSync(h.paths.journal, 'utf8'), bytes, `revision ${revision}`);
+  }
+  await assert.rejects(h.journal.update(x => { delete x.revision; }), /^Error: purchase_journal_write_refused$/);
+  assert.equal(readFileSync(h.paths.journal, 'utf8'), bytes);
+  assert.equal((await h.journal.update(x => { x.entries[id].payment = 'failed'; })).revision, 2);
+});
+
+test('a journal at the highest revision refuses an update instead of writing a revision it could not read back', async t => {
+  const h = setup(t); await h.journal.open();
+  const bytes = JSON.stringify({...EMPTY, revision: Number.MAX_SAFE_INTEGER});
+  writeFileSync(h.paths.journal, bytes);
+  assert.equal((await h.journal.read()).revision, Number.MAX_SAFE_INTEGER);
+  await assert.rejects(h.journal.update(() => {}), /^Error: purchase_journal_write_refused$/);
+  assert.equal(readFileSync(h.paths.journal, 'utf8'), bytes);
+});
+
+test('a key outside the schema is refused with its path at any depth, inside a field value, in a list and behind another fault, by validateJournal, update, read and the store, with the bytes unchanged', async t => {
+  const h = setup(t), [id, other] = [randomUUID(), randomUUID()]; await h.journal.open();
+  await h.journal.update(x => { x.entries = {[id]: entry(), [other]: entry()}; x.purchases[id] = {status: 'open'}; });
+  const bytes = readFileSync(h.paths.journal, 'utf8'), keyed = () => ({signingKey: 'fixture-value'});
+  for (const [path, change] of [
+    ['version.signingKey', x => { x.version = keyed(); }],
+    ['revision.signingKey', x => { x.revision = keyed(); }],
+    ['active.signingKey', x => { x.active = keyed(); }],
+    [`entries.${id}.payment.signingKey`, x => { x.entries[id].payment = keyed(); }],
+    [`entries.${id}.agreementAnchor.signingKey`, x => { x.entries[id].agreementAnchor = keyed(); }],
+    [`entries.${id}.payment.0`, x => { x.entries[id].payment = [keyed()]; }],
+    [`purchases.${id}.status.signingKey`, x => { x.purchases[id].status = keyed(); }],
+    ['entries.0.signingKey', x => { x.entries = [keyed()]; }],
+    [`entries.${other}.signingKey`, x => { x.active = 7; x.entries[id] = {payment: 'sent'}; x.entries[other].signingKey = 'fixture-value'; }],
+  ]) {
+    const refused = e => e.message === 'purchase_journal_field_unknown' && e.path === path && !inspect(e).includes('fixture-value');
+    const document = JSON.parse(bytes); change(document);
+    assert.throws(() => validateJournal(document), refused, path);
+    await assert.rejects(h.journal.update(change), refused, path);
+    assert.equal(readFileSync(h.paths.journal, 'utf8'), bytes, path);
+    writeFileSync(h.paths.journal, JSON.stringify(document));
+    await assert.rejects(h.journal.read(), refused, path);
+    writeFileSync(h.paths.journal, bytes);
+  }
+  await assert.rejects(createPurchaseStore(h.journal).savePurchase(id, {status: keyed()}),
+    e => e.message === 'purchase_record_refused' && e.cause?.message === 'purchase_journal_field_unknown' && e.cause.path === 'purchase.status.signingKey');
+  assert.equal(readFileSync(h.paths.journal, 'utf8'), bytes);
+});
+
+test('a journal of another version is unreadable, whatever keys its entries hold', () => {
+  const id = randomUUID();
+  assert.throws(() => validateJournal({...EMPTY, version: 3, entries: {[id]: {termsHash: 'a'.repeat(64), writes: {payment: {state: 'issued'}}}}}), /^Error: purchase_journal_unreadable$/);
+});
+
+test('a journal that cannot be parsed, or a record that cannot be copied, leaves none of its text in the error, its cause or its printed form', async t => {
+  const h = setup(t), store = createPurchaseStore(h.journal); await h.journal.open();
+  // Characters that no temp directory name holds, repeated so that any quoted part of the text shows one.
+  const saved = '§¶'.repeat(12);
+  const silent = code => e => e.message === code && !/[§¶]/.test(inspect(e, {depth: 10, showHidden: true}));
+  for (const content of [saved, `{"version":2,"note":${saved}}`, `{"version":2,"note":"${saved}`, `{"version":2}${saved}`]) {
+    writeFileSync(h.paths.journal, content);
+    for (const call of [() => h.journal.open(), () => h.journal.read(), () => h.journal.update(() => {}), () => store.listPurchases()])
+      await assert.rejects(call(), silent('purchase_journal_unreadable'), content.slice(0, 20));
+    assert.equal(readFileSync(h.paths.journal, 'utf8'), content);
+  }
+  for (const value of [Symbol(saved), () => '§¶'])
+    await assert.rejects(store.savePurchase(randomUUID(), {status: 'x', extra: value}), silent('purchase_record_refused'), typeof value);
+});
+
+const walletFields = () => ({
+  termsHash: 'a'.repeat(64), state: 'reserved', reservation: randomUUID(), payee: '0x' + 'a'.repeat(64),
+  amountOs: '9'.repeat(39), feeCeilingOs: '9'.repeat(39),
+});
+const holderError = {code: 'purchase_journal_active_holder_invalid'};
+async function refusesWithoutChange(paths, operation, error) {
+  const before = readFileSync(paths.journal);
+  await assert.rejects(operation, error);
+  assert.deepEqual(readFileSync(paths.journal), before);
+}
+
+test('a wallet entry keeps its exact fields across a reopen and refuses a wrong type, a missing field or an extra key', async t => {
+  const {journal, paths, another} = setup(t);
+  const id = randomUUID(), fields = walletFields(), full = entry(fields);
+  assert.equal(Buffer.byteLength(JSON.stringify(full)), 389);
+  await journal.open();
+  const put = value => journal.update(doc => { doc.entries[id] = value; });
+  await put(full);
+  assert.deepEqual((await another().open()).entries[id], full);
+  const invalid = {code: 'purchase_journal_write_refused'}, unknown = {code: 'purchase_journal_field_unknown'};
+  const refuse = (value, error) => refusesWithoutChange(paths, () => put(value), error);
+  for (const [key, value] of Object.entries(fields)) {
+    const partial = {...full};
+    delete partial[key];
+    await refuse(partial, unknown);
+    await refuse({...full, [key]: 1}, invalid);
+    await refuse({...full, [key]: value + '0'}, invalid);
+    await refuse({...full, [key]: {id}}, unknown);
+  }
+  for (const key of ['writes', 'delegation', 'note']) await refuse({...full, [key]: {}}, unknown);
+  for (const bad of [{termsHash: 'A'.repeat(64)}, {payee: '0x' + 'A'.repeat(64)}, {reservation: 'x'.repeat(36)},
+    {amountOs: '01'}, {feeCeilingOs: '-1'}]) await refuse({...full, ...bad}, invalid);
+  for (const state of ['starting', 'started', 'paying', 'executed', 'failed']) await put({...full, state, amountOs: '0', feeCeilingOs: '0'});
+});
+
+test('saving a purchase record never changes the wallet entry, and a purchase record cannot hold a write state', async t => {
+  const {journal, paths, another} = setup(t);
+  const id = randomUUID(), held = entry({...walletFields(), payment: 'issued'});
+  await journal.open();
+  await journal.update(doc => { doc.entries[id] = held; doc.active = id; });
+  const store = createPurchaseStore(journal);
+  for (const status of ['agreement_anchored', 'wallet_outcome_unknown']) {
+    await store.savePurchase(id, {status});
+    const saved = await another().open();
+    assert.deepEqual(saved.entries[id], held);
+    assert.equal(saved.active, id);
+    assert.deepEqual(saved.purchases[id], {status});
+  }
+  for (const record of [{payment: 'issued'}, {writes: {payment: 'issued'}}, {status: {payment: 'issued'}},
+    {status: 'agreement_anchored', agreementAnchor: 'done'}])
+    await refusesWithoutChange(paths, () => store.savePurchase(id, record), {code: 'purchase_record_refused'});
+});
+
+test('an issued payment or Agreement anchor keeps its purchase active after a reopen', async t => {
+  for (const write of ['payment', 'agreementAnchor']) {
+    const {journal, paths, another} = setup(t);
+    const id = randomUUID(), other = randomUUID(), fields = walletFields();
+    const held = entry({...fields, [write]: 'issued'});
+    await journal.open();
+    await journal.update(doc => { doc.entries = {[id]: held, [other]: entry()}; doc.active = id; });
+    const reopened = another(), saved = await reopened.open();
+    assert.deepEqual(saved.entries[id], held);
+    const refuse = change => refusesWithoutChange(paths, () => reopened.update(change), holderError);
+    for (const active of [null, other]) await refuse(doc => { doc.active = active; });
+    await refuse(doc => { delete doc.entries[id]; doc.active = null; });
+    await refuse(doc => { doc.entries[other][write] = 'issued'; });
+    await refuse(doc => { doc.entries[id][write] = 'done'; });
+    const replacements = {termsHash: 'b'.repeat(64), state: 'started', reservation: randomUUID(),
+      payee: '0x' + 'b'.repeat(64), amountOs: '1', feeCeilingOs: '2'};
+    for (const [key, value] of Object.entries(replacements)) await refuse(doc => { doc.entries[id][key] = value; });
+    for (const active of [null, other]) {
+      writeFileSync(paths.journal, JSON.stringify({...saved, active}));
+      await refusesWithoutChange(paths, () => another().open(), holderError);
+    }
+  }
+});
+
+test('an unknown write state is never stored: it is refused on write and on reopen', async t => {
+  for (const write of ['payment', 'agreementAnchor']) {
+    const {journal, paths, another} = setup(t);
+    const id = randomUUID(), held = entry({...walletFields(), [write]: 'issued'});
+    await journal.open();
+    const saved = await journal.update(doc => { doc.entries[id] = held; doc.active = id; });
+    for (const bad of [{[write]: 'unknown'}, {state: 'outcome_unknown'}]) {
+      const wrong = {...held, ...bad};
+      await refusesWithoutChange(paths, () => journal.update(doc => { doc.entries[id] = wrong; }), {code: 'purchase_journal_write_refused'});
+      assert.equal((await another().open()).entries[id][write], 'issued');
+      writeFileSync(paths.journal, JSON.stringify({...saved, entries: {[id]: wrong}}));
+      await refusesWithoutChange(paths, () => another().open(), {code: 'purchase_journal_unreadable'});
+      writeFileSync(paths.journal, JSON.stringify(saved));
+    }
+  }
+});
+
+test('every version 1 journal is refused whatever it holds, and its bytes stay the same', async t => {
+  const {journal, paths, another} = setup(t);
+  assert.equal((await journal.open()).version, 2);
+  const id = randomUUID(), old = {...EMPTY, version: 1};
+  const record = value => JSON.stringify({...old, purchases: {[id]: value}});
+  const status = record({status: 'wallet_outcome_unknown'});
+  const invalid = Buffer.from(status);
+  invalid[invalid.indexOf('wallet')] = 0xff;
+  const earlier = {code: 'purchase_journal_unreadable', earlierVersion: true};
+  const marker = readFileSync(paths.marker);
+  for (const bytes of [JSON.stringify(old), status, status.replace('"status"', '"status":"started","status"'), invalid,
+    record({purchaseId: id, status: 'started', coords: {listingId: 'listing', version: 1},
+      terms: {price: {amount: '1', currency: 'DEM'}}, request: 'test', feeCeiling: '0.3', termsHash: 'a'.repeat(64),
+      startHash: null, expiresAt: 100, evidenceMode: 'keystore-purchase-only', verification: {}, railResolution: null,
+      jobId: null, intent: null, anchor: null, startReceipt: null, receipt: null, createdAt: 1, updatedAt: 2}),
+    JSON.stringify({...old, note: 'extra'})]) {
+    writeFileSync(paths.journal, bytes);
+    await refusesWithoutChange(paths, () => another().open(), earlier);
+    await refusesWithoutChange(paths, () => journal.read(), earlier);
+    assert.deepEqual(readFileSync(paths.marker), marker);
+    assert.equal(existsSync(paths.lock), false);
+  }
+  writeFileSync(paths.lock, 'held');
+  await refusesWithoutChange(paths, () => another().open(), {code: 'journal_locked'});
+  assert.equal(readFileSync(paths.lock, 'utf8'), 'held');
 });

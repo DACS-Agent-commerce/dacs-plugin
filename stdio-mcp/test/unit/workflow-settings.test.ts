@@ -9,7 +9,7 @@
  *  4. One job on ubuntu-24.04, one leg each for Node 20.19 and 22, fail-fast off, and
  *     setup-node installs the leg's own version. The versions are exact, and the 20.19 leg
  *     is the floor in package.json "engines", not whichever 20.19 patch is newest.
- *  5. The steps are checkout, setup, source packing, runtime restore, validation, cache seeding, npm ci
+ *  5. The steps are checkout, setup, the shared SDK archives, runtime restore, validation, cache seeding, npm ci
  *     --ignore-scripts, typecheck, test, the thin-plugin tests and build in stdio-mcp/, in that
  *     order and nothing else.
  *  6. No top-level, job or step key outside the ones it uses, since others could skip a step,
@@ -92,6 +92,7 @@ const MATRIX = `        node-version: [${NODE_VERSIONS.map((v) => `'${v}'`).join
 const JOB_KEYS = new Set([
   'test', 'name', 'runs-on', 'timeout-minutes', 'strategy', 'fail-fast', 'matrix', 'node-version', 'defaults',
   'run', 'working-directory', 'steps', 'uses', 'with', 'persist-credentials', 'cache', 'cache-dependency-path',
+  'path', 'key',
 ]);
 
 const CHECKS = {
@@ -150,6 +151,11 @@ const CHECKS = {
 
   steps(w: Workflow): void {
     const jobs = topBlock(w, 'jobs');
+    // The key covers the pin and both locks, and there is no fallback key, so another pin's archives are never restored.
+    assert.deepEqual(jobSteps(w).filter((s) => /actions\/cache/.test(s[0]!)).map((s) => block(s, 'with:')), [[
+      '  path: ${{ runner.temp }}/stdio-sdk-candidate',
+      "  key: stdio-sdk-archives-${{ hashFiles('scripts/ci/sdk-archives.mjs', 'stdio-mcp/package-lock.json', 'stdio-mcp/buyer/package-lock.json') }}",
+    ]]);
     // The job default is the only working directory, so no step runs anywhere else.
     assert.deepEqual(block(jobs, '    defaults:'), ['      run:', '        working-directory: stdio-mcp']);
     assert.deepEqual(jobs.filter((l) => /working-directory/.test(l)), ['        working-directory: stdio-mcp']);
@@ -159,21 +165,8 @@ const CHECKS = {
       ['uses: actions/checkout', 'with:'],
       ['uses: actions/setup-node', 'with:'],
       ['uses: actions/setup-node', 'with:'],
-      ['run: npm install -g npm@11.19.0 --no-audit --no-fund'],
-      ['run: test "$(npm --version)" = "11.19.0"'],
-      ['run: git init -q "$RUNNER_TEMP/stdio-sdk-source"'],
-      ['run: git -C "$RUNNER_TEMP/stdio-sdk-source" fetch --depth 1 https://github.com/DACS-Agent-commerce/dacs-sdk.git 0bf0bf85289fe4ebfbe453cc890ea6b6a744d12f'],
-      ['run: git -C "$RUNNER_TEMP/stdio-sdk-source" checkout -q --detach FETCH_HEAD'],
-      ['run: test "$(git -C "$RUNNER_TEMP/stdio-sdk-source" rev-parse HEAD)" = "0bf0bf85289fe4ebfbe453cc890ea6b6a744d12f"'],
-      ['run: cd "$RUNNER_TEMP/stdio-sdk-source" && npm ci --ignore-scripts --no-audit --no-fund'],
-      ['run: cd "$RUNNER_TEMP/stdio-sdk-source" && test ! -e dist && test ! -e packages/dacs-node/dist && test ! -e packages/create-dacs-agent/dist && mkdir -p "$RUNNER_TEMP/stdio-sdk-candidate"'],
-      ['run: cd "$RUNNER_TEMP/stdio-sdk-source" && npm run build'],
-      ['run: cd "$RUNNER_TEMP/stdio-sdk-source" && npm run host:build'],
-      ['run: cd "$RUNNER_TEMP/stdio-sdk-source" && npm run generator:build'],
-      ['run: cd "$RUNNER_TEMP/stdio-sdk-source" && npm pack --ignore-scripts --json --pack-destination "$RUNNER_TEMP/stdio-sdk-candidate"'],
-      ['run: cd "$RUNNER_TEMP/stdio-sdk-source" && npm pack --ignore-scripts --json --pack-destination "$RUNNER_TEMP/stdio-sdk-candidate" --workspace @kynesyslabs/dacs-client'],
-      ['run: cd "$RUNNER_TEMP/stdio-sdk-source" && npm pack --ignore-scripts --json --pack-destination "$RUNNER_TEMP/stdio-sdk-candidate" --workspace @kynesyslabs/dacs-node'],
-      ['run: npm pack @kynesyslabs/demosdk@4.0.34 --silent --pack-destination "$RUNNER_TEMP/stdio-sdk-candidate"'],
+      ['uses: actions/cache', 'with:'],
+      ['run: node ../scripts/ci/sdk-archives.mjs "$RUNNER_TEMP/stdio-sdk-candidate" "$RUNNER_TEMP/stdio-sdk-work"'],
       ['uses: actions/setup-node', 'with:'],
       ['run: node ../scripts/ci/sdk-input.mjs --prepare stdio --candidate-dir "$RUNNER_TEMP/stdio-sdk-candidate"'],
       ['run: for archive in kynesyslabs-dacs-0.1.0-alpha.1.tgz kynesyslabs-dacs-client-0.1.0-alpha.1.tgz kynesyslabs-dacs-node-0.1.0-alpha.1.tgz kynesyslabs-demosdk-4.0.34.tgz; do npm cache add "$RUNNER_TEMP/stdio-sdk-candidate/$archive" --cache "$RUNNER_TEMP/stdio-npm-cache"; done'],
@@ -201,8 +194,7 @@ const CHECKS = {
       const key = /^\s*(?:-\s+)?([a-z-]+):(?:\s|$)/.exec(line)?.[1];
       assert.ok(key !== undefined && JOB_KEYS.has(key), `not a key this job uses: ${line.trim()}`);
       const bare = line.replace(/\$\{\{.*?\}\}/g, '');
-      const yaml = line.startsWith('      - run: ') ? bare.replaceAll(' && ', ' ') : bare;
-      assert.ok(!/[{}]|(^|\s)[&*!]\S|:\s+[|>][-+0-9]*$/.test(yaml), `a flow mapping, anchor, alias, tag or block scalar: ${line.trim()}`);
+      assert.ok(!/[{}]|(^|\s)[&*!]\S|:\s+[|>][-+0-9]*$/.test(bare), `a flow mapping, anchor, alias, tag or block scalar: ${line.trim()}`);
       // A quote inside a flow sequence's other values can offset the count above.
       assert.ok(line === MATRIX || !/[[\]]/.test(bare), `a flow sequence other than the Node matrix: ${line.trim()}`);
     }
@@ -313,17 +305,18 @@ test('docs: a CI claim naming npm pack or npm cache add is checked against the w
   const root = path.dirname(dir);
   const stdio = ciCommands(real().text);
   const lint = ciCommands(fs.readFileSync(path.join(root, '.github/workflows/lint.yml'), 'utf8'));
+  const buyer = ciCommands(fs.readFileSync(path.join(root, '.github/workflows/stdio-buyer.yml'), 'utf8'));
   const docs = [...markdownFiles(dir), path.join(root, 'README.md')];
   assert.ok(docs.includes(path.join(dir, 'SECURITY.md')), 'no SECURITY.md');
-  for (const doc of docs) assert.deepEqual(unrunCiClaims(fs.readFileSync(doc, 'utf8'), [...stdio, ...lint]), [], doc);
+  for (const doc of docs) assert.deepEqual(unrunCiClaims(fs.readFileSync(doc, 'utf8'), [...stdio, ...lint, ...buyer]), [], doc);
   for (const command of ['npm pack', 'npm cache add']) {
     assert.deepEqual(unrunCiClaims(`CI runs \`${command}\`.`, ['echo ' + command]), [command]);
     assert.deepEqual(unrunCiClaims(`CI runs ${command}.`, []), [command]);
-    assert.deepEqual(unrunCiClaims(`CI runs \`${command}\`.`, stdio), []);
+    assert.deepEqual(unrunCiClaims(`CI runs \`${command}\`.`, [`${command} x`]), []);
   }
   const claim = 'CI runs npm run test:buyer.';
-  assert.deepEqual(unrunCiClaims(claim, stdio), ['npm run test:buyer']);
-  assert.deepEqual(unrunCiClaims(claim, lint), []);
+  assert.deepEqual(unrunCiClaims(claim, [...stdio, ...lint]), ['npm run test:buyer']);
+  assert.deepEqual(unrunCiClaims(claim, buyer), []);
 });
 
 test('docs: unrelated negation cannot hide a CI claim in another sentence or clause', () => {
@@ -394,7 +387,12 @@ const REFUSED: [keyof typeof CHECKS, string, string, string][] = [
   ['steps', 'the SDK input validation dropped', '      - run: node ../scripts/ci/sdk-input.mjs --prepare stdio --candidate-dir "$RUNNER_TEMP/stdio-sdk-candidate"\n', ''],
   ['steps', 'the SDK input validation tolerated', '      - run: node ../scripts/ci/sdk-input.mjs --prepare stdio --candidate-dir "$RUNNER_TEMP/stdio-sdk-candidate"\n', '      - run: node ../scripts/ci/sdk-input.mjs --prepare stdio --candidate-dir "$RUNNER_TEMP/stdio-sdk-candidate" || true\n'],
   ['steps', 'the seed dropped', '      - run: for archive in kynesyslabs-dacs-0.1.0-alpha.1.tgz kynesyslabs-dacs-client-0.1.0-alpha.1.tgz kynesyslabs-dacs-node-0.1.0-alpha.1.tgz kynesyslabs-demosdk-4.0.34.tgz; do npm cache add "$RUNNER_TEMP/stdio-sdk-candidate/$archive" --cache "$RUNNER_TEMP/stdio-npm-cache"; done\n', ''],
-  ['steps', 'the npm version check dropped', '      - run: test "$(npm --version)" = "11.19.0"\n', ''],
+  ['steps', 'the archive script dropped', '      - run: node ../scripts/ci/sdk-archives.mjs "$RUNNER_TEMP/stdio-sdk-candidate" "$RUNNER_TEMP/stdio-sdk-work"\n', ''],
+  ['steps', 'the archive script tolerated', '      - run: node ../scripts/ci/sdk-archives.mjs "$RUNNER_TEMP/stdio-sdk-candidate" "$RUNNER_TEMP/stdio-sdk-work"\n', '      - run: node ../scripts/ci/sdk-archives.mjs "$RUNNER_TEMP/stdio-sdk-candidate" "$RUNNER_TEMP/stdio-sdk-work" || true\n'],
+  ['steps', 'a cache key without the pin', "'scripts/ci/sdk-archives.mjs', ", ''],
+  ['steps', 'a cache key without the buyer lock', ", 'stdio-mcp/buyer/package-lock.json'", ''],
+  ['steps', 'the http-mcp archive folder', '          path: ${{ runner.temp }}/stdio-sdk-candidate\n', '          path: ${{ runner.temp }}/http-mcp-sdk-candidate\n'],
+  ['keys', 'a fallback cache key', '          key: stdio-sdk-archives-', '          restore-keys: stdio-sdk-archives-\n          key: stdio-sdk-archives-'],
   ['job', 'the packing runtime changed', 'node-version: "22.22.2"', 'node-version: "22.23.3"'],
   ['job', 'the matrix restore changed', 'node-version: ${{ matrix.node-version }}\n      - run: node', 'node-version: "22.22.2"\n      - run: node'],
   ['steps', 'npm test dropped', '      - run: npm test\n', ''],

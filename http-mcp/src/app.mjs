@@ -121,19 +121,39 @@ const TP1_AUTHORITY_READS_PER_MINUTE = 240;
  * TypeError before opening the database for a removed broker option or for
  * switch combinations that cannot run together, and with SDK purchases on
  * preflightSwitchOn's ConfigError (fee_ceiling_required, invalid_configuration,
- * wallet_bridge_unavailable); a prepared connection it did not take is closed
- * when it rejects.
+ * wallet_bridge_unavailable). On failure it releases acquired resources and
+ * any untaken prepared connection before rethrowing the startup error.
  */
 export async function createApp(options) {
+  const cleanup = {};
   try {
-    return await assembleApp(options);
+    return await assembleApp(options, cleanup);
   } catch (error) {
-    releasePreparedOwner(options.preparedOwner);
+    cleanup.releaseOwner = () => releasePreparedOwner(options.preparedOwner);
+    await closeApp(cleanup, { startupFailed: true });
     throw error;
   }
 }
 
-async function assembleApp(options) {
+// Register each step at acquisition, but always drain the portal before its dependencies.
+async function closeApp(cleanup, { startupFailed = false } = {}) {
+  for (const release of [
+    cleanup.stopPurge, cleanup.drainPolls, cleanup.closeSteps, cleanup.closeMcp,
+    cleanup.closeJournal, cleanup.closeSdk, cleanup.closeDatabase, cleanup.releaseOwner,
+  ]) {
+    if (!release) continue;
+    try {
+      // Start draining in the same turn that stops the purge interval.
+      const pending = release();
+      if (pending) await pending;
+    } catch (error) {
+      // Only startup has an earlier error to preserve and no caller left to finish cleanup.
+      if (!startupFailed) throw error;
+    }
+  }
+}
+
+async function assembleApp(options, cleanup) {
   const { config, fetchImpl = globalThis.fetch, now = () => Date.now(), logger = createLogger({ level: config.logLevel }), preparedOwner = null, recorderNamespace = null,
     listingVerifierFactory, routerFactories = { portal: createPortalRouter, agreementCreate: createAgreementCreateRouter }, purchaseClientNamespace, walletBridgeNamespace,
     nodeObserverFactory = createNodeObserver } = options;
@@ -146,10 +166,12 @@ async function assembleApp(options) {
   // The fee ceiling, network and wallet bridge checks run before the database exists.
   const preflight = config.sdkPurchases === 'on' ? await preflightSwitchOn({ config, purchaseClientNamespace, walletBridgeNamespace }) : null;
   const db = openDatabase(config.databasePath);
+  cleanup.closeDatabase = () => db.close();
   const accounts = createAccountService({ db, builtinIssuer: config.builtinIssuer, now });
   const challenges = createChallengeService({ db, origin: config.publicOrigin, ttlSeconds: config.challengeTtlSeconds, now });
   // Per-step purchase timeline at debug; one buffered summary line per stage at info.
   const purchaseSteps = createPurchaseStepLog({ logger });
+  cleanup.closeSteps = () => purchaseSteps.close();
   const ops = createOperationStore({ db, timeline: purchaseSteps, handoffSecret: serverSecret(db, 'handoff-hmac-key'), now });
   const coordinates = createCoordinateStore({ db, now });
   const directory = config.directory ? createDirectoryClient({ ...config.directory, fetchImpl }) : null;
@@ -164,6 +186,7 @@ async function assembleApp(options) {
     ? await composeSdkPurchasesOn({ config, db, accounts, ops, coordinates, challenges, directory, chain, fetchImpl, now, logger, preparedOwner, recorderNamespace,
       listingVerifierFactory, stopped: createStopFileCheckSync({ dataDir: config.dataDir, logger }), preflight, purchaseClientNamespace })
     : null;
+  if (sdk) cleanup.closeSdk = () => sdk.close();
   const verifier = sdk?.verifier ?? LISTING_VERIFICATION_OFF;
   const purchases = sdk?.purchases ?? createPurchasesOff();
   const intents = config.intentApproval === 'on';
@@ -212,6 +235,7 @@ async function assembleApp(options) {
   const factory = createMcpServerFactory({ config, services, logger });
   const maxRequestBodySize = 256 * 1024;
   const mcpHandler = createMcpHandler(factory, { legacy: 'stateless', maxRequestBodySize, onerror: (error) => logger.warn('mcp_protocol_error', { message: error.message }) });
+  cleanup.closeMcp = () => mcpHandler.close();
   const nodeMcp = toNodeHandler(mcpHandler, { maxRequestBodySize, onerror: (error) => logger.error('mcp_adapter_error', { message: error.message }) });
 
   const app = express();
@@ -308,12 +332,20 @@ async function assembleApp(options) {
       maxAgeMs: TP1_AUTHORITY_MAX_AGE_MS, now }));
   }
   const portalRouter = routerFactories.portal(routeInputs.portal);
+  cleanup.drainPolls = async () => {
+    // Let in-flight portal rechecks finish before their dependencies close,
+    // but never for longer than the bound: a hung seller call must not hold
+    // shutdown open. A timed-out drain closes exactly as a shutdown without a
+    // drain would; any unknown outcome stays readback-only.
+    if (!await portalRouter.drainPurchasePolls({ timeoutMs: PURCHASE_POLL_DRAIN_MS })) logger.warn('portal_poll_drain_timeout', { timeoutMs: PURCHASE_POLL_DRAIN_MS });
+  };
   app.use(portalRouter);
-  let clientJournal = null, clientJournalOpens = 0, purgeTimer;
-  try {
+  let clientJournal = null, clientJournalOpens = 0;
+  {
     if (sdk || db.prepare('SELECT 1 FROM agreement_create_deliveries LIMIT 1').get()) {
       clientJournalOpens++;
       clientJournal = openClientJournal({ config, db });
+      cleanup.closeJournal = () => clientJournal.close();
     }
     const { delivery, journal, readPurchase, recorder } = sdk
       ? sdk.createSwitchOnEvidencePorts({ journal: clientJournal })
@@ -329,9 +361,6 @@ async function assembleApp(options) {
       } catch { return { status: 'unavailable' }; }
     };
     app.use(createAgreementCreateEvidenceRouter({ delivery, journal, readPurchase, accounts, recorder, logger, now, readRetirementNonce }));
-  } catch (error) {
-    await close();
-    throw error;
   }
   if (routeInputs.agreementCreate) app.use(routerFactories.agreementCreate(routeInputs.agreementCreate));
 
@@ -356,23 +385,11 @@ async function assembleApp(options) {
 
   app.use((_req, res) => res.status(404).json({ error: 'not_found' }));
 
-  purgeTimer = setInterval(() => authServer?.purgeExpired(), 10 * 60 * 1000);
+  const purgeTimer = setInterval(() => authServer?.purgeExpired(), 10 * 60 * 1000);
+  cleanup.stopPurge = () => clearInterval(purgeTimer);
   purgeTimer.unref();
 
-  async function close() {
-    clearInterval(purgeTimer);
-    // Let in-flight portal rechecks finish before their dependencies close,
-    // but never for longer than the bound: a hung seller call must not hold
-    // shutdown open. A timed-out drain closes exactly as a shutdown without a
-    // drain would; any unknown outcome stays readback-only.
-    if (!await portalRouter.drainPurchasePolls({ timeoutMs: PURCHASE_POLL_DRAIN_MS })) logger.warn('portal_poll_drain_timeout', { timeoutMs: PURCHASE_POLL_DRAIN_MS });
-    purchaseSteps.close();
-    await mcpHandler.close();
-    clientJournal?.close();
-    sdk?.close();
-    db.close();
-  }
-
+  const close = () => closeApp(cleanup);
   const switchOn = sdk ? Object.freeze({ ...sdk, routeInputs }) : null;
   return { app, close, db, services: { ...services, challenges, coordinates, chain, switchOn, clientJournal, clientJournalOpens }, authServer, issuer, protectedResourceMetadata };
 }
