@@ -213,7 +213,8 @@ test('browser CF-1 snapshot agrees with the pinned SDK; non-JSON or mutable memb
     const request = x.request({ artifact: value });
     assert.equal(request.contentHash, contentHash(value));
     assert.equal(request.envelopeHash, digest(canonicalize(value)));
-    failed(await send(x, request), 'payload_mismatch');
+    const result = await send(x, request);
+    assert.equal(result.success, true, JSON.stringify(result));
     const expectedUtf8Hash = digest(JSON.stringify(captured.content));
     assert.equal(captured.hash, expectedUtf8Hash);
     assert.equal(result.data.hash, expectedUtf8Hash);
