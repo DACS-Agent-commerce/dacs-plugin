@@ -34,13 +34,10 @@ as a marketplace, then install the `demos` plugin from it. The exact commands
 are in [`stdio-mcp/README.md`](stdio-mcp/README.md), which also describes the
 plugin's settings.
 
-When you add the repository from GitHub, the installed copy is not built. Run
-`npm ci && npm run build` in the installed plugin's folder (Claude Code's
-`${CLAUDE_PLUGIN_ROOT}`); the first start writes this command to Claude Code's MCP
-log, and `/mcp` shows the server's status. Then restart Claude Code or run `/mcp`.
-When you add a local clone, Claude Code loads the plugin from the clone, so build
-it there once with the same command if it is not built yet. Then restart Claude
-Code or run `/mcp`.
+The installed copy needs a local build. The SDK candidate is unpublished, so
+plain `npm ci` cannot prepare the plugin. Follow the [source and cache
+instructions](stdio-mcp/README.md#install) in a full checkout, then restart
+Claude Code or run `/mcp`. For a local marketplace, build in that clone.
 
 Then run `/demos:demos-find <what you want>`. It is written to search the public DACS
 Directory and check the signed Listing you pick, using two read-only tools. It
@@ -63,15 +60,15 @@ test-file glob in `npm test` from version 22.
 
 Each row is a suite, the command that runs it, how its inputs are prepared, the
 Node version it runs on and the Actions job that runs it. A suite's SDK input is
-validated with `sdk-input` before any install, so one that cannot be verified
-stops the job as unverifiable, not as a test failure. The last column says
+validated with `sdk-input` before the suite installs its dependencies. An
+unverifiable input stops the job before testing. The last column says
 whether the row is delivered or still pending.
 
 | Suite | Command | Prepared by | Runtime | Actions job | Owner card | Stage |
 |---|---|---|---|---|---|---|
 | Root gate, lib and CI tests | `npm test` at the root | `sdk-input --prepare root`, `npm ci` at the root, gitleaks through the bounded installer | 22.23.3 | `public-gate.yml` | P54a3ac | delivered |
 | http-mcp, browser files included | `npm run test:ci` in `http-mcp` | pack the pinned SDK source, `sdk-input --prepare http-mcp` against its archives, then `npm ci --omit=optional` with the seeded cache in `http-mcp` and `npm ci` in `http-mcp/wallet-build` | 22.23.3 in the pinned container | `http-mcp-tests.yml` | P54b1c | delivered |
-| stdio typecheck and unit tests | `npm run typecheck`, `npm test` in `stdio-mcp` | `sdk-input --prepare stdio`, then `npm ci` in `stdio-mcp` | 20.19.0 and 22.23.3 | `stdio-mcp.yml` | P54b2 | delivered |
+| stdio typecheck and unit tests | `npm run typecheck`, `npm test` in `stdio-mcp` | pack the pinned source, validate with `sdk-input --prepare stdio`, seed a fresh cache and install in `stdio-mcp` | 20.19.0 and 22.23.3 | `stdio-mcp.yml` | P54b2 | delivered |
 | Checker regression suite | `node --test test/thin-plugin.test.mjs` in `stdio-mcp`, when present | run-owned preparation: stdio's root (and the buyer root) installed and `npm run build` | 22.23.3 | `import-check.yml` | P54c2 | pending: P54c2 |
 | W-6 import check, both plugins | `node scripts/ci/import-check.mjs prepare`, `check`, `finalize`, per plugin | per plugin: `sdk-input`, materialization, fresh installs and, for stdio, the build | 22.23.3 | `import-check.yml` | P54c1a, P54c1b, P54c2 | pending: P54c2 |
 | Buyer execution suite | `node --test --test-concurrency=1 buyer/test/buyer/*.test.mjs` in `stdio-mcp`, when present | `sdk-input --prepare buyer`, then stdio's root and the buyer root installed and `npm run build` in stdio | 22.23.3 | `import-check.yml`, buyer job | P54c2 | pending: P54c2 |
@@ -123,9 +120,16 @@ Actions jobs start once the repository is public. Until then the same commands
 run in our own runs, and a run counts only for the exact head it names. The
 `stdio-mcp` workflow runs on pull requests and branch pushes that touch
 `stdio-mcp/`, the workflow, `scripts/ci/`, `package.json` or `package-lock.json`.
-It validates the SDK input, installs, then runs `npm run typecheck`, `npm test`
-and `npm run build` on Node 20.19.0 and 22.23.3. It was written fresh for this
-repository from stdio's workflow tests; no source was carried from elsewhere.
+It tests on Node 20.19.0 and 22.23.3. Each leg first switches to Node 22.22.2
+and runs `scripts/ci/sdk-archives.mjs`, which packs core, client and node from
+the pinned SDK commit with npm 11.19.0, adds the locked demosdk, and checks
+every archive against the sha512 in both stdio locks. An archive cache keyed by
+the pin and those locks saves the build on later runs; restored archives are
+checked the same way. The job then restores the leg's runtime, validates the
+archives with `sdk-input`, seeds a fresh npm cache and installs from it. Type
+checking, unit tests, thin-plugin tests and the build follow. The lint job
+prepares the same archives, installs and lints. The buyer tests, including the
+installed archive checks, run only in `stdio-buyer.yml`.
 
 ## State of this repository
 
@@ -143,9 +147,8 @@ nothing in it has been run against a live wallet, node or ChatGPT.
 - **About half of `http-mcp/`'s tests fail.** Their files import the modules
   that are not carried. `npm run test:ci` runs every file under
   `http-mcp/test/` and reports those as failures.
-- **`stdio-mcp/` is the part that has been checked.** Its unit tests pass. Its
-  integration tests, type check, build and Claude Code plugin validation have
-  not been run for this import.
+- **`stdio-mcp/` needs the unpublished SDK archives.** A plain registry install
+  fails. The buyer's purchase switch remains held.
 
 ## License
 
