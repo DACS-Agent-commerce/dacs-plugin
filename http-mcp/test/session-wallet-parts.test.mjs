@@ -223,6 +223,16 @@ test('two first purchase calls for one session build one source capability', asy
   for (const call of calls) await assert.rejects(call, prepareRefused);
   assert.equal(world.captured.sources.length, 1, 'one constructor call');
   assert.equal(world.captured.protocols.length, 1, 'both calls got the one session and its parts');
+  // The parts share one build between two calls for one session that arrive while it is running.
+  const fake = fakeSources();
+  const parts = fake.parts();
+  const held = gate();
+  fake.gates.push(held);
+  const both = [parts.partsFor({ session: 'a', admission: {} }), parts.partsFor({ session: 'a', admission: {} })];
+  held.release();
+  const [first, second] = await Promise.all(both);
+  assert.equal(fake.built.length, 1, 'one source built');
+  assert.equal(first, second);
 });
 
 test('a session built before the process journal is bound refuses with no source built and builds once it is bound', async (t) => {
