@@ -11,6 +11,7 @@ import express from 'express';
 import { auth } from '@modelcontextprotocol/client';
 import { contentHash } from '@kynesyslabs/dacs';
 import { DEVNET_NATIVE_BINDING_PATH, DEVNET_NATIVE_RPC_PATH, NotConfiguredError, SellerRefusedError, SellerUnavailableError } from '@kynesyslabs/dacs-client';
+import { LISTINGS_RESOURCE_URI, SIGNALS_LISTINGS_RESOURCE_URI, REPORT_STATUS_RESOURCE_URI, SHOWCASE_STATUS_RESOURCE_URI, STATUS_RESOURCE_URI } from '../../src/mcp/ui.mjs';
 import { createMcpServerFactory } from '../../src/mcp/server.mjs';
 import { createPortalRouter, linkToken } from '../../src/portal/routes.mjs';
 import { createStartIntents } from '../../src/portal/start-intent.mjs';
@@ -153,6 +154,8 @@ function route(method, path, type) {
 }
 /** Inventory of the plugin's model and portal outputs. */
 export const SURFACES = [
+  ...[LISTINGS_RESOURCE_URI, SIGNALS_LISTINGS_RESOURCE_URI, REPORT_STATUS_RESOURCE_URI, SHOWCASE_STATUS_RESOURCE_URI, STATUS_RESOURCE_URI]
+    .map(uri => row('app:' + uri, 'app', [], world => world.resources[uri].readCallback(new URL(uri), {}))),
   ...Object.entries(tools).map(([name, paths]) => row('mcp:' + name, 'mcp',
     ['content[0]', ...words([...paths, ...(purchaseTools.includes(name) ? purchaseModel : [])].join(' '))], world => world.call(name))),
   row('mcp:failure', 'mcp', ['error', 'message', 'cause', 'details.reason', ...envelope('details.sellerMessage'), 'buyerFunding.message', 'buyerFunding.help', 'content[1]'], world => world.errors()),
@@ -293,6 +296,8 @@ function scan(found) {
   for (const file of files) visit(file, node => {
     if (ts.isVariableDeclaration(node) && node.initializer && ts.isStringLiteral(node.initializer)) constants.set(node.name.text, node.initializer.text);
   });
+  const probeMount = constants.get('WALLET_EXTENSION_PROBE_PATH');
+  assert.equal(probeMount, probe);
   for (const file of files) {
     const actions = [];
     visit(file, node => {
@@ -367,7 +372,7 @@ function classify(discovered, id, body, prefix) {
 }
 
 /** Collect registered routes and tools and independently check plugin response sites. */
-export function discoverSurfaces(world) {
+export function discoverSurfaces(app) {
   assert.equal(ts.version, '5.9.3');
   assert.equal(parser, realpathSync(join(root, 'node_modules/typescript/lib/typescript.js')));
   if (process.env.OUTPUT_INVENTORY_CHILD) {
@@ -378,25 +383,26 @@ export function discoverSurfaces(world) {
     }
   }
   for (const name of purchaseTools) {
-    const schema = world.tools[name].outputSchema.shape;
+    const schema = app.tools[name].outputSchema.shape;
     assert.equal('history' in schema, name === 'get_purchase_status');
     assert.equal('historyTruncated' in schema, name === 'get_purchase_status', 'mcp:' + name + '#historyTruncated');
   }
   const mounted = new Set(), registered = new Set();
-  walkRoutes(world.app.router, mounted);
+  walkRoutes(app.app.router, mounted);
   scan(registered);
-  const discovered = Object.keys(world.tools).map(name => ({ id: 'mcp:' + name }));
+  const discovered = Object.keys(app.tools).map(name => ({ id: 'mcp:' + name }));
+  for (const uri of Object.keys(app.resources)) discovered.push({ id: 'app:' + uri });
   for (const key of new Set([...mounted, ...registered])) {
     const id = 'portal:' + key;
     assert.ok([...SURFACES, ...PENDING_P46B].some(row => row.id === id), 'route:' + key);
-    if (mounted.has(key)) world.mounted.add(key);
+    if (mounted.has(key)) app.mounted.add(key);
     discovered.push({ id });
   }
   for (const row of SURFACES.filter(row => row.branches && row.route.path.startsWith(purchase) && !standalone.includes(row.route.path.slice(purchase.length)))) {
     if (source('src/portal/routes.mjs').includes("'state', 'retirement'")) discovered.push({ id: row.id, field: 'answer.delivery.retirement' });
   }
   discovered.push({ id: 'portal:error-body' }, { id: 'mcp:failure' });
-  world.discovered = discovered;
+  app.discovered = discovered;
   return discovered;
 }
 
@@ -436,6 +442,13 @@ async function errorAnswers(call, purchases, discovered) {
 
 async function drive(world, services, wallet, harness) {
   const { config, call, request, origin, operation, discovered } = world;
+  for (const uri of Object.keys(world.resources)) {
+    const resource = SURFACES.find(row => row.id === 'app:' + uri);
+    assert.ok(resource, 'app:' + uri);
+    const { contents } = await resource.drive(world);
+    assert.equal(contents[0].uri, uri);
+    assert.ok(contents[0].text.includes('<script'));
+  }
   for (const name of Object.keys(world.tools)) {
     const result = await call(name);
     const content = Object.fromEntries(result.content.map(({ text }, i) => ['content[' + i + ']', text]));
@@ -523,6 +536,7 @@ async function compose(env, mounted) {
     if (env.DACS_SHOWCASE_LEDGER) assert.equal(config.showcaseLedger, true);
     const accountId = accounts.loginWithWallet({ address: wallet.address, challengeId: 'fixture' }).id;
     operation.terms.buyer.wallet = wallet.address;
+    operation.state.sellerDisplayName = text;
     operation.terms.domain = { mode: 'simulated-fixture' };
     operation.terms.protocol = { jobId: '0'.repeat(26), profile: FIXTURE_PROFILE };
     Object.assign(operation.state.protocol, { identity: { bundle: { name: text } }, listing: { title: text }, planned: { draft: { title: text } } });
@@ -540,7 +554,7 @@ async function compose(env, mounted) {
     Object.assign(summary, { title: text, description: text, category: text, tags: [text], pricingHint: { priceHint: text, currency: text } });
     summary.seller.displayName = text;
     verification.listing = { offering: { title: text, description: text }, seller: { publicEndpoint: text } };
-    const tools = createMcpServerFactory({ config, services, logger })()._registeredTools;
+    const { _registeredTools: tools, _registeredResources: resources } = createMcpServerFactory({ config, services, logger })();
     const call = async (name, error = false) => {
       const answer = await tools[name].handler(cases[name], ctx);
       assert.equal(Boolean(answer.isError), error, name + (answer.isError ? answer.content[0].text.slice(0, 300) : ''));
@@ -562,7 +576,7 @@ async function compose(env, mounted) {
     };
     const here = new Set();
     walkRoutes(app.router, here);
-    const world = { consent, summary, verification, db: harness.app.db, ops, app, config, operation, result, protocol, identity, origin, tools, call, request, refusal, here, mounted,
+    const world = { consent, summary, verification, db: harness.app.db, ops, app, config, operation, result, protocol, identity, origin, tools, resources, call, request, refusal, here, mounted,
       errors: () => errorAnswers(call, services.purchases, world.discovered), post: action => request(purchase + action), drive: () => drive(world, services, wallet, harness), close: () => harness.close() };
     return world;
   } catch (error) { await harness.close(); throw error; }

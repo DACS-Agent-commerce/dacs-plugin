@@ -219,6 +219,7 @@ test("seller JSON data holding an array of 200,000 elements, an object of 200,00
     assert.deepEqual(boundedJsonText(value, 100), { text: JSON.stringify(value), truncated: false });
     assert.equal(seller.sellerData(value).text.split('\n')[1], seller.escapeJson(value));
   }
+  assert.deepEqual(boundedJsonText({ hidden: undefined, x: 'v' }, 100, { readLimit: 1 }), { text: '{', truncated: true });
   assert.deepEqual(boundedJsonText('😀', 2), { text: '"', truncated: true });
   assert.equal(boundedJsonText({ x: 1 }, 20, { member: (_, key) => key }).text, '{"x":"x"}');
   const many = Array(200_000).fill(0);
@@ -288,5 +289,6 @@ test("seller JSON data holding an array of 200,000 elements, an object of 200,00
     await history(world);
   }, ['default', 'report', 'ledger']);
   const source = readFileSync(new URL('../src/mcp/seller-content.mjs', import.meta.url), 'utf8');
+  assert.ok(source.includes('contentHash(delivery.report)'));
   assert.ok(source.indexOf('contentHash(delivery.report)') < source.indexOf('escapeJson(delivery.report)'));
 });
