@@ -62,9 +62,10 @@ test('with the switch on, a purchase whose pinned Listing is unsigned, signed by
   assert.deepEqual(origins.filter((origin) => ![NODE_ORIGIN, h.chain.url, h.directory.url].includes(origin)), [], 'no request left for a seller');
 });
 
-test('the real service refuses an indeterminate DEM rail and a retained Start returns the exact display-verified Listing', async (t) => {
-  // The host has no passive reader. Supply a retained operation for the
-  // Start route only, keeping the real service on the preparation path.
+test('the real service refuses an indeterminate DEM rail, and the Start route returns exactly the display-verified Listing of a purchase the test supplies', async (t) => {
+  // The host has no passive reader. The Start route gets this test's own
+  // operation and purchase methods, so it shows how the route copies a
+  // Listing, not that the service can prepare or start this purchase.
   let operation;
   const token = 'fixture-token';
   const routerFactories = { agreementCreate: createAgreementCreateRouter, portal: options => createPortalRouter({

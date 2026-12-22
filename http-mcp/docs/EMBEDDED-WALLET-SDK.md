@@ -222,8 +222,14 @@ They must match the original text without a leading mark.
   `evidence`, `composite` or `finality-commitment`.
 - The prefix `dacs-seller-http:v1:delegation:{` or
   `dacs-chatgpt-plugin/fixture-sr2-write/v1:dacs3:agreement:`.
-- The portal's `account-login` and `link-wallet` challenges for the current
-  origin and unlocked wallet when the hostname starts with `dacs-`.
+- The portal's `account-login`, `link-wallet` and `agreement-create-claim`
+  challenges for the current origin and unlocked wallet when the hostname
+  starts with `dacs-`. An `agreement-create-claim` must match in full: the
+  exact statement, every binding field in sorted order with a value of the
+  form the server issues, the nonce and the two times, and nothing after them.
+
+On such a host the wallet refuses the portal's `approve-purchase` and
+`offline-agreement-browser-session` challenges.
 
 Error codes: `locked`, `busy`, `invalid_params`, `invalid_mnemonic`,
 `transaction_preimage_refused` (`sign` only),

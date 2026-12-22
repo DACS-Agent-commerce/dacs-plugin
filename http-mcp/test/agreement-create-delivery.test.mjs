@@ -434,6 +434,8 @@ test('a kill between the client handoff commit and the delivery commit leaves no
   const calls = recordWalletCalls(w.delivery);
   const bridge = installedBridge(w, held, 'purchase', journal);
   const protocol = installedProtocol(w, held, w.delivery.walletFactoryFor('purchase'), journal);
+  // This protocol is unavailable, so its recheck shows only that it creates no delivery. It does not read the CREATE back.
+  assert.equal(protocol.available, false);
   await clientAction(() => protocol.recheck(w.load())); assert.equal(w.delivery.forOperation('purchase'), null);
   for (const result of [await bridge.resume(input), await bridge.anchor(input)]) {
     assert.deepEqual([result.status, result.code, result.plan.planId], ['rejected', 'authorization-required', issued.planId]);
@@ -607,11 +609,12 @@ test('a saved unknown or unmatched confirmation refuses recovery without changin
   }
 });
 
-test('a later CREATE on the same wallet after app retirement still refuses wallet-fenced with the client journal unchanged', async t => {
+test('after app retirement the installed wallet bridge refuses wallet-fenced for a later CREATE on the same wallet, with the client journal unchanged, and the service without Listing eligibility refuses before that fence', async t => {
   const w = worldFor(t, { network: held.transport.pins.network }), { journal } = held;
   const { pins, transportBinding } = held.transport;
   const { token, capability, planned, wallet } = await seedNeverSigned(w, { chainIdentity: pins.chainIdentity, network: pins.network });
-  // The handoff double queues the app request. Retain the client's unresolved writer alongside it.
+  // The handoff double queues the app request. The test writes the unresolved writer's journal record itself; the
+  // next test gets that record from the client's own handoff.
   const scope = canonicalize([new URL(pins.endpoint).origin, pins.chainIdentity, transportBinding.bindingId]);
   const writer = w.request.owner, logicalAddress = w.request.logicalAddress;
   const planId = hashOf(canonicalize([scope, writer, logicalAddress]));
@@ -619,7 +622,7 @@ test('a later CREATE on the same wallet after app retirement still refuses walle
   await checkRetiredWriter(t, w, { token, capability, planned, wallet });
 });
 
-test('app retirement after an issued client handoff leaves the same buyer fenced on a new job', async t => {
+test('app retirement after an issued client handoff leaves the same buyer fenced at the wallet bridge on a new job', async t => {
   const w = worldFor(t, { network: held.transport.pins.network });
   const result = await installedBridge(w, held).anchor(agreement(w));
   assert.deepEqual([result.status, result.code], ['indeterminate', 'outcome_unknown']);

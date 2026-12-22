@@ -561,10 +561,10 @@ async function clientTransition(t, { report = false, lost = false, large = false
   assert.deepEqual((await w.get()).record, current);
 }
 
-test("the installed bridge verifies and persists a native receipt after both browser stages but cannot release an unissued transport lane",
+test("after both browser stages the installed bridge verifies and persists a native receipt, and readback still answers not_issued because the transport issued nothing",
   t => clientTransition(t, {}));
 
-test("after the handoff expires a lost browser answer still permits readback and no further effect",
+test("when the handoff expires after both browser stages, readback still works and no further wallet request is made",
   t => clientTransition(t, { lost: true }));
 
 test('loss of the committed first put and report across expiry permits journal replay without a second effect',
@@ -573,7 +573,7 @@ test('loss of the committed first put and report across expiry permits journal r
 test("a submitted wallet result and a verified receipt cannot stand in for transport issuance",
   t => clientTransition(t, { report: true }));
 
-test("a repeated wallet result keeps one report and leaves the unissued lane fenced",
+test("a repeated wallet result after a lost answer keeps one report, and readback still answers not_issued",
   t => clientTransition(t, { report: true, lost: true }));
 
 test("the installed bridge retains a 24 KiB escaped Agreement and the verified receipt across restart",

@@ -70,6 +70,23 @@ const SIGNATURE_HEX = /^(0x)?[0-9a-f]{128}$/;
 const HASH = /^[0-9a-f]{64}$/;
 const TX_HASH_MESSAGE = /^(0x)?[0-9a-f]{64}$/i;
 const TX_DOMAIN_PREFIX = 'demos-tx:v1:';
+const RANDOM_ID = /^[A-Za-z0-9_-]{22}$/;
+// The Agreement record claim of agreement-create-routes.mjs. `binding` lists
+// each field in the order the server sorts them, with the form of its value.
+const AGREEMENT_CLAIM = Object.freeze({
+  purpose: 'agreement-create-claim',
+  statement: "Claim this purchase's one Agreement record request with this wallet. This signature sends nothing by itself; your wallet will ask separately before any transaction is sent.",
+  binding: Object.freeze([
+    ['account', /^acct_[A-Za-z0-9_-]{16}$/],
+    ['agreement-hash', HASH],
+    ['delivery', RANDOM_ID],
+    ['delivery-expires', /^[1-9]\d{12}$/],
+    ['operation', /^pur_[A-Za-z0-9_-]{16}$/],
+    ['request-hash', HASH],
+    ['start', RANDOM_ID],
+    ['terms-hash', HASH],
+  ]),
+});
 const HANDLE = /^[A-Za-z0-9_-]{1,39}$/;
 const OS_STRING = /^(0|[1-9][0-9]*)$/;
 const IDENTITY_WRITES = ['addGithubIdentity', 'addTwitterIdentity', 'addDiscordIdentity', 'addTelegramIdentity', 'removeWeb2Identity', 'inferWeb2Identity', 'inferXmIdentity', 'removeXmIdentity'];
@@ -1029,6 +1046,22 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
       && validChallengeSuffix(nonce, issued, expires);
   }
 
+  // Matches one whole challenge by position: this portal's header for the
+  // unlocked wallet, every binding field in its form, the closing lines, no more.
+  function isPortalChallenge(message, address, { purpose, statement, binding }) {
+    const origin = globalThis.location?.origin;
+    if (!message.startsWith('dacs-') || !origin || origin === 'null') return false;
+    const prefix = [
+      `${new URL(origin).host} requests a DACS wallet signature`, '', statement, '',
+      `origin: ${origin}`, `purpose: ${purpose}`, `address: ${address}`, '',
+    ].join('\n');
+    if (!message.startsWith(prefix)) return false;
+    const lines = message.slice(prefix.length).split('\n');
+    return lines.length === binding.length + 3
+      && binding.every(([name, form], index) => lines[index].startsWith(`${name}: `) && form.test(lines[index].slice(name.length + 2)))
+      && validChallengeSuffix(...lines.slice(binding.length));
+  }
+
   async function sign(params, effect) {
     const message = Array.isArray(params) ? params[0] : undefined;
     if (!Array.isArray(params) || params.length !== 1 || typeof message !== 'string') {
@@ -1044,7 +1077,8 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
       || message.startsWith('dacs-seller-http:v1:delegation:{')
       || message.startsWith('dacs-chatgpt-plugin/fixture-sr2-write/v1:dacs3:agreement:')
       || isPortalLogin(message, live.address)
-      || isPortalLink(message, live.address);
+      || isPortalLink(message, live.address)
+      || isPortalChallenge(message, live.address, AGREEMENT_CLAIM);
     if ((!raw && /^(?:dacs-|demos-l2ps:|l2ps-settlement:|l2ps-im:|demos-web2:|dw2p$)/.test(signedText))
       || signedText.startsWith('\uFEFF') || TX_HASH_MESSAGE.test(signedText) || signedText.startsWith(TX_DOMAIN_PREFIX)) {
       throw new EmbeddedWalletError('transaction_preimage_refused', 'a transaction hash or transaction signing string is not signed as a message');

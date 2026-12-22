@@ -3,7 +3,7 @@
 // the wallet's own RPC-auth digest still signs through a module-private path.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import * as providerModule from '../public/portal/embedded-wallet/sdk-provider.mjs';
 import { SELLER_SESSION_DELEGATION_PREFIX } from '../public/portal/seller-session-delegation.mjs';
 import { newId } from '../src/util/ids.mjs';
@@ -20,7 +20,7 @@ const HASH = createHash('sha256').update('a transaction body').digest('hex');
 const PAYEE = `0x${'71'.repeat(32)}`;
 
 async function setup(extra = {}) {
-  const signed = [], handed = [];
+  const signed = [], handed = [], options = [];
   class SpyDemos extends Demos {
     constructor(...args) {
       super(...args);
@@ -28,9 +28,10 @@ async function setup(extra = {}) {
       const sign = this.crypto.sign.bind(this.crypto);
       this.crypto.sign = (algorithm, bytes) => { handed.push(Buffer.from(bytes)); return sign(algorithm, bytes); };
     }
-    async signMessage(message, options) {
+    async signMessage(message, option) {
       signed.push(message);
-      return super.signMessage(message, options);
+      options.push(option);
+      return super.signMessage(message, option);
     }
   }
   const approvals = [];
@@ -40,7 +41,7 @@ async function setup(extra = {}) {
     ...extra,
   });
   const { address } = await wallet.create();
-  return { wallet, signed, handed, approvals, address };
+  return { wallet, signed, handed, options, approvals, address };
 }
 
 const refusal = (res, label) => { assert.equal(res.success, false, label); assert.equal(res.error.code, 'transaction_preimage_refused', label); };
@@ -385,6 +386,165 @@ test('a dacs- portal can link the unlocked wallet only after approval of the exa
     assert.deepEqual(handed[before], Buffer.from(message, 'utf8'));
     assert.equal(verifyDemosSignature({ address, message, signature: result.data.signature }), true);
   }
+});
+
+const DACS_ORIGINS = ['https://dacs-plugin.example.invalid', 'https://dacs-shop.example.org:8443'];
+function restoreLocationAfter(t) {
+  const previous = globalThis.location;
+  t.after(() => { globalThis.location = previous; });
+}
+// Issues a challenge through the server's own service and renderer.
+const issueAt = (origin, request) => createChallengeService({ db: { prepare: () => ({ run() {} }) }, origin, ttlSeconds: 300 }).issue(request).message;
+const randomId = () => randomBytes(16).toString('base64url');
+// The binding of agreement-create-routes.mjs, with ids made as the server makes them.
+const claimRequest = (address) => ({ purpose: PURPOSES.AGREEMENT_CREATE_CLAIM, address, accountId: newId('acct'), binding: {
+  operation: newId('pur'), 'terms-hash': HASH, 'agreement-hash': createHash('sha256').update('agreement').digest('hex'), start: randomId(),
+  delivery: randomId(), 'request-hash': createHash('sha256').update('request').digest('hex'), 'delivery-expires': String(Date.now() + 600000),
+} });
+const OFFLINE_SESSION = { purpose: PURPOSES.OFFLINE_AGREEMENT_BROKER, binding: { operation: 'pur_0123456789abcdef', wallet: PAYEE, 'terms-hash': HASH,
+  job: `0${'A'.repeat(25)}`, 'agreement-hash': HASH, network: 'demos-devnet', authorization: 'one immutable Agreement CREATE; no payment or completion' } };
+
+test('a dacs- portal signs the exact bytes of an Agreement record claim only after approval', async (t) => {
+  const approvals = [];
+  let accept = false;
+  const { wallet, signed, handed, options, address } = await setup({ approve: (request) => { approvals.push(request); return accept; } });
+  t.after(() => wallet.lock());
+  restoreLocationAfter(t);
+  for (const origin of DACS_ORIGINS) {
+    globalThis.location = new URL(origin);
+    const message = issueAt(origin, claimRequest(address));
+    const before = signed.length, prompts = approvals.length;
+    accept = false;
+    const denied = await wallet.request({ method: 'sign', params: [message] });
+    assert.equal(denied.error.code, 'user_rejected');
+    assert.deepEqual([signed.length, handed.length], [before, before]);
+    accept = true;
+    const result = await wallet.request({ method: 'sign', params: [message] });
+    assert.equal(result.success, true, JSON.stringify(result.error));
+    const prompt = { method: 'sign', address, message };
+    assert.deepEqual(approvals.slice(prompts), [prompt, prompt]);
+    assert.deepEqual(handed.slice(before), [Buffer.from(message, 'utf8')]);
+    assert.deepEqual(options.slice(before), [{ algorithm: 'ed25519', raw: true }]);
+    assert.equal(verifyDemosSignature({ address, message, signature: result.data.signature }), true);
+  }
+});
+
+const BAD_HASHES = [HASH.slice(1), `${HASH}0`, HASH.toUpperCase(), `0x${HASH}`, `${HASH.slice(1)}g`];
+const BAD_RANDOM_IDS = ['A'.repeat(21), 'A'.repeat(23), `${'A'.repeat(21)}=`, `${'A'.repeat(21)}é`];
+const badIds = (prefix) => [`${prefix}_${'A'.repeat(15)}`, `${prefix}_${'A'.repeat(17)}`, `${prefix}_${'A'.repeat(15)}.`, 'A'.repeat(16), `idn_${'A'.repeat(16)}`];
+const BAD_TIMES = ['2026-10-03', '2026-10-03T00:00:00Z', '2026-10-03 00:00:00.000Z', '2026-10-03T00:00:00.000+00:00', 'Invalid Date'];
+const BAD_CLAIM_VALUES = {
+  account: [...badIds('acct'), 'new-or-existing-by-wallet'],
+  'agreement-hash': BAD_HASHES,
+  delivery: BAD_RANDOM_IDS,
+  'delivery-expires': ['NaN', '0', `0${'1'.repeat(12)}`, '1'.repeat(12), '1'.repeat(14), '-1700000000000', '1.7e12'],
+  operation: badIds('pur'),
+  'request-hash': BAD_HASHES,
+  start: BAD_RANDOM_IDS,
+  'terms-hash': BAD_HASHES,
+  nonce: BAD_RANDOM_IDS,
+  'issued-at': BAD_TIMES,
+  'expires-at': BAD_TIMES,
+};
+const HEADER_LINES = 7; // host, blank, statement, blank, origin, purpose, address
+
+// Every way one line of `message` can be missing, repeated, renamed, out of order or badly formed, each with a label.
+function alteredChallenges(message, badValues) {
+  const lines = message.split('\n'), names = lines.slice(HEADER_LINES).map((line) => line.slice(0, line.indexOf(': ')));
+  assert.deepEqual(names, Object.keys(badValues), 'every binding and closing line has bad values');
+  const altered = [];
+  const add = (label, change) => { const copy = [...lines]; change(copy); altered.push([label, copy.join('\n')]); };
+  names.forEach((name, index) => {
+    const at = HEADER_LINES + index, value = lines[at].slice(name.length + 2);
+    add(`${name} missing`, (copy) => copy.splice(at, 1));
+    add(`${name} repeated`, (copy) => copy.splice(at, 0, lines[at]));
+    add(`a line added before ${name}`, (copy) => copy.splice(at, 0, 'extra: value'));
+    add(`${name} renamed`, (copy) => { copy[at] = `${'x'.repeat(name.length)}: ${value}`; });
+    if (index > 0) add(`${name} before ${names[index - 1]}`, (copy) => { [copy[at - 1], copy[at]] = [lines[at], lines[at - 1]]; });
+    for (const bad of ['', ` ${value}`, `${value} `, `${value}\t`, ...badValues[name]]) add(`${name}: ${JSON.stringify(bad)}`, (copy) => { copy[at] = `${name}: ${bad}`; });
+  });
+  lines.forEach((_, at) => add(`a carriage return after line ${at + 1}`, (copy) => { copy[at] += '\r'; }));
+  for (const [label, tail] of [['a line', '\nextra'], ['a newline', '\n'], ['a field', '\naccount: other'], ['a second message', `\n${message}`]]) altered.push([`${label} at the end`, message + tail]);
+  altered.push(['a leading U+FEFF', BOM + message], ['two leading U+FEFF', BOM + BOM + message]);
+  return altered;
+}
+
+test('a dacs- portal refuses every altered Agreement record claim before approval', async (t) => {
+  const { wallet, signed, handed, approvals, address } = await setup();
+  t.after(() => wallet.lock());
+  restoreLocationAfter(t);
+  const [origin, otherOrigin] = DACS_ORIGINS;
+  globalThis.location = new URL(origin);
+  const message = issueAt(origin, claimRequest(address));
+  const altered = [
+    ['another portal', issueAt(otherOrigin, claimRequest(address))],
+    ['another host line', message.replace(new URL(origin).host, new URL(otherOrigin).host)],
+    ['another origin line', message.replace(`origin: ${origin}`, `origin: ${otherOrigin}`)],
+    ['another scheme', message.replace(`origin: ${origin}`, `origin: ${origin.replace('https', 'http')}`)],
+    ['another wallet', issueAt(origin, claimRequest(PAYEE))],
+    ['another purpose', message.replace(`purpose: ${PURPOSES.AGREEMENT_CREATE_CLAIM}`, `purpose: ${PURPOSES.OFFLINE_AGREEMENT_BROKER}`)],
+    ['another statement', message.replace('This signature sends nothing', 'This signature sends everything')],
+    ...alteredChallenges(message, BAD_CLAIM_VALUES),
+  ];
+  for (const [label, text] of altered) {
+    assert.notEqual(text, message, label);
+    refusal(await wallet.request({ method: 'sign', params: [text] }), label);
+  }
+  assert.deepEqual([approvals.length, signed.length, handed.length], [0, 0, 0]);
+  // The unaltered claim is accepted, so each refusal above is for its alteration.
+  assert.equal((await wallet.request({ method: 'sign', params: [message] })).success, true);
+});
+
+test('a dacs- portal refuses the offline Agreement session challenge before approval', async (t) => {
+  const { wallet, signed, handed, approvals, address } = await setup();
+  t.after(() => wallet.lock());
+  restoreLocationAfter(t);
+  for (const origin of DACS_ORIGINS) {
+    globalThis.location = new URL(origin);
+    refusal(await wallet.request({ method: 'sign', params: [issueAt(origin, { ...OFFLINE_SESSION, address, accountId: newId('acct') })] }), origin);
+  }
+  assert.deepEqual([approvals.length, signed.length, handed.length], [0, 0, 0]);
+});
+
+test('a page without a web origin refuses a dacs- challenge before approval', async (t) => {
+  const { wallet, signed, handed, approvals, address } = await setup();
+  t.after(() => wallet.lock());
+  restoreLocationAfter(t);
+  const message = issueAt(DACS_ORIGINS[0], claimRequest(address));
+  for (const location of [undefined, { origin: 'null' }]) {
+    globalThis.location = location;
+    refusal(await wallet.request({ method: 'sign', params: [message] }), String(location?.origin));
+  }
+  assert.deepEqual([approvals.length, signed.length, handed.length], [0, 0, 0]);
+});
+
+test('a portal whose host does not start with dacs- signs all five challenges as ordinary messages', async (t) => {
+  const { wallet, signed, handed, options, approvals, address } = await setup();
+  t.after(() => wallet.lock());
+  restoreLocationAfter(t);
+  const origin = 'https://plugin.example.test', accountId = newId('acct');
+  globalThis.location = new URL(origin);
+  const terms = { amount: '2.5 DEM', 'amount-os': '2500000000', commitment: HASH, listing: 'market-report', 'listing-hash': HASH, network: 'demos-testnet',
+    'network-identity': `genesis ${HASH}`, operation: newId('pur'), payee: PAYEE, rail: 'demos-native:DEM', seller: `did:demos:agent:${PAYEE.slice(2)}`, 'terms-hash': HASH };
+  const requests = [
+    { purpose: PURPOSES.LOGIN, binding: { client: 'fixture', interaction: 'login-1', resource: `${origin}/mcp`, scopes: 'openid' } },
+    { purpose: PURPOSES.LINK_WALLET, accountId, binding: { 'link-expires': String(Date.now() + 600000), 'link-nonce': randomId(), 'account-wallets': 'none linked yet' } },
+    { purpose: PURPOSES.APPROVE_PURCHASE, accountId, binding: terms },
+    { purpose: PURPOSES.APPROVE_PURCHASE, accountId, binding: { ...terms, 'dacs-job': `0${'A'.repeat(25)}`, 'dacs-agreement': HASH, 'dacs-commitment': HASH, 'dacs-commitment-signer': terms.seller } },
+    { ...OFFLINE_SESSION, accountId },
+    claimRequest(address),
+  ];
+  assert.deepEqual(new Set(requests.map(({ purpose }) => purpose)), new Set(Object.values(PURPOSES)));
+  const messages = requests.map((request) => issueAt(origin, { ...request, address }));
+  for (const message of messages) {
+    const result = await wallet.request({ method: 'sign', params: [message] });
+    assert.equal(result.success, true, JSON.stringify(result.error));
+    assert.equal(verifyDemosSignature({ address, message, signature: result.data.signature }), true);
+  }
+  assert.deepEqual(approvals, messages.map((message) => ({ method: 'sign', address, message })));
+  assert.deepEqual(signed, messages);
+  assert.deepEqual(handed, messages.map((message) => Buffer.from(message, 'utf8')));
+  assert.deepEqual(options, messages.map(() => ({ algorithm: 'ed25519', raw: false })));
 });
 
 test('ordinary messages still sign after exact approval: DACS agreement, portal challenge, and text that merely holds a hash', async (t) => {
