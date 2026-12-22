@@ -238,7 +238,7 @@ function distinctArchives(records) {
   const distinct = new Map();
   for (const record of records) {
     const name = candidateArchiveName(record);
-    if (distinct.has(name) && distinct.get(name).integrity !== record.integrity) throw mismatch(`two SDK records disagree about ${name}`);
+    if (distinct.has(name) && !isDeepStrictEqual(distinct.get(name), record)) throw mismatch(`two SDK records disagree about ${name}`);
     distinct.set(name, record);
   }
   return distinct;
@@ -270,7 +270,7 @@ async function stageAndSeedArchives({ records, candidateDir, runDir, workDir, si
  */
 async function verifyExternalPreparation({ externalPreparation, entry, target, changes, limits }) {
   const record = { target: { commit: target.commit, tree: target.tree }, metadataChanges: changes };
-  if (externalPreparation.record !== undefined && JSON.stringify(externalPreparation.record) !== JSON.stringify(record)) throw mismatch('the claimed preparation record differs from the verified one');
+  if (externalPreparation.record !== undefined && !isDeepStrictEqual(externalPreparation.record, record)) throw mismatch('the claimed preparation record differs from the verified one');
   const installed = [...entry.installRoots, entry.optionalBuyer?.installRoot].filter((root) => root !== undefined);
   const preparation = path.resolve(externalPreparation.directory);
   const skip = new Set(installed.map((root) => (root === '.' ? 'node_modules' : `${root}/node_modules`)));

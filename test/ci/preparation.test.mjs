@@ -86,12 +86,12 @@ function fakeNpm(t, { status = 0, script = '' } = {}) {
 }
 
 /** Asserts the call rejects with `expected`'s fields and that no cache seed or install started. */
-async function assertRefused(promise, calls, expected) {
+async function assertRefused(promise, calls, expected, label) {
   await assert.rejects(promise, (error) => {
     for (const [field, value] of Object.entries(expected)) assert.equal(error[field], value, `${field}: ${error.cause} ${error.message}`);
     return true;
-  });
-  assert.deepEqual(calls(), []);
+  }, label);
+  assert.deepEqual(calls(), [], label);
 }
 
 const digestOf = (rows) => sha256(Buffer.concat([Buffer.from(DIGEST_PREFIX), Buffer.from(JSON.stringify(rows))]));
@@ -368,6 +368,30 @@ test('a preparation for another target, an extra or changed source file, a chang
     assert.equal(result.binding.source.filesDigest, digestOf(rowsOf(edited)));
   });
 
+  await t.test('a claimed record with the same values in another key order is accepted', async (t) => {
+    fakeNpm(t);
+    const fixture = candidateCase({ external });
+    const { path: file, beforeSha256, afterSha256 } = right;
+    const record = { metadataChanges: [{ afterSha256, path: file, beforeSha256 }], target: { tree: fixture.repo.tree, commit: fixture.repo.commit } };
+    const result = await bindImportSource(candidateOptions(fixture, { metadataChanges: [right], externalPreparation: { directory: fixture.preparation, record } }));
+    assert.deepEqual(result.binding.candidatePreparation, record);
+  });
+
+  await t.test('two SDK packages with one archive file name are a preparation mismatch even when their integrity is equal', async (t) => {
+    const calls = fakeNpm(t);
+    const files = sourceFiles();
+    const manifest = JSON.parse(files['stdio-mcp/package.json']);
+    const lock = JSON.parse(files['stdio-mcp/package-lock.json']);
+    for (const [name, version] of [['@kynesyslabs/tool', '1.0.0-2.0.0'], ['@kynesyslabs/tool-1.0.0', '2.0.0']]) {
+      manifest.dependencies[name] = version;
+      lock.packages[''].dependencies[name] = version;
+      lock.packages[`node_modules/${name}`] = { version, resolved: `https://registry.npmjs.org/${name}/-/${name.split('/')[1]}-${version}.tgz`, integrity: sha512Integrity(ARCHIVE_BYTES) };
+    }
+    const fixture = candidateCase({ files: { ...files, 'stdio-mcp/package.json': JSON.stringify(manifest), 'stdio-mcp/package-lock.json': JSON.stringify(lock) } });
+    writeFileSync(path.join(fixture.archives, 'kynesyslabs-tool-1.0.0-2.0.0.tgz'), ARCHIVE_BYTES);
+    await assertRefused(bindImportSource(candidateOptions(fixture)), calls, mismatch);
+  });
+
   await t.test('node_modules outside an installation root is a preparation mismatch', async (t) => {
     const calls = fakeNpm(t);
     const fixture = candidateCase({ external: { ...sourceFiles(), 'http-mcp/wallet-build/node_modules/dep/index.js': 'installed\n' } });
@@ -399,21 +423,21 @@ test('published mode checks a fresh materialization from Git objects: a modified
 });
 
 test('a run directory that already exists, lies inside the checkout or inside a git directory is refused and nothing is written there', async (t) => {
-  fakeNpm(t);
+  const calls = fakeNpm(t);
   const existing = publishedCase().options;
   mkdirSync(existing.runDir);
-  await assert.rejects(bindImportSource(existing), (error) => error.cause === 'run-directory-refused');
+  await assertRefused(bindImportSource(existing), calls, { cause: 'run-directory-refused' });
   assert.deepEqual(readdirSync(existing.runDir), []);
 
   const { repo, options } = publishedCase();
   for (const runDir of [path.join(repo.dir, 'run'), path.join(repo.dir, '.git', 'run')]) {
-    await assert.rejects(bindImportSource({ ...options, runDir }), (error) => error.cause === 'run-directory-refused');
+    await assertRefused(bindImportSource({ ...options, runDir }), calls, { cause: 'run-directory-refused' });
     assert.equal(existsSync(runDir), false);
   }
 });
 
 test('a tree with a symlink, a submodule, a path that is not valid UTF-8 or two paths that are the same after normalization is refused before any file is written', async (t) => {
-  fakeNpm(t);
+  const calls = fakeNpm(t);
   const cases = [
     ['a symlink', [{ path: 'link', content: 'README.md', mode: '120000' }]],
     ['a submodule', [{ path: 'module', content: 'd'.repeat(40), mode: '160000' }]],
@@ -423,16 +447,22 @@ test('a tree with a symlink, a submodule, a path that is not valid UTF-8 or two 
   for (const [label, entries] of cases) {
     const repo = createRepo([{ path: 'README.md', content: 'readme\n' }, ...entries]);
     const runDir = path.join(makeTempDir('runs'), 'run');
-    await assert.rejects(bindImportSource({ repo: repo.dir, targetCommit: repo.commit, plugin: 'stdio', mode: 'published', runDir }), (error) => error.cause === 'source-tree-refused', label);
+    const options = { repo: repo.dir, targetCommit: repo.commit, plugin: 'stdio', mode: 'published', runDir };
+    await assertRefused(bindImportSource(options), calls, { cause: 'source-tree-refused' }, label);
     assert.equal(existsSync(path.join(runDir, 'source')), false, label);
   }
+
+  // Only candidate mode seeds the cache. Check that the same spy sees that call.
+  await bindImportSource(candidateOptions(candidateCase()));
+  assert.match(calls()[0], /^cache add /);
 });
 
-test('a target that is not a full commit id or names no commit is refused with the object reader\'s cause', async () => {
+test('a target that is not a full commit id or names no commit is refused with the object reader\'s cause', async (t) => {
+  const calls = fakeNpm(t);
   const { options } = publishedCase();
-  await assert.rejects(bindImportSource({ ...options, targetCommit: 'HEAD' }), (error) => error.cause === 'not-a-commit');
+  await assertRefused(bindImportSource({ ...options, targetCommit: 'HEAD' }), calls, { cause: 'not-a-commit' });
   const runDir = path.join(makeTempDir('runs'), 'run');
-  await assert.rejects(bindImportSource({ ...options, targetCommit: 'a'.repeat(40), runDir }), (error) => error.cause === 'unknown-commit');
+  await assertRefused(bindImportSource({ ...options, targetCommit: 'a'.repeat(40), runDir }), calls, { cause: 'unknown-commit' });
 });
 
 test('import-check.json is the exact plugin inventory, and the binding installs the roots of the selected entry with the buyer only when present', async (t) => {
@@ -454,10 +484,11 @@ test('import-check.json is the exact plugin inventory, and the binding installs 
   assert.deepEqual(await rootsOf('stdio', withBuyer(sourceFiles())), ['.', 'stdio-mcp', 'stdio-mcp/buyer']);
 });
 
-test('an unknown plugin or mode is refused before a run directory is created', async () => {
+test('an unknown plugin or mode is refused before a run directory is created', async (t) => {
+  const calls = fakeNpm(t);
   const { options } = publishedCase();
-  await assert.rejects(bindImportSource({ ...options, plugin: 'other' }), (error) => error.cause === 'bad-preparation-request');
-  await assert.rejects(bindImportSource({ ...options, mode: 'cached' }), (error) => error.cause === 'bad-preparation-request');
+  await assertRefused(bindImportSource({ ...options, plugin: 'other' }), calls, { cause: 'bad-preparation-request' });
+  await assertRefused(bindImportSource({ ...options, mode: 'cached' }), calls, { cause: 'bad-preparation-request' });
   assert.equal(existsSync(options.runDir), false);
 });
 
