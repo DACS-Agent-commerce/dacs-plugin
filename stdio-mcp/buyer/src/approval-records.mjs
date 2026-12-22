@@ -449,7 +449,7 @@ function freshPreview(before, after) {
 export function replaceStaleIntent(section, {purchaseId, slot, kept}) {
   const {records, slots, current} = unissued(section, purchaseId, slot);
   const intent = intentFor(slot, kept, current.bindingHash, true);
-  if (same(current, intent)) return section;
+  if (checked(invalid, () => same(current, intent))) return section;
   if (!checked(spent, () => freshPreview(current, intent))) refuse(spent);
   return commitSection(section, purchaseId, records, {...slots, [nextArchive(slots, slot)]: hashesOnly(current), [slot]: intent});
 }

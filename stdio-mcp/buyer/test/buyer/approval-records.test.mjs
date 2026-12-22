@@ -1335,6 +1335,7 @@ test('a stale unsigned approval gets a fresh preview and exactly one later write
     await h.update(bind(approval));
     await h.update(insert(example));
     assert.deepEqual(await h.update(world.replace(example)), {revision: 2, unchanged: true});
+    await h.refuses(() => h.update(s => replaceStaleIntent(s, {purchaseId, slot, kept: {...encode(example), extra: 1n}})), invalid);
     for (let i = 1; i <= rounds; i++) {
       world.advance();
       assert.throws(() => world.permit(example), {code: 'paid_approval_stale'});
