@@ -142,15 +142,19 @@ test("authenticated buyer actions use that buyer's verified listing and shared g
     await t.test(`when ${change} during the action, what it verified is dropped`, async () => {
       const order = await started(await world.buyer()), { binding } = world.sessionOf(order.buyer);
       const read = () => gate.readVerifiedSeller({ operation: world.row(order), binding });
+      // The action's own outcome after the change does not matter, so the checks inside it report through `checked`.
+      let checked = false;
       world.atEntry = async () => {
         await apply(world, order);
         assert.throws(read, { code });
         world.local = null;
         assert.throws(read);
+        checked = true;
       };
       await settle(facade.agreementIdentity({ ...order.args, address: order.buyer.wallet.address }));
-      assert.equal(world.entries.length, 1);
       world.atEntry = null;
+      assert.equal(world.entries.length, 1);
+      assert.equal(checked, true, 'what it verified was still readable after the change');
     });
 
     await t.test(`when ${change} before a held verification answers, a valid answer starts nothing`, async () => {
