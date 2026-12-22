@@ -232,7 +232,7 @@ test('projection rejects malformed rows and normalizes version', () => {
 });
 
 test('listing anchors preserve both strings and refuse malformed pairs', () => {
-  const anchor = { kind: 'demos-storage-program', locator: 'dacs1listing-' + '1'.repeat(64) };
+  const anchor = { kind: 'storage-program', locator: 'dacs1listing-' + '1'.repeat(64) };
   assert.deepEqual(projectSummary(activeRow()).anchor, anchor);
   for (const pair of [{ kind: '', locator: '' }, { kind: ' other '.repeat(100), locator: 'long/'.repeat(200) }]) {
     assert.deepEqual(projectSummary(activeRow({ anchor: pair })).anchor, pair);
