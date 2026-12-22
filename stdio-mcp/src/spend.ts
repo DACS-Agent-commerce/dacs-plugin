@@ -60,7 +60,8 @@ interface StageRecord<T> {
 export type KeyedReservation = StageRecord<bigint>;
 
 interface LedgerFile<T = bigint> {
-  version: 1;
+  /** 2 once the file records a closed day, so a reader that knows only version 1 refuses it. Never set back to 1. */
+  version: 1 | 2;
   days: Record<string, string>;
   /** The latest day whose total was removed. */
   prunedThrough?: string;
@@ -237,7 +238,7 @@ export class SpendLedger {
       reconcile(`spend ledger ${this.path} is unreadable; writes are blocked until it is fixed or removed by the human`);
     }
     const f = parsed as LedgerFile<string>;
-    if (f?.version !== 1 || typeof f.days !== 'object' || f.days === null || Array.isArray(f.days)) {
+    if ((f?.version !== 1 && f?.version !== 2) || typeof f.days !== 'object' || f.days === null || Array.isArray(f.days)) {
       reconcile(`spend ledger ${this.path} has an unknown format; writes are blocked`);
     }
     for (const v of Object.values(f.days)) {
@@ -362,6 +363,7 @@ export class SpendLedger {
    * Close a reservation and free its parts except `kept`: the debit that stays charged,
    * each part limited to what that reservation holds. Frees only this reservation's own
    * remaining parts from the day it was made on. An id that is not open frees nothing.
+   * While the clock is behind that day, throws a try-later SpendCapError and the reservation stays open.
    */
   release(id: string, kept: Partial<ReservationParts> = {}): void {
     this.withLock(() => {
@@ -369,11 +371,13 @@ export class SpendLedger {
       const open = f.reservations ?? [];
       const record = open.find((r) => r.id === id);
       if (!record) return;
+      const today = this.day();
+      if (record.day > today) retryLater(today);
       const held = partsOf(record);
       const keptOs = PART_KEYS.reduce((sum, k) => sum + clampOs(kept[k] ?? 0n, held[k]), 0n);
       f.days[record.day] = (BigInt(f.days[record.day] ?? '0') - (totalOs(held) - keptOs)).toString();
       f.reservations = open.filter((r) => r !== record);
-      this.write(f);
+      this.write(f, today);
     });
   }
 
@@ -415,7 +419,10 @@ export class SpendLedger {
     });
   }
 
-  /** Set absolute retained amounts and return the stage. Invalid reductions or conflicting events throw SpendCapError. */
+  /**
+   * Set absolute retained amounts and return the stage. Invalid reductions or conflicting events throw SpendCapError,
+   * and so does a new settlement while the clock is behind the charged day. A recorded one returns the stage again.
+   */
   settle(key: string, settlementId: string, retained: ReservationParts, options: { release?: boolean }): KeyedReservation {
     return this.withLock(() => {
       const f = this.read();
@@ -430,6 +437,7 @@ export class SpendLedger {
       const prior = r.remaining;
       if (increases(retained, prior) || (!release && !equalParts(retained, prior))) refuse('purchase_reservation_invalid_retention');
       const today = this.day();
+      if (r.day > today) retryLater(today);
       const difference = totalOs(prior) - totalOs(retained);
       f.days[r.day] = (BigInt(f.days[r.day] ?? '0') - difference).toString();
       r.remaining = { ...retained };
@@ -481,9 +489,9 @@ export class SpendLedger {
 
   /**
    * Persist the ledger, retaining yesterday for small backward clock steps across UTC midnight.
-   * Removing an older total closes its day.
+   * Removing an older total closes its day. A file that records a closed day is written as version 2.
    */
-  private write(f: LedgerFile, today = this.day()): void {
+  private write(f: LedgerFile, today: string): void {
     const yesterday = new Date(`${today}T00:00:00.000Z`);
     yesterday.setUTCDate(yesterday.getUTCDate() - 1);
     const oldestSettledDay = yesterday.toISOString().slice(0, 10);
@@ -497,6 +505,7 @@ export class SpendLedger {
       delete f.days[d];
       if (d > (f.prunedThrough ?? '')) f.prunedThrough = d;
     }
+    if (closedThrough(f)) f.version = 2;
     const tmp = `${this.path}.${process.pid}.tmp`;
     writeFileSync(tmp, JSON.stringify(f, (_, v: unknown) => typeof v === 'bigint' ? v.toString() : v, 2), { mode: 0o600 });
     renameSync(tmp, this.path);

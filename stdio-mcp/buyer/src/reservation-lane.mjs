@@ -72,12 +72,12 @@ function compare(view, records, purchaseId, {parts, moveId} = {}) {
         record?.moves.some(event => !moves.some(m => m.moveId === event.id))) refuse(WITHHELD);
     untaken.push(...notTaken);
     const open = moves.filter(m => m.state === 'open');
-    if (open.length > 1) refuse(WITHHELD);
+    // A move goes on when the ledger took all but one of a stage's open rows. The check below decides about that one.
+    if (open.length > 1 && (!moveId || open.filter(m => notTaken.includes(m)).length > 1)) refuse(WITHHELD);
     pending.push(...open);
     stages[stage] = {key, intent, record};
   }
-  if (!missing && pending.some(m => !moved(stages[m.stage].record, m.moveId)) &&
-      (!moveId || pending.some(m => m.moveId !== moveId + ':' + m.stage))) refuse(WITHHELD);
+  if (!missing && untaken.some(m => m.state === 'open' && (!moveId || m.moveId !== moveId + ':' + m.stage))) refuse(WITHHELD);
   return {stages, pending, untaken};
 }
 
@@ -131,12 +131,19 @@ export function createReservationLane(options) {
     }
     throw error;
   }
+  /** Today's date. Refuses while the clock is behind a day one of the stages is charged to. */
+  function todayFor(stages) {
+    const today = options.clock().toISOString().slice(0, 10);
+    if (STAGES.some(stage => stages[stage].record?.day > today)) refuse(RETRY_LATER);
+    return today;
+  }
   async function reserveForPurchase(owner, request) {
     requireOwner(owner);
     const {purchaseId, priceOs, storageReserveOs} = inputs(request, 'purchaseId');
     if (typeof priceOs !== 'bigint' || priceOs <= 0n || typeof storageReserveOs !== 'bigint' || storageReserveOs < 0n) refuse();
     const parts = reservationParts(priceOs, storageReserveOs);
     const {stages} = inspect(purchaseId, {parts});
+    todayFor(stages);
     const additions = [];
     let need = 0n;
     for (const stage of STAGES) {
@@ -173,12 +180,11 @@ export function createReservationLane(options) {
 
   /** The moves that bring the purchase to today. Refuses while the clock is behind a day it is charged to. */
   function dueMoves(stages, moveId) {
-    const today = options.clock().toISOString().slice(0, 10);
+    const today = todayFor(stages);
     const due = [];
     for (const stage of STAGES) {
       const {key, record} = stages[stage];
       if (!record) continue;
-      if (record.day > today) refuse(RETRY_LATER);
       const id = moveId + ':' + stage;
       if (!record.released && record.day < today && !moved(record, id)) due.push({key, stage, moveId: id, state: 'open'});
     }
@@ -186,7 +192,8 @@ export function createReservationLane(options) {
   }
   /**
    * Move a purchase charged to an earlier day to today. Only the ledger's record makes a move done: a saved move
-   * the ledger never took is asked for again, or withdrawn if the stage is charged today.
+   * the ledger never took is asked for again, or withdrawn if the stage is charged today. A saved move it did take
+   * is marked done in the same commit that saves new rows, so a stop never leaves a stage with two open rows.
    */
   async function rolloverIfDue(owner, request) {
     requireOwner(owner);
@@ -197,8 +204,13 @@ export function createReservationLane(options) {
     if (due.length) ledger.check(0n, 'rollover');
     const withdrawn = untaken.filter(row => row.state === 'done' || !due.some(m => sameMove(m, row)));
     const added = due.filter(m => !pending.some(row => sameMove(row, m)));
-    if (withdrawn.length || added.length) await write(owner, doc => {
+    const taken = pending.filter(row => !untaken.includes(row));
+    const markDone = (doc, done) => {
+      for (const row of doc.moves) if (done.some(m => sameMove(m, row))) row.state = 'done';
+    };
+    if (withdrawn.length || added.length || taken.length) await write(owner, doc => {
       doc.moves = doc.moves.filter(row => !withdrawn.some(m => sameMove(m, row)));
+      markDone(doc, taken);
       doc.moves.push(...added);
     });
     requireOwner(owner);
@@ -206,10 +218,7 @@ export function createReservationLane(options) {
       // The clock may have stepped back to the stage's own day, where the ledger has nothing to move.
       if (!moved(ledger.rollover(m.key, m.moveId), m.moveId)) refuse(RETRY_LATER);
     }
-    const taken = [...pending.filter(row => !untaken.includes(row)), ...due];
-    if (taken.length) await write(owner, doc => {
-      for (const row of doc.moves) if (taken.some(m => sameMove(m, row))) row.state = 'done';
-    });
+    if (due.length) await write(owner, doc => markDone(doc, due));
   }
 
   function coveredPair(purchaseId) {

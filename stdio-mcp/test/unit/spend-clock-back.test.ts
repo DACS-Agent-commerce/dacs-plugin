@@ -4,6 +4,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'no
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { reservationKey, SpendCapError, SpendLedger } from '../../src/spend.js';
+import { harness, readLedgerFile, ADDR_B } from '../helpers.js';
 
 const CAP = 39n;
 const dayBefore = '2028-02-27', first = '2028-02-28', next = '2028-02-29', later = '2028-03-02';
@@ -52,15 +53,80 @@ test('a stage does not move onto a day another stage moved off', (t) => {
   assert.deepEqual(stored().days, { [first]: '0', [next]: '0', [later]: '39' });
 });
 
-test('settling and releasing work on the charged day while the clock is behind it', (t) => {
-  const { at, stored, refusesDebits } = fixture(t);
+test('settling and releasing wait while the clock is behind the charged day', (t) => {
+  const { at, stored, refuses, refusesDebits } = fixture(t);
   at(first).reserveKeyed(stage, parts(20n), 'pay');
   at(next).rollover(stage, 'move');
   const plain = at(next).reserve(parts(19n), 'spend');
-  at(first).settle(stage, 'paid', parts(15n), { release: true });
-  at(first).release(plain, parts(4n));
+  const settle = (day: string) => at(day).settle(stage, 'paid', parts(15n), { release: true });
+  const release = (day: string) => at(day).release(plain, parts(4n));
+  for (const day of [first, dayBefore]) {
+    refuses(retryLater, () => settle(day));
+    refuses(retryLater, () => release(day));
+  }
+  assert.deepEqual(stored().days, { [first]: '0', [next]: '39' });
+  settle(next);
+  release(later);
   assert.deepEqual(stored().days, { [first]: '0', [next]: '19' });
   refusesDebits(first);
+});
+
+test('a recorded settlement is answered with its record while the clock is behind the charged day', (t) => {
+  const { at, path } = fixture(t);
+  at(next).reserveKeyed(stage, parts(20n), 'pay');
+  const settle = (day: string) => at(day).settle(stage, 'paid', parts(15n), { release: true });
+  const record = settle(next), bytes = readFileSync(path, 'utf8');
+  assert.deepEqual(settle(first), record);
+  assert.equal(readFileSync(path, 'utf8'), bytes);
+});
+
+/** The format check of a reader that knows only version 1. It comes before anything else in the file is used. */
+const versionOneReaderRefuses = (f: any): boolean =>
+  f?.version !== 1 || typeof f.days !== 'object' || f.days === null || Array.isArray(f.days);
+
+type At = (day: string) => SpendLedger;
+/** The two ways a day closes. `first` is the closed day afterwards. */
+const CLOSINGS: [string, (at: At) => void][] = [
+  ['a stage moved off', (at) => { at(first).reserveKeyed(stage, parts(CAP), 'pay'); at(next).rollover(stage, 'move'); }],
+  ['whose total was removed', (at) => { const open = at(first).reserve(parts(CAP), 'spend'); at(later).release(open, parts(CAP)); }],
+];
+for (const [name, close] of CLOSINGS) {
+  test(`a ledger that records a day ${name} is written as version 2, which a reader of version 1 refuses`, (t) => {
+    const { at, stored } = fixture(t);
+    at(first).release(at(first).reserve(parts(1n), 'spend'));
+    assert.equal(stored().version, 1);
+    assert.equal(versionOneReaderRefuses(stored()), false);
+    close(at);
+    assert.equal(stored().version, 2);
+    assert.equal(versionOneReaderRefuses(stored()), true);
+  });
+
+  test(`a version 1 ledger that holds a day ${name} keeps it closed and is written back as version 2`, (t) => {
+    const { at, path, stored, refusesDebits } = fixture(t);
+    close(at);
+    const { days } = stored();
+    writeFileSync(path, JSON.stringify({ ...stored(), version: 1 }));
+    refusesDebits(first);
+    at('2028-03-03').reserve(parts(1n), 'spend');
+    assert.equal(stored().version, 2);
+    assert.deepEqual(stored().days, { ...days, '2028-03-03': '1' });
+    refusesDebits(first);
+  });
+}
+
+test('a version 2 ledger stays version 2', (t) => {
+  const { at, path, stored } = fixture(t);
+  writeFileSync(path, JSON.stringify({ version: 2, days: {} }));
+  at(first).release(at(first).reserve(parts(1n), 'spend'));
+  assert.equal(stored().version, 2);
+});
+
+test('a ledger of any other version blocks writes', (t) => {
+  const { at, path, refuses } = fixture(t);
+  for (const version of [0, 3, '1', '2', null, undefined]) {
+    writeFileSync(path, JSON.stringify({ version, days: {} }));
+    refuses('purchase_budget_reconciliation_required', () => at(next).reserve(parts(1n), 'spend'));
+  }
 });
 
 test('a day whose total was removed takes no new debit when the clock steps back onto it', (t) => {
@@ -99,4 +165,60 @@ test('a reservation is checked and charged on one day when midnight falls betwee
   const crossing = new SpendLedger(dir, CAP, () => new Date(reads++ ? next : first));
   crossing.reserve(parts(CAP), 'spend');
   assert.deepEqual(stored().days, { [first]: '39', [next]: '39' });
+});
+
+const DEM = 1_000_000_000n;
+const PAY = { to: ADDR_B, amount_dem: '1' }; // 1 DEM and a quoted fee of 2 DEM
+const CHARGED = '2026-10-05', BEHIND = Date.parse('2026-10-04T23:59:58Z');
+const heldRow = { day: CHARGED, priceOs: String(DEM), networkFeeOs: String(2n * DEM), storageFeeOs: '0' };
+
+/** What the ledger file charges to the day of the payment, and its open reservations without their ids. */
+function held(stateDir: string) {
+  const { days, reservations = [] } = readLedgerFile(stateDir);
+  return { days, open: reservations.map(({ id: _, ...row }) => row) };
+}
+
+for (const state of ['included', 'failed'] as const) {
+  test(`a sent payment that is ${state} keeps its receipt and its whole charge when the clock steps back before the release`, async () => {
+    const h = await harness();
+    h.wallet.feeOs = DEM;
+    const broadcast = h.wallet.broadcast.bind(h.wallet);
+    h.wallet.broadcast = async (p) => {
+      const sent = await broadcast(p);
+      h.setNow(BEHIND);
+      return { ...sent, state };
+    };
+    const prepared = await h.call('demos_tx_prepare', PAY);
+    const submit = { prepared_id: prepared.json.prepared_id, confirmation_code: h.channel.last().code };
+    const answer = await h.call('demos_tx_submit', submit);
+    assert.equal(answer.isError, false, answer.text);
+    assert.equal(answer.json.status, state);
+    assert.equal(answer.json.receipt.chain.tx_hash, h.wallet.broadcasts[0]!.hash);
+    assert.match(answer.json.warning, /was sent .* closing the spend-cap reservation failed.* Do not resubmit/);
+    assert.deepEqual(held(h.config.stateDir), { days: { [CHARGED]: String(3n * DEM) }, open: [heldRow] });
+
+    const again = await h.call('demos_tx_submit', submit);
+    assert.match(again.text, /already-used prepared_id/);
+    assert.equal(h.wallet.broadcasts.length, 1);
+
+    // The same release works once the clock has caught up.
+    h.setNow(Date.parse('2026-10-05T12:00:05Z'));
+    const [open] = readLedgerFile(h.config.stateDir).reservations ?? [];
+    h.ledger.release(open!.id, { priceOs: DEM, networkFeeOs: DEM });
+    assert.deepEqual(held(h.config.stateDir), { days: { [CHARGED]: String(2n * DEM) }, open: [] });
+  });
+}
+
+test('a payment refused before sending keeps its reason and its charge when the clock steps back', async () => {
+  const h = await harness();
+  h.wallet.preparePay = async () => {
+    h.setNow(BEHIND);
+    throw new Error('the node offered no fee');
+  };
+  const prepared = await h.call('demos_tx_prepare', PAY);
+  const answer = await h.call('demos_tx_submit', { prepared_id: prepared.json.prepared_id, confirmation_code: h.channel.last().code });
+  assert.equal(answer.isError, true);
+  assert.match(answer.text, /^Error: the node offered no fee \(nothing was sent; its reserved amount stays charged: the clock reads 2026-10-04,/);
+  assert.equal(h.wallet.broadcasts.length, 0);
+  assert.deepEqual(held(h.config.stateDir), { days: { [CHARGED]: String(3n * DEM) }, open: [heldRow] });
 });

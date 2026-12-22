@@ -1108,7 +1108,12 @@ export function createServer(deps: Deps): McpServer {
       } catch (e) {
         if (!(e instanceof TransmittedError)) {
           // failed before any signed bytes left this process: nothing can settle
-          releaseReservation();
+          try {
+            releaseReservation();
+          } catch (refused) {
+            // the ledger did not free the amount, for example while the clock is behind: say so after the cause
+            throw new Error(`${e instanceof Error ? e.message : String(e)} (nothing was sent; its reserved amount stays charged: ${(refused as Error).message})`);
+          }
           throw e;
         }
         // signed bytes reached the RPC: the tx may still settle. Keep the reservation and
