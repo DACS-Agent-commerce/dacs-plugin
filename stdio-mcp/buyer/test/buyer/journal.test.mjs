@@ -1,5 +1,8 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
+import {spawn} from "node:child_process";
+import {once} from "node:events";
+import {setImmediate} from "node:timers/promises";
 import * as fs from 'node:fs';
 import {mkdtempSync, writeFileSync, readFileSync, existsSync, rmSync, statSync, utimesSync, readdirSync, realpathSync} from 'node:fs';
 import {tmpdir} from 'node:os';
@@ -866,4 +869,324 @@ test("A new wallet gets no owner before open and a lost journal refuses the call
   });
   fs.unlinkSync(paths.journal);
   await assert.rejects(j.withLock(assert.fail), {code: 'purchase_journal_missing_reconciliation_required'});
+});
+
+const conflict = {code: 'purchase_journal_conflict', message: 'purchase_journal_conflict'};
+const uncertainCommit = {code: 'purchase_journal_commit_uncertain'};
+const writeRefused = {code: 'purchase_journal_write_refused'};
+const unknownField = {code: 'purchase_journal_field_unknown'};
+
+/** Count a write as soon as the writer tries to create a temporary file. */
+async function observedJournal(t) {
+  const fault = faultyFs(), fixture = setup(t, fault.fs);
+  await fixture.journal.open();
+  const opens = t.mock.method(fault.fs, 'openSync').mock;
+  const reads = t.mock.method(fault.fs, 'readFileSync').mock;
+  const bytes = () => readFileSync(fixture.paths.journal);
+  const writes = () => opens.calls.filter(call => call.arguments[0].endsWith('.tmp')).length;
+  function reset() {
+    opens.resetCalls();
+    reads.resetCalls();
+    fault.fsyncs.length = 0;
+  }
+  function assertIdle() {
+    assert.equal(reads.callCount(), 0);
+    assert.equal(opens.callCount(), 0);
+    assert.deepEqual(fault.fsyncs, []);
+  }
+  reset();
+  return {...fixture, fault, bytes, reads, writes, reset, assertIdle};
+}
+
+test("owner-scoped journal update refuses a stale disk revision before the mutator with no write", async t => {
+  const {journal, paths, bytes, writes, fault} = await observedJournal(t);
+  const edit = t.mock.fn(nothing);
+  async function refuse(owner, expectedRevision) {
+    const before = bytes(), view = journal.liveView();
+    await assert.rejects(journal.update(edit, {owner, expectedRevision}), conflict);
+    assert.equal(edit.mock.callCount(), 0);
+    assert.equal(writes(), 0);
+    assert.deepEqual(fault.fsyncs, []);
+    assert.deepEqual(bytes(), before);
+    assert.equal(journal.liveView(), view);
+  }
+  await journal.withLock(async owner => {
+    await refuse(owner, 1);
+    writeFileSync(paths.journal, JSON.stringify({...EMPTY, revision: 1}));
+    await refuse(owner, 0);
+    await refuse(owner, 1);
+  });
+  writeFileSync(paths.journal, JSON.stringify({...EMPTY, revision: Number.MAX_SAFE_INTEGER}));
+  await journal.withLock(owner => refuse(owner, Number.MAX_SAFE_INTEGER));
+});
+
+test("owner-scoped journal update refuses a foreign or forged owner with no write", async t => {
+  const {journal, another, bytes, reset, assertIdle} = await observedJournal(t);
+  const before = bytes(), edit = t.mock.fn(nothing);
+  for (const options of [{}, null, false, 0, 'bad', {expectedRevision: -1}, {owner: {}, expectedRevision: 0}])
+    await assert.rejects(journal.update(edit, options), nestedWrite);
+  assertIdle();
+  const foreign = another();
+  await journal.withLock(async owner => {
+    reset();
+    await assert.rejects(foreign.update(edit, {owner, expectedRevision: 0}), nestedWrite);
+    await assert.rejects(journal.update(edit, {owner: {...owner}, expectedRevision: -1}), nestedWrite);
+    for (const expectedRevision of [undefined, null, '0', -1, 0.5, NaN, Number.MAX_SAFE_INTEGER + 1])
+      await assert.rejects(journal.update(edit, {owner, expectedRevision}),
+        {name: 'TypeError', message: 'expected_revision_invalid'});
+    assertIdle();
+  });
+  assert.equal(edit.mock.callCount(), 0);
+  assert.deepEqual(bytes(), before);
+});
+
+test("owner-scoped journal update commits once at the matching revision and returns the frozen next snapshot", async t => {
+  const {journal, another, paths, writes, fault, onDisk} = await observedJournal(t);
+  const id = randomUUID();
+  await journal.withLock(async owner => {
+    const view = journal.liveView();
+    const edit = t.mock.fn(async doc => {
+      assert.deepEqual(doc, EMPTY);
+      doc.entries[id] = entry();
+      await Promise.resolve();
+      assert.equal(journal.liveView(), view);
+      assert.equal(writes(), 0);
+      await assert.rejects(journal.update(nothing, {owner, expectedRevision: 0}), nestedWrite);
+    });
+    const saved = await journal.update(edit, {owner, expectedRevision: 0});
+    assert.equal(edit.mock.callCount(), 1);
+    assert.deepEqual(saved, {...EMPTY, revision: 1, entries: {[id]: entry()}});
+    assert.ok(Object.isFrozen(saved) && Object.isFrozen(saved.entries) && Object.isFrozen(saved.entries[id]));
+    assert.deepEqual(onDisk(), saved);
+    assert.equal(writes(), 1);
+    assert.equal(fault.fsyncs.length, 2);
+    assert.match(fault.fsyncs[0], /\.tmp$/);
+    assert.equal(fault.fsyncs[1], paths.directory);
+  });
+  const reopened = another();
+  assert.equal((await reopened.open()).revision, 1);
+  await reopened.withLock(owner => assert.rejects(reopened.update(assert.fail, {owner, expectedRevision: 0}), conflict));
+  assert.equal(writes(), 1);
+  assert.equal((await journal.update(nothing, undefined)).revision, 2);
+});
+
+test("owner-scoped journal update outside its live withLock callback refuses with no write", async t => {
+  const {journal, another, bytes, writes, reset, assertIdle} = await observedJournal(t);
+  const expired = await journal.withLock(owner => owner);
+  const before = bytes(), edit = t.mock.fn(nothing);
+  reset();
+  await assert.rejects(journal.update(edit, {owner: expired, expectedRevision: 0}), nestedWrite);
+  assertIdle();
+  assert.deepEqual(bytes(), before);
+  for (const lane of [false, true]) {
+    const started = Promise.withResolvers(), resume = Promise.withResolvers();
+    let pending, queued;
+    await journal.withLock(async owner => {
+      const expectedRevision = journal.liveView().revision;
+      const write = mutate => lane ? journal.updateUnderOwner(owner, mutate)
+        : journal.update(mutate, {owner, expectedRevision});
+      pending = write(async () => { started.resolve(); await resume.promise; });
+      await Promise.race([started.promise, pending]);
+      queued = write(edit);
+    });
+    const other = another();
+    await other.open();
+    await other.update(nothing);
+    const committed = bytes();
+    reset();
+    resume.resolve();
+    const refusal = lane ? ownerRequired : nestedWrite;
+    await Promise.all([pending, queued].map(result => assert.rejects(result, refusal)));
+    assert.equal(edit.mock.callCount(), 0);
+    assert.equal(writes(), 0);
+    assertIdle();
+    assert.deepEqual(bytes(), committed);
+  }
+});
+
+test("two owner-scoped journal updaters at one revision have exactly one winner", async t => {
+  for (const sameOwner of [false, true]) {
+    const {journal, another, onDisk, writes, reads, reset} = await observedJournal(t);
+    const second = another(), {revision: expectedRevision} = await second.read();
+    const started = Promise.withResolvers(), resume = Promise.withResolvers();
+    const winner = t.mock.fn(async () => { started.resolve(); await resume.promise; });
+    const loser = t.mock.fn(nothing);
+    const compete = (handle, owner) => handle.update(loser, {owner, expectedRevision});
+    let refused;
+    const first = journal.withLock(async owner => {
+      reset();
+      const pending = journal.update(winner, {owner, expectedRevision});
+      await Promise.race([started.promise, pending]);
+      if (sameOwner) {
+        refused = assert.rejects(compete(journal, owner), conflict);
+        await checkWaiting();
+      }
+      return pending;
+    });
+    async function checkWaiting() {
+      await setImmediate();
+      assert.equal(reads.callCount(), 1);
+      assert.equal(writes(), 0);
+      assert.equal(loser.mock.callCount(), 0);
+      resume.resolve();
+    }
+    if (!sameOwner) {
+      await Promise.race([started.promise, first]);
+      refused = assert.rejects(second.withLock(owner => compete(second, owner)), conflict);
+      await checkWaiting();
+    }
+    assert.equal((await first).revision, 1);
+    await refused;
+    assert.equal(winner.mock.callCount(), 1);
+    assert.equal(loser.mock.callCount(), 0);
+    assert.equal(writes(), 1);
+    assert.deepEqual(onDisk(), {...EMPTY, revision: 1});
+  }
+});
+
+test("a plain nested journal update still refuses immediately and a foreign process cannot take the wallet lock", async t => {
+  const {journal, keystorePath, bytes, writes} = await observedJournal(t);
+  const before = bytes();
+  await journal.withLock(async () => {
+    await assert.rejects(journal.update(assert.fail), nestedWrite);
+    await assert.rejects(journal.update(assert.fail, undefined), nestedWrite);
+  });
+  const source = `
+    const {createPurchaseJournal} = await import(process.argv[1]);
+    const journal = createPurchaseJournal({keystorePath: process.argv[2]});
+    await journal.open();
+    await journal.withLock(() => new Promise(resolve => {
+      process.once('message', resolve);
+      process.send('locked');
+    }));
+  `;
+  const moduleUrl = new URL('../../src/journal.mjs', import.meta.url).href;
+  const child = spawn(process.execPath, ['--input-type=module', '--eval', source, moduleUrl, keystorePath],
+    {stdio: ['ignore', 'ignore', 'inherit', 'ipc']});
+  const exit = once(child, 'exit');
+  try {
+    const [ready] = await Promise.race([once(child, 'message'), exit]);
+    assert.equal(ready, 'locked');
+    await assert.rejects(journal.withLock(assert.fail), {code: 'journal_locked'});
+    await assert.rejects(journal.update(assert.fail), {code: 'journal_locked'});
+  } finally {
+    if (child.connected) child.send('release');
+    assert.deepEqual(await exit, [0, null]);
+  }
+  assert.equal(writes(), 0);
+  assert.deepEqual(bytes(), before);
+});
+
+test("owner-scoped journal update preserves invalid-proposal and uncertain-commit refusals", async t => {
+  const {journal, another, paths, bytes, writes, reset, fault, onDisk} = await observedJournal(t);
+  const id = randomUUID(), issued = withWrite('payment', 'issued');
+  await journal.update(doc => { doc.active = id; doc.entries[id] = issued; });
+  const before = bytes();
+  await journal.withLock(async owner => {
+    reset();
+    const view = journal.liveView();
+    const update = edit => journal.update(edit, {owner, expectedRevision: 1});
+    const failure = new Error('edit stopped');
+    await assert.rejects(update(async () => { throw failure; }), error => error === failure);
+    await assert.rejects(update(null), TypeError);
+    for (const edit of [() => true, doc => { doc.revision++; }, doc => { doc.entries = null; }])
+      await assert.rejects(update(edit), writeRefused);
+    await assert.rejects(update(doc => { doc.extra = true; }), unknownField);
+    for (const edit of [doc => { delete doc.entries[id]; }, doc => { doc.entries[id].payment = 'done'; },
+      doc => { doc.entries[id].agreementAnchor = 'failed'; }])
+      await assert.rejects(update(edit), holderError);
+    assert.deepEqual(bytes(), before);
+    const uncalled = t.mock.fn(nothing);
+    fault.arm('read', paths.journal);
+    await assert.rejects(update(uncalled), {code: 'purchase_journal_unreadable', cause: {code: 'EIO'}});
+    for (const [invalid, error] of [['{', {code: 'purchase_journal_unreadable'}],
+      [JSON.stringify({...onDisk(), extra: true}), unknownField]]) {
+      writeFileSync(paths.journal, invalid);
+      await assert.rejects(update(uncalled), error);
+      assert.deepEqual(bytes(), Buffer.from(invalid));
+    }
+    writeFileSync(paths.journal, before);
+    assert.equal(uncalled.mock.callCount(), 0);
+    assert.equal(writes(), 0);
+    assert.equal(journal.liveView(), view);
+    for (const point of ['write', 'fsync', 'rename']) {
+      reset();
+      fault.arm(point, /\.tmp$/);
+      await assert.rejects(update(nothing), {code: 'EIO'});
+      assert.equal(writes(), 1);
+      assert.deepEqual(temps(paths.directory), []);
+      assert.deepEqual(bytes(), before);
+      assert.equal(journal.liveView(), view);
+      assert.equal((await another().read()).revision, 1);
+    }
+    reset();
+    fault.arm('fsync', paths.directory);
+    await assert.rejects(update(nothing), {...uncertainCommit, cause: {code: 'EIO'}});
+    assert.equal(writes(), 1);
+    assert.equal(onDisk().revision, 2);
+    reset();
+    await assert.rejects(update(uncalled), uncertainCommit);
+    assert.equal(uncalled.mock.callCount(), 0);
+    assert.deepEqual(fault.fsyncs, []);
+  });
+  await journal.withLock(async owner => {
+    assert.equal(journal.liveView().revision, 2);
+    assert.deepEqual(fault.fsyncs, [paths.journal, paths.directory]);
+    await assert.rejects(journal.update(assert.fail, {owner, expectedRevision: 1}), conflict);
+  });
+  assert.equal(writes(), 0);
+});
+
+test("owner-scoped journal commit advances the live view before a second lane write", async t => {
+  const {journal, paths, writes, onDisk, fault, reset, assertIdle} = await observedJournal(t);
+  await journal.withLock(async owner => {
+    const move = {stage: 'payment', key: 'purchase', moveId: 'purchase:payment', state: 'open'};
+    await journal.update(doc => { doc.moves = [move]; }, {owner, expectedRevision: 0});
+    assert.equal(journal.liveView().revision, 1);
+    assert.deepEqual(journal.liveView().moves, [move]);
+    const saved = await journal.updateUnderOwner(owner, doc => { doc.moves[0].state = 'done'; });
+    assert.equal(saved.revision, 2);
+    assert.equal(writes(), 2);
+    assert.deepEqual(onDisk(), saved);
+    const view = journal.liveView();
+    assert.equal(view.revision, 2);
+    assert.equal(view.moves[0].state, 'done');
+    assert.ok(Object.isFrozen(view) && Object.isFrozen(view.moves[0]));
+    const started = Promise.withResolvers(), resume = Promise.withResolvers();
+    const lane = journal.updateUnderOwner(owner, async () => { started.resolve(); await resume.promise; });
+    await started.promise;
+    const pending = journal.update(assert.fail, {owner, expectedRevision: 2});
+    resume.resolve();
+    assert.equal((await lane).revision, 3);
+    await assert.rejects(pending, conflict);
+    assert.equal(writes(), 3);
+    fault.arm('fsync', paths.directory);
+    await assert.rejects(journal.update(nothing, {owner, expectedRevision: 3}), uncertainCommit);
+    assert.equal(writes(), 4);
+    reset();
+    assert.throws(() => journal.liveView(), uncertainCommit);
+    await assert.rejects(journal.updateUnderOwner(owner, assert.fail), uncertainCommit);
+    assertIdle();
+  });
+});
+
+test("owner-scoped journal update refuses an escaped live owner outside its callback context", async t => {
+  const {journal, reset, assertIdle, bytes} = await observedJournal(t);
+  const start = Promise.withResolvers(), end = Promise.withResolvers();
+  const held = journal.withLock(owner => { start.resolve(owner); return end.promise; });
+  const owner = await Promise.race([start.promise, held]);
+  const before = bytes(), edit = t.mock.fn(nothing);
+  try {
+    assert.equal(journal.isLive(owner), true);
+    assert.equal(journal.isInOwnerCallback(owner), false);
+    reset();
+    const result = journal.update(edit, {owner, expectedRevision: 0});
+    await assert.rejects(Promise.race([result, setImmediate()]), nestedWrite);
+    assertIdle();
+  } finally {
+    end.resolve();
+    await held;
+  }
+  assert.equal(edit.mock.callCount(), 0);
+  assert.deepEqual(bytes(), before);
 });
