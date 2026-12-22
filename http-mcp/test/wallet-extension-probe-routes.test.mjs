@@ -32,7 +32,9 @@ const legacy = {
   // The pinned testnet transport, payment checks and relay access replace the two broker branches.
   // Embedded payments carry the purchase operation ID to the wallet.
   // An approval signature comes back as the signature and the submitted answer only.
-  'portal.js': 'c5ba4bc103d0c7e5cb4bdaed12dbac77306f181aa7d700bdc2e213c81150063b',
+  // The embedded wallet opens only after a readable, recognized profile answer and can be chosen again after a failure.
+  // A payment that may have been sent is noted in the browser and shown as a warning in place of the payment actions.
+  'portal.js': '07367913d8d546e378755a8c72e28214feff85432a574f7355a3f0e007c0b20d',
   'portal.css': '89a42fa639c0cdd45a5fdd51ec33a4a9fcb218f2017e8528615c263687d3cb49',
 };
 

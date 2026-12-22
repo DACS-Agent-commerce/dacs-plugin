@@ -1,15 +1,23 @@
 // SDK purchases on: which buyer session a purchase call reaches. A session is an account and one of its linked wallets,
 // proven by the wallet-link challenge. A call whose credential has expired, or whose purchase names a wallet the account
 // has not proven, answers not_found before any session or node read. The node is a scripted double on an .invalid
-// origin; the client holds every purchase action, so a call that reaches it is refused profile_not_admitted with no cause.
+// origin. A proven session reaches the client's own operation checks.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { linkedUser, tool } from './helpers/flows.mjs';
-import { databaseRows } from './helpers/database-rows.mjs';
-import { FIXTURE_CHAIN, NODE_ORIGIN, accountOf, postJson, prepareArgs, seedHandoffPurchase, switchOnHarness, tp1Node } from './helpers/switch-on-world.mjs';
+import './helpers/lift-purchase-hold.mjs';
 
-const HELD = (error) => error.code === 'profile_not_admitted' && error.cause === undefined;
-const refusedWith = (code) => (error) => error.code === code;
+// These cases look behind the purchase hold; purchase-hold.test.mjs covers the hold itself.
+const { linkedUser, tool } = await import('./helpers/flows.mjs');
+const { databaseRows } = await import('./helpers/database-rows.mjs');
+const { FIXTURE_CHAIN, NODE_ORIGIN, accountOf, capturedClient, openClientService, postJson, prepareArgs, seedHandoffPurchase, switchOnHarness, tp1Node } = await import('./helpers/switch-on-world.mjs');
+
+const clientRefusal = code => error => error.code === code && error.cause === undefined;
+const sessionRefusals = {
+  issueApprovalChallenge: 'agreement_payment_held', approve: 'agreement_payment_held', prepareHandoff: 'agreement_payment_held',
+  nativePaymentLane: 'native_payment_lane_held', reportWalletResult: 'agreement_payment_held', cancel: 'not_found', agreementIdentity: 'dacs_protocol_unavailable',
+  agreementPlan: 'dacs_protocol_unavailable', agreementSubmit: 'dacs_protocol_unavailable', completionRequest: 'dacs_protocol_unavailable',
+  completionCountersign: 'dacs_protocol_unavailable', protocolRecheck: 'dacs_protocol_unavailable',
+};
 const PASSIVE = ['status', 'portalOperation', 'portalEvidence', 'verifyDeal', 'planRunning'];
 // Every purchase action except prepare, each called with a purchase id and its handoff token.
 const ACTIONS = ['issueApprovalChallenge', 'approve', 'prepareHandoff', 'nativePaymentLane', 'reportWalletResult', 'cancel', 'agreementIdentity',
@@ -17,33 +25,40 @@ const ACTIONS = ['issueApprovalChallenge', 'approve', 'prepareHandoff', 'nativeP
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 /** Each passive reader of `purchases` refuses not_configured naming the missing passive reader, as with purchases off. */
-function assertPassiveAsOff(purchases, purchase, label) {
+function assertPassiveAsOff(purchases, purchase, label, check) {
   for (const name of PASSIVE) {
-    assert.throws(() => purchases[name](purchase.id, purchase.token), (error) => error.code === 'not_configured' && error.message === 'sdk_part_missing: P19', `${label}: ${name}`);
+    assert.throws(() => purchases[name](purchase.id, purchase.token), (error) => error.code === 'not_configured' && error.message === 'sdk_part_missing: P19' && error.cause === undefined, `${label}: ${name}`);
+    check(0);
   }
 }
 
 test('a portal purchase action whose stored handoff expiry has passed, is missing or is malformed answers 404 not_found before any buyer session or node read, never a server error', async (t) => {
-  const { h, node } = await switchOnHarness(t);
+  const { h, node, observe } = await switchOnHarness(t);
   const user = await linkedUser(h);
   const accountId = accountOf(h, user);
   const reads = node.reads.length;
   for (const [label, handoffExpiresAt] of [['expired', new Date(Date.now() - 1000).toISOString()], ['missing', null], ['malformed', 'bad']]) {
     const purchase = seedHandoffPurchase(h, { accountId, wallet: user.wallet.address, key: label, handoffExpiresAt });
+    const check = observe();
     const answer = await postJson(h, `/portal/api/purchase/${purchase.id}/approve`, { token: purchase.token, challengeId: 'c', signature: 's' });
-    assert.deepEqual([answer.status, answer.body.error], [404, 'not_found'], label);
-    await assert.rejects(h.app.services.purchases.prepareHandoff({ operationId: purchase.id, token: purchase.token }), refusedWith('not_found'), label);
+    assert.deepEqual([answer.status, answer.body.error, answer.body.cause], [404, 'not_found', undefined], label);
+    check(0);
+    await assert.rejects(h.app.services.purchases.prepareHandoff({ operationId: purchase.id, token: purchase.token }), clientRefusal('not_found'), label);
+    check(0);
   }
   assert.equal(node.reads.length, reads, 'no buyer session was bound');
   const open = seedHandoffPurchase(h, { accountId, wallet: user.wallet.address, key: 'open' });
-  await assert.rejects(h.app.services.purchases.prepareHandoff({ operationId: open.id, token: open.token }), HELD, 'an open handoff reaches the client');
+  const check = observe();
+  await assert.rejects(h.app.services.purchases.prepareHandoff({ operationId: open.id, token: open.token }), clientRefusal('agreement_payment_held'), 'an open handoff reaches the client');
+  check(2);
+  assert.equal(node.reads.length - reads, 2);
 });
 
 test('an expired MCP bearer token is refused 401 before any purchase session lookup or node read', async (t) => {
   const { h, node } = await switchOnHarness(t);
   const user = await linkedUser(h);
   const reads = node.reads.length;
-  const call = { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'prepare_purchase', arguments: { listingId: 'fixture-report', version: 1, seller: user.wallet.claim, idempotencyKey: 'expired' } } };
+  const call = { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'prepare_purchase', arguments: { listingId: 'fixture-report', version: 1, seller: user.wallet.claim, idempotencyKey: 'expired', protocol: 'dacs-sr2-wallet-agreement' } } };
   t.mock.timers.enable({ apis: ['Date'], now: Date.now() + DAY_MS });
   let response;
   try {
@@ -58,78 +73,130 @@ test('an expired MCP bearer token is refused 401 before any purchase session loo
 });
 
 test("account A's purchase naming B's linked wallet is refused not_found on the MCP and portal paths before B's reader or any effect", async (t) => {
-  const { h, node } = await switchOnHarness(t);
+  const { h, node, observe } = await switchOnHarness(t);
   const [a, b] = [await linkedUser(h), await linkedUser(h)];
-  await assert.rejects(h.app.services.purchases.prepare(prepareArgs(h, b, 'b-1')), HELD, 'B\'s session is bound');
+  const check = observe();
+  await assert.rejects(h.app.services.purchases.prepare(prepareArgs(h, b, 'b-1')), clientRefusal('dacs_protocol_unavailable'), 'B\'s session is bound');
+  check(2);
+  assert.equal(node.reads.length, 3);
   const crossed = seedHandoffPurchase(h, { accountId: accountOf(h, a), wallet: b.wallet.address, key: 'crossed' });
   const reads = node.reads.length;
   const rows = databaseRows(h.app.db);
-  assert.equal((await tool(h, a, 'cancel_wallet_handoff', { operationId: crossed.id })).error, 'not_found', 'MCP');
+  const noEffects = observe();
+  const mcp = await tool(h, a, 'cancel_wallet_handoff', { operationId: crossed.id });
+  assert.deepEqual([mcp.error, JSON.parse(mcp.raw.content[0].text).cause], ['not_found', undefined], 'MCP');
+  noEffects(0);
   const portal = await postJson(h, `/portal/api/purchase/${crossed.id}/handoff`, { token: crossed.token });
-  assert.deepEqual([portal.status, portal.body.error], [404, 'not_found'], 'portal');
+  assert.deepEqual([portal.status, portal.body.error, portal.body.cause], [404, 'not_found', undefined], 'portal');
+  noEffects(0);
   assert.equal(node.reads.length, reads, 'neither B\'s reader nor a new one was used');
   assert.equal(databaseRows(h.app.db), rows);
 });
 
-test("the purchase facade routes every member by startup state and buyer session: the five passive readers refuse as with purchases off in every state, and each action answers the startup code, not_found without a proven session, or the client's hold with one", async (t) => {
-  const failed = (await switchOnHarness(t, { node: tp1Node({ chainIdentity: FIXTURE_CHAIN }) })).h;
+test("the purchase facade routes every member by startup state and buyer session: the five passive readers refuse as with purchases off in every state, and each action answers the startup code, not_found without a proven session, or the client refusal with one", async (t) => {
+  const { h: failed, observe: observeFailed } = await switchOnHarness(t, { node: tp1Node({ chainIdentity: FIXTURE_CHAIN }) });
   const failedUser = await linkedUser(failed);
   const failedPurchase = seedHandoffPurchase(failed, { accountId: accountOf(failed, failedUser), wallet: failedUser.wallet.address });
-  assertPassiveAsOff(failed.app.services.purchases, failedPurchase, 'startup failed');
-  await assert.rejects(failed.app.services.purchases.prepare(prepareArgs(failed, failedUser)), refusedWith('tp1_connection_unverified'), 'startup failed: prepare');
+  const checkFailed = observeFailed();
+  assertPassiveAsOff(failed.app.services.purchases, failedPurchase, 'startup failed', checkFailed);
+  await assert.rejects(failed.app.services.purchases.prepare(prepareArgs(failed, failedUser)), clientRefusal('tp1_connection_unverified'), 'startup failed: prepare');
+  checkFailed(0);
   for (const name of ACTIONS) {
-    await assert.rejects(failed.app.services.purchases[name]({ operationId: failedPurchase.id, token: failedPurchase.token }), refusedWith('tp1_connection_unverified'), `startup failed: ${name}`);
+    await assert.rejects(failed.app.services.purchases[name]({ operationId: failedPurchase.id, token: failedPurchase.token }), clientRefusal('tp1_connection_unverified'), `startup failed: ${name}`);
+    checkFailed(0);
   }
 
-  const { h } = await switchOnHarness(t);
+  const { h, node, observe } = await switchOnHarness(t);
   const { purchases } = h.app.services;
   const user = await linkedUser(h);
   const proven = seedHandoffPurchase(h, { accountId: accountOf(h, user), wallet: user.wallet.address, key: 'proven' });
   const unproven = seedHandoffPurchase(h, { accountId: accountOf(h, user), wallet: `0x${'cd'.repeat(32)}`, key: 'unproven' });
-  assertPassiveAsOff(purchases, proven, 'bound');
-  await assert.rejects(purchases.prepare({ ...prepareArgs(h, user), accountId: 'acct_without_wallets' }), refusedWith('not_found'), 'no proven session: prepare');
-  await assert.rejects(purchases.prepare(prepareArgs(h, user)), HELD, 'proven session: prepare');
+  const check = observe();
+  assertPassiveAsOff(purchases, proven, 'bound', check);
+  await assert.rejects(purchases.prepare({ ...prepareArgs(h, user), accountId: 'acct_without_wallets' }), clientRefusal('not_found'), 'no proven session: prepare');
+  check(0);
+  await assert.rejects(purchases.prepare(prepareArgs(h, user)), clientRefusal('dacs_protocol_unavailable'), 'proven session: prepare');
+  check(2);
+  assert.equal(node.reads.length, 3);
   for (const name of ACTIONS) {
-    await assert.rejects(purchases[name]({ operationId: unproven.id, token: unproven.token }), refusedWith('not_found'), `no proven session: ${name}`);
-    await assert.rejects(purchases[name]({ operationId: proven.id, token: proven.token }), HELD, `proven session: ${name}`);
+    await assert.rejects(purchases[name]({ operationId: unproven.id, token: unproven.token }), clientRefusal('not_found'), `no proven session: ${name}`);
+    check(0);
+    await assert.rejects(purchases[name]({ operationId: proven.id, token: proven.token }), clientRefusal(sessionRefusals[name]), `proven session: ${name}`);
+    check(1);
   }
 
   h.app.db.prepare('DELETE FROM wallets WHERE address = ?').run(user.wallet.address);
-  for (const name of ACTIONS) await assert.rejects(purchases[name]({ operationId: proven.id, token: proven.token }), refusedWith('not_found'), `unlinked: ${name}`);
-  assertPassiveAsOff(purchases, proven, 'unlinked');
+  const unlinked = observe();
+  for (const name of ACTIONS) {
+    await assert.rejects(purchases[name]({ operationId: proven.id, token: proven.token }), clientRefusal('not_found'), `unlinked: ${name}`);
+    unlinked(0);
+  }
+  assertPassiveAsOff(purchases, proven, 'unlinked', unlinked);
 });
 
-test("after buyer session A ends by unlinking its wallet, A's next action refuses not_found before a bind, node read or write, and B's bound session still reaches the client's hold", async (t) => {
-  const { h, node } = await switchOnHarness(t);
+test("after buyer session A ends by unlinking its wallet, A's next action refuses not_found before a bind, node read or write, and B's bound session still reaches the client", async (t) => {
+  const { h, node, observe } = await switchOnHarness(t);
   const [a, b] = [await linkedUser(h), await linkedUser(h)];
   const purchaseOfA = seedHandoffPurchase(h, { accountId: accountOf(h, a), wallet: a.wallet.address, key: 'a' });
-  await assert.rejects(h.app.services.purchases.prepareHandoff({ operationId: purchaseOfA.id, token: purchaseOfA.token }), HELD, 'A\'s session is bound');
-  await assert.rejects(h.app.services.purchases.prepare(prepareArgs(h, b, 'b-1')), HELD, 'B\'s session is bound');
+  const check = observe();
+  await assert.rejects(h.app.services.purchases.prepareHandoff({ operationId: purchaseOfA.id, token: purchaseOfA.token }), clientRefusal('agreement_payment_held'), 'A\'s session is bound');
+  check(2);
+  assert.equal(node.reads.length, 3);
+  await assert.rejects(h.app.services.purchases.prepare(prepareArgs(h, b, 'b-1')), clientRefusal('dacs_protocol_unavailable'), 'B\'s session is bound');
+  check(2);
+  assert.equal(node.reads.length, 5);
   h.app.db.prepare('DELETE FROM wallets WHERE address = ?').run(a.wallet.address);
+  const remaining = observe();
   const reads = node.reads.length;
   const rows = databaseRows(h.app.db);
-  await assert.rejects(h.app.services.purchases.prepareHandoff({ operationId: purchaseOfA.id, token: purchaseOfA.token }), refusedWith('not_found'));
-  await assert.rejects(h.app.services.purchases.prepare(prepareArgs(h, a, 'a-after-end')), refusedWith('not_found'));
+  await assert.rejects(h.app.services.purchases.prepareHandoff({ operationId: purchaseOfA.id, token: purchaseOfA.token }), clientRefusal('not_found'));
+  remaining(0);
+  await assert.rejects(h.app.services.purchases.prepare(prepareArgs(h, a, 'a-after-end')), clientRefusal('not_found'));
+  remaining(0);
   assert.equal(node.reads.length, reads, 'the ended session bound nothing and read nothing');
   assert.equal(h.app.db.prepare('SELECT COUNT(*) AS n FROM agreement_create_events').get().n, 0);
   assert.equal(databaseRows(h.app.db), rows);
-  await assert.rejects(h.app.services.purchases.prepare(prepareArgs(h, b, 'b-2')), HELD, 'B is still served by its own session');
-  assert.equal(node.reads.length, reads, 'B reused its binding');
+  await assert.rejects(h.app.services.purchases.prepare(prepareArgs(h, b, 'b-2')), clientRefusal('dacs_protocol_unavailable'), 'B is still served by its own session');
+  remaining(1);
+  assert.equal(node.reads.length - reads, 1, 'B rechecked authority without binding again');
+  assert.equal(databaseRows(h.app.db), rows);
 });
 
 test('a restart after a buyer session bound and before any effect sends and writes nothing on its own, and the reopened app binds a session again only on the next action', async (t) => {
   const origins = [];
-  const { h, node } = await switchOnHarness(t, { origins });
+  const { h, node, observe } = await switchOnHarness(t, { origins });
   const user = await linkedUser(h);
   const purchase = seedHandoffPurchase(h, { accountId: accountOf(h, user), wallet: user.wallet.address });
-  await assert.rejects(h.app.services.purchases.prepareHandoff({ operationId: purchase.id, token: purchase.token }), HELD);
+  const check = observe();
+  await assert.rejects(h.app.services.purchases.prepareHandoff({ operationId: purchase.id, token: purchase.token }), clientRefusal('agreement_payment_held'));
+  check(2);
+  assert.equal(node.reads.length, 3);
   const rows = databaseRows(h.app.db);
   await h.restart();
+  const reopened = observe();
   const reads = node.reads.length;
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(node.reads.length, reads, 'the restarted app bound no session on its own');
   assert.equal(databaseRows(h.app.db), rows, 'nothing was written on its own');
   assert.deepEqual(origins.filter((origin) => ![NODE_ORIGIN, h.chain.url, h.directory.url].includes(origin)), [], 'no seller request');
-  await assert.rejects(h.app.services.purchases.prepareHandoff({ operationId: purchase.id, token: purchase.token }), HELD);
-  assert.ok(node.reads.length > reads, 'the next action bound a new session');
+  await assert.rejects(h.app.services.purchases.prepareHandoff({ operationId: purchase.id, token: purchase.token }), clientRefusal('agreement_payment_held'));
+  reopened(2);
+  assert.equal(node.reads.length - reads, 2, 'the next action bound a new session and checked authority');
+  assert.equal(databaseRows(h.app.db), rows);
+});
+
+// Without a wallet context the client refuses an Agreement purchase before it counts the unpaid ones, so the limit is
+// asked of the client service the server composed.
+test('the composed client service refuses a second unpaid purchase for the same account and writes nothing', async (t) => {
+  const { services, purchaseClientNamespace } = capturedClient();
+  const { h, node, observe } = await switchOnHarness(t, { appOptions: { purchaseClientNamespace } });
+  const user = await linkedUser(h), service = await openClientService(h, user, services);
+  seedHandoffPurchase(h, { accountId: accountOf(h, user), wallet: user.wallet.address });
+  const args = prepareArgs(h, user, 'second-unpaid');
+  delete args.protocol;
+  const check = observe(), reads = node.reads.length, rows = databaseRows(h.app.db);
+  await assert.rejects(service.prepare(args), clientRefusal('unpaid_purchase_account_limit'));
+  check(1);
+  assert.equal(node.reads.length - reads, 1);
+  assert.equal(databaseRows(h.app.db), rows);
 });
