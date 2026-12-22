@@ -57,9 +57,11 @@ test('dot-only Listing IDs are refused before approval by the tools and the engi
     for(const tool of ['dacs_get_listing','dacs_buy']) {
       const reply=await s.call(tool,coords(v));
       assert.ok(reply.isError);
-      // Only the input check answers without a structured result.
-      assert.equal(reply.structuredContent===undefined,dotOnly,`${tool} ${listingId}`);
-      if(dotOnly) assert.match(reply.content[0].text,/Input validation error[^]*listingId/);
+      // Only the input check of dacs_buy names the field.
+      const refusal=dotOnly&&tool==='dacs_buy' ? {error:'invalid_listing_coordinates',message:'listingId:wrong'}
+        : {error:'buyer_operation_refused'};
+      assert.deepEqual(reply.structuredContent,refusal,`${tool} ${listingId}`);
+      assert.deepEqual(reply.content,[{type:'text',text:JSON.stringify(refusal)}]);
     }
     if(!dotOnly) continue;
     for(const source of [{listing:{get:async()=>v}},{seller:{quote:assert.fail}}]) {

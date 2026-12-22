@@ -3,7 +3,7 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { createApprovalTerminal, withApprovalTerminal } from './approval-terminal.mjs';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
-import { coordinates, registerDiscoveryTools, toolHandler } from './tools-discovery.mjs';
+import { checkedInput, coordinates, registerDiscoveryTools, toolHandler } from './tools-discovery.mjs';
 
 /** The complete set of tools offered by the buyer server. */
 export const TOOL_NAMES = Object.freeze(['dacs_search', 'dacs_get_listing', 'dacs_buy', 'dacs_purchase_status']);
@@ -28,7 +28,7 @@ function coordinateRefusal(error) {
   if (error instanceof MissingCoordinates) {
     return { error: 'listing_coordinates_required', message: 'Missing ' + error.fields.join(', ') };
   }
-  if (error?.message === 'invalid_listing_coordinates' && Array.isArray(error.fields)) {
+  if (['invalid_listing_coordinates', 'invalid_tool_input'].includes(error?.message) && Array.isArray(error.fields)) {
     const safe = new Set(error.fields.filter(problem => problems.has(problem)));
     if (safe.size) return { error: 'invalid_listing_coordinates', message: [...safe].join(', ') };
   }
@@ -47,7 +47,7 @@ export function createBuyerServer(deps) {
     description: 'Rehearse a purchase with separate local approvals for Start and Pay. '
       + 'Supply listingId, version and seller together from dacs_get_listing.',
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
-    inputSchema: coordinates.partial(),
+    inputSchema: checkedInput(coordinates.partial()),
   }, toolHandler(async ({ listingId, version, seller }) => {
     const coords = { listingId, version, seller };
     const missing = fields.filter(name => coords[name] === undefined);
@@ -58,7 +58,7 @@ export function createBuyerServer(deps) {
   server.registerTool('dacs_purchase_status', {
     description: 'Read the status of one purchase without requesting approval or spending.',
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
-    inputSchema: z.object({ purchaseId: z.string().min(1) }).strict('Unexpected status field'),
+    inputSchema: checkedInput(z.object({ purchaseId: z.string().min(1) }).strict('Unexpected status field')),
   }, toolHandler(async ({ purchaseId }) => purchaseSchema.parse(await buyer.status(purchaseId))));
 
   return server;
