@@ -8,13 +8,14 @@ import {isPurchaseOperationId} from '@kynesyslabs/dacs-client';
 import * as journalModule from '../../src/journal.mjs';
 import {test} from 'node:test';
 import {canonicalize, sha256Hex} from '@kynesyslabs/dacs';
-import {
+import * as records from '../../src/approval-records.mjs';
+import {createRealDelegation} from './delegation-fixture.mjs';
+
+const {
   APPROVAL_KINDS, MAX_APPROVAL_SECTION_BYTES, MAX_CREATE_DATA_BYTES, MAX_CREATE_ENTRY_BYTES,
   MAX_REAPPROVAL_ROUNDS, MAX_SIGN_BYTES, approvalBinding, keptRequest, paidContentMatches,
   readKeptRequest, reapprovalBinding, stageOf, validateApprovalSection,
-} from '../../src/approval-records.mjs';
-import * as records from '../../src/approval-records.mjs';
-import {createRealDelegation} from './delegation-fixture.mjs';
+} = records;
 
 const purchaseId = 'pur_ABCDEFGHIJKLMNOP';
 const address = '0x' + 'ab'.repeat(32);
@@ -766,7 +767,7 @@ const renew = binding => s => replaceReapprovalRound(s, {purchaseId, binding});
 const close = (approval, closedRevision) => s => closeSlots(s, {purchaseId, approval, closedRevision});
 const slotOf = (s, slot) => s.useIntents[purchaseId][slot];
 const recordOf = (s, approval) => s.approvals[purchaseId][approval];
-const readSlot = (s, {approval, slot}) => readKeptRequest(s, {purchaseId, approval, kind: slot.split(':')[1]});
+const readSlot = (s, {approval, slot}) => readKeptRequest(sections(s), {purchaseId, approval, kind: slot.split(':')[1]});
 
 function directory(t) {
   const dir = fs.mkdtempSync(join(tmpdir(), 'buyer-'));
@@ -866,6 +867,7 @@ test('open rejects malformed approval sections', async t => {
       const edit = doc => { doc[key] = value; };
       await h.malformed(edit, refusal('purchase_journal_unreadable'));
       await h.raw(edit, refusal('purchase_journal_write_refused'));
+      await h.refuses(() => h.update(s => ({...s, [key]: value})), refusal('purchase_journal_write_refused'));
     }
     for (const name of ['extra', ...forbiddenNames]) await h.malformed(doc => { doc[key][purchaseId][name] = {}; });
   }
