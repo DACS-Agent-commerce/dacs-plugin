@@ -282,6 +282,8 @@ test('a create grant needs the claimed delivery its exact request and a live sta
   assert.equal(w.row().state, 'issued');
   noGrant(w);
   take(() => null);
+  denies(() => transaction(w.db, () => w.api.grantCreate({ operationId, relay: w.mint(), issuer: 'handoff' })));
+  noGrant(w);
   for (const value of [...malformed, ...expired]) rollback(w, () => {
     setExpiry(value);
     denies(() => issue(w, 'create'), expired.slice(-2).includes(value) ? 'refused' : 'expiry_unreadable');
@@ -327,7 +329,9 @@ test('the first signed admission burns the replay key and bars recovery in one t
   c.send(c.bind);
   c.refuse({ ...c.signature, transfer }, 'body_invalid');
   p.refuse({ ...p.bind, phase: 'signature', binding: {} }, 'body_invalid');
+  w.clock.at++;
   p.send(p.signature);
+  assert.equal(p.grant().signed_at, START);
   assert.equal(p.grant().first_signed_phase, 'bind');
   const next = restart(t, w), again = lane(next, p.relay);
   again.refuse(again.bind, 'refused', header);
@@ -448,6 +452,7 @@ test('construction reads the installed ceiling and refuses a missing or differen
   const invalid = (patch, message = 'fee_ceiling_unavailable') =>
     assert.throws(() => createSignedRelayAdmission({ ...ports, db, ...patch }), { name: 'TypeError', message });
   for (const value of ['50000000000', '1', 18, '0', '01', '-1', '1.0', undefined]) invalid({ feeCeilingOs: value });
+  for (const value of ['0', '01', '-1', 18]) invalid({ feeCeilingOs: value, clientNamespace: { PAID_WRITE_FEE_CEILING_OS: value } });
   for (const value of [null, {}, 1, { PAID_WRITE_FEE_CEILING_OS: '1' }]) invalid({ clientNamespace: value });
   for (const key of Object.keys(ports).filter(k => !['feeCeilingOs', 'clientNamespace'].includes(k))) invalid({ [key]: null }, 'signed_relay_input_invalid');
   for (const key of ['effectAuthority', 'events']) invalid({ delivery: { ...ports.delivery, [key]: null } }, 'signed_relay_input_invalid');
@@ -467,6 +472,11 @@ test('two grants minted for one lane admit only the first to sign', async t => {
       assert.equal(b.auth().length, 0);
       assert.equal(b.grant().lane_stage, 'unsigned');
       denies(b.callback(result));
+      rollback(w, () => {
+        w.run("UPDATE signed_relay_grants SET confirmed_hash=? WHERE capability_hash=?", p.tx.hash, b.access.capabilityHash);
+        w.run("UPDATE signed_relay_auth SET capability_hash=? WHERE request_hash=?", b.access.capabilityHash, result.requestHash);
+        denies(b.callback(result));
+      });
       assert.throws(() => w.run("UPDATE signed_relay_grants SET lane_stage='signed', first_signed_phase='bind' WHERE capability_hash=?", b.access.capabilityHash), /UNIQUE/);
     }
     loser(p.w);
@@ -540,6 +550,8 @@ test('a failure after the capability mint rolls back the capability and the gran
       const relay = w.mint();
       if (!before && kind === 'pay') w.api.grantPayment({ operationId, relay });
       if (!before && kind === 'create') w.api.grantCreate({ operationId, relay, issuer: 'claim' });
+      assert.ok(w.one('SELECT 1 FROM relay_capabilities WHERE capability_hash=?', relay.capabilityHash));
+      assert.equal(Boolean(w.grant(relay)), !before);
       throw Error('interrupted');
     };
     const take = await startDelivery(w);
