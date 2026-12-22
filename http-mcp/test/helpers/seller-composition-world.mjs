@@ -7,8 +7,7 @@
 import { registerHooks } from 'node:module';
 import { join } from 'node:path';
 
-const STATE = Symbol.for('TEST-seller-composition');
-const state = "globalThis[Symbol.for('TEST-seller-composition')]";
+const state = 'globalThis.testSellerComposition';
 const SWITCH_ON = new URL('../../src/sdk/switch-on.mjs', import.meta.url).href;
 // The client's name for a wallet handoff of the Agreement anchor create embedded in its session.
 const EMBEDDED_CREATE = 'embedded-storage-anchor-create';
@@ -110,7 +109,7 @@ export function gateway() {
 export async function sellerComposition(t) {
   const world = { clock: START, stop: false, local: null, sale: null, policy: null, resolve: null, answer: null, atEntry: null, connecting: null, nonce: 0, silent: false,
     trace: [], queries: [], entries: [], lookups: [], sends: [], factory: { calls: [], protocols: [], fault: null }, forbidden: [], transfers: new Map() };
-  globalThis[STATE] = world;
+  globalThis.testSellerComposition = world;
   const now = () => world.clock, stopped = () => world.stop;
   const closers = [];
   const tell = (event) => { if (!world.silent) world.trace.push(event); };
