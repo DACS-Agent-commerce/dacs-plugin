@@ -10,6 +10,29 @@
     "test": "node --test --test-concurrency=1 test/buyer/*.test.mjs"
   },
   "dependencies": {
-    "@kynesyslabs/dacs": "0.1.0-alpha.0"
+    "@kynesyslabs/dacs": "0.1.0-alpha.1",
+    "@kynesyslabs/dacs-client": "0.1.0-alpha.1",
+    "@kynesyslabs/dacs-node": "0.1.0-alpha.1"
+  },
+  "files": [
+    "src/activation.mjs",
+    "src/adapters.mjs",
+    "src/admission.mjs",
+    "src/chain-reader.mjs",
+    "src/directory.mjs",
+    "src/fees.mjs",
+    "src/guards.mjs",
+    "src/journal.mjs",
+    "src/listing-evidence.mjs",
+    "src/listing.mjs",
+    "src/page.mjs",
+    "src/payee.mjs",
+    "src/protocol-contract.mjs",
+    "src/runtime.mjs",
+    "src/wallet-seam.mjs",
+    "src/wallet.mjs"
+  ],
+  "overrides": {
+    "avsc": "5.4.7"
   }
 }
