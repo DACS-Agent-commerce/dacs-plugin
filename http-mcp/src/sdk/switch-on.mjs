@@ -16,9 +16,9 @@
 // its wallet's, which the wallet-link challenge proved; a wallet named in a request
 // only selects among the account's own linked wallets. A call for a wallet its
 // account no longer owns, or by an expired handoff link, answers not_found before
-// any session. The paid purchase path is held (./purchase-hold.mjs): everything
-// that would build a buyer session, and the delivery of a saved Agreement CREATE,
-// refuses before one is built. An action on a purchase outside the Agreement mode
+// any session. The paid purchase path is held (./purchase-hold.mjs): every purchase
+// action, and the delivery of a saved Agreement CREATE, refuses before a buyer
+// session is built. An action on a purchase outside the Agreement mode
 // is refused with or without that hold. Both session factories take the same
 // synchronous KILL stop, the installed client's paid-write fee ceiling and the
 // fee-capable chain reader. The server holds no buyer key and opens no wallet
@@ -259,7 +259,8 @@ function buyerResolver({ ops, accounts, now }) {
 
 // Only snapshots returned by this facade carry access to evidence and plan state.
 // Re-read the stored row for a plan check: a diagnostic snapshot omits private state.
-// The lane read and the page's recheck need a buyer session, so both wait for the hold.
+// Neither reader waits for the hold. The lane read opens a buyer session and only reads through it. The page's recheck
+// can continue a signed Agreement in a buyer session, so under the hold it gets the passive reader and opens none.
 function createPassiveReaders({ ops, accounts, now, open, settled, buildReader, tokens, off }) {
   let reader;
   function requireReader(name) {
@@ -304,7 +305,6 @@ function createPassiveReaders({ ops, accounts, now, open, settled, buildReader, 
     async nativePaymentLaneRead({ operationId, token, key }) {
       const operation = byLink(operationId, token);
       requireReader('nativePaymentLaneRead');
-      assertPurchasePathOpen();
       const service = await open(operation.accountId, operation.terms.buyer.wallet);
       byLink(operationId, token);
       return sessionMember('nativePaymentLaneRead', service).nativePaymentLaneRead({ operationId, token, key });
@@ -334,8 +334,7 @@ function createPassiveReaders({ ops, accounts, now, open, settled, buildReader, 
       const token = ops.handoffTokenFor(operationId);
       const request = { accountId, operationId, token, txHash };
       // Only the page may attach a result. A normal service can continue a signed Agreement.
-      if (attachOnly === true) {
-        assertPurchasePathOpen();
+      if (attachOnly === true && !purchasePathHeld()) {
         const session = await open(accountId, wallet);
         admit();
         service = sessionMember('verifyDeal', session);

@@ -277,7 +277,7 @@ test('portalOperation returns the stored purchase synchronously, with its retain
   assert.equal(node.reads.length, reads);
   assert.equal(purchases.status(accountId, operationId).operation.status, 'expired');
   assert.equal(databaseRows(h.app.db), before);
-  await assert.rejects(purchases.issueApprovalChallenge({ operationId, token, address: wallet }), { code: 'invalid_state' });
+  await assert.rejects(purchases.issueApprovalChallenge({ operationId, token, address: wallet }), { code: 'agreement_payment_held' });
 });
 
 test('portalOperation and the lane read answer not_found before any session for a wrong, short or missing token, an unknown id, another kind of operation, a noncanonical, missing or passed expiry on either clock, and a wrong or unlinked wallet', async t => {
@@ -392,8 +392,10 @@ test('the portal view, get_purchase_status and verify_deal answer through the sh
     assert.equal((await portal('view')).body.id, operationId);
     assert.equal((await raw('get_purchase_status')).structuredContent.operationId, operationId);
     assert.equal((await raw('verify_deal')).structuredContent.operationId, operationId);
-    assert.deepEqual(calls.map(c => c.args), [[operationId, token], [accountId, operationId, token],
-      [{ accountId, operationId, token, txHash: undefined }]]);
+    // Both tools also read the Agreement's progress for their answer.
+    const evidence = ['portalEvidence', [operationId, token]];
+    assert.deepEqual(calls.map(c => [c.name, c.args]), [evidence, ['status', [accountId, operationId, token]], evidence,
+      ['verifyDeal', [{ accountId, operationId, token, txHash: undefined }]], evidence]);
     if (expired) {
       await assert.rejects(purchases.nativePaymentLaneRead(lane), { code: 'dacs_protocol_unavailable' });
       clock.value += 7 * DAY_MS;
@@ -406,7 +408,7 @@ test('the portal view, get_purchase_status and verify_deal answer through the sh
     else assert.equal(status.structuredContent.status, 'awaiting_approval');
     const [order] = (await toolRaw(h, user, 'get_account_status')).structuredContent.purchases;
     assert.deepEqual([order.operationId, order.status, order.amount], [operationId, 'awaiting_approval', '1 DEM']);
-    assert.deepEqual(calls.map(c => c.name), expired ? [] : ['status']);
+    assert.deepEqual(calls.map(c => c.name), expired ? [] : ['status', 'portalEvidence']);
   }
 });
 
@@ -521,9 +523,7 @@ test('verify_deal always reads from the passive service and never starts, approv
       const recorded = order === paid || order === settled;
       const result = await order.raw('verify_deal', recorded ? { txHash } : {});
       assert.ok(!result.isError, result.content[0].text);
-      const expected = [[true, 'verifyDeal']];
-      if (order === signed) expected.push([!warm, 'portalEvidence']);
-      assert.deepEqual(calls.map(c => [c.reader, c.name]), expected);
+      assert.deepEqual(calls.map(c => [c.reader, c.name]), [[true, 'verifyDeal'], [!warm, 'portalEvidence']]);
       const { verification } = await calls[0].result;
       calls.length = 0;
       assert.equal(verification.outcome, 'readback_only');
@@ -553,7 +553,7 @@ test('verify_deal always reads from the passive service and never starts, approv
     if (show) assert.ok(text.endsWith(savePayment + ' ' + linkReminder(order.operation.handoffExpiresAt)));
     assert.ok(!text.includes(order.token));
   }
-  assert.ok(calls.every(c => c.reader && c.name === 'verifyDeal'));
+  assert.ok(calls.every(c => (c.reader && c.name === 'verifyDeal') || c.name === 'portalEvidence'));
   assert.ok(origins.slice(sent).every(origin => origin === NODE_ORIGIN));
   assert.deepEqual(effects, []);
   assert.equal(databaseRows(h.app.db), rows);

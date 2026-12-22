@@ -32,11 +32,29 @@ test('every member of the client\'s purchase service is a passive reader, a purc
     await assert.rejects(purchases[name](name === 'prepare' ? prepareArgs(h, user) : { operationId: purchase.id, token: purchase.token }), HELD, name);
     check(0);
   }
-  // The two passive readers that need a buyer session wait for the hold too.
-  const { operation: { id, accountId }, handoffToken: token } = h.app.services.ops.createIdempotent(purchaseArgs(h, user));
-  await assert.rejects(purchases.nativePaymentLaneRead({ operationId: id, token, key: 'lane' }), HELD, 'nativePaymentLaneRead');
-  await assert.rejects(purchases.verifyDeal({ accountId, operationId: id, attachOnly: true }), HELD, 'the page recheck');
   assert.equal(node.reads.length, reads, 'no buyer session was bound');
+});
+
+test('under the hold the lane read and the page recheck only read: they sign, send, claim and write nothing and ask the seller nothing', async (t) => {
+  const { h, observe } = await acceptingWorld(t);
+  const { purchases, ops } = h.app.services;
+  const user = await linkedUser(h), signatures = t.mock.method(user.wallet, 'signHex').mock;
+  // A purchase with an open Agreement: a recheck in a buyer session would continue it.
+  const { operation: { id, accountId, status }, handoffToken: token } = ops.createIdempotent(purchaseArgs(h, user, { jobId: '01ARZ3NDEKTSV4RRFFQ69G5FAV' }));
+  assert.equal(status, 'agreement_pending');
+  const check = observe();
+  const laneRead = () => assert.rejects(purchases.nativePaymentLaneRead({ operationId: id, token, key: 'lane' }), { code: 'dacs_protocol_unavailable' });
+  const recheck = async () => assert.equal((await purchases.verifyDeal({ accountId, operationId: id, attachOnly: true })).verification.outcome, 'readback_only');
+  await recheck();
+  check(0);
+  await laneRead();
+  check(1);
+  // That one read bound a buyer session. It is open now, and the recheck still leaves it alone.
+  await recheck();
+  await laneRead();
+  check(0);
+  assert.equal(signatures.callCount(), 0);
+  assert.equal(ops.get(accountId, id).status, status);
 });
 
 for (const [kind, protocol, code] of SAVED_PURCHASES) {

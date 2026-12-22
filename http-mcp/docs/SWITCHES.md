@@ -186,17 +186,18 @@ Directory search, accounts, identity reads and identity actions work as usual.
 - The paid purchase path is held: every purchase action answers
   `purchase_path_held` (409 on the portal, the wallet report included) before a
   buyer session is built, the node is read or anything is written. So do the
-  payment lane read and the page's recheck, which need a buyer session, and the
-  challenge, claim and pass routes of a saved Agreement CREATE. The hold is a
-  constant in `src/sdk/purchase-hold.mjs`; no setting opens it.
+  challenge, claim and pass routes of a saved Agreement CREATE. The payment
+  lane read and the page's recheck are not held, because they only read: under
+  the hold the recheck reads the saved purchase without a buyer session. The
+  hold is a constant in `src/sdk/purchase-hold.mjs`; no setting opens it.
 - A purchase needs the Agreement mode (`protocol: "dacs-sr2-wallet-agreement"`),
   which `prepare_purchase` requires. A saved purchase without it answers
   `agreement_mode_required` to every purchase action, with or without the hold.
 - A call for a wallet its account does not own, or by a portal link whose handoff
-  has expired, answers `not_found` before either refusal. Behind the hold, each
-  buyer session (an account and one of its linked wallets) gets its own client
-  purchase objects, bound on its first purchase action, payment lane read or page
-  recheck. A session ends when its wallet is unlinked. The server has no seller
+  has expired, answers `not_found` before either refusal. Each buyer session (an
+  account and one of its linked wallets) gets its own client purchase objects,
+  bound on its first payment lane read or, behind the hold, purchase action or
+  page recheck. A session ends when its wallet is unlinked. The server has no seller
   approval reader, so the client refuses the seller session before contacting the
   seller.
 - With `DACS_INTENT_APPROVAL` on, the Agreement CREATE delivery and its
