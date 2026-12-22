@@ -15,6 +15,9 @@ const ALLOWLIST = [
 // The signer and transmitter both re-read authority and stop at the effect tail.
 // Require their exact imports and keep checking the rest of each adapter.
 const ADAPTER_IMPORTS = new Map([
+  ['http-mcp/public/portal/embedded-wallet/effect-transport.mjs', [
+    "import { ebTransmit } from './effect-boundary.mjs';",
+  ]],
   ['http-mcp/public/portal/embedded-wallet/inner-signer.mjs', [
     "import { ebSign } from './effect-boundary.mjs';",
   ]],
