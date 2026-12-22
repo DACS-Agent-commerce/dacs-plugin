@@ -18,7 +18,7 @@ const refusal = (code) => ({ success: false, data: null, error: { code, message:
 function open({ status = 'payment_handoff', initial = 'approved', evidence = NATIVE, wallet, report, profile = PINNED, ...options }) {
   const view = { evidence: { ...evidence.evidence, next: 'TEST-next' } };
   const h = portalHarness({ status: initial, ...view }, async (path, _body, enrich) => {
-    if (path.endsWith('/handoff')) return { ok: true, data: { ...enrich({ status: 'payment_handoff', ...view }), payload: { content: { nonce: 7 } } } };
+    if (path.endsWith('/handoff')) return { ok: true, data: { ...enrich({ status: 'payment_handoff', ...view }), payload: enrich.payment({ nonce: 7 }) } };
     if (path.endsWith('/report') && report) return report(_body, enrich);
     return { ok: true, data: enrich({ status, ...view }) };
   }, { domain: DOMAIN, ...options });
@@ -127,7 +127,7 @@ for (const auto of [false, true]) {
       if (outcome === 'unsent') assert.deepEqual(h.buttons(), ['Send payment from wallet']);
       if (outcome === 'unread' || outcome === 'empty') assert.deepEqual(h.buttons(), [CHECK]);
       assert.equal(/no record of this payment\. That does not prove/.test(h.log()), outcome === 'empty');
-      assert.deepEqual(shared.keys(), outcome === 'unsent' ? [] : ['dacs:payment:TEST']);
+      assert.deepEqual(shared.notes(), outcome === 'unsent' ? [] : ['dacs:payment:TEST']);
       assert.deepEqual(h.reports(), []);
     }
   });
@@ -186,13 +186,15 @@ for (const auto of [false, true]) {
       assert.deepEqual(h.reports(), [{ token: 'TEST', walletError: `TEST ${code}`, walletErrorCode: code }]);
       assert.match(h.log(), /The operator refused this attempt at its transfer, so it was not sent/);
       assert.doesNotMatch(h.text() + h.log(), /may have been sent|may have sent/);
-      assert.deepEqual(shared.keys(), []);
+      assert.deepEqual(shared.notes(), []);
     }
   });
 }
 
 test('the pinned wallet is not asked when this browser cannot remember the payment', async () => {
-  const blocked = { getItem: () => null, setItem() { throw new Error('TEST quota'); }, removeItem() {} };
+  // Only the payment note is refused: the approval stays readable.
+  const blocked = tabStorage(), { setItem } = blocked;
+  blocked.setItem = (key, value) => { if (key.startsWith('dacs:payment:')) throw new Error('TEST quota'); setItem(key, value); };
   const h = open({ auto: false, shared: blocked, evidence: {}, wallet: () => unknownOutcome });
   await h.start();
   await h.click('Send payment from wallet');
@@ -209,7 +211,7 @@ test('a tab that cannot see the note of another tab yet still does not ask the w
   void first.click('Send payment from wallet');
   await asked.promise;
   await second.click('Send payment from wallet');
-  assert.deepEqual([second.wallet, second.reports(), late.keys()], [[], [], []]);
+  assert.deepEqual([second.wallet, second.reports(), late.notes()], [[], [], []]);
   assert.match(second.log(), /another tab is asking a wallet for it\. The wallet was not asked again\./);
   assert.doesNotMatch(second.log(), /refused this attempt|not sent/);
 });
@@ -219,7 +221,7 @@ test('a tab opened before an earlier payment does not ask any wallet again', asy
   for (const [profile, domain] of [[PINNED, DOMAIN], [unpinned, { mode: 'simulated-fixture', network: 'TEST' }]]) for (const evidence of [NATIVE, {}]) {
     const shared = tabStorage(), stale = open({ auto: false, shared, evidence, profile, domain, wallet: () => refusal('user_rejected') });
     await stale.start();
-    const sent = open({ auto: false, shared, evidence, wallet: () => unknownOutcome });
+    const sent = open({ auto: false, shared, evidence, profile, domain, wallet: () => unknownOutcome });
     await sent.start();
     await sent.click('Send payment from wallet');
     await stale.click('Send payment from wallet');
@@ -233,17 +235,17 @@ test('the pinned wallet is not asked in a browser without locks', async () => {
   const shared = tabStorage(), h = open({ auto: false, shared, locks: null, evidence: {}, wallet: () => unknownOutcome });
   await h.start();
   await h.click('Send payment from wallet');
-  assert.deepEqual([h.wallet, shared.keys()], [[], []]);
+  assert.deepEqual([h.wallet, shared.notes()], [[], []]);
   assert.match(h.log(), /could not record the payment, so the wallet was not asked\. Nothing was sent\./);
 });
 
 test('a wallet without its own records leaves a note only for an unknown outcome', async () => {
   const profile = { profile: 'simulated-loopback', network: 'TEST', evidenceMode: 'simulated-fixture', methods: ['sendTransaction'] };
   for (const [answer, notes] of [[unknownOutcome, ['dacs:payment:TEST']], [refusal('user_rejected'), []], [{ success: true, data: { hash: HASH } }, []]]) {
-    const shared = tabStorage(), h = open({ auto: false, shared, profile, evidence: {}, domain: { mode: 'simulated-fixture', network: 'TEST' }, wallet: () => { assert.deepEqual(shared.keys(), []); return answer; } });
+    const shared = tabStorage(), h = open({ auto: false, shared, profile, evidence: {}, domain: { mode: 'simulated-fixture', network: 'TEST' }, wallet: () => { assert.deepEqual(shared.notes(), []); return answer; } });
     await h.start();
     await h.click('Send payment from wallet');
-    assert.deepEqual(shared.keys(), notes);
+    assert.deepEqual(shared.notes(), notes);
   }
 });
 

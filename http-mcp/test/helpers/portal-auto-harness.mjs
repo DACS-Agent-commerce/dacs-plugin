@@ -6,12 +6,19 @@
 // `token` is the handoff token in the page fragment. `reportView` marks the
 // shell as DACS_SHOWCASE_REPORT_VIEW=1 does. `auto: false` runs the default
 // entry, and `domain` is the network the purchase terms are bound to.
+// `protocol` goes into the terms, and `profile` is what the wallet session
+// answers for its network. A purchase that starts after its approval has that
+// approval saved in `shared`; `approval: false` leaves it out. A /challenge
+// answer without a message gets the client's approval text for the terms, and
+// `enrich.payment()` is the payment that matches them.
 import vm from 'node:vm';
 import {readFileSync} from 'node:fs';
 import {autoAdvancePortalSource} from '../../src/portal/auto-advance-assets.mjs';
 import {createPurchaseAutoAdvance,createPurchaseWalletIdle} from '../../src/portal/purchase-auto-advance.mjs';
+import {approvalMessage,matchingPayment,saveApproval} from './approved-record.mjs';
 import {Node,fakeDocument,fakeClock} from './portal-auto-dom.mjs';
 // portal.js imports these; the harness strips imports, so it supplies them.
+import {approvedPayment,approvedTerms,createApprovedPayments,matchApproved,matchTerms} from '../../public/portal/approved-payment.mjs';
 import {renderShowcaseProgress} from '../../public/portal/showcase-progress.mjs';
 import {createPaymentNotes,neverLeftWallet} from '../../public/portal/payment-notes.mjs';
 // The report renderer runs in the VM, so it builds on this page's document.
@@ -19,7 +26,9 @@ import {PURCHASED_REPORT_SCRIPT} from '../../public/portal/purchased-report.mjs'
 
 export function tabStorage(){
   const items=new Map();
-  return{getItem:k=>items.get(k)??null,setItem:(k,v)=>{items.set(k,String(v));},removeItem:k=>{items.delete(k);},keys:()=>[...items.keys()]};
+  return{getItem:k=>items.get(k)??null,setItem:(k,v)=>{items.set(k,String(v));},removeItem:k=>{items.delete(k);},keys:()=>[...items.keys()],
+    // The payment notes only; the approval record is another key of the same storage.
+    notes:()=>[...items.keys()].filter(k=>k.startsWith('dacs:payment:'))};
 }
 
 // The browser's lock manager, `ifAvailable` requests only: tabs with the same `shared` storage share it.
@@ -37,21 +46,29 @@ export function tabLocks(shared){
   return managers.get(shared);
 }
 
-export function portalHarness(initial,answer,{storage=tabStorage(),shared=tabStorage(),locks=tabLocks(shared),transport=null,token='TEST',reportView=false,auto=true,domain={mode:'simulated-fixture',network:'TEST'}}={}){
+export function portalHarness(initial,answer,{storage=tabStorage(),shared=tabStorage(),locks=tabLocks(shared),transport=null,token='TEST',reportView=false,auto=true,domain={mode:'simulated-fixture',network:'TEST'},protocol,profile,approval=true}={}){
   const document=fakeDocument(),clock=fakeClock(),requests=[],wallet=[];
   if(reportView)document.body.setAttribute('data-showcase-report-view','1');
   const portal=readFileSync(new URL('../../public/portal/portal.js',import.meta.url),'utf8'),source=auto?autoAdvancePortalSource(portal):portal;
   const runnable=source.slice(0,source.indexOf('// ---------------- boot ----------------')).replace(/^import .*;$/gm,'');
-  const terms={buyer:{wallet:'0x'+'1'.repeat(64)},listing:{listingId:'TEST',version:1,contentHash:'x'},seller:{claim:'TEST-seller',payee:'TEST-payee'},price:{amount:'1',amountOs:'1000000000'},domain,network:'TEST',rail:'TEST',approvalExpiresAt:Date.now()+100000};
+  const terms={buyer:{wallet:'0x'+'1'.repeat(64)},listing:{listingId:'TEST',version:1,contentHash:'x'},seller:{claim:'TEST-seller',payee:'0x'+'7'.repeat(64)},price:{amount:'1',amountOs:'1000000000'},
+    domain:domain.mode==='simulated-fixture'?{chainIdentity:null,...domain}:domain,network:domain.network,rail:'demos-native:DEM',...(protocol?{protocol}:{}),approvalExpiresAt:Date.now()+100000};
+  const termsHash='TEST-terms-hash',approved={id:'TEST',terms,termsHash,address:terms.buyer.wallet};
+  if(approval&&['approved','payment_handoff'].includes(initial.status))saveApproval({storage:shared,...approved});
   const layers={transfer:'not-observed',dacsPurchase:'not-evidenced',service:'not-delivered',completedCopies:'not-exchanged',humanAcceptance:'not-recorded'};
-  const enrich=view=>({...view,terms,evidence:{...view.evidence,...(view.status==='settled_verified'?{receipt:{txHash:'TEST-hash',verifiedAt:Date.now()}}:{}),...(view.evidence?.protocol?{protocol:{layers,...view.evidence.protocol}}:{})}});
-  const scripted=async(path,options)=>{requests.push({path,body:JSON.parse(options.body),deadline:options.signal});const response=path.endsWith('/view')?{ok:true,data:enrich(initial)}:await answer(path,JSON.parse(options.body),enrich);return{ok:response.ok,status:response.status??200,json:async()=>{if(response.brokenJson)throw new SyntaxError('TEST truncated result');return response.data;}};};
-  const context=vm.createContext({Node,document,renderShowcaseProgress,createPaymentNotes,neverLeftWallet,navigator:{locks},createPurchaseAutoAdvance:options=>createPurchaseAutoAdvance({...options,...clock}),createPurchaseWalletIdle:options=>createPurchaseWalletIdle({...options,...clock,document}),
+  const enrich=view=>({...view,terms,termsHash,evidence:{...view.evidence,...(view.status==='settled_verified'?{receipt:{txHash:'TEST-hash',verifiedAt:Date.now()}}:{}),...(view.evidence?.protocol?{protocol:{layers,...view.evidence.protocol}}:{})}});
+  enrich.payment=options=>matchingPayment(terms,terms.buyer.wallet,options);
+  const answered=async(path,body)=>{
+    const response=await answer(path,body,enrich);
+    return path.endsWith('/challenge')&&response.data?.challengeId&&response.data.message===undefined?{...response,data:{...response.data,message:approvalMessage(approved)}}:response;
+  };
+  const scripted=async(path,options)=>{requests.push({path,body:JSON.parse(options.body),deadline:options.signal});const response=path.endsWith('/view')?{ok:true,data:enrich(initial)}:await answered(path,JSON.parse(options.body));return{ok:response.ok,status:response.status??200,json:async()=>{if(response.brokenJson)throw new SyntaxError('TEST truncated result');return response.data;}};};
+  const context=vm.createContext({Node,document,renderShowcaseProgress,createPaymentNotes,neverLeftWallet,approvedPayment,approvedTerms,createApprovedPayments,matchApproved,matchTerms,navigator:{locks},createPurchaseAutoAdvance:options=>createPurchaseAutoAdvance({...options,...clock}),createPurchaseWalletIdle:options=>createPurchaseWalletIdle({...options,...clock,document}),
     window:{addEventListener(){}},location:{pathname:'/portal/purchase/TEST',hash:`#t=${token}`},history:{replaceState(){}},sessionStorage:storage,localStorage:shared,URLSearchParams,URL,AbortSignal,Date,setTimeout,clearTimeout,
     fetch:transport??scripted});
   vm.runInContext(PURCHASED_REPORT_SCRIPT,context);
   vm.runInContext(runnable,context);
-  context.fakeProvider={isDacsEmbeddedWallet:true,writeProfile:()=>({profile:'simulated-loopback',network:'TEST',evidenceMode:'simulated-fixture',methods:['sendTransaction']}),request:async req=>{wallet.push(req);return{success:true,data:req.method==='sign'?'TEST-signature':{hash:'a'.repeat(64)}};}};
+  context.fakeProvider={isDacsEmbeddedWallet:true,writeProfile:()=>profile??{profile:'simulated-loopback',network:'TEST',evidenceMode:'simulated-fixture',methods:['sendTransaction']},...(profile?{setRelayAccess(){}}:{}),request:async req=>{wallet.push(req);return{success:true,data:req.method==='sign'?'TEST-signature':{hash:'a'.repeat(64)}};}};
   vm.runInContext("provider=fakeProvider;walletSource='embedded';address='0x'+'1'.repeat(64);",context);
-  return{document,clock,requests,wallet,context,storage,shared,start:(id='TEST')=>vm.runInContext(`purchaseFlow(${JSON.stringify(id)})`,context),destroy:()=>vm.runInContext('purchaseAuto.destroy();purchaseIdle.destroy()',context)};
+  return{document,clock,requests,wallet,context,storage,shared,payment:enrich.payment,start:(id='TEST')=>vm.runInContext(`purchaseFlow(${JSON.stringify(id)})`,context),destroy:()=>vm.runInContext('purchaseAuto.destroy();purchaseIdle.destroy()',context)};
 }

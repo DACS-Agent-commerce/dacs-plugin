@@ -30,3 +30,31 @@ test('the page requires native payment support and a matching testnet domain bef
     });
   }
 });
+
+test('a wallet on another network than the approval is not asked, and the text fits the state', { skip: chromeSkipReason() || false }, async (t) => {
+  const browser = await testBrowser(t);
+  const send = 'Send payment from wallet', approve = 'Approve exact terms';
+  const otherNetwork = { network: 'other' }, otherChain = { chainIdentity: 'c'.repeat(64) };
+  for (const [name, { action = send, status, step, change, noted = false }] of Object.entries({
+    'another network while the handoff is answered': { step: 'handoff', change: otherNetwork },
+    'another chain while the handoff is answered': { step: 'handoff', change: otherChain },
+    'another network while the approval is answered': { action: approve, status: 'awaiting_approval', step: 'approve', change: otherNetwork },
+    'another network while the handoff is answered, after an earlier request': { step: 'handoff', change: otherNetwork, noted: true },
+    'another network before the click': { change: otherNetwork },
+  })) {
+    await t.test(name, async (t) => {
+      const { page, click, requests } = await openPortal(t, browser, { status, changeOnAnswer: step && { step, change } });
+      if (noted) await page.evaluate(() => localStorage.setItem('dacs:payment:example', JSON.stringify({ nonce: 1, txHash: null })));
+      if (!step) await page.evaluate((value) => { window.profileChange = value; }, change);
+      await click(action);
+      const line = page.locator('#log .bad').last();
+      await line.waitFor();
+      const text = await line.innerText();
+      assert.ok(text.includes('The connected wallet cannot be matched to the network of the purchase you approved.'), text);
+      if (noted) assert.doesNotMatch(text, /Nothing/);
+      else assert.match(text, /Nothing was paid, and your wallet was not asked\./);
+      assert.deepEqual(await page.evaluate(() => window.calls), action === approve ? ['sign'] : []);
+      assert.equal(requests.some(({ url }) => url.endsWith('/handoff')), step === 'handoff');
+    });
+  }
+});

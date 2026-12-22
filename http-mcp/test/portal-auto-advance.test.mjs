@@ -68,14 +68,14 @@ test('enabled purchase renderer advances by reads, keeps approval buttons idle, 
 
 test('409 after signing recovers in the shipped action wrapper without repeating the wallet approval',async()=>{
   let checks=0;
-  const h=portalHarness(ready(),async(path,_body,enrich)=>path.endsWith('/challenge')?{ok:true,data:{message:'TEST-message',challengeId:'TEST-challenge'}}:path.endsWith('/approve')?{ok:false,status:409,data:{error:'invalid_state',message:'TEST conflict'}}:{ok:true,data:enrich(++checks===1?{status:'approved'}:ready())});
+  const h=portalHarness(ready(),async(path,_body,enrich)=>path.endsWith('/challenge')?{ok:true,data:{challengeId:'TEST-challenge'}}:path.endsWith('/approve')?{ok:false,status:409,data:{error:'invalid_state',message:'TEST conflict'}}:{ok:true,data:enrich(++checks===1?{status:'approved'}:ready())});
   await h.start();await h.document.getElementById('flow').querySelector('button[data-action]').fire('click');
   assert.equal(h.wallet.length,1);assert.equal(h.wallet[0].method,'sign');assert.doesNotMatch(h.document.getElementById('log').text,/TEST conflict/);
   await h.clock.advance(500);assert.equal(checks,1);assert.equal(h.wallet.length,1);assert.match(h.document.getElementById('flow').text,/Send payment from wallet/);assert.equal(h.clock.timers.size,0);h.destroy();
 });
 
 test('indeterminate wallet send and lost report recheck its hash; no second payment approval is offered',async()=>{
-  const h=portalHarness({status:'approved'},async(path,_body,enrich)=>path.endsWith('/handoff')?{ok:true,data:{...enrich({status:'payment_handoff'}),payload:{TEST:'transaction'}}}:path.endsWith('/report')?Promise.reject(new TypeError('TEST dropped HTTP response')):{ok:true,data:enrich(ready())});
+  const h=portalHarness({status:'approved'},async(path,_body,enrich)=>path.endsWith('/handoff')?{ok:true,data:{...enrich({status:'payment_handoff'}),payload:enrich.payment()}}:path.endsWith('/report')?Promise.reject(new TypeError('TEST dropped HTTP response')):{ok:true,data:enrich(ready())});
   h.context.fakeProvider.request=async req=>{h.wallet.push(req);return{success:false,data:{hash:'a'.repeat(64)},error:{code:'outcome_unknown'}};};
   await h.start();const oldButton=h.document.getElementById('flow').querySelector('button[data-action]');await oldButton.fire('click');assert.equal(oldButton.disabled,true);const before=h.requests.length;await oldButton.fire('click');assert.equal(h.requests.length,before);await h.clock.advance(500);
   await oldButton.fire('click');assert.equal(h.wallet.length,1);assert.equal(h.wallet[0].method,'sendTransaction');assert.equal(h.requests.find(req=>req.path.endsWith('/auto/recheck')).body.txHash,'a'.repeat(64));
@@ -173,7 +173,7 @@ test('synthetic events, hidden activity and delayed unlock callbacks cannot exte
 
 test('the shipped action wrapper drains the outstanding automatic read before a user recheck and the next approval',async()=>{
   let resolve,reads=0;
-  const h=portalHarness(pending(),async(path,_body,enrich)=>path.endsWith('/auto/recheck')&&++reads===1?new Promise(r=>resolve=()=>r({ok:true,data:enrich(ready())})):path.endsWith('/challenge')?{ok:true,data:{message:'TEST-message',challengeId:'TEST-id'}}:{ok:true,data:enrich(ready())});
+  const h=portalHarness(pending(),async(path,_body,enrich)=>path.endsWith('/auto/recheck')&&++reads===1?new Promise(r=>resolve=()=>r({ok:true,data:enrich(ready())})):path.endsWith('/challenge')?{ok:true,data:{challengeId:'TEST-id'}}:{ok:true,data:enrich(ready())});
   await h.start();await h.clock.advance(500);
   const click=h.document.getElementById('flow').querySelector('button[data-action]').fire('click');await flush();
   assert.equal(h.requests.length,2,'only the initial view and recovery read are in flight');assert.equal(h.wallet.length,0);
@@ -216,7 +216,7 @@ test('a signature whose POST was lost is requested once: recovery and a reload o
     const answer=async(path,_body,enrich)=>{
       if(path.endsWith(post))return lost();
       const r=reply(path);
-      return r==='challenge'?{ok:true,data:{message:'TEST-message',challengeId:'TEST-challenge'}}:r?{ok:true,data:{signRequest:r}}:{ok:true,data:enrich(initial)};
+      return r==='challenge'?{ok:true,data:{challengeId:'TEST-challenge'}}:r?{ok:true,data:{signRequest:r}}:{ok:true,data:enrich(initial)};
     };
     const signButton=h=>h.document.getElementById('flow').querySelectorAll('button[data-action]').find(b=>label.test(b.text));
     const storage=tabStorage(),first=portalHarness(initial,answer,{storage});
@@ -277,14 +277,14 @@ test('a tab holding an earlier page\'s shared agreement claim stays readback-onl
 
 test('a recorded signature ends readback-only for that step, and the next step still asks the buyer',async()=>{
   const storage=tabStorage();let recorded=false;
-  const h=portalHarness(ready(),async(path,_body,enrich)=>path.endsWith('/challenge')?{ok:true,data:{message:'TEST-message',challengeId:'TEST-challenge'}}:path.endsWith('/approve')?Promise.reject(new TypeError('TEST lost POST')):{ok:true,data:enrich(recorded?{status:'approved'}:ready())},{storage});
+  const h=portalHarness(ready(),async(path,_body,enrich)=>path.endsWith('/challenge')?{ok:true,data:{challengeId:'TEST-challenge'}}:path.endsWith('/approve')?Promise.reject(new TypeError('TEST lost POST')):{ok:true,data:enrich(recorded?{status:'approved'}:ready())},{storage});
   await h.start();await h.document.getElementById('flow').querySelector('button[data-action]').fire('click');assert.equal(h.wallet.length,1);
   recorded=true;await h.clock.advance([...h.clock.timers.values()][0].ms);
   assert.match(h.document.getElementById('flow').text,/Send payment from wallet/);assert.equal(h.wallet.length,1);h.destroy();
 });
 
 test('a tab that cannot record the wallet request asks nothing',async()=>{
-  const h=portalHarness(ready(),async(path,_body,enrich)=>path.endsWith('/challenge')?{ok:true,data:{message:'TEST-message',challengeId:'TEST-challenge'}}:{ok:true,data:enrich(ready())},{storage:{getItem:()=>null,setItem(){}}});
+  const h=portalHarness(ready(),async(path,_body,enrich)=>path.endsWith('/challenge')?{ok:true,data:{challengeId:'TEST-challenge'}}:{ok:true,data:enrich(ready())},{storage:{getItem:()=>null,setItem(){}}});
   await h.start();await h.document.getElementById('flow').querySelector('button[data-action]').fire('click');
   assert.equal(h.wallet.length,0);assert.match(h.document.getElementById('log').text,/could not record the wallet request/);h.destroy();
 });
@@ -337,7 +337,7 @@ test('in the same page a lost Agreement submission keeps its broker session: the
 });
 
 test('a sent payment whose report is lost is verified by its public hash, without another payment approval',async()=>{
-  const h=portalHarness({status:'approved'},async(path,_body,enrich)=>path.endsWith('/handoff')?{ok:true,data:{...enrich({status:'payment_handoff'}),payload:{TEST:'transaction'}}}:path.endsWith('/report')?Promise.reject(new TypeError('TEST dropped HTTP response')):{ok:true,data:enrich({status:'approved'})});
+  const h=portalHarness({status:'approved'},async(path,_body,enrich)=>path.endsWith('/handoff')?{ok:true,data:{...enrich({status:'payment_handoff'}),payload:enrich.payment()}}:path.endsWith('/report')?Promise.reject(new TypeError('TEST dropped HTTP response')):{ok:true,data:enrich({status:'approved'})});
   await h.start();await h.document.getElementById('flow').querySelector('button[data-action]').fire('click');await h.clock.advance(500);
   assert.equal(h.wallet.length,1);assert.equal(h.requests.find(req=>req.path.endsWith('/auto/recheck')).body.txHash,'a'.repeat(64));
   assert.doesNotMatch(h.document.getElementById('flow').text,/Send payment from wallet/);h.destroy();
@@ -427,7 +427,7 @@ test('a recheck that answers after pagehide renders nothing and makes no fallbac
 
 test('a payment report already under way after pagehide is still sent, but its answer renders nothing',async()=>{
   let sent;
-  const answer=async(path,_body,enrich)=>path.endsWith('/handoff')?{ok:true,data:{...enrich({status:'payment_handoff'}),payload:{TEST:'transaction'}}}:{ok:true,data:enrich({status:'broadcast_reported'})};
+  const answer=async(path,_body,enrich)=>path.endsWith('/handoff')?{ok:true,data:{...enrich({status:'payment_handoff'}),payload:enrich.payment()}}:{ok:true,data:enrich({status:'broadcast_reported'})};
   const h=portalHarness({status:'approved'},answer);
   h.context.fakeProvider.request=req=>{h.wallet.push(req);return new Promise(r=>sent=()=>r({success:true,data:{hash:'a'.repeat(64)}}));};
   await h.start();const before=h.document.getElementById('flow').text;
@@ -438,7 +438,7 @@ test('a payment report already under way after pagehide is still sent, but its a
 });
 
 test('after pagehide a stale approval button does nothing: no challenge request and no wallet request',async()=>{
-  const h=portalHarness(ready(),async(_path,_body,enrich)=>({ok:true,data:{message:'TEST-message',challengeId:'TEST-challenge',...enrich(ready())}}));
+  const h=portalHarness(ready(),async(_path,_body,enrich)=>({ok:true,data:{challengeId:'TEST-challenge',...enrich(ready())}}));
   await h.start();const asked=h.requests.length;h.destroy();
   await h.document.getElementById('flow').querySelector('button[data-action]').fire('click');
   assert.equal(h.requests.length,asked);assert.equal(h.wallet.length,0);
@@ -473,8 +473,8 @@ function holdWallet(h,at){
 
 test('a payment step answered after pagehide asks the wallet nothing and reports no wallet error',async()=>{
   const cases={
-    handoff:{initial:{status:'approved'},answer:(path,enrich,late)=>path.endsWith('/handoff')?late({...enrich({status:'payment_handoff'}),payload:{TEST:'transaction'}}):{ok:true,data:enrich({status:'payment_uncertain'})}},
-    'native approval':{initial:ready(),answer:(path,enrich,late)=>path.endsWith('/challenge')?{ok:true,data:{message:'TEST-message',challengeId:'TEST-challenge'}}:path.endsWith('/approve')?late({...enrich({status:'payment_handoff',evidence:native}),payload:{TEST:'transaction'}}):{ok:true,data:enrich({status:'payment_uncertain'})}},
+    handoff:{initial:{status:'approved'},answer:(path,enrich,late)=>path.endsWith('/handoff')?late({...enrich({status:'payment_handoff'}),payload:enrich.payment()}):{ok:true,data:enrich({status:'payment_uncertain'})}},
+    'native approval':{initial:ready(),answer:(path,enrich,late)=>path.endsWith('/challenge')?{ok:true,data:{challengeId:'TEST-challenge'}}:path.endsWith('/approve')?late({...enrich({status:'payment_handoff',evidence:native}),payload:enrich.payment()}):{ok:true,data:enrich({status:'payment_uncertain'})}},
   };
   for(const [name,{initial,answer}] of Object.entries(cases)){
     let release;
@@ -490,7 +490,7 @@ test('a payment step answered after pagehide asks the wallet nothing and reports
 test('a wallet error is reported whatever its code, before or after pagehide, once the wallet was asked',async()=>{
   for(const late of [false,true]){
     let answerWallet;
-    const h=portalHarness({status:'approved'},async(path,_body,enrich)=>path.endsWith('/handoff')?{ok:true,data:{...enrich({status:'payment_handoff'}),payload:{TEST:'transaction'}}}:{ok:true,data:enrich({status:'payment_failed'})});
+    const h=portalHarness({status:'approved'},async(path,_body,enrich)=>path.endsWith('/handoff')?{ok:true,data:{...enrich({status:'payment_handoff'}),payload:enrich.payment()}}:{ok:true,data:enrich({status:'payment_failed'})});
     h.context.fakeProvider.request=req=>{h.wallet.push(req);return new Promise(r=>answerWallet=()=>r({success:false,error:{code:'page_closed',message:'TEST wallet window closed'}}));};
     await h.start();
     const action=h.document.getElementById('flow').querySelector('button[data-action]').fire('click');await flush();
@@ -505,7 +505,7 @@ test('a wallet error is reported whatever its code, before or after pagehide, on
 
 test('an action waiting for an in-flight read when pagehide comes starts no request and asks no wallet',async()=>{
   let release;
-  const h=portalHarness(ready(),async(path,_body,enrich)=>path.endsWith('/auto/recheck')?new Promise(r=>release=()=>r({ok:true,data:enrich(ready())})):{ok:true,data:{message:'TEST-message',challengeId:'TEST-challenge',...enrich(ready())}});
+  const h=portalHarness(ready(),async(path,_body,enrich)=>path.endsWith('/auto/recheck')?new Promise(r=>release=()=>r({ok:true,data:enrich(ready())})):{ok:true,data:{challengeId:'TEST-challenge',...enrich(ready())}});
   await h.start();
   const read=vm.runInContext('purchaseAuto.check()',h.context);await flush();assert.ok(release);
   const asked=h.requests.length;
@@ -516,7 +516,7 @@ test('an action waiting for an in-flight read when pagehide comes starts no requ
 
 test('a signature that returns after pagehide is not submitted',async()=>{
   const cases={
-    approval:{initial:ready(),at:1,answer:(path,enrich)=>path.endsWith('/challenge')?{ok:true,data:{message:'TEST-message',challengeId:'TEST-challenge'}}:{ok:true,data:enrich({status:'approved'})},after:'/approve'},
+    approval:{initial:ready(),at:1,answer:(path,enrich)=>path.endsWith('/challenge')?{ok:true,data:{challengeId:'TEST-challenge'}}:{ok:true,data:enrich({status:'approved'})},after:'/approve'},
     'bundle anchor':{initial:countersignable,at:2,answer:(path,enrich)=>path.endsWith('/completion/request')?bundleRequest:{ok:true,data:enrich(countersignable)},after:'/completion/countersign'},
     'Agreement presentation':{initial:held,at:1,answer:(path,enrich)=>agreementAnswer(path,enrich),after:'/agreement/plan'},
   };
@@ -554,10 +554,117 @@ test('an Agreement plan answered after pagehide asks the wallet for no further s
   assert.ok(!h.requests.some(r=>r.path.endsWith('/agreement/sign')));
 });
 
+// Each payment is compared with the approved purchase.
+const RECORD = 'dacs:approved:TEST', HASH = 'a'.repeat(64), CHAIN = 'c'.repeat(64);
+const PINNED_SOURCE = { source: 'devnet-agreement-transport/v1', bindingVersion: 1, bindingId: 'TEST-binding', network: 'TEST-devnet', chainIdentity: CHAIN, pinVersion: 1, endpoint: 'TEST-endpoint', transportAuthority: 'TEST-authority' };
+const NETWORKS = {
+  simulated: {},
+  'devnet-agreement': { domain: { mode: 'public-chain-read', network: 'TEST-devnet', chainIdentity: CHAIN }, protocol: { transportBinding: PINNED_SOURCE },
+    profile: { profile: 'devnet-agreement', evidenceMode: 'explicit-pinned-transport-single-node', network: 'TEST-devnet', transportBinding: structuredClone(PINNED_SOURCE), methods: ['sendTransaction'] } },
+};
+const clickAction = (h) => h.document.getElementById('flow').querySelector('button[data-action]').fire('click');
+const methods = (h) => h.wallet.map((request) => request.method);
+const reportBodies = (h) => h.requests.filter((r) => r.path.endsWith('/report')).map((r) => ({ ...r.body }));
+// Answers an approval with a payment that `change` may alter.
+const approving = (change = () => {}) => async (path, _body, enrich) => {
+  if (path.endsWith('/challenge')) return { ok: true, data: { challengeId: 'TEST-challenge' } };
+  if (path.endsWith('/approve')) {
+    const payload = enrich.payment();
+    change(payload.content);
+    return { ok: true, data: { ...enrich({ status: 'payment_handoff' }), payload } };
+  }
+  return { ok: true, data: enrich({ status: 'broadcast_reported', evidence: { reportedTxHash: HASH } }) };
+};
+
+test('a matching payment is sent once and reported, and a different one is not, on the ordinary and the automatic page', async (t) => {
+  for (const auto of [false, true]) for (const [network, options] of Object.entries(NETWORKS)) {
+    await t.test(`${auto ? 'automatic' : 'ordinary'} page, ${network}: a matching payment`, async () => {
+      const h = portalHarness(ready(), approving(), { auto, ...options });
+      await h.start();
+      await clickAction(h);
+      assert.deepEqual(methods(h), ['sign', 'sendTransaction'], h.document.getElementById('log').text);
+      assert.deepEqual(reportBodies(h), [{ token: 'TEST', txHash: HASH }]);
+      // The approval step saves exactly what the shared test helper saves.
+      assert.equal(h.shared.getItem(RECORD), portalHarness({ status: 'approved' }, approving(), { auto, ...options }).shared.getItem(RECORD));
+    });
+    await t.test(`${auto ? 'automatic' : 'ordinary'} page, ${network}: another amount`, async () => {
+      const h = portalHarness(ready(), approving((content) => { content.amount = '5'; }), { auto, ...options });
+      await h.start();
+      await clickAction(h);
+      assert.deepEqual(methods(h), ['sign']);
+      assert.match(h.document.getElementById('log').text, /does not match the purchase you approved \(amount\)\. Nothing was paid/);
+      assert.deepEqual([reportBodies(h), h.shared.notes(), h.storage.getItem('dacs:auto:TEST:payment')], [[], [], null]);
+    });
+  }
+});
+
+test('every sender in the page compares, not only the buttons', async () => {
+  const pinned = { domain: { mode: 'public-chain-read', network: 'TEST', chainIdentity: CHAIN }, profile: { profile: 'testnet-tp1', evidenceMode: 'testnet-tp1-pinned', network: 'TEST', chainIdentity: CHAIN, methods: ['sendTransaction'] } };
+  for (const [name, options, change, refusal] of [
+    ['matching', {}, () => {}, null],
+    ['another recipient', {}, (content) => { content.to = `0x${'9'.repeat(64)}`; }, /\(recipient\)/],
+    ['no approval in this browser', { approval: false }, () => {}, /\(approval record\)/],
+  ]) {
+    const h = portalHarness({ status: 'approved' }, approving(), { auto: false, ...pinned, ...options }), payload = h.payment();
+    change(payload.content);
+    const sent = vm.runInContext('walletSend', h.context)(payload, { effect: { operationId: 'TEST' } });
+    if (refusal) await assert.rejects(sent, refusal, name);
+    else assert.equal(await sent, HASH);
+    assert.equal(h.wallet.length, refusal ? 0 : 1, name);
+    assert.deepEqual(h.shared.notes(), refusal ? [] : ['dacs:payment:TEST'], name);
+  }
+});
+
+test('a payment that this tab already asked for is never called unpaid', async () => {
+  for (const asked of [false, true]) {
+    const h = portalHarness({ status: 'approved' }, async (_path, _body, enrich) => ({ ok: true, data: { ...enrich({ status: 'payment_handoff' }), payload: {} } }));
+    await h.start();
+    if (asked) h.storage.setItem('dacs:auto:TEST:payment', 'asked');
+    await clickAction(h);
+    assert.equal(h.wallet.length, 0);
+    const log = h.document.getElementById('log').text;
+    assert.match(log, asked ? /\(currency\)\. Your wallet was not asked this time\. .*Do not buy it again\./ : /\(currency\)\. Nothing was paid/);
+    if (asked) assert.doesNotMatch(log, /Nothing was paid|prepare/);
+    h.destroy();
+  }
+});
+
+test('a purchase state read that ends after pagehide asks for no handoff', async () => {
+  const h = portalHarness({ status: 'approved' }, async (_path, _body, enrich) => ({ ok: true, data: { ...enrich({ status: 'payment_handoff' }), payload: enrich.payment() } }));
+  await h.start();
+  const shown = h.document.getElementById('flow').text, record = h.shared.getItem(RECORD), { fetch } = h.context;
+  let release;
+  h.context.fetch = async (...request) => { await new Promise((resolve) => { release = resolve; }); return fetch(...request); };
+  const action = clickAction(h);
+  await flush();
+  assert.ok(release, 'the button reads the purchase state first');
+  h.destroy();
+  release();
+  await action;
+  assert.ok(!h.requests.some((r) => r.path.endsWith('/handoff')));
+  assert.equal(h.wallet.length, 0);
+  assert.deepEqual([h.document.getElementById('flow').text, h.document.getElementById('log').text, h.shared.getItem(RECORD)], [shown, '', record]);
+});
+
+test('an approval whose answer was lost is given again after a reload and pays once', async () => {
+  const shared = tabStorage(), good = approving();
+  const first = portalHarness(ready(), async (path, body, enrich) => (path.endsWith('/approve') ? Promise.reject(new TypeError('TEST lost POST')) : good(path, body, enrich)), { auto: false, shared });
+  await first.start();
+  await clickAction(first);
+  assert.deepEqual(methods(first), ['sign']);
+  const record = shared.getItem(RECORD);
+  assert.ok(record, 'saved before the approval was sent');
+  const reloaded = portalHarness(ready(), good, { auto: false, shared });
+  await reloaded.start();
+  await clickAction(reloaded);
+  assert.deepEqual(methods(reloaded), ['sign', 'sendTransaction']);
+  assert.equal(shared.getItem(RECORD), record);
+});
+
 for (const closed of [false, true]) {
   test(`auto-advance claims the approval before signing and submits ${closed ? 'nothing after pagehide' : 'once through the wallet'}`, async () => {
     const h = portalHarness(ready(), async (path, body, enrich) => {
-      if (path.endsWith('/challenge')) return { ok: true, data: { message: 'TEST-message', challengeId: 'TEST-challenge' } };
+      if (path.endsWith('/challenge')) return { ok: true, data: { challengeId: 'TEST-challenge' } };
       return { ok: true, data: enrich({ status: 'approved' }) };
     });
     const claims = [];
