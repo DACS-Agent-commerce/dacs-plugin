@@ -241,11 +241,11 @@ test('purchase: real SDK sign -> confirm -> one broadcast; the server settles on
   buyer.wallet.session.lock();
 });
 
-// The payment the server hands the wallet, for the wallet's next nonce. These tests check the wallet alone, so no
+// The payment the server hands the wallet, for the wallet's next nonce, with exactly the fields the server saves. These tests check the wallet alone, so no
 // purchase is prepared for them.
 const PAYEE = `0x${'71'.repeat(32)}`;
 const paymentFor = (address) => ({ content: { type: 'native', from: address, to: PAYEE, amount: '2000000000', nonce: chain.nonceOf(address) + 1,
-  data: ['native', { nativeOperation: 'send', args: [PAYEE, '2000000000'] }], gcr_edits: [], timestamp: Date.now(), transaction_fee: { network_fee: 0, rpc_fee: 0, additional_fee: 0 } } });
+  data: ['native', { nativeOperation: 'send', args: [PAYEE, '2000000000'] }], timestamp: Date.now(), transaction_fee: { network_fee: 0, rpc_fee: 0, additional_fee: 0, rpc_address: null } } });
 const sendWith = (wallet, ...params) => wallet.session.request({ method: 'sendTransaction', params });
 
 test('payment: rejecting or locking during approval signs and sends nothing', { skip: SDK_BLOCKED }, async () => {
