@@ -329,6 +329,66 @@ test('update called inside another update\'s callback, or from a second handle, 
   assert.deepEqual(Object.keys(h.onDisk().entries).sort(), [a, b, c].sort());
 });
 
+test('a second handle that has read the journal cannot update it inside the first handle\'s update or withLock: its mutator never runs, no record is lost, and the same update commits once the lock is free', async t => {
+  const h = setup(t), second = h.another(); await h.journal.open(); await second.read();
+  const [outer, inner] = [randomUUID(), randomUUID()];
+  let mutatorRuns = 0;
+  const issuePayment = x => { mutatorRuns++; x.entries[inner] = withWrite('payment', 'issued'); x.active = inner; };
+  const attempt = () => second.update(issuePayment).then(() => 'committed', e => e.message);
+  let insideUpdate;
+  const saved = await h.journal.update(async x => { insideUpdate = await attempt(); x.entries[outer] = entry(); });
+  assert.deepEqual([insideUpdate, await h.journal.withLock(attempt)], ['journal_update_not_locked', 'journal_update_not_locked']);
+  assert.equal(mutatorRuns, 0);
+  assert.deepEqual(h.onDisk(), {...EMPTY, revision: 1, entries: {[outer]: entry()}});
+  assert.deepEqual(saved, h.onDisk());
+  await second.read();
+  assert.equal(await attempt(), 'committed');
+  assert.deepEqual(h.onDisk(), {...EMPTY, revision: 2, active: inner, entries: {[outer]: entry(), [inner]: withWrite('payment', 'issued')}});
+});
+
+test('work that outlives its withLock callback no longer holds the lock: its later update and withLock each take the lock themselves', async t => {
+  const h = setup(t); await h.journal.open();
+  const id = randomUUID(); let proceed; const gate = new Promise(resolve => { proceed = resolve; });
+  let late;
+  await h.journal.withLock(() => {
+    late = gate.then(async () => {
+      const lockSeen = [];
+      const saved = await h.journal.update(x => { lockSeen.push(existsSync(h.paths.lock)); x.entries[id] = entry(); });
+      await h.journal.withLock(() => { lockSeen.push(existsSync(h.paths.lock)); });
+      return {revision: saved.revision, lockSeen};
+    });
+  });
+  assert.ok(!existsSync(h.paths.lock), 'the lock is released while that work is still waiting');
+  proceed();
+  assert.deepEqual(await late, {revision: 1, lockSeen: [true, true]});
+  assert.deepEqual(h.onDisk().entries, {[id]: entry()});
+  assert.ok(!existsSync(h.paths.lock));
+});
+
+test('withLock called inside a held lock refuses at once, awaited or not and from either handle: its callback never runs and the outer call finishes', async t => {
+  const h = setup(t), second = h.another(); await h.journal.open();
+  let nestedRuns = 0;
+  const nest = journal => journal.withLock(() => { nestedRuns++; }).then(() => 'ran', e => e.message);
+  const refused = 'journal_update_not_locked';
+  assert.deepEqual(await h.journal.withLock(async () => [await nest(h.journal), await nest(second)]), [refused, refused]);
+  let insideUpdate;
+  assert.equal((await h.journal.update(async () => { insideUpdate = await nest(h.journal); })).revision, 1);
+  assert.equal(insideUpdate, refused);
+  let notAwaited;
+  assert.equal(await h.journal.withLock(() => { notAwaited = nest(h.journal); return 'outer'; }), 'outer');
+  assert.ok(!existsSync(h.paths.lock));
+  assert.equal(await notAwaited, refused);
+  assert.equal(nestedRuns, 0);
+  assert.equal(await nest(h.journal), 'ran', 'the same call runs once the lock is free');
+});
+
+test('open() called inside a held lock finishes under that lock instead of waiting for it', async t => {
+  const h = setup(t);
+  const opened = await h.journal.withLock(async () => [await h.journal.open(), await h.another().open(), existsSync(h.paths.lock)]);
+  assert.deepEqual(opened, [EMPTY, EMPTY, true]);
+  assert.ok(!existsSync(h.paths.lock));
+});
+
 const SECRET_NAMES = ['signingKey', 'privateKey', 'secretKey', 'seed', 'mnemonic', 'token', 'apiKey', 'password'];
 test('table: journal and wallet-entry writes refuse each of signingKey, privateKey, secretKey, seed, mnemonic, token, apiKey and password, in any case and nested, and any key outside the record schema; nothing is written', async t => {
   const h = setup(t), id = randomUUID(), buyer = randomUUID();

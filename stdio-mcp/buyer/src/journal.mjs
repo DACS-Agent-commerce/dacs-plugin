@@ -135,11 +135,12 @@ export async function durableWrite(path, bytes) {
 
 // In-process callers of one lock path wait in this queue; another process is refused by O_EXCL.
 const queues = new Map();
-// The lock paths the current async chain holds, so a nested update refuses instead of waiting on itself.
+// The lock paths the current async chain holds, so a nested update or withLock refuses instead of waiting on itself.
 const heldLocks = new AsyncLocalStorage();
 const holding = lockPath => heldLocks.getStore()?.get(lockPath)?.held === true;
 
 async function withWalletLock(fs, lockPath, fn) {
+  // Only open() comes here from inside a held lock; its callback is synchronous, so it ends before the release.
   if (holding(lockPath)) return fn();
   const previous = queues.get(lockPath) ?? Promise.resolve();
   let release; const mine = new Promise(resolve => { release = resolve; });
@@ -166,7 +167,9 @@ async function withWalletLock(fs, lockPath, fn) {
 }
 
 /**
- * Creates the journal handle for one keystore. Construction touches no file.
+ * Creates the journal handle for one keystore. Construction touches no file. update and withLock take
+ * the wallet lock themselves, so either one called while its caller holds that lock refuses
+ * journal_update_not_locked.
  * Returns { open, read, update, withLock }:
  * - open(): under the wallet lock, creates the journal and its init marker once, or reads them.
  * - read(): the current document.
@@ -265,7 +268,10 @@ export function createPurchaseJournal({keystorePath, fsImpl = nodeFs}) {
     });
   }
   async function withLock(fn) {
-    return withWalletLock(fs, resolvePaths().lock, fn);
+    const p = resolvePaths();
+    // A nested callback that nobody awaits would keep running after the outer call removed the lock.
+    if (holding(p.lock)) throw journalError('journal_update_not_locked');
+    return withWalletLock(fs, p.lock, fn);
   }
   return Object.freeze({open, read, update, withLock});
 }
