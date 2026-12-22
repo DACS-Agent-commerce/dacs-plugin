@@ -29,7 +29,8 @@ const legacy = {
   // constant. Buyer and identity flows keep their existing write holds.
   // Plus pay() throwing, for a handoff refused before signing, the server's explanation of the refusal
   // code (view.refusal.message) in place of the fixed text.
-  'portal.js': '85d87beb8db0de6469364b64d092902919b7395e58297931d561692d9b36f36f',
+  // The pinned testnet transport, payment checks and relay access replace the two broker branches.
+  'portal.js': '18a7913d695cdec8a790c1af4ef01dfe1348d0fa88e8df4cda65dc670b65855d',
   'portal.css': '89a42fa639c0cdd45a5fdd51ec33a4a9fcb218f2017e8528615c263687d3cb49',
 };
 

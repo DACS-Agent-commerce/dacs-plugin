@@ -159,13 +159,16 @@ export function mountEmbeddedWallet(root, { sessionFactory, vaultStore = createM
         return null;
       }
     },
+    setRelayAccess(capability) {
+      live?.session.setRelayAccess(capability);
+    },
     async request(args) {
       const current = live;
       if (!current) return providerError('locked', 'The embedded wallet is locked.');
       const method = args?.method;
       if (typeof method !== 'string' || !method) return providerError('invalid_request', 'method is required');
       try {
-        return await current.session.request({ method, params: args.params });
+        return await current.session.request({ method, params: args.params, ...(Object.hasOwn(args, 'effect') && { effect: args.effect }) });
       } catch {
         return providerError('wallet_error', 'The embedded wallet could not complete this request.');
       }
