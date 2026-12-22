@@ -4,9 +4,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createPublicKey, verify } from 'node:crypto';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { contentHash, canonicalize, demosSignedTransactionProofHash, demosWriteEvidenceToAnchorReceipt, logicalToStorageProgramName } from '@kynesyslabs/dacs';
 import { openDurableWalletJournal } from '@kynesyslabs/dacs-client/wallet/durable-journal';
 import { createEphemeralWallet } from './fixtures/wallet.mjs';
@@ -672,7 +673,16 @@ test('shared atomic lane serializes separate sessions; persistence failures neve
 });
 
 test('repeatable guard witnesses retain controls and catch envelope-hash and node-charge guard removal', async (t) => {
-  const source = readFileSync(new URL('../public/portal/embedded-wallet/sdk-provider.mjs', import.meta.url), 'utf8');
+  const shippedUrl = new URL('../public/portal/embedded-wallet/sdk-provider.mjs', import.meta.url);
+  const source = readFileSync(shippedUrl, 'utf8');
+  const dir = mkdtempSync(join(tmpdir(), 'anchor-witness-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  // The changed copy is a file of its own. Its relative imports name the shipped neighbours.
+  const loadChanged = async (code, text) => {
+    const file = join(dir, `sdk-provider-${code}.mjs`);
+    writeFileSync(file, text.replace(/((?:from |import\())'(\.[^']+)'/g, (_, head, path) => `${head}'${new URL(path, shippedUrl)}'`));
+    return import(pathToFileURL(file).href);
+  };
   const cases = [
     { before: 'await sha256HexOfText(envelope) !== r.envelopeHash', after: 'false',
       change: (w, r) => { r.envelopeHash = op(r).metadata.envelopeHash = 'f'.repeat(64); }, code: 'invalid_params' },
@@ -681,7 +691,7 @@ test('repeatable guard witnesses retain controls and catch envelope-hash and nod
   ];
   for (const witness of cases) await t.test(witness.code, async (s) => {
     assert.ok(source.includes(witness.before));
-    const mutant = await import(`data:text/javascript;base64,${Buffer.from(source.replace(witness.before, witness.after)).toString('base64')}`);
+    const mutant = await loadChanged(witness.code, source.replace(witness.before, witness.after));
     for (const sdk of [shipped, mutant]) {
       const control = await setup(s, { sdk });
       assert.equal((await send(control, control.request())).success, true, 'accepting control retained');

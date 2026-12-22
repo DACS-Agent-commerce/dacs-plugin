@@ -24,18 +24,23 @@
     "src/approval-records.mjs",
     "src/chain-reader.mjs",
     "src/directory.mjs",
+    "src/engine.mjs",
     "src/fees.mjs",
     "src/guards.mjs",
     "src/journal.mjs",
     "src/listing-evidence.mjs",
+    "src/listing-terms.mjs",
     "src/listing.mjs",
+    "src/offline-start.mjs",
     "src/page.mjs",
     "src/payee.mjs",
     "src/protocol-contract.mjs",
+    "src/purchase-record.mjs",
     "src/reservation-lane.mjs",
     "src/runtime.mjs",
     "src/wallet-seam.mjs",
-    "src/wallet.mjs"
+    "src/wallet.mjs",
+    "src/write-fee.mjs"
   ],
   "overrides": {
     "avsc": "5.4.7"
