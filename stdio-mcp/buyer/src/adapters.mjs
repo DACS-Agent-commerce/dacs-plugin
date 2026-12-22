@@ -23,7 +23,7 @@ export function createFixtureSeller(offer, {now = Date.now} = {}) {
   return {async list() { return [structuredClone(current())]; },
     async quote(id) { const value = current(); if (id !== value.listingId) throw Error('unknown_listing'); return structuredClone(value); }};
 }
-const MAX_BYTES = 65_536, MAX_LISTINGS = 100, TIMEOUT_MS = 3000;
+const MAX_BYTES = 65_536, TIMEOUT_MS = 3000;
 /** Return a bounded fixture reader or refuse a non-loopback origin. */
 export function createLoopbackSeller(origin) {
   const url = new URL(origin);
@@ -70,7 +70,7 @@ export function createLoopbackSeller(origin) {
   }
   async function list() {
     const rows = await read('/listings');
-    if (!Array.isArray(rows) || rows.length > MAX_LISTINGS) throw Error('invalid_listings');
+    if (!Array.isArray(rows)) throw Error('invalid_listings');
     return rows;
   }
   return {list, quote};

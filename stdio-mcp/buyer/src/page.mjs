@@ -10,12 +10,12 @@ const short = h => (typeof h === 'string' ? h : '(missing)');
 // Approval 1 (Start) lists one row per authorised write with the hash the wallet
 // seam checks before signing or broadcasting it. Approval 2 (Pay) adds the
 // anchor transaction hash. Every value is data, escaped by the page.
+/** Return the Start or Pay card for the supplied purchase. */
 export function approvalCard(step, purchase) {
   const t = purchase.terms, writes = purchase.intent?.writes ?? [];
   const byKind = kind => writes.find(w => w?.kind === kind) ?? {};
   const rows = [['Approval', step === 1 ? 'Start' : 'Pay'], ['Request', purchase.request],
     ['Listing', `${t.listingId} v${t.version ?? '?'}`], ['Seller', t.seller], ['Payee', t.payee], ['Price', `${t.price.amount} DEM`],
-/** Return the Start or Pay card for the supplied purchase. */
     ['Fee ceiling', `${purchase.feeCeiling} DEM`], ['Network', 'testnet'], ['Cap left', `${purchase.capRemaining} DEM`], ['Mode', purchase.evidenceMode]];
   if (purchase.verification) rows.push(['Listing check', purchase.verification]);
   if (purchase.railResolution) rows.push(['Rail resolution', purchase.railResolution.disposition], ['Rail authority', purchase.railResolution.authorityBasis ?? 'unavailable']);

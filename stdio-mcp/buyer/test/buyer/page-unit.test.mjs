@@ -445,14 +445,14 @@ test('an unreadable approval card returns a bad request without disclosing its l
   await cancel(link);
 });
 
-test('the fixture accepts one hundred listings and refuses a longer list', async t => {
-  let count = 100;
+test('the fixture returns a list of any length within the byte limit and refuses a body that is not a list', async t => {
+  let body = Array(101).fill(fixtureOffer(1000));
   const origin = await listenOnLoopback(t, (_req, res) => {
     res.setHeader('x-dacs-simulation', EVIDENCE_MODE);
-    res.end(JSON.stringify(Array(count).fill(fixtureOffer(1000))));
+    res.end(JSON.stringify(body));
   });
   const seller = createLoopbackSeller(origin);
-  assert.equal((await seller.list()).length, 100);
-  count++;
+  assert.deepEqual(await seller.list(), body);
+  body = {listings: body};
   await assert.rejects(seller.list(), {message: 'invalid_listings'});
 });
