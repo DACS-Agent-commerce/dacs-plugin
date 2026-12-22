@@ -27,7 +27,9 @@ const observations = registerHooks({
       return { ...loaded, source };
     }
     if (url.endsWith('/src/sdk/switch-on.mjs')) {
-      const source = String(loaded.source).replace('return { open, lookup };',
+      const source = String(loaded.source)
+        .replace('const { feeCeilingOs, createPurchaseWalletBridge } = preflight;', `$& ${observe}.stop = stopped;`)
+        .replace('return { open, lookup };',
         `return { open, lookup(...args) { const result = lookup(...args); ${observe}.sessions.push(result?.service); return result; } };`);
       return { ...loaded, source };
     }
@@ -224,7 +226,7 @@ async function duringRead(method, work, change, error) {
   const pending = work();
   try {
     await Promise.race([started.promise, pending.then(answer => assert.fail(JSON.stringify(answer)))]);
-    change();
+    await change();
   } finally { trace.gate = null; resume.resolve(); }
   await refuse(pending);
 }
@@ -252,6 +254,22 @@ test("native relay rechecks capability wallet link operation session and binding
       closedViews(1);
     }
   }
+  // A new session for the same wallet cannot finish a read begun by its predecessor.
+  for (const method of ['rpc', 'binding']) {
+    const w = await seeded(t);
+    w.purchase('other', OTHER_WALLET, 'another');
+    if (method === 'binding') expire(w);
+    const rebind = async () => {
+      unlink(w);
+      await w.bind('other', 'another');
+      w.h.app.services.accounts.linkWallet({ accountId: 'buyer', address: w.fixture.wallet, challengeId: 'again' });
+      await w.bind('first');
+    };
+    await duringRead(method, method === 'rpc' ? w.rpc : w.retained, rebind);
+    assert.equal(w.services.length, 3);
+    closedViews(1);
+    if (method === 'binding') retainedResult(await w.retained(), w.fixture);
+  }
   const w = await seeded(t);
   w.node.reset();
   w.node.mode = 'gated';
@@ -272,10 +290,13 @@ test("native relay readback after expiry or restart uses only retained state and
   closedViews(0);
   retainedResult(await w.retained(), w.fixture);
   const original = w.sdk().owner;
+  const previous = w.sdk().tp1Relay;
   closedViews(1);
   w.node.reads.length = 0;
   await w.h.restart();
   assert.throws(original.currentLocal, { code: 'transport_closed' });
+  assert.equal(previous.currentBinding().current, false);
+  await assert.rejects(previous.nativeTransport.binding(readback(w.fixture)), { code: 'transport_closed' });
   assert.equal(w.h.app.services.clientJournalOpens, 1);
   assert.deepEqual(w.node.reads, [...w.prefix, ...w.prefix]);
   for (let i = 0; i < 2; i++) retainedResult(await w.retained(), w.fixture);
@@ -340,6 +361,11 @@ test("native relay preserves bounded read failures and never returns a retryable
   }
   for (const value of [w.capability, secret, 'fixture-only', 'abcd']) assert.ok(!w.logger.lines.join('').includes(value));
   closedViews(5);
+  w.node.chainIdentity = FIXTURE_CHAIN;
+  const refused = await w.rpc();
+  assert.deepEqual([refused.status, refused.body.error], [409, 'profile_not_admitted']);
+  assert.deepEqual(w.node.reads, w.prefix);
+  closedViews(5);
 });
 
 test("native relay refuses another operation's retained hash for the same linked wallet", async t => {
@@ -367,6 +393,10 @@ test("native relay refuses another operation's retained hash for the same linked
   for (const kind of ['pass', 'result']) { write({ hash: b.stage.hash }, kind); await noRead(b); }
   write(null);
   await noRead(a);
+  const started = structuredClone(a.stage);
+  started.stage = started.record.stage = 'broadcast-started';
+  write(started);
+  retainedResult(await w.retained(), a);
   for (const field of ['contentHash', 'envelopeHash', 'logicalAddress', 'nonce']) {
     const stage = structuredClone(a.stage);
     stage.record.approved[field] = 'different';
@@ -460,13 +490,16 @@ test("native relay reuses the process transport owner and never opens a second k
 
 test("native relay is refused while SDK purchases are off", async t => {
   const before = owners.length;
-  const h = await startHarness({ env: { DACS_EMBEDDED_WALLET_WRITES: 'simulated-loopback' } });
+  const sent = [];
+  const h = await startHarness({ env: { DACS_EMBEDDED_WALLET_WRITES: 'simulated-loopback' },
+    fetchImpl: async url => { sent.push(url); throw new Error('unexpected upstream read'); } });
   t.after(() => h.close());
   assert.equal(h.config.sdkPurchases, 'off');
   for (const path of [RPC_PATH, BINDING_PATH, profilePath]) {
     assert.equal((await fetch(h.origin + path, { method: 'POST' })).status, 404);
   }
   assert.equal(owners.length, before);
+  assert.deepEqual(sent, []);
   const profile = await fetch(h.origin + '/portal/api/embedded-wallet/profile', { method: 'POST' });
   assert.equal((await profile.json()).writes, 'simulated-loopback');
   const w = await world(t);
@@ -516,13 +549,14 @@ async function enabled(t, mode) {
 test("on composition passes one frozen tp1Relay from the keyless signed relay facade", async t => {
   const { sdk, app, inputs, transport, config } = await enabled(t);
   const { tp1Relay, owner, startupResult: { binding } } = sdk;
-  assert.equal(inputs.length, 1);
+  assert.deepEqual(inputs.map(input => Object.keys(input).sort()), [['admission', 'feeCeilingOs', 'journal', 'owner', 'stopped']]);
   const [options] = inputs;
   assert.equal(options.admission.binding, binding);
   assert.equal(options.admission.currentLocal, owner.currentLocal);
   assert.equal(options.owner, owner);
   assert.equal(options.journal, app.services.clientJournal);
   assert.equal(options.stopped(), false);
+  assert.equal(options.stopped, trace.stop);
   assert.equal(options.feeCeilingOs, client.PAID_WRITE_FEE_CEILING_OS);
   assert.ok(Object.isFrozen(tp1Relay));
   assert.deepEqual(Object.keys(tp1Relay).sort(), ['currentBinding', 'nativeTransport']);

@@ -317,7 +317,7 @@ test('the enabled app forwards its pinned public fee reader to both factories', 
   const check = observePurchases(h, node, origins, 14);
   await assert.rejects(h.app.services.purchases.prepare(prepareArgs(h, user, 'fee-reader-1')), (error) => error.code === 'listing_not_transactable' && error.cause === undefined);
   check(3);
-  assert.equal(node.reads.length, 4);
+  assert.deepEqual(node.reads, Array(5).fill('getBlockByNumber'));
   assert.deepEqual([built.service.length, built.protocol.length], [1, 1], 'one buyer-session pair');
   const [[service], [protocol]] = [built.service, built.protocol];
   const chain = h.app.services.chain;

@@ -22,7 +22,7 @@
 import { TP1_APPROVED_IDENTITY_RECORD, bindTp1Profile } from '@kynesyslabs/dacs/wire';
 import * as installedClient from '@kynesyslabs/dacs-client';
 import { OperationError, createAuthorityReader, createListingVerifier } from '@kynesyslabs/dacs-client';
-import { createKeylessAgreementTransport, createNodeAuthorityCapability, createNodeTransportOwner } from '@kynesyslabs/dacs-client/node-wallet';
+import { createKeylessAgreementTransport, createNodeAuthorityCapability, createNodeTransportOwner, isDevnetAgreementTransport } from '@kynesyslabs/dacs-client/node-wallet';
 import { ConfigError } from '../config.mjs';
 import { purchaseStore } from '../store/database.mjs';
 import { claimForAddress } from '../wallet/demos-signature.mjs';
@@ -207,22 +207,19 @@ function createBuyerSessions({ live, build }) {
     const key = JSON.stringify([accountId, wallet]);
     if (!sessions.has(key)) {
       for (const [other, session] of sessions) if (!live(session)) sessions.delete(other);
-      const session = { accountId, wallet };
+      const session = { accountId, wallet, objects: build(wallet) };
       sessions.set(key, session);
-      session.objects = build(wallet).then(({ binding, service }) => {
-        session.binding = binding;
-        session.service = service;
-        return service;
+      session.objects.then(bound => { session.bound = bound; }, () => {
+        if (sessions.get(key) === session) sessions.delete(key);
       });
-      session.objects.catch(() => { if (sessions.get(key) === session) sessions.delete(key); });
     }
-    return sessions.get(key).objects;
+    return (await sessions.get(key).objects).service;
   }
   function lookup(accountId, wallet) {
     const key = JSON.stringify([accountId, wallet]);
     const session = sessions.get(key);
     if (session && !live(session)) sessions.delete(key);
-    else if (session?.binding) return session;
+    else if (session?.bound) return session.bound;
     return null;
   }
   return { open, lookup };
@@ -368,7 +365,7 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
   const { binding } = startupResult;
   const local = binding && owner.currentLocal();
   const admission = binding && { binding, currentLocal: owner.currentLocal };
-  const views = new Set();
+  const closeViews = new Set();
   let signedTransport, closing = false;
   function currentBinding() {
     try {
@@ -386,6 +383,14 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
     } catch { return null; }
   }
 
+  // Include pending constructors in shutdown. The request and shutdown share one close promise.
+  function trackView(pending) {
+    let closed;
+    const dispose = () => closed ??= pending.then(view => view.close(), () => {}).finally(() => closeViews.delete(dispose));
+    closeViews.add(dispose);
+    return dispose;
+  }
+
   // Keep the registered SDK object intact. Its checks and lifetime belong to the queued request.
   function createNativeTransportFor({ journal, delivery }) {
     return async function nativeTransportFor({ accountId, operationId, wallet }, request) {
@@ -393,27 +398,24 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
       const session = lookup(accountId, wallet);
       const readback = phase === 'readback';
       function check() {
+        if (!currentBinding().current) throw new RelayAccessError();
         const access = admit();
+        if (access.operationId !== operationId || access.accountId !== accountId || access.wallet !== wallet) throw new RelayAccessError();
         const operation = ops.get(accountId, operationId);
-        if (!currentBinding().current || access.operationId !== operationId || access.accountId !== accountId || access.wallet !== wallet
-          || operation?.accountId !== accountId || operation.kind !== 'purchase' || operation.terms?.buyer?.wallet !== wallet
-          || accounts.walletOwner(wallet) !== accountId || (!session && !readback)
-          || (session && (lookup(accountId, wallet) !== session || session.binding.localDigest !== binding.localDigest
-            || session.binding.recordDigest !== binding.recordDigest))) throw new RelayAccessError();
+        if (operation?.accountId !== accountId || operation.kind !== 'purchase' || operation.terms?.buyer?.wallet !== wallet) throw new RelayAccessError();
+        if (session) {
+          if (lookup(accountId, wallet) !== session || session.binding.localDigest !== binding.localDigest
+            || session.binding.recordDigest !== binding.recordDigest) throw new RelayAccessError();
+        } else if (!readback || accounts.walletOwner(wallet) !== accountId) throw new RelayAccessError();
       }
       check();
       if (readback && (typeof hash !== 'string' || !/^[0-9a-f]{64}$/.test(hash))) throw new RelayAccessError();
-      let view;
-      try {
-        view = await createKeylessAgreementTransport({ admission, owner, journal, walletAddress: wallet });
-      } catch (error) {
-        check();
-        throw error;
-      }
-      views.add(view);
-      request.close = async () => { if (views.delete(view)) await view.close(); };
+      const pending = createKeylessAgreementTransport({ admission, owner, journal, walletAddress: wallet });
+      request.close = trackView(pending);
       request.check = check;
+      const view = await pending;
       check();
+      if (!isDevnetAgreementTransport(view)) throw new RelayAccessError();
       if (readback) {
         // Only a node-supplied chain id can admit a domain signature. A bare hash needs none.
         let chainId;
@@ -435,7 +437,7 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
 
   async function close() {
     closing = true;
-    await Promise.all([...views].map(view => { views.delete(view); return view.close(); }));
+    await Promise.all([...closeViews].map(dispose => dispose()));
     await signedTransport?.close();
     owner?.close();
   }
