@@ -185,6 +185,40 @@ test('a marker beside a symlinked keystore path, or beside its target, fences th
   }
 });
 
+test('the other server refuses to sign while a purchase start holds the lock file', async (t) => {
+  for (const symlinked of [false, true]) {
+    let opens = 0;
+    const h = await harness({}, { openWallet: async () => (opens++, h.wallet) });
+    t.after(() => rmSync(h.config.stateDir, { recursive: true, force: true }));
+    const real = join(h.config.stateDir, 'real.keystore.json');
+    writeFileSync(real, 'synthetic placeholder');
+    h.config.keystorePath = symlinked ? join(h.config.stateDir, 'link.keystore.json') : real;
+    if (symlinked) symlinkSync(real, h.config.keystorePath);
+    const prepare = () => h.call('demos_tx_prepare', { to: ADDR_B, amount_dem: '1' });
+    const lock = `${real}.purchase-lock`, marker = `${real}.purchase-only`;
+    const starting = `purchase-only wallet: a purchase server is starting or stopped while it held ${lock}; legacy signing is disabled`;
+
+    writeFileSync(lock, '');
+    assert.equal(writeBlocker(h.config), starting);
+    const locked = await prepare();
+    assert.equal(locked.isError, true);
+    assert.ok(locked.text.includes(starting), locked.text);
+
+    writeFileSync(marker, '');
+    const fenced = await prepare();
+    assert.equal(fenced.isError, true);
+    assert.match(fenced.text, FENCED);
+    assert.doesNotMatch(fenced.text, /starting or stopped/);
+    for (const file of [`${real}.purchase-initialized`, `${real}.purchases.json`]) assert.ok(fenced.text.includes(file), fenced.text);
+    assert.deepEqual([opens, h.wallet.prepares], [0, 0]);
+
+    rmSync(lock);
+    rmSync(marker);
+    assert.equal((await prepare()).isError, false);
+    assert.equal(opens, 1);
+  }
+});
+
 test('a marker that is a symlink to a missing target still blocks a prepared transfer before signing', async () => {
   const h = await harness();
   const key = join(h.config.stateDir, 'wallet.keystore.json');

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { loadConfig } from '../../../dist/config.js';
@@ -178,7 +178,7 @@ test('keystore runtime awaits wallet actions only after admission succeeds', asy
   const initial = h.calls(admission.admit, 'return')[0];
   assert.equal(initial.value, true);
   assert.ok(h.events.indexOf(initial) < h.events.indexOf(wallet));
-  assert.deepEqual(wallet.keys.sort(), ['admitTestnet', 'bindTestnet', 'config', 'fences']);
+  assert.deepEqual(wallet.keys.sort(), ['admitTestnet', 'bindTestnet', 'config', 'fences', 'stateDir']);
   assert.equal(wallet.fences, admission.fences);
   assert.equal(fences, admission.fences);
   assert.deepEqual(Object.keys(fences).sort(), ['beforeBroadcast', 'beforeSignature', 'recheck', 'recover']);
@@ -199,8 +199,19 @@ test('keystore runtime awaits wallet actions only after admission succeeds', asy
   assert.equal(actions.then, undefined);
   for (const action of ['start', 'purchase']) await assert.rejects(actions[action](), {message: 'funded_purchase_unavailable'});
   await assert.rejects(actions.checkBudget({}, '0.3'), {message: 'purchase_authority_refused'});
-  await actions.checkBudget({price: {amount: '1'}}, '300000000');
+  await actions.checkBudget({price: {amount: '1'}}, '300000000', 1n);
   assert.deepEqual(actions.calls, []);
+});
+
+test('the keystore runtime gives the wallet its configured state directory, and a relative one is refused', async t => {
+  const h = setup(t), state = join(h.dir, 'state');
+  mkdirSync(state);
+  const {actions, config} = await h.run({DEMOS_STATE_DIR: state});
+  assert.equal(config.stateDir, state);
+  assert.equal(actions.guards.stopCheck(), false);
+  writeFileSync(join(state, 'STOP'), '');
+  assert.equal(actions.guards.stopCheck(), true);
+  await assert.rejects(h.run({DEMOS_STATE_DIR: 'state'}), {code: 'wallet_state_dir_required'});
 });
 
 test('the runtime and read-only chain share one admission and endpoint', async t => {
@@ -260,7 +271,7 @@ test('a refused journal open is never retried and a restart checks the lock agai
     assert.equal(h.calls(createKeystoreWalletActions).length, attempt);
     assert.equal(h.calls(createKeystoreWalletActions, 'return').length, 0);
     assert.equal(readFileSync(lock, 'utf8'), '');
-    assert.deepEqual(readdirSync(h.dir).sort(), ['buyer.keystore', 'buyer.keystore.purchase-lock', 'buyer.keystore.purchase-only']);
+    assert.deepEqual(readdirSync(h.dir).sort(), ['buyer.keystore', 'buyer.keystore.purchase-lock']);
   }
 });
 

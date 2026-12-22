@@ -8,9 +8,9 @@
  * Each reservation tracks its own parts and charged day. A purchase stage can
  * move to a later day while open. Closing it keeps any actual spend charged.
  */
-import { mkdirSync, readFileSync, renameSync, writeFileSync, existsSync, openSync, closeSync, unlinkSync } from 'node:fs';
+import { mkdirSync, readFileSync, renameSync, writeFileSync, existsSync, lstatSync, openSync, closeSync, unlinkSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
-import { basename, dirname, join } from 'node:path';
+import { basename, dirname, isAbsolute, join } from 'node:path';
 import { osToDem } from './amount.js';
 
 /** The parts of one reservation, in OS. Together they are the approved maximum. */
@@ -25,6 +25,7 @@ const DECIMAL = /^[0-9]+$/;
 const UTC_DAY = /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/;
 // Leave room for the submit reminder within the server's 800 UTF-16 code units.
 const LOCK_MESSAGE_LIMIT = 700;
+const LIMIT_MAX_BYTES = 4096;
 
 /** An open reservation as stored: its parts are decimal strings. */
 interface ReservationRecord {
@@ -77,8 +78,8 @@ function isReservationRecord(r: unknown): r is ReservationRecord {
 }
 
 export class SpendCapError extends Error {
-  constructor(message: string, readonly code?: string) {
-    super(message);
+  constructor(message: string, readonly code?: string, options?: ErrorOptions) {
+    super(message, options);
     this.name = 'SpendCapError';
   }
 }
@@ -91,6 +92,19 @@ function refuse(code = 'purchase_reservation_invalid'): never {
   throw new SpendCapError(code.replaceAll('_', ' '), code);
 }
 
+function overBudget(message: string, options?: ErrorOptions): never {
+  throw new SpendCapError(message, 'purchase_budget_cap_exceeded', options);
+}
+
+/** The size of the regular file at `path`, or undefined if nothing is there. Anything else refuses. */
+function fileSize(path: string): number | undefined {
+  let entry;
+  try { entry = lstatSync(path, { throwIfNoEntry: false }); } catch (cause) { overBudget(`${path} cannot be read; purchases are blocked`, { cause }); }
+  if (entry && !entry.isFile()) overBudget(`${path} is not a regular file; purchases are blocked`);
+  return entry?.size;
+}
+
+const isIsoTime = (v: unknown) => typeof v === 'string' && Number.isFinite(Date.parse(v)) && new Date(v).toISOString() === v;
 const nonempty = (id: unknown) => typeof id === 'string' && id !== '';
 const isStage = (stage: unknown): stage is ReservationStage => stage === 'anchor' || stage === 'payment';
 const equalParts = (a: ReservationParts, b: ReservationParts) => PART_KEYS.every(k => a[k] === b[k]);
@@ -166,7 +180,13 @@ function requiredStage(f: LedgerFile, key: string): KeyedReservation {
 
 export class SpendLedger {
   private readonly path: string;
-  constructor(stateDir: string, private readonly configCapOs: bigint, private readonly now: () => Date = () => new Date()) {
+  private readonly onboarding?: SpendLedger;
+  /** Only a purchase wallet passes `onboardingDir`: the absolute directory of the onboarding limit and the other server's ledger. */
+  constructor(stateDir: string, private readonly configCapOs: bigint, private readonly now: () => Date = () => new Date(), onboardingDir?: string) {
+    if (onboardingDir !== undefined) {
+      if (typeof onboardingDir !== 'string' || !isAbsolute(onboardingDir)) refuse();
+      this.onboarding = new SpendLedger(onboardingDir, configCapOs, now);
+    }
     this.path = join(stateDir, 'spend-ledger.json');
     this.limitPath = join(stateDir, 'limits.json');
   }
@@ -265,14 +285,49 @@ export class SpendLedger {
     return r > 0n ? r : 0n;
   }
 
-  /** Throws SpendCapError if spending `os` now would exceed today's cap. */
+  /** Throws SpendCapError if spending `os` now would exceed today's cap. A purchase wallet's `'purchase'` must also pass `checkPurchase`. */
   check(os: bigint, what: string): void {
     if (os < 0n) throw new SpendCapError('negative spend');
     this.checkCap(this.spentToday(), os, what);
+    if (this.onboarding && what === 'purchase') this.checkPurchase(os, what);
   }
 
-  private checkCap(spent: bigint, os: bigint, what: string): void {
-    const cap = this.capOs;
+  /**
+   * Throws SpendCapError unless `os` more fits today's strictest limit, counting this ledger and the other server's.
+   * The onboarding limit must exist and be well formed. Reads only: an absent ledger counts zero and is not created.
+   */
+  checkPurchase(os: bigint, what: 'purchase'): void {
+    const { onboarding } = this;
+    if (!onboarding || typeof os !== 'bigint' || os < 0n || what !== 'purchase') refuse();
+    const day = this.day();
+    const spent = this.spentOn(day) + onboarding.spentOn(day);
+    const limit = onboarding.requiredLimitOs(), cap = this.capOs;
+    if (this.day() !== day) overBudget('the UTC day changed during the budget check; check again');
+    this.checkCap(spent, os, what, limit < cap ? limit : cap);
+  }
+
+  private spentOn(day: string): bigint {
+    return fileSize(this.path) === undefined ? 0n : BigInt(this.read().days[day] ?? '0');
+  }
+
+  /** The limit saved during onboarding. Unlike `userLimitOs`, a missing file refuses and each fault is named. */
+  private requiredLimitOs(): bigint {
+    const path = this.limitPath, size = fileSize(path);
+    const bad = (fault: string, options?: ErrorOptions): never => overBudget(`daily limit file ${path} ${fault}; purchases are blocked`, options);
+    if (size === undefined) return bad('does not exist');
+    if (size > LIMIT_MAX_BYTES) return bad(`is larger than ${LIMIT_MAX_BYTES} bytes`);
+    let text: string, limit: unknown;
+    try { text = readFileSync(path, 'utf8'); } catch (cause) { return bad('cannot be read', { cause }); }
+    try { limit = JSON.parse(text); } catch { return bad('is not valid JSON'); }
+    if (typeof limit !== 'object' || limit === null || Object.keys(limit).length !== 3 || !('version' in limit) || limit.version !== 1 ||
+        !('setAt' in limit) || !isIsoTime(limit.setAt) ||
+        !('dailyCapOs' in limit) || typeof limit.dailyCapOs !== 'string' || !/^(0|[1-9][0-9]*)$/.test(limit.dailyCapOs)) {
+      return bad('is not a version 1 limit');
+    }
+    return BigInt(limit.dailyCapOs);
+  }
+
+  private checkCap(spent: bigint, os: bigint, what: string, cap = this.capOs): void {
     if (spent + os > cap) {
       throw new SpendCapError(
         `${what} needs ${osToDem(os)} DEM but only ${osToDem(cap > spent ? cap - spent : 0n)} DEM of today's ${osToDem(cap)} DEM cap remains (DEMOS_DAILY_CAP_DEM)`,

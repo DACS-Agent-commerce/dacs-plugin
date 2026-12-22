@@ -1,7 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
-import {mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync} from 'node:fs';
+import {existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
@@ -105,4 +105,50 @@ test("The packed buyer reserves both canonical stage keys without the parent pac
     await journal.withLock(o => lane.reserveForPurchase(o, {purchaseId, priceOs: 1n, storageReserveOs: 2n}));
     assert.deepEqual(records.map(r => r.key), ['anchor', 'payment'].map(stage => JSON.stringify([purchaseId, stage])));
   `);
+});
+
+test('the packed buyer holds the wallet, its seam, its lane and every source module they import', () => {
+  const listed = execFileSync('npm', ['pack', '--dry-run', '--json', '--ignore-scripts', '--offline'], {cwd: buyer, encoding: 'utf8', timeout: 30_000});
+  const packed = JSON.parse(listed)[0].files.map(entry => entry.path);
+  function missing(files) {
+    const needed = new Set(['wallet-seam.mjs', 'wallet.mjs', 'reservation-lane.mjs']);
+    for (const name of needed) for (const [, module] of readText('../../src/' + name).matchAll(/from '\.\/([\w-]+\.mjs)'/g)) needed.add(module);
+    for (const name of ['guards.mjs', 'fees.mjs', 'activation.mjs', 'journal.mjs']) assert.ok(needed.has(name), name);
+    return [...needed].filter(name => !files.includes('src/' + name));
+  }
+  assert.deepEqual(missing(packed), []);
+  assert.deepEqual(missing(packed.filter(path => path !== 'src/wallet-seam.mjs')), ['wallet-seam.mjs']);
+});
+
+/** The commands a guide names that CI does not run although the guide says so, or that do not exist in `stdio-mcp`. */
+function unusableCommands(guide, runs) {
+  const stdio = join(buyer, '..'), unusable = [];
+  function exists(command) {
+    const [, folder = '.', call] = /^npm (?:--prefix (\S+) )?(.+)$/.exec(command) ?? [];
+    if (!call) {
+      const files = command.split(' ').slice(1).filter(word => !word.startsWith('-'));
+      return files.length > 0 && files.every(file => existsSync(join(stdio, file)));
+    }
+    if (call === 'ci') return existsSync(join(stdio, folder, 'package-lock.json'));
+    const {scripts} = JSON.parse(readFileSync(join(stdio, folder, 'package.json'), 'utf8'));
+    return Object.hasOwn(scripts, call === 'test' ? call : /^run (\S+)$/.exec(call)?.[1] ?? '');
+  }
+  for (const sentence of guide.split(/(?<=[.:])\s+|\n\n/)) {
+    for (const [, inline, line] of sentence.matchAll(/`((?:npm|node) [^`\n]+)`|^((?:npm|node) .+)$/gm)) {
+      const command = inline ?? line;
+      if (/\bCI runs\b/.test(sentence) ? !runs.includes(command) : !exists(command)) unusable.push(command);
+    }
+  }
+  return unusable;
+}
+
+test('CI runs each command the buyer guide says it runs, and every other command in the guide exists', () => {
+  const folder = new URL('../../../../.github/workflows/', import.meta.url);
+  const runs = readdirSync(folder).flatMap(name => [...readFileSync(new URL(name, folder), 'utf8').matchAll(/^\s*(?:- )?run: (.+)$/gm)].map(match => match[1]));
+  const guide = readText('../../../BUYER.md');
+  assert.match(guide, /\bCI runs\b/);
+  assert.deepEqual(unusableCommands(guide, runs), []);
+  for (const [planted, command] of [['CI runs `npm run test:integration`.', 'npm run test:integration'], ['Run `npm run absent`.', 'npm run absent'],
+    ['Run this:\n\nnode --test buyer/test/absent.test.mjs\n', 'node --test buyer/test/absent.test.mjs'], ['Run `npm --prefix scripts ci`.', 'npm --prefix scripts ci']])
+    assert.deepEqual(unusableCommands(guide + '\n\n' + planted, runs), [command]);
 });

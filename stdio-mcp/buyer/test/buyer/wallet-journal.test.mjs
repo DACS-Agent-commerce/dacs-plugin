@@ -1,5 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
+import {spawnSync} from 'node:child_process';
 import {randomUUID} from 'node:crypto';
 import fs, {existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync} from 'node:fs';
 import {syncBuiltinESMExports} from 'node:module';
@@ -9,11 +10,13 @@ import {setImmediate} from 'node:timers/promises';
 import {createPurchaseJournal, createPurchaseStore} from '../../src/journal.mjs';
 
 import {createKeystoreWalletActions} from '../../src/wallet.mjs';
+import {writeBlocker} from '../../../dist/config.js';
+import {purchase} from './settlement-fixture.mjs';
 
 const terms = {price: {amount: '1'}, payee: '0x' + 'a'.repeat(64)};
 const record = {status: 'agreement_anchored'};
-const entry = () => ({
-  termsHash: 'a'.repeat(64), state: 'started', reservation: randomUUID(), payee: terms.payee,
+const entry = (reservation = randomUUID()) => ({
+  termsHash: 'a'.repeat(64), state: 'started', reservation, payee: terms.payee,
   amountOs: '1000000000', feeCeilingOs: '300000000', agreementAnchor: 'done', payment: 'approved',
 });
 
@@ -27,13 +30,14 @@ function setup(t) {
   const unexpected = name => () => { calls.push(name); throw Error(name); };
   t.after(() => assert.deepEqual(calls, []));
   const open = (keystorePath = key) => createKeystoreWalletActions({
+    stateDir,
     config: {network: 'testnet', writesEnabled: true, stateDir, keystorePath, dailyCapOs: 3_000_000_000n},
     admitTestnet: unexpected('admit'), bindTestnet: unexpected('bind'),
     loadKeystore: unexpected('load'), openWallet: unexpected('open'),
     fences: {beforeSignature: unexpected('sign'), beforeBroadcast: unexpected('send')},
   });
   const file = key + '.purchases.json';
-  return {key, link, file, open, bytes: () => readFileSync(file), journal: () => createPurchaseJournal({keystorePath: key})};
+  return {stateDir, key, link, file, open, bytes: () => readFileSync(file), journal: () => createPurchaseJournal({keystorePath: key})};
 }
 
 /** Records the name of each `node:fs` call that opens or reads `file`, under any path to it, in every module until the test ends. */
@@ -71,18 +75,20 @@ test('a wallet restart after fencing finishes initialization and keeps a missing
 test('a stored purchase entry survives a real reopen', async t => {
   for (const issued of [null, 'payment', 'agreementAnchor']) {
     const {open, journal} = setup(t);
-    const id = randomUUID(), saved = entry(), writer = journal();
+    const id = purchase('stored'), stored = randomUUID(), saved = entry(id), writer = journal();
     if (issued) saved[issued] = 'issued';
     await writer.open();
     await writer.update(doc => { doc.entries[id] = saved; doc.active = issued ? id : null; });
     const first = await open();
-    await first.store.savePurchase(id, record);
+    await first.store.savePurchase(stored, record);
     const second = await open();
-    assert.deepEqual(await second.store.getPurchase(id), record);
+    assert.deepEqual(await second.store.getPurchase(stored), record);
     assert.deepEqual((await journal().open()).entries[id], saved);
-    const check = purchaseId => second.checkBudget(terms, '300000000', 0n, purchaseId);
+    const check = purchaseId => second.checkBudget(terms, '300000000', 1n, purchaseId);
     const invalid = {message: 'purchase_reservation_invalid'};
-    await assert.rejects(check(id), issued ? invalid : {name: 'TypeError', message: 'ledger.checkReservation is not a function'});
+    // The unissued entry is complete, so its check goes on to the daily limit, which nobody has set.
+    await assert.rejects(check(id), issued ? {...invalid, field: issued} : {code: 'purchase_budget_cap_exceeded'});
+    await assert.rejects(check(purchase('absent')), invalid);
     await assert.rejects(check(randomUUID()), invalid);
     await assert.rejects(check('bad-id'), invalid);
   }
@@ -175,4 +181,28 @@ test('every paid action refuses, and neither opening nor calling one loads a key
   assert.equal(wallet.remainingOs(), left);
   wallet.buyerClaim();
   assert.ok(reads.includes('readFileSync'), 'the watch sees the one call that reads the public address');
+});
+
+test('a stop between the journal and the fence keeps both servers from signing', async t => {
+  const {stateDir, key, file, open} = setup(t), lock = key + '.purchase-lock', marker = key + '.purchase-only';
+  const other = () => writeBlocker({keystorePath: key, network: 'testnet', writesEnabled: true, rpcIsKnownTestnet: true, confirmChannels: ['tty']});
+  assert.equal(other(), null);
+  const child = spawnSync(process.execPath, ['--input-type=module', '--eval', `
+    import {createKeystoreWalletActions} from '${new URL('../../src/wallet.mjs', import.meta.url)}';
+    const [, keystorePath, stateDir] = process.argv;
+    await createKeystoreWalletActions({stateDir, admitTestnet: () => true,
+      config: {network: 'testnet', writesEnabled: true, stateDir, keystorePath, dailyCapOs: 1n},
+      settlementEvidence: () => process.kill(process.pid, 'SIGKILL')});
+  `, key, stateDir], {encoding: 'utf8', timeout: 30_000});
+  assert.equal(child.signal, 'SIGKILL', child.stderr);
+  assert.equal(JSON.parse(readFileSync(file)).revision, 0);
+  for (let attempt = 0; attempt < 2; attempt++) {
+    await assert.rejects(open(), {code: 'journal_locked'});
+    assert.equal(other(), `purchase-only wallet: a purchase server is starting or stopped while it held ${lock}; legacy signing is disabled`);
+    assert.equal(existsSync(marker), false);
+  }
+  rmSync(lock);
+  await open();
+  assert.ok(existsSync(marker));
+  assert.match(other(), /^purchase-only wallet: legacy signing is disabled/);
 });
