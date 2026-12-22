@@ -238,16 +238,19 @@ The native relay (`/portal/api/devnet-native-wallet-rpc` and `-binding`) is
 mounted only by a composition root that passes the client's own transport. Each
 call carries a relay capability in the `x-dacs-relay-access` header. The portal's
 approve and handoff answers include one, as `relayAccess: {capability, expiresAt}`,
-whenever they hand the wallet a payment payload. It admits only that purchase's
+whenever they hand the wallet a payment payload. The capability hash stays
+on the server. The capability admits only that purchase's
 wallet until its handoff expires; after that, only lease releases and readbacks.
 Answers: 403 `relay_access_denied`, 409 for a client refusal (including
 `profile_not_admitted`), 413 for a body over 64 KiB, 500 when the outcome is
-unknown. Bind, signature and execute calls are refused 403: no signed bytes pass.
+unknown. Without signed admission, bind, signature, `broadcast` claims and
+execute calls receive 403. The relay forwards no signed bytes.
 
 No shipped composition mounts the native relay. The client's transport for it
 comes only from a node wallet session, which holds the buyer's key, and the
 server holds no buyer key. With `DACS_SDK_PURCHASES` on (see
-[SWITCHES.md](SWITCHES.md)), a purchase action needs a buyer session:
+[SWITCHES.md](SWITCHES.md)), the paid purchase path is held. Behind that hold a
+purchase action needs a buyer session:
 an account and one of its wallets linked by the wallet-link challenge. The
 portal and the Agreement CREATE claim and pass routes mint and revoke relay
 capabilities in one shared store.
@@ -264,7 +267,11 @@ Otherwise the session is refused: every `request` but `connect` answers
 An admitted session (`./tp1-pin.mjs`) reads the unsigned authority route before
 `sign`, message resume and `readNativeTransfer`, again after each approval and right before signing. It
 admits only an answer that equals the record, carries the copy's digest and was
-observed at most 10 s earlier, read within 4,096 bytes and 10 s. Transactions, pay and CREATE resumes, identity writes and proof requests refuse before HTTP.
+observed at most 10 s earlier, read within 4,096 bytes and 10 s. The server's clock
+sets the observation time, so the wallet also admits a time up to 10 s ahead of the
+device's clock. A later one refuses with `tp1_clock_mismatch` and asks the person to
+check the device's date and time. The wallet reuses a reading for at most 10 s
+from its own read. Transactions, pay and CREATE resumes, identity writes and proof requests refuse before HTTP.
 Only local login and link challenges omit `effect`. Consent and fresh authority and stop checks still apply.
 Other messages need `{operationId, approvalRevision, purpose, approval, submit}` plus `approvalRefresh` for purchase approval. Signatures are recorded before `submit`. Unknown outcomes require readback.
 

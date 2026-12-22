@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import { chmodSync, closeSync, existsSync, ftruncateSync, mkdirSync, openSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
+import { candidateArchiveName, checkSdkInput, neededSdkArchiveRecords } from '../../scripts/ci/sdk-input.mjs';
 import { REPO_ROOT, makeTempDir, snapshotTree } from '../lib/gate-fixtures.mjs';
 
 const SCRIPT = path.join(REPO_ROOT, 'scripts', 'ci', 'sdk-input.mjs');
@@ -260,8 +261,15 @@ test('on the real carried manifest-and-lock pairs, http-mcp is published and a s
     const result = runSdkInput(['--prepare', 'stdio']);
     assert.equal(result.status, 0, result.stderr);
     assert.deepEqual(result.report.roots.map(({ root, state }) => [root, state]), [
-      ['.', 'none'], ['http-mcp', 'published'], ['http-mcp/wallet-build', 'published'], ['stdio-mcp', 'published'], ['stdio-mcp/buyer', 'absent'], ['tools/lint', 'none'],
+      ['.', 'none'], ['http-mcp', 'published'], ['http-mcp/wallet-build', 'published'], ['stdio-mcp', 'published'], ['stdio-mcp/buyer', 'published'], ['tools/lint', 'none'],
     ]);
+  });
+
+  await t.test('the real checkout\'s `--prepare stdio` reports `stdio-mcp/buyer` as `published` with `registry-exact-version-with-integrity`; the synthetic absent-buyer case remains `absent`', () => {
+    assert.deepEqual(stateOf(runSdkInput(['--prepare', 'stdio']), 'stdio-mcp/buyer'), { root: 'stdio-mcp/buyer', state: 'published', cause: 'registry-exact-version-with-integrity' });
+    const checkout = makeCheckout();
+    delete checkout.files['stdio-mcp/buyer'];
+    assert.equal(stateOf(runSdkInput(['--prepare', 'stdio'], writeCheckout(checkout)), 'stdio-mcp/buyer').state, 'absent');
   });
 
   await t.test('the http-mcp preparation reports the same root causes and is available', () => {
@@ -555,4 +563,44 @@ test('a candidate archive over the size cap is unverifiable even when its pin ma
     assert.equal(wrong.status, 2);
     assert.equal(stateOf(wrong, 'stdio-mcp').cause, 'candidate-archive-sha512-mismatch');
   });
+});
+
+test('the needed SDK archive records of each preparation are exactly the registry SDK records of the roots it needs, and they are the archives a passing candidate check reads', async () => {
+  const checkout = makeCheckout();
+  for (const root of ['http-mcp', 'http-mcp/wallet-build', 'stdio-mcp']) removeSdkInput(checkout, root);
+  const archiveBytes = new Map();
+  const add = (root, name, version) => {
+    addPublished(checkout, root, name, version);
+    const record = sdkRecord(checkout, root, name);
+    archiveBytes.set(candidateArchiveName({ name, version }), `${root}:${name}`);
+    return { name, version, integrity: record.integrity };
+  };
+  const records = {
+    http: add('http-mcp', `${SDK_SCOPE}/dacs`, '0.2.0'),
+    wallet: add('http-mcp/wallet-build', DEMOSDK, '4.0.15'),
+    stdio: add('stdio-mcp', DEMOSDK, '4.0.16'),
+    buyer: add('stdio-mcp/buyer', `${SDK_SCOPE}/buyer-sdk`, '1.0.0'),
+  };
+  checkout.files['stdio-mcp']['package-lock.json'].packages['node_modules/left-pad'] = { version: '1.3.0', resolved: `${REGISTRY}/left-pad/-/left-pad-1.3.0.tgz`, integrity: integrityOf('left-pad') };
+  const dir = writeCheckout(checkout);
+  const expected = { root: [], 'http-mcp': [records.http, records.wallet], stdio: [records.stdio], buyer: [records.stdio, records.buyer] };
+
+  const archiveNames = {
+    root: [], 'http-mcp': ['kynesyslabs-dacs-0.2.0.tgz', 'kynesyslabs-demosdk-4.0.15.tgz'],
+    stdio: ['kynesyslabs-demosdk-4.0.16.tgz'], buyer: ['kynesyslabs-demosdk-4.0.16.tgz', 'kynesyslabs-buyer-sdk-1.0.0.tgz'],
+  };
+
+  for (const [prepare, wanted] of Object.entries(expected)) {
+    const needed = await neededSdkArchiveRecords({ repo: dir, prepare });
+    assert.deepEqual(needed, wanted, prepare);
+    const names = archiveNames[prepare];
+    assert.deepEqual(needed.map(candidateArchiveName), names, prepare);
+    const stage = (omitted) => {
+      const candidates = makeTempDir('candidates');
+      for (const name of names.filter((archive) => archive !== omitted)) writeFileSync(path.join(candidates, name), archiveBytes.get(name));
+      return candidates;
+    };
+    assert.equal((await checkSdkInput({ prepare, candidateDir: stage(), repo: dir })).exitCode, 0, prepare);
+    for (const name of names) assert.equal((await checkSdkInput({ prepare, candidateDir: stage(name), repo: dir })).exitCode, 2, `${prepare} without ${name}`);
+  }
 });

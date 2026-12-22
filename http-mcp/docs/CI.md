@@ -326,6 +326,28 @@ seller-disposition payment-path case and 57 other `main-defect` entries.
 The baseline is not a list of the failures in this tree, which are far more
 numerous.
 
+### Auditing deferred tests
+
+The runner's `--events test-events.jsonl` writes one line per file with its exit
+code and pass, failure, skip, todo and cancellation counts for each full title.
+CI uploads this file and runs `node scripts/audit-deferred-passes.mjs test-events.jsonl`
+after the test gate passes. Regenerate the file for each run. It carries no SDK identity.
+
+The baseline is the frozen copy in `test/fixtures/deferred-pass-allowlist-frozen.json`
+with the entries in `deferred-pass-revisions.json` applied in order. The working
+allowlist must match that result. The audit rejects extra entries under current
+or retired registry labels listed in `SEGMENT` in the audit script. Each listed
+test still in the registry needs one failure and a recorded exit. Each removal
+needs one pass. No other outcome for that title is allowed in either case.
+
+- A keeps every row, including the browser tests that stay in all states.
+- B removes some delivery or handoff rows. Their file may exit 1 only if a remaining
+  registry failure explains it and all failures and cancellations are still listed.
+- C removes all eight delivery and handoff rows under the same exit rule.
+- D also removes the optional recovery group, when present.
+- E then removes one or more complete groups of client tests, grouped by file.
+  Without a recovery group, E follows C. Recovery and client removals require exit 0.
+
 ### Switch-on tests at the pinned SDK
 
 The switch-on tests (`test/switch-on-*.test.mjs`, `test/composition-sdk.test.mjs`,
@@ -398,12 +420,10 @@ package as `@scope/name@version`. A `.` or `..` segment is refused anywhere in
 - `test/switch-registry-mutants.test.mjs` — a behavior-preserving mutation survives without an anchor freshness false kill — P46 — DACS-Agent-commerce/dacs-plugin#324
 - `test/embedded-wallet-contract.test.mjs` — loopback transactionTransport lifecycle: real bundled SDK sends once, then lock removes authority [loopback-simulated] — P41a2a — DACS-Agent-commerce/dacs-plugin#322
 - `test/portal-delivery-evidence-label.test.mjs` — "Delivered" claims only the verified report, and delivery evidence is shown separately for every server state — P53c2 — DACS-Agent-commerce/dacs-plugin#325
-- `test/overnight-package.test.mjs` — source -> reproducible npm tarball -> clean install -> documented `npx dacs-chatgpt-plugin` cold start, HTTP + MCP, Ctrl-C; bin-shim restart, SIGTERM — P42aa — DACS-Agent-commerce/dacs-plugin#326
 - `test/agreement-create-delivery.test.mjs` — a later CREATE on the same wallet after app retirement still refuses wallet-fenced with the client journal unchanged — P41d4r — DACS-Agent-commerce/dacs-plugin#434
 - `test/agreement-create-delivery.test.mjs` — the wallet-request seam records the delivery and returns outcome_unknown at once, and Agreement submission through the installed client resolves to the queued pending operation and its delivery id while every challenge and claim call is withheld — P41d — DACS-Agent-commerce/dacs-plugin#434
 - `test/agreement-create-delivery.test.mjs` — after submission has resolved, the same delivery is claimed sequentially through the installed client, and a later explicit recheck reconciles it by readback with exactly one delivery — P41d — DACS-Agent-commerce/dacs-plugin#434
 - `test/agreement-create-delivery.test.mjs` — a second buyer on one protocol object is refused by the client — P41d — DACS-Agent-commerce/dacs-plugin#434
-- `test/agreement-create-delivery.test.mjs` — a kill between the client handoff commit and the delivery commit leaves no delivery, reissues no handoff, and the purchase stays read-back-only — P41d — DACS-Agent-commerce/dacs-plugin#434
 - `test/purchase-readback-cache.test.mjs` — config enables purchase reuse only with 1, default off — P46 — DACS-Agent-commerce/dacs-plugin#323
 - `test/mcp-resource-contract.test.mjs` — widget host expects the served GitHub signals resource URI — P46 — DACS-Agent-commerce/dacs-plugin#324
 - `test/purchase-receipt-sdk.test.mjs` — a stored receipt the SDK's readable-receipt check rejects (missing version, writer or evidence; malformed member) exports no anchor state, block or transaction, and an indeterminate receipt exports its preserved receipt hash only and is never shown as the current state — P41c1r — DACS-Agent-commerce/dacs-plugin#322
@@ -412,9 +432,6 @@ package as `@scope/name@version`. A `.` or `..` segment is refused anywhere in
 - `test/agreement-create-evidence.test.mjs` — a submitted wallet result after the accepted CREATE makes the purchase eligible through the admitted client — P41d4r — DACS-Agent-commerce/dacs-plugin#434
 - `test/agreement-create-evidence.test.mjs` — a repeated wallet result after the browser loses its answer changes no count and the admitted client recovers payment eligibility — P41d4r — DACS-Agent-commerce/dacs-plugin#434
 - `test/agreement-create-evidence.test.mjs` — the largest supported Agreement record, with a long schemaUrl and worst-case escaping, fits the journal limit and is retained, the client's finished record for it with its largest admitted anchorReceipt and observation is retained by the same configured journal bound through the real client transition, and a record whose artifact is under 24 KiB but whose envelope is over 64 KiB is retained too — P41d4r — DACS-Agent-commerce/dacs-plugin#434
-- `test/composition-sdk.test.mjs` — after a successful startup binding, an authority reader naming the revision-1 chain makes prepare_purchase reject profile_not_admitted, with the original refusal as its cause and cause code tp1_connection_unverified, and zero seller requests — P41d — DACS-Agent-commerce/dacs-plugin#434
-- `test/composition-sdk.test.mjs` — after a successful startup binding, an authority reader that never answers makes prepare_purchase reject profile_not_admitted with cause code tp1_authority_timeout at 10,000 ms and zero action calls, and a late answer changes nothing — P41d — DACS-Agent-commerce/dacs-plugin#434
-- `test/composition-sdk.test.mjs` — after a successful startup binding, a closed owner connection makes prepare_purchase reject profile_not_admitted with cause code transport_closed and zero seller requests and zero action calls — P41d — DACS-Agent-commerce/dacs-plugin#434
 - `test/start-listing-verified.test.mjs` — with the switch on, the Start response for a verified Listing carries exactly the verified bytes — P41d — DACS-Agent-commerce/dacs-plugin#434
 - `test/portal-auto-assets.test.mjs` — auto-advance config defaults off, rejects typos, and matches its deployment contract entry — P46 — DACS-Agent-commerce/dacs-plugin#323
 - `test/showcase-walkthrough.test.mjs` — switch: default off, strict off/on, env contract and example — P46 — DACS-Agent-commerce/dacs-plugin#323
@@ -451,6 +468,19 @@ it read `src/devnet-demo/seller-write-batch.mjs`, which is not carried; card P30
 restores it as mutant controls on the SDK seller write path. The two mutant
 helpers that were deleted stay deleted: no carried card reads them, and P303a
 writes its own controls on the SDK side.
+
+#### Purchase tests that still fail with the pinned client
+Deferred: `test/agreement-create-delivery.test.mjs` — the wallet-request seam records the delivery and returns outcome_unknown at once, and Agreement submission through the installed client resolves to the queued pending operation and its delivery id while every challenge and claim call is withheld — fails with invalid_state: sign the Agreement first from @kynesyslabs/dacs-client@0.1.0-alpha.1 — owned by the purchase delivery work
+Deferred: `test/agreement-create-delivery.test.mjs` — after submission has resolved, the same delivery is claimed sequentially through the installed client, and a later explicit recheck reconciles it by readback with exactly one delivery — fails with invalid_state: sign the Agreement first from @kynesyslabs/dacs-client@0.1.0-alpha.1 — owned by the purchase delivery work
+Deferred: `test/agreement-create-delivery.test.mjs` — a second buyer on one protocol object is refused by the client — fails with invalid_state: sign the Agreement first from @kynesyslabs/dacs-client@0.1.0-alpha.1 — owned by the purchase delivery work
+Deferred: `test/start-listing-verified.test.mjs` — with the switch on, the Start response for a verified Listing carries exactly the verified bytes — fails with dacs_protocol_unavailable at prepare from @kynesyslabs/dacs-client@0.1.0-alpha.1 — owned by the listing start work
+
+The first three tests never sign the Agreement: their setup holds a purchase with
+no buyer signature, so the client is right to refuse it and the tests need
+correcting. The last test needs a buyer-wallet journal, an Agreement source and a
+Listing verifier, which the server does not supply yet. The `reason` text of these
+four rows in `test/expected-until-card.json` predates this finding; the audit keeps
+it fixed, and `test/fixtures/deferred-pass-revisions.json` records the current cause.
 
 ## Rebuild the baseline after each main merge
 

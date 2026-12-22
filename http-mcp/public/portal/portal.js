@@ -176,13 +176,10 @@ function sameSourceBinding(a,b){
 }
 // The wallet validates the entire testnet announcement, including unexpected
 // fields. A malformed announcement must still select the testnet reader.
+// Only `writes: 'off'` opens a wallet without a transport. A failed read or an
+// answer this page does not recognize throws: an unpinned wallet still signs.
 async function embeddedTransport() {
-  let profile;
-  try {
-    profile = await api('/portal/api/embedded-wallet/profile');
-  } catch {
-    return undefined;
-  }
+  const profile = await api('/portal/api/embedded-wallet/profile');
   if (profile?.writes === 'testnet-tp1') {
     const { writes, ...transport } = profile;
     return transport.profile === writes ? transport : { profile: writes };
@@ -190,14 +187,9 @@ async function embeddedTransport() {
   if (profile?.testnet?.profile === 'held' && typeof profile.testnet.network === 'string' && profile.testnet.network) {
     return { profile: 'testnet-held', network: profile.testnet.network };
   }
-  if (profile?.writes !== 'simulated-loopback' || typeof profile.rpcUrl !== 'string') return undefined;
-  let rpc;
-  try {
-    rpc = new URL(profile.rpcUrl);
-  } catch {
-    return undefined;
-  }
-  if (rpc.origin !== location.origin) return undefined;
+  if (profile?.writes === 'off') return undefined;
+  const rpc = profile?.writes === 'simulated-loopback' && typeof profile.rpcUrl === 'string' ? new URL(profile.rpcUrl) : null;
+  if (rpc?.origin !== location.origin) throw new Error('The server’s embedded wallet settings were not recognized, so no wallet was opened.');
   return {
     profile: 'simulated-loopback',
     rpcUrl: rpc.href,
@@ -224,7 +216,8 @@ async function detectSimulatedProfile() {
 }
 
 async function useEmbeddedWallet() {
-  if (walletSource === 'embedded') return;
+  // Hidden while a wallet is opening or open; shown again after a failure.
+  if ($('embedded-choice').hidden) return;
   walletSource = 'embedded';
   forgetConnection();
   $('embedded-choice').hidden = true;
@@ -242,7 +235,11 @@ async function useEmbeddedWallet() {
     embedded = await openEmbeddedWallet($('embedded-wallet'), { onPublicState: onEmbeddedState, onProviderReady: onEmbeddedProvider, transactionTransport });
     await embedded.ready;
   } catch (error) {
-    walletState('embedded_unavailable', 'The experimental embedded wallet could not be loaded on this page.');
+    // The person may have gone back to the extension while this was loading.
+    if (walletSource === 'embedded') {
+      walletState('embedded_unavailable', 'The experimental embedded wallet could not be loaded on this page.');
+      $('embedded-choice').hidden = false;
+    }
     throw error;
   }
 }
@@ -327,8 +324,10 @@ const UNKNOWN_OUTCOME = {
   payment: (hash) => `Payment outcome unknown: the wallet may have sent transaction ${hash}. It was not retried. Check the purchase status in ChatGPT before doing anything else.`,
 };
 
-async function walletSend(tx, { kind = 'payment' } = {}) {
-  const res = await provider.request({ method: 'sendTransaction', params: [tx] });
+async function walletSend(tx, { kind = 'payment', effect } = {}) {
+  const request = { method: 'sendTransaction', params: [tx] };
+  if (effect && walletSource === 'embedded' && provider.isDacsEmbeddedWallet === true) request.effect = effect;
+  const res = await provider.request(request);
   // The embedded wallet's broadcast may have reached the node: never retried.
   // The hash is shown so the person can give it to verify_deal or re-check.
   if (res?.success === false && res.error?.code === 'outcome_unknown') {
@@ -839,7 +838,7 @@ async function purchaseFlow(id) {
     let txHash = null;
     try {
       if (view.evidence?.protocol?.nativePayment) offlineAgreementBroker?.useNativePaymentLane();
-      txHash = await walletSend(view.payload);
+      txHash = await walletSend(view.payload, { effect: { operationId: id } });
     } catch (error) {
       const reported = await api(`/portal/api/purchase/${id}/report`, { token, walletError: error.message, ...(view.evidence?.protocol?.nativePayment && error.txHash ? { txHash: error.txHash } : {}), ...(view.evidence?.protocol?.nativePayment && error.code ? { walletErrorCode: error.code } : {}) });
       // A native payment's report carries the wallet's code; the server
