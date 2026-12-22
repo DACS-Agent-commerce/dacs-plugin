@@ -12,16 +12,16 @@ import { createEphemeralWallet } from '../fixtures/wallet.mjs';
 import { createAnsweringSeller, payableParts, seedDelegatedPurchase } from './answering-seller.mjs';
 import { deliveryWorld, serveDelivery, signedClaim, composedProtocol, serviceParts, recordWalletCalls, hashOf } from './create-delivery-world.mjs';
 import { claimEvidence, evidenceApp, issueCreate, mountEvidence, signedCreateRecord } from './create-evidence-world.mjs';
-import { openHeldTransport, testClock } from './relay-world.mjs';
+import { bridgeReads, openHeldTransport, testClock } from './relay-world.mjs';
 import { assertSellerRedirected, SELLER_ENDPOINT, serveSeller } from './seller-connection.mjs';
 import { createStorageNode } from './storage-node.mjs';
 
 export const JOB = '1'.repeat(26), SECOND_JOB = '2'.repeat(26);
 
-// The node, the held transport over it and a seller that uses both.
+// The node, the held transport over it and a seller that uses both. `bridgeReads` answers the network identity at block zero.
 async function sellerWorld(t, clock, agreementBytes) {
   const node = createStorageNode(clock);
-  const held = await openHeldTransport({ readNode: node.readNode, feeCeilingOs: '1'.padEnd(30, '0'), clock });
+  const held = await openHeldTransport({ readNode: (url, call) => node.readNode(url, call) ?? bridgeReads(url, call), feeCeilingOs: '1'.padEnd(30, '0'), clock });
   t.after(() => held.close());
   const broadcasts = () => held.nodeRequests.filter(({ body }) => body?.includes('"broadcastTx"')).length;
   return { clock, node, held, broadcasts, seller: createAnsweringSeller({ held, clock, node, agreementBytes }) };
