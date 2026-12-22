@@ -156,7 +156,7 @@ node scripts/public-gate/gate.mjs --repo <dir> --commit <full-sha> --scope compl
   in the same context shares the entry.
   A path name never matches one. Editing a file changes its blob id, so its entries stop applying until they are reviewed again.
   The shipped entries are the object-identifier tokens on lines 5 and 19 of two files in `http-mcp/public/portal/embedded-wallet/runtime-chunks/`
-  (62 in `chunk-EIC3XBJK.mjs` and 60 in `chunk-XEQAGADO.mjs`), the three loopback notations on line 161 of `http-mcp/test/oauth-loopback.test.mjs`,
+  (62 in `chunk-MUNJXEFH.mjs` and 60 in `chunk-PJAAA3Q6.mjs`), the three loopback notations on line 161 of `http-mcp/test/oauth-loopback.test.mjs`,
   and the public address in `http-mcp/test/helpers/seller-connection.mjs` that stands for the seller in tests, whose connection the helper sends to loopback.
 - **Allow-list entries.** A lockfile or generated bundle gets no exemption: a host or email there passes only through a
   `scopedAllowances` entry (`path`, `rule`, `value`, `context`, `reason`) for that exact path, rule, lower-case value and context
