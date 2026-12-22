@@ -2,6 +2,7 @@ import { spawnSync } from 'node:child_process';
 import { mkdir, readFile, readdir } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { writeRecord } from '../public-gate/redact.mjs';
 import { checkSdkInput } from './sdk-input.mjs';
 
 /**
@@ -69,5 +70,5 @@ await mkdir(work, { recursive: true });
 const restored = (await readdir(archives)).length > 0;
 if (!restored) await buildArchives();
 const { exitCode, report } = await checkSdkInput({ prepare: 'buyer', candidateDir: archives });
-console.log(JSON.stringify({ archives: restored ? 'restored' : 'built', ...report }, null, 2));
+await writeRecord(`${JSON.stringify({ archives: restored ? 'restored' : 'built', ...report }, null, 2)}\n`, 'sdk-input.stdout');
 process.exitCode = exitCode;
