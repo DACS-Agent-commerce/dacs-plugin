@@ -3,6 +3,7 @@
 // fixture. Approval callbacks here are test adapters; browser proof is separate.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createPublicKey, verify } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { contentHash, canonicalize, logicalToStorageProgramName } from '@kynesyslabs/dacs';
 import * as shipped from '../public/portal/embedded-wallet/sdk-provider.mjs';
@@ -66,7 +67,7 @@ test('explicit anchor kind: actual SDK signing, independent owner, exact bytes a
     assert.equal(a.exactStorageBytes, canonicalize(op(r).data));
     assert.equal(a.exactCreate, JSON.stringify(JSON.parse(canonicalize(op(r)))));
     assert.equal(a.storageBytes, Buffer.byteLength(a.exactStorageBytes));
-    assert.deepEqual([a.debit.storageFeeDem, a.debit.sdkGasDem, a.debit.networkFeeDem, a.debit.rpcFeeDem, a.debit.additionalFeeDem, a.debit.totalDem, a.debit.totalOs], ['1', '1', '2', '3', '0', '7', '7000000000']);
+    assert.deepEqual([a.debit.storageFeeDem, a.debit.sdkGasDem, a.debit.networkFeeDem, a.debit.rpcFeeDem, a.debit.additionalFeeDem, a.debit.totalDem, a.debit.totalOs, a.debit.transactionFeeOs, a.debit.storageFeeOs], ['1', '1', '2', '3', '0', '7', '7000000000', '6000000000', '1000000000']);
     const rendered = describeRequest(w.approvals[0]);
     for (const exact of [r.logicalAddress, r.owner, r.contentHash, r.envelopeHash, a.exactStorageBytes.replaceAll('"', '\\"'), '7000000000']) assert.ok(rendered.content.includes(exact));
     const signed = w.chain.record.accepted[0];
@@ -212,8 +213,7 @@ test('browser CF-1 snapshot agrees with the pinned SDK; non-JSON or mutable memb
     const request = x.request({ artifact: value });
     assert.equal(request.contentHash, contentHash(value));
     assert.equal(request.envelopeHash, digest(canonicalize(value)));
-    const result = await send(x, request);
-    assert.equal(result.success, true, JSON.stringify(result));
+    failed(await send(x, request), 'payload_mismatch');
     const expectedUtf8Hash = digest(JSON.stringify(captured.content));
     assert.equal(captured.hash, expectedUtf8Hash);
     assert.equal(result.data.hash, expectedUtf8Hash);
@@ -259,6 +259,47 @@ test('approval must explicitly accept; locking, changed nonce/network/fees and i
   assert.equal(w.chain.record.accepted[0].content.data[1].data.terms.amount, '2.5', 'signs the captured exact bytes');
 });
 
+// Capture what actually left the signer. The provider can map more than one
+// failure to payload_mismatch, including an invalid signature.
+function observedSigner(change, resign, attempts) {
+  return class extends Demos {
+    async sign(...args) {
+      const attempt = {};
+      attempts.push(attempt);
+      const signed = await super.sign(...args);
+      attempt.original = JSON.stringify(signed.content);
+      change(signed);
+      if (resign) {
+        signed.hash = digest(JSON.stringify(signed.content));
+        signed.signature = await this.signMessage(signed.hash, { algorithm: 'ed25519', raw: true });
+      }
+      attempt.returned = clone(signed);
+      return signed;
+    }
+  };
+}
+
+function checkSigned(attempts, address, changed, valid) {
+  assert.equal(attempts.length, 1);
+  const [{ original, returned }] = attempts;
+  assert.ok(returned);
+  const bytes = JSON.stringify(returned.content);
+  assert.equal(bytes !== original, changed);
+  assert.equal(returned.hash, digest(bytes));
+  const key = createPublicKey({ format: 'jwk', key: { crv: 'Ed25519', kty: 'OKP', x: Buffer.from(address.slice(2), 'hex').toString('base64url') } });
+  assert.equal(verify(null, Buffer.from(returned.hash), key, Buffer.from(returned.signature.data.replace(/^0x/, ''), 'hex')), valid);
+}
+
+test('re-signing the unchanged CREATE digest with the same signer reaches the loopback relay once', async t => {
+  const attempts = [];
+  const w = await setup(t, { DemosCtor: observedSigner(() => {}, true, attempts) });
+  const result = await send(w, w.request());
+  checkSigned(attempts, w.account.address, false, true);
+  assert.equal(result.success, true);
+  assert.equal(w.chain.record.confirms.length, 1);
+  assert.equal(w.chain.record.broadcastAttempts.length, 1);
+});
+
 test('actual signer alterations cannot issue a payload with hidden debit, storage edit, signature, fees or network changes', async (t) => {
   const cases = [
     ['extra debit', (s) => s.content.gcr_edits.push(clone(s.content.gcr_edits[0]))],
@@ -270,15 +311,11 @@ test('actual signer alterations cannot issue a payload with hidden debit, storag
     ['bad signature', (s) => { s.signature.data = `0x${'0'.repeat(128)}`; }, false],
   ];
   for (const [name, change, resign = true] of cases) await t.test(name, async (s) => {
-    class Altered extends Demos {
-      async sign(...args) {
-        const signed = await super.sign(...args); change(signed);
-        if (resign) { signed.hash = digest(JSON.stringify(signed.content)); signed.signature = await this.signMessage(signed.hash, { algorithm: 'ed25519', raw: true }); }
-        return signed;
-      }
-    }
+    const attempts = [];
+    const Altered = observedSigner(change, resign, attempts);
     const w = await setup(s, { DemosCtor: Altered });
     failed(await send(w, w.request()), 'payload_mismatch');
+    checkSigned(attempts, w.account.address, resign, resign);
     assert.equal(w.approvals.length, 1);
     assert.equal(w.chain.record.confirms.length, 0);
     assert.equal(w.chain.record.broadcastAttempts.length, 0);

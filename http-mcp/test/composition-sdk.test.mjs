@@ -235,28 +235,41 @@ async function boundSession(t) {
   const origins = [];
   const { h, node } = await switchOnHarness(t, { origins });
   const user = await linkedUser(h);
-  await h.app.services.purchases.prepare({ ...prepareArgs(h, user, 'bind-session'), ...ABSENT_LISTING }).catch(() => {});
+  await assert.rejects(h.app.services.purchases.prepare({ ...prepareArgs(h, user, 'bind-session'), ...ABSENT_LISTING }), isAbsent);
   node.reset();
   return { h, node, user, origins, reads: node.reads.length, rows: databaseRows(h.app.db) };
 }
 
 test('after a successful startup binding, an authority reader naming the revision-1 chain makes prepare_purchase reject profile_not_admitted, with the original refusal as its cause and cause code tp1_connection_unverified, and zero seller requests', async (t) => {
   const { h, node, user, origins } = await boundSession(t);
+  const lookup = t.mock.method(h.app.services.ops, 'findByKey');
   node.chainIdentity = REVISION_ONE_CHAIN;
   const error = await clientRefusal(() => h.app.services.purchases.prepare({ ...prepareArgs(h, user), ...ABSENT_LISTING }));
   assert.deepEqual([error.code, error.cause?.code], ['profile_not_admitted', 'tp1_connection_unverified']);
+  assert.equal(lookup.mock.callCount(), 0);
   assert.deepEqual(sellerOrigins(h, origins), []);
 });
 
 test('after a successful startup binding, an authority reader that never answers makes prepare_purchase reject profile_not_admitted with cause code tp1_authority_timeout at 10,000 ms and zero action calls, and a late answer changes nothing', async (t) => {
-  const { h, node, user, rows } = await boundSession(t);
+  const { h, node, user, rows, origins } = await boundSession(t);
+  const lookup = t.mock.method(h.app.services.ops, 'findByKey');
   node.mode = 'gated';
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const refusal = clientRefusal(() => h.app.services.purchases.prepare({ ...prepareArgs(h, user), ...ABSENT_LISTING }));
-  if (await Promise.race([refusal.then(() => false, () => false), node.requested.then(() => true)])) t.mock.timers.tick(10_000);
+  assert.equal(await Promise.race([refusal.then(() => false, () => false), node.requested.then(() => true)]), true);
+  assert.equal(node.releases.length, 1);
+  const turn = () => new Promise(resolve => setImmediate(resolve));
+  t.mock.timers.tick(9_999);
+  assert.equal(await Promise.race([refusal.then(() => 'settled'), turn().then(() => 'pending')]), 'pending');
+  t.mock.timers.tick(1);
   const error = await refusal;
   assert.deepEqual([error.code, error.cause?.code], ['profile_not_admitted', 'tp1_authority_timeout']);
+  assert.equal(lookup.mock.callCount(), 0);
+  assert.equal(databaseRows(h.app.db), rows);
   node.release();
+  await turn();
+  assert.equal(lookup.mock.callCount(), 0);
+  assert.deepEqual(sellerOrigins(h, origins), []);
   assert.equal(databaseRows(h.app.db), rows, 'no action ran, before or after the late answer');
 });
 
@@ -315,8 +328,10 @@ test('after binding, each purchase rechecks authority and preserves a changed ch
 
 test('after a successful startup binding, a closed owner connection makes prepare_purchase reject profile_not_admitted with cause code transport_closed and zero seller requests and zero action calls', async (t) => {
   const { h, a, composed, origins, rows } = await closedOwnerSession(t);
+  const lookup = t.mock.method(h.app.services.ops, 'findByKey');
   const error = await clientRefusal(() => composed.purchases.prepare(prepareArgs(h, a)));
   assert.deepEqual([error.code, error.cause?.code], ['profile_not_admitted', 'transport_closed']);
+  assert.equal(lookup.mock.callCount(), 0);
   assert.deepEqual(sellerOrigins(h, origins), []);
   assert.equal(databaseRows(h.app.db), rows, 'no action ran');
 });

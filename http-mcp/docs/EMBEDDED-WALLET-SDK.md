@@ -199,8 +199,10 @@ with `not_configured` if no validator was injected.
 | method | behaviour |
 | --- | --- |
 | `connect` | `data` = the address string only |
-| `sign` | Takes `params: [message string]`. After the checks below, `approve({method:"sign", address, message})` must resolve to exactly `true`. SDK `signMessage` signs the exact UTF-8 bytes with Ed25519, preserving a leading U+FEFF. Returns `data = {signature: <128 lowercase hex>, type: "ed25519", address}`. The server accepts hex, `0x`-hex or base64url. |
-| `getWeb2IdentityProofPayload` | needs `IdentitiesCtor` and approval; SDK `Identities.createWeb2ProofPayload` signs `"dw2p"` locally; `data` = `demos:dw2p:ed25519:0x<128 hex>` |
+| `sign` | Takes `params: [message string]`. After the checks below, `approve({method:"sign", address, message})` must resolve to exactly `true`. SDK `signMessage` signs the exact UTF-8 bytes with Ed25519, preserving a leading U+FEFF. Returns `data = {signature: <128 lowercase hex>, type: "ed25519", address}`. On pinned testnet, effect signatures require an `effect` and also return `submitted` after dispatch. The server accepts hex, `0x`-hex or base64url. |
+| `resumeEffect` | Pinned testnet only. With `params: [{lane}]`, fresh consent and matching `effect`, submit a retained message signature once without signing again. |
+| `readEffectHistory` | Pinned testnet only. With `params: [{lane}]`, return the lane, identity, hash and ordered records without signature bytes. |
+| `getWeb2IdentityProofPayload` | Unsupported on pinned testnet. Other profiles need `IdentitiesCtor` and approval. SDK `Identities.createWeb2ProofPayload` with `legacy: true` signs `"dw2p"` locally; `data` = `demos:dw2p:ed25519:0x<128 hex>` |
 | `sendTransaction`, `addGithubIdentity`, `addTwitterIdentity`, `removeWeb2Identity` | without a transport: `not_configured`; with a transport not matching the shape below: `unsupported` (none of its members is called); with the simulated-loopback transport: the write path below |
 | `signTransaction`, `pay`, `transfer`, `broadcast`, `confirm`, `addDiscordIdentity`, `addTelegramIdentity`, `inferWeb2Identity`, `inferXmIdentity`, `removeXmIdentity` | always fail: `not_configured`, or `unsupported` when any `transactionTransport` was injected |
 | anything else | `unsupported` |
@@ -218,7 +220,7 @@ They must match the original text without a leading mark.
 - A `dacs-<kind>:v1:` prefix followed by exactly 64 lowercase hex digits,
   where the kind is `bundle-presentation`, `payee-bound-agreement`, `listing`,
   `evidence`, `composite` or `finality-commitment`.
-- The prefix `dacs-chatgpt-plugin:seller-session-delegation:v1:{` or
+- The prefix `dacs-seller-http:v1:delegation:{` or
   `dacs-chatgpt-plugin/fixture-sr2-write/v1:dacs3:agreement:`.
 - The portal's `account-login` and `link-wallet` challenges for the current
   origin and unlocked wallet when the hostname starts with `dacs-`.
@@ -281,6 +283,22 @@ server holds no buyer key. With `DACS_SDK_PURCHASES` on (see
 an account and one of its wallets linked by the wallet-link challenge. The
 portal and the Agreement CREATE claim and pass routes mint and revoke relay
 capabilities in one shared store.
+
+### The testnet pin (`testnet-tp1`)
+
+A `transactionTransport` with `profile: "testnet-tp1"` must have exactly the
+members `network`, `chainIdentity`, `pinVersion`, `rpcUrl`, `bindingUrl` and
+`authorityUrl` besides `profile`. Its three URLs must be the page's origin plus
+the native RPC, native binding and `/portal/api/tp1/authority` paths, and its
+identity must equal the browser's record copy (`public/portal/tp1-identity-record.mjs`).
+Otherwise the session is refused: every `request` but `connect` answers
+`tp1_identity_fixture`, `tp1_profile_malformed` or `tp1_identity_unapproved`.
+An admitted session (`./tp1-pin.mjs`) reads the unsigned authority route before
+`sign`, message resume and `readNativeTransfer`, again after each approval and right before signing. It
+admits only an answer that equals the record, carries the copy's digest and was
+observed at most 10 s earlier, read within 4,096 bytes and 10 s. Transactions, pay and CREATE resumes, identity writes and proof requests refuse before HTTP.
+Only local login and link challenges omit `effect`. Consent and fresh authority and stop checks still apply.
+Other messages need `{operationId, approvalRevision, purpose, approval, submit}` plus `approvalRefresh` for purchase approval. Signatures are recorded before `submit`. Unknown outcomes require readback.
 
 Upstream methods actually used, in order (all public SDK 4.0.34 API):
 

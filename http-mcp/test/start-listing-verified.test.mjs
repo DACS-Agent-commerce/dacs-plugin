@@ -12,7 +12,7 @@ import { createEphemeralWallet } from './fixtures/wallet.mjs';
 import { fixtureListing, fixtureLocator, summaryFor } from './fixtures/listings.mjs';
 import { linkedUser, tool } from './helpers/flows.mjs';
 import { databaseRows } from './helpers/database-rows.mjs';
-import { NODE_ORIGIN, accountOf, switchOnHarness } from './helpers/switch-on-world.mjs';
+import { NODE_ORIGIN, accountOf, postJson, switchOnHarness } from './helpers/switch-on-world.mjs';
 
 /** Puts `listing` on the chain fixture under `seller` and in the directory, as published. */
 function publish(h, node, seller, listing) {
@@ -84,7 +84,15 @@ test('the real service refuses an indeterminate DEM rail and a retained Start re
   const accountId = accountOf(h, user);
   const rows = databaseRows(h.app.db);
   await assert.rejects(h.app.services.purchases.prepare({ accountId, listingId: 'verified', version: 1,
-    seller: seller.claim, idempotencyKey: 'verified-start' }), { code: 'listing_not_transactable' });
+    seller: seller.claim, idempotencyKey: 'verified-start' }), error => {
+    assert.equal(error.code, 'listing_not_transactable');
+    assert.equal(error.details.disposition, 'indeterminate');
+    const check = name => error.details.checks.find(c => c.name === name);
+    assert.equal(check('chain-readback-equals-directory-detail').ok, true);
+    assert.match(check('standard-reader-verified').detail, /malformed-rail-authority/);
+    return true;
+  });
+  assert.equal(h.app.services.switchOn.listings.isRegistered(seller.claim), false);
   assert.equal(databaseRows(h.app.db), rows);
   operation = { id: 'pur_AAAAAAAAAAAAAAAA', accountId, status: 'agreement_pending', expiresAt: new Date(Date.now() + 60000).toISOString(),
     terms: { buyer: { wallet: user.wallet.address }, seller: { claim: seller.claim }, domain: { mode: 'simulated-fixture' },
@@ -111,4 +119,44 @@ test('an otherwise transactable result cannot create or replay an unusable appro
   assert.equal(reply.error, 'not_configured');
   assert.equal(databaseRows(h.app.db), rows);
   assert.equal(h.app.services.switchOn.listings.isRegistered(seller.claim), true);
+});
+
+test('prepare replays a retained purchase and its own link before verification, while MCP and Start still require P19', async t => {
+  const { h, node } = await switchOnHarness(t, { env: { DACS_INTENT_APPROVAL: 'on' } });
+  const user = await linkedUser(h), accountId = accountOf(h, user), wallet = user.wallet.address;
+  const seller = createEphemeralWallet();
+  const listing = fixtureListing(seller, { listingId: 'retained' });
+  publish(h, node, seller, listing);
+  const verified = await display(h, node, seller, listing.listingId);
+  assert.equal(verified.disposition, 'verified');
+  const request = { listingId: listing.listingId, version: 1, seller: seller.claim };
+  const idempotencyKey = 'retained-start', jobId = '2'.repeat(26);
+  const { ops, purchases, switchOn } = h.app.services;
+  const expiresAt = new Date(Date.now() + 60_000).toISOString();
+  const { operation, handoffToken } = ops.createIdempotent({ accountId, kind: 'purchase', idempotencyKey,
+    request: { ...request, wallet }, status: 'agreement_pending', expiresAt, termsHash: 'retained',
+    terms: { buyer: { accountId, wallet }, seller: { claim: seller.claim }, protocol: { jobId } },
+    state: { protocol: { stage: 'identity', listing: verified.listing } } });
+  h.app.db.prepare('UPDATE operations SET handoff_expires_at = ?, job_id = ? WHERE id = ?').run(expiresAt, jobId, operation.id);
+  const rows = databaseRows(h.app.db);
+  const args = { ...request, idempotencyKey };
+  const replay = await purchases.prepare({ accountId, ...args });
+  assert.equal(replay.created, false);
+  assert.equal(replay.verification, null);
+  assert.equal(replay.operation.id, operation.id);
+  assert.equal(canonicalize(replay.operation.state.protocol.listing), canonicalize(listing));
+  const link = new URL(replay.approvalUrl);
+  assert.equal(link.pathname, '/portal/purchase/' + operation.id);
+  const token = new URLSearchParams(link.hash.slice(1)).get('t');
+  assert.equal(token, handoffToken);
+  assert.equal(ops.getByHandoff(operation.id, token).accountId, accountId);
+  await assert.rejects(purchases.prepare({ accountId, ...args, version: 2 }), { code: 'idempotency_conflict' });
+  const reply = await tool(h, user, 'prepare_purchase', args);
+  assert.equal(reply.error, 'not_configured');
+  assert.equal(reply.approvalUrl, undefined);
+  const answer = await postJson(h, '/portal/api/purchase/' + operation.id + '/intent/start', { token, address: wallet });
+  assert.deepEqual([answer.status, answer.body.error, answer.body.message], [503, 'not_configured', 'sdk_part_missing: P19']);
+  assert.equal(answer.body.start, undefined);
+  assert.equal(switchOn.listings.isRegistered(seller.claim), false);
+  assert.equal(databaseRows(h.app.db), rows);
 });

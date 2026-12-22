@@ -67,7 +67,7 @@ export const switchedOn = (settings = {}) => (config) => ({ ...config, sdkPurcha
  */
 export const loadedOn = () => (config) => loadConfig({ DACS_PUBLIC_ORIGIN: config.publicOrigin, DACS_ALLOW_INSECURE_LOCALHOST: '1',
   DACS_OAUTH_COOKIE_KEYS: config.cookieKeys.join(','), DACS_DATA_DIR: config.dataDir, DACS_ALLOWED_REDIRECT_ORIGINS: config.allowedRedirectOrigins.join(','),
-  ...(config.directory ? { DACS_DIRECTORY_ORIGIN: config.directory.origin } : {}), DACS_SDK_PURCHASES: 'on', DACS_CHAIN_RPC_URL: NODE_ORIGIN,
+  ...(config.directory ? { DACS_DIRECTORY_ORIGIN: config.directory.origin } : {}), DACS_SDK_PURCHASES: 'on', DACS_INTENT_APPROVAL: 'on', DACS_CHAIN_RPC_URL: NODE_ORIGIN,
   DACS_CHAIN_NETWORK: 'demos-testnet', DACS_TP1_TRANSPORT_AUTHORITY: TRANSPORT_AUTHORITY }, { recorderNamespace: evidenceRecorder });
 
 /**

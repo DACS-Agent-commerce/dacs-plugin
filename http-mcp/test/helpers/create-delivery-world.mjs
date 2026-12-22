@@ -104,3 +104,21 @@ export function installedBridge(world, held, id = 'purchase', journal = held.jou
 }
 
 export { HOUR };
+
+// Count entry into the application even if a duplicate request returns the
+// existing delivery. A row count alone cannot detect that second call.
+export function recordWalletCalls(delivery) {
+  const calls = [];
+  const factoryFor = delivery.walletFactoryFor;
+  delivery.walletFactoryFor = id => {
+    const make = factoryFor(id);
+    return options => {
+      const wallet = make(options);
+      return { ...wallet, request(...args) {
+        calls.push({ id, request: structuredClone(args[0]) });
+        return wallet.request(...args);
+      } };
+    };
+  };
+  return calls;
+}

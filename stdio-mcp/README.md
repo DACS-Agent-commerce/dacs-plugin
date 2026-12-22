@@ -406,7 +406,8 @@ anchoring artifacts to SR-2 from the server.
 ## Layout
 
 ```
-src/            server (TypeScript) — chain.ts is the only file that imports the Demos SDK
+src/            server (TypeScript) — chain.ts is the chain boundary; index.ts and storage_tx.ts
+                (static storage CREATE helpers, no network) are the only other files that import the Demos SDK
   dacs/         JCS, §B.7 signatures, verifier, fixed-price offers
 test/unit/      mocked-SDK tests: confirmation gate, spend cap, leak fuzzing, DACS vectors
 test/integration/  read-only testnet test through the real stdio server

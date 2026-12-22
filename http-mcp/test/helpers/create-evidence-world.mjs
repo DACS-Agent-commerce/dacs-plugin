@@ -63,13 +63,19 @@ export async function claimEvidence({ h, clock, ports }, { nonce = 1, address = 
   const journal = () => h.app.services.clientJournal;
   const events = () => h.app.db.prepare('SELECT kind, body FROM agreement_create_events WHERE delivery_id = ? ORDER BY seq')
     .all(claimed.delivery.id).map(row => ({ kind: row.kind, ...JSON.parse(row.body) }));
-  const send = async (route, body, header = capability, origin = h.origin) => {
+  const send = async (route, body, header = capability, origin = h.origin, discard = false) => {
     const response = await fetch(`${origin}/portal/api/purchase/${id}/agreement-create/${route}`, {
       method: 'POST', headers: { 'content-type': 'application/json', [CREATE_JOURNAL_HEADER]: header },
       body: typeof body === 'string' || Buffer.isBuffer(body) ? body : canonicalize({ token, ...body }) });
+    if (discard) {
+      // The server has committed. Discard its reply without parsing it.
+      await response.body.cancel();
+      return;
+    }
     return { status: response.status, ...await response.json() };
   };
   return { id, address, key, jobId, lane, hash, first, accepted, pending, report, capability, token, events, send, journal,
+    discardReply: (route, body) => send(route, body, capability, h.origin, true),
     get: () => send('journal', { op: 'get', lane }), put: entry => send('journal', { op: 'put', lane, record: entry }),
     result: (fields = {}) => send('result', { ...report, ...fields }), current: () => journal().get(key),
     finish: async () => journal().withWalletLock(key, () => journal().put(key,
@@ -111,6 +117,28 @@ export function party(role) {
   const { privateKey, publicKey } = generateKeyPairSync('ed25519');
   const hex = publicKey.export({ format: 'der', type: 'spki' }).subarray(-32).toString('hex');
   return { role, address: '0x' + hex, primaryClaim: 'did:demos:agent:' + hex, signBytes: text => sign(null, Buffer.from(text), privateKey) };
+}
+
+// The bridge validates the full payee-bound document, including the two
+// contributions. Size the signed draft before either party signs it.
+export function signedAgreement(buyer, seller, jobId, target, escape) {
+  const parties = [buyer, seller];
+  const deliverable = { deliverableType: 'storage-program', hash: 'd'.repeat(64), schemaUrl: 'https://schema.invalid/' };
+  const draft = { payeeBoundAgreementVersion: '1', derivedFromPattern: 'fixed-price', jobId,
+    listingRef: { listingId: 'offline', version: 1, contentHash: 'c'.repeat(64) }, generatedAt: 1700000000000,
+    parties: parties.map(({ role, primaryClaim }) => ({ role, primaryClaim, bundleHash: 'e'.repeat(64),
+      vetRecordRef: { anchor: { kind: 'https', locator: 'https://example.invalid/vet' }, contentHash: 'f'.repeat(64) } })),
+    terms: { deliverable, deadline: 1700000060000, price: { currency: 'DEM', amount: '1' },
+      rail: { railId: 'demos-native:DEM', railVersion: 1 },
+      payoutBindings: [{ payeeAddress: seller.address, phaseIndex: 2, railId: 'demos-native:DEM' }] } };
+  const signatures = parties.map(({ primaryClaim }) => ({ party: primaryClaim, algorithm: 'ed25519', value: 'x'.repeat(86) }));
+  const artifact = { ...draft, signatures };
+  const room = target - size(artifact);
+  deliverable.schemaUrl += escape.repeat(Math.floor(room / 2)) + 'x'.repeat(room % 2);
+  const message = 'dacs-payee-bound-agreement:v1:' + digest(draft);
+  for (const [i, signer] of parties.entries()) signatures[i].value = signer.signBytes(message).toString('base64url');
+  assert.equal(size(artifact), target);
+  return artifact;
 }
 
 // The handoff accepts only Agreement. The wallet checks two parties and two
@@ -168,7 +196,7 @@ function requestFor(buyer, alternate) {
 // A node double signs the wallet's planned transaction with the four SDK edits.
 // The two fees are safe whole-DEM integers. Their OS values are 25
 // digits, their sum uses 26, gas and three storage chunks each use 10, and additional fee uses 1.
-export function signingNode(buyer, nonce, referenceBlock = max) {
+export function signingNode(buyer, nonce, referenceBlock = max, orderContent = value => value) {
   return class {
     connectWallet() {}
     getAddress() { return buyer.address; }
@@ -189,7 +217,8 @@ export function signingNode(buyer, nonce, referenceBlock = max) {
       c.gcr_edits = [edit('balance', 'remove', os(3)), { type: 'storageProgram', target: c.to, isRollback: false, txhash: '',
         context: { operation: variables.operation, sender, data: { variables, metadata: variables.metadata } } },
       edit('balance', 'remove', os(1)), edit('nonce', 'add', 1)];
-      tx.hash = sha256Hex(JSON.stringify(c)); tx.signature = this.signMessage(tx.hash);
+      tx.content = orderContent(c);
+      tx.hash = sha256Hex(JSON.stringify(tx.content)); tx.signature = this.signMessage(tx.hash);
       return tx;
     }
     confirm(transaction) { return { result: 200, response: { data: { transaction, valid: true } } }; }
@@ -199,14 +228,37 @@ export function signingNode(buyer, nonce, referenceBlock = max) {
 /** Captures a real wallet plan before egress, including the six approval amounts. */
 export async function largeAgreement(alternate) {
   const buyer = party('buyer'), request = requestFor(buyer, alternate);
-  const { nonce, data } = request.transaction.content, { networkBinding } = data[1].metadata;
+  const record = await walletRecord(buyer, request, signingNode(buyer, request.transaction.content.nonce));
+  record.approved.debit = { storageFeeOs: record.approved.storageFeeOs, gasOs: os(1), networkFeeOs: os(max), rpcFeeOs: os(max),
+    additionalFeeOs: '0', totalOs: os(2n * BigInt(max) + 4n) };
+  assert.deepEqual(Object.values(record.approved.debit).map(v => v.length), [10, 10, 25, 25, 1, 26]);
+  return { request, record, address: buyer.address };
+}
+
+// Keep the original maximal request's authority field and sign a document
+// just below the artifact limit. The signed transaction repeats the payload.
+export async function wideSignedEnvelope() {
+  const buyer = party('buyer'), request = requestFor(buyer, false);
+  const artifact = signedAgreement(buyer, party('seller'), request.jobId, 24575, '"');
+  const { signatures, ...draft } = artifact;
+  assert.equal(signatures.length, 2);
+  const op = request.transaction.content.data[1];
+  op.data = artifact;
+  op.metadata.contentHash = request.contentHash = digest(draft);
+  op.metadata.envelopeHash = request.envelopeHash = digest(artifact);
+  const record = await walletRecord(buyer, request, signingNode(buyer, 1, max, content => JSON.parse(canonicalize(content))));
+  return { request, record, address: buyer.address };
+}
+
+async function walletRecord(buyer, request, DemosCtor) {
+  const { data } = request.transaction.content, { networkBinding } = data[1].metadata;
   const origin = 'https://portal.invalid', saved = globalThis.fetch, location = globalThis.location;
   let record;
   try {
     globalThis.location = { origin };
     const { chainIdentity, bindingId, network, bindingVersion, settlementPublication } = networkBinding;
     globalThis.fetch = async () => Response.json({ binding: { chainIdentity, bindingId, network, bindingVersion } });
-    const session = createSdkWalletSession({ DemosCtor: signingNode(buyer, nonce), validateMnemonic: () => true, approve: () => true,
+    const session = createSdkWalletSession({ DemosCtor, validateMnemonic: () => true, approve: () => true,
       transactionTransport: { network, profile: request.profile, transportBinding: networkBinding, ...(settlementPublication ? { settlementPublication } : {}),
         rpcUrl: origin + '/portal/api/devnet-native-wallet-rpc', bindingUrl: origin + '/portal/api/devnet-native-wallet-binding' },
       anchorJournal: { withWalletLock: (_, run) => run(), get: () => undefined, put: (_, issued) => { record = issued; } } });
@@ -214,10 +266,7 @@ export async function largeAgreement(alternate) {
     const result = await session.request({ method: 'sendTransaction', params: [request] });
     assert.ok(record, JSON.stringify(result));
     assert.equal(record.stage, 'broadcast-started');
-    record.approved.debit = { storageFeeOs: record.approved.storageFeeOs, gasOs: os(1), networkFeeOs: os(max), rpcFeeOs: os(max),
-      additionalFeeOs: '0', totalOs: os(2n * BigInt(max) + 4n) };
-    assert.deepEqual(Object.values(record.approved.debit).map(v => v.length), [10, 10, 25, 25, 1, 26]);
-    return { request, record, address: buyer.address };
+    return record;
   } finally {
     globalThis.fetch = saved;
     if (location === undefined) delete globalThis.location; else globalThis.location = location;

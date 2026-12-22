@@ -179,7 +179,9 @@ export class SpendLedger {
         fd = openSync(lock, 'wx', 0o600);
       } catch {
         if (Date.now() > until) {
-          throw new SpendCapError(`spend ledger is locked by another process (lock file ${lock}); if it stays locked, remove it if no other process is running`);
+          throw new SpendCapError(
+            `spend ledger is locked by another process (lock file ${lock}); if it stays locked, ask the person running the server to check that no other process uses the state directory ${dirname(this.path)} and to remove the lock file themselves; do not delete it yourself`,
+          );
         }
         const t = Date.now() + 25;
         while (Date.now() < t) {

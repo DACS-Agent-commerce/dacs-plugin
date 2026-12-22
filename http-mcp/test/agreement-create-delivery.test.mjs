@@ -12,7 +12,7 @@ import { PURPOSES } from '../src/wallet/challenges.mjs';
 import { transaction } from '../src/store/database.mjs';
 import { deriveDispatchHistory } from '../public/portal/embedded-wallet/effect-records.mjs';
 import { createEphemeralWallet } from './fixtures/wallet.mjs';
-import { deliveryWorld, serveDelivery, signedClaim, installedProtocol, installedBridge, hashOf, SIGNED_HASH, signedHistory, HOUR } from './helpers/create-delivery-world.mjs';
+import { deliveryWorld, serveDelivery, signedClaim, installedProtocol, installedBridge, recordWalletCalls, hashOf, SIGNED_HASH, signedHistory, HOUR } from './helpers/create-delivery-world.mjs';
 import { openHeldTransport, seedPurchase } from './helpers/relay-world.mjs';
 import { mountEvidence, seedNeverSigned } from './helpers/create-evidence-world.mjs';
 
@@ -164,23 +164,42 @@ test("the service without Listing eligibility refuses and the installed wallet b
   assert.equal(protocol.available, false);
   await assert.rejects(protocol.submitAgreement(w.load()), { code: 'dacs_protocol_unavailable' });
   assert.equal(count(w), 0);
+  const calls = recordWalletCalls(w.delivery);
   const result = await installedBridge(w, held).anchor(agreement(w));
   assert.deepEqual([result.status, result.code], ['indeterminate', 'outcome_unknown']);
   const operation = w.load();
   assert.deepEqual([operation.status, operation.state.protocol.stage], ['agreement_pending', 'agreement-signing']);
   assert.ok(w.delivery.forOperation(operation.id).id);
+  assert.equal(row(w).state, 'issued');
+  assert.deepEqual(calls.map(c => [c.id, c.request.method]), [[operation.id, 'sendTransaction']]);
+  assert.equal(Buffer.from(row(w).request_bytes).toString(), canonicalize(calls[0].request.params[0]));
+  const issued = await held.journal.get('sr2/adapter/' + result.plan.planId);
+  assert.deepEqual([issued.stage, issued.writer, issued.logicalAddress], ['handoff-issued', w.request.owner, w.request.logicalAddress]);
   assert.equal(count(w), 1);
 });
 
 test("the issued delivery can be claimed once and a bridge recheck without wallet authorization never repeats it", async t => {
-  const w = worldFor(t, { network: held.transport.pins.network }), bridge = installedBridge(w, held);
+  const w = worldFor(t, { network: held.transport.pins.network });
+  const calls = recordWalletCalls(w.delivery), bridge = installedBridge(w, held);
   const input = agreement(w);
   assert.equal((await bridge.anchor(input)).code, 'outcome_unknown');
-  const post = await serveDelivery(t, w); const claimed = await post('claim', await signedClaim(post, w)); assert.ok(claimed.body.request);
+  const issued = row(w);
+  assert.equal(issued.state, 'issued');
+  const post = await serveDelivery(t, w), claim = await signedClaim(post, w);
+  const claimed = await post('claim', claim);
+  assert.equal(claimed.status, 200);
+  assert.ok(claimed.body.request);
   const deliveryId = row(w).delivery_id;
+  assert.equal(deliveryId, issued.delivery_id);
+  const bytes = Buffer.from(claimed.body.request, 'base64');
+  assert.deepEqual(bytes, Buffer.from(issued.request_bytes));
+  assert.equal(bytes.toString(), canonicalize(calls[0].request.params[0]));
+  const replay = await post('claim', claim);
+  assert.deepEqual(replay.body, { delivery: { id: deliveryId, state: 'claimed' } });
   assert.equal(claimed.body.delivery.id, deliveryId);
   assert.equal((await bridge.resume(input)).code, 'authorization-required');
   assert.equal(row(w).delivery_id, deliveryId);
+  assert.equal(calls.length, 1);
   assert.equal(count(w), 1);
 });
 
@@ -375,16 +394,57 @@ test('a wallet without getPublicAccount or getWriteProfile fails construction wi
 
 test('the installed bridge refuses a different writer and accepts its own buyer', async t => {
   const w = worldFor(t, { network: held.transport.pins.network }), other = createEphemeralWallet();
+  const calls = recordWalletCalls(w.delivery);
   const bridge = installedBridge(w, held);
   await assert.rejects(bridge.anchor({ ...agreement(w), writer: other.claim }), { code: 'wrong-writer' });
   assert.equal(count(w), 0);
+  assert.equal(calls.length, 0);
   assert.equal((await bridge.anchor(agreement(w))).code, 'outcome_unknown');
+  assert.equal(calls.length, 1);
   assert.equal(count(w), 1);
 });
 
 test('a kill between the client handoff commit and the delivery commit leaves no delivery, reissues no handoff, and the purchase stays read-back-only', async t => {
-  const w = worldFor(t), protocol = installedProtocol(w, held);
+  const path = fileFor(t), journalPath = join(path, '..', 'handoff.db');
+  const before = worldFor(t, { path, network: held.transport.pins.network });
+  const input = agreement(before), wallet = before.wallet;
+  before.close();
+  const child = fork(new URL('./fixtures/create-handoff-crash.mjs', import.meta.url),
+    [JSON.stringify({ path, journalPath, wallet: wallet.address, input })],
+    { stdio: ['ignore', 'ignore', 'pipe', 'ipc'], env: { ...process.env, TMPDIR: join(path, '..') } });
+  let stderr = '';
+  child.stderr.on('data', chunk => { stderr += chunk; });
+  t.after(() => { if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL'); });
+  const exited = once(child, 'exit');
+  const barrier = await Promise.race([once(child, 'message').then(([message]) => message),
+    exited.then(() => { throw new Error(stderr || 'child exited before handoff'); })]);
+  assert.equal(barrier.requests, 0);
+  child.kill('SIGKILL');
+  assert.deepEqual(await exited, [null, 'SIGKILL']);
+
+  const w = worldFor(t, { path, seed: false, wallet });
+  const journal = openDurableWalletJournal({ path: journalPath, mode: 'open', expectedJournalId: barrier.journalId });
+  t.after(() => journal.close());
+  const issued = await journal.get(barrier.key);
+  assert.equal(barrier.key, 'sr2/adapter/' + issued.planId);
+  assert.deepEqual([issued.stage, issued.writer, issued.logicalAddress], ['handoff-issued', input.writer, input.logicalAddress]);
+  const retained = await journal.entries();
+  const writes = t.mock.method(journal, 'put');
+  assert.equal(count(w), 0);
+  const calls = recordWalletCalls(w.delivery);
+  const bridge = installedBridge(w, held, 'purchase', journal);
+  const protocol = installedProtocol(w, held, w.delivery.walletFactoryFor('purchase'), journal);
   await clientAction(() => protocol.recheck(w.load())); assert.equal(w.delivery.forOperation('purchase'), null);
+  for (const result of [await bridge.resume(input), await bridge.anchor(input)]) {
+    assert.deepEqual([result.status, result.code, result.plan.planId], ['rejected', 'authorization-required', issued.planId]);
+  }
+  assert.deepEqual(calls, []);
+  assert.deepEqual(await journal.entries(), retained);
+  assert.equal(writes.mock.callCount(), 0);
+  assert.equal(count(w), 0);
+  const post = await serveDelivery(t, w);
+  assert.equal((await post('challenge', { token: 'purchase', start: w.start().id })).body.error, 'delivery_missing');
+  assert.equal(w.load().status, 'agreement_pending');
 });
 
 test('a claim whose answer is lost stays claimed, gets no second delivery and no bytes, and a pass without the journal capability is refused', async t => {
@@ -556,6 +616,25 @@ test('a later CREATE on the same wallet after app retirement still refuses walle
   const writer = w.request.owner, logicalAddress = w.request.logicalAddress;
   const planId = hashOf(canonicalize([scope, writer, logicalAddress]));
   await journal.put('sr2/adapter/' + planId, { scope, planId, writer, logicalAddress, nonce: planned, stage: 'prepared' });
+  await checkRetiredWriter(t, w, { token, capability, planned, wallet });
+});
+
+test('app retirement after an issued client handoff leaves the same buyer fenced on a new job', async t => {
+  const w = worldFor(t, { network: held.transport.pins.network });
+  const result = await installedBridge(w, held).anchor(agreement(w));
+  assert.deepEqual([result.status, result.code], ['indeterminate', 'outcome_unknown']);
+  const issued = await held.journal.get('sr2/adapter/' + result.plan.planId);
+  assert.equal(issued.stage, 'handoff-issued');
+  const post = await serveDelivery(t, w);
+  const claim = await post('claim', await signedClaim(post, w));
+  assert.equal(claim.status, 200);
+  assert.equal(claim.body.delivery.id, row(w).delivery_id);
+  await checkRetiredWriter(t, w, { token: 'purchase', capability: claim.body.journalCapability,
+    planned: issued.nonce, wallet: w.wallet.address });
+});
+
+async function checkRetiredWriter(t, w, { token, capability, planned, wallet }) {
+  const { journal } = held;
   const origin = await mountEvidence(t, { ...w, journal,
     readPurchase: (id, value) => ({ ...w.purchases.portalOperation(id, value), kind: 'purchase' }),
     readRetirementNonce: async () => ({ status: 'observed', nonce: planned + 1 }) });
@@ -568,6 +647,7 @@ test('a later CREATE on the same wallet after app retirement still refuses walle
   const terms = { ...w.load().terms, protocol: { jobId: 'second-job' } };
   w.db.prepare("UPDATE operations SET status = 'agreement_pending', terms = ?, job_id = ?, state = ? WHERE id = 'second'")
     .run(JSON.stringify(terms), terms.protocol.jobId, JSON.stringify(w.load().state));
+  const calls = recordWalletCalls(w.delivery);
   const protocol = installedProtocol(w, held, w.delivery.walletFactoryFor('second'));
   const bridge = installedBridge(w, held, 'second');
   try {
@@ -577,5 +657,7 @@ test('a later CREATE on the same wallet after app retirement still refuses walle
       if (error.cause?.code === 'profile_not_admitted') throw error;
       return error.code === 'wallet-fenced';
     });
+    assert.deepEqual(calls, []);
+    assert.equal(w.delivery.forOperation('second'), null);
   } finally { assert.deepEqual(await journal.entries(), before); }
-});
+}

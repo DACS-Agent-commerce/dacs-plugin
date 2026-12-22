@@ -5,6 +5,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import * as providerModule from '../public/portal/embedded-wallet/sdk-provider.mjs';
+import { SELLER_SESSION_DELEGATION_PREFIX } from '../public/portal/seller-session-delegation.mjs';
 import { newId } from '../src/util/ids.mjs';
 import { createChallengeService, renderChallengeMessage, PURPOSES } from '../src/wallet/challenges.mjs';
 import { verifyDemosSignature } from '../src/wallet/demos-signature.mjs';
@@ -294,6 +295,22 @@ test('reserved protocol messages are refused before approval or signing', async 
     refusal(await wallet.request({ method: 'sign', params: [message] }), message);
   }
   assert.deepEqual([approvals.length, signed.length, handed.length], [0, 0, 0]);
+});
+
+test('the seller session delegation the portal builds signs its exact bytes after approval, and near misses are refused before it', async (t) => {
+  const { wallet, signed, handed, approvals, address } = await setup();
+  t.after(() => wallet.lock());
+  const message = `${SELLER_SESSION_DELEGATION_PREFIX}{"buyer":"did:demos:agent:${address.slice(2)}","version":"1"}`;
+  for (const other of [
+    message.replace(SELLER_SESSION_DELEGATION_PREFIX, 'dacs-chatgpt-plugin:seller-session-delegation:v1:'),
+    message.replace(':v1:', ':v2:'), SELLER_SESSION_DELEGATION_PREFIX, `${SELLER_SESSION_DELEGATION_PREFIX}[]`, BOM + message,
+  ]) refusal(await wallet.request({ method: 'sign', params: [other] }), other);
+  assert.deepEqual([approvals.length, signed.length, handed.length], [0, 0, 0]);
+  const result = await wallet.request({ method: 'sign', params: [message] });
+  assert.equal(result.success, true, JSON.stringify(result.error));
+  assert.deepEqual(approvals, [{ method: 'sign', address, message }]);
+  assert.deepEqual(handed, [Buffer.from(message, 'utf8')]);
+  assert.equal(verifyDemosSignature({ address, message, signature: result.data.signature }), true);
 });
 
 test('a dacs- portal can sign its own login challenge only after approval', async (t) => {

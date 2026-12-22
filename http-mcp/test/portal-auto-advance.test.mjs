@@ -552,3 +552,27 @@ test('an Agreement plan answered after pagehide asks the wallet for no further s
   assert.deepEqual(h.wallet.map(req=>req.params?.[0]),['TEST-identity'],'the Agreement itself is not requested');
   assert.ok(!h.requests.some(r=>r.path.endsWith('/agreement/sign')));
 });
+
+for (const closed of [false, true]) {
+  test(`auto-advance claims the approval before signing and submits ${closed ? 'nothing after pagehide' : 'once through the wallet'}`, async () => {
+    const h = portalHarness(ready(), async (path, body, enrich) => {
+      if (path.endsWith('/challenge')) return { ok: true, data: { message: 'TEST-message', challengeId: 'TEST-challenge' } };
+      return { ok: true, data: enrich({ status: 'approved' }) };
+    });
+    const claims = [];
+    h.context.fakeProvider.setRelayAccess = () => {};
+    h.context.fakeProvider.request = async ({ effect }) => {
+      claims.push(h.storage.keys().includes('dacs:auto:TEST:approval'));
+      if (closed) h.destroy();
+      const submitted = await effect.submit('TEST-signature');
+      return { success: true, data: { signature: 'TEST-signature', submitted } };
+    };
+    await h.start();
+    await h.document.getElementById('flow').querySelector('button[data-action]').fire('click');
+    assert.deepEqual(claims, [true]);
+    const approvals = h.requests.filter(r => r.path.endsWith('/approve'));
+    assert.equal(approvals.length, closed ? 0 : 1);
+    if (!closed) assert.equal(approvals[0].body.signature, 'TEST-signature');
+    h.destroy();
+  });
+}
