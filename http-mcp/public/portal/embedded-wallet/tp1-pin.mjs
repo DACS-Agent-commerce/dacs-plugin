@@ -11,8 +11,13 @@ export const TP1_AUTHORITY_MAX_BYTES = 4096;
 export const TP1_AUTHORITY_DEADLINE_MS = 10_000;
 /** How old an authority reading may be, both from the browser's read and from the server's observation; the route uses the same bound. */
 export const TP1_AUTHORITY_MAX_AGE_MS = 10_000;
-/** The one message of every pin refusal; no server text or cause is copied into it. */
+// How far the server's observation time may be ahead of this device's clock. A device set slightly slow sees a fresh
+// reading as a future one. A fast clock already gets up to 10 s from the age bound; this gives a slow one the same.
+const OBSERVED_AHEAD_LIMIT_MS = 10_000;
+/** The message of every pin refusal but tp1_clock_mismatch; no server text or cause is copied into it. */
 export const TP1_PIN_REFUSAL_MESSAGE = 'the testnet authority could not be verified; nothing was signed or relayed';
+const CLOCK_MISMATCH = 'tp1_clock_mismatch';
+const CLOCK_MISMATCH_MESSAGE = 'this device\'s clock and the server\'s differ too much; check this device\'s date and time, then try again; nothing was signed or relayed';
 
 const ANNOUNCED_KEYS = Object.freeze(['authorityUrl', 'bindingUrl', 'chainIdentity', 'network', 'pinVersion', 'profile', 'rpcUrl']);
 const AUTHORITY_KEYS = Object.freeze(['chainIdentity', 'network', 'observedAt', 'pinVersion', 'profile', 'recordDigest']);
@@ -25,10 +30,10 @@ const fixtureOfApproved = new WeakMap();
 /** Returns the server's TP-1 code or tp1_authority_failed for a missing or malformed value, without coercion. */
 const tp1RefusalCode = (code) => typeof code === 'string' && /^tp1_[a-z0-9_]+$/.test(code) ? code : 'tp1_authority_failed';
 
-/** A pin refusal: `code` is a tp1_* code and the message is TP1_PIN_REFUSAL_MESSAGE; `cause`, when given, stays on the error only. */
+/** A pin refusal: `code` is a tp1_* code and the message is one of the two fixed texts; `cause`, when given, stays on the error only. */
 export class Tp1PinError extends Error {
   constructor(code, cause) {
-    super(TP1_PIN_REFUSAL_MESSAGE, cause === undefined ? undefined : { cause });
+    super(code === CLOCK_MISMATCH ? CLOCK_MISMATCH_MESSAGE : TP1_PIN_REFUSAL_MESSAGE, cause === undefined ? undefined : { cause });
     this.code = code;
   }
 }
@@ -65,7 +70,8 @@ export function readTp1Transport(candidate, origin, fixtureChainIdentity) {
  * reads; check(binding) returns a binding answer whose network, chain identity and pin version equal the record;
  * digest() names the cached binding and its generation; generation() counts dropped bindings; reset() drops the binding and relay access.
  * Every refusal is a Tp1PinError: tp1_binding_required, tp1_authority_timeout, tp1_authority_failed, tp1_authority_stale,
- * tp1_identity_fixture, tp1_identity_unapproved, tp1_local_binding_changed or the server's own tp1_* code.
+ * tp1_clock_mismatch (observed more than 10 s ahead of this device's clock), tp1_identity_fixture, tp1_identity_unapproved,
+ * tp1_local_binding_changed or the server's own tp1_* code.
  */
 export function createTp1Pin({ transport, fetchImpl = fetch, clock = { now: () => Date.now() }, setTimer = setTimeout, clearTimer = clearTimeout }) {
   if (!fixtureOfApproved.has(transport)) throw new TypeError('createTp1Pin needs an approved transport from readTp1Transport');
@@ -74,14 +80,16 @@ export function createTp1Pin({ transport, fetchImpl = fetch, clock = { now: () =
   let cached = null;
   let dropped = 0;
   const drop = () => { cached = null; dropped += 1; };
-  const young = (at) => { const age = clock.now() - at; return age >= 0 && age <= TP1_AUTHORITY_MAX_AGE_MS; };
+  // `aheadMs` is for a time from the server's clock; a time from this device's own clock gets none.
+  const young = (at, aheadMs = 0) => { const age = clock.now() - at; return age >= -aheadMs && age <= TP1_AUTHORITY_MAX_AGE_MS; };
 
   function admit(answer) {
     if (!hasExactKeys(answer, AUTHORITY_KEYS) || answer.profile !== TP1_TRANSPORT_PROFILE) throw new Tp1PinError('tp1_authority_failed');
     if (answer.chainIdentity === fixtureChainIdentity) throw new Tp1PinError('tp1_identity_fixture');
     if (!Number.isSafeInteger(answer.observedAt)) throw new Tp1PinError('tp1_authority_failed');
     if (!matchesRecord(answer) || answer.recordDigest !== TP1_IDENTITY_RECORD_DIGEST) throw new Tp1PinError('tp1_identity_unapproved');
-    if (!young(answer.observedAt)) throw new Tp1PinError('tp1_authority_stale');
+    if (answer.observedAt - clock.now() > OBSERVED_AHEAD_LIMIT_MS) throw new Tp1PinError(CLOCK_MISMATCH);
+    if (!young(answer.observedAt, OBSERVED_AHEAD_LIMIT_MS)) throw new Tp1PinError('tp1_authority_stale');
     return Object.freeze({ ...answer });
   }
 
@@ -122,7 +130,7 @@ export function createTp1Pin({ transport, fetchImpl = fetch, clock = { now: () =
   }
 
   return Object.freeze({
-    ensure: async () => (cached && young(cached.fetchedAt) && young(cached.binding.observedAt) ? cached.binding : read()),
+    ensure: async () => (cached && young(cached.fetchedAt) && young(cached.binding.observedAt, OBSERVED_AHEAD_LIMIT_MS) ? cached.binding : read()),
     refresh: () => read(),
     check(binding) {
       if (!cached) throw new Tp1PinError('tp1_binding_required');

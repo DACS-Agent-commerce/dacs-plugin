@@ -173,7 +173,7 @@ test('http-mcp builds the pinned SDK archives outside the checkout, validates th
   assert.match(steps[preparation], /umask 077[\s\S]*npm pack --json --pack-destination[^\n]*[\s\S]*cd packages\/dacs-client[\s\S]*cd \.\.\/dacs-node/);
   assert.equal([...steps[preparation].matchAll(/npm pack --json --pack-destination/g)].length, 3);
   assert.match(steps[cache], /for name in dacs dacs-client dacs-node; do/);
-  assert.match(steps[cache], /kynesyslabs-\$\{name\}-0\.1\.0-alpha\.0\.tgz/);
+  assert.match(steps[cache], /kynesyslabs-\$\{name\}-0\.1\.0-alpha\.1\.tgz/);
   assert.match(steps[install], /--prefer-offline --cache "\$RUNNER_TEMP\/http-mcp-npm-cache"/);
 });
 
