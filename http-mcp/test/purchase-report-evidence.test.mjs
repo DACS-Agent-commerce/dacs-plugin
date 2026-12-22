@@ -75,12 +75,14 @@ const REPORTS_DDL = `CREATE TABLE purchase_wallet_reports (
 const SUSPENSIONS_DDL = 'CREATE TABLE stop_suspensions (operation_id TEXT PRIMARY KEY, observed_at TEXT NOT NULL, cause TEXT NOT NULL, route TEXT NOT NULL)';
 
 test('a fresh version-3 database has both report and suspension tables', (t) => {
-  const { db, handoff: { operationId } } = openPurchase(t);
-  assert.equal(db.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get().value, '3');
-  const ddl = (name) => normalized(db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?").get(name)?.sql ?? `no table ${name}`);
+  const fresh = openDatabase(tempPath(t));
+  t.after(() => fresh.close());
+  assert.equal(fresh.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get().value, '3');
+  const ddl = (name) => normalized(fresh.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?").get(name)?.sql ?? `no table ${name}`);
   assert.equal(ddl('purchase_wallet_reports'), normalized(REPORTS_DDL));
   assert.equal(ddl('stop_suspensions'), normalized(SUSPENSIONS_DDL));
 
+  const { db, handoff: { operationId } } = openPurchase(t);
   const insert = db.prepare(`INSERT INTO purchase_wallet_reports (operation_id, seq, report_digest, tx_hash, wallet_error, wallet_error_code, recorded_at)
     VALUES (?, ?, ?, ?, ?, ?, ?)`);
   const digest = (seq) => String(seq).repeat(64);
