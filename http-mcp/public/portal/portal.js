@@ -291,17 +291,19 @@ function needPaymentNetwork(terms) {
 
 // The reviewed Demos wallet 0.5.7 source (pin cafb747) reads sign params[0] as
 // the plain message string, so that is exactly what is sent. Source
-// compatibility only: not confirmed against an installed wallet.
+// compatibility only: not confirmed against an installed wallet. Returns the
+// signature string; with an effect, `{ signature }`, plus the server's answer as
+// `submitted` when the embedded wallet has already submitted the signature.
 async function walletSign(message, effect) {
   if (typeof message !== 'string') throw new Error('sign message must be a string');
   const embedded = walletSource === 'embedded' && provider.isDacsEmbeddedWallet === true;
   const res = await provider.request({ method: 'sign', params: [message], ...(embedded && effect && { effect }) });
-  if (typeof res === 'string') return res;
+  if (typeof res === 'string') return effect ? { signature: res } : res;
   envelopeError(res);
   const sig = res?.data?.signature ?? res?.data?.data ?? (typeof res?.data === 'string' ? res.data : null) ?? res?.signature;
   if (typeof sig !== 'string') throw new Error('wallet did not return a signature');
-  if (embedded && effect && Object.hasOwn(res.data ?? {}, 'submitted')) return res.data;
-  return sig;
+  if (!effect) return sig;
+  return { signature: sig, ...(embedded && Object.hasOwn(res.data ?? {}, 'submitted') && { submitted: res.data.submitted }) };
 }
 
 // Only values under hash-named keys count; a bare 64-hex string elsewhere
@@ -801,7 +803,7 @@ async function purchaseFlow(id) {
           return next;
         };
         const signed = await walletSign(challenge.message, { operationId: id, approvalRevision: challenge.challengeId, purpose: 'approval', approval, approvalRefresh, submit: post });
-        const next = typeof signed === 'string' ? await post(signed) : signed.submitted;
+        const next = Object.hasOwn(signed, 'submitted') ? signed.submitted : await post(signed.signature);
         provider.setRelayAccess?.(next.relayAccess?.capability);
         log('Approval recorded.', 'ok');
         await pay(next);
