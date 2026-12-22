@@ -1,39 +1,22 @@
-// Purchase-only port seam. This module never registers legacy signing tools.
-// Runtime wiring is programmatic: the host must supply independent testnet
-// admission. A network name or the RPC's own claim is not admission.
-//
-// Part 1 retains custody and read-only diagnostics. Both funded operations
-// unconditionally refuse; no loader, signer, prepare/confirm or broadcast runs.
-import {existsSync,realpathSync,openSync,closeSync,fsyncSync,readFileSync,statSync} from 'node:fs';
+// Validate the purchase intent separately from the wallet actions.
 import {createHash} from 'node:crypto';
-import {dirname,join} from 'node:path';
-import {SpendLedger} from '../../dist/spend.js';
-import {demToOs,osToDem} from '../../dist/amount.js';
+import {demToOs} from '../../dist/amount.js';
 import {storageFeeOs,assertStorageCreatePayload,STORAGE_ADDRESS_RE} from '../../dist/storage_tx.js';
 import {contentHash,canonicalize,sha256Hex} from '@kynesyslabs/dacs/canonical';
 import {canonicalDemosAgentPublicKey} from '@kynesyslabs/dacs/identity';
 import {LISTING_ID} from './directory.mjs';
 import {MAX_PRICE_OS,FEE_CEILING_DEM} from './protocol.mjs';
-import {createPurchaseJournal,createPurchaseStore} from './journal.mjs';
+import {PAYEE} from './payee.mjs';
 
-// Part 1 has no authenticated finalized commitment, verifier challenge,
-// authoritative session rail or signer-owned transport/clean node fee profile.
-// There is deliberately no runtime override for funded operation.
-export const FUNDED_HOLD = 'funded_purchase_unavailable';
-export function requireFundedPurchase() { throw Error(FUNDED_HOLD); }
+export {FUNDED_HOLD, requireFundedPurchase, requirePurchaseRuntime, createKeystoreWalletActions} from './wallet-seam.mjs';
 
 const HEX64=/^[0-9a-f]{64}$/, HEX=/^(?:[0-9a-f]{2})+$/, OS=/^(0|[1-9][0-9]{0,35})$/;
-const PAYEE=/^0x[0-9a-f]{64}$/, SELLER={test: value => canonicalDemosAgentPublicKey(value) !== null};
+const SELLER={test: value => canonicalDemosAgentPublicKey(value) !== null};
 const AGREEMENT_SEPARATORS=['dacs-agreement:v1:','dacs-payee-bound-agreement:v1:'];
 const DELEGATION_DOMAIN='dacs-chatgpt-plugin:seller-session-delegation:v1:';
 const PRESENTATION_DOMAIN='dacs-bundle-presentation:v1:';
 const MAX_SIGN_BYTES=65_536;
 const sha256hex=b=>createHash('sha256').update(b).digest('hex');
-
-export function requirePurchaseRuntime(version=process.versions.node) {
-  const [major,minor]=version.split('.').map(Number);
-  if(major<22 || (major===22 && minor<13)) throw Error('purchase_runtime_requires_node_22_13');
-}
 
 const bad=()=>{throw Error('purchase_authority_refused');};
 const plain=value=>value!==null && typeof value==='object' && Object.getPrototypeOf(value)===Object.prototype;
@@ -120,71 +103,4 @@ export function captureIntent(intent, transport) {
   if(anchorMaxOs<storageOs || anchorMaxOs>feeCeilingOs+storageOs) bad();
   return {intent:v,amountOs:amount,feeCeilingOs,anchorMaxOs,storageOs,
     material:{delegationBytes,presentationBytes,agreementBytes,separator,anchorPayload:n.payload}};
-}
-
-/** Dedicated custody seam. Admission/fence options are validated for compatibility,
- * but cannot activate funded operations. Loader/opener options are never invoked. */
-export async function createKeystoreWalletActions({config, admitTestnet, bindTestnet, fences={}, now=()=>new Date()}={}) {
-  requirePurchaseRuntime(); // before state/journal/keystore reads
-  config=structuredClone(config);
-  if(config?.network!=='testnet' || !config.keystorePath || config.mnemonicFile
-    || !config.writesEnabled || typeof admitTestnet!=='function' || (bindTestnet!==undefined && typeof bindTestnet!=='function')) throw Error('purchase_configuration_refused');
-  if(!fences || typeof fences!=='object' || Array.isArray(fences)
-    || (fences.beforeSignature!==undefined && typeof fences.beforeSignature!=='function')
-    || (fences.beforeBroadcast!==undefined && typeof fences.beforeBroadcast!=='function')) throw Error('purchase_configuration_refused');
-  const keyPath=realpathSync(config.keystorePath);
-  // Permanently fence the existing entry before this wallet can be used here.
-  // Removing the fence or copying a key is an operator reconciliation action.
-  if(!existsSync(`${keyPath}.purchase-only`)) {
-    let fence;
-    try{fence=openSync(`${keyPath}.purchase-only`,'wx',0o600);}catch(error){if(error.code!=='EEXIST') throw error;}
-    if(fence!==undefined)try{fsyncSync(fence);}finally{closeSync(fence);}
-    const dir=openSync(dirname(keyPath),'r');try{fsyncSync(dir);}finally{closeSync(dir);}
-  }
-  // Canonical keystore path chooses ONE wallet-wide state domain, independently
-  // of client-selected session/state directories. Use a dedicated purchase key.
-  const journal=await createPurchaseJournal({keystorePath:keyPath});
-  try { await journal.open(); } catch(error) {
-    if(error.earlierVersion) error.message='This keystore already has a purchase journal this version cannot read. It was not changed. Move the journal and its marker aside and keep them, or use a new keystore.';
-    throw error;
-  }
-  const store=createPurchaseStore(journal);
-  const ledger=new SpendLedger(`${keyPath}.purchase-budget`,config.dailyCapOs,now);
-  const calls=[];
-  function stopped(){if(existsSync(join(config.stateDir,'KILL')) || existsSync(join(dirname(keyPath),'KILL'))) throw Error('Writes are stopped');}
-  /** price + Pay fee ceiling (DEC-14) + the anchor's ceiling (storage fee + its network fee), against today's remaining cap.
-   *  With a purchaseId (Pay) the amount is checked against that purchase's persisted reservation only, never counted twice. */
-  async function checkBudget(terms,feeCeiling,anchorCeilingOs=0n,purchaseId) {
-    stopped();
-    const amount=demToOs(terms.price.amount)+demToOs(feeCeiling)+anchorCeilingOs;
-    if (purchaseId !== undefined) {
-      const entry=(await journal.read()).entries[purchaseId];
-      if (entry) {
-        if (entry.state!=='started' || entry.agreementAnchor!=='done' || entry.payment!=='approved'
-          || entry.amountOs!==demToOs(terms.price.amount).toString() || entry.feeCeilingOs!==demToOs(feeCeiling).toString()
-          || entry.payee!==terms.payee || anchorCeilingOs!==0n) throw Error('purchase_reservation_invalid');
-        ledger.checkReservation(entry.reservation, amount);
-        return;
-      }
-      throw Error('purchase_reservation_invalid');
-    }
-    const left=ledger.remainingToday();
-    if(amount>left) throw Error(`This purchase plus fees (${osToDem(amount)} DEM) exceeds today's remaining limit (${osToDem(left)} DEM)`);
-  }
-  function buyerClaim() {
-    try {
-      if (statSync(keyPath).size > 65_536) throw Error();
-      const address = JSON.parse(readFileSync(keyPath, 'utf8')).address;
-      if (typeof address !== 'string' || !PAYEE.test(address)) throw Error();
-      return `did:demos:agent:${address.slice(2)}`;
-    } catch { throw Error('buyer_claim_unavailable'); }
-  }
-  return Object.freeze({mode:'keystore-purchase-only', calls, buyerClaim,
-    remainingOs:()=>ledger.remainingToday(), checkBudget, store,
-    // An included buyer-side plan is never authority to sign or pay. Holding
-    // before key loading also prevents confirm's signed-byte egress/redirects.
-    async start(){requireFundedPurchase();},
-    async purchase(){requireFundedPurchase();},
-    async execute(){throw Error('purchase_only_operation_refused');}
-  });
 }

@@ -344,7 +344,8 @@ test('two seam wallets on one keystore share one journal lock', async t => {
   `, key], {stdio: ['ignore', 'ignore', 'inherit', 'ipc']});
   const exit = once(child, 'exit');
   t.after(() => { if (child.exitCode === null && child.signalCode === null) child.kill(); });
-  assert.deepEqual(await Promise.race([once(child, 'message'), exit]), ['locked']);
+  const [message] = await Promise.race([once(child, 'message'), exit]);
+  assert.equal(message, 'locked');
   assert.ok(fs.existsSync(key + '.purchase-lock'));
   await assert.rejects(b.store.savePurchase(id, record), {code: 'journal_locked'});
   assert.deepEqual(bytes(), before);
