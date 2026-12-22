@@ -17,6 +17,7 @@ const CANDIDATE_INPUTS = ['EXTERNAL_PREPARATION', 'METADATA_CHANGES', 'CANDIDATE
 const OPAQUE_ID = /[0-9a-f]{64}/;
 const FILES = pluginFiles();
 const target = commitFiles(FILES);
+const without = (file) => Object.fromEntries(Object.entries(FILES).filter(([name]) => name !== file));
 
 /** Asserts that a command stopped before it recorded an outcome, with one fixed cause line. */
 function refused(result, cause) {
@@ -87,8 +88,7 @@ const candidateRun = () => createScenario({ repo: target, mode: 'candidate', can
 test('with the checker absent each plugin is unverifiable checker-absent and the job exits 2; the subcommand and required prepare/check --plugin enums are registered; finalize never turns an unknown supplied plugin into not-run or passed; omitting each required published input in turn refuses before evidence', async (t) => {
   for (const [label, checker] of [['missing', undefined], ['a folder', { [`${CHECKER}/index.mjs`]: 'folder' }]]) {
     await t.test(`a checker that is ${label} is checker-absent for both plugins`, () => {
-      const { [CHECKER]: _, ...rest } = FILES;
-      const scenario = createScenario({ repo: commitFiles({ ...rest, ...checker }) });
+      const scenario = createScenario({ repo: commitFiles({ ...without(CHECKER), ...checker }) });
       for (const plugin of PLUGINS) {
         prepare(scenario, plugin);
         check(scenario, plugin, 'unverifiable');
@@ -203,7 +203,6 @@ test("primitives come from stdio's config at run time; a missing, unreadable or 
     PLUGINS.forEach((plugin, index) => assert.equal(scenario.json(plugin, EVIDENCE).configSha256, sha256(scenario.starts()[index].config)));
   });
 
-  const without = (file) => Object.fromEntries(Object.entries(FILES).filter(([name]) => name !== file));
   for (const [label, files] of [
     ['a missing stdio config', without(STDIO_CONFIG)],
     ['a stdio config that is not JSON', { ...FILES, [STDIO_CONFIG]: '{' }],
@@ -523,8 +522,12 @@ test('a separate-process finalize binds both final reports to the published targ
   const attempt = ['http-mcp', 'check-attempt.json'];
   const inRecord = (change) => (state) => ({ ...state, record: { ...state.record, ...change(state.record) } });
   const remove = (parts) => (scenario) => rmSync(path.join(scenario.runRoot, ...parts));
+  const replaceEvidence = (scenario, change) => {
+    rewrite(scenario, evidence, change);
+    rewrite(scenario, attempt, (state) => ({ ...state, evidenceSha256: sha256(scenario.text(...evidence)) }));
+  };
   for (const [label, damage] of [
-    ['a binding-only preparation', (scenario) => rewrite(scenario, preparation, ({ record: { complete: _, ...binding }, ...state }) => ({ ...state, record: binding }))],
+    ['a binding-only preparation', (scenario) => rewrite(scenario, preparation, inRecord(() => ({ complete: undefined })))],
     ['a changed source digest in the record', (scenario) => rewrite(scenario, preparation, inRecord(({ source }) => ({ source: { ...source, filesDigest: 'a'.repeat(64) } })))],
     ['a changed installation in the record', (scenario) => rewrite(scenario, preparation, inRecord(({ installations }) => ({ installations: installations.map((item) => ({ ...item, entriesCount: 9 })) })))],
     ['a removed preparation', remove(preparation)],
@@ -532,7 +535,9 @@ test('a separate-process finalize binds both final reports to the published targ
     ['evidence with other bytes', (scenario) => rewrite(scenario, evidence, (value) => value)],
     ['the evidence of the other plugin', (scenario) => cpSync(path.join(scenario.runRoot, 'stdio', EVIDENCE), path.join(scenario.runRoot, ...evidence))],
     ['evidence over its size limit', (scenario) => truncateSync(path.join(scenario.runRoot, ...evidence), IMPORT_CHECK_LIMITS.evidenceBytes + 1)],
-    ['a check record of another run', (scenario) => rewrite(scenario, attempt, (state) => ({ ...state, runIdentity: 'b'.repeat(32) }))],
+    ['evidence with an extra field and a matching digest', (scenario) => replaceEvidence(scenario, (value) => ({ ...value, note: 'extra' }))],
+    ['evidence of a violation under a recorded pass', (scenario) => replaceEvidence(scenario, (value) => ({ ...value, report: JSON.parse(answer('fail').stdout), process: { status: 1, signal: null }, cause: 'checker-suite-failed' }))],
+    ['a check record of another run',(scenario) => rewrite(scenario, attempt, (state) => ({ ...state, runIdentity: 'b'.repeat(32) }))],
     ['a check record naming another preparation', (scenario) => rewrite(scenario, attempt, (state) => ({ ...state, preparationIdentity: 'c'.repeat(64) }))],
     ['an open attempt that also carries a pass and its evidence digest', (scenario) => rewrite(scenario, attempt, (state) => ({ ...state, state: 'in-progress' }))],
   ]) {
@@ -728,7 +733,7 @@ test('a failed, absent or interrupted preparation or check keeps its own cause t
     ['a malformed', (scenario) => writeFileSync(path.join(scenario.runRoot, ...state), '{')],
     ['an oversized', (scenario) => truncateSync(path.join(scenario.runRoot, ...state), IMPORT_CHECK_LIMITS.stateBytes + 1)],
     ['another run\'s', (scenario) => rewrite(scenario, state, (value) => ({ ...value, runIdentity: 'b'.repeat(32) }))],
-    ['an incomplete', (scenario) => rewrite(scenario, state, ({ record: { parser: _, ...record }, ...value }) => ({ ...value, record }))],
+    ['an incomplete', (scenario) => rewrite(scenario, state, (value) => ({ ...value, record: { ...value.record, parser: undefined } }))],
   ]) {
     await t.test(`${label} preparation state is preparation-mismatch`, () => {
       const scenario = preparedRun();
