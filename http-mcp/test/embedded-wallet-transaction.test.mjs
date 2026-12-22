@@ -89,10 +89,10 @@ async function transportFrom(harness) {
 }
 
 // A real SDK session; approve answers from `decide` and records every request.
-async function embedded(decide = () => true) {
+async function embedded(decide = () => true, DemosCtor = sdk.Demos) {
   const asked = [];
   const session = createSdkWalletSession({
-    DemosCtor: sdk.Demos,
+    DemosCtor,
     IdentitiesCtor: sdk.Identities,
     validateMnemonic: sdk.validateMnemonic,
     transactionTransport: await transportFrom(h),
@@ -286,13 +286,24 @@ test('payment: a payload for another wallet and malformed payloads are refused b
 });
 
 test('payment: a node validation refusal is confirm_rejected and nothing is broadcast', { skip: SDK_BLOCKED }, async () => {
-  const wallet = await embedded();
-  chain.faults.confirmInvalid = true;
-  const mark = chain.calls.length, res = await sendWith(wallet, paymentFor(wallet.address));
-  assert.equal(res.error.code, 'confirm_rejected');
-  assert.equal(res.data, null);
-  assert.deepEqual(executes(mark), ['execute:confirmTx']);
-  wallet.session.lock();
+  // The installed SDK refuses an invalid node answer itself. The second SDK hands every answer over unchecked, so there only the wallet's own check stops the broadcast.
+  class UncheckedDemos extends sdk.Demos {
+    confirm(transaction) { return this.call('execute', '', transaction, 'confirmTx'); }
+    broadcast(validity) { return this.call('execute', '', validity, 'broadcastTx'); }
+  }
+  for (const DemosCtor of [sdk.Demos, UncheckedDemos]) {
+    const wallet = await embedded(undefined, DemosCtor);
+    chain.faults.confirmInvalid = true;
+    const mark = chain.calls.length, broadcasts = chain.broadcasts.length, res = await sendWith(wallet, paymentFor(wallet.address));
+    assert.equal(res.error?.code, 'confirm_rejected', DemosCtor.name);
+    assert.equal(res.data, null);
+    assert.deepEqual(executes(mark), ['execute:confirmTx']);
+    assert.equal(chain.broadcasts.length, broadcasts);
+    // The same payment goes through when the node accepts it, so the refusal came from the node's answer.
+    chain.faults.confirmInvalid = false;
+    assert.equal((await sendWith(wallet, paymentFor(wallet.address))).data?.status, 'broadcast_accepted', DemosCtor.name);
+    wallet.session.lock();
+  }
 });
 
 test('payment: a refused broadcast is broadcast_rejected; a lost answer is outcome_unknown and is never sent again', { skip: SDK_BLOCKED }, async () => {
