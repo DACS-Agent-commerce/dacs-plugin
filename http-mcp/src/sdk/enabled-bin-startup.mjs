@@ -38,10 +38,11 @@ export async function createEnabledApp({ config, recorderNamespace, prepareSwitc
  * Returns the bin's one stderr line for a failure before the server listens, or null for any other error: `configuration
  * error: <message>` for a ConfigError, `configuration error: <name>` for a preflight refusal named by its code or, from
  * the client's fee check, by a TypeError's message, and `startup error: <code>` for a refused node connection setting or
- * a drifted TP-1 record copy.
+ * a drifted TP-1 record copy. A schema mismatch includes the instructions for keeping the purchase file.
  */
 export function startupFailure(error) {
   if (error instanceof ConfigError) return `configuration error: ${error.message}`;
+  if (error?.code === 'purchase_state_schema_mismatch') return `startup error: ${error.message}`;
   const name = error instanceof TypeError ? error.message : error?.code;
   if (PREFLIGHT_REFUSALS.includes(name)) return `configuration error: ${name}`;
   if (STARTUP_REFUSALS.includes(error?.code)) return `startup error: ${error.code}`;
