@@ -269,7 +269,8 @@ test('payment: rejecting or locking during approval signs and sends nothing', { 
 test('payment: a payload for another wallet and malformed payloads are refused before approval', { skip: SDK_BLOCKED }, async () => {
   const wallet = await embedded(), payment = paymentFor(wallet.address), mark = chain.calls.length;
   const changed = (change) => { const copy = structuredClone(payment); change(copy.content); return copy; };
-  assert.equal((await sendWith(wallet, changed((content) => { content.from = `0x${'2'.repeat(64)}`; }))).error.code, 'wrong_wallet');
+  const otherPayer = await sendWith(wallet, changed((content) => { content.from = `0x${'2'.repeat(64)}`; }));
+  assert.deepEqual({ code: otherPayer.error?.code, sent: executes(mark) }, { code: 'wrong_wallet', sent: [] }, 'another payer');
   for (const [label, change] of [
     ['another transaction type', (content) => { content.type = 'web2Request'; }],
     ['a storage transaction type', (content) => { content.type = 'storageProgram'; }],
