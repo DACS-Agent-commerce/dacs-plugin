@@ -12,7 +12,8 @@ import { PURPOSES } from '../src/wallet/challenges.mjs';
 import { transaction } from '../src/store/database.mjs';
 import { deriveDispatchHistory } from '../public/portal/embedded-wallet/effect-records.mjs';
 import { createEphemeralWallet } from './fixtures/wallet.mjs';
-import { deliveryWorld, serveDelivery, signedClaim, installedProtocol, hashOf, SIGNED_HASH, signedHistory, HOUR } from './helpers/create-delivery-world.mjs';
+import { rethrowUnsignedSubmission } from './helpers/unsigned-submission.mjs';
+import { rethrowProtocolUnavailable, deliveryWorld, serveDelivery, signedClaim, installedProtocol, hashOf, SIGNED_HASH, signedHistory, HOUR } from './helpers/create-delivery-world.mjs';
 import { openHeldTransport, seedPurchase } from './helpers/relay-world.mjs';
 import { mountEvidence, seedNeverSigned } from './helpers/create-evidence-world.mjs';
 
@@ -157,13 +158,13 @@ test("a crash after the claim and before the wallet's answer leaves the delivery
 
 test("the wallet-request seam records the delivery and returns outcome_unknown at once, and Agreement submission through the installed client resolves to the queued pending operation and its delivery id while every challenge and claim call is withheld", async t => {
   const w = worldFor(t); const protocol = installedProtocol(w, held);
-  const operation = await clientAction(() => protocol.submitAgreement(w.load()));
+  const operation = await clientAction(() => protocol.submitAgreement(w.load()).catch(rethrowUnsignedSubmission));
   assert.equal(operation.state.protocol.stage, 'agreement-pending'); assert.ok(w.delivery.forOperation(operation.id));
 });
 
 test("after submission has resolved, the same delivery is claimed sequentially through the installed client, and a later explicit recheck reconciles it by readback with exactly one delivery", async t => {
   const w = worldFor(t), protocol = installedProtocol(w, held);
-  await clientAction(() => protocol.submitAgreement(w.load()));
+  await clientAction(() => protocol.submitAgreement(w.load()).catch(rethrowUnsignedSubmission));
   const post = await serveDelivery(t, w); const claimed = await post('claim', await signedClaim(post, w)); assert.ok(claimed.body.request);
   await protocol.recheck(w.load()); assert.equal(count(w), 1);
 });
@@ -360,7 +361,7 @@ test('a wallet without getPublicAccount or getWriteProfile fails construction wi
 test('a second buyer on one protocol object is refused by the client', async t => {
   const w = worldFor(t), protocol = installedProtocol(w, held), other = createEphemeralWallet();
   const operation = w.load(); operation.terms.buyer.wallet = other.address;
-  const result = await clientAction(() => protocol.submitAgreement(operation)); assert.equal(result.error?.code, 'wrong-writer'); assert.equal(count(w), 0);
+  const result = await clientAction(() => protocol.submitAgreement(operation).catch(rethrowUnsignedSubmission)); assert.equal(result.error?.code, 'wrong-writer'); assert.equal(count(w), 0);
 });
 
 test('a kill between the client handoff commit and the delivery commit leaves no delivery, reissues no handoff, and the purchase stays read-back-only', async t => {
@@ -406,11 +407,32 @@ test('effect gates run before state; a tp1 binding cause answers its own code an
   const w = worldFor(t), post = await serveDelivery(t, w);
   w.purchases.portalOperation = () => { throw new Error('state was read'); };
   for (const [patch, error, cause] of [[{ on: false }, 'sdk_purchases_off'], [{ on: true, cause: 'tp1_local_binding_changed' }, 'tp1_local_binding_changed'],
-    [{ cause: 'binding_unreadable' }, 'profile_not_admitted', 'binding_unreadable'], [{ cause: null, stopped: true }, 'writes_stopped']]) {
+    [{ cause: 'binding_unreadable' }, 'profile_not_admitted', 'binding_unreadable'], [{ cause: null, stopped: true }, 'writes_stopped'],
+    [{ stopped: false, held: true }, 'purchase_path_held'], [{ held: undefined }, 'purchase_path_held']]) {
     Object.assign(w.gateState, patch);
     const result = await post('challenge', { token: 'purchase', start: 'start' }); assert.equal(result.status, 409); assert.equal(result.body.error, error);
     if (cause) assert.equal(result.body.cause, cause);
   }
+});
+
+test('while the purchase path is held, a saved Agreement CREATE is not handed out by its routes or by the delivery itself, and stays unclaimed', async t => {
+  const w = worldFor(t); await w.send(); const post = await serveDelivery(t, w), start = w.start();
+  const signed = await signedClaim(post, w, start), saved = row(w);
+  w.gateState.held = true;
+  let effects = 0;
+  const effect = () => { effects += 1; };
+  for (const [route, body] of [['challenge', { token: 'purchase', start: start.id }], ['claim', signed], ['pass', { token: 'purchase', start: start.id, hash: SIGNED_HASH, history: [] }]]) {
+    const answer = await post(route, body);
+    assert.deepEqual([answer.status, answer.body], [409, { error: 'purchase_path_held', message: 'purchase_path_held' }], route);
+  }
+  assert.throws(() => w.delivery.claim({ operationId: 'purchase', start, consume: effect, mintRelay: effect }), { code: 'purchase_path_held' });
+  assert.throws(() => w.delivery.appendPass({ operationId: 'purchase', start, hash: SIGNED_HASH, history: [], mintRelay: effect }), { code: 'purchase_path_held' });
+  assert.deepEqual(w.delivery.effectAuthority('purchase'), { ok: false, reason: 'purchase_path_held' });
+  assert.equal(effects, 0);
+  assert.deepEqual(row(w), saved);
+  assert.equal(saved.state, 'issued');
+  w.gateState.held = false;
+  assert.ok((await post('claim', signed)).body.request, 'only the hold refused it');
 });
 
 test('effect authority requires a claimed open purchase and its current unexpired Start', async t => {
@@ -552,6 +574,7 @@ test('a later CREATE on the same wallet after app retirement still refuses walle
   const protocol = installedProtocol(w, held, w.delivery.walletFactoryFor('second'));
   try {
     await assert.rejects(clientAction(() => protocol.submitAgreement(w.load('second'))), error => {
+      rethrowProtocolUnavailable(error);
       if (error.cause?.code === 'profile_not_admitted') throw error;
       return error.code === 'wallet-fenced';
     });
