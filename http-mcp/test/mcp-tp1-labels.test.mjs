@@ -76,7 +76,7 @@ test('Both purchase modes publish TP-1 testnet instructions and status guidance 
     else assert.match(prepare.description, /TP-1 testnet only/i);
     assert.doesNotMatch(prepare.description + JSON.stringify(prepare.inputSchema), /offline|fixture|dacs-pay-dem/i);
     assert.deepEqual(prepare.inputSchema.properties.protocol.enum, ['dacs-sr2-wallet-agreement']);
-    assert.ok(!prepare.inputSchema.required.includes('protocol'));
+    assert.ok(prepare.inputSchema.required.includes('protocol'));
   }
   const { services, result } = setup();
   const prepared = [];
@@ -88,10 +88,8 @@ test('Both purchase modes publish TP-1 testnet instructions and status guidance 
     assert.ok(denied._meta['mcp/www_authenticate']);
   }
   assert.equal(prepared.length, 0);
-  await prepare.handler({}, ctx);
   await prepare.handler({ protocol: 'dacs-sr2-wallet-agreement' }, ctx);
-  assert.ok(!Object.hasOwn(prepared[0], 'protocol'));
-  assert.equal(prepared[1].protocol, 'dacs-sr2-wallet-agreement');
+  assert.deepEqual(prepared.map(({ protocol }) => protocol), ['dacs-sr2-wallet-agreement']);
   const { REGISTER_LABELS } = await import('../src/mcp/tp1-text.mjs');
   const open = registerRows().filter(row => row.status === 'open');
   assert.deepEqual(REGISTER_LABELS, Object.fromEntries(open.map(row => [row.id, row.label])));

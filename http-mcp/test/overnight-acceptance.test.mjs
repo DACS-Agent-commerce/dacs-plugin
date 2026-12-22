@@ -44,7 +44,7 @@ test('OA-N0b oracle witnesses: classification, missing transfer, failed-on-chain
   const listingId = unique('oa-wit');
   seedSellerListing(h, s, { listingId, price: '0.7' });
   const buyer = await linkedUser(h);
-  const prepared = await ok(h, buyer, 'prepare_purchase', { listingId, version: 1, seller: s.claim, idempotencyKey: unique('oa-wit-buy') });
+  const prepared = await ok(h, buyer, 'prepare_purchase', { listingId, version: 1, seller: s.claim, idempotencyKey: unique('oa-wit-buy'), protocol: 'dacs-sr2-wallet-agreement' });
   const token = tokenFrom(prepared.approvalUrl);
   const challenge = await portal(h, `/portal/api/purchase/${prepared.operationId}/challenge`, { token, address: buyer.wallet.address });
   const approved = await portal(h, `/portal/api/purchase/${prepared.operationId}/approve`, { token, challengeId: challenge.challengeId, signature: buyer.wallet.signHex(challenge.message) });
@@ -67,7 +67,7 @@ test('OA-N2 a listing changed after prepare is not approvable (terms_changed, no
   const buyer = await linkedUser(h);
   const listingId = unique('oa-dyn');
   seedSellerListing(h, sellerA, { listingId, price: '2', title: 'Dynamic v1 title' });
-  const first = await ok(h, buyer, 'prepare_purchase', { listingId, version: 1, seller: sellerA.claim, idempotencyKey: unique('oa-dyn1') });
+  const first = await ok(h, buyer, 'prepare_purchase', { listingId, version: 1, seller: sellerA.claim, idempotencyKey: unique('oa-dyn1'), protocol: 'dacs-sr2-wallet-agreement' });
   assert.equal(first.terms.amountOs, demToOs('2'));
 
   // Seller re-publishes the same coordinates with a new title and price.
@@ -86,7 +86,7 @@ test('OA-N2 a listing changed after prepare is not approvable (terms_changed, no
   const v2 = await ok(h, null, 'get_listing', { listingId, version: 1, seller: sellerA.claim });
   assert.equal(sellerValue(v2.title), 'Dynamic v1 RETITLED');
   assert.equal(v2.price.amountOs, demToOs('2.75'));
-  const second = await ok(h, buyer, 'prepare_purchase', { listingId, version: 1, seller: sellerA.claim, idempotencyKey: unique('oa-dyn2') });
+  const second = await ok(h, buyer, 'prepare_purchase', { listingId, version: 1, seller: sellerA.claim, idempotencyKey: unique('oa-dyn2'), protocol: 'dacs-sr2-wallet-agreement' });
   assert.notEqual(second.operationId, first.operationId);
   assert.equal(second.terms.amountOs, demToOs('2.75'));
   const paid = await approveAndPay(h, buyer, second);
@@ -97,7 +97,7 @@ test('OA-N2 a listing changed after prepare is not approvable (terms_changed, no
   // Same listing id, different seller wallet: its own payee and price.
   const sellerB = createEphemeralWallet();
   seedSellerListing(h, sellerB, { listingId, price: '0.9', title: 'Dynamic other seller' });
-  const third = await ok(h, buyer, 'prepare_purchase', { listingId, version: 1, seller: sellerB.claim, idempotencyKey: unique('oa-dyn3') });
+  const third = await ok(h, buyer, 'prepare_purchase', { listingId, version: 1, seller: sellerB.claim, idempotencyKey: unique('oa-dyn3'), protocol: 'dacs-sr2-wallet-agreement' });
   assert.equal(third.terms.payee, sellerB.address);
   assert.notEqual(third.terms.payee, sellerA.address);
   const paidB = await approveAndPay(h, buyer, third);
@@ -188,7 +188,7 @@ test('OA-N4a restart during payment handoff: same payload re-issued, one transfe
   seedSellerListing(h, s, { listingId, price: '1.2' });
   const buyer = await linkedUser(h);
   const key = unique('oa-rst-buy');
-  const prepared = await ok(h, buyer, 'prepare_purchase', { listingId, version: 1, seller: s.claim, idempotencyKey: key });
+  const prepared = await ok(h, buyer, 'prepare_purchase', { listingId, version: 1, seller: s.claim, idempotencyKey: key, protocol: 'dacs-sr2-wallet-agreement' });
   const token = tokenFrom(prepared.approvalUrl);
   const challenge = await portal(h, `/portal/api/purchase/${prepared.operationId}/challenge`, { token, address: buyer.wallet.address });
   const approved = await portal(h, `/portal/api/purchase/${prepared.operationId}/approve`, { token, challengeId: challenge.challengeId, signature: buyer.wallet.signHex(challenge.message) });
@@ -198,7 +198,7 @@ test('OA-N4a restart during payment handoff: same payload re-issued, one transfe
   const mid = await ok(h, buyer, 'get_purchase_status', { operationId: prepared.operationId });
   assert.equal(mid.status, 'payment_handoff', 'state survives restart; not settled');
   assert.equal(mid.settlement, null);
-  const again = await ok(h, buyer, 'prepare_purchase', { listingId, version: 1, seller: s.claim, idempotencyKey: key });
+  const again = await ok(h, buyer, 'prepare_purchase', { listingId, version: 1, seller: s.claim, idempotencyKey: key, protocol: 'dacs-sr2-wallet-agreement' });
   assert.equal(again.operationId, prepared.operationId, 'same key returns the same operation after restart');
   assert.equal(again.created, false);
   const reissued = await portal(h, `/portal/api/purchase/${prepared.operationId}/handoff`, { token });
@@ -220,7 +220,7 @@ test('OA-N4b wallet rejection and cancellation are terminal and truthful across 
   const listingId = unique('oa-cxl');
   seedSellerListing(h, s, { listingId, price: '0.4' });
   const buyer = await linkedUser(h);
-  const prepared = await ok(h, buyer, 'prepare_purchase', { listingId, version: 1, seller: s.claim, idempotencyKey: unique('oa-cxl-buy') });
+  const prepared = await ok(h, buyer, 'prepare_purchase', { listingId, version: 1, seller: s.claim, idempotencyKey: unique('oa-cxl-buy'), protocol: 'dacs-sr2-wallet-agreement' });
   const token = tokenFrom(prepared.approvalUrl);
   const challenge = await portal(h, `/portal/api/purchase/${prepared.operationId}/challenge`, { token, address: buyer.wallet.address });
   await portal(h, `/portal/api/purchase/${prepared.operationId}/approve`, { token, challengeId: challenge.challengeId, signature: buyer.wallet.signHex(challenge.message) });
@@ -250,7 +250,7 @@ test('OA-N5b prepare_purchase: short key, unknown listing, reused key and self-p
   const listingId = unique('oa-in');
   seedSellerListing(h, s.wallet, { listingId, price: '0.3' });
   const buyer = await linkedUser(h);
-  const args = (o = {}) => ({ listingId, version: 1, seller: s.wallet.claim, idempotencyKey: unique('oa-in-buy'), ...o });
+  const args = (o = {}) => ({ listingId, version: 1, seller: s.wallet.claim, idempotencyKey: unique('oa-in-buy'), protocol: 'dacs-sr2-wallet-agreement', ...o });
   assert.ok(isInputRejection(await call(h, buyer, 'prepare_purchase', args({ idempotencyKey: 'short' }))), 'a 5-character key is refused');
   assert.equal((await call(h, buyer, 'prepare_purchase', args({ listingId: unique('oa-none') }))).code, 'listing_not_transactable');
   assert.equal((await call(h, buyer, 'prepare_purchase', args({ version: 2 }))).code, 'listing_not_transactable');
@@ -262,7 +262,7 @@ test('OA-N5b prepare_purchase: short key, unknown listing, reused key and self-p
   const other = createEphemeralWallet();
   const otherId = unique('oa-in2');
   seedSellerListing(h, other, { listingId: otherId, price: '0.3' });
-  assert.equal((await call(h, buyer, 'prepare_purchase', { listingId: otherId, version: 1, seller: other.claim, idempotencyKey: key })).code, 'idempotency_conflict');
+  assert.equal((await call(h, buyer, 'prepare_purchase', { listingId: otherId, version: 1, seller: other.claim, idempotencyKey: key, protocol: 'dacs-sr2-wallet-agreement' })).code, 'idempotency_conflict');
   const replay = await ok(h, buyer, 'prepare_purchase', args({ idempotencyKey: key }));
   assert.equal(replay.operationId, control.operationId);
   assert.equal(replay.created, false);

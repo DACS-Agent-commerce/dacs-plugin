@@ -111,12 +111,10 @@ function parseSwitches(env, { from = -Infinity, before = null } = {}) {
   return out;
 }
 
-// DACS_SDK_PURCHASES=on needs every SDK purchase part that has a fixed public
-// name: today the evidence recorder in its package subpath. The fee ceiling and
-// the wallet bridge are checked by createApp before it opens the database, and
-// the client's own purchase hold still refuses every purchase action.
+// Config checks the root fee ceiling and recorder subpath. The app resolves
+// the wallet bridge and checks the network before opening the database.
 function requireSdkPurchaseParts(clientNamespace, recorderNamespace) {
-  const [missing] = readActivationSeams(clientNamespace, { recorderNamespace }).missing;
+  const { missing: [missing] } = readActivationSeams(clientNamespace, { recorderNamespace });
   if (missing) throw new ConfigError(`sdk_part_missing: ${missing.part} ${missing.name}`, 'sdk_part_missing');
 }
 

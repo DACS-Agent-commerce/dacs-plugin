@@ -21,7 +21,7 @@ before(async () => {
 after(async () => h.close());
 
 test('concurrent prepare_purchase with one idempotency key yields exactly one operation', async () => {
-  const args = { listingId: 'durable-report', version: 1, seller: seller.claim, idempotencyKey: `race-${Date.now()}` };
+  const args = { listingId: 'durable-report', version: 1, seller: seller.claim, idempotencyKey: `race-${Date.now()}`, protocol: 'dacs-sr2-wallet-agreement' };
   const results = await Promise.all(Array.from({ length: 6 }, () => tool(h, buyer, 'prepare_purchase', args)));
   const ids = new Set(results.map((r) => r.operationId));
   assert.equal(ids.size, 1);
@@ -29,7 +29,7 @@ test('concurrent prepare_purchase with one idempotency key yields exactly one op
 });
 
 test('racing approvals with one signed challenge produce exactly one approval', async () => {
-  const p = await tool(h, buyer, 'prepare_purchase', { listingId: 'durable-report', version: 1, seller: seller.claim, idempotencyKey: `race-approve-${Date.now()}` });
+  const p = await tool(h, buyer, 'prepare_purchase', { listingId: 'durable-report', version: 1, seller: seller.claim, idempotencyKey: `race-approve-${Date.now()}`, protocol: 'dacs-sr2-wallet-agreement' });
   const token = tokenFrom(p.approvalUrl);
   const challenge = await portal(h, `/portal/api/purchase/${p.operationId}/challenge`, { token, address: buyer.wallet.address });
   const body = { token, challengeId: challenge.challengeId, signature: buyer.wallet.signHex(challenge.message) };
@@ -53,9 +53,9 @@ test('two OS processes racing on the same database file agree on one operation',
 
 test('concurrent verify_deal calls all report the settled state', async () => {
   // The earlier race test left `buyer` with an open handoff, which (correctly) blocks new purchases.
-  assert.equal((await tool(h, buyer, 'prepare_purchase', { listingId: 'durable-report', version: 1, seller: seller.claim, idempotencyKey: `blocked-${Date.now()}` })).error, 'unresolved_payment');
+  assert.equal((await tool(h, buyer, 'prepare_purchase', { listingId: 'durable-report', version: 1, seller: seller.claim, idempotencyKey: `blocked-${Date.now()}`, protocol: 'dacs-sr2-wallet-agreement' })).error, 'unresolved_payment');
   const fresh = await linkedUser(h);
-  const p = await tool(h, fresh, 'prepare_purchase', { listingId: 'durable-report', version: 1, seller: seller.claim, idempotencyKey: `race-verify-${Date.now()}` });
+  const p = await tool(h, fresh, 'prepare_purchase', { listingId: 'durable-report', version: 1, seller: seller.claim, idempotencyKey: `race-verify-${Date.now()}`, protocol: 'dacs-sr2-wallet-agreement' });
   const { approved } = await approvePurchase(h, p.operationId, p.approvalUrl, fresh.wallet);
   const hash = h.chain.walletBroadcast(approved.payload);
   const results = await Promise.all(Array.from({ length: 5 }, () => tool(h, fresh, 'verify_deal', { operationId: p.operationId, txHash: hash })));

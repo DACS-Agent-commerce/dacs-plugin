@@ -655,6 +655,23 @@ test('record keeps results, tells the file summary from the closing one, and ref
   assert.equal(named.failures.length, 5, 'a status is judged when the file ends, not recorded as a failure');
 });
 
+// A sample entry for a clean install that failed because one SDK release was missing. The shipped list no longer holds one.
+const cleanInstallEntry = {
+  file: 'test/overnight-package.test.mjs', test: 'source -> reproducible npm tarball -> clean install',
+  expect: 'Clean install failed: @kynesyslabs/dacs@0.1.0-alpha.0 is not in this registry',
+  card: 'P42aa', issue: 'DACS-Agent-commerce/dacs-plugin#326', reason: 'The pinned SDK package is unavailable in the public registry.',
+};
+const cleanInstallExpected = () => new Map([[JSON.stringify([cleanInstallEntry.file, cleanInstallEntry.test]), cleanInstallEntry]]);
+
+test('the clean install exception does not excuse a different SDK release', () => {
+  const expected = cleanInstallExpected();
+  const { file, test: title } = cleanInstallEntry;
+  const error = 'Clean install failed: @kynesyslabs/dacs@0.1.0-alpha.1 is not in this registry';
+  const result = judge(file, { failures: [{ test: title, error }], passing: [], seen: [title], exit: 1 }, new Map(), expected);
+  assert.deepEqual(result.newFailures, [title]);
+  assert.deepEqual(result.expectedUntilCard, []);
+});
+
 test('judge excuses a sentinel only with its expected cause and leaves stale checks to complete files', () => {
   const file = 'test/a.test.mjs';
   const known = new Map([[JSON.stringify([file, PROCESS]), entry(file, PROCESS, 'exit code 1')]]);
@@ -905,8 +922,8 @@ test('a listed cause on the first line never hides an unrelated failure on the s
 });
 
 test('each card-owned startup message leaves an appended unrelated failure new', () => {
-  const expected = readExpected(join(root, 'test/expected-until-card.json'));
-  for (const file of ['test/overnight-package.test.mjs']) {
+  const expected = cleanInstallExpected();
+  for (const file of [cleanInstallEntry.file]) {
     const { test: name, expect } = [...expected.values()].find((entry) => entry.file === file);
     for (const field of ['error', 'cause']) {
       const check = (message) => judge(file, { failures: [{ test: name, [field]: message }], passing: [], seen: [name], exit: 1 }, new Map(), expected, root);
@@ -1036,7 +1053,7 @@ test('readExpected refuses an absolute path anywhere in expect and names the cau
   const scoped = "'@kynesyslabs/dacs@0.1.0-alpha.0' is not in this registry";
   assert.equal(read(scoped).size, 1, 'scoped package with its version');
   assert.equal(read('x'.repeat(16) + ' deploy/a.json').size, 1, 'exactly 30 characters');
-  assert.equal(readExpected(join(root, 'test/expected-until-card.json')).size, 47, 'the shipped list');
+  assert.equal(readExpected(join(root, 'test/expected-until-card.json')).size, 42, 'the shipped list');
   const refused = [
     ['absolute path in the middle', "ENOENT: no such file or directory, open '/work/http-mcp' then 'deploy/env-contract.json'"],
     ['absolute path after the cause', `${expectedCause} in /work/http-mcp`],
@@ -1059,4 +1076,44 @@ test('CI failing-test list matches expected JSON in both directions', () => {
   const bullets = [...section.matchAll(/^- `([^`]+)` — (.+) — (P\d+[a-z0-9]*) — ([A-Za-z0-9-]+\/[\w.-]+#\d+)$/gm)]
     .map(([, file, title, card, issue]) => [file, title, card, issue]);
   assert.deepEqual(bullets.sort(), entries.map(({ file, test, card, issue }) => [file, test, card, issue]).sort());
+});
+
+test('the events file holds exactly file, exit and per-title pass, fail, skip, todo and cancel counts', async t => {
+  const dir = setup(t), events = join(dir, 'events.jsonl'), file = fixture('pass');
+  writeFileSync(events, 'stale results\n');
+  const { code, rows, stderr } = await run(dir, ['--events', events, file]);
+  assert.equal(code, 0, stderr);
+  assert.equal(rows.length, 1);
+  assert.equal(Object.hasOwn(rows[0], 'events'), false);
+  assert.deepEqual(JSON.parse(readFileSync(events, 'utf8')), { file, exit: 0, events: {
+    'previous failure now passes': { pass: 1, fail: 0, skip: 0, todo: 0, cancel: 0 },
+    'skipped test': { pass: 0, fail: 0, skip: 1, todo: 0, cancel: 0 }
+  } });
+});
+
+test('a skipped, a todo, a cancelled and a repeated title count under their own keys', async t => {
+  const dir = setup(t), path = join(dir, 'events.jsonl'), file = 'test/fixtures/ci-runner/event-counts.mjs';
+  const { code } = await run(dir, ['--events', path, file]);
+  assert.equal(code, 1);
+  const empty = { pass: 0, fail: 0, skip: 0, todo: 0, cancel: 0 };
+  assert.deepEqual(JSON.parse(readFileSync(path, 'utf8')), { file, exit: 1, events: {
+    skipped: { ...empty, skip: 1 },
+    pending: { ...empty, todo: 1 },
+    repeated: { ...empty, pass: 2 },
+    ['__proto__']: { ...empty, pass: 1 },
+    parent: { ...empty, fail: 1 },
+    'parent > unfinished': { ...empty, cancel: 1 }
+  } });
+});
+
+test('a late process failure is counted alongside a listed test failure', async t => {
+  const dir = setup(t), path = join(dir, 'events.jsonl'), file = fixture('late');
+  const { code, rows } = await run(dir, ['--events', path, file], {
+    known: [entry(file, failure)], env: { CI_RUNNER_LATE: 'exit-code' }
+  });
+  assert.equal(code, 1);
+  assert.deepEqual(rows[0].newFailures, [PROCESS]);
+  const { events } = JSON.parse(readFileSync(path, 'utf8'));
+  assert.equal(events[failure].fail, 1);
+  assert.equal(events[PROCESS].fail, 1);
 });
