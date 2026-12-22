@@ -8,7 +8,7 @@
  * Each reservation tracks its own parts and charged day. A purchase stage can
  * move to a later day while open. Closing it keeps any actual spend charged.
  */
-import { mkdirSync, readFileSync, renameSync, writeFileSync, existsSync, lstatSync, openSync, closeSync, unlinkSync } from 'node:fs';
+import { mkdirSync, readFileSync, renameSync, writeFileSync, existsSync, lstatSync, openSync, closeSync, fsyncSync, rmSync, unlinkSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { basename, dirname, isAbsolute, join } from 'node:path';
 import { osToDem } from './amount.js';
@@ -95,6 +95,9 @@ function refuse(code = 'purchase_reservation_invalid'): never {
 function overBudget(message: string, options?: ErrorOptions): never {
   throw new SpendCapError(message, 'purchase_budget_cap_exceeded', options);
 }
+
+/** Save a file's bytes, or a folder's entries, to disk. */
+function syncPath(path: string): void { const fd = openSync(path, 'r'); try { fsyncSync(fd); } finally { closeSync(fd); } }
 
 /** The size of the regular file at `path`, or undefined if nothing is there. Anything else refuses. */
 function fileSize(path: string): number | undefined {
@@ -433,6 +436,8 @@ export class SpendLedger {
       const previous = records.find(r => r.key === key);
       if (previous) {
         if (!equalParts(previous.parts, parts)) refuse('purchase_reservation_key_conflict');
+        // The call that wrote this debit may have failed to save it.
+        [this.path, dirname(this.path)].forEach(syncPath);
         return previous;
       }
       const day = this.day();
@@ -521,8 +526,15 @@ export class SpendLedger {
     }
     for (const d of Object.keys(f.days)) if (d < oldestSettledDay && !openDays.has(d)) delete f.days[d];
     const tmp = `${this.path}.${process.pid}.tmp`;
-    writeFileSync(tmp, JSON.stringify(f, (_, v: unknown) => typeof v === 'bigint' ? v.toString() : v, 2), { mode: 0o600 });
-    renameSync(tmp, this.path);
+    // Without a ledger yet, its folder may be new too, even when an earlier call made it and then failed.
+    if (!existsSync(this.path)) syncPath(dirname(dirname(this.path)));
+    const fd = openSync(tmp, 'w', 0o600);
+    try {
+      try { writeFileSync(fd, JSON.stringify(f, (_, v: unknown) => typeof v === 'bigint' ? v.toString() : v, 2)); fsyncSync(fd); } finally { closeSync(fd); }
+      renameSync(tmp, this.path);
+    } finally { rmSync(tmp, { force: true }); }
+    // A failure here leaves the new debit charged: it may already be on disk.
+    syncPath(dirname(this.path));
   }
 
   private reserveLocked(parts: ReservationParts, what: string): string {

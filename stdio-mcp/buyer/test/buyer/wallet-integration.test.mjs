@@ -326,6 +326,91 @@ test('the wallet waits for both durable links before checking coverage', async t
   assert.equal(failing.wallet.ledger.spentToday(), total);
 });
 
+/**
+ * Runs `run` and returns, in order, each write, sync and rename made under the ledger lock and each journal commit
+ * with its reservation states. With `failing`, the sync of that number fails, counted from zero.
+ */
+async function saves(t, w, run, failing) {
+  const events = [], paths = new Map(), locked = () => fs.existsSync(w.buyerFile + '.lock');
+  const names = {[w.dir + '/keys']: 'parent', [w.budget]: 'folder', [w.buyerFile]: 'ledger'};
+  const name = path => names[path] ?? (path?.startsWith(w.buyerFile) && path.endsWith('.tmp') ? 'temporary' : undefined);
+  let syncs = 0;
+  await intercept(t, 'openSync', (open, path, ...rest) => { const fd = open(path, ...rest); paths.set(fd, path); return fd; }, () =>
+    intercept(t, 'writeFileSync', (write, target, ...rest) => {
+      if (name(paths.get(target) ?? target) === 'temporary') events.push('write');
+      return write(target, ...rest);
+    }, () => intercept(t, 'fsyncSync', (sync, fd) => {
+      if (locked()) {
+        events.push('sync ' + name(paths.get(fd)));
+        if (syncs++ === failing) throw unsaved;
+      }
+      return sync(fd);
+    }, () => intercept(t, 'renameSync', (rename, from, to) => {
+      rename(from, to);
+      if (to === w.buyerFile) events.push('rename');
+      if (to === w.journalFile) events.push('journal ' + states(w));
+    }, run))));
+  return events;
+}
+const unsaved = Object.assign(Error('disk failed'), {code: 'EIO'});
+const states = w => JSON.parse(fs.readFileSync(w.journalFile)).reservations.map(r => r.state).join();
+const temporary = w => fs.readdirSync(w.dir, {recursive: true}).filter(file => /\.(tmp|lock)$|-lock$/.test(file));
+
+test('a debit is on disk before the journal links it, and a failed save links nothing and is saved again on a repeat', async t => {
+  const debit = ['write', 'sync temporary', 'rename', 'sync folder'], again = ['sync ledger', 'sync folder'], linked = 'journal linked,linked';
+  const first = await world(t);
+  assert.deepEqual(await saves(t, first, () => check(first)), ['journal open,open', 'sync parent', ...debit, ...debit, linked]);
+  assert.equal(fs.statSync(first.buyerFile).mode & 0o777, 0o600);
+  assert.deepEqual(await saves(t, first, () => check(first)), []);
+
+  const anchor = 20n * dem;
+  const failures = [
+    {spent: 0n, repeat: ['sync parent', ...debit, ...debit, linked]}, // the folder that holds the new ledger folder
+    {spent: 0n, repeat: ['sync parent', ...debit, ...debit, linked]}, // the first temporary file
+    {spent: anchor, repeat: [...again, ...debit, linked]}, // the ledger folder, after the first debit was renamed into place
+    {spent: anchor, repeat: [...again, ...debit, linked]},
+    {spent: total, repeat: [...again, ...again, linked]},
+  ];
+  for (const [failing, {spent, repeat}] of failures.entries()) {
+    const w = await world(t);
+    const unlinked = async (attempt, number) => {
+      await assert.rejects(saves(t, w, attempt, number), unsaved);
+      assert.equal(states(w), 'open,open');
+      assert.equal(w.ledger().spentToday(), spent);
+      assert.deepEqual(temporary(w), []);
+    };
+    await unlinked(() => check(w), failing);
+    await w.open();
+    // Half a pair gives the wallet no credit. Only a repeat that finds both debits may answer, once both are saved.
+    if (spent !== total) await refuses(w, () => check(w), withheld);
+    else for (const number of [0, 1, 2, 3]) await unlinked(() => check(w), number);
+    assert.deepEqual(await saves(t, w, () => spent === total ? check(w) : reserveDirect(w)), repeat);
+    assert.equal(w.ledger().spentToday(), total);
+    assert.equal(w.ledger().keyedAll().length, 2);
+  }
+});
+
+test('a wallet without a whole, nonnegative daily limit is refused before any file is read, and a zero limit permits no purchase', async t => {
+  const w = await world(t, {start: false}), before = fs.readdirSync(w.dir, {recursive: true}), touched = [];
+  const {dailyCapOs, ...missing} = w.options.config;
+  assert.equal(dailyCapOs, 100n * dem);
+  const watched = ['realpathSync', 'openSync', 'readFileSync', 'existsSync', 'lstatSync', 'statSync', 'mkdirSync'];
+  const watch = run => watched.reduce((next, method) => () => intercept(t, method, (original, path, ...rest) => {
+    if (String(path).startsWith(w.dir)) touched.push(method);
+    return original(path, ...rest);
+  }, next), run)();
+  const configs = [missing, ...[undefined, null, 10, Number.NaN, '10', '', -1n].map(value => ({...missing, dailyCapOs: value}))];
+  for (const create of [wallet.createKeystoreWalletActions, seam.createKeystoreWalletActions]) for (const config of configs)
+    await watch(() => assert.rejects(create({...w.options, config}), {message: 'purchase_configuration_refused'}, String(config.dailyCapOs)));
+  assert.deepEqual(touched, []);
+  assert.deepEqual(fs.readdirSync(w.dir, {recursive: true}), before);
+
+  await w.open({config: {...missing, dailyCapOs: 0n}});
+  assert.equal(w.wallet.remainingOs(), 0n);
+  await refuses(w, () => check(w), overCap);
+  await assert.rejects(w.wallet.checkBudget({price: {amount: '1'}, payee}, FEE, storage), /exceeds today's remaining limit/);
+});
+
 /** Runs in a fresh process: opens a wallet and reports what the funded entries do, with the keystore file watched. */
 const FUNDED = `
   import assert from 'node:assert/strict';

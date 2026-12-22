@@ -183,7 +183,8 @@ export function createReservationLane(options) {
     for (const stage of STAGES) {
       const {record, key} = stages[stage];
       try {
-        pair[stage] = record ?? ledger.reserveKeyed(key, parts[stage], 'purchase');
+        // An unlinked debit may be left from a call whose save failed. The ledger counts it once and saves it again.
+        pair[stage] = stages[stage].intent.state === 'linked' ? record : ledger.reserveKeyed(key, parts[stage], 'purchase');
       } catch (error) {
         if (error.code === CAP || error.code === CONFLICT) return closeRefused(owner, stages, key, error);
         throw error;

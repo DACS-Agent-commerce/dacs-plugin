@@ -81,6 +81,8 @@ export async function createKeystoreWalletActions({stateDir, config, admitTestne
   requirePurchaseRuntime(); // before state/journal/keystore reads
   config=structuredClone(config);
   if(config?.network!=='testnet' || !config.keystorePath || config.mnemonicFile
+    // Compared with a missing or mistyped limit, every amount would fit.
+    || typeof config.dailyCapOs!=='bigint' || config.dailyCapOs<0n
     || !config.writesEnabled || typeof admitTestnet!=='function' || (bindTestnet!==undefined && typeof bindTestnet!=='function')) throw Error('purchase_configuration_refused');
   if(!fences || typeof fences!=='object' || Array.isArray(fences)
     || (fences.beforeSignature!==undefined && typeof fences.beforeSignature!=='function')

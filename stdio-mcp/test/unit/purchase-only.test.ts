@@ -2,7 +2,7 @@
  * Purchase-only wallet mode: the legacy tools can read, but cannot load the key
  * or sign. The fence is rechecked at each use, not only at startup.
  */
-import { test } from 'node:test';
+import { test, type TestContext } from 'node:test';
 import fs from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import assert from 'node:assert/strict';
@@ -217,6 +217,84 @@ test('the other server refuses to sign while a purchase start holds the lock fil
     assert.equal((await prepare()).isError, false);
     assert.equal(opens, 1);
   }
+});
+
+/** Replaces one `node:fs` function in every module while `run` runs. */
+function withFs<T>(t: TestContext, method: 'lstatSync' | 'realpathSync', replacement: (path: string) => void, run: () => T): T {
+  const original = fs[method] as (...args: unknown[]) => unknown;
+  const mock = t.mock.method(fs, method, (path: string, ...rest: unknown[]) => { replacement(path); return original(path, ...rest); });
+  syncBuiltinESMExports();
+  try { return run(); } finally { mock.mock.restore(); syncBuiltinESMExports(); }
+}
+
+function fencedConfig(t: TestContext) {
+  const dir = mkdtempSync(join(tmpdir(), 'purchase-only-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const config = loadConfig({ DEMOS_MCP_ENABLE_WRITES: '1', DEMOS_STATE_DIR: dir, DEMOS_CONFIRM_CHANNELS: 'stderr' });
+  config.rpcIsKnownTestnet = true;
+  const real = join(dir, 'real.keystore.json'), link = join(dir, 'link.keystore.json');
+  writeFileSync(real, 'synthetic placeholder');
+  symlinkSync(real, link);
+  return { dir, config, real, link };
+}
+
+test('a purchase start that ends between the looks for its marker and its lock still blocks signing', (t) => {
+  for (const symlinked of [false, true]) {
+    const { config, real, link } = fencedConfig(t);
+    config.keystorePath = symlinked ? link : real;
+    const lock = `${real}.purchase-lock`;
+    writeFileSync(lock, '');
+    let ended = false;
+    const answer = withFs(t, 'lstatSync', (path) => {
+      if (ended || !path.endsWith('.purchase-lock')) return;
+      ended = true;
+      writeFileSync(`${real}.purchase-only`, '');
+      rmSync(lock);
+    }, () => writeBlocker(config));
+    assert.equal(ended, true, 'control: the start ended between the two looks');
+    assert.match(answer ?? 'writes allowed', FENCED);
+    assert.equal(answer, writeBlocker(config), 'the text of a marker that was there from the start');
+  }
+});
+
+test('a keystore path that cannot be resolved refuses every write, and only a missing one is passed over', async (t) => {
+  const { dir, config, real, link } = fencedConfig(t);
+  const loop = join(dir, 'loop.keystore.json'), back = join(dir, 'back.keystore.json');
+  symlinkSync(back, loop);
+  symlinkSync(loop, back);
+  config.keystorePath = loop;
+  assert.throws(() => writeBlocker(config), { code: 'ELOOP' });
+  const { calls, chain } = countingChain();
+  await assert.rejects(createLegacyWalletOpener(config, new SecretGuard(), chain)(), { code: 'ELOOP' });
+  assert.deepEqual(calls, []);
+
+  // The marker is beside the real keystore, so not resolving the link would miss it.
+  config.keystorePath = link;
+  writeFileSync(`${real}.purchase-only`, '');
+  const denied = Object.assign(new Error('denied'), { code: 'EACCES' });
+  assert.throws(() => withFs(t, 'realpathSync', (path) => { if (path === link) throw denied; }, () => writeBlocker(config)), denied);
+  rmSync(`${real}.purchase-only`);
+
+  rmSync(real);
+  assert.equal(writeBlocker(config), null, 'a dangling link without a marker');
+  writeFileSync(`${link}.purchase-only`, '');
+  assert.match(writeBlocker(config)!, FENCED);
+
+  // The older server refuses at each of its own checks: at start, when preparing, and after an approval.
+  await assert.rejects(harness({ DEMOS_KEYSTORE: loop, DEMOS_MNEMONIC_FILE: '' }), { code: 'ELOOP' });
+  const h = await harness();
+  t.after(() => rmSync(h.config.stateDir, { recursive: true, force: true }));
+  const prepare = () => h.call('demos_tx_prepare', { to: ADDR_B, amount_dem: '1' });
+  const prepared = await prepare();
+  assert.equal(prepared.isError, false, prepared.text);
+  h.config.keystorePath = loop;
+  const submitted = await h.call('demos_tx_submit', { prepared_id: prepared.json.prepared_id, confirmation_code: h.channel.last().code });
+  for (const refused of [submitted, await prepare()]) {
+    assert.equal(refused.isError, true);
+    assert.match(refused.text, /ELOOP/);
+  }
+  assert.match((await h.call('demos_network_info')).json.safety.writes, /^disabled: cannot check the purchase-only marker \(ELOOP\)$/);
+  assert.deepEqual([h.wallet.prepares, h.wallet.broadcasts.length], [0, 0]);
 });
 
 test('a marker that is a symlink to a missing target still blocks a prepared transfer before signing', async () => {

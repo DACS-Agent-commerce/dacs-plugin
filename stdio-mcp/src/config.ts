@@ -216,8 +216,9 @@ function purchaseOnlyMarkerPaths(keystorePath: string, suffix: '.purchase-only' 
   try {
     const real = realpathSync(keystorePath);
     if (real !== keystorePath) paths.push(real + suffix);
-  } catch {
+  } catch (e) {
     // missing or dangling keystore: the marker beside the configured path still counts
+    if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e;
   }
   return paths;
 }
@@ -251,6 +252,8 @@ export function writeBlocker(c: Config): string | null {
     }
     const lock = purchaseOnlyMarkerPaths(c.keystorePath, '.purchase-lock').find(markerPresent);
     if (lock) return `purchase-only wallet: a purchase server is starting or stopped while it held ${lock}; legacy signing is disabled`;
+    // A start that saved its marker and then dropped its lock between these two looks shows only now. Start over for the marker's text.
+    if (purchaseOnlyMarkerPaths(c.keystorePath, '.purchase-only').some(markerPresent)) return writeBlocker(c);
   }
   if (!c.writesEnabled) return 'writes are disabled (set DEMOS_MCP_ENABLE_WRITES=1)';
   // The mainnet opt-in never opens testnet writes on an unlisted RPC.
