@@ -108,6 +108,14 @@ const STEP_CHECKS = Object.freeze({
   sendTail: ['owner', 'admission', 'binding'],
 });
 const STEPS = new WeakMap();
+/** Returns the open step's private fence hold or refuses a closed, foreign or unowned step. */
+export function passHoldFor(handle, operationId) {
+  const pass = STEPS.get(handle)?.pass;
+  if (!pass?.live || pass.operationId !== operationId) throw refuse('tp1_fence_not_owned');
+  pass.owner();
+  return { capability: pass.capability };
+}
+
 function createPass({ fence, checks, clock, stoppedCode }, { operationId, approvalRevision }) {
   // The digest is the connection binding: only a nonempty string can name one, so any other answer fails closed.
   const readDigest = () => {
@@ -121,6 +129,7 @@ function createPass({ fence, checks, clock, stoppedCode }, { operationId, approv
   let live = true, current = null;
   const effects = [];
   const pass = {
+    operationId, get live() { return live; },
     capability: null, bytes: undefined,
     // Inner signer and send calls are owned by the pass: it waits for each one before the fence is released.
     track(effect) { effects.push(effect.then(() => {}, () => {})); return effect; },
@@ -157,7 +166,7 @@ function createPass({ fence, checks, clock, stoppedCode }, { operationId, approv
       STEPS.set(handle, current);
       return current;
     },
-    closeStep() { current = null; },
+    closeStep() { STEPS.delete(current.handle); current = null; },
     isLive: (step) => live && step === current,
     copyBytes: () => Uint8Array.from(pass.bytes),
     end() { live = false; current = null; },
