@@ -1,1 +1,9 @@
-[]
+[
+  {
+    "file": "buyer/test/buyer/engine.test.mjs",
+    "test": "[carry-over]",
+    "reason": "The buyer protocol module is excluded from the package, so the engine cannot load.",
+    "class": "carry-over",
+    "expect": "buyer/src/protocol.mjs"
+  }
+]

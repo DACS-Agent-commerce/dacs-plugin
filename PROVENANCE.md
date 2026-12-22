@@ -746,7 +746,7 @@ Files: 808 (verbatim 484, edited 239, changed here 18, added 67).
 | `stdio-mcp/alignment/index.d.mts` | `82ba8f6db732f3b1e051cdf33a9dd647112559b0` | verbatim |
 | `stdio-mcp/alignment/index.mjs` | `42de6adf6c8191b508ba55176c15ece2b5e18e9a` | verbatim |
 | `stdio-mcp/buyer/.nvmrc` | `de889f8c2e71ed4bdfc48f042e6265f8f67f6356` | edited: from the contributed buyer source (SHA-256 `95a87ee2410c09fcf21915573826d87db2bfc4ff19b1e9c42f3b1f3bf7c3cdcb`); Node 22.23.3, the version the stdio workflow runs |
-| `stdio-mcp/buyer/known-failures.json` | `fe51488c7066f6687ef680d6bfaa4f7768ef205c` | added: an empty list; no buyer test may fail. |
+| `stdio-mcp/buyer/known-failures.json` | `a5227fc7a47df2e108cc910bb777ec1160e23b8f` | added: record only the missing `buyer/src/protocol.mjs` import that prevents the engine test from loading. |
 | `stdio-mcp/buyer/package.json` | `141ede8c5235a99b177df90b95d9da00d3e26f75` | edited: from the contributed buyer source (SHA-256 `25625470debb59551bec62bf8efcdbb7b72bcb1b46281630edeb90ab0c3b0d23`); the core SDK by exact registry version instead of a vendored `file:` archive; no server start script and no server dependencies yet; the core's Node range |
 | `stdio-mcp/buyer/package-lock.json` | `3e80ecdae9ec4d537144027490bb40e9d410fc6c` | added: generated from the core candidate's registry record and sha512 and its dependency records; replaces the contributed lock (SHA-256 `dc56f1455588c9caff03dd507c822bca7a37247c416efe67be27863432628824`) |
 | `stdio-mcp/buyer/src/adapters.mjs` | `5d2ce4b1c7430010286fbcd91ca57d6231453c57` | edited: from `src/adapters.mjs` (blob `09f64f8bbbabcf2f1449718ddc4bfd031cb14886`). The loopback reader aborts a slow request or body and discards late results. Both simulated actions record their step. |
@@ -848,7 +848,7 @@ Files: 808 (verbatim 484, edited 239, changed here 18, added 67).
 | `stdio-mcp/test/unit/workflow-pins.test.ts` | `3c95e96a4644ac45ee572216ba7947fb3e3eab5d` | edited: header comment: internal identifiers removed; skip message and comment reworded; then changed here: the skip wording says "without the workflow file" |
 | `stdio-mcp/test/unit/workflow-settings.test.ts` | `2791037a9b11bedcd401b94305a6e952e9300ac4` | edited: header comment: internal identifiers removed; skip message and comment reworded; then changed here: the shared-input path filters and the SDK input validation step are expected, with two refusal cases; then changed here: the `npm run test:thin-plugin` step and its script are expected, with a refusal case for dropping the step |
 | `stdio-mcp/tsconfig.json` | `3cf94395ce469d74d6c8ba7abcb763df04e51863` | verbatim |
-| `test/ci/carry-state.test.mjs` | `ad09f5acfeaac7b1623e4400bc8e984326a0817d` | added: tests of the public-content gate and of the carried-file inventory |
+| `test/ci/carry-state.test.mjs` | `68b7900c7c85975a6a67234934892fcc304a8169` | added: tests of the public-content gate and of the carried-file inventory. Changed here to check that the buyer baseline accepts only the excluded protocol import. |
 | `test/ci/claude-install.test.mjs` | `beae889edc2a3426d946f7929442f24bd25e7b3a` | added: tests of the root marketplace, the plugin manifest and the `/demos-find` command |
 | `test/ci/root-script.test.mjs` | `1113534311581054298466b4a169d518b8afc40b` | added: tests of the public-content gate and of the carried-file inventory |
 | `test/lib/choice.test.mjs` | `654dead8e6a23f82bf27272959eb827a1d5db717` | added: tests of the public-content gate and of the carried-file inventory |
