@@ -1,8 +1,8 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {spawnSync} from 'node:child_process';
+import {execFileSync, spawnSync} from 'node:child_process';
 import {createHash, randomBytes, randomUUID} from 'node:crypto';
-import {readFileSync, unlinkSync, writeFileSync} from 'node:fs';
+import {copyFileSync, readFileSync, unlinkSync, writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {createPurchaseJournal} from '../../src/journal.mjs';
@@ -925,4 +925,39 @@ test('a restart between stage releases frees only the remaining debit', async t 
     await releasing;
   });
   assert.equal(w.spent(), 0n);
+});
+
+test('no shipped module but the lane names the settlement calls, and a journal without settlements stays byte-identical until a stage settles', async t => {
+  const shipped = [], naming = [];
+  for (const name of ['stdio-mcp/buyer', 'stdio-mcp', 'http-mcp']) {
+    const root = fileURLToPath(new URL(`../../../../${name}/`, import.meta.url));
+    const [{files}] = JSON.parse(execFileSync('npm', ['pack', '--dry-run', '--json', '--ignore-scripts', '--offline'],
+      {cwd: root, encoding: 'utf8', timeout: 30_000}));
+    for (const {path} of files) {
+      shipped.push(`${name}/${path}`);
+      if (/settleStage|reconcileAtOpen|releaseUnsentStart/.test(readFileSync(join(root, path), 'utf8'))) naming.push(`${name}/${path}`);
+    }
+  }
+  for (const path of ['stdio-mcp/buyer/src/wallet-seam.mjs', 'stdio-mcp/dist/spend.js']) assert.ok(shipped.includes(path), path);
+  assert.deepEqual(naming, ['stdio-mcp/buyer/src/reservation-lane.mjs']);
+
+  // The saved purchase has both stages reserved, bound and rolled over to the second day, and no settlement section.
+  const w = await world(t);
+  const saved = name => fileURLToPath(new URL(`./fixtures/unsettled-purchase/${name}`, import.meta.url));
+  copyFileSync(saved('wallet.purchases.json'), w.journalFile);
+  copyFileSync(saved('spend-ledger.json'), w.file);
+  w.now = 86_400_000;
+  const before = w.bytes();
+  w.reopen();
+  await w.journal.open();
+  await w.journal.read();
+  const {matched, unmatched} = await reconcile(w);
+  assert.deepEqual([matched.map(r => r.stage), unmatched], [STAGES, []]);
+  for (const stage of STAGES) {
+    for (const outcome of [{kind: 'held', state: 'pending'}, {kind: 'unknown'}]) await settle(w, stage, outcome);
+    await run(w, () => w.lane.coverage({purchaseId: PURCHASE, stage}));
+  }
+  assert.deepEqual(w.bytes(), before);
+  await settle(w, 'payment', () => executed(w, 'payment', dem));
+  assert.deepEqual(w.intents().map(i => [i.stage, i.state]), [['payment', 'done']]);
 });
