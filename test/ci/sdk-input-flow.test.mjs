@@ -1,5 +1,10 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
 import { test } from 'node:test';
+import { candidateArchiveName } from '../../scripts/ci/sdk-input.mjs';
+import { makeTempDir } from '../lib/gate-fixtures.mjs';
 import { commandOf, makeJobCheckout, readWorkflow, runSteps, stepsOf } from '../lib/workflow-fixtures.mjs';
 
 const SDK_KEY = '@kynesyslabs/demosdk';
@@ -11,7 +16,7 @@ const JOBS = [
   { name: 'http-mcp', workflow: 'http-mcp-tests.yml', validation: /sdk-input\.mjs --prepare http-mcp --candidate-dir /, install: 'npm ci ', root: 'http-mcp/wallet-build' },
 ];
 
-const STDIO_JOB = { name: 'stdio-mcp', workflow: 'stdio-mcp.yml', validation: /sdk-input\.mjs --prepare stdio$/, install: 'npm ci ', root: 'stdio-mcp' };
+const STDIO_JOB = { name: 'stdio-mcp', workflow: 'stdio-mcp.yml', validation: /sdk-input\.mjs --prepare stdio --candidate-dir /, install: 'npm ci ', root: 'stdio-mcp' };
 
 const FORBIDDEN_INPUTS = [
   ['a path spec in the manifest', 'local-path-spec', (editJson, root) => editJson(root, 'package.json', (manifest) => {
@@ -61,10 +66,23 @@ test('each of the public-gate and http-mcp jobs\' own preparation commands, run 
 test('the stdio job\'s own preparation commands, run with a forbidden SDK spec in stdio\'s manifest and an instrumented npm, fail at the validation step and never invoke npm', async (t) => {
   const { text, steps } = validationToInstall(STDIO_JOB);
 
-  await t.test('stdio-mcp: with no forbidden input the validation passes and the instrumented install is reached', () => {
-    const { runs, npmCalls } = runSteps(makeJobCheckout(), text, steps);
-    assert.deepEqual(runs.map(({ status }) => status), [0, 1]);
-    assert.equal(npmCalls, 'ci --ignore-scripts --no-audit --no-fund\n');
+  await t.test('stdio-mcp: with every packed archive present the validation passes and the instrumented npm is reached; with one missing it is not', () => {
+    const runner = makeTempDir('runner-temp'), candidates = path.join(runner, 'stdio-sdk-candidate'), archives = [];
+    mkdirSync(candidates);
+    const checkout = makeJobCheckout(({ editJson }) => editJson(STDIO_JOB.root, 'package-lock.json', (lock) => {
+      for (const [key, record] of Object.entries(lock.packages)) {
+        const name = key.replace('node_modules/', '');
+        if (!name.startsWith('@kynesyslabs/') || record.integrity === undefined) continue;
+        archives.push(candidateArchiveName({ name, version: record.version }));
+        record.integrity = `sha512-${createHash('sha512').update(name).digest('base64')}`;
+        writeFileSync(path.join(candidates, archives.at(-1)), name);
+      }
+    }));
+    const { runs, npmCalls } = runSteps(checkout, text, steps, { RUNNER_TEMP: runner });
+    assert.deepEqual(runs.map(({ status }) => status), [0, 1], runs[0].stderr);
+    assert.deepEqual(npmCalls.trim().split('\n').map((call) => call.replace(/ --cache .*$/, '')), archives.sort().map((archive) => `cache add ${path.join(candidates, archive)}`));
+    const bare = runSteps(checkout, text, steps, { RUNNER_TEMP: makeTempDir('runner-temp') });
+    assert.deepEqual([bare.runs.map(({ status }) => status), bare.npmCalls], [[2], '']);
   });
 
   const [label, cause, plant] = FORBIDDEN_INPUTS[0];
