@@ -19,7 +19,7 @@ function open({ status = 'payment_handoff', initial = 'approved', evidence = NAT
   const view = { evidence: { ...evidence.evidence, next: 'TEST-next' } };
   const h = portalHarness({ status: initial, ...view }, async (path, _body, enrich) => {
     if (path.endsWith('/handoff')) return { ok: true, data: { ...enrich({ status: 'payment_handoff', ...view }), payload: { content: { nonce: 7 } } } };
-    if (path.endsWith('/report') && report) return report();
+    if (path.endsWith('/report') && report) return report(_body, enrich);
     return { ok: true, data: enrich({ status, ...view }) };
   }, { domain: DOMAIN, ...options });
   h.context.fakeProvider.writeProfile = () => profile;
@@ -50,8 +50,8 @@ for (const auto of [false, true]) {
       await h.click('Send payment from wallet');
       checkWarning(h, auto && status !== 'cancelled');
       const native = evidence === NATIVE;
-      assert.deepEqual(h.reports(), [{ token: 'TEST', walletError: UNKNOWN, ...(native && { txHash: HASH }), ...(native && auto && { walletErrorCode: 'outcome_unknown' }) },
-        ...(native ? [] : [{ token: 'TEST', txHash: HASH }])]);
+      assert.deepEqual(h.reports(), [...(native ? [] : [{ token: 'TEST', txHash: HASH }]),
+        { token: 'TEST', walletError: UNKNOWN, ...(native && { txHash: HASH }), ...(native && auto && { walletErrorCode: 'outcome_unknown' }) }]);
       assert.equal(h.wallet.length, 1);
     }
   });
@@ -62,6 +62,20 @@ for (const auto of [false, true]) {
     await h.click('Send payment from wallet');
     checkWarning(h, auto);
     assert.match(h.log(), /The wallet result could not be reported to the server\./);
+  });
+
+  test(`${entry} page: the hash of an unknown payment is reported when the error text is lost, and the other way round`, async () => {
+    for (const lost of ['walletError', 'txHash']) {
+      const h = open({ auto, evidence: {}, wallet: () => unknownOutcome, report: (body, enrich) => {
+        if (lost in body) throw new TypeError('TEST dropped');
+        return { ok: true, data: enrich({ status: 'payment_handoff', evidence: {} }) };
+      } });
+      await h.start();
+      await h.click('Send payment from wallet');
+      assert.deepEqual(h.reports(), [{ token: 'TEST', txHash: HASH }, { token: 'TEST', walletError: UNKNOWN }]);
+      checkWarning(h, auto);
+      assert.match(h.log(), /The wallet result could not be reported to the server\./);
+    }
   });
 
   test(`${entry} page: a later tab still shows an unknown payment and offers no payment action`, async () => {

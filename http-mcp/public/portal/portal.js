@@ -874,16 +874,16 @@ async function purchaseFlow(id) {
       if (view.evidence?.protocol?.nativePayment) offlineAgreementBroker?.useNativePaymentLane();
       txHash = await walletSend(view.payload, { effect: { operationId: id } });
     } catch (error) {
-      const reported = await api(`/portal/api/purchase/${id}/report`, { token, walletError: error.message, ...(view.evidence?.protocol?.nativePayment && error.txHash ? { txHash: error.txHash } : {}), ...(view.evidence?.protocol?.nativePayment && error.code ? { walletErrorCode: error.code } : {}) }).then((answer) => {
-        // The server keeps the hash given with an error only for a native payment, so any other payment's hash is
-        // reported on its own: the server then stores it with the purchase and reads it back.
-        if (!error.outcomeUnknown || !error.txHash || view.evidence?.protocol?.nativePayment) return answer;
-        return api(`/portal/api/purchase/${id}/report`, { token, txHash: error.txHash });
-      }).catch((failure) => {
+      let latest = view;
+      const report = (body) => api(`/portal/api/purchase/${id}/report`, { token, ...body }).then((answer) => { latest = answer; return answer; }).catch((failure) => {
         if (!error.outcomeUnknown) throw failure;
         log('The wallet result could not be reported to the server.', 'warn');
-        return view;
+        return latest;
       });
+      // The server keeps the hash given with an error only for a native payment. For any other payment the hash goes
+      // first and on its own: the server stores it with the purchase and reads it back, also if the error text is lost.
+      if (error.outcomeUnknown && error.txHash && !view.evidence?.protocol?.nativePayment) await report({ txHash: error.txHash });
+      const reported = await report({ walletError: error.message, ...(view.evidence?.protocol?.nativePayment && error.txHash ? { txHash: error.txHash } : {}), ...(view.evidence?.protocol?.nativePayment && error.code ? { walletErrorCode: error.code } : {}) });
       // A native payment's report carries the wallet's code; the server
       // decides from the operator's own records.
       render(reported);
