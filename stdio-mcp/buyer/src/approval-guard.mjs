@@ -117,6 +117,7 @@ const CHECKS = {
  *   is the limit the SDK gave this payment, at most the installed one. The payment is recorded only with exactly that limit.
  * - recordReapproval(owner, renewal) uses up the page selection first, then resolves {revision, round, payloadHash}.
  * - beginStep(owner, {purchaseId, operationId, deadlineAt, approval, stillCovers}) returns {end()}. One step is open at a time.
+ *   deadlineAt is a calendar time in milliseconds.
  * - expect(owner, input) checks and remembers one request. approve(request) resolves true for exactly that request.
  * - recordPreparedWrite(owner, {purchaseId, approval, kind, operationId, content, material, originalRequest}) resolves {revision} once
  *   the wallet's preview of a paid write is stored. A stored one refuses every repeat, identical bytes included.
@@ -174,8 +175,9 @@ export function createApprovalGuard(ports) {
     return open;
   }
 
-  function timeLeft({deadlineAt}) {
-    const left = deadlineAt - monotonic();
+  // The calendar clock can be set back, and the counter can stand still while the computer sleeps. The first to run out ends the step.
+  function timeLeft({deadlineAt, endsAt}) {
+    const left = Math.min(endsAt - monotonic(), deadlineAt - clock.now());
     demand(left > 0, 'unavailable');
     return left;
   }
@@ -306,7 +308,8 @@ export function createApprovalGuard(ports) {
     demand(operationId === approved.operationId, BAD_BINDING);
     // A step whose owner is gone was left behind by a failed callback and cannot sign.
     demand(!current || !journal.isLive(current.owner), 'approval_step_active');
-    const step = {owner, purchaseId, operationId, deadlineAt, approval, stillCovers, bindingHash: record.bindingHash, expected: null};
+    const left = deadlineAt - clock.now(), endsAt = monotonic() + left;
+    const step = {owner, purchaseId, operationId, deadlineAt, endsAt, approval, stillCovers, bindingHash: record.bindingHash, expected: null};
     timeLeft(step);
     current = step;
     return Object.freeze({end() { if (current === step) current = null; }});

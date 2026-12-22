@@ -17,6 +17,8 @@ import {
 } from './signer-world.mjs';
 
 const PHASES = ['sign', 'confirmTx', 'broadcastTx'];
+/** A step deadline after every approval and the day's end, so that a row about one of those still meets it first. */
+const LATE = NOW + 30 * MINUTE;
 const OTHER_CLAIM = 'did:demos:agent:' + '7'.repeat(64), OTHER_PAYEE = '0x' + '7'.repeat(64);
 const BAD_MATERIAL = 'approval_material_invalid', SPENT = 'approval_write_spent', UNKNOWN = 'approval_write_unknown';
 const UNCOVERED = 'purchase_reservation_invalid', CONFLICT = 'purchase_journal_conflict';
@@ -246,11 +248,11 @@ row('an approval whose expiresAt is missing, NaN, a string, negative or unsafe r
   await everyKind(w, async ({purchase, sign}) => {
     w.now = purchase.approval1.expiresAt - 1;
     await sign();
-  }, () => ({purchase: makePurchase({expiresAt: NOW + MINUTE})}));
+  }, () => ({purchase: makePurchase({expiresAt: NOW + MINUTE}), deadlineAt: LATE}));
   await everyKind(w, async ({purchase, sign}) => {
     w.now = purchase.approval1.expiresAt;
     await refuses(w, 'approval_expired', sign);
-  }, () => ({purchase: makePurchase({expiresAt: NOW + MINUTE})}));
+  }, () => ({purchase: makePurchase({expiresAt: NOW + MINUTE}), deadlineAt: LATE}));
 });
 
 row('approval expiry crossed during the use-intent write, an approval write or the reservation save signs nothing and refuses approval_expired, and a write that does not read back at its own revision is refused', async t => {
@@ -262,7 +264,7 @@ row('approval expiry crossed during the use-intent write, an approval write or t
   await everyKind(w, async ({sign}) => {
     w.onUpdate = cross;
     await refuses(w, 'approval_expired', sign, {journal: false});
-  }, () => ({purchase: makePurchase({expiresAt})}));
+  }, () => ({purchase: makePurchase({expiresAt}), deadlineAt: LATE}));
   await w.journal.withLock(async owner => {
     const purchase = w.add(makePurchase({expiresAt}));
     for (const record of [() => w.guard.recordApproval1(owner, purchase.approval1), () => w.guard.recordApproval2(owner, purchase.approval2)]) {
@@ -288,7 +290,7 @@ row('approval expiry crossed during the use-intent write, an approval write or t
       state.onSync = null;
       assert.ok(saves > 0, 'the reservation was saved');
       await refuses(w, 'approval_expired', () => w.sign(owner, input));
-    }, {stages: []});
+    }, {stages: [], deadlineAt: LATE});
     await refuses(w, 'approval_expired', () => w.step(owner, purchase, approval, assert.fail));
     assert.deepEqual(w.intents(owner, purchase), []);
     w.reset();
@@ -300,7 +302,7 @@ row('approval expiry crossed while the binder is awaited signs no message', asyn
   await everyKind(w, async ({sign}) => {
     w.onFence = () => { w.now = NOW + 6; };
     await refuses(w, 'approval_expired', sign);
-  }, () => ({purchase: makePurchase({expiresAt: NOW + 5}), deadlineAt: 1000}));
+  }, () => ({purchase: makePurchase({expiresAt: NOW + 5}), deadlineAt: NOW + 1000}));
 });
 
 row('the monotonic clock passing the pass deadline during the use-intent write signs no message', async t => {
@@ -308,7 +310,7 @@ row('the monotonic clock passing the pass deadline during the use-intent write s
   await everyKind(w, async ({sign}) => {
     w.onUpdate = () => { w.elapsed = 1000; };
     await refuses(w, 'unavailable', sign, {journal: false});
-  }, () => ({deadlineAt: 1000}));
+  }, () => ({deadlineAt: NOW + 1000}));
 });
 
 row("the binder fence runs inside the request's remaining deadline, and a fence answer after it signs no message and leaves the slot unused", async t => {
@@ -326,7 +328,7 @@ row("the binder fence runs inside the request's remaining deadline, and a fence 
     w.trace.length = 0;
     await sign();
     assert.deepEqual(w.trace, ['bind', 'fence'], 'each use observes the network afresh, then checks that observation');
-  }, () => ({deadlineAt: 10_000}));
+  }, () => ({deadlineAt: NOW + 10_000}));
 });
 
 row('a connection that changes during the fence refuses tp1_local_binding_changed before the approval', async t => {
@@ -406,7 +408,7 @@ row("every message class refuses with zero key signatures when the purchase's cu
     await sign();
     handle.release();
     await refuses(w, UNCOVERED, () => w.request(input.walletRequest.message));
-  });
+  }, () => ({deadlineAt: LATE}));
   await everyKind(w, ({sign}) => refuses(w, UNCOVERED, sign), () => ({stages: [], prepare: {reserve: false}}));
   for (const kind of START_KINDS) await inStep(w, 1, async ({owner, purchase}) => {
     const input = await w.input(purchase, kind);
@@ -541,7 +543,7 @@ row("the signer signs only inside the adapter's registered lock-owned step: nest
   const w = await createWorld(t);
   let left;
   await everyKind(w, async ({owner, purchase, kind, input, sign}) => {
-    const {id} = purchase, approval = approvalOf(kind), begin = {purchaseId: id, operationId: id, approval, deadlineAt: 1000};
+    const {id} = purchase, approval = approvalOf(kind), begin = {purchaseId: id, operationId: id, approval, deadlineAt: NOW + 1000};
     await sign();
     assert.equal((await w.guard.retained({purchaseId: id, approval, kind})).request.message, input.walletRequest.message);
     assert.throws(() => w.guard.beginStep(owner, begin), {code: 'approval_step_active'});
@@ -551,7 +553,7 @@ row("the signer signs only inside the adapter's registered lock-owned step: nest
   });
   await refuses(w, 'approval_step_required', () => w.request(left.input.walletRequest.message));
   // A callback that ends without ending its step leaves nothing that signs, and the next owner can begin.
-  const purchase = makePurchase(), {id} = purchase, begin = {purchaseId: id, operationId: id, approval: 1, deadlineAt: 1000};
+  const purchase = makePurchase(), {id} = purchase, begin = {purchaseId: id, operationId: id, approval: 1, deadlineAt: NOW + 1000};
   await w.journal.withLock(async owner => {
     await w.prepare(owner, purchase);
     assert.throws(() => w.guard.beginStep(left.owner, begin), {code: 'purchase_lane_owner_required'});
@@ -575,7 +577,7 @@ row('a guard request after close refuses wallet_closed', async t => {
       w.guard.close();
       for (const call of [() => w.guard.expect(owner, input), () => w.request(input.walletRequest.message), () => w.guard.finalCheck({phase: 'sign'}),
         () => w.guard.requireOpenApproval({purchaseId: id, approval}), () => w.guard.retained({purchaseId: id, approval, kind}),
-        () => w.guard.beginStep(owner, {purchaseId: id, operationId: id, approval, deadlineAt: 1000}),
+        () => w.guard.beginStep(owner, {purchaseId: id, operationId: id, approval, deadlineAt: NOW + 1000}),
         () => w.guard['recordApproval' + approval](owner, purchase['approval' + approval])]) await refuses(w, 'wallet_closed', call);
     });
     w.reset();
@@ -759,7 +761,7 @@ row('a renewal, its step and its signature refuse while stopped, outside the own
     assert.equal(w.guard.reapproval(purchase.id).open, false);
     await refuses(w, 'approval_expired', () => w.sign(owner, input));
     w.reset();
-  });
+  }, {deadlineAt: LATE});
   const {owner, input, purchase} = released, renewal = await w.renewal(purchase);
   await refuses(w, 'purchase_lane_owner_required', () => w.guard.recordReapproval(owner, renewal));
   await refuses(w, 'approval_step_required', () => w.request(input.walletRequest.message));
@@ -774,7 +776,7 @@ row('an open renewal passes the approval check past Approval 1’s expiry but re
     await refuses(w, UNKNOWN, () => w.guard.finalCheck({phase: 'other'}));
     await refuses(w, 'approval_expired', () => w.guard.requireOpenApproval({purchaseId: id, approval: 1}));
     await w.sign(owner, input);
-  }, {purchase});
+  }, {purchase, deadlineAt: LATE});
 });
 
 row('A renewal without a registered stage can only read', async t => {
@@ -1036,7 +1038,7 @@ row('held purchase entry refuses every request class before keystore read with z
     await write(section => addBinding(section, {purchaseId: id, approval: 1, binding: purchase.approval1}));
     await write(section => addBinding(section, {purchaseId: id, approval: 2, binding: purchase.approval2}));
     await write(section => replaceReapprovalRound(section, {purchaseId: id, binding}));
-    const start = {purchaseId: id, operationId: id, deadlineAt: 1000}, calls = [() => w.guard.recordReapproval(owner, renewal)];
+    const start = {purchaseId: id, operationId: id, deadlineAt: NOW + 1000}, calls = [() => w.guard.recordReapproval(owner, renewal)];
     for (const kind of MESSAGE_KINDS) {
       const input = await w.input(purchase, kind), {approval} = input;
       calls.push(() => w.guard.expect(owner, input), () => w.approve(input.walletRequest), () => w.guard.beginStep(owner, {...start, approval}),
@@ -1163,14 +1165,14 @@ const savesRefuse = (t, faults, {journal, ...options} = {}) => everySave(t, asyn
 }, {...options, faults});
 const refusesPhases = async (w, code) => { for (const phase of PHASES) await refuses(w, code, () => w.guard.finalCheck({phase})); };
 /** Claim a write for each `[kind, phase]`, stop its send at that phase with `change`, and require the same refusal of every other phase. */
-async function stopsSends(t, code, change, places, purchase) {
+async function stopsSends(t, code, change, places, purchase, step) {
   for (const [kind, phase] of places) await paidStep(await createWorld(t), kind, async scope => {
     const {w, owner, input} = scope;
     await stopsAt(w, await w.runPaid(owner, input), phase, code, async () => {
       await change(scope);
       await refusesPhases(w, code);
     });
-  }, {purchase: makePurchase(purchase)});
+  }, {purchase: makePurchase(purchase), ...step});
 }
 const EVERY_PAYMENT_PHASE = PHASES.map(phase => ['payment', phase]);
 
@@ -1307,7 +1309,7 @@ row('a claimed write whose approval expires during its send makes no later node 
 
 row('approval expiry crossed during the save of a paid write, of its fresh preview, of its claim or of the reservation signs and sends nothing, and a save that does not read back at its own revision is refused', async t => {
   const expiresAt = NOW + MINUTE;
-  await savesRefuse(t, [['approval_expired', ({w}) => { w.onUpdate = () => { w.now = expiresAt; }; }]], {expiresAt, journal: false});
+  await savesRefuse(t, [['approval_expired', ({w}) => { w.onUpdate = () => { w.now = expiresAt; }; }]], {expiresAt, deadlineAt: LATE, journal: false});
   await savesRefuse(t, [[CONFLICT, ({w, owner}) => { w.onUpdate = () => { w.onUpdate = null; return writeElsewhere(w, owner); }; }]], {journal: false});
   const {state, fsImpl} = failingFs(), w = await createWorld(t, {fsImpl});
   for (const kind of PAID_KINDS) await w.journal.withLock(async owner => {
@@ -1322,14 +1324,14 @@ row('approval expiry crossed during the save of a paid write, of its fresh previ
       const handle = w.lane.registerStep(owner, {purchaseId: id, operationId: id, stages: [stage]});
       await refuses(w, 'approval_expired', () => w.record(owner, shown));
       handle.release();
-    }, {stages: []});
+    }, {stages: [], deadlineAt: LATE});
     assert.deepEqual(w.intents(owner, purchase), []);
     w.reset();
   });
 });
 
 row('approval expiry crossed while the binder is awaited signs and sends no paid write', t =>
-  savesRefuse(t, [['approval_expired', ({w}) => { w.onFence = () => { w.now = NOW + 6; }; }]], {expiresAt: NOW + 5, deadlineAt: 1000}));
+  savesRefuse(t, [['approval_expired', ({w}) => { w.onFence = () => { w.now = NOW + 6; }; }]], {expiresAt: NOW + 5, deadlineAt: NOW + 1000}));
 
 row('the monotonic clock passing the pass deadline during the save of a paid write or its claim signs and sends nothing', t =>
   savesRefuse(t, [['unavailable', ({w}) => { w.onUpdate = () => { w.elapsed = 10_000; }; }]], {journal: false}));
@@ -1338,6 +1340,43 @@ row('a binder fence answer after the remaining deadline signs and sends no paid 
   ['unavailable', ({w}) => { w.onFence = () => { w.elapsed = 10_000; }; }],
   ['unavailable', ({w}) => { w.elapsed = 9_995; w.onFence = () => new Promise(() => {}); }],
 ]));
+
+row('a message and both paid writes are signed inside the step deadline although the network answers slowly', async t => {
+  // A timer cut to one millisecond would end the step before this answer.
+  const answerSlowly = w => { w.onFence = () => new Promise(resolve => setTimeout(() => { w.now += 50; w.elapsed += 50; resolve(); }, 50)); };
+  const w = await createWorld(t);
+  await everyKind(w, async ({sign}) => { answerSlowly(w); await sign(); });
+  await everyPaid(t, async ({w: world, owner, input}) => {
+    answerSlowly(world);
+    await sendsOnce(world, await world.runPaid(owner, input));
+  });
+});
+
+/**
+ * Open steps that end five seconds after NOW, move their clocks with `change` and require that no message and no paid write is signed
+ * or sent. The wallet's own pass lasts ten seconds, so only the guard can refuse here.
+ */
+async function endsStep(t, change) {
+  const step = {deadlineAt: NOW + 5_000}, w = await createWorld(t), places = PAID_KINDS.flatMap(kind => [[kind, 'sign'], [kind, 'broadcastTx']]);
+  await everyKind(w, async ({owner, purchase, input}) => {
+    const ask = () => w.request(input.walletRequest.message);
+    await w.guard.expect(owner, input);
+    change(w);
+    for (const call of [ask, () => w.guard.expect(owner, input)]) await refuses(w, 'unavailable', call);
+    w.reset();
+    w.onFence = () => change(w);
+    await refuses(w, 'unavailable', ask);
+    assert.deepEqual(w.intents(owner, purchase), []);
+  }, () => step);
+  await savesRefuse(t, [['unavailable', ({w: world}) => change(world)], ['unavailable', ({w: world}) => { world.onFence = () => change(world); }]], step);
+  await stopsSends(t, 'unavailable', ({w: world}) => change(world), places, undefined, step);
+}
+
+row('after the step deadline no message and no paid write is signed or sent', t => endsStep(t, w => { w.now = NOW + 5_000; w.elapsed = 5_000; }));
+
+row('a calendar clock set back during a step does not lengthen the step', t => endsStep(t, w => { w.now = NOW - 1000; w.elapsed = 5_000; }));
+
+row('a calendar clock that jumps past the step deadline ends the step although the counter stands still', t => endsStep(t, w => { w.now = NOW + 6_000; }));
 
 row('KILL created during the fence read refuses the paid write, because the stop check reruns after the await', t => savesRefuse(t, [
   ['writes_stopped', ({w}) => { w.onFence = w.stop; }],
@@ -1363,7 +1402,8 @@ row('any other save during the fence read, or between the claim and any later ph
 });
 
 row('both paid writes are refused when the current reservation of the purchase does not cover their stage', async t => {
-  await savesRefuse(t, [['purchase_reservation_day_changed', ({w}) => { w.onFence = () => { w.now = MIDNIGHT; }; }], [UNCOVERED, ({handle}) => handle.release()]]);
+  await savesRefuse(t, [['purchase_reservation_day_changed', ({w}) => { w.onFence = () => { w.now = MIDNIGHT; }; }], [UNCOVERED, ({handle}) => handle.release()]],
+    {deadlineAt: LATE});
   await stopsSends(t, UNCOVERED, ({handle}) => handle.release(), [['anchor-create', 'sign'], ['payment', 'confirmTx']]);
   const w = await createWorld(t);
   for (const kind of PAID_KINDS) await w.journal.withLock(async owner => {
@@ -1771,7 +1811,7 @@ row("finalCheck in a fresh Start step checks the step's approval at every phase,
     await w.claim(owner, shown);
     for (const phase of PHASES) assert.equal(w.guard.finalCheck({phase}), undefined);
     await refuses(w, UNKNOWN, () => w.guard.finalCheck({phase: 'other'}));
-    for (const [code, change] of [['approval_expired', () => { w.now = NOW + 10 * MINUTE; }], ['writes_stopped', w.stop], ['unavailable', () => { w.elapsed = 10_000; }],
+    for (const [code, change] of [['approval_expired', () => { w.now = NOW + 10 * MINUTE; }], ['writes_stopped', w.stop], ['unavailable', () => { w.elapsed = LATE - NOW; }],
       ['purchase_reservation_day_changed', () => { w.now = MIDNIGHT; }], [NOT_ALLOWED, () => { w.allowed = new Set([OTHER_PAYEE]); }],
       ['tp1_local_binding_changed', () => { w.localReader = () => { throw new Error('closed'); }; }]]) {
       change();
@@ -1783,7 +1823,7 @@ row("finalCheck in a fresh Start step checks the step's approval at every phase,
     await refusesPhases(w, UNCOVERED);
     await w.guard.closeBinding(owner, input);
     await refusesPhases(w, 'approval_binding_closed');
-  });
+  }, () => ({deadlineAt: LATE}));
 });
 
 row('A new block before the write asks the buyer again and sends once', async t => {

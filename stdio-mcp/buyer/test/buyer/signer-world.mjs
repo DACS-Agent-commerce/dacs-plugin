@@ -139,8 +139,9 @@ const NO_FEE = {network_fee: 0, rpc_fee: 0, additional_fee: 0, rpc_address: null
 const unsignedTransaction = content => ({content: {...content, nonce: 1, timestamp: NOW, transaction_fee: NO_FEE}, signature: null, hash: '', status: '', blockNumber: null});
 
 /**
- * Open a wallet, its journals and a guard. The caller moves time with `now` and `elapsed`, changes the node with `node`, and
- * injects faults with `onFence`, `onUpdate`, `onView`, `onPhase`, `onEgress`, `localReader`, `allowed` and `fsImpl`; `reset` clears them.
+ * Open a wallet, its journals and a guard. The caller moves time with `now` (the calendar) and `elapsed` (the process's own counter,
+ * which starts at zero, so the two are never close), changes the node with `node`, and injects faults with `onFence`, `onUpdate`,
+ * `onView`, `onPhase`, `onEgress`, `localReader`, `allowed` and `fsImpl`; `reset` clears them.
  * Everything is closed and removed through `t.after`.
  */
 export async function createWorld(t, {wallet = true, fsImpl = fs, ports = {}} = {}) {
@@ -272,7 +273,7 @@ export async function createWorld(t, {wallet = true, fsImpl = fs, ports = {}} = 
     if (reserve && bind) await w.lane.bindReservedWrite(owner, {purchaseId: id, operationId: id, stage: 'anchor', reservedWriteId: 'create-' + id});
   };
   /** Run `work` in a registered guard step. The step and the registration end on every exit. */
-  w.step = async (owner, purchase, approval, work, {stages = [approval === 2 ? 'payment' : 'anchor'], deadlineAt = w.elapsed + 10_000, ...rest} = {}) => {
+  w.step = async (owner, purchase, approval, work, {stages = [approval === 2 ? 'payment' : 'anchor'], deadlineAt = w.now + 10_000, ...rest} = {}) => {
     const handle = stages.length ? w.lane.registerStep(owner, {purchaseId: purchase.id, operationId: purchase.id, stages}) : null;
     try {
       const step = w.guard.beginStep(owner, {purchaseId: purchase.id, operationId: purchase.id, approval, deadlineAt,
