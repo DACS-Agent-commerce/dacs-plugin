@@ -419,7 +419,7 @@ test('the installed bridge refuses a different writer and accepts its own buyer'
 });
 
 async function signingWorld(t) {
-  const w = worldFor(t, { network: held.transport.pins.network }), parts = serviceParts();
+  const w = worldFor(t, { network: held.transport.pins.network }), parts = serviceParts(w, held);
   const purchase = seedPlannedAgreement(w, held, { wallet: w.wallet, jobId: '1'.repeat(26), ...parts }), calls = recordWalletCalls(w.delivery);
   const protocol = composedProtocol(w, held, w.delivery.walletFactoryFor(purchase.id), held.journal, parts), entries = await held.journal.entries();
   assert.equal(protocol.available, true);

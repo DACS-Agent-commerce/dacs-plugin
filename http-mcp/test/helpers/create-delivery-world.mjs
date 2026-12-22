@@ -131,11 +131,25 @@ export function composedProtocol(world, held, walletFactory = world.delivery.wal
 /** The seller endpoint of `serviceParts`. The client's seller connector admits public addresses only, so nothing is sent to it. */
 export const UNREACHABLE_SELLER = 'https://127.0.0.1/';
 
-/** The parts that make the installed protocol's service available: Listing eligibility, a fee reader and a declared seller transport. */
-export function serviceParts() {
+// The buyer's approval as the client reads it before each seller request: the purchase's saved delegation, in time and not withdrawn.
+function approvalReader(world, { admission: { binding } }) {
+  const read = id => {
+    const { state: { protocol: { sessionBegin, sessionDelegation: signedDelegation } }, expiresAt } = world.load(id), deadline = Date.parse(expiresAt);
+    return { current: true, purchaseId: id, buyer: sessionBegin.scope.buyer, binding, signedDelegation, rev: hashOf(canonicalize(signedDelegation)),
+      originalDeadline: deadline, currentDeadline: deadline, approvedAt: null, approvedAmountOs: null, terminal: false, withdrawn: false };
+  };
+  return { read, readBeginState: () => ({ current: true }) };
+}
+
+/**
+ * The parts that make the installed protocol's service available: Listing eligibility, a fee reader and a declared seller transport
+ * whose session reads the buyer's approval from `world`.
+ */
+export function serviceParts(world, held) {
   const unused = name => () => { throw new Error(`Agreement submission does not use ${name}`); };
+  const approval = approvalReader(world, held);
   return { listingVerifier: { verify: unused('the Listing verifier') }, service: { kind: 'fixed-text' }, chain: { getTransactionFees: async () => 1n },
-    sellerTransport: createSourceDemoSellerTransport({ authority: 'TEST-seller', delegatedCommandsFor: () => ({ endpoint: UNREACHABLE_SELLER }),
+    sellerTransport: createSourceDemoSellerTransport({ authority: 'TEST-seller', delegatedCommandsFor: () => ({ endpoint: UNREACHABLE_SELLER, approval }),
       sessionPolicyFor: unused('a session policy'), endpointProofFor: unused('an endpoint proof'), effectBoundary: { signerFor: unused('a session signer') } }) };
 }
 

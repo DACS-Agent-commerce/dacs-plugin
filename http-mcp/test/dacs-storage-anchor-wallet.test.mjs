@@ -140,7 +140,7 @@ async function sendLimitRequest(wide, anchorJournal) {
     connectWallet() {}
     getAddress() { return buyer.address; }
     connect(url) { this.rpc_url = url; }
-    getNetworkInfo() { return { forks: { osDenomination: { activated: true } } }; }
+    getNetworkInfo() { return { forks: { osDenomination: { activated: true, activationHeight: 0 } } }; }
     nodeCall(method) {
       if (method === 'getAddressNonce') return request.transaction.content.nonce - 1;
       if (method === 'getNetworkParameters') return { networkFee: widest, rpcFee: widest };
@@ -151,6 +151,7 @@ async function sendLimitRequest(wide, anchorJournal) {
       await this.getNetworkInfo();
       const c = tx.content, variables = c.data[1], sender = c.from;
       const edit = (type, operation, amount) => ({ type, operation, amount, account: sender, isRollback: false, txhash: '' });
+      c.reference_block = widest;
       c.from_ed25519_address = sender;
       c.amount = '0';
       c.transaction_fee = { network_fee: fee, rpc_fee: fee, additional_fee: '0', rpc_address: null };
@@ -195,7 +196,7 @@ function finishAtLimit(accepted) {
 
 test("the refreshed wallet's largest supported issued records are kept exactly by the bounded journal and fit both journal limits", async t => {
   assert.equal(wrapper, 245);
-  assert.equal(maximum, 539606);
+  assert.equal(maximum, 539641);
   assert.equal(headroom, 1754);
   const dir = mkdtempSync(join(tmpdir(), 'anchor-journal-'));
   const maxValueBytes = maximum + headroom;

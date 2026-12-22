@@ -147,7 +147,8 @@ export function signedAgreement(buyer, seller, jobId, target, escape) {
 
 /**
  * Stores a purchase of `wallet` at agreement-signing with a planned Agreement, through the app's operation store. The seller
- * session's capability and delegation are fixture values, which only a seller checks. Returns the purchase id and the message to sign.
+ * session's capability and delegation are fixture values, which only a seller checks. The saved approval names that delegation,
+ * as the client saves it at the wallet step. Returns the purchase id and the message to sign.
  */
 export function seedPlannedAgreement({ db, ops, clock }, held, { wallet, jobId, sellerTransport }) {
   const seller = party('seller'), now = clock.now(), expiresAt = now + HOUR, accountId = 'acct-relay';
@@ -164,7 +165,9 @@ export function seedPlannedAgreement({ db, ops, clock }, held, { wallet, jobId, 
     sessionBegin: { scope: { jobId, buyer: wallet.claim, seller: seller.primaryClaim, listingPin, contextScopeHash: 'c'.repeat(64), agreementHash: null, expiresAt } } };
   const { operation: { id } } = ops.createIdempotent({ accountId, kind: 'purchase', idempotencyKey: jobId, request: { jobId }, status: 'agreement_pending',
     terms, termsHash: 'terms', expiresAt: new Date(expiresAt).toISOString(), state: { protocol } });
-  db.prepare('UPDATE operations SET handoff_expires_at = expires_at, job_id = ? WHERE id = ?').run(jobId, id);
+  protocol.sessionBegin.approvalSnapshot = { purchaseId: id, buyer: wallet.claim, bindingDigest: digest(held.admission.binding), signedRev: digest(protocol.sessionDelegation),
+    originalDeadline: expiresAt, currentDeadline: expiresAt, expiresAt, approved: null };
+  db.prepare('UPDATE operations SET handoff_expires_at = expires_at, job_id = ?, state = ? WHERE id = ?').run(jobId, JSON.stringify({ protocol }), id);
   return { id, agreementMessage, read: () => ops.get(accountId, id), history: () => ops.history(id).map(event => event.type) };
 }
 
@@ -228,7 +231,7 @@ export function signingNode(buyer, nonce, referenceBlock = max, orderContent = v
     connectWallet() {}
     getAddress() { return buyer.address; }
     connect(url) { this.rpc_url = url; }
-    getNetworkInfo() { return { forks: { osDenomination: { activated: true }, signatureDomain: { activated: false } } }; }
+    getNetworkInfo() { return { forks: { osDenomination: { activated: true, activationHeight: 0 }, signatureDomain: { activated: false } } }; }
     nodeCall(method) {
       if (method === 'getAddressNonce') return nonce - 1;
       if (method === 'getNetworkParameters') return { networkFee: max, rpcFee: max };
