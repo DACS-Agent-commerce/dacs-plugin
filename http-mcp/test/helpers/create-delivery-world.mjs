@@ -3,7 +3,8 @@ import http from 'node:http';
 import express from 'express';
 import { createHash } from 'node:crypto';
 import { canonicalize } from '@kynesyslabs/dacs';
-import { DEVNET_AGREEMENT_KIND, DEVNET_AGREEMENT_PROFILE, PAID_WRITE_FEE_CEILING_OS, createCoordinateStore, createProtocolPurchases, createSqlitePurchaseStore } from '@kynesyslabs/dacs-client';
+import { OperationError, DEVNET_AGREEMENT_KIND, DEVNET_AGREEMENT_PROFILE, PAID_WRITE_FEE_CEILING_OS,
+  createCoordinateStore, createListingVerifier, createProtocolPurchases, createSqlitePurchaseStore } from '@kynesyslabs/dacs-client';
 import { openDatabase } from '../../src/store/database.mjs';
 import { createAgreementCreateDelivery, CREATE_JOURNAL_HEADER } from '../../src/portal/agreement-create-delivery.mjs';
 import { createAgreementCreateRouter } from '../../src/portal/agreement-create-routes.mjs';
@@ -18,8 +19,17 @@ export const hashOf = (value) => createHash('sha256').update(value).digest('hex'
 export const SIGNED_HASH = 'd3'.repeat(32);
 export const signedHistory = [{ seq: 1, kind: 'signed', passId: 'approval' }];
 
-/** A real app database and challenge service, with purchase and gate inputs controlled by the test. */
-export function deliveryWorld({ path = ':memory:', wallet = createEphemeralWallet(), clock = testClock(), seed = true } = {}) {
+/** The fixture chain's network fee including gas, in OS. */
+export const WORLD_NETWORK_FEE_OS = 2_000_000_000n;
+
+function feeReader(networkFeeOs) {
+  const chain = { feeReads: 0, async getTransactionFees() { chain.feeReads += 1; return networkFeeOs; } };
+  return chain;
+}
+
+/** A real app database and challenge service, with purchase, fee and gate inputs controlled by the test. */
+export function deliveryWorld({ path = ':memory:', wallet = createEphemeralWallet(), clock = testClock(), seed = true,
+  feeCeilingOs = PAID_WRITE_FEE_CEILING_OS, networkFeeOs = WORLD_NETWORK_FEE_OS } = {}) {
   const db = openDatabase(path), logger = recordingLogger();
   if (seed) seedPurchase(db, { operationId: 'purchase', wallet: wallet.address });
   if (seed) {
@@ -44,8 +54,8 @@ export function deliveryWorld({ path = ':memory:', wallet = createEphemeralWalle
   };
   const accounts = { walletOwner: (address) => db.prepare('SELECT account_id FROM wallets WHERE address = ?').get(address)?.account_id };
   const starts = createStartIntents({ purchases, accounts, now: clock.now });
-  const gateState = { on: true, cause: null, stopped: false };
-  const gates = { purchasesOn: () => gateState.on, bindingCause: () => gateState.cause, stopped: () => gateState.stopped };
+  const gateState = { on: true, cause: null, stopped: false, held: false };
+  const gates = { purchasesOn: () => gateState.on, bindingCause: () => gateState.cause, stopped: () => gateState.stopped, pathHeld: () => gateState.held };
   const delivery = createAgreementCreateDelivery({ db, starts, gates, now: clock.now });
   const challenges = createChallengeService({ db, origin: PUBLIC_ORIGIN, ttlSeconds: 60, now: clock.now });
   const relayAccess = createRelayAccess({ db, now: clock.now });
@@ -54,7 +64,8 @@ export function deliveryWorld({ path = ':memory:', wallet = createEphemeralWalle
     artifactKind: 'Agreement', jobId: 'job-purchase', logicalAddress: 'agreement', contentHash: 'content', envelopeHash: 'envelope', transaction: { content: ['exact request'] } };
   const send = (value = request) => delivery.walletFactoryFor('purchase')({ anchorJournal: null }).request({ method: 'sendTransaction', params: [value] });
   let closed = false;
-  return { db, logger, load, wallet, clock, purchases, accounts, starts, start, gateState, gates, delivery, challenges, relayAccess, request, send, close: () => { if (!closed) { closed = true; db.close(); } } };
+  return { db, chain: feeReader(networkFeeOs), feeCeilingOs, logger, load, wallet, clock, purchases, accounts, starts, start,
+    gateState, gates, delivery, challenges, relayAccess, request, send, close: () => { if (!closed) { closed = true; db.close(); } } };
 }
 
 /** Mounts both the standalone effect router and the existing purchase view on loopback. */
@@ -83,15 +94,29 @@ export async function signedClaim(post, world, record = world.start()) {
   return { token: 'purchase', challengeId: challenge.body.challengeId, signature: world.wallet.signHex(challenge.body.message) };
 }
 
-/** Constructs the installed client's protocol with the same factory the host composes. The pinned client takes the host's
- * per-write fee ceiling and a chain reader with `getTransactionFees`; construction calls neither. */
-export function installedProtocol(world, held, walletFactory = world.delivery.walletFactoryFor('purchase'), journal = held.journal) {
-  return createProtocolPurchases({ admission: held.admission, db: world.db, feeCeilingOs: PAID_WRITE_FEE_CEILING_OS,
-    chain: { async getTransactionFees() { throw new Error('construction reads no fee'); } },
+/** Constructs the installed protocol without reading fees. The seeded wallet and its fixed-text service belong together.
+ * A caller supplying another purchase's wallet provides no Listing context for it. */
+export function installedProtocol(world, held, walletFactory = undefined, journal = held.journal) {
+  const { feeCeilingOs = PAID_WRITE_FEE_CEILING_OS, chain = feeReader(WORLD_NETWORK_FEE_OS) } = world;
+  const listing = {};
+  if (walletFactory === undefined) {
+    walletFactory = world.delivery.walletFactoryFor('purchase');
+    listing.listingVerifier = createListingVerifier({ admission: held.admission, chain });
+    listing.service = { kind: 'fixed-text' };
+  }
+  return createProtocolPurchases({ admission: held.admission, db: world.db, feeCeilingOs, chain, ...listing,
     ops: { get: world.load, getByHandoff: () => world.load(), history: () => [], transition: () => world.load() },
     coordinates: createCoordinateStore({ db: world.db }), store: createSqlitePurchaseStore(),
-    dacsProtocol: { sellerEndpoint: () => 'https://seller.test/', walletAgreement: { rpcUrl: 'https://node.test/', network: 'testnet', journal,
+    dacsProtocol: { walletAgreement: { rpcUrl: 'https://node.test/', network: 'testnet', journal,
       walletFactory, sourceCapability: held.transport, signer: null } } });
+}
+
+/** Annotate only the installed client's unconfigured submission. Leave all other failures to the caller. */
+export function rethrowProtocolUnavailable(error) {
+  if (error instanceof OperationError && error.code === 'dacs_protocol_unavailable' && error.cause === undefined && error.details === undefined &&
+      error.message === 'source-bound DACS protocol purchases are not configured on this server; nothing was prepared') {
+    throw new Error('dacs_protocol_unavailable from @kynesyslabs/dacs-client@0.1.0-alpha.1', { cause: error });
+  }
 }
 
 export { HOUR };

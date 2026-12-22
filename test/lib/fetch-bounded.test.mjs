@@ -421,14 +421,27 @@ test('an HTTP 429 or 5xx or a dropped connection is tried again from the first a
     assert.deepEqual(calls.urls, [URL_ONE, URL_TWO, URL_ONE, URL_TWO]);
   });
 
-  await t.test('the waits are taken in order and each one is waited for', async () => {
+  await t.test('the waits are taken in order and each one is waited for', async (t) => {
     const { transport, calls } = sequenceTransport([{ status: 503 }, { status: 503 }, good]);
-    const stamps = [];
-    const timed = async (url, options) => { stamps.push(performance.now()); return transport(url, options); };
-    await download({ transport: timed, retryDelaysMs: [30, 90] });
+    // The test ends each wait itself, so no clock is compared; the deadline keeps its real timer.
+    const startTimer = globalThis.setTimeout;
+    const waits = [];
+    t.mock.method(globalThis, 'setTimeout', (end, ms, ...rest) => {
+      if (ms === GENEROUS_DEADLINE_MS) return startTimer(end, ms, ...rest);
+      waits.push({ ms, end });
+      return undefined;
+    });
+    const finished = download({ transport, retryDelaysMs: [30, 90] });
+    for (const [index, ms] of [30, 90].entries()) {
+      for (let turn = 0; turn < 1_000 && waits.length === index; turn += 1) await nextTurn();
+      for (let turn = 0; turn < 20; turn += 1) await nextTurn();
+      assert.deepEqual(waits.map((wait) => wait.ms), [30, 90].slice(0, index + 1));
+      assert.equal(calls.urls.length, index + 1, `no attempt before the ${ms} ms wait ends`);
+      waits[index].end();
+    }
+    await finished;
     assert.equal(calls.urls.length, 3);
-    assert.ok(stamps[1] - stamps[0] >= 29, `first wait ${stamps[1] - stamps[0]} ms`);
-    assert.ok(stamps[2] - stamps[1] >= 89, `second wait ${stamps[2] - stamps[1]} ms`);
+    assert.equal(waits.length, 2);
   });
 
   await t.test('a wait that would end past the deadline is not taken: the failure is reported at once with its own cause', async () => {
