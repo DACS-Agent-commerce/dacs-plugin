@@ -63,6 +63,29 @@ for (const [label, segment] of [['ASCII', 's'.repeat(100)], ['multibyte', '🌱'
   });
 }
 
+// At 229 characters the message with both paths fits 800 on its own, but not with the submit reminder.
+for (const length of [229, 300]) {
+  test(`a submit refused by a held lock keeps the warning and the reminder with a ${length}-character state path`, async (t) => {
+    const h = await harness();
+    const parent = join(stateDir(), 's'.repeat(100));
+    const dir = join(parent, 's'.repeat(Math.max(1, length - parent.length - 1)));
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(`${ledgerPath(dir)}.lock`, 'held');
+    h.ledger.reserve = (p, what) => ledgerAt(dir).reserve(p, what);
+    const prepared = await h.call('demos_tx_prepare', { to: ADDR_B, amount_dem: '1' });
+    assert.equal(prepared.isError, false);
+    let now = Date.now();
+    t.mock.method(Date, 'now', () => (now += LOCK_AGE_MS));
+    const r = await h.call('demos_tx_submit', { prepared_id: prepared.json.prepared_id, confirmation_code: h.channel.last().code });
+    assert.equal(r.isError, true);
+    assertLockWarning(r.text);
+    assert.match(r.text, /spend-ledger\.json\.lock/);
+    assert.ok(r.text.endsWith('(the approval was consumed; prepare again)'), 'the reminder is complete');
+    assert.equal(h.wallet.prepares, 0, 'nothing was signed');
+    await h.client.close();
+  });
+}
+
 test('a live lock older than 30 seconds is refused, not removed', () => {
   const dir = stateDir();
   const lock = `${ledgerPath(dir)}.lock`;
