@@ -73,13 +73,19 @@ test('the built buyer package imports the production wallet seam without the pro
   await import(seam);
   const dependencies = url => ts.preProcessFile(source(url)).importedFiles.map(file => file.fileName);
   const seen = new Set();
+  // The packages the approval records module reads its hashes and operation IDs from. They are not followed.
+  const packages = ['@kynesyslabs/dacs', '@kynesyslabs/dacs-client'];
   function inspect(url) {
     if (seen.has(url.href)) return;
     seen.add(url.href);
     assert.doesNotMatch(source(url), /\bFEE_CEILING_DEM\b/);
     for (const specifier of dependencies(url)) {
       if (isBuiltin(specifier)) continue;
-      assert.ok(['./journal.mjs', './payee.mjs', './purchase-record.mjs', './directory.mjs',
+      if (packages.includes(specifier)) {
+        assert.equal(url.href, new URL('./approval-records.mjs', runtime).href);
+        continue;
+      }
+      assert.ok(['./journal.mjs', './approval-records.mjs', './payee.mjs', './purchase-record.mjs', './directory.mjs',
         '../../dist/spend.js', '../../dist/amount.js', './amount.js'].includes(specifier), specifier);
       inspect(new URL(specifier, url));
     }

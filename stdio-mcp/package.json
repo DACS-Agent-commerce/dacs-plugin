@@ -32,6 +32,7 @@
     "test": "tsx --test test/unit/*.test.ts",
     "test:integration": "tsx --test test/integration/*.test.ts",
     "start:buyer": "node buyer/src/server.mjs",
+    "pretest:buyer": "node buyer/scripts/stage-config.mjs",
     "test:buyer": "node --test --test-concurrency=1 buyer/test/buyer/*.test.mjs",
     "test:buyer:expected": "node ../http-mcp/scripts/run-test-files.mjs . \"${TMPDIR:?}/buyer-results.jsonl\" 600 --known buyer/known-failures.json --expected buyer/expected-failures.json buyer/test/buyer/*.test.mjs",
     "test:buyer:installed": "node --test buyer/test/installed/install-archive.test.mjs",

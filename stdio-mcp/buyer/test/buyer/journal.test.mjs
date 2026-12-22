@@ -33,7 +33,7 @@ function faultyFs() {
       },
       fsyncSync(fd) { fsyncs.push(opened.get(fd)); if (trips('fsync', opened.get(fd))) throw eio(); return fs.fsyncSync(fd); },
       renameSync(from, to) { if (trips('rename', from)) throw eio(); return fs.renameSync(from, to); },
-      readFileSync(target, ...rest) { if (trips('read', target)) throw eio(); return fs.readFileSync(target, ...rest); },
+      readSync(fd, ...rest) { if (trips('read', opened.get(fd))) throw eio(); return fs.readSync(fd, ...rest); },
     },
   };
 }

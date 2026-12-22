@@ -1,12 +1,21 @@
 import assert from 'node:assert/strict';
+import {execFileSync} from 'node:child_process';
+import * as fs from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
 import {test} from 'node:test';
+import {fileURLToPath, pathToFileURL} from 'node:url';
+import {isPurchaseOperationId} from '@kynesyslabs/dacs-client';
+import * as journalModule from '../../src/journal.mjs';
 import {canonicalize, sha256Hex} from '@kynesyslabs/dacs';
-import {
+import * as records from '../../src/approval-records.mjs';
+import {createRealDelegation} from './delegation-fixture.mjs';
+
+const {
   APPROVAL_KINDS, MAX_APPROVAL_SECTION_BYTES, MAX_CREATE_DATA_BYTES, MAX_CREATE_ENTRY_BYTES,
   MAX_REAPPROVAL_ROUNDS, MAX_SIGN_BYTES, approvalBinding, keptRequest, paidContentMatches,
   readKeptRequest, reapprovalBinding, stageOf, validateApprovalSection,
-} from '../../src/approval-records.mjs';
-import {createRealDelegation} from './delegation-fixture.mjs';
+} = records;
 
 const purchaseId = 'pur_ABCDEFGHIJKLMNOP';
 const address = '0x' + 'ab'.repeat(32);
@@ -261,13 +270,14 @@ test('kept request copies and bounds the complete callback and material', () => 
   assert.throws(() => keptRequest(nonCanonical), badMaterial);
 });
 
+const forbiddenNames = [
+  'privatekey', 'secretkey', 'signingkey', 'seed', 'mnemonic', 'phrase', 'passphrase',
+  'rpcauthorization', 'rpcauthenticationheader', 'authorization', 'effectpass', 'lockowner',
+  'journalowner', 'lockcapability', 'ownercapability', 'keycapability', 'token', 'apikey', 'password',
+];
+
 test('kept request rejects forbidden authority fields', () => {
-  const names = [
-    'privatekey', 'secretkey', 'signingkey', 'seed', 'mnemonic', 'phrase', 'passphrase',
-    'rpcauthorization', 'rpcauthenticationheader', 'authorization', 'effectpass', 'lockowner',
-    'journalowner', 'lockcapability', 'ownercapability', 'keycapability', 'token', 'apikey', 'password',
-  ];
-  for (const name of names.flatMap(key => [key, key.toUpperCase()])) {
+  for (const name of forbiddenNames.flatMap(key => [key, key.toUpperCase()])) {
     const input = inputOf(paidCase('payment'));
     for (const target of [input, input.request, input.request.content.content.debit, input.material,
       input.originalRequest, input.originalRequest.params[0].content]) {
@@ -744,5 +754,723 @@ test('only absent section maps default to empty records', () => {
       assert.throws(() => validateApprovalSection({[key]: value}), invalid);
       assert.throws(() => validateApprovalSection({[key]: {[purchaseId]: value}}), invalid);
     }
+  }
+});
+
+const {createPurchaseJournal, PURCHASE_JOURNAL_MAX_BYTES} = journalModule;
+const {addBinding, addIntent, checkApprovalTransition, closeSlots, markIssued, replaceReapprovalRound, replaceStaleIntent} = records;
+const spent = refusal('approval_write_spent');
+const closed = refusal('approval_slot_closed');
+const transitionError = refusal('approval_transition_invalid');
+const missing = refusal('approval_binding_missing');
+const uncertain = refusal('purchase_journal_commit_uncertain');
+const oldId = '12345678-1234-1234-1234-123456789abc';
+const sections = ({approvals = {}, useIntents = {}}) => ({approvals, useIntents});
+const bind = (approval, binding = bindingFor(approval)) => s => addBinding(s, {purchaseId: binding.purchaseId, approval, binding});
+const insert = example => s => addIntent(s, {purchaseId, slot: example.slot, kept: keptRequest(inputOf(example))});
+const renew = binding => s => replaceReapprovalRound(s, {purchaseId, binding});
+const close = (approval, closedRevision) => s => closeSlots(s, {purchaseId, approval, closedRevision});
+const slotOf = (s, slot) => s.useIntents[purchaseId][slot];
+const recordOf = (s, approval) => s.approvals[purchaseId][approval];
+const readSlot = (s, {approval, slot}) => readKeptRequest(sections(s), {purchaseId, approval, kind: slot.split(':')[1]});
+
+function directory(t) {
+  const dir = fs.mkdtempSync(join(tmpdir(), 'buyer-'));
+  t.after(() => fs.rmSync(dir, {recursive: true, force: true}));
+  return dir;
+}
+
+async function journalCase(t) {
+  const keystorePath = join(directory(t), 'wallet'), path = keystorePath + '.purchases.json';
+  fs.writeFileSync(keystorePath, '');
+  const fault = {writes: 0, bytesRead: 0}, failure = new Error('disk');
+  function fail(point) {
+    if (fault.point === point) { fault.point = null; throw failure; }
+  }
+  const fsImpl = {...fs,
+    openSync(file, ...args) {
+      if (file.endsWith('.tmp')) fault.writes++;
+      return fs.openSync(file, ...args);
+    },
+    readSync(...args) { const n = fs.readSync(...args); fault.bytesRead += n; return n; },
+    writeSync(fd, bytes, ...args) {
+      if (Buffer.isBuffer(bytes)) fail('write');
+      return fs.writeSync(fd, bytes, ...args);
+    },
+    fsyncSync(fd) { fail(fs.fstatSync(fd).isDirectory() ? 'directory' : 'file'); fs.fsyncSync(fd); },
+    renameSync(...args) { fail('rename'); fs.renameSync(...args); },
+  };
+  const fresh = () => createPurchaseJournal({keystorePath, fsImpl});
+  let journal = fresh();
+  await journal.open();
+  const bytes = () => fs.readFileSync(path, 'utf8'), disk = () => JSON.parse(bytes());
+  const set = value => fs.writeFileSync(path, JSON.stringify(value));
+  const lock = fn => journal.withLock(owner => fn(owner, change => journal.updateApprovals(owner, change)));
+  const update = change => lock((owner, save) => save(change));
+  const reopen = async () => { journal = fresh(); return journal.open(); };
+  async function refuses(run, error) {
+    const before = bytes(), writes = fault.writes;
+    await assert.rejects(run, error);
+    assert.equal(bytes(), before);
+    assert.equal(fault.writes, writes);
+  }
+  async function malformed(edit, error = invalid) {
+    const original = bytes(), doc = disk();
+    edit(doc);
+    set(doc);
+    try { await refuses(() => fresh().open(), error); } finally { fs.writeFileSync(path, original); }
+  }
+  async function raw(edit, error = transitionError) {
+    await refuses(() => lock(owner => journal.updateUnderOwner(owner, edit)), error);
+    await journal.read();
+    await refuses(() => journal.update(edit), error);
+  }
+  return {get journal() { return journal; }, path, bytes, disk, set, lock, update, reopen, refuses, raw, malformed, fault, failure};
+}
+
+test('binding is immutable after the first durable revision', async t => {
+  const h = await journalCase(t);
+  for (const id of [purchaseId, 'pur_ABCdef0123_-ABCD']) {
+    assert.ok(isPurchaseOperationId(id));
+    for (const approval of [1, 2]) {
+      const binding = {...bindingFor(approval), purchaseId: id};
+      const save = bind(approval, binding);
+      await h.update(save);
+      const section = sections(await h.reopen());
+      assert.equal(section.approvals[id][approval].binding, canonicalize(binding));
+      assert.equal(save(section), section);
+      const before = h.bytes();
+      assert.deepEqual(await h.update(save), {revision: h.disk().revision, unchanged: true});
+      assert.equal(h.bytes(), before);
+      const changed = bind(approval, {...binding, operationId: 'other'});
+      await h.refuses(() => h.update(changed), refusal('approval_binding_changed'));
+      assert.throws(() => checkApprovalTransition(section, changed({})), transitionError);
+    }
+  }
+  const {binding} = await createRealDelegation({round: 1});
+  for (const approval of [1, 2, 'R']) for (const expiresAt of [undefined, NaN, '1', -1, 1.5, Infinity, -0, 2 ** 53]) {
+    const input = {...(approval === 'R' ? binding : bindingFor(approval)), expiresAt};
+    if (expiresAt === undefined) delete input.expiresAt;
+    await h.refuses(() => h.update(approval === 'R' ? renew(input) : bind(approval, input)), badBinding);
+  }
+});
+
+test('open rejects malformed approval sections', async t => {
+  const h = await journalCase(t), example = paidCase('payment');
+  await h.update(bind(2));
+  await h.update(insert(example));
+  assert.deepEqual(sections(await h.reopen()), sectionOf(example));
+  for (const id of [oldId, 'bad_ABCDEFGHIJKLMNOP', purchaseId.slice(0, -1), purchaseId + 'a', purchaseId + ' '])
+    await h.malformed(doc => {
+      const binding = canonicalize({...example.binding, purchaseId: id}), bindingHash = sha256Hex(binding);
+      doc.approvals = {[id]: {2: {...recordOf(doc, 2), binding, bindingHash}}};
+      doc.useIntents = {[id]: {[example.slot]: {...slotOf(doc, example.slot), bindingHash}}};
+    });
+  for (const id of [undefined, 1]) await h.refuses(() => h.update(bind(1, {...bindingFor(1), purchaseId: id})), badBinding);
+  for (const key of ['approvals', 'useIntents']) {
+    for (const value of [[], 'wrong', null]) {
+      const edit = doc => { doc[key] = value; };
+      await h.malformed(edit, refusal('purchase_journal_unreadable'));
+      await h.raw(edit, refusal('purchase_journal_write_refused'));
+      await h.refuses(() => h.update(s => ({...s, [key]: value})), refusal('purchase_journal_write_refused'));
+    }
+    for (const name of ['extra', ...forbiddenNames]) await h.malformed(doc => { doc[key][purchaseId][name] = {}; });
+  }
+  for (const [path, edit] of [
+    ['extra', doc => { doc.extra = true; }],
+    ['entries.' + oldId + '.extra', doc => { doc.entries[oldId] = {extra: true}; }],
+    ['reservations.0.extra', doc => { doc.reservations = [{extra: true}]; }],
+  ]) await h.malformed(edit, {code: 'purchase_journal_field_unknown', path});
+  for (const edit of [
+    doc => { doc.approvals[purchaseId].extra = {}; },
+    doc => { Object.assign(recordOf(doc, 2), {closed: true, closedRevision: 2}); },
+    ...[{request: 3}, {request: ' {}'}, {request: 'x'.repeat(MAX_SIGN_BYTES + 1)}, {requestHash: 'bad'},
+      {writeState: 'unknown'}, {request: canonicalize(example.originalRequest)}].map(change =>
+      doc => { Object.assign(slotOf(doc, example.slot), change); }),
+    doc => { slotOf(doc, example.slot).request = slotOf(doc, example.slot).request.replace('100', '101'); },
+    ...[false, true].map(done => doc => {
+      const slot = slotOf(doc, example.slot);
+      doc.useIntents[purchaseId][replacedSlot(example.slot, 1)] = done ? {...closedSlot(slot), writeState: 'issued'} : slot;
+    }),
+  ]) await h.malformed(edit);
+});
+
+test('binding intent and close each use one compare and swap', async t => {
+  const h = await journalCase(t);
+  await h.lock(async (owner, save) => {
+    for (const change of [bind(1), insert(messageCase()), close(1, 3)]) {
+      const writes = h.fault.writes, revision = h.disk().revision + 1;
+      assert.deepEqual(await save(change), {revision, unchanged: false});
+      assert.equal(h.fault.writes, writes + 1);
+      assert.equal(h.journal.liveView().revision, revision);
+    }
+    h.set({...h.disk(), revision: 4});
+    await h.refuses(() => save(bind(2)), refusal('purchase_journal_conflict'));
+  });
+});
+
+async function delegation(round = 1) {
+  const {binding, message, payload, bindingDigests} = await createRealDelegation({round});
+  return {binding, approval: 'R', slot: 'R' + round + ':delegation', request: {method: 'sign', address, message},
+    material: {payload, bindingDigests}};
+}
+
+test('new renewal round replaces the old round atomically', async t => {
+  const h = await journalCase(t), first = await delegation(), second = await delegation(2);
+  await h.refuses(() => h.update(renew(first.binding)), missing);
+  await h.update(bind(1));
+  for (const change of [{round: 2}, {seller: 'other'}])
+    await h.refuses(() => h.update(renew({...first.binding, ...change})), badBinding);
+  await h.refuses(() => h.update(renew({...first.binding, round: MAX_REAPPROVAL_ROUNDS + 1})), refusal('approval_round_limit'));
+  await h.update(renew(first.binding));
+  const pending = sections(await h.reopen());
+  assert.throws(() => readSlot(pending, first), refusal('approval_intent_missing'));
+  await h.update(insert(first));
+  const before = await h.reopen();
+  assert.equal(readSlot(sections(before), first).request.message, first.request.message);
+  await h.refuses(() => h.update(renew(first.binding)), badBinding);
+  await h.lock(async (owner, save) => {
+    h.set({...before, revision: before.revision + 1});
+    await h.refuses(() => save(renew(second.binding)), refusal('purchase_journal_conflict'));
+  });
+  const revision = h.disk().revision + 1;
+  assert.deepEqual(await h.update(renew(second.binding)), {revision, unchanged: false});
+  assert.deepEqual(slotOf(h.disk(), first.slot), closedSlot(slotOf(before, first.slot)));
+  assert.deepEqual(recordOf(h.disk(), 'R'), reapprovalBinding(second.binding));
+  await h.refuses(() => h.update(insert(first)), closed);
+  await h.update(insert(second));
+  assert.equal(readSlot(sections(await h.reopen()), second).slot, 'R2:delegation');
+});
+
+async function boundPurchase(t) {
+  const h = await journalCase(t), renewal = await delegation();
+  for (const change of [bind(1), bind(2), renew(renewal.binding)]) await h.update(change);
+  return {h, renewal};
+}
+
+test('closing slots irreversibly drops copied request and material', async t => {
+  for (const approval of [1, 2, 'R']) {
+    const {h, renewal} = await boundPurchase(t);
+    const examples = [messageCase(), messageCase('approval-proof'), ...paidKinds.map(paidCase), renewal];
+    for (const example of examples) await h.update(insert(example));
+    const before = h.disk(), revision = before.revision + 1;
+    const owned = examples.filter(item => item.approval === approval);
+    const expected = reload(sections(before));
+    Object.assign(recordOf(expected, approval), {closed: true, closedRevision: revision});
+    for (const {slot} of owned) expected.useIntents[purchaseId][slot] = closedSlot(slotOf(before, slot));
+    const {slot} = owned.at(-1), tombstone = slotOf(expected, slot);
+    await h.raw(doc => { doc.useIntents[purchaseId][slot] = tombstone; });
+    for (const key of ['requestHash', 'originalRequestHash', 'materialHashes'].filter(key => key in tombstone))
+      await h.raw(doc => {
+        Object.assign(doc, reload(expected));
+        const hashes = slotOf(doc, slot);
+        if (key === 'materialHashes') hashes.materialHashes[Object.keys(hashes.materialHashes)[0]] = 'a'.repeat(64);
+        else hashes[key] = 'a'.repeat(64);
+      });
+    for (const key of ['request', 'material', 'originalRequest'].filter(key => key in slotOf(before, slot)))
+      await h.raw(doc => { Object.assign(doc, reload(expected)); slotOf(doc, slot)[key] = slotOf(before, slot)[key]; }, invalid);
+    await h.raw(doc => { Object.assign(doc, reload(expected)); doc.useIntents[purchaseId][slot] = slotOf(before, slot); }, invalid);
+    if (approval === 'R') await h.raw(doc => {
+      const changed = reapprovalBinding({...renewal.binding, expiresAt: timestamp});
+      Object.assign(doc, reload(expected));
+      Object.assign(recordOf(doc, 'R'), changed, {closed: true});
+      slotOf(doc, slot).bindingHash = changed.bindingHash;
+    });
+    await h.lock(async (owner, save) => {
+      assert.deepEqual(await save(close(approval, h.journal.liveView().revision + 1)), {revision, unchanged: false});
+    });
+    const after = sections(await h.reopen());
+    assert.deepEqual(after, expected);
+    for (const item of owned) {
+      assert.throws(() => readSlot(after, item), closed);
+      await h.refuses(() => h.update(insert(item)), closed);
+    }
+    assert.throws(() => checkApprovalTransition(after, sections(before)), transitionError);
+    if (approval !== 'R') await h.refuses(() => h.update(bind(approval)), refusal('approval_binding_closed'));
+    assert.deepEqual(await h.update(close(approval)), {revision, unchanged: true});
+  }
+});
+
+test('the packed buyer ships and loads the approval records', async t => {
+  const buyer = fileURLToPath(new URL('../..', import.meta.url));
+  const names = fs.readdirSync(join(buyer, 'src')).map(name => 'src/' + name);
+  for (const omitted of [null, 'src/approval-records.mjs', 'src/journal.mjs']) {
+    const cwd = directory(t), out = directory(t), unpack = directory(t);
+    for (const name of ['src', 'dist', 'package.json']) fs.cpSync(join(buyer, name), join(cwd, name), {recursive: true});
+    const manifest = join(cwd, 'package.json'), pkg = JSON.parse(fs.readFileSync(manifest));
+    pkg.files = pkg.files.filter(name => name !== omitted);
+    fs.writeFileSync(manifest, JSON.stringify(pkg));
+    function pack(...args) {
+      const results = JSON.parse(execFileSync('npm', ['pack', '--json', '--ignore-scripts', '--offline', ...args], {cwd}));
+      assert.equal(results.length, 1);
+      const files = results[0].files.map(file => file.path);
+      for (const path of [...names, 'dist/storage_tx.js']) assert.equal(files.includes(path), path !== omitted, path);
+      return results[0].filename;
+    }
+    pack('--dry-run');
+    const archive = join(out, pack('--pack-destination', out));
+    assert.ok(fs.statSync(archive).isFile());
+    execFileSync('tar', ['-xzf', archive, '-C', unpack]);
+    const root = join(unpack, 'package');
+    fs.symlinkSync(join(buyer, 'node_modules'), join(root, 'node_modules'), 'dir');
+    const load = path => import(pathToFileURL(join(root, path)).href);
+    if (omitted) {
+      assert.equal(fs.existsSync(join(root, omitted)), false);
+      await assert.rejects(load(omitted), {code: 'ERR_MODULE_NOT_FOUND', url: pathToFileURL(join(root, omitted)).href});
+    } else {
+      const packed = await load('src/approval-records.mjs');
+      assert.deepEqual(Object.keys(packed), Object.keys(records));
+      for (const operation of [addBinding, addIntent, checkApprovalTransition, closeSlots, markIssued, replaceReapprovalRound, replaceStaleIntent])
+        assert.equal(typeof packed[operation.name], 'function');
+      const journal = await load('src/journal.mjs');
+      assert.equal(journal.PURCHASE_JOURNAL_MAX_BYTES, 1_048_576);
+      const instance = journal.createPurchaseJournal({keystorePath: join(root, 'wallet')});
+      for (const name of ['approvalView', 'updateApprovals']) assert.equal(typeof instance[name], 'function');
+    }
+  }
+});
+
+test('approval transitions are checked on every journal write path', async t => {
+  const {h, renewal} = await boundPurchase(t), example = paidCase('payment'), {slot} = example;
+  const ownerError = refusal('purchase_lane_owner_required');
+  async function denied(owner) {
+    assert.throws(() => h.journal.approvalView(owner), ownerError);
+    await h.refuses(() => h.journal.updateApprovals(owner, bind(1)), ownerError);
+  }
+  await denied({});
+  const other = await journalCase(t);
+  const released = await h.lock(async (owner, save) => {
+    await other.lock(denied);
+    for (const transition of [1, undefined]) await h.refuses(() => h.journal.updateApprovals(owner, transition), transitionError);
+    await h.refuses(() => save(null), transitionError);
+    await h.refuses(() => h.journal.update(() => {}), refusal('journal_update_not_locked'));
+    assert.deepEqual(Object.keys(h.journal.liveView()).sort(), ['moves', 'reservations', 'revision', 'settlementIntents']);
+    await save(insert(renewal));
+    assert.deepEqual(await save(insert(example)), {revision: 5, unchanged: false});
+    const bytes = h.bytes();
+    assert.deepEqual(await save(insert(example)), {revision: 5, unchanged: true});
+    assert.equal(h.bytes(), bytes);
+    return owner;
+  });
+  await denied(released);
+  assert.deepEqual(readSlot(sections(await h.reopen()), renewal).request, renewal.request);
+  const original = sections(h.disk());
+  await h.update(close(2, 6));
+  for (const edit of [
+    s => { s.approvals[purchaseId][1] = recordOf(bind(1, {...bindingFor(1), expiresAt: 0})({}), 1); },
+    s => { Object.assign(s, original); },
+    s => { delete slotOf(s, slot).requestHash; },
+    s => { delete s.useIntents[purchaseId][slot]; },
+    s => { delete s.approvals[purchaseId][2]; delete s.useIntents[purchaseId][slot]; },
+    s => { delete s.approvals[purchaseId]; delete s.useIntents[purchaseId]; },
+  ]) {
+    const error = {code: /^approval_/};
+    await h.refuses(() => h.update(s => { edit(s); return {...s}; }), error);
+    await h.raw(edit, error);
+  }
+  for (const approval of ['1', 'R']) await h.refuses(() => h.update(bind(approval, bindingFor(1))), unknown);
+  await h.refuses(() => h.update(close('1', 7)), unknown);
+});
+
+function verifyPaid(section, example) {
+  const record = slotOf(sectionOf(example), example.slot);
+  assert.deepEqual(slotOf(section, example.slot), record);
+  const decoded = readSlot(section, example);
+  assertFrozen(decoded);
+  assert.deepEqual(decoded, {...inputOf(example), bindingHash: record.bindingHash, requestHash: record.requestHash,
+    originalRequestHash: record.originalRequestHash, materialHashes: record.materialHashes, writeState: 'approved'});
+}
+
+test('The journal keeps the complete wallet request within its limits', async t => {
+  for (const kind of paidKinds) {
+    const h = await journalCase(t), input = paidCase(kind), example = paidCase(kind);
+    const {slot, approval} = input;
+    await h.update(bind(approval));
+    await h.lock(async (owner, save) => {
+      const kept = keptRequest(inputOf(input));
+      for (const body of [input.originalRequest, input.request, input.material]) body.changed = true;
+      assert.deepEqual(await save(s => addIntent(s, {purchaseId, slot, kept})), {revision: 2, unchanged: false});
+      const view = h.journal.approvalView(owner);
+      assertFrozen(view);
+      verifyPaid(view, example);
+      verifyPaid(h.disk(), example);
+      const bytes = h.bytes();
+      assert.deepEqual(await save(insert(example)), {revision: 2, unchanged: true});
+      assert.equal(h.bytes(), bytes);
+      await h.refuses(() => save(s => addIntent(s, {purchaseId, slot, kept: {...kept, originalRequestHash: 'a'.repeat(64)}})), invalid);
+      for (const edit of [
+        x => { delete x.originalRequest; }, x => { x.originalRequest.method = 'sign'; },
+        x => { x.originalRequest.params = []; }, x => { x.originalRequest.params.push({}); },
+        x => { x.request.content.content.nonce++; },
+        x => { x.originalRequest.params[0].padding = 'x'.repeat(MAX_CREATE_ENTRY_BYTES); },
+        x => { x.originalRequest = paidCase(paidKinds.find(name => name !== kind)).originalRequest; },
+        x => { if (approval === 1) x.material.createPreimage.data.extra = true; else x.request.content.content.to = address; },
+      ]) {
+        const bad = paidCase(kind);
+        edit(bad);
+        await h.refuses(() => save(insert(bad)), badMaterial);
+      }
+      await h.refuses(() => save(insert({...example, originalRequest: example.request, request: example.originalRequest})), unknown);
+      await h.refuses(() => save(insert({...messageCase(), originalRequest: example.originalRequest})), badMaterial);
+    });
+    if (approval === 2) await h.raw(doc => {
+      const other = paidCase(kind);
+      other.originalRequest.params[0].content.timestamp++;
+      doc.useIntents[purchaseId][slot] = slotOf(sectionOf(other), slot);
+      validateApprovalSection(sections(doc));
+    });
+  }
+});
+
+test('stored renewal record has exactly the filed members and a binding hash', async t => {
+  const {h, renewal} = await boundPurchase(t);
+  const body = {version: 1, ...renewal.binding};
+  const expected = {...body, bindingHash: sha256Hex(canonicalize(body)), closed: false};
+  assert.equal(Object.keys(expected).length, 11);
+  assert.deepEqual(recordOf(await h.reopen(), 'R'), expected);
+  for (const key of Object.keys(expected)) await h.malformed(doc => { delete recordOf(doc, 'R')[key]; });
+  for (const change of [{extra: true}, {expiresAt: 0}, {bindingHash: 'c'.repeat(64)}])
+    await h.malformed(doc => { Object.assign(recordOf(doc, 'R'), change); });
+  await h.update(close('R', 4));
+  assert.deepEqual(recordOf(h.disk(), 'R'), {...expected, closed: true, closedRevision: 4});
+});
+
+test('two writers to one slot: the first bytes win and the other is refused', async t => {
+  for (const different of [true, false]) {
+    const h = await journalCase(t), first = paidCase('payment'), other = paidCase('payment');
+    if (different) other.originalRequest.params[0].content.timestamp++;
+    await h.update(bind(2));
+    await h.lock(async (owner, save) => {
+      const writes = h.fault.writes;
+      const one = save(insert(first)), two = save(insert(other));
+      assert.deepEqual(await one, {revision: 2, unchanged: false});
+      if (different) await assert.rejects(two, spent);
+      else assert.deepEqual(await two, {revision: 2, unchanged: true});
+      assert.equal(h.fault.writes, writes + 1);
+      verifyPaid(h.journal.approvalView(owner), first);
+    });
+  }
+});
+
+function sizeError(update = false) {
+  return error => {
+    assert.equal(error.code, 'purchase_journal_invalid');
+    assert.equal(error.message, 'purchase journal' + (update ? ' update' : '') + ' larger than 1048576 bytes');
+    assert.ok(!('cause' in error));
+    return true;
+  };
+}
+
+test('every committed write step reloads after the journal is reopened', async t => {
+  const h = await journalCase(t), world = paidWorld('anchor-create'), first = await delegation();
+  assert.ok(isPurchaseOperationId(purchaseId));
+  const older = {active: oldId, entries: {[oldId]: {payment: 'issued', agreementAnchor: 'done'}},
+    purchases: {[oldId]: {status: 'started'}}};
+  h.set({...h.disk(), ...older});
+  const bytes = h.bytes();
+  assert.equal((await h.reopen()).version, 2);
+  assert.equal(h.bytes(), bytes);
+  await h.refuses(() => h.update(bind(1, {...bindingFor(1), purchaseId: oldId})), badBinding);
+  const original = world.preview();
+  world.advance();
+  for (const change of [bind(1), insert(messageCase()), insert(original), world.replace(world.preview()), world.claim,
+    close(1, 6), renew(first.binding), insert(first), renew((await delegation(2)).binding)]) {
+    const {revision} = await h.update(change);
+    const saved = h.bytes(), doc = await h.reopen();
+    assert.equal(JSON.stringify(doc), saved);
+    assert.deepEqual(Object.keys(doc.approvals), [purchaseId]);
+    if (revision > 1) assert.deepEqual(Object.keys(doc.useIntents), [purchaseId]);
+    for (const key of Object.keys(older)) assert.deepEqual(doc[key], older[key]);
+    if (revision <= 3) assert.deepEqual(await h.update(change), {revision, unchanged: true});
+  }
+  h.fault.point = 'directory';
+  await h.refuses(() => h.update(bind(1)), refusal('approval_binding_closed'));
+  await assert.rejects(h.update(bind(2)), uncertain);
+  const oversized = 'x'.repeat(PURCHASE_JOURNAL_MAX_BYTES + 50);
+  fs.writeFileSync(h.path, oversized);
+  for (const run of [() => h.journal.read(), () => h.journal.withLock(assert.fail), () => h.reopen(),
+    () => h.journal.read(), () => h.journal.update(assert.fail), () => h.journal.withLock(assert.fail)]) {
+    h.fault.bytesRead = 0;
+    await h.refuses(run, sizeError());
+    assert.ok(h.fault.bytesRead <= PURCHASE_JOURNAL_MAX_BYTES + 1);
+  }
+});
+
+test('reopening keeps the original wallet input and checks every paid digest', async t => {
+  for (const kind of paidKinds) {
+    const h = await journalCase(t), example = paidCase(kind);
+    await h.update(bind(example.approval));
+    await h.update(insert(paidCase(kind)));
+    await h.reopen();
+    await h.lock(owner => verifyPaid(h.journal.approvalView(owner), example));
+    for (const edit of [
+      ...['originalRequest', 'originalRequestHash'].map(key => intent => { delete intent[key]; }),
+      intent => { intent.originalRequestHash = 'd'.repeat(64); },
+      intent => { intent.originalRequest += ' '; },
+      intent => { intent.originalRequest = 'x'.repeat(MAX_CREATE_ENTRY_BYTES + 1); },
+      intent => { [intent.originalRequest, intent.request] = [intent.request, intent.originalRequest]; },
+      intent => { intent.bindingHash = 'a'.repeat(64); },
+      intent => { intent.material.feeCeilingOs = '"1"'; },
+      intent => { intent.request = intent.request.replace('100', '101'); },
+      intent => {
+        const input = JSON.parse(intent.originalRequest), tx = input.params[0];
+        if (kind === 'payment') tx.content.to = address;
+        else tx.transaction.content.data[1].data.jobId = 'other';
+        intent.originalRequest = canonicalize(input);
+        intent.originalRequestHash = sha256Hex(intent.originalRequest);
+      },
+    ]) await h.malformed(doc => {
+      edit(slotOf(doc, example.slot));
+      assert.throws(() => readSlot(sections(doc), example), invalid);
+    });
+  }
+});
+
+test('paid records fit both limits after escaping', async t => {
+  assert.equal(PURCHASE_JOURNAL_MAX_BYTES, 1_048_576);
+  const anchor = paidCase('anchor-create'), payment = paidCase('payment'), preimage = anchor.material.createPreimage;
+  preimage.data.fill = '';
+  preimage.data.fill = 'x'.repeat(MAX_CREATE_DATA_BYTES - size(preimage.data));
+  anchor.originalRequest.params[0].transaction.content.data[1] = preimage;
+  const reservation = i => ({stage: 'payment', key: JSON.stringify([String(i), 'payment']), intentId: 'intent-' + i,
+    purchaseId: String(i), state: 'open', parts: {priceOs, networkFeeOs: '0', storageFeeOs: '0'}});
+  for (const whole of [false, true]) {
+    const h = await journalCase(t);
+    const id = 'pur_' + 'Z'.repeat(16);
+    await h.update(bind(1, {...bindingFor(1), purchaseId: id}));
+    await h.update(s => addIntent(s, {purchaseId: id, slot: messageCase().slot, kept: keptRequest(inputOf(messageCase()))}));
+    await h.update(s => closeSlots(s, {purchaseId: id, approval: 1, closedRevision: 3}));
+    for (const example of [anchor, payment]) {
+      await h.update(bind(example.approval));
+      await h.update(insert(example));
+    }
+    const candidate = reload(h.disk());
+    candidate.revision++;
+    const room = () => whole ? PURCHASE_JOURNAL_MAX_BYTES - Buffer.byteLength(JSON.stringify(candidate))
+      : MAX_APPROVAL_SECTION_BYTES - size(sections(candidate));
+    if (whole) candidate.reservations = Array.from({length: 3200}, (_, i) => reservation(i));
+    let last;
+    for (let i = 0; room() > 0; i++) {
+      const key = 'pur_' + String(i).padStart(16, '0');
+      const binding = {...bindingFor(2), purchaseId: key, challenge: {fill: ''}};
+      function fill(n) {
+        binding.challenge.fill = 'x'.repeat(n);
+        const text = canonicalize(binding);
+        candidate.approvals[key] = {2: {binding: text, bindingHash: sha256Hex(text), version: 1, closed: false}};
+      }
+      fill(0);
+      const n = Math.min(60_000, room());
+      fill(n);
+      last = () => fill(n + 1);
+    }
+    assert.equal(room(), 0);
+    const fit = reload(candidate);
+    last();
+    assert.equal(room(), -1);
+    const store = doc => { Object.assign(doc, candidate, {revision: doc.revision}); };
+    await h.raw(store, whole ? sizeError(true) : invalid);
+    await h.journal.update(doc => { Object.assign(doc, fit, {revision: doc.revision}); });
+    assert.equal(h.bytes(), JSON.stringify(fit));
+    const section = sections(await h.reopen());
+    for (const example of [anchor, payment]) verifyPaid(section, example);
+  }
+});
+
+test('a failed or uncertain write grants nothing and a retry after reading the revision changes nothing', async t => {
+  for (const point of ['write', 'file', 'rename', 'directory']) {
+    const h = await journalCase(t), change = insert(paidCase('payment'));
+    await h.update(bind(2));
+    await h.lock(async (owner, save) => {
+      const before = h.bytes(), view = h.journal.approvalView(owner);
+      h.fault.point = point;
+      if (point === 'directory') {
+        await assert.rejects(save(change), {...uncertain, cause: h.failure});
+        assert.throws(() => h.journal.approvalView(owner), uncertain);
+        await h.refuses(() => save(change), uncertain);
+      } else {
+        await assert.rejects(save(change), h.failure);
+        assert.equal(h.bytes(), before);
+        assert.deepEqual(h.journal.approvalView(owner), view);
+        assert.deepEqual(await save(change), {revision: 2, unchanged: false});
+      }
+    });
+    const before = h.bytes();
+    assert.deepEqual(await h.update(change), {revision: 2, unchanged: true});
+    assert.equal(h.bytes(), before);
+    verifyPaid(h.disk(), paidCase('payment'));
+  }
+});
+
+function paidWorld(kind) {
+  let height = 100;
+  const counts = {approvals: 0, signatures: 0, sends: 0};
+  const {slot} = paidCase(kind);
+  function preview() {
+    const example = paidCase(kind);
+    example.request.content.content.referenceBlock = height;
+    return example;
+  }
+  function permit(example) {
+    if (example.request.content.content.referenceBlock !== height) throw Object.assign(new Error(), {code: 'paid_approval_stale'});
+    return example;
+  }
+  function request(view, allowed, stop) {
+    if (readSlot(view, allowed).writeState !== 'issued') throw new Error('unclaimed');
+    if (stop === 'refusal') throw new Error('paid_approval_mismatch');
+    counts.signatures++;
+    if (stop === 'signature') throw new Error('interrupted');
+    counts.sends++;
+    if (stop === 'lost') throw new Error('interrupted');
+  }
+  return {preview, permit, request, counts, advance() { height++; }, approve() { counts.approvals++; return preview(); },
+    claim: s => markIssued(s, {purchaseId, slot}),
+    replace: example => s => replaceStaleIntent(s, {purchaseId, slot, kept: encode(example)})};
+}
+
+test('a stale unsigned approval gets a fresh preview and exactly one later write', async t => {
+  for (const kind of paidKinds) for (const rounds of [1, 2]) {
+    const h = await journalCase(t), world = paidWorld(kind);
+    let example = world.approve();
+    const {approval, slot} = example;
+    await h.update(bind(approval));
+    await h.update(insert(example));
+    assert.deepEqual(await h.update(world.replace(example)), {revision: 2, unchanged: true});
+    await h.refuses(() => h.update(s => replaceStaleIntent(s, {purchaseId, slot, kept: {...encode(example), extra: 1n}})), invalid);
+    for (let i = 1; i <= rounds; i++) {
+      world.advance();
+      assert.throws(() => world.permit(example), {code: 'paid_approval_stale'});
+      assert.deepEqual(world.counts, {approvals: i, signatures: 0, sends: 0});
+      const before = slotOf(await h.reopen(), slot);
+      assert.equal(before.writeState, 'approved');
+      const fresh = world.approve();
+      if (rounds === 1) {
+        const content = fresh.request.content;
+        for (const target of [content, content.content]) for (const key of Object.keys(target)) {
+          if (key === 'referenceBlock' || key === 'content') continue;
+          const bad = reload(fresh);
+          delete (target === content ? bad.request.content : bad.request.content.content)[key];
+          assert.equal(paidContentMatches(example.request.content, bad.request.content), false);
+          await h.refuses(() => h.update(world.replace(bad)), spent);
+        }
+        for (const referenceBlock of [undefined, -1, 1.5, '1']) {
+          const bad = reload(fresh);
+          if (referenceBlock === undefined) delete bad.request.content.content.referenceBlock;
+          else bad.request.content.content.referenceBlock = referenceBlock;
+          await h.refuses(() => h.update(world.replace(bad)), spent);
+        }
+        for (const key of ['originalRequest', 'material'])
+          await h.refuses(() => h.update(world.replace({...fresh, [key]: {...fresh[key], extra: true}})), spent);
+        await h.raw(doc => { doc.useIntents[purchaseId][slot] = slotOf(sectionOf(fresh), slot); });
+        await h.raw(doc => { doc.useIntents[purchaseId][replacedSlot(slot, 1)] = closedSlot(before); });
+      }
+      await h.update(world.replace(fresh));
+      assert.deepEqual(slotOf(h.disk(), replacedSlot(slot, i)), closedSlot(before));
+      example = fresh;
+    }
+    await h.lock(async (owner, save) => {
+      const permit = world.permit(example);
+      assert.throws(() => world.request(h.journal.approvalView(owner), permit), /unclaimed/);
+      assert.deepEqual(await save(world.claim), {revision: rounds + 3, unchanged: false});
+      world.request(h.journal.approvalView(owner), permit);
+    });
+    assert.deepEqual(world.counts, {approvals: rounds + 1, signatures: 1, sends: 1});
+  }
+});
+
+test('a write that may have been signed is never replaced, signed or sent again, also after a restart', async t => {
+  for (const kind of paidKinds) for (const stop of ['claim', 'refusal', 'signature', 'lost', 'directory', 'missing state']) {
+    const h = await journalCase(t), world = paidWorld(kind);
+    const example = world.approve(), {slot, approval} = example;
+    const issued = refusal('approval_write_issued');
+    await h.update(bind(approval));
+    const actions = name => [s => markIssued(s, {purchaseId, slot: name}),
+      s => replaceStaleIntent(s, {purchaseId, slot: name, kept: encode(example)})];
+    if (stop === 'claim') {
+      for (const name of ['1:session-begin', replacedSlot(slot, 1), 'unknown'])
+        for (const action of actions(name)) await h.refuses(() => h.update(action), unknown);
+      for (const action of actions(slot)) await h.refuses(() => h.update(action), refusal('approval_intent_missing'));
+    }
+    await h.update(insert(example));
+    await h.lock(async (owner, save) => {
+      const permit = world.permit(example);
+      if (stop === 'missing state') {
+        const doc = h.disk();
+        delete slotOf(doc, slot).writeState;
+        h.set(doc);
+      } else if (stop === 'directory') {
+        h.fault.point = stop;
+        await assert.rejects(save(world.claim), uncertain);
+      } else {
+        const first = save(world.claim), second = save(world.claim);
+        assert.deepEqual(await first, {revision: 3, unchanged: false});
+        await assert.rejects(second, issued);
+        if (stop !== 'claim') assert.throws(() => world.request(h.journal.approvalView(owner), permit, stop),
+          stop === 'refusal' ? /paid_approval_mismatch/ : /interrupted/);
+      }
+    });
+    const bytes = h.bytes(), counts = {...world.counts};
+    assert.equal(counts.signatures, Number(stop === 'signature' || stop === 'lost'));
+    assert.equal(counts.sends, Number(stop === 'lost'));
+    world.advance();
+    const loaded = readSlot(sections(await h.reopen()), paidCase(kind));
+    assert.deepEqual(loaded.originalRequest, paidCase(kind).originalRequest);
+    assert.equal(loaded.writeState, 'issued');
+    const fresh = world.preview();
+    for (const action of [world.claim, world.replace(fresh)]) await h.refuses(() => h.update(action), issued);
+    await h.refuses(() => h.update(insert(fresh)), spent);
+    assert.equal((await h.update(insert(example))).unchanged, true);
+    await h.raw(doc => { slotOf(doc, slot).writeState = 'approved'; });
+    await h.raw(doc => { delete doc.useIntents[purchaseId][slot]; });
+    await h.raw(doc => { Object.assign(slotOf(doc, slot), {request: encode(fresh).request, requestHash: encode(fresh).requestHash}); });
+    assert.equal(h.bytes(), bytes);
+    assert.deepEqual(world.counts, counts);
+    await h.update(close(approval, h.disk().revision + 1));
+    for (const action of actions(slot)) await h.refuses(() => h.update(action), closed);
+  }
+});
+
+test('a session begin request is kept once and only for the approved purchase', async t => {
+  const h = await journalCase(t), first = messageCase();
+  await h.refuses(() => h.update(insert(first)), missing);
+  await h.update(bind(1));
+  for (const key of ['buyer', 'seller', 'listingPin', 'jobId']) {
+    const bad = messageCase(), proof = bad.material.proofPayload;
+    if (key === 'listingPin') proof.listingPin.version++;
+    else proof[key] = 'other';
+    await h.refuses(() => h.update(insert(bad)), invalid);
+  }
+  assert.deepEqual(await h.update(insert(first)), {revision: 2, unchanged: false});
+  assert.deepEqual(readSlot(sections(await h.reopen()), first).material, first.material);
+  assert.deepEqual(await h.update(insert(first)), {revision: 2, unchanged: true});
+  const other = messageCase();
+  other.material.proofPayload.requestId = 'other';
+  await h.refuses(() => h.update(insert(other)), spent);
+  await h.update(close(1, 3));
+  await h.refuses(() => h.update(insert(first)), closed);
+});
+
+test('the first close revision is stored once and never changes', async t => {
+  for (const approval of [1, 2, 'R']) {
+    const {h} = await boundPurchase(t), original = recordOf(h.disk(), approval);
+    for (const n of [undefined, 0, '4', 1.5]) await h.refuses(() => h.update(close(approval, n)), badBinding);
+    await h.raw(doc => { recordOf(doc, approval).closedRevision = 4; }, invalid);
+    for (const n of [3, 5]) await h.raw(doc => { Object.assign(recordOf(doc, approval), {closed: true, closedRevision: n}); });
+    await h.update(close(approval, 4));
+    await h.journal.update(doc => { doc.moves = []; });
+    const before = h.bytes();
+    await h.reopen();
+    assert.deepEqual(await h.update(close(approval, 6)), {revision: 5, unchanged: true});
+    assert.equal(h.bytes(), before);
+    assert.deepEqual(recordOf(h.disk(), approval), {...original, closed: true, closedRevision: 4});
+    for (const n of [3, 6]) await h.raw(doc => { recordOf(doc, approval).closedRevision = n; });
+    const drop = doc => { delete recordOf(doc, approval).closedRevision; };
+    await h.raw(drop, invalid);
+    await h.malformed(drop);
+    const future = h.disk();
+    recordOf(future, approval).closedRevision = 6;
+    h.set(future);
+    await h.refuses(() => h.reopen(), invalid);
+    await h.refuses(() => h.journal.withLock(assert.fail), invalid);
+    await h.refuses(() => h.journal.update(assert.fail), invalid);
   }
 });
