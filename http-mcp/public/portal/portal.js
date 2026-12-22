@@ -874,7 +874,12 @@ async function purchaseFlow(id) {
       if (view.evidence?.protocol?.nativePayment) offlineAgreementBroker?.useNativePaymentLane();
       txHash = await walletSend(view.payload, { effect: { operationId: id } });
     } catch (error) {
-      const reported = await api(`/portal/api/purchase/${id}/report`, { token, walletError: error.message, ...(view.evidence?.protocol?.nativePayment && error.txHash ? { txHash: error.txHash } : {}), ...(view.evidence?.protocol?.nativePayment && error.code ? { walletErrorCode: error.code } : {}) }).catch((failure) => {
+      const reported = await api(`/portal/api/purchase/${id}/report`, { token, walletError: error.message, ...(view.evidence?.protocol?.nativePayment && error.txHash ? { txHash: error.txHash } : {}), ...(view.evidence?.protocol?.nativePayment && error.code ? { walletErrorCode: error.code } : {}) }).then((answer) => {
+        // The server keeps the hash given with an error only for a native payment, so any other payment's hash is
+        // reported on its own: the server then stores it with the purchase and reads it back.
+        if (!error.outcomeUnknown || !error.txHash || view.evidence?.protocol?.nativePayment) return answer;
+        return api(`/portal/api/purchase/${id}/report`, { token, txHash: error.txHash });
+      }).catch((failure) => {
         if (!error.outcomeUnknown) throw failure;
         log('The wallet result could not be reported to the server.', 'warn');
         return view;

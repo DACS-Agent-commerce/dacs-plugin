@@ -50,7 +50,8 @@ for (const auto of [false, true]) {
       await h.click('Send payment from wallet');
       checkWarning(h, auto && status !== 'cancelled');
       const native = evidence === NATIVE;
-      assert.deepEqual(h.reports(), [{ token: 'TEST', walletError: UNKNOWN, ...(native && { txHash: HASH }), ...(native && auto && { walletErrorCode: 'outcome_unknown' }) }]);
+      assert.deepEqual(h.reports(), [{ token: 'TEST', walletError: UNKNOWN, ...(native && { txHash: HASH }), ...(native && auto && { walletErrorCode: 'outcome_unknown' }) },
+        ...(native ? [] : [{ token: 'TEST', txHash: HASH }])]);
       assert.equal(h.wallet.length, 1);
     }
   });

@@ -163,6 +163,30 @@ test('wallet error then restart: durable state resumes with the same nonce-fence
   assert.equal((await reportPurchase(h, p.operationId, token, { txHash: hash })).status, 'settled_verified');
 });
 
+test('an unknown payment outcome is stored with its hash, stays locked, and settles only from the readback of that hash', async () => {
+  const buyer = await linkedUser(h);
+  const p = await tool(h, buyer, 'prepare_purchase', { ...coords(), idempotencyKey: key('unknown-hash') });
+  const { approved, token } = await approvePurchase(h, p.operationId, p.approvalUrl, buyer.wallet);
+  const hash = h.chain.walletBroadcast(approved.payload);
+  h.chain.faults.pendingHashes.add(hash); // the node does not show the transaction as included yet
+  // The two reports of the purchase page (portal.js pay()): the wallet's error, then the hash on its own.
+  const first = await reportPurchase(h, p.operationId, token, { walletError: `Payment outcome unknown: the wallet may have sent transaction ${hash}.` });
+  assert.equal(first.status, 'payment_handoff', 'the error text alone stores no hash');
+  const second = await reportPurchase(h, p.operationId, token, { txHash: hash });
+  assert.equal(second.status, 'broadcast_reported');
+  await h.restart();
+  const status = await tool(h, buyer, 'get_purchase_status', { operationId: p.operationId });
+  assert.equal(status.status, 'broadcast_reported');
+  assert.equal(status.reportedTxHash, hash);
+  assert.equal(status.settlement, null);
+  assert.ok(status.history.some((e) => e.type === 'wallet_error'));
+  assert.equal((await tool(h, buyer, 'cancel_wallet_handoff', { operationId: p.operationId })).error, 'invalid_state');
+  assert.equal((await tool(h, buyer, 'prepare_purchase', { ...coords('other-report'), idempotencyKey: key('unknown-blocked') })).error, 'unresolved_payment');
+  assert.equal((await portal(h, `/portal/api/purchase/${p.operationId}/handoff`, { token })).error, 'invalid_state');
+  h.chain.faults.pendingHashes.delete(hash);
+  assert.equal((await tool(h, buyer, 'verify_deal', { operationId: p.operationId })).status, 'settled_verified');
+});
+
 test('unknown outcome blocks retry until independently resolved', async () => {
   const p = await tool(h, alice, 'prepare_purchase', { ...coords(), idempotencyKey: key('uncertain') });
   const { approved } = await approvePurchase(h, p.operationId, p.approvalUrl, alice.wallet);
