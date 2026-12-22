@@ -243,6 +243,12 @@ test("the shipped purchase approval click dispatches once through the mounted em
       if (mode === 'simulated') window.useProvider({ ...window.wallet, isDacsEmbeddedWallet: true,
         request: (args) => args.method === 'sign' ? { data: { signature: 'signature' } } : window.wallet.request(args) }, 'embedded');
     }, mode);
+    await page.evaluate(() => {
+      Object.defineProperty(window, 'effect', { get: () => window.approvalEffect, set(value) {
+        if (value.purpose) window.approvalEffect = value;
+        else window.paymentEffect = value;
+      } });
+    });
     await click('Approve exact terms');
     if (mode === 'consumed') {
       await page.waitForFunction(() => window.releaseLookup);
@@ -263,6 +269,7 @@ test("the shipped purchase approval click dispatches once through the mounted em
     assert.equal(posts, ['extension', 'consumed'].includes(mode) ? 0 : 1);
     assert.equal(await page.evaluate(() => window.payCalls), Number(paid));
     if (paid) {
+      assert.deepEqual(await page.evaluate(() => window.paymentEffect), { operationId: 'example' });
       assert.equal(results.at(-1).error.code, 'held_for_review');
       await page.evaluate(() => window.wallet.request({ method: 'readNativeTransfer', params: [{ hash: 'ab'.repeat(32) }] }));
       assert.deepEqual(headers, ['approved']);
@@ -271,6 +278,14 @@ test("the shipped purchase approval click dispatches once through the mounted em
     assert.deepEqual(await page.evaluate(() => [window.effect.operationId, window.effect.purpose, window.effect.approvalRevision,
       typeof window.effect.approvalRefresh, typeof window.effect.submit]), ['example', 'approval', 'example', 'function', 'function']);
     assert.equal(await page.evaluate(() => window.primitives), mode === 'consumed' ? 0 : 1);
+    if (mode === 'approved') {
+      // The wallet's own approval answer, read back through walletSign.
+      const signed = await page.evaluate(() => {
+        window.useProvider({ isDacsEmbeddedWallet: true, request: async () => window.results[0] }, 'embedded');
+        return window.walletSign('confirm terms', {});
+      });
+      assert.deepEqual(signed, { signature: results[0].data.signature, submitted: results[0].data.submitted });
+    }
     if (mode === 'consumed') assert.equal(results[0].error.code, 'approval_consumed');
     else if (!paid) {
       assert.equal(results[0].error.code, 'outcome_unknown');

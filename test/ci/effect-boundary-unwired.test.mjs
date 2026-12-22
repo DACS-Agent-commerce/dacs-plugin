@@ -20,7 +20,7 @@ const ADAPTER_IMPORTS = new Map([
   ]],
   ['http-mcp/public/portal/embedded-wallet/session-boundary.mjs', [
     "import { createDurableEffectBoundary, createDurableRecordStore } from './effect-records.mjs';",
-    "import { ebTransmit } from './effect-boundary.mjs';",
+    "import { ebTransmit, passHoldFor } from './effect-boundary.mjs';",
   ]],
 ]);
 const GUARD_MESSAGE = 'Only the reviewed wallet adapters may import the effect modules.';
