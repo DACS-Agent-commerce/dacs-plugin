@@ -60,7 +60,7 @@ test('captureIntent accepts the unchanged approved anchor and refuses each chang
     return captureIntent(changed, transport);
   }
   for (const bad of [{logicalAddress: 'dacs:agreement:other'}, {contentHash: 'e'.repeat(64)}, {envelopeHash: 'f'.repeat(64)},
-    {sizeBytes: anchor.sizeBytes + 1}, {maxFeeOs: (storageFeeOs(data) - 1n).toString()}, {maxFeeOs: (BigInt(anchor.maxFeeOs) + 1n).toString()}])
+    {createPayloadHash: '1'.repeat(64)}, {sizeBytes: anchor.sizeBytes + 1}, {maxFeeOs: (storageFeeOs(data) - 1n).toString()}, {maxFeeOs: (BigInt(anchor.maxFeeOs) + 1n).toString()}])
     assert.throws(() => check(bad), refused);
   for (const key of ['logicalAddress', 'contentHash', 'envelopeHash', 'sizeBytes']) assert.throws(() => check({[key]: undefined}), refused);
 

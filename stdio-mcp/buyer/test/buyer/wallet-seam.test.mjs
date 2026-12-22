@@ -79,7 +79,10 @@ test('the built buyer package imports the production wallet seam without the pro
     assert.doesNotMatch(source(url), /\bFEE_CEILING_DEM\b/);
     for (const specifier of dependencies(url)) {
       if (isBuiltin(specifier)) continue;
-      assert.ok(['./journal.mjs', './payee.mjs', '../../dist/spend.js', '../../dist/amount.js', './amount.js'].includes(specifier), specifier);
+      // The SDK's job ID check, by name only: the walk stays inside this repository.
+      if (specifier === '@kynesyslabs/dacs/negotiate') continue;
+      assert.ok(['./journal.mjs', './payee.mjs', './purchase-record.mjs', './directory.mjs',
+        '../../dist/spend.js', '../../dist/amount.js', './amount.js'].includes(specifier), specifier);
       inspect(new URL(specifier, url));
     }
   }
