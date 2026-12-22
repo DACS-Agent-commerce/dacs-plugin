@@ -6,14 +6,16 @@ import { canonicalize } from '@kynesyslabs/dacs';
 import { sha256Hex } from '../src/util/ids.mjs';
 import { PURCHASE_SERVICE_ACTIVE, PURCHASE_SERVICE_PASSIVE } from '../src/sdk/activation-seams.mjs';
 import { composeSdkPurchasesOn, preflightSwitchOn } from '../src/sdk/switch-on.mjs';
-import { bindingDigestOf, createRecoveryRows, recoverPurchaseSession, recoverAtStartup, isRecoveryTerminal,
-  RECOVERY_STATES } from '../src/sdk/purchase-recovery.mjs';
+import { linkedUser } from './helpers/flows.mjs';
 import { recoveryWorld, recoveryRow, routedFetch, verifiedListing, verifiedPrepare, signingPurchase, prepareArgs } from './helpers/switch-on-world.mjs';
 import { databaseRows } from './helpers/database-rows.mjs';
 
 const effects = PURCHASE_SERVICE_ACTIVE.filter(name => name !== 'prepare');
 const logger = { info() {}, warn() {} };
-const rowStore = h => createRecoveryRows({ db: h.app.db, now: () => 1000 });
+async function rowStore(h) {
+  const { createRecoveryRows } = await import('../src/sdk/purchase-recovery.mjs');
+  return createRecoveryRows({ db: h.app.db, now: () => 1000 });
+}
 const expectCode = code => error => error.code === code;
 
 async function direct(t, { h, node, origins }, listingVerifierFactory) {
@@ -86,15 +88,25 @@ test("the recovery table refuses an update that changes a fixed column, skips or
 
 test("an effect after the account, wallet, link generation or startup binding changed since the row was written is refused with its own code and does not reach the client", async t => {
   const { h, seed, reserve, entries, wallet, accountId } = await recoveryWorld(t);
-  const args = seed(), { db, services: { purchases, switchOn } } = h.app;
+  const args = seed(), { db, services: { purchases } } = h.app;
+  const other = await linkedUser(h);
+  const owner = h.app.services.accounts.walletOwner(other.wallet.address);
   reserve(args);
   const saved = recoveryRow(h, args.operationId);
-  for (const [field, value, code] of [['accountId', 'other', 'account'], ['wallet', 'other', 'wallet']]) {
-    assert.throws(() => switchOn.reserveEffectIds({ ...args, wallet, accountId, effect: 'approve', [field]: value }), expectCode('recovery_' + code + '_changed'));
-  }
-  db.exec("UPDATE wallets SET link_challenge_id = 'next'");
+  const moveWallet = db.prepare('UPDATE wallets SET account_id = ? WHERE address = ?');
+  db.prepare('UPDATE operations SET account_id = ?').run(owner);
+  moveWallet.run(owner, wallet);
+  await assert.rejects(purchases.prepareHandoff(args), expectCode('recovery_account_changed'));
+  db.prepare('UPDATE operations SET account_id = ?').run(accountId);
+  moveWallet.run(accountId, wallet);
+  moveWallet.run(accountId, other.wallet.address);
+  const changeBuyer = db.prepare("UPDATE operations SET terms = json_set(terms, '$.buyer.wallet', ?)");
+  changeBuyer.run(other.wallet.address);
+  await assert.rejects(purchases.prepareHandoff(args), expectCode('recovery_wallet_changed'));
+  changeBuyer.run(wallet);
+  db.prepare("UPDATE wallets SET link_challenge_id = 'next' WHERE address = ?").run(wallet);
   await assert.rejects(purchases.prepareHandoff(args), expectCode('recovery_generation_changed'));
-  db.prepare('UPDATE wallets SET link_challenge_id = ?').run(saved.binding_generation);
+  db.prepare('UPDATE wallets SET link_challenge_id = ? WHERE address = ?').run(saved.binding_generation, wallet);
   db.exec('DELETE FROM purchase_session_recovery');
   db.prepare('INSERT INTO purchase_session_recovery VALUES (?,?,?,?,?,?,?,?,?,?,?)').run(...Object.values({ ...saved, startup_binding_digest: 'other' }));
   await assert.rejects(purchases.prepareHandoff(args), expectCode('recovery_binding_changed'));
@@ -103,7 +115,7 @@ test("an effect after the account, wallet, link generation or startup binding ch
 
 test("a malformed reservation is refused before any row is written", async t => {
   const { h, seed, wallet, accountId } = await recoveryWorld(t);
-  const { switchOn, purchases } = h.app.services;
+  const { switchOn, purchases, accounts } = h.app.services;
   const fields = { operationId: seed().operationId, accountId, wallet, effect: 'approve' };
   const invalid = { operationId: [undefined, 1, '', 'x'.repeat(129)], wallet: [undefined, 1, ''], accountId: [undefined, 1, ''], effect: [undefined, 'prepare', 'other'] };
   for (const [key, values] of Object.entries(invalid)) for (const value of values) {
@@ -116,6 +128,9 @@ test("a malformed reservation is refused before any row is written", async t => 
   h.app.db.exec("UPDATE operations SET kind = 'other'");
   assert.throws(() => switchOn.reserveEffectIds(fields), expectCode('not_found'));
   h.app.db.exec("UPDATE operations SET kind = 'purchase'");
+  const other = await linkedUser(h);
+  h.app.db.prepare('UPDATE wallets SET account_id = ? WHERE address = ?').run(accounts.walletOwner(other.wallet.address), wallet);
+  assert.throws(() => switchOn.reserveEffectIds(fields), expectCode('not_found'));
   h.app.db.exec('DELETE FROM wallets');
   assert.throws(() => switchOn.reserveEffectIds(fields), expectCode('not_found'));
   assert.equal(recoveryRow(h, fields.operationId), undefined);
@@ -133,6 +148,7 @@ test("an action before the gate is installed is refused recovery_gate_missing, a
 test("the startup binding digest is equal across new node connections and differs for another profile, endpoint, transport authority or record digest, and a restart with any one of those four changed refuses recovery with no effect", async t => {
   const { h, seed, reserve, effects, node } = await recoveryWorld(t);
   const { switchOn: sdk, clientJournal: journal } = h.app.services;
+  const { bindingDigestOf, recoverAtStartup } = await import('../src/sdk/purchase-recovery.mjs');
   const { profile, recordDigest, local } = sdk.startupResult.binding;
   const digest = bindingDigestOf(sdk.startupResult.binding);
   assert.equal(digest, sha256Hex(canonicalize({ profile, recordDigest, endpoint: local.endpoint, transportAuthority: local.transportAuthority })));
@@ -206,7 +222,7 @@ async function failedStartup(t, rejectClose) {
     return close.call(this);
   });
   const app = createApp({ config: h.config, fetchImpl: routedFetch(node),
-    listingVerifierFactory: admission => { currentLocal = admission.admission.currentLocal; return {}; },
+    listingVerifierFactory: ({ admission }) => { currentLocal = admission.currentLocal; return {}; },
     logger: { ...logger, closed() { order.push('connection'); if (rejectClose) throw closeFailure; } } });
   await assert.rejects(app, error => {
     if (!rejectClose) return error === failure;
@@ -243,13 +259,13 @@ test("reading the retained purchase and its history returns bounded summaries an
   const insert = db.prepare("INSERT INTO agreement_create_events VALUES (?, ?, 'browser-stage', ?, 'now')");
   for (let seq = 1; seq <= 257; seq++) {
     ops.record(operationId, 'sample', { body: 'private' });
-    insert.run(deliveryId, seq, JSON.stringify({ stage: seq === 1 ? 'x'.repeat(65) : seq === 2 ? 3 : 'recorded', body: 'private' }));
+    insert.run(deliveryId, seq, JSON.stringify({ stage: seq === 1 ? 'x'.repeat(65) : seq === 2 ? 3 : seq === 3 ? {} : 'recorded', body: 'private' }));
   }
   const { operationEvents, deliveryEvents, truncated } = sdk.readPurchaseHistory(operationId);
   assert.deepEqual([operationEvents.length, deliveryEvents.length, truncated], [256, 256, true]);
   assert.deepEqual(Object.keys(operationEvents[0]).sort(), ['at', 'seq', 'type']);
   assert.deepEqual(Object.keys(deliveryEvents[0]).sort(), ['kind', 'seq', 'stage']);
-  assert.deepEqual(deliveryEvents.slice(0, 3).map(e => e.stage), [null, null, 'recorded']);
+  assert.deepEqual(deliveryEvents.slice(0, 4).map(e => e.stage), [null, null, null, 'recorded']);
   assert.deepEqual([deliveryEvents.at(-1).seq, operationEvents.at(-1).seq], [256, 256]);
 });
 
@@ -258,7 +274,9 @@ test("starting from a fresh buyer session (the facade may bind it through the no
   const sdk = await direct(t, world, verifiedListing), { h, effects } = world;
   const prepare = await verifiedPrepare(world, sdk.purchases);
   const journal = h.app.services.clientJournal, entries = await journal.entries(), before = effects();
+  const deliveryCalls = t.mock.method(sdk.delivery, 'walletFactoryFor').mock;
   const { operation } = await prepare('new');
+  assert.equal(deliveryCalls.callCount(), 0);
   assert.equal(operation.status, 'awaiting_approval');
   assert.equal(recoveryRow(h, operation.id), undefined);
   await assert.rejects(sdk.purchases.prepareHandoff({ operationId: operation.id, accountId: world.accountId }), expectCode('recovery_gate_missing'));
@@ -272,7 +290,7 @@ test("a row changed to `recovering` or `terminal` while its operation is not in 
   for (const state of ['recovering', 'recovered', 'terminal']) {
     const args = seed(state);
     reserve(args);
-    rowStore(h).advance(args.operationId, state, 1);
+    (await rowStore(h)).advance(args.operationId, state, 1);
     await assert.rejects(h.app.services.purchases.prepareHandoff(args), { code: 'recovery_held', details: { cause: state } });
   }
   assert.deepEqual(entries, []);
@@ -307,10 +325,15 @@ test("a purchase that settles or is cancelled while the app runs still passes th
   }
 });
 
-test("only a purchase with nothing left to do counts as recovery-terminal: a settled purchase without the finished-completion marker, a purchase with a rejected stage and a cancelled purchase do not", () => {
+test("only a purchase with nothing left to do counts as recovery-terminal: a settled purchase without the finished-completion marker, a purchase with a rejected stage and a cancelled purchase do not", async () => {
+  const { isRecoveryTerminal, RECOVERY_STATES } = await import('../src/sdk/purchase-recovery.mjs');
   assert.deepEqual(RECOVERY_STATES, ['active', 'recovering', 'recovered', 'terminal']);
   for (const status of ['payment_failed', 'payment_mismatch', 'expired', 'terms_changed', 'superseded', 'agreement_rejected']) {
     assert.equal(isRecoveryTerminal({ status }), true, status);
+  }
+  const completed = { protocol: { stage: 'completed', bundle: { buyerCopyReadBack: true } } };
+  for (const terms of [undefined, {}, { protocol: null }]) {
+    assert.equal(isRecoveryTerminal({ status: 'settled_verified', terms, state: completed }), false);
   }
   for (const status of ['cancelled', 'unknown', 'settled_verified']) {
     assert.equal(isRecoveryTerminal({ status }), false);
@@ -326,7 +349,7 @@ test("only a purchase with nothing left to do counts as recovery-terminal: a set
 
 test("a stale recovery revision cannot overwrite a newer readback", async t => {
   const { h, seed, reserve } = await recoveryWorld(t);
-  const args = seed(), rows = rowStore(h);
+  const args = seed(), rows = await rowStore(h);
   reserve(args);
   rows.advance(args.operationId, 'recovering', 1);
   assert.throws(() => rows.advance(args.operationId, 'recovered', 1), expectCode('recovery_conflict'));
@@ -335,11 +358,12 @@ test("a stale recovery revision cannot overwrite a newer readback", async t => {
 
 test("recovery refuses an invalid or absent operation and skips a terminal row", async t => {
   const { h, seed, reserve } = await recoveryWorld(t);
+  const { recoverPurchaseSession } = await import('../src/sdk/purchase-recovery.mjs');
   const recover = operationId => recoverPurchaseSession({ operationId, db: h.app.db, descriptor: h.app.services.switchOn });
   await assert.rejects(recover(1), expectCode('invalid_request'));
   const args = seed(), { operationId } = args;
   await assert.rejects(recover(operationId), expectCode('recovery_row_missing'));
   reserve(args);
-  rowStore(h).markTerminal(operationId);
+  (await rowStore(h)).markTerminal(operationId);
   assert.deepEqual(await recover(operationId), { operationId, state: 'terminal' });
 });

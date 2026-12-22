@@ -48,6 +48,7 @@ export async function claimEvidence({ h, clock, ports }, { nonce = 1, address = 
   const plan = { contentHash: sha256Hex(jobId), envelopeHash: sha256Hex(id), logicalAddress: `dacs3:agreement:${jobId}` };
   const value = request ?? { ...plan, kind: DEVNET_AGREEMENT_KIND, profile: DEVNET_AGREEMENT_PROFILE, artifactKind: 'Agreement',
     owner: `did:demos:agent:${address.slice(2)}`, jobId, network, transaction: { content: { nonce, chainIdentity } } };
+  h.app.services.switchOn.reserveEffectIds({ operationId: id, accountId, wallet: address, effect: 'agreementSubmit' });
   const wallet = delivery.walletFactoryFor(id)();
   assert.equal((await wallet.request({ method: 'sendTransaction', params: [value] })).error.code, 'outcome_unknown');
   const start = starts.issue(operation, address);

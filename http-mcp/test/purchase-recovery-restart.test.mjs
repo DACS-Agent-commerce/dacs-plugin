@@ -3,7 +3,6 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createLaneView } from '../src/portal/agreement-create-lane.mjs';
 import { PURCHASE_SERVICE_ACTIVE, PURCHASE_SERVICE_PASSIVE } from '../src/sdk/activation-seams.mjs';
-import { recoverAtStartup, recoverPurchaseSession, createRecoveryRows } from '../src/sdk/purchase-recovery.mjs';
 import { linkedUser } from './helpers/flows.mjs';
 import { databaseRows } from './helpers/database-rows.mjs';
 import { accountOf, recoveryWorld, recoveryRow, signingPurchase, outsideRecovery, verifiedListing, verifiedPrepare } from './helpers/switch-on-world.mjs';
@@ -12,7 +11,7 @@ const readbacks = h => h.logs.map(line => JSON.parse(line)).filter(e => e.event 
 const held = (cause = 'recovery_readback_only') => ({ code: 'recovery_held', details: { cause } });
 const handoff = (h, args) => h.app.services.purchases.prepareHandoff(args);
 const admit = (h, args) => assert.rejects(handoff(h, args), { code: 'invalid_state' });
-const fixed = ({ state, revision, updated_at, ...fields }) => fields;
+const fixed = row => Object.fromEntries(Object.entries(row).filter(([key]) => !['state', 'revision', 'updated_at'].includes(key)));
 
 async function unchanged({ h, node, effects }) {
   const snapshot = outsideRecovery(h), journal = await h.app.services.clientJournal.entries(), before = effects();
@@ -121,7 +120,10 @@ async function restartReservation(t, interrupted) {
   const world = await recoveryWorld(t), { h, seed, reserve } = world;
   const args = seed();
   reserve(args);
-  if (interrupted) createRecoveryRows({ db: h.app.db }).advance(args.operationId, 'recovering', 1);
+  if (interrupted) {
+    const { createRecoveryRows } = await import('../src/sdk/purchase-recovery.mjs');
+    createRecoveryRows({ db: h.app.db }).advance(args.operationId, 'recovering', 1);
+  }
   const check = await unchanged(world);
   await h.restart();
   const row = recoveryRow(h, args.operationId);
@@ -156,7 +158,12 @@ test("the expected-failure list holds no row for the restart recovery test, whic
 
 test("a readback that fails leaves the row recovering and the purchase held, and the next restart finishes recovery", async t => {
   const { h, args } = await issued(t);
-  const { db, services: { switchOn: descriptor } } = h.app;
+  const { recoverAtStartup, recoverPurchaseSession } = await import('../src/sdk/purchase-recovery.mjs');
+  const { db, services: { switchOn } } = h.app;
+  const descriptor = { ...switchOn, readPurchaseHistory(id) {
+    assert.equal(recoveryRow(h, id).state, 'recovering');
+    return switchOn.readPurchaseHistory(id);
+  } };
   const failure = new Error('read failed'), heldIds = new Map(), { operationId } = args;
   const journal = { get() { assert.equal(recoveryRow(h, operationId).state, 'recovering'); throw failure; } };
   await assert.rejects(recoverPurchaseSession({ operationId, descriptor, journal, db }),
@@ -171,6 +178,7 @@ test("a readback that fails leaves the row recovering and the purchase held, and
 
 test("only a receipt with an observation marks the lane finished", async t => {
   const { h, args, lane, view } = await issued(t);
+  const { recoverPurchaseSession } = await import('../src/sdk/purchase-recovery.mjs');
   for (const observation of [null, { observed: true }]) {
     await view.put(lane, { stage: 'readback', anchorReceipt: {}, observation });
     const { outcome } = await recoverPurchaseSession({ operationId: args.operationId, db: h.app.db,

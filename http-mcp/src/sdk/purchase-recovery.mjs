@@ -26,8 +26,8 @@ export function bindingDigestOf({ profile, recordDigest, local: { endpoint, tran
 }
 
 /** Returns whether no gated action remains. A paid purchase can still need a countersignature. */
-export function isRecoveryTerminal({ status, state }) {
-  return finalStatuses.includes(status) || (status === 'settled_verified'
+export function isRecoveryTerminal({ status, terms, state }) {
+  return finalStatuses.includes(status) || (status === 'settled_verified' && Boolean(terms?.protocol)
     && state?.protocol?.stage === 'completed' && state.protocol.bundle?.buyerCopyReadBack === true);
 }
 
@@ -130,7 +130,8 @@ export function createRecoveryReaders({ db, accounts }) {
   const delivery = db.prepare(`SELECT delivery_id, state, request_hash, start_record_id, request_bytes, wallet
     FROM agreement_create_deliveries WHERE operation_id = ?`);
   const events = db.prepare('SELECT seq, at, type FROM operation_events WHERE operation_id = ? ORDER BY seq LIMIT ?');
-  const stages = db.prepare(`SELECT seq, kind, json_extract(body, '$.stage') AS stage FROM agreement_create_events
+  const stages = db.prepare(`SELECT seq, kind,
+    CASE WHEN json_type(body, '$.stage') = 'text' THEN json_extract(body, '$.stage') END AS stage FROM agreement_create_events
     WHERE delivery_id = (SELECT delivery_id FROM agreement_create_deliveries WHERE operation_id = ?) ORDER BY seq LIMIT ?`);
   function readRetainedPurchase(operationId) {
     const row = validRecoveryId(operationId) && purchase.get(operationId);

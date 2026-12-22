@@ -22,7 +22,7 @@ An `active` row reserves the ids. A `recovering` row records the start of
 readback. A `recovered` row records its completion. Startup repeats readback
 for all three states. A `terminal` row is final and excluded from recovery.
 A paid purchase awaiting a countersignature still needs action. Settlement
-becomes final for recovery only after completion and buyer copy readback.
+requires protocol terms, completion and buyer copy readback to become final.
 A cancelled purchase stays eligible for readback because payment may arrive late.
 
 ## Holds

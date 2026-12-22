@@ -184,7 +184,7 @@ test('a restart after a buyer session bound and before any effect holds the purc
   const row = recoveryRow(h, purchase.id);
   assert.deepEqual([row.state, row.revision], ['recovered', saved.revision + 2]);
   assert.deepEqual(origins.filter((origin) => ![NODE_ORIGIN, h.chain.url, h.directory.url].includes(origin)), [], 'no seller request');
-  await assert.rejects(h.app.services.purchases.prepareHandoff({ operationId: purchase.id, token: purchase.token }),  { code: 'recovery_held' });
+  await assert.rejects(h.app.services.purchases.prepareHandoff({ operationId: purchase.id, token: purchase.token }), { code: 'recovery_held' });
   reopened(0);
   assert.equal(node.reads.length, reads);
   assert.deepEqual(outsideRecovery(h), rows);
@@ -220,6 +220,7 @@ test("a restart in the middle of a purchase recovers by readback only: the saved
   const { outcome } = logs[0];
   assert.deepEqual([outcome.delivery, outcome.laneStage, outcome.finished, outcome.operationEvents, outcome.deliveryEvents],
     ['issued', 'broadcast-started', false, count('operation_events'), count('agreement_create_events')]);
+  assert.deepEqual(h.app.services.switchOn.delivery.effectAuthority(operationId), { ok: false, reason: 'recovery_held' });
   const recovered = recoveryRow(h, operationId);
   assert.deepEqual({ ...recovered }, { ...saved, revision: 3, state: 'recovered', updated_at: recovered.updated_at });
   assert.deepEqual(node.reads.slice(reads), ['getBlockByNumber', 'getBlockByNumber']);

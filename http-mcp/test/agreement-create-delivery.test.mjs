@@ -573,9 +573,19 @@ test("the delivery record takes the reserved delivery id, and a purchase with no
   const world = await recoveryWorld(t), { args, send } = await signingPurchase(world);
   await assert.rejects(send(), { code: 'recovery_row_missing' });
   assert.equal(count(world.h.app), 0);
-  const { deliveryId } = world.reserve(args);
+  const { deliveryId, startId } = world.reserve(args);
   assert.equal((await send()).error.code, 'outcome_unknown');
   assert.equal(row(world.h.app).delivery_id, deliveryId);
+  const { ops, switchOn } = world.h.app.services;
+  const operation = ops.getByHandoff(args.operationId, args.token);
+  const start = switchOn.starts.issue(operation, world.wallet);
+  assert.equal(start.id, startId);
+  assert.ok(switchOn.delivery.bindStart({ operationId: operation.id, start }));
+  assert.equal(row(world.h.app).start_record_id, startId);
+  const next = switchOn.starts.issue(operation, world.wallet);
+  assert.ok(switchOn.delivery.bindStart({ operationId: operation.id, start: next }));
+  assert.notEqual(next.id, startId);
+  assert.equal(world.h.app.db.prepare('SELECT start_id FROM purchase_session_recovery').get().start_id, next.id);
 });
 
 test("binding a Start moves the row's Start id with the delivery in one transaction; with the row missing or not active, the public challenge route answers `start_not_live` and both the delivery row and the recovery row are unchanged; any other error from the row update is rethrown", async t => {

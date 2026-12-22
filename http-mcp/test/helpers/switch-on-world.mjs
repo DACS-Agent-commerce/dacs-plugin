@@ -178,7 +178,7 @@ export async function recoveryWorld(t, actions = ['prepareHandoff'], settings = 
     for (const action of actions) observed[action] = async args => {
       const entry = { action, args, row: args.operationId && recoveryRow(h, args.operationId) };
       entries.push(entry);
-      try { return entry.value = await service[action](args); }
+      try { entry.value = await service[action](args); return entry.value; }
       catch (error) { entry.error = error; throw error; }
     };
     return observed;
@@ -207,7 +207,8 @@ export async function signingPurchase({ h, seed, wallet }) {
   const request = { ...fixture.request, owner: 'did:demos:agent:' + wallet.slice(2), transaction: { content: { chainIdentity } } };
   fixture.close();
   h.app.db.prepare(`UPDATE operations SET status = 'agreement_pending', job_id = ?, state = ?,
-    terms = json_set(terms, '$.network', ?) WHERE id = ?`).run(request.jobId, JSON.stringify(state), terms.network, args.operationId);
+    terms = json_set(terms, '$.network', ?, '$.protocol.jobId', ?) WHERE id = ?`)
+    .run(request.jobId, JSON.stringify(state), terms.network, request.jobId, args.operationId);
   const send = () => h.app.services.switchOn.delivery.walletFactoryFor(args.operationId)().request({ method: 'sendTransaction', params: [request] });
   return { args, send };
 }
