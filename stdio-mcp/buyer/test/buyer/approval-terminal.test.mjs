@@ -1,7 +1,9 @@
-import { answer, cli, session } from './pty-child.test.mjs';
+import { answer, cli, directory, keyless, session } from './pty-child.test.mjs';
+import { loadListingReader } from './listing-reader-hook.mjs';
+import { FEE_CEILING_OS } from '../../src/write-fee.mjs';
+import { randomUUID } from 'node:crypto';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { registerHooks } from 'node:module';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import test from 'node:test';
@@ -199,23 +201,20 @@ test('disconnect after activation revokes the page and prevents the wallet call'
   assert.deepEqual(s.events.slice(-2), ['cancel', 'closed']);
   assert.equal(s.runtime.actions.calls.length, 1);
 });
-test('keystore budget checks use the paid write ceiling and preserve the wallet decision', async () => {
-  const hook = registerHooks({ load(url, context, next) {
-    const loaded = next(url);
-    if (url.endsWith('server.mjs?budget')) loaded.source += '\nexport { budgetWallet };';
-    return loaded;
-  } });
-  try {
-    const { budgetWallet } = await import('../../src/server.mjs?budget');
-    const terms = {}, refusal = Error('cap'), actions = { checkBudget(...args) {
-      assert.equal(this, actions);
-      assert.deepEqual(args, [terms, '18000000000', 7n, 'id']);
-      if (this.refuse) throw refusal;
-      return terms;
-    } };
-    const check = () => budgetWallet(actions).checkBudget(terms, '0.3', 7n, 'id');
-    assert.equal(check(), terms);
-    actions.refuse = true;
-    assert.throws(check, error => error === refusal);
-  } finally { hook.deregister(); }
+test('keystore budget checks use the paid write ceiling and preserve the wallet decision', async t => {
+  await loadListingReader();
+  const terms = { price: { amount: '1' } };
+  // The wallet the factory gives the engine, with the engine's own smaller write fee.
+  async function composed(cap) {
+    const { env, clock, runtimeDeps } = keyless(directory(t));
+    const { wallet } = await session(t, { env: { ...env, DEMOS_DAILY_CAP_DEM: cap }, deps: { clock, runtimeDeps } });
+    assert.equal(wallet.mode, 'keystore-purchase-only');
+    return (anchor, id) => wallet.checkBudget(terms, FEE_CEILING_OS, anchor, id);
+  }
+  const over = (total, cap) => ({ message: `This purchase plus fees (${total} DEM) exceeds today's remaining limit (${cap} DEM)` });
+  await assert.rejects((await composed('18.999999999'))(0n), over('19', '18.999999999'));
+  const check = await composed('19');
+  await check(0n);
+  await assert.rejects(check(1n), over('19.000000001', '19'));
+  await assert.rejects(check(0n, randomUUID()), { message: 'purchase_reservation_invalid' });
 });

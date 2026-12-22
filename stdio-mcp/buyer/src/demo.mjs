@@ -9,35 +9,25 @@ import { fileURLToPath } from 'node:url';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
-import { createLoopbackSeller, createOfflineWallet, fixtureOffer } from './adapters.mjs';
-import { createBuyer } from './engine.mjs';
+import { createLoopbackSeller, fixtureOffer } from './adapters.mjs';
 import { EXPIRED } from './page.mjs';
-import { bindBuyerSession } from './server.mjs';
+import { createBuyerServerFromEnv } from './server.mjs';
 
 const self = fileURLToPath(import.meta.url);
 const delivery = 'Synthetic report from the offline fixture seller.';
 
 // The controller can inspect a simulated receipt without adding it to a tool response.
 async function fixtureBuyer(origin, dir) {
-  const now = () => Date.now() + (existsSync(join(dir, 'expire')) ? 300_001 : 0);
-  const wallet = createOfflineWallet();
-  const engine = createBuyer({ seller: createLoopbackSeller(origin), wallet, now, stateDir: dir });
-  const host = await bindBuyerSession({ ...engine, async buy(coords, approve) {
-    let receipt, failure;
-    try {
-      const purchase = await engine.buy(coords, (step, view) => {
-        writeFileSync(join(dir, String(step)), String(wallet.calls.length), { flag: 'wx' });
-        return approve(step, view);
-      });
-      receipt = purchase.receipt;
-      return purchase;
-    } catch (error) {
-      if ([EXPIRED, 'quote_changed'].includes(error.message)) failure = error.message;
-      throw error;
-    } finally {
-      writeFileSync(join(dir, 'result'), JSON.stringify({ receipt, failure, calls: wallet.calls.length }), { flag: 'wx' });
-    }
-  } }, { clock: now, stateDir: dir });
+  const save = (name, value) => writeFileSync(join(dir, name), JSON.stringify(value), { flag: 'wx' });
+  const env = { DACS_BUYER_WALLET_MODE: 'offline', DACS_BUYER_FIXTURE_ORIGIN: origin, DEMOS_STATE_DIR: dir };
+  const host = await createBuyerServerFromEnv(env, {
+    clock: () => Date.now() + (existsSync(join(dir, 'expire')) ? 300_001 : 0),
+    observe({ step, purchase, error, walletCalls }) {
+      if (step) return save(String(step), walletCalls);
+      const failure = [EXPIRED, 'quote_changed'].find(reason => reason === error?.message);
+      save('result', { receipt: purchase?.receipt, failure, calls: walletCalls });
+    },
+  });
   const transport = new StdioServerTransport();
   process.stdin.once('end', () => void transport.close());
   await host.connect(transport);
