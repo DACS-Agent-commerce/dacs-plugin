@@ -329,13 +329,15 @@ const UNKNOWN_OUTCOME = {
 // The pinned wallet answers these before it signs anything.
 const NOTHING_SIGNED = new Set(['user_rejected', 'held_for_review']);
 
+// The pinned wallet keeps a record of each send, so this browser must be able to note the payment before asking it.
+const notesPayments = () => provider.writeProfile?.()?.profile === 'testnet-tp1';
+
 async function walletSend(tx, { kind = 'payment', effect } = {}) {
   const request = { method: 'sendTransaction', params: [tx] };
   if (effect && walletSource === 'embedded' && provider.isDacsEmbeddedWallet === true) request.effect = effect;
   const id = effect?.operationId, nonce = tx.content?.nonce;
-  // The pinned wallet keeps a record of each send. This page may close before
-  // the wallet answers, so the payment is noted before the wallet is asked.
-  const noted = provider.writeProfile?.()?.profile === 'testnet-tp1';
+  // This page may close before the wallet answers, so the payment is noted before the wallet is asked.
+  const noted = notesPayments();
   const send = async () => {
     const res = await provider.request(request);
     // The embedded wallet's broadcast may have reached the node: never retried.
@@ -817,6 +819,7 @@ async function purchaseFlow(id) {
     } else if (view.status === 'awaiting_approval') {
       nodes.push(action(simLabel('Approve exact terms'), async () => {
         needWallet({ writes: 'payment' });
+        if (notesPayments()) await paymentNotes.requireNotes(id);
         let challenge;
         try {
           challenge = await api(`/portal/api/purchase/${id}/challenge`, { token, address });
@@ -856,6 +859,7 @@ async function purchaseFlow(id) {
       nodes.push(action(simLabel('Send payment from wallet'), async () => {
         needWallet({ writes: 'payment' });
         needPaymentNetwork(t);
+        if (notesPayments()) await paymentNotes.requireNotes(id);
         const next = await api(`/portal/api/purchase/${id}/handoff`, { token });
         provider.setRelayAccess?.(next.relayAccess?.capability);
         await pay(next);
@@ -907,7 +911,7 @@ async function purchaseFlow(id) {
       // decides from the operator's own records.
       render(reported);
       // The refusals below say that nothing was sent. That is not known here.
-      if (error.outcomeUnknown || paymentNotes.read(id)) throw error;
+      if (error.outcomeUnknown || error.notAsked || paymentNotes.read(id)) throw error;
       // A native payment cancelled meanwhile: the server refuses the wallet's
       // lane read and the operator's source refuses its transfer (signature
       // lease, confirmTx, broadcast), so this attempt was not sent. An earlier

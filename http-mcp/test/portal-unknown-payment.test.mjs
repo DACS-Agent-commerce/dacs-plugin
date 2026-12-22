@@ -193,13 +193,70 @@ for (const auto of [false, true]) {
   });
 }
 
-test('the pinned wallet is not asked when this browser cannot remember the payment', async () => {
-  const blocked = { getItem: () => null, setItem() { throw new Error('TEST quota'); }, removeItem() {} };
-  const h = open({ auto: false, shared: blocked, evidence: {}, wallet: () => unknownOutcome });
+// What a browser that keeps no payment note answers: its storage throws, is missing or forgets, or it has no lock manager or one that refuses.
+const NOTELESS = {
+  'storage that refuses': { shared: { ...tabStorage(), setItem() { throw new Error('TEST quota'); } } },
+  'storage that forgets': { shared: { ...tabStorage(), setItem() {} } },
+  'no storage': { shared: null },
+  'no locks': { locks: null },
+  'locks without request': { locks: {} },
+  'locks that refuse': { locks: { request: async () => { throw new Error('TEST SecurityError'); } } },
+};
+const NOT_ASKED = /could not record the payment, so the wallet was not asked\. This attempt sent nothing\./;
+const NOT_CALLED = /operator refused|refused this attempt|Do not start another payment|could not be reported/;
+
+test('a browser that cannot note a payment is told so before the server hands the payment out', async () => {
+  for (const auto of [false, true]) for (const [name, options] of Object.entries(NOTELESS)) for (const evidence of [NATIVE, {}]) for (const [initial, label] of [['approved', 'Send payment from wallet'], ['awaiting_approval', 'Approve exact terms']]) {
+    const locks = tabLocks({}), h = open({ auto, initial, evidence, locks, wallet: () => unknownOutcome, ...options });
+    await h.start();
+    const before = h.requests.length;
+    await h.click(label);
+    assert.deepEqual([h.wallet, h.requests.slice(before).map(({ path }) => path)], [[], []], name);
+    assert.match(h.log(), NOT_ASKED, name);
+    assert.doesNotMatch(h.log(), NOT_CALLED, name);
+    assert.ok(h.buttons().includes(label), name);
+    assert.doesNotMatch(h.text(), /may have been sent/, name);
+  }
+});
+
+test('a payment handed out that this browser then cannot note reports no wallet error', async () => {
+  // The check before the handoff passes and the note itself is not kept, or the lock for the send is refused.
+  const items = tabStorage(), full = { ...items, setItem: (key, value) => { if (!key.endsWith(':check')) throw new Error('TEST quota'); items.setItem(key, value); } };
+  const working = tabLocks({}), refusing = { request: async (name, ...rest) => { if (!name.endsWith(':check')) throw new Error('TEST SecurityError'); return working.request(name, ...rest); } };
+  for (const auto of [false, true]) for (const options of [{ shared: full, locks: tabLocks({}) }, { locks: refusing }]) for (const evidence of [NATIVE, {}]) {
+    const h = open({ auto, evidence, wallet: () => unknownOutcome, ...options });
+    await h.start();
+    await h.click('Send payment from wallet');
+    assert.deepEqual([h.wallet, h.reports()], [[], []]);
+    assert.equal(h.requests.filter(({ path }) => path.endsWith('/handoff')).length, 1);
+    assert.match(h.log(), NOT_ASKED);
+    assert.doesNotMatch(h.log(), NOT_CALLED);
+    assert.doesNotMatch(h.text(), /may have been sent/);
+  }
+});
+
+test('once the wallet was asked, a lock manager that fails leaves the payment noted and its result reported', async () => {
+  const working = tabLocks({}), failing = { request: async (name, ...rest) => {
+    const answer = await working.request(name, ...rest);
+    if (!name.endsWith(':check')) throw new Error('TEST lock lost');
+    return answer;
+  } };
+  const shared = tabStorage(), h = open({ auto: false, shared, locks: failing, wallet: () => ({ success: true, data: { hash: HASH, nonce: 7 } }) });
   await h.start();
   await h.click('Send payment from wallet');
-  assert.equal(h.wallet.length, 0);
-  assert.match(h.log(), /could not record the payment, so the wallet was not asked\. Nothing was sent\./);
+  assert.equal(h.wallet.length, 1);
+  assert.deepEqual(h.reports(), [{ token: 'TEST', walletError: 'TEST lock lost' }]);
+  assert.deepEqual(JSON.parse(shared.getItem('dacs:payment:TEST')), { nonce: 7, txHash: HASH });
+  checkWarning(h, false);
+});
+
+test('the check for a payment note leaves nothing behind and does not hold up another tab', async () => {
+  const shared = tabStorage(), tabs = [0, 1].map(() => open({ auto: false, shared, evidence: {}, wallet: () => refusal('user_rejected') }));
+  await Promise.all(tabs.map((h) => h.start()));
+  await tabs[0].click('Send payment from wallet');
+  assert.deepEqual(shared.keys(), []);
+  await tabs[1].click('Send payment from wallet');
+  assert.deepEqual([tabs[0].wallet.length, tabs[1].wallet.length, shared.keys()], [1, 1, []]);
 });
 
 test('a tab that cannot see the note of another tab yet still does not ask the wallet', async () => {
@@ -229,14 +286,6 @@ test('a tab opened before an earlier payment does not ask any wallet again', asy
     checkWarning(stale, false);
     assert.deepEqual(JSON.parse(shared.getItem('dacs:payment:TEST')), { nonce: 7, txHash: HASH });
   }
-});
-
-test('the pinned wallet is not asked in a browser without locks', async () => {
-  const shared = tabStorage(), h = open({ auto: false, shared, locks: null, evidence: {}, wallet: () => unknownOutcome });
-  await h.start();
-  await h.click('Send payment from wallet');
-  assert.deepEqual([h.wallet, shared.keys()], [[], []]);
-  assert.match(h.log(), /could not record the payment, so the wallet was not asked\. Nothing was sent\./);
 });
 
 test('a wallet without its own records leaves a note only for an unknown outcome', async () => {

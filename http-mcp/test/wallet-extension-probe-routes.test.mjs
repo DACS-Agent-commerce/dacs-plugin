@@ -35,7 +35,8 @@ const legacy = {
   // The embedded wallet opens only after a readable, recognized profile answer and can be chosen again after a failure.
   // A payment that may have been sent is noted in the browser and shown as a warning in place of the payment actions.
   // The texts for a payment with an unknown outcome show the order number and name no cancellation.
-  'portal.js': '971bd4fce08e4ef86b757669b68ee9b6dfbaae3c845b2e25c8446326de2170a0',
+  // A browser that cannot note a payment is told so before the server hands the payment out.
+  'portal.js': '7639ce62fac2a5cd0e31d24c358121d9027cc6c0c22c39f9fa954fda8a9e5939',
   'portal.css': '89a42fa639c0cdd45a5fdd51ec33a4a9fcb218f2017e8528615c263687d3cb49',
 };
 
