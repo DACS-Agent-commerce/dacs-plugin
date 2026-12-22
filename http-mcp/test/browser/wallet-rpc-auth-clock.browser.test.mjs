@@ -8,7 +8,147 @@ import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { chromium } from 'playwright-core';
 import { chromeSkipReason, EMBEDDED_WALLET_DIR } from '../helpers/embedded-wallet-fixtures.mjs';
+import { digest } from '../helpers/dacs-storage-anchor-wallet-fixture.mjs';
 import { testBrowser } from '../helpers/portal-tp1.mjs';
+import { checkAuthentication, clockRows, transactionWallet } from '../helpers/tp1-transaction-wallet.mjs';
+
+const KINDS = ['pay', 'create'];
+
+// The headers of every authenticated request of `sends` payments or CREATEs, in the order the wallet sent them.
+function authenticated(w, sends = 1) {
+  const phases = w.events.filter((event) => ['bind', 'signature', 'broadcast', 'release'].includes(event));
+  const bindings = w.bindingHeaders.filter((headers, i) => phases[i] !== 'release'), posts = w.posts.map(({ headers }) => headers);
+  assert.deepEqual([bindings.length, posts.length], [3 * sends, 2 * sends]);
+  return Array.from({ length: sends }, (_, i) => {
+    const [bind, signature, claim] = bindings.slice(3 * i), [confirmTx, broadcastTx] = posts.slice(2 * i);
+    return [bind, signature, confirmTx, claim, broadcastTx];
+  }).flat();
+}
+const increasing = (values) => values.every((value, i) => i === 0 || value > values[i - 1]);
+
+test('the shipped runtime\'s confirm and broadcast calls and the binding calls carry strictly increasing timestamps at repeated, coarse and backward ticks', async (t) => {
+  for (const kind of KINDS) for (const tick of [(start) => start, (start) => Math.floor(start / 1000) * 1000, (start, n) => start - n]) {
+    const w = await transactionWallet(t, kind), start = Date.now(), address = w.demos.getAddress();
+    let reads = 0;
+    const now = t.mock.method(Date, 'now', () => tick(start, reads++));
+    assert.equal((await w.send()).success, true);
+    now.mock.restore();
+    const headers = authenticated(w), stamps = headers.map((sent) => checkAuthentication(address, sent));
+    assert.ok(increasing(stamps), String(stamps));
+    // The wallet signed exactly the sent identity and timestamp, once each and in that order.
+    assert.deepEqual(w.auths, headers.map(({ identity, timestamp }) => digest(`${identity}:${timestamp}`)));
+    w.restore();
+  }
+});
+
+test('binding calls and the runtime\'s own calls of one wallet draw from one sequence, also across two tabs and after a reload', async (t) => {
+  const w = await transactionWallet(t, 'pay'), address = w.demos.getAddress(), start = Date.now();
+  const other = await w.tab();
+  // Every read of the device clock gives the same time, so only the shared row can keep two timestamps apart.
+  t.mock.method(Date, 'now', () => start);
+  const answers = await Promise.all([w.send(), w.send({ ...w.effect, operationId: 'other' }, other)]);
+  assert.deepEqual(answers.map(({ success }) => success), [true, true]);
+  const stamps = authenticated(w, 2).map((headers) => checkAuthentication(address, headers));
+  assert.deepEqual(stamps, Array.from({ length: 10 }, (_, i) => start + i));
+  assert.deepEqual([...clockRows(w)], [[JSON.stringify(address), start + 9]]);
+  await w.reload();
+  assert.equal((await w.send({ ...w.effect, operationId: 'later' })).success, true);
+  assert.equal(checkAuthentication(address, w.bindingHeaders[8]), start + 10);
+  assert.deepEqual([...clockRows(w)], [[JSON.stringify(address), start + 14]]);
+});
+
+test('no authenticated request leaves the wallet with a timestamp its sequence did not issue, and Date.now is not replaced', async (t) => {
+  const now = Date.now;
+  for (const kind of KINDS) {
+    const w = await transactionWallet(t, kind), address = w.demos.getAddress();
+    assert.equal((await w.send()).success, true);
+    const issued = w.indexedDB.transactions.flatMap(({ writes }) => writes).filter(({ store }) => store === 'timestamps').map(({ value }) => value);
+    assert.deepEqual(authenticated(w).map((headers) => checkAuthentication(address, headers)), issued);
+    // An address that is not the approved relay gets no request, and no timestamp is spent on it.
+    const rows = [...clockRows(w)], calls = globalThis.fetch.mock.callCount();
+    await assert.rejects(w.demos._doPost('http://127.0.0.2/portal/api/devnet-native-wallet-rpc', { method: 'execute', params: [{ extra: 'confirmTx', data: w.signed }] }, {}));
+    await assert.rejects(w.demos._doPost('http://127.0.0.2/portal/api/devnet-native-wallet-rpc', { method: 'nodeCall', params: [{ message: 'getNetworkInfo' }] }, {}),
+      { code: 'tp1_local_binding_invalid' });
+    assert.deepEqual([[...clockRows(w)], globalThis.fetch.mock.callCount()], [rows, calls]);
+    assert.equal(Date.now, now);
+    w.restore();
+  }
+});
+
+test('a replayed authentication header is refused by the relay and not retried', async (t) => {
+  for (const kind of KINDS) {
+    // The relay's own rule: each timestamp of an identity is accepted once. It has seen the first one already.
+    const w = await transactionWallet(t, kind), start = Date.now(), seen = new Set([String(start)]);
+    const now = t.mock.method(Date, 'now', () => start);
+    const replayed = ({ headers }) => {
+      if (headers.timestamp === undefined) return undefined;
+      const used = seen.has(headers.timestamp);
+      seen.add(headers.timestamp);
+      return used ? Response.json({ error: 'wallet_auth_replayed' }, { status: 409 }) : undefined;
+    };
+    w.phase = (phase, init) => replayed(init);
+    w.receive = replayed;
+    const answer = await w.send();
+    assert.deepEqual([answer.error.code, answer.data], ['wallet_auth_replayed', { lane: w.lane, state: 'held' }]);
+    assert.deepEqual([w.events.filter((event) => event !== 'network'), w.inputs, w.rows()], [['bind'], [], []]);
+    // A new request authenticates with new timestamps while the device clock stands still, and none is refused.
+    assert.equal((await w.send()).success, true);
+    assert.deepEqual([...seen], Array.from({ length: 6 }, (_, i) => String(start + i)));
+    now.mock.restore();
+    w.restore();
+  }
+});
+
+test('a refused authentication says held before signing and unknown after a send, and never sends the transaction twice', async (t) => {
+  for (const kind of KINDS) for (const at of ['bind', 'confirmTx', 'broadcastTx']) {
+    const w = await transactionWallet(t, kind), refused = () => Response.json({ error: 'wallet_auth_stale' }, { status: 409 });
+    if (at === 'bind') w.phase = (phase) => (phase === 'bind' ? refused() : undefined);
+    else w.reply = (extra) => (extra === at ? refused() : undefined);
+    const answer = await w.send();
+    if (at === 'bind') {
+      assert.deepEqual([answer.error.code, answer.data], ['wallet_auth_stale', { lane: w.lane, state: 'held' }]);
+      assert.deepEqual([w.inputs, w.rows(), w.posts], [[], [], []]);
+      w.phase = undefined;
+      assert.equal((await w.send()).success, true, 'nothing was signed, so a new request may pay');
+    } else {
+      assert.deepEqual([answer.error.code, answer.data.state, answer.data.hash], ['outcome_unknown', 'unknown', w.signed.hash]);
+      const last = w.rows().at(-1);
+      assert.deepEqual([last.kind, last.cause.code], [(at === 'confirmTx' ? 'confirm' : 'broadcast') + '-unknown', 'bounded_status']);
+      w.reply = undefined;
+      assert.equal((await w.send()).error.code, 'outcome_unknown');
+      assert.equal(w.posts.filter(({ extra }) => extra === at).length, 1);
+      assert.equal(w.inputs.length, 1);
+    }
+    w.restore();
+  }
+});
+
+test('the wallet authenticates through the runtime\'s raw option under its lock, and refuses the same 64-hex text from a page', async (t) => {
+  for (const kind of KINDS) {
+    const messages = [];
+    let locked = false;
+    const w = await transactionWallet(t, kind, { extend: (Runtime) => class extends Runtime {
+      async signMessage(message, options) { messages.push({ message, options, locked }); return super.signMessage(message, options); }
+    } });
+    const { request } = w.locks;
+    w.locks.request = (name, options, work) => request(name, options, async (lock) => {
+      if (!name.startsWith('dacs-wallet-effects:')) return work(lock);
+      locked = true;
+      try { return await work(lock); } finally { locked = false; }
+    });
+    assert.equal((await w.send()).success, true);
+    assert.equal(messages.length, 5);
+    for (const [i, { message, options, locked: held }] of messages.entries()) {
+      const { identity, timestamp } = authenticated(w)[i];
+      assert.deepEqual([message, options, held], [digest(`${identity}:${timestamp}`), { algorithm: 'ed25519', raw: true }, true]);
+    }
+    const signed = w.auths.length + w.inputs.length;
+    const page = await w.session.request({ method: 'sign', params: [messages[0].message], effect: { ...w.effect, purpose: 'completion', approvalRevision: 'revision', submit: async () => 'accepted' } });
+    assert.equal(page.error.code, 'transaction_preimage_refused');
+    assert.equal(w.auths.length + w.inputs.length, signed);
+    w.restore();
+  }
+});
 
 const browserOnly = { skip: chromeSkipReason(), timeout: 30000 };
 
