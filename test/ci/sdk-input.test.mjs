@@ -578,10 +578,16 @@ test('the needed SDK archive records of each preparation are exactly the registr
   const dir = writeCheckout(checkout);
   const expected = { root: [], 'http-mcp': [records.http, records.wallet], stdio: [records.stdio], buyer: [records.stdio, records.buyer] };
 
+  const archiveNames = {
+    root: [], 'http-mcp': ['kynesyslabs-dacs-0.2.0.tgz', 'kynesyslabs-demosdk-4.0.15.tgz'],
+    stdio: ['kynesyslabs-demosdk-4.0.16.tgz'], buyer: ['kynesyslabs-demosdk-4.0.16.tgz', 'kynesyslabs-buyer-sdk-1.0.0.tgz'],
+  };
+
   for (const [prepare, wanted] of Object.entries(expected)) {
     const needed = await neededSdkArchiveRecords({ repo: dir, prepare });
     assert.deepEqual(needed, wanted, prepare);
-    const names = needed.map(candidateArchiveName);
+    const names = archiveNames[prepare];
+    assert.deepEqual(needed.map(candidateArchiveName), names, prepare);
     const stage = (omitted) => {
       const candidates = makeTempDir('candidates');
       for (const name of names.filter((archive) => archive !== omitted)) writeFileSync(path.join(candidates, name), archiveBytes.get(name));
@@ -590,5 +596,4 @@ test('the needed SDK archive records of each preparation are exactly the registr
     assert.equal((await checkSdkInput({ prepare, candidateDir: stage(), repo: dir })).exitCode, 0, prepare);
     for (const name of names) assert.equal((await checkSdkInput({ prepare, candidateDir: stage(name), repo: dir })).exitCode, 2, `${prepare} without ${name}`);
   }
-  assert.deepEqual(expected['http-mcp'].map(candidateArchiveName), ['kynesyslabs-dacs-0.2.0.tgz', 'kynesyslabs-demosdk-4.0.15.tgz']);
 });
