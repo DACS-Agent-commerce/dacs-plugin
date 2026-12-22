@@ -213,6 +213,7 @@ test('every ledger authority refuses inconsistent history, missing debit and unr
     { revision: 3 }, { released: false }, { remaining: row.parts },
     { moves: [{ ...move, amountOs: '4' }] }, { moves: [{ ...move, fromDay: next }] },
     { moves: [{ ...move, toDay: later }] }, { moves: [{ ...move, revision: 2 }] },
+    { moves: [{ ...move, revision: { toString: 1 } }] },
     { settlements: [{ ...settlement, id: 'move' }] }, { settlements: [{ ...settlement, id: '' }] },
     { settlements: [{ ...settlement, prior: row.remaining }] },
     { settlements: [{ ...settlement, retained: raised }], remaining: raised },
@@ -275,6 +276,8 @@ test('only canonical keys and the full mapped parts of an open stage give synchr
   refuses(invalid, () => ledger.settle(anchor, 'bad', { ...fee, priceOs: '0' }, close));
   refuses(invalid, () => ledger.settle(anchor, '', fee, close));
   refuses(invalid, () => ledger.rollover(anchor, ''));
+  refuses(invalid, () => ledger.settle(anchor + ' ', 'done', fee, close));
+  refuses(invalid, () => ledger.rollover(anchor + ' ', 'move'));
   const snapshot = { day: first, revision: 0 };
   const monitor = monitorFiles(t, lock);
   unchanged(() => {
@@ -301,6 +304,7 @@ test('coverage rereads the charged day, revision and release state without takin
   ledger.reserveKeyed(anchor, storage, 'store');
   const snapshot = ledger.egressSnapshot(anchor, 'anchor');
   refuses(changed, () => at(next).stillCovers(anchor, 'anchor', snapshot));
+  refuses(changed, () => ledger.stillCovers(anchor, 'anchor', { ...snapshot, day: next }));
   at().settle(anchor, 'keep', storage, {});
   refuses(invalid, () => ledger.stillCovers(anchor, 'anchor', snapshot));
   const current = ledger.egressSnapshot(anchor, 'anchor');

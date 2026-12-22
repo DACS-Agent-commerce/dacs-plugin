@@ -133,7 +133,9 @@ function readStage(r: StageRecord<string>, days: LedgerFile['days']): KeyedReser
     return { ...m, amountOs: BigInt(m.amountOs) };
   });
   // Replay both histories together so a move is checked against the debit at that revision.
-  const events = [...settlements, ...moves].sort((a, b) => a.revision - b.revision);
+  const events = [...settlements, ...moves];
+  if (!events.every(event => Number.isSafeInteger(event.revision))) reconcile();
+  events.sort((a, b) => a.revision - b.revision);
   const ids = new Set<string>();
   let held = parts, day: string | undefined, released = false;
   for (const event of events) {
@@ -151,6 +153,13 @@ function readStage(r: StageRecord<string>, days: LedgerFile['days']): KeyedReser
   }
   if (r.revision !== events.length || r.released !== released || !equalParts(remaining, held) || (day && day !== r.day)) reconcile();
   return { ...r, parts, remaining, settlements, moves };
+}
+
+function requiredStage(f: LedgerFile, key: string): KeyedReservation {
+  const record = f.keyedReservations?.find(row => row.key === key);
+  if (record) return record;
+  decodeKey(key);
+  refuse('purchase_reservation_missing');
 }
 
 export class SpendLedger {
@@ -379,8 +388,7 @@ export class SpendLedger {
   settle(key: string, settlementId: string, retained: ReservationParts, options: { release?: boolean }): KeyedReservation {
     return this.withLock(() => {
       const f = this.read();
-      const r = f.keyedReservations?.find(row => row.key === key);
-      if (!r) refuse('purchase_reservation_missing');
+      const r = requiredStage(f, key);
       if (!nonempty(settlementId) || !validParts(retained, r.stage) || !options) refuse();
       const { release = false } = options;
       if (typeof release !== 'boolean') refuse();
@@ -405,8 +413,7 @@ export class SpendLedger {
   rollover(key: string, moveId: string): KeyedReservation {
     return this.withLock(() => {
       const f = this.read();
-      const r = f.keyedReservations?.find(row => row.key === key);
-      if (!r) refuse('purchase_reservation_missing');
+      const r = requiredStage(f, key);
       if (!nonempty(moveId)) refuse();
       if (r.released) refuse('purchase_reservation_released');
       if (r.settlements.some(s => s.id === moveId)) refuse('purchase_reservation_id_conflict');
