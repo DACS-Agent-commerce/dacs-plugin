@@ -52,12 +52,12 @@ Two small pieces are adapted from other sources.
   - docs and configuration: `http-mcp/README.md` (its "Provenance" section), `http-mcp/docs/CHATGPT-DEVELOPER-MODE.md`, `DEPLOYMENT-CHECKLIST.md`, `OFFLINE-TESTER.md`, `OVERNIGHT-CORE.md`, `OVERNIGHT-UI.md` and `TESTER-DASHBOARD.md` (all under `http-mcp/docs/`), and `http-mcp/.env.example` (the directory origin setting).
 - The `validateListingArtifact` wiring is adapted from an earlier demo, which was our own code.
 
-Files: 785 (verbatim 482, edited 229, changed here 18, added 56).
+Files: 791 (verbatim 482, edited 231, changed here 18, added 60).
 
 | Path | Blob | Disposition |
 | --- | --- | --- |
 | `.claude-plugin/marketplace.json` | `962a6540cf0180218a2889d2cac035b4c7b4f638` | added: a marketplace at the repository root that lists the stdio plugin |
-| `.github/workflows/stdio-mcp.yml` | `ca22aadab7ce48e3185b934abe5d5d6eaa320e8a` | added: written fresh from stdio's workflow tests; no carried source |
+| `.github/workflows/stdio-mcp.yml` | `9a0110b8cb0014c086356a65a7057873be5a8ed5` | added: written fresh from stdio's workflow tests; no carried source; then changed here: a step runs `npm run test:thin-plugin` after the unit tests |
 | `.gitignore` | `d82b03e30be4d89a5be65cbc8506d7236ba57cf1` | added: ignore rules for dependencies, build output, logs and local environment files |
 | `.gitleaksignore` | `9b718d6f403ed4776ff4c9df40a00ab63a608a6c` | added: exact secret-scanner exceptions for a generated bundle and a byte-identical public conformance vector, each with its reason |
 | `LICENSE` | `a2ad961723d947d17fbc0281d345ae276fd94496` | added: MIT license, same text and holder as the DACS-Standard repository |
@@ -267,7 +267,7 @@ Files: 785 (verbatim 482, edited 229, changed here 18, added 56).
 | `http-mcp/src/util/rate-limit.mjs` | `d113add7109a56e78bc191994649826ab5820b5f` | verbatim |
 | `http-mcp/src/util/text.mjs` | `1d922fed1da018ce9a4296d97bb50323e5eb67f6` | verbatim |
 | `http-mcp/src/wallet/challenges.mjs` | `f13872ca91c08dc5cc75023dfa720b84ad21ac75` | verbatim |
-| `http-mcp/src/wallet/demos-signature.mjs` | `d0e7be2dfe0aa845e1086ba1ee1f03e4d94c3fd6` | changed here after a verbatim import: refuses small-order and non-canonical public keys before verifying; a missing or null argument returns false |
+| `http-mcp/src/wallet/demos-signature.mjs` | `5b3acd2cc78964139ddbc2afc0c178c8383d4477` | changed here after a verbatim import: refuses small-order and non-canonical public keys before verifying; a missing or null argument returns false; a message that is not a string returns false |
 | `http-mcp/src/wallet/demos-transaction-signature.mjs` | `864fcf8266d32bad8b99be94ed733a42f3ef17ac` | added: verifies a transaction signature in the form the node's network answer selects; used by ops health |
 | `http-mcp/src/wallet/write-batch.mjs` | `e810076db644040fda924b3e140506891b5e5bd6` | edited: comments and test names: internal review and process references removed; no behaviour change |
 | `http-mcp/test/README.md` | `1c563f44954939b8052877aad255ebfcbd9e00f9` | verbatim |
@@ -356,7 +356,7 @@ Files: 785 (verbatim 482, edited 229, changed here 18, added 56).
 | `http-mcp/test/dacs-plugin-purchase.test.mjs` | `152af444bebee938ddf5cdc70113e5727e4e82a3` | edited here: the test that read `paymentEvidence` fields raw from the model copy now decodes the seller-data envelope and asserts the same values |
 | `http-mcp/test/dacs-storage-anchor-wallet.test.mjs` | `0863efaa3157ed4f6321496fb93a5072be1781da` | verbatim |
 | `http-mcp/test/delivery-deadline-watch.test.mjs` | `1218c3923cad3db36b2a93cc73421828d1d48caa` | verbatim |
-| `http-mcp/test/demos-signature-encoding.test.mjs` | `3bc532f591f543d245c7df4def6dd0a01e584e94` | changed here after a verbatim import: a test that a missing or null argument to the signature check returns false |
+| `http-mcp/test/demos-signature-encoding.test.mjs` | `823bb2d481f5610c38727169e32e70d32e916855` | changed here after a verbatim import: a test that a missing or null argument to the signature check returns false; tests that a message that is not a string returns false |
 | `http-mcp/test/denied-agreement-recovery.browser.test.mjs` | `4e802d0430ff0cd1ef9738c38024460537c76dcd` | verbatim |
 | `http-mcp/test/denied-agreement-recovery.test.mjs` | `2af3357dc0509b9872f977385a2c754993d112a4` | edited: comments: references to internal records not carried removed |
 | `http-mcp/test/devnet-agreement-transport.browser.test.mjs` | `4004fe7e0cafb02ce9fc44ba219ce67aa74417fd` | verbatim |
@@ -760,10 +760,16 @@ Files: 785 (verbatim 482, edited 229, changed here 18, added 56).
 | `stdio-mcp/buyer/test/buyer/fixtures/directory-rows.mjs` | `9df03f6470350d31fe887c3adeadc5130e80ea54` | added: new Directory row builders based on the stdio Directory test fixtures |
 | `stdio-mcp/buyer/test/buyer/fixtures/indexed-row.json` | `0dd852f2a0573f85fb8b0c22c5d3d306060af207` | added: unmodified Listing summary from the Community Directory indexer at 12811dce using a signed test Listing and local reads |
 | `stdio-mcp/buyer/test/buyer/fixtures/indexed-row.md` | `fd89033f05f26b0f8ae2ed3544968978a8d31ceb` | added: source revision, hashes and offline reproduction command for the Directory Listing fixture |
+| `stdio-mcp/buyer/test/buyer/fixtures/listing.mjs` | `f7ce0ef37255932425a8b02461429712486dacba` | edited: move shared deterministic Listing fixtures, vectors and reader setup from listing.test.mjs |
 | `stdio-mcp/buyer/test/buyer/install.test.mjs` | `bd38d9408debd4bc44f33fb8b418d3ff0cc51d38` | added: checks the buyer manifest, lock, checker pin and scripts against the approved core candidate |
 | `stdio-mcp/buyer/test/buyer/journal.test.mjs` | `0fbe780987410895867260d84d27b2922e2bbaa1` | edited: from the contributed buyer source (SHA-256 `c1edd424d2bc26b9ed23f1fbc2d4b84af84c7eafe0be526b942f39529bc89480`), compared with its later revision (SHA-256 `65acb83779b367906f80b616372c86443275401d5a9443730c57fa2cc138f83a`); follows the journal's changes and adds fault, lock, schema and holder tests, including version 2 wallet fields and refusal of version 1 |
 | `stdio-mcp/buyer/test/buyer/listing-evidence.test.mjs` | `3302aadf39c2dec618e183b559043a4090edf8d8` | added: check the Directory indexer anchor, contract marks, ordered observations and error filtering |
-| `stdio-mcp/buyer/test/buyer/listing.test.mjs` | `59594ad030dde045655dc62c58a790859ee387df` | edited: keep offline cases and selected Standard vectors, align coordinates and row fixtures with the Directory, and check anchor conversion, refusals, duplicates and failure causes |
+| `stdio-mcp/buyer/test/buyer/listing-coverage.test.mjs` | `73c4b15b06ba8547f6b63d1d35d7f41e8bb5f424` | added: check deferred Listing titles and keep test modules out of source, build output and the package |
+| `stdio-mcp/buyer/test/buyer/listing-owed.json` | `e1612ae9ee1c785b5fc18abc6ab724e8859e3631` | added: name each deferred Listing case with its missing module and owning card |
+| `stdio-mcp/buyer/test/buyer/listing-reader-hook.mjs` | `c25137b3f0a90757b5b902c685987f0031a71b61` | added: resolve the Listing reader’s protocol import only while loading it in the reader test |
+| `stdio-mcp/buyer/test/buyer/listing-reader.test.mjs` | `08b08df320b9d2ae8b461b8895a5642e73461824` | edited: separate the offline reader cases from listing.test.mjs, retaining the assertions for Standard vectors, anchor checks, duplicates and failure causes |
+| `stdio-mcp/buyer/test/buyer/owed/listing.test.mjs` | `cfdfd79b0dc7a39c9cd648263f383f3415bd21b1` | edited: retain the Listing cases requiring real protocol answers, tools, server or purchase engine and expose their titles for comparison |
+| `stdio-mcp/buyer/test/buyer/protocol-stand-in.mjs` | `f3b28bd10a6e064d6749b6bdbce30c7a863e4eff` | added: supply the price limit and a positive support answer for offline Listing reader tests |
 | `stdio-mcp/buyer/test/buyer/wallet-worker.mjs` | `81581b77cde4cf9f31eb5a95450c2a92099fabb1` | edited: from `3540f0975beaf6944b25a182be41ae8c316e1ad4` at `stdio-mcp/buyer/test/buyer/wallet-worker.mjs` (source SHA-256 `a74ff651d0288911af6e8caec6eb186d5f74bd657b3e9f5a54633754f95a661e`, destination SHA-256 `54bc49498590fcd4a345c9bce0a301337775db3e5c311d977135739976df2176`). The fixture builds an Agreement with the storage helper and records its approved hashes and size. |
 | `stdio-mcp/buyer/test/buyer/wallet.test.mjs` | `2833c1211e7a025ba4f8522e11616242bdda7ce2` | edited: from `3540f0975beaf6944b25a182be41ae8c316e1ad4` at `stdio-mcp/buyer/test/buyer/wallet.test.mjs` (source SHA-256 `0e60be469fc4a184511bf4eb519c760080c8ec567f6fbedd395220fd520a9287`, destination SHA-256 `3c7b42821465f28ab5f0b0629862251a4e72db768cb9541d3cbd39356471c424`). The runtime test omits unused imports and an unused fixture that wrote a different journal format. |
 | `stdio-mcp/buyer/test/installed/install-archive.test.mjs` | `95dd68dde18a4c0cff8ae5be52f26b1651c75292` | added: compares an installed core with the approved archive and its `./wire` export |
@@ -812,7 +818,7 @@ Files: 785 (verbatim 482, edited 229, changed here 18, added 56).
 | `stdio-mcp/test/unit/alignment.test.ts` | `f62adb8006b99354890e944d356b2a5cbd98b742` | edited: comments and test names: internal review and process references removed; no behaviour change |
 | `stdio-mcp/test/unit/confirmation.test.ts` | `3596e7646f5cc20a7cd08d3c98b43ce3a5d71d0b` | edited: comments and test names: internal review and process references removed; no behaviour change |
 | `stdio-mcp/test/unit/dacs.test.ts` | `f715e0f401dae8394945cfcc0aeef516aa46d25f` | edited: comments and test names: internal review and process references removed; no behaviour change; then changed here: a test added for ordinary, wrong-message and small-order keys on a domain signature |
-| `stdio-mcp/test/unit/directory.test.ts` | `acf316d50630fb2b49555715a4a537181b6e1d34` | edited: use the Directory storage-program kind for Listing and revocation marker test anchors |
+| `stdio-mcp/test/unit/directory.test.ts` | `bf9a2096f5d6f36108cf078536d87c053af0ed82` | edited: use the Directory storage-program kind for Listing and revocation marker test anchors |
 | `stdio-mcp/test/unit/guard.test.ts` | `21da5541cc58f8fce07313f3c4b821d411134a33` | edited: comments and test names: internal review and process references removed; no behaviour change |
 | `stdio-mcp/test/unit/keyless-http.test.ts` | `9574b7eaceef3f45a1f00da924317a4532234dbf` | verbatim |
 | `stdio-mcp/test/unit/keystore-and-reads.test.ts` | `d8e40a28f796868c2cd55a0b34f4eb8cb60f67d2` | verbatim |
@@ -823,7 +829,7 @@ Files: 785 (verbatim 482, edited 229, changed here 18, added 56).
 | `stdio-mcp/test/unit/prism.test.ts` | `ac59a60af9c7a9cbda4c63a29f9488b8b231c667` | edited: comments and test names: internal review and process references removed; no behaviour change; then changed here: a header comment reworded to neutral text; no behaviour change |
 | `stdio-mcp/test/unit/spend-and-policy.test.ts` | `9534816425ca70e4e6735189201237ac082c1c20` | edited: testnet RPC example replaced by a reserved .invalid host; adds the sanitized-defaults guard test; adds a regression check that the mainnet opt-in does not open testnet writes |
 | `stdio-mcp/test/unit/workflow-pins.test.ts` | `3c95e96a4644ac45ee572216ba7947fb3e3eab5d` | edited: header comment: internal identifiers removed; skip message and comment reworded; then changed here: the skip wording says "without the workflow file" |
-| `stdio-mcp/test/unit/workflow-settings.test.ts` | `eb1574cba478076e8f10b9e1ae79ceb578da73b0` | edited: header comment: internal identifiers removed; skip message and comment reworded; then changed here: the shared-input path filters and the SDK input validation step are expected, with two refusal cases |
+| `stdio-mcp/test/unit/workflow-settings.test.ts` | `2791037a9b11bedcd401b94305a6e952e9300ac4` | edited: header comment: internal identifiers removed; skip message and comment reworded; then changed here: the shared-input path filters and the SDK input validation step are expected, with two refusal cases; then changed here: the `npm run test:thin-plugin` step and its script are expected, with a refusal case for dropping the step |
 | `stdio-mcp/tsconfig.json` | `3cf94395ce469d74d6c8ba7abcb763df04e51863` | verbatim |
 | `test/ci/carry-state.test.mjs` | `ad09f5acfeaac7b1623e4400bc8e984326a0817d` | added: tests of the public-content gate and of the carried-file inventory |
 | `test/ci/claude-install.test.mjs` | `beae889edc2a3426d946f7929442f24bd25e7b3a` | added: tests of the root marketplace, the plugin manifest and the `/demos-find` command |

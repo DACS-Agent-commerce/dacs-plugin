@@ -5,7 +5,7 @@
 // held for the independent security and live gates.
 //
 // Why it exists: the portal CSP is connect-src 'self', and the upstream
-// @kynesyslabs/demosdk 4.0.16 sends every node call through axios to the
+// @kynesyslabs/demosdk 4.0.20 sends every node call through axios to the
 // Demos instance's rpc_url (set by its public connect(rpc_url)). Pointing that
 // rpc_url at this route keeps the browser same-origin without CDN, CSP or
 // axios changes. The browser keeps the key: it signs locally and this route
@@ -34,6 +34,9 @@ import { isDevnetAgreementTransport } from '@kynesyslabs/dacs-client/node-wallet
 import { fetchBoundedJson, OutboundError } from '../util/http.mjs';
 import { allowlistedCause } from '../util/allowlisted-cause.mjs';
 import { RELAY_ACCESS_HEADER, RelayAccessError } from '../wallet/relay-access.mjs';
+import { tp1ProfileAnswer } from './tp1-authority.mjs';
+
+const PROFILE_PATH = '/portal/api/embedded-wallet/profile';
 
 export const WALLET_RPC_PATH = '/portal/api/wallet-rpc';
 // The header a simulated fixture chain puts on every answer (the client's chain reader checks the same name).
@@ -82,18 +85,25 @@ function relayFailure(res, error, unknown) {
   return refusal ? res.status(refusal[0]).json(refusal[1]) : res.status(500).json(unknown(error));
 }
 
+/** Returns the wallet origin guard. Non-browser callers may omit Origin. */
+export { originGuard as sameOrigin };
+const originGuard = (config) => (req, res, next) => (!req.get('origin') || req.get('origin') === config.publicOrigin ? next() : res.status(403).json({ error: 'wrong_origin' }));
+
 // The native relay runs over the client's own transport (its node-wallet session's held facade), which owns the node
 // connection, its lane journal and its no-resend rule. Every call needs a relay capability (src/wallet/relay-access.mjs)
 // in the x-dacs-relay-access header, checked before the body is parsed and again just before the transport is called,
 // after any wait behind the same purchase's earlier call. Once it or its handoff expires it admits only lease releases
-// and readbacks (which read the retained record and never send). Bind, signature and execute are refused 403: no signed
+// and readbacks (which read the retained record and never send). Bind, signature, broadcast claims and execute are refused 403: no signed
 // bytes are forwarded. Bodies are capped at 64 KiB; failures are never 502/503/504, never retried, and never logged with a capability.
+// With the testnet pin configured (tp1ProfileAnswer) it also answers the embedded-wallet profile route with that profile.
 function createNativeRelayRouter({ config, logger, nativeTransport, relayAccess }) {
   if (!isDevnetAgreementTransport(nativeTransport)) throw new TypeError('the native wallet relay requires the client\'s registered transport');
   if (!relayAccess) throw new TypeError('the native wallet relay requires relayAccess');
   const router = express.Router();
+  const tp1Profile = tp1ProfileAnswer(config);
+  if (tp1Profile) router.post(PROFILE_PATH, (_req, res) => res.json(tp1Profile));
   const json = express.json({ limit: '64kb' });
-  const sameOrigin = (req, res, next) => (!req.get('origin') || req.get('origin') === config.publicOrigin ? next() : res.status(403).json({ error: 'wrong_origin' }));
+  const sameOrigin = originGuard(config);
   const presented = (req) => req.get(RELAY_ACCESS_HEADER);
   // Checked before the body is parsed, so a caller without a capability never gets a body read.
   const capabilityShape = (req, res, next) => (CAPABILITY_SHAPE.test(presented(req) ?? '') ? next() : relayFailure(res, new RelayAccessError()));
@@ -124,9 +134,8 @@ function createNativeRelayRouter({ config, logger, nativeTransport, relayAccess 
     if (['failedNonceFence', 'consumedByHash'].some((name) => Object.hasOwn(body, name))) return res.status(400).json({ error: 'invalid_params' });
     const { phase, address, hash } = body;
     try {
-      // bind and signature would carry wallet-signed bytes; a readback reads only the transport's retained record; a
-      // lease release never signs or resends.
-      if (phase === 'bind' || phase === 'signature') throw new RelayAccessError();
+      // A broadcast claim can authorize a send. Like bind and signature it requires signed admission.
+      if (phase === 'bind' || phase === 'signature' || phase === 'broadcast') throw new RelayAccessError();
       const call = phase === 'readback' ? () => nativeTransport.binding({ phase, address, hash }) : () => nativeTransport.walletBinding(body, authHeaders(req));
       return res.json(await relayed(req, { wallet: address, phase, needsLive: false }, call));
     } catch (error) {
@@ -148,8 +157,8 @@ function createNativeRelayRouter({ config, logger, nativeTransport, relayAccess 
 
 /**
  * Returns the wallet relay router. With `nativeTransport` (the client's registered transport, a held facade) and
- * `relayAccess` it is the native relay; otherwise the embedded-wallet profile route and, when configured, the
- * simulated-loopback relay. Throws TypeError for a native transport that is not the client's, or without relayAccess.
+ * `relayAccess` it is the native relay, with the profile route only for the testnet pin; otherwise the embedded-wallet
+ * profile route and, when configured, the simulated-loopback relay. Throws TypeError for a native transport that is not the client's, or without relayAccess.
  */
 export function createWalletRpcRouter({ config, fetchImpl = globalThis.fetch, logger, offlineAgreementBroker = null, nativeTransport = null, relayAccess = null }) {
   if (nativeTransport !== null) return createNativeRelayRouter({ config, logger, nativeTransport, relayAccess });
@@ -159,11 +168,14 @@ export function createWalletRpcRouter({ config, fetchImpl = globalThis.fetch, lo
   const rpcOrigin = enabled ? new URL(rpcUrl).origin : null;
   const json = express.json({ limit: '64kb' });
 
-  // Public, non-secret description of what this server enables. The held
-  // testnet profile is reported (writes stay off) so the portal can say why
-  // nothing can be sent; no relay exists for it.
+  // Public, non-secret description of what this server enables. The testnet
+  // pin (testnet-tp1) is announced with its record and URLs. The held testnet
+  // profile is reported (writes stay off) so the portal can say why nothing
+  // can be sent; no relay exists for it.
   const testnet = config.embeddedWalletTestnet;
-  router.post('/portal/api/embedded-wallet/profile', (_req, res) => {
+  const tp1Profile = tp1ProfileAnswer(config);
+  router.post(PROFILE_PATH, (_req, res) => {
+    if (tp1Profile) return res.json(tp1Profile);
     if (testnet?.profile === 'held') {
       return res.json({
         writes: 'off',
@@ -233,7 +245,7 @@ export function createWalletRpcRouter({ config, fetchImpl = globalThis.fetch, lo
     }
   });
 
-  // GitHub user lookup that SDK 4.0.16 addGithubIdentity performs directly
+  // GitHub user lookup that SDK 4.0.20 addGithubIdentity performs directly
   // against api.github.com (GET /users/<name> -> login, id). The portal CSP
   // forbids that origin, so in this simulated profile the server reads the one
   // configured loopback origin instead and returns only {login, id}.

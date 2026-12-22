@@ -169,17 +169,30 @@ test('by default the installer waits exactly its first retry delay, then tries o
   const bytes = buildFakeArchive();
   const directory = installFolder();
   const { transport, calls } = sequence(bytes, [503, 'archive']);
-  const turns = async (count) => { for (let index = 0; index < count; index += 1) await new Promise((resolve) => { setImmediate(resolve); }); };
   t.mock.timers.enable({ apis: ['setTimeout'] });
+  const schedule = globalThis.setTimeout;
+  const retryTimer = Promise.withResolvers();
+  t.mock.method(globalThis, 'setTimeout', (callback, delay, ...args) => {
+    // The download deadline is armed before the first request. Observe the wait after the 503.
+    if (calls.length !== 1) return schedule(callback, delay, ...args);
+    const fire = t.mock.fn(callback);
+    const timer = schedule(fire, delay, ...args);
+    retryTimer.resolve({ delay, fire });
+    return timer;
+  });
+
   const running = installGitleaks({ directory, pin: fakePin(bytes), transport });
-  for (let polls = 0; calls.length < 1 && polls < 1_000; polls += 1) await turns(1);
-  await turns(50);
-  t.mock.timers.tick(DOWNLOAD_RETRY_DELAYS_MS[0] - 1);
-  await turns(50);
+  const retry = await Promise.race([retryTimer.promise, running.then(() => null)]);
+  assert.ok(retry, 'the installer scheduled a retry after the 503');
+  assert.equal(retry.delay, DOWNLOAD_RETRY_DELAYS_MS[0]);
+  t.mock.timers.tick(retry.delay - 1);
+  // One event-loop turn, so an attempt that did not wait for the timer is seen here. A correct installer cannot move on in it.
+  await new Promise((resolve) => { setImmediate(resolve); });
+  assert.equal(retry.fire.mock.callCount(), 0);
   assert.equal(calls.length, 1, 'no second attempt before the first delay has passed');
   t.mock.timers.tick(1);
-  for (let polls = 0; calls.length < 2 && polls < 1_000; polls += 1) await turns(1);
-  assert.equal(calls.length, 2);
+  assert.equal(retry.fire.mock.callCount(), 1);
   assert.equal(await running, path.join(directory, 'gitleaks'));
+  assert.equal(calls.length, 2);
   assert.deepEqual(readdirSync(directory), ['gitleaks']);
 });

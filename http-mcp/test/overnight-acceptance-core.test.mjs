@@ -62,7 +62,7 @@ test('OA-C1 profiles: default is exactly {writes:"off"}; simulated reports capab
     ['no network label', { ...held, DACS_CHAIN_NETWORK: '' }, /explicit DACS_CHAIN_NETWORK/],
     ['bad network label', { ...held, DACS_CHAIN_NETWORK: 'Demos Testnet!' }, /DACS_CHAIN_NETWORK/],
     ['fixture GitHub origin', { ...held, DACS_EMBEDDED_WALLET_GITHUB_API_ORIGIN: 'http://127.0.0.1:9' }, /only to the simulated-loopback profile/],
-    ['unknown value', { ...held, DACS_EMBEDDED_WALLET_WRITES: 'testnet' }, /must be off, simulated-loopback or testnet-held/],
+    ['unknown value', { ...held, DACS_EMBEDDED_WALLET_WRITES: 'testnet' }, /must be off, simulated-loopback, testnet-held or testnet-tp1/],
   ];
   for (const [label, env, message] of refusals) assert.throws(() => loadConfig(env), message, label);
 
