@@ -17,9 +17,8 @@
 // secret can be stored under any name. An `issued` agreement anchor or payment may have left the
 // process, so that entry must be the one `active` holder until its outcome is reconciled, and no update
 // may change or remove it.
-import {isCanonicalJobId} from '@kynesyslabs/dacs/negotiate';
 import {CLAIM} from './directory.mjs';
-import {ENGINE_RECORD, deepFreeze, engineRecordAgrees} from './purchase-record.mjs';
+import {ENGINE_RECORD, JOB_ID, deepFreeze, engineRecordAgrees} from './purchase-record.mjs';
 import * as nodeFs from 'node:fs';
 import {AsyncLocalStorage} from 'node:async_hooks';
 import {randomBytes} from 'node:crypto';
@@ -63,7 +62,7 @@ const LEAVES = {
   positive: v => Number.isSafeInteger(v) && v > 0,
   hex: v => typeof v === 'string' && v.length <= 65536 && v.length % 2 === 0 && /^[a-f0-9]+$/.test(v),
   bytes: v => Array.isArray(v) && v.length <= 32768 && Object.keys(v).length === v.length && v.every(b => Number.isInteger(b) && b >= 0 && b <= 255),
-  claim: v => typeof v === 'string' && CLAIM.test(v), job: isCanonicalJobId,
+  claim: v => typeof v === 'string' && CLAIM.test(v), job: v => typeof v === 'string' && JOB_ID.test(v),
   dem: v => typeof v === 'string' && v.length <= 24 && /^(0|[1-9][0-9]*)(\.[0-9]{0,8}[1-9])?$/.test(v),
   verification: v => ['verified', 'simulated-fixture'].includes(v),
   resolution: v => ['verified', 'rejected', 'indeterminate'].includes(v),

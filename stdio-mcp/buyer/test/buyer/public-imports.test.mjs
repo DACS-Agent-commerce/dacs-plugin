@@ -63,6 +63,18 @@ test('the buyer keeps the approved offline fee and converts it to OS for the bud
   assert.equal(FEE_CEILING_OS, '300000000');
 });
 
+test('the copied job ID pattern accepts exactly what the SDK accepts', async () => {
+  const {JOB_ID} = await import('../../src/purchase-record.mjs');
+  const {generateCanonicalJobId, isCanonicalJobId} = await import('@kynesyslabs/dacs/negotiate');
+  const id = generateCanonicalJobId({timestamp: 1_750_000_000_000});
+  const at = (index, char) => id.slice(0, index) + char + id.slice(index + 1);
+  const values = [id, '', id.slice(1), id + '0', id + '\n', '\n' + id, id.toLowerCase(), id + id];
+  for (let code = 0; code < 0x250; code++) for (let index = 0; index < id.length; index++) values.push(at(index, String.fromCharCode(code)));
+  for (const value of values) assert.equal(JOB_ID.test(value), isCanonicalJobId(value), JSON.stringify(value));
+  const accepted = index => new Set(values.filter(value => value.length === id.length && JOB_ID.test(value)).map(value => value[index])).size;
+  assert.deepEqual([accepted(0), accepted(25)], [8, 32]);
+});
+
 test('the buyer failure list names only current test files', () => {
   const files = readdirSync(new URL('.', import.meta.url)).filter(name => !name.startsWith('.') && name.endsWith('.test.mjs'));
   const manifest = name => JSON.parse(read(new URL('../../' + name + '-failures.json', import.meta.url)));
