@@ -52,7 +52,7 @@ Two small pieces are adapted from other sources.
   - docs and configuration: `http-mcp/README.md` (its "Provenance" section), `http-mcp/docs/CHATGPT-DEVELOPER-MODE.md`, `DEPLOYMENT-CHECKLIST.md`, `OFFLINE-TESTER.md`, `OVERNIGHT-CORE.md`, `OVERNIGHT-UI.md` and `TESTER-DASHBOARD.md` (all under `http-mcp/docs/`), and `http-mcp/.env.example` (the directory origin setting).
 - The `validateListingArtifact` wiring is adapted from an earlier demo, which was our own code.
 
-Files: 780 (verbatim 482, edited 226, changed here 18, added 54).
+Files: 782 (verbatim 482, edited 226, changed here 18, added 56).
 
 | Path | Blob | Disposition |
 | --- | --- | --- |
@@ -751,16 +751,18 @@ Files: 780 (verbatim 482, edited 226, changed here 18, added 54).
 | `stdio-mcp/buyer/src/admission.mjs` | `c9768f539fe16e0ddd0650274c855c2840d7e11e` | edited: ported from the earlier buyer runtime (source SHA-256 `4cf82b9355d0d2ae1261a62ab58bd2fbc801499e35940180a924bbf2b8f11f23`). Reword comments, require an injected fetch, enforce canonical HTTPS, bound streaming reads, retain reader errors and check the saved connection at both effect fences. |
 | `stdio-mcp/buyer/src/directory.mjs` | `5a0953acd70dc62df53981d35a41ff72bab5add1` | edited: combine the buyer projections with bounded Directory reads, required HTTPS origins, coded errors and duplicate evidence |
 | `stdio-mcp/buyer/src/journal.mjs` | `42369b69ea25b6d9903e847cb9c8adf94df1752c` | edited: from the contributed buyer source (SHA-256 `43c31e599cfd66667a21f183a75569b8ac57f2e12c44d476373833e34cd5a414`), compared with its later revision (SHA-256 `a094165bc41c43691fb8253ac99cc7010879221bfbe4e761093acc82d0dc1039`); one constructor from the keystore path; asynchronous calls; updates under the wallet lock with a nested-update refusal; a strict key schema instead of a secret-name list, with an entry of only `payment` and `agreementAnchor` until the full record table is approved; one active holder for an outcome that may have left the process; retryable durable writes and an uncertain-commit state; a store with the three engine calls |
-| `stdio-mcp/buyer/src/listing-evidence.mjs` | `e3a753979569a2da32e6668c471a0f782baf6ae5` | added: project Directory problems, catalog observations and bounded error details |
-| `stdio-mcp/buyer/src/listing.mjs` | `6205b58e0094f59ce06478855e96987e0870a1ad` | edited: check Directory problems and anchor kinds before reads, retain every observation and report bounded Directory causes |
+| `stdio-mcp/buyer/src/listing-evidence.mjs` | `fcd2658c61f9e385683f1c77d93f2cd505a52bd2` | added: check the Directory Listing anchor kind and project contract problems, catalog observations and bounded error details |
+| `stdio-mcp/buyer/src/listing.mjs` | `1e41afe0fb411b6e38a74ef7a83de0e9e8ccd6ee` | edited: check Directory problems and anchor kinds before reads, retain every observation and report bounded Directory causes |
 | `stdio-mcp/buyer/test/buyer/admission.test.mjs` | `7b1a7ce52b8c365e33a55a8d59e1fe70d0506b93` | edited: ported from the earlier buyer runtime (source SHA-256 `2fafe48ec6a20e88f0be2c86e06e270c6d745e03c036e6ff02aad9da500b854e`). Use reserved hosts, deterministic clocks and a configured live endpoint. Compare the SDK record and check fetch injection, reader limits, causes, repeat reads and saved bindings at both fences. |
 | `stdio-mcp/buyer/test/buyer/directory.test.mjs` | `2129ad32f9660ffda227348aecc5e11466c75eea` | edited: integrate offline client and transport tests with the buyer projection tests and check response limits and duplicate handling |
 | `stdio-mcp/buyer/test/buyer/fixtures/directory-duplicates.mjs` | `94bcca798274b88c6b05e91107929939c1f30d77` | added: matching Directory rows in both orders for contract and observation checks |
 | `stdio-mcp/buyer/test/buyer/fixtures/directory-rows.mjs` | `9df03f6470350d31fe887c3adeadc5130e80ea54` | added: new Directory row builders based on the stdio Directory test fixtures |
+| `stdio-mcp/buyer/test/buyer/fixtures/indexed-row.json` | `0dd852f2a0573f85fb8b0c22c5d3d306060af207` | added: unmodified Listing summary from the Community Directory indexer at 12811dce using a signed test Listing and local reads |
+| `stdio-mcp/buyer/test/buyer/fixtures/indexed-row.md` | `fd89033f05f26b0f8ae2ed3544968978a8d31ceb` | added: source revision, hashes and offline reproduction command for the Directory Listing fixture |
 | `stdio-mcp/buyer/test/buyer/install.test.mjs` | `bd38d9408debd4bc44f33fb8b418d3ff0cc51d38` | added: checks the buyer manifest, lock, checker pin and scripts against the approved core candidate |
 | `stdio-mcp/buyer/test/buyer/journal.test.mjs` | `5eaccbc0b81e8ac108aa3ff96f7f22ae463a41b5` | edited: from the contributed buyer source (SHA-256 `c1edd424d2bc26b9ed23f1fbc2d4b84af84c7eafe0be526b942f39529bc89480`), compared with its later revision (SHA-256 `65acb83779b367906f80b616372c86443275401d5a9443730c57fa2cc138f83a`); follows the journal's changes and adds fault, lock, schema and holder tests |
-| `stdio-mcp/buyer/test/buyer/listing-evidence.test.mjs` | `e0f92e710beed07d7da9e006f506341111bfde12` | added: check contract marks, ordered observations and error filtering |
-| `stdio-mcp/buyer/test/buyer/listing.test.mjs` | `0cf6c995666fa35fe5ad38116b2365deba594312` | edited: keep offline cases and selected Standard vectors, align coordinates and row fixtures with the Directory, and check anchor conversion, refusals, duplicates and failure causes |
+| `stdio-mcp/buyer/test/buyer/listing-evidence.test.mjs` | `3302aadf39c2dec618e183b559043a4090edf8d8` | added: check the Directory indexer anchor, contract marks, ordered observations and error filtering |
+| `stdio-mcp/buyer/test/buyer/listing.test.mjs` | `59594ad030dde045655dc62c58a790859ee387df` | edited: keep offline cases and selected Standard vectors, align coordinates and row fixtures with the Directory, and check anchor conversion, refusals, duplicates and failure causes |
 | `stdio-mcp/buyer/test/installed/install-archive.test.mjs` | `95dd68dde18a4c0cff8ae5be52f26b1651c75292` | added: compares an installed core with the approved archive and its `./wire` export |
 | `stdio-mcp/commands/demos-attest.md` | `02bdbc279d52aaac7171e83bb508dacfc3e3227b` | verbatim |
 | `stdio-mcp/commands/demos-balance.md` | `826440407f8fc34e3838fcc56fd98abd217a70a4` | verbatim |
