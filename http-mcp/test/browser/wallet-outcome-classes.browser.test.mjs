@@ -3,7 +3,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { transactionWallet } from '../helpers/tp1-transaction-wallet.mjs';
-import { FAILED_JOURNAL_SAVES, FAILED_SAVES, REFUSED_CONFIRMATIONS, UNCLEAR_CONFIRMATIONS } from '../helpers/unknown-outcome-cases.mjs';
+import { FAILED_JOURNAL_SAVES, FAILED_SAVES, REFUSED_CONFIRMATIONS, UNCLEAR_CONFIRMATIONS, loseHistory } from '../helpers/unknown-outcome-cases.mjs';
 import { refuse } from '../../public/portal/embedded-wallet/wallet-fence.mjs';
 import { EmbeddedWalletError, boundaryAnswer, confirmationClass, knownRefusal } from '../../public/portal/embedded-wallet/outcome-classes.mjs';
 
@@ -44,12 +44,7 @@ for (const kind of KINDS) {
       for (const readable of [true, false]) {
         const w = await transactionWallet(t, kind);
         arrange(w);
-        if (!readable) {
-          // Every history read fails from the failed save on. A journal failure is saved as its stage's own record.
-          const { match, error } = w.indexedDB.abortRule ?? { match: () => false };
-          const last = saved ? match : (rows) => /^broadcast-(withheld|unknown)$/.test(rows[0]?.kind);
-          w.indexedDB.abortAt((rows) => { if (last(rows)) w.indexedDB.failReads(); return match(rows); }, error);
-        }
+        if (!readable) loseHistory(w, saved);
         const answer = await w.send();
         assert.equal(answer.data.state, 'unknown', JSON.stringify(answer));
         checkUnknown(w, answer, cause);
@@ -182,6 +177,24 @@ for (const kind of KINDS) {
       const history = await w.session.request({ method: 'readEffectHistory', params: [{ lane: w.lane }] });
       assert.ok(!JSON.stringify(history).includes(code));
       assert.deepEqual(posts(w), phase === 'bind' ? [] : ['confirmTx']);
+      w.restore();
+    }
+  });
+
+  test(`${kind}: an authentication that fails with an unknown code, or with none, is unknown at every step and shows neither code nor text`, async (t) => {
+    // The five authentications: bind, signature, confirmation, claim and broadcast.
+    for (const code of ['made_up_code', undefined]) for (let failing = 0; failing < 5; failing++) {
+      const w = await transactionWallet(t, kind), sign = w.demos.signMessage;
+      let calls = 0;
+      w.demos.signMessage = (...args) => {
+        if (calls++ === failing) throw Object.assign(new Error('signer text'), code && { code });
+        return sign.apply(w.demos, args);
+      };
+      const answer = await w.send(), history = await w.session.request({ method: 'readEffectHistory', params: [{ lane: w.lane }] });
+      assert.deepEqual([answer.error.code, answer.error.cause, answer.data.state], ['outcome_unknown', undefined, 'unknown'], String(failing));
+      assert.equal(answer.data.hash, failing < 2 ? undefined : w.signed.hash);
+      assert.doesNotMatch(JSON.stringify([answer, history]), /signer text|made_up_code/);
+      assert.deepEqual([posts(w), kindsOf(w).at(-1)], [failing < 3 ? [] : ['confirmTx'], failing < 2 ? undefined : failing < 3 ? 'confirm-withheld' : 'broadcast-withheld']);
       w.restore();
     }
   });

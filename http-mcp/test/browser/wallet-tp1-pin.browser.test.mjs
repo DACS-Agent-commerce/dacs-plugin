@@ -607,6 +607,7 @@ test('the wallet sends relay access only to its origin and reports a denied bind
 });
 
 import { messages } from '../helpers/tp1-messages.mjs';
+import { transactionWallet } from '../helpers/tp1-transaction-wallet.mjs';
 import { createGate } from '../helpers/wallet-fence-doubles.mjs';
 import { createDurableRecordStore } from '../../public/portal/embedded-wallet/effect-records.mjs';
 
@@ -778,4 +779,36 @@ test('a started or unknown dispatch is never sent again', async (t) => {
   assert.equal((await w.history(lane)).data.records.at(-1).kind, 'dispatch-started');
   assert.equal((await w.resume({ operationId: 'cut' }, lane)).error.code, 'eb_resume_not_allowed');
   assert.deepEqual(w.sent, []);
+});
+
+test('a payment or Agreement CREATE of the pinned wallet is approved once and then binds inside the transaction pass', async (t) => {
+  const provider = await readFile(new URL('../../public/portal/embedded-wallet/sdk-provider.mjs', import.meta.url), 'utf8');
+  assert.doesNotMatch(provider, /if \(pin && \(tx\?\.content\?\.type === 'native'/, 'no guard refuses the pinned wallet at entry');
+  for (const kind of ['pay', 'create']) {
+    const w = await transactionWallet(t, kind);
+    let entered;
+    // Only a running pass reads the stop state, and only it lets the bind be authenticated.
+    w.phase = (phase) => { if (phase === 'bind') entered = [w.prompts.length, w.stopReads > 0, w.inputs.length, w.rows().length]; };
+    const answer = await w.send();
+    assert.equal(answer.success, true, JSON.stringify(answer.error));
+    assert.deepEqual(entered, [1, true, 0, 0]);
+    assert.equal(w.rows()[0].kind, 'signed');
+    w.restore();
+  }
+});
+
+test('an explicit resume of a signed payment makes no request at all, also after a restart', async (t) => {
+  for (const [arrange, state] of [[(w) => { w.lost = true; }, 'unknown'], [(w) => { w.onStop = () => { w.stopped = w.rows().length > 0; }; }, 'withheld']]) {
+    const w = await transactionWallet(t, 'pay');
+    arrange(w);
+    assert.equal((await w.send()).data.state, state);
+    const records = w.rows(), calls = globalThis.fetch.mock.callCount(), signed = w.inputs.length + w.auths.length;
+    for (const restart of [false, true]) {
+      if (restart) await w.reload();
+      const answer = await w.resume();
+      assert.deepEqual([answer.success, answer.error.code, answer.data.hash, answer.data.state], [false, 'signed_relay_recovery_unavailable', w.signed.hash, state]);
+      assert.deepEqual([w.rows(), globalThis.fetch.mock.callCount(), w.inputs.length + w.auths.length], [records, calls, signed]);
+    }
+    w.restore();
+  }
 });

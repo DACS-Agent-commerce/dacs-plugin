@@ -9,6 +9,13 @@ const reset = () => { throw new TypeError('connection reset'); };
 const stopAfter = (w, kind) => { w.onStop = () => { if (w.rows().at(-1)?.kind === kind) w.stopped = true; }; };
 const claim = (w, answer) => { w.phase = (phase) => (phase === 'broadcast' ? answer() : undefined); };
 
+/** Makes every history read fail once the lane's record `kind` is being saved, or without one its last broadcast record. */
+export function loseHistory(w, kind) {
+  const { match, error } = w.indexedDB.abortRule ?? { match: () => false };
+  const last = kind ? write(kind) : (rows) => /^broadcast-(withheld|unknown)$/.test(rows[0]?.kind);
+  w.indexedDB.abortAt((rows) => { if (last(rows)) w.indexedDB.failReads(); return match(rows); }, error);
+}
+
 /**
  * One row per point where the wallet saves a record after the confirm request went out: the record whose save fails,
  * what happened to the requests, the requests that left, and the cause the answer names. `arrange(w)` sets it up on a
@@ -48,6 +55,7 @@ export const UNCLEAR_CONFIRMATIONS = {
   'a lost reply': (w) => confirmReply(w, reset),
   'a malformed reply': (w) => confirmReply(w, () => new Response('{"result":')),
   'a refused authentication': (w) => confirmReply(w, () => Response.json({ error: 'wallet_auth_replayed' }, { status: 409 })),
+  'a lost reply and then an unreadable history': (w) => { confirmReply(w, reset); loseHistory(w, 'confirm-unknown'); },
 };
 export const REFUSED_CONFIRMATIONS = {
   'a [Confirm] refusal': changed((data) => { data.valid = false; data.message = 'node text'; }),
@@ -56,3 +64,10 @@ export const REFUSED_CONFIRMATIONS = {
   'another fee': changed((data) => { data.transaction.content.transaction_fee.rpc_fee = '99999999999'; }),
   'other bytes for the same transaction': changed((data) => { data.transaction.extra = true; }),
 };
+
+/** `[name, arrange]` of every way above that a payment can end, and of a relay code the wallet does not know. */
+export const UNKNOWN_PAYMENTS = [
+  ...Object.entries({ ...UNCLEAR_CONFIRMATIONS, ...REFUSED_CONFIRMATIONS }),
+  ...FAILED_SAVES.flatMap(({ point, saved, arrange }) => [[point, arrange], [point + ', with an unreadable history', (w) => { arrange(w); loseHistory(w, saved); }]]),
+  ['the relay refused the claim with an unknown code', (w) => claim(w, () => Response.json({ error: 'eb_made_up' }, { status: 403 }))],
+];
