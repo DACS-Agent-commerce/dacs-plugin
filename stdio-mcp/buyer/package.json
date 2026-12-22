@@ -28,6 +28,7 @@
     "src/page.mjs",
     "src/payee.mjs",
     "src/protocol-contract.mjs",
+    "src/reservation-lane.mjs",
     "src/runtime.mjs",
     "src/wallet-seam.mjs",
     "src/wallet.mjs"

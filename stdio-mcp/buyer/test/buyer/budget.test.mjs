@@ -165,7 +165,11 @@ test("Reservation retries keep one debit across every intent, reserve and link c
 
 test("Linked retries preserve both keys, intent IDs, bindings and journal bytes", async t => {
   const w = await wallet(t);
-  const first = await reserve(w);
+  const first = await run(w, async owner => {
+    const [pair] = await Promise.all([w.lane.reserveForPurchase(owner, order),
+      assert.rejects(w.lane.reserveForPurchase(owner, order), conflict)]);
+    return pair;
+  });
   assert.notEqual(first.anchor.key, first.payment.key);
   await run(w, async owner => {
     await w.lane.bindReservedWrite(owner, pay);
@@ -258,6 +262,7 @@ test("A fresh process resumes unfinished moves by ID and closes recorded moves w
   const w = await wallet(t);
   cut(w, 'anchor');
   w.next();
+  await w.journal.read();
   await w.journal.update(doc => {
     doc.moves = [{key: doc.reservations[0].key, stage: 'anchor', moveId: 'resume:anchor', state: 'open'}];
   });
@@ -396,7 +401,7 @@ test("A cap refusal closes only absent stages and a retry keeps the charged anch
     let id, charged;
     w.ledger.reserveKeyed = (key, ...args) => {
       if (key === reservationKey(order.purchaseId, stage)) {
-        id = w.ledger.reserve(legacy, 'other');
+        id = w.ledger.reserve({...legacy, priceOs: stage === 'anchor' ? 20n * dem : dem}, 'other');
         charged = w.bytes()[0];
       }
       return original(key, ...args);
