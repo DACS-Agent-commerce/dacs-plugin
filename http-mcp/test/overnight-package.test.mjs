@@ -8,6 +8,11 @@
 // The clean-install subtest needs the public npm registry (TLS verification
 // on); without it, it fails with a "precondition: npm registry …" message.
 //
+// DACS_SDK_ARCHIVE_DIR=<dir> supplies the SDK packages that are not published yet.
+// Each archive must match its sha512 in package-lock.json. A loopback registry
+// serves only the @kynesyslabs scope; every other package still comes from the
+// public registry. Without it, the SDK is installed from the public registry too.
+//
 // DACS_PACKAGE_RETAIN_DIR=<dir> keeps the exact tested tarball and its SHA-256
 // there; otherwise the tarball is removed with the task directory and only its
 // SHA-256 and npm integrity are reported (npm pack is reproducible, see below).
@@ -21,6 +26,7 @@ import { tmpdir } from 'node:os';
 import { delimiter, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
+import { pinnedArchives, startClosureRegistry } from '../scripts/candidate-archives.mjs';
 
 const PACKAGE_ROOT = realpathSync(fileURLToPath(new URL('..', import.meta.url)));
 const PACKAGE_NAME = '@dacs-agent-commerce/dacs-chatgpt-plugin';
@@ -284,12 +290,25 @@ test('the clean-install card message needs npm\'s whole output to be the one lis
     'npm error A complete log of this run can be found in: /home/tester/.npm/_logs/2026-11-16T00_00_00_000Z-debug-0.log',
   ].join('\n');
   assert.equal(onlyCardInstallCause(report), true);
+  assert.equal(onlyCardInstallCause(report.replace('0.1.0-alpha.0', '0.1.0-alpha.1')), false);
   assert.equal(onlyCardInstallCause(`npm error unrelated failure: response was invalid\n${report}`), false);
   assert.equal(onlyCardInstallCause(`${report}\nunrelated failure: response was invalid`), false);
   assert.equal(onlyCardInstallCause(`npm error code EINTEGRITY\n${report}`), false);
   assert.equal(onlyCardInstallCause(`${report}\nnpm error 404  '@kynesyslabs/dacs-client@0.1.0-alpha.0' is not in this registry.`), false);
   assert.equal(onlyCardInstallCause(report.replace('@kynesyslabs/dacs@', '@kynesyslabs/dacs-node@')), false);
   assert.equal(onlyCardInstallCause(''), false);
+});
+
+test('the SDK archives for the clean install must match their lockfile pins', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'dacs-ovsdk-'));
+  owned.push(dir);
+  const name = '@kynesyslabs/dacs';
+  const pinned = (bytes) => ({ packages: { [`node_modules/${name}`]: { version: '1.2.3', integrity: `sha512-${createHash('sha512').update(bytes).digest('base64')}` } } });
+  const read = (lock) => pinnedArchives({ archiveDir: dir, lock, names: [name] });
+  assert.throws(() => read({ packages: {} }), /has no sha512 pin in the lockfile/);
+  assert.throws(() => read(pinned('expected')), /archive missing: kynesyslabs-dacs-1\.2\.3\.tgz/);
+  writeFileSync(join(dir, 'kynesyslabs-dacs-1.2.3.tgz'), 'other');
+  assert.throws(() => read(pinned('expected')), /archive sha512 differs from its pin/);
 });
 
 function run(file, args, { cwd, env, timeout = 300_000 }) {
@@ -308,6 +327,22 @@ async function pack(work, env, label) {
   const [packed] = JSON.parse(await run(process.execPath, [npmCli('npm'), 'pack', '--ignore-scripts', '--json', '--pack-destination', dir], { cwd: PACKAGE_ROOT, env }));
   const bytes = readFileSync(join(dir, packed.filename));
   return { path: join(dir, packed.filename), filename: packed.filename, bytes, sha256: sha256(bytes), integrity: `sha512-${createHash('sha512').update(bytes).digest('base64')}`, npmIntegrity: packed.integrity };
+}
+// The SDK packages in the plugin's locked closure, by the registry scope they share.
+const SDK_SCOPE = '@kynesyslabs';
+const SDK_PACKAGES = ['dacs', 'dacs-client', 'dacs-node', 'demosdk'].map((name) => `${SDK_SCOPE}/${name}`);
+// Runs `install` with the SDK scope served from the pinned archives, then closes that registry and restores the empty config.
+async function withSdkArchives(archiveDir, env, install) {
+  const served = pinnedArchives({ archiveDir, lock: json('package-lock.json'), names: SDK_PACKAGES });
+  const registry = await startClosureRegistry(served);
+  try {
+    writeFileSync(env.npm_config_userconfig, `${SDK_SCOPE}:registry=${registry.url}\n`);
+    await install();
+  } finally {
+    writeFileSync(env.npm_config_userconfig, '');
+    await registry.close();
+  }
+  return served.map(({ entry }) => entry);
 }
 function freePort() {
   return new Promise((resolve) => {
@@ -391,14 +426,23 @@ test('source -> reproducible npm tarball -> clean install -> documented `npx dac
   const project = join(work, 'project');
   mkdirSync(project);
   writeFileSync(join(project, 'package.json'), `${JSON.stringify({ name: 'dacs-tester', version: '1.0.0', private: true }, null, 2)}\n`);
-  await run(process.execPath, [npmCli('npm'), 'install', first.path, '--omit=optional', '--ignore-scripts', '--no-audit', '--no-fund', '--omit=dev'], { cwd: project, env }).catch((error) => {
+  const install = () => run(process.execPath, [npmCli('npm'), 'install', first.path, '--omit=optional', '--ignore-scripts', '--no-audit', '--no-fund', '--omit=dev'], { cwd: project, env }).catch((error) => {
     const stderr = error.cause?.message ?? error.message;
     t.diagnostic(stderr);
     assert.ok(!onlyCardInstallCause(stderr), 'Clean install failed: @kynesyslabs/dacs@0.1.0-alpha.0 is not in this registry');
     throw error;
   });
+  const archiveDir = process.env.DACS_SDK_ARCHIVE_DIR;
+  const sdkArchives = archiveDir ? await withSdkArchives(archiveDir, env, install) : (await install(), []);
+  t.diagnostic(archiveDir
+    ? 'SDK packages installed from the digest-checked archives; their public registry install is NOT proved by this run'
+    : 'SDK packages installed from the public registry');
   const lock = JSON.parse(readFileSync(join(project, 'package-lock.json'), 'utf8'));
   assert.equal(lock.packages?.[`node_modules/${PACKAGE_NAME}`]?.integrity, first.integrity, 'installed from exactly this tarball');
+  for (const { name, version, integrity } of sdkArchives) {
+    const installed = lock.packages[`node_modules/${name}`];
+    assert.deepEqual({ version: installed?.version, integrity: installed?.integrity }, { version, integrity }, `${name} is the pinned archive`);
+  }
   assert.ok(!existsSync(join(project, 'node_modules', 'playwright-core')), 'no dev dependency installed');
   const shim = join(project, 'node_modules', '.bin', 'dacs-chatgpt-plugin');
   assert.ok(existsSync(shim) && (statSync(shim).mode & 0o111) !== 0, 'npm created an executable dacs-chatgpt-plugin bin shim');
