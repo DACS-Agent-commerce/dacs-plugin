@@ -172,7 +172,8 @@ test('portal render with both on: the identity panel stays in the Seller row and
   const source = readFileSync(new URL('../public/portal/portal.js', import.meta.url), 'utf8');
   const slice = (from, to) => { const start = source.indexOf(from), end = source.indexOf(to, start); assert.ok(start >= 0 && end > start, from); return source.slice(start, end); };
   const dom = reportDocument();
-  const context = vm.createContext({ Node: ReportNode, document: dom.document, showcaseReportView: true, renderShowcaseProgress, sellerNamePanel, sellerIdentityPanel,
+  // ENDED: the statuses that remove a saved approval, none here.
+  const context = vm.createContext({ Node: ReportNode, document: dom.document, showcaseReportView: true, renderShowcaseProgress, sellerNamePanel, sellerIdentityPanel, ENDED: new Set(),
     simulatedProfile: false, sim: (s) => s, simLabel: (s) => s, simulatedBanner: () => null, compact: (...nodes) => nodes.filter(Boolean),
     flow: (...nodes) => dom.app.replaceChildren(...nodes), modeText: (s) => s ?? 'TEST mode', action: () => new ReportNode('button'), recheckAction: () => new ReportNode('button') });
   vm.runInContext(`${slice('const el = (tag', 'const log = (')}${slice('const details = (', '// ---------------- wallet provider')}${slice('const LAYER_TEXT = {', 'async function purchaseFlow(')}${PURCHASED_REPORT_SCRIPT}${slice('  let lastSellerIdentity;', '  async function pay(view)')}`, context);

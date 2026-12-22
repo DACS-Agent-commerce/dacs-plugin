@@ -541,7 +541,7 @@ Files: 830 (verbatim 477, edited 239, changed here 23, added 91).
 | `http-mcp/test/helpers/overnight-ui-browser.mjs` | `ea22e972f014b51adac4b358692952e397ca4a73` | verbatim |
 | `http-mcp/test/helpers/party-vet-fixture.mjs` | `7734d2e4d975a99a9bd05b9d5c9cb1202e060409` | verbatim |
 | `http-mcp/test/helpers/portal-auto-dom.mjs` | `f7711a43162e316b145aa9de78850fab53462484` | verbatim |
-| `http-mcp/test/helpers/portal-auto-harness.mjs` | `b32e6f4c480abc756371a6598cad153efd89c7eb` | changed here after a verbatim import: supplies the browser's shared storage and the payment notes module, and can run the default page entry and a chosen payment network; then changed here: supplies the browser's lock manager; then changed here: supplies complete terms, the saved approval, the approval text and the matching payment |
+| `http-mcp/test/helpers/portal-auto-harness.mjs` | `1d8b5fe35e95b724b401552f1e0429018e017a28` | changed here after a verbatim import: supplies the browser's shared storage and the payment notes module, and can run the default page entry and a chosen payment network; then changed here: supplies the browser's lock manager; then changed here: supplies complete terms, the saved approval, the approval text and the matching payment |
 | `http-mcp/test/helpers/public-sr2-projection-flow.mjs` | `808721834f1b1bc10178322f7f9c1ec2ef51cba8` | verbatim |
 | `http-mcp/test/helpers/publication-base-surface.mjs` | `b6e9d85e3cc610fb14eaadeadc2152dfc9afb00f` | verbatim |
 | `http-mcp/test/helpers/purchased-report-dom.mjs` | `4d3ed905bcb93e2c82e33a669c1008de7aa99c73` | verbatim |
@@ -628,10 +628,10 @@ Files: 830 (verbatim 477, edited 239, changed here 23, added 91).
 | `http-mcp/test/overnight-ui.test.mjs` | `ee29f12c9ed915c4a6822ce67af93a507cbe9660` | edited: public wording: internal process and layout references reworded
 | `http-mcp/test/package-paths.test.mjs` | `7072517013e0e5643653f37c49625551f018fa9a` | edited: sample list shortened with the exclusion pattern |
 | `http-mcp/test/portal-auto-advance-hooks.test.mjs` | `eb12d446006f356849bbc27cc77e82a69cd25635` | edited: comments and test names: internal review and process references removed; no behaviour change |
-| `http-mcp/test/portal-auto-advance.test.mjs` | `ce059d69dbb276abb326bc0523a6621c90f8c9af` | edited: comments and test names: internal review and process references removed; no behaviour change; then changed here: the payment rows use the matching payment and the approval text; cases for the comparison with the approved purchase |
+| `http-mcp/test/portal-auto-advance.test.mjs` | `0760f6ea881e49c86b8bd1b0391e81727a4180b4` | edited: comments and test names: internal review and process references removed; no behaviour change; then changed here: the payment rows use the matching payment and the approval text; cases for the comparison with the approved purchase |
 | `http-mcp/test/portal-auto-assets.test.mjs` | `be7b12ce7f3d76c44e5bf6bf5481c71963c8db95` | edited: comments and test names: internal review and process references removed; no behaviour change |
 | `http-mcp/test/portal-auto-create-reload.test.mjs` | `717d660fa15e289ac7344463557b3a3d6f9db867` | verbatim |
-| `http-mcp/test/portal-delivery-evidence-label.test.mjs` | `03d5e968aeded0dd3727fc7a4f636218c6fd5e99` | edited: comments and test names: internal review and process references removed; no behaviour change |
+| `http-mcp/test/portal-delivery-evidence-label.test.mjs` | `0488bb34bfcfabc5b0a66e588901a6676745271f` | edited: comments and test names: internal review and process references removed; no behaviour change; then changed here: supplies the statuses that remove a saved approval |
 | `http-mcp/test/portal-seller-session-delegation.test.mjs` | `c6fac8465fa420880661236808c00e7b8239fd4d` | verbatim |
 | `http-mcp/test/portal-source-binding.test.mjs` | `2f4c26c02659182573d30fe6b0b494b55a8052c7` | verbatim |
 | `http-mcp/test/portal-states.test.mjs` | `5adf022620bac8cb22b0051269045feffaa36116` | verbatim |
@@ -650,7 +650,7 @@ Files: 830 (verbatim 477, edited 239, changed here 23, added 91).
 | `http-mcp/test/run-test-files.test.mjs` | `88cbcf0071f6b98aeca2b1b555d22ed8f83d5a00` | verbatim |
 | `http-mcp/test/seller-http-failure-cause.test.mjs` | `0fc5307e17bed8255862ac379fa1e7355982480e` | edited: comments and test names: internal review and process references removed; no behaviour change |
 | `http-mcp/test/seller-identities-integration.test.mjs` | `32f9623cf450814a63ef5365303a563026783904` | edited: comments and test names: internal review and process references removed; no behaviour change |
-| `http-mcp/test/seller-identities.test.mjs` | `6b238bf07d060456501035d6dcfe7636e8f8dbb2` | edited: comments and test names: internal review and process references removed; no behaviour change; then changed here: the sliced page render is given an empty set of payment notes |
+| `http-mcp/test/seller-identities.test.mjs` | `6ccde00559a57d98f0dfd5f5bfebf8cb9650a655` | edited: comments and test names: internal review and process references removed; no behaviour change; then changed here: the sliced page render is given an empty set of payment notes; then changed here: supplies the statuses that remove a saved approval |
 | `http-mcp/test/seller-native-delivery-lock-fence.test.mjs` | `3c074074e5ab114c84db297b4e47062373d21c04` | verbatim |
 | `http-mcp/test/seller-payment-recovery-repair-prefixed.test.mjs` | `82530e0672b577dfe3fbd082aa27e8a526a16a41` | verbatim |
 | `http-mcp/test/seller-policy-delivery-evidence.test.mjs` | `80af6437abec94e51a02bbcf0bde9c1b9f258d14` | edited: fixture key literals passed through idem() so they are not credential-shaped; comments: internal references removed |
@@ -677,7 +677,7 @@ Files: 830 (verbatim 477, edited 239, changed here 23, added 91).
 | `http-mcp/test/showcase-receipt-config.test.mjs` | `027c9dce0615af772abc25cab8d62948acf8fff3` | verbatim |
 | `http-mcp/test/showcase-report-commit-on-signature.test.mjs` | `4d0eaa2c84b3e24a52d886e3f27e2a36c91192f9` | edited: comments and test names: internal review and process references removed; no behaviour change |
 | `http-mcp/test/showcase-report-main-switches.test.mjs` | `0311a0e6e8a00865082a3f4f4ac8aa8797dd8e29` | edited: public origin example replaced by a reserved example host; its origin-preflight test rejects any placeholder origin, and the file fails at load here because the code it tests is not carried |
-| `http-mcp/test/showcase-report-seller-identities.test.mjs` | `c07d672d1d69028ea1dbe7fb75f55b02f6092f19` | edited: comments and test names: internal review and process references removed; no behaviour change |
+| `http-mcp/test/showcase-report-seller-identities.test.mjs` | `1c4ac5fa01439f54a06c8b4543886cf6638321ee` | edited: comments and test names: internal review and process references removed; no behaviour change; then changed here: supplies the statuses that remove a saved approval |
 | `http-mcp/test/showcase-report-settlement.test.mjs` | `fdf68c3813090c5c2b8d9f8d1aea7859cfb058b9` | edited: comments and test names: internal review and process references removed; no behaviour change |
 | `http-mcp/test/showcase-safety.test.mjs` | `33592ba9db541a08c7da0b6ab3886e11aba9ba44` | verbatim |
 | `http-mcp/test/showcase-walkthrough.test.mjs` | `f256ca7de7f9cf0bb8b843d1262e8ec8c53b3cdb` | verbatim |

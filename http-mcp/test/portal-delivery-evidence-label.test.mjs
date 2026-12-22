@@ -78,7 +78,8 @@ function purchaseRenderer(enabled) {
   const end = source.indexOf('  async function pay(view)', start);
   const code = source.slice(start, end);
   // lastSellerIdentity: the seller identity panel's memory, declared just above the render slice (no identity in these views).
-  const context = vm.createContext({ Node: ReportNode, document: dom.document, showcaseReportView: enabled, renderShowcaseProgress, lastSellerIdentity: undefined,
+  // ENDED: the statuses that remove a saved approval, none here.
+  const context = vm.createContext({ Node: ReportNode, document: dom.document, showcaseReportView: enabled, renderShowcaseProgress, lastSellerIdentity: undefined, ENDED: new Set(),
     simulatedProfile: false, sim: (s) => s, simLabel: (s) => s, simulatedBanner: () => null,
     compact: (...nodes) => nodes.filter(Boolean), termsRows: () => [], flow: (...nodes) => dom.app.replaceChildren(...nodes),
     modeText: (s) => s ?? 'TEST mode', action: () => new ReportNode('button'), recheckAction: () => new ReportNode('button') });

@@ -54,7 +54,7 @@ export function portalHarness(initial,answer,{storage=tabStorage(),shared=tabSto
   const terms={buyer:{wallet:'0x'+'1'.repeat(64)},listing:{listingId:'TEST',version:1,contentHash:'x'},seller:{claim:'TEST-seller',payee:'0x'+'7'.repeat(64)},price:{amount:'1',amountOs:'1000000000'},
     domain:domain.mode==='simulated-fixture'?{chainIdentity:null,...domain}:domain,network:domain.network,rail:'demos-native:DEM',...(protocol?{protocol}:{}),approvalExpiresAt:Date.now()+100000};
   const termsHash='TEST-terms-hash',approved={id:'TEST',terms,termsHash,address:terms.buyer.wallet};
-  if(approval&&['approved','payment_handoff'].includes(initial.status))saveApproval({storage:shared,...approved});
+  if(approval&&['approved','payment_handoff'].includes(initial?.status))saveApproval({storage:shared,...approved});
   const layers={transfer:'not-observed',dacsPurchase:'not-evidenced',service:'not-delivered',completedCopies:'not-exchanged',humanAcceptance:'not-recorded'};
   const enrich=view=>({...view,terms,termsHash,evidence:{...view.evidence,...(view.status==='settled_verified'?{receipt:{txHash:'TEST-hash',verifiedAt:Date.now()}}:{}),...(view.evidence?.protocol?{protocol:{layers,...view.evidence.protocol}}:{})}});
   enrich.payment=options=>matchingPayment(terms,terms.buyer.wallet,options);
