@@ -156,7 +156,7 @@ test('protected tools return an OAuth challenge with mcp/www_authenticate when a
   assert.match(challenge, /resource_metadata="http:\/\/127\.0\.0\.1:\d+\/\.well-known\/oauth-protected-resource\/mcp"/);
   assert.match(challenge, /error="invalid_token"/);
   assert.match(challenge, /error_description="/);
-  const purchase = await client.callTool({ name: 'prepare_purchase', arguments: { listingId: 'weather-report', version: 1, seller: seller.claim, idempotencyKey: 'anon-attempt-1' } });
+  const purchase = await client.callTool({ name: 'prepare_purchase', arguments: { listingId: 'weather-report', version: 1, seller: seller.claim, idempotencyKey: 'anon-attempt-1', protocol: 'dacs-sr2-wallet-agreement' } });
   assert.equal(purchase.isError, true);
   assert.match(purchase._meta['mcp/www_authenticate'][0], /scope="dacs.purchases.write"/);
   await client.close();
