@@ -122,7 +122,7 @@ test('tarball receipt: npm-reported integrity/shasum and entry count equal the e
   t.diagnostic(JSON.stringify({ tarball: located.tgz, from: located.source, sha256: state.tgzSha256, integrity: packed.integrity, entries: entries.size, bundled: packed.bundled }));
 });
 
-test('source-bound inventory: every non-dependency entry is this checkout byte-for-byte, the set equals the files allowlist, nothing private ships', { skip }, () => {
+test('source-bound inventory: every non-dependency entry is this checkout byte-for-byte, the set equals the files allowlist, no forbidden path ships', { skip }, () => {
   const { entries, packed } = state;
   assert.ok(entries, 'receipt test must pass first');
   // Control for the comparison itself: one altered byte is reported, nothing else.

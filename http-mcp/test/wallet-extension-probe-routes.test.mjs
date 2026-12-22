@@ -31,7 +31,8 @@ const legacy = {
   // code (view.refusal.message) in place of the fixed text.
   // The pinned testnet transport, payment checks and relay access replace the two broker branches.
   // Embedded payments carry the purchase operation ID to the wallet.
-  'portal.js': '912e5ffb8a68d2e53ed273721f183b0c634b0cc43a3cdd44caf548528db17ba9',
+  // An approval signature comes back as the signature and the submitted answer only.
+  'portal.js': 'c5ba4bc103d0c7e5cb4bdaed12dbac77306f181aa7d700bdc2e213c81150063b',
   'portal.css': '89a42fa639c0cdd45a5fdd51ec33a4a9fcb218f2017e8528615c263687d3cb49',
 };
 
