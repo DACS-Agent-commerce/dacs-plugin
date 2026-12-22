@@ -606,9 +606,17 @@ test('record keeps results, tells the file summary from the closing one, and ref
   assert.equal(named.failures.length, 5, 'a status is judged when the file ends, not recorded as a failure');
 });
 
+// A sample entry for a clean install that failed because one SDK release was missing. The shipped list no longer holds one.
+const cleanInstallEntry = {
+  file: 'test/overnight-package.test.mjs', test: 'source -> reproducible npm tarball -> clean install',
+  expect: 'Clean install failed: @kynesyslabs/dacs@0.1.0-alpha.0 is not in this registry',
+  card: 'P42aa', issue: 'DACS-Agent-commerce/dacs-plugin#326', reason: 'The pinned SDK package is unavailable in the public registry.',
+};
+const cleanInstallExpected = () => new Map([[JSON.stringify([cleanInstallEntry.file, cleanInstallEntry.test]), cleanInstallEntry]]);
+
 test('the clean install exception does not excuse a different SDK release', () => {
-  const expected = readExpected(join(root, 'test/expected-until-card.json'));
-  const { file, test: title } = [...expected.values()].find(entry => entry.issue === 'DACS-Agent-commerce/dacs-plugin#326');
+  const expected = cleanInstallExpected();
+  const { file, test: title } = cleanInstallEntry;
   const error = 'Clean install failed: @kynesyslabs/dacs@0.1.0-alpha.1 is not in this registry';
   const result = judge(file, { failures: [{ test: title, error }], passing: [], seen: [title], exit: 1 }, new Map(), expected);
   assert.deepEqual(result.newFailures, [title]);
@@ -865,8 +873,8 @@ test('a listed cause on the first line never hides an unrelated failure on the s
 });
 
 test('each card-owned startup message leaves an appended unrelated failure new', () => {
-  const expected = readExpected(join(root, 'test/expected-until-card.json'));
-  for (const file of ['test/overnight-package.test.mjs']) {
+  const expected = cleanInstallExpected();
+  for (const file of [cleanInstallEntry.file]) {
     const { test: name, expect } = [...expected.values()].find((entry) => entry.file === file);
     for (const field of ['error', 'cause']) {
       const check = (message) => judge(file, { failures: [{ test: name, [field]: message }], passing: [], seen: [name], exit: 1 }, new Map(), expected, root);
