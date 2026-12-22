@@ -480,7 +480,7 @@ for (const kind of ['pay', 'create']) {
     });
   }
 
-  test(`${kind}: a failed save before the broadcast keeps the refusal and sends nothing`, async (t) => {
+  test(`${kind}: a failed save before the broadcast sends no broadcast, and is a refusal only until the confirm request went out`, async (t) => {
     for (const [stage, state] of [['signed', 'held'], ['confirm-started', 'withheld'], ['confirm-acknowledged', 'unknown'], ['broadcast-started', 'unknown']]) {
       const w = await wallet(t, kind);
       w.indexedDB.abortAt(rows => rows[0]?.kind === stage, Error('the disk is full'));
@@ -530,17 +530,18 @@ test('a node refusal after the send is an unknown outcome, also after a reload',
 });
 
 test('the wallet refuses a changed binding, stale nonce or changed fee before asking the SDK to sign', async (t) => {
-  for (const kind of ['create', 'pay']) for (const change of ['binding', 'nonce', 'fee']) {
+  // The bind runs after consent, in the pass; these change between it and the signature lease.
+  const rebound = { binding: { endpoint: 'https://other.invalid/' }, connection: { connectionId: 'other' } };
+  for (const kind of ['create', 'pay']) for (const change of ['binding', 'connection', 'nonce', 'fee']) {
     const w = await wallet(t, kind);
     w.onConsent = () => {
       if (change === 'nonce') w.nonce = 1;
       if (change === 'fee') w.fee.rpcFee++;
-      // The bind now runs after consent, in the pass; the binding changes between it and the signature lease.
-      if (change === 'binding') w.phase = (phase) => phase === 'bind' ? undefined : { binding: { ...w.observe(), endpoint: 'https://other.invalid/' }, leaseId: 'lease' };
+      if (rebound[change]) w.phase = (phase) => phase === 'bind' ? undefined : { binding: { ...w.observe(), ...rebound[change] }, leaseId: 'lease' };
     };
-    assert.equal((await w.send()).success, false);
+    assert.equal((await w.send()).success, false, `${kind} ${change}`);
     assert.equal(w.prompts.length, 1);
-    assert.equal(w.events.includes('sign'), false);
+    assert.equal(w.events.includes('sign'), false, `${kind} ${change}`);
     assert.deepEqual(w.rows(), []);
     w.restore();
   }

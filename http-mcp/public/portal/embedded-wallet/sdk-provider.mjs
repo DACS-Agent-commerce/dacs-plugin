@@ -1449,7 +1449,7 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
         body: JSON.stringify({ ...body, address }), credentials: 'same-origin', redirect: 'error' }, pin, clock);
       stillCurrent(started);
       if (!httpOk || v.error) throw sourceRefusal(v.error ?? 'network_binding_required', 'fresh source network binding is unavailable');
-      if (pin && body.phase !== 'release' && !sameBinding(pin.check(v.binding), { ...expected, connectionId: v.binding.connectionId })) {
+      if (pin && body.phase !== 'release' && !sameBinding(pin.check(v.binding), { ...expected, connectionId: (binding ?? v.binding).connectionId })) {
         throw new EmbeddedWalletError('network_binding_required', 'The Agreement binding changed.');
       }
       return v;};
