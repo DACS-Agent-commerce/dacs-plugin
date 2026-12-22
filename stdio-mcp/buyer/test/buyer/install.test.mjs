@@ -54,7 +54,7 @@ test('both manifests, both lock files and the checker config pin core, client an
   assert.throws(() => checkPins(manifest, lock, pinnedPackages), assert.AssertionError);
 });
 
-test('the packed buyer holds every module in src and nothing else, and a packed consumer can import the guards, activation and fee modules', t => {
+test('the packed buyer lists the guards, activation and fee modules with every earlier file, and a packed consumer can import them', t => {
   const dir = mkdtempSync(join(tmpdir(), 'packed-buyer-'));
   t.after(() => rmSync(dir, {recursive: true, force: true}));
   const pack = (...args) => JSON.parse(execFileSync('npm', ['pack', '--json', '--ignore-scripts', '--offline', ...args],

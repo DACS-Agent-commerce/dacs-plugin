@@ -238,7 +238,7 @@ test('workflow: the Node legs are exact versions, and the first is the floor in 
   assert.equal(`>=${NODE_VERSIONS[0]}`, pkg.engines.node);
 });
 
-test('workflow: checkout, restore or pack the pinned SDK on Node 22.22.2, restore the matrix runtime, validate the candidate, seed the cache, install, typecheck, test and build in order, and nothing else', { skip }, () => {
+test('workflow: checkout, pack the pinned SDK on Node 22, restore the matrix runtime, validate the candidate, seed the cache, install, typecheck, test and build in order, and nothing else', { skip }, () => {
   CHECKS.steps(real());
 });
 
