@@ -52,7 +52,7 @@ Two small pieces are adapted from other sources.
   - docs and configuration: `http-mcp/README.md` (its "Provenance" section), `http-mcp/docs/CHATGPT-DEVELOPER-MODE.md`, `DEPLOYMENT-CHECKLIST.md`, `OFFLINE-TESTER.md`, `OVERNIGHT-CORE.md`, `OVERNIGHT-UI.md` and `TESTER-DASHBOARD.md` (all under `http-mcp/docs/`), and `http-mcp/.env.example` (the directory origin setting).
 - The `validateListingArtifact` wiring is adapted from an earlier demo, which was our own code.
 
-Files: 765 (verbatim 485, edited 215, changed here 18, added 47).
+Files: 788 (verbatim 482, edited 228, changed here 18, added 60).
 
 | Path | Blob | Disposition |
 | --- | --- | --- |
@@ -745,6 +745,31 @@ Files: 765 (verbatim 485, edited 215, changed here 18, added 47).
 | `stdio-mcp/alignment/ALIGNMENT_CARD.md` | `fda9c38e1db10ce3e02dc8473ca8de44fc57b22f` | verbatim |
 | `stdio-mcp/alignment/index.d.mts` | `82ba8f6db732f3b1e051cdf33a9dd647112559b0` | verbatim |
 | `stdio-mcp/alignment/index.mjs` | `42de6adf6c8191b508ba55176c15ece2b5e18e9a` | verbatim |
+| `stdio-mcp/buyer/.nvmrc` | `de889f8c2e71ed4bdfc48f042e6265f8f67f6356` | edited: from the contributed buyer source (SHA-256 `95a87ee2410c09fcf21915573826d87db2bfc4ff19b1e9c42f3b1f3bf7c3cdcb`); Node 22.23.3, the version the stdio workflow runs |
+| `stdio-mcp/buyer/package.json` | `141ede8c5235a99b177df90b95d9da00d3e26f75` | edited: from the contributed buyer source (SHA-256 `25625470debb59551bec62bf8efcdbb7b72bcb1b46281630edeb90ab0c3b0d23`); the core SDK by exact registry version instead of a vendored `file:` archive; no server start script and no server dependencies yet; the core's Node range |
+| `stdio-mcp/buyer/package-lock.json` | `3e80ecdae9ec4d537144027490bb40e9d410fc6c` | added: generated from the core candidate's registry record and sha512 and its dependency records; replaces the contributed lock (SHA-256 `dc56f1455588c9caff03dd507c822bca7a37247c416efe67be27863432628824`) |
+| `stdio-mcp/buyer/src/admission.mjs` | `c9768f539fe16e0ddd0650274c855c2840d7e11e` | edited: ported from the earlier buyer runtime (source SHA-256 `4cf82b9355d0d2ae1261a62ab58bd2fbc801499e35940180a924bbf2b8f11f23`). Reword comments, require an injected fetch, enforce canonical HTTPS, bound streaming reads, retain reader errors and check the saved connection at both effect fences. |
+| `stdio-mcp/buyer/src/directory.mjs` | `5a0953acd70dc62df53981d35a41ff72bab5add1` | edited: combine the buyer projections with bounded Directory reads, required HTTPS origins, coded errors and duplicate evidence |
+| `stdio-mcp/buyer/src/journal.mjs` | `42369b69ea25b6d9903e847cb9c8adf94df1752c` | edited: from the contributed buyer source (SHA-256 `43c31e599cfd66667a21f183a75569b8ac57f2e12c44d476373833e34cd5a414`), compared with its later revision (SHA-256 `a094165bc41c43691fb8253ac99cc7010879221bfbe4e761093acc82d0dc1039`); one constructor from the keystore path; asynchronous calls; updates under the wallet lock with a nested-update refusal; a strict key schema instead of a secret-name list, with an entry of only `payment` and `agreementAnchor` until the full record table is approved; one active holder for an outcome that may have left the process; retryable durable writes and an uncertain-commit state; a store with the three engine calls |
+| `stdio-mcp/buyer/src/listing-evidence.mjs` | `fcd2658c61f9e385683f1c77d93f2cd505a52bd2` | added: check the Directory Listing anchor kind and project contract problems, catalog observations and bounded error details |
+| `stdio-mcp/buyer/src/listing.mjs` | `1e41afe0fb411b6e38a74ef7a83de0e9e8ccd6ee` | edited: check Directory problems and anchor kinds before reads, retain every observation and report bounded Directory causes |
+| `stdio-mcp/buyer/test/buyer/admission.test.mjs` | `7b1a7ce52b8c365e33a55a8d59e1fe70d0506b93` | edited: ported from the earlier buyer runtime (source SHA-256 `2fafe48ec6a20e88f0be2c86e06e270c6d745e03c036e6ff02aad9da500b854e`). Use reserved hosts, deterministic clocks and a configured live endpoint. Compare the SDK record and check fetch injection, reader limits, causes, repeat reads and saved bindings at both fences. |
+| `stdio-mcp/buyer/test/buyer/directory.test.mjs` | `2129ad32f9660ffda227348aecc5e11466c75eea` | edited: integrate offline client and transport tests with the buyer projection tests and check response limits and duplicate handling |
+| `stdio-mcp/buyer/test/buyer/fixtures/directory-duplicates.mjs` | `94bcca798274b88c6b05e91107929939c1f30d77` | added: matching Directory rows in both orders for contract and observation checks |
+| `stdio-mcp/buyer/test/buyer/fixtures/directory-rows.mjs` | `9df03f6470350d31fe887c3adeadc5130e80ea54` | added: new Directory row builders based on the stdio Directory test fixtures |
+| `stdio-mcp/buyer/test/buyer/fixtures/indexed-row.json` | `0dd852f2a0573f85fb8b0c22c5d3d306060af207` | added: unmodified Listing summary from the Community Directory indexer at 12811dce using a signed test Listing and local reads |
+| `stdio-mcp/buyer/test/buyer/fixtures/indexed-row.md` | `fd89033f05f26b0f8ae2ed3544968978a8d31ceb` | added: source revision, hashes and offline reproduction command for the Directory Listing fixture |
+| `stdio-mcp/buyer/test/buyer/fixtures/listing.mjs` | `f7ce0ef37255932425a8b02461429712486dacba` | edited: move shared deterministic Listing fixtures, vectors and reader setup from listing.test.mjs |
+| `stdio-mcp/buyer/test/buyer/install.test.mjs` | `bd38d9408debd4bc44f33fb8b418d3ff0cc51d38` | added: checks the buyer manifest, lock, checker pin and scripts against the approved core candidate |
+| `stdio-mcp/buyer/test/buyer/journal.test.mjs` | `5eaccbc0b81e8ac108aa3ff96f7f22ae463a41b5` | edited: from the contributed buyer source (SHA-256 `c1edd424d2bc26b9ed23f1fbc2d4b84af84c7eafe0be526b942f39529bc89480`), compared with its later revision (SHA-256 `65acb83779b367906f80b616372c86443275401d5a9443730c57fa2cc138f83a`); follows the journal's changes and adds fault, lock, schema and holder tests |
+| `stdio-mcp/buyer/test/buyer/listing-evidence.test.mjs` | `3302aadf39c2dec618e183b559043a4090edf8d8` | added: check the Directory indexer anchor, contract marks, ordered observations and error filtering |
+| `stdio-mcp/buyer/test/buyer/listing-coverage.test.mjs` | `73c4b15b06ba8547f6b63d1d35d7f41e8bb5f424` | added: check deferred Listing titles and keep test modules out of source, build output and the package |
+| `stdio-mcp/buyer/test/buyer/listing-owed.json` | `e1612ae9ee1c785b5fc18abc6ab724e8859e3631` | added: name each deferred Listing case with its missing module and owning card |
+| `stdio-mcp/buyer/test/buyer/listing-reader-hook.mjs` | `c25137b3f0a90757b5b902c685987f0031a71b61` | added: resolve the Listing reader’s protocol import only while loading it in the reader test |
+| `stdio-mcp/buyer/test/buyer/listing-reader.test.mjs` | `08b08df320b9d2ae8b461b8895a5642e73461824` | edited: separate the offline reader cases from listing.test.mjs, retaining the assertions for Standard vectors, anchor checks, duplicates and failure causes |
+| `stdio-mcp/buyer/test/buyer/owed/listing.test.mjs` | `cfdfd79b0dc7a39c9cd648263f383f3415bd21b1` | edited: retain the Listing cases requiring real protocol answers, tools, server or purchase engine and expose their titles for comparison |
+| `stdio-mcp/buyer/test/buyer/protocol-stand-in.mjs` | `f3b28bd10a6e064d6749b6bdbce30c7a863e4eff` | added: supply the price limit and a positive support answer for offline Listing reader tests |
+| `stdio-mcp/buyer/test/installed/install-archive.test.mjs` | `95dd68dde18a4c0cff8ae5be52f26b1651c75292` | added: compares an installed core with the approved archive and its `./wire` export |
 | `stdio-mcp/commands/demos-attest.md` | `02bdbc279d52aaac7171e83bb508dacfc3e3227b` | verbatim |
 | `stdio-mcp/commands/demos-balance.md` | `826440407f8fc34e3838fcc56fd98abd217a70a4` | verbatim |
 | `stdio-mcp/commands/demos-buy.md` | `88ae81ae7d279a3ba2c1b4634b4e75648cc09d74` | verbatim |
@@ -790,6 +815,7 @@ Files: 765 (verbatim 485, edited 215, changed here 18, added 47).
 | `stdio-mcp/test/unit/alignment.test.ts` | `f62adb8006b99354890e944d356b2a5cbd98b742` | edited: comments and test names: internal review and process references removed; no behaviour change |
 | `stdio-mcp/test/unit/confirmation.test.ts` | `3596e7646f5cc20a7cd08d3c98b43ce3a5d71d0b` | edited: comments and test names: internal review and process references removed; no behaviour change |
 | `stdio-mcp/test/unit/dacs.test.ts` | `f715e0f401dae8394945cfcc0aeef516aa46d25f` | edited: comments and test names: internal review and process references removed; no behaviour change; then changed here: a test added for ordinary, wrong-message and small-order keys on a domain signature |
+| `stdio-mcp/test/unit/directory.test.ts` | `bf9a2096f5d6f36108cf078536d87c053af0ed82` | edited: use the Directory storage-program kind for Listing and revocation marker test anchors |
 | `stdio-mcp/test/unit/guard.test.ts` | `21da5541cc58f8fce07313f3c4b821d411134a33` | edited: comments and test names: internal review and process references removed; no behaviour change |
 | `stdio-mcp/test/unit/keyless-http.test.ts` | `9574b7eaceef3f45a1f00da924317a4532234dbf` | verbatim |
 | `stdio-mcp/test/unit/keystore-and-reads.test.ts` | `d8e40a28f796868c2cd55a0b34f4eb8cb60f67d2` | verbatim |
