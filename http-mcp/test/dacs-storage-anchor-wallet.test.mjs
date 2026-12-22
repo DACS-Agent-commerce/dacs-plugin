@@ -279,12 +279,13 @@ test('CREATE outside the testnet pin: a height that does not fix the unit is ref
 });
 
 test('CREATE outside the testnet pin: a signed height below the activation height is refused though the SDK read no height', async t => {
-  const w = await setup(t, { DemosCtor: class extends Demos { async _signingReferenceBlock() { return 4; } } });
-  w.chain.faults.activationHeight = 5;
-  failed(await send(w, w.request()), 'payload_mismatch');
-  assert.deepEqual([w.chain.record.confirms, w.chain.record.broadcastAttempts], [[], []]);
-  w.chain.faults.activationHeight = 4;
-  assert.equal((await send(w, w.request())).success, true);
+  for (const [activationHeight, allowed] of [[5, false], [4, true]]) {
+    const w = await setup(t, { DemosCtor: class extends Demos { async _signingReferenceBlock() { return 4; } } });
+    w.chain.faults.activationHeight = activationHeight;
+    const result = await send(w, w.request());
+    if (allowed) assert.equal(result.success, true, JSON.stringify(result.error)); else failed(result, 'payload_mismatch');
+    assert.deepEqual([w.chain.record.confirms.length, w.chain.record.broadcastAttempts.length], Array(2).fill(Number(allowed)));
+  }
 });
 
 // Capture what actually left the signer. The provider can map more than one
