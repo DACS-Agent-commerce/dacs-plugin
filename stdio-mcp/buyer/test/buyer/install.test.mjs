@@ -1,7 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
-import {mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync} from 'node:fs';
+import {mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
@@ -54,7 +54,7 @@ test('both manifests, both lock files and the checker config pin core, client an
   assert.throws(() => checkPins(manifest, lock, pinnedPackages), assert.AssertionError);
 });
 
-test('the packed buyer lists the guards, activation and fee modules with every earlier file, and a packed consumer can import them', t => {
+function packedBuyer(t) {
   const dir = mkdtempSync(join(tmpdir(), 'packed-buyer-'));
   t.after(() => rmSync(dir, {recursive: true, force: true}));
   const pack = (...args) => JSON.parse(execFileSync('npm', ['pack', '--json', '--ignore-scripts', '--offline', ...args],
@@ -65,11 +65,41 @@ test('the packed buyer lists the guards, activation and fee modules with every e
   assert.deepEqual(readJson('../../package.json').files.toSorted(), files);
   assert.deepEqual(pack('--dry-run').files.map(entry => entry.path).sort(), ['package.json', ...files]);
   const {filename} = pack('--pack-destination', dir);
-  execFileSync('tar', ['-xzf', filename], {cwd: dir, timeout: 30_000});
-  symlinkSync(join(buyer, 'node_modules'), join(dir, 'node_modules'), 'dir');
-  execFileSync(process.execPath, ['--input-type=module', '-e', `
-    import './package/src/activation.mjs';
-    import './package/src/guards.mjs';
-    import './package/src/fees.mjs';
-  `], {cwd: dir, timeout: 30_000});
+  const modules = join(dir, 'node_modules'), dest = join(modules, readJson('../../package.json').name);
+  mkdirSync(dest, {recursive: true});
+  execFileSync('tar', ['-xzf', filename, '--strip-components=1', '-C', dest], {cwd: dir, timeout: 30_000});
+  symlinkSync(join(buyer, 'node_modules'), join(dest, 'node_modules'), 'dir');
+  return source => execFileSync(process.execPath, ['--input-type=module', '-e', source], {cwd: dir, timeout: 30_000});
+}
+
+test('the packed buyer lists the guards, activation and fee modules with every earlier file, and a packed consumer can import them', t => {
+  packedBuyer(t)(`
+    import 'dacs-stdio-offline-buyer/src/activation.mjs';
+    import 'dacs-stdio-offline-buyer/src/guards.mjs';
+    import 'dacs-stdio-offline-buyer/src/fees.mjs';
+  `);
+});
+
+test("The packed buyer reserves both canonical stage keys without the parent package", t => {
+  packedBuyer(t)(`
+    import assert from 'node:assert/strict';
+    import {writeFileSync} from 'node:fs';
+    import {createPurchaseJournal} from 'dacs-stdio-offline-buyer/src/journal.mjs';
+    import {createReservationLane} from 'dacs-stdio-offline-buyer/src/reservation-lane.mjs';
+    writeFileSync('wallet', 'fixture');
+    const journal = createPurchaseJournal({keystorePath: 'wallet'});
+    await journal.open();
+    const records = [];
+    const ledger = {keyedAll: () => records, keyed: key => records.find(r => r.key === key), check() {},
+      reserveKeyed(key, parts) {
+        const [purchaseId, stage] = JSON.parse(key);
+        const row = {key, parts, purchaseId, stage, revision: 0, moves: [], settlements: []};
+        records.push(row);
+        return row;
+      }};
+    const lane = createReservationLane({ledger, journal, clock: () => new Date(0)});
+    const purchaseId = 'purchase';
+    await journal.withLock(o => lane.reserveForPurchase(o, {purchaseId, priceOs: 1n, storageReserveOs: 2n}));
+    assert.deepEqual(records.map(r => r.key), ['anchor', 'payment'].map(stage => JSON.stringify([purchaseId, stage])));
+  `);
 });
