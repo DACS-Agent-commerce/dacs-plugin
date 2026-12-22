@@ -155,7 +155,7 @@ for (const wireForm of [null, 'string', 'URL', 'Request']) test(`devnet, switch 
   assert.equal(signedRequests.length, OPERATOR_AUTH_TOTAL);
   const dialog = x.w.dialogs.find((d) => d.method === 'approvePurchaseIntent').message.split('\n');
   assert.ok(dialog.includes(operatorAuthLine(x.w.address)), 'the dialog lists them');
-  assert.match(operatorAuthLine(x.w.address), new RegExp(`makes ${signedRequests.length} operator RPC auth signatures`));
+  assert.match(operatorAuthLine(x.w.address), new RegExp(`operator RPC auth signatures: 5 on testnet-tp1 and ${signedRequests.length} on other profiles`));
   assert.ok(x.events.some((e) => e.to === 'node' && e.what === 'getNetworkInfo'), 'node reads were seen too, with no signature');
   assert.equal(x.h.chain.wire.record.accepted.length, 1, 'written once');
 });

@@ -177,7 +177,7 @@ test('the dialog lists the operator RPC auth signatures with the Agreement recor
   // start-intent-create-fence checks against the real CREATE on the wire.
   assert.equal(OPERATOR_AUTH_TOTAL, 4);
   assert.deepEqual({ ...OPERATOR_AUTH_SIGNATURES }, { source: 2, confirmTx: 1, broadcastTx: 1 });
-  assert.equal(lines[create + 1], `   With the Agreement record the wallet also makes 4 operator RPC auth signatures: 2 for the source bind and signature requests, 1 when the node validates the record (confirmTx) and 1 when it broadcasts it (broadcastTx). Each signs only SHA-256 of "ed25519:${w.address}:<current time>": no transaction, no funds moved. If this start is replaced, locked or expires before the record is issued, the wallet stops: no more of these signatures and no new operator or node request, except freeing the source lease. A request already sent, including the SDK's automatic retries of it, cannot be recalled; its answer is discarded.`);
+  assert.equal(lines[create + 1], `   With the Agreement record the wallet also makes operator RPC auth signatures: 5 on testnet-tp1 and 4 on other profiles. They are 2 for the source bind and signature requests, 1 when the node validates the record (confirmTx), on testnet-tp1 1 for the claim of the exact confirmed hash before the broadcast, and 1 when it broadcasts it (broadcastTx). Each signs only SHA-256 of "ed25519:${w.address}:<current time>": no transaction, no funds moved. If this start is replaced, locked or expires before the record is issued, the wallet stops: no more of these signatures and no new operator or node request, except freeing the source lease. A request already sent, including the SDK's automatic retries of it, cannot be recalled; its answer is discarded.`);
   assert.match(text, /Before each purchase signature the wallet checks the exact bytes against these values; it builds the operator RPC auth messages itself\./);
   const fixture = await withListingHash(fixturePurchase({ address: w.address, now }));
   const fixtureIntent = await intentFor(fixture, 'rec_dddddddddddddddddddddd');
@@ -213,10 +213,10 @@ test('switch on, the hooked bridge builds the session from the gate\'s fenced SD
 test('switch on, each source phase of the session\'s Agreement CREATE asks the fenced SDK class first; the shipped file has no hook', () => {
   const served = applyIntentHooks(PUBLIC).get('embedded-wallet/sdk-provider.mjs').body.toString('utf8');
   const shipped = readFileSync(new URL('../public/portal/embedded-wallet/sdk-provider.mjs', import.meta.url), 'utf8');
-  const hook = '    const sourcePhase=async(body)=>{demos.holdSourcePhase?.(body.phase);try{const auth=';
+  const hook = '    const sourcePhase=async(body)=>{demos.holdSourcePhase?.(body.phase,{tp1});try{const auth=';
   assert.equal(served.split(hook).length, 2, 'once, before the auth headers and the request');
   assert.equal(served, INTENT_HOOKS.filter((h) => h.asset === 'embedded-wallet/sdk-provider.mjs').reduce((text, h) => text.replace(h.anchor, h.replacement), shipped), 'only the declared switch-on hooks change the session module');
-  assert.match(served, /return v;\}finally\{demos\.holdSourcePhase\?\.\(body.phase\);\}\};/);
+  assert.match(served, /return v;\}finally\{demos\.holdSourcePhase\?\.\(body\.phase,\{tp1,finish:true\}\);\}\};/);
   assert.match(served, /export const INTENT_SOURCE_PHASE_FENCE = true;/);
   assert.doesNotMatch(shipped, /holdSourcePhase/);
 });
