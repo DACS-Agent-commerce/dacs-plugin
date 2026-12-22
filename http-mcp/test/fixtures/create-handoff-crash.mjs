@@ -1,11 +1,11 @@
 import { deliveryWorld, installedBridge, recordWalletCalls } from '../helpers/create-delivery-world.mjs';
-import { openHeldTransport } from '../helpers/relay-world.mjs';
+import { bridgeReads, openHeldTransport } from '../helpers/relay-world.mjs';
 import { openDurableWalletJournal } from '@kynesyslabs/dacs-client/wallet/durable-journal';
 
 const { path, journalPath, wallet, input } = JSON.parse(process.argv[2]);
 const world = deliveryWorld({ path, seed: false, wallet: { address: wallet } });
 const calls = recordWalletCalls(world.delivery);
-const held = await openHeldTransport();
+const held = await openHeldTransport({ readNode: bridgeReads });
 const journal = openDurableWalletJournal({ path: journalPath, mode: 'create' });
 const put = journal.put.bind(journal);
 journal.put = async (key, record) => {

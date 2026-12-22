@@ -64,9 +64,9 @@ jobs:
           mkdir -p "$sdk_source" "$archive_dir"
           git -C "$sdk_source" init -q
           # Full history: the ancestry check below cannot be answered by a shallow clone.
-          git -C "$sdk_source" fetch https://github.com/DACS-Agent-commerce/dacs-sdk.git 698f5cb93ec78bf2b4f000f200699fe9fea5fceb
+          git -C "$sdk_source" fetch https://github.com/DACS-Agent-commerce/dacs-sdk.git 59dcff3a20fa2846f8ec4ee961910b01509106df
           git -C "$sdk_source" checkout -q --detach FETCH_HEAD
-          test "$(git -C "$sdk_source" rev-parse HEAD)" = "698f5cb93ec78bf2b4f000f200699fe9fea5fceb"
+          test "$(git -C "$sdk_source" rev-parse HEAD)" = "59dcff3a20fa2846f8ec4ee961910b01509106df"
           # The lockfile names the same SDK source commit as this checkout.
           test "$(node -p "require('./package-lock.json').dacsSdkSourceCommit")" = "$(git -C "$sdk_source" rev-parse HEAD)"
           # The pinned source carries the held transport facade's relay authorization option.
@@ -133,6 +133,13 @@ jobs:
           test "$(id -g pwuser)" = 1001
           command -v setpriv
           chown -R 1001:1001 "$GITHUB_WORKSPACE" "$HOME"
+          # The test user may read the checked SDK archives but not change them.
+          chmod -R a+rX,go-w "$RUNNER_TEMP/http-mcp-sdk-candidate"
+          setpriv --reuid=1001 --regid=1001 --clear-groups bash -c '
+            cd "$RUNNER_TEMP/http-mcp-sdk-candidate"
+            for file in *.tgz; do test -r "$file" && test ! -w "$file" || exit 1; done
+            test ! -w .
+          '
       - name: Run tests as pwuser
         run: |
           setpriv --reuid=1001 --regid=1001 --clear-groups bash -c '
@@ -144,6 +151,8 @@ jobs:
             } | tee -a test-results.runner.txt >> "$GITHUB_STEP_SUMMARY"
             # Browser downloads go to a directory pwuser owns, outside /tmp (test/helpers/overnight-acceptance-browser.mjs).
             export DACS_TEST_DOWNLOAD_PARENT="$HOME/dacs-test-downloads"
+            # The clean-install test takes the unpublished SDK from these archives, checked against the lockfile.
+            export DACS_SDK_ARCHIVE_DIR="$RUNNER_TEMP/http-mcp-sdk-candidate"
             exec npm run test:ci
           '
       - name: Upload per-file results
@@ -154,5 +163,6 @@ jobs:
           path: |
             http-mcp/test-results.runner.txt
             http-mcp/test-results.jsonl
+            http-mcp/test-events.jsonl
             http-mcp/test-results.jsonl.failures/*.tap
           if-no-files-found: warn

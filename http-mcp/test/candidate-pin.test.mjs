@@ -78,12 +78,12 @@ function sourcePinProblems(lockfile, workflow) {
 test('the plugin lock and CI use the reviewed SDK source and matching archive versions', async (t) => {
   const workflow = readFileSync(join(REPO_ROOT, '.github', 'workflows', 'http-mcp-tests.yml'), 'utf8');
   assert.deepEqual(sourcePinProblems(lock, workflow), []);
-  assert.equal(lock.dacsSdkSourceCommit, '698f5cb93ec78bf2b4f000f200699fe9fea5fceb');
+  assert.equal(lock.dacsSdkSourceCommit, '59dcff3a20fa2846f8ec4ee961910b01509106df');
   // Keep the reviewed archive bytes pinned even when no candidate directory is supplied.
   // CI checks out and installs with umask 022, then packs with umask 077.
   const archives = {
-    dacs: 'sha512-5dUG1VVyst2R+mimBXWZdOGu2N1aEX7KvWUz11Mj6PCn8G+QErxodhmWGlqnj3x+H/dhy8UAyCYNRX4fsBy3pA==',
-    'dacs-client': 'sha512-3iMN1L9Qn1CemMkj9y46UaASKk6dztXS3DxkWb7PwurnMVSRxMIllQ7ncK0sqynaapsm/mvXDC0vS99Oy7vsYQ==',
+    dacs: 'sha512-VBFJw5YuPrxDycdZAyoKwlCdKHYe0PN/X81CpLjnhMHZNbrO7MoFXTvrbIoFo3nwU5SJ4CcQSl6/CwSdCFEfsQ==',
+    'dacs-client': 'sha512-Bn1yafYuM5yymaxBWTRfgosIDlbOBAkbQGezmi03d2fPV3XLz53IzrPaPc775kSxrl+RaL/khYRQxAN1bu4z3Q==',
     'dacs-node': 'sha512-2qijm4dPlVP04Lq6b6mzkrifseQqEwvqKnW/n0R36HqQe/+7xqpAzbehiBE4YAfprBwcwIrcHw6o8Cez/5Trpg==',
   };
   for (const [name, expected] of Object.entries(archives)) {

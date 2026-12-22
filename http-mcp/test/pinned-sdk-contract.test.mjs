@@ -4,10 +4,23 @@
 // option, the Agreement challenge scope and the wallet bridge subpath.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync, realpathSync } from 'node:fs';
+import { readdirSync, mkdtempSync, rmSync, statSync, readFileSync, realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { TP1_APPROVED_IDENTITY_RECORD } from '@kynesyslabs/dacs/wire';
+import { bindTp1Profile, TP1_APPROVED_IDENTITY_RECORD } from '@kynesyslabs/dacs/wire';
+import { createRequire } from 'node:module';
+import { relative, dirname, join, isAbsolute } from 'node:path';
+import { tmpdir } from 'node:os';
+import { DatabaseSync } from 'node:sqlite';
 import * as client from '@kynesyslabs/dacs-client';
+import './helpers/lift-purchase-hold.mjs';
+
+// These cases look behind the purchase hold; purchase-hold.test.mjs covers the hold itself.
+const { loadConfig, ConfigError, SWITCHES } = await import('../src/config.mjs');
+const { createApp } = await import('../src/app.mjs');
+const { startHarness } = await import('./helpers/harness.mjs');
+const { linkedUser } = await import('./helpers/flows.mjs');
+const { loadedOn, prepareArgs, routedFetch, tp1Node } = await import('./helpers/switch-on-world.mjs');
+const { createRefusalObject, readActivationSeams } = await import('../src/sdk/activation-seams.mjs');
 
 const ROOT_URL = import.meta.resolve('@kynesyslabs/dacs-client');
 const PACKAGE_DIR = realpathSync(fileURLToPath(new URL('..', ROOT_URL)));
@@ -117,8 +130,8 @@ test('the pinned client exposes the wallet-free node RPC endpoint check', async 
 test('the pinned client\'s held transport facade takes the relay authorization option', async () => {
   const nodeWallet = await import('@kynesyslabs/dacs-client/node-wallet');
   assert.equal(typeof nodeWallet.createHeldTransportFacade, 'function');
-  const body = nodeWallet.createHeldTransportFacade.toString();
-  assert.match(body, /function createHeldTransportFacade\(/);
+  const body = installedText('wallet/held-transport-facade.mjs');
+  assert.match(body, /export function createHeldTransportFacade/);
   assert.match(body, /rpc\(body, headers, relayOptions\)/);
   assert.match(body, /relay_authorization_nested/);
   const { relayPassContext } = await import(installedFile('wallet/pass-context.mjs'));
@@ -145,4 +158,174 @@ test('the installed wallet bridge subpath resolves from the SDK archive and expo
   const bridge = await import('@kynesyslabs/dacs-client/purchase/wallet-bridge');
   assert.deepEqual(Object.keys(bridge), ['createPurchaseWalletBridge']);
   assert.equal(typeof bridge.createPurchaseWalletBridge, 'function');
+});
+
+test('each fixed SDK part refuses by its plain label when omitted', async (t) => {
+  const recorderNamespace = await import('@kynesyslabs/dacs-client/purchase/evidence-recorder');
+  const bridgeNamespace = await import('@kynesyslabs/dacs-client/purchase/wallet-bridge');
+  const options = { recorderNamespace, bridgeNamespace };
+  assert.deepEqual(readActivationSeams(client, options).missing, []);
+  for (const [part, name, root, namespaces] of [
+    ['fee ceiling', 'PAID_WRITE_FEE_CEILING_OS', {}, options],
+    ['evidence-recorder', 'createPurchaseEvidenceRecorder', client, { bridgeNamespace }],
+    ['wallet bridge', 'createPurchaseWalletBridge', client, { recorderNamespace, bridgeNamespace: null }],
+  ]) {
+    const { missing } = readActivationSeams(root, namespaces);
+    assert.deepEqual(missing, [{ part, name }]);
+    const refusal = createRefusalObject({ passive: ['status'], active: [], missing: missing[0] });
+    assert.throws(() => refusal.status(), { code: 'not_configured', message: `sdk_part_missing: ${part} ${name}` });
+  }
+
+  const dir = mkdtempSync(join(tmpdir(), 'purchase-parts-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const env = { DACS_PUBLIC_ORIGIN: 'https://plugin.example', DACS_OAUTH_COOKIE_KEYS: 'k'.repeat(32),
+    DACS_DATA_DIR: dir, DACS_SDK_PURCHASES: 'on', DACS_INTENT_APPROVAL: 'on', DACS_CHAIN_RPC_URL: 'https://node.chain.invalid', DACS_CHAIN_NETWORK: 'demos-testnet' };
+  const withoutCeiling = { ...client };
+  delete withoutCeiling.PAID_WRITE_FEE_CEILING_OS;
+  const feeError = { code: 'sdk_part_missing', message: 'sdk_part_missing: fee ceiling PAID_WRITE_FEE_CEILING_OS' };
+  assert.throws(() => loadConfig(env, { clientNamespace: withoutCeiling, recorderNamespace }), feeError);
+  for (const value of ['0', '18 DEM', 18, null, '-1', '01', '1.5', 18000000000, '', '18e9', ' 18', '18 ', undefined, {}, true]) {
+    const clientNamespace = { ...client, PAID_WRITE_FEE_CEILING_OS: value };
+    assert.throws(() => loadConfig(env, { clientNamespace, recorderNamespace }), feeError);
+    assert.throws(() => loadConfig(env, { clientNamespace }), feeError, 'the fee check comes first');
+  }
+  for (const recorder of [null, {}, { createPurchaseEvidenceRecorder: true }]) {
+    assert.throws(() => loadConfig(env, { recorderNamespace: recorder }),
+      { code: 'sdk_part_missing', message: 'sdk_part_missing: evidence-recorder createPurchaseEvidenceRecorder' });
+  }
+  const config = loadConfig(env, { recorderNamespace });
+  for (const [purchaseClientNamespace, walletBridgeNamespace] of [
+    [client, null], [client, {}], [client, { createPurchaseWalletBridge: true }], [{ ...client, ...bridgeNamespace }, {}],
+  ]) {
+    await assert.rejects(createApp({ config, recorderNamespace, purchaseClientNamespace, walletBridgeNamespace }),
+      error => error instanceof ConfigError && error.code === 'wallet_bridge_unavailable' && error.message.includes('createPurchaseWalletBridge'));
+    assert.deepEqual(readdirSync(dir), [], 'no database file');
+  }
+});
+
+async function handoffWorld(t, fee) {
+  const identity = TP1_APPROVED_IDENTITY_RECORD.chainIdentity;
+  const local = { endpoint: 'https://rpc.example.invalid/', transportAuthority: 'vector-authority', connectionId: 'vector-conn-1' };
+  const reads = { authority: 0, fee: 0, domain: 0, nonce: 0, balance: 0, verify: 0, effects: 0 };
+  const binding = await bindTp1Profile({ record: TP1_APPROVED_IDENTITY_RECORD, local, readAuthority: async scope => {
+    reads.authority++;
+    return { local: { ...scope.local }, chainIdentity: identity, provenance: 'TEST-authority-1', sessionId: scope.sessionId, participants: [] };
+  } });
+  const db = new DatabaseSync(':memory:');
+  t.after(() => db.close());
+  db.exec('PRAGMA foreign_keys=ON');
+  db.exec(client.PURCHASE_STATE_SCHEMA);
+  const now = Date.now, buyer = '0x' + '1'.repeat(64), payee = '0x' + '2'.repeat(64);
+  const origin = 'https://portal.example.invalid', purpose = 'TEST-approve';
+  const store = client.createSqlitePurchaseStore();
+  const accounts = client.createLocalPurchaseAccount({ db, store, wallet: buyer, now });
+  const ops = client.createPurchaseOperations({ db, store, now, handoffSecret: 'TEST-'.repeat(8), handoffTtlMs: 86400000 });
+  const coordinates = client.createCoordinateStore({ db, now });
+  const challenges = client.createPurchaseChallenges({ db, store, now, origin, purpose, ttlMs: 300000 });
+  const { accountId } = accounts;
+  const seller = { claim: 'did:demos:agent:' + payee.slice(2), payee }, price = { amount: '19', amountOs: '19000000000' };
+  const listing = { listingId: 'TEST-listing', version: 1, contentHash: 'a'.repeat(64) };
+  const network = 'testnet', rail = 'demos-native:DEM', domain = { network, rail, mode: 'public-chain-read', chainIdentity: identity };
+  const terms = { buyer: { accountId, wallet: buyer }, seller, price, listing, network, rail, domain };
+  const { operation, handoffToken } = ops.createIdempotent({ accountId, kind: 'purchase', idempotencyKey: 'TEST-fee', request: {}, status: 'approved',
+    terms, termsHash: 'b'.repeat(64), state: { protocol: {} }, expiresAt: new Date(now() + 3600000).toISOString() });
+  const trap = () => { reads.effects++; assert.fail('unexpected external effect'); };
+  const fetchTrap = t.mock.method(globalThis, 'fetch', trap);
+  const chain = { network, pinnedIdentity: identity, signTransaction: trap, confirmTx: trap, broadcastTx: trap, broadcastTransaction: trap,
+    async getTransactionFees() { reads.fee++; return fee; },
+    async networkIdentity() { reads.domain++; return { identity, mode: domain.mode }; },
+    async getAddressBalance(address) { reads.balance++; assert.equal(address, buyer); return 100000000000n; },
+    async getAddressNonce(address) { reads.nonce++; assert.equal(address, buyer); return 6; } };
+  const verifier = { async verify(input) {
+    reads.verify++;
+    assert.deepEqual(input, { listingId: listing.listingId, version: 1, seller: seller.claim, purchaseId: operation.id, fresh: true });
+    return { transactable: true, contentHash: listing.contentHash, price, payee, checks: [], evidence: { chainMode: domain.mode } };
+  } };
+  const service = client.createPurchaseService({ db, store, ops, accounts, coordinates, challenges, now, admission: { binding, currentLocal: () => ({ ...local }) },
+    stopped: syncStop, chain, verifier, protocol: null, config: { demAmountEncoding: 'os-string', publicOrigin: origin },
+    purposes: { APPROVE_PURCHASE: purpose }, feeCeilingOs: client.PAID_WRITE_FEE_CEILING_OS });
+  const snapshot = () => ['accounts', 'challenges', 'operations', 'operation_events', 'approvals', 'write_coordinates', 'wallet_nonce_consumptions']
+    .map(table => db.prepare(`SELECT * FROM ${table} ORDER BY rowid`).all());
+  const status = () => ops.get(accountId, operation.id).status, saved = () => coordinates.get(operation.id);
+  assert.equal(status(), 'approved');
+  assert.equal(saved(), null);
+  assert.equal(client.PAID_WRITE_FEE_CEILING_OS, '18000000000');
+  reads.authority = 0;
+  return { restore: () => fetchTrap.mock.restore(), reads, buyer, payee, status, saved, snapshot, admitted: service.actionsAdmitted,
+    handoff: () => service.prepareHandoff({ operationId: operation.id, token: handoffToken }) };
+}
+
+test('the final admitted pin exposes one 18 DEM fee ceiling to both purchase factories', async t => {
+  const entry = createRequire(import.meta.url).resolve('@kynesyslabs/dacs-client');
+  const file = realpathSync(join(dirname(entry), 'dacs/purchase-admission-state.mjs'));
+  const path = relative(realpathSync(new URL('../node_modules/@kynesyslabs/dacs-client', import.meta.url)), file);
+  assert.ok(!path.startsWith('..') && !isAbsolute(path) && statSync(file).isFile());
+  assert.deepEqual(readFileSync(file, 'utf8').split('\n').filter(line => line.includes('PURCHASE_ADMISSION')),
+    ["export const PURCHASE_ADMISSION = 'testnet-tp1';"]);
+  const built = [];
+  const purchaseClientNamespace = { ...client };
+  for (const name of ['createPurchaseService', 'createProtocolPurchases']) {
+    purchaseClientNamespace[name] = options => { built.push([name, options]); return client[name](options); };
+  }
+  const recorderNamespace = await import('@kynesyslabs/dacs-client/purchase/evidence-recorder');
+  const h = await startHarness({ configure: loadedOn(), fetchImpl: routedFetch(tp1Node()), appOptions: { purchaseClientNamespace, recorderNamespace } });
+  t.after(() => h.close());
+  await assert.rejects(h.app.services.purchases.prepare(prepareArgs(h, await linkedUser(h))), { code: 'dacs_protocol_unavailable' });
+  assert.deepEqual(built.map(([name]) => name).sort(), ['createProtocolPurchases', 'createPurchaseService']);
+  for (const [, options] of built) {
+    assert.equal(options.feeCeilingOs, client.PAID_WRITE_FEE_CEILING_OS);
+    assert.equal(options.stopped, built[0][1].stopped);
+    assert.equal(options.stopped(), false);
+    assert.equal(options.chain, h.app.services.chain);
+    assert.equal(typeof options.chain.getTransactionFees, 'function');
+  }
+  assert.equal((await handoffWorld(t, 18000000000n)).admitted, true);
+});
+
+test('a paid write whose item price is over 18 DEM passes the fee guard and a network fee over 18 DEM refuses before any effect', async t => {
+  await t.test('through the installed public purchase factory a paid write at exactly the fee ceiling passes the fee guard, and one OS over it, or a whole fee above it with the network part within it, is refused with write-fee-cap', async t => {
+    for (const fee of [18000000000n, 18000000001n, 20000000000n]) {
+      const w = await handoffWorld(t, fee);
+      assert.equal(w.admitted, true);
+      const before = w.snapshot();
+      const allowed = Number(fee === 18000000000n);
+      if (allowed) {
+        const result = await w.handoff();
+        assert.equal(result.expectedNonce, 7);
+        assert.equal(result.payload.signature, null);
+        assert.partialDeepStrictEqual(result.payload.content, { from: w.buyer, to: w.payee, amount: '19000000000', nonce: 7 });
+        assert.equal(result.operation.status, 'payment_handoff');
+        assert.equal(w.status(), 'payment_handoff');
+        assert.deepEqual(w.snapshot()[3].slice(before[3].length).map(row => row.type), ['payment_handoff']);
+        assert.partialDeepStrictEqual(w.saved(), { payload: result.payload, kind: 'dem-transfer', target: w.payee, amountOs: '19000000000', nonceFence: 6, expectedNonce: 7 });
+      } else {
+        await assert.rejects(w.handoff(), e => e instanceof client.OperationError && e.code === 'write-fee-cap' && e.cause === undefined);
+        assert.deepEqual(w.snapshot(), before);
+        assert.equal(w.status(), 'approved');
+        assert.equal(w.saved(), null);
+      }
+      w.restore();
+      assert.deepEqual(w.reads, { authority: 1, fee: 1, domain: allowed, nonce: allowed, balance: 0, verify: allowed, effects: 0 });
+    }
+  });
+});
+
+test('the admitted pin keeps the paid path unmounted with the shipped switch off', async t => {
+  const setting = SWITCHES.find(s => s.env === 'DACS_SDK_PURCHASES');
+  assert.deepEqual([setting.default, setting.deployValue], ['off', 'off']);
+  const calls = [];
+  const trap = () => { calls.push('purchase'); assert.fail('unexpected SDK effect'); };
+  const h = await startHarness({ appOptions: { purchaseClientNamespace: { ...client, createPurchaseService: trap, createProtocolPurchases: trap } } });
+  t.after(() => h.close());
+  assert.equal(h.config.sdkPurchases, 'off');
+  assert.equal(h.app.services.switchOn, null);
+  const challenge = await fetch(h.origin + '/portal/api/purchase/missing/agreement-create/challenge', { method: 'POST' });
+  assert.equal(challenge.status, 404);
+  await assert.rejects(h.app.services.purchases.prepare({}), { code: 'sdk_purchases_off' });
+  for (const extra of ['confirmTx', 'broadcastTx']) {
+    const reply = await fetch(h.origin + client.DEVNET_NATIVE_RPC_PATH, { method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ method: 'execute', params: [{ extra, data: {} }] }) });
+    assert.equal(reply.status, 404);
+  }
+  assert.deepEqual(calls, []);
 });

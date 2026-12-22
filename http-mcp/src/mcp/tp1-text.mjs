@@ -30,7 +30,7 @@ const labels = Object.entries(REGISTER_LABELS).map(([id, label]) => `${id}: ${la
 
 /** The first line is also the guidance for interpreting get_purchase_status. */
 export const TP1_INSTRUCTION_LINES = Object.freeze([
-  `TP-1 testnet only. The seller writes both Vet records as orchestrator (G3: ${G3_VET_LABEL}). ` +
+  `TP-1 testnet only. G3: ${G3_VET_LABEL} ` +
     `Use these register labels to interpret results. They do not say which stages a purchase has reached.\n${labels}`,
   'search_agents and get_listing are public discovery tools and directory results are hints. Only get_listing verifies a listing through chain readback and the DACS reader.',
   'When purchases are enabled, prepare_purchase binds fixed-price DEM terms on Demos testnet. The user opens the approval link and approves each signature and Agreement CREATE in their wallet. Never approve on their behalf.',

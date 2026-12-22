@@ -3,22 +3,52 @@
 // is a scripted double on an .invalid origin.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { OperationError } from '@kynesyslabs/dacs-client';
 import { createReadOnlyListingVerifier } from '@kynesyslabs/dacs-client/listing/read-only';
-import { createPortalRouter } from '../src/portal/routes.mjs';
-import { createAgreementCreateRouter } from '../src/portal/agreement-create-routes.mjs';
-import { FIXTURE_PROFILE } from '../public/portal-intent/intent.mjs';
 import { canonicalize } from '@kynesyslabs/dacs';
-import { createEphemeralWallet } from './fixtures/wallet.mjs';
-import { fixtureListing, fixtureLocator, summaryFor } from './fixtures/listings.mjs';
-import { linkedUser, tool } from './helpers/flows.mjs';
-import { databaseRows } from './helpers/database-rows.mjs';
-import { NODE_ORIGIN, accountOf, postJson, switchOnHarness } from './helpers/switch-on-world.mjs';
+import './helpers/lift-purchase-hold.mjs';
 
-/** Puts `listing` on the chain fixture under `seller` and in the directory, as published. */
+// These cases look behind the purchase hold; purchase-hold.test.mjs covers the hold itself.
+const { createPortalRouter } = await import('../src/portal/routes.mjs');
+const { createAgreementCreateRouter } = await import('../src/portal/agreement-create-routes.mjs');
+const { FIXTURE_PROFILE } = await import('../public/portal-intent/intent.mjs');
+const { createEphemeralWallet } = await import('./fixtures/wallet.mjs');
+const { fixtureListing, fixtureLocator, summaryFor } = await import('./fixtures/listings.mjs');
+const { linkedUser, tool } = await import('./helpers/flows.mjs');
+const { databaseRows } = await import('./helpers/database-rows.mjs');
+const { AGREEMENT_PROFILE, NODE_ORIGIN, accountOf, capturedClient, clientAction, openClientService, postJson, switchOnHarness, tp1Node } = await import('./helpers/switch-on-world.mjs');
+
+const BUYER_NONCE = 7;
+const AGREEMENT_MODE = 'dacs-sr2-wallet-agreement';
+
+/** The scripted node, which also answers the buyer's nonce. Listings are read from its `programs`. */
+function readingNode() {
+  const node = tp1Node();
+  const answer = node.fetch;
+  node.fetch = async (input, init) => {
+    if (!init?.body || JSON.parse(init.body).params?.[0]?.message !== 'getAddressNonce') return answer(input, init);
+    node.reads.push('getAddressNonce');
+    return Response.json({ result: 200, response: BUYER_NONCE });
+  };
+  return node;
+}
+
+function rethrowUnconfiguredPrepare(error) {
+  if (error instanceof OperationError && error.code === 'dacs_protocol_unavailable' &&
+      error.message === 'DACS protocol purchases are not configured on this server; nothing was prepared' &&
+      error.cause === undefined && error.details === undefined) {
+    throw new Error('dacs_protocol_unavailable at prepare from @kynesyslabs/dacs-client@0.1.0-alpha.1', { cause: error });
+  }
+  throw error;
+}
+
+/** Puts `listing` on the chain fixture and the node under `seller` and in the directory, as published. */
 function publish(h, node, seller, listing) {
   const locator = fixtureLocator(`${seller.address}:${listing.listingId}:${listing.listingVersion}`);
+  h.chain.seedStorage(locator, { data: listing, owner: seller.address });
   node.programs.set(locator, { data: listing, owner: seller.address });
   h.directory.add(summaryFor(listing, locator), listing);
+  return locator;
 }
 
 // The installed display verifier checks the signed bytes independently. Its
@@ -47,19 +77,44 @@ const HOSTILE = {
 
 test('with the switch on, a purchase whose pinned Listing is unsigned, signed by another key, or changed after signing (price raised with the old signature kept) is refused by the server before any Start response or signed request', async (t) => {
   const origins = [];
-  const { h, node } = await switchOnHarness(t, { origins, env: { DACS_INTENT_APPROVAL: 'on' } });
+  const { services, purchaseClientNamespace } = capturedClient();
+  const { h, node } = await switchOnHarness(t, { node: readingNode(), origins, env: { DACS_INTENT_APPROVAL: 'on' }, appOptions: { purchaseClientNamespace } });
   const user = await linkedUser(h);
+  // Without a wallet context the server refuses an Agreement purchase before it reads the Listing, so the Listing check
+  // is asked of the client service the server composed.
+  const service = await openClientService(h, user, services);
   const seller = createEphemeralWallet();
+  assert.equal(await h.app.services.chain.getAddressNonce(user.wallet.address), BUYER_NONCE);
   for (const [label, build] of Object.entries(HOSTILE)) {
     const listing = build(seller);
-    publish(h, node, seller, listing);
+    const locator = publish(h, node, seller, listing);
     const rows = databaseRows(h.app.db);
     await assert.rejects(display(h, node, seller, listing.listingId), { code: 'listing_read_unavailable', reason: 'listing_standard_invalid' }, label);
-    const prepared = await tool(h, user, 'prepare_purchase', { listingId: listing.listingId, version: 1, seller: seller.claim, idempotencyKey: `hostile-${listing.listingId}` });
-    assert.equal(prepared.error, 'listing_not_transactable', `${label}: refused`);
+    const refused = await service.prepare({ accountId: accountOf(h, user), listingId: listing.listingId, version: 1, seller: seller.claim, idempotencyKey: `hostile-${listing.listingId}` })
+      .then(() => assert.fail(`${label}: prepared`), (error) => error);
+    assert.equal(refused.code, 'listing_not_transactable', label);
+    assert.ok(node.reads.includes(`storage-program ${locator}`), label);
+    const { checks } = refused.details;
+    assert.ok(checks.some(check => check.name === 'chain-readback-equals-directory-detail' && check.ok), label);
+    assert.deepEqual(checks.filter(check => !check.ok).map(check => check.name), ['standard-reader-verified'], label);
     assert.equal(databaseRows(h.app.db), rows, `${label}: no purchase, so no Start can be issued`);
   }
   assert.deepEqual(origins.filter((origin) => ![NODE_ORIGIN, h.chain.url, h.directory.url].includes(origin)), [], 'no request left for a seller');
+});
+
+test('with the switch on, the Start response for a verified Listing carries exactly the verified bytes', async (t) => {
+  const { h, node } = await switchOnHarness(t, { node: readingNode(), env: { DACS_INTENT_APPROVAL: 'on' } });
+  const user = await linkedUser(h);
+  const seller = createEphemeralWallet();
+  const listing = fixtureListing(seller, { listingId: 'verified' });
+  publish(h, node, seller, listing);
+  const { operation, approvalUrl } = await clientAction(() => h.app.services.purchases.prepare({ accountId: accountOf(h, user), listingId: 'verified', version: 1,
+    seller: seller.claim, idempotencyKey: 'verified-start', protocol: 'dacs-sr2-wallet-agreement' }).catch(rethrowUnconfiguredPrepare));
+  const token = new URL(approvalUrl).hash.slice(1);
+  const response = await fetch(`${h.origin}/portal/api/purchase/${operation.id}/intent/start`, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ token, address: user.wallet.address }) });
+  assert.equal(response.status, 200);
+  assert.equal(canonicalize((await response.json()).start.listing), canonicalize(listing));
 });
 
 test('the real service refuses an indeterminate DEM rail, and the Start route returns exactly the display-verified Listing of a purchase the test supplies', async (t) => {
@@ -75,8 +130,10 @@ test('the real service refuses an indeterminate DEM rail, and the Start route re
       portalEvidence: () => ({}),
     },
   }) };
-  const { h, node } = await switchOnHarness(t, { env: { DACS_INTENT_APPROVAL: 'on' }, appOptions: { routerFactories } });
+  const { services, purchaseClientNamespace } = capturedClient();
+  const { h, node } = await switchOnHarness(t, { node: readingNode(), env: { DACS_INTENT_APPROVAL: 'on' }, appOptions: { routerFactories, purchaseClientNamespace } });
   const user = await linkedUser(h);
+  const service = await openClientService(h, user, services);
   const seller = createEphemeralWallet();
   const listing = fixtureListing(seller, { listingId: 'verified' });
   publish(h, node, seller, listing);
@@ -84,7 +141,7 @@ test('the real service refuses an indeterminate DEM rail, and the Start route re
   assert.equal(verified.disposition, 'verified');
   const accountId = accountOf(h, user);
   const rows = databaseRows(h.app.db);
-  await assert.rejects(h.app.services.purchases.prepare({ accountId, listingId: 'verified', version: 1,
+  await assert.rejects(service.prepare({ accountId, listingId: 'verified', version: 1,
     seller: seller.claim, idempotencyKey: 'verified-start' }), error => {
     assert.equal(error.code, 'listing_not_transactable');
     assert.equal(error.details.disposition, 'indeterminate');
@@ -108,35 +165,38 @@ test('the real service refuses an indeterminate DEM rail, and the Start route re
 test('an otherwise transactable result cannot create or replay an unusable approval while P19 is absent', async t => {
   const seller = createEphemeralWallet();
   const listingVerifierFactory = () => ({ verify: async args => ({ ...args, seller: seller.claim, transactable: true }) });
-  const { h } = await switchOnHarness(t, { appOptions: { listingVerifierFactory } });
+  const { services, purchaseClientNamespace } = capturedClient();
+  const { h } = await switchOnHarness(t, { appOptions: { listingVerifierFactory, purchaseClientNamespace } });
   const user = await linkedUser(h);
+  const service = await openClientService(h, user, services);
   const rows = databaseRows(h.app.db);
   for (let attempt = 0; attempt < 2; attempt++) {
-    await assert.rejects(h.app.services.purchases.prepare({ accountId: accountOf(h, user), listingId: 'verified', version: 1,
+    await assert.rejects(service.prepare({ accountId: accountOf(h, user), listingId: 'verified', version: 1,
       seller: seller.claim, idempotencyKey: 'verified-retry' }), { code: 'not_configured', message: 'sdk_part_missing: P19' });
     assert.equal(databaseRows(h.app.db), rows);
   }
-  const reply = await tool(h, user, 'prepare_purchase', { listingId: 'verified', version: 1, seller: seller.claim, idempotencyKey: 'verified-retry' });
-  assert.equal(reply.error, 'not_configured');
+  // An Agreement purchase is refused for its missing wallet context before the Listing is read.
+  const reply = await tool(h, user, 'prepare_purchase', { listingId: 'verified', version: 1, seller: seller.claim, idempotencyKey: 'verified-retry', protocol: AGREEMENT_MODE });
+  assert.equal(reply.error, 'dacs_protocol_unavailable');
   assert.equal(databaseRows(h.app.db), rows);
   assert.equal(h.app.services.switchOn.listings.isRegistered(seller.claim), true);
 });
 
 test('prepare replays a retained purchase and its own link before verification, while MCP and Start still require P19', async t => {
-  const { h, node } = await switchOnHarness(t, { env: { DACS_INTENT_APPROVAL: 'on' } });
+  const { h, node } = await switchOnHarness(t, { node: readingNode(), env: { DACS_INTENT_APPROVAL: 'on' } });
   const user = await linkedUser(h), accountId = accountOf(h, user), wallet = user.wallet.address;
   const seller = createEphemeralWallet();
   const listing = fixtureListing(seller, { listingId: 'retained' });
   publish(h, node, seller, listing);
   const verified = await display(h, node, seller, listing.listingId);
   assert.equal(verified.disposition, 'verified');
-  const request = { listingId: listing.listingId, version: 1, seller: seller.claim };
+  const request = { listingId: listing.listingId, version: 1, seller: seller.claim, protocol: AGREEMENT_MODE };
   const idempotencyKey = 'retained-start', jobId = '2'.repeat(26);
   const { ops, purchases, switchOn } = h.app.services;
   const expiresAt = new Date(Date.now() + 60_000).toISOString();
   const { operation, handoffToken } = ops.createIdempotent({ accountId, kind: 'purchase', idempotencyKey,
     request: { ...request, wallet }, status: 'agreement_pending', expiresAt, termsHash: 'retained',
-    terms: { buyer: { accountId, wallet }, seller: { claim: seller.claim }, protocol: { jobId } },
+    terms: { buyer: { accountId, wallet }, seller: { claim: seller.claim }, protocol: { profile: AGREEMENT_PROFILE, jobId } },
     state: { protocol: { stage: 'identity', listing: verified.listing } } });
   h.app.db.prepare('UPDATE operations SET handoff_expires_at = ?, job_id = ? WHERE id = ?').run(expiresAt, jobId, operation.id);
   const rows = databaseRows(h.app.db);
@@ -160,4 +220,20 @@ test('prepare replays a retained purchase and its own link before verification, 
   assert.equal(answer.body.start, undefined);
   assert.equal(switchOn.listings.isRegistered(seller.claim), false);
   assert.equal(databaseRows(h.app.db), rows);
+});
+
+test("the client's refusal to prepare a DACS purchase it is not configured for is rethrown as one fixed line with the refusal as its cause, and every other failure is rethrown unchanged", () => {
+  const code = 'dacs_protocol_unavailable', message = 'DACS protocol purchases are not configured on this server; nothing was prepared';
+  const refusal = new OperationError(code, message);
+  assert.throws(() => rethrowUnconfiguredPrepare(refusal), error => error.cause === refusal &&
+    error.message === 'dacs_protocol_unavailable at prepare from @kynesyslabs/dacs-client@0.1.0-alpha.1');
+  for (const other of [
+    new OperationError(code, 'source-bound ' + message),
+    new OperationError(code, 'DACS protocol purchases are not configured on this server; nothing was signed or sent'),
+    new OperationError('different', message), new OperationError(code, message + ' again'),
+    new OperationError(code, message, {}), new OperationError(code, message, undefined, { cause: refusal }),
+    Object.assign(new Error(message), { code }), undefined,
+  ]) {
+    assert.throws(() => rethrowUnconfiguredPrepare(other), error => error === other);
+  }
 });

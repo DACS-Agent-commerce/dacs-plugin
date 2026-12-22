@@ -1,5 +1,4 @@
 import { tmpdir } from 'node:os';
-import { opsHealth } from '../src/ops/health.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
@@ -10,13 +9,17 @@ import { DatabaseSync } from 'node:sqlite';
 import { canonicalize } from '@kynesyslabs/dacs';
 import { openDurableWalletJournal } from '@kynesyslabs/dacs-client/wallet/durable-journal';
 import { createPurchaseEvidenceRecorder } from '@kynesyslabs/dacs-client/purchase/evidence-recorder';
-import { createLaneView, walletLane } from '../src/portal/agreement-create-lane.mjs';
-import { AGREEMENT_CREATE_JOURNAL_MAX_BYTES as maximum, AGREEMENT_CREATE_FINISH_HEADROOM_BYTES as headroom,
-  AGREEMENT_CREATE_JOURNAL_WRAPPER_BYTES as wrapper, AGREEMENT_CREATE_RESULT_MAX_BYTES as resultLimit } from '../public/portal/agreement-create-limits.mjs';
-import { party, signedAgreement, signingNode, issueCreate, seedNeverSigned, retireSpy, claimEvidence, evidenceApp, mountEvidence, largeAgreement, wideSignedEnvelope, finishedRecord } from './helpers/create-evidence-world.mjs';
-import { deliveryWorld, serveDelivery, SIGNED_HASH, signedHistory, hashOf, installedProtocol, installedBridge, recordWalletCalls } from './helpers/create-delivery-world.mjs';
-import { HOUR, openHeldTransport } from './helpers/relay-world.mjs';
-import { clientAction } from './helpers/switch-on-world.mjs';
+import './helpers/lift-purchase-hold.mjs';
+
+// These cases look behind the purchase hold; purchase-hold.test.mjs covers the hold itself.
+const { opsHealth } = await import('../src/ops/health.mjs');
+const { createLaneView, walletLane } = await import('../src/portal/agreement-create-lane.mjs');
+const { AGREEMENT_CREATE_JOURNAL_MAX_BYTES: maximum, AGREEMENT_CREATE_FINISH_HEADROOM_BYTES: headroom,
+  AGREEMENT_CREATE_JOURNAL_WRAPPER_BYTES: wrapper, AGREEMENT_CREATE_RESULT_MAX_BYTES: resultLimit } = await import('../public/portal/agreement-create-limits.mjs');
+const { party, signedAgreement, signingNode, issueCreate, seedNeverSigned, retireSpy, claimEvidence, evidenceApp, mountEvidence, largeAgreement, wideSignedEnvelope, finishedRecord } = await import('./helpers/create-evidence-world.mjs');
+const { rethrowProtocolUnavailable, deliveryWorld, serveDelivery, SIGNED_HASH, signedHistory, hashOf, installedProtocol, composedProtocol, installedBridge, recordWalletCalls } = await import('./helpers/create-delivery-world.mjs');
+const { HOUR, bridgeReads, openHeldTransport } = await import('./helpers/relay-world.mjs');
+const { clientAction } = await import('./helpers/switch-on-world.mjs');
 
 const bytes = value => Buffer.byteLength(canonicalize(value));
 const write = record => ({ op: 'put', lane: record.lane, record });
@@ -487,7 +490,7 @@ function readCreate(signed, url, call) {
 async function clientTransition(t, { report = false, lost = false, large = false, interrupt = false, issued = false } = {}) {
   let signed, bridge, input;
   const app = await evidenceApp(t), { h, ports } = app;
-  const held = await openHeldTransport({ readNode: (url, call) => readCreate(signed, url, call), feeCeilingOs: '1'.padEnd(30, '0'), clock: app.clock });
+  const held = await openHeldTransport({ readNode: (url, call) => readCreate(signed, url, call) ?? bridgeReads(url, call), feeCeilingOs: '1'.padEnd(30, '0'), clock: app.clock });
   t.after(() => held.close());
   const calls = recordWalletCalls(ports.delivery);
   const buyer = party('buyer');
@@ -515,7 +518,7 @@ async function clientTransition(t, { report = false, lost = false, large = false
       approved: { ...request, nonce: 1, transaction: answer.plan.unsignedTransaction } };
   } });
   const operation = () => h.app.services.ops.get('buyer', w.id);
-  const protocol = installedProtocol({ db: h.app.db, ops: h.app.services.ops, clock: app.clock }, held, ports.delivery.walletFactoryFor(w.id), w.journal());
+  const protocol = composedProtocol({ db: h.app.db, ops: h.app.services.ops, clock: app.clock }, held, ports.delivery.walletFactoryFor(w.id), w.journal());
   await assert.rejects(clientAction(() => protocol.submitAgreement(operation())), { code: 'dacs_protocol_unavailable' });
   const counts = () => [calls.length, h.app.db.prepare('SELECT count(*) AS n FROM operations').get().n,
     h.app.db.prepare('SELECT count(*) AS n FROM agreement_create_deliveries').get().n];
@@ -595,6 +598,54 @@ test("after a lost and repeated wallet result and an expired handoff, the instal
 
 test("the installed bridge retains a 24 KiB escaped Agreement and the verified receipt across restart",
   t => clientTransition(t, { large: true }));
+
+// The installed purchase client controls admission. Exercise its public action
+// before checking the mounted evidence and the client's readback transition.
+async function admittedTransition(t, { report = false, lost = false, large = false } = {}) {
+  const held = await openHeldTransport();
+  t.after(() => held.close());
+  const app = await evidenceApp(t), { h, ports } = app;
+  const fixture = large ? await largeAgreement(false) : undefined;
+  const w = await claimEvidence(app, fixture);
+  const operation = () => h.app.services.ops.get('buyer', w.id);
+  const protocol = installedProtocol({ db: h.app.db, delivery: ports.delivery, load: operation }, held, ports.delivery.walletFactoryFor(w.id), w.journal());
+  try {
+    await clientAction(() => protocol.submitAgreement(operation()));
+  } catch (error) {
+    rethrowProtocolUnavailable(error);
+    throw error;
+  }
+  await both(w);
+  if (report) assert.equal((await w.result()).count, 1);
+  if (lost) app.clock.at += HOUR;
+  await protocol.recheck(operation());
+  if (report) {
+    if (lost) assert.equal((await w.result()).count, 1);
+    assert.deepEqual(await ports.recorder.resultHistory(w.jobId), history(w, w.report));
+  }
+  assert.deepEqual(w.events().map(event => event.record), [w.first, w.accepted]);
+  const current = await w.current();
+  assert.ok(current.anchorReceipt && current.observation);
+  assert.equal(current.stage, 'broadcast-accepted');
+  assert.ok(bytes(current) <= maximum + headroom);
+  await app.restart(false);
+  assert.deepEqual((await w.get()).record, current);
+}
+
+test("through the installed client's public bridge and the real store, both browser stages, the client's recheck and its receipt transition reach payment eligibility, and readback and a restart then show the exact lane mapping, the current-record projection and a history holding both browser records, and a second delivery in the same lane starts over that released record, projects its own stages and completes the same way",
+  t => admittedTransition(t, {}));
+
+test("the same flow with the browser's answer lost, and with effect authority ended after broadcast-started, keeps journal access and completes the client's transition with no further effect",
+  t => admittedTransition(t, { lost: true }));
+
+test("a submitted wallet result after the accepted CREATE makes the purchase eligible through the admitted client",
+  t => admittedTransition(t, { report: true }));
+
+test("a repeated wallet result after the browser loses its answer changes no count and the admitted client recovers payment eligibility",
+  t => admittedTransition(t, { report: true, lost: true }));
+
+test("the largest supported Agreement record, with a long schemaUrl and worst-case escaping, fits the journal limit and is retained, the client's finished record for it with its largest admitted anchorReceipt and observation is retained by the same configured journal bound through the real client transition, and a record whose artifact is under 24 KiB but whose envelope is over 64 KiB is retained too",
+  t => admittedTransition(t, { large: true }));
 
 const neverSigned = { token: 'purchase', hash: null, history: [] };
 const signed = { ...neverSigned, hash: SIGNED_HASH, history: signedHistory };
@@ -894,7 +945,7 @@ test('two signed Agreements on one app lane retain separate histories and the la
   const buyer = party('buyer'), seller = party('seller');
   let signed, observedNonce = 0;
   const held = await openHeldTransport({ readNode: (url, call) => call?.message === 'getAddressNonce'
-    ? { result: 200, response: observedNonce } : readCreate(signed, url, call) });
+    ? { result: 200, response: observedNonce } : readCreate(signed, url, call) ?? bridgeReads(url, call) });
   t.after(() => held.close());
   const jobs = [];
   for (const nonce of [1, 2]) {

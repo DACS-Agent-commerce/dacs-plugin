@@ -29,7 +29,7 @@ test('with the switch on and the pinned client, get_listing keeps the seller unr
   const verified = await tool(h, user, 'get_listing', listingRequest(seller.claim));
   assert.equal(verified.standardReaderInput, 'chain-readback');
   assert.equal(verified.checks.find(c => c.name === 'chain-readback-equals-directory-detail').ok, true);
-  assert.deepEqual([verified.transactable, verified.disposition], [false, 'indeterminate']);
+  assert.deepEqual([verified.transactable, verified.disposition, verified.eligibility], [false, 'indeterminate', 'not-transactable']);
   assert.match(verified.checks.find(c => c.name === 'standard-reader-verified').detail, /malformed-rail-authority/);
   assert.equal(listings.isRegistered(seller.claim), false);
 });
