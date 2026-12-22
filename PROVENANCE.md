@@ -52,7 +52,7 @@ Two small pieces are adapted from other sources.
   - docs and configuration: `http-mcp/README.md` (its "Provenance" section), `http-mcp/docs/CHATGPT-DEVELOPER-MODE.md`, `DEPLOYMENT-CHECKLIST.md`, `OFFLINE-TESTER.md`, `OVERNIGHT-CORE.md`, `OVERNIGHT-UI.md` and `TESTER-DASHBOARD.md` (all under `http-mcp/docs/`), and `http-mcp/.env.example` (the directory origin setting).
 - The `validateListingArtifact` wiring is adapted from an earlier demo, which was our own code.
 
-Files: 791 (verbatim 482, edited 231, changed here 18, added 60).
+Files: 794 (verbatim 482, edited 231, changed here 18, added 63).
 
 | Path | Blob | Disposition |
 | --- | --- | --- |
@@ -770,8 +770,11 @@ Files: 791 (verbatim 482, edited 231, changed here 18, added 60).
 | `stdio-mcp/buyer/test/buyer/listing-reader.test.mjs` | `08b08df320b9d2ae8b461b8895a5642e73461824` | edited: separate the offline reader cases from listing.test.mjs, retaining the assertions for Standard vectors, anchor checks, duplicates and failure causes |
 | `stdio-mcp/buyer/test/buyer/owed/listing.test.mjs` | `cfdfd79b0dc7a39c9cd648263f383f3415bd21b1` | edited: retain the Listing cases requiring real protocol answers, tools, server or purchase engine and expose their titles for comparison |
 | `stdio-mcp/buyer/test/buyer/protocol-stand-in.mjs` | `f3b28bd10a6e064d6749b6bdbce30c7a863e4eff` | added: supply the price limit and a positive support answer for offline Listing reader tests |
+| `stdio-mcp/buyer/test/buyer/wallet-protocol-stand-in-hook.mjs` | `1b512acbec533d8b80a18b6a35d87d9bb415aec4` | added: resolve the wallet’s protocol import only while loading it in the wallet tests |
+| `stdio-mcp/buyer/test/buyer/wallet-protocol-stand-in.mjs` | `81ed3c9a68e245042184bb15278541fe7d187c82` | added: supply the two constants that the wallet imports from the absent protocol file, for its tests only |
+| `stdio-mcp/buyer/test/buyer/wallet-protocol-stand-in.test.mjs` | `b19771df565457e1807d4df4fd11a0f7e44bac60` | added: fail once the real protocol file exists, the wallet imports other names from it, or another module gets the stand-in |
 | `stdio-mcp/buyer/test/buyer/wallet-worker.mjs` | `81581b77cde4cf9f31eb5a95450c2a92099fabb1` | edited: from `3540f0975beaf6944b25a182be41ae8c316e1ad4` at `stdio-mcp/buyer/test/buyer/wallet-worker.mjs` (source SHA-256 `a74ff651d0288911af6e8caec6eb186d5f74bd657b3e9f5a54633754f95a661e`, destination SHA-256 `54bc49498590fcd4a345c9bce0a301337775db3e5c311d977135739976df2176`). The fixture builds an Agreement with the storage helper and records its approved hashes and size. |
-| `stdio-mcp/buyer/test/buyer/wallet.test.mjs` | `2833c1211e7a025ba4f8522e11616242bdda7ce2` | edited: from `3540f0975beaf6944b25a182be41ae8c316e1ad4` at `stdio-mcp/buyer/test/buyer/wallet.test.mjs` (source SHA-256 `0e60be469fc4a184511bf4eb519c760080c8ec567f6fbedd395220fd520a9287`, destination SHA-256 `3c7b42821465f28ab5f0b0629862251a4e72db768cb9541d3cbd39356471c424`). The runtime test omits unused imports and an unused fixture that wrote a different journal format. |
+| `stdio-mcp/buyer/test/buyer/wallet.test.mjs` | `10841c9b7ac173cd84ec5575020be679466c2f62` | edited: from `3540f0975beaf6944b25a182be41ae8c316e1ad4` at `stdio-mcp/buyer/test/buyer/wallet.test.mjs` (source SHA-256 `0e60be469fc4a184511bf4eb519c760080c8ec567f6fbedd395220fd520a9287`, destination SHA-256 `bd2c2506d16bd1e487eec02de030d365885bd34a2abfffaf65e1ed2020ec6e97`). The runtime test omits unused imports and an unused fixture that wrote a different journal format. It loads the wallet through the test-only protocol stand-in. |
 | `stdio-mcp/buyer/test/installed/install-archive.test.mjs` | `95dd68dde18a4c0cff8ae5be52f26b1651c75292` | added: compares an installed core with the approved archive and its `./wire` export |
 | `stdio-mcp/commands/demos-attest.md` | `02bdbc279d52aaac7171e83bb508dacfc3e3227b` | verbatim |
 | `stdio-mcp/commands/demos-balance.md` | `826440407f8fc34e3838fcc56fd98abd217a70a4` | verbatim |

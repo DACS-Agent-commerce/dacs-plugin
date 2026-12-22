@@ -2,8 +2,10 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {canonicalize, contentHash, sha256Hex} from '@kynesyslabs/dacs/canonical';
 import {buildStorageProgramCreatePayload, storageFeeOs} from '../../../dist/storage_tx.js';
-import {captureIntent, transportFor} from '../../src/wallet.mjs';
+import {loadWallet} from './wallet-protocol-stand-in-hook.mjs';
 import {makeIntent} from './wallet-worker.mjs';
+
+const {captureIntent, transportFor} = await loadWallet();
 
 const address = '0x' + 'b'.repeat(64), another = '0x' + 'e'.repeat(64);
 const binding = Object.freeze({chainIdentity: 'c'.repeat(64)});

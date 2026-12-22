@@ -6,7 +6,9 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {setImmediate} from 'node:timers/promises';
 import {createPurchaseJournal, createPurchaseStore} from '../../src/journal.mjs';
-import {createKeystoreWalletActions} from '../../src/wallet.mjs';
+import {loadWallet} from './wallet-protocol-stand-in-hook.mjs';
+
+const {createKeystoreWalletActions} = await loadWallet();
 
 const terms = {price: {amount: '1'}, payee: '0x' + 'a'.repeat(64)};
 const record = {status: 'agreement_anchored'};
