@@ -723,7 +723,7 @@ Files: 816 (verbatim 481, edited 239, changed here 21, added 75).
 | `http-mcp/wallet-build/shims.mjs` | `b90f32a3c063bf436cd25a96ab7b27d61491c43c` | verbatim |
 | `package-lock.json` | `8d3847fcdb05e1b80c4fd43e7e5b8b0bff76166c` | added: lockfile of the root package; then changed here: the root package metadata declares Node 22 or later |
 | `package.json` | `3e921c439224ac21428af8afd4a8a3c270a58375` | added: root package with the gate scripts and the test command; then changed here: the `test:all` script; then changed here: declares Node 22 or later for the root test command |
-| `public-gate.config.json` | `ade315849bdb8f63307437aadada806b8cb75a3a` | added: gate limits, text extensions and binary dispositions; then changed here: `.py` and `.exp` in `textExtensions` |
+| `public-gate.config.json` | `7737f56ea6266e1475e265491565bd5a35acc8c2` | added: gate limits, text extensions and binary dispositions; then changed here: `.py` and `.exp` in `textExtensions` and a funding URL host scoped to the buyer lockfile |
 | `scripts/lib/choice.mjs` | `1eb82eb1d57e29c8601bc7f24f3eb0b8b37a3292` | added: public-content gate source |
 | `scripts/public-gate/check-report.mjs` | `d8967e36b2ff00bf63c300eac3520612206cfb64` | added: public-content gate source |
 | `scripts/public-gate/classify.mjs` | `32f20313f8cfa2274fce6b4263ef9f13a4ac8493` | added: public-content gate source; then changed here: the doc comment states that the text rule follows `textExtensions` |
