@@ -183,7 +183,8 @@ const MAP_KEY_BYTES = 32;
 const MAP_NAME = 'import-check-private-map';
 const PREPARATION_CAUSES = ['preparation-failed', 'preparation-mismatch', 'installation-mismatch'];
 const PROCESS_CAUSES = ['subprocess-timeout', 'subprocess-output-limit', 'subprocess-spawn-failed', 'interrupted'];
-const RUN_CAUSES = [...PROCESS_CAUSES, 'install-nonzero', 'build-nonzero', 'parser-unavailable', 'cache-seed-failed'];
+/** Causes an internal preparation or check record may keep as its `runCause`. */
+export const RUN_CAUSES = Object.freeze([...PROCESS_CAUSES, 'install-nonzero', 'build-nonzero', 'parser-unavailable', 'cache-seed-failed']);
 /** Causes allowed in a final import report. */
 export const IMPORT_CHECK_CAUSES = Object.freeze([
   ...PREPARATION_CAUSES, 'checker-absent', 'config-invalid', 'checker-suite-failed', 'checker-unverifiable', 'check-incomplete', 'not-run',
