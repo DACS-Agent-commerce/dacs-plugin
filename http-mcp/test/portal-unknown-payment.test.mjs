@@ -9,7 +9,7 @@ const HASH = 'a'.repeat(64);
 const PINNED = { profile: 'testnet-tp1', evidenceMode: 'testnet-tp1-pinned', network: 'TEST', chainIdentity: 'b'.repeat(64), methods: ['sendTransaction'] };
 const DOMAIN = { mode: 'public-chain-read', network: PINNED.network, chainIdentity: PINNED.chainIdentity };
 const NATIVE = { evidence: { protocol: { stage: 'agreement-anchored', nativePayment: {} } } };
-const UNKNOWN = `Payment outcome unknown: the wallet may have sent transaction ${HASH}. It was not retried. Check the purchase status in ChatGPT before doing anything else.`;
+const UNKNOWN = `Payment outcome unknown: the wallet may have sent transaction ${HASH}. It was not retried. Do not start another payment. Keep your order number: TEST. This page shows the payment once the server finds it on the chain.`;
 const FORBIDDEN = /refused this attempt|not sent|was refused|rejected|prepare it again|cancel_wallet_handoff|TEST-next|Send payment from wallet|Approve exact terms/;
 const unknownOutcome = { success: false, data: { hash: HASH, nonce: 7 }, error: { code: 'outcome_unknown', message: 'TEST unknown' } };
 const refusal = (code) => ({ success: false, data: null, error: { code, message: `TEST ${code}` } });

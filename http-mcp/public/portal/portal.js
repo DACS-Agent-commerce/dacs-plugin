@@ -323,7 +323,7 @@ function findHash(value, depth = 0) {
 }
 
 const UNKNOWN_OUTCOME = {
-  payment: (hash) => `Payment outcome unknown: the wallet may have sent transaction ${hash}. It was not retried. Check the purchase status in ChatGPT before doing anything else.`,
+  payment: (hash, order) => `Payment outcome unknown: the wallet may have sent transaction ${hash}. It was not retried. Do not start another payment. Keep your order number: ${order}. This page shows the payment once the server finds it on the chain.`,
 };
 
 // The pinned wallet answers these before it signs anything.
@@ -343,7 +343,7 @@ async function walletSend(tx, { kind = 'payment', effect } = {}) {
     if (res?.success === false && res.error?.code === 'outcome_unknown') {
       const hash = typeof res.data?.hash === 'string' ? res.data.hash : 'unknown';
       paymentNotes.write(id, { nonce, txHash: findHash(res.data) });
-      throw Object.assign(new Error(UNKNOWN_OUTCOME[kind](hash)), { txHash: hash === 'unknown' ? null : hash }, { outcomeUnknown: true });
+      throw Object.assign(new Error(UNKNOWN_OUTCOME[kind](hash, id)), { txHash: hash === 'unknown' ? null : hash }, { outcomeUnknown: true });
     }
     // Any other failure keeps the note this call made: it may name an earlier attempt, or come after the confirm request.
     if (noted && res?.success === false && NOTHING_SIGNED.has(res.error?.code)) paymentNotes.clear(id);
@@ -720,7 +720,7 @@ async function purchaseFlow(id) {
   }
   // Shown in place of every payment action while a payment may have been sent.
   const paymentWarning = ({ nonce, txHash }) => (txHash
-    ? [el('p', { class: 'warn', role: 'alert' }, UNKNOWN_OUTCOME.payment(txHash))]
+    ? [el('p', { class: 'warn', role: 'alert' }, UNKNOWN_OUTCOME.payment(txHash, id))]
     : [el('p', { class: 'warn', role: 'alert' }, 'This payment may have been sent, and this page has no answer from the wallet. Unlock the wallet that was asked and check its record before doing anything else.'),
       action('Check this payment in your wallet', () => checkPayment(nonce))]);
   let lastSellerIdentity;
