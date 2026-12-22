@@ -9,6 +9,7 @@
 // Ported from the earlier buyer runtime binder.
 // ---------------------------------------------------------------------------
 
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash, randomUUID } from 'node:crypto';
 import { types } from 'node:util';
 
@@ -339,6 +340,13 @@ export function createDemosNetworkBinder({ expected: input, reader, fallback = n
 const READ_TIMEOUT_MS = 10_000;
 const READ_MAX_BYTES = 1024 * 1024;
 const ENVELOPE_KEYS = new Set(['result', 'response', 'extra', 'require_reply']);
+// Each admission or fence owns only the POST running in its observation.
+const observation = new AsyncLocalStorage();
+
+function transportAuthority({ host }) {
+  // A slash cannot occur in a URL host, so encoded names cannot alias literal ones.
+  return exactMatch(IDENTIFIER, host) ? host : 'sha256/' + createHash('sha256').update(host).digest('hex');
+}
 
 function canonicalRpcUrl(rpcUrl) {
   let parsed;
@@ -391,23 +399,33 @@ export function createTestnetReader({ rpcUrl, fetchImpl, now = () => Date.now(),
     || !Number.isSafeInteger(maxBytes) || maxBytes < 1 || maxBytes > READ_MAX_BYTES) throw Error('rpc_policy_refused');
   const endpoint = url.href;
   const connectionId = `buyer-reader-${randomUUID()}`;
-  const context = () => ({ network: DEC16_TESTNET.network, endpoint, transportAuthority: url.host, connectionId });
+  const authority = transportAuthority(url);
+  const context = () => ({ network: DEC16_TESTNET.network, endpoint, transportAuthority: authority, connectionId });
   async function post(body) {
     const controller = new AbortController();
     const { signal } = controller;
     const deadline = Promise.withResolvers();
-    const timer = setTimeout(() => {
+    const active = observation.getStore();
+    const expire = () => {
+      if (signal.aborted) return signal.reason;
       const error = Error('rpc_timeout');
       deadline.reject(error);
       controller.abort(error);
-    }, timeoutMs);
+      return error;
+    };
+    if (active) active.expire = expire;
+    const timer = setTimeout(expire, timeoutMs);
     try {
       const response = await Promise.race([deadline.promise, fetchImpl(endpoint, {
         method: 'POST', body: JSON.stringify(body), cache: 'no-store', redirect: 'error', signal,
         headers: { 'content-type': 'application/json', accept: 'application/json' },
       })]);
       return await Promise.race([deadline.promise, readBounded(response, endpoint, maxBytes, signal)]);
-    } finally { clearTimeout(timer); }
+    } finally {
+      clearTimeout(timer);
+      // When both timers fire together the binder still needs the reader's cause.
+      if (active && !signal.aborted) active.expire = undefined;
+    }
   }
   return Object.freeze({
     getContext: async () => context(),
@@ -441,11 +459,17 @@ function refused(error) {
 export function createTestnetAdmission({ rpcUrl, fetchImpl, now = () => Date.now(), reader: injectedReader, maxAgeMs, timeoutMs } = {}) {
   const reader = injectedReader ?? createTestnetReader({ rpcUrl, fetchImpl, now, timeoutMs });
   const url = canonicalRpcUrl(rpcUrl);
-  const expected = Object.freeze({ ...DEC16_TESTNET, endpoint: url.href, transportAuthority: url.host });
+  const expected = Object.freeze({ ...DEC16_TESTNET, endpoint: url.href, transportAuthority: transportAuthority(url) });
   const binder = createDemosNetworkBinder({ expected, reader, fallback: DEC16_BLOCK_ONE_FALLBACK, now, maxAgeMs, timeoutMs });
   const guarded = (operation) => async (...args) => {
     let saved;
-    try { saved = await operation(...args); } catch (error) { throw refused(error); }
+    const active = {};
+    try { saved = await observation.run(active, operation, ...args); } catch (error) {
+      if (error?.code === 'unavailable' && active.expire) {
+        throw refused(new NetworkBindingError(error.code, error.message, { cause: active.expire() }));
+      }
+      throw refused(error);
+    }
     if (!saved || saved.chainIdentity !== DEC16_TESTNET.chainIdentity || saved.pinVersion !== DEC16_TESTNET.pinVersion) {
       throw refused(new NetworkBindingError('identity_mismatch', 'Binding record differs from the DEC-16 record'));
     }
