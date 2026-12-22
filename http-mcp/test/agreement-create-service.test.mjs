@@ -5,14 +5,17 @@ import assert from 'node:assert/strict';
 import net from 'node:net';
 import { canonicalize } from '@kynesyslabs/dacs';
 import { DACS_SELLER_HTTP_PATHS } from '@kynesyslabs/dacs/wire';
-import { createEphemeralWallet } from './fixtures/wallet.mjs';
-import { walletLane } from '../src/portal/agreement-create-lane.mjs';
-import { AGREEMENT_CREATE_FINISH_HEADROOM_BYTES as FINISH_HEADROOM, AGREEMENT_CREATE_JOURNAL_MAX_BYTES as JOURNAL_LIMIT } from '../public/portal/agreement-create-limits.mjs';
-import { UNREACHABLE_SELLER } from './helpers/create-delivery-world.mjs';
-import { claimEvidence, issueCreate, signedCreateRecord, wideSignedEnvelope } from './helpers/create-evidence-world.mjs';
-import { HOUR } from './helpers/relay-world.mjs';
-import { SELLER_ADDRESS, serveSeller } from './helpers/seller-connection.mjs';
-import { deliveryFlow, JOB, payableFlow, SECOND_JOB } from './helpers/service-flows.mjs';
+import './helpers/lift-purchase-hold.mjs';
+
+// These cases look behind the purchase hold; purchase-hold.test.mjs covers the hold itself.
+const { createEphemeralWallet } = await import('./fixtures/wallet.mjs');
+const { walletLane } = await import('../src/portal/agreement-create-lane.mjs');
+const { AGREEMENT_CREATE_FINISH_HEADROOM_BYTES: FINISH_HEADROOM, AGREEMENT_CREATE_JOURNAL_MAX_BYTES: JOURNAL_LIMIT } = await import('../public/portal/agreement-create-limits.mjs');
+const { UNREACHABLE_SELLER } = await import('./helpers/create-delivery-world.mjs');
+const { claimEvidence, issueCreate, signedCreateRecord, wideSignedEnvelope } = await import('./helpers/create-evidence-world.mjs');
+const { HOUR } = await import('./helpers/relay-world.mjs');
+const { SELLER_ADDRESS, serveSeller } = await import('./helpers/seller-connection.mjs');
+const { deliveryFlow, JOB, payableFlow, SECOND_JOB } = await import('./helpers/service-flows.mjs');
 
 const LARGEST_ARTIFACT = 24 * 1024, canonicalBytes = value => Buffer.byteLength(canonicalize(value));
 
