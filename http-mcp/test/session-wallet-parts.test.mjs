@@ -733,6 +733,24 @@ test('a buyer removed during binding cannot publish over a replacement session',
   assert.deepEqual([world.captured.protocols.length, world.captured.services.size, world.captured.sources.length], [protocols, services, sources + 1]);
   assert.equal(reused.sourceCapability, fresh.sourceCapability);
   assert.equal(await sourceClosed(fresh.sourceCapability), false);
+  // With no replacement yet, the removed build stops after its binding and builds no source of its own.
+  const lone = await admittedSessionWorld(t);
+  const [c, d] = [await lone.linkBuyer(), await lone.linkBuyer()];
+  lone.node.mode = 'gated';
+  lone.node.reset();
+  const stale = lone.h.app.services.purchases.prepare(lone.prepareArgs(c)).then(() => null, (error) => error);
+  await lone.node.requested;
+  lone.node.mode = 'answer';
+  const loneLink = walletLink(lone, c);
+  loneLink.unlink();
+  await lone.openSession(d);
+  const before = lone.captured.sources.length;
+  lone.node.release();
+  assert.equal((await stale)?.code, 'not_found');
+  assert.equal(lone.captured.sources.length, before, 'the removed build built no source');
+  loneLink.relink();
+  await lone.openSession(c);
+  assert.equal(lone.captured.sources.length, before + 1, 'the relinked buyer builds its own source');
 });
 
 test("a late failed build cannot dispose of a replacement buyer's source", async (t) => {
