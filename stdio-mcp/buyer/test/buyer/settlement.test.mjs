@@ -426,7 +426,7 @@ test('each malformed settlement request refuses with its code and writes nothing
       r => ({...r, purchaseId: ''}), r => ({...r, purchaseId: 'p'.repeat(257)}), r => ({...r, stage: 'refund'}),
       r => ({...r, settlementId: ''}), r => ({...r, settlementId: 's'.repeat(257)}), r => ({...r, settlementId: 'unsent:anchor:1'}),
       r => ({...r, historySeq: -1}), r => ({...r, historySeq: 1.5}), r => ({...r, expectedRevision: '3'}), r => ({...r, extra: true}),
-      ({outcome: _, ...rest}) => rest, () => null, () => [],
+      r => { const rest = {...r}; delete rest.outcome; return rest; }, () => null, () => [],
       outcome(null), outcome({kind: 'refund'}), outcome({kind: 'constructor'}), outcome({kind: 'held', state: 'sent'}),
       outcome({kind: 'executed', feeOs: 1}), outcome({kind: 'executed', feeOs: -1n}), outcome({kind: 'executed', feeOs: 1n, extra: 1}),
       outcome({kind: 'failed-unused', feeOs: 1n}), outcome({kind: 'failed-unused', feeOs: 1n, evidence: null}),
@@ -675,7 +675,8 @@ test('a closed unsent Start releases both stages only on durable proof', async t
     'a wallet anchor': p => { p.operation.state.protocol.walletAnchor = {logicalAddress: 'a'}; },
     'an explicit undefined anchor': p => { p.operation.state.protocol.walletAnchor = undefined; },
     'an inherited anchor': p => {
-      const {walletAnchor: _, ...own} = p.operation.state.protocol;
+      const own = {...p.operation.state.protocol};
+      delete own.walletAnchor;
       p.operation.state.protocol = Object.assign(Object.create({walletAnchor: null}), own);
     },
     'an empty history': p => { p.history = []; },
@@ -703,7 +704,8 @@ test('a closed unsent Start releases both stages only on durable proof', async t
         w.reader.proof = id => startProof(id, revision, {walletAnchor});
         await assert.rejects(w.lane.releaseUnsentStart(owner, {...request, ...changed}), unproven, JSON.stringify(changed));
       }
-      const {purchaseId: _, ...partial} = request;
+      const partial = {...request};
+      delete partial.purchaseId;
       await assert.rejects(w.lane.releaseUnsentStart(owner, partial), unproven);
       for (const [name, change] of Object.entries(proofChanges)) {
         w.reader.proof = id => {
