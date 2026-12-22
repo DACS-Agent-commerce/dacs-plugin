@@ -193,7 +193,7 @@ test('default-clock approval lasts five minutes and refuses at its deadline', as
   for (const step of [0, 1]) for (const delta of [0, -1]) for (const method of ['GET', 'POST']) {
     const s = await session(t);
     s.result = s.buy();
-    if (step) { s.clock++; await answer(await s.link(0)); }
+    if (step) { const first = await s.link(0); s.clock++; await answer(first); }
     const url = await s.link(step);
     s.clock += 300_000 + delta;
     const status = method === 'POST' ? await answer(url) : await fetch(url).then(r => r.status, () => 0);

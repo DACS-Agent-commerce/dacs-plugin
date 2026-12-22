@@ -207,7 +207,7 @@ export async function answer(url, yes = true) {
 export async function cli(options = {}) {
   const cmd = options.detached ? 'setsid' : 'python3';
   const args = [...(options.detached ? [] : [launcher]), process.execPath, self, JSON.stringify(options)];
-  const { stdout, stderr } = await promisify(execFile)(cmd, args, { timeout: 15000 });
+  const { stdout, stderr } = await promisify(execFile)(cmd, args, { env: { PATH: process.env.PATH, TMPDIR: tmpdir() }, timeout: 15000 });
   assert.equal(stderr, '');
   return JSON.parse(stdout);
 }
@@ -291,7 +291,7 @@ if (log) {
   if (process.argv[2]) await controller(JSON.parse(process.argv[2]));
   else test('the launcher gives the controller a private controlling terminal', async () => {
     const probe = "const fs=require('fs');fs.writeFileSync('/dev/tty','ok');const b=Buffer.alloc(2);fs.readSync(+process.env.DEMO_MASTER,b);console.log(String(b))";
-    const { stdout, stderr } = await promisify(execFile)('python3', [launcher, process.execPath, '-e', probe], { timeout: 5000 });
+    const { stdout, stderr } = await promisify(execFile)('python3', [launcher, process.execPath, '-e', probe], { env: { PATH: process.env.PATH }, timeout: 5000 });
     assert.equal(stdout, 'ok\n');
     assert.equal(stderr, '');
   });

@@ -4,7 +4,7 @@ import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
 import {fileURLToPath} from 'node:url';
 const exec=promisify(execFile),entry=fileURLToPath(new URL('../../scripts/demo-offline.mjs',import.meta.url));
-const options={env:{PATH:process.env.PATH??'/usr/bin:/bin'},timeout:20_000};
+const options={env:{TMPDIR:process.env.TMPDIR,PATH:process.env.PATH??'/usr/bin:/bin'},timeout:20_000};
 test('offline executable drives real stdio and Start/Pay pages to fixture delivery and zero-spend receipt',async()=>{
   const {stdout,stderr}=await exec(process.execPath,[entry],options);assert.equal(stderr,'');
   for(const text of ['Search: fixture-report','Start card: wallet calls before approval 0.','Start approved through local page','Pay card: wallet calls before approval 1.','Pay approved through local page','Status: simulated_complete; wallet calls 2 (Start, Pay); actual spend 0.','Delivered result (fixture; not DACS-verified):']) assert.ok(stdout.includes(text),text);
