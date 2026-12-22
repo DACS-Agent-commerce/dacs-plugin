@@ -274,7 +274,11 @@ Otherwise the session is refused: every `request` but `connect` answers
 An admitted session (`./tp1-pin.mjs`) reads the unsigned authority route before
 `sign`, message resume and `readNativeTransfer`, again after each approval and right before signing. It
 admits only an answer that equals the record, carries the copy's digest and was
-observed at most 10 s earlier, read within 4,096 bytes and 10 s. Transactions, pay and CREATE resumes, identity writes and proof requests refuse before HTTP.
+observed at most 10 s earlier, read within 4,096 bytes and 10 s. The server's clock
+sets the observation time, so the wallet also admits a time up to 10 s ahead of the
+device's clock. A later one refuses with `tp1_clock_mismatch` and asks the person to
+check the device's date and time. The wallet reuses a reading for at most 10 s
+from its own read. Transactions, pay and CREATE resumes, identity writes and proof requests refuse before HTTP.
 Only local login and link challenges omit `effect`. Consent and fresh authority and stop checks still apply.
 Other messages need `{operationId, approvalRevision, purpose, approval, submit}` plus `approvalRefresh` for purchase approval. Signatures are recorded before `submit`. Unknown outcomes require readback.
 

@@ -1,10 +1,12 @@
-// Exercise the enabled app's passive relay with the installed client and a single scripted node.
+// Exercise the enabled app's passive relay with the installed client and a single scripted node. These cases look behind the
+// purchase hold; purchase-hold.test.mjs covers the hold itself.
 import test, { beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { registerHooks } from 'node:module';
+import './helpers/lift-purchase-hold.mjs';
 import './helpers/purchase-admission-hook.mjs';
 import { setAdmission } from './helpers/purchase-admission-double.mjs';
 import { countClientCalls } from './helpers/count-client-calls.mjs';
@@ -527,7 +529,7 @@ async function enabled(t, mode) {
   const dir = mkdtempSync(join(tmpdir(), 'relay-app-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const config = loadConfig({ DACS_PUBLIC_ORIGIN: origin, DACS_ALLOW_INSECURE_LOCALHOST: '1', DACS_DATA_DIR: dir,
-    DACS_OAUTH_COOKIE_KEYS: 'k'.repeat(64), DACS_SDK_PURCHASES: 'on', DACS_CHAIN_RPC_URL: NODE_ORIGIN,
+    DACS_OAUTH_COOKIE_KEYS: 'k'.repeat(64), DACS_SDK_PURCHASES: 'on', DACS_INTENT_APPROVAL: 'on', DACS_CHAIN_RPC_URL: NODE_ORIGIN,
     DACS_CHAIN_NETWORK: 'demos-testnet', DACS_TP1_TRANSPORT_AUTHORITY: TRANSPORT_AUTHORITY }, { recorderNamespace });
   const node = tp1Node(mode === 'failed' ? { chainIdentity: FIXTURE_CHAIN } : {});
   const captured = { inputs: [] };
