@@ -90,11 +90,11 @@ export async function serveDelivery(t, world) {
   return post;
 }
 
-/** Issues and signs a challenge from the mounted real service. */
-export async function signedClaim(post, world, record = world.start()) {
-  const challenge = await post('challenge', { token: 'purchase', start: record.id });
+/** Issues and signs a challenge from the mounted real service, for the purchase `id` with its handoff `token`. */
+export async function signedClaim(post, world, record = world.start(), { id, token } = { id: 'purchase', token: 'purchase' }) {
+  const challenge = await post('challenge', { token, start: record.id }, { id });
   assert.equal(challenge.status, 200, JSON.stringify(challenge.body));
-  return { token: 'purchase', challengeId: challenge.body.challengeId, signature: world.wallet.signHex(challenge.body.message) };
+  return { token, challengeId: challenge.body.challengeId, signature: world.wallet.signHex(challenge.body.message) };
 }
 
 /** Constructs the installed protocol without reading fees. The seeded wallet and its fixed-text service belong together.
@@ -118,17 +118,18 @@ export function installedProtocol(world, held, walletFactory = undefined, journa
  * Constructs the installed client's protocol as the host composes it, over the world's operation store and the
  * held transport's own network and endpoint. The pinned client takes the host's per-write fee ceiling and a chain reader with
  * `getTransactionFees`; construction calls neither. Without `parts` the protocol has no Listing eligibility reader, so its
- * service is unavailable; `serviceParts` makes it available.
+ * service is unavailable; `serviceParts` makes it available. `payable` is `payableParts` of answering-seller.mjs, for a purchase
+ * that goes on to the seller's commitment. `bridgeFor` gives each purchase its own wallet bridge, and then `walletFactory` is unused.
  */
 export function composedProtocol(world, held, walletFactory = world.delivery.walletFactoryFor('purchase'), journal = held.journal,
-  { listingVerifier, service, sellerTransport, chain = { async getTransactionFees() { throw new Error('construction reads no fee'); } } } = {}) {
+  { listingVerifier, service, sellerTransport, chain = { async getTransactionFees() { throw new Error('construction reads no fee'); } }, payable, bridgeFor } = {}) {
   const { network, endpoint: rpcUrl } = held.transport.pins;
   return createProtocolPurchases({ admission: held.admission, db: world.db, ops: world.ops, feeCeilingOs: PAID_WRITE_FEE_CEILING_OS, chain,
-    coordinates: createCoordinateStore({ db: world.db }), store: createSqlitePurchaseStore(), now: world.clock.now, listingVerifier, service,
-    dacsProtocol: { sellerTransport, walletAgreement: { rpcUrl, network, journal, walletFactory, sourceCapability: held.transport, signer: null } } });
+    coordinates: createCoordinateStore({ db: world.db }), store: createSqlitePurchaseStore(), now: world.clock.now, listingVerifier, service, ...payable?.options,
+    dacsProtocol: { sellerTransport, ...payable?.dacsProtocol, walletAgreement: { rpcUrl, network, journal, walletFactory, bridgeFor, sourceCapability: held.transport, signer: null } } });
 }
 
-/** The seller endpoint of `serviceParts`. The client's seller connector admits public addresses only, so nothing is sent to it. */
+/** The default seller endpoint of `serviceParts`. The client's seller connector admits public addresses only, so nothing is sent to it. */
 export const UNREACHABLE_SELLER = 'https://127.0.0.1/';
 
 // The buyer's approval as the client reads it before each seller request: the purchase's saved delegation, in time and not withdrawn.
@@ -143,13 +144,13 @@ function approvalReader(world, { admission: { binding } }) {
 
 /**
  * The parts that make the installed protocol's service available: Listing eligibility, a fee reader and a declared seller transport
- * whose session reads the buyer's approval from `world`.
+ * to `endpoint`, whose session reads the buyer's approval with `world.load`.
  */
-export function serviceParts(world, held) {
+export function serviceParts(world, held, endpoint = UNREACHABLE_SELLER) {
   const unused = name => () => { throw new Error(`Agreement submission does not use ${name}`); };
   const approval = approvalReader(world, held);
   return { listingVerifier: { verify: unused('the Listing verifier') }, service: { kind: 'fixed-text' }, chain: { getTransactionFees: async () => 1n },
-    sellerTransport: createSourceDemoSellerTransport({ authority: 'TEST-seller', delegatedCommandsFor: () => ({ endpoint: UNREACHABLE_SELLER, approval }),
+    sellerTransport: createSourceDemoSellerTransport({ authority: 'TEST-seller', delegatedCommandsFor: () => ({ endpoint, approval }),
       sessionPolicyFor: unused('a session policy'), endpointProofFor: unused('an endpoint proof'), effectBoundary: { signerFor: unused('a session signer') } }) };
 }
 

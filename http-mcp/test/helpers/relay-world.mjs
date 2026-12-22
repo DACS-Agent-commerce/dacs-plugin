@@ -9,7 +9,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import express from 'express';
-import { bindTp1Profile, TP1_APPROVED_IDENTITY_RECORD } from '@kynesyslabs/dacs/wire';
+import { bindTp1Profile, TESTNET_PROFILE_TP1, TP1_APPROVED_IDENTITY_RECORD } from '@kynesyslabs/dacs/wire';
 import { DEVNET_NATIVE_BINDING_PATH, DEVNET_NATIVE_RPC_PATH } from '@kynesyslabs/dacs-client';
 import { createNodeTransportOwner, createNodeWalletSession } from '@kynesyslabs/dacs-client/node-wallet';
 import { openDurableWalletJournal } from '@kynesyslabs/dacs-client/wallet/durable-journal';
@@ -73,7 +73,9 @@ export async function openHeldTransport({ readNode, feeCeilingOs = '1', clock } 
     return Response.json({ result: 200, response: { chainId: 1 }, require_reply: false, extra: null });
   } });
   const local = owner.currentLocal();
-  const readAuthority = async () => ({ local, chainIdentity: TP1_APPROVED_IDENTITY_RECORD.chainIdentity, provenance: 'relay-test', sessionId: null, participants: [] });
+  // The host's authority answers for the session and participants it is asked about: here each one uses the bound profile.
+  const readAuthority = async ({ sessionId, participants }) => ({ local, chainIdentity: TP1_APPROVED_IDENTITY_RECORD.chainIdentity, provenance: 'relay-test', sessionId,
+    participants: participants.map(claim => ({ claim, profile: binding.profile, modules: TESTNET_PROFILE_TP1.tuple })) });
   const binding = await bindTp1Profile({ record: TP1_APPROVED_IDENTITY_RECORD, local, readAuthority });
   const journal = openDurableWalletJournal({ path: join(dir, 'journal.db'), mode: 'create' });
   const admission = { binding, currentLocal: owner.currentLocal };

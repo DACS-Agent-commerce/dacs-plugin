@@ -41,7 +41,7 @@ export async function claimEvidence({ h, clock, ports }, { nonce = 1, address = 
   const { delivery, starts } = ports, accountId = 'buyer';
   const at = new Date(clock.now()).toISOString(), expiresAt = new Date(clock.now() + HOUR).toISOString();
   db.prepare("INSERT OR IGNORE INTO accounts (id, auth_issuer, auth_subject, created_at) VALUES (?, 'wallet', ?, ?)").run(accountId, accountId, at);
-  db.prepare("INSERT OR IGNORE INTO wallets VALUES (?, ?, 'ed25519', ?, 'linked')").run(address, accountId, at);
+  db.prepare("INSERT OR IGNORE INTO wallets VALUES (?, ?, 'ed25519', ?, ?)").run(address, accountId, at, 'linked-' + address);
   const terms = { buyer: { accountId, wallet: address }, network, protocol: { jobId } };
   const { operation, handoffToken: token } = ops.createIdempotent({ accountId, kind: 'purchase', idempotencyKey: jobId,
     request: { jobId }, status: 'agreement_pending', terms, termsHash: 'terms', expiresAt, state: { protocol: { stage: 'agreement-signing' } } });
@@ -253,6 +253,18 @@ export function signingNode(buyer, nonce, referenceBlock = max, orderContent = v
     }
     confirm(transaction) { return { result: 200, response: { data: { transaction, valid: true } } }; }
   };
+}
+
+/** Signs a claimed CREATE request as the buyer's wallet does, and returns the first journal record the browser stores for it. */
+export async function signedCreateRecord(buyer, request) {
+  const { network, transaction } = request, { nonce } = transaction.content;
+  const node = new (signingNode(buyer, nonce, 7))(), signed = await node.sign(structuredClone(transaction));
+  // The projected journal stores canonical JSON, so the wallet signs that exact key order.
+  signed.content = JSON.parse(canonicalize(signed.content));
+  signed.hash = sha256Hex(JSON.stringify(signed.content));
+  signed.signature = node.signMessage(signed.hash);
+  const lane = walletLane({ network, chainIdentity: signed.content.chainIdentity, address: buyer.address });
+  return { lane, stage: 'broadcast-started', hash: signed.hash, nonce, signedTransaction: signed, approved: { ...request, nonce } };
 }
 
 /** Sends a signed CREATE through the held transport with the wallet's own calls, so the transport retains its issued record itself. */
