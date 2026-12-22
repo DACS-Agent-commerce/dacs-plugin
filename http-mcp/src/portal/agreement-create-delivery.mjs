@@ -7,6 +7,8 @@
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { canonicalize, sha256Hex } from '@kynesyslabs/dacs';
 import { DEVNET_AGREEMENT_KIND, DEVNET_AGREEMENT_PROFILE, OperationError } from '@kynesyslabs/dacs-client';
+import { walletLane } from './agreement-create-lane.mjs';
+import { signedStageMatchesRetained } from './signed-stage-proof.mjs';
 import { transaction } from '../store/database.mjs';
 
 /** Maximum recovery passes retained for one delivery. */
@@ -195,6 +197,26 @@ export function createAgreementCreateDelivery({ db, starts, gates, now = () => D
       || !timingSafeEqual(Buffer.from(row.journal_capability_hash, 'hex'), Buffer.from(capabilityHash(presented), 'hex'))) fail('not_found');
     return { ...row, ...view(row) };
   }
+  // The event can outlive a failed journal projection. A pass or a reported hash alone proves nothing.
+  async function hasReadbackHash({ operationId, wallet, hash, chainId }) {
+    try {
+      const row = stored.get(operationId);
+      if (!row || row.operation_id !== operationId || row.wallet !== wallet || row.state !== 'claimed' || !validHash(hash)) return false;
+      const bytes = Buffer.from(row.request_bytes).toString('utf8');
+      if (sha256Hex(bytes) !== row.request_hash) return false;
+      const retained = JSON.parse(bytes);
+      const { chainIdentity, nonce } = retained.transaction.content;
+      const lane = walletLane({ network: retained.network, chainIdentity, address: wallet });
+      const event = events(row.delivery_id).findLast(({ kind, body }) => kind === 'browser-stage' && body.hash === hash);
+      if (!event) return false;
+      const stage = event.body, { record } = stage;
+      if (!['broadcast-started', 'broadcast-accepted'].includes(stage.stage) || stage.stage !== record.stage
+        || stage.lane !== lane || record.lane !== lane || record.hash !== hash || stage.nonce !== nonce || record.nonce !== nonce
+        || record.approved.nonce !== nonce || !['contentHash', 'envelopeHash', 'logicalAddress'].every(key => record.approved[key] === retained[key])) return false;
+      return await signedStageMatchesRetained({ stage, retained, wallet, hash, chainId }) === true;
+    } catch { return false; }
+  }
+
   function forOperation(operationId) {
     const delivery = view(stored.get(operationId));
     if (!delivery) return null;
@@ -259,7 +281,7 @@ export function createAgreementCreateDelivery({ db, starts, gates, now = () => D
     return transaction(db, () => new Set(laneHashes.all(excludeDeliveryId, wallet, lane).map(row => row.hash)));
   }
   return { walletFactory: () => ({ request, getPublicAccount: () => null, getWriteProfile: () => null }), walletFactoryFor,
-    forOperation, retire, bindStart, claim, admitJournal, appendPass, events, browserStageHashesForLane, effectAuthority, gate,
+    forOperation, hasReadbackHash, retire, bindStart, claim, admitJournal, appendPass, events, browserStageHashesForLane, effectAuthority, gate,
     appendEvent: ({ deliveryId, kind, body }) => transaction(db, () => {
       if (!['browser-stage', 'result', 'retirement'].includes(kind)) fail('invalid_event');
       if (kind === 'browser-stage' && retirementBlocks(events(deliveryId))) fail('evidence_conflict');

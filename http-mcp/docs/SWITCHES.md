@@ -90,7 +90,7 @@ the client's node connection, which refuses a missing or invalid value.
 With the switch on, the SDK admits actions only while the approved testnet
 binding is valid. A failed binding check refuses the action with
 `profile_not_admitted` and keeps the cause. The server holds no buyer key.
-The paid path and the native wallet relay remain unmounted.
+The native wallet relay serves passive reads. The paid path stays unmounted.
 
 An enabled start looks like this. It is an example, not a deployment value:
 
@@ -186,8 +186,11 @@ Directory search, accounts, identity reads and identity actions work as usual.
 - With `DACS_INTENT_APPROVAL` on, the Agreement CREATE delivery and its
   challenge, claim and pass routes are mounted. They read `KILL` on every call,
   before the hold.
-  The native wallet relay is not mounted: its parts check refuses
-  `native_relay_not_wired`, since the server holds no buyer key.
+- The [native wallet relay](EMBEDDED-WALLET-SDK.md) uses the bound process
+  connection and the app's journal. A failed binding or a public origin other
+  than canonical HTTPS leaves the server running but refuses native requests.
+  Signed phases and lease release return 403. With the shipped switch value
+  `off`, the native paths stay unmounted.
 
 Purchases with `on` need each seller enrolled in the data directory's
 participant enrollment file ([PARTICIPANT-ENROLLMENT.md](PARTICIPANT-ENROLLMENT.md)).
