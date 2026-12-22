@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { databaseRows } from './database-rows.mjs';
 import { TP1_APPROVED_IDENTITY_RECORD, TP1_REFUSED_FIXTURE_CHAIN_IDENTITIES } from '@kynesyslabs/dacs/wire';
 import { canonicalize, contentHash } from '@kynesyslabs/dacs';
-import * as client from '@kynesyslabs/dacs-client';
+import * as installedClient from '@kynesyslabs/dacs-client';
 import { sha256Hex } from '../../src/util/ids.mjs';
 import * as evidenceRecorder from '@kynesyslabs/dacs-client/purchase/evidence-recorder';
 import { loadConfig } from '../../src/config.mjs';
@@ -73,7 +73,7 @@ export const switchedOn = (settings = {}) => (config) => ({ ...config, sdkPurcha
  */
 export const loadedOn = () => (config) => loadConfig({ DACS_PUBLIC_ORIGIN: config.publicOrigin, DACS_ALLOW_INSECURE_LOCALHOST: '1',
   DACS_OAUTH_COOKIE_KEYS: config.cookieKeys.join(','), DACS_DATA_DIR: config.dataDir, DACS_ALLOWED_REDIRECT_ORIGINS: config.allowedRedirectOrigins.join(','),
-  ...(config.directory ? { DACS_DIRECTORY_ORIGIN: config.directory.origin } : {}), DACS_SDK_PURCHASES: 'on', DACS_CHAIN_RPC_URL: NODE_ORIGIN,
+  ...(config.directory ? { DACS_DIRECTORY_ORIGIN: config.directory.origin } : {}), DACS_SDK_PURCHASES: 'on', DACS_INTENT_APPROVAL: 'on', DACS_CHAIN_RPC_URL: NODE_ORIGIN,
   DACS_CHAIN_NETWORK: 'demos-testnet', DACS_TP1_TRANSPORT_AUTHORITY: TRANSPORT_AUTHORITY }, { recorderNamespace: evidenceRecorder });
 
 // Capture each call separately. A later call cannot offset an extra read or
@@ -132,15 +132,45 @@ export async function clientRefusal(work) {
 /** The account id of a linked test user. */
 export const accountOf = (h, user) => h.app.services.accounts.walletOwner(user.wallet.address);
 
+/** The protocol profile the client saves for an Agreement purchase. */
+export const AGREEMENT_PROFILE = 'dacs-chatgpt-plugin/sr2-wallet-agreement/v1';
+
 /**
- * Saves a purchase of `wallet` for `accountId` through the operation store, as the client would have, with its handoff
- * open until `handoffExpiresAt` (stored as given). Returns its `{ id, token }`, the token being its real handoff token.
+ * Saves a purchase of `wallet` for `accountId` through the operation store, as the client would have, in `status` and
+ * with its handoff open until `handoffExpiresAt` (stored as given). `protocol` is its terms' protocol: an Agreement
+ * purchase by default, null for none. Returns its `{ id, token }`, the token being its real handoff token.
  */
-export function seedHandoffPurchase(h, { accountId, wallet, key = 'seeded', handoffExpiresAt = new Date(Date.now() + 3_600_000).toISOString(), jobId = null }) {
+export function seedHandoffPurchase(h, { accountId, wallet, key = 'seeded', handoffExpiresAt = new Date(Date.now() + 3_600_000).toISOString(), jobId = null,
+  status = 'awaiting_approval', protocol = { profile: AGREEMENT_PROFILE, jobId }, state }) {
   const { operation, handoffToken } = h.app.services.ops.createIdempotent({ accountId, kind: 'purchase', idempotencyKey: key, request: { key },
-    status: 'awaiting_approval', terms: { buyer: { accountId, wallet }, protocol: { jobId } }, termsHash: 'terms', expiresAt: new Date(Date.now() + 3_600_000).toISOString() });
+    status, terms: { buyer: { accountId, wallet }, ...(protocol ? { protocol } : {}) }, termsHash: 'terms', ...(state ? { state } : {}), expiresAt: new Date(Date.now() + 3_600_000).toISOString() });
   h.app.db.prepare('UPDATE operations SET handoff_expires_at = ?, job_id = ? WHERE id = ?').run(handoffExpiresAt, jobId, operation.id);
   return { id: operation.id, token: handoffToken };
+}
+
+/** Whether `error` is the client's refusal of an Agreement purchase in a buyer session that has no wallet context. */
+export const prepareRefused = (error) => error?.code === 'dacs_protocol_unavailable' && error.cause === undefined;
+
+/** The installed client namespace with its purchase service factory wrapped: `services` lists each service it built. */
+export function capturedClient() {
+  const services = [];
+  const createPurchaseService = (options) => {
+    const service = installedClient.createPurchaseService(options);
+    services.push(service);
+    return service;
+  };
+  return { services, purchaseClientNamespace: { ...installedClient, createPurchaseService } };
+}
+
+/**
+ * Opens `user`'s buyer session on `h`, whose client is a capturedClient() and whose purchase hold is lifted, and returns
+ * the client service the session holds. A call on it passes none of the server's own checks, the Agreement mode included.
+ */
+export async function openClientService(h, user, services) {
+  const count = services.length;
+  await assert.rejects(h.app.services.purchases.prepare(prepareArgs(h, user, 'open-session')), prepareRefused);
+  assert.equal(services.length, count + 1, 'the session built one service');
+  return services.at(-1);
 }
 
 /** POSTs `body` as canonical JSON to `path` of `h` (with `headers`); resolves `{ status, body }`. */
@@ -149,11 +179,11 @@ export async function postJson(h, path, body, headers = {}) {
   return { status: response.status, body: await response.json() };
 }
 
-/** prepare's arguments for `user`'s account and a fixture listing. */
+/** prepare's arguments for `user`'s account and a fixture listing, in the Agreement mode. */
 export const prepareArgs = (h, user, idempotencyKey = 'switch-on') => ({ accountId: accountOf(h, user), listingId: 'fixture-report', version: 1,
-  seller: user.wallet.claim, idempotencyKey });
+  seller: user.wallet.claim, idempotencyKey, protocol: 'dacs-sr2-wallet-agreement' });
 
-/** Builds the purchase arguments the client gives the operation store, optionally with a reserved Agreement write. */
+/** Builds the Agreement purchase arguments the client gives the operation store, optionally with a reserved Agreement write. */
 export function purchaseArgs(h, user, { key = 'order', jobId, at = Date.now() } = {}) {
   const accountId = accountOf(h, user), wallet = user.wallet.address;
   const { network, pinnedIdentity } = h.app.services.chain;
@@ -163,12 +193,10 @@ export function purchaseArgs(h, user, { key = 'order', jobId, at = Date.now() } 
   const terms = { profile: 'dacs-chatgpt-plugin/fixed-price-dem-purchase/v1', operation: 'purchase', network, rail, domain,
     buyer: { accountId, wallet }, seller: { claim: seller, payee: '0x' + 'b'.repeat(64) },
     listing: { listingId, version, contentHash: 'a'.repeat(64), anchor: null }, price: { amount: '1', amountOs: '1000000000' },
-    preparedAt: new Date(at).toISOString(), approvalExpiresAt: expiresAt };
+    preparedAt: new Date(at).toISOString(), approvalExpiresAt: expiresAt, protocol: { profile: AGREEMENT_PROFILE, jobId: jobId ?? null } };
   const state = { preparedVerification: { checks: [], evidence: { chainMode: domain.mode } } };
-  const request = { listingId, version, seller, wallet };
+  const request = { listingId, version, seller, wallet, protocol: 'dacs-sr2-wallet-agreement' };
   if (jobId) {
-    request.protocol = 'dacs-sr2-wallet-agreement';
-    terms.protocol = { profile: request.protocol, jobId };
     const write = { kind: 'agreement-create', network, from: wallet, nonceFence: 0, expectedNonce: 1, jobId };
     state.protocol = { stage: 'agreement-signing', attempts: [], anchorWrite: { ...write, reservedWriteId: sha256Hex(canonicalize(write)) } };
   }
@@ -179,14 +207,14 @@ export function purchaseArgs(h, user, { key = 'order', jobId, at = Date.now() } 
 /** Records each installed factory and service call. Overrides can pause a result or stand in for wallet work. */
 export function recordingClient({ session = {}, passive = {}, missing } = {}) {
   const factories = [], calls = [];
-  const purchaseClientNamespace = { ...client,
+  const purchaseClientNamespace = { ...installedClient,
     createProtocolPurchases(options) {
       factories.push(options);
-      return client.createProtocolPurchases(options);
+      return installedClient.createProtocolPurchases(options);
     },
     createPurchaseService(options) {
       factories.push(options);
-      const service = client.createPurchaseService(options);
+      const service = installedClient.createPurchaseService(options);
       const reader = options.passiveOnly === true;
       const wrapped = { ...service };
       const overrides = reader ? passive : session;

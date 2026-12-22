@@ -79,7 +79,7 @@ test('with the switch on and the startup binding refused or timed out, every eff
   const { h } = await switchOnHarness(t, { node: tp1Node({ chainIdentity: FIXTURE_CHAIN }), env: { DACS_INTENT_APPROVAL: 'on' } });
   await assertEffectRoutesRefuse({ origin: h.origin, db: h.app.db, purchases: h.app.services.purchases }, 'tp1_connection_unverified');
   const user = await linkedUser(h);
-  const prepared = await tool(h, user, 'prepare_purchase', { listingId: 'fixture-report', version: 1, seller: user.wallet.claim, idempotencyKey: 'startup-refused' });
+  const prepared = await tool(h, user, 'prepare_purchase', { listingId: 'fixture-report', version: 1, seller: user.wallet.claim, idempotencyKey: 'startup-refused', protocol: 'dacs-sr2-wallet-agreement' });
   assert.equal(prepared.error, 'tp1_connection_unverified', prepared.message);
 
   // Timed out: the node never answers, and the 10 s deadline passes on a mock clock.

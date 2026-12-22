@@ -54,8 +54,8 @@ export function deliveryWorld({ path = ':memory:', wallet = createEphemeralWalle
   };
   const accounts = { walletOwner: (address) => db.prepare('SELECT account_id FROM wallets WHERE address = ?').get(address)?.account_id };
   const starts = createStartIntents({ purchases, accounts, now: clock.now });
-  const gateState = { on: true, cause: null, stopped: false };
-  const gates = { purchasesOn: () => gateState.on, bindingCause: () => gateState.cause, stopped: () => gateState.stopped };
+  const gateState = { on: true, cause: null, stopped: false, held: false };
+  const gates = { purchasesOn: () => gateState.on, bindingCause: () => gateState.cause, stopped: () => gateState.stopped, pathHeld: () => gateState.held };
   const delivery = createAgreementCreateDelivery({ db, starts, gates, now: clock.now });
   const challenges = createChallengeService({ db, origin: PUBLIC_ORIGIN, ttlSeconds: 60, now: clock.now });
   const relayAccess = createRelayAccess({ db, now: clock.now });

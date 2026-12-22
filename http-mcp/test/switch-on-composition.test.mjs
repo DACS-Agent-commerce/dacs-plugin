@@ -151,14 +151,14 @@ test('the portal and CREATE routers are built with the switch-on route inputs th
   assert.equal(captured.agreementCreate.relayAccess, switchOn.relayAccess);
 });
 
-test('with the switch on, the CREATE delivery gate reads KILL on every call: absent lets it through, present answers writes_stopped, and a failed startup binding answers its own code', async (t) => {
+test('with the switch on, the CREATE delivery gate reads KILL on every call: present answers writes_stopped, absent leaves the purchase hold, and a failed startup binding answers its own code', async (t) => {
   const { h } = await switchOnHarness(t);
   const { delivery } = h.app.services.switchOn.createSwitchOnEvidencePorts({ journal: processJournal(h) });
-  assert.equal(delivery.gate(), null);
+  assert.equal(delivery.gate(), 'purchase_path_held');
   writeFileSync(join(h.dataDir, 'KILL'), '');
   assert.equal(delivery.gate(), 'writes_stopped');
   rmSync(join(h.dataDir, 'KILL'));
-  assert.equal(delivery.gate(), null);
+  assert.equal(delivery.gate(), 'purchase_path_held');
   const failed = (await switchOnHarness(t, { node: tp1Node({ chainIdentity: FIXTURE_CHAIN }) })).h;
   assert.equal(failed.app.services.switchOn.createSwitchOnEvidencePorts({ journal: processJournal(failed) }).delivery.gate(), 'tp1_connection_unverified');
 });
@@ -191,7 +191,7 @@ test('the app database exports its one purchase store, whose transaction is the 
   assert.equal(purchaseStore.transaction, transaction);
 });
 
-test('with the switch on, the MCP server gives the standard instructions, and prepare_purchase without a protocol answers with no protocol', async (t) => {
+test('with the switch on, the MCP server gives the standard instructions, and prepare_purchase without a protocol is refused as invalid input', async (t) => {
   const { h } = await switchOnHarness(t);
   const client = new Client({ name: 'switch-on-instructions', version: '1' });
   await client.connect(new StreamableHTTPClientTransport(new URL(h.mcpUrl)));
@@ -199,7 +199,9 @@ test('with the switch on, the MCP server gives the standard instructions, and pr
   assert.equal(client.getInstructions(), INSTRUCTIONS);
   const user = await linkedUser(h);
   const prepared = await tool(h, user, 'prepare_purchase', { listingId: 'fixture-report', version: 1, seller: user.wallet.claim, idempotencyKey: 'no-protocol' });
-  assert.equal(prepared.raw?.structuredContent?.protocol, undefined);
+  assert.equal(prepared.raw?.isError, true);
+  assert.equal(prepared.raw.structuredContent, undefined);
+  assert.match(prepared.message, /protocol/);
 });
 
 const JOB = '01ARZ3NDEKTSV4RRFFQ69G5FAV';

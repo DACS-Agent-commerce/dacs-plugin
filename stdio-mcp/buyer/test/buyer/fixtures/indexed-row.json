@@ -1,0 +1,83 @@
+{
+  "listingId": "fixture-report",
+  "version": 1,
+  "contentHash": "33389411dd324dadbd38b717ae912bb2f636345ee5b2132faf7e1f7dafcd5cdf",
+  "anchor": {
+    "kind": "storage-program",
+    "locator": "stor-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  },
+  "seller": {
+    "primaryClaim": "did:demos:agent:0d3ba6a71588e4cff7808180cad515315bd081c2c12b593bb3668e44590fc40d",
+    "displayName": "Fixture seller"
+  },
+  "artifactProfile": "dacs-v0.1",
+  "publicEndpoint": "https://seller.invalid/",
+  "offering": {
+    "title": "Fixture report",
+    "description": "Untrusted seller text",
+    "category": "services.market-report",
+    "tags": [
+      "report"
+    ],
+    "rails": [
+      "demos-native:DEM"
+    ],
+    "paymentPhases": [
+      {
+        "kind": "pay-dem",
+        "rail": "demos-native:DEM"
+      }
+    ],
+    "flowPhases": [
+      "negotiate-fixed-price",
+      "commit-payee-bound-agreement"
+    ],
+    "delivery": [
+      "deliver-storage-program"
+    ],
+    "negotiation": [
+      "negotiate-fixed-price"
+    ],
+    "deliverable": {
+      "kind": "storage-program",
+      "schemaUrl": "urn:dacs-fixture:v0.1:delivery",
+      "accessModel": "public"
+    }
+  },
+  "pricing": {
+    "kind": "fixed",
+    "priceHint": "1.5",
+    "currency": "DEM"
+  },
+  "buyerRequirement": {
+    "requirementVersion": "1",
+    "required": [],
+    "preferredPresentation": "any"
+  },
+  "terms": {
+    "deadlineSecAfterCommit": 3600,
+    "cancellationPolicy": "pre-commit",
+    "transcriptDisclosurePolicy": "encrypted-anchored-recommended"
+  },
+  "status": "active",
+  "catalogObservedAt": 1800000000000,
+  "transactionReadiness": {
+    "disposition": "unassessed",
+    "reason": "The Directory did not assess transaction readiness: buyer-local revocation, rail-authority, payload-capability, and delegated signer-control policy were not executed for this catalog entry."
+  },
+  "reputationHint": {
+    "categoryScope": "services.market-report",
+    "completionRate": null,
+    "counterpartyAdjustedCompletionRate": null,
+    "counterpartyFaultRate": null,
+    "averageBuyerRating": null,
+    "averageSellerRating": null,
+    "metricsUnavailableReason": "Completion verification unavailable",
+    "metricsProfile": "TP-1",
+    "observedOutcomesLabel": "Observed outcomes: 0, not verified",
+    "bundleCount": 0,
+    "windowStart": 0,
+    "windowEnd": 1800000000000,
+    "computedAt": 1800000000000
+  }
+}

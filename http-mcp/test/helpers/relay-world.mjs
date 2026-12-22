@@ -79,12 +79,15 @@ export function recordingLogger() {
   return { lines, debug: write('debug'), info: write('info'), warn: write('warn'), error: write('error') };
 }
 
-/** Mounts the native relay on loopback. `post(path, body, capability)` sends the capability in the relay header when given. */
-export async function startRelay({ db, transport, clock, logger = recordingLogger(), relayAccess = createRelayAccess({ db, now: clock.now }) }) {
+/**
+ * Mounts the native relay on loopback, composed with `config` (by default only the public origin).
+ * `post(path, body, capability)` sends the capability in the relay header when given.
+ */
+export async function startRelay({ db, transport, clock, logger = recordingLogger(), relayAccess = createRelayAccess({ db, now: clock.now }), config = { publicOrigin: PUBLIC_ORIGIN } }) {
   const app = express();
   const requestTargets = [];
   app.use((req, _res, next) => { requestTargets.push(req.originalUrl); next(); });
-  app.use(createWalletRpcRouter({ config: { publicOrigin: PUBLIC_ORIGIN }, logger, nativeTransport: transport, relayAccess }));
+  app.use(createWalletRpcRouter({ config, logger, nativeTransport: transport, relayAccess }));
   const server = http.createServer(app);
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   const origin = `http://127.0.0.1:${server.address().port}`;

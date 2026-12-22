@@ -9,15 +9,21 @@
 //
 // After a successful startup binding, each buyer session (an account and one of
 // its linked wallets) gets its own authority reader, binding, listing verifier,
-// protocol purchases and purchase service. A purchase action, lane read or
-// automatic page recheck can open the session. A synchronous read uses a live
-// session if available. Cold reads and ChatGPT verification share a lazy
-// passive-only service built with the startup binding.
-// A session's claim comes from its wallet-link challenge. The request only
-// selects among the account's own linked wallets. Both session factories take
-// the same synchronous KILL stop, paid-write fee ceiling and chain reader.
-// The server holds no buyer key or wallet journal. The bridge selector has no
-// wallet context and the native wallet relay stays unmounted.
+// protocol purchases and purchase service, built on the session's first purchase
+// action, lane read or automatic page recheck and never shared. A synchronous read
+// uses a live session if available. Cold reads and ChatGPT verification share a
+// lazy passive-only service built with the startup binding. A session's claim is
+// its wallet's, which the wallet-link challenge proved; a wallet named in a request
+// only selects among the account's own linked wallets. A call for a wallet its
+// account no longer owns, or by an expired handoff link, answers not_found before
+// any session. The paid purchase path is held (./purchase-hold.mjs): everything
+// that would build a buyer session, and the delivery of a saved Agreement CREATE,
+// refuses before one is built. An action on a purchase outside the Agreement mode
+// is refused with or without that hold. Both session factories take the same
+// synchronous KILL stop, the installed client's paid-write fee ceiling and the
+// fee-capable chain reader. The server holds no buyer key and opens no wallet
+// journal, so the session's wallet bridge selector has no wallet context and builds
+// no bridge, and the native wallet relay stays unmounted.
 import { TP1_APPROVED_IDENTITY_RECORD, bindTp1Profile } from '@kynesyslabs/dacs/wire';
 import * as installedClient from '@kynesyslabs/dacs-client';
 import { OperationError, createAuthorityReader, createListingVerifier } from '@kynesyslabs/dacs-client';
@@ -31,6 +37,7 @@ import { createAgreementCreateDelivery } from '../portal/agreement-create-delive
 import { createStartIntents } from '../portal/start-intent.mjs';
 import { PURCHASE_SERVICE_ACTIVE, PURCHASE_SERVICE_PASSIVE, createPurchasesOff, readActivationSeams } from './activation-seams.mjs';
 import { loadParticipantEnrollment } from './participant-enrollment.mjs';
+import { assertAgreementMode, assertPurchasePathOpen, purchasePathHeld } from './purchase-hold.mjs';
 
 // The deadline for one TP-1 binding, at startup and for each buyer session.
 const BINDING_DEADLINE_MS = 10_000;
@@ -233,14 +240,15 @@ function owned(accounts, accountId, wallet) {
 
 // The linked wallet a purchase call acts for, or OperationError not_found. A call naming an operation acts for that
 // operation's buyer wallet: by handoff token (portal), whose handoff must still be open, or by account (MCP). prepare
-// acts for the requested or only wallet of the account. Either way the account must own the wallet.
+// acts for the requested or only wallet of the account. Either way the account must own the wallet. The answer carries
+// the named operation, if any.
 function buyerResolver({ ops, accounts, now }) {
   return (args = {}) => {
     if (args.operationId !== undefined) {
       const byHandoff = Object.hasOwn(args, 'token');
       const operation = byHandoff ? ops.getByHandoff(args.operationId, args.token) : ops.get(args.accountId, args.operationId);
       if (!operation || (byHandoff && !handoffOpen(operation, now))) throw notFound();
-      return owned(accounts, operation.accountId, operation.terms?.buyer?.wallet);
+      return { ...owned(accounts, operation.accountId, operation.terms?.buyer?.wallet), operation };
     }
     const wallets = accounts.listWallets(args.accountId).map((w) => w.address);
     const wallet = args.walletAddress ?? (wallets.length === 1 ? wallets[0] : null);
@@ -251,6 +259,7 @@ function buyerResolver({ ops, accounts, now }) {
 
 // Only snapshots returned by this facade carry access to evidence and plan state.
 // Re-read the stored row for a plan check: a diagnostic snapshot omits private state.
+// The lane read and the page's recheck need a buyer session, so both wait for the hold.
 function createPassiveReaders({ ops, accounts, now, open, settled, buildReader, tokens, off }) {
   let reader;
   function requireReader(name) {
@@ -295,6 +304,7 @@ function createPassiveReaders({ ops, accounts, now, open, settled, buildReader, 
     async nativePaymentLaneRead({ operationId, token, key }) {
       const operation = byLink(operationId, token);
       requireReader('nativePaymentLaneRead');
+      assertPurchasePathOpen();
       const service = await open(operation.accountId, operation.terms.buyer.wallet);
       byLink(operationId, token);
       return sessionMember('nativePaymentLaneRead', service).nativePaymentLaneRead({ operationId, token, key });
@@ -325,6 +335,7 @@ function createPassiveReaders({ ops, accounts, now, open, settled, buildReader, 
       const request = { accountId, operationId, token, txHash };
       // Only the page may attach a result. A normal service can continue a signed Agreement.
       if (attachOnly === true) {
+        assertPurchasePathOpen();
         const session = await open(accountId, wallet);
         admit();
         service = sessionMember('verifyDeal', session);
@@ -442,26 +453,33 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
   const passive = atStartup ? createPassiveReaders({ ops, accounts, now, open, settled, buildReader, tokens, off }) : off;
   const facade = {};
   for (const name of PURCHASE_SERVICE_PASSIVE) facade[name] = passive[name];
+  // Every member that is not a passive reader is a purchase action: it needs the Agreement mode and an open purchase path
+  // before any buyer session, node read or client call.
   for (const name of PURCHASE_SERVICE_ACTIVE) {
     facade[name] = async (args) => {
       if (!startupResult.ok) throw refused();
-      const { accountId, wallet } = buyerFor(args);
+      const { accountId, wallet, operation } = buyerFor(args);
+      assertAgreementMode(name, { args, operation });
+      assertPurchasePathOpen();
       const service = await open(accountId, wallet);
       const result = await service[name](args);
-      const operation = result?.operation;
-      if (operation && typeof operation === 'object') {
-        tokens.set(operation, Object.hasOwn(args, 'token') ? args.token : ops.handoffTokenFor(operation.id));
+      const answered = result?.operation;
+      if (answered && typeof answered === 'object') {
+        tokens.set(answered, Object.hasOwn(args, 'token') ? args.token : ops.handoffTokenFor(answered.id));
       }
       return result;
     };
   }
   const purchases = Object.freeze(facade);
   const starts = createStartIntents({ purchases, accounts, chain, now });
-  const delivery = createAgreementCreateDelivery({ db, starts, gates: { purchasesOn: () => true, stopped, bindingCause: () => startupResult.failureCode }, now });
+  const delivery = createAgreementCreateDelivery({ db, starts, gates: { purchasesOn: () => true, stopped, bindingCause: () => startupResult.failureCode,
+    pathHeld: purchasePathHeld }, now });
   const recorderFactory = readActivationSeams(undefined, { recorderNamespace }).evidenceRecorderFactory;
-  // The admission the evidence recorder takes after a failed startup binding. The recorder checks only its shape. It
-  // admits no purchase action: bindTp1Profile did not make its binding, so the wire's binding check refuses it, and its
-  // currentLocal throws the startup failure.
+  // The admission handed to the evidence recorder after a failed startup binding. The plugin establishes only this: the
+  // admission and its binding are frozen, binding.state is 'refused' with the startup failure code, and currentLocal
+  // throws the startup refusal. The admission goes to the recorder factory alone, never to a purchase factory. What
+  // the recorder checks is the client's, not the plugin's: the plugin relies on the client's recorder checking only the
+  // admission's shape. With no recorder factory or no journal, no recorder is built and nothing checks this admission.
   const passiveOnlyAdmission = () => Object.freeze({ binding: Object.freeze({ state: 'refused', code: startupResult.failureCode }),
     currentLocal: () => { throw refused(); } });
   let ports = null;

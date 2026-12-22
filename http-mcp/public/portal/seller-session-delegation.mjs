@@ -1,20 +1,21 @@
 // Portal-side check of a seller session delegation before the wallet signs it.
-// The server builds the delegation message; the portal refuses to forward it
+// The wire message binds the approved profile; the portal refuses to forward it
 // to the wallet unless every field matches the purchase terms the portal
 // already shows, and the expiry is within fixed bounds. Pure and DOM-free so
 // it can be unit tested in Node. See docs/SELLER-SESSION-DELEGATION.md.
 
 import { assertSellerSessionLifetime, SELLER_SESSION_MAX_LIFETIME_MS } from './seller-session-limits.mjs';
 
-export const SELLER_SESSION_DELEGATION_PREFIX = 'dacs-chatgpt-plugin:seller-session-delegation:v1:';
+import { sameWireProfile, isCanonicalJobId } from './tp1-profile.mjs';
+export { sameWireProfile, TP1_IDENTITY_RECORD } from './tp1-profile.mjs';
+
+export const SELLER_SESSION_DELEGATION_PREFIX = 'dacs-seller-http:v1:delegation:';
 export const SELLER_SESSION_DELEGATION_BOUNDS = Object.freeze({
   // Longest delegation the portal will sign (notBefore to expiresAt).
   maxLifetimeMs: SELLER_SESSION_MAX_LIFETIME_MS,
-  // How far notBefore may lie ahead of this browser's clock.
-  maxFutureSkewMs: 5 * 60 * 1000,
 });
 
-const FIELDS = ['buyer', 'expiresAt', 'jobId', 'kind', 'listingPin', 'notBefore', 'seller', 'sessionPublicKey', 'version'];
+const FIELDS = ['buyer', 'expiresAt', 'jobId', 'kind', 'listingPin', 'notBefore', 'profile', 'seller', 'sessionPublicKey', 'version'];
 const PIN_FIELDS = ['contentHash', 'listingId', 'version'];
 const HEX64 = /^[0-9a-f]{64}$/;
 const CLAIM = /^did:demos:agent:[0-9a-f]{64}$/;
@@ -45,6 +46,7 @@ export function checkSellerSessionDelegation(request, terms, { now = Date.now() 
   let payload;
   try { payload = JSON.parse(body); } catch { refuse('the message is not valid JSON'); }
   if (!exactKeys(payload, FIELDS) || !exactKeys(payload.listingPin, PIN_FIELDS)) refuse('the delegation has missing or extra fields');
+  if (!sameWireProfile(payload.profile)) refuse('the delegation names another wire profile');
   let bytes;
   try { bytes = canonical(payload); } catch { refuse('the delegation contains a value of the wrong type'); }
   if (bytes !== body) refuse('the message is not in canonical form');
@@ -56,15 +58,15 @@ export function checkSellerSessionDelegation(request, terms, { now = Date.now() 
   if (payload.version !== '1' || payload.kind !== 'seller-session-delegation') refuse('unsupported delegation version or kind');
   const wallet = String(terms?.buyer?.wallet ?? '').trim().replace(/^0x/i, '').toLowerCase();
   if (!HEX64.test(wallet) || payload.buyer !== `did:demos:agent:${wallet}`) refuse('the buyer is not this purchase wallet');
-  if (!CLAIM.test(payload.seller) || payload.seller !== terms?.seller?.claim) refuse('the seller differs from this purchase');
+  if (payload.buyer === payload.seller || !CLAIM.test(payload.seller) || payload.seller !== terms?.seller?.claim) refuse('the seller differs from this purchase');
   const listing = terms?.listing ?? {};
   if (payload.listingPin.listingId !== listing.listingId || payload.listingPin.version !== listing.version || payload.listingPin.contentHash !== listing.contentHash) refuse('the Listing differs from this purchase');
-  if (typeof payload.jobId !== 'string' || payload.jobId !== terms?.protocol?.jobId) refuse('the job differs from this purchase');
+  if (!isCanonicalJobId(payload.jobId) || payload.jobId !== terms?.protocol?.jobId) refuse('the job differs from this purchase');
   const session = payload.sessionPublicKey;
   if (typeof session !== 'string' || !HEX64.test(session) || `did:demos:agent:${session}` === payload.buyer || `did:demos:agent:${session}` === payload.seller) refuse('the session key is malformed or reuses a party key');
   if (!uint(payload.notBefore) || !uint(payload.expiresAt) || payload.expiresAt <= payload.notBefore) refuse('the validity window is malformed');
   if (!uint(now)) refuse('this browser clock is unavailable');
-  if (payload.notBefore > now + SELLER_SESSION_DELEGATION_BOUNDS.maxFutureSkewMs) refuse('the delegation starts in the future');
+  if (payload.notBefore > now) refuse('the delegation starts in the future');
   if (payload.expiresAt <= now) refuse('the delegation has already expired');
   try { assertSellerSessionLifetime(payload.expiresAt - payload.notBefore); } catch { refuse('the delegation lasts longer than 24 hours'); }
   return Object.freeze({
