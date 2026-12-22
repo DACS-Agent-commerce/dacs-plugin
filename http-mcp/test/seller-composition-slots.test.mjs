@@ -28,6 +28,8 @@ test("authenticated buyer actions use that buyer's verified listing and shared g
   const query = { listingId: pin.listingId, version: pin.version, seller: seller.claim, fresh: true };
   const [a, b] = [await world.buyer(), await world.buyer()];
   const address = a.wallet.address;
+  // Each step starts from the world's own answers, whatever the step before it left behind.
+  t.beforeEach(() => Object.assign(world, { sale: null, policy: null, atEntry: null, local: null }));
   const started = async (buyer = a) => {
     const order = await world.order(buyer);
     await world.begun(order);
@@ -152,7 +154,6 @@ test("authenticated buyer actions use that buyer's verified listing and shared g
         checked = true;
       };
       await settle(facade.agreementIdentity({ ...order.args, address: order.buyer.wallet.address }));
-      world.atEntry = null;
       assert.equal(world.entries.length, 1);
       assert.equal(checked, true, 'what it verified was still readable after the change');
     });
@@ -166,7 +167,6 @@ test("authenticated buyer actions use that buyer's verified listing and shared g
       held.release(world.saleOf());
       await action;
       assert.deepEqual(world.effects(), NOTHING);
-      Object.assign(world, { sale: null, local: null });
     });
   }
 
