@@ -47,6 +47,7 @@ test("the first admitted effect writes one row with the account, wallet, link ge
   const args = seed();
   await assert.rejects(h.app.services.purchases.prepareHandoff(args), expectCode('invalid_state'));
   const { row } = entries[0];
+  assert.ok(row, 'the reservation must exist at client entry');
   assert.deepEqual([row.operation_id, row.account_id, row.wallet, row.binding_generation, row.startup_binding_digest],
     [args.operationId, accountId, wallet, h.app.services.accounts.walletLinkGeneration(wallet), h.app.services.switchOn.currentBindingDigest()]);
   for (const id of [row.delivery_id, row.start_id]) assert.match(id, /^[\w-]{22}$/);
@@ -60,6 +61,7 @@ test("two first effects of one purchase started together share one row and the s
   const args = seed();
   await Promise.all([1, 2].map(() => assert.rejects(h.app.services.purchases.prepareHandoff(args), expectCode('invalid_state'))));
   assert.equal(entries.length, 2);
+  assert.ok(entries.every(entry => entry.row), 'both calls must see the reservation at client entry');
   assert.equal(entries[0].row.revision, 1);
   assert.deepEqual(entries[1].row, entries[0].row);
   assert.deepEqual(h.app.db.prepare('SELECT * FROM purchase_session_recovery').all(), [entries[0].row]);
@@ -303,6 +305,7 @@ test("a purchase that settles or is cancelled while the app runs still passes th
     const { ops, purchases, accounts } = h.app.services, args = seed();
     await assert.rejects(purchases.prepareHandoff(args), expectCode('invalid_state'));
     const saved = recoveryRow(h, args.operationId);
+    assert.ok(saved, 'the handoff must reserve the purchase before later payment actions');
     assert.deepEqual([saved.state, saved.revision], ['active', 1]);
     const payment = action === 'reportWalletResult';
     ops.transition(args.operationId, 'awaiting_approval', payment ? 'cancelled' : 'settled_verified',

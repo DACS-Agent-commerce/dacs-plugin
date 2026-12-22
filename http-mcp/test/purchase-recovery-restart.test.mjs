@@ -35,6 +35,7 @@ test("the recovery row is written before the first admitted effect and is still 
   assert.ok(lookups.length);
   assert.equal(entries.length, 1);
   const saved = entries[0].row;
+  assert.ok(saved, 'the reservation must exist at client entry before restart');
   const generation = h.app.db.prepare('SELECT link_challenge_id AS id FROM wallets').get().id;
   assert.deepEqual([saved.account_id, saved.wallet, saved.binding_generation, saved.startup_binding_digest, saved.state, saved.revision],
     [accountId, wallet, generation, switchOn.currentBindingDigest(), 'active', 1]);

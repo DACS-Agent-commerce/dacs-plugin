@@ -198,6 +198,7 @@ test("a restart in the middle of a purchase recovers by readback only: the saved
   await h.app.services.purchases.prepareHandoff(args).catch(() => {});
   assert.equal(entries.length, 1);
   const saved = entries[0].row;
+  assert.ok(saved, 'the reservation must exist before Agreement delivery');
   const { accounts, switchOn, clientJournal } = h.app.services;
   assert.deepEqual([saved.operation_id, saved.account_id, saved.wallet, saved.binding_generation, saved.startup_binding_digest],
     [operationId, accountId, wallet, accounts.walletLinkGeneration(wallet), switchOn.currentBindingDigest()]);

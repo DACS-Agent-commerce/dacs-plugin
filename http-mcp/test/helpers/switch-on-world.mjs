@@ -84,6 +84,7 @@ export function observePurchases(h, node, origins, count) {
     if (reservedId) {
       const expected = JSON.parse(rows);
       const reservation = recoveryRow(h, reservedId);
+      assert.ok(reservation, 'the admitted action must have a reservation');
       assert.deepEqual([reservation.state, reservation.revision], ['active', 1]);
       expected.find(([name]) => name === 'purchase_session_recovery')[1].push(reservation);
       rows = JSON.stringify(expected);

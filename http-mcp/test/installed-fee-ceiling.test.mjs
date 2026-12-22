@@ -95,6 +95,7 @@ test('with the switch on, a network fee above the fee ceiling refuses the paymen
   assert.ok(origins.every(origin => allowed.includes(origin)));
   assert.deepEqual(outsideRecovery(h), rows);
   const reservation = recoveryRow(h, request.operationId);
+  assert.ok(reservation, 'the admitted handoff must reserve the purchase even when the fee is refused');
   assert.deepEqual([reservation.state, reservation.revision], ['active', 1]);
   assert.deepEqual(ops.history(request.operationId), history);
   assert.deepEqual(await clientJournal.entries(), entries);
