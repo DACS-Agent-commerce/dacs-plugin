@@ -131,7 +131,7 @@ async function approvedPurchase({ user, wallet }, price = '2') {
   const seller = createEphemeralWallet();
   const listingId = key('ewt');
   seedSellerListing(h, seller, { listingId, price });
-  const prepared = await tool(h, user, 'prepare_purchase', { listingId, version: 1, seller: seller.claim, idempotencyKey: key('buy'), walletAddress: wallet.address });
+  const prepared = await tool(h, user, 'prepare_purchase', { listingId, version: 1, seller: seller.claim, idempotencyKey: key('buy'), walletAddress: wallet.address, protocol: 'dacs-sr2-wallet-agreement' });
   assert.equal(prepared.status, 'awaiting_approval', JSON.stringify(prepared));
   const url = new URL(prepared.approvalUrl);
   const id = url.pathname.split('/').pop();

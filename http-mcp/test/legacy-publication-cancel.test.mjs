@@ -32,7 +32,7 @@ test('an abandoned v1 publication survives restart, can be cancelled by its owne
   const seller = createEphemeralWallet();
   seedSellerListing(h, seller, { listingId: 'recovered-report' });
   const purchase = await tool(h, owner, 'prepare_purchase', {
-    listingId: 'recovered-report', version: 1, seller: seller.claim, idempotencyKey: 'TEST-after-publication',
+    listingId: 'recovered-report', version: 1, seller: seller.claim, idempotencyKey: 'TEST-after-publication', protocol: 'dacs-sr2-wallet-agreement',
   });
   assert.equal(purchase.error, 'legacy_publication_unresolved');
   assert.equal(h.chain.nonceOf(owner.wallet.address), 0);
@@ -52,7 +52,7 @@ test('an abandoned v1 publication survives restart, can be cancelled by its owne
   assert.equal((await tool(h, owner, 'cancel_wallet_handoff', { operationId: publication.id })).error, 'invalid_state');
   assert.deepEqual(h.app.services.ops.history(publication.id), history, 'repeated cancellation has no second effect');
   const next = await tool(h, owner, 'prepare_purchase', {
-    listingId: 'recovered-report', version: 1, seller: seller.claim, idempotencyKey: 'TEST-recovered-purchase',
+    listingId: 'recovered-report', version: 1, seller: seller.claim, idempotencyKey: 'TEST-recovered-purchase', protocol: 'dacs-sr2-wallet-agreement',
   });
   const handoff = await approvePurchase(h, next.operationId, next.approvalUrl, owner.wallet);
   assert.equal(handoff.approved.status, 'payment_handoff');
