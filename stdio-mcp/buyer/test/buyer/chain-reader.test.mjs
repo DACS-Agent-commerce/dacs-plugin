@@ -1,0 +1,199 @@
+import { afterEach, beforeEach, test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+
+const source = new URL('../../src/chain-reader.mjs', import.meta.url);
+const rpcUrl = 'https://rpc.invalid/node';
+const address = '0x' + 'Ab'.repeat(32);
+const locator = 'stor-' + 'a'.repeat(40);
+const storage = 'getStorageProgram';
+const nonce = 'getAddressNonce';
+const reply = (response, result = 200) => Response.json({ result, response });
+const refused = message => ({ name: 'Error', message });
+let api, calls, admissions;
+
+beforeEach(async () => {
+  api = await import(source);
+  calls = [];
+  admissions = 0;
+});
+
+function reader(answer, options = {}) {
+  const admission = { async admit() { admissions++; return true; } };
+  async function fetchImpl(url, request) {
+    calls.push({ url, ...request });
+    return answer(JSON.parse(request.body).params[0].message);
+  }
+  return api.createChainReader({ admission, rpcUrl, fetchImpl, ...options });
+}
+
+afterEach(() => {
+  const ids = new Set();
+  for (const { url, method, headers, body, signal, redirect, cache } of calls) {
+    assert.equal(url, rpcUrl);
+    assert.deepEqual({ method, headers, redirect, cache }, {
+      method: 'POST', headers: { 'content-type': 'application/json' }, redirect: 'error', cache: 'no-store',
+    });
+    assert.ok(signal instanceof AbortSignal);
+    const { message, muid } = JSON.parse(body).params[0];
+    assert.ok([storage, nonce].includes(message));
+    assert.match(muid, /^chain-[a-f\d]{8}-[a-f\d]{4}-4[a-f\d]{3}-[89ab][a-f\d]{3}-[a-f\d]{12}$/);
+    ids.add(muid);
+  }
+  assert.equal(ids.size, calls.length);
+});
+
+function checkCall(message, data) {
+  assert.equal(calls.length, 1);
+  const body = JSON.parse(calls[0].body);
+  assert.deepEqual(body, { method: 'nodeCall', params: [{ message, data, muid: body.params[0].muid }] });
+}
+
+test('storageRead sends one getStorageProgram call and returns only storageAddress and data', async () => {
+  const record = { storageAddress: 'stored', data: { price: 2 } };
+  const chain = reader(() => reply(calls.length === 1 ? { ...record, owner: 'ignored' } : {}));
+  for (const bad of [null, 1, '', 'x'.repeat(257)]) await assert.rejects(chain.storageRead(bad), refused('storage_locator_invalid'));
+  assert.deepEqual([admissions, calls.length], [0, 0]);
+  const result = await chain.storageRead(locator);
+  checkCall(storage, { storageAddress: locator });
+  assert.ok(Object.isFrozen(result));
+  assert.deepEqual(result, record);
+  const longest = 'a'.repeat(256);
+  assert.deepEqual(await chain.storageRead(longest), { storageAddress: longest, data: null });
+});
+
+test('storageRead returns null for a missing program and refuses a private one', async () => {
+  const answers = [reply(null), reply(undefined), reply({}, 403), reply({}, 500)];
+  const chain = reader(() => answers.shift());
+  assert.equal(await chain.storageRead(locator), null);
+  assert.equal(await chain.storageRead(locator), null);
+  await assert.rejects(chain.storageRead(locator), refused('storage_read_denied'));
+  await assert.rejects(chain.storageRead(locator), refused('storage_read_failed'));
+  assert.deepEqual([admissions, calls.length], [4, 4]);
+});
+
+test('addressInfo reads the exact nonce with getAddressNonce and refuses a balance-only or malformed answer', async () => {
+  let response = 7;
+  const chain = reader(message => reply(message === 'getAddressInfo' ? { balance: '1' } : response));
+  for (const bad of [null, [address], address.slice(2), address.slice(1), address.slice(0, -1), address + 'a', '0x' + 'g'.repeat(64)])
+    await assert.rejects(chain.addressInfo(bad), refused('address_invalid'));
+  assert.deepEqual([admissions, calls.length], [0, 0]);
+  const result = await chain.addressInfo(address);
+  checkCall(nonce, { address });
+  assert.ok(Object.isFrozen(result));
+  assert.deepEqual(result, { address, nonce: 7 });
+  response = 0;
+  assert.deepEqual(await chain.addressInfo(address), { address, nonce: 0 });
+  response = { nonce: 7, balance: '1' };
+  assert.deepEqual(await chain.addressInfo(address), { address, nonce: 7 });
+  for (response of [-1, 1.5, '7', 'abc', Number.MAX_SAFE_INTEGER + 1, null, undefined, {}, { balance: '1' }, { nonce: '7' }])
+    await assert.rejects(chain.addressInfo(address), refused('address_info_malformed'));
+  await assert.rejects(reader(() => reply(7, 403)).addressInfo(address), refused('address_info_failed'));
+  assert.ok(calls.every(call => JSON.parse(call.body).params[0].message === nonce));
+});
+
+test('every read waits for testnet admission and makes no fetch when admission refuses', async () => {
+  const failure = Error('testnet_admission_refused');
+  let gate;
+  const chain = reader(() => reply(7), { admission: { admit: () => gate.promise } });
+  for (const value of [failure, false, undefined, 1, 'true', {}, true]) {
+    gate = Promise.withResolvers();
+    const reads = [chain.addressInfo(address), chain.storageRead(locator)];
+    await Promise.resolve();
+    assert.equal(calls.length, 0);
+    if (value === failure) gate.reject(failure);
+    else gate.resolve(value);
+    if (value === true) await Promise.all(reads);
+    else for (const read of reads) await assert.rejects(read, value === failure ? error => error === failure : refused(failure.message));
+  }
+  assert.equal(calls.length, 2);
+});
+
+test('the reader accepts only a canonical https RPC URL and reads nothing from the environment', async () => {
+  const previous = process.env.DEMOS_RPC_URL;
+  process.env.DEMOS_RPC_URL = 'https://other.invalid/';
+  try {
+    for (const url of [null, new URL(rpcUrl), 'bad', 'http://rpc.invalid/', 'https://user@rpc.invalid/', 'https://:pass@rpc.invalid/',
+      rpcUrl + '?q', rpcUrl + '#hash', rpcUrl + '?', rpcUrl + '#', 'https://RPC.invalid/', 'https://rpc.invalid'])
+      assert.throws(() => reader(null, { rpcUrl: url }), refused('chain_rpc_url_invalid'));
+    for (const options of [{ fetchImpl: null }, { admission: null }, { admission: { admit: true } }])
+      assert.throws(() => reader(null, options), refused('chain_reader_config_invalid'));
+    assert.equal(calls.length, 0);
+    assert.equal(await reader(() => reply(null)).storageRead(locator), null);
+    checkCall(storage, { storageAddress: locator });
+  } finally {
+    if (previous === undefined) delete process.env.DEMOS_RPC_URL;
+    else process.env.DEMOS_RPC_URL = previous;
+  }
+});
+
+test('one ten-second deadline covers headers and body and cancels a stalled body', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  for (const stall of ['headers', 'body']) {
+    const headers = Promise.withResolvers(), started = Promise.withResolvers();
+    const chunk = Promise.withResolvers(), reading = Promise.withResolvers();
+    const cancel = t.mock.fn(async () => {});
+    const stream = { read() { reading.resolve(); return chunk.promise; }, cancel };
+    const response = { status: 200, headers: new Headers(), body: { getReader: () => stream } };
+    const chain = reader(() => { started.resolve(); return headers.promise; });
+    const read = chain.storageRead(locator);
+    await started.promise;
+    const { signal } = calls.at(-1);
+    t.mock.timers.tick(9_999);
+    if (stall === 'body') { headers.resolve(response); await reading.promise; }
+    assert.equal(signal.aborted, false);
+    t.mock.timers.tick(1);
+    await assert.rejects(read, refused('chain_rpc_timeout'));
+    assert.equal(signal.aborted, true);
+    if (stall === 'body') assert.equal(cancel.mock.callCount(), 1);
+    headers.resolve(response);
+    chunk.resolve({ value: Buffer.from('{"result":200}'), done: false });
+    await Promise.resolve();
+  }
+  assert.equal(await reader(() => reply(null)).storageRead(locator), null);
+  assert.deepEqual([admissions, calls.length], [3, 3]);
+});
+
+test('a one-mebibyte body passes and one byte more is refused before decoding', async t => {
+  const size = 1_048_576;
+  const bytes = Buffer.from('{"result":200}'.padEnd(size));
+  assert.equal(await reader(() => new Response(bytes)).storageRead(locator), null);
+  const decode = t.mock.method(TextDecoder.prototype, 'decode');
+  for (const declared of [true, false]) {
+    const chunks = [bytes, Buffer.of(32)];
+    const cancel = t.mock.fn();
+    const body = new ReadableStream({ pull(controller) { controller.enqueue(chunks.shift()); }, cancel }, { highWaterMark: 0 });
+    const headers = declared ? { 'content-length': String(size + 1) } : {};
+    await assert.rejects(reader(() => new Response(body, { headers })).storageRead(locator), refused('chain_rpc_too_large'));
+    assert.equal(chunks.length, declared ? 2 : 0);
+    assert.equal(cancel.mock.callCount(), 1);
+    assert.equal(decode.mock.callCount(), 0);
+  }
+});
+
+test('redirects, bad statuses and malformed envelopes refuse closed', async () => {
+  for (const status of [301, 404, 500, 200]) {
+    const response = Object.defineProperty(reply(7), 'status', { value: status });
+    Object.defineProperty(response, 'redirected', { value: status === 200 });
+    await assert.rejects(reader(() => response).addressInfo(address), refused('chain_rpc_status'));
+    assert.equal(response.bodyUsed, true);
+  }
+  await assert.rejects(reader(() => { throw Error('node detail'); }).addressInfo(address), refused('chain_rpc_status'));
+  for (const text of ['bad', 'null', '[]', '{}', '{"result":"200"}', '{"result":null}', '{"result":1e999}'])
+    await assert.rejects(reader(() => new Response(text)).addressInfo(address), refused('chain_rpc_malformed'));
+  assert.equal((await reader(() => Response.json({ result: 200, response: 7 }, { status: 201 })).addressInfo(address)).nonce, 7);
+});
+
+test('the reader exposes only storageRead and addressInfo and sends no other node message', async () => {
+  assert.deepEqual(Object.keys(api), ['createChainReader']);
+  const imports = readFileSync(source, 'utf8').match(/\bimport\b[^;]+/g);
+  assert.deepEqual(imports, ["import { randomUUID } from 'node:crypto'"]);
+  for (const value of [7, 9]) {
+    const chain = reader(message => reply(message === nonce ? value : { data: value }));
+    assert.ok(Object.isFrozen(chain));
+    assert.deepEqual(Reflect.ownKeys(chain).sort(), ['addressInfo', 'storageRead']);
+    const [info, record] = await Promise.all([chain.addressInfo(address), chain.storageRead(locator)]);
+    assert.deepEqual([info.nonce, record.data], [value, value]);
+  }
+  assert.deepEqual([admissions, calls.length], [4, 4]);
+});
