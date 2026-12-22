@@ -806,7 +806,7 @@ test('an explicit resume of a signed payment makes no request at all, also after
     for (const restart of [false, true]) {
       if (restart) await w.reload();
       const answer = await w.resume();
-      assert.deepEqual([answer.success, answer.error.code, answer.data.hash, answer.data.state], [false, 'signed_relay_recovery_unavailable', w.signed.hash, state]);
+      assert.deepEqual([answer.success, answer.error.code, answer.data?.hash, answer.data?.state], [false, 'signed_relay_recovery_unavailable', w.signed.hash, state]);
       assert.deepEqual([w.rows(), globalThis.fetch.mock.callCount(), w.inputs.length + w.auths.length], [records, calls, signed]);
     }
     w.restore();

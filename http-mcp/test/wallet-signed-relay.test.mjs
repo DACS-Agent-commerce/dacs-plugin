@@ -232,7 +232,7 @@ test('restart and a lost claim answer only read back the retained hash', limited
     // Sending again may ask the user again, but the saved lane refuses it before any request or signature.
     for (const attempt of [() => p.resume(kind), p.again, () => p.resume(kind)]) {
       const answer = await attempt();
-      assert.deepEqual([answer.success, answer.data.hash, answer.data.state], [false, hash, 'unknown'], `${kind} ${name}`);
+      assert.deepEqual([answer.success, answer.data?.hash, answer.data?.state], [false, hash, 'unknown'], `${kind} ${name}`);
       assert.equal(answer.error.code, attempt === p.again ? 'outcome_unknown' : 'signed_relay_recovery_unavailable');
     }
     const history = await p.session.request({ method: 'readEffectHistory', params: [{ lane: LANES[kind] }] });

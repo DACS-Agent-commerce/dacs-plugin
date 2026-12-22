@@ -57,7 +57,7 @@ test('a retained approval signature is submitted once, and only under a current 
   const spent = () => [w.sent.length, w.signatures.length, views, w.locks.requests];
   const before = spent();
   assert.equal((await w.resume({ ...approve(), approvalRefresh: undefined })).error.code, 'invalid_params');
-  assert.equal((await w.resume({ ...approve(), purpose: 'agreement' })).error.code, 'eb_resume_not_allowed');
+  assert.equal((await w.resume({ ...approve(), purpose: 'agreement' })).error?.code, 'eb_resume_not_allowed');
   assert.deepEqual(spent(), before);
 
   // Another tab used the approval. This page's own flag still says yes until the purchase is read again.

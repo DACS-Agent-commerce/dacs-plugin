@@ -269,7 +269,7 @@ test('a payment or Agreement enters the transaction pass and a signed lane only 
     for (const reload of [false, true]) {
       if (reload) await w.reload();
       const resumed = await w.resume();
-      assert.deepEqual([resumed.success, resumed.error.code, resumed.data.hash, resumed.data.state], [false, 'signed_relay_recovery_unavailable', w.signed.hash, 'unknown']);
+      assert.deepEqual([resumed.success, resumed.error.code, resumed.data?.hash, resumed.data?.state], [false, 'signed_relay_recovery_unavailable', w.signed.hash, 'unknown']);
       assert.deepEqual([w.rows(), w.events, w.prompts.length, w.inputs.length, w.auths.length], [records, events, 1, 1, auths]);
     }
     w.restore();
