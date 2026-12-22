@@ -308,6 +308,85 @@ test('an unsupported config fails closed', t => {
   for (const config of [{}, null, {...f.config, entries: []}]) assert.equal(checkThinPlugin(f.root, config).exitCode, 2);
 });
 
+const appToolRow = {callee: 'registerAppTool', nameArg: 1};
+const refusedUnscanned = (r, details, label) => {
+  assert.equal(r.exitCode, 2, label);
+  assert.deepEqual(r.unverifiable.map(u => [u.rule, u.file, u.detail]), details.map(d => ['invalid-config', 'scripts/thin-plugin.config.json', d]), label);
+  assert.deepEqual([r.modules, r.entries, r.violations], [[], [], []], label);
+};
+
+test('argument-index and scan-only-root grammar passes positive controls and refuses malformed or forbidden cases', t => {
+  // One tool is registered with its name in argument 1, so only an object row can find it.
+  const appTool = row => {
+    const f = fixture(t), server = fs.readFileSync(path.join(f.root, 'src/server.ts'), 'utf8');
+    f.put('src/server.ts', server.replace(`server.registerTool('dacs_search', {}, () => sdk);`, `registerAppTool(server, 'dacs_search', {});`));
+    f.config.registrationCalls = [row];
+    return f.run();
+  };
+  assert.equal(appTool(appToolRow).exitCode, 0);
+  const wrongPosition = appTool({...appToolRow, nameArg: 0});
+  assert.equal(wrongPosition.exitCode, 1);
+  assert.deepEqual(wrongPosition.violations.map(v => [v.rule, v.detail]), [['missing-handler-registration', 'dacs_search:dacs_search']]);
+  assert.deepEqual(wrongPosition.unverifiable.map(u => [u.rule, u.detail]), [['nonliteral-registration-name', 'registerAppTool']]);
+
+  const withApp = (app, ...roots) => { const f = fixture(t); f.put('src/app.mjs', app); f.config.scanOnlyRoots = ['src/app.mjs', ...roots]; return f; };
+  const clean = withApp('export const start = () => 1;', 'src/server.ts').run();
+  assert.equal(clean.exitCode, 0);
+  assert.deepEqual(clean.modules, ['src/app.mjs', 'src/server.ts']);
+  assert.deepEqual(clean.entries.map(e => e.name), names);
+  const importing = withApp(`import './dacs/blocked.mjs';`);
+  importing.put('src/dacs/blocked.mjs', 'export const blocked = 1;');
+  for (const [f, rule, file] of [
+    [importing, 'local-dacs-module', 'src/dacs/blocked.mjs'],
+    [withApp('export function deriveJobId(x) { return x; }'), 'local-protocol-primitive', 'src/app.mjs'],
+  ]) {
+    const r = f.run();
+    assert.equal(r.exitCode, 1, rule);
+    assert.deepEqual(r.violations.map(v => [v.rule, v.file]), [[rule, file]]);
+  }
+
+  const f = withApp('export const start = () => 1;'), outside = fixture(t);
+  fs.symlinkSync('app.mjs', path.join(f.root, 'src/app-link.mjs'));
+  fs.symlinkSync(path.join(outside.root, 'src/server.ts'), path.join(f.root, 'src/outside.ts'));
+  for (const bad of [
+    path.join(f.root, 'src/app.mjs'), './src/app.mjs', 'src/../src/app.mjs', '../app.mjs', 'src//app.mjs', 'src\\app.mjs', 'src/app.mjs/', '',
+    'src/absent.mjs', 'src', 'src/outside.ts', 1, null, ['src/app.mjs'],
+  ]) {
+    f.config.scanOnlyRoots = [bad];
+    refusedUnscanned(f.run(), [`scanOnlyRoots:${JSON.stringify(bad)}`], String(bad));
+  }
+  for (const again of ['src/app.mjs', 'src/app-link.mjs']) {
+    f.config.scanOnlyRoots = ['src/app.mjs', again];
+    refusedUnscanned(f.run(), [`scanOnlyRoots:${JSON.stringify(again)}`], again);
+  }
+  delete f.config.scanOnlyRoots;
+  for (const rows of [[{...appToolRow, nameArg: 2}], [{callee: 'registerAppTool'}], [appToolRow, appToolRow], [{callee: 'registerTool', nameArg: 0}]]) {
+    f.config.registrationCalls = rows;
+    refusedUnscanned(f.run(), ['registrationCalls'], JSON.stringify(rows));
+  }
+  f.config.scanOnlyRoots = ['src/absent.mjs'];
+  refusedUnscanned(f.run(), ['registrationCalls', 'scanOnlyRoots:"src/absent.mjs"'], 'both keys');
+});
+
+test('absent registration-call and scan-only keys behave as empty lists, and present null or non-array values are refused', t => {
+  const shipped = JSON.parse(fs.readFileSync(new URL('../scripts/thin-plugin.config.json', import.meta.url), 'utf8'));
+  for (const config of [shipped, fixture(t).config]) assert.deepEqual(['registrationCalls', 'scanOnlyRoots'].filter(key => Object.hasOwn(config, key)), []);
+  const run = keys => { const f = fixture(t); f.put('src/app.mjs', 'export const start = () => 1;'); Object.assign(f.config, keys); return f.run(); };
+  for (const [keys, modules] of [
+    [{}, ['src/server.ts']],
+    [{registrationCalls: [appToolRow]}, ['src/server.ts']],
+    [{scanOnlyRoots: ['src/app.mjs']}, ['src/app.mjs', 'src/server.ts']],
+  ]) {
+    const r = run(keys);
+    assert.equal(r.exitCode, 0, JSON.stringify(keys));
+    assert.deepEqual(r.modules, modules);
+    assert.deepEqual(r.entries.map(e => e.name), names);
+  }
+  for (const key of ['registrationCalls', 'scanOnlyRoots']) for (const value of [null, {}, 'src/app.mjs', 1, true]) {
+    refusedUnscanned(run({[key]: value}), [key], `${key}: ${JSON.stringify(value)}`);
+  }
+});
+
 test('a violation outranks unverifiable', t => {
   const r = fixture(t, `import './missing.js';\nexport function deriveJobId(x) { return x; }`).run();
   assert.ok(r.violations.length > 0 && r.unverifiable.length > 0);
