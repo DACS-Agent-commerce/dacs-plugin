@@ -10,8 +10,8 @@
 // Version 2 document:
 //   { version: 2, revision: n, active: entryId | null,
 //     entries:   { [entryId]: { payment: <state>, agreementAnchor: <state> } },
-//     purchases: { [uuid]: { status } }, reservations?: [...], moves?: [...],
-//     approvals?: {...}, useIntents?: {...} }
+//     purchases: { [uuid]: { status } or an offline engine record },
+//     reservations?: [...], moves?: [...], settlementIntents?: [...], approvals?: {...}, useIntents?: {...} }
 //   <state> is one of approved, issued, done, failed. A wallet entry also holds termsHash, state,
 //   reservation, payee, amountOs and feeCeilingOs together. Saving a status leaves the entry alone.
 //   An entryId is the SDK's purchase ID or a UUID. Under an SDK purchase ID, `reservation` is that same
@@ -21,6 +21,8 @@
 // An `issued` agreement anchor or payment may have left the
 // process, so that entry must be the one `active` holder until its outcome is reconciled, and no update
 // may change or remove it.
+import {CLAIM} from './directory.mjs';
+import {ENGINE_RECORD, JOB_ID, deepFreeze, engineRecordAgrees} from './purchase-record.mjs';
 import * as nodeFs from 'node:fs';
 import {AsyncLocalStorage} from 'node:async_hooks';
 import {randomBytes} from 'node:crypto';
@@ -47,7 +49,7 @@ const MAX_RECORDS = 10_000;
 const INVALID = 'purchase_journal_unreadable';
 const UNCERTAIN = 'purchase_journal_commit_uncertain';
 
-const PURCHASE_RECORD = {fields: {status: {kind: 'text'}}};
+const PURCHASE_RECORD = {oneOf: [ENGINE_RECORD, {fields: {status: {kind: 'text'}}}]};
 const text = {kind: 'text'}, amount = {kind: 'amount'}, optionalText = {...text, optional: true};
 const stageFields = {stage: {kind: 'stage'}, key: {kind: 'stageKey'}};
 /**
@@ -75,6 +77,11 @@ export const JOURNAL_RECORD_SCHEMA = deepFreeze({fields: {
     binding: {optional: true, fields: {operationId: optionalText, reservedWriteId: optionalText}},
   }}},
   moves: {optional: true, list: {fields: {...stageFields, moveId: {kind: 'moveId'}, state: {kind: 'moveState'}}}},
+  settlementIntents: {optional: true, list: {fields: {
+    ...stageFields, purchaseId: {kind: 'id'}, intentId: {kind: 'id'}, settlementId: {kind: 'id'}, release: {kind: 'flag'},
+    retained: {fields: {priceOs: amount, networkFeeOs: amount, storageFeeOs: amount}},
+    historySeq: {kind: 'revision'}, expectedRevision: {kind: 'revision'}, state: {kind: 'settlementState'}, code: optionalText,
+  }}},
 }});
 const LEAVES = {
   stage: v => v === 'anchor' || v === 'payment',
@@ -82,10 +89,24 @@ const LEAVES = {
   moveId: v => typeof v === 'string' && v.length <= MAX_MOVE_LENGTH,
   intentState: v => ['open', 'linked', 'closed-refused', 'abandoned-no-write'].includes(v),
   moveState: v => v === 'open' || v === 'done',
+  settlementState: v => ['open', 'done', 'closed-refused'].includes(v),
+  id: v => typeof v === 'string' && v.length > 0 && v.length <= MAX_TEXT_LENGTH,
+  flag: v => typeof v === 'boolean',
   version: v => v === JOURNAL_VERSION,
   revision: v => Number.isSafeInteger(v) && v >= 0,
   active: v => v === null || isEntryId(v),
   text: v => typeof v === 'string' && v.length <= MAX_TEXT_LENGTH,
+  request: v => typeof v === 'string' && v.length <= 1024,
+  positive: v => Number.isSafeInteger(v) && v > 0,
+  hex: v => typeof v === 'string' && v.length <= 65536 && v.length % 2 === 0 && /^[a-f0-9]+$/.test(v),
+  bytes: v => Array.isArray(v) && v.length <= 32768 && Object.keys(v).length === v.length && v.every(b => Number.isInteger(b) && b >= 0 && b <= 255),
+  claim: v => typeof v === 'string' && CLAIM.test(v), job: v => typeof v === 'string' && JOB_ID.test(v),
+  dem: v => typeof v === 'string' && v.length <= 24 && /^(0|[1-9][0-9]*)(\.[0-9]{0,8}[1-9])?$/.test(v),
+  verification: v => ['verified', 'simulated-fixture'].includes(v),
+  resolution: v => ['verified', 'rejected', 'indeterminate'].includes(v),
+  basis: v => ['pa1-in-code', 'pa2', 'pa3'].includes(v),
+  status: v => ['awaiting_first_approval', 'start_outcome_unknown', 'start_failed', 'agreement_anchored', 'refused',
+    'paying', 'pay_refused', 'wallet_outcome_unknown', 'simulated_complete', 'payment_executed'].includes(v),
   writeState: v => WRITE_STATES.includes(v),
   hash: v => typeof v === 'string' && /^[0-9a-f]{64}$/.test(v),
   purchaseState: v => ['reserved', 'starting', 'started', 'paying', 'executed', 'failed'].includes(v),
@@ -98,10 +119,6 @@ const LEAVES = {
 function journalError(code, cause, details) {
   return Object.assign(new Error(code, cause === undefined ? undefined : {cause}), {code}, details);
 }
-function deepFreeze(value) {
-  if (value && typeof value === 'object' && !Object.isFrozen(value)) { Object.freeze(value); for (const child of Object.values(value)) deepFreeze(child); }
-  return value;
-}
 const plain = v => !!v && typeof v === 'object' && Object.getPrototypeOf(v) === Object.prototype;
 
 /**
@@ -109,9 +126,18 @@ const plain = v => !!v && typeof v === 'object' && Object.getPrototypeOf(v) === 
  * purchase_journal_field_unknown with its path, at any depth and whatever else is wrong. An array index
  * counts as a key, so the search goes no deeper than the schema.
  */
-function matches(node, value, path) {
+function matches(node, value, path, id = path.at(-1)) {
   if (node.approvalSection) return plain(value);
   const isObject = value !== null && typeof value === 'object';
+  if (node.oneOf) {
+    const [first, last] = node.oneOf;
+    if (!first.fields) return (!isObject && matches(first, value, path)) || matches(last, value, path);
+    return matches(isObject && Object.hasOwn(value, 'purchaseId') ? first : last, value, path) && engineRecordAgrees(id, value);
+  }
+  if (Object.hasOwn(node, 'is')) return value === node.is;
+  if (node.kind === 'bytes') return LEAVES.bytes(value);
+  // `optional` is `true` on a child its parent may omit, or a record's own map of optional fields. The map never makes its record optional.
+  if (node.optional && node.optional !== true && isObject) node = {fields: {...node.fields, ...Object.fromEntries(Object.entries(node.optional).filter(([k]) => Object.hasOwn(value, k)))}};
   if (node.list && Array.isArray(value)) {
     const indices = Object.keys(value);
     let valid = value.length <= MAX_RECORDS && indices.length === value.length;
@@ -124,7 +150,7 @@ function matches(node, value, path) {
   }
   // A partial group leaves its keys outside the schema, just like any other unknown field.
   const fields = isObject && node.group && Object.keys(node.group).every(key => Object.hasOwn(value, key))
-    ? {...node.fields, ...node.group} : node.fields;
+    ? {...node.fields, ...node.group} : node.tuple ?? node.fields;
   if (isObject && !node.each) {
     const unknown = Object.keys(value).find(key => !Object.hasOwn(fields ?? {}, key));
     if (unknown !== undefined) throw journalError('purchase_journal_field_unknown', undefined, {path: [...path, unknown].join('.')});
@@ -132,10 +158,10 @@ function matches(node, value, path) {
   if (node.kind) return LEAVES[node.kind](value);
   if (!isObject || node.list) return false;
   const keys = Object.keys(node.each ? value : fields), isId = node.purchaseIds ? isEntryId : isUuid;
-  let valid = plain(value) && (!node.each || (keys.length <= MAX_RECORDS && keys.every(key => isId(key))));
+  let valid = node.tuple ? Array.isArray(value) && value.length === keys.length : plain(value) && (!node.each || (keys.length <= MAX_RECORDS && keys.every(key => isId(key))));
   for (const key of keys) {
     const child = node.each ?? fields[key];
-    if (child.optional && !Object.hasOwn(value, key)) continue;
+    if (child.optional === true && !Object.hasOwn(value, key)) continue;
     // A fault does not end the loop, so an unknown key behind it is still named.
     valid = Object.hasOwn(value, key) && matches(child, value[key], [...path, key]) && valid;
     // Another version has its own schema, so this one does not judge the rest of that document.
@@ -160,6 +186,11 @@ function checkActive(document) {
   if (document.active !== null && !Object.hasOwn(document.entries, document.active)) throw journalError(INVALID);
   const holders = holderOf(document);
   if (holders.length > 1 || (holders.length === 1 && document.active !== holders[0])) throw journalError('purchase_journal_active_holder_invalid');
+}
+
+/** A settlement intent carries a code exactly when a refusal closed it. */
+function checkSettlementCodes({settlementIntents = []}) {
+  if (settlementIntents.some(i => (i.state === 'closed-refused') !== Object.hasOwn(i, 'code'))) throw journalError(INVALID);
 }
 
 const approvalSection = ({approvals = {}, useIntents = {}}) => ({approvals, useIntents});
@@ -188,6 +219,7 @@ function checkApprovals(document, previous) {
 export function validateJournal(document) {
   checkNode(JOURNAL_RECORD_SCHEMA, document, []);
   checkReservations(document);
+  checkSettlementCodes(document);
   checkActive(document);
   checkApprovals(document);
   return document;
@@ -212,6 +244,7 @@ function checkCandidate(document, revision, held) {
   checkNode(JOURNAL_RECORD_SCHEMA, document, []);
   checkReservations(document);
   if (document.revision !== revision || !LEAVES.revision(revision + 1)) throw journalError(INVALID);
+  checkSettlementCodes(document);
   requireHeldEntry(held, document);
   checkActive(document);
 }
@@ -503,7 +536,7 @@ export function createPurchaseJournal({keystorePath, fsImpl = nodeFs}) {
 }
 
 /**
- * The purchase records the engine saves, in the journal's `purchases` under the same CAS.
+ * Save status-only and full offline purchase records under the journal's revision check.
  * Returns { savePurchase(id, record) → new revision, getPurchase(id) → record | null,
  * listPurchases() → [{ purchaseId, record }] }. An id that is not a UUID, so also an SDK purchase ID, or a
  * record outside the schema, refuses purchase_record_refused; `entries` are never written through the store.
@@ -516,7 +549,7 @@ export function createPurchaseStore(journal) {
     let copy;
     // The clone error quotes the value it cannot copy, so it is not kept as the cause.
     try { copy = structuredClone(record); } catch { throw journalError('purchase_record_refused'); }
-    try { checkNode(PURCHASE_RECORD, copy, ['purchase']); } catch (cause) { throw journalError('purchase_record_refused', cause); }
+    try { if (!matches(PURCHASE_RECORD, copy, ['purchase'], id)) throw journalError(INVALID); } catch (cause) { throw journalError('purchase_record_refused', cause); }
     await journal.read();
     const saved = await journal.update(document => {
       if (!Object.hasOwn(document.purchases, id) && Object.keys(document.purchases).length >= MAX_RECORDS) throw journalError('purchase_store_full');

@@ -674,6 +674,28 @@ test('every version 1 journal is refused whatever it holds, and its bytes stay t
   assert.equal(readFileSync(paths.lock, 'utf8'), 'held');
 });
 
+test('an optional reservation section may be absent or empty, and one of another shape is refused on write and on reopen', async t => {
+  const {journal, paths, another} = setup(t);
+  const row = {stage: 'anchor', key: JSON.stringify(['purchase', 'anchor']), purchaseId: 'purchase', intentId: 'intent',
+    state: 'open', parts: {priceOs: '0', networkFeeOs: '1', storageFeeOs: '2'}};
+  await journal.open();
+  const saved = await journal.update(doc => { doc.reservations = [row]; });
+  for (const change of [
+    d => { d.reservations = {}; }, d => { d.moves = {}; }, d => { d.reservations[0].code = {}; },
+    d => { d.reservations[0].ledgerRevision = {}; }, d => { d.reservations[0].binding = []; },
+    d => { d.reservations[0].binding = {operationId: {}}; }, d => { delete d.reservations[0].parts; },
+  ]) {
+    await refusesWithoutChange(paths, () => journal.update(change), {code: 'purchase_journal_write_refused'});
+    const wrong = structuredClone(saved);
+    change(wrong);
+    writeFileSync(paths.journal, JSON.stringify(wrong));
+    await refusesWithoutChange(paths, () => another().open(), {code: 'purchase_journal_unreadable'});
+    writeFileSync(paths.journal, JSON.stringify(saved));
+  }
+  await journal.update(d => { d.reservations[0].binding = {}; d.moves = []; });
+  assert.deepEqual((await another().open()).reservations, [{...row, binding: {}}]);
+});
+
 const ownerRequired = {code: 'purchase_lane_owner_required'};
 const nestedWrite = {code: 'journal_update_not_locked'};
 const nothing = () => {};
