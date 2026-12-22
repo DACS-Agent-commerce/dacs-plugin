@@ -179,6 +179,7 @@ export function writeDiagnostic(cause, route = 'gate.stderr') {
 }
 
 const MIB = 1024 * 1024;
+const MAP_KEY_BYTES = 32;
 const MAP_NAME = 'import-check-private-map';
 const PREPARATION_CAUSES = ['preparation-failed', 'preparation-mismatch', 'installation-mismatch'];
 const PROCESS_CAUSES = ['subprocess-timeout', 'subprocess-output-limit', 'subprocess-spawn-failed', 'interrupted'];
@@ -232,7 +233,7 @@ const relative = (file) => typeof file === 'string' && file.isWellFormed() && !/
   && file.split('/').every((part) => part && part !== '.' && part !== '..');
 const change = (item) => keys(item, 'path beforeSha256 afterSha256') && relative(item.path) && !item.path.split('/').includes('dist')
   && hex(item.beforeSha256) && hex(item.afterSha256) && item.beforeSha256 !== item.afterSha256;
-const installation = (item) => keys(item, 'root entriesDigest entriesCount') && hex(item.entriesDigest) && count(item.entriesCount)
+const installation = (item) => keys(item, 'root entriesDigest entriesCount') && hex(item.entriesDigest) && count(item.entriesCount) && item.entriesCount > 0
   && ['.', 'http-mcp', 'stdio-mcp', 'stdio-mcp/buyer'].includes(item.root);
 const generatedEntry = (row) => Array.isArray(row) && row.length === 4 && relative(row[0]) && ['f', 'l'].includes(row[1]) && count(row[2]) && hex(row[3]);
 
@@ -290,34 +291,42 @@ function readOwned(file, limit) {
 
 function replaceOwned(file, text) {
   const next = file + '.' + randomBytes(16).toString('hex');
-  writeNew(next, text, 'output', 0o600);
-  try { renameSync(next, file); } catch {
-    unlinkSync(next);
+  let fd;
+  try {
+    fd = openSync(next, 'wx', 0o600);
+    try { writeFileSync(fd, text); } finally { closeSync(fd); }
+    renameSync(next, file);
+  } catch {
+    if (fd !== undefined) unlinkSync(next);
     throw new GateInputError('output-unwritable');
   }
 }
 
 const validMapping = (mapping) => keys(mapping, 'runRoot runIdentity privateListDigest') && runId(mapping.runIdentity)
   && hex(mapping.privateListDigest) && typeof mapping.runRoot === 'string' && mapping.runRoot.length > 0;
-const mapText = ({ runIdentity, privateListDigest }, key, matches) => JSON.stringify({ runIdentity, privateListDigest, key: key.toString('hex'), matches });
+function mapText({ runIdentity, privateListDigest }, key, matches) {
+  return JSON.stringify({ runIdentity, privateListDigest, key: key.toString('hex'), matches: Object.fromEntries(matches) });
+}
 const opaqueId = (key, text) => createHmac('sha256', key).update(text).digest('hex');
 
 /** Creates the private map once. Throws projection-failed for a bad handle or an output error on creation. */
 export function writeImportCheckMapping({ runRoot, mapping }) {
   ensure(validMapping(mapping) && mapping.runRoot === runRoot);
-  const key = randomBytes(32);
+  const key = randomBytes(MAP_KEY_BYTES);
   try {
-    writeNew(path.join(runRoot, MAP_NAME + '.json'), mapText(mapping, key, {}), 'output', 0o600);
+    writeNew(path.join(runRoot, MAP_NAME + '.json'), mapText(mapping, key, []), 'output', 0o600);
   } finally { key.fill(0); }
 }
 
-function readMatches(file, mapping, key) {
+function loadMatches(file, mapping, key, matches) {
   const saved = readOwned(file, IMPORT_CHECK_LIMITS.mapBytes);
   ensure(keys(saved, 'runIdentity privateListDigest key matches') && saved.runIdentity === mapping.runIdentity
     && saved.privateListDigest === mapping.privateListDigest && hex(saved.key) && record(saved.matches));
   key.write(saved.key, 'hex');
-  for (const [id, text] of Object.entries(saved.matches)) ensure(typeof text === 'string' && opaqueId(key, text) === id);
-  return saved.matches;
+  for (const [id, text] of Object.entries(saved.matches)) {
+    ensure(typeof text === 'string' && opaqueId(key, text) === id);
+    matches.set(id, text);
+  }
 }
 
 function redactMatches(text, matcher, key, matches) {
@@ -331,8 +340,8 @@ function redactMatches(text, matcher, key, matches) {
   for (const [start, end] of spans) {
     const exact = text.slice(start, end);
     const id = opaqueId(key, exact);
-    ensure(!Object.hasOwn(matches, id) || matches[id] === exact);
-    matches[id] = exact;
+    ensure(!matches.has(id) || matches.get(id) === exact);
+    matches.set(id, exact);
     result += text.slice(offset, start) + id;
     offset = end;
   }
@@ -356,13 +365,14 @@ function withMap(options, file) {
   ensure(validMapping(mapping) && Array.isArray(privateList) && privateList.length && privateListDigest(privateList) === mapping.privateListDigest);
   const mapFile = path.join(mapping.runRoot, MAP_NAME + '.json');
   const lock = path.join(mapping.runRoot, MAP_NAME + '.lock');
-  const key = Buffer.alloc(32);
-  let matches, text, locked = false;
+  const key = Buffer.alloc(MAP_KEY_BYTES);
+  const matches = new Map();
+  let text, locked = false;
   try {
     try {
       writeNew(lock, '', 'output', 0o600);
       locked = true;
-      matches = readMatches(mapFile, mapping, key);
+      loadMatches(mapFile, mapping, key, matches);
     } catch { throw new GateInputError('projection-failed'); }
     try { requirePublicValue(route, value, mapping.runIdentity); } catch (error) {
       if (error.cause === 'invalid-schema') throw error;
@@ -378,7 +388,7 @@ function withMap(options, file) {
     return text;
   } finally {
     key.fill(0);
-    matches = undefined;
+    matches.clear();
     if (locked) unlinkSync(lock);
   }
 }
@@ -406,7 +416,8 @@ export function writeImportCheckFile(options) {
   const { route, file, value, replace = false } = options;
   const state = route === 'import-check.state-file';
   ensure(replace === false || (replace === true && state), 'invalid-schema');
-  ensure(typeof file === 'string' && route?.startsWith('import-check.') && DIAGNOSTIC_ROUTES[route] === 'file' && route !== 'import-check.mapping-file');
+  ensure(typeof route === 'string' && route.startsWith('import-check.') && DIAGNOSTIC_ROUTES[route] === 'file' && route !== 'import-check.mapping-file');
+  ensure(typeof file === 'string', 'output-unwritable');
   const manifest = route === 'import-check.manifest-file';
   let text;
   if (state || manifest) {
