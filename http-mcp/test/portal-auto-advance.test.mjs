@@ -556,7 +556,7 @@ test('an Agreement plan answered after pagehide asks the wallet for no further s
 
 // Each payment is compared with the approved purchase.
 const RECORD = 'dacs:approved:TEST', HASH = 'a'.repeat(64), CHAIN = 'c'.repeat(64);
-const PINNED_SOURCE = { source: 'devnet-agreement-transport/v1', bindingVersion: 1, bindingId: 'TEST-binding', network: 'TEST-devnet', chainIdentity: CHAIN, pinVersion: 1, endpoint: 'TEST-endpoint', transportAuthority: 'TEST-authority' };
+const PINNED_SOURCE = { source: 'devnet-agreement-transport/v1', bindingVersion: 1, bindingId: 'TEST-binding', network: 'TEST-devnet', chainIdentity: CHAIN, pinVersion: 1, endpoint: 'TEST-endpoint', transportAuthority: 'TEST' };
 const NETWORKS = {
   simulated: {},
   'devnet-agreement': { domain: { mode: 'public-chain-read', network: 'TEST-devnet', chainIdentity: CHAIN }, protocol: { transportBinding: PINNED_SOURCE },

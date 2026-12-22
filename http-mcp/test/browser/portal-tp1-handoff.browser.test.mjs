@@ -212,15 +212,15 @@ test('after an earlier payment request a refusal points to the check of the paym
 test('the saved terms hold nothing else and are removed when the purchase ends', options, async (t) => {
   const browser = await testBrowser(t);
   await t.test('no token, capability or signature is saved', async (t) => {
-    const token = 'purchase-page-link', capability = 'wallet-relay-access';
-    const { page, click, requests } = await openPortal(t, browser, { status: 'awaiting_approval', token,
-      respond: (_step, value) => (value.relayAccess ? { ...value, relayAccess: { capability } } : value) });
+    const link = 'TEST-link', relay = 'TEST-relay';
+    const { page, click, requests } = await openPortal(t, browser, { status: 'awaiting_approval', token: link,
+      respond: (_step, value) => (value.relayAccess ? { ...value, relayAccess: { capability: relay } } : value) });
     await click(APPROVE);
     await answered(page);
     const approval = JSON.parse(requests.find(({ url }) => url.endsWith('/approve')).body);
-    assert.ok(approval.signature && approval.token === token);
+    assert.ok(approval.signature && approval.token === link);
     const record = await stored(page, RECORD);
-    for (const secret of [token, capability, approval.signature]) assert.ok(!record.includes(secret));
+    for (const text of [link, relay, approval.signature]) assert.ok(!record.includes(text));
   });
   await t.test('each final status removes the record, and a payment still being checked keeps it', async (t) => {
     let status = 'approved';

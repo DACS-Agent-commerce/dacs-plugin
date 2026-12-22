@@ -8,7 +8,7 @@ import { tabStorage } from './helpers/portal-auto-harness.mjs';
 const ID = 'op_TEST', TERMS_HASH = 'TEST-terms-hash';
 const PAYEE = `0x${'7'.repeat(64)}`, BUYER = `0x${'ab'.repeat(32)}`, OTHER = `0x${'9'.repeat(64)}`;
 const CHAIN = 'c'.repeat(64);
-const BINDING = { source: 'devnet-agreement-transport/v1', bindingVersion: 1, bindingId: 'TEST-binding', network: 'devnet', chainIdentity: CHAIN, pinVersion: 1, endpoint: 'TEST-endpoint', transportAuthority: 'TEST-authority' };
+const BINDING = { source: 'devnet-agreement-transport/v1', bindingVersion: 1, bindingId: 'TEST-binding', network: 'devnet', chainIdentity: CHAIN, pinVersion: 1, endpoint: 'TEST-endpoint', transportAuthority: 'TEST' };
 const PROFILES = {
   'simulated-loopback': { domain: { mode: 'simulated-fixture', network: 'simulated', chainIdentity: null } },
   'devnet-agreement': { domain: { mode: 'public-chain-read', network: 'devnet', chainIdentity: CHAIN }, protocol: { transportBinding: BINDING } },
@@ -103,7 +103,9 @@ test('a record is made only when the text to sign equals the displayed terms, an
     ['no DEM amount', 'amount', (v) => { delete v.price.amount; }],
     ['an OS amount as a number', 'amount', (v) => { v.price.amountOs = 2500000000; }],
     ['no recipient', 'recipient', (v) => { delete v.seller; }],
+    ['an unreadable recipient that the text repeats', 'recipient', (v) => { v.seller.payee = '0x7'; }, message.replace(`payee: ${PAYEE}`, 'payee: 0x7')],
     ['another rail', 'currency', (v) => { v.rail = 'demos-native:OTHER'; }],
+    ['another rail that the text repeats', 'currency', (v) => { v.rail = 'demos-native:OTHER'; }, message.replace('rail: demos-native:DEM', 'rail: demos-native:OTHER')],
     ['another domain network', 'network', (v) => { v.domain.network = 'other'; }],
     ['no chain identity on a public network', 'network', (v) => { v.domain.chainIdentity = null; }, message.replace(`genesis ${CHAIN}`, 'genesis null')],
     ['another buyer', 'payer', (v) => { v.buyer.wallet = OTHER; }],
@@ -123,6 +125,7 @@ test('a record is made only when the text to sign equals the displayed terms, an
     await t.test(`a saved record with ${name} is not read`, () => assert.equal(stored({ ...good, ...change }), null));
   }
   await t.test('an undefined transport binding is an unknown shape', () => assert.equal(readApproved({ ...good, transportBinding: undefined }, ID), null));
+  await t.test('empty network details are an unknown shape', () => assert.equal(readApproved({ ...good, domain: null }, ID), null));
   await t.test('damaged JSON is not read', () => assert.equal(stored('{"operation":'), null));
 });
 
@@ -136,6 +139,9 @@ test('the saved terms hold nothing else and are removed when the purchase ends',
   assert.deepEqual(Object.keys(JSON.parse(storage.getItem(`dacs:approved:${ID}`))), ['operation', 'termsHash', 'payee', 'amountOs', 'rail', 'network', 'chainIdentity', 'payer', 'domain', 'transportBinding']);
   payments.remove(ID);
   assert.deepEqual([storage.keys(), payments.read(ID)], [[], null]);
+  payments.save(ID, record);
+  createApprovedPayments(() => storage).remove(ID);
+  assert.equal(payments.read(ID), null, 'another tab saw that the purchase ended');
 });
 
 test('a browser that refuses to save the approval keeps it for this page only', () => {
