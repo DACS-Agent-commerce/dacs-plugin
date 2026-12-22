@@ -174,7 +174,7 @@ test('each fixed SDK part refuses by its plain label when omitted', async (t) =>
   const dir = mkdtempSync(join(tmpdir(), 'purchase-parts-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const env = { DACS_PUBLIC_ORIGIN: 'https://plugin.example', DACS_OAUTH_COOKIE_KEYS: 'k'.repeat(32),
-    DACS_DATA_DIR: dir, DACS_SDK_PURCHASES: 'on', DACS_CHAIN_RPC_URL: 'https://node.chain.invalid', DACS_CHAIN_NETWORK: 'demos-testnet' };
+    DACS_DATA_DIR: dir, DACS_SDK_PURCHASES: 'on', DACS_INTENT_APPROVAL: 'on', DACS_CHAIN_RPC_URL: 'https://node.chain.invalid', DACS_CHAIN_NETWORK: 'demos-testnet' };
   const withoutCeiling = { ...client };
   delete withoutCeiling.PAID_WRITE_FEE_CEILING_OS;
   const feeError = { code: 'sdk_part_missing', message: 'sdk_part_missing: fee ceiling PAID_WRITE_FEE_CEILING_OS' };
