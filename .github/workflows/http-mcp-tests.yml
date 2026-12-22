@@ -64,9 +64,9 @@ jobs:
           mkdir -p "$sdk_source" "$archive_dir"
           git -C "$sdk_source" init -q
           # Full history: the ancestry check below cannot be answered by a shallow clone.
-          git -C "$sdk_source" fetch https://github.com/DACS-Agent-commerce/dacs-sdk.git dff89d048691b2c4f0f6906210aed751cd167cf9
+          git -C "$sdk_source" fetch https://github.com/DACS-Agent-commerce/dacs-sdk.git 5c76207a3bedfcdcbd666501f4d3e03d0b7e73c3
           git -C "$sdk_source" checkout -q --detach FETCH_HEAD
-          test "$(git -C "$sdk_source" rev-parse HEAD)" = "dff89d048691b2c4f0f6906210aed751cd167cf9"
+          test "$(git -C "$sdk_source" rev-parse HEAD)" = "5c76207a3bedfcdcbd666501f4d3e03d0b7e73c3"
           # The lockfile names the same SDK source commit as this checkout.
           test "$(node -p "require('./package-lock.json').dacsSdkSourceCommit")" = "$(git -C "$sdk_source" rev-parse HEAD)"
           # The pinned source carries the held transport facade's relay authorization option.

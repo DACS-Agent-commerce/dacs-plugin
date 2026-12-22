@@ -4,8 +4,9 @@
 import assert from 'node:assert/strict';
 import { databaseRows } from './database-rows.mjs';
 import { TP1_APPROVED_IDENTITY_RECORD, TP1_REFUSED_FIXTURE_CHAIN_IDENTITIES } from '@kynesyslabs/dacs/wire';
-import { canonicalize } from '@kynesyslabs/dacs';
+import { canonicalize, contentHash } from '@kynesyslabs/dacs';
 import * as installedClient from '@kynesyslabs/dacs-client';
+import { sha256Hex } from '../../src/util/ids.mjs';
 import * as evidenceRecorder from '@kynesyslabs/dacs-client/purchase/evidence-recorder';
 import { loadConfig } from '../../src/config.mjs';
 import { startHarness } from './harness.mjs';
@@ -264,4 +265,55 @@ export async function verifiedPrepare({ h, user, service }) {
     delete args.protocol;
     return service().prepare(args);
   };
+}
+
+/** Builds the Agreement purchase arguments the client gives the operation store, optionally with a reserved Agreement write. */
+export function purchaseArgs(h, user, { key = 'order', jobId, at = Date.now() } = {}) {
+  const accountId = accountOf(h, user), wallet = user.wallet.address;
+  const { network, pinnedIdentity } = h.app.services.chain;
+  const rail = 'demos-native:DEM', domain = { network, rail, mode: 'public-chain-read', chainIdentity: pinnedIdentity };
+  const seller = 'did:demos:agent:' + 'b'.repeat(64), listingId = 'TEST-listing', version = 1;
+  const expiresAt = new Date(at + 3600000).toISOString();
+  const terms = { profile: 'dacs-chatgpt-plugin/fixed-price-dem-purchase/v1', operation: 'purchase', network, rail, domain,
+    buyer: { accountId, wallet }, seller: { claim: seller, payee: '0x' + 'b'.repeat(64) },
+    listing: { listingId, version, contentHash: 'a'.repeat(64), anchor: null }, price: { amount: '1', amountOs: '1000000000' },
+    preparedAt: new Date(at).toISOString(), approvalExpiresAt: expiresAt, protocol: { profile: AGREEMENT_PROFILE, jobId: jobId ?? null } };
+  const state = { preparedVerification: { checks: [], evidence: { chainMode: domain.mode } } };
+  const request = { listingId, version, seller, wallet, protocol: 'dacs-sr2-wallet-agreement' };
+  if (jobId) {
+    const write = { kind: 'agreement-create', network, from: wallet, nonceFence: 0, expectedNonce: 1, jobId };
+    state.protocol = { stage: 'agreement-signing', attempts: [], anchorWrite: { ...write, reservedWriteId: sha256Hex(canonicalize(write)) } };
+  }
+  return { accountId, kind: 'purchase', idempotencyKey: key, request, status: jobId ? 'agreement_pending' : 'awaiting_approval',
+    subjectId: seller + '/' + listingId + '/v' + version, terms, termsHash: contentHash(terms), ...(jobId ? { jobId } : {}), expiresAt, state };
+}
+
+/** Records each installed factory and service call. Overrides can pause a result or stand in for wallet work. */
+export function recordingClient({ session = {}, passive = {}, missing } = {}) {
+  const factories = [], calls = [];
+  const purchaseClientNamespace = { ...installedClient,
+    createProtocolPurchases(options) {
+      factories.push(options);
+      return installedClient.createProtocolPurchases(options);
+    },
+    createPurchaseService(options) {
+      factories.push(options);
+      const service = installedClient.createPurchaseService(options);
+      const reader = options.passiveOnly === true;
+      const wrapped = { ...service };
+      const overrides = reader ? passive : session;
+      for (const [name, method] of Object.entries(service)) {
+        if (typeof method !== 'function') continue;
+        wrapped[name] = (...args) => {
+          const call = { reader, name, args };
+          calls.push(call);
+          call.result = overrides[name] ? overrides[name](method, ...args) : method(...args);
+          return call.result;
+        };
+      }
+      if (reader && missing) delete wrapped[missing];
+      return wrapped;
+    },
+  };
+  return { purchaseClientNamespace, factories, calls };
 }

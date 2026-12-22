@@ -169,20 +169,36 @@ Directory search, accounts, identity reads and identity actions work as usual.
   `tp1_authority_failed` when the node could not be read. The wallet report
   answers 503 `not_configured` with that code as `details.reason`. `/health`
   reports `binding: { state: "refused", code }`, or `{ state: "bound", recordId }`.
-- After a successful binding, purchase views still answer as with `off`. The paid
-  purchase path is held: every purchase action answers `purchase_path_held`
-  (409 on the portal, the wallet report included) before a buyer session is
-  built, the node is read or anything is written. So do the challenge, claim and
-  pass routes of a saved Agreement CREATE. The hold is a constant in
-  `src/sdk/purchase-hold.mjs`; no setting opens it.
+- After a successful binding, the purchase page and status tools can read
+  saved purchases. Status and evidence use a shared read-only service.
+  Unlinking the wallet ends access to the page and verification. The account
+  can still read its own status.
+- New purchase links last seven days from creation. Save or print the report
+  before the link expires. Approval has its own, shorter deadline. Without a
+  live link, the page, `get_purchase_status` and `verify_deal` return
+  `not_found`. In `get_account_status`, purchases among the account's 20 most
+  recent operations still show their ID, last saved status, listing, amount
+  and update time. The transaction hash, receipt and delivery are unavailable.
+- ChatGPT's `verify_deal` only reads the saved purchase. A supplied hash must
+  match the recorded hash. The read-only service has no transfer reader, so
+  the observation is unavailable. It cannot confirm or settle a payment.
+  The page's automatic recheck is unavailable with SDK purchases on.
+- The paid purchase path is held: every purchase action answers
+  `purchase_path_held` (409 on the portal, the wallet report included) before a
+  buyer session is built, the node is read or anything is written. So do the
+  payment lane read and the page's recheck, which need a buyer session, and the
+  challenge, claim and pass routes of a saved Agreement CREATE. The hold is a
+  constant in `src/sdk/purchase-hold.mjs`; no setting opens it.
 - A purchase needs the Agreement mode (`protocol: "dacs-sr2-wallet-agreement"`),
   which `prepare_purchase` requires. A saved purchase without it answers
   `agreement_mode_required` to every purchase action, with or without the hold.
 - A call for a wallet its account does not own, or by a portal link whose handoff
   has expired, answers `not_found` before either refusal. Behind the hold, each
   buyer session (an account and one of its linked wallets) gets its own client
-  purchase objects, bound on its first purchase action. A session ends when its
-  wallet is unlinked.
+  purchase objects, bound on its first purchase action, payment lane read or page
+  recheck. A session ends when its wallet is unlinked. The server has no seller
+  approval reader, so the client refuses the seller session before contacting the
+  seller.
 - With `DACS_INTENT_APPROVAL` on, the Agreement CREATE delivery and its
   challenge, claim and pass routes are mounted. They read `KILL` on every call,
   before the hold.

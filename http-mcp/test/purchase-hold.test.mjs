@@ -8,14 +8,14 @@ import { readFileSync } from 'node:fs';
 import * as installedClient from '@kynesyslabs/dacs-client';
 import { linkedUser, tool } from './helpers/flows.mjs';
 import { databaseRows } from './helpers/database-rows.mjs';
-import { AGREEMENT_PROFILE, NODE_ORIGIN, accountOf, observePurchases, postJson, prepareArgs, seedHandoffPurchase } from './helpers/switch-on-world.mjs';
+import { AGREEMENT_PROFILE, NODE_ORIGIN, accountOf, observePurchases, postJson, prepareArgs, purchaseArgs, seedHandoffPurchase } from './helpers/switch-on-world.mjs';
 import { SAVED_PURCHASES, PORTAL_STEPS, STORED_PAYMENT, acceptingWorld, clientServiceMembers } from './helpers/purchase-hold-world.mjs';
 import { PURCHASE_SERVICE_ACTIVE, PURCHASE_SERVICE_PASSIVE } from '../src/sdk/activation-seams.mjs';
 
 const HELD = { code: 'purchase_path_held', message: 'the paid purchase path is held, so this purchase action is refused' };
 // Members of the client's service that this server hands to no route and no tool.
 const NOT_HANDED_ON = ['actionsAdmitted', 'agreementBeginAccept', 'agreementBeginRequest', 'agreementContextAccept', 'agreementDelegation',
-  'agreementIdentityAccept', 'nativePaymentLaneRead', 'verifyDealPassive'];
+  'agreementIdentityAccept', 'verifyDealPassive'];
 const ON_SAVED = PURCHASE_SERVICE_ACTIVE.filter((name) => name !== 'prepare');
 
 test('every member of the client\'s purchase service is a passive reader, a purchase action or not handed on, and the server refuses each purchase action as held', async (t) => {
@@ -32,6 +32,10 @@ test('every member of the client\'s purchase service is a passive reader, a purc
     await assert.rejects(purchases[name](name === 'prepare' ? prepareArgs(h, user) : { operationId: purchase.id, token: purchase.token }), HELD, name);
     check(0);
   }
+  // The two passive readers that need a buyer session wait for the hold too.
+  const { operation: { id, accountId }, handoffToken: token } = h.app.services.ops.createIdempotent(purchaseArgs(h, user));
+  await assert.rejects(purchases.nativePaymentLaneRead({ operationId: id, token, key: 'lane' }), HELD, 'nativePaymentLaneRead');
+  await assert.rejects(purchases.verifyDeal({ accountId, operationId: id, attachOnly: true }), HELD, 'the page recheck');
   assert.equal(node.reads.length, reads, 'no buyer session was bound');
 });
 

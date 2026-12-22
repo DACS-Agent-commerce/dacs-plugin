@@ -155,7 +155,7 @@ test('with the switch on, a KILL file in the data directory makes the CREATE rou
   const { h } = await switchOnHarness(t, { env: { DACS_INTENT_APPROVAL: 'on' } });
   const challenge = () => fetch(`${h.origin}/portal/api/purchase/pur_AAAAAAAAAAAAAAAA/agreement-create/challenge`, {
     method: 'POST', headers: { 'content-type': 'application/json' }, body: canonicalize({ start: 'start', token: 'token' }) }).then((r) => r.json());
-  assert.equal((await challenge()).error, 'not_configured', 'without KILL the route reaches the passive purchase reader');
+  assert.equal((await challenge()).error, 'not_found', 'without KILL the reader checks the purchase link');
   writeFileSync(join(h.dataDir, 'KILL'), '');
   assert.equal((await challenge()).error, 'writes_stopped');
 });

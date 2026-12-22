@@ -9,19 +9,22 @@
 //
 // After a successful startup binding, each buyer session (an account and one of
 // its linked wallets) gets its own authority reader, binding, listing verifier,
-// protocol purchases and purchase service. They are built on the session's first
-// purchase action and never shared. A session's claim is its wallet's, which the
-// wallet-link challenge proved; a wallet named in a request only selects among
-// the account's own linked wallets. A call for a wallet its account no longer
-// owns, or by an expired handoff link, answers not_found before any session.
-// The paid purchase path is held (./purchase-hold.mjs): every purchase action, and
-// the delivery of a saved Agreement CREATE, refuses before a session is built. A
-// purchase outside the Agreement mode is refused with or without that hold.
-// Both purchase factories take the same synchronous KILL stop, the installed
-// client's paid-write fee ceiling and the fee-capable chain reader. The server
-// holds no buyer key. Each passive relay call gets a keyless view over the
-// process connection and the app's journal. The signed facade stays separate.
-// The purchase bridge selector has no wallet context and builds no bridge.
+// protocol purchases and purchase service, built on the session's first purchase
+// action, lane read or automatic page recheck and never shared. A synchronous read
+// uses a live session if available. Cold reads and ChatGPT verification share a
+// lazy passive-only service built with the startup binding. A session's claim is
+// its wallet's, which the wallet-link challenge proved; a wallet named in a request
+// only selects among the account's own linked wallets. A call for a wallet its
+// account no longer owns, or by an expired handoff link, answers not_found before
+// any session. The paid purchase path is held (./purchase-hold.mjs): everything
+// that would build a buyer session, and the delivery of a saved Agreement CREATE,
+// refuses before one is built. An action on a purchase outside the Agreement mode
+// is refused with or without that hold. Both session factories take the same
+// synchronous KILL stop, the installed client's paid-write fee ceiling and the
+// fee-capable chain reader. The server holds no buyer key. Each passive relay call
+// gets a keyless view over the process connection and the app's journal. The signed
+// facade stays separate. The purchase bridge selector has no wallet context and
+// builds no bridge.
 import { TP1_APPROVED_IDENTITY_RECORD, bindTp1Profile } from '@kynesyslabs/dacs/wire';
 import * as installedClient from '@kynesyslabs/dacs-client';
 import { OperationError, createAuthorityReader, createListingVerifier } from '@kynesyslabs/dacs-client';
@@ -208,26 +211,41 @@ const tp1Code = (error) => (TP1_CODE.test(error?.code) ? error.code : 'tp1_autho
 // the wallet; a failed binding is dropped. A call that already holds a session's objects keeps them.
 function createBuyerSessions({ live, build }) {
   const sessions = new Map();
-  async function open(accountId, wallet) {
+  function open(accountId, wallet) {
     const key = JSON.stringify([accountId, wallet]);
     if (!sessions.has(key)) {
       for (const [other, session] of sessions) if (!live(session)) sessions.delete(other);
-      const session = { accountId, wallet, objects: build(wallet) };
-      sessions.set(key, session);
-      session.objects.then(bound => { session.bound = bound; }, () => {
-        if (sessions.get(key) === session) sessions.delete(key);
+      const entry = { accountId, wallet, objects: build(wallet), bound: null };
+      sessions.set(key, entry);
+      entry.objects.then(bound => {
+        if (sessions.get(key) === entry) entry.bound = bound;
+      }, () => {
+        if (sessions.get(key) === entry) sessions.delete(key);
       });
     }
-    return (await sessions.get(key).objects).service;
+    return sessions.get(key).objects.then(({ service }) => service);
   }
+  // The relay compares this session's binding on every check and drops a session whose wallet has moved.
   function lookup(accountId, wallet) {
     const key = JSON.stringify([accountId, wallet]);
-    const session = sessions.get(key);
-    if (session && !live(session)) sessions.delete(key);
-    else if (session?.bound) return session.bound;
+    const entry = sessions.get(key);
+    if (entry && !live(entry)) sessions.delete(key);
+    else if (entry?.bound) return entry.bound;
     return null;
   }
-  return { open, lookup };
+  function settled(accountId, wallet) {
+    const entry = sessions.get(JSON.stringify([accountId, wallet]));
+    return entry?.bound && live(entry) ? entry.bound.service : null;
+  }
+  return { open, lookup, settled };
+}
+
+const notFound = () => new OperationError('not_found', 'operation not found');
+const handoffOpen = (operation, now) => handoffExpiry(operation.handoffExpiresAt) > Math.max(now(), Date.now());
+
+function owned(accounts, accountId, wallet) {
+  if (typeof wallet !== 'string' || accounts.walletOwner(wallet) !== accountId) throw notFound();
+  return { accountId, wallet };
 }
 
 // The linked wallet a purchase call acts for, or OperationError not_found. A call naming an operation acts for that
@@ -235,23 +253,109 @@ function createBuyerSessions({ live, build }) {
 // acts for the requested or only wallet of the account. Either way the account must own the wallet. The answer carries
 // the named operation, if any.
 function buyerResolver({ ops, accounts, now }) {
-  const notFound = () => new OperationError('not_found', 'operation not found');
-  const owned = (accountId, wallet) => {
-    if (typeof wallet !== 'string' || accounts.walletOwner(wallet) !== accountId) throw notFound();
-    return { accountId, wallet };
-  };
-  const handoffOpen = ({ handoffExpiresAt }) => handoffExpiry(handoffExpiresAt) > Math.max(now(), Date.now());
   return (args = {}) => {
     if (args.operationId !== undefined) {
       const byHandoff = Object.hasOwn(args, 'token');
       const operation = byHandoff ? ops.getByHandoff(args.operationId, args.token) : ops.get(args.accountId, args.operationId);
-      if (!operation || (byHandoff && !handoffOpen(operation))) throw notFound();
-      return { ...owned(operation.accountId, operation.terms?.buyer?.wallet), operation };
+      if (!operation || (byHandoff && !handoffOpen(operation, now))) throw notFound();
+      return { ...owned(accounts, operation.accountId, operation.terms?.buyer?.wallet), operation };
     }
     const wallets = accounts.listWallets(args.accountId).map((w) => w.address);
     const wallet = args.walletAddress ?? (wallets.length === 1 ? wallets[0] : null);
     if (!wallets.includes(wallet)) throw notFound();
-    return owned(args.accountId, wallet);
+    return owned(accounts, args.accountId, wallet);
+  };
+}
+
+// Only snapshots returned by this facade carry access to evidence and plan state.
+// Re-read the stored row for a plan check: a diagnostic snapshot omits private state.
+// The lane read and the page's recheck need a buyer session, so both wait for the hold.
+function createPassiveReaders({ ops, accounts, now, open, settled, buildReader, tokens, off }) {
+  let reader;
+  function requireReader(name) {
+    reader ??= buildReader();
+    if (typeof reader[name] !== 'function') off[name]();
+    return reader;
+  }
+  function sessionMember(name, service) {
+    if (typeof service[name] !== 'function') off[name]();
+    return service;
+  }
+  function livePurchase(operation, id) {
+    if (!operation || operation.id !== id || operation.kind !== 'purchase' || !handoffOpen(operation, now)) throw notFound();
+    return operation;
+  }
+  function buyer(operation) {
+    return owned(accounts, operation.accountId, operation.terms?.buyer?.wallet);
+  }
+  function byLink(id, token) {
+    const operation = livePurchase(ops.getByHandoff(id, token), id);
+    buyer(operation);
+    return operation;
+  }
+  function authenticated(snapshot) {
+    const token = tokens.get(snapshot);
+    if (!token) throw notFound();
+    const operation = ops.getByHandoff(snapshot.id, token);
+    if (!operation || operation.kind !== 'purchase') throw notFound();
+    return { operation, token };
+  }
+  function sessionFor(name, operation) {
+    requireReader(name);
+    const service = settled(operation.accountId, operation.terms?.buyer?.wallet);
+    return service && sessionMember(name, service);
+  }
+  return {
+    portalOperation(id, token) {
+      const operation = byLink(id, token);
+      tokens.set(operation, token);
+      return operation;
+    },
+    async nativePaymentLaneRead({ operationId, token, key }) {
+      const operation = byLink(operationId, token);
+      requireReader('nativePaymentLaneRead');
+      assertPurchasePathOpen();
+      const service = await open(operation.accountId, operation.terms.buyer.wallet);
+      byLink(operationId, token);
+      return sessionMember('nativePaymentLaneRead', service).nativePaymentLaneRead({ operationId, token, key });
+    },
+    status(accountId, id) {
+      const operation = livePurchase(ops.get(accountId, id), id);
+      const token = ops.handoffTokenFor(id);
+      const service = sessionFor('status', operation) ?? reader;
+      const result = service.status(accountId, id, token);
+      tokens.set(result.operation, token);
+      return result;
+    },
+    portalEvidence(snapshot) {
+      const { operation, token } = authenticated(snapshot);
+      const service = sessionFor('portalEvidence', operation) ?? reader;
+      return service.portalEvidence(operation.id, token);
+    },
+    planRunning(snapshot) {
+      const { operation } = authenticated(snapshot);
+      const service = sessionFor('planRunning', operation);
+      return service ? service.planRunning(operation) : false;
+    },
+    async verifyDeal({ accountId, operationId, txHash, attachOnly }) {
+      const admit = () => buyer(livePurchase(ops.get(accountId, operationId), operationId));
+      const { wallet } = admit();
+      let service = requireReader('verifyDeal');
+      const token = ops.handoffTokenFor(operationId);
+      const request = { accountId, operationId, token, txHash };
+      // Only the page may attach a result. A normal service can continue a signed Agreement.
+      if (attachOnly === true) {
+        assertPurchasePathOpen();
+        const session = await open(accountId, wallet);
+        admit();
+        service = sessionMember('verifyDeal', session);
+        request.attachOnly = true;
+      }
+      const result = await service.verifyDeal(request);
+      admit();
+      tokens.set(result.operation, token);
+      return result;
+    },
   };
 }
 
@@ -274,7 +378,9 @@ function buyerResolver({ ops, accounts, now }) {
  * stop. Each buyer session's protocol purchases and purchase service, from
  * `purchaseClientNamespace` (the installed client root by default), take that
  * one `stopped`, the preflight's `feeCeilingOs` and `chain`; the protocol's
- * wallet bridge selector answers no wallet context. Rejects ConfigError
+ * wallet bridge selector answers no wallet context. The process reader uses
+ * startup admission and the same stop and chain without a fee ceiling.
+ * Rejects ConfigError
  * fee_ceiling_required, before anything is built, when `chain` has no
  * getTransactionFees. Never rejects for a failed binding; otherwise rejects
  * only with a database error.
@@ -326,7 +432,7 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
   };
   const atStartup = startupResult.ok ? objectsFor(startupResult.binding) : null;
 
-  const { open, lookup } = createBuyerSessions({
+  const { open, lookup, settled } = createBuyerSessions({
     live: ({ accountId, wallet }) => accounts.walletOwner(wallet) === accountId,
     async build(wallet) {
       const claim = claimForAddress(wallet);
@@ -362,7 +468,14 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
     beforeAdmittedEffect = gate.beforeAdmittedEffect;
   }
   const buyerFor = buyerResolver({ ops, accounts, now });
-  const passive = createPurchasesOff();
+  const tokens = new WeakMap();
+  const off = createPurchasesOff();
+  function buildReader() {
+    const options = { admission: atStartup.admission, stopped, passiveOnly: true };
+    const protocol = createProtocolPurchases({ ...options, db, ops, coordinates, store: purchaseStore, fetchImpl, now, chain });
+    return createPurchaseService({ ...shared, ...options, verifier: atStartup.verifier, protocol });
+  }
+  const passive = atStartup ? createPassiveReaders({ ops, accounts, now, open, settled, buildReader, tokens, off }) : off;
   const facade = {};
   for (const name of PURCHASE_SERVICE_PASSIVE) facade[name] = passive[name];
   // Every member that is not a passive reader is a purchase action: it needs the Agreement mode and an open purchase path
@@ -382,7 +495,12 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
         beforeAdmittedEffect({ operationId: args.operationId, accountId, wallet, effect: name });
       }
       const service = await open(accountId, wallet);
-      return service[name](args);
+      const result = await service[name](args);
+      const answered = result?.operation;
+      if (answered && typeof answered === 'object') {
+        tokens.set(answered, Object.hasOwn(args, 'token') ? args.token : ops.handoffTokenFor(answered.id));
+      }
+      return result;
     };
   }
   const purchases = Object.freeze(facade);

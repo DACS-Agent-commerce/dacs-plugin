@@ -19,8 +19,11 @@ const { loadConfig, ConfigError, SWITCHES } = await import('../src/config.mjs');
 const { createApp } = await import('../src/app.mjs');
 const { startHarness } = await import('./helpers/harness.mjs');
 const { linkedUser } = await import('./helpers/flows.mjs');
+const { databaseRows } = await import('./helpers/database-rows.mjs');
 const { loadedOn, prepareArgs, routedFetch, tp1Node } = await import('./helpers/switch-on-world.mjs');
-const { createRefusalObject, readActivationSeams } = await import('../src/sdk/activation-seams.mjs');
+const { purchaseStore } = await import('../src/store/database.mjs');
+const { PURPOSES } = await import('../src/wallet/challenges.mjs');
+const { PURCHASE_SERVICE_ACTIVE, createRefusalObject, readActivationSeams } = await import('../src/sdk/activation-seams.mjs');
 
 const ROOT_URL = import.meta.resolve('@kynesyslabs/dacs-client');
 const PACKAGE_DIR = realpathSync(fileURLToPath(new URL('..', ROOT_URL)));
@@ -159,6 +162,30 @@ test('the installed wallet bridge subpath resolves from the SDK archive and expo
   const bridge = await import('@kynesyslabs/dacs-client/purchase/wallet-bridge');
   assert.deepEqual(Object.keys(bridge), ['createPurchaseWalletBridge']);
   assert.equal(typeof bridge.createPurchaseWalletBridge, 'function');
+});
+
+test('the installed client supplies the buyer protocol inputs entry from its own archive', async () => {
+  const url = import.meta.resolve('@kynesyslabs/dacs-client/host/buyer-protocol-inputs');
+  assert.ok(insidePackage(url));
+  assert.match(PACKAGE_DIR, /\/node_modules\/@kynesyslabs\/dacs-client$/);
+  assert.equal(typeof (await import(url)).createBuyerProtocolInputs, 'function');
+});
+
+test('a passive-only purchase service from the installed client has the six passive readers and performs no purchase action', async t => {
+  const h = await startHarness();
+  t.after(() => h.close());
+  const { db, services } = h.app;
+  const before = databaseRows(db);
+  const options = { ...services, db, config: h.config, store: purchaseStore, purposes: PURPOSES,
+    admission: admission(), stopped: syncStop, passiveOnly: true };
+  const protocol = client.createProtocolPurchases(options);
+  const service = client.createPurchaseService({ ...options, protocol });
+  assert.equal(service.actionsAdmitted, true);
+  for (const name of ['status', 'portalOperation', 'portalEvidence', 'planRunning', 'verifyDeal', 'nativePaymentLaneRead']) {
+    assert.equal(typeof service[name], 'function', name);
+  }
+  for (const name of PURCHASE_SERVICE_ACTIVE) assert.equal(service[name], undefined, name);
+  assert.equal(databaseRows(db), before);
 });
 
 test('each fixed SDK part refuses by its plain label when omitted', async (t) => {

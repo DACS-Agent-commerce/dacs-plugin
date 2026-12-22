@@ -7,10 +7,15 @@ import assert from 'node:assert/strict';
 import './helpers/lift-purchase-hold.mjs';
 
 // These cases look behind the purchase hold; purchase-hold.test.mjs covers the hold itself.
-const { linkedUser, tool } = await import('./helpers/flows.mjs');
+const { Client, StreamableHTTPClientTransport } = await import('@modelcontextprotocol/client');
+const client = await import('@kynesyslabs/dacs-client');
+const { createPortalRouter } = await import('../src/portal/routes.mjs');
+const { createAgreementCreateRouter } = await import('../src/portal/agreement-create-routes.mjs');
+const { portalHarness } = await import('./helpers/portal-auto-harness.mjs');
+const { linkedUser, tool, toolRaw } = await import('./helpers/flows.mjs');
 const { databaseRows } = await import('./helpers/database-rows.mjs');
-const { FIXTURE_CHAIN, NODE_ORIGIN, accountOf, capturedClient, openClientService, outsideRecovery, postJson, prepareArgs, recoveryRow, recoveryWorld,
-  seedHandoffPurchase, signingPurchase, switchOnHarness, tp1Node } = await import('./helpers/switch-on-world.mjs');
+const { FIXTURE_CHAIN, NODE_ORIGIN, accountOf, capturedClient, openClientService, outsideRecovery, postJson, prepareArgs, purchaseArgs, recordingClient,
+  recoveryRow, recoveryWorld, seedHandoffPurchase, signingPurchase, switchOnHarness, tp1Node } = await import('./helpers/switch-on-world.mjs');
 const { createStartIntents } = await import('../src/portal/start-intent.mjs');
 const { OFFLINE_PROFILE, DEVNET_SOURCE } = await import('../public/portal-intent/intent.mjs');
 
@@ -21,7 +26,7 @@ const sessionRefusals = {
   agreementPlan: 'dacs_protocol_unavailable', agreementSubmit: 'dacs_protocol_unavailable', completionRequest: 'dacs_protocol_unavailable',
   completionCountersign: 'dacs_protocol_unavailable', protocolRecheck: 'dacs_protocol_unavailable',
 };
-const PASSIVE = ['status', 'portalOperation', 'portalEvidence', 'verifyDeal', 'planRunning'];
+const PASSIVE = ['status', 'portalOperation', 'portalEvidence', 'verifyDeal', 'planRunning', 'nativePaymentLaneRead'];
 // Every purchase action except prepare, each called with a purchase id and its handoff token.
 const ACTIONS = ['issueApprovalChallenge', 'approve', 'prepareHandoff', 'nativePaymentLane', 'reportWalletResult', 'cancel', 'agreementIdentity',
   'agreementPlan', 'agreementSubmit', 'completionRequest', 'completionCountersign', 'protocolRecheck'];
@@ -96,7 +101,7 @@ test("account A's purchase naming B's linked wallet is refused not_found on the 
   assert.equal(databaseRows(h.app.db), rows);
 });
 
-test("the purchase facade routes every member by startup state and buyer session: the five passive readers refuse as with purchases off in every state, and each action answers the startup code, not_found without a proven session, or the client refusal with one", async (t) => {
+test('the purchase facade routes every member by startup state and buyer session, refusing passive reads after failed binding and answering after success while actions retain their checks', async (t) => {
   const { h: failed, observe: observeFailed } = await switchOnHarness(t, { node: tp1Node({ chainIdentity: FIXTURE_CHAIN }) });
   const failedUser = await linkedUser(failed);
   const failedPurchase = seedHandoffPurchase(failed, { accountId: accountOf(failed, failedUser), wallet: failedUser.wallet.address });
@@ -115,7 +120,9 @@ test("the purchase facade routes every member by startup state and buyer session
   const proven = seedHandoffPurchase(h, { accountId: accountOf(h, user), wallet: user.wallet.address, key: 'proven' });
   const unproven = seedHandoffPurchase(h, { accountId: accountOf(h, user), wallet: `0x${'cd'.repeat(32)}`, key: 'unproven' });
   const check = observe();
-  assertPassiveAsOff(purchases, proven, 'bound', check);
+  const { portalOperation } = purchases;
+  assert.equal(portalOperation(proven.id, proven.token).id, proven.id);
+  check(0);
   await assert.rejects(purchases.prepare({ ...prepareArgs(h, user), accountId: 'acct_without_wallets' }), clientRefusal('not_found'), 'no proven session: prepare');
   check(0);
   await assert.rejects(purchases.prepare(prepareArgs(h, user)), clientRefusal('dacs_protocol_unavailable'), 'proven session: prepare');
@@ -128,13 +135,30 @@ test("the purchase facade routes every member by startup state and buyer session
     check(1, name === ACTIONS[0] ? proven.id : undefined);
   }
 
+  const { operation: { accountId, id }, handoffToken: token } = h.app.services.ops.createIdempotent(purchaseArgs(h, user));
+  const read = { accountId, operationId: id };
+  const linked = observe();
+  const snapshot = portalOperation(id, token);
+  assert.ok(purchases.status(accountId, id).approvalUrl);
+  assert.equal(purchases.portalEvidence(snapshot).actionable, true);
+  assert.equal(purchases.planRunning(snapshot), false);
+  assert.equal((await purchases.verifyDeal(read)).verification.outcome, 'readback_only');
+  await assert.rejects(purchases.nativePaymentLaneRead({ operationId: id, token }), { code: 'dacs_protocol_unavailable' });
+  linked(0);
+
   h.app.db.prepare('DELETE FROM wallets WHERE address = ?').run(user.wallet.address);
   const unlinked = observe();
   for (const name of ACTIONS) {
     await assert.rejects(purchases[name]({ operationId: proven.id, token: proven.token }), clientRefusal('not_found'), `unlinked: ${name}`);
     unlinked(0);
   }
-  assertPassiveAsOff(purchases, proven, 'unlinked', unlinked);
+  assert.throws(() => portalOperation(id, token), { code: 'not_found' });
+  assert.equal(purchases.status(accountId, id).approvalUrl, null);
+  assert.equal(purchases.portalEvidence(snapshot).actionable, false);
+  assert.equal(purchases.planRunning(snapshot), false);
+  await assert.rejects(purchases.verifyDeal(read), { code: 'not_found' });
+  await assert.rejects(purchases.nativePaymentLaneRead({ operationId: id, token }), { code: 'not_found' });
+  unlinked(0);
 });
 
 test("after buyer session A ends by unlinking its wallet, A's next action refuses not_found before a bind, node read or write, and B's bound session still reaches the client", async (t) => {
@@ -283,6 +307,441 @@ test("a failed Start consumes the reserved id before the record is built", () =>
   assert.throws(() => registry.issue({ ...operation, state: null }, address), TypeError);
   assert.notEqual(registry.issue(operation, address).id, 'reserved');
   assert.equal(offers, 1);
+});
+
+test('after a successful startup binding, the recheck, Start and CREATE routes pass purchase lookup and stop at their own next check, with no Start, relay capability or CREATE event written', async (t) => {
+  let rechecks = 0, admissions = 0;
+  const purchaseClientNamespace = { ...client, createPurchaseService(options) {
+    const service = client.createPurchaseService(options);
+    return { ...service, protocolRecheck(args) { rechecks++; return service.protocolRecheck(args); } };
+  } };
+  const routerFactories = { portal: createPortalRouter, agreementCreate(options) {
+    const { delivery } = options;
+    return createAgreementCreateRouter({ ...options, delivery: { ...delivery,
+      admitJournal(args) { admissions++; return delivery.admitJournal(args); } } });
+  } };
+  const { h } = await switchOnHarness(t, { env: { DACS_INTENT_APPROVAL: 'on' }, appOptions: { purchaseClientNamespace, routerFactories } });
+  const user = await linkedUser(h);
+  const purchase = seedHandoffPurchase(h, { accountId: accountOf(h, user), wallet: user.wallet.address });
+  const rows = outsideRecovery(h);
+  const expected = { 'protocol/recheck': 'dacs_protocol_unavailable', 'intent/start': 'intent_unsupported', 'intent/plan': 'intent_refused', 'intent/sign': 'intent_refused',
+    'agreement-create/challenge': 'start_not_live', 'agreement-create/claim': 'delivery_missing', 'agreement-create/pass': 'not_found' };
+  const bodies = { 'agreement-create/challenge': { start: 's' }, 'agreement-create/claim': { challengeId: 'c', signature: 's' },
+    'agreement-create/pass': { hash: 'h', history: [], start: 's' } };
+  for (const [route, code] of Object.entries(expected)) {
+    const answer = await postJson(h, `/portal/api/purchase/${purchase.id}/${route}`,
+      { ...bodies[route] ?? { address: user.wallet.address, intent: 'intent', signature: 'signature' }, token: purchase.token });
+    assert.equal(answer.body.error, code, route);
+  }
+  assert.equal(rechecks, 1);
+  assert.equal(admissions, 1);
+  assert.equal(h.app.db.prepare('SELECT COUNT(*) AS n FROM relay_capabilities').get().n, 0, 'no relay capability was minted');
+  assert.deepEqual(outsideRecovery(h), rows);
+  const { state, revision } = recoveryRow(h, purchase.id);
+  assert.deepEqual([state, revision], ['active', 1], 'the admitted recheck reserved its ids once');
+});
+
+const notFound = { code: 'not_found' };
+const autoEnv = { DACS_PORTAL_AUTO_ADVANCE: 'on', DACS_INTENT_APPROVAL: 'off', DACS_SDK_PURCHASES: 'off' };
+const scopes = 'dacs.account.read dacs.purchases.write';
+
+async function readerApp(t, { env, ...overrides } = {}) {
+  const recorder = recordingClient(overrides);
+  const clock = { value: Date.now() };
+  const { h, node, origins } = await switchOnHarness(t, { env, appOptions: {
+    purchaseClientNamespace: recorder.purchaseClientNamespace, now: () => clock.value,
+  } });
+  const user = await linkedUser(h, scopes);
+  const { purchases, ops } = h.app.services;
+  const accountId = accountOf(h, user), wallet = user.wallet.address;
+  const unlink = () => h.app.db.prepare('DELETE FROM wallets WHERE address = ?').run(wallet);
+  const save = (options = {}, change = {}) => {
+    const input = purchaseArgs(h, user, { at: clock.value, ...options });
+    const { operation, handoffToken: token } = ops.createIdempotent({ ...input, ...change });
+    const operationId = operation.id;
+    return { operation, operationId, token, lane: { operationId, token, key: 'lane' },
+      portal: route => postJson(h, '/portal/api/purchase/' + operationId + '/' + route, { token }),
+      raw: (name, args = {}) => toolRaw(h, user, name, { operationId, ...args }) };
+  };
+  return { h, node, origins, clock, accountId, wallet, user, purchases, ops, save, unlink, ...recorder };
+}
+
+test('portalOperation returns the stored purchase synchronously, with its retained seller suspension, and binds no session', async t => {
+  const { h, node, clock, accountId, wallet, purchases, ops, save, factories } = await readerApp(t);
+  const { operationId, token } = save({ at: clock.value - DAY_MS });
+  const suspension = { reason: 'seller_unavailable' };
+  const suspended = save({ key: 'suspended' }, { state: { protocol: { sellerSuspension: suspension } } });
+  const before = databaseRows(h.app.db), reads = node.reads.length;
+  assert.deepEqual(purchases.portalOperation(suspended.operationId, suspended.token).state.protocol.sellerSuspension, suspension);
+  assert.deepEqual(purchases.portalOperation(operationId, token), ops.get(accountId, operationId));
+  assert.equal(purchases.portalOperation(operationId, token).status, 'awaiting_approval');
+  assert.equal(factories.length, 0);
+  assert.equal(node.reads.length, reads);
+  assert.equal(purchases.status(accountId, operationId).operation.status, 'expired');
+  assert.equal(databaseRows(h.app.db), before);
+  await assert.rejects(purchases.issueApprovalChallenge({ operationId, token, address: wallet }), { code: 'invalid_state' });
+});
+
+test('portalOperation and the lane read answer not_found before any session for a wrong, short or missing token, an unknown id, another kind of operation, a noncanonical, missing or passed expiry on either clock, and a wrong or unlinked wallet', async t => {
+  const { h, user, clock, accountId, purchases, ops, save, unlink, calls, factories } = await readerApp(t);
+  const { operationId, token } = save();
+  const refused = async (id, value) => {
+    assert.throws(() => purchases.portalOperation(id, value), notFound);
+    await assert.rejects(purchases.nativePaymentLaneRead({ operationId: id, token: value, key: 'lane' }), notFound);
+  };
+  for (const value of ['x'.repeat(token.length), 'short', undefined]) await refused(operationId, value);
+  await refused('unknown', ops.handoffTokenFor('unknown'));
+  const other = save({ key: 'other' }, { kind: 'identity' });
+  const expires = clock.value + DAY_MS;
+  const setExpiry = (id, value) => h.app.db.prepare('UPDATE operations SET handoff_expires_at = ? WHERE id = ?').run(value, id);
+  const live = new Date(expires).toISOString();
+  setExpiry(other.operationId, live);
+  await refused(other.operationId, other.token);
+  for (const value of [null, 'invalid', live.replace('Z', '+00:00')]) {
+    setExpiry(operationId, value);
+    await refused(operationId, token);
+  }
+  setExpiry(operationId, live);
+  const start = clock.value;
+  clock.value = expires;
+  await refused(operationId, token);
+  clock.value = start;
+  const wall = t.mock.method(Date, 'now', () => expires);
+  await refused(operationId, token);
+  wall.mock.restore();
+  const second = await linkedUser(h);
+  for (const wallet of [second.wallet.address, null]) {
+    const { terms } = purchaseArgs(h, user);
+    terms.buyer = { accountId, wallet };
+    const wrong = save({ key: String(wallet) }, { terms });
+    await refused(wrong.operationId, wrong.token);
+  }
+  unlink();
+  await refused(operationId, token);
+  assert.deepEqual([factories.length, calls.length], [0, 0]);
+});
+
+test('two lane reads use one buyer session, send exactly the three fields and never call the active lane', async t => {
+  const retained = { record: { readback: true, retained: { stage: 'issued', hash: 'fixture', nonce: 1 } } };
+  const { purchases, save, calls, factories } = await readerApp(t, { session: { nativePaymentLaneRead: async () => retained } });
+  const { lane } = save();
+  const results = await Promise.all([1, 2].map(extra => purchases.nativePaymentLaneRead({ ...lane, extra })));
+  for (const result of results) assert.equal(result, retained);
+  assert.deepEqual(factories.map(f => !!f.passiveOnly), [true, true, false, false]);
+  assert.deepEqual(calls.map(c => [c.name, c.reader, c.args]), Array(2).fill(['nativePaymentLaneRead', false, [lane]]));
+});
+
+test('a reader the installed client lacks answers not_configured before a session and never the active member', async t => {
+  for (const missing of PASSIVE.filter(name => name !== 'portalOperation')) {
+    const { purchases, save, calls, factories, accountId } = await readerApp(t, { missing });
+    const { operationId, token, lane } = save();
+    const operation = purchases.portalOperation(operationId, token);
+    const unavailable = { code: 'not_configured' };
+    if (missing === 'status') assert.throws(() => purchases.status(accountId, operationId), unavailable);
+    else if (missing === 'verifyDeal') {
+      await assert.rejects(purchases.verifyDeal({ accountId, operationId }), unavailable);
+      await assert.rejects(purchases.verifyDeal({ accountId, operationId, attachOnly: true }), unavailable);
+    } else if (missing === 'nativePaymentLaneRead') await assert.rejects(purchases.nativePaymentLaneRead(lane), unavailable);
+    else assert.throws(() => purchases[missing](operation), unavailable);
+    assert.deepEqual(factories.map(f => f.passiveOnly), [true, true]);
+    assert.equal(calls.length, 0);
+  }
+});
+
+async function revokeDuringBinding(t, page, expire) {
+  const { purchases, save, calls, node, unlink, clock, accountId } = await readerApp(t);
+  const { lane, operationId } = save();
+  node.reset();
+  node.mode = 'gated';
+  const work = page ? purchases.verifyDeal({ operationId, accountId, attachOnly: true }) : purchases.nativePaymentLaneRead(lane);
+  await Promise.race([node.requested, work]);
+  if (expire) clock.value += 7 * DAY_MS;
+  else unlink();
+  node.release();
+  await assert.rejects(work, notFound);
+  assert.equal(calls.length, 0);
+}
+
+test('a wallet unlinked or a link expired while the session binds reads no lane', async t => {
+  for (const expire of [false, true]) await revokeDuringBinding(t, false, expire);
+});
+
+test('a wallet unlinked while the page binds prevents verification', async t => {
+  await revokeDuringBinding(t, true, false);
+});
+
+test('a failed lane binding keeps its cause and a retry opens a new session', async t => {
+  const { node, purchases, save, calls } = await readerApp(t);
+  const { lane } = save();
+  node.chainIdentity = FIXTURE_CHAIN;
+  await assert.rejects(purchases.nativePaymentLaneRead(lane), { code: 'tp1_connection_unverified' });
+  assert.equal(calls.length, 0);
+  node.chainIdentity = tp1Node().chainIdentity;
+  await assert.rejects(purchases.nativePaymentLaneRead(lane), { code: 'dacs_protocol_unavailable' });
+  assert.deepEqual(calls.map(c => c.name), ['nativePaymentLaneRead']);
+});
+
+function toolError(result, code) {
+  assert.equal(result.isError, true);
+  assert.equal(JSON.parse(result.content[0].text).error, code);
+  assert.equal(result.structuredContent, undefined);
+}
+
+test('the portal view, get_purchase_status and verify_deal answer through the shared facade with their real arguments', async t => {
+  for (const expired of [false, true]) {
+    const { h, user, purchases, accountId, save, unlink, clock, calls } = await readerApp(t);
+    const { operationId, token, portal, raw, lane } = save();
+    assert.equal((await portal('view')).body.id, operationId);
+    assert.equal((await raw('get_purchase_status')).structuredContent.operationId, operationId);
+    assert.equal((await raw('verify_deal')).structuredContent.operationId, operationId);
+    assert.deepEqual(calls.map(c => c.args), [[operationId, token], [accountId, operationId, token],
+      [{ accountId, operationId, token, txHash: undefined }]]);
+    if (expired) {
+      await assert.rejects(purchases.nativePaymentLaneRead(lane), { code: 'dacs_protocol_unavailable' });
+      clock.value += 7 * DAY_MS;
+    } else unlink();
+    calls.length = 0;
+    assert.equal((await portal('view')).body.error, 'not_found');
+    toolError(await raw('verify_deal'), 'not_found');
+    const status = await raw('get_purchase_status');
+    if (expired) toolError(status, 'not_found');
+    else assert.equal(status.structuredContent.status, 'awaiting_approval');
+    const [order] = (await toolRaw(h, user, 'get_account_status')).structuredContent.purchases;
+    assert.deepEqual([order.operationId, order.status, order.amount], [operationId, 'awaiting_approval', '1 DEM']);
+    assert.deepEqual(calls.map(c => c.name), expired ? [] : ['status']);
+  }
+});
+
+test('evidence and planRunning answer only for a purchase an authenticated call returned', async t => {
+  const session = { prepareHandoff: async () => ({ operation: { id: operationId, accountId } }), planRunning: () => true };
+  const { node, purchases, ops, accountId, save, unlink, calls, factories } = await readerApp(t, { session });
+  const { operationId, token } = save({}, { state: { preparedVerification: { evidence: {} }, retained: true } });
+  const portal = purchases.portalOperation(operationId, token);
+  const status = purchases.status(accountId, operationId).operation;
+  const verified = (await purchases.verifyDeal({ accountId, operationId })).operation;
+  for (const untrusted of [{ ...portal }, ops.get(accountId, operationId)]) {
+    assert.throws(() => purchases.planRunning(untrusted), notFound);
+    assert.throws(() => purchases.portalEvidence(untrusted), notFound);
+  }
+  assert.equal(purchases.planRunning(portal), false);
+  assert.equal(factories.length, 2);
+  node.reset();
+  node.mode = 'gated';
+  const binding = purchases.prepareHandoff({ operationId, token });
+  await Promise.race([node.requested, binding]);
+  assert.equal(purchases.planRunning(status), false);
+  assert.equal(purchases.portalEvidence(verified).actionable, false);
+  node.release();
+  const action = (await binding).operation;
+  const reads = node.reads.length;
+  for (const operation of [portal, status, verified, action]) {
+    assert.equal(purchases.portalEvidence(operation).actionable, true);
+    assert.equal(purchases.planRunning(operation), true);
+    assert.deepEqual(calls.at(-1).args, [ops.get(accountId, operationId)]);
+  }
+  unlink();
+  calls.length = 0;
+  assert.equal(purchases.status(accountId, operationId).approvalUrl, null);
+  assert.equal(purchases.portalEvidence(portal).actionable, false);
+  assert.equal(purchases.planRunning(action), false);
+  assert.deepEqual(calls.map(c => [c.name, c.reader]), [['status', true], ['portalEvidence', true]]);
+  assert.equal(node.reads.length, reads);
+  assert.equal(factories.length, 4);
+});
+
+test('after restart a cold reader rejects old objects and authenticates the stored purchase again', async t => {
+  const { h, node, purchases, save, accountId, factories } = await readerApp(t);
+  const { operationId, token, lane } = save();
+  const old = purchases.portalOperation(operationId, token);
+  await assert.rejects(purchases.nativePaymentLaneRead(lane), { code: 'dacs_protocol_unavailable' });
+  const rows = databaseRows(h.app.db);
+  await h.restart();
+  factories.length = 0;
+  const reads = node.reads.length;
+  const cold = h.app.services.purchases;
+  assert.throws(() => cold.planRunning(old), notFound);
+  assert.throws(() => cold.portalEvidence(old), notFound);
+  const status = cold.status(accountId, operationId);
+  assert.equal(status.approvalUrl, null);
+  assert.equal(cold.portalEvidence(status.operation).actionable, false);
+  assert.deepEqual(factories.map(f => f.passiveOnly), [true, true]);
+  assert.equal(node.reads.length, reads);
+  assert.equal(databaseRows(h.app.db), rows);
+});
+
+const savePayment = 'This payment matches your purchase, but it is not saved on it yet. Open your own purchase page to save it.';
+const linkReminder = expiry => 'The purchase link works until ' + expiry + '. Save your report before then.';
+const match = { outcome: 'readback_only', observation: { status: 'included' }, termsMatch: true };
+
+test('verify_deal always reads from the passive service and never starts, approves, signs, sends or saves', async t => {
+  const effects = [];
+  let standIn;
+  const session = {
+    prepareHandoff: async (_, { operationId }) => ({ operation: ops.get(accountId, operationId) }),
+    async verifyDeal(_, { operationId, attachOnly }) {
+      const operation = ops.get(accountId, operationId);
+      if (!attachOnly && operation.state.protocol?.signatures) effects.push('recheck', 'submitAgreement', 'send', 'write');
+      return { operation, verification: { outcome: 'ordinary' } };
+    },
+  };
+  const passive = { async verifyDeal(read, args) {
+    const answer = await read(args);
+    // Stand in for a matching transfer reader and deliberately disagree with the saved status.
+    if (!standIn) return answer;
+    const status = answer.operation.status === 'settled_verified' ? 'broadcast_reported' : 'settled_verified';
+    return { operation: { ...answer.operation, status }, verification: standIn };
+  } };
+  const { h, user, accountId, save, ops, purchases, calls, factories, origins } = await readerApp(t, { session, passive });
+  const mcp = new Client({ name: 'purchase-reader', version: '1' });
+  await mcp.connect(new StreamableHTTPClientTransport(new URL(h.mcpUrl), { authProvider: user.provider }));
+  const entry = (await mcp.listTools()).tools.find(item => item.name === 'verify_deal');
+  await mcp.close();
+  assert.equal(entry.title, 'Read a saved purchase');
+  assert.equal(entry.annotations.readOnlyHint, true);
+  assert.equal(entry.annotations.openWorldHint, false);
+  const pending = save();
+  const signedArgs = purchaseArgs(h, user, { key: 'signed', jobId: '01ARZ3NDEKTSV4RRFFQ69G5FAV' });
+  signedArgs.state.protocol.signatures = { agreement: 'signed', anchor: 'signed' };
+  const signed = save({}, signedArgs);
+  const paid = save({ key: 'paid' }, { status: 'broadcast_reported' });
+  const settled = save({ key: 'settled' }, { status: 'settled_verified' });
+  const txHash = 'd'.repeat(64);
+  for (const { operationId, operation: { terms } } of [paid, settled]) {
+    const { coordinates } = h.app.services;
+    coordinates.save({ operationId, kind: 'purchase', network: terms.network, from: terms.buyer.wallet, target: terms.seller.payee,
+      nonceFence: 0, expectedNonce: 1, payload: {} });
+    coordinates.reportHash(operationId, txHash);
+  }
+  await session.verifyDeal(null, { operationId: signed.operationId });
+  assert.deepEqual(effects.splice(0), ['recheck', 'submitAgreement', 'send', 'write']);
+  let rows = databaseRows(h.app.db);
+  const sent = origins.length;
+  for (const warm of [false, true]) {
+    if (warm) {
+      // The action that opens the session reserves its recovery ids; nothing else changes and verify_deal adds no row.
+      assert.equal(databaseRows(h.app.db), rows);
+      const others = outsideRecovery(h);
+      await purchases.prepareHandoff({ operationId: signed.operationId, token: signed.token });
+      assert.deepEqual(outsideRecovery(h), others);
+      assert.equal(recoveryRow(h, signed.operationId).state, 'active');
+      rows = databaseRows(h.app.db);
+    }
+    calls.length = 0;
+    for (const order of [pending, signed, paid, settled]) {
+      const recorded = order === paid || order === settled;
+      const result = await order.raw('verify_deal', recorded ? { txHash } : {});
+      assert.ok(!result.isError, result.content[0].text);
+      const expected = [[true, 'verifyDeal']];
+      if (order === signed) expected.push([!warm, 'portalEvidence']);
+      assert.deepEqual(calls.map(c => [c.reader, c.name]), expected);
+      const { verification } = await calls[0].result;
+      calls.length = 0;
+      assert.equal(verification.outcome, 'readback_only');
+      assert.equal(verification.termsMatch, null);
+      if (recorded) {
+        assert.equal(verification.observation.status, 'unavailable');
+        assert.equal(verification.observation.code, 'passive_reader_unavailable');
+        assert.equal(result.structuredContent.verification.observation.status, 'unavailable');
+      } else assert.equal(verification.observation, null);
+      assert.ok(!result.content[0].text.includes(savePayment));
+      assert.equal(result.structuredContent.approvalUrl, null);
+      assert.equal(factories.length, warm ? 4 : 2);
+    }
+    toolError(await paid.raw('verify_deal', { txHash: 'e'.repeat(64) }), 'invalid_state');
+    calls.length = 0;
+    const refused = await paid.raw('verify_deal', { attachOnly: true });
+    assert.ok(refused.isError);
+    assert.equal(calls.length, 0);
+  }
+  for (const [order, verification] of [[paid, match], [settled, match], [paid, { ...match, termsMatch: false }],
+    [paid, { ...match, termsMatch: null }], [paid, { ...match, outcome: 'other' }], [paid, { ...match, observation: { status: 'pending' } }]]) {
+    standIn = verification;
+    const result = await order.raw('verify_deal', { txHash });
+    const text = result.content[0].text;
+    const show = order === paid && verification === match;
+    assert.equal(text.split(savePayment).length - 1, Number(show));
+    if (show) assert.ok(text.endsWith(savePayment + ' ' + linkReminder(order.operation.handoffExpiresAt)));
+    assert.ok(!text.includes(order.token));
+  }
+  assert.ok(calls.every(c => c.reader && c.name === 'verifyDeal'));
+  assert.ok(origins.slice(sent).every(origin => origin === NODE_ORIGIN));
+  assert.deepEqual(effects, []);
+  assert.equal(databaseRows(h.app.db), rows);
+});
+
+test('the purchase page and both status tools say when the link expires and to save the report before then', async t => {
+  const passive = { async verifyDeal(read, args) { return { ...await read(args), verification: match }; } };
+  const { save } = await readerApp(t, { passive });
+  const { portal, raw, token, operation } = save({}, { status: 'broadcast_reported' });
+  const expiry = operation.handoffExpiresAt;
+  const { body } = await portal('view');
+  assert.equal(body.linkExpiresAt, expiry);
+  for (const name of ['get_purchase_status', 'verify_deal']) {
+    const result = await raw(name);
+    assert.equal(result.structuredContent.linkExpiresAt, expiry);
+    const text = result.content[0].text;
+    assert.equal(text.split(linkReminder(expiry)).length, 2);
+    assert.ok(text.endsWith((name === 'verify_deal' ? savePayment + ' ' : '') + linkReminder(expiry)));
+    assert.ok(!text.includes(token));
+  }
+  const delivered = { stage: 'completed', bundle: { buyerSignature: 'TEST-signature', buyerCopyReadBack: true } };
+  for (const [status, linkExpiresAt, protocol] of [['awaiting_approval', expiry], ['settled_verified', expiry],
+    ['settled_verified', expiry, delivered], ['awaiting_approval', null]]) {
+    const page = portalHarness({ ...body, status, linkExpiresAt, evidence: { ...body.evidence, protocol } }, async () => ({ ok: false }));
+    await page.start();
+    const text = page.document.getElementById('flow').text;
+    page.destroy();
+    const reminder = 'This link works until ' + new Date(expiry).toLocaleString() + '. Save or print your report before then: after that this page no longer opens.';
+    assert.equal(text.split('This link works until').length - 1, linkExpiresAt ? 1 : 0);
+    if (linkExpiresAt) assert.ok(text.includes(reminder), status);
+    assert.ok(!text.includes(token));
+  }
+});
+
+test('automatic recheck uses the buyer session and both callers discard a result if access changes', async t => {
+  for (const page of [false, true]) {
+    let entered, release;
+    const pause = async (read, args) => {
+      const result = page ? { operation: ops.get(args.accountId, args.operationId), verification: { outcome: 'page-result' } } : await read(args);
+      entered.resolve();
+      await release.promise;
+      return result;
+    };
+    const { h, ops, accountId, clock, unlink, save, calls } = await readerApp(t, {
+      env: autoEnv, session: { verifyDeal: pause }, passive: { verifyDeal: pause },
+    });
+    for (const change of ['none', 'remove', 'expire', 'expired', 'unlink']) {
+      entered = Promise.withResolvers();
+      release = Promise.withResolvers();
+      calls.length = 0;
+      const { operationId, token, portal, raw } = save({ key: change });
+      if (change === 'expired') clock.value += 7 * DAY_MS;
+      const work = page ? portal('auto/recheck') : raw('verify_deal');
+      await Promise.race([entered.promise, work]);
+      if (change === 'unlink') unlink();
+      if (change === 'remove') {
+        h.app.db.prepare('DELETE FROM operation_events WHERE operation_id = ?').run(operationId);
+        h.app.db.prepare('DELETE FROM operations WHERE id = ?').run(operationId);
+      }
+      if (change === 'expire') clock.value += 7 * DAY_MS;
+      release.resolve();
+      const answer = await work;
+      const expected = { accountId, operationId, token, txHash: undefined, ...(page ? { attachOnly: true } : {}) };
+      const verifies = calls.filter(c => c.name === 'verifyDeal');
+      assert.deepEqual(verifies.map(c => [c.reader, c.args]), change === 'expired' ? [] : [[!page, [expected]]]);
+      if (change === 'none') {
+        if (page) {
+          assert.equal(answer.body.poll.pending, false);
+          assert.equal(answer.body.verification.outcome, 'page-result');
+        } else assert.equal(answer.structuredContent.operationId, operationId);
+      } else {
+        if (page) assert.deepEqual([answer.status, answer.body.error], [404, 'not_found']);
+        else toolError(answer, 'not_found');
+        assert.doesNotMatch(JSON.stringify(answer), /page-result|readback_only|operationId|approvalUrl|evidence|linkExpiresAt/);
+        assert.equal(calls.length, verifies.length);
+      }
+    }
+  }
 });
 
 // Without a wallet context the client refuses an Agreement purchase before it counts the unpaid ones, so the limit is

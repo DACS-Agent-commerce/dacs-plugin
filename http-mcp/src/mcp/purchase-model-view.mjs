@@ -32,7 +32,7 @@ function block(v) {
 // `shown` is purchasedReportView(out.protocol), which the caller also narrates,
 // so the report's SHA-256 is recomputed once per result.
 export function modelPurchaseView(out, shown = out.protocol ? purchasedReportView(out.protocol) : null) {
-  const copy = sellerContentForModel(out, { purchase: true });
+  const copy = sellerContentForModel({ ...out, linkExpiresAt: out.linkExpiresAt ?? null }, { purchase: true });
   const delivery = copy.protocol?.delivery, wrapper = delivery?.report;
   if (!wrapper) return copy;
   const job = out.protocol.jobId;
