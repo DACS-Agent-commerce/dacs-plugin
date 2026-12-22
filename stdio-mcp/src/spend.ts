@@ -7,6 +7,9 @@
  *
  * Each reservation tracks its own parts and charged day. A purchase stage can
  * move to a later day while open. Closing it keeps any actual spend charged.
+ *
+ * A day takes no new debit once a stage has moved off it or its total was removed.
+ * A clock that steps back onto such a day gets a try-later refusal.
  */
 import { mkdirSync, readFileSync, renameSync, writeFileSync, existsSync, openSync, closeSync, unlinkSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
@@ -59,6 +62,8 @@ export type KeyedReservation = StageRecord<bigint>;
 interface LedgerFile<T = bigint> {
   version: 1;
   days: Record<string, string>;
+  /** The latest day whose total was removed. */
+  prunedThrough?: string;
   reservations?: ReservationRecord[];
   keyedReservations?: StageRecord<T>[];
 }
@@ -89,6 +94,11 @@ function reconcile(message = 'spend ledger is corrupted; writes are blocked'): n
 
 function refuse(code = 'purchase_reservation_invalid'): never {
   throw new SpendCapError(code.replaceAll('_', ' '), code);
+}
+
+function retryLater(day: string): never {
+  throw new SpendCapError(`the clock reads ${day}, but this spend ledger has already moved past that day; try again once the clock has caught up`,
+    'purchase_budget_clock_behind_retry_later');
 }
 
 const nonempty = (id: unknown) => typeof id === 'string' && id !== '';
@@ -164,6 +174,16 @@ function requiredStage(f: LedgerFile, key: string): KeyedReservation {
   refuse('purchase_reservation_missing');
 }
 
+/**
+ * The last day closed to new debits, or '' if none is. A stage takes its whole debit along when it moves,
+ * so the total of the day it left may no longer show what was sent that day.
+ */
+function closedThrough(f: LedgerFile): string {
+  let last = f.prunedThrough ?? '';
+  for (const r of f.keyedReservations ?? []) for (const m of r.moves) if (m.fromDay > last) last = m.fromDay;
+  return last;
+}
+
 export class SpendLedger {
   private readonly path: string;
   constructor(stateDir: string, private readonly configCapOs: bigint, private readonly now: () => Date = () => new Date()) {
@@ -223,6 +243,7 @@ export class SpendLedger {
     for (const v of Object.values(f.days)) {
       if (!isDecimal(v)) reconcile();
     }
+    if (f.prunedThrough !== undefined && !UTC_DAY.test(f.prunedThrough)) reconcile();
     if (f.keyedReservations !== undefined && !Array.isArray(f.keyedReservations)) reconcile();
     const ledger = { ...f, keyedReservations: f.keyedReservations?.map(r => readStage(r, f.days)) };
     this.checkReservations(ledger);
@@ -265,13 +286,16 @@ export class SpendLedger {
     return r > 0n ? r : 0n;
   }
 
-  /** Throws SpendCapError if spending `os` now would exceed today's cap. */
+  /** Throws SpendCapError if spending `os` now would exceed today's cap or today is closed to new debits. */
   check(os: bigint, what: string): void {
     if (os < 0n) throw new SpendCapError('negative spend');
-    this.checkCap(this.spentToday(), os, what);
+    this.checkDay(this.read(), this.day(), os, what);
   }
 
-  private checkCap(spent: bigint, os: bigint, what: string): void {
+  /** Refuse a debit on a closed day or above the cap. Return what the day is charged so far. */
+  private checkDay(f: LedgerFile, day: string, os: bigint, what: string): bigint {
+    if (day <= closedThrough(f)) retryLater(day);
+    const spent = BigInt(f.days[day] ?? '0');
     const cap = this.capOs;
     if (spent + os > cap) {
       throw new SpendCapError(
@@ -279,6 +303,7 @@ export class SpendLedger {
         'purchase_budget_cap_exceeded',
       );
     }
+    return spent;
   }
 
   /**
@@ -363,9 +388,7 @@ export class SpendLedger {
   }
 
   private debit(f: LedgerFile, day: string, amount: bigint, what: string): void {
-    const spent = BigInt(f.days[day] ?? '0');
-    this.checkCap(spent, amount, what);
-    f.days[day] = (spent + amount).toString();
+    f.days[day] = (this.checkDay(f, day, amount, what) + amount).toString();
   }
 
   /** Reserve a stage once. Return its current record on replay or throw SpendCapError on conflict or refusal. */
@@ -442,7 +465,9 @@ export class SpendLedger {
   egressSnapshot(key: string, stage: ReservationStage): { day: string; revision: number } {
     const r = this.keyed(key);
     if (!r || r.stage !== stage) refuse();
-    if (r.day !== this.day()) refuse('purchase_reservation_day_changed');
+    const today = this.day();
+    if (r.day > today) retryLater(today);
+    if (r.day < today) refuse('purchase_reservation_day_changed');
     if (r.released || !equalParts(r.remaining, r.parts) || totalOs(r.remaining) === 0n) refuse();
     return { day: r.day, revision: r.revision };
   }
@@ -454,7 +479,10 @@ export class SpendLedger {
     if (current.revision !== snapshot.revision) refuse();
   }
 
-  /** Persist the ledger, retaining yesterday for small backward clock steps across UTC midnight. */
+  /**
+   * Persist the ledger, retaining yesterday for small backward clock steps across UTC midnight.
+   * Removing an older total closes its day.
+   */
   private write(f: LedgerFile, today = this.day()): void {
     const yesterday = new Date(`${today}T00:00:00.000Z`);
     yesterday.setUTCDate(yesterday.getUTCDate() - 1);
@@ -464,7 +492,11 @@ export class SpendLedger {
       openDays.add(r.day);
       for (const move of r.moves) openDays.add(move.fromDay);
     }
-    for (const d of Object.keys(f.days)) if (d < oldestSettledDay && !openDays.has(d)) delete f.days[d];
+    for (const d of Object.keys(f.days)) {
+      if (d >= oldestSettledDay || openDays.has(d)) continue;
+      delete f.days[d];
+      if (d > (f.prunedThrough ?? '')) f.prunedThrough = d;
+    }
     const tmp = `${this.path}.${process.pid}.tmp`;
     writeFileSync(tmp, JSON.stringify(f, (_, v: unknown) => typeof v === 'bigint' ? v.toString() : v, 2), { mode: 0o600 });
     renameSync(tmp, this.path);
@@ -472,13 +504,12 @@ export class SpendLedger {
 
   private reserveLocked(parts: ReservationParts, what: string): string {
     if (PART_KEYS.some((k) => parts[k] < 0n)) throw new SpendCapError('negative spend');
-    this.check(totalOs(parts), what);
     const f = this.read();
     const day = this.day();
-    f.days[day] = (BigInt(f.days[day] ?? '0') + totalOs(parts)).toString();
+    this.debit(f, day, totalOs(parts), what);
     const id = randomUUID();
     f.reservations = [...(f.reservations ?? []), { id, day, priceOs: parts.priceOs.toString(), networkFeeOs: parts.networkFeeOs.toString(), storageFeeOs: parts.storageFeeOs.toString() }];
-    this.write(f);
+    this.write(f, day);
     return id;
   }
 }

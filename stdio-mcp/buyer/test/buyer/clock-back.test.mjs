@@ -1,0 +1,314 @@
+// Moves of a reserved purchase when the clock steps back over midnight UTC. Real journal, real ledger, injected clock.
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {createPurchaseJournal} from '../../src/journal.mjs';
+import {createReservationLane} from '../../src/reservation-lane.mjs';
+import {SpendLedger} from '../../../dist/spend.js';
+
+const dem = 1_000_000_000n;
+const DAY1 = '2028-02-28', DAY2 = '2028-02-29', DAY3 = '2028-03-01';
+const SECOND = 1_000, HOUR = 3_600_000, DAY = 86_400_000;
+const midnight = Date.parse(DAY2);
+const STEPS = [['two seconds', 2 * SECOND], ['an hour', HOUR], ['a whole day', DAY]];
+const PURCHASE = 39n;
+const later = {code: 'purchase_budget_clock_behind_retry_later'};
+const withheld = {code: 'purchase_budget_reconciliation_required'};
+const capRefused = {code: 'purchase_budget_cap_exceeded'};
+const stopped = {code: 'stopped'};
+const stored = JSON.parse(readFileSync(new URL('./fixtures/untaken-moves.json', import.meta.url), 'utf8'));
+
+/** One wallet's files, a clock the test sets, and the lane's calls. `state` starts from stored files. */
+async function wallet(t, now, {cap = PURCHASE, state} = {}) {
+  const dir = mkdtempSync(join(tmpdir(), 'clock-back-'));
+  t.after(() => rmSync(dir, {recursive: true, force: true}));
+  const keystorePath = join(dir, 'wallet'), ledgerPath = join(dir, 'spend-ledger.json'), journalPath = keystorePath + '.purchases.json';
+  writeFileSync(keystorePath, 'fixture');
+  if (state) {
+    writeFileSync(journalPath, JSON.stringify(state.journal));
+    writeFileSync(keystorePath + '.purchase-initialized', '');
+    if (state.ledger) writeFileSync(ledgerPath, JSON.stringify(state.ledger));
+  }
+  const w = {now};
+  const clock = () => new Date(w.now);
+  w.restart = () => {
+    w.journal = createPurchaseJournal({keystorePath});
+    w.ledger = new SpendLedger(dir, cap * dem, clock);
+    w.lane = createReservationLane({ledger: w.ledger, journal: w.journal, clock});
+  };
+  w.restart();
+  await w.journal.open();
+  w.run = fn => w.journal.withLock(fn);
+  w.reserve = (purchaseId = 'purchase') => w.run(owner => w.lane.reserveForPurchase(owner, {purchaseId, priceOs: dem, storageReserveOs: 2n * dem}));
+  w.move = (moveId = 'first', purchaseId = 'purchase') => w.run(owner => w.lane.rolloverIfDue(owner, {purchaseId, moveId}));
+  w.covered = (purchaseId = 'purchase') => w.run(owner => {
+    for (const stage of ['anchor', 'payment']) w.lane.coverage({purchaseId, stage});
+    w.lane.registerStep(owner, {purchaseId, operationId: 'pay', stages: ['anchor', 'payment']}).release();
+  });
+  w.bytes = () => [journalPath, ledgerPath].map(path => existsSync(path) ? readFileSync(path, 'utf8') : null);
+  w.files = () => w.bytes().map(text => JSON.parse(text));
+  return w;
+}
+
+/** Counts the budget and the holds: DEM charged per day, one full hold per stage, and done rows equal to the ledger's moves. */
+function assertCharged(w, charged, purchases = {purchase: Object.keys(charged)[0]}) {
+  const [journal, ledger] = w.files();
+  const totals = Object.entries(ledger.days).filter(([, total]) => total !== '0').map(([day, total]) => [day, BigInt(total) / dem]);
+  assert.deepEqual(Object.fromEntries(totals), charged);
+  const holds = Object.entries(purchases).flatMap(([id, day]) => [[id, 'anchor', day, 20n], [id, 'payment', day, 19n]]);
+  const sum = parts => Object.values(parts).reduce((total, part) => total + BigInt(part), 0n) / dem;
+  assert.deepEqual(ledger.keyedReservations.map(r => [r.purchaseId, r.stage, r.day, sum(r.remaining)]).sort(), holds.sort());
+  assert.ok(ledger.keyedReservations.every(r => !r.released && !r.settlements.length));
+  assert.deepEqual(journal.reservations.map(r => [r.purchaseId, r.stage, r.state]).sort(), holds.map(([id, stage]) => [id, stage, 'linked']).sort());
+  const taken = ledger.keyedReservations.flatMap(r => r.moves.map(m => [r.key, m.id, 'done']));
+  assert.deepEqual((journal.moves ?? []).map(m => [m.key, m.moveId, m.state]).sort(), taken.sort());
+}
+
+/** Stops the next move before its nth effect. The effects are: save the rows, move the anchor, move the payment, mark done. */
+function stopBefore(w, nth) {
+  let left = nth;
+  const effect = act => (...args) => {
+    if (left-- === 0) throw Object.assign(new Error('stopped'), stopped);
+    return act(...args);
+  };
+  const ledger = Object.assign(Object.create(w.ledger), {rollover: effect(w.ledger.rollover.bind(w.ledger))});
+  const journal = {...w.journal, updateUnderOwner: effect(w.journal.updateUnderOwner)};
+  w.lane = createReservationLane({ledger, journal, clock: () => new Date(w.now)});
+}
+
+test('a reservation on day 1 moves to day 2 once', async t => {
+  const w = await wallet(t, midnight - 5 * SECOND);
+  await w.reserve();
+  w.now = midnight + SECOND;
+  await assert.rejects(w.covered(), {code: 'purchase_reservation_day_changed'});
+  await w.move();
+  await w.move();
+  await w.covered();
+  assertCharged(w, {[DAY2]: PURCHASE});
+});
+
+for (const [name, step] of STEPS) {
+  test(`a purchase charged after midnight waits while the clock is back by ${name} and goes on once it has passed`, async t => {
+    const w = await wallet(t, midnight + SECOND);
+    await w.reserve();
+    const before = w.bytes();
+    w.now -= step;
+    for (const moveId of ['first', 'first', 'second']) await assert.rejects(w.move(moveId), later);
+    await assert.rejects(w.covered(), later);
+    assert.deepEqual(w.bytes(), before);
+    w.now += step + SECOND;
+    await w.covered();
+    for (const moveId of ['first', 'second']) await w.move(moveId);
+    await w.covered();
+    assertCharged(w, {[DAY2]: PURCHASE});
+    w.now = midnight + DAY + SECOND;
+    await w.move('third');
+    await w.covered();
+    assertCharged(w, {[DAY3]: PURCHASE});
+  });
+
+  test(`a move stopped before the ledger is withdrawn while the clock is back by ${name} and taken after midnight`, async t => {
+    const w = await wallet(t, midnight - 5 * SECOND);
+    await w.reserve();
+    w.now = midnight + SECOND;
+    stopBefore(w, 1);
+    await assert.rejects(w.move(), stopped);
+    w.restart();
+    w.now -= step;
+    await w.move();
+    await w.covered();
+    assertCharged(w, {[DAY1]: PURCHASE});
+    w.now = midnight + 3 * SECOND;
+    for (const moveId of ['first', 'second']) await w.move(moveId);
+    await w.covered();
+    assertCharged(w, {[DAY2]: PURCHASE});
+  });
+}
+
+const STOPS = ['before the rows are saved', 'after the rows are saved', 'after the anchor moved', 'after both stages moved', 'after the rows are done'];
+const CLOCKS = [...STEPS.map(([name, step]) => [name + ' back', SECOND - step]), ['unchanged', SECOND], ['a day forward', DAY + SECOND]];
+for (const [nth, point] of STOPS.entries()) {
+  test(`a move stopped ${point} goes on after a restart with the clock back or forward`, async t => {
+    for (const [name, offset] of CLOCKS) await t.test(name, async t => {
+      for (const state of [undefined, stored.doneAfterStop]) {
+        const w = await wallet(t, midnight - 5 * SECOND, {state});
+        if (!state) await w.reserve();
+        w.now = midnight + SECOND;
+        stopBefore(w, nth);
+        if (nth < 4) await assert.rejects(w.move(), stopped);
+        else await w.move();
+        w.restart();
+        w.now = midnight + offset;
+        const before = w.bytes();
+        if (offset < 0 && nth >= 2) {
+          await assert.rejects(w.move(), later);
+          assert.deepEqual(w.bytes(), before);
+        } else await w.move();
+        if (offset < 0) w.now = midnight + 10 * SECOND;
+        await w.move();
+        // An id the ledger took on day 2 moves nothing on day 3, so that case needs a second id.
+        await w.move('second');
+        await w.covered();
+        assertCharged(w, {[offset > DAY ? DAY3 : DAY2]: PURCHASE});
+      }
+    });
+  });
+}
+
+for (const [nth, point] of [[1, 'the saved move'], [2, 'the first stage']]) {
+  test(`a clock that steps back between ${point} and the ledger leaves the move open until midnight has passed again`, async t => {
+    const w = await wallet(t, midnight - 5 * SECOND);
+    await w.reserve();
+    w.now = midnight + SECOND;
+    let effects = 0;
+    const stepBack = act => async (...args) => {
+      const result = await act(...args);
+      if (++effects === nth) w.now -= 2 * SECOND;
+      return result;
+    };
+    const rollover = w.ledger.rollover.bind(w.ledger);
+    const ledger = Object.assign(Object.create(w.ledger), {rollover(...args) {
+      const row = rollover(...args);
+      if (++effects === nth) w.now -= 2 * SECOND;
+      return row;
+    }});
+    const journal = {...w.journal, updateUnderOwner: stepBack(w.journal.updateUnderOwner)};
+    w.lane = createReservationLane({ledger, journal, clock: () => new Date(w.now)});
+    await assert.rejects(w.move(), later);
+    assert.deepEqual(w.files()[0].moves.map(m => m.state), ['open', 'open']);
+    w.now = midnight + 3 * SECOND;
+    await w.move();
+    await w.covered();
+    assertCharged(w, {[DAY2]: PURCHASE});
+  });
+}
+
+test('two moves at once charge the purchase once, with the clock back and after it has passed', async t => {
+  for (const ids of [['first', 'first'], ['first', 'second']]) {
+    const w = await wallet(t, midnight - 5 * SECOND);
+    await w.reserve();
+    w.now = midnight + SECOND;
+    await Promise.all(ids.map(id => w.move(id)));
+    assertCharged(w, {[DAY2]: PURCHASE});
+    w.now -= 2 * SECOND;
+    await Promise.all(ids.map(id => assert.rejects(w.move(id), later)));
+    w.now = midnight + DAY + SECOND;
+    // Under one owner the second call sees that the journal has changed.
+    await w.run(owner => {
+      const move = moveId => w.lane.rolloverIfDue(owner, {purchaseId: 'purchase', moveId});
+      return Promise.all([move('third'), assert.rejects(move('fourth'), {code: 'purchase_journal_conflict'})]);
+    });
+    await w.move('fourth');
+    await w.covered();
+    assertCharged(w, {[DAY3]: PURCHASE});
+  }
+});
+
+test('two purchases moved at once keep one charge each', async t => {
+  const w = await wallet(t, midnight - 5 * SECOND, {cap: 2n * PURCHASE});
+  for (const id of ['purchase', 'other']) await w.reserve(id);
+  w.now = midnight + SECOND;
+  await Promise.all(['purchase', 'other'].map(id => w.move('first', id)));
+  for (const id of ['purchase', 'other']) await w.covered(id);
+  assertCharged(w, {[DAY2]: 2n * PURCHASE}, {purchase: DAY2, other: DAY2});
+});
+
+test('a step back does not give another purchase the budget of the day that was moved off', async t => {
+  const w = await wallet(t, midnight - 5 * SECOND);
+  await w.reserve();
+  w.now = midnight + SECOND;
+  await w.move();
+  const before = w.bytes();
+  w.now -= 2 * SECOND;
+  await assert.rejects(w.reserve('other'), later);
+  assert.deepEqual(w.bytes(), before);
+  w.now = midnight + SECOND;
+  await assert.rejects(w.reserve('other'), capRefused);
+  assert.deepEqual(w.bytes(), before);
+  w.now = midnight + DAY + SECOND;
+  await w.reserve('other');
+  assertCharged(w, {[DAY2]: PURCHASE, [DAY3]: PURCHASE}, {purchase: DAY2, other: DAY3});
+});
+
+test('a purchase does not move onto a day another purchase was moved off', async t => {
+  const w = await wallet(t, midnight - 5 * SECOND, {cap: 2n * PURCHASE});
+  for (const id of ['purchase', 'other']) await w.reserve(id);
+  for (const [now, moveId] of [[midnight + SECOND, 'first'], [midnight + DAY + SECOND, 'second']]) {
+    w.now = now;
+    await w.move(moveId, 'other');
+  }
+  const before = w.bytes();
+  w.now -= 2 * SECOND;
+  await assert.rejects(w.move(), later);
+  assert.deepEqual(w.bytes(), before);
+  w.now += 3 * SECOND;
+  await w.move();
+  for (const id of ['purchase', 'other']) await w.covered(id);
+  assertCharged(w, {[DAY3]: 2n * PURCHASE}, {purchase: DAY3, other: DAY3});
+});
+
+for (const name of Object.keys(stored)) {
+  test(`stored moves the ledger never took go on: ${name}`, async t => {
+    const open = name === 'openAfterStepBack', chargedAhead = name !== 'doneAfterStop';
+    for (const moveId of open ? ['first'] : ['first', 'second']) {
+      const w = await wallet(t, midnight - SECOND, {state: stored[name]});
+      const before = w.bytes();
+      await assert.rejects(w.covered(), withheld);
+      if (chargedAhead) {
+        await assert.rejects(w.move(moveId), later);
+        assert.deepEqual(w.bytes(), before);
+      } else {
+        await w.move(moveId);
+        await w.covered();
+        assertCharged(w, {[DAY1]: PURCHASE});
+      }
+      w.now = midnight + 2 * SECOND;
+      await w.move(moveId);
+      await w.covered();
+      assertCharged(w, {[DAY2]: PURCHASE});
+      w.now = midnight + DAY;
+      await w.move('third');
+      await w.covered();
+      assertCharged(w, {[DAY3]: PURCHASE});
+    }
+  });
+}
+
+test('an open move the ledger never took refuses another move id', async t => {
+  const w = await wallet(t, midnight + 2 * SECOND, {state: stored.openAfterStepBack}), before = w.bytes();
+  await assert.rejects(w.move('second'), withheld);
+  assert.deepEqual(w.bytes(), before);
+});
+
+/** Appends a move to a stage's ledger record, as the ledger stores one. */
+function takeMove(record, id) {
+  record.moves.push({id, revision: ++record.revision, fromDay: DAY2, toDay: DAY3, amountOs: '20000000000'});
+  record.day = DAY3;
+}
+for (const [reason, change] of [
+  ['the ledger file is missing', state => { state.ledger = null; }],
+  ['a stage has no ledger record', ({ledger}) => { ledger.keyedReservations.pop(); }],
+  ['the ledger is older than the link', ({journal}) => { journal.reservations[0].ledgerRevision = 1; }],
+  ['the ledger holds a move the journal does not know', ({ledger}) => {
+    takeMove(ledger.keyedReservations[0], 'unknown');
+    ledger.days = {[DAY2]: '19000000000', [DAY3]: '20000000000'};
+  }],
+  ['the ledger holds a later move but not this one', ({journal, ledger}) => {
+    takeMove(ledger.keyedReservations[0], 'second:anchor');
+    ledger.days = {[DAY2]: '19000000000', [DAY3]: '20000000000'};
+    journal.moves.push({...journal.moves[0], moveId: 'second:anchor'});
+  }],
+]) {
+  test(`a move marked done stays held when ${reason}`, async t => {
+    const state = structuredClone(stored.doneAfterStepBack);
+    change(state);
+    for (const now of [midnight - SECOND, midnight + 2 * SECOND, midnight + DAY]) {
+      const w = await wallet(t, now, {state}), before = w.bytes();
+      for (const moveId of ['first', 'third']) await assert.rejects(w.move(moveId), withheld);
+      await assert.rejects(w.covered(), withheld);
+      assert.deepEqual(w.bytes(), before);
+    }
+  });
+}

@@ -7,10 +7,12 @@ const INVALID = 'purchase_reservation_invalid';
 const WITHHELD = 'purchase_budget_reconciliation_required';
 const CONFLICT = 'purchase_reservation_key_conflict';
 const CAP = 'purchase_budget_cap_exceeded';
+const RETRY_LATER = 'purchase_budget_clock_behind_retry_later';
 const active = row => row.state === 'open' || row.state === 'linked';
 const validId = id => typeof id === 'string' && id.length > 0 && id.length <= MAX_ID_LENGTH;
 const sameParts = (row, parts) => Object.entries(parts).every(([name, value]) => row.parts[name] === String(value));
 const moved = (record, id) => record.moves.some(event => event.id === id);
+const sameMove = (a, b) => a.key === b.key && a.moveId === b.moveId;
 
 function refuse(code = INVALID, cause) {
   throw Object.assign(new Error(code, {cause}), {code});
@@ -30,10 +32,19 @@ function sameBinding(a, b) {
   return a?.operationId === b.operationId && a?.reservedWriteId === b.reservedWriteId;
 }
 
-// A purchase can recover missing debits or unfinished moves. Neither exception grants coverage.
+/**
+ * Whether the ledger proves that it never took a stage's last move, although the journal says done. Its record
+ * must hold every earlier move and be at least as new as the link. A gap further back proves nothing.
+ */
+function provenUntaken(move, moves, record, intent) {
+  return !!record && move === moves.at(-1) && !(intent.ledgerRevision > record.revision);
+}
+
+// A purchase can recover missing debits, unfinished moves or moves wrongly marked done. No exception grants coverage.
 function compare(view, records, purchaseId, {parts, moveId} = {}) {
   const stages = {};
   const pending = [];
+  const untaken = [];
   let missing = false;
   const rows = view.reservations.filter(r => r.purchaseId === purchaseId);
   if (rows.some(r => r.binding && !active(r))) refuse(WITHHELD);
@@ -55,8 +66,11 @@ function compare(view, records, purchaseId, {parts, moveId} = {}) {
       missing = true;
     }
     const moves = view.moves.filter(m => m.key === key);
-    if (moves.some(m => !intent || m.stage !== stage || (m.state === 'done' && (!record || !moved(record, m.moveId)))) ||
+    const notTaken = moves.filter(m => !record || !moved(record, m.moveId));
+    if (moves.some(m => !intent || m.stage !== stage) ||
+        notTaken.some(m => m.state === 'done' && !(moveId && provenUntaken(m, moves, record, intent))) ||
         record?.moves.some(event => !moves.some(m => m.moveId === event.id))) refuse(WITHHELD);
+    untaken.push(...notTaken);
     const open = moves.filter(m => m.state === 'open');
     if (open.length > 1) refuse(WITHHELD);
     pending.push(...open);
@@ -64,7 +78,7 @@ function compare(view, records, purchaseId, {parts, moveId} = {}) {
   }
   if (!missing && pending.some(m => !moved(stages[m.stage].record, m.moveId)) &&
       (!moveId || pending.some(m => m.moveId !== moveId + ':' + m.stage))) refuse(WITHHELD);
-  return {stages, pending};
+  return {stages, pending, untaken};
 }
 
 function newIntent(purchaseId, stage, key, amounts) {
@@ -157,29 +171,44 @@ export function createReservationLane(options) {
     return pair;
   }
 
+  /** The moves that bring the purchase to today. Refuses while the clock is behind a day it is charged to. */
+  function dueMoves(stages, moveId) {
+    const today = options.clock().toISOString().slice(0, 10);
+    const due = [];
+    for (const stage of STAGES) {
+      const {key, record} = stages[stage];
+      if (!record) continue;
+      if (record.day > today) refuse(RETRY_LATER);
+      const id = moveId + ':' + stage;
+      if (!record.released && record.day < today && !moved(record, id)) due.push({key, stage, moveId: id, state: 'open'});
+    }
+    return due;
+  }
+  /**
+   * Move a purchase charged to an earlier day to today. Only the ledger's record makes a move done: a saved move
+   * the ledger never took is asked for again, or withdrawn if the stage is charged today.
+   */
   async function rolloverIfDue(owner, request) {
     requireOwner(owner);
     const {purchaseId, moveId} = inputs(request, 'purchaseId', 'moveId');
-    const {stages, pending} = inspect(purchaseId, {moveId});
-    if (!pending.length) {
-      const today = options.clock().toISOString().slice(0, 10);
-      for (const stage of STAGES) {
-        const {key, record} = stages[stage];
-        const id = moveId + ':' + stage;
-        if (record && !record.released && record.day !== today && !moved(record, id))
-          pending.push({key, stage, moveId: id, state: 'open'});
-      }
-      if (!pending.length) return;
-      await write(owner, doc => { doc.moves.push(...pending); });
-    }
+    const {stages, pending, untaken} = inspect(purchaseId, {moveId});
+    const due = dueMoves(stages, moveId);
+    // Refuses a day that takes no new debit before a move to it is saved.
+    if (due.length) ledger.check(0n, 'rollover');
+    const withdrawn = untaken.filter(row => row.state === 'done' || !due.some(m => sameMove(m, row)));
+    const added = due.filter(m => !pending.some(row => sameMove(row, m)));
+    if (withdrawn.length || added.length) await write(owner, doc => {
+      doc.moves = doc.moves.filter(row => !withdrawn.some(m => sameMove(m, row)));
+      doc.moves.push(...added);
+    });
     requireOwner(owner);
-    for (const m of pending) {
-      if (!moved(stages[m.stage].record, m.moveId)) ledger.rollover(m.key, m.moveId);
+    for (const m of due) {
+      // The clock may have stepped back to the stage's own day, where the ledger has nothing to move.
+      if (!moved(ledger.rollover(m.key, m.moveId), m.moveId)) refuse(RETRY_LATER);
     }
-    await write(owner, doc => {
-      for (const row of doc.moves) {
-        if (pending.some(m => m.key === row.key && m.moveId === row.moveId)) row.state = 'done';
-      }
+    const taken = [...pending.filter(row => !untaken.includes(row)), ...due];
+    if (taken.length) await write(owner, doc => {
+      for (const row of doc.moves) if (taken.some(m => sameMove(m, row))) row.state = 'done';
     });
   }
 
