@@ -281,6 +281,8 @@ test('the wallet seam refuses a malformed or over-ceiling fee', async t => {
   await wallet.checkBudget(terms, '300000001');
   const over = {message: "This purchase plus fees (1.300000002 DEM) exceeds today's remaining limit (1.300000001 DEM)"};
   await assert.rejects(wallet.checkBudget(terms, fee, 2n), over);
+  // A negative anchor cost would hide the same amount of the payment from the daily limit.
+  for (const cost of [fee, '300000002']) await assert.rejects(wallet.checkBudget(terms, cost, -1n), {message: 'purchase_authority_refused'});
   await assert.rejects(wallet.checkBudget(terms, '300000002'), over);
 });
 
@@ -289,8 +291,8 @@ test('a valid fee counts once against the retained payment reservation', awaitin
 test('the wallet seam checks stop and funded hold before purchase effects', async t => {
   const {open, dir, config, bytes, budget} = await fixture(t);
   const wallet = await open(), before = bytes();
-  for (const location of [dir, config.stateDir]) {
-    const stop = join(location, 'KILL');
+  for (const location of [dir, config.stateDir]) for (const marker of ['KILL', 'STOP']) {
+    const stop = join(location, marker);
     fs.writeFileSync(stop, '');
     for (const value of [fee, undefined]) await assert.rejects(wallet.checkBudget(terms, value), {message: 'Writes are stopped'});
     for (const action of [wallet.start, wallet.purchase]) await assert.rejects(action(), {message: 'funded_purchase_unavailable'});
