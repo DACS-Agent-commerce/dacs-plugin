@@ -69,13 +69,13 @@ function signedNode() {
   return node;
 }
 
-/** Opens the world, its router without signed options if `signed` is false; `restart()` reopens it all over the same files. `post(path,
+/** Opens the world for a new buyer wallet or the given one, its router without signed options if `signed` is false; `restart()` reopens it all over the same files. `post(path,
  * body, { capability, headers, origin })` calls the router with fresh wallet authentication from `header(address, at)`; `state` holds the stop flag and verdict. */
-export async function signedWorld(t, { signed = true } = {}) {
+export async function signedWorld(t, { signed = true, wallet } = {}) {
   // The relay checks RPC authentication against the wall clock, so the test clock starts there and moves only by hand.
   const dir = mkdtempSync(join(tmpdir(), 'signed-relay-')), clock = testClock(Date.now()), node = signedNode(), logger = recordingLogger();
   const state = { stopped: false, verdict: null, opened: [], headers: [] }, stopped = () => state.stopped;
-  let wallet, tick = 0, w;
+  let tick = 0, w;
   const closeAll = async () => { for (const close of state.opened.splice(0).reverse()) await close(); };
   t.after(async () => { await closeAll(); rmSync(dir, { recursive: true, force: true }); });
   async function open(seed) {

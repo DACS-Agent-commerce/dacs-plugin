@@ -15,8 +15,11 @@ const encodedBytes = (value) => Buffer.byteLength(JSON.stringify(value));
 // Two bytes per quote in JSON, so that every copy of the value inside another JSON string grows most.
 const fill = (object, key, remaining) => { object[key] = '"'.repeat(Math.floor(remaining / 2)) + 'x'.repeat(remaining % 2); };
 
-// `largest` fills the artifact to the wallet's 24 KiB and the binding's label to the portal's 64 KiB handoff.
-async function agreement(buyer, binding, largest) {
+/**
+ * The request to CREATE an Agreement that `buyer` (a connected runtime) and a new seller signed, under `binding`.
+ * `largest` fills the artifact to the wallet's 24 KiB and the binding's label to the portal's 64 KiB handoff.
+ */
+export async function agreement(buyer, binding, largest = false) {
   const seller = new Demos();
   await seller.connectWallet(seller.newMnemonic(), { algorithm: 'ed25519' });
   const parties = [buyer, seller].map((wallet, i) => ({
@@ -100,7 +103,10 @@ export async function transactionWallet(t, kind, { profile = 'testnet-tp1', exte
     const { phase } = JSON.parse(init.body);
     w.events.push(phase);
     w.bindingHeaders.push(init.headers);
-    const answer = await w.phase?.(phase, init) ?? { binding, leaseId: 'lease' };
+    // The relay looks at the chain again for every answer, so only the members of `binding` repeat.
+    const observedAt = 1_800_000_000_000 + w.events.length, observed = { ...binding, connectionId: 'connection',
+      source: { kind: 'stabilised-genesis', blockNumber: 0, blockHash: binding.chainIdentity }, observedAt, expiresAt: observedAt + 30_000 };
+    const answer = await w.phase?.(phase, init) ?? { binding: observed, leaseId: 'lease' };
     return answer instanceof Response ? answer : Response.json(answer);
   });
   // The relay's answers to the runtime's own confirmTx and broadcastTx.

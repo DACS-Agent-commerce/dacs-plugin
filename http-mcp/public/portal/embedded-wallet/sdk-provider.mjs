@@ -72,9 +72,9 @@ import { createRpcAuthClock } from './rpc-auth-clock.mjs';
 
 const ADDRESS = /^0x[0-9a-f]{64}$/;
 const SIGNATURE_HEX = /^(0x)?[0-9a-f]{128}$/;
-// Binding phases with RPC authentication (testnet-tp1 adds its broadcast claim), and the members a claim must repeat.
+// Binding phases with RPC authentication (testnet-tp1 adds its broadcast claim), and the members every relay answer repeats. Its observation times differ.
 const AUTHENTICATED_PHASES = Object.freeze({ source: ['bind', 'signature'], tp1: ['bind', 'signature', 'broadcast'] });
-const CLAIM_MEMBERS = ['network', 'chainIdentity', 'bindingId', 'endpoint', 'transportAuthority', 'connectionId'];
+const sameBinding = (a, b) => ['network', 'chainIdentity', 'bindingId', 'endpoint', 'transportAuthority', 'connectionId'].every((k) => a?.[k] === b?.[k]);
 const HASH = /^[0-9a-f]{64}$/;
 const TX_HASH_MESSAGE = /^(0x)?[0-9a-f]{64}$/i;
 const TX_DOMAIN_PREFIX = 'demos-tx:v1:';
@@ -1234,8 +1234,7 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
 
   // The public answer of a testnet-tp1 payment or CREATE that did not finish, from its lane's saved records.
   async function laneAnswer(error, { lane, boundary, hash, nonce, openingHash, openingKinds, resume }) {
-    let history = null;
-    try { history = await boundary.history(lane); } catch { /* An unreadable history leaves the state to the rule for it. */ }
+    const history = await boundary.history(lane).catch(() => null); // unreadable: the rule for it below decides the state
     const records = history?.records;
     const held = records?.findLast(({ kind }) => kind === 'signed-held' || kind.endsWith('-withheld'));
     // `hash` is set before the confirm request can leave. Without it this request sent nothing, and the kinds read
@@ -1382,7 +1381,7 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
         const transfer = prepared && { nonce: plan.nonce, to: plan.to, amountOs: plan.amountOs.toString(), payloadDigest: await nativePayloadDigest(tx.content) };
         lease = await bindingCall({ phase: 'signature', binding: networkFence, ...(transfer && { transfer }) });
         pin?.check(lease.binding);
-        if (pin && anchorJson(lease.binding) !== anchorJson(networkFence)) throw new EmbeddedWalletError('network_binding_unavailable', 'The payment binding changed.');
+        if (pin && !sameBinding(lease.binding, networkFence)) throw new EmbeddedWalletError('network_binding_unavailable', 'The payment binding changed.');
         if (pin) await recheckFees(demos, started, debit);
         if(demos.rpc_url !== transport.rpcUrl || lease.binding?.network !== networkFence.network || lease.binding?.chainIdentity !== networkFence.chainIdentity) throw new EmbeddedWalletError('network_binding_unavailable','the approved native binding differs; nothing was signed');
         if(await nextNonce(demos,started,address) !== plan.nonce) throw new EmbeddedWalletError('stale_plan','the native nonce changed during approval; nothing was signed');
@@ -1419,7 +1418,7 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
         // The relay reserves this one confirmed hash for this lease and binding. A changed answer broadcasts nothing.
         const fresh=await bindingCall({ phase:'broadcast',leaseId:lease.leaseId,hash:signed.hash });
         pin?.check(fresh.binding);
-        if((pin && fresh.leaseId !== lease.leaseId) || CLAIM_MEMBERS.some((k) => fresh.binding?.[k] !== lease.binding?.[k])) throw new EmbeddedWalletError('network_binding_unavailable','the fenced transport changed before native broadcast');
+        if((pin && fresh.leaseId !== lease.leaseId) || !sameBinding(fresh.binding, lease.binding)) throw new EmbeddedWalletError('network_binding_unavailable','the fenced transport changed before native broadcast');
       }
     };
     const attempt = {};
@@ -1451,7 +1450,7 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
         body: JSON.stringify({ ...body, address }), credentials: 'same-origin', redirect: 'error' }, pin, clock);
       stillCurrent(started);
       if (!httpOk || v.error) throw sourceRefusal(v.error ?? 'network_binding_required', 'fresh source network binding is unavailable');
-      if (pin && body.phase !== 'release' && anchorJson(pin.check(v.binding)) !== anchorJson(expected)) {
+      if (pin && body.phase !== 'release' && !sameBinding(pin.check(v.binding), { ...expected, connectionId: v.binding.connectionId })) {
         throw new EmbeddedWalletError('network_binding_required', 'The Agreement binding changed.');
       }
       return v;};
@@ -1547,9 +1546,7 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
     };
     const beforeBroadcast = async () => {
       const claim = source && await sourcePhase({ phase: 'broadcast', leaseId: lease.leaseId, hash: signed.hash });
-      if (tp1 && (claim.leaseId !== lease.leaseId || CLAIM_MEMBERS.some((k) => claim.binding?.[k] !== lease.binding?.[k]))) {
-        throw new EmbeddedWalletError('network_binding_required', 'The Agreement binding changed before broadcast.');
-      }
+      if (tp1 && (claim.leaseId !== lease.leaseId || !sameBinding(claim.binding, lease.binding))) throw new EmbeddedWalletError('network_binding_required', 'The Agreement binding changed before broadcast.');
       stillCurrent(started);
       // A failed/ambiguous persistence operation prevents sending. Preserve
       // the issued lane even when the broadcast answer is lost or refused.
