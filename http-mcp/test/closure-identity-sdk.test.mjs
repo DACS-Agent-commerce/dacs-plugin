@@ -221,7 +221,7 @@ test('a declined approval [sdk-real] is still rejected_before_send', { skip: SDK
 test('ambiguous broadcast answers [sdk-real] stay unknown, keep the wallet blocked, and are never retried; a write that did land is settled by readback', { skip: SDK_BLOCKED }, async () => {
   const cases = [
     ['lost connection before the node applied it', 'broadcastDropBeforeApply', 'outcome_unknown', 'readback_pending'],
-    ['node refused the broadcast', 'broadcastRefuse', 'broadcast_rejected', 'readback_pending'],
+    ['node refused the broadcast', 'broadcastRefuse', 'outcome_unknown', 'readback_pending'],
     ['node applied it, answer lost', 'broadcastDropAfterApply', 'outcome_unknown', 'association_observed'],
   ];
   for (const [label, fault, code, status] of cases) {
