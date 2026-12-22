@@ -147,6 +147,8 @@ const CREATE_KEYS = [...CONTENT_KEYS, 'network', 'chainIdentity'];
 
 // The block height the SDK signs into every transaction. A retained request
 // that already names a height must name the signed one.
+// This is a new signature: the height is required. Only the readback of our own
+// saved record, in portal/signed-stage-proof.mjs, accepts an older one without it.
 function heightMatches(retained, signed) {
   const height = signed.reference_block;
   return Number.isSafeInteger(height) && height >= 0
