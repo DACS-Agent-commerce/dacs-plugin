@@ -7,6 +7,9 @@ import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import * as client from '@kynesyslabs/dacs-client';
+import { createPortalRouter } from '../src/portal/routes.mjs';
+import { createAgreementCreateRouter } from '../src/portal/agreement-create-routes.mjs';
 import { linkedUser, tool } from './helpers/flows.mjs';
 import { databaseRows } from './helpers/database-rows.mjs';
 import { FIXTURE_CHAIN, accountOf, postJson, seedHandoffPurchase, switchOnHarness, tp1Node } from './helpers/switch-on-world.mjs';
@@ -66,22 +69,34 @@ test('with the switch on and the startup binding refused, the recheck and Start 
   assert.equal(databaseRows(h.app.db), rows);
 });
 
-test('after a successful startup binding, the recheck and Start routes and the CREATE challenge, claim and pass answer the passive reader\'s 503 not_configured before any Start, buyer session, relay capability or write', async (t) => {
-  const { h, node } = await switchOnHarness(t, { env: { DACS_INTENT_APPROVAL: 'on' } });
+test('after a successful startup binding, the recheck, Start and CREATE routes pass purchase lookup and stop at their own next check, with no Start, relay capability or CREATE event written', async (t) => {
+  let rechecks = 0, admissions = 0;
+  const purchaseClientNamespace = { ...client, createPurchaseService(options) {
+    const service = client.createPurchaseService(options);
+    return { ...service, protocolRecheck(args) { rechecks++; return service.protocolRecheck(args); } };
+  } };
+  const routerFactories = { portal: createPortalRouter, agreementCreate(options) {
+    const { delivery } = options;
+    return createAgreementCreateRouter({ ...options, delivery: { ...delivery,
+      admitJournal(args) { admissions++; return delivery.admitJournal(args); } } });
+  } };
+  const { h } = await switchOnHarness(t, { env: { DACS_INTENT_APPROVAL: 'on' }, appOptions: { purchaseClientNamespace, routerFactories } });
   const { user, purchase } = await buyerWithPurchase(h);
-  const reads = node.reads.length;
   const rows = databaseRows(h.app.db);
-  for (const route of PASSIVE_FIRST_ROUTES) {
+  const expected = ['dacs_protocol_unavailable', 'intent_unsupported', 'intent_refused', 'intent_refused'];
+  for (const [index, route] of PASSIVE_FIRST_ROUTES.entries()) {
     const answer = await postJson(h, `/portal/api/purchase/${purchase.id}/${route}`, { token: purchase.token, address: user.wallet.address, intent: 'intent', signature: 'signature' });
-    assert.deepEqual(passiveRefusal(answer), PASSIVE_REFUSAL, route);
+    assert.equal(answer.body.error, expected[index], route);
   }
   const createBodies = { challenge: { start: 's', token: purchase.token }, claim: { challengeId: 'c', signature: 's', token: purchase.token },
     pass: { hash: 'h', history: [], start: 's', token: purchase.token } };
+  const refusals = { challenge: 'start_not_live', claim: 'delivery_missing', pass: 'not_found' };
   for (const [route, body] of Object.entries(createBodies)) {
     const answer = await postJson(h, `/portal/api/purchase/${purchase.id}/agreement-create/${route}`, body);
-    assert.deepEqual([answer.status, answer.body.error], [503, 'not_configured'], `CREATE ${route}`);
+    assert.equal(answer.body.error, refusals[route], `CREATE ${route}`);
   }
-  assert.equal(node.reads.length, reads, 'no buyer session was bound');
+  assert.equal(rechecks, 1);
+  assert.equal(admissions, 1);
   assert.equal(h.app.db.prepare('SELECT COUNT(*) AS n FROM relay_capabilities').get().n, 0, 'no relay capability was minted');
   assert.equal(databaseRows(h.app.db), rows);
 });

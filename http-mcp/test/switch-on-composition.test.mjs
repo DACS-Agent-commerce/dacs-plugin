@@ -8,8 +8,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
 import { assertTp1Binding } from '@kynesyslabs/dacs/wire';
+import { databaseRows } from './helpers/database-rows.mjs';
 import { linkedUser, tool } from './helpers/flows.mjs';
-import { FIXTURE_CHAIN, NODE_ORIGIN, TRANSPORT_AUTHORITY, accountOf, routedFetch, seedHandoffPurchase, switchOnHarness, switchedOn, tp1Node } from './helpers/switch-on-world.mjs';
+import { FIXTURE_CHAIN, NODE_ORIGIN, TRANSPORT_AUTHORITY, accountOf, purchaseArgs, recordingClient, routedFetch, seedHandoffPurchase, switchOnHarness, switchedOn, tp1Node } from './helpers/switch-on-world.mjs';
 import { loadConfig } from '../src/config.mjs';
 import { createApp } from '../src/app.mjs';
 import { INSTRUCTIONS } from '../src/mcp/server.mjs';
@@ -199,4 +200,127 @@ test('with the switch on, the MCP server gives the standard instructions, and pr
   const user = await linkedUser(h);
   const prepared = await tool(h, user, 'prepare_purchase', { listingId: 'fixture-report', version: 1, seller: user.wallet.claim, idempotencyKey: 'no-protocol' });
   assert.equal(prepared.raw?.structuredContent?.protocol, undefined);
+});
+
+const JOB = '01ARZ3NDEKTSV4RRFFQ69G5FAV';
+const WEEK = 604800000;
+
+async function buyerApp(t, appOptions = {}) {
+  const recorder = recordingClient();
+  const { h, node } = await switchOnHarness(t, { env: { DACS_INTENT_APPROVAL: 'on' },
+    appOptions: { purchaseClientNamespace: recorder.purchaseClientNamespace, ...appOptions } });
+  const user = await linkedUser(h);
+  const { ops, purchases } = h.app.services;
+  return { h, node, user, ops, purchases, ...recorder };
+}
+
+test('one facade reaches services, both routers and the evidence ports, and the process reader shares the raw stop and is built once on first use', async t => {
+  const routes = [];
+  const capture = factory => options => { routes.push(options.purchases); return factory(options); };
+  const { h, user, factories, purchases, ops } = await buyerApp(t, {
+    routerFactories: { portal: capture(createPortalRouter), agreementCreate: capture(createAgreementCreateRouter) },
+  });
+  const { switchOn } = h.app.services;
+  assert.equal(routes.length, 2);
+  assert.ok(Object.isFrozen(purchases));
+  for (const facade of [...routes, switchOn.createSwitchOnEvidencePorts({ journal: processJournal(h) }).purchases]) assert.equal(facade, purchases);
+  const { operation: { id, accountId }, handoffToken: token } = ops.createIdempotent(purchaseArgs(h, user));
+  assert.equal(factories.length, 0);
+  purchases.status(accountId, id);
+  purchases.status(accountId, id);
+  assert.equal(factories.length, 2);
+  for (const options of factories) {
+    assert.equal(options.passiveOnly, true);
+    assert.equal(options.admission.binding, switchOn.startupResult.binding);
+    assert.equal(options.store, purchaseStore);
+    assert.equal(options.chain, h.app.services.chain);
+    for (const name of ['feeCeilingOs', 'dacsProtocol', 'journal']) assert.ok(!(name in options));
+  }
+  await assert.rejects(purchases.nativePaymentLaneRead({ operationId: id, token }), { code: 'dacs_protocol_unavailable' });
+  assert.equal(factories.length, 4);
+  for (const options of factories) assert.equal(options.stopped, factories[2].stopped);
+});
+
+test('with actions admitted a live buyer session supplies the approval link and actionable evidence', async t => {
+  const at = Date.now();
+  const { h, user, purchases, ops, calls } = await buyerApp(t, { now: () => at });
+  const { operation: { id, accountId }, handoffToken: token } = ops.createIdempotent(purchaseArgs(h, user, { at }));
+  const read = () => {
+    const { approvalUrl, operation } = purchases.status(accountId, id);
+    return [approvalUrl, purchases.portalEvidence(operation).actionable];
+  };
+  assert.deepEqual(read(), [null, false]);
+  await assert.rejects(purchases.nativePaymentLaneRead({ operationId: id, token }), { code: 'dacs_protocol_unavailable' });
+  const live = read();
+  assert.match(live[0], /\/portal\/purchase\//);
+  assert.equal(live[1], true);
+  assert.deepEqual(live, [calls.at(-2).result.approvalUrl, calls.at(-1).result.actionable]);
+  assert.deepEqual(calls.map(c => [c.name, c.reader]), [['status', true], ['portalEvidence', true],
+    ['nativePaymentLaneRead', false], ['status', false], ['portalEvidence', false]]);
+  assert.equal(calls[0].result.approvalUrl, null);
+  assert.equal(calls[1].result.actionable, false);
+});
+
+test("without the payment session settings the lane read answers the client's own dacs_protocol_unavailable and never the active lane", async t => {
+  const { h, user, purchases, ops, calls } = await buyerApp(t);
+  const { operation, handoffToken } = ops.createIdempotent({ ...purchaseArgs(h, user), status: 'approved' });
+  const rows = databaseRows(h.app.db);
+  const read = purchases.nativePaymentLaneRead({ operationId: operation.id, token: handoffToken, key: 'lane' });
+  await assert.rejects(read, { code: 'dacs_protocol_unavailable' });
+  assert.deepEqual(calls.map(c => c.name), ['nativePaymentLaneRead']);
+  assert.equal(await read.catch(e => e), await calls[0].result.catch(e => e));
+  assert.equal(databaseRows(h.app.db), rows);
+});
+
+test("a purchase inserted with the client's arguments is readable by link and job id until the link expires", async t => {
+  let clock = Date.now();
+  const { h, user, ops, purchases } = await buyerApp(t, { now: () => clock });
+  const args = purchaseArgs(h, user, { jobId: JOB, at: clock });
+  const { operation, handoffToken } = ops.createIdempotent(args);
+  const expires = Date.parse(operation.createdAt) + WEEK;
+  assert.equal(operation.handoffExpiresAt, new Date(expires).toISOString());
+  assert.deepEqual(ops.findByJobId(JOB), operation);
+  assert.deepEqual(purchases.portalOperation(operation.id, handoffToken), operation);
+  await h.restart();
+  const reopened = h.app.services;
+  clock = expires - 1;
+  assert.deepEqual(reopened.ops.createIdempotent(args), { operation, handoffToken, created: false });
+  assert.deepEqual(reopened.purchases.portalOperation(operation.id, handoffToken), operation);
+  clock++;
+  assert.throws(() => reopened.purchases.portalOperation(operation.id, handoffToken), { code: 'not_found' });
+  assert.deepEqual(reopened.ops.findByJobId(JOB), operation);
+  assert.equal(reopened.ops.history(operation.id).length, 1);
+});
+
+test('a used job id refuses a second purchase and other operation kinds save neither column', async t => {
+  const { h, user, ops } = await buyerApp(t);
+  const args = purchaseArgs(h, user, { jobId: JOB });
+  const first = ops.createIdempotent(args).operation;
+  assert.throws(() => ops.createIdempotent({ ...args, idempotencyKey: 'second' }), { code: 'job_id_collision' });
+  assert.deepEqual(ops.list(first.accountId), [first]);
+  const fresh = purchaseArgs(h, user, { jobId: JOB.slice(0, -1) + 'W', key: 'second' });
+  assert.equal(ops.createIdempotent(fresh).created, true);
+  assert.equal(ops.findByJobId(fresh.jobId).state.protocol.anchorWrite.jobId, fresh.jobId);
+  assert.equal(ops.createIdempotent(fresh).created, false);
+  assert.throws(() => ops.createIdempotent({ ...args, request: {} }), { code: 'idempotency_conflict' });
+  assert.deepEqual(ops.findByJobId(JOB), first);
+  for (const kind of ['purchase', 'agent', 'publication', 'identity']) {
+    const input = purchaseArgs(h, user, { key: 'plain' });
+    const { operation } = ops.createIdempotent(kind === 'purchase' ? input : { ...input, kind, jobId: JOB });
+    assert.equal(h.app.db.prepare('SELECT job_id FROM operations WHERE id = ?').get(operation.id).job_id, null);
+    assert.equal(operation.handoffExpiresAt, kind === 'purchase' ? new Date(Date.parse(operation.createdAt) + WEEK).toISOString() : null);
+  }
+});
+
+test('a failed creation event leaves the purchase key and job available on restart', async t => {
+  const { h, user, ops } = await buyerApp(t);
+  const args = purchaseArgs(h, user, { jobId: JOB });
+  h.app.db.exec("CREATE TEMP TRIGGER stop_event BEFORE INSERT ON operation_events BEGIN SELECT RAISE(ABORT, 'event refused'); END");
+  assert.throws(() => ops.createIdempotent(args), /event refused/);
+  await h.restart();
+  const reopened = h.app.services.ops;
+  assert.equal(reopened.findByKey(args.accountId, 'purchase', args.idempotencyKey), null);
+  assert.equal(reopened.findByJobId(JOB), null);
+  assert.equal(reopened.createIdempotent(args).created, true);
+  assert.equal(reopened.findByJobId(JOB).terms.protocol.jobId, JOB);
 });
