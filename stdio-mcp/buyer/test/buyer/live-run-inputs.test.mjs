@@ -7,7 +7,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {
-  checkoutRefusals, childEnvironment, childRefusals, listingRefusals, readSettings, withChild,
+  checkoutRefusals, childEnvironment, childRefusals, git, listingRefusals, readSettings, withChild,
 } from '../live/testnet-purchase.mjs';
 import {archiveProblems, copyNew, installProblems, lockedArchives, purchaseProblems} from '../live/scripted-node-purchase.mjs';
 
@@ -63,6 +63,7 @@ test('the live purchase script refuses a changed checkout, other archives, an ac
   assert.deepEqual(checkoutRefusals({changed: '', archives: []}), []);
   assert.deepEqual(checkoutRefusals({changed: ' M README.md', archives: []}), ['the checkout is not clean']);
   assert.deepEqual(checkoutRefusals({changed: '', archives: ['another archive']}), ['another archive']);
+  assert.throws(() => git(join(settings.stateDir, 'absent'), 'status', '--porcelain'), /^Error: git status: /);
 
   const activation = {kind: 'dacs-test-activation', heldConstant: 'held', activationValue: 'testnet-tp1'};
   const info = {network: 'testnet', rpc_url: settings.rpcUrl, safety: {daily_cap_dem: '40', recipient_allowlist: '1 address(es)'}};

@@ -133,7 +133,13 @@ async function connect(child) {
   };
 }
 
-const git = (...args) => spawnSync('git', ['-C', REPO, ...args], {encoding: 'utf8'}).stdout.trim();
+/** What git says about the checkout `repo`. Throws when git fails, so an unreadable checkout never counts as a clean one. */
+export function git(repo, ...args) {
+  const {status, stdout, stderr, error} = spawnSync('git', ['-C', repo, ...args], {encoding: 'utf8'});
+  if (error || status !== 0) throw new Error(`git ${args[0]}: ${error?.message ?? stderr.trim()}`);
+  return stdout.trim();
+}
+
 const show = (what, value) => process.stdout.write(`${JSON.stringify({at: new Date().toISOString(), [what]: value}, null, 2)}\n`);
 const stopOn = refusals => { if (refusals.length) throw new Error(`refused: ${refusals.join('; ')}`); };
 
@@ -149,8 +155,8 @@ async function main() {
   // npm checked the sha512 of each archive it installed and wrote it down here.
   const installed = root => JSON.parse(readFileSync(join(root, 'node_modules/.package-lock.json'), 'utf8')).packages;
   const archives = [STDIO, join(STDIO, 'buyer')].flatMap(root => archiveProblems(locked, installed(root)));
-  stopOn(checkoutRefusals({changed: git('status', '--porcelain'), archives}));
-  show('run', {head: git('rev-parse', 'HEAD'), archives: locked});
+  stopOn(checkoutRefusals({changed: git(REPO, 'status', '--porcelain'), archives}));
+  show('run', {head: git(REPO, 'rev-parse', 'HEAD'), archives: locked});
 
   const child = spawn(process.execPath, [join(STDIO, 'dist/index.js')], {env: childEnvironment(settings), stdio: ['pipe', 'pipe', 'inherit', 'ipc']});
   const reported = once(child, 'message').then(([message]) => message);
