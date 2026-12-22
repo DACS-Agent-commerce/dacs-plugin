@@ -52,7 +52,7 @@ Two small pieces are adapted from other sources.
   - docs and configuration: `http-mcp/README.md` (its "Provenance" section), `http-mcp/docs/CHATGPT-DEVELOPER-MODE.md`, `DEPLOYMENT-CHECKLIST.md`, `OFFLINE-TESTER.md`, `OVERNIGHT-CORE.md`, `OVERNIGHT-UI.md` and `TESTER-DASHBOARD.md` (all under `http-mcp/docs/`), and `http-mcp/.env.example` (the directory origin setting).
 - The `validateListingArtifact` wiring is adapted from an earlier demo, which was our own code.
 
-Files: 803 (verbatim 482, edited 239, changed here 18, added 64).
+Files: 808 (verbatim 484, edited 239, changed here 18, added 67).
 
 | Path | Blob | Disposition |
 | --- | --- | --- |
@@ -781,6 +781,8 @@ Files: 803 (verbatim 482, edited 239, changed here 18, added 64).
 | `stdio-mcp/buyer/test/buyer/page-unit.test.mjs` | `08097fb2e6e9b75c11740e19f894cbe7b2b33653` | edited: from `test/buyer/page.test.mjs` (blob `a0d3037f267f0c6daa58ec4460e0c6e0df1e3da0`) and `test/buyer/sweep-regressions.test.mjs` (blob `2e273b4e4b954791d80cabce3f60e0690a7b62e0`). Extracted approval and fixture cases with coverage for listener lifetime, competing decisions and bounded fixture reads. |
 | `stdio-mcp/buyer/test/buyer/protocol-stand-in.mjs` | `f3b28bd10a6e064d6749b6bdbce30c7a863e4eff` | added: supply the price limit and a positive support answer for offline Listing reader tests |
 | `stdio-mcp/buyer/test/buyer/runtime.test.mjs` | `e84c2df1e966260c400374991799a973fa27cfc2` | edited: from `test/buyer/runtime.test.mjs` (blob `ef8ceae9a47e448d0e5aa110be4f265461d0b23a`). The tests use the production admission and wallet actions, reserved origins, a local journal and a recording chain reader. |
+| `stdio-mcp/buyer/test/buyer/wallet-intent.test.mjs` | `223ba65cfd0e3ad5c44e4707df963567511c548b` | added: check each member of an Agreement storage creation against the approved fields, including a changed program name or storage address on its own |
+| `stdio-mcp/buyer/test/buyer/wallet-journal.test.mjs` | `8fa7d4e534b3e61b767e2a1f579c11b525e834e3` | added: reopen, lock and refusal cases of the wallet journal, and that every paid action refuses without opening the keystore |
 | `stdio-mcp/buyer/test/buyer/wallet-protocol-stand-in-hook.mjs` | `1b512acbec533d8b80a18b6a35d87d9bb415aec4` | added: resolve the wallet’s protocol import only while loading it in the wallet tests |
 | `stdio-mcp/buyer/test/buyer/wallet-protocol-stand-in.mjs` | `81ed3c9a68e245042184bb15278541fe7d187c82` | added: supply the two constants that the wallet imports from the absent protocol file, for its tests only |
 | `stdio-mcp/buyer/test/buyer/wallet-protocol-stand-in.test.mjs` | `b19771df565457e1807d4df4fd11a0f7e44bac60` | added: fail once the real protocol file exists, the wallet imports other names from it, or another module gets the stand-in |

@@ -74,6 +74,7 @@ jobs:
       - run: npm ci --ignore-scripts --no-audit --no-fund
       - run: npm ci --ignore-scripts --no-audit --no-fund --prefer-offline --cache "$RUNNER_TEMP/stdio-buyer-npm-cache"
         working-directory: stdio-mcp/buyer
+      - run: npm run build
       - run: npm run test:buyer
       - name: Compare the installed SDK with its archive
         env:
