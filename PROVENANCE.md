@@ -587,7 +587,7 @@ Files: 763 (verbatim 485, edited 215, changed here 18, added 45).
 | `http-mcp/test/mcp-seller-data-decoder.test.mjs` | `ad7b00d033a4db455b329a4efe947338d7184d22` | verbatim |
 | `http-mcp/test/mcp-seller-diagnostics-errors.test.mjs` | `aea3f247abfaa56f8c80ca53ae78efb097d5e22d` | edited: comments and test names: internal review and process references removed; no behaviour change |
 | `http-mcp/test/mcp-seller-diagnostics-settlement.test.mjs` | `c392cf635a6c0f41698e0b5b3d6293e8ea66045c` | edited: comments and test names: internal review and process references removed; no behaviour change |
-| `http-mcp/test/mcp-seller-diagnostics.test.mjs` | `2a019bf5a8a74364965ee6f96982f3baffc463d2` | edited: fixture key literals passed through idem() so they are not credential-shaped; comments: internal references removed; test name: PR reference removed |
+| `http-mcp/test/mcp-seller-diagnostics.test.mjs` | `2ecb6d03294c168d84423e6f4ae917922d51388d` | edited: fixture key literals passed through idem() so they are not credential-shaped; comments: internal references removed; test name: PR reference removed; then changed here: the event-name test also accepts two historical seller session events |
 | `http-mcp/test/mcp-transport.test.mjs` | `427a7f0d4f6a2d8df9505ed9c06e369cb8025c51` | verbatim |
 | `http-mcp/test/mutant-helper-verdicts.test.mjs` | `6feb67ebdc2e7ab8cd5c63f01157935e00d9cb33` | changed here after a verbatim import: the public-text and seller controls are removed because they read modules that are not carried; the wallet and showcase controls are unchanged |
 | `http-mcp/test/mutate-dcr.test.mjs` | `2eab79588fb09ec2f73afbac582299abbb9fb610` | verbatim |

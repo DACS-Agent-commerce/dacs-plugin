@@ -207,11 +207,24 @@ test('a real KILL file stops CREATE delivery while the bin remains live', async 
     assert.deepEqual([answer.status, answer.body.error], [409, 'writes_stopped'], route);
   }
   assert.equal(node.requests.length, readsBefore, 'the stopped routes read nothing');
-  assert.equal((await prepare(bin, user, 'enabled-kill-1')).error, 'unpaid_purchase_account_limit', 'the seeded purchase already occupies the account slot');
+  assert.equal((await prepare(bin, user, 'enabled-kill-1')).error, 'writes_stopped');
   assert.deepEqual(node.requests.slice(readsBefore), Array(2).fill('getBlockByNumber'));
   assert.deepEqual(node.unexpected, [], 'no write reached the node');
   assert.equal(databaseRows(store.db), rows, 'no purchase or journal row');
   assert.equal((await fetch(`${bin.origin}/health`)).status, 200);
+});
+
+test('the enabled bin refuses a second unpaid purchase for the same account', async (t) => {
+  const { node, dataDir } = await world(t);
+  const bin = await startWithDirectory(t, node, dataDir, INTENT_ROUTES);
+  const user = await linkedUser(bin);
+  const { db, seed } = childStore(t, bin);
+  seed(user);
+  const rows = databaseRows(db), reads = node.requests.length;
+  assert.equal((await prepare(bin, user, 'enabled-limit-1')).error, 'unpaid_purchase_account_limit', 'the seeded purchase already occupies the account slot');
+  assert.deepEqual(node.requests.slice(reads), Array(2).fill('getBlockByNumber'));
+  assert.deepEqual(node.unexpected, []);
+  assert.equal(databaseRows(db), rows);
 });
 
 test('the enabled bin preserves each settled startup refusal on every effect entry', async (t) => {
