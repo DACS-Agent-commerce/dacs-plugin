@@ -251,14 +251,10 @@ test('kept request copies and bounds the complete callback and material', () => 
   const create = inputOf(paidCase('anchor-create'));
   const op = create.material.createPreimage;
   const unsigned = create.originalRequest.params[0].transaction.content;
-  const syncCreate = () => {
-    unsigned.data[1] = structuredClone(op);
-    return keptRequest(create);
-  };
-  checkBound(op.data, op.data, 'padding', MAX_CREATE_DATA_BYTES, syncCreate);
-  op.data.padding = '';
   unsigned.data[1] = op;
-  checkBound(create.originalRequest, op, 'padding', MAX_CREATE_ENTRY_BYTES, syncCreate);
+  checkBound(op.data, op.data, 'padding', MAX_CREATE_DATA_BYTES, () => keptRequest(create));
+  op.data.padding = '';
+  checkBound(create.originalRequest, op, 'padding', MAX_CREATE_ENTRY_BYTES, () => keptRequest(create));
   const nonCanonical = inputOf(messageCase());
   nonCanonical.request.message = 'e\u0301';
   assert.throws(() => keptRequest(nonCanonical), badMaterial);
@@ -728,4 +724,14 @@ test('reload checks canonical text, every digest and exact material keys before 
   const section = await renewalSection(1);
   section.approvals[purchaseId].R.bindingHash = section.useIntents[purchaseId]['R1:delegation'].bindingHash = 'f'.repeat(64);
   rejectsSection(section, 'R', 'delegation');
+});
+
+test('only absent section maps default to empty records', () => {
+  for (const key of ['approvals', 'useIntents']) {
+    validateApprovalSection({[key]: {}});
+    for (const value of [null, undefined, [], false, 0, '']) {
+      assert.throws(() => validateApprovalSection({[key]: value}), invalid);
+      assert.throws(() => validateApprovalSection({[key]: {[purchaseId]: value}}), invalid);
+    }
+  }
 });
