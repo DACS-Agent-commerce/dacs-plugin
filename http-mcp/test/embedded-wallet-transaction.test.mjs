@@ -307,7 +307,7 @@ test('payment: a node validation refusal is confirm_rejected and nothing is broa
   }
 });
 
-test('payment: a refused broadcast and a lost answer are outcome_unknown and are never sent again', { skip: SDK_BLOCKED }, async () => {
+test('payment: a refused broadcast and a lost answer are outcome_unknown and are never sent again within one request', { skip: SDK_BLOCKED }, async () => {
   const wallet = await embedded(), payment = paymentFor(wallet.address);
   chain.faults.broadcastRefuse = true;
   let mark = chain.calls.length;
