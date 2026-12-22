@@ -1,8 +1,9 @@
-// Durable state for accounts, wallets, agents, operations, challenges, relay capabilities and the OAuth provider, on
-// node:sqlite (WAL, synchronous=FULL), so idempotency keys, one-use challenges and approvals are
-// enforced by UNIQUE constraints and survive process restarts. The client's PurchaseStore owns every
-// transaction, and the client's PURCHASE_STATE_SCHEMA is the only DDL for the purchase tables: a new
-// file is created from it, and an existing file must match it exactly before anything is written.
+// Durable state for accounts, wallets, agents, operations, wallet reports, stop suspensions, challenges, relay
+// capabilities and the OAuth provider, on node:sqlite (WAL, synchronous=FULL), so idempotency keys, one-use
+// challenges and approvals are enforced by UNIQUE constraints and survive process restarts. The client's
+// PurchaseStore owns every transaction, and the client's PURCHASE_STATE_SCHEMA is the only DDL for the
+// purchase tables: a new file is created from it, and an existing file must match it exactly before
+// anything is written.
 import { DatabaseSync } from 'node:sqlite';
 import { existsSync, mkdirSync, realpathSync, statSync } from 'node:fs';
 import { dirname } from 'node:path';
@@ -140,6 +141,27 @@ const PLUGIN_SCHEMA = [
      kind TEXT NOT NULL CHECK (kind IN ('pass','browser-stage','result','retirement')),
      body TEXT NOT NULL, created_at TEXT NOT NULL,
      PRIMARY KEY (delivery_id, seq)
+   )`,
+  // Purchases whose automatic work stays paused after a stop was observed; operation_id '*' is the whole process.
+  `CREATE TABLE IF NOT EXISTS stop_suspensions (
+     operation_id TEXT PRIMARY KEY,
+     observed_at TEXT NOT NULL,
+     cause TEXT NOT NULL,
+     route TEXT NOT NULL
+   )`,
+  // Unverified wallet payment reports, kept for display only (src/portal/purchase-report-evidence.mjs).
+  `CREATE TABLE IF NOT EXISTS purchase_wallet_reports (
+     operation_id TEXT NOT NULL REFERENCES operations(id),
+     seq INTEGER NOT NULL CHECK (seq BETWEEN 1 AND 8),
+     report_digest TEXT NOT NULL CHECK (length(report_digest) = 64 AND report_digest NOT GLOB '*[^0-9a-f]*'),
+     tx_hash TEXT CHECK (tx_hash IS NULL OR (length(tx_hash) = 64 AND tx_hash NOT GLOB '*[^0-9a-f]*')),
+     wallet_error TEXT CHECK (wallet_error IS NULL OR (length(wallet_error) BETWEEN 1 AND 200)),
+     wallet_error_code TEXT CHECK (wallet_error_code IS NULL OR (length(wallet_error_code) BETWEEN 1 AND 64)),
+     recorded_at TEXT NOT NULL,
+     PRIMARY KEY (operation_id, seq),
+     UNIQUE (operation_id, report_digest),
+     CHECK (tx_hash IS NOT NULL OR wallet_error IS NOT NULL),
+     CHECK (wallet_error_code IS NULL OR wallet_error IS NOT NULL)
    )`,
 ];
 

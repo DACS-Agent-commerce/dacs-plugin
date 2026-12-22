@@ -43,8 +43,11 @@ function chainReading(status: unknown, tx: () => Promise<unknown>) {
   const calls = { status: 0, tx: 0, send: 0 };
   const c = new DemosChain('http://127.0.0.1:1', new SecretGuard());
   (c as any).demos = {
-    nodeCall: async () => { calls.status++; return status; },
-    getTxByHash: async () => { calls.tx++; return tx(); },
+    nodeCall: async (message: string) => {
+      if (message === 'getTxByHash') { calls.tx++; return tx(); }
+      calls.status++;
+      return status;
+    },
     broadcast: async () => { calls.send++; },
     confirm: async () => { calls.send++; },
   };

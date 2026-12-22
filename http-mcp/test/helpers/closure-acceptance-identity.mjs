@@ -11,7 +11,7 @@
 // - docs/EMBEDDED-WALLET-SDK.md error codes: the embedded wallet's
 //   upstream_unavailable for a GitHub user it cannot read is returned before
 //   any approval dialog ("nothing was signed"); after broadcast has started
-//   the answer is broadcast_accepted / broadcast_rejected / outcome_unknown.
+//   the answer is broadcast_accepted / outcome_unknown.
 // - A wallet that signed and sent nothing has not changed the chain, so a
 //   truthful terminal status for it is neither "observed" nor "expired", and
 //   the wallet must be able to start a new identity action in the same run.

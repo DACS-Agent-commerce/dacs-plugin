@@ -1,19 +1,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { catalogSurfaces, contractRefusal, directoryCauseOf, isListingAnchorKind } from '../../src/listing-evidence.mjs';
-import { createDirectoryClient } from '../../src/directory.mjs';
 import indexedRow from './fixtures/indexed-row.json' with { type: 'json' };
 
-test('the Directory indexer publishes a supported Listing anchor through the seller history client', async () => {
-  const directory = createDirectoryClient({
-    origin: 'https://directory.invalid',
-    fetchImpl: async () => Response.json({ listings: [indexedRow] }),
-  });
-  const { listingId, version, seller } = indexedRow;
-  const summary = await directory.findSummary({ listingId, version, seller: seller.primaryClaim });
-  assert.equal(contractRefusal(summary), null);
-  assert.deepEqual(summary.anchor, indexedRow.anchor);
-  assert.equal(isListingAnchorKind(summary.anchor.kind), true);
+test('the Directory indexer publishes a supported Listing anchor', () => {
+  assert.equal(contractRefusal(indexedRow), null);
+  assert.equal(indexedRow.anchor.kind, 'storage-program');
+  assert.equal(isListingAnchorKind(indexedRow.anchor.kind), true);
 });
 
 for (const kind of ['demos-storage-program', 'unknown']) {

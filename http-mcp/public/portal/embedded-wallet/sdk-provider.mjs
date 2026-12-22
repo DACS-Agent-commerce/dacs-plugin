@@ -32,7 +32,7 @@
 //    identity facts the SDK reads), then one deliberate approval of the exact
 //    content, then SDK sign, SDK confirm (node validation, nothing executed),
 //    then exactly one SDK broadcast. Once broadcast has started the result is
-//    success, broadcast_rejected or outcome_unknown, never retried here. A
+//    success or outcome_unknown, never retried here. A
 //    wallet result is not settlement, publication or identity proof: the
 //    server decides from its own chain readback.
 //  - A native DEM send shows its complete debit before approval (seller
@@ -347,6 +347,23 @@ function effectLane(params) {
         || (kind === 'create' && tuple.length === 2) || (kind === 'pay' && tuple.length === 3 && Number.isSafeInteger(key) && key >= 0))) return lane;
   } catch { /* Invalid lane. */ }
   throw new EmbeddedWalletError('invalid_params', 'Invalid wallet lane.');
+}
+
+// One consumed transaction per lane: a payment by its nonce, an Agreement CREATE by its operation.
+function transactionLane(operationId, plan) {
+  return JSON.stringify(plan.kind === DEVNET_AGREEMENT_STORAGE_KIND ? ['create', operationId] : ['pay', operationId, plan.nonce]);
+}
+
+function broadcastUnknown(hash, nonce, cause) {
+  return Object.assign(new EmbeddedWalletError('outcome_unknown', 'the broadcast may or may not have reached the node. It is not retried; the server checks the chain for this transaction'), { data: { hash, nonce }, cause });
+}
+
+// What a failed send answers. Once the broadcast started, only the broadcast's own answer, which names the
+// transaction, stands; any other failure leaves the outcome unknown. `attempt` is written by runTransaction.
+function sendFailure(attempt, error, hash, nonce) {
+  if (!attempt.started) return error;
+  const first = attempt.failure ?? error;
+  return first instanceof EmbeddedWalletError && first.data ? first : broadcastUnknown(hash, nonce, first);
 }
 
 function submitted({ outcomes: [outcome] }, lane) {
@@ -1168,12 +1185,8 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
     }
     const status = res && typeof res === 'object' ? res.result : null;
     if (status === 200) return { hash, nonce, status: 'broadcast_accepted', ...(transport.devnetNative && res.writeProof?.disposition==='included' && res.writeProof.receipt?.hash===hash ? {writeProof:structuredClone(res.writeProof)} : {}), evidenceMode: transport.devnetNative ? DEVNET_NATIVE_EVIDENCE_MODE : TRANSPORT_EVIDENCE_MODE };
-    // The node's own JSON answer with a 4xx result. The SDK reports transport
-    // failures (including relay refusals) as result 500: unknown.
-    if (Number.isInteger(status) && status >= 400 && status < 500) {
-      throw Object.assign(new EmbeddedWalletError('broadcast_rejected', 'the node answered the broadcast with a refusal; check the status with the server before doing anything else'), { data: { hash, nonce } });
-    }
-    throw Object.assign(new EmbeddedWalletError('outcome_unknown', 'the broadcast may or may not have reached the node. It is not retried; the server checks the chain for this transaction'), { data: { hash, nonce } });
+    // Any other answer, also a refusal, comes after the node or a relay was given the transaction: only the chain settles it.
+    throw broadcastUnknown(hash, nonce);
   }
 
   const review = pin ? ' The external security review is on hold.' : '';
@@ -1185,7 +1198,7 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
     const create = plan.kind === DEVNET_AGREEMENT_STORAGE_KIND;
     if (create && debit.totalOs > maxWriteOs) throw new EmbeddedWalletError('unsupported', 'The write is above the 50 DEM ceiling per write.');
     const { network, chainIdentity, pinVersion } = transport;
-    const lane = JSON.stringify(create ? ['create', operationId] : ['pay', operationId, plan.nonce]);
+    const lane = transactionLane(operationId, plan);
     function project(c) {
       const postFork = typeof c?.amount === 'string';
       // Endpoint and lease details are checked live, outside the stable consent revision.
@@ -1204,7 +1217,21 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
     return { lane, identity, matches: content => project(content) === scope };
   }
 
-  async function runTransaction(consent, started, steps) {
+  // After a reload the saved record answers for a broadcast that started: nothing is asked, signed or sent again.
+  async function checkOpenBroadcast(operationId, plan, started) {
+    if (!pin) return;
+    stillCurrent(started);
+    const open = await live.boundary.openBroadcast(transactionLane(operationId, plan));
+    if (open) throw broadcastUnknown(open.hash, open.nonce);
+    stillCurrent(started);
+  }
+
+  // Marks `attempt` when the broadcast starts and keeps the broadcast's own failure for sendFailure.
+  async function runTransaction(consent, started, attempt, { broadcast, ...rest }) {
+    const steps = { ...rest, async broadcast() {
+      attempt.started = true;
+      try { return await broadcast(); } catch (error) { attempt.failure = error; throw error; }
+    } };
     if (!consent) {
       await steps.sign();
       await steps.beforeConfirm();
@@ -1268,6 +1295,7 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
     const { demos, address } = live;
     const started = generation;
     const plan = nativeSendPlan(tx, address);
+    await checkOpenBroadcast(operationId, plan, started);
     let networkFence=null, lease=null;
     const bindingCall = async (body) => {
       const auth=['bind','signature'].includes(body.phase) ? await sourceAuthHeaders(demos,address,pin) : null; if(auth) stillCurrent(started);
@@ -1361,9 +1389,12 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
         for(const k of ['network','chainIdentity','bindingId','endpoint','transportAuthority','connectionId']) if(fresh.binding?.[k] !== lease.binding?.[k]) throw new EmbeddedWalletError('network_binding_unavailable','the fenced transport changed before native broadcast');
       }
     };
+    const attempt = {};
     try {
-      return await runTransaction(consent, started, { sign, beforeConfirm, confirm, beforeBroadcast,
+      return await runTransaction(consent, started, attempt, { sign, beforeConfirm, confirm, beforeBroadcast,
         broadcast: () => broadcastOnce(demos, validity, plan.nonce) });
+    } catch (error) {
+      throw sendFailure(attempt, error, signed?.hash, plan.nonce);
     } finally {
       if(lease?.leaseId) { try { await bindingCall({ phase:'release',leaseId:lease.leaseId }); } catch { /* no retry: app/owner close must release a lost lease */ } }
     }
@@ -1375,6 +1406,7 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
     const started = generation;
     const source = transport.devnetAgreement || transport.tp1;
     const plan = await (pin ? tp1AgreementAnchorPlan : source ? devnetAgreementAnchorPlan : storageAnchorPlan)(request, address, transport);
+    await checkOpenBroadcast(operationId, plan, started);
     const expected = pin ? plan.transaction.content.data[1].metadata.networkBinding : transport.transportBinding;
     const chainIdentity = source ? expected.chainIdentity : DACS_STORAGE_ANCHOR_CHAIN_IDENTITY;
     let binding,lease;
@@ -1497,11 +1529,14 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
       }
       return result;
     };
+    const attempt = {};
     try {
       return await journal.withWalletLock(lane, async () => {
         await prepare();
-        return runTransaction(consent, started, { sign, beforeConfirm, confirm, beforeBroadcast, broadcast });
+        return runTransaction(consent, started, attempt, { sign, beforeConfirm, confirm, beforeBroadcast, broadcast });
       });
+    } catch (error) {
+      throw sendFailure(attempt, error, signed?.hash, plan.nonce);
     } finally {
       if (lease) try { await sourcePhase({ phase: 'release', leaseId: lease.leaseId }); } catch { /* Keep the anchor result. */ }
     }
