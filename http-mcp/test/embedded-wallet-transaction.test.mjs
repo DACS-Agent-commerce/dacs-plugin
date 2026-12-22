@@ -306,12 +306,12 @@ test('payment: a node validation refusal is confirm_rejected and nothing is broa
   }
 });
 
-test('payment: a refused broadcast is broadcast_rejected; a lost answer is outcome_unknown and is never sent again', { skip: SDK_BLOCKED }, async () => {
+test('payment: a refused broadcast and a lost answer are outcome_unknown and are never sent again', { skip: SDK_BLOCKED }, async () => {
   const wallet = await embedded(), payment = paymentFor(wallet.address);
   chain.faults.broadcastRefuse = true;
   let mark = chain.calls.length;
   const refused = await sendWith(wallet, payment);
-  assert.equal(refused.error.code, 'broadcast_rejected');
+  assert.equal(refused.error.code, 'outcome_unknown');
   assert.match(refused.data.hash, /^[0-9a-f]{64}$/);
   assert.deepEqual(executes(mark), ['execute:confirmTx', 'execute:broadcastTx']);
   chain.faults.broadcastRefuse = false;

@@ -11,6 +11,7 @@
 // writes or pinned native testnet payments. The held profile refuses writes.
 // All rendering uses textContent; server data is never parsed as HTML.
 
+import { createPaymentNotes, neverLeftWallet } from './payment-notes.mjs';
 import { renderShowcaseProgress } from './showcase-progress.mjs';
 import { sellerNamePanel } from './seller-name.mjs';
 import { sellerIdentityPanel } from './seller-identity.mjs';
@@ -53,6 +54,7 @@ let embeddedWritesConfigured = false; // server profile is simulated-loopback
 let embeddedTestnetHeld = false; // server profile is the held testnet profile
 let offlineAgreementBroker = null; // explicit loopback public-envelope client
 const WRITE_METHODS = ['sendTransaction', 'addGithubIdentity', 'addTwitterIdentity', 'removeWeb2Identity'];
+const paymentNotes = createPaymentNotes(() => localStorage, () => navigator.locks);
 
 function discoverProvider() {
   return new Promise((resolve) => {
@@ -324,18 +326,34 @@ const UNKNOWN_OUTCOME = {
   payment: (hash) => `Payment outcome unknown: the wallet may have sent transaction ${hash}. It was not retried. Check the purchase status in ChatGPT before doing anything else.`,
 };
 
+// The pinned wallet answers these before it signs anything.
+const NOTHING_SIGNED = new Set(['user_rejected', 'held_for_review']);
+
 async function walletSend(tx, { kind = 'payment', effect } = {}) {
   const request = { method: 'sendTransaction', params: [tx] };
   if (effect && walletSource === 'embedded' && provider.isDacsEmbeddedWallet === true) request.effect = effect;
-  const res = await provider.request(request);
-  // The embedded wallet's broadcast may have reached the node: never retried.
-  // The hash is shown so the person can give it to verify_deal or re-check.
-  if (res?.success === false && res.error?.code === 'outcome_unknown') {
-    const hash = typeof res.data?.hash === 'string' ? res.data.hash : 'unknown';
-    throw Object.assign(new Error(UNKNOWN_OUTCOME[kind](hash)), { txHash: hash === 'unknown' ? null : hash });
-  }
-  envelopeError(res);
-  return findHash(res);
+  const id = effect?.operationId, nonce = tx.content?.nonce;
+  // The pinned wallet keeps a record of each send. This page may close before
+  // the wallet answers, so the payment is noted before the wallet is asked.
+  const noted = provider.writeProfile?.()?.profile === 'testnet-tp1';
+  const send = async () => {
+    const res = await provider.request(request);
+    // The embedded wallet's broadcast may have reached the node: never retried.
+    // The hash is shown so the person can give it to verify_deal or re-check.
+    if (res?.success === false && res.error?.code === 'outcome_unknown') {
+      const hash = typeof res.data?.hash === 'string' ? res.data.hash : 'unknown';
+      paymentNotes.write(id, { nonce, txHash: findHash(res.data) });
+      throw Object.assign(new Error(UNKNOWN_OUTCOME[kind](hash)), { txHash: hash === 'unknown' ? null : hash }, { outcomeUnknown: true });
+    }
+    // Any other failure keeps the note this call made: it may name an earlier attempt, or come after the confirm request.
+    if (noted && res?.success === false && NOTHING_SIGNED.has(res.error?.code)) paymentNotes.clear(id);
+    envelopeError(res);
+    if (noted) paymentNotes.write(id, { nonce, txHash: findHash(res) });
+    return findHash(res);
+  };
+  if (noted) return paymentNotes.once(id, nonce, send);
+  paymentNotes.refuseNoted(id);
+  return send();
 }
 
 // ---------------- server API ----------------
@@ -686,6 +704,25 @@ async function purchaseFlow(id) {
     return view;
   }
   const recheckAction = () => action('Re-check DACS steps', async () => render(await recheckUntilSettled()), { cls: 'secondary', id: 'dacs-recheck' });
+  // Reads the wallet's own record of a payment this page got no answer for. Nothing is signed or sent.
+  async function checkPayment(nonce) {
+    needWallet();
+    const res = await paymentNotes.alone(id, () => provider.request({ method: 'readEffectHistory', params: [{ lane: JSON.stringify(['pay', id, nonce]) }] }));
+    envelopeError(res);
+    const kinds = res?.data?.records?.map((record) => record.kind);
+    if (!kinds) throw new Error('This wallet keeps no payment record. Connect the embedded wallet that was asked to pay.');
+    if (neverLeftWallet(kinds)) {
+      paymentNotes.clear(id);
+      log('The wallet record shows that this payment never left the wallet.');
+    } else if (kinds.length) paymentNotes.write(id, { nonce, txHash: findHash(res.data) });
+    else log('This wallet has no record of this payment. That does not prove that nothing was sent, so the payment stays blocked here. If you closed the page before you approved it, cancel the purchase in ChatGPT; the server checks first that nothing was sent.', 'warn');
+    render(await api(`/portal/api/purchase/${id}/view`, { token }));
+  }
+  // Shown in place of every payment action while a payment may have been sent.
+  const paymentWarning = ({ nonce, txHash }) => (txHash
+    ? [el('p', { class: 'warn', role: 'alert' }, UNKNOWN_OUTCOME.payment(txHash))]
+    : [el('p', { class: 'warn', role: 'alert' }, 'This payment may have been sent, and this page has no answer from the wallet. Unlock the wallet that was asked and check its record before doing anything else.'),
+      action('Check this payment in your wallet', () => checkPayment(nonce))]);
   let lastSellerIdentity;
   const termsRows = (view) => {
     const t = view.terms;
@@ -766,11 +803,17 @@ async function purchaseFlow(id) {
       ...protocolNodes(ev.protocol, ['agreement_pending', 'awaiting_approval', 'approved', 'payment_handoff'].includes(view.status), t.protocol?.transportBinding),
       report,
     ];
+    // Before payment, or once the server has read it back, a note says nothing new.
+    const noteless = ['agreement_pending', 'broadcast_reported', 'settled_verified', 'payment_failed', 'payment_mismatch'];
+    const note = noteless.includes(view.status) ? null : paymentNotes.read(id);
+    if (note) nodes.push(...paymentWarning(note));
     if (view.status === 'agreement_pending') {
       const agreementOnly = ev.protocol?.limits?.payment === 'held';
       nodes.push(el('p', { class: 'muted' }, agreementOnly ? 'Payment remains held. Agreement storage approval includes only the exact simulated CREATE and the network debit displayed by the packaged wallet.' : 'Total debit when you pay later: the amount above plus the network fee your wallet shows before sending; the wallet refuses a different debit.'));
       if (!ev.protocol?.notSaved && (!agreementOnly || ['identity', 'agreement-signing'].includes(ev.protocol.stage))) nodes.push(action(simLabel('Sign the DACS Agreement'), () => signAgreement(t), { id: 'dacs-sign-agreement' }));
       nodes.push(recheckAction());
+    } else if (note && view.status !== 'payment_uncertain') {
+      nodes.push(el('p', {}, 'Use verify_deal with the wallet transaction hash to check this payment. No resend is offered.'));
     } else if (view.status === 'awaiting_approval') {
       nodes.push(action(simLabel('Approve exact terms'), async () => {
         needWallet({ writes: 'payment' });
@@ -824,6 +867,25 @@ async function purchaseFlow(id) {
     }
     flow(...compact(...nodes));
   };
+  // Reports a wallet error and returns the last view the server answered, or `view` when no report of an unknown
+  // outcome got through. The server keeps the hash given with an error only for a native payment. For any other payment
+  // the hash goes first and on its own: the server stores it and reads it back, also if the error text is lost.
+  async function reportWalletError(view, error) {
+    if (error.notAsked) return view;
+    const native = view.evidence?.protocol?.nativePayment;
+    let latest = view;
+    const report = async (body) => {
+      try {
+        latest = await api(`/portal/api/purchase/${id}/report`, { token, ...body });
+      } catch (failure) {
+        if (!error.outcomeUnknown) throw failure;
+        log('The wallet result could not be reported to the server.', 'warn');
+      }
+    };
+    if (error.outcomeUnknown && error.txHash && !native) await report({ txHash: error.txHash });
+    await report({ walletError: error.message, ...(native && error.txHash ? { txHash: error.txHash } : {}), ...(native && error.code ? { walletErrorCode: error.code } : {}) });
+    return latest;
+  }
   async function pay(view) {
     if (!view.payload) {
       render(view);
@@ -840,10 +902,12 @@ async function purchaseFlow(id) {
       if (view.evidence?.protocol?.nativePayment) offlineAgreementBroker?.useNativePaymentLane();
       txHash = await walletSend(view.payload, { effect: { operationId: id } });
     } catch (error) {
-      const reported = await api(`/portal/api/purchase/${id}/report`, { token, walletError: error.message, ...(view.evidence?.protocol?.nativePayment && error.txHash ? { txHash: error.txHash } : {}), ...(view.evidence?.protocol?.nativePayment && error.code ? { walletErrorCode: error.code } : {}) });
+      const reported = await reportWalletError(view, error);
       // A native payment's report carries the wallet's code; the server
       // decides from the operator's own records.
       render(reported);
+      // The refusals below say that nothing was sent. That is not known here.
+      if (error.outcomeUnknown || paymentNotes.read(id)) throw error;
       // A native payment cancelled meanwhile: the server refuses the wallet's
       // lane read and the operator's source refuses its transfer (signature
       // lease, confirmTx, broadcast), so this attempt was not sent. An earlier
