@@ -95,7 +95,8 @@ const visible = new Set(['kind', 'payloadHash', 'messageHash', 'agreementHash', 
 /** Return a detached purchase summary with only public write descriptors. */
 export function summarizeIntent(intent) {
   const writes = intent.writes.map(write => Object.fromEntries(Object.entries(write).filter(([key]) => visible.has(key))));
-  return plain({...intent, writes});
+  const {listing, payee, price, network, rail, expiresAt, railResolution, identityEvidence, feeCeiling, buyer, jobId, generatedAt, verification} = intent;
+  return plain({listing, payee, price, network, rail, expiresAt, railResolution, identityEvidence, feeCeiling, buyer, jobId, generatedAt, verification, writes});
 }
 function checkIntent(intent) {
   const {buyer, jobId, generatedAt, expiresAt, listing, writes} = intent;
@@ -120,5 +121,5 @@ export async function verifyStartReceipt(intent, receipt, buyerClaim, {mode, pur
     && os(receipt.reservedMaximumOs) && os(receipt.actualFeeOs), 'invalid_start_receipt');
   demand(names.every(k => writes[k].state === 'simulated') && names.slice(0, 3).every(k => writes[k].signature === null)
     && writes.agreementAnchor.transactionHash === null && receipt.actualFeeOs === '0', 'invalid_simulated_start_receipt');
-  return {outcome: 'simulated', contribution: null, identityBundle: null, delegation: null, anchor: structuredClone(writes.agreementAnchor)};
+  return {outcome: 'simulated', contribution: null, identityBundle: null, delegation: null, anchor: {state: 'simulated', transactionHash: null}};
 }

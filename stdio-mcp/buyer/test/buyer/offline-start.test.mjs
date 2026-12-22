@@ -89,6 +89,10 @@ test('the offline plan binds every write and keeps fee units distinct', async ()
   assert.equal(BigInt(anchor.maxFeeOs) - BigInt(anchor.storageFeeOs), 300000000n);
   assert.equal(termsHashFor(intent, 'fixture', '0.3'), contentHash({intent, request: 'fixture', feeCeiling: '0.3'}));
   for (const write of summarizeIntent(intent).writes) for (const key of ['bytes', 'payload', 'plan']) assert.ok(!(key in write));
+  const summary = summarizeIntent({...intent, internalNote: 'unlisted'});
+  assert.deepEqual(summary, summarizeIntent(intent));
+  summary.price.amount = '2';
+  assert.equal(intent.price.amount, '1');
   const purchaseId = 'purchase';
   const receipt = await createOfflineWallet().start(intent, purchaseId);
   const verify = value => verifyStartReceipt(value, receipt, buyerClaim, {...options, purchaseId});
