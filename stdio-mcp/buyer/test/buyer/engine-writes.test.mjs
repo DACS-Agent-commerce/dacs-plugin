@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import * as fs from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
+import {setImmediate} from 'node:timers/promises';
 import {randomUUID} from 'node:crypto';
 import {contentHash} from '@kynesyslabs/dacs/canonical';
 import {createBuyer, fixtureVerifiedListing, KEYSTORE_MODE, SIMULATED_BUYER_CLAIM} from '../../src/engine.mjs';
@@ -211,7 +212,7 @@ test('the public engine writes valid Start and Pay journal records through the o
     assert.deepEqual(h.calls[0].args, [first.intent, h.id, {feeCeiling, request, termsHash: first.startHash, expiresAt: first.expiresAt}]);
     assert.equal(h.calls[0].args[0].writes[3].anchorNonce, nonce + 1);
     assert.deepEqual(saved(h), stages);
-    for (const [index, doc] of h.snapshots.entries()) {
+    for (const [index, doc] of h.snapshots.slice().entries()) {
       assert.deepEqual([doc.revision, doc.entries, doc.active], [index + 1, {}, null]);
       checkRecord(h, doc.purchases[h.id], index);
     }
@@ -227,13 +228,13 @@ test('the public engine writes valid Start and Pay journal records through the o
 test('a restart at each saved stage never repeats a wallet step', async t => {
   const h = await setup(t);
   await h.buy();
-  for (const [index, doc] of h.snapshots.entries()) {
+  for (const [index, doc] of h.snapshots.slice().entries()) {
     fs.writeFileSync(h.file, JSON.stringify(doc));
     const {buyer} = await h.reopen();
     const count = h.calls.length, approved = [];
     const resume = buyer.resume(h.id, async step => { approved.push(step); return true; });
     if ([2,3,5].includes(index)) assert.equal((await resume).status, 'simulated_complete');
-    else await assert.rejects(resume, {message: ['purchase_not_resumable','start_outcome_unknown_reconcile',,, 'payment_outcome_unknown_reconcile'][index]});
+    else await assert.rejects(resume, {message: {0:'purchase_not_resumable', 1:'start_outcome_unknown_reconcile', 4:'payment_outcome_unknown_reconcile'}[index]});
     const unpaid = index === 2 || index === 3;
     assert.deepEqual(approved, unpaid ? [2] : []);
     assert.deepEqual(h.calls.slice(count).map(c => c.method), unpaid ? ['purchase'] : []);
@@ -321,8 +322,8 @@ test('the buyer reports completion only after the final purchase save succeeds',
 });
 
 async function keystore(h, limit = 2_600_000_000n) {
-  const stateDir = join(h.keystorePath + '.state');
-  fs.mkdirSync(stateDir);
+  const stateDir = h.keystorePath + '.state';
+  fs.mkdirSync(stateDir, {recursive: true});
   return createKeystoreWalletActions({config: {keystorePath: h.keystorePath, stateDir, network: 'testnet',
     writesEnabled: true, dailyCapOs: limit}, admitTestnet: async () => true});
 }
@@ -480,15 +481,13 @@ test('the engine passes the real budget check base units and starts once', async
 test('a real budget refusal stops Start', async t => {
   for (const index of [1,2,3]) for (const wrongUnits of [true,false]) {
     const h = await setup(t), wallet = await keystore(h, wrongUnits ? 2_600_000_000n : 1_299_999_999n);
+    const passing = await keystore(h);
     let count = 0;
     h.budget = (...args) => {
-      if (++count < index) return createPassingCheck(...args);
+      if (++count < index) return passing.checkBudget(...args);
       if (wrongUnits) args[1] = '0.3';
       return wallet.checkBudget(...args);
     };
-    const {checkBudget: createPassingCheck} = await createKeystoreWalletActions({
-      config: {network: 'testnet', keystorePath: h.keystorePath, stateDir: h.keystorePath + '.state', writesEnabled: true, dailyCapOs: 2_600_000_000n},
-      admitTestnet: async () => true});
     await assert.rejects(h.buy(), {message: wrongUnits ? 'purchase_authority_refused' :
       "This purchase plus fees (1.3 DEM) exceeds today's remaining limit (1.299999999 DEM)"});
     assert.deepEqual([h.approvals.length, h.calls.length, count], [index === 1 ? 0 : 1, 0, index]);
@@ -513,6 +512,9 @@ async function interrupt(t, step, point, change, index = step * 3) {
   const operation = h.buy();
   const prior = stages.slice(0, entry + Number(point === 'save'));
   await paused(operation, reached, release, async () => {
+    // Drain queued continuations while the answer is still withheld.
+    await setImmediate();
+    assert.equal(count, index);
     assert.equal(h.calls.length, step - 1);
     assert.deepEqual(saved(h), prior);
     assert.equal((await h.journal.read()).revision, prior.length);

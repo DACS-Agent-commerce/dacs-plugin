@@ -5,7 +5,8 @@ import {storageFeeOs,assertStorageCreatePayload,STORAGE_ADDRESS_RE} from '../../
 import {contentHash,canonicalize,sha256Hex} from '@kynesyslabs/dacs/canonical';
 import {canonicalDemosAgentPublicKey} from '@kynesyslabs/dacs/identity';
 import {LISTING_ID} from './directory.mjs';
-import {MAX_PRICE_OS,FEE_CEILING_DEM} from './protocol.mjs';
+import {MAX_PRICE_OS} from './protocol-contract.mjs';
+import {FEE_CEILING_DEM} from './write-fee.mjs';
 import {PAYEE} from './payee.mjs';
 
 export {FUNDED_HOLD, requireFundedPurchase, requirePurchaseRuntime, createKeystoreWalletActions} from './wallet-seam.mjs';

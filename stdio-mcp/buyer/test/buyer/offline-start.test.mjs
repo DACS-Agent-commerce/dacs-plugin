@@ -44,12 +44,12 @@ test('listing terms bind the seller, price, rail and lifetime before planning', 
   assert.throws(() => verifiedListingTerms(listing, {...options, now: -1}), /listing_outside_validity/);
   const wallet = createOfflineWallet();
   for (const [change, reason, message = 'listing_unsupported'] of [
-    [v => v.pipeline.reverse(), 'pipeline'], [v => v.pipeline[2].parameters.rail = 'other', 'rail'],
-    [v => v.acceptedRails[0].railVersion++, 'accepted_rails'], [v => v.offering.deliverable.kind = 'other', 'deliverable'],
+    [v => v.pipeline.reverse(), 'pipeline', 'listing_invalid'], [v => v.pipeline[2].parameters.rail = 'other', 'rail', 'listing_invalid'],
+    [v => v.acceptedRails[0].railVersion++, 'accepted_rails'], [v => v.offering.deliverable.kind = 'other', 'deliverable', 'listing_invalid'],
     [v => v.pricing.price.currency = 'USD', 'pricing'], [v => v.terms.deadlineSecAfterCommit = 86401, 'deadline'],
-    [v => v.terms.acceptanceModel = 'manual', 'acceptance_model'],
-    ...['1.0','0','3.000000001'].map(amount => [v => v.pricing.price.amount = amount, 'price']),
-    [v => v.signature.signer = buyerClaim, null, 'invalid_counterparty'],
+    [v => v.terms.acceptanceModel = 'manual', 'acceptance_model', 'listing_invalid'],
+    ...['1.0','0','3.000000001'].map(amount => [v => v.pricing.price.amount = amount, 'price', amount === '3.000000001' ? 'listing_unsupported' : 'listing_invalid']),
+    [v => v.signature.signer = buyerClaim, null, 'listing_invalid'],
     [v => v.listingId = '..', null, 'invalid_listing_id'], [v => delete v.seller, null, 'listing_invalid'],
     [v => v.validity.notBefore = now + 1, null, 'listing_outside_validity']
   ]) {
