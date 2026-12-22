@@ -316,7 +316,12 @@ transaction commits to, an upper bound; the payload hash uses SDK `Hashing.sha25
 encoding), identical to UTF-8 only for ASCII content; post-fork amounts are OS
 strings (`getNetworkInfo` `osDenomination.activated`). After `broadcast` has
 started the answer is `broadcast_accepted`, `broadcast_rejected` (node's own
-4xx result) or `outcome_unknown` with `{hash, nonce}`; nothing retries. A
+4xx result) or `outcome_unknown` with `{hash, nonce}`; nothing retries. After a
+reload the pinned wallet answers `outcome_unknown` again, from its saved record,
+for a payment or CREATE whose broadcast started and has no definite answer. The
+purchase page keeps the nonce and hash of a payment that may have been sent in
+`localStorage` (`dacs:payment:<operation id>`) and shows a warning in place of
+its payment actions. A
 wallet result is never settlement or identity proof; the server decides from
 its own readback. Verified only against the loopback fixture in
 `test/helpers/embedded-wallet-transaction-chain.mjs`; never against a real
