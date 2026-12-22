@@ -169,6 +169,8 @@ function checkPaid(kind, preview, material, original) {
   const op = tx.data[1];
   if (native) {
     const summary = material.transactionSummary;
+    // The wallet's payment preview shows no timestamp today; one that does must show the transaction's own.
+    requireValid(!Object.hasOwn(details, 'timestamp') || tx.timestamp === details.timestamp);
     requireValid(tx.type === 'native' && shape({nativeOperation: v => v === 'send', args: pair})(op));
     requireValid([tx.from, details.from].every(from => sameAddress(from, summary.from)) &&
       [tx.to, op.args[0], details.to].every(to => sameAddress(to, summary.to)) &&

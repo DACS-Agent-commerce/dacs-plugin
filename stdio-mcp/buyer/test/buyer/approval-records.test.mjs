@@ -636,6 +636,7 @@ test('paid records compare the unsigned transaction with the preview and materia
         ({d}) => { d.from = payee; }, ({d}) => { d.to = address; }, ({d}) => { d.amountOs = '1'; },
         ({d}) => { d.network = 'other'; }, ({s}) => { s.networkBinding.pinVersion = 'other'; },
         ({s}) => { s.extra = 1; }, ({c, op}) => { c.amount = op.args[1] = '01000000000'; },
+        ({c, d}) => { d.timestamp = c.timestamp++; }, ({c, d}) => { d.timestamp = String(c.timestamp); }, ({d}) => { d.timestamp = null; },
       ] : [
         ({t}) => { t.profile = 'other'; }, ({t}) => { t.extra = true; }, ({c}) => { c.timestamp++; },
         ({op}) => { op.operation = 'other'; }, ({op}) => { op.data.jobId = 'other'; },
@@ -673,6 +674,9 @@ test('paid records compare the unsigned transaction with the preview and materia
     }
     const {slot, request, material} = example;
     assert.throws(() => keptRequest({slot, request, material}), badMaterial);
+    const dated = paidCase(kind);
+    dated.request.content.content.timestamp = timestamp;
+    validateApprovalSection(sectionOf(dated, keptRequest(inputOf(dated))));
   }
 });
 
@@ -716,6 +720,7 @@ test('reload checks canonical text, every digest and exact material keys before 
     slot => { slot.requestHash = 'a'.repeat(64); }, slot => { slot.originalRequestHash = 'a'.repeat(64); },
     slot => { slot.materialHashes.feeCeilingOs = 'a'.repeat(64); }, slot => { delete slot.materialHashes.transactionSummary; },
     slot => { slot.materialHashes.other = 'a'.repeat(64); }, slot => { slot.request += ' '; slot.requestHash = sha256Hex(slot.request); },
+    slot => { slot.originalRequest = slot.originalRequest.replace(`${timestamp}`, `${timestamp + 1}`); },
     slot => { slot.originalRequest = 'bad'; }, slot => { delete slot.originalRequest; }, slot => { delete slot.originalRequestHash; },
     slot => { slot.material.feeCeilingOs += ' '; slot.materialHashes.feeCeilingOs = sha256Hex(slot.material.feeCeilingOs); },
   ]) {
