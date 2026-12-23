@@ -60,7 +60,21 @@ export async function startHarness({ env = {}, chain: existingChain, directory: 
     return { config, created };
   }
 
-  let { config, created } = await boot();
+  let config;
+  let created;
+  try {
+    ({ config, created } = await boot());
+  } catch (error) {
+    const closed = new Promise((resolve) => server.close(resolve));
+    server.closeAllConnections?.();
+    await closed;
+    // Let libuv's close-callbacks phase reap the closed TCPServerWrap handle.
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    if (!existingChain) await chain.close();
+    if (!existingDirectory) await directory.close();
+    if (ownsDataDir) rmSync(dataDir, { recursive: true, force: true });
+    throw error;
+  }
 
   return {
     origin,
