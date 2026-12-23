@@ -12,7 +12,7 @@ const candidates = [
   {name: '@kynesyslabs/dacs', version: '0.1.0-alpha.1',
     integrity: 'sha512-8YXPO9PUpFpZhZ5y1PkbnTX+IgWnT9th7ppLV+SaLaPCyHPDX+xfTPwQkcn8ZLuUf5ZhJv7JizisqTBnfSyWYQ=='},
   {name: '@kynesyslabs/dacs-client', version: '0.1.0-alpha.1',
-    integrity: 'sha512-LEY6hxurFfeiOBeJcjqeToJbB95NDvShcrdF+wRxpaTo2VROYJC/9OFvhvwdkKCwb/U1/fpFMFz6pPxSQ2MRew=='},
+    integrity: 'sha512-j6yhcvxJf0P697xcHHTcjmULfXq0Mmu17eiZYCx89/bDvcdDpWMQZhHFBMtwi5P1sdrcibHJehT+g4rmtZA0pg=='},
   {name: '@kynesyslabs/dacs-node', version: '0.1.0-alpha.1',
     integrity: 'sha512-bXhd3lmkol0yuoipBLCYtW4Dmd3rMaToLJ1B9eoji8BTCZSqULT34nrp4/sj+SeQdAlznqUaDOfT9HgevIqDpA=='},
 ];

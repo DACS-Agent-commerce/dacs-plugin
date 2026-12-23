@@ -41,6 +41,7 @@ test('the pinned SDK source must be the lock\'s commit and hold every required c
 const REQUIRED_PARTS = [
   /approval reader/, /demosdk/, /unsent Agreement/, /withheld payment/, /Agreement mode/, /stays held until it is found/, /relay option/, /earlier pins/,
   /18 DEM total limit/,
+  /wallet release/, /delegated purchase approvals/,
   /retained DEM payment bridge/, /relay confirmation/, /keyless relay/, /integration of the signed relay/,
 ];
 /** A plan card code or a pull request number, which a reader outside the project cannot follow. */

@@ -11,5 +11,7 @@
   { "commit": "bac497604b30ab88a35a8baa93498f649c88b80f", "why": "retained DEM payment bridge" },
   { "commit": "5bb2bf7b334d58a1ed35f9235d7f1b61d8fe7f47", "why": "relay confirmation and broadcast of a signed payment or Agreement CREATE" },
   { "commit": "2d8240e67a3b596630484d76b306622d77058fc0", "why": "keyless relay of the buyer wallet’s own signed payment" },
-  { "commit": "e9054c2d497ecc050bf88f177e997f0df5d9f8cf", "why": "integration of the signed relay transport" }
+  { "commit": "e9054c2d497ecc050bf88f177e997f0df5d9f8cf", "why": "integration of the signed relay transport" },
+  { "commit": "46e76f2ff116c8dab267e3d722e69a8101d2e96f", "why": "wallet release when a CREATE is refused before signing" },
+  { "commit": "6b495b6d7d488cb4a579b96c766c62b9750740bd", "why": "the client reads delegated purchase approvals for one account and purchase" }
 ]

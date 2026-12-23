@@ -15,7 +15,7 @@
     },
     {
       "name": "@kynesyslabs/dacs-client",
-      "integrity": "sha512-LEY6hxurFfeiOBeJcjqeToJbB95NDvShcrdF+wRxpaTo2VROYJC/9OFvhvwdkKCwb/U1/fpFMFz6pPxSQ2MRew=="
+      "integrity": "sha512-j6yhcvxJf0P697xcHHTcjmULfXq0Mmu17eiZYCx89/bDvcdDpWMQZhHFBMtwi5P1sdrcibHJehT+g4rmtZA0pg=="
     },
     {
       "name": "@kynesyslabs/dacs-node",

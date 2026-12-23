@@ -14,7 +14,13 @@ const binding = await bindTp1Profile({
 });
 const operationId = 'purchase', token = 'example', accountId = 'buyer';
 const expiresAt = new Date(Date.now() + 60_000).toISOString();
+// Retained signed CREATE charge: 3 DEM storage, 1 gas, 1 network and 1 RPC.
+const content = {from: 'buyer', transaction_fee: {network_fee: 1, rpc_fee: 1, additional_fee: 0},
+  gcr_edits: [3, 1].map(amount => ({type: 'balance', operation: 'remove', account: 'buyer', amount}))};
+const hash = createHash('sha256').update(JSON.stringify(content)).digest('hex');
+const agreement = {signedProjection: {hash, content}, anchorReceipt: {transactionRef: {value: hash}}};
 const operation = {
+  state: {protocol: {agreement}},
   id: operationId, accountId, kind: 'purchase', status: 'approved', expiresAt,
   terms: {buyer: {wallet: 'buyer'}, seller: {claim: 'seller', payee: 'seller'},
     listing: {listingId: 'listing', version: '1'}, price: {amountOs: '19000000000'},

@@ -5,7 +5,7 @@
 // The one argument is JSON: {step, methods, rev, cut}. `step` is 'begin' (the first seller request), 'identity' (a later request of
 // a saved purchase) or 'own-reader' (the client's own approval reader). `methods` lists the methods the approval reader has.
 // `rev: 'changed'` makes it answer a revision with one other digit. `cut` is {from, to}: that text, which must be there once, is
-// replaced in the client's protocol code. Prints {code, requests} for a step and the reader's answers for 'own-reader'.
+// replaced in the client's protocol code. For 'begin', also reports whether the wallet signed before refusal.
 import assert from 'node:assert/strict';
 import {generateKeyPairSync, sign} from 'node:crypto';
 import {registerHooks} from 'node:module';
@@ -108,7 +108,12 @@ async function saveSession(operation) {
     challenge: {sessionNonce, expiresAt: Date.now() + 10 * MINUTE}}}});
 }
 
-const signText = text => buyer.sign(Buffer.from(text, 'utf8')).toString('base64url');
+let signatures = 0;
+const signText = text => {
+  const signature = buyer.sign(Buffer.from(text, 'utf8')).toString('base64url');
+  signatures += 1;
+  return signature;
+};
 const steps = {
   begin: ({operation, message}) => protocol.sessionBeginAccept(operation, signText(message)),
   async identity({operation}) {
@@ -127,9 +132,17 @@ async function readOwn() {
 }
 
 async function takeStep() {
-  const started = await protocol.sessionBeginRequest(savePurchase(), buyer.address);
+  const operation = savePurchase();
+  let started;
+  try {
+    started = await protocol.sessionBeginRequest(operation, buyer.address);
+  } catch (error) {
+    if (step !== 'begin' || error.code !== 'seller_agent_unavailable') throw error;
+    assert.deepEqual(ops.get(ACCOUNT, operation.id), operation, 'no begin message was saved for signing');
+    return {code: error.code, requests, signatures};
+  }
   const error = await steps[step](started).then(() => assert.fail('the seller double answers nothing'), refusal => refusal);
-  return {code: error.code ?? `${error.name}: ${error.message}`, requests};
+  return {code: error.code ?? `${error.name}: ${error.message}`, requests, ...(step === 'begin' ? {signatures} : {})};
 }
 
 try {

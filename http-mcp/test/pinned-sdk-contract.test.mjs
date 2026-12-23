@@ -239,8 +239,8 @@ const WIDE_LIMITS = { receiptFeeCeilings: { payFeeCeilingOs: '18000000000', anch
 // The broadcasts the held transport has sent to its node.
 const sends = ({ node }) => node.reads.filter(name => name === 'broadcastTx').length;
 
-test('a paid write whose item price is over 18 DEM passes the fee guard and a network fee over 18 DEM refuses before any effect', async t => {
-  await t.test('through the installed public purchase factory a paid write at exactly the fee ceiling passes the fee guard, and one OS over it, or a whole fee above it with the network part within it, is refused with write-fee-cap', async t => {
+test('a paid write whose item price is over 18 DEM passes the fee guard and fees over the purchase total refuse before any effect', async t => {
+  await t.test('through the installed public purchase factory a payment at exactly the remaining purchase limit passes, and one OS over it or a payment using the whole limit after CREATE is refused with write-fee-cap', async t => {
     const w = await openInstalledPurchases(t, { price: '19', limits: WIDE_LIMITS }), { purchase, opened, calls } = w, saved = () => opened.coordinates.get(purchase.id);
     const handoff = () => opened.service.prepareHandoff({ operationId: purchase.id, token: purchase.token }), effects = () => [w.page.sent.length, w.wallets.length, w.sellerRequests.length, sends(w)];
     const isFeeRefusal = error => error instanceof client.OperationError && error.code === 'write-fee-cap' && error.cause === undefined;
@@ -248,7 +248,10 @@ test('a paid write whose item price is over 18 DEM passes the fee guard and a ne
     w.fees.networkFeeOs = 20000000000n;
     await assert.rejects(purchase.approve(), isFeeRefusal);
     const rows = databaseRows(opened.db), before = effects();
-    for (const fee of [18000000001n, 20000000000n]) {
+    // The signed CREATE spent 3 DEM on storage, 1 on gas and 1 each on network and RPC fees.
+    const remaining = client.paymentFeeCeilingOs(purchase.read(), client.PAID_WRITE_FEE_CEILING_OS);
+    assert.equal(remaining, '12000000000');
+    for (const fee of [BigInt(remaining) + 1n, 18000000000n, 18000000001n, 20000000000n]) {
       w.fees.networkFeeOs = fee;
       calls.length = 0;
       await assert.rejects(handoff(), isFeeRefusal);
@@ -257,7 +260,7 @@ test('a paid write whose item price is over 18 DEM passes the fee guard and a ne
       assert.equal(purchase.status(), 'approved');
       assert.equal(saved(), null);
     }
-    w.fees.networkFeeOs = 18000000000n;
+    w.fees.networkFeeOs = BigInt(remaining);
     calls.length = 0;
     const result = await handoff(), { wallet } = purchase.read().terms.buyer, { payee } = purchase.read().terms.seller;
     assert.deepEqual(calls, ['getTransactionFees', 'verify', 'networkIdentity', 'getAddressNonce']);

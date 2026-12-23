@@ -5,7 +5,8 @@ import assert from 'node:assert/strict';
 import { DEVNET_AGREEMENT_KIND, DEVNET_AGREEMENT_PROFILE } from '@kynesyslabs/dacs-client';
 import { createIntentGate } from '../public/portal-intent/gate.mjs';
 import { runStart } from '../public/portal-intent/start-flow.mjs';
-import { RELAY_PHASES } from '../src/wallet/relay-access.mjs';
+import { RELAY_ACCESS_HEADER, RELAY_PHASES } from '../src/wallet/relay-access.mjs';
+import { startHarness } from './helpers/harness.mjs';
 import { linkedUser } from './helpers/flows.mjs';
 import { databaseRows } from './helpers/database-rows.mjs';
 import { importEmbeddedModule } from './helpers/embedded-wallet-fixtures.mjs';
@@ -91,12 +92,25 @@ test('relay: a correct, verified testnet DEM Listing is still refused, and nothi
   const calls = [[BINDING_PATH, { phase: 'bind', address: wallet }], [BINDING_PATH, { phase: 'signature', address: wallet, binding: {} }],
     [BINDING_PATH, { phase: 'broadcast', address: wallet, leaseId: 'a'.repeat(32), hash: TX_HASH }], [RPC_PATH, execute('confirmTx')], [RPC_PATH, execute('broadcastTx')]];
   await t.test("the server's own check calls the Listing payable", () => assertListingPayable(world));
-  await t.test('the server mounts no relay', async () => {
+  await t.test('the server mounts no native relay with the switch off and refuses every signed action on the passive relay with it on', async t => {
+    const off = await startHarness();
+    t.after(() => off.close());
+    assert.equal(off.app.services.switchOn, null);
+    const before = databaseRows(off.app.db);
+    const { relayAccess } = h.app.services.switchOn;
+    const { capability } = relayAccess.mint({ operationId: id, phases: RELAY_PHASES });
+    assert.equal(relayAccess.admit({ presented: capability, wallet, phase: 'broadcast' }).live, true);
     const check = world.observe();
     for (const [path, body] of calls) {
-      const response = await fetch(h.origin + path, { method: 'POST', headers: { 'content-type': 'application/json', origin: h.origin }, body: JSON.stringify(body) });
-      assert.equal(response.status, 404, path);
-      check(0);
+      const post = (origin, headers = {}) => fetch(origin + path, { method: 'POST',
+        headers: { 'content-type': 'application/json', origin, ...headers }, body: JSON.stringify(body) });
+      assert.equal((await post(off.origin)).status, 404, path);
+      assert.equal(databaseRows(off.app.db), before);
+      for (const headers of [{}, { [RELAY_ACCESS_HEADER]: capability }]) {
+        const response = await post(h.origin, headers);
+        assert.deepEqual([response.status, (await response.json()).error], [403, 'relay_access_denied'], JSON.stringify(body));
+        check(0);
+      }
     }
   });
   await t.test('the relay itself refuses to bind, sign or send for the purchase, even with its live capability', async (t) => {

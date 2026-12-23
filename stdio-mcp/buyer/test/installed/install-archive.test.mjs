@@ -14,7 +14,7 @@ const candidates = [
     integrity: 'sha512-8YXPO9PUpFpZhZ5y1PkbnTX+IgWnT9th7ppLV+SaLaPCyHPDX+xfTPwQkcn8ZLuUf5ZhJv7JizisqTBnfSyWYQ==',
     archive: 'kynesyslabs-dacs-0.1.0-alpha.1.tgz'},
   {name: '@kynesyslabs/dacs-client', version: '0.1.0-alpha.1',
-    integrity: 'sha512-LEY6hxurFfeiOBeJcjqeToJbB95NDvShcrdF+wRxpaTo2VROYJC/9OFvhvwdkKCwb/U1/fpFMFz6pPxSQ2MRew==',
+    integrity: 'sha512-j6yhcvxJf0P697xcHHTcjmULfXq0Mmu17eiZYCx89/bDvcdDpWMQZhHFBMtwi5P1sdrcibHJehT+g4rmtZA0pg==',
     archive: 'kynesyslabs-dacs-client-0.1.0-alpha.1.tgz'},
   {name: '@kynesyslabs/dacs-node', version: '0.1.0-alpha.1',
     integrity: 'sha512-bXhd3lmkol0yuoipBLCYtW4Dmd3rMaToLJ1B9eoji8BTCZSqULT34nrp4/sj+SeQdAlznqUaDOfT9HgevIqDpA==',
@@ -45,13 +45,13 @@ function candidateArchive(record) {
   return archive;
 }
 
-test('the installed client admits a paid write priced above 18 DEM when its full fee is within 18 DEM, passes a fee of exactly 18 DEM, and refuses a fee one OS over with write-fee-cap before the listing is read', () => {
+test('the installed client admits a paid write priced above 18 DEM when its full fee is within 18 DEM, passes exactly 18 DEM in total with the signed CREATE, and refuses one OS over with write-fee-cap before the listing is read', () => {
   const client = join(buyer, 'node_modules', candidates[1].name);
   assert.ok(existsSync(join(client, 'package.json')));
   for (const record of candidates) candidateArchive(record);
   const hook = fileURLToPath(new URL('../helpers/client-hold-hook.mjs', import.meta.url));
-  for (const [fee, result, reads] of [['1000000000', 'listing', 1], ['18000000000', 'listing', 1],
-    ['18000000001', 'write-fee-cap', 0]]) {
+  for (const [fee, result, reads] of [['1000000000', 'listing', 1], ['12000000000', 'listing', 1],
+    ['12000000001', 'write-fee-cap', 0], ['18000000000', 'write-fee-cap', 0], ['18000000001', 'write-fee-cap', 0]]) {
     const child = spawnSync(process.execPath, ['test/helpers/fee-only-child.mjs', fee], {
       cwd: buyer, timeout: 30_000, killSignal: 'SIGKILL', encoding: 'utf8',
       env: {...process.env, NODE_ENV: 'test', NODE_OPTIONS: `--import="${hook}"`,
@@ -73,13 +73,16 @@ function sellerHeld(input) {
 // Regression coverage: the client held these rules before this version too. Each control takes one rule out of the client's code.
 test("a seller-held session without a buyer approval reader is refused seller_agent_unavailable, one with both methods goes on, the client's own reader answers a saved purchase and refuses another account's, and one whose revision is not the hash of the signed delegation is refused approval_unreadable before any request", async t => {
   const begin = [['POST', '/dacs/v1/sessions/begin']], identity = [['POST', '/dacs/v1/sessions/identity']];
-  await t.test('a session needs both methods of the approval reader', () => {
+  await t.test('a session needs both methods of the approval reader before the wallet signs', () => {
     for (const methods of [[], ['readBeginState'], ['read']]) {
-      assert.deepEqual(sellerHeld({step: 'begin', methods}), {code: 'seller_agent_unavailable', requests: []}, methods.join());
+      assert.deepEqual(sellerHeld({step: 'begin', methods}), {code: 'seller_agent_unavailable', requests: [], signatures: 0}, methods.join());
     }
-    assert.deepEqual(sellerHeld({step: 'begin'}), {code: 'seller_https_failed', requests: begin});
+    assert.deepEqual(sellerHeld({step: 'begin'}), {code: 'seller_https_failed', requests: begin, signatures: 1});
+    // Without just the first check the later guard still stops the request, but the wallet has already signed.
+    const late = {from: 'assertApprovalReader(checkedDelegatedEndpoint(operation));', to: ';'};
+    assert.deepEqual(sellerHeld({step: 'begin', methods: [], cut: late}), {code: 'seller_agent_unavailable', requests: [], signatures: 1});
     const cut = {from: "if (typeof approval?.readBeginState !== 'function' || typeof approval.read !== 'function') {", to: 'if (false) {'};
-    assert.deepEqual(sellerHeld({step: 'begin', methods: [], cut}), {code: 'seller_https_failed', requests: begin});
+    assert.deepEqual(sellerHeld({step: 'begin', methods: [], cut}), {code: 'seller_https_failed', requests: begin, signatures: 1});
   });
   await t.test('a later request needs the revision of the signed delegation', () => {
     assert.deepEqual(sellerHeld({step: 'identity'}), {code: 'seller_https_failed', requests: identity});

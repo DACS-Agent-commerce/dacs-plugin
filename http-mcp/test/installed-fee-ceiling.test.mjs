@@ -9,7 +9,7 @@ import './helpers/lift-purchase-hold.mjs';
 
 // These cases look behind the purchase hold; purchase-hold.test.mjs covers the hold itself.
 const { createEphemeralWallet } = await import('./fixtures/wallet.mjs');
-const { deliveryWorld, installedProtocol } = await import('./helpers/create-delivery-world.mjs');
+const { deliveryWorld, hashOf, installedProtocol } = await import('./helpers/create-delivery-world.mjs');
 const { databaseRows } = await import('./helpers/database-rows.mjs');
 const { agreementModeServer, nativeTerms } = await import('./helpers/installed-purchases.mjs');
 const { openHeldTransport } = await import('./helpers/relay-world.mjs');
@@ -51,9 +51,15 @@ test("the switch-on node answers the public reader's fee and balance reads with 
 });
 
 // An approved Agreement purchase. The server holds its payment, so these cases ask the client service of the session.
-function approvedHandoff({ h, user, held }, key) {
+function approvedHandoff({ h, user, held }, key, { missingCreate = false } = {}) {
   const buyer = { accountId: accountOf(h, user), wallet: user.wallet.address };
-  const { id, token } = seedHandoffPurchase(h, { ...buyer, key });
+  // Retain the signed CREATE charge as the client reads it. Storage, gas and the two fees cost 6 DEM in all.
+  const content = { from: buyer.wallet, transaction_fee: { network_fee: 1, rpc_fee: 1, additional_fee: 0 },
+    gcr_edits: [3, 1].map(amount => ({ type: 'balance', operation: 'remove', account: buyer.wallet, amount })) };
+  const hash = hashOf(JSON.stringify(content));
+  const agreement = { signedProjection: { hash, content }, anchorReceipt: { transactionRef: { value: hash } } };
+  const state = missingCreate ? undefined : { protocol: { agreement } };
+  const { id, token } = seedHandoffPurchase(h, { ...buyer, key, state });
   const terms = nativeTerms(held, { ...buyer, priceOs: String((ceilingDem + 2n) * OS_PER_DEM) });
   h.app.db.prepare("UPDATE operations SET status = 'approved', terms = ? WHERE id = ?").run(JSON.stringify(terms), id);
   return { operationId: id, token };
@@ -63,9 +69,10 @@ function approvedHandoff({ h, user, held }, key) {
 const feesFor = totalDem => ({ networkFee: Number(totalDem) - 2, rpcFee: 1 });
 const settle = call => call.then(() => ({}), error => ({ error }));
 
-test('with the switch on, a payment handoff for an item priced above the fee ceiling is not refused by the ceiling when the network fee is within it or equal to it', async t => {
+test('with the switch on, a payment handoff for an item priced above the fee ceiling is not refused by the ceiling when the payment fee is within or exactly at the balance after CREATE', async t => {
   const world = await agreementModeServer(t), { node, service } = world;
-  for (const fee of [3n, ceilingDem]) {
+  const remaining = ceilingDem - 6n;
+  for (const fee of [3n, remaining]) {
     node.fees = feesFor(fee);
     const request = approvedHandoff(world, `fee-${fee}`);
     const start = node.reads.length;
@@ -73,6 +80,13 @@ test('with the switch on, a payment handoff for an item priced above the fee cei
     const { operation, payload } = await service.prepareHandoff(request);
     assert.deepEqual([operation.status, payload], ['terms_changed', null]);
     assert.equal(node.reads.slice(start).filter(name => name === 'getNetworkParameters').length, 1);
+  }
+  for (const [fee, missingCreate] of [[remaining + 1n, false], [ceilingDem, false], [3n, true]]) {
+    node.fees = feesFor(fee);
+    const request = approvedHandoff(world, `refuse-${fee}`, { missingCreate });
+    const rows = databaseRows(world.h.app.db);
+    await assert.rejects(service.prepareHandoff(request), { code: 'write-fee-cap' });
+    assert.equal(databaseRows(world.h.app.db), rows);
   }
 });
 

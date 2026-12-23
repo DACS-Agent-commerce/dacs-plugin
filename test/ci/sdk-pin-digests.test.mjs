@@ -30,6 +30,7 @@ const USED_ARCHIVES = [
   { package: '@kynesyslabs/dacs-client', version: '0.1.0-alpha.1', sha512: 'sha512-kTrSuJ5R5YkbkSSyETN8hpaCQckM0wfsEE/MygeVibx0lDWH2Z9x/7SF242MptqU1ml8heckbuiToT4J+4AbPQ==' },
   { package: '@kynesyslabs/dacs-client', version: '0.1.0-alpha.1', sha512: 'sha512-Rv/I7qUmymmqWqvuSel3mPg6zLFJQP26acvBgT5RFxgUOSR38q+OSS6ZY18N7pD4ux7CvX4EswlsZHfDVyyKUA==' },
   { package: '@kynesyslabs/dacs-client', version: '0.1.0-alpha.1', sha512: 'sha512-tIfghDq7GkreP4cKjQ0k+pqQalNyrzcB+HxbPHQZfS9Hyer+0vg4NHNAWKtB2cb4S//1+4FmRWUMrt+s/ttysQ==' },
+  { package: '@kynesyslabs/dacs-client', version: '0.1.0-alpha.1', sha512: 'sha512-LEY6hxurFfeiOBeJcjqeToJbB95NDvShcrdF+wRxpaTo2VROYJC/9OFvhvwdkKCwb/U1/fpFMFz6pPxSQ2MRew==' },
   { package: '@kynesyslabs/dacs-node', version: '0.1.0-alpha.0.1', sha512: 'sha512-BMiv0bkN8p8G1eLpmN3iJ7QI1YTiTZxKc/XaHNSjfCK2WvnTquo8eylIoMY9Bmj1hbJW2EE7T1TI55W5IHICww==' },
   { package: '@kynesyslabs/dacs-node', version: '0.1.0-alpha.0', sha512: 'sha512-34nPabXkl8qWxOw0JQfklgC/1yW83gnXQbLDT3NB3HW0XR3ShlbrUeBHFjokj0sdDujuPO1NdAv+57QoiKNEcg==' },
   { package: '@kynesyslabs/dacs-node', version: '0.1.0-alpha.0', sha512: 'sha512-9+iMw1cT5NCbQvJmzrFKs01+oZ9BsK3GB/KrXjbqvvNvtvL8rHeC/8DJv912fnQ1+LiTx6sqG/s33xoSzkKbZA==' },
