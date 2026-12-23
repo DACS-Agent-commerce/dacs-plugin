@@ -453,6 +453,75 @@ test('mounted page sets sdk: true only for exact approved 8-member TP-1 boot ans
     assert.equal(opened[0].transactionTransport, undefined);
     assert.equal(opened[0].sdk, false);
   }
+
+  // Failed load of tp1-pin.mjs catches cleanly (pageSdk stays null), leaves login and link pages working,
+  // and makes the purchase page refuse to start a purchase with zero signatures.
+  {
+    const makeFailingBoot = (answerFn, { pathname = '/portal/purchase/TEST', hash = '#t=TEST', useTransport = false } = {}) => {
+      const transport = useTransport
+        ? async (path, options) => {
+          const body = options?.body ? JSON.parse(options.body) : {};
+          const r = path.endsWith('/embedded-wallet/profile') ? { ok: true, data: validTp1 } : await answerFn(path, body);
+          return { ok: r.ok, status: r.status ?? 200, json: async () => r.data };
+        }
+        : null;
+      const h = portalHarness(
+        { status: 'agreement_pending', evidence: { protocol: { stage: 'identity' } } },
+        async (path, body, enrich) => (path.endsWith('/embedded-wallet/profile') ? { ok: true, data: validTp1 } : answerFn(path, body, enrich)),
+        { page: 'hooked', pageSdk: 'boot', transport },
+      );
+      h.context.location.origin = ORIGIN;
+      h.context.location.pathname = pathname;
+      h.context.location.hash = hash;
+      h.context.location.assign = (url) => { h.redirected = url; };
+      h.context.load = async (specifier) => {
+        if (specifier === '/portal/assets/embedded-wallet/tp1-pin.mjs') throw new TypeError('Failed to fetch tp1-pin.mjs');
+        return { openEmbeddedWallet: async () => ({ ready: Promise.resolve(), destroy() {} }) };
+      };
+      return h;
+    };
+
+    // Purchase page: boot does not throw, pageSdk is null, clicking Start refuses and signs nothing.
+    const hp = makeFailingBoot(async () => ({ ok: true, data: {} }));
+    await vm.runInContext('detectSimulatedProfile()', hp.context);
+    assert.equal(vm.runInContext('pageSdk', hp.context), null);
+    await hp.start();
+    await hp.document.getElementById('flow').querySelector('button[id="dacs-sign-agreement"]').fire('click');
+    await flush();
+    assert.match(hp.document.getElementById('log').text, /could not read its wallet profile|nothing is signed/i);
+    assert.equal(hp.wallet.length, 0);
+
+    // Login page (authorizeFlow) still renders and completes sign-in.
+    const ha = makeFailingBoot(async (path) => {
+      if (path.endsWith('/api/view')) return { ok: true, data: { clientName: 'Test App', redirectOrigin: ORIGIN, resource: `${ORIGIN}/mcp`, scopes: [{ scope: 'openid', description: 'Sign in' }] } };
+      if (path.endsWith('/api/challenge')) return { ok: true, data: { challengeId: 'chl_login', message: 'login challenge' } };
+      if (path.endsWith('/api/complete')) return { ok: true, data: { redirectTo: `${ORIGIN}/cb` } };
+      return { ok: true, data: {} };
+    }, { pathname: '/portal/authorize/uid1', hash: '', useTransport: true });
+    await vm.runInContext('detectSimulatedProfile()', ha.context);
+    await vm.runInContext('authorizeFlow("uid1")', ha.context);
+    assert.match(ha.document.getElementById('flow').text, /Link your DACS account/);
+    await ha.document.getElementById('flow').querySelector('button[data-action="true"]').fire('click');
+    await flush();
+    assert.equal(ha.wallet.length, 1);
+    assert.equal(ha.redirected, `${ORIGIN}/cb`);
+
+    // Link page (linkFlow) still renders and completes wallet linking.
+    const hl = makeFailingBoot(async (path) => {
+      if (path.endsWith('/api/link/view')) return { ok: true, data: { state: 'valid', accountId: 'acct_test', accountWallets: 'none linked yet', expiresAt: Date.now() + 60_000 } };
+      if (path.endsWith('/api/link/challenge')) return { ok: true, data: { challengeId: 'chl_link', message: 'link challenge' } };
+      if (path.endsWith('/api/link/complete')) return { ok: true, data: { address: '0x' + '1'.repeat(64) } };
+      return { ok: true, data: {} };
+    }, { pathname: '/portal/link', hash: '', useTransport: true });
+    hl.storage.setItem('dacs:link', JSON.stringify({ accountId: 'acct_test', expires: Date.now() + 60_000, nonce: 'n'.repeat(22), token: 'tok' }));
+    await vm.runInContext('detectSimulatedProfile()', hl.context);
+    await vm.runInContext('linkFlow()', hl.context);
+    assert.match(hl.document.getElementById('flow').text, /Link a wallet to your account/);
+    await hl.document.getElementById('flow').querySelector('button[data-action="true"]').fire('click');
+    await flush();
+    assert.equal(hl.wallet.length, 1);
+    assert.match(hl.document.getElementById('flow').text, /Wallet linked/);
+  }
 });
 
 test('SDK purchases off with intent approval on boots, refuses Start 503 not_configured before dialog, and off static import graph loads seller-text without intent or bounded-http', async (t) => {

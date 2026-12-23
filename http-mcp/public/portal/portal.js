@@ -218,8 +218,12 @@ function detectSimulatedProfile() {
         && Reflect.ownKeys(profile).length === TP1_BOOT_KEYS.length && TP1_BOOT_KEYS.every((k) => Object.hasOwn(profile, k));
       if (exact) {
         const projected = Object.fromEntries(Object.entries(profile).filter(([k]) => k !== 'writes'));
-        const { readTp1Transport } = await import('/portal/assets/embedded-wallet/tp1-pin.mjs');
-        pageSdk = readTp1Transport(projected, location.origin, FIXTURE_CHAIN_IDENTITY).tp1 === true ? true : null;
+        try {
+          const { readTp1Transport } = await import('/portal/assets/embedded-wallet/tp1-pin.mjs');
+          pageSdk = readTp1Transport(projected, location.origin, FIXTURE_CHAIN_IDENTITY).tp1 === true ? true : null;
+        } catch {
+          pageSdk = null;
+        }
       } else pageSdk = null;
     } else throw new Error('The server’s embedded wallet settings were not recognized, so no wallet was opened.');
     simulatedProfile = profile.writes === 'simulated-loopback' && profile.evidenceMode === 'simulated-fixture';
