@@ -94,7 +94,8 @@ const roles = {
   /** One of two processes that start the same purchase at the same moment. */
   async race(world) {
     const b = openBuyer(world), { code = null, value } = await settle(b.buyer.buy(b.request));
-    return { code: code ?? value.outcome.code, id: value?.purchaseId ?? null, cards: b.cards.length, terminals: b.touched().terminals, effects: b.effects(), saved: newest(world).id };
+    // A process that met the lock can be done before the other one has saved anything.
+    return { code: code ?? value.outcome.code, id: value?.purchaseId ?? null, cards: b.cards.length, terminals: b.touched().terminals, effects: b.effects(), saved: b.operations() ? newest(world).id : null };
   },
   /** A conflict of the key while the purchase is being saved, as another process causes it. The client passes the error on. */
   async conflicts(world) {
