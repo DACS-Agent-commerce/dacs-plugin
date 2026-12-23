@@ -307,3 +307,115 @@ test('F3: link status is truthful for valid, used, expired and invalid links', a
   assert.equal(expired.state, 'expired');
   assert.equal(expired.accountId, undefined);
 });
+
+// Regression coverage: portal recheck polling over a stand-in purchase service.
+test('Waiting rechecks share one settled answer', async (t) => {
+  const defer = () => { let resolve; const promise = new Promise((r) => { resolve = r; }); return { promise, resolve }; };
+
+  const operation = purchaseOperation('op-poll', 'approved');
+  const settledOperation = purchaseOperation('op-poll', 'settled_verified');
+  const txHash = 'b'.repeat(64);
+  const autoDeferred = defer();
+  const protocolDeferred = defer();
+  const { service, calls } = purchaseService({
+    operation,
+    answers: {
+      verifyDeal: () => autoDeferred.promise,
+      protocolRecheck: () => protocolDeferred.promise,
+    },
+  });
+  const mounted = await startPortal({
+    db: h.app.db,
+    purchases: service,
+    id: operation.id,
+    config: { portalAutoAdvance: 'on', intentApproval: 'off' },
+  });
+  t.after(() => mounted.close());
+
+  const view = await mounted.post('view');
+  assert.equal(view.status, 200);
+  assert.deepEqual(view.body.autoAdvance, { requiresSignature: true });
+  assert.equal(Object.hasOwn(view.body, 'planRunning'), false, 'false planRunning omits the flag');
+
+  // Auto recheck: first poll times out pending, then two concurrent waiters share one settled answer.
+  const autoPending = await mounted.post('auto/recheck', { txHash });
+  assert.equal(autoPending.status, 200);
+  assert.equal(autoPending.body.id, operation.id);
+  assert.equal(autoPending.body.status, 'approved');
+  assert.deepEqual(autoPending.body.poll, { pending: true, afterMs: 1000 });
+  assert.deepEqual(autoPending.body.evidence, { protocol: null });
+  assert.equal(Object.hasOwn(autoPending.body, 'planRunning'), false);
+  const verifyCalls = () => calls.filter((c) => c.name === 'verifyDeal');
+  assert.deepEqual(verifyCalls(), [{ name: 'verifyDeal', argument: { accountId: operation.accountId, operationId: operation.id, txHash, attachOnly: true } }]);
+
+  const autoWaiters = Promise.all([mounted.post('auto/recheck', { txHash }), mounted.post('auto/recheck', { txHash })]);
+  await new Promise((resolve) => setTimeout(resolve, 25));
+  autoDeferred.resolve({ operation: settledOperation, verification: { outcome: 'verified' } });
+  const [autoFirst, autoSecond] = await autoWaiters;
+  for (const answer of [autoFirst, autoSecond]) {
+    assert.equal(answer.status, 200);
+    assert.equal(answer.body.id, operation.id);
+    assert.equal(answer.body.status, 'settled_verified');
+    assert.deepEqual(answer.body.poll, { pending: false, afterMs: 1000 });
+    assert.deepEqual(answer.body.verification, { outcome: 'verified' });
+    assert.deepEqual(answer.body.evidence, { protocol: null });
+    assert.equal(Object.hasOwn(answer.body, 'planRunning'), false);
+  }
+  assert.equal(verifyCalls().length, 1, 'waiting auto rechecks share one verifyDeal call');
+
+  // Protocol recheck: pending first, then two concurrent waiters share one settled answer.
+  const protocolPending = await mounted.post('protocol/recheck');
+  assert.equal(protocolPending.status, 200);
+  assert.equal(protocolPending.body.id, operation.id);
+  assert.deepEqual(protocolPending.body.poll, { pending: true, afterMs: 1000 });
+  const recheckCalls = () => calls.filter((c) => c.name === 'protocolRecheck');
+  assert.deepEqual(recheckCalls(), [{ name: 'protocolRecheck', argument: { operationId: operation.id, token: 'handoff-token' } }]);
+
+  const protocolWaiters = Promise.all([mounted.post('protocol/recheck'), mounted.post('protocol/recheck')]);
+  await new Promise((resolve) => setTimeout(resolve, 25));
+  protocolDeferred.resolve({ operation: settledOperation, verification: { outcome: 'verified' } });
+  const [protoFirst, protoSecond] = await protocolWaiters;
+  for (const answer of [protoFirst, protoSecond]) {
+    assert.equal(answer.status, 200);
+    assert.equal(answer.body.id, operation.id);
+    assert.equal(answer.body.status, 'settled_verified');
+    assert.deepEqual(answer.body.poll, { pending: false, afterMs: 1000 });
+    assert.deepEqual(answer.body.evidence, { protocol: null });
+    assert.equal(Object.hasOwn(answer.body, 'planRunning'), false);
+  }
+  assert.equal(recheckCalls().length, 1, 'waiting protocol rechecks share one protocolRecheck call');
+
+  // Expiry while the poll worker is held: pending snapshot refuses 404.
+  const expiryDeferred = defer();
+  let expiredLink = false;
+  let verifyStarted;
+  const startedPromise = new Promise((resolve) => { verifyStarted = resolve; });
+  const { service: expiringService } = purchaseService({
+    operation,
+    answers: {
+      verifyDeal: () => { verifyStarted(); return expiryDeferred.promise; },
+    },
+  });
+  const basePortalOperation = expiringService.portalOperation.bind(expiringService);
+  expiringService.portalOperation = (id, token) => {
+    if (expiredLink) throw new OperationError('not_found', 'purchase not found');
+    return basePortalOperation(id, token);
+  };
+  const expiringPortal = await startPortal({
+    db: h.app.db,
+    purchases: expiringService,
+    id: operation.id,
+    config: { portalAutoAdvance: 'on', intentApproval: 'off' },
+  });
+  t.after(async () => {
+    expiryDeferred.resolve({ operation });
+    await expiringPortal.close();
+  });
+
+  const expiringRequest = expiringPortal.post('auto/recheck', { txHash });
+  await startedPromise;
+  expiredLink = true;
+  const expiredAnswer = await expiringRequest;
+  assert.equal(expiredAnswer.status, 404);
+  assert.equal(expiredAnswer.body.error, 'not_found');
+});
