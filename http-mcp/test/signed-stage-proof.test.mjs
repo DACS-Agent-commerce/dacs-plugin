@@ -92,7 +92,7 @@ function signedInput({ signer, retained, content, approved }, { chainId, text = 
   const stage = stageFor({ lane: wallet, stage: 'broadcast-started', nonce: content.nonce, hash, signedTransaction, approved });
   assert.equal(sha256Hex(text), stage.hash);
   assert.equal(verifyDemosTransactionSignature({
-    networkInfo: domain ? { chainId, forks: { signatureDomain: { activated: true } } } : {},
+    networkInfo: domain ? { chainId, forks: { osDenomination: { activated: true }, signatureDomain: { activated: true } } } : { forks: { osDenomination: { activated: true } } },
     publicKey: wallet, hash, signature: stage.record.signedTransaction.signature.data,
   }), 'valid');
   return { stage, retained: stored(retained), wallet, hash, chainId };
