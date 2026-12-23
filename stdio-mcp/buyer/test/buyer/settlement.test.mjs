@@ -615,6 +615,46 @@ test('after a matched release the released stage refuses step authority while th
   assert.deepEqual(w.saved().moves.map(m => [m.stage, m.state]), [['payment', 'done']]);
 });
 
+test('a stage settled after both stages moved to a new day lowers only the new day, once, also after a stop before its completion', async t => {
+  for (const stopped of [false, true]) {
+    const w = await world(t), settlementId = `${PURCHASE}:payment:5:executed`;
+    await reserve(w);
+    const reserved = w.spent('1970-01-01');
+    w.now += 86_400_000;
+    await run(w, owner => w.lane.rolloverIfDue(owner, {purchaseId: PURCHASE, moveId: 'next-day'}));
+    assert.deepEqual(w.saved().moves.map(m => [m.stage, m.state]), STAGES.map(stage => [stage, 'done']));
+    const dayOne = w.spent('1970-01-01'), anchor = w.ledger.keyed(keyOf(PURCHASE, 'anchor'));
+    assert.deepEqual([reserved, dayOne, w.spent('1970-01-02')], [39n * dem, 0n, 39n * dem]);
+    const pay = () => settle(w, 'payment', executed(w, 'payment', dem), {settlementId});
+    if (stopped) {
+      failCompletion(w, settlementId);
+      await assert.rejects(pay(), code('completion_failed'));
+      w.failing = false;
+      w.reopen();
+      assert.deepEqual(w.intents().map(i => i.state), ['open']);
+      assert.deepEqual((await reconcile(w)).unmatched, []);
+    } else await pay();
+    const settled = () => assert.deepEqual([w.spent('1970-01-01'), w.spent('1970-01-02'), w.ledger.keyed(keyOf(PURCHASE, 'anchor')), w.intents().map(i => i.state), events(w, 'payment')],
+      [dayOne, 22n * dem, anchor, ['done'], [settlementId]], `stopped: ${stopped}`);
+    settled();
+    const before = w.bytes();
+    await assert.doesNotReject(pay(), 'the same settlement again changes nothing');
+    settled();
+    assert.deepEqual([w.bytes(), w.settles], [before, 1]);
+  }
+});
+
+test('a write that failed unused frees its storage reserve, and a later purchase can use it', async t => {
+  const w = await world(t, {cap: 76n});
+  await reserve(w);
+  await settle(w, 'anchor', proven(w, {kind: 'failed-unused', feeOs: ceiling, evidence: {receipt: 'none'}}, 'anchor'));
+  // The fee ceiling stays charged. Without the free reserve the two purchases need 78 DEM.
+  assert.deepEqual(w.ledger.keyed(keyOf(PURCHASE, 'anchor')).remaining, {priceOs: 0n, networkFeeOs: ceiling, storageFeeOs: 0n});
+  assert.deepEqual([w.spent(), w.intents()[0].retained.storageFeeOs], [37n * dem, '0']);
+  await reserve(w, OTHER);
+  assert.equal(w.spent(), 76n * dem);
+});
+
 test('the lane returned by the factory is frozen with the six reservation methods plus settlement, unsent release and reconciliation, each returning a promise', async t => {
   const w = await world(t);
   const {lane} = w;
@@ -927,7 +967,7 @@ test('a restart between stage releases frees only the remaining debit', async t 
   assert.equal(w.spent(), 0n);
 });
 
-test('no shipped module but the lane names the settlement calls, and a journal without settlements stays byte-identical until a stage settles', async t => {
+test('no shipped module but the lane and the reconciliation names the settlement calls, and a journal without settlements stays byte-identical until a stage settles', async t => {
   const shipped = [], naming = [];
   for (const name of ['stdio-mcp/buyer', 'stdio-mcp', 'http-mcp']) {
     const root = fileURLToPath(new URL(`../../../../${name}/`, import.meta.url));
@@ -939,7 +979,7 @@ test('no shipped module but the lane names the settlement calls, and a journal w
     }
   }
   for (const path of ['stdio-mcp/buyer/src/wallet-seam.mjs', 'stdio-mcp/dist/spend.js']) assert.ok(shipped.includes(path), path);
-  assert.deepEqual(naming, ['stdio-mcp/buyer/src/reservation-lane.mjs']);
+  assert.deepEqual(naming.sort(), ['stdio-mcp/buyer/src/reconcile.mjs', 'stdio-mcp/buyer/src/reservation-lane.mjs']);
 
   // The saved purchase has both stages reserved, bound and rolled over to the second day, and no settlement section.
   const w = await world(t);

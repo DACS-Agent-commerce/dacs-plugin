@@ -159,6 +159,24 @@ test('validateJournal accepts an entry of only payment and agreementAnchor, pins
   assert.throws(() => validateJournal({...EMPTY, entries: many(10_001)}), /^Error: purchase_journal_unreadable$/, 'one entry more is refused');
 });
 
+test('a journal file opens with exactly 10,000 records of a kind; one more is refused on open and the file stays as it is', async t => {
+  const move = {stage: 'anchor', key: '', moveId: '', state: 'done'};
+  for (const [name, holding] of Object.entries({
+    entries: count => ({...EMPTY, entries: Object.fromEntries(Array.from({length: count}, () => [newId(), entry()]))}),
+    moves: count => ({...EMPTY, moves: Array(count).fill(move)}),
+  })) {
+    const h = setup(t);
+    await h.journal.open();
+    const full = JSON.stringify(holding(10_000)), over = JSON.stringify(holding(10_001));
+    assert.ok(over.length < PURCHASE_JOURNAL_MAX_BYTES, 'the size limit does not refuse it');
+    writeFileSync(h.paths.journal, full);
+    assert.equal(Object.keys((await h.another().open())[name]).length, 10_000);
+    writeFileSync(h.paths.journal, over);
+    await assert.rejects(h.another().open(), /^Error: purchase_journal_unreadable$/, name);
+    assert.ok(readFileSync(h.paths.journal, 'utf8') === over, name);
+  }
+});
+
 test('withLock: O_EXCL, released after the callback, never stolen on age; in-process callers queue', async t => {
   const h = setup(t); await h.journal.open();
   const order = []; let finish; const gate = new Promise(resolve => { finish = resolve; });

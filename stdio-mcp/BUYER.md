@@ -32,6 +32,18 @@ If a server stopped and left a lock behind:
 
 The purchase server creates `<keystore>.purchase-only` as the last step of its first start. From then on the other server never signs with this keystore. If neither `<keystore>.purchase-initialized` nor `<keystore>.purchases.json` exists beside the marker, no purchase wallet was ever opened with this keystore: a failed start left the marker, or you made it yourself. Only the owner of the keystore may remove it, with both servers stopped.
 
+## Held purchases
+
+This applies once funded purchases open. After a start, the server reads back every purchase before it signs or sends. One that is not clear is refused with `purchase_reconciliation_incomplete` and a `step`; reading back never signs, pays or sends again.
+
+- `payment-readback-unavailable`: the payment may be out. Only the chain's own answer for that exact payment releases it. Waiting, restarting or cancelling never does, and no other purchase can pay meanwhile.
+- `anchor-readback-unavailable`: the order record may have been sent before this start. Its full amount stays charged.
+- `unmatched-reservation`: the journal and the ledger disagree about this purchase. Other purchases go on.
+- `retry-exhausted`: the records changed while they were read. The next read back tries again.
+- `orphan-settlement`: a debit belongs to no known purchase. After a start this stops every purchase. Keep all records.
+- `run-incomplete`: reading back has not finished, for example because a lock was left behind. See Locks.
+- A purchase that has started and is not paid yet keeps both amounts charged. Cancelling it before the payment was prepared for signing does not free the payment's amount.
+
 ## Saved purchases
 
 - Purchases are saved in `<keystore>.purchases.sqlite`. The server creates this file once, and `<keystore>.purchases.json` names it. It holds a secret that opens purchases, so let nobody else read it. It is one of the records to keep under Locks. Move or copy the two files only together and with the server stopped.
