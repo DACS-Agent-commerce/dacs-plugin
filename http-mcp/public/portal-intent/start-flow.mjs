@@ -112,7 +112,11 @@ export async function runStart({
   if (typeof boundedJson !== 'function' || typeof sellerTextLine !== 'function') throw new TypeError('runStart requires boundedJson and sellerTextLine functions');
   const base = `/portal/api/purchase/${encodeURIComponent(id)}/intent`;
 
+  const acceptStartFor = (json, info) => acceptStart(json, info) && (isErrorStatus(info?.status) || json.id === id);
+  const acceptSignFor = (json, info) => acceptSign(json, info) && (isErrorStatus(info?.status) || json.id === id);
+
   async function postRaw(stage, body, accept, deadlineMs) {
+    const signedSend = Boolean(body && (body.buyerProofSignature !== undefined || body.delegationSignature !== undefined || body.signature !== undefined || body.agreementSignature !== undefined));
     let reply;
     try {
       reply = await boundedJson(`${base}/${stage}`, {
@@ -121,6 +125,11 @@ export async function runStart({
       });
     } catch (error) {
       if (error?.code === 'bounded_timeout' && (stage === 'presentation' || stage === 'context')) log('Stage 3 outcome unknown, checking; nothing is signed again.', 'warn');
+      if (signedSend && (error?.code === 'bounded_network' || error?.code === 'bounded_timeout')) {
+        const msg = `Connection lost after signing (${stage}): outcome unknown, nothing is signed again. Check purchase ${id} status before starting again.`;
+        log(msg, 'warn');
+        throw Object.assign(new Error(msg), { code: error.code, cause: error, outcomeUnknown: true });
+      }
       throw error;
     }
     if (!reply || !Number.isInteger(reply.status) || !accept(reply.json, { status: reply.status })) throw Object.assign(new Error('unexpected stage response shape'), { code: 'bounded_shape', status: reply?.status });
@@ -144,7 +153,7 @@ export async function runStart({
     }
   }
 
-  const started = await postOk('start', { token, address }, acceptStart, DEADLINE_SIGNED_MS);
+  const started = await postOk('start', { token, address }, acceptStartFor, DEADLINE_SIGNED_MS);
   const fence = gate.beginStart(address);
   try {
     const resume = started.start.resume;
@@ -209,7 +218,7 @@ export async function runStart({
       log(`Agreement checked: deliverable ${sellerTextLine(approved.agreement.deliverable.hash)}.`);
       const sigRes = await withStageSubmit(
         (submit) => gate.signAgreement(draft, { submit }),
-        (agreementSignature) => postOk('sign', { token, intent: recordId, agreementSignature }, acceptSign, DEADLINE_SIGNED_MS),
+        (agreementSignature) => postOk('sign', { token, intent: recordId, agreementSignature }, acceptSignFor, DEADLINE_SIGNED_MS),
       );
       stillLive();
       return stage5 ? await stage5({ id, token, address, gate, api, origin, view: sigRes.submitted, start: startData }) : (recheck ? await recheck() : sigRes.submitted);
@@ -258,7 +267,7 @@ export async function runStart({
       if (kind === 'accepted') { stillLive(); return await signAndFinish(resume.agreement.draft); }
       await gate.noteAgreement(resume.agreement.draft);
       stillLive();
-      const view = await postOk('sign', { token, intent: recordId }, acceptSign, DEADLINE_SIGNED_MS);
+      const view = await postOk('sign', { token, intent: recordId }, acceptSignFor, DEADLINE_SIGNED_MS);
       stillLive();
       return stage5 ? await stage5({ id, token, address, gate, api, origin, view, start: startData }) : (recheck ? await recheck() : view);
     }

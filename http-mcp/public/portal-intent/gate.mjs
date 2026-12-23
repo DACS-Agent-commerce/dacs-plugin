@@ -55,6 +55,7 @@ const BEGIN_ROUTE = '/dacs/v1/sessions/begin';
 const HEX64 = /^[0-9a-f]{64}$/;
 const UUID_V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const JOB_ID = /^[0-7][0-9A-HJKMNP-TV-Z]{25}$/;
+const LISTING_ID = /^(?!\.+$)[A-Za-z0-9._~-]{1,128}$/;
 const PURCHASE_ID = /^pur_[A-Za-z0-9_-]{1,64}$/;
 const RECORD_ID = /^[A-Za-z0-9_-]{16,64}$/;
 const ADDRESS = /^0x[0-9a-f]{64}$/;
@@ -570,7 +571,7 @@ export function createIntentGate({ approve, checkDelegation = null, sameWireProf
       if (t.buyer?.wallet !== wallet) bad('wallet', 'the purchase is bound to a different wallet');
       if (typeof seller !== 'string' || !DID.test(seller) || seller === buyer) bad('seller', 'the seller DID is malformed');
       if (typeof jobId !== 'string' || !JOB_ID.test(jobId)) bad('job', 'the purchase job is malformed');
-      if (!plain(listing) || typeof listing.listingId !== 'string' || !safeInt(listing.version) || listing.version < 1 || typeof listing.contentHash !== 'string' || !HEX64.test(listing.contentHash)) bad('listing', 'the Listing reference is malformed');
+      if (!plain(listing) || typeof listing.listingId !== 'string' || !LISTING_ID.test(listing.listingId) || !safeInt(listing.version) || listing.version < 1 || typeof listing.contentHash !== 'string' || !HEX64.test(listing.contentHash)) bad('listing', 'the Listing reference is malformed');
       const rec = start?.intent, res = start?.resume;
       if (!plain(start) || !plain(rec) || typeof rec.id !== 'string' || !RECORD_ID.test(rec.id) || !canonicalIso(rec.expiresAt)) bad('purchase', 'the Start record for begin proof is malformed');
       if (!exactKeys(res, ['kind', 'message', 'needsProof', 'scope']) || res.kind !== 'begin' || typeof res.needsProof !== 'boolean' || typeof res.message !== 'string') bad('begin', 'the begin projection is malformed');

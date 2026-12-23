@@ -175,6 +175,33 @@ test('stage 3 polls presentation 202 and context plan_in_progress unsigned at >=
     assert.equal(w.signed.length, 0);
     assert.ok(w.logs.some((l) => /unknown, checking/i.test(l.text)));
   }
+
+  // Lost connection (bounded_network / bounded_timeout) after every signed send reports unknown outcome and signs nothing again.
+  for (const [stageName, resumeKind, expectedSigned] of [
+    ['begin', 'begin', 1],
+    ['delegation', 'begin', 2],
+    ['presentation', 'reuse-delegation', 1],
+    ['sign', 'accepted', 1],
+  ]) {
+    for (const code of ['bounded_network', 'bounded_timeout']) {
+      const fx = await makeStagedFixture({ resumeKind, needsProof: true });
+      const w = makeStagedWorld(fx, {
+        onStage: async (stage) => {
+          if (stage === stageName) throw new BoundedHttpError(code, { invoked: true });
+          return fx.answers[stage];
+        },
+      });
+      const err = await runStart(w.runArgs()).then(() => null, (e) => e);
+      assert.ok(err, `${stageName}/${code}`);
+      assert.equal(err.code, code, `${stageName}/${code}`);
+      assert.equal(err.outcomeUnknown, true, `${stageName}/${code}`);
+      assert.notEqual(err.message, code, `${stageName}/${code}: not bare code`);
+      assert.match(err.message, /outcome unknown/i, `${stageName}/${code}`);
+      assert.match(err.message, /nothing is signed again/i, `${stageName}/${code}`);
+      assert.equal(w.signed.length, expectedSigned, `${stageName}/${code}: nothing signed again`);
+      assert.ok(w.logs.some((l) => /outcome unknown.*nothing is signed again/i.test(l.text)), `${stageName}/${code}: logged`);
+    }
+  }
 });
 
 test('boundedJson validators check every route shape, decode 409 write-fee-cap and session_gone_reapprove, reject extra/forbidden fields and stay under 64 KiB', async () => {
@@ -234,6 +261,27 @@ test('boundedJson validators check every route shape, decode 409 write-fee-cap a
       onStage: async () => ({ status: 409, json: { error: 'INVALID CODE!', message: 'bad' } }),
     });
     await assert.rejects(runStart(w.runArgs()), { code: 'bounded_shape' });
+  }
+
+  // Answer purchase id differing from the link's id is refused for start and sign (both fresh and resumed).
+  {
+    const fx = await makeStagedFixture({ resumeKind: 'reuse-delegation' });
+    const w = makeStagedWorld(fx, {
+      onStage: async () => ({ status: 200, json: { ...structuredClone(fx.answers.start.json), id: 'pur_wrong_start_id' } }),
+    });
+    await assert.rejects(runStart(w.runArgs()), { code: 'bounded_shape' }, 'start id mismatch');
+    assert.equal(w.dialogs.length, 0);
+    assert.equal(w.signed.length, 0);
+  }
+  for (const resumeKind of ['accepted', 'signed']) {
+    const fx = await makeStagedFixture({ resumeKind });
+    const w = makeStagedWorld(fx, {
+      onStage: async (stage) => (stage === 'sign'
+        ? { status: 200, json: { ...structuredClone(fx.answers.sign.json), id: 'pur_wrong_sign_id' } }
+        : fx.answers[stage]),
+    });
+    await assert.rejects(runStart(w.runArgs()), { code: 'bounded_shape' }, `sign id mismatch (${resumeKind})`);
+    assert.equal(w.stage5Calls.length, 0);
   }
 
   // Largest legal Start and context answers serialize well below 65,536 bytes.

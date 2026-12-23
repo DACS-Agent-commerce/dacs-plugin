@@ -467,6 +467,21 @@ test('beginProof checks every scope/message field, requires approval of exact by
     assert.equal(submits, 0, `${label}: zero submits`);
   }
 
+  // Malformed Listing id at step 1 uses the same format check as step 2 (refuses newline, space, dots-only, >128 chars).
+  for (const badListingId of ['bad\nid', 'bad id', '..', 'a'.repeat(129)]) {
+    const badInput = { ...input, view: structuredClone(input.view), start: structuredClone(input.start) };
+    badInput.view.terms.listing.listingId = badListingId;
+    badInput.view.termsHash = await portal.sha256Hex(portal.canonicalJson(badInput.view.terms));
+    const fx = await makeBeginFixture(badInput);
+    const w = boundaryGate();
+    const fence = w.gate.beginStart(w.wallet);
+    let submits = 0;
+    await assert.rejects(w.gate.beginProof(badInput.view, { start: fx.start, fence, submit: async () => { submits += 1; } }), mismatch('listing'), JSON.stringify(badListingId));
+    assert.equal(w.dialogs.length, 0, JSON.stringify(badListingId));
+    assert.equal(w.signed.length, 0, JSON.stringify(badListingId));
+    assert.equal(submits, 0, JSON.stringify(badListingId));
+  }
+
   // Cancel, replace, peerStarted or lock during proof dialog -> zero signatures/submits.
   for (const [label, action] of [
     ['rejected', () => 'rejected'],
