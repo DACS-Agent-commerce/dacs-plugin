@@ -314,7 +314,7 @@ const heldLocks = new AsyncLocalStorage();
 const holding = lockPath => heldLocks.getStore()?.get(lockPath)?.held === true;
 
 async function withWalletLock(fs, lockPath, fn) {
-  // Only open() comes here from inside a held lock; its callback is synchronous, so it ends before the release.
+  // Only open() comes here from inside a held lock. Without whileLocked its work is synchronous, so it ends before the release.
   if (holding(lockPath)) return fn();
   const previous = queues.get(lockPath) ?? Promise.resolve();
   let release; const mine = new Promise(resolve => { release = resolve; });
@@ -345,7 +345,9 @@ async function withWalletLock(fs, lockPath, fn) {
  * owner, update and withLock take the wallet lock themselves and refuse journal_update_not_locked
  * if their caller already holds it.
  * Returns a handle with these operations:
- * - open(): under the wallet lock, creates the journal and its init marker once, or reads them.
+ * - open({whileLocked}): under the wallet lock, creates the journal and its init marker once, or reads them.
+ *   It then awaits the optional whileLocked() before the release; a failure there rejects open().
+ *   Pass whileLocked only when the caller does not hold the lock already.
  * - read(): the current document.
  * - update(mutator): under the lock, rereads, refuses purchase_journal_conflict unless the revision
  *   equals the one this handle last read or committed, lets `mutator` edit a private copy in place
@@ -364,7 +366,7 @@ async function withWalletLock(fs, lockPath, fn) {
  * - withLock(fn, {owner}): runs fn under the lock, reusing an explicit live owner when supplied.
  *   A new lock passes fn a capability only for an initialized journal. It expires on return.
  * - isLive(owner) checks that capability. isInOwnerCallback(owner) also checks the async context.
- * - liveView() returns frozen reservation state or throws purchase_lane_owner_required.
+ * - liveView() returns frozen entries and reservation state or throws purchase_lane_owner_required.
  * - approvalView(owner) returns frozen approval maps or refuses a missing or unusable owner.
  * - updateApprovals(owner, transition) returns {revision, unchanged} or rejects on owner or record errors.
  *   Returning the input section unchanged skips the write.
@@ -434,12 +436,13 @@ export function createPurchaseJournal({keystorePath, fsImpl = nodeFs}) {
     return document;
   }
 
-  async function open() {
+  async function open({whileLocked} = {}) {
     const p = resolvePaths();
-    return withWalletLock(fs, p.lock, () => {
+    return withWalletLock(fs, p.lock, async () => {
       if (uncertain) settle(p);
-      if (fs.existsSync(p.journal) || fs.existsSync(p.marker)) return remember(readDocument(p));
-      return remember(initialise(p));
+      const document = remember(fs.existsSync(p.journal) || fs.existsSync(p.marker) ? readDocument(p) : initialise(p));
+      if (whileLocked) await whileLocked();
+      return document;
     });
   }
   async function read() {
@@ -503,8 +506,8 @@ export function createPurchaseJournal({keystorePath, fsImpl = nodeFs}) {
   const liveView = () => requireOwner(active?.owner).lane;
   const approvalView = owner => requireOwner(owner).section;
   function viewOf(document) {
-    const {revision, reservations = [], moves = [], settlementIntents = []} = document;
-    return deepFreeze({lane: {revision, reservations, moves, settlementIntents}, section: approvalSection(document)});
+    const {revision, entries, reservations = [], moves = [], settlementIntents = []} = document;
+    return deepFreeze({lane: {revision, entries, reservations, moves, settlementIntents}, section: approvalSection(document)});
   }
   function commitUnderOwner(owner, mutator, expected, checks) {
     const view = requireOwner(owner, checks).lane;

@@ -26,7 +26,9 @@ const { loadConfig } = await import('../src/config.mjs');
 const { createApp } = await import('../src/app.mjs');
 const { createLogger } = await import('../src/util/log.mjs');
 const { composeSdkPurchasesOn, preflightSwitchOn } = await import('../src/sdk/switch-on.mjs');
-const { FIXTURE_CHAIN, NODE_ORIGIN, clientRefusal, prepareArgs, prepareRefused, routedFetch, switchOnHarness, tp1Node } = await import('./helpers/switch-on-world.mjs');
+const { FIXTURE_CHAIN, NODE_ORIGIN, accountOf, clientRefusal, postJson, prepareArgs, prepareRefused, routedFetch, seedHandoffPurchase, switchOnHarness, tp1Node } = await import('./helpers/switch-on-world.mjs');
+const { STORED_PAYMENT } = await import('./helpers/purchase-hold-world.mjs');
+const { BINDING_PATH, RPC_PATH } = await import('./helpers/relay-world.mjs');
 
 const PACKAGE_ROOT = fileURLToPath(new URL('..', import.meta.url));
 const PURCHASE_ID = 'pur_AAAAAAAAAAAAAAAA';
@@ -82,6 +84,34 @@ test('with DACS_SDK_PURCHASES off the app boots, read-only tools answer, and eve
   }
   assert.equal(databaseRows(h.app.db), before, 'a refused action writes nothing');
   assert.deepEqual([...new Set(origins)].filter((origin) => origin !== h.chain.url && origin !== h.directory.url), [], 'no request left for a seller');
+  assert.equal(h.chain.txs.size, 0, 'no transaction reached the node');
+});
+
+test('as shipped, a saved and approved purchase gets neither its payment nor its Agreement CREATE: the server refuses each before a challenge to sign, an approval page with its terms, a relay call, a node submission or a write', async (t) => {
+  const { h, origins } = await offApp(t);
+  assert.deepEqual([h.config.sdkPurchases, h.config.embeddedWallet?.writes ?? 'off'], ['off', 'off']);
+  const user = await linkedUser(h), address = user.wallet.address, headers = { origin: h.config.publicOrigin };
+  for (const status of ['awaiting_approval', 'approved', 'payment_handoff']) {
+    const { id, token } = seedHandoffPurchase(h, { accountId: accountOf(h, user), wallet: address, key: status, status, state: { payment: STORED_PAYMENT } });
+    const before = databaseRows(h.app.db), sent = origins.length;
+    const refused = async (path, body, expected) => {
+      const answer = await postJson(h, path, body, headers);
+      assert.deepEqual([answer.status, answer.body.error], expected, `${status}: ${path}`);
+      assert.doesNotMatch(JSON.stringify(answer.body), /stored-unsigned-payment|challengeId|"payload"|"terms"/, `${status}: ${path} hands out nothing to sign or send`);
+    };
+    const purchase = `/portal/api/purchase/${id}`;
+    // The approval page asks for its content here.
+    await refused(`${purchase}/view`, { token }, [503, 'not_configured']);
+    for (const step of ['challenge', 'approve', 'handoff', 'native-payment/lane']) {
+      await refused(`${purchase}/${step}`, { token, address, challengeId: 'challenge', signature: 'signature', key: 'lane' }, [409, 'sdk_purchases_off']);
+    }
+    for (const [step, body] of Object.entries({ challenge: { start: 's', token }, claim: { challengeId: 'c', signature: 's', token }, pass: { hash: 'h', history: [], start: 's', token } })) {
+      await refused(`${purchase}/agreement-create/${step}`, body, [404, 'not_found']);
+    }
+    for (const path of [BINDING_PATH, RPC_PATH]) await refused(path, { phase: 'bind', address }, [404, 'not_found']);
+    assert.equal(databaseRows(h.app.db), before, `${status}: nothing was written`);
+    assert.equal(origins.length, sent, `${status}: no request left the server`);
+  }
   assert.equal(h.chain.txs.size, 0, 'no transaction reached the node');
 });
 

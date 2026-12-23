@@ -26,6 +26,14 @@ const allowed = {
     names: [], preloads: ['../helpers/fee-ceiling-hook.mjs']},
   'test/buyer/guards.test.mjs': {replaces: 'nothing itself: it starts a child with the activation hook',
     names: [], preloads: ['../helpers/activation-hook.mjs']},
+  'test/buyer/wallet-integration.test.mjs': {replaces: 'nothing itself: it starts children with the activation hook and the fee hook',
+    names: [], preloads: ['../helpers/activation-hook.mjs', '../helpers/fee-ceiling-hook.mjs']},
+  // It wraps one export of five modules that the wallet imports. The real one runs unless a test sets an observer.
+  'test/helpers/wallet-spies.mjs': {replaces: 'one observed factory in each of five modules of the wallet',
+    names: ['*?spy=*', '../dist/spend.js', './guards.mjs', './journal.mjs', './reservation-lane.mjs', './wallet-seam.mjs', '/src/', '?spy=',
+      'SpendLedger', 'class SpendLedger extends real { constructor(...args) { spies.SpendLedger?.(...args); super(...args); } }',
+      'const * = (...args) => spies.* ? spies.*(real, ...args) : real(...args);', 'createGuards', 'createPurchaseJournal',
+      'createReservationLane', 'module', 'requireFundedPurchaseGate', 'wallet-seam.mjs', 'wallet.mjs'], preloads: []},
   'test/installed/install-archive.test.mjs': {replaces: 'nothing itself: it starts a child with the client hold hook',
     names: [], preloads: ['../helpers/client-hold-hook.mjs']},
   // It wraps one export of seven modules that server.mjs imports and re-exports

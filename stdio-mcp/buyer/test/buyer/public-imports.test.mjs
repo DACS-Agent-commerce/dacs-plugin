@@ -32,9 +32,11 @@ test('public wallet and engine load without the excluded protocol module', async
   const wallet = await import('../../src/wallet.mjs');
   const seam = await import('../../src/wallet-seam.mjs');
   const engine = await import('../../src/engine.mjs');
-  for (const name of ['createKeystoreWalletActions', 'requirePurchaseRuntime', 'requireFundedPurchase', 'FUNDED_HOLD']) {
+  for (const name of ['createKeystoreWalletActions', 'requirePurchaseRuntime', 'FUNDED_HOLD']) {
     assert.equal(wallet[name], seam[name]);
   }
+  for (const refuse of [wallet.requireFundedPurchase, seam.requireFundedPurchase, seam.requireFundedPurchaseGate])
+    assert.throws(refuse, {code: wallet.FUNDED_HOLD, message: 'funded_purchase_unavailable'});
   assert.deepEqual(Object.keys(wallet), ['FUNDED_HOLD', 'captureIntent', 'createKeystoreWalletActions', 'requireFundedPurchase', 'requirePurchaseRuntime', 'transportFor']);
   assert.deepEqual(Object.keys(engine), ['KEYSTORE_MODE', 'SIMULATED_BUYER_CLAIM', 'TERMINAL', 'captureOffer', 'createBuyer', 'createMemoryStore', 'createVerifiedReader', 'fixtureVerifiedListing']);
   const buyer = engine.createBuyer();
