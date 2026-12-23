@@ -23,7 +23,7 @@ test('funded Start and Pay stay shut while any purchase input check is loose', a
   const keystorePath = join(keyDir, 'ks');
   fs.writeFileSync(keystorePath, JSON.stringify({address: transport.deployer}), {mode: 0o600});
   // One unit below price plus fee, so a negative anchor cost would make the purchase fit.
-  const wallet = await createKeystoreWalletActions({config: {keystorePath, stateDir, network: 'testnet',
+  const wallet = await createKeystoreWalletActions({stateDir, config: {keystorePath, network: 'testnet',
     writesEnabled: true, dailyCapOs: 1_299_999_999n}, admitTestnet: async () => { throw Error('admission'); }});
   const funded = createBuyer({wallet}), simulated = createBuyer({stateDir});
   const approve = async () => true;
