@@ -18,9 +18,11 @@ const KEYLESS_SOURCE = Object.freeze({ part: 'keyless-purchase-source', name: 'c
  *   pins. Rejects OperationError session_wallet_parts_closed after `close()`, sdk_part_missing when the keyless source part
  *   is missing, wallet_journal_unavailable before a journal is bound, and otherwise the source constructor's own error, in
  *   which case the session's parts are dropped so a later call builds again.
- * - `closeSession(session)` detaches the session's parts and resolves once its source has closed (or its build failed).
- * - `close()` refuses later sessions and resolves once every source built here has closed.
+ * - `closeSession(session, before)` detaches the session's parts and resolves once its source has closed (or its build failed).
+ * - `close(before)` refuses later sessions and resolves once every source built here has closed.
  *
+ * `before` is what the caller closes first, such as a session's other source: detaching and refusing happen at once, and a
+ * source closes only after `before` has settled.
  * Neither close rejects: a source close error is logged once as session_source_close_failed with its code as `cause`.
  */
 export function createSessionWalletParts({ journalOf, owner, stopped, feeCeilingOs, keylessPurchaseSource, missing, logger }) {
@@ -36,9 +38,9 @@ export function createSessionWalletParts({ journalOf, owner, stopped, feeCeiling
     } catch { /* A failed log line must not fail the close. */ }
   }
 
-  function dispose(entry) {
+  function dispose(entry, before) {
     if (!entry.disposal) {
-      entry.disposal = entry.source.then((source) => source.close(), () => {}).catch(warn).finally(() => disposals.delete(entry.disposal));
+      entry.disposal = Promise.allSettled([before]).then(() => entry.source).then((source) => source.close(), () => {}).catch(warn).finally(() => disposals.delete(entry.disposal));
       disposals.add(entry.disposal);
     }
     return entry.disposal;
@@ -63,16 +65,16 @@ export function createSessionWalletParts({ journalOf, owner, stopped, feeCeiling
     return entry.parts;
   }
 
-  function closeSession(session) {
+  function closeSession(session, before) {
     const entry = entries.get(session);
     if (!entry) return Promise.resolve();
     entries.delete(session);
-    return dispose(entry);
+    return dispose(entry, before);
   }
 
-  async function close() {
+  async function close(before) {
     closed = true;
-    for (const session of [...entries.keys()]) closeSession(session);
+    for (const session of [...entries.keys()]) closeSession(session, before);
     await Promise.all([...disposals]);
   }
 
