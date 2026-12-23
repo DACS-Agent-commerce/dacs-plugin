@@ -6,7 +6,7 @@
 // A row moves only from issued to claimed; its events are append-only.
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { canonicalize, sha256Hex } from '@kynesyslabs/dacs';
-import { DEVNET_AGREEMENT_KIND, DEVNET_AGREEMENT_PROFILE, OperationError } from '@kynesyslabs/dacs-client';
+import { agreementRequestHash, DEVNET_AGREEMENT_KIND, DEVNET_AGREEMENT_PROFILE, OperationError } from '@kynesyslabs/dacs-client';
 import { walletLane } from './agreement-create-lane.mjs';
 import { signedStageMatchesRetained } from './signed-stage-proof.mjs';
 import { transaction } from '../store/database.mjs';
@@ -190,7 +190,7 @@ export function createAgreementCreateDelivery({ db, starts, gates, now = () => D
       if (JSON.parse(operation.state).protocol?.stage !== 'agreement-signing') return refused('delivery_unbound');
       const deliveryId = gates.deliveryIdFor ? gates.deliveryIdFor(operation.id) : random(16).toString('base64url');
       insert.run(deliveryId, operation.id, operation.account_id, terms.buyer.wallet, operation.terms_hash,
-        value.kind, bytes, sha256Hex(bytes.toString()), new Date(now()).toISOString());
+        value.kind, bytes, agreementRequestHash(value), new Date(now()).toISOString());
       return refused('outcome_unknown');
     });
   }
@@ -242,6 +242,25 @@ export function createAgreementCreateDelivery({ db, starts, gates, now = () => D
     if (!delivery) return null;
     const state = latestRetirement(events(delivery.id))?.state;
     return { ...delivery, retirement: state === 'pending' ? 'pending-retirement' : state === 'retired' ? state : null };
+  }
+
+  // The client's `readAgreementDelivery`: `delivery` is null only when the store was read and holds no request for the purchase.
+  // A row of another account, or bytes that are not the hashed request, is not complete. A failed read throws.
+  function releaseRecord({ accountId, operationId }) {
+    const row = stored.get(operationId), answer = (complete, delivery) => ({ operationId, complete, delivery });
+    if (purchase.get(operationId)?.account_id !== accountId) return answer(false, null);
+    if (!row) return answer(true, null);
+    let hash = null;
+    try { hash = agreementRequestHash(JSON.parse(Buffer.from(row.request_bytes).toString())); }
+    catch (error) { if (!(error instanceof SyntaxError || error instanceof TypeError)) throw error; }
+    return row.account_id === accountId && hash === row.request_hash ? answer(true, { state: row.state, requestHash: row.request_hash }) : answer(false, null);
+  }
+  /** Whether the purchase ended as declined, expired or rejected and its whole record says that no wallet fetched its request. */
+  function provenUnfetched(operationId) {
+    const operation = purchase.get(operationId);
+    if (!operation || !['cancelled', 'expired', 'agreement_rejected'].includes(operation.status)) return false;
+    const { complete, delivery } = releaseRecord({ accountId: operation.account_id, operationId });
+    return complete && (delivery === null || delivery.state === 'issued');
   }
 
   function retire({ operationId, hash, history, lane, nonceProof }) {
@@ -303,7 +322,7 @@ export function createAgreementCreateDelivery({ db, starts, gates, now = () => D
     return transaction(db, () => new Set(laneHashes.all(excludeDeliveryId, wallet, lane).map(row => row.hash)));
   }
   return { walletFactory: () => ({ request, getPublicAccount: () => null, getWriteProfile: () => null }), walletFactoryFor,
-    forOperation, hasReadbackHash, retire, bindStart, claim, admitJournal, appendPass, events, browserStageHashesForLane, effectAuthority, gate,
+    forOperation, releaseRecord, provenUnfetched, hasReadbackHash, retire, bindStart, claim, admitJournal, appendPass, events, browserStageHashesForLane, effectAuthority, gate,
     appendEvent: ({ deliveryId, kind, body }) => transaction(db, () => {
       if (!['browser-stage', 'result', 'retirement'].includes(kind)) fail('invalid_event');
       if (kind === 'browser-stage' && retirementBlocks(events(deliveryId))) fail('evidence_conflict');

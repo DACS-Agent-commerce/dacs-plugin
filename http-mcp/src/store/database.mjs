@@ -128,6 +128,7 @@ const PLUGIN_SCHEMA = [
   `CREATE UNIQUE INDEX IF NOT EXISTS signed_relay_one_broadcast_claim
     ON signed_relay_auth(capability_hash) WHERE phase = 'broadcast'`,
   `CREATE INDEX IF NOT EXISTS signed_relay_auth_by_time ON signed_relay_auth(admitted_at)`,
+  // These rows are never deleted or replaced: "no row" proves that no wallet fetched the request, and that frees the wallet.
   `CREATE TABLE IF NOT EXISTS agreement_create_deliveries (
      delivery_id TEXT PRIMARY KEY, operation_id TEXT NOT NULL UNIQUE,
      account_id TEXT NOT NULL, wallet TEXT NOT NULL, terms_hash TEXT NOT NULL, kind TEXT NOT NULL,
