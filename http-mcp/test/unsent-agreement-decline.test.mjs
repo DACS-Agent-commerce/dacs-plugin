@@ -144,6 +144,18 @@ test('a stop right after No is finished by the next page read or the next prepar
       assert.equal(await stageOf(purchase), 'denied-unsigned');
     }
   }
+
+  await t.test('an end whose event cannot be saved changes nothing, and No after a restart still ends the open purchase', async () => {
+    const purchase = await strandedAgreement(w, buyer, { read: null }), saved = await w.saved();
+    w.h.app.db.exec("CREATE TRIGGER TEST_unsaved BEFORE INSERT ON operation_events BEGIN SELECT RAISE(ABORT, 'TEST the save failed'); END");
+    const failed = await decline(w, purchase, 'agreement');
+    w.h.app.db.exec('DROP TRIGGER TEST_unsaved');
+    assert.deepEqual([failed.http, failed.message, failed.ended], [500, 'internal error', undefined]);
+    assert.equal(await w.saved(), saved);
+    await w.restart();
+    const { status, ended, walletRelease } = await decline(w, purchase, 'agreement');
+    assert.deepEqual([status, ended, walletRelease], ['cancelled', { state: 'ended', text: NO_TRANSACTION }, released('free', purchase)]);
+  });
 });
 
 test('an Agreement page that ran out before the fetch ends and frees the wallet without a click, and one that ran out after the fetch stays locked', async t => {
