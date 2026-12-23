@@ -172,6 +172,8 @@ test('disconnect after activation revokes the page and prevents the wallet call'
 test('a client that disconnects ends its open approval and nothing is approved', async t => {
   // While the page is prepared. The two tests above are the other moments: right after the link was written, and right before the yes.
   assert.deepEqual(await runRole(t, 'leaves', { when: 'preparation' }), { ...LEFT, events: ['acquire', 'prepare', 'close'], links: [], seen: [] });
+  // The page has taken the yes, and the client is gone before the buyer has it.
+  assert.deepEqual(await runRole(t, 'leaves', { when: 'answered' }), { ...LEFT, seen: [200, 200] });
   // A stop alone ends it too, and with neither the yes counts.
   assert.deepEqual(await runRole(t, 'leaves', { when: 'stop' }), { ...LEFT, seen: [200, 404] });
   assert.deepEqual(await runRole(t, 'leaves'), { ...LEFT, code: 'start_stage_unbuilt', seen: [200, 200] });
@@ -179,11 +181,12 @@ test('a client that disconnects ends its open approval and nothing is approved',
   const { stopWithClient, watchClientClose } = await import('../../src/server.mjs');
   for (const members of [['prepare'], ['prepare', 'prepareReapproval']]) {
     const controller = new AbortController(), asked = [], page = { closes: 0, close() { this.closes++; } };
-    for (const name of members) page[name] = function (request) { assert.equal(this, page); asked.push([name, request]); return request; };
+    for (const name of members) page[name] = function (request) { assert.equal(this, page); asked.push([name, request]); return { url: name, decision: Promise.resolve('yes') }; };
     const wrapped = stopWithClient(page, controller.signal);
     assert.deepEqual(Object.keys(wrapped).sort(), ['close', ...members]);
     let isStopped = false;
-    for (const name of members) wrapped[name]({ card: 'card', expiresAt: 7, stopped: () => isStopped });
+    const ask = name => wrapped[name]({ card: 'card', expiresAt: 7, stopped: () => isStopped }), early = await Promise.all(members.map(ask));
+    assert.deepEqual(await Promise.all(early.map(async ({ url, decision }) => [url, await decision])), members.map(name => [name, 'yes']));
     const states = () => asked.map(([, { stopped }]) => stopped());
     assert.deepEqual(asked.map(([name, { card, expiresAt }]) => [name, card, expiresAt]), members.map(name => [name, 'card', 7]));
     assert.deepEqual(states(), members.map(() => false));
@@ -194,6 +197,7 @@ test('a client that disconnects ends its open approval and nothing is approved',
     watchClientClose({ server: protocol }, controller);
     protocol.onclose();
     assert.deepEqual([protocol.told, states()], [true, members.map(() => true)]);
+    for (const { decision } of await Promise.all(members.map(ask))) await assert.rejects(decision, { message: 'approval_cancelled' });
     wrapped.close();
     assert.equal(page.closes, 1);
   }

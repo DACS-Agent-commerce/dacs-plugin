@@ -169,7 +169,7 @@ const roles = {
     return rows;
   },
 
-  /** The client closes its connection at one moment of the open approval, or a stop alone ends it. */
+  /** The client closes its connection at one moment of the open approval, or a stop alone ends it. 'answered' is after the page took the yes and before the buyer has it. */
   async leaves(world) {
     const { when } = world.job, stop = { reason: null }, waiting = Promise.withResolvers(), turn = Promise.withResolvers(), seen = [], outcomes = [];
     const leave = async link => {
@@ -180,7 +180,8 @@ const roles = {
       seen.push((await fetch(link + '/approve', { method: 'POST', headers: { origin: new URL(link).origin } })).status);
     };
     const s = await openServer(world, { stop, answer: leave, spy: buyer => ({ buy: args => { const answer = buyer.buy(args); outcomes.push(settle(answer)); return answer; }, status: id => buyer.status(id) }),
-      async beforePage() { if (when === 'preparation') { waiting.resolve(); await turn.promise; } } });
+      async beforePage() { if (when === 'preparation') { waiting.resolve(); await turn.promise; } },
+      wrapHandle: handle => when !== 'answered' ? handle : { ...handle, decision: handle.decision.then(async yes => { assert.equal(yes, true); await s.client.close(); return yes; }) } });
     // Another page of the same server keeps it answering, so a dead link gives an answer of its own.
     const other = await s.b.realPage.prepare({ card: { headline: 'Another page', digest: 'd'.repeat(64), rows: [] }, expiresAt: world.fixture.clock.now() + MINUTE }), called = s.call('dacs_buy', s.b.request).catch(() => null);
     other.activate();
