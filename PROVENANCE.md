@@ -52,7 +52,7 @@ Two small pieces are adapted from other sources.
   - docs and configuration: `http-mcp/README.md` (its "Provenance" section), `http-mcp/docs/CHATGPT-DEVELOPER-MODE.md`, `DEPLOYMENT-CHECKLIST.md`, `OFFLINE-TESTER.md`, `OVERNIGHT-CORE.md`, `OVERNIGHT-UI.md` and `TESTER-DASHBOARD.md` (all under `http-mcp/docs/`), and `http-mcp/.env.example` (the directory origin setting).
 - The `validateListingArtifact` wiring is adapted from an earlier demo, which was our own code.
 
-Files: 1017 (verbatim 388, edited 242, changed here 105, added 282).
+Files: 1019 (verbatim 388, edited 242, changed here 105, added 284).
 
 | Path | Blob | Disposition |
 | --- | --- | --- |
@@ -191,6 +191,8 @@ Files: 1017 (verbatim 388, edited 242, changed here 105, added 282).
 | `http-mcp/test/approval-withdrawal.test.mjs` | `d270007f16b8746928edc6b5d36600ba47dde058` | added: check the withdrawal against a restart, a begin, an approval and a payment |
 | `http-mcp/test/browser/mcp-ui-host.browser.test.mjs` | `25076f91e4d68d9d765a94a590f86f3a71b98d7b` | added: browser module-load smoke and initialization timeout/rejection checks for the MCP UI host fixture |
 | `http-mcp/test/browser/tp1-intent.test.mjs` | `589f5adc1fb9884d4c970d7084b011e3d0ee7252` | added: page tests of step-by-step signing and of the Start with a known and an unknown wallet profile; then changed here: boot profile read race and failed read cases |
+| `http-mcp/test/browser/wallet-before-lease.browser.test.mjs` | `7b557aa74f5df0402465dd73395c97e0c50a3751` | added: browser test that a payment's changed fee or nonce ends before its lease |
+| `http-mcp/test/browser/wallet-two-tabs.browser.test.mjs` | `4334d718684a10dbcd0b625866133935a3470056` | added: browser tests that a second tab answers unknown while the first one may still send |
 | `http-mcp/test/enabled-rpc-fixture.test.mjs` | `ecce09b52498e68f2ffac7a0315e4234108d755f` | added: non-browser checks for first-boot harness cleanup, recorded RPC fixture validity, recorder handoff, listing forwarding, missing-protocol refusal and UI host module resolution |
 | `http-mcp/test/fixtures/tp1-observations/block0.json` | `2f39e6cc0eceda6b4acde1937ccc1b5aed52281d` | added: recorded testnet numeric block-zero refusal observation from the pinned SDK |
 | `http-mcp/test/fixtures/tp1-observations/block1.json` | `462df3eff469c89ac652c2c9e6435bb02904114e` | added: recorded testnet block-one observation from the pinned SDK |
