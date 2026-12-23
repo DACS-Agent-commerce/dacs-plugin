@@ -6,18 +6,72 @@ import {privateKeyFromSeed, signedBytes} from '@kynesyslabs/dacs/crypto';
 import {identityBundleHash} from '@kynesyslabs/dacs/identity';
 import {validateListingArtifact, isVerifiedListingAdmission} from '@kynesyslabs/dacs';
 import {createDirectoryClient} from '../../src/directory.mjs';
-import {loadListingReader} from './listing-reader-hook.mjs';
-
-const {
+import {
   createListingVerifier, purchaseGate, projectListing, verifyComponent, addressForClaim, reasonForValidation,
-} = await loadListingReader();
-const {
+} from '../../src/listing.mjs';
+import {
   listingOfSize, listingWithMetadata,
   PUB, CLAIM, OTHER_SEED, LOCATOR, MARKER, NOW, sign,
   bundle, signedListing, row, projected, origin, sellerDirectory, record,
   setup, decisions, railVectors, listingWithSecondarySigner, revocationFixture,
-} = await import('./fixtures/listing.mjs');
+} from './fixtures/listing.mjs';
 
+test('signature invalid: same signed scope, wrong signature or wrong signer', async () => {
+  const listing = signedListing();
+  const forged = {...listing, signature: {...listing.signature, value: sign('dacs-listing:v1:', contentHash(listing), privateKeyFromSeed(OTHER_SEED))}};
+  const result = await setup({listing, summary: row(forged), records: {[LOCATOR]: record(forged)}}).get();
+  assert.equal(result.verified, false); assert.equal(result.reason, 'listing_signature_invalid'); assert.equal(result.purchasable, false);
+  assert.equal(decisions(result, 'content_hash'), 'pass'); assert.equal(decisions(result, 'listing_signature'), 'fail');
+  assert.equal(verifyComponent({signedBytes: signedBytes('dacs-listing:v1:', contentHash(listing)), signature: listing.signature}), true);
+  assert.equal(verifyComponent({signedBytes: signedBytes('dacs-listing:v1:', contentHash(listing)), signature: {...listing.signature, algorithm: 'secp256k1'}}), false);
+  assert.equal(verifyComponent({signedBytes: signedBytes('dacs-listing:v1:', contentHash(listing)), signature: {...listing.signature, signer: `did:demos:agent:${'0'.repeat(64)}`}}), false);
+});
+test('revoked: catalog binding plus a seller-signed marker read from chain refuses the listing', async () => {
+  const {listing, marker, binding} = revocationFixture();
+  const summary = row(listing, {status: 'revoked', revocationBinding: binding});
+  const h = setup({listing, summary, records: {[LOCATOR]: record(listing), [MARKER]: {storageAddress: MARKER, owner: addressForClaim(CLAIM), data: JSON.stringify(marker)}}});
+  const result = await h.get();
+  assert.equal(result.verified, false); assert.equal(result.reason, 'listing_revoked'); assert.equal(result.purchasable, false); assert.equal(result.revocation, 'revoked');
+  assert.equal(decisions(result, 'listing_signature'), 'pass'); assert.equal(decisions(result, 'revocation'), 'fail'); assert.deepEqual(h.reads, [LOCATOR, MARKER]);
+  // The connected retained-history route must preserve this verdict beyond the
+  // discovery/display caps, then use chain bytes for the marker and Listing.
+  const history=Array.from({length:199},(_,i)=>row(listing,{listingId:`other-${i}`}));
+  history.push(row(listing,{status:'revoked',revocation:binding}));
+  const retained = connected(listing, history, marker);
+  assert.equal((await retained.get()).reason, 'listing_revoked');
+  assert.deepEqual(retained.reads, [LOCATOR, MARKER]);
+  // A revoked catalog row whose marker cannot be read is indeterminate: still no purchase.
+  const unread = await setup({listing, summary}).get();
+  assert.equal(unread.reason, 'listing_revocation_indeterminate'); assert.equal(unread.purchaseReason, 'directory_unavailable'); assert.equal(unread.verified, false);
+});
+test('complete rail references with different parameters are distinct, including unused advertised rails',async()=>{
+  const acceptedRails=[{railId:'demos-native:DEM',railVersion:1,parameters:{resource:'a'}},{railId:'demos-native:DEM',railVersion:1,parameters:{resource:'b'}}];
+  const result=await setup({listing:signedListing({acceptedRails})}).get();assert.equal(result.verified,true);assert.equal(decisions(result,'rails'),'pass');
+  const foreign=signedListing({acceptedRails:[{railId:'evm:1:usdc',railVersion:1}]});
+  assert.equal(purchaseGate(foreign).reason,'rail_not_dem');
+  const refused=await setup({listing:foreign}).get();
+  assert.deepEqual([refused.verified,refused.reason,refused.purchasable],[false,'listing_rail_rejected',false]);
+});
+test('fixed-DEM pricing gate: verified but not purchasable listings carry a reason code', async () => {
+  const negotiable = signedListing({pricing: {kind: 'negotiable', bandCenter: {amount: '10', currency: 'DEM'}, minPct: 10, maxPct: 10}});
+  const result = await setup({listing: negotiable}).get();
+  assert.equal(result.verified, true); assert.equal(result.purchasable, false); assert.equal(result.purchaseReason, 'pricing_not_fixed'); assert.equal(result.price, undefined);
+  assert.equal(result.listing.pricing.kind, 'negotiable'); assert.equal(result.listing.pricing.amount, undefined);
+  const fixed = signedListing();
+  assert.equal(purchaseGate(fixed).purchasable, true);
+  assert.equal(purchaseGate({...fixed, pricing: {kind: 'fixed', price: {amount: '1', currency: 'USDC'}}}).reason, 'currency_not_dem');
+  for (const amount of ['0', '-1', '1e0', '1.0000000001', 'abc', '', 1, '1'.repeat(40)])
+    assert.equal(purchaseGate({...fixed, pricing: {kind: 'fixed', price: {amount, currency: 'DEM'}}}).reason, 'price_invalid', String(amount));
+  assert.equal(purchaseGate({...fixed, pipeline: [{kind: 'negotiate-fixed-price'}, {kind: 'pay-x402', parameters: {rail: 'demos-native:DEM'}}]}).reason, 'pipeline_not_pay_dem');
+  assert.equal(purchaseGate({...fixed, pipeline: [{kind: 'negotiate-rfq'}, ...fixed.pipeline.slice(1)]}).reason, 'negotiation_not_fixed_price');
+  assert.equal(purchaseGate({...fixed, pricing: {kind: 'fixed', price: {amount: '01.50', currency: 'DEM'}}}).reason, 'price_not_canonical');
+  for (const [amount, purchasable, reason] of [['3', true, undefined], ['3.000000001', false, 'price_exceeds_limit']]) {
+    const listing = signedListing({pricing: {kind: 'fixed', price: {amount, currency: 'DEM'}}});
+    const gate = purchaseGate(listing), read = await setup({listing}).get();
+    assert.deepEqual([gate.purchasable, gate.reason], [purchasable, reason], amount);
+    assert.deepEqual([read.verified, read.purchasable, read.purchaseReason], [true, purchasable, reason], amount);
+  }
+});
 test('verified listing: chain bytes hash to the Directory contentHash, signature and coordinates check, fixed DEM is purchasable', async () => {
   const {get, reads, coordinates} = setup();
   const result = await get({...coordinates, version: 1});
@@ -46,34 +100,6 @@ test('hash mismatch: Directory contentHash differs from the chain copy, or the c
   const tampered = structuredClone(listing); tampered.pricing.price.amount = '0.000000001';
   const swapped = await setup({listing, records: {[LOCATOR]: record(tampered)}}).get();
   assert.equal(swapped.reason, 'listing_hash_mismatch'); assert.equal(swapped.verified, false);
-});
-test('signature invalid: same signed scope, wrong signature or wrong signer', async () => {
-  const listing = signedListing();
-  const forged = {...listing, signature: {...listing.signature, value: sign('dacs-listing:v1:', contentHash(listing), privateKeyFromSeed(OTHER_SEED))}};
-  const result = await setup({listing, summary: row(forged), records: {[LOCATOR]: record(forged)}}).get();
-  assert.equal(result.verified, false); assert.equal(result.reason, 'listing_signature_invalid'); assert.equal(result.purchasable, false);
-  assert.equal(decisions(result, 'content_hash'), 'pass'); assert.equal(decisions(result, 'listing_signature'), 'fail');
-  assert.equal(verifyComponent({signedBytes: signedBytes('dacs-listing:v1:', contentHash(listing)), signature: listing.signature}), true);
-  assert.equal(verifyComponent({signedBytes: signedBytes('dacs-listing:v1:', contentHash(listing)), signature: {...listing.signature, algorithm: 'secp256k1'}}), false);
-  assert.equal(verifyComponent({signedBytes: signedBytes('dacs-listing:v1:', contentHash(listing)), signature: {...listing.signature, signer: `did:demos:agent:${'0'.repeat(64)}`}}), false);
-});
-test('revoked: catalog binding plus a seller-signed marker read from chain refuses the listing', async () => {
-  const {listing, marker, binding} = revocationFixture();
-  const summary = row(listing, {status: 'revoked', revocationBinding: binding});
-  const h = setup({listing, summary, records: {[LOCATOR]: record(listing), [MARKER]: {storageAddress: MARKER, owner: addressForClaim(CLAIM), data: JSON.stringify(marker)}}});
-  const result = await h.get();
-  assert.equal(result.verified, false); assert.equal(result.reason, 'listing_revoked'); assert.equal(result.purchasable, false); assert.equal(result.revocation, 'revoked');
-  assert.equal(decisions(result, 'listing_signature'), 'pass'); assert.equal(decisions(result, 'revocation'), 'fail'); assert.deepEqual(h.reads, [LOCATOR, MARKER]);
-  // The connected retained-history route must preserve this verdict beyond the
-  // discovery/display caps, then use chain bytes for the marker and Listing.
-  const history=Array.from({length:199},(_,i)=>row(listing,{listingId:`other-${i}`}));
-  history.push(row(listing,{status:'revoked',revocation:binding}));
-  const retained = connected(listing, history, marker);
-  assert.equal((await retained.get()).reason, 'listing_revoked');
-  assert.deepEqual(retained.reads, [LOCATOR, MARKER]);
-  // A revoked catalog row whose marker cannot be read is indeterminate: still no purchase.
-  const unread = await setup({listing, summary}).get();
-  assert.equal(unread.reason, 'listing_revocation_indeterminate'); assert.equal(unread.purchaseReason, 'directory_unavailable'); assert.equal(unread.verified, false);
 });
 test('stale or missing catalog observation cannot establish absence of revocation: directory_unavailable for purchase', async () => {
   const listing = signedListing();
@@ -119,21 +145,6 @@ test('coordinates: match signed publisher independently of storage deployer', as
   for (const bad of [{listingId: 'fixture report', version: 1, seller: CLAIM}, {listingId: 'fixture-report', version: '0', seller: CLAIM}, {listingId: 'fixture-report', version: 1, seller: `0x${PUB}`}])
     await assert.rejects(h.get(bad), /invalid_listing_coordinates/);
   assert.equal(h.reads.length, 0);
-});
-test('fixed-DEM pricing gate: verified but not purchasable listings carry a reason code', async () => {
-  const negotiable = signedListing({pricing: {kind: 'negotiable', bandCenter: {amount: '10', currency: 'DEM'}, minPct: 10, maxPct: 10}});
-  const result = await setup({listing: negotiable}).get();
-  assert.equal(result.verified, true); assert.equal(result.purchasable, false); assert.equal(result.purchaseReason, 'pricing_not_fixed'); assert.equal(result.price, undefined);
-  assert.equal(result.listing.pricing.kind, 'negotiable'); assert.equal(result.listing.pricing.amount, undefined);
-  const fixed = signedListing();
-  assert.equal(purchaseGate(fixed).purchasable, true);
-  assert.equal(purchaseGate({...fixed, pricing: {kind: 'fixed', price: {amount: '1', currency: 'USDC'}}}).reason, 'currency_not_dem');
-  for (const amount of ['0', '-1', '1e0', '1.0000000001', 'abc', '', 1, '1'.repeat(40)])
-    assert.equal(purchaseGate({...fixed, pricing: {kind: 'fixed', price: {amount, currency: 'DEM'}}}).reason, 'price_invalid', String(amount));
-  assert.equal(purchaseGate({...fixed, acceptedRails: [{railId: 'evm:1:usdc'}]}).reason, 'rail_not_dem');
-  assert.equal(purchaseGate({...fixed, pipeline: [{kind: 'negotiate-fixed-price'}, {kind: 'pay-x402', parameters: {rail: 'demos-native:DEM'}}]}).reason, 'pipeline_not_pay_dem');
-  assert.equal(purchaseGate({...fixed, pipeline: [{kind: 'negotiate-rfq'}, ...fixed.pipeline.slice(1)]}).reason, 'negotiation_not_fixed_price');
-  assert.equal(purchaseGate({...fixed, pricing: {kind: 'fixed', price: {amount: '01.50', currency: 'DEM'}}}).reason, 'price_not_canonical');
 });
 test('unsupported delivery (attested payload without a local verifier) is refused by the ordered reader', async () => {
   const attested = signedListing({offering: {title: 'Oracle', description: 'd', category: 'data', tags: [], deliverable: {kind: 'attested-payload', payloadFormat: 'application/json', verificationMethod: {kind: 'seller-signature', signer: CLAIM}}},
@@ -200,10 +211,6 @@ test('packed SDK retains rail indeterminacy but gives step-9 seller-control reje
 test('signed canonical Listing boundary 16384 bytes', async () => {
   const listing = listingOfSize(16_384);
   const result=await setup({listing}).get();assert.equal(result.verified,true);
-});
-test('complete rail references with different parameters are distinct, including unused advertised rails',async()=>{
-  const acceptedRails=[{railId:'demos-native:DEM',railVersion:1,parameters:{resource:'a'}},{railId:'demos-native:DEM',railVersion:1,parameters:{resource:'b'}}];
-  const result=await setup({listing:signedListing({acceptedRails})}).get();assert.equal(result.verified,true);assert.equal(decisions(result,'rails'),'pass');
 });
 const unknownVectors = [
   {"name":"unknown-inert-top-level-field-verifies","transform":{"kind":"none"},"expected":"pass"},

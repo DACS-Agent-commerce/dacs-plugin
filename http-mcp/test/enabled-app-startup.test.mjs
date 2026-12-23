@@ -19,7 +19,7 @@ const { createLogger } = await import('../src/util/log.mjs');
 const { prepareSwitchOnOwner } = await import('../src/sdk/switch-on.mjs');
 const { Tp1RecordCopyDrift } = await import('../src/tp1-record-copy.mjs');
 const { createEnabledApp, startupFailure } = await import('../src/sdk/enabled-bin-startup.mjs');
-const { NODE_ORIGIN, TRANSPORT_AUTHORITY, routedFetch, tp1Node } = await import('./helpers/switch-on-world.mjs');
+const { FIXTURE_CHAIN, NODE_ORIGIN, TRANSPORT_AUTHORITY, routedFetch, tp1Node } = await import('./helpers/switch-on-world.mjs');
 
 const ROOT = `${NODE_ORIGIN}/`;
 const logger = createLogger({ level: 'error', sink: () => {} });
@@ -32,9 +32,9 @@ function scratchDir(t) {
 }
 
 /** The real loadConfig result with SDK purchases on over NODE_ORIGIN, in its own data directory. */
-const enabledConfig = (t) => loadConfig({ DACS_PUBLIC_ORIGIN: 'http://127.0.0.1:9', DACS_ALLOW_INSECURE_LOCALHOST: '1', DACS_OAUTH_COOKIE_KEYS: 'k'.repeat(64),
+const enabledConfig = (t, origin = 'http://127.0.0.1:9', env = {}) => loadConfig({ DACS_PUBLIC_ORIGIN: origin, DACS_ALLOW_INSECURE_LOCALHOST: '1', DACS_OAUTH_COOKIE_KEYS: 'k'.repeat(64),
   DACS_DATA_DIR: scratchDir(t), DACS_SDK_PURCHASES: 'on', DACS_INTENT_APPROVAL: 'on', DACS_CHAIN_RPC_URL: NODE_ORIGIN, DACS_CHAIN_NETWORK: 'demos-testnet',
-  DACS_TP1_TRANSPORT_AUTHORITY: TRANSPORT_AUTHORITY }, { recorderNamespace });
+  DACS_TP1_TRANSPORT_AUTHORITY: TRANSPORT_AUTHORITY, ...env }, { recorderNamespace });
 
 /** Wraps `fn` so that `seen` lists the argument object of each call. */
 function counted(fn, seen) {
@@ -115,6 +115,10 @@ test('createEnabledApp hands one checked endpoint, one prepared owner and the sa
 });
 
 test('startup failures print their own line and exit status, and an unknown failure is rethrown', () => {
+  const mismatch = Object.assign(new Error('purchase state schema mismatch: signed_relay_grants differs'), {
+    code: 'purchase_state_schema_mismatch',
+  });
+  assert.equal(startupFailure(mismatch), 'startup error: ' + mismatch.message);
   assert.equal(startupFailure(new ConfigError('DACS_PUBLIC_ORIGIN is required')), 'configuration error: DACS_PUBLIC_ORIGIN is required');
   for (const name of PREFLIGHT_NAMES) {
     assert.equal(startupFailure(new ConfigError(`${name}: why`, name)), `configuration error: ${name}: why`, `${name} as a ConfigError`);
@@ -157,27 +161,50 @@ test('preflight refusals from the app print the bin\'s configuration line, open 
   }
 });
 
-test('createEnabledApp passes no signed relay until its producer exists', async (t) => {
-  const config = enabledConfig(t);
-  const node = tp1Node();
-  const built = [];
-  const { app, close } = await createEnabledApp({ config, recorderNamespace, prepareSwitchOnOwner, createApp: counted(createApp, built), logger, fetchImpl: routedFetch(node) });
-  t.after(() => close());
-  assert.deepEqual(built.map((options) => options.tp1Relay), [null]);
-  const server = app.listen(0, '127.0.0.1');
-  t.after(() => new Promise((resolve) => server.close(resolve)));
-  await new Promise((resolve) => server.once('listening', resolve));
-  const readsAfterStartup = node.reads.length;
-  const origin = `http://127.0.0.1:${server.address().port}`;
-  const signature = 'ab'.repeat(32);
-  const headers = { 'content-type': 'application/json', 'x-dacs-signature': signature };
-  for (const path of [DEVNET_NATIVE_BINDING_PATH, DEVNET_NATIVE_RPC_PATH, '/portal/api/devnet-native-wallet-profile']) {
-    for (const request of [{ phase: 'bind' }, { phase: 'signature' }, { method: 'execute' }]) {
-      const response = await fetch(`${origin}${path}`, { method: 'POST', headers, body: JSON.stringify({ ...request, signature }) });
-      assert.deepEqual([response.status, (await response.json()).error], [404, 'not_found'], `POST ${path} ${request.phase ?? request.method}`);
+test('enabled app keeps its null caller handoff and mounted signed phases refuse', async (t) => {
+  for (const failed of [false, true]) {
+    const config = enabledConfig(t, 'https://127.0.0.1:9443');
+    const node = tp1Node(failed ? { chainIdentity: FIXTURE_CHAIN } : {});
+    const built = [];
+    const { app, close, services } = await createEnabledApp({ config, recorderNamespace, prepareSwitchOnOwner,
+      createApp: counted(createApp, built), logger, fetchImpl: routedFetch(node) });
+    t.after(close);
+    assert.deepEqual(built.map(options => options.tp1Relay), [null]);
+    assert.equal(services.switchOn.startupResult.ok, !failed);
+    const server = app.listen(0, '127.0.0.1');
+    t.after(() => new Promise(resolve => server.close(resolve)));
+    await new Promise(resolve => server.once('listening', resolve));
+    const baseline = node.reads.length;
+    const origin = `http://127.0.0.1:${server.address().port}`;
+    const headers = { 'content-type': 'application/json', origin: config.publicOrigin };
+    const post = (path, body) => fetch(origin + path, { method: 'POST', headers, body: JSON.stringify(body) });
+    for (const phase of ['bind', 'signature', 'execute']) {
+      const result = phase === 'execute' ? await post(DEVNET_NATIVE_RPC_PATH, { method: phase }) : await post(DEVNET_NATIVE_BINDING_PATH, { phase });
+      assert.deepEqual([result.status, (await result.json()).error], [403, 'relay_access_denied']);
     }
+    if (!failed) {
+      const profile = await post('/portal/api/devnet-native-wallet-profile', {});
+      assert.equal(profile.status, 200);
+      assert.deepEqual(await profile.json(), services.switchOn.routeInputs.portal.nativeProfile);
+      const probe = await fetch(origin + DEVNET_NATIVE_RPC_PATH);
+      assert.equal(probe.status, 200);
+      assert.deepEqual(await probe.json(), { result: 200, response: { relay: 'dacs-native-only', profile: 'devnet-native' } });
+    }
+    assert.equal(node.reads.length, baseline);
   }
-  const probe = await fetch(`${origin}${DEVNET_NATIVE_RPC_PATH}`);
-  assert.deepEqual([probe.status, (await probe.json()).error], [404, 'not_found'], `GET ${DEVNET_NATIVE_RPC_PATH}`);
-  assert.equal(node.reads.length, readsAfterStartup, 'nothing reached the node after startup');
+});
+
+test('the enabled app answers the embedded wallet profile, which the portal page must read before it opens a wallet', async (t) => {
+  for (const [writes, held] of [['off', undefined], ['testnet-held', 'held']]) {
+    const config = enabledConfig(t, 'https://127.0.0.1:9443', { DACS_EMBEDDED_WALLET_WRITES: writes });
+    const { app, close } = await createEnabledApp({ config, recorderNamespace, prepareSwitchOnOwner, createApp, logger, fetchImpl: routedFetch(tp1Node()) });
+    t.after(close);
+    const server = app.listen(0, '127.0.0.1');
+    t.after(() => new Promise(resolve => server.close(resolve)));
+    await new Promise(resolve => server.once('listening', resolve));
+    const answer = await fetch(`http://127.0.0.1:${server.address().port}/portal/api/embedded-wallet/profile`, { method: 'POST' });
+    assert.equal(answer.status, 200, writes);
+    const profile = await answer.json();
+    assert.deepEqual([profile.writes, profile.testnet?.profile], ['off', held], writes);
+  }
 });

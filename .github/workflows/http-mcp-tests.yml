@@ -9,7 +9,7 @@ on:
       - 'package.json'
       - 'package-lock.json'
   push:
-    branches: [main]
+    branches: [main, phase0-completion]
     paths:
       - 'http-mcp/**'
       - '.github/workflows/http-mcp-tests.yml'
@@ -21,8 +21,9 @@ permissions:
   contents: read
 
 concurrency:
-  # A new push to a pull request cancels its running test. Each push to main gets
-  # its own group, so a later push neither cancels nor replaces a pending run.
+  # A new push to a pull request cancels its running test. Each push to main or
+  # phase0-completion gets its own group, so a later push neither cancels nor
+  # replaces a pending run.
   group: ${{ github.workflow }}-${{ github.event_name == 'push' && github.sha || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
@@ -64,13 +65,17 @@ jobs:
           mkdir -p "$sdk_source" "$archive_dir"
           git -C "$sdk_source" init -q
           # Full history: the ancestry check below cannot be answered by a shallow clone.
-          git -C "$sdk_source" fetch https://github.com/DACS-Agent-commerce/dacs-sdk.git dff89d048691b2c4f0f6906210aed751cd167cf9
+          git -C "$sdk_source" fetch https://github.com/DACS-Agent-commerce/dacs-sdk.git 59dcff3a20fa2846f8ec4ee961910b01509106df
           git -C "$sdk_source" checkout -q --detach FETCH_HEAD
-          test "$(git -C "$sdk_source" rev-parse HEAD)" = "dff89d048691b2c4f0f6906210aed751cd167cf9"
+          test "$(git -C "$sdk_source" rev-parse HEAD)" = "59dcff3a20fa2846f8ec4ee961910b01509106df"
           # The lockfile names the same SDK source commit as this checkout.
           test "$(node -p "require('./package-lock.json').dacsSdkSourceCommit")" = "$(git -C "$sdk_source" rev-parse HEAD)"
           # The pinned source carries the held transport facade's relay authorization option.
           git -C "$sdk_source" merge-base --is-ancestor e8be7beeebb2796c31b0314c83cbc4b26550a78b HEAD
+          git -C "$sdk_source" merge-base --is-ancestor bac497604b30ab88a35a8baa93498f649c88b80f HEAD
+          git -C "$sdk_source" merge-base --is-ancestor 5bb2bf7b334d58a1ed35f9235d7f1b61d8fe7f47 HEAD
+          git -C "$sdk_source" merge-base --is-ancestor 2d8240e67a3b596630484d76b306622d77058fc0 HEAD
+          git -C "$sdk_source" merge-base --is-ancestor e9054c2d497ecc050bf88f177e997f0df5d9f8cf HEAD
           # No dependency install scripts run before the archives are checked against the lock.
           (cd "$sdk_source" && npm ci --ignore-scripts --no-audit --no-fund)
           (
@@ -82,9 +87,19 @@ jobs:
             cd ../dacs-node
             npm pack --json --pack-destination "$archive_dir" > /dev/null
           )
-          # The plugin pins demosdk 4.0.23; the wallet-build root, also checked by --prepare http-mcp, pins 4.0.20.
-          npm pack @kynesyslabs/demosdk@4.0.23 --silent --pack-destination "$archive_dir" > /dev/null
-          npm pack @kynesyslabs/demosdk@4.0.20 --silent --pack-destination "$archive_dir" > /dev/null
+          # Both roots verify the same demosdk archive.
+          npm pack @kynesyslabs/demosdk@4.0.34 --silent --pack-destination "$archive_dir" > /dev/null
+      # The pinned SDK's own relay authorization tests. They run after packing, so they
+      # cannot change the archives and can use the build that packing leaves behind.
+      - name: Run the pinned SDK relay authorization tests
+        run: |
+          sdk_source="$RUNNER_TEMP/http-mcp-sdk-source"
+          test "$(node -p "require('./package-lock.json').dacsSdkSourceCommit")" = "$(git -C "$sdk_source" rev-parse HEAD)"
+          report="$RUNNER_TEMP/relay-authorization.tap"
+          (cd "$sdk_source/packages/dacs-client" && node --test --test-concurrency=1 test/relay-authorization.test.mjs) | tee "$report"
+          grep -qx '# tests 7' "$report"
+          grep -qx '# pass 7' "$report"
+          grep -qx '# fail 0' "$report"
       # The candidate gate hashes the source archives and the published wallet SDK
       # against their lockfile pins before any package is placed in the npm cache.
       - name: Validate the SDK input before the http-mcp install

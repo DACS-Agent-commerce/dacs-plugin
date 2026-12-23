@@ -6,7 +6,7 @@ import { ed25519Verify, publicKeyFromRaw, signedBytes } from '@kynesyslabs/dacs/
 import {parseDemosAgentClaimReference, identityBundleHash} from '@kynesyslabs/dacs/identity';
 import { isListing } from '@kynesyslabs/dacs/artifacts';
 import { validateListingArtifact, isVerifiedListingAdmission } from '@kynesyslabs/dacs';
-import {protocolSupport, MAX_PRICE_OS} from './protocol.mjs';
+import {protocolSupport, MAX_PRICE_OS} from './protocol-contract.mjs';
 import { CLAIM, EVIDENCE_SIMULATED, LISTING_ID, normalizeVersion, canonicalClaim, sameClaim } from './directory.mjs';
 import { catalogSurfaces, contractRefusal, directoryCauseOf, isListingAnchorKind } from './listing-evidence.mjs';
 

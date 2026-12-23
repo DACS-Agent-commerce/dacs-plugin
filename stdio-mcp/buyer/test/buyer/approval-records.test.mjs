@@ -1474,3 +1474,57 @@ test('the first close revision is stored once and never changes', async t => {
     await h.refuses(() => h.journal.update(assert.fail), invalid);
   }
 });
+
+const entryWrites = {'anchor-create': 'agreementAnchor', payment: 'payment'};
+const purchaseEntry = (writes = {}) => ({
+  termsHash: 'a'.repeat(64), state: 'started', reservation: purchaseId, payee, amountOs: priceOs, feeCeilingOs,
+  agreementAnchor: 'approved', payment: 'approved', ...writes,
+});
+const issueSlot = (doc, slot) => { Object.assign(doc, markIssued(sections(doc), {purchaseId, slot})); };
+const issueEntry = (doc, write) => { doc.entries[purchaseId][write] = 'issued'; doc.active = purchaseId; };
+
+/** A journal that holds one approved paid request and its approved purchase entry under the same ID. */
+async function approvedPurchase(t, kind) {
+  const h = await journalCase(t), {approval, slot} = paidCase(kind);
+  await h.update(bind(approval));
+  await h.update(insert(paidCase(kind)));
+  await h.journal.update(doc => { doc.entries[purchaseId] = purchaseEntry(); });
+  const save = mutator => h.lock(owner => h.journal.updateUnderOwner(owner, mutator));
+  return {h, slot, write: entryWrites[kind], save};
+}
+
+test('one save marks the approved payment and its purchase entry as issued under the same SDK purchase ID', async t => {
+  for (const kind of paidKinds) {
+    const {h, slot, write, save} = await approvedPurchase(t, kind);
+    const {writes} = h.fault, {revision} = h.disk();
+    await save(doc => { issueSlot(doc, slot); issueEntry(doc, write); });
+    assert.equal(h.fault.writes, writes + 1);
+    const saved = await h.reopen();
+    assert.equal(saved.revision, revision + 1);
+    assert.equal(slotOf(saved, slot).writeState, 'issued');
+    assert.deepEqual(saved.entries, {[purchaseId]: purchaseEntry({[write]: 'issued'})});
+    assert.equal(saved.active, purchaseId);
+    await h.raw(doc => { doc.entries[purchaseId][write] = 'done'; }, refusal('purchase_journal_active_holder_invalid'));
+  }
+});
+
+test('a stop during that save leaves both marks out, and an unclear end of it shows both or none after a reopen', async t => {
+  for (const kind of paidKinds) for (const point of ['between the marks', 'write', 'file', 'rename', 'directory']) {
+    const {h, slot, write, save} = await approvedPurchase(t, kind);
+    const before = h.bytes(), unclear = point === 'directory';
+    h.fault.point = point;
+    await assert.rejects(save(doc => {
+      issueSlot(doc, slot);
+      if (point === 'between the marks') throw h.failure;
+      issueEntry(doc, write);
+    }), unclear ? {...uncertain, cause: h.failure} : h.failure);
+    if (!unclear) assert.equal(h.bytes(), before);
+    const state = unclear ? 'issued' : 'approved';
+    for (const open of [() => h.journal.open(), h.reopen]) {
+      const saved = await open();
+      assert.equal(slotOf(saved, slot).writeState, state, point);
+      assert.deepEqual(saved.entries, {[purchaseId]: purchaseEntry({[write]: state})}, point);
+      assert.equal(saved.active, unclear ? purchaseId : null, point);
+    }
+  }
+});

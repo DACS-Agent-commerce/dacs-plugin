@@ -67,6 +67,8 @@ test('the pinned client exposes the stop, fee ceiling and evidence recorder purc
   assert.match(client.PAID_WRITE_FEE_CEILING_OS, POSITIVE_OS);
   const ceiling = { feeCeilingOs: client.PAID_WRITE_FEE_CEILING_OS, chain: feeReader };
 
+  assert.equal(constructionCode(client.createProtocolPurchases, { ...ceiling, stopped: syncStop, store: client.createSqlitePurchaseStore(),
+    dacsProtocol: { sellerEndpoint: () => 'https://seller.example.invalid/' } }), 'sellerEndpoint is no longer accepted');
   for (const factory of [client.createPurchaseService, client.createProtocolPurchases]) {
     assert.equal(typeof factory, 'function');
     // The construction refusals, in their order: stop, then passive-only, then the fee ceiling and its reader.
@@ -128,8 +130,11 @@ test('the pinned client exposes the wallet-free node RPC endpoint check', async 
 test('the pinned client\'s held transport facade takes the relay authorization option', async () => {
   const nodeWallet = await import('@kynesyslabs/dacs-client/node-wallet');
   assert.equal(typeof nodeWallet.createHeldTransportFacade, 'function');
-  const body = installedText('wallet/held-transport-facade.mjs');
-  assert.match(body, /export function createHeldTransportFacade/);
+  const source = installedText('wallet/held-transport-facade.mjs');
+  const start = source.indexOf('export function createHeldTransportFacade');
+  assert.ok(start >= 0);
+  const end = source.indexOf('export ', start + 1);
+  const body = source.slice(start, end < 0 ? undefined : end);
   assert.match(body, /rpc\(body, headers, relayOptions\)/);
   assert.match(body, /relay_authorization_nested/);
   const { relayPassContext } = await import(installedFile('wallet/pass-context.mjs'));
@@ -326,4 +331,10 @@ test('the admitted pin keeps the paid path unmounted with the shipped switch off
     assert.equal(reply.status, 404);
   }
   assert.deepEqual(calls, []);
+});
+
+test('the installed client package exports the keyless signed relay transport from its root and its wallet subpath', async () => {
+  assert.equal(typeof client.createKeylessSignedRelayTransport, 'function');
+  const nodeWallet = await import('@kynesyslabs/dacs-client/node-wallet');
+  assert.equal(client.createKeylessSignedRelayTransport, nodeWallet.createKeylessSignedRelayTransport);
 });

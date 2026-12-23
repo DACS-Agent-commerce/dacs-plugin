@@ -96,11 +96,11 @@ test('after a successful startup binding, the wallet report answers 409 purchase
   const report = await postJson(h, `/portal/api/purchase/${own.id}/report`, { token: own.token, txHash: TX_HASH });
   check(0);
   assert.deepEqual([report.status, report.body.error, report.body.details?.reason, report.body.cause], [409, 'purchase_path_held', undefined, undefined]);
-  assert.equal(node.reads.length, 1);
+  assert.deepEqual(node.reads, Array(2).fill('getBlockByNumber'));
   assert.equal(databaseRows(h.app.db), rows);
   const unproven = await postJson(h, `/portal/api/purchase/${crossed.id}/report`, { token: crossed.token, txHash: TX_HASH });
   check(0);
   assert.deepEqual([unproven.status, unproven.body.error, unproven.body.cause], [404, 'not_found', undefined]);
-  assert.equal(node.reads.length, 1);
+  assert.deepEqual(node.reads, Array(2).fill('getBlockByNumber'));
   assert.equal(databaseRows(h.app.db), rows);
 });

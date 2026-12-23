@@ -10,8 +10,8 @@ because a module it imports is not carried fails, unless the baseline holds a
 description below is of the source repository's CI; the counts of baseline
 entries and runs it once gave are removed because they do not hold here.
 
-The `http-mcp tests` GitHub Actions workflow runs on every pull request and push
-to `main` that changes `http-mcp/**`, the workflow itself, `scripts/ci/**` or the
+The `http-mcp tests` GitHub Actions workflow runs on every pull request, and every
+push to `main` or `phase0-completion`, that changes `http-mcp/**`, the workflow itself, `scripts/ci/**` or the
 root `package.json` and `package-lock.json` (the shared validation tool and its
 inputs). It runs on the
 `ubuntu-24.04` host, with tests inside the digest-pinned Playwright 1.56.1 Noble
@@ -308,8 +308,8 @@ wrote to stderr or any line it wrote to stdout all stay failures. When the file
 loads again its entry fails the run as a known failure that now passes, and is
 removed.
 
-`test/known-failures.json` holds 240 entries: 182 carry-over entries, the
-seller-disposition payment-path case and 57 other `main-defect` entries.
+`test/known-failures.json` holds 225 entries: 181 carry-over entries, the
+seller-disposition payment-path case and 43 other `main-defect` entries.
 
 - The seller-disposition case was recorded in the source repository as
   observing 7 CREATEs instead of 5. That entry does not describe this
@@ -353,15 +353,20 @@ needs one pass. No other outcome for that title is allowed in either case.
 The switch-on tests (`test/switch-on-*.test.mjs`, `test/composition-sdk.test.mjs`,
 `test/composition-sessions.test.mjs`) call `createApp` directly with SDK
 purchases on, because they need a scripted node and a hand-built config. The
-node is a double on an `.invalid` origin. The pinned client holds every purchase
-action, so they check the startup binding, the refusals, the buyer sessions and
-the wiring, never an admitted purchase. The pinned client supplies the
+node is a double on an `.invalid` origin. The pinned client admits a verified
+`testnet-tp1` binding and rechecks authority on each action. Purchases default
+to off. With the switch on, a new approval still requires the passive evidence
+reader. The tests check that its absence stops preparation before a purchase
+is stored. The host also holds the paid path (`src/sdk/purchase-hold.mjs`);
+tests that look behind the hold lift it for their own process. The pinned
+client supplies the
 evidence-recorder subpath; the recorder lookup rows that need a missing or
 broken subpath use a stand-in namespace or a module hook.
 `test/sdk-purchases-bin.test.mjs` runs the installed server bin with the switch
 on over a scripted node on real HTTPS at `127.0.0.2`, trusted through
-`NODE_EXTRA_CA_CERTS`. Tests that need an admitted purchase are listed under
-"Failing tests not covered by the baseline" until a pin admits one.
+`NODE_EXTRA_CA_CERTS`. The Agreement CREATE tests exercise the installed wallet
+bridge separately. A verified receipt alone cannot release a native payment
+that the transport never issued.
 
 ### Tests owned by the P303 cards
 

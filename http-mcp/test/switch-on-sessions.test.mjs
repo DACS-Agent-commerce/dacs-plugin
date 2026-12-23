@@ -9,7 +9,10 @@ import './helpers/lift-purchase-hold.mjs';
 // These cases look behind the purchase hold; purchase-hold.test.mjs covers the hold itself.
 const { linkedUser, tool } = await import('./helpers/flows.mjs');
 const { databaseRows } = await import('./helpers/database-rows.mjs');
-const { FIXTURE_CHAIN, NODE_ORIGIN, accountOf, capturedClient, openClientService, postJson, prepareArgs, seedHandoffPurchase, switchOnHarness, tp1Node } = await import('./helpers/switch-on-world.mjs');
+const { FIXTURE_CHAIN, NODE_ORIGIN, accountOf, capturedClient, openClientService, outsideRecovery, postJson, prepareArgs, recoveryRow, recoveryWorld,
+  seedHandoffPurchase, signingPurchase, switchOnHarness, tp1Node } = await import('./helpers/switch-on-world.mjs');
+const { createStartIntents } = await import('../src/portal/start-intent.mjs');
+const { OFFLINE_PROFILE, DEVNET_SOURCE } = await import('../public/portal-intent/intent.mjs');
 
 const clientRefusal = code => error => error.code === code && error.cause === undefined;
 const sessionRefusals = {
@@ -50,7 +53,7 @@ test('a portal purchase action whose stored handoff expiry has passed, is missin
   const open = seedHandoffPurchase(h, { accountId, wallet: user.wallet.address, key: 'open' });
   const check = observe();
   await assert.rejects(h.app.services.purchases.prepareHandoff({ operationId: open.id, token: open.token }), clientRefusal('agreement_payment_held'), 'an open handoff reaches the client');
-  check(2);
+  check(2, open.id);
   assert.equal(node.reads.length - reads, 2);
 });
 
@@ -78,7 +81,7 @@ test("account A's purchase naming B's linked wallet is refused not_found on the 
   const check = observe();
   await assert.rejects(h.app.services.purchases.prepare(prepareArgs(h, b, 'b-1')), clientRefusal('dacs_protocol_unavailable'), 'B\'s session is bound');
   check(2);
-  assert.equal(node.reads.length, 3);
+  assert.deepEqual(node.reads, Array(4).fill('getBlockByNumber'));
   const crossed = seedHandoffPurchase(h, { accountId: accountOf(h, a), wallet: b.wallet.address, key: 'crossed' });
   const reads = node.reads.length;
   const rows = databaseRows(h.app.db);
@@ -117,12 +120,12 @@ test("the purchase facade routes every member by startup state and buyer session
   check(0);
   await assert.rejects(purchases.prepare(prepareArgs(h, user)), clientRefusal('dacs_protocol_unavailable'), 'proven session: prepare');
   check(2);
-  assert.equal(node.reads.length, 3);
+  assert.deepEqual(node.reads, Array(4).fill('getBlockByNumber'));
   for (const name of ACTIONS) {
     await assert.rejects(purchases[name]({ operationId: unproven.id, token: unproven.token }), clientRefusal('not_found'), `no proven session: ${name}`);
     check(0);
     await assert.rejects(purchases[name]({ operationId: proven.id, token: proven.token }), clientRefusal(sessionRefusals[name]), `proven session: ${name}`);
-    check(1);
+    check(1, name === ACTIONS[0] ? proven.id : undefined);
   }
 
   h.app.db.prepare('DELETE FROM wallets WHERE address = ?').run(user.wallet.address);
@@ -140,11 +143,11 @@ test("after buyer session A ends by unlinking its wallet, A's next action refuse
   const purchaseOfA = seedHandoffPurchase(h, { accountId: accountOf(h, a), wallet: a.wallet.address, key: 'a' });
   const check = observe();
   await assert.rejects(h.app.services.purchases.prepareHandoff({ operationId: purchaseOfA.id, token: purchaseOfA.token }), clientRefusal('agreement_payment_held'), 'A\'s session is bound');
-  check(2);
-  assert.equal(node.reads.length, 3);
+  check(2, purchaseOfA.id);
+  assert.deepEqual(node.reads, Array(4).fill('getBlockByNumber'));
   await assert.rejects(h.app.services.purchases.prepare(prepareArgs(h, b, 'b-1')), clientRefusal('dacs_protocol_unavailable'), 'B\'s session is bound');
   check(2);
-  assert.equal(node.reads.length, 5);
+  assert.deepEqual(node.reads, Array(6).fill('getBlockByNumber'));
   h.app.db.prepare('DELETE FROM wallets WHERE address = ?').run(a.wallet.address);
   const remaining = observe();
   const reads = node.reads.length;
@@ -162,27 +165,124 @@ test("after buyer session A ends by unlinking its wallet, A's next action refuse
   assert.equal(databaseRows(h.app.db), rows);
 });
 
-test('a restart after a buyer session bound and before any effect sends and writes nothing on its own, and the reopened app binds a session again only on the next action', async (t) => {
+test('a restart after a buyer session bound and before any effect holds the purchase before another session can bind', async (t) => {
   const origins = [];
   const { h, node, observe } = await switchOnHarness(t, { origins });
   const user = await linkedUser(h);
   const purchase = seedHandoffPurchase(h, { accountId: accountOf(h, user), wallet: user.wallet.address });
   const check = observe();
   await assert.rejects(h.app.services.purchases.prepareHandoff({ operationId: purchase.id, token: purchase.token }), clientRefusal('agreement_payment_held'));
-  check(2);
-  assert.equal(node.reads.length, 3);
-  const rows = databaseRows(h.app.db);
+  check(2, purchase.id);
+  assert.deepEqual(node.reads, Array(4).fill('getBlockByNumber'));
+  const rows = outsideRecovery(h), saved = recoveryRow(h, purchase.id);
   await h.restart();
   const reopened = observe();
   const reads = node.reads.length;
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(node.reads.length, reads, 'the restarted app bound no session on its own');
-  assert.equal(databaseRows(h.app.db), rows, 'nothing was written on its own');
+  assert.deepEqual(outsideRecovery(h), rows);
+  const row = recoveryRow(h, purchase.id);
+  assert.deepEqual([row.state, row.revision], ['recovered', saved.revision + 2]);
   assert.deepEqual(origins.filter((origin) => ![NODE_ORIGIN, h.chain.url, h.directory.url].includes(origin)), [], 'no seller request');
-  await assert.rejects(h.app.services.purchases.prepareHandoff({ operationId: purchase.id, token: purchase.token }), clientRefusal('agreement_payment_held'));
-  reopened(2);
-  assert.equal(node.reads.length - reads, 2, 'the next action bound a new session and checked authority');
-  assert.equal(databaseRows(h.app.db), rows);
+  await assert.rejects(h.app.services.purchases.prepareHandoff({ operationId: purchase.id, token: purchase.token }), { code: 'recovery_held' });
+  reopened(0);
+  assert.equal(node.reads.length, reads);
+  assert.deepEqual(outsideRecovery(h), rows);
+});
+
+test("a restart in the middle of a purchase recovers by readback only: the saved row is joined, the purchase stays read-back-only and nothing is signed or sent", async t => {
+  const { createLaneView, walletLane } = await import('../src/portal/agreement-create-lane.mjs');
+  const world = await recoveryWorld(t), { h, entries, effects, node, accountId, wallet } = world;
+  const { args, send } = await signingPurchase(world), { operationId } = args;
+  const before = effects();
+  await h.app.services.purchases.prepareHandoff(args).catch(() => {});
+  assert.equal(entries.length, 1);
+  const saved = entries[0].row;
+  assert.ok(saved, 'the reservation must exist before Agreement delivery');
+  const { accounts, switchOn, clientJournal } = h.app.services;
+  assert.deepEqual([saved.operation_id, saved.account_id, saved.wallet, saved.binding_generation, saved.startup_binding_digest],
+    [operationId, accountId, wallet, accounts.walletLinkGeneration(wallet), switchOn.currentBindingDigest()]);
+  assert.deepEqual([saved.state, saved.revision], ['active', 1]);
+  assert.ok(saved.start_id && saved.delivery_id);
+  assert.equal((await send()).error.code, 'outcome_unknown');
+  const [delivery] = h.app.db.prepare('SELECT * FROM agreement_create_deliveries').all();
+  assert.deepEqual([delivery.delivery_id, delivery.state], [saved.delivery_id, 'issued']);
+  const request = JSON.parse(Buffer.from(delivery.request_bytes).toString());
+  const lane = walletLane({ network: request.network, chainIdentity: request.transaction.content.chainIdentity, address: wallet });
+  const view = createLaneView({ journal: clientJournal });
+  await view.put(lane, { stage: 'broadcast-started' });
+  const value = await view.get(lane), records = outsideRecovery(h), reads = node.reads.length;
+  assert.equal(value.stage, 'broadcast-started');
+  const count = table => records.find(([name]) => name === table)[1].length;
+  assert.deepEqual(effects(), before);
+  await h.restart();
+  const logs = h.logs.map(line => JSON.parse(line)).filter(e => e.event === 'purchase_recovery_readback' && e.operationId === operationId);
+  assert.equal(logs.length, 1);
+  const { outcome } = logs[0];
+  assert.deepEqual([outcome.delivery, outcome.laneStage, outcome.finished, outcome.operationEvents, outcome.deliveryEvents],
+    ['issued', 'broadcast-started', false, count('operation_events'), count('agreement_create_events')]);
+  assert.deepEqual(h.app.services.switchOn.delivery.effectAuthority(operationId), { ok: false, reason: 'recovery_held' });
+  const recovered = recoveryRow(h, operationId);
+  assert.deepEqual({ ...recovered }, { ...saved, revision: 3, state: 'recovered', updated_at: recovered.updated_at });
+  assert.deepEqual(node.reads.slice(reads), ['getBlockByNumber', 'getBlockByNumber']);
+  const check = async () => {
+    assert.deepEqual(outsideRecovery(h), records);
+    assert.deepEqual(await createLaneView({ journal: h.app.services.clientJournal }).get(lane), value);
+    assert.deepEqual(effects(), before);
+    assert.equal(entries.length, 1);
+  };
+  await check();
+  await assert.rejects(h.app.services.purchases.prepareHandoff(args), { code: 'recovery_held', details: { cause: 'recovery_readback_only' } });
+  await check();
+});
+
+function startRegistry() {
+  const address = 'buyer';
+  const terms = { buyer: { wallet: address }, domain: { mode: 'public-chain-read' },
+    protocol: { profile: OFFLINE_PROFILE, jobId: '0'.repeat(26), transportBinding: { source: DEVNET_SOURCE } } };
+  const operation = id => ({ id, accountId: 'buyer', terms, termsHash: 'terms', expiresAt: new Date(10000).toISOString(),
+    state: { protocol: { listing: {}, identity: { bundle: {} } } } });
+  const purchases = { portalOperation: operation, agreementIdentity: async ({ operationId }) => ({ operation: operation(operationId) }) };
+  const records = createStartIntents({ purchases, accounts: { walletOwner: () => 'buyer' }, chain: { getAddressNonce: async () => 0 },
+    maxRecords: 2, reservedStartId: id => 'reserved-' + id, now: () => 1 });
+  const routes = new Map();
+  records.mount({ post: (path, _json, action) => routes.set(path.split('/').at(-1), action) },
+    { api: x => x, json: null, purchaseView: (_op, extra) => extra, address: x => x });
+  const start = async id => (await routes.get('start')({ params: { id }, body: { address, token: 'token' } })).start.intent.id;
+  return { records, start };
+}
+
+test("the first Start of a purchase takes the reserved id once and a later Start gets its own id, so the replaced Start stays unknown", async () => {
+  const { records, start } = startRegistry();
+  assert.equal(await start('A'), 'reserved-A');
+  assert.notEqual(await start('A'), 'reserved-A');
+  assert.throws(() => records.admit('A', 'token', 'reserved-A'), { code: 'intent_refused' });
+});
+
+test("a purchase's later Start still gets its own id after other purchases' Starts pushed it out of the registry's size limit, so its replaced first Start stays unknown", async () => {
+  const { records, start } = startRegistry();
+  assert.equal(await start('A'), 'reserved-A');
+  assert.equal(await start('D'), 'reserved-D');
+  const second = await start('A');
+  assert.notEqual(second, 'reserved-A');
+  const replaced = () => records.admit('A', 'token', 'reserved-A');
+  assert.throws(replaced, { code: 'intent_refused' });
+  await start('B');
+  await start('C');
+  assert.equal(records.current('A'), null);
+  const third = await start('A');
+  assert.notEqual(third, second);
+  assert.notEqual(third, 'reserved-A');
+  assert.throws(replaced, { code: 'intent_refused' });
+});
+
+test("a failed Start consumes the reserved id before the record is built", () => {
+  const address = 'buyer', operation = { id: 'purchase', state: { protocol: {} }, expiresAt: new Date(5000).toISOString() };
+  let offers = 0;
+  const registry = createStartIntents({ reservedStartId: () => { offers++; return 'reserved'; } });
+  assert.throws(() => registry.issue({ ...operation, state: null }, address), TypeError);
+  assert.notEqual(registry.issue(operation, address).id, 'reserved');
+  assert.equal(offers, 1);
 });
 
 // Without a wallet context the client refuses an Agreement purchase before it counts the unpaid ones, so the limit is

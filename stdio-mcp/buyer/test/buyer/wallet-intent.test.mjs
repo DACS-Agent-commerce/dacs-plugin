@@ -1,9 +1,17 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
+import {mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
 import {canonicalize, contentHash, sha256Hex} from '@kynesyslabs/dacs/canonical';
-import {buildStorageProgramCreatePayload, storageFeeOs} from '../../../dist/storage_tx.js';
-import {makeIntent} from './wallet-worker.mjs';
+import {osToDem} from '../../dist/amount.js';
+import {SpendLedger} from '../../dist/spend.js';
+import {buildStorageProgramCreatePayload, storageFeeOs} from '../../dist/storage_tx.js';
+import {createPurchaseJournal} from '../../src/journal.mjs';
+import {MAX_PRICE_OS} from '../../src/protocol-contract.mjs';
+import {createReservationLane} from '../../src/reservation-lane.mjs';
+import {DEM, makeIntent} from './wallet-worker.mjs';
 
 import {captureIntent, transportFor} from '../../src/wallet.mjs';
 
@@ -97,4 +105,24 @@ test('captureIntent accepts the unchanged approved anchor and refuses each chang
     const payload = {...structuredClone(anchor.payload), [field]: otherEnd(anchor.payload[field])};
     assert.throws(() => check({payload, createPayloadHash: contentHash(payload)}), refused, field);
   }
+});
+
+test('a price one OS above the maximum is refused and nothing is reserved', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'price-limit-'));
+  t.after(() => rmSync(dir, {recursive: true, force: true}));
+  const keystorePath = join(dir, 'wallet'), cap = 100n * DEM, clock = () => new Date('2028-02-28');
+  writeFileSync(keystorePath, 'fixture');
+  const journal = createPurchaseJournal({keystorePath}), ledger = new SpendLedger(dir, cap, clock);
+  const lane = createReservationLane({ledger, journal, clock});
+  await journal.open();
+  const buy = priceOs => journal.withLock(async owner => {
+    const price = {kind: 'fixed', currency: 'DEM', amount: osToDem(priceOs)};
+    const intent = makeIntent({price, listingId: 'listing', version: 1, payee: '0x' + 'a'.repeat(64), expiresAt: 123456});
+    const {amountOs, storageOs} = captureIntent(intent, transportFor(preview()));
+    return lane.reserveForPurchase(owner, {purchaseId: 'purchase', priceOs: amountOs, storageReserveOs: storageOs});
+  });
+  await assert.rejects(buy(MAX_PRICE_OS + 1n), {message: 'purchase_authority_refused'});
+  assert.equal(ledger.remainingToday(), cap);
+  assert.deepEqual(JSON.parse(readFileSync(keystorePath + '.purchases.json', 'utf8')).reservations ?? [], []);
+  assert.equal((await buy(MAX_PRICE_OS)).payment.parts.priceOs, MAX_PRICE_OS);
 });

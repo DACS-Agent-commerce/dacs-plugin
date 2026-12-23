@@ -9,7 +9,7 @@ import {planStart, summarizeIntent, termsHashFor, verifyStartReceipt} from '../.
 
 import {makeIntent} from './wallet-worker.mjs';
 import {captureIntent} from '../../src/wallet.mjs';
-import {buildStorageProgramCreatePayload, storageFeeOs} from '../../../dist/storage_tx.js';
+import {buildStorageProgramCreatePayload, storageFeeOs} from '../../dist/storage_tx.js';
 
 const now = 1_750_000_000_000;
 const offer = fixtureOffer(now);
