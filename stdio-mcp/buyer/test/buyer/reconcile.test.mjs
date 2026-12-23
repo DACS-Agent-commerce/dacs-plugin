@@ -660,6 +660,21 @@ test('any other refusal of a settlement still ends the run', async t => {
   }
 });
 
+test('a run for one purchase finishes a revocation that stopped before its done mark', async t => {
+  const w = await world(t), id = await w.buy('one');
+  await w.run();
+  await w.bind(id, 'payment');
+  assert.equal((await w.service.cancel({accountId: w.accountId, operationId: id})).cancelled, true);
+  const {settle} = w.ledger, states = () => w.intents(id).map(row => row.state);
+  w.ledger.settle = (...args) => { settle.apply(w.ledger, args); throw Object.assign(Error('stopped'), {code: 'stopped'}); };
+  await w.run({purchaseId: id});
+  assert.deepEqual([w.gate(id), w.charged(id, 'payment'), states()], [UNMATCHED, 0n, ['open']]);
+  w.ledger.settle = settle;
+  const [ledger] = w.bytes();
+  assert.equal(await w.run({purchaseId: id}), undefined);
+  assert.deepEqual([states(), w.gate(id), w.record(id, 'payment').settlements.length, w.bytes()[0]], [['done'], 'open', 1, ledger]);
+});
+
 test('a run without a purchase is refused once serving has begun', async t => {
   const w = await world(t), id = await w.buy('one');
   const wrong = [undefined, null, {}, {purchaseId: undefined}, {purchaseId: 'one'}, {purchaseId: id, all: true}, id, [id]];
