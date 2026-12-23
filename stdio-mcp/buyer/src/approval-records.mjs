@@ -600,7 +600,7 @@ function largestIntent(kind) {
 const LARGEST = freeze({
   binding: mapValues({1: 1, 2: 2}, n => memberBytes(n, {version: 1, closed: false, binding: escaped(NEW_TEXT_BYTES[n].binding), bindingHash: anyHash, closedRevision: last})),
   slot: Object.fromEntries([1, 2].flatMap(n => APPROVAL_KINDS[n].map(kind => [`${n}:${kind}`, memberBytes(`${n}:${kind}`, largestIntent(kind))]))),
-  preview: Object.fromEntries([[1, 'anchor-create'], [2, 'payment']].map(([n, kind]) => [`${n}:${kind}`, memberBytes(`${n}:${kind}#9999`, hashesOnly(largestIntent(kind)))])),
+  preview: Object.fromEntries([[1, 'anchor-create'], [2, 'payment']].map(([n, kind]) => [`${n}:${kind}`, memberBytes(`${n}:${kind}#${9999}`, hashesOnly(largestIntent(kind)))])),
   renewed: memberBytes('R256:delegation', largestIntent('delegation')),
   renewal: memberBytes('R', {version: 1, operationId: escaped(128), seller: escaped(256),
     listingPin: {listingId: escaped(128), version: last, contentHash: anyHash}, jobId: escaped(128), expiresAt: last, round: 256, sessionPublicKey: anyHash,
