@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { messages } from '../helpers/tp1-messages.mjs';
-import { createDurableRecordStore } from '../../public/portal/embedded-wallet/effect-records.mjs';
+import { createDurableRecordStore, EFFECT_RECORDS_DB_NAME } from '../../public/portal/embedded-wallet/effect-records.mjs';
 import { chromeSkipReason } from '../helpers/embedded-wallet-fixtures.mjs';
 import { openPortal, testBrowser, transport } from '../helpers/portal-tp1.mjs';
 import { portalHarness, tabStorage } from '../helpers/portal-auto-harness.mjs';
@@ -1198,7 +1198,7 @@ test('a fee limit refusal is answered with its own code and not as an unknown ou
 test('the page distinguishes a refusal before signing from a lost confirmation and a refused broadcast', async (t) => {
   const TERMS_HASH = 'a'.repeat(64);
   const PAYMENT_UNKNOWN = 'Payment status: unknown. Do not pay again. You can ask to cancel; the cancel checks the wallet once more.';
-  const NOT_SENT = 'Nothing was sent. Nothing was paid. You can cancel this purchase. Keep your order number: purchase.';
+  const NOT_SENT = 'Nothing was sent. Nothing was paid. You can ask to cancel this purchase. Keep your order number: purchase.';
   const STOPPED_UNCLEAR = 'Your wallet stopped with an error. This payment may have been sent. Do not pay again. Keep your order number: purchase.';
   const NATIVE = { protocol: { stage: 'agreement-anchored', nativePayment: {} } };
   const phaseCount = (events, name) => events.filter((event) => event === name).length;
@@ -1295,5 +1295,88 @@ test('the page distinguishes a refusal before signing from a lost confirmation a
     } finally {
       w.restore();
     }
+  }
+});
+
+test('a browser that clears wallet storage mid-send or lacks strict durability keeps the warning once signing could have run', async (t) => {
+  const TERMS_HASH = 'a'.repeat(64);
+  const PAYMENT_UNKNOWN = 'Payment status: unknown. Do not pay again. You can ask to cancel; the cancel checks the wallet once more.';
+  const NATIVE = { protocol: { stage: 'agreement-anchored', nativePayment: {} } };
+  const DIRECT = { status: 'payment_handoff', verification: { outcome: 'no_transaction_reported' }, paymentStatus: PAYMENT_UNKNOWN };
+  const UNCERTAIN = { status: 'payment_uncertain', verification: null, paymentStatus: PAYMENT_UNKNOWN };
+  async function runPage(w, report) {
+    const address = w.request.content.from, to = w.request.content.to, amountOs = w.request.content.amount;
+    const domain = { mode: 'public-chain-read', network: w.binding.network, chainIdentity: w.binding.chainIdentity };
+    const terms = { buyer: { wallet: address }, listing: { listingId: 'TEST', version: 1, contentHash: 'x' },
+      seller: { claim: 'TEST-seller', payee: to }, price: { amount: '2.5', amountOs }, domain,
+      network: w.binding.network, rail: 'demos-native:DEM', approvalExpiresAt: Date.now() + 100000 };
+    const shared = tabStorage();
+    w.shared = shared;
+    saveApproval({ storage: shared, id: 'purchase', terms, termsHash: TERMS_HASH, address });
+    const h = portalHarness({ status: 'approved', evidence: NATIVE }, async (path, _body, enrich) => {
+      if (path.endsWith('/handoff')) return { ok: true, data: { ...enrich({ status: 'payment_handoff', evidence: NATIVE }), payload: w.request } };
+      return { ok: true, data: enrich({ evidence: NATIVE, ...report }) };
+    }, { auto: false, shared, approval: false, domain, fixture: { id: 'purchase', address, terms, termsHash: TERMS_HASH } });
+    let reply = null;
+    h.context.fakeProvider.writeProfile = () => w.session.getWriteProfile();
+    h.context.fakeProvider.setRelayAccess = () => {};
+    h.context.fakeProvider.request = async (req) => {
+      const answer = await w.session.request(req);
+      if (req.method === 'sendTransaction') reply = answer;
+      return answer;
+    };
+    await h.start('purchase');
+    const flow = h.document.getElementById('flow');
+    await flow.querySelectorAll('button').find((button) => button.text === 'Send payment from wallet').fire('click');
+    return { reply, text: flow.text, log: h.document.getElementById('log').text, shared };
+  }
+  const points = [
+    ['relay signature step, before the key is used', (w, clear) => { w.phase = (p) => { if (p === 'signature') clear(); }; }, 'eb_persist_failed', true],
+    ['relay refuses the signature step', (w, clear) => { w.phase = (p) => { if (p === 'signature') { clear(); return Response.json({ error: 'payment_cancelled' }, { status: 409 }); } }; }, 'payment_cancelled', false],
+    ['right after the signature', (w, clear) => { w.afterSign = clear; }, 'eb_persist_failed', true],
+    ['node asked to confirm, answer good', (w, clear) => { w.confirm = clear; }, 'outcome_unknown', true],
+    ['node asked to confirm, answer lost', (w, clear) => { w.confirm = () => { clear(); throw new Error('TEST lost'); }; }, 'outcome_unknown', true],
+    ['relay refuses the broadcast', (w, clear) => { w.phase = (p) => { if (p === 'broadcast') { clear(); return Response.json({ error: 'payment_cancelled' }, { status: 409 }); } }; }, 'outcome_unknown', true],
+    ['sent, answer lost', (w, clear) => { w.reply = (extra) => { if (extra === 'broadcastTx') { clear(); throw new TypeError('TEST reset'); } }; }, 'outcome_unknown', true],
+    ['sent and accepted', (w, clear) => { w.reply = (extra) => { if (extra === 'broadcastTx') clear(); }; }, 'outcome_unknown', true],
+  ];
+  for (const [label, arrange, expectedCode, signed] of points) {
+    for (const [serverName, report] of [['direct', DIRECT], ['uncertain', UNCERTAIN]]) {
+      const w = await wallet(t, 'pay');
+      try {
+        arrange(w, () => {
+          w.shared.removeItem('dacs:payment:purchase');
+          w.indexedDB.data.delete(EFFECT_RECORDS_DB_NAME);
+          w.indexedDB.closeConnectionsAsBrowser();
+        });
+        const { reply, text, log } = await runPage(w, report);
+        assert.equal(reply.error.code, expectedCode, `${label} (${serverName})`);
+        assert.equal(w.inputs.length, signed ? 1 : 0, `${label} (${serverName})`);
+        if (signed) {
+          assert.doesNotMatch(text + log, /Nothing was sent|Nothing was paid/, `${label} (${serverName})`);
+          assert.match(text + log, /may have been sent|may have sent|Do not pay again/, `${label} (${serverName})`);
+        } else {
+          assert.match(text, /Nothing was sent\. Nothing was paid\. You can ask to cancel this purchase\./, `${label} (${serverName})`);
+          assert.doesNotMatch(text + log, /may have been sent|Do not pay again/, `${label} (${serverName})`);
+        }
+      } finally {
+        w.restore();
+      }
+    }
+  }
+  // A browser whose IndexedDB transactions are not strictly durable refuses with eb_durability_unavailable and keeps the warning.
+  const w = await wallet(t, 'pay');
+  try {
+    w.session.lock();
+    w.indexedDB = createFakeIndexedDb({ strictDurability: false });
+    w.locks = createFakeLocks();
+    w.session = await w.tab();
+    const { reply, text, log } = await runPage(w, DIRECT);
+    assert.equal(reply.error.code, 'eb_durability_unavailable');
+    assert.equal(w.inputs.length, 0);
+    assert.doesNotMatch(text + log, /Nothing was sent|Nothing was paid/);
+    assert.match(text + log, /may have been sent|Do not pay again/);
+  } finally {
+    w.restore();
   }
 });
