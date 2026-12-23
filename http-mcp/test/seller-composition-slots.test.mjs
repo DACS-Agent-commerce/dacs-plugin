@@ -550,6 +550,50 @@ test('seller action preflight stops at the purchase approval deadline', async (t
   });
 });
 
+// The real client, protocol, gate and page route; the recovery gate and the open path are stand-ins, checked in the session tests.
+test("after the lift the page's automatic recheck makes no start, no approval and no payment handout, whatever the purchase's state", async (t) => {
+  const world = await sellerComposition(t, { automaticRecheck: true });
+  const { db } = world;
+  const rows = (table, columns = '*') => db.prepare(`SELECT ${columns} FROM ${table}`).all();
+  // Everything a start, an approval or a payment handout saves. Of the begin step it is the request and its scope: with a paid
+  // order's evidence request the client copies the approval the buyer already gave, a row of `approvals`, into that step.
+  const saved = (order) => {
+    const { sessionBegin: { requestId, scope }, planned, signatures, sessionDelegation } = world.row(order).state.protocol;
+    return { purchases: rows('operations', 'id'), started: { requestId, scope, planned, signatures, sessionDelegation }, deliveries: rows('agreement_create_deliveries'),
+      challenges: rows('challenges'), approvals: rows('approvals'), handouts: rows('write_coordinates', 'operation_id, payload_hash, saved_at, handoffs'),
+      relays: [rows('relay_capabilities'), rows('signed_relay_grants')] };
+  };
+  const settled = async (order) => {
+    await world.handedOff(order);
+    const hash = await world.pay(order, 'included');
+    world.resolve = () => undefined;
+    await world.facade.reportWalletResult({ ...order.args, txHash: hash });
+    world.resolve = null;
+  };
+  const noPolicy = () => { throw new client.OperationError('seller_session_policy_missing', 'TEST-no-policy'); };
+  for (const [stage, take, answered, entered, sent] of [
+    ['signed, before the seller commitment', world.agreed, [409, 'seller_session_policy_missing'], [], []],
+    ['committed and not approved', world.committed, [200, 'awaiting_approval'], ['verifyDeal'], []],
+    ['approved and handed to the wallet', world.handedOff, [200, 'payment_handoff'], ['verifyDeal'], []],
+    ['paid', settled, [200, 'settled_verified'], ['verifyDeal'], ['/dacs/v1/payments']]]) {
+    world.policy = null;
+    const order = await world.order(await world.buyer());
+    await take(order);
+    // The shipped server installs no seller session policy.
+    world.policy = noPolicy;
+    world.forget();
+    world.reserved.length = 0;
+    const before = saved(order);
+    const answer = await world.post(order, 'auto/recheck');
+    assert.deepEqual(world.reserved.map(({ operationId, effect }) => [operationId, effect]), [[order.id, 'protocolRecheck']], stage);
+    assert.deepEqual(world.effects().entered, entered, `${stage}: no start, approval or handout call reached the client`);
+    // A paid order may ask its saved seller for the payment evidence; no other command leaves.
+    assert.deepEqual([world.sends.map(({ parsed }) => parsed.body.route), world.forbidden], [sent, []], stage);
+    assert.deepEqual(saved(order), before, `${stage}: the saved rows`);
+    assert.deepEqual([answer.status, answer.body.error ?? answer.body.status], answered, stage);
+  }
+});
+
 test('delegated seller commands never request a buyer session signer', async (t) => {
   const world = await sellerComposition(t);
   const BEGIN = '/dacs/v1/sessions/begin';

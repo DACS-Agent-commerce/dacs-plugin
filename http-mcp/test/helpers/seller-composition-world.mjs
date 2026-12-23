@@ -11,7 +11,7 @@ const state = 'globalThis.testSellerComposition';
 const SWITCH_ON = new URL('../../src/sdk/switch-on.mjs', import.meta.url).href;
 // The client's name for a wallet handoff of the Agreement anchor create embedded in its session.
 const EMBEDDED_CREATE = 'embedded-storage-anchor-create';
-const PRIVATE_PARTS = 'createBuyerSessions, sessionBuilder, buyerResolver, createSellerActionGate, createProtocolSlot, effectBoundary, sellerSessionParts';
+const PRIVATE_PARTS = 'createBuyerSessions, sessionBuilder, buyerResolver, createSellerActionGate, createProtocolSlot, createPassiveReaders, effectBoundary, sellerSessionParts';
 const CONNECTOR = `export const createSellerHttpsConnector = () => ({ send: (request) => ${state}.send(request) });`;
 // [the client module that imports, the module it imports, what it gets in place of that module's own export].
 const SEAMS = [
@@ -50,7 +50,7 @@ const { openDurableWalletJournal } = await import('@kynesyslabs/dacs-client/wall
 // The same module the installed factories check their native capabilities against, and the lane keys beside it.
 const native = await import(new URL('./devnet-native-transport.mjs', import.meta.resolve('@kynesyslabs/dacs-client/node-wallet')));
 const { walletLane, walletLaneKey } = await import(new URL('./wallet-lane.mjs', import.meta.resolve('@kynesyslabs/dacs-client/node-wallet')));
-const { createBuyerSessions, sessionBuilder, buyerResolver, createSellerActionGate, createProtocolSlot, effectBoundary, sellerSessionParts } = await import(SWITCH_ON);
+const { createBuyerSessions, sessionBuilder, buyerResolver, createSellerActionGate, createProtocolSlot, createPassiveReaders, effectBoundary, sellerSessionParts } = await import(SWITCH_ON);
 const { PURCHASE_SERVICE_ACTIVE } = await import('../../src/sdk/activation-seams.mjs');
 const { createPortalRouter } = await import('../../src/portal/routes.mjs');
 const { createAgreementCreateRouter } = await import('../../src/portal/agreement-create-routes.mjs');
@@ -74,8 +74,8 @@ const RECORD = wire.TP1_APPROVED_IDENTITY_RECORD;
 const HANDOFF_LIFETIME = 24 * 60 * MINUTE;
 const SESSION = wire.DACS_SELLER_SESSION_PATHS;
 const DISCOVERY_PATH = '/.well-known/dacs-seller.json';
-// The service methods a gated action, a begin action or prepare can reach.
-const RECORDED = [...PURCHASE_SERVICE_ACTIVE, 'agreementBeginRequest', 'agreementBeginAccept'];
+// The service methods a gated action, a begin action, prepare or the page's automatic recheck can reach.
+const RECORDED = [...PURCHASE_SERVICE_ACTIVE, 'agreementBeginRequest', 'agreementBeginAccept', 'verifyDeal'];
 
 export const digest = (value) => sha256Hex(canonicalize(value));
 export const iso = (ms) => new Date(ms).toISOString();
@@ -104,9 +104,10 @@ export function gateway() {
  * What it observed: `trace` (gate reads, verifications, policy checks and service entries in order), `queries` (each Listing
  * verification with its wallet and result), `entries` (each service call with its arguments, scope and outcome), `lookups`
  * (each delegated resolution), `sends` (each seller request), `factory` (each protocol factory call and its protocol) and
- * `forbidden` (calls of a member no test may reach).
+ * `forbidden` (calls of a member no test may reach). With `automaticRecheck` the page's `auto/recheck` route is mounted over
+ * the composition's own reader, as it is once the purchase path is open; `reserved` then lists each recovery reservation.
  */
-export async function sellerComposition(t) {
+export async function sellerComposition(t, { automaticRecheck = false } = {}) {
   const world = { clock: START, stop: false, local: null, sale: null, policy: null, resolve: null, answer: null, atEntry: null, connecting: null, nonce: 0, silent: false,
     trace: [], queries: [], entries: [], lookups: [], sends: [], factory: { calls: [], protocols: [], fault: null }, forbidden: [], transfers: new Map() };
   globalThis.testSellerComposition = world;
@@ -116,7 +117,7 @@ export async function sellerComposition(t) {
   const forbid = (name) => () => { world.forbidden.push(name); throw new Error(`TEST-forbidden ${name}`); };
 
   const facade = {};
-  const h = await startHarness({ appOptions: { routerFactories: { agreementCreate: createAgreementCreateRouter,
+  const h = await startHarness({ env: automaticRecheck ? { DACS_PORTAL_AUTO_ADVANCE: 'on' } : {}, appOptions: { routerFactories: { agreementCreate: createAgreementCreateRouter,
     portal: (inputs) => createPortalRouter({ ...inputs, now, purchases: facade }) } } });
   t.after(async () => {
     try { for (const close of closers.reverse()) await close(); } finally { await h.close(); }
@@ -291,6 +292,12 @@ export async function sellerComposition(t) {
   };
   const act = dispatch(gate.dispatchBuyerAction);
   for (const action of PURCHASE_SERVICE_ACTIVE) facade[action] = (args) => act(action, args);
+  if (automaticRecheck) {
+    world.reserved = [];
+    facade.verifyDeal = createPassiveReaders({ ops: tracedOps, accounts, now, open: sessions.open, settled: sessions.settled, tokens: new WeakMap(), off: {}, held: new Map(),
+      buildReader: () => ({ verifyDeal: forbid('passive verifyDeal') }), pathHeld: () => false, admitEffect: (effect) => { world.reserved.push(effect); },
+      dispatchRecheck: gate.dispatchBuyerRecheck }).verifyDeal;
+  }
   Object.assign(world, { facade, slotInputs, begin: dispatch(gate.dispatchBuyerBegin) });
 
   /** Links a new wallet to a new account and opens its session. */

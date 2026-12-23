@@ -20,7 +20,7 @@ const NAMED_PARTS = Object.freeze([
   { part: 'wallet bridge', name: 'createPurchaseWalletBridge', namespace: 'bridge', kind: 'function' },
   { part: 'keyless-purchase-source', name: 'createKeylessPurchaseSource', namespace: 'nodeWallet', kind: 'function' },
 ].map(Object.freeze));
-// The passive readers refuse while purchases are off or the startup binding failed.
+// The passive readers refuse while purchases are off, the startup binding failed or the client lacks the reader.
 const PASSIVE_READER = Object.freeze({ part: 'P19' });
 // The client purchase service's passive readers, as its createPurchaseService documentation lists them, and its
 // other members, each a purchase action.
