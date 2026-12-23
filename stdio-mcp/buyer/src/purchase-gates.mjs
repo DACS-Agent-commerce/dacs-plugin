@@ -1,8 +1,7 @@
 // The checks that decide whether a purchase may start or go on. They sign, send and write nothing, and open no page, key or wallet.
 import { CREATE_STORAGE_RESERVE_OS, isOfflineWalletAgreement, OFFLINE_AGREEMENT_MODE, OperationError, PAID_WRITE_FEE_CEILING_OS } from '@kynesyslabs/dacs-client';
-import { MAX_APPROVAL_SECTION_BYTES, MAX_CREATE_DATA_BYTES } from './approval-records.mjs';
 import { claimIdentity, LISTING_ID, normalizeVersion } from './directory.mjs';
-import { PURCHASE_JOURNAL_MAX_BYTES } from './journal.mjs';
+import { purchaseRoom } from './journal.mjs';
 import { isPurchaseId } from './purchase-id.mjs';
 import { readPaymentNetworkFeeOs } from './purchase-store.mjs';
 
@@ -92,12 +91,19 @@ function requireFreeWallet(snapshot, paying, except) {
   if (blocking) refuse('purchase_wallet_blocked', walletBlockedText(blocking.id, blocking.stage, paying), { blockingPurchaseId: blocking.id, stage: blocking.stage, paying });
 }
 
-const bytesOf = value => Buffer.byteLength(JSON.stringify(value));
+/** A valid purchase ID that is not yet in `snapshot`, so the journal measures room for a new purchase. */
+function unusedPurchaseId({ active, entries = {}, approvals = {}, useIntents = {}, reservations = [], settlementIntents = [] }) {
+  const used = new Set([active, ...Object.keys(entries), ...Object.keys(approvals), ...Object.keys(useIntents),
+    ...reservations.map(row => row.purchaseId), ...settlementIntents.map(row => row.purchaseId)]);
+  for (let n = 0; ; n++) {
+    const id = 'pur_' + String(n).padStart(16, '0');
+    if (!used.has(id)) return id;
+  }
+}
+
 /** Whether a validated journal has room for the records of one more purchase, in its approval section and as a whole. */
 export function approvalRecordHasRoom(snapshot) {
-  const { approvals = {}, useIntents = {} } = snapshot;
-  return bytesOf({ approvals, useIntents }) + MAX_CREATE_DATA_BYTES <= MAX_APPROVAL_SECTION_BYTES
-    && bytesOf(snapshot) + MAX_CREATE_DATA_BYTES <= PURCHASE_JOURNAL_MAX_BYTES;
+  return purchaseRoom(snapshot, unusedPurchaseId(snapshot)).room;
 }
 
 /**

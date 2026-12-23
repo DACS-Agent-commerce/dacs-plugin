@@ -8,12 +8,11 @@ import { createInterface } from 'node:readline';
 import { networkIdentityLabel, OperationError, PURCHASE_STATUS_HELP } from '@kynesyslabs/dacs-client';
 import { SpendLedger } from '../../dist/spend.js';
 import { createBuyerAdapter, createPurchaseTools, createPurchaseViewMapper, showDecisionPage, unboundPurchasePorts } from '../../src/buyer-adapter.mjs';
-import { PURCHASE_JOURNAL_MAX_BYTES } from '../../src/journal.mjs';
 import { outcomeOf, toolRefusal } from '../../src/outcomes.mjs';
 import { assertShownText, wholeTextRows } from '../../src/page.mjs';
 import { createReconciliation, createSettlementEvidence } from '../../src/reconcile.mjs';
 import { createReservationLane } from '../../src/reservation-lane.mjs';
-import { fillTo } from '../buyer/approval-archive-child.mjs';
+import { idOf, leaveRoom } from '../buyer/approval-archive-child.mjs';
 import { claimWrites, DEM, MINUTE, newest, openBuyer, openFrame, person, savePurchase, settle, settleWrite, signal, touchedBy, waitFor } from './buyer-world.mjs';
 import { openServer } from './registered-server.mjs';
 
@@ -212,7 +211,7 @@ const roles = {
 
   async fullRecord(world) {
     const { operation: { id } } = await start(world), b = openBuyer(world), tools = createPurchaseTools(b.buyer);
-    await fillTo(world.fixture.journal, PURCHASE_JOURNAL_MAX_BYTES - 1000);
+    await world.fixture.journal.withLock(owner => leaveRoom(world.fixture.journal, owner, idOf(0), { bound: 'file', short: 1 }));
     const full = await touchedBy(b, () => tools.buy({ ...b.request, new_purchase: true })), again = await touchedBy(b, () => tools.buy(b.request));
     return { full: full.value, touched: full.touched, again: { code: again.value.result.outcome.code, isSame: again.value.result.purchaseId === id, touched: again.touched }, effects: b.effects() };
   },
