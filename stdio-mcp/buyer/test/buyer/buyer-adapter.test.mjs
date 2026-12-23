@@ -59,6 +59,10 @@ test('the step frame runs reconcile, mark, preflight, rollover, record, coverage
   assert.deepEqual({ ...opened, stillCovers: null }, { purchaseId: id, operationId: 'step-1', priceOs: 5n, stages, deadlineAt: 7000, approval: 1, stillCovers: null });
   assert.equal(guarded.stillCovers, opened.stillCovers);
   assert.equal(guarded.deadlineAt, 7000);
+  // A preflight deadline later than the caller's never extends the step's deadline.
+  const later = framePorts();
+  await createStepFrame(later.ports)(later.step({ preflight: ({ deadlineAt }) => ({ deadlineAt: deadlineAt + 1000 }) }));
+  assert.deepEqual([later.of('guard')[0][0].deadlineAt, later.of('wallet')[0][0].deadlineAt], [9000, 9000]);
   assert.deepEqual(Object.keys(worked).sort(), ['historyMark', 'markHistory', 'operation', 'owner', 'token', 'wallet']);
   assert.deepEqual([worked.owner, worked.operation.state, worked.token, worked.historyMark], [f.owner, 'recorded', 'a token', 2]);
 

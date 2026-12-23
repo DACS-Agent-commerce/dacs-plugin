@@ -62,7 +62,6 @@ test('a restored excluded protocol import fails the public import gate', () => {
 });
 
 test('The buyer never supplies a missing wallet or seller', async () => {
-  assert.deepEqual({...await import('../../src/adapters.mjs')}, {NETWORK: 'demos-testnet'});
   const {createBuyerAdapter} = await import('../../src/buyer-adapter.mjs'), {inputs, calls} = heldBuyer(), refused = {code: 'buyer_operation_refused'};
   const required = {getListing: null, walletFor: null, assertPayeeAllowed: null, readers: ['operation', 'operationByKey', 'history', 'token'], ledger: ['checkPurchase'], service: ['prepare'], journal: ['withLock', 'read']};
   for (const [name, members] of Object.entries(required)) {
@@ -75,9 +74,9 @@ test('The buyer never supplies a missing wallet or seller', async () => {
 });
 
 test('the replaced purchase engine cannot be loaded or packed', async () => {
-  const engine = '../../src/engine.mjs';
-  await assert.rejects(import(engine), {code: 'ERR_MODULE_NOT_FOUND'});
-  const names = /\bengine\.mjs\b|\b(?:createBuyer|createMemoryStore|createVerifiedReader|fixtureVerifiedListing|captureOffer|SIMULATED_BUYER_CLAIM|sessionKeys|generateKeyPairSync)\b/;
+  for (const removed of ['../../src/engine.mjs', '../../src/adapters.mjs']) await assert.rejects(import(removed), {code: 'ERR_MODULE_NOT_FOUND'});
+  const names = /\b(?:engine|adapters)\.mjs\b|\b(?:createBuyer|createMemoryStore|createVerifiedReader|fixtureVerifiedListing|captureOffer|SIMULATED_BUYER_CLAIM|KEYSTORE_MODE|sessionKeys|generateKeyPairSync)\b|\b(?:import|export)\s*(?:\{[^};]*\bTERMINAL\b|(?:const|let|var)\s+TERMINAL\b)|\{[^};]*\bTERMINAL\b[^};]*\}\s*=\s*await\s+import\b/;
+  for (const sample of ['export const KEYSTORE_MODE = "x";', 'export const TERMINAL = [];', "import {TERMINAL} from './x.mjs';", "const {TERMINAL} = await import('./x.mjs');", "import './adapters.mjs';"]) assert.match(sample, names, sample);
   const other = new URL('../../../src/', import.meta.url), files = [...shipped.map(source), ...readdirSync(other, {recursive: true}).filter(name => /\.[mc]?[jt]s$/.test(name)).map(name => new URL(name, other))];
   assert.ok(files.length > shipped.length);
   for (const url of files) {
@@ -85,7 +84,7 @@ test('the replaced purchase engine cannot be loaded or packed', async () => {
     // The wallet's budget check has no caller here. The removed one asked it without a storage reserve.
     assert.doesNotMatch(read(url), /\.checkBudget\b\s*(?:\?\.)?\(/, url.pathname);
   }
-  for (const manifest of ['../package.json', '../../package.json']) assert.doesNotMatch(JSON.stringify(JSON.parse(read(source(manifest))).files), /engine\.mjs/, manifest);
+  for (const manifest of ['../package.json', '../../package.json']) assert.doesNotMatch(JSON.stringify(JSON.parse(read(source(manifest))).files), /(?:engine|adapters)\.mjs/, manifest);
   const {files: packed} = JSON.parse(read(source('../package.json')));
   assert.deepEqual(packed.filter(name => name.startsWith('src/')).sort(), shipped.map(name => 'src/' + name).sort());
 });

@@ -1,7 +1,8 @@
 // Sellers for tests. Nothing under buyer/src imports this file.
 import {sha256Hex} from '@kynesyslabs/dacs/canonical';
-import {NETWORK} from '../../src/adapters.mjs';
 import {supportedListing} from './listing-verifier.mjs';
+
+const NETWORK = 'demos-testnet';
 
 const EVIDENCE_MODE = 'simulated-fixture';
 /** Return synthetic terms valid for five minutes. */

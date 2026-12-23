@@ -165,7 +165,7 @@ test('no published module reaches the demo, the simulated seller, the simulated 
   const stdio = join(buyer, '..'), files = packed(buyer), parent = packed(stdio);
   const {found, seen} = simulationReach(files, readFrom(buyer));
   assert.deepEqual(found, []);
-  for (const name of ['server', 'buyer-adapter', 'adapters', 'runtime', 'page', 'wallet']) assert.ok(seen.has(`src/${name}.mjs`), name);
+  for (const name of ['server', 'buyer-adapter', 'runtime', 'page', 'wallet']) assert.ok(seen.has(`src/${name}.mjs`), name);
   assert.ok(seen.has('dist/config.js'));
 
   // The launcher's one computed import is the built server, which is published too.
@@ -176,10 +176,10 @@ test('no published module reaches the demo, the simulated seller, the simulated 
 
   for (const [name, path, added, fault] of [
     ['the wallet helper', 'src/buyer-adapter.mjs', "import {createOfflineWallet as local} from '../test/helpers/simulated-wallet.mjs';", 'src/buyer-adapter.mjs: test/helpers/simulated-wallet.mjs'],
-    ['the seller helper behind a re-export', 'src/adapters.mjs', "export * from '../test/helpers/fixture-seller.mjs';", 'src/adapters.mjs: test/helpers/fixture-seller.mjs'],
+    ['the seller helper behind a re-export', 'src/server.mjs', "export * from '../test/helpers/fixture-seller.mjs';", 'src/server.mjs: test/helpers/fixture-seller.mjs'],
     ['the demo when it is used', 'src/server.mjs', "await import('./demo.mjs');", 'src/server.mjs: src/demo.mjs'],
     ['a computed import', 'src/runtime.mjs', 'await import(process.env.LOCAL);', 'src/runtime.mjs: import(process.env.LOCAL)'],
-    ['a returned factory', 'src/adapters.mjs', 'export function createFixtureSeller() {}', 'src/adapters.mjs: createFixtureSeller'],
+    ['a returned factory', 'src/buyer-adapter.mjs', 'export function createFixtureSeller() {}', 'src/buyer-adapter.mjs: createFixtureSeller'],
   ]) await t.test('finds ' + name, () => {
     const read = readFrom(buyer);
     assert.ok(simulationReach(files, file => file === path ? read(file) + '\n' + added : read(file)).found.includes(fault));

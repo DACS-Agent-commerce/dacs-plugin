@@ -28,7 +28,6 @@
     "dist/spend.js",
     "dist/storage_tx.js",
     "src/activation.mjs",
-    "src/adapters.mjs",
     "src/admission.mjs",
     "src/approval-guard.mjs",
     "src/approval-paid-writes.mjs",
