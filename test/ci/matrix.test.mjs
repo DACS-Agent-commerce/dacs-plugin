@@ -8,7 +8,7 @@ import { MATRIX } from '../../scripts/ci/test-all.mjs';
 import { fixture as installedClient } from '../../stdio-mcp/test/thin-plugin-fixture.mjs';
 import { REPO_ROOT, makeTempDir } from '../lib/gate-fixtures.mjs';
 import { CAPABILITY_FIXTURES, EARLIER_CHECKER } from '../lib/import-check-flow-fixtures.mjs';
-import { IMPORT_ROWS, importSteps, interruptRunner, isRunning, makeImportProject, plantSuites, projectEnvironment, resultsOf, run, runTestAll, RUNNER, writeExecutable, writeReports } from '../lib/matrix-fixtures.mjs';
+import { IMPORT_ROWS, importSteps, interruptRunner, isRunning, makeImportProject, plantSuites, projectEnvironment, resultsOf, run, runTestAll, RUNNER, writeExecutable, writeFixtureConfig, writeReports } from '../lib/matrix-fixtures.mjs';
 import { HTTP_TOOLS } from '../lib/real-graph-acceptance.mjs';
 import {
   approvalLine, approvalRecord, BUYER_ROOTS, CLIENT, CORE, DEMOSDK, directoryOf, integrityOf, jobsOf, lockedPackages, lockSdkPackage, makeBuyerCheckout, NODE, otherIntegrity, parseStep, readJson, replaceOnce, stepsOf,
@@ -501,6 +501,7 @@ const settings = JSON.parse(readFileSync(path.join(__dirname, 'stand-ins.json'),
 const record = (log, call, label) => {
   appendFileSync(path.join(__dirname, log), JSON.stringify(call) + '\\n');
   appendFileSync(path.join(__dirname, 'order.log'), label + '\\n');
+  if (settings.recordEnv) appendFileSync(path.join(__dirname, 'env.calls.jsonl'), JSON.stringify({ label, env: process.env }) + '\\n');
   if (settings.hang !== label) return true;
   writeFileSync(path.join(__dirname, 'hang.pid'), String(process.pid));
   setTimeout(() => {}, 60000);
@@ -621,6 +622,7 @@ function makeBuyerProject({ plant, extra = [] } = {}) {
   writeExecutable(at('bin/npm'), npmStandIn(temp, REAL_NPM));
   mkdirSync(path.join(projectRoot, 'stdio-mcp', 'dist'));
   writeFileSync(path.join(projectRoot, 'stdio-mcp', 'dist', 'stale.js'), '');
+  writeFixtureConfig(projectRoot, { ORDER_LOG: at('suites.log'), CI_LOG: at('ci.log') });
   return {
     projectRoot, candidateDir: at('candidate'), verifyCalls: at('verify.calls.jsonl'), sdkInputCalls: at('sdk-input.calls.jsonl'), npmCalls: at('npm.calls.jsonl'), orderLog: at('order.log'),
     env: { DACS_BUYER_APPROVAL_RECORD: record },
@@ -639,7 +641,7 @@ function makeBuyerRunnerFixture({ verifyExit = 0, failAt, ...project } = {}) {
 const textOf = (file) => (existsSync(file) ? readFileSync(file, 'utf8') : '');
 const orderOf = ({ orderLog }) => textOf(orderLog).split('\n').filter(Boolean);
 const callsOf = (file) => textOf(file).split('\n').filter(Boolean).map((line) => JSON.parse(line));
-const LEFT_BEHIND = ['buyer-approval.json', 'candidate', 'npm-cache'];
+const LEFT_BEHIND = ['buyer-approval.json', 'candidate', 'npm-cache', 'npm-userconfig', 'npm-globalconfig'];
 const leftBehind = (fixture) => LEFT_BEHIND.filter((name) => existsSync(beside(fixture, name)));
 
 /** The environment of a buyer run: the fixture's npm first on PATH, its folder pinned, and its record last. */
@@ -915,6 +917,37 @@ test('the buyer path verifies approved bytes, installs both roots, builds and ru
       await assertBuyerRow(fixture, BUYER_PASS, BUYER_STEPS, { label: 'the next run' });
     });
   }
+  subtest('buyer children get only allowlisted env vars and isolated npm config, never secrets, GIT_*, external npm_config_* or DACS_BUYER_APPROVAL_RECORD', async () => {
+    const fixture = makeBuyerRunnerFixture();
+    adjust(fixture, { recordEnv: true });
+    await assertBuyerRow(fixture, BUYER_PASS, BUYER_STEPS, {
+      env: {
+        WALLET_PRIVATE_KEY: 'secret-wallet-key',
+        GITHUB_TOKEN: 'secret-token',
+        GIT_DIR: '/tmp/fake-git-dir',
+        npm_config_prefer_online: 'true',
+      },
+      label: 'buyer env allowlist',
+    });
+    const entries = callsOf(beside(fixture, 'env.calls.jsonl'));
+    assert.deepEqual(entries.map(({ label }) => label), BUYER_STEPS);
+    for (const { label, env: seen } of entries) {
+      for (const forbidden of ['WALLET_PRIVATE_KEY', 'GITHUB_TOKEN', 'GIT_DIR', 'npm_config_prefer_online', 'DACS_BUYER_APPROVAL_RECORD']) {
+        assert.equal(seen[forbidden], undefined, `${label} must not see ${forbidden}`);
+      }
+      if (label.startsWith('cache:') || label.startsWith('install:')) {
+        assert.equal(seen.npm_config_userconfig, beside(fixture, 'npm-userconfig'));
+        assert.equal(seen.npm_config_globalconfig, beside(fixture, 'npm-globalconfig'));
+        assert.equal(seen.npm_config_ignore_scripts, 'true');
+      }
+      if (label.startsWith('build:') || label.startsWith('buyer:')) {
+        assert.equal(seen.npm_config_userconfig, beside(fixture, 'npm-userconfig'));
+        assert.equal(seen.npm_config_globalconfig, beside(fixture, 'npm-globalconfig'));
+        assert.equal(seen.npm_config_ignore_scripts, undefined);
+      }
+    }
+  });
+
   await Promise.all(running);
 });
 

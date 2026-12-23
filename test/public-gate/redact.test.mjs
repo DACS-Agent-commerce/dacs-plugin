@@ -17,7 +17,7 @@ const DIAGNOSTIC_DIRS = ['scripts/public-gate', 'scripts/ci'];
 const EMITTER_FILE = path.join('scripts', 'public-gate', 'redact.mjs');
 const OUTPUT_SINK = /\bconsole\.|process\.std(?:out|err)\b|\b(?:writeFile|writeFileSync|appendFile|appendFileSync|createWriteStream|writeSync)\b/;
 // Exact-byte export and materialization writers are data writes, not diagnostics; later cards list theirs here.
-const EXACT_BYTE_WRITERS = [path.join('scripts', 'public-gate', 'secret-scan.mjs'), path.join('scripts', 'ci', 'preparation.mjs')];
+const EXACT_BYTE_WRITERS = [path.join('scripts', 'public-gate', 'secret-scan.mjs'), path.join('scripts', 'ci', 'preparation.mjs'), path.join('scripts', 'ci', 'test-all.mjs')];
 // The eval parser child answers its parent on stdout with line numbers and fixed cause names only; its error text goes through the emitter.
 const PARENT_PIPE_WRITERS = [path.join('scripts', 'public-gate', 'rules-eval-child.mjs')];
 
@@ -73,6 +73,8 @@ const scenarios = {
   'test-all.stdout': () => {
     const checkout = sdkInputCheckout();
     cpSync(path.join(REPO_ROOT, 'scripts'), path.join(checkout, 'scripts'), { recursive: true });
+    mkdirSync(path.join(checkout, 'http-mcp', 'scripts'), { recursive: true });
+    cpSync(path.join(REPO_ROOT, 'http-mcp', 'scripts', 'candidate-archives.mjs'), path.join(checkout, 'http-mcp', 'scripts', 'candidate-archives.mjs'));
     const result = spawnSync(process.execPath, [path.join(checkout, 'scripts', 'ci', 'test-all.mjs')], { cwd: checkout, encoding: 'utf8' });
     assert.equal(result.status, 1);
     assert.match(result.stdout, /^test-all: stdio typecheck and unit tests: fail \(sdk-input-refused\)$/m);
@@ -191,11 +193,12 @@ test('at this PR: gate `--scope` and the gate\'s own routes; later owners add th
     assert.deepEqual(sinks, []);
   });
 
-  await t.test('the exact-byte exception covers only the preparation writer, so the import-check wrapper stays under the diagnostic-sink scan', () => {
-    const preparation = readFileSync(path.join(REPO_ROOT, 'scripts', 'ci', 'preparation.mjs'), 'utf8');
-    assert.ok(EXACT_BYTE_WRITERS.includes(path.join('scripts', 'ci', 'preparation.mjs')));
+  await t.test('the exact-byte exception covers only the preparation and test-all writers, so the import-check wrapper stays under the diagnostic-sink scan', () => {
+    for (const file of [path.join('scripts', 'ci', 'preparation.mjs'), path.join('scripts', 'ci', 'test-all.mjs')]) {
+      assert.ok(EXACT_BYTE_WRITERS.includes(file));
+      assert.doesNotMatch(readFileSync(path.join(REPO_ROOT, file), 'utf8'), /\bconsole\.|process\.std(?:out|err)\b|\bwriteDiagnostic\b/);
+    }
     assert.ok(!EXACT_BYTE_WRITERS.includes(path.join('scripts', 'ci', 'import-check.mjs')));
-    assert.doesNotMatch(preparation, /\bconsole\.|process\.std(?:out|err)\b|\bwriteDiagnostic\b/);
   });
 
   await t.test('a huge or malformed argument gives one bounded cause line and no echo', () => {

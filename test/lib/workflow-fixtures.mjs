@@ -32,6 +32,8 @@ export const inventoryRoots = () => JSON.parse(readFileSync(INVENTORY_FILE, 'utf
 export function makeJobCheckout(plant = () => {}) {
   const dir = makeTempDir('job-checkout');
   cpSync(path.join(REPO_ROOT, 'scripts'), path.join(dir, 'scripts'), { recursive: true });
+  mkdirSync(path.join(dir, 'http-mcp', 'scripts'), { recursive: true });
+  cpSync(path.join(REPO_ROOT, 'http-mcp', 'scripts', 'candidate-archives.mjs'), path.join(dir, 'http-mcp', 'scripts', 'candidate-archives.mjs'));
   for (const root of inventoryRoots()) {
     for (const file of ['package.json', 'package-lock.json']) {
       if (!existsSync(path.join(REPO_ROOT, root, file))) continue;
@@ -327,10 +329,11 @@ let [networkFolder, networkRuns] = [null, 0];
 /** The environment that makes every network request of a Node child fail, and `requests()`, which lists what it asked for, without queries. */
 export function withoutNetwork() {
   networkFolder ??= makeTempDir('no-network');
-  const [preload, log] = [path.join(networkFolder, 'no-network.mjs'), path.join(networkFolder, `requests-${networkRuns += 1}.log`)];
-  if (networkRuns === 1) writeFileSync(preload, NO_NETWORK);
+  const id = (networkRuns += 1);
+  const [preload, log] = [path.join(networkFolder, `no-network-${id}.mjs`), path.join(networkFolder, `requests-${id}.log`)];
+  writeFileSync(preload, NO_NETWORK.replace('process.env.FIXTURE_REQUEST_LOG', JSON.stringify(log)));
   return {
-    env: { NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ''} --import=${pathToFileURL(preload).href}`.trim(), FIXTURE_REQUEST_LOG: log },
+    env: { NODE_OPTIONS: `${process.env.NODE_OPTIONS ?? ''} --import=${pathToFileURL(preload).href}`.trim() },
     requests: () => (existsSync(log) ? readFileSync(log, 'utf8').split('\n').filter(Boolean) : []),
   };
 }

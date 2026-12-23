@@ -22,13 +22,35 @@ export const IMPORT_ROWS = [
   },
 ];
 
+const FIXTURE_CONFIG_KEYS = new Set(['ORDER_LOG', 'CI_LOG', 'FAIL_AT', 'HANG_AT', 'IMPORT_LOG', 'IMPORT_FAULTS', 'IMPORT_TREES', 'IMPORT_REPORTS', 'HEAD_ANSWER', 'HEAD_STATUS', 'ENV_LOG']);
+
+/** Writes fixture-only settings to `<dir>/fixture-config.json` and returns the remaining caller env vars. */
+export function writeFixtureConfig(dir, env = {}) {
+  const file = path.join(dir, 'fixture-config.json');
+  const existing = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : {};
+  const config = { ORDER_LOG: path.join(dir, 'order.log'), CI_LOG: path.join(dir, 'ci.log'), IMPORT_LOG: path.join(dir, 'import.log'), IMPORT_FAULTS: '{}', ...existing };
+  const rest = {};
+  for (const [key, value] of Object.entries(env)) {
+    if (FIXTURE_CONFIG_KEYS.has(key)) config[key] = value;
+    else rest[key] = value;
+  }
+  writeFileSync(file, JSON.stringify(config));
+  return rest;
+}
+
 /** A stand-in suite: records its name in ORDER_LOG and the CI value it saw in CI_LOG, fails when FAIL_AT names it, and prints its pid then waits when HANG_AT names it. */
-const STUB_SUITE = `import { appendFileSync } from 'node:fs';
+const STUB_SUITE = `import { appendFileSync, existsSync, readFileSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const cfgPath = path.join(root, 'fixture-config.json');
+const cfg = existsSync(cfgPath) ? JSON.parse(readFileSync(cfgPath, 'utf8')) : { ORDER_LOG: path.join(root, 'order.log'), CI_LOG: path.join(root, 'ci.log') };
 const name = process.argv[2] ?? 'root';
-appendFileSync(process.env.ORDER_LOG, name + '\\n');
-appendFileSync(process.env.CI_LOG, name + '=' + process.env.CI + '\\n');
-if (process.env.FAIL_AT === name) process.exit(1);
-if (process.env.HANG_AT === name) {
+appendFileSync(cfg.ORDER_LOG, name + '\\n');
+appendFileSync(cfg.CI_LOG, name + '=' + process.env.CI + '\\n');
+if (cfg.ENV_LOG) appendFileSync(cfg.ENV_LOG, JSON.stringify({ step: name, env: process.env }) + '\\n');
+if (cfg.FAIL_AT === name) process.exit(1);
+if (cfg.HANG_AT === name) {
   console.log('hang-pid ' + process.pid);
   setTimeout(() => {}, ${HANG_LIMIT_MS});
 }
@@ -52,12 +74,17 @@ export const makeMatrixProject = () => makeJobCheckout(plantSuites);
 /** What every stand-in of the import check does first: log its step, check the run's inputs, then exit, kill itself or wait as IMPORT_FAULTS says for that step. */
 const stepModule = (dir) => `import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-const { DACS_IMPORT_CHECK_RUN_ROOT: root = '', DACS_IMPORT_CHECK_MODE: mode, DACS_IMPORT_CHECK_TARGET_COMMIT: commit, DACS_IMPORT_CHECK_PRIVATE_LIST: list, CI, IMPORT_LOG, IMPORT_FAULTS } = process.env;
+const cfg = JSON.parse(readFileSync(path.join(${JSON.stringify(dir)}, 'fixture-config.json'), 'utf8'));
+const { DACS_IMPORT_CHECK_RUN_ROOT: root = '', DACS_IMPORT_CHECK_MODE: mode, DACS_IMPORT_CHECK_TARGET_COMMIT: commit, DACS_IMPORT_CHECK_PRIVATE_LIST: list, CI } = process.env;
+const { IMPORT_LOG, IMPORT_FAULTS, IMPORT_TREES, IMPORT_REPORTS, ENV_LOG } = cfg;
 export const runRoot = root;
-export const faults = JSON.parse(IMPORT_FAULTS);
+export const faults = JSON.parse(IMPORT_FAULTS ?? '{}');
+export const trees = IMPORT_TREES;
+export const reports = IMPORT_REPORTS;
 export const stop = (why) => { appendFileSync(IMPORT_LOG, why + '\\n'); process.exit(9); };
 export function step(name) {
   appendFileSync(IMPORT_LOG, name + '\\n');
+  if (ENV_LOG) appendFileSync(ENV_LOG, JSON.stringify({ step: name, env: process.env }) + '\\n');
   if (CI !== 'true' || mode !== 'published' || commit !== '${FIXTURE_COMMIT}' || !path.isAbsolute(root) || list !== path.join(root, 'private-list.txt')) stop('unbound');
   if (readFileSync(list, 'utf8') !== [${JSON.stringify(dir)}, root, 'import-check-fixture-' + commit, ''].join('\\n')) stop('other list');
   appendFileSync(IMPORT_LOG + '.roots', root + '\\n');
@@ -73,10 +100,9 @@ export function step(name) {
 /** Stands in for the wrapper: a preparation makes the prepared tree (a copy of the one below IMPORT_TREES, if set), and finalize writes the reports of IMPORT_REPORTS, if set. */
 const WRAPPER = `import { cpSync, mkdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { faults, runRoot, step } from './stand-in.mjs';
+import { faults, reports as IMPORT_REPORTS, runRoot, step, trees as IMPORT_TREES } from './stand-in.mjs';
 const [command, ...flags] = process.argv.slice(2);
 step([command, ...flags].join(' ').replace('--plugin ', ''));
-const { IMPORT_TREES, IMPORT_REPORTS } = process.env;
 if (command === 'prepare') {
   const tree = path.join(flags[1], 'preparation', 'source');
   const plugin = path.join(runRoot, tree, flags[1] === 'stdio' ? 'stdio-mcp' : 'http-mcp');
@@ -100,14 +126,26 @@ if (process.argv.slice(2).join(' ') !== ['--http-root', http, '--stdio-root', st
 if (!existsSync(path.join(http, 'http-mcp')) || !existsSync(stdio)) stop('partial tree');
 `;
 const GRAPH = "import { step } from '../../scripts/ci/stand-in.mjs';\nstep('graph');\n";
-const VERIFIER_SENTINEL = `import { appendFileSync } from 'node:fs';\nappendFileSync(process.env.IMPORT_LOG, 'buyer verifier\\n');\nprocess.exit(1);\n`;
+const verifierSentinel = (dir) => `import { appendFileSync, readFileSync } from 'node:fs';
+import path from 'node:path';
+const { IMPORT_LOG } = JSON.parse(readFileSync(path.join(${JSON.stringify(dir)}, 'fixture-config.json'), 'utf8'));
+appendFileSync(IMPORT_LOG, 'buyer verifier\\n');
+process.exit(1);
+`;
 /** Answers only the commit lookup, from the checkout; HEAD_ANSWER and HEAD_STATUS change the answer. Every other query is refused, as outside a repository. */
+const gitStandInMain = (dir) => `const { appendFileSync, readFileSync } = require('node:fs');
+const path = require('node:path');
+if (process.argv.slice(2).join(' ') !== 'rev-parse --verify HEAD^{commit}') process.exit(128);
+const cfg = JSON.parse(readFileSync(path.join(${JSON.stringify(dir)}, 'fixture-config.json'), 'utf8'));
+appendFileSync(cfg.IMPORT_LOG, 'git\\n');
+if (cfg.ENV_LOG) appendFileSync(cfg.ENV_LOG, JSON.stringify({ step: 'git', env: process.env }) + '\\n');
+if (process.cwd() !== ${JSON.stringify(dir)}) process.exit(9);
+const answer = cfg.HEAD_ANSWER === undefined ? '${FIXTURE_COMMIT}\\n' : cfg.HEAD_ANSWER.replaceAll('\\\\n', '\\n');
+process.stdout.write(answer);
+process.exit(Number(cfg.HEAD_STATUS ?? 0));
+`;
 const gitStandIn = (dir) => `#!/bin/sh
-[ "$*" = 'rev-parse --verify HEAD^{commit}' ] || exit 128
-echo git >> "$IMPORT_LOG"
-[ "$PWD" = '${dir}' ] || exit 9
-printf '%b' "\${HEAD_ANSWER-${FIXTURE_COMMIT}\\n}"
-exit "\${HEAD_STATUS-0}"
+exec '${process.execPath}' '${path.join(dir, 'stand-in-bin', 'git-main.cjs')}' "$@"
 `;
 
 /** Writes `text` to the new executable file `file`. */
@@ -123,12 +161,13 @@ export function writeExecutable(file, text) {
  */
 export function makeImportProject({ delivered = true } = {}) {
   const dir = makeMatrixProject();
-  const files = { 'scripts/ci/stand-in.mjs': stepModule(dir), 'scripts/ci/import-check.mjs': WRAPPER, 'scripts/ci/suite.mjs': SUITE, 'scripts/ci/import-check-capability.mjs': PROBE, 'scripts/ci/verify-buyer-archives.mjs': VERIFIER_SENTINEL, 'test/ci/import-check-real-graph.mjs': GRAPH };
+  const files = { 'scripts/ci/stand-in.mjs': stepModule(dir), 'scripts/ci/import-check.mjs': WRAPPER, 'scripts/ci/suite.mjs': SUITE, 'scripts/ci/import-check-capability.mjs': PROBE, 'scripts/ci/verify-buyer-archives.mjs': verifierSentinel(dir), 'test/ci/import-check-real-graph.mjs': GRAPH };
   for (const [file, text] of Object.entries(files)) {
     mkdirSync(path.dirname(path.join(dir, file)), { recursive: true });
     writeFileSync(path.join(dir, file), text);
   }
   writeExecutable(path.join(dir, 'stand-in-bin', 'git'), gitStandIn(dir));
+  writeFileSync(path.join(dir, 'stand-in-bin', 'git-main.cjs'), gitStandInMain(dir));
   cpSync(path.join(REPO_ROOT, 'public-gate.config.json'), path.join(dir, 'public-gate.config.json'));
   if (delivered) for (const row of IMPORT_ROWS) replaceOnce(dir, RUNNER, `{ suite: '${row.suite}', pending: 'P54c2c' }`, JSON.stringify(row));
   return dir;
@@ -158,7 +197,7 @@ export const run = (file, args, options) => new Promise((resolve, reject) => {
 });
 
 /** Runs the project's `npm run test:all`. */
-export const runTestAll = (dir, env) => run('npm', ['run', 'test:all', '--silent'], { cwd: dir, env: projectEnvironment(dir, env) });
+export const runTestAll = (dir, env = {}) => run('npm', ['run', 'test:all', '--silent'], { cwd: dir, env: projectEnvironment(dir, writeFixtureConfig(dir, env)) });
 export const resultsOf = (stdout) => stdout.split('\n').filter((line) => line.startsWith(RESULT_PREFIX)).map((line) => line.slice(RESULT_PREFIX.length));
 
 export function isRunning(pid) {
@@ -172,8 +211,8 @@ export function isRunning(pid) {
 }
 
 /** Starts the project's runner, waits until a stand-in writes its pid to `pidFile`, then sends `signal` to the runner alone. Resolves { pid, status, stdout }. */
-export async function interruptRunner(dir, { env, pidFile, signal }) {
-  const child = spawn(process.execPath, [path.join(dir, RUNNER)], { cwd: dir, env, stdio: ['ignore', 'pipe', 'inherit'] });
+export async function interruptRunner(dir, { env = {}, pidFile, signal }) {
+  const child = spawn(process.execPath, [path.join(dir, RUNNER)], { cwd: dir, env: writeFixtureConfig(dir, env), stdio: ['ignore', 'pipe', 'inherit'] });
   let stdout = '';
   child.stdout.on('data', (chunk) => { stdout += chunk; });
   const closed = new Promise((resolve, reject) => {

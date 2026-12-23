@@ -4,8 +4,10 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
+import { isolatedNpmEnv } from '../../http-mcp/scripts/candidate-archives.mjs';
 import { KILL_GRACE_MS } from '../lib/run-bounded.mjs';
 import { compareText, loadConfig } from '../public-gate/gate.mjs';
+import { gitEnvironment } from '../public-gate/objects.mjs';
 import { writeRecord } from '../public-gate/redact.mjs';
 import { repositoryRoots } from '../public-gate/rules-private.mjs';
 import { candidateArchiveName, neededSdkArchiveRecords } from './sdk-input.mjs';
@@ -89,15 +91,47 @@ function stopRunning(signal) {
   stopChild();
 }
 
+/** Safe environment variables inherited by child processes; secrets, GIT_*, npm_config_*, DACS_IMPORT_CHECK_* and DACS_BUYER_APPROVAL_RECORD are excluded. */
+const ALLOWED_ENV = new Set([
+  'PATH', 'HOME', 'USER', 'LOGNAME', 'SHELL', 'TERM', 'LANG', 'LC_ALL', 'LC_CTYPE', 'TZ',
+  'TMPDIR', 'TEMP', 'TMP', 'XDG_CACHE_HOME', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'XDG_RUNTIME_DIR',
+  'NODE_OPTIONS', 'NODE_DISABLE_COMPILE_CACHE', 'NODE_EXTRA_CA_CERTS', 'SSL_CERT_FILE', 'SSL_CERT_DIR', 'NO_COLOR', 'FORCE_COLOR',
+  'GITLEAKS_BIN', 'DACS_TEST_CHROME', 'DACS_TEST_NODE_20_19_0',
+]);
+const GIT_HELPER_KEYS = new Set(['GIT_NO_REPLACE_OBJECTS', 'GIT_TERMINAL_PROMPT', 'LC_ALL']);
+
+const allowedEnv = (source = process.env) => Object.fromEntries(
+  Object.entries(source).filter(([name, value]) => value !== undefined && ALLOWED_ENV.has(name)),
+);
+
+/** Safe git overrides from the shared gitEnvironment() helper, without caller secrets or external GIT_* variables. */
+function gitHelperEnv() {
+  return Object.fromEntries(Object.entries(gitEnvironment()).filter(([name]) => GIT_HELPER_KEYS.has(name)));
+}
+
+/** Safe npm config overrides from the shared isolatedNpmEnv() helper, without caller secrets or external npm_config_* variables. */
+function npmHelperEnv(work, { cache, ignoreScripts = true, created = null } = {}) {
+  const helper = isolatedNpmEnv(work);
+  if (created) {
+    for (const file of [helper.npm_config_userconfig, helper.npm_config_globalconfig]) {
+      if (!created.includes(file)) created.push(file);
+    }
+  }
+  const config = Object.fromEntries(Object.entries(helper).filter(([name]) => /^npm_config_/i.test(name)));
+  if (cache) config.npm_config_cache = cache;
+  if (!ignoreScripts) delete config.npm_config_ignore_scripts;
+  return config;
+}
+
 /**
- * Runs `command` in `cwd` in its own process group with this process's output, `env` added and CI set, as in Actions. With
+ * Runs `command` in `cwd` in its own process group with this process's output, an allowlisted environment, `env` added and CI set, as in Actions. With
  * `captureBytes` its stdout is not shown but returned as `captured`; one byte more, or a read error, stops the group and gives
  * `captureFailed` instead. Resolves { status, signal } with these, { spawnFailed }, or {} when this run was interrupted before the start; never rejects.
  */
 async function runInGroup(command, args, cwd, { env = {}, captureBytes = 0 } = {}) {
   if (interrupted) return {};
   return new Promise((resolve) => {
-    const child = spawn(command, args, { cwd, stdio: ['inherit', captureBytes ? 'pipe' : 'inherit', 'inherit'], detached: true, env: { ...process.env, ...env, CI: 'true' } });
+    const child = spawn(command, args, { cwd, stdio: ['inherit', captureBytes ? 'pipe' : 'inherit', 'inherit'], detached: true, env: { ...allowedEnv(), ...env, CI: 'true' } });
     running = child;
     let captured = Buffer.alloc(0);
     const refuseOutput = () => {
@@ -206,7 +240,7 @@ async function openImportRun(run) {
   const unavailable = outcome('unverifiable', 'import-check-setup-unavailable');
   try {
     run.root = makeRunFolder('import-check-');
-    const head = await runInGroup('git', ['rev-parse', '--verify', 'HEAD^{commit}'], REPO_ROOT, { captureBytes: MAX_COMMIT_BYTES });
+    const head = await runInGroup('git', ['rev-parse', '--verify', 'HEAD^{commit}'], REPO_ROOT, { env: gitHelperEnv(), captureBytes: MAX_COMMIT_BYTES });
     const commit = head.status === 0 && /^([0-9a-f]{40})\n$/.exec(head.captured?.toString('latin1') ?? '')?.[1];
     if (!commit) return unavailable;
     const entries = [REPO_ROOT, run.root, `import-check-fixture-${commit}`];
@@ -236,7 +270,7 @@ async function runCheckerSuite(run) {
   if (stopped) return stopped;
   const prepared = path.join(run.root, 'stdio', 'preparation', 'source', 'stdio-mcp');
   if (!hasScripts(prepared, ['test:thin-plugin'])) return outcome('unverifiable', 'suite-absent');
-  const suite = await runCommand(CHECKER_ROW.commands[0], prepared, options);
+  const suite = await runCommand(CHECKER_ROW.commands[0], prepared, { env: { ...run.env, ...npmHelperEnv(run.root, { ignoreScripts: false }) } });
   return suite.status === 0 ? creditFor(CHECKER_ROW.runtimes) : outcome('fail', exitCause(suite));
 }
 
@@ -300,7 +334,7 @@ async function runNpm(calls, env) {
 }
 
 /** Verifies the archives once, installs both buyer roots from them, builds stdio from nothing and runs the buyer's commands. Returns the row's outcome. */
-async function runVerifiedBuyer({ record, approval, candidateDir, cache }) {
+async function runVerifiedBuyer({ record, approval, candidateDir, cache, folder, created }) {
   const verify = await runInGroup(process.execPath, [BUYER_VERIFIER, '--approval-record', approval, '--repo', REPO_ROOT, '--candidate-dir', candidateDir], REPO_ROOT, { captureBytes: MAX_RECEIPT_BYTES });
   if (verify.captureFailed) return outcome('unverifiable', 'buyer-verify-receipt');
   // Each exit has one stop of its own, so that a test can remove the one for exit 1 and see a later step start.
@@ -312,15 +346,16 @@ async function runVerifiedBuyer({ record, approval, candidateDir, cache }) {
   const refused = sdkInputStop(await runInGroup(process.execPath, [SDK_INPUT, '--prepare', 'buyer', '--candidate-dir', candidateDir], REPO_ROOT));
   if (refused) return refused;
   // npm finds these archives only in this new cache, by the sha512 in the lock. No branch installs them from the registry.
-  const env = { DACS_BUYER_CANDIDATE_DIR: candidateDir };
+  const installEnv = { ...npmHelperEnv(folder, { cache, ignoreScripts: true, created }), DACS_BUYER_CANDIDATE_DIR: candidateDir };
   const failed = await runNpm([
     ...archives.map((archive) => ['.', 'cache', 'add', path.join(candidateDir, candidateArchiveName(archive)), '--cache', cache]),
     ...BUYER_ROOTS.map((root) => [root, 'ci', '--ignore-scripts', '--no-audit', '--no-fund', '--prefer-offline', '--cache', cache]),
-  ], env);
+  ], installEnv);
   if (failed) return failed;
   rmSync(path.join(STDIO_ROOT, 'dist'), { recursive: true, force: true });
+  const runEnv = { ...npmHelperEnv(folder, { cache, ignoreScripts: false, created }), DACS_BUYER_CANDIDATE_DIR: candidateDir };
   const commands = ['npm run build', ...BUYER_ROW.commands].map((command) => ['stdio-mcp', ...command.split(' ').slice(1)]);
-  return await runNpm(commands, env) ?? creditFor(BUYER_ROW.runtimes);
+  return await runNpm(commands, runEnv) ?? creditFor(BUYER_ROW.runtimes);
 }
 
 /**
@@ -353,7 +388,7 @@ export async function runBuyerRow(row) {
       mkdirSync(directory);
       created.push(directory);
     }
-    return await runVerifiedBuyer({ record, approval, candidateDir, cache });
+    return await runVerifiedBuyer({ record, approval, candidateDir, cache, folder, created });
   } catch {
     return unavailable;
   } finally {

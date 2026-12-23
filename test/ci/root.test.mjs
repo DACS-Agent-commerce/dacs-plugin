@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { makeTempDir } from '../lib/gate-fixtures.mjs';
-import { ciSeenBySuites, IMPORT_ROWS, importRoots, importSteps, interruptRunner, isRunning, makeImportProject, makeMatrixProject, projectEnvironment, resultsOf, runTestAll, RUNNER, suitesRun } from '../lib/matrix-fixtures.mjs';
+import { ciSeenBySuites, IMPORT_ROWS, importRoots, importSteps, interruptRunner, isRunning, makeImportProject, makeMatrixProject, projectEnvironment, resultsOf, runTestAll, RUNNER, suitesRun, writeFixtureConfig } from '../lib/matrix-fixtures.mjs';
 import { replaceOnce } from '../lib/workflow-fixtures.mjs';
 
 const GLOB_REQUIRED_NODE_MAJOR = 22;
@@ -25,7 +25,7 @@ const STDIO_FLOOR_NOT_RUN = `${STDIO}: unverifiable (runtime-20.19.0-not-run)`;
  */
 function interruptWhileHanging(dir) {
   return new Promise((resolve, reject) => {
-    const child = spawn('npm', ['run', 'test:all', '--silent'], { cwd: dir, detached: true, env: projectEnvironment(dir, { HANG_AT: 'stdio-typecheck' }), stdio: ['ignore', 'pipe', 'inherit'] });
+    const child = spawn('npm', ['run', 'test:all', '--silent'], { cwd: dir, detached: true, env: projectEnvironment(dir, writeFixtureConfig(dir, { HANG_AT: 'stdio-typecheck' })), stdio: ['ignore', 'pipe', 'inherit'] });
     let hangingPid = null;
     let seen = '';
     child.on('error', reject);
@@ -298,5 +298,31 @@ syncBuiltinESMExports();
       });
     }
   }
+  subtest('child processes receive only allowlisted env vars: no secrets, GIT_*, external npm_config_*, DACS_BUYER_APPROVAL_RECORD or stray DACS_IMPORT_CHECK_*', async () => {
+    const dir = makeImportProject();
+    const envLog = path.join(dir, 'child-env.jsonl');
+    const env = {
+      ENV_LOG: envLog,
+      WALLET_PRIVATE_KEY: 'secret-wallet-key',
+      GITHUB_TOKEN: 'secret-token',
+      GIT_DIR: '/tmp/fake-git-dir',
+      npm_config_prefer_online: 'true',
+      DACS_BUYER_APPROVAL_RECORD: '{"secret":1}',
+      DACS_IMPORT_CHECK_CANDIDATE_DIR: '/tmp/stray-candidate',
+    };
+    await assertImportRun(dir, { env, checker: 'pass', imports: 'pass', steps: ALL_STEPS, label: 'allowlisted env' });
+    const entries = readFileSync(envLog, 'utf8').trim().split('\n').map((line) => JSON.parse(line));
+    assert.ok(entries.length >= ALL_STEPS.length + 4);
+    for (const { step, env: seen } of entries) {
+      for (const forbidden of ['WALLET_PRIVATE_KEY', 'GITHUB_TOKEN', 'GIT_DIR', 'npm_config_prefer_online', 'DACS_BUYER_APPROVAL_RECORD', 'DACS_IMPORT_CHECK_CANDIDATE_DIR']) {
+        assert.equal(seen[forbidden], undefined, `${step} must not see ${forbidden}`);
+      }
+    }
+    const gitSeen = entries.find(({ step }) => step === 'git')?.env;
+    assert.equal(gitSeen?.GIT_NO_REPLACE_OBJECTS, '1');
+    assert.equal(gitSeen?.GIT_TERMINAL_PROMPT, '0');
+    assert.equal(gitSeen?.LC_ALL, 'C');
+  });
+
   await Promise.all(running);
 });
