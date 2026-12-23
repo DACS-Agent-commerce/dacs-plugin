@@ -1377,6 +1377,52 @@ test('a stale unsigned approval gets a fresh preview and exactly one later write
   }
 });
 
+test('a changed network fee replaces an unsigned preview, and no other change of its members does', async t => {
+  for (const kind of paidKinds) {
+    const h = await journalCase(t), world = paidWorld(kind);
+    const debited = (networkFee, {debit, purpose = '', ...details} = {}) => {
+      const example = world.preview(), {content} = example.request, total = 2 + networkFee;
+      Object.assign(content.content, details);
+      Object.assign(content.content.debit, {networkFeeDem: String(networkFee), totalDem: String(total), totalOs: `${total}000000000`}, debit);
+      content.purpose = `Pay${purpose}. Total debit ${total} DEM (one node).`;
+      return example;
+    };
+    let example = debited(3);
+    const {approval, slot} = example;
+    await h.update(bind(approval));
+    await h.update(insert(example));
+    const otherNonce = fresh => {
+      const [input] = fresh.originalRequest.params, transaction = kind === 'payment' ? input : input.transaction;
+      transaction.content.nonce = 8;
+      return fresh;
+    };
+    const otherLimit = fresh => {
+      fresh.material.feeCeilingOs = '7';
+      return fresh;
+    };
+    for (const [round, networkFee, blocks] of [[1, 5, 1], [2, 1, 1], [3, 4, 0]]) {
+      for (let n = 0; n < blocks; n++) world.advance();
+      const refused = [{purpose: ' more'}, {evidence: 'other'}, {sending: 'other'}, {debit: {note: 'other'}}, {debit: {rpcFeeDem: '1'}}, {debit: {sdkGasDem: '2'}},
+        {debit: {additionalFeeDem: '1'}}, {debit: {sellerAmountDem: '3'}}, {debit: {networkFeeDem: 3}}, {debit: {totalOs: '-1'}}].map(change => debited(networkFee, change));
+      refused.push(otherNonce(debited(networkFee, {nonce: 8, observedNonce: 8})));
+      const wrongText = debited(networkFee);
+      wrongText.request.content.purpose = 'Pay. Total debit 99 DEM (one node).';
+      refused.push(wrongText);
+      if (kind === 'payment') refused.push(otherLimit(debited(networkFee, {feeCeilingOs: '7'})));
+      for (const bad of refused) await h.refuses(() => h.update(world.replace(bad)), spent);
+      const old = slotOf(h.disk(), slot);
+      example = debited(networkFee);
+      await h.update(world.replace(example));
+      assert.deepEqual(slotOf(h.disk(), replacedSlot(slot, round)), closedSlot(old));
+      assert.equal(slotOf(await h.reopen(), slot).writeState, 'approved');
+    }
+    if (kind === 'anchor-create') await h.update(world.replace(otherLimit(debited(4, {feeCeilingOs: '7'}))));
+    await h.update(world.claim);
+    world.advance();
+    await h.refuses(() => h.update(world.replace(debited(6))), refusal('approval_write_issued'));
+  }
+});
+
 test('a write that may have been signed is never replaced, signed or sent again, also after a restart', async t => {
   for (const kind of paidKinds) for (const stop of ['claim', 'refusal', 'signature', 'lost', 'directory', 'missing state']) {
     const h = await journalCase(t), world = paidWorld(kind);
