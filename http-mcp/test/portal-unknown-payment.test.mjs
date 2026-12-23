@@ -341,7 +341,7 @@ for (const auto of [false, true]) {
       await ok.click('Send payment from wallet');
       checkProven(ok, auto, NOT_SENT, { raw: `TEST ${code}` });
 
-      for (const [label, report, historyReply] of [
+      for (const [, report, historyReply] of [
         ['handoff null verification', reportView('payment_handoff', { verification: null }), () => emptyHistory()],
         ['uncertain with outcome', reportView('payment_uncertain', { verification: { outcome: 'no_transaction_reported' }, paymentStatus: PAYMENT_UNKNOWN }), () => emptyHistory()],
         ['refused history with direct reply', DIRECT_NO_TX, () => refusal('locked')],
