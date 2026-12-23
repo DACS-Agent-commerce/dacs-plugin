@@ -353,8 +353,6 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
     ...(config.sellerIdentities === 'on' ? { sellerName: savedField(operation.state?.sellerDisplayName), ...(sellerIdentity ? { sellerIdentity: savedField(sellerIdentity) } : {}) } : {}),
     ...(config.showcaseLedger ? { showcaseProgress: savedField(showcaseProgress({ operation: { ...operation, status }, history: purchases.status(operation.accountId, operation.id).history, protocol: purchases.portalEvidence(operation).protocol, evidence: purchases.portalEvidence(operation) })) } : {}),
     ...extra,
-    // With an unknown outcome the page never says beside it that nothing was signed.
-    ...(outcomeUnknown && extra.ended?.state === 'ended' ? { ended: undefined } : {}),
   });
   if(config.portalAutoAdvance==='on')router.post('/portal/api/purchase/:id/auto/recheck',json,readApi(async(req)=>{
     const operation=purchases.portalOperation(req.params.id,req.body?.token);
@@ -366,7 +364,9 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
   // Ends a purchase and answers what that did, as the page shows it; nothing when it changed nothing worth telling.
   const endBy = async ({ accountId, id: operationId }, why) => {
     const { ended, walletRelease } = await endPurchase({ accountId, operationId, why });
-    const text = [purchaseEndedText(ended), walletReleaseText(walletRelease)].filter(Boolean).join(' ');
+    // With an unknown outcome the page never says beside it that nothing was signed.
+    const unknown = ended.state === 'ended' && shownAs({ accountId, id: operationId }, purchases.status(accountId, operationId).operation.status).outcomeUnknown;
+    const text = [unknown ? null : purchaseEndedText(ended), walletReleaseText(walletRelease)].filter(Boolean).join(' ');
     return { ...(text ? { ended: { state: ended.state, text } } : {}), ...(walletRelease ? { walletRelease } : {}) };
   };
   // The page of a purchase that ran out or ended frees its wallet without a click. A refusal never changes the page's own answer.
