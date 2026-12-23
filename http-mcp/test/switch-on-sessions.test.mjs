@@ -613,9 +613,9 @@ test('the portal view, get_purchase_status and verify_deal answer through the sh
     assert.equal((await portal('view')).body.id, operationId);
     assert.equal((await raw('get_purchase_status')).structuredContent.operationId, operationId);
     assert.equal((await raw('verify_deal')).structuredContent.operationId, operationId);
-    // Both tools also read the Agreement's progress for their answer.
-    const evidence = ['portalEvidence', [operationId, token]];
-    assert.deepEqual(calls.map(c => [c.name, c.args]), [evidence, ['status', [accountId, operationId, token]], evidence,
+    // The view asks for the status too, and both tools also read the Agreement's progress for their answer.
+    const evidence = ['portalEvidence', [operationId, token]], statusRead = ['status', [accountId, operationId, token]];
+    assert.deepEqual(calls.map(c => [c.name, c.args]), [statusRead, evidence, statusRead, evidence,
       ['verifyDeal', [{ accountId, operationId, token, txHash: undefined }]], evidence]);
     if (expired) {
       await assert.rejects(purchases.nativePaymentLaneRead(lane), { code: 'dacs_protocol_unavailable' });
