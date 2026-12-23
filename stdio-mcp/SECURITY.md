@@ -228,9 +228,9 @@ path reads key material into a tool result in the first place.
    onboarding tools off until a restart even if the file is removed; one created
    after start-up stops applying when it is removed. To fence a wallet reliably,
    create the marker before onboarding starts, or with the server stopped.
-   A `<keystore>.purchase-lock` file blocks signing in the same way, and a
+   A `<keystore>.purchase-lock` file blocks buying and sending, and a
    server started while it existed keeps writes off until it is restarted. Both
-   servers take it before they use the key; this one holds it from before a
+   servers take it before they buy or send; this one holds it from before a send's
    signature until the result of the send is known. It is never removed because
    of its age or because its process is gone. A marker with neither
    `<keystore>.purchase-initialized` nor `<keystore>.purchases.json` beside it was
