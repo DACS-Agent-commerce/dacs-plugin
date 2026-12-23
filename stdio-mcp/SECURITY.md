@@ -33,8 +33,11 @@ call MCP tools; the human holds the wallet. The design goal is:
 A reservation left open by a write that ended `pending` or `unknown` is never
 settled or released by the plugin. It stays in the ledger, and its whole quoted
 amount stays charged to the day it was made on, until the human clears it. The
-plugin has no tool that releases or settles a reservation by hand; the only way
-is to edit the ledger file, as follows.
+same holds for a write that ended while the computer's clock was behind that day:
+the ledger is not changed, the submit answer says that the reservation was not
+closed, and the plugin does not repeat the release. The plugin has no tool that
+releases or settles a reservation by hand; the only way is to edit the ledger
+file, as follows.
 
 1. **See it.** Open `spend-ledger.json` in the state directory (`DEMOS_STATE_DIR`,
    default `~/.demos-mcp`). Each open reservation is an entry in `reservations`
@@ -54,8 +57,10 @@ is to edit the ledger file, as follows.
    part of the entry that was not spent. That is all three parts if the write
    never landed. If it was `included` or `failed` with a fee paid, it is the entry's total
    minus the price and fee paid, which stay charged. Keep the numbers as decimal
-   strings. Removing the entry without lowering the day's total is also safe: the
-   whole amount then stays charged as older debit.
+   strings, and leave `version`, `prunedThrough` and `keyedReservations` as they
+   are: they record which days take no new amounts. Removing the entry without
+   lowering the day's total is also safe: the whole amount then stays charged as
+   older debit.
 4. **Do not** delete the ledger file (that resets the cap and is the opposite of
    a fix), or release a reservation for a write that may still land: it could then
    be spent twice against the cap.

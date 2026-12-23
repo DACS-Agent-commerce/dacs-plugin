@@ -77,6 +77,7 @@ function fixture(postFork, { signer = createEphemeralWallet(), artifact, storage
       { type: 'balance', account: wallet, operation: 'remove', amount: postFork ? '1000000000' : 1, txhash: '', isRollback: false },
       { type: 'nonce', operation: 'add', account: wallet, amount: 1, txhash: '', isRollback: false },
     ],
+    reference_block: 41,
   };
   const { logicalAddress, contentHash, envelopeHash } = retained;
   return { signer, retained, content, approved: { logicalAddress, contentHash, envelopeHash, nonce, debit } };
@@ -95,6 +96,39 @@ function signedInput({ signer, retained, content, approved }, { chainId, text = 
     publicKey: wallet, hash, signature: stage.record.signedTransaction.signature.data,
   }), 'valid');
   return { stage, retained: stored(retained), wallet, hash, chainId };
+}
+
+// A CREATE signed by the bundled SDK itself, so the place of the block height
+// in the signed text is the SDK's own. Only the node's answers are stand-ins.
+// The wallet session refuses a request that names a height, the SDK signs it.
+async function sdkStage(postFork, { namesHeight }) {
+  class Wallet extends Demos {
+    async connect(url) { this.rpc_url = url; }
+    async nodeCall(name) {
+      if (name === 'getAddressNonce') return 0;
+      if (name === 'getLastBlockNumber') return 41;
+      if (name === 'getNetworkParameters') return { networkFee: 2, rpcFee: 3 };
+      assert.equal(name, 'getNetworkInfo');
+      return { chainId: 7, forks: { osDenomination: { activated: postFork }, signatureDomain: { activated: false } } };
+    }
+  }
+  const demos = new Wallet();
+  await demos.connect('http://127.0.0.1/');
+  await demos.connectWallet(demos.newMnemonic(), { algorithm: 'ed25519' });
+  const wallet = demos.getAddress(), request = anchorRequest(wallet, 'testnet');
+  if (namesHeight) request.transaction.content.reference_block = 41;
+  const retained = stored(request), { nonce } = retained.transaction.content;
+  const signedTransaction = await demos.sign(structuredClone(retained.transaction), { nonce });
+  const os = value => BigInt(value) * (postFork ? 1n : 1_000_000_000n);
+  const { network_fee, rpc_fee } = signedTransaction.content.transaction_fee;
+  const debit = { storageFeeOs: '1000000000', gasOs: '1000000000', networkFeeOs: String(os(network_fee)), rpcFeeOs: String(os(rpc_fee)),
+    additionalFeeOs: '0', totalOs: String(2_000_000_000n + os(network_fee) + os(rpc_fee)) };
+  const { logicalAddress, contentHash, envelopeHash } = retained;
+  const { hash } = signedTransaction;
+  assert.equal(sha256Hex(JSON.stringify(signedTransaction.content)), hash);
+  const stage = stageFor({ lane: wallet, stage: 'broadcast-started', nonce, hash, signedTransaction,
+    approved: { logicalAddress, contentHash, envelopeHash, nonce, debit } });
+  return { input: { stage, retained, wallet, hash }, keys: Object.keys(signedTransaction.content) };
 }
 
 async function refused(input, label) {
@@ -317,6 +351,50 @@ test("signed-stage proof checks the signature over the bare hash and over the si
   const real = await walletStage(t, { domain: { active: true, chainId: 7 } });
   assert.equal(await signedStageMatchesRetained({ ...real, chainId: 7 }), true);
   await refused(real, 'wallet domain without chain id');
+});
+
+test("signed-stage proof requires the block height the wallet signs and refuses any other form of it", async t => {
+  const others = [undefined, -1, 0.5, '41', null, true, [41]], tooHigh = Number.MAX_SAFE_INTEGER + 1;
+  for (const postFork of [false, true]) {
+    const session = await walletStage(t, { postFork });
+    assert.ok(Number.isSafeInteger(session.stage.record.signedTransaction.content.reference_block));
+    assert.equal(await signedStageMatchesRetained(session), true, 'shipped wallet session');
+
+    for (const namesHeight of [false, true]) {
+      const { input, keys } = await sdkStage(postFork, { namesHeight });
+      const { content } = input.stage.record.signedTransaction;
+      assert.equal(content.reference_block, 41);
+      assert.equal(keys.at(-1) === 'reference_block', !namesHeight, 'the SDK appends a new height and keeps a named one in place');
+      assert.equal(await signedStageMatchesRetained(input), true, `SDK signature, retained request names the height: ${namesHeight}`);
+      for (const value of [42, tooHigh, ...others]) {
+        const altered = structuredClone(input);
+        altered.stage.record.signedTransaction.content.reference_block = value;
+        if (value === undefined) delete altered.stage.record.signedTransaction.content.reference_block;
+        await refused(altered, `height ${JSON.stringify(value)} after signing`);
+        if (value === undefined) continue;
+        const retained = structuredClone(input.retained);
+        retained.transaction.content.reference_block = value;
+        await refused({ ...input, retained }, `retained height ${JSON.stringify(value)}`);
+      }
+    }
+
+    const original = fixture(postFork);
+    for (const value of others) {
+      await changedContent(original, `signed height ${JSON.stringify(value)}`, content => {
+        if (value === undefined) delete content.reference_block; else content.reference_block = value;
+      });
+    }
+    // The canonical store cannot hold this height, so the signed record is built directly.
+    const high = structuredClone(signedInput(original)), { signedTransaction } = high.stage.record;
+    signedTransaction.content = { ...original.content, reference_block: tooHigh };
+    high.hash = high.stage.hash = high.stage.record.hash = signedTransaction.hash = digest(JSON.stringify(signedTransaction.content));
+    signedTransaction.signature.data = original.signer.signHex(high.hash);
+    await refused(high, 'signed height above the safe range');
+
+    const zero = structuredClone(original.content);
+    zero.reference_block = 0;
+    assert.equal(await signedStageMatchesRetained(signedInput({ ...original, content: zero })), true);
+  }
 });
 
 test("signed-stage proof resolves false and never rejects on missing or malformed input", async () => {
