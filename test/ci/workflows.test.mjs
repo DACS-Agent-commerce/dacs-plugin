@@ -6,9 +6,9 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { checkSdkInput } from '../../scripts/ci/sdk-input.mjs';
-import { REPO_ROOT, makeTempDir, walkFiles } from '../lib/gate-fixtures.mjs';
+import { REPO_ROOT, makeTempDir, sha256, walkFiles } from '../lib/gate-fixtures.mjs';
 import {
-  BUYER_ROOTS, CLIENT, CORE, DEMOSDK, FIXTURE_OWNER_LINES, NODE, VERIFIER, WORKFLOW_DIRECTORY, approvalLine, approvalRecord, commandOf, digestStart, directoryOf, integrityOf, inventoryRoots,
+  BUYER_ROOTS, CLIENT, CORE, DEMOSDK, FIXTURE_OWNER_LINES, FIXTURE_OWNER_LINE_HASHES, NODE, VERIFIER, WORKFLOW_DIRECTORY, approvalLine, approvalRecord, commandOf, digestStart, directoryOf, integrityOf, inventoryRoots,
   jobsOf, lockSdkPackage, lockedPackages, makeBuyerCheckout, makeJobCheckout, otherIntegrity, parseStep, readJson, readWorkflow, registryEntry, replaceOnce, runJob, runSteps, stepsOf, withoutNetwork, workflows,
 } from '../lib/workflow-fixtures.mjs';
 
@@ -716,26 +716,34 @@ test('import-check prepares both plugins and the buyer when present; all three j
     for (const job of BUYER_JOBS) assert.deepEqual([(await runBuyerJob(job, checkout, record)).verify.stdout], [`${receipt}\n`], job);
   });
 
-  subtest('a record without exactly the two approved owner lines, in their order, is refused with its own line', async () => {
+  subtest('a record without exactly the two approved owner-line hashes, in their order, is refused with its own line', async () => {
     const [first, second] = FIXTURE_OWNER_LINES;
+    const [firstHash, secondHash] = FIXTURE_OWNER_LINE_HASHES;
     const part = (line, index, value) => line.split(' | ').map((text_, at) => (at === index ? value : text_)).join(' | ');
     const lines = [
-      ['no field', undefined], ['one line', [first]], ['three lines', [first, second, second]], ['a line that is not a text', [first, 2]], ['the lines in the other order', [second, first]],
-      ['the bare words alone', [first, second].map((line) => line.split('Answer: ')[1])], ['one text', first + second],
-      ...[0, 1].flatMap((at) => ['2026-01-03T00:00Z', 'Question: another question?', 'Answer: another answer'].map((value, index) => [`line ${at + 1} with ${value}`, [first, second].map((line, position) => (position === at ? part(line, index, value) : line))])),
-      ['a line with a trailing space', [first, `${second} `]],
+      ['no field', undefined], ['one hash', [firstHash]], ['three hashes', [firstHash, secondHash, secondHash]], ['a value that is not a text', [firstHash, 2]], ['the hashes in the other order', [secondHash, firstHash]],
+      ['the bare words alone', [first, second].map((line) => sha256(line.split('Answer: ')[1]))], ['one text', firstHash + secondHash],
+      ...[0, 1].flatMap((at) => ['2026-01-03T00:00Z', 'Question: another question?', 'Answer: another answer'].map((value, index) => [`line ${at + 1} with ${value}`, [first, second].map((line, position) => sha256(position === at ? part(line, index, value) : line))])),
+      ['a line with a trailing space', [firstHash, sha256(`${second} `)]], ['a hash in upper case', [firstHash, secondHash.toUpperCase()]],
     ];
     const checkout = makeBuyerCheckout();
     for (const [label, ownerLines] of lines) {
       await bothJobsStop(checkout, { ...approvalRecord(checkout), ownerLines }, 2, ['approval record: the owner lines are not the two approved ones'], label);
     }
+    for (const run of await Promise.all(BUYER_JOBS.map((job) => runBuyerJob(job, checkout, { ...approvalRecord(checkout), ownerLines: [first, second] })))) {
+      assertStopped(run, 2, ['approval record: the owner lines are not the two approved ones'], 'plain text instead of hashes');
+      const output = run.steps.map(({ stdout, stderr }) => `${stdout}${stderr}`).join('');
+      for (const line of FIXTURE_OWNER_LINES) assert.equal(output.includes(line), false, 'neither owner line appears in the job output');
+    }
   });
 
-  subtest('the committed verifier holds only the hash of the approved owner lines, and a fixture record does not pass it', async () => {
+  subtest('the committed verifier holds only the hashes of the approved owner lines, and a fixture record does not pass it', async () => {
     const checkout = makeBuyerCheckout();
     cpSync(path.join(REPO_ROOT, VERIFIER), path.join(checkout, VERIFIER));
     assertStopped(await runBuyerJob('buyer', checkout, approvalRecord(checkout)), 2, ['approval record: the owner lines are not the two approved ones']);
-    assert.doesNotMatch(readFileSync(path.join(REPO_ROOT, VERIFIER), 'utf8'), /\| ?(?:Question|Answer):/);
+    const source = readFileSync(path.join(REPO_ROOT, VERIFIER), 'utf8');
+    assert.equal(source.match(/'[0-9a-f]{64}'/g)?.length, 2);
+    assert.doesNotMatch(source, /\| ?(?:Question|Answer):/);
   });
 
   subtest('a malformed record is refused, each part with its own line', async () => {

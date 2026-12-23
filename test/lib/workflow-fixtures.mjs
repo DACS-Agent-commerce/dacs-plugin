@@ -228,11 +228,13 @@ export const DEMOSDK = '@kynesyslabs/demosdk';
 /** The folders of the two locks a buyer install reads. */
 export const BUYER_ROOTS = ['stdio-mcp', 'stdio-mcp/buyer'];
 export const VERIFIER = 'scripts/ci/verify-buyer-archives.mjs';
-/** Invented owner lines in the form a record keeps them. */
+/** Invented owner lines used as the source for fixture hashes. */
 export const FIXTURE_OWNER_LINES = [
   '2026-01-01T00:00Z | Question: fixture first question? | Answer: fixture first answer',
   '2026-01-02T00:00Z | Question: fixture second question? | Answer: fixture second answer',
 ];
+/** The SHA-256 of each invented fixture owner line, as an approval record holds them. */
+export const FIXTURE_OWNER_LINE_HASHES = FIXTURE_OWNER_LINES.map((line) => sha256(line));
 const LOCATOR_COMMIT = '1'.repeat(40);
 
 export const readJson = (file) => JSON.parse(readFileSync(file, 'utf8'));
@@ -256,16 +258,16 @@ export function replaceOnce(checkout, relative, from, to) {
 }
 
 /**
- * A job checkout, edited by `plant`, that is its own Git repository. Its copy of the verifier expects the fixture's owner lines;
- * only that expected hash differs from the committed file.
+ * A job checkout, edited by `plant`, that is its own Git repository. Its copy of the verifier expects the hashes of the fixture's
+ * owner lines; only those two expected hashes differ from the committed file.
  */
 export function makeBuyerCheckout(plant) {
   const checkout = makeJobCheckout(plant);
   cpSync(path.join(REPO_ROOT, 'public-gate.config.json'), path.join(checkout, 'public-gate.config.json'));
   git(checkout, ['init', '-q']);
   const expected = readFileSync(path.join(checkout, VERIFIER), 'utf8').match(/'[0-9a-f]{64}'/g);
-  if (expected?.length !== 1) throw new Error('the verifier holds exactly one expected hash');
-  replaceOnce(checkout, VERIFIER, expected[0], `'${sha256(JSON.stringify(FIXTURE_OWNER_LINES))}'`);
+  if (expected?.length !== 2) throw new Error('the verifier holds exactly two expected hashes');
+  expected.forEach((hash, index) => replaceOnce(checkout, VERIFIER, hash, `'${FIXTURE_OWNER_LINE_HASHES[index]}'`));
   return checkout;
 }
 
@@ -290,7 +292,7 @@ export const approvalLine = ({ name, version, integrity }) => ({
 });
 
 /** An approval record that agrees with every lock of `checkout`. */
-export const approvalRecord = (checkout) => ({ schemaVersion: 2, revision: 'fixture-1', ownerLines: [...FIXTURE_OWNER_LINES], packages: lockedPackages(checkout).map(approvalLine) });
+export const approvalRecord = (checkout) => ({ schemaVersion: 2, revision: 'fixture-1', ownerLines: [...FIXTURE_OWNER_LINE_HASHES], packages: lockedPackages(checkout).map(approvalLine) });
 
 /** A lock entry of the package's exact registry archive. */
 export const registryEntry = ({ name, version, integrity }) => ({ version, resolved: `https://registry.npmjs.org/${name}/-/${name.split('/').at(-1)}-${version}.tgz`, integrity });

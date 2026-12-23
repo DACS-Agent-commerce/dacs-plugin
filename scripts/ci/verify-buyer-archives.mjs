@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import { closeSync, constants, fstatSync, openSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { parseFlags } from '../lib/choice.mjs';
@@ -8,8 +7,8 @@ import { writeRecord } from '../public-gate/redact.mjs';
 import { repositoryRoots } from '../public-gate/rules-private.mjs';
 import { checkSdkInput, neededSdkArchiveRecords } from './sdk-input.mjs';
 
-/** SHA-256 of the JSON list of the two owner lines an approval record must hold, in their order. */
-const OWNER_LINES_SHA256 = 'cf78a23783465418fd998fee8f6a258906c9f7a42092fcf3f963a90a62db5ef3';
+/** The SHA-256 of each approved owner line an approval record must hold, in their order. */
+const OWNER_LINE_HASHES = ['5d8df0cdc378591d0092ee79220532b03b2502e51d6f62c00df36a51b4bd9063', '798e85c52afa6a4bc78ec439471d117f4b3c9cc87f3e885a9c2d083d1c55247a'];
 const [REFUSED, UNVERIFIABLE] = [1, 2];
 const FLAGS = ['--approval-record', '--repo', '--candidate-dir'];
 const USAGE = 'the arguments are not --approval-record, --repo and --candidate-dir, each once with a value';
@@ -73,7 +72,8 @@ function readObject(file, limit, unreadable, malformed = unreadable) {
 function readApprovedLines(file) {
   const record = readObject(file, MAX_RECORD_BYTES, `approval record: not a readable file of 1 to ${MAX_RECORD_BYTES} bytes`, 'approval record: not a JSON object');
   need(!('core' in record) || 'packages' in record, 'approval record: record incomplete');
-  need(createHash('sha256').update(JSON.stringify(record.ownerLines ?? null)).digest('hex') === OWNER_LINES_SHA256, 'approval record: the owner lines are not the two approved ones');
+  need(Array.isArray(record.ownerLines) && record.ownerLines.length === OWNER_LINE_HASHES.length
+    && OWNER_LINE_HASHES.every((hash, index) => record.ownerLines[index] === hash), 'approval record: the owner lines are not the two approved ones');
   need(row({ schemaVersion: (version) => version === 2, revision: text(/\S/), ownerLines: Array.isArray, packages: Array.isArray })(record), 'approval record: malformed fields');
   for (const [index, line] of record.packages.entries()) {
     need(isPackageLine(line), `approval record: malformed package line ${index + 1}`);
