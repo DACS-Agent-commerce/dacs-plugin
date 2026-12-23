@@ -43,7 +43,7 @@
 // window; no policy is installed, so no new order step runs. A purchase whose
 // seller commitment is saved needs neither, so its payment can still be read back
 // and completed after the sale or the window has ended. The page's automatic recheck
-// does not pass this gate; only the path hold and the recovery gate stand before it.
+// passes this gate too, as a recheck, after the path hold and the recovery gate.
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { isDeepStrictEqual } from 'node:util';
 import { canonicalize } from '@kynesyslabs/dacs';
@@ -381,6 +381,8 @@ function isSavedSeller(result, { terms, state }) {
  *   `dispatchBuyerProtocolAction` when the action needs the gate. Throws not_found when the purchase is no longer this
  *   buyer's.
  * - `dispatchBuyerBegin` does the same for the two begin steps only and throws TypeError for any other action.
+ * - `dispatchBuyerRecheck({ operation, invoke })` runs `invoke(service)` of the buyer's open session as the gated action
+ *   protocolRecheck. Throws not_found without an open session.
  * - `dispatchBuyerProtocolAction({ operation, binding, action, invoke })` is the gate. A new order step calls `invoke`
  *   only after the session's own fresh verification of the saved Listing, its read-back and the policy check pass; a
  *   committed purchase's recovery calls it at once. Returns or throws what `invoke` does; throws TypeError for an action
@@ -507,8 +509,14 @@ function createSellerActionGate({ ops, accounts, now, buyerFor, open, lookup, se
     return dispatchBuyerAction({ accountId, wallet, action, args });
   }
 
+  async function dispatchBuyerRecheck({ operation, invoke }) {
+    const session = lookup(operation.accountId, operation.terms.buyer.wallet);
+    if (!session) throw notFound();
+    return dispatchBuyerProtocolAction({ operation, binding: session.binding, action: 'protocolRecheck', invoke: () => invoke(session.service) });
+  }
+
   return { sessionVerifier, sessionOf: (verifier) => sessionsByVerifier.get(verifier), readVerifiedSeller, preflightSellerAction,
-    dispatchBuyerProtocolAction, isBuyerRecovery, dispatchBuyerAction, dispatchBuyerBegin };
+    dispatchBuyerProtocolAction, isBuyerRecovery, dispatchBuyerAction, dispatchBuyerBegin, dispatchBuyerRecheck };
 }
 
 function assertBeginAction(action) {
@@ -581,8 +589,9 @@ function effectBoundary({ binding, currentLocal, stopped, feeCeilingOs }) {
 // Neither reader waits for the hold. The lane read opens a buyer session, also for a purchase held after a restart, and
 // only reads through it. The page's recheck can continue a signed Agreement in a buyer session, so while the path is
 // held, and for a held purchase, it gets the passive reader and opens none; otherwise the recovery gate reserves the
-// purchase first. A held purchase's status, evidence and plan come from the passive reader, and its status says so.
-function createPassiveReaders({ ops, accounts, now, open, settled, buildReader, tokens, off, held, pathHeld, admitEffect }) {
+// purchase first and the seller gate runs the call as a recheck. A held purchase's status, evidence and plan come from
+// the passive reader, and its status says so.
+function createPassiveReaders({ ops, accounts, now, open, settled, buildReader, tokens, off, held, pathHeld, admitEffect, dispatchRecheck }) {
   let reader;
   function requireReader(name) {
     reader ??= buildReader();
@@ -652,21 +661,24 @@ function createPassiveReaders({ ops, accounts, now, open, settled, buildReader, 
       return service ? service.planRunning(operation) : false;
     },
     async verifyDeal({ accountId, operationId, txHash, attachOnly }) {
-      const admit = () => buyer(livePurchase(ops.get(accountId, operationId), operationId));
+      function admit() {
+        const operation = livePurchase(ops.get(accountId, operationId), operationId);
+        return { operation, wallet: buyer(operation).wallet };
+      }
       const { wallet } = admit();
-      let service = requireReader('verifyDeal');
+      const service = requireReader('verifyDeal');
       const token = ops.handoffTokenFor(operationId);
       const request = { accountId, operationId, token, txHash };
+      let result;
       // Only the page may attach a result. A normal service can continue a signed Agreement, so the page's session is
-      // opened only with the path open and the purchase not held, and only after the recovery gate reserved it.
+      // opened only with the path open and the purchase not held, and only after the recovery gate reserved it. The
+      // seller gate then refuses the call for an order without a saved seller commitment, as it does a recheck.
       if (attachOnly === true && !pathHeld() && !held.has(operationId)) {
         admitEffect({ operationId, accountId, wallet, effect: 'protocolRecheck' });
-        const session = await open(accountId, wallet);
-        admit();
-        service = sessionMember('verifyDeal', session);
-        request.attachOnly = true;
-      }
-      const result = await service.verifyDeal(request);
+        await open(accountId, wallet);
+        const { operation } = admit();
+        result = await dispatchRecheck({ operation, invoke: (session) => sessionMember('verifyDeal', session).verifyDeal({ ...request, attachOnly: true }) });
+      } else result = await service.verifyDeal(request);
       admit();
       tokens.set(result.operation, token);
       return result;
@@ -825,7 +837,8 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
     const protocol = createProtocolPurchases({ ...options, db, ops, coordinates, store: purchaseStore, fetchImpl, now, chain });
     return createPurchaseService({ ...shared, ...options, verifier: atStartup.verifier, protocol });
   }
-  const passive = atStartup ? createPassiveReaders({ ops, accounts, now, open, settled, buildReader, tokens, off, held, pathHeld: purchasePathHeld, admitEffect }) : off;
+  const passive = atStartup ? createPassiveReaders({ ops, accounts, now, open, settled, buildReader, tokens, off, held, pathHeld: purchasePathHeld, admitEffect,
+    dispatchRecheck: sellerGate.dispatchBuyerRecheck }) : off;
   const facade = {};
   for (const name of PURCHASE_SERVICE_PASSIVE) facade[name] = passive[name];
   // A purchase action needs the Agreement mode and an open purchase path before any buyer session, node read or client

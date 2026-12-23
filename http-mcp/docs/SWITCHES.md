@@ -217,7 +217,9 @@ Directory search, accounts, identity reads and identity actions work as usual.
 - A payment lane read with a live link may open the buyer session, also for a
   purchase held after a restart, and only reads through it. The page's recheck
   opens one only when neither the path nor the purchase is held, and only after
-  the recovery gate has reserved the purchase. `get_purchase_status` reports
+  the recovery gate has reserved the purchase. It then passes the seller gate
+  above as a recheck, so before the seller commitment it answers that gate's
+  refusal in place of the saved status. `get_purchase_status` reports
   `recoveryHeld: true` for a purchase held after a restart.
 - With `DACS_INTENT_APPROVAL` on, the Agreement CREATE delivery and its
   challenge, claim and pass routes are mounted. They read `KILL` on every call,

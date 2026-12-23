@@ -452,9 +452,16 @@ test('a reader the installed client lacks answers not_configured before a sessio
   }
 });
 
+/** The saved state of an order whose seller has committed, which the seller gate treats as recovery. */
+function committedState(h, user) {
+  const { state } = purchaseArgs(h, user);
+  state.protocol.commitment = { contentHash: 'c'.repeat(64) };
+  return state;
+}
+
 async function revokeDuringBinding(t, page, expire) {
-  const { h, purchases, save, calls, node, unlink, clock, accountId } = await readerApp(t);
-  const { lane, operationId } = save();
+  const { h, user, purchases, save, calls, node, unlink, clock, accountId } = await readerApp(t);
+  const { lane, operationId } = save({}, page ? { state: committedState(h, user) } : {});
   node.reset();
   node.mode = 'gated';
   const work = page ? purchases.verifyDeal({ operationId, accountId, attachOnly: true }) : purchases.nativePaymentLaneRead(lane);
@@ -476,7 +483,8 @@ test('a wallet unlinked or a link expired while the session binds reads no lane'
 });
 
 test('a wallet unlinked while the page binds prevents verification', async t => {
-  await revokeDuringBinding(t, true, false);
+  // The seller gate checks the wallet again but not the link of a committed order, so the expired link shows the page's own check.
+  for (const expire of [false, true]) await revokeDuringBinding(t, true, expire);
 });
 
 test('a failed lane binding keeps its cause and a retry opens a new session', async t => {
@@ -720,15 +728,23 @@ test('automatic recheck uses the buyer session and both callers discard a result
       await release.promise;
       return result;
     };
-    const { h, ops, accountId, clock, unlink, save, calls } = await readerApp(t, {
+    const { h, user, ops, accountId, clock, unlink, save, calls } = await readerApp(t, {
       env: autoEnv, session: { verifyDeal: pause }, passive: { verifyDeal: pause },
     });
+    if (page) {
+      // Without a saved seller commitment the seller gate verifies the saved Listing first, and it does not verify here.
+      const { portal } = save({ key: 'uncommitted' }), rows = outsideRecovery(h);
+      const refused = await portal('auto/recheck');
+      assert.deepEqual(calls.map(c => [c.reader, c.name]), [], 'no session verifyDeal, no recheck and no reader call');
+      assert.deepEqual([refused.status, refused.body.error], [409, 'listing_not_transactable']);
+      assert.deepEqual(outsideRecovery(h), rows);
+    }
     for (const change of ['none', 'remove', 'expire', 'expired', 'unlink']) {
       entered = Promise.withResolvers();
       release = Promise.withResolvers();
       calls.length = 0;
       reserved = undefined;
-      const { operationId, token, portal, raw } = save({ key: change });
+      const { operationId, token, portal, raw } = save({ key: change }, page ? { state: committedState(h, user) } : {});
       if (change === 'expired') clock.value += 7 * DAY_MS;
       const work = page ? portal('auto/recheck') : raw('verify_deal');
       await Promise.race([entered.promise, work]);

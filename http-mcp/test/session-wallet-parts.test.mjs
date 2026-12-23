@@ -957,10 +957,15 @@ test("with the purchase path open the page's automatic recheck reserves the purc
   // The real route.
   let rechecks = 0;
   const recheck = async (operation) => { rechecks += 1; return operation; };
+  let listingAnswer;
+  const queries = [];
   const world = await admittedSessionWorld(t, { settings: { portalAutoAdvance: 'on', intentApproval: 'off' },
-    appOptions: { purchaseClientNamespace: sessionProtocolClient(installedClient, { listingInputs: true, recheck }) } });
+    appOptions: { purchaseClientNamespace: sessionProtocolClient(installedClient, { listingInputs: true, recheck }),
+      listingVerifierFactory: () => ({ async verify(query) { queries.push(query); return listingAnswer; } }) } });
   const user = await world.linkBuyer();
-  const { operation, handoffToken: token } = world.h.app.services.ops.createIdempotent(purchaseArgs(world.h, user.user, { jobId: 'job-recheck' }));
+  const committed = purchaseArgs(world.h, user.user, { jobId: 'job-recheck' });
+  committed.state.protocol.commitment = { contentHash: 'c'.repeat(64) };
+  const { operation, handoffToken: token } = world.h.app.services.ops.createIdempotent(committed);
   let rowAtSource;
   world.hooks.beforeSource = () => { rowAtSource = recoveryRow(world.h, operation.id); };
   const post = () => postJson(world.h, `/portal/api/purchase/${operation.id}/auto/recheck`, { token });
@@ -968,6 +973,18 @@ test("with the purchase path open the page's automatic recheck reserves the purc
   assert.equal(first.status, 200);
   assert.deepEqual([world.captured.protocols.length, world.captured.sources.length, rechecks], [1, 1, 1]);
   assert.deepEqual([rowAtSource?.state, rowAtSource?.revision], ['active', 1], 'the purchase was reserved before the session was opened');
+  assert.equal(queries.length, 0, 'the recheck of a committed order is recovery and verifies no Listing');
+  // The same recheck before the seller commitment: its saved Listing verifies, and no seller session policy is installed.
+  const early = purchaseArgs(world.h, user.user, { key: 'uncommitted', jobId: 'job-uncommitted' });
+  early.state.protocol.listing = LISTING;
+  early.terms.protocol.sellerAgent = SELLER_ENDPOINT;
+  const uncommitted = world.h.app.services.ops.createIdempotent(early), saved = uncommitted.operation;
+  listingAnswer = { transactable: true, checks: [], ...saved.terms.listing, seller: saved.terms.seller.claim, listing: LISTING };
+  const gated = await postJson(world.h, `/portal/api/purchase/${saved.id}/auto/recheck`, { token: uncommitted.handoffToken });
+  assert.deepEqual([gated.status, gated.body.error], [409, 'seller_session_policy_missing']);
+  assert.deepEqual([queries.length, queries[0].fresh], [1, true]);
+  assert.deepEqual([world.captured.protocols.length, world.captured.sources.length, rechecks], [1, 1, 1], 'no recheck reached the client');
+  assert.deepEqual(world.h.app.services.ops.get(user.accountId, saved.id), saved);
   await world.restart();
   const afterRestart = await post();
   assert.equal(afterRestart.status, 200);
