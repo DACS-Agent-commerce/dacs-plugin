@@ -397,7 +397,12 @@ removes the note only when the wallet answers `user_rejected` or
 payment never left it. A started confirm request, an empty record and one that
 cannot be read keep the note. The warning ends when the server finds the payment
 on the chain, or finds that another transaction used its nonce on a network
-where that rules the payment out. A
+where that rules the payment out. Before each payment request the page compares
+the recipient, amount, currency, network and payer with the purchase the buyer
+approved, which it keeps in `localStorage` (`dacs:approved:<operation id>`) until
+the page shows that the purchase has ended. If a value differs or cannot be
+read, or this browser has no such record, the wallet is not asked for the
+payment, and the page sends the buyer to the purchase status in ChatGPT. A
 wallet result is never settlement or identity proof; the server decides from
 its own readback. Verified only against the loopback fixture in
 `test/helpers/embedded-wallet-transaction-chain.mjs`; never against a real

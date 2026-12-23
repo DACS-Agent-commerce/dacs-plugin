@@ -37,7 +37,8 @@ const legacy = {
   // The texts for a payment with an unknown outcome show the order number and name no cancellation.
   // A browser that cannot note a payment is told so before the server hands the payment out.
   // The purchase page says when its link expires.
-  'portal.js': 'ced569b2fb2e9a36ab2c4641fb94acf44443985966de920a6ceb3f1099927b78',
+  // Each payment is compared with the purchase the buyer approved before the wallet is asked.
+  'portal.js': '11d24f27b7a072d592c85d658e3e64806db22dc8bfcf12bfe406e3e8d46dab98',
   'portal.css': '89a42fa639c0cdd45a5fdd51ec33a4a9fcb218f2017e8528615c263687d3cb49',
 };
 
