@@ -34,18 +34,20 @@ function changed(value, [name, ...rest], next) {
   if (rest.length) copy[name] = changed(value[name], rest, next); else if (next === undefined) delete copy[name]; else copy[name] = next;
   return copy;
 }
-/** The next pass has to start by itself. A fence that was never given back would hold it for ever. */
-async function nextPass(wallet) {
+/** Requires an answer within two seconds. What waits for a fence that is never given back has none. */
+async function inTime(answer, message) {
   let timer;
-  const late = new Promise((_, reject) => { timer = setTimeout(() => reject(new assert.AssertionError({ message: 'the next pass gets its fence' })), 2_000); });
-  try { assert.equal(await Promise.race([wallet.runStep(async () => 'next'), late]), 'next'); } finally { clearTimeout(timer); }
+  const late = new Promise((_, reject) => { timer = setTimeout(() => reject(new assert.AssertionError({ message })), 2_000); });
+  try { return await Promise.race([answer, late]); } finally { clearTimeout(timer); }
 }
+const nextPass = async wallet => assert.equal(await inTime(wallet.runStep(async () => 'next'), 'the next pass gets its fence'), 'next');
 
 test('the opener refuses a missing binding input, a missing fee ceiling source or a malformed step before the keystore entry is called', async t => {
   const world = await createProductionOpenerWorld(t), { inputs, step } = world, owner = {};
   const refuses = async (field, given, lockOwner, asked) => {
-    await assert.rejects(createStepSessionOpener(given)(lockOwner, asked), names(field), field);
+    const error = await createStepSessionOpener(given)(lockOwner, asked).then(() => undefined, caught => caught);
     assert.equal(entry.calls.length, 0, `${field}: the keystore entry is not called`);
+    assert.ok(error && names(field)(error), field);
   };
   for (const path of ['owner', 'durableJournal', 'keystore.path', 'keystore.passphrase', 'keystore.address', 'chain.identityRecord', 'chain.listings', 'chain.purchases', 'chain.participantImplementations',
     'stopped', 'clock', 'closer.trackStep', 'closer.enterPass', 'closer.closing', 'closer.trackRenewal', 'router.withSession', 'router.signerFor', 'stepFeeCeilings', 'readOperation'])
@@ -79,13 +81,13 @@ test('the opener refuses a missing binding input, a missing fee ceiling source o
 
 test('a payment step reads the saved purchase once and refuses a missing purchase or a limit outside the fee limit before the keystore is read', async t => {
   const world = await createProductionOpenerWorld(t), owner = {}, saved = world.readOperation(PURCHASE), paying = world.step({ stages: ['payment'], approval: 2 });
-  /** Open one step with these two functions. `calls` counts them. */
-  const attempt = async (step, { read = () => saved, limits = () => ({ sessionCeilingOs: '5', passCeilingOs: '4' }) } = {}) => {
+  /** Open one step with these two functions, which `calls` counts. Only a step that `opens` may reach the keystore. */
+  const attempt = async (step, { opens = false, read = () => saved, limits = () => ({ sessionCeilingOs: '5', passCeilingOs: '4' }) } = {}) => {
     const calls = { read: 0, limits: [] }, opened = entry.calls.length;
     const open = createStepSessionOpener({ ...world.inputs, readOperation(id) { calls.read++; assert.equal(id, PURCHASE); return read(); }, stepFeeCeilings(asked) { calls.limits.push(asked); return limits(asked); } });
     let wallet, error;
     try { wallet = await open(owner, step); } catch (caught) { error = caught; }
-    if (error) assert.equal(entry.calls.length, opened, 'the keystore entry is not called');
+    assert.equal(entry.calls.length - opened, Number(opens), 'the keystore entry is called for a valid step only');
     return { ...calls, wallet, error };
   };
   const failure = refusal('purchase_not_found'), reads = { null: () => null, undefined: () => undefined, 'a promise': async () => saved, 'a rejected promise': () => Promise.reject(failure),
@@ -96,7 +98,7 @@ test('a payment step reads the saved purchase once and refuses a missing purchas
     assert.equal(limits.length, 0, `${name}: no limit is asked for`);
   }
   for (const [stages, approval, count] of [[['payment'], 2, 1], [['anchor'], 1, 0], [[], 'R', 0]]) {
-    const { read, limits, wallet } = await attempt(world.step({ stages, approval }));
+    const { read, limits, wallet } = await attempt(world.step({ stages, approval }), { opens: true });
     assert.deepEqual([read, limits.length, limits[0].operation], [count, 1, count ? saved : undefined]);
     assert.ok(!count || limits[0].operation === saved);
     await wallet.close();
@@ -110,8 +112,8 @@ test('a payment step reads the saved purchase once and refuses a missing purchas
   assert.ok(names('stepFeeCeilings', plain)((await attempt(paying, { limits() { throw plain; } })).error));
 
   // The controls: the installed limit itself passes, and two different limits go to the session and to the pass.
-  await (await attempt(paying, { limits: () => ({ sessionCeilingOs: PAID_WRITE_FEE_CEILING_OS, passCeilingOs: PAID_WRITE_FEE_CEILING_OS }) })).wallet.close();
-  const { wallet } = await attempt(paying);
+  await (await attempt(paying, { opens: true, limits: () => ({ sessionCeilingOs: PAID_WRITE_FEE_CEILING_OS, passCeilingOs: PAID_WRITE_FEE_CEILING_OS }) })).wallet.close();
+  const { wallet } = await attempt(paying, { opens: true });
   await wallet.runStep(async () => {});
   assert.deepEqual([entry.calls.at(-1).feeCeilingOs, entry.passes.at(-1).feeCeilingOs], ['5', '4']);
 });
@@ -207,16 +209,6 @@ test('a request outside runStep is refused as effect pass required with zero sig
 });
 
 test("the pass runs exactly the guard's final check and the reservation check, and no option removes either", async t => {
-  const world = await createProductionOpenerWorld(t);
-  await world.runLocked(async owner => {
-    await world.pay(owner);
-    assert.deepEqual(world.trace, ['guard:sign', 'guard:confirmTx', 'reservation', 'guard:broadcastTx', 'reservation']);
-    const pair = [() => {}, () => {}], wallet = await world.open(owner, world.step({ synchronousChecks: pair }));
-    const [first, second] = pair.splice(0);
-    await wallet.runStep(async () => {}, { feeCeilingOs: '1', synchronousChecks: [] });
-    const { synchronousChecks } = entry.passes.at(-1);
-    assert.ok(synchronousChecks.length === 2 && synchronousChecks[0] === first && synchronousChecks[1] === second, 'the pass has the two checks the step was opened with');
-  });
   // Each check alone stops a claimed payment after its signature, while the other one still passes.
   for (const [name, code, change] of [['guard', 'approval_expired', fresh => fresh.advance(5_001)], ['reservation', UNBOUND, fresh => fresh.unbind()]]) {
     const fresh = await createProductionOpenerWorld(t);
@@ -232,6 +224,16 @@ test("the pass runs exactly the guard's final check and the reservation check, a
       assert.deepEqual([fresh.slot(owner).write, fresh.slot(owner).entry], ['issued', 'issued']);
     });
   }
+  const world = await createProductionOpenerWorld(t);
+  await world.runLocked(async owner => {
+    await world.pay(owner);
+    assert.deepEqual(world.trace, ['guard:sign', 'guard:confirmTx', 'reservation', 'guard:broadcastTx', 'reservation']);
+    const pair = [() => {}, () => {}], wallet = await world.open(owner, world.step({ synchronousChecks: pair }));
+    const [first, second] = pair.splice(0);
+    await wallet.runStep(async () => {}, { feeCeilingOs: '1', synchronousChecks: [] });
+    const { synchronousChecks } = entry.passes.at(-1);
+    assert.ok(synchronousChecks.length === 2 && synchronousChecks[0] === first && synchronousChecks[1] === second, 'the pass has the two checks the step was opened with');
+  });
 });
 
 test("a keystore written in the plugin's own format opens through the real SDK entry inside a registered step with an open approval", async t => {
@@ -369,9 +371,9 @@ test("a pass of the step wallet runs at the step's limit or a lower one and refu
   const world = await createProductionOpenerWorld(t, { inputs: { stepFeeCeilings: () => ({ sessionCeilingOs: '900', passCeilingOs: '500' }) } });
   await world.runLocked(async owner => {
     const { wallet } = await world.openStep(owner), held = await world.inputs.owner.acquireConnectionFence();
-    // The fence is taken, so a refusal that came after it would never arrive.
+    // The fence is taken, so a pass that waited for it would give no answer.
     for (const feeCeilingOs of ['', '0', '01', '1.5', null, 400, 400n, '501'])
-      await assert.rejects(wallet.runStep(() => assert.fail('a refused limit runs nothing'), { feeCeilingOs }), names('feeCeilingOs'), String(feeCeilingOs));
+      await assert.rejects(inTime(wallet.runStep(() => assert.fail('a refused limit runs nothing'), { feeCeilingOs }), `${feeCeilingOs} is refused before the fence`), names('feeCeilingOs'), String(feeCeilingOs));
     assert.equal(entry.passes.length, 0);
     held.release();
     for (const limit of [undefined, '499', undefined, '500']) await wallet.runStep(async () => {}, { feeCeilingOs: limit });
@@ -477,7 +479,7 @@ test('a running pass holds the close of the purchase until it ends, and no new p
     const running = wallet.runStep(async () => { started.resolve(); await going.promise; return entry.closed.length; });
     await started.promise;
     const closing = closer.close();
-    await assert.rejects(wallet.runStep(() => assert.fail('no pass starts now')), CLOSED);
+    await assert.rejects(inTime(wallet.runStep(() => assert.fail('no pass starts now')), 'a new pass is refused at once'), CLOSED);
     await new Promise(setImmediate);
     assert.deepEqual([timers.length, entry.closed.length], [1, 0], 'the session waits for the pass');
     going.resolve();
