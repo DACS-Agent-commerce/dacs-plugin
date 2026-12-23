@@ -111,9 +111,9 @@ export function openBuyer(world, { answer = person.approve, terminalFault, wrapH
     walletFor: never('wallet'), guard: { beginStep: never('step'), reapproval: () => null }, lane: { coverage: never('lane'), registerStep: never('lane') }, reconciliation: { requireReconciled: never('lane') },
     journal, page, terminal, guards, verifier: options.verifier, mode: 'keystore', clock, assertPayeeAllowed, ledger, ...ports };
   const operations = () => world.db.prepare('SELECT count(*) AS n FROM operations').get().n, saved = (...types) => world.db.prepare(`SELECT count(*) AS n FROM operation_events WHERE type IN (${types.map(() => '?')})`).get(...types).n;
-  const totals = () => { try { return readFileSync(join(budgetDir, 'spend-ledger.json'), 'utf8'); } catch (error) { return error.code; } };
+  const totalsFile = join(budgetDir, 'spend-ledger.json'), totals = () => { try { return readFileSync(totalsFile, 'utf8'); } catch (error) { return error.code; } };
   return {
-    buyer: createBuyerAdapter(inputs), inputs, seen, events, links, cards, visits, limitFile: join(limitDir, 'limits.json'), totals, realPage: real, request: requestOf(world), operations,
+    buyer: createBuyerAdapter(inputs), inputs, seen, events, links, cards, visits, limitFile: join(limitDir, 'limits.json'), totalsFile, totals, realPage: real, request: requestOf(world), operations,
     /** Every call that would sign, send, reserve or open a wallet. It is always 0 here. */
     effects: () => seen.wallet + seen.step + seen.lane + counts.nativeWrites + counts.nativeFetch + counts.boundary + counts.resolver,
     /** What was touched so far. `operations`, `prompts` and `ended` are what the client saved: purchases, texts to sign, and purchases that ended. */

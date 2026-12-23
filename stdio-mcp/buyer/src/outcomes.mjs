@@ -87,11 +87,24 @@ const PLAIN = Object.freeze({
   approval_expired: `You did not answer in time. That is not an approval. ${NOTHING}`,
   approval_declined: `You declined. ${NOTHING}`,
   approval_not_given: 'This purchase was not approved, because it was declined or not answered in time; nothing was sent and nothing was paid.',
+  purchase_limit_missing: `No daily limit is set on this computer, so no purchase can start. You were not asked to approve anything. ${NOTHING}`,
+  purchase_limit_damaged: `The saved daily limit on this computer is damaged or cannot be read, so no purchase can start. You were not asked to approve anything. ${NOTHING}`,
+  purchase_budget_cap_exceeded: `Your daily limit does not allow this purchase now. You were not asked to approve anything. ${NOTHING}`,
   approval_card_invalid: `The text to sign could not be shown in full, so you were not asked. ${NOTHING}`,
   approval_prompt_mismatch: `The text to sign is not the text you were shown. ${NOTHING}`,
 });
 /** The fixed text of a refusal before anything was signed, or null. */
 export const plainRefusal = code => typeof code === 'string' && Object.hasOwn(PLAIN, code) ? PLAIN[code] : null;
+
+/**
+ * The closed code for a refusal of the wallet's spending ledger. The ledger gives a missing, a damaged and a used-up limit the same code.
+ * Only the end of its own words tells them apart, and what it cannot tell apart counts as used up. Those words name files and go no further.
+ */
+export function limitRefusal(error) {
+  const code = isCode(error?.code) ? error.code : REFUSED, words = String(error?.message);
+  if (code !== 'purchase_budget_cap_exceeded' || !words.endsWith('; purchases are blocked')) return code;
+  return words.endsWith(' does not exist; purchases are blocked') ? 'purchase_limit_missing' : 'purchase_limit_damaged';
+}
 
 // Codes a tool may answer whatever class throws them.
 const PASSED = ['funded_purchase_unavailable', 'approval_expiry_invalid', 'directory_origin_required', 'testnet_admission_refused', 'approval_terminal_unavailable'];

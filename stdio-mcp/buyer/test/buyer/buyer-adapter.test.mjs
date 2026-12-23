@@ -404,6 +404,7 @@ test('diagnostics reports availability, activation, wallet mode and stop on ever
   assert.deepEqual(createBuyerAdapter(inputs).diagnostics(), { ...on, fundedPurchaseAvailable: false, activation: 'held' });
   // A missing input stops the start of the buyer, and not a purchase later on.
   for (const name of ['getListing', 'walletFor', 'assertPayeeAllowed', 'readers', 'ledger', 'journal', 'service']) assert.throws(() => createBuyerAdapter({ ...inputs, [name]: undefined }), { code: HELD }, name);
+  assert.throws(() => createBuyerAdapter({ ...inputs, ledger: { reserve() {} } }), { code: HELD }, 'a ledger that cannot compare');
 });
 
 // One purchase flow answers all the rows below, and a second child reads the first of them again.
@@ -487,6 +488,8 @@ test('without a purchase store buy stays held and status says the store is unava
   const { service, readers, journal, ...ports } = unboundPurchasePorts();
   assert.doesNotThrow(() => createPurchaseGates({ service, journal, assertPayeeAllowed: ports.assertPayeeAllowed }));
   assert.deepEqual([Object.keys(readers), ports.accountId], [['operation', 'operationByKey', 'history', 'token'], null]);
+  // The real ledger refuses by throwing, and so does this one.
+  assert.throws(() => ports.ledger.checkPurchase(0n, 'purchase'), { code: 'purchase_store_unavailable' });
 });
 
 test('the texts that say nothing was signed or paid come only from the first approval', async t => {

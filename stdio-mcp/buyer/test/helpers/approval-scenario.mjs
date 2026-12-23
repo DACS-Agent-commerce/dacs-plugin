@@ -2,9 +2,10 @@
 // scenario answers plain data.
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { dirname } from 'node:path';
 import { networkIdentityLabel, PAID_WRITE_FEE_CEILING_OS } from '@kynesyslabs/dacs-client';
-import { showDecisionPage } from '../../src/buyer-adapter.mjs';
+import { createPurchaseTools, showDecisionPage } from '../../src/buyer-adapter.mjs';
 import { paidWriteLines } from '../../src/page.mjs';
 import { DEM, MINUTE, newest, openBuyer, person, settle, statusOf, textOf } from './buyer-world.mjs';
 
@@ -221,16 +222,38 @@ const roles = {
     }
     return runs;
   },
-  /** The daily limit of the wallet, read right before the first card. */
+  /** The daily limit of the wallet, read before a purchase is saved and again right before the first card. `tool` is the answer of the tool call. */
   async limits(world) {
-    const need = 2_500_000_000n + 2n * BigInt(PAID_WRITE_FEE_CEILING_OS), rows = [];
-    for (const [name, limitOs, change] of [['missing', DEM, file => rmSync(file)], ['malformed', DEM, file => writeFileSync(file, '{"version":1')], ['exceeded', need - 1n], ['enough', need]]) {
-      const b = openBuyer(world, { limitOs });
-      change?.(b.limitFile);
-      const before = b.totals(), { prompts } = b.touched(), { code, message } = await settle(b.buyer.buy({ ...b.request, ...more }));
-      rows.push({ name, code, message, ...only(b.touched(), ['cards', 'terminals']), prompts: b.touched().prompts - prompts, effects: b.effects(), isUnchanged: b.totals() === before });
+    const need = 2_500_000_000n + 2n * BigInt(PAID_WRITE_FEE_CEILING_OS), rows = [], put = text => file => writeFileSync(file, text), limit = { version: 1, dailyCapOs: '1', setAt: '2026-01-01T00:00:00.000Z' };
+    const spent = (file, { totalsFile }) => { mkdirSync(dirname(totalsFile), { recursive: true }); writeFileSync(totalsFile, '{"version":1'); };
+    for (const [name, limitOs, change] of [['missing', DEM, file => rmSync(file)], ['malformed', DEM, put('{"version":1')], ['another version', DEM, put(JSON.stringify({ ...limit, version: 2 }))], ['an unknown member', DEM, put(JSON.stringify({ ...limit, more: 1 }))],
+      ['too large', DEM, put(' '.repeat(5000))], ['a folder', DEM, file => { rmSync(file); mkdirSync(file); }], ['exceeded', need - 1n], ['nothing left', 0n], ['enough', need], ['damaged record', need, spent]]) {
+      const b = openBuyer(world, { limitOs }), tools = createPurchaseTools(b.buyer);
+      change?.(b.limitFile, b);
+      const before = b.totals(), { prompts, operations, listing } = b.touched(), { code, message } = await settle(b.buyer.buy({ ...b.request, ...more })), touched = b.touched();
+      rows.push({ name, code, message, ...only(touched, ['cards', 'terminals']), prompts: touched.prompts - prompts, operations: touched.operations - operations, listing: touched.listing - listing, effects: b.effects(), isUnchanged: b.totals() === before,
+        tool: name === 'enough' ? null : await tools.buy({ ...b.request, new_purchase: true }) });
+      // Leave nothing in the way of the next limit.
+      rmSync(b.limitFile, { recursive: true, force: true });
+      rmSync(b.totalsFile, { force: true });
     }
-    return rows;
+    return { rows, storeDir: world.job.storeDir };
+  },
+  /** The wallet's real ledger, on which every method that is not named here as a reader writes its name down and throws, also when the ledger itself calls it. */
+  async readsOnly(world) {
+    const reads = ['constructor', 'capOs', 'configuredCapOs', 'userLimitOs', 'day', 'read', 'checkReservations', 'spentToday', 'remainingToday', 'check', 'checkPurchase', 'stillWithinLimits', 'checkCombined', 'budgetDirs', 'parseList', 'badList', 'requiredLimit',
+      'savedLimit', 'checkCap', 'keyed', 'keyedAll', 'requireStepDay', 'egressSnapshot', 'covered', 'stillCovers'], first = openBuyer(world), { ledger } = first.inputs, writes = [], asked = [];
+    const guarded = Object.getOwnPropertyNames(Object.getPrototypeOf(ledger)).filter(name => !reads.includes(name)), { checkPurchase } = ledger;
+    for (const name of guarded) ledger[name] = () => { writes.push(name); throw Error(`${name} writes`); };
+    ledger.checkPurchase = (...args) => { asked.push(args.map(String)); return checkPurchase.apply(ledger, args); };
+    const files = () => JSON.stringify([first.limitFile, first.totalsFile].map(file => [existsSync(dirname(file)) && readdirSync(dirname(file)), existsSync(file) && readFileSync(file, 'utf8')])), codes = [];
+    for (const [answer, request] of [[person.approve, more], [person.deny, {}], [person.leave, {}]]) {
+      const b = openBuyer(world, { answer, ports: { ledger } }), before = files(), { code, value } = await settle(b.buyer.buy({ ...b.request, ...request }));
+      if (value) await b.buyer.status(value.purchaseId);
+      b.buyer.diagnostics();
+      codes.push([code ?? value.outcome.code, files() === before, b.effects()]);
+    }
+    return { codes, writes, asked, guarded };
   },
 };
 export default world => roles[world.job.role](world);

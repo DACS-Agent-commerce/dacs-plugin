@@ -2,6 +2,7 @@
 // ones in a child process, and a person answers over HTTP. No wallet, seller or reservation can be reached: a call there counts and fails.
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { PAID_WRITE_FEE_CEILING_OS } from '@kynesyslabs/dacs-client';
 import { plainRefusal } from '../../src/outcomes.mjs';
 import { MANY } from '../helpers/buyer-world.mjs';
 import { createScenarioFixture, resultOf } from '../helpers/scenario-fixture.mjs';
@@ -102,12 +103,26 @@ test('a stop check that throws ends only its own page, for the first card and fo
 });
 
 test('a missing, damaged or used-up daily limit refuses before the first page', async () => {
-  const [missing, malformed, exceeded, enough] = await run('limits');
-  for (const row of [missing, malformed, exceeded]) {
-    const { name, message, ...rest } = row;
-    assert.deepEqual(rest, { code: 'purchase_budget_cap_exceeded', cards: 0, terminals: 0, prompts: 0, effects: 0, isUnchanged: true }, name);
-    assert.ok(message.length > 10);
+  const { rows, storeDir } = await run('limits'), DAMAGED = 'purchase_limit_damaged', FULL = 'purchase_budget_cap_exceeded', RECORD = 'purchase_budget_reconciliation_required';
+  const codes = { missing: 'purchase_limit_missing', malformed: DAMAGED, 'another version': DAMAGED, 'an unknown member': DAMAGED, 'too large': DAMAGED, 'a folder': DAMAGED, exceeded: FULL, 'nothing left': FULL, 'damaged record': RECORD };
+  const { enough, ...refused } = Object.fromEntries(rows.map(({ name, ...row }) => [name, row]));
+  assert.deepEqual(Object.fromEntries(Object.entries(refused).map(([name, { code }]) => [name, code])), codes);
+  for (const [name, { code, message, tool, ...rest }] of Object.entries(refused)) {
+    // Only a limit that is there and readable can be used up. Then the price comes from the saved terms, so the purchase is saved, and without a page.
+    const saved = code === FULL ? 1 : 0;
+    assert.deepEqual(rest, { cards: 0, terminals: 0, prompts: 0, operations: saved, listing: saved, effects: 0, isUnchanged: true }, name);
+    assert.equal(message, code === RECORD ? RECORD : plainRefusal(code), name);
+    assert.deepEqual(tool, { result: { code, ...code !== RECORD && { message } }, isError: true }, name);
+    for (const word of [storeDir, '/', '.json', 'SpendCapError', 'DEMOS_']) assert.ok(!JSON.stringify([message, tool]).includes(word), `${name}: ${word}`);
   }
-  assert.equal(new Set([missing, malformed, exceeded].map(({ message }) => message)).size, 3, 'the three refusals read the same');
-  assert.deepEqual([enough.code, enough.cards], ['start_stage_unbuilt', 1]);
+  assert.equal(new Set(Object.values(codes).map(plainRefusal)).size, 4, 'two of the texts read the same');
+  assert.deepEqual([enough.code, enough.cards, enough.operations], ['start_stage_unbuilt', 1, 1]);
+});
+
+test("the wallet's ledger is only read, and a writing method of it is never called", async () => {
+  const { codes, writes, asked, guarded } = await run('readsOnly'), whole = String(2_500_000_000n + 2n * BigInt(PAID_WRITE_FEE_CEILING_OS));
+  for (const name of ['reserve', 'reserveKeyed', 'release', 'settle', 'rollover', 'saveAgain', 'setUserLimit', 'write', 'withLock']) assert.ok(guarded.includes(name), name);
+  // A yes, a no, and a repeat of the declined purchase, which asks the ledger nothing.
+  assert.deepEqual(codes, [['start_stage_unbuilt', true, 0], ['approval_declined', true, 0], ['approval_not_given', true, 0]]);
+  assert.deepEqual([writes, asked], [[], [['0', 'purchase'], [whole, 'purchase'], ['0', 'purchase'], [whole, 'purchase']]]);
 });

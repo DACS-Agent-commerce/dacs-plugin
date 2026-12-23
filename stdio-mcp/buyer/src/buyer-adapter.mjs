@@ -5,7 +5,7 @@ import { OperationError, PAID_WRITE_FEE_CEILING_OS } from '@kynesyslabs/dacs-cli
 import { STDIO_PURCHASE_ACTIVATION } from './activation.mjs';
 import { operationIsOver } from './approval-records.mjs';
 import { projectBuyerListing } from './listing.mjs';
-import { earlierAttemptsOf, endingOf, outcomeOf, plainRefusal, toolRefusal } from './outcomes.mjs';
+import { earlierAttemptsOf, endingOf, limitRefusal, outcomeOf, plainRefusal, toolRefusal } from './outcomes.mjs';
 import { assertShownText, pageAnswer, pageFailure, paidWriteLines, purchaseLabels, stopGuard, untrustedRows, wholeTextRows } from './page.mjs';
 import { createPurchaseGates, purchaseInput } from './purchase-gates.mjs';
 import { isPurchaseId } from './purchase-id.mjs';
@@ -162,8 +162,8 @@ const beforeSigning = error => error instanceof OperationError && plainRefusal(e
   ? new OperationError(error.code, plainRefusal(error.code), Object.freeze({ beforeSigning: true })) : error;
 
 /**
- * The buyer's `{buy, resume, status, diagnostics}` over ports that it does not build. `ledger` is the wallet's own spending ledger. `buy`
- * ends after the first approval with start_stage_unbuilt: this file reserves nothing and opens no wallet.
+ * The buyer's `{buy, resume, status, diagnostics}` over ports that it does not build. `ledger` is the wallet's own spending ledger, which is
+ * only read. `buy` ends after the first approval with start_stage_unbuilt: this file reserves nothing and opens no wallet.
  */
 export function createBuyerAdapter({ accountId, service, readers, getListing, walletFor, guard, journal, page, terminal, guards, verifier, mode, clock, assertPayeeAllowed, ledger }) {
   needFunctions(getListing, walletFor, assertPayeeAllowed, readers?.operation, readers?.operationByKey, readers?.history, readers?.token, ledger?.checkPurchase);
@@ -180,12 +180,17 @@ export function createBuyerAdapter({ accountId, service, readers, getListing, wa
     if (projection.purchasable !== true) refuse('listing_not_transactable', 'the listing is not available for purchase');
   }
 
+  /** Throw unless today's limit leaves room for `needOs`. With 0n that is a limit that is there and readable. A later reservation compares again and decides. */
+  function requireLimit(needOs) {
+    try { ledger.checkPurchase(needOs, 'purchase'); } catch (error) { const code = limitRefusal(error); throw beforeSigning(new OperationError(code, code)); }
+  }
+
   /** Show the first approval and resolve its answer. The person sees the whole text that the wallet signs first. */
   async function askFirst(operation, { listingId, version }) {
     const { id: operationId, terms: { seller, price, buyer } } = operation, { offering, seller: shown } = operation.state.protocol.listing;
     gates.payee(operation);
     const expiresAt = decisionDeadlineMs(approvalDeadlineMs(operation), clock);
-    ledger.checkPurchase(BigInt(price.amountOs) + 2n * BigInt(PAID_WRITE_FEE_CEILING_OS), 'purchase');
+    requireLimit(BigInt(price.amountOs) + 2n * BigInt(PAID_WRITE_FEE_CEILING_OS));
     const { message } = await service.agreementBeginRequest({ operationId, token: readers.token(operationId), address: buyer.wallet });
     const prompt = wholeTextRows('Text your wallet will sign', message);
     const facts = [['Approval', 'Start'], ['Seller', seller.claim], ['Listing', `${listingId} v${version}`], ['Price', `${price.amount} DEM`], ['Payee', seller.payee],
@@ -224,6 +229,7 @@ export function createBuyerAdapter({ accountId, service, readers, getListing, wa
       const isKnown = !newPurchase && readers.operationByKey(idempotencyKey) !== null, prepare = () => gates.prepare({ accountId, ...request, idempotencyKey });
       if (!isKnown) {
         await gates.beforeNew();
+        requireLimit(0n);
         await requirePurchasable(request);
         await gates.cost().catch(error => { throw beforeSigning(error); });
       }
@@ -272,5 +278,5 @@ export function unboundPurchasePorts() {
   const port = (names, answer = rejects) => Object.freeze(Object.fromEntries(names.map(name => [name, answer])));
   return { accountId: null, service: port(PURCHASE_SERVICE_MEMBERS), protocol: port(['supportsMode']), readers: port(['operation', 'operationByKey', 'history', 'token'], refuses),
     walletFor: rejects, guard: port(['beginStep', 'reapproval']), lane: port(['coverage', 'registerStep']), reconciliation: port(['requireReconciled']),
-    journal: port(['withLock', 'read', 'isLive']), verifier: port(['verify']), assertPayeeAllowed: refuses, ledger: port(['checkPurchase']) };
+    journal: port(['withLock', 'read', 'isLive']), verifier: port(['verify']), assertPayeeAllowed: refuses, ledger: port(['checkPurchase'], refuses) };
 }
