@@ -18,6 +18,7 @@ import { createRequestContext } from './request_context.js';
 import { Alignment, CARD_HASH, cardStatus, hash as conductHash, verifyReceipts } from '../alignment/index.mjs';
 import type { Config } from './config.js';
 import { markerPresent, normalizeAddress, writeBlocker } from './config.js';
+import { withKeystoreLock } from './keystore-lock.js';
 import type { AttestKind, ChainReader, PreparedTx, Wallet } from './chain.js';
 import { TransmittedError } from './chain.js';
 import type { ConfirmationGate, ApprovedBy } from './confirm.js';
@@ -1065,6 +1066,10 @@ export function createServer(deps: Deps): McpServer {
       if (!p) throw new Error('unknown, expired, denied, cancelled or already-used prepared_id; prepare the action again');
       if (inFlight) throw new Error('another approved write is still executing; wait for it to finish, then submit again');
       if (!a.confirmation_code && a.wait_seconds) await gate.waitForApproval(p.id, a.wait_seconds * 1000, () => {conduct.decide({kind:'approval-wait',read:true,payload:null}); if(conduct.state().stop) throw new Error('alignment stop: A6');});
+      // Taken after the wait for the human and held until the result of the send is known. Everything that can have changed
+      // meanwhile is checked below, under the lock: the approval, the marker, the stop file, the day and the limit.
+      // A taken lock refuses here, before the approval is used up.
+      return withKeystoreLock(config.keystorePath, async () => {
       if (conductHash(p.alignmentAction) !== p.digest) throw new Error('alignment action changed after approval');
       let method: ApprovedBy | 'mandate';
       try {
@@ -1171,6 +1176,7 @@ export function createServer(deps: Deps): McpServer {
         activeConduct = null;
         inFlight = false;
       }
+      });
     }),
   );
 

@@ -92,7 +92,7 @@ test('the built buyer package imports the production wallet seam without the pro
         continue;
       }
       assert.ok(['./journal.mjs', './approval-records.mjs', './payee.mjs', './purchase-record.mjs', './directory.mjs',
-        './activation.mjs', './fees.mjs', './guards.mjs', './reservation-lane.mjs', '../dist/spend.js', '../dist/amount.js', './amount.js'].includes(specifier), specifier);
+        './activation.mjs', './fees.mjs', './guards.mjs', './reservation-lane.mjs', '../dist/spend.js', '../dist/amount.js', '../dist/config.js', './amount.js'].includes(specifier), specifier);
       inspect(new URL(specifier, url));
     }
   }
@@ -557,7 +557,8 @@ test('a purchase start blocks the other server until the fence is written', asyn
   assert.deepEqual(both(), [null, null]);
   let during;
   const readers = {isVerifiedEvidence: () => false, currentHistorySeq: () => 0};
-  const starting = 'purchase-only wallet: a purchase server is starting or stopped while it held ' + lock + '; legacy signing is disabled';
+  const starting = 'this wallet is in use, or a server stopped while using it (' + lock + '). Try again when that server has finished. '
+    + 'If the file stays, stop both servers, check on the chain whether the last payment went out, then remove it.';
   await assert.rejects(make({settlementEvidence: () => { during = both(); }}), {code: 'wallet_settlement_evidence_invalid'});
   assert.deepEqual(during, [starting, starting]);
   assert.deepEqual(both(), [null, null]);
