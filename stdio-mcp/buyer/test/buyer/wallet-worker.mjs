@@ -1,6 +1,7 @@
 // Synthetic wallet intents and isolated reservation workers. No keys or network.
+import {FEE_CEILING_DEM, FEE_CEILING_OS} from '../../src/write-fee.mjs';
 import {contentHash,canonicalize} from '@kynesyslabs/dacs/canonical';
-import {buildStorageProgramCreatePayload,storageFeeOs} from '../../../dist/storage_tx.js';
+import {buildStorageProgramCreatePayload,storageFeeOs} from '../../dist/storage_tx.js';
 
 import {createHash} from 'node:crypto';
 
@@ -8,7 +9,7 @@ import assert from 'node:assert/strict';
 import {existsSync, readFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {SpendLedger} from '../../../dist/spend.js';
+import {SpendLedger} from '../../dist/spend.js';
 import {createPurchaseJournal} from '../../src/journal.mjs';
 import {createReservationLane} from '../../src/reservation-lane.mjs';
 
@@ -27,16 +28,16 @@ export function makeIntent(terms,{data={agreement:'synthetic',jobId:'job'},maxFe
   const sizeBytes=Buffer.byteLength(JSON.stringify(data),'utf8');
   const payload=buildStorageProgramCreatePayload({deployer:'0x'+'b'.repeat(64),logicalAddress,nonce:4,data,
     contentHash:hash,envelopeHash,networkBinding:NETWORK_BINDING});
-  const anchorMax=maxFeeOs ?? (300_000_000n+storageFeeOs(data)).toString();
+  const anchorMax=maxFeeOs ?? (BigInt(FEE_CEILING_OS)+storageFeeOs(data)).toString();
   return {listing:{listingId:terms.listingId,version:terms.version,contentHash:'d'.repeat(64),seller,anchorLocator:'stor-'+'e'.repeat(40)},
-    payee,price:{...terms.price},network:'demos-testnet',rail:'pay-dem',expiresAt:terms.expiresAt,feeCeiling:'0.3',
+    payee,price:{...terms.price},network:'demos-testnet',rail:'pay-dem',expiresAt:terms.expiresAt,feeCeiling:FEE_CEILING_DEM,
     writes:[{kind:'delegation',payloadHash:sha256(delegationBytes),bytes:delegationBytes.toString('hex')},
       {kind:'identity-presentation',messageHash:sha256(presentationBytes),bytes:presentationBytes.toString('hex')},
       {kind:'agreement-signature',agreementHash},
       {kind:'agreement-anchor',logicalAddress,contentHash:hash,envelopeHash,sizeBytes,
         createPayloadHash:contentHash(payload),maxFeeOs:anchorMax,payload}]};
 }
-export const startApproval=(intent,request='fixed-text')=>({expiresAt:intent.expiresAt,request,feeCeiling:'0.3',termsHash:contentHash({intent,request,feeCeiling:'0.3'})});
+export const startApproval=(intent,request='fixed-text')=>({expiresAt:intent.expiresAt,request,feeCeiling:FEE_CEILING_DEM,termsHash:contentHash({intent,request,feeCeiling:FEE_CEILING_DEM})});
 
 export const order = {purchaseId: 'purchase', priceOs: DEM, storageReserveOs: 2n * DEM};
 export const step = {purchaseId: order.purchaseId, operationId: 'pay', stages: ['anchor', 'payment']};

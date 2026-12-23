@@ -2,7 +2,7 @@
 // dacs_buy (Start then Pay in one call, two human approvals), and
 // dacs_purchase_status. Session state goes through an injected PurchaseStore
 // (workstream C) or the in-memory store below with the same API.
-import {osToDem} from '../../dist/amount.js';
+import {osToDem} from '../dist/amount.js';
 import {existsSync} from 'node:fs';
 import {join} from 'node:path';
 import {generateKeyPairSync, randomUUID} from 'node:crypto';
@@ -14,7 +14,9 @@ import {EXPIRED} from './page.mjs';
 import {canonicalize, canonicalizeDecimal, baseUnits, contentHash, sha256Hex} from '@kynesyslabs/dacs/canonical';
 import {generateCanonicalJobId} from '@kynesyslabs/dacs/negotiate';
 import {EVIDENCE_MODE, NETWORK, createFixtureSeller, createOfflineWallet} from './adapters.mjs';
-import {FEE_CEILING_DEM, addressForClaim, claimForAddress, planStart, summarizeIntent, termsHashFor, verifiedListingTerms, verifyStartReceipt} from './protocol.mjs';
+import {FEE_CEILING_DEM, FEE_CEILING_OS} from './write-fee.mjs';
+import {addressForClaim, claimForAddress, verifiedListingTerms} from './listing-terms.mjs';
+import {planStart, summarizeIntent, termsHashFor, verifyStartReceipt} from './offline-start.mjs';
 
 const idPattern = /^[A-Za-z0-9._-]{1,100}$/;
 export const KEYSTORE_MODE = 'keystore-purchase-only';
@@ -106,25 +108,34 @@ export function createVerifiedReader({verifier, chain}) {
   };
 }
 const hash = terms => contentHash(terms);
-function coordsKey(coords) {
-  if (typeof coords === 'string') { demand(LISTING_ID.test(coords), 'invalid_listing_id'); return coords; }
+function coordsKey(coords, keystore) {
+  if (!keystore && typeof coords === 'string') { demand(LISTING_ID.test(coords), 'invalid_listing_id'); return coords; }
+  const normalized = coords && typeof coords === 'object' && !Array.isArray(coords) ? coords : {};
+  const {listingId, version, seller} = normalized, fields = [];
+  function check(name, valid) {
+    const present = Object.hasOwn(normalized, name);
+    if (present ? !valid : keystore) fields.push(name + (present ? ':wrong' : ':missing'));
+  }
+  check('listingId', !keystore || (typeof listingId === 'string' && LISTING_ID.test(listingId)));
+  check('version', normalizeVersion(version) !== null);
+  check('seller', (!keystore && (typeof seller !== 'string' || !/^did:/i.test(seller))) || claimIdentity(seller) !== null);
+  if (keystore && Object.keys(normalized).some(k => !['listingId','version','seller'].includes(k))) fields.push('extra');
+  if (fields.length) throw Object.assign(Error('invalid_listing_coordinates'), {fields: Object.freeze(fields)});
   demand(coords && typeof coords === 'object' && !Array.isArray(coords) && Object.keys(coords).length <= 8
     && Object.values(coords).every(v => typeof v === 'string' ? v.length <= 256 : Number.isSafeInteger(v)), 'invalid_listing_coordinates');
-  const normalized = {...coords};
-  if (coords.version !== undefined) { normalized.version = normalizeVersion(coords.version); demand(normalized.version !== null, 'invalid_listing_coordinates'); }
-  if (coords.seller !== undefined) normalized.seller = claimIdentity(coords.seller) ?? coords.seller;
   const key = canonicalize(normalized); demand(key.length <= 1024, 'invalid_listing_coordinates'); return key;
 }
 export function createBuyer({seller = createFixtureSeller(), directory, listing: injectedReader, verifier, chain, wallet = createOfflineWallet(), now = Date.now, stateDir,
   store = wallet.store ?? createMemoryStore(), buyerClaim: configuredClaim, buyerAddress} = {}) {
   // Only fixture and the purchase-only host seam are accepted. CLI remains offline.
-  demand([EVIDENCE_MODE, KEYSTORE_MODE].includes(wallet.mode), 'live_wallet_adapter_held');
+  const mode = wallet.mode;
+  demand([EVIDENCE_MODE, KEYSTORE_MODE].includes(mode), 'live_wallet_adapter_held');
   demand(['savePurchase', 'getPurchase', 'listPurchases'].every(k => typeof store?.[k] === 'function'), 'purchase_store_invalid');
   const feeCeiling = FEE_CEILING_DEM;
-  const stopped = () => stateDir && existsSync(join(stateDir, 'KILL'));
-  function allowed(terms, purchaseId) {
+  const stopped = () => stateDir && ['KILL', 'STOP'].some(marker => existsSync(join(stateDir, marker)));
+  async function allowed(terms, purchaseId) {
     demand(!stopped(), 'Writes are stopped');
-    wallet.checkBudget?.(terms, feeCeiling, 0n, purchaseId);
+    await wallet.checkBudget?.(terms, FEE_CEILING_OS, 0n, purchaseId);
   }
   // The keystore wallet never exposes key material; its public address comes
   // from the host (keystore `address`, informational) and is only ever checked
@@ -177,6 +188,7 @@ export function createBuyer({seller = createFixtureSeller(), directory, listing:
     demand(canonicalize(current.verified.railResolution ?? null) === canonicalize(p.railResolution ?? null), 'rail_resolution_changed');
   }
   function live(p) { demand(now() < p.deadline && now() < p.terms.expiresAt, EXPIRED); }
+  function ready(p) { live(p); demand(!stopped(), 'Writes are stopped'); }
   const approval = p => ({feeCeiling, request: p.request, termsHash: p.hash, expiresAt: p.deadline});
   async function hydrate(id) {
     if (purchases.has(id)) return purchases.get(id);
@@ -192,13 +204,14 @@ export function createBuyer({seller = createFixtureSeller(), directory, listing:
   async function start(p, approve) {
     let seamError = null; // set only when wallet.start itself threw
     try {
-      live(p); allowed(p.terms); await fresh(p);
+      live(p); await allowed(p.terms); await fresh(p);
       demand(await approve(1, display(p)), 'first_approval_declined');
-      live(p); allowed(p.terms); await fresh(p); live(p); allowed(p.terms);
+      live(p); await allowed(p.terms); await fresh(p); live(p); await allowed(p.terms);
+      await fresh(p); ready(p);
       // Durable before the seam is entered: a crash here is an unknown outcome.
       p.status = 'start_outcome_unknown'; await save(p);
       let receipt;
-      try { receipt = await wallet.start(structuredClone(p.intent), p.id, {...approval(p), termsHash: p.startHash}); }
+      try { ready(p); receipt = await wallet.start(structuredClone(p.intent), p.id, {...approval(p), termsHash: p.startHash}); }
       catch (error) { seamError = error; throw error; }
       const outcome = await verifyStartReceipt(p.intent, receipt, p.intent.buyer, {mode: wallet.mode, purchaseId: p.id});
       p.startReceipt = structuredClone(receipt); p.anchor = outcome.anchor;
@@ -218,31 +231,35 @@ export function createBuyer({seller = createFixtureSeller(), directory, listing:
   }
   async function pay(p, approve) {
     p.status = 'paying'; await save(p);
+    let receipt, nextStatus;
     let entered = false; // true from the moment wallet.purchase is called
     try {
-      live(p); allowed(p.terms, p.id); await fresh(p);
+      live(p); await allowed(p.terms, p.id); await fresh(p);
       demand(await approve(2, display(p)), 'second_approval_declined');
-      live(p); allowed(p.terms, p.id); await fresh(p); live(p); allowed(p.terms, p.id);
+      live(p); await allowed(p.terms, p.id); await fresh(p); live(p); await allowed(p.terms, p.id);
+      await fresh(p); ready(p);
       // Unknown wallet outcomes are never retried.
       p.status = 'wallet_outcome_unknown'; await save(p);
+      ready(p);
       entered = true;
-      p.receipt = await wallet.purchase(structuredClone(p.terms), p.id, approval(p));
+      receipt = await wallet.purchase(structuredClone(p.terms), p.id, approval(p));
       if (wallet.mode === EVIDENCE_MODE) {
-        demand(p.receipt?.kind === 'simulated-receipt' && p.receipt.actualSpendOs === '0' && p.receipt.transactionHash === null, 'invalid_simulated_receipt');
-        p.status = 'simulated_complete';
+        demand(receipt?.kind === 'simulated-receipt' && receipt.actualSpendOs === '0' && receipt.transactionHash === null, 'invalid_simulated_receipt');
+        nextStatus = 'simulated_complete';
       } else {
-        demand(p.receipt?.kind === 'purchase-payment' && ['included', 'failed', 'pending'].includes(p.receipt.state), 'invalid_payment_receipt');
-        p.status = p.receipt.state === 'included' ? 'payment_executed' : 'wallet_outcome_unknown';
+        demand(receipt?.kind === 'purchase-payment' && ['included', 'failed', 'pending'].includes(receipt.state), 'invalid_payment_receipt');
+        nextStatus = receipt.state === 'included' ? 'payment_executed' : 'wallet_outcome_unknown';
       }
-      await save(p);
     } catch (error) {
       // 'pay_refused' means Pay never entered the seam, and resume() offers Approval 2
       // again for it. Once wallet.purchase was called the status is never relabelled:
-      // a paid purchase whose final save failed stays 'wallet_outcome_unknown' on disk
-      // (saved before the seam) and in memory keeps what the receipt said.
+      // the durable outcome stays unknown until completion has been saved.
       if (!entered) p.status = 'pay_refused';
       await save(p); throw error;
     }
+    const candidate = {...p, status: nextStatus, receipt};
+    await save(candidate);
+    Object.assign(p, {receipt, status: nextStatus, updatedAt: candidate.updatedAt});
   }
   function busy(p) { demand(!active.has(p.id), 'purchase_busy'); active.add(p.id); return () => active.delete(p.id); }
   return {
@@ -255,7 +272,7 @@ export function createBuyer({seller = createFixtureSeller(), directory, listing:
       return {evidenceMode: EVIDENCE_MODE, discoveryOnly: true, verified: false, listings: rows.map(v => captureOffer(v, v?.listingId, now()))};
     },
     async quote(coords) {
-      const key = coordsKey(coords);
+      const key = coordsKey(coords, mode === KEYSTORE_MODE);
       // Reserve the quote slot synchronously before the awaited read so
       // concurrent distinct quotes cannot overshoot the cap; a failed read
       // releases its reservation.
@@ -274,7 +291,7 @@ export function createBuyer({seller = createFixtureSeller(), directory, listing:
       requirePurchaseRuntime();
       if (wallet.mode === KEYSTORE_MODE) requireFundedPurchase();
       demand(typeof request === 'string' && request.length <= 1024, 'invalid_request');
-      const key = coordsKey(coords);
+      const key = coordsKey(coords, mode === KEYSTORE_MODE);
       demand(purchases.size + pendingPurchases < 100, 'session_purchase_limit');
       // One purchase per listing at a time, reserved synchronously before any
       // await so a duplicate dacs_buy cannot race into a second approval flow.

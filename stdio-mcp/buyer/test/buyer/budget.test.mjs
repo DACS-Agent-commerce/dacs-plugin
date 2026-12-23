@@ -12,7 +12,7 @@ import {assertWithheld, binding, invalid, move, order, step, withheld} from './w
 
 import * as fees from '../../src/fees.mjs';
 import {PAID_WRITE_FEE_CEILING_OS} from '@kynesyslabs/dacs-client';
-import {SpendLedger, SpendCapError, reservationKey} from '../../../dist/spend.js';
+import {SpendLedger, SpendCapError, reservationKey} from '../../dist/spend.js';
 
 const dem = 1_000_000_000n;
 const {reservationParts} = fees;
@@ -582,6 +582,7 @@ test("Invalid inputs, duplicate steps and missing or expired owners grant no aut
   const lane = createReservationLane({...w, ...hooks});
   for (const name of ['clock', ...Object.keys(hooks)])
     for (const bad of [false, null, undefined]) assert.throws(() => createReservationLane({...w, [name]: bad}), invalid);
+  for (const bad of [false, null, undefined, {}]) assert.throws(() => createReservationLane({...w, readUnsentStart: bad}), invalid);
   const noOwner = async owner => {
     await assert.rejects(lane.reserveForPurchase(owner, order), ownerRequired);
     await assert.rejects(lane.rolloverIfDue(owner, move), ownerRequired);

@@ -3,7 +3,6 @@ import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
-import { CARRY_OVER, carryOver, classify, readKnown } from '../../http-mcp/scripts/run-test-files.mjs';
 import { REPO_ROOT } from '../lib/gate-fixtures.mjs';
 
 const trackedFiles = execFileSync('git', ['-C', REPO_ROOT, 'ls-files'], { encoding: 'utf8' }).split('\n').filter(Boolean);
@@ -63,18 +62,6 @@ test('every module that imports an excluded module has a follow-up recorded', ()
     assert.ok(owner, `${file} has an import that does not resolve and no follow-up in EXCLUDED_MODULE_IMPORTERS (a missing module that is not excluded also fails the test above)`);
     if (file.startsWith('http-mcp/scripts/')) assert.equal(owner, SCRIPT_OWNER, `${file} is a script and needs the script follow-up`);
   }
-});
-
-test('the buyer baseline accepts only the missing protocol import in the engine test', () => {
-  const known = readKnown(path.join(REPO_ROOT, 'stdio-mcp/buyer/known-failures.json'));
-  const file = 'buyer/test/buyer/engine.test.mjs';
-  const protocol = 'buyer/src/protocol.mjs';
-  const failures = classify({ code: 1, counts: {}, failing: [] });
-  const load = (missing) => carryOver(file, { failures, loadFailures: [missing], started: false }, known);
-
-  assert.deepEqual(load(protocol), [{ test: CARRY_OVER, error: protocol }]);
-  assert.equal(known.size, 1);
-  assert.deepEqual(load('dist/storage_tx.js'), failures);
 });
 
 test('the excluded paths are absent and tests needed for carried targets are retained, with no post-push removal phase', () => {
