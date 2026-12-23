@@ -24,7 +24,7 @@ import type { ConfirmationGate, ApprovedBy } from './confirm.js';
 import { ConfirmError, printable } from './confirm.js';
 import type { ApprovalCard } from './approval.js';
 import { killSwitchEngaged } from './mandates.js';
-import type { SpendLedger } from './spend.js';
+import { SpendCapError, type SpendLedger } from './spend.js';
 import type { SecretGuard } from './secrets.js';
 import { SecretLeakError } from './secrets.js';
 import { demToOs, osToDem } from './amount.js';
@@ -1108,7 +1108,12 @@ export function createServer(deps: Deps): McpServer {
       } catch (e) {
         if (!(e instanceof TransmittedError)) {
           // failed before any signed bytes left this process: nothing can settle
-          releaseReservation();
+          try {
+            releaseReservation();
+          } catch (refused) {
+            // the ledger did not free the amount, for example while the clock is behind: say so after the cause
+            throw new Error(`${e instanceof Error ? e.message : String(e)} (nothing was sent; its reserved amount stays charged: ${(refused as Error).message})`);
+          }
           throw e;
         }
         // signed bytes reached the RPC: the tx may still settle. Keep the reservation and
@@ -1125,10 +1130,15 @@ export function createServer(deps: Deps): McpServer {
       if (r.actualSpendOs !== undefined && (r.chain?.state === 'included' || r.chain?.state === 'failed')) {
         try {
           releaseReservation({ priceOs, networkFeeOs: r.actualSpendOs - priceOs });
-        } catch {
+        } catch (refused) {
           // the transaction already left this process: a ledger fault here must not lose its receipt.
-          // Whether the ledger applied the release is not known, so say so instead of assuming either way.
-          r = { ...r, output: { ...(r.output ?? {}), warning: 'The transaction was sent and its receipt is below, but closing the spend-cap reservation failed, so the cap accounting for this action is unconfirmed. Do not resubmit; check the spend ledger before preparing another write.' } };
+          // While the clock is behind the charged day the ledger wrote nothing, so the whole amount is still charged.
+          // After any other fault it is not known whether the ledger applied the release: say so instead of assuming either way.
+          const clockBehind = refused instanceof SpendCapError && refused.code === 'purchase_budget_clock_behind_retry_later';
+          const warning = clockBehind
+            ? "The transaction was sent and its receipt is below, but this computer's clock is behind the day it was charged to, so its spend-cap reservation was not closed: the whole reserved amount stays charged to that day until you clear it by hand (see SECURITY.md). Do not resubmit; prepare another write only once the clock is right again."
+            : 'The transaction was sent and its receipt is below, but closing the spend-cap reservation failed, so the cap accounting for this action is unconfirmed. Do not resubmit; check the spend ledger before preparing another write.';
+          r = { ...r, output: { ...(r.output ?? {}), warning } };
         }
       }
       const receipt = buildReceipt(
