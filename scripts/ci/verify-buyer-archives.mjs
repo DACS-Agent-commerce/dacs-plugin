@@ -98,9 +98,10 @@ function compareLocks(repo) {
   const pin = entriesOf(HTTP_LOCK).find(({ key }) => key === `node_modules/${CORE}`);
   need(isPinned(pin), `${HTTP_LOCK} has no readable entry of "${CORE}"`);
   const [entries, first] = [BUYER_LOCKS.flatMap(entriesOf), new Map()];
+  const decode = (value) => (typeof value === 'string' ? value.replaceAll(/%40|%2f/gi, (part) => (part === '%40' ? '@' : '/')) : value);
   const problems = entries.flatMap((entry) => {
     const { name, claims, place } = entry;
-    if (!/^@kynesyslabs\/[^/]+$/.test(name)) return [name, ...claims].some(text(/dacs|@kynesyslabs(?:\/|%2f)/i)) ? [`${JSON.stringify(name)}: an SDK package under another name in ${place}`] : [];
+    if (!/^@kynesyslabs\/[^/]+$/.test(name)) return [name, ...claims].map(decode).some(text(/dacs|@kynesyslabs\//i)) ? [`${JSON.stringify(name)}: an SDK package under another name in ${place}`] : [];
     if (!isPinned(entry)) return []; // the SDK input check names the cause
     if (!first.has(name)) first.set(name, entry);
     return name === CORE ? difference(name, entry, pin) : difference(name, first.get(name), entry);

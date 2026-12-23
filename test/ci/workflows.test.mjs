@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs';
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
@@ -654,6 +654,28 @@ test('import-check prepares both plugins and the buyer when present; all three j
     assert.deepEqual([run.env.DACS_IMPORT_CHECK_MODE, run.env.DACS_IMPORT_CHECK_TARGET_COMMIT], ['published', commit]);
   });
 
+  subtest('a failed real-graph step fails the last step of the import-check job as unverifiable', async () => {
+    const checkout = makeTempDir('real-graph-job');
+    const npmDir = makeTempDir('real-graph-npm');
+    mkdirSync(path.join(checkout, 'scripts', 'ci'), { recursive: true });
+    mkdirSync(path.join(checkout, 'test', 'ci'), { recursive: true });
+    writeFileSync(path.join(checkout, 'scripts', 'ci', 'import-check.mjs'), `import { mkdirSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+const root = process.env.DACS_IMPORT_CHECK_RUN_ROOT;
+if (process.argv[2] === 'prepare') mkdirSync(path.join(root, 'stdio', 'preparation', 'source', 'stdio-mcp'), { recursive: true });
+if (process.argv[2] === 'finalize') for (const name of ['http-mcp', 'stdio-mcp']) writeFileSync(path.join(root, \`import-check-\${name}.json\`), '{}');
+`);
+    writeFileSync(path.join(checkout, 'scripts', 'ci', 'import-check-capability.mjs'), '');
+    writeFileSync(path.join(checkout, 'test', 'ci', 'import-check-real-graph.mjs'), "import { test } from 'node:test';\ntest('fails', () => { throw new Error('real-graph failure'); });\n");
+    writeFileSync(path.join(npmDir, 'npm'), '#!/bin/sh\nexit 0\n');
+    chmodSync(path.join(npmDir, 'npm'), 0o755);
+    const run = await runJob(text, 'import-check', checkout, { npm: npmDir });
+    const last = run.steps.at(-1);
+    assert.deepEqual(['prepare_http', 'prepare_stdio', 'checker_suite', 'checker_capability', 'check_http', 'check_stdio', 'finalize', 'real_graph', 'upload_http', 'upload_stdio'].map((id) => run.step(id).outcome),
+      ['success', 'success', 'success', 'success', 'success', 'success', 'success', 'failure', 'success', 'success']);
+    assert.deepEqual([last.status, last.stderr, run.conclusion], [2, 'unverifiable: real-graph=failure\n', 'failure']);
+  });
+
   subtest('the buyer jobs verify the archives before any other script or npm, install both buyer roots from one new cache and name the folder of every npm step', () => {
     assert.deepEqual(roots.filter(({ prepare }) => prepare.includes('buyer')).map((root) => root.path), BUYER_ROOTS, 'dependency-roots.json gives the buyer preparation both roots');
     const install = `npm ci --ignore-scripts --no-audit --no-fund --prefer-offline --cache "$RUNNER_TEMP/buyer-npm-cache"`;
@@ -767,7 +789,7 @@ test('import-check prepares both plugins and the buyer when present; all three j
       ['a short provenance commit', editLine((line) => { line.provenance.commit = '1'.repeat(12); }), malformed('package line 2')],
       ['a run id that is not decimal', editLine((line) => { line.provenance.runId = 1; }), malformed('package line 2')],
       ['a rebuild with a run id', editLine((line) => { line.provenance.kind = 'source-rebuild'; }), malformed('package line 2')],
-      ...['http://example.invalid/a.tgz', 'https://user:word@example.invalid/a.tgz', 'https://example.invalid/a.tgz?token=x', 'https://example.invalid/a.tgz#x', 'https://example.invalid/releases/latest/a.tgz', 'a.tgz', 7]
+      ...['http://example.invalid/a.tgz', 'https://user:word@example.invalid/a.tgz', 'https://example.invalid/a.tgz?token=x', 'https://example.invalid/a.tgz#x', 'https://example.invalid/releases/latest/a.tgz', 'https://EXAMPLE.invalid/a.tgz', 'https://example.invalid:443/a.tgz', 'a.tgz', 7]
         .map((locator) => [`the address ${locator}`, editLine((line) => { line.locator = locator; }), malformed('package line 2')]),
       ['a second line for one package', editLine((line, record) => { record.packages.push(structuredClone(line)); }), `approval record: two lines for ${quoted(CLIENT)}`],
       ['a line for demosdk', editLine((line, record) => { record.packages.push(approvalLine({ name: DEMOSDK, ...committed(DEMOSDK) })); }), `approval record: ${quoted(DEMOSDK)} takes no line`],
@@ -928,11 +950,16 @@ test('import-check prepares both plugins and the buyer when present; all three j
 
   subtest('an SDK package under another name, a link or a second copy with other bytes refuses the install', async () => {
     const client = committed(CLIENT);
+    const { version, integrity } = client;
     for (const [key, entry] of [
       ['node_modules/dacs', registryEntry({ name: 'dacs', version: '1.0.0', integrity: integrityOf('dacs') })],
       ['node_modules/@Kynesyslabs/market', registryEntry({ name: '@Kynesyslabs/market', version: '1.0.0', integrity: integrityOf('market') })],
       ['node_modules/helper', { ...client, name: CLIENT }], ['node_modules/helper', { ...client }], ['node_modules/zod/node_modules/helper', { ...client }],
       ['node_modules/helper', { ...client, resolved: 'https://registry.npmjs.org/@KYNESYSLABS%2fmarket/-/market-1.0.0.tgz', name: '@KYNESYSLABS/market' }],
+      ['node_modules/helper', { version, integrity, resolved: 'https://registry.npmjs.org/@kynesyslabs%2fmarket/-/market-1.0.0.tgz' }],
+      ['node_modules/helper', { version, integrity, resolved: 'https://registry.npmjs.org/%40KYNESYSLABS%2Fmarket/-/market-1.0.0.tgz' }],
+      ['node_modules/helper', { version, integrity, name: '%40kynesyslabs%2fmarket', resolved: 'https://registry.npmjs.org/helper/-/helper-1.0.0.tgz' }],
+      ['node_modules/helper', { version, integrity, resolved: 'https://registry.npmjs.org/%40kynesyslabs%2fmarket/-/market%zz.tgz' }],
     ]) {
       for (const root of BUYER_ROOTS) {
         const name = key.split('node_modules/').at(-1);
@@ -942,6 +969,10 @@ test('import-check prepares both plugins and the buyer when present; all three j
         });
       }
     }
+    const broken = makeBuyerCheckout(({ editJson }) => editJson('stdio-mcp', 'package-lock.json', (lock) => {
+      lock.packages['node_modules/helper'] = { version: '1.0.0', integrity: integrityOf('helper'), name: 'helper%zz', resolved: 'https://registry.npmjs.org/helper%zz%2/-/helper-1.0.0.tgz' };
+    }));
+    await bothJobsStop(broken, approvalRecord(broken), 2, [FINAL_STOP], 'broken percent sequence does not throw');
     await refusesInBothJobs({
       plant: ({ editJson }) => editJson('stdio-mcp/buyer', 'package-lock.json', (lock) => { lock.packages[`node_modules/${CLIENT}`] = { resolved: '../client', link: true }; }),
       status: 1, lines: ['the SDK input is refused: stdio-mcp/buyer lock-local-resolution'],
