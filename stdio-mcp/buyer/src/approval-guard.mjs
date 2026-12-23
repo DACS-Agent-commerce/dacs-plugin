@@ -141,8 +141,8 @@ const CHECKS = {
  * - resumeFull(owner, {purchaseId}) is the step for a purchase that purchase_history_full stopped. It moves finished approvals if room is
  *   missing and resolves {moved, room, payment, message, write}: `payment` is 'sent', 'not sent' or 'unknown', `message` is null while there
  *   is room, and `write` is the stored payment or null. It never signs or sends, and works while stopped.
- * A new text over its limit refuses approval_text_too_long before its signature. A first approval, and the claim of a payment, refuse
- * purchase_history_full without room for the rest of the purchase.
+ * A new text over its limit refuses approval_text_too_long before its signature. Approvals 1 and 2, when first saved, and the claim of a
+ * payment refuse purchase_history_full without room for the rest of the purchase.
  * - lastRefusal(purchaseId) returns {code, at} or null. close() refuses every later use with wallet_closed.
  */
 export function createApprovalGuard(ports) {
@@ -263,8 +263,8 @@ export function createApprovalGuard(ports) {
   }
 
   /** Run one approval change and require it to read back at its own revision. */
-  async function commit(owner, transition, purchaseId, isNew = false) {
-    const result = await journal.updateApprovals(owner, transition, isNew ? purchaseId : undefined, purchaseId);
+  async function commit(owner, transition, purchaseId, needsRoom = false) {
+    const result = await journal.updateApprovals(owner, transition, needsRoom ? purchaseId : undefined, purchaseId);
     demand(journal.liveView().revision === result.revision, CONFLICT);
     return result;
   }
@@ -313,10 +313,11 @@ export function createApprovalGuard(ports) {
     // An approval saved before these limits may be longer, and a repeat of it changes nothing.
     if (!record) requireTextSizes(approval, {binding: canonicalize(approved)});
     // The save that starts a purchase also requires room for the largest whole one, so nothing is signed for one that cannot finish.
+    // The first save of Approval 2 requires room for the rest, before the proof and the payment's slot are used up.
     const {revision} = await commit(owner, section => {
       if (approval === 2) demand(section.approvals[purchaseId]?.[1]?.closed === false, 'approval_binding_closed');
       return addBinding(section, {purchaseId, approval, binding: approved});
-    }, purchaseId, isNew);
+    }, purchaseId, isNew || (approval === 2 && !record));
     checkOpen();
     demand(same(openApproval(owner, {purchaseId, approval}).approved, approved), CONFLICT);
     return {revision};

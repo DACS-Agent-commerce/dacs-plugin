@@ -91,6 +91,29 @@ row('with one byte less than a payment needs its claim is refused with nothing s
   }
 });
 
+row('with one byte less than a payment needs its approval is refused with nothing saved or signed, and with room again the same approval goes on', async t => {
+  for (const bound of BOUNDS) for (const short of [1, 0]) {
+    const w = await createWorld(t), purchase = w.add(makePurchase()), {id} = purchase;
+    await w.journal.withLock(async owner => {
+      await w.preparePaid(owner, purchase, 'payment', {approvals: [1]});
+      await leaveRoom(w.journal, owner, id, {bound, short});
+      assert.equal(free(w, id, bound) + short, 0);
+      if (short) {
+        await refuses(w, FULL, () => w.guard.recordApproval2(owner, purchase.approval2).catch(error => {
+          assert.deepEqual([error.payment, error.message], ['not sent',
+            `The purchase history is full. The payment of purchase ${id} was not sent. Finish or close other purchases, then approve the payment again.`]);
+          throw error;
+        }));
+        assert.equal(document(w).approvals[id][2], undefined);
+        if (bound === 'section') return;
+        await w.journal.updateUnderOwner(owner, saved => { saved.reservations = saved.reservations.filter(({purchaseId}) => purchaseId !== 'filler'); });
+      }
+      await w.guard.recordApproval2(owner, purchase.approval2);
+      await w.step(owner, purchase, 2, async () => w.sign(owner, await w.input(purchase, 'approval-proof')));
+    });
+  }
+});
+
 row('with exactly enough room at the claim, a renewal, an unknown result, a stop and the result of a sent payment are each saved and read by the next open', async t => {
   for (const bound of BOUNDS) {
     const w = await createWorld(t), purchase = makePurchase(), {id} = purchase, other = idOf(7001);
@@ -383,11 +406,25 @@ row('another purchase can close an approval and a refused settlement without tak
   });
 });
 
+row('the room kept for a new purchase holds the longest entry, reservations, day moves and settlements it can save', () => {
+  const id = idOf(7001), amount = '9'.repeat(39), hash = '0'.repeat(64), last = Number.MAX_SAFE_INTEGER, longest = '\u0001'.repeat(256), code = 'x'.repeat(64);
+  const amounts = {priceOs: amount, networkFeeOs: amount, storageFeeOs: amount}, stages = ['anchor', 'payment'];
+  const each = (count, make) => stages.flatMap(stage => Array.from({length: count}, () => ({stage, key: JSON.stringify([id, stage]), ...make(stage)})));
+  const empty = {version: 2, revision: 0, active: null, entries: {}, purchases: {}, reservations: [], moves: [], settlementIntents: []};
+  const full = {...empty, revision: last, active: id,
+    entries: {[id]: {payment: 'approved', agreementAnchor: 'approved', termsHash: hash, state: 'executed', reservation: id, payee: '0x' + hash, amountOs: amount, feeCeilingOs: amount}},
+    reservations: each(1, () => ({purchaseId: id, intentId: randomUUID(), state: 'closed-refused', parts: amounts, code, ledgerRevision: last, binding: {operationId: id, reservedWriteId: longest}})),
+    moves: each(3, stage => ({moveId: `${longest}:${stage}`, state: 'open'})),
+    settlementIntents: each(4, () => ({purchaseId: id, intentId: randomUUID(), settlementId: longest, release: false, retained: amounts, historySeq: last, expectedRevision: last, state: 'closed-refused', code}))};
+  assert.ok(largestRest(empty, id).other >= bytesOf(full) - bytesOf(empty));
+});
+
 row('the live lane view keeps purchases with a pending or unreadable operator decision', () => {
   const id = idOf(7001), pending = [{purchaseId: id, state: 'pending'}];
   const released = document => createReservationLane({journal: {liveView: () => laneView(document)}, ledger: {keyedAll: () => []}, clock: Date.now}).releasedStages()(id);
   assert.deepEqual(released({}), []);
   assert.equal(released({resolutionAudit: pending}), null);
+  for (const damaged of [{state: 'pending'}, {purchaseId: id}, null]) assert.equal(released({resolutionAudit: [damaged]}), null);
   assert.equal(released({get resolutionAudit() { throw new Error('unreadable'); }}), null);
   assert.equal(released({resolutionAudit: {}}), null);
   assert.deepEqual(released({resolutionAudit: [{purchaseId: id, state: 'done'}]}), []);
