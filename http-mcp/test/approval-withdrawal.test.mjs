@@ -113,7 +113,7 @@ test('withdrawal commits before buyer acknowledgement and survives restart', asy
 });
 
 test('withdrawn approval cannot become current again', async (t) => {
-  const world = await sellerComposition(t), { db, facade, h: { config: { databasePath } } } = world;
+  const world = await sellerComposition(t), { db, h: { config: { databasePath } } } = world;
   // Another process's connection to the same file.
   const elsewhere = openDatabase(databasePath);
   t.after(() => { if (elsewhere.isOpen) elsewhere.close(); });
