@@ -1419,24 +1419,26 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
     stillCurrent(started);
   }
 
-  // Sets the request's lane and reads its saved record kinds before anything can be signed. A failed read signs nothing.
+  // Sets the request's lane and reads its saved records before anything can be signed. A failed read signs nothing.
   async function openLane(operationId, plan, started, context) {
     if (!pin) return;
     Object.assign(context, { lane: transactionLane(operationId, plan), boundary: live.boundary });
-    const { hash, records } = await context.boundary.history(context.lane);
-    Object.assign(context, { openingHash: hash, openingKinds: records.map(({ kind }) => kind) });
+    context.openingHash = (await context.boundary.history(context.lane)).hash;
     await checkOpenBroadcast(operationId, plan, started);
   }
 
   // The public answer of a testnet-tp1 payment or CREATE that did not finish, from its lane's saved records.
-  async function laneAnswer(error, { lane, boundary, hash, nonce, openingHash, openingKinds, startedHere, resume }) {
-    const history = await boundary.history(lane).catch(() => null), records = history?.records;
+  async function laneAnswer(error, { lane, boundary, hash, nonce, openingHash, ownKinds, passId, resume }) {
+    const history = await boundary.history(lane).catch(() => null), records = history?.records, last = records?.at(-1);
     const held = records?.findLast(({ kind }) => kind === 'signed-held' || kind.endsWith('-withheld'));
-    const elsewhere = records?.at(-1)?.kind === 'signing-started' && !startedHere && error?.code !== 'eb_lane_not_empty';
-    // `hash` is set before the confirm request can leave. Without it this request sent nothing, and the kinds read
-    // before signing still show all that can have been sent; with it, only a readable history can prove anything.
+    // Another tab may still sign or send: it kept the wallet, or the last record is its own and leaves the next step open.
+    // `eb_lane_not_empty` was found while this tab held the wallet, so no other pass goes on. A resume only reads back.
+    const open = last?.kind === 'signing-started' || (last?.kind === 'signed' && !resume);
+    const elsewhere = error?.code === 'tp1_fence_timeout' || (open && last.passId !== passId && error?.code !== 'eb_lane_not_empty');
+    // `hash` is set before the confirm request can leave. With it, only a readable history can prove anything. Without it
+    // this pass sent nothing; `ownKinds` is set once it held the wallet, found the lane empty and was about to use it up.
     const answer = boundaryAnswer(error, { lane, hash: hash ?? history?.hash ?? openingHash ?? undefined, nonce,
-      kinds: elsewhere ? undefined : records ? records.map(({ kind }) => kind) : hash ? undefined : openingKinds,
+      kinds: elsewhere ? undefined : records ? records.map(({ kind }) => kind) : hash ? undefined : ownKinds,
       suspended: held?.cause && { lane, kind: held.kind, code: held.cause.code } });
     const code = resume ? error.code : answer.code, cause = answer.cause !== code && answer.cause;
     return { success: false, data: { ...answer.data, state: answer.state }, error: { code, message: resume ? error.message : answer.message, ...(cause && { cause }) } };
@@ -1469,10 +1471,11 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
     const prepare = async () => {
       await steps.prepare();
       // The next save uses the lane up. Unless its records can be read afterwards, no answer may call it unused.
-      context.openingKinds = ['signing-started'];
-      context.startedHere = true;
+      context.ownKinds = ['signing-started'];
     };
-    const { outcomes } = await boundary.transaction({ ...steps, prepare, sign, lane: consent.lane, identity: consent.identity, approvedHash: consent.approvedHash, approval });
+    // Every record of this pass carries this id, so its records can be told from another tab's.
+    const passId = context.passId = crypto.randomUUID();
+    const { outcomes } = await boundary.transaction({ ...steps, prepare, sign, passId, lane: consent.lane, identity: consent.identity, approvedHash: consent.approvedHash, approval });
     const final = outcomes.at(-1);
     if (final.state === 'unknown') throw attempt.confirmation ?? attempt.failure ?? final.cause;
     return final.result;

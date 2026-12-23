@@ -4,15 +4,42 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { setImmediate as turn } from 'node:timers/promises';
 import { transactionWallet } from '../helpers/tp1-transaction-wallet.mjs';
+import { memoryAnchorJournal } from '../helpers/dacs-storage-anchor-wallet-fixture.mjs';
 import { FENCE_TIMEOUT_MS } from '../../public/portal/embedded-wallet/wallet-fence.mjs';
 
+const KINDS = ['pay', 'create'];
 const kindsOf = (w) => w.rows().map(({ kind }) => kind);
 const extras = (w) => w.posts.map(({ extra }) => extra);
+const createHold = () => ({ reached: Promise.withResolvers(), go: Promise.withResolvers() });
 // Holds the relay's answer to each phase until it is let go.
 function holdPhases(w, ...names) {
-  const held = Object.fromEntries(names.map((name) => [name, { reached: Promise.withResolvers(), go: Promise.withResolvers() }]));
+  const held = Object.fromEntries(names.map((name) => [name, createHold()]));
   w.phase = async (phase) => { held[phase]?.reached.resolve(); await held[phase]?.go.promise; };
   return held;
+}
+// Sends from another tab and returns once that tab waits for the wallet the first one holds.
+async function sendBehind(w, other) {
+  const requests = w.locks.requests, answer = w.send(w.effect, other);
+  for (let i = 0; i < 1000 && w.locks.requests === requests; i += 1) await turn();
+  assert.equal(w.locks.requests, requests + 1);
+  return { answer };
+}
+// Another tab over the same saved records. Its database connections are its own, so that only one of the two can fail, and
+// so is its journal: a CREATE holds the journal's lock throughout, and here only the wallet's lock stands between the tabs.
+async function separateTab(w) {
+  const { indexedDB, journal } = w, own = indexedDB.restart();
+  Object.assign(w, { indexedDB: own, journal: memoryAnchorJournal() });
+  const session = await w.tab();
+  Object.assign(w, { indexedDB, journal });
+  return { session, indexedDB: own };
+}
+function checkUnknown(answer, cause, hash) {
+  assert.deepEqual([answer.success, answer.data.state, answer.error.code, answer.error.cause, answer.data.hash],
+    [false, 'unknown', 'outcome_unknown', cause, hash], answer.error.message);
+}
+function checkSent(w, answer) {
+  assert.equal(answer.success, true, JSON.stringify(answer));
+  assert.deepEqual(extras(w), ['confirmTx', 'broadcastTx']);
 }
 
 test('pay: a second tab that gives up waiting while the first one signs answers unknown, and the first one sends', async (t) => {
@@ -51,3 +78,89 @@ test('create: a second tab that asks while the first one signs is answered after
   const answer = await second;
   assert.deepEqual([extras(w), answer.success, answer.data.state, answer.error.code], [['confirmTx', 'broadcastTx'], false, 'unknown', 'outcome_unknown'], answer.error.message);
 });
+
+for (const kind of KINDS) {
+  test(`${kind}: a second tab that is refused while the first one's signed transaction waits for its confirmation answers unknown`, async (t) => {
+    const w = await transactionWallet(t, kind), beforeConfirm = createHold(), { fetch } = globalThis;
+    // The second tab is connected already, so it reaches its approval page while the first one holds the wallet.
+    const refuseConsent = () => { throw Object.assign(new Error('not approved'), { code: 'user_rejected' }); };
+    w.onConsent = refuseConsent;
+    assert.equal((await w.send()).error.code, 'user_rejected');
+    w.onConsent = undefined;
+    // Holds the first tab's own stop reads once its signed record is saved.
+    t.mock.method(globalThis, 'fetch', async (url, init) => {
+      if (url === '/portal/api/stop-state' && kindsOf(w).at(-1) === 'signed') { beforeConfirm.reached.resolve(); await beforeConfirm.go.promise; }
+      return fetch(url, init);
+    });
+    const { session } = await separateTab(w), first = w.send(w.effect, session);
+    await beforeConfirm.reached.promise;
+    assert.deepEqual([kindsOf(w), extras(w)], [['signing-started', 'signed'], []]);
+    w.onConsent = refuseConsent;
+    const answer = await w.send();
+    beforeConfirm.go.resolve();
+    checkSent(w, await first);
+    checkUnknown(answer, 'user_rejected', w.signed.hash);
+  });
+
+  test(`${kind}: a second tab that gives up waiting before the first one's first record answers unknown`, async (t) => {
+    const w = await transactionWallet(t, kind), { session: other } = await separateTab(w);
+    const { bind } = holdPhases(w, 'bind'), fees = createHold(), { fee } = w;
+    const first = w.send();
+    await bind.reached.promise;
+    const second = await sendBehind(w, other);
+    // From here on the first tab's fee read waits.
+    Object.defineProperty(w, 'fee', { get() { fees.reached.resolve(); return fees.go.promise.then(() => fee); } });
+    w.clock.advance(FENCE_TIMEOUT_MS - 3000);
+    bind.go.resolve();
+    await fees.reached.promise;
+    w.clock.advance(3000);
+    const answer = await second.answer;
+    assert.deepEqual(w.rows(), []);
+    fees.go.resolve();
+    checkSent(w, await first);
+    checkUnknown(answer, 'tp1_fence_timeout');
+  });
+
+  test(`${kind}: a tab whose first record could not be saved answers unknown while another tab signs`, async (t) => {
+    const w = await transactionWallet(t, kind), { session: other } = await separateTab(w);
+    const { bind, signature } = holdPhases(w, 'bind', 'signature'), reading = Promise.withResolvers();
+    // The save fails and the browser closes the first tab's connections; opening them again waits.
+    w.indexedDB.abortAt((rows) => {
+      if (rows[0]?.kind !== 'signing-started') return false;
+      const { open } = w.indexedDB;
+      w.indexedDB.open = (name) => {
+        const request = {};
+        reading.promise.then(() => { const opened = open(name); opened.onsuccess = () => { request.result = opened.result; request.onsuccess(); }; });
+        return request;
+      };
+      w.indexedDB.closeConnectionsAsBrowser();
+      return true;
+    }, new Error('the disk is full'));
+    const first = w.send();
+    await bind.reached.promise;
+    const second = await sendBehind(w, other);
+    bind.go.resolve();
+    // Only the second tab gets this far: the first one asked for no signature step.
+    await signature.reached.promise;
+    assert.deepEqual([kindsOf(w), w.inputs], [['signing-started'], []]);
+    reading.resolve();
+    const answer = await first;
+    signature.go.resolve();
+    checkSent(w, await second.answer);
+    checkUnknown(answer, 'eb_persist_failed');
+  });
+
+  test(`${kind}: a second tab that cannot read the records once the first one has sent answers unknown`, async (t) => {
+    const w = await transactionWallet(t, kind), other = await separateTab(w);
+    const { bind } = holdPhases(w, 'bind');
+    const first = w.send();
+    await bind.reached.promise;
+    // The second tab has read an empty lane by now.
+    const second = await sendBehind(w, other.session);
+    other.indexedDB.failReads();
+    bind.go.resolve();
+    checkSent(w, await first);
+    checkUnknown(await second.answer, 'eb_persist_failed');
+    assert.equal(w.inputs.length, 1);
+  });
+}

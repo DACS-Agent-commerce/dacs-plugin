@@ -55,7 +55,8 @@ export function createSessionBoundary({ address, pin, readStopped, liveness, inn
     const { hash, content } = JSON.parse(new TextDecoder().decode(signedRow(rows).bytes));
     return { hash, nonce: content.nonce };
   }
-  async function run({ lane, identity, purpose, bytes, approval, approvalRefresh, approvedHash, prepare, sign, submit,
+  // `passId` names the records of a transaction's pass; without it the pass makes its own.
+  async function run({ lane, identity, passId, purpose, bytes, approval, approvalRefresh, approvedHash, prepare, sign, submit,
     beforeConfirm, confirm, beforeBroadcast, broadcast }, resume, transaction = false) {
     const [kind, operationId, retainedPurpose] = JSON.parse(lane);
     const transactionLane = kind === 'pay' || kind === 'create';
@@ -86,7 +87,7 @@ export function createSessionBoundary({ address, pin, readStopped, liveness, inn
         }
       },
     };
-    const pass = createDurableEffectBoundary({ indexedDB, locks, clock, fence: walletFence(), checks });
+    const pass = createDurableEffectBoundary({ indexedDB, locks, clock, fence: walletFence(), checks, newPassId: passId && (() => passId) });
     if (transaction) {
       function underFence(work, handle) {
         const hold = handle === undefined ? undefined : passHoldFor(handle, operationId);
