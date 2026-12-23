@@ -397,7 +397,8 @@ function changed(input, changes) {
 function withDebit(input, parts) {
   const {debit} = input.content.content, next = {...debit, ...Object.fromEntries(Object.entries(parts).map(([name, os]) => [name, demOf(os)]))};
   const osOf = text => { const [whole, part = ''] = text.split('.'); return BigInt(whole + part.padEnd(9, '0')); };
-  const {totalDem, totalOs, note, ...each} = next, total = Object.values(each).reduce((sum, dem) => sum + osOf(dem), 0n);
+  const each = Object.entries(next).filter(([name]) => !['totalDem', 'totalOs', 'note'].includes(name));
+  const total = each.reduce((sum, [, dem]) => sum + osOf(dem), 0n);
   return changed(input, {'content.content.debit': {...next, totalDem: demOf(total), totalOs: String(total)},
     'content.purpose': input.content.purpose.replace(`Total debit ${debit.totalDem} DEM`, `Total debit ${demOf(total)} DEM`)});
 }
