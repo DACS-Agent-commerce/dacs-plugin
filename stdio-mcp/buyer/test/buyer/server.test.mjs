@@ -211,7 +211,7 @@ test('only an approval goes on: a declined, an expired and an unshown first page
   const rows = await runRole(t, 'unanswered'), dead = { effects: 0 }, no = (code, status) => ({ code, status, isError: false, ...dead });
   const seen = Object.fromEntries(Object.entries(rows).map(([name, { answer: { code, outcome, isError }, status, effects }]) => [name, { code: code ?? outcome.code, status, isError, effects }]));
   const kept = code => ({ code, status: 'agreement_pending', isError: true, ...dead }), NO_TERMINAL = kept('approval_terminal_unavailable'), HELD = kept('buyer_operation_refused');
-  assert.deepEqual(seen, { approved: kept('start_stage_unbuilt'), declined: no('approval_declined', 'cancelled'), expired: no('approval_expired', 'cancelled'),
+  assert.deepEqual(seen, { approved: kept('start_reached'), declined: no('approval_declined', 'cancelled'), expired: no('approval_expired', 'cancelled'),
     open: NO_TERMINAL, short: NO_TERMINAL, throw: NO_TERMINAL, 'no activation': HELD, 'no page': HELD });
   for (const { links } of Object.values(rows)) assert.ok(links.every(link => link !== 200));
 });

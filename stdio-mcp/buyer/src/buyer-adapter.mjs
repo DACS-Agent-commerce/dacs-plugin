@@ -1,18 +1,22 @@
 // The buyer's purchase flow: a new purchase up to its first approval, the frame that every later step runs in, and the view of a saved
 // purchase. Only `buy` starts a purchase, and it refuses while purchases are held.
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash, randomUUID } from 'node:crypto';
-import { OperationError, PAID_WRITE_FEE_CEILING_OS } from '@kynesyslabs/dacs-client';
+import { canonicalize, CREATE_STORAGE_RESERVE_OS, OperationError, PAID_WRITE_FEE_CEILING_OS, readAnchorReservedWriteId } from '@kynesyslabs/dacs-client';
 import { STDIO_PURCHASE_ACTIVATION } from './activation.mjs';
 import { operationIsOver } from './approval-records.mjs';
 import { projectBuyerListing } from './listing.mjs';
 import { earlierAttemptsOf, endingOf, isClientAnswer, limitRefusal, outcomeOf, plainRefusal, toolRefusal } from './outcomes.mjs';
-import { assertShownText, pageAnswer, pageFailure, paidWriteLines, purchaseLabels, stopGuard, untrustedRows, wholeTextRows } from './page.mjs';
+import { anchorCreateCard, assertShownText, pageAnswer, pageFailure, paidWriteLines, purchaseLabels, renewedApprovalCard, stopGuard, untrustedRows, wholeTextRows } from './page.mjs';
 import { createPurchaseGates, purchaseInput } from './purchase-gates.mjs';
 import { isPurchaseId } from './purchase-id.mjs';
 import { PURCHASE_FINISHED_STATUSES, PURCHASE_HANDOFF_TTL_MS, PURCHASE_SERVICE_MEMBERS } from './purchase-store.mjs';
 
 const refuse = (code, message = code, details) => { throw new OperationError(code, message, details && Object.freeze(details)); };
-const needFunctions = (...members) => { if (!members.every(member => typeof member === 'function')) refuse('buyer_operation_refused'); };
+const demand = (condition, code) => { if (!condition) refuse(code); };
+const isObject = value => value !== null && typeof value === 'object', isAmount = value => typeof value === 'string' && /^[1-9][0-9]*$/.test(value);
+const areFunctions = (...members) => members.every(member => typeof member === 'function');
+const needFunctions = (...members) => demand(areFunctions(...members), 'buyer_operation_refused');
 /** The saved history of a purchase, or null when it cannot be read. */
 const historyOf = (readers, purchaseId) => { try { const history = readers.history(purchaseId); return Array.isArray(history) ? history : null; } catch { return null; } };
 
@@ -158,19 +162,364 @@ export function createPurchaseViewMapper({ readers, guard, guards, clock, handof
   };
 }
 
+const MISUSED = 'purchase_composition_invalid', CHANGED = 'anchor_request_changed', NO_PERMIT = 'anchor_permit_unavailable', JOURNAL_LANE = ['get', 'put', 'withWalletLock'];
+/** The CREATE of the Agreement record among the approvals, and the place of its saved request. */
+const ANCHOR_WRITE = Object.freeze({ approval: 1, kind: 'anchor-create' }), ANCHOR_SLOT = '1:anchor-create';
+
+/** The saved purchase as the client leaves it when it saves its own claim of the CREATE, between the permit and the wallet request. */
+const claimedText = ({ state: { protocol, ...state }, ...operation }, { updatedAt }) => canonicalize({ ...operation, updatedAt, state: { ...state,
+  protocol: { ...protocol, walletAnchorClaimed: true, revision: (protocol.revision ?? 0) + 1, progressGeneration: (protocol.progressGeneration ?? 0) + 1 } } });
+
+/**
+ * The buyer's side of the one paid write of a Start, the CREATE of its Agreement record. The client's wallet bridge takes
+ * `obtainPaidWritePermit` and `requestWallet` from here. They work only inside `withStep(scope, work)`, in one locked step of one purchase:
+ * - runPass(1, run) captures the exact CREATE that the client would send, with its fee limit, and gives no permit. captured(), feeCeilingOs()
+ *   and paidMembers() then hold it, its limit and the two functions that preview and permit it.
+ * - arm({prepared, content}) hands over one preview that the buyer approved. Only the next runPass(n, run) uses it, whatever comes of it: for
+ *   the same request, limit, charge and purchase it gets the permit, claims the approval and lets the wallet be asked once.
+ * - sendResult() is {claim, refusal} of the last pass. Unless the claim is 'none', the CREATE may be out and is only read back.
+ * Outside the live step and pass everything refuses purchase_composition_invalid.
+ */
+export function createAnchorPermitPort({ feeCeilingOs, bridgeWalletFactory, getPublicAccount, getWriteProfile } = {}) {
+  demand(feeCeilingOs === PAID_WRITE_FEE_CEILING_OS && areFunctions(bridgeWalletFactory, getPublicAccount, getWriteProfile), MISUSED);
+  const steps = new AsyncLocalStorage(), passes = new AsyncLocalStorage();
+  function liveStep() {
+    const step = steps.getStore();
+    demand(step?.isLive, MISUSED);
+    return step;
+  }
+  /** The running pass of a step. Work left over from an ended pass or step gets none. */
+  function livePass(step) {
+    const pass = passes.getStore();
+    demand(step.isLive && pass?.isLive && step.pass === pass, MISUSED);
+    return pass;
+  }
+  /** The saved purchase of this CREATE, read now. */
+  function savedFor(step, { params: [{ jobId }] }) {
+    let operation = null;
+    try { operation = step.readOperation(); } catch { /* refused below */ }
+    demand(jobId && operation?.id === step.operationId && operation.status === 'agreement_pending' && operation.state?.protocol?.walletAnchor?.jobId === jobId
+      && operation.terms?.protocol?.jobId === jobId, CHANGED);
+    return operation;
+  }
+
+  function capture(step, request, { preparePaidWrite, authorizePaidWrite, feeCeilingOs: limitOs }) {
+    demand(isObject(request?.params?.[0]?.transaction?.content?.data?.[1]) && areFunctions(preparePaidWrite, authorizePaidWrite)
+      && isAmount(limitOs) && BigInt(limitOs) <= BigInt(feeCeilingOs), MISUSED);
+    step.captured = { request, limitOs, paid: Object.freeze({ preparePaidWrite, authorizePaidWrite }) };
+  }
+  async function permitOnce(step, pass, request, members) {
+    const { armed, captured: { request: approved, paid }, owner, purchaseId, operationId } = step, { sent } = pass;
+    step.armed = null;
+    demand(armed, NO_PERMIT);
+    demand(canonicalize(request) === canonicalize(approved) && Object.keys(paid).every(name => members[name] === paid[name]), CHANGED);
+    if (members.feeCeilingOs !== armed.limitOs) {
+      // The client binds the limit to its request, so the next preview needs this new one.
+      capture(step, request, members);
+      refuse('anchor_fee_changed');
+    }
+    savedFor(step, request);
+    demand(await step.readCharge() === armed.content.content.debit.totalOs, CHANGED);
+    const permit = await paid.authorizePaidWrite(armed.prepared, armed.content);
+    livePass(step);
+    sent.claim = 'unknown';
+    try { await step.guard.claimPreparedWrite(owner, { purchaseId, ...ANCHOR_WRITE, operationId }); } catch (error) {
+      // After a coded refusal the saved approval says whether it was claimed.
+      if (typeof error?.code === 'string') sent.claim = 'none';
+      throw error;
+    }
+    sent.claim = 'issued';
+    livePass(step);
+    step.pending = { request, permit, saved: JSON.parse(canonicalize(savedFor(step, request))) };
+    return permit;
+  }
+  async function obtainPaidWritePermit(request, members) {
+    const step = liveStep(), pass = livePass(step);
+    try {
+      if (pass.number > 1) return await permitOnce(step, pass, request, members);
+      capture(step, request, members);
+      return refuse('anchor_content_approval_required');
+    } catch (error) { pass.sent.refusal = error; throw error; }
+  }
+
+  function openFacade(step) {
+    // One wallet view serves every bridge of the step. Its journal is the one of the newest bridge, which knows the limit of its submission.
+    const forward = name => (...args) => { demand(step.isLive, MISUSED); return step.journal[name](...args); };
+    const view = bridgeWalletFactory({ anchorJournal: Object.freeze(Object.fromEntries(JOURNAL_LANE.map(name => [name, forward(name)]))) });
+    demand(areFunctions(view?.preparePaidWrite, view?.authorizePaidWrite, view?.request), MISUSED);
+    function request(asked, options) {
+      const { sent } = livePass(step), { pending } = step;
+      step.pending = null;
+      try {
+        demand(pending && pending.permit === options?.paidApproval, NO_PERMIT);
+        demand(asked === pending.request, CHANGED);
+        demand(getPublicAccount()?.address, MISUSED);
+        const now = savedFor(step, asked);
+        demand(canonicalize(now) === claimedText(pending.saved, now), CHANGED);
+        demand(step.guard.finalCheck({ phase: 'sign' }) === undefined, MISUSED);
+      } catch (error) { sent.refusal = error; throw error; }
+      // Nothing may be awaited between the last check and the wallet.
+      return view.request(asked, options);
+    }
+    return Object.freeze({ getPublicAccount, getWriteProfile, preparePaidWrite: (...args) => view.preparePaidWrite(...args), authorizePaidWrite: (...args) => view.authorizePaidWrite(...args), request });
+  }
+  function requestWallet(input) {
+    const step = liveStep(), journal = input?.anchorJournal;
+    demand(isObject(journal) && areFunctions(...JOURNAL_LANE.map(name => journal[name])), MISUSED);
+    step.journal = journal;
+    if (step.facade === undefined) {
+      step.facade = null;
+      step.facade = openFacade(step);
+    }
+    demand(step.facade, MISUSED);
+    return step.facade;
+  }
+
+  async function runPass(step, number, run) {
+    const { armed } = step;
+    demand(step.isLive && !step.pass && number === step.last + 1, MISUSED);
+    demand(number === 1 || armed, NO_PERMIT);
+    const pass = { number, isLive: false, sent: { claim: 'none', refusal: null } };
+    Object.assign(step, { last: number, pass, sent: pass.sent });
+    const inside = async () => { pass.isLive = true; try { return await passes.run(pass, run); } finally { pass.isLive = false; } };
+    try { return await (number === 1 ? step.wallet.runStep(inside) : step.wallet.runStep(inside, { feeCeilingOs: armed.limitOs })); } finally {
+      Object.assign(step, { pass: null, armed: null, pending: null });
+    }
+  }
+  async function withStep({ owner, purchaseId, operationId, approval, stage, wallet, guard, readOperation, readCharge } = {}, work) {
+    demand(owner && purchaseId && operationId && approval === ANCHOR_WRITE.approval && stage === 'anchor'
+      && areFunctions(wallet?.runStep, guard?.finalCheck, guard?.claimPreparedWrite, readOperation, readCharge, work), MISUSED);
+    const step = { owner, purchaseId, operationId, wallet, guard, readOperation, readCharge, isLive: true, last: 0 };
+    const between = () => { demand(step.isLive && !step.pass && step.captured, MISUSED); return step.captured; };
+    const handle = Object.freeze({
+      runPass: (number, run) => runPass(step, number, run), captured: () => step.captured?.request ?? null, feeCeilingOs: () => between().limitOs, paidMembers: () => between().paid,
+      arm({ prepared, content } = {}) { step.armed = { prepared, content, limitOs: between().limitOs }; }, sendResult: () => ({ ...step.sent }),
+    });
+    try { return await steps.run(step, () => work(handle)); } finally {
+      Object.assign(step, { isLive: false, pass: null, captured: null, armed: null, pending: null, journal: null, facade: null });
+    }
+  }
+  return Object.freeze({ withStep, obtainPaidWritePermit, requestWallet });
+}
+
+// What the client's history says of a CREATE: it was asked for, it never left, or a later release of its plan was refused.
+const ASKED = 'protocol_wallet_anchor_intent', NOT_ISSUED = 'protocol_wallet_anchor_not_issued', RELEASE_REFUSED = 'protocol_wallet_anchor_release_refused';
+/** The client's reasons for a CREATE that never left and whose plan its wallet still keeps. */
+const PLAN_KEPT = ['paid-write-permit-required', 'paid-write-callback-required', 'handoff-not-issued'];
+/** The refusals that leave an approval unused, after which the buyer is asked again with a fresh preview. */
+const ASK_AGAIN = ['paid_approval_stale', 'anchor_fee_changed'];
+const ENDED = ['agreement_rejected', 'cancelled', 'expired'], UNPROVEN = 'purchase_release_unproven', MISMATCH = 'purchase_reservation_invalid';
+const ORDER_RECORDED = 'The order is recorded on the network. Nothing is paid yet. The payment needs your approval on a page of its own.';
+const PAGE_CLOSED = 'The page closed before you answered. The order record was not sent. Nothing was paid. You can go on with this purchase.';
+const UNSENT_TEXTS = Object.freeze({ approval_declined: 'You declined the order record. It was not sent to the network. Nothing was paid.',
+  approval_expired: 'You did not answer in time, so the order record was not sent to the network. Nothing was paid.' });
+const unsentText = code => Object.hasOwn(UNSENT_TEXTS, code) ? UNSENT_TEXTS[code] : 'This purchase could not go on and has ended. Its order record was not sent to the network. Nothing was paid.';
+
+/**
+ * Build `start(operation)`, which takes a purchase from its first approval to the verified record of its Agreement. It saves the approval,
+ * reserves both paid writes, runs the signed exchange with the seller, asks the buyer about the exact CREATE and lets it be sent once. It
+ * resolves the view and throws when the step itself fails. A Start that cannot go on is ended, its approval closed and its reservation freed,
+ * each only on proof that nothing of the CREATE was signed or sent. In every other case nothing is changed and the CREATE is only read back.
+ */
+function createStart({ accountId, service, readers, guard, guards, lane, journal, binding, anchorPermit, savedPurchases, pages, mapPurchaseView, runStepFrame }) {
+  const isOver = purchaseId => ENDED.includes(readers.operation(purchaseId).status), codeOf = error => typeof error?.code === 'string' ? error.code : 'buyer_operation_refused';
+  const slotOf = (owner, purchaseId) => journal.approvalView(owner).useIntents[purchaseId]?.[ANCHOR_SLOT], isStopped = stopGuard(() => guards.effectsStopped());
+  const anchorEventsOf = purchaseId => (historyOf(readers, purchaseId) ?? refuse(UNPROVEN)).filter(({ type }) => type.startsWith('protocol_wallet_anchor_'));
+
+  /** Save Approval 1, reserve both paid writes and bind the saved ID of the CREATE, before the wallet opens. */
+  const recordFor = (purchaseId, priceOs) => async ({ owner, operation }) => {
+    const { terms, state: { protocol: { sessionBegin, challengeScope, listing } } } = operation, { buyer } = sessionBegin.proofPayload, { listingId, version, contentHash } = terms.listing, seller = terms.seller.claim;
+    await guard.recordApproval1(owner, { purchaseId, operationId: purchaseId, buyer, seller, listingPin: { listingId, version, contentHash }, jobId: terms.protocol.jobId, address: terms.buyer.wallet,
+      agreement: { priceOs: terms.price.amountOs, payee: terms.seller.payee, rail: terms.rail, deadlineAt: challengeScope.generatedAt + listing.terms.deadlineSecAfterCommit * 1000,
+        parties: [{ role: 'buyer', primaryClaim: buyer }, { role: 'seller', primaryClaim: seller }] }, expiresAt: approvalDeadlineMs(operation) });
+    await lane.reserveForPurchase(owner, { purchaseId, priceOs, storageReserveOs: BigInt(CREATE_STORAGE_RESERVE_OS) });
+    const reservedWriteId = orRefuse(() => readAnchorReservedWriteId(readers.operation(purchaseId)), cause => new OperationError('purchase_reservation_unbound', 'purchase_reservation_unbound', undefined, { cause }));
+    await lane.bindReservedWrite(owner, { purchaseId, operationId: purchaseId, stage: 'anchor', reservedWriteId });
+    return { operation: readers.operation(purchaseId) };
+  };
+
+  /** Save what the payment is compared with later: the journal entry, then the same record in the store. A different one is never replaced. */
+  async function finish(owner, purchaseId, operation) {
+    const { termsHash, terms: { price: { amountOs }, seller: { payee } } } = operation, { reservations, entries } = journal.liveView();
+    const [reserved, ...more] = reservations.filter(row => row.purchaseId === purchaseId && row.stage === 'payment'), { priceOs, networkFeeOs } = reserved?.parts ?? {};
+    demand(!more.length && reserved?.state === 'linked' && priceOs === amountOs && networkFeeOs === PAID_WRITE_FEE_CEILING_OS, MISMATCH);
+    const record = Object.freeze({ state: 'started', agreementAnchor: 'done', payment: 'approved', termsHash, amountOs, feeCeilingOs: networkFeeOs, payee, reservation: purchaseId });
+    const isMissing = kept => { demand(!kept || canonicalize(kept) === canonicalize(record), MISMATCH); return !kept; };
+    const needsEntry = isMissing(entries[purchaseId]), needsRow = isMissing(await savedPurchases.getPurchase(purchaseId, { owner }));
+    if (needsEntry) await journal.updateUnderOwner(owner, document => { document.entries[purchaseId] = { ...record }; });
+    if (needsRow) await savedPurchases.savePurchase(purchaseId, record, { owner });
+    // A close that fails changes no outcome. The next locked step of this purchase repeats it.
+    if (operation.state.protocol.sellerReceipt || isOver(purchaseId)) await guard.closeBinding(owner, { purchaseId, approval: 1 }).catch(() => {});
+    return isOver(purchaseId) ? {} : { clientResult: { answerClass: 'progress', code: operation.status, message: ORDER_RECORDED } };
+  }
+
+  /** Throw unless everything saved proves that no CREATE of this purchase was issued and that nothing of its payment began. */
+  function requireUnsent(owner, purchaseId) {
+    const { walletAnchor, agreement } = readers.operation(purchaseId).state.protocol, slot = slotOf(owner, purchaseId), asked = [];
+    demand(!walletAnchor && !agreement && (!slot || slot.writeState === 'approved') && !journal.approvalView(owner).approvals[purchaseId]?.[2]
+      && !journal.liveView().reservations.some(row => row.purchaseId === purchaseId && row.stage === 'payment' && row.binding), UNPROVEN);
+    demand(historyOf(readers, purchaseId)?.every(({ seq }, i) => seq === i + 1), UNPROVEN);
+    for (const { type, data: { logicalAddress, agreementHash } } of anchorEventsOf(purchaseId)) {
+      const scope = `${logicalAddress} ${agreementHash}`, at = asked.indexOf(scope);
+      if (type === ASKED) asked.push(scope);
+      else if (type === NOT_ISSUED) { demand(at >= 0, UNPROVEN); asked.splice(at, 1); } else demand(type === RELEASE_REFUSED, UNPROVEN);
+    }
+    demand(!asked.length, UNPROVEN);
+  }
+  /**
+   * End a Start that sent nothing: proof, cancel, retire the wallet's unused plan, proof again, close Approval 1, free both stages. Each step
+   * is saved before the next one, and a repeat has no second effect. It never throws. `{ended, plan, reservation}` says how far it came.
+   */
+  async function endUnsentStart(owner, { purchaseId, operationId }) {
+    const done = { ended: false, plan: 'none', reservation: 'none' };
+    try {
+      if (!isOver(purchaseId)) {
+        requireUnsent(owner, purchaseId);
+        // When the time is over, the client saves the expiry and then refuses the cancel. The saved status decides.
+        await service.cancel({ accountId, operationId }).catch(error => { if (error?.code !== 'invalid_state') throw error; });
+        demand(isOver(purchaseId), UNPROVEN);
+      }
+      const last = anchorEventsOf(purchaseId).at(-1), isKept = last?.type === ASKED || (last?.type === NOT_ISSUED && PLAN_KEPT.includes(last.data.reason));
+      // A refusal, or a client without this call, leaves the plan in its wallet and stops nothing here.
+      if (isKept) done.plan = await Promise.resolve().then(() => service.retireUnsentAgreementPlan({ accountId, operationId })).then(() => 'retired', codeOf);
+      requireUnsent(owner, purchaseId);
+      const { revision: bindingClosedRevision } = await guard.closeBinding(owner, { purchaseId, approval: 1 });
+      done.ended = true;
+      if (journal.liveView().reservations.some(row => row.purchaseId === purchaseId && ['open', 'linked'].includes(row.state))) {
+        await lane.releaseUnsentStart(owner, { purchaseId, operationId, bindingClosedRevision });
+        done.reservation = 'released';
+      }
+    } catch (error) { done.reservation = codeOf(error); }
+    return Object.freeze(done);
+  }
+
+  /** The `work` of a fresh Start in its frame. It resolves `{isUnsent, clientResult, historyMark, refusal}`, from which the view is made. */
+  function startWork({ purchaseId, operationId, approval, stage, beforeUsedSlot }) {
+    demand(stage === 'agreementBeginRequest' && beforeUsedSlot === undefined, 'invalid_state');
+    return async ({ owner, wallet, operation, token, historyMark, markHistory }) => {
+      const scope = { purchaseId, operationId, approval }, address = operation.terms.buyer.wallet, saved = () => readers.operation(purchaseId).state.protocol;
+      // isUnanswered: a request may be without its answer. isOut: the CREATE may have been issued.
+      let mark = historyMark, isUnanswered = false, isOut = false;
+      const outcomeAt = error => mapPurchaseView(readers.operation(purchaseId), { historyMark: mark, clientResult: error }).outcome;
+      /** What the step answers when it cannot go on. Only a coded refusal with nothing left open may end the Start, and never during a stop. */
+      function settle(error) {
+        if (isOver(purchaseId)) return { isUnsent: !isOut };
+        const isUnsent = !isOut && !isUnanswered && typeof error?.code === 'string' && !isStopped();
+        return { isUnsent, clientResult: error ?? undefined, historyMark: mark, refusal: isUnsent && outcomeAt(error) };
+      }
+      async function ask(name, input) {
+        const given = { operationId, token, ...input };
+        mark = markHistory();
+        isUnanswered = true;
+        const answer = await service[name](given).catch(thrown => {
+          // The client throws a signed refusal of the seller as an error of its own. Only its history says whose it is.
+          const isSellers = mark !== null && historyOf(readers, purchaseId)?.slice(mark).some(({ type, data }) => type === 'protocol_seller_session_refused' && data.code === thrown?.code);
+          const error = isSellers ? Object.assign(new OperationError(thrown.code, thrown.code), { answerClass: 'definite' }) : thrown;
+          // Nothing is open after a refusal on this computer that saved nothing, or after the seller refused the very first request.
+          const isLocal = error instanceof OperationError && error.answerClass === undefined && mark !== null && markHistory() === mark;
+          isUnanswered = !isLocal && outcomeAt(error).class !== 'refused';
+          throw error;
+        });
+        isUnanswered = false;
+        return answer;
+      }
+      async function sign(kind, message, kept, material) {
+        demand(message === kept, 'approval_prompt_mismatch');
+        await guard.expect(owner, { ...scope, kind, walletRequest: { method: 'sign', address, message }, material });
+        const { success, data } = await wallet.request({ method: 'sign', params: [message] });
+        demand(success === true && data?.address === address && data.signature, 'wallet_signature_refused');
+        return data.signature;
+      }
+      /** The signed exchange with the seller, up to the client's request for the CREATE. */
+      async function exchange() {
+        const begin = await ask('agreementBeginRequest', { address }), { proofPayload } = saved().sessionBegin;
+        const buyerProofSignature = await sign('session-begin', begin.message, operation.state.protocol.sessionBegin.buyerProofMessage, { proofPayload });
+        await ask('agreementBeginAccept', { buyerProofSignature });
+        const { delegation } = await ask('agreementIdentity', { address }), { delegationMessage, sessionDelegation: { payload } } = saved(), { recordDigest, localDigest, authorityDigest, profile } = binding;
+        const delegationSignature = await sign('delegation', delegation.message, delegationMessage, { payload, bindingDigests: { recordDigest, localDigest, authorityDigest, profile } });
+        const presentation = await ask('agreementDelegation', { delegationSignature }), { identity, challenge: { sessionNonce, expiresAt }, challengeScope } = saved();
+        const presentationSignature = await sign('identity-presentation', presentation.message, identity.message,
+          { bundleSession: { address, presentedAt: identity.bundle.presentedAt, sessionNonce, ...identity }, challenge: { sessionNonce, expiresAt, challengeScope } });
+        await ask('agreementIdentityAccept', { presentationSignature });
+        await ask('agreementContextAccept');
+        const { request } = await ask('agreementPlan', { signature: presentationSignature }), { agreementMessage, plan } = saved().planned;
+        await ask('agreementSubmit', { agreementSignature: await sign('agreement-signature', request.agreementMessage, agreementMessage, { plan }) });
+      }
+      /** Whether the saved approval of exactly this request was never claimed. What cannot be read counts as claimed. */
+      async function isUnused(captured) {
+        try {
+          const { writeState, originalRequest } = await guard.retained({ purchaseId, ...ANCHOR_WRITE });
+          return writeState === 'approved' && canonicalize(originalRequest) === canonicalize(captured) && saved().walletAnchor === null;
+        } catch { return false; }
+      }
+      async function drive(step) {
+        await step.runPass(1, exchange);
+        for (let number = 2, card = null; ; number++) {
+          const captured = step.captured();
+          if (!captured || isOver(purchaseId)) return settle(step.sendResult().refusal);
+          const feeCeilingOs = step.feeCeilingOs(), { content, prepared } = await step.paidMembers().preparePaidWrite(captured, { feeCeilingOs });
+          const fresh = anchorCreateCard({ purchaseId, operationId, content, feeCeilingOs, chargedOs: '0' });
+          card = card ? renewedApprovalCard(card, fresh) : fresh;
+          const answer = await pages.showDecisionPage({ card, expiresAt: approvalDeadlineMs(operation) })
+            .catch(error => ({ approval_expired: 'expired', buyer_operation_refused: 'closed' })[error?.code] ?? Promise.reject(error));
+          if (answer === 'closed') return { clientResult: { code: 'buyer_operation_refused', message: PAGE_CLOSED }, historyMark: mark };
+          demand(answer === 'approved', answer === 'declined' ? 'approval_declined' : 'approval_expired');
+          assertShownText(card, canonicalize(content));
+          await savedPurchases.saveCharge(purchaseId, content.content.debit.totalOs, { owner });
+          const write = { ...scope, kind: ANCHOR_WRITE.kind, content, material: { createPreimage: captured.params[0].transaction.content.data[1], feeCeilingOs }, originalRequest: captured };
+          await (number === 2 ? guard.recordPreparedWrite(owner, write) : guard.refreshPreparedWrite(owner, write));
+          step.arm({ prepared, content });
+          isOut = true;
+          const failure = await step.runPass(number, () => ask('agreementSubmit')).then(() => null, error => error), { claim, refusal } = step.sendResult(), now = readers.operation(purchaseId);
+          if (now.state.protocol.agreement?.anchorReceipt) return finish(owner, purchaseId, now);
+          const reason = refusal ?? failure;
+          isOut = claim !== 'none' || slotOf(owner, purchaseId)?.writeState !== 'approved';
+          if (isOut || isOver(purchaseId) || !ASK_AGAIN.includes(reason?.code)) return settle(reason);
+          if (!await isUnused(step.captured())) {
+            isOut = true;
+            return settle(reason);
+          }
+        }
+      }
+      try {
+        return await anchorPermit.withStep({ ...scope, stage: 'anchor', owner, wallet, guard, readOperation: () => readers.operation(purchaseId), readCharge: () => savedPurchases.getCharge(purchaseId, { owner }) }, drive);
+      } catch (error) { return settle(error); }
+    };
+  }
+
+  return async function start(operation) {
+    const { id: purchaseId, terms: { price: { amountOs } } } = operation, scope = { purchaseId, operationId: purchaseId };
+    demand(isAmount(amountOs), MISMATCH);
+    let ending = null;
+    const { isUnsent, clientResult, historyMark, refusal } = await runStepFrame({ ...scope, priceOs: BigInt(amountOs), stages: ['anchor'], deadlineAt: approvalDeadlineMs(operation), approval: 1,
+      record: recordFor(purchaseId, BigInt(amountOs)), work: startWork({ ...scope, approval: 1, stage: 'agreementBeginRequest' }),
+      async afterCleanup({ owner, result }) { if (result.isUnsent) ending = await endUnsentStart(owner, scope); } });
+    const view = mapPurchaseView(readers.operation(purchaseId), { historyMark, clientResult: isUnsent && clientResult ? { code: clientResult.code } : clientResult });
+    if (!ending) return view;
+    if (!ending.ended || !clientResult) return Object.freeze({ ...view, diagnostics: ending });
+    const { code } = clientResult, outcome = refusal.class === 'refused' ? refusal : Object.freeze({ class: 'refused', code, retry: 'explicit-new', transportInvoked: true });
+    return Object.freeze({ ...view, outcome, next: 'none', message: unsentText(code), diagnostics: ending });
+  };
+}
+
 /** A refusal made before anything was signed, marked so that its fixed text may be shown. */
 const beforeSigning = error => error instanceof OperationError && plainRefusal(error.code) !== null
   ? new OperationError(error.code, plainRefusal(error.code), Object.freeze({ beforeSigning: true })) : error;
 
 /**
  * The buyer's `{buy, resume, status, diagnostics}` over ports that it does not build. `ledger` is the wallet's own spending ledger, which is
- * only read. `buy` ends after the first approval with start_stage_unbuilt: this file reserves nothing and opens no wallet.
+ * only read, `anchorPermit` the permit port that the client's wallet bridge uses too, `savedPurchases` the purchase store and `binding` the
+ * approved network record. An approved `buy` goes on until the order record is verified on the network. It never asks for the payment.
  */
-export function createBuyerAdapter({ accountId, service, readers, getListing, walletFor, guard, journal, page, terminal, guards, verifier, mode, clock, assertPayeeAllowed, ledger }) {
-  needFunctions(getListing, walletFor, assertPayeeAllowed, readers?.operation, readers?.operationByKey, readers?.history, readers?.token, ledger?.checkPurchase);
+export function createBuyerAdapter({ accountId, service, readers, getListing, walletFor, guard, lane, reconciliation, journal, page, terminal, guards, verifier, mode, clock, assertPayeeAllowed, ledger, anchorPermit, savedPurchases, binding }) {
+  needFunctions(getListing, walletFor, assertPayeeAllowed, readers?.operation, readers?.operationByKey, readers?.history, readers?.token, ledger?.checkPurchase,
+    anchorPermit?.withStep, savedPurchases?.savePurchase, savedPurchases?.getPurchase, savedPurchases?.saveCharge, savedPurchases?.getCharge);
+  demand(isObject(binding), 'buyer_operation_refused');
   const gates = createPurchaseGates({ service, journal, assertPayeeAllowed });
   const mapPurchaseView = createPurchaseViewMapper({ readers, guard, guards, clock, handoffTtlMs: PURCHASE_HANDOFF_TTL_MS, outcomeOf });
   const pages = { page, terminal, guards, clock, showDecisionPage: showDecisionPage.bind({ page, terminal, guards, clock }) };
+  const runStepFrame = createStepFrame({ readers, walletFor, guard, lane, reconciliation, journal, clock, gates });
+  const start = createStart({ accountId, service, readers, guard, guards, lane, journal, binding, anchorPermit, savedPurchases, pages, mapPurchaseView, runStepFrame });
 
   /** Throw unless the Listing, read and checked now, is the requested one and for sale. */
   async function requirePurchasable(request) {
@@ -243,15 +592,17 @@ export function createBuyerAdapter({ accountId, service, readers, getListing, wa
         return (['cancelled', 'expired'].includes(operation.status) ? unansweredView(operation, 'approval_not_given', 'explicit-new') : null) ?? mapPurchaseView(operation);
       }
       let answer;
-      try { answer = await askFirst(operation, request); } catch (error) {
+      try {
+        answer = await askFirst(operation, request);
+        if (answer === 'approved') return await start(readers.operation(id));
+      } catch (error) {
         const ended = error instanceof DeadlineRefused ? await endPurchase(id, error.code) : null;
         if (ended && error.code === 'approval_expired') return ended;
         // Once something may have left, the answer is a view and never a refusal.
         if (earlierAttemptsOf(historyOf(readers, id)?.filter(({ type }) => type !== 'cancelled')).possibleDispatch) return mapPurchaseView(readers.operation(id), { clientResult: error });
         throw beforeSigning(error);
       }
-      if (answer !== 'approved') return endPurchase(id, answer === 'declined' ? 'approval_declined' : 'approval_expired');
-      return refuse('start_stage_unbuilt');
+      return endPurchase(id, answer === 'declined' ? 'approval_declined' : 'approval_expired');
     },
     async resume() { refuse('resume_unbuilt'); },
     /** The saved purchase as it is. It reads no node, page or wallet, and it is never proof of a payment. */
@@ -279,5 +630,6 @@ export function unboundPurchasePorts() {
   const port = (names, answer = rejects) => Object.freeze(Object.fromEntries(names.map(name => [name, answer])));
   return { accountId: null, service: port(PURCHASE_SERVICE_MEMBERS), protocol: port(['supportsMode']), readers: port(['operation', 'operationByKey', 'history', 'token'], refuses),
     walletFor: rejects, guard: port(['beginStep', 'reapproval']), lane: port(['coverage', 'registerStep']), reconciliation: port(['requireReconciled']),
-    journal: port(['withLock', 'read', 'isLive']), verifier: port(['verify']), assertPayeeAllowed: refuses, ledger: port(['checkPurchase'], refuses) };
+    journal: port(['withLock', 'read', 'isLive']), verifier: port(['verify']), assertPayeeAllowed: refuses, ledger: port(['checkPurchase'], refuses),
+    anchorPermit: port(['withStep']), savedPurchases: port(['savePurchase', 'getPurchase', 'saveCharge', 'getCharge']), binding: Object.freeze({}) };
 }

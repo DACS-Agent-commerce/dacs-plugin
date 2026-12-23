@@ -17,7 +17,7 @@ const saidIn = ({ value, code, message }) => value ? said(value) : { code, messa
 /** Start a purchase up to the end of this build, and return what was saved. */
 async function start(world, options, request = {}) {
   const b = openBuyer(world, options), { code } = await settle(b.buyer.buy({ ...b.request, ...request }));
-  assert.equal(code, 'start_stage_unbuilt');
+  assert.equal(code, 'start_reached');
   return { b, operation: newest(world) };
 }
 const mapperOf = (world, { inputs }, more = {}) => createPurchaseViewMapper({ readers: world.readers, guard: inputs.guard, guards: inputs.guards, clock: inputs.clock, handoffTtlMs: 86_400_000, outcomeOf, ...more });
@@ -107,7 +107,7 @@ const roles = {
       const b = openBuyer(world), { code, touched } = await touchedBy(b, () => b.buyer.buy(b.request));
       rows[name] = { code, touched, effects: b.effects() };
     }
-    if (rows.once.code !== 'start_stage_unbuilt') return rows;
+    if (rows.once.code !== 'start_reached') return rows;
     // A purchase of another request under the same key: refused at once, with nothing read or asked.
     const { request } = savePurchase(world, newest(world), OTHER, { asked: { version: 7 } }), b = openBuyer(world);
     rows.different = await touchedBy(b, () => b.buyer.buy(request));
@@ -170,7 +170,7 @@ const roles = {
     const rows = [];
     for (const accountId of ['another-account', undefined]) {
       const b = openBuyer(world, { ports: { accountId } }), { code, touched } = await touchedBy(b, () => b.buyer.buy(b.request));
-      rows.push({ isRefused: typeof code === 'string' && code !== 'start_stage_unbuilt', operations: touched.operations ?? 0, cards: touched.cards ?? 0, effects: b.effects() });
+      rows.push({ isRefused: typeof code === 'string' && code !== 'start_reached', operations: touched.operations ?? 0, cards: touched.cards ?? 0, effects: b.effects() });
     }
     const { operation } = await start(world);
     return { rows, isOwn: operation.accountId === world.accountId };

@@ -43,7 +43,7 @@ test('public wallet and engine load without the excluded protocol module', async
   for (const refuse of [wallet.requireFundedPurchase, seam.requireFundedPurchase, seam.requireFundedPurchaseGate])
     assert.throws(refuse, {code: wallet.FUNDED_HOLD, message: 'funded_purchase_unavailable'});
   assert.deepEqual(Object.keys(wallet), ['FUNDED_HOLD', 'captureIntent', 'createKeystoreWalletActions', 'requireFundedPurchase', 'requirePurchaseRuntime', 'transportFor']);
-  assert.deepEqual(Object.keys(adapter), ['createBuyerAdapter', 'createPurchaseTools', 'createPurchaseViewMapper', 'createStepFrame', 'showDecisionPage', 'unboundPurchasePorts']);
+  assert.deepEqual(Object.keys(adapter), ['createAnchorPermitPort', 'createBuyerAdapter', 'createPurchaseTools', 'createPurchaseViewMapper', 'createStepFrame', 'showDecisionPage', 'unboundPurchasePorts']);
   const {buyer} = heldBuyer();
   assert.deepEqual(Object.keys(buyer).sort(), ['buy', 'diagnostics', 'resume', 'status']);
   for (const fn of [...Object.values(buyer), ...Object.values(adapter), wallet.captureIntent, wallet.transportFor]) assert.equal(typeof fn, 'function');
@@ -74,7 +74,7 @@ test('The buyer never supplies a missing wallet or seller', async () => {
 });
 
 test('the replaced purchase engine cannot be loaded or packed', async () => {
-  for (const removed of ['../../src/engine.mjs', '../../src/adapters.mjs']) await assert.rejects(import(removed), {code: 'ERR_MODULE_NOT_FOUND'});
+  for (const removed of ['../../src/engine.mjs', '../../src/adapters.mjs', '../../src/offline-start.mjs']) await assert.rejects(import(removed), {code: 'ERR_MODULE_NOT_FOUND'});
   const names = /\b(?:engine|adapters)\.mjs\b|\b(?:createBuyer|createMemoryStore|createVerifiedReader|fixtureVerifiedListing|captureOffer|SIMULATED_BUYER_CLAIM|KEYSTORE_MODE|sessionKeys|generateKeyPairSync)\b|\b(?:import|export)\s*(?:\{[^};]*\bTERMINAL\b|(?:const|let|var)\s+TERMINAL\b)|\{[^};]*\bTERMINAL\b[^};]*\}\s*=\s*await\s+import\b/;
   for (const sample of ['export const KEYSTORE_MODE = "x";', 'export const TERMINAL = [];', "import {TERMINAL} from './x.mjs';", "const {TERMINAL} = await import('./x.mjs');", "import './adapters.mjs';"]) assert.match(sample, names, sample);
   const other = new URL('../../../src/', import.meta.url), files = [...shipped.map(source), ...readdirSync(other, {recursive: true}).filter(name => /\.[mc]?[jt]s$/.test(name)).map(name => new URL(name, other))];

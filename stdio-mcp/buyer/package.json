@@ -49,7 +49,6 @@
     "src/listing-evidence.mjs",
     "src/listing-terms.mjs",
     "src/listing.mjs",
-    "src/offline-start.mjs",
     "src/outcomes.mjs",
     "src/page.mjs",
     "src/payee.mjs",

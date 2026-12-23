@@ -144,9 +144,9 @@ test('each approval needs a finished terminal write and a local decision before 
     // A stop before the call, while the page is open and right after the yes. Afterwards every new buy is refused before the Listing is read.
     assert.deepEqual(rows[fault + ' before'], { code: 'writes_stopped', isError: true, cards: 0, replies: [], ended: 0, next: 'writes_stopped', effects: 0 });
     assert.deepEqual(rows[fault + ' open'], { code: 'buyer_operation_refused', isError: true, cards: 1, replies: [null], ended: 0, next: 'writes_stopped', effects: 0 });
-    assert.deepEqual(rows[fault + ' approved'], { code: 'start_stage_unbuilt', isError: true, cards: 1, replies: [200], ended: 0, next: 'writes_stopped', effects: 0 });
+    assert.deepEqual(rows[fault + ' approved'], { code: 'start_reached', isError: true, cards: 1, replies: [200], ended: 0, next: 'writes_stopped', effects: 0 });
   }
-  for (const moment of ['before', 'open', 'approved']) assert.deepEqual(rows['none ' + moment], { code: 'start_stage_unbuilt', isError: true, cards: 1, replies: [200], ended: 0, next: 'start_stage_unbuilt', effects: 0 });
+  for (const moment of ['before', 'open', 'approved']) assert.deepEqual(rows['none ' + moment], { code: 'start_reached', isError: true, cards: 1, replies: [200], ended: 0, next: 'start_reached', effects: 0 });
   assert.deepEqual([expired.answer.outcome.code, expired.events, approved.answer, approved.events], ['approval_expired', PAGE, SEAM, PAGE]);
   for (const row of [expired, approved]) dead(row);
 });
@@ -176,7 +176,7 @@ test('a client that disconnects ends its open approval and nothing is approved',
   assert.deepEqual(await runRole(t, 'leaves', { when: 'answered' }), { ...LEFT, seen: [200, 200] });
   // A stop alone ends it too, and with neither the yes counts.
   assert.deepEqual(await runRole(t, 'leaves', { when: 'stop' }), { ...LEFT, seen: [200, 404] });
-  assert.deepEqual(await runRole(t, 'leaves'), { ...LEFT, code: 'start_stage_unbuilt', seen: [200, 200] });
+  assert.deepEqual(await runRole(t, 'leaves'), { ...LEFT, code: 'start_reached', seen: [200, 200] });
 
   const { stopWithClient, watchClientClose } = await import('../../src/server.mjs');
   for (const members of [['prepare'], ['prepare', 'prepareReapproval']]) {
