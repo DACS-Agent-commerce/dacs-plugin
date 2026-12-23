@@ -12,7 +12,7 @@ import {PURCHASE, STAGES, binding, ceiling, code, decision, dem, executed, failC
   purchase, reserve, run, settle, world} from './settlement-fixture.mjs';
 
 const OTHER = purchase('other');
-const OP = 'operator-alice';
+const OP = 'operator-1';
 const AT = '2026-12-23T12:00:00.000Z';
 const AT2 = '2026-12-23T12:05:00.000Z';
 const BUYER_DIR = fileURLToPath(new URL('../..', import.meta.url));
@@ -347,7 +347,7 @@ test('replaying an unmatched settlement checks four-field verified evidence, han
     await assert.rejects(resolve(w, {...req, proof: replayProof(PURCHASE, 'anchor', sid, retained, outcome, {operatorId: 'other'})}), mismatch);
     assert.deepEqual(w.bytes(), beforeBad);
 
-    // Ordinary same-ID settleStage with verified evidence refuses purchase_budget_reconciliation_required, both files unchanged (Must-fix 1b).
+    // Ordinary same-ID settleStage with verified evidence refuses purchase_budget_reconciliation_required, both files unchanged.
     await assert.rejects(settle(w, 'anchor', outcome, {settlementId: sid}), withheld);
     assert.deepEqual(w.bytes(), beforeBad);
 
@@ -365,7 +365,7 @@ test('replaying an unmatched settlement checks four-field verified evidence, han
     assert.equal(w.spent(), 61n * dem); // OTHER (39) + PURCHASE anchor (3) + PURCHASE payment (19)
   }
 
-  // 3. Reopen after Crash cut 2 and await reconcileAtOpen (Must-fix 1a): revision moves by 1, intent and audit both done.
+  // 3. Reopen after Crash cut 2 and await reconcileAtOpen: revision moves by 1, intent and audit both done.
   {
     const w = await world(t);
     await reserve(w, PURCHASE);
@@ -562,7 +562,7 @@ test('replaying an unmatched settlement checks four-field verified evidence, han
     assert.deepEqual([rec.matched, rec.unmatched.map(u => u.purchaseId)], [[], [PURCHASE]]);
   }
 
-  // 8. Duplicate pending audit rows (Must-fix 2): every authority method refuses, reconcileAtOpen lists unmatched and writes nothing.
+  // 8. Duplicate pending audit rows: every authority method refuses, reconcileAtOpen lists unmatched and writes nothing.
   {
     const w = await world(t);
     await reserve(w, PURCHASE, ['anchor']);
