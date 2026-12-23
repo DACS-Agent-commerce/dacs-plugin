@@ -22,7 +22,7 @@ const TRANSACTION = ['type', 'from', 'to', 'amount', 'data', 'nonce', 'timestamp
 const DEBIT = ['sellerAmountDem', 'sdkGasDem', 'networkFeeDem', 'rpcFeeDem', 'additionalFeeDem', 'totalDem', 'totalOs', 'note'];
 const DETAILS = ['action', 'debit', 'network', 'networkBinding', 'evidence', 'sending', 'nonce', 'nonceSource', 'observedNonce', 'feeCeilingOs', 'referenceBlock'];
 /** What the wallet's preview of each write looks like, member by member. */
-const WRITES = {
+export const WRITES = {
   'anchor-create': {
     approval: 1, action: 'immutable DACS storage anchor CREATE', nonceSource: 'anchor-plan-plus-chain',
     transaction: [...TRANSACTION, 'network', 'chainIdentity'], debit: [...DEBIT, 'storageFeeDem'],
@@ -36,7 +36,7 @@ const WRITES = {
 };
 if (MAX_CREATE_DATA_BYTES !== DACS_STORAGE_MAX_BYTES) throw new Error('the approval records and the storage checks bound CREATE data differently');
 
-const hasExactly = (value, names) => Object.keys(value).length === names.length && names.every(name => Object.hasOwn(value, name));
+export const hasExactly = (value, names) => Object.keys(value).length === names.length && names.every(name => Object.hasOwn(value, name));
 const isCount = value => Number.isSafeInteger(value) && value >= 0;
 /** A DEM amount as the wallet writes it, in OS. Any other text throws. */
 function osOfDem(text) {
