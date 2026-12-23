@@ -319,6 +319,7 @@ test('a repeat after the first process stopped between creating the purchase and
   const { fixture, run } = await open(t), stopped = await fixture.runInAdmittedChild({ scenario, job: { role: 'stoppedBeforePage' } });
   assert.deepEqual([stopped.type, stopped.code], ['exited', 9], stopped.log);
   const { purchaseId, ...rest } = await run('repeat');
+  assert.match(purchaseId, /^pur_/);
   assert.deepEqual(rest, { status: 'agreement_pending', ...IN_PROGRESS, isSaved: true, touched: { byKey: 1 }, effects: 0, last: 'protocol_seller_session_begin_requested', operations: 1 });
 });
 
