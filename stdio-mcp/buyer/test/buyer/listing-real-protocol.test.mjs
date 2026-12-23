@@ -49,6 +49,8 @@ const allowed = {
   // It runs alone in a process that install-archive.test.mjs starts.
   'test/helpers/seller-held-entry.mjs': {replaces: "one function of the client's seller connector, and one text of its protocol code when the caller names a cut",
     names: ['* holds the replaced text once', 'dacs/*'], preloads: []},
+  'test/helpers/scenario-fixture.mjs': {replaces: 'nothing itself: it starts children with the activation hook and the client hold hook',
+    names: [], preloads: ['./activation-hook.mjs', './client-hold-hook.mjs']},
   // A person runs it. No test run starts it.
   'test/live/testnet-purchase.mjs': {replaces: 'nothing itself: it starts the plugin with the activation hook',
     names: [], preloads: ['../helpers/activation-hook.mjs']},
