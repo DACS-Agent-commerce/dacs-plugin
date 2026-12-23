@@ -415,3 +415,38 @@ test('a Start that sent nothing does not block the buyer after a restart', async
   assert.equal(await cut.w.run({purchaseId: cut.id}), undefined);
   assert.deepEqual([cut.w.gate(cut.id), cut.w.gate(other)], ['open', 'open']);
 });
+
+test('a store whose journal names an earlier version keeps its charge and files unchanged', async t => {
+  const {w, id} = await unsent(t, {bindAnchor: true}), storeFile = `${w.keystoreRealPath}.purchases.sqlite`;
+  const v3 = readFileSync(w.journalFile, 'utf8'), anchorKey = JSON.stringify([id, 'anchor']);
+  const files = () => [w.ledgerFile, w.journalFile, storeFile].map(path => readFileSync(path));
+  const anchorRecord = () => JSON.parse(readFileSync(w.ledgerFile, 'utf8')).keyedReservations.find(row => row.key === anchorKey);
+  const anchorCharge = () => Object.values(anchorRecord().remaining).reduce((sum, part) => sum + BigInt(part), 0n);
+  assert.equal(w.readers.operation(id).state.protocol.walletAnchorClaimed, undefined);
+  await inScope(w, id, 'anchor', async ({readChecked}) => { assert.deepEqual(await readChecked(), []); });
+  assert.deepEqual([anchorCharge(), anchorRecord().released, w.spent()], [full.anchor, false, full.anchor + full.payment]);
+  w.close();
+
+  const earlier = {code: 'purchase_journal_unreadable', earlierVersion: true};
+  for (const version of [2, 1]) {
+    writeFileSync(w.journalFile, JSON.stringify({...JSON.parse(v3), version}));
+    const before = files();
+    const refused = await (async () => { await w.start(`old-${version}`); await w.run(); })().then(() => null, error => error);
+    // Checked before the refusal so a journal that accepts an earlier version fails here, where the charge is freed.
+    assert.deepEqual([anchorCharge(), anchorRecord().released, w.spent(), files()], [full.anchor, false, full.anchor + full.payment, before],
+      `version ${version}: nothing is freed and ledger, journal and purchase store are unchanged`);
+    assert.deepEqual({code: refused?.code, earlierVersion: refused?.earlierVersion}, earlier, `version ${version}`);
+    assert.equal(w.gate(), 'run-incomplete', `version ${version}`);
+    await assert.rejects(w.open(), earlier, `version ${version}`);
+    await assert.rejects(w.buy('next'), `version ${version}`);
+    assert.deepEqual([anchorCharge(), anchorRecord().released, w.spent(), files()], [full.anchor, false, full.anchor + full.payment, before], `version ${version}`);
+  }
+
+  // Restoring version 3 alone lets the startup check run and release the unclaimed order record.
+  writeFileSync(w.journalFile, v3);
+  await w.start('v3');
+  await w.run();
+  assert.deepEqual([w.gate(), w.gate(id), w.charged(id, 'anchor'), w.record(id, 'anchor').settlements.length, w.charged(id, 'payment'), w.spent()],
+    ['open', 'open', 0n, 1, full.payment, full.payment]);
+  assert.equal(w.gate(await w.buy('next')), 'open');
+});
