@@ -1580,7 +1580,12 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
         && c.custom_charges == null && nativeEditsMatch(c.gcr_edits, plan, address, postFork)
         && feesMatch(c.transaction_fee, debit, postFork) && c.transaction_fee.rpc_address === null;
     };
-    const prepare = async () => { if (pin) await bind(); };
+    const prepare = async () => {
+      if (!pin) return;
+      await bind();
+      await recheckFees(demos, started, debit);
+      if (await nextNonce(demos, started, address) !== plan.nonce) throw new EmbeddedWalletError('stale_plan', 'the native nonce changed during approval; nothing was signed');
+    };
     const sign = async arm => {
       if (transport.devnetNative) {
         // Only a timestamped payload has a stable transfer digest. Otherwise the SDK stamps it.

@@ -576,8 +576,8 @@ test('the wallet refuses a changed binding, stale nonce or changed fee before as
     assert.equal(w.prompts.length, 1);
     assert.equal(w.events.includes('sign'), false, `${kind} ${change}`);
     assert.deepEqual(w.inputs, []);
-    // An Agreement's nonce and fee are read before its lane opens; the lease and a payment's reads come after.
-    assert.deepEqual(kindsIn(w), kind === 'create' && !rebound[change] ? [] : ['signing-started'], `${kind} ${change}`);
+    // The nonce and the fee are read before the lane opens; the lease, which holds the binding, comes after.
+    assert.deepEqual(kindsIn(w), rebound[change] ? ['signing-started'] : [], `${kind} ${change}`);
     w.restore();
   }
 });
