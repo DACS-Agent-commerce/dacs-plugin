@@ -7,7 +7,8 @@ import {buildUnsignedIdentityBundle, normalizeDemAmount, purchaseApprovalChallen
 import {sellerSessionDelegationSigningBytes} from '@kynesyslabs/dacs/wire';
 import {createPaidWrites, withinFeeCeiling} from './approval-paid-writes.mjs';
 import {
-  addBinding, addIntent, APPROVAL_KINDS, approvalBinding, closeSlots, keptRequest, MAX_SIGN_BYTES, readKeptRequest, replaceReapprovalRound, stageOf,
+  addBinding, addIntent, APPROVAL_KINDS, approvalBinding, closeSlots, keptRequest, MAX_SIGN_BYTES, operationIsOver,
+  readKeptRequest, replaceReapprovalRound, stageOf,
 } from './approval-records.mjs';
 
 const BAD_BINDING = 'approval_binding_invalid';
@@ -115,6 +116,7 @@ const CHECKS = {
  * `assertPayeeAllowed(payee)` applies the user's list. A refused method throws a coded error and grants nothing:
  * - recordApproval1/2(owner, binding) resolve {revision} once the approval is durable and read back. The feeCeilingOs of Approval 2
  *   is the limit the SDK gave this payment, at most the installed one. The payment is recorded only with exactly that limit.
+ *   Before the first approval of a purchase, a large journal moves its finished approvals to the archive.
  * - recordReapproval(owner, renewal) uses up the page selection first, then resolves {revision, round, payloadHash}.
  * - beginStep(owner, {purchaseId, operationId, deadlineAt, approval, stillCovers}) returns {end()}. One step is open at a time.
  *   deadlineAt is a calendar time in milliseconds.
@@ -129,14 +131,15 @@ const CHECKS = {
  * - requireOpenApproval({purchaseId, approval}) and reapproval(purchaseId) read under the last owner given to the guard.
  * - retained({purchaseId, approval, kind}) resolves the stored request, also after a restart. It never signs. For a paid write it is
  *   {operationId, content, originalRequest, writeState}.
- * - closeBinding(owner, {purchaseId, approval}) resolves the revision of the first close, also while stopped or closed.
+ * - closeBinding(owner, {purchaseId, approval}) resolves the revision of the first close, also while stopped or closed and after the
+ *   approval moved to the archive.
  * - lastRefusal(purchaseId) returns {code, at} or null. close() refuses every later use with wallet_closed.
  */
 export function createApprovalGuard(ports) {
   const {journal, lane, guards, admission, clock, monotonic, binding, currentLocal, readOperation, consumeApprovedSelection, assertPayeeAllowed} = ports;
   const functions = [journal?.withLock, journal?.isLive, journal?.liveView, journal?.approvalView, journal?.updateApprovals,
-    journal?.updateUnderOwner, journal?.read, lane?.coverage, lane?.egressAllowed, guards?.effectsStoppedReason, admission?.bind,
-    admission?.fences?.beforeSignature, clock?.now, monotonic, currentLocal, readOperation, consumeApprovedSelection, assertPayeeAllowed];
+    journal?.updateUnderOwner, journal?.read, journal?.archiveApprovals, journal?.archivedApproval, lane?.coverage, lane?.egressAllowed,
+    lane?.releasedStages, guards?.effectsStoppedReason, admission?.bind, admission?.fences?.beforeSignature, clock?.now, monotonic, currentLocal, readOperation, consumeApprovedSelection, assertPayeeAllowed];
   if (!functions.every(port => typeof port === 'function') || typeof binding?.localDigest !== 'string') throw new TypeError('approval guard port missing');
   const refusals = new Map();
   let closed = false, current = null, lastOwner;
@@ -248,9 +251,25 @@ export function createApprovalGuard(ports) {
   }
   const insertIntent = (owner, {purchaseId, slot, kept}) => commit(owner, section => addIntent(section, {purchaseId, slot, kept}));
 
+  /** Whether each purchase asked about has ended with nothing held. One ledger read serves them all, and no clear answer means no. */
+  function overChecker() {
+    let releasedStages;
+    return (purchaseId, claimed) => {
+      try {
+        releasedStages ??= lane.releasedStages();
+        const released = releasedStages(purchaseId);
+        return released !== null && claimed.every(stage => released.includes(stage)) && operationIsOver(readOperation(purchaseId));
+      } catch { return false; }
+    };
+  }
   async function recordApproval(owner, approval, input) {
     checkOpen();
     const approved = approvalBinding({approval, binding: input}), {purchaseId} = approved, terms = approved.agreement ?? approved;
+    if (approval === 1 && !stored(owner, purchaseId, 1).record) {
+      // A move of many purchases can take seconds, so every check of this approval comes after it.
+      await journal.archiveApprovals(owner, overChecker());
+      checkOpen();
+    }
     const {approved: first} = stored(owner, purchaseId, 1);
     // Approval 2 can never be changed, so a fee limit that is too high or another purchase would stay with it.
     demand(approval === 1 || (withinFeeCeiling(approved.feeCeilingOs) && first &&
@@ -398,6 +417,8 @@ export function createApprovalGuard(ports) {
   }
 
   async function closeBinding(owner, {purchaseId, approval}) {
+    const archived = stored(owner, purchaseId, 1).record ? null : journal.archivedApproval(owner, purchaseId)?.approvals[approval];
+    if (archived?.closed) return {revision: archived.closedRevision};
     const close = section => closeSlots(section, {purchaseId, approval, closedRevision: journal.liveView().revision + 1});
     const {revision, unchanged} = await commit(owner, close), {closedRevision} = stored(owner, purchaseId, approval).record;
     demand(unchanged || closedRevision === revision, CONFLICT);
