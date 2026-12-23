@@ -12,6 +12,8 @@ import { claimWrites, MINUTE, newest, openBuyer, openFrame, person, savePurchase
 const more = { newPurchase: true }, OTHER = 'another-report', ANCHOR = '1:anchor-create', PAYMENT = '2:payment';
 /** The parts of a view that say what happened. */
 const said = ({ purchaseId, status, outcome, next, message }) => ({ purchaseId, status, class: outcome.class, code: outcome.code, retry: outcome.retry, transportInvoked: outcome.transportInvoked, next, message });
+/** The view in an answer, or the refusal that came instead of one. */
+const saidIn = ({ value, code, message }) => value ? said(value) : { code, message };
 /** Start a purchase up to the end of this build, and return what was saved. */
 async function start(world, options, request = {}) {
   const b = openBuyer(world, options), { code } = await settle(b.buyer.buy({ ...b.request, ...request }));
@@ -25,7 +27,7 @@ const setStatus = ({ db }, id, status) => db.prepare('UPDATE operations SET stat
 async function blockedAnswers(world) {
   const { id } = world.readers.operation(world.db.prepare('SELECT id FROM operations ORDER BY rowid LIMIT 1').get().id), rows = [];
   for (const request of [more, { listingId: OTHER }, { listingId: OTHER, ...more }]) {
-    const b = openBuyer(world), { code, message, details, touched } = await touchedBy(b, () => b.buyer.buy({ ...b.request, ...request }));
+    const b = openBuyer(world), { code, message = null, details = null, touched } = await touchedBy(b, () => b.buyer.buy({ ...b.request, ...request }));
     assert.equal(b.effects(), 0);
     rows.push({ code, message, details, touched });
   }
@@ -86,8 +88,8 @@ const roles = {
     while (!b.visits.length) await new Promise(resolve => { setTimeout(resolve, 5); });
     const once = await touchedBy(b, () => b.buyer.buy(b.request)), twice = await touchedBy(b, () => Promise.all([b.buyer.buy(b.request), b.buyer.buy(b.request)]));
     held.resolve();
-    const { value } = await first;
-    return { once: { ...said(once.value), touched: once.touched }, isSame: twice.value.every(view => JSON.stringify(view) === JSON.stringify(once.value)), touched: twice.touched, first: said(value), operations: b.operations(), cards: b.cards.length, effects: b.effects() };
+    const answer = await first;
+    return { once: { ...saidIn(once), touched: once.touched }, isSame: !!twice.value?.every(view => JSON.stringify(view) === JSON.stringify(once.value)), touched: twice.touched, first: saidIn(answer), operations: b.operations(), cards: b.cards.length, effects: b.effects() };
   },
   /** One of two processes that start the same purchase at the same moment. */
   async race(world) {
@@ -104,6 +106,7 @@ const roles = {
       const b = openBuyer(world), { code, touched } = await touchedBy(b, () => b.buyer.buy(b.request));
       rows[name] = { code, touched, effects: b.effects() };
     }
+    if (rows.once.code !== 'start_stage_unbuilt') return rows;
     // A purchase of another request under the same key: refused at once, with nothing read or asked.
     const { request } = savePurchase(world, newest(world), OTHER, { asked: { version: 7 } }), b = openBuyer(world);
     rows.different = await touchedBy(b, () => b.buyer.buy(request));
@@ -115,16 +118,16 @@ const roles = {
     let n = 0;
     const winner = {};
     verifier.verify = async request => { const verdict = await verify(request); if (++n === 2) Object.assign(winner, savePurchase(world, first.operation, b.request.listingId)); return verdict; };
-    const { value, touched } = await touchedBy(b, () => b.buyer.buy(b.request));
-    return { ...said(value), isWinner: value.purchaseId === winner.id, touched };
+    const answer = await touchedBy(b, () => b.buyer.buy(b.request));
+    return { ...saidIn(answer), isWinner: answer.value?.purchaseId === winner.id, touched: answer.touched };
   },
   async stoppedBeforePage(world) {
     const b = openBuyer(world, { beforePage() { process.exit(9); } });
     await b.buyer.buy(b.request);
   },
   async repeat(world) {
-    const saved = newest(world), b = openBuyer(world), { value, code, message, touched } = await touchedBy(b, () => b.buyer.buy(b.request));
-    return { ...value ? said(value) : { code, message }, isSaved: value?.purchaseId === saved.id, touched, effects: b.effects(), last: world.readers.history(saved.id).at(-1).type, operations: b.operations() };
+    const saved = newest(world), b = openBuyer(world), answer = await touchedBy(b, () => b.buyer.buy(b.request));
+    return { ...saidIn(answer), isSaved: answer.value?.purchaseId === saved.id, touched: answer.touched, effects: b.effects(), last: world.readers.history(saved.id).at(-1).type, operations: b.operations() };
   },
 
   /** End the first approval in the way that `job.how` names. */
@@ -137,11 +140,11 @@ const roles = {
       // The client refuses the cancel, or the purchase is in a state that it does not cancel.
       noAccess: { answer: link => { chainState.isAccessClosed = true; return person.deny(link); } }, moved: { answer: link => { setStatus(world, newest(world).id, 'broadcast_reported'); return person.deny(link); } },
       settled: { answer: link => { setStatus(world, newest(world).id, 'payment_failed'); return person.deny(link); } },
-    }[how]), { value } = await settle(b.buyer.buy(b.request));
+    }[how]), first = await settle(b.buyer.buy(b.request));
     chainState.isAccessClosed = false;
     const { id, accountId } = newest(world), again = await touchedBy(b, () => b.buyer.buy(b.request));
-    assert.deepEqual([value.purchaseId, again.value.purchaseId], [id, id]);
-    return { first: said(value), again: said(again.value), touched: again.touched, last: world.readers.history(id).at(-1).type, isOwn: accountId === world.accountId, cards: b.cards.length, effects: b.effects() };
+    for (const { value } of [first, again]) if (value) assert.equal(value.purchaseId, id);
+    return { first: saidIn(first), again: saidIn(again), touched: again.touched, last: world.readers.history(id).at(-1).type, isOwn: accountId === world.accountId, cards: b.cards.length, effects: b.effects() };
   },
   /** Purchases that ended before a signature, and some that look like it. */
   async endedPurchases(world) {
@@ -184,10 +187,10 @@ const roles = {
       mismatch: { check: async request => { const verdict = await verify(request); verdict.listing.listingVersion = 9; return verdict; } }, unsold: { listing: () => ({ verified: true, purchasable: false, purchaseReason: 'private words' }) } })) {
       verifier.verify = check ?? verify;
       const b = openBuyer(world, listing && { listing }), tools = createPurchaseTools(b.buyer), again = await touchedBy(b, () => tools.buy(b.request));
-      assert.deepEqual([again.value.isError, again.value.result.purchaseId, again.value.result.outcome.code, again.touched], [false, id, 'purchase_in_progress', { byKey: 1 }], name);
       const controls = [];
       for (const request of [{ new_purchase: true }, { listingId: OTHER }]) { const { value, touched } = await touchedBy(b, () => tools.buy({ ...b.request, ...request })); controls.push({ code: value.result.code, isError: value.isError, touched }); }
-      rows.push({ name, controls });
+      const { isError, result } = again.value;
+      rows.push({ name, again: { isError, isSame: result.purchaseId === id, code: result.code ?? result.outcome.code, touched: again.touched }, controls });
       assert.equal(b.effects(), 0);
     }
     verifier.verify = verify;

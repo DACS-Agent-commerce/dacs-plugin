@@ -58,7 +58,7 @@ const roles = {
     for (const [name, saved] of [['elapsed', new Date(world.fixture.clock.now()).toISOString()], ['past', new Date(world.fixture.clock.now() - 1).toISOString()], ['word', 'soon'], ['empty', ''], ['beyond', '+275760-09-13T00:00:00.001Z']]) {
       const readers = afterPrepare(world, id => world.db.prepare('UPDATE operations SET expires_at = ? WHERE id = ?').run(saved, id)), c = openBuyer(world, { ports: { readers } }), before = c.touched();
       const { code, value } = await settle(c.buyer.buy({ ...b.request, ...more })), { id, status } = newest(world), view = await c.buyer.status(id);
-      rows.push({ name, code: code ?? value.outcome.code, events: c.events, effects: c.effects(), prompts: c.touched().prompts - before.prompts, status, isReadable: view.purchaseId === id });
+      rows.push({ name, code: code ?? value?.outcome.code ?? null, events: c.events, effects: c.effects(), prompts: c.touched().prompts - before.prompts, status, isReadable: view.purchaseId === id });
     }
     return rows;
   },
@@ -71,7 +71,7 @@ const roles = {
       assert.equal(b.events.filter(event => event === 'cancel').length, b.events.includes('prepared') ? 1 : 0, name);
       assert.equal(b.events.filter(event => event === 'close').length, 1, name);
       for (const link of b.links) assert.notEqual(await statusOf(link), 200, name);
-      rows[name] = { code: code ?? value.outcome.code, retry: value?.outcome.retry ?? null, ended: b.touched().ended - before, status: newest(world).status };
+      rows[name] = { code: code ?? value?.outcome.code ?? null, retry: value?.outcome.retry ?? null, ended: b.touched().ended - before, status: newest(world).status };
     };
     const wrapDecision = decision => ({ wrapHandle: handle => ({ ...handle, decision: decision(handle) }), answer: person.leave });
     await run('approved', {});
@@ -128,7 +128,7 @@ const roles = {
       const c = openBuyer(world, options), { code, value } = await settle(boundTo(c)({ card, expiresAt: clock.now() + at }));
       await Promise.allSettled(c.visits);
       for (const link of c.links) assert.notEqual(await statusOf(link), 200, name);
-      rows[name] = { code: code ?? value, events: c.events };
+      rows[name] = { code: code ?? value ?? null, events: c.events };
     }
     assert.equal(b.touched().ended, ended, 'a page failure ended a purchase');
     // The same page refusals inside a purchase end no purchase either.

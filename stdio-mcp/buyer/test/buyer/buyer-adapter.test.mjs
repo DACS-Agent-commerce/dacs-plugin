@@ -225,7 +225,7 @@ test('a write left by another process after the approval stops the next step', a
   assert.equal(claimed, other);
   const effect = ['preflight', 'rollover', 'record', 'coverage', 'register', 'guard', 'wallet', 'work', 'close', 'end', 'release'], bare = effect.filter(name => !['coverage', 'register', 'release'].includes(name));
   for (const [kind, names] of [['start', effect], ['pay', effect], ['renewal', bare]]) {
-    assert.deepEqual(own[kind], { value: 'worked', calls: names }, `its own write stopped the ${kind}`);
+    assert.deepEqual(own[kind], { code: null, value: 'worked', calls: names }, `its own write stopped the ${kind}`);
     const paying = kind !== 'start';
     assert.deepEqual(blocked[kind], { code: 'purchase_wallet_blocked', message: walletBlockedText(other, 'anchor', paying), details: { blockingPurchaseId: other, stage: 'anchor', paying }, calls: [] }, kind);
   }
@@ -347,6 +347,7 @@ test('a repeat of an existing purchase returns it even after its Listing is with
   assert.deepEqual([first.result, first.isError, first.touched], [{ code: 'start_stage_unbuilt' }, true, { byKey: 1, ...CREATED, ended: 0 }]);
   const codes = { withdrawn: 'listing_not_found', unread: 'directory_origin_required', held: 'profile_not_admitted', mismatch: 'listing_mismatch', unsold: 'listing_not_transactable' };
   assert.deepEqual(rows.map(({ name }) => name), Object.keys(codes));
+  for (const { name, again } of rows) assert.deepEqual(again, { isError: false, isSame: true, code: 'purchase_in_progress', touched: { byKey: 1 } }, name);
   for (const { name, controls } of rows) for (const { code, isError, touched } of controls) {
     assert.equal(isError, true);
     // The check of the Listing answers only for the one that the fixture has, so another one fails there with an unknown error.

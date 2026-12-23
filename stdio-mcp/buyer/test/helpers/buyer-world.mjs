@@ -19,8 +19,8 @@ export const DEM = 1_000_000_000n, MINUTE = 60_000;
 export const MANY = Object.freeze({ maxUnpaidPerAccount: 50, maxUnpaidPerWallet: 50, maxStartsPerHour: 50 });
 export const requestOf = ({ job: { listingId, version, seller } }) => ({ listingId, version, seller });
 export const defaultKey = ({ listingId, version, seller }) => 'stdio-first:' + createHash('sha256').update(JSON.stringify([listingId, version, seller])).digest('hex');
-/** What a call answered, as plain data: `{value}` or `{code, message, details?}`. */
-export const settle = promise => Promise.resolve(promise).then(value => ({ value }), ({ code = null, message, details }) => ({ code, message, ...details && { details } }));
+/** What a call answered, as plain data: `{code: null, value}` or `{code, message, details?}`. */
+export const settle = promise => Promise.resolve(promise).then(value => ({ code: null, value }), ({ code = null, message, details }) => ({ code, message, ...details && { details } }));
 /** The text of a page as a person reads it. */
 export const textOf = html => html.replace(/<[^>]*>/g, '\n').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, '&');
 /** Wait for a file that another process of the same scenario writes. */
@@ -70,6 +70,9 @@ export function openBuyer(world, { answer = person.approve, terminalFault, wrapH
   const { service, protocol, readers, accountId, job: { storeDir }, fixture: { clock, counts, journal, options } } = world;
   const seen = { listing: 0, byKey: 0, wallet: 0, step: 0, lane: 0 }, events = [], links = [], cards = [], visits = [];
   const never = name => () => { seen[name]++; throw Object.assign(Error(name), { code: 'unexpected_fixture_effect' }); };
+  // The person opens a link once it is printed and its page is active.
+  let isActive = false;
+  const openLink = () => { if (isActive && links.length > visits.length) { isActive = false; visits.push(answer(links.at(-1), visits.length + 1)); } };
   const real = createPageApproval({ now: pageNow ?? (() => clock.now()) });
   const page = { async prepare(input) {
     events.push('prepare');
@@ -81,7 +84,8 @@ export function openBuyer(world, { answer = person.approve, terminalFault, wrapH
       activate() {
         events.push('activate');
         handle.activate();
-        visits.push(answer(links.at(-1), visits.length + 1));
+        isActive = true;
+        openLink();
       } }, handle);
   } };
   const terminal = createApprovalTerminal({
@@ -89,6 +93,7 @@ export function openBuyer(world, { answer = person.approve, terminalFault, wrapH
     writeSync(fd, link) {
       events.push('write');
       links.push(link);
+      openLink();
       if (terminalFault === 'throw') throw Error('the terminal is gone');
       return Buffer.byteLength(link) - (terminalFault === 'short' ? 1 : 0);
     },
