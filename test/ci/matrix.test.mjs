@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import { isDeepStrictEqual } from 'node:util';
 import { isReleaseReadyKnownFindings, readKnownFindings } from '../../scripts/ci/import-check-known.mjs';
 import { candidateArchiveName, MAX_ARCHIVE_BYTES } from '../../scripts/ci/sdk-input.mjs';
-import { MATRIX } from '../../scripts/ci/test-all.mjs';
+import { MATRIX, ROW_DEADLINES_MS } from '../../scripts/ci/test-all.mjs';
 import { fixture as installedClient } from '../../stdio-mcp/test/thin-plugin-fixture.mjs';
 import { createFetchPlan, makeBuyerArchiveBundle } from '../lib/buyer-fetch-double.mjs';
 import { REPO_ROOT, makeTempDir } from '../lib/gate-fixtures.mjs';
@@ -247,6 +247,36 @@ export function matrixProblems(text, texts, roots, { importDelivered = IMPORT_RO
   return problems;
 }
 
+/** Every way the per-row deadlines in `scripts/ci/test-all.mjs` fall below their Actions job limits in `.github/workflows`. */
+function deadlineProblems(text, texts, deadlines = ROW_DEADLINES_MS) {
+  const rows = matrixRows(text);
+  const problems = [];
+  for (const row of rows) {
+    const [file, job] = spans(row.job);
+    const workflow = texts[file];
+    const jobText = job === undefined ? workflow : jobsOf(workflow ?? 'jobs:\n')[job];
+    if (jobText === undefined) {
+      problems.push(`${row.suite}: no workflow job ${row.job}`);
+      continue;
+    }
+    const timeout = /^\s+timeout-minutes:\s*(\d+)\s*$/m.exec(jobText);
+    if (!timeout) {
+      problems.push(`${row.suite}: job ${row.job} has no timeout-minutes`);
+      continue;
+    }
+    const minMs = Number(timeout[1]) * 60_000;
+    const configured = deadlines[row.suite];
+    if (!Number.isFinite(configured) || configured < minMs) {
+      problems.push(`${row.suite}: deadline ${configured} ms is below job limit ${minMs} ms`);
+    }
+  }
+  const suites = new Set(rows.map(({ suite }) => suite));
+  for (const suite of Object.keys(deadlines)) {
+    if (!suites.has(suite)) problems.push(`${suite}: unknown row deadline`);
+  }
+  return problems;
+}
+
 /** `text` with `from` replaced by `to` on the one line that holds `marker`. */
 const editLine = (text, marker, from, to) => text.split('\n').map((line) => (line.includes(marker) ? line.replace(from, to) : line)).join('\n');
 
@@ -309,6 +339,28 @@ test('intermediate stage: the README\'s delivered rows equal the commands, prepa
   await t.test('a buyer root dropped from the buyer preparation fails', () => {
     assert.notDeepEqual(matrixProblems(text, texts, roots.map((root) => (root.path === 'stdio-mcp' ? { ...root, prepare: ['stdio'] } : root))), []);
   });
+});
+
+test('every row deadline in test-all.mjs is at least its Actions job timeout-minutes (http-mcp >= 180 min) and lowering any row fails', async () => {
+  const [text, texts] = [readme(), workflowTexts()];
+  assert.deepEqual(deadlineProblems(text, texts, ROW_DEADLINES_MS), []);
+  assert.ok(ROW_DEADLINES_MS['http-mcp, browser files included'] >= 180 * 60_000);
+  for (const row of matrixRows(text)) {
+    const [file, job] = spans(row.job);
+    const jobText = job === undefined ? texts[file] : jobsOf(texts[file])[job];
+    const limitMs = Number(/^\s+timeout-minutes:\s*(\d+)\s*$/m.exec(jobText)[1]) * 60_000;
+    const shorter = { ...ROW_DEADLINES_MS, [row.suite]: limitMs - 1 };
+    assert.ok(deadlineProblems(text, texts, shorter).some((problem) => problem.startsWith(`${row.suite}: `)), `${row.suite}: shorter deadline must fail`);
+    const { [row.suite]: _dropped, ...missing } = ROW_DEADLINES_MS;
+    assert.ok(deadlineProblems(text, texts, missing).some((problem) => problem.startsWith(`${row.suite}: `)), `${row.suite}: missing deadline must fail`);
+  }
+  // Runtime check: runDeliveredRow actually enforces ROW_DEADLINES_MS for the row it runs
+  const dir = makeImportProject({ delivered: false });
+  replaceOnce(dir, RUNNER, "'Root gate, lib and CI tests': 20 * MINUTE_MS,", "'Root gate, lib and CI tests': 500,");
+  replaceOnce(dir, RUNNER, 'deadlineMs = CHILD_DEADLINE_MS, graceMs = KILL_GRACE_MS', 'deadlineMs = CHILD_DEADLINE_MS, graceMs = 150');
+  const timed = await runTestAll(dir, { HANG_AT: 'root' });
+  assert.equal(timed.status, 1, timed.stdout);
+  assert.ok(resultsOf(timed.stdout).includes('Root gate, lib and CI tests: fail (timeout)'), timed.stdout);
 });
 
 test('with the import-check and buyer workflows present each pending row keeps its own later owner; a missing or swapped owner, or a delivered mark without its runner, fails', async (t) => {

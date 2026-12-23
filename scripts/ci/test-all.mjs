@@ -34,6 +34,24 @@ const GIT_DEADLINE_MS = 30_000;
 const VERIFY_DEADLINE_MS = 60_000;
 const STEP_DEADLINE_MS = 300_000;
 const CHILD_DEADLINE_MS = 600_000;
+const MINUTE_MS = 60_000;
+
+/** Per-row command deadline in ms, never shorter than the timeout-minutes limit of the row's Actions job. */
+export const ROW_DEADLINES_MS = Object.freeze({
+  'Root gate, lib and CI tests': 20 * MINUTE_MS,
+  'http-mcp, browser files included': 180 * MINUTE_MS,
+  'stdio typecheck and unit tests': 20 * MINUTE_MS,
+  'Checker regression suite': 40 * MINUTE_MS,
+  'W-6 import check, both plugins': 40 * MINUTE_MS,
+  'Buyer execution suite': 25 * MINUTE_MS,
+  'Buyer runtime refusal on the floor': 25 * MINUTE_MS,
+});
+
+function rowDeadlineMs(suite) {
+  const limit = ROW_DEADLINES_MS[suite];
+  if (!Number.isFinite(limit) || limit <= 0) throw new Error(`missing deadline for ${suite}`);
+  return limit;
+}
 
 /**
  * The rows of the command matrix in README.md, in its order. A delivered row names the directory it runs in, the SDK input
@@ -250,15 +268,16 @@ function browserCause() {
  * Runs one delivered row: the suite must be present, its browser (if it needs one) and its SDK input available before any of its
  * commands runs. A row whose commands all pass is a pass only when this run is on every runtime of the row's job.
  */
-async function runDeliveredRow({ directory, prepare, commands, runtimes, needsBrowser = false }) {
+async function runDeliveredRow({ suite, directory, prepare, commands, runtimes, needsBrowser = false }) {
   const cwd = path.join(REPO_ROOT, directory);
   if (!existsSync(path.join(cwd, 'package.json'))) return outcome('unverifiable', 'suite-absent');
   const missingBrowser = needsBrowser ? browserCause() : null;
   if (missingBrowser) return outcome('unverifiable', missingBrowser);
   const refused = sdkInputStop(await runInGroup(process.execPath, [SDK_INPUT, '--prepare', prepare], cwd));
   if (refused) return refused;
+  const deadlineMs = rowDeadlineMs(suite);
   for (const command of commands) {
-    const run = await runCommand(command, cwd);
+    const run = await runCommand(command, cwd, { deadlineMs });
     if (run.status !== 0) return outcome('fail', exitCause(run));
   }
   return creditFor(runtimes);
@@ -319,20 +338,21 @@ function preparationStop(preparations) {
 /** Prepares both plugins, the second even when the first fails, then runs the checker's own suite in the prepared stdio tree. */
 async function runCheckerSuite(run) {
   const [prepareHttp, prepareStdio] = IMPORT_ROW.commands;
-  const options = { env: run.env };
+  const deadlineMs = rowDeadlineMs(CHECKER_ROW.suite);
+  const options = { env: run.env, deadlineMs };
   run.preparations = [await runCommand(prepareHttp, REPO_ROOT, options), await runCommand(prepareStdio, REPO_ROOT, options)];
   const stopped = preparationStop([run.preparations[1]]);
   if (stopped) return stopped;
   const prepared = path.join(run.root, 'stdio', 'preparation', 'source', 'stdio-mcp');
   if (!hasScripts(prepared, ['test:thin-plugin'])) return outcome('unverifiable', 'suite-absent');
-  const suite = await runCommand(CHECKER_ROW.commands[0], prepared, { env: { ...run.env, ...npmHelperEnv(run.root, { ignoreScripts: false }) } });
+  const suite = await runCommand(CHECKER_ROW.commands[0], prepared, { env: { ...run.env, ...npmHelperEnv(run.root, { ignoreScripts: false }) }, deadlineMs });
   return suite.status === 0 ? creditFor(CHECKER_ROW.runtimes) : outcome('fail', exitCause(suite));
 }
 
 /** Scans both prepared plugins with a checker that has just told a forbidden import from an allowed one, then closes the run, which it does after any failure too. */
 async function runImportCheck(run) {
   const [, , checkHttp, checkStdio, finalize, graph] = IMPORT_ROW.commands;
-  const options = { env: run.env };
+  const options = { env: run.env, deadlineMs: rowDeadlineMs(IMPORT_ROW.suite) };
   const unprepared = preparationStop(run.preparations);
   const probe = unprepared ? null : await runInGroup(process.execPath, [
     'scripts/ci/import-check-capability.mjs', '--http-root', path.join(run.root, 'http-mcp', 'preparation', 'source'),
@@ -380,9 +400,9 @@ async function receivedArchives(receipt, record, candidateDir) {
 }
 
 /** Runs these npm calls, each as [directory, ...arguments], until one fails. Returns that failure's outcome, or null. */
-async function runNpm(calls, env) {
+async function runNpm(calls, env, deadlineMs = CHILD_DEADLINE_MS) {
   for (const [directory, ...args] of calls) {
-    const run = await runInGroup('npm', args, path.join(REPO_ROOT, directory), { env });
+    const run = await runInGroup('npm', args, path.join(REPO_ROOT, directory), { env, deadlineMs });
     if (run.status !== 0) return outcome('fail', exitCause(run));
   }
   return null;
@@ -400,17 +420,18 @@ async function runVerifiedBuyer({ record, approval, candidateDir, cache, folder,
   if (!archives) return outcome('unverifiable', 'buyer-verify-receipt');
   const refused = sdkInputStop(await runInGroup(process.execPath, [SDK_INPUT, '--prepare', 'buyer', '--candidate-dir', candidateDir], REPO_ROOT));
   if (refused) return refused;
+  const deadlineMs = rowDeadlineMs(BUYER_ROW.suite);
   // npm finds these archives only in this new cache, by the sha512 in the lock. No branch installs them from the registry.
   const installEnv = { ...npmHelperEnv(folder, { cache, ignoreScripts: true, created }), DACS_BUYER_CANDIDATE_DIR: candidateDir };
   const failed = await runNpm([
     ...archives.map((archive) => ['.', 'cache', 'add', path.join(candidateDir, candidateArchiveName(archive)), '--cache', cache]),
     ...BUYER_ROOTS.map((root) => [root, 'ci', '--ignore-scripts', '--no-audit', '--no-fund', '--prefer-offline', '--cache', cache]),
-  ], installEnv);
+  ], installEnv, deadlineMs);
   if (failed) return failed;
   rmSync(path.join(STDIO_ROOT, 'dist'), { recursive: true, force: true });
   const runEnv = { ...npmHelperEnv(folder, { cache, ignoreScripts: false, created }), DACS_BUYER_CANDIDATE_DIR: candidateDir };
   const commands = ['npm run build', ...BUYER_ROW.commands].map((command) => ['stdio-mcp', ...command.split(' ').slice(1)]);
-  return await runNpm(commands, runEnv) ?? creditFor(BUYER_ROW.runtimes);
+  return await runNpm(commands, runEnv, deadlineMs) ?? creditFor(BUYER_ROW.runtimes);
 }
 
 /**
