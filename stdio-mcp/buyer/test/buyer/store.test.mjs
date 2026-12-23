@@ -489,6 +489,8 @@ test("a store opens only inside the wallet lock of the journal handle it is give
   for (const wrong of [owner, {}]) await refuses(() => openPurchaseStore({...options, owner: wrong, journal: w.journal}));
   assert.equal(w.exists(), false);
 
+  // The client opens and closes databases of its own when it first builds a store, so one is built before the closes are counted.
+  (await (await storeWorld(t)).open()).close();
   // Another revision is on disk when the identity is saved. The new file stays and is refused from then on.
   const moved = JSON.stringify({...w.saved(), revision: 1});
   assert.equal(await closes(t, () => assert.rejects(w.journal.withLock(owner => {
