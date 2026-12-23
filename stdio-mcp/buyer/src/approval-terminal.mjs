@@ -40,3 +40,31 @@ export function createApprovalTerminal({ openSync = fs.openSync, writeSync = fs.
     },
   };
 }
+
+/** Deliver an inert link before activation. Reject failed writes and revoke on disconnect. */
+export async function withApprovalTerminal(terminal, request) {
+  const lease = terminal.acquire();
+  const { signal } = request;
+  let hold;
+  const cancel = () => hold.cancel();
+  try {
+    signal.throwIfAborted();
+    hold = await request();
+    try {
+      signal.throwIfAborted();
+      signal.addEventListener('abort', cancel, { once: true });
+      lease.write(hold.url);
+      signal.throwIfAborted();
+      hold.activate();
+    } catch (error) {
+      cancel();
+      throw error;
+    }
+    const decision = await hold.decision;
+    signal.throwIfAborted();
+    return decision;
+  } finally {
+    signal.removeEventListener('abort', cancel);
+    lease.close();
+  }
+}
