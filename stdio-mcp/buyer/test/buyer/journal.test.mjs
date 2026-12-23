@@ -1374,3 +1374,63 @@ test('a journal file over PURCHASE_JOURNAL_MAX_BYTES is refused purchase_journal
   assert.equal(created.calls.filter(call => call.arguments[0].endsWith('.tmp')).length, 1);
   assert.deepEqual(readFileSync(fresh.paths.journal), Buffer.from(JSON.stringify(EMPTY)));
 });
+
+test('capacity exhaustion retains completed records and refuses a new approval', async t => {
+  const h = await observedJournal(t), {paths, another, bytes, writes, reset} = h;
+  let {journal} = h;
+  const completed = Array.from({length: 20}, newId), last = newId();
+  await journal.update(doc => { doc.store = STORE; doc.entries[completed[0]] = entry({...walletFields(completed[0]), payment: 'done', agreementAnchor: 'done'}); });
+  await journal.withLock(async owner => {
+    for (const id of completed) for (const step of [boundTo(id), requested(id), closedBy(id, journal)]) await journal.updateApprovals(owner, step);
+  });
+  const closed = sectionOf(JSON.parse(bytes()));
+  // Room for one more binding and not for a second one or for a request.
+  const size = section => Buffer.byteLength(JSON.stringify(section)), need = size(boundTo(last)(closed)) - size(closed);
+  await fillTo(journal, PURCHASE_JOURNAL_MAX_BYTES - need - 100);
+  await journal.withLock(async owner => {
+    await journal.updateApprovals(owner, boundTo(last));
+    assert.deepEqual(journal.approvalView(owner).approvals[last], boundTo(last)({}).approvals[last]);
+  });
+  const full = bytes(), {revision} = JSON.parse(full);
+  for (let i = 0; i < 2; i++) {
+    reset();
+    for (const step of [boundTo(newId()), requested(last)]) await journal.withLock(async owner => {
+      await assert.rejects(journal.updateApprovals(owner, step), tooLarge(' update'));
+      assert.equal(journal.liveView().revision, revision);
+    });
+    assert.deepEqual([writes(), temps(h.dir), bytes().equals(full)], [0, [], true]);
+    const section = sectionOf(await another().read());
+    for (const id of completed) assert.deepEqual([section.approvals[id], section.useIntents[id]], [closed.approvals[id], closed.useIntents[id]]);
+    // The same answers after a restart.
+    journal = another();
+    assert.equal((await journal.open()).revision, revision);
+  }
+  assert.equal(existsSync(paths.lock), false);
+});
+
+test('a journal with a UUID purchase id is refused, on a save and on open', async t => {
+  const h = setup(t), {journal, paths, another, keystorePath} = h, uuid = randomUUID();
+  await journal.open();
+  const opened = await openStore(journal, keystorePath);
+  t.after(() => opened.close());
+  const under = (id, reservation) => doc => { doc.entries[id] = entry(walletFields(reservation)); };
+  const changes = {
+    'an entry': id => doc => { doc.entries[id] = entry(); },
+    'the active holder': id => doc => { doc.entries[id] = entry(); doc.active = id; },
+    'a full entry': id => under(id, id),
+  };
+  const bad = [...Object.entries(changes).map(([name, change]) => [name, change(uuid)]), ['only the active holder', doc => { doc.active = uuid; }],
+    ['a reservation', under(SDK_ID, uuid)], ['another own ID', under(SDK_ID, OTHER_SDK_ID)]];
+  for (const [name, change] of bad) {
+    for (const write of Object.values(writersOf(journal))) await refusesWithoutChange(paths, () => write(change), {code: 'purchase_journal_write_refused'}, name);
+    await refusesOnWriteAndOpen(h, uuid, change);
+  }
+  for (const [name, change] of Object.entries(changes)) for (const write of Object.values(writersOf(journal))) {
+    await write(change(SDK_ID));
+    assert.ok((await another().open()).entries[SDK_ID], name);
+  }
+  const {savedPurchases} = opened;
+  for (const attempt of [() => savedPurchases.savePurchase(uuid, {status: 'started'}), () => savedPurchases.saveCharge(uuid, '1')])
+    await refusesWithoutChange(paths, attempt, {code: 'purchase_record_refused'});
+  assert.deepEqual([await savedPurchases.listPurchases(), await savedPurchases.getCharge(SDK_ID)], [[], null]);
+});

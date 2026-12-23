@@ -44,6 +44,7 @@ const allowed = {
       'native-agreement-payment-consumer.mjs', 'protocol-purchases.mjs', 'seller-https-connector.mjs',
       'seller-sr2-agreement-consumer.mjs', 'sellerConnector'],
     preloads: []},
+  'test/installed/store-floor.test.mjs': {replaces: 'nothing: it lists the modules that are asked for', names: [], preloads: []},
   'test/installed/install-archive.test.mjs': {replaces: 'nothing itself: it starts a child with the client hold hook',
     names: [], preloads: ['../helpers/client-hold-hook.mjs']},
   // It wraps one export of seven modules that server.mjs imports and re-exports

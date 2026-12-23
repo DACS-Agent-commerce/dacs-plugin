@@ -1,11 +1,13 @@
 // The purchase store over the real journal, ledger, lane and wallet seam, on real files. No key is loaded, and nothing signs or sends.
 import assert from 'node:assert/strict';
-import {randomUUID} from 'node:crypto';
+import {createHash, randomUUID} from 'node:crypto';
 import fs from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
+import {DatabaseSync} from 'node:sqlite';
 import {test} from 'node:test';
 import {setImmediate as turn} from 'node:timers/promises';
+import {inspect} from 'node:util';
 import ts from 'typescript';
 import {createLocalPurchaseAccount, createPurchaseOperations, PAID_WRITE_FEE_CEILING_OS} from '@kynesyslabs/dacs-client';
 import * as spendModule from '../../dist/spend.js';
@@ -263,6 +265,9 @@ const start = (w, id = ID) => w.wallet.journal.withLock(async owner => {
 
 test('Pay refuses when the saved purchase is missing, malformed, unbound or different, before the cap, the lane or any debit', async t => {
   const w = await payWorld(t), {store} = w.wallet, unavailable = refusal('purchase_store_unavailable');
+  // A stop between the two saves at the end of Start leaves the journal's entry without a saved record. Saving both again ends that.
+  await w.entry(ID, (_, document) => { document.entries[ID] = entryOf(ID); document.active = ID; });
+  await w.refuses(invalid('record'));
   const entry = await start(w);
   // No store at all, a store that is not open yet, and one that was closed again.
   const none = await w.create();
@@ -403,4 +408,258 @@ test("the first write's charge is saved before its permit and is read back after
     for (const next of [value, '6']) await assert.rejects(store.saveCharge(id, next), conflict);
     assert.equal(await store.getCharge(id), value);
   }
+});
+
+const missing = refusal('purchase_store_missing_reconciliation_required');
+/** Counts the database handles closed while `work` runs. */
+async function closes(t, work) {
+  const spy = t.mock.method(DatabaseSync.prototype, 'close');
+  try { await work(); return spy.mock.callCount(); } finally { spy.mock.restore(); }
+}
+/** What an open that is refused must leave alone: the names in the directory and the bytes of the store file and the journal. */
+const filesOf = w => [w.names(), w.exists() && createHash('sha256').update(fs.readFileSync(w.file)).digest('hex'), String(w.journalBytes())];
+/** Opens with `over` and expects this refusal, `closed` closed handles and unchanged files. */
+async function refusesOpen(t, w, expected, {closed, attempt = () => w.open()}) {
+  const before = filesOf(w);
+  assert.equal(await closes(t, () => assert.rejects(attempt, expected)), closed);
+  assert.deepEqual(filesOf(w), before);
+}
+
+test('a store that is absent or belongs to another journal is refused and never becomes an empty history', async t => {
+  const w = await storeWorld(t), id = purchaseId('kept'), {identity, savedPurchases, close} = await w.open();
+  await savedPurchases.savePurchase(id, {status: 'started'});
+  close();
+  const aside = w.file + '.aside';
+  fs.renameSync(w.file, aside);
+  await refusesOpen(t, w, missing, {closed: 0});
+  assert.equal(w.exists(), false);
+
+  // The store of another keystore, complete and valid, in the place of the lost one.
+  const other = await storeWorld(t);
+  (await other.open()).close();
+  fs.copyFileSync(other.file, w.file);
+  await refusesOpen(t, w, missing, {closed: 1});
+  // SQLite writes its own first page into an empty file. It stays without a table and is refused again.
+  fs.writeFileSync(w.file, '');
+  for (let i = 0; i < 2; i++) assert.equal(await closes(t, () => assert.rejects(w.open(), missing)), 1);
+  assert.deepEqual(w.rows('sqlite_master'), []);
+  fs.writeFileSync(w.file, 'text that is no database'.repeat(50));
+  await refusesOpen(t, w, missing, {closed: 1});
+  fs.renameSync(aside, w.file);
+  const again = await w.open();
+  assert.deepEqual([again.identity, await again.savedPurchases.getPurchase(id)], [identity, {status: 'started'}]);
+
+  // A file nobody knows, beside a journal that names no store.
+  const fresh = await storeWorld(t);
+  for (const content of ['', 'unknown']) {
+    fs.writeFileSync(fresh.file, content);
+    await refusesOpen(t, fresh, missing, {closed: 0});
+  }
+});
+
+test("a store opens only inside the wallet lock of the journal handle it is given, and a refused save of its identity closes it", async t => {
+  const w = await storeWorld(t), second = w.another(), options = {keystoreRealPath: w.keystorePath, clock};
+  await second.open();
+  const refuses = attempt => refusesOpen(t, w, ownerRequired, {closed: 0, attempt});
+  await refuses(() => w.journal.withLock(owner => openPurchaseStore({...options, owner, journal: second})));
+  const escaped = Promise.withResolvers(), end = Promise.withResolvers();
+  const held = w.journal.withLock(owner => { escaped.resolve(owner); return end.promise; });
+  const owner = await escaped.promise;
+  assert.equal(w.journal.isLive(owner), true);
+  await refuses(() => openPurchaseStore({...options, owner, journal: w.journal}));
+  end.resolve();
+  await held;
+  for (const wrong of [owner, {}]) await refuses(() => openPurchaseStore({...options, owner: wrong, journal: w.journal}));
+  assert.equal(w.exists(), false);
+
+  // Another revision is on disk when the identity is saved. The new file stays and is refused from then on.
+  const moved = JSON.stringify({...w.saved(), revision: 1});
+  assert.equal(await closes(t, () => assert.rejects(w.journal.withLock(owner => {
+    fs.writeFileSync(w.journalFile, moved);
+    return openPurchaseStore({...options, owner, journal: w.journal});
+  }), conflict)), 1);
+  assert.equal(String(w.journalBytes()), moved);
+  assert.equal(w.exists(), true);
+  await refusesOpen(t, w, missing, {closed: 0});
+
+  // The journal has the identity and the sync of its directory failed. The next open finds that the two files belong together.
+  const cut = await storeWorld(t);
+  let directory, fail = false;
+  const journal = journalModule.createPurchaseJournal({keystorePath: cut.keystorePath, fsImpl: {...fs,
+    openSync(path, ...rest) { const fd = fs.openSync(path, ...rest); directory = path === cut.dir ? fd : directory === fd ? undefined : directory; return fd; },
+    fsyncSync(fd) { if (fail && fd === directory) throw Error('no sync'); fs.fsyncSync(fd); }}});
+  await journal.open();
+  fail = true;
+  assert.equal(await closes(t, () => assert.rejects(cut.open(journal), refusal('purchase_journal_commit_uncertain'))), 1);
+  fail = false;
+  const [{identity}] = cut.rows('stdio_store_identity');
+  assert.deepEqual([(await cut.open(journal)).identity, cut.saved().store], [identity, {identity}]);
+});
+
+test('a store that is not in WAL mode is refused by its own check, on creation and on a later open', async t => {
+  // The client puts its own function on `exec` when it first builds a store, so one is built before the wrapper goes on.
+  const ready = await storeWorld(t), {db, close} = await ready.open(), pragma = name => Object.values(db.prepare('PRAGMA ' + name).get())[0];
+  assert.deepEqual([pragma('journal_mode'), pragma('synchronous'), pragma('foreign_keys'), fs.statSync(ready.file).mode & 0o777], ['wal', 2, 1, 0o600]);
+  const unsupported = {code: 'purchase_store_unsupported_synchronous'}, found = DatabaseSync.prototype.exec;
+  let dropped = 0;
+  async function withoutWal(work) {
+    DatabaseSync.prototype.exec = function (sql, ...rest) {
+      if (/journal_mode/i.test(sql)) { dropped++; return undefined; }
+      return found.call(this, sql, ...rest);
+    };
+    try { await work(); } finally { DatabaseSync.prototype.exec = found; }
+  }
+  const w = await storeWorld(t), before = w.journalBytes();
+  await withoutWal(async () => assert.equal(await closes(t, () => assert.rejects(w.open(), unsupported)), 1));
+  assert.deepEqual([dropped, w.journalBytes(), w.rows('sqlite_master')], [1, before, []]);
+
+  const saved = ready.journalBytes(), tables = ready.rows('sqlite_master');
+  close();
+  ready.sql(own => own.exec('PRAGMA journal_mode = DELETE'));
+  const again = await storeWorld(t);
+  await withoutWal(() => refusesOpen(t, ready, unsupported, {closed: 1}));
+  assert.deepEqual([dropped, ready.journalBytes(), ready.rows('sqlite_master')], [2, saved, tables]);
+  assert.equal(DatabaseSync.prototype.exec, found);
+  await ready.open();
+  await again.open();
+});
+
+test('a file left by an interrupted creation stays refused until a person moves it aside', async t => {
+  async function emptyFile(w) { fs.writeFileSync(w.file, '', {mode: 0o600}); }
+  async function completeFile(w) {
+    const journal = w.journalBytes();
+    (await w.open()).close();
+    fs.writeFileSync(w.journalFile, journal);
+  }
+  for (const leave of [emptyFile, completeFile]) {
+    const w = await storeWorld(t), timers = () => process.getActiveResourcesInfo().filter(name => name === 'Timeout').length;
+    await leave(w);
+    // A new handle for each open, as after a restart.
+    const attempt = late => async () => { const journal = w.another(); await journal.open(); return w.open(journal, {now: () => Date.now() + late}); };
+    const running = timers();
+    for (let i = 0; i < 3; i++) await refusesOpen(t, w, missing, {closed: 0, attempt: attempt(0)});
+    const date = t.mock.method(Date, 'now', () => new Date().getTime() + 31 * DAY);
+    await refusesOpen(t, w, missing, {closed: 0, attempt: attempt(31 * DAY)});
+    date.mock.restore();
+    assert.equal(timers(), running);
+
+    const aside = w.file + '.aside', bytes = fs.readFileSync(w.file);
+    fs.renameSync(w.file, aside);
+    const journal = w.another();
+    await journal.open();
+    const {identity, savedPurchases} = await w.open(journal);
+    assert.deepEqual(w.saved().store, {identity});
+    assert.deepEqual([await savedPurchases.listPurchases(), fs.readFileSync(aside)], [[], bytes]);
+  }
+});
+
+test('an unsupported runtime and a missing or malformed option are refused before any file is opened', async t => {
+  const w = await storeWorld(t), before = filesOf(w), version = Object.getOwnPropertyDescriptor(process, 'version');
+  t.after(() => Object.defineProperty(process, 'version', version));
+  for (const value of ['v20.19.0', 'v22.22.1', 'v23.11.0', 'v24.14.1', 'v25.2.0', 'v22.22.2-nightly']) {
+    Object.defineProperty(process, 'version', {...version, value});
+    await assert.rejects(openPurchaseStore(), refusal('runtime_unsupported'), value);
+  }
+  for (const value of ['v22.22.2', 'v24.15.0', version.value]) {
+    Object.defineProperty(process, 'version', {...version, value});
+    await assert.rejects(openPurchaseStore(), {code: 'purchase_store_option_invalid'}, value);
+  }
+
+  const malformed = {owner: ['owner', null], journal: [{}, {...w.journal, approvalView: undefined}], keystoreRealPath: ['ks.json', 7, ''], clock: [{}, () => 0]};
+  const names = Object.keys(malformed);
+  await w.journal.withLock(async owner => {
+    const options = {owner, journal: w.journal, keystoreRealPath: w.keystorePath, clock};
+    for (const [index, option] of names.entries()) for (const value of [undefined, ...malformed[option]]) {
+      const error = {name: 'TypeError', ...refusal('purchase_store_option_invalid'), option};
+      // The first option that is wrong is named, whatever comes after it.
+      for (const later of [{}, Object.fromEntries(names.slice(index + 1).map(name => [name, undefined]))])
+        assert.equal(await closes(t, () => assert.rejects(openPurchaseStore({...options, ...later, [option]: value}), error)), 0);
+    }
+  });
+  assert.deepEqual(filesOf(w), before);
+  assert.equal((await w.open()).path, w.file);
+});
+
+test('saved purchases keep the store\'s rules in SQLite', async t => {
+  const w = await storeWorld(t), second = w.another(), [first, last] = ['first', 'last'].map(purchaseId), before = [];
+  await second.open();
+  let {savedPurchases: store} = await w.open();
+  const rows = () => w.rows('stdio_saved_purchases');
+  before.push(w.journalBytes());
+  assert.deepEqual(Object.keys(store).filter(name => name.endsWith('Purchase') || name.endsWith('Purchases')).sort(), ['getPurchase', 'listPurchases', 'savePurchase']);
+
+  // Under one owner, the entry the journal accepted is saved unchanged.
+  const input = {status: 'awaiting_second_approval'};
+  assert.equal(await store.savePurchase(first, input), 1);
+  assert.deepEqual([input, await store.getPurchase(first)], [{status: 'awaiting_second_approval'}, input]);
+  assert.deepEqual(w.journalBytes(), before[0]);
+  const entry = await w.journal.withLock(async owner => {
+    const {entries} = await w.journal.updateUnderOwner(owner, document => { document.entries[last] = fullEntry(last); });
+    assert.equal(await store.savePurchase(last, entries[last], {owner}), 2);
+    assert.deepEqual(await store.getPurchase(last, {owner}), entries[last]);
+    return entries[last];
+  });
+  assert.equal(Object.hasOwn(entry, 'status'), false);
+  const journal = w.journalBytes();
+  assert.equal(await store.getPurchase(purchaseId('unknown')), null);
+  const listed = record => [{purchaseId: first, record: input}, {purchaseId: last, record}];
+  for (const reopen of [false, true]) {
+    if (reopen) ({savedPurchases: store} = await w.open());
+    assert.deepEqual([await store.getPurchase(last), await store.listPurchases()], [entry, listed(entry)]);
+  }
+  assert.equal(await store.savePurchase(last, {...entry, status: 'started'}), 3);
+  assert.deepEqual(await store.listPurchases(), listed({...entry, status: 'started'}));
+
+  const kept = rows(), silent = e => { assert.deepEqual({...e, cause: undefined, message: e.message}, {...refused, cause: undefined}); assert.ok(!/fixture|§/.test(inspect(e, {depth: 10, showHidden: true}))); return true; };
+  for (const id of ['../x', 'bad-id', 'A'.repeat(36), randomUUID(), first + 'Q', 42, null]) {
+    await assert.rejects(store.getPurchase(id), refused);
+    await assert.rejects(store.savePurchase(id, input), refused);
+  }
+  const partial = FIELDS.map(name => { const {[name]: _, ...rest} = entry; return rest; });
+  const offline = {purchaseId: first, status: 'started', coords: {listingId: 'listing', version: 1}, request: 'test', feeCeiling: '0.3'};
+  for (const record of [{}, null, 'text', [], ...partial, ...partial.map(rest => ({...rest, status: 'started'})), offline, {status: 7}, {status: 'x'.repeat(300_000)},
+    {status: 'x', passphrase: 'fixture'}, {...entry, writes: {payment: {state: 'approved'}}}, {...entry, payment: 'unknown'}, {...entry, state: 'unknown'}, {...entry, amountOs: 1n},
+    {status: 'x', extra: Symbol('§'.repeat(12))}, {status: 'x', extra: () => '§'}])
+    await assert.rejects(store.savePurchase(first, record), silent);
+  for (const name of ['signingKey', 'privateKey', 'secretKey', 'seed', 'mnemonic', 'token', 'apiKey', 'password', 'note'])
+    for (const key of new Set([name, name.toLowerCase(), name.toUpperCase()]))
+      for (const [record, path] of [[{status: 'x', [key]: 'fixture'}, key], [{status: {[key]: 'fixture'}}, 'status.' + key], [{...entry, [key]: 'fixture'}, key]])
+        await assert.rejects(store.savePurchase(first, record), e => silent(e) && e.cause.code === 'purchase_journal_field_unknown' && e.cause.path === 'purchase.' + path);
+  assert.deepEqual(rows(), kept);
+
+  // Two writers read one revision. One wins, and the other writes nothing.
+  const {savedPurchases: rival} = await w.open(second);
+  const outcomes = await Promise.allSettled([store.savePurchase(first, {status: 'one'}), rival.savePurchase(first, {status: 'two'})]);
+  assert.deepEqual(outcomes.map(({value, reason}) => value ?? reason.code), [4, 'purchase_journal_conflict']);
+  assert.deepEqual(await rival.getPurchase(first), {status: 'one'});
+  assert.equal(await rival.savePurchase(first, {status: 'two'}), 5);
+
+  const saved = rows(), save = (options, by = store) => () => by.savePurchase(first, {status: 'late'}, options);
+  const foreign = await foreignLock(t, w.keystorePath);
+  await assert.rejects(save(), locked);
+  await foreign.release();
+  const escaped = Promise.withResolvers(), end = Promise.withResolvers();
+  const held = w.journal.withLock(async owner => {
+    await assert.rejects(save(), refusal('journal_update_not_locked'));
+    await assert.rejects(save({owner}, rival), ownerRequired);
+    escaped.resolve(owner);
+    await end.promise;
+  });
+  const owner = await escaped.promise;
+  assert.equal(w.journal.isLive(owner), true);
+  await assert.rejects(save({owner}), ownerRequired);
+  end.resolve();
+  await held;
+  for (const options of [{owner}, {owner: {}}, {}, null]) for (const attempt of [save(options), () => store.getPurchase(first, options)]) await assert.rejects(attempt, ownerRequired);
+  assert.deepEqual([rows(), w.journalBytes()], [saved, journal]);
+
+  for (const text of ['{', '"§"', JSON.stringify({status: 'x', note: '§'}), '{}']) {
+    w.sql(db => db.prepare('UPDATE stdio_saved_purchases SET record = ? WHERE purchase_id = ?').run(text, first));
+    for (const attempt of [() => store.getPurchase(first), () => store.listPurchases(), save()]) await assert.rejects(attempt, silent);
+  }
+  w.sql(db => db.exec(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 9998)
+    INSERT INTO stdio_saved_purchases SELECT 'pur_' || printf('%016d', i), 0, '{"status":"x"}' FROM n`));
+  await assert.rejects(store.savePurchase(purchaseId('over'), input), refusal('purchase_store_full'));
+  assert.equal(await store.savePurchase(last, entry), 6);
+  assert.equal(rows().length, 10_000);
 });
