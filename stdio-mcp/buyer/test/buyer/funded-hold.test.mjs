@@ -15,7 +15,7 @@ const refusal = async (action, message) => {
   try { await action(); return false; } catch (error) { return error?.message === message; }
 };
 
-test('funded Start and Pay stay shut while any purchase input check is loose', async t => {
+test('funded Start and Pay are shut and every purchase input check holds', async t => {
   const root = fs.realpathSync(fs.mkdtempSync(join(tmpdir(), 'funded-hold-')));
   t.after(() => fs.rmSync(root, {recursive: true, force: true}));
   const keyDir = join(root, 'key'), stateDir = join(root, 'state');
@@ -63,5 +63,7 @@ test('funded Start and Pay stay shut while any purchase input check is loose', a
   const loose = [];
   for (const [name, check] of Object.entries(checks)) if (!await check()) loose.push(name);
 
-  assert.ok(!open.length || !loose.length, `open: ${open.join(', ')}; loose: ${loose.join(', ')}`);
+  // Each list on its own: while buying is shut, a loose check must not go unnoticed.
+  assert.deepEqual(loose, [], 'every purchase input check holds');
+  assert.deepEqual(open, [], 'every funded way is shut');
 });
