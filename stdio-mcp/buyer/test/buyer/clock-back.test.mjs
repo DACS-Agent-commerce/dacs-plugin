@@ -442,6 +442,105 @@ test('a reservation stopped after its first stage waits while the clock is behin
   assertCharged(w, {[DAY2]: PURCHASE});
 });
 
+/** Sets the clock to `now` after the nth effect of the lane's next call. The effects are journal saves and the ledger calls `name`. */
+function clockAfter(w, nth, name, now) {
+  let effects = 0;
+  const tick = result => { if (++effects === nth) w.now = now; return result; };
+  const charge = w.ledger[name].bind(w.ledger);
+  const ledger = Object.assign(Object.create(w.ledger), {[name]: (...args) => tick(charge(...args))});
+  const journal = {...w.journal, updateUnderOwner: async (...args) => tick(await w.journal.updateUnderOwner(...args))};
+  w.lane = createReservationLane({ledger, journal, clock: () => new Date(w.now)});
+}
+/** A wallet at `now` whose onboarding ledger has already spent `os` on a later day. */
+async function spentLater(t, now, laterTime, os) {
+  const w = await wallet(t, laterTime, {cap: 2n * PURCHASE, limitOs: SHARED});
+  onboardingSpend(w, os);
+  w.now = now;
+  return w;
+}
+const chargedDays = w => w.ledger.keyedAll().map(r => r.day);
+
+test('midnight between the budget check and the first debit checks the new day and charges all of it or nothing', async t => {
+  for (const more of [0n, 1n]) {
+    const w = await spentLater(t, midnight - 5 * SECOND, midnight + SECOND, dem + more);
+    clockAfter(w, 1, 'reserveKeyed', midnight + SECOND);
+    if (more) {
+      await assert.rejects(w.reserve(), capRefused);
+      assert.equal(w.bytes()[1], null);
+      assert.deepEqual(JSON.parse(w.bytes()[0]).reservations.map(r => r.state), ['closed-refused', 'closed-refused']);
+      w.onboarding.setUserLimit(SHARED + 1n);
+    }
+    await w.reserve();
+    assert.deepEqual(chargedDays(w), [DAY2, DAY2]);
+    await w.covered();
+  }
+});
+
+test('a clock that crosses midnight between the two debits leaves both on the day that was checked', async t => {
+  const back = await wallet(t, midnight + SECOND);
+  clockAfter(back, 2, 'reserveKeyed', midnight - SECOND);
+  await back.reserve();
+  assert.deepEqual(chargedDays(back), [DAY2, DAY2]);
+  await assert.rejects(back.covered(), later);
+
+  const w = await spentLater(t, midnight - 5 * SECOND, midnight + SECOND, dem + 1n);
+  clockAfter(w, 2, 'reserveKeyed', midnight + SECOND);
+  await w.reserve();
+  assert.deepEqual(chargedDays(w), [DAY1, DAY1]);
+  await assert.rejects(w.covered(), {code: 'purchase_reservation_day_changed'});
+  await refusedUntilRoom(w);
+  await w.move();
+  await w.covered();
+  assertCharged(w, {[DAY2]: PURCHASE});
+});
+
+test('midnight between the check of a move and its first debit checks the new day before anything moves', async t => {
+  const nextDay = midnight + DAY + SECOND;
+  for (const more of [0n, 1n]) {
+    const w = await spentLater(t, midnight - 5 * SECOND, nextDay, dem + more);
+    await w.reserve();
+    w.now = midnight + DAY - 5 * SECOND;
+    clockAfter(w, 1, 'rollover', nextDay);
+    if (more) {
+      const before = w.bytes()[1];
+      await assert.rejects(w.move(), capRefused);
+      assert.equal(w.bytes()[1], before);
+      w.onboarding.setUserLimit(SHARED + 1n);
+    }
+    await w.move();
+    await w.covered();
+    assertCharged(w, {[DAY3]: PURCHASE});
+  }
+});
+
+test('midnight between the two debits of a move leaves both on the day that was checked', async t => {
+  const w = await wallet(t, midnight - 5 * SECOND);
+  await w.reserve();
+  w.now = midnight + DAY - 5 * SECOND;
+  clockAfter(w, 2, 'rollover', midnight + DAY + SECOND);
+  await w.move();
+  assert.deepEqual(chargedDays(w), [DAY2, DAY2]);
+  await assert.rejects(w.covered(), {code: 'purchase_reservation_day_changed'});
+  await w.move('second');
+  await w.covered();
+  assertCharged(w, {[DAY3]: PURCHASE});
+});
+
+test('a clock that steps back onto a closed day between the budget check and the first debit charges nothing', async t => {
+  const w = await wallet(t, midnight - 5 * SECOND, {cap: 2n * PURCHASE});
+  await w.reserve();
+  w.now = midnight + SECOND;
+  await w.move();
+  const before = w.bytes()[1];
+  clockAfter(w, 1, 'reserveKeyed', midnight - SECOND);
+  await assert.rejects(w.reserve('other'), later);
+  assert.equal(w.bytes()[1], before);
+  w.now = midnight + 3 * SECOND;
+  await w.reserve('other');
+  await w.covered('other');
+  assertCharged(w, {[DAY2]: 2n * PURCHASE}, {purchase: DAY2, other: DAY2});
+});
+
 /** Appends a move to a stage's ledger record, as the ledger stores one. */
 function takeMove(record, id) {
   record.moves.push({id, revision: ++record.revision, fromDay: DAY2, toDay: DAY3, amountOs: '20000000000'});

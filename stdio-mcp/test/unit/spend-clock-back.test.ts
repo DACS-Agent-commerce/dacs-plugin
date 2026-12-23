@@ -167,6 +167,24 @@ test('a reservation is checked and charged on one day when midnight falls betwee
   assert.deepEqual(stored().days, { [first]: '39', [next]: '39' });
 });
 
+test('a purchase that crosses midnight never charges a day whose total in both ledgers was not checked', (t) => {
+  for (const readsBefore of [1, 2, 3, 4]) {
+    const { dir, path } = fixture(t), onboarding = join(dir, 'onboarding');
+    const server = new SpendLedger(onboarding, CAP, () => new Date(next));
+    server.setUserLimit(CAP);
+    server.reserve(parts(1n), 'spend');
+    let reads = 0;
+    const crossing = new SpendLedger(dir, CAP, () => new Date(reads++ < readsBefore ? first : next), onboarding);
+    try {
+      crossing.reserve(parts(CAP), 'purchase');
+    } catch (error) {
+      assert.ok(error instanceof SpendCapError && error.code === 'purchase_budget_cap_exceeded');
+    }
+    const days = existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')).days : {};
+    assert.equal(days[next], undefined, `midnight after ${readsBefore} clock reads`);
+  }
+});
+
 const DEM = 1_000_000_000n;
 const PAY = { to: ADDR_B, amount_dem: '1' }; // 1 DEM and a quoted fee of 2 DEM
 const CHARGED = '2026-10-05', BEHIND = Date.parse('2026-10-04T23:59:58Z');
