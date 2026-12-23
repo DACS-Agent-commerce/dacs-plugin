@@ -234,11 +234,60 @@ test('an anchor that may have been handed over keeps its charge and holds its pu
       assert.equal(w.gate(id), ANCHOR_OPEN, `${name}, after a restart: ${again}`);
     }
     if (options.slot !== 'archived') continue;
-    // Without its archive the journal cannot say whether the CREATE was claimed, so nothing is decided.
+    // Without its archive the journal cannot say whether the CREATE was claimed, so nothing is freed.
     unlinkSync(`${w.keystoreRealPath}.purchase-approvals.json`);
-    await assert.rejects(w.run(), code('approval_archive_missing'));
-    assert.deepEqual([w.gate(id), w.bytes()], ['run-incomplete', before]);
+    await inScope(w, id, 'anchor', async ({readChecked}) => {
+      const records = await readChecked();
+      assert.throws(() => w.evidence.acceptRevocation(w.binding(id, 'anchor'), {records}), unproven, name);
+    });
+    await w.run();
+    assert.deepEqual([w.gate(id), w.charged(id, 'anchor'), w.bytes()], [ANCHOR_OPEN, full.anchor, before]);
   }
+});
+
+test('a missing or damaged archive holds only the purchases it may belong to, and the run still reads the next one back', async t => {
+  const damage = {
+    approval_archive_missing: file => unlinkSync(file),
+    approval_archive_invalid: file => writeFileSync(file, '{}'),
+    // The archive holds another copy of a purchase that the journal still has.
+    approval_archive_conflict(file, id) {
+      const archive = JSON.parse(readFileSync(file, 'utf8'));
+      archive.moved[id] = {approvals: {}, useIntents: {}};
+      writeFileSync(file, JSON.stringify(archive));
+    },
+  };
+  for (const [refused, change] of Object.entries(damage)) {
+    // Purchase q ended after its reservation: no wallet record, no client intent, no approval in the journal. Purchase p has paid.
+    const w = await world(t), old = await w.buy('old', {slot: 'archived'}), q = await w.buy('q', {committed: false});
+    await w.edit(document => { document.entries[q].agreementAnchor = 'approved'; });
+    assert.equal((await w.service.cancel({accountId: w.accountId, operationId: q})).cancelled, true);
+    const p = await w.buy('p', {slot: 'approved'}), hash = await w.pay(p), file = `${w.keystoreRealPath}.purchase-approvals.json`, archive = readFileSync(file);
+    await w.land(p, hash);
+    change(file, p);
+    await w.start();
+    const order = () => [...new Set(w.seen.filter(([kind]) => kind === 'effects').map(([, id]) => id))].filter(id => id !== old), {heldStep} = w.reconciliation;
+    await assert.doesNotReject(w.run(), refused);
+    assert.deepEqual([order(), w.entry(p).payment, w.record(p, 'payment').settlements.length, heldStep(p)], [[q, p], 'done', 1, null], refused);
+    for (const id of [q, old]) assert.deepEqual([w.charged(id, 'anchor'), w.record(id, 'anchor').settlements, heldStep(id)], [full.anchor, [], ANCHOR_OPEN], refused);
+    // A new purchase is refused before anything is approved for it.
+    const next = purchaseId('next'), before = w.bytes();
+    await assert.rejects(w.locked(async owner => w.journal.archivedApproval(owner, next)), code(refused));
+    await assert.rejects(w.keepSlot(next, 'approved'), code(refused));
+    assert.deepEqual(w.bytes(), before, refused);
+    // With the archive back, the next start frees what was never handed over and nothing else.
+    writeFileSync(file, archive);
+    await w.start();
+    await w.run();
+    assert.deepEqual([w.charged(q, 'anchor'), w.record(q, 'anchor').settlements.length, w.reconciliation.heldStep(q)], [0n, 1, null], refused);
+    assert.deepEqual([w.charged(old, 'anchor'), w.reconciliation.heldStep(old)], [full.anchor, ANCHOR_OPEN], refused);
+  }
+  // Any other error of that read ends the run.
+  const w = await world(t), id = await w.buy('one'), before = w.bytes(), {ledger, lanes: lane, ports: readers} = w;
+  const journal = {...w.journal, archivedApproval() { throw Object.assign(Error('disk_failed'), {code: 'disk_failed'}); }};
+  const other = createReconciliation({journal, ledger, lane, readers, settlementEvidence: createSettlementEvidence({journal, ledger, readers})});
+  await assert.rejects(w.locked(owner => other.run(owner)), code('disk_failed'));
+  assert.throws(() => other.requireReconciled(id), code('purchase_reconciliation_incomplete'));
+  assert.deepEqual(w.bytes(), before);
 });
 
 test('an anchor that was never handed over is released', async t => {

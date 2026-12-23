@@ -50,7 +50,13 @@ function mayBeUnrecorded(journal, owner, operation, purchaseId, stage, records) 
   // The client marks its intent as claimed before every handoff and keeps the mark when it drops the intent. An intent alone was never handed over.
   if (operation.state?.protocol?.walletAnchorClaimed === true) return true;
   const {approvals, useIntents} = journal.approvalView(owner);
-  const slot = (Object.hasOwn(approvals, purchaseId) ? useIntents[purchaseId] : journal.archivedApproval(owner, purchaseId)?.useIntents)?.['1:anchor-create'];
+  let slots;
+  try { slots = Object.hasOwn(approvals, purchaseId) ? useIntents[purchaseId] : journal.archivedApproval(owner, purchaseId)?.useIntents; } catch (error) {
+    // A missing or damaged archive may hold this purchase's claim. That says nothing about any other purchase.
+    if (error.code?.startsWith('approval_archive_')) return true;
+    throw error;
+  }
+  const slot = slots?.['1:anchor-create'];
   // A slot without a state counts as issued, as it does for the journal.
   return !!slot && slot.writeState !== 'approved';
 }
