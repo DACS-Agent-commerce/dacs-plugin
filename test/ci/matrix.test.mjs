@@ -1191,6 +1191,25 @@ test('a surviving grandchild that ignores SIGTERM is killed with SIGKILL after t
   }
 });
 
+test('a command that passes its deadline and exits 0 on SIGTERM never counts as passed', async () => {
+  const fixture = makeBuyerRunnerFixture();
+  const exitZeroOnTerm = "process.on('SIGTERM', () => process.exit(0)); setTimeout(() => {}, 10000);";
+  const direct = await callRunner(fixture, {
+    call: 'runInGroup',
+    args: [process.execPath, ['-e', exitZeroOnTerm], '/', { deadlineMs: 300, graceMs: 150 }],
+  });
+  assert.equal(direct.found.timedOut, true);
+  assert.notEqual(direct.found.status, 0);
+
+  const dir = makeImportProject({ delivered: false });
+  writeFileSync(path.join(dir, 'test', 'stub.test.mjs'), `${exitZeroOnTerm}\n`);
+  replaceOnce(dir, RUNNER, "'Root gate, lib and CI tests': 20 * MINUTE_MS,", "'Root gate, lib and CI tests': 400,");
+  replaceOnce(dir, RUNNER, 'deadlineMs = CHILD_DEADLINE_MS, graceMs = KILL_GRACE_MS', 'deadlineMs = CHILD_DEADLINE_MS, graceMs = 150');
+  const res = await runTestAll(dir);
+  assert.equal(res.status, 1, res.stdout);
+  assert.ok(resultsOf(res.stdout).includes('Root gate, lib and CI tests: fail (timeout)'), res.stdout);
+});
+
 test('on another Node major the buyer row runs every step and is unverifiable, never a pass', async () => {
   const fixture = makeBuyerRunnerFixture();
   replaceOnce(fixture.projectRoot, RUNNER, 'nodeMajor(process.versions.node)', "nodeMajor('20.19.0')");

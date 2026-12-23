@@ -90,10 +90,12 @@ The checker, import-check and buyer rows have runners of their own, which stay
 unused while those rows are pending. The first two share one new folder outside
 the checkout, where the import check prepares both plugins. The buyer runner
 needs the approval record of the SDK archives in `DACS_BUYER_APPROVAL_RECORD`:
-it seeds only the verified SDK archives (checked against the approval record and
-both locks) before `npm ci --prefer-offline`, and replaces `node_modules` in
-`stdio-mcp` and `stdio-mcp/buyer` and `dist` in `stdio-mcp`. That check cannot
-fetch the archives yet, so the runner always stops before npm.
+it checks the record against both locks and the pinned owner approvals, downloads
+and verifies the approved archives under a shared deadline without executing
+archive code, seeds only those verified SDK archives before
+`npm ci --prefer-offline`, and replaces `node_modules` in `stdio-mcp` and
+`stdio-mcp/buyer` and `dist` in `stdio-mcp`. Any refusal or verification failure
+stops the runner before npm.
 
 Two things come from the environment. The root tests need the pinned gitleaks:
 set `GITLEAKS_BIN` to the binary the bounded installer placed, or put it on
@@ -181,13 +183,19 @@ metadata changes, and those archives. The core, client and node archives it
 installs were packed from the pinned SDK commit and checked against the locks;
 they were not downloaded from the registry. demosdk is the registry's own
 package, checked the same way. A missing or different archive stops the check
-before it installs a plugin. The job exits 0 for a pass, 1 for a violation and 2
-for anything that did not finish.
+before it installs a plugin. Known findings are listed in
+`scripts/ci/import-check-known-findings.json` and compared by
+`scripts/ci/import-check-known.mjs`: the job exits 0 when every finding matches
+that list (printing `known findings: N, not release-ready`, with notices for
+vanished entries or lower counts outside `main`), 1 for any new finding, higher
+count, or (with `--exact` on `main`) vanished entry or lower count, and 2 for
+anything that did not finish.
 
 `buyer-archives.yml` holds the jobs `buyer archives` and `buyer-floor`, which
-check the approval record against the locks and stop before any install. It starts
-only by hand (`workflow_dispatch`). A later change turns it on for pull requests,
-once it downloads the approved archives and the refusal tests exist.
+check the approval record against the locks and pinned owner approvals, download
+and verify the approved archives, and install and build before running the buyer
+tests (`buyer`) or floor refusal checks (`buyer-floor`). It starts only by hand
+(`workflow_dispatch`).
 
 ## State of this repository
 

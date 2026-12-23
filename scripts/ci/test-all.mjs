@@ -83,6 +83,8 @@ const IMPORT_ROW = {
 const BUYER_ROW = { suite: 'Buyer execution suite', directory: 'stdio-mcp', prepare: 'buyer', commands: ['npm run test:buyer', 'npm run test:buyer:installed'], runtimes: ['22.23.3'] };
 
 const outcome = (result, cause) => ({ result, cause });
+/** True only when a child process exited 0 without hitting its deadline or failing to spawn. */
+const commandPassed = (run) => Boolean(run) && !run.spawnFailed && !run.timedOut && run.status === 0;
 function exitCause({ status, signal, spawnFailed, timedOut }) {
   if (spawnFailed) return 'spawn-failed';
   if (timedOut) return 'timeout';
@@ -216,7 +218,7 @@ async function runInGroup(command, args, cwd, { env = {}, captureBytes = 0, dead
       running = null;
       closed = true;
       const output = captured === null ? { captureFailed: true } : { captured };
-      closeResult = { status, signal, ...(timedOut ? { timedOut: true } : {}), ...(captureBytes ? output : {}) };
+      closeResult = { status: timedOut ? null : status, signal, ...(timedOut ? { timedOut: true } : {}), ...(captureBytes ? output : {}) };
       if (stopped) {
         if (!groupAlive(child)) {
           clearTimeout(killTimer);
@@ -278,7 +280,7 @@ async function runDeliveredRow({ suite, directory, prepare, commands, runtimes, 
   const deadlineMs = rowDeadlineMs(suite);
   for (const command of commands) {
     const run = await runCommand(command, cwd, { deadlineMs });
-    if (run.status !== 0) return outcome('fail', exitCause(run));
+    if (!commandPassed(run)) return outcome('fail', exitCause(run));
   }
   return creditFor(runtimes);
 }
@@ -346,7 +348,7 @@ async function runCheckerSuite(run) {
   const prepared = path.join(run.root, 'stdio', 'preparation', 'source', 'stdio-mcp');
   if (!hasScripts(prepared, ['test:thin-plugin'])) return outcome('unverifiable', 'suite-absent');
   const suite = await runCommand(CHECKER_ROW.commands[0], prepared, { env: { ...run.env, ...npmHelperEnv(run.root, { ignoreScripts: false }) }, deadlineMs });
-  return suite.status === 0 ? creditFor(CHECKER_ROW.runtimes) : outcome('fail', exitCause(suite));
+  return commandPassed(suite) ? creditFor(CHECKER_ROW.runtimes) : outcome('fail', exitCause(suite));
 }
 
 /** Scans both prepared plugins with a checker that has just told a forbidden import from an allowed one, then closes the run, which it does after any failure too. */
@@ -403,7 +405,7 @@ async function receivedArchives(receipt, record, candidateDir) {
 async function runNpm(calls, env, deadlineMs = CHILD_DEADLINE_MS) {
   for (const [directory, ...args] of calls) {
     const run = await runInGroup('npm', args, path.join(REPO_ROOT, directory), { env, deadlineMs });
-    if (run.status !== 0) return outcome('fail', exitCause(run));
+    if (!commandPassed(run)) return outcome('fail', exitCause(run));
   }
   return null;
 }
