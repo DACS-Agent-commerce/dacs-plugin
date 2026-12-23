@@ -475,12 +475,30 @@ export function createReservationLane(options) {
     return Object.freeze({anchor, payment});
   }
 
+  /**
+   * Reads the ledger once and returns purchaseId → the frozen list of its released stages, or null while any debit,
+   * reservation, move, settlement or operator decision of that purchase is unfinished.
+   */
+  function releasedStages() {
+    const {reservations, moves, settlementIntents, resolutionAudit = []} = journal.liveView(), all = ledger.keyedAll();
+    if (!Array.isArray(resolutionAudit) || resolutionAudit.some(row => !row?.purchaseId || !row.state)) return () => null;
+    return purchaseId => {
+      const own = row => row.purchaseId === purchaseId, records = all.filter(own), keys = STAGES.map(stage => stageKey(purchaseId, stage));
+      const unfinished = records.some(record => record.released !== true) ||
+        reservations.some(row => own(row) && (row.state === 'open' || (row.state === 'linked' && !records.some(record => record.key === row.key)))) ||
+        moves.some(move => move.state === 'open' && keys.includes(move.key)) ||
+        settlementIntents.some(intent => own(intent) && intent.state === 'open') ||
+        resolutionAudit.some(row => own(row) && row.state === 'pending');
+      return unfinished ? null : Object.freeze(records.map(record => record.stage));
+    };
+  }
+
   let queue = Promise.resolve();
   const queued = fn => (...args) => {
     const result = queue.then(() => fn(...args));
     queue = result.catch(() => {});
     return result;
   };
-  return Object.freeze({reserveForPurchase, bindReservedWrite, rolloverIfDue, coverage, registerStep, egressAllowed,
+  return Object.freeze({reserveForPurchase, bindReservedWrite, rolloverIfDue, coverage, registerStep, egressAllowed, releasedStages,
     settleStage: queued(settleStage), releaseUnsentStart: queued(releaseUnsentStart), reconcileAtOpen: queued(reconcileAtOpen)});
 }

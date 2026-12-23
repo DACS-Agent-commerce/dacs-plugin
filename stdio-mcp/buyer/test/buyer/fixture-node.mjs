@@ -1,6 +1,6 @@
 // A local stand-in for one Demos node. It listens on loopback only and answers with fixed data.
 import {once} from 'node:events';
-import {readFileSync, renameSync, writeFileSync} from 'node:fs';
+import {existsSync, readFileSync, renameSync, rmSync, writeFileSync} from 'node:fs';
 import {createServer} from 'node:http';
 
 /** The endpoint the wallet and the admission are bound to. Requests to it are answered by the fixture. */
@@ -22,6 +22,19 @@ export function routeToFixture(origin) {
     const answer = await nativeFetch(new URL(pathname, origin), init);
     return Object.defineProperty(answer, 'url', {value: href});
   };
+}
+
+const settingsPath = countsPath => countsPath + '.settings';
+
+/**
+ * Change what the running node answers, from any process: `height` of the last block, `networkFee` in DEM, and `unavailable`,
+ * which answers HTTP 503 to every request (`true`) or, after counting it, to one execute stage (`'confirmTx'`, `'broadcastTx'`).
+ * Without a setting the node gives its fixed answers. `null` clears them all.
+ */
+export function setFixture(countsPath, settings) {
+  if (settings === null) return rmSync(settingsPath(countsPath), {force: true});
+  writeFileSync(settingsPath(countsPath) + '.tmp', JSON.stringify(settings));
+  renameSync(settingsPath(countsPath) + '.tmp', settingsPath(countsPath));
 }
 
 /** Combine the node's network counts with the probe's key counts. Throws when either file is missing. */
@@ -55,11 +68,12 @@ export async function createFixtureNode({identityRecord, countsPath, port = 0}) 
     writeFileSync(countsPath + '.node.tmp', JSON.stringify(network));
     renameSync(countsPath + '.node.tmp', countsPath + '.node');
   };
+  const settings = () => existsSync(settingsPath(countsPath)) ? JSON.parse(readFileSync(settingsPath(countsPath), 'utf8')) : {};
   const reads = {
     getBlockByNumber: ({blockNumber}) => blockAt(blockNumber, identityRecord.chainIdentity),
-    getLastBlockNumber: () => accepted(1),
+    getLastBlockNumber: () => accepted(settings().height ?? 1),
     getAddressNonce: () => accepted(0),
-    getNetworkParameters: () => accepted({networkFee: 1, rpcFee: 0, additionalFee: 0}),
+    getNetworkParameters: () => accepted({networkFee: settings().networkFee ?? 1, rpcFee: 0, additionalFee: 0}),
     getNetworkInfo: () => accepted({chainId: 1, forks: {osDenomination: {activated: true}, signatureDomain: {activated: false}}}),
     searchStoragePrograms: () => accepted([]),
   };
@@ -83,9 +97,11 @@ export async function createFixtureNode({identityRecord, countsPath, port = 0}) 
     }
     network.requests++;
     save();
-    const found = request.method === 'POST';
-    response.writeHead(found ? 200 : 404, {'content-type': 'application/json'});
-    response.end(found ? JSON.stringify(answer(JSON.parse(Buffer.concat(chunks)), request.headers)) : '{}');
+    const found = request.method === 'POST', body = found ? JSON.parse(Buffer.concat(chunks)) : null, {unavailable} = settings();
+    const reply = found && unavailable !== true ? JSON.stringify(answer(body, request.headers)) : '{}';
+    const refused = unavailable === true || (unavailable && unavailable === body?.params?.[0]?.extra);
+    response.writeHead(refused ? 503 : found ? 200 : 404, {'content-type': 'application/json'});
+    response.end(refused ? '{}' : reply);
   });
   // Only the caller ends an idle connection. A node that stalls would otherwise close one with a request already waiting.
   server.keepAliveTimeout = 0;
