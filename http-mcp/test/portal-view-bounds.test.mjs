@@ -4,6 +4,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { openDatabase } from '../src/store/database.mjs';
 import { SAVED_STRING_LIMIT } from '../src/portal/saved-state-view.mjs';
+import { escapeJson, SELLER_REPORT_MAX } from '../src/mcp/seller-content.mjs';
+import { modelPurchaseView } from '../src/mcp/purchase-model-view.mjs';
+import { purchasedReportView } from '../public/portal/purchased-report.mjs';
+import { reportProjection, rehash } from './helpers/purchased-report-dom.mjs';
 import { purchaseOperation, purchaseService, startPortal } from './helpers/portal-world.mjs';
 
 const SECRET_NAMES = ['signature', 'signedTransaction', 'signedBytes', 'privateKey', 'seed', 'mnemonic', 'capability', 'token', 'replay'];
@@ -48,4 +52,77 @@ test('a purchase view, status and readback answer built from saved state holding
     assert.ok(shown.next.length < long.length);
     assert.doesNotMatch(JSON.stringify(answer.body), /sig-in-terms|sig-in-evidence|replayable request/);
   }
+});
+
+test('from the view route to the page, a delivered report is shown whole up to the report limit, named too long above it and refused when its bytes changed, while other long strings are still cut', async (t) => {
+  const long = 'N'.repeat(5_000), cut = `${long.slice(0, SAVED_STRING_LIMIT)}…[truncated]`;
+  let protocol;
+  const { service } = purchaseService();
+  service.portalEvidence = () => ({ next: long, protocol });
+  const db = openDatabase(':memory:');
+  const portal = await startPortal({ db, purchases: service, config: { showcaseReportView: true } });
+  const switchedOff = await startPortal({ db, purchases: service });
+  t.after(async () => { await portal.close(); await switchedOff.close(); db.close(); });
+  const read = async (from = portal) => {
+    const { status, body: { evidence } } = await from.post('view');
+    assert.equal(status, 200);
+    assert.equal(evidence.next, cut);
+    assert.equal(evidence.protocol.delivery.evidenceHold.reason, cut);
+    return { delivery: evidence.protocol.delivery, page: purchasedReportView(evidence.protocol) };
+  };
+  const reasonOf = (page) => page.rows.find(([label]) => label === 'Reason')?.[1];
+  const deliver = (text, members = {}) => {
+    protocol = reportProjection();
+    protocol.delivery.evidenceHold.reason = long;
+    Object.assign(protocol.delivery.report, members).content.text = text;
+    return rehash(protocol).delivery;
+  };
+
+  const text = 'A long report. '.repeat(334).slice(0, 5_000);
+  const { report, deliverableRef } = deliver(text);
+  const { delivery, page } = await read();
+  assert.equal(reasonOf(page), undefined);
+  assert.equal(page.available, true);
+  assert.equal(page.text, text);
+  assert.equal(page.hash, deliverableRef.contentHash);
+  assert.deepEqual(delivery.report, report);
+  // The page shows a report only with the switch on; without it the answer is as before.
+  assert.equal((await read(switchedOff)).delivery.report.content.text, `${text.slice(0, SAVED_STRING_LIMIT)}…[truncated]`);
+
+  // Changed bytes arrive whole too, and the page refuses them.
+  report.content.text = text.replace('long', 'lone');
+  const changed = await read();
+  assert.deepEqual(changed.delivery.report, report);
+  assert.equal(changed.page.available, false);
+  assert.match(reasonOf(changed.page), /The report bytes do not match the verified SHA-256/);
+
+  // Of the signing members the hash leaves out only a top-level `signature`; without one of the others the report would not match.
+  deliver(text, { signature: 'top-level', seed: 'hashed', extra: { signature: 'hashed' } });
+  const members = await read();
+  assert.equal(members.page.available, true);
+  assert.equal(Object.hasOwn(members.delivery.report, 'signature'), false);
+  assert.deepEqual([members.delivery.report.seed, members.delivery.report.extra], ['hashed', { signature: 'hashed' }]);
+
+  // Measured as the assistant's copy is: the escaped JSON, where `<` takes six units.
+  deliver('');
+  const room = SELLER_REPORT_MAX - escapeJson(protocol.delivery.report).length;
+  const fitting = '<'.repeat(Math.floor(room / 6)) + 'x'.repeat(room % 6);
+  deliver(fitting);
+  assert.equal((await read()).page.text, fitting);
+  deliver(`${fitting}x`);
+  const over = await read();
+  assert.equal(Object.hasOwn(over.delivery, 'report'), false);
+  assert.equal(over.page.available, false);
+  assert.equal(reasonOf(over.page), JSON.stringify('The report is too long to show here. The assistant can read the beginning of it with the purchase status.'));
+  // That sentence is true: the purchase status carries a verified preview, not the whole report.
+  const preview = modelPurchaseView({ protocol }).protocol.delivery.report;
+  assert.equal(preview.truncated, true);
+  assert.ok(escapeJson(protocol.delivery.report).startsWith(JSON.parse(preview.text.split('\n')[1])));
+  // Nothing is promised for a long report the assistant would not get either.
+  protocol.delivery.report.content.text += 'x';
+  const unverified = await read();
+  assert.equal(modelPurchaseView({ protocol }).protocol.delivery.report, null);
+  assert.equal(Object.hasOwn(unverified.delivery, 'report'), false);
+  assert.equal(unverified.page.available, false);
+  assert.doesNotMatch(reasonOf(unverified.page), /assistant/);
 });

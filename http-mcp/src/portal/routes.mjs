@@ -20,7 +20,7 @@ import { AccountError } from '../accounts.mjs';
 import { OutboundError } from '../util/http.mjs';
 import { allowlistedCause, sellerRefusalCode } from '../util/allowlisted-cause.mjs';
 import { RELAY_PHASES, RelayAccessError } from '../wallet/relay-access.mjs';
-import { savedField, savedStateView } from './saved-state-view.mjs';
+import { savedEvidenceView, savedField, savedStateView } from './saved-state-view.mjs';
 import { handoffRefusal } from './handoff-refusal.mjs';
 import { SCOPE_DESCRIPTIONS, RESOURCE_SCOPES } from '../auth/scopes.mjs';
 import { transaction } from '../store/database.mjs';
@@ -336,7 +336,8 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
     delivery: deliveryView(operation.id),
     expiresAt: operation.expiresAt,
     linkExpiresAt: operation.handoffExpiresAt ?? null,
-    evidence: savedStateView(purchases.portalEvidence(operation), EVIDENCE_MEMBERS),
+    // Only the report view shows the delivered report, so only then is it sent whole.
+    evidence: (config.showcaseReportView === true ? savedEvidenceView : savedStateView)(purchases.portalEvidence(operation), EVIDENCE_MEMBERS),
     // Only while this process runs the purchase's Agreement plan step.
     ...(purchases.planRunning?.(operation) ? { planRunning: true } : {}),
     ...(config.portalAutoAdvance==='on'?{autoAdvance:{requiresSignature:requiresSignature(operation)}}:{}),
