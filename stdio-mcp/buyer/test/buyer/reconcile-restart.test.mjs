@@ -1,9 +1,12 @@
 // What a restart keeps of a purchase, what the first run after it finishes or holds, and what a repair of one purchase leaves alone.
 // Every restart reopens the same files with new handles. No key, network or node.
 import assert from 'node:assert/strict';
-import fs, {readFileSync, writeFileSync} from 'node:fs';
+import {spawnSync} from 'node:child_process';
+import fs, {readFileSync, unlinkSync, writeFileSync} from 'node:fs';
 import {syncBuiltinESMExports} from 'node:module';
+import {dirname, join} from 'node:path';
 import {test} from 'node:test';
+import {fileURLToPath} from 'node:url';
 import {ceiling, code, HOUR, inScope, PRICE, SENT, STAGES, STORAGE, world} from './reconcile-fixture.mjs';
 import {pay as payAndReadBack, setStage} from './purchase-world.mjs';
 
@@ -266,6 +269,7 @@ test('a run for one purchase adds no hold for an anchor this process sent, and l
   }
 });
 
+const worker = fileURLToPath(new URL('./unsent-worker.mjs', import.meta.url));
 /** A purchase that ended before its anchor was tried, with `bindAnchor` after the anchor was bound. `release` asks the real lane to free both stages. */
 async function unsent(t, {bindAnchor = false} = {}) {
   const w = await world(t), id = await w.buy('ended', {committed: false, bindAnchor});
@@ -273,7 +277,17 @@ async function unsent(t, {bindAnchor = false} = {}) {
   assert.equal((await w.service.cancel({accountId: w.accountId, operationId: id})).cancelled, true);
   const {revision} = w.saved();
   w.unsent = asked => ({operation: w.readers.operation(asked), history: w.readers.history(asked), approval1: {purchaseId: asked, operationId: asked, closed: true, revision}});
-  return {w, id, release: () => w.locked(owner => w.lanes.releaseUnsentStart(owner, {purchaseId: id, operationId: id, bindingClosedRevision: revision}))};
+  const request = {purchaseId: id, operationId: id, bindingClosedRevision: revision};
+  /** Closes this process's store and asks a child process for the release, which SIGKILL ends at `cut`. The lock file it leaves is removed by hand. */
+  function killedAt(cut) {
+    const folder = dirname(w.keystoreRealPath);
+    writeFileSync(join(folder, 'start-proof.json'), JSON.stringify(w.unsent(id)));
+    w.close();
+    const child = spawnSync(process.execPath, [worker, dirname(w.ledgerFile), cut, JSON.stringify(request), w.keystoreRealPath, String(w.clock.now())], {encoding: 'utf8', timeout: 30_000});
+    assert.deepEqual([child.signal, child.status], ['SIGKILL', null], child.stderr);
+    unlinkSync(`${w.keystoreRealPath}.purchase-lock`);
+  }
+  return {w, id, killedAt, release: () => w.locked(owner => w.lanes.releaseUnsentStart(owner, request))};
 }
 
 test('a run for one purchase leaves the half-finished release of an unsent Start to its repeat', async t => {
@@ -291,6 +305,48 @@ test('a run for one purchase leaves the half-finished release of an unsent Start
   await release();
   assert.equal(await w.run({purchaseId: id}), undefined);
   assert.deepEqual([w.gate(id), w.spent(), settlements(), states()], ['open', 0n, [1, 1], ['done', 'done']]);
+});
+
+test('a release of an unsent Start that is killed on its way through the ledger holds its purchase until the repeat', async t => {
+  // Killed after both rows are saved and before the ledger takes either, then between the two settlements of the ledger.
+  for (const [cut, left] of [['intents', [full.anchor, full.payment]], ['anchor', [0n, full.payment]]]) {
+    const {w, id, killedAt, release} = await unsent(t, {bindAnchor: true}), next = await w.buy('next'), asked = [];
+    killedAt(cut);
+    await w.start('state', {lane: lane => ({settleStage: (owner, request) => { asked.push(request.settlementId); return lane.settleStage(owner, request); }})});
+    const before = w.bytes(), states = () => w.intents(id).map(row => row.state), charged = () => STAGES.map(stage => w.charged(id, stage));
+    await w.run();
+    assert.deepEqual([states(), charged(), w.bytes()], [['open', 'open'], left, before], cut);
+    assert.deepEqual([w.gate(id), w.gate(next)], [UNMATCHED, 'open'], cut);
+    // The rows belong to the release, so their IDs are used for no other settlement.
+    for (let time = 0; time < 2; time++) assert.deepEqual([await w.run({purchaseId: id}).then(step => step, error => error.code), asked], [undefined, []], cut);
+    assert.deepEqual([w.gate(id), w.gate(next), charged(), w.bytes()], [UNMATCHED, 'open', left, before], cut);
+    await release();
+    assert.equal(await w.run({purchaseId: id}), undefined, cut);
+    assert.deepEqual([w.gate(id), w.gate(next), w.gate(), states(), charged()], ['open', 'open', 'open', ['done', 'done'], [0n, 0n]], cut);
+    const done = w.bytes();
+    await release();
+    assert.deepEqual([w.bytes(), STAGES.map(stage => w.record(id, stage).settlements.length), w.spent()], [done, [1, 1], full.anchor + full.payment], cut);
+  }
+});
+
+test('a stage that may have been sent stays held, also with the open rows of an unsent Start', async t => {
+  const sent = (w, id) => w.records(id, 'anchor', SENT, {named: true});
+  for (const [name, cut, change, answer, step] of [
+    ['the wallet has records of a send', 'intents', sent, undefined, ANCHOR_OPEN],
+    ['the same, and the ledger released the stage', 'anchor', sent, undefined, ANCHOR_OPEN],
+    ['the journal calls the payment issued', 'intents', (w, id) => w.setPayment(id, 'issued'), 'pending', PAYMENT_OPEN],
+  ]) {
+    const {w, id, killedAt, release} = await unsent(t, {bindAnchor: true});
+    await change(w, id);
+    killedAt(cut);
+    await w.start();
+    await w.run();
+    const before = w.bytes();
+    assert.deepEqual([await w.run({purchaseId: id}), w.gate(id), w.bytes()], [answer, UNMATCHED, before], name);
+    // The repeat ends the mismatch. What the full run found about the stage still holds the purchase.
+    await release();
+    assert.deepEqual([await w.run({purchaseId: id}), w.gate(id)], [answer, step], name);
+  }
 });
 
 test('a settlement that stopped before the ledger keeps its ID, so no second one is saved', async t => {
@@ -358,4 +414,39 @@ test('a Start that sent nothing does not block the buyer after a restart', async
   await cut.release();
   assert.equal(await cut.w.run({purchaseId: cut.id}), undefined);
   assert.deepEqual([cut.w.gate(cut.id), cut.w.gate(other)], ['open', 'open']);
+});
+
+test('a store whose journal names an earlier version keeps its charge and files unchanged', async t => {
+  const {w, id} = await unsent(t, {bindAnchor: true}), storeFile = `${w.keystoreRealPath}.purchases.sqlite`;
+  const v3 = readFileSync(w.journalFile, 'utf8'), anchorKey = JSON.stringify([id, 'anchor']);
+  const files = () => [w.ledgerFile, w.journalFile, storeFile].map(path => readFileSync(path));
+  const anchorRecord = () => JSON.parse(readFileSync(w.ledgerFile, 'utf8')).keyedReservations.find(row => row.key === anchorKey);
+  const anchorCharge = () => Object.values(anchorRecord().remaining).reduce((sum, part) => sum + BigInt(part), 0n);
+  assert.equal(w.readers.operation(id).state.protocol.walletAnchorClaimed, undefined);
+  await inScope(w, id, 'anchor', async ({readChecked}) => { assert.deepEqual(await readChecked(), []); });
+  assert.deepEqual([anchorCharge(), anchorRecord().released, w.spent()], [full.anchor, false, full.anchor + full.payment]);
+  w.close();
+
+  const earlier = {code: 'purchase_journal_unreadable', earlierVersion: true};
+  for (const version of [2, 1]) {
+    writeFileSync(w.journalFile, JSON.stringify({...JSON.parse(v3), version}));
+    const before = files();
+    const refused = await (async () => { await w.start(`old-${version}`); await w.run(); })().then(() => null, error => error);
+    // Checked before the refusal so a journal that accepts an earlier version fails here, where the charge is freed.
+    assert.deepEqual([anchorCharge(), anchorRecord().released, w.spent(), files()], [full.anchor, false, full.anchor + full.payment, before],
+      `version ${version}: nothing is freed and ledger, journal and purchase store are unchanged`);
+    assert.deepEqual({code: refused?.code, earlierVersion: refused?.earlierVersion}, earlier, `version ${version}`);
+    assert.equal(w.gate(), 'run-incomplete', `version ${version}`);
+    await assert.rejects(w.open(), earlier, `version ${version}`);
+    await assert.rejects(w.buy('next'), `version ${version}`);
+    assert.deepEqual([anchorCharge(), anchorRecord().released, w.spent(), files()], [full.anchor, false, full.anchor + full.payment, before], `version ${version}`);
+  }
+
+  // Restoring version 3 alone lets the startup check run and release the unclaimed order record.
+  writeFileSync(w.journalFile, v3);
+  await w.start('v3');
+  await w.run();
+  assert.deepEqual([w.gate(), w.gate(id), w.charged(id, 'anchor'), w.record(id, 'anchor').settlements.length, w.charged(id, 'payment'), w.spent()],
+    ['open', 'open', 0n, 1, full.payment, full.payment]);
+  assert.equal(w.gate(await w.buy('next')), 'open');
 });

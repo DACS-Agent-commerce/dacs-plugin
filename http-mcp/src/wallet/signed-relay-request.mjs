@@ -72,7 +72,7 @@ export function authenticateWallet(input) {
 function validTransfer(value) {
   return exact(value, ['nonce', 'to', 'amountOs', 'payloadDigest'])
     && Number.isSafeInteger(value.nonce) && value.nonce >= 0 && typeof value.to === 'string'
-    && decimal(value.amountOs) && typeof value.payloadDigest === 'string' && /^[a-f0-9]{64}$/i.test(value.payloadDigest);
+    && decimal(value.amountOs) && typeof value.payloadDigest === 'string' && HASH.test(value.payloadDigest);
 }
 
 /** Returns a parsed bind, signature or claim, or a refusal. Invalid options throw. */

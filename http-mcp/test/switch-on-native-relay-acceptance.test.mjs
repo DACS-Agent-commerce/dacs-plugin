@@ -33,8 +33,13 @@ function scratchDir(t, prefix) {
   return directory;
 }
 
-// The seven inputs a buyer session's protocol is built with.
-const PROTOCOL_MEMBERS = ['demDeliveryContext', 'nativeAgreementPayment', 'nativeDemDelivery', 'nativePaymentEvidence', 'nativeSellerCommitment', 'sellerTransport', 'walletAgreement'];
+// The eight inputs a buyer session's protocol is built with.
+const PROTOCOL_MEMBERS = ['demDeliveryContext', 'nativeAgreementPayment', 'nativeDemDelivery', 'nativePaymentEvidence', 'nativeSellerCommitment', 'sellerTransport', 'signedLane', 'walletAgreement'];
+// The lane reader among them answers about a payment and throws for any other kind.
+function assertLaneReader({ signedLane }, operationId) {
+  assert.equal(signedLane({ operationId, kind: 'native' }), 'unsigned');
+  assert.throws(() => signedLane({ operationId, kind: 'pay' }), { name: 'TypeError', message: 'signed_lane_kind_unknown' });
+}
 
 /** A switch-on configuration over NODE_ORIGIN with its own data directory. */
 function directConfig(t) {
@@ -164,6 +169,7 @@ test('the pinned purchase factories take the same synchronous stop source and th
   assert.equal(chain.network, TP1_APPROVED_IDENTITY_RECORD.network);
   assert.equal(chain.rpcOrigin, new URL(NODE_ORIGIN).origin);
   assert.deepEqual(Object.keys(protocol.dacsProtocol).sort(), PROTOCOL_MEMBERS);
+  assertLaneReader(protocol.dacsProtocol, prepared.id);
   const { walletAgreement } = protocol.dacsProtocol;
   assert.equal(Object.hasOwn(walletAgreement, 'sellerEndpoint'), false, 'no seller address is passed');
   assert.equal(walletAgreement.journal, h.app.services.clientJournal, 'the process journal');
@@ -240,6 +246,8 @@ test('preparing an Agreement purchase refuses an unverified Listing before any w
   // The session protocol supports the offline Agreement mode, so the Listing check is what refuses.
   assert.equal(protocol.supportsMode(OFFLINE_AGREEMENT_MODE), true);
   assert.deepEqual(Object.keys(options.dacsProtocol).sort(), PROTOCOL_MEMBERS);
+  assert.throws(() => options.dacsProtocol.signedLane({ operationId: 'pur_none', kind: 'native' }), { code: 'not_found' });
+  assert.throws(() => options.dacsProtocol.signedLane({ operationId: 'pur_none', kind: 'pay' }), { name: 'TypeError', message: 'signed_lane_kind_unknown' });
   assert.deepEqual(bridge.calls, [], 'no wallet bridge was built');
 });
 
