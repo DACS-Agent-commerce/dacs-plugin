@@ -130,7 +130,10 @@ const SAVED_STATES = {
   'a send without a known answer': { protocol: SIGNED, request: { state: 'claimed', step: 'broadcast-unknown' } },
   'a request that does not match its hash': { protocol: SIGNED, request: { hash: 'ab'.repeat(32) } },
   'a request saved for another account': { protocol: SIGNED, request: { accountId: 'acct-other' } },
-  'a fetch that only the client saved': { protocol: { ...SIGNED, walletAnchorClaimed: true } },
+  // The client sets this mark before it gives the request to the server, so a stored request normally comes with it.
+  'a stored request with the mark of the client, that nobody fetched': { protocol: { ...SIGNED, walletAnchorClaimed: true }, request: {}, unfetched: true },
+  'a fetched request with the mark of the client': { protocol: { ...SIGNED, walletAnchorClaimed: true }, request: { state: 'claimed' } },
+  'the mark of the client, its request row lost': { protocol: { ...SIGNED, walletAnchorClaimed: true } },
   'the order record found on the chain': { protocol: { ...SIGNED, stage: 'agreement-anchored', agreement: AGREEMENT }, request: { state: 'claimed' } },
   'the order record found, its request row lost': { protocol: { ...SIGNED, stage: 'agreement-anchored', agreement: AGREEMENT } },
   'the order record found, the payment to approve': { status: 'awaiting_approval', protocol: COMMITTED, request: { state: 'claimed' } },

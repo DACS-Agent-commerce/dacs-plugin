@@ -353,6 +353,8 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
     ...(config.sellerIdentities === 'on' ? { sellerName: savedField(operation.state?.sellerDisplayName), ...(sellerIdentity ? { sellerIdentity: savedField(sellerIdentity) } : {}) } : {}),
     ...(config.showcaseLedger ? { showcaseProgress: savedField(showcaseProgress({ operation: { ...operation, status }, history: purchases.status(operation.accountId, operation.id).history, protocol: purchases.portalEvidence(operation).protocol, evidence: purchases.portalEvidence(operation) })) } : {}),
     ...extra,
+    // With an unknown outcome the page never says beside it that nothing was signed.
+    ...(outcomeUnknown && extra.ended?.state === 'ended' ? { ended: undefined } : {}),
   });
   if(config.portalAutoAdvance==='on')router.post('/portal/api/purchase/:id/auto/recheck',json,readApi(async(req)=>{
     const operation=purchases.portalOperation(req.params.id,req.body?.token);

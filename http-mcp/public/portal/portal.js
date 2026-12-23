@@ -877,7 +877,7 @@ async function purchaseFlow(id) {
       simulatedProfile && asked === 'awaiting_approval'
         ? el('p', { class: 'muted' }, 'This simulated step stands in for “Approve DEM testnet purchase” on a real server: the seller, chain and payment here are local fixtures, and no real DEM moves.')
         : null,
-      details([...termsRows(view), ...(view.status === 'awaiting_approval' ? [['Approve before', new Date(t.approvalExpiresAt).toLocaleString()]] : [])]),
+      details([...termsRows(view), ...(asked === 'awaiting_approval' ? [['Approve before', new Date(t.approvalExpiresAt).toLocaleString()]] : [])]),
       renderShowcaseProgress(view.showcaseProgress, el),
       ...protocolNodes(ev.protocol, !proven && ['agreement_pending', 'awaiting_approval', 'approved', 'payment_handoff'].includes(asked), t.protocol?.transportBinding),
       report,

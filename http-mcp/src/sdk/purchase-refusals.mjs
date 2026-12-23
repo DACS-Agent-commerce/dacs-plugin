@@ -3,11 +3,11 @@ const REFUSALS = Object.freeze({
   'write-fee-cap': 'The fees, gas and storage of this purchase would pass its limit, or could not be read. Nothing was offered for signing by this step. Try again when the network fee is lower.',
   payment_recovery_uncertain: 'It is not known whether the payment was sent. Nothing was changed. Do not pay again. Check again later.',
 });
-const NEW_WALLET = 'To buy now, use a new wallet.';
+// The outcome of a purchase that keeps its wallet locked is unknown, so none of these sentences sends the buyer to another wallet.
 const RELEASES = Object.freeze({
-  'may-have-been-sent': id => `Purchase ${id} may already have reached the wallet, so this wallet stays locked. Do not send it again. ${NEW_WALLET}`,
-  'record-unreadable': id => `It cannot be read whether purchase ${id} reached the wallet, so this wallet stays locked. Do not approve ${id}. Ask again later. ${NEW_WALLET}`,
-  'cannot-be-proven': id => `It cannot be proven that purchase ${id} was never handed out. This wallet stays locked. Use a new wallet; the owner can still move the DEM with a wallet app.`,
+  'may-have-been-sent': id => `Purchase ${id} may already have reached the wallet, so this wallet stays locked. Do not send it again.`,
+  'record-unreadable': id => `It cannot be read whether purchase ${id} reached the wallet, so this wallet stays locked. Do not approve ${id}. Ask again later.`,
+  'cannot-be-proven': id => `It cannot be proven that purchase ${id} was never handed out. This wallet stays locked. The owner can still move the DEM with a wallet app.`,
   'held-by-another': id => `Purchase ${id} cannot be freed, because another open purchase also holds this wallet.`,
   'try-again': id => `Freeing the wallet from purchase ${id} was not started. Ask again shortly.`,
   uncertain: id => `It is not known whether the wallet was freed from purchase ${id}. Ask again; repeating is safe.`,
@@ -35,8 +35,8 @@ export const outcomeUnknownText = (id, place = 'This page') => `The time to appr
 /** Returns what an attempt to end a purchase did (endAgreement's answer), or null when it changed nothing worth telling. */
 export function purchaseEndedText({ state, page, buyerSigned }) {
   if (state === 'ended') return `${buyerSigned ? 'No transaction' : 'Nothing'} was signed and nothing was paid. This purchase has ended.`;
-  if (state === 'record-unreadable') return `It cannot be read whether a wallet fetched the Agreement request. Nothing was ended, and this wallet stays locked. Do not approve it. Load this page again later. ${NEW_WALLET}`;
+  if (state === 'record-unreadable') return `It cannot be read whether a wallet fetched the Agreement request. Nothing was ended, and this wallet stays locked. Do not approve it. Load this page again later.`;
   if (state !== 'already-started') return null;
   return page === 'start' ? 'The purchase already started. Nothing was ended. You can still say No on the Agreement page, as long as your wallet has not fetched the request.'
-    : `The purchase already started: a wallet fetched the Agreement request. This wallet stays locked. Do not approve it again. ${NEW_WALLET}`;
+    : `The purchase already started: a wallet fetched the Agreement request. This wallet stays locked. Do not approve it again.`;
 }

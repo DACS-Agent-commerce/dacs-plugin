@@ -186,7 +186,11 @@ test('the payment page shows an unproven payment as unknown and says not to pay 
 const OVER = 'The time to approve this purchase is over. It is not known whether your wallet signed or sent something for it. Do not start or pay it a second time. Keep your order number: TEST. This page shows the result once the server finds it on the chain.';
 const agreementPending = { status: 'agreement_pending', canDecline: true, autoAdvance: { requiresSignature: true }, evidence: { protocol: { stage: 'agreement-signing' } } };
 // The view that the server sends once the time is over and nobody knows what the wallet did.
-const overView = ({ canDecline: _none, ...view }) => ({ ...view, autoAdvance: { requiresSignature: false }, evidence: { ...view.evidence, outcomeUnknown: true, next: OVER } });
+const overView = (view) => {
+  const shown = { ...view, autoAdvance: { requiresSignature: false }, evidence: { ...view.evidence, outcomeUnknown: true, next: OVER } };
+  delete shown.canDecline;
+  return shown;
+};
 
 test('a purchase that ran out with an unclear payment shows its own text beside the payment warning, and neither replaces the other', async () => {
   for (const auto of [false, true]) for (const status of ['agreement_pending', 'awaiting_approval']) {
@@ -195,6 +199,7 @@ test('a purchase that ran out with an unclear payment shows its own text beside 
     const alerts = flowOf(page).querySelectorAll('p').filter(node => [OVER, UNKNOWN + CANCEL].includes(node.text)).map(node => node.text);
     assert.deepEqual(alerts, [OVER, UNKNOWN + CANCEL], `${status}, automatic page ${auto}: ${flowOf(page).text}`);
     assert.deepEqual(flowOf(page).querySelectorAll('button').map(button => button.text), ['Re-check DACS steps']);
+    assert.ok(!flowOf(page).text.includes('Approve before'), 'a time that has passed is no deadline');
     if (auto) page.destroy();
   }
 });

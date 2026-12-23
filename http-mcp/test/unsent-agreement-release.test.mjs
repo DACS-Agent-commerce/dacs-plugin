@@ -4,6 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import './helpers/lift-purchase-hold.mjs';
+import { WALLET_RELEASE_STATES, purchaseEndedText, walletReleaseText } from '../src/sdk/purchase-refusals.mjs';
 
 const { toolRaw } = await import('./helpers/flows.mjs');
 const { PURCHASE_SERVICE_ACTIVE } = await import('../src/sdk/activation-seams.mjs');
@@ -66,12 +67,20 @@ test('a purchase that expired while nobody looked and a rejected one are freed b
   });
 });
 
+test('no sentence about a wallet that stays locked sends the buyer to another wallet', () => {
+  const ended = ['already-started', 'record-unreadable'].flatMap(state => ['start', 'agreement'].map(page => purchaseEndedText({ state, page })));
+  const kept = WALLET_RELEASE_STATES.filter(state => state !== 'free').map(state => walletReleaseText({ state, purchaseId: 'pur_TEST' }));
+  assert.equal(kept.length, 6);
+  for (const text of [...ended, ...kept]) assert.doesNotMatch(text, /(?:new|another|different) wallet/i);
+});
+
 test('an Agreement that was handed to the wallet stays locked, and cancel and prepare name that purchase', async t => {
   const w = await releaseWorld(t), buyer = await w.linkBuyer(), fetched = await strandedAgreement(w, buyer, { read: null });
   const named = ({ release, text }, state, purchase, sentence) => {
     assert.deepEqual(release, released(state, purchase));
     assert.ok(text.includes(sentence(purchase.operationId)), text);
-    assert.match(text, /this wallet stays locked[\s\S]*To buy now, use a new wallet/);
+    assert.match(text, /this wallet stays locked/);
+    assert.doesNotMatch(text, /new wallet/i);
   };
   const maySent = id => `Purchase ${id} may already have reached the wallet`;
   assert.equal(fetchRequest(w, buyer, fetched).delivery.state, 'claimed');
@@ -109,14 +118,15 @@ test('an Agreement that was handed to the wallet stays locked, and cancel and pr
   });
 });
 
-test('a saved plan without a handoff mark keeps refusing agreement_handoff_unproven, and the answer says to use a new wallet', async t => {
+test('a saved plan without a handoff mark keeps refusing agreement_handoff_unproven, and the answer names no other wallet', async t => {
   const w = await releaseWorld(t), buyer = await w.linkBuyer(), old = await strandedAgreement(w, buyer), journal = w.h.app.services.clientJournal;
   const [key, plan] = (await w.journal()).find(([, value]) => value.jobId === old.jobId || value.artifact?.jobId === old.jobId), { handoffMark, ...unmarked } = plan;
   await journal.put(key, unmarked);
   w.end(buyer, old, 'cancelled');
   const { release, text } = await w.prepareTool(buyer);
   assert.deepEqual(release, released('cannot-be-proven', old));
-  assert.ok(text.includes(`It cannot be proven that purchase ${old.operationId} was never handed out. This wallet stays locked. Use a new wallet`), text);
+  assert.ok(text.includes(`It cannot be proven that purchase ${old.operationId} was never handed out. This wallet stays locked. The owner can still move the DEM`), text);
+  assert.doesNotMatch(text, /new wallet/i);
   assert.deepEqual(await old.plan(), unmarked);
 
   await journal.put(key, { ...unmarked, handoffMark });

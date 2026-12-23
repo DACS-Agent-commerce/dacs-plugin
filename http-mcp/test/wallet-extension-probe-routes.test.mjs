@@ -40,7 +40,7 @@ const legacy = {
   // Each payment is compared with the purchase the buyer approved before the wallet is asked.
   // The Agreement page offers "No, end this purchase", and an unproven payment is told as unknown in place of its code.
   // An immediate native refusal says plainly that nothing was sent only when this tab's wallet record proves it.
-  'portal.js': 'f3308130b4b2268958af85416be3acf8cfd48343bfe081a287afa6218ec48f0a',
+  'portal.js': 'b27d896a70ca1968d6d9e1493eebbbb462d1676075f39a30a4191a4475e1855c',
   'portal.css': '89a42fa639c0cdd45a5fdd51ec33a4a9fcb218f2017e8528615c263687d3cb49',
 };
 
