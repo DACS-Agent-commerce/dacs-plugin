@@ -1541,6 +1541,15 @@ test('the budget check inside a held lock refuses what the public one refuses an
   for (const attempt of [() => check(w, D), () => ask(w, {id: D})]) await refuses(w, attempt, code('purchase_journal_unreadable'));
   fs.writeFileSync(w.journalFile, right);
 
+  // A purchase with its own reservation whose saved record, then its entry in the lane's view, names that of another.
+  await w.wallet.store.savePurchase(C, payEntry(C, {reservation: B}));
+  await refuses(w, () => check(w, C), wrong('reservation'));
+  await w.wallet.store.savePurchase(C, payEntry(C));
+  const mixed = createReservationLane({ledger: w.wallet.ledger, clock: w.options.now, stopCheck: () => false,
+    journal: {...w.wallet.journal, liveView: () => ({...w.wallet.journal.liveView(), entries: {[C]: payEntry(C, {reservation: B})}})}});
+  await w.wallet.journal.withLock(owner => assert.rejects(mixed.checkBudget({price: {amountOs: String(dem)}, seller: {payee}}, FEE, storage, C,
+    {owner, termsHash: hash}), wrong('reservation')));
+
   let ended;
   await w.wallet.journal.withLock(owner => { ended = owner; });
   const stranger = await reserved();
