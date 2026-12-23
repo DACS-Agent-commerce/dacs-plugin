@@ -222,7 +222,7 @@ async function main({ approval, out }) {
       if (!page.calls.some(({ body }) => transactionOf(body, 'confirmTx')?.content?.type === 'native')) continue;
       for (const tab of context.pages()) if (tab.url().startsWith(origin)) records = await tab.evaluate(paymentRecords, EFFECT_RECORDS_DB_NAME).catch(() => records);
     }
-    const signed = records[0]?.bytes && Uint8Array.from(records[0].bytes), payment = signed && parsed(Buffer.from(signed).toString());
+    const saved = records.find(({ kind }) => kind === 'signed')?.bytes, signed = saved && Uint8Array.from(saved), payment = signed && parsed(Buffer.from(signed).toString());
     const replay = await replayConfirmation({ calls: node.calls, hash: payment?.hash });
     const readback = payment ? await readBack({ nodeUrl, hash: payment.hash, address: payment.content.from }) : {};
     await Promise.all([node.settled(), page.settled()]);

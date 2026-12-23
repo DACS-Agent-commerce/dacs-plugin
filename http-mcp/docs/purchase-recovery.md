@@ -27,8 +27,25 @@ A cancelled purchase stays eligible for readback because payment may arrive late
 
 ## Holds
 
-A held purchase remains read-back-only. There is no automatic or operator release.
-Actions refuse with `recovery_held`. Its cause can be `recovery_readback_only`,
+A held purchase remains read-back-only, with three exceptions. The unsent Agreement
+plan of an ended purchase is released when the server's delivery record proves
+that no wallet fetched it, also after a restart, and also after a changed wallet
+link while no payment was handed out. The buyer's No, or the end of its time,
+also ends an open held purchase when no wallet fetched its Agreement request.
+The buyer can also withdraw the approval of a held purchase, which only saves
+the withdrawal. None of these signs or sends anything. There is no operator
+release.
+While the constant purchase hold (`src/sdk/purchase-hold.mjs`) is set, purchase
+actions, payment relay grant issuance, and Agreement CREATE `claim` and `pass`
+refuse with `purchase_path_held` (409 on the portal) before `recovery_held`,
+unless an earlier check refuses (see `SWITCHES.md`), and signed native relay phases return 403 `relay_access_denied`
+(logging `purchase_path_held` as the phase refusal cause, or
+`native_wallet_binding_held` or `native_wallet_rpc_held` when signed admission
+did not start). Once the purchase path is open, purchase actions and
+Agreement CREATE `claim` and `pass` refuse a held purchase with `recovery_held`,
+while signed native relay phases (logging `recovery_held` as the phase refusal
+cause) and signed relay grants return 403 `relay_access_denied` instead. A hold's
+cause can be `recovery_readback_only`,
 `recovery_row_missing`, a startup binding failure, or a readback refusal.
 Changed details give `recovery_account_changed`, `recovery_wallet_changed`,
 `recovery_generation_changed`, `recovery_ids_changed` or `recovery_binding_changed`.

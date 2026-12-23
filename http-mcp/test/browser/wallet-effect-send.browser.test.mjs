@@ -145,8 +145,8 @@ test('a signed CREATE is posted at most twice, once to confirm and once to broad
     for (const { extra, body, rows } of w.posts) {
       const { data } = JSON.parse(body).params[0];
       assert.equal(JSON.stringify(extra === 'confirmTx' ? data : data.response.data.transaction), text);
-      const [signed] = rows;
-      assert.deepEqual([signed.kind, Buffer.from(signed.bytes).toString(), rows.at(-1).kind], ['signed', text, STAGES[extra] + '-started']);
+      const [opening, signed] = rows;
+      assert.deepEqual([opening.kind, signed.kind, Buffer.from(signed.bytes).toString(), rows.at(-1).kind], ['signing-started', 'signed', text, STAGES[extra] + '-started']);
     }
     const { issued } = w.posts.at(-1);
     if (lost !== 'confirmTx') assert.deepEqual([issued.stage, issued.hash, JSON.stringify(issued.signedTransaction)], ['broadcast-started', w.signed.hash, text]);
@@ -170,8 +170,8 @@ test('a stop, a lock, a changed authority or a moved connection during authentic
     authority: [(w) => { w.onRead = () => { throw new TypeError('unreachable'); }; }, { timestamp: 'tp1_authority_failed', signature: 'tp1_authority_failed' }],
     connection: [(w) => { w.demos.rpc_url = 'http://127.0.0.2/'; }, { timestamp: 'tp1_local_binding_changed', signature: 'tp1_local_binding_invalid' }],
   };
-  // The five authentications of a payment or CREATE, by the request each one is for.
-  const steps = [['bind', 'held'], ['signature', 'held'], ['confirmTx', 'withheld'], ['claim', 'unknown'], ['broadcastTx', 'unknown']];
+  // The five authentications of a payment or CREATE, by the request each one is for. The lane opens after the first.
+  const steps = [['bind', 'held'], ['signature', 'withheld'], ['confirmTx', 'withheld'], ['claim', 'unknown'], ['broadcastTx', 'unknown']];
   for (const kind of KINDS) for (const [index, [step, state]] of steps.entries()) for (const [name, [change, codes]] of Object.entries(changes)) {
     for (const barrier of STAGES[step] ? ['timestamp', 'signature'] : ['timestamp']) {
       const w = await transactionWallet(t, kind), { open } = w.indexedDB, sign = w.demos.signMessage;
@@ -187,10 +187,10 @@ test('a stop, a lock, a changed authority or a moved connection during authentic
       assert.equal(w.auths.length, index + Number(barrier === 'signature'), where);
       assert.deepEqual(w.posts.map(({ extra }) => extra), index < 3 ? [] : ['confirmTx'], where);
       assert.deepEqual([answer.error.code, answer.error.cause, answer.data.state], state === 'unknown' || !code ? ['outcome_unknown', code, 'unknown'] : [code, undefined, state], where);
-      assert.equal(answer.data.hash, state === 'held' ? undefined : w.signed.hash);
-      if (state === 'held') assert.equal(last, undefined);
+      assert.equal(answer.data.hash, index < 2 ? undefined : w.signed.hash);
+      if (index < 2) assert.deepEqual([last?.kind, w.inputs], [index === 0 ? undefined : 'signing-started', []], where);
       else assert.deepEqual([last.kind, last.cause.code], [index < 3 ? 'confirm-withheld' : 'broadcast-withheld', code ?? 'unknown'], where);
-      if (name === 'stop' && state !== 'held') assert.deepEqual(answer.data.suspended, { lane: w.lane, kind: last.kind, code });
+      if (name === 'stop' && index >= 2) assert.deepEqual(answer.data.suspended, { lane: w.lane, kind: last.kind, code });
       // One last authority and stop reading may follow the change, the refusing one included; nothing polls or retries.
       if (name === 'stop' || name === 'authority') assert.deepEqual([w.reads - reads[0], w.stopReads - reads[1]], [1, Number(name === 'stop')], where);
       else assert.ok(w.reads - reads[0] <= 1 && w.stopReads - reads[1] <= 1, where);
@@ -354,7 +354,7 @@ test('the reply to the largest Agreement CREATE the wallet supports is read whol
 });
 
 test('every binding call of a payment or CREATE is bounded in time and size, refuses redirects and carries relay access', async (t) => {
-  const outcome = { bind: ['network_binding_unavailable', undefined, 'held'], signature: ['network_binding_unavailable', undefined, 'held'], broadcast: ['outcome_unknown', 'network_binding_unavailable', 'unknown'] };
+  const outcome = { bind: ['network_binding_unavailable', undefined, 'held'], signature: ['network_binding_unavailable', undefined, 'withheld'], broadcast: ['outcome_unknown', 'network_binding_unavailable', 'unknown'] };
   for (const kind of KINDS) for (const phase of ['bind', 'signature', 'broadcast', 'release']) for (const fault of ['stalled', 'oversized']) {
     const w = await transactionWallet(t, kind), inits = {};
     w.session.setRelayAccess('test relay');

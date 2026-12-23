@@ -30,8 +30,8 @@ const digest = value => sha256Hex(canonicalize(value));
 // JSON escapes a quote, so each one costs two bytes, and more again in every string that holds the JSON.
 const quotes = room => '"'.repeat(Math.floor(room / 2)) + 'x'.repeat(room % 2);
 
-// What each side derives the Agreement from. The seller calls this with its own Listing, not with the buyer's proposal.
-function agreementInput({ listing, buyerBundle, jobId, generatedAt, vetNote = '' }) {
+/** What each side derives the Agreement from. The seller calls this with its own Listing, not with the buyer's proposal. */
+export function agreementInput({ listing, buyerBundle, jobId, generatedAt, vetNote = '' }) {
   const { identity } = listing.seller;
   const vetRecordRef = claim => ({ anchor: { kind: 'storage-program', locator: compositeVerificationAddress(jobId, claim) + vetNote }, contentHash: sha256Hex('TEST-no-vet-record') });
   return { jobId, verifiedListing: { disposition: 'verified', listing, pin: pinOf(listing) }, selectedRail: RAIL, generatedAt,

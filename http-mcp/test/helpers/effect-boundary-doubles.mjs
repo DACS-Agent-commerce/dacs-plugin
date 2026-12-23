@@ -34,6 +34,7 @@ export function createMemoryRecords() {
 }
 
 const SIGNED_BYTES = [7, 8, 9, 10];
+const APPROVED_HASH = 'a'.repeat(64);
 
 // One tab: checks that read mutable `state`, call counters, numbered barrier
 // hooks (`on('authority', 2, fn)` runs inside the second authority read), a
@@ -77,7 +78,7 @@ export function createWorld({ clock = createFakeClock(), locks = createFakeLocks
   const world = {
     clock, locks, records, events, fence, boundary, checks, state, counts, sent, behavior, background, lane, operationId, sign, send, SIGNED_BYTES,
     on: (kind, call, hook) => hooks[kind].set(call, hook),
-    request: (overrides) => ({ operationId, lane, pinVersion: 'pin-1', approvalRevision: 'approval-1', sign, stages: [{ name: 'dispatch', send }], ...overrides }),
+    request: (overrides) => ({ operationId, lane, pinVersion: 'pin-1', approvalRevision: 'approval-1', approvedHash: APPROVED_HASH, sign, stages: [{ name: 'dispatch', send }], ...overrides }),
     runPass: (overrides) => boundary.runPass(world.request(overrides)),
     // Holds the fence as another operation until `release()`.
     holdFence(holderId = 'holder') {

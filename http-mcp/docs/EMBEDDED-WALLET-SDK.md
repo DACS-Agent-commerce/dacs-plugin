@@ -284,12 +284,17 @@ for fork checks. The wallet checks the returned payload, fees and hash format
 without independently recomputing the hash.
 
 The native relay (`/portal/api/devnet-native-wallet-rpc` and `-binding`) is
-mounted with [SDK purchases on](SWITCHES.md). Each call uses a keyless view
-of the process connection and journal. The public profile requires a successful
-startup binding and an HTTPS origin. Present the purchase's relay capability in
-the `x-dacs-relay-access` header. The portal's approve and handoff answers
-include one, as `relayAccess: {capability, expiresAt}`, whenever they hand the
-wallet a payment payload. The capability hash stays on the server. The paid
+mounted with [SDK purchases on](SWITCHES.md). Each passive read or readback
+call uses a keyless view of the process connection and journal, while signed
+phases use the process's one registered keyless relay transport. The public
+profile requires a successful startup binding and an HTTPS origin. Present the
+purchase's relay capability in the `x-dacs-relay-access` header. The portal's
+approve and handoff answers include one, as `relayAccess: {capability, expiresAt}`,
+whenever they hand the wallet a payment payload. With signed admission and an
+open purchase path, the capability and its payment grant commit in one
+transaction; a grant refusal rolls the capability back with 409
+`signed_relay_recovery_unavailable` if the lane already signed, or 403
+`relay_access_denied` otherwise. The capability hash stays on the server. The paid
 purchase path is held (see [SWITCHES.md](SWITCHES.md)), so no payment payload is
 handed over now. A live handoff and bound buyer session allow network
 information, network parameters, the last block number and the linked wallet's nonce.
@@ -311,7 +316,11 @@ registered keyless relay and the purchase path is open. Then each is admitted
 once at its turn in the purchase's queue, against the capability's grant and a
 fresh RPC authentication from the linked wallet. The claim names the exact
 confirmed hash and is accepted once. A repeated or other-hash claim returns
-403 and logs only its phase and cause. After a restart, unfinished purchases
+403 and logs only its phase and cause. Each grant forwards one `confirmTx` and
+one `broadcastTx`, with the same signed bytes. Asking again returns 403
+`signed_relay_already_forwarded`; the wallet shows that as an unknown outcome
+and never signs or sends again. Only a `confirmTx` that stopped before the node
+was asked can be asked for again, and only until the process ends. After a restart, unfinished purchases
 allow readback only. Client refusals
 such as `profile_not_admitted` return 409. The body limit is
 64 KiB (413). An unknown outcome returns 500 and is never retried.

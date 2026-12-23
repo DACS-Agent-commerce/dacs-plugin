@@ -79,10 +79,12 @@ export function createStartIntents({ purchases, accounts, chain = null, reserved
     return operation;
   }
 
-  function mount(router, { api, json, purchaseView, address }) {
+  // `ranOut(operation)` ends a purchase that ran out and frees its wallet; the identity step then refuses the ended purchase.
+  function mount(router, { api, json, purchaseView, address, ranOut = async () => {} }) {
     const sig = (value) => (value === undefined ? undefined : String(value ?? ''));
     router.post('/portal/api/purchase/:id/intent/start', json, api(async (req) => {
       const operation = purchases.portalOperation(req.params.id, req.body?.token);
+      await ranOut(operation);
       const profile = intentProfile(operation.terms);
       if (!profile) throw new OperationError('intent_unsupported', 'this purchase keeps per-step wallet approvals');
       const wallet = address(req.body?.address);

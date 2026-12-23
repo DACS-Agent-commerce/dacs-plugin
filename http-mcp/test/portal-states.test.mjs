@@ -8,6 +8,15 @@ import { startHarness } from './helpers/harness.mjs';
 import { linkedUser, tool, toolRaw, portal, seedSellerListing, approvePurchase, reportPurchase, tokenFrom } from './helpers/flows.mjs';
 import { createEphemeralWallet } from './fixtures/wallet.mjs';
 import { linkToken } from '../src/portal/routes.mjs';
+import { OperationError } from '../src/operations.mjs';
+import * as intents from '../public/portal-intent/intent.mjs';
+import { START_ANNOUNCEMENT, createIntentGate } from '../public/portal-intent/gate.mjs';
+import { runStart } from '../public/portal-intent/start-flow.mjs';
+import { createApprovalController } from '../public/portal/embedded-wallet/approval.mjs';
+import { Node, fakeDocument, flush } from './helpers/portal-auto-dom.mjs';
+import { portalHarness } from './helpers/portal-auto-harness.mjs';
+import { purchaseOperation, purchaseService, startPortal } from './helpers/portal-world.mjs';
+import { offlinePurchase } from './helpers/tp1-create-content.mjs';
 import { readFileSync } from 'node:fs';
 
 let h;
@@ -115,6 +124,105 @@ test('F9: a price change before approval returns terms_changed without issuing a
     h.chain.faults.unavailable = false;
   }
   assert.equal((await portal(h, `/portal/api/purchase/${q.operationId}/view`, { token: tokenFrom(q.approvalUrl) })).status, 'awaiting_approval');
+});
+
+const UNKNOWN = 'Payment status: unknown. Do not pay again.', CANCEL = ' You can ask to cancel; the cancel checks the wallet once more.';
+// The portal router over a stand-in purchase service whose active methods answer `answers`.
+async function portalOver(t, answers) {
+  const p = await startPortal({ db: h.app.db, purchases: purchaseService({ answers }).service });
+  t.after(() => p.close());
+  return p;
+}
+const flowOf = page => page.document.getElementById('flow');
+
+test("each new purchase refusal has a fixed text with the next step in the tool and on the page, and an unknown code keeps the client's message", async t => {
+  const refuse = code => () => { throw new OperationError(code, `TEST the client's own words for ${code}`); };
+  for (const [code, step] of [['write-fee-cap', /Nothing was offered for signing by this step\. Try again when the network fee is lower\.$/],
+    ['payment_recovery_uncertain', /Do not pay again\. Check again later\.$/], ['a_code_of_a_later_client', /^TEST the client's own words for a_code_of_a_later_client$/]]) {
+    const { body } = await (await portalOver(t, { prepareHandoff: refuse(code) })).post('handoff');
+    assert.equal(body.error, code);
+    assert.match(body.message, step);
+  }
+});
+
+test('the payment answer carries the limit that the client gave, and an answer without one carries none', async t => {
+  const operation = purchaseOperation(), payload = { TEST: 'payment' }, limit = { paymentFeeCeilingOs: '8500000000' };
+  for (const [answer, expected] of [[{ payload, ...limit }, [payload, limit.paymentFeeCeilingOs]], [{ payload }, [payload, undefined]], [limit, [undefined, undefined]]]) {
+    const { body } = await (await portalOver(t, { prepareHandoff: { operation, ...answer } })).post('handoff');
+    assert.deepEqual([body.payload, body.paymentFeeCeilingOs], expected);
+    assert.equal(Object.hasOwn(body, 'paymentFeeCeilingOs'), expected[1] !== undefined);
+  }
+});
+
+test('the payment page shows an unproven payment as unknown and says not to pay again', async t => {
+  for (const [status, text] of [['payment_handoff', UNKNOWN + CANCEL], ['broadcast_reported', UNKNOWN], ['payment_uncertain', UNKNOWN + CANCEL]]) {
+    const operation = purchaseOperation('op-relay', status), told = outcome => ({ operation, verification: { outcome } });
+    const p = await portalOver(t, { protocolRecheck: told('no_transaction_reported'), reportWalletResult: told('hash_required') });
+    assert.equal((await p.post('protocol/recheck')).body.paymentStatus, text);
+    const reported = (await p.post('report', { txHash: 'a'.repeat(64) })).body;
+    assert.deepEqual([reported.paymentStatus, reported.verification], [text, { outcome: 'hash_required' }]);
+    const silent = await portalOver(t, { protocolRecheck: { operation, verification: null }, reportWalletResult: { operation, verification: null } });
+    for (const route of ['protocol/recheck', 'report']) assert.ok(!Object.hasOwn((await silent.post(route)).body, 'paymentStatus'), route);
+
+    const page = portalHarness({ status, verification: { outcome: 'hash_required' }, paymentStatus: text, evidence: {} }, null, { auto: false });
+    await page.start();
+    assert.ok(flowOf(page).text.includes(text), flowOf(page).text);
+    assert.doesNotMatch(flowOf(page).text, /hash_required/);
+  }
+  const verified = portalHarness({ status: 'payment_mismatch', verification: { outcome: 'verified' }, evidence: {} }, null, { auto: false });
+  await verified.start();
+  assert.match(flowOf(verified).text, /Verification: verified/);
+
+  const paying = portalHarness({ status: 'approved', evidence: {} }, async (path, _body, enrich) => ({ ok: true, data: enrich(path.endsWith('/handoff') ? { status: 'payment_handoff', payload: enrich.payment(), evidence: {} }
+    : { status: 'payment_uncertain', verification: { outcome: 'hash_required' }, paymentStatus: UNKNOWN + CANCEL, evidence: {} }) }), { auto: false });
+  await paying.start();
+  await flowOf(paying).querySelectorAll('button').find(button => button.text.startsWith('Send payment from wallet')).fire('click');
+  const log = paying.document.getElementById('log').text;
+  assert.ok(log.includes(`Wallet result reported. ${UNKNOWN}`), log);
+  assert.doesNotMatch(log, /hash_required/);
+});
+
+test("rejecting the start dialog and the Agreement page's No call the decline route once, and a replaced or expired dialog does not", async t => {
+  const TOLD = 'TEST this purchase has ended', input = offlinePurchase(intents), { wallet, view, start } = input, ended = { ...view, status: 'cancelled', ended: { state: 'ended', text: TOLD } };
+  const globals = { document: globalThis.document, Node: globalThis.Node };
+  Object.assign(globalThis, { document: fakeDocument(), Node });
+  t.after(() => Object.assign(globalThis, globals));
+  // Runs a Start over the wallet's own approval dialog and lets `act` answer it.
+  async function dialog(act, { timeoutMs, decline = () => ended } = {}) {
+    const host = new Node('section'), controller = createApprovalController(host, { timeoutMs }), gate = createIntentGate({ approve: controller.approve, now: () => input.now }), declines = [], lines = [];
+    gate.attach({ isLocked: () => false, getPublicAccount: () => ({ address: wallet }) });
+    const api = async (path, body) => (path.endsWith('/decline') ? (declines.push([path, body]), decline()) : { ...view, start });
+    const run = runStart({ id: view.id, token: 'TEST-token', address: wallet, gate, api, origin: h.origin, now: () => input.now, log: line => lines.push(line) }).then(next => ({ next }), error => ({ error }));
+    while (!controller.pending) await flush();
+    await act({ gate, controller, reject: event => host.querySelector('button[data-approval=reject]').fire('click', event), escape: () => host.querySelector('dialog').fire('cancel') });
+    return { ...await run, declines, lines };
+  }
+  const press = ({ reject }) => reject({ isTrusted: true }), one = [[`/portal/api/purchase/${view.id}/decline`, { token: 'TEST-token', page: 'start' }]];
+  const no = await dialog(press);
+  assert.deepEqual([no.next, no.declines, no.lines.at(-1)], [ended, one, TOLD]);
+  const refused = await dialog(press, { decline: () => { throw new Error('TEST the route refuses'); } });
+  assert.deepEqual([refused.error?.field, refused.declines], ['rejected', one]);
+  assert.match(refused.lines.at(-1), /may still be open.*TEST the route refuses/);
+  for (const [name, field, act, options] of [['a dialog that a newer Start replaced', 'superseded', async asked => { asked.gate.peerStarted({ type: START_ANNOUNCEMENT, wallet }); await press(asked); }],
+    ['a dialog nobody answered', 'rejected', () => {}, { timeoutMs: 1 }], ['a locked wallet', 'rejected', ({ controller }) => controller.cancel()],
+    ['Escape', 'rejected', ({ escape }) => escape()], ['a click by a script', 'rejected', ({ reject }) => reject({ isTrusted: false })]]) {
+    const { error, declines } = await dialog(act, options);
+    assert.deepEqual([error?.field, declines], [field, []], name);
+  }
+
+  for (const [stage, page] of [['identity', 'start'], ['agreement-signing', 'agreement']]) {
+    const pending = { status: 'agreement_pending', canDecline: true, evidence: { protocol: { stage } } }, button = 'button[id=dacs-decline]';
+    const shown = portalHarness(pending, async (_path, _body, enrich) => ({ ok: true, data: enrich({ status: 'cancelled', ended: ended.ended, evidence: {} }) }), { auto: false });
+    await shown.start();
+    assert.equal(flowOf(shown).querySelector(button).text, 'No, end this purchase');
+    await flowOf(shown).querySelector(button).fire('click');
+    assert.deepEqual(shown.requests.filter(({ path }) => path.endsWith('/decline')).map(({ body }) => body), [{ token: 'TEST', page }]);
+    assert.ok(flowOf(shown).text.includes(TOLD), flowOf(shown).text);
+    assert.equal(flowOf(shown).querySelector(button), null);
+    const without = portalHarness({ ...pending, canDecline: undefined }, null, { auto: false });
+    await without.start();
+    assert.equal(flowOf(without).querySelector(button), null, 'a server that cannot end a purchase offers no No');
+  }
 });
 
 test('F3: link status is truthful for valid, used, expired and invalid links', async () => {

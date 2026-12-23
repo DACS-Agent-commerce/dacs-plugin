@@ -23,6 +23,8 @@ export function createFakeIndexedDb({ strictDurability = true, data = new Map() 
     cutAt(match, when) { idb.cut = { match, when }; },
     // Abort the next commits whose `records` writes satisfy `match`, after their requests have succeeded.
     abortAt(match, error) { idb.abortRule = { match, error }; },
+    // Keep the next commits whose `records` writes satisfy `match`, but report each one as aborted: the answer is lost.
+    loseAnswerAt(match, error) { idb.abortRule = { match, error, stored: true }; },
     // After `after` more reads of a lane's history, every later one fails. Writes keep working.
     failReads(after = 0) { idb.readsLeft = after; },
     openTransactionCount: () => idb.transactions.filter((tx) => tx.state === 'active').length,
@@ -46,6 +48,7 @@ export function createFakeIndexedDb({ strictDurability = true, data = new Map() 
     if (cut?.when === 'before') { idb.dead = true; return; }
     if (cut) { commit(tx); idb.dead = true; return; }
     if (tx.mode === 'readwrite' && idb.abortRule?.match(written)) {
+      if (idb.abortRule.stored) commit(tx);
       tx.error = idb.abortRule.error;
       tx.state = 'aborted';
       tx.onabort?.();

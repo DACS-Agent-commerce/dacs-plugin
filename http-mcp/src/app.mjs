@@ -203,7 +203,7 @@ async function assembleApp(options, cleanup) {
     clientJournal = openClientJournal({ config, db });
     cleanup.closeJournal = () => clientJournal.close();
     await recoverAtStartup({ descriptor: sdk, journal: clientJournal, db, held, logger, now });
-    sdk.installRecoveryGate({ beforeAdmittedEffect: createRecoveryGate({ descriptor: sdk, held }) });
+    sdk.installRecoveryGate({ beforeAdmittedEffect: createRecoveryGate({ descriptor: sdk, held, provenUnfetched: sdk.delivery.provenUnfetched }) });
     cleanup.stopWatching = watchClosings({ ops, rows: createRecoveryRows({ db, now }), logger });
   }
   const verifier = sdk?.verifier ?? LISTING_VERIFICATION_OFF;
@@ -367,7 +367,8 @@ async function assembleApp(options, cleanup) {
       portal: Object.freeze({ config, db, authServer, accounts, challenges, purchases, identityActions, sellerIdentities, linkSecret, logger,
         stopped: createStopFileCheck({ dataDir: config.dataDir, logger }),
         authenticateProbeBearer: async (header) => verifyBearerToken(header, { verifier: await getVerifier(), resourceMetadataUrl: prmUrl }), chain, fetchImpl, now,
-        ...native, timeline: purchaseSteps, startIntents, createDelivery, relayAccess: sdk?.relayAccess ?? null, startupRefusal: sdk?.startupRefusal ?? null }),
+        ...native, timeline: purchaseSteps, startIntents, createDelivery, relayAccess: sdk?.relayAccess ?? null, startupRefusal: sdk?.startupRefusal ?? null,
+        endPurchase: sdk?.endPurchase ?? null }),
       agreementCreate: createDelivery
         ? Object.freeze({ delivery: createDelivery, challenges, purchases, accounts, relayAccess: sdk.relayAccess, starts: startIntents, signedAdmission, logger, now })
         : null,

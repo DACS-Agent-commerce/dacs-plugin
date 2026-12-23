@@ -70,7 +70,7 @@ export function setup({ current = false, listing = false, refused = false } = {}
     // As main's portalEvidence: the protocol projection with the deadline watch off.
     purchases: { prepare: async () => result, status: () => result, verifyDeal: async () => result, cancel: async () => result,
       portalEvidence: (op) => ({ paymentMode: 'simulated-fixture', ...(op.terms.protocol ? { protocol: protocolView(op) } : {}) }) },
-    ops: { list: () => [] },
+    ops: { list: () => [], history: () => [] },
   };
   return { operation, result, services, summary, verification };
 }

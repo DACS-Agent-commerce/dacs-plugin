@@ -116,6 +116,55 @@ kinds of local code are separate from the report's families above:
 | `payment-state` | Tracking the state of a payment. |
 | `execution-readback` | Reading whether a transaction executed. |
 
+### Pinned SDK tarballs
+
+By default, an `@kynesyslabs/*` dependency has to come from the npm registry.
+Before an SDK package is published, the checker also accepts a local `.tgz`
+archive as a package boundary when that package is listed in `pinnedPackages`.
+
+Each entry in `pinnedPackages` gives one `@kynesyslabs/` package `name` (each
+name at most once) and a canonical 64-byte base64 `sha512-` `integrity` digest.
+A `pinnedPackages` that is not a list, a wrong or missing `name` or `integrity`,
+or a repeated `name` fails with `invalid-config` (`unverifiable`).
+
+In a dependency root, a pinned tarball counts as a package boundary and passes
+the dependency checks when all of these hold:
+
+- **Lock record:** `package-lock.json` has a top-level record at
+  `packages["node_modules/<name>"]` owned by that dependency root, with `link`
+  absent or false, an exact semver `version`, a `name` equal to `<name>` if
+  present, a `resolved` value matching `file:*.tgz` (with a non-empty path and
+  no whitespace) or the package's npm registry tarball URL, and the exact
+  `integrity` from `pinnedPackages`. Nested lock keys and keys with empty, `.`,
+  `..` or `\` segments do not qualify.
+- **Manifest and lock specs:** In that same dependency root, every dependency
+  entry for `<name>` in `package.json` and `package-lock.json` uses either that
+  exact `resolved` value or a registry spec for `<name>`, and each declared
+  `@kynesyslabs/*` entry in `package.json` matches `packages[""]` in
+  `package-lock.json`. A pin in one dependency root does not cover another root.
+- **Installed copy:** `node_modules/<name>` on disk is a real directory inside
+  that dependency root, not a symlink, and its `package.json` declares `"name"`
+  equal to `<name>`.
+
+When the lock record and installed copy qualify, imports into the package stop
+at the package boundary: the checker does not scan its files as local code, and
+a runtime import of `@kynesyslabs/dacs-client` counts toward `reachesClient`.
+
+Once a package is in `pinnedPackages`, any lock record for it with a different
+or missing `integrity` reports `pinned-integrity-mismatch`, even when resolved
+from the npm registry; a non-registry record also reports
+`non-registry-lock-resolution`. When a `file:` tarball fails any lock-record
+check, or when any pinned package has a mismatched `integrity`, `link: true`,
+a symlinked install directory or an installed `package.json` naming another
+package, the checker treats that directory as local code. It scans those files
+and does not count them as reaching `@kynesyslabs/dacs-client`. Files behind a
+link that leaves the project are not scanned; the import is then unresolved and
+the check fails, unless a parent folder has its own copy, which is checked
+instead. If a manifest
+or lock spec does not match the pinned `resolved` value (or a registry spec),
+or drifts from `packages[""]`, the checker reports `non-registry-dependency`,
+`non-registry-lock-spec` or `manifest-lock-mismatch`.
+
 ## Waivers
 
 A line comment allows one kind of code in a declaration that starts on the

@@ -15,20 +15,34 @@ refuses a CREATE whose fees are above the limit before it asks for approval, and
 again before it signs.
 
 The standalone router uses the purchase handoff token, linked buyer wallet and live
-Start. The buyer signs an `agreement-create-claim` challenge binding the purchase,
-terms, Agreement, Start, delivery, request hash and expiry. One app transaction consumes
-that challenge, changes `issued` to `claimed`, and stores the capability hashes.
+Start. While the constant purchase hold (`src/sdk/purchase-hold.mjs`) is set, its
+`challenge`, `claim` and `pass` routes refuse with `purchase_path_held`
+(409), before reaching `recovery_held` or signed relay grant refusals, unless an
+earlier check refuses (see `SWITCHES.md`). Once the purchase
+path is open, the buyer signs an `agreement-create-claim` challenge binding the
+purchase, terms, Agreement, Start, delivery, request hash and expiry; a recovery-held
+purchase refuses the claim with `recovery_held` (409) before consuming the challenge.
+Otherwise one app transaction consumes that challenge, changes `issued` to `claimed`,
+stores the capability hashes, and (with signed admission) records the CREATE relay
+grant; a grant refusal rolls the whole claim back (409
+`signed_relay_recovery_unavailable` if the CREATE lane already signed, or 403
+`relay_access_denied`).
 Only the winning claim returns the stored bytes as base64, their hash, a journal
 capability and a relay capability. Repeated claims return state only.
 
 The journal capability permits evidence access, independently of effect authority.
 Effect authority rechecks purchase admission, binding, stop input, purchase state and
 Start expiry. An issued delivery may follow a newer matching Start; a claim never moves.
-A recovery pass requires a live recovery Start, the journal capability and complete
-bounded history proving no possible earlier dispatch or unknown confirmation. A retained
+Once the purchase path is open, a recovery pass requires a purchase that is not
+recovery-held (else `recovery_held`), a CREATE lane that has not signed through the
+signed relay (else `signed_relay_recovery_unavailable`), a live recovery Start, the
+journal capability and complete bounded history proving no possible earlier dispatch
+or unknown confirmation (while the constant purchase hold is set, `pass` refuses
+before these checks with `purchase_path_held`). A retained
 browser dispatch or broadcast record refuses the pass with `broadcast_unproven` until the
 server also retains its own withheld record for that hash and attempt; a presented
-history never clears it. A granted pass returns a fresh relay capability, revokes older ones and records the signed-byte hash
+history never clears it. A granted pass returns a fresh relay capability with no signed
+relay grant, revokes older ones and records the signed-byte hash
 and history digest. It returns no bytes and permits no new claim or signature.
 
 The app database and client's wallet journal have separate transactions. A lost claim
@@ -62,12 +76,18 @@ requires its original `wallet-journal.sqlite` on startup.
 ## Upgrade
 
 Schema version 4 requires the two delivery tables with the delivery's fee limit,
-`purchase_session_recovery` and the signed relay grant's canonical confirmation hash column. There is no migration.
+`purchase_session_recovery`, the signed relay grant's canonical confirmation hash column, and the
+two triggers that keep a withdrawn purchase from an approval or a payment handoff. There is no migration.
 The app refuses a different schema at startup with
 `purchase_state_schema_mismatch`, and another version number with
 `unsupported_state_schema_version`. It leaves the file unchanged. Keep it and check
 for an unfinished purchase before buying again. To start without it, this
 pre-release build needs a fresh data directory.
+
+First settle every open payment and Agreement CREATE with the old build, because
+the new directory does not know what the wallets already sent. Keep the old
+directory whole, with its database and `wallet-journal.sqlite` together, and copy
+only `participant-enrollment.json` to the new one.
 
 ## Retirement
 
