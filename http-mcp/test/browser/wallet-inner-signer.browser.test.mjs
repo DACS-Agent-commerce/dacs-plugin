@@ -82,6 +82,7 @@ async function adapter() {
   return { signer, calls, demos, result, createInnerSigner };
 }
 
+const osDenomination = { activated: false };
 const hash = 'a'.repeat(64);
 async function transaction({ permitted = hash, offered = hash, check = () => true, algorithm = 'ed25519', dual = false, code }) {
   const { signer, calls, demos, result } = await adapter(), world = createWorld();
@@ -117,10 +118,12 @@ test('the inner signer refuses missing arms, unsupported algorithms, wrong bytes
 });
 
 test("the inner signer permits only the node-derived transaction text: the bare hash while the fork is explicitly inactive, demos-tx:v1:<chainId>:<hash> once active, nothing when getNetworkInfo is unreadable or malformed, and the persisted artifact equals the runtime's signed object byte for byte", async () => {
-  const node = (activated, chainId = 7) => ({ chainId, forks: { signatureDomain: { activated } } });
-  for (const answer of [null, 1, {}, { forks: {} }, node(1), node(true, 2 ** 53), node(true, -1), node(true), node(false)]) {
-    const permitted = typeof answer?.forks?.signatureDomain?.activated === 'boolean' ? txSignatureText(answer, hash) : null;
+  const node = (activated, chainId = 7) => ({ chainId, forks: { osDenomination, signatureDomain: { activated } } });
+  const active = node(true), inactive = node(false);
+  for (const answer of [null, 1, {}, { forks: {} }, node(1), node(true, 2 ** 53), node(true, -1), active, inactive]) {
+    const permitted = txSignatureText(answer, hash);
     const tagged = 'demos-tx:v1:7:' + hash;
+    assert.equal(permitted, answer === active ? tagged : answer === inactive ? hash : null);
     for (const offered of [hash, tagged]) await transaction({ permitted, offered, code: offered === permitted ? undefined : 'eb_inner_bytes_mismatch' });
   }
 });
@@ -234,11 +237,13 @@ test('a valid bare signature cannot verify a retained transaction with an unread
     const signature = { type: 'ed25519', data: '0x' + sign(null, Buffer.from(hash), pair.privateKey).toString('hex') };
     const signed = { content, hash, signature, status: '', blockNumber: null };
     const verify = (answer, tp1) => anchorSignatureMatches(signed, address, answer, new Set(), tp1);
-    assert.equal(await verify({ forks: { signatureDomain: { activated: false } } }, true), true);
-    for (const answer of [{}, { forks: {} }]) {
-      assert.equal(await verify(answer, false), true);
+    assert.equal(await verify({ forks: { osDenomination, signatureDomain: { activated: false } } }, true), true);
+    assert.equal(await verify({ forks: { osDenomination } }, false), true);
+    assert.equal(await verify({ forks: { osDenomination } }, true), false);
+    for (const answer of [{}, { forks: {} }, { forks: { signatureDomain: { activated: false } } }]) {
+      assert.equal(await verify(answer, false), false);
       assert.equal(await verify(answer, true), false);
     }
-    for (const answer of [null, [], { forks: { signatureDomain: { activated: 0 } } }]) assert.equal(await verify(answer, true), false);
+    for (const answer of [null, [], { forks: { osDenomination, signatureDomain: { activated: 0 } } }]) assert.equal(await verify(answer, true), false);
   }
 });

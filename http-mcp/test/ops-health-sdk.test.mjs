@@ -67,7 +67,8 @@ test('a database created fresh through the store passes the health purchase read
   assert.deepEqual(opsHealth({ databasePath: path }).purchases, []);
 });
 
-const MISSING_MEMBER = { chainId: 7, forks: {} }, NON_BOOLEAN = { chainId: 7, forks: { signatureDomain: { activated: 'true' } } };
+const osDenomination = { activated: false };
+const MISSING_MEMBER = { chainId: 7, forks: { osDenomination } }, NON_BOOLEAN = { chainId: 7, forks: { osDenomination, signatureDomain: { activated: 'true' } } };
 const expectValid = (report, label) => {
   assert.equal(report.healthy, true, label);
   assert.deepEqual(report.signatureAuthorityUnavailable, [], label);

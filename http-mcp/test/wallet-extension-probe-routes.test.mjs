@@ -168,13 +168,14 @@ test('the probe\'s owner-only GET /network runs the same six signature-form case
     const read = async (answer) => { h.chain.faults.networkInfo = answer; const res = await fetch(url, { headers }); return [res.status, await res.json()]; };
     const verdicts = (networkInfo) => ['bare', 'domain'].map((form) => verifyDemosTransactionSignature({ networkInfo, hash: txHash, publicKey: wallet.address, activatedChains,
       signature: wallet.signHex(form === 'domain' ? `demos-tx:v1:${networkInfo.chainId}:${txHash}` : txHash) }));
-    const active = { chainId: 7, forks: { signatureDomain: { activated: true } } };
+    const osDenomination = { activated: false };
+    const active = { chainId: 7, forks: { osDenomination, signatureDomain: { activated: true } } };
     for (const [label, answer, expected] of [
-      ['inactive', { chainId: 7, forks: { signatureDomain: { activated: false } } }, ['valid', 'invalid']],
-      ['missing member', { chainId: 8, forks: {} }, ['valid', 'invalid']],
-      ['non-boolean', { chainId: 9, forks: { signatureDomain: { activated: 'true' } } }, ['unavailable', 'unavailable']],
+      ['inactive', { chainId: 7, forks: { osDenomination, signatureDomain: { activated: false } } }, ['valid', 'invalid']],
+      ['missing member', { chainId: 8, forks: { osDenomination } }, ['valid', 'invalid']],
+      ['non-boolean', { chainId: 9, forks: { osDenomination, signatureDomain: { activated: 'true' } } }, ['unavailable', 'unavailable']],
       ['active', active, ['invalid', 'valid']],
-      ['downgrade after active', { chainId: 7, forks: {} }, ['unavailable', 'unavailable']],
+      ['downgrade after active', { chainId: 7, forks: { osDenomination } }, ['unavailable', 'unavailable']],
     ]) {
       const [status, body] = await read(answer);
       assert.equal(status, 200, label);
