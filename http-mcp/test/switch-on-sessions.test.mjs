@@ -345,6 +345,26 @@ test('after a successful startup binding, the recheck, Start and CREATE routes p
   assert.deepEqual([state, revision], ['active', 1], 'the admitted recheck reserved its ids once');
 });
 
+// The hold is lifted here: as shipped, these routes answer it before they look up a purchase.
+test('a wrong link stops the three delivery routes at the purchase lookup, with no buyer session, relay capability or CREATE event', async (t) => {
+  const { h, observe } = await switchOnHarness(t, { env: { DACS_INTENT_APPROVAL: 'on' } });
+  const user = await linkedUser(h), buyer = { accountId: accountOf(h, user), wallet: user.wallet.address };
+  const purchase = seedHandoffPurchase(h, { ...buyer, key: 'own' }), other = seedHandoffPurchase(h, { ...buyer, key: 'other' });
+  const bodies = { challenge: { start: 'unknown' }, claim: { challengeId: 'c', signature: 's', feeCeilingOs: '1' }, pass: { hash: 'h', history: [], start: 'unknown' } };
+  const post = (route, token) => postJson(h, `/portal/api/purchase/${purchase.id}/agreement-create/${route}`, { ...bodies[route], token });
+  const check = observe();
+  for (const route of Object.keys(bodies)) {
+    for (const token of ['x'.repeat(purchase.token.length), other.token]) {
+      const { status, body } = await post(route, token);
+      assert.deepEqual([status, body.error], [404, 'not_found'], route);
+      check(0);
+    }
+  }
+  assert.equal((await post('challenge', purchase.token)).body.error, 'start_not_live', 'the right link passes the lookup');
+  check(0);
+  for (const table of ['relay_capabilities', 'agreement_create_events']) assert.equal(h.app.db.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get().n, 0, table);
+});
+
 const notFound = { code: 'not_found' };
 const autoEnv = { DACS_PORTAL_AUTO_ADVANCE: 'on', DACS_INTENT_APPROVAL: 'off', DACS_SDK_PURCHASES: 'off' };
 const scopes = 'dacs.account.read dacs.purchases.write';
@@ -474,7 +494,7 @@ test('portalOperation and the lane read answer not_found before any session for 
     assert.throws(() => purchases.portalOperation(id, value), notFound);
     await assert.rejects(purchases.nativePaymentLaneRead({ operationId: id, token: value, key: 'lane' }), notFound);
   };
-  for (const value of ['x'.repeat(token.length), 'short', undefined]) await refused(operationId, value);
+  for (const value of ['x'.repeat(token.length), 'short', undefined, save({ key: 'neighbour' }).token]) await refused(operationId, value);
   await refused('unknown', ops.handoffTokenFor('unknown'));
   const other = save({ key: 'other' }, { kind: 'identity' });
   const expires = clock.value + DAY_MS;
@@ -566,6 +586,71 @@ test('a wallet unlinked or a link expired while the session binds reads no lane'
 test('a wallet unlinked while the page binds prevents verification', async t => {
   // The seller gate checks the wallet again but not the link of a committed order, so the expired link shows the page's own check.
   for (const expire of [false, true]) await revokeDuringBinding(t, true, expire);
+});
+
+// The page's own calls to verifyDeal, with the hold lifted: as shipped they read through the process reader and open no session.
+// Each order has a saved seller commitment, because without one the seller gate first verifies its Listing.
+async function pageWorld(t) {
+  const session = { verifyDeal: async (_, { operationId, txHash }) => ({ operation: w.ops.get(w.accountId, operationId), verification: { outcome: txHash } }) };
+  const w = await readerApp(t, { session });
+  const order = key => w.save({ key }, { state: committedState(w.h, w.user) });
+  const page = ({ operationId }, txHash) => w.purchases.verifyDeal({ accountId: w.accountId, operationId, txHash, attachOnly: true });
+  // Makes `start()`'s calls while the session's binding waits for the node, then `change()`, then lets the node answer.
+  async function whileBinding(start, change = () => {}) {
+    w.node.reset();
+    w.node.mode = 'gated';
+    const before = w.node.reads.length, work = Promise.allSettled(start());
+    await Promise.race([w.node.requested, work]);
+    assert.equal(w.node.reads.length - before, 1, 'one binding waits for the node');
+    change();
+    w.node.mode = 'answer';
+    w.node.release();
+    return (await work).map(({ value, reason }) => (reason ? reason.code : [value.operation.id, value.verification.outcome]));
+  }
+  const sessions = () => w.factories.filter(options => !options.passiveOnly).length / 2;
+  const verified = () => w.calls.filter(call => call.name === 'verifyDeal').map(({ reader, args }) => { assert.equal(reader, false); return args; });
+  return { ...w, order, page, whileBinding, sessions, verified };
+}
+
+test("the first page calls of one buyer share one session, and each sends its own purchase, link and hash and gets its own result", async t => {
+  const { h, accountId, purchases, ops, calls, order, page, whileBinding, sessions, verified } = await pageWorld(t);
+  const [first, second] = [order('first'), order('second')], asked = [[first, 'hash-1'], [second, 'hash-2'], [first, 'hash-3']];
+  const answers = await whileBinding(() => asked.map(([purchase, txHash]) => page(purchase, txHash)));
+  assert.deepEqual(answers, asked.map(([{ operationId }, txHash]) => [operationId, txHash]));
+  assert.deepEqual(verified(), asked.map(([{ operationId, token }, txHash]) => [{ accountId, operationId, token, txHash, attachOnly: true }]));
+  assert.equal(sessions(), 1);
+  for (const { operationId } of [first, second]) {
+    const { state, revision } = recoveryRow(h, operationId) ?? {};
+    assert.deepEqual([state, revision], ['active', 1], 'each purchase is reserved for recovery once');
+  }
+
+  calls.length = 0;
+  purchases.status(accountId, second.operationId);
+  purchases.planRunning(purchases.portalOperation(second.operationId, second.token));
+  assert.deepEqual(calls.map(({ name, reader, args }) => [name, reader, args]),
+    [['status', false, [accountId, second.operationId, second.token]], ['planRunning', false, [ops.get(accountId, second.operationId)]]]);
+  assert.equal(sessions(), 1);
+});
+
+test("a purchase whose link ends while two page calls share an opening session is refused alone, with no client call for it", async t => {
+  const { h, order, page, whileBinding, sessions, verified } = await pageWorld(t);
+  const [live, ended] = [order('live'), order('ended')];
+  const answers = await whileBinding(() => [page(live, 'hash-1'), page(ended, 'hash-2')],
+    () => h.app.db.prepare('UPDATE operations SET handoff_expires_at = ? WHERE id = ?').run(new Date(Date.now() - 1000).toISOString(), ended.operationId));
+  assert.deepEqual(answers, [[live.operationId, 'hash-1'], 'not_found']);
+  assert.deepEqual(verified().map(([{ operationId }]) => operationId), [live.operationId]);
+  assert.equal(sessions(), 1);
+});
+
+test('a session that fails to open refuses every waiting page call with its cause, and the next call opens a new one', async t => {
+  const { node, order, page, whileBinding, sessions, verified } = await pageWorld(t);
+  const [first, second] = [order('first'), order('second')];
+  const answers = await whileBinding(() => [page(first, 'hash-1'), page(second, 'hash-2')], () => { node.chainIdentity = FIXTURE_CHAIN; });
+  assert.deepEqual(answers, ['tp1_connection_unverified', 'tp1_connection_unverified']);
+  assert.deepEqual([sessions(), verified()], [0, []]);
+  node.chainIdentity = tp1Node().chainIdentity;
+  assert.deepEqual((await page(second, 'hash-3')).verification, { outcome: 'hash-3' });
+  assert.deepEqual([sessions(), verified().length], [1, 1]);
 });
 
 test('a failed lane binding keeps its cause and a retry opens a new session', async t => {
