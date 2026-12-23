@@ -18,6 +18,7 @@ const { fixtureListing, fixtureLocator, summaryFor } = await import('./fixtures/
 const { linkedUser, tool } = await import('./helpers/flows.mjs');
 const { databaseRows } = await import('./helpers/database-rows.mjs');
 const { NODE_ORIGIN, accountOf, capturedClient, clientAction, openClientService, outsideRecovery, postJson, purchaseArgs, switchOnHarness, tp1Node, verifiedListing } = await import('./helpers/switch-on-world.mjs');
+const { admittedSessionWorld, sessionProtocolClient } = await import('./helpers/admitted-session.mjs');
 
 const BUYER_NONCE = 7;
 const AGREEMENT_MODE = 'dacs-sr2-wallet-agreement';
@@ -81,7 +82,7 @@ test('with the switch on, a purchase whose pinned Listing is unsigned, signed by
   const { services, purchaseClientNamespace } = capturedClient();
   const { h, node } = await switchOnHarness(t, { node: readingNode(), origins, env: { DACS_INTENT_APPROVAL: 'on' }, appOptions: { purchaseClientNamespace } });
   const user = await linkedUser(h);
-  // Without a wallet context the server refuses an Agreement purchase before it reads the Listing, so the Listing check
+  // Without a protocol Listing verifier and service the server refuses an Agreement purchase before it reads the Listing, so the Listing check
   // is asked of the client service the server composed.
   const service = await openClientService(h, user, services);
   const seller = createEphemeralWallet();
@@ -172,6 +173,7 @@ function clientWithReader(reader) {
 }
 
 const without = name => service => { const rest = { ...service }; delete rest[name]; return rest; };
+const missingReader = 'sdk_part_missing: P19';
 const READER_MISSING = {
   'cannot be built': () => { throw new TypeError('no passive reader'); },
   ...Object.fromEntries(PURCHASE_SERVICE_PASSIVE.map(name => [`has no ${name}`, without(name)])),
@@ -187,10 +189,10 @@ for (const [label, reader] of Object.entries(READER_MISSING)) test(`an otherwise
   const rows = databaseRows(h.app.db);
   for (let attempt = 0; attempt < 2; attempt++) {
     await assert.rejects(service.prepare({ accountId: accountOf(h, user), listingId: 'verified', version: 1,
-      seller: seller.claim, idempotencyKey: 'verified-retry' }), { code: 'not_configured', message: 'sdk_part_missing: P19' });
+      seller: seller.claim, idempotencyKey: 'verified-retry' }), { code: 'not_configured', message: missingReader });
     assert.equal(databaseRows(h.app.db), rows);
   }
-  // An Agreement purchase is refused for its missing wallet context before the Listing is read.
+  // The Agreement protocol still lacks its Listing verifier and service, so it refuses before reading the Listing.
   const reply = await tool(h, user, 'prepare_purchase', { listingId: 'verified', version: 1, seller: seller.claim, idempotencyKey: 'verified-retry', protocol: AGREEMENT_MODE });
   assert.equal(reply.error, 'dacs_protocol_unavailable');
   assert.equal(databaseRows(h.app.db), rows);
@@ -253,12 +255,67 @@ for (const present of [true, false]) test(`prepare replays a retained purchase a
   }
   assert.equal(switchOn.listings.isRegistered(seller.claim), false);
   assert.equal(databaseRows(h.app.db), rows);
-  // Start asks the session's client service, which has no wallet context here: no Start is issued and only the admission is reserved.
+  // Start is a new order step: the seller gate's fresh check of the saved Listing refuses it before the client. No Start is issued and only the admission is reserved.
   const others = outsideRecovery(h);
   const answer = await postJson(h, '/portal/api/purchase/' + operation.id + '/intent/start', { token, address: wallet });
-  assert.deepEqual([answer.status, answer.body.error], [409, 'dacs_protocol_unavailable']);
+  assert.deepEqual([answer.status, answer.body.error], [409, 'listing_not_transactable']);
   assert.equal(answer.body.start, undefined);
   assert.deepEqual(outsideRecovery(h), others);
+});
+
+// The facade takes only Agreement purchases, which the client cannot save without a seller commitment, so the new purchase
+// is asked of the client service the server composed. Its Listing check is the session's own.
+test('with the passive reader present one new purchase is created with its approval link and the same request returns the same purchase and link, and without the reader that request is refused and changes no row', async t => {
+  for (const missing of [undefined, 'portalEvidence']) {
+    const { services, purchaseClientNamespace } = clientWithReader(missing ? without(missing) : service => service);
+    const { h } = await switchOnHarness(t, { appOptions: { listingVerifierFactory: verifiedListing, purchaseClientNamespace } });
+    const user = await linkedUser(h), accountId = accountOf(h, user);
+    const service = await openClientService(h, user, services);
+    const args = { accountId, listingId: 'verified', version: 1, seller: createEphemeralWallet().claim, idempotencyKey: 'new-purchase' };
+    const saved = () => h.app.db.prepare("SELECT id FROM operations WHERE kind = 'purchase'").all().map(({ id }) => id);
+    const before = databaseRows(h.app.db);
+    if (missing) {
+      for (let attempt = 0; attempt < 2; attempt++) {
+        await assert.rejects(service.prepare(args), { code: 'not_configured', message: missingReader });
+        assert.equal(databaseRows(h.app.db), before);
+      }
+      continue;
+    }
+    const first = await service.prepare(args), { id } = first.operation;
+    assert.equal(first.created, true);
+    assert.deepEqual(saved(), [id]);
+    const { purchases } = h.app.services, link = new URL(first.approvalUrl);
+    assert.equal(link.pathname, '/portal/purchase/' + id);
+    const opened = purchases.portalOperation(id, new URLSearchParams(link.hash.slice(1)).get('t'));
+    assert.deepEqual([opened.id, opened.status], [id, 'awaiting_approval'], 'the link opens the purchase');
+    assert.equal(purchases.portalEvidence(opened).actionable, true);
+    const rows = databaseRows(h.app.db), again = await service.prepare(args);
+    assert.deepEqual([again.created, again.operation.id, again.approvalUrl], [false, id, first.approvalUrl]);
+    assert.deepEqual(saved(), [id]);
+    assert.equal(databaseRows(h.app.db), rows);
+  }
+});
+
+/** Asks the facade for one new Agreement purchase and returns its refusal; the request saves, signs and sends nothing. */
+async function refusedAgreement(t, missing) {
+  const world = await admittedSessionWorld(t, { appOptions: {
+    purchaseClientNamespace: sessionProtocolClient(clientWithReader(missing ? without(missing) : service => service).purchaseClientNamespace, { listingInputs: true }) } });
+  const buyer = await world.linkBuyer(), rows = databaseRows(world.h.app.db);
+  const refusal = await world.h.app.services.purchases.prepare(world.prepareArgs(buyer)).then(() => assert.fail('prepared'), error => error);
+  assert.equal(world.verifierCalls.length, 1, 'the Listing was verified once for the new purchase');
+  assert.equal(world.captured.passive.length, 1, 'the check built the one passive reader');
+  assert.equal(databaseRows(world.h.app.db), rows);
+  assert.deepEqual([world.counters.walletRequests, world.counters.sellerRequests, world.counters.writes], [0, 0, {}]);
+  return refusal;
+}
+
+test("with the passive reader present a new purchase passes the passive service check and stops at the client's own next refusal", async t => {
+  assert.equal((await refusedAgreement(t)).code, 'seller_commitment_unavailable');
+});
+
+test("without the passive reader the same new purchase is refused before the client's next check", async t => {
+  const { code, message } = await refusedAgreement(t, 'portalEvidence');
+  assert.deepEqual([code, message], ['not_configured', missingReader]);
 });
 
 test("the client's refusal to prepare a DACS purchase it is not configured for is rethrown as one fixed line with the refusal as its cause, and every other failure is rethrown unchanged", () => {

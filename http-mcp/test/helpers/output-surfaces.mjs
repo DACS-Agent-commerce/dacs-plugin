@@ -21,6 +21,7 @@ import { AccountError } from '../../src/accounts.mjs';
 import { OperationError } from '../../src/operations.mjs';
 import { OutboundError } from '../../src/util/http.mjs';
 import { FIXTURE_PROFILE } from '../../public/portal-intent/intent.mjs';
+import { sellerData } from '../../src/mcp/seller-content.mjs';
 import { setup, ctx, logger, cases } from '../fixtures/mcp-seller-content.mjs';
 import { createEphemeralWallet } from '../fixtures/wallet.mjs';
 import { startHarness } from './harness.mjs';
@@ -100,6 +101,11 @@ const sellerFields = [...identityMetadata, identity + 'value', identity + 'url',
 const modelIdentity = [...identityMetadata, identity + 'value', identity + 'url', ...envelope(repositories + 'name'), ...envelope(repositories + 'url')];
 const ledger = expand('showcaseProgress.', 'version status profile substrate stages[].name stages[].state stages[].reason stages[].evidence')
   .concat(expand('showcaseProgress.stages[].evidence[].', 'label state check reason txHash block artifactKey artifactHash scope'));
+// A passive read returns the node's observation and the limits of that read.
+// The model copy wraps unknown diagnostics, including authority and a non-null termsMatch.
+const readback = 'verification.outcome verification.observationScope verification.finality verification.attribution verification.fulfillment';
+const observation = expand('verification.observation.', 'status txHash payer payee amountOs blockNumber includedAt sourceDisposition');
+const diagnostics = expand('verification.observation.', 'reason kind code');
 const tools = {
   search_agents: ['cursor directoryOrigin evidenceMode note', ...expand('results[].', 'listingId version seller status contentHash verified'),
     ...expand('results[].', 'sellerName title description category tags priceHint currency').flatMap(envelope), ...modelIdentity.map(key => 'results[].sellerIdentity.' + key)],
@@ -112,8 +118,9 @@ const tools = {
   start_wallet_link: ['linkUrl expiresAt'],
   cancel_wallet_handoff: ['operationId status cancelled'],
   prepare_purchase: ['created', ...modelIdentity.map(key => 'sellerIdentity.' + key)],
-  get_purchase_status: ['approval expectedNonce reportedTxHash settlement history history[].at history[].type history[].seq history[].data.status historyTruncated'],
-  verify_deal: ['verification.outcome verification.chainMode'],
+  get_purchase_status: ['approval expectedNonce reportedTxHash settlement history history[].at history[].type history[].seq history[].data.status historyTruncated recoveryHeld'],
+  verify_deal: [readback, 'verification.chainMode verification.termsMatch verification.observation', ...observation,
+    ...['verification.authority', 'verification.termsMatch', ...diagnostics].flatMap(envelope)],
 };
 const purchaseModel = [...ledger, ...ledger.flatMap(envelope), 'operationId status next approvalUrl termsHash linkExpiresAt', ...expand('terms.', 'network rail buyerWallet seller payee listingId version listingContentHash amount amountOs approvalExpiresAt'),
   ...expand('protocol.', protocol), ...expand('protocol.delivery.report.', 'label text contentHash coordinates.address coordinates.block.id coordinates.block.height coordinates.block.timestamp truncated')];
@@ -129,7 +136,9 @@ for (const action of words('view connected proof request report cancel')) {
 const extras = {
   view: '', challenge: 'message challengeId expiresAt address', 'native-payment/lane': 'state',
   approve: 'payload payload.message relayAccess refusal.code refusal.approvalValid refusal.message refusal.retryRead',
-  'auto/recheck': 'verification.outcome verification.chainMode poll.pending poll.afterMs', report: 'verification.outcome verification.chainMode',
+  'auto/recheck': [readback, 'verification.chainMode verification.authority verification.termsMatch verification.observation',
+    ...observation, ...diagnostics, 'poll.pending poll.afterMs'].join(' '),
+  report: 'verification.outcome verification.chainMode',
   'agreement/identity': 'signRequest.kind signRequest.message signRequest.delegation',
   'agreement/plan': 'signRequest.kind signRequest.message', 'agreement/sign': '',
   'completion/request': 'signRequest.kind signRequest.message', 'completion/countersign': '', 'protocol/recheck': 'poll.pending poll.afterMs',
@@ -143,7 +152,7 @@ const purchaseFields = [...ledger, 'id status termsHash delivery delivery.id del
 const standalone = ['challenge', 'native-payment/lane'];
 for (const [action, fields] of Object.entries(extras)) json[purchase + action] = [...(standalone.includes(action) ? [] : purchaseFields), fields].join(' ');
 const routeKey = ({ method, path }) => method + ' ' + path;
-const outside = /(?:^message$|^content.*|\.text|\.title|\.message|\.value|\.name|\.url|\.body\[\]|\.clientName|\.redirectOrigin|\.scope|\.description|\.username|\.proofUrl|\.sellerName|\.reason|\.profile)$/;
+const outside = /(?:^message$|^content.*|\.text|\.title|\.message|\.value|\.name|\.url|\.body\[\]|\.clientName|\.redirectOrigin|\.scope|\.description|\.username|\.proofUrl|\.sellerName|\.reason|\.verification\.observation\.(?:kind|code)|\.profile)$/;
 function row(id, kind, paths, drive, route) {
   return { id, kind, route, fields: paths.filter(path => outside.test(path)), fixed: paths.filter(path => !outside.test(path)),
     status: 'live', limit: 4096, drive };
@@ -395,6 +404,8 @@ export function discoverSurfaces(app) {
   }
   for (const name of purchaseTools) {
     const schema = app.tools[name].outputSchema.shape;
+    assert.ok('linkExpiresAt' in schema, 'mcp:' + name + '#linkExpiresAt');
+    assert.equal('recoveryHeld' in schema, name === 'get_purchase_status', 'mcp:' + name + '#recoveryHeld');
     assert.equal('history' in schema, name === 'get_purchase_status');
     assert.equal('historyTruncated' in schema, name === 'get_purchase_status', 'mcp:' + name + '#historyTruncated');
   }
@@ -453,6 +464,7 @@ async function errorAnswers(call, purchases, discovered) {
 
 async function drive(world, services, wallet, harness) {
   const { config, call, request, origin, operation, discovered } = world;
+  operation.handoffExpiresAt = world.ops.get(operation.accountId, operation.id).handoffExpiresAt;
   for (const uri of Object.keys(world.resources)) {
     const resource = SURFACES.find(row => row.id === 'app:' + uri);
     assert.ok(resource, 'app:' + uri);
@@ -464,6 +476,24 @@ async function drive(world, services, wallet, harness) {
     const result = await call(name);
     const content = Object.fromEntries(result.content.map(({ text }, i) => ['content[' + i + ']', text]));
     classify(discovered, 'mcp:' + name, { ...result.structuredContent, ...content });
+  }
+  if (config.portalAutoAdvance === 'on') {
+    const original = world.result.verification;
+    try {
+      world.result.verification = { outcome: 'readback_only', authority: 'unqualified_host', termsMatch: null,
+        observationScope: 'single-rpc', finality: 'not-established', attribution: 'tuple-only', fulfillment: 'not-triggered',
+        observation: { status: 'unavailable', reason: HOSTILE.instruction, code: HOSTILE.lookalike, kind: HOSTILE.control } };
+      const { structuredContent } = await call('verify_deal');
+      classify(discovered, 'mcp:verify_deal', structuredContent);
+      const { observation: observed } = world.result.verification;
+      for (const key of ['reason', 'code', 'kind']) {
+        assert.deepEqual(structuredContent.verification.observation[key], sellerData(observed[key]), key);
+      }
+      const path = purchase + 'auto/recheck';
+      const answer = await request(path);
+      assert.equal(answer.verification.outcome, 'readback_only');
+      classify(discovered, 'portal:POST ' + path, answer, 'answer');
+    } finally { world.result.verification = original; }
   }
   await world.errors();
   classify(discovered, 'portal:error-body', await world.refusal(HOSTILE.instruction), 'error');

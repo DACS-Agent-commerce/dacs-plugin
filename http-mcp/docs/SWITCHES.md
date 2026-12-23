@@ -157,8 +157,10 @@ Directory search, accounts, identity reads and identity actions work as usual.
   `@kynesyslabs/dacs-client/purchase/wallet-bridge` subpath.
 - Each buyer session's protocol purchases and purchase service take the same
   synchronous `KILL` stop, that ceiling and the fee-capable public chain reader.
-  The session's wallet bridge selector has no wallet journal or Agreement
-  source, so it refuses `wallet_context_unavailable` and builds no bridge.
+  The session's protocol and each wallet bridge it builds take the app's one
+  wallet journal and the session's keyless source, which holds no key and reads
+  the node at its own pinned endpoint. No seller address is configured: the
+  client reads it from the verified Listing.
 - At startup it reads the participant enrollment file and binds the SDK's
   approved TP-1 identity record over the node at the root of
   `DACS_CHAIN_RPC_URL` (an `https` URL with no path, query or fragment), once,
@@ -187,7 +189,6 @@ Directory search, accounts, identity reads and identity actions work as usual.
 - ChatGPT's `verify_deal` only reads the saved purchase. A supplied hash must
   match the recorded hash. The read-only service has no transfer reader, so
   the observation is unavailable. It cannot confirm or settle a payment.
-  The page's automatic recheck is unavailable with SDK purchases on.
 - The paid purchase path is held: every purchase action answers
   `purchase_path_held` (409 on the portal, the wallet report included) before a
   buyer session is built, the node is read or anything is written. So do the
@@ -195,6 +196,15 @@ Directory search, accounts, identity reads and identity actions work as usual.
   lane read and the page's recheck are not held, because they only read: under
   the hold the recheck reads the saved purchase without a buyer session. The
   hold is a constant in `src/sdk/purchase-hold.mjs`; no setting opens it.
+- Behind the hold, a purchase action that can reach a seller passes one gate in
+  its buyer session. A step of a new order (the approval challenge, the
+  Agreement identity, plan and submit steps, and a recheck before the seller
+  commitment) first verifies the purchase's saved Listing again in that
+  session, then checks a seller session policy against the approval deadline.
+  The server installs no such policy, so these steps answer
+  `seller_session_policy_missing` (409) once the Listing verifies. A wallet
+  report, cancel or recheck of a purchase whose seller commitment is saved, and
+  both completion calls, skip both checks, so a payment can still be read back.
 - A purchase needs the Agreement mode (`protocol: "dacs-sr2-wallet-agreement"`),
   which `prepare_purchase` requires. A saved purchase without it answers
   `agreement_mode_required` to every purchase action, with or without the hold.
@@ -202,9 +212,16 @@ Directory search, accounts, identity reads and identity actions work as usual.
   has expired, answers `not_found` before either refusal. Each buyer session (an
   account and one of its linked wallets) gets its own client purchase objects,
   bound on its first payment lane read or, behind the hold, purchase action or
-  page recheck. A session ends when its wallet is unlinked. The server has no seller
-  approval reader, so the client refuses the seller session before contacting the
-  seller.
+  page recheck. A session ends when its wallet is unlinked or linked again. The
+  server has no seller approval reader, so the client refuses the seller session
+  before contacting the seller.
+- A payment lane read with a live link may open the buyer session, also for a
+  purchase held after a restart, and only reads through it. The page's recheck
+  opens one only when neither the path nor the purchase is held, and only after
+  the recovery gate has reserved the purchase. It then passes the seller gate
+  above as a recheck, so before the seller commitment it answers that gate's
+  refusal in place of the saved status. `get_purchase_status` reports
+  `recoveryHeld: true` for a purchase held after a restart.
 - With `DACS_INTENT_APPROVAL` on, the Agreement CREATE delivery and its
   challenge, claim and pass routes are mounted. They read `KILL` on every call,
   before the hold.

@@ -37,19 +37,29 @@ function heightMatches(c, r) {
     && (!Object.hasOwn(r, 'reference_block') || r.reference_block === height);
 }
 
+// `savedRecord: true` is for comparing our own saved record: an older record has no height,
+// so a signed record without the member passes if the saved request names none either.
+// It proves nothing new. Everywhere else the height is required.
+function membersMatch(c, r, savedRecord) {
+  if (savedRecord === true && !Object.hasOwn(c, 'reference_block') && !Object.hasOwn(r, 'reference_block')) {
+    return hasKeys(c, CONTENT_KEYS.filter(key => key !== 'reference_block'));
+  }
+  return hasKeys(c, CONTENT_KEYS) && heightMatches(c, r);
+}
+
 function storageFeeOs(payload) {
   const bytes = Buffer.byteLength(canonicalize(payload), 'utf8');
   return BigInt(Math.max(1, Math.ceil(bytes / STORAGE_CHUNK_BYTES))) * OS_PER_DEM;
 }
 
-function contentMatches(c, r, wallet) {
+function contentMatches(c, r, wallet, savedRecord) {
   if (!Array.isArray(r.data) || r.data.length !== 2 || r.data[0] !== 'storageProgram') return false;
   const op = r.data[1];
   return object(op) && op.operation === 'CREATE_STORAGE_PROGRAM' && object(op.data) && object(op.metadata)
     && typeof r.to === 'string' && r.to === op.storageAddress && normalizeDemosAddress(r.from) === wallet
     && Number.isSafeInteger(r.nonce) && r.nonce >= 1 && Number.isSafeInteger(r.timestamp)
     && !Object.hasOwn(r, 'gcr_edits') && (!Object.hasOwn(r, 'from_ed25519_address') || r.from_ed25519_address === wallet)
-    && hasKeys(c, CONTENT_KEYS) && heightMatches(c, r) && c.type === 'storageProgram' && c.type === r.type
+    && membersMatch(c, r, savedRecord) && c.type === 'storageProgram' && c.type === r.type
     && c.from === wallet && c.from_ed25519_address === wallet && c.to === r.to
     && c.nonce === r.nonce && c.timestamp === r.timestamp && c.network === r.network && c.chainIdentity === r.chainIdentity
     && JSON.stringify(c.data) === JSON.stringify(r.data);
@@ -103,7 +113,7 @@ function signerText(r, wallet, storage, debit, postFork, height) {
       { type: 'balance', account: wallet, operation: 'remove', amount: amount(GAS_OS), txhash: '', isRollback: false },
       { type: 'nonce', operation: 'add', account: wallet, amount: 1, txhash: '', isRollback: false },
     ],
-    reference_block: height,
+    ...(height === undefined ? {} : { reference_block: height }),
   });
 }
 
@@ -130,7 +140,7 @@ export async function signedStageMatchesRetained(input) {
         typeof retained[key] === 'string' && approved[key] === retained[key])) return false;
     const wallet = normalizeDemosAddress(input.wallet);
     const c = signed.content;
-    if (!contentMatches(c, r, wallet)) return false;
+    if (!contentMatches(c, r, wallet, input.savedRecord)) return false;
     const postFork = typeof c.amount === 'string';
     if (osOf(c.amount, postFork) !== 0n) return false;
 

@@ -391,8 +391,9 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
     return purchases.nativePaymentLane({ operationId: req.params.id, token: req.body?.token, key: req.body?.key });
   }));
   // walletErrorCode: the wallet's structured error code (portal.js pay()), recorded, never trusted alone.
-  // With SDK purchases off, held, or after a failed TP-1 binding nothing records the report: 503 not_configured,
-  // details.reason the refusal's own code.
+  // With SDK purchases off, the client's own hold (profile_not_admitted), or after a failed TP-1 binding nothing records
+  // the report: 503 not_configured, details.reason the refusal's own code. The server's purchase hold answers 409
+  // purchase_path_held.
   const reportNotTaken = (error) => {
     if (!REPORT_NOT_RECORDED.test(error?.code ?? '')) throw error;
     throw new OperationError('not_configured', 'the wallet report is not recorded on this server', { reason: error.code });

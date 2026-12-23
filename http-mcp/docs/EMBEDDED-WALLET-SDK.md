@@ -295,12 +295,15 @@ handed over now. A live handoff and bound buyer session allow network
 information, network parameters, the last block number and the linked wallet's nonce.
 
 A buyer session is an account and one of its wallets linked by the wallet-link
-challenge. A lane read or page recheck may open a session, but only a
+challenge. Unlinking or linking the wallet again ends that session.
+A lane read or page recheck may open a session, but only a
 purchase action enables it for relay node reads. While the paid purchase
 path is held only readback can answer.
 
 After expiry or restart, readback requires the linked wallet and a retained
 journal entry. A CREATE hash must match a signed stage for this purchase.
+For a saved CREATE from an older wallet, both the signed content and
+the saved request may omit the block height. New signatures require it.
 A payment hash must match its retained signed confirmation. Readback never
 resends. Release returns 403 `relay_access_denied`. So do bind, signature, the
 `broadcast` claim and execute, unless the app built signed admission over the

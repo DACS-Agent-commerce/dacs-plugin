@@ -111,6 +111,20 @@ async function reports(world, expanding = false) {
         assert.equal(document.body.querySelector('textarea'), null);
         assert.doesNotMatch(document.body.text, /SHA-256|Canonical report artifact/);
       }
+      // Older links have no expiry. For dated links the same report must be
+      // followed by exactly one reminder, outside the seller data.
+      if (tool !== 'prepare_purchase') {
+        const { operation } = world;
+        const expiry = world.ops.get(operation.accountId, operation.id).handoffExpiresAt;
+        assert.ok(expiry);
+        operation.handoffExpiresAt = expiry;
+        try {
+          const dated = await world.call(tool);
+          assert.equal(dated.structuredContent.linkExpiresAt, expiry);
+          assert.deepEqual(dated.structuredContent.protocol.delivery.report, wrapper);
+          assert.equal(dated.content[0].text, content[0].text + ` The purchase link works until ${expiry}. Save your report before then.`);
+        } finally { delete operation.handoffExpiresAt; }
+      }
     }
     const view = await world.post('view');
     assert.ok(view.evidence.protocol.delivery.report.body[0].endsWith(marker));
