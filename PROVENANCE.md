@@ -52,7 +52,7 @@ Two small pieces are adapted from other sources.
   - docs and configuration: `http-mcp/README.md` (its "Provenance" section), `http-mcp/docs/CHATGPT-DEVELOPER-MODE.md`, `DEPLOYMENT-CHECKLIST.md`, `OFFLINE-TESTER.md`, `OVERNIGHT-CORE.md`, `OVERNIGHT-UI.md` and `TESTER-DASHBOARD.md` (all under `http-mcp/docs/`), and `http-mcp/.env.example` (the directory origin setting).
 - The `validateListingArtifact` wiring is adapted from an earlier demo, which was our own code.
 
-Files: 996 (verbatim 391, edited 243, changed here 104, added 258).
+Files: 996 (verbatim 390, edited 243, changed here 105, added 258).
 
 | Path | Blob | Disposition |
 | --- | --- | --- |
@@ -633,7 +633,7 @@ Files: 996 (verbatim 391, edited 243, changed here 104, added 258).
 | `http-mcp/test/oauth-cimd-timeout.test.mjs` | `10e2385ed4d6b1402c71c42c3cbd67ebeb82d0ae` | verbatim |
 | `http-mcp/test/oauth-logout.test.mjs` | `622bb4b816d1fdbf16a0c13967f377548dd19718` | verbatim |
 | `http-mcp/test/oauth-loopback.test.mjs` | `db62907d2903efca139fa213f42f0d75cbe0505c` | edited: address replaced by a documentation address; credential-shaped URL built at test time |
-| `http-mcp/test/oauth-refresh.test.mjs` | `a815b40e5b0f6fe546fa5fd2b283888955f8da45` | verbatim |
+| `http-mcp/test/oauth-refresh.test.mjs` | `64f4eab276db772c15ae5c28a1f1a1a1a83ffaad` | changed here: accept one second that begins while the refresh token is stored |
 | `http-mcp/test/oauth.test.mjs` | `b0a1b9e14a13148d29dcee6f4d33dcbd3b5e36ea` | edited: public wording: internal process and layout references reworded; then changed here: explicit Agreement mode when starting a purchase |
 | `http-mcp/test/offline-tester-package.test.mjs` | `be7ac724cb1df9255b7b1738fc2d8b34bd3f52f1` | edited: comment: internal log references removed; example checkout path made neutral; then changed here: the expected secret-scan labels are built so the file holds no issue-style reference; then changed here: Demos SDK version and packaging |
 | `http-mcp/test/offline-tester.test.mjs` | `4a6b2a9db2fba243f8bcd135d47b8574163fd051` | edited: public wording: internal process and layout references reworded |
