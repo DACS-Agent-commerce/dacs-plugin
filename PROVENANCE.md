@@ -52,7 +52,7 @@ Two small pieces are adapted from other sources.
   - docs and configuration: `http-mcp/README.md` (its "Provenance" section), `http-mcp/docs/CHATGPT-DEVELOPER-MODE.md`, `DEPLOYMENT-CHECKLIST.md`, `OFFLINE-TESTER.md`, `OVERNIGHT-CORE.md`, `OVERNIGHT-UI.md` and `TESTER-DASHBOARD.md` (all under `http-mcp/docs/`), and `http-mcp/.env.example` (the directory origin setting).
 - The `validateListingArtifact` wiring is adapted from an earlier demo, which was our own code.
 
-Files: 913 (verbatim 395, edited 247, changed here 100, added 171).
+Files: 916 (verbatim 394, edited 247, changed here 101, added 174).
 
 | Path | Blob | Disposition |
 | --- | --- | --- |
@@ -891,7 +891,7 @@ Files: 913 (verbatim 395, edited 247, changed here 100, added 171).
 | `stdio-mcp/skills/demos-safe-flow/SKILL.md` | `0f73a1740f64355ed641c0713465207c2279599c` | verbatim |
 | `stdio-mcp/src/amount.ts` | `85820ceb4cd07d5908d3f19ea3174cd1dbbe42c5` | verbatim |
 | `stdio-mcp/src/approval.ts` | `49717c3bfa9dd850d78f649cc88f790edd1832ff` | verbatim |
-| `stdio-mcp/src/chain.ts` | `777fba833ae1f960bbd2bb05e9d8efd278266468` | edited: comment no longer points to a document that is not carried; then changed here: each broadcast poll gives its status read and execution read one 10-second window, never later than the outer wait, and the execution read goes through `execution_read.ts`; a transaction lookup keeps the node's own error reply, and one that throws is an error, not "not found"; then changed here: an error reply to the execution read of an included transaction is reported as a failed read; the listed DACS messages are signed as exact bytes |
+| `stdio-mcp/src/chain.ts` | `1204a4be0c0e3ec80daa0110d35499eccc1620d1` | edited: comment no longer points to a document that is not carried; then changed here: each broadcast poll gives its status read and execution read one 10-second window, never later than the outer wait, and the execution read goes through `execution_read.ts`; a transaction lookup keeps the node's own error reply, and one that throws is an error, not "not found"; then changed here: an error reply to the execution read of an included transaction is reported as a failed read; the listed DACS messages are signed as exact bytes; then changed here: only a stated boolean counts as the amount unit; without one amounts are refused and the next call asks the node again |
 | `stdio-mcp/src/config.ts` | `364f8720f808520fe266ce1384accc8d7ae95a8e` | edited: no built-in RPC or faucet host (reserved .invalid placeholders); testnet host list empty (testnet writes are refused); refusal message names no opt-in; behaviour change: testnet writes off a known testnet RPC are refused even with the mainnet opt-in; then changed here: check the purchase lock at both paths and check the marker again after the lock; then changed here: pass over the lock of the current call only, and give both servers one text for a taken lock |
 | `stdio-mcp/src/confirm-text.ts` | `2455d73648c54fb36a56b1f062cada9d21d051db` | verbatim |
 | `stdio-mcp/src/confirm.ts` | `23e0eea697daf0ab5f46e7448122261fc2a54d64` | verbatim |
@@ -910,10 +910,10 @@ Files: 913 (verbatim 395, edited 247, changed here 100, added 171).
 | `stdio-mcp/src/log.ts` | `9164ef9bd5557aaa34ca0983806f12ed019a8728` | verbatim |
 | `stdio-mcp/src/mandates.ts` | `55fb569fe0137cc5d8a20c5e816ceb8cd1bff2a1` | verbatim |
 | `stdio-mcp/src/onboard.ts` | `1dc8c039850e65440237fdb528e346afcec837e0` | changed here after a verbatim import: re-check STOP/KILL before wallet creation and after address lookup; then changed here: sign the proof text under the wallet lock, and name a wallet in use as its own step |
-| `stdio-mcp/src/prepare_core.ts` | `70d5ac863b27c7103f8a230ab3db8cc65d472a57` | verbatim |
+| `stdio-mcp/src/prepare_core.ts` | `efe3d7eb08dc123ed5174f70133e76a4bccfe59b` | changed here after a verbatim import: no fee is quoted while the network does not state its amount unit |
 | `stdio-mcp/src/receipts.ts` | `3fb97e6ebe93a840a1df422d5ba6917b1c9d3578` | verbatim |
 | `stdio-mcp/src/secrets.ts` | `ca0c3736baf1961a77fab94f9db8844749de64f5` | verbatim |
-| `stdio-mcp/src/server.ts` | `f85aa64b542c81a52b72de541d1b81deffd364eb` | changed here after a verbatim import: share the existing STOP/KILL marker predicate with onboarding; then changed here: a refused release does not replace the reason why nothing was sent, and after a sent payment the answer says when the clock kept its reservation open; then changed here: hold the wallet lock from the checks before the signature until the result of the send is known |
+| `stdio-mcp/src/server.ts` | `758f7b8a8dd8f11ca78ad0a454da282478786e5b` | changed here after a verbatim import: share the existing STOP/KILL marker predicate with onboarding; then changed here: a refused release does not replace the reason why nothing was sent, and after a sent payment the answer says when the clock kept its reservation open; then changed here: hold the wallet lock from the checks before the signature until the result of the send is known; then changed here: the network answer says when the amount unit is unknown |
 | `stdio-mcp/src/spend.ts` | `a4e5a8db83f9c230a2789702fc7b13aeec2c2399` | verbatim; changed here: a day a stage moved off, or whose total was removed, takes no new debit; then changed here: a file that records a closed day has version 2, and releasing or settling waits while the clock is behind the charged day; then changed here: count both ledgers against the strictest limit and sync each debit before the journal links it |
 | `stdio-mcp/src/storage_tx.ts` | `9b7dc80438415ec47d414e60bc668633f3ba1b74` | added: the storage CREATE helpers for one Agreement anchor (program name, address, static fee, the exact payload and its check against independently approved values) |
 | `stdio-mcp/test/fixtures/listing-preserve-unknown-v0.1.json` | `6e64f1110858e005b52b2fe8559810bd41514943` | verbatim |
@@ -922,6 +922,7 @@ Files: 913 (verbatim 395, edited 247, changed here 100, added 171).
 | `stdio-mcp/test/live/testnet-write-cycle.ts` | `8d2fcf26bb53751e43eeba5bddc3c5ce69dd5df2` | edited: RPC comes from DEMOS_RPC_URL; the driver skips without it |
 | `stdio-mcp/test/thin-plugin-inventory.test.mjs` | `f904f8731451dc69b55439a0779b823feedb9032` | changed here: check the optional module for each buyer tool; then changed here: compare the checker guide and its example workflow with the checker.; then changed here: the SDK archives used by both plugins; then changed here: the SDK archives include the delegated purchase approval reader and wallet release before signing; then changed here: the archives of SDK 0.1.0-alpha.2 |
 | `stdio-mcp/test/unit/alignment.test.ts` | `93121f7475c19cd5b5e7db79fdb9bde9331a1c49` | edited: comments and test names: internal review and process references removed; no behaviour change |
+| `stdio-mcp/test/unit/amount-unit.test.ts` | `82aa28fe5fe28a5bfc9fb125d1c8a7d93be072dd` | added: checks that an amount unit that is missing or not a boolean stops balances, prepared amounts and the wallet, and is asked for again |
 | `stdio-mcp/test/unit/buyer-stage-key.test.ts` | `995570142d7663f3a4c82c879f2d4e167a568e9d` | added: tests that the buyer's reservation keys match the spend ledger's |
 | `stdio-mcp/test/unit/confirmation.test.ts` | `f640b29fe6ecd72a4adf79995e9317e04ee6fc5a` | edited: comments and test names: internal review and process references removed; no behaviour change |
 | `stdio-mcp/test/unit/dacs.test.ts` | `2c47ef0f00fedf5574f4507966d56e211d856931` | edited: comments and test names: internal review and process references removed; no behaviour change; then changed here: a test added for ordinary, wrong-message and small-order keys on a domain signature |

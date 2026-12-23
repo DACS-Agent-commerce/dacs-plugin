@@ -267,7 +267,7 @@ export function createServer(deps: Deps): McpServer {
         rpc_is_known_testnet: config.rpcIsKnownTestnet,
         last_block: info.lastBlock,
         node_version: info.nodeVersion ?? null,
-        os_denomination_active: info.osDenominationActive,
+        os_denomination_active: info.osDenominationActive ?? 'unknown: the network did not state its amount unit, so balances and payments are refused',
         fee_params: info.params
           ? { network_fee_dem: info.params.networkFee, rpc_fee_dem: info.params.rpcFee, additional_fee_dem: info.params.additionalFee }
           : null,
