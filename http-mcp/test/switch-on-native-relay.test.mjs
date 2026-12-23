@@ -36,8 +36,8 @@ const observations = registerHooks({
     if (url.endsWith('/src/sdk/switch-on.mjs')) {
       const source = String(loaded.source)
         .replace('const { feeCeilingOs, createPurchaseWalletBridge } = preflight;', `$& ${observe}.stop = stopped;`)
-        .replace('return { open, lookup, settled };',
-        `return { open, lookup(...args) { const result = lookup(...args); ${observe}.sessions.push(result?.service); return result; }, settled };`);
+        .replace('return { open, openRecord, lookup, settled, retireAll };',
+        `return { open, openRecord, lookup(...args) { const result = lookup(...args); ${observe}.sessions.push(result?.service); return result; }, settled, retireAll };`);
       // Without this, a changed source line would only show as a session that was never seen.
       assert.ok(source.includes(`${observe}.sessions.push(`), 'the session lookup is observed');
       return { ...loaded, source };
@@ -180,8 +180,14 @@ test("an admitted buyer capability resolves the registered keyless transport for
 });
 
 test("held purchase admission refuses passive node reads while retained readback stays available", async t => {
+  // A session opens only while the client admits purchases; an open one keeps its relay view under the held client.
   setAdmission('held');
+  const refused = await world(t);
+  refused.purchase('first');
+  await assert.rejects(refused.bind('first'), { code: 'profile_not_admitted' });
+  setAdmission('testnet-tp1');
   const w = await seeded(t);
+  setAdmission('held');
   for (const body of reads(w.fixture.wallet)) {
     const answer = await w.rpc(body);
     assert.deepEqual([answer.status, answer.body.error, answer.body.cause], [409, 'profile_not_admitted', undefined]);

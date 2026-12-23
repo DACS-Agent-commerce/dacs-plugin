@@ -12,7 +12,7 @@ const state = 'globalThis.testSellerComposition';
 const SWITCH_ON = new URL('../../src/sdk/switch-on.mjs', import.meta.url).href;
 // The client's name for a wallet handoff of the Agreement anchor create embedded in its session.
 const EMBEDDED_CREATE = 'embedded-storage-anchor-create';
-const PRIVATE_PARTS = 'createBuyerSessions, sessionBuilder, buyerResolver, createSellerActionGate, createProtocolSlot, createPassiveReaders, sellerSessionInputs, effectBoundary, sellerSessionParts';
+const PRIVATE_PARTS = 'createBuyerSessions, sessionBuilder, buyerResolver, createSellerActionGate, createProtocolSlot, createPassiveReaders, sellerSessionInputs, effectBoundary, sellerSessionParts, createDelegatedCommandsFor';
 const CONNECTOR = `export const createSellerHttpsConnector = () => ({ send: (request) => ${state}.send(request) });`;
 // [the client module that imports, the module it imports, what it gets in place of that module's own export].
 const SEAMS = [
@@ -51,7 +51,7 @@ const { openDurableWalletJournal } = await import('@kynesyslabs/dacs-client/wall
 // The same module the installed factories check their native capabilities against, and the lane keys beside it.
 const native = await import(new URL('./devnet-native-transport.mjs', import.meta.resolve('@kynesyslabs/dacs-client/node-wallet')));
 const { walletLane, walletLaneKey } = await import(new URL('./wallet-lane.mjs', import.meta.resolve('@kynesyslabs/dacs-client/node-wallet')));
-const { createBuyerSessions, sessionBuilder, buyerResolver, createSellerActionGate, createProtocolSlot, createPassiveReaders, sellerSessionInputs, effectBoundary, sellerSessionParts } = await import(SWITCH_ON);
+const { createBuyerSessions, sessionBuilder, buyerResolver, createSellerActionGate, createProtocolSlot, createPassiveReaders, sellerSessionInputs, effectBoundary, sellerSessionParts, createDelegatedCommandsFor } = await import(SWITCH_ON);
 const { endpointProofFor } = await import('../../src/sdk/seller-transport-inputs.mjs');
 const { withWithdrawalGuard } = await import('../../src/sdk/approval-withdrawal.mjs');
 const { PURCHASE_SERVICE_ACTIVE } = await import('../../src/sdk/activation-seams.mjs');
@@ -197,19 +197,22 @@ export async function sellerComposition(t, { automaticRecheck = false } = {}) {
     return asked.result;
   }
 
-  // Resolves the seller's endpoint for one purchase: its saved Listing inside a recovery, else the Listing this action verified.
-  const resolverFor = ({ accountId, binding, approvalReaderFor }) => (operation) => {
-    const current = ops.get(accountId, operation.id);
-    const recovering = gate.isBuyerRecovery({ operation: current, binding });
-    const captured = recovering ? null : observe(() => gate.readVerifiedSeller({ operation: current, binding }));
-    world.lookups.push({ operationId: operation.id, recovering, captured });
-    const endpoint = (recovering ? current.state.protocol : captured)?.listing.seller.publicEndpoint;
-    const found = endpoint && { endpoint, approval: approvalReaderFor(operation) };
-    return world.resolve ? world.resolve(found) : found;
-  };
+  // The composition's own resolver of one buyer session. Each call is recorded with what it learned from the gate.
+  function resolverFor(record, isCurrent) {
+    let lookup;
+    const delegatedCommandsFor = createDelegatedCommandsFor({ record, ops, accounts, isCurrent,
+      isBuyerRecovery(asked) { lookup.recovering = gate.isBuyerRecovery(asked); return lookup.recovering; },
+      readVerifiedSeller(asked) { lookup.captured = quietly(() => gate.readVerifiedSeller(asked)); return lookup.captured; } });
+    return (operation) => {
+      lookup = { operationId: operation.id, recovering: false, captured: null };
+      world.lookups.push(lookup);
+      const found = delegatedCommandsFor(operation);
+      return world.resolve ? world.resolve(found) : found;
+    };
+  }
 
   /** The slot's input for one buyer session, each member built here and none by the slot. */
-  async function slotInputs(accountId, wallet) {
+  async function slotInputs(accountId, wallet, isCurrent = () => true) {
     const claim = claimForAddress(wallet);
     const binding = await wire.bindTp1Profile({ record: RECORD, local: owner.currentLocal(), readAuthority: client.createAuthorityReader({
       authority: createNodeAuthorityCapability({ owner, claim: () => claim }), identityRecord: RECORD, claim: () => claim, listings: { isRegistered: (asked) => asked === seller.claim },
@@ -237,7 +240,7 @@ export async function sellerComposition(t, { automaticRecheck = false } = {}) {
       return world.policy ? Object.freeze({ expiresAt: world.policy(operation) }) : quietly(() => sessionPolicy(operation));
     };
     const transportOptions = { authority, binding, sessionPolicyFor, endpointProofFor: (operation) => { world.forbidden.push('endpointProofFor'); return endpointProofFor(operation); },
-      effectBoundary: { signerFor: () => { world.forbidden.push('signerFor'); return boundary.signerFor(); } }, delegatedCommandsFor: resolverFor({ accountId, binding, approvalReaderFor }) };
+      effectBoundary: { signerFor: () => { world.forbidden.push('signerFor'); return boundary.signerFor(); } }, delegatedCommandsFor: resolverFor({ accountId, wallet, admission, approvalReaderFor }, isCurrent) };
     const reader = agreement.chainReader();
     const chain = { network: RECORD.network, pinnedIdentity: RECORD.chainIdentity, networkIdentity: async () => ({ identity: RECORD.chainIdentity, mode: 'public-chain-read' }),
       getAddressBalance: async () => 10n ** 20n, getTransactionFees: async () => { await world.atFees?.(); return 1n; }, getAddressNonce: async () => world.nonce, observePurchaseTransfer: reader.observePurchaseTransfer,
@@ -255,7 +258,7 @@ export async function sellerComposition(t, { automaticRecheck = false } = {}) {
   }
 
   async function buildSession({ accountId, wallet, key }) {
-    const inputs = await slotInputs(accountId, wallet);
+    const inputs = await slotInputs(accountId, wallet, key.current);
     if (!key.current()) throw new client.OperationError('not_found', 'operation not found');
     const { admission, listingVerifier: verifier, chain, feeCeilingOs } = inputs.options;
     const protocol = buildProtocolForBuyer(inputs.options);

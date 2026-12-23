@@ -236,9 +236,17 @@ Directory search, accounts, identity reads and identity actions work as usual.
   has expired, answers `not_found` before either refusal. Each buyer session (an
   account and one of its linked wallets) gets its own client purchase objects,
   bound on its first payment lane read or, behind the hold, purchase action or
-  page recheck. A session ends when its wallet is unlinked or linked again. It has
-  no seller transport yet, so the client refuses the seller session before
-  contacting the seller.
+  page recheck. A session ends when its wallet is unlinked or linked again, when
+  its binding or the node connection changes, or when the app closes.
+- Each buyer session has its own seller transport, made for that session's
+  binding only. It answers with a seller address and an approval reader only for
+  this buyer's own stored purchase, at the address in the Listing that this
+  action verified or, once the seller commitment is saved, in the Listing the
+  purchase kept. After the session ends it answers nothing. The purchase actions
+  do not use this transport yet: `prepare` behind the hold still answers
+  `dacs_protocol_unavailable`, and no request reaches a seller. While the client
+  itself holds purchases, no session opens and the call answers
+  `profile_not_admitted`.
 - A payment lane read with a live link may open the buyer session, also for a
   purchase held after a restart, and only reads through it. The page's recheck
   opens one only when neither the path nor the purchase is held, and only after

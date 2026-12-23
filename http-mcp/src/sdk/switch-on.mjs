@@ -30,10 +30,13 @@
 // open and the purchase is not held, after the recovery gate has reserved it. Both
 // session factories take the same synchronous KILL stop, the installed client's
 // paid-write fee ceiling and the fee-capable chain reader. The server holds no buyer
-// key. Each passive relay call gets a keyless view over the process connection and
+// key. A session also has its own seller transport, whose seller holds the session
+// key, and the resolver that says which seller address and approval reader a purchase
+// gets. The session's protocol is not given that transport, so no request reaches a
+// seller. Each passive relay call gets a keyless view over the process connection and
 // the app's journal. Signed calls use the shared admission and registered transport behind
-// the hold. Closing waits for every session source to close, then closes the relay
-// views, the signed relay transport
+// the hold. Closing ends every finished session at once, waits for every session
+// source to close, then closes the relay views, the signed relay transport
 // and the node connection; the app closes the journal and the database after that.
 // A new purchase is refused while the passive-only service, which a buyer needs to
 // check the delivery, cannot be built or lacks a reader.
@@ -49,10 +52,11 @@
 // withdrew (./approval-withdrawal.mjs).
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { isDeepStrictEqual } from 'node:util';
-import { TP1_APPROVED_IDENTITY_RECORD, bindTp1Profile } from '@kynesyslabs/dacs/wire';
+import { contentHash } from '@kynesyslabs/dacs';
+import { TP1_APPROVED_IDENTITY_RECORD, bindTp1Profile, isPublicEndpoint } from '@kynesyslabs/dacs/wire';
 import * as installedClient from '@kynesyslabs/dacs-client';
 import { OperationError, createAuthorityReader, createDelegatedPurchaseApprovalReader, createListingVerifier } from '@kynesyslabs/dacs-client';
-import { createKeylessAgreementTransport, createNodeAuthorityCapability, createNodeTransportOwner, isDevnetAgreementTransport } from '@kynesyslabs/dacs-client/node-wallet';
+import { admitTp1Authority, createKeylessAgreementTransport, createNodeAuthorityCapability, createNodeTransportOwner, isDevnetAgreementTransport } from '@kynesyslabs/dacs-client/node-wallet';
 import { ConfigError } from '../config.mjs';
 import { purchaseStore } from '../store/database.mjs';
 import { claimForAddress } from '../wallet/demos-signature.mjs';
@@ -68,7 +72,7 @@ import { assertAgreementMode, assertPurchasePathOpen, purchasePathHeld } from '.
 import { createSessionWalletParts } from './session-wallet-parts.mjs';
 import { anchorStands, endAgreement, lastAnchorEvent, releaseUnsentAgreement, withWalletRelease } from './unsent-agreement.mjs';
 import { withWithdrawalGuard } from './approval-withdrawal.mjs';
-import { assertCurrentLocal, bindingChanged, createSessionPolicyFor } from './seller-transport-inputs.mjs';
+import { assertCurrentLocal, bindingChanged, createSessionPolicyFor, endpointProofFor } from './seller-transport-inputs.mjs';
 
 // The deadline for one TP-1 binding, at startup and for each buyer session.
 const BINDING_DEADLINE_MS = 10_000;
@@ -268,8 +272,11 @@ function sessionBuilder(build) {
   };
 }
 
-// The buyer sessions, keyed by account and wallet. Each build gets its own `key = { session, current }`; `current()` is
-// true until shutdown starts and while that very entry is in the map and `live`. Building a new one first sweeps those
+// The buyer sessions, keyed by account and wallet. Each build gets its own `key = { session, current, retired }`; `current()`
+// is true until shutdown starts and while that very entry is in the map and `live`. `retired()` is true once a finished
+// session left the map; a build that is still running is stopped by `current()` instead, so it can close what it opened.
+// `openRecord` shares one build per session and answers its whole record, `open` only that record's service, and
+// `retireAll` drops every finished session for shutdown. Building a new one first sweeps those
 // that are not live. A removed entry is dropped once: deleted and handed to `dispose(session)` in the same turn, so a
 // later entry for the same key never shares its parts. A stale build answers not_found and publishes nothing; a failed
 // one waits for its own cleanup and keeps its error. A call that already holds a session's objects keeps them.
@@ -279,11 +286,13 @@ function createBuyerSessions({ live, linkOf, shuttingDown, build, dispose }) {
   function drop(entry) {
     if (sessions.get(entry.key.session) === entry) {
       sessions.delete(entry.key.session);
+      // The record's resolver and policy refuse from here on; it also never makes another approval reader.
+      if (entry.bound) Object.assign(entry.bound, { approvalReaderFor: null, boundary: null });
       entry.disposal = dispose(entry.key.session);
     }
     return entry.disposal;
   }
-  function open(accountId, wallet, { forRelay = false } = {}) {
+  function openRecord(accountId, wallet, { forRelay = false } = {}) {
     const session = JSON.stringify([accountId, wallet]);
     let entry = sessions.get(session);
     if (entry && !live(entry)) drop(entry);
@@ -291,7 +300,8 @@ function createBuyerSessions({ live, linkOf, shuttingDown, build, dispose }) {
     if (!entry) {
       for (const other of [...sessions.values()]) if (!live(other)) drop(other);
       const created = { accountId, wallet, link: linkOf(wallet), bound: null, relay: false };
-      created.key = Object.freeze({ session, current: () => !shuttingDown() && live(created) && sessions.get(session) === created });
+      const listed = () => sessions.get(session) === created;
+      created.key = Object.freeze({ session, retired: () => created.bound !== null && !listed(), current: () => !shuttingDown() && listed() && live(created) });
       sessions.set(session, created);
       created.objects = build({ accountId, wallet, key: created.key }).then((bound) => {
         if (!created.key.current()) throw notFound();
@@ -303,7 +313,7 @@ function createBuyerSessions({ live, linkOf, shuttingDown, build, dispose }) {
       });
       entry = created;
     }
-    return entry.objects.then(({ service }) => {
+    return entry.objects.then((record) => {
       // Recheck each waiter, including one reusing an already resolved session.
       if (sessions.get(session) !== entry || !live(entry)) throw notFound();
       // A bound action keeps its service and the closed transport's own refusal.
@@ -311,9 +321,10 @@ function createBuyerSessions({ live, linkOf, shuttingDown, build, dispose }) {
       const closing = shuttingDown();
       if (!forRelay && closing) throw notFound();
       if (forRelay && !closing) entry.relay = true;
-      return service;
+      return record;
     });
   }
+  const open = (...args) => openRecord(...args).then(({ service }) => service);
   // The relay compares this session's binding on every check and drops a session whose wallet has moved.
   function lookup(accountId, wallet, { forRelay = false } = {}) {
     const entry = sessions.get(JSON.stringify([accountId, wallet]));
@@ -325,7 +336,10 @@ function createBuyerSessions({ live, linkOf, shuttingDown, build, dispose }) {
     const entry = sessions.get(JSON.stringify([accountId, wallet]));
     return entry?.bound && live(entry) ? entry.bound.service : null;
   }
-  return { open, lookup, settled };
+  function retireAll() {
+    for (const entry of [...sessions.values()]) if (entry.bound) drop(entry);
+  }
+  return { open, openRecord, lookup, settled, retireAll };
 }
 
 const handoffOpen = (operation, now) => handoffExpiry(operation.handoffExpiresAt) > Math.max(now(), Date.now());
@@ -577,6 +591,55 @@ function createProtocolSlot({ createProtocolPurchases, sessionOf }) {
   };
 }
 
+// What binds a purchase to its buyer, job, Listing and seller. Throws for a row that lacks one of the objects.
+function sellerScope({ id, kind, accountId, terms, state }) {
+  const { buyer, listing, protocol, seller } = terms;
+  return [id, kind, accountId, buyer.accountId, buyer.wallet, protocol.jobId, protocol.sellerAgent, seller.claim,
+    listing.listingId, listing.version, listing.contentHash, listing.anchor, state.protocol.listing.seller.publicEndpoint];
+}
+
+// Whether both rows of a committed purchase retain the same whole seller commitment and the very Listing its terms pin.
+function sameCommitment(given, saved) {
+  const { listing, commitment } = saved.state.protocol;
+  return [commitment.contentHash, commitment.signer, commitment.committedAt].every((value) => value !== undefined && value !== null)
+    && isDeepStrictEqual([given.state.protocol.listing, given.state.protocol.commitment], [listing, commitment]) && contentHash(listing) === saved.terms.listing.contentHash;
+}
+
+/**
+ * Returns `delegatedCommandsFor(operation)` of one session `record`: where the client may send a purchase's seller request,
+ * and the approval it must read first. It answers `{ endpoint, approval }` only for this buyer's own stored purchase, when the
+ * given row names the same job, Listing and seller. The endpoint is the saved one, admitted by the Listing this very action
+ * verified or, inside the recovery of a committed purchase, by the Listing and commitment both rows retain. `approval` is a
+ * new reader for that one purchase, not called here. Anything else, a session that ended or changed included, answers
+ * undefined. It is synchronous, reads the stored purchase once, writes and sends nothing and never throws.
+ */
+function createDelegatedCommandsFor({ record, ops, accounts, isCurrent, readVerifiedSeller, isBuyerRecovery }) {
+  const { accountId, wallet, admission: { binding, currentLocal } } = record;
+  function stands() {
+    assertCurrentLocal({ binding, currentLocal });
+    return isCurrent() === true && accounts.walletOwner(wallet) === accountId && record.admission.binding === binding;
+  }
+  function select(operation) {
+    if (!stands()) return undefined;
+    const current = ops.get(accountId, operation.id), scope = sellerScope(current), { buyer } = current.terms;
+    if (current.kind !== 'purchase' || current.accountId !== accountId || buyer.accountId !== accountId || buyer.wallet !== wallet) return undefined;
+    if (scope.some((value) => value === undefined || value === null) || !isDeepStrictEqual(sellerScope(operation), scope)) return undefined;
+    const recovering = isBuyerRecovery({ operation: current, binding });
+    if (recovering === false) {
+      const verified = readVerifiedSeller({ operation: current, binding });
+      if (verified?.transactable !== true || !isSavedSeller(verified, current)) return undefined;
+    } else if (recovering !== true || !sameCommitment(operation, current)) return undefined;
+    const endpoint = current.state.protocol.listing.seller.publicEndpoint;
+    if (!isPublicEndpoint(endpoint) || new URL(endpoint).origin !== current.terms.protocol.sellerAgent) return undefined;
+    const approval = record.approvalReaderFor(current);
+    // Checked again after the readers above, with nothing in between.
+    return stands() ? { endpoint, approval } : undefined;
+  }
+  return function delegatedCommandsFor(operation) {
+    try { return select(operation); } catch { return undefined; }
+  };
+}
+
 /**
  * Returns the frozen effect boundary of a seller transport whose seller holds the session key: `signerFor()` always throws
  * OperationError session_signer_unsupported, since this buyer has no key to sign a seller request with. Takes the
@@ -717,8 +780,9 @@ function createPassiveReaders({ ops, accounts, now, open, settled, buildReader, 
  * purchase its token authenticates, else null; `endPurchase`, a buyer's No or a
  * page that ran out; the one `starts`, `delivery` and `relayAccess`; `createSwitchOnEvidencePorts`, `createNativeTransportFor`,
  * `createTp1Relay` and `createSignedAdmission({ tp1Relay })` (the signed relay
- * admission over that relay, or null); and `close`, which closes session sources and relay
- * views before the connection. `preparedOwner` is a prepareSwitchOnOwner handle and
+ * admission over that relay, or null); `admittedBindingFor(operation)`, the binding of the
+ * buyer session of a purchase `readPurchase` returned, or null; and `close`, which ends the
+ * sessions and closes their sources and the relay views before the connection. `preparedOwner` is a prepareSwitchOnOwner handle and
  * `recorderNamespace` the evidence recorder's subpath namespace, or null;
  * `nodeWalletNamespace` the node-wallet subpath namespace the keyless purchase
  * source is read from (the installed one when undefined);
@@ -745,7 +809,7 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
   // Both purchase factories compare each paid write's network fee with the ceiling, so the chain reader must read it.
   if (typeof chain?.getTransactionFees !== 'function') throw feeCeilingRequired('the chain reader does not read the network fee');
   const { feeCeilingOs, createPurchaseWalletBridge } = preflight;
-  const { createPurchaseService, createProtocolPurchases } = purchaseClientNamespace;
+  const { createPurchaseService, createProtocolPurchases, createSourceDemoSellerTransport } = purchaseClientNamespace;
   const shared = { db, config, ops, coordinates, accounts, chain, challenges, now, logger, store: purchaseStore, purposes: PURPOSES };
   const registered = new Set();
   const listings = Object.freeze({ isRegistered: (seller) => registered.has(seller) });
@@ -781,8 +845,12 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
       return result;
     },
   });
-  const objectsFor = (binding) => {
-    const admission = { binding, currentLocal: () => owner.currentLocal() };
+  // A buyer session's own reader refuses once that session is retired, so a client call that still holds it stops there.
+  const objectsFor = (binding, key) => {
+    const admission = { binding, currentLocal() {
+      if (key?.retired()) throw bindingChanged();
+      return owner.currentLocal();
+    } };
     return { admission, verifier: registering(listingVerifierFactory({ admission, directory, chain })) };
   };
   const atStartup = startupResult.ok ? objectsFor(startupResult.binding) : null;
@@ -792,8 +860,27 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
   let boundJournal = null;
   const walletParts = createSessionWalletParts({ journalOf: () => boundJournal, owner, stopped, feeCeilingOs, keylessPurchaseSource, missing, logger });
 
-  const { open, lookup, settled } = createBuyerSessions({
-    live: ({ accountId, wallet, link }) => accounts.walletOwner(wallet) === accountId && accounts.walletLinkGeneration(wallet) === link,
+  // The authority token of one buyer session. A build that lost its session meanwhile answers not_found either way.
+  async function admitSession({ binding, currentLocal }, key) {
+    try {
+      const token = await admitTp1Authority({ binding, currentLocal });
+      if (!key.current()) throw notFound();
+      return token;
+    } catch (error) {
+      if (!key.current()) throw notFound();
+      if (error?.code === 'profile_not_admitted') throw error;
+      throw new OperationError(tp1Code(error), 'the TP-1 authority of this purchase session was not admitted', undefined, { cause: error });
+    }
+  }
+  // Whether a session still has the binding and node connection it was admitted with; true while it is being built.
+  function stillAdmitted({ bound }) {
+    if (!bound) return true;
+    const { admission: { binding, currentLocal }, admitted } = bound;
+    try { assertCurrentLocal(admitted); } catch { return false; }
+    return binding === admitted.binding && currentLocal === admitted.currentLocal;
+  }
+  const { open, openRecord, lookup, settled, retireAll } = createBuyerSessions({
+    live: (entry) => accounts.walletOwner(entry.wallet) === entry.accountId && accounts.walletLinkGeneration(entry.wallet) === entry.link && stillAdmitted(entry),
     linkOf: accounts.walletLinkGeneration,
     // Set by close() below, before its first await.
     shuttingDown: () => closing,
@@ -807,9 +894,10 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
         throw new OperationError(tp1Code(error), 'the TP-1 binding for this purchase session failed', undefined, { cause: error });
       }
       if (!key.current()) throw notFound();
-      const { admission, verifier: listingVerifier } = objectsFor(binding);
+      const { admission, verifier: listingVerifier } = objectsFor(binding, key);
       const { journal, sourceCapability, rpcUrl, network } = await walletParts.partsFor({ session: key.session, admission });
       if (!key.current()) throw notFound();
+      const token = await admitSession(admission, key);
       // A new purchase needs portalEvidence to return its approval link. Keep the
       // client's admission, stop and Listing checks, but refuse before funding
       // reads or an insert unless the process's passive reader is there. Rechecks
@@ -827,8 +915,18 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
       // One protocol per session, built with the service's own stop, ceiling and chain over the session's journal and source.
       const protocol = createProtocolPurchases({ admission, db, ops, coordinates, store: purchaseStore, fetchImpl, now, stopped, feeCeilingOs, chain,
         dacsProtocol: { walletAgreement: { bridgeFor, rpcUrl, network, journal, sourceCapability, readAgreementDelivery: delivery.releaseRecord } } });
-      return { binding, admission, verifier, ...sellerSessionInputs({ db, accountId, wallet, admission, now, readVerifiedSeller: sellerGate.readVerifiedSeller }),
-        service: createPurchaseService({ ...shared, admission, verifier, protocol, stopped, feeCeilingOs }) };
+      // `record.protocol` stays null until a session is built with its transport (buildProtocolForBuyer). The service's own
+      // protocol above knows no seller transport, so the client refuses every seller request before it is made.
+      const { readVerifiedSeller, isBuyerRecovery } = sellerGate, { currentLocal } = admission;
+      const record = { accountId, wallet, binding, admission, admitted: Object.freeze({ ...admission }), verifier, token, sources: null, protocol: null,
+        boundary: effectBoundary({ binding, currentLocal, stopped, feeCeilingOs }), ...sellerSessionInputs({ db, accountId, wallet, admission, now, readVerifiedSeller }) };
+      const { boundary: effects, sessionPolicyFor } = record;
+      const delegatedCommandsFor = createDelegatedCommandsFor({ record, ops, accounts, isCurrent: key.current, readVerifiedSeller, isBuyerRecovery });
+      const transport = createSourceDemoSellerTransport({ authority: token, binding, sessionPolicyFor, endpointProofFor, effectBoundary: effects, delegatedCommandsFor });
+      if (transport.sessionPolicyFor !== sessionPolicyFor || transport.effectBoundary !== effects || transport.delegatedCommandsFor !== delegatedCommandsFor) {
+        throw new TypeError('the seller transport does not carry the inputs of this buyer session');
+      }
+      return Object.assign(record, { delegatedCommandsFor, transport, service: createPurchaseService({ ...shared, admission, verifier, protocol, stopped, feeCeilingOs }) });
     }),
   });
   const buyerFor = buyerResolver({ ops, accounts, now });
@@ -1054,6 +1152,7 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
   let closed = null;
   function close() {
     closing = true;
+    retireAll();
     closed ??= (async () => {
       await closeStep('session_sources', () => walletParts.close());
       await closeStep('relay_views', () => Promise.all([...closeViews].map(dispose => dispose())));
@@ -1063,9 +1162,40 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
     return closed;
   }
 
+  // The purchases `readPurchase` answered, each with its buyer and its text at that time. No other object names a purchase here.
+  const provenPurchases = new WeakMap();
+  const purchaseText = ({ id, accountId, kind, status, termsHash, handoffExpiresAt, terms }) => JSON.stringify([id, accountId, kind, status, termsHash, handoffExpiresAt, terms]);
+  function readPurchase(operationId, token) {
+    const operation = ops.getByHandoff(operationId, token);
+    if (operation) provenPurchases.set(operation, { id: operation.id, accountId: operation.accountId, wallet: operation.terms?.buyer?.wallet, text: purchaseText(operation) });
+    return operation;
+  }
+  /**
+   * Resolves the exact TP-1 binding of the buyer session `operation` belongs to, opening that session when needed, or null.
+   * `operation` must be the very object this composition's `readPurchase` returned: a copy or any other object answers null
+   * before a row is read or a session opened. So do a failed startup binding, a purchase changed since, an ended handoff
+   * link and a wallet its account no longer owns, which are all checked again once the session is open.
+   */
+  async function admittedBindingFor(operation) {
+    const proven = startupResult.ok ? provenPurchases.get(operation) : undefined;
+    if (!proven) return null;
+    const { id, accountId, wallet, text } = proven;
+    function assertStands() {
+      const current = ops.get(accountId, id);
+      if (closing || current?.kind !== 'purchase' || purchaseText(current) !== text || purchaseText(operation) !== text || !handoffOpen(current, now)) throw notFound();
+      owned(accounts, accountId, wallet);
+    }
+    try {
+      assertStands();
+      const record = await openRecord(accountId, wallet);
+      assertStands();
+      return lookup(accountId, wallet) === record ? record.admission.binding : null;
+    } catch { return null; }
+  }
+
   let ports = null;
   const portsWith = (journal, recorder) => Object.freeze({ delivery, starts, purchases, chain, journal,
-    readPurchase: (operationId, token) => ops.getByHandoff(operationId, token), recorder });
+    readPurchase, recorder });
   return Object.freeze({
     reserveEffectIds, installRecoveryGate, currentBindingDigest, ...createRecoveryReaders({ db, accounts }),
     startupResult, owner, listings, purchases, starts, delivery, relayAccess,
@@ -1095,6 +1225,6 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
       boundJournal = journal;
       return ports;
     },
-    createNativeTransportFor, createTp1Relay, createSignedAdmission, close,
+    admittedBindingFor, createNativeTransportFor, createTp1Relay, createSignedAdmission, close,
   });
 }

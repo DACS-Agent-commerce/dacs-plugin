@@ -113,7 +113,7 @@ test('a held purchase can open a lane reader after restart without attaching a h
     const { purchases, clientJournal } = world.h.app.services;
     const { before, reads, sources, readerCalls } = await heldReads(world, buyer, held, recorder.calls, { laneFirst });
     assert.equal(world.captured.sources.length, sources + 1, 'the first lane read opened one session');
-    assert.deepEqual(reads, [2, 0], 'one binding read and one source authority read when cold, none on repeat');
+    assert.deepEqual(reads, [3, 0], 'one binding read, one source authority read and one admission read when cold, none on repeat');
     assert.equal(world.captured.sources.at(-1).sourceCapability.journal, clientJournal, 'the source runs over the reopened journal');
     const warm = purchases.status(buyer.accountId, held.operationId);
     assert.equal(warm.recoveryHeld, true);

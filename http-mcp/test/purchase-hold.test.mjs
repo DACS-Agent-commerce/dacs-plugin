@@ -48,9 +48,9 @@ test('under the hold the lane read and the page recheck only read: they sign, se
   await recheck();
   check(0);
   await laneRead();
-  check(2);
-  // Those reads bound a buyer session and its source made its own authority read. It is open now, and the recheck
-  // still leaves it alone.
+  check(3);
+  // Those reads bound a buyer session, its source made its own authority read and its admission checked it. It is open
+  // now, and the recheck still leaves it alone.
   await recheck();
   await laneRead();
   check(0);
