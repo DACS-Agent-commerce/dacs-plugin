@@ -482,6 +482,66 @@ test('release is refused until both violations and unverifiable lists are empty'
   assert.equal(isReleaseReadyKnownFindings(bothEmpty), true);
 });
 
+test('two violations with one key, reports of two runs, and --checks mismatches each fail with their exact stderr line', () => {
+  // Two violations with one key: refused with exact stderr in default, --exact and --update (writes nothing)
+  const repeatedStage = stageCliRun({
+    httpReport: makeFinalReport('http-mcp', {
+      violations: [violationItem('local-dacs-module', 'src/dacs/local.mjs'), violationItem('local-dacs-module', 'src/dacs/local.mjs')],
+    }),
+    stdioReport: makeFinalReport('stdio-mcp'),
+    known: KNOWN_PRODUCT_VIOLATION,
+  });
+  for (const extraArgs of [[], ['--exact'], ['--update']]) {
+    const res = spawnSync(process.execPath, [CLI, '--run-root', repeatedStage.dir, '--known', repeatedStage.knownPath, ...extraArgs], { encoding: 'utf8' });
+    assert.equal(res.status, 1, `repeated violation ${extraArgs.join(' ')}`);
+    assert.equal(res.stderr, 'repeated violation: http-mcp local-dacs-module src/dacs/local.mjs (module) (2)\n');
+    assert.equal(readFileSync(repeatedStage.knownPath, 'utf8'), repeatedStage.rawKnown);
+  }
+
+  // Reports of two different runs: exit 2 with exact stderr in compareKnownFindings and CLI modes
+  const emptyKnown = { schemaVersion: 1, violations: [], unverifiable: [] };
+  const differentRunReports = {
+    'http-mcp': makeFinalReport('http-mcp', { fields: { runIdentity: 'a'.repeat(32) } }),
+    'stdio-mcp': makeFinalReport('stdio-mcp', { fields: { runIdentity: 'b'.repeat(32) } }),
+  };
+  const diffVerdict = compareKnownFindings(differentRunReports, emptyKnown);
+  assert.equal(diffVerdict.status, 2);
+  assert.deepEqual(diffVerdict.problems, ['reports belong to different runs']);
+  const diffStage = stageCliRun({ httpReport: differentRunReports['http-mcp'], stdioReport: differentRunReports['stdio-mcp'], known: emptyKnown });
+  for (const extraArgs of [[], ['--exact'], ['--update']]) {
+    const res = spawnSync(process.execPath, [CLI, '--run-root', diffStage.dir, '--known', diffStage.knownPath, ...extraArgs], { encoding: 'utf8' });
+    assert.equal(res.status, 2, `different runs ${extraArgs.join(' ')}`);
+    assert.equal(res.stderr, 'reports belong to different runs\n');
+    assert.equal(readFileSync(diffStage.knownPath, 'utf8'), diffStage.rawKnown);
+  }
+
+  // --checks comparison: agreeing triplets pass; any mismatch or malformed value exits 2 with exact stderr
+  const cases = [
+    ['both pass', makeFinalReport('http-mcp'), makeFinalReport('stdio-mcp'), emptyKnown, '0 0 0', ['1 0 0', '0 1 0', '0 0 1', '2 0 0', '0 0', '', '0 0 3', '0 x 0']],
+    [
+      'violation + unverifiable',
+      makeFinalReport('http-mcp', { violations: [violationItem('local-dacs-module', 'src/dacs/local.mjs')] }),
+      makeFinalReport('stdio-mcp', { unverifiable: [unverifiableItem('computed-member-read', 'src/app.mjs')] }),
+      { schemaVersion: 1, violations: KNOWN_PRODUCT_VIOLATION.violations, unverifiable: [{ plugin: 'stdio-mcp', file: 'src/app.mjs', kind: 'computed-member-read', count: 1 }] },
+      '1 1 2',
+      ['2 1 2', '1 0 2', '1 1 0', '0 0 0'],
+    ],
+  ];
+  for (const [label, httpReport, stdioReport, known, goodChecks, badList] of cases) {
+    const staged = stageCliRun({ httpReport, stdioReport, known });
+    const passRes = spawnSync(process.execPath, [CLI, '--run-root', staged.dir, '--known', staged.knownPath, '--checks', goodChecks, '--exact'], { encoding: 'utf8' });
+    assert.equal(passRes.status, 0, `${label} good --checks: ${passRes.stderr}`);
+    for (const badChecks of badList) {
+      for (const extraArgs of [[], ['--exact'], ['--update']]) {
+        const badRes = spawnSync(process.execPath, [CLI, '--run-root', staged.dir, '--known', staged.knownPath, '--checks', badChecks, ...extraArgs], { encoding: 'utf8' });
+        assert.equal(badRes.status, 2, `${label} bad --checks=${JSON.stringify(badChecks)} ${extraArgs.join(' ')}`);
+        assert.equal(badRes.stderr, `unverifiable: finalize and checks=${badChecks}\n`);
+        assert.equal(readFileSync(staged.knownPath, 'utf8'), staged.rawKnown);
+      }
+    }
+  }
+});
+
 test('a failed or missing report, a killed checker, conflicting flags or a damaged list is red (exit 2), never known', () => {
   const emptyKnown = { schemaVersion: 1, violations: [], unverifiable: [] };
 

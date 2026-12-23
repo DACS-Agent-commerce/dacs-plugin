@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { candidateArchiveName, checkSdkInput, MAX_ARCHIVE_BYTES } from '../../scripts/ci/sdk-input.mjs';
-import { createFetchPlan, makeBuyerArchiveBundle } from '../lib/buyer-fetch-double.mjs';
+import { createFetchPlan, makeBuyerArchiveBundle, makeTgz } from '../lib/buyer-fetch-double.mjs';
 import { REPO_ROOT, git, makeTempDir, sha256, walkFiles } from '../lib/gate-fixtures.mjs';
 import {
   BUYER_ROOTS, CLIENT, CORE, DEMOSDK, FIXTURE_OWNER_LINES, FIXTURE_OWNER_LINE_HASHES, NODE, VERIFIER, WORKFLOW_DIRECTORY, approvalLine, approvalRecord, commandOf, digestStart, directoryOf, integrityOf, inventoryRoots,
@@ -1127,10 +1127,10 @@ if (process.argv[2] === 'finalize') for (const name of ['http-mcp', 'stdio-mcp']
   });
 
   subtest('an archive that is missing, changed by one byte, cut short, over the size limit, late, at an unsafe address, behind an unsafe redirect or without its approved wire record stops the whole install', async () => {
-    const assertFailed = (run, status, expectedText, label) => {
+    const assertFailed = (run, status, expectedLine, label) => {
       assert.equal(run.verify.status, status, `${label}: ${run.verify.stderr}`);
       assert.equal(run.verify.stdout, '', `${label}: no receipt`);
-      if (expectedText) assert.ok(run.verify.stderr.includes(expectedText), `${label}: ${run.verify.stderr}`);
+      assert.equal(run.verify.stderr, `${expectedLine}\n`, `${label}: exact stderr`);
       assert.deepEqual(readdirSync(run.candidateDir), [], `${label}: candidate dir emptied`);
       const after = run.steps.slice(run.steps.findIndex((step) => step.name === VERIFY_STEP) + 1);
       assert.ok(after.every(({ outcome }) => outcome === 'skipped'), `${label}: no later step ran`);
@@ -1138,24 +1138,27 @@ if (process.argv[2] === 'finalize') for (const name of ['http-mcp', 'stdio-mcp']
       assert.ok(!run.verify.stderr.includes('secret-query-token') && !run.verify.stdout.includes('secret-query-token'), `${label}: no redirect query leaked`);
     };
 
-    // Missing (404), changed by one byte, cut short, over 256 MiB stream
+    // Missing (404), valid archive with right package.json and other content (sha512 mismatch), cut short, endless stream over 256 MiB
     const base = makeDownloadFixture();
     const coreUrl = base.record.packages.find((line) => line.name === CORE).locator;
-    const tamperedFile = path.join(makeTempDir('tampered'), 'bad.tgz');
-    const badBytes = Buffer.from(base.bundle.find((item) => item.name === CORE).bytes);
-    badBytes[badBytes.length - 1] ^= 1;
-    writeFileSync(tamperedFile, badBytes);
+    const coreFile = base.bundle.find((item) => item.name === CORE).file;
+    const changedValidFile = path.join(makeTempDir('changed-valid'), 'other.tgz');
+    writeFileSync(changedValidFile, makeTgz({
+      'package/package.json': JSON.stringify({ name: CORE, version: committed(CORE).version, exports: { './wire': './wire.js' } }),
+      'package/wire.js': 'export const TP1_APPROVED_IDENTITY_RECORD = Object.freeze({});\n',
+      'package/extra.txt': 'other archive content\n',
+    }));
 
-    for (const [label, override, expectedText] of [
-      ['missing', { [coreUrl]: { kind: 'status', status: 404 } }, quoted(CORE)],
-      ['demosdk missing', { [base.demoUrl]: { kind: 'status', status: 404 } }, quoted(DEMOSDK)],
-      ['changed by one byte', { [coreUrl]: { kind: 'file', file: tamperedFile } }, quoted(CORE)],
-      ['cut short', { [coreUrl]: { kind: 'truncated', file: base.bundle.find((item) => item.name === CORE).file } }, quoted(CORE)],
-      ['over the size limit', { [coreUrl]: { kind: 'stream', bytes: MAX_ARCHIVE_BYTES + 1 } }, quoted(CORE)],
+    for (const [label, override, expectedLine] of [
+      ['missing', { [coreUrl]: { kind: 'status', status: 404 } }, `${quoted(CORE)}: download failed with status 404`],
+      ['demosdk missing', { [base.demoUrl]: { kind: 'status', status: 404 } }, `${quoted(DEMOSDK)}: download failed with status 404`],
+      ['changed valid archive', { [coreUrl]: { kind: 'file', file: changedValidFile } }, `${quoted(CORE)}: downloaded archive sha512 mismatch`],
+      ['cut short', { [coreUrl]: { kind: 'truncated', file: coreFile } }, `${quoted(CORE)}: archive download truncated`],
+      ['over the size limit', { [coreUrl]: { kind: 'stream', endless: true } }, `${quoted(CORE)}: archive exceeds ${MAX_ARCHIVE_BYTES} bytes`],
     ]) {
       for (const job of BUYER_JOBS) {
         const run = await runBuyerWithPlan(job, base.checkout, base.record, { ...base.plan, ...override });
-        assertFailed(run, 2, expectedText, `${job} ${label}`);
+        assertFailed(run, 2, expectedLine, `${job} ${label}`);
       }
     }
 
@@ -1164,13 +1167,13 @@ if (process.argv[2] === 'finalize') for (const name of ['http-mcp', 'stdio-mcp']
     replaceOnce(late.checkout, VERIFIER, 'const FETCH_DEADLINE_MS = 30_000;', 'const FETCH_DEADLINE_MS = 200;');
     const lateUrl = late.record.packages.find((line) => line.name === CORE).locator;
     for (const job of BUYER_JOBS) {
-      assertFailed(await runBuyerWithPlan(job, late.checkout, late.record, { ...late.plan, [lateUrl]: { kind: 'hang' } }), 2, 'timed out', `${job} hang`);
+      assertFailed(await runBuyerWithPlan(job, late.checkout, late.record, { ...late.plan, [lateUrl]: { kind: 'hang' } }), 2, 'archive download timed out', `${job} hang`);
       const hop1 = 'https://release-assets.githubusercontent.com/hop1/a.tgz?sig=secret-query-token';
       assertFailed(await runBuyerWithPlan(job, late.checkout, late.record, {
         ...late.plan,
         [lateUrl]: { kind: 'redirect', location: hop1, delayMs: 120 },
         [hop1]: { kind: 'redirect', location: 'https://release-assets.githubusercontent.com/hop2/a.tgz?sig=secret-query-token', delayMs: 150 },
-      }), 2, 'timed out', `${job} slow redirect`);
+      }), 2, 'archive download timed out', `${job} slow redirect`);
     }
 
     // Unsafe locator: nonstandard port or wrong filename (exit 1, zero requests)
@@ -1182,7 +1185,7 @@ if (process.argv[2] === 'finalize') for (const name of ['http-mcp', 'stdio-mcp']
       rec.packages.find((line) => line.name === CORE).locator = badLocator;
       for (const job of BUYER_JOBS) {
         const run = await runBuyerWithPlan(job, base.checkout, rec, base.plan);
-        assertFailed(run, 1, quoted(CORE), `${job} ${label}`);
+        assertFailed(run, 1, `${quoted(CORE)} ${committed(CORE).version}: unsafe archive locator`, `${job} ${label}`);
         assert.deepEqual(run.requests, [], `${job} ${label}: zero requests`);
       }
     }
@@ -1192,7 +1195,7 @@ if (process.argv[2] === 'finalize') for (const name of ['http-mcp', 'stdio-mcp']
     const okRedirect = await runBuyerWithPlan('buyer', base.checkout, base.record, {
       ...base.plan,
       [coreUrl]: { kind: 'redirect', location: signedHop },
-      [signedHop]: { kind: 'file', file: base.bundle.find((item) => item.name === CORE).file },
+      [signedHop]: { kind: 'file', file: coreFile },
     }, { passNpm: true });
     assert.equal(okRedirect.verify.status, 0, okRedirect.verify.stderr);
     assert.ok(okRedirect.requests.includes('https://release-assets.githubusercontent.com/asset/core.tgz'));
@@ -1202,36 +1205,45 @@ if (process.argv[2] === 'finalize') for (const name of ['http-mcp', 'stdio-mcp']
     const hopB = 'https://release-assets.githubusercontent.com/h2.tgz';
     const hopC = 'https://release-assets.githubusercontent.com/h3.tgz';
     const hopD = 'https://release-assets.githubusercontent.com/h4.tgz';
-    for (const [label, planOverride, status] of [
-      ['downgrade to http', { [coreUrl]: { kind: 'redirect', location: 'http://release-assets.githubusercontent.com/a.tgz?tok=secret-query-token' } }, 1],
-      ['another host', { [coreUrl]: { kind: 'redirect', location: 'https://evil.invalid/a.tgz?tok=secret-query-token' } }, 1],
-      ['demosdk off registry', { [base.demoUrl]: { kind: 'redirect', location: 'https://release-assets.githubusercontent.com/d.tgz' } }, 1],
-      ['fourth hop', { [coreUrl]: { kind: 'redirect', location: hopA }, [hopA]: { kind: 'redirect', location: hopB }, [hopB]: { kind: 'redirect', location: hopC }, [hopC]: { kind: 'redirect', location: hopD } }, 1],
-      ['missing Location', { [coreUrl]: { kind: 'redirect' } }, 2],
-      ['malformed Location', { [coreUrl]: { kind: 'redirect', location: 'http://[::1' } }, 2],
+    const portHop = 'https://release-assets.githubusercontent.com:8443/a.tgz';
+    const userHop = 'https://user@release-assets.githubusercontent.com/a.tgz';
+    const passHop = 'https://:pass@release-assets.githubusercontent.com/a.tgz';
+    const credHop = 'https://user:pass@release-assets.githubusercontent.com/a.tgz';
+    for (const [label, planOverride, status, expectedLine] of [
+      ['downgrade to http', { [coreUrl]: { kind: 'redirect', location: 'http://release-assets.githubusercontent.com/a.tgz?tok=secret-query-token' } }, 1, `${quoted(CORE)}: unsafe redirect`],
+      ['another host', { [coreUrl]: { kind: 'redirect', location: 'https://evil.invalid/a.tgz?tok=secret-query-token' } }, 1, `${quoted(CORE)}: unsafe redirect`],
+      ['explicit port in redirect', { [coreUrl]: { kind: 'redirect', location: portHop }, [portHop]: { kind: 'file', file: coreFile } }, 1, `${quoted(CORE)}: unsafe redirect`],
+      ['username in redirect', { [coreUrl]: { kind: 'redirect', location: userHop }, [userHop]: { kind: 'file', file: coreFile } }, 1, `${quoted(CORE)}: unsafe redirect`],
+      ['password in redirect', { [coreUrl]: { kind: 'redirect', location: passHop }, [passHop]: { kind: 'file', file: coreFile } }, 1, `${quoted(CORE)}: unsafe redirect`],
+      ['credentials in redirect', { [coreUrl]: { kind: 'redirect', location: credHop }, [credHop]: { kind: 'file', file: coreFile } }, 1, `${quoted(CORE)}: unsafe redirect`],
+      ['demosdk off registry', { [base.demoUrl]: { kind: 'redirect', location: 'https://release-assets.githubusercontent.com/d.tgz' } }, 1, `${quoted(DEMOSDK)}: unsafe redirect`],
+      ['fourth hop', { [coreUrl]: { kind: 'redirect', location: hopA }, [hopA]: { kind: 'redirect', location: hopB }, [hopB]: { kind: 'redirect', location: hopC }, [hopC]: { kind: 'redirect', location: hopD } }, 1, `${quoted(CORE)}: too many redirects`],
+      ['missing Location', { [coreUrl]: { kind: 'redirect' } }, 2, `${quoted(CORE)}: redirect missing Location`],
+      ['malformed Location', { [coreUrl]: { kind: 'redirect', location: 'http://[::1' } }, 2, `${quoted(CORE)}: malformed redirect Location`],
     ]) {
       for (const job of BUYER_JOBS) {
         const run = await runBuyerWithPlan(job, base.checkout, base.record, { ...base.plan, ...planOverride });
-        assertFailed(run, status, label.startsWith('demosdk') ? quoted(DEMOSDK) : quoted(CORE), `${job} ${label}`);
+        assertFailed(run, status, expectedLine, `${job} ${label}`);
       }
     }
 
     // Missing ./wire target and missing TP1_APPROVED_IDENTITY_RECORD
-    for (const [label, bundleOptions] of [
-      ['missing ./wire export', { coreWireTarget: null }],
-      ['missing ./wire file', { includeCoreWireFile: false }],
-      ['missing TP1_APPROVED_IDENTITY_RECORD', { coreWireText: 'export const other = 1;\n' }],
+    for (const [label, bundleOptions, expectedLine] of [
+      ['missing ./wire export', { coreWireTarget: null }, `${quoted(CORE)}: missing ./wire export`],
+      ['missing ./wire file', { includeCoreWireFile: false }, `${quoted(CORE)}: missing TP1_APPROVED_IDENTITY_RECORD in ./wire`],
+      ['missing TP1_APPROVED_IDENTITY_RECORD', { coreWireText: 'export const other = 1;\n' }, `${quoted(CORE)}: missing TP1_APPROVED_IDENTITY_RECORD in ./wire`],
     ]) {
       const noWire = makeDownloadFixture({ bundleOptions });
       for (const job of BUYER_JOBS) {
-        assertFailed(await runBuyerWithPlan(job, noWire.checkout, noWire.record, noWire.plan), 2, quoted(CORE), `${job} ${label}`);
+        assertFailed(await runBuyerWithPlan(job, noWire.checkout, noWire.record, noWire.plan), 2, expectedLine, `${job} ${label}`);
       }
     }
 
     // Fetch double self-controls: unknown URL fails; sdk-input.mjs writes nothing to fetch log
     const emptyPlanDouble = createFetchPlan({});
-    const unknownRun = await runBuyerWithPlan('buyer', base.checkout, base.record, {});
-    assertFailed(unknownRun, 2, undefined, 'unknown URL fails');
+    const { [coreUrl]: _missingCore, ...planWithoutCore } = base.plan;
+    const unknownRun = await runBuyerWithPlan('buyer', base.checkout, base.record, planWithoutCore);
+    assertFailed(unknownRun, 2, `${quoted(CORE)}: download failed`, 'unknown URL fails');
     const sdkProbe = spawnSync(process.execPath, [path.join(REPO_ROOT, 'scripts', 'ci', 'sdk-input.mjs'), '--prepare', 'root'], { cwd: REPO_ROOT, env: { ...process.env, ...emptyPlanDouble.env }, encoding: 'utf8' });
     assert.equal(sdkProbe.status, 0, sdkProbe.stderr);
     assert.deepEqual(emptyPlanDouble.requests(), []);

@@ -83,21 +83,33 @@ function installFetchDouble() {
       return new Response(bytes.subarray(0, cut), { status: 200, headers: { 'content-length': String(bytes.length) } });
     }
     if (entry.kind === 'stream') {
-      const total = entry.bytes;
+      const endless = entry.endless === true;
+      const total = endless ? Infinity : entry.bytes;
       const chunkSize = entry.chunkSize ?? 1024 * 1024;
+      const throttleAfterBytes = entry.throttleAfterBytes ?? 257 * 1024 * 1024;
+      const throttleMs = entry.throttleMs ?? 100;
       const chunk = Buffer.alloc(chunkSize);
       let sent = 0;
       const stream = new ReadableStream({
-        pull(controller) {
+        async pull(controller) {
           if (signal?.aborted) {
             controller.error(Object.assign(new Error('aborted'), { name: 'AbortError' }));
             return;
           }
-          if (sent >= total) {
+          if (!endless && sent >= total) {
             controller.close();
             return;
           }
-          const next = Math.min(chunkSize, total - sent);
+          if (endless && sent >= throttleAfterBytes) {
+            await new Promise((resolve, reject) => {
+              const timer = setTimeout(resolve, throttleMs);
+              signal?.addEventListener('abort', () => {
+                clearTimeout(timer);
+                reject(Object.assign(new Error('aborted'), { name: 'AbortError' }));
+              }, { once: true });
+            });
+          }
+          const next = endless ? chunkSize : Math.min(chunkSize, total - sent);
           sent += next;
           controller.enqueue(next === chunkSize ? chunk : chunk.subarray(0, next));
         },

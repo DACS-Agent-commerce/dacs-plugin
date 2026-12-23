@@ -7,7 +7,7 @@ import { isReleaseReadyKnownFindings, readKnownFindings } from '../../scripts/ci
 import { candidateArchiveName, MAX_ARCHIVE_BYTES } from '../../scripts/ci/sdk-input.mjs';
 import { MATRIX, ROW_DEADLINES_MS } from '../../scripts/ci/test-all.mjs';
 import { fixture as installedClient } from '../../stdio-mcp/test/thin-plugin-fixture.mjs';
-import { createFetchPlan, makeBuyerArchiveBundle } from '../lib/buyer-fetch-double.mjs';
+import { createFetchPlan, makeBuyerArchiveBundle, makeTgz } from '../lib/buyer-fetch-double.mjs';
 import { REPO_ROOT, makeTempDir } from '../lib/gate-fixtures.mjs';
 import { CAPABILITY_FIXTURES, EARLIER_CHECKER } from '../lib/import-check-flow-fixtures.mjs';
 import { IMPORT_ROWS, importSteps, interruptRunner, isRunning, makeImportProject, plantSuites, projectEnvironment, resultsOf, run, runTestAll, RUNNER, writeExecutable, writeFixtureConfig, writeReports } from '../lib/matrix-fixtures.mjs';
@@ -1113,19 +1113,29 @@ test('buyer runner with real verifier enforces approval coverage (T49), archive 
 
   await t.test('T45: missing, changed, truncated, oversize, late, unsafe-redirect or wire-missing archive stops runBuyerRow before npm', async () => {
     const base = makeRealDownloadRunnerFixture();
-    const coreUrl = base.recordObj.packages.find((line) => line.name === CORE).locator;
-    for (const [label, override, expected] of [
-      ['missing', { [coreUrl]: { kind: 'status', status: 404 } }, 'unverifiable (buyer-verify-unavailable)'],
-      ['cut short', { [coreUrl]: { kind: 'truncated', file: base.bundle.find((item) => item.name === CORE).file } }, 'unverifiable (buyer-verify-unavailable)'],
-      ['over limit', { [coreUrl]: { kind: 'stream', bytes: MAX_ARCHIVE_BYTES + 1 } }, 'unverifiable (buyer-verify-unavailable)'],
-      ['unsafe redirect', { [coreUrl]: { kind: 'redirect', location: 'https://evil.invalid/a.tgz' } }, 'fail (buyer-verify-refused)'],
+    const coreLine = base.recordObj.packages.find((line) => line.name === CORE);
+    const coreUrl = coreLine.locator;
+    const changedValidFile = path.join(makeTempDir('t45-changed'), 'other.tgz');
+    writeFileSync(changedValidFile, makeTgz({
+      'package/package.json': JSON.stringify({ name: CORE, version: coreLine.version, exports: { './wire': './wire.js' } }),
+      'package/wire.js': 'export const TP1_APPROVED_IDENTITY_RECORD = Object.freeze({});\n',
+      'package/extra.txt': 'changed content\n',
+    }));
+    for (const [label, override, expected, expectedStderr] of [
+      ['missing', { [coreUrl]: { kind: 'status', status: 404 } }, 'unverifiable (buyer-verify-unavailable)', `"${CORE}": download failed with status 404\n`],
+      ['changed', { [coreUrl]: { kind: 'file', file: changedValidFile } }, 'unverifiable (buyer-verify-unavailable)', `"${CORE}": downloaded archive sha512 mismatch\n`],
+      ['cut short', { [coreUrl]: { kind: 'truncated', file: base.bundle.find((item) => item.name === CORE).file } }, 'unverifiable (buyer-verify-unavailable)', `"${CORE}": archive download truncated\n`],
+      ['over limit', { [coreUrl]: { kind: 'stream', endless: true } }, 'unverifiable (buyer-verify-unavailable)', `"${CORE}": archive exceeds ${MAX_ARCHIVE_BYTES} bytes\n`],
+      ['unsafe redirect', { [coreUrl]: { kind: 'redirect', location: 'https://evil.invalid/a.tgz' } }, 'fail (buyer-verify-refused)', `"${CORE}": unsafe redirect\n`],
     ]) {
       const fd = createFetchPlan({ ...base.plan, ...override });
-      await assertBuyerRow(base.fixture, expected, [], { env: { NODE_OPTIONS: `${fd.env.NODE_OPTIONS} --import=${beside(base.fixture, 'pin.mjs')}` }, label });
+      const res = await assertBuyerRow(base.fixture, expected, [], { env: { NODE_OPTIONS: `${fd.env.NODE_OPTIONS} --import=${beside(base.fixture, 'pin.mjs')}` }, label });
+      assert.equal(res.stderr, expectedStderr, `${label}: exact stderr`);
     }
     const noWire = makeRealDownloadRunnerFixture({ bundleOptions: { coreWireTarget: null } });
     const fdWire = createFetchPlan(noWire.plan);
-    await assertBuyerRow(noWire.fixture, 'unverifiable (buyer-verify-unavailable)', [], { env: { NODE_OPTIONS: `${fdWire.env.NODE_OPTIONS} --import=${beside(noWire.fixture, 'pin.mjs')}` }, label: 'missing wire' });
+    const resWire = await assertBuyerRow(noWire.fixture, 'unverifiable (buyer-verify-unavailable)', [], { env: { NODE_OPTIONS: `${fdWire.env.NODE_OPTIONS} --import=${beside(noWire.fixture, 'pin.mjs')}` }, label: 'missing wire' });
+    assert.equal(resWire.stderr, `"${CORE}": missing ./wire export\n`, 'missing wire: exact stderr');
   });
 
   await t.test('T46 & T48: agreeing record fetches and passes runBuyerRow directly, while committed pending test:all credits nothing and starts zero buyer calls', async () => {
