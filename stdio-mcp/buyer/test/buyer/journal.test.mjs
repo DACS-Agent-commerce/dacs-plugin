@@ -144,6 +144,9 @@ test('validateJournal accepts an entry of only payment and agreementAnchor, pins
   assert.throws(() => validateJournal({...EMPTY, entries: {[id]: {payment: 'approved'}}}), /^Error: purchase_journal_unreadable$/);
   assert.throws(() => validateJournal({...EMPTY, active: randomUUID()}), /^Error: purchase_journal_unreadable$/, 'active must name an entry');
   assert.throws(() => validateJournal({...EMPTY, entries: {'../x': entry()}}), /^Error: purchase_journal_unreadable$/);
+  const many = count => Object.fromEntries(Array.from({length: count}, () => [randomUUID(), entry()]));
+  assert.ok(validateJournal({...EMPTY, entries: many(10_000)}), 'the journal holds up to 10,000 entries');
+  assert.throws(() => validateJournal({...EMPTY, entries: many(10_001)}), /^Error: purchase_journal_unreadable$/, 'one entry more is refused');
 });
 
 test('withLock: O_EXCL, released after the callback, never stolen on age; in-process callers queue', async t => {
