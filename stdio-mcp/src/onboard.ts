@@ -20,7 +20,7 @@ import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { Config } from './config.js';
 import type { ChainReader, Wallet } from './chain.js';
 import type { ConfirmationGate } from './confirm.js';
-import type { SpendLedger } from './spend.js';
+import { SpendCapError, type SpendLedger } from './spend.js';
 import type { SecretGuard } from './secrets.js';
 import { escapeHtml } from './approval.js';
 import { decryptKeystore, encryptMnemonic, setSessionPassphrase, type KeystoreFile } from './keystore.js';
@@ -618,7 +618,13 @@ export function registerOnboardTools(server: McpServer, d: OnboardDeps): void {
           if (!/^(0|[1-9][0-9]{0,6})$/.test(v)) return { error: 'Enter a whole number of DEM.' };
           const os = demToOs(v);
           if (os > ledger.configuredCapOs) return { error: `The limit cannot exceed the operator cap of ${osToDem(ledger.configuredCapOs)} DEM.` };
-          ledger.setUserLimit(os);
+          try {
+            ledger.setUserLimit(os);
+          } catch (error) {
+            // The refusal names the file with its path, which does not belong on the page.
+            if (!(error instanceof SpendCapError)) throw error;
+            return { error: 'The daily limit file is damaged or cannot be read, so your limit was not changed. Repair that file or move it aside on this machine, then try again.' };
+          }
           applied = v;
           step.done = true;
           return { html: `<p>Your daily limit is now <b>${escapeHtml(v)} DEM</b>. You can go back to the assistant.</p>` };

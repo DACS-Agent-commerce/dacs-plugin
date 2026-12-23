@@ -454,3 +454,102 @@ test('both stages charge their own network fee against the daily cap', (t) => {
     else { pay(); assert.equal(at().spentToday(), 39n * dem); }
   }
 });
+
+const DEM = 1_000_000_000n;
+const unit = parts(0n, 1n);
+/** A state folder with a limit of 5,000 DEM and purchase ledgers beside it, all on one clock. */
+function shared(t: TestContext, now: string) {
+  const dir = fs.realpathSync(mkdtempSync(join(tmpdir(), 'daily-count-')));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  // These tests make many debits and are not about saving them, so the disk syncs are left out.
+  const sync = t.mock.method(fs, 'fsyncSync', () => {});
+  syncBuiltinESMExports();
+  t.after(() => { sync.mock.restore(); syncBuiltinESMExports(); });
+  const w = { now: Date.parse(now), stateDir: join(dir, 'state') }, cap = 10_000n * DEM, clock = () => new Date(w.now);
+  const path = join(dir, 'wallet.purchase-budget', 'spend-ledger.json');
+  const open = () => new spend.SpendLedger(join(dir, 'wallet.purchase-budget'), cap, clock, w.stateDir);
+  const older = new spend.SpendLedger(w.stateDir, cap, clock);
+  older.setUserLimit(5_000n * DEM);
+  const key = (id: string | number, stage: 'anchor' | 'payment' = 'anchor') => spend.reservationKey(`purchase ${id}`, stage);
+  const take = (id: string | number, ledger = open()) => ledger.reserveKeyed(key(id), unit, 'purchase');
+  const fill = (from: number, to: number) => { const ledger = open(); for (let n = from; n <= to; n++) take(n, ledger); };
+  const files = () => ['spend-ledger.json', 'purchase-budgets.json', 'limits.json'].map((name) => join(w.stateDir, name)).concat(path)
+    .map((file) => existsSync(file) ? readFileSync(file, 'utf8') : null);
+  function refuses(action: () => unknown, message: RegExp, code = capError) {
+    const before = files();
+    assert.throws(action, (err) => err instanceof spend.SpendCapError && err.code === code && message.test(err.message));
+    assert.deepEqual(files(), before);
+  }
+  return Object.assign(w, { path, open, older, key, take, fill, refuses });
+}
+const full = (day: string) => new RegExp(`${day} already counts 40 purchases and the limit is 40 a day`);
+
+// The calls here run one after another. Writers that really compete for the last place are in the buyer's wallet-integration tests.
+test('a day accepts forty purchases and refuses the next before debit, even after restart', (t) => {
+  const w = shared(t, '2027-03-01T12:00:00Z');
+  w.fill(100, 100);
+  w.now += 86_400_000;
+  w.fill(1, 39);
+  const one = w.open(), other = w.open();
+  one.checkPurchase(1n, 'purchase');
+  w.take(40, one);
+  w.refuses(() => w.take(41, other), full('2027-03-02'));
+  // The count says nothing against a purchase that needs no more. Its other stage and a repeat use no place either.
+  other.checkPurchase(0n, 'purchase');
+  w.refuses(() => other.checkPurchase(1n, 'purchase'), full('2027-03-02'));
+  other.reserveKeyed(w.key(40, 'payment'), unit, 'purchase');
+  w.take(40, other);
+  for (const stage of ['anchor', 'payment'] as const) other.settle(w.key(40, stage), 'released', zero, close);
+  assert.equal(other.spentToday(), 39n);
+
+  const run = `import {SpendLedger, reservationKey} from ${JSON.stringify(new URL('../../src/spend.ts', import.meta.url).href)};
+    const ledger = new SpendLedger(${JSON.stringify(join(w.path, '..'))}, ${10_000n * DEM}n, () => new Date(${w.now}), ${JSON.stringify(w.stateDir)});
+    try { ledger.reserveKeyed(reservationKey('purchase fresh', 'anchor'), {priceOs: 0n, networkFeeOs: 1n, storageFeeOs: 0n}, 'purchase'); }
+    catch (error) { console.log(error.code + ' ' + error.message); }`;
+  const fresh = spawnSync(process.execPath, ['--import', 'tsx', '--input-type=module', '-e', run], { encoding: 'utf8', timeout: 60_000 });
+  assert.equal(fresh.status, 0, fresh.stderr);
+  assert.match(fresh.stdout, new RegExp(`^${capError} .*${full('2027-03-02').source}`));
+  assert.equal(other.spentToday(), 39n);
+
+  w.refuses(() => one.rollover(w.key(100), 'move'), full('2027-03-02'));
+  assert.equal(one.keyed(w.key(100))!.day, '2027-03-01');
+  w.now += 86_400_000;
+  assert.equal(one.rollover(w.key(100), 'move').day, '2027-03-03');
+  w.take(41, one);
+
+  // A ledger of its own, without a state folder, has both limits over its own file.
+  const own = fixture(t, 10_000n * DEM);
+  for (let n = 0; n < 40; n++) own.at().reserveKeyed(w.key(n), unit, 'purchase');
+  own.refuses(capError, () => own.at().reserveKeyed(w.key(40), unit, 'purchase'));
+  own.refuses(capError, () => own.at().reserveKeyed(w.key(0, 'payment'), parts(4_000n * DEM, 1n), 'purchase'),
+    `purchase needs ${osToDem(4_000n * DEM + 1n)} DEM but only ${osToDem(4_000n * DEM - 40n)} DEM of today's 4000 DEM cap remains (DEMOS_DAILY_CAP_DEM)`);
+  own.at().reserveKeyed(w.key(0, 'payment'), parts(4_000n * DEM - 41n, 1n), 'purchase');
+});
+
+test('the daily limits continue into the new year and each day counts its own purchases', (t) => {
+  const NEW_YEAR = '2027-01-01T00:00:00.000Z';
+  const busy = shared(t, NEW_YEAR);
+  busy.fill(1, 40);
+  busy.refuses(() => busy.take(41), full('2027-01-01'));
+
+  const costly = shared(t, NEW_YEAR), pay = (priceOs: bigint) => costly.open().reserveKeyed(costly.key('dear', 'payment'), parts(priceOs, 0n), 'purchase');
+  costly.refuses(() => pay(4_000n * DEM + 1n), /only 4000 DEM of today's 4000 DEM cap remains/);
+  pay(4_000n * DEM);
+  costly.refuses(() => costly.take(2), /only 0 DEM of today's 4000 DEM cap remains/);
+
+  for (const moved of [true, false]) {
+    const w = shared(t, '2026-12-31T23:59:59.999Z');
+    w.fill(1, 40);
+    w.refuses(() => w.take(41), full('2026-12-31'));
+    w.now += 1;
+    w.take(41);
+    if (moved) {
+      for (let repeat = 0; repeat < 2; repeat++) assert.equal(w.open().rollover(w.key(1), 'move').day, '2027-01-01');
+      w.fill(42, 79);
+      w.refuses(() => w.take(80), full('2027-01-01'));
+    }
+    w.now -= 1;
+    if (moved) w.refuses(() => w.take(90), /try again once the clock has caught up/, 'purchase_budget_clock_behind_retry_later');
+    else w.refuses(() => w.take(90), full('2026-12-31'));
+  }
+});

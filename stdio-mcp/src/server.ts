@@ -630,12 +630,14 @@ export function createServer(deps: Deps): McpServer {
 
   const requestConsent = (action: any) => action.payload?.request?.args?.private_consent === true;
   let activeConduct: {action: any; receipt: any} | null = null;
+  /** Reads the daily limits again for the submit that holds a reservation. It runs right before the signed bytes leave and before the broadcast. */
+  let lastCheck: (() => void) | undefined;
   const assertActiveConduct = () => { const b = writeBlocker(config); if (b) throw new Error(b); if (!activeConduct) throw new Error('alignment missing execute permit'); requireDecision(conduct.checkpoint(activeConduct.action, activeConduct.receipt)); checkKill(); };
 
   /** Sign + node-confirm at SUBMIT time and re-check everything the human approved. */
   const signAndCheckPay = async (w: Wallet, to: string, amountOs: bigint, quoteOs: bigint): Promise<PreparedTx> => {
     assertActiveConduct();
-    const p = await w.preparePay(to, amountOs, quoteOs);
+    const p = await w.preparePay(to, amountOs, quoteOs, lastCheck);
     // from here on the signed bytes have reached the RPC: every failure is a TransmittedError
     await afterTransmit(p.hash, async () => { assertActiveConduct(); });
     if (!p.valid) throw new TransmittedError(`node rejected the transaction at confirm: ${p.message || 'invalid'}`, p.hash);
@@ -753,7 +755,7 @@ export function createServer(deps: Deps): McpServer {
           ['recipient address', to],
           ['from', w.address],
           ['network', config.network],
-          ['daily cap left after', `${capLeft(spend)} DEM`],
+          ["left of this wallet's own daily cap", `${capLeft(spend)} DEM`],
           ...(a.memo ? ([['memo (local only)', a.memo]] as Array<[string, string]>) : []),
         ],
         digest: '',
@@ -767,7 +769,7 @@ export function createServer(deps: Deps): McpServer {
         spend,
         async () => {
           const p = await signAndCheckPay(w, to, amountOs, quote);
-          const r = await afterTransmit(p.hash, () => { assertActiveConduct(); return w.broadcast(p); });
+          const r = await afterTransmit(p.hash, () => { assertActiveConduct(); lastCheck?.(); return w.broadcast(p); });
           return { chain: { tx_hash: r.txHash, state: r.state, block_number: r.blockNumber, from: w.address, to, amount_os: amountOs, fee_os: p.feeOs, detail: r.detail }, actualSpendOs: amountOs + p.feeOs };
         },
         { unsigned_tx: { type: 'native', from: w.address, to, amount_os: amountOs.toString(), amount_dem: osToDem(amountOs) }, fee_quote_dem: osToDem(quote) },
@@ -832,7 +834,7 @@ export function createServer(deps: Deps): McpServer {
           ['wallet', w.address],
           ['fee (quoted, max)', `${osToDem(quote)} DEM`],
           ['network', config.network],
-          ['daily cap left after', `${capLeft(quote)} DEM`],
+          ["left of this wallet's own daily cap", `${capLeft(quote)} DEM`],
         ],
         digest: '',
       };
@@ -844,11 +846,11 @@ export function createServer(deps: Deps): McpServer {
         quote,
         async () => {
           assertActiveConduct();
-          const p = await w.prepareAttest(a.kind, a.proof, quote);
+          const p = await w.prepareAttest(a.kind, a.proof, quote, lastCheck);
           if (!p.valid) throw new TransmittedError(`node rejected the attestation at confirm: ${p.message || 'invalid'}`, p.hash);
           if (p.content.amountOs !== 0n || p.content.from !== w.address || p.content.type !== 'identity') throw new TransmittedError('signed attestation does not match the approved action; not broadcast', p.hash);
           if (p.feeOs > quote) throw new TransmittedError(`fee ${osToDem(p.feeOs)} DEM exceeds the approved quote; not broadcast`, p.hash);
-          const r = await afterTransmit(p.hash, () => { assertActiveConduct(); return w.broadcast(p); });
+          const r = await afterTransmit(p.hash, () => { assertActiveConduct(); lastCheck?.(); return w.broadcast(p); });
           return { chain: { tx_hash: r.txHash, state: r.state, block_number: r.blockNumber, from: w.address, to: p.content.to, amount_os: 0n, fee_os: p.feeOs, detail: r.detail }, actualSpendOs: p.feeOs };
         },
         { unsigned_tx: { type: 'identity', from: w.address, to: w.address, amount_os: '0' }, fee_quote_dem: osToDem(quote) },
@@ -1035,7 +1037,7 @@ export function createServer(deps: Deps): McpServer {
                 ['fee (quoted, max)', `${osToDem(quote)} DEM`],
                 ['total', `${osToDem(spend)} DEM`],
                 ['pay to', `${counterpartyLabel} ${to}`],
-                ['daily cap left after', `${capLeft(spend)} DEM`],
+                ["left of this wallet's own daily cap", `${capLeft(spend)} DEM`],
               ] as Array<[string, string]>)
             : []),
           ['counterparty claim', an.counterpartyClaim],
@@ -1064,7 +1066,7 @@ export function createServer(deps: Deps): McpServer {
           const signed = p ? await afterTransmit(p.hash, countersign) : await countersign();
           let chainPart;
           if (p && to) {
-            const r = await afterTransmit(p.hash, () => { assertActiveConduct(); return w.broadcast(p); });
+            const r = await afterTransmit(p.hash, () => { assertActiveConduct(); lastCheck?.(); return w.broadcast(p); });
             chainPart = { tx_hash: r.txHash, state: r.state, block_number: r.blockNumber, from: w.address, to, amount_os: amountOs, fee_os: p.feeOs, detail: r.detail };
           }
           if (chainPart?.state === 'failed') {
@@ -1142,18 +1144,24 @@ export function createServer(deps: Deps): McpServer {
         reservation = null;
         ledger.release(id, kept);
       };
+      let limitStopped = false;
+      const held = reservation;
+      if (held !== null) lastCheck = () => { try { ledger.stillWithinLimits(held); } catch (e) { limitStopped = true; throw e; } };
       const confirmedAt = now();
       let r: Awaited<ReturnType<PendingAction['execute']>>;
       try {
         r = await p.execute();
       } catch (e) {
         if (!(e instanceof TransmittedError)) {
+          const staysCharged = (reason: string) => new Error(`${e instanceof Error ? e.message : String(e)} (nothing was sent; its reserved amount stays charged: ${reason})`);
+          // Freeing the amount here would give another write the room that the limit no longer allows.
+          if (limitStopped) throw staysCharged('the daily limit check before sending stopped this write');
           // failed before any signed bytes left this process: nothing can settle
           try {
             releaseReservation();
           } catch (refused) {
             // the ledger did not free the amount, for example while the clock is behind: say so after the cause
-            throw new Error(`${e instanceof Error ? e.message : String(e)} (nothing was sent; its reserved amount stays charged: ${(refused as Error).message})`);
+            throw staysCharged((refused as Error).message);
           }
           throw e;
         }
@@ -1211,6 +1219,7 @@ export function createServer(deps: Deps): McpServer {
       return { status: r.chain ? r.chain.state : 'signed', approved_by: method, receipt, alignment: conductReceipt, ...(r.output ?? {}) };
       } finally {
         activeConduct = null;
+        lastCheck = undefined;
         inFlight = false;
       }
       });

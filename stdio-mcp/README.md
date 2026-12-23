@@ -370,7 +370,7 @@ once one exists.
 | `DEMOS_KEYSTORE_PASSPHRASE` / `DEMOS_KEYSTORE_PASSPHRASE_FILE` | — | Keystore passphrase, or a chmod-600 file that holds it |
 | `DEMOS_MNEMONIC_FILE` | — | Plaintext mnemonic file (chmod 600). Discouraged; use a keystore |
 | `DEMOS_WALLET_MODE` | unset | `purchase-only` disables legacy key loading and signing; any other value refuses to start. A `<keystore>.purchase-only` file (beside the keystore path or its symlink target) does the same for keystore deployments; a mnemonic-file deployment is fenced only by this variable. A `<keystore>.purchase-lock` file, which either server holds while it buys or sends, blocks buying and sending too; a server started while it existed keeps writes off until it is restarted. [BUYER.md](BUYER.md) says how to recognise a marker left by a failed start and what to do with a lock that stays |
-| `DEMOS_DAILY_CAP_DEM` | `10` | Per-UTC-day cap on amount + fees |
+| `DEMOS_DAILY_CAP_DEM` | `10` | Per-UTC-day cap on amount + fees. Once a purchase was reserved from the same state directory, the daily purchase limits in [BUYER.md](BUYER.md) also apply. The approval page shows what is left of this wallet's own cap. The daily purchase limits can leave less. |
 | `DEMOS_RECIPIENT_ALLOWLIST` | — | Comma-separated addresses |
 | `DEMOS_CONFIRM_CHANNELS` | `tty,desktop` | Any of `tty`, `desktop`, `webhook`, `stderr` |
 | `DEMOS_CONFIRM_WEBHOOK_URL` | — | https URL that receives codes, e.g. an ntfy topic |

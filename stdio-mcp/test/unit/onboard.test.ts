@@ -6,7 +6,7 @@
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { request } from 'node:http';
 import { createHash, randomInt } from 'node:crypto';
@@ -262,6 +262,24 @@ test('onboard limit: edited on the page, lowers the cap, cannot exceed the opera
   const pay = await h.call('demos_tx_prepare', { to: '0x' + 'e'.repeat(64), amount_dem: '2' }); // 2 + 2 fee > 3
   assert.equal(pay.isError, true);
   assert.match(pay.text, /cap/);
+  await h.approval!.stop();
+});
+
+test('onboard limit: a damaged limit file is named on the page and left as it is, and the same page works once it is moved aside', async () => {
+  const h = await harness({ ...NO_KEY, DEMOS_DAILY_CAP_DEM: '10' }, { approval: true, walletFactory: factory() });
+  await h.call('demos_onboard_set_limit');
+  const url = h.channel.last().approveUrl!, file = join(h.config.stateDir, 'limits.json');
+  for (const damaged of ['{', '{"version":2}']) {
+    writeFileSync(file, damaged);
+    const { status, body } = await http(url + '/approve', 'POST', { limit: '3' });
+    assert.equal(status, 200);
+    assert.match(body, /The daily limit file is damaged or cannot be read, so your limit was not changed\./);
+    for (const unwanted of ['Something went wrong', 'recovery phrase', h.config.stateDir, 'limits.json']) assert.ok(!body.includes(unwanted), unwanted);
+    assert.equal(readFileSync(file, 'utf8'), damaged);
+  }
+  renameSync(file, file + '.damaged');
+  assert.match((await http(url + '/approve', 'POST', { limit: '3' })).body, /3 DEM/);
+  assert.equal(h.ledger.userLimitOs(), 3_000_000_000n);
   await h.approval!.stop();
 });
 

@@ -59,12 +59,13 @@ export async function assertWithheld(lane, owner) {
 
 async function worker(dir, cut) {
   const journal = createPurchaseJournal({keystorePath: join(dir, 'wallet')});
-  const moving = cut.startsWith('move');
+  // A cut that starts with `next` stops a reservation that goes on the day after its first debit.
+  const moving = cut.startsWith('move'), nextDay = moving || cut.startsWith('next');
   const stop = () => { process.kill(process.pid, 'SIGKILL'); };
   const hold = () => { process.send('locked'); Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0); };
   const clock = () => {
     if (cut.endsWith('ledger') && existsSync(join(dir, 'spend-ledger.json.lock'))) hold();
-    return new Date(moving ? 86400000 : 0);
+    return new Date(nextDay ? 86400000 : 0);
   };
   const ledger = new SpendLedger(dir, 39n * DEM, clock);
   const bytes = () => ['wallet.purchases.json', 'spend-ledger.json'].map(f => readFileSync(join(dir, f)));
@@ -74,18 +75,18 @@ async function worker(dir, cut) {
     if (cut === 'before') stop();
     const result = await journal.updateUnderOwner(...args);
     writes++;
-    if ((writes === 1 && ['intents', 'move-intents'].includes(cut)) || (writes === 2 && cut === 'link')) stop();
+    if ((writes === 1 && ['intents', 'move-intents', 'next-intents'].includes(cut)) || (writes === 2 && ['link', 'next-done'].includes(cut))) stop();
     return result;
   }}, ledger: Object.assign(Object.create(ledger), {
     reserveKeyed(...args) {
       const row = ledger.reserveKeyed(...args);
-      if (row.stage === cut) stop();
+      if (row.stage === cut.replace('next-', '')) stop();
       return row;
     },
     rollover(...args) {
       const row = ledger.rollover(...args);
       moves++;
-      if ('move-' + row.stage === cut) stop();
+      if (['move-' + row.stage, 'next-move'].includes(cut)) stop();
       return row;
     },
   })});

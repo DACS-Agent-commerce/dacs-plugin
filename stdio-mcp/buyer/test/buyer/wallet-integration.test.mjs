@@ -11,6 +11,7 @@ import {PAID_WRITE_FEE_CEILING_OS as FEE} from '@kynesyslabs/dacs-client';
 import {loadConfig} from '../../dist/config.js';
 import {SpendCapError, SpendLedger} from '../../dist/spend.js';
 import {createPurchaseJournal} from '../../src/journal.mjs';
+import {capWriter} from '../helpers/cap-worker.mjs';
 import {observe} from '../helpers/wallet-spies.mjs';
 import {STAGES, binding, code, dem, gate, purchase} from './settlement-fixture.mjs';
 import {FIELDS, openStoredWallet} from './store-fixture.mjs';
@@ -21,6 +22,8 @@ process.env.DACS_TEST_ACTIVATION_FIXTURE = 'testnet-tp1';
 await import('../helpers/activation-hook.mjs');
 const wallet = await import('../../src/wallet.mjs');
 const seam = await import('../../src/wallet-seam.mjs');
+const {createReservationLane} = await import('../../src/reservation-lane.mjs');
+const {createBuyer} = await import('../../src/engine.mjs');
 
 const DAY = 86_400_000, storage = 2n * dem, payee = '0x' + 'a'.repeat(64);
 const A = purchase('first'), B = purchase('second');
@@ -29,6 +32,10 @@ const total = 39n * dem;
 const held = code('funded_purchase_unavailable'), invalid = code('purchase_reservation_invalid');
 const overCap = code('purchase_budget_cap_exceeded'), withheld = code('purchase_budget_reconciliation_required');
 const badEvidence = code('wallet_settlement_evidence_invalid'), ownerRequired = code('purchase_lane_owner_required');
+const later = code('purchase_budget_clock_behind_retry_later'), conflict = code('purchase_reservation_key_conflict');
+/** The refusal for a spend file that is there and cannot be used. No other refusal carries the step. */
+const damagedFile = {...withheld, step: 'spend-ledger'};
+const unmarked = expected => error => error.code === expected.code && error.step === undefined;
 const source = name => fs.readFileSync(new URL('../../src/' + name, import.meta.url), 'utf8');
 const contents = file => { try { return fs.readFileSync(file, 'utf8'); } catch (error) { return error.code; } };
 const keyOf = (id, stage) => JSON.stringify([id, stage]);
@@ -55,7 +62,8 @@ async function world(t, {cap = 100n * dem, limit = cap, paid = {[A]: {}}, start 
   t.after(() => assert.deepEqual(effects, []));
   const w = {dir, key, stateDir, time: Date.UTC(2027, 0, 15, 12), limits: join(stateDir, 'limits.json'),
     journalFile: key + '.purchases.json', budget: key + '.purchase-budget',
-    buyerFile: join(key + '.purchase-budget', 'spend-ledger.json'), legacyFile: join(stateDir, 'spend-ledger.json')};
+    buyerFile: join(key + '.purchase-budget', 'spend-ledger.json'), legacyFile: join(stateDir, 'spend-ledger.json'),
+    list: join(stateDir, 'purchase-budgets.json')};
   const now = () => new Date(w.time);
   w.options = {stateDir, now, config: {network: 'testnet', writesEnabled: true, keystorePath: key, stateDir, dailyCapOs: cap},
     admitTestnet: unexpected('admission'), loadKeystore: unexpected('key load'), openWallet: unexpected('wallet open'),
@@ -67,7 +75,7 @@ async function world(t, {cap = 100n * dem, limit = cap, paid = {[A]: {}}, start 
   };
   w.ledger = (path = w.budget) => new SpendLedger(path, 1000n * dem, now);
   if (limit !== null) w.ledger(stateDir).setUserLimit(limit);
-  w.bytes = () => [w.journalFile, w.buyerFile, w.legacyFile].map(contents);
+  w.bytes = () => [w.journalFile, w.buyerFile, w.legacyFile, w.list].map(contents);
   for (const [id, changes] of Object.entries(paid)) await save(w, id, payEntry(id, changes));
   if (start) await w.open();
   return w;
@@ -348,10 +356,12 @@ test('the wallet waits for both durable links before checking coverage', async t
  * Runs `run` and returns, in order, each write, sync and rename made under the ledger lock and each journal commit
  * with its reservation states. With `failing`, the sync of that number fails, counted from zero.
  */
-async function saves(t, w, run, failing) {
+async function saves(t, w, run, failing, describe = states) {
   const events = [], paths = new Map(), locked = () => fs.existsSync(w.buyerFile + '.lock');
-  const names = {[w.dir + '/keys']: 'parent', [w.budget]: 'folder', [w.buyerFile]: 'ledger'};
-  const name = path => names[path] ?? (path?.startsWith(w.buyerFile) && path.endsWith('.tmp') ? 'temporary' : undefined);
+  const names = {[w.dir + '/keys']: 'parent', [w.budget]: 'folder', [w.buyerFile]: 'ledger',
+    [w.dir]: 'state parent', [w.stateDir]: 'state folder', [w.list]: 'list'};
+  const name = path => names[path] ?? (!path?.endsWith('.tmp') ? undefined
+    : path.startsWith(w.buyerFile) ? 'temporary' : path.startsWith(w.list) ? 'list temporary' : undefined);
   let syncs = 0;
   await intercept(t, 'openSync', (open, path, ...rest) => { const fd = open(path, ...rest); paths.set(fd, path); return fd; }, () =>
     intercept(t, 'writeFileSync', (write, target, ...rest) => {
@@ -366,7 +376,8 @@ async function saves(t, w, run, failing) {
     }, () => intercept(t, 'renameSync', (rename, from, to) => {
       rename(from, to);
       if (to === w.buyerFile) events.push('rename');
-      if (to === w.journalFile) events.push('journal ' + states(w));
+      if (to === w.list) events.push('rename list');
+      if (to === w.journalFile) events.push('journal ' + describe(w));
     }, run))));
   return events;
 }
@@ -375,18 +386,27 @@ const states = w => JSON.parse(fs.readFileSync(w.journalFile)).reservations.map(
 const temporary = w => fs.readdirSync(w.dir, {recursive: true}).filter(file => /\.(tmp|lock)$|-lock$/.test(file));
 
 test('a debit is on disk before the journal links it, and a failed save links nothing and is saved again on a repeat', async t => {
-  const debit = ['write', 'sync temporary', 'rename', 'sync folder'], again = ['sync ledger', 'sync folder'], linked = 'journal linked,linked';
+  const write = ['write', 'sync temporary', 'rename', 'sync folder'], again = ['sync ledger', 'sync folder'], linked = 'journal linked,linked';
+  // The first debit puts the ledger on the state folder's list. Every later one saves that entry again before it debits.
+  const listed = ['sync state parent', 'sync list temporary', 'rename list', 'sync state folder'], relisted = ['sync list', 'sync state folder'];
+  const debit = [...relisted, ...write], fresh = [...relisted, 'sync parent', ...write];
   const first = await world(t);
-  assert.deepEqual(await saves(t, first, () => check(first)), ['journal open,open', 'sync parent', ...debit, ...debit, linked]);
-  assert.equal(fs.statSync(first.buyerFile).mode & 0o777, 0o600);
+  assert.deepEqual(await saves(t, first, () => check(first)), ['journal open,open', ...listed, 'sync parent', ...write, ...debit, linked]);
+  for (const file of [first.buyerFile, first.list]) assert.equal(fs.statSync(file).mode & 0o777, 0o600);
   assert.deepEqual(await saves(t, first, () => check(first)), []);
 
-  const anchor = 20n * dem;
+  const anchor = 20n * dem, unlisted = {spent: 0n, repeat: [...listed, 'sync parent', ...write, ...debit, linked]};
+  const undebited = {spent: 0n, repeat: [...fresh, ...debit, linked]}, half = {spent: anchor, repeat: [...again, ...debit, linked]};
   const failures = [
-    {spent: 0n, repeat: ['sync parent', ...debit, ...debit, linked]}, // the folder that holds the new ledger folder
-    {spent: 0n, repeat: ['sync parent', ...debit, ...debit, linked]}, // the first temporary file
-    {spent: anchor, repeat: [...again, ...debit, linked]}, // the ledger folder, after the first debit was renamed into place
-    {spent: anchor, repeat: [...again, ...debit, linked]},
+    unlisted, // the folder that holds the state folder
+    unlisted, // the list's temporary file
+    undebited, // the state folder, after the list was renamed into place
+    undebited, // the folder that holds the new ledger folder
+    undebited, // the first temporary file
+    half, // the ledger folder, after the first debit was renamed into place
+    half, // the list, before the second debit
+    half, // the state folder
+    half, // the second temporary file
     {spent: total, repeat: [...again, ...again, linked]},
   ];
   for (const [failing, {spent, repeat}] of failures.entries()) {
@@ -669,7 +689,7 @@ test('the strictest daily limit counts both ledgers and allows a first purchase'
     for (const target of ['limits', 'buyerFile', 'legacyFile']) {
       const w = await fresh(500n * dem);
       if (target !== 'limits') spend(target === 'buyerFile' ? w.ledger() : w.ledger(w.stateDir), dem);
-      const typed = error => [overCap.code, withheld.code].includes(error.code);
+      const typed = target === 'limits' ? unmarked(overCap) : damagedFile;
       const deny = path => { if (path === w[target]) throw Object.assign(Error('denied'), {code: 'EACCES'}); };
       for (const method of ['readFileSync', 'lstatSync'])
         await assert.rejects(intercept(t, method, (original, path, ...rest) => { deny(path); return original(path, ...rest); }, () => reserve(w, A)), typed);
@@ -834,3 +854,1291 @@ test('an invalid recovery reader option refuses the wallet without a lane, a fen
     }
   }
 });
+
+// One daily limit for every writer of a state folder: the other server's ledger and each purchase ledger beside it.
+
+const amounts = (priceOs, networkFeeOs = 0n, storageFeeOs = 0n) => ({priceOs, networkFeeOs, storageFeeOs});
+/** The two writes of a 5 DEM purchase, 43 DEM together: the CREATE with its storage reserve, then the payment. */
+const CREATE = amounts(0n, 18n * dem, 2n * dem), PAY = amounts(5n * dem, 18n * dem);
+const five = {price: '5'}, fiveEntry = {[A]: {amountOs: String(5n * dem)}};
+const evidence = {settlementEvidence: () => ({isVerifiedEvidence: () => true, currentHistorySeq: () => 5})};
+
+/** Leaves out the disk syncs of this process for a test that is not about saving. */
+function quick(t) {
+  const sync = t.mock.method(fs, 'fsyncSync', () => {});
+  syncBuiltinESMExports();
+  t.after(() => { sync.mock.restore(); syncBuiltinESMExports(); });
+}
+
+/** A state folder without a wallet: the other server's ledger with its limit file, and purchase ledgers beside it. */
+function ledgers(t, {limit = 50n * dem, cap = 100n * dem, time = Date.UTC(2027, 0, 15, 12), state = 'state'} = {}) {
+  const dir = fs.realpathSync(fs.mkdtempSync(join(tmpdir(), 'shared-limit-')));
+  t.after(() => fs.rmSync(dir, {recursive: true, force: true}));
+  const stateDir = join(dir, state), key = join(dir, 'wallet.json'), budget = key + '.purchase-budget';
+  const w = {dir, stateDir, key, budget, time, limits: join(stateDir, 'limits.json'), list: join(stateDir, 'purchase-budgets.json'),
+    buyerFile: join(budget, 'spend-ledger.json'), legacyFile: join(stateDir, 'spend-ledger.json')};
+  const now = () => new Date(w.time);
+  w.other = new SpendLedger(stateDir, cap, now);
+  w.buyerAt = name => new SpendLedger(join(dir, name + '.purchase-budget'), cap, now, stateDir);
+  w.buyer = w.buyerAt('wallet.json');
+  w.bytes = () => [w.buyerFile, w.legacyFile, w.list, w.limits].map(contents);
+  w.other.setUserLimit(limit);
+  return w;
+}
+const stage = (name, id = A) => [keyOf(id, name), name === 'anchor' ? CREATE : PAY, 'purchase'];
+const today = w => new Date(w.time).toISOString().slice(0, 10);
+const charged = (w, day = today(w)) => [w.buyerFile, w.legacyFile].reduce((sum, file) =>
+  sum + (fs.existsSync(file) ? BigInt(JSON.parse(fs.readFileSync(file)).days[day] ?? '0') : 0n), 0n);
+const listed = w => fs.existsSync(w.list) ? JSON.parse(fs.readFileSync(w.list)).directories : [];
+const journal = w => JSON.parse(fs.readFileSync(w.journalFile));
+const rows = w => (journal(w).reservations ?? []).map(r => [r.stage, r.state, r.code]);
+/** The room left today for one more debit: it passes with exactly `room` and refuses one unit more. */
+function assertRoom(w, room) {
+  w.buyer.checkPurchase(room, 'purchase');
+  declines(w, () => w.buyer.checkPurchase(room + 1n, 'purchase'), overCap);
+}
+/** A synchronous refusal that leaves every ledger, the list and the limit file as they were. */
+function declines(w, attempt, expected) {
+  const before = w.bytes();
+  assert.throws(attempt, expected);
+  assert.deepEqual(w.bytes(), before);
+}
+/** Fails every `method` call on `file` as a folder without the needed right does. */
+const denied = (t, method, file, run) => intercept(t, method, (original, path, ...rest) => {
+  if (path === file) throw Object.assign(Error('denied'), {code: 'EACCES'});
+  return original(path, ...rest);
+}, run);
+/** Books purchases of one unit each in the purchase ledger and transfers of one unit each in the other server's. */
+function fill(w, purchases, transfers, tag = 'fill') {
+  const buyer = w.buyer ?? w.wallet.ledger, other = w.other ?? w.ledger(w.stateDir);
+  // Three digits each: the ID is filled up with zeros, so 1 and 10 would name the same purchase.
+  for (let n = 0; n < purchases; n++) {
+    buyer.reserveKeyed(keyOf(purchase(tag + String(n).padStart(3, '0')), 'anchor'), amounts(0n, 1n), 'purchase');
+  }
+  return Array.from({length: transfers}, () => other.reserve(amounts(1n), 'transfer'));
+}
+const removeLocks = w => { for (const file of temporary(w)) fs.unlinkSync(join(w.dir, file)); };
+
+test('a legacy reservation and a buyer cannot spend the same remaining limit', async t => {
+  quick(t);
+  const transfer = [amounts(21n * dem), 'this transfer'];
+  const routes = {
+    'the budget check': writer => writer.call('check', {price: {amount: '1'}, payee}, FEE, storage, A),
+    'the lane': writer => writer.call('lane', 'reserveForPurchase', {purchaseId: A, priceOs: dem, storageReserveOs: storage}),
+  };
+  for (const [route, reserve] of Object.entries(routes)) {
+    await t.test('the buyer debits first through ' + route, async t => {
+      const w = await world(t, {limit: total});
+      const buyer = await capWriter(t, w, 'wallet', {hold: {path: w.buyerFile}}), older = await capWriter(t, w, 'older');
+      const reserving = reserve(buyer);
+      await buyer.paused();
+      const sending = older.call('reserve', ...transfer);
+      await older.contended();
+      assert.equal(contents(w.legacyFile), 'ENOENT');
+      buyer.release();
+      await reserving;
+      await assert.rejects(sending, overCap);
+      const again = await capWriter(t, w, 'older');
+      await assert.rejects(again.call('reserve', amounts(1n), 'this transfer'), overCap);
+      assert.equal(contents(w.legacyFile), 'ENOENT');
+      assert.equal(charged(w), total);
+      assert.deepEqual(listed(w), [w.budget]);
+      assert.deepEqual(rows(w), [['anchor', 'linked', undefined], ['payment', 'linked', undefined]]);
+    });
+
+    await t.test('the other server debits first, then the buyer through ' + route, async t => {
+      const w = await world(t, {limit: total});
+      const older = await capWriter(t, w, 'older', {hold: {path: w.legacyFile}}), buyer = await capWriter(t, w, 'wallet');
+      const sending = older.call('reserve', ...transfer);
+      await older.paused();
+      const reserving = reserve(buyer);
+      await buyer.contended();
+      assert.equal(contents(w.buyerFile), 'ENOENT');
+      older.release();
+      await sending;
+      await assert.rejects(reserving, overCap);
+      assert.deepEqual([contents(w.buyerFile), listed(w)], ['ENOENT', []]);
+      assert.equal(charged(w), 21n * dem);
+      assert.equal(JSON.parse(fs.readFileSync(w.legacyFile)).reservations.length, 1);
+      assert.deepEqual(rows(w), [['anchor', 'closed-refused', overCap.code], ['payment', 'closed-refused', overCap.code]]);
+      await assert.rejects(buyer.call('lane', 'coverage', {purchaseId: A, stage: 'anchor'}), invalid);
+    });
+  }
+
+  await t.test('one unit spent between the two debits stops the second, and a repeat debits only what is missing', async t => {
+    const w = await world(t, {limit: total}), {ledger, lane} = w.wallet, reserve = ledger.reserveKeyed.bind(ledger);
+    let other;
+    ledger.reserveKeyed = (key, ...args) => {
+      const record = reserve(key, ...args);
+      other ??= spend(w.ledger(w.stateDir), 1n);
+      return record;
+    };
+    await assert.rejects(reserveDirect(w), overCap);
+    assert.deepEqual(rows(w), [['anchor', 'open', undefined], ['payment', 'closed-refused', overCap.code]]);
+    await w.wallet.journal.withLock(() => assert.throws(() => lane.coverage({purchaseId: A, stage: 'anchor'}), invalid));
+    assert.equal(charged(w), 20n * dem + 1n);
+    w.ledger(w.stateDir).release(other);
+    await reserveDirect(w);
+    assert.equal(charged(w), total);
+    assert.deepEqual(ledger.keyedAll().map(r => r.stage), ['anchor', 'payment']);
+  });
+
+  for (const short of [0n, 1n]) await t.test(`the payment is held at its save with ${short} units too little for both`, async t => {
+    const w = await world(t, {limit: 60n * dem - short});
+    const buyer = await capWriter(t, w, 'wallet', {hold: {path: w.buyerFile, nth: 1}}), older = await capWriter(t, w, 'older');
+    const reserving = routes['the lane'](buyer);
+    await buyer.paused();
+    const sending = older.call('reserve', ...transfer);
+    await older.contended();
+    buyer.release();
+    await reserving;
+    if (short) await assert.rejects(sending, overCap); else await sending;
+    assert.equal(charged(w), short ? total : 60n * dem);
+  });
+
+  await t.test('the list of purchase ledgers is used whole or not at all', async t => {
+    const w = ledgers(t), second = join(w.dir, 'second.purchase-budget');
+    w.buyer.reserveKeyed(...stage('anchor'));
+    const saved = contents(w.list), list = (...directories) => JSON.stringify({version: 1, directories});
+    const alias = join(w.dir, 'alias.purchase-budget'), file = join(w.dir, 'file.purchase-budget');
+    fs.symlinkSync(w.budget, alias);
+    fs.symlinkSync(w.dir, join(w.dir, 'link'));
+    fs.writeFileSync(file, '');
+    const absent = Array.from({length: 700}, (_, n) => join(w.dir, String(n).padEnd(60, 'x') + '.purchase-budget'));
+    const attempts = [() => w.other.check(1n, 'transfer'), () => spend(w.other, 1n),
+      () => w.buyer.checkPurchase(0n, 'purchase'), () => w.buyer.reserveKeyed(...stage('payment'))];
+    const refused = () => { for (const attempt of attempts) declines(w, attempt, unmarked(withheld)); };
+    for (const text of ['{', '[]', 'null', '{"version":1}', '{"version":2,"directories":[]}', '{"version":1,"directories":{}}',
+      '{"version":1,"directories":[],"more":1}', list(7), list(w.budget, w.budget), list('wallet.json.purchase-budget'),
+      list(join(w.dir, 'x') + '/../wallet.json.purchase-budget'), list(w.stateDir), list(join(w.dir, 'wallet.json')), list(alias),
+      list(join(w.dir, 'link', 'wallet.json.purchase-budget')), list(file), list(w.budget).padEnd(65_537), list(w.budget, ...absent)]) {
+      fs.writeFileSync(w.list, text);
+      refused();
+    }
+    fs.unlinkSync(w.list);
+    fs.mkdirSync(w.list);
+    refused();
+    fs.rmdirSync(w.list);
+    fs.symlinkSync(join(w.dir, 'absent'), w.list);
+    refused();
+    fs.unlinkSync(w.list);
+    fs.writeFileSync(w.list, saved);
+    for (const method of ['lstatSync', 'readFileSync']) await denied(t, method, w.list, refused);
+
+    // A list with no room for one more folder stops that purchase ledger's first debit.
+    const full = [w.budget], more = () => list(...full, join(w.dir, full.length + '.purchase-budget'));
+    while (more().length <= 65_536) full.push(join(w.dir, full.length + '.purchase-budget'));
+    fs.writeFileSync(w.list, list(...full));
+    const newcomer = w.buyerAt('second');
+    newcomer.checkPurchase(1n, 'purchase');
+    declines(w, () => newcomer.reserveKeyed(...stage('anchor', B)), unmarked(withheld));
+    assert.equal(fs.existsSync(join(second, 'spend-ledger.json')), false);
+    fs.writeFileSync(w.list, saved);
+
+    // The state folder is never a purchase ledger, whatever its name.
+    const own = ledgers(t, {state: 'state.purchase-budget'});
+    fs.writeFileSync(own.list, list(own.stateDir));
+    declines(own, () => own.other.check(1n, 'transfer'), unmarked(withheld));
+  });
+
+  await t.test('a second purchase ledger counts the first one once', async t => {
+    const w = ledgers(t), second = w.buyerAt('second');
+    w.buyer.reserveKeyed(...stage('anchor'));
+    second.checkPurchase(30n * dem, 'purchase');
+    declines(w, () => second.checkPurchase(30n * dem + 1n, 'purchase'), overCap);
+    second.reserveKeyed(keyOf(B, 'anchor'), amounts(0n, 10n * dem), 'purchase');
+    assertRoom(w, 20n * dem);
+    assert.deepEqual(listed(w), [w.budget, join(w.dir, 'second.purchase-budget')]);
+    spend(w.other, 20n * dem);
+    declines(w, () => spend(w.other, 1n), overCap);
+    // A listed folder that is gone counts as zero, as an absent ledger does.
+    fs.rmSync(join(w.dir, 'second.purchase-budget'), {recursive: true});
+    assertRoom(w, 10n * dem);
+  });
+
+  await t.test('a purchase ledger that cannot be listed is not debited', async t => {
+    const w = await world(t);
+    await assert.rejects(intercept(t, 'renameSync', (rename, from, to) => {
+      if (to === w.list) throw unsaved;
+      return rename(from, to);
+    }, () => reserveDirect(w)), unsaved);
+    assert.deepEqual([contents(w.buyerFile), contents(w.list), temporary(w)], ['ENOENT', 'ENOENT', []]);
+
+    // Killed after the list is saved and before the debit is: the ledger is listed, holds nothing and is debited once later.
+    const buyer = await capWriter(t, w, 'wallet', {hold: {path: w.buyerFile, end: true}});
+    await assert.rejects(routes['the lane'](buyer), code('writer_ended'));
+    await buyer.gone;
+    assert.deepEqual([contents(w.buyerFile), listed(w)], ['ENOENT', [w.budget]]);
+    removeLocks(w);
+    const older = w.ledger(w.stateDir);
+    older.release(spend(older, 100n * dem));
+    await w.open();
+    await reserveDirect(w);
+    assert.equal(charged(w), total);
+    assert.deepEqual(listed(w), [w.budget]);
+  });
+
+  await t.test('both locks share one deadline, and a lock of someone else stays', t => {
+    const w = ledgers(t), common = w.legacyFile + '.lock', own = w.buyerFile + '.lock';
+    fs.mkdirSync(w.budget);
+    const refused = code('purchase_budget_locked_reconcile_before_retry');
+    for (const [held, freed] of [[[common]], [[own]], [[common, own], common]]) {
+      for (const lock of held) fs.writeFileSync(lock, 'foreign');
+      let elapsed = 0;
+      const clock = t.mock.method(Date, 'now', () => {
+        if ((elapsed += 10) === 3_000 && freed) fs.unlinkSync(freed);
+        return elapsed;
+      });
+      assert.throws(() => w.buyer.reserveKeyed(...stage('anchor')), error => refused.code === error.code && error.step === undefined);
+      clock.mock.restore();
+      assert.ok(elapsed >= 5_000 && elapsed < 5_200, String(elapsed));
+      const left = held.filter(lock => lock !== freed);
+      assert.deepEqual(left.map(contents), left.map(() => 'foreign'));
+      assert.deepEqual([common, own].filter(lock => fs.existsSync(lock)), left);
+      for (const lock of left) fs.unlinkSync(lock);
+    }
+    assert.deepEqual([contents(w.buyerFile), listed(w)], ['ENOENT', []]);
+  });
+
+  await t.test('a day change keeps the shared limit', t => {
+    const causes = {
+      'the other server spent': [w => { w.spent = spend(w.other, 50n * dem - 1n); }, w => w.other.release(w.spent)],
+      'the limit was lowered': [w => w.other.setUserLimit(20n * dem - 1n), w => w.other.setUserLimit(50n * dem)],
+      'the limit file is gone': [w => fs.unlinkSync(w.limits), w => w.other.setUserLimit(50n * dem)],
+      'the limit file is damaged': [w => fs.writeFileSync(w.limits, '{'), w => fs.writeFileSync(w.limits, limitFile())],
+    };
+    for (const [name, [cause, undo]] of Object.entries(causes)) {
+      const w = ledgers(t), key = keyOf(A, 'anchor');
+      const {day} = w.buyer.reserveKeyed(...stage('anchor'));
+      w.time += DAY;
+      cause(w);
+      for (const id of ['next', 'next', 'another']) declines(w, () => w.buyer.rollover(key, id), overCap);
+      assert.deepEqual([w.buyer.keyed(key).day, charged(w, day)], [day, 20n * dem], name);
+      assert.throws(() => w.buyer.egressSnapshot(key, 'anchor'), code('purchase_reservation_day_changed'));
+      undo(w);
+      for (let repeat = 0; repeat < 2; repeat++) assert.equal(w.buyer.rollover(key, 'next').moves.length, 1);
+      assert.deepEqual([w.buyer.keyed(key).day, charged(w, day), charged(w)], [today(w), 0n, 20n * dem], name);
+    }
+  });
+
+  await t.test('each debit compares again with the day as it is then', t => {
+    // At midnight the new day is already full, so the debit does not fit there either.
+    const changes = {spending: (w, os) => spend(w.other, os), 'a lower limit': w => w.other.setUserLimit(19n * dem),
+      midnight: (w, os) => { w.time += DAY; spend(w.other, os); }};
+    for (const [name, change] of Object.entries(changes)) for (const saved of [[], ['anchor']]) {
+      const w = ledgers(t);
+      w.buyer.checkPurchase(43n * dem, 'purchase');
+      const day = today(w);
+      for (const name of saved) w.buyer.reserveKeyed(...stage(name));
+      // One DEM less where the CREATE already holds 20 of the 50 DEM.
+      change(w, saved.length ? 30n * dem : 31n * dem);
+      for (const name of saved.length ? ['payment'] : ['anchor', 'payment']) declines(w, () => w.buyer.reserveKeyed(...stage(name)), overCap);
+      assert.deepEqual(w.buyer.keyedAll().map(r => [r.stage, r.day]), saved.map(name => [name, day]), name);
+    }
+    const w = ledgers(t);
+    w.buyer.checkPurchase(43n * dem, 'purchase');
+    w.time += DAY;
+    assert.equal(w.buyer.reserveKeyed(...stage('anchor')).day, today(w));
+  });
+
+  await t.test('a file that cannot be looked up is not an absent one', async t => {
+    const w = ledgers(t);
+    w.buyer.reserveKeyed(...stage('anchor'));
+    spend(w.other, dem);
+    const expected = {buyerFile: damagedFile, legacyFile: damagedFile, limits: unmarked(overCap), list: unmarked(withheld)};
+    for (const [target, refusal] of Object.entries(expected)) {
+      const attempts = [() => w.buyer.checkPurchase(0n, 'purchase'), () => w.buyer.reserveKeyed(...stage('payment')),
+        () => w.other.check(1n, 'transfer'), () => spend(w.other, 1n)];
+      const refused = () => { for (const attempt of attempts) declines(w, attempt, refusal); };
+      await denied(t, 'lstatSync', w[target], refused);
+      const saved = contents(w[target]);
+      fs.unlinkSync(w[target]);
+      fs.symlinkSync(join(w.dir, 'absent'), w[target]);
+      refused();
+      if (target === 'limits') assert.equal(w.other.userLimitOs(), 0n);
+      fs.unlinkSync(w[target]);
+      if (target.endsWith('File')) w.buyer.checkPurchase(0n, 'purchase');
+      if (target === 'limits') assert.equal(w.other.userLimitOs(), null);
+      fs.writeFileSync(w[target], saved);
+    }
+    w.buyer.reserveKeyed(...stage('payment'));
+    assert.equal(charged(w), 44n * dem);
+  });
+
+  await t.test('a spend file that cannot be used says so, and nothing else does', async t => {
+    const w = ledgers(t, {limit: 90n * dem}), secondFile = join(w.dir, 'second.purchase-budget', 'spend-ledger.json');
+    w.buyer.reserveKeyed(...stage('anchor'));
+    const second = w.buyerAt('second');
+    second.reserveKeyed(keyOf(B, 'anchor'), amounts(0n, dem), 'purchase');
+    const open = spend(w.other, dem), day = today(w);
+    const damage = {'broken text': () => '{', version: file => ({...file, version: 3}), 'a total below its rows': file => ({...file, days: {[day]: '0'}}),
+      'a count of zero': file => ({...file, sends: {[day]: 0}}), 'a count as text': file => ({...file, sends: {[day]: '1'}}),
+      'a count for no day': file => ({...file, sends: {today: 1}}), 'a count for a day that does not exist': file => ({...file, sends: {'2027-02-30': 1}}),
+      'a count as a list': file => ({...file, sends: [1]})};
+    for (const file of [w.buyerFile, w.legacyFile, secondFile]) {
+      const attempts = [() => w.buyer.checkPurchase(0n, 'purchase'), () => w.buyer.reserveKeyed(...stage('payment')), () => spend(w.other, 1n),
+        ...(file === w.legacyFile ? [() => w.other.release(open)] : []),
+        ...(file === w.buyerFile ? [() => w.buyer.settle(keyOf(A, 'anchor'), 'paid', CREATE, {release: true}), () => w.buyer.rollover(keyOf(A, 'anchor'), 'next')] : [])];
+      const refused = () => {
+        const before = contents(file);
+        for (const attempt of attempts) declines(w, attempt, damagedFile);
+        assert.equal(contents(file), before);
+      };
+      const saved = contents(file);
+      for (const change of Object.values(damage)) {
+        const damaged = change(JSON.parse(saved));
+        fs.writeFileSync(file, typeof damaged === 'string' ? damaged : JSON.stringify(damaged));
+        refused();
+      }
+      fs.unlinkSync(file);
+      fs.mkdirSync(file);
+      refused();
+      fs.rmdirSync(file);
+      fs.symlinkSync(join(w.dir, 'absent'), file);
+      refused();
+      fs.unlinkSync(file);
+      fs.writeFileSync(file, saved);
+      for (const method of ['lstatSync', 'readFileSync']) await denied(t, method, file, refused);
+    }
+    w.time -= DAY;
+    fs.writeFileSync(w.legacyFile, JSON.stringify({version: 2, days: {}, prunedThrough: today(w)}));
+    declines(w, () => w.buyer.reserveKeyed(...stage('payment')), unmarked(later));
+    w.time += DAY;
+    await assert.rejects(intercept(t, 'fsyncSync', () => { throw unsaved; }, () => w.buyer.reserveKeyed(...stage('payment'))), error =>
+      error === unsaved && error.step === undefined);
+  });
+
+  await t.test('nothing is freed from a damaged purchase ledger, and a damaged file of the other server does not stop a proven release', async t => {
+    const settle = (w, id, stage, outcome) => w.wallet.journal.withLock(owner => w.wallet.lane.settleStage(owner, {purchaseId: id, stage,
+      settlementId: 'paid', outcome, historySeq: 5, expectedRevision: w.wallet.journal.liveView().revision}));
+    const w = await world(t, {options: {...evidence, readUnsentStart: () => unsentProof(w, A)}, paid: {}});
+    for (const id of [A, B]) await reserveDirect(w, id);
+    await w.wallet.journal.withLock(owner => w.wallet.lane.bindReservedWrite(owner, {purchaseId: B, stage: 'payment', ...binding(B, 'payment')}));
+    const paid = {kind: 'executed', feeOs: dem}, release = () => releaseUnsent(w, A), older = w.ledger(w.stateDir);
+    spend(older, dem);
+    const damageEach = async (file, run) => {
+      const saved = contents(file);
+      fs.writeFileSync(file, '{');
+      await run();
+      assert.equal(contents(file), '{');
+      fs.writeFileSync(file, saved);
+      for (const method of ['lstatSync', 'readFileSync']) await denied(t, method, file, run);
+    };
+    await damageEach(w.buyerFile, async () => {
+      await refuses(w, () => settle(w, B, 'payment', paid), damagedFile);
+      await refuses(w, release, error => {
+        assert.deepEqual([error.code, error.step], ['purchase_release_unproven', undefined]);
+        assert.deepEqual([error.cause.code, error.cause.step], [withheld.code, 'spend-ledger']);
+        return true;
+      });
+    });
+    assert.deepEqual([journal(w).settlementIntents, charged(w)], [undefined, 2n * total + dem]);
+
+    fs.writeFileSync(w.legacyFile, '{');
+    await settle(w, B, 'payment', paid);
+    await release();
+    const after = w.bytes();
+    await settle(w, B, 'payment', paid);
+    await release();
+    assert.deepEqual(w.bytes(), after);
+    assert.equal(w.ledger().spentToday(), total - 17n * dem);
+    await refuses(w, () => reserveDirect(w, purchase('third')), damagedFile);
+  });
+
+  await t.test('a day closed in one ledger takes no new debit in any other', t => {
+    const w = ledgers(t), second = w.buyerAt('second'), day = today(w);
+    w.buyer.reserveKeyed(...stage('anchor'));
+    w.time += DAY;
+    w.buyer.rollover(keyOf(A, 'anchor'), 'next');
+    const debits = [() => spend(w.other, 1n), () => w.other.check(1n, 'transfer'),
+      () => second.reserveKeyed(keyOf(B, 'anchor'), amounts(0n, 1n), 'purchase'), () => second.checkPurchase(1n, 'purchase')];
+    w.time -= DAY;
+    assert.equal(today(w), day);
+    for (const debit of debits) declines(w, debit, later);
+    // Nothing is added here, so the closed day says nothing against it.
+    second.checkPurchase(0n, 'purchase');
+    w.time += DAY;
+    for (const debit of debits) debit();
+    assert.equal(charged(w), 20n * dem + 1n);
+  });
+});
+
+/** The durable proof of a Start that ended without a send, and the release it allows. */
+const unsentProof = (w, id) => ({operation: {id: binding(id, 'anchor').operationId, status: 'cancelled', state: {protocol: {stage: 'identity', listing: {}, attempts: []}}},
+  history: [{seq: 1, type: 'created'}], approval1: {purchaseId: id, operationId: binding(id, 'anchor').operationId, closed: true, revision: w.closedAt}});
+const releaseUnsent = (w, id) => w.wallet.journal.withLock(owner => {
+  w.closedAt ??= w.wallet.journal.liveView().revision;
+  return w.wallet.lane.releaseUnsentStart(owner, {purchaseId: id, operationId: binding(id, 'anchor').operationId, bindingClosedRevision: w.closedAt});
+});
+
+test("with the other server's spend file damaged, a proven release is recorded once and a new purchase is still refused", async t => {
+  quick(t);
+  const w = await world(t, {limit: 60n * dem, options: {readUnsentStart: () => unsentProof(w, A)}, paid: {}});
+  await reserveDirect(w);
+  spend(w.ledger(w.stateDir), 20n * dem);
+  const saved = contents(w.legacyFile);
+  fs.writeFileSync(w.legacyFile, saved.slice(1));
+  await releaseUnsent(w, A);
+  assert.equal(w.ledger().spentToday(), 0n);
+  const released = w.bytes();
+  await releaseUnsent(w, A);
+  assert.deepEqual(w.bytes(), released);
+  assert.deepEqual(w.wallet.ledger.keyedAll().map(r => [r.released, r.settlements.length]), [[true, 1], [true, 1]]);
+  // The new purchase fits into the freed amount. What stood in the damaged file is unknown, so it is refused.
+  await refuses(w, () => reserveDirect(w, B), damagedFile);
+  assert.deepEqual(w.bytes(), released);
+  fs.writeFileSync(w.legacyFile, saved);
+  await reserveDirect(w, B);
+  assert.equal(charged(w), 59n * dem);
+});
+
+test('the older wallet and a buyer cannot both take the last purchase of the day', async t => {
+  quick(t);
+  for (const [winner, loser] of [['wallet.json', 'older'], ['older', 'wallet.json'], ['wallet.json', 'second']]) {
+    const w = ledgers(t);
+    fill(w, 20, 19);
+    const start = (name, hold) => capWriter(t, w, name === 'older' ? name : 'buyer', {hold, key: join(w.dir, name)});
+    const take = (writer, name) => name === 'older' ? writer.call('reserve', amounts(1n), 'this transfer')
+      : writer.call('reserveKeyed', keyOf(purchase(name === 'second' ? 'other' : 'last'), 'anchor'), amounts(0n, 1n), 'purchase');
+    const first = await start(winner, {path: winner === 'older' ? w.legacyFile : w.buyerFile}), other = await start(loser);
+    const taking = take(first, winner);
+    await first.paused();
+    const waiting = take(other, loser);
+    await other.contended();
+    first.release();
+    await taking;
+    await assert.rejects(waiting, {...overCap, message: /2027-01-15 already counts 40 purchases.* 40 a day/}, winner);
+    assert.equal(charged(w), 40n);
+    // The older wallet refuses before it asks for an approval.
+    declines(w, () => w.other.check(1n, 'this transfer'), overCap);
+  }
+
+  // Forty transfers released again keep their places. Alone, the older wallet has no such count.
+  const w = ledgers(t);
+  for (const id of fill(w, 0, 41)) w.other.release(id);
+  assert.deepEqual([w.other.spentToday(), JSON.parse(contents(w.legacyFile)).sends], [0n, {[today(w)]: 41}]);
+  declines(w, () => w.buyer.reserveKeyed(...stage('anchor')), {...overCap, message: /counts 41 purchases/});
+  w.time += DAY;
+  w.buyer.reserveKeyed(...stage('anchor'));
+  assert.equal(charged(w), 20n * dem);
+
+  // A debit without a count, as an older version wrote it: nobody knows how many purchases it was.
+  for (const alone of [true, false]) {
+    const w = ledgers(t), day = today(w);
+    if (!alone) { w.time -= DAY; w.buyer.reserveKeyed(...stage('anchor')); w.time += DAY; }
+    fs.writeFileSync(w.legacyFile, JSON.stringify({version: 1, days: {[day]: '5'}}));
+    for (const attempt of [() => w.buyer.checkPurchase(1n, 'purchase'), () => w.buyer.reserveKeyed(...stage('anchor', B))])
+      declines(w, attempt, {...overCap, message: /unknown/});
+    w.buyer.checkPurchase(0n, 'purchase');
+    if (alone) spend(w.other, 1n); else declines(w, () => spend(w.other, 1n), {...overCap, message: /unknown/});
+    assert.equal(JSON.parse(contents(w.legacyFile)).sends, undefined);
+    w.time += DAY;
+    w.buyer.reserveKeyed(...stage('anchor', B));
+    spend(w.other, 1n);
+    assert.deepEqual(JSON.parse(contents(w.legacyFile)).sends, {[today(w)]: 1});
+  }
+});
+
+test('a purchase with its first debit made adds the second on a day whose count is full, and a new purchase is refused', async t => {
+  quick(t);
+  const w = await world(t, {limit: 50n * dem, paid: {[A]: {}, [B]: {}}}), {ledger} = w.wallet, {reserveKeyed} = ledger;
+  fs.writeFileSync(w.limits, limitFile({dailyCapOs: String(50n * dem), dailyPurchases: 2}));
+  // The other server's transfer takes the room of the payment and the second place of the day.
+  ledger.reserveKeyed = (key, ...args) => {
+    if (key === keyOf(A, 'payment')) spend(w.ledger(w.stateDir), 20n * dem);
+    return reserveKeyed.call(ledger, key, ...args);
+  };
+  await assert.rejects(check(w), overCap);
+  delete ledger.reserveKeyed;
+  w.ledger(w.stateDir).setUserLimit(100n * dem);
+  const full = {...overCap, message: /already counts 2 purchases and the limit is 2 a day$/};
+  await refuses(w, () => check(w, B), full);
+  await check(w);
+  assert.equal(charged(w), 20n * dem + total);
+  await refuses(w, () => check(w, B), full);
+});
+
+test('a missing or damaged limit refuses every purchase and says why', async t => {
+  quick(t);
+  const w = await world(t, {cap: 1000n * dem}), older = w.ledger(w.stateDir), good = contents(w.limits), kept = contents(w.journalFile);
+  await check(w);
+  older.check(1n, 'transfer');
+  assert.notEqual(contents(w.journalFile), kept);
+  const faults = {
+    missing: [() => fs.unlinkSync(w.limits), /does not exist/],
+    unreadable: [() => {}, /cannot be read/, run => denied(t, 'readFileSync', w.limits, run)],
+    folder: [() => { fs.unlinkSync(w.limits); fs.mkdirSync(w.limits); }, /not a regular file/],
+    ...Object.fromEntries(Object.entries({version: {version: 2}, amount: {dailyCapOs: 5}, 'count as text': {dailyPurchases: '1'},
+      'no count': {dailyPurchases: null}, 'negative count': {dailyPurchases: -1}, 'broken count': {dailyPurchases: 1.5}})
+      .map(([name, fields]) => [name, [() => fs.writeFileSync(w.limits, limitFile(fields)), /not a version 1 limit/]])),
+  };
+  let n = 0;
+  for (const [name, [damage, reason, during = run => run()]] of Object.entries(faults)) {
+    const id = purchase('fault' + n++), transfer = () => spend(older, 1n);
+    await save(w, id, payEntry(id));
+    damage();
+    const said = error => {
+      assert.equal(error.code, overCap.code, name);
+      assert.match(error.message, reason, name);
+      assert.ok(error.message.includes(w.limits), name);
+      return true;
+    };
+    await during(async () => {
+      for (const attempt of [() => check(w, id), () => reserveDirect(w, id)]) await refuses(w, attempt, said);
+      for (const attempt of [() => older.check(1n, 'transfer'), transfer]) declines(w, attempt, said);
+      assert.deepEqual(w.wallet.ledger.keyed(keyOf(A, 'anchor')).parts, {...CREATE});
+      // Setting the amount never replaces what a person has to look at first. A missing file is made again.
+      if (name === 'missing') older.setUserLimit(dem);
+      else {
+        const before = contents(w.limits);
+        assert.throws(() => older.setUserLimit(dem), said);
+        assert.equal(contents(w.limits), before);
+      }
+    });
+    if (name === 'folder') fs.rmdirSync(w.limits);
+    fs.writeFileSync(w.limits, good);
+    await check(w, id);
+    transfer();
+  }
+
+  const counted = ledgers(t);
+  fs.writeFileSync(counted.limits, limitFile({dailyPurchases: 1}));
+  counted.buyer.reserveKeyed(...stage('anchor'));
+  counted.buyer.reserveKeyed(...stage('payment'));
+  const next = [keyOf(B, 'anchor'), amounts(0n, 1n), 'purchase'];
+  declines(counted, () => counted.buyer.reserveKeyed(...next), {...overCap, message: /counts 1 purchases.* 1 a day/});
+  counted.other.setUserLimit(90n * dem);
+  assert.equal(JSON.parse(contents(counted.limits)).dailyPurchases, 1);
+  declines(counted, () => counted.buyer.reserveKeyed(...next), overCap);
+  const raised = ledgers(t);
+  fs.writeFileSync(raised.limits, limitFile({dailyPurchases: 1000}));
+  fill(raised, 40, 0);
+  declines(raised, () => raised.buyer.reserveKeyed(...next), {...overCap, message: /counts 40 purchases.* 40 a day/});
+});
+
+test("a limit lowered after the reservation stops the buyer's send and keeps the reservation", async t => {
+  quick(t);
+  const lowered = {amount: limitFile({dailyCapOs: String(total - 1n)}), count: limitFile({dailyPurchases: 0}), missing: null, damaged: '{'};
+  const set = (w, text) => text === null ? fs.unlinkSync(w.limits) : fs.writeFileSync(w.limits, text);
+  const bound = {purchaseId: A, stage: 'payment', ...binding(A, 'payment')}, {operationId} = bound;
+  const register = (w, owner) => w.wallet.lane.registerStep(owner, {purchaseId: A, operationId, stages: ['payment']});
+  for (const [name, text] of Object.entries(lowered)) {
+    const w = await world(t), {lane, ledger} = w.wallet;
+    await check(w);
+    await w.wallet.journal.withLock(async owner => {
+      const early = register(w, owner);
+      set(w, text);
+      await refuses(w, () => lane.bindReservedWrite(owner, bound), overCap);
+      assert.deepEqual(w.wallet.journal.liveView().reservations.map(r => r.binding), [undefined, undefined], name);
+      early.release();
+      fs.writeFileSync(w.limits, limitFile());
+
+      await lane.bindReservedWrite(owner, bound);
+      const step = register(w, owner);
+      let bytes = 0;
+      const send = () => { lane.egressAllowed({operationId, stage: 'payment'}); bytes++; };
+      set(w, text);
+      declines(w, send, overCap);
+      declines(w, () => step.stillCovers('payment'), overCap);
+      assert.equal(bytes, 0, name);
+      assert.deepEqual([w.legacyFile, w.buyerFile].filter(file => fs.existsSync(file + '.lock')), []);
+      lane.coverage({purchaseId: A, stage: 'payment'});
+      assert.ok(ledger.keyedAll().every(r => !r.released && r.remaining.networkFeeOs === 18n * dem));
+      assert.equal(charged(w), total);
+      fs.writeFileSync(w.limits, limitFile());
+      step.stillCovers('payment');
+      send();
+      assert.equal(bytes, 1, name);
+      step.release();
+    });
+  }
+});
+
+/** Binds one stage of a reserved purchase. */
+const bind = (w, stage, id = A) => w.wallet.journal.withLock(owner => w.wallet.lane.bindReservedWrite(owner, {purchaseId: id, stage, ...binding(id, stage)}));
+/** Settles one stage as executed for `feeOs`. The wallet must have been opened with `evidence`. */
+const settleStage = (w, stage, {id = A, feeOs = dem, settlementId = 'paid'} = {}) => w.wallet.journal.withLock(owner =>
+  w.wallet.lane.settleStage(owner, {purchaseId: id, stage, settlementId, outcome: {kind: 'executed', feeOs}, historySeq: 5,
+    expectedRevision: w.wallet.journal.liveView().revision}));
+const move = (w, moveId = 'next', id = A) => w.wallet.journal.withLock(owner => w.wallet.lane.rolloverIfDue(owner, {purchaseId: id, moveId}));
+const intents = w => (journal(w).settlementIntents ?? []).map(i => i.state);
+const moves = w => (journal(w).moves ?? []).map(m => [m.stage, m.moveId, m.state]);
+
+test('the budget check inside a held lock refuses what the public one refuses and reserves nothing', async t => {
+  quick(t);
+  const C = purchase('changed'), hash = 'a'.repeat(64), seen = {locks: 0, calls: []};
+  observe(t, 'createPurchaseJournal', (real, options) => {
+    const journal = real(options);
+    return {...journal, withLock(...args) { seen.locks++; return journal.withLock(...args); },
+      updateUnderOwner(...args) { seen.calls.push('write'); return journal.updateUnderOwner(...args); }};
+  });
+  async function reserved({entry = {}, pair = true} = {}) {
+    const w = await world(t, {paid: {}, options: evidence});
+    if (pair) await reserveDirect(w, C);
+    if (entry) await save(w, C, payEntry(C, entry));
+    return w;
+  }
+  const ask = (w, {id = C, price = dem, terms = {price: {amountOs: String(price)}, seller: {payee}}, fee = FEE, reserve = storage, termsHash = hash,
+    given = owner => ({owner, termsHash})} = {}) => w.wallet.journal.withLock(owner => w.wallet.lane.checkBudget(terms, fee, reserve, id, given(owner)));
+  /** A Pay step that asks for its approval only after the check. The check takes no lock of its own and touches nothing. */
+  async function pays(w, args, expected) {
+    const before = w.bytes(), approvals = [], {ledger} = w.wallet, forbidden = ['reserveKeyed', 'rollover', 'settle', 'saveAgain', 'egressSnapshot', 'stillCovers'];
+    for (const name of forbidden) ledger[name] = () => { seen.calls.push(name); throw Error(name); };
+    Object.assign(seen, {locks: 0, calls: []});
+    const asking = ask(w, args).then(answer => { approvals.push(answer); });
+    if (expected) await assert.rejects(asking, expected); else await asking;
+    for (const name of forbidden) delete ledger[name];
+    assert.deepEqual([approvals, seen.locks, seen.calls], [expected ? [] : [undefined], 1, []]);
+    assert.deepEqual(w.bytes(), before);
+  }
+  const wrong = field => ({...invalid, field});
+  /** Both forms refuse the same purchase with the same code and field. */
+  async function bothRefuse(w, expected, {id = C, price = 1n, ...args} = {}) {
+    await refuses(w, () => check(w, id, {price: String(price), ...args}), expected);
+    await pays(w, {id, price: price * dem, ...args}, expected);
+  }
+
+  const w = await reserved();
+  await check(w, C);
+  await pays(w);
+  for (const id of [B, randomUUID(), 'bad-id', '', null, 7]) await bothRefuse(w, wrong('record'), {id});
+  for (const [field, value] of Object.entries({state: 'starting', agreementAnchor: 'approved', payment: 'failed',
+    amountOs: String(dem + 1n), feeCeilingOs: String(BigInt(FEE) - 1n), payee: '0x' + 'c'.repeat(64)})) {
+    await save(w, C, payEntry(C, {[field]: value}));
+    await bothRefuse(w, wrong(field));
+  }
+  await save(w, C, {agreementAnchor: 'done', payment: 'approved'});
+  await bothRefuse(w, wrong('state'));
+  await save(w, C, payEntry(C));
+  await pays(w, {termsHash: 'b' + hash.slice(1)}, wrong('termsHash'));
+  const uuid = randomUUID();
+  await save(w, uuid, payEntry(uuid));
+  await refuses(w, () => check(w, uuid), wrong('record'));
+  await pays(w, {id: uuid}, withheld);
+  await save(w, uuid, payEntry(uuid, {reservation: randomUUID()}));
+  await pays(w, {id: uuid}, wrong('reservation'));
+
+  let ended;
+  await w.wallet.journal.withLock(owner => { ended = owner; });
+  const stranger = await reserved();
+  for (const given of [() => undefined, () => ({}), () => ({owner: {}, termsHash: hash}), () => ({owner: ended, termsHash: hash})])
+    await pays(w, {given}, ownerRequired);
+  await stranger.wallet.journal.withLock(foreign => pays(w, {given: () => ({owner: foreign, termsHash: hash})}, ownerRequired));
+
+  fs.writeFileSync(join(w.stateDir, 'KILL'), '');
+  await bothRefuse(w, held);
+  fs.unlinkSync(join(w.stateDir, 'KILL'));
+  const parts = {ledger: w.wallet.ledger, journal: w.wallet.journal, clock: w.options.now};
+  const unguarded = createReservationLane(parts);
+  await w.wallet.journal.withLock(owner => assert.rejects(unguarded.checkBudget({price: {amountOs: String(dem)}, seller: {payee}}, FEE, storage, C,
+    {owner, termsHash: hash}), held));
+  for (const stopCheck of [undefined, null, false, 'stop']) assert.throws(() => createReservationLane({...parts, stopCheck}), invalid);
+
+  for (const reserve of [0n, -1n, 2]) await bothRefuse(w, code('purchase_storage_reserve_required'), {reserve});
+  for (const price of [undefined, {}, {amountOs: Number(dem)}, ...['1.5', '01', '0', '-1', ''].map(amountOs => ({amountOs}))])
+    await pays(w, {terms: {price, seller: {payee}}}, invalid);
+  await save(w, C, payEntry(C, {feeCeilingOs: String(BigInt(FEE) + 1n)}));
+  await bothRefuse(w, code('purchase_authority_refused'), {fee: String(BigInt(FEE) + 1n)});
+  await pays(w, {fee: String(BigInt(FEE) - 1n)}, code('purchase_authority_refused'));
+  await save(w, C, payEntry(C));
+  await pays(w);
+
+  await bothRefuse(w, conflict, {reserve: storage + 1n});
+  await save(w, C, payEntry(C, {amountOs: String(2n * dem)}));
+  await bothRefuse(w, conflict, {price: 2n});
+  await save(w, C, payEntry(C));
+  const saved = contents(w.buyerFile);
+  for (const lost of ['anchor', 'payment']) {
+    const file = JSON.parse(saved);
+    file.keyedReservations = file.keyedReservations.filter(r => r.stage !== lost);
+    fs.writeFileSync(w.buyerFile, JSON.stringify(file));
+    await bothRefuse(w, withheld);
+  }
+  fs.writeFileSync(w.buyerFile, saved);
+  const unreserved = await reserved({pair: false});
+  await pays(unreserved, {}, withheld);
+  await check(unreserved, C);
+  await pays(unreserved);
+
+  for (const text of [limitFile({dailyCapOs: String(total - 1n)}), null, '{']) {
+    if (text === null) fs.unlinkSync(w.limits); else fs.writeFileSync(w.limits, text);
+    await bothRefuse(w, overCap);
+  }
+  fs.writeFileSync(w.limits, limitFile());
+  fill(w, 38, 1);
+  await pays(w);
+
+  // A CREATE settled to its actual fee: on the same day, then after midnight with the payment alone moved.
+  await bind(w, 'anchor', C);
+  const before = contents(w.journalFile);
+  await settleStage(w, 'anchor', {id: C});
+  assert.deepEqual(intents(w), ['done']);
+  await pays(w);
+  await refuses(w, () => check(w, C), invalid);
+  w.time += DAY;
+  await move(w, 'next', C);
+  assert.deepEqual(w.wallet.ledger.keyedAll().filter(r => r.purchaseId === C).map(r => r.day), ['2027-01-15', '2027-01-16']);
+  await pays(w);
+  await refuses(w, () => check(w, C), code('purchase_reservation_day_changed'));
+
+  // The same settlement before it is finished, with and without its event in the ledger.
+  const unfinished = {...journal(w), settlementIntents: journal(w).settlementIntents.map(i => ({...i, state: 'open'}))};
+  fs.writeFileSync(w.journalFile, JSON.stringify(unfinished));
+  await pays(w, {}, withheld);
+  fs.writeFileSync(w.journalFile, JSON.stringify({...JSON.parse(before), settlementIntents: unfinished.settlementIntents}));
+  fs.writeFileSync(w.buyerFile, saved);
+  w.time -= DAY;
+  await pays(w, {}, withheld);
+});
+
+test('a payment carried over to a new day is refused when both servers together would pass the daily limit', async t => {
+  quick(t);
+  await t.test('two ledgers', t => {
+    for (const [spent, fits] of [[40n, false], [27n, true]]) {
+      const w = ledgers(t);
+      w.buyer.check(43n * dem, 'purchase');
+      for (const name of STAGES) w.buyer.reserveKeyed(...stage(name));
+      w.time += DAY;
+      spend(w.other, spent * dem);
+      const carry = () => w.buyer.rollover(keyOf(A, 'payment'), 'next');
+      if (fits) carry(); else declines(w, carry, overCap);
+      assert.equal(charged(w), fits ? 50n * dem : 40n * dem);
+    }
+  });
+
+  await t.test('two processes', async t => {
+    for (const [spent, fits] of [[40n, false], [27n, true]]) {
+      const w = ledgers(t);
+      for (const name of STAGES) w.buyer.reserveKeyed(...stage(name));
+      w.time += DAY;
+      const older = await capWriter(t, w, 'older', {hold: {path: w.legacyFile}}), buyer = await capWriter(t, w, 'buyer');
+      const saved = contents(w.buyerFile), sending = older.call('reserve', amounts(spent * dem), 'this transfer');
+      await older.paused();
+      const carrying = buyer.call('rollover', keyOf(A, 'payment'), 'next');
+      await buyer.contended();
+      older.release();
+      await sending;
+      if (fits) await carrying; else await assert.rejects(carrying, overCap);
+      assert.equal(contents(w.buyerFile) === saved, !fits);
+      assert.equal(charged(w), fits ? 50n * dem : 40n * dem);
+    }
+  });
+
+  await t.test('the wallet lane', async t => {
+    for (const [spent, fits] of [[40n, false], [27n, true]]) for (const late of [false, true]) {
+      const w = await world(t, {limit: 50n * dem, paid: fiveEntry, options: evidence}), {ledger} = w.wallet;
+      await check(w, A, five);
+      await bind(w, 'anchor');
+      await settleStage(w, 'anchor', {feeOs: 18n * dem});
+      w.time += DAY;
+      const other = () => spend(w.ledger(w.stateDir), spent * dem), before = contents(w.buyerFile);
+      if (late) {
+        const {rollover} = ledger;
+        ledger.rollover = (...args) => { other(); delete ledger.rollover; return rollover.apply(ledger, args); };
+      } else other();
+      if (fits) await move(w); else await assert.rejects(move(w), overCap);
+      assert.equal(contents(w.buyerFile) === before, !fits);
+      assert.equal(charged(w), fits ? 50n * dem : 40n * dem);
+      // A refusal under the lock comes after the lane saved the move, so its one row stays open.
+      assert.deepEqual(moves(w), fits ? [['payment', 'next:payment', 'done']] : late ? [['payment', 'next:payment', 'open']] : []);
+      if (!fits) await w.wallet.journal.withLock(() => assert.throws(() => w.wallet.lane.coverage({purchaseId: A, stage: 'payment'})));
+    }
+  });
+});
+
+test('a debit is refused when the other server spent after the check', async t => {
+  quick(t);
+  await t.test('two ledgers', t => {
+    for (const between of [false, true]) for (const [spent, fits] of [[20n, false], [7n, true]]) {
+      const w = ledgers(t);
+      w.buyer.check(43n * dem, 'purchase');
+      if (between) w.buyer.reserveKeyed(...stage('anchor'));
+      spend(w.other, spent * dem);
+      if (!between) w.buyer.reserveKeyed(...stage('anchor'));
+      const pay = () => w.buyer.reserveKeyed(...stage('payment'));
+      if (fits) pay(); else declines(w, pay, overCap);
+      assert.equal(charged(w), fits ? 50n * dem : 40n * dem);
+    }
+  });
+
+  await t.test('two processes', async t => {
+    for (const [spent, fits] of [[20n, false], [7n, true]]) {
+      const w = ledgers(t), older = await capWriter(t, w, 'older', {hold: {path: w.legacyFile}}), buyer = await capWriter(t, w, 'buyer');
+      await buyer.call('check', 43n * dem, 'purchase');
+      const sending = older.call('reserve', amounts(spent * dem), 'this transfer');
+      await older.paused();
+      const reserving = STAGES.map(name => buyer.call('reserveKeyed', ...stage(name)));
+      await buyer.contended();
+      older.release();
+      await sending;
+      await reserving[0];
+      if (fits) await reserving[1]; else await assert.rejects(reserving[1], overCap);
+      assert.equal(charged(w), fits ? 50n * dem : 40n * dem);
+    }
+  });
+
+  await t.test('the wallet lane', async t => {
+    for (const at of STAGES) for (const [spent, fits] of [[20n, false], [7n, true]]) {
+      const w = await world(t, {limit: 50n * dem, paid: fiveEntry}), {ledger} = w.wallet, {reserveKeyed} = ledger;
+      ledger.reserveKeyed = (key, ...args) => {
+        if (key === keyOf(A, at)) spend(w.ledger(w.stateDir), spent * dem);
+        return reserveKeyed.call(ledger, key, ...args);
+      };
+      if (fits) await check(w, A, five); else await assert.rejects(check(w, A, five), overCap);
+      assert.equal(charged(w), fits ? 50n * dem : 40n * dem);
+      assert.deepEqual(rows(w), fits ? STAGES.map(name => [name, 'linked', undefined])
+        : [['anchor', 'open', undefined], ['payment', 'closed-refused', overCap.code]]);
+    }
+  });
+});
+
+/** Where the other server spends 31 DEM on day 2, so that the saved debit and the payment no longer fit into 50 DEM. */
+const MOVE_REFUSED = {
+  /** The check before the move is saved is the third one of the call. */
+  'the check before the move'(w, ledger, spent) {
+    const {check} = ledger;
+    let checks = 0;
+    ledger.check = (...args) => { if (++checks === 3) spent(); return check.apply(ledger, args); };
+  },
+  'the move'(w, ledger, spent) {
+    const {rollover} = ledger;
+    ledger.rollover = (...args) => { spent(); return rollover.apply(ledger, args); };
+  },
+  /** The move asked for day 2 is refused for the new day, and there the check finds no room. */
+  'the check after midnight'(w, ledger, spent) {
+    const {rollover} = ledger;
+    ledger.rollover = (...args) => { w.time += DAY; spent(); return rollover.apply(ledger, args); };
+  },
+};
+test('a move refused for lack of room leaves the purchase to the wallet, which charges each amount once when there is room', async t => {
+  quick(t);
+  for (const [at, hook] of Object.entries(MOVE_REFUSED)) for (const laterDay of [false, true]) await t.test(`${at}, ${laterDay ? 'the next day' : 'the same day'}`, async t => {
+    const w = await world(t, {limit: 50n * dem}), other = w.ledger(w.stateDir), first = today(w);
+    let {ledger} = w.wallet, sent;
+    const {reserveKeyed} = ledger, open = ['anchor', 'open', undefined], refused = ['payment', 'closed-refused', overCap.code];
+    ledger.reserveKeyed = (key, ...args) => {
+      if (key === keyOf(A, 'payment')) spend(other, 20n * dem);
+      return reserveKeyed.call(ledger, key, ...args);
+    };
+    await assert.rejects(check(w), overCap);
+    await w.open();
+    ({ledger} = w.wallet);
+    w.time += DAY;
+    hook(w, ledger, () => { sent = spend(other, 31n * dem); });
+    await assert.rejects(check(w), overCap);
+    // The first debit stays where it was, and nothing is left open that the ledger does not hold.
+    assert.deepEqual(ledger.keyedAll().map(r => [r.stage, r.day, r.moves.length]), [['anchor', first, 0]]);
+    assert.deepEqual([rows(w), moves(w)], [[open, refused, refused], []]);
+    await w.open();
+    await refuses(w, () => check(w), overCap);
+    if (laterDay) w.time += DAY; else other.release(sent);
+    await check(w);
+    const day = today(w), taken = w.wallet.ledger.keyedAll();
+    assert.deepEqual(taken.map(r => [r.stage, r.day, r.moves.map(m => [m.fromDay, m.toDay])]), [['anchor', day, [[first, day]]], ['payment', day, []]]);
+    assert.deepEqual([charged(w, first), charged(w)], [20n * dem, total]);
+    assert.deepEqual([rows(w).slice(-1), moves(w)], [[['payment', 'linked', undefined]], [['anchor', `restart:${day}:anchor`, 'done']]]);
+    const before = w.bytes();
+    await check(w);
+    assert.deepEqual(w.bytes(), before);
+    assert.deepEqual(w.wallet.calls, []);
+  });
+});
+
+test('a repeated reservation, day move, settlement or limit is saved again before it counts as done', async t => {
+  const written = ['write', 'sync temporary', 'rename', 'sync folder'], again = ['sync ledger', 'sync folder'], relisted = ['sync list', 'sync state folder'];
+  const settled = async () => {
+    const w = await world(t, {options: evidence});
+    await check(w);
+    await bind(w, 'anchor');
+    return w;
+  };
+  /** Runs one attempt whose sync of that number fails. The journal step it leaves must still be open. */
+  async function fails(w, attempt, number, expected = unsaved) {
+    await assert.rejects(saves(t, w, attempt, number), expected);
+    assert.deepEqual(temporary(w), []);
+  }
+  const event = (w, name) => w.ledger().keyed(keyOf(A, name));
+
+  // The day move of the payment alone. Its CREATE is settled and stays on the day it was sent.
+  const due = async () => {
+    const w = await settled();
+    await settleStage(w, 'anchor', {feeOs: 18n * dem});
+    w.time += DAY;
+    return w;
+  };
+  const row = state => 'journal ' + state, state = w => moves(w).map(([, , state]) => state).join(), done = [...relisted, ...written, row('done')];
+  const plain = await due();
+  assert.deepEqual(await saves(t, plain, () => move(plain), undefined, state), [row('open'), ...done]);
+  for (const first of [0, 1, 2]) {
+    const w = await due(), before = contents(w.buyerFile);
+    for (const number of first === 2 ? [2, 0, 1, 2] : [first]) {
+      await fails(w, () => move(w), number);
+      assert.deepEqual([contents(w.buyerFile), state(w)], [before, 'open']);
+    }
+    assert.deepEqual(await saves(t, w, () => move(w), undefined, state), done);
+    assert.equal(event(w, 'payment').moves.length, 1);
+  }
+  const taken = await due();
+  await fails(taken, () => move(taken), 3);
+  const bytes = contents(taken.buyerFile);
+  assert.equal(event(taken, 'payment').moves.length, 1);
+  for (const number of [0, 1]) {
+    await fails(taken, () => move(taken), number);
+    assert.equal(state(taken), 'open');
+  }
+  assert.deepEqual(await saves(t, taken, () => move(taken), undefined, state), [...again, row('done')]);
+  assert.equal(contents(taken.buyerFile), bytes);
+
+  // The settlement. A save that failed before the rename left no event, so its intent closes and a new one settles once.
+  const early = await settled(), unsettled = contents(early.buyerFile), settle = w => () => settleStage(w, 'anchor');
+  await fails(early, settle(early), 0);
+  assert.deepEqual([contents(early.buyerFile), intents(early), journal(early).settlementIntents[0].code], [unsettled, ['closed-refused'], 'EIO']);
+  const last = w => intents(w).at(-1);
+  await fails(early, settle(early), 0);
+  assert.deepEqual(await saves(t, early, settle(early), undefined, last), [row('open'), ...written, row('done')]);
+  assert.deepEqual(await saves(t, early, settle(early)), []);
+  assert.equal(event(early, 'anchor').settlements.length, 1);
+  // After the rename the event is there. The step stays open until file and folder are saved again, with no second event.
+  const completions = {
+    'the same settlement': settle,
+    'the check at open': w => () => w.wallet.journal.withLock(owner => w.wallet.lane.reconcileAtOpen(owner)),
+  };
+  for (const complete of Object.values(completions)) {
+    const w = await settled();
+    await fails(w, settle(w), 1, withheld);
+    const settledBytes = contents(w.buyerFile);
+    assert.deepEqual([event(w, 'anchor').settlements.length, intents(w)], [1, ['open']]);
+    w.wallet.ledger.settle = () => assert.fail('settled again');
+    for (const number of [0, 1]) {
+      await fails(w, complete(w), number);
+      assert.deepEqual(intents(w), ['open']);
+    }
+    assert.deepEqual(await saves(t, w, complete(w), undefined, last), [...again, row('done')]);
+    assert.equal(contents(w.buyerFile), settledBytes);
+  }
+  const unsent = await world(t, {options: {readUnsentStart: () => unsentProof(unsent, A)}});
+  await check(unsent);
+  await fails(unsent, () => releaseUnsent(unsent, A), 3);
+  assert.deepEqual([unsent.ledger().keyedAll().map(r => r.settlements.length), intents(unsent)], [[1, 1], ['open', 'open']]);
+  unsent.wallet.ledger.settle = () => assert.fail('settled again');
+  for (const number of [0, 1]) {
+    await fails(unsent, () => releaseUnsent(unsent, A), number);
+    assert.deepEqual(intents(unsent), ['open', 'open']);
+  }
+  assert.deepEqual(await saves(t, unsent, () => releaseUnsent(unsent, A), undefined, w => intents(w).join()), [...again, row('done,done')]);
+
+  // The ledger's own repeats, called directly with the same arguments.
+  for (const [w, repeat] of [[plain, ledger => ledger.rollover(keyOf(A, 'payment'), 'next:payment')],
+    [early, ledger => ledger.settle(keyOf(A, 'anchor'), 'paid', amounts(0n, dem, storage), {release: true})],
+    [early, ledger => ledger.saveAgain()], [early, ledger => ledger.reserveKeyed(keyOf(A, 'payment'), amounts(dem, 18n * dem), 'purchase')]]) {
+    const {ledger} = w.wallet, before = contents(w.buyerFile);
+    delete ledger.settle;
+    for (const number of [0, 1]) await fails(w, async () => repeat(ledger), number);
+    assert.deepEqual(await saves(t, w, async () => { repeat(ledger); }), again);
+    assert.equal(contents(w.buyerFile), before);
+  }
+
+  const w = ledgers(t), synced = [];
+  const limits = failing => intercept(t, 'openSync', (open, path, ...rest) => { const fd = open(path, ...rest); w.fd = {...w.fd, [fd]: path}; return fd; }, () =>
+    intercept(t, 'fsyncSync', (sync, fd) => {
+      synced.push(w.fd[fd] === w.stateDir ? 'folder' : w.fd[fd].startsWith(w.limits) ? 'file' : w.fd[fd]);
+      if (synced.length - 1 === failing) throw unsaved;
+      return sync(fd);
+    }, () => w.other.setUserLimit(40n * dem)));
+  for (const failing of [0, 1]) {
+    synced.length = 0;
+    await assert.rejects(limits(failing), unsaved);
+    assert.equal(w.other.userLimitOs(), failing ? 40n * dem : 50n * dem);
+    assert.deepEqual(temporary(w), []);
+  }
+  synced.length = 0;
+  await limits();
+  assert.deepEqual(synced, ['file', 'folder']);
+});
+
+/** The three ways a purchase can be held: its intents without a debit, its debits without an intent, and an unfinished settlement. */
+const HELD = {
+  async 'intents without a debit'(w, id) {
+    const {ledger} = w.wallet;
+    ledger.reserveKeyed = () => { throw Error('stopped before the debit'); };
+    await assert.rejects(reserveDirect(w, id), /stopped before the debit/);
+    delete ledger.reserveKeyed;
+  },
+  async 'debits without an intent'(w, id) {
+    for (const [name, parts] of [['anchor', CREATE], ['payment', amounts(dem, 18n * dem)]]) w.wallet.ledger.reserveKeyed(keyOf(id, name), parts, 'purchase');
+  },
+  async 'an unfinished settlement'(w, id) {
+    const {ledger} = w.wallet;
+    await reserveDirect(w, id);
+    await bind(w, 'anchor', id);
+    ledger.settle = () => { throw Error('stopped before the settlement'); };
+    await assert.rejects(settleStage(w, 'anchor', {id}), withheld);
+    delete ledger.settle;
+  },
+};
+/** A wallet where each purchase of `ids` is held as `how` says, and B is reserved as it should be. */
+async function heldWorld(t, how, ids = [A]) {
+  const w = await world(t, {paid: Object.fromEntries([...ids, B].map(id => [id, {}])), cap: 500n * dem, options: evidence});
+  await reserveDirect(w, B);
+  for (const id of ids) await HELD[how](w, id);
+  return w;
+}
+const inventory = async writer => {
+  const {matched, unmatched} = await writer.call('lane', 'reconcileAtOpen');
+  return {matched: [...new Set(matched.map(r => r.purchaseId))].sort(), unmatched: unmatched.map(r => r.purchaseId).sort()};
+};
+const lanePay = id => [{price: {amountOs: String(dem)}, seller: {payee}}, FEE, storage, id];
+
+test('an unmatched purchase stays held after a restart, a day change and a status call', async t => {
+  quick(t);
+  for (const how of Object.keys(HELD)) await t.test(how, async t => {
+    {
+      const w = await heldWorld(t, how);
+      await w.wallet.store.savePurchase(A, {status: 'agreement_anchored'});
+      const before = w.bytes(), expected = {matched: [B], unmatched: [A]};
+      const list = () => w.wallet.journal.withLock(owner => w.wallet.lane.reconcileAtOpen(owner));
+      await w.open();
+      assert.deepEqual((await list()).unmatched.map(r => r.purchaseId), [A]);
+      /** Everything is read again from the files, by modules that have seen nothing before. */
+      const restart = async () => {
+        const writer = await capWriter(t, w, 'wallet', {cap: 500n * dem});
+        assert.deepEqual(await inventory(writer), expected);
+        return writer;
+      };
+      const check = async writer => {
+        assert.deepEqual(w.bytes(), before);
+        assert.deepEqual(await writer.call('effects'), []);
+      };
+      await check(await restart());
+      w.time += DAY;
+      const writer = await restart();
+      await check(writer);
+      await assert.rejects(writer.call('status', randomUUID()), code('purchase_record_refused'));
+      assert.equal((await writer.call('status', A)).status, 'agreement_anchored');
+      await check(writer);
+      assert.deepEqual(await inventory(writer), expected);
+      await check(writer);
+    }
+
+    const w = await heldWorld(t, how), {journal, lane} = w.wallet, bound = {purchaseId: A, stage: 'payment', ...binding(A, 'payment')};
+    const pay = () => journal.withLock(owner => lane.checkBudget(...lanePay(A), {owner, termsHash: 'a'.repeat(64)}));
+    const attempts = [
+      () => journal.withLock(() => lane.coverage({purchaseId: A, stage: 'anchor'})),
+      () => journal.withLock(owner => lane.registerStep(owner, {purchaseId: A, operationId: bound.operationId, stages: STAGES})),
+      () => journal.withLock(owner => lane.bindReservedWrite(owner, bound)), () => move(w), () => check(w), pay,
+      ...({'debits without an intent': [() => reserveDirect(w)], 'an unfinished settlement': [() => settleStage(w, 'anchor')]}[how] ?? [])];
+    for (const attempt of attempts) await refuses(w, attempt, withheld);
+    // The purchase beside it goes on: covered before midnight, moved once after it.
+    const covered = () => journal.withLock(() => lane.coverage({purchaseId: B, stage: 'payment'}));
+    await covered();
+    w.time += DAY;
+    for (const attempt of attempts) await refuses(w, attempt, withheld);
+    for (let repeat = 0; repeat < 2; repeat++) await move(w, 'next', B);
+    await covered();
+    assert.deepEqual(w.wallet.ledger.keyedAll().filter(r => r.purchaseId === B).map(r => r.moves.length), [1, 1]);
+  });
+
+  await t.test('the public check of an unfinished settlement ends at the reservation, and passes without the open row', async t => {
+    const seen = watchLane(t), w = await heldWorld(t, 'an unfinished settlement');
+    seen.calls.length = 0;
+    await refuses(w, () => check(w), withheld);
+    assert.deepEqual(seen.calls, [['reserve', true]]);
+    fs.writeFileSync(w.journalFile, JSON.stringify({...journal(w), settlementIntents: []}));
+    await w.open();
+    seen.calls.length = 0;
+    await check(w);
+    assert.deepEqual(seen.calls, [['reserve', true], ['anchor', true], ['payment', true]]);
+    assert.deepEqual(w.wallet.calls, []);
+  });
+});
+
+test('a ledger older than the journal refuses every new debit of the wallet until the current file is back', async t => {
+  quick(t);
+  const C = purchase('third');
+  for (const copied of [true, false]) await t.test(copied ? 'an older copy' : 'no ledger file', async t => {
+    // One purchase holds 39 DEM, so two of them do not fit into a day of 45. The older copy knows C and not A.
+    const w = await world(t, {limit: 45n * dem, paid: {[A]: {}, [B]: {}, [C]: {}}});
+    await check(w, C);
+    const older = contents(w.buyerFile);
+    w.time += DAY;
+    await check(w);
+    const newer = contents(w.buyerFile);
+    if (copied) fs.writeFileSync(w.buyerFile, older); else fs.unlinkSync(w.buyerFile);
+    await w.open();
+    const putBack = error => error.code === withheld.code && !error.message.includes(w.dir) &&
+      /^the spend ledger is older than the purchase journal .* until the current ledger file is put back$/.test(error.message);
+    const cover = id => w.wallet.journal.withLock(() => w.wallet.lane.coverage({purchaseId: id, stage: 'anchor'}));
+    for (const attempt of [() => check(w, B), () => reserveDirect(w, B)]) await refuses(w, attempt, putBack);
+    // Purchases that are already there keep their answers. Moving one would add its debit to today, so that waits as well.
+    for (const attempt of [() => check(w), () => cover(A)]) await refuses(w, attempt, withheld);
+    if (copied) {
+      const before = w.bytes();
+      assert.deepEqual(Object.keys(await reserveDirect(w, C)), STAGES);
+      assert.deepEqual(w.bytes(), before);
+      await refuses(w, () => cover(C), code('purchase_reservation_day_changed'));
+      await refuses(w, () => move(w, 'next', C), putBack);
+    }
+    fs.writeFileSync(w.buyerFile, newer);
+    await w.open();
+    await cover(A);
+    await refuses(w, () => check(w, B), overCap);
+    w.time += DAY;
+    await check(w, B);
+    assert.equal(charged(w), total);
+  });
+});
+
+test('a purchase stopped before its first debit does not keep the wallet from another purchase', async t => {
+  quick(t);
+  const w = await world(t, {limit: 45n * dem, paid: {[A]: {}, [B]: {}}});
+  await HELD['intents without a debit'](w, A);
+  await w.open();
+  assert.deepEqual(rows(w), STAGES.map(name => [name, 'open', undefined]));
+  await refuses(w, () => check(w), withheld);
+  await check(w, B);
+  assert.equal(charged(w), total);
+});
+
+/** A and C were each stopped inside a day move: the rows are saved and the ledger has not moved. B was not. */
+async function stoppedMoves(t, {boundPayment = false} = {}) {
+  const C = purchase('third'), w = await world(t, {paid: {[A]: {}, [B]: {}, [C]: {}}, cap: 500n * dem, options: evidence});
+  for (const id of [A, B, C]) await reserveDirect(w, id);
+  if (boundPayment) await bind(w, 'payment');
+  w.time += DAY;
+  for (const id of [A, C]) {
+    const child = await capWriter(t, w, 'wallet', {cap: 500n * dem, hold: {path: w.buyerFile, end: true}});
+    await assert.rejects(child.call('lane', 'rolloverIfDue', {purchaseId: id, moveId: 'next'}), code('writer_ended'));
+    await child.gone;
+    removeLocks(w);
+  }
+  await w.open();
+  return {w, C};
+}
+/** The rows and records of one purchase. */
+const ofPurchase = (w, id) => ({rows: ['reservations', 'moves', 'settlementIntents'].map(name => (journal(w)[name] ?? []).filter(r => (r.purchaseId ?? JSON.parse(r.key)[0]) === id)),
+  records: w.ledger().keyedAll().filter(r => r.purchaseId === id)});
+
+test('an explicit resume finishes the saved repair of a held purchase and signs nothing', async t => {
+  quick(t);
+  /** Makes one repair in a fresh writer. A is matched afterwards, C is untouched and still held, and a repeat writes nothing. */
+  async function repairs(t, w, C, call) {
+    const other = ofPurchase(w, C), writer = await capWriter(t, w, 'wallet', {cap: 500n * dem});
+    assert.deepEqual(await inventory(writer), {matched: [B], unmatched: [A, C].sort()});
+    await writer.call(...call);
+    assert.deepEqual(await inventory(writer), {matched: [A, B].sort(), unmatched: [C]});
+    assert.deepEqual(ofPurchase(w, C), other);
+    const done = w.bytes();
+    await writer.call(...call);
+    assert.deepEqual(w.bytes(), done);
+    assert.deepEqual(await writer.call('effects'), []);
+  }
+  const C = purchase('third'), anchors = w => w.ledger().keyedAll().filter(r => r.purchaseId === A);
+
+  await t.test('the same reservation', async t => {
+    const w = await heldWorld(t, 'intents without a debit', [A, C]);
+    await repairs(t, w, C, ['lane', 'reserveForPurchase', {purchaseId: A, priceOs: dem, storageReserveOs: storage}]);
+    assert.deepEqual(anchors(w).map(r => r.parts), [CREATE, amounts(dem, 18n * dem)]);
+    assert.deepEqual(ofPurchase(w, A).rows[0].map(r => r.state), ['linked', 'linked']);
+    assert.equal(w.ledger().spentToday(), 2n * total);
+  });
+
+  await t.test('the same day move', async t => {
+    const {w} = await stoppedMoves(t);
+    await repairs(t, w, C, ['lane', 'rolloverIfDue', {purchaseId: A, moveId: 'next'}]);
+    assert.deepEqual(anchors(w).map(r => [r.moves.length, r.moves[0].amountOs]), [[1, 20n * dem], [1, 19n * dem]]);
+    assert.deepEqual(ofPurchase(w, A).rows[1].map(r => r.state), ['done', 'done']);
+    assert.equal(w.ledger().spentToday(), total);
+  });
+
+  await t.test('the release of a Start that was never sent', async t => {
+    const proofs = {}, w = await world(t, {paid: {}, cap: 500n * dem, options: {readUnsentStart: (owner, id) => proofs[id]}});
+    for (const id of [A, B, C]) await reserveDirect(w, id);
+    for (const id of [C, A]) {
+      w.closedAt = journal(w).revision;
+      proofs[id] = unsentProof(w, id);
+      fs.writeFileSync(join(w.stateDir, 'start-proof.json'), JSON.stringify(proofs[id]));
+      const child = await capWriter(t, w, 'wallet', {cap: 500n * dem, hold: {path: w.buyerFile, nth: 1, end: true}});
+      const request = {purchaseId: id, operationId: binding(id, 'anchor').operationId, bindingClosedRevision: w.closedAt};
+      await assert.rejects(child.call('lane', 'releaseUnsentStart', request), code('writer_ended'));
+      await child.gone;
+      removeLocks(w);
+      if (id !== A) continue;
+      assert.deepEqual(anchors(w).map(r => r.released), [true, false]);
+      await repairs(t, w, C, ['lane', 'releaseUnsentStart', request]);
+    }
+    assert.deepEqual(anchors(w).map(r => [r.released, r.settlements.length]), [[true, 1], [true, 1]]);
+  });
+});
+
+test('a repair of a held purchase refuses another purchase, a new payment and a higher amount or fee', async t => {
+  quick(t);
+  const C = purchase('third'), request = {purchaseId: A, priceOs: dem, storageReserveOs: storage};
+  const reserve = (w, changes) => w.wallet.journal.withLock(owner => w.wallet.lane.reserveForPurchase(owner, {...request, ...changes}));
+
+  await t.test('another purchase', async t => {
+    const w = await heldWorld(t, 'intents without a debit', [A, C]), other = ofPurchase(w, C);
+    await reserveDirect(w);
+    assert.deepEqual(ofPurchase(w, C), other);
+    assert.deepEqual(other.rows[0].map(r => r.state), ['open', 'open']);
+    assert.deepEqual(other.records, []);
+    const unsent = await world(t, {options: {readUnsentStart: () => unsentProof(unsent, A)}});
+    await check(unsent);
+    unsent.closedAt = journal(unsent).revision;
+    await refuses(unsent, () => unsent.wallet.journal.withLock(owner => unsent.wallet.lane.releaseUnsentStart(owner,
+      {purchaseId: A, operationId: binding(C, 'anchor').operationId, bindingClosedRevision: unsent.closedAt})), code('purchase_release_unproven'));
+  });
+
+  await t.test('another move', async t => {
+    const {w} = await stoppedMoves(t);
+    await refuses(w, () => move(w, 'another'), withheld);
+  });
+
+  await t.test('a higher amount or fee', async t => {
+    for (const debited of [false, true]) {
+      const w = await heldWorld(t, 'intents without a debit');
+      if (debited) w.wallet.ledger.reserveKeyed(keyOf(A, 'anchor'), CREATE, 'purchase');
+      for (const changes of [{priceOs: dem + 1n}, {storageReserveOs: storage + 1n}]) await refuses(w, () => reserve(w, changes), conflict);
+      const before = w.bytes();
+      child(HIGHER_FEE, {preload: ['--import', feeHook], env: {DACS_TEST_FEE_CEILING_OS: String(BigInt(FEE) + 1n),
+        WALLET_KEY: w.key, WALLET_STATE: w.stateDir, WALLET_PURCHASE: A, WALLET_TIME: String(w.time)}});
+      assert.deepEqual(w.bytes(), before);
+    }
+  });
+
+  await t.test('a new payment', async t => {
+    const w = await heldWorld(t, 'intents without a debit');
+    await refuses(w, () => bind(w, 'payment'), withheld);
+    const {w: bound} = await stoppedMoves(t, {boundPayment: true});
+    await move(bound);
+    await refuses(bound, () => bound.wallet.journal.withLock(owner => bound.wallet.lane.bindReservedWrite(owner,
+      {purchaseId: A, stage: 'payment', ...binding(A, 'payment'), reservedWriteId: `dem-transfer:${A}:8`})), invalid);
+    assert.equal(ofPurchase(bound, A).rows[0].find(r => r.stage === 'payment').binding.reservedWriteId, binding(A, 'payment').reservedWriteId);
+  });
+
+  await t.test('not by itself', async t => {
+    for (const how of Object.keys(HELD)) {
+      const w = await heldWorld(t, how), before = w.bytes();
+      for (let day = 0; day < 2; day++) {
+        await w.open();
+        const {ledger, lane, journal, status = createBuyer({wallet: w.wallet}).status} = w.wallet;
+        for (const name of ['reserveKeyed', 'rollover', 'settle']) ledger[name] = () => assert.fail(name);
+        const calls = [() => journal.withLock(owner => lane.reconcileAtOpen(owner)), () => status(A),
+          () => journal.withLock(() => lane.coverage({purchaseId: A, stage: 'anchor'})), () => check(w),
+          () => journal.withLock(owner => lane.checkBudget(...lanePay(A), {owner, termsHash: 'a'.repeat(64)}))];
+        for (const call of calls) await call().catch(error => assert.ok(!(error instanceof assert.AssertionError), error.message));
+        assert.deepEqual(w.bytes(), before, how);
+        w.time += DAY;
+      }
+    }
+  });
+});
+
+/** Runs in a fresh process whose installed client reports a higher fee ceiling than the one the purchase was reserved with. */
+const HIGHER_FEE = `
+  import assert from 'node:assert/strict';
+  import {createKeystoreWalletActions} from './src/wallet.mjs';
+  const {WALLET_KEY: keystorePath, WALLET_STATE: stateDir, WALLET_PURCHASE: purchaseId, WALLET_TIME: time} = process.env;
+  const {journal, lane} = await createKeystoreWalletActions({stateDir, admitTestnet: assert.fail, now: () => new Date(Number(time)),
+    config: {network: 'testnet', writesEnabled: true, keystorePath, stateDir, dailyCapOs: 500_000_000_000n}});
+  await assert.rejects(journal.withLock(owner => lane.reserveForPurchase(owner, {purchaseId, priceOs: 1_000_000_000n, storageReserveOs: 2_000_000_000n})),
+    {code: 'purchase_reservation_key_conflict'});`;

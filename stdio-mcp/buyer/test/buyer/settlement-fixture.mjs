@@ -1,7 +1,7 @@
 // A real journal, ledger and lane in a temporary directory, with forwarding wrappers that let a test pause
 // or fail a selected write and count ledger settlements. No keys or network.
 import {createHash} from 'node:crypto';
-import {existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
+import {existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {SpendLedger} from '../../../dist/spend.js';
@@ -31,8 +31,9 @@ export function gate() {
 /**
  * Opens a world with an injected history reader and a verifier that accepts only an outcome object the test
  * registered for the exact four-field binding. `omit` drops lane options; `readUnsentStart` is passed when given.
+ * `limited` puts the ledger where a wallet has it, beside a state folder with the daily limit. The lane's budget check needs both.
  */
-export async function world(t, {cap = 100n, omit = [], readUnsentStart, fsImpl} = {}) {
+export async function world(t, {cap = 100n, omit = [], readUnsentStart, fsImpl, limited = false} = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'settlement-'));
   t.after(() => rmSync(dir, {recursive: true, force: true}));
   const keystorePath = join(dir, 'wallet');
@@ -48,10 +49,16 @@ export async function world(t, {cap = 100n, omit = [], readUnsentStart, fsImpl} 
     },
     currentHistorySeq: () => { w.read++; return w.seq; },
   };
+  const folders = limited ? [keystorePath + '.purchase-budget', join(dir, 'state')] : [dir];
+  if (limited) {
+    for (const folder of folders) mkdirSync(folder);
+    new SpendLedger(folders[1], cap * dem, clock).setUserLimit(cap * dem);
+    w.file = join(folders[0], 'spend-ledger.json');
+  }
   w.reopen = () => {
-    const ledger = new SpendLedger(dir, cap * dem, clock);
+    const ledger = new SpendLedger(folders[0], cap * dem, clock, folders[1]);
     const journal = createPurchaseJournal({keystorePath, ...(fsImpl && {fsImpl})});
-    const options = {ledger: countingLedger(w, ledger), journal: faultyJournal(w, journal), clock, ...readers,
+    const options = {ledger: countingLedger(w, ledger), journal: faultyJournal(w, journal), clock, stopCheck: () => false, ...readers,
       ...(readUnsentStart && {readUnsentStart})};
     for (const name of omit) delete options[name];
     return Object.assign(w, {ledger, journal, wrapped: options.journal, lane: createReservationLane(options)});

@@ -1,6 +1,6 @@
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { reservationKey, SpendCapError, SpendLedger } from '../../src/spend.js';
@@ -12,9 +12,10 @@ const parts = (priceOs: bigint) => ({ priceOs, networkFeeOs: 0n, storageFeeOs: 0
 const stage = reservationKey('purchase', 'payment'), other = reservationKey('other', 'payment');
 const retryLater = 'purchase_budget_clock_behind_retry_later';
 
-function fixture(t: TestContext) {
-  const dir = mkdtempSync(join(tmpdir(), 'spend-clock-back-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+/** `folder` names the ledger's own folder. Only one named like a wallet's budget folder can share a daily limit. */
+function fixture(t: TestContext, folder = '') {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'spend-clock-back-'))), dir = join(root, folder);
+  t.after(() => rmSync(root, { recursive: true, force: true }));
   const path = join(dir, 'spend-ledger.json');
   const at = (day: string) => new SpendLedger(dir, CAP, () => new Date(day));
   const stored = () => JSON.parse(readFileSync(path, 'utf8'));
@@ -169,7 +170,7 @@ test('a reservation is checked and charged on one day when midnight falls betwee
 
 test('a purchase that crosses midnight never charges a day whose total in both ledgers was not checked', (t) => {
   for (const readsBefore of [1, 2, 3, 4]) {
-    const { dir, path } = fixture(t), onboarding = join(dir, 'onboarding');
+    const { dir, path } = fixture(t, 'wallet.purchase-budget'), onboarding = join(dir, 'onboarding');
     const server = new SpendLedger(onboarding, CAP, () => new Date(next));
     server.setUserLimit(CAP);
     server.reserve(parts(1n), 'spend');
@@ -186,7 +187,7 @@ test('a purchase that crosses midnight never charges a day whose total in both l
 });
 
 test('a purchase is refused after one repeat when the day keeps changing', (t) => {
-  const { dir, path } = fixture(t), onboarding = join(dir, 'onboarding');
+  const { dir, path } = fixture(t, 'wallet.purchase-budget'), onboarding = join(dir, 'onboarding');
   new SpendLedger(onboarding, CAP, () => new Date(first)).setUserLimit(CAP);
   let day = Date.parse(first), checks = 0;
   const crossing = new SpendLedger(dir, CAP, () => new Date(day), onboarding);

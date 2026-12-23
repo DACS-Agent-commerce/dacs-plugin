@@ -1,13 +1,16 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {execFileSync, spawnSync} from 'node:child_process';
+import {execFileSync, spawn, spawnSync} from 'node:child_process';
 import {createHash, randomBytes} from 'node:crypto';
+import {once} from 'node:events';
 import {copyFileSync, readFileSync, unlinkSync, writeFileSync} from 'node:fs';
 import {join} from 'node:path';
+import {createInterface} from 'node:readline';
 import {fileURLToPath} from 'node:url';
 import {createPurchaseJournal} from '../../src/journal.mjs';
 import {PURCHASE, STAGES, binding, ceiling, code, decision, dem, executed, failCompletion, gate, order, proven, purchase,
   reserve, run, settle, world} from './settlement-fixture.mjs';
+import {fullEntry} from './store-fixture.mjs';
 
 const OTHER = purchase('other');
 const withheld = code('purchase_budget_reconciliation_required'), invalid = code('purchase_reservation_invalid');
@@ -538,6 +541,38 @@ test('reconciliation reports each kind of mismatch with its stage and lists ever
   await assert.rejects(reconcile(w), withheld);
 });
 
+test('a settlement the journal has as done but the ledger lacks withholds its purchase until the newer ledger is back', async t => {
+  for (const stage of STAGES) {
+    const w = await world(t);
+    for (const id of [PURCHASE, OTHER]) await reserve(w, id);
+    const older = readFileSync(w.file), paid = () => decision(w, stage, executed(w, stage, dem), {settlementId: 'paid'});
+    await run(w, owner => w.lane.settleStage(owner, paid()));
+    const newer = readFileSync(w.file);
+    writeFileSync(w.file, older);
+    w.reopen();
+    const before = w.bytes(), {matched, unmatched} = await reconcile(w);
+    assert.deepEqual(unmatched, [{purchaseId: PURCHASE, stage, reason: 'settlement absent from history'}]);
+    assert.deepEqual(matched.map(r => [r.purchaseId, r.stage]), STAGES.map(s => [OTHER, s]));
+    await run(w, async owner => {
+      for (const s of STAGES) {
+        assert.throws(() => w.lane.coverage({purchaseId: PURCHASE, stage: s}), withheld);
+        assert.equal(w.lane.coverage({purchaseId: OTHER, stage: s}), undefined);
+      }
+      const {operationId} = binding(PURCHASE, 'payment');
+      assert.throws(() => w.lane.registerStep(owner, {purchaseId: PURCHASE, operationId, stages: STAGES}), withheld);
+      await assert.rejects(w.lane.reserveForPurchase(owner, order(PURCHASE)), withheld);
+      await assert.rejects(w.lane.rolloverIfDue(owner, {purchaseId: PURCHASE, moveId: 'next'}), withheld);
+      await assert.rejects(w.lane.settleStage(owner, paid()), withheld);
+    });
+    assert.deepEqual(w.bytes(), before);
+    writeFileSync(w.file, newer);
+    w.reopen();
+    assert.deepEqual((await reconcile(w)).unmatched, []);
+    assert.deepEqual(events(w, stage), ['paid']);
+    assert.equal(w.spent(), 61n * dem);
+  }
+});
+
 test('a lane without either reader keeps full liability for a verified release and writes nothing; with both it releases', async t => {
   for (const omit of [['isVerifiedEvidence'], ['currentHistorySeq']]) {
     const w = await world(t, {omit});
@@ -1000,4 +1035,227 @@ test('no shipped module but the lane and the reconciliation names the settlement
   assert.deepEqual(w.bytes(), before);
   await settle(w, 'payment', () => executed(w, 'payment', dem));
   assert.deepEqual(w.intents().map(i => [i.stage, i.state]), [['payment', 'done']]);
+});
+
+const DAY = 86_400_000, settlementWorker = fileURLToPath(new URL('./settlement-worker.mjs', import.meta.url));
+const DIRECT = ['rolloverIfDue', 'coverage anchor', 'coverage payment', 'registerStep', 'bindReservedWrite', 'checkBudget'];
+const each = (names, answer) => Object.fromEntries(names.map(name => [name, answer]));
+const passes = each(DIRECT, 'passes'), refusesAll = each(DIRECT, withheld.code);
+const covers = (w, stages = STAGES) => run(w, () => { for (const stage of stages) w.lane.coverage({purchaseId: PURCHASE, stage}); });
+const saveEntry = (w, id = PURCHASE, changes = {}) => edit(w, doc => { doc.entries[id] = fullEntry(id, {feeCeilingOs: String(ceiling), ...changes}); });
+
+/**
+ * Two purchases, reserved, bound and saved. A child settles the payment of the first. It is killed when the open settlement row is on
+ * disk and the ledger was not called yet. Its dead lock is removed, as an operator does. `report` is what the child was answered there,
+ * `later` ms after it started. `untouched()` compares the ledger file with the one before the settlement.
+ */
+async function killedWorld(t, later = 0) {
+  const w = await world(t, {cap: 1000n, limited: true}), lock = w.keystorePath + '.purchase-lock';
+  for (const id of [PURCHASE, OTHER]) {
+    await reserve(w, id);
+    await saveEntry(w, id);
+  }
+  const ledger = readFileSync(w.file);
+  const child = spawn(process.execPath, [settlementWorker, w.dir, 'stop', PURCHASE, OTHER, '0', String(later)], {stdio: ['ignore', 'pipe', 'inherit']});
+  t.after(() => child.kill('SIGKILL'));
+  const ended = once(child, 'exit');
+  const [line] = await Promise.race([once(createInterface(child.stdout), 'line'), ended.then(() => { throw Error('the child ended before its stop'); })]);
+  child.kill('SIGKILL');
+  assert.deepEqual(await ended, [null, 'SIGKILL']);
+  await assert.rejects(run(w, assert.fail), code('journal_locked'));
+  unlinkSync(lock);
+  assert.deepEqual(w.intents().map(i => [i.purchaseId, i.stage, i.settlementId, i.state]), [[PURCHASE, 'payment', 'paid', 'open']]);
+  return {w: w.reopen(), report: JSON.parse(line), untouched: () => assert.deepEqual(readFileSync(w.file), ledger)};
+}
+/** What a new process is answered on the same files. */
+function askFresh(w, now = 0) {
+  const child = spawnSync(process.execPath, [settlementWorker, w.dir, 'fresh', PURCHASE, OTHER, String(now)], {encoding: 'utf8', timeout: 30_000});
+  assert.equal(child.status, 0, child.stderr);
+  return JSON.parse(child.stdout);
+}
+
+test('the lane refuses a purchase whose settlement never reached the ledger, before and after the process is killed', async t => {
+  const {w, report, untouched} = await killedWorld(t), nextDay = await killedWorld(t, DAY), step = answer => each(['stillCovers anchor', 'stillCovers payment', 'egressAllowed'], answer);
+  assert.deepEqual(report.before, {first: passes, second: passes, registered: step('passes')});
+  assert.deepEqual(report.stopped, {first: refusesAll, second: passes, registered: step(withheld.code)});
+  assert.deepEqual(nextDay.report.stopped, {first: refusesAll, registered: step(withheld.code)});
+  untouched();
+  nextDay.untouched();
+  const before = w.bytes(), {called, ...answered} = askFresh(w);
+  assert.deepEqual(answered, {first: refusesAll, second: passes, egress: invalid.code});
+  await run(w, async owner => {
+    for (const [stage, settlementId] of [['anchor', 'another'], ['payment', 'another'], ['payment', 'paid']]) {
+      await assert.rejects(w.lane.settleStage(owner, decision(w, stage, executed(w, stage, dem), {settlementId})), withheld, `${stage} ${settlementId}`);
+    }
+    await assert.rejects(w.lane.reserveForPurchase(owner, order(PURCHASE)), withheld);
+  });
+  assert.deepEqual(w.bytes(), before);
+
+  // The purchase beside it moves to the next day once and goes on. Its own settlement with the same ID says nothing about the first.
+  const [unsettled] = w.intents(), days = id => STAGES.map(stage => [w.ledger.keyed(keyOf(id, stage)).day, w.ledger.keyed(keyOf(id, stage)).moves.length]);
+  for (let i = 0; i < 2; i++) {
+    const {first, second} = askFresh(w, DAY);
+    assert.deepEqual([first, second], [refusesAll, passes]);
+    assert.deepEqual([days(PURCHASE), days(OTHER)], [STAGES.map(() => ['1970-01-01', 0]), STAGES.map(() => ['1970-01-02', 1])]);
+  }
+  w.now = DAY;
+  w.reopen();
+  await settle(w, 'payment', () => executed(w, 'payment', dem, OTHER), {purchaseId: OTHER, settlementId: unsettled.settlementId});
+  assert.deepEqual([events(w, 'payment', OTHER), events(w, 'payment')], [['paid'], []]);
+  await assert.rejects(covers(w), withheld);
+  // The settlement ID is the caller's, so its text alone never lifts the refusal.
+  await edit(w, doc => { doc.settlementIntents[0].settlementId = 'unsent:payment:1'; });
+  await assert.rejects(covers(w), withheld);
+
+  // A saved day move, asked for again with its own ID, waits too. Without the unfinished settlement it goes through once.
+  const moving = await world(t), move = () => run(moving, owner => moving.lane.rolloverIfDue(owner, {purchaseId: PURCHASE, moveId: 'next'}));
+  await reserve(moving);
+  moving.now = DAY;
+  moving.ledger.rollover = () => { throw Error('stopped before the move'); };
+  await assert.rejects(move(), /stopped before the move/);
+  await edit(moving, doc => { doc.settlementIntents = [unsettled]; });
+  moving.reopen();
+  const saved = moving.bytes();
+  assert.deepEqual(moving.saved().moves.map(m => [m.moveId, m.state]), STAGES.map(stage => [`next:${stage}`, 'open']));
+  await assert.rejects(move(), withheld);
+  assert.deepEqual(moving.bytes(), saved);
+  await edit(moving, doc => { doc.settlementIntents = []; });
+  for (let i = 0; i < 2; i++) await move();
+  assert.deepEqual(moving.ledger.keyedAll().map(r => [r.day, r.moves.length]), STAGES.map(() => ['1970-01-02', 1]));
+  await covers(moving);
+});
+
+test('only an open settlement row without its event holds a purchase', async t => {
+  const w = await world(t), pay = () => settle(w, 'payment', () => executed(w, 'payment', dem));
+  await reserve(w);
+  w.ledgerRefusal = refusal('purchase_reservation_invalid_retention');
+  await assert.rejects(pay(), code('purchase_reservation_invalid_retention'));
+  assert.deepEqual(w.intents().map(i => i.state), ['closed-refused']);
+  await assert.doesNotReject(covers(w), 'a refused settlement holds nothing');
+  await pay();
+  assert.deepEqual(w.intents().map(i => i.state), ['closed-refused', 'done']);
+  await assert.doesNotReject(covers(w, ['anchor']), 'a finished settlement leaves the other stage covered');
+
+  // The process goes on after a refused settlement whose row it could not close.
+  const live = await world(t);
+  await reserve(live);
+  live.ledgerRefusal = refusal('purchase_reservation_invalid_retention');
+  live.fault = (_, after) => { if (after.some(i => i.state === 'closed-refused')) throw Error('closure write failed'); };
+  await assert.rejects(settle(live, 'payment', () => executed(live, 'payment', dem)), withheld);
+  await assert.rejects(covers(live), withheld);
+});
+
+test("the lane's refusal and the open report name the same purchase, and its reserved amount stays", async t => {
+  const {w, untouched} = await killedWorld(t), before = w.bytes(), reserved = w.ledger.keyedAll();
+  untouched();
+  assert.equal(w.spent(), 78n * dem);
+  for (const now of [0, DAY]) {
+    w.now = now;
+    w.reopen();
+    await assert.rejects(covers(w), withheld);
+    await assert.rejects(run(w, owner => w.lane.rolloverIfDue(owner, {purchaseId: PURCHASE, moveId: 'next'})), withheld);
+    const {matched, unmatched} = await reconcile(w);
+    assert.deepEqual(unmatched, [{purchaseId: PURCHASE, stage: 'payment', reason: 'settlement intent absent from history'}]);
+    assert.deepEqual(matched.map(r => [r.purchaseId, r.stage]), STAGES.map(stage => [OTHER, stage]));
+    assert.deepEqual(w.ledger.keyedAll(), reserved);
+    assert.deepEqual(w.bytes(), before);
+  }
+});
+
+test('the lane refuses with no other check in front of it', async t => {
+  const {w, report} = await killedWorld(t), before = w.bytes(), {first, second, called} = askFresh(w);
+  // The same calls with the same inputs passed before the settlement was started.
+  assert.deepEqual([report.before.first, first, second], [passes, refusesAll, passes]);
+  assert.deepEqual(called.sort(), ['bindReservedWrite', 'checkBudget', 'coverage', 'egressAllowed', 'registerStep', 'rolloverIfDue']);
+  assert.deepEqual(w.bytes(), before);
+});
+
+test('a new try after a refused reservation must carry the same amounts', async t => {
+  const conflict = code('purchase_reservation_key_conflict'), full = code('purchase_budget_cap_exceeded');
+  const again = (w, changes) => run(w, owner => w.lane.reserveForPurchase(owner, {...order(PURCHASE), ...changes}));
+  const rows = w => w.saved().reservations.filter(r => r.purchaseId === PURCHASE).map(r => [r.stage, r.state]);
+  const refused = [['anchor', 'closed-refused'], ['payment', 'closed-refused']], anchorOpen = [['anchor', 'open'], ['payment', 'closed-refused']];
+  /** The check before the payment approval. The saved entry must have the same price. */
+  const {termsHash, payee} = fullEntry(PURCHASE), budget = (w, {priceOs = dem, storageReserveOs = 2n * dem} = {}) => run(w, owner =>
+    w.lane.checkBudget({price: {amountOs: String(priceOs)}, seller: {payee}}, String(ceiling), storageReserveOs, PURCHASE, {owner, termsHash}));
+  /** Refuses and leaves both files as they are, in this process and in a reopened one. */
+  async function refuses(w, attempt, expected, name) {
+    for (let i = 0; i < 2; i++) {
+      const before = w.bytes();
+      await assert.rejects(attempt(), expected, name);
+      assert.deepEqual(w.bytes(), before, name);
+      w.reopen();
+    }
+  }
+  /** Other spending takes the room after the whole purchase was found to fit, right before the ledger's own check in `method`. */
+  async function refuseOnce(w, method, isCut, taken = 70n) {
+    const {ledger} = w, real = ledger[method];
+    let other;
+    ledger[method] = (key, ...args) => {
+      if (isCut(key)) other ??= ledger.reserve({priceOs: taken * dem, networkFeeOs: 0n, storageFeeOs: 0n}, 'other');
+      return real.call(ledger, key, ...args);
+    };
+    await assert.rejects(again(w), full);
+    w.reopen();
+    // While the day is full the same try is refused before it saves another row.
+    await refuses(w, () => again(w), full);
+    w.ledger.release(other);
+  }
+  async function refusedAt(stage, times = 1) {
+    const w = await world(t, {cap: stage === 'anchor' ? 80n : 100n, limited: true});
+    for (let i = 0; i < times; i++) await refuseOnce(w, 'reserveKeyed', key => key === keyOf(PURCHASE, stage));
+    return w;
+  }
+  const payment = await refusedAt('payment'), both = await refusedAt('anchor'), twice = await refusedAt('anchor', 2), moved = await refusedAt('payment');
+  assert.deepEqual([payment, both, twice].map(rows), [anchorOpen, refused, [...refused, ...refused]]);
+  assert.deepEqual([payment, both, twice].map(w => w.ledger.keyedAll().map(r => r.stage)), [['anchor'], [], []]);
+  // A refused day move takes back its own row and leaves the refused reservation.
+  moved.now = DAY;
+  await refuseOnce(moved, 'rollover', () => true, 90n);
+  assert.deepEqual([rows(moved), moved.saved().moves], [[...anchorOpen, ['payment', 'closed-refused']], []]);
+
+  for (const by of [1n, -1n]) {
+    for (const [name, w] of Object.entries({payment, both, moved})) await refuses(w, () => again(w, {priceOs: dem + by}), conflict, `${name}: price by ${by}`);
+    await refuses(both, () => again(both, {storageReserveOs: 2n * dem + by}), conflict, `storage by ${by}`);
+    for (const [name, changes] of Object.entries({price: {priceOs: dem + by}, storage: {storageReserveOs: 2n * dem + by}})) {
+      await saveEntry(both, PURCHASE, {amountOs: String(changes.priceOs ?? dem)});
+      await refuses(both, () => budget(both, changes), conflict, `budget: ${name} by ${by}`);
+    }
+    // The fee is the installed one, so here the refused row has the other fee. Of two refused tries the older one counts too.
+    for (const [name, w, index, field] of [['payment fee', payment, 1, 'networkFeeOs'], ['anchor fee', both, 0, 'networkFeeOs'], ['both, payment fee', both, 1, 'networkFeeOs'],
+      ['older price', twice, 1, 'priceOs'], ['older storage', twice, 0, 'storageFeeOs']]) {
+      const vary = amount => edit(w, doc => { const {parts} = doc.reservations[index]; parts[field] = String(BigInt(parts[field]) + amount); });
+      await saveEntry(w);
+      await vary(by);
+      await refuses(w, () => again(w), conflict, `${name} by ${by}`);
+      if (w !== payment) await refuses(w, () => budget(w), conflict, `budget: ${name} by ${by}`);
+      await vary(-by);
+    }
+  }
+
+  // The same amounts pass as before: only the missing debits are made, once, and the refused rows stay.
+  await assert.rejects(budget(both), withheld);
+  for (const [w, prior] of [[payment, anchorOpen.slice(1)], [both, refused], [twice, [...refused, ...refused]], [moved, [['payment', 'closed-refused'], ['payment', 'closed-refused']]]]) {
+    const anchor = w === payment && w.ledger.keyed(keyOf(PURCHASE, 'anchor'));
+    for (let i = 0; i < 2; i++) await again(w);
+    assert.deepEqual(rows(w).filter(([, state]) => state === 'closed-refused'), prior);
+    assert.deepEqual(rows(w).filter(([, state]) => state === 'linked').sort(), STAGES.map(stage => [stage, 'linked']));
+    assert.equal(w.spent(w === moved ? '1970-01-02' : '1970-01-01'), 39n * dem);
+    if (anchor) assert.deepEqual(w.ledger.keyed(keyOf(PURCHASE, 'anchor')), anchor);
+    await saveEntry(w);
+    await budget(w);
+    await covers(w);
+  }
+  await run(both, owner => both.lane.reserveForPurchase(owner, {purchaseId: OTHER, priceOs: 3n * dem, storageReserveOs: dem}));
+
+  // Both debits are made and the save that links them fails: the open rows keep their coverage.
+  const unlinked = await world(t);
+  unlinked.fault = () => { if (unlinked.ledger.keyedAll().length === 2) throw Error('link write failed'); };
+  await assert.rejects(again(unlinked), /link write failed/);
+  unlinked.fault = null;
+  unlinked.reopen();
+  assert.deepEqual(rows(unlinked), STAGES.map(stage => [stage, 'open']));
+  await assert.doesNotReject(covers(unlinked), 'open rows with their debits stay covered');
+  await again(unlinked);
+  assert.deepEqual([rows(unlinked), unlinked.spent()], [STAGES.map(stage => [stage, 'linked']), 39n * dem]);
 });

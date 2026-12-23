@@ -9,12 +9,15 @@
  * move to a later day while open. Closing it keeps any actual spend charged.
  *
  * A day takes no new debit once a stage has moved off it or its total was removed.
- * A clock that steps back onto such a day gets a try-later refusal.
+ * A clock that steps back onto such a day gets a try-later refusal. A stage still charged to such a day can move off it.
+ *
+ * Every ledger that shares a state folder counts against one daily limit: the server's own and those of
+ * the purchase wallets listed there. Each debit compares their sum under the lock of that folder.
  */
-import { mkdirSync, readFileSync, renameSync, writeFileSync, existsSync, lstatSync, openSync, closeSync, fsyncSync, rmSync, unlinkSync } from 'node:fs';
+import { mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync, existsSync, lstatSync, openSync, closeSync, fsyncSync, rmSync, unlinkSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
-import { basename, dirname, isAbsolute, join } from 'node:path';
-import { osToDem } from './amount.js';
+import { basename, dirname, isAbsolute, join, normalize } from 'node:path';
+import { OS_PER_DEM, osToDem } from './amount.js';
 
 /** The parts of one reservation, in OS. Together they are the approved maximum. */
 export interface ReservationParts {
@@ -29,6 +32,9 @@ const UTC_DAY = /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/;
 // Leave room for the submit reminder within the server's 800 UTF-16 code units.
 const LOCK_MESSAGE_LIMIT = 700;
 const LIMIT_MAX_BYTES = 4096;
+const LIST_MAX_BYTES = 65_536;
+/** What one UTC day allows at most on testnet once a purchase wallet is involved. A configured limit can only lower it. */
+const DAILY_PURCHASES = 40, DAILY_OS = 4_000n * OS_PER_DEM;
 
 /** An open reservation as stored: its parts are decimal strings. */
 interface ReservationRecord {
@@ -68,6 +74,8 @@ interface LedgerFile<T = bigint> {
   prunedThrough?: string;
   reservations?: ReservationRecord[];
   keyedReservations?: StageRecord<T>[];
+  /** How many reservations without a key each day has seen. Closing one does not lower it. */
+  sends?: Record<string, number>;
 }
 
 const partsOf = (r: Parts<string>): ReservationParts => ({ priceOs: BigInt(r.priceOs), networkFeeOs: BigInt(r.networkFeeOs), storageFeeOs: BigInt(r.storageFeeOs) });
@@ -84,14 +92,15 @@ function isReservationRecord(r: unknown): r is ReservationRecord {
 }
 
 export class SpendCapError extends Error {
-  constructor(message: string, readonly code?: string, options?: ErrorOptions) {
+  /** `step` stands only on the refusal for a counted spend file that is there and cannot be used. */
+  constructor(message: string, readonly code?: string, options?: ErrorOptions, readonly step?: 'spend-ledger') {
     super(message, options);
     this.name = 'SpendCapError';
   }
 }
 
-function reconcile(message = 'spend ledger is corrupted; writes are blocked'): never {
-  throw new SpendCapError(message, 'purchase_budget_reconciliation_required');
+function reconcile(message = 'spend ledger is corrupted; writes are blocked', options?: ErrorOptions): never {
+  throw new SpendCapError(message, 'purchase_budget_reconciliation_required', options, 'spend-ledger');
 }
 
 function refuse(code = 'purchase_reservation_invalid'): never {
@@ -109,6 +118,36 @@ function overBudget(message: string, options?: ErrorOptions): never {
 
 /** Save a file's bytes, or a folder's entries, to disk. */
 function syncPath(path: string): void { const fd = openSync(path, 'r'); try { fsyncSync(fd); } finally { closeSync(fd); } }
+/** Save a file that is already in place, and its entry in the folder, once more. */
+const syncFile = (path: string): void => [path, dirname(path)].forEach(syncPath);
+
+/** Replace a private file whole and save it. A failed save removes only its own temporary file. */
+function saveFile(path: string, text: string): void {
+  const tmp = `${path}.${randomUUID()}.tmp`;
+  // A file that is not there yet may stand in a new folder, even when an earlier call made it and then failed.
+  if (!existsSync(path)) syncPath(dirname(dirname(path)));
+  const fd = openSync(tmp, 'wx', 0o600);
+  try {
+    try { writeFileSync(fd, text); fsyncSync(fd); } finally { closeSync(fd); }
+    renameSync(tmp, path);
+  } finally { rmSync(tmp, { force: true }); }
+  // A failure here leaves the new file in place: it may already be on disk.
+  syncPath(dirname(path));
+}
+
+/** The real path of a folder, or the path as given while nothing is there. */
+function realPath(dir: string): string {
+  try { return realpathSync(dir); } catch { return dir; }
+}
+
+/** Whether `dir` is written as the real path of a purchase wallet's budget folder, and is one if it is there. */
+function isBudgetDir(dir: unknown): dir is string {
+  if (typeof dir !== 'string' || !isAbsolute(dir) || normalize(dir) !== dir || !dir.endsWith('.purchase-budget')) return false;
+  try {
+    const entry = lstatSync(dir, { throwIfNoEntry: false });
+    return !entry || (entry.isDirectory() && realpathSync(dir) === dir);
+  } catch { return true; } // it cannot be looked up, and reading its ledger says so
+}
 
 /** The size of the regular file at `path`, or undefined if nothing is there. Anything else refuses. */
 function fileSize(path: string): number | undefined {
@@ -202,6 +241,21 @@ function closedThrough(f: LedgerFile): string {
   return last;
 }
 
+/** The purchases whose stages stand on `day` or moved onto or off it, closed ones included. */
+const purchasesOn = (f: LedgerFile, day: string): string[] => (f.keyedReservations ?? [])
+  .filter(r => r.day === day || r.moves.some(m => m.fromDay === day || m.toDay === day)).map(r => r.purchaseId);
+
+/** The day's count of reservations without a key, or undefined if an older version debited some without counting them. */
+function sendsOn(f: LedgerFile, day: string): number | undefined {
+  const keyedOs = (f.keyedReservations ?? []).reduce((sum, r) => r.day === day ? sum + totalOs(r.remaining) : sum, 0n);
+  return f.sends?.[day] ?? (BigInt(f.days[day] ?? '0') > keyedOs ? undefined : 0);
+}
+
+function validSends(sends: unknown): boolean {
+  return typeof sends === 'object' && sends !== null && !Array.isArray(sends) && Object.entries(sends).every(([day, count]) =>
+    UTC_DAY.test(day) && isIsoTime(`${day}T00:00:00.000Z`) && Number.isSafeInteger(count) && count > 0);
+}
+
 export class SpendLedger {
   private readonly path: string;
   private readonly onboarding?: SpendLedger;
@@ -213,8 +267,11 @@ export class SpendLedger {
     }
     this.path = join(stateDir, 'spend-ledger.json');
     this.limitPath = join(stateDir, 'limits.json');
+    this.listPath = join(stateDir, 'purchase-budgets.json');
   }
   private readonly limitPath: string;
+  /** The budget folders of the purchase wallets that share this state folder. */
+  private readonly listPath: string;
 
   /**
    * Effective daily cap: the configured cap, lowered by the human's own spending limit
@@ -230,8 +287,8 @@ export class SpendLedger {
   }
 
   userLimitOs(): bigint | null {
-    if (!existsSync(this.limitPath)) return null;
     try {
+      if (!lstatSync(this.limitPath, { throwIfNoEntry: false })) return null;
       const j = JSON.parse(readFileSync(this.limitPath, 'utf8')) as { dailyCapOs?: string };
       if (typeof j.dailyCapOs === 'string' && /^[0-9]+$/.test(j.dailyCapOs)) return BigInt(j.dailyCapOs);
     } catch {
@@ -240,12 +297,12 @@ export class SpendLedger {
     return 0n; // unreadable limit file: fail closed (no spending)
   }
 
+  /** Set the daily amount and keep a daily count that is there. Throws SpendCapError and leaves a damaged file as it is. */
   setUserLimit(os: bigint): void {
     if (os < 0n) throw new SpendCapError('limit must be >= 0');
+    const dailyPurchases = this.savedLimit()?.dailyPurchases;
     mkdirSync(dirname(this.limitPath), { recursive: true, mode: 0o700 });
-    const tmp = `${this.limitPath}.${process.pid}.tmp`;
-    writeFileSync(tmp, JSON.stringify({ version: 1, dailyCapOs: os.toString(), setAt: this.now().toISOString() }) + '\n', { mode: 0o600 });
-    renameSync(tmp, this.limitPath);
+    saveFile(this.limitPath, JSON.stringify({ version: 1, dailyCapOs: os.toString(), setAt: this.now().toISOString(), dailyPurchases }) + '\n');
   }
 
   private day(): string {
@@ -253,12 +310,14 @@ export class SpendLedger {
   }
 
   private read(): LedgerFile {
-    if (!existsSync(this.path)) return { version: 1, days: {} };
     let parsed: unknown;
     try {
+      const entry = lstatSync(this.path, { throwIfNoEntry: false });
+      if (!entry) return { version: 1, days: {} };
+      if (!entry.isFile()) throw new Error('not a regular file');
       parsed = JSON.parse(readFileSync(this.path, 'utf8'));
-    } catch {
-      reconcile(`spend ledger ${this.path} is unreadable; writes are blocked until it is fixed or removed by the human`);
+    } catch (cause) {
+      reconcile(`spend ledger ${this.path} is unreadable; writes are blocked until it is fixed or removed by the human`, { cause });
     }
     const f = parsed as LedgerFile<string>;
     if ((f?.version !== 1 && f?.version !== 2) || typeof f.days !== 'object' || f.days === null || Array.isArray(f.days)) {
@@ -268,6 +327,7 @@ export class SpendLedger {
       if (!isDecimal(v)) reconcile();
     }
     if (f.prunedThrough !== undefined && !UTC_DAY.test(f.prunedThrough)) reconcile();
+    if (f.sends !== undefined && !validSends(f.sends)) reconcile();
     if (f.keyedReservations !== undefined && !Array.isArray(f.keyedReservations)) reconcile();
     const ledger = { ...f, keyedReservations: f.keyedReservations?.map(r => readStage(r, f.days)) };
     this.checkReservations(ledger);
@@ -311,64 +371,121 @@ export class SpendLedger {
   }
 
   /**
-   * Throws SpendCapError if spending `os` would exceed the day's cap or the day is closed to new debits. A purchase
-   * wallet's `'purchase'` must also pass `checkPurchase`. The day is today, or the day the caller read for its whole step.
+   * Throws SpendCapError if spending `os` would exceed the day's limits or the day is closed to new debits.
+   * Reads only, without a lock, so it is a preview: each debit compares again. The day is today, or `stepDay`, the day
+   * the caller read for its whole step. For a purchase wallet the clock must not reach another day during the check.
+   * `purchaseId` names the purchase that spends: one that already counts on the day takes no second place, as in its debit.
    */
-  check(os: bigint, what: string, day = this.day()): void {
+  check(os: bigint, what: string, stepDay?: string, purchaseId?: string): void {
     if (os < 0n) throw new SpendCapError('negative spend');
-    this.checkDay(this.read(), day, os, what);
-    if (this.onboarding && what === 'purchase') this.checkPurchase(os, what, day);
+    const today = this.day();
+    this.checkCombined(stepDay ?? today, this.read(), os, what, purchaseId);
+    if (this.onboarding && this.day() !== today) overBudget('the UTC day changed during the budget check; check again');
   }
 
   /**
-   * Throws SpendCapError unless `os` more fits the day's strictest limit, counting this ledger and the other server's.
-   * The onboarding limit must exist and be well formed. Reads only: an absent ledger counts zero and is not created.
-   * A day closed in either ledger refuses: its total may no longer show all that was sent.
-   * Without `stepDay` the day is today. The clock must not reach another day during the check.
+   * The same check for a purchase wallet. The onboarding limit must exist and be well formed. An absent ledger counts
+   * zero and is not created. The daily count is compared only if something is added.
    */
-  checkPurchase(os: bigint, what: 'purchase', stepDay?: string): void {
-    const { onboarding } = this;
-    if (!onboarding || typeof os !== 'bigint' || os < 0n || what !== 'purchase') refuse();
-    const today = this.day(), day = stepDay ?? today;
-    const spent = this.spentOn(day) + onboarding.spentOn(day);
-    const limit = onboarding.requiredLimitOs(), cap = this.capOs;
-    if (this.day() !== today) overBudget('the UTC day changed during the budget check; check again');
-    this.checkCap(spent, os, what, limit < cap ? limit : cap);
+  checkPurchase(os: bigint, what: 'purchase', stepDay?: string, purchaseId?: string): void {
+    if (!this.onboarding || typeof os !== 'bigint' || os < 0n || what !== 'purchase') refuse();
+    this.check(os, what, stepDay, purchaseId);
   }
 
-  private spentOn(day: string): bigint {
-    if (fileSize(this.path) === undefined) return 0n;
-    const f = this.read();
-    if (day <= closedThrough(f)) retryLater(day);
-    return BigInt(f.days[day] ?? '0');
+  /**
+   * Throws SpendCapError unless the limits still cover the day an open reservation is charged to. Call it right before
+   * its signed bytes leave. Reads only, and an ID that is not open refuses.
+   */
+  stillWithinLimits(reservationId: string): void {
+    const f = this.read(), open = f.reservations?.find(r => r.id === reservationId);
+    if (!open) refuse('purchase_reservation_missing');
+    this.checkCombined(open.day, f, 0n, 'this write', undefined, true);
   }
 
-  /** The limit saved during onboarding. Unlike `userLimitOs`, a missing file refuses and each fault is named. */
-  private requiredLimitOs(): bigint {
+  /**
+   * Compare `day` with its limits over every ledger that shares the state folder, `own` as this ledger's snapshot.
+   * Alone, a server without a purchase wallet has only its own cap. `purchaseId` marks a purchase of this ledger:
+   * one that already counts on the day takes no second place. Nothing is written, and a debit calls this under the lock.
+   */
+  private checkCombined(day: string, own: LedgerFile, os: bigint, what: string, purchaseId?: string, counted = os > 0n): void {
+    const common = this.onboarding ?? this, self = realPath(dirname(this.path)), dirs = common.budgetDirs();
+    const peers = dirs.filter(dir => dir !== self).map(dir => new SpendLedger(dir, this.configCapOs, this.now));
+    const files = [own, ...(this.onboarding ? [this.onboarding, ...peers] : peers).map(ledger => ledger.read())];
+    // Only a new debit asks for an open day: the total of a closed one may no longer show all that was sent.
+    if (os > 0n && files.some(f => day <= closedThrough(f))) retryLater(day);
+    const spent = files.reduce((sum, f) => sum + BigInt(f.days[day] ?? '0'), 0n);
+    const limit = this.onboarding || dirs.length ? common.requiredLimit() : undefined;
+    const limited = limit !== undefined || purchaseId !== undefined;
+    this.checkCap(spent, os, what, [this.capOs, ...(limited ? [DAILY_OS] : []), ...(limit ? [limit.dailyCapOs] : [])].reduce((a, b) => a < b ? a : b));
+    if (!limited || !counted) return;
+    const ids = new Set(files.flatMap(f => purchasesOn(f, day))), sends = files.map(f => sendsOn(f, day));
+    // A ledger without a shared state folder counts the purchases it knows.
+    if (limit && sends.includes(undefined)) overBudget(`${what} is refused: how many purchases ${day} already holds is unknown, so no more are allowed until the next UTC day`);
+    const most = Math.min(DAILY_PURCHASES, limit?.dailyPurchases ?? DAILY_PURCHASES);
+    const count = sends.reduce<number>((sum, n) => sum + (n ?? 0), ids.size);
+    if (count + (os > 0n && !ids.has(purchaseId ?? '') ? 1 : 0) > most) {
+      overBudget(`${what} is refused: ${day} already counts ${count} purchases and the limit is ${most} a day`);
+    }
+  }
+
+  /** The budget folders of the purchase wallets that share this state folder. Only a list that is not there means none. */
+  private budgetDirs(): string[] {
+    let text: string;
+    try {
+      const entry = lstatSync(this.listPath, { throwIfNoEntry: false });
+      if (!entry) return [];
+      if (!entry.isFile() || entry.size > LIST_MAX_BYTES) return this.badList();
+      text = readFileSync(this.listPath, 'utf8');
+    } catch (cause) { return this.badList(cause); }
+    return this.parseList(text);
+  }
+
+  private parseList(text: string): string[] {
+    let list: { version?: unknown; directories?: unknown } | null = null;
+    try { list = JSON.parse(text); } catch (cause) { this.badList(cause); }
+    const dirs: unknown = list?.directories, state = realPath(dirname(this.path));
+    if (Buffer.byteLength(text) > LIST_MAX_BYTES || list?.version !== 1 || Object.keys(list).length !== 2 || !Array.isArray(dirs) ||
+        new Set(dirs).size !== dirs.length || !dirs.every(dir => isBudgetDir(dir) && dir !== state)) return this.badList();
+    return dirs;
+  }
+
+  /** Not the damaged spend file's refusal: this one carries no step. */
+  private badList(cause?: unknown): never {
+    throw new SpendCapError(`the list of purchase ledgers ${this.listPath} cannot be used; writes are blocked until a person has looked at it`,
+      'purchase_budget_reconciliation_required', { cause });
+  }
+
+  /** Put a purchase wallet's folder on the list before its first debit. The caller holds this folder's lock. */
+  private registerBudget(dir: string): void {
+    const dirs = this.budgetDirs();
+    // An entry that is there may be from a call that failed to save it.
+    if (dirs.includes(dir)) return syncFile(this.listPath);
+    const text = JSON.stringify({ version: 1, directories: [...dirs, dir] });
+    this.parseList(text);
+    saveFile(this.listPath, text);
+  }
+
+  /** The limits saved during onboarding. Unlike `userLimitOs`, a missing file refuses and each fault is named. */
+  private requiredLimit(): { dailyCapOs: bigint; dailyPurchases?: number } {
+    return this.savedLimit() ?? overBudget(`daily limit file ${this.limitPath} does not exist; purchases are blocked`);
+  }
+
+  private savedLimit(): { dailyCapOs: bigint; dailyPurchases?: number } | undefined {
     const path = this.limitPath, size = fileSize(path);
     const bad = (fault: string, options?: ErrorOptions): never => overBudget(`daily limit file ${path} ${fault}; purchases are blocked`, options);
-    if (size === undefined) return bad('does not exist');
+    if (size === undefined) return undefined;
     if (size > LIMIT_MAX_BYTES) return bad(`is larger than ${LIMIT_MAX_BYTES} bytes`);
     let text: string, limit: unknown;
     try { text = readFileSync(path, 'utf8'); } catch (cause) { return bad('cannot be read', { cause }); }
     try { limit = JSON.parse(text); } catch { return bad('is not valid JSON'); }
-    if (typeof limit !== 'object' || limit === null || Object.keys(limit).length !== 3 || !('version' in limit) || limit.version !== 1 ||
-        !('setAt' in limit) || !isIsoTime(limit.setAt) ||
-        !('dailyCapOs' in limit) || typeof limit.dailyCapOs !== 'string' || !/^(0|[1-9][0-9]*)$/.test(limit.dailyCapOs)) {
-      return bad('is not a version 1 limit');
-    }
-    return BigInt(limit.dailyCapOs);
+    if (typeof limit !== 'object' || limit === null) return bad('is not a version 1 limit');
+    const { version, setAt, dailyCapOs, dailyPurchases, ...rest } = limit as Record<string, unknown>;
+    if (version !== 1 || !isIsoTime(setAt) || typeof dailyCapOs !== 'string' || !/^(0|[1-9][0-9]*)$/.test(dailyCapOs) || Object.keys(rest).length ||
+        ('dailyPurchases' in limit && !(Number.isSafeInteger(dailyPurchases) && Number(dailyPurchases) >= 0))) return bad('is not a version 1 limit');
+    return { dailyCapOs: BigInt(dailyCapOs), dailyPurchases: dailyPurchases as number | undefined };
   }
 
-  /** Refuse a debit on a closed day or above the cap. Return what the day is charged so far. */
-  private checkDay(f: LedgerFile, day: string, os: bigint, what: string): bigint {
-    if (day <= closedThrough(f)) retryLater(day);
-    const spent = BigInt(f.days[day] ?? '0');
-    this.checkCap(spent, os, what);
-    return spent;
-  }
-
-  private checkCap(spent: bigint, os: bigint, what: string, cap = this.capOs): void {
+  private checkCap(spent: bigint, os: bigint, what: string, cap: bigint): void {
     if (spent + os > cap) {
       throw new SpendCapError(
         `${what} needs ${osToDem(os)} DEM but only ${osToDem(cap > spent ? cap - spent : 0n)} DEM of today's ${osToDem(cap)} DEM cap remains (DEMOS_DAILY_CAP_DEM)`,
@@ -381,10 +498,9 @@ export class SpendLedger {
    * Exclusive lock across processes sharing the state dir (O_EXCL lock file). A held lock is
    * never removed because of its age; one left behind by a crashed process is removed by the human.
    */
-  private withLock<T>(fn: () => T): T {
+  private withLock<T>(fn: () => T, until = Date.now() + 5_000): T {
     mkdirSync(dirname(this.path), { recursive: true, mode: 0o700 });
     const lock = `${this.path}.lock`;
-    const until = Date.now() + 5_000;
     let fd: number | null = null;
     while (fd === null) {
       try {
@@ -421,12 +537,21 @@ export class SpendLedger {
   }
 
   /**
-   * Check the cap and record the reservation atomically, under the cross-process lock
+   * Run a debit under the lock of the state folder and then this ledger's own, with one deadline for both.
+   * Every writer of that folder takes them in this order. A change that only lowers a total needs its own lock alone.
+   */
+  private withDebitLock<T>(fn: () => T): T {
+    const until = Date.now() + 5_000, own = () => this.withLock(fn, until);
+    return this.onboarding ? this.onboarding.withLock(own, until) : own();
+  }
+
+  /**
+   * Check the daily limits and record the reservation atomically, under the cross-process lock
    * (call immediately before broadcast). Returns the reservation's id for `release`.
-   * Throws SpendCapError when the cap is exceeded or the ledger is unreadable or inconsistent.
+   * Throws SpendCapError when a limit is exceeded or a counted ledger is unreadable or inconsistent.
    */
   reserve(parts: ReservationParts, what: string): string {
-    return this.withLock(() => this.reserveLocked(parts, what));
+    return this.withDebitLock(() => this.reserveLocked(parts, what));
   }
 
   /**
@@ -461,8 +586,16 @@ export class SpendLedger {
     return this.read().keyedReservations ?? [];
   }
 
-  private debit(f: LedgerFile, day: string, amount: bigint, what: string): void {
-    f.days[day] = (this.checkDay(f, day, amount, what) + amount).toString();
+  /** Add a debit to the snapshot. Every debit is compared here, with the day, the ledgers and the limits as they are now. */
+  private debit(f: LedgerFile, day: string, amount: bigint, what: string, purchaseId?: string): void {
+    this.checkCombined(day, f, amount, what, purchaseId);
+    this.onboarding?.registerBudget(realPath(dirname(this.path)));
+    f.days[day] = (BigInt(f.days[day] ?? '0') + amount).toString();
+  }
+
+  /** Save the ledger as it stands once more, before a journal calls a recorded change done. Throws if it cannot be saved. */
+  saveAgain(): void {
+    this.withLock(() => syncFile(this.path));
   }
 
   /**
@@ -479,7 +612,7 @@ export class SpendLedger {
    * With `stepDay`, the day the caller checked, the debit is charged to that day or nothing is written.
    */
   reserveKeyed(key: string, parts: ReservationParts, what: string, stepDay?: string): KeyedReservation {
-    return this.withLock(() => {
+    return this.withDebitLock(() => {
       const f = this.read();
       const { purchaseId, stage } = decodeKey(key);
       if (!validParts(parts, stage) || totalOs(parts) === 0n) refuse();
@@ -487,13 +620,13 @@ export class SpendLedger {
       const previous = records.find(r => r.key === key);
       if (previous) {
         if (!equalParts(previous.parts, parts)) refuse('purchase_reservation_key_conflict');
-        // The call that wrote this debit may have failed to save it.
-        [this.path, dirname(this.path)].forEach(syncPath);
+        // The call that wrote this debit may have failed to save it. The same holds for a repeated settlement or move below.
+        syncFile(this.path);
         return previous;
       }
       const day = stepDay ?? this.day();
       if (stepDay !== undefined) this.requireStepDay(f, day, { key, purchaseId });
-      this.debit(f, day, totalOs(parts), what);
+      this.debit(f, day, totalOs(parts), what, purchaseId);
       const record: KeyedReservation = {
         key, purchaseId, stage, day, parts: { ...parts }, remaining: { ...parts },
         revision: 0, released: false, settlements: [], moves: [],
@@ -516,7 +649,10 @@ export class SpendLedger {
       const { release = false } = options;
       if (typeof release !== 'boolean') refuse();
       const previous = r.settlements.find(s => s.id === settlementId);
-      if (previous && equalParts(previous.retained, retained) && previous.released === release) return r;
+      if (previous && equalParts(previous.retained, retained) && previous.released === release) {
+        syncFile(this.path);
+        return r;
+      }
       if (previous || r.moves.some(m => m.id === settlementId)) refuse('purchase_reservation_id_conflict');
       if (r.released) refuse('purchase_reservation_released');
       const prior = r.remaining;
@@ -538,14 +674,17 @@ export class SpendLedger {
    * With `stepDay`, the day the caller checked, the debit moves to that day or nothing is written. A clock behind it refuses.
    */
   rollover(key: string, moveId: string, stepDay?: string): KeyedReservation {
-    return this.withLock(() => {
+    return this.withDebitLock(() => {
       const f = this.read();
       const r = requiredStage(f, key);
       if (!nonempty(moveId)) refuse();
       if (r.released) refuse('purchase_reservation_released');
       if (r.settlements.some(s => s.id === moveId)) refuse('purchase_reservation_id_conflict');
       const toDay = stepDay ?? this.day(), fromDay = r.day;
-      if (r.moves.some(m => m.id === moveId) || toDay === fromDay) return r;
+      if (r.moves.some(m => m.id === moveId) || toDay === fromDay) {
+        syncFile(this.path);
+        return r;
+      }
       if (stepDay !== undefined) {
         const today = this.day();
         if (today < toDay) retryLater(today);
@@ -553,7 +692,7 @@ export class SpendLedger {
       }
       if (toDay < fromDay) refuse();
       const amountOs = totalOs(r.remaining);
-      this.debit(f, toDay, amountOs, 'rollover');
+      this.debit(f, toDay, amountOs, 'rollover', r.purchaseId);
       f.days[fromDay] = (BigInt(f.days[fromDay] ?? '0') - amountOs).toString();
       r.moves.push({ id: moveId, revision: ++r.revision, fromDay, toDay, amountOs });
       r.day = toDay;
@@ -564,7 +703,11 @@ export class SpendLedger {
 
   /** Return today's covered revision or throw SpendCapError without acquiring the writer lock. */
   egressSnapshot(key: string, stage: ReservationStage): { day: string; revision: number } {
-    const r = this.keyed(key);
+    return this.covered(this.read(), key, stage);
+  }
+
+  private covered(f: LedgerFile, key: string, stage: ReservationStage): { day: string; revision: number } {
+    const r = f.keyedReservations?.find(row => row.key === key);
     if (!r || r.stage !== stage) refuse();
     const today = this.day();
     if (r.day > today) retryLater(today);
@@ -573,11 +716,12 @@ export class SpendLedger {
     return { day: r.day, revision: r.revision };
   }
 
-  /** Reread coverage synchronously and throw SpendCapError if the step's snapshot is stale. */
+  /** Reread coverage synchronously and throw SpendCapError if the step's snapshot is stale or a limit no longer covers its day. */
   stillCovers(key: string, stage: ReservationStage, snapshot: { day: string; revision: number }): void {
-    const current = this.egressSnapshot(key, stage);
+    const f = this.read(), current = this.covered(f, key, stage);
     if (current.day !== snapshot.day) refuse('purchase_reservation_day_changed');
     if (current.revision !== snapshot.revision) refuse();
+    this.checkCombined(current.day, f, 0n, stage, decodeKey(key).purchaseId, true);
   }
 
   /**
@@ -598,32 +742,27 @@ export class SpendLedger {
       delete f.days[d];
       if (d > (f.prunedThrough ?? '')) f.prunedThrough = d;
     }
+    for (const d of Object.keys(f.sends ?? {})) if (f.days[d] === undefined) delete f.sends?.[d];
     if (closedThrough(f)) f.version = 2;
-    const tmp = `${this.path}.${process.pid}.tmp`;
-    // Without a ledger yet, its folder may be new too, even when an earlier call made it and then failed.
-    if (!existsSync(this.path)) syncPath(dirname(dirname(this.path)));
-    const fd = openSync(tmp, 'w', 0o600);
-    try {
-      try { writeFileSync(fd, JSON.stringify(f, (_, v: unknown) => typeof v === 'bigint' ? v.toString() : v, 2)); fsyncSync(fd); } finally { closeSync(fd); }
-      renameSync(tmp, this.path);
-    } finally { rmSync(tmp, { force: true }); }
-    // A failure here leaves the new debit charged: it may already be on disk.
-    syncPath(dirname(this.path));
+    saveFile(this.path, JSON.stringify(f, (_, v: unknown) => typeof v === 'bigint' ? v.toString() : v, 2));
   }
 
   private reserveLocked(parts: ReservationParts, what: string, repeat = false): string {
     if (PART_KEYS.some((k) => parts[k] < 0n)) throw new SpendCapError('negative spend');
     const f = this.read();
     const day = this.day();
+    const sent = sendsOn(f, day);
     this.debit(f, day, totalOs(parts), what);
     if (this.onboarding && what === 'purchase') {
-      // Also counts the other server's ledger and the onboarding limit. On a new day nothing is written and all is checked again, once.
+      // A purchase is charged to the day it was compared with. On a new day no debit is written and all is checked again, once.
       this.checkPurchase(totalOs(parts), what, day);
       if (this.day() !== day) {
         if (repeat) refuse('purchase_reservation_day_changed');
         return this.reserveLocked(parts, what, true);
       }
     }
+    // A day whose count is unknown stays unknown: starting at one would hide what an older version debited.
+    if (sent !== undefined) f.sends = { ...f.sends, [day]: sent + 1 };
     const id = randomUUID();
     f.reservations = [...(f.reservations ?? []), { id, day, priceOs: parts.priceOs.toString(), networkFeeOs: parts.networkFeeOs.toString(), storageFeeOs: parts.storageFeeOs.toString() }];
     this.write(f, day);

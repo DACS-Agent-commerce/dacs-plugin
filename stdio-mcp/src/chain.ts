@@ -118,10 +118,11 @@ export interface Wallet {
   /**
    * Sign locally, check the SIGNED bytes against the approved action (type, sender,
    * recipient, amount, hash-covered fee <= maxFeeOs) and only then transmit them to the
-   * RPC's confirm. Errors thrown after transmission are TransmittedError.
+   * RPC's confirm. Errors thrown after transmission are TransmittedError. `lastCheck` runs after
+   * these checks and directly before the bytes leave: if it throws, nothing is transmitted.
    */
-  preparePay(to: string, amountOs: bigint, maxFeeOs: bigint): Promise<PreparedTx>;
-  prepareAttest(kind: AttestKind, proof: string, maxFeeOs: bigint): Promise<PreparedTx>;
+  preparePay(to: string, amountOs: bigint, maxFeeOs: bigint, lastCheck?: () => void): Promise<PreparedTx>;
+  prepareAttest(kind: AttestKind, proof: string, maxFeeOs: bigint, lastCheck?: () => void): Promise<PreparedTx>;
   proofPayload(context: 'github' | 'twitter' | 'discord' | 'domain', subject: string): Promise<string>;
   /** ed25519 signature over the UTF-8 bytes of `message` (64 bytes). Used for DACS artifacts only. */
   signUtf8(message: string): Promise<Uint8Array>;
@@ -532,10 +533,11 @@ class DemosWallet implements Wallet {
   }
 
   /** Run an SDK operation under a preflight; classify failures as before/after transmission. */
-  private async guarded(expected: { type: string; to: string; amountOs: bigint; maxFeeOs: bigint }, op: () => Promise<any>): Promise<PreparedTx> {
+  private async guarded(expected: { type: string; to: string; amountOs: bigint; maxFeeOs: bigint }, op: () => Promise<any>, lastCheck?: () => void): Promise<PreparedTx> {
     // one operation at a time per wallet: preflight/transmission state is a single slot
     if (this.preflight !== null) throw new Error('another wallet operation is in progress; try again');
-    this.preflight = this.makePreflight(expected);
+    const signedBytes = this.makePreflight(expected);
+    this.preflight = (tx) => { signedBytes(tx); lastCheck?.(); };
     this.transmittedHash = null;
     let r: any;
     try {
@@ -599,15 +601,15 @@ class DemosWallet implements Wallet {
     };
   }
 
-  async preparePay(to: string, amountOs: bigint, maxFeeOs: bigint): Promise<PreparedTx> {
+  async preparePay(to: string, amountOs: bigint, maxFeeOs: bigint, lastCheck?: () => void): Promise<PreparedTx> {
     return this.guarded({ type: 'native', to: to.toLowerCase(), amountOs, maxFeeOs }, () =>
-      (this.d as any).run.pay(to, amountOs, { confirm: 'manual', maxFee: null }),
+      (this.d as any).run.pay(to, amountOs, { confirm: 'manual', maxFee: null }), lastCheck,
     );
   }
 
-  async prepareAttest(kind: AttestKind, proof: string, maxFeeOs: bigint): Promise<PreparedTx> {
+  async prepareAttest(kind: AttestKind, proof: string, maxFeeOs: bigint, lastCheck?: () => void): Promise<PreparedTx> {
     return this.guarded({ type: 'identity', to: this.address, amountOs: 0n, maxFeeOs }, () =>
-      (this.d as any).run.attest[kind](proof, undefined, { confirm: 'manual', maxFee: null }),
+      (this.d as any).run.attest[kind](proof, undefined, { confirm: 'manual', maxFee: null }), lastCheck,
     );
   }
 

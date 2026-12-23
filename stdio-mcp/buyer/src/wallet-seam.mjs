@@ -104,7 +104,7 @@ export async function createKeystoreWalletActions({stateDir, config, admitTestne
     ledger=new SpendLedger(`${keyPath}.purchase-budget`,config.dailyCapOs,now,stateDir);
     guards=createGuards({stateDir,keystorePath:keyPath});
     if(settlementEvidence) evidence=readEvidence(settlementEvidence,{journal,ledger});
-    lane=createReservationLane({ledger, journal, clock:now, ...(readUnsentStart && {readUnsentStart}),
+    lane=createReservationLane({ledger, journal, clock:now, stopCheck:guards.stopCheck, ...(readUnsentStart && {readUnsentStart}),
       ...(evidence && {isVerifiedEvidence:evidence.isVerifiedEvidence, currentHistorySeq:evidence.currentHistorySeq})});
     // Removing the marker or copying a key is an operator reconciliation action.
     writeMarker(keyPath);
@@ -135,7 +135,7 @@ export async function createKeystoreWalletActions({stateDir, config, admitTestne
         throw refusal('purchase_budget_reconciliation_required');
       const stages=Object.entries(reservationParts(priceOs,anchorCeilingOs));
       const missing=stages.filter(([stage])=>!recorded.has(stage)).flatMap(([,parts])=>Object.values(parts));
-      ledger.checkPurchase(missing.reduce((sum,amount)=>sum+amount,0n),'purchase');
+      ledger.checkPurchase(missing.reduce((sum,amount)=>sum+amount,0n),'purchase',undefined,purchaseId);
       await lane.reserveForPurchase(owner,{purchaseId,priceOs,storageReserveOs:anchorCeilingOs});
       for (const [stage] of stages) lane.coverage({purchaseId,stage});
     });
