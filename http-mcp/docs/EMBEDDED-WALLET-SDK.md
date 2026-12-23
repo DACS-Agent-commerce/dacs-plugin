@@ -291,19 +291,25 @@ the `x-dacs-relay-access` header. The portal's approve and handoff answers
 include one, as `relayAccess: {capability, expiresAt}`, whenever they hand the
 wallet a payment payload. The capability hash stays on the server. The paid
 purchase path is held (see [SWITCHES.md](SWITCHES.md)), so no payment payload is
-handed over now. A live handoff
-and bound buyer session allow network information, network parameters, the last
-block number and the linked wallet's nonce.
+handed over now. A live handoff and bound buyer session allow network
+information, network parameters, the last block number and the linked wallet's nonce.
 
 A buyer session is an account and one of its wallets linked by the wallet-link
 challenge, bound on its first purchase action. While the paid purchase path is
 held no session is bound, so only readback can answer.
 
-After expiry or restart, readback still requires the linked wallet, a matching
-signed CREATE stage for this purchase and a retained journal entry. It never
-resends. Release, bind, signature, `broadcast` claims and execute return 403
-`relay_access_denied`. The relay forwards no signed bytes.
-Client refusals such as `profile_not_admitted` return 409. The body limit is
+After expiry or restart, readback requires the linked wallet and a retained
+journal entry. A CREATE hash must match a signed stage for this purchase.
+A payment hash must match its retained signed confirmation. Readback never
+resends. Release returns 403 `relay_access_denied`. So do bind, signature, the
+`broadcast` claim and execute, unless the app built signed admission over the
+registered keyless relay and the purchase path is open. Then each is admitted
+once at its turn in the purchase's queue, against the capability's grant and a
+fresh RPC authentication from the linked wallet. The claim names the exact
+confirmed hash and is accepted once. A repeated or other-hash claim returns
+403 and logs only its phase and cause. After a restart, unfinished purchases
+allow readback only. Client refusals
+such as `profile_not_admitted` return 409. The body limit is
 64 KiB (413). An unknown outcome returns 500 and is never retried.
 
 The portal and the Agreement CREATE claim and pass routes mint and revoke relay

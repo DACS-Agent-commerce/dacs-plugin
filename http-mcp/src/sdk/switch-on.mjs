@@ -20,7 +20,8 @@
 // Both purchase factories take the same synchronous KILL stop, the installed
 // client's paid-write fee ceiling and the fee-capable chain reader. The server
 // holds no buyer key. Each passive relay call gets a keyless view over the
-// process connection and the app's journal. The signed facade stays separate.
+// process connection and the app's journal. Signed relay calls go to the one
+// signed facade, through the signed relay admission over the same database.
 // The purchase bridge selector has no wallet context and builds no bridge. The
 // passive purchase reader is not composed here.
 import { TP1_APPROVED_IDENTITY_RECORD, bindTp1Profile } from '@kynesyslabs/dacs/wire';
@@ -32,6 +33,7 @@ import { purchaseStore } from '../store/database.mjs';
 import { claimForAddress } from '../wallet/demos-signature.mjs';
 import { PURPOSES } from '../wallet/challenges.mjs';
 import { createRelayAccess, handoffExpiry, RelayAccessError } from '../wallet/relay-access.mjs';
+import { createSignedLaneReader, createSignedRelayAdmission } from '../wallet/signed-relay-admission.mjs';
 import { createAgreementCreateDelivery } from '../portal/agreement-create-delivery.mjs';
 import { bindingDigestOf, createRecoveryReaders, createRecoveryRows, validRecoveryId } from './purchase-recovery.mjs';
 import { createStartIntents } from '../portal/start-intent.mjs';
@@ -267,8 +269,9 @@ function buyerResolver({ ops, accounts, now }) {
  * get_listing; `purchases`, frozen with the client service's member names;
  * `startupRefusal(operationId, token)`, the startup failure's error for a
  * purchase its token authenticates, else null; the one `starts`, `delivery` and
- * `relayAccess`; `createSwitchOnEvidencePorts`, `createNativeTransportFor` and
- * `createTp1Relay`; and `close`, which closes relay views before the connection. `preparedOwner` is a prepareSwitchOnOwner handle and
+ * `relayAccess`; `createSwitchOnEvidencePorts`, `createNativeTransportFor`,
+ * `createTp1Relay` and `createSignedAdmission({ tp1Relay })` (the signed relay
+ * admission over that relay, or null); and `close`, which closes relay views before the connection. `preparedOwner` is a prepareSwitchOnOwner handle and
  * `recorderNamespace` the evidence recorder's subpath namespace, or null;
  * `listingVerifierFactory` replaces the client's createListingVerifier.
  * `preflight` is preflightSwitchOn's result; `stopped` the synchronous KILL
@@ -399,9 +402,12 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
   }
   const purchases = Object.freeze(facade);
   const starts = createStartIntents({ purchases, accounts, chain, now, reservedStartId: id => rows.get(id)?.start_id ?? null });
-  const delivery = createAgreementCreateDelivery({ db, starts, now, gates: {
+  const relayAccess = createRelayAccess({ db, now });
+  const recoveryHeld = id => held.has(id);
+  const signedLane = createSignedLaneReader({ db });
+  const delivery = createAgreementCreateDelivery({ db, starts, now, signedLane, gates: {
     purchasesOn: () => true, stopped, bindingCause: () => startupResult.failureCode, pathHeld: purchasePathHeld,
-    recoveryHeld: id => held.has(id), followStart: rows.followStart,
+    recoveryHeld, followStart: rows.followStart,
     deliveryIdFor(id) {
       const row = rows.get(id);
       if (!row) throw new OperationError('recovery_row_missing', 'delivery requires a purchase reservation');
@@ -436,6 +442,21 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
       signedTransport = relay.nativeTransport;
       return Object.freeze({ nativeTransport: signedTransport, currentBinding });
     } catch { return null; }
+  }
+
+  // Admission for the signed phases over `tp1Relay`'s registered transport and binding verdict. A missing or malformed
+  // relay, or an admission that refuses its inputs, gives null (logged by its code), so the signed phases stay refused.
+  function createSignedAdmission({ tp1Relay }) {
+    try {
+      if (tp1Relay === null || typeof tp1Relay !== 'object' || !Object.isFrozen(tp1Relay) || typeof tp1Relay.nativeTransport !== 'object'
+        || tp1Relay.nativeTransport === null || typeof tp1Relay.currentBinding !== 'function') throw new TypeError('signed_relay_input_invalid');
+      return createSignedRelayAdmission({ db, relayAccess, accounts, delivery, signedLane, recoveryHeld, registeredNativeTransport: tp1Relay.nativeTransport,
+        currentBinding: tp1Relay.currentBinding, stopped, clientNamespace: purchaseClientNamespace, feeCeilingOs, now });
+    } catch (error) {
+      if (!(error instanceof TypeError)) throw error;
+      logger.warn('signed_relay_admission_unavailable', { code: error.message });
+      return null;
+    }
   }
 
   // Include pending constructors in shutdown. The request and shutdown share one close promise.
@@ -480,8 +501,9 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
           if (info?.result === 200 && Number.isSafeInteger(id) && id >= 0) chainId = id;
         } catch { /* The SDK also holds this read when purchase admission is held. */ }
         check();
+        // Anything but true refuses, a rejection included.
         request.verify = async () => {
-          if (await delivery.hasReadbackHash({ operationId, wallet, hash, chainId }) !== true) throw new RelayAccessError();
+          if (await delivery.hasReadbackHash({ operationId, wallet, hash, chainId }).catch(() => false) !== true) throw new RelayAccessError();
           check();
         };
         await request.verify();
@@ -500,7 +522,7 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
   let ports = null;
   return Object.freeze({
     reserveEffectIds, installRecoveryGate, currentBindingDigest, ...createRecoveryReaders({ db, accounts }),
-    startupResult, owner, listings, purchases, starts, delivery, relayAccess: createRelayAccess({ db, now }),
+    startupResult, owner, listings, purchases, starts, delivery, relayAccess,
     bindingState: startupResult.ok ? { state: 'bound', recordId: TP1_APPROVED_IDENTITY_RECORD.recordId } : { state: 'refused', code: startupResult.failureCode },
     verifier: atStartup?.verifier ?? Object.freeze({ verify: async () => { throw refused(); } }),
     startupRefusal: (operationId, token) => (!startupResult.ok && ops.getByHandoff(operationId, token) ? refused() : null),
@@ -517,6 +539,6 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
         recorder: recorderFactory && journal ? recorderFactory({ admission: atStartup?.admission ?? passiveOnlyAdmission(), journal }) : null });
       return ports;
     },
-    createNativeTransportFor, createTp1Relay, close,
+    createNativeTransportFor, createTp1Relay, createSignedAdmission, close,
   });
 }
