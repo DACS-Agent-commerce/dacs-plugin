@@ -166,6 +166,7 @@ test('a wrong, missing or unknown field in a buy request is refused by name with
   assert.deepEqual([properties, additionalProperties, required], [{ ...listing.properties, new_purchase: { type: 'boolean' } }, true, undefined]);
   assert.deepEqual([rest, listing.additionalProperties], [{ type: listing.type, $schema: listing.$schema }, false]);
   assert.deepEqual(Object.values(properties).map(({ type }) => type), ['string', 'integer', 'string', 'boolean']);
+  assert.match(tools.find(({ name }) => name === 'dacs_buy').description, /returns the first purchase of that Listing\. Set new_purchase to true only to buy the same Listing again on purpose; left out, it is false\.$/);
 });
 
 test('a repeat through the registered buy returns the first purchase, and a full record or a refused text answers in plain words', async t => {
