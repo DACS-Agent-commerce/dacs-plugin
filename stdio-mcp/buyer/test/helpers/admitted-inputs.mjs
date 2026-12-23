@@ -51,7 +51,8 @@ function nativeJournal(counts) {
 
 /**
  * The options of `buildPurchaseService` besides the store's own handles, as `{options, listing, chainState, counts, close()}`. `counts` is
- * the caller's own object from `zeroCounts()`. `faults` changes exactly one named fact each. `chainState` can be changed later.
+ * the caller's own object from `zeroCounts()`. `faults` changes exactly one named fact each. `chainState` can be changed later: what the
+ * chain answers, and `isAccessClosed`, with which the client refuses every call for this wallet.
  */
 export async function createAdmittedPurchaseInputs({ clock, listingId, version, seller, counts, faults = {}, listingText = {}, purchaseLimits }) {
   for (const [name, value] of Object.entries(faults)) assert.ok(FAULTS[name]?.includes(value), `unknown fixture fault ${name}`);
@@ -81,7 +82,7 @@ export async function createAdmittedPurchaseInputs({ clock, listingId, version, 
     const double = createListingVerifierDouble({ listing, payee: '0x' + seller.split(':').at(-1), coordinateCheck: faults.coordinateCheck });
     const verifier = { async verify(request) { counts.verifier++; return double.verify(request); } };
 
-    const chainState = { balance: 10n ** 20n, fee: 1n, nonce: 7, identity: record.chainIdentity };
+    const chainState = { balance: 10n ** 20n, fee: 1n, nonce: 7, identity: record.chainIdentity, isAccessClosed: false };
     if (faults.balance) chainState.balance = 0n;
     if (faults.nonce) chainState.nonce = 0.5;
     if (faults.identity) chainState.identity = 'f'.repeat(64);
@@ -112,7 +113,7 @@ export async function createAdmittedPurchaseInputs({ clock, listingId, version, 
     };
     const buyerAccess = { assertWallet(address) {
       counts.buyerAccess++;
-      if (address !== WALLET) throw new OperationError('buyer_access_closed', 'another wallet');
+      if (address !== WALLET || chainState.isAccessClosed) throw new OperationError('buyer_access_closed', 'this wallet has no access now');
     } };
     const options = {
       admission: { binding, currentLocal: () => ({ ...local }) }, wallet: WALLET, origin, stopped, chain, verifier,

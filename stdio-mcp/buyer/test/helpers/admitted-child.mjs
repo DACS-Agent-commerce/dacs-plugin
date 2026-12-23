@@ -3,6 +3,8 @@
 import { once } from 'node:events';
 import { openAdmittedService, requirePlainData } from './admitted-service.mjs';
 
+// The approval page keeps no process alive, as in the server. The open connection to the parent does, until the answer is sent.
+process.channel.ref();
 const asked = once(process, 'message');
 process.send({ type: 'started' });
 const [{ scenario, job }] = await asked;

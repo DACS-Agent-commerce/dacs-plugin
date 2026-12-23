@@ -63,8 +63,8 @@ export async function openAdmittedService(job) {
   try {
     const found = await openFixtureStore(job, clock, store => { opened = store; return store; }), { journal } = found;
     storeProof = found.storeProof;
-    const { listingId, version, seller, fixtureFaults: faults, listingText, purchaseLimits } = job, { db, store, coordinates, savedPurchases } = opened;
-    inputs = await createAdmittedPurchaseInputs({ clock, listingId, version, seller, counts, faults, listingText, purchaseLimits });
+    const { listingId, version, seller, fixtureFaults, listingText, purchaseLimits } = job, { db, store, coordinates, savedPurchases } = opened;
+    inputs = await createAdmittedPurchaseInputs({ clock, listingId, version, seller, counts, faults: fixtureFaults, listingText, purchaseLimits });
     const built = buildPurchaseService({ db, store, coordinates, ...inputs.options });
     const ops = createPurchaseOperations({ db, store, handoffSecret: 'test handle '.repeat(6), handoffTtlMs: PURCHASE_HANDOFF_TTL_MS, now: () => clock.now() });
     const fixture = { listing: inputs.listing, options: inputs.options, chainState: inputs.chainState, counts, storeProof, journal, clock, savedPurchases };

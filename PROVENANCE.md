@@ -52,7 +52,7 @@ Two small pieces are adapted from other sources.
   - docs and configuration: `http-mcp/README.md` (its "Provenance" section), `http-mcp/docs/CHATGPT-DEVELOPER-MODE.md`, `DEPLOYMENT-CHECKLIST.md`, `OFFLINE-TESTER.md`, `OVERNIGHT-CORE.md`, `OVERNIGHT-UI.md` and `TESTER-DASHBOARD.md` (all under `http-mcp/docs/`), and `http-mcp/.env.example` (the directory origin setting).
 - The `validateListingArtifact` wiring is adapted from an earlier demo, which was our own code.
 
-Files: 990 (verbatim 391, edited 243, changed here 104, added 252).
+Files: 993 (verbatim 391, edited 243, changed here 104, added 255).
 
 | Path | Blob | Disposition |
 | --- | --- | --- |
@@ -838,6 +838,7 @@ Files: 990 (verbatim 391, edited 243, changed here 104, added 252).
 | `stdio-mcp/buyer/test/buyer/approval-archive.test.mjs` | `95f6cec1226328ee3a2e6291d4e1bc7f3e4fa5d7` | added: tests of the approval archive on real files, with a kill at every file step |
 | `stdio-mcp/buyer/test/buyer/approval-records.test.mjs` | `9d0aa9233f3cc419664a1c7c848546ef7817d8ed` | added: tests of the buyer approval records, and of one save that marks an approved write and its purchase entry as issued; then changed here: check the live view with purchase entries; then changed here: version 3 and the SDK's purchase ID |
 | `stdio-mcp/buyer/test/buyer/approval-terminal.test.mjs` | `5b47e839218ac513d7b6c89ee3a3b55dd36ab278` | added: detached terminal and injected file operations exercise lease failures and closure. Check order, disconnects, stopped writes and the fee cap through the buyer; then changed here: load the real Listing reader; then changed here: exercise the budget with a positive storage reserve; then changed here: run in keystore mode over recorded wallet actions; then changed here: `dacs_buy` names the daily limit without amounts; then changed here: pass a projection to the server |
+| `stdio-mcp/buyer/test/buyer/approval.test.mjs` | `1e5a0eecf8266a2820ff255ab17d9674826251f3` | added: the first approval: its link, deadline, stop check, whole text to sign and daily limit |
 | `stdio-mcp/buyer/test/buyer/budget.test.mjs` | `f0664603cbfcdfb8c9a81596cd4a2fb45c07c637` | added: tests of the stage debits and the fee ceiling; then changed here: reservation, rollover, binding and recovery cases; then changed here: released stages are reported only when nothing is held; then changed here: import the staged built files; then changed here: require an over-limit move to leave both files unchanged |
 | `stdio-mcp/buyer/test/buyer/chain-reader.test.mjs` | `500a4eec008101417cb3e1e6c3abbf9e60f9a236` | added: check the chain reader's requests, limits, refusals and cleanup |
 | `stdio-mcp/buyer/test/buyer/delegation-fixture.mjs` | `c6b8ecc1901e10725f72137012718bcc55c09677` | added: a synthetic session delegation for the approval record tests |
@@ -907,10 +908,12 @@ Files: 990 (verbatim 391, edited 243, changed here 104, added 252).
 | `stdio-mcp/buyer/test/fixtures/fee-ceiling-client.mjs` | `25d0e3e482872fa6447b719e7514477afbad8217` | added: the fee ceiling value for the isolated fee test; then changed here: forward the other client exports |
 | `stdio-mcp/buyer/test/floor/runtime-floor.test.mjs` | `49f881ecf89252d9e76cad6fc2acadfbf95bb886` | added: check the runtime versions, the running Node 20.19 and the packed buyer's Node range |
 | `stdio-mcp/buyer/test/helpers/activation-hook.mjs` | `7ed315234535cdd13e44731595997efd3242ebd8` | added: selects an activation fixture in a test process only |
-| `stdio-mcp/buyer/test/helpers/admitted-child.mjs` | `f0a25d88aa04e6bb6a942cc82b6b1da165cfcdac` | added: the child process of a purchase scenario |
-| `stdio-mcp/buyer/test/helpers/admitted-inputs.mjs` | `d8e510d23b0fee489f2c5c4f8e54f3150991a5f2` | added: every input of the client's purchase service without a network, a key or a seller, each effect counted |
+| `stdio-mcp/buyer/test/helpers/admitted-child.mjs` | `506cbd77d0f8a8469b2e70ca56b480ecc8c7d4cd` | added: the child process of a purchase scenario |
+| `stdio-mcp/buyer/test/helpers/admitted-inputs.mjs` | `38310aae40f878e5b9051b22044ac55aaf545404` | added: every input of the client's purchase service without a network, a key or a seller, each effect counted |
 | `stdio-mcp/buyer/test/helpers/admitted-scenario.mjs` | `fcb2ca850ae8d6e4cea64ef89991f090c1925301` | added: what the children of the test-service tests do |
-| `stdio-mcp/buyer/test/helpers/admitted-service.mjs` | `54e7d84e945cfa551a38a533c106297d51d1fa5c` | added: the real purchase store, journal and service of one test wallet, opened and closed for a child process |
+| `stdio-mcp/buyer/test/helpers/admitted-service.mjs` | `3a8ece52a3790d4c0e1365652972969552347b40` | added: the real purchase store, journal and service of one test wallet, opened and closed for a child process |
+| `stdio-mcp/buyer/test/helpers/approval-scenario.mjs` | `aa5c4c8eb37afc9ea2ee706a32bf749458945844` | added: what the children of the approval tests do |
+| `stdio-mcp/buyer/test/helpers/buyer-world.mjs` | `37d742bd18d61622be48c87c85569d97a3001b6f` | added: the purchase flow over the real store, journal, client, page and limits of a test child, with a person who answers |
 | `stdio-mcp/buyer/test/helpers/client-hold-hook.mjs` | `6fe05052fe2192a042c7b45834df01fe42a25d8b` | added: opens the installed client's known purchase switch in a test process only |
 | `stdio-mcp/buyer/test/helpers/fee-ceiling-hook.mjs` | `fd3df430acb7027d912716c5525cca9b266f7d79` | added: supplies the fee ceiling fixture in a test process only; then changed here: allow the fixture to import the client |
 | `stdio-mcp/buyer/test/helpers/fee-only-child.mjs` | `cf3b329a15625272c1e95ed48f50597453de6f4c` | added: prepares one purchase in the installed client and reports whether the fee check passed; then changed here: the purchase carries native Agreement terms; then changed here: the payment fixture keeps the signed CREATE charge |
