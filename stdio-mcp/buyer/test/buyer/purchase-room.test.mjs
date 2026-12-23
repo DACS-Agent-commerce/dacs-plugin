@@ -31,7 +31,7 @@ function freeForResult(w, id, bound) {
 const messageOf = (id, payment, start = false) => `The purchase history is full. The payment of purchase ${id} ${payment}. ` +
   (start ? 'Finish or close other purchases, then start again.' : payment === NOT_SENT ? 'Close this purchase and start a new one.' :
     "Resume this purchase to finish it: that moves finished purchases to the archive and reads this payment's result back. It never signs or sends again.");
-const NOT_SENT = 'was not sent', SENT = 'was sent', UNKNOWN = 'may have been sent, and its result is not known yet';
+const NOT_SENT = 'was not sent', UNKNOWN = 'may have been sent, and its result is not known yet';
 
 /**
  * Take a purchase through every signature of Start and Pay, claim both of its writes and send the payment. Returns the payment's run.
