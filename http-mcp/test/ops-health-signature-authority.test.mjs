@@ -61,10 +61,12 @@ test('a record signed for another chain id is invalid on an active-fork chain', 
   assert.throws(() => health(s, ACTIVE), /could not read valid state/);
 });
 
+const osDenomination = { activated: false };
+
 test('an unreadable node answer reports signature authority unavailable, not corruption', (t) => {
   const s = withTransfer(t, ACTIVE);
-  for (const answer of [undefined, null, 'down', [], { forks: true }, { chainId: 7, forks: { signatureDomain: { activated: 'true' } } },
-    { forks: { signatureDomain: { activated: true } } }, { chainId: -1, forks: { signatureDomain: { activated: true } } }, { chainId: 1.5, forks: { signatureDomain: { activated: true } } }]) {
+  for (const answer of [undefined, null, 'down', [], { forks: true }, { chainId: 7, forks: { osDenomination, signatureDomain: { activated: 'true' } } },
+    { forks: { osDenomination, signatureDomain: { activated: true } } }, { chainId: -1, forks: { osDenomination, signatureDomain: { activated: true } } }, { chainId: 1.5, forks: { osDenomination, signatureDomain: { activated: true } } }]) {
     const report = health(s, answer);
     assert.equal(report.signatureAuthorityUnavailable.length, 2, JSON.stringify(answer));
     assert.deepEqual(report.signatureAuthorityUnavailable.map((r) => r.source), ['node2-transport.sqlite', 'node2-transport.sqlite']);
@@ -121,8 +123,8 @@ test('verifyDemosTransactionSignature: the form follows the answer, and an answe
   assert.equal(check(ACTIVE, wallet.signHex('x')), 'invalid');
   assert.equal(check(ACTIVE, 'not a signature'), 'invalid');
   assert.equal(verifyDemosTransactionSignature({ networkInfo: ACTIVE, hash: 'ABC', signature: sign(ACTIVE), publicKey: wallet.address }), 'invalid');
-  for (const answer of [undefined, null, { forks: [] }, 'x', { forks: { signatureDomain: { activated: 'false' } } }, { chainId: 7, forks: { signatureDomain: {} } }, { forks: { signatureDomain: { activated: true } } },
-    { chainId: '7', forks: { signatureDomain: { activated: true } } }, { chainId: -1, forks: { signatureDomain: { activated: true } } }, { chainId: 2 ** 53, forks: { signatureDomain: { activated: true } } }]) {
+  for (const answer of [undefined, null, { forks: [] }, 'x', { forks: { osDenomination, signatureDomain: { activated: 'false' } } }, { chainId: 7, forks: { osDenomination, signatureDomain: {} } }, { forks: { osDenomination, signatureDomain: { activated: true } } },
+    { chainId: '7', forks: { osDenomination, signatureDomain: { activated: true } } }, { chainId: -1, forks: { osDenomination, signatureDomain: { activated: true } } }, { chainId: 2 ** 53, forks: { osDenomination, signatureDomain: { activated: true } } }]) {
     assert.equal(check(answer, sign(INACTIVE)), 'unavailable', JSON.stringify(answer));
     assert.equal(check(answer, sign(ACTIVE)), 'unavailable', JSON.stringify(answer));
   }
@@ -136,7 +138,7 @@ test('command line: the configured node\'s answer decides; unavailable authority
   assert.equal(JSON.parse(ok.stdout).healthy, true);
   assert.equal((await exitWith(bare, ACTIVE)).status, 3, 'a bare-hash record on an active-fork chain is a form mismatch, not corrupt');
   assert.equal((await exitWith(bare, INACTIVE)).status, 0);
-  for (const answer of ['none', 'down', { forks: true }, { forks: { signatureDomain: { activated: 'yes' } } }, { forks: { signatureDomain: { activated: true } } }]) {
+  for (const answer of ['none', 'down', { forks: true }, { forks: { osDenomination, signatureDomain: { activated: 'yes' } } }, { forks: { osDenomination, signatureDomain: { activated: true } } }]) {
     const out = await exitWith(domain, answer);
     assert.equal(out.status, 3, `${JSON.stringify(answer)}: ${out.stderr}`);
     const report = JSON.parse(out.stdout);
@@ -260,7 +262,7 @@ transactionDomainCases('transaction verifier', async () => {
 });
 
 test('health: a missing member selects only the bare hash in a fresh run', (t) => {
-  const missing = { chainId: 7, forks: {} };
+  const missing = { chainId: 7, forks: { osDenomination } };
   assert.equal(health(withTransfer(t, ACTIVE), ACTIVE).healthy, true);
   assert.equal(health(withTransfer(t, INACTIVE), missing).healthy, true);
   assert.equal(health(withTransfer(t, ACTIVE), missing).signatureFormMismatch.length, 1, 'the domain form is only a mismatch, never accepted');

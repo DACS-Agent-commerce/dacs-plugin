@@ -36,7 +36,8 @@ const legacy = {
   // A payment that may have been sent is noted in the browser and shown as a warning in place of the payment actions.
   // The texts for a payment with an unknown outcome show the order number and name no cancellation.
   // A browser that cannot note a payment is told so before the server hands the payment out.
-  'portal.js': '7639ce62fac2a5cd0e31d24c358121d9027cc6c0c22c39f9fa954fda8a9e5939',
+  // The purchase page says when its link expires.
+  'portal.js': 'ced569b2fb2e9a36ab2c4641fb94acf44443985966de920a6ceb3f1099927b78',
   'portal.css': '89a42fa639c0cdd45a5fdd51ec33a4a9fcb218f2017e8528615c263687d3cb49',
 };
 
@@ -168,13 +169,14 @@ test('the probe\'s owner-only GET /network runs the same six signature-form case
     const read = async (answer) => { h.chain.faults.networkInfo = answer; const res = await fetch(url, { headers }); return [res.status, await res.json()]; };
     const verdicts = (networkInfo) => ['bare', 'domain'].map((form) => verifyDemosTransactionSignature({ networkInfo, hash: txHash, publicKey: wallet.address, activatedChains,
       signature: wallet.signHex(form === 'domain' ? `demos-tx:v1:${networkInfo.chainId}:${txHash}` : txHash) }));
-    const active = { chainId: 7, forks: { signatureDomain: { activated: true } } };
+    const osDenomination = { activated: false };
+    const active = { chainId: 7, forks: { osDenomination, signatureDomain: { activated: true } } };
     for (const [label, answer, expected] of [
-      ['inactive', { chainId: 7, forks: { signatureDomain: { activated: false } } }, ['valid', 'invalid']],
-      ['missing member', { chainId: 8, forks: {} }, ['valid', 'invalid']],
-      ['non-boolean', { chainId: 9, forks: { signatureDomain: { activated: 'true' } } }, ['unavailable', 'unavailable']],
+      ['inactive', { chainId: 7, forks: { osDenomination, signatureDomain: { activated: false } } }, ['valid', 'invalid']],
+      ['missing member', { chainId: 8, forks: { osDenomination } }, ['valid', 'invalid']],
+      ['non-boolean', { chainId: 9, forks: { osDenomination, signatureDomain: { activated: 'true' } } }, ['unavailable', 'unavailable']],
       ['active', active, ['invalid', 'valid']],
-      ['downgrade after active', { chainId: 7, forks: {} }, ['unavailable', 'unavailable']],
+      ['downgrade after active', { chainId: 7, forks: { osDenomination } }, ['unavailable', 'unavailable']],
     ]) {
       const [status, body] = await read(answer);
       assert.equal(status, 200, label);
