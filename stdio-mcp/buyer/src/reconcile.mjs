@@ -48,6 +48,7 @@ const mayBeSent = (records, stage) => Object.values(Object.groupBy(ofStage(recor
 function mayBeUnrecorded(journal, owner, operation, purchaseId, stage, records) {
   if (stage !== 'anchor' || ofStage(records, stage).length > 0) return false;
   // The client marks its intent as claimed before every handoff and keeps the mark when it drops the intent. An intent alone was never handed over.
+  // A missing mark proves that, because no saved purchase is older than it: the purchase store is new here, and the journal refuses earlier versions.
   if (operation.state?.protocol?.walletAnchorClaimed === true) return true;
   const {approvals, useIntents} = journal.approvalView(owner);
   let slots;
@@ -208,8 +209,10 @@ export function createReconciliation({journal, ledger, lane, readers, settlement
     const sent = issued || mayBeSent(records, stage) || (stage === 'payment' && paymentIssued(operation, readers.history(purchaseId)))
       || mayBeUnrecorded(journal, owner, operation, purchaseId, stage, records);
     const step = !sent ? null : stage === 'payment' ? PAYMENT_OPEN : ANCHOR_OPEN;
+    // Only its own repeat finishes the release of an unsent Start, whether or not the ledger released the stage. Its open rows are left alone here.
+    const unsent = view.settlementIntents.some(row => own(purchaseId)(row) && row.stage === stage && row.state === 'open' && row.settlementId.startsWith(UNSENT));
     // Nothing can prove yet what became of an anchor that may have been sent.
-    if (!matched || !record || binding?.operationId !== operation.id || step === ANCHOR_OPEN || (!sent && operation.status !== 'cancelled')) return step;
+    if (!matched || unsent || !record || binding?.operationId !== operation.id || step === ANCHOR_OPEN || (!sent && operation.status !== 'cancelled')) return step;
     let answer = null, outcome;
     if (sent) try { answer = await readers.passiveVerification(purchaseId, stage); } catch { /* A read that failed is a missing answer. */ }
     const latest = await readChecked();
@@ -237,8 +240,8 @@ export function createReconciliation({journal, ledger, lane, readers, settlement
   }
   async function readBack(owner, purchaseId, stage, debits, matched = true) {
     const view = journal.liveView(), issued = stage === 'payment' && writeState(view, purchaseId, stage) === 'issued';
-    // A settlement that the ledger holds and the journal has not marked done yet is finished below. Only its own repeat finishes the release of an unsent Start.
-    const open = view.settlementIntents.some(row => own(purchaseId)(row) && row.stage === stage && row.state === 'open' && !row.settlementId.startsWith(UNSENT));
+    // A settlement that the ledger holds and the journal has not marked done yet is finished below.
+    const open = view.settlementIntents.some(row => own(purchaseId)(row) && row.stage === stage && row.state === 'open');
     if (!issued && !open && debits.some(row => own(purchaseId)(row) && row.stage === stage && row.released)) return null;
     // Without the client's purchase nobody can say whether its anchor was sent.
     if (!readers.operation(purchaseId)) return stage === 'anchor' ? ANCHOR_OPEN : issued ? PAYMENT_OPEN : null;

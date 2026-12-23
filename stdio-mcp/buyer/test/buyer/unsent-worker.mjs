@@ -1,15 +1,16 @@
 // A child that releases one unsent Start on the real lane and stops at the chosen cut: killed right after the
 // paired intent write (`intents`), after the first or second ledger settlement (`anchor`, `both`), or ending
 // normally when the completion's directory sync fails after its rename (`uncertain`).
-// Arguments: <state dir> <cut> <request JSON>. The proof comes from <state dir>/start-proof.json.
+// Arguments: <ledger dir> <cut> <request JSON> [<keystore> <clock ms>]. Without a keystore it is <ledger dir>/wallet, and the clock reads 0.
+// The proof comes from start-proof.json beside the keystore.
 import * as fs from 'node:fs';
-import {join} from 'node:path';
+import {dirname, join} from 'node:path';
 import {SpendLedger} from '../../../dist/spend.js';
 import {createPurchaseJournal} from '../../src/journal.mjs';
 import {createReservationLane} from '../../src/reservation-lane.mjs';
 
-const [dir, cut, request] = process.argv.slice(2);
-const directory = fs.realpathSync(dir);
+const [dir, cut, request, keystorePath = join(dir, 'wallet'), now = '0'] = process.argv.slice(2);
+const directory = dirname(fs.realpathSync(keystorePath));
 const kill = () => process.kill(process.pid, 'SIGKILL');
 let failDirectorySync = false;
 const directories = new Set();
@@ -25,7 +26,7 @@ const fsImpl = {...fs,
   },
 };
 
-const clock = () => new Date(0);
+const clock = () => new Date(Number(now));
 const ledger = new SpendLedger(dir, 100n * 1_000_000_000n, clock);
 let settles = 0;
 const counted = Object.assign(Object.create(ledger), {
@@ -37,14 +38,14 @@ const counted = Object.assign(Object.create(ledger), {
     return record;
   },
 });
-const journal = createPurchaseJournal({keystorePath: join(dir, 'wallet'), fsImpl});
+const journal = createPurchaseJournal({keystorePath, fsImpl});
 const wrapped = {...journal, async updateUnderOwner(owner, mutator) {
   const result = await journal.updateUnderOwner(owner, mutator);
   if (cut === 'intents') kill();
   return result;
 }};
 const lane = createReservationLane({ledger: counted, journal: wrapped, clock,
-  readUnsentStart: () => JSON.parse(fs.readFileSync(join(dir, 'start-proof.json'), 'utf8'))});
+  readUnsentStart: () => JSON.parse(fs.readFileSync(join(directory, 'start-proof.json'), 'utf8'))});
 
 try {
   await journal.withLock(owner => lane.releaseUnsentStart(owner, JSON.parse(request)));
