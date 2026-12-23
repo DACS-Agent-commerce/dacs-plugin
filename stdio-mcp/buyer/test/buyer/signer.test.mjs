@@ -4,13 +4,14 @@ import assert from 'node:assert/strict';
 import {spawnSync} from 'node:child_process';
 import {randomUUID} from 'node:crypto';
 import * as fs from 'node:fs';
-import {join} from 'node:path';
+import {basename, join} from 'node:path';
 import {after, before, describe, test} from 'node:test';
 import {fileURLToPath} from 'node:url';
 import {canonicalize, sha256Hex} from '@kynesyslabs/dacs';
 import {PAID_WRITE_FEE_CEILING_OS} from '@kynesyslabs/dacs-client';
 import {addBinding, addIntent, keptRequest, replaceReapprovalRound} from '../../src/approval-records.mjs';
 import {createPurchaseJournal, PURCHASE_JOURNAL_MAX_BYTES} from '../../src/journal.mjs';
+import {approvalsOf, completed, filesOf, fillTo, finish, idOf, release} from './approval-archive-child.mjs';
 import {
   BUYER_ADDRESS, createWorld, DEM, everyPaid, makePurchase, MESSAGE_KINDS, MIDNIGHT, MINUTE, newPurchaseId, NOW, PAID_KINDS, paidStep, rebuildSaved, refuses,
   sendsOnce, serveRows, START_KINDS, startRows, stopsAt,
@@ -859,6 +860,54 @@ row('capacity exhaustion retains completed records and refuses a new approval', 
     await w.reopen();
     assert.deepEqual(await w.journal.read(), full);
   }
+});
+
+/** Finished approvals leave the journal only while it is larger than this. */
+const ARCHIVE_ABOVE = 524_288;
+const FINISHED = idOf(9001), NEXT = idOf(9002);
+const recordNext = w => w.journal.withLock(owner => w.guard.recordApproval1(owner, approvalsOf(NEXT, {now: w.now}).approval1));
+
+row('a small journal is not touched and a full one makes room before the new approval', async t => {
+  for (const above of [0, 1]) {
+    const saves = [], asked = [], held = file => Object.keys(JSON.parse(fs.readFileSync(file, 'utf8')).approvals ?? {}).sort();
+    const fsImpl = {...fs, renameSync(from, to) {
+      fs.renameSync(from, to);
+      const name = basename(to).split('.').at(-2);
+      saves.push(name === 'purchases' ? held(to) : name);
+    }};
+    const w = await createWorld(t, {wallet: false, fsImpl, ports: {readOperation(id) { asked.push(id); return w.operations.get(id); }}});
+    await w.journal.withLock(owner => finish(w, owner, FINISHED));
+    await fillTo(w.journal, ARCHIVE_ABOVE + above);
+    assert.equal(fs.statSync(w.journalFile).size, ARCHIVE_ABOVE + above);
+    const start = {...w.effects(), journal: null};
+    for (const list of [saves, asked]) list.length = 0;
+    await recordNext(w);
+    // One byte above, the finished approval is in the archive and out of the journal before the new one is saved.
+    assert.deepEqual(saves, above ? ['purchase-approvals', [], [NEXT]] : [[FINISHED, NEXT]]);
+    assert.deepEqual(asked, above ? [FINISHED] : []);
+    for (const list of [saves, asked]) list.length = 0;
+    await recordNext(w);
+    assert.deepEqual([saves, asked], [[], []], 'a repeat for a purchase in the journal starts no move');
+    assert.deepEqual({...w.effects(), journal: null}, start);
+  }
+});
+
+row('a purchase whose payment is in flight in the wallet stays, and a move signs, sends and grants nothing', async t => {
+  const w = await createWorld(t), purchase = makePurchase(), {id} = purchase;
+  await paidStep(w, 'payment', ({owner, input}) => w.runPaid(owner, input), {purchase});
+  await w.journal.withLock(async owner => {
+    for (const approval of [1, 2]) await w.guard.closeBinding(owner, {purchaseId: id, approval});
+    for (const stage of ['anchor', 'payment']) release(w.ledger, id, stage);
+    w.operations.set(id, completed());
+    await finish(w, owner, FINISHED);
+  });
+  await fillTo(w.journal, ARCHIVE_ABOVE + 1);
+  const start = {...w.effects(), journal: null};
+  await recordNext(w);
+  assert.deepEqual({...w.effects(), journal: null}, start);
+  const {active, entries, approvals} = JSON.parse(fs.readFileSync(w.journalFile, 'utf8')), {moved} = JSON.parse(fs.readFileSync(filesOf(join(w.dir, 'keys')).archive, 'utf8'));
+  assert.deepEqual([active, entries[id].payment], [id, 'issued']);
+  assert.deepEqual([Object.keys(moved), Object.keys(approvals).sort()], [[FINISHED], [id, NEXT].sort()]);
 });
 
 row('the first wallet message is signed only when it rebuilds from the saved purchase and matches Approval 1', async t => {
