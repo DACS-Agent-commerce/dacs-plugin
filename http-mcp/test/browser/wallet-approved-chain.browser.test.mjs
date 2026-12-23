@@ -222,10 +222,28 @@ test('create: a network answer that differs once the approval is given leaves no
     w.onConsent = () => apply(w);
     const answer = await w.send();
     assert.deepEqual([w.prompts.length, w.rows(), w.events.includes('sign'), w.inputs, posts(w)], [1, [], false, [], []], name);
+    assert.equal(w.events.includes('bind'), false, `${name}: the relay lane is not bound`);
     assert.deepEqual([answer.success, answer.data.state], [false, 'held'], name);
     assert.ok(['payload_mismatch', 'upstream_unavailable'].includes(answer.error.code), name + answer.error.code);
     w.restore();
   }
+});
+
+test('create: a node route that changes after the approval binds no relay lane and leaves no record', async (t) => {
+  const w = await transactionWallet(t, 'create'), { get } = w.journal;
+  // The journal is read after the pass's own connection check, so only the check before the bind can see this change.
+  w.journal.get = (key) => { w.demos.rpc_url = 'https://other.invalid/'; return get(key); };
+  const answer = await w.send();
+  assert.deepEqual([answer.success, answer.data.state, answer.error.code], [false, 'held', 'payload_mismatch'], answer.error.message);
+  assert.deepEqual([w.prompts.length, w.events.includes('bind'), w.rows(), w.inputs, posts(w)], [1, false, [], [], []]);
+});
+
+test('create: an earlier transaction still open in the nonce lane binds no relay lane and leaves no record', async (t) => {
+  const w = await transactionWallet(t, 'create'), earlier = { stage: 'broadcast-started', hash: 'f'.repeat(64), nonce: 0 };
+  await w.journal.put(w.nonceLane, earlier);
+  const answer = await w.send();
+  assert.deepEqual([answer.success, answer.data.state, answer.error.code, answer.data.hash, answer.data.nonce], [false, 'unknown', 'outcome_unknown', earlier.hash, earlier.nonce], answer.error.message);
+  assert.deepEqual([w.prompts.length, w.events.includes('bind'), w.rows(), w.inputs, posts(w)], [1, false, [], [], []]);
 });
 
 test('the write profile lists exactly what sendTransaction accepts, with and without a journal', async (t) => {
