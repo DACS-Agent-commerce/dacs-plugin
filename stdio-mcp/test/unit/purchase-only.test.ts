@@ -128,6 +128,7 @@ test('a marker added while the wallet is being opened refuses the signing and ne
   });
   t.after(() => rmSync(h.config.stateDir, { recursive: true, force: true }));
   h.config.keystorePath = join(h.config.stateDir, 'wallet.keystore.json');
+  writeFileSync(h.config.keystorePath, 'synthetic placeholder'); // the lock needs a keystore that exists
   marker = `${h.config.keystorePath}.purchase-only`;
   let proofs = 0;
   h.wallet.proofPayload = async () => {
@@ -196,19 +197,20 @@ test('the other server refuses to sign while a purchase start holds the lock fil
     if (symlinked) symlinkSync(real, h.config.keystorePath);
     const prepare = () => h.call('demos_tx_prepare', { to: ADDR_B, amount_dem: '1' });
     const lock = `${real}.purchase-lock`, marker = `${real}.purchase-only`;
-    const starting = `purchase-only wallet: a purchase server is starting or stopped while it held ${lock}; legacy signing is disabled`;
+    const inUse = `this wallet is in use, or a server stopped while using it (${lock}). Try again when that server has finished. ` +
+      'If the file stays, stop both servers, check on the chain whether the last payment went out, then remove it.';
 
     writeFileSync(lock, '');
-    assert.equal(writeBlocker(h.config), starting);
+    assert.equal(writeBlocker(h.config), inUse);
     const locked = await prepare();
     assert.equal(locked.isError, true);
-    assert.ok(locked.text.includes(starting), locked.text);
+    assert.ok(locked.text.includes(inUse), locked.text);
 
     writeFileSync(marker, '');
     const fenced = await prepare();
     assert.equal(fenced.isError, true);
     assert.match(fenced.text, FENCED);
-    assert.doesNotMatch(fenced.text, /starting or stopped/);
+    assert.doesNotMatch(fenced.text, /in use, or a server stopped/);
     for (const file of [`${real}.purchase-initialized`, `${real}.purchases.json`]) assert.ok(fenced.text.includes(file), fenced.text);
     assert.deepEqual([opens, h.wallet.prepares], [0, 0]);
 
