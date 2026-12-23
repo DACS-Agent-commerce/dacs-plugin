@@ -5,7 +5,7 @@
 import {canonicalize, fixedPriceAgreementSignedBytes, sha256Hex} from '@kynesyslabs/dacs';
 import {buildUnsignedIdentityBundle, normalizeDemAmount, purchaseApprovalChallengeText} from '@kynesyslabs/dacs-client';
 import {sellerSessionDelegationSigningBytes} from '@kynesyslabs/dacs/wire';
-import {createPaidWrites, withinFeeCeiling} from './approval-paid-writes.mjs';
+import {createPaidWrites, isPaymentLimit} from './approval-paid-writes.mjs';
 import {
   addBinding, addIntent, APPROVAL_KINDS, approvalBinding, closeSlots, keptRequest, MAX_SIGN_BYTES, operationIsOver,
   readKeptRequest, replaceReapprovalRound, requireTextSizes, stageOf,
@@ -118,7 +118,8 @@ const CHECKS = {
  * and must return undefined: `consumeApprovedSelection(selection, approved)` uses up one page selection, and
  * `assertPayeeAllowed(payee)` applies the user's list. A refused method throws a coded error and grants nothing:
  * - recordApproval1/2(owner, binding) resolve {revision} once the approval is durable and read back. The feeCeilingOs of Approval 2
- *   is the limit the SDK gave this payment, at most the installed one. The payment is recorded only with exactly that limit.
+ *   must be the limit that the SDK gives for what the signed CREATE of the saved purchase cost. The payment is recorded, refreshed and
+ *   claimed only with exactly that limit, and the SDK's own write-fee-cap passes unchanged when nothing is left.
  *   Before the first approval of a purchase, a large journal moves its finished approvals to the archive.
  * - recordReapproval(owner, renewal) uses up the page selection first, then resolves {revision, round, payloadHash}.
  * - beginStep(owner, {purchaseId, operationId, deadlineAt, approval, stillCovers}) returns {end()}. One step is open at a time.
@@ -305,9 +306,9 @@ export function createApprovalGuard(ports) {
       checkOpen();
     }
     const {approved: first} = stored(owner, purchaseId, 1);
-    // Approval 2 can never be changed, so a fee limit that is too high or another purchase would stay with it.
-    demand(approval === 1 || (withinFeeCeiling(approved.feeCeilingOs) && first &&
-      matches(approved, first, [...SCOPE, 'operationId', 'address']) && matches(terms, first.agreement, ['payee', 'priceOs'])), BAD_BINDING);
+    // Approval 2 can never be changed, so another purchase or another fee limit than the CREATE left would stay with it.
+    demand(approval === 1 || (first && matches(approved, first, [...SCOPE, 'operationId', 'address']) && matches(terms, first.agreement, ['payee', 'priceOs']) &&
+      isPaymentLimit(matching(() => readOperation(purchaseId)), approved.feeCeilingOs)), BAD_BINDING);
     checkUnexpired(approved.expiresAt);
     checkPayee(terms.payee);
     // An approval saved before these limits may be longer, and a repeat of it changes nothing.
