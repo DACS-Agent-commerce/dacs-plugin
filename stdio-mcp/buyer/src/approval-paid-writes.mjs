@@ -5,7 +5,8 @@ import {canonicalize, contentHash, fixedPriceAgreementLogicalAddress, sha256Hex}
 import {PAID_WRITE_FEE_CEILING_OS} from '@kynesyslabs/dacs-client';
 import {keylessAgreementProfile} from '@kynesyslabs/dacs-client/node-wallet';
 import {assertStorageCreatePayload, DACS_STORAGE_MAX_BYTES, storageFeeOs} from '../dist/storage_tx.js';
-import {keptRequest, markIssued, MAX_CREATE_DATA_BYTES, readKeptRequest, replaceStaleIntent, stageOf} from './approval-records.mjs';
+import {keptRequest, markIssued, MAX_CREATE_DATA_BYTES, readKeptRequest, replaceStaleIntent, requireTextSizes, stageOf} from './approval-records.mjs';
+import {requireRoom} from './journal.mjs';
 
 const BAD_MATERIAL = 'approval_material_invalid';
 const BAD_RECORD = 'approval_intent_invalid';
@@ -59,14 +60,15 @@ function plainTransaction({content}, names, address) {
 /**
  * Create the paid half of the approval guard from the guard's own functions. Only `createApprovalGuard` calls this.
  * - record(owner, input) and refresh(owner, input) resolve {revision} once the previewed write reads back as `approved`.
- * - claim(owner, input) resolves {revision} once it reads back as `issued`. Nothing undoes a claim.
+ * - claim(owner, input) resolves {revision} once it reads back as `issued`. Nothing undoes a claim. A payment first gets room by moving
+ *   finished approvals, and refuses purchase_history_full, still `approved`, when the rest of its purchase does not fit.
  * - checkClaimed(step, open) throws unless the step claimed its write and nothing was saved since.
  * - read(owner, selector) returns the frozen {operationId, content, originalRequest, writeState} of an open write.
  * Every refusal throws a coded error and grants nothing.
  */
 export function createPaidWrites({
-  journal, binding, currentStep, stored, checkNow, checkCovered, checkNetwork, commit, insertIntent, approvedOperation, agreementMessage, challengeApproved,
-  refuse, demand, same, matches,
+  journal, binding, currentStep, stored, checkNow, checkCovered, checkNetwork, commit, insertIntent, makeRoom, approvedOperation, agreementMessage,
+  challengeApproved, refuse, demand, same, matches,
 }) {
   /** The network declaration a CREATE carries, taken from the bound transport and never from the payload. It does not hold the origin. */
   const {transportBinding: declared} = keylessAgreementProfile({binding, publicOrigin: new URL(binding.local.endpoint).origin});
@@ -136,6 +138,7 @@ export function createPaidWrites({
   function checkedCopy({slot, selector, ...scope}, {operationId, content, material, originalRequest}) {
     requireMatch(BAD_RECORD, () => originalRequest.method === 'sendTransaction' && originalRequest.params.length === 1 && hasExactly(originalRequest, ['method', 'params']));
     const kept = keptRequest({slot, request: {method: 'preparedWrite', operationId, content}, material, originalRequest});
+    requireTextSizes(selector.kind, {request: kept.request, originalRequest: kept.originalRequest, ...kept.material});
     const texts = Object.entries(kept.material).map(([name, text]) => [name, JSON.parse(text)]);
     const copy = {content: JSON.parse(kept.request).content, material: Object.fromEntries(texts), originalRequest: JSON.parse(kept.originalRequest)};
     const check = ({approved}) => checkWrite(selector, copy, approved, binding.local.connectionId);
@@ -193,13 +196,19 @@ export function createPaidWrites({
       demand(Object.hasOwn(entries, purchaseId) && entries[purchaseId].payment === 'approved', 'purchase_journal_write_refused');
       entries[purchaseId].payment = 'issued';
       document.active = purchaseId;
+      // Its result, a stop, an unknown result and a renewal must all still find room once it may be out.
+      requireRoom(document, purchaseId);
     });
     const saved = await journal.read();
     demand(saved.revision === revision && saved.active === purchaseId && saved.entries[purchaseId].payment === 'issued', CONFLICT);
     return {revision};
   }
   async function claim(owner, input) {
-    const scope = open(owner, input), {step, stage, slot, selector} = scope, {purchaseId, kind} = selector, paid = unclaimed(scope);
+    const scope = open(owner, input), {step, stage, slot, selector} = scope, {purchaseId, kind} = selector;
+    unclaimed(scope);
+    // The move comes before every check of this claim, because it can take seconds and changes the revision.
+    if (kind === 'payment') await makeRoom(owner, purchaseId);
+    const paid = unclaimed(scope);
     // A claim is tried once. After a refused or uncertain one the write is only read back.
     paid.claimTried = true;
     const {revision: before} = journal.liveView();

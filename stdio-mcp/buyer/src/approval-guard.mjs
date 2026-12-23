@@ -8,8 +8,9 @@ import {sellerSessionDelegationSigningBytes} from '@kynesyslabs/dacs/wire';
 import {createPaidWrites, withinFeeCeiling} from './approval-paid-writes.mjs';
 import {
   addBinding, addIntent, APPROVAL_KINDS, approvalBinding, closeSlots, keptRequest, MAX_SIGN_BYTES, operationIsOver,
-  readKeptRequest, replaceReapprovalRound, stageOf,
+  readKeptRequest, replaceReapprovalRound, requireTextSizes, stageOf,
 } from './approval-records.mjs';
+import {purchaseRoom} from './journal.mjs';
 
 const BAD_BINDING = 'approval_binding_invalid';
 const BAD_MATERIAL = 'approval_material_invalid';
@@ -133,6 +134,11 @@ const CHECKS = {
  *   {operationId, content, originalRequest, writeState}.
  * - closeBinding(owner, {purchaseId, approval}) resolves the revision of the first close, also while stopped or closed and after the
  *   approval moved to the archive.
+ * - resumeFull(owner, {purchaseId}) is the step for a purchase that purchase_history_full stopped. It moves finished approvals if room is
+ *   missing and resolves {moved, room, payment, message, write}: `payment` is 'sent', 'not sent' or 'unknown', `message` is null while there
+ *   is room, and `write` is the stored payment or null. It never signs or sends, and works while stopped.
+ * A new text over its limit refuses approval_text_too_long before its signature. A first approval, and the claim of a payment, refuse
+ * purchase_history_full without room for the rest of the purchase.
  * - lastRefusal(purchaseId) returns {code, at} or null. close() refuses every later use with wallet_closed.
  */
 export function createApprovalGuard(ports) {
@@ -244,8 +250,8 @@ export function createApprovalGuard(ports) {
   }
 
   /** Run one approval change and require it to read back at its own revision. */
-  async function commit(owner, transition) {
-    const result = await journal.updateApprovals(owner, transition);
+  async function commit(owner, transition, newPurchase) {
+    const result = await journal.updateApprovals(owner, transition, newPurchase);
     demand(journal.liveView().revision === result.revision, CONFLICT);
     return result;
   }
@@ -262,12 +268,18 @@ export function createApprovalGuard(ports) {
       } catch { return false; }
     };
   }
+  /** Move finished approvals away if purchase `id` lacks room for its largest rest. */
+  const makeRoom = (owner, id, isOver = overChecker()) => journal.archiveApprovals(owner, isOver, id);
   async function recordApproval(owner, approval, input) {
     checkOpen();
     const approved = approvalBinding({approval, binding: input}), {purchaseId} = approved, terms = approved.agreement ?? approved;
-    if (approval === 1 && !stored(owner, purchaseId, 1).record) {
+    const {record} = stored(owner, purchaseId, approval), isNew = approval === 1 && !record;
+    if (isNew) {
+      demand(journal.archivedApproval(owner, purchaseId) === null, 'approval_binding_closed');
       // A move of many purchases can take seconds, so every check of this approval comes after it.
-      await journal.archiveApprovals(owner, overChecker());
+      const isOver = overChecker();
+      await journal.archiveApprovals(owner, isOver);
+      await makeRoom(owner, purchaseId, isOver);
       checkOpen();
     }
     const {approved: first} = stored(owner, purchaseId, 1);
@@ -276,7 +288,10 @@ export function createApprovalGuard(ports) {
       matches(approved, first, [...SCOPE, 'operationId', 'address']) && matches(terms, first.agreement, ['payee', 'priceOs'])), BAD_BINDING);
     checkUnexpired(approved.expiresAt);
     checkPayee(terms.payee);
-    const {revision} = await commit(owner, section => addBinding(section, {purchaseId, approval, binding: approved}));
+    // An approval saved before these limits may be longer, and a repeat of it changes nothing.
+    if (!record) requireTextSizes(approval, {binding: canonicalize(approved)});
+    // The save that starts a purchase also requires room for the largest whole one, so nothing is signed for one that cannot finish.
+    const {revision} = await commit(owner, section => addBinding(section, {purchaseId, approval, binding: approved}), isNew ? purchaseId : undefined);
     checkOpen();
     demand(same(openApproval(owner, {purchaseId, approval}).approved, approved), CONFLICT);
     return {revision};
@@ -289,6 +304,7 @@ export function createApprovalGuard(ports) {
       const text = canonicalize({payload: offered, message: offeredMessage});
       return Buffer.byteLength(text) <= MAX_SIGN_BYTES && JSON.parse(text, (_, member) => Object.freeze(member));
     });
+    requireTextSizes('delegation', {payload: canonicalize(payload), request: canonicalize({method: 'sign', address: payload.buyer, message})});
     const {sessionPublicKey} = payload, selected = {payload, message, sessionPublicKey, purchaseId, operationId};
     demand(consumeApprovedSelection(approvedSelection, selected) === undefined, 'approval_selection_invalid');
     /** Everything the renewal rests on. Returns the approved terms and the text of the saved delegation. */
@@ -348,6 +364,7 @@ export function createApprovalGuard(ports) {
     // This copy is taken before the first await, so later changes to the caller's objects have no effect.
     const kept = keptRequest({slot, request: walletRequest, material});
     demand(!used || matches(used, kept, ['requestHash', 'materialHashes']), SPENT);
+    if (!used) requireTextSizes(kind, {request: kept.request, ...kept.material});
     const decoded = Object.entries(kept.material).map(([name, text]) => [name, JSON.parse(text)]);
     const copy = {request: JSON.parse(kept.request), material: Object.fromEntries(decoded)}, {bindingDigests = {}} = copy.material;
     demand(matches(bindingDigests, binding, Object.keys(bindingDigests)), BAD_MATERIAL);
@@ -385,7 +402,7 @@ export function createApprovalGuard(ports) {
     return true;
   }
 
-  const paid = createPaidWrites({journal, binding, currentStep: () => current, stored, checkNow, checkCovered, checkNetwork, commit, insertIntent,
+  const paid = createPaidWrites({journal, binding, currentStep: () => current, stored, checkNow, checkCovered, checkNetwork, commit, insertIntent, makeRoom,
     approvedOperation, agreementMessage, challengeApproved, refuse, demand, same, matches});
 
   function finalCheck({phase}) {
@@ -425,6 +442,14 @@ export function createApprovalGuard(ports) {
     return {revision: closedRevision};
   }
 
+  /** Finish a purchase that a full history stopped: make room, then read back what is saved of its payment. */
+  async function resumeFull(owner, {purchaseId}) {
+    demand(!closed, 'wallet_closed');
+    const saved = stored(owner, purchaseId, 2).slots['2:payment'], moved = await makeRoom(owner, purchaseId);
+    const write = saved && !saved.closed ? paid.read(owner, {purchaseId, approval: 2, kind: 'payment'}) : null;
+    return Object.freeze({moved, ...purchaseRoom(await journal.read(), purchaseId), write});
+  }
+
   /** Remember why a purchase was refused, without delaying or changing the refusal itself. */
   const noted = (method, purchaseOf = (owner, input) => input?.purchaseId) => (...args) => {
     const purchaseId = purchaseOf(...args);
@@ -439,7 +464,7 @@ export function createApprovalGuard(ports) {
   return Object.freeze({
     recordApproval1: noted((owner, input) => recordApproval(owner, 1, input)), recordApproval2: noted((owner, input) => recordApproval(owner, 2, input)),
     recordReapproval: noted(recordReapproval), beginStep: noted(beginStep), expect: noted(expect), closeBinding: noted(closeBinding),
-    recordPreparedWrite: noted(paid.record), refreshPreparedWrite: noted(paid.refresh), claimPreparedWrite: noted(paid.claim),
+    resumeFull: noted(resumeFull), recordPreparedWrite: noted(paid.record), refreshPreparedWrite: noted(paid.refresh), claimPreparedWrite: noted(paid.claim),
     approve: noted(approve, inStep), finalCheck: noted(finalCheck, inStep),
     requireOpenApproval: noted(requireOpenApproval, ofInput), retained: noted(retained, ofInput), reapproval,
     lastRefusal: purchaseId => refusals.get(purchaseId) ?? null,
