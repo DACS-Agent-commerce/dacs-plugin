@@ -70,14 +70,15 @@ export function createBuyerServer(deps) {
 /** The page for one client: when `signal` aborts, an open question ends without an approval, and an answer that arrives with the client gone
  * counts for nothing. `stopped` is required in each request. */
 export function stopWithClient(page, signal) {
-  const asking = name => async request => {
-    const handle = await page[name]({ ...request, stopped: () => signal.aborted || request.stopped() });
+  const asking = ask => async request => {
+    const handle = await ask({ ...request, stopped: () => signal.aborted || request.stopped() });
     const decision = handle.decision.then(answer => { if (signal.aborted) throw Error('approval_cancelled'); return answer; });
     // The caller may still be showing the link when the decision fails.
     decision.catch(() => {});
     return { ...handle, decision };
   };
-  return { prepare: asking('prepare'), close: () => page.close(), ...(page.prepareReapproval && { prepareReapproval: asking('prepareReapproval') }) };
+  return { prepare: asking(request => page.prepare(request)), close: () => page.close(),
+    ...(page.prepareReapproval && { prepareReapproval: asking(request => page.prepareReapproval(request)) }) };
 }
 
 /** Aborts `controller` when the client of a registered server is gone, before anything else hears of it. */
