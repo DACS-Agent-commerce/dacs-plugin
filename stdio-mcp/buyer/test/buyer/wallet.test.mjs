@@ -4,8 +4,10 @@ import assert from 'node:assert/strict';
 import {requirePurchaseRuntime, createKeystoreWalletActions} from '../../src/wallet.mjs';
 
 test('Node floor precedes any purchase state access',()=>{
-  for(const v of ['20.19.0','22.12.9']) assert.throws(()=>requirePurchaseRuntime(v),/22_13/);
-  requirePurchaseRuntime('22.13.0');
+  for(const v of ['20.19.0','22.12.9','23.3.0']) {
+    assert.throws(()=>requirePurchaseRuntime(v),error=>error.code==='runtime_unsupported' && error.message.includes(v),v);
+  }
+  for(const v of ['22.13.0','23.4.0']) requirePurchaseRuntime(v);
 });
 
 import {existsSync, mkdtempSync, rmSync, writeFileSync} from 'node:fs';

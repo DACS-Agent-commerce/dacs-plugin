@@ -425,6 +425,8 @@ function assertBuyerSetup(text) {
   assert.equal(commandOf(steps[restore + 6]), 'npm run test:buyer:expected');
   assert.equal(setting(steps[restore + 6], 'TMPDIR'), '${{ runner.temp }}', 'the results file has a folder');
   assert.match(steps[restore + 7], /^ {8}run: npm run test:buyer:installed$/m);
+  assert.equal(setting(steps[restore + 8], 'node-version'), '"20.19.0"');
+  assert.deepEqual(steps.slice(restore + 9).map(commandOf), ['node --test buyer/test/installed/purchase-floor.test.mjs buyer/test/installed/store-floor.test.mjs', 'npm run test:buyer:floor'], 'the floor tests run last, on Node 20.19.0');
   assert.doesNotMatch(text, /^\s*(?:- )?(?:if|continue-on-error|restore-keys):|\|\||set \+e/m, 'nothing is skipped, tolerated or restored under another key');
 }
 
@@ -439,6 +441,8 @@ test('stdio-buyer.yml shares the pinned SDK archives, checks them before any ins
   assert.throws(() => assertBuyerSetup(text.replace('      - run: npm run test:buyer:expected\n', '')), 'no buyer suite');
   assert.throws(() => assertBuyerSetup(text.replace('npm run test:buyer:expected', 'npm run test:buyer')), 'a suite without the list of expected failures');
   assert.throws(() => assertBuyerSetup(text.replace('        run: npm run test:buyer:installed', '        run: npm run test:buyer:installed || true')), 'a tolerated failure');
+  assert.throws(() => assertBuyerSetup(text.replace('      - run: npm run test:buyer:floor\n', '')), 'no floor tests');
+  assert.throws(() => assertBuyerSetup(text.replace('node-version: "20.19.0"', 'node-version: "22.23.3"')), 'floor tests on another Node');
   assert.deepEqual([...pathFilter(text, 'pull_request')].sort(), [
     '.github/workflows/stdio-buyer.yml', 'http-mcp/src/mcp/bounded-json.mjs', 'http-mcp/src/mcp/seller-content.mjs', 'stdio-mcp/**', ...SHARED_INPUT_PATHS,
   ].sort());

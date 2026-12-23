@@ -38,9 +38,10 @@ real path of the keystore file, after any symlink. CI runs `npm run build`,
 
 ## Install
 
-Use Node.js `^22.22.2 || ^24.15.0` (`buyer/.nvmrc` pins `22.23.3`). Below Node
-`22.13`, keystore mode refuses to start (printing no error code) and `dacs_buy`
-refuses before reading state or a keystore.
+Use Node.js `^22.22.2 || ^24.15.0` (`buyer/.nvmrc` pins `22.23.3`), which the
+purchase store will need. The package installs on `^20.19.0 || >=22.12.0`, but outside
+`^22.13.0 || >=23.4.0` keystore mode refuses to start (printing no error code) before
+it reads state or a keystore.
 
 Both `stdio-mcp/package.json` and `stdio-mcp/buyer/package.json` pin
 `@kynesyslabs/dacs`, `@kynesyslabs/dacs-client`, and `@kynesyslabs/dacs-node` to

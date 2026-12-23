@@ -95,7 +95,7 @@ test('the built buyer package imports the production wallet seam without the pro
         continue;
       }
       assert.ok(['./journal.mjs', './approval-records.mjs', './payee.mjs', './purchase-record.mjs', './purchase-id.mjs', './directory.mjs',
-        './activation.mjs', './fees.mjs', './guards.mjs', './reservation-lane.mjs', '../dist/spend.js', '../dist/amount.js', '../dist/config.js', './amount.js'].includes(specifier), specifier);
+        './activation.mjs', './fees.mjs', './guards.mjs', './reservation-lane.mjs', './runtime-floor.mjs', '../dist/spend.js', '../dist/amount.js', '../dist/config.js', './amount.js'].includes(specifier), specifier);
       inspect(new URL(specifier, url));
     }
   }
@@ -114,15 +114,17 @@ test('the wallet seam exports the runtime floor and keystore action factory with
     assert.equal(typeof fn, 'function');
     assert.equal(fn.length, 0);
   }
-  const floor = {message: 'purchase_runtime_requires_node_22_13'};
-  for (const version of ['21.20.0', '22.12.9']) assert.throws(() => requirePurchaseRuntime(version), floor);
-  for (const version of ['22.13.0', '23.0.0']) assert.equal(requirePurchaseRuntime(version), undefined);
+  const floor = version => error => error.code === 'runtime_unsupported' && error.message.includes(version);
+  for (const version of ['21.20.0', '22.12.9', '23.0.0', '23.3.9']) assert.throws(() => requirePurchaseRuntime(version), floor(version), version);
+  for (const version of ['22.13.0', '23.4.0']) assert.equal(requirePurchaseRuntime(version), undefined);
   const {open, key} = await fixture(t);
   const version = Object.getOwnPropertyDescriptor(process.versions, 'node');
   try {
-    Object.defineProperty(process.versions, 'node', {value: '22.12.9'});
-    await assert.rejects(open(), floor);
-    assert.equal(fs.existsSync(key + '.purchase-only'), false);
+    for (const reported of ['22.12.9', '23.3.0']) {
+      Object.defineProperty(process.versions, 'node', {value: reported});
+      await assert.rejects(open(), floor(reported), reported);
+      assert.equal(fs.existsSync(key + '.purchase-only'), false);
+    }
   } finally { Object.defineProperty(process.versions, 'node', version); }
   const wallet = await open();
   assert.ok(Object.isFrozen(wallet));

@@ -86,3 +86,4 @@ jobs:
         with:
           node-version: "20.19.0"
       - run: node --test buyer/test/installed/purchase-floor.test.mjs buyer/test/installed/store-floor.test.mjs
+      - run: npm run test:buyer:floor
