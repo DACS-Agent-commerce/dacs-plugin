@@ -11,7 +11,7 @@
 //   { version: 2, revision: n, active: purchaseId | null,
 //     entries:   { [purchaseId]: { payment: <state>, agreementAnchor: <state> } },
 //     purchases: { [purchaseId]: { status } or an offline engine record },
-//     reservations?: [...], moves?: [...], approvals?: {...}, useIntents?: {...} }
+//     reservations?: [...], moves?: [...], settlementIntents?: [...], approvals?: {...}, useIntents?: {...} }
 //   <state> is one of approved, issued, done, failed. A wallet entry also holds termsHash, state,
 //   reservation, payee, amountOs and feeCeilingOs together. Saving a status leaves the entry alone.
 // Approval maps have their own strict record validator. The journal schema checks all other keys.
@@ -69,6 +69,11 @@ export const JOURNAL_RECORD_SCHEMA = deepFreeze({fields: {
     binding: {optional: true, fields: {operationId: optionalText, reservedWriteId: optionalText}},
   }}},
   moves: {optional: true, list: {fields: {...stageFields, moveId: {kind: 'moveId'}, state: {kind: 'moveState'}}}},
+  settlementIntents: {optional: true, list: {fields: {
+    ...stageFields, purchaseId: {kind: 'id'}, intentId: {kind: 'id'}, settlementId: {kind: 'id'}, release: {kind: 'flag'},
+    retained: {fields: {priceOs: amount, networkFeeOs: amount, storageFeeOs: amount}},
+    historySeq: {kind: 'revision'}, expectedRevision: {kind: 'revision'}, state: {kind: 'settlementState'}, code: optionalText,
+  }}},
 }});
 const LEAVES = {
   stage: v => v === 'anchor' || v === 'payment',
@@ -76,6 +81,9 @@ const LEAVES = {
   moveId: v => typeof v === 'string' && v.length <= MAX_MOVE_LENGTH,
   intentState: v => ['open', 'linked', 'closed-refused', 'abandoned-no-write'].includes(v),
   moveState: v => v === 'open' || v === 'done',
+  settlementState: v => ['open', 'done', 'closed-refused'].includes(v),
+  id: v => typeof v === 'string' && v.length > 0 && v.length <= MAX_TEXT_LENGTH,
+  flag: v => typeof v === 'boolean',
   version: v => v === JOURNAL_VERSION,
   revision: v => Number.isSafeInteger(v) && v >= 0,
   active: v => v === null || (typeof v === 'string' && PURCHASE_ID.test(v)),
@@ -165,6 +173,11 @@ function checkActive(document) {
   if (holders.length > 1 || (holders.length === 1 && document.active !== holders[0])) throw journalError('purchase_journal_active_holder_invalid');
 }
 
+/** A settlement intent carries a code exactly when a refusal closed it. */
+function checkSettlementCodes({settlementIntents = []}) {
+  if (settlementIntents.some(i => (i.state === 'closed-refused') !== Object.hasOwn(i, 'code'))) throw journalError(INVALID);
+}
+
 const approvalSection = ({approvals = {}, useIntents = {}}) => ({approvals, useIntents});
 
 function checkApprovals(document, previous) {
@@ -189,6 +202,7 @@ function checkApprovals(document, previous) {
  */
 export function validateJournal(document) {
   checkNode(JOURNAL_RECORD_SCHEMA, document, []);
+  checkSettlementCodes(document);
   checkActive(document);
   checkApprovals(document);
   return document;
@@ -212,6 +226,7 @@ function requireHeldEntry(held, document) {
 function checkCandidate(document, revision, held) {
   checkNode(JOURNAL_RECORD_SCHEMA, document, []);
   if (document.revision !== revision || !LEAVES.revision(revision + 1)) throw journalError(INVALID);
+  checkSettlementCodes(document);
   requireHeldEntry(held, document);
   checkActive(document);
 }
