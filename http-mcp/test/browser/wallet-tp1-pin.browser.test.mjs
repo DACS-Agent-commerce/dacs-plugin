@@ -174,7 +174,7 @@ test('a TP-1 transport whose binding carries the fixture chain identity makes ze
     const world = await tp1World(t);
     world.authority = () => json(authorityAnswer({ chainIdentity: DACS_STORAGE_ANCHOR_CHAIN_IDENTITY }));
     assert.deepEqual(await world.sign(), refused('tp1_identity_fixture'));
-    assert.equal((await world.send()).error.code, 'held_for_review');
+    assert.equal((await world.send()).error.code, 'tp1_effect_context_required');
     assert.equal(world.count('authority'), 1);
     nothingSignedOrRelayed(world);
   });
@@ -218,9 +218,9 @@ async function checkPhase(binding, accepted = false) {
   else assert.throws(() => pin.check(binding), { code: 'tp1_local_binding_changed' });
 }
 
-test('the approved pin checks every phase while native sends remain held', async (t) => {
+test('the approved pin checks every phase, and a native send without an approved operation is refused', async (t) => {
   const world = await tp1World(t);
-  assert.equal((await world.send()).error.code, 'held_for_review');
+  assert.equal((await world.send()).error.code, 'tp1_effect_context_required');
   nothingSignedOrRelayed(world);
   for (const phase of ['bind', 'signature', 'broadcast']) {
     const { binding } = world.binding[phase]();
@@ -548,7 +548,7 @@ test('replacing the wallet or starting a new session sends no previous capabilit
 async function sessionWithoutRpcWrapper() {
   const url = new URL('../../public/portal/embedded-wallet/sdk-provider.mjs', import.meta.url);
   const source = await readFile(url, 'utf8');
-  const wrapper = /^ {4}if \(pin && typeof demos\._doPost.*?^ {4}}\n/gms;
+  const wrapper = /^ {6}installEffectTransport\(demos, .*\n/gm;
   assert.equal(source.match(wrapper)?.length, 1);
   const copy = source.replace(wrapper, '').replaceAll("from './", "from '" + new URL('.', url).href)
     .replaceAll("from '../", "from '" + new URL('..', url).href);
@@ -573,20 +573,21 @@ test('the wallet sends relay access only to its origin and reports a denied bind
     await t.test(wrapped ? 'the first runtime POST carries access' : 'without the wrapper the runtime omits access', async (t) => {
       const world = await tp1World(t, { createSession: wrapped ? createSdkWalletSession : await sessionWithoutRpcWrapper() });
       world.session.setRelayAccess('current');
-      assert.equal((await world.send()).error.code, 'held_for_review');
+      assert.equal((await world.send()).error.code, 'tp1_effect_context_required');
       assert.deepEqual(world.bindingHeaders, []);
       await world.demos._doPost(world.origin + RPC_PATH, { method: 'nodeCall', params: [{ message: 'getNetworkInfo' }] }, {});
       assert.equal(world.rpcHeaders.length, 1);
       assert.equal(world.rpcHeaders[0], wrapped ? 'current' : undefined);
     });
   }
-  await t.test('a different origin receives no capability', async (t) => {
+  await t.test('a different origin is refused before any request and receives no capability', async (t) => {
     const world = await tp1World(t);
     const received = [];
     const other = await startRpcRelay(t, world.chain.url, [], received);
     world.session.setRelayAccess('local');
-    await world.demos._doPost(other + RPC_PATH, { method: 'nodeCall', params: [{ message: 'getNetworkInfo' }] }, {});
-    assert.deepEqual(received, [undefined]);
+    await assert.rejects(world.demos._doPost(other + RPC_PATH, { method: 'nodeCall', params: [{ message: 'getNetworkInfo' }] }, {}),
+      { code: 'tp1_local_binding_invalid' });
+    assert.deepEqual(received, []);
   });
   await t.test('a held session installs no header or RPC wrapper', async (t) => {
     const world = await tp1World(t, { changes: { profile: 'testnet-held' } });
@@ -598,7 +599,7 @@ test('the wallet sends relay access only to its origin and reports a denied bind
     const world = await tp1World(t);
     world.session.setRelayAccess('expired');
     world.binding.readback = () => json({ error: 'relay_access_denied' }, 403);
-    assert.equal((await world.send()).error.code, 'held_for_review');
+    assert.equal((await world.send()).error.code, 'tp1_effect_context_required');
     assert.equal((await world.session.request({ method: 'readNativeTransfer', params: [{ hash: OTHER_CHAIN }] })).error.code, 'relay_access_denied');
     assert.deepEqual(world.bindingHeaders, ['expired']);
     assert.equal(world.count('tx-sign'), 0);
@@ -607,6 +608,7 @@ test('the wallet sends relay access only to its origin and reports a denied bind
 });
 
 import { messages } from '../helpers/tp1-messages.mjs';
+import { transactionWallet } from '../helpers/tp1-transaction-wallet.mjs';
 import { createGate } from '../helpers/wallet-fence-doubles.mjs';
 import { createDurableRecordStore } from '../../public/portal/embedded-wallet/effect-records.mjs';
 
@@ -624,8 +626,11 @@ test('the wallet classifies every request and records only effect signatures', a
   const kinds = ['devnet-agreement-storage-create', 'devnet-settlement-evidence-storage-create', 'devnet-deliverable-storage-create',
     'devnet-demo-artifact-storage-create', DACS_STORAGE_ANCHOR_KIND];
   assert.deepEqual(new Set([...source.matchAll(/export const \w+_KIND = '([^']+)'/g)].map((m) => m[1])), new Set(kinds));
+  // A payment and an Agreement CREATE need an approved operation; every other kind is held.
+  const passKinds = new Set(['native', 'devnet-agreement-storage-create']);
   for (const tx of [...kinds.map((kind) => ({ kind })), { content: { type: 'native' } }, { content: { type: 'storageProgram' } }]) {
-    assert.equal((await w.call('sendTransaction', tx)).error.code, 'held_for_review');
+    const code = passKinds.has(tx.kind ?? tx.content.type) ? 'tp1_effect_context_required' : 'held_for_review';
+    assert.equal((await w.call('sendTransaction', tx)).error.code, code, JSON.stringify(tx));
   }
   assert.deepEqual(w.requests, []);
   const login = w.challenge('account-login');
@@ -675,9 +680,11 @@ test('a second purchase times out behind the wallet fence without signing', asyn
   const second = w.sign({ operationId: 'other' });
   while (w.locks.requests < 2) await settle();
   w.clock.advance(10_000);
-  assert.equal((await second).error.code, 'tp1_fence_timeout');
+  assert.equal((await second).error?.code, 'tp1_fence_timeout');
+  // The first submission was still open at the same moment, past its own dispatch deadline: it ends unknown.
+  const answer = await first;
+  assert.deepEqual([answer.error.code, answer.data], ['outcome_unknown', { lane: w.lane }]);
   release.open();
-  assert.equal((await first).success, true);
   await settle();
   assert.equal(w.signatures.length, 1);
 });
@@ -773,4 +780,36 @@ test('a started or unknown dispatch is never sent again', async (t) => {
   assert.equal((await w.history(lane)).data.records.at(-1).kind, 'dispatch-started');
   assert.equal((await w.resume({ operationId: 'cut' }, lane)).error.code, 'eb_resume_not_allowed');
   assert.deepEqual(w.sent, []);
+});
+
+test('a payment or Agreement CREATE of the pinned wallet is approved once and then binds inside the transaction pass', async (t) => {
+  const provider = await readFile(new URL('../../public/portal/embedded-wallet/sdk-provider.mjs', import.meta.url), 'utf8');
+  assert.doesNotMatch(provider, /if \(pin && \(tx\?\.content\?\.type === 'native'/, 'no guard refuses the pinned wallet at entry');
+  for (const kind of ['pay', 'create']) {
+    const w = await transactionWallet(t, kind);
+    let entered;
+    // Only a running pass reads the stop state, and only it lets the bind be authenticated.
+    w.phase = (phase) => { if (phase === 'bind') entered = [w.prompts.length, w.stopReads > 0, w.inputs.length, w.rows().length]; };
+    const answer = await w.send();
+    assert.equal(answer.success, true, JSON.stringify(answer.error));
+    assert.deepEqual(entered, [1, true, 0, 0]);
+    assert.equal(w.rows()[0].kind, 'signed');
+    w.restore();
+  }
+});
+
+test('an explicit resume of a signed payment makes no request at all, also after a restart', async (t) => {
+  for (const [arrange, state] of [[(w) => { w.lost = true; }, 'unknown'], [(w) => { w.onStop = () => { w.stopped = w.rows().length > 0; }; }, 'withheld']]) {
+    const w = await transactionWallet(t, 'pay');
+    arrange(w);
+    assert.equal((await w.send()).data.state, state);
+    const records = w.rows(), calls = globalThis.fetch.mock.callCount(), signed = w.inputs.length + w.auths.length;
+    for (const restart of [false, true]) {
+      if (restart) await w.reload();
+      const answer = await w.resume();
+      assert.deepEqual([answer.success, answer.error.code, answer.data?.hash, answer.data?.state], [false, 'signed_relay_recovery_unavailable', w.signed.hash, state]);
+      assert.deepEqual([w.rows(), globalThis.fetch.mock.callCount(), w.inputs.length + w.auths.length], [records, calls, signed]);
+    }
+    w.restore();
+  }
 });

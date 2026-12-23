@@ -25,12 +25,14 @@ test('a final stop withholds dispatch and a duplicate completion keeps its origi
   assert.equal(revoked.error.code, 'approval_consumed');
   assert.equal(w.sent.length, 1);
   const identity = { operationId: 'purchase', approvalRevision: 'terms', pinVersion: w.profile.pinVersion };
-  const hash = 'b'.repeat(64);
+  const hash = 'b'.repeat(64), counts = [w.signatures.length, w.sent.length];
   for (const lane of ['["pay","purchase",1]', '["create","purchase"]']) {
     await createDurableRecordStore(w).append(lane, 0, { ...identity, lane, passId: 'pass', kind: 'signed',
       workflow: 'confirm-broadcast', bytes: new TextEncoder().encode(JSON.stringify({ hash })) });
     assert.deepEqual((await w.history(lane)).data, { lane, identity, hash, records: [{ seq: 1, kind: 'signed', passId: 'pass' }] });
-    assert.equal((await w.resume({}, lane)).error.code, 'held_for_review');
+    assert.deepEqual(await w.resume({}, lane), { success: false, data: { lane, hash, state: 'withheld' },
+      error: { code: 'signed_relay_recovery_unavailable', message: 'Read the retained transaction history. The wallet cannot resend it.' } });
+    assert.deepEqual([w.signatures.length, w.sent.length], counts);
   }
 });
 
@@ -81,7 +83,8 @@ test("portal call sites under testnet-tp1: the identity-with-delegation, Agreeme
 import { createSessionBoundary } from '../../public/portal/embedded-wallet/session-boundary.mjs';
 import { createInnerSigner } from '../../public/portal/embedded-wallet/inner-signer.mjs';
 import { createFakeIndexedDb } from '../helpers/indexeddb-double.mjs';
-import { createFakeClock, createFakeLocks, settle } from '../helpers/wallet-fence-doubles.mjs';
+import { createFakeClock, createFakeLocks, settle, within } from '../helpers/wallet-fence-doubles.mjs';
+import { ebTransmit } from '../../public/portal/embedded-wallet/effect-boundary.mjs';
 
 function transactionPass(kind = 'pay') {
   const identity = { operationId: 'purchase', approvalRevision: 'terms', pinVersion: 'original' };
@@ -96,6 +99,11 @@ function transactionPass(kind = 'pay') {
     pin: { digest: () => w.digest, refresh: () => w.read?.(++w.reads) }, rpcUrl: () => 'relay', transportRpcUrl: 'relay', liveness: () => true });
   w.boundary = w.open();
   w.rows = () => w.indexedDB.committedRecords(lane);
+  // A send closure as the effect transport runs it: one post of the live send step's retained bytes.
+  w.transmit = (name, answer = () => {}) => () => {
+    const step = w.boundary.sendStep();
+    return ebTransmit(() => { w.effects.push(name); return answer(); }, step.handle)(step.bytes);
+  };
   w.spec = { identity, lane, approval: () => w.approved || 'approval_consumed',
     async sign(handle) {
       assert.equal(w.boundary.inCallback(), true);
@@ -107,9 +115,9 @@ function transactionPass(kind = 'pay') {
       return tx;
     },
     beforeConfirm() { assert.equal(w.boundary.inCallback(), true); },
-    confirm() { w.effects.push('confirm'); },
+    confirm: w.transmit('confirm'),
     beforeBroadcast() { assert.equal(w.boundary.inCallback(), true); },
-    broadcast() { w.effects.push('broadcast'); },
+    broadcast: w.transmit('broadcast'),
   };
   w.run = () => w.boundary.transaction(w.spec);
   w.cut = async (match, when) => {
@@ -137,7 +145,7 @@ function transactionPass(kind = 'pay') {
 
 test('a binding change holds the signed CREATE before broadcast', async () => {
   const w = transactionPass('create');
-  w.spec.confirm = () => { w.effects.push('confirm'); w.digest = 'other'; };
+  w.spec.confirm = w.transmit('confirm', () => { w.digest = 'other'; });
   await assert.rejects(w.run(), { code: 'tp1_local_binding_changed' });
   assert.deepEqual(w.effects, ['sign', 'confirm']);
   assert.deepEqual(w.rows().map(r => r.kind), ['signed', 'confirm-started', 'confirm-acknowledged', 'signed-held']);
@@ -226,7 +234,7 @@ test('interrupted transaction stages never transmit again on restart', async () 
 test('lost confirmation and broadcast answers close their stages without retry', async () => {
   for (const stage of ['confirm', 'broadcast']) {
     const w = transactionPass(), cause = Error('lost');
-    w.spec[stage] = () => { w.effects.push(stage); throw cause; };
+    w.spec[stage] = w.transmit(stage, () => { throw cause; });
     const { outcomes } = await w.run();
     assert.equal(outcomes.at(-1).cause, cause);
     assert.equal(w.rows().at(-1).kind, stage + '-unknown');
@@ -236,157 +244,34 @@ test('lost confirmation and broadcast answers close their stages without retry',
 });
 
 import { readFile } from 'node:fs/promises';
-import { authority, payment } from '../helpers/portal-tp1.mjs';
-import { anchorRequest, memoryAnchorJournal, FIXTURE_IDENTITY, digest } from '../helpers/dacs-storage-anchor-wallet-fixture.mjs';
+import { transactionWallet as wallet } from '../helpers/tp1-transaction-wallet.mjs';
+import { memoryAnchorJournal, digest } from '../helpers/dacs-storage-anchor-wallet-fixture.mjs';
 import { canonicalValue } from '../../public/portal/embedded-wallet/canonical-value.mjs';
 import { MAX_SIGNED_BYTES } from '../../public/portal/embedded-wallet/effect-records.mjs';
 
-const assets = new URL('../../public/portal/embedded-wallet/', import.meta.url);
-const { Demos, validateMnemonic } = await import(new URL('demos-runtime.mjs', assets));
-const source = await readFile(new URL('sdk-provider.mjs', assets), 'utf8');
-const held = "throw new EmbeddedWalletError('held_for_review', HELD_MESSAGE);";
-const sendGuard = "if (pin && (tx?.content?.type === 'native' || tx?.kind === DEVNET_AGREEMENT_STORAGE_KIND)) " + held;
-const resumeGuard = "if (kind !== 'msg') " + held;
+const source = await readFile(new URL('../../public/portal/embedded-wallet/sdk-provider.mjs', import.meta.url), 'utf8');
 
-async function provider(open, resume) {
-  if (!open) return import(new URL('sdk-provider.mjs', assets));
-  let body = source;
-  for (const guard of resume ? [sendGuard, resumeGuard] : [sendGuard]) {
-    assert.equal(body.split(guard).length, 2);
-    body = body.replace(guard, '');
-  }
-  body = body.replaceAll("from './", "from '" + assets.href).replaceAll("from '../", "from '" + new URL('../', assets).href);
-  return import('data:text/javascript;base64,' + Buffer.from(body).toString('base64'));
-}
-
-async function agreement(buyer, binding) {
-  const seller = new Demos();
-  await seller.connectWallet(seller.newMnemonic(), { algorithm: 'ed25519' });
-  const parties = [buyer, seller].map((wallet, i) => ({
-    role: i ? 'seller' : 'buyer', primaryClaim: 'did:demos:agent:' + wallet.getAddress().slice(2),
-  }));
-  const artifact = { payeeBoundAgreementVersion: '1', derivedFromPattern: 'fixed-price', jobId: '0'.repeat(26), parties,
-    terms: { price: { currency: 'DEM', amount: '2.5' }, rail: { railId: 'demos-native:DEM', railVersion: 1 },
-      payoutBindings: [{ payeeAddress: seller.getAddress(), phaseIndex: 2, railId: 'demos-native:DEM' }] } };
-  const message = 'dacs-payee-bound-agreement:v1:' + digest(canonicalValue(artifact));
-  artifact.signatures = await Promise.all([buyer, seller].map(async (wallet, i) => ({
-    party: parties[i].primaryClaim, algorithm: 'ed25519',
-    value: Buffer.from((await wallet.signMessage(message, { algorithm: 'ed25519', raw: true })).data.replace(/^0x/, ''), 'hex').toString('base64url'),
-  })));
-  const request = anchorRequest(buyer.getAddress(), binding.network, { artifact, artifactKind: 'Agreement', logicalAddress: 'dacs3:agreement:' + artifact.jobId });
-  request.kind = 'devnet-agreement-storage-create';
-  request.profile = 'devnet-agreement';
-  request.transaction.content.chainIdentity = binding.chainIdentity;
-  request.transaction.content.data[1].metadata.networkBinding = binding;
-  return request;
-}
-
-async function wallet(t, kind, { open = true, resume = false, profile = 'testnet-tp1' } = {}) {
-  const tp = profile === 'testnet-tp1', simulated = profile === 'simulated-loopback';
-  const module = await provider(tp && open, resume);
-  const pin = transport(location.origin), network = tp ? pin.network : 'devnet-test';
-  const binding = { source: 'devnet-agreement-transport/v1', bindingVersion: 'dacs-demos-network-binding/v1',
-    network, chainIdentity: tp ? pin.chainIdentity : FIXTURE_IDENTITY, pinVersion: pin.pinVersion,
-    endpoint: 'https://node.invalid/', bindingId: 'b'.repeat(64), transportAuthority: 'TEST-authority' };
-  const transactionTransport = tp ? pin : simulated ? { profile, network, rpcUrl: location.origin + '/portal/api/wallet-rpc' }
-    : module.createDevnetAgreementWalletTransport({ profile, network, rpcUrl: pin.rpcUrl, bindingUrl: pin.bindingUrl, transportBinding: binding });
-  const buyer = new Demos(), mnemonic = buyer.newMnemonic();
-  await buyer.connectWallet(mnemonic, { algorithm: 'ed25519' });
-  const address = buyer.getAddress(), create = kind === 'create';
-  const request = simulated ? anchorRequest(address, network) : create ? await agreement(buyer, binding) : payment(address);
-  const lane = JSON.stringify(create ? [kind, 'purchase'] : [kind, 'purchase', 1]);
-  const journal = memoryAnchorJournal(), nonceLane = JSON.stringify([network, binding.chainIdentity, address]);
-  const w = { binding, request, journal, lane, nonceLane, events: [], prompts: [], inputs: [], confirms: [], reads: 0, heights: 0, height: 41,
-    indexedDB: createFakeIndexedDb(), fee: { networkFee: 2, rpcFee: 3 },
-    network: { chainId: 7, simulated, chainIdentity: binding.chainIdentity, forks: { osDenomination: { activated: true, activationHeight: 0 }, signatureDomain: { activated: false } } } };
-  w.rows = () => w.indexedDB.committedRecords(lane);
-  const fetch = t.mock.method(globalThis, 'fetch', async (url, init) => {
-    if (url === '/portal/api/stop-state') return Response.json({ stopped: Boolean(w.stopped) });
-    if (String(url) === pin.authorityUrl) {
-      w.reads++;
-      w.onRead?.(w.reads);
-      return Response.json(authority(w.changed ? { network: 'changed' } : w.genesis ? { chainIdentity: w.genesis } : {}));
-    }
-    assert.equal(String(url), pin.bindingUrl);
-    const { phase } = JSON.parse(init.body);
-    w.events.push(phase);
-    return Response.json(w.phase?.(phase) ?? { binding, leaseId: 'lease' });
-  });
-  w.restore = () => fetch.mock.restore();
-  class Recorded extends Demos {
-    async connectWallet(...args) {
-      await super.connectWallet(...args);
-      w.demos = this;
-      const primitive = this.crypto.sign.bind(this.crypto);
-      this.crypto.sign = (...args) => { w.inputs.push(Buffer.from(args[1]).toString()); return primitive(...args); };
-    }
-    async signMessage(message, options) {
-      assert.equal(options.raw, true);
-      return { type: 'ed25519', data: '00'.repeat(64) };
-    }
-    async connect(url) { this.rpc_url = url; }
-    async nodeCall(name) {
-      if (name === 'getAddressNonce') return w.nonce ?? 0;
-      if (name === 'getNetworkParameters') return w.fee;
-      if (name === 'getLastBlockNumber') {
-        // The SDK reads the height while it signs, never between a confirmation and its broadcast.
-        assert.ok(w.events.lastIndexOf('sign') > w.events.lastIndexOf('confirm'));
-        w.heights++;
-        return w.height;
-      }
-      assert.equal(name, 'getNetworkInfo');
-      w.events.push('network');
-      return structuredClone(w.network);
-    }
-    async getNetworkInfo() { return w.answer ? w.answer() : this.nodeCall('getNetworkInfo'); }
-    async sign(tx, options) {
-      w.events.push('sign');
-      w.tx = tx;
-      const signed = await super.sign(tx, options);
-      w.signed = structuredClone(signed);
-      w.afterSign?.(signed);
-      return signed;
-    }
-    async confirm(tx) {
-      w.events.push('confirm');
-      w.confirms.push({ tx: JSON.stringify(tx), rows: w.rows() });
-      const transaction = structuredClone(tx);
-      w.confirm?.(transaction);
-      return { result: 200, response: { data: { valid: true, transaction } } };
-    }
-    async broadcast(validity) {
-      w.events.push('send');
-      w.sent = validity.response.data.transaction;
-      return w.lost ? null : { result: w.nodeAnswer ?? 200 };
-    }
-  }
-  w.reload = async () => {
-    w.session?.lock();
-    w.indexedDB = w.indexedDB.restart();
-    w.locks = open ? createFakeLocks() : undefined;
-    w.session = module.createSdkWalletSession({ DemosCtor: Recorded, validateMnemonic, transactionTransport,
-      approve(prompt) { w.prompts.push(prompt); w.onConsent?.(); return true; }, anchorJournal: w.journal,
-      indexedDB: w.indexedDB, locks: w.locks, clock: createFakeClock() });
-    await w.session.importMnemonic(mnemonic);
-    const sign = w.demos.crypto.sign.bind(w.demos.crypto);
-    w.demos.crypto.sign = (...args) => { w.atInner?.(w.tx); return sign(...args); };
-  };
-  await w.reload();
-  const effect = { operationId: 'purchase', approval: () => false };
-  w.send = (options = effect) => w.session.request({ method: 'sendTransaction', params: [request], effect: options });
-  w.resume = () => w.session.request({ method: 'resumeEffect', params: [{ lane }], effect: { ...effect, approval: () => true } });
-  return w;
-}
-
-test('the shipped wallet holds transactions and their resumes before consent', async (t) => {
+test('a payment or Agreement enters the transaction pass and a signed lane only reads back', async (t) => {
   assert.doesNotMatch(source, /allowTp1Transactions|armNestedRuntime/);
   for (const kind of ['pay', 'create']) {
-    const w = await wallet(t, kind, { open: false });
-    for (const result of [await w.send(), await w.resume()]) {
-      assert.equal(result.error.code, 'held_for_review');
-      assert.match(result.error.message, /The external security review is on hold\./);
+    const w = await wallet(t, kind);
+    let afterConsent;
+    w.phase = (phase) => { if (phase === 'bind') afterConsent = w.prompts.length === 1; };
+    w.lost = true;
+    const sent = await w.send();
+    assert.equal(sent.error.code, 'outcome_unknown');
+    assert.equal(afterConsent, true);
+    assert.equal(w.bindingHeaders[0].identity, 'ed25519:' + w.demos.getAddress().toLowerCase());
+    assert.match(w.prompts[0].purpose, /The external security review is on hold\./);
+    assert.equal(w.events.find((event) => event !== 'network'), 'bind');
+    const records = w.rows(), events = [...w.events], auths = w.auths.length;
+    assert.deepEqual(records.map((row) => row.kind).slice(0, 2), ['signed', 'confirm-started']);
+    for (const reload of [false, true]) {
+      if (reload) await w.reload();
+      const resumed = await w.resume();
+      assert.deepEqual([resumed.success, resumed.error.code, resumed.data?.hash, resumed.data?.state], [false, 'signed_relay_recovery_unavailable', w.signed.hash, 'unknown']);
+      assert.deepEqual([w.rows(), w.events, w.prompts.length, w.inputs.length, w.auths.length], [records, events, 1, 1, auths]);
     }
-    assert.deepEqual([w.events, w.inputs, w.prompts, w.rows()], [[], [], [], []]);
     w.restore();
   }
 });
@@ -410,7 +295,14 @@ test('TP-1 native provider wiring signs, retains and holds a native transaction'
   checkStages(w, await w.send());
   assert.equal(w.prompts[0].content.to, w.request.content.to);
   assert.equal(w.prompts[0].content.debit.totalDem, '8.5');
-  assert.equal((await w.send()).error.code, 'eb_lane_not_empty');
+  // bind, signature, confirmTx, the broadcast claim and broadcastTx each carry a fresh, strictly later timestamp.
+  const [bind, signature, claim, release] = w.bindingHeaders, [confirmTx, broadcastTx] = w.posts.map((post) => post.headers);
+  const stamps = [bind, signature, confirmTx, claim, broadcastTx].map((headers) => Number(headers.timestamp));
+  assert.ok(stamps.every((stamp, i) => i === 0 || stamp > stamps[i - 1]), String(stamps));
+  assert.equal(release.timestamp, undefined);
+  assert.equal(w.auths.length, 5);
+  const again = await w.send();
+  assert.deepEqual([again.error.code, again.error.cause, again.data.hash, again.data.state], ['outcome_unknown', 'eb_lane_not_empty', w.signed.hash, 'unknown']);
   assert.equal(w.inputs.length, 1);
 });
 
@@ -475,11 +367,11 @@ test('transaction consent shows the review hold and only checked payment and bin
 
 test('a retained TP-1 signed lane resumes as readback only', async (t) => {
   for (const kind of ['pay', 'create']) {
-    const w = await wallet(t, kind, { resume: true });
+    const w = await wallet(t, kind);
     w.lost = true;
     const result = await w.send();
     assert.equal(result.error.code, 'outcome_unknown');
-    assert.deepEqual(result.data, { hash: w.signed.hash, nonce: 1 });
+    assert.deepEqual(result.data, { lane: w.lane, hash: w.signed.hash, nonce: 1, state: 'unknown' });
     const records = w.rows(), effects = [...w.events];
     for (const reload of [false, true]) {
       if (reload) await w.reload();
@@ -520,8 +412,8 @@ test('a different CREATE network or fork withholds confirmation and changed conf
       if (field in w.network.forks) w.network.forks[field].activated = !w.network.forks[field].activated;
       else w.network[field] = 'changed';
     };
-    const invoked = field === 'signature';
-    assert.equal((await w.send()).error.code, invoked ? 'confirm_rejected' : 'payload_mismatch');
+    const invoked = field === 'signature', answer = await w.send();
+    assert.deepEqual([answer.error?.code, answer.error?.cause, answer.data.state], invoked ? ['outcome_unknown', 'confirm_rejected', 'unknown'] : ['payload_mismatch', undefined, 'withheld']);
     assert.equal(w.rows().at(-1).kind, invoked ? 'confirm-unknown' : 'confirm-withheld');
     assert.equal(w.confirms.length, Number(invoked));
     assert.equal(w.sent, undefined);
@@ -532,13 +424,14 @@ test('a different CREATE network or fork withholds confirmation and changed conf
 test('an uncertain journal write withholds CREATE and prevents another signature', async (t) => {
   const w = await wallet(t, 'create'), put = w.journal.put;
   w.journal.put = (key, value) => put(key, { ...value, extra: true });
-  assert.equal((await w.send()).error.code, 'journal_error');
+  const first = await w.send();
+  assert.deepEqual([first.error?.code, first.error?.cause, first.data.state], ['outcome_unknown', 'journal_error', 'unknown']);
   assert.equal(w.rows().at(-1).kind, 'broadcast-withheld');
   assert.equal(w.sent, undefined);
   await w.reload();
   const refused = await w.send({ operationId: 'other' });
   assert.equal(refused.error.code, 'outcome_unknown');
-  assert.deepEqual(refused.data, { hash: w.signed.hash, nonce: 1 });
+  assert.deepEqual([refused.data.hash, refused.data.nonce], [w.signed.hash, 1]);
   assert.equal(w.events.filter(e => e === 'sign').length, 1);
 });
 
@@ -556,7 +449,7 @@ test('a failed acceptance write keeps the issued nonce after reload', async (t) 
 });
 
 test('a lost lease release cannot replace the payment result or cause a retry', async (t) => {
-  const w = await wallet(t, 'pay', { resume: true });
+  const w = await wallet(t, 'pay');
   w.phase = phase => { if (phase === 'release') throw Error('lost'); };
   checkStages(w, await w.send());
   await w.reload();
@@ -566,33 +459,35 @@ test('a lost lease release cannot replace the payment result or cause a retry', 
 
 const savesOutcome = rows => /^broadcast-(acknowledged|unknown)$/.test(rows[0]?.kind);
 // The answer names the transaction that was signed and sent, and nothing is signed, sent or asked twice.
-function checkSentOnce(w, result, code, message) {
+function checkSentOnce(w, result, cause) {
   assert.equal(result.success, false);
-  assert.deepEqual(result.data, { hash: w.signed.hash, nonce: 1 });
-  assert.equal(result.error.code, code);
-  assert.match(result.error.message, message);
+  assert.deepEqual(result.data, { lane: w.lane, hash: w.signed.hash, nonce: 1, state: 'unknown' });
+  assert.deepEqual([result.error.code, result.error.cause], ['outcome_unknown', cause]);
+  assert.match(result.error.message, new RegExp(`may have been sent as transaction ${w.signed.hash}`));
   assert.deepEqual([w.inputs.length, w.prompts.length, w.events.filter(e => e === 'send').length], [1, 1, 1]);
 }
 
 for (const kind of ['pay', 'create']) {
-  for (const [answer, code, message] of [['accepted', 'outcome_unknown', /may or may not have reached the node/],
-    ['lost', 'outcome_unknown', /may or may not have reached the node/], ['refused', 'outcome_unknown', /may or may not have reached the node/]]) {
-    test(`${kind}: a failed save after the broadcast was ${answer} answers ${code} with the hash and nonce`, async (t) => {
+  for (const [answer, cause] of [['accepted', 'eb_persist_failed'], ['lost', undefined], ['refused', undefined]]) {
+    test(`${kind}: a failed save after the broadcast was ${answer} answers outcome_unknown with the hash and nonce`, async (t) => {
       const w = await wallet(t, kind);
       w.lost = answer === 'lost';
       if (answer === 'refused') w.nodeAnswer = 400;
       w.indexedDB.abortAt(savesOutcome, Error('the disk is full'));
-      checkSentOnce(w, await w.send(), code, message);
+      checkSentOnce(w, await w.send(), cause);
       assert.equal(w.rows().at(-1).kind, 'broadcast-started');
       assert.equal(w.journal.get(w.nonceLane)?.stage, kind === 'pay' ? undefined : answer === 'accepted' ? 'broadcast-accepted' : 'broadcast-started');
     });
   }
 
-  test(`${kind}: a failed save before the broadcast keeps the refusal and sends nothing`, async (t) => {
-    for (const stage of ['signed', 'confirm-started', 'confirm-acknowledged', 'broadcast-started']) {
+  test(`${kind}: a failed save before the broadcast sends no broadcast, and is a refusal only until the confirm request went out`, async (t) => {
+    for (const [stage, state] of [['signed', 'held'], ['confirm-started', 'withheld'], ['confirm-acknowledged', 'unknown'], ['broadcast-started', 'unknown']]) {
       const w = await wallet(t, kind);
       w.indexedDB.abortAt(rows => rows[0]?.kind === stage, Error('the disk is full'));
-      assert.deepEqual(await w.send(), { success: false, data: null, error: { code: 'eb_persist_failed', message: 'The wallet refused this request.' } }, stage);
+      const answer = await w.send(), asked = state === 'unknown';
+      assert.deepEqual(answer, { success: false, data: { lane: w.lane, ...(state !== 'held' && { hash: w.signed.hash }), ...(asked && { nonce: 1 }), state },
+        error: asked ? { code: 'outcome_unknown', message: answer.error.message, cause: 'eb_persist_failed' }
+          : { code: 'eb_persist_failed', message: 'The wallet could not save its record of this payment, so it sent nothing.' } }, stage);
       assert.equal(w.sent, undefined);
       w.restore();
     }
@@ -610,7 +505,7 @@ for (const kind of ['pay', 'create']) {
     for (const nonce of [0, 1]) {
       await w.reload();
       w.nonce = nonce;
-      checkSentOnce(w, await w.send(), 'outcome_unknown', /may or may not have reached the node/);
+      checkSentOnce(w, await w.send(), undefined);
       assert.deepEqual([w.rows(), w.journal.snapshot()], [records, journal]);
     }
   });
@@ -619,32 +514,34 @@ for (const kind of ['pay', 'create']) {
 test('a journal lock lost after the CREATE was sent answers an unknown outcome', async (t) => {
   const w = await wallet(t, 'create'), { withWalletLock } = w.journal;
   w.journal.withWalletLock = async (...args) => { await withWalletLock(...args); throw Error('lock lost'); };
-  checkSentOnce(w, await w.send(), 'outcome_unknown', /may or may not have reached the node/);
+  checkSentOnce(w, await w.send(), undefined);
 });
 
 test('a node refusal after the send is an unknown outcome, also after a reload', async (t) => {
   for (const kind of ['pay', 'create']) for (const status of [400, 408, 429, 499]) {
     const w = await wallet(t, kind);
     w.nodeAnswer = status;
-    checkSentOnce(w, await w.send(), 'outcome_unknown', /may or may not have reached the node/);
+    checkSentOnce(w, await w.send(), undefined);
     assert.equal(w.rows().at(-1).kind, 'broadcast-unknown');
     await w.reload();
-    checkSentOnce(w, await w.send(), 'outcome_unknown', /may or may not have reached the node/);
+    checkSentOnce(w, await w.send(), undefined);
     w.restore();
   }
 });
 
 test('the wallet refuses a changed binding, stale nonce or changed fee before asking the SDK to sign', async (t) => {
-  for (const kind of ['create', 'pay']) for (const change of ['binding', 'nonce', 'fee']) {
+  // The bind runs after consent, in the pass; these change between it and the signature lease.
+  const rebound = { binding: { endpoint: 'https://other.invalid/' }, connection: { connectionId: 'other' } };
+  for (const kind of ['create', 'pay']) for (const change of ['binding', 'connection', 'nonce', 'fee']) {
     const w = await wallet(t, kind);
     w.onConsent = () => {
       if (change === 'nonce') w.nonce = 1;
       if (change === 'fee') w.fee.rpcFee++;
-      if (change === 'binding') w.phase = () => ({ binding: { ...w.binding, endpoint: 'https://other.invalid/' } });
+      if (rebound[change]) w.phase = (phase) => phase === 'bind' ? undefined : { binding: { ...w.observe(), ...rebound[change] }, leaseId: 'lease' };
     };
-    assert.equal((await w.send()).success, false);
+    assert.equal((await w.send()).success, false, `${kind} ${change}`);
     assert.equal(w.prompts.length, 1);
-    assert.equal(w.events.includes('sign'), false);
+    assert.equal(w.events.includes('sign'), false, `${kind} ${change}`);
     assert.deepEqual(w.rows(), []);
     w.restore();
   }
@@ -702,8 +599,9 @@ test('final stop or authority changes block each transaction signer and transmit
         w.changed = !stop;
       }
     };
-    const result = await w.send();
-    assert.equal(result.error.code, stop ? 'writes_stopped' : 'tp1_identity_unapproved');
+    const result = await w.send(), code = stop ? 'writes_stopped' : 'tp1_identity_unapproved';
+    // After an accepted confirmation the node was given the signed bytes: the answer is unknown, with the refusal as cause.
+    assert.deepEqual([result.error.code, result.error.cause], stage === 'broadcast' ? ['outcome_unknown', code] : [code, undefined]);
     assert.equal(w.inputs.length, Number(stage !== 'sign'));
     assert.equal(w.confirms.length, Number(stage === 'broadcast'));
     assert.equal(w.sent, undefined);
@@ -842,8 +740,8 @@ test('the signed artifact byte limit is checked before invoking the primitive', 
 
 test('a CREATE without a journal or with a pending nonce does not reach signing', async (t) => {
   const w = await wallet(t, 'create');
-  w.phase = () => ({ binding: w.binding, pending: true });
-  assert.equal((await w.send()).error.code, 'outcome_unknown');
+  w.phase = () => ({ binding: w.observe(), pending: true });
+  assert.equal((await w.send()).error?.code, 'outcome_unknown');
   w.journal = null;
   await w.reload();
   assert.equal((await w.send()).error.code, 'not_configured');
@@ -880,7 +778,7 @@ test('two tabs serialize CREATE journal work and refuse stale or foreign sign ha
     await page.evaluate(async ({ network, chainIdentity }) => {
       const { createSessionBoundary } = await import('/session-boundary.mjs');
       const { createWalletFence } = await import('/wallet-fence.mjs');
-      const { ebSign } = await import('/effect-boundary.mjs');
+      const { ebSign, ebTransmit } = await import('/effect-boundary.mjs');
       const address = '0x' + 'a'.repeat(64);
       const nonceLane = JSON.stringify([network, chainIdentity, address]);
       const events = window.events = [];
@@ -896,6 +794,10 @@ test('two tabs serialize CREATE journal work and refuse stale or foreign sign ha
           rpcUrl: () => 'relay', transportRpcUrl: 'relay', pin: { digest: () => 'binding', refresh() {} },
         });
         let journal, handle;
+        function transmit(send) {
+          const step = boundary.sendStep();
+          return ebTransmit(send, step.handle)(step.bytes);
+        }
         async function refused(candidate) {
           try { await journal(nonceLane, () => events.push('unexpected work'), candidate); }
           catch (error) { return error.code; }
@@ -927,8 +829,11 @@ test('two tabs serialize CREATE journal work and refuse stale or foreign sign ha
             await ebSign(() => new TextEncoder().encode(JSON.stringify(tx)), handle)();
             return tx;
           },
-          beforeConfirm() {}, async confirm() { if (first) events.push(await refused(handle)); },
-          beforeBroadcast() {}, broadcast() { events.push(operationId + ' complete'); },
+          beforeConfirm() {}, async confirm() {
+            if (first) events.push(await refused(handle));
+            return transmit(() => {});
+          },
+          beforeBroadcast() {}, broadcast() { return transmit(() => events.push(operationId + ' complete')); },
         });
       };
     }, transport());
@@ -971,6 +876,49 @@ test('a failed journal callback releases the wallet without signing and a fresh 
   const requests = w.locks.requests;
   assert.equal(await lock(nonceLane, (...args) => args.length), 0);
   assert.equal(w.locks.requests, requests + 1);
+});
+
+test("the send step's journal lock runs CREATE journal work only under its live send handle", async () => {
+  const w = transactionPass('create'), tab = w.open(), other = transactionPass('create'), journal = memoryAnchorJournal();
+  const nonceLane = JSON.stringify(['testnet', 'chain', 'wallet']), issued = { stage: 'broadcast-started', hash: 'digest' };
+  const order = [], release = Promise.withResolvers(), foreign = Promise.withResolvers();
+  let lock, second;
+  // Refused before the work runs, whatever handle the caller adds.
+  const refused = async (handle) => assert.rejects(async () => lock(nonceLane, () => assert.fail('the journal work ran'), handle), { code: 'tp1_fence_not_owned' });
+  const elsewhere = other.boundary.transaction({ ...other.spec, async beforeBroadcast() { foreign.resolve(other.boundary.sendStep()); await release.promise; } });
+  const { handle: foreignHandle } = await foreign.promise;
+  await w.boundary.transaction({ ...w.spec, async beforeBroadcast() {
+    ({ journalLock: lock } = w.boundary.sendStep());
+    second = tab.transaction({ ...w.spec, identity: { ...w.spec.identity, operationId: 'next' }, lane: '["create","next"]',
+      async sign() { order.push('second tab'); await refused(); throw new Error('nothing to sign'); } });
+    second.catch(() => {});
+    for (let turn = 0; turn < 5; turn++) await settle();
+    const { requests } = w.locks;
+    await within(lock(nonceLane, async () => {
+      await journal.put(nonceLane, issued);
+      await settle();
+      assert.deepEqual(await journal.get(nonceLane), issued);
+      order.push('journal');
+    }), 'the journal work waits for the lock its own pass holds');
+    assert.equal(w.locks.requests, requests, 'the work runs under the lock the pass already holds');
+    assert.deepEqual([w.effects, w.rows().at(-1).kind], [['sign', 'confirm'], 'broadcast-started']);
+  }, broadcast: () => { order.push('broadcast'); return w.spec.broadcast(); } });
+  await assert.rejects(second, /nothing to sign/);
+  assert.deepEqual(order, ['journal', 'broadcast', 'second tab']);
+  await refused();
+  await refused(foreignHandle);
+  release.resolve();
+  await elsewhere;
+  assert.deepEqual(w.effects, ['sign', 'confirm', 'broadcast']);
+});
+
+test('no authentication can be prepared outside a running transaction', async () => {
+  const w = transactionPass();
+  await assert.rejects(w.boundary.authTail(), { code: 'eb_effect_outside_stage' });
+  await w.run();
+  const reads = w.reads;
+  await assert.rejects(w.boundary.authTail(), { code: 'eb_effect_outside_stage' });
+  assert.deepEqual([w.reads, w.effects], [reads, ['sign', 'confirm', 'broadcast']]);
 });
 
 for (const kind of ['pay', 'create']) {

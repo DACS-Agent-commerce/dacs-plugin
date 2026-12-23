@@ -4,6 +4,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import { portalHarness, tabLocks, tabStorage } from './helpers/portal-auto-harness.mjs';
+import { transactionWallet } from './helpers/tp1-transaction-wallet.mjs';
+import { UNKNOWN_PAYMENTS } from './helpers/unknown-outcome-cases.mjs';
 
 const HASH = 'a'.repeat(64);
 const PINNED = { profile: 'testnet-tp1', evidenceMode: 'testnet-tp1-pinned', network: 'TEST', chainIdentity: 'b'.repeat(64), methods: ['sendTransaction'] };
@@ -34,8 +36,8 @@ function open({ status = 'payment_handoff', initial = 'approved', evidence = NAT
   return h;
 }
 const recheck = (auto) => (auto ? ['Re-check DACS steps'] : []);
-function checkWarning(h, auto) {
-  assert.ok(h.text().includes(UNKNOWN), h.text());
+function checkWarning(h, auto, hash = HASH) {
+  assert.ok(h.text().includes(UNKNOWN.replace(HASH, hash)), h.text());
   assert.doesNotMatch(h.text() + h.log(), FORBIDDEN);
   assert.deepEqual(h.buttons(), recheck(auto));
 }
@@ -53,6 +55,32 @@ for (const auto of [false, true]) {
       assert.deepEqual(h.reports(), [...(native ? [] : [{ token: 'TEST', txHash: HASH }]),
         { token: 'TEST', walletError: UNKNOWN, ...(native && { txHash: HASH }), ...(native && auto && { walletErrorCode: 'outcome_unknown' }) }]);
       assert.equal(h.wallet.length, 1);
+    }
+  });
+
+  test(`${entry} page: every unknown answer of the testnet wallet itself is shown with its hash, kept and never paid again`, async (t) => {
+    for (const [name, arrange] of UNKNOWN_PAYMENTS) {
+      const w = await transactionWallet(t, 'pay'), shared = tabStorage(), methods = [];
+      arrange(w);
+      // The page's requests are answered by the running wallet, not by a written answer.
+      const wallet = ({ method }) => { methods.push(method); return w.send(); };
+      const h = open({ auto, shared, wallet });
+      await h.start();
+      const [pay] = h.document.getElementById('flow').querySelectorAll('button').filter((button) => button.text === 'Send payment from wallet');
+      await pay.fire('click');
+      const { hash } = w.signed, posts = w.posts.length;
+      checkWarning(h, auto, hash);
+      assert.deepEqual(JSON.parse(shared.getItem('dacs:payment:TEST')), { nonce: 7, txHash: hash }, name);
+      await pay.fire('click');
+      const later = open({ auto, shared, initial: 'payment_handoff', wallet });
+      await later.start();
+      checkWarning(later, auto, hash);
+      assert.deepEqual(methods, ['sendTransaction'], name);
+      // The wallet itself holds the payment too, whoever asks.
+      w.indexedDB.failReads(Infinity);
+      assert.equal((await w.send()).error.code, 'outcome_unknown');
+      assert.deepEqual([w.posts.length, w.inputs.length], [posts, 1], name);
+      w.restore();
     }
   });
 
