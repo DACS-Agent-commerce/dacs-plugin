@@ -1081,7 +1081,8 @@ test('the lane refuses a purchase whose settlement never reached the ledger, bef
   assert.deepEqual(nextDay.report.stopped, {first: refusesAll, registered: step(withheld.code)});
   untouched();
   nextDay.untouched();
-  const before = w.bytes(), {called, ...answered} = askFresh(w);
+  const before = w.bytes(), answered = askFresh(w);
+  delete answered.called;
   assert.deepEqual(answered, {first: refusesAll, second: passes, egress: invalid.code});
   await run(w, async owner => {
     for (const [stage, settlementId] of [['anchor', 'another'], ['payment', 'another'], ['payment', 'paid']]) {
