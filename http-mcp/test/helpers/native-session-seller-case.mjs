@@ -12,7 +12,6 @@ const connectorScope = await installSellerConnectorHooks();
 await import('./lift-purchase-hold.mjs');
 
 const SWITCH_ON_URL = new URL('../../src/sdk/switch-on.mjs', import.meta.url).href;
-const observerKey = '__sellerOfferObserver';
 const capturedResolvers = [];
 let endpointProofCalls = 0;
 
@@ -27,17 +26,17 @@ const observerHooks = registerHooks({
     assert.equal(source.split(proofLine).length, 2, 'one endpointProofFor site');
     source = source.replace(
       resolverLine,
-      () => `const delegatedCommandsFor = globalThis.${observerKey}.recordResolver(createDelegatedCommandsFor({ record, ops, accounts, isCurrent: key.current, readVerifiedSeller, isBuyerRecovery }));`,
+      () => 'const delegatedCommandsFor = globalThis.__sellerOfferObserver.recordResolver(createDelegatedCommandsFor({ record, ops, accounts, isCurrent: key.current, readVerifiedSeller, isBuyerRecovery }));',
     );
     source = source.replace(
       proofLine,
-      () => `endpointProofFor: globalThis.${observerKey}.wrapEndpointProof(endpointProofFor),`,
+      () => 'endpointProofFor: globalThis.__sellerOfferObserver.wrapEndpointProof(endpointProofFor),',
     );
     return { ...loaded, source };
   },
 });
 
-globalThis[observerKey] = {
+globalThis.__sellerOfferObserver = {
   recordResolver(resolver) {
     capturedResolvers.push(resolver);
     return resolver;
@@ -189,7 +188,7 @@ test('a paid prepare with a signed fixture offer pins that seller and keeps the 
           cleanupErrors.push(error);
         } finally {
           observerHooks.deregister();
-          delete globalThis[observerKey];
+          delete globalThis.__sellerOfferObserver;
         }
       }
     }

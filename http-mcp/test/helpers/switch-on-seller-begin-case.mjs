@@ -15,7 +15,6 @@ const connectorScope = await installSellerConnectorHooks();
 await import('./lift-purchase-hold.mjs');
 
 const SWITCH_ON_URL = new URL('../../src/sdk/switch-on.mjs', import.meta.url).href;
-const observerKey = '__sellerBeginObserver';
 const observed = {
   gates: [],
   records: new Map(),
@@ -38,10 +37,10 @@ const observerHooks = registerHooks({
     for (const line of [gateLine, inputsLine, resolverLine, recordReturnLine]) {
       assert.equal(source.split(line).length, 2, `expected one observation site: ${line}`);
     }
-    source = source.replace(gateLine, () => `const sellerGate = globalThis.${observerKey}.recordGate(createSellerActionGate({ ops, accounts, now, buyerFor, open, lookup }));`);
-    source = source.replace(inputsLine, () => `...globalThis.${observerKey}.wrapInputs(wallet, sellerSessionInputs({ db, accountId, wallet, admission, now, readVerifiedSeller })) };`);
-    source = source.replace(resolverLine, () => `const delegatedCommandsFor = globalThis.${observerKey}.wrapResolver(wallet, createDelegatedCommandsFor({ record, ops, accounts, isCurrent: key.current, readVerifiedSeller, isBuyerRecovery }));`);
-    source = source.replace(recordReturnLine, () => `return globalThis.${observerKey}.recordSession(Object.assign(record, { protocol, delegatedCommandsFor, transport, transportRefusal, service: heldService(createPurchaseService({ ...shared, admission, verifier, protocol, stopped, feeCeilingOs }), transportRefusal) }));`);
+    source = source.replace(gateLine, () => 'const sellerGate = globalThis.__sellerBeginObserver.recordGate(createSellerActionGate({ ops, accounts, now, buyerFor, open, lookup }));');
+    source = source.replace(inputsLine, () => '...globalThis.__sellerBeginObserver.wrapInputs(wallet, sellerSessionInputs({ db, accountId, wallet, admission, now, readVerifiedSeller })) };');
+    source = source.replace(resolverLine, () => 'const delegatedCommandsFor = globalThis.__sellerBeginObserver.wrapResolver(wallet, createDelegatedCommandsFor({ record, ops, accounts, isCurrent: key.current, readVerifiedSeller, isBuyerRecovery }));');
+    source = source.replace(recordReturnLine, () => 'return globalThis.__sellerBeginObserver.recordSession(Object.assign(record, { protocol, delegatedCommandsFor, transport, transportRefusal, service: heldService(createPurchaseService({ ...shared, admission, verifier, protocol, stopped, feeCeilingOs }), transportRefusal) }));');
     return { ...loaded, source };
   },
 });
@@ -49,7 +48,7 @@ const observerHooks = registerHooks({
 const isSyncFunction = (value) => typeof value === 'function' && Object.prototype.toString.call(value) !== '[object AsyncFunction]';
 const wrappedReaders = new WeakMap();
 
-globalThis[observerKey] = {
+globalThis.__sellerBeginObserver = {
   recordGate(gate) {
     observed.gates.push(gate);
     return gate;
@@ -480,7 +479,7 @@ test('each buyer uses only its own verified seller and approval reader for begin
       cleanupErrors.push(error);
     }
     observerHooks.deregister();
-    delete globalThis[observerKey];
+    delete globalThis.__sellerBeginObserver;
   }
   if (cleanupErrors.length > 0) throw cleanupErrors[0];
 });
