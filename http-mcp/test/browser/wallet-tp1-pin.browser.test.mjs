@@ -550,7 +550,8 @@ async function sessionWithoutRpcWrapper() {
   const source = await readFile(url, 'utf8');
   const wrapper = /^ {4}if \(pin && typeof demos\._doPost.*?^ {4}}\n/gms;
   assert.equal(source.match(wrapper)?.length, 1);
-  const copy = source.replace(wrapper, '').replaceAll("from './", "from '" + new URL('.', url).href);
+  const copy = source.replace(wrapper, '').replaceAll("from './", "from '" + new URL('.', url).href)
+    .replaceAll("from '../", "from '" + new URL('..', url).href);
   return (await import('data:text/javascript;base64,' + Buffer.from(copy).toString('base64'))).createSdkWalletSession;
 }
 

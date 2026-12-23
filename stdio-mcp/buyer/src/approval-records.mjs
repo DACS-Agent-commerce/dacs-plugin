@@ -1,6 +1,9 @@
 import {canonicalize, sha256Hex} from '@kynesyslabs/dacs';
 import {isPurchaseOperationId} from '@kynesyslabs/dacs-client';
 
+/** The SDK's check of a purchase ID, shared with the journal: returns a boolean and never throws. */
+export {isPurchaseOperationId};
+
 /** Maximum UTF-8 bytes per ordinary record entry. */
 export const MAX_SIGN_BYTES = 65_536;
 /** Maximum bytes per CREATE request, original or preimage. */

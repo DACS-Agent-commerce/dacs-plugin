@@ -1,0 +1,65 @@
+{
+  "version": 1,
+  "days": {
+    "1970-01-01": "0",
+    "1970-01-02": "39000000000"
+  },
+  "keyedReservations": [
+    {
+      "key": "[\"pur_settle0000000000\",\"anchor\"]",
+      "purchaseId": "pur_settle0000000000",
+      "stage": "anchor",
+      "day": "1970-01-02",
+      "parts": {
+        "priceOs": "0",
+        "networkFeeOs": "18000000000",
+        "storageFeeOs": "2000000000"
+      },
+      "remaining": {
+        "priceOs": "0",
+        "networkFeeOs": "18000000000",
+        "storageFeeOs": "2000000000"
+      },
+      "revision": 1,
+      "released": false,
+      "settlements": [],
+      "moves": [
+        {
+          "id": "next-day:anchor",
+          "revision": 1,
+          "fromDay": "1970-01-01",
+          "toDay": "1970-01-02",
+          "amountOs": "20000000000"
+        }
+      ]
+    },
+    {
+      "key": "[\"pur_settle0000000000\",\"payment\"]",
+      "purchaseId": "pur_settle0000000000",
+      "stage": "payment",
+      "day": "1970-01-02",
+      "parts": {
+        "priceOs": "1000000000",
+        "networkFeeOs": "18000000000",
+        "storageFeeOs": "0"
+      },
+      "remaining": {
+        "priceOs": "1000000000",
+        "networkFeeOs": "18000000000",
+        "storageFeeOs": "0"
+      },
+      "revision": 1,
+      "released": false,
+      "settlements": [],
+      "moves": [
+        {
+          "id": "next-day:payment",
+          "revision": 1,
+          "fromDay": "1970-01-01",
+          "toDay": "1970-01-02",
+          "amountOs": "19000000000"
+        }
+      ]
+    }
+  ]
+}

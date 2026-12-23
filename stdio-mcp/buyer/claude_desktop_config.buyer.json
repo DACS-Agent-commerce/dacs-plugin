@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "dacs-offline-buyer": {
+      "command": "node",
+      "args": ["/absolute/path/to/dacs-plugin/stdio-mcp/buyer/src/server.mjs"],
+      "env": {
+        "DACS_BUYER_WALLET_MODE": "offline"
+      }
+    }
+  }
+}
