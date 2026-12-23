@@ -27,6 +27,8 @@ const SESSION_BEGIN_PREFIX = 'dacs-session-begin:v1:';
 const BUYER_CLAIM = /^did:demos:agent:[0-9a-f]{64}$/;
 /** What both approvals and every message of one purchase must agree on. */
 const SCOPE = ['buyer', 'seller', 'listingPin', 'jobId'];
+/** How far the two clocks may move apart during one step, in milliseconds. */
+const MAX_CLOCK_GAP_MS = 5_000;
 
 function refuse(code, cause) {
   throw Object.assign(new Error(code, {cause}), {code});
@@ -130,6 +132,8 @@ const CHECKS = {
  *   tries it once, after the permit and right before the wallet request. Nothing undoes it, and later the write is only read back.
  * - finalCheck({phase}) returns only for the paid write this step claimed, while nothing was saved since. It throws otherwise.
  * - requireOpenApproval({purchaseId, approval}) and reapproval(purchaseId) read under the last owner given to the guard.
+ *   requireOpenApproval({purchaseId, approval}, owner) reads under exactly that live owner, also before a step, and compares the approval
+ *   with the saved purchase too.
  * - retained({purchaseId, approval, kind}) resolves the stored request, also after a restart. It never signs. For a paid write it is
  *   {operationId, content, originalRequest, writeState}.
  * - closeBinding(owner, {purchaseId, approval}) resolves the revision of the first close, also while stopped or closed and after the
@@ -185,10 +189,18 @@ export function createApprovalGuard(ports) {
   }
 
   // The calendar clock can be set back, and the counter can stand still while the computer sleeps. The first to run out ends the step.
+  // checkClocks compares the two.
   function timeLeft({deadlineAt, endsAt}) {
     const left = Math.min(endsAt - monotonic(), deadlineAt - clock.now());
     demand(left > 0, 'unavailable');
     return left;
+  }
+  // The clocks started together. If they moved apart, one of them stood still or was set, and the time of the step is not known.
+  // The step remembers that, so it stays refused when the clocks come together again.
+  function checkClocks(step) {
+    const {deadlineAt, endsAt} = step, gap = (endsAt - monotonic()) - (deadlineAt - clock.now());
+    if (!(Math.abs(gap) <= MAX_CLOCK_GAP_MS)) step.clocksParted = true;
+    demand(!step.clocksParted, 'unavailable');
   }
   function checkStep(step) {
     checkOpen();
@@ -220,6 +232,7 @@ export function createApprovalGuard(ports) {
       step.stillCovers('payment');
       try { checkCovered(step, ['payment']); } catch (error) { if (error.code !== 'purchase_reservation_unbound') throw error; }
     }
+    checkClocks(step);
     return open;
   }
 
@@ -424,8 +437,15 @@ export function createApprovalGuard(ports) {
     // A renewal opens one message and no transaction. Without a registered stage it may only read.
     if (current.approval === 'R') checkCovered(current, STAGES);
     paid.checkClaimed(current, open);
+    checkClocks(current);
   }
-  const requireOpenApproval = scope => { checkOpen(); openApproval(lastOwner, scope); };
+  const requireOpenApproval = (scope, ...given) => {
+    checkOpen();
+    if (given.length === 0) { openApproval(lastOwner, scope); return; }
+    const [owner] = given, {purchaseId} = scope, {approved} = openApproval(owner, scope);
+    demand(!current || !journal.isLive(current.owner) || current.purchaseId === purchaseId, 'approval_step_active');
+    matching(() => approvedOperation(purchaseId, approved));
+  };
   function reapproval(purchaseId) {
     const {record} = stored(lastOwner, purchaseId, 'R');
     if (!record) return null;
