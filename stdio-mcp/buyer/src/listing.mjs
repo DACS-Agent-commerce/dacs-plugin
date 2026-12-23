@@ -6,6 +6,7 @@ import { ed25519Verify, publicKeyFromRaw, signedBytes } from '@kynesyslabs/dacs/
 import {parseDemosAgentClaimReference, identityBundleHash} from '@kynesyslabs/dacs/identity';
 import { isListing } from '@kynesyslabs/dacs/artifacts';
 import { validateListingArtifact, isVerifiedListingAdmission } from '@kynesyslabs/dacs';
+import { OperationError } from '@kynesyslabs/dacs-client';
 import {protocolSupport, MAX_PRICE_OS} from './protocol-contract.mjs';
 import { CLAIM, EVIDENCE_SIMULATED, LISTING_ID, normalizeVersion, canonicalClaim, sameClaim } from './directory.mjs';
 import { catalogSurfaces, contractRefusal, directoryCauseOf, isListingAnchorKind } from './listing-evidence.mjs';
@@ -16,6 +17,8 @@ export const DEM_RAIL = Object.freeze({ railId: 'demos-native:DEM', railVersion:
 export const DEM_DECIMALS = 9;
 const LOCATOR = /^stor-[0-9a-f]{40}$/;
 const MAX_ARTIFACT_BYTES = 64 * 1024;
+/** Wallet modes in which this reader may call a supported Listing purchasable. Whether it is offered is decided by projectBuyerListing. */
+const PURCHASE_MODES = [EVIDENCE_SIMULATED, 'keystore'];
 
 const str = (value, max) => (typeof value === 'string' ? value.slice(0, max) : undefined);
 
@@ -155,7 +158,7 @@ function artifactFromRecord(record) {
 
 /**
  * Returns a read-only verifier. Missing readers throw and invalid coordinates reject.
- * Only a local simulated wallet can rehearse a supported purchase.
+ * Only the local wallet mode, simulated or keystore, makes a supported Listing purchasable here.
  */
 export function createListingVerifier({ directory, chain, now = Date.now, walletMode } = {}) {
   if (!directory || typeof directory.findSummary !== 'function') throw Error('directory_client_required');
@@ -282,7 +285,7 @@ export function createListingVerifier({ directory, chain, now = Date.now, wallet
     const out = {
       evidenceMode: directory.evidenceMode,
       verified: true,
-      purchasable: gate.purchasable && walletMode === EVIDENCE_SIMULATED,
+      purchasable: gate.purchasable && PURCHASE_MODES.includes(walletMode),
       purchaseProfileSupported: gate.purchasable,
       fundedPurchaseAvailable: false,
       coordinates,
@@ -304,4 +307,30 @@ export function createListingVerifier({ directory, chain, now = Date.now, wallet
   }
 
   return Object.freeze({ getListing });
+}
+
+/**
+ * What the Listing tool shows for a reader's result. A Listing the reader did not call purchasable keeps its own reasons and is not
+ * checked again. Any other is checked once more by `verifier`, against the request and never against the coordinates in the result, and
+ * is offered only with purchases switched on and the keystore wallet. A held check shows the Listing as not for sale with the
+ * check's message. Throws listing_mismatch when the check does not cover the requested Listing, and the check's other errors.
+ */
+export async function projectBuyerListing(result, { request: { listingId, version, seller }, verifier, activation, mode }) {
+  const shown = { ...result, purchasable: false, fundedPurchaseAvailable: false };
+  if (result?.verified !== true || result.purchasable !== true) return shown;
+  let verdict;
+  try {
+    verdict = await verifier.verify({ listingId, version, seller, fresh: true });
+  } catch (error) {
+    if (error?.code !== 'profile_not_admitted') throw error;
+    return { ...shown, reason: error.message, purchaseReason: error.message };
+  }
+  const { transactable, listing, checks } = verdict ?? {};
+  const matches = Array.isArray(checks) ? checks.filter(check => check?.name === 'directory-coordinates-match') : [];
+  if (transactable !== true || !matches.length || !matches.every(check => check.ok === true) || listing?.listingId !== listingId
+    || listing.listingVersion !== version || listing.seller?.identity?.presentedBy !== seller) {
+    throw new OperationError('listing_mismatch', 'the checked Listing is not the requested one');
+  }
+  if (activation !== 'testnet-tp1' || mode !== 'keystore') return { ...shown, purchaseReason: 'funded_purchase_unavailable' };
+  return { ...shown, purchasable: true, fundedPurchaseAvailable: true };
 }

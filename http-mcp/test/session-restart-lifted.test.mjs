@@ -7,9 +7,10 @@ import assert from 'node:assert/strict';
 import './helpers/lift-purchase-hold.mjs';
 
 const { canonicalize } = await import('@kynesyslabs/dacs');
-const { DEVNET_AGREEMENT_KIND, DEVNET_AGREEMENT_PROFILE, OFFLINE_AGREEMENT_MODE } = await import('@kynesyslabs/dacs-client');
+const { DEVNET_AGREEMENT_KIND, DEVNET_AGREEMENT_PROFILE } = await import('@kynesyslabs/dacs-client');
+const { PURCHASE_LIMITS } = await import('../src/config.mjs');
 const { databaseRows } = await import('./helpers/database-rows.mjs');
-const { prepareRefused, recoveryRow } = await import('./helpers/switch-on-world.mjs');
+const { recoveryRow } = await import('./helpers/switch-on-world.mjs');
 const { admittedSessionWorld } = await import('./helpers/admitted-session.mjs');
 const { TEST_FEE_LIMIT } = await import('./helpers/fee-limits.mjs');
 
@@ -18,8 +19,8 @@ const purchaseRows = (world) => world.h.app.db.prepare("SELECT COUNT(*) AS n FRO
 const builds = (world) => [world.captured.sources.length, world.captured.protocols.length, world.counters.walletRequests];
 
 /** A world whose one buyer has `count` retained purchases, restarted once. */
-async function restartedWorld(t, { retained = true } = {}) {
-  const world = await admittedSessionWorld(t);
+async function restartedWorld(t, { retained = true, settings } = {}) {
+  const world = await admittedSessionWorld(t, { settings });
   const buyer = await world.linkBuyer();
   const seeded = retained ? await world.retainedPurchase(buyer) : await world.seedPurchase(buyer);
   await world.restart();
@@ -53,10 +54,14 @@ test('a purchase with no recovery row after a restart is held the same way and b
   assert.deepEqual(builds(world), [0, 0, 0]);
 });
 
-test('a purchase made after a restart opens one session over the reopened journal and stops where the Listing verifier and service are missing', async (t) => {
-  const { world, buyer } = await restartedWorld(t);
+test('a new purchase after restart prepares over the reopened journal and leaves the old lane entry intact', async (t) => {
+  // The earlier purchase is still open, so the buyer needs room for a second one.
+  const settings = { purchaseLimits: { ...PURCHASE_LIMITS, maxUnpaidPerAccount: 2, maxUnpaidPerWallet: 2 } };
+  const { world, buyer, seeded } = await restartedWorld(t, { settings });
   const journal = await journalBytes(world), rows = purchaseRows(world);
-  await assert.rejects(world.h.app.services.purchases.prepare({ ...world.prepareArgs(buyer), protocol: OFFLINE_AGREEMENT_MODE }), prepareRefused);
+  const { prepared } = await world.openSession(buyer);
+  assert.notEqual(prepared.id, seeded.operationId);
+  assert.equal(prepared.status, 'agreement_pending');
   const reopened = world.h.app.services.clientJournal;
   assert.equal(world.captured.sources.length, 1, 'one session source');
   const [{ options, sourceCapability }] = world.captured.sources;
@@ -64,7 +69,7 @@ test('a purchase made after a restart opens one session over the reopened journa
   assert.equal(sourceCapability.journal, reopened);
   assert.equal(world.captured.protocols.length, 1);
   assert.deepEqual([world.counters.sellerRequests, world.counters.walletRequests], [0, 0]);
-  assert.equal(purchaseRows(world), rows, 'no purchase was created');
+  assert.equal(purchaseRows(world), rows + 1, 'one new purchase');
   assert.equal(await journalBytes(world), journal, 'the old lane record is unchanged');
 });
 

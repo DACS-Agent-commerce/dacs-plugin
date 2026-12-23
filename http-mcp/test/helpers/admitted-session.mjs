@@ -2,25 +2,28 @@
 // recorders around the client's protocol factory, the node-wallet keyless source, the wallet bridge and the evidence
 // recorder, and a signed fixture Listing whose seller endpoint is the origin https://seller.example.
 //
-// It never lifts the purchase hold. A file that opens a session imports ./lift-purchase-hold.mjs first and loads this
-// module after it; openSession and a claimed delivery seed throw while the hold stands in the process.
+// It never lifts the purchase hold. openSession prepares a purchase, which needs no lift. A claimed delivery seed throws
+// while the hold stands in the process, so a file that needs one imports ./lift-purchase-hold.mjs first and loads this
+// module after it.
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import { canonicalize, contentHash } from '@kynesyslabs/dacs';
 import * as installedClient from '@kynesyslabs/dacs-client';
 import { DEVNET_AGREEMENT_KIND, DEVNET_AGREEMENT_PROFILE, OFFLINE_AGREEMENT_MODE } from '@kynesyslabs/dacs-client';
 import * as installedNodeWallet from '@kynesyslabs/dacs-client/node-wallet';
+import * as installedReceipts from '@kynesyslabs/dacs-client/dacs/sr2-receipts';
 import * as installedBridge from '@kynesyslabs/dacs-client/purchase/wallet-bridge';
 import * as installedRecorder from '@kynesyslabs/dacs-client/purchase/evidence-recorder';
 import { TP1_APPROVED_IDENTITY_RECORD } from '@kynesyslabs/dacs/wire';
 import { createLaneView, walletLane } from '../../src/portal/agreement-create-lane.mjs';
+import { checkNativeInputs } from '../../src/sdk/native-session-capabilities.mjs';
 import { AGREEMENT_PROFILE, purchasePathHeld } from '../../src/sdk/purchase-hold.mjs';
 import { sha256Hex } from '../../src/util/ids.mjs';
 import { fixtureListing } from '../fixtures/listings.mjs';
 import { createEphemeralWallet } from '../fixtures/wallet.mjs';
 import { linkedUser } from './flows.mjs';
 import { startHarness } from './harness.mjs';
-import { NODE_ORIGIN, accountOf, prepareRefused, routedFetch, switchedOn, tp1Node } from './switch-on-world.mjs';
+import { NODE_ORIGIN, accountOf, routedFetch, switchedOn, tp1Node } from './switch-on-world.mjs';
 import { TEST_FEE_LIMIT } from './fee-limits.mjs';
 
 // The client exports no subpath for its stop record, so it is loaded by file next to the package entry.
@@ -32,12 +35,20 @@ export const SELLER_ENDPOINT = 'https://seller.example';
 /** The fixture seller and its signed Listing; the buyer's wallet is never the seller's. */
 export const SELLER = createEphemeralWallet();
 export const LISTING = fixtureListing(SELLER, { publicEndpoint: SELLER_ENDPOINT });
+// The client functions each buyer session's native inputs are made with, by the namespace they are read from.
+export const NATIVE_FUNCTIONS = {
+  root: ['createDevnetNativeCommitmentCapability', 'createNativePaymentEvidenceConsumer', 'createDemDeliveryContextRouteCaller', 'createNativeDemDeliveryCapability'],
+  nodeWallet: ['createKeylessEvidenceSource', 'admitTp1Authority'],
+  receipts: ['createAuthenticatedReceiptReader'],
+};
+/** What the terms of a purchase declare when its session holds every native input. */
+export const DECLARATIONS = ['transportBinding', 'agreementContext', 'nativeDelivery', 'sellerCommitment', 'nativePayment', 'nativePaymentEvidence', 'sellerTransport'];
 // Node messages the double answers; any other one is counted as an attempted write and refused.
 const NODE_READS = new Set(['getBlockByNumber', 'getNetworkParameters', 'getAddressInfo', 'searchStoragePrograms', 'getAddressNonce']);
 
 /** The verified result for `seller` over LISTING, as a listing verifier returns it. */
 export function verifiedListing(seller) {
-  return { transactable: true, seller, disposition: 'valid', checks: [], evidence: { chainMode: 'public-chain-read' }, contentHash: contentHash(LISTING),
+  return { transactable: true, listingId: LISTING.listingId, version: LISTING.listingVersion, seller, disposition: 'valid', checks: [], evidence: { chainMode: 'public-chain-read' }, contentHash: contentHash(LISTING),
     anchor: 'fixture', price: { amount: '2.5', currency: 'DEM', amountOs: '2500000000' }, payee: SELLER.address, listing: LISTING };
 }
 
@@ -86,21 +97,39 @@ function worldNode(node) {
   return node;
 }
 
+// `namespace` with each named function it has forwarding to the real one. `captured.native` gets one `{ name, options, result }`
+// per call; `hooks.native(name, make, options)`, when set, answers in place of `make()`, which calls the real function.
+function recordedParts(namespace, names, captured, hooks) {
+  const recorded = { ...namespace };
+  for (const name of names) {
+    const real = namespace?.[name];
+    if (typeof real !== 'function') continue;
+    recorded[name] = (options) => {
+      const entry = { name, options }, make = (given = options) => real(given);
+      captured.native.push(entry);
+      const result = hooks.native ? hooks.native(name, make, options) : make();
+      if (typeof result?.then !== 'function') return (entry.result = result);
+      return result.then((value) => (entry.result = value));
+    };
+  }
+  return recorded;
+}
+
 const countBy = (list) => list.reduce((counts, name) => ({ ...counts, [name]: (counts[name] ?? 0) + 1 }), {});
 
 /**
  * Starts the enabled app at the installed pin over `node` (tp1Node() by default) and returns the world. `appOptions` are
- * further createApp options; its `purchaseClientNamespace` is the base under the world's recorder, and its
- * `listingVerifierFactory` is absent (the world's verifier), a function (the caller's) or null (the installed one).
+ * further createApp options; its `purchaseClientNamespace` and `receiptsNamespace` are the base under the world's recorder,
+ * and its `listingVerifierFactory` is absent (the world's verifier), a function (the caller's) or null (the installed one).
  * `nodeWalletNamespace`, when given, replaces the installed node-wallet namespace; null or one without the keyless
  * source constructor is passed on as it is. Closed after the test.
  */
 export async function admittedSessionWorld(t, { node = tp1Node(), settings = {}, appOptions = {}, nodeWalletNamespace = installedNodeWallet } = {}) {
-  const captured = { protocols: [], passive: [], services: new Map(), serviceOptions: [], bridgeFors: [], sources: [], bridges: [], walletRequests: [], relays: [], recorders: [] };
+  const captured = { protocols: [], passive: [], services: new Map(), serviceOptions: [], bridgeFors: [], sources: [], bridges: [], walletRequests: [], relays: [], recorders: [], native: [] };
   const hooks = {};
   const verifierCalls = [];
-  const { purchaseClientNamespace: base = installedClient, listingVerifierFactory, ...rest } = appOptions;
-  const client = { ...base,
+  const { purchaseClientNamespace: base = installedClient, receiptsNamespace = installedReceipts, listingVerifierFactory, ...rest } = appOptions;
+  const client = { ...recordedParts(base, NATIVE_FUNCTIONS.root, captured, hooks),
     createProtocolPurchases(options) {
       if (options.passiveOnly === true) {
         captured.passive.push(options);
@@ -126,7 +155,7 @@ export async function admittedSessionWorld(t, { node = tp1Node(), settings = {},
       return entry.relay;
     },
   };
-  const nodeWallet = typeof nodeWalletNamespace?.createKeylessPurchaseSource !== 'function' ? nodeWalletNamespace : { ...nodeWalletNamespace,
+  const nodeWallet = typeof nodeWalletNamespace?.createKeylessPurchaseSource !== 'function' ? nodeWalletNamespace : { ...recordedParts(nodeWalletNamespace, NATIVE_FUNCTIONS.nodeWallet, captured, hooks),
     async createKeylessPurchaseSource(options) {
       const entry = { options };
       captured.sources.push(entry);
@@ -159,7 +188,7 @@ export async function admittedSessionWorld(t, { node = tp1Node(), settings = {},
   const origins = [];
   worldNode(node);
   const h = await startHarness({ fetchImpl: routedFetch(node, origins), configure: switchedOn(settings), appOptions: { ...rest, purchaseClientNamespace: client,
-    nodeWalletNamespace: nodeWallet, walletBridgeNamespace, recorderNamespace, ...listingVerifierOption(listingVerifierFactory, verifierCalls) } });
+    nodeWalletNamespace: nodeWallet, receiptsNamespace: recordedParts(receiptsNamespace, NATIVE_FUNCTIONS.receipts, captured, hooks), walletBridgeNamespace, recorderNamespace, ...listingVerifierOption(listingVerifierFactory, verifierCalls) } });
   const extraHandles = [];
   let closed = false;
   async function close() {
@@ -171,11 +200,13 @@ export async function admittedSessionWorld(t, { node = tp1Node(), settings = {},
   t.after(close);
 
   const sessions = new Map();
-  let opened = 0, seeded = 0;
+  let seeded = 0;
   const sessionParts = (options) => {
     const { journal, sourceCapability, rpcUrl, network } = options.dacsProtocol.walletAgreement;
     return { journal, sourceCapability, rpcUrl, network };
   };
+  // The client's own purchase service over `options`, with the other service inputs of the session `opened` holds.
+  const serviceOver = ({ serviceOptions }, options) => installedClient.createPurchaseService({ ...serviceOptions, protocol: installedClient.createProtocolPurchases(options) });
   return {
     h, node, origins, captured, hooks, verifierCalls, nodeWalletNamespace: nodeWallet, journalPath: join(h.dataDir, 'wallet-journal.sqlite'),
     counters: {
@@ -189,18 +220,51 @@ export async function admittedSessionWorld(t, { node = tp1Node(), settings = {},
       const user = await linkedUser(h);
       return { user, accountId: accountOf(h, user), wallet: user.wallet.address };
     },
-    /** The facade's prepare arguments for `buyer` and the fixture Listing in the Agreement mode. */
-    prepareArgs(buyer, idempotencyKey = `open-${++opened}`) {
+    /** The facade's prepare arguments for `buyer` and the fixture Listing in the Agreement mode; one buyer's default key is always the same. */
+    prepareArgs(buyer, idempotencyKey = `open-${buyer.wallet}`) {
       return { accountId: buyer.accountId, listingId: LISTING.listingId, version: LISTING.listingVersion, seller: SELLER.claim, idempotencyKey,
         protocol: OFFLINE_AGREEMENT_MODE };
     },
-    /** Opens `buyer`'s session through prepare, which refuses dacs_protocol_unavailable; resolves its captured parts. */
+    /**
+     * Opens `buyer`'s session by preparing its one purchase of the fixture Listing, or preparing that purchase again. Asserts
+     * the Agreement profile, every declaration and no seller or wallet request; resolves the session's captured parts with
+     * `prepared`, the purchase, and its `approvalUrl`.
+     */
     async openSession(buyer) {
-      if (purchasePathHeld()) throw new Error(HOLD_STANDS);
-      const before = captured.protocols.length;
-      await assert.rejects(h.app.services.purchases.prepare(this.prepareArgs(buyer)), prepareRefused);
-      if (captured.protocols.length > before) sessions.set(buyer.wallet, sessionParts(captured.protocols.at(-1)));
-      return sessions.get(buyer.wallet);
+      const asked = () => [this.counters.sellerRequests, this.counters.walletRequests], before = captured.protocols.length, requests = asked();
+      const { operation: prepared, approvalUrl } = await h.app.services.purchases.prepare(this.prepareArgs(buyer));
+      if (captured.protocols.length > before) {
+        const options = captured.protocols.at(-1), serviceOptions = captured.serviceOptions.at(-1);
+        sessions.set(buyer.wallet, { options, serviceOptions, service: captured.services.get(serviceOptions.protocol) });
+      }
+      const { protocol } = prepared.terms;
+      assert.equal(protocol.profile, AGREEMENT_PROFILE);
+      assert.deepEqual(DECLARATIONS.filter((name) => !protocol[name]), [], 'the terms declare every native input');
+      assert.deepEqual(asked(), requests, 'preparing asked no seller and no wallet');
+      return { ...sessionParts(sessions.get(buyer.wallet).options), prepared, approvalUrl };
+    },
+    /** The client's purchase service of the session openSession opened for `wallet`. */
+    sessionService: (wallet) => sessions.get(wallet).service,
+    /**
+     * The client's own purchase service over the options of `buyer`'s open session without the protocol inputs in `names`
+     * (`buyerAccess` included) and with those in `replaced`. It passes none of this server's checks.
+     */
+    protocolWithout(buyer, names, replaced = {}) {
+      const session = sessions.get(buyer.wallet), { options } = session, dacsProtocol = { ...options.dacsProtocol, ...replaced };
+      for (const name of names) delete dacsProtocol[name];
+      return serviceOver(session, { ...options, ...(names.includes('buyerAccess') ? { buyerAccess: null } : {}), dacsProtocol });
+    },
+    /**
+     * Prepares a purchase of `buyer` with the open session's own protocol inputs, the input `name` being `value` or, without
+     * one, absent: first this server's input check over them, then the client's own service.
+     */
+    async prepareWithInput(buyer, name, ...value) {
+      const session = sessions.get(buyer.wallet), { options } = session, made = { ...options.dacsProtocol }, dacsProtocol = { ...made };
+      delete made.walletAgreement;
+      if (value.length) [dacsProtocol[name]] = value;
+      else delete dacsProtocol[name];
+      checkNativeInputs({ session: JSON.stringify([buyer.accountId, buyer.wallet]), made, dacsProtocol });
+      return serviceOver(session, { ...options, dacsProtocol }).prepare(this.prepareArgs(buyer, `with-${name}`));
     },
     /**
      * Saves an Agreement purchase of `wallet` for `accountId` in `status`. With `claimedDelivery: true` it first reserves

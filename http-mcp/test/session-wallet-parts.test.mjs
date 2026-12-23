@@ -39,7 +39,7 @@ const { openDurableWalletJournal } = await import('@kynesyslabs/dacs-client/wall
 const { contentHash, signedBytes } = await import('@kynesyslabs/dacs');
 const { isPublicEndpoint } = await import('@kynesyslabs/dacs/wire');
 const { createApp } = await import('../src/app.mjs');
-const { loadConfig } = await import('../src/config.mjs');
+const { PURCHASE_LIMITS, loadConfig } = await import('../src/config.mjs');
 const { createAgreementCreateRouter } = await import('../src/portal/agreement-create-routes.mjs');
 const { readActivationSeams } = await import('../src/sdk/activation-seams.mjs');
 const { composeSdkPurchasesOn, preflightSwitchOn, prepareSwitchOnOwner } = await import('../src/sdk/switch-on.mjs');
@@ -49,10 +49,14 @@ const { createLogger } = await import('../src/util/log.mjs');
 const { databaseRows } = await import('./helpers/database-rows.mjs');
 const { fixtureListing } = await import('./fixtures/listings.mjs');
 const { createEphemeralWallet } = await import('./fixtures/wallet.mjs');
-const { NODE_ORIGIN, TRANSPORT_AUTHORITY, capturedClient, openClientService, postJson, prepareRefused, purchaseArgs, recoveryRow, routedFetch, tp1Node } = await import('./helpers/switch-on-world.mjs');
+const { NODE_ORIGIN, TRANSPORT_AUTHORITY, postJson, prepareRefused, purchaseArgs, recoveryRow, routedFetch, tp1Node } = await import('./helpers/switch-on-world.mjs');
 const { LISTING, SELLER, SELLER_ENDPOINT, admittedSessionWorld, fixtureVerifier, sessionProtocolClient, verifiedListing } = await import('./helpers/admitted-session.mjs');
 
 const quiet = createLogger({ level: 'error', sink: () => {} });
+// Room for the open purchases a case saves next to the one that opens its session.
+const ROOM = { purchaseLimits: { ...PURCHASE_LIMITS, maxUnpaidPerAccount: 4, maxUnpaidPerWallet: 4 } };
+// The inputs of the session protocol other than its wallet Agreement.
+const NATIVE_INPUTS = ['demDeliveryContext', 'nativeAgreementPayment', 'nativeDemDelivery', 'nativePaymentEvidence', 'nativeSellerCommitment', 'sellerTransport'];
 const operationOf = (world, buyer, seeded) => world.h.app.services.ops.get(buyer.accountId, seeded.operationId);
 const totalReads = (world) => world.node.reads.length;
 const purchaseRows = (world) => world.h.app.db.prepare("SELECT COUNT(*) AS n FROM operations WHERE kind = 'purchase'").get().n;
@@ -67,6 +71,12 @@ function gate() {
 
 // A closed source answers transport_closed; an open one never does.
 const sourceClosed = (source) => source.observeBinding().then(() => false, (error) => error?.code === 'transport_closed');
+
+/** Whether `source` closes within a second. A dropped session closes its evidence source before this one. */
+async function sourceCloses(source) {
+  for (const end = Date.now() + 1000; Date.now() < end; await new Promise((resolve) => setImmediate(resolve))) if (await sourceClosed(source)) return true;
+  return false;
+}
 
 /** Removes `buyer`'s wallet link and puts the same row back. */
 function walletLink(world, buyer) {
@@ -118,9 +128,9 @@ async function directDescriptor(t, world, { config = world.h.config, preparedOwn
   return { composed, protocols };
 }
 
-/** The isolated protocol: the installed factory called again with the session's options plus the Listing inputs. */
+/** The isolated protocol: the installed factory called again with the session's options and these Listing inputs; null leaves one out. */
 function isolatedProtocol(options, { listingVerifier = fixtureVerifier(), service = { kind: 'fixed-text' }, walletAgreement } = {}) {
-  return installedClient.createProtocolPurchases({ ...options, ...(listingVerifier ? { listingVerifier } : {}), ...(service ? { service } : {}),
+  return installedClient.createProtocolPurchases({ ...options, listingVerifier, service,
     ...(walletAgreement ? { dacsProtocol: { walletAgreement } } : {}) });
 }
 
@@ -162,27 +172,21 @@ test("the world's fixture Listing is signed with an origin-only public endpoint 
   assert.equal(isPublicEndpoint(SELLER_ENDPOINT), true);
   assert.equal(isPublicEndpoint('https://seller.example/agent'), false);
   const unpublished = (buyer) => ({ accountId: buyer.accountId, listingId: 'unpublished-report', version: 1, seller: SELLER.claim, idempotencyKey: 'unpublished', protocol: OFFLINE_AGREEMENT_MODE });
-  // The client asks its verifier only when the session protocol takes the Agreement mode. The purchase that opens the session asks
-  // it too, and is refused for its Listing or, once that verifies, for the seller commitment this session does not have.
-  const opened = async (options) => {
-    const { services, purchaseClientNamespace } = capturedClient();
-    const world = await admittedSessionWorld(t, { appOptions: { purchaseClientNamespace: sessionProtocolClient(purchaseClientNamespace, { listingInputs: true }), ...options } });
-    const buyer = await world.linkBuyer(), code = options.listingVerifierFactory === null ? 'listing_not_transactable' : 'seller_commitment_unavailable';
-    return { world, buyer, service: await openClientService(world.h, buyer.user, services, (error) => error.code === code) };
+  // The first purchase of a buyer reaches the session's Listing verifier, whose answer decides it.
+  const first = async (appOptions) => {
+    const world = await admittedSessionWorld(t, { appOptions }), args = unpublished(await world.linkBuyer());
+    return { world, answer: await world.h.app.services.purchases.prepare(args).then(({ operation }) => operation.status, (error) => error.code) };
   };
-  const installed = await opened({ listingVerifierFactory: null });
-  const refusal = await installed.service.prepare(unpublished(installed.buyer)).then(() => null, (error) => error);
-  assert.equal(refusal?.code, 'listing_not_transactable');
+  const installed = await first({ listingVerifierFactory: null });
+  assert.equal(installed.answer, 'listing_not_transactable');
   assert.equal(installed.world.verifierCalls.length, 0, "the world's verifier is not used when the option is null");
   const own = [];
-  const given = await opened({ listingVerifierFactory: () => fixtureVerifier(own) });
-  own.length = 0;
-  await given.service.prepare(unpublished(given.buyer)).catch(() => {});
+  const given = await first({ listingVerifierFactory: () => fixtureVerifier(own) });
+  assert.equal(given.answer, 'agreement_pending');
   assert.equal(own.length, 1, "the given factory's verifier is called");
   assert.equal(given.world.verifierCalls.length, 0);
-  const absent = await opened({});
-  absent.world.verifierCalls.length = 0;
-  await absent.service.prepare(unpublished(absent.buyer)).catch(() => {});
+  const absent = await first({});
+  assert.equal(absent.answer, 'agreement_pending');
   assert.equal(absent.world.verifierCalls.length, 1, "without the option the world's verifier is called");
   assert.equal(absent.world.verifierCalls[0].seller, SELLER.claim);
 });
@@ -194,7 +198,7 @@ test('one buyer session hands the same journal and source capability to its prot
   const buyer = await world.linkBuyer();
   let readsAtSource;
   world.hooks.beforeSource = () => { readsAtSource = totalReads(world); };
-  const parts = await world.openSession(buyer);
+  const opened = await world.openSession(buyer);
   assert.equal(world.captured.sources.length, 1, 'the session called the constructor the seam returned, once');
   assert.ok(totalReads(world) > readsAtSource, 'building the source read the node authority');
   const journal = world.h.app.services.clientJournal;
@@ -206,7 +210,7 @@ test('one buyer session hands the same journal and source capability to its prot
   assert.equal(world.captured.recorders[0].journal, journal, 'the evidence recorder runs over the same journal');
   assert.equal(walletAgreement.rpcUrl, sourceCapability.pins.endpoint);
   assert.equal(walletAgreement.network, sourceCapability.pins.network);
-  assert.deepEqual(parts, { journal, sourceCapability, rpcUrl: sourceCapability.pins.endpoint, network: sourceCapability.pins.network });
+  assert.deepEqual([opened.journal, opened.sourceCapability, opened.rpcUrl, opened.network], [journal, sourceCapability, sourceCapability.pins.endpoint, sourceCapability.pins.network]);
   const a = await world.seedPurchase(buyer), b = await world.seedPurchase(buyer);
   const readsBefore = totalReads(world);
   const bridgeA = walletAgreement.bridgeFor(operationOf(world, buyer, a));
@@ -242,7 +246,10 @@ test('two first purchase calls for one session build one source capability', asy
   const buyer = await world.linkBuyer();
   const { purchases } = world.h.app.services;
   const calls = [world.prepareArgs(buyer), world.prepareArgs(buyer)].map((args) => purchases.prepare(args));
-  for (const call of calls) await assert.rejects(call, prepareRefused);
+  const [one, two] = await Promise.all(calls);
+  assert.equal(one.operation.id, two.operation.id, 'both calls got the one purchase');
+  assert.deepEqual([one.created, two.created].sort(), [false, true]);
+  assert.equal(purchaseRows(world), 1);
   assert.equal(world.captured.sources.length, 1, 'one constructor call');
   assert.equal(world.captured.protocols.length, 1, 'both calls got the one session and its parts');
   // The parts share one build between two calls for one session that arrive while it is running.
@@ -317,7 +324,7 @@ test('the session source has the fourteen reviewed members and none of the five 
 });
 
 test("the session protocol reaches the node at the source's own pinned endpoint even when the configured root is spelled differently", async (t) => {
-  const world = await admittedSessionWorld(t);
+  const world = await admittedSessionWorld(t, { settings: ROOM });
   const buyer = await world.linkBuyer();
   const ALIAS = 'https://alias.chain.invalid/';
   const fetchImpl = (input, init) => {
@@ -369,32 +376,27 @@ test("the SDK accepts the session's node address and network with the real sourc
 test('a prepare takes the seller address only from the verified Listing it was given', async (t) => {
   const world = await admittedSessionWorld(t);
   const buyer = await world.linkBuyer();
-  const { sourceCapability } = await world.openSession(buyer);
+  const { sourceCapability, prepared } = await world.openSession(buyer);
+  assert.equal(prepared.terms.protocol.sellerAgent, SELLER_ENDPOINT);
   const isolated = isolatedProtocol(world.captured.protocols[0]);
   const domain = { mode: 'public-chain-read', network: sourceCapability.pins.network, chainIdentity: sourceCapability.pins.chainIdentity };
   const terms = (publicEndpoint) => isolated.prepareTerms({ verification: signedVerification(publicEndpoint), domain, mode: OFFLINE_AGREEMENT_MODE });
-  await assert.rejects(terms(SELLER_ENDPOINT), { code: 'seller_commitment_unavailable' });
+  assert.equal((await terms(SELLER_ENDPOINT)).terms.sellerAgent, SELLER_ENDPOINT);
   for (const endpoint of [null, 'http://seller.example', 'https://seller.example/agent']) await assert.rejects(terms(endpoint), { code: 'seller_agent_unavailable' }, String(endpoint));
   await assert.rejects(terms(null), { code: 'seller_agent_unavailable' }, 'an earlier Listing of the seller is not remembered');
   assert.deepEqual([world.counters.sellerRequests, world.counters.walletRequests], [0, 0]);
-  // Through the composed client and its registering verifier.
+  // Through the composed facade and its registering verifier.
   const answers = [], asked = [];
-  const { services, purchaseClientNamespace } = capturedClient();
   const other = createEphemeralWallet();
-  const composed = await admittedSessionWorld(t, { appOptions: { purchaseClientNamespace: sessionProtocolClient(purchaseClientNamespace, { listingInputs: true }),
-    listingVerifierFactory: () => ({ async verify(args) { asked.push(args); return answers.shift(); } }) } });
+  const composed = await admittedSessionWorld(t, { appOptions: { listingVerifierFactory: () => ({ async verify(args) { asked.push(args); return answers.shift(); } }) } });
   const user = await composed.linkBuyer();
   const refusedListing = { ...verifiedListing(SELLER.claim), transactable: false, disposition: 'not_transactable' };
+  const { purchases } = composed.h.app.services, rows = purchaseRows(composed);
   answers.push(refusedListing);
-  const service = await openClientService(composed.h, user.user, services, (error) => error.code === 'listing_not_transactable');
-  asked.length = 0;
-  const rows = purchaseRows(composed);
-  const args = { accountId: user.accountId, listingId: LISTING.listingId, version: LISTING.listingVersion, seller: SELLER.claim, idempotencyKey: 'refused', protocol: OFFLINE_AGREEMENT_MODE };
-  answers.push(refusedListing);
-  await assert.rejects(service.prepare(args), { code: 'listing_not_transactable' });
+  await assert.rejects(purchases.prepare(composed.prepareArgs(user, 'refused')), { code: 'listing_not_transactable' });
   assert.equal(purchaseRows(composed), rows, 'no purchase row for the refused Listing');
   answers.push(verifiedListing(other.claim));
-  await service.prepare({ ...args, idempotencyKey: 'other-seller' }).catch(() => {});
+  await purchases.prepare(composed.prepareArgs(user, 'other-seller')).catch(() => {});
   assert.equal(asked.length, 2);
   const { listings } = composed.h.app.services.switchOn;
   assert.equal(listings.isRegistered(SELLER.claim), false);
@@ -407,7 +409,8 @@ test('the session protocol is given the journal and the source capability and no
   await world.openSession(await world.linkBuyer());
   const [options] = world.captured.protocols;
   const [{ sourceCapability, options: sourceOptions }] = world.captured.sources;
-  assert.deepEqual(Object.keys(options.dacsProtocol), ['walletAgreement']);
+  assert.deepEqual(Object.keys(options.dacsProtocol).sort(), [...NATIVE_INPUTS, 'walletAgreement']);
+  assert.equal(Object.hasOwn(options.dacsProtocol, 'sellerEndpoint'), false);
   const { walletAgreement } = options.dacsProtocol;
   assert.equal(Object.hasOwn(walletAgreement, 'sellerEndpoint'), false);
   assert.deepEqual(Object.keys(walletAgreement).sort(), ['bridgeFor', 'journal', 'network', 'readAgreementDelivery', 'rpcUrl', 'sourceCapability']);
@@ -430,7 +433,7 @@ test('the protocol does not support the offline mode without the source capabili
   await assert.rejects(withoutSource.prepareTerms({ verification: signedVerification(SELLER_ENDPOINT), domain, mode: OFFLINE_AGREEMENT_MODE }), { code: 'dacs_protocol_unavailable' });
 });
 
-// Regression coverage of the client's rule: the parts are right and only the Listing verifier and the service are missing.
+// The session's own protocol has every input; without the Listing verifier or the service the client's rule turns the mode off.
 test("the session's own journal and source make the offline mode available once the Listing verifier and the service are added", async (t) => {
   const world = await admittedSessionWorld(t);
   await world.openSession(await world.linkBuyer());
@@ -439,7 +442,7 @@ test("the session's own journal and source make the offline mode available once 
   assert.equal(isolatedProtocol(options, { listingVerifier: null }).supportsMode(OFFLINE_AGREEMENT_MODE), false);
   assert.equal(isolatedProtocol(options, { service: null }).supportsMode(OFFLINE_AGREEMENT_MODE), false);
   const [production] = world.captured.services.keys();
-  assert.equal(production.supportsMode(OFFLINE_AGREEMENT_MODE), false, "the session's own protocol has no Listing verifier or service");
+  assert.equal(production.supportsMode(OFFLINE_AGREEMENT_MODE), true, "the session's own protocol has its Listing verifier and service");
 });
 
 // Regression coverage of the client's wallet bridge; it passes with this server's wiring reverted.
@@ -537,7 +540,7 @@ test('closing a swept session or the process closes its source capability before
   assert.equal(await sourceClosed(held.sourceCapability), true, 'the sweep closed the source');
   assert.deepEqual([swept.counters.walletRequests, swept.node.writes.length], [0, 0]);
   // The relay's lookup drops an unlinked session first, and closes its source too.
-  const looked = await admittedSessionWorld(t);
+  const looked = await admittedSessionWorld(t, { settings: ROOM });
   const c = await looked.linkBuyer();
   const seeded = await looked.seedPurchase(c);
   const parts = await looked.openSession(c);
@@ -546,7 +549,7 @@ test('closing a swept session or the process closes its source capability before
   const transportFor = switchOn.createNativeTransportFor({ journal: clientJournal, delivery: switchOn.delivery });
   await assert.rejects(transportFor({ accountId: c.accountId, operationId: seeded.operationId, wallet: c.wallet }, { phase: 'readback', hash: 'a'.repeat(64),
     admit: () => ({ operationId: seeded.operationId, accountId: c.accountId, wallet: c.wallet }) }));
-  assert.equal(await sourceClosed(parts.sourceCapability), true, "the relay's lookup closed the source");
+  assert.equal(await sourceCloses(parts.sourceCapability), true, "the relay's lookup closed the source");
 
   // App close while a session's source is still being built: nothing after the sources closes until it has closed.
   const world = await admittedSessionWorld(t);
@@ -797,13 +800,14 @@ test("a late failed build cannot dispose of a replacement buyer's source", async
   };
   const waiters = [purchases.prepare(world.prepareArgs(a)), purchases.prepare(world.prepareArgs(a))].map((call) => call.then(() => null, (error) => error));
   for (const error of await Promise.all(waiters)) assert.equal(error, sentinel);
-  await assert.rejects(replacement, prepareRefused);
+  const { operation: kept } = await replacement;
+  assert.equal(kept.status, 'agreement_pending');
   const [oldSource] = world.captured.sources;
   assert.equal(await sourceClosed(oldSource.sourceCapability), true, 'the old source closed');
   const current = world.captured.sources.at(-1).sourceCapability;
   assert.equal(await sourceClosed(current), false, 'the replacement stays open');
   const protocols = world.captured.protocols.length;
-  await assert.rejects(purchases.prepare(world.prepareArgs(a)), prepareRefused);
+  assert.equal((await purchases.prepare(world.prepareArgs(a))).operation.id, kept.id);
   assert.equal(world.captured.protocols.length, protocols, 'the replacement is reused');
   // The old source construction fails only after the replacement's parts exist.
   const late = await admittedSessionWorld(t);
@@ -816,12 +820,12 @@ test("a late failed build cannot dispose of a replacement buyer's source", async
   lateLink.unlink();
   await late.openSession(d);
   lateLink.relink();
-  const kept = await late.openSession(c);
+  const replaced = await late.openSession(c);
   failing.release();
   assert.equal(await old, refused);
-  assert.equal(await sourceClosed(kept.sourceCapability), false, 'the replacement source stays open');
+  assert.equal(await sourceClosed(replaced.sourceCapability), false, 'the replacement source stays open');
   const sources = late.captured.sources.length;
-  assert.equal((await late.openSession(c)).sourceCapability, kept.sourceCapability);
+  assert.equal((await late.openSession(c)).sourceCapability, replaced.sourceCapability);
   assert.equal(late.captured.sources.length, sources);
   // In the parts too, a build that fails after its session was replaced leaves the replacement's entry alone.
   const fake = fakeSources();
@@ -851,14 +855,14 @@ test("a build that finishes late closes only the session it opened and leaves th
   const late = purchases.prepare(args(buyer.wallet, 'late')).then(() => null, (error) => error);
   await entered.promise;
   walletLink(world, buyer).unlink();
-  await assert.rejects(purchases.prepare(args(second.wallet, 'other')), prepareRefused);
+  const { operation } = await purchases.prepare(args(second.wallet, 'other'));
   const other = world.captured.sources.at(-1).sourceCapability;
   building.release();
   assert.equal((await late)?.code, 'not_found');
   assert.equal(await sourceClosed(world.captured.sources[0].sourceCapability), true, 'the late build closed its own source');
   assert.equal(await sourceClosed(other), false, "the other wallet's source stays open");
   const protocols = world.captured.protocols.length;
-  await assert.rejects(purchases.prepare(args(second.wallet, 'again')), prepareRefused);
+  assert.equal((await purchases.prepare(args(second.wallet, 'other'))).operation.id, operation.id);
   assert.equal(world.captured.protocols.length, protocols, "the other wallet's session is reused");
 
   // The other wallet's session is open first; the late build's wallet is unlinked while its protocol is being built.
@@ -866,14 +870,14 @@ test("a build that finishes late closes only the session it opened and leaves th
   const owner = await warm.linkBuyer(), spare = await warm.linkBuyer();
   warm.h.app.db.prepare('UPDATE wallets SET account_id = ? WHERE address = ?').run(owner.accountId, spare.wallet);
   const warmArgs = (wallet, key) => ({ ...warm.prepareArgs(owner, key), walletAddress: wallet });
-  await assert.rejects(warm.h.app.services.purchases.prepare(warmArgs(spare.wallet, 'open')), prepareRefused);
+  const { operation: opened } = await warm.h.app.services.purchases.prepare(warmArgs(spare.wallet, 'open'));
   const [open] = warm.captured.sources;
   warm.hooks.beforeProtocol = () => { warm.hooks.beforeProtocol = undefined; walletLink(warm, owner).unlink(); };
   assert.equal((await warm.h.app.services.purchases.prepare(warmArgs(owner.wallet, 'late')).catch((error) => error))?.code, 'not_found');
   assert.equal(await sourceClosed(open.sourceCapability), false, "the other wallet's source stays open");
   assert.equal(await sourceClosed(warm.captured.sources[1].sourceCapability), true, 'the late build closed its own source');
   const built = warm.captured.protocols.length;
-  await assert.rejects(warm.h.app.services.purchases.prepare(warmArgs(spare.wallet, 'again')), prepareRefused);
+  assert.equal((await warm.h.app.services.purchases.prepare(warmArgs(spare.wallet, 'open'))).operation.id, opened.id);
   assert.equal(warm.captured.protocols.length, built, "the other wallet's session is reused");
 });
 
@@ -902,12 +906,15 @@ test('the session source and the process relay use the one journal', async (t) =
 });
 
 test("with the protocol's other capabilities absent a prepare refuses with its named cause and no effect", async (t) => {
-  const world = await admittedSessionWorld(t);
+  const world = await admittedSessionWorld(t, { settings: ROOM });
   const buyer = await world.linkBuyer();
-  const rows = purchaseRows(world);
-  await assert.rejects(world.h.app.services.purchases.prepare({ ...world.prepareArgs(buyer), protocol: OFFLINE_AGREEMENT_MODE }), prepareRefused);
+  await world.openSession(buyer);
   assert.equal(world.captured.protocols.length, 1, 'the session was built');
+  const rows = purchaseRows(world), writes = world.node.writes.length, prepareWithout = (names, key) => world.protocolWithout(buyer, names).prepare(world.prepareArgs(buyer, key));
+  await assert.rejects(prepareWithout(NATIVE_INPUTS, 'none'), { code: 'seller_commitment_unavailable' });
+  await assert.rejects(prepareWithout(NATIVE_INPUTS.filter((name) => name !== 'nativeSellerCommitment'), 'commitment-only'), { code: 'seller_agent_unavailable' });
   assert.equal(purchaseRows(world), rows);
+  assert.equal(world.node.writes.length, writes);
   assert.deepEqual([world.counters.sellerRequests, world.counters.walletRequests], [0, 0]);
 });
 
@@ -1027,6 +1034,19 @@ test("with the purchase path open the page's automatic recheck reserves the purc
   assert.deepEqual([world.captured.protocols.length, world.captured.sources.length, rechecks], [1, 1, 1]);
 });
 
+test("with the purchase path open the page's automatic recheck of a prepared purchase reaches this server's own protocol once", async (t) => {
+  const rechecked = [];
+  const purchaseClientNamespace = sessionProtocolClient(installedClient, { recheck: async (operation) => { rechecked.push([operation.id, recoveryRow(world.h, operation.id)?.state]); return operation; } });
+  const world = await admittedSessionWorld(t, { settings: { portalAutoAdvance: 'on', intentApproval: 'off' }, appOptions: { purchaseClientNamespace } });
+  const { prepared, approvalUrl } = await world.openSession(await world.linkBuyer());
+  assert.equal(recoveryRow(world.h, prepared.id), undefined);
+  const token = new URLSearchParams(new URL(approvalUrl).hash.slice(1)).get('t');
+  const { status, body } = await postJson(world.h, `/portal/api/purchase/${prepared.id}/auto/recheck`, { token });
+  assert.deepEqual([status, body.error], [200, undefined]);
+  assert.deepEqual(rechecked, [[prepared.id, 'active']], 'one recheck, of a purchase that was reserved first');
+  assert.deepEqual([world.counters.sellerRequests, world.counters.walletRequests], [0, 0]);
+});
+
 // A new link of the same wallet. These imports stand here so that the lines above keep their numbers.
 const { createLaneView } = await import('../src/portal/agreement-create-lane.mjs');
 const { recordingClient } = await import('./helpers/switch-on-world.mjs');
@@ -1087,7 +1107,7 @@ test('a session still being built when its wallet is unlinked and linked again a
 
 test("after a new wallet link neither a status read nor the relay's lookup returns the old buyer session", async (t) => {
   const recorder = recordingClient();
-  const world = await admittedSessionWorld(t, { appOptions: { purchaseClientNamespace: recorder.purchaseClientNamespace } });
+  const world = await admittedSessionWorld(t, { settings: ROOM, appOptions: { purchaseClientNamespace: recorder.purchaseClientNamespace } });
   const buyer = await world.linkBuyer();
   const { ops, purchases, switchOn, clientJournal } = world.h.app.services;
   const { operation: { id: operationId } } = ops.createIdempotent(purchaseArgs(world.h, buyer.user));
@@ -1104,18 +1124,20 @@ test("after a new wallet link neither a status read nor the relay's lookup retur
   assert.equal(statusReader(), true, 'the process reader answers the status');
   assert.throws(() => request.check(), { code: 'relay_access_denied' }, 'a relay request of the old link stops');
   await assert.rejects(transportFor(access, relayRequest()), { code: 'relay_access_denied' });
-  assert.equal(await sourceClosed(old.sourceCapability), true, "the relay's lookup closed the old source");
+  assert.equal(await sourceCloses(old.sourceCapability), true, "the relay's lookup closed the old source");
   assert.deepEqual(built(world), [1, 1, 1], 'neither reader opened a session');
   await request.close();
 });
 
 test('a paid purchase keeps its payment hash, stage and records after a new wallet link of the same account, and another account that holds the link gets not_found', async (t) => {
   let lane;
-  // The client's own lane read refuses here, because the session has no Listing verifier or service. This one reads the retained
-  // lane record from the journal the new session was given.
+  // The client's own lane read refuses here, because the purchase has no payment the client handed out. This one reads the
+  // retained lane record from the journal the new session was given.
   const recorder = recordingClient({ session: { nativePaymentLaneRead: () => createLaneView({ journal: world.captured.protocols.at(-1).dacsProtocol.walletAgreement.journal }).get(lane) } });
   const world = await admittedSessionWorld(t, { appOptions: { purchaseClientNamespace: recorder.purchaseClientNamespace } });
   const buyer = await world.linkBuyer(), other = await world.linkBuyer();
+  // The session is open before the paid purchase exists: a wallet with an unresolved payment starts no new purchase.
+  await world.openSession(buyer);
   const { ops, coordinates, purchases, clientJournal } = world.h.app.services;
   const args = purchaseArgs(world.h, buyer.user, { key: 'paid', jobId: 'job-paid' });
   args.state.protocol.stage = 'seller-committed';
@@ -1134,7 +1156,6 @@ test('a paid purchase keeps its payment hash, stage and records after a new wall
   // Every record except the link itself, the journal, and each wallet request, node write and seller request.
   const kept = async () => ({ rows: JSON.parse(databaseRows(world.h.app.db)).filter(([name]) => !['wallets', 'oidc_models'].includes(name)), journal: await clientJournal.entries(),
     effects: [world.captured.bridges.length, world.counters.walletRequests, world.counters.sellerRequests, world.node.writes.length] });
-  await world.openSession(buyer);
   const before = await found(), records = await kept();
   assert.deepEqual(before, { status: ['broadcast_reported', txHash, 'seller-committed'], page: [200, 'broadcast_reported', txHash, 'seller-committed'],
     lane: { stage: 'issued', nonce: 1, hash: 'ab'.repeat(32) } });

@@ -47,12 +47,12 @@ export const DEM_AND_UNKNOWN_RAIL = Object.freeze([{ railId: 'demos-native:DEM',
 
 /**
  * The switch-on harness with the server's own Listing verifier and two published testnet DEM Listings, given as tool arguments:
- * `listing` is correct, `unknownRail` also accepts an unknown rail. `savePurchase(purchase)` saves a purchase of `listing`.
+ * `listing` is correct and names a public seller origin, `unknownRail` also accepts an unknown rail. `savePurchase(purchase)` saves a purchase of `listing`.
  */
 export async function verifiedListingWorld(t) {
   const world = await switchOnHarness(t, { node: noncedNode(), env: { DACS_INTENT_APPROVAL: 'on' } }), seller = createEphemeralWallet();
   const publish = (listingId, options) => {
-    const published = fixtureListing(seller, { listingId, ...options });
+    const published = fixtureListing(seller, { listingId, publicEndpoint: 'https://seller.example', ...options });
     publishListing(world.h, world.node, seller, published);
     return { published, listing: { listingId, version: 1, seller: seller.claim } };
   };

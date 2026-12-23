@@ -11,7 +11,7 @@ import { setAdmission } from './helpers/purchase-admission-double.mjs';
 import { countClientCalls } from './helpers/count-client-calls.mjs';
 
 const owners = countClientCalls().owners;
-const trace = globalThis.relayObservations = {};
+const trace = globalThis.relayObservations = { made: new WeakMap() };
 beforeEach(() => Object.assign(trace, { views: [], closed: [], rpc: [], binding: [], profiles: [], sessions: [], writes: 0, journalCloses: 0, gate: null }));
 // Observe the registered view in place. Wrapping it would change the identity the router checks.
 const observations = registerHooks({
@@ -36,10 +36,15 @@ const observations = registerHooks({
     if (url.endsWith('/src/sdk/switch-on.mjs')) {
       const source = String(loaded.source)
         .replace('const { feeCeilingOs, createPurchaseWalletBridge } = preflight;', `$& ${observe}.stop = stopped;`)
+        // A session keeps the guarded copy of its service: remember which service each copy was made from.
+        .replace('function heldService(service, refusal) {', `function heldService(service, refusal) {
+          const copy = guardedCopy(service, refusal); ${observe}.made.set(copy, service); return copy; }
+        function guardedCopy(service, refusal) {`)
         .replace('return { open, openRecord, lookup, settled, retireAll };',
-        `return { open, openRecord, lookup(...args) { const result = lookup(...args); ${observe}.sessions.push(result?.service); return result; }, settled, retireAll };`);
+        `return { open, openRecord, lookup(...args) { const result = lookup(...args); ${observe}.sessions.push(${observe}.made.get(result?.service)); return result; }, settled, retireAll };`);
       // Without this, a changed source line would only show as a session that was never seen.
       assert.ok(source.includes(`${observe}.sessions.push(`), 'the session lookup is observed');
+      assert.ok(source.includes(`${observe}.made.set(`), 'the guarded copy of a session service is observed');
       return { ...loaded, source };
     }
     return loaded;
@@ -463,10 +468,11 @@ test("native relay extension keeps the installed SDK fee ceiling at the existing
   w.purchase('first');
   await w.bind('first');
   assert.equal(client.PAID_WRITE_FEE_CEILING_OS, '18000000000');
-  for (const options of [w.protocols[0], w.services[0].options]) {
+  for (const [options, names] of [[w.protocols[0], ['feeCeilingOs', 'receiptFeeCeilings']], [w.services[0].options, ['feeCeilingOs']]]) {
     assert.equal(options.feeCeilingOs, client.PAID_WRITE_FEE_CEILING_OS);
-    assert.deepEqual(Object.keys(options).filter(key => /ceiling|fee/i.test(key)), ['feeCeilingOs']);
+    assert.deepEqual(Object.keys(options).filter(key => /ceiling|fee/i.test(key)).sort(), names);
   }
+  assert.deepEqual(w.protocols[0].receiptFeeCeilings, { payFeeCeilingOs: client.PAID_WRITE_FEE_CEILING_OS, anchorFeeCeilingOs: client.PAID_WRITE_FEE_CEILING_OS });
 });
 
 test("native relay mounts without a process binding and refuses without constructing a profile", async t => {

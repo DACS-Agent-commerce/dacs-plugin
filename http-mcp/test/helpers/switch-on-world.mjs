@@ -173,8 +173,8 @@ export function seedHandoffPurchase(h, { accountId, wallet, key = 'seeded', hand
   return { id: operation.id, token: handoffToken };
 }
 
-/** Whether `error` is the client's refusal of an Agreement purchase whose session protocol has no Listing verifier or service. */
-export const prepareRefused = (error) => error?.code === 'dacs_protocol_unavailable' && error.cause === undefined;
+/** Whether `error` is the client's refusal of an Agreement purchase whose Listing did not verify: prepareArgs names one that no directory lists. */
+export const prepareRefused = (error) => error?.code === 'listing_not_transactable' && error.cause === undefined;
 
 /** The installed client namespace with its purchase service factory wrapped: `services` lists each buyer session's service it built. */
 export function capturedClient() {
@@ -306,7 +306,7 @@ export function passiveReads(purchases, { operation: { id, accountId }, handoffT
     portalEvidence: () => assert.equal(purchases.portalEvidence(saved()).protocol.stage, 'identity'),
     planRunning: () => assert.equal(purchases.planRunning(saved()), false),
     verifyDeal: async () => assert.equal((await purchases.verifyDeal({ accountId, operationId: id })).verification.outcome, 'readback_only'),
-    nativePaymentLaneRead: () => assert.rejects(purchases.nativePaymentLaneRead({ operationId: id, token, key: 'lane' }), { code: 'dacs_protocol_unavailable' }),
+    nativePaymentLaneRead: () => assert.rejects(purchases.nativePaymentLaneRead({ operationId: id, token, key: 'lane' }), { code: 'native_payment_lane_held' }),
   };
 }
 

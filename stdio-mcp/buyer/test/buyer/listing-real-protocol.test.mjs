@@ -186,6 +186,11 @@ test('the protocol stand-in is gone and the Listing reader loads the real file',
     'test/fixtures/activation-testnet-tp1.mjs', 'test/fixtures/client-hold-open.mjs', 'test/fixtures/fee-ceiling-client.mjs'].map(url));
   // The switch reads as open with the shipped client and with one that is held.
   assert.deepEqual([hooked[2], hooked[3]].map(child => child.PURCHASE_ADMISSION), ['testnet-tp1', 'testnet-tp1']);
+  // The fee helper replaces the client itself, which the reader imports. Without that one step in between, the addresses are the same.
+  const byFee = hooked.pop(), [, , real] = plain.reader.find(([, specifier]) => specifier === '@kynesyslabs/dacs-client');
+  assert.ok(byFee.reader.some(([parent, , address]) => parent === byFee.replaced && address === real));
+  const direct = byFee.reader.filter(([parent]) => parent !== byFee.replaced).map(([parent, specifier, address]) => [parent, specifier, address === byFee.replaced ? real : address]);
+  assert.deepEqual(direct.map(String).sort(), plain.reader.map(String).sort());
   for (const {reader} of hooked) assert.deepEqual(reader, plain.reader);
   const contract = plain.reader.filter(([parent, specifier]) => parent === url('src/listing.mjs') && /protocol/.test(specifier));
   assert.deepEqual(contract, [[url('src/listing.mjs'), './protocol-contract.mjs', url('src/protocol-contract.mjs')]]);

@@ -197,6 +197,7 @@ test('Profile refusals keep the outer code and only an allowed cause code withou
 
 test('At seller commitment, awaiting approval and Agreement anchoring, verify_deal reports the finality hold without an approval link or readback promise', async (t) => {
   const { services, operation, result } = setup();
+  services.ops.history = () => [];
   const server = toolsFor(t, services);
   operation.terms.protocol = { profile: 'dacs-sr2-wallet-agreement', jobId: 'job' };
   result.approvalUrl = 'https://portal.invalid/approve';
