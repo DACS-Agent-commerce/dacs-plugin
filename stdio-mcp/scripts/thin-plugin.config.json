@@ -8,6 +8,20 @@
       "optional": true
     }
   ],
+  "pinnedPackages": [
+    {
+      "name": "@kynesyslabs/dacs",
+      "integrity": "sha512-e4xoj0zMvTdg9QHUOKj0uYz5cAbAiX22jtcOtYNbitLxkI9wb4EyB3vJWyj2H9lttk/GfbN8GVmMgqGDabL3AA=="
+    },
+    {
+      "name": "@kynesyslabs/dacs-client",
+      "integrity": "sha512-tIfghDq7GkreP4cKjQ0k+pqQalNyrzcB+HxbPHQZfS9Hyer+0vg4NHNAWKtB2cb4S//1+4FmRWUMrt+s/ttysQ=="
+    },
+    {
+      "name": "@kynesyslabs/dacs-node",
+      "integrity": "sha512-4HjyJITNEJq7PtQfSQSzDhYrEtzD8ulPE9uPUsxbfEPcD4EzYpNKUa0eU564OzY2p1lR505W02mDwp6zRuRI8A=="
+    }
+  ],
   "forbiddenDirs": [
     "src/dacs/"
   ],
@@ -20,7 +34,7 @@
           "registration": "dacs_search"
         },
         {
-          "file": "buyer/src/server.mjs",
+          "file": "buyer/src/tools-discovery.mjs",
           "registration": "dacs_search",
           "optional": true
         }
@@ -34,7 +48,7 @@
           "registration": "dacs_get_listing"
         },
         {
-          "file": "buyer/src/server.mjs",
+          "file": "buyer/src/tools-discovery.mjs",
           "registration": "dacs_get_listing",
           "optional": true
         }

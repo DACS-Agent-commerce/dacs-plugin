@@ -1,7 +1,9 @@
 /**
- * The chain boundary. Every chain read and write goes through @kynesyslabs/demosdk here,
- * behind two small interfaces so the tool layer can be unit-tested with a mock
- * (index.ts also imports the SDK, for keystore creation and the wallet factory):
+ * The chain boundary. Chain reads and writes go through @kynesyslabs/demosdk here, except the
+ * broadcast execution read, which execution_read.ts posts to the RPC itself so it can bound it.
+ * They sit behind two small interfaces so the tool layer can be unit-tested with a mock
+ * (index.ts also imports the SDK, for keystore creation and the wallet factory, and storage_tx.ts
+ * imports its static storage entry to build and check storage CREATE payloads, with no network):
  *
  *   ChainReader — unauthenticated reads (no wallet).
  *   Wallet      — the only object that can sign. It is created lazily on the
@@ -16,6 +18,7 @@ import { maybeParseJson } from './json.js';
 import { denomination } from '@kynesyslabs/demosdk';
 import { createHash } from 'node:crypto';
 import { canonicalBytes } from './dacs/jcs.js';
+import { READ_MAX_BYTES, readExecutionRpc } from './execution_read.js';
 import type { SecretGuard } from './secrets.js';
 
 export interface NetworkInfo {
@@ -177,9 +180,9 @@ function sanitizeError(e: unknown, guard: SecretGuard): Error {
   return new Error(guard.redact(msg).slice(0, 500));
 }
 
-// One deadline, byte cap and collection limit for a status read and the execution read that follows it.
+// One deadline, byte cap and collection limit for a status read and the execution read that follows it
+// (in a broadcast wait, one such window per poll, never later than the outer wait).
 const READ_DEADLINE_MS = 10_000;
-const READ_MAX_BYTES = 1024 * 1024;
 const READ_MAX_ITEMS = 256;
 
 /**
@@ -336,7 +339,9 @@ export class DemosChain implements ChainReader {
     let tx: any = null;
     let txReadErr: unknown = null;
     try {
-      tx = await boundedRead(() => d.getTxByHash(hash), deadlineAt);
+      // The SDK's getTxByHash throws away the HTTP error body. Keep it so
+      // only a 404 with proof of a completed search counts as absence.
+      tx = await boundedRead(() => d.nodeCall('getTxByHash', { hash }), deadlineAt);
     } catch (e) {
       tx = null;
       txReadErr = e;
@@ -362,13 +367,12 @@ export class DemosChain implements ChainReader {
       return typeof body.checkedThroughBlock === 'number' || body.state === 'unknown' || body.state === 'not_found';
     };
     const envelopeError = (x: any) => (x.response instanceof Error ? x.response : new Error(`node returned result ${x.result}`));
-    let txErr: unknown = null;
     if (isEnvelope(status)) {
       if (!searchedAbsent(status)) statusErr = envelopeError(status);
       status = null;
     }
     if (isEnvelope(tx)) {
-      if (!searchedAbsent(tx)) txErr = envelopeError(tx);
+      if (!searchedAbsent(tx)) txReadErr = envelopeError(tx);
       tx = null;
     }
     const contentRaw = tx?.content;
@@ -377,7 +381,7 @@ export class DemosChain implements ChainReader {
     // that the transaction exists; only transaction content or a known state is.
     const found = !!content || (status && typeof status === 'object' && typeof status.state === 'string' && status.state !== 'not_found' && status.state !== 'unknown');
     // An error on either read is surfaced unless the other read shows the transaction.
-    if (!found && (statusErr || txErr)) throw sanitizeError(statusErr ?? txErr, this.guard);
+    if (!found && (statusErr || txReadErr)) throw sanitizeError(statusErr ?? txReadErr, this.guard);
     let state: string = typeof status?.state === 'string' ? status.state : found ? 'unknown' : 'not_found';
     let executed = false;
     let detail: string | undefined;
@@ -462,7 +466,7 @@ export class DemosChain implements ChainReader {
       const kp = (await (d as any).crypto?.getIdentity?.('ed25519').catch(() => null)) as { privateKey?: Uint8Array } | null;
       if (!kp?.privateKey || kp.privateKey.length < 32) throw new Error('could not register the derived signing key with the output guard; refusing to open the wallet');
       this.guard.registerEd25519PrivateKey(kp.privateKey);
-      return new DemosWallet(d, await this.osDenominationActive(), this.guard);
+      return new DemosWallet(d, await this.osDenominationActive(), this.guard, this.rpcUrl);
     } catch (e) {
       throw sanitizeError(e, this.guard);
     }
@@ -475,7 +479,7 @@ class DemosWallet implements Wallet {
   private preflight: ((tx: any) => void) | null = null;
   private transmittedHash: string | null = null;
 
-  constructor(private readonly d: Demos, private readonly osActive: boolean, private readonly guard: SecretGuard) {
+  constructor(private readonly d: Demos, private readonly osActive: boolean, private readonly guard: SecretGuard, private readonly rpcUrl: string) {
     this.address = d.getAddress().toLowerCase();
     // Every SDK path that sends a signed tx to the node goes through demos.confirm(signedTx)
     // (programmatic runner, Identities builders). Interpose: nothing signed leaves this
@@ -604,7 +608,9 @@ class DemosWallet implements Wallet {
   }
 
   async signUtf8(message: string): Promise<Uint8Array> {
-    const s = await this.d.signMessage(message, { algorithm: 'ed25519' });
+    // DACS signatures cover the exact domain and artifact hash, without a personal-message prefix.
+    const raw = /^dacs-(?:agreement|payee-bound-agreement|bundle-presentation|listing):v1:[0-9a-f]{64}$/.test(message);
+    const s = await this.d.signMessage(message, { algorithm: 'ed25519', raw });
     const hex = String(s.data).replace(/^0x/, '');
     const sig = Uint8Array.from(Buffer.from(hex, 'hex'));
     if (sig.length !== 64) throw new Error('unexpected signature length from wallet');
@@ -641,18 +647,21 @@ class DemosWallet implements Wallet {
     let notExecuted = ''; // why an included transaction is not yet success
     while (Date.now() < deadline) {
       await new Promise((r) => setTimeout(r, 2_000));
+      // this poll's status read and execution read share one window, never later than the outer wait
+      const readDeadline = Math.min(Date.now() + READ_DEADLINE_MS, deadline);
       let st: any = null;
       try {
-        st = await boundedRead(() => this.d.nodeCall('getTransactionStatus', { hash: p.hash }), deadline);
+        st = await boundedRead(() => this.d.nodeCall('getTransactionStatus', { hash: p.hash }), readDeadline);
+        if (Date.now() >= readDeadline) continue;
       } catch {
         continue;
       }
       if (st?.state === 'failed') return { txHash: p.hash, state: 'failed', detail: 'node reported failed' };
       if (st?.state !== 'included') continue;
-      // inclusion is only a location hint: read the same hash back (never resend) under the same deadline
+      // inclusion is only a location hint: read the same hash back (never resend) in what is left of the window
       let ex: Execution;
       try {
-        ex = judgeExecution(await boundedRead(() => this.d.getTxByHash(p.hash), deadline), p.hash, st.blockNumber, p, this.osActive);
+        ex = judgeExecution(await readExecutionRpc(this.rpcUrl, 'getTxByHash', { hash: p.hash }, readDeadline), p.hash, st.blockNumber, p, this.osActive);
       } catch (e) {
         ex = { state: 'unproven', cause: `execution read failed: ${sanitizeError(e, this.guard).message.slice(0, 120)}` };
       }

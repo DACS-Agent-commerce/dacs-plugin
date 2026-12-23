@@ -40,7 +40,7 @@ JSON array of network, chain identity and address. Browser acceptance stays
 `sr2-readback-pending`. A read or retry repairs an interrupted projection.
 Only authenticated client readback establishes a receipt. Result reports are
 unverified, with room for eight distinct reports per job in the client journal.
-Neither route sends a transaction. The journal body limit is 539606 bytes,
+Neither route sends a transaction. The journal body limit is 539641 bytes,
 with 1754 extra bytes for the finished value. Results allow 64 KiB.
 
 If the journal reports `journal_locked`, inspect `journal.inspectLocks()`.
@@ -52,10 +52,13 @@ requires its original `wallet-journal.sqlite` on startup.
 
 ## Upgrade
 
-The two delivery tables are added under schema version 3 with no migration. A version 3
-data file written by an earlier build lacks them and is refused with
-`purchase_state_schema_mismatch`. This pre-release build needs a fresh data directory;
-the earlier file is not changed.
+Schema version 3 requires the two delivery tables, `purchase_session_recovery` and the
+signed relay grant's canonical confirmation hash column. There is no migration.
+The app refuses a different schema at startup with
+`purchase_state_schema_mismatch`, and another version number with
+`unsupported_state_schema_version`. It leaves the file unchanged. Keep it and check
+for an unfinished purchase before buying again. To start without it, this
+pre-release build needs a fresh data directory.
 
 ## Retirement
 

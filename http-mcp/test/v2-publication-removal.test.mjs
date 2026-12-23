@@ -5,6 +5,8 @@ import { startHarness } from './helpers/harness.mjs';
 import { linkedUser } from './helpers/flows.mjs';
 import { createMcpServerFactory } from '../src/mcp/server.mjs';
 import { SCOPES, RESOURCE_SCOPES, SCOPE_DESCRIPTIONS } from '../src/auth/scopes.mjs';
+import { TP1_INSTRUCTION_LINES } from '../src/mcp/tp1-text.mjs';
+import { purchasePathHeld } from '../src/sdk/purchase-hold.mjs';
 
 const removed = ['register_agent', 'get_agent_status', 'verify_agent_publication'];
 for (const flags of [{}, { showcasePublicationView: true }, { showcasePublicationView: true, showcaseReportView: true }, { showcasePublicationView: true, showcaseLedger: true }]) {
@@ -39,6 +41,18 @@ test('v2 routes historical publication cancellation only to the owner recovery s
   assert.notEqual(result.isError, true);
   assert.deepEqual(result.structuredContent, { operationId: `pub_${'A'.repeat(16)}`, status: 'cancelled', cancelled: true });
   assert.equal(calls, 1);
+});
+
+test('while the purchase path is held, the cancel tool and the server instructions suggest cancelling a publication only', (t) => {
+  assert.equal(purchasePathHeld(), true);
+  const server = createMcpServerFactory({ config: { publicOrigin: 'https://plugin.example' }, services: {}, logger: { info() {}, error() {} } })();
+  t.after(() => server.close());
+  const { title, description } = server._registeredTools.cancel_wallet_handoff;
+  assert.equal(title, 'Cancel an unsent publication');
+  assert.match(description, /^Use this when the user wants to abandon an agent publication that has not been sent.*Do not suggest it for a purchase: this server refuses to cancel one\./);
+  const lines = TP1_INSTRUCTION_LINES.filter((line) => /cancel/i.test(line));
+  assert.deepEqual(lines.map((line) => /refuses to cancel a purchase|cancel an unsent v1 publication/.test(line)), [true, true]);
+  assert.doesNotMatch(lines.join('\n'), /cancel a declined step/);
 });
 
 test('publication implementation and portal signing flow leave the v2 package', () => {

@@ -46,7 +46,7 @@ node scripts/public-gate/gate.mjs --repo <dir> --commit <full-sha> --scope compl
   comments and string literals), an `owner/repo` reference and every GitHub issue, pull-request or discussion address passes only for a
   repository in `publicRepositories` (`owner`, `repositories`; whole segments, no case). Any address of the organisation's repositories,
   in page, clone, raw, API or escaped form, must name a listed one. Colour values, link fragments, entities, `PKCS` names and
-  `<name#n>` placeholders are not references. The nine upstream deprecation notices that npm copied into three lockfiles pass only through
+  `<name#n>` placeholders are not references. The twelve upstream deprecation notices that npm copied into four lockfiles pass only through
   `lockfileDispositions` (`path`, `blob`, `field`, `line`, `valueSha256`, `reason`): all five facts of the occurrence must match, and the
   field is found by parsing the lockfile. An entry whose path the target holds only at another blob stops the run with
   `stale-lockfile-disposition` (exit 2), so a later lockfile change needs a new review; a seventh link or a wildcard needs a new owner decision.
@@ -155,8 +155,9 @@ node scripts/public-gate/gate.mjs --repo <dir> --commit <full-sha> --scope compl
   written (lower case), or for a URL host the literal it resolves to, so on the reviewed line another spelling of the same address
   in the same context shares the entry.
   A path name never matches one. Editing a file changes its blob id, so its entries stop applying until they are reviewed again.
-  The shipped entries are the 55 object-identifier tokens on line 5 of `http-mcp/public/portal/embedded-wallet/runtime-chunks/chunk-7OGVXGZV.mjs`
-  and the three loopback notations on line 161 of `http-mcp/test/oauth-loopback.test.mjs`.
+  The shipped entries are the object-identifier tokens on lines 5 and 19 of two files in `http-mcp/public/portal/embedded-wallet/runtime-chunks/`
+  (62 in `chunk-EIC3XBJK.mjs` and 60 in `chunk-XEQAGADO.mjs`), the three loopback notations on line 161 of `http-mcp/test/oauth-loopback.test.mjs`,
+  and the public address in `http-mcp/test/helpers/seller-connection.mjs` that stands for the seller in tests, whose connection the helper sends to loopback.
 - **Allow-list entries.** A lockfile or generated bundle gets no exemption: a host or email there passes only through a
   `scopedAllowances` entry (`path`, `rule`, `value`, `context`, `reason`) for that exact path, rule, lower-case value and context
   (`url`, `host-port`, `quoted`, `bare` or `email`). `public-gate.config.json` may also hold the values its own entries name. A

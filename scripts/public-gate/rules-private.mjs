@@ -31,7 +31,7 @@ const ROOT_QUERY_MAX_BYTES = 1 << 20;
  * worktree list is the exception: once git has found the repository, a refused list (git older than 2.36 does not know
  * `-z`) throws GateInputError(git-refused), as the other worktrees cannot be known.
  */
-function repositoryRoots(repo, limits) {
+export function repositoryRoots(repo, limits) {
   const roots = new Set([repo]);
   const deadline = performance.now() + limits.gitDeadlineMs;
   let foundRepository = false;

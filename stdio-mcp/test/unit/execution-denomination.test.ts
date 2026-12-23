@@ -4,6 +4,7 @@ import { Demos } from '@kynesyslabs/demosdk/websdk';
 import { DemosChain, type PreparedTx } from '../../src/chain.js';
 import { SecretGuard } from '../../src/secrets.js';
 import { ADDR_B, MNEMONIC } from '../helpers.js';
+import { RPC_URL, httpReply, mockExecutionRpc, rpcBody } from '../execution-rpc.js';
 
 const HASH = 'ab'.repeat(32);
 const FROM = '0x' + '11'.repeat(32);
@@ -38,12 +39,15 @@ async function waitForExecution(t: TestContext, content: unknown, osActive = tru
     assert.deepEqual(args, { hash: HASH });
     return { state: 'included', blockNumber: BLOCK };
   });
-  t.mock.method(Demos.prototype, 'getTxByHash', async (hash: string) => {
+  t.mock.method(Demos.prototype, 'getTxByHash', async () => { throw new Error('the broadcast execution read must not go through the SDK'); });
+  // the execution read posts its own getTxByHash nodeCall to the configured RPC
+  const rpc = mockExecutionRpc(t, async (_signal, n) => {
+    const { hash } = JSON.parse(String(rpc.requests[n]?.init.body)).params[0].data;
     assert.equal(hash, approved.hash);
     calls.lookup++;
-    return { hash, blockNumber: BLOCK, status: 'confirmed', content };
+    return httpReply(rpcBody({ hash, blockNumber: BLOCK, status: 'confirmed', content }));
   });
-  const wallet = await new DemosChain('http://127.0.0.1:1', new SecretGuard()).openWallet(MNEMONIC);
+  const wallet = await new DemosChain(RPC_URL, new SecretGuard()).openWallet(MNEMONIC);
   let done = false;
   const result = wallet.broadcast(approved);
   result.then(() => { done = true; }, () => { done = true; });

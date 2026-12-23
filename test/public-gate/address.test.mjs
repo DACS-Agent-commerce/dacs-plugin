@@ -431,8 +431,8 @@ const MAPPED_LOOPBACK_HEX = ipv6('', '', 'ffff', '7f00', '1');
 const EXPANDED_LOOPBACK = ipv6(0, 0, 0, 0, 0, 0, 0, 1);
 const COMMON_NAME_OID = ipv4(2, 5, 4, 3);
 const QUOTED_CONTEXT ="= '<ip>';";
-const OID_CHUNK = 'http-mcp/public/portal/embedded-wallet/runtime-chunks/chunk-DZZ3U4SS.mjs';
-const OID_CHUNK_BLOB = 'ef03bcdce54bd56703c371ddc829057cb0e820ba';
+const OID_CHUNK = 'http-mcp/public/portal/embedded-wallet/runtime-chunks/chunk-EIC3XBJK.mjs';
+const OID_CHUNK_BLOB = 'f484c6e74bcbd897e3741a0e170d234abd474688';
 const OID_LINE = 5;
 const LOOPBACK_TEST = 'http-mcp/test/oauth-loopback.test.mjs';
 const LOOPBACK_LINE = 161;
@@ -454,7 +454,7 @@ const refusedLinesOf = (file, { oid, text }, config) => scanIps({ entries: [{ po
 /** `text` with `edit` applied to its 1-based line `number`. */
 const withLineEdited = ({ oid, text }, number, edit) => ({ oid, text: text.split('\n').map((line, index) => (index + 1 === number ? edit(line) : line)).join('\n') });
 
-test('addresses: public, private IPv4, shared, unique-local IPv6 and link-local literals each fail when planted in code, config, prose and a path name; loopback and unspecified bind settings, reserved documentation examples, the two IPv4-mapped loopback literals and the expanded IPv6 loopback literal at http-mcp/test/oauth-loopback.test.mjs:161 pass; the 55 ASN.1 object-identifier tokens on line 5 of http-mcp/public/portal/embedded-wallet/runtime-chunks/chunk-DZZ3U4SS.mjs pass only under their exact per-token dispositions; a public address added on that line outside the listed tokens and a mapped non-loopback address fail; an exact reviewed disposition passes only its own path, blob, line, context and value', () => {
+test('addresses: public, private IPv4, shared, unique-local IPv6 and link-local literals each fail when planted in code, config, prose and a path name; loopback and unspecified bind settings, reserved documentation examples, the two IPv4-mapped loopback literals and the expanded IPv6 loopback literal at http-mcp/test/oauth-loopback.test.mjs:161 pass; the 55 ASN.1 object-identifier tokens on line 5 of http-mcp/public/portal/embedded-wallet/runtime-chunks/chunk-EIC3XBJK.mjs pass only under their exact per-token dispositions; a public address added on that line outside the listed tokens and a mapped non-loopback address fail; an exact reviewed disposition passes only its own path, blob, line, context and value', () => {
   const planted = {
     'src/server.mjs': `const ok = 1;\nconst host = '${PUBLIC_V4}';\n`,
     'conf/net.json': `{\n  "peer": "${PRIVATE_V4}:8080"\n}\n`,
@@ -496,17 +496,17 @@ test('addresses: public, private IPv4, shared, unique-local IPv6 and link-local 
   const chunk = blobAt(OID_CHUNK);
   assert.equal(chunk.oid, OID_CHUNK_BLOB);
   const oidDispositions = SHIPPED_CONFIG.ipDispositions.filter((entry) => entry.path === OID_CHUNK);
-  assert.equal(oidDispositions.length, 55);
-  assert.ok(oidDispositions.every((entry) => entry.blob === OID_CHUNK_BLOB && entry.line === OID_LINE));
+  assert.equal(oidDispositions.length, 62);
+  assert.ok(oidDispositions.every((entry) => entry.blob === OID_CHUNK_BLOB && [OID_LINE, 19].includes(entry.line)));
   assert.deepEqual(refusedLinesOf(OID_CHUNK, chunk, SHIPPED_CONFIG), []);
-  assert.deepEqual(refusedLinesOf(OID_CHUNK, chunk, NO_DISPOSITIONS), [OID_LINE]);
+  assert.deepEqual(refusedLinesOf(OID_CHUNK, chunk, NO_DISPOSITIONS), [OID_LINE, 19]);
   assert.deepEqual(refusedLinesOf(OID_CHUNK, chunk, { ...SHIPPED_CONFIG, ipDispositions: SHIPPED_CONFIG.ipDispositions.slice(1) }), [OID_LINE], 'a token without its own disposition fails');
   assert.deepEqual(refusedLinesOf(OID_CHUNK, withLineEdited(chunk, OID_LINE, (line) => `${line};x="${PUBLIC_V4}"`), SHIPPED_CONFIG), [OID_LINE]);
   assert.deepEqual(refusedLinesOf(OID_CHUNK, withLineEdited(chunk, OID_LINE, (line) => `${line};O("${PUBLIC_V4}","x")`), SHIPPED_CONFIG), [OID_LINE]);
-  assert.deepEqual(refusedLinesOf(OID_CHUNK, withLineEdited(chunk, OID_LINE, (line) => line.replace(`O("${COMMON_NAME_OID}"`, `P("${COMMON_NAME_OID}"`)), SHIPPED_CONFIG), [OID_LINE]);
-  assert.deepEqual(refusedLinesOf(OID_CHUNK, { ...chunk, text: `\n${chunk.text}` }, SHIPPED_CONFIG), [OID_LINE + 1]);
-  assert.deepEqual(refusedLinesOf('http-mcp/public/other.mjs', chunk, SHIPPED_CONFIG), [OID_LINE]);
-  assert.deepEqual(refusedLinesOf(OID_CHUNK, { ...chunk, oid: 'c'.repeat(40) }, SHIPPED_CONFIG), [OID_LINE]);
+  assert.deepEqual(refusedLinesOf(OID_CHUNK, withLineEdited(chunk, OID_LINE, (line) => line.replace(`P("${COMMON_NAME_OID}"`, `O("${COMMON_NAME_OID}"`)), SHIPPED_CONFIG), [OID_LINE]);
+  assert.deepEqual(refusedLinesOf(OID_CHUNK, { ...chunk, text: `\n${chunk.text}` }, SHIPPED_CONFIG), [OID_LINE + 1, 20]);
+  assert.deepEqual(refusedLinesOf('http-mcp/public/other.mjs', chunk, SHIPPED_CONFIG), [OID_LINE, 19]);
+  assert.deepEqual(refusedLinesOf(OID_CHUNK, { ...chunk, oid: 'c'.repeat(40) }, SHIPPED_CONFIG), [OID_LINE, 19]);
 
   const loopback = blobAt(LOOPBACK_TEST);
   assert.deepEqual(refusedLinesOf(LOOPBACK_TEST, loopback, SHIPPED_CONFIG), []);

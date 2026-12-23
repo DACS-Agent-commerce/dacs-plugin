@@ -9,7 +9,7 @@ on:
       - 'package.json'
       - 'package-lock.json'
   push:
-    branches: ['**']
+    branches: [main, phase0-completion]
     paths:
       - 'stdio-mcp/**'
       - '.github/workflows/stdio-mcp.yml'
@@ -47,10 +47,24 @@ jobs:
           node-version: ${{ matrix.node-version }}
           cache: npm
           cache-dependency-path: stdio-mcp/package-lock.json
-      # An SDK input that cannot be verified stops the job here, as unverifiable and not as a test failure,
-      # and a forbidden one is refused, in both cases before any install. Nothing skips or tolerates this step.
-      - run: node ../scripts/ci/sdk-input.mjs --prepare stdio
-      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "22.22.2"
+      # The SDK packages are not on the public registry, so they are packed from their own commit on the Node release that
+      # packs it, and shared with stdio-buyer.yml. The key covers the pin and both locks, so another pin never reuses these files.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/stdio-sdk-candidate
+          key: stdio-sdk-archives-${{ hashFiles('scripts/ci/sdk-archives.mjs', 'stdio-mcp/package-lock.json', 'stdio-mcp/buyer/package-lock.json') }}
+      # Packs what is missing, then checks every archive's sha512 against the locks.
+      - run: node ../scripts/ci/sdk-archives.mjs "$RUNNER_TEMP/stdio-sdk-candidate" "$RUNNER_TEMP/stdio-sdk-work"
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ matrix.node-version }}
+      - run: node ../scripts/ci/sdk-input.mjs --prepare stdio --candidate-dir "$RUNNER_TEMP/stdio-sdk-candidate"
+      - run: for archive in kynesyslabs-dacs-0.1.0-alpha.1.tgz kynesyslabs-dacs-client-0.1.0-alpha.1.tgz kynesyslabs-dacs-node-0.1.0-alpha.1.tgz kynesyslabs-demosdk-4.0.34.tgz; do npm cache add "$RUNNER_TEMP/stdio-sdk-candidate/$archive" --cache "$RUNNER_TEMP/stdio-npm-cache"; done
+      - run: npm ci --ignore-scripts --no-audit --no-fund --prefer-offline --cache "$RUNNER_TEMP/stdio-npm-cache"
       - run: npm run typecheck
       - run: npm test
+      - run: npm run test:thin-plugin
       - run: npm run build

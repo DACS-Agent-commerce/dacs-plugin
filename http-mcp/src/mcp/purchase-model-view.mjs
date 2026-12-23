@@ -7,8 +7,8 @@
 // envelope. The one field the view changes is the verified report wrapper,
 // protocol.delivery.report: it is kept only when the purchase view would show
 // the same report (purchased-report.mjs: stage, service layer, report shape,
-// locator, payload hash and recomputed SHA-256), and its coordinates keep only
-// a validated block reference and canonical address. Otherwise it is null.
+// locator, payload hash and recomputed SHA-256), or it is null. A preview
+// has no coordinates. Full reports keep a validated block reference and canonical address.
 import { sellerContentForModel } from './seller-content.mjs';
 import { purchasedReportView } from '../../public/portal/purchased-report.mjs';
 
@@ -34,7 +34,7 @@ function block(v) {
 export function modelPurchaseView(out, shown = out.protocol ? purchasedReportView(out.protocol) : null) {
   const copy = sellerContentForModel({ ...out, linkExpiresAt: out.linkExpiresAt ?? null }, { purchase: true });
   const delivery = copy.protocol?.delivery, wrapper = delivery?.report;
-  if (!wrapper) return copy;
+  if (!wrapper || (shown?.available && wrapper.truncated === true)) return copy;
   const job = out.protocol.jobId;
   const report = shown?.available ? { ...wrapper, coordinates: { block: block(wrapper.coordinates.block), address: LOCATOR(wrapper.coordinates.address, job) ?? null } } : null;
   return { ...copy, protocol: { ...copy.protocol, delivery: { ...delivery, report } } };

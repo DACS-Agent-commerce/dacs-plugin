@@ -18,13 +18,17 @@ import { SellerRefusedError, SellerUnavailableError } from '@kynesyslabs/dacs-cl
 import { OperationError } from '../operations.mjs';
 import { AccountError } from '../accounts.mjs';
 import { OutboundError } from '../util/http.mjs';
-import { allowlistedCause } from '../util/allowlisted-cause.mjs';
+import { allowlistedCause, sellerRefusalCode } from '../util/allowlisted-cause.mjs';
 import { RELAY_PHASES, RelayAccessError } from '../wallet/relay-access.mjs';
-import { savedStateView } from './saved-state-view.mjs';
+import { savedField, savedStateView } from './saved-state-view.mjs';
 import { handoffRefusal } from './handoff-refusal.mjs';
 import { SCOPE_DESCRIPTIONS, RESOURCE_SCOPES } from '../auth/scopes.mjs';
 import { transaction } from '../store/database.mjs';
+import { createStopStateRouter } from './stop-state.mjs';
+import { createRateLimiter } from '../util/rate-limit.mjs';
 import { createWalletRpcRouter } from './wallet-rpc.mjs';
+import { signedGrantRefusal } from './signed-grant-refusal.mjs';
+import { assertPurchasePathOpen } from '../sdk/purchase-hold.mjs';
 import { createStartIntents } from './start-intent.mjs';
 import { intentHookedAssets, validateIntentAssets } from './intent-hooks.mjs';
 
@@ -62,8 +66,6 @@ function securityHeaders(_req, res, next) {
 const TERMS_MEMBERS = ['profile', 'operation', 'network', 'rail', 'domain', 'buyer', 'seller', 'listing', 'price', 'preparedAt', 'approvalExpiresAt', 'protocol',
   'deadline', 'deadlineSecAfterCommit', 'acceptanceModel'];
 const EVIDENCE_MEMBERS = ['listingMode', 'directoryMode', 'paymentMode', 'simulated', 'reportedTxHash', 'networkIdentity', 'commitment', 'receipt', 'next', 'actionable', 'protocol'];
-// A seller's refusal code is repeated only in this plain form.
-const SELLER_CODE = /^[a-z0-9_]{1,64}$/;
 // Purchase routes whose handler reads the purchase through the passive reader before any purchase action.
 const PASSIVE_FIRST_ROUTES = ['protocol/recheck', 'intent/start', 'intent/plan', 'intent/sign'].map((route) => `/portal/api/purchase/:id/${route}`);
 // Refusals under which nothing records a wallet report: purchases off, the client's purchase hold, or a TP-1 binding failure.
@@ -81,7 +83,7 @@ function errorStatus(error) {
 
 // The error body's code, message and cause. Seller errors carry no seller text: only the plugin's message and the cause code.
 function errorBody(error, status) {
-  if (error instanceof SellerRefusedError) return { error: 'seller_refused', message: 'the seller refused this request', ...(SELLER_CODE.test(error.code) ? { cause: error.code } : {}) };
+  if (error instanceof SellerRefusedError) return { error: 'seller_refused', message: 'the seller refused this request', ...(sellerRefusalCode(error) ? { cause: error.code } : {}) };
   if (error instanceof SellerUnavailableError) return { error: 'seller_unavailable', message: 'the seller did not answer', cause: error.causeCode };
   const cause = error?.code === 'profile_not_admitted' ? allowlistedCause(error) : undefined;
   return { error: error instanceof OutboundError ? 'upstream_unavailable' : error.code ?? 'server_error', message: status === 500 ? 'internal error' : error.message, ...(cause ? { cause } : {}) };
@@ -94,17 +96,21 @@ export function linkToken(secret, accountId, expires, nonce) {
 // timeline: the app's shared purchase step log (src/util/purchase-step-log.mjs).
 // relayAccess: the native wallet relay's capabilities (src/wallet/relay-access.mjs); with it, an answer that hands the
 // wallet a payment payload also carries a relay capability for that purchase.
+// signedAdmission and signedTransport: the signed relay admission and its registered transport, both or neither; with
+// them that capability also carries the purchase's payment grant, and the wallet router admits the signed phases.
 // startIntents: the Start store (src/portal/start-intent.mjs), present only with DACS_INTENT_APPROVAL on; the app
 // passes the one its Agreement CREATE routes share.
 // startupRefusal(operationId, token): with SDK purchases on, the failed startup binding's error for a purchase its
 // handoff token authenticates, else null. The routes that read the purchase through the passive reader before any
 // action (recheck and the Start routes) answer it first.
 export function createPortalRouter({ config, db, authServer, accounts, challenges, purchases, identityActions, sellerIdentities, linkSecret, logger, authenticateProbeBearer, chain, fetchImpl = globalThis.fetch, now = () => Date.now(), offlineAgreementBroker = null, timeline = createPurchaseStepLog({ logger }), relayAccess = null, createDelivery = null,
-  startIntents = config.intentApproval === 'on' ? createStartIntents({ purchases, accounts, chain, now }) : null, startupRefusal = null }) {
+  nativeTransportFor = null, nativeProfile = null, signedAdmission = null, signedTransport = null,
+  stopped = null, startIntents = config.intentApproval === 'on' ? createStartIntents({ purchases, accounts, chain, now }) : null, startupRefusal = null }) {
   const router = express.Router();
   const purchasePoll=createPurchasePoll(),signTimes=new Map();
   router.drainPurchasePolls=(options)=>purchasePoll.drain(options);
   router.use(securityHeaders);
+  router.use(createStopStateRouter({ config, stopped, logger, limiter: createRateLimiter({ limit: 600, windowMs: 60_000, now }) }));
   router.use(WALLET_EXTENSION_PROBE_PATH, createWalletExtensionProbeRouter({ config, authServer, accounts, authenticateBearer: authenticateProbeBearer, chain, logger }));
   // The two switches each rewrite portal.js for purchase pages; they are refused together (config.mjs).
   if (config.intentApproval === 'on' && config.portalAutoAdvance === 'on') throw new TypeError('DACS_INTENT_APPROVAL=on and DACS_PORTAL_AUTO_ADVANCE=on cannot be enabled together; turn one of them off');
@@ -128,7 +134,8 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
   router.use('/portal/assets', express.static(PUBLIC_DIR, { index: false, fallthrough: false, maxAge: 0 }));
   if (config.showcaseWalkthrough === 'on') router.use('/portal/showcase', express.static(SHOWCASE_DIR, { index: 'index.html', fallthrough: true, maxAge: 0 }));
   // Embedded wallet profile + simulated-loopback-only SDK RPC relay.
-  router.use(createWalletRpcRouter({ config, fetchImpl, logger, offlineAgreementBroker }));
+  router.use(createWalletRpcRouter({ config, fetchImpl, logger, offlineAgreementBroker,
+    nativeTransportFor, relayAccess, nativeProfile, signedAdmission, signedTransport }));
   if (offlineAgreementBroker) router.use(offlineAgreementBroker.router);
 
   // The report view marks every shell, including the auto-advance purchase shell.
@@ -173,7 +180,10 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
     } catch (error) {
       const status = errorStatus(error);
       if (status === 500) logger.error('portal_error', { path: req.path, message: error.message });
-      res.status(status).json({ ...errorBody(error, status), ...(error.details ? { details: error.details } : {}), ...(error.buyerFunding ? { buyerFunding: error.buyerFunding } : {}) });
+      const body = errorBody(error, status);
+      body.message = savedField(body.message);
+      res.status(status).json({ ...body, ...(error.details ? { details: savedField(error.details) } : {}),
+        ...(error.buyerFunding ? { buyerFunding: savedField(error.buyerFunding) } : {}) });
     }
   };
   const address = (value) => normalizeDemosAddress(value);
@@ -326,8 +336,8 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
     // Only while this process runs the purchase's Agreement plan step.
     ...(purchases.planRunning?.(operation) ? { planRunning: true } : {}),
     ...(config.portalAutoAdvance==='on'?{autoAdvance:{requiresSignature:requiresSignature(operation)}}:{}),
-    ...(config.sellerIdentities === 'on' ? { sellerName: operation.state?.sellerDisplayName, ...(sellerIdentity ? { sellerIdentity } : {}) } : {}),
-    ...(config.showcaseLedger ? { showcaseProgress: showcaseProgress({ operation, history: purchases.status(operation.accountId, operation.id).history, protocol: purchases.portalEvidence(operation).protocol, evidence: purchases.portalEvidence(operation) }) } : {}),
+    ...(config.sellerIdentities === 'on' ? { sellerName: savedField(operation.state?.sellerDisplayName), ...(sellerIdentity ? { sellerIdentity: savedField(sellerIdentity) } : {}) } : {}),
+    ...(config.showcaseLedger ? { showcaseProgress: savedField(showcaseProgress({ operation, history: purchases.status(operation.accountId, operation.id).history, protocol: purchases.portalEvidence(operation).protocol, evidence: purchases.portalEvidence(operation) })) } : {}),
     ...extra,
   });
   if(config.portalAutoAdvance==='on')router.post('/portal/api/purchase/:id/auto/recheck',json,api(async(req)=>{
@@ -342,10 +352,23 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
   }));
   router.post('/portal/api/purchase/:id/challenge', json, api(async (req) =>
     purchases.issueApprovalChallenge({ operationId: req.params.id, token: req.body?.token, address: address(req.body?.address) })));
+  // With signed admission, the capability and its payment grant commit together while the purchase path is open; a lane
+  // that already signed gets neither and answers signed_relay_recovery_unavailable.
+  const paymentRelay = (operationId) => {
+    if (!signedAdmission) return relayAccess.mint({ operationId, phases: RELAY_PHASES });
+    assertPurchasePathOpen();
+    try {
+      return transaction(db, () => {
+        const relay = relayAccess.mint({ operationId, phases: RELAY_PHASES });
+        signedAdmission.grantPayment({ operationId, relay });
+        return relay;
+      });
+    } catch (error) { throw signedGrantRefusal(error); }
+  };
   // A payload comes with a relay capability for this purchase; a refusal code with this plugin's explanation of it.
   const handoffAnswer = (req, result) => ({
     payload: result.payload,
-    ...(result.payload && relayAccess ? { relayAccess: relayAccess.mint({ operationId: req.params.id, phases: RELAY_PHASES }) } : {}),
+    ...(result.payload && relayAccess ? { relayAccess: paymentRelay(req.params.id) } : {}),
     ...(!result.payload && result.refused ? { refusal: handoffRefusal(result.refused) } : {}),
   });
   router.post('/portal/api/purchase/:id/approve', json, api(async (req) => {

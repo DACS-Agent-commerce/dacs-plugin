@@ -13,7 +13,7 @@ import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { loadConfig, type Config } from '../src/config.js';
 import { SecretGuard } from '../src/secrets.js';
 import { ConfirmationGate, type ConfirmChannel, type ConfirmMessage } from '../src/confirm.js';
-import { SpendLedger } from '../src/spend.js';
+import { SpendLedger, type KeyedReservation } from '../src/spend.js';
 import { createServer } from '../src/server.js';
 import { ApprovalServer } from '../src/approval.js';
 import type { ProofFetcher, WalletFactory } from '../src/onboard.js';
@@ -205,8 +205,10 @@ export interface LedgerReservation {
   storageFeeOs: string;
 }
 
-/** The spend ledger file as stored, parsed. */
-export function readLedgerFile(stateDir: string): { version: number; days: Record<string, string>; reservations?: LedgerReservation[] } {
+type Stored<T> = T extends bigint ? string : T extends object ? { [K in keyof T]: Stored<T[K]> } : T;
+
+/** Parse the stored ledger for assertions. Throws on read or JSON errors. */
+export function readLedgerFile(stateDir: string): { version: number; days: Record<string, string>; reservations?: LedgerReservation[]; keyedReservations?: Stored<KeyedReservation>[] } {
   return JSON.parse(readFileSync(join(stateDir, 'spend-ledger.json'), 'utf8'));
 }
 
