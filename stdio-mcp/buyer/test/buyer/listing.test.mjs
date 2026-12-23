@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {canonicalize, contentHash, encodeAddressSegment, sha256Hex} from '@kynesyslabs/dacs/canonical';
 import {privateKeyFromSeed, signedBytes} from '@kynesyslabs/dacs/crypto';
 import {identityBundleHash} from '@kynesyslabs/dacs/identity';
-import {createOfflineWallet} from '../../src/adapters.mjs';
+import {createOfflineWallet} from '../helpers/simulated-wallet.mjs';
 import {createBuyer} from '../../src/engine.mjs';
 import {createListingVerifier, purchaseGate, verifyComponent} from '../../src/listing.mjs';
 import {protocolSupport} from '../../src/protocol-contract.mjs';

@@ -13,14 +13,16 @@ import {EXPIRED} from './page.mjs';
 // only: importing these does not import a wallet, createAgent or a payment rail.
 import {canonicalize, canonicalizeDecimal, baseUnits, contentHash, sha256Hex} from '@kynesyslabs/dacs/canonical';
 import {generateCanonicalJobId} from '@kynesyslabs/dacs/negotiate';
-import {EVIDENCE_MODE, NETWORK, createFixtureSeller, createOfflineWallet} from './adapters.mjs';
+import {NETWORK} from './adapters.mjs';
 import {FEE_CEILING_DEM, FEE_CEILING_OS} from './write-fee.mjs';
 import {addressForClaim, claimForAddress, verifiedListingTerms} from './listing-terms.mjs';
 import {planStart, summarizeIntent, termsHashFor, verifyStartReceipt} from './offline-start.mjs';
 
 const idPattern = /^[A-Za-z0-9._-]{1,100}$/;
 export const KEYSTORE_MODE = 'keystore-purchase-only';
-// The offline wallet has no key; its buyer claim is a fixed synthetic agent id,
+// Evidence label of a simulated wallet or Listing. The caller supplies either; this module builds none.
+const EVIDENCE_MODE = 'simulated-fixture';
+// A simulated wallet has no key; its buyer claim is a fixed synthetic agent id,
 // visible as such on every card (`Mode: simulated-fixture`).
 export const SIMULATED_BUYER_CLAIM = `did:demos:agent:${sha256Hex('dacs-stdio-offline-buyer:simulated-fixture')}`;
 // Thrown by the seam before anything was transmitted: the purchase is refused,
@@ -125,11 +127,12 @@ function coordsKey(coords, keystore) {
     && Object.values(coords).every(v => typeof v === 'string' ? v.length <= 256 : Number.isSafeInteger(v)), 'invalid_listing_coordinates');
   const key = canonicalize(normalized); demand(key.length <= 1024, 'invalid_listing_coordinates'); return key;
 }
-export function createBuyer({seller = createFixtureSeller(), directory, listing: injectedReader, verifier, chain, wallet = createOfflineWallet(), now = Date.now, stateDir,
-  store = wallet.store ?? createMemoryStore(), buyerClaim: configuredClaim, buyerAddress} = {}) {
-  // Only fixture and the purchase-only host seam are accepted. CLI remains offline.
-  const mode = wallet.mode;
+export function createBuyer({seller, directory, listing: injectedReader, verifier, chain, wallet, now = Date.now, stateDir,
+  store, buyerClaim: configuredClaim, buyerAddress} = {}) {
+  // The caller must supply a simulated wallet or the purchase-only host seam.
+  const mode = wallet?.mode;
   demand([EVIDENCE_MODE, KEYSTORE_MODE].includes(mode), 'live_wallet_adapter_held');
+  if (store === undefined) store = wallet.store ?? createMemoryStore();
   demand(['savePurchase', 'getPurchase', 'listPurchases'].every(k => typeof store?.[k] === 'function'), 'purchase_store_invalid');
   const feeCeiling = FEE_CEILING_DEM;
   const stopped = () => stateDir && ['KILL', 'STOP'].some(marker => existsSync(join(stateDir, marker)));
@@ -178,6 +181,7 @@ export function createBuyer({seller = createFixtureSeller(), directory, listing:
       // Fixture mode: a bare listing id, or the tool's coordinates (only listingId is meaningful offline).
       const id = typeof coords === 'string' ? coords : coords?.listingId;
       demand(typeof id === 'string' && LISTING_ID.test(id), 'invalid_listing_id');
+      demand(typeof seller?.quote === 'function', 'seller_required');
       verified = fixtureVerifiedListing(captureOffer(await seller.quote(id), id, at));
     }
     return {...verifiedListingTerms(verified, {now: at, mode: wallet.mode, quoteExpiresAt}), verified};
@@ -268,6 +272,7 @@ export function createBuyer({seller = createFixtureSeller(), directory, listing:
         const rows = await directory.search(query); demand(Array.isArray(rows) && rows.length <= 100, 'invalid_listings');
         return structuredClone({evidenceMode: wallet.mode, discoveryOnly: true, verified: false, listings: rows});
       }
+      demand(mode === EVIDENCE_MODE && typeof seller?.list === 'function', 'seller_required');
       const rows = await seller.list(); demand(Array.isArray(rows) && rows.length <= 100, 'invalid_listings');
       return {evidenceMode: EVIDENCE_MODE, discoveryOnly: true, verified: false, listings: rows.map(v => captureOffer(v, v?.listingId, now()))};
     },

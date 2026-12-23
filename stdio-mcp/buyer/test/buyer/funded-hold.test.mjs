@@ -7,6 +7,8 @@ import {join} from 'node:path';
 import {createBuyer} from '../../src/engine.mjs';
 import {captureIntent, createKeystoreWalletActions} from '../../src/wallet.mjs';
 import {makeIntent} from './wallet-worker.mjs';
+import {createFixtureSeller} from '../helpers/fixture-seller.mjs';
+import {createOfflineWallet} from '../helpers/simulated-wallet.mjs';
 
 const terms = {price: {kind: 'fixed', currency: 'DEM', amount: '1'}, listingId: 'listing', version: 1,
   payee: '0x' + 'a'.repeat(64), expiresAt: 123456};
@@ -25,7 +27,7 @@ test('funded Start and Pay are shut and every purchase input check holds', async
   // One unit below price plus fee, so a negative anchor cost would make the purchase fit.
   const wallet = await createKeystoreWalletActions({stateDir, config: {keystorePath, network: 'testnet',
     writesEnabled: true, dailyCapOs: 1_299_999_999n}, admitTestnet: async () => { throw Error('admission'); }});
-  const funded = createBuyer({wallet}), simulated = createBuyer({stateDir});
+  const funded = createBuyer({wallet}), simulated = createBuyer({stateDir, wallet: createOfflineWallet(), seller: createFixtureSeller()});
   const approve = async () => true;
 
   // Every way into a funded Start or Pay: the wallet's own two calls and the engine in keystore mode.
