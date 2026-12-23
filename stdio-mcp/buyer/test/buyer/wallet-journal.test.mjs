@@ -159,7 +159,8 @@ test('a failed or rejected journal open stops the wallet before any payload is b
 test('an earlier journal refuses the wallet with a message that says what to do', async t => {
   const wallet = setup(t), original = await wallet.journal().open();
   const code = 'purchase_journal_unreadable';
-  const message = 'This keystore already has a purchase journal this version cannot read. It was not changed. Move the journal and its marker aside and keep them, or use a new keystore.';
+  const key = realpathSync(wallet.key);
+  const message = `This keystore has a purchase journal of an earlier version, which this version cannot read. Nothing was changed. Stop both servers, then move ${key}.purchases.json and ${key}.purchase-initialized aside together, with ${key}.purchase-approvals.json if it exists. Keep them, and start this server again. Leave ${key}.purchase-only in place: it stops the other server from signing with this keystore.`;
   const id = randomUUID(), purchases = {[id]: record};
   for (const earlier of [{version: 1, purchases}, {version: 2, purchases}, {version: 2, purchases, active: id, entries: {[id]: {...entry(id), payment: 'issued'}}}, {version: 2}]) {
     writeFileSync(wallet.file, JSON.stringify({...original, ...earlier}));
