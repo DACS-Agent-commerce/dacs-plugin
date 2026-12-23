@@ -52,7 +52,7 @@ Two small pieces are adapted from other sources.
   - docs and configuration: `http-mcp/README.md` (its "Provenance" section), `http-mcp/docs/CHATGPT-DEVELOPER-MODE.md`, `DEPLOYMENT-CHECKLIST.md`, `OFFLINE-TESTER.md`, `OVERNIGHT-CORE.md`, `OVERNIGHT-UI.md` and `TESTER-DASHBOARD.md` (all under `http-mcp/docs/`), and `http-mcp/.env.example` (the directory origin setting).
 - The `validateListingArtifact` wiring is adapted from an earlier demo, which was our own code.
 
-Files: 860 (verbatim 451, edited 247, changed here 44, added 118).
+Files: 860 (verbatim 450, edited 247, changed here 45, added 118).
 
 | Path | Blob | Disposition |
 | --- | --- | --- |
@@ -122,7 +122,7 @@ Files: 860 (verbatim 451, edited 247, changed here 44, added 118).
 | `http-mcp/docs/PUBLIC-SR2-PROJECTION.md` | `9b44e06734ab928d41c7ac517e5ac161f4701cca` | edited: public wording: internal review, process, PR and private-path references removed or reworded |
 | `http-mcp/docs/PURCHASE-READBACK-CACHE.md` | `77db1bf32cf47ae94d3cf7a12998bf0acf205270` | edited: public wording: internal review, process, PR and private-path references removed or reworded |
 | `http-mcp/docs/PURCHASE-RECEIPT.md` | `197bad70e821af1198f63b192a1e3bac6c858499` | edited: public wording: internal review, process, PR and private-path references removed or reworded; then changed here: document unverified evidence and the preserved receipt hash |
-| `http-mcp/docs/PURCHASED-REPORT-VIEW.md` | `b630c492303611c1da04fdc95966b17719927fed` | edited: public wording: internal review, process, PR and private-path references removed or reworded; then changed here: the four seller fields that reach the model raw are named as a known gap; then changed again: those four fields are described as labelled seller text and the known-gap note is removed; no behaviour change |
+| `http-mcp/docs/PURCHASED-REPORT-VIEW.md` | `8b99e756c06b538e49b99c9fec548384bdaf4e8f` | edited: public wording: internal review, process, PR and private-path references removed or reworded; then changed here: the four seller fields that reach the model raw are named as a known gap; then changed again: those four fields are described as labelled seller text and the known-gap note is removed; no behaviour change; then changed here: the size bounds and the previews of large reports are described |
 | `http-mcp/docs/SELLER-POLICY-AND-DELIVERY-EVIDENCE.md` | `c2d72575e79f76d500cc356919c2d69cca894b2c` | verbatim |
 | `http-mcp/docs/SELLER-SESSION-DELEGATION.md` | `8fd3ab45639a1072833b4759b5111ecfeb5ca912` | edited: reference to a document that is not carried removed; decision dates removed |
 | `http-mcp/docs/SELLER-SR2-AGREEMENT-INTEGRATION.md` | `c2bcd14e05a0cb6886639bd18f2260faf68b85fc` | edited: public wording: internal review, process, PR and private-path references removed or reworded |
@@ -148,8 +148,8 @@ Files: 860 (verbatim 451, edited 247, changed here 44, added 118).
 | `http-mcp/docs/native-payment-evidence-consumer.md` | `3b121a3e61cb94325703c24f7956b31a443b4ee9` | edited: public wording: internal review, process, PR and private-path references removed or reworded |
 | `http-mcp/docs/portal-auto-advance.md` | `ccf48e2d4e8955c3d6745b09f9560d85c517be1a` | edited: public wording: internal review, process, PR and private-path references removed or reworded |
 | `http-mcp/mcp.json` | `565630e183d3559e9c0f7da0a81c054cc064ada0` | verbatim |
-| `http-mcp/package-lock.json` | `bab7fdcc82abcf61f2c93a30b097ed192d7935ed` | edited: root package license set to MIT, matching package.json; then changed here: the lock resolves the Demos SDK 4.0.34 and the pinned DACS client packages |
-| `http-mcp/package.json` | `b94eface75f0f864e8ea1aa7eb0741fad93e8c47` | edited: license set to MIT; repository points to this repository and directory; then changed here: the Demos SDK 4.0.34 and the DACS client packages are pinned exactly |
+| `http-mcp/package-lock.json` | `b189fa34f8081043bec9f751e5db8252a1ffbc76` | edited: root package license set to MIT, matching package.json; then changed here: the lock resolves the Demos SDK 4.0.34 and the pinned DACS client packages; then changed here: TypeScript is a development dependency |
+| `http-mcp/package.json` | `4e1fefe53fc20362adb018bb97037ba1f826d6c0` | edited: license set to MIT; repository points to this repository and directory; then changed here: the Demos SDK 4.0.34 and the DACS client packages are pinned exactly; then changed here: TypeScript is a development dependency |
 | `http-mcp/plugin.json` | `9820cd34c0027251b6d4499c84c1ca29cb9f60cd` | edited: license set to MIT; repository points to this repository |
 | `http-mcp/public/portal-intent/gate.mjs` | `ed8fb412466972e69d6c84233b94ba8c81eb8e96` | verbatim |
 | `http-mcp/public/portal-intent/intent.mjs` | `4fec4e1eb4d5443e4c9434cbb45127e31d82b2a1` | edited: comments and test names: internal review and process references removed; no behaviour change |
@@ -188,7 +188,7 @@ Files: 860 (verbatim 451, edited 247, changed here 44, added 118).
 | `http-mcp/public/portal/payment-notes.mjs` | `e727c1e4df31a38bfd66c9470b6f8378fba2804e` | added: the browser's note of a payment that may have been sent, written for this repository |
 | `http-mcp/public/portal/portal.css` | `a6385360ad0131096bf0ac4e5846e4bacfee8052` | verbatim |
 | `http-mcp/public/portal/portal.js` | `590bb2b253890b95fcac90c4ba6ee0d930f7c99e` | edited: held-write message reworded to the approved status sentence; further public wording; then changed here: the embedded wallet opens only after a readable, recognized profile answer and can be chosen again after a failure; then changed here: a payment that may have been sent is noted in the browser and shown as a warning in place of the payment actions, and its hash is always reported to the server; then changed here: one tab at a time asks the wallet for a payment, and the warning goes only when nothing was signed or the signed payment never left the wallet |
-| `http-mcp/public/portal/purchased-report.mjs` | `f64f78d96fc3b850a702a5a2d71100484dbfdea5` | verbatim |
+| `http-mcp/public/portal/purchased-report.mjs` | `9dfddfa3e4ce53b25733492535b2c355f4741a72` | changed here after a verbatim import: a cut report is shown as a labelled preview |
 | `http-mcp/public/portal/seller-identity.mjs` | `c21ce4ca4105ffa94b032c05be2d28bf9e284e09` | verbatim |
 | `http-mcp/public/portal/seller-name.mjs` | `bcddb5789d7d1f8c5e572001d3e4edd2b9729eb4` | verbatim |
 | `http-mcp/public/portal/seller-session-delegation.mjs` | `717d8986a2043f57409379655e1602dd916af484` | verbatim |
@@ -234,9 +234,9 @@ Files: 860 (verbatim 451, edited 247, changed here 44, added 118).
 | `http-mcp/src/identity-signals/github-http.mjs` | `97584ef0bd8f167eb0de7a21370062f4c06d4eaa` | verbatim |
 | `http-mcp/src/identity-signals/github.mjs` | `76f72bc59f19dfc17f5f293154484ff23d006ce7` | changed here after a verbatim import: the gist binding check uses the shared signature helper, so small-order and non-canonical public keys are refused |
 | `http-mcp/src/legacy-publications.mjs` | `0b51b6dc3c695abb05b84053db9356a3f0657ed8` | verbatim |
-| `http-mcp/src/mcp/purchase-model-view.mjs` | `cb159b23adbdd5431df529419f9dcdc5eb6b4324` | edited: comments and test names: internal review and process references removed; no behaviour change |
-| `http-mcp/src/mcp/seller-content.mjs` | `ef9fd94478ea3d04b50fab0cea1a366da19037fc` | edited: comments and test names: internal review and process references removed; then changed here: the four seller fields that reached the model raw (`protocol.commitment.note`, `protocol.claim.message`, the keys and note of `protocol.paymentEvidence`) are put inside the seller-data envelope; behaviour change; then changed here: the event list follows the events the pinned client emits |
-| `http-mcp/src/mcp/server.mjs` | `27905e5d195380e9a78508a3efb446759ee20e40` | edited: public wording: internal process and layout references reworded
+| `http-mcp/src/mcp/purchase-model-view.mjs` | `b39cca61a2234c8928155a5edb1941829b609afb` | edited: comments and test names: internal review and process references removed; no behaviour change; then changed here: a cut report keeps no hash or coordinates |
+| `http-mcp/src/mcp/seller-content.mjs` | `53550272ef36f3647cc548029a71db4b74d4355d` | edited: comments and test names: internal review and process references removed; then changed here: the four seller fields that reached the model raw (`protocol.commitment.note`, `protocol.claim.message`, the keys and note of `protocol.paymentEvidence`) are put inside the seller-data envelope; behaviour change; then changed here: the event list follows the events the pinned client emits; then changed here: seller text for the model is bounded in size, and a large verified report becomes a preview |
+| `http-mcp/src/mcp/server.mjs` | `e9c160606c9311ea21d094709255566f7504167f` | edited: public wording: internal process and layout references reworded; then changed here: results can carry a report preview and a marker for left-out history |
 | `http-mcp/src/mcp/showcase-model.mjs` | `b83fba85bff48699e7535f552d7553f5662dbce6` | verbatim |
 | `http-mcp/src/mcp/showcase-progress.mjs` | `bd3afa827dc0b3d6cde40d910d54d37d9a26011a` | verbatim |
 | `http-mcp/src/mcp/showcase-start.mjs` | `5f9f4f6f12f500f31d3e83626cd22aed7f344992` | verbatim |
@@ -249,7 +249,7 @@ Files: 860 (verbatim 451, edited 247, changed here 44, added 118).
 | `http-mcp/src/portal/purchase-auto-advance.mjs` | `30549b5bef0d6092fd7276abfd653b999c8b9c3f` | edited: comments and test names: internal review and process references removed; no behaviour change |
 | `http-mcp/src/portal/purchase-poll.mjs` | `b7802bdd40bd1b23b6f66ad98868fbde77fdeef8` | verbatim |
 | `http-mcp/src/portal/purchase-receipt.mjs` | `b5ca613b54b63a151d678e533a65a5a54811aae7` | changed here: check stored anchor receipts with the SDK before exporting metadata |
-| `http-mcp/src/portal/routes.mjs` | `491e2d5e442108413c238d0e6cb4a2153574ebd9` | edited: comments and test names: internal review and process references removed; no behaviour change |
+| `http-mcp/src/portal/routes.mjs` | `4dfd0856467ddc8171c7a4cf6d924ec4d746e1d5` | edited: comments and test names: internal review and process references removed; no behaviour change; then changed here: saved purchase data is bounded before the portal shows it |
 | `http-mcp/src/portal/start-intent.mjs` | `b7b64329439ae584731ddad5a3467d10972819b5` | verbatim |
 | `http-mcp/src/portal/wallet-extension-probe.mjs` | `fb8eba958202544a63b35f16ef7c4f99fa503dc3` | verbatim |
 | `http-mcp/src/portal/wallet-rpc.mjs` | `851fabb5622062b3044d59cfa9ed9636cb3b4721` | edited: held-gate id renamed; comments: internal references removed; held-write message reworded to the approved status sentence; then changed here: the relay allows `getLastBlockNumber`, which SDK 4.0.34 reads before it signs |
@@ -730,7 +730,7 @@ Files: 860 (verbatim 451, edited 247, changed here 44, added 118).
 | `http-mcp/wallet-build/shims.mjs` | `b90f32a3c063bf436cd25a96ab7b27d61491c43c` | verbatim |
 | `package-lock.json` | `8d3847fcdb05e1b80c4fd43e7e5b8b0bff76166c` | added: lockfile of the root package; then changed here: the root package metadata declares Node 22 or later |
 | `package.json` | `3e921c439224ac21428af8afd4a8a3c270a58375` | added: root package with the gate scripts and the test command; then changed here: the `test:all` script; then changed here: declares Node 22 or later for the root test command |
-| `public-gate.config.json` | `1a5480c87069e7deef0962fb47a13de19c1e8a2c` | added: gate limits, text extensions and binary dispositions; then changed here: `.py` and `.exp` in `textExtensions`; then changed here: the generated-file list and the reviewed dispositions follow the bundle and lockfiles of SDK 4.0.34; then changed here: the reviewed dispositions follow the buyer lockfile with the server dependencies |
+| `public-gate.config.json` | `6588aaa2956d172a05b5bfbff62d2c4b0333b146` | added: gate limits, text extensions and binary dispositions; then changed here: `.py` and `.exp` in `textExtensions`; then changed here: the generated-file list and the reviewed dispositions follow the bundle and lockfiles of SDK 4.0.34; then changed here: the reviewed dispositions follow the buyer lockfile with the server dependencies; then changed here: the reviewed dispositions follow the http-mcp lockfile with TypeScript |
 | `scripts/lib/choice.mjs` | `1eb82eb1d57e29c8601bc7f24f3eb0b8b37a3292` | added: public-content gate source |
 | `scripts/public-gate/check-report.mjs` | `d8967e36b2ff00bf63c300eac3520612206cfb64` | added: public-content gate source |
 | `scripts/public-gate/classify.mjs` | `32f20313f8cfa2274fce6b4263ef9f13a4ac8493` | added: public-content gate source; then changed here: the doc comment states that the text rule follows `textExtensions` |
@@ -915,4 +915,4 @@ Files: 860 (verbatim 451, edited 247, changed here 44, added 118).
 | `test/public-gate/private.test.mjs` | `a90437a91d66394fd6700f7266b6e790d3045508` | added: tests of the public-content gate and of the carried-file inventory |
 | `test/public-gate/redact.test.mjs` | `23a902dbf88f50cd9f617e83864f0a4ac45c0be3` | added: tests of the public-content gate and of the carried-file inventory |
 | `test/public-gate/report.test.mjs` | `85aa337784bb9b1747f7b9eb5ccebe60a580c1f9` | added: tests of the public-content gate and of the carried-file inventory |
-| `test/public-gate/text.test.mjs` | `780504be0d7b5a40b7b8bede6699b942aa783b9e` | added: tests of the public-content gate and of the carried-file inventory; then changed here: the stdio lockfile disposition rows follow its new blob and lines; then changed here: the lockfile dispositions follow the new lockfiles |
+| `test/public-gate/text.test.mjs` | `b37e9d847b9f0b8e94672b4530e59ddd0fb18513` | added: tests of the public-content gate and of the carried-file inventory; then changed here: the stdio lockfile disposition rows follow its new blob and lines; then changed here: the lockfile dispositions follow the new lockfiles; then changed here: the lockfile dispositions follow the http-mcp lockfile with TypeScript |
