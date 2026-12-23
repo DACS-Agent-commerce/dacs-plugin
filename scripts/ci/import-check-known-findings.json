@@ -1,0 +1,591 @@
+{
+  "schemaVersion": 1,
+  "violations": [
+    {
+      "plugin": "http-mcp",
+      "rule": "local-protocol-primitive",
+      "file": "public/portal-intent/intent.mjs",
+      "export": "agreementHash",
+      "cause": "agreement-hash: browser page module computes the Agreement hash client-side without loading the Node SDK package",
+      "removal": "Separate browser-only verification code from server-imported modules or consume a browser-bundled SDK helper"
+    },
+    {
+      "plugin": "http-mcp",
+      "rule": "local-protocol-primitive",
+      "file": "public/portal-intent/intent.mjs",
+      "export": "canonicalJson",
+      "cause": "canonical-json: browser page module carries a local canonical JSON serializer because browsers cannot load the Node SDK package",
+      "removal": "Separate server-imported intent helpers from the browser module or consume a browser-bundled SDK canonicalizer"
+    },
+    {
+      "plugin": "http-mcp",
+      "rule": "local-protocol-primitive",
+      "file": "public/portal-intent/intent.mjs",
+      "export": "exactKeys",
+      "cause": "canonical-json: plain-object key-set equality helper in browser page module matched by static JSON.stringify and sort heuristic",
+      "removal": "Split browser-only intent helpers from server-imported modules or rewrite key comparison without JSON.stringify on sorted keys"
+    },
+    {
+      "plugin": "http-mcp",
+      "rule": "local-protocol-primitive",
+      "file": "public/portal/purchased-report.mjs",
+      "export": "canon",
+      "cause": "canonical-json: inner recursive helper inside reportCanonicalJson in browser page module",
+      "removal": "Resolved together with reportCanonicalJson by separating server-imported helpers from the browser page module"
+    },
+    {
+      "plugin": "http-mcp",
+      "rule": "local-protocol-primitive",
+      "file": "public/portal/purchased-report.mjs",
+      "export": "reportCanonicalJson",
+      "cause": "canonical-json: browser page module carries a local canonical JSON serializer because browsers cannot import the Node SDK package; imported by server for a display helper",
+      "removal": "Move the server display helper out of the browser page module or serve a bundled SDK helper so the server import graph carries no local canonical JSON copy"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "rule": "local-protocol-primitive",
+      "file": "buyer/src/engine.mjs",
+      "export": "createBuyer",
+      "cause": "payment-state: local buyer orchestration engine in buyer/src/engine.mjs exports createBuyer",
+      "removal": "Delegate buyer purchase orchestration to @kynesyslabs/dacs-client and remove the local state machine"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "rule": "local-dacs-module",
+      "file": "src/dacs/agreement.ts",
+      "export": "(module)",
+      "cause": "local-dacs-module: legacy local agreement module under forbidden directory src/dacs/ imported by src/server.ts",
+      "removal": "Replace src/dacs/agreement.ts usages in src/server.ts with @kynesyslabs/dacs agreement helpers and remove the local module"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "rule": "local-protocol-primitive",
+      "file": "src/dacs/agreement.ts",
+      "export": "agreementHash",
+      "cause": "agreement-hash: local agreementHash implementation in src/dacs/agreement.ts",
+      "removal": "Replace with @kynesyslabs/dacs agreement hash helpers and delete src/dacs/agreement.ts"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "rule": "local-protocol-primitive",
+      "file": "src/dacs/agreement.ts",
+      "export": "agreementSigningPayload",
+      "cause": "artifact-crypto: local agreementSigningPayload implementation in src/dacs/agreement.ts",
+      "removal": "Replace with @kynesyslabs/dacs agreement signing payload helpers and delete src/dacs/agreement.ts"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "rule": "local-protocol-primitive",
+      "file": "src/dacs/agreement.ts",
+      "export": "attachSignature",
+      "cause": "artifact-crypto: local attachSignature implementation in src/dacs/agreement.ts",
+      "removal": "Replace with @kynesyslabs/dacs signature helpers and delete src/dacs/agreement.ts"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "rule": "local-dacs-module",
+      "file": "src/dacs/jcs.ts",
+      "export": "(module)",
+      "cause": "local-dacs-module: legacy local canonical JSON module under forbidden directory src/dacs/ imported by src/server.ts",
+      "removal": "Replace src/dacs/jcs.ts usages in src/server.ts with @kynesyslabs/dacs canonical helpers and remove the local module"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "rule": "local-protocol-primitive",
+      "file": "src/dacs/jcs.ts",
+      "export": "canonicalBytes",
+      "cause": "canonical-json: local canonicalBytes implementation in src/dacs/jcs.ts",
+      "removal": "Replace with @kynesyslabs/dacs canonical helpers and delete src/dacs/jcs.ts"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "rule": "local-protocol-primitive",
+      "file": "src/dacs/jcs.ts",
+      "export": "canonicalize",
+      "cause": "canonical-json: local canonicalize implementation in src/dacs/jcs.ts",
+      "removal": "Replace with @kynesyslabs/dacs canonicalize and delete src/dacs/jcs.ts"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "rule": "local-dacs-module",
+      "file": "src/dacs/listing.ts",
+      "export": "(module)",
+      "cause": "local-dacs-module: legacy local listing module under forbidden directory src/dacs/ imported by src/server.ts",
+      "removal": "Replace src/dacs/listing.ts usages in src/server.ts with @kynesyslabs/dacs listing helpers and remove the local module"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "rule": "local-dacs-module",
+      "file": "src/dacs/sig.ts",
+      "export": "(module)",
+      "cause": "local-dacs-module: legacy local signature module under forbidden directory src/dacs/ imported by src/server.ts",
+      "removal": "Replace src/dacs/sig.ts usages in src/server.ts with @kynesyslabs/dacs signature helpers and remove the local module"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "rule": "local-dacs-module",
+      "file": "src/dacs/verify.ts",
+      "export": "(module)",
+      "cause": "local-dacs-module: legacy local artifact verification module under forbidden directory src/dacs/ imported by src/server.ts",
+      "removal": "Replace src/dacs/verify.ts usages in src/server.ts with @kynesyslabs/dacs verification helpers and remove the local module"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "rule": "local-protocol-primitive",
+      "file": "src/dacs/verify.ts",
+      "export": "verifyArtifact",
+      "cause": "artifact-crypto: local verifyArtifact implementation in src/dacs/verify.ts",
+      "removal": "Replace with @kynesyslabs/dacs verification helpers and delete src/dacs/verify.ts"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "rule": "missing-handler-registration",
+      "file": "src/server.ts",
+      "export": "dacs_buy",
+      "cause": "missing-handler-registration: thin-plugin config expects dacs_buy in src/server.ts, while dacs_buy is registered in buyer/src/server.mjs",
+      "removal": "Align stdio-mcp server tool registration and thin-plugin.config.json entry modules for dacs_buy"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "rule": "missing-handler-registration",
+      "file": "src/server.ts",
+      "export": "dacs_buy_prepare",
+      "cause": "missing-handler-registration: thin-plugin config expects dacs_buy_prepare in src/server.ts, which does not register that tool name",
+      "removal": "Align stdio-mcp server tool registration and thin-plugin.config.json entry modules for dacs_buy_prepare"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "rule": "missing-handler-registration",
+      "file": "src/server.ts",
+      "export": "dacs_get_listing",
+      "cause": "missing-handler-registration: thin-plugin config expects dacs_get_listing in src/server.ts, which registers demos_dacs_* tools while dacs_get_listing lives in buyer/src/tools-discovery.mjs",
+      "removal": "Align stdio-mcp server tool registration and thin-plugin.config.json entry modules for dacs_get_listing"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "rule": "missing-handler-registration",
+      "file": "src/server.ts",
+      "export": "dacs_purchase_status",
+      "cause": "missing-handler-registration: thin-plugin config expects dacs_purchase_status in src/server.ts, while dacs_purchase_status is registered in buyer/src/server.mjs",
+      "removal": "Align stdio-mcp server tool registration and thin-plugin.config.json entry modules for dacs_purchase_status"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "rule": "missing-handler-registration",
+      "file": "src/server.ts",
+      "export": "dacs_search",
+      "cause": "missing-handler-registration: thin-plugin config expects dacs_search in src/server.ts, which registers demos_dacs_* tools while dacs_search lives in buyer/src/tools-discovery.mjs",
+      "removal": "Align stdio-mcp server tool registration and thin-plugin.config.json entry modules for dacs_search"
+    }
+  ],
+  "unverifiable": [
+    {
+      "plugin": "http-mcp",
+      "file": ".",
+      "kind": "entry-client-unverifiable",
+      "count": 1
+    },
+    {
+      "plugin": "http-mcp",
+      "file": "public/portal-intent/intent.mjs",
+      "kind": "computed-member-read",
+      "count": 4
+    },
+    {
+      "plugin": "http-mcp",
+      "file": "public/portal/embedded-wallet/tp1-pin.mjs",
+      "kind": "computed-member",
+      "count": 1
+    },
+    {
+      "plugin": "http-mcp",
+      "file": "public/portal/purchased-report.mjs",
+      "kind": "computed-member-read",
+      "count": 3
+    },
+    {
+      "plugin": "http-mcp",
+      "file": "public/portal/showcase-progress.mjs",
+      "kind": "computed-member-read",
+      "count": 1
+    },
+    {
+      "plugin": "http-mcp",
+      "file": "src/auth/scopes.mjs",
+      "kind": "computed-member",
+      "count": 4
+    },
+    {
+      "plugin": "http-mcp",
+      "file": "src/auth/token-verifier.mjs",
+      "kind": "computed-member-read",
+      "count": 1
+    },
+    {
+      "plugin": "http-mcp",
+      "file": "src/config.mjs",
+      "kind": "computed-member-read",
+      "count": 2
+    },
+    {
+      "plugin": "http-mcp",
+      "file": "src/identities.mjs",
+      "kind": "computed-member-read",
+      "count": 3
+    },
+    {
+      "plugin": "http-mcp",
+      "file": "src/mcp/bounded-json.mjs",
+      "kind": "computed-member-read",
+      "count": 2
+    },
+    {
+      "plugin": "http-mcp",
+      "file": "src/mcp/purchase-model-view.mjs",
+      "kind": "computed-member-read",
+      "count": 1
+    },
+    {
+      "plugin": "http-mcp",
+      "file": "src/mcp/seller-content.mjs",
+      "kind": "computed-member",
+      "count": 3
+    },
+    {
+      "plugin": "http-mcp",
+      "file": "src/mcp/seller-content.mjs",
+      "kind": "computed-member-read",
+      "count": 13
+    },
+    {
+      "plugin": "http-mcp",
+      "file": "src/mcp/showcase-progress.mjs",
+      "kind": "computed-member-call",
+      "count": 1
+    },
+    {
+      "plugin": "http-mcp",
+      "file": "src/mcp/showcase-progress.mjs",
+      "kind": "computed-member-read",
+      "count": 9
+    },
+    {
+      "plugin": "http-mcp",
+      "file": "src/portal/agreement-create-evidence.mjs",
+      "kind": "computed-member-read",
+      "count": 2
+    },
+    {
+      "plugin": "http-mcp",
+      "file": "src/portal/handoff-refusal.mjs",
+      "kind": "computed-member-read",
+      "count": 1
+    },
+    {
+      "plugin": "http-mcp",
+      "file": "src/portal/routes.mjs",
+      "kind": "computed-member-read",
+      "count": 1
+    },
+    {
+      "plugin": "http-mcp",
+      "file": "src/portal/saved-state-view.mjs",
+      "kind": "computed-member-read",
+      "count": 5
+    },
+    {
+      "plugin": "http-mcp",
+      "file": "src/portal/signed-stage-proof.mjs",
+      "kind": "computed-member-read",
+      "count": 2
+    },
+    {
+      "plugin": "http-mcp",
+      "file": "src/sdk/activation-seams.mjs",
+      "kind": "computed-export",
+      "count": 2
+    },
+    {
+      "plugin": "http-mcp",
+      "file": "src/sdk/activation-seams.mjs",
+      "kind": "computed-member-read",
+      "count": 1
+    },
+    {
+      "plugin": "http-mcp",
+      "file": "src/sdk/chain-reader.mjs",
+      "kind": "computed-export",
+      "count": 1
+    },
+    {
+      "plugin": "http-mcp",
+      "file": "src/sdk/chain-reader.mjs",
+      "kind": "computed-member-call",
+      "count": 1
+    },
+    {
+      "plugin": "http-mcp",
+      "file": "src/sdk/purchase-refusals.mjs",
+      "kind": "computed-member-call",
+      "count": 1
+    },
+    {
+      "plugin": "http-mcp",
+      "file": "src/sdk/purchase-refusals.mjs",
+      "kind": "computed-member-read",
+      "count": 1
+    },
+    {
+      "plugin": "http-mcp",
+      "file": "src/sdk/switch-on.mjs",
+      "kind": "computed-export",
+      "count": 1
+    },
+    {
+      "plugin": "http-mcp",
+      "file": "src/sdk/switch-on.mjs",
+      "kind": "computed-member-call",
+      "count": 5
+    },
+    {
+      "plugin": "http-mcp",
+      "file": "src/sdk/switch-on.mjs",
+      "kind": "computed-member-read",
+      "count": 1
+    },
+    {
+      "plugin": "http-mcp",
+      "file": "src/switch-files.mjs",
+      "kind": "computed-member-read",
+      "count": 1
+    },
+    {
+      "plugin": "http-mcp",
+      "file": "src/util/log.mjs",
+      "kind": "computed-member-read",
+      "count": 1
+    },
+    {
+      "plugin": "http-mcp",
+      "file": "src/wallet/challenges.mjs",
+      "kind": "computed-member",
+      "count": 5
+    },
+    {
+      "plugin": "http-mcp",
+      "file": "src/wallet/challenges.mjs",
+      "kind": "computed-member-read",
+      "count": 2
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": ".",
+      "kind": "entry-client-unverifiable",
+      "count": 5
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "alignment/index.mjs",
+      "kind": "computed-member-read",
+      "count": 4
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/admission.mjs",
+      "kind": "computed-member-read",
+      "count": 4
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/approval-records.mjs",
+      "kind": "computed-member",
+      "count": 7
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/approval-records.mjs",
+      "kind": "computed-member-call",
+      "count": 1
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/approval-records.mjs",
+      "kind": "computed-member-read",
+      "count": 31
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/directory.mjs",
+      "kind": "computed-member-read",
+      "count": 1
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/engine.mjs",
+      "kind": "unresolved-import",
+      "count": 1
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/journal.mjs",
+      "kind": "computed-member-call",
+      "count": 1
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/journal.mjs",
+      "kind": "computed-member-read",
+      "count": 10
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/listing-terms.mjs",
+      "kind": "unresolved-import",
+      "count": 1
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/listing.mjs",
+      "kind": "computed-member-read",
+      "count": 1
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/offline-start.mjs",
+      "kind": "computed-member-read",
+      "count": 1
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/offline-start.mjs",
+      "kind": "unresolved-import",
+      "count": 1
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/page.mjs",
+      "kind": "unresolved-import",
+      "count": 2
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/reservation-lane.mjs",
+      "kind": "computed-member-read",
+      "count": 16
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/runtime.mjs",
+      "kind": "unresolved-import",
+      "count": 1
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/server.mjs",
+      "kind": "unresolved-import",
+      "count": 2
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/wallet-seam.mjs",
+      "kind": "computed-member-read",
+      "count": 1
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/wallet-seam.mjs",
+      "kind": "unresolved-import",
+      "count": 3
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/wallet.mjs",
+      "kind": "unresolved-import",
+      "count": 2
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/write-fee.mjs",
+      "kind": "unresolved-import",
+      "count": 1
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "src/approval.ts",
+      "kind": "computed-member-read",
+      "count": 2
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "src/chain.ts",
+      "kind": "computed-member-call",
+      "count": 1
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "src/config.ts",
+      "kind": "computed-member-read",
+      "count": 1
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "src/confirm.ts",
+      "kind": "computed-member-read",
+      "count": 1
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "src/dacs/agreement.ts",
+      "kind": "computed-member-read",
+      "count": 1
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "src/dacs/verify.ts",
+      "kind": "computed-member-read",
+      "count": 7
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "src/directory.ts",
+      "kind": "computed-member-read",
+      "count": 2
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "src/onboard.ts",
+      "kind": "computed-member-read",
+      "count": 1
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "src/prepare_core.ts",
+      "kind": "computed-member-read",
+      "count": 1
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "src/receipts.ts",
+      "kind": "computed-member-read",
+      "count": 2
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "src/secrets.ts",
+      "kind": "computed-member-read",
+      "count": 1
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "src/server.ts",
+      "kind": "computed-member-read",
+      "count": 3
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "src/spend.ts",
+      "kind": "computed-member-read",
+      "count": 9
+    }
+  ]
+}

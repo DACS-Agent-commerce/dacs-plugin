@@ -155,10 +155,11 @@ test(PROBE_TITLE, async (t) => {
     assertNothingScanned(incomplete);
 
     const adapted = await runFlow(makeFlowCheckout({ files: PRODUCT_VIOLATION }));
-    assert.deepEqual(['checker_capability', 'check_http', 'check_stdio', 'real_graph', 'upload_http', 'upload_stdio'].map((id) => adapted.step(id).outcome), ['success', 'failure', 'success', 'success', 'success', 'success']);
+    assert.deepEqual(['checker_capability', 'check_http', 'check_stdio', 'real_graph', 'upload_http', 'upload_stdio'].map((id) => adapted.step(id).outcome), ['success', 'success', 'success', 'success', 'success', 'success']);
+    assert.deepEqual([adapted.step('check_http').outputs.status, adapted.step('check_stdio').outputs.status, adapted.step('finalize').outputs.status], ['1', '0', '1']);
     assert.deepEqual([adapted.reports['http-mcp'].status, adapted.reports['http-mcp'].cause, adapted.reports['stdio-mcp'].status], ['fail', 'checker-suite-failed', 'pass']);
     assert.deepEqual(adapted.reports['http-mcp'].evidence.report.violations.map(({ rule, file }) => [rule, file]), [['local-dacs-module', 'src/dacs/local.mjs']]);
-    assert.deepEqual([adapted.step('finalize').status, adapted.steps.at(-1).status, adapted.conclusion], [1, 1, 'failure'], 'a violation is exit 1, apart from unverifiable');
+    assert.deepEqual([adapted.steps.at(-1).status, adapted.conclusion], [1, 'failure'], 'a violation is exit 1, apart from unverifiable');
   });
 });
 

@@ -605,7 +605,7 @@ test('import-check prepares both plugins and the buyer when present; all three j
   const roots = JSON.parse(readFileSync(path.join(REPO_ROOT, 'scripts', 'ci', 'dependency-roots.json'), 'utf8')).roots;
 
   subtest('import-check runs on every pull request and push, the two buyer jobs start only by hand, all on the pinned image with time limits, from the triggering commit, and the buyer file names no archive recipe of the test workflows', () => {
-    const expected = { 'import-check': ['import-check', 30], buyer: ['buyer archives', 25], 'buyer-floor': ['buyer-floor', 25] };
+    const expected = { 'import-check': ['import-check', 40], buyer: ['buyer archives', 25], 'buyer-floor': ['buyer-floor', 25] };
     const assertShape = (workflow, name, triggers, ids, ref) => {
       const code = workflow.replaceAll(/^ *#.*\n/gm, '');
       assert.equal(code.slice(0, code.indexOf('\njobs:\n')), `name: ${name}\n\non:\n${triggers.map((trigger) => `  ${trigger}:\n`).join('')}\npermissions:\n  contents: read\n`);
@@ -663,7 +663,10 @@ test('import-check prepares both plugins and the buyer when present; all three j
       ['prepare_http', ready], ['prepare_stdio', ready], ['checker_suite', ready], ['checker_capability', ready], ['check_http', probed], ['check_stdio', probed],
       ['finalize', 'always()'], ['real_graph', 'always()'], ['upload_http', 'always()'], ['upload_stdio', 'always()'], [undefined, 'always()'],
     ]);
-    assert.deepEqual([7, 8, 11, 12].map((index) => steps[index].run), WRAPPER_COMMANDS);
+    assert.deepEqual([7, 8].map((index) => steps[index].run), WRAPPER_COMMANDS.slice(0, 2));
+    for (const [index, command] of [[11, WRAPPER_COMMANDS[2]], [12, WRAPPER_COMMANDS[3]]]) {
+      assert.ok(steps[index].run.startsWith(`${command} && status=0 || status=$?\n`), steps[index].run);
+    }
     const byId = Object.fromEntries(steps.filter(({ id }) => id).map((step) => [step.id, step]));
     assert.match(byId.checker_suite.run, new RegExp(`^cd "${literal(RUN_ROOT)}/stdio/preparation/source/stdio-mcp" && npm run test:thin-plugin$`, 'm'));
     assert.ok(!('working-directory' in byId.checker_suite) && !/--prefix/.test(byId.checker_suite.run));

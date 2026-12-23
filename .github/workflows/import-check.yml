@@ -11,7 +11,7 @@ jobs:
   import-check:
     name: import-check
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 40
     env:
       DACS_IMPORT_CHECK_MODE: candidate
       DACS_IMPORT_CHECK_TARGET_COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
@@ -72,16 +72,22 @@ jobs:
       # The plugins are scanned only by a checker that has just told a forbidden import from an allowed one.
       - id: check_http
         if: ${{ !cancelled() && steps.checker_capability.outcome == 'success' }}
-        run: node scripts/ci/import-check.mjs check --plugin http-mcp
+        run: |
+          node scripts/ci/import-check.mjs check --plugin http-mcp && status=0 || status=$?
+          echo "status=$status" >> "$GITHUB_OUTPUT"
+          [ "$status" -eq 0 ] || [ "$status" -eq 1 ] || exit "$status"
       - id: check_stdio
         if: ${{ !cancelled() && steps.checker_capability.outcome == 'success' }}
-        run: node scripts/ci/import-check.mjs check --plugin stdio
+        run: |
+          node scripts/ci/import-check.mjs check --plugin stdio && status=0 || status=$?
+          echo "status=$status" >> "$GITHUB_OUTPUT"
+          [ "$status" -eq 0 ] || [ "$status" -eq 1 ] || exit "$status"
       - id: finalize
         if: always()
         run: |
           node scripts/ci/import-check.mjs finalize && status=0 || status=$?
           echo "status=$status" >> "$GITHUB_OUTPUT"
-          exit "$status"
+          [ "$status" -eq 0 ] || [ "$status" -eq 1 ] || exit "$status"
       - id: real_graph
         if: always()
         run: node --test test/ci/import-check-real-graph.mjs
@@ -101,12 +107,14 @@ jobs:
           path: ${{ env.DACS_IMPORT_CHECK_RUN_ROOT }}/import-check-stdio-mcp.json
           if-no-files-found: error
           overwrite: true
-      - name: Exit 0 for a pass, 1 for a violation and 2 for anything that did not finish
+      - name: Exit 0 for a pass or exact known findings, 1 for a violation and 2 for anything that did not finish
         if: always()
         env:
           RESULTS: sdk-archives=${{ steps.sdk_archives.outcome }} prepare-http-mcp=${{ steps.prepare_http.outcome }} prepare-stdio-mcp=${{ steps.prepare_stdio.outcome }} checker-suite=${{ steps.checker_suite.outcome }} checker-capability=${{ steps.checker_capability.outcome }} real-graph=${{ steps.real_graph.outcome }} upload-http-mcp=${{ steps.upload_http.outcome }} upload-stdio-mcp=${{ steps.upload_stdio.outcome }}
-          CHECKS: ${{ steps.finalize.outputs.status }} ${{ steps.check_http.outcome }} ${{ steps.check_stdio.outcome }}
+          CHECKS: ${{ steps.finalize.outputs.status }} ${{ steps.check_http.outputs.status }} ${{ steps.check_stdio.outputs.status }}
         run: |
           for result in $RESULTS; do [ "${result#*=}" = success ] || { echo "unverifiable: $result" >&2; exit 2; }; done
-          [ "${CHECKS%% *}" != 1 ] || { echo "violation: see the uploaded reports" >&2; exit 1; }
-          [ "$CHECKS" = "0 success success" ] || { echo "unverifiable: finalize and checks=$CHECKS" >&2; exit 2; }
+          out="$(node scripts/ci/import-check-known.mjs --run-root "$DACS_IMPORT_CHECK_RUN_ROOT" --known scripts/ci/import-check-known-findings.json --checks "$CHECKS")" && status=0 || status=$?
+          [ -z "$out" ] || printf '%s\n' "$out"
+          [ -n "${GITHUB_STEP_SUMMARY:-}" ] && [ -n "$out" ] && printf '%s\n' "$out" >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"

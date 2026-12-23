@@ -12,7 +12,7 @@ const CLIENT_VERSION = '1.0.0';
 
 /** What the job needs of this repository: its scripts, configurations, the committed probe files and the files of the last acceptance step. */
 const COMMITTED = [
-  'scripts', 'public-gate.config.json', 'import-check.json', 'http-mcp/scripts/candidate-archives.mjs', 'http-mcp/scripts/thin-plugin.config.json', ...CHECKER_FILES.map((file) => `stdio-mcp/scripts/${file}`),
+  'scripts', 'public-gate.config.json', 'import-check.json', 'http-mcp/scripts/candidate-archives.mjs', 'http-mcp/scripts/run-test-files.mjs', 'http-mcp/scripts/thin-plugin.config.json', ...CHECKER_FILES.map((file) => `stdio-mcp/scripts/${file}`),
   CAPABILITY_FIXTURES, 'test/ci/import-check-real-graph.mjs', 'test/lib/real-graph-acceptance.mjs',
 ];
 
@@ -71,6 +71,7 @@ export const PRODUCT_VIOLATION = { 'http-mcp/src/app.mjs': "import './dacs/local
 export function makeFlowCheckout({ files = {}, earlierChecker = false } = {}) {
   const dir = makeTempDir('flow-checkout');
   for (const entry of COMMITTED) cpSync(path.join(REPO_ROOT, entry), path.join(dir, entry), { recursive: true });
+  writeFileSync(path.join(dir, 'scripts', 'ci', 'import-check-known-findings.json'), JSON.stringify({ schemaVersion: 1, violations: [], unverifiable: [] }) + '\n');
   if (earlierChecker) for (const file of CHECKER_FILES) cpSync(path.join(EARLIER_CHECKER, file), path.join(dir, 'stdio-mcp', 'scripts', file));
   for (const [file, content] of Object.entries({ ...pluginFiles(), ...files })) {
     mkdirSync(path.dirname(path.join(dir, file)), { recursive: true });
@@ -89,13 +90,13 @@ export const CLIENT_ARCHIVE = candidateArchiveName({ name: CLIENT, version: CLIE
  * Runs the committed import-check job in `checkout` with the stub npm. The job's cache restores `archives`, as { file: content }. Each name in `failing` is a folder whose install fails, or
  * `suite` for the checker suite. Returns the run plus `calls`, the recorded npm calls, and `reports`, the two uploaded final reports by plugin folder.
  */
-export async function runFlow({ dir, commit }, { failing = [], archives = { [CLIENT_ARCHIVE]: CLIENT }, before } = {}) {
+export async function runFlow({ dir, commit }, { failing = [], archives = { [CLIENT_ARCHIVE]: CLIENT }, before, env = {} } = {}) {
   const [npm, control, cache] = ['stub-npm', 'control', 'cache'].map((name) => makeTempDir(name));
   for (const [file, content] of Object.entries(archives)) writeFileSync(path.join(cache, file), content);
   writeFileSync(path.join(npm, 'npm'), STUB_NPM);
   chmodSync(path.join(npm, 'npm'), 0o755);
   for (const name of failing) writeFileSync(path.join(control, name === 'suite' ? 'suite-fails' : `install-fails-${name}`), '');
-  const run = await runJob(readWorkflow('import-check.yml'), 'import-check', dir, { commit, npm, cache, env: { FIXTURE_CONTROL: control }, before });
+  const run = await runJob(readWorkflow('import-check.yml'), 'import-check', dir, { commit, npm, cache, env: { FIXTURE_CONTROL: control, ...env }, before });
   const log = path.join(control, 'npm-calls');
   const reports = Object.fromEntries(Object.entries(run.uploads).map(([name, text]) => [name.replace('import-check-', ''), JSON.parse(text)]));
   return { ...run, calls: existsSync(log) ? readFileSync(log, 'utf8').trimEnd().split('\n') : [], reports };

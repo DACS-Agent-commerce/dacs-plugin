@@ -3,6 +3,7 @@ import { appendFileSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSyn
 import path from 'node:path';
 import { test } from 'node:test';
 import { isDeepStrictEqual } from 'node:util';
+import { isReleaseReadyKnownFindings, readKnownFindings } from '../../scripts/ci/import-check-known.mjs';
 import { candidateArchiveName } from '../../scripts/ci/sdk-input.mjs';
 import { MATRIX } from '../../scripts/ci/test-all.mjs';
 import { fixture as installedClient } from '../../stdio-mcp/test/thin-plugin-fixture.mjs';
@@ -113,7 +114,7 @@ const [PREPARE_HTTP, PREPARE_STDIO, CHECK_HTTP, CHECK_STDIO, FINALIZE, GRAPH] = 
 const IMPORT_JOB_HEAD = `  import-check:
     name: import-check
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 40
     env:
       DACS_IMPORT_CHECK_MODE: candidate
       DACS_IMPORT_CHECK_TARGET_COMMIT: \${{ github.event.pull_request.head.sha || github.sha }}
@@ -143,20 +144,26 @@ echo "DACS_IMPORT_CHECK_CANDIDATE_DIR=$RUNNER_TEMP/stdio-sdk-candidate" >> "$GIT
 cd "${RUN_ROOT}/stdio/preparation/source/stdio-mcp" && npm run test:thin-plugin`, {}],
   ['checker_capability', READY, `[ "\${{ steps.prepare_http.outcome }} \${{ steps.prepare_stdio.outcome }}" = "success success" ] || { echo "unverifiable: both plugins must be prepared" >&2; exit 2; }
 node scripts/ci/import-check-capability.mjs --http-root "${RUN_ROOT}/http-mcp/preparation/source" --stdio-root "${RUN_ROOT}/stdio/preparation/source/stdio-mcp" --fixtures test/fixtures/import-check-capability`, {}],
-  ['check_http', PROBED, CHECK_HTTP, {}],
-  ['check_stdio', PROBED, CHECK_STDIO, {}],
+  ['check_http', PROBED, `${CHECK_HTTP} && status=0 || status=$?
+echo "status=$status" >> "$GITHUB_OUTPUT"
+[ "$status" -eq 0 ] || [ "$status" -eq 1 ] || exit "$status"`, {}],
+  ['check_stdio', PROBED, `${CHECK_STDIO} && status=0 || status=$?
+echo "status=$status" >> "$GITHUB_OUTPUT"
+[ "$status" -eq 0 ] || [ "$status" -eq 1 ] || exit "$status"`, {}],
   ['finalize', 'always()', `${FINALIZE} && status=0 || status=$?
 echo "status=$status" >> "$GITHUB_OUTPUT"
-exit "$status"`, {}],
+[ "$status" -eq 0 ] || [ "$status" -eq 1 ] || exit "$status"`, {}],
   ['real_graph', 'always()', GRAPH, {}],
   ['upload_http', 'always()', 'actions/upload-artifact', upload('http-mcp')],
   ['upload_stdio', 'always()', 'actions/upload-artifact', upload('stdio-mcp')],
   [undefined, 'always()', `for result in $RESULTS; do [ "\${result#*=}" = success ] || { echo "unverifiable: $result" >&2; exit 2; }; done
-[ "\${CHECKS%% *}" != 1 ] || { echo "violation: see the uploaded reports" >&2; exit 1; }
-[ "$CHECKS" = "0 success success" ] || { echo "unverifiable: finalize and checks=$CHECKS" >&2; exit 2; }`, {
+out="$(node scripts/ci/import-check-known.mjs --run-root "$DACS_IMPORT_CHECK_RUN_ROOT" --known scripts/ci/import-check-known-findings.json --checks "$CHECKS")" && status=0 || status=$?
+[ -z "$out" ] || printf '%s\\n' "$out"
+[ -n "\${GITHUB_STEP_SUMMARY:-}" ] && [ -n "$out" ] && printf '%s\\n' "$out" >> "$GITHUB_STEP_SUMMARY"
+exit "$status"`, {
     RESULTS: ['sdk-archives=sdk_archives', 'prepare-http-mcp=prepare_http', 'prepare-stdio-mcp=prepare_stdio', 'checker-suite=checker_suite', 'checker-capability=checker_capability', 'real-graph=real_graph', 'upload-http-mcp=upload_http', 'upload-stdio-mcp=upload_stdio']
       .map((pair) => pair.replace(/=(.+)$/, '=${{ steps.$1.outcome }}')).join(' '),
-    CHECKS: '${{ steps.finalize.outputs.status }} ${{ steps.check_http.outcome }} ${{ steps.check_stdio.outcome }}',
+    CHECKS: '${{ steps.finalize.outputs.status }} ${{ steps.check_http.outputs.status }} ${{ steps.check_stdio.outputs.status }}',
   }],
 ];
 
@@ -179,10 +186,15 @@ function importJobProblems(text) {
   return problems;
 }
 
-/** Every way the two delivered import rows differ from their agreed lines and job. */
-function importRowProblems(text, texts) {
+/** Every way the two delivered import rows differ from their agreed lines and job, or are blocked by remaining known findings. */
+function importRowProblems(text, texts, knownFindings = readKnownFindings()) {
   const jobProblems = importJobProblems(texts['import-check.yml']);
-  return Object.entries(DELIVERED_LINES).flatMap(([suite, line]) => [...(text.split('\n').includes(line) ? [] : ['the delivered row is not the agreed one']), ...jobProblems].map((problem) => `${suite}: ${problem}`));
+  const knownProblems = isReleaseReadyKnownFindings(knownFindings) ? [] : ['known findings remain; both parts of import-check-known-findings.json must be empty before release'];
+  return Object.entries(DELIVERED_LINES).flatMap(([suite, line]) => [
+    ...(text.split('\n').includes(line) ? [] : ['the delivered row is not the agreed one']),
+    ...jobProblems,
+    ...(suite === IMPORTS ? knownProblems : []),
+  ].map((problem) => `${suite}: ${problem}`));
 }
 
 /** Every way the rows of `npm run test:all` differ from the README's; the delivered import rows must equal IMPORT_ROWS in every field. */
@@ -203,11 +215,11 @@ function entryProblems(text, entries) {
 }
 
 /** Every way the README matrix, the workflows that exist and the inventory disagree, and every row in another state than expected; empty when all match. */
-function matrixProblems(text, texts, roots, { importDelivered = IMPORT_ROWS_DELIVERED } = {}) {
+export function matrixProblems(text, texts, roots, { importDelivered = IMPORT_ROWS_DELIVERED, knownFindings = readKnownFindings() } = {}) {
   const rows = matrixRows(text);
   const problems = [];
   const [delivered, pending] = [rows.filter((row) => row.stage === 'delivered'), rows.filter((row) => row.stage !== 'delivered')];
-  if (importDelivered) problems.push(...importRowProblems(text, texts));
+  if (importDelivered) problems.push(...importRowProblems(text, texts, knownFindings));
   const importSuites = importDelivered ? Object.keys(DELIVERED_LINES) : [];
   for (const row of delivered.filter(({ suite }) => !importSuites.includes(suite))) {
     problems.push(...deliveredRowProblems(row, texts, roots));
@@ -340,11 +352,13 @@ test('delivered matrix rows match their jobs: the two import rows are pending to
   const lineOf = (suite) => committed.split('\n').find((line) => line.startsWith(`| ${suite} |`));
   const text = Object.entries(DELIVERED_LINES).reduce((rest, [suite, line]) => changed(rest, lineOf(suite), line), committed);
   const entries = MATRIX.map((entry) => IMPORT_ROWS.find(({ suite }) => suite === entry.suite) ?? entry);
-  const delivered = { importDelivered: true };
+  const EMPTY_KNOWN = { schemaVersion: 1, violations: [], unverifiable: [] };
+  const delivered = { importDelivered: true, knownFindings: EMPTY_KNOWN };
   const affected = (problems) => [CHECKER, IMPORTS].filter((suite) => problems.some((problem) => problem.startsWith(`${suite}: `)));
 
   await t.test('only the state this file expects passes: one row alone, a README without its runner row, and either state taken for the other are found', () => {
     assert.deepEqual([matrixProblems(text, texts, roots, delivered), entryProblems(text, entries)], [[], []]);
+    assert.ok(matrixProblems(text, texts, roots, { importDelivered: true }).some((problem) => problem.includes('known findings remain')), 'non-empty committed known findings refuse release');
     assert.deepEqual(affected(matrixProblems(committed, texts, roots, delivered)), [CHECKER, IMPORTS]);
     assert.deepEqual(affected(matrixProblems(text, texts, roots, { importDelivered: false })), [CHECKER, IMPORTS]);
     assert.deepEqual([affected(entryProblems(text, MATRIX)), affected(entryProblems(committed, entries))], [[CHECKER, IMPORTS], [CHECKER, IMPORTS]]);
@@ -381,7 +395,7 @@ test('delivered matrix rows match their jobs: the two import rows are pending to
     'the suite runs before the preparation': inJob(prepareStdio + suite, suite + prepareStdio),
     'npm installs directly': inJob(prepareHttp, `      - run: npm ci\n${prepareHttp}`),
     'the mode is another': inJob('DACS_IMPORT_CHECK_MODE: candidate', 'DACS_IMPORT_CHECK_MODE: published'),
-    'a step has its own run root': inJob(CHECK_HTTP, `${CHECK_HTTP}\n        env:\n          DACS_IMPORT_CHECK_RUN_ROOT: /other`),
+    'a step has its own run root': inJob(checkHttp, checkHttp.replace('        run: |', '        env:\n          DACS_IMPORT_CHECK_RUN_ROOT: /other\n        run: |')),
     'the suite runs in the checkout': inJob('cd "$DACS_IMPORT_CHECK_RUN_ROOT/stdio/preparation/source/stdio-mcp" && npm run', 'cd stdio-mcp && npm run'),
     'the suite runs without its preparation': inJob('[ "${{ steps.prepare_stdio.outcome }}" = success ] ||', 'true ||'),
     'the probe runs without both preparations': inJob('= "success success" ] ||', '!= "" ] ||'),
@@ -392,7 +406,7 @@ test('delivered matrix rows match their jobs: the two import rows are pending to
     'the scans do not depend on the probe': inJob(checkHttp, checkHttp.replace(PROBED, READY)),
     'the probe follows the scans': inJob(probe + checkHttp + checkStdio, checkHttp + checkStdio + probe),
     'finalize names a plugin': inJob(FINALIZE, `${FINALIZE} --plugin stdio`),
-    'the exit of finalize is not kept': inJob('echo "status=$status" >> "$GITHUB_OUTPUT"\n          ', ''),
+    'the exit of finalize is not kept': inJob(finalize, finalize.replace('          echo "status=$status" >> "$GITHUB_OUTPUT"\n', '')),
     'the graph check is left out': inJob(graph, ''),
     'finalize runs only after success': inJob(finalize, finalize.replace('        if: always()\n', '')),
     'an upload is left out': inJob(uploadHttp, ''),
