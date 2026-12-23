@@ -6,8 +6,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { canonicalize, sha256Hex } from '@kynesyslabs/dacs';
 import * as client from '@kynesyslabs/dacs-client';
+import { createKeylessEvidenceSource } from '@kynesyslabs/dacs-client/node-wallet';
 import { openDurableWalletJournal } from '@kynesyslabs/dacs-client/wallet/durable-journal';
 import { createChallengeService, PURPOSES } from '../../src/wallet/challenges.mjs';
+import { fixtureLocator } from '../fixtures/listings.mjs';
 import { createEphemeralWallet } from '../fixtures/wallet.mjs';
 import { BUYER_LIMITS, createAnsweringSeller, payableParts, seedDelegatedPurchase } from './answering-seller.mjs';
 import { deliveryWorld, serviceParts, WORLD_NETWORK_FEE_OS } from './create-delivery-world.mjs';
@@ -65,16 +67,21 @@ function signedPayment(buyer, { content: draft }) {
  * buyer's limits, `readFees` replaces the fee read, `walletFactory` the page's wallet, and `walletAgreement` adds options to the wallet configuration.
  *
  * `reopen()` closes the database and the wallet journal and opens the same files again. `stop.on` is the host stop, and
- * `stop.atSend` turns it on between the transport's record of a payment and its last check before the send. `node.fail = { message, after }` lets `after` more
+ * `stop.atSigned` turns it on once the transport has recorded a signed payment, before the node is asked to confirm it, and
+ * `stop.atSend` between the transport's record of a payment and its last check before the send. `node.fail = { message, after }` lets `after` more
  * requests with that message through and fails the rest.
+ * `service.prepare` starts another purchase from the seller's Listing; only the Listing's own chain and directory checks are left out.
  * `calls` lists, in order, what the service asked of the chain reader and the Listing verifier. `sellerRequests` lists the seller's.
  */
 export async function openInstalledPurchases(t, { networkFeeOs = WORLD_NETWORK_FEE_OS, price, limits = BUYER_LIMITS, readFees, walletFactory, walletAgreement = {} } = {}) {
   // The client checks an approval link against the real time too, so the test clock starts there, on a whole second as block times are.
   const clock = testClock(Math.ceil(Date.now() / 1000) * 1000), storage = createStorageNode(clock), buyer = createEphemeralWallet();
-  const node = { ...storage, fail: null, reads: [] }, stop = { on: false, atSend: false }, stopped = () => stop.on;
+  const node = { ...storage, fail: null, reads: [] }, stop = { on: false, atSigned: false, atSend: false }, stopped = () => stop.on;
   const held = await openHeldTransport({ clock, stopped, feeCeilingOs: WIDE_CEILING_OS,
-    onPut(key, { stage }) { if (stop.atSend && key.startsWith(ISSUED_TRANSFERS) && stage === 'broadcast-started') stop.on = true; },
+    onPut(key, { stage, kind, state }) {
+      if (stop.atSend && key.startsWith(ISSUED_TRANSFERS) && stage === 'broadcast-started') stop.on = true;
+      if (stop.atSigned && kind === 'native' && state === 'signed') stop.on = true;
+    },
     readNode(url, call) {
       node.reads.push(call.message ?? call.extra);
       const fails = node.fail !== null && node.fail.message === (call.message ?? call.extra) && node.fail.after-- <= 0;
@@ -86,7 +93,12 @@ export async function openInstalledPurchases(t, { networkFeeOs = WORLD_NETWORK_F
   const recorded = members => Object.fromEntries(Object.entries(members).map(([name, answer]) => [name, async (...args) => { calls.push(name); return answer(...args); }]));
   const chain = { network, pinnedIdentity: chainIdentity, ...recorded({ networkIdentity: () => ({ identity: chainIdentity, mode: 'public-chain-read' }),
     getTransactionFees: readFees ?? (() => fees.once.shift() ?? fees.networkFeeOs), getAddressBalance: () => BUYER_BALANCE_OS, getAddressNonce: address => storage.nonceOf(address) }) };
-  const listed = { transactable: true, contentHash: seller.listingPin.contentHash, payee: seller.wallet.address, checks: [], evidence: { chainMode: 'public-chain-read' } };
+  const listed = { transactable: true, listing: seller.listing, contentHash: seller.listingPin.contentHash, anchor: { kind: 'storage-program', locator: fixtureLocator(seller.wallet.address) },
+    payee: seller.wallet.address, checks: [], evidence: { chainMode: 'public-chain-read' } };
+  // The payment evidence reader needs a read-only source of its own, with its own journal.
+  const evidenceJournal = openDurableWalletJournal({ path: join(dir, 'evidence.db'), mode: 'create' });
+  const { evidenceSourceCapability } = await createKeylessEvidenceSource({ admission: held.admission, owner: held.owner, journal: evidenceJournal, stopped, feeCeilingOs: WIDE_CEILING_OS });
+  const nativePaymentEvidence = client.createNativePaymentEvidenceConsumer({ rpcUrl, sourceCapability: evidenceSourceCapability, now: clock.now });
   const opened = {};
 
   function open(mode) {
@@ -99,7 +111,7 @@ export async function openInstalledPurchases(t, { networkFeeOs = WORLD_NETWORK_F
       return wallet;
     };
     const protocol = client.createProtocolPurchases({ admission: held.admission, db, ops, coordinates, store, now: clock.now, stopped, chain, feeCeilingOs: client.PAID_WRITE_FEE_CEILING_OS,
-      listingVerifier, service: kind, ...payable.options, dacsProtocol: { sellerTransport, ...payable.dacsProtocol,
+      listingVerifier, service: kind, ...payable.options, dacsProtocol: { sellerTransport, ...payable.dacsProtocol, nativePaymentEvidence,
         walletAgreement: { rpcUrl, network, journal, walletFactory: keep, sourceCapability: held.transport, signer: null, ...walletAgreement } } });
     const verifier = recorded({ verify: () => ({ ...listed, price: opened.price }) });
     const service = client.createPurchaseService({ admission: held.admission, db, ops, coordinates, store, now: clock.now, stopped, chain, verifier, protocol,
@@ -152,6 +164,7 @@ export async function openInstalledPurchases(t, { networkFeeOs = WORLD_NETWORK_F
 
   t.after(async () => {
     close();
+    await evidenceSourceCapability.close().finally(() => evidenceJournal.close());
     await held.close();
     rmSync(dir, { recursive: true, force: true });
   });

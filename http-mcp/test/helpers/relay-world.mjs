@@ -56,11 +56,15 @@ export function seedPurchase(db, { operationId, accountId = 'acct-relay', wallet
     .run(operationId, accountId, operationId, JSON.stringify({ buyer: { accountId, wallet } }), createHash('sha256').update(operationId).digest('hex'), until, until, at, at);
 }
 
-// Tells `hear` each row once the journal has saved it.
+// Tells `hear` each row once the journal has saved it, also each record it adds to a payment's dispatch history.
 function hearPuts(journal, hear) {
-  const { put } = journal;
+  const { put, appendUnderLock } = journal;
   journal.put = async (key, row) => {
     await put(key, row);
+    hear(key, row);
+  };
+  journal.appendUnderLock = async (lane, key, row) => {
+    await appendUnderLock(lane, key, row);
     hear(key, row);
   };
 }

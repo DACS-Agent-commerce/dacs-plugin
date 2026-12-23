@@ -113,7 +113,7 @@ export async function purchaseTotal(t) {
   await assert.rejects(unsigned(world), refusal('write-fee-cap'), 'one OS above 18 DEM in total is refused');
   assert.equal(databaseRows(opened.db), rows);
   assert.equal(await journalText(world), entries);
-  assert.equal(world.wallets.length, 0);
+  assert.equal(signatures(world), 0);
 }
 
 /** The fee is within the limit when the purchase starts and above it when the wallet is asked, so the wallet signs nothing. */
@@ -127,14 +127,24 @@ export async function risingFee(t) {
   assert.equal(sends(world), 0);
 }
 
-/** A node that reports an additional fee, which no wallet signs, stops the purchase at its start. */
+/** While the node reports an additional fee, which no wallet signs, no purchase can be prepared. Without it the same call saves one. */
 export async function additionalFee(t) {
-  const node = tp1Node({ fees: { networkFee: 1, rpcFee: 0, additionalFee: 1 } });
-  const reader = createDemosPublicChainReader({ rpcUrl: NODE_ORIGIN, network: 'testnet', pinnedIdentity: node.chainIdentity, fetchImpl: node.fetch });
-  const world = await openInstalledPurchases(t, { readFees: () => reader.getTransactionFees() }), rows = databaseRows(world.opened.db);
-  await assert.rejects(unsigned(world), refusal('write-fee-cap'), 'an additional fee of 1 is refused at the start');
-  assert.equal(databaseRows(world.opened.db), rows);
-  assert.equal(world.wallets.length, 0);
+  for (const additional of [1, 0]) {
+    const node = tp1Node({ fees: { networkFee: 1, rpcFee: 0, additionalFee: additional } });
+    const reader = createDemosPublicChainReader({ rpcUrl: NODE_ORIGIN, network: 'testnet', pinnedIdentity: node.chainIdentity, fetchImpl: node.fetch });
+    const world = await openInstalledPurchases(t, { readFees: options => reader.getTransactionFees(options) }), { opened, purchase, second, seller } = world;
+    const purchases = () => opened.db.prepare('SELECT count(*) AS count FROM operations').get().count;
+    // The two saved purchases fill the account's limit, which is checked first.
+    for (const saved of [purchase, second]) assert.equal((await saved.cancel()).cancelled, true);
+    const rows = databaseRows(opened.db), entries = await journalText(world), before = purchases();
+    const outcome = await opened.service.prepare({ accountId: 'buyer', listingId: seller.listing.listingId, version: 1, seller: seller.wallet.claim,
+      idempotencyKey: 'another-purchase', protocol: AGREEMENT_MODE }).then(({ created }) => created, error => error.code);
+    assert.equal(outcome, additional ? 'additional_fee_unsupported' : true, `an additional fee of ${additional} at the start`);
+    if (additional) assert.equal(databaseRows(opened.db), rows);
+    assert.equal(purchases(), additional ? before : before + 1);
+    assert.equal(await journalText(world), entries);
+    assert.equal(signatures(world), 0);
+  }
 }
 
 // Reads one correct DEM Listing with the installed verifier, on a node with `live` as its identity and a reader pinned to `pinned`.
@@ -157,14 +167,14 @@ export async function payableOnTestnet(t) {
   assert.equal(transactable, true);
 }
 
-/** Another pinned identity, no pinned identity or another live identity keeps the same Listing closed. */
+/** Another pinned identity or another live identity keeps the same Listing closed, and without a pinned identity there is no reader. */
 export async function closedElsewhere(t) {
-  for (const [label, identities] of [['another pinned identity', { pinned: FIXTURE_CHAIN, live: APPROVED }], ['no pinned identity', { live: APPROVED }],
-    ['another live identity', { pinned: APPROVED, live: FIXTURE_CHAIN }]]) {
+  for (const [label, identities] of [['another pinned identity', { pinned: FIXTURE_CHAIN, live: APPROVED }], ['another live identity', { pinned: APPROVED, live: FIXTURE_CHAIN }]]) {
     const { transactable, checks } = await readDemListing(t, identities);
     assert.equal(transactable, false, label);
-    assert.equal(checks.find(({ name }) => name === 'v0.1-purchase-support').ok, false, `${label}: the reader calls the Listing not payable`);
+    assert.equal(checks.find(({ name }) => name === 'chain-anchor-present').ok, false, `${label}: nothing is read from that chain`);
   }
+  await assert.rejects(readDemListing(t, { live: APPROVED }), /needs the 64-hex chain identity pinned for testnet/);
 }
 
 /** A cancelled purchase whose Agreement never reached the wallet gives the wallet back. */
@@ -201,20 +211,35 @@ async function handedOverPayment(t, options) {
   return { ...world, payload };
 }
 
-/** A payment that the last check before its send withheld is read as not sent, and the purchase can be cancelled. */
-export async function readsWithheld(t) {
-  const world = await handedOverPayment(t), { purchase, stop, payload } = world, before = sends(world);
+/** A payment withheld at the last check before its send was already confirmed, so the node holds its signed bytes: the wallet stays held. */
+export async function keepsWithheld(t) {
+  const world = await handedOverPayment(t), { purchase, second, stop, payload } = world, before = sends(world);
   stop.atSend = true;
   await assert.rejects(world.pay(payload), { code: 'writes_stopped' });
   stop.atSend = stop.on = false;
   assert.equal(sends(world), before);
-  assert.equal((await purchase.recheck()).verification?.outcome, 'no_transaction_reported', 'the withheld payment is read as not sent');
-  assert.equal(purchase.status(), 'payment_handoff');
-  assert.equal((await purchase.cancel()).cancelled, true);
+  assert.equal((await purchase.recheck()).verification?.outcome, 'chain_unavailable', 'the withheld payment is not read as unsent');
+  assert.equal(purchase.status(), 'broadcast_reported');
+  await assert.rejects(purchase.cancel(), refusal('invalid_state'));
+  await assert.rejects(second.submit(), refusal('unresolved_payment'));
+  assert.equal(sends(world), before);
+}
+
+/** A payment stopped once it was signed, before its confirmation was asked, never left the wallet's process: a cancel frees the wallet. */
+export async function releasesUnasked(t) {
+  const world = await handedOverPayment(t), { purchase, second, node, stop, payload } = world;
+  const asked = () => node.reads.filter(name => ['confirmTx', 'broadcastTx'].includes(name)).length, before = asked();
+  stop.atSigned = true;
+  await assert.rejects(world.pay(payload), { code: 'writes_stopped' });
+  stop.atSigned = stop.on = false;
+  assert.equal((await purchase.recheck()).verification?.outcome, 'no_transaction_reported');
+  await assert.rejects(second.submit(), refusal('unresolved_payment'));
+  assert.equal((await purchase.cancel()).cancelled, true, 'the payment that never left is cancelled');
+  assert.equal(asked(), before);
   await assertSecondPlans(world);
 }
 
-/** A signed payment with no record that it was withheld stays uncertain. */
+/** A signed payment whose confirmation was asked and not answered stays uncertain, since the node may hold its signed bytes. */
 export async function keepsUnrecorded(t) {
   const world = await handedOverPayment(t), { purchase, node, payload } = world, before = sends(world);
   node.fail = { message: 'confirmTx', after: 0 };

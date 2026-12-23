@@ -12,23 +12,24 @@ test('a purchase whose fees, gas and storage reach exactly 18 DEM goes on, one O
   await t.test('the client names what is left for the payment', cases.namesPaymentCeiling);
   await t.test('exactly 18 DEM goes on and one OS more for each write is refused with nothing saved', cases.purchaseTotal);
   await t.test('a fee that rises before the CREATE is signed', cases.risingFee);
-  await t.test('a node that reports an additional fee of 1 is refused at the start with nothing saved', cases.additionalFee);
+  await t.test('an additional fee of 1 is refused at the start with nothing saved, and without it the same call saves one purchase', cases.additionalFee);
 });
 
-test('a DEM Listing is payable on the approved testnet only: another pinned identity, no pinned identity and another live identity each keep it closed', async t => {
+test('a DEM Listing is payable on the approved testnet only: another pinned identity, another live identity and a missing pin each keep it closed', async t => {
   await t.test('on the approved testnet it is payable', cases.payableOnTestnet);
-  await t.test('with any other identity it is not', cases.closedElsewhere);
+  await t.test('with another pinned or live identity it is not, and without a pin there is no reader', cases.closedElsewhere);
 });
 
-test("the installed client frees a wallet after an unsent Agreement and after a request that the host's record proves was never fetched, keeps one that was handed over, reads a withheld payment as not sent, saves a stop after superseded or payment_failed, and lets a declined payment be cancelled and the same wallet buy again", async t => {
+test("the installed client frees a wallet after an unsent Agreement and after a request that the host's record proves was never fetched, keeps one that was handed over, keeps one whose payment was confirmed and then withheld, frees one whose payment was signed and never confirmed, saves a stop after superseded or payment_failed, and lets a declined payment be cancelled and the same wallet buy again", async t => {
   await t.test('an Agreement that never reached the wallet is released', cases.releasesUnsent);
   await t.test('an Agreement that was handed over is kept', cases.keepsHandedOver);
   await t.test('control: a client that releases a handed-over Agreement', () => assertCutFails({ name: 'keepsHandedOver', file: 'dacs/demos-sr2-adapter.mjs',
     from: "reject('agreement_handoff_issued', 'the Agreement handoff has already been issued');", to: ';', message: 'an Agreement that reached the wallet is not released' }));
-  await t.test('a payment withheld before its send is read as not sent', cases.readsWithheld);
-  await t.test('control: a client that never reads the withheld record', () => assertCutFails({ name: 'readsWithheld', file: 'devnet-demo/issued-readback.mjs',
-    from: 'if (withheldBroadcast(intent) && await neverSent(', to: 'if (false && await neverSent(', message: 'the withheld payment is read as not sent' }));
-  await t.test('a signed payment without that record stays uncertain', cases.keepsUnrecorded);
+  await t.test('a payment confirmed and then withheld before its send keeps the wallet', cases.keepsWithheld);
+  await t.test('control: a client that reads it as unsent', () => assertCutFails({ name: 'keepsWithheld', file: 'devnet-demo/issued-readback.mjs',
+    from: "return { status: 'issued', hash, signedTransaction: intent.signedTransaction, journalStage: intent.stage };", to: "return { status: 'none' };", message: 'the withheld payment is not read as unsent' }));
+  await t.test('a payment signed and stopped before its confirmation was asked frees the wallet', cases.releasesUnasked);
+  await t.test('a payment whose confirmation was asked and not answered stays uncertain', cases.keepsUnrecorded);
   await t.test("a request that the host's record proves was never fetched is released", cases.releasesUnfetched);
   await t.test('a stop after superseded or payment_failed is saved', cases.savesStop);
   await t.test('a declined payment can be cancelled', cases.cancelsDeclined);

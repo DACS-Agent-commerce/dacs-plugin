@@ -274,7 +274,7 @@ export function rpcHeaders(buyer, at) {
   return { identity, timestamp, signature: '0x' + buyer.signBytes(sha256Hex(identity + ':' + timestamp)).toString('hex') };
 }
 
-/** Sends a signed transaction through the held transport with the wallet's own calls, so the transport retains its issued record itself. */
+/** Sends a signed transaction through the held transport with the wallet's own calls, so the transport retains its issued record itself. Releases its lease at the end, also after a refusal, as the wallet does. */
 export async function issueCreate(transport, buyer, signed, clock) {
   const { address } = buyer;
   let at = clock.now();
@@ -282,9 +282,11 @@ export async function issueCreate(transport, buyer, signed, clock) {
   const execute = (extra, data) => transport.rpc({ method: 'execute', params: [{ extra, data }] }, headers());
   const { binding } = await transport.walletBinding({ phase: 'bind', address }, headers());
   const { leaseId } = await transport.walletBinding({ phase: 'signature', address, binding }, headers());
-  const confirmation = await execute('confirmTx', signed);
-  await transport.walletBinding({ phase: 'broadcast', address, leaseId, hash: signed.hash });
-  return execute('broadcastTx', confirmation);
+  try {
+    const confirmation = await execute('confirmTx', signed);
+    await transport.walletBinding({ phase: 'broadcast', address, leaseId, hash: signed.hash });
+    return await execute('broadcastTx', confirmation);
+  } finally { await transport.walletBinding({ phase: 'release', address, leaseId }); }
 }
 
 /** Captures a real wallet plan before egress, including the six approval amounts. */
