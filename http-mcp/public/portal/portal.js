@@ -207,7 +207,6 @@ async function embeddedTransport() {
 }
 
 const TP1_BOOT_KEYS = ['authorityUrl', 'bindingUrl', 'chainIdentity', 'network', 'pinVersion', 'profile', 'rpcUrl', 'writes'];
-const FIXTURE_CHAIN_IDENTITY = '834375ad6381d9eedbaea18bfe841416fe680e00fa74b09ab711fde45d08e8e2';
 // Read once at boot, before any flow renders.
 function detectSimulatedProfile() {
   profileRead = (async () => {
@@ -220,7 +219,7 @@ function detectSimulatedProfile() {
         const projected = Object.fromEntries(Object.entries(profile).filter(([k]) => k !== 'writes'));
         try {
           const { readTp1Transport } = await import('/portal/assets/embedded-wallet/tp1-pin.mjs');
-          pageSdk = readTp1Transport(projected, location.origin, FIXTURE_CHAIN_IDENTITY).tp1 === true ? true : null;
+          pageSdk = readTp1Transport(projected, location.origin).tp1 === true ? true : null;
         } catch {
           pageSdk = null;
         }
