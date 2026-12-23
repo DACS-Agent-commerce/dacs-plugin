@@ -391,3 +391,84 @@ test('an automatic check that met the stop only reads, also when the stop goes a
   assert.equal(w.world.ops.get(p.accountId, p.id).status, 'payment_handoff', 'the check that met the stop continued nothing');
   assert.deepEqual(w.world.calls.slice(1).map(([name]) => name), ['protocolRecheck'], 'the click ran its own work');
 });
+
+test('the suspended row goes only when the client took the resumed call: a refusal, a failure, an older result, a held purchase or a new stop leaves it, and the next report is still saved', async (t) => {
+  let recheck, verify;
+  const world = reportWorld(t, { protocolRecheckImpl: (args) => recheck(args), verifyDealImpl: (args) => verify(args) });
+  const server = await listenApp(world.app), kill = join(world.dataDir, 'KILL');
+  t.after(() => server.close());
+  const post = (p, route, body = {}) => postJsonRaw(server.origin, `/portal/api/purchase/${p.id}/${route}`, { token: p.token, ...body });
+  const click = (p) => post(p, 'protocol/recheck', { resume: true }), poll = (p) => post(p, 'protocol/recheck');
+  const rowOf = (p) => world.db.prepare('SELECT * FROM stop_suspensions WHERE operation_id = ?').get(p.id);
+  const done = (args) => ({ operation: world.purchases.portalOperation(args.operationId, args.token), verification: null });
+  const settled = () => new Promise((resolve) => setTimeout(resolve, 50));
+  // Holds a client call until `open()`.
+  const gate = () => { let open; const opened = new Promise((resolve) => { open = resolve; }); return { opened, open }; };
+  async function stopAt(p) {
+    writeFileSync(kill, '');
+    assert.equal((await poll(p)).body.error, 'writes_stopped');
+    rmSync(kill);
+  }
+  async function suspended(key) { const p = world.seed(key, 'payment_uncertain'); await stopAt(p); return p; }
+  async function savesReport(p, label) {
+    const active = () => world.calls.filter(([name]) => name === 'reportWalletResult').length, before = active();
+    const { status, body } = await post(p, 'report', { txHash: HASH_1 });
+    assert.deepEqual([status, body.walletReports?.map((report) => report.txHash), active()], [200, [HASH_1], before], label);
+  }
+
+  await t.test('a refusal at once never touches the row', async () => {
+    const p = await suspended('refused'), row = rowOf(p);
+    let during;
+    recheck = async () => { during = rowOf(p); throw new OperationError('recovery_held', 'TEST held'); };
+    const refused = await click(p);
+    assert.deepEqual([refused.status, refused.body.error], [409, 'recovery_held']);
+    assert.deepEqual([during, rowOf(p)], [row, row], 'the row is there while the client decides and after it refused');
+    await savesReport(p, 'refused');
+  });
+
+  await t.test('a refusal after a pending answer brings the row back, and the waiting page gets that refusal', async () => {
+    const p = await suspended('late'), held = gate();
+    recheck = async () => { await held.opened; throw new OperationError('listing_not_transactable', 'TEST refused later'); };
+    assert.equal((await click(p)).body.poll.pending, true);
+    assert.equal(rowOf(p), undefined);
+    held.open(); await settled();
+    assert.equal(rowOf(p)?.cause, 'resume_refused');
+    assert.equal((await poll(p)).body.error, 'listing_not_transactable');
+    assert.equal((await poll(p)).body.error, 'writes_suspended', 'no automatic check starts work of its own');
+    await savesReport(p, 'late');
+  });
+
+  await t.test('an older result answers the click without removing the row', async () => {
+    const p = world.seed('older', 'payment_uncertain'), held = gate();
+    recheck = async (args) => { await held.opened; return done(args); };
+    assert.equal((await poll(p)).body.poll.pending, true);
+    await stopAt(p);
+    const row = rowOf(p), joined = await click(p);
+    assert.deepEqual([joined.body.poll.pending, joined.body.writesSuspended, rowOf(p)], [true, true, row], 'work from before the stop is still running');
+    held.open(); await settled();
+    const older = await click(p);
+    assert.deepEqual([older.status, older.body.writesSuspended, rowOf(p)], [200, true, row], 'its result is kept for the next poll');
+    const own = await click(p);
+    assert.deepEqual([own.status, own.body.writesSuspended, rowOf(p)], [200, false, undefined], 'the next click runs its own call');
+  });
+
+  await t.test('a purchase held for readback keeps its row, also while its read is slow', async () => {
+    const p = await suspended('held'), row = rowOf(p), held = gate();
+    await savesReport(p, 'held');
+    world.held.add(p.id);
+    verify = async (args) => { await held.opened; return { operation: world.purchases.portalOperation(args.operationId, p.token), verification: { outcome: 'readback_only' } }; };
+    assert.deepEqual([(await click(p)).body.poll.pending, rowOf(p)], [true, row]);
+    held.open(); await settled();
+    assert.deepEqual([(await click(p)).body.verification, rowOf(p)], [{ outcome: 'readback_only' }, row]);
+    await savesReport(p, 'held');
+  });
+
+  await t.test('a stop recorded while the client works stays recorded after its success', async () => {
+    const p = await suspended('again'), held = gate();
+    recheck = async (args) => { await held.opened; return done(args); };
+    assert.equal((await click(p)).body.poll.pending, true);
+    await stopAt(p);
+    held.open(); await settled();
+    assert.equal(rowOf(p)?.cause, 'stopped');
+  });
+});

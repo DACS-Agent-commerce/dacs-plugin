@@ -566,19 +566,34 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
     const operation = purchases.portalOperation(id(req), token(req));
     if (req.body?.resume !== undefined && req.body.resume !== true) throw new OperationError('invalid_request', 'resume must be true when present');
     const isResume = req.body?.resume === true, sdkSuspension = operation.state?.protocol?.sellerSuspension ?? null, givenId = req.body?.resumeSuspensionId;
+    let resume = null, resuming = false;
     if (isResume) {
       if (sdkSuspension ? (typeof givenId !== 'string' || givenId !== sdkSuspension.id) : givenId !== undefined) throw new OperationError('invalid_request', 'resumeSuspensionId does not match the retained suspension');
-      stopGuard?.afterAuthorization({ operationId: operation.id, route: 'protocol/recheck', automatic: false });
-    } else {
-      if (givenId !== undefined) throw new OperationError('invalid_request', 'resumeSuspensionId requires resume: true');
-      stopGuard?.afterAuthorization({ operationId: operation.id, route: 'protocol/recheck', automatic: true });
-    }
+      resume = stopGuard?.beginResume({ operationId: operation.id, route: 'protocol/recheck' });
+    } else if (givenId !== undefined) throw new OperationError('invalid_request', 'resumeSuspensionId requires resume: true');
     const recordedHash = isResume && REPORTABLE_STATUSES.has(operation.status) && !purchases.portalEvidence(operation).reportedTxHash ? latestRecordedHash.get(operation.id)?.tx_hash ?? null : null;
-    const work = () => observeSdkSuspension(operation.id, token(req), 'protocol/recheck', () => {
+    const check = () => {
       if (recordedHash) return purchases.verifyDeal({ accountId: operation.accountId, operationId: operation.id, txHash: recordedHash, attachOnly: true });
       return purchases.protocolRecheck({ operationId: operation.id, token: token(req), ...(isResume && givenId ? { resumeSuspensionId: givenId } : {}) });
-    });
+    };
+    // The click's own call. The suspended row goes only when the client took it: a refusal, a failure or a mere read leaves the row.
+    const resumed = async () => {
+      let took = false;
+      resuming = true;
+      try {
+        const result = await check();
+        took = result.verification?.outcome !== 'readback_only';
+        return result;
+      } finally { resuming = false; if (took) resume?.taken(); else resume?.kept(); }
+    };
+    // An automatic poll may collect what a click started. Only one that starts work of its own needs a purchase without a row.
+    const work = () => {
+      if (!isResume) stopGuard?.afterAuthorization({ operationId: operation.id, route: 'protocol/recheck', automatic: true });
+      return observeSdkSuspension(operation.id, token(req), 'protocol/recheck', isResume ? resumed : check);
+    };
     const polled=await purchasePoll.poll(id(req),work,()=>({operation:purchases.portalOperation(id(req),token(req))}));
+    // The client still works on the click's call, so it took it, except for a purchase that is held for readback.
+    if (resuming && !purchases.status?.(operation.accountId, operation.id).recoveryHeld) resume?.taken();
     purchases.portalOperation(id(req), token(req));
     return purchaseView(polled.result.operation,{poll:{pending:polled.pending,afterMs:1000},...(recordedHash?{verification:polled.result.verification??null}:{}),...paymentStatus(polled.result)});
   }));
