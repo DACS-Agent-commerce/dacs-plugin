@@ -59,7 +59,7 @@ The wallet signs these bytes with Ed25519, without an extra hash. The delegation
 This section covers the buyer sessions of the non-operator app, whose purchase path is held (see [SWITCHES.md](SWITCHES.md)). The operator path above is unchanged: there the app still generates the session key.
 
 - The seller generates, holds and retires the session key. The app never has it, passes the client no `sessionSignerFor`, and refuses every endpoint proof.
-- Each buyer session has its own inputs for one delegated seller transport, tied to that session's own TP-1 binding. A copied or another session's binding is refused by the client (`authority_unbound`).
+- Each buyer session has its own delegated seller transport, tied to that session's own TP-1 binding. The purchase actions do not use it yet. A copied or another session's binding is refused by the client (`authority_unbound`).
 - The delegation ends at the earliest of the approval deadline saved with the purchase terms, the purchase's saved current deadline, and the client's longest delegation. The app reads the saved purchase and its clock again at every check; a purchase it cannot read or that changed is refused.
 
 ### Withdrawing an approval
