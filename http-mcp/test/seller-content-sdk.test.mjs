@@ -64,11 +64,15 @@ function clientSteps() {
 }
 
 // The history event names the installed client writes: the literals it gives as
-// an event, and protocol_<step> for each step it notes.
+// an event, the value of each constant it gives as one, and protocol_<step> for
+// each step it notes. A constant whose value is not in the same file stays as
+// its own name, which no list holds, so it cannot be missed.
 function clientEventNames() {
   const names = new Set();
   for (const source of clientSources()) {
     for (const match of source.matchAll(/(?:\bevent\s*[:=]\s*|\b(?:appendEvent|record)\([^,()]+,\s*)'(protocol_[a-z_]+)'/g)) names.add(match[1]);
+    const constants = new Map([...source.matchAll(/^(?:export )?const ([A-Z][A-Z_]*) = '(protocol_[a-z_]+)';$/gm)].map(([, name, value]) => [name, value]));
+    for (const [, name] of source.matchAll(/(?:\bevent\s*[:=]\s*|\b(?:appendEvent|record)\([^,()]+,\s*)([A-Z][A-Z_]*)\b/g)) names.add(constants.get(name) ?? name);
   }
   for (const step of clientSteps()) names.add(`protocol_${step}`);
   return names;

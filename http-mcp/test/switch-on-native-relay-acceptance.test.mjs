@@ -498,7 +498,7 @@ test('a missing wallet bridge subpath or export refuses at start and other impor
   const stored = seedHandoffPurchase(h, { accountId, wallet: user.wallet.address, key: 'stored', jobId: 'job-stored' });
   const reads = node.reads.length;
   const built = walletAgreement.bridgeFor(h.app.services.ops.get(accountId, stored.id));
-  assert.deepEqual(Object.keys(built).sort(), ['anchor', 'resume', 'verifyReceipt'], 'the installed bridge');
+  assert.deepEqual(Object.keys(built).sort(), ['anchor', 'keepsFeeLimit', 'resume', 'verifyReceipt'], 'the installed bridge');
   assert.equal(node.reads.length, reads, 'building the bridge read nothing');
   assert.equal(h.app.db.prepare('SELECT COUNT(*) AS n FROM agreement_create_deliveries').get().n, 0, 'no wallet request was sent');
 });

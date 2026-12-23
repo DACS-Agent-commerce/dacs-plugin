@@ -9,6 +9,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { TP1_APPROVED_IDENTITY_RECORD } from '@kynesyslabs/dacs/wire';
+import { PAID_WRITE_FEE_CEILING_OS } from '@kynesyslabs/dacs-client';
 import { openDatabase } from '../src/store/database.mjs';
 import { createAccountService } from '../src/accounts.mjs';
 import { createOperationStore } from '../src/operations.mjs';
@@ -28,7 +29,7 @@ const BINDING_REFUSED = '"event":"tp1_startup_binding_refused"';
 const BOUND = { switch: 'on', evidence: 'unavailable', binding: { state: 'bound', recordId: TP1_APPROVED_IDENTITY_RECORD.recordId } };
 // Portal routes that read the purchase before any action; with a refused startup binding they answer its bare code.
 const PASSIVE_FIRST_ROUTES = ['protocol/recheck', 'intent/start', 'intent/plan', 'intent/sign'];
-const CREATE_ROUTES = (token) => ({ challenge: { start: 's', token }, claim: { challengeId: 'c', signature: 's', token }, pass: { hash: 'h', history: [], start: 's', token } });
+const CREATE_ROUTES = (token) => ({ challenge: { start: 's', token }, claim: { challengeId: 'c', feeCeilingOs: PAID_WRITE_FEE_CEILING_OS, signature: 's', token }, pass: { hash: 'h', history: [], start: 's', token } });
 const INTENT_ROUTES = { DACS_INTENT_APPROVAL: 'on', DACS_PORTAL_AUTO_ADVANCE: 'off' };
 
 function scratchDir(t, prefix) {
