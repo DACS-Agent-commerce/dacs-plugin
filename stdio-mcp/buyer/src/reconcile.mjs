@@ -237,8 +237,8 @@ export function createReconciliation({journal, ledger, lane, readers, settlement
   }
   async function readBack(owner, purchaseId, stage, debits, matched = true) {
     const view = journal.liveView(), issued = stage === 'payment' && writeState(view, purchaseId, stage) === 'issued';
-    // A settlement that the ledger holds and the journal has not marked done yet is finished below.
-    const open = view.settlementIntents.some(row => own(purchaseId)(row) && row.stage === stage && row.state === 'open');
+    // A settlement that the ledger holds and the journal has not marked done yet is finished below. Only its own repeat finishes the release of an unsent Start.
+    const open = view.settlementIntents.some(row => own(purchaseId)(row) && row.stage === stage && row.state === 'open' && !row.settlementId.startsWith(UNSENT));
     if (!issued && !open && debits.some(row => own(purchaseId)(row) && row.stage === stage && row.released)) return null;
     // Without the client's purchase nobody can say whether its anchor was sent.
     if (!readers.operation(purchaseId)) return stage === 'anchor' ? ANCHOR_OPEN : issued ? PAYMENT_OPEN : null;

@@ -266,16 +266,35 @@ test('a run for one purchase adds no hold for an anchor this process sent, and l
   }
 });
 
+/** A purchase that ended before its anchor was tried, with `bindAnchor` after the anchor was bound. `release` asks the real lane to free both stages. */
+async function unsent(t, {bindAnchor = false} = {}) {
+  const w = await world(t), id = await w.buy('ended', {committed: false, bindAnchor});
+  if (bindAnchor) await w.edit(document => { document.entries[id].agreementAnchor = 'approved'; });
+  assert.equal((await w.service.cancel({accountId: w.accountId, operationId: id})).cancelled, true);
+  const {revision} = w.saved();
+  w.unsent = asked => ({operation: w.readers.operation(asked), history: w.readers.history(asked), approval1: {purchaseId: asked, operationId: asked, closed: true, revision}});
+  return {w, id, release: () => w.locked(owner => w.lanes.releaseUnsentStart(owner, {purchaseId: id, operationId: id, bindingClosedRevision: revision}))};
+}
+
+test('a run for one purchase leaves the half-finished release of an unsent Start to its repeat', async t => {
+  const {w, id, release} = await unsent(t, {bindAnchor: true}), {settle} = w.ledger, settlements = () => STAGES.map(stage => w.record(id, stage).settlements.length);
+  // The ledger settled both stages, and the stop came before the journal marked their rows done.
+  let settled = 0;
+  w.ledger.settle = (...args) => { settle.apply(w.ledger, args); if (++settled === 2) stop(); };
+  await assert.rejects(release());
+  await w.start();
+  await w.run();
+  const before = w.bytes(), states = () => w.intents(id).map(row => row.state);
+  assert.deepEqual([w.gate(id), w.spent(), settlements(), states()], [UNMATCHED, 0n, [1, 1], ['open', 'open']]);
+  await assert.doesNotReject(w.run({purchaseId: id}), 'the open rows are not settled again');
+  assert.deepEqual([w.gate(id), w.bytes()], [UNMATCHED, before]);
+  await release();
+  assert.equal(await w.run({purchaseId: id}), undefined);
+  assert.deepEqual([w.gate(id), w.spent(), settlements(), states()], ['open', 0n, [1, 1], ['done', 'done']]);
+});
+
 test('a Start that sent nothing does not block the buyer after a restart', async t => {
-  /** A purchase that ended before its anchor was tried. `release` asks the real lane to free both stages. */
-  async function unsent() {
-    const w = await world(t), id = await w.buy('ended', {committed: false, bindAnchor: false});
-    assert.equal((await w.service.cancel({accountId: w.accountId, operationId: id})).cancelled, true);
-    const {revision} = w.saved();
-    w.unsent = asked => ({operation: w.readers.operation(asked), history: w.readers.history(asked), approval1: {purchaseId: asked, operationId: asked, closed: true, revision}});
-    return {w, id, release: () => w.locked(owner => w.lanes.releaseUnsentStart(owner, {purchaseId: id, operationId: id, bindingClosedRevision: revision}))};
-  }
-  const {w, id, release} = await unsent();
+  const {w, id, release} = await unsent(t);
   await release();
   assert.equal(w.spent(), 0n);
   await w.start();
@@ -307,7 +326,7 @@ test('a Start that sent nothing does not block the buyer after a restart', async
   }
 
   // A stop between the two releases: this purchase is held until the pair is finished, and no other one.
-  const cut = await unsent(), {settle} = cut.w.ledger;
+  const cut = await unsent(t), {settle} = cut.w.ledger;
   let settled = 0;
   cut.w.ledger.settle = (...args) => ++settled === 2 ? stop() : settle.apply(cut.w.ledger, args);
   await assert.rejects(cut.release());
