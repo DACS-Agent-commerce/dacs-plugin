@@ -475,3 +475,35 @@ test('a renewal goes to the page unchanged, and it is let go when it is cancelle
   assert.deepEqual(seen, Array(5).fill([true, 1, true]));
   await assert.rejects(cancels({takeSelection: undefined}, () => {}), invalid('takeSelection'));
 });
+
+test('a step lets go of the renewals of its operation that were approved before it, and one that cannot be revoked stays with the close', async () => {
+  const failure = Error('cancel'), own = setup({names: []});
+  /** Hands out one renewal of this operation. */
+  async function open(operationId, change) {
+    const {handle, calls, answer} = pageDouble({takeSelection() {}, ...change});
+    const link = await trackPageApprovals({prepare() {}, prepareReapproval: async () => handle}, own.closer).prepareReapproval({operationId});
+    return {link, calls, async approve() { answer.resolve('approved'); await turn(); }};
+  }
+  const [mine, other, unanswered, later] = [await open('one'), await open('two'), await open('one'), await open('one')];
+  await mine.approve();
+  await other.approve();
+  const release = own.closer.trackRenewal('one');
+  await later.approve();
+  assert.equal(mine.calls.cancel, 0, 'nothing is revoked while the step runs');
+  release();
+  release();
+  const cancels = () => [mine, other, unanswered, later].map(({calls}) => calls.cancel);
+  assert.deepEqual(cancels(), [1, 0, 0, 0]);
+  own.closer.trackRenewal(undefined)();
+  assert.deepEqual(cancels(), [1, 0, 0, 0], 'without an operation nothing is revoked');
+
+  let tries = 0;
+  const stubborn = await open('three', {cancel() { tries++; throw failure; }});
+  await stubborn.approve();
+  own.closer.trackRenewal('three')();
+  assert.equal(tries, 1);
+  const held = own.closer.trackRenewal('two');
+  await assert.rejects(own.closer.close(), error => { assert.equal(error.cause, failure); return assert.deepEqual(error.details, {failed: ['approval']}) ?? true; });
+  held();
+  assert.deepEqual([cancels(), tries], [[1, 1, 1, 1], 2], 'the close revokes each one that is left, once');
+});
