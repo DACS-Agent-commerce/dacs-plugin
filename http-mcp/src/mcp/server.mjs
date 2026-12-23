@@ -565,8 +565,8 @@ export function createMcpServerFactory({ config, services, logger, showcaseLiveP
 
 
     server.registerTool('cancel_wallet_handoff', {
-      title: 'Cancel an unsent publication',
-      description: 'Use this when the user wants to abandon an agent publication that has not been sent, for example after rejecting it in their wallet. Do not suggest it for a purchase: this server refuses to cancel one. Allowed only while the wallet nonce proves nothing from this handoff was consumed; never moves funds.',
+      title: 'Cancel an unsent publication or an unpaid purchase',
+      description: 'Use this when the user wants to abandon an agent publication that has not been sent, for example after rejecting it in their wallet. When purchases are enabled, it also ends a purchase whose payment the buyer declined, and it refuses once that payment may have been signed or sent. Allowed only while the wallet nonce proves nothing from this handoff was consumed; never moves funds.',
       inputSchema: z.object({ operationId }).strict(),
       outputSchema: z.object({ operationId: z.string(), status: z.string(), cancelled: z.boolean(), walletRelease }),
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
