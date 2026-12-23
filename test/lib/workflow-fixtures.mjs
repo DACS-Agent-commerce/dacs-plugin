@@ -107,6 +107,7 @@ function evaluate(expression, context) {
   if (left !== undefined) return evaluate(left, context) === right;
   if (expression === 'always()' || expression === '!cancelled()') return true;
   if (expression === TARGET_COMMIT || expression === 'github.sha') return context.commit;
+  if (expression === 'github.event_name' || expression === 'github.base_ref' || expression === 'github.ref') return context.github[expression.slice('github.'.length)] ?? '';
   if (/^hashFiles\('[^']+'(?:, '[^']+')*\)$/.test(expression)) return 'fixture-key';
   if (expression === 'runner.temp') return context.env.RUNNER_TEMP;
   const [, table, name] = /^(vars|env)\.(\w+)$/.exec(expression) ?? [];
@@ -162,7 +163,7 @@ const runCommand = (command, options) => new Promise((resolve, reject) => {
  * whose `npm` replaces the default one, which records its calls and fails, and `cache` a folder that the cache step restores. `before(step)` runs before each due step and may return
  * environment variables for it. Resolves { conclusion, steps, step(id or name), npmCalls, uploads, env }; a step that is not due is `skipped`.
  */
-export async function runJob(workflowText, id, checkout, { vars = {}, commit = 'c'.repeat(40), npm, cache, env = {}, before = () => ({}) } = {}) {
+export async function runJob(workflowText, id, checkout, { vars = {}, commit = 'c'.repeat(40), github = {}, npm, cache, env = {}, before = () => ({}) } = {}) {
   const job = jobsOf(workflowText)[id];
   const [head] = job.split(/^ {4}steps:$/m);
   const parsed = stepsOf(job).map(parseStep);
@@ -171,7 +172,7 @@ export async function runJob(workflowText, id, checkout, { vars = {}, commit = '
   for (const created of [toolFolder, runnerTemp]) mkdirSync(created);
   const tools = instrumentedPath(false, toolFolder);
   const context = {
-    vars, commit, cache, steps: {}, uploads: {}, tools: tools.dir, ids: new Set(parsed.map((step) => step.id).filter(Boolean)),
+    vars, commit, github, cache, steps: {}, uploads: {}, tools: tools.dir, ids: new Set(parsed.map((step) => step.id).filter(Boolean)),
     env: { ...jobEnvironment(), PATH: `${npm ? `${npm}:` : ''}${tools.dir}:${process.env.PATH}`, RUNNER_TEMP: runnerTemp, GITHUB_WORKSPACE: checkout, ...env },
   };
   for (const [, name, value] of (/^ {4}env:\n((?: {6}.+\n)+)/m.exec(head)?.[1] ?? '').matchAll(/^ {6}(\w+): (.+)$/gm)) context.env[name] = substitute(plain(value), context);

@@ -90,13 +90,13 @@ export const CLIENT_ARCHIVE = candidateArchiveName({ name: CLIENT, version: CLIE
  * Runs the committed import-check job in `checkout` with the stub npm. The job's cache restores `archives`, as { file: content }. Each name in `failing` is a folder whose install fails, or
  * `suite` for the checker suite. Returns the run plus `calls`, the recorded npm calls, and `reports`, the two uploaded final reports by plugin folder.
  */
-export async function runFlow({ dir, commit }, { failing = [], archives = { [CLIENT_ARCHIVE]: CLIENT }, before, env = {} } = {}) {
+export async function runFlow({ dir, commit }, { failing = [], archives = { [CLIENT_ARCHIVE]: CLIENT }, before, env = {}, github = {} } = {}) {
   const [npm, control, cache] = ['stub-npm', 'control', 'cache'].map((name) => makeTempDir(name));
   for (const [file, content] of Object.entries(archives)) writeFileSync(path.join(cache, file), content);
   writeFileSync(path.join(npm, 'npm'), STUB_NPM);
   chmodSync(path.join(npm, 'npm'), 0o755);
   for (const name of failing) writeFileSync(path.join(control, name === 'suite' ? 'suite-fails' : `install-fails-${name}`), '');
-  const run = await runJob(readWorkflow('import-check.yml'), 'import-check', dir, { commit, npm, cache, env: { FIXTURE_CONTROL: control, ...env }, before });
+  const run = await runJob(readWorkflow('import-check.yml'), 'import-check', dir, { commit, github, npm, cache, env: { FIXTURE_CONTROL: control, ...env }, before });
   const log = path.join(control, 'npm-calls');
   const reports = Object.fromEntries(Object.entries(run.uploads).map(([name, text]) => [name.replace('import-check-', ''), JSON.parse(text)]));
   return { ...run, calls: existsSync(log) ? readFileSync(log, 'utf8').trimEnd().split('\n') : [], reports };

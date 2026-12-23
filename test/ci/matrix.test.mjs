@@ -158,13 +158,18 @@ echo "status=$status" >> "$GITHUB_OUTPUT"
   ['upload_http', 'always()', 'actions/upload-artifact', upload('http-mcp')],
   ['upload_stdio', 'always()', 'actions/upload-artifact', upload('stdio-mcp')],
   [undefined, 'always()', `for result in $RESULTS; do [ "\${result#*=}" = success ] || { echo "unverifiable: $result" >&2; exit 2; }; done
-out="$(node scripts/ci/import-check-known.mjs --run-root "$DACS_IMPORT_CHECK_RUN_ROOT" --known scripts/ci/import-check-known-findings.json --checks "$CHECKS")" && status=0 || status=$?
+exact=()
+if { [ "$EVENT_NAME" = pull_request ] && [ "$BASE_REF" = main ]; } || { [ "$EVENT_NAME" = push ] && [ "$REF" = refs/heads/main ]; }; then exact=(--exact); fi
+out="$(node scripts/ci/import-check-known.mjs --run-root "$DACS_IMPORT_CHECK_RUN_ROOT" --known scripts/ci/import-check-known-findings.json --checks "$CHECKS" "\${exact[@]}")" && status=0 || status=$?
 [ -z "$out" ] || printf '%s\\n' "$out"
 [ -n "\${GITHUB_STEP_SUMMARY:-}" ] && [ -n "$out" ] && printf '%s\\n' "$out" >> "$GITHUB_STEP_SUMMARY"
 exit "$status"`, {
     RESULTS: ['sdk-archives=sdk_archives', 'prepare-http-mcp=prepare_http', 'prepare-stdio-mcp=prepare_stdio', 'checker-suite=checker_suite', 'checker-capability=checker_capability', 'real-graph=real_graph', 'upload-http-mcp=upload_http', 'upload-stdio-mcp=upload_stdio']
       .map((pair) => pair.replace(/=(.+)$/, '=${{ steps.$1.outcome }}')).join(' '),
     CHECKS: '${{ steps.finalize.outputs.status }} ${{ steps.check_http.outputs.status }} ${{ steps.check_stdio.outputs.status }}',
+    EVENT_NAME: '${{ github.event_name }}',
+    BASE_REF: '${{ github.base_ref }}',
+    REF: '${{ github.ref }}',
   }],
 ];
 
