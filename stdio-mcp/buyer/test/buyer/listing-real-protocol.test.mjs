@@ -1,0 +1,154 @@
+import assert from 'node:assert/strict';
+import {execFile} from 'node:child_process';
+import {existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {test} from 'node:test';
+import {fileURLToPath, pathToFileURL} from 'node:url';
+import {promisify} from 'node:util';
+import ts from 'typescript';
+
+const buyer = new URL('../../', import.meta.url);
+const self = 'test/buyer/listing-real-protocol.test.mjs';
+const hookWords = /registerHooks|module\.register|\{[^}]*\bregister\b[^}]*\}\s*from\s*['"](?:node:)?module['"]|--import|--loader|import-?map|mock\.module/;
+
+// Every file that can put another module in the place of an imported one.
+// `replaces` says which. `names` is every string its hook works with, and
+// `preloads` is every module it hands to a child process.
+const allowed = {
+  'test/helpers/activation-hook.mjs': {replaces: 'src/activation.mjs',
+    names: ['../../src/activation.mjs', '../fixtures/activation-*.mjs'], preloads: []},
+  'test/helpers/client-hold-hook.mjs': {replaces: "the installed client's purchase switch",
+    names: ['../fixtures/client-hold-open.mjs'], preloads: []},
+  'test/helpers/fee-ceiling-hook.mjs': {replaces: 'the client package in the fee test',
+    names: ['../fixtures/fee-ceiling-client.mjs', '@kynesyslabs/dacs-client'], preloads: []},
+  'test/buyer/budget.test.mjs': {replaces: 'nothing itself: it starts a child with the fee hook',
+    names: [], preloads: ['../helpers/fee-ceiling-hook.mjs']},
+  'test/buyer/guards.test.mjs': {replaces: 'nothing itself: it starts a child with the activation hook',
+    names: [], preloads: ['../helpers/activation-hook.mjs']},
+  'test/installed/install-archive.test.mjs': {replaces: 'nothing itself: it starts a child with the client hold hook',
+    names: [], preloads: ['../helpers/client-hold-hook.mjs']},
+  // It wraps one export of seven modules that server.mjs imports and re-exports
+  // the real module around it. For ./listing.mjs it can only throw.
+  'test/buyer/pty-child.test.mjs': {replaces: 'one observed function in each of seven modules of server.mjs',
+    names: ['./listing.mjs', '/', '/src/server.mjs', '?observe=', 'approval-terminal.mjs', 'chain-reader.mjs', 'config.js',
+      'createBuyer', 'createChainReader', 'createPageApproval', 'createPurchaseRuntime', 'engine.mjs', 'import',
+      'killSwitchEngaged', 'mandates.js', 'markerPresent', 'module', 'page.mjs', 'runtime.mjs', 'withApprovalTerminal'],
+    preloads: ['its own file']},
+  'test/buyer/listing-coverage.test.mjs': {replaces: 'node:test, to record the titles two files register',
+    names: ['./*?titles', 'data:text/javascript,', 'node:test'], preloads: []},
+  'test/buyer/fixtures/indexed-row.md': {replaces: 'nothing: a command for a person', names: [], preloads: ['tsx']},
+  // It names the scanned words and starts the children below.
+  [self]: {replaces: 'nothing'},
+};
+
+function* filesUnder(folder = '') {
+  for (const entry of readdirSync(new URL(folder, buyer), {withFileTypes: true})) {
+    if (entry.name === 'node_modules') continue;
+    if (entry.isDirectory()) yield* filesUnder(folder + entry.name + '/');
+    else if (entry.isFile()) yield folder + entry.name;
+  }
+}
+
+/** Lists the strings inside each registerHooks call and inside the constants that call uses. */
+function hookNames(text) {
+  const file = ts.createSourceFile('hook.mjs', text, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
+  const constants = [], calls = [], names = new Set();
+  function walk(node, visit) { visit(node); ts.forEachChild(node, child => walk(child, visit)); }
+  walk(file, node => {
+    if (ts.isVariableDeclaration(node) && node.initializer) constants.push(node);
+    if (ts.isCallExpression(node) && node.expression.getText() === 'registerHooks') calls.push(node);
+  });
+  // The block that declares a constant holds the statement, its list and the constant.
+  const reaches = ({parent: {parent: {parent: block}}}, call) => block.pos <= call.pos && call.end <= block.end;
+  function collect(node) {
+    if (ts.isStringLiteralLike(node)) names.add(node.text);
+    // A template is one name with a star for each value. A generated module counts by the modules it names.
+    if (ts.isTemplateExpression(node)) {
+      const whole = [node.head.text, ...node.templateSpans.map(span => span.literal.text)].join('*');
+      if (!whole.includes('\n')) names.add(whole);
+      else for (const [, name] of whole.matchAll(/(?:from|import)\s*\(?\s*['"]([^'"*]+)['"]/g)) names.add(name);
+    }
+  }
+  for (const call of calls) walk(call, node => {
+    collect(node);
+    if (!ts.isIdentifier(node)) return;
+    for (const made of constants) if (made.name.getText() === node.text && reaches(made, call)) walk(made.initializer, collect);
+  });
+  return [...names].sort();
+}
+
+/** Lists what each --import option hands to a child: a package, or the file its constant names. */
+function preloadNames(text) {
+  return [...text.matchAll(/--import(?:="\$\{|', | )(\w+)/g)].map(([, name]) => {
+    const file = RegExp(`\\bconst ${name} = [^;']*'([^']*)'`).exec(text)?.[1] ?? name;
+    return file || 'its own file';
+  });
+}
+
+const observer = `
+  import {registerHooks} from 'node:module';
+  const seen = [];
+  registerHooks({resolve(specifier, context, next) {
+    const resolved = next(specifier, context);
+    seen.push([context.parentURL, specifier, resolved.url]);
+    return resolved;
+  }});
+  await import(process.env.READER);
+  const reader = seen.splice(0).filter(([parent]) => parent.startsWith('file:'));
+  const {PURCHASE_ADMISSION} = await import(process.env.REPLACED);
+  console.log(JSON.stringify({reader, replaced: seen[0][2], PURCHASE_ADMISSION}));`;
+
+/** Imports the Listing reader in a child, with or without a helper, and returns every address it resolved. */
+async function resolvedReader(replaced, helper, settings) {
+  const preload = helper ? ['--import', new URL(`test/helpers/${helper}`, buyer).href] : [];
+  const {stdout} = await promisify(execFile)(process.execPath, [...preload, '--input-type=module', '-e', observer], {
+    cwd: fileURLToPath(buyer), timeout: 60_000,
+    env: {PATH: process.env.PATH, NODE_ENV: 'test', ...settings, REPLACED: replaced, READER: new URL('src/listing.mjs', buyer).href},
+  });
+  return JSON.parse(stdout);
+}
+
+test('the protocol stand-in is gone and the Listing reader loads the real file', async t => {
+  const files = [...filesUnder()], text = new Map(files.map(path => [path, readFileSync(new URL(path, buyer), 'utf8')]));
+  const removed = ['protocol-stand-in', 'listing-reader-hook'].map(name => name + '.mjs');
+  assert.deepEqual(files.filter(path => [...removed, 'listing-owed.json'].includes(path.split('/').at(-1))), []);
+  for (const path of ['test/buyer/owed', 'src/protocol.mjs']) assert.equal(existsSync(new URL(path, buyer)), false, path);
+  for (const [path, body] of text) for (const name of removed) assert.ok(!body.includes(name), `${path} names ${name}`);
+
+  assert.deepEqual(files.filter(path => hookWords.test(text.get(path))).sort(), Object.keys(allowed).sort());
+  for (const name of ['package.json', '../package.json']) {
+    assert.equal(Object.hasOwn(JSON.parse(readFileSync(new URL(name, buyer), 'utf8')), 'imports'), false, name);
+  }
+  for (const [path, {names, preloads}] of Object.entries(allowed)) {
+    if (path === self) continue;
+    assert.deepEqual(path.endsWith('.md') ? [] : hookNames(text.get(path)), names, path);
+    assert.deepEqual(preloadNames(text.get(path)), preloads, path);
+    const reader = names.filter(name => /(?:^|\/)(?:listing|protocol|protocol-contract)\.mjs$/.test(name));
+    assert.deepEqual(reader, path === 'test/buyer/pty-child.test.mjs' ? ['./listing.mjs'] : [], path);
+  }
+  const refusal = /if \(specifier === '\.\/listing\.mjs' && state\.block\) \{ record\('import'\); throw state\.block; \}/;
+  assert.match(text.get('test/buyer/pty-child.test.mjs'), refusal);
+
+  const dir = mkdtempSync(join(tmpdir(), 'reader-hooks-'));
+  t.after(() => rmSync(dir, {recursive: true, force: true}));
+  const held = join(dir, 'held.mjs'), client = fileURLToPath(new URL('node_modules/@kynesyslabs/dacs-client/', buyer));
+  writeFileSync(held, "export const PURCHASE_ADMISSION = 'held';\n");
+  const url = name => new URL(name, buyer).href;
+  const activation = url('src/activation.mjs'), shipped = join(client, 'src/dacs/purchase-admission-state.mjs');
+  const [plain, ...hooked] = await Promise.all([
+    resolvedReader(activation),
+    ...['held', 'testnet-tp1'].map(value => resolvedReader(activation, 'activation-hook.mjs', {DACS_TEST_ACTIVATION_FIXTURE: value})),
+    ...[shipped, held].map(file => resolvedReader(pathToFileURL(file).href, 'client-hold-hook.mjs', {DACS_TEST_CLIENT_STATE_FILE: file})),
+    resolvedReader('@kynesyslabs/dacs-client', 'fee-ceiling-hook.mjs', {DACS_TEST_FEE_CEILING_OS: '42'}),
+  ]);
+  // Each helper did replace its own module, so the equal readers below mean something.
+  assert.equal(plain.replaced, activation);
+  assert.deepEqual(hooked.map(child => child.replaced).toSpliced(2, 1), ['test/fixtures/activation-held.mjs',
+    'test/fixtures/activation-testnet-tp1.mjs', 'test/fixtures/client-hold-open.mjs', 'test/fixtures/fee-ceiling-client.mjs'].map(url));
+  // The switch reads as open with the shipped client and with one that is held.
+  assert.deepEqual([hooked[2], hooked[3]].map(child => child.PURCHASE_ADMISSION), ['testnet-tp1', 'testnet-tp1']);
+  for (const {reader} of hooked) assert.deepEqual(reader, plain.reader);
+  const contract = plain.reader.filter(([parent, specifier]) => parent === url('src/listing.mjs') && /protocol/.test(specifier));
+  assert.deepEqual(contract, [[url('src/listing.mjs'), './protocol-contract.mjs', url('src/protocol-contract.mjs')]]);
+});

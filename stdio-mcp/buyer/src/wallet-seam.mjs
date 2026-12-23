@@ -1,7 +1,7 @@
 import {existsSync,realpathSync,openSync,closeSync,fsyncSync,readFileSync,statSync} from 'node:fs';
 import {dirname,join} from 'node:path';
-import {SpendLedger} from '../../dist/spend.js';
-import {demToOs,osToDem,parseOs} from '../../dist/amount.js';
+import {SpendLedger} from '../dist/spend.js';
+import {demToOs,osToDem,parseOs} from '../dist/amount.js';
 import {createPurchaseJournal,createPurchaseStore} from './journal.mjs';
 import {PAYEE} from './payee.mjs';
 
