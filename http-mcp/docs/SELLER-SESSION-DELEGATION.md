@@ -54,6 +54,20 @@ dacs-seller-http:v1:delegation:<SDK canonicalize(payload)>
 
 The wallet signs these bytes with Ed25519, without an extra hash. The delegation signature is decoded with the same `decodeSignature` helper that identity presentations use (`src/wallet/demos-signature.mjs`): 128 hex characters in either case after stripping any number of leading `0x` (so the doubled `0x0x` prefix some wallets return is accepted), or 86 base64url characters encoding 64 bytes. The app stores and sends the accepted signature in canonical base64url. Unknown fields, noncanonical pins, malformed DIDs, invalid job IDs and malformed signatures fail closed (`peer_delegation_signature_invalid`). The request signature made by the session key keeps the existing strict encoding.
 
+## Sessions whose seller holds the key
+
+This section covers the buyer sessions of the non-operator app, whose purchase path is held (see [SWITCHES.md](SWITCHES.md)). The operator path above is unchanged: there the app still generates the session key.
+
+- The seller generates, holds and retires the session key. The app never has it, passes the client no `sessionSignerFor`, and refuses every endpoint proof.
+- Each buyer session has its own inputs for one delegated seller transport, tied to that session's own TP-1 binding. A copied or another session's binding is refused by the client (`authority_unbound`).
+- The delegation ends at the earliest of the approval deadline saved with the purchase terms, the purchase's saved current deadline, and the client's longest delegation. The app reads the saved purchase and its clock again at every check; a purchase it cannot read or that changed is refused.
+
+### Withdrawing an approval
+
+The buyer withdraws with `POST /portal/api/purchase/:id/withdraw-approval` and the purchase link's token. The app saves the time once, in `operations.withdrawn_at`, before it answers. From then on it refuses an approval, the begin of a seller session and a payment handoff for that purchase with `approval_withdrawn`. The database decides the order when two of these happen at once.
+
+A withdrawal is final for that purchase. It cancels nothing, frees no wallet, refunds no fee and does not call back a request that was already sent. Once the payment was handed to the wallet it is refused with `invalid_state`, because a paid purchase must still be reported to the seller.
+
 ## Portal check before the wallet signs
 
 The portal (`public/portal/seller-session-delegation.mjs`, used by `portal.js`) checks the delegation the server sends before the wallet signs anything for the Agreement step, including the identity presentation. It refuses, and nothing is signed, unless:

@@ -205,11 +205,15 @@ Directory search, accounts, identity reads and identity actions work as usual.
   its buyer session. A step of a new order (the approval challenge, the
   Agreement identity, plan and submit steps, and a recheck before the seller
   commitment) first verifies the purchase's saved Listing again in that
-  session, then checks a seller session policy against the approval deadline.
-  The server installs no such policy, so these steps answer
-  `seller_session_policy_missing` (409) once the Listing verifies. A wallet
-  report, cancel or recheck of a purchase whose seller commitment is saved, and
-  both completion calls, skip both checks, so a payment can still be read back.
+  session, then asks the session's policy how long a seller session may run: at
+  most until the approval deadline the purchase saved. A purchase that does not
+  match its saved row answers `seller_session_policy_invalid` (409), and one past
+  that deadline `session_key_expired` (409). A wallet report, cancel or recheck
+  of a purchase whose seller commitment is saved, and both completion calls,
+  skip both checks, so a payment can still be read back.
+- `POST /portal/api/purchase/:id/withdraw-approval` takes a purchase approval
+  back and answers `{ "withdrawn": true }`, also while the path is held. See
+  "Withdrawing an approval" in [SELLER-SESSION-DELEGATION.md](SELLER-SESSION-DELEGATION.md).
 - Behind the hold, `cancel_wallet_handoff` and `prepare_purchase` also free the
   wallet of an ended purchase whose Agreement never reached it. `walletRelease`
   names that purchase and the state; only `free` means that the wallet is free.
@@ -224,9 +228,9 @@ Directory search, accounts, identity reads and identity actions work as usual.
   has expired, answers `not_found` before either refusal. Each buyer session (an
   account and one of its linked wallets) gets its own client purchase objects,
   bound on its first payment lane read or, behind the hold, purchase action or
-  page recheck. A session ends when its wallet is unlinked or linked again. The
-  server has no seller approval reader, so the client refuses the seller session
-  before contacting the seller.
+  page recheck. A session ends when its wallet is unlinked or linked again. It has
+  no seller transport yet, so the client refuses the seller session before
+  contacting the seller.
 - A payment lane read with a live link may open the buyer session, also for a
   purchase held after a restart, and only reads through it. The page's recheck
   opens one only when neither the path nor the purchase is held, and only after

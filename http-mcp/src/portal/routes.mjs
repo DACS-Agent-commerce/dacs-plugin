@@ -29,6 +29,7 @@ import { createRateLimiter } from '../util/rate-limit.mjs';
 import { createWalletRpcRouter } from './wallet-rpc.mjs';
 import { signedGrantRefusal } from './signed-grant-refusal.mjs';
 import { assertPurchasePathOpen } from '../sdk/purchase-hold.mjs';
+import { createApprovalWithdrawal } from '../sdk/approval-withdrawal.mjs';
 import { paymentStatusText, purchaseEndedText, purchaseRefusalText, walletReleaseText } from '../sdk/purchase-refusals.mjs';
 import { hasRunOut } from '../sdk/unsent-agreement.mjs';
 import { createStartIntents } from './start-intent.mjs';
@@ -381,6 +382,12 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
   }));
   router.post('/portal/api/purchase/:id/challenge', json, api(async (req) =>
     purchases.issueApprovalChallenge({ operationId: req.params.id, token: req.body?.token, address: address(req.body?.address) })));
+  // Only takes an approval back, so it also answers while the purchase path is held.
+  const withdrawApproval = createApprovalWithdrawal({ db, now });
+  router.post('/portal/api/purchase/:id/withdraw-approval', json, api(async (req) => {
+    const operation = purchases.portalOperation(req.params.id, req.body?.token);
+    return { withdrawn: withdrawApproval(operation.id, operation.accountId) };
+  }));
   // With signed admission, the capability and its payment grant commit together while the purchase path is open; a lane
   // that already signed gets neither and answers signed_relay_recovery_unavailable.
   const paymentRelay = (operationId) => {

@@ -4,6 +4,7 @@
 // the client's chain readbacks of an Agreement, a commitment and payment evidence. Nothing reaches a network, and production
 // holds stay as shipped: the test facade enters the gate behind them.
 // The hooks below must be in place before any module they change loads, so this file imports the rest with `await import`.
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { registerHooks } from 'node:module';
 import { join } from 'node:path';
 
@@ -11,7 +12,7 @@ const state = 'globalThis.testSellerComposition';
 const SWITCH_ON = new URL('../../src/sdk/switch-on.mjs', import.meta.url).href;
 // The client's name for a wallet handoff of the Agreement anchor create embedded in its session.
 const EMBEDDED_CREATE = 'embedded-storage-anchor-create';
-const PRIVATE_PARTS = 'createBuyerSessions, sessionBuilder, buyerResolver, createSellerActionGate, createProtocolSlot, createPassiveReaders, effectBoundary, sellerSessionParts';
+const PRIVATE_PARTS = 'createBuyerSessions, sessionBuilder, buyerResolver, createSellerActionGate, createProtocolSlot, createPassiveReaders, sellerSessionInputs, effectBoundary, sellerSessionParts';
 const CONNECTOR = `export const createSellerHttpsConnector = () => ({ send: (request) => ${state}.send(request) });`;
 // [the client module that imports, the module it imports, what it gets in place of that module's own export].
 const SEAMS = [
@@ -50,7 +51,9 @@ const { openDurableWalletJournal } = await import('@kynesyslabs/dacs-client/wall
 // The same module the installed factories check their native capabilities against, and the lane keys beside it.
 const native = await import(new URL('./devnet-native-transport.mjs', import.meta.resolve('@kynesyslabs/dacs-client/node-wallet')));
 const { walletLane, walletLaneKey } = await import(new URL('./wallet-lane.mjs', import.meta.resolve('@kynesyslabs/dacs-client/node-wallet')));
-const { createBuyerSessions, sessionBuilder, buyerResolver, createSellerActionGate, createProtocolSlot, createPassiveReaders, effectBoundary, sellerSessionParts } = await import(SWITCH_ON);
+const { createBuyerSessions, sessionBuilder, buyerResolver, createSellerActionGate, createProtocolSlot, createPassiveReaders, sellerSessionInputs, effectBoundary, sellerSessionParts } = await import(SWITCH_ON);
+const { endpointProofFor } = await import('../../src/sdk/seller-transport-inputs.mjs');
+const { withWithdrawalGuard } = await import('../../src/sdk/approval-withdrawal.mjs');
 const { PURCHASE_SERVICE_ACTIVE } = await import('../../src/sdk/activation-seams.mjs');
 const { createPortalRouter } = await import('../../src/portal/routes.mjs');
 const { createAgreementCreateRouter } = await import('../../src/portal/agreement-create-routes.mjs');
@@ -62,7 +65,7 @@ const { NODE_ORIGIN, TRANSPORT_AUTHORITY, tp1Node } = await import('./switch-on-
 const { createEphemeralWallet } = await import('../fixtures/wallet.mjs');
 const { fixtureListing } = await import('../fixtures/listings.mjs');
 
-export { client, effectBoundary, sellerSessionParts };
+export { client, effectBoundary, sellerSessionInputs, sellerSessionParts };
 export const MINUTE = 60_000;
 // Ahead of any wall clock that runs these tests, so a check against the later of the two clocks reads this one.
 export const START = Date.UTC(2096, 0, 1);
@@ -98,18 +101,18 @@ export function gateway() {
 
 /**
  * Starts the world on test `t`, which closes it. Live inputs a test may set: `clock`, `stop`, `local` (the node connection
- * the sessions then read), `sale` (answers the Listing verifier in place of the seller's current Listing), `policy` (the
- * seller session policy), `resolve` (changes what the delegated resolver returns), `answer` (the seller's command answer),
+ * the sessions then read), `sale` (answers the Listing verifier in place of the seller's current Listing), `policy` (an expiry
+ * in place of the session's own policy), `atFees` (runs before each network fee answer), `resolve` (changes what the delegated resolver returns), `answer` (the seller's command answer),
  * `atEntry` (runs inside the action, before the service) and `connecting` (runs before a seller request's own last checks).
  * What it observed: `trace` (gate reads, verifications, policy checks and service entries in order), `queries` (each Listing
  * verification with its wallet and result), `entries` (each service call with its arguments, scope and outcome), `lookups`
- * (each delegated resolution), `sends` (each seller request), `factory` (each protocol factory call and its protocol) and
+ * (each delegated resolution), `policies` (each policy call, by the gate or the client), `sends` (each seller request), `factory` (each protocol factory call and its protocol) and
  * `forbidden` (calls of a member no test may reach). With `automaticRecheck` the page's `auto/recheck` route is mounted over
  * the composition's own reader, as it is once the purchase path is open; `reserved` then lists each recovery reservation.
  */
 export async function sellerComposition(t, { automaticRecheck = false } = {}) {
-  const world = { clock: START, stop: false, local: null, sale: null, policy: null, resolve: null, answer: null, atEntry: null, connecting: null, nonce: 0, silent: false,
-    trace: [], queries: [], entries: [], lookups: [], sends: [], factory: { calls: [], protocols: [], fault: null }, forbidden: [], transfers: new Map() };
+  const world = { clock: START, stop: false, local: null, sale: null, policy: null, resolve: null, answer: null, atEntry: null, atFees: null, connecting: null, nonce: 0, silent: false,
+    trace: [], queries: [], entries: [], lookups: [], policies: [], sends: [], factory: { calls: [], protocols: [], fault: null }, forbidden: [], transfers: new Map() };
   globalThis.testSellerComposition = world;
   const now = () => world.clock, stopped = () => world.stop;
   const closers = [];
@@ -118,7 +121,7 @@ export async function sellerComposition(t, { automaticRecheck = false } = {}) {
 
   const facade = {};
   const h = await startHarness({ env: automaticRecheck ? { DACS_PORTAL_AUTO_ADVANCE: 'on' } : {}, appOptions: { routerFactories: { agreementCreate: createAgreementCreateRouter,
-    portal: (inputs) => createPortalRouter({ ...inputs, now, purchases: facade }) } } });
+    portal: (inputs) => createPortalRouter(world.portalInputs = { ...inputs, now, purchases: facade }) } } });
   t.after(async () => {
     const errors = [];
     for (const close of [...closers.reverse(), () => h.close()]) {
@@ -147,14 +150,12 @@ export async function sellerComposition(t, { automaticRecheck = false } = {}) {
   const signer = { claim: seller.claim, sign: (bytes) => seller.signBytes(bytes) };
 
   const tracedOps = { ...ops, get(...args) { tell('read'); return ops.get(...args); }, getByHandoff(...args) { tell('read'); return ops.getByHandoff(...args); } };
-  const policyOf = (operation) => Object.freeze({ expiresAt: world.policy?.(operation) ?? Date.parse(operation.terms.approvalExpiresAt) });
   const buyerFor = buyerResolver({ ops: tracedOps, accounts, now });
   const build = sessionBuilder(buildSession);
   // The sessions of the shipped composition, with no session source to dispose of: this world's journals close with it.
   const sessions = createBuyerSessions({ live: ({ accountId, wallet, link }) => accounts.walletOwner(wallet) === accountId && accounts.walletLinkGeneration(wallet) === link,
     linkOf: accounts.walletLinkGeneration, shuttingDown: () => false, dispose: async () => {}, build });
-  const gate = createSellerActionGate({ ops: tracedOps, accounts, now, buyerFor, open: sessions.open, lookup: sessions.lookup,
-    sessionPolicyFor: (operation) => { tell('policy'); return policyOf(operation); } });
+  const gate = createSellerActionGate({ ops: tracedOps, accounts, now, buyerFor, open: sessions.open, lookup: sessions.lookup });
   const buildProtocolForBuyer = createProtocolSlot({ sessionOf: gate.sessionOf, createProtocolPurchases(...args) {
     world.factory.calls.push(args);
     if (world.factory.fault) throw world.factory.fault;
@@ -175,11 +176,17 @@ export async function sellerComposition(t, { automaticRecheck = false } = {}) {
     return journals.get(wallet);
   }
 
-  // Asks the gate without leaving a mark in the trace.
-  function observe(read) {
+  // Runs `read` without leaving a mark in the trace; `observe` answers null for a refusal.
+  function quietly(read) {
+    const { silent } = world;
     world.silent = true;
-    try { return read(); } catch { return null; } finally { world.silent = false; }
+    try { return read(); } finally { world.silent = silent; }
   }
+  function observe(read) {
+    try { return quietly(read); } catch { return null; }
+  }
+  // Set while a session's service runs, which tells the client's own policy call from the gate's.
+  const serving = new AsyncLocalStorage();
 
   async function verify(wallet, query) {
     const asked = { wallet, query, result: null };
@@ -190,27 +197,14 @@ export async function sellerComposition(t, { automaticRecheck = false } = {}) {
     return asked.result;
   }
 
-  // The buyer's approval as the purchase, approval and delegation rows hold it now.
-  const approvalFor = (binding) => ({
-    readBeginState: () => ({ current: true }),
-    read(id) {
-      const row = db.prepare('SELECT o.*, a.approved_at FROM operations o LEFT JOIN approvals a ON a.operation_id = o.id WHERE o.id = ?').get(id);
-      const terms = JSON.parse(row.terms), { payload, signature } = JSON.parse(row.state).protocol.sessionDelegation;
-      const approvedAt = row.approved_at ? Date.parse(row.approved_at) : null;
-      return { current: true, purchaseId: id, buyer: payload.buyer, binding, signedDelegation: { payload, signature }, rev: digest({ payload, signature }),
-        originalDeadline: Date.parse(terms.approvalExpiresAt), currentDeadline: Date.parse(row.expires_at), approvedAt, approvedAmountOs: approvedAt === null ? null : terms.price.amountOs,
-        terminal: false, withdrawn: false };
-    },
-  });
-
   // Resolves the seller's endpoint for one purchase: its saved Listing inside a recovery, else the Listing this action verified.
-  const resolverFor = ({ accountId, binding, approval }) => (operation) => {
+  const resolverFor = ({ accountId, binding, approvalReaderFor }) => (operation) => {
     const current = ops.get(accountId, operation.id);
     const recovering = gate.isBuyerRecovery({ operation: current, binding });
     const captured = recovering ? null : observe(() => gate.readVerifiedSeller({ operation: current, binding }));
     world.lookups.push({ operationId: operation.id, recovering, captured });
     const endpoint = (recovering ? current.state.protocol : captured)?.listing.seller.publicEndpoint;
-    const found = endpoint && { endpoint, approval };
+    const found = endpoint && { endpoint, approval: approvalReaderFor(operation) };
     return world.resolve ? world.resolve(found) : found;
   };
 
@@ -234,11 +228,19 @@ export async function sellerComposition(t, { automaticRecheck = false } = {}) {
       artifactKind: 'SettlementEvidence', phase: 'pay-dem', railId: 'demos-native:DEM', phaseIndex: 2, authority } });
     closers.push(() => settlement.close());
     const boundary = effectBoundary({ binding, currentLocal, stopped, feeCeilingOs: client.PAID_WRITE_FEE_CEILING_OS });
-    const transportOptions = { authority, binding, sessionPolicyFor: policyOf, endpointProofFor: forbid('endpointProofFor'),
-      effectBoundary: { signerFor: () => { world.forbidden.push('signerFor'); return boundary.signerFor(); } }, delegatedCommandsFor: resolverFor({ accountId, binding, approval: approvalFor(binding) }) };
+    const { sessionPolicyFor: sessionPolicy, approvalReaderFor } = sellerSessionInputs({ db, accountId, wallet, admission, now, readVerifiedSeller: gate.readVerifiedSeller });
+    // The session's one policy, for the gate and the client; its reads leave no mark in the trace.
+    const sessionPolicyFor = (operation) => {
+      const by = serving.getStore() ? 'client' : 'gate';
+      world.policies.push(by);
+      if (by === 'gate') tell('policy');
+      return world.policy ? Object.freeze({ expiresAt: world.policy(operation) }) : quietly(() => sessionPolicy(operation));
+    };
+    const transportOptions = { authority, binding, sessionPolicyFor, endpointProofFor: (operation) => { world.forbidden.push('endpointProofFor'); return endpointProofFor(operation); },
+      effectBoundary: { signerFor: () => { world.forbidden.push('signerFor'); return boundary.signerFor(); } }, delegatedCommandsFor: resolverFor({ accountId, binding, approvalReaderFor }) };
     const reader = agreement.chainReader();
     const chain = { network: RECORD.network, pinnedIdentity: RECORD.chainIdentity, networkIdentity: async () => ({ identity: RECORD.chainIdentity, mode: 'public-chain-read' }),
-      getAddressBalance: async () => 10n ** 20n, getTransactionFees: async () => 1n, getAddressNonce: async () => world.nonce, observePurchaseTransfer: reader.observePurchaseTransfer,
+      getAddressBalance: async () => 10n ** 20n, getTransactionFees: async () => { await world.atFees?.(); return 1n; }, getAddressNonce: async () => world.nonce, observePurchaseTransfer: reader.observePurchaseTransfer,
       observeTransfer: reader.observeTransfer, getTransaction: reader.getTransaction, findTransferAtNonce: reader.findTransferAtNonce, broadcastTransaction: forbid('broadcastTransaction') };
     const bridge = Object.fromEntries(['anchor', 'resume', 'verifyReceipt'].map((name) => [name, forbid(`bridge ${name}`)]));
     const dacsProtocol = { walletAgreement: { bridgeFor: () => bridge, rpcUrl: RPC, network: RECORD.network, journal, sourceCapability: agreement },
@@ -249,7 +251,7 @@ export async function sellerComposition(t, { automaticRecheck = false } = {}) {
     const buyerAccess = { assertWallet(asked) { if (asked !== wallet) throw new Error('TEST-another-wallet'); } };
     const options = { accountId, wallet, admission, stopped, chain, feeCeilingOs: client.PAID_WRITE_FEE_CEILING_OS, db, store: purchaseStore, ops, coordinates, now, fetchImpl,
       buyerAccess, ...FEE_CAPS, dacsProtocol, listingVerifier, service: FIXED_TEXT };
-    return { options, transportOptions, journal, agreement };
+    return { options, transportOptions, sessionPolicyFor, approvalReaderFor, journal, agreement };
   }
 
   async function buildSession({ accountId, wallet, key }) {
@@ -266,7 +268,7 @@ export async function sellerComposition(t, { automaticRecheck = false } = {}) {
       tell(action);
       await world.atEntry?.(entry);
       try {
-        entry.result = await service[action](args);
+        entry.result = await serving.run(true, () => service[action](args));
         return entry.result;
       } catch (error) {
         entry.error = error;
@@ -296,6 +298,10 @@ export async function sellerComposition(t, { automaticRecheck = false } = {}) {
   };
   const act = dispatch(gate.dispatchBuyerAction);
   for (const action of PURCHASE_SERVICE_ACTIVE) facade[action] = (args) => act(action, args);
+  // As the shipped facade does, an approval and a payment handout refuse a withdrawn purchase first.
+  for (const action of ['approve', 'prepareHandoff']) {
+    facade[action] = async (args) => withWithdrawalGuard({ db, accountId: quietly(() => buyerFor(args)).accountId, operationId: args.operationId, invoke: () => act(action, args) });
+  }
   if (automaticRecheck) {
     world.reserved = [];
     facade.verifyDeal = createPassiveReaders({ ops: tracedOps, accounts, now, open: sessions.open, settled: sessions.settled, tokens: new WeakMap(), off: {}, held: new Map(),
@@ -442,7 +448,7 @@ export async function sellerComposition(t, { automaticRecheck = false } = {}) {
     return { status: response.status, body: await response.json() };
   };
   /** Forgets what was observed so far. */
-  world.forget = () => { for (const seen of [world.trace, world.queries, world.entries, world.lookups, world.sends, world.forbidden]) seen.length = 0; };
+  world.forget = () => { for (const seen of [world.trace, world.queries, world.entries, world.lookups, world.policies, world.sends, world.forbidden]) seen.length = 0; };
   /** The effects and the seller requests since the last `forget()`: service calls, seller request paths and forbidden members. */
   world.effects = () => ({ entered: world.entries.map(({ action }) => action), sent: world.sends.map(({ path }) => path), forbidden: [...world.forbidden] });
 
