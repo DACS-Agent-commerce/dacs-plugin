@@ -29,8 +29,11 @@ export const DEFAULT_KNOWN_FILE = path.join(SCRIPT_DIR, 'import-check-known-find
 const PLUGINS = ['http-mcp', 'stdio-mcp'];
 const RULE_ID = /^[a-z][a-z0-9-]{0,63}$/;
 const FAILURE_RULE = 'configuration-or-check-failure';
-const VIOLATION_KEYS = 'cause,export,file,plugin,removal,rule';
-const UNVERIFIABLE_KEYS = 'count,file,kind,plugin';
+const VIOLATION_KEYS_PLAIN = 'cause,file,plugin,removal,rule';
+const VIOLATION_KEYS_DETAIL = 'cause,detail,file,plugin,removal,rule';
+const UNVERIFIABLE_KEYS_PLAIN = 'count,file,kind,plugin';
+const UNVERIFIABLE_KEYS_DETAIL = 'count,detail,file,kind,plugin';
+const PRIMITIVE_DETAIL = /^[a-z][a-z0-9-]{0,63}:.+$/;
 const MAX_KNOWN_BYTES = 1024 * 1024;
 const EXIT = { pass: 0, fail: 1, unverifiable: 2 };
 const VALUE_FLAGS = new Set(['--run-root', '--known', '--checks']);
@@ -54,18 +57,15 @@ function readBoundedJson(file, maxBytes) {
   }
 }
 
-/** Deterministic export/symbol identifier for one checker violation, with no line number. */
-export function violationExportOf(violation) {
-  if (violation.rule === 'local-protocol-primitive') {
-    const colon = violation.detail.indexOf(':');
-    return colon >= 0 ? violation.detail.slice(colon + 1) : violation.detail;
-  }
-  if (violation.rule === 'missing-handler-registration') return violation.detail.split(':')[0];
-  return violation.detail === '' ? '(module)' : violation.detail;
+/** Deterministic detail identifier for one checker violation, keeping the checker's full detail (including primitive name). */
+export function violationDetailOf(violation) {
+  return violation.detail;
 }
 
-const violationKey = (plugin, rule, file, symbol) => JSON.stringify([plugin, rule, file, symbol]);
-const unverifiableKey = (plugin, file, kind) => JSON.stringify([plugin, file, kind]);
+const violationKey = (plugin, rule, file, detail) => JSON.stringify([plugin, rule, file, detail]);
+const unverifiableKey = (plugin, file, kind, detail) => JSON.stringify([plugin, file, kind, detail]);
+const formatViolation = (plugin, rule, file, detail) => `${plugin} ${rule} ${file} ${detail === '' ? '(module)' : detail}`;
+const formatUnverifiable = (plugin, file, kind, detail) => (detail === '' ? `${plugin} ${file} ${kind}` : `${plugin} ${file} ${kind} ${detail}`);
 
 /** Validates and parses the checked-in known-findings JSON file. Throws on any schema error, line number or duplicate. */
 export function readKnownFindings(file = DEFAULT_KNOWN_FILE) {
@@ -75,20 +75,28 @@ export function readKnownFindings(file = DEFAULT_KNOWN_FILE) {
   }
   const seenViolations = new Set();
   for (const entry of data.violations) {
-    const valid = hasKeys(entry, VIOLATION_KEYS) && PLUGINS.includes(entry.plugin) && RULE_ID.test(entry.rule)
-      && isRunPath(entry.file) && singleLine(entry.export) && singleLine(entry.cause) && singleLine(entry.removal);
+    const hasDetail = isPlainObject(entry) && Object.hasOwn(entry, 'detail');
+    const detailOk = hasDetail
+      ? hasKeys(entry, VIOLATION_KEYS_DETAIL) && singleLine(entry.detail) && (entry.rule !== 'local-protocol-primitive' || PRIMITIVE_DETAIL.test(entry.detail))
+      : hasKeys(entry, VIOLATION_KEYS_PLAIN) && entry.rule !== 'local-protocol-primitive';
+    const valid = detailOk && PLUGINS.includes(entry.plugin) && RULE_ID.test(entry.rule)
+      && isRunPath(entry.file) && singleLine(entry.cause) && singleLine(entry.removal);
     if (!valid) throw new Error('known violation entry is malformed');
-    const id = violationKey(entry.plugin, entry.rule, entry.file, entry.export);
+    const id = violationKey(entry.plugin, entry.rule, entry.file, hasDetail ? entry.detail : '');
     if (seenViolations.has(id)) throw new Error(`duplicate known violation: ${id}`);
     seenViolations.add(id);
   }
   const seenUnverifiable = new Set();
   for (const entry of data.unverifiable) {
-    const valid = hasKeys(entry, UNVERIFIABLE_KEYS) && PLUGINS.includes(entry.plugin)
+    const hasDetail = isPlainObject(entry) && Object.hasOwn(entry, 'detail');
+    const detailOk = hasDetail
+      ? hasKeys(entry, UNVERIFIABLE_KEYS_DETAIL) && singleLine(entry.detail)
+      : hasKeys(entry, UNVERIFIABLE_KEYS_PLAIN);
+    const valid = detailOk && PLUGINS.includes(entry.plugin)
       && (entry.file === '.' || isRunPath(entry.file)) && RULE_ID.test(entry.kind)
       && Number.isSafeInteger(entry.count) && entry.count >= 1;
     if (!valid) throw new Error('known unverifiable entry is malformed');
-    const id = unverifiableKey(entry.plugin, entry.file, entry.kind);
+    const id = unverifiableKey(entry.plugin, entry.file, entry.kind, hasDetail ? entry.detail : '');
     if (seenUnverifiable.has(id)) throw new Error(`duplicate known unverifiable entry: ${id}`);
     seenUnverifiable.add(id);
   }
@@ -173,12 +181,11 @@ function collectActualFindings(reports) {
   for (const plugin of PLUGINS) {
     const checker = reports[plugin].evidence.report;
     for (const violation of checker.violations) {
-      const symbol = violationExportOf(violation);
-      const id = violationKey(plugin, violation.rule, violation.file, symbol);
+      const id = violationKey(plugin, violation.rule, violation.file, violationDetailOf(violation));
       actualViolations.set(id, (actualViolations.get(id) ?? 0) + 1);
     }
     for (const item of checker.unverifiable) {
-      const id = unverifiableKey(plugin, item.file, item.rule);
+      const id = unverifiableKey(plugin, item.file, item.rule, item.detail);
       actualUnverifiable.set(id, (actualUnverifiable.get(id) ?? 0) + 1);
     }
   }
@@ -188,15 +195,15 @@ function collectActualFindings(reports) {
 function additionsAndIncreases(actualViolations, actualUnverifiable, knownViolations, knownUnverifiable) {
   const problems = [];
   for (const [id, count] of actualViolations) {
-    const [plugin, rule, file, symbol] = JSON.parse(id);
-    if (!knownViolations.has(id)) problems.push(`new violation: ${plugin} ${rule} ${file} ${symbol}`);
-    else if (count > 1) problems.push(`repeated violation: ${plugin} ${rule} ${file} ${symbol} (${count})`);
+    const [plugin, rule, file, detail] = JSON.parse(id);
+    if (!knownViolations.has(id)) problems.push(`new violation: ${formatViolation(plugin, rule, file, detail)}`);
+    else if (count > 1) problems.push(`repeated violation: ${formatViolation(plugin, rule, file, detail)} (${count})`);
   }
   for (const [id, count] of actualUnverifiable) {
-    const [plugin, file, kind] = JSON.parse(id);
+    const [plugin, file, kind, detail] = JSON.parse(id);
     const expected = knownUnverifiable.get(id);
-    if (expected === undefined) problems.push(`new unverifiable: ${plugin} ${file} ${kind} (${count})`);
-    else if (count > expected) problems.push(`unverifiable count mismatch: ${plugin} ${file} ${kind} (actual ${count}, known ${expected})`);
+    if (expected === undefined) problems.push(`new unverifiable: ${formatUnverifiable(plugin, file, kind, detail)} (${count})`);
+    else if (count > expected) problems.push(`unverifiable count mismatch: ${formatUnverifiable(plugin, file, kind, detail)} (actual ${count}, known ${expected})`);
   }
   return problems;
 }
@@ -211,29 +218,29 @@ export function compareKnownFindings(reports, known, { exact = false } = {}) {
     return { status: EXIT.unverifiable, knownCount: 0, summary: '', problems: [collected.error], notices: [], updateCommand: '' };
   }
   const { actualViolations, actualUnverifiable } = collected;
-  const knownViolations = new Map(known.violations.map((entry) => [violationKey(entry.plugin, entry.rule, entry.file, entry.export), entry]));
-  const knownUnverifiable = new Map(known.unverifiable.map((entry) => [unverifiableKey(entry.plugin, entry.file, entry.kind), entry.count]));
+  const knownViolations = new Map(known.violations.map((entry) => [violationKey(entry.plugin, entry.rule, entry.file, entry.detail ?? ''), entry]));
+  const knownUnverifiable = new Map(known.unverifiable.map((entry) => [unverifiableKey(entry.plugin, entry.file, entry.kind, entry.detail ?? ''), entry.count]));
   const problems = additionsAndIncreases(actualViolations, actualUnverifiable, knownViolations, knownUnverifiable);
   const stale = [];
 
   for (const [id] of knownViolations) {
     if (!actualViolations.has(id)) {
-      const [plugin, rule, file, symbol] = JSON.parse(id);
-      stale.push(`vanished violation: ${plugin} ${rule} ${file} ${symbol}`);
+      const [plugin, rule, file, detail] = JSON.parse(id);
+      stale.push(`vanished violation: ${formatViolation(plugin, rule, file, detail)}`);
     }
   }
   for (const [id, count] of actualUnverifiable) {
     const expected = knownUnverifiable.get(id);
     if (expected !== undefined && count < expected) {
-      const [plugin, file, kind] = JSON.parse(id);
+      const [plugin, file, kind, detail] = JSON.parse(id);
       const label = exact ? 'unverifiable count mismatch' : 'lower unverifiable count';
-      stale.push(`${label}: ${plugin} ${file} ${kind} (actual ${count}, known ${expected})`);
+      stale.push(`${label}: ${formatUnverifiable(plugin, file, kind, detail)} (actual ${count}, known ${expected})`);
     }
   }
   for (const [id, expected] of knownUnverifiable) {
     if (!actualUnverifiable.has(id)) {
-      const [plugin, file, kind] = JSON.parse(id);
-      stale.push(`vanished unverifiable: ${plugin} ${file} ${kind} (known ${expected})`);
+      const [plugin, file, kind, detail] = JSON.parse(id);
+      stale.push(`vanished unverifiable: ${formatUnverifiable(plugin, file, kind, detail)} (known ${expected})`);
     }
   }
 
@@ -257,16 +264,21 @@ export function updateKnownFindings(reports, known) {
   const collected = collectActualFindings(reports);
   if (collected.error) return { status: EXIT.unverifiable, problems: [collected.error], updated: null };
   const { actualViolations, actualUnverifiable } = collected;
-  const knownViolations = new Map(known.violations.map((entry) => [violationKey(entry.plugin, entry.rule, entry.file, entry.export), entry]));
-  const knownUnverifiable = new Map(known.unverifiable.map((entry) => [unverifiableKey(entry.plugin, entry.file, entry.kind), entry.count]));
+  const knownViolations = new Map(known.violations.map((entry) => [violationKey(entry.plugin, entry.rule, entry.file, entry.detail ?? ''), entry]));
+  const knownUnverifiable = new Map(known.unverifiable.map((entry) => [unverifiableKey(entry.plugin, entry.file, entry.kind, entry.detail ?? ''), entry.count]));
   const problems = additionsAndIncreases(actualViolations, actualUnverifiable, knownViolations, knownUnverifiable);
   if (problems.length > 0) return { status: EXIT.fail, problems, updated: null };
 
-  const violations = known.violations.filter((entry) => actualViolations.has(violationKey(entry.plugin, entry.rule, entry.file, entry.export)));
+  const violations = known.violations.filter((entry) => actualViolations.has(violationKey(entry.plugin, entry.rule, entry.file, entry.detail ?? '')));
   const unverifiable = [];
   for (const entry of known.unverifiable) {
-    const count = actualUnverifiable.get(unverifiableKey(entry.plugin, entry.file, entry.kind));
-    if (count !== undefined) unverifiable.push({ plugin: entry.plugin, file: entry.file, kind: entry.kind, count });
+    const detail = entry.detail ?? '';
+    const count = actualUnverifiable.get(unverifiableKey(entry.plugin, entry.file, entry.kind, detail));
+    if (count !== undefined) {
+      unverifiable.push(detail === ''
+        ? { plugin: entry.plugin, file: entry.file, kind: entry.kind, count }
+        : { plugin: entry.plugin, file: entry.file, kind: entry.kind, detail, count });
+    }
   }
   return { status: EXIT.pass, problems: [], updated: { schemaVersion: 1, violations, unverifiable } };
 }

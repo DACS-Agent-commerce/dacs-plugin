@@ -55,7 +55,7 @@ function makeFinalReport(plugin, { violations = [], unverifiable = [], processOv
 }
 
 const violationItem = (rule, file, detail = '') => ({ rule, file, line: 10, detail, chainKind: 'import', chain: [file], entry: 'tool_a' });
-const unverifiableItem = (rule, file) => ({ rule, file, line: 5, detail: '', chainKind: 'import', chain: [file], entry: 'tool_a' });
+const unverifiableItem = (rule, file, detail = '') => ({ rule, file, line: 5, detail, chainKind: 'import', chain: [file], entry: 'tool_a' });
 
 const KNOWN_PRODUCT_VIOLATION = {
   schemaVersion: 1,
@@ -63,7 +63,6 @@ const KNOWN_PRODUCT_VIOLATION = {
     plugin: 'http-mcp',
     rule: 'local-dacs-module',
     file: 'src/dacs/local.mjs',
-    export: '(module)',
     cause: 'local-dacs-module: fixture module under forbidden directory',
     removal: 'Remove the local module and import from the published SDK package',
   }],
@@ -88,6 +87,16 @@ test('committed import-check-known-findings.json is valid, holds all 16 violatio
   assert.equal(known.unverifiable.filter((u) => u.plugin === 'stdio-mcp').reduce((s, u) => s + u.count, 0), 126);
   assert.equal(knownFindingsCount(known), 225);
   assert.equal(isReleaseReadyKnownFindings(known), false);
+  for (const v of known.violations.filter((entry) => entry.rule === 'local-protocol-primitive')) {
+    assert.match(v.detail, /^[a-z][a-z0-9-]+:.+$/, `${v.plugin} ${v.file}: primitive name must be stored in detail`);
+  }
+  for (const u of known.unverifiable.filter((entry) => entry.kind === 'unresolved-import' || entry.kind === 'entry-client-unverifiable')) {
+    assert.equal(typeof u.detail, 'string', `${u.plugin} ${u.file} ${u.kind}: detail must be stored`);
+    assert.ok(u.detail.length > 0);
+  }
+  for (const u of known.unverifiable.filter((entry) => entry.kind.startsWith('computed-'))) {
+    assert.equal(Object.hasOwn(u, 'detail'), false, `${u.plugin} ${u.file} ${u.kind}: empty detail keeps count only`);
+  }
   const raw = readFileSync(DEFAULT_KNOWN_FILE, 'utf8');
   assert.doesNotMatch(raw, /"line"\s*:/, 'no line numbers in the checked-in list');
 });
@@ -143,7 +152,6 @@ test('vanished violation, vanished unverifiable and lower count exit 0 with noti
         plugin: 'stdio-mcp',
         rule: 'local-dacs-module',
         file: 'src/dacs/keep.ts',
-        export: '(module)',
         cause: 'kept violation cause',
         removal: 'kept violation removal',
       },
@@ -231,7 +239,6 @@ test('--update removes vanished entries and lowers counts while preserving remai
     plugin: 'stdio-mcp',
     rule: 'local-dacs-module',
     file: 'src/dacs/keep.ts',
-    export: '(module)',
     cause: 'exact cause bytes — kept verbatim',
     removal: 'exact removal bytes — kept verbatim',
   };
@@ -240,23 +247,31 @@ test('--update removes vanished entries and lowers counts while preserving remai
     violations: [...KNOWN_PRODUCT_VIOLATION.violations, keptViolation],
     unverifiable: [
       { plugin: 'http-mcp', file: 'src/app.mjs', kind: 'computed-member-read', count: 4 },
+      { plugin: 'stdio-mcp', file: 'buyer/src/wallet-seam.mjs', kind: 'unresolved-import', detail: '../dist/amount.js', count: 1 },
+      { plugin: 'stdio-mcp', file: 'buyer/src/wallet-seam.mjs', kind: 'unresolved-import', detail: '../dist/spend.js', count: 1 },
       { plugin: 'stdio-mcp', file: 'src/gone.ts', kind: 'computed-export', count: 2 },
     ],
   };
 
-  // Removal + lower count: updates in place, keeps remaining bytes and format
+  // Removal + lower count: updates in place, keeps remaining bytes and format (including detail on kept entries)
   const shrink = stageCliRun({
     httpReport: makeFinalReport('http-mcp', { unverifiable: [unverifiableItem('computed-member-read', 'src/app.mjs'), unverifiableItem('computed-member-read', 'src/app.mjs')] }),
-    stdioReport: makeFinalReport('stdio-mcp', { violations: [violationItem('local-dacs-module', 'src/dacs/keep.ts')] }),
+    stdioReport: makeFinalReport('stdio-mcp', {
+      violations: [violationItem('local-dacs-module', 'src/dacs/keep.ts')],
+      unverifiable: [unverifiableItem('unresolved-import', 'buyer/src/wallet-seam.mjs', '../dist/amount.js')],
+    }),
     known: initial,
   });
   const ok = spawnSync(process.execPath, [CLI, '--run-root', shrink.dir, '--known', shrink.knownPath, '--update'], { encoding: 'utf8' });
   assert.equal(ok.status, 0, ok.stderr);
-  assert.equal(ok.stdout.trim(), 'known findings: 3, not release-ready');
+  assert.equal(ok.stdout.trim(), 'known findings: 4, not release-ready');
   const expectedText = `${JSON.stringify({
     schemaVersion: 1,
     violations: [keptViolation],
-    unverifiable: [{ plugin: 'http-mcp', file: 'src/app.mjs', kind: 'computed-member-read', count: 2 }],
+    unverifiable: [
+      { plugin: 'http-mcp', file: 'src/app.mjs', kind: 'computed-member-read', count: 2 },
+      { plugin: 'stdio-mcp', file: 'buyer/src/wallet-seam.mjs', kind: 'unresolved-import', detail: '../dist/amount.js', count: 1 },
+    ],
   }, null, 2)}\n`;
   assert.equal(readFileSync(shrink.knownPath, 'utf8'), expectedText);
 
@@ -363,6 +378,101 @@ test('workflow with only unverifiable known findings ends green without continue
   assert.equal(direct.stderr, 'http-mcp: final report has no checker evidence (unverifiable/run-manifest-mismatch)\n');
 });
 
+test('replacing one unresolved import, entry-client-unverifiable tool or protocol primitive with another under the same key and count is red', () => {
+  // Single unresolved import replaced by another in the same file with the same count (1 -> 1)
+  const oneUnresolved = {
+    schemaVersion: 1,
+    violations: [],
+    unverifiable: [{ plugin: 'stdio-mcp', file: 'buyer/src/wallet-seam.mjs', kind: 'unresolved-import', detail: '../dist/spend.js', count: 1 }],
+  };
+  const replacedOne = {
+    'http-mcp': makeFinalReport('http-mcp'),
+    'stdio-mcp': makeFinalReport('stdio-mcp', { unverifiable: [unverifiableItem('unresolved-import', 'buyer/src/wallet-seam.mjs', '../dist/other.js')] }),
+  };
+  for (const exact of [false, true]) {
+    const verdict = compareKnownFindings(replacedOne, oneUnresolved, { exact });
+    assert.equal(verdict.status, 1, `single replaced unresolved-import must be red (exact=${exact})`);
+    assert.deepEqual(verdict.problems.slice(0, 1), ['new unverifiable: stdio-mcp buyer/src/wallet-seam.mjs unresolved-import ../dist/other.js (1)']);
+  }
+
+  // Three unresolved imports in the same file: one replaced by another keeping count 3
+  const threeUnresolved = {
+    schemaVersion: 1,
+    violations: [],
+    unverifiable: [
+      { plugin: 'stdio-mcp', file: 'buyer/src/wallet-seam.mjs', kind: 'unresolved-import', detail: '../dist/amount.js', count: 1 },
+      { plugin: 'stdio-mcp', file: 'buyer/src/wallet-seam.mjs', kind: 'unresolved-import', detail: '../dist/config.js', count: 1 },
+      { plugin: 'stdio-mcp', file: 'buyer/src/wallet-seam.mjs', kind: 'unresolved-import', detail: '../dist/spend.js', count: 1 },
+    ],
+  };
+  const replacedOfThree = {
+    'http-mcp': makeFinalReport('http-mcp'),
+    'stdio-mcp': makeFinalReport('stdio-mcp', {
+      unverifiable: [
+        unverifiableItem('unresolved-import', 'buyer/src/wallet-seam.mjs', '../dist/amount.js'),
+        unverifiableItem('unresolved-import', 'buyer/src/wallet-seam.mjs', '../dist/config.js'),
+        unverifiableItem('unresolved-import', 'buyer/src/wallet-seam.mjs', '../dist/other.js'),
+      ],
+    }),
+  };
+  for (const exact of [false, true]) {
+    const verdict = compareKnownFindings(replacedOfThree, threeUnresolved, { exact });
+    assert.equal(verdict.status, 1, `replaced 1 of 3 unresolved-import must be red (exact=${exact})`);
+    assert.ok(verdict.problems.includes('new unverifiable: stdio-mcp buyer/src/wallet-seam.mjs unresolved-import ../dist/other.js (1)'));
+  }
+
+  // Removing one of the three without replacing it gives a notice by default and fails under --exact
+  const removedOfThree = {
+    'http-mcp': makeFinalReport('http-mcp'),
+    'stdio-mcp': makeFinalReport('stdio-mcp', {
+      unverifiable: [
+        unverifiableItem('unresolved-import', 'buyer/src/wallet-seam.mjs', '../dist/amount.js'),
+        unverifiableItem('unresolved-import', 'buyer/src/wallet-seam.mjs', '../dist/config.js'),
+      ],
+    }),
+  };
+  const removedDefault = compareKnownFindings(removedOfThree, threeUnresolved);
+  assert.equal(removedDefault.status, 0);
+  assert.equal(removedDefault.knownCount, 2);
+  assert.deepEqual(removedDefault.notices, ['notice: vanished unverifiable: stdio-mcp buyer/src/wallet-seam.mjs unresolved-import ../dist/spend.js (known 1)']);
+  const removedExact = compareKnownFindings(removedOfThree, threeUnresolved, { exact: true });
+  assert.equal(removedExact.status, 1);
+  assert.deepEqual(removedExact.problems, ['vanished unverifiable: stdio-mcp buyer/src/wallet-seam.mjs unresolved-import ../dist/spend.js (known 1)']);
+
+  // entry-client-unverifiable: another tool taking the place of the listed tool is red
+  const knownEntry = {
+    schemaVersion: 1,
+    violations: [],
+    unverifiable: [{ plugin: 'http-mcp', file: '.', kind: 'entry-client-unverifiable', detail: 'search_agents:src/mcp/tools.mjs', count: 1 }],
+  };
+  const swappedEntry = {
+    'http-mcp': makeFinalReport('http-mcp', { unverifiable: [unverifiableItem('entry-client-unverifiable', '.', 'get_listing:src/mcp/tools.mjs')] }),
+    'stdio-mcp': makeFinalReport('stdio-mcp'),
+  };
+  assert.equal(compareKnownFindings(swappedEntry, knownEntry).status, 1);
+  assert.deepEqual(compareKnownFindings(swappedEntry, knownEntry).problems, ['new unverifiable: http-mcp . entry-client-unverifiable get_listing:src/mcp/tools.mjs (1)']);
+
+  // local-protocol-primitive: same file and symbol under a different primitive name is red
+  const knownPrim = {
+    schemaVersion: 1,
+    violations: [{
+      plugin: 'http-mcp',
+      rule: 'local-protocol-primitive',
+      file: 'public/portal-intent/intent.mjs',
+      detail: 'agreement-hash:agreementHash',
+      cause: 'agreement-hash cause',
+      removal: 'agreement-hash removal',
+    }],
+    unverifiable: [],
+  };
+  const swappedPrim = {
+    'http-mcp': makeFinalReport('http-mcp', { violations: [violationItem('local-protocol-primitive', 'public/portal-intent/intent.mjs', 'canonical-json:agreementHash')] }),
+    'stdio-mcp': makeFinalReport('stdio-mcp'),
+  };
+  assert.equal(compareKnownFindings(swappedPrim, knownPrim).status, 1);
+  assert.deepEqual(compareKnownFindings(swappedPrim, knownPrim).problems, ['new violation: http-mcp local-protocol-primitive public/portal-intent/intent.mjs canonical-json:agreementHash']);
+});
+
 test('release is refused until both violations and unverifiable lists are empty', () => {
   const violationOnly = { schemaVersion: 1, violations: KNOWN_PRODUCT_VIOLATION.violations, unverifiable: [] };
   const unverifiableOnly = { schemaVersion: 1, violations: [], unverifiable: [{ plugin: 'http-mcp', file: 'src/app.mjs', kind: 'computed-member-read', count: 1 }] };
@@ -422,6 +532,9 @@ test('a failed or missing report, a killed checker, conflicting flags or a damag
     '{not json',
     JSON.stringify({ schemaVersion: 1, violations: [{ ...KNOWN_PRODUCT_VIOLATION.violations[0], line: 5 }], unverifiable: [] }),
     JSON.stringify({ schemaVersion: 1, violations: [KNOWN_PRODUCT_VIOLATION.violations[0], KNOWN_PRODUCT_VIOLATION.violations[0]], unverifiable: [] }),
+    JSON.stringify({ schemaVersion: 1, violations: [{ plugin: 'http-mcp', rule: 'local-protocol-primitive', file: 'src/app.mjs', detail: 'agreementHash', cause: 'c', removal: 'r' }], unverifiable: [] }),
+    JSON.stringify({ schemaVersion: 1, violations: [{ plugin: 'http-mcp', rule: 'local-protocol-primitive', file: 'src/app.mjs', cause: 'c', removal: 'r' }], unverifiable: [] }),
+    JSON.stringify({ schemaVersion: 1, violations: [], unverifiable: [{ plugin: 'http-mcp', file: 'src/app.mjs', kind: 'computed-member-read', detail: '', count: 1 }] }),
     JSON.stringify({ schemaVersion: 1, violations: [], unverifiable: [{ plugin: 'http-mcp', file: 'src/app.mjs', kind: 'computed-member-read', count: 0 }] }),
   ]) {
     writeFileSync(knownPath, damaged);

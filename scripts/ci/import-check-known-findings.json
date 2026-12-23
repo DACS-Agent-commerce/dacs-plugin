@@ -5,7 +5,7 @@
       "plugin": "http-mcp",
       "rule": "local-protocol-primitive",
       "file": "public/portal-intent/intent.mjs",
-      "export": "agreementHash",
+      "detail": "agreement-hash:agreementHash",
       "cause": "agreement-hash: browser page module computes the Agreement hash client-side without loading the Node SDK package",
       "removal": "Separate browser-only verification code from server-imported modules or consume a browser-bundled SDK helper"
     },
@@ -13,7 +13,7 @@
       "plugin": "http-mcp",
       "rule": "local-protocol-primitive",
       "file": "public/portal-intent/intent.mjs",
-      "export": "canonicalJson",
+      "detail": "canonical-json:canonicalJson",
       "cause": "canonical-json: browser page module carries a local canonical JSON serializer because browsers cannot load the Node SDK package",
       "removal": "Separate server-imported intent helpers from the browser module or consume a browser-bundled SDK canonicalizer"
     },
@@ -21,7 +21,7 @@
       "plugin": "http-mcp",
       "rule": "local-protocol-primitive",
       "file": "public/portal/purchased-report.mjs",
-      "export": "canon",
+      "detail": "canonical-json:canon",
       "cause": "canonical-json: inner recursive helper inside reportCanonicalJson in browser page module",
       "removal": "Resolved together with reportCanonicalJson by separating server-imported helpers from the browser page module"
     },
@@ -29,7 +29,7 @@
       "plugin": "http-mcp",
       "rule": "local-protocol-primitive",
       "file": "public/portal/purchased-report.mjs",
-      "export": "reportCanonicalJson",
+      "detail": "canonical-json:reportCanonicalJson",
       "cause": "canonical-json: browser page module carries a local canonical JSON serializer because browsers cannot import the Node SDK package; imported by server for a display helper",
       "removal": "Move the server display helper out of the browser page module or serve a bundled SDK helper so the server import graph carries no local canonical JSON copy"
     },
@@ -37,7 +37,7 @@
       "plugin": "stdio-mcp",
       "rule": "local-protocol-primitive",
       "file": "buyer/src/engine.mjs",
-      "export": "createBuyer",
+      "detail": "payment-state:createBuyer",
       "cause": "payment-state: local buyer orchestration engine in buyer/src/engine.mjs exports createBuyer",
       "removal": "Delegate buyer purchase orchestration to @kynesyslabs/dacs-client and remove the local state machine"
     },
@@ -45,7 +45,6 @@
       "plugin": "stdio-mcp",
       "rule": "local-dacs-module",
       "file": "src/dacs/agreement.ts",
-      "export": "(module)",
       "cause": "local-dacs-module: legacy local agreement module under forbidden directory src/dacs/ imported by src/server.ts",
       "removal": "Replace src/dacs/agreement.ts usages in src/server.ts with @kynesyslabs/dacs agreement helpers and remove the local module"
     },
@@ -53,7 +52,7 @@
       "plugin": "stdio-mcp",
       "rule": "local-protocol-primitive",
       "file": "src/dacs/agreement.ts",
-      "export": "agreementHash",
+      "detail": "agreement-hash:agreementHash",
       "cause": "agreement-hash: local agreementHash implementation in src/dacs/agreement.ts",
       "removal": "Replace with @kynesyslabs/dacs agreement hash helpers and delete src/dacs/agreement.ts"
     },
@@ -61,7 +60,7 @@
       "plugin": "stdio-mcp",
       "rule": "local-protocol-primitive",
       "file": "src/dacs/agreement.ts",
-      "export": "agreementSigningPayload",
+      "detail": "artifact-crypto:agreementSigningPayload",
       "cause": "artifact-crypto: local agreementSigningPayload implementation in src/dacs/agreement.ts",
       "removal": "Replace with @kynesyslabs/dacs agreement signing payload helpers and delete src/dacs/agreement.ts"
     },
@@ -69,7 +68,7 @@
       "plugin": "stdio-mcp",
       "rule": "local-protocol-primitive",
       "file": "src/dacs/agreement.ts",
-      "export": "attachSignature",
+      "detail": "artifact-crypto:attachSignature",
       "cause": "artifact-crypto: local attachSignature implementation in src/dacs/agreement.ts",
       "removal": "Replace with @kynesyslabs/dacs signature helpers and delete src/dacs/agreement.ts"
     },
@@ -77,7 +76,6 @@
       "plugin": "stdio-mcp",
       "rule": "local-dacs-module",
       "file": "src/dacs/jcs.ts",
-      "export": "(module)",
       "cause": "local-dacs-module: legacy local canonical JSON module under forbidden directory src/dacs/ imported by src/server.ts",
       "removal": "Replace src/dacs/jcs.ts usages in src/server.ts with @kynesyslabs/dacs canonical helpers and remove the local module"
     },
@@ -85,7 +83,7 @@
       "plugin": "stdio-mcp",
       "rule": "local-protocol-primitive",
       "file": "src/dacs/jcs.ts",
-      "export": "canonicalBytes",
+      "detail": "canonical-json:canonicalBytes",
       "cause": "canonical-json: local canonicalBytes implementation in src/dacs/jcs.ts",
       "removal": "Replace with @kynesyslabs/dacs canonical helpers and delete src/dacs/jcs.ts"
     },
@@ -93,7 +91,7 @@
       "plugin": "stdio-mcp",
       "rule": "local-protocol-primitive",
       "file": "src/dacs/jcs.ts",
-      "export": "canonicalize",
+      "detail": "canonical-json:canonicalize",
       "cause": "canonical-json: local canonicalize implementation in src/dacs/jcs.ts",
       "removal": "Replace with @kynesyslabs/dacs canonicalize and delete src/dacs/jcs.ts"
     },
@@ -101,7 +99,6 @@
       "plugin": "stdio-mcp",
       "rule": "local-dacs-module",
       "file": "src/dacs/listing.ts",
-      "export": "(module)",
       "cause": "local-dacs-module: legacy local listing module under forbidden directory src/dacs/ imported by src/server.ts",
       "removal": "Replace src/dacs/listing.ts usages in src/server.ts with @kynesyslabs/dacs listing helpers and remove the local module"
     },
@@ -109,7 +106,6 @@
       "plugin": "stdio-mcp",
       "rule": "local-dacs-module",
       "file": "src/dacs/sig.ts",
-      "export": "(module)",
       "cause": "local-dacs-module: legacy local signature module under forbidden directory src/dacs/ imported by src/server.ts",
       "removal": "Replace src/dacs/sig.ts usages in src/server.ts with @kynesyslabs/dacs signature helpers and remove the local module"
     },
@@ -117,7 +113,6 @@
       "plugin": "stdio-mcp",
       "rule": "local-dacs-module",
       "file": "src/dacs/verify.ts",
-      "export": "(module)",
       "cause": "local-dacs-module: legacy local artifact verification module under forbidden directory src/dacs/ imported by src/server.ts",
       "removal": "Replace src/dacs/verify.ts usages in src/server.ts with @kynesyslabs/dacs verification helpers and remove the local module"
     },
@@ -125,7 +120,7 @@
       "plugin": "stdio-mcp",
       "rule": "local-protocol-primitive",
       "file": "src/dacs/verify.ts",
-      "export": "verifyArtifact",
+      "detail": "artifact-crypto:verifyArtifact",
       "cause": "artifact-crypto: local verifyArtifact implementation in src/dacs/verify.ts",
       "removal": "Replace with @kynesyslabs/dacs verification helpers and delete src/dacs/verify.ts"
     }
@@ -135,6 +130,7 @@
       "plugin": "http-mcp",
       "file": ".",
       "kind": "entry-client-unverifiable",
+      "detail": "start_showcase:src/mcp/showcase-start.mjs",
       "count": 1
     },
     {
@@ -333,7 +329,15 @@
       "plugin": "stdio-mcp",
       "file": ".",
       "kind": "entry-client-unverifiable",
-      "count": 2
+      "detail": "dacs_get_listing:buyer/src/tools-discovery.mjs",
+      "count": 1
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": ".",
+      "kind": "entry-client-unverifiable",
+      "detail": "dacs_search:buyer/src/tools-discovery.mjs",
+      "count": 1
     },
     {
       "plugin": "stdio-mcp",
@@ -375,6 +379,7 @@
       "plugin": "stdio-mcp",
       "file": "buyer/src/engine.mjs",
       "kind": "unresolved-import",
+      "detail": "../dist/amount.js",
       "count": 1
     },
     {
@@ -393,6 +398,7 @@
       "plugin": "stdio-mcp",
       "file": "buyer/src/listing-terms.mjs",
       "kind": "unresolved-import",
+      "detail": "../dist/amount.js",
       "count": 1
     },
     {
@@ -411,13 +417,22 @@
       "plugin": "stdio-mcp",
       "file": "buyer/src/offline-start.mjs",
       "kind": "unresolved-import",
+      "detail": "../dist/storage_tx.js",
       "count": 1
     },
     {
       "plugin": "stdio-mcp",
       "file": "buyer/src/page.mjs",
       "kind": "unresolved-import",
-      "count": 2
+      "detail": "../dist/amount.js",
+      "count": 1
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/page.mjs",
+      "kind": "unresolved-import",
+      "detail": "../dist/approval.js",
+      "count": 1
     },
     {
       "plugin": "stdio-mcp",
@@ -429,13 +444,22 @@
       "plugin": "stdio-mcp",
       "file": "buyer/src/runtime.mjs",
       "kind": "unresolved-import",
+      "detail": "../dist/config.js",
       "count": 1
     },
     {
       "plugin": "stdio-mcp",
       "file": "buyer/src/server.mjs",
       "kind": "unresolved-import",
-      "count": 2
+      "detail": "../dist/config.js",
+      "count": 1
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/server.mjs",
+      "kind": "unresolved-import",
+      "detail": "../dist/mandates.js",
+      "count": 1
     },
     {
       "plugin": "stdio-mcp",
@@ -447,18 +471,42 @@
       "plugin": "stdio-mcp",
       "file": "buyer/src/wallet-seam.mjs",
       "kind": "unresolved-import",
-      "count": 3
+      "detail": "../dist/amount.js",
+      "count": 1
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/wallet-seam.mjs",
+      "kind": "unresolved-import",
+      "detail": "../dist/config.js",
+      "count": 1
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/wallet-seam.mjs",
+      "kind": "unresolved-import",
+      "detail": "../dist/spend.js",
+      "count": 1
     },
     {
       "plugin": "stdio-mcp",
       "file": "buyer/src/wallet.mjs",
       "kind": "unresolved-import",
-      "count": 2
+      "detail": "../dist/amount.js",
+      "count": 1
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/wallet.mjs",
+      "kind": "unresolved-import",
+      "detail": "../dist/storage_tx.js",
+      "count": 1
     },
     {
       "plugin": "stdio-mcp",
       "file": "buyer/src/write-fee.mjs",
       "kind": "unresolved-import",
+      "detail": "../dist/amount.js",
       "count": 1
     },
     {
