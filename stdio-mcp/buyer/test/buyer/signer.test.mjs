@@ -558,7 +558,7 @@ row("the signer signs only inside the adapter's registered lock-owned step: nest
     await w.prepare(owner, purchase);
     assert.throws(() => w.guard.beginStep(left.owner, begin), {code: 'purchase_lane_owner_required'});
     assert.throws(() => w.guard.beginStep(owner, {...begin, operationId: 'other'}), {code: 'approval_binding_invalid'});
-    for (const deadlineAt of [0, NaN, undefined]) assert.throws(() => w.guard.beginStep(owner, {...begin, deadlineAt}), {code: 'unavailable'});
+    for (const deadlineAt of [0, NaN, undefined, Infinity, 'Infinity', String(NOW + 1000), NOW + 1000.5]) assert.throws(() => w.guard.beginStep(owner, {...begin, deadlineAt}), {code: 'unavailable'});
     w.guard.beginStep(owner, begin);
   });
   await refuses(w, 'purchase_lane_owner_required', () => w.request(left.input.walletRequest.message));
@@ -1426,7 +1426,7 @@ row('The guard records the original transfer before granting a permit', async t 
     await refusedCopies(WRONG_SCOPE, [copy => { copy.purchaseId = newPurchaseId(); }, copy => { copy.operationId = 'other'; }]);
     await refusedCopies(BAD_RECORD, [copy => { delete copy.originalRequest; }, copy => { copy.originalRequest = copy.content; },
       copy => { copy.originalRequest.params.push({}); }, copy => { copy.originalRequest.note = 'extra'; }, copy => { copy.originalRequest.method = 'sign'; },
-      copy => { transactionOf(copy).gcr_edits = []; }, copy => { transactionOf(copy).transaction_fee.network_fee = 1; },
+      copy => { transactionOf(copy).gcr_edits = []; }, ...['network_fee', 'rpc_fee', 'additional_fee'].map(fee => copy => { transactionOf(copy).transaction_fee[fee] = 1; }),
       copy => { transactionOf(copy).transaction_fee.rpc_address = OTHER_PAYEE; }, copy => { transactionOf(copy).from_ed25519_address = OTHER_PAYEE; }]);
     await refusedCopies(BAD_MATERIAL, [copy => { delete copy.content; }, copy => { copy.material = {}; }, copy => { copy.material.note = 'extra'; },
       copy => { copy.content.note = 'extra'; }, (copy, details) => { details.note = 'extra'; }, (copy, details) => { details.debit.tipDem = '0'; },

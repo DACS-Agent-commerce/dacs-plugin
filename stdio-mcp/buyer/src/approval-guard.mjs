@@ -308,6 +308,7 @@ export function createApprovalGuard(ports) {
     demand(operationId === approved.operationId, BAD_BINDING);
     // A step whose owner is gone was left behind by a failed callback and cannot sign.
     demand(!current || !journal.isLive(current.owner), 'approval_step_active');
+    demand(isTime(deadlineAt), 'unavailable');
     const left = deadlineAt - clock.now(), endsAt = monotonic() + left;
     const step = {owner, purchaseId, operationId, deadlineAt, endsAt, approval, stillCovers, bindingHash: record.bindingHash, expected: null};
     timeLeft(step);
