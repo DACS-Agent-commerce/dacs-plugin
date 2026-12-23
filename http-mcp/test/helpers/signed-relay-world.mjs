@@ -92,11 +92,12 @@ export function buyerRequests({ wallet, clock, origin: target, publicOrigin, sen
 }
 
 /** Opens the world for a new buyer wallet or the given one, its router without signed options if `signed` is false; `restart()` reopens it all over the same files. `post(path,
- * body, { capability, headers, origin })` calls the router with fresh wallet authentication from `header(address, at)`; `state` holds the stop flag and verdict. */
+ * body, { capability, headers, origin })` calls the router with fresh wallet authentication from `header(address, at)`; `state` holds the stop flag, how often the router
+ * `asked` for it, and the verdict. */
 export async function signedWorld(t, { signed = true, wallet } = {}) {
   // The relay checks RPC authentication against the wall clock, so the test clock starts there and moves only by hand.
   const dir = mkdtempSync(join(tmpdir(), 'signed-relay-')), clock = testClock(Date.now()), node = signedNode(), logger = recordingLogger();
-  const state = { stopped: false, verdict: null, opened: [], headers: [] }, stopped = () => state.stopped;
+  const state = { stopped: false, asked: 0, verdict: null, opened: [], headers: [] }, stopped = () => state.stopped;
   let w;
   const closeAll = async () => { for (const close of state.opened.splice(0).reverse()) await close(); };
   t.after(async () => { await closeAll(); rmSync(dir, { recursive: true, force: true }); });
@@ -129,7 +130,8 @@ export async function signedWorld(t, { signed = true, wallet } = {}) {
       return view;
     }
     const server = http.createServer(express().use(createWalletRpcRouter({ config: { publicOrigin: PUBLIC_ORIGIN }, logger, relayAccess: delivery.relayAccess,
-      nativeProfile: {}, nativeTransportFor, signedAdmission: signed ? admission : null, signedTransport: signed ? nativeTransport : null })));
+      nativeProfile: {}, nativeTransportFor, signedAdmission: signed ? admission : null, signedTransport: signed ? nativeTransport : null,
+      stoppedNow: () => { state.asked += 1; return stopped(); } })));
     await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
     state.opened.push(() => owner.close(), () => delivery.close(), () => journal.close(), () => nativeTransport.close(),
       () => new Promise(resolve => { server.close(resolve); server.closeAllConnections(); }));

@@ -303,6 +303,40 @@ test('a confirmation stopped before the node was asked leaves its grant usable u
   }
 });
 
+const writesStopped = { status: 409, body: { error: 'writes_stopped', message: 'writes are stopped while the stop file is present; readback stays available' } };
+// Meets the stop with `send` in each place: at the door, at the last step before the node with the request already admitted, and at the
+// queue turn behind that request. Returns the answer of the admitted one.
+async function stopsAt(s, send, label) {
+  const admitted = () => s.w.db.prepare('SELECT count(*) AS n FROM signed_relay_auth').get().n;
+  const before = [admitted(), ...effects(s)];
+  s.state.stopped = true;
+  assert.deepEqual([await send(), admitted(), ...effects(s)], [writesStopped, ...before], `${label} at the door`);
+  s.state.stopped = false;
+  const held = holdNext(), first = send(); await held.reached;
+  const asked = s.state.asked, waiting = send();
+  for (let i = 0; i < 100 && s.state.asked === asked; i += 1) await settle();
+  s.state.stopped = true; held.open();
+  const last = await first;
+  assert.deepEqual([await waiting, admitted(), ...effects(s)], [writesStopped, before[0] + 1, before[1] + 1, before[2], before[3]], `${label} at its turn`);
+  s.state.stopped = false;
+  return last;
+}
+
+test('the relay answers writes_stopped only when it admitted nothing, and a stop at the last step before the node answers that the outcome is unknown', async t => {
+  for (const kind of ['create', 'pay']) {
+    const s = await signedWorld(t), f = kind === 'create' ? await createFlow(s) : await payable(s, await sendCreate(s)), sent = s.node.confirms.length;
+    // An admitted binding is no send, so it keeps its answer.
+    assert.equal((await stopsAt(s, () => f.steps.bind(), `${kind} bind`)).status, 200);
+    f.leaseId = await f.steps.lease(f.transfer);
+    assert.deepEqual(await stopsAt(s, () => f.steps.confirm(f.tx), `${kind} confirm`), unknown);
+    const confirmed = await f.steps.confirm(f.tx);
+    assert.equal(confirmed.status, 200);
+    assert.equal((await f.steps.claim(f.leaseId, f.tx.hash)).status, 200);
+    assert.deepEqual(await stopsAt(s, () => f.steps.broadcast(confirmed.body), `${kind} broadcast`), unknown);
+    assert.deepEqual([await f.steps.broadcast(confirmed.body), s.node.confirms.length, s.node.broadcasts.length], [taken, sent + 1, sent]);
+  }
+});
+
 test('signed relay persists only credential hashes and logs no credential or signed body', async t => {
   const s = await signedWorld(t), create = await sendCreate(s), refused = await create.steps.claim(create.leaseId, create.tx.hash);
   const dump = s.w.db.prepare("SELECT name FROM sqlite_master WHERE type='table'").all().map(({ name }) => JSON.stringify(s.w.db.prepare(`SELECT * FROM "${name}"`).all(),
