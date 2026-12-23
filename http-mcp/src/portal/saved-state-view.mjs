@@ -2,6 +2,8 @@
 
 /** The longest saved string an answer repeats; a longer one is cut and marked. */
 export const SAVED_STRING_LIMIT = 4096;
+/** Maximum saved children visited per container, including omitted signing fields. */
+export const SAVED_ENTRIES_LIMIT = 4096;
 const TRUNCATED = '…[truncated]';
 const MAX_DEPTH = 8;
 const DROPPED = new Set(['signature', 'signedTransaction', 'signedBytes', 'privateKey', 'seed', 'mnemonic', 'capability', 'token', 'replay']);
@@ -10,18 +12,30 @@ function bounded(value, depth) {
   if (typeof value === 'string') return value.length > SAVED_STRING_LIMIT ? value.slice(0, SAVED_STRING_LIMIT) + TRUNCATED : value;
   if (value === null || typeof value !== 'object') return value;
   if (depth >= MAX_DEPTH) return undefined;
-  if (Array.isArray(value)) return value.map((item) => bounded(item, depth + 1));
-  const copy = {};
-  for (const [name, member] of Object.entries(value)) {
-    if (!DROPPED.has(name)) copy[name] = bounded(member, depth + 1);
+  if (Array.isArray(value)) {
+    const items = [];
+    for (let i = 0; i < Math.min(value.length, SAVED_ENTRIES_LIMIT); i++) items.push(bounded(value[i], depth + 1));
+    if (value.length > SAVED_ENTRIES_LIMIT) items.push(TRUNCATED);
+    return items;
   }
-  return copy;
+  const keys = Reflect.ownKeys(value), entries = [];
+  for (let i = 0; i < Math.min(keys.length, SAVED_ENTRIES_LIMIT); i++) {
+    const name = keys[i];
+    if (typeof name === 'string' && !DROPPED.has(name) && Object.getOwnPropertyDescriptor(value, name)?.enumerable) {
+      entries.push([name, bounded(value[name], depth + 1)]);
+    }
+  }
+  if (keys.length > SAVED_ENTRIES_LIMIT) entries.push([TRUNCATED, true]);
+  return Object.fromEntries(entries);
 }
+
+/** Bound a complete saved field at depth zero. Mark overlong strings and wide containers. */
+export const savedField = value => bounded(value, 0);
 
 /**
  * Returns a new plain object holding only `members` of `value` (dotted paths name nested members), each bounded:
  * members named as signing or replay material are dropped at any depth, strings over SAVED_STRING_LIMIT are cut,
- * and anything nested deeper than eight levels is left out. A missing member is left out.
+ * wide containers are marked and anything nested deeper than eight levels is left out. A missing member is left out.
  */
 export function savedStateView(value, members) {
   const view = {};
