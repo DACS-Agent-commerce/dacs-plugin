@@ -54,6 +54,8 @@ const allowed = {
     names: ['* holds the replaced text once', 'dacs/*'], preloads: []},
   'test/buyer/live-run-inputs.test.mjs': {replaces: 'nothing: it checks the text of the option that the hand-run script gives its child',
     names: [], preloads: []},
+  'test/live/testnet-purchase.mjs': {replaces: 'nothing itself: a script run by hand that starts the buyer with the activation hook',
+    names: [], preloads: []},
   'test/buyer/listing-coverage.test.mjs': {replaces: 'node:test, to record the titles two files register',
     names: ['./*?titles', 'data:text/javascript,', 'node:test'], preloads: []},
   'test/buyer/fixtures/indexed-row.md': {replaces: 'nothing: a command for a person', names: [], preloads: ['tsx']},
