@@ -159,7 +159,6 @@ async function refusedRecords(t, h, row) {
     r => r.purchaseId = randomUUID(), r => r.startReceipt.purchaseId = randomUUID(), r => r.receipt.purchaseId = randomUUID(),
     r => r.status = 'planning', r => r.updatedAt = -1, r => r.coords.version = '1', r => r.terms.version = 0,
     r => r.startReceipt.actualFeeOs = '01', r => r.feeCeiling = '1.0', r => r.intent.writes.pop(),
-    r => r.intent.writes.length++,
     r => r.intent.writes[2].plan.signedBytes[0] = 256, r => r.intent.writes[3].sizeBytes = 0,
     r => r.intent.writes[2].plan.requiredSigners[1] = r.intent.writes[2].plan.requiredSigners[0],
     r => delete r.intent.writes[2].plan.planHash, r => r.intent.writes[2].planHash = '0',
@@ -169,6 +168,15 @@ async function refusedRecords(t, h, row) {
     }
   ]) await bad(change);
   await bad(r => r.intent.writes.push(r.intent.writes[0]), 'writes.4');
+  // A hole exists only in memory; in the file it would read as a fifth write. The save itself must refuse it.
+  const holed = structuredClone(row);
+  holed.intent.writes.length++;
+  await assert.rejects(h.store.savePurchase(h.id, holed), error => {
+    assert.equal(error.code, 'purchase_record_refused');
+    assert.equal(error.cause.code, 'purchase_journal_unreadable');
+    return true;
+  });
+  assert.deepEqual(fs.readFileSync(h.file), original);
   await bad(r => r.coords.extra = 'unlisted-value', 'coords.extra');
   const bounds = structuredClone(row);
   bounds.request = 'é'.repeat(1024);
