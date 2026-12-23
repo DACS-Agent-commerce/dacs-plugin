@@ -64,7 +64,7 @@ async function purchase(t) {
   registered.calls.length = 0;
   const memory = memoryAnchorJournal(), written = [];
   const journal = { ...memory, put(lane, record) { written.push(structuredClone(record)); return memory.put(lane, record); } };
-  const p = { s, address, requests: [], journal, at: () => undefined };
+  const p = { s, address, requests: [], journal, at: () => undefined, fee: null, onApprove: null };
   t.mock.method(globalThis, 'fetch', async (url, init) => {
     if (url === '/portal/api/stop-state') return Response.json({ stopped: false });
     if (String(url) === location.origin + '/portal/api/tp1/authority') return Response.json(authority());
@@ -75,6 +75,7 @@ async function purchase(t) {
       // The browser SDK asks for the height to sign and the block where the fee unit changed.
       const { message } = body.params[0];
       if (message === 'getLastBlockNumber') return Response.json({ result: 200, response: 41, require_reply: false, extra: null });
+      if (message === 'getNetworkParameters' && p.fee) return Response.json({ result: 200, response: p.fee, require_reply: false, extra: null });
       const reply = await s.node.fetch(url, init);
       if (message !== 'getNetworkInfo') return reply;
       const info = await reply.json();
@@ -95,13 +96,14 @@ async function purchase(t) {
     // The page is served by the router's own origin, which changes with a restart of the server.
     globalThis.location = new URL(s.w.origin + '/');
     p.session = createSdkWalletSession({ DemosCtor: Demos, validateMnemonic, transactionTransport: transport(location.origin), anchorJournal: p.journal,
-      approve: () => true, indexedDB, locks: createFakeLocks(), clock: createFakeClock() });
+      approve: () => { p.onApprove?.(); return true; }, indexedDB, locks: createFakeLocks(), clock: createFakeClock() });
     await p.session.importMnemonic(mnemonic);
     if (p.capability) p.session.setRelayAccess(p.capability);
   };
   await p.reopen();
   const request = (params) => p.session.request({ method: 'sendTransaction', params: [params], effect: { operationId: 'purchase' } }, TEST_FEE_LIMIT);
   const use = ({ capability, capabilityHash }) => { p.capability = capability; p.grant = () => s.w.db.prepare('SELECT * FROM signed_relay_grants WHERE capability_hash=?').get(capabilityHash); p.session.setRelayAccess(capability); };
+  p.handoff = (kind) => use(issue(s.w, kind, kind === 'create' ? s.w.starts.current('purchase').expiresAt : undefined));
   p.rows = (kind) => indexedDB.committedRecords(LANES[kind]).map(({ kind: record }) => record);
   p.last = (kind) => indexedDB.committedRecords(LANES[kind]).at(-1);
   // The passive read of a saved hash, with the capability of this page.
@@ -189,6 +191,33 @@ test('native payment and CREATE authenticate their one confirmed-hash claim', li
     assert.deepEqual(p.rows(kind), ['signing-started', 'signed','confirm-started', 'confirm-acknowledged', 'broadcast-started', 'broadcast-acknowledged']);
   }
   assert.deepEqual([p.s.node.confirms.length, p.s.node.broadcasts.length, refusals(p.s)], [2, 2, []]);
+});
+
+test('a fee or nonce change during approval reaches no signed relay phase, leaves the lane unsigned, and a new handoff works once', limited, async (t) => {
+  for (const kind of ['create', 'pay']) for (const [name, code, change, restore] of [
+    ['fee', 'payload_mismatch', (p) => { p.fee = { networkFee: 2, rpcFee: 0, additionalFee: 0 }; }, (p) => { p.fee = null; }],
+    ['nonce', 'stale_plan', (p) => { p.s.node.nonce += 1; }, (p) => { p.s.node.nonce -= 1; }],
+  ]) {
+    const p = await purchase(t);
+    if (kind === 'pay') {
+      assert.equal((await p.create()).success, true);
+      await p.saveRecord();
+    }
+    const before = p.effects();
+    p.onApprove = () => change(p);
+    const refused = await (kind === 'create' ? p.create() : p.pay());
+    assert.deepEqual([refused.success, refused.error?.code, refused.data?.state], [false, code, 'held'], `${kind} ${name}`);
+    assert.deepEqual([p.names(), p.grant().lane_stage, p.rows(kind), p.effects()], [[], 'unsigned', [], before], `${kind} ${name}`);
+    p.onApprove = null;
+    restore(p);
+    p.handoff(kind);
+    const sent = await p.again();
+    assert.equal(sent.success, true, `${kind} ${name}: ${JSON.stringify(sent)}`);
+    assert.deepEqual([p.names(), p.grant().lane_stage], [PHASES, 'signed'], `${kind} ${name}`);
+    assert.equal(p.s.node.confirms.length, kind === 'create' ? 1 : 2, `${kind} ${name}`);
+    assert.equal(p.s.node.broadcasts.length, kind === 'create' ? 1 : 2, `${kind} ${name}`);
+    assert.throws(() => p.handoff(kind), { causeCode: 'signed_relay_recovery_unavailable' }, `${kind} ${name}`);
+  }
 });
 
 for (const kind of ['create', 'pay']) {

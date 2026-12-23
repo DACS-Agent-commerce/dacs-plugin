@@ -1585,9 +1585,9 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
     };
     const prepare = async () => {
       if (!pin) return;
-      await bind();
       await recheckFees(demos, started, debit);
       if (await nextNonce(demos, started, address) !== plan.nonce) throw new EmbeddedWalletError('stale_plan', 'the native nonce changed during approval; nothing was signed');
+      await bind();
     };
     const sign = async arm => {
       if (transport.devnetNative) {
@@ -1724,7 +1724,6 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
     let signed, answer, validity, issued, originalSignedBytes;
     const matches = content => anchorContentMatches(content, plan, debit, address, postFork);
     const prepareSigning = async () => {
-      if (tp1) takeBinding(await sourcePhase({ phase: 'bind' }));
       if (pin) await checkNonceLane();
       if (demos.rpc_url !== transport.rpcUrl) throw new EmbeddedWalletError('payload_mismatch', 'the approved anchor RPC route changed; nothing was signed');
       const recheckedNetwork = await nodeRead(demos, started, 'getNetworkInfo', {}, (v) => isPlainObject(v));
@@ -1734,6 +1733,7 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
       if (pin) await pinnedView(recheckedNetwork, view);
       if (await nextNonce(demos, started, address) !== plan.nonce) throw new EmbeddedWalletError('stale_plan', 'the wallet nonce changed during approval; nothing was signed');
       if (pin) await recheckFees(demos, started, debit, feeLimitOs);
+      if (tp1) takeBinding(await sourcePhase({ phase: 'bind' }));
     };
     const sign = async arm => {
       if (source) lease = await sourcePhase({ phase: 'signature', binding });

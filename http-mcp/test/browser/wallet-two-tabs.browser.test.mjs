@@ -105,18 +105,23 @@ for (const kind of KINDS) {
   test(`${kind}: a second tab that gives up waiting before the first one's first record answers unknown`, async (t) => {
     const w = await transactionWallet(t, kind), { session: other } = await separateTab(w);
     const { bind } = holdPhases(w, 'bind'), fees = createHold(), { fee } = w;
+    let feeReads = 0;
+    // The second fee read runs inside the wallet fence, before bind and before the first record.
+    Object.defineProperty(w, 'fee', { get() {
+      if (++feeReads !== 2) return fee;
+      fees.reached.resolve();
+      return fees.go.promise.then(() => fee);
+    } });
     const first = w.send();
-    await bind.reached.promise;
-    const second = await sendBehind(w, other);
-    // From here on the first tab's fee read waits.
-    Object.defineProperty(w, 'fee', { get() { fees.reached.resolve(); return fees.go.promise.then(() => fee); } });
-    w.clock.advance(FENCE_TIMEOUT_MS - 3000);
-    bind.go.resolve();
     await fees.reached.promise;
+    const second = await sendBehind(w, other);
+    w.clock.advance(FENCE_TIMEOUT_MS - 3000);
+    fees.go.resolve();
+    await bind.reached.promise;
     w.clock.advance(3000);
     const answer = await second.answer;
     assert.deepEqual(w.rows(), []);
-    fees.go.resolve();
+    bind.go.resolve();
     checkSent(w, await first);
     checkUnknown(answer, 'tp1_fence_timeout');
   });

@@ -13,7 +13,7 @@ test('pay: a fee or a nonce that changed during the approval ends before the lea
     const nonce = w.nonce;
     w.onConsent = () => change(w);
     const answer = await w.send();
-    assert.deepEqual([w.events.includes('signature'), w.events.includes('sign'), w.rows(), w.posts], [false, false, [], []], name);
+    assert.deepEqual([w.events.includes('bind'), w.events.includes('signature'), w.events.includes('sign'), w.rows(), w.posts], [false, false, false, [], []], name);
     assert.deepEqual([answer.success, answer.error.code, answer.data.state], [false, code, 'held'], name);
     // The operation was not used up: with the approved values back it goes through.
     w.onConsent = undefined;
