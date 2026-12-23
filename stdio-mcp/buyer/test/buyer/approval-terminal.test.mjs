@@ -1,5 +1,4 @@
 import { answer, cli, directory, keyless, session } from './pty-child.test.mjs';
-import { loadListingReader } from './listing-reader-hook.mjs';
 import { FEE_CEILING_OS } from '../../src/write-fee.mjs';
 import { randomUUID } from 'node:crypto';
 import { writeFileSync } from 'node:fs';
@@ -202,7 +201,6 @@ test('disconnect after activation revokes the page and prevents the wallet call'
   assert.equal(s.runtime.actions.calls.length, 1);
 });
 test('keystore budget checks use the paid write ceiling and preserve the wallet decision', async t => {
-  await loadListingReader();
   const terms = { price: { amount: '1' } };
   // The wallet the factory gives the engine, with the engine's own smaller write fee.
   async function composed(cap) {

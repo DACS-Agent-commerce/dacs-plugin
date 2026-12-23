@@ -706,7 +706,7 @@ const purchase = {purchaseId: 'purchase', priceOs: 1n, storageReserveOs: 0n};
 
 async function reservationLane(journal, dir) {
   const {createReservationLane} = await import('../../src/reservation-lane.mjs');
-  const {SpendLedger} = await import('../../../dist/spend.js');
+  const {SpendLedger} = await import('../../dist/spend.js');
   const clock = () => new Date(0);
   return createReservationLane({journal, ledger: new SpendLedger(dir, 50_000_000_000n, clock), clock});
 }
