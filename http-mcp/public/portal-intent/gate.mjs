@@ -516,8 +516,8 @@ export function createIntentGate({ approve, checkDelegation = null, sameWireProf
       const checked = current('createClaim');
       const mine = generation;
       if (!agreementHash) throw new IntentMismatch('agreement', 'the Agreement was not checked first');
-      const { message } = createClaimMessage(checked, served, { origin, start, agreementHash, now: now() });
-      return signDerived('createClaim', message, mine, Date.parse(served.expiresAt));
+      const { message, deliveryExpires } = createClaimMessage(checked, served, { origin, start, agreementHash, now: now() });
+      return signDerived('createClaim', message, mine, Math.min(Date.parse(served.expiresAt), deliveryExpires));
     },
     // Arms the one covered write for the Agreement this gate checked.
     expectAgreementCreate() {

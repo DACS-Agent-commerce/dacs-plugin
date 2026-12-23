@@ -679,7 +679,7 @@ export function createClaimMessage(intent, served, { origin, start, agreementHas
     `nonce: ${nonce}`, `issued-at: ${issuedAt}`, `expires-at: ${expiresAt}`,
   ].join('\n');
   if (expected !== message) bad('differs from this purchase, account, wallet, Start or Agreement');
-  if (Date.parse(expiresAt) <= now || Date.parse(issuedAt) > now + CLOCK_SKEW_MS || Number(deliveryExpires) <= now) refuse('expiry', 'the claim of the Agreement record is expired or from the future');
+  if (!safeInt(now) || Date.parse(expiresAt) <= now || Date.parse(issuedAt) > now + CLOCK_SKEW_MS || Number(deliveryExpires) <= now) refuse('expiry', 'the claim of the Agreement record is expired or from the future');
   return { message: expected, deliveryId: delivery.id, requestHash: delivery.requestHash, deliveryExpires: Number(deliveryExpires) };
 }
 

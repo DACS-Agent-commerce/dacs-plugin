@@ -399,17 +399,26 @@ test('after a claim signature that was never sent, a new start signs a fresh cla
   assert.equal(next.signed.length, 1);
 });
 
-test('a claim challenge whose deadline passes after it was checked and before the signer reaches the consent seam gets no signature', async () => {
-  let waiting = null;
-  const w = await started('agreement', { claimSignature: async (_intent, step) => { if (step === 'createClaim') { waiting.asked.resolve(); await waiting.held.promise; } } });
-  waiting = { asked: later(), held: later() };
-  const pending = assert.rejects(claim(w, served(w, { ttl: 1000 })), mismatch('expiry'));
-  await waiting.asked.promise;
-  w.time += 1000;
-  waiting.held.resolve();
-  await pending;
-  assert.equal(w.signed.length, 2, 'only the identity and the Agreement');
-  assert.equal(await w.gate.approve({ method: 'sign', address: w.wallet, message: served(w).message }), false, 'no permit is left');
+test('a claim challenge whose challenge or delivery deadline passes after it was checked and before the signer reaches the consent seam gets no signature', async () => {
+  for (const make of [(w) => served(w, { ttl: 1000 }), (w) => served(w, { ttl: 60_000, line: { 'delivery-expires': String(w.time + 1000) } })]) {
+    let waiting = null;
+    const w = await started('agreement', { claimSignature: async (_intent, step) => { if (step === 'createClaim') { waiting.asked.resolve(); await waiting.held.promise; } } });
+    waiting = { asked: later(), held: later() };
+    const pending = assert.rejects(claim(w, make(w)), mismatch('expiry'));
+    await waiting.asked.promise;
+    w.time += 1000;
+    waiting.held.resolve();
+    await pending;
+    assert.equal(w.signed.length, 2, 'only the identity and the Agreement');
+    assert.equal(await w.gate.approve({ method: 'sign', address: w.wallet, message: served(w).message }), false, 'no permit is left');
+  }
+});
+
+test('createClaimMessage refuses a clock value that is not a safe integer', async () => {
+  const w = await started('agreement'), answer = served(w);
+  for (const bad of [undefined, null, NaN, Infinity, 1.5, String(now), Number.MAX_SAFE_INTEGER + 1]) {
+    assert.throws(() => portal.createClaimMessage(w.intent, answer, { origin: ORIGIN, start: w.intent.record, agreementHash: w.plan.agreementHash, now: bad }), mismatch('expiry'), String(bad));
+  }
 });
 
 test('from a Start whose approved intent is exactly what buildIntent gives, a CREATE that leaves exactly the payment\'s room is accepted through the gate, and one OS over it, or a total debit of 19 DEM, is refused for its fee with no signature', async (t) => {
