@@ -330,8 +330,8 @@ const UNKNOWN_OUTCOME = {
 
 // The pinned wallet answers these before it signs anything.
 const NOTHING_SIGNED = new Set(['user_rejected', 'held_for_review']);
-// Codes that can follow a signature or mean the wallet could not save never prove that nothing was sent.
-const NEVER_PROVES = /^(?:locked|payload_mismatch|sdk_error|writes_stopped)$|^(?:eb|stop_check|tp1)_/;
+// A wallet that was locked, signed something else or could not save never proves that nothing was sent.
+const NEVER_PROVES = /^(?:locked|payload_mismatch)$|^eb_/;
 const senderFor = (proof) => (tx, options) => walletSend(tx, { ...options, proof });
 async function emptyHistory(wallet, lane) {
   try {

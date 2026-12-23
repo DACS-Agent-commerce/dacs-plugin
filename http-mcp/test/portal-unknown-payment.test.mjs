@@ -282,8 +282,8 @@ for (const auto of [false, true]) {
   });
 
   test(`${entry} page: a fresh empty history proves a stop before transmission`, async () => {
-    for (const code of ['upstream_unavailable', 'stale_plan', 'network_binding_unavailable']) {
-      const shared = tabStorage(), h = open({ auto, shared, report: UNCERTAIN, wallet: walletWithHistory(refusal(code)) });
+    for (const code of ['upstream_unavailable', 'stale_plan', 'network_binding_unavailable', 'writes_stopped', 'stop_check_timeout', 'tp1_authority_timeout', 'sdk_error']) {
+      const shared = tabStorage(), h = open({ auto, shared, report: UNCERTAIN, wallet: walletWithHistory(refusal(code, `TEST ${code}`, { lane: LANE, state: 'held' })) });
       await h.start();
       await h.click('Send payment from wallet');
       assert.deepEqual(h.reports(), [{ token: 'TEST', walletError: `TEST ${code}`, walletErrorCode: code }]);
@@ -333,9 +333,8 @@ for (const auto of [false, true]) {
     checkUnclear(h, auto, { paymentStatus: true });
   });
 
-  test(`${entry} page: codes that can follow signing or mean the wallet could not save keep the warning, whatever the server answers`, async () => {
-    const neverProves = ['locked', 'payload_mismatch', 'eb_persist_failed', 'eb_durability_unavailable', 'eb_indexeddb_unavailable', 'eb_web_locks_unavailable',
-      'sdk_error', 'writes_stopped', 'stop_check_timeout', 'tp1_authority_timeout'];
+  test(`${entry} page: a locked wallet, a changed payload or a failed save keeps the warning, whatever the server answers`, async () => {
+    const neverProves = ['locked', 'payload_mismatch', 'eb_persist_failed', 'eb_durability_unavailable', 'eb_indexeddb_unavailable', 'eb_web_locks_unavailable'];
     for (const code of neverProves) {
       for (const historyReply of [() => emptyHistory(), ...(code === 'locked' ? [() => refusal('locked')] : [])]) {
         for (const report of [DIRECT_NO_TX, reportView('payment_handoff', { verification: null }), UNCERTAIN]) {
