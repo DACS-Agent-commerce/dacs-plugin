@@ -742,7 +742,7 @@ Files: 895 (verbatim 391, edited 247, changed here 104, added 153).
 | `http-mcp/test/unit.test.mjs` | `cc2305f59d73dbf4a6e9a34186ca1fa5718affea` | edited: client address replaced by a documentation address; then changed here: single test root and carry-over results |
 | `http-mcp/test/unsent-agreement-decline.test.mjs` | `cf4485fd59217d6a5182e73bcea4da787f34c479` | added: No and a page that ran out before the fetch |
 | `http-mcp/test/unsent-agreement-held.test.mjs` | `2079039588b4ff8d1309d285826642ab00545a8c` | added: the closed hold and status reads |
-| `http-mcp/test/unsent-agreement-release.test.mjs` | `2663058883329113ab389c32d536fb232a09903f` | added: the wallet release behind cancel and prepare |
+| `http-mcp/test/unsent-agreement-release.test.mjs` | `7d692391a4c8ce665089d078cac1a659b986ceea` | added: the wallet release behind cancel and prepare |
 | `http-mcp/test/unsupported-node-fee.test.mjs` | `f5559258e76df9cc5852e9d13825dcd552c1a19e` | verbatim |
 | `http-mcp/test/v2-health.test.mjs` | `ffe4ce270556664372c03148aafc09bc3b13e767` | verbatim |
 | `http-mcp/test/v2-publication-removal.test.mjs` | `6bf71e6a944d456415203a6d7f35839f399c2e3b` | edited: two tests that read deploy scripts that are not carried deleted; unused imports removed; then changed here: wording for the purchase cancellation hold |

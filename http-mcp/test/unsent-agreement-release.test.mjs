@@ -139,6 +139,17 @@ test('a busy journal is told as not started, another journal fault as uncertain,
   for (let repeat = 0; repeat < 2; repeat += 1) assert.deepEqual(await w.nextPrepare(buyer), released('free', busy));
   assert.equal(w.events(busy, ANCHOR_NOT_ISSUED).length, 1);
 
+  await t.test('a stop between the saved event and the saved plan is finished by the next prepare after a restart', async () => {
+    const half = await strandedAgreement(w, buyer), written = async () => [w.events(half, ANCHOR_NOT_ISSUED).length, await stageOf(half)];
+    const put = t.mock.method(w.h.app.services.clientJournal, 'put', async () => { throw new Error('TEST the process stopped here'); });
+    assert.deepEqual((await w.cancel(buyer, half)).walletRelease, released('uncertain', half));
+    put.mock.restore();
+    assert.deepEqual(await written(), [1, 'prepared']);
+    await w.restart();
+    assert.deepEqual(await w.nextPrepare(buyer), released('free', half));
+    assert.deepEqual(await written(), [1, 'denied-unsigned']);
+  });
+
   await t.test('cancel and prepare at the same moment write one retirement', async () => {
     const elapsed = await strandedAgreement(w, buyer, { expiresAt: Date.now() + PAST });
     const [cancelled, next] = await Promise.allSettled([w.cancel(buyer, elapsed), w.nextPrepare(buyer)]);
