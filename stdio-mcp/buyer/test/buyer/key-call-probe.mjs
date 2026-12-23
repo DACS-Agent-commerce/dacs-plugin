@@ -1,5 +1,5 @@
-// Counts real key calls of the installed wallet SDK. Preload it with --import and the query members
-// `origin`, `counts` and `integrity`. It never signs by itself and never changes a signature.
+// Counts real key calls of the installed wallet SDK. Preload it with the query members `origin`,
+// `counts` and `integrity`. It never signs by itself and never changes a signature.
 import {AsyncLocalStorage} from 'node:async_hooks';
 import {readFileSync, renameSync, writeFileSync} from 'node:fs';
 import {registerHooks} from 'node:module';
