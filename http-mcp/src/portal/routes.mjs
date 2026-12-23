@@ -25,6 +25,7 @@ import { handoffRefusal } from './handoff-refusal.mjs';
 import { SCOPE_DESCRIPTIONS, RESOURCE_SCOPES } from '../auth/scopes.mjs';
 import { transaction } from '../store/database.mjs';
 import { createStopStateRouter } from './stop-state.mjs';
+import { WritesStopped } from '../stop-guard.mjs';
 import { createRateLimiter } from '../util/rate-limit.mjs';
 import { createWalletRpcRouter } from './wallet-rpc.mjs';
 import { signedGrantRefusal } from './signed-grant-refusal.mjs';
@@ -71,6 +72,12 @@ const TERMS_MEMBERS = ['profile', 'operation', 'network', 'rail', 'domain', 'buy
 const EVIDENCE_MEMBERS = ['listingMode', 'directoryMode', 'paymentMode', 'simulated', 'reportedTxHash', 'networkIdentity', 'commitment', 'receipt', 'next', 'actionable', 'protocol'];
 // Purchase routes whose handler reads the purchase through the passive reader before any purchase action.
 const PASSIVE_FIRST_ROUTES = ['protocol/recheck', 'intent/start', 'intent/plan', 'intent/sign'].map((route) => `/portal/api/purchase/:id/${route}`);
+// Ordinary purchase effect routes guarded before body parsing and authentication while writes are stopped.
+const GUARDED_EFFECT_ROUTES = ['challenge', 'approve', 'handoff', 'native-payment/lane',
+  'agreement/identity', 'agreement/plan', 'agreement/sign',
+  'completion/request', 'completion/countersign', 'protocol/recheck'].map((route) => `/portal/api/purchase/:id/${route}`);
+const REPORTABLE_STATUSES = new Set(['payment_handoff', 'payment_uncertain', 'broadcast_reported']);
+const SDK_STOP_CODES = new Set(['writes_stopped', 'stop_check_failed', 'stop_check_invalid', 'stop_check_timeout']);
 // Refusals under which nothing records a wallet report: purchases off, the client's purchase hold, or a TP-1 binding failure.
 const REPORT_NOT_RECORDED = /^(?:sdk_purchases_off|profile_not_admitted|tp1_[a-z0-9_]{1,59})$/;
 
@@ -80,7 +87,7 @@ function errorStatus(error) {
   if (error instanceof AccountError || error instanceof SellerRefusedError) return 409;
   if (error instanceof RelayAccessError) return error.httpStatus;
   // 202: a plan step still running past the page's wait (plan_in_progress).
-  if (error instanceof OperationError) return error.code === 'not_found' ? 404 : error.code === 'not_configured' ? 503 : error.httpStatus === 202 ? 202 : 409;
+  if (error instanceof OperationError) return error.code === 'not_found' ? 404 : error.code === 'not_configured' ? 503 : error.code === 'invalid_report' ? 400 : error.httpStatus === 202 ? 202 : 409;
   return 500;
 }
 
@@ -111,7 +118,8 @@ export function linkToken(secret, accountId, expires, nonce) {
 // shownPurchase({ accountId, operationId, status }): with SDK purchases on, how a purchase read as `status` is shown.
 export function createPortalRouter({ config, db, authServer, accounts, challenges, purchases, identityActions, sellerIdentities, linkSecret, logger, authenticateProbeBearer, chain, fetchImpl = globalThis.fetch, now = () => Date.now(), offlineAgreementBroker = null, timeline = createPurchaseStepLog({ logger }), relayAccess = null, createDelivery = null,
   nativeTransportFor = null, nativeProfile = null, signedAdmission = null, signedTransport = null,
-  stopped = null, startIntents = config.intentApproval === 'on' ? createStartIntents({ purchases, accounts, chain, now }) : null, startupRefusal = null, endPurchase = null, shownPurchase = null }) {
+  stopped = null, stopSync = null, stopGuard = null, purchaseReportRecorder = null,
+  startIntents = config.intentApproval === 'on' ? createStartIntents({ purchases, accounts, chain, now }) : null, startupRefusal = null, endPurchase = null, shownPurchase = null }) {
   const router = express.Router();
   const purchasePoll=createPurchasePoll(),signTimes=new Map();
   router.drainPurchasePolls=(options)=>purchasePoll.drain(options);
@@ -141,7 +149,7 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
   if (config.showcaseWalkthrough === 'on') router.use('/portal/showcase', express.static(SHOWCASE_DIR, { index: 'index.html', fallthrough: true, maxAge: 0 }));
   // Embedded wallet profile + simulated-loopback-only SDK RPC relay.
   router.use(createWalletRpcRouter({ config, fetchImpl, logger, offlineAgreementBroker,
-    nativeTransportFor, relayAccess, nativeProfile, signedAdmission, signedTransport }));
+    nativeTransportFor, relayAccess, nativeProfile, signedAdmission, signedTransport, stoppedNow: stopSync }));
   if (offlineAgreementBroker) router.use(offlineAgreementBroker.router);
 
   // The report view marks every shell, including the auto-advance purchase shell.
@@ -195,6 +203,41 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
     }
   };
   const address = (value) => normalizeDemosAddress(value);
+  const latestRecordedHash = db.prepare('SELECT tx_hash FROM purchase_wallet_reports WHERE operation_id = ? AND tx_hash IS NOT NULL ORDER BY seq DESC LIMIT 1');
+  const formatError = (error) => {
+    const status = errorStatus(error), body = errorBody(error, status);
+    body.message = savedField(body.message);
+    return { status, body };
+  };
+  const stopMiddleware = stopGuard ? stopGuard.middleware({ formatError }) : (_req, _res, next) => next();
+  if (stopGuard) router.post(GUARDED_EFFECT_ROUTES, stopMiddleware);
+  const guardAfterAuth = (req, route, { automatic = false } = {}) => {
+    if (!stopGuard) return null;
+    const operation = actionPurchase(req);
+    if (operation) stopGuard.afterAuthorization({ operationId: operation.id, route, automatic });
+    return operation;
+  };
+  async function observeSdkSuspension(operationId, tok, route, work) {
+    const inspect = () => {
+      if (!stopGuard) return;
+      try {
+        const current = purchases.portalOperation(operationId, tok);
+        const s = current?.state?.protocol?.sellerSuspension;
+        if (s && typeof s.id === 'string') stopGuard.noteObserved({ operationId: current.id, cause: s.cause ?? 'seller_stopped', route });
+      } catch (error) {
+        if (error?.code !== 'not_configured' && error?.code !== 'not_found') stopGuard.commitObservation({ operationId, route, cause: 'observation_failed' });
+      }
+    };
+    try {
+      const result = await work();
+      inspect();
+      return result;
+    } catch (error) {
+      if (stopGuard && SDK_STOP_CODES.has(error?.code)) stopGuard.commitObservation({ operationId, route, cause: error.code });
+      else inspect();
+      throw error;
+    }
+  }
   if (startupRefusal) {
     router.post(PASSIVE_FIRST_ROUTES, json, (req, res, next) => {
       const refusal = startupRefusal(req.params.id, req.body?.token);
@@ -343,6 +386,8 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
     delivery: deliveryView(operation.id),
     expiresAt: operation.expiresAt,
     linkExpiresAt: operation.handoffExpiresAt ?? null,
+    sellerSuspension: operation.state?.protocol?.sellerSuspension ? { id: operation.state.protocol.sellerSuspension.id, cause: operation.state.protocol.sellerSuspension.cause, at: operation.state.protocol.sellerSuspension.at } : null,
+    writesSuspended: Boolean(stopGuard?.isSuspended(operation.id)),
     // Only the report view shows the delivered report, so only then is it sent whole.
     evidence: { ...(config.showcaseReportView === true ? savedEvidenceView : savedStateView)(purchases.portalEvidence(operation), EVIDENCE_MEMBERS),
       ...(outcomeUnknown ? { outcomeUnknown, next: outcomeUnknownText(operation.id) } : {}) },
@@ -356,7 +401,11 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
   });
   if(config.portalAutoAdvance==='on')router.post('/portal/api/purchase/:id/auto/recheck',json,readApi(async(req)=>{
     const operation=purchases.portalOperation(req.params.id,req.body?.token);
-    const polled=await purchasePoll.poll(operation.id,()=>purchases.verifyDeal({accountId:operation.accountId,operationId:operation.id,txHash:req.body?.txHash,attachOnly:true}),()=>({operation:purchases.portalOperation(operation.id,req.body?.token)}));
+    if (stopGuard) {
+      if (stopGuard.rawStopped()) stopGuard.commitObservation({ operationId: operation.id, route: 'auto/recheck', cause: 'stopped' });
+      else stopGuard.afterAuthorization({ operationId: operation.id, route: 'auto/recheck', automatic: true });
+    }
+    const polled=await purchasePoll.poll(operation.id,()=>observeSdkSuspension(operation.id,req.body?.token,'auto/recheck',()=>purchases.verifyDeal({accountId:operation.accountId,operationId:operation.id,txHash:req.body?.txHash,attachOnly:true})),()=>({operation:purchases.portalOperation(operation.id,req.body?.token)}));
     // Both routes can join the same poll. Check this caller before showing even a retained result.
     purchases.portalOperation(operation.id, req.body?.token);
     return purchaseView(polled.result.operation,{verification:polled.result.verification??null,poll:{pending:polled.pending,afterMs:1000}});
@@ -371,7 +420,7 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
   };
   // The page of a purchase that ran out or ended frees its wallet without a click. A refusal never changes the page's own answer.
   const ranOut = async (operation) => {
-    if (!endPurchase || !hasRunOut(operation, now)) return {};
+    if (!endPurchase || !hasRunOut(operation, now) || stopGuard?.stoppedNow()) return {};
     try { return await endBy(operation, 'expired'); } catch { return {}; }
   };
   router.post('/portal/api/purchase/:id/view', json, readApi(async (req) => {
@@ -383,14 +432,17 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
     return purchaseView(current, ended, identity, purchases.status(current.accountId, current.id).operation.status);
   }));
   // The buyer's No, before any wallet fetched the Agreement request. It signs nothing, so the link's token alone allows it.
-  if (endPurchase) router.post('/portal/api/purchase/:id/decline', json, api(async (req) => {
+  if (endPurchase) router.post('/portal/api/purchase/:id/decline', stopMiddleware, json, api(async (req) => {
     const read = () => purchases.portalOperation(req.params.id, req.body?.token), operation = read(), page = req.body?.page;
     if (page !== 'start' && page !== 'agreement') throw new OperationError('invalid_request', 'page is start or agreement');
+    stopGuard?.afterAuthorization({ operationId: operation.id, route: 'decline', automatic: false });
     const answer = await endBy(operation, page);
     return purchaseView(read(), answer);
   }));
-  router.post('/portal/api/purchase/:id/challenge', json, api(async (req) =>
-    purchases.issueApprovalChallenge({ operationId: req.params.id, token: req.body?.token, address: address(req.body?.address) })));
+  router.post('/portal/api/purchase/:id/challenge', json, api(async (req) => {
+    guardAfterAuth(req, 'challenge');
+    return purchases.issueApprovalChallenge({ operationId: req.params.id, token: req.body?.token, address: address(req.body?.address) });
+  }));
   // Only takes an approval back, so it also answers while the purchase path is held.
   const withdrawApproval = createApprovalWithdrawal({ db, now });
   router.post('/portal/api/purchase/:id/withdraw-approval', json, api(async (req) => {
@@ -418,16 +470,25 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
     ...(!result.payload && result.refused ? { refusal: handoffRefusal(result.refused) } : {}),
   });
   router.post('/portal/api/purchase/:id/approve', json, api(async (req) => {
+    guardAfterAuth(req, 'approve');
     const result = await purchases.approve({ operationId: req.params.id, token: req.body?.token, challengeId: String(req.body?.challengeId ?? ''), signature: String(req.body?.signature ?? '') });
     return purchaseView(result.operation, handoffAnswer(req, result));
   }));
   router.post('/portal/api/purchase/:id/handoff', json, api(async (req) => {
+    guardAfterAuth(req, 'handoff');
     const result = await purchases.prepareHandoff({ operationId: req.params.id, token: req.body?.token });
     return purchaseView(result.operation, handoffAnswer(req, result));
   }));
   router.post('/portal/api/purchase/:id/native-payment/lane', json, readApi(async (req) => {
     if (req.get('origin') !== config.publicOrigin) throw new OperationError('origin_mismatch', 'same-origin wallet lane reads are required');
+    guardAfterAuth(req, 'native-payment/lane');
     return purchases.nativePaymentLane({ operationId: req.params.id, token: req.body?.token, key: req.body?.key });
+  }));
+  router.post('/portal/api/purchase/:id/native-payment/readback', json, readApi(async (req) => {
+    if (req.get('origin') !== config.publicOrigin) throw new OperationError('origin_mismatch', 'same-origin wallet lane reads are required');
+    if (typeof purchases.nativePaymentLaneRead !== 'function') throw new OperationError('not_configured', 'native payment lane readback is not configured');
+    const { record } = await purchases.nativePaymentLaneRead({ operationId: req.params.id, token: req.body?.token, key: req.body?.key });
+    return { record };
   }));
   // walletErrorCode: the wallet's structured error code (portal.js pay()), recorded, never trusted alone.
   // With SDK purchases off, the client's own hold (profile_not_admitted), or after a failed TP-1 binding nothing records
@@ -442,8 +503,27 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
     const text = verification?.outcome == null ? null : paymentStatusText({ status: operation.status, outcome: verification.outcome });
     return text ? { paymentStatus: text } : {};
   };
+  const recordPassiveReport = (operation, req) => {
+    if (!purchaseReportRecorder) throw new OperationError('not_configured', 'the passive wallet report recorder is not configured', { reason: 'purchase_report_recorder_missing' });
+    return purchaseReportRecorder.record({ operationId: operation.id, token: req.body?.token, txHash: req.body?.txHash, walletError: req.body?.walletError, walletErrorCode: req.body?.walletErrorCode }).walletReports;
+  };
   router.post('/portal/api/purchase/:id/report', json, api(async (req) => {
-    const result = await purchases.reportWalletResult({ operationId: req.params.id, token: req.body?.token, txHash: req.body?.txHash, walletError: req.body?.walletError, walletErrorCode: req.body?.walletErrorCode }).catch(reportNotTaken);
+    const operation = stopGuard ? actionPurchase(req) : null;
+    let passiveOp = null, result = null;
+    if (operation && stopGuard) {
+      try { stopGuard.afterAuthorization({ operationId: operation.id, route: 'report', automatic: true }); }
+      catch (error) { if (error instanceof WritesStopped) passiveOp = operation; else throw error; }
+    }
+    if (!passiveOp) {
+      try {
+        const work = () => purchases.reportWalletResult({ operationId: req.params.id, token: req.body?.token, txHash: req.body?.txHash, walletError: req.body?.walletError, walletErrorCode: req.body?.walletErrorCode });
+        result = await (operation && stopGuard ? observeSdkSuspension(operation.id, req.body?.token, 'report', work) : work()).catch(reportNotTaken);
+      } catch (error) {
+        if (operation && stopGuard && SDK_STOP_CODES.has(error?.code)) passiveOp = purchases.portalOperation(req.params.id, req.body?.token);
+        else throw error;
+      }
+    }
+    if (passiveOp) return purchaseView(passiveOp, { verification: null, walletReports: recordPassiveReport(passiveOp, req) });
     return purchaseView(result.operation, { verification: result.verification, ...paymentStatus(result) });
   }));
 
@@ -457,30 +537,48 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
   const token = (req) => req.body?.token;
   const sig = (value) => String(value ?? '');
   router.post('/portal/api/purchase/:id/agreement/identity', json, api(async (req) => {
+    guardAfterAuth(req, 'agreement/identity');
     const r = await purchases.agreementIdentity({ operationId: id(req), token: token(req), address: address(req.body?.address) });
     return purchaseView(r.operation, { signRequest: { kind: 'identity-presentation', message: r.message, ...(r.delegation ? { delegation: r.delegation } : {}) } });
   }));
   router.post('/portal/api/purchase/:id/agreement/plan', json, api(async (req) => {
+    guardAfterAuth(req, 'agreement/plan');
     const r = await purchases.agreementPlan({ operationId: id(req), token: token(req), signature: sig(req.body?.signature), delegationSignature: req.body?.delegationSignature === undefined ? undefined : sig(req.body.delegationSignature) });
     return purchaseView(r.operation, { signRequest: { kind: 'agreement', ...r.request } });
   }));
   router.post('/portal/api/purchase/:id/agreement/sign', json, api(async (req) => {
+    guardAfterAuth(req, 'agreement/sign');
     const r = await purchases.agreementSubmit({ operationId: id(req), token: token(req), agreementSignature: req.body?.agreementSignature === undefined ? undefined : sig(req.body.agreementSignature), anchorSignature: req.body?.anchorSignature === undefined ? undefined : sig(req.body.anchorSignature) });
     return purchaseView(r.operation);
   }));
   router.post('/portal/api/purchase/:id/completion/request', json, api(async (req) => {
+    guardAfterAuth(req, 'completion/request');
     const r = await purchases.completionRequest({ operationId: id(req), token: token(req) });
     return purchaseView(r.operation, { signRequest: { kind: 'completed-bundle', ...r.request } });
   }));
   router.post('/portal/api/purchase/:id/completion/countersign', json, api(async (req) => {
+    guardAfterAuth(req, 'completion/countersign');
     const r = await purchases.completionCountersign({ operationId: id(req), token: token(req), bundleSignature: sig(req.body?.bundleSignature), anchorSignature: sig(req.body?.anchorSignature) });
     return purchaseView(r.operation);
   }));
   router.post('/portal/api/purchase/:id/protocol/recheck', json, readApi(async (req) => {
-    purchases.portalOperation(id(req),token(req));
-    const polled=await purchasePoll.poll(id(req),()=>purchases.protocolRecheck({operationId:id(req),token:token(req)}),()=>({operation:purchases.portalOperation(id(req),token(req))}));
+    const operation = purchases.portalOperation(id(req), token(req));
+    if (req.body?.resume !== undefined && req.body.resume !== true) throw new OperationError('invalid_request', 'resume must be true when present');
+    const isResume = req.body?.resume === true, sdkSuspension = operation.state?.protocol?.sellerSuspension ?? null, givenId = req.body?.resumeSuspensionId;
+    if (isResume) {
+      if (sdkSuspension ? (typeof givenId !== 'string' || givenId !== sdkSuspension.id) : givenId !== undefined) throw new OperationError('invalid_request', 'resumeSuspensionId does not match the retained suspension');
+      stopGuard?.afterAuthorization({ operationId: operation.id, route: 'protocol/recheck', automatic: false });
+    } else {
+      if (givenId !== undefined) throw new OperationError('invalid_request', 'resumeSuspensionId requires resume: true');
+      stopGuard?.afterAuthorization({ operationId: operation.id, route: 'protocol/recheck', automatic: true });
+    }
+    const recordedHash = isResume && REPORTABLE_STATUSES.has(operation.status) && !purchases.portalEvidence(operation).reportedTxHash ? latestRecordedHash.get(operation.id)?.tx_hash ?? null : null;
+    const work = () => observeSdkSuspension(operation.id, token(req), 'protocol/recheck', () => (recordedHash
+      ? purchases.verifyDeal({ accountId: operation.accountId, operationId: operation.id, txHash: recordedHash, attachOnly: true })
+      : purchases.protocolRecheck({ operationId: operation.id, token: token(req), ...(isResume && givenId ? { resumeSuspensionId: givenId } : {}) })));
+    const polled=await purchasePoll.poll(id(req),work,()=>({operation:purchases.portalOperation(id(req),token(req))}));
     purchases.portalOperation(id(req), token(req));
-    return purchaseView(polled.result.operation,{poll:{pending:polled.pending,afterMs:1000},...paymentStatus(polled.result)});
+    return purchaseView(polled.result.operation,{poll:{pending:polled.pending,afterMs:1000},...(recordedHash?{verification:polled.result.verification??null}:{}),...paymentStatus(polled.result)});
   }));
 
   // ---- identity add/remove (offline candidate; held unless fixture-only) ----

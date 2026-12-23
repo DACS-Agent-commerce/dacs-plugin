@@ -33,6 +33,14 @@ Tick each item on the target host before connecting ChatGPT. Nothing here has be
 - [ ] Monitor `/health`, 5xx rates and `mcp_protocol_error` / `tool_error` log events.
 - [ ] Backups of `DACS_DATA_DIR`. Losing the database orphans OAuth links and pending operation coordinates.
 
+## Stop file and suspension recovery
+
+- [ ] **Stop path.** Creating `<DACS_DATA_DIR>/KILL` stops new purchase writes immediately. `DACS_DATA_DIR` must be a real directory (never a symlink); any symlink, directory or unreadable state at `KILL` or `DACS_DATA_DIR` is treated as stopped.
+- [ ] **Allowed reads while stopped.** Purchase views, authenticated native-payment lane readback (`/native-payment/readback`), `/health`, `/portal/api/stop-state`, `/portal/api/tp1/authority`, passive wallet `/report` evidence recording, and relay readback/node reads remain available while `KILL` is present.
+- [ ] **Check `/health` before removing `KILL`.** `/health` stays HTTP 200 with `writes: "stopped"` and `suspension.acknowledged`. Never remove `KILL` while `suspension.acknowledged` is `false`: if a suspension row could not be written, the process stays stopped and writes `<DACS_DATA_DIR>/KILL.unrecorded` so a restart begins suspended until storage is repaired.
+- [ ] **Resuming after removal.** Removing `KILL` never resumes paused purchases automatically, including across restarts. Automatic checks answer `409 writes_suspended` until the buyer triggers an explicit action (such as “Re-check DACS steps”). Auto-advance has no resume button: turn off `DACS_PORTAL_AUTO_ADVANCE` to resume a suspended purchase.
+- [ ] **Database schema.** The current schema includes `stop_suspensions` and `purchase_wallet_reports`. An older database missing either table is refused unchanged; start with a fresh `DACS_DATA_DIR` after inspecting any unfinished purchase.
+
 ## Public-directory eligibility (open question, not verified)
 
 - [ ] **Commerce category.** On 2026-10-01 we re-fetched OpenAI's ChatGPT UI guidance (<https://developers.openai.com/plugins/build/chatgpt-ui>). Its checkout guidance limits generally approved commerce to **physical goods** unless OpenAI explicitly enables another category.

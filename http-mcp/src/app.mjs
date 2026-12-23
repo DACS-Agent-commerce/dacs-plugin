@@ -57,6 +57,8 @@ import { createPurchasesOff, LISTING_VERIFICATION_OFF } from './sdk/activation-s
 import { createRecoveryGate, createRecoveryRows, recoverAtStartup, watchClosings } from './sdk/purchase-recovery.mjs';
 import { composeSdkPurchasesOn, preflightSwitchOn, releasePreparedOwner } from './sdk/switch-on.mjs';
 import { createStopFileCheck, createStopFileCheckSync } from './stop-file.mjs';
+import { createStopGuard } from './stop-guard.mjs';
+import { createPurchaseReportRecorder } from './portal/purchase-report-evidence.mjs';
 import { createAgreementCreateRouter } from './portal/agreement-create-routes.mjs';
 import { TP1_AUTHORITY_MAX_AGE_MS, createTp1AuthorityRouter, createTp1ProcessReader } from './portal/tp1-authority.mjs';
 import { createStartIntents } from './portal/start-intent.mjs';
@@ -190,11 +192,14 @@ async function assembleApp(options, cleanup) {
     ? createDemosPublicChainReader({ rpcUrl: config.chain.rpcUrl, network: 'testnet', pinnedIdentity: TP1_APPROVED_IDENTITY_RECORD.chainIdentity, timeoutMs: config.chain.timeoutMs, fetchImpl })
     : null;
   const chain = config.chain ? createDemosChainReader({ ...config.chain, fetchImpl, chainReads }) : null;
-  // The CREATE delivery's write stop reads the KILL file at each call.
+  // One raw synchronous KILL check shared by delivery, both SDK factories, stop guard and wallet relay.
+  const stopSync = createStopFileCheckSync({ dataDir: config.dataDir, logger });
+  const stopGuard = createStopGuard({ stopped: stopSync, db, dataDir: config.dataDir, now, logger });
+  const purchaseReportRecorder = createPurchaseReportRecorder({ db, ops, now });
   const held = new Map();
   const sdk = config.sdkPurchases === 'on'
     ? await composeSdkPurchasesOn({ held, config, db, accounts, ops, coordinates, challenges, directory, chain, fetchImpl, now, logger, preparedOwner, recorderNamespace,
-      nodeWalletNamespace, receiptsNamespace, listingVerifierFactory, stopped: createStopFileCheckSync({ dataDir: config.dataDir, logger }), preflight, purchaseClientNamespace })
+      nodeWalletNamespace, receiptsNamespace, listingVerifierFactory, stopped: stopSync, preflight, purchaseClientNamespace })
     : null;
   if (sdk) cleanup.closeSdk = () => sdk.close();
   let clientJournal = null, clientJournalOpens = 0;
@@ -207,6 +212,7 @@ async function assembleApp(options, cleanup) {
     sdk.installRecoveryGate({ beforeAdmittedEffect: createRecoveryGate({ descriptor: sdk, held, provenUnfetched: sdk.delivery.provenUnfetched }) });
     cleanup.stopWatching = watchClosings({ ops, rows: createRecoveryRows({ db, now }), logger });
   }
+  stopGuard.start();
   const verifier = sdk?.verifier ?? LISTING_VERIFICATION_OFF;
   const purchases = sdk?.purchases ?? createPurchasesOff();
   const intents = config.intentApproval === 'on';
@@ -273,8 +279,11 @@ async function assembleApp(options, cleanup) {
     } catch {
       database = 'error';
     }
+    const stop = stopGuard.status();
     res.status(database === 'ok' ? 200 : 503).json({
       status: database === 'ok' ? 'ok' : 'degraded',
+      writes: stop.writes,
+      suspension: { acknowledged: stop.suspension.acknowledged, since: stop.suspension.since },
       server: SERVER_INFO,
       mcp: config.mcpUrl,
       authMode: config.authMode,
@@ -367,6 +376,7 @@ async function assembleApp(options, cleanup) {
     routeInputs = Object.freeze({
       portal: Object.freeze({ config, db, authServer, accounts, challenges, purchases, identityActions, sellerIdentities, linkSecret, logger,
         stopped: createStopFileCheck({ dataDir: config.dataDir, logger }),
+        stopSync, stopGuard, purchaseReportRecorder,
         authenticateProbeBearer: async (header) => verifyBearerToken(header, { verifier: await getVerifier(), resourceMetadataUrl: prmUrl }), chain, fetchImpl, now,
         ...native, timeline: purchaseSteps, startIntents, createDelivery, relayAccess: sdk?.relayAccess ?? null, startupRefusal: sdk?.startupRefusal ?? null,
         endPurchase: sdk?.endPurchase ?? null, shownPurchase: sdk?.shownPurchase ?? null }),

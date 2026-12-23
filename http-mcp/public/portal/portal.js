@@ -427,10 +427,13 @@ async function api(path, body) {
 // the old 70 s long-poll bound, inside a tunnel's 100 s response limit) and
 // returns the latest view marked deadlineReached. Polls only read: the
 // server runs one workflow per purchase, and nothing is resent.
-async function recheckPurchase(id, token, { onPending = null, deadlineMs = 90000, now = () => Date.now() } = {}) {
+async function recheckPurchase(id, token, { onPending = null, deadlineMs = 90000, now = () => Date.now(), resume = false, resumeSuspensionId } = {}) {
   const deadline = now() + deadlineMs;
+  let first = true;
   for (;;) {
-    const view = await api(`/portal/api/purchase/${id}/protocol/recheck`, { token });
+    const body = first && resume ? { token, resume: true, ...(resumeSuspensionId ? { resumeSuspensionId } : {}) } : { token };
+    first = false;
+    const view = await api(`/portal/api/purchase/${id}/protocol/recheck`, body);
     if (!view.poll?.pending) return view;
     if (now() >= deadline) return { ...view, poll: { ...view.poll, deadlineReached: true } };
     onPending?.(view);
@@ -760,9 +763,12 @@ async function purchaseFlow(id) {
   // Show each new pending view while the server is still checking; actions
   // stay locked until polling ends. At the deadline the latest view stays
   // on screen with its Re-check action.
+  let lastSuspensionId = null, explicitRecheck = false;
   async function recheckUntilSettled() {
+    const resume = explicitRecheck;
+    explicitRecheck = false;
     let shown = '';
-    const view = await recheckPurchase(id, token, { onPending: (pending) => {
+    const view = await recheckPurchase(id, token, { resume, resumeSuspensionId: lastSuspensionId, onPending: (pending) => {
       const next = JSON.stringify({ ...pending, poll: undefined });
       if (next === shown) return;
       shown = next;
@@ -772,7 +778,10 @@ async function purchaseFlow(id) {
     if (view.poll?.deadlineReached) log('Still checking the DACS steps. Nothing was resent; the server keeps checking. Use “Re-check DACS steps” to look again.', 'warn');
     return view;
   }
-  const recheckAction = () => action('Re-check DACS steps', async () => render(await recheckUntilSettled()), { cls: 'secondary', id: 'dacs-recheck' });
+  const recheckAction = () => action('Re-check DACS steps', async () => {
+    explicitRecheck = true;
+    try { render(await recheckUntilSettled()); } finally { explicitRecheck = false; }
+  }, { cls: 'secondary', id: 'dacs-recheck' });
   // Reads the wallet's own record of a payment this page got no answer for. Nothing is signed or sent.
   async function checkPayment(nonce) {
     needWallet();
@@ -821,6 +830,7 @@ async function purchaseFlow(id) {
     ];
   };
   const render = (view) => {
+    lastSuspensionId = view.sellerSuspension?.id ?? null;
     if (view.sellerIdentity) lastSellerIdentity = view.sellerIdentity;
     else if (lastSellerIdentity) view = { ...view, sellerIdentity: lastSellerIdentity };
     if (ENDED.has(view.status)) approvedPayments.remove(id);
