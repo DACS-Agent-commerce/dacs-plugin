@@ -238,9 +238,15 @@ export function markerPresent(p: string): boolean {
 /** The lock file the current call made with `withKeystoreLock`, and what it wrote there. No other call sees it. */
 export const ownKeystoreLock = new AsyncLocalStorage<{ path: string; content: string }>();
 
-/** What both servers say when the wallet lock is taken. A server at work and one that stopped leave the same file, so it covers both. */
-export const walletInUse = (lock: string): string =>
-  `this wallet is in use, or a server stopped while using it (${lock}). Try again when that server has finished. ` +
+/**
+ * What both servers say when the wallet lock is taken. A server at work and one that stopped leave the same file, so it covers both.
+ * A server that was started meanwhile has no write tools for its whole life, so `atStart` says that it needs a restart.
+ */
+export const walletInUse = (lock: string, atStart = false): string =>
+  (atStart
+    ? `this wallet was in use, or a server stopped while using it (${lock}), when this server started. ` +
+      'This server has no write tools until it is restarted: restart it and try again when that server has finished. '
+    : `this wallet is in use, or a server stopped while using it (${lock}). Try again when that server has finished. `) +
   'If the file stays, stop both servers, check on the chain whether the last payment went out, then remove it.';
 
 /** The lock file that stops this call: any but its own, and its own one too once that was removed or replaced. */
@@ -262,8 +268,9 @@ function blockingLock(paths: string[]): string | undefined {
  * Writes need: the explicit enable flag, a key source, and either a known
  * testnet RPC or, on mainnet only, the explicit mainnet opt-in (an unlisted
  * RPC could be mainnet).
+ * `atStart` is for the look that decides which tools a server has: it changes the text of a taken lock and nothing else.
  */
-export function writeBlocker(c: Config): string | null {
+export function writeBlocker(c: Config, atStart = false): string | null {
   if (c.purchaseOnly) return 'purchase-only wallet: legacy signing is disabled';
   if (c.keystorePath) {
     const marker = purchaseOnlyMarkerPaths(c.keystorePath, '.purchase-only').find(markerPresent);
@@ -274,9 +281,9 @@ export function writeBlocker(c: Config): string | null {
         'Only the owner of the keystore may remove it, with both servers stopped.';
     }
     const lock = blockingLock(purchaseOnlyMarkerPaths(c.keystorePath, '.purchase-lock'));
-    if (lock) return walletInUse(lock);
+    if (lock) return walletInUse(lock, atStart);
     // A start that saved its marker and then dropped its lock between these two looks shows only now. Start over for the marker's text.
-    if (purchaseOnlyMarkerPaths(c.keystorePath, '.purchase-only').some(markerPresent)) return writeBlocker(c);
+    if (purchaseOnlyMarkerPaths(c.keystorePath, '.purchase-only').some(markerPresent)) return writeBlocker(c, atStart);
   }
   if (!c.writesEnabled) return 'writes are disabled (set DEMOS_MCP_ENABLE_WRITES=1)';
   // The mainnet opt-in never opens testnet writes on an unlisted RPC.

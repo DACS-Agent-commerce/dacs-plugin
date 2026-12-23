@@ -112,6 +112,7 @@ export async function createKeystoreWalletActions({stateDir, config, admitTestne
   try { await journal.open({whileLocked}); } catch(error) {
     if(error.earlierVersion) error.message=`This keystore has a purchase journal of an earlier version, which this version cannot read. Nothing was changed. Stop both servers, then move ${keyPath}.purchases.json and ${keyPath}.purchase-initialized aside together, with ${keyPath}.purchase-approvals.json if it exists. Keep them, and start this server again. Leave ${keyPath}.purchase-only in place: it stops the other server from signing with this keystore.`;
     if(error.code==='journal_locked') error.message=walletInUse(error.cause.path);
+    if(error.code==='journal_folder_not_writable') error.message='The folder of the keystore must be writable for the wallet lock; check DEMOS_KEYSTORE.';
     throw error;
   }
   const calls=[];

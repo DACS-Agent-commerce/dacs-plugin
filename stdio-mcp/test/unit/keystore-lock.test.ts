@@ -4,12 +4,16 @@
  */
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
-import fs, { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
-import { syncBuiltinESMExports } from 'node:module';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import fs, { existsSync, fstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import { createRequire, syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import ts from 'typescript';
-import { harness, keypair, readLedgerFile, ADDR_B, MockWallet, type Harness } from '../helpers.js';
+import { writeBlocker } from '../../src/config.js';
+import { harness, keypair, readLedgerFile, ADDR_B, MockWallet, PASSPHRASE, type Harness } from '../helpers.js';
 
 const DEM = 1_000_000_000n;
 const HASH = 'ab'.repeat(32);
@@ -62,7 +66,7 @@ async function approved(h: Harness, name = 'demos_tx_prepare', args: Record<stri
 const submit = async (h: Harness, name?: string, args?: Record<string, unknown>) => h.call('demos_tx_submit', await approved(h, name, args));
 
 /** Replaces one `node:fs` function in every module until the test ends or `restore` is called. */
-function replaceFs(t: TestContext, method: 'openSync' | 'unlinkSync' | 'fsyncSync', replacement: (original: (...args: any[]) => any, ...args: any[]) => unknown) {
+function replaceFs(t: TestContext, method: 'openSync' | 'closeSync' | 'unlinkSync' | 'fsyncSync' | 'lstatSync' | 'readFileSync' | 'writeFileSync', replacement: (original: (...args: any[]) => any, ...args: any[]) => unknown) {
   const original = fs[method] as (...args: any[]) => any;
   const mock = t.mock.method(fs, method, (...args: any[]) => replacement(original, ...args));
   syncBuiltinESMExports();
@@ -376,55 +380,293 @@ test('a keystore reached through a linked folder is one keystore with one lock',
   assert.match((await h.call('demos_tx_submit', waiting)).text, IN_USE);
 });
 
-test('a server started while the lock was taken says that it must be restarted, also once the lock is gone', async (t) => {
-  const RESTART = 'This server started meanwhile. Restart it (/mcp) when the other one has finished.';
-  const running = await locked(t);
-  writeFileSync(running.lock, 'the other server');
-  const late = await harness({ DEMOS_KEYSTORE: running.key });
-  const off = await harness({ DEMOS_MCP_ENABLE_WRITES: '0' });
-  t.after(() => { for (const h of [late, off]) rmSync(h.config.stateDir, { recursive: true, force: true }); });
-  const shown = async () => {
-    const status = (await late.call('demos_onboard_status')).json;
-    assert.equal(status.next.step, 'wallet in use');
-    return [(await late.call('demos_network_info')).json.safety.writes, status.writes, status.next.say] as string[];
-  };
-  for (const text of await shown()) assert.ok(IN_USE.test(text) && text.endsWith(RESTART), text);
-  // The server that ran before needs no restart, and neither does a restart lift another reason.
-  const refused = await running.call('demos_tx_prepare', PAY);
-  assert.match(refused.text, IN_USE);
-  assert.ok(!refused.text.includes(RESTART), refused.text);
-  const other = (await off.call('demos_network_info')).json.safety.writes;
-  assert.ok(/writes are disabled/.test(other) && !other.includes(RESTART), other);
+/** What a server that was started while the lock was taken must say for as long as it runs. */
+const RESTART = /was in use, or a server stopped while using it \(.*\), when this server started\. This server has no write tools until it is restarted: restart it and try again when that server has finished\./;
 
-  unlinkSync(running.lock);
-  for (const text of await shown()) assert.ok(text.endsWith(RESTART), text);
-  await approved(running);
+test('a server started while the lock is taken says that it must be restarted, also once the lock is gone', async (t) => {
+  let lock = '';
+  const h = await harness({ DEMOS_MNEMONIC_FILE: '' }, { beforeServer: (dir) => {
+    writeFileSync(join(dir, 'wallet.keystore.json'), '{}');
+    lock = `${realpathSync(join(dir, 'wallet.keystore.json'))}.purchase-lock`;
+    writeFileSync(lock, 'the other server');
+  } });
+  t.after(() => rmSync(h.config.stateDir, { recursive: true, force: true }));
+  for (const taken of [true, false]) {
+    if (!taken) unlinkSync(lock);
+    const { next } = (await h.call('demos_onboard_status')).json;
+    assert.equal(next.step, 'wallet in use');
+    for (const text of [(await h.call('demos_network_info')).json.safety.writes, next.say]) assert.ok(text.includes(lock) && RESTART.test(text), text);
+    assert.equal((await h.client.listTools()).tools.some((tool) => tool.name === 'demos_tx_submit'), false, 'nothing unlocks it later');
+  }
+  assert.equal(writeBlocker(h.config), null, 'control: only the lock kept the write tools off');
 });
 
-test('a keystore in a folder this server cannot write to signs nothing and says what is missing', async (t) => {
+test('the start-up line of a server started while the lock is taken says that it must be restarted', { timeout: 120_000 }, async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'keystore-lock-'));
-  t.after(() => { chmodSync(dir, 0o700); rmSync(dir, { recursive: true, force: true }); });
-  const h = await locked(t, { keystorePath: join(dir, 'wallet') });
-  const approval = await approved(h);
-  const refused = async (why: string) => {
-    const r = await h.call('demos_tx_submit', approval);
-    assert.equal(r.text, 'Error: The folder of the keystore must be writable for the wallet lock; nothing was signed.', why);
-    assert.equal(r.isError, true);
-    assert.deepEqual([h.names(), h.reserves(), existsSync(h.lock)], [[], 0, false]);
-  };
-  chmodSync(dir, 0o500);
-  await refused('a folder without the write permission');
-  chmodSync(dir, 0o700);
-  for (const code of ['EPERM', 'EROFS']) {
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  writeFileSync(join(dir, 'wallet.keystore.json'), '{}');
+  writeFileSync(join(dir, 'wallet.keystore.json.purchase-lock'), 'the other server');
+  const loader = pathToFileURL(createRequire(import.meta.url).resolve('tsx')).href;
+  const server = spawn(process.execPath, ['--import', loader, join(import.meta.dirname, '../../src/index.ts')], {
+    env: { PATH: process.env.PATH, HOME: dir, TMPDIR: tmpdir(), DEMOS_STATE_DIR: dir, DEMOS_CONFIRM_CHANNELS: 'stderr', DEMOS_MCP_ENABLE_WRITES: '1' },
+    stdio: ['pipe', 'ignore', 'pipe'],
+  });
+  const ended = once(server, 'exit');
+  t.after(() => { server.kill('SIGKILL'); return ended; });
+  let said = '';
+  for await (const text of server.stderr.setEncoding('utf8')) if ((said += text).includes('writes=') && said.endsWith('\n')) break;
+  assert.match(said, /writes=off \(this wallet was in use/);
+  assert.match(said, RESTART);
+});
+
+test('a folder that takes no lock file is named as the reason, and nothing is signed', async (t) => {
+  for (const code of ['EROFS', 'EACCES', 'EPERM', 'ENOSPC']) {
+    const h = await locked(t);
+    const approval = await approved(h);
     const restore = replaceFs(t, 'openSync', (open, path, ...rest) => {
       if (path === h.lock) throw Object.assign(new Error('synthetic refusal'), { code });
       return open(path, ...rest);
     });
-    await refused(code);
+    const r = await h.call('demos_tx_submit', approval);
     restore();
+    assert.equal(r.isError, true, r.text);
+    if (code === 'ENOSPC') assert.doesNotMatch(r.text, /writable/, 'control: another fault is not blamed on the folder');
+    else assert.equal(r.text, `Error: the folder of the keystore must be writable for the wallet lock ${h.lock} (${code}); nothing was signed`);
+    assert.deepEqual([h.names(), h.reserves(), existsSync(h.lock)], [[], 0, false]);
+    assert.equal((await h.call('demos_tx_submit', approval)).json?.status, 'included', 'the approval was not used up');
   }
+});
+
+test('a lock that is gone when it is given back is reported as removed, with no file to remove', async (t) => {
+  for (const moment of ['during the broadcast', 'as it is given back']) {
+    const h = await locked(t);
+    const approval = await approved(h);
+    let restore = () => {};
+    if (moment === 'during the broadcast') broadcasts(h, async (p) => { unlinkSync(h.lock); return { txHash: p.hash, state: 'included', blockNumber: 1001 }; });
+    else restore = replaceFs(t, 'unlinkSync', (unlink, path) => { if (path === h.lock) unlink(path); return unlink(path); });
+    const r = await h.call('demos_tx_submit', approval);
+    restore();
+    assert.equal(r.json?.status, 'included', r.text);
+    assert.equal(r.json.lock_warning, `The wallet lock ${h.lock} was removed while this call ran, so another server may have used this wallet. ` +
+      'Before anything else, check on the chain whether the last payment went out.');
+  }
+});
+
+/** A server whose keystore is in a folder named like its passphrase, which the secret check lets through in no answer. */
+async function lockedUnderPassphrase(t: TestContext) {
+  const dir = mkdtempSync(join(tmpdir(), 'keystore-lock-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  mkdirSync(join(dir, PASSPHRASE));
+  return locked(t, { keystorePath: join(dir, PASSPHRASE, 'wallet') });
+}
+
+for (const [what, fails] of [['the result of a completed payment', false], ['the reason of a failed payment', true]] as const) {
+  test(`a lock warning that the secret check refuses never hides ${what}`, async (t) => {
+    for (const secret of ['in the path', 'in the warning itself']) {
+      const h = secret === 'in the path' ? await lockedUnderPassphrase(t) : await locked(t);
+      if (secret === 'in the warning itself') h.guard.register('could not be given back');
+      if (fails) h.wallet.preparePay = async () => { throw new Error('no connection'); };
+      const approval = await approved(h);
+      const restore = replaceFs(t, 'unlinkSync', (unlink, path) => {
+        if (path === h.lock) throw Object.assign(new Error('synthetic refusal'), { code: 'EACCES' });
+        return unlink(path);
+      });
+      const r = await h.call('demos_tx_submit', approval);
+      restore();
+      assert.equal(existsSync(h.lock), true, 'control: the lock was not given back');
+      if (fails) assert.match(r.text, /^Error: no connection/);
+      else assert.ok(r.json?.status === 'included' && r.json.receipt.chain.tx_hash, r.text);
+      if (secret === 'in the path') assert.match(r.text, /The wallet lock <keystore>\.purchase-lock could not be given back \(EACCES\)\. While that file exists/);
+      else assert.doesNotMatch(r.text, /wallet lock/, 'a warning refused even without its path is left out');
+      assert.equal(h.guard.leaks(r.text), false, r.text);
+    }
+  });
+}
+
+test('a lock warning still arrives in full after a long reason, and beside a reason that is withheld', async (t) => {
+  for (const reason of ['x'.repeat(900), `wrong passphrase ${PASSPHRASE}`]) {
+    const h = await locked(t);
+    h.wallet.preparePay = async () => { unlinkSync(h.lock); throw new Error(reason); };
+    const r = await submit(h);
+    assert.equal(r.isError, true, r.text);
+    assert.ok(r.text.startsWith(reason.startsWith('x') ? `Error: ${'x'.repeat(800)}. The wallet lock` : 'Error: error details withheld: they contained secret material. The wallet lock'), r.text);
+    assert.match(r.text, /check on the chain whether the last payment went out\.$/);
+    assert.equal(h.guard.leaks(r.text), false, r.text);
+  }
+});
+
+test('a payment stopped by a lock that went away says so, also when the path of the lock contains the passphrase', async (t) => {
+  const inUse = /this wallet is in use, or a server stopped while using it \(<keystore>\.purchase-lock\)/;
+  for (const signed of [false, true]) {
+    const h = await lockedUnderPassphrase(t);
+    const reserve = h.ledger.reserve, sign = h.wallet.preparePay;
+    if (signed) h.wallet.preparePay = async (...args) => { const p = await sign(...args); unlinkSync(h.lock); return p; };
+    else h.ledger.reserve = (...args) => { unlinkSync(h.lock); return reserve(...args); };
+    const r = await submit(h);
+    assert.deepEqual(h.names(), signed ? ['preparePay'] : []);
+    if (signed) {
+      assert.equal(r.json?.status, 'unknown', r.text);
+      assert.match(r.json.receipt.chain.tx_hash, /^[0-9a-f]{64}$/, 'the receipt of the signed payment is not lost');
+      assert.match(r.json.receipt.chain.detail, inUse);
+    } else assert.ok(r.isError && inUse.test(r.text), r.text);
+    assert.match(r.text, /The wallet lock <keystore>\.purchase-lock was removed while this call ran/);
+    assert.equal(h.guard.leaks(r.text), false, r.text);
+  }
+});
+
+test('a payment refused by a locked ledger says so, also when the path of the state directory contains the passphrase', async (t) => {
+  const h = await locked(t);
+  const approval = await approved(h);
+  writeFileSync(join(h.config.stateDir, 'spend-ledger.json.lock'), 'held');
+  const reserve = h.ledger.reserve;
+  h.ledger.reserve = (...args) => {
+    unlinkSync(h.lock);
+    // The ledger waits five seconds for its lock. They pass at once here.
+    let ms = 0;
+    const clock = t.mock.method(Date, 'now', () => (ms += 1_000));
+    try { return reserve(...args); } finally { clock.mock.restore(); }
+  };
+  h.guard.register(basename(h.config.stateDir));
+  const r = await h.call('demos_tx_submit', approval);
+  assert.equal(r.isError, true, r.text);
+  assert.match(r.text, /^Error: spend ledger is locked .*<state directory>\/spend-ledger\.json\.lock.*The wallet lock <keystore>\.purchase-lock was removed while this call ran/);
+  assert.equal(h.guard.leaks(r.text), false, r.text);
+});
+
+const CHECK_PROOF ={ kind: 'github', username: 'alice', proof_url: GIST };
+
+test('the check of a published proof looks for the purchase marker again once it holds the lock', async (t) => {
+  const h = await locked(t);
+  let made = 0;
+  const restore = replaceFs(t, 'openSync', (open, path, ...rest) => {
+    if (path === h.lock && made++ === 0) writeFileSync(h.marker, '');
+    return open(path, ...rest);
+  });
+  const r = await h.call('demos_onboard_check_proof', CHECK_PROOF);
+  restore();
+  assert.equal(made, 1, 'control: the marker came as the lock was taken');
+  assert.equal(r.isError, true, r.text);
+  assert.match(r.text, /purchase-only wallet: legacy signing is disabled/);
+  assert.deepEqual([h.names(), existsSync(h.lock)], [[], false], 'no proof text is signed');
+});
+
+test('a lock that cannot be given back is reported with the check of a published proof', async (t) => {
+  const h = await locked(t);
+  const restore = replaceFs(t, 'unlinkSync', (unlink, path) => {
+    if (path === h.lock) throw Object.assign(new Error('synthetic refusal'), { code: 'EACCES' });
+    return unlink(path);
+  });
+  const r = await h.call('demos_onboard_check_proof', CHECK_PROOF);
+  restore();
+  assert.deepEqual([r.json?.verified, h.names()], [false, ['proofPayload']], r.text);
+  assert.ok(r.json.lock_warning?.includes(`${h.lock} could not be given back (EACCES)`), r.text);
+});
+
+test("a failed save leaves another server's lock alone when that took the place of its own", async (t) => {
+  const h = await locked(t);
+  const approval = await approved(h);
+  let failed = 0;
+  const restore = replaceFs(t, 'fsyncSync', (sync, fd) => {
+    if (failed > 0 || !existsSync(h.lock) || fstatSync(fd).ino !== statSync(h.lock).ino) return sync(fd);
+    failed++;
+    // Its own file is still open here, so the new file cannot have the same inode.
+    unlinkSync(h.lock);
+    writeFileSync(h.lock, 'the other server');
+    throw Object.assign(new Error('synthetic refusal'), { code: 'ENOSPC' });
+  });
+  const r = await h.call('demos_tx_submit', approval);
+  restore();
+  assert.equal(failed, 1, 'control: the save failed once');
+  assert.match(r.text, /could not save the wallet lock .*ENOSPC.*nothing was signed/);
+  assert.deepEqual([h.names(), h.reserves()], [[], 0]);
+  assert.equal(existsSync(h.lock) && readFileSync(h.lock, 'utf8'), 'the other server');
+});
+
+for (const failing of ['the file', 'its folder']) {
+  test(`a save that fails at ${failing} leaves another server's lock alone, also when that has the file number of its own closed file`, async (t) => {
+    for (const readable of [true, false]) {
+      const h = await locked(t);
+      const approval = await approved(h);
+      let own: { fd: number; ino: number } | undefined, taken = false, failed = 0;
+      const restores = [
+        replaceFs(t, 'openSync', (open, path, ...rest) => {
+          const fd = open(path, ...rest);
+          if (path === h.lock) own ??= { fd, ino: fstatSync(fd).ino };
+          return fd;
+        }),
+        replaceFs(t, 'fsyncSync', (sync, fd) => {
+          if (!own || failed > 0 || (failing === 'the file' ? fd !== own.fd : !taken)) return sync(fd);
+          failed++;
+          throw Object.assign(new Error('synthetic refusal'), { code: 'ENOSPC' });
+        }),
+        // The other server makes its lock right after the file was closed.
+        replaceFs(t, 'closeSync', (close, fd) => {
+          close(fd);
+          if (taken || fd !== own?.fd) return;
+          taken = true;
+          rmSync(h.lock, { force: true });
+          writeFileSync(h.lock, 'the other server');
+        }),
+        // ext4 gives the free number to that lock by itself. On a file system that does not, it is set here.
+        replaceFs(t, 'lstatSync', (stat, path, ...rest) => {
+          const found = stat(path, ...rest);
+          return taken && path === h.lock && found ? Object.assign(found, { ino: own!.ino }) : found;
+        }),
+        replaceFs(t, 'readFileSync', (read, path, ...rest) => {
+          if (!readable && taken && path === h.lock) throw Object.assign(new Error('synthetic refusal'), { code: 'EACCES' });
+          return read(path, ...rest);
+        }),
+      ];
+      const r = await h.call('demos_tx_submit', approval);
+      for (const restore of restores.reverse()) restore();
+      assert.deepEqual([failed, taken], [1, true], 'control: the save failed once, and the other server made its lock');
+      assert.match(r.text, /could not save the wallet lock .*ENOSPC.*nothing was signed/);
+      assert.deepEqual([h.names(), h.reserves()], [[], 0]);
+      assert.equal(existsSync(h.lock) && readFileSync(h.lock, 'utf8'), 'the other server', readable ? 'readable' : 'not readable');
+    }
+  });
+}
+
+test('a lock that was written only in part is taken away again', async (t) => {
+  const h = await locked(t);
+  const approval = await approved(h);
+  let part = '';
+  const restore = replaceFs(t, 'writeFileSync', (write, file, data, ...rest) => {
+    if (part || typeof file !== 'number' || !existsSync(h.lock)) return write(file, data, ...rest);
+    write(file, String(data).slice(0, 10));
+    part = readFileSync(h.lock, 'utf8');
+    throw Object.assign(new Error('synthetic refusal'), { code: 'ENOSPC' });
+  });
+  const r = await h.call('demos_tx_submit', approval);
+  restore();
+  assert.equal(part.length, 10, 'control: the lock held only a part of its content');
+  assert.match(r.text, /could not save the wallet lock .*ENOSPC.*nothing was signed/);
+  assert.deepEqual([h.names(), h.reserves(), existsSync(h.lock)], [[], 0, false]);
   assert.equal((await h.call('demos_tx_submit', approval)).json?.status, 'included', 'the approval was not used up');
 });
+
+for (const [tool, said] of [
+  ['demos_network_info', (json: any) => [json.safety.writes]],
+  ['demos_onboard_status', (json: any) => [json.writes, json.next.say]],
+] as const) {
+  test(`${tool} says that the wallet is in use, also when the path of the lock contains the passphrase`, async (t) => {
+    for (const taken of ['before the start', 'later']) {
+      const dir = mkdtempSync(join(tmpdir(), 'keystore-lock-'));
+      t.after(() => rmSync(dir, { recursive: true, force: true }));
+      mkdirSync(join(dir, PASSPHRASE));
+      const key = join(dir, PASSPHRASE, 'wallet'), take = () => writeFileSync(`${key}.purchase-lock`, 'the other server');
+      writeFileSync(key, '{}');
+      const h = await harness({ DEMOS_MNEMONIC_FILE: '', DEMOS_KEYSTORE: key }, { beforeServer: () => { if (taken === 'before the start') take(); } });
+      t.after(() => rmSync(h.config.stateDir, { recursive: true, force: true }));
+      if (taken === 'later') take();
+      const r = await h.call(tool);
+      assert.equal(r.isError, false, `${taken}: ${r.text}`);
+      for (const text of said(r.json)) assert.ok(text.includes('(<keystore>.purchase-lock)') && (taken === 'later' ? IN_USE : RESTART).test(text), text);
+      if (tool === 'demos_onboard_status') assert.equal(r.json.next.step, 'wallet in use');
+      assert.equal(h.guard.leaks(r.text), false, r.text);
+    }
+  });
+}
 
 test('a keystore path that cannot be resolved refuses, and no lock file is made', async (t) => {
   const h = await locked(t);

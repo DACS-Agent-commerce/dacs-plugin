@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
 import {once} from 'node:events';
-import {existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync} from 'node:fs';
+import {chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync} from 'node:fs';
 import {createServer} from 'node:http';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
@@ -10,6 +10,7 @@ import {test} from 'node:test';
 import {setTimeout as delay} from 'node:timers/promises';
 import {fileURLToPath} from 'node:url';
 import {encryptMnemonic, writeKeystore} from '../../../dist/keystore.js';
+import {createPurchaseJournal} from '../../src/journal.mjs';
 import {PASSPHRASE} from './keystore-lock-worker.mjs';
 
 const worker = new URL('./keystore-lock-worker.mjs', import.meta.url);
@@ -191,6 +192,21 @@ test('the other server refuses while a purchase server holds the lock, and the s
   const paid = await server.call('demos_tx_submit', approval);
   assert.equal(JSON.parse(paid.text).status, 'included', paid.text);
   assert.deepEqual(w.node.writes(), [1, 1]);
+});
+
+test('a purchase server whose keystore folder takes no file names the setting to check, and writes nothing', LIMIT, async t => {
+  const w = await world(t), before = readdirSync(w.dir).sort();
+  let purchase;
+  chmodSync(w.dir, 0o500);
+  try {
+    assert.throws(() => writeFileSync(join(w.dir, 'control'), ''), {code: 'EACCES'}, 'control: this user cannot write there');
+    await assert.rejects(createPurchaseJournal({keystorePath: w.key}).withLock(assert.fail), {code: 'journal_folder_not_writable'});
+    purchase = await w.startPurchaseServer();
+  } finally { chmodSync(w.dir, 0o700); }
+  assert.deepEqual([purchase.marker, purchase.status], [false, 1]);
+  assert.equal(purchase.stderr, 'Buyer startup refused: The folder of the keystore must be writable for the wallet lock; check DEMOS_KEYSTORE.\n');
+  assert.deepEqual([readdirSync(w.dir).sort(), readdirSync(w.stateDir)], [before, []]);
+  assert.deepEqual(w.node.writes(), [0, 0]);
 });
 
 for (const [when, name, writes] of [['before the signature', 'getAddressNonce', [0, 0]], ['after the signature', 'confirmTx', [1, 0]], ['during the broadcast', 'broadcastTx', [1, 1]]]) {
