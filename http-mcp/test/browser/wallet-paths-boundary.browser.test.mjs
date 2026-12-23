@@ -74,6 +74,11 @@ test("portal call sites under testnet-tp1: the identity-with-delegation, Agreeme
       else await window.countersign(t);
     } catch (error) { return error.code ?? error.message; }
   }, { name, ...transport() });
+  // This page knows no profile that signs step by step: each of the three stops before the wallet and before its own request.
+  for (const site of ['planAgreement', 'signAgreement', 'countersign']) assert.equal(await invoke(site), 'profile_unknown');
+  assert.deepEqual(posts.splice(0), ['view']);
+  // Past that check the wallet itself still refuses every one of them.
+  await page.evaluate(() => window.setPageSdk(false));
   assert.equal(await invoke('countersign'), 'native_completion_held');
   held = false;
   for (const site of ['planAgreement', 'signAgreement', 'broker', 'countersign']) assert.equal(await invoke(site), 'tp1_effect_context_required');
