@@ -90,10 +90,10 @@ The checker, import-check and buyer rows have runners of their own, which stay
 unused while those rows are pending. The first two share one new folder outside
 the checkout, where the import check prepares both plugins. The buyer runner
 needs the approval record of the SDK archives in `DACS_BUYER_APPROVAL_RECORD`:
-it installs only archives that `scripts/ci/verify-buyer-archives.mjs` has just
-checked against that record, and replaces `node_modules` and `dist` in
-`stdio-mcp`. That check cannot fetch the archives yet, so the runner always stops
-before npm.
+it seeds only the verified SDK archives (checked against the approval record and
+both locks) before `npm ci --prefer-offline`, and replaces `node_modules` in
+`stdio-mcp` and `stdio-mcp/buyer` and `dist` in `stdio-mcp`. That check cannot
+fetch the archives yet, so the runner always stops before npm.
 
 Two things come from the environment. The root tests need the pinned gitleaks:
 set `GITLEAKS_BIN` to the binary the bounded installer placed, or put it on
