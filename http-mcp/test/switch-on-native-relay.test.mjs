@@ -597,6 +597,7 @@ test("a rejected keyless relay factory mounts no relay and the passive server st
   assert.equal(inputs.length, 1);
   assert.equal(sdk.tp1Relay, null);
   assert.ok(sdk.routeInputs.portal.nativeProfile);
+  for (const key of ['signedAdmission', 'signedTransport']) assert.ok(Object.hasOwn(sdk.routeInputs.portal, key) && sdk.routeInputs.portal[key] === null);
 });
 
 test("the portal passes both signed options unchanged to the wallet router", async t => {
@@ -604,7 +605,8 @@ test("the portal passes both signed options unchanged to the wallet router", asy
   assert.ok(Object.isFrozen(portal) && portal.nativeProfile && portal.tp1Relay);
   assert.equal(typeof portal.nativeTransportFor, 'function');
   assert.equal(portal.relayAccess, sdk.relayAccess);
-  for (const key of ['signedAdmission', 'signedTransport']) assert.ok(!Object.hasOwn(portal, key));
+  // Admission builds over the registered transport, so both signed keys are passed, the transport by identity.
+  assert.ok(portal.signedAdmission && portal.signedTransport === portal.tp1Relay.nativeTransport);
   const probe = new URL('../src/portal/routes.mjs?capture', import.meta.url).href;
   const wallet = new URL('./wallet-rpc.mjs?capture', probe).href;
   const hook = registerHooks({
@@ -624,7 +626,7 @@ test("the portal passes both signed options unchanged to the wallet router", asy
   try {
     const { createPortalRouter: portalProbe } = await import(probe);
     const { createWalletRpcRouter: walletProbe } = await import(wallet);
-    for (const pair of [{}, { signedAdmission: Object.freeze({}), signedTransport: Object.freeze({}) }]) {
+    for (const pair of [{ signedAdmission: null, signedTransport: null }, { signedAdmission: Object.freeze({}), signedTransport: Object.freeze({}) }]) {
       const check = (call, direct = false) => assert.throws(call, captured => {
         assert.equal(captured.marker, wallet);
         for (const key of ['nativeTransportFor', 'relayAccess', 'nativeProfile']) assert.equal(captured.raw[key], portal[key]);
