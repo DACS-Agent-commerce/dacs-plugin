@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
-import { makeJobCheckout } from '../lib/workflow-fixtures.mjs';
+import { makeJobCheckout, replaceOnce } from '../lib/workflow-fixtures.mjs';
 
 const GLOB_REQUIRED_NODE_MAJOR = 22;
 const HANG_LIMIT_MS = 60_000;
@@ -13,8 +13,10 @@ const RESULT_PREFIX = 'test-all: ';
 const ROOT = 'Root gate, lib and CI tests';
 const HTTP = 'http-mcp, browser files included';
 const STDIO = 'stdio typecheck and unit tests';
-const PENDING_RESULTS = ['Checker regression suite', 'W-6 import check, both plugins', 'Buyer execution suite', 'Buyer runtime refusal on the floor']
-  .map((suite) => `${suite}: unverifiable (pending-P54c2)`);
+const PENDING_RESULTS = [
+  'Checker regression suite: unverifiable (pending-P54c2c)', 'W-6 import check, both plugins: unverifiable (pending-P54c2c)',
+  'Buyer execution suite: unverifiable (pending-P54c2c)', 'Buyer runtime refusal on the floor: unverifiable (pending-P49e)',
+];
 const STDIO_FLOOR_NOT_RUN = `${STDIO}: unverifiable (runtime-20.19.0-not-run)`;
 /** An executable file that stands in for the browser the http-mcp row requires. */
 const BROWSER = process.execPath;
@@ -162,6 +164,19 @@ test('npm run test:all, executed as package.json defines it in a temporary proje
       `${ROOT}: unverifiable (sdk-input-unavailable)`, `${HTTP}: unverifiable (sdk-input-unavailable)`, `${STDIO}: unverifiable (suite-absent)`, ...PENDING_RESULTS,
     ]);
     assert.deepEqual(suitesRun(dir), []);
+  });
+
+  await t.test('each pending row reports its own later owner, and a row put back to the earlier owner shows as another line and stays uncredited', () => {
+    const rows = PENDING_RESULTS.map((line) => /^(.*): unverifiable \(pending-(\w+)\)$/.exec(line).slice(1));
+    for (const [index, [suite, owner]] of rows.entries()) {
+      const dir = makeMatrixProject();
+      replaceOnce(dir, 'scripts/ci/test-all.mjs', `suite: '${suite}', pending: '${owner}'`, `suite: '${suite}', pending: 'P54c2'`);
+      const result = runTestAll(dir);
+      assert.equal(result.status, EXIT.unverifiable, result.stdout + result.stderr);
+      const pending = resultsOf(result.stdout).slice(-PENDING_RESULTS.length);
+      assert.deepEqual(pending, PENDING_RESULTS.map((line, at) => (at === index ? `${suite}: unverifiable (pending-P54c2)` : line)));
+      assert.notDeepEqual(pending, PENDING_RESULTS);
+    }
   });
 
   await t.test('an interrupt stops the running suite, runs nothing after it and exits non-zero', async () => {
