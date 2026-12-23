@@ -1,0 +1,109 @@
+// What an answer, a refusal or a saved purchase means for the buyer. Nothing here sends, signs, saves or releases anything, and no words
+// of an error or a seller are passed on.
+import { OperationError } from '@kynesyslabs/dacs-client';
+import { gateRefusalText } from './purchase-gates.mjs';
+
+/** Every class an outcome can have. */
+export const OUTCOME_CLASSES = Object.freeze(['result', 'progress', 'unknown', 'suspended', 'held', 'readback-only', 'not-started', 'refused']);
+/** The client's ten answer classes: the class here, the retry, and whether the request reached the seller (null when that is not known). */
+const ANSWERS = Object.freeze({
+  result: ['result', 'none', true], progress: ['progress', 'resume', true], unknown: ['unknown', 'resume', null], suspended: ['suspended', 'resume', true],
+  held: ['held', 'resume', true], 'readback-only': ['readback-only', 'none', true], 'not-started': ['not-started', 'explicit-new', true],
+  'not-sent': ['not-started', 'explicit-new', false], definite: ['refused', 'none', true], 'failed-bootstrap': ['refused', 'explicit-new', true],
+});
+const REFUSED = 'buyer_operation_refused', STOPPED = 'writes_stopped', REAPPROVE = 'session_gone_reapprove';
+const STOPS = [STOPPED, 'stop_check_failed', 'stop_check_invalid', 'stop_check_timeout'];
+const DELEGATION_ENDS = ['seller_delegation_expiring', 'seller_delegation_expiring_payment_unresolved', 'seller_delegation_expired'];
+// The client's own words for why an answer is missing or a purchase is suspended. No other word becomes a cause.
+const CAUSES = [...STOPS, 'seller_stopped', 'explicit_resume_required', 'operation_suspended', 'profile_not_admitted',
+  'tls', 'network', 'response-auth', 'status-4xx', 'status-5xx', 'client-sign', 'timeout', 'address', 'redirect', 'oversized', 'other'];
+const isCode = value => typeof value === 'string' && /^[a-z][a-z0-9_]{0,63}$/.test(value);
+
+// Saved before the first byte can leave. Every other entry of a purchase's history, an unknown one too, may stand for a request that left.
+const BEFORE_FIRST_BYTE = ['created', 'agreement_pending', 'protocol_seller_session_begin_requested'];
+/**
+ * Whether the saved history shows earlier work: `{possibleDispatch, retainedWork}`, always the same value. With `historyMark` only the
+ * entries before it count, without it every entry does. An unreadable history and a mark that does not fit it count as earlier work.
+ */
+export function earlierAttemptsOf(history, historyMark) {
+  const isReadable = Array.isArray(history) && (historyMark === undefined || (Number.isSafeInteger(historyMark) && historyMark >= 0 && historyMark <= history.length));
+  const found = !isReadable || history.slice(0, historyMark).some(entry => !BEFORE_FIRST_BYTE.includes(entry?.type));
+  return Object.freeze({ possibleDispatch: found, retainedWork: found });
+}
+
+/**
+ * The outcome `{class, code, cause?, reason?, retry, transportInvoked}` of a client answer or error. Without proof that there was no
+ * earlier work, nothing is refused. `context` holds saved or current facts: knownPurchase, handoffExpired, recordedSuspension (the
+ * client's record), reapprovalRequired, reapprovalClosed and stopReason.
+ */
+export function outcomeOf(given, { earlierAttempts, context } = {}) {
+  const hasEarlier = earlierAttempts?.possibleDispatch !== false || earlierAttempts.retainedWork !== false;
+  const { knownPurchase, handoffExpired, recordedSuspension, reapprovalRequired, reapprovalClosed, stopReason } = context ?? {};
+  const answer = typeof given?.answerClass === 'string' && Object.hasOwn(ANSWERS, given.answerClass) ? ANSWERS[given.answerClass] : null;
+  // The client's own refusal, without a class, was raised on this computer.
+  const isUnsent = given instanceof OperationError && given.answerClass === undefined && !hasEarlier;
+  const code = isCode(given?.code) ? given.code : REFUSED, transportInvoked = answer ? answer[2] : isUnsent ? false : null;
+  const outcome = (cls, itsCode, retry, more) => Object.freeze({ class: cls, code: itsCode, ...more, retry, transportInvoked });
+
+  if (recordedSuspension) {
+    const cause = CAUSES.find(known => known === recordedSuspension.cause);
+    return outcome('suspended', STOPS.includes(cause) ? STOPPED : cause ?? 'operation_suspended', 'resume', cause && { cause });
+  }
+  if (!answer && STOPS.includes(code)) {
+    const more = { ...(code !== STOPPED && { cause: code }), ...(['kill', 'plugin_held'].includes(stopReason) && { reason: stopReason }) };
+    return hasEarlier ? outcome('held', STOPPED, 'resume', more) : outcome('refused', STOPPED, 'none', more);
+  }
+  if (DELEGATION_ENDS.includes(code) || (code === 'not_found' && knownPurchase && handoffExpired)) return outcome('readback-only', code, 'none');
+  if (code === REAPPROVE || (reapprovalRequired && reapprovalClosed)) return outcome('readback-only', code === REFUSED ? REAPPROVE : code, 'resume');
+
+  const cause = CAUSES.find(known => known === given?.causeCode), more = cause && { cause };
+  if (isUnsent) return outcome('refused', code, 'none', more);
+  if (!answer || (hasEarlier && answer[0] === 'refused')) return outcome('unknown', code, 'resume', more);
+  return outcome(answer[0], code, hasEarlier && given.answerClass === 'not-sent' ? 'resume' : answer[1], more);
+}
+
+const PAYMENT_TRACES = ['protocol_native_wallet_guard_issued', 'protocol_native_transfer_observed', 'broadcast_reported', 'payment_uncertain'];
+/** How a cancelled or expired purchase ended, `{code, text}`, or null without proof that no payment was signed or sent. */
+export function endingOf({ id, status, state }, history) {
+  const { nativePaymentLaneIssued, planned, walletAnchor, agreement, commitment } = state?.protocol ?? { nativePaymentLaneIssued: true };
+  if (!['cancelled', 'expired'].includes(status) || nativePaymentLaneIssued === true || !Array.isArray(history)
+    || history.some(entry => PAYMENT_TRACES.includes(entry?.type))) return null;
+  if (agreement?.anchorReceipt) {
+    return { code: 'order_recorded_never_paid', text: `The order for purchase ${id} was recorded but never paid. This purchase has ended. The seller was not paid. `
+      + 'No payment was signed or sent. Only the fee for recording the order was spent. If the seller acts on this order later, the purchase stays ended.'
+      + (commitment ? ' The seller has acted on this order. The purchase stays ended and you owe no payment here.' : '') };
+  }
+  if (planned || walletAnchor) return { code: 'ended_record_unknown', text: `Purchase ${id} has ended. The seller was not paid. This computer cannot tell whether the order was recorded.` };
+  if (agreement) return null;
+  return status === 'cancelled' ? { code: 'cancelled_unpaid', text: `Purchase ${id} was cancelled before its order was recorded. Nothing was paid.` }
+    : { code: 'expired_unpaid', text: `Purchase ${id} ran out of time and has ended. Nothing was paid.` };
+}
+
+const NOTHING = 'Nothing was signed or paid.';
+const PLAIN = Object.freeze({
+  approval_record_full: 'The approval record on this computer is full, so no new purchase can start. Nothing was prepared, approved or paid. '
+    + 'Finish or cancel your open purchases, then try again. If none is open, keep the record file and ask for help. Do not delete it.',
+  purchase_charge_cap: `The fees and storage for this purchase would cost more than this buyer's limit. You were not asked to approve anything. ${NOTHING}`,
+  approval_expired: `You did not answer in time. That is not an approval. ${NOTHING}`,
+  approval_declined: `You declined. ${NOTHING}`,
+  approval_card_invalid: `The text to sign could not be shown in full, so you were not asked. ${NOTHING}`,
+  approval_prompt_mismatch: `The text to sign is not the text you were shown. ${NOTHING}`,
+});
+/** The fixed text of a refusal before anything was signed, or null. */
+export const plainRefusal = code => typeof code === 'string' && Object.hasOwn(PLAIN, code) ? PLAIN[code] : null;
+
+// Codes a tool may answer whatever class throws them.
+const PASSED = ['funded_purchase_unavailable', 'approval_expiry_invalid', 'directory_origin_required', 'testnet_admission_refused', 'approval_terminal_unavailable'];
+/**
+ * The closed answer `{code, message?, blockingPurchaseId?, fields?}` of a tool for anything thrown. Later pages and steps refuse with the
+ * same codes as the first approval, so except for a full record a fixed text needs `details.beforeSigning`, which only `buy` sets.
+ */
+export function toolRefusal(error) {
+  try {
+    const { code, details } = error;
+    if (!isCode(code) || !(error instanceof OperationError || PASSED.includes(code))) return { code: REFUSED };
+    const gateText = gateRefusalText(error), message = gateText ?? (code === 'approval_record_full' || details?.beforeSigning === true ? plainRefusal(code) : null);
+    return { code, ...(message && { message }), ...(gateText && code === 'purchase_wallet_blocked' && { blockingPurchaseId: details.blockingPurchaseId }),
+      ...(gateText && code === 'buy_input_invalid' && { fields: details.fields }) };
+  } catch { return { code: REFUSED }; }
+}

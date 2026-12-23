@@ -1,7 +1,7 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
-import { canonicalize, isPurchaseOperationId, normalizeDemAmount, OperationError, PAID_WRITE_FEE_CEILING_OS } from '@kynesyslabs/dacs-client';
+import { canonicalize, isPurchaseOperationId, networkIdentityLabel, normalizeDemAmount, OperationError, PAID_WRITE_FEE_CEILING_OS, PURCHASE_STATUS_HELP } from '@kynesyslabs/dacs-client';
 import { escapeHtml as esc } from '../dist/approval.js';
 import { osToDem } from '../dist/amount.js';
 import { printable } from '../dist/confirm-text.js';
@@ -81,6 +81,9 @@ export function feeCeilingLine(feeCeilingOs) {
 /** What a purchase costs besides its price, for the Approval 1 card. */
 export const paidWriteLines = feeCeilingOs => ['You pay for two writes: the Agreement record and the payment.', feeCeilingLine(feeCeilingOs),
   'Your permission for the seller session is a signature and costs nothing. The seller pays for its own payment and delivery records. Any other paid write would need its own approval.'];
+
+/** The client's own words for the network a purchase is bound to and for its saved status. */
+export const purchaseLabels = ({terms, status}) => Object.freeze({network: networkIdentityLabel(terms.domain), status: PURCHASE_STATUS_HELP[status]});
 
 /** The rows of a text that will be signed, one per line and its full hash. Text the page would change or cut refuses. */
 export function wholeTextRows(label, text) {
