@@ -154,6 +154,9 @@ test('from the view route to the page, a delivered report is shown whole up to t
 
   // An unshaped report above the limit gets neither a preview promise nor a hash-mismatch reason; spoofed flags are stripped.
   protocol.delivery.report.kind = 'other';
+  // The shorter kind must not bring the report back under the limit.
+  protocol.delivery.report.content.text += 'x'.repeat(100);
+  assert.ok(escapeJson(protocol.delivery.report).length > SELLER_REPORT_MAX);
   protocol.delivery.reportOmitted = 'preview';
   const unshaped = await read();
   assert.equal(Object.hasOwn(unshaped.delivery, 'report'), false);

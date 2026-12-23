@@ -659,7 +659,7 @@ Files: 961 (verbatim 391, edited 243, changed here 104, added 223).
 | `http-mcp/test/portal-source-binding.test.mjs` | `2f4c26c02659182573d30fe6b0b494b55a8052c7` | verbatim |
 | `http-mcp/test/portal-states.test.mjs` | `063101821d3ef4c92c734c7288a57adddeb2c393` | changed here after a verbatim import: refusal texts, the payment limit and status, and ending a purchase on the page |
 | `http-mcp/test/portal-unknown-payment.test.mjs` | `6c564b47ccc39048143ec562bff0279e60fd3edd` | added: tests of payment notes and uncertain outcomes across tabs and attempts |
-| `http-mcp/test/portal-view-bounds.test.mjs` | `f871b195ac53e9cf2de29610c4dcf9caa0b4c558` | added: tests of the bounds of portal answers, and of a delivered report from the view route to the page; then changed here: cover preview eligibility, oversized hash mismatch, BigInt omission, preserved saved signature, and plain-string truncation |
+| `http-mcp/test/portal-view-bounds.test.mjs` | `8359b586d984a2115c928f9d8e1974030fbf49f4` | added: tests of the bounds of portal answers, and of a delivered report from the view route to the page; then changed here: cover preview eligibility, oversized hash mismatch, BigInt omission, preserved saved signature, and plain-string truncation |
 | `http-mcp/test/portal-wallet-sign.test.mjs` | `660cd223027bcc74100a0de6772836d7297edf73` | added: what the portal's `walletSign` returns for each wallet answer, run from the shipped `portal.js` |
 | `http-mcp/test/protocol-revision-races.test.mjs` | `12f7071276863c0e962f6da65e9b070cce776bfb` | edited: comments and test names: internal review and process references removed; no behaviour change |
 | `http-mcp/test/public-sr2-projection.browser.test.mjs` | `35d69e1df452cb36e9c2594cc8a867dc8c229fd2` | verbatim |
