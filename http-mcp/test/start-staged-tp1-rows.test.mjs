@@ -1,0 +1,539 @@
+// Integration rows for staged testnet Start: live signed resume vs restart readback-only,
+// create-recovery, start fence ordering, stage-3 polling and timeout, boundedJson per-route
+// validators, sellerTextLine display points, page boot profile classification, purchases-off
+// behaviour, fee ceiling forwarding, wire vectors and approval driver unit checks.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import vm from 'node:vm';
+import { canonicalize, compositeVerificationAddress, sha256Hex } from '@kynesyslabs/dacs';
+import { PAID_WRITE_FEE_CEILING_OS } from '@kynesyslabs/dacs-client';
+import { BoundedHttpError } from '../public/portal/embedded-wallet/bounded-http.mjs';
+import { TP1_IDENTITY_RECORD } from '../public/portal/tp1-identity-record.mjs';
+import { DACS_STORAGE_ANCHOR_CHAIN_IDENTITY } from '../public/portal/embedded-wallet/sdk-provider.mjs';
+import { runStart } from '../public/portal-intent/start-flow.mjs';
+import * as portal from '../public/portal-intent/intent.mjs';
+import { sellerTextLine } from '../public/portal/seller-text.mjs';
+import { preflightSwitchOn } from '../src/sdk/switch-on.mjs';
+import { startHarness } from './helpers/harness.mjs';
+import { portalHarness } from './helpers/portal-auto-harness.mjs';
+import { flush } from './helpers/portal-auto-dom.mjs';
+import { driveStartApproval } from './helpers/start-staged-approval.mjs';
+import { makeStagedFixture, makeStagedWorld, ORIGIN } from './helpers/start-staged-tp1-world.mjs';
+
+test('live signed resume restores checked Agreement without a second signature and hands view to stage5; restart stays passive readback only', async () => {
+  // Live-process signed resume.
+  const fx = await makeStagedFixture({ resumeKind: 'signed' });
+  const w = makeStagedWorld(fx);
+  const view = await runStart(w.runArgs());
+  assert.equal(view.delivery.state, 'issued');
+  assert.equal(w.signed.length, 0, 'no second Agreement signature');
+  assert.deepEqual(w.posts.map((p) => p.stage), ['start', 'sign']);
+  assert.deepEqual(Object.keys(w.posts[1].body).sort(), ['intent', 'token'], 'unsigned stage 4 POST');
+  assert.equal(w.stage5Calls.length, 1);
+  assert.equal(w.stage5Calls[0].recovery, undefined);
+  assert.equal(w.stage5Calls[0].view.delivery.state, 'issued');
+
+  // Clean restart at the same cut: page only reads /view, shows saved status, never invokes runStart or signs.
+  const h = portalHarness(
+    { status: 'agreement_pending', delivery: fx.delivery, evidence: { protocol: { stage: 'agreement-signing' } } },
+    async (path) => {
+      if (path.includes('/intent/')) throw new Error('restart must never post to intent routes');
+      return { ok: true, data: {} };
+    },
+    { page: 'hooked', pageSdk: true },
+  );
+  let runStartCalled = 0;
+  h.context.spy = { covers: () => true, run: async () => { runStartCalled += 1; return {}; } };
+  vm.runInContext('startIntent=spy', h.context);
+  await h.start();
+  assert.deepEqual(h.requests.map((r) => r.path), ['/portal/api/purchase/TEST/view']);
+  assert.equal(runStartCalled, 0);
+  assert.equal(h.wallet.length, 0);
+
+  // Unreadable view after restart fails closed without starting anything.
+  const bad = portalHarness(
+    { status: 'agreement_pending' },
+    async () => ({ ok: false, status: 503, data: {} }),
+    {
+      page: 'hooked',
+      pageSdk: true,
+      transport: async () => ({ ok: false, status: 503, json: async () => ({ error: 'unavailable', message: 'unknown purchase status' }) }),
+    },
+  );
+  bad.context.spy = { covers: () => true, run: async () => { runStartCalled += 1; return {}; } };
+  vm.runInContext('startIntent=spy', bad.context);
+  await assert.rejects(bad.start(), /unknown|failed/i);
+  assert.equal(runStartCalled, 0);
+  assert.equal(bad.wallet.length, 0);
+});
+
+test('create-recovery branches before buildIntent and gate.open, makes zero stage 2-4 calls, and calls stage5 once with recovery: true', async () => {
+  const fx = await makeStagedFixture({ resumeKind: 'create-recovery' });
+  const w = makeStagedWorld(fx);
+  let openCalls = 0;
+  const origOpen = w.gate.open;
+  const gate = { ...w.gate, open: async (...args) => { openCalls += 1; return origOpen(...args); } };
+  await runStart({ ...w.runArgs(), gate });
+  assert.equal(openCalls, 0);
+  assert.equal(w.dialogs.length, 0);
+  assert.equal(w.signed.length, 0);
+  assert.deepEqual(w.posts.map((p) => p.stage), ['start']);
+  assert.equal(w.stage5Calls.length, 1);
+  assert.equal(w.stage5Calls[0].recovery, true);
+});
+
+test('Start calls gate.beginStart before any digest or stage 2 request and opens the gate with that exact fence', async () => {
+  const fx = await makeStagedFixture({ resumeKind: 'reuse-delegation' });
+  const w = makeStagedWorld(fx);
+  const events = [];
+  let issuedFence = null;
+  let openedWithFence = null;
+  const origBegin = w.gate.beginStart;
+  const origOpen = w.gate.open;
+  const gate = {
+    ...w.gate,
+    beginStart(wallet) {
+      issuedFence = origBegin(wallet);
+      events.push('beginStart');
+      return issuedFence;
+    },
+    async open(intent, options) {
+      openedWithFence = options?.start;
+      events.push('open');
+      return origOpen(intent, options);
+    },
+  };
+  await runStart({ ...w.runArgs(), gate });
+  assert.deepEqual(events, ['beginStart', 'open']);
+  assert.equal(openedWithFence, issuedFence);
+});
+
+test('stage 3 polls presentation 202 and context plan_in_progress unsigned at >=2s spacing with 65s deadline, stops on held context and logs unknown on timeout', async () => {
+  // Presentation 202 -> unsigned poll -> 200; context 202 plan_in_progress -> unsigned poll -> 200.
+  {
+    const fx = await makeStagedFixture({ resumeKind: 'reuse-delegation' });
+    let presCount = 0;
+    let ctxCount = 0;
+    const w = makeStagedWorld(fx, {
+      onStage: async (stage) => {
+        if (stage === 'presentation') {
+          presCount += 1;
+          if (presCount === 1) return { status: 202, json: { error: 'context_attempt_pending', message: 'still checking identity' } };
+          return fx.answers.presentation;
+        }
+        if (stage === 'context') {
+          ctxCount += 1;
+          if (ctxCount === 1) return { status: 202, json: { error: 'plan_in_progress', message: 'planning Agreement' } };
+          return fx.answers.context;
+        }
+        return fx.answers[stage];
+      },
+    });
+    const view = await runStart(w.runArgs());
+    assert.equal(view.status, 'awaiting_approval');
+    assert.equal(presCount, 2);
+    assert.equal(ctxCount, 2);
+    assert.equal(w.signed.filter((s) => s.purpose === 'identity-presentation').length, 1, 'no second presentation signature');
+    assert.deepEqual(Object.keys(w.posts.filter((p) => p.stage === 'presentation')[1].body).sort(), ['intent', 'token']);
+    assert.ok(w.waits.length >= 2 && w.waits.every((ms) => ms >= 2000));
+    const deadlines = w.boundedCalls.map((c) => [c.url.split('/').at(-1), c.deadlineMs]);
+    assert.deepEqual(deadlines, [
+      ['start', 10000], ['delegation', 10000], ['presentation', 10000], ['presentation', 65000],
+      ['context', 65000], ['context', 65000], ['sign', 10000],
+    ]);
+  }
+
+  // Context 202 context_attempt_pending stops active polling immediately (passive readback only).
+  {
+    const fx = await makeStagedFixture({ resumeKind: 'pending-context' });
+    let ctxCalls = 0;
+    const w = makeStagedWorld(fx, {
+      onStage: async (stage) => {
+        if (stage === 'context') {
+          ctxCalls += 1;
+          return { status: 202, json: { error: 'context_attempt_pending', message: 'context attempt held' } };
+        }
+        return fx.answers[stage];
+      },
+    });
+    await assert.rejects(runStart(w.runArgs()), { code: 'context_attempt_pending', readbackOnly: true });
+    assert.equal(ctxCalls, 1, 'stopped polling immediately');
+    assert.equal(w.waits.length, 0);
+    assert.equal(w.signed.length, 0);
+  }
+
+  // Stage-3 bounded_timeout logs "unknown, checking" and grants no signature.
+  {
+    const fx = await makeStagedFixture({ resumeKind: 'pending-context' });
+    const w = makeStagedWorld(fx, {
+      onStage: async (stage) => {
+        if (stage === 'context') throw new BoundedHttpError('bounded_timeout', { invoked: true });
+        return fx.answers[stage];
+      },
+    });
+    await assert.rejects(runStart(w.runArgs()), { code: 'bounded_timeout' });
+    assert.equal(w.signed.length, 0);
+    assert.ok(w.logs.some((l) => /unknown, checking/i.test(l.text)));
+  }
+});
+
+test('boundedJson validators check every route shape, decode 409 write-fee-cap and session_gone_reapprove, reject extra/forbidden fields and stay under 64 KiB', async () => {
+  // 409 write-fee-cap at start, begin, delegation, presentation, context, sign.
+  for (const failStage of ['start', 'begin', 'delegation', 'presentation', 'context', 'sign']) {
+    const fx = await makeStagedFixture({ resumeKind: failStage === 'begin' ? 'begin' : 'begin', needsProof: false });
+    const w = makeStagedWorld(fx, {
+      onStage: async (stage) => {
+        if (stage === failStage) return { status: 409, json: { error: 'write-fee-cap', message: 'fee exceeds 18 DEM' } };
+        return fx.answers[stage];
+      },
+    });
+    await assert.rejects(runStart(w.runArgs()), { code: 'write-fee-cap' }, failStage);
+    assert.ok(w.boundedCalls.every((c) => c.acceptType === 'function' && c.maxBytes === 65536 && c.credentials === 'same-origin'));
+    if (failStage === 'start' || failStage === 'begin') {
+      assert.equal(w.dialogs.length, 0, `${failStage}: zero dialogs`);
+      assert.equal(w.signed.length, 0, `${failStage}: zero signatures`);
+    }
+  }
+
+  // 409 session_gone_reapprove ends attempt with no further POST.
+  {
+    const fx = await makeStagedFixture({ resumeKind: 'reuse-delegation' });
+    const w = makeStagedWorld(fx, {
+      onStage: async (stage) => (stage === 'delegation'
+        ? { status: 409, json: { error: 'session_gone_reapprove', message: 'seller session ended' } }
+        : fx.answers[stage]),
+    });
+    await assert.rejects(runStart(w.runArgs()), { code: 'session_gone_reapprove' });
+    assert.deepEqual(w.posts.map((p) => p.stage), ['start', 'delegation']);
+    assert.equal(w.signed.length, 0);
+  }
+
+  // Rejects forbidden view members, unreachable resign-delegation, swapped shapes, malformed error codes.
+  const badStartCases = [
+    ['forbidden evidence', (s) => ({ ...s, evidence: {} })],
+    ['forbidden planRunning', (s) => ({ ...s, planRunning: true })],
+    ['forbidden autoAdvance', (s) => ({ ...s, autoAdvance: {} })],
+    ['forbidden showcaseProgress', (s) => ({ ...s, showcaseProgress: {} })],
+    ['unreachable resign-delegation', (s) => ({ ...s, start: { ...s.start, resume: { kind: 'resign-delegation', next: null } } })],
+    ['non-null delegation on failed', (s) => ({ ...s, start: { ...s.start, resume: { kind: 'failed', code: 'x', freshPurchase: true } } })],
+    ['bad fee string', (s) => ({ ...s, paidWriteFeeCeilingOs: '0' })],
+  ];
+  for (const [label, mutate] of badStartCases) {
+    const fx = await makeStagedFixture({ resumeKind: 'reuse-delegation' });
+    const w = makeStagedWorld(fx, {
+      onStage: async () => ({ status: 200, json: mutate(structuredClone(fx.answers.start.json)) }),
+    });
+    await assert.rejects(runStart(w.runArgs()), { code: 'bounded_shape' }, label);
+    assert.equal(w.dialogs.length, 0, label);
+  }
+
+  // Malformed 409 error code rejected before next stage.
+  {
+    const fx = await makeStagedFixture({ resumeKind: 'reuse-delegation' });
+    const w = makeStagedWorld(fx, {
+      onStage: async () => ({ status: 409, json: { error: 'INVALID CODE!', message: 'bad' } }),
+    });
+    await assert.rejects(runStart(w.runArgs()), { code: 'bounded_shape' });
+  }
+
+  // Largest legal Start and context answers serialize well below 65,536 bytes.
+  const fx = await makeStagedFixture({ resumeKind: 'begin', needsProof: true });
+  assert.ok(Buffer.byteLength(JSON.stringify(fx.answers.start.json), 'utf8') < 65536);
+  assert.ok(Buffer.byteLength(JSON.stringify(fx.answers.context.json), 'utf8') < 65536);
+});
+
+test('seller-text sanitization neutralizes control, format and bidi characters at unit and mounted page display points', async () => {
+  const hostile = 'hello\r\n\u202Eworld\u0007\u2028\u2029\u200B<b>tag</b>';
+  const cleaned = sellerTextLine(hostile);
+  assert.equal(cleaned, 'hello world <b>tag</b>');
+  assert.equal(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(cleaned), false);
+  assert.equal(sellerTextLine({ a: 'x\n\u202Ey' }), '{"a":"x\\n y"}'.replace(' ', ' '));
+  assert.equal(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(sellerTextLine({ a: 'x\n\u202Ey' })), false);
+
+  // Mounted page display points: log(), lastAttempt.reason, delivery evidence hold reason, bootstrapCode.
+  const h = portalHarness(
+    {
+      status: 'agreement_pending',
+      evidence: {
+        protocol: {
+          stage: 'identity',
+          jobId: 'job-1',
+          sellerAgent: 'seller',
+          substrate: 'sub',
+          delivery: { evidencePublication: 'held-evidence-rejected', evidenceHold: { reason: `ev${hostile}` } },
+          lastAttempt: { step: 'plan', outcome: 'failed', reason: `la${hostile}` },
+          next: `nx${hostile}`,
+        },
+      },
+    },
+    async () => ({ ok: true, data: {} }),
+    { page: 'plain', pageSdk: false },
+  );
+  await h.start();
+  vm.runInContext(`log(${JSON.stringify(`lg${hostile}`)}, 'bad')`, h.context);
+  const err = Object.assign(new Error('failed'), { bootstrapCode: `bc${hostile}` });
+  const btn = h.context.action('Run', async () => { throw err; }, { id: 'san-btn' });
+  h.document.getElementById('flow').append(btn);
+  await btn.fire('click');
+  await flush();
+
+  const renderedFlow = h.document.getElementById('flow').text;
+  const renderedLog = h.document.getElementById('log').text;
+  for (const [where, text] of [['flow', renderedFlow], ['log', renderedLog]]) {
+    assert.equal(/[\r\n\u202E\u0007\u2028\u2029\u200B]/.test(text), false, `${where} stripped hostile characters`);
+  }
+  assert.ok(renderedFlow.includes('evhello world <b>tag</b>'));
+  assert.ok(renderedFlow.includes('lahello world <b>tag</b>'));
+  assert.ok(renderedFlow.includes('nxhello world <b>tag</b>'));
+  assert.ok(renderedLog.includes('lghello world <b>tag</b>'));
+  assert.ok(renderedLog.includes('bchello world <b>tag</b>'));
+});
+
+test('stage 2-3 challenge time, identity message and Vet ref checks enforce exact matches and reject foreign job Vet refs', async () => {
+  // Altered challengeScope.generatedAt at context refuses before Agreement signing.
+  {
+    const fx = await makeStagedFixture({ resumeKind: 'reuse-delegation' });
+    const w = makeStagedWorld(fx, {
+      onStage: async (stage) => {
+        if (stage === 'context') {
+          return { status: 200, json: { ...fx.answers.context.json, challengeScope: { generatedAt: fx.generatedAt + 1 } } };
+        }
+        return fx.answers[stage];
+      },
+    });
+    await assert.rejects(runStart(w.runArgs()), { name: 'IntentMismatch', field: 'agreement' });
+    assert.equal(w.signed.filter((s) => s.purpose === 'agreement').length, 0);
+  }
+
+  // Foreign job's Vet ref at context refuses before Agreement signing.
+  {
+    const fx = await makeStagedFixture({ resumeKind: 'pending-context' });
+    const foreignLocator = compositeVerificationAddress('01M4F1QVZYWQKAXBWNQPHZXXZT', fx.intent.buyer);
+    const badVetRefs = {
+      buyer: { ...fx.vetRefs.buyer, anchor: { kind: 'storage-program', locator: foreignLocator } },
+      seller: fx.vetRefs.seller,
+    };
+    const w = makeStagedWorld(fx, {
+      onStage: async (stage) => (stage === 'context'
+        ? { status: 200, json: { ...fx.answers.context.json, context: { vetRefs: badVetRefs } } }
+        : fx.answers[stage]),
+    });
+    await assert.rejects(runStart(w.runArgs()), { name: 'IntentMismatch', field: 'agreement' });
+    assert.equal(w.signed.length, 0);
+  }
+
+  // Altered identity message at delegation refuses before identity signing.
+  {
+    const fx = await makeStagedFixture({ resumeKind: 'reuse-delegation' });
+    const w = makeStagedWorld(fx, {
+      onStage: async (stage) => (stage === 'delegation'
+        ? { status: 200, json: { ...fx.answers.delegation.json, identity: { ...fx.answers.delegation.json.identity, message: `${fx.identityMessage}0` } } }
+        : fx.answers[stage]),
+    });
+    await assert.rejects(runStart(w.runArgs()), { name: 'IntentMismatch', field: 'identity' });
+    assert.equal(w.signed.length, 0);
+  }
+});
+
+test('mounted page sets sdk: true only for exact approved 8-member TP-1 boot answer and checks open/throw matrix for missing, malformed, held and off', async () => {
+  const validTp1 = {
+    writes: 'testnet-tp1',
+    profile: 'testnet-tp1',
+    network: TP1_IDENTITY_RECORD.network,
+    chainIdentity: TP1_IDENTITY_RECORD.chainIdentity,
+    pinVersion: TP1_IDENTITY_RECORD.pinVersion,
+    rpcUrl: `${ORIGIN}/portal/api/devnet-native-wallet-rpc`,
+    bindingUrl: `${ORIGIN}/portal/api/devnet-native-wallet-binding`,
+    authorityUrl: `${ORIGIN}/portal/api/tp1/authority`,
+  };
+  const tp1PinMod = await import('../public/portal/embedded-wallet/tp1-pin.mjs');
+
+  async function bootPage(profileResponse) {
+    const h = portalHarness(
+      { status: 'agreement_pending', evidence: { protocol: { stage: 'identity' } } },
+      async (path) => (path.endsWith('/embedded-wallet/profile') ? profileResponse : { ok: true, data: {} }),
+      { page: 'hooked', pageSdk: 'boot' },
+    );
+    h.context.location.origin = ORIGIN;
+    const opened = [];
+    h.context.load = async (specifier) => {
+      if (specifier === '/portal/assets/embedded-wallet/tp1-pin.mjs') return tp1PinMod;
+      return { openEmbeddedWallet: async (_root, options) => { opened.push(options); return { ready: Promise.resolve(), destroy() {} }; } };
+    };
+    await vm.runInContext('detectSimulatedProfile()', h.context);
+    return { h, opened };
+  }
+
+  // Exact 8-member approved TP-1 answer -> pageSdk === true and openEmbeddedWallet receives sdk: true.
+  {
+    const { h, opened } = await bootPage({ ok: true, data: validTp1 });
+    assert.equal(vm.runInContext('pageSdk', h.context), true);
+    await vm.runInContext('useEmbeddedWallet()', h.context);
+    assert.deepEqual(opened.map((o) => o.sdk), [true]);
+  }
+
+  // Invalid / malformed / held / absent / wrong-origin / extra-key / fixture-chain answers -> pageSdk === null, zero approvals/signatures.
+  const badProfiles = [
+    ['held', { ok: true, data: { writes: 'off-held', testnet: { profile: 'held', network: 'demos-testnet' } } }, true],
+    ['missing/failed', { ok: false, status: 500, data: {} }, false],
+    ['empty object', { ok: true, data: {} }, false],
+    ['extra key on tp1', { ok: true, data: { ...validTp1, extra: 1 } }, true],
+    ['missing key on tp1', { ok: true, data: Object.fromEntries(Object.entries(validTp1).filter(([k]) => k !== 'authorityUrl')) }, true],
+    ['wrong record', { ok: true, data: { ...validTp1, chainIdentity: '1'.repeat(64) } }, true],
+    ['fixture chain identity', { ok: true, data: { ...validTp1, chainIdentity: DACS_STORAGE_ANCHOR_CHAIN_IDENTITY } }, true],
+    ['wrong origin url', { ok: true, data: { ...validTp1, rpcUrl: 'https://evil.example/portal/api/devnet-native-wallet-rpc' } }, true],
+  ];
+  for (const [label, response, opensWallet] of badProfiles) {
+    const { h, opened } = await bootPage(response);
+    assert.equal(vm.runInContext('pageSdk', h.context), null, `${label}: pageSdk stays null`);
+    if (opensWallet) {
+      await vm.runInContext('useEmbeddedWallet()', h.context);
+      assert.deepEqual(opened.map((o) => o.sdk), [null], `${label}: wallet opens with sdk: null`);
+    } else {
+      await assert.rejects(vm.runInContext('useEmbeddedWallet()', h.context), /failed|not recognized/i, `${label}: refuses to open wallet`);
+      assert.equal(opened.length, 0, `${label}: wallet did not open`);
+    }
+    assert.equal(h.wallet.length, 0, `${label}: zero signatures`);
+  }
+
+  // Explicit writes: 'off' opens without transport and sets pageSdk: false.
+  {
+    const { h, opened } = await bootPage({ ok: true, data: { writes: 'off' } });
+    assert.equal(vm.runInContext('pageSdk', h.context), false);
+    await vm.runInContext('useEmbeddedWallet()', h.context);
+    assert.equal(opened.length, 1);
+    assert.equal(opened[0].transactionTransport, undefined);
+    assert.equal(opened[0].sdk, false);
+  }
+});
+
+test('SDK purchases off with intent approval on boots, refuses Start 503 not_configured before dialog, and off static import graph loads seller-text without intent or bounded-http', async (t) => {
+  // Intent approval off: static import graph loads seller-text.mjs, never /portal/assets/intent/ or bounded-http.mjs.
+  const hOff = await startHarness({ env: { DACS_SDK_PURCHASES: 'off', DACS_INTENT_APPROVAL: 'off' } });
+  t.after(() => hOff.close());
+  const seen = new Map();
+  const queue = ['/portal/assets/portal.js'];
+  while (queue.length) {
+    const p = queue.pop();
+    if (seen.has(p)) continue;
+    const r = await fetch(hOff.origin + p);
+    const body = await r.text();
+    seen.set(p, r.status);
+    for (const [, name] of body.matchAll(/^import\s+[^;]*from\s+'([^']+)'/gm)) {
+      queue.push(new URL(name, hOff.origin + p).pathname);
+    }
+  }
+  assert.equal(seen.get('/portal/assets/seller-text.mjs'), 200);
+  assert.equal([...seen.keys()].some((k) => k.includes('/portal/assets/intent/')), false);
+  assert.equal([...seen.keys()].some((k) => k.includes('bounded-http.mjs')), false);
+
+  // SDK purchases off + intent approval on: boots and Start route answers 503 not_configured.
+  const hOn = await startHarness({ env: { DACS_SDK_PURCHASES: 'off', DACS_INTENT_APPROVAL: 'on' } });
+  t.after(() => hOn.close());
+  const res = await fetch(`${hOn.origin}/portal/api/purchase/pur_test/intent/start`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ token: 'tok', address: '0x' + '1'.repeat(64) }),
+  });
+  assert.equal(res.status, 503);
+  const body = await res.json();
+  assert.equal(body.error, 'not_configured');
+});
+
+test('fee ceiling matches installed SDK constant through preflight, stage 1 and approved intent.fees', async () => {
+  assert.equal(PAID_WRITE_FEE_CEILING_OS, '18000000000');
+  const preflight = await preflightSwitchOn({
+    config: { sdkPurchases: 'on', chain: { network: TP1_IDENTITY_RECORD.network } },
+    purchaseClientNamespace: { PAID_WRITE_FEE_CEILING_OS },
+    walletBridgeNamespace: { createPurchaseWalletBridge: () => ({}) },
+  });
+  assert.equal(preflight.feeCeilingOs, PAID_WRITE_FEE_CEILING_OS);
+
+  const fx = await makeStagedFixture({ resumeKind: 'reuse-delegation', feeCeilingOs: preflight.feeCeilingOs });
+  let capturedIntent = null;
+  const w = makeStagedWorld(fx);
+  const origOpen = w.gate.open;
+  const gate = { ...w.gate, open: async (intent, opts) => { capturedIntent = intent; return origOpen(intent, opts); } };
+  await runStart({ ...w.runArgs(), gate });
+  assert.equal(capturedIntent.fees.perWriteOs, PAID_WRITE_FEE_CEILING_OS);
+  assert.equal(capturedIntent.fees.totalOs, PAID_WRITE_FEE_CEILING_OS);
+});
+
+test('driveStartApproval verifies proof and delegation dialogs and refuses mismatch or multiple dialogs without clicking approve', async () => {
+  function mockPage(dialogs) {
+    const clicked = [];
+    const makeDialogLocator = (d) => ({
+      locator(sel) {
+        if (sel === '.ew-approval-content') return { textContent: async () => d.content };
+        const m = /^\[data-approval="(approve|reject)"\]$/.exec(sel);
+        if (m) return {
+          count: async () => (d.buttons.includes(m[1]) ? 1 : 0),
+          click: async () => { clicked.push(m[1]); d.detached = true; },
+        };
+        return { count: async () => 0 };
+      },
+      waitFor: async ({ state }) => { assert.equal(state, 'detached'); assert.equal(d.detached, true); },
+    });
+    return {
+      clicked,
+      locator(sel) {
+        assert.equal(sel, 'dialog.ew-approval[open]');
+        return {
+          count: async () => dialogs.length,
+          first: () => makeDialogLocator(dialogs[0]),
+        };
+      },
+    };
+  }
+
+  const fx = await makeStagedFixture({ resumeKind: 'begin', needsProof: true });
+  const t = fx.input.view.terms;
+  const common = {
+    purchase: fx.input.view.id, wallet: fx.input.wallet, seller: t.seller.claim,
+    listingPin: fx.scope.listingPin, jobId: t.protocol.jobId,
+  };
+  const proofExpected = {
+    ...common, kind: 'proof', buyer: fx.scope.buyer, scope: fx.scope,
+    requestId: '11111111-2222-4333-8aaa-555555555555', expiresAt: fx.scope.expiresAt, message: fx.proofMessage,
+  };
+  const proofContent = [
+    `Step 1 of 2: Approve this session request proof (purchase ${common.purchase}).`,
+    `Your wallet: ${common.wallet}`, `Buyer: ${fx.scope.buyer}`, `Seller: ${common.seller}`,
+    `Listing: ${common.listingPin.listingId}, version ${common.listingPin.version}`,
+    `Listing hash: ${common.listingPin.contentHash}`, `Job: ${common.jobId}`,
+    `Request ID: ${proofExpected.requestId}`, `Route: ${fx.scope.route}`,
+    `Context scope hash: ${fx.scope.contextScopeHash}`,
+    `Valid until: ${new Date(fx.scope.expiresAt).toISOString()}`,
+    `Exact proof: ${fx.proofMessage}`,
+  ].join('\n');
+
+  const p1 = mockPage([{ content: proofContent, buttons: ['approve', 'reject'], detached: false }]);
+  assert.deepEqual(await driveStartApproval({ page: p1, expected: proofExpected, decision: 'approve' }), { kind: 'proof', decision: 'approve' });
+  assert.deepEqual(p1.clicked, ['approve']);
+
+  const delExpected = {
+    ...common, kind: 'delegation',
+    sessionPublicKey: fx.delegation.payload.sessionPublicKey,
+    notBefore: fx.delegation.payload.notBefore,
+    expiresAt: fx.delegation.payload.expiresAt,
+  };
+  const delContent = portal.describeIntent(fx.intent);
+  const p2 = mockPage([{ content: delContent, buttons: ['approve', 'reject'], detached: false }]);
+  assert.deepEqual(await driveStartApproval({ page: p2, expected: delExpected, decision: 'reject' }), { kind: 'delegation', decision: 'reject' });
+  assert.deepEqual(p2.clicked, ['reject']);
+
+  // Mismatched kind or missing token refuses without clicking.
+  const p3 = mockPage([{ content: delContent, buttons: ['approve', 'reject'], detached: false }]);
+  await assert.rejects(driveStartApproval({ page: p3, expected: proofExpected, decision: 'approve' }), /kind mismatch/);
+  assert.deepEqual(p3.clicked, []);
+
+  // Multiple open dialogs refuse without clicking.
+  const p4 = mockPage([{ content: proofContent, buttons: ['approve', 'reject'] }, { content: delContent, buttons: ['approve', 'reject'] }]);
+  await assert.rejects(driveStartApproval({ page: p4, expected: proofExpected, decision: 'approve' }), /expected exactly 1/);
+  assert.deepEqual(p4.clicked, []);
+
+  // Canonical delegation vector check (exact wire bytes).
+  const expectedBytes = `dacs-seller-http:v1:delegation:${canonicalize(fx.delegation.payload)}`;
+  assert.equal(fx.delegation.message, expectedBytes);
+  assert.match(sha256Hex(expectedBytes), /^[0-9a-f]{64}$/);
+});

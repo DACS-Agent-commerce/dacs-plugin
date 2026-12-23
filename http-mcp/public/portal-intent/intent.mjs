@@ -446,7 +446,9 @@ export function describeIntent(intent) {
     ? `Limit for this whole purchase, the Agreement record and the payment together, with fees, gas and storage: ${total} DEM. The price is paid on top.`
     : `Fee ceiling: ${perWrite} DEM per write, ${total} DEM in total.`;
   const lines = [
-    `Start this purchase with one approval (purchase ${intent.purchase}).`,
+    tp1
+      ? `Step 2 of 2: Confirm this purchase start (purchase ${intent.purchase}). After your session request proof (step 1 of 2), this allows the wallet to sign the session delegation, identity presentation, DACS Agreement and Agreement record claim below; it does not send payment.`
+      : `Start this purchase with one approval (purchase ${intent.purchase}).`,
     '',
     `Listing: ${intent.listing.listingId}, version ${intent.listing.version}`,
     `Listing hash: ${intent.listing.contentHash}`,

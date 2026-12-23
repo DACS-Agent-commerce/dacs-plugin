@@ -773,6 +773,18 @@ export function createIntentGate({ approve, checkDelegation = null, sameWireProf
       create = { agreementHash };
       refusal = null;
     },
+    // Reads this tab's wallet history for one message lane; returns true only when read and empty.
+    async walletRecordsEmpty(purchaseId, purpose, message) {
+      if (!session || session.isLocked() || typeof purchaseId !== 'string' || typeof purpose !== 'string' || typeof message !== 'string') return false;
+      try {
+        const lane = JSON.stringify(['msg', purchaseId, purpose, await sha256Hex(message)]);
+        const answer = await session.request({ method: 'readEffectHistory', params: [{ lane }] });
+        const h = answer?.success === true && plain(answer.data) ? answer.data : null;
+        return Boolean(h && exactKeys(h, ['hash', 'identity', 'lane', 'records']) && h.lane === lane && h.identity === null && h.hash === null && Array.isArray(h.records) && h.records.length === 0);
+      } catch {
+        return false;
+      }
+    },
     // With `start`, ends the gate only for the Start that owns it; without, ends whatever is current.
     finish(start) {
       if (start === undefined || (start !== null && start === holder)) end();

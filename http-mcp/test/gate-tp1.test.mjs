@@ -9,6 +9,7 @@ import { createIntentGate, START_ANNOUNCEMENT } from '../public/portal-intent/ga
 import * as portal from '../public/portal-intent/intent.mjs';
 import { createSignatureJournal } from '../public/portal-intent/signature-journal.mjs';
 import { runStart } from '../public/portal-intent/start-flow.mjs';
+import { sellerTextLine } from '../public/portal/seller-text.mjs';
 import { PURPOSES, renderChallengeMessage } from '../src/wallet/challenges.mjs';
 import { fixtureIdentityBundle } from './fixtures/listings.mjs';
 import c0 from './fixtures/c0-agreement.json' with { type: 'json' };
@@ -516,12 +517,27 @@ function fixtureDraft({ view, start }) {
 }
 
 /** Runs the shipped Start sequence of one purchase; `hold(step)` can keep a server answer back. */
-function flow(w, { record, hold = () => null, sdk } = {}) {
-  const input = offlinePurchase(portal), posts = [];
+function flow(w, { record, hold = () => null, sdk = true } = {}) {
+  const input = purchase(sameWireProfile, { verifiedListing: structuredClone(c0.input.verifiedListing) }), posts = [];
   if (record) input.start.intent.id = record;
-  const answers = { start: { ...input.view, start: { ...input.start, needs: { identitySignature: true } } }, plan: { plan: { needs: { agreementSignature: true }, draft: fixtureDraft(input) } }, sign: { status: 'awaiting_approval' } };
-  const api = async (path) => { const step = path.split('/').at(-1); posts.push(step); await hold(step); assert.ok(answers[step], step); return answers[step]; };
-  const run = runStart({ id: input.view.id, token: 'token', address: w.wallet, gate: w.gate, api, origin: ORIGIN, now: () => w.time, sdk });
+  const bundle = structuredClone(c0.input.buyer.identityBundle);
+  delete bundle.presentation;
+  const generatedAt = c0.input.generatedAt - 1, draft = deriveFixedPriceAgreement({ ...structuredClone(c0.input), generatedAt });
+  const challenge = { sessionNonce: bundle.sessionNonce, expiresAt: now + 60_000 }, challengeScope = { generatedAt };
+  const vetRefs = { buyer: c0.input.buyer.vetRecordRef, seller: c0.input.seller.vetRecordRef };
+  const delMessage = `dacs-seller-http:v1:delegation:${portal.canonicalJson(input.start.delegation.payload)}`;
+  const idMessage = `dacs-bundle-presentation:v1:${identityBundleHash(c0.input.buyer.identityBundle)}`;
+  const delivery = { id: 'd'.repeat(22), state: 'issued' };
+  const view = { id: input.view.id, status: 'agreement_pending', terms: input.view.terms, termsHash: input.view.termsHash, delivery: null, expiresAt: input.view.expiresAt };
+  const answers = {
+    start: { ...view, paidWriteFeeCeilingOs: ceiling, start: { intent: input.start.intent, listing: input.start.listing, delegation: { payload: input.start.delegation.payload, message: delMessage }, wallet: input.start.wallet, resume: { kind: 'reuse-delegation' } } },
+    delegation: { challenge, challengeScope, identity: { bundle, message: idMessage } },
+    presentation: { next: 'context', challengeScope },
+    context: { identity: { bundle }, challengeScope, context: { vetRefs }, agreement: { draft } },
+    sign: { ...view, status: 'awaiting_approval', delivery },
+  };
+  const boundedJson = async (url) => { const step = String(url).split('/').at(-1); posts.push(step); await hold(step); assert.ok(answers[step], step); return { status: 200, json: answers[step] }; };
+  const run = runStart({ id: input.view.id, token: 'token', address: w.wallet, gate: w.gate, api: async () => ({}), origin: ORIGIN, now: () => w.time, sdk, boundedJson, sellerTextLine });
   return { posts, run };
 }
 const settledOf = (run) => run.then((next) => ({ next }), (error) => ({ error }));
@@ -553,7 +569,7 @@ test('a digest that finishes after a newer start replaced it opens no dialog and
   assert.deepEqual(w.signed, []);
   answer.resolve(true);
   assert.equal((await newer.run).status, 'awaiting_approval');
-  assert.equal(w.signed.length, 3);
+  assert.equal(w.signed.length, 2);
 });
 
 test('a digest that finishes after the start was dropped by another tab or by finish opens no dialog', async (t) => {
@@ -581,7 +597,7 @@ test('a digest that finishes after the start\'s expiry opens no dialog', async (
 test('an older start that completes a stage after a newer start began leaves the newer start active and able to continue', async () => {
   const plan = later(), asked = later(), answer = later();
   const w = walletGate({ dialog: (_request, count) => (count === 1 ? true : answer.promise) });
-  const older = flow(w, { hold: (step) => { if (step !== 'plan') return null; asked.resolve(); return plan.promise; } }), stale = settledOf(older.run);
+  const older = flow(w, { hold: (step) => { if (step !== 'context') return null; asked.resolve(); return plan.promise; } }), stale = settledOf(older.run);
   await asked.promise;
   assert.equal(w.signed.length, 1, 'the older start signed its identity');
   const newer = flow(w, { record: 'rec_bbbbbbbbbbbbbbbbbbbbbb' });
@@ -589,18 +605,18 @@ test('an older start that completes a stage after a newer start began leaves the
   plan.resolve();
   const { error } = await stale;
   assert.deepEqual([error?.name, error?.field], ['IntentMismatch', 'superseded']);
-  assert.deepEqual(older.posts, ['start', 'plan']);
+  assert.deepEqual(older.posts, ['start', 'delegation', 'presentation', 'context']);
   assert.equal(w.signed.length, 1);
   answer.resolve(true);
   assert.equal((await newer.run).status, 'awaiting_approval');
-  assert.equal(w.signed.length, 4);
+  assert.equal(w.signed.length, 3);
 });
 
 test('an older start whose answer arrives after the newer start was approved signs nothing with the newer approval', async () => {
   const plan = later(), asked = later(), newerPlan = later(), newerAsked = later(), w = walletGate();
-  const older = flow(w, { hold: (step) => { if (step !== 'plan') return null; asked.resolve(); return plan.promise; } }), stale = settledOf(older.run);
+  const older = flow(w, { hold: (step) => { if (step !== 'context') return null; asked.resolve(); return plan.promise; } }), stale = settledOf(older.run);
   await asked.promise;
-  const newer = flow(w, { record: 'rec_bbbbbbbbbbbbbbbbbbbbbb', hold: (step) => { if (step !== 'plan') return null; newerAsked.resolve(); return newerPlan.promise; } });
+  const newer = flow(w, { record: 'rec_bbbbbbbbbbbbbbbbbbbbbb', hold: (step) => { if (step !== 'context') return null; newerAsked.resolve(); return newerPlan.promise; } });
   await newerAsked.promise;
   assert.equal(w.signed.length, 2, 'one identity each');
   plan.resolve();
@@ -610,13 +626,13 @@ test('an older start whose answer arrives after the newer start was approved sig
   assert.equal(w.gate.active, true);
   newerPlan.resolve();
   assert.equal((await newer.run).status, 'awaiting_approval');
-  assert.equal(w.signed.length, 4);
+  assert.equal(w.signed.length, 3);
 });
 
 test('a start that completes normally ends the gate and leaves no permit', async () => {
   const w = walletGate(), { run, posts } = flow(w);
   assert.equal((await run).status, 'awaiting_approval');
-  assert.deepEqual(posts, ['start', 'plan', 'sign']);
+  assert.deepEqual(posts, ['start', 'delegation', 'presentation', 'context', 'sign']);
   assert.equal(w.gate.active, false);
   assert.equal(w.dialogs.length, 1);
   await assert.rejects(w.gate.signIdentity({}), mismatch('intent'));
@@ -668,55 +684,63 @@ test('the start sequence passes on whether the page uses SDK purchases, and refu
     assert.deepEqual([attempt.posts, w.gate.active, w.dialogs.length, w.signed], [[], true, before, []]);
   }
   const wrong = walletGate();
-  await assert.rejects(flow(wrong, { sdk: true }).run, mismatch('profile'));
+  await assert.rejects(flow(wrong, { sdk: false }).run, mismatch('profile'));
   assert.deepEqual([wrong.dialogs, wrong.signed], [[], []]);
   const w = walletGate();
-  assert.equal((await flow(w, { sdk: false }).run).status, 'awaiting_approval');
+  assert.equal((await flow(w, { sdk: true }).run).status, 'awaiting_approval');
 });
 
-/** Runs the shipped Start sequence on the devnet profile; `hold(step)` pauses a server or broker step. */
-function devnetFlow(w, { record, hold = () => null } = {}) {
-  if (!w.gate.fencesSdk) w.gate.fenceSdk(class {}, Error);
-  const input = offlinePurchase(portal, true), draft = fixtureDraft(input), { agreementHash } = createFixedPriceAgreementSigningPlan(draft);
-  if (record) input.start.intent.id = record;
+/** Runs the staged Start sequence with a stage5 CREATE handoff spy; `hold(step)` pauses a stage answer. */
+function stagedStage5Flow(w, { record, hold = () => null } = {}) {
   const approved = [];
-  const answers = { start: { ...input.view, start: { ...input.start, needs: { identitySignature: true } } }, plan: { plan: { needs: { agreementSignature: true }, draft } }, sign: { status: 'agreement_pending', evidence: { protocol: { stage: 'agreement-signing' } } } };
-  const api = async (path) => { const step = path.split('/').at(-1); await hold(step); return answers[step]; };
-  const challenge = renderChallengeMessage({ origin: ORIGIN, purpose: PURPOSES.OFFLINE_AGREEMENT_BROKER, address: w.wallet,
-    binding: { account: input.view.terms.buyer.accountId, 'agreement-hash': agreementHash, authorization: 'one immutable Agreement CREATE; no payment or completion', job: input.view.terms.protocol.jobId, network: input.view.terms.network, operation: input.view.id, 'terms-hash': input.view.termsHash, wallet: w.wallet },
-    nonce: 'n'.repeat(22), issuedAt: iso(w.time), expiresAt: iso(w.time + 60_000) });
-  const broker = {
-    async authenticate({ sign }) { await hold('broker'); return sign(challenge); },
-    async approveOne() { approved.push(record ?? 'first'); return { state: 'completed' }; },
+  const stage5 = async ({ view }) => { approved.push(record ?? 'first'); return view; };
+  const input = purchase(sameWireProfile, { verifiedListing: structuredClone(c0.input.verifiedListing) });
+  if (record) input.start.intent.id = record;
+  const bundle = structuredClone(c0.input.buyer.identityBundle);
+  delete bundle.presentation;
+  const generatedAt = c0.input.generatedAt - 1, draft = deriveFixedPriceAgreement({ ...structuredClone(c0.input), generatedAt });
+  const challenge = { sessionNonce: bundle.sessionNonce, expiresAt: now + 60_000 }, challengeScope = { generatedAt };
+  const vetRefs = { buyer: c0.input.buyer.vetRecordRef, seller: c0.input.seller.vetRecordRef };
+  const delMessage = `dacs-seller-http:v1:delegation:${portal.canonicalJson(input.start.delegation.payload)}`;
+  const idMessage = `dacs-bundle-presentation:v1:${identityBundleHash(c0.input.buyer.identityBundle)}`;
+  const delivery = { id: 'd'.repeat(22), state: 'issued' };
+  const view = { id: input.view.id, status: 'agreement_pending', terms: input.view.terms, termsHash: input.view.termsHash, delivery: null, expiresAt: input.view.expiresAt };
+  const answers = {
+    start: { ...view, paidWriteFeeCeilingOs: ceiling, start: { intent: input.start.intent, listing: input.start.listing, delegation: { payload: input.start.delegation.payload, message: delMessage }, wallet: input.start.wallet, resume: { kind: 'reuse-delegation' } } },
+    delegation: { challenge, challengeScope, identity: { bundle, message: idMessage } },
+    presentation: { next: 'context', challengeScope },
+    context: { identity: { bundle }, challengeScope, context: { vetRefs }, agreement: { draft } },
+    sign: { ...view, status: 'awaiting_approval', delivery },
   };
-  const run = runStart({ id: input.view.id, token: 'token', address: w.wallet, gate: w.gate, api, origin: ORIGIN, broker, provider: { request: async () => ({ success: true }) }, now: () => w.time });
+  const boundedJson = async (url) => { const step = String(url).split('/').at(-1); await hold(step); assert.ok(answers[step], step); return { status: 200, json: answers[step] }; };
+  const run = runStart({ id: input.view.id, token: 'token', address: w.wallet, gate: w.gate, api: async () => ({}), origin: ORIGIN, now: () => w.time, sdk: true, boundedJson, sellerTextLine, stage5 });
   return { run, approved };
 }
 
-test('an older devnet start cannot sign a broker challenge with a newer start\'s approval', async () => {
+test('an older staged start cannot sign identity under a newer start\'s approval', async () => {
   const olderGate = later(), olderAt = later(), newerGate = later(), newerAt = later(), w = walletGate();
-  const older = devnetFlow(w, { hold: (step) => (step === 'broker' ? (olderAt.resolve(), olderGate.promise) : null) }), stale = settledOf(older.run);
+  const older = stagedStage5Flow(w, { hold: (step) => (step === 'delegation' ? (olderAt.resolve(), olderGate.promise) : null) }), stale = settledOf(older.run);
   await olderAt.promise;
-  const newer = devnetFlow(w, { record: 'rec_bbbbbbbbbbbbbbbbbbbbbb', hold: (step) => (step === 'broker' ? (newerAt.resolve(), newerGate.promise) : null) });
+  const newer = stagedStage5Flow(w, { record: 'rec_bbbbbbbbbbbbbbbbbbbbbb', hold: (step) => (step === 'delegation' ? (newerAt.resolve(), newerGate.promise) : null) });
   await newerAt.promise;
-  assert.equal(w.signed.length, 4, 'identity and Agreement for each');
+  assert.equal(w.signed.length, 0);
   olderGate.resolve();
   const { error } = await stale;
   assert.deepEqual([error?.name, error?.field], ['IntentMismatch', 'superseded']);
-  assert.equal(w.signed.length, 4, 'the older start did not sign a broker challenge under the newer approval');
+  assert.equal(w.signed.length, 0, 'the older start did not sign identity under the newer approval');
   assert.equal(w.gate.active, true);
   newerGate.resolve();
   await newer.run;
-  assert.deepEqual([w.signed.length, older.approved, newer.approved], [5, [], ['rec_bbbbbbbbbbbbbbbbbbbbbb']]);
+  assert.deepEqual([w.signed.length, older.approved, newer.approved], [2, [], ['rec_bbbbbbbbbbbbbbbbbbbbbb']]);
 });
 
-test('an older devnet start cannot arm or run Agreement CREATE with a newer start\'s approval', async () => {
+test('an older staged start cannot hand off Agreement CREATE with a newer start\'s approval', async () => {
   const olderGate = later(), olderAt = later(), newerGate = later(), newerAt = later(), w = walletGate();
-  const older = devnetFlow(w, { hold: (step) => (step === 'sign' ? (olderAt.resolve(), olderGate.promise) : null) }), stale = settledOf(older.run);
+  const older = stagedStage5Flow(w, { hold: (step) => (step === 'sign' ? (olderAt.resolve(), olderGate.promise) : null) }), stale = settledOf(older.run);
   await olderAt.promise;
-  const newer = devnetFlow(w, { record: 'rec_bbbbbbbbbbbbbbbbbbbbbb', hold: (step) => (step === 'sign' ? (newerAt.resolve(), newerGate.promise) : null) });
+  const newer = stagedStage5Flow(w, { record: 'rec_bbbbbbbbbbbbbbbbbbbbbb', hold: (step) => (step === 'sign' ? (newerAt.resolve(), newerGate.promise) : null) });
   await newerAt.promise;
-  assert.equal(w.signed.length, 6, 'identity, Agreement and broker challenge for each');
+  assert.equal(w.signed.length, 4, 'identity and Agreement for each');
   olderGate.resolve();
   const { error } = await stale;
   assert.deepEqual([error?.name, error?.field], ['IntentMismatch', 'superseded']);

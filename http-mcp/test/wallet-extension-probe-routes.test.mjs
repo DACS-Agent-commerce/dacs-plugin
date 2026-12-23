@@ -41,7 +41,8 @@ const legacy = {
   // The Agreement page offers "No, end this purchase", and an unproven payment is told as unknown in place of its code.
   // An immediate native refusal says plainly that nothing was sent only when this tab's wallet record proves it.
   // Step-by-step signing refuses an unknown wallet profile and SDK purchase terms, the wallet waits for the boot profile read, and it is told what the page knows.
-  'portal.js': '24ab38c8bacc0fd4538c484a3df5f362b5ef98b843b6eb14db7e59b3251a04fc',
+  // Approved testnet boot profile sets sdk: true via readTp1Transport, and seller-derived text is sanitized via sellerTextLine.
+  'portal.js': 'd669b9dc6404e0604777614bae895514575285b1344eb3c4e2848f1d87f20068',
   'portal.css': '89a42fa639c0cdd45a5fdd51ec33a4a9fcb218f2017e8528615c263687d3cb49',
 };
 

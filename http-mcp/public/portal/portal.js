@@ -18,6 +18,7 @@ import { sellerNamePanel } from './seller-name.mjs';
 import { sellerIdentityPanel } from './seller-identity.mjs';
 import { checkSellerSessionDelegation, describeSellerSessionDelegation } from './seller-session-delegation.mjs';
 import { renderPurchasedReport } from './purchased-report.mjs';
+import { sellerTextLine } from './seller-text.mjs';
 
 const showcaseReportView = document.body.dataset.showcaseReportView === '1';
 
@@ -32,7 +33,7 @@ const el = (tag, props = {}, ...children) => {
   for (const child of children) node.append(child instanceof Node ? child : document.createTextNode(String(child ?? '')));
   return node;
 };
-const log = (message, cls = '') => $('log').append(el('p', { class: cls }, `${new Date().toLocaleTimeString()} ${message}`));
+const log = (message, cls = '') => $('log').append(el('p', { class: cls }, `${new Date().toLocaleTimeString()} ${sellerTextLine(message)}`));
 
 // SIMULATED offline profile: the server's embedded-wallet profile reports a
 // local fixture chain (simulated-loopback). Page headings, the title and the
@@ -205,13 +206,22 @@ async function embeddedTransport() {
   };
 }
 
+const TP1_BOOT_KEYS = ['authorityUrl', 'bindingUrl', 'chainIdentity', 'network', 'pinVersion', 'profile', 'rpcUrl', 'writes'];
+const FIXTURE_CHAIN_IDENTITY = '834375ad6381d9eedbaea18bfe841416fe680e00fa74b09ab711fde45d08e8e2';
 // Read once at boot, before any flow renders.
 function detectSimulatedProfile() {
   profileRead = (async () => {
     const profile = await api('/portal/api/embedded-wallet/profile');
     if (profile?.writes === 'off' || profile?.writes === 'simulated-loopback') pageSdk = false;
-    else if (profile?.writes === 'testnet-tp1') pageSdk = null;
-    else throw new Error('The server’s embedded wallet settings were not recognized, so no wallet was opened.');
+    else if (profile?.writes === 'testnet-tp1') {
+      const exact = typeof profile === 'object' && !Array.isArray(profile)
+        && Reflect.ownKeys(profile).length === TP1_BOOT_KEYS.length && TP1_BOOT_KEYS.every((k) => Object.hasOwn(profile, k));
+      if (exact) {
+        const { writes, ...projected } = profile;
+        const { readTp1Transport } = await import('/portal/assets/embedded-wallet/tp1-pin.mjs');
+        pageSdk = readTp1Transport(projected, location.origin, FIXTURE_CHAIN_IDENTITY).tp1 === true ? true : null;
+      } else pageSdk = null;
+    } else throw new Error('The server’s embedded wallet settings were not recognized, so no wallet was opened.');
     simulatedProfile = profile.writes === 'simulated-loopback' && profile.evidenceMode === 'simulated-fixture';
     if (!simulatedProfile) return;
     const title = 'DACS wallet portal — SIMULATED offline fixture';
@@ -484,6 +494,7 @@ function action(label, fn, { cls = 'primary', step, secondary = false, id } = {}
       await fn();
     } catch (error) {
       log(error.message, 'bad');
+      if (typeof error?.bootstrapCode === 'string' && error.bootstrapCode) log(`Bootstrap code: ${sellerTextLine(error.bootstrapCode)}`, 'bad');
     } finally {
       busy = false;
       // Re-enable only buttons still on the page; a re-render replaces them.
@@ -586,7 +597,7 @@ const EVIDENCE_TEXT = {
 };
 function deliveryEvidenceText(delivery) {
   const text = EVIDENCE_TEXT[delivery?.evidencePublication] ?? 'Unknown';
-  return delivery?.evidenceHold?.reason ? `${text} (${delivery.evidenceHold.reason})` : text;
+  return delivery?.evidenceHold?.reason ? `${text} (${sellerTextLine(delivery.evidenceHold.reason)})` : text;
 }
 // Complete-profile stage ledger: achieved (simulated) and held stages apart.
 const DEVNET_STAGE_TEXT = { 'achieved-simulated': 'Achieved (SIMULATED loopback fixture only)', pending: 'Not reached yet', stopped: 'Stopped' };
@@ -624,9 +635,9 @@ function protocolNodes(p, showNext = true, sourceBinding = null) {
     el('p', { id: 'dacs-limits', class: 'warn', role: 'note' }, sourceBinding ? 'Explicit source-pinned native Agreement and DEM transport; mixed SIMULATED seller commitment. Single-node inclusion is not consensus finality. Vet, claims, delivery and completion remain held. Source capability is not supplied live authority or independent review.' : 'Offline fixture only: anchors are a SIMULATED substrate, DACS-2 vetting is not performed, and finality is not independently established.'),
     p.devnet ? devnetNodes(p.devnet) : null,
     p.lastAttempt && p.lastAttempt.outcome !== 'verified' && p.lastAttempt.outcome !== 'anchored' && p.lastAttempt.outcome !== 'accepted' && p.lastAttempt.outcome !== 'ready'
-      ? el('p', { class: 'muted' }, `Last DACS step: ${p.lastAttempt.step} ${p.lastAttempt.outcome}${p.lastAttempt.reason ? ` (${p.lastAttempt.reason})` : ''}`)
+      ? el('p', { class: 'muted' }, `Last DACS step: ${p.lastAttempt.step} ${p.lastAttempt.outcome}${p.lastAttempt.reason ? ` (${sellerTextLine(p.lastAttempt.reason)})` : ''}`)
       : null,
-    showNext && p.next ? el('p', {}, p.next) : null,
+    showNext && p.next ? el('p', {}, sellerTextLine(p.next)) : null,
   ].filter(Boolean);
 }
 

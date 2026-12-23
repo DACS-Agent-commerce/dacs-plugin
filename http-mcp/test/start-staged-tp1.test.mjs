@@ -1,0 +1,255 @@
+// Staged testnet Start flow tests: six-stage ordering, begin proof and full Start approvals,
+// challenge expiry reporting, browser drop cuts, failed-bootstrap handling, decline rules without
+// server decline reporting, consent checks and second-tab isolation.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { START_ANNOUNCEMENT } from '../public/portal-intent/gate.mjs';
+import { runStart } from '../public/portal-intent/start-flow.mjs';
+import { makeStagedFixture, makeStagedWorld } from './helpers/start-staged-tp1-world.mjs';
+import { portalHarness } from './helpers/portal-auto-harness.mjs';
+import { flush } from './helpers/portal-auto-dom.mjs';
+
+const later = () => { let resolve; const promise = new Promise((done) => { resolve = done; }); return { promise, resolve }; };
+
+test('fresh staged Start approves begin proof (step 1 of 2), then Start (step 2 of 2), signs in exact order, and calls stage5', async () => {
+  const fx = await makeStagedFixture({ resumeKind: 'begin', needsProof: true });
+  const w = makeStagedWorld(fx);
+  const view = await runStart(w.runArgs());
+
+  assert.equal(view.status, 'awaiting_approval');
+  assert.deepEqual(w.posts.map((p) => p.stage), ['start', 'begin', 'delegation', 'presentation', 'context', 'sign']);
+  assert.equal(w.dialogs.length, 2);
+  assert.match(w.dialogs[0].message, /Step 1 of 2:/);
+  assert.match(w.dialogs[1].message, /Step 2 of 2:/);
+  assert.match(w.dialogs[1].message, /session delegation, identity presentation, DACS Agreement/);
+  assert.doesNotMatch(w.dialogs[1].message, /Start this purchase with one approval/);
+
+  // Exact signing order: begin proof (delegation lane), delegation, identity-presentation, agreement.
+  assert.deepEqual(w.signed.map((s) => s.purpose), ['delegation', 'delegation', 'identity-presentation', 'agreement']);
+  // Each signed POST carries only its own signature; context is unsigned.
+  assert.equal(typeof w.posts[1].body.buyerProofSignature, 'string');
+  assert.equal(typeof w.posts[2].body.delegationSignature, 'string');
+  assert.equal(typeof w.posts[3].body.signature, 'string');
+  assert.deepEqual(Object.keys(w.posts[4].body).sort(), ['intent', 'token']);
+  assert.equal(typeof w.posts[5].body.agreementSignature, 'string');
+  assert.equal(w.stage5Calls.length, 1);
+  assert.equal(w.stage5Calls[0].recovery, undefined);
+});
+
+test('saved begin body omits proof approval and proof signature, then completes from delegation', async () => {
+  const fx = await makeStagedFixture({ resumeKind: 'begin', needsProof: false });
+  const w = makeStagedWorld(fx);
+  const view = await runStart(w.runArgs());
+
+  assert.equal(view.status, 'awaiting_approval');
+  assert.equal(w.dialogs.length, 1, 'only step 2 dialog is shown');
+  assert.match(w.dialogs[0].message, /Step 2 of 2:/);
+  assert.deepEqual(Object.keys(w.posts[1].body).sort(), ['intent', 'token']);
+  assert.deepEqual(w.signed.map((s) => s.purpose), ['delegation', 'identity-presentation', 'agreement']);
+});
+
+test('decline rule 1: declining step 1 or step 2 signs nothing, sends no decline or later POST, and shows refusal text', async () => {
+  for (const [label, needsProof, dialog] of [
+    ['decline step 1 proof', true, () => 'rejected'],
+    ['decline step 2 start', false, () => 'rejected'],
+  ]) {
+    const fx = await makeStagedFixture({ resumeKind: 'begin', needsProof });
+    const w = makeStagedWorld(fx, { dialog });
+    const err = await runStart(w.runArgs()).then(() => null, (e) => e);
+    assert.ok(err, label);
+    assert.equal(w.signed.length, 0, `${label}: zero signatures`);
+    assert.equal(w.posts.some((p) => p.url.includes('/decline')), false, `${label}: no decline POST`);
+    assert.equal(w.posts.some((p) => p.stage === 'delegation'), false, `${label}: no delegation POST`);
+    assert.equal(w.stage5Calls.length, 0, `${label}: no stage5`);
+    assert.ok(err.message.length > 0, `${label}: refusal text shown`);
+  }
+});
+
+test('decline rule 2: page says "Nothing was sent" only when this tab\'s wallet records were read and are empty; otherwise warning stays', async () => {
+  // Case A: wallet records read and empty -> says "Nothing was sent".
+  {
+    const fx = await makeStagedFixture({ resumeKind: 'begin', needsProof: false });
+    const w = makeStagedWorld(fx, { dialog: () => 'rejected' });
+    const err = await runStart(w.runArgs()).then(() => null, (e) => e);
+    assert.ok(err);
+    assert.equal(w.historyCalls.length > 0, true, 'wallet records were read');
+    assert.match(err.message, /Nothing was sent/);
+  }
+  // Case B: wallet records unreadable -> does NOT say "Nothing was sent", warning stays.
+  {
+    const fx = await makeStagedFixture({ resumeKind: 'begin', needsProof: false });
+    const w = makeStagedWorld(fx, {
+      dialog: () => 'rejected',
+      onHistory: () => ({ success: false, error: { code: 'eb_indexeddb_unavailable' } }),
+    });
+    const err = await runStart(w.runArgs()).then(() => null, (e) => e);
+    assert.ok(err);
+    assert.doesNotMatch(err.message, /Nothing was sent/);
+    assert.match(err.message, /could not be confirmed empty|may have been sent|check the purchase status/i);
+  }
+  // Case C: wallet records non-empty -> does NOT say "Nothing was sent", warning stays.
+  {
+    const fx = await makeStagedFixture({ resumeKind: 'begin', needsProof: false });
+    const w = makeStagedWorld(fx, {
+      dialog: () => 'rejected',
+      onHistory: (lane) => ({ success: true, data: { lane, identity: { operationId: fx.input.view.id, pinVersion: 'pin-1', approvalRevision: 'r' }, hash: 'a'.repeat(64), records: [{ seq: 1, kind: 'signed', passId: 'p1' }] } }),
+    });
+    const err = await runStart(w.runArgs()).then(() => null, (e) => e);
+    assert.ok(err);
+    assert.doesNotMatch(err.message, /Nothing was sent/);
+    assert.match(err.message, /could not be confirmed empty|may have been sent|check the purchase status/i);
+  }
+});
+
+test('decline rule 3: status text never claims the buyer declined, only that the purchase was not approved in time', async () => {
+  for (const needsProof of [true, false]) {
+    const fx = await makeStagedFixture({ resumeKind: 'begin', needsProof });
+    const w = makeStagedWorld(fx, { dialog: () => 'rejected' });
+    const err = await runStart(w.runArgs()).then(() => null, (e) => e);
+    assert.ok(err);
+    assert.match(err.message, /not approved in time/i);
+    assert.doesNotMatch(err.message, /\bdeclined\b/i);
+    for (const entry of w.logs) assert.doesNotMatch(entry.text, /\bdeclined\b/i);
+  }
+});
+
+test('consent protection: page never signs or sends when displayed bytes differ from what was approved', async () => {
+  const fx = await makeStagedFixture({ resumeKind: 'begin', needsProof: false });
+  fx.answers.begin = {
+    status: 200,
+    json: { delegation: { payload: fx.delegation.payload, message: `${fx.delegation.message} ` } },
+  };
+  const w = makeStagedWorld(fx);
+  await assert.rejects(runStart(w.runArgs()), { name: 'IntentMismatch', field: 'delegation' });
+  assert.equal(w.signed.length, 0);
+  assert.equal(w.posts.some((p) => p.stage === 'delegation'), false);
+});
+
+test('expired seller challenge between stage 2 and stage 3 signs no identity and sends unsigned expiry report', async () => {
+  const fx = await makeStagedFixture({ resumeKind: 'reuse-delegation' });
+  const w = makeStagedWorld(fx, {
+    onStage: async (stage) => {
+      if (stage === 'delegation') {
+        w.time = fx.challenge.expiresAt + 1;
+        return fx.answers.delegation;
+      }
+      if (stage === 'presentation') {
+        return { status: 409, json: { error: 'context_challenge_expired', message: 'seller challenge expired' } };
+      }
+      return fx.answers[stage];
+    },
+  });
+  await assert.rejects(runStart(w.runArgs()), { name: 'IntentMismatch', field: 'expiry' });
+  assert.equal(w.signed.length, 0, 'no identity or delegation signature');
+  const pres = w.posts.find((p) => p.stage === 'presentation');
+  assert.ok(pres, 'expiry report was posted');
+  assert.deepEqual(Object.keys(pres.body).sort(), ['intent', 'token'], 'expiry report carries no signature');
+});
+
+test('held context answer after gate.finish or second-tab announcement refuses before Vet check, Agreement signing and stage 4', async () => {
+  for (const [label, drop] of [
+    ['finish', (w) => w.gate.finish()],
+    ['second-tab peer start', (w) => w.gate.peerStarted({ type: START_ANNOUNCEMENT, wallet: w.wallet })],
+  ]) {
+    const fx = await makeStagedFixture({ resumeKind: 'pending-context' });
+    const reached = later();
+    const release = later();
+    const w = makeStagedWorld(fx, {
+      onStage: async (stage) => {
+        if (stage === 'context') { reached.resolve(); await release.promise; return fx.answers.context; }
+        return fx.answers[stage];
+      },
+    });
+    let vetCalls = 0;
+    const origCheckVet = w.gate.checkVetRefs;
+    const wrappedGate = { ...w.gate, checkVetRefs: async (...args) => { vetCalls += 1; return origCheckVet(...args); } };
+    const args = { ...w.runArgs(), gate: wrappedGate };
+    const pending = runStart(args);
+    await reached.promise;
+    const signedBefore = w.signed.length;
+    drop(w);
+    release.resolve();
+    await assert.rejects(pending, { name: 'IntentMismatch', field: 'superseded' }, label);
+    assert.equal(vetCalls, 0, `${label}: zero checkVetRefs calls`);
+    assert.equal(w.signed.length, signedBefore, `${label}: zero new signatures`);
+    assert.equal(w.posts.some((p) => p.stage === 'sign'), false, `${label}: no stage 4 POST`);
+  }
+});
+
+test('second tab opening a Start prevents the first tab from signing or submitting and leaves the second tab intact', async () => {
+  const fx1 = await makeStagedFixture({ resumeKind: 'reuse-delegation' });
+  const fx2 = await makeStagedFixture({ resumeKind: 'reuse-delegation' });
+  const reached = later();
+  const release = later();
+  const tab1 = makeStagedWorld(fx1, {
+    onStage: async (stage) => {
+      if (stage === 'delegation') { reached.resolve(); await release.promise; }
+      return fx1.answers[stage];
+    },
+  });
+  const tab2 = makeStagedWorld(fx2);
+  const firstRun = runStart(tab1.runArgs());
+  await reached.promise;
+  // Second tab announces its Start on the shared channel -> first tab drops its approval.
+  tab1.gate.peerStarted({ type: START_ANNOUNCEMENT, wallet: tab1.wallet });
+  const secondView = await runStart(tab2.runArgs());
+  assert.equal(secondView.status, 'awaiting_approval');
+  release.resolve();
+  await assert.rejects(firstRun, { name: 'IntentMismatch', field: 'superseded' });
+  assert.equal(tab1.signed.length, 0, 'first tab signed nothing after peer Start');
+  assert.equal(tab1.posts.some((p) => p.stage === 'presentation' || p.stage === 'sign'), false);
+});
+
+test('failed bootstrap throws before buildIntent, dialog or stage5 with bootstrapCode and freshPurchase, and renders on mounted portal (plain and auto-advance)', async () => {
+  for (const [resumeKind, expectedCode, expectedFresh, expectedReason] of [
+    ['failed-fresh', 'context_challenge_expired', true, 'this purchase bootstrap ended; prepare a fresh purchase'],
+    ['failed-vet', 'party_vet_non_pass', false, 'this purchase bootstrap ended; no fresh purchase is offered'],
+  ]) {
+    const fx = await makeStagedFixture({ resumeKind });
+    const w = makeStagedWorld(fx);
+    const err = await runStart(w.runArgs()).then(() => null, (e) => e);
+    assert.ok(err);
+    assert.equal(err.name, 'IntentMismatch');
+    assert.equal(err.code, 'intent_mismatch');
+    assert.equal(err.field, 'bootstrap');
+    assert.equal(err.bootstrapCode, expectedCode);
+    assert.equal(err.freshPurchase, expectedFresh);
+    assert.equal(err.message, `Nothing was signed: ${expectedReason}`);
+    assert.doesNotMatch(err.message, /\[object Object\]/);
+    assert.equal(w.dialogs.length, 0);
+    assert.equal(w.signed.length, 0);
+    assert.equal(w.stage5Calls.length, 0);
+
+    // Mounted page (plain and auto-advance) renders bootstrapCode as a text node without hook drift.
+    for (const page of ['plain', 'auto-advance']) {
+      const h = portalHarness(
+        { status: 'agreement_pending', evidence: { protocol: { stage: 'identity' } } },
+        async () => ({ ok: true, data: {} }),
+        { page, pageSdk: false },
+      );
+      await h.start();
+      const btn = h.context.action('Fail test', async () => { throw err; }, { id: 'fail-btn' });
+      h.document.getElementById('flow').append(btn);
+      await btn.fire('click');
+      await flush();
+      const logText = h.document.getElementById('log').text;
+      assert.ok(logText.includes(expectedCode), `${page}: renders ${expectedCode}`);
+      assert.ok(logText.includes(expectedReason), `${page}: renders reason`);
+      h.destroy?.();
+    }
+  }
+});
+
+test('pending and accepted resumes restore retained challenge time and nonce without repeating earlier signatures', async () => {
+  for (const resumeKind of ['pending-presentation', 'pending-context', 'accepted']) {
+    const fx = await makeStagedFixture({ resumeKind });
+    const w = makeStagedWorld(fx);
+    const view = await runStart(w.runArgs());
+    assert.equal(view.status, 'awaiting_approval');
+    assert.deepEqual(w.signed.map((s) => s.purpose), ['agreement'], `${resumeKind}: only Agreement signed`);
+    assert.equal(w.posts.some((p) => p.stage === 'delegation'), false);
+    if (resumeKind === 'accepted') {
+      assert.equal(w.posts.some((p) => p.stage === 'presentation' || p.stage === 'context'), false);
+    }
+  }
+});
