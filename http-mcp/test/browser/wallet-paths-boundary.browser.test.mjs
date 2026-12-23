@@ -4,6 +4,7 @@ import { messages } from '../helpers/tp1-messages.mjs';
 import { createDurableRecordStore } from '../../public/portal/embedded-wallet/effect-records.mjs';
 import { chromeSkipReason } from '../helpers/embedded-wallet-fixtures.mjs';
 import { openPortal, testBrowser, transport } from '../helpers/portal-tp1.mjs';
+import { SIGNED_CHANGES, CONFIRMED_BESIDE } from '../helpers/native-debit-cases.mjs';
 
 test('a final stop withholds dispatch and a duplicate completion keeps its original history', async (t) => {
   const w = await messages(t, 'completion');
@@ -350,9 +351,9 @@ async function wallet(t, kind, { open = true, resume = false, profile = 'testnet
     async confirm(tx) {
       w.events.push('confirm');
       w.confirms.push({ tx: JSON.stringify(tx), rows: w.rows() });
-      const transaction = structuredClone(tx);
-      w.confirm?.(transaction);
-      return { result: 200, response: { data: { valid: true, transaction } } };
+      const data = { valid: true, transaction: structuredClone(tx) };
+      w.confirm?.(data.transaction, data);
+      return { result: 200, response: { data } };
     }
     async broadcast(validity) {
       w.events.push('send');
@@ -1046,5 +1047,85 @@ for (const kind of ['pay', 'create']) {
       assert.equal(w.sent, undefined);
       w.restore();
     }
+  });
+}
+
+test("a testnet payment's approval shows the whole debit, and one payment is sent", async (t) => {
+  const w = await wallet(t, 'pay');
+  const result = await w.send();
+
+  assert.equal(w.prompts.length, 1);
+  assert.equal(w.inputs.length, 1);
+  assert.equal(w.confirms.length, 1);
+  assert.equal(w.events.filter((event) => event === 'send').length, 1);
+  assert.equal(result.success, true, JSON.stringify(result.error));
+
+  const debit = { ...w.prompts[0].content.debit };
+  delete debit.note;
+  assert.deepEqual(debit, {
+    sellerAmountDem: '2.5',
+    sdkGasDem: '1',
+    networkFeeDem: '2',
+    rpcFeeDem: '3',
+    additionalFeeDem: '0',
+    totalDem: '8.5',
+    totalOs: '8500000000',
+  });
+  assert.match(w.prompts[0].purpose, /Total debit 8\.5 DEM/);
+  assert.equal(w.prompts[0].content.to, w.request.content.to);
+});
+
+for (const [label, change] of SIGNED_CHANGES) {
+  test(`a testnet payment changed to carry ${label} stops before the key is used`, async (t) => {
+    const w = await wallet(t, 'pay');
+    w.atInner = (tx) => change(tx.content);
+    const result = await w.send();
+
+    assert.equal(w.prompts.length, 1);
+    assert.equal(w.inputs.length, 0);
+    assert.deepEqual(w.rows(), []);
+    assert.equal(w.confirms.length, 0);
+    assert.equal(w.events.filter((event) => event === 'send').length, 0);
+    assert.equal(result.success, false);
+    assert.equal(result.error.code, 'eb_inner_content_mismatch');
+  });
+}
+
+for (const [label, change] of [
+  ...CONFIRMED_BESIDE,
+  ['a filled RPC address', (data) => {
+    data.transaction.content.transaction_fee.rpc_address = `0x${'99'.repeat(32)}`;
+  }],
+]) {
+  test(`a testnet payment the node confirms with ${label} is never sent`, async (t) => {
+    const w = await wallet(t, 'pay');
+    w.confirm = (...args) => change(args[1]);
+    const result = await w.send();
+
+    assert.equal(w.prompts.length, 1);
+    assert.equal(w.inputs.length, 1);
+    assert.equal(w.confirms.length, 1);
+    assert.equal(w.events.filter((event) => event === 'send').length, 0);
+    assert.equal(result.success, false);
+    assert.equal(result.error.code, 'confirm_rejected');
+  });
+}
+
+for (const [label, fee] of [
+  ['a network fee', { networkFee: 0.5 }],
+  ['an RPC fee', { rpcFee: 0.5 }],
+]) {
+  test(`a testnet payment with ${label} the wallet cannot show exactly is refused before approval`, async (t) => {
+    const w = await wallet(t, 'pay');
+    w.fee = { ...w.fee, ...fee };
+    const result = await w.send();
+
+    assert.equal(w.prompts.length, 0);
+    assert.equal(w.inputs.length, 0);
+    assert.deepEqual(w.rows(), []);
+    assert.equal(w.confirms.length, 0);
+    assert.equal(w.events.filter((event) => event === 'send').length, 0);
+    assert.equal(result.success, false);
+    assert.equal(result.error.code, 'unsupported');
   });
 }
