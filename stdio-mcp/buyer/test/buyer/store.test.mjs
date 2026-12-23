@@ -43,7 +43,7 @@ function exportedNames(url) {
 // Every name below is a read unless it says which lock its write holds. A new export or member fails until it is added here.
 const READ = 'read', JOURNAL_LOCK = 'wallet lock', LEDGER_LOCK = 'ledger lock', IN_LOCK = 'its caller holds the ledger lock';
 const CONTRACTS = {
-  'journal.mjs': {JOURNAL_RECORD_SCHEMA: READ, PURCHASE_JOURNAL_MAX_BYTES: READ, checkPurchaseRecord: READ, createPurchaseJournal: JOURNAL_LOCK,
+  'journal.mjs': {JOURNAL_RECORD_SCHEMA: READ, PURCHASE_JOURNAL_MAX_BYTES: READ, archivableStages: READ, checkPurchaseRecord: READ, createPurchaseJournal: JOURNAL_LOCK,
     durableWrite: 'its caller holds the lock of that file', laneView: READ, purchaseRoom: READ, readWalletJournalIdentity: READ,
     recordWalletJournalIdentity: JOURNAL_LOCK, requireRoom: READ, validateJournal: READ},
   journal: {open: JOURNAL_LOCK, read: READ, update: JOURNAL_LOCK, withLock: JOURNAL_LOCK, updateUnderOwner: JOURNAL_LOCK, isLive: READ, isInOwnerCallback: READ,

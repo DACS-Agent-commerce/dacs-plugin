@@ -1,7 +1,7 @@
 // The checks that decide whether a purchase may start or go on. They sign, send and write nothing, and open no page, key or wallet.
 import { CREATE_STORAGE_RESERVE_OS, isOfflineWalletAgreement, OFFLINE_AGREEMENT_MODE, OperationError, PAID_WRITE_FEE_CEILING_OS } from '@kynesyslabs/dacs-client';
 import { claimIdentity, LISTING_ID, normalizeVersion } from './directory.mjs';
-import { purchaseRoom } from './journal.mjs';
+import { archivableStages, purchaseRoom } from './journal.mjs';
 import { isPurchaseId } from './purchase-id.mjs';
 import { readPaymentNetworkFeeOs } from './purchase-store.mjs';
 
@@ -101,9 +101,23 @@ function unusedPurchaseId({ active, entries = {}, approvals = {}, useIntents = {
   }
 }
 
-/** Whether a validated journal has room for the records of one more purchase, in its approval section and as a whole. */
+/**
+ * Whether a validated journal has room for the records of one more purchase, in its approval section and as a whole.
+ * Purchases that `archivableStages` allows to move to the archive are left out of `approvals` and `useIntents`, and the
+ * seal that a move leaves behind is counted, while their IDs stay in the `used` set. The gate does not read the ledger
+ * or purchase store to ask `isOver`; the first approval makes that exact check before anything is signed or requested to sign.
+ */
 export function approvalRecordHasRoom(snapshot) {
-  return purchaseRoom(snapshot, unusedPurchaseId(snapshot)).room;
+  const id = unusedPurchaseId(snapshot);
+  const movable = new Set(Object.keys(snapshot.approvals ?? {}).filter(each => archivableStages(snapshot, each, id) !== null));
+  if (!movable.size) return purchaseRoom(snapshot, id).room;
+  const drop = map => Object.fromEntries(Object.entries(map).filter(([each]) => !movable.has(each)));
+  return purchaseRoom({
+    ...snapshot,
+    approvals: drop(snapshot.approvals),
+    useIntents: drop(snapshot.useIntents ?? {}),
+    approvalArchive: snapshot.approvalArchive ?? '0'.repeat(64),
+  }, id).room;
 }
 
 /**

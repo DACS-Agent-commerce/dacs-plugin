@@ -12,11 +12,11 @@ import { promisify } from 'node:util';
 import { CREATE_STORAGE_RESERVE_OS, OperationError, PAID_WRITE_FEE_CEILING_OS } from '@kynesyslabs/dacs-client';
 import { addBinding, addIntent, closeSlots, keptRequest, largestRest, markIssued, MAX_APPROVAL_SECTION_BYTES } from '../../src/approval-records.mjs';
 import { assertDailyLimit } from '../../src/daily-limit.mjs';
-import { createPurchaseJournal, PURCHASE_JOURNAL_MAX_BYTES, requireRoom } from '../../src/journal.mjs';
+import { createPurchaseJournal, PURCHASE_JOURNAL_MAX_BYTES, purchaseRoom, requireRoom } from '../../src/journal.mjs';
 import { approvalRecordHasRoom, createPurchaseGates, gateRefusalText, purchaseInput, walletBlockedText } from '../../src/purchase-gates.mjs';
 import { assertPurchaseRpcEndpoint } from '../../src/rpc-binding.mjs';
 import * as sellerClient from '../../src/seller-client.mjs';
-import { approvalsOf, finish, idOf, leaveRoom, openWorld, paidRequest } from './approval-archive-child.mjs';
+import { approvalsOf, filesOf, fillTo, finish, idOf, leaveRoom, openWorld, paidRequest } from './approval-archive-child.mjs';
 
 const seller = 'did:demos:agent:' + 'a'.repeat(64), request = Object.freeze({ listingId: 'fixture-report', version: 1, seller });
 const ANCHOR = '1:anchor-create', PAYMENT = '2:payment', bytesOf = value => Buffer.byteLength(JSON.stringify(value));
@@ -320,16 +320,136 @@ test('a full approval record refuses before a new purchase and a blocked wallet 
     }
   });
 
+  await t.test('finished purchases past the bound pass beforeNew unchanged and approval 1 moves them to start the next purchase', async t => {
+    const dir = mkdtempSync(join(tmpdir(), 'purchase-gates-finished-'));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const w = await openWorld(dir), gates = gatesOver(w.journal);
+    let count = 0;
+    while (purchaseRoom(await w.journal.read(), idOf(count + 1)).room) {
+      count++;
+      await w.journal.withLock(owner => finish(w, owner, idOf(count), { padding: 60_000, settle: w.settle }));
+    }
+    const nextId = idOf(count + 1), saved = await w.journal.read(), before = dirBytes(dir);
+    assert.ok(count > 0);
+    assert.equal(Object.keys(saved.approvals).length, count);
+    assert.equal(Object.values(saved.approvals).every(records => Object.values(records).every(record => record.closed)), true);
+    assert.equal(purchaseRoom(saved, nextId).room, false);
+    assert.equal(approvalRecordHasRoom(saved), true);
+    await gates.beforeNew();
+    assert.deepEqual(dirBytes(dir), before);
+    await w.journal.withLock(owner => w.guard.recordApproval1(owner, approvalsOf(nextId, { now: w.now }).approval1));
+    const after = await w.journal.read(), { moved } = JSON.parse(readFileSync(filesOf(dir).archive, 'utf8'));
+    assert.deepEqual(Object.keys(moved).sort(), Array.from({ length: count }, (_, i) => idOf(i + 1)));
+    assert.deepEqual(Object.keys(after.approvals), [nextId]);
+  });
+
   await t.test('a closed purchase with the first synthetic ID does not hide a full journal', async t => {
-    const dir = mkdtempSync(join(tmpdir(), 'purchase-gates-id0-'));
+    // When idOf(0) cannot move (it is active), it stays counted and stays in the used-ID set.
+    const dir = mkdtempSync(join(tmpdir(), 'purchase-gates-id0-kept-'));
     t.after(() => rmSync(dir, { recursive: true, force: true }));
     const w = await openWorld(dir);
     await w.journal.withLock(async owner => {
       await finish(w, owner, idOf(0), { settle: w.settle });
+      await w.journal.updateUnderOwner(owner, doc => {
+        doc.entries[idOf(0)] = { agreementAnchor: 'done', payment: 'done' };
+        doc.active = idOf(0);
+      });
       await leaveRoom(w.journal, owner, idOf(99), { bound: 'section', short: 1 });
     });
     assert.equal(approvalRecordHasRoom(await w.journal.read()), false);
     assert.equal((await rejected(gatesOver(w.journal).beforeNew())).code, 'approval_record_full');
+
+    // When idOf(0) can move, moving it frees room in the approval section, while idOf(0) still stays in the used-ID set.
+    const movableDir = mkdtempSync(join(tmpdir(), 'purchase-gates-id0-move-'));
+    t.after(() => rmSync(movableDir, { recursive: true, force: true }));
+    const m = await openWorld(movableDir);
+    await m.journal.withLock(async owner => {
+      await finish(m, owner, idOf(0), { settle: m.settle });
+      await m.journal.updateUnderOwner(owner, doc => { doc.entries[idOf(0)] = { agreementAnchor: 'done', payment: 'done' }; });
+      await leaveRoom(m.journal, owner, idOf(99), { bound: 'section', short: 1 });
+    });
+    const before = dirBytes(movableDir);
+    assert.equal(approvalRecordHasRoom(await m.journal.read()), true);
+    await gatesOver(m.journal).beforeNew();
+    assert.deepEqual(dirBytes(movableDir), before);
+
+    // Fill the file to 1 byte short of a new purchase AFTER idOf(0) moves and leaves its seal.
+    // Reusing idOf(0) would skip entry/reservation/settlement allowances and falsely report room.
+    const saved = await m.journal.read(), nextRev = { ...saved, revision: saved.revision + 1 };
+    const afterMove = { ...nextRev, approvals: Object.fromEntries(Object.entries(saved.approvals).filter(([k]) => k !== idOf(0))),
+      useIntents: Object.fromEntries(Object.entries(saved.useIntents).filter(([k]) => k !== idOf(0))), approvalArchive: '0'.repeat(64) };
+    const rest = largestRest(afterMove, idOf(1));
+    const exactFile = PURCHASE_JOURNAL_MAX_BYTES - rest.section - rest.other;
+    const growBy = exactFile - bytesOf(afterMove) + 1;
+    await fillTo(m.journal, bytesOf(nextRev) + growBy);
+    assert.equal(approvalRecordHasRoom(await m.journal.read()), false);
+    assert.equal((await rejected(gatesOver(m.journal).beforeNew())).code, 'approval_record_full');
+  });
+
+  await t.test('open, active, issued and open-amount purchases are always counted, and the archive seal is counted', async t => {
+    const cases = {
+      'open approval': async (w, id) => {
+        await w.journal.withLock(owner => w.guard.recordApproval1(owner, approvalsOf(id, { now: w.now }).approval1));
+      },
+      'active closed purchase': async (w, id) => {
+        await w.journal.withLock(owner => finish(w, owner, id, { settle: w.settle }));
+        await w.journal.update(doc => { doc.entries[id] = { agreementAnchor: 'done', payment: 'done' }; doc.active = id; });
+      },
+      'issued payment entry': async (w, id) => {
+        await w.journal.withLock(owner => finish(w, owner, id, { settle: w.settle }));
+        await w.journal.update(doc => { doc.entries[id] = { agreementAnchor: 'done', payment: 'issued' }; doc.active = id; });
+      },
+      'open reservation': async (w, id) => {
+        await w.journal.withLock(owner => finish(w, owner, id, { settle: w.settle }));
+        await w.journal.update(doc => {
+          doc.reservations.push({ stage: 'anchor', key: JSON.stringify([id, 'anchor']), purchaseId: id, intentId: 'open-res', state: 'open',
+            parts: { priceOs: '1', networkFeeOs: '0', storageFeeOs: '0' } });
+        });
+      },
+      'open day move': async (w, id) => {
+        await w.journal.withLock(owner => finish(w, owner, id, { settle: w.settle }));
+        await w.journal.update(doc => {
+          (doc.moves ??= []).push({ stage: 'payment', key: JSON.stringify([id, 'payment']), moveId: 'm1:payment', state: 'open' });
+        });
+      },
+      'open settlement': async (w, id) => {
+        await w.journal.withLock(owner => finish(w, owner, id, { settle: w.settle }));
+        await w.journal.update(doc => {
+          doc.settlementIntents.push(settled(id, 'payment', 'open'));
+        });
+      },
+    };
+    for (const [name, prepareCase] of Object.entries(cases)) await t.test(name, async st => {
+      const dir = mkdtempSync(join(tmpdir(), 'purchase-gates-kept-'));
+      st.after(() => rmSync(dir, { recursive: true, force: true }));
+      const w = await openWorld(dir), target = idOf(10);
+      await prepareCase(w, target);
+      await w.journal.withLock(owner => leaveRoom(w.journal, owner, idOf(99), { bound: 'section', short: 1 }));
+      const before = dirBytes(dir), snapshot = await w.journal.read();
+      assert.equal(approvalRecordHasRoom(snapshot), false, name);
+      if (name === 'issued payment entry') assert.equal(approvalRecordHasRoom({ ...snapshot, active: null }), false, 'issued alone without active');
+      else assert.equal((await rejected(gatesOver(w.journal).beforeNew())).code, 'approval_record_full', name);
+      assert.deepEqual(dirBytes(dir), before, name);
+    });
+
+    // Archive seal (85 bytes) is counted when a movable purchase leaves a journal that had no seal yet.
+    for (const over of [0, 1]) await t.test(`archive seal counted, ${over} byte over file bound`, async st => {
+      const dir = mkdtempSync(join(tmpdir(), 'purchase-gates-seal-'));
+      st.after(() => rmSync(dir, { recursive: true, force: true }));
+      const w = await openWorld(dir);
+      await w.journal.withLock(owner => finish(w, owner, idOf(10), { settle: w.settle }));
+      const saved = await w.journal.read(), nextRev = { ...saved, revision: saved.revision + 1 };
+      assert.equal('approvalArchive' in saved, false);
+      const afterMove = { ...nextRev, approvals: {}, useIntents: {}, approvalArchive: '0'.repeat(64) };
+      const rest = largestRest(afterMove, idOf(0));
+      const growBy = PURCHASE_JOURNAL_MAX_BYTES - rest.section - rest.other - bytesOf(afterMove) + over;
+      await fillTo(w.journal, bytesOf(nextRev) + growBy);
+      const before = dirBytes(dir), snapshot = await w.journal.read();
+      assert.equal(approvalRecordHasRoom(snapshot), !over);
+      if (!over) await gatesOver(w.journal).beforeNew();
+      else assert.equal((await rejected(gatesOver(w.journal).beforeNew())).code, 'approval_record_full');
+      assert.deepEqual(dirBytes(dir), before);
+    });
   });
 
   await t.test('refused before prepare with every file unchanged, and one byte below prepare and the journal take the whole purchase', async t => {

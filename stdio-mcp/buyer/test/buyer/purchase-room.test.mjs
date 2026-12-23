@@ -9,6 +9,7 @@ import {PAID_WRITE_FEE_CEILING_OS} from '@kynesyslabs/dacs-client';
 import {addBinding, largestRest, MAX_APPROVAL_SECTION_BYTES, NEW_TEXT_BYTES, requireTextSizes} from '../../src/approval-records.mjs';
 import {createReservationLane} from '../../src/reservation-lane.mjs';
 import {laneView, PURCHASE_JOURNAL_MAX_BYTES, purchaseRoom} from '../../src/journal.mjs';
+import {approvalRecordHasRoom, createPurchaseGates} from '../../src/purchase-gates.mjs';
 import {approvalsOf, DAY, filesOf, fillTo, finish, idOf, leaveRoom} from './approval-archive-child.mjs';
 import {
   CREATE_COST, createWorld, makePurchase, MESSAGE_KINDS, NOW, paidStep, refuses, sendsOnce, serveRows, signedCreate, START_KINDS, startRows,
@@ -569,6 +570,38 @@ row('an older journal with longer values opens and stays readable, and only new 
     await w.guard.recordApproval2(owner, paidFor(next).approval2);
     await w.guard.closeBinding(owner, {purchaseId: older, approval: 1});
   });
+});
+
+row('a closed purchase that is not over passes the gate, then approval 1 refuses before any signature or request to sign', async t => {
+  for (const [name, options] of [
+    ['operation not over', {operation: {status: 'payment_uncertain'}, settle: true}],
+    ['payment reservation unreleased', {stages: ['anchor']}],
+  ]) {
+    const w = await createWorld(t), purchase = w.add(makePurchase()), {id} = purchase, kept = idOf(7001);
+    const bindAndSettle = async (owner, purchaseId, stage) => {
+      await w.lane.bindReservedWrite(owner, {purchaseId, operationId: purchaseId, stage,
+        reservedWriteId: stage === 'anchor' ? 'create-' + purchaseId : `dem-transfer:${purchaseId}:7`});
+      await w.settle(owner, purchaseId, stage);
+    };
+    await w.journal.withLock(async owner => {
+      await finish(w, owner, kept, {padding: 60_000, ...options.settle ? {settle: bindAndSettle} : {}, ...options.stages ? {stages: options.stages} : {},
+        ...options.operation ? {operation: options.operation} : {}});
+      await leaveRoom(w.journal, owner, id, {bound: 'section', short: 1});
+    });
+    const saved = document(w);
+    assert.equal(approvalRecordHasRoom(saved), true, name);
+    if (options.settle) {
+      const gates = createPurchaseGates({service: {prepare() {}}, journal: w.journal, assertPayeeAllowed() {}});
+      await gates.beforeNew();
+    }
+    const startEffects = w.effects(), startArtifacts = w.artifacts(), startPermits = w.permits;
+    await w.journal.withLock(async owner => {
+      await refuses(w, FULL, () => w.guard.recordApproval1(owner, purchase.approval1));
+    });
+    assert.equal(document(w).approvals?.[id], undefined, name);
+    assert.ok(kept in document(w).approvals, name);
+    assert.deepEqual([w.guard.lastRefusal(id).code, w.permits, w.artifacts(), w.effects()], [FULL, startPermits, startArtifacts, startEffects], name);
+  }
 });
 
 row('every limit is exact in bytes', () => {
