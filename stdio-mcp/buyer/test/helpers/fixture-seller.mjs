@@ -1,5 +1,7 @@
 // Sellers for tests. Nothing under buyer/src imports this file.
+import {sha256Hex} from '@kynesyslabs/dacs/canonical';
 import {NETWORK} from '../../src/adapters.mjs';
+import {supportedListing} from './listing-verifier.mjs';
 
 const EVIDENCE_MODE = 'simulated-fixture';
 /** Return synthetic terms valid for five minutes. */
@@ -8,6 +10,16 @@ export function fixtureOffer(now = Date.now()) {
     payee: 'fixture-payee', title: 'Synthetic report (untrusted seller text)',
     price: {kind: 'fixed', amount: '1', currency: 'DEM'}, network: NETWORK,
     rail: 'pay-dem', deliverableHash: 'synthetic-report-v1', expiresAt: now + 300_000};
+}
+/** The supported Listing with the terms of an offer, marked as simulated. Its signatures are zeros, and nobody checked them. */
+export function offeredListing(offer) {
+  const seller = 'did:demos:agent:' + sha256Hex(offer.seller), zero = Buffer.alloc(64).toString('base64url');
+  const listing = supportedListing({listingId: offer.listingId, version: offer.version, seller});
+  listing.seller.identity.presentation = {kind: 'per-claim', signatures: [{ref: seller, signature: zero}]};
+  listing.offering.title = offer.title;
+  listing.pricing.price.amount = offer.price.amount;
+  Object.assign(listing, {validity: {notBefore: 0, notAfter: offer.expiresAt}, signature: {algorithm: 'ed25519', signer: seller, value: zero}});
+  return {disposition: EVIDENCE_MODE, listing, payee: offer.payee, network: offer.network, expiresAt: offer.expiresAt};
 }
 /** Return a snapshot seller. Unknown listing IDs are refused. */
 export function createFixtureSeller(offer, {now = Date.now} = {}) {

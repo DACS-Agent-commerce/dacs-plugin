@@ -40,7 +40,6 @@
     "src/composition-close.mjs",
     "src/daily-limit.mjs",
     "src/directory.mjs",
-    "src/engine.mjs",
     "src/enrollment-source.mjs",
     "src/fees.mjs",
     "src/guards.mjs",

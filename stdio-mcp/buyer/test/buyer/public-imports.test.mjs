@@ -3,83 +3,101 @@ import assert from 'node:assert/strict';
 import {readFileSync, readdirSync} from 'node:fs';
 import {basename} from 'node:path';
 import ts from 'typescript';
-import {createFixtureSeller} from '../helpers/fixture-seller.mjs';
-import {createOfflineWallet} from '../helpers/simulated-wallet.mjs';
+import {heldBuyer} from '../helpers/held-buyer.mjs';
 
 const source = name => new URL('../../src/' + name, import.meta.url);
 const read = url => readFileSync(url, 'utf8');
 
-function checkImports() {
+const shipped = readdirSync(source('')).filter(name => name.endsWith('.mjs'));
+/** Every module that `root` loads, itself included. An import of a `forbidden` name fails. `planted` adds a line to one module. */
+function closureOf(root, forbidden, planted = {}) {
   const seen = new Set();
   function visit(url) {
     if (seen.has(url.href)) return;
     seen.add(url.href);
-    const tree = ts.createSourceFile(url.pathname, read(url), ts.ScriptTarget.Latest, false, ts.ScriptKind.JS);
+    const tree = ts.createSourceFile(url.pathname, read(url) + (planted[basename(url.pathname)] ?? ''), ts.ScriptTarget.Latest, false, ts.ScriptKind.JS);
     function walk(node) {
       const specifier = node.moduleSpecifier ?? (ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword ? node.arguments[0] : null);
       if (specifier && ts.isStringLiteralLike(specifier) && specifier.text.startsWith('.')) {
         const dependency = new URL(specifier.text, url);
-        assert.doesNotMatch(basename(dependency.pathname), /^(listing|protocol)\.mjs$/, url.pathname);
+        assert.ok(!forbidden.includes(basename(dependency.pathname)), `${url.pathname} loads ${specifier.text}`);
         visit(dependency);
       }
       ts.forEachChild(node, walk);
     }
     walk(tree);
   }
-  for (const root of ['wallet.mjs', 'engine.mjs']) visit(source(root));
+  visit(source(root));
   return seen;
 }
+/** The wallet never loads the Listing reader. The buyer does, for the check of a Listing before a purchase. Nothing loads the old protocol module. */
+const PROTOCOL = 'protocol.mjs', walletClosure = planted => closureOf('wallet.mjs', ['listing.mjs', PROTOCOL], planted), buyerClosure = planted => closureOf('buyer-adapter.mjs', [PROTOCOL], planted);
 
 test('public wallet and engine load without the excluded protocol module', async () => {
   const wallet = await import('../../src/wallet.mjs');
   const seam = await import('../../src/wallet-seam.mjs');
-  const engine = await import('../../src/engine.mjs');
+  const adapter = await import('../../src/buyer-adapter.mjs');
   for (const name of ['createKeystoreWalletActions', 'requirePurchaseRuntime', 'FUNDED_HOLD']) {
     assert.equal(wallet[name], seam[name]);
   }
   for (const refuse of [wallet.requireFundedPurchase, seam.requireFundedPurchase, seam.requireFundedPurchaseGate])
     assert.throws(refuse, {code: wallet.FUNDED_HOLD, message: 'funded_purchase_unavailable'});
   assert.deepEqual(Object.keys(wallet), ['FUNDED_HOLD', 'captureIntent', 'createKeystoreWalletActions', 'requireFundedPurchase', 'requirePurchaseRuntime', 'transportFor']);
-  assert.deepEqual(Object.keys(engine), ['KEYSTORE_MODE', 'SIMULATED_BUYER_CLAIM', 'TERMINAL', 'captureOffer', 'createBuyer', 'createMemoryStore', 'createVerifiedReader', 'fixtureVerifiedListing']);
-  const buyer = engine.createBuyer({wallet: createOfflineWallet()});
-  assert.deepEqual(Object.keys(buyer).sort(), ['buy', 'diagnostics', 'list', 'quote', 'resume', 'search', 'status']);
-  for (const member of Object.values(buyer)) assert.equal(typeof member, 'function');
-  for (const fn of [wallet.captureIntent, wallet.transportFor, engine.createBuyer, engine.fixtureVerifiedListing]) assert.equal(typeof fn, 'function');
-  checkImports();
+  assert.deepEqual(Object.keys(adapter), ['createBuyerAdapter', 'createPurchaseTools', 'createPurchaseViewMapper', 'createStepFrame', 'showDecisionPage', 'unboundPurchasePorts']);
+  const {buyer} = heldBuyer();
+  assert.deepEqual(Object.keys(buyer).sort(), ['buy', 'diagnostics', 'resume', 'status']);
+  for (const fn of [...Object.values(buyer), ...Object.values(adapter), wallet.captureIntent, wallet.transportFor]) assert.equal(typeof fn, 'function');
+  walletClosure();
+  buyerClosure();
+  for (const name of shipped) closureOf(name, [PROTOCOL]);
 });
 
 test('a restored excluded protocol import fails the public import gate', () => {
-  const closure = checkImports();
-  for (const name of ['engine', 'wallet', 'directory', 'page', 'adapters', 'wallet-seam', 'payee', 'journal', 'protocol-contract', 'write-fee', 'listing-terms', 'offline-start', 'purchase-record']) {
-    assert.ok(closure.has(source(name + '.mjs').href), name);
-  }
+  const wallet = walletClosure(), buyer = buyerClosure();
+  for (const name of ['wallet', 'directory', 'wallet-seam', 'payee', 'journal', 'protocol-contract', 'write-fee', 'purchase-record']) assert.ok(wallet.has(source(name + '.mjs').href), name);
+  for (const name of ['buyer-adapter', 'directory', 'page', 'payee', 'journal', 'protocol-contract', 'listing', 'listing-terms', 'outcomes', 'purchase-gates', 'purchase-store', 'purchase-record']) assert.ok(buyer.has(source(name + '.mjs').href), name);
+  // The same line in a module that both of them load.
+  for (const added of ["\nimport './protocol.mjs';", "\nawait import('./protocol.mjs');"]) for (const closure of [walletClosure, buyerClosure]) assert.throws(() => closure({'journal.mjs': added}), /journal\.mjs loads \.\/protocol\.mjs/);
+  assert.throws(() => walletClosure({'journal.mjs': "\nimport './listing.mjs';"}), /journal\.mjs loads \.\/listing\.mjs/);
 });
 
-test('The buyer never supplies a missing wallet or seller', async t => {
+test('The buyer never supplies a missing wallet or seller', async () => {
   assert.deepEqual({...await import('../../src/adapters.mjs')}, {NETWORK: 'demos-testnet'});
-  const {createBuyer, createMemoryStore, KEYSTORE_MODE} = await import('../../src/engine.mjs');
-  const unread = {get store() { throw Error('store read'); }};
-  for (const options of [undefined, {}, {wallet: null}, {wallet: unread}, {wallet: Object.create(unread, {mode: {value: 'live'}})}]) {
-    assert.throws(() => createBuyer(options), {message: 'live_wallet_adapter_held'});
+  const {createBuyerAdapter} = await import('../../src/buyer-adapter.mjs'), {inputs, calls} = heldBuyer(), refused = {code: 'buyer_operation_refused'};
+  const required = {getListing: null, walletFor: null, assertPayeeAllowed: null, readers: ['operation', 'operationByKey', 'history', 'token'], ledger: ['checkPurchase'], service: ['prepare'], journal: ['withLock', 'read']};
+  for (const [name, members] of Object.entries(required)) {
+    for (const given of [undefined, null, {}, true]) assert.throws(() => createBuyerAdapter({...inputs, [name]: given}), refused, name);
+    for (const member of members ?? []) assert.throws(() => createBuyerAdapter({...inputs, [name]: {...inputs[name], [member]: 'no'}}), refused, `${name}.${member}`);
   }
-  const coords = {listingId: 'fixture-report', version: 1, seller: 'fixture-seller'};
-  const wallet = createOfflineWallet(), store = createMemoryStore(), save = t.mock.method(store, 'savePurchase');
-  const approve = t.mock.fn(async () => true);
-  for (const seller of [undefined, null, {}, {list: true, quote: 'no'}]) {
-    const buyer = createBuyer({wallet, store, seller});
-    await assert.rejects(buyer.search(), {message: 'seller_required'});
-    await assert.rejects(buyer.quote(coords), {message: 'seller_required'});
-    await assert.rejects(buyer.buy(coords, approve), {message: 'seller_required'});
+  assert.throws(() => createBuyerAdapter({}), refused);
+  assert.equal(typeof createBuyerAdapter(inputs).buy, 'function');
+  assert.deepEqual(calls, []);
+});
+
+test('the replaced purchase engine cannot be loaded or packed', async () => {
+  const engine = '../../src/engine.mjs';
+  await assert.rejects(import(engine), {code: 'ERR_MODULE_NOT_FOUND'});
+  const names = /\bengine\.mjs\b|\b(?:createBuyer|createMemoryStore|createVerifiedReader|fixtureVerifiedListing|captureOffer|SIMULATED_BUYER_CLAIM|sessionKeys|generateKeyPairSync)\b/;
+  const other = new URL('../../../src/', import.meta.url), files = [...shipped.map(source), ...readdirSync(other, {recursive: true}).filter(name => /\.[mc]?[jt]s$/.test(name)).map(name => new URL(name, other))];
+  assert.ok(files.length > shipped.length);
+  for (const url of files) {
+    assert.doesNotMatch(read(url), names, url.pathname);
+    // The wallet's budget check has no caller here. The removed one asked it without a storage reserve.
+    assert.doesNotMatch(read(url), /\.checkBudget\b\s*(?:\?\.)?\(/, url.pathname);
   }
-  assert.throws(() => createBuyer({wallet, store: null}), {message: 'purchase_store_invalid'});
-  const buyer = createBuyer({wallet, store, seller: createFixtureSeller()});
-  assert.equal((await buyer.search()).listings.length, 1);
-  assert.equal((await buyer.quote(coords)).listingId, coords.listingId);
-  // A keystore wallet reads neither a seller's list nor its quote.
-  const list = t.mock.fn(), quote = t.mock.fn(), held = createBuyer({wallet: {mode: KEYSTORE_MODE, calls: []}, seller: {list, quote}});
-  await assert.rejects(held.search(), {message: 'seller_required'});
-  await assert.rejects(held.quote({...coords, seller: 'did:demos:agent:' + 'a'.repeat(64)}), {message: 'verified_listing_reader_required'});
-  assert.deepEqual([wallet.calls.length, ...[save, approve, list, quote].map(fn => fn.mock.callCount())], [0, 0, 0, 0, 0]);
+  for (const manifest of ['../package.json', '../../package.json']) assert.doesNotMatch(JSON.stringify(JSON.parse(read(source(manifest))).files), /engine\.mjs/, manifest);
+  const {files: packed} = JSON.parse(read(source('../package.json')));
+  assert.deepEqual(packed.filter(name => name.startsWith('src/')).sort(), shipped.map(name => 'src/' + name).sort());
+});
+
+test('no module that the server loads has a fee limit of its own', () => {
+  const own = /\bFEE_CEILING_DEM\b|'0\.3'|\b(?:18_?000|300)_?000_?000n?\b/;
+  const check = planted => { for (const href of closureOf('server.mjs', ['write-fee.mjs', 'offline-start.mjs'], planted)) assert.doesNotMatch(read(new URL(href)), own, href); };
+  check();
+  assert.match(read(source('write-fee.mjs')), own);
+  assert.throws(() => check({'page.mjs': "\nimport './write-fee.mjs';"}), /page\.mjs loads \.\/write-fee\.mjs/);
+  // What the page shows, what is checked against the daily limit and what the wallet reserves come from the installed client.
+  for (const name of ['buyer-adapter', 'page', 'purchase-gates', 'approval-paid-writes', 'wallet-seam']) assert.match(read(source(name + '.mjs')), /import ?\{[^}]*\bPAID_WRITE_FEE_CEILING_OS\b[^}]*\} from '@kynesyslabs\/dacs-client'/, name);
 });
 
 test('the buyer keeps the approved offline fee and converts it to OS for the budget check', async () => {

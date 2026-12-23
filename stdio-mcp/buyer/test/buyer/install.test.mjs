@@ -165,7 +165,7 @@ test('no published module reaches the demo, the simulated seller, the simulated 
   const stdio = join(buyer, '..'), files = packed(buyer), parent = packed(stdio);
   const {found, seen} = simulationReach(files, readFrom(buyer));
   assert.deepEqual(found, []);
-  for (const name of ['server', 'engine', 'adapters', 'runtime', 'page', 'wallet']) assert.ok(seen.has(`src/${name}.mjs`), name);
+  for (const name of ['server', 'buyer-adapter', 'adapters', 'runtime', 'page', 'wallet']) assert.ok(seen.has(`src/${name}.mjs`), name);
   assert.ok(seen.has('dist/config.js'));
 
   // The launcher's one computed import is the built server, which is published too.
@@ -175,7 +175,7 @@ test('no published module reaches the demo, the simulated seller, the simulated 
   assert.ok(outer.seen.has('dist/index.js'));
 
   for (const [name, path, added, fault] of [
-    ['the wallet helper', 'src/engine.mjs', "import {createOfflineWallet as local} from '../test/helpers/simulated-wallet.mjs';", 'src/engine.mjs: test/helpers/simulated-wallet.mjs'],
+    ['the wallet helper', 'src/buyer-adapter.mjs', "import {createOfflineWallet as local} from '../test/helpers/simulated-wallet.mjs';", 'src/buyer-adapter.mjs: test/helpers/simulated-wallet.mjs'],
     ['the seller helper behind a re-export', 'src/adapters.mjs', "export * from '../test/helpers/fixture-seller.mjs';", 'src/adapters.mjs: test/helpers/fixture-seller.mjs'],
     ['the demo when it is used', 'src/server.mjs', "await import('./demo.mjs');", 'src/server.mjs: src/demo.mjs'],
     ['a computed import', 'src/runtime.mjs', 'await import(process.env.LOCAL);', 'src/runtime.mjs: import(process.env.LOCAL)'],

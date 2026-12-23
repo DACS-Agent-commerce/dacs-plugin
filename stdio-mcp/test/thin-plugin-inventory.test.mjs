@@ -194,10 +194,11 @@ test('Shipped buyer modules contain no fixture seller or simulated wallet', asyn
   const root = fileURLToPath(new URL('../', import.meta.url)), read = name => fs.readFileSync(path.join(root, name), 'utf8');
   const under = dir => fs.readdirSync(path.join(root, dir), {recursive: true}).map(name => path.posix.join(dir, name)).filter(name => name.endsWith('.mjs'));
   const modules = Object.fromEntries(under('buyer/src').map(name => [name, read(name)]));
-  for (const name of ['engine', 'adapters', 'runtime', 'server', 'tools-discovery']) assert.ok(`buyer/src/${name}.mjs` in modules, name);
+  for (const name of ['buyer-adapter', 'adapters', 'runtime', 'server', 'tools-discovery']) assert.ok(`buyer/src/${name}.mjs` in modules, name);
   assert.deepEqual(simulationFaults(modules), []);
   assert.deepEqual(Object.keys(await import('../buyer/src/adapters.mjs')), ['NETWORK']);
-  assert.deepEqual(adapterNames('engine', modules['buyer/src/engine.mjs']), ['NETWORK']);
+  // The scan finds a real import of that module.
+  assert.deepEqual(adapterNames('seller', read('buyer/test/helpers/fixture-seller.mjs')), ['NETWORK']);
   for (const name of [...Object.keys(modules), ...under('buyer/test')]) {
     assert.deepEqual(adapterNames(name, read(name)).filter(taken => RETIRED.includes(taken)), [], name);
   }
@@ -210,8 +211,8 @@ test('Shipped buyer modules contain no fixture seller or simulated wallet', asyn
   for (const [name, file, added] of [
     ['a factory export', 'adapters', 'export function createOfflineWallet() {}'],
     ['a server import', 'server', "import {createFixtureSeller} from './adapters.mjs';"],
-    ['an engine import under another name', 'engine', "import {createOfflineWallet as local} from './adapters.mjs';"],
-    ['an unexported default', 'engine', 'function local(wallet = createOfflineWallet()) {}'],
+    ['a buyer import under another name', 'buyer-adapter', "import {createOfflineWallet as local} from './adapters.mjs';"],
+    ['an unexported default', 'buyer-adapter', 'function local(wallet = createOfflineWallet()) {}'],
     ['a helper import', 'runtime', "import * as local from '../test/helpers/fixture-seller.mjs';"],
     ['a dynamic helper import', 'runtime', "await import('../test/helpers/page-double.mjs');"],
     ['a computed import', 'runtime', 'await import(process.env.LOCAL);'],
@@ -358,6 +359,9 @@ test('the signing and transmission seam keeps the purchase boundary', () => {
   // The refusal the guide names is still what guards every funded call in the buyer.
   const guards = [...read('buyer/src/wallet-seam.mjs').matchAll(/async (\w+)\(\)\{requireFundedPurchase\(\);\}/g)].map(m => m[1]);
   assert.deepEqual(guards, ['start', 'purchase']);
-  assert.equal([...read('buyer/src/engine.mjs').matchAll(/^ +if \(wallet\.mode === KEYSTORE_MODE\) requireFundedPurchase\(\);$/gm)].length, 2);
+  const buyer = read('buyer/src/buyer-adapter.mjs');
+  // A buy is refused right after its input was read, and a later step of a purchase is not built.
+  assert.match(buyer, /async buy\(args\) \{\n +const \{[^\n]+\} = purchaseInput\(args, 'newPurchase'\);\n +if \(STDIO_PURCHASE_ACTIVATION !== 'testnet-tp1'\) refuse\('funded_purchase_unavailable'\);\n/);
+  assert.match(buyer, /^ +async resume\(\) \{ refuse\('resume_unbuilt'\); \},$/m);
   assert.ok(seamProblems('The plugin opens the wallet, calls `preparePay` and broadcasts.', refusal).length > names.length);
 });

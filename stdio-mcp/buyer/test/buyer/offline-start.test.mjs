@@ -2,9 +2,8 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {canonicalize, listingAddress, contentHash, sha256Hex} from '@kynesyslabs/dacs/canonical';
 import {generateCanonicalJobId, createFixedPriceAgreementSigningPlan, fixedPriceAgreementLogicalAddress, fixedPriceAgreementSignedBytes} from '@kynesyslabs/dacs/negotiate';
-import {fixtureOffer} from '../helpers/fixture-seller.mjs';
+import {fixtureOffer, offeredListing} from '../helpers/fixture-seller.mjs';
 import {createOfflineWallet} from '../helpers/simulated-wallet.mjs';
-import {createBuyer, fixtureVerifiedListing, SIMULATED_BUYER_CLAIM} from '../../src/engine.mjs';
 import {addressForClaim, claimForAddress, protocolSupport, verifiedListingTerms} from '../../src/listing-terms.mjs';
 import {planStart, summarizeIntent, termsHashFor, verifyStartReceipt} from '../../src/offline-start.mjs';
 
@@ -14,9 +13,9 @@ import {buildStorageProgramCreatePayload, storageFeeOs} from '../../dist/storage
 
 const now = 1_750_000_000_000;
 const offer = fixtureOffer(now);
-const listing = fixtureVerifiedListing(offer);
+const listing = offeredListing(offer);
 const EVIDENCE_MODE = 'simulated-fixture', options = {now, mode: EVIDENCE_MODE};
-const buyerClaim = SIMULATED_BUYER_CLAIM;
+const buyerClaim = 'did:demos:agent:' + sha256Hex('fixture-buyer');
 
 test('listing terms bind the seller, price, rail and lifetime before planning', async () => {
   const {terms, pin, verification, listing: copy} = verifiedListingTerms(listing, options);
@@ -43,7 +42,6 @@ test('listing terms bind the seller, price, rail and lifetime before planning', 
   assert.equal(verifiedListingTerms({...verified, anchorLocator: 'x'.repeat(512)}, {...options, quoteExpiresAt: now + 1}).terms.expiresAt, now + 1);
   assert.throws(() => verifiedListingTerms(listing, {...options, mode: 'other'}), /fixture_listing_refused_outside_simulation/);
   assert.throws(() => verifiedListingTerms(listing, {...options, now: -1}), /listing_outside_validity/);
-  const wallet = createOfflineWallet();
   for (const [change, reason, message = 'listing_unsupported'] of [
     [v => v.pipeline.reverse(), 'pipeline', 'listing_invalid'], [v => v.pipeline[2].parameters.rail = 'other', 'rail', 'listing_invalid'],
     [v => v.acceptedRails[0].railVersion++, 'accepted_rails'], [v => v.offering.deliverable.kind = 'other', 'deliverable', 'listing_invalid'],
@@ -58,23 +56,11 @@ test('listing terms bind the seller, price, rail and lifetime before planning', 
     change(changed.listing);
     if (reason) assert.ok(protocolSupport(changed.listing).reasons.includes(reason), reason);
     assert.throws(() => verifiedListingTerms(changed, options), {message}, reason);
-    const buyer = createBuyer({wallet, now: () => now, listing: {get: async () => changed}});
-    await assert.rejects(buyer.quote(offer.listingId), {message});
-    await assert.rejects(buyer.buy(offer.listingId, assert.fail), {message});
   }
   const cap = structuredClone(listing);
   cap.listing.pricing.price.amount = '3';
   assert.equal(verifiedListingTerms(cap, options).terms.price.amount, '3');
   assert.throws(() => verifiedListingTerms({...listing, anchorLocator: 'a'.repeat(513)}, options), /invalid_anchor_locator/);
-  for (const message of ['quote_changed','rail_resolution_changed']) {
-    const changed = structuredClone(listing);
-    if (message === 'quote_changed') changed.listing.pricing.price.amount = '2';
-    else changed.railResolution = {disposition: 'verified', reason: 'fixture'};
-    let reads = 0;
-    const buyer = createBuyer({wallet, now: () => now, listing: {get: async () => ++reads === 1 ? listing : changed}});
-    await assert.rejects(buyer.buy(offer.listingId, assert.fail), {message});
-  }
-  assert.deepEqual(wallet.calls, []);
 });
 
 test('the offline plan binds every write and keeps fee units distinct', async () => {
@@ -132,21 +118,10 @@ test('the offline plan binds every write and keeps fee units distinct', async ()
   }
   await assert.rejects(verifyStartReceipt(intent, receipt, 'wrong', {...options, purchaseId}), /invalid_buyer_claim/);
   await assert.rejects(verifyStartReceipt(intent, receipt, buyerClaim, {mode: 'other', purchaseId}), /invalid_start_receipt/);
-  const observed = [], wallet = createOfflineWallet();
-  wallet.checkBudget = (...args) => observed.push(args[1]);
-  const buyer = createBuyer({wallet, now: () => now, listing: {get: async () => listing}});
-  const done = await buyer.buy(offer.listingId, async (step, view) => {
-    assert.equal(view.feeCeiling, '0.3');
-    assert.equal(view.termsHash, contentHash({terms: view.terms, request: view.request, feeCeiling: '0.3'}));
-    return true;
-  });
-  assert.equal(done.feeCeiling, '0.3');
-  assert.deepEqual(observed, Array(6).fill('300000000'));
   const deployer = '0x' + 'b'.repeat(64), synthetic = makeIntent({...offer, payee: deployer});
   const transport = {deployer, nonce: 4, networkBinding: {chainIdentity: 'c'.repeat(64)}};
   captureIntent(synthetic, transport);
   for (const feeCeiling of ['0.4', undefined, 'invalid']) {
     assert.throws(() => captureIntent({...synthetic, feeCeiling}, transport), /purchase_authority_refused/);
   }
-  assert.equal(wallet.calls.length, 2);
 });
