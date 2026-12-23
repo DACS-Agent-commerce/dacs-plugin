@@ -5,7 +5,7 @@ import { OperationError, PAID_WRITE_FEE_CEILING_OS } from '@kynesyslabs/dacs-cli
 import { STDIO_PURCHASE_ACTIVATION } from './activation.mjs';
 import { operationIsOver } from './approval-records.mjs';
 import { projectBuyerListing } from './listing.mjs';
-import { earlierAttemptsOf, endingOf, limitRefusal, outcomeOf, plainRefusal, toolRefusal } from './outcomes.mjs';
+import { earlierAttemptsOf, endingOf, isClientAnswer, limitRefusal, outcomeOf, plainRefusal, toolRefusal } from './outcomes.mjs';
 import { assertShownText, pageAnswer, pageFailure, paidWriteLines, purchaseLabels, stopGuard, untrustedRows, wholeTextRows } from './page.mjs';
 import { createPurchaseGates, purchaseInput } from './purchase-gates.mjs';
 import { isPurchaseId } from './purchase-id.mjs';
@@ -119,8 +119,9 @@ export function createPurchaseViewMapper({ readers, guard, guards, clock, handof
   return function mapPurchaseView(operation, { historyMark, clientResult } = {}) {
     const { id: purchaseId, status, createdAt } = operation, protocol = operation.state?.protocol ?? {}, history = historyOf(readers, purchaseId);
     const whole = earlierAttemptsOf(history), isUntouched = !whole.possibleDispatch, isAgreeing = status === 'agreement_pending';
-    // An error raised on this computer does not prove that nothing left when the history shows more, also after the mark.
-    const isLocal = clientResult instanceof OperationError && clientResult.answerClass === undefined;
+    // Whatever is not one of the client's own answers, also a plain error of the approval guard, does not prove that nothing left when
+    // the history shows more, also after the mark.
+    const isLocal = clientResult !== undefined && !isClientAnswer(clientResult);
     const retained = history?.findLast(entry => typeof entry?.data?.code === 'string')?.data.code;
     const isRenewed = () => {
       try {

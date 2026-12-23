@@ -127,7 +127,7 @@ const roles = {
     await b.buyer.buy(b.request);
   },
   async repeat(world) {
-    const saved = newest(world), b = openBuyer(world), answer = await touchedBy(b, () => b.buyer.buy(b.request));
+    const saved = newest(world), b = openBuyer(world, { payees: { allowed: world.job.allowed ?? null } }), answer = await touchedBy(b, () => b.buyer.buy(b.request));
     return { ...saidIn(answer), isSaved: answer.value?.purchaseId === saved.id, touched: answer.touched, effects: b.effects(), last: world.readers.history(saved.id).at(-1).type, operations: b.operations() };
   },
 

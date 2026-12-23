@@ -11,6 +11,8 @@ const ANSWERS = Object.freeze({
   held: ['held', 'resume', true], 'readback-only': ['readback-only', 'none', true], 'not-started': ['not-started', 'explicit-new', true],
   'not-sent': ['not-started', 'explicit-new', false], definite: ['refused', 'none', true], 'failed-bootstrap': ['refused', 'explicit-new', true],
 });
+/** Whether `given` carries one of the client's ten answer classes. An error, a caller's words and an unknown class do not. */
+export const isClientAnswer = given => typeof given?.answerClass === 'string' && Object.hasOwn(ANSWERS, given.answerClass);
 const REFUSED = 'buyer_operation_refused', STOPPED = 'writes_stopped', REAPPROVE = 'session_gone_reapprove';
 const STOPS = [STOPPED, 'stop_check_failed', 'stop_check_invalid', 'stop_check_timeout'];
 const DELEGATION_ENDS = ['seller_delegation_expiring', 'seller_delegation_expiring_payment_unresolved', 'seller_delegation_expired'];
@@ -39,7 +41,7 @@ export function earlierAttemptsOf(history, historyMark) {
 export function outcomeOf(given, { earlierAttempts, context } = {}) {
   const hasEarlier = earlierAttempts?.possibleDispatch !== false || earlierAttempts.retainedWork !== false;
   const { knownPurchase, handoffExpired, recordedSuspension, reapprovalRequired, reapprovalClosed, stopReason } = context ?? {};
-  const answer = typeof given?.answerClass === 'string' && Object.hasOwn(ANSWERS, given.answerClass) ? ANSWERS[given.answerClass] : null;
+  const answer = isClientAnswer(given) ? ANSWERS[given.answerClass] : null;
   // The client's own refusal, without a class, was raised on this computer.
   const isUnsent = given instanceof OperationError && given.answerClass === undefined && !hasEarlier;
   const code = isCode(given?.code) ? given.code : REFUSED, transportInvoked = answer ? answer[2] : isUnsent ? false : null;
@@ -86,7 +88,7 @@ const PLAIN = Object.freeze({
   purchase_charge_cap: `The fees and storage for this purchase would cost more than this buyer's limit. You were not asked to approve anything. ${NOTHING}`,
   approval_expired: `You did not answer in time. That is not an approval. ${NOTHING}`,
   approval_declined: `You declined. ${NOTHING}`,
-  approval_not_given: 'This purchase was not approved, because it was declined or not answered in time; nothing was sent and nothing was paid.',
+  approval_not_given: 'This purchase ended before anything was signed; nothing was sent and nothing was paid.',
   purchase_limit_missing: `No daily limit is set on this computer, so no purchase can start. You were not asked to approve anything. ${NOTHING}`,
   purchase_limit_damaged: `The saved daily limit on this computer is damaged or cannot be read, so no purchase can start. You were not asked to approve anything. ${NOTHING}`,
   purchase_budget_cap_exceeded: `Your daily limit does not allow this purchase now. You were not asked to approve anything. ${NOTHING}`,

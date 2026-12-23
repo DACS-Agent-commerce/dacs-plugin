@@ -68,6 +68,8 @@ export function gateRefusalText(error) {
 
 // The paid slot of each stage. A payment is named before an order record.
 const SLOTS = { payment: '2:payment', anchor: '1:anchor-create' };
+// The mark of the same write in the purchase's own entry.
+const MARKS = { payment: 'payment', anchor: 'agreementAnchor' };
 
 /** The purchase and stage whose paid write may have left and is not settled yet, or null. `except` is left out. Only the saved journal
  * decides: a closed approval, elapsed time and a refused settlement prove nothing. */
@@ -78,8 +80,8 @@ function blockingWrite({ entries, useIntents = {}, settlementIntents = [] }, exc
   for (const [stage, name] of Object.entries(SLOTS)) {
     const id = ids.find(each => {
       const slot = useIntents[each]?.[name];
-      // A slot saved without its state counts as claimed.
-      return (stage === 'payment' && entries[each]?.payment === 'issued') || (slot && (slot.writeState ?? 'issued') === 'issued' && !settled(each, stage));
+      // Only a slot saved as approved is not claimed yet. One without a state, or with another one, counts as claimed.
+      return entries[each]?.[MARKS[stage]] === 'issued' || (slot && slot.writeState !== 'approved' && !settled(each, stage));
     });
     if (id) return { id, stage };
   }

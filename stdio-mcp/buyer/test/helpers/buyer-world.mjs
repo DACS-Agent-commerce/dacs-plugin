@@ -5,6 +5,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { setTimeout as wait } from 'node:timers/promises';
+import { contentHash } from '@kynesyslabs/dacs/canonical';
 import { OFFLINE_AGREEMENT_MODE, OperationError } from '@kynesyslabs/dacs-client';
 import { SpendLedger } from '../../dist/spend.js';
 import { addBinding, addIntent, keptRequest, markIssued } from '../../src/approval-records.mjs';
@@ -66,7 +67,7 @@ export async function settleWrite(journal, purchaseId, stage) {
  * `stop.reason` stops the writes. `limitOs` is the user's daily limit, or null for none. `ports` replaces inputs of the adapter.
  */
 export function openBuyer(world, { answer = person.approve, terminalFault, wrapHandle = handle => handle, beforePage = () => {}, payees = { allowed: null }, stop = { reason: null }, limitOs = 1000n * DEM,
-  listing: readListing = request => ({ verified: true, purchasable: true, coordinates: request }), pageNow, ports = {} } = {}) {
+  listing: readListing = request => ({ verified: true, purchasable: true, coordinates: request, contentHash: contentHash(world.fixture.listing) }), pageNow, ports = {} } = {}) {
   const { service, protocol, readers, accountId, job: { storeDir }, fixture: { clock, counts, journal, options } } = world;
   const seen = { listing: 0, byKey: 0, wallet: 0, step: 0, lane: 0 }, events = [], links = [], cards = [], visits = [];
   const never = name => () => { seen[name]++; throw Object.assign(Error(name), { code: 'unexpected_fixture_effect' }); };

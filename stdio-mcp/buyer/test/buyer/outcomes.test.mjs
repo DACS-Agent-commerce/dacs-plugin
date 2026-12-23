@@ -194,13 +194,27 @@ test('an order that was recorded but never paid has its own ending', () => {
   for (const status of ['agreement_pending', 'settled_verified', 'payment_failed', 'payment_mismatch', 'payment_uncertain', 'superseded']) assert.equal(endingOf(saved({ status, protocol: anchored }).operation, events(...START)), null);
 });
 
+test('an error raised on this computer after a step began its work is never a refusal, whatever its class', () => {
+  const plain = code => Object.assign(Error(code), { code }), caller = code => ({ code }), unknown = code => ({ answerClass: 'settled', code }), left = events(...START, 'protocol_seller_session_begin_signed');
+  for (const raise of [local, plain, caller, unknown]) for (const historyMark of [3, 4]) {
+    const seen = code => { const { outcome: found, next } = saved({ history: left }).view({ clientResult: raise(code), historyMark }); return { ...found, next }; };
+    assert.deepEqual(seen('writes_stopped'), { class: 'held', code: 'writes_stopped', retry: 'resume', transportInvoked: null, next: 'resume' });
+    assert.deepEqual(seen('approval_local_changed'), { class: 'unknown', code: 'approval_local_changed', retry: 'resume', transportInvoked: null, next: 'resume' });
+  }
+  for (const nothing of [null, 'writes_stopped', 7]) assert.notEqual(saved({ history: left }).view({ clientResult: nothing, historyMark: 3 }).outcome.class, 'refused');
+  // With nothing after the first request in the history, a stop is a refusal.
+  for (const raise of [local, plain, caller]) assert.equal(saved({ history: events(...START) }).view({ clientResult: raise('writes_stopped'), historyMark: 3 }).outcome.class, 'refused');
+  // The seller's own answer to this step is judged by the work before the step alone.
+  assert.equal(saved({ history: left }).view({ clientResult: { answerClass: 'definite', code: 'seller_said_no' }, historyMark: 3 }).outcome.class, 'refused');
+});
+
 test('each plain refusal has its text and no raw error', () => {
   const nothing = 'Nothing was signed or paid.', texts = {
     approval_record_full: 'The approval record on this computer is full, so no new purchase can start. Nothing was prepared, approved or paid. Finish or cancel your open purchases, then try again. If none is open, keep the record file and ask for help. Do not delete it.',
     purchase_charge_cap: `The fees and storage for this purchase would cost more than this buyer's limit. You were not asked to approve anything. ${nothing}`,
     approval_expired: `You did not answer in time. That is not an approval. ${nothing}`,
     approval_declined: `You declined. ${nothing}`,
-    approval_not_given: 'This purchase was not approved, because it was declined or not answered in time; nothing was sent and nothing was paid.',
+    approval_not_given: 'This purchase ended before anything was signed; nothing was sent and nothing was paid.',
     purchase_limit_missing: `No daily limit is set on this computer, so no purchase can start. You were not asked to approve anything. ${nothing}`,
     purchase_limit_damaged: `The saved daily limit on this computer is damaged or cannot be read, so no purchase can start. You were not asked to approve anything. ${nothing}`,
     purchase_budget_cap_exceeded: `Your daily limit does not allow this purchase now. You were not asked to approve anything. ${nothing}`,
