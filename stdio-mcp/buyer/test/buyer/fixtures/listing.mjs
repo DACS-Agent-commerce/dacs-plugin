@@ -98,7 +98,7 @@ function revocationFixture() {
 
 /** Returns a signed Listing whose canonical form without the signature has `bytes` bytes, which is what the size limit counts. */
 function listingOfSize(bytes) {
-  const size=({signature,...unsigned})=>Buffer.byteLength(canonicalize(unsigned),'utf8');
+  const size=(value)=>{const unsigned={...value};delete unsigned.signature;return Buffer.byteLength(canonicalize(unsigned),'utf8');};
   const listing=signedListing({padding:'x'.repeat(bytes-size(signedListing({padding:''})))});
   assert.equal(size(listing),bytes);
   return listing;
