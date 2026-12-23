@@ -52,7 +52,7 @@ Two small pieces are adapted from other sources.
   - docs and configuration: `http-mcp/README.md` (its "Provenance" section), `http-mcp/docs/CHATGPT-DEVELOPER-MODE.md`, `DEPLOYMENT-CHECKLIST.md`, `OFFLINE-TESTER.md`, `OVERNIGHT-CORE.md`, `OVERNIGHT-UI.md` and `TESTER-DASHBOARD.md` (all under `http-mcp/docs/`), and `http-mcp/.env.example` (the directory origin setting).
 - The `validateListingArtifact` wiring is adapted from an earlier demo, which was our own code.
 
-Files: 871 (verbatim 445, edited 247, changed here 50, added 129).
+Files: 873 (verbatim 445, edited 247, changed here 50, added 131).
 
 | Path | Blob | Disposition |
 | --- | --- | --- |
@@ -407,7 +407,7 @@ Files: 871 (verbatim 445, edited 247, changed here 50, added 129).
 | `http-mcp/test/embedded-wallet-sdk-version.test.mjs` | `1d0d4fc3ec5150642e0d31bdcb1c628492245cdc` | added: the lock, build entry, manifest, package checks and bundle all name the one SDK version; then changed here: expects SDK 4.0.34; a test checks the version the wallet flow loads |
 | `http-mcp/test/embedded-wallet-sdk.test.mjs` | `c7b732c6f1d43ac789e3fa3a62b185809bac23a9` | edited: public wording: internal process and layout references reworded; then changed here: expects SDK 4.0.34
 | `http-mcp/test/embedded-wallet-sign-preimage.test.mjs` | `faf2e71326f1cf01916d5329213b142eca5ed19d` | added: message signing refuses a transaction hash or a `demos-tx:v1:` string; the wallet's own RPC-auth signing still works; then changed here: tests added for the reserved message prefixes and for the messages signed as exact bytes; then changed here: tests added for the `agreement-create-claim` and `approve-purchase` challenges, for the refused offline session challenge and for a host that does not start with `dacs-` |
-| `http-mcp/test/embedded-wallet-transaction.test.mjs` | `c2eeccc82fdcaf9c65c7c31c0ac7adfea40891ec` | changed here after a verbatim import: a refused broadcast is expected as `outcome_unknown`; then changed here: expects SDK 4.0.34 |
+| `http-mcp/test/embedded-wallet-transaction.test.mjs` | `d936e23dfdf3407a54bfd0245fe7ab4aa5ec5113` | changed here after a verbatim import: a refused broadcast is expected as `outcome_unknown`; then changed here: expects SDK 4.0.34; then changed here: require the wallet dependencies for the four payment cases |
 | `http-mcp/test/embedded-wallet-tx-signature-domain.test.mjs` | `976481824a8f3886016da745687054b6bb6a73cf` | added: the wallet checks a signed transaction in the form the node's network answer selects, against the real bundled SDK and simulated nodes; then changed here: expects SDK 4.0.34 and its refusal to sign without a fork answer |
 | `http-mcp/test/env-contract-defaults.test.mjs` | `fdfd7c4fd1c737d776ff29a0c3b8cd2ab65860a6` | edited: comments and test names: internal review and process references removed; no behaviour change |
 | `http-mcp/test/external-issuer.test.mjs` | `cae8d21ff3718b82dab42b8869d1a832c5b6789e` | verbatim |
@@ -554,7 +554,7 @@ Files: 871 (verbatim 445, edited 247, changed here 50, added 129).
 | `http-mcp/test/helpers/publication-base-surface.mjs` | `b6e9d85e3cc610fb14eaadeadc2152dfc9afb00f` | verbatim |
 | `http-mcp/test/helpers/purchased-report-dom.mjs` | `4d3ed905bcb93e2c82e33a669c1008de7aa99c73` | verbatim |
 | `http-mcp/test/helpers/retained-answer-fixture.mjs` | `ac95f05b892947a1e4f7f514eefdc800f9a70d3f` | verbatim |
-| `http-mcp/test/helpers/seller-composition-world.mjs` | `384ea983338da3a9965d2df4f2e7308fce5fd274` | added: exercise seller actions on local purchase records |
+| `http-mcp/test/helpers/seller-composition-world.mjs` | `f16067e15d65a73ddb0ecd76613b7f3859e314d7` | added: exercise seller actions on local purchase records; then changed here: supply CREATE fees and expose the request key and approval link for replay checks |
 | `http-mcp/test/helpers/seller-durable-state-lock-holder.mjs` | `f1343e1d62330b0b1647859b5648e71d2ab46756` | verbatim |
 | `http-mcp/test/helpers/seller-sr2-agreement-harness.mjs` | `7beb23f213ee9f7d7386cba44c8911f91770d63d` | verbatim |
 | `http-mcp/test/helpers/seller-state-lease-race.mjs` | `c194125b670458faed9375d2da7d197dce9b57d1` | verbatim |
@@ -588,6 +588,7 @@ Files: 871 (verbatim 445, edited 247, changed here 50, added 129).
 | `http-mcp/test/known-failures.json` | `83b3e7721a320b31e4226818dccf03cf4e076717` | edited: the reason text says the entry does not apply in this repository; then changed here: carry-over entries for 67 more test files (53, then 14 that the P303 cards own or that need the P42aa modules); then changed here: the entry for the probe routes test's switch-off case is removed, because the case passes with the re-pinned `portal.js` digest; then changed here: one entry follows the new name of its test; then changed here: entries whose cases pass with SDK 4.0.34 or the pinned client are removed |
 | `http-mcp/test/legacy-publication-cancel.test.mjs` | `3e10c754c17c7a9178e49c4bdb65f3bfc5c07778` | verbatim |
 | `http-mcp/test/listing-http-unavailable.test.mjs` | `f43c769cf92b4767fbeaa5b312a4fb48ad3ca739` | verbatim |
+| `http-mcp/test/log-redaction.test.mjs` | `018668e4f002f953f73628b9fffc65ba2c57d63e` | added: check log fields and portal request redaction |
 | `http-mcp/test/loopback-test-tls.test.mjs` | `aa3c5624eb24b6db6232aaf669c371ce0463629b` | verbatim |
 | `http-mcp/test/mcp-error-envelope.test.mjs` | `5c05dc39d3a52cfeb3721ea9d923edbe1e3700a9` | verbatim |
 | `http-mcp/test/mcp-listing-envelope.test.mjs` | `dfb869b039f8f38cc19878961d4d7bf7a3c50b90` | verbatim |
@@ -650,6 +651,7 @@ Files: 871 (verbatim 445, edited 247, changed here 50, added 129).
 | `http-mcp/test/public-sr2-projection.test.mjs` | `7a9d2bc74e19595d45f5ec8a9f108a8fdb7fbe8a` | verbatim |
 | `http-mcp/test/purchase-abuse-limits.test.mjs` | `f9d0b429fe4322b896a5641dcab066bcbaa32a7e` | verbatim |
 | `http-mcp/test/purchase-model-view.test.mjs` | `ced0b7e90cfc1ff98e869e18a01a7a616dfc4d6d` | edited: comments and test names: internal review and process references removed; then changed here: the test that read `paymentEvidence` fields raw from the model copy now decodes the seller-data envelope and asserts the same values |
+| `http-mcp/test/purchase-plugin-stores.test.mjs` | `874309b63b91cd9f15a878e4b4ebfeec1da9f2ee` | added: check purchase replay, concurrent requests and approval binding |
 | `http-mcp/test/purchase-poll.test.mjs` | `821f5e69e883f39f05419d3cc26cf35ab3f81eb8` | verbatim |
 | `http-mcp/test/purchase-readback-cache.test.mjs` | `e5630402e08a42858f3a8aea3d8c7c54b2d8295e` | verbatim |
 | `http-mcp/test/purchase-receipt.test.mjs` | `e1cfe4977b26a51002382ec092b0afe17005dee1` | edited: address replaced by a documentation address |
