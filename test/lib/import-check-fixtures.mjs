@@ -5,6 +5,7 @@ import { pathToFileURL } from 'node:url';
 import { REPO_ROOT, createRepo, makeTempDir } from './gate-fixtures.mjs';
 
 const WRAPPER = path.join(REPO_ROOT, 'scripts', 'ci', 'import-check.mjs');
+const INPUT_PREFIX = 'DACS_IMPORT_CHECK_';
 const SAVED_REPORTS = { pass: ['pass', 0], fail: ['forbidden-chain', 1], unverifiable: ['unverifiable-import', 2] };
 export const CHECKER = 'stdio-mcp/scripts/check-thin-plugin.mjs';
 export const STDIO_CONFIG = 'stdio-mcp/scripts/thin-plugin.config.json';
@@ -98,13 +99,19 @@ function stubNpmFolder() {
   return npmFolder;
 }
 
+/** Returns the caller's environment without any `DACS_IMPORT_CHECK_` variable, with `overrides` applied; never throws. */
+export function importCheckEnvironment(overrides = {}) {
+  const inherited = Object.entries(process.env).filter(([name]) => !name.startsWith(INPUT_PREFIX));
+  return { ...Object.fromEntries(inherited), ...overrides };
+}
+
 function scenarioAt(directory, repo, mode) {
   const at = (...parts) => path.join(directory, ...parts);
-  const env = {
-    ...process.env, PATH: `${stubNpmFolder()}:${process.env.PATH}`, FIXTURE_CONTROL: at('control'),
+  const env = importCheckEnvironment({
+    PATH: `${stubNpmFolder()}:${process.env.PATH}`, FIXTURE_CONTROL: at('control'),
     DACS_IMPORT_CHECK_RUN_ROOT: at('run'), DACS_IMPORT_CHECK_MODE: mode, DACS_IMPORT_CHECK_TARGET_COMMIT: repo.commit, DACS_IMPORT_CHECK_PRIVATE_LIST: at('private-list.txt'),
     ...(mode === 'candidate' && { DACS_IMPORT_CHECK_EXTERNAL_PREPARATION: at('candidate'), DACS_IMPORT_CHECK_METADATA_CHANGES: at('metadata.json'), DACS_IMPORT_CHECK_CANDIDATE_DIR: at('archives') }),
-  };
+  });
   const command = (args) => [WRAPPER, ...args, '--repo', repo.dir];
   return {
     repo, env, runRoot: at('run'), at,

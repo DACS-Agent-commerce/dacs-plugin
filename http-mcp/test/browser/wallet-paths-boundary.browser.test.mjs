@@ -105,7 +105,7 @@ function transactionPass(kind = 'pay') {
     const step = w.boundary.sendStep();
     return ebTransmit(() => { w.effects.push(name); return answer(); }, step.handle)(step.bytes);
   };
-  w.spec = { identity, lane, approval: () => w.approved || 'approval_consumed',
+  w.spec = { identity, lane, approvedHash: 'a'.repeat(64), approval: () => w.approved || 'approval_consumed',
     async sign(handle) {
       assert.equal(w.boundary.inCallback(), true);
       const tx = { hash: 'digest', content: {} };
@@ -149,7 +149,7 @@ test('a binding change holds the signed CREATE before broadcast', async () => {
   w.spec.confirm = w.transmit('confirm', () => { w.digest = 'other'; });
   await assert.rejects(w.run(), { code: 'tp1_local_binding_changed' });
   assert.deepEqual(w.effects, ['sign', 'confirm']);
-  assert.deepEqual(w.rows().map(r => r.kind), ['signed', 'confirm-started', 'confirm-acknowledged', 'signed-held']);
+  assert.deepEqual(w.rows().map(r => r.kind), ['signing-started', 'signed', 'confirm-started', 'confirm-acknowledged', 'signed-held']);
   await w.reopen();
 });
 
@@ -216,13 +216,21 @@ test('a cut or failed commit before signature persistence sends nothing', async 
       w.indexedDB.abortAt(signed, Error('write failed'));
       await assert.rejects(w.run(), { code: 'eb_persist_failed' });
     }
-    assert.deepEqual(w.indexedDB.restart().committedRecords(w.spec.lane), []);
+    const saved = w.indexedDB.restart().committedRecords(w.spec.lane);
+    assert.deepEqual(saved.map(r => r.kind), ['signing-started']);
     assert.deepEqual(w.effects, ['sign']);
   }
 });
 
 test('interrupted transaction stages never transmit again on restart', async () => {
   const steps = ['signed', 'confirm-started', 'confirm-acknowledged', 'broadcast-started', 'broadcast-acknowledged'];
+  // Closed between the record that opens the lane and the key: nothing was signed or sent, and a restart signs nothing.
+  const opening = transactionPass();
+  await opening.cut(rows => rows[0]?.kind === 'signing-started', 'after');
+  assert.deepEqual([opening.rows().map(r => r.kind), opening.effects], [['signing-started'], []]);
+  await opening.reopen();
+  await assert.rejects(opening.open().transaction(opening.spec), { code: 'eb_lane_not_empty' });
+  assert.deepEqual(opening.effects, []);
   for (const [index, stage] of steps.entries()) for (const when of stage.endsWith('acknowledged') ? ['before', 'after'] : ['after']) {
     const w = transactionPass();
     await w.cut(rows => rows[0]?.kind === stage, when);
@@ -267,7 +275,7 @@ test('a payment or Agreement enters the transaction pass and a signed lane only 
     assert.match(w.prompts[0].purpose, /The external security review is on hold\./);
     assert.equal(w.events.find((event) => event !== 'network'), 'bind');
     const records = w.rows(), events = [...w.events], auths = w.auths.length;
-    assert.deepEqual(records.map((row) => row.kind).slice(0, 2), ['signed', 'confirm-started']);
+    assert.deepEqual(records.map((row) => row.kind).slice(0, 3), ['signing-started', 'signed', 'confirm-started']);
     for (const reload of [false, true]) {
       if (reload) await w.reload();
       const resumed = await w.resume();
@@ -278,15 +286,19 @@ test('a payment or Agreement enters the transaction pass and a signed lane only 
   }
 });
 
+const kindsIn = (w) => w.rows().map(({ kind }) => kind);
+const signedRow = (rows) => rows.find(({ kind }) => kind === 'signed');
+
 function checkStages(w, result) {
   assert.equal(result.success, true, JSON.stringify(result.error));
   assert.equal(result.data.hash, w.signed.hash);
   assert.deepEqual(w.events.filter(e => e !== 'network'), ['bind', 'signature', 'sign', 'confirm', 'broadcast', 'send', 'release']);
-  assert.deepEqual(w.rows().map(r => r.kind), ['signed', 'confirm-started', 'confirm-acknowledged', 'broadcast-started', 'broadcast-acknowledged']);
+  assert.deepEqual(w.rows().map(r => r.kind), ['signing-started', 'signed', 'confirm-started', 'confirm-acknowledged', 'broadcast-started', 'broadcast-acknowledged']);
   const { rows, tx } = w.confirms[0];
-  assert.deepEqual(rows.map(r => r.kind), ['signed', 'confirm-started']);
-  assert.match(rows[0].approvalRevision, /^[a-f0-9]{64}$/);
-  assert.equal(Buffer.from(rows[0].bytes).toString(), tx);
+  assert.deepEqual(rows.map(r => r.kind), ['signing-started', 'signed', 'confirm-started']);
+  assert.match(rows[0].approvedHash, /^[a-f0-9]{64}$/);
+  for (const row of rows) assert.match(row.approvalRevision, /^[a-f0-9]{64}$/);
+  assert.equal(Buffer.from(rows[1].bytes).toString(), tx);
   assert.equal(tx, JSON.stringify(w.signed));
   assert.deepEqual(w.sent, w.signed);
 }
@@ -352,7 +364,12 @@ test('TP-1 Agreement CREATE provider wiring commits the signed record before con
   assert.equal(w.prompts[0].content.chainIdentity, w.binding.chainIdentity);
   assert.equal(w.prompts[0].content.debit.totalDem, '7');
   assert.equal(w.prompts[0].content.exactCreate, JSON.stringify(w.signed.content.data[1]));
-  assert.ok(w.events.lastIndexOf('network') < w.events.indexOf('confirm'));
+  // The chain is read again before the confirmation, and once more between the broadcast claim and the send.
+  const reads = w.events.flatMap((event, at) => (event === 'network' ? [at] : []));
+  const [confirm, claim, send] = ['confirm', 'broadcast', 'send'].map((event) => w.events.indexOf(event));
+  assert.ok(reads.some((at) => at > w.events.indexOf('sign') && at < confirm));
+  assert.deepEqual(reads.filter((at) => at > confirm), [claim + 1]);
+  assert.equal(send, claim + 2);
 });
 
 test('transaction consent shows the review hold and only checked payment and binding fields', async (t) => {
@@ -483,13 +500,20 @@ for (const kind of ['pay', 'create']) {
   }
 
   test(`${kind}: a failed save before the broadcast sends no broadcast, and is a refusal only until the confirm request went out`, async (t) => {
-    for (const [stage, state] of [['signed', 'held'], ['confirm-started', 'withheld'], ['confirm-acknowledged', 'unknown'], ['broadcast-started', 'unknown']]) {
+    const usedUp = `This ${kind === 'pay' ? 'payment was not sent and will not be sent again.' : 'Agreement was not sent and will not be sent again, and nothing was paid.'} This purchase can't go on. The wallet stays held.`;
+    const refusals = {
+      'signing-started': 'The wallet could not save this step. Nothing was signed or sent. End this purchase to use the wallet again.',
+      signed: usedUp,
+      'confirm-started': 'The wallet could not save its record of this payment, so it sent nothing.',
+    };
+    for (const [stage, state] of [['signing-started', 'held'], ['signed', 'withheld'], ['confirm-started', 'withheld'], ['confirm-acknowledged', 'unknown'], ['broadcast-started', 'unknown']]) {
       const w = await wallet(t, kind);
       w.indexedDB.abortAt(rows => rows[0]?.kind === stage, Error('the disk is full'));
-      const answer = await w.send(), asked = state === 'unknown';
-      assert.deepEqual(answer, { success: false, data: { lane: w.lane, ...(state !== 'held' && { hash: w.signed.hash }), ...(asked && { nonce: 1 }), state },
+      const answer = await w.send(), asked = state === 'unknown', signed = !['signing-started', 'signed'].includes(stage);
+      assert.deepEqual(answer, { success: false, data: { lane: w.lane, ...(signed && { hash: w.signed.hash }), ...(asked && { nonce: 1 }), state },
         error: asked ? { code: 'outcome_unknown', message: answer.error.message, cause: 'eb_persist_failed' }
-          : { code: 'eb_persist_failed', message: 'The wallet could not save its record of this payment, so it sent nothing.' } }, stage);
+          : { code: 'eb_persist_failed', message: refusals[stage] } }, stage);
+      assert.equal(w.inputs.length, Number(stage !== 'signing-started'), stage);
       assert.equal(w.sent, undefined);
       w.restore();
     }
@@ -544,7 +568,9 @@ test('the wallet refuses a changed binding, stale nonce or changed fee before as
     assert.equal((await w.send()).success, false, `${kind} ${change}`);
     assert.equal(w.prompts.length, 1);
     assert.equal(w.events.includes('sign'), false, `${kind} ${change}`);
-    assert.deepEqual(w.rows(), []);
+    assert.deepEqual(w.inputs, []);
+    // An Agreement's nonce and fee are read before its lane opens; the lease and a payment's reads come after.
+    assert.deepEqual(kindsIn(w), kind === 'create' && !rebound[change] ? [] : ['signing-started'], `${kind} ${change}`);
     w.restore();
   }
 });
@@ -640,6 +666,8 @@ test('only an explicit node fork answer can authorize the runtime transaction by
     if (variant === 'missing') delete answer.forks;
     if (variant === 'absent') delete answer.forks.signatureDomain;
     if (variant === 'malformed') answer.forks.signatureDomain.activated = 1;
+    // The approval is given for the chain with this fork active, so the wallet's own reads name it too.
+    if (variant === 'active') w.network = structuredClone(answer);
     if (variant === 'unread') {
       w.demos._isPostForkCached = async () => true;
       w.demos._chainIdCached = async () => 7;
@@ -672,9 +700,12 @@ test('a node that does not answer the block height gets no signature', async (t)
     assert.equal(result.error?.code, 'sdk_error', kind + ' ' + JSON.stringify(height));
     assert.ok(w.events.includes('sign'));
     assert.equal(w.heights, 1);
-    assert.deepEqual([w.inputs, w.rows(), w.confirms, w.sent], [[], [], [], undefined]);
+    assert.deepEqual([w.inputs, kindsIn(w), w.confirms, w.sent], [[], ['signing-started'], [], undefined]);
     w.height = 41;
-    assert.equal((await w.send()).success, true, 'the same request is signed once the node answers');
+    const again = await w.send();
+    assert.deepEqual([again.success, again.error.code, again.data.state], [false, 'eb_lane_not_empty', 'withheld'], 'the same operation is not signed later');
+    assert.deepEqual([w.inputs, w.confirms, w.sent], [[], [], undefined]);
+    assert.equal((await w.send({ operationId: 'other' })).success, true, 'another operation is signed once the node answers');
     assert.equal(w.signed.content.reference_block, 41);
     w.restore();
   }
@@ -689,7 +720,7 @@ test('the unit of the signed amounts is bound to the signed block height', async
       const result = await w.send();
       assert.equal(result.error?.code, 'eb_inner_content_mismatch', kind + ' ' + String(activation));
       assert.equal(w.tx.content.reference_block, 41);
-      assert.deepEqual([w.inputs, w.rows(), w.confirms, w.sent], [[], [], [], undefined]);
+      assert.deepEqual([w.inputs, kindsIn(w), w.confirms, w.sent], [[], ['signing-started'], [], undefined]);
       w.restore();
     }
     for (const [height, activation] of [[0, 0], [41, 0], [41, 40], [41, 41]]) {
@@ -733,8 +764,8 @@ test('the signed artifact byte limit is checked before invoking the primitive', 
     };
     await w.send();
     assert.equal(w.inputs.length, Number(offset <= 0));
-    if (offset <= 0) assert.equal(w.rows()[0].bytes.length, MAX_SIGNED_BYTES + offset);
-    else assert.deepEqual(w.rows(), []);
+    if (offset <= 0) assert.equal(signedRow(w.rows()).bytes.length, MAX_SIGNED_BYTES + offset);
+    else assert.deepEqual(kindsIn(w), ['signing-started']);
     assert.deepEqual(w.confirms, []);
     w.restore();
   }
@@ -752,12 +783,15 @@ test('a CREATE without a journal or with a pending nonce does not reach signing'
 });
 
 test('the consent revision binds signed network fields and excludes a refreshed source endpoint', async (t) => {
+  const changed = await wallet(t, 'pay');
+  changed.atInner = tx => { tx.content.chainIdentity = 'other'; };
+  assert.equal((await changed.send()).error.code, 'eb_inner_content_mismatch');
+  assert.deepEqual(changed.inputs, []);
+  changed.atInner = null;
+  assert.equal((await changed.send()).error.code, 'eb_lane_not_empty');
+  assert.deepEqual(changed.inputs, []);
+  changed.restore();
   const w = await wallet(t, 'pay');
-  w.atInner = tx => { tx.content.chainIdentity = 'other'; };
-  assert.equal((await w.send()).error.code, 'eb_inner_content_mismatch');
-  assert.deepEqual(w.inputs, []);
-  w.atInner = null;
-  w.events.length = 0;
   checkStages(w, await w.send());
   const revision = w.rows()[0].approvalRevision;
   w.binding.endpoint = 'https://other.invalid/';
@@ -774,10 +808,11 @@ test('two tabs serialize CREATE journal work and refuse stale or foreign sign ha
     return path === '/' ? route.fulfill({ contentType: 'text/html', body: '<title>Journal</title>' })
       : route.fulfill({ path: EMBEDDED_WALLET_DIR + path, contentType: 'text/javascript' });
   });
+  const approvedHashes = Object.fromEntries(['first', 'foreign', 'second'].map(hash => [hash, digest(JSON.stringify({ hash }))]));
   async function tab() {
     const page = await context.newPage();
     await page.goto('http://127.0.0.1/');
-    await page.evaluate(async ({ network, chainIdentity }) => {
+    await page.evaluate(async ({ network, chainIdentity, approvedHashes }) => {
       const { createSessionBoundary } = await import('/session-boundary.mjs');
       const { createWalletFence } = await import('/wallet-fence.mjs');
       const { ebSign, ebTransmit } = await import('/effect-boundary.mjs');
@@ -807,7 +842,7 @@ test('two tabs serialize CREATE journal work and refuse stale or foreign sign ha
         }
         return boundary.transaction({
           lane: JSON.stringify(['create', operationId]), identity: { operationId, approvalRevision: 'terms', pinVersion: 'pin' },
-          approval: () => true,
+          approvedHash: approvedHashes[operationId], approval: () => true,
           async sign(step, lock) {
             events.push(operationId + ' sign');
             handle = step;
@@ -838,7 +873,7 @@ test('two tabs serialize CREATE journal work and refuse stale or foreign sign ha
           beforeBroadcast() {}, broadcast() { return transmit(() => events.push(operationId + ' complete')); },
         });
       };
-    }, transport());
+    }, { ...transport(), approvedHashes });
     return page;
   }
   const first = await tab(), second = await tab();
@@ -873,7 +908,7 @@ test('a failed journal callback releases the wallet without signing and a fresh 
     return journalLock(nonceLane, () => { throw Error('journal closed'); }, handle);
   } }), /journal closed/);
   assert.deepEqual(w.effects, []);
-  assert.deepEqual(w.rows(), []);
+  assert.deepEqual(kindsIn(w), ['signing-started']);
   await assert.rejects(async () => lock(nonceLane, () => assert.fail('closed step ran'), stale), { code: 'tp1_fence_not_owned' });
   const requests = w.locks.requests;
   assert.equal(await lock(nonceLane, (...args) => args.length), 0);
@@ -952,13 +987,17 @@ for (const kind of ['pay', 'create']) {
     assert.equal(observed, postSign);
     assert.equal(result.error.code, 'eb_inner_content_mismatch');
     assert.deepEqual(w.inputs, []);
-    assert.deepEqual(w.rows(), []);
+    assert.deepEqual(kindsIn(w), ['signing-started']);
+    assert.equal(w.rows()[0].approvalRevision, approved);
     assert.deepEqual(w.confirms, []);
     assert.equal(w.sent, undefined);
+    // Unchanged, the same request is signed under the approved revision. The first operation is not signed again.
     w.atInner = null;
-    w.events.length = 0;
-    checkStages(w, await w.send());
-    assert.equal(w.rows()[0].approvalRevision, approved);
+    assert.equal((await w.send()).error.code, 'eb_lane_not_empty');
+    assert.deepEqual(w.inputs, []);
+    assert.equal((await w.send({ operationId: 'other' })).success, true);
+    const other = w.indexedDB.committedRecords(w.lane.replace('purchase', 'other'));
+    assert.equal(signedRow(other).approvalRevision, approved);
   });
 
   test(kind + ' refuses retained valid bare-hash signatures when the node fork fields are missing or malformed', async (t) => {
@@ -983,8 +1022,8 @@ for (const kind of ['pay', 'create']) {
       assert.equal(result.error?.code, 'payload_mismatch', change);
       assert.deepEqual(w.inputs, [w.signed.hash]);
       const rows = w.rows();
-      assert.deepEqual(rows.map(row => row.kind), ['signed', 'confirm-started', 'confirm-withheld']);
-      const saved = JSON.parse(Buffer.from(rows[0].bytes).toString());
+      assert.deepEqual(rows.map(row => row.kind), ['signing-started', 'signed', 'confirm-started', 'confirm-withheld']);
+      const saved = JSON.parse(Buffer.from(rows[1].bytes).toString());
       assert.deepEqual(saved, w.signed);
       assert.equal(digest(JSON.stringify(saved.content)), saved.hash);
       const key = await crypto.subtle.importKey('raw', Buffer.from(w.demos.getAddress().slice(2), 'hex'), 'Ed25519', false, ['verify']);
@@ -1032,7 +1071,7 @@ for (const [label, change] of SIGNED_CHANGES) {
 
     assert.equal(w.prompts.length, 1);
     assert.equal(w.inputs.length, 0);
-    assert.deepEqual(w.rows(), []);
+    assert.deepEqual(kindsIn(w), ['signing-started']);
     assert.equal(w.confirms.length, 0);
     assert.equal(w.events.filter((event) => event === 'send').length, 0);
     assert.equal(result.success, false);
@@ -1138,7 +1177,7 @@ test('a CREATE that changes between approval and signing is not signed, and the 
     let changed = false;
     w.atInner = ({ content }) => { changed = true; change(content); };
     assert.equal((await w.send()).success, false, label);
-    assert.deepEqual([changed, w.prompts.length, w.inputs, w.confirms, w.sent, w.rows()], [true, 1, [], [], undefined, []], label);
+    assert.deepEqual([changed, w.prompts.length, w.inputs, w.confirms, w.sent, kindsIn(w)], [true, 1, [], [], undefined, ['signing-started']], label);
     w.restore();
   }
 });

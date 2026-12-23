@@ -33,7 +33,7 @@ import { DEVNET_NATIVE_BINDING_PATH, DEVNET_NATIVE_RPC_PATH, rpcAuthRefusal, tra
 import { isDevnetAgreementTransport } from '@kynesyslabs/dacs-client/node-wallet';
 import { fetchBoundedJson, OutboundError } from '../util/http.mjs';
 import { allowlistedCause } from '../util/allowlisted-cause.mjs';
-import { RELAY_ACCESS_HEADER, RelayAccessError } from '../wallet/relay-access.mjs';
+import { ALREADY_FORWARDED, RELAY_ACCESS_HEADER, RelayAccessError } from '../wallet/relay-access.mjs';
 import { purchasePathHeld } from '../sdk/purchase-hold.mjs';
 import { tp1ProfileAnswer } from './tp1-authority.mjs';
 
@@ -79,7 +79,12 @@ const authHeaders = (req) => {
 
 // The native relay's answer to a failed call: the relay's own refusal, the client's held-profile refusal, a refused
 // RPC auth set (stale clock, replay, busy) or transfer as 409, and anything else as 500 (`unknown`), never retried.
+// A confirmation or broadcast already taken for its grant is the one refusal with a code of its own, as its first request may
+// have reached the node.
 function relayFailure(res, error, unknown) {
+  if (error instanceof RelayAccessError && error.causeCode === ALREADY_FORWARDED) {
+    return res.status(error.httpStatus).json({ error: ALREADY_FORWARDED, message: 'this request was already taken for this grant; read back, never resend' });
+  }
   if (error instanceof RelayAccessError) return res.status(error.httpStatus).json({ error: error.code, message: error.message });
   if (error?.code === 'profile_not_admitted') {
     const cause = allowlistedCause(error);
@@ -113,7 +118,7 @@ function embeddedProfileAnswer(config) {
   };
 }
 
-// Each buyer call uses a registered keyless view. The public profile comes from the process binding.
+// Each passive buyer call uses a registered keyless view; signed calls use the registered signed transport. The public profile comes from the process binding.
 // Every call needs a relay capability (src/wallet/relay-access.mjs) in the x-dacs-relay-access header, checked before the
 // body is parsed and again just before the transport is called, after any wait behind the same purchase's earlier call.
 // Only retained readback survives expiry. The keyless route refuses lease release before selecting a view; a fixed
@@ -269,7 +274,7 @@ function createNativeRelayRouter({ config, logger, nativeTransport, nativeTransp
  * route, or with a fixed registered transport and that route only for the testnet pin. With the resolver,
  * `signedAdmission` and `signedTransport` (the registered transport admission checks)
  * together turn on the signed phases; with both null they stay refused. Throws TypeError for conflicting transports,
- * missing access, or only one of the two signed options.
+ * missing access, only one of the two signed options, signed options without the resolver, or an unregistered signedTransport.
  * Without a transport the embedded wallet keeps its profile route and configured simulated or held routes.
  */
 export function createWalletRpcRouter({ config, fetchImpl = globalThis.fetch, logger, offlineAgreementBroker = null,

@@ -21,7 +21,14 @@ export async function runStart({ id, token, address, gate, api, origin, broker =
   // The CREATE's operator RPC auth signatures are fenced by the SDK class the gate gave this session.
   if (intent.profile === 'devnet' && !gate.fencesSdk) throw new Error('This wallet session cannot hold its operator RPC auth signatures to the Start; nothing was signed.');
   log('Review the purchase start in your wallet. It is the only approval before payment.');
-  await gate.open(intent);
+  try { await gate.open(intent); } catch (error) {
+    // Only the buyer's own Reject ends the purchase, not a replaced, locked or expired dialog.
+    const answer = error.byBuyer ? await api(`/portal/api/purchase/${encodeURIComponent(id)}/decline`, { token, page: 'start' })
+      .catch((refused) => log(`This purchase may still be open: ${refused.message}`)) : null;
+    if (!answer?.ended) throw error;
+    log(answer.ended.text);
+    return answer;
+  }
   try {
     const s = started.start;
     let signature;

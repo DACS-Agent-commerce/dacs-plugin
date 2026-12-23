@@ -1,7 +1,7 @@
 import { canonicalize, sha256Hex } from '@kynesyslabs/dacs';
 import { AGREEMENT_CREATE_JOURNAL_MAX_BYTES, AGREEMENT_CREATE_JOURNAL_WRAPPER_BYTES } from '../../public/portal/agreement-create-limits.mjs';
 import { transaction } from '../store/database.mjs';
-import { handoffExpiry, RelayAccessError } from './relay-access.mjs';
+import { ALREADY_FORWARDED, handoffExpiry, RelayAccessError } from './relay-access.mjs';
 import {
   authenticateWallet, checkSizes, checkTransfer, compareCreate, comparePayment, readBindingBody, readSignedTransaction, sameWallet,
 } from './signed-relay-request.mjs';
@@ -104,9 +104,21 @@ export function createSignedRelayAdmission({ db, relayAccess, accounts, delivery
   const deliveries = db.prepare('SELECT * FROM agreement_create_deliveries WHERE operation_id=?');
   const phaseRow = db.prepare('SELECT 1 FROM signed_relay_auth WHERE capability_hash=? AND phase=?');
   const hasPhase = (grant, phase) => Boolean(phaseRow.get(grant.capability_hash, phase));
-  const authorization = db.prepare(`SELECT a.phase, g.confirmed_hash FROM signed_relay_auth a
-    JOIN signed_relay_grants g USING (capability_hash) WHERE a.capability_hash=? AND a.request_hash=?`);
+  const authorization = db.prepare(`SELECT a.auth_hash, a.phase, g.confirmed_hash FROM signed_relay_auth a
+    JOIN signed_relay_grants g USING (capability_hash) WHERE a.capability_hash=? AND a.request_hash=? ORDER BY a.rowid DESC`);
+  const authRow = db.prepare('SELECT 1 FROM signed_relay_auth WHERE auth_hash=?');
+  const newestFirst = db.prepare('SELECT auth_hash FROM signed_relay_auth WHERE capability_hash=? AND phase=? ORDER BY rowid DESC');
+  // Per confirmation whose final check this process made, by authentication: whether that check ever let it go to the node.
+  // The registered transport asks the node only after its check answered true. No entry means that nothing is known.
+  const released = new Map();
   let nextSweep = 0;
+
+  // One confirmation and one broadcast for each grant. Only a confirmation that this process knows was never let go may be
+  // asked for again. After a restart, and for a broadcast, an earlier admission always counts as forwarded.
+  function requireFirst({ capability_hash: key }, phase) {
+    if (phase !== 'confirmTx' && phase !== 'broadcastTx') return;
+    requireRelay(newestFirst.all(key, phase).every(row => phase === 'confirmTx' && released.get(row.auth_hash) === false), ALREADY_FORWARDED);
+  }
 
   // Grant issuance and each subsequent authority check read the same approved rows.
   function paymentRows(operation, wallet, at) {
@@ -217,17 +229,18 @@ export function createSignedRelayAdmission({ db, relayAccess, accounts, delivery
       requireRelay(grant.lease_hash === sha256Hex(leaseId) && grant.confirmed_hash === hash);
       return;
     }
-    const claimed = hasPhase(grant, 'broadcast');
+    // The hash covers the content only. The canonical digest covers the signature and every other field too.
+    const claimed = hasPhase(grant, 'broadcast'), canonical = digest(transaction);
+    const confirmed = grant.confirmed_hash === hash && grant.confirmed_canonical_hash === canonical;
     if (phase === 'broadcastTx') {
-      requireRelay(claimed && grant.confirmed_hash === hash);
+      requireRelay(claimed && confirmed);
       return;
     }
     requireRelay(phase === 'confirmTx' && !claimed);
     if (grant.confirmed_hash !== null) {
-      requireRelay(grant.confirmed_hash === hash);
+      requireRelay(confirmed);
       return;
     }
-    const canonical = grant.kind === 'create' ? digest(transaction) : null;
     requireRelay(db.prepare(`UPDATE signed_relay_grants SET confirmed_hash=?, confirmed_canonical_hash=?
       WHERE capability_hash=? AND confirmed_hash IS NULL`).run(hash, canonical, grant.capability_hash).changes === 1);
   }
@@ -236,6 +249,7 @@ export function createSignedRelayAdmission({ db, relayAccess, accounts, delivery
   function reserve(access, read, requestHash, authHash) {
     const sweptAt = transaction(db, () => {
       const { grant } = live(access), at = now(), key = grant.capability_hash;
+      requireFirst(grant, read.phase);
       const count = db.prepare('SELECT count(*) AS n FROM signed_relay_auth WHERE capability_hash=?').get(key);
       requireRelay(count.n < AUTH_LIMIT);
       db.prepare(`INSERT INTO signed_relay_auth (auth_hash, capability_hash, request_hash, phase, admitted_at)
@@ -251,7 +265,9 @@ export function createSignedRelayAdmission({ db, relayAccess, accounts, delivery
         .run(at - AUTH_RETENTION_MS, SWEEP_LIMIT);
       return at;
     });
-    if (sweptAt !== null) nextSweep = sweptAt + SWEEP_INTERVAL_MS;
+    if (sweptAt === null) return;
+    nextSweep = sweptAt + SWEEP_INTERVAL_MS;
+    for (const hash of released.keys()) if (!authRow.get(hash)) released.delete(hash);
   }
 
   function admit({ access, rawBody, body, headers }, execute) {
@@ -287,7 +303,8 @@ export function createSignedRelayAdmission({ db, relayAccess, accounts, delivery
       try { return authorization.get(access.capabilityHash, requestHash); }
       catch { return null; }
     }
-    const admitted = read();
+    const admitted = read(), confirms = admitted?.phase === 'confirmTx';
+    if (confirms && !released.has(admitted.auth_hash)) released.set(admitted.auth_hash, false);
     return guarded(() => {
       requireRelay(Object.is(nativeTransport, registeredNativeTransport));
       const verdict = currentBinding();
@@ -296,8 +313,10 @@ export function createSignedRelayAdmission({ db, relayAccess, accounts, delivery
         && verdict.current === true && object(verdict.binding));
       const { grant } = live(access, true);
       requireRelay(isHash(admitted?.confirmed_hash) && grant.confirmed_hash === admitted.confirmed_hash
-        && ['confirmTx', 'broadcastTx'].includes(admitted.phase) && read()?.phase === admitted.phase
+        && ['confirmTx', 'broadcastTx'].includes(admitted.phase)
+        && newestFirst.get(access.capabilityHash, admitted.phase)?.auth_hash === admitted.auth_hash
         && hasPhase(grant, 'broadcast') === (admitted.phase === 'broadcastTx'));
+      if (confirms) released.set(admitted.auth_hash, true);
       return true;
     });
   }

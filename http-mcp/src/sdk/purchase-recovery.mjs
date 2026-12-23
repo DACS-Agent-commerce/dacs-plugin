@@ -41,12 +41,22 @@ export function assertSameContext(row, current) {
   if (current.bindingDigest !== row.startup_binding_digest) fail('recovery_binding_changed');
 }
 
-/** Returns transactional reservation and revision methods. Conflicts throw OperationError and database errors propagate. */
-export function createRecoveryRows({ db, now = Date.now }) {
+// The release signs and sends nothing, so it alone may pass for a purchase whose request is proven never fetched.
+const releases = (effect, operationId, provenUnfetched) => {
+  try { return effect === 'retireUnsentAgreementPlan' && provenUnfetched?.(operationId) === true; } catch { return false; }
+};
+
+/**
+ * Returns transactional reservation and revision methods. Conflicts throw OperationError and database errors propagate. With
+ * `provenUnfetched(operationId)` true, `reserve` lets `retireUnsentAgreementPlan` pass on a row that is not active, and past a
+ * changed wallet link while no payment was handed out. It reads that row and does not write it.
+ */
+export function createRecoveryRows({ db, now = Date.now, provenUnfetched }) {
   const iso = () => new Date(now()).toISOString();
   const byId = db.prepare('SELECT * FROM purchase_session_recovery WHERE operation_id = ?');
   const get = id => byId.get(id);
   const purchase = db.prepare("SELECT account_id, terms FROM operations WHERE id = ? AND kind = 'purchase'");
+  const payment = db.prepare('SELECT 1 FROM write_coordinates WHERE operation_id = ?');
   const insert = db.prepare(`INSERT INTO purchase_session_recovery
     (operation_id, account_id, wallet, binding_generation, startup_binding_digest, delivery_id, start_id, state, revision, created_at, updated_at)
     VALUES (?, ?, ?, ?, ?, ?, ?, 'active', 1, ?, ?)`);
@@ -65,8 +75,9 @@ export function createRecoveryRows({ db, now = Date.now }) {
       const row = get(operationId);
       const walletOwner = accounts.walletOwner(wallet), linkGeneration = accounts.walletLinkGeneration(wallet);
       if (row) {
-        assertSameContext(row, { accountId, wallet, walletOwner, linkGeneration, bindingDigest: currentBindingDigest() });
-        if (row.state !== 'active') fail('recovery_held', row.state);
+        const unfetched = releases(effect, operationId, provenUnfetched), relinked = unfetched && !payment.get(operationId);
+        assertSameContext(row, { accountId, wallet, walletOwner, linkGeneration: relinked ? row.binding_generation : linkGeneration, bindingDigest: currentBindingDigest() });
+        if (row.state !== 'active' && !unfetched) fail('recovery_held', row.state);
         return { startId: row.start_id, deliveryId: row.delivery_id };
       }
       const operation = purchase.get(operationId);
@@ -98,10 +109,14 @@ export function createRecoveryRows({ db, now = Date.now }) {
   };
 }
 
-/** Returns an admission callback that refuses startup holds and otherwise reserves both ids atomically. */
-export function createRecoveryGate({ descriptor, held }) {
+/**
+ * Returns an admission callback that refuses startup holds and otherwise reserves both ids atomically. A held purchase with a
+ * recovery row stays held, but its release passes while `provenUnfetched(operationId)` is true.
+ */
+export function createRecoveryGate({ descriptor, held, provenUnfetched }) {
   return args => {
-    if (held.has(args?.operationId)) fail('recovery_held', held.get(args.operationId));
+    const cause = held.get(args?.operationId);
+    if (held.has(args?.operationId) && (cause === 'recovery_row_missing' || !releases(args.effect, args.operationId, provenUnfetched))) fail('recovery_held', cause);
     return descriptor.reserveEffectIds(args);
   };
 }

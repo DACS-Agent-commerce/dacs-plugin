@@ -410,7 +410,8 @@ test('the session protocol is given the journal and the source capability and no
   assert.deepEqual(Object.keys(options.dacsProtocol), ['walletAgreement']);
   const { walletAgreement } = options.dacsProtocol;
   assert.equal(Object.hasOwn(walletAgreement, 'sellerEndpoint'), false);
-  assert.deepEqual(Object.keys(walletAgreement).sort(), ['bridgeFor', 'journal', 'network', 'rpcUrl', 'sourceCapability']);
+  assert.deepEqual(Object.keys(walletAgreement).sort(), ['bridgeFor', 'journal', 'network', 'readAgreementDelivery', 'rpcUrl', 'sourceCapability']);
+  assert.equal(walletAgreement.readAgreementDelivery, world.h.app.services.switchOn.delivery.releaseRecord);
   assert.equal(walletAgreement.journal, world.h.app.services.clientJournal);
   assert.equal(walletAgreement.sourceCapability, sourceCapability);
   assert.equal(options.feeCeilingOs, PAID_WRITE_FEE_CEILING_OS);
@@ -999,14 +1000,15 @@ test("with the purchase path open the page's automatic recheck reserves the purc
   assert.deepEqual([world.captured.protocols.length, world.captured.sources.length, rechecks], [1, 1, 1]);
   assert.deepEqual([rowAtSource?.state, rowAtSource?.revision], ['active', 1], 'the purchase was reserved before the session was opened');
   assert.equal(queries.length, 0, 'the recheck of a committed order is recovery and verifies no Listing');
-  // The same recheck before the seller commitment: its saved Listing verifies, and no seller session policy is installed.
+  // The same recheck before the seller commitment: its saved Listing verifies, and the session's policy refuses it, because
+  // its saved terms hash is not the hash of its saved terms.
   const early = purchaseArgs(world.h, user.user, { key: 'uncommitted', jobId: 'job-uncommitted' });
   early.state.protocol.listing = LISTING;
   early.terms.protocol.sellerAgent = SELLER_ENDPOINT;
   const uncommitted = world.h.app.services.ops.createIdempotent(early), saved = uncommitted.operation;
   listingAnswer = { transactable: true, checks: [], ...saved.terms.listing, seller: saved.terms.seller.claim, listing: LISTING };
   const gated = await postJson(world.h, `/portal/api/purchase/${saved.id}/auto/recheck`, { token: uncommitted.handoffToken });
-  assert.deepEqual([gated.status, gated.body.error], [409, 'seller_session_policy_missing']);
+  assert.deepEqual([gated.status, gated.body.error], [409, 'seller_session_policy_invalid']);
   assert.deepEqual([queries.length, queries[0].fresh], [1, true]);
   assert.deepEqual([world.captured.protocols.length, world.captured.sources.length, rechecks], [1, 1, 1], 'no recheck reached the client');
   assert.deepEqual(world.h.app.services.ops.get(user.accountId, saved.id), saved);

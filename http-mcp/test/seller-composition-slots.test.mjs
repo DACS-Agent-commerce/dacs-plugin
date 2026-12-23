@@ -579,7 +579,7 @@ test("after the lift the page's automatic recheck makes no start, no approval an
     world.policy = null;
     const order = await world.order(await world.buyer());
     await take(order);
-    // The shipped server installs no seller session policy.
+    // A session whose seller session policy refuses.
     world.policy = noPolicy;
     world.forget();
     world.reserved.length = 0;

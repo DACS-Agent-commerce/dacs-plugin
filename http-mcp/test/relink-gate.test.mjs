@@ -66,8 +66,9 @@ test("a recheck held in its Listing check stops when the same wallet is linked a
     assert.equal(JSON.stringify([deliveries(), events()]), saved, `${when}: the one saved delivery is unchanged`);
   };
 
-  // The gate: the recheck of an uncommitted purchase is a new order step, so it verifies the Listing and then needs a policy.
-  assert.deepEqual(await refusal(), { code: 'seller_session_policy_missing' }, 'the gate refuses the step after its fresh Listing check');
+  // The gate: the recheck of an uncommitted purchase is a new order step, so it verifies the Listing and then asks the
+  // session's policy, which refuses this purchase: its saved terms hash is not the hash of its saved terms.
+  assert.deepEqual(await refusal(), { code: 'seller_session_policy_invalid' }, 'the gate refuses the step after its fresh Listing check');
   assert.deepEqual([queries.length, queries[0].fresh, reached(), sessions()], [1, true, 0, 1]);
   await assertReadBack('in the first session');
 

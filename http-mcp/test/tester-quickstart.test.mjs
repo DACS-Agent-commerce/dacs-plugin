@@ -66,7 +66,7 @@ test('documentation links resolve inside the packed package (or say "source chec
   assert.ok(checked >= 10, `checked ${checked} packed links`);
   assert.deepEqual(sourceOnly, [
     'README.md:29 -> PROVENANCE.md',
-    'README.md:194 -> PROVENANCE.md',
+    'README.md:196 -> PROVENANCE.md',
     'docs/CHATGPT-DEVELOPER-MODE.md:73 -> ../deploy/dacs-chatgpt.env.example',
     'docs/CI.md:5 -> PROVENANCE.md',
     'docs/EMBEDDED-WALLET-PACKAGING.md:52 -> AGENTS.md',

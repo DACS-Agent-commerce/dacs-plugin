@@ -512,3 +512,18 @@ test("a new data file has the recovery table and an existing version 4 file with
     && error.message.includes('purchase_session_recovery is missing'));
   assert.deepEqual(fileState(path), before);
 });
+
+test('a version 4 data file made before the withdrawal triggers is refused at startup with what to do, and stays unchanged', t => {
+  const path = tempPath(t), earlier = open(t, path);
+  earlier.createPurchase('a purchase in the earlier file');
+  earlier.db.exec('DROP TRIGGER withdrawn_before_approval; DROP TRIGGER withdrawn_before_handoff');
+  assert.equal(earlier.db.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get().value, '4');
+  earlier.db.close();
+  const state = () => [readdirSync(dirname(path)), fileState(path)], before = state();
+  assert.throws(() => openDatabase(path), (error) => {
+    assert.equal(error.code, 'purchase_state_schema_mismatch');
+    assert.match(error.message, /withdrawn_before_approval is missing\. .*Nothing in the file was changed\. .*To start without it, use a new data directory\.$/);
+    return true;
+  });
+  assert.deepEqual(state(), before);
+});

@@ -431,17 +431,26 @@ test('an HTTP 429 or 5xx or a dropped connection is tried again from the first a
       waits.push({ ms, end });
       return undefined;
     });
-    const finished = download({ transport, retryDelaysMs: [30, 90] });
-    for (const [index, ms] of [30, 90].entries()) {
-      for (let turn = 0; turn < 1_000 && waits.length === index; turn += 1) await nextTurn();
-      for (let turn = 0; turn < 20; turn += 1) await nextTurn();
-      assert.deepEqual(waits.map((wait) => wait.ms), [30, 90].slice(0, index + 1));
-      assert.equal(calls.urls.length, index + 1, `no attempt before the ${ms} ms wait ends`);
-      waits[index].end();
+    const controller = new AbortController();
+    const timersBefore = countTimers();
+    const finished = download({ transport, signal: controller.signal, retryDelaysMs: [30, 90] });
+    finished.catch(() => {});
+    try {
+      for (const [index, ms] of [30, 90].entries()) {
+        for (let turn = 0; turn < 1_000 && waits.length === index; turn += 1) await nextTurn();
+        for (let turn = 0; turn < 20; turn += 1) await nextTurn();
+        assert.deepEqual(waits.map((wait) => wait.ms), [30, 90].slice(0, index + 1));
+        assert.equal(calls.urls.length, index + 1, `no attempt before the ${ms} ms wait ends`);
+        waits[index].end();
+      }
+      await finished;
+    } finally {
+      controller.abort();
+      await finished.catch(() => {});
     }
-    await finished;
     assert.equal(calls.urls.length, 3);
     assert.equal(waits.length, 2);
+    assert.equal(countTimers(), timersBefore);
   });
 
   await t.test('a wait that would end past the deadline is not taken: the failure is reported at once with its own cause', async () => {

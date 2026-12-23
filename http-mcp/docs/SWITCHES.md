@@ -93,12 +93,20 @@ refused payment is not sent.
 `loadConfig` does not judge `DACS_TP1_TRANSPORT_AUTHORITY`. The bin hands it to
 the client's node connection, which refuses a missing or invalid value.
 
-With the switch on, the SDK admits actions only while the approved testnet
-binding is valid. A failed binding check refuses the action with
-`profile_not_admitted` and keeps the cause. The server holds no buyer key.
-The native wallet relay serves passive reads. The paid path stays unmounted.
-Behind the purchase hold, a new purchase that passes every other check
-answers `not_configured` (`sdk_part_missing: P19`) unless the server's passive
+With the switch on, the server binds the approved testnet record at startup and
+holds the paid path (`src/sdk/purchase-hold.mjs`). If that binding failed, purchase
+actions are refused with its `tp1_` code until the server restarts. Otherwise,
+after ownership and Agreement mode checks (`not_found` or `agreement_mode_required`),
+they are refused with `purchase_path_held` before a buyer session is built. The
+server holds no buyer key. While the purchase path is held, the native wallet
+relay answers retained readback only and returns 403 `relay_access_denied` for
+passive node reads and signed phases (once the purchase path is open, it also
+serves passive node reads for a purchase-enabled session and signed phases); with
+the switch off, the paid path stays unmounted. Behind the purchase hold, the SDK
+admits actions only while the approved
+testnet binding is valid. A failed binding check refuses the action with
+`profile_not_admitted` and keeps the cause. A new purchase that passes every other
+check answers `not_configured` (`sdk_part_missing: P19`) unless the server's passive
 purchase reader is there: it can be built and has every read member.
 
 An enabled start looks like this. It is an example, not a deployment value:
@@ -205,11 +213,22 @@ Directory search, accounts, identity reads and identity actions work as usual.
   its buyer session. A step of a new order (the approval challenge, the
   Agreement identity, plan and submit steps, and a recheck before the seller
   commitment) first verifies the purchase's saved Listing again in that
-  session, then checks a seller session policy against the approval deadline.
-  The server installs no such policy, so these steps answer
-  `seller_session_policy_missing` (409) once the Listing verifies. A wallet
-  report, cancel or recheck of a purchase whose seller commitment is saved, and
-  both completion calls, skip both checks, so a payment can still be read back.
+  session, then asks the session's policy how long a seller session may run: at
+  most until the approval deadline the purchase saved. A purchase that does not
+  match its saved row answers `seller_session_policy_invalid` (409), and one past
+  that deadline `session_key_expired` (409). A wallet report, cancel or recheck
+  of a purchase whose seller commitment is saved, and both completion calls,
+  skip both checks, so a payment can still be read back.
+- `POST /portal/api/purchase/:id/withdraw-approval` takes a purchase approval
+  back and answers `{ "withdrawn": true }`, also while the path is held. See
+  "Withdrawing an approval" in [SELLER-SESSION-DELEGATION.md](SELLER-SESSION-DELEGATION.md).
+- Behind the hold, `cancel_wallet_handoff` and `prepare_purchase` also free the
+  wallet of an ended purchase whose Agreement never reached it. `walletRelease`
+  names that purchase and the state; only `free` means that the wallet is free.
+- Behind the hold, `POST /portal/api/purchase/:id/decline` with the link's `token`
+  and `page` (`start` or `agreement`) ends a purchase whose Agreement request no
+  wallet fetched. A page that ran out does the same on its next read.
+- `verify_deal` and the page show a payment that is not proven as unknown.
 - A purchase needs the Agreement mode (`protocol: "dacs-sr2-wallet-agreement"`),
   which `prepare_purchase` requires. A saved purchase without it answers
   `agreement_mode_required` to every purchase action, with or without the hold.
@@ -217,9 +236,9 @@ Directory search, accounts, identity reads and identity actions work as usual.
   has expired, answers `not_found` before either refusal. Each buyer session (an
   account and one of its linked wallets) gets its own client purchase objects,
   bound on its first payment lane read or, behind the hold, purchase action or
-  page recheck. A session ends when its wallet is unlinked or linked again. The
-  server has no seller approval reader, so the client refuses the seller session
-  before contacting the seller.
+  page recheck. A session ends when its wallet is unlinked or linked again. It has
+  no seller transport yet, so the client refuses the seller session before
+  contacting the seller.
 - A payment lane read with a live link may open the buyer session, also for a
   purchase held after a restart, and only reads through it. The page's recheck
   opens one only when neither the path nor the purchase is held, and only after
@@ -237,12 +256,13 @@ Directory search, accounts, identity reads and identity actions work as usual.
   a session for a lane read or page recheck grants no relay access. While
   the purchase path is held only readback can answer.
   Lease release returns 403. Signed phases return 403 unless signed admission
-  was built over the registered keyless relay. With the shipped switch value
-  `off`, the native paths stay unmounted.
+  was built over the registered keyless relay and the purchase path is open.
+  With the shipped switch value `off`, the native paths stay unmounted.
 
 Purchases with `on` need each seller enrolled in the data directory's
 participant enrollment file ([PARTICIPANT-ENROLLMENT.md](PARTICIPANT-ENROLLMENT.md)).
-This version needs a new, empty data directory.
+This version needs a new, empty data directory. See Upgrade in
+[agreement-create-delivery.md](agreement-create-delivery.md) before you start one.
 
 With either value, the portal serves the browser's copy of the SDK's approved
 TP-1 identity record at `/portal/assets/tp1-identity-record.mjs`. Before it

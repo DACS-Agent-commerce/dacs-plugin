@@ -130,6 +130,8 @@ test('with --repo a worktree whose git folder is elsewhere, a list in that git f
   git(dir, ['commit', '-q', '--allow-empty', '-m', 'fixture']);
   refused(listIn(separate, 'info'), dir, 'git folder');
   refused(listIn(dir, 'notes'), dir, 'worktree');
+  mkdirSync(path.join(dir, 'sub'));
+  refused(listIn(dir, 'notes'), path.join(dir, 'sub'), 'worktree, from a folder below its top');
 });
 
 test('a GIT_DIR in the caller environment does not change which repository --repo names', () => {
