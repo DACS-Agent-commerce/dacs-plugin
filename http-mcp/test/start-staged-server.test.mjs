@@ -433,8 +433,7 @@ test('saved wallet signatures cannot be supplied again', async (t) => {
     assert.deepEqual([world.record(), world.rowText()], [record, row], stage);
     const answer = await world.stage(stage);
     assert.equal(answer.status, 200, `${stage}: ${answer.text}`);
-    const { operationId, token, ...rest } = world.calls[0].args;
-    assert.deepEqual([world.calls[0].action, rest], [action, stage === 'presentation' ? { presentationSignature: 'TEST-secret-presentation' } : {}], stage);
+    assert.deepEqual(world.calls[0], { action, args: { operationId: world.id, token: world.token, ...(stage === 'presentation' ? { presentationSignature: 'TEST-secret-presentation' } : {}) } }, stage);
   }
   const world = await stagedWorld(t);
   await world.openStage('context');
