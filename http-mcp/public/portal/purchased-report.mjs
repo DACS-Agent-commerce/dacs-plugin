@@ -78,7 +78,9 @@ export function purchasedReportView(protocol, error = null) {
     && (d.payloadHash === undefined || d.payloadHash === ref.contentHash);
   // The shown bytes must hash to the SHA-256 shown beside them.
   const available = shaped && reportSha256Hex(reportCanonicalJson(r)) === ref.contentHash;
-  const reason = error || (shaped && !available ? 'The report bytes do not match the verified SHA-256, so they are not shown.' : null) || protocol?.next;
+  // The portal route leaves a report over the size limit out and says so; the purchase status then has a preview of it.
+  const reason = error || (shaped && !available ? 'The report bytes do not match the verified SHA-256, so they are not shown.' : null)
+    || (d?.reportTooLong === true ? 'The report is too long to show here. The assistant can read the beginning of it with the purchase status.' : null) || protocol?.next;
   const seller = (entries) => entries.filter(([, value]) => value !== undefined && value !== null && value !== '')
     .map(([label, value]) => [label, typeof value === 'string' ? value : JSON.stringify(value)]);
   if (!available) return { available: false, rows: [

@@ -1,4 +1,6 @@
 // One projection for every portal answer built from the client's saved state; it never throws on saved data.
+import { escapeJson, SELLER_REPORT_MAX } from '../mcp/seller-content.mjs';
+import { purchasedReportView } from '../../public/portal/purchased-report.mjs';
 
 /** The longest saved string an answer repeats; a longer one is cut and marked. */
 export const SAVED_STRING_LIMIT = 4096;
@@ -48,5 +50,23 @@ export function savedStateView(value, members) {
     for (const name of names.slice(0, -1)) target = target[name] ??= {};
     target[names.at(-1)] = bounded(source, names.length);
   }
+  return view;
+}
+
+/**
+ * savedStateView of a purchase's evidence, with the delivered report whole: the page shows it only if it hashes to its
+ * SHA-256. Of the members dropped elsewhere, that hash leaves out only a top-level `signature`, so only that one is dropped.
+ * A report over SELLER_REPORT_MAX is left out; `reportTooLong` marks one the assistant's copy previews.
+ */
+export function savedEvidenceView(evidence, members) {
+  const view = savedStateView(evidence, members), delivery = view.protocol?.delivery, saved = evidence?.protocol?.delivery?.report;
+  if (!delivery || saved === null || typeof saved !== 'object' || Array.isArray(saved)) return view;
+  delete delivery.report;
+  try {
+    if (escapeJson(saved).length <= SELLER_REPORT_MAX) {
+      delivery.report = { ...saved };
+      delete delivery.report.signature;
+    } else if (purchasedReportView(evidence.protocol).available) delivery.reportTooLong = true;
+  } catch { /* A report that cannot be written as JSON is left out. */ }
   return view;
 }
