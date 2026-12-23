@@ -66,51 +66,94 @@ test('decline rule 1: declining step 1 or step 2 signs nothing, sends no decline
   }
 });
 
-test('decline rule 2: page says "Nothing was sent" only when this tab\'s wallet records were read and are empty; otherwise warning stays', async () => {
-  // Case A: wallet records read and empty -> says "Nothing was sent".
+test('decline rule 2: "Nothing was sent" appears only for a No at step 1 with confirmed empty wallet records; step 2 and every resume set notSent false', async () => {
+  // Case A: step 1 declined, wallet records read and empty -> says "Nothing was sent" and notSent: true.
   {
-    const fx = await makeStagedFixture({ resumeKind: 'begin', needsProof: false });
+    const fx = await makeStagedFixture({ resumeKind: 'begin', needsProof: true });
     const w = makeStagedWorld(fx, { dialog: () => 'rejected' });
     const err = await runStart(w.runArgs()).then(() => null, (e) => e);
     assert.ok(err);
     assert.equal(w.historyCalls.length > 0, true, 'wallet records were read');
+    assert.equal(err.notSent, true);
     assert.match(err.message, /Nothing was sent/);
   }
-  // Case B: wallet records unreadable -> does NOT say "Nothing was sent", warning stays.
+  // Case B: step 1 declined, wallet records unreadable -> does NOT say "Nothing was sent", notSent: false.
   {
-    const fx = await makeStagedFixture({ resumeKind: 'begin', needsProof: false });
+    const fx = await makeStagedFixture({ resumeKind: 'begin', needsProof: true });
+    let reads = 0;
     const w = makeStagedWorld(fx, {
       dialog: () => 'rejected',
-      onHistory: () => ({ success: false, error: { code: 'eb_indexeddb_unavailable' } }),
+      onHistory: (lane) => (++reads === 1
+        ? { success: true, data: { lane, identity: null, hash: null, records: [] } }
+        : { success: false, error: { code: 'eb_indexeddb_unavailable' } }),
     });
     const err = await runStart(w.runArgs()).then(() => null, (e) => e);
     assert.ok(err);
+    assert.equal(err.notSent, false);
     assert.doesNotMatch(err.message, /Nothing was sent/);
     assert.match(err.message, /could not be confirmed empty|may have been sent|check the purchase status/i);
   }
-  // Case C: wallet records non-empty -> does NOT say "Nothing was sent", warning stays.
+  // Case C: step 1 declined, wallet records non-empty -> does NOT say "Nothing was sent", notSent: false.
   {
-    const fx = await makeStagedFixture({ resumeKind: 'begin', needsProof: false });
+    const fx = await makeStagedFixture({ resumeKind: 'begin', needsProof: true });
+    let reads = 0;
     const w = makeStagedWorld(fx, {
       dialog: () => 'rejected',
-      onHistory: (lane) => ({ success: true, data: { lane, identity: { operationId: fx.input.view.id, pinVersion: 'pin-1', approvalRevision: 'r' }, hash: 'a'.repeat(64), records: [{ seq: 1, kind: 'signed', passId: 'p1' }] } }),
+      onHistory: (lane) => (++reads === 1
+        ? { success: true, data: { lane, identity: null, hash: null, records: [] } }
+        : { success: true, data: { lane, identity: { operationId: fx.input.view.id, pinVersion: 'pin-1', approvalRevision: 'r' }, hash: 'a'.repeat(64), records: [{ seq: 1, kind: 'signed', passId: 'p1' }] } }),
     });
     const err = await runStart(w.runArgs()).then(() => null, (e) => e);
     assert.ok(err);
+    assert.equal(err.notSent, false);
     assert.doesNotMatch(err.message, /Nothing was sent/);
     assert.match(err.message, /could not be confirmed empty|may have been sent|check the purchase status/i);
+  }
+  // Case D: step 1 approved, step 2 declined -> exact step 2 text, notSent: false, never "Nothing was sent".
+  {
+    const fx = await makeStagedFixture({ resumeKind: 'begin', needsProof: true });
+    const w = makeStagedWorld(fx, { dialog: (_req, n) => (n === 1 ? true : 'rejected') });
+    const err = await runStart(w.runArgs()).then(() => null, (e) => e);
+    assert.ok(err);
+    assert.equal(w.dialogs.length, 2);
+    assert.equal(w.signed.length, 1, 'step 1 proof was signed before step 2 decline');
+    assert.equal(w.posts.some((p) => p.stage === 'delegation'), false);
+    assert.equal(err.notSent, false);
+    assert.doesNotMatch(err.message, /Nothing was sent/);
+    assert.equal(err.message, `Step 2 was not approved. Nothing was paid, but the order record may already exist. Keep the order number ${fx.input.view.id} and check its status before you start again.`);
+  }
+  // Case E: step 2 declined with needsProof: false and on every resume -> exact step 2 text, notSent: false.
+  for (const [label, opts] of [
+    ['saved begin (needsProof: false)', { resumeKind: 'begin', needsProof: false }],
+    ['reuse-delegation', { resumeKind: 'reuse-delegation' }],
+    ['pending-presentation', { resumeKind: 'pending-presentation' }],
+    ['pending-context', { resumeKind: 'pending-context' }],
+    ['accepted', { resumeKind: 'accepted' }],
+    ['signed', { resumeKind: 'signed' }],
+  ]) {
+    const fx = await makeStagedFixture(opts);
+    const w = makeStagedWorld(fx, { dialog: () => 'rejected' });
+    const err = await runStart(w.runArgs()).then(() => null, (e) => e);
+    assert.ok(err, label);
+    assert.equal(err.notSent, false, label);
+    assert.doesNotMatch(err.message, /Nothing was sent/, label);
+    assert.equal(err.message, `Step 2 was not approved. Nothing was paid, but the order record may already exist. Keep the order number ${fx.input.view.id} and check its status before you start again.`, label);
   }
 });
 
-test('decline rule 3: status text never claims the buyer declined, only that the purchase was not approved in time', async () => {
-  for (const needsProof of [true, false]) {
-    const fx = await makeStagedFixture({ resumeKind: 'begin', needsProof });
-    const w = makeStagedWorld(fx, { dialog: () => 'rejected' });
+test('decline rule 3: status text never claims the buyer declined, only that the step was not approved', async () => {
+  for (const [label, opts, dialog, pattern] of [
+    ['step 1', { resumeKind: 'begin', needsProof: true }, () => 'rejected', /not approved in time/i],
+    ['step 2 (saved begin)', { resumeKind: 'begin', needsProof: false }, () => 'rejected', /^Step 2 was not approved\./],
+    ['step 1 approved then step 2', { resumeKind: 'begin', needsProof: true }, (_req, n) => (n === 1 ? true : 'rejected'), /^Step 2 was not approved\./],
+  ]) {
+    const fx = await makeStagedFixture(opts);
+    const w = makeStagedWorld(fx, { dialog });
     const err = await runStart(w.runArgs()).then(() => null, (e) => e);
-    assert.ok(err);
-    assert.match(err.message, /not approved in time/i);
-    assert.doesNotMatch(err.message, /\bdeclined\b/i);
-    for (const entry of w.logs) assert.doesNotMatch(entry.text, /\bdeclined\b/i);
+    assert.ok(err, label);
+    assert.match(err.message, pattern, label);
+    assert.doesNotMatch(err.message, /\bdeclined\b/i, label);
+    for (const entry of w.logs) assert.doesNotMatch(entry.text, /\bdeclined\b/i, label);
   }
 });
 

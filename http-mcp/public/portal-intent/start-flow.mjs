@@ -96,6 +96,13 @@ async function refusalForNotApproved(gate, purchaseId, purpose, message) {
   return Object.assign(new Error(text), { code: 'not_approved_in_time', notSent: empty });
 }
 
+function refusalForStep2NotApproved(purchaseId) {
+  return Object.assign(
+    new Error(`Step 2 was not approved. Nothing was paid, but the order record may already exist. Keep the order number ${purchaseId} and check its status before you start again.`),
+    { code: 'not_approved_in_time', notSent: false },
+  );
+}
+
 export async function runStart({
   id, token, address, gate, api, origin, sdk = false, boundedJson, sellerTextLine,
   stage5 = null, recheck = null, log = () => {}, now = () => Date.now(),
@@ -162,7 +169,9 @@ export async function runStart({
         if (!isDelegationPair(beginAnswer?.delegation)) throw new IntentMismatch('delegation', 'begin returned no valid delegation draft');
         startData = { ...started.start, delegation: beginAnswer.delegation, resume: null };
       } catch (error) {
-        if (error?.name === 'IntentMismatch' && error.field === 'rejected') throw await refusalForNotApproved(gate, started.id, 'delegation', resume.message);
+        if (error?.name === 'IntentMismatch' && error.field === 'rejected') {
+          throw resume.needsProof === true ? await refusalForNotApproved(gate, started.id, 'delegation', resume.message) : refusalForStep2NotApproved(started.id);
+        }
         throw error;
       }
     }
@@ -175,7 +184,7 @@ export async function runStart({
     try {
       approved = await gate.open(intent, { start: fence });
     } catch (error) {
-      if (error?.name === 'IntentMismatch' && error.field === 'rejected') throw await refusalForNotApproved(gate, started.id, 'delegation', startData.delegation.message);
+      if (error?.name === 'IntentMismatch' && error.field === 'rejected') throw refusalForStep2NotApproved(started.id);
       throw error;
     }
     const stillLive = gate.captureLive(), recordId = approved.record;
