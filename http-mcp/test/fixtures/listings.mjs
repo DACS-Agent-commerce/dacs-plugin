@@ -18,7 +18,7 @@ export function fixtureIdentityBundle(wallet, presentedAt) {
 }
 
 export function fixtureListing(wallet, { listingId = 'fixture-report', version = 1, price = '2.5', now = Date.now(), notAfter, title = 'Fixture market report', category = 'services.market-report', pricing, acceptedRails, pipeline,
-  publicEndpoint = 'https://seller.example/agent' } = {}) {
+  publicEndpoint = 'https://seller.example/agent', schemaUrl = 'urn:fixture' } = {}) {
   const draft = {
     dacsVersion: '1',
     listingVersion: version,
@@ -30,7 +30,7 @@ export function fixtureListing(wallet, { listingId = 'fixture-report', version =
       description: 'SIMULATED fixture listing for local tests.',
       category,
       tags: ['fixture'],
-      deliverable: { kind: 'storage-program', schemaUrl: 'urn:fixture', accessModel: 'public' },
+      deliverable: { kind: 'storage-program', schemaUrl, accessModel: 'public' },
     },
     buyerRequirement: { requirementVersion: '1', required: [], preferredPresentation: 'any' },
     pipeline: pipeline ?? [

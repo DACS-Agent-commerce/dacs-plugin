@@ -10,7 +10,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import express from 'express';
 import { canonicalize } from '@kynesyslabs/dacs';
-import { bindTp1Profile, TP1_APPROVED_IDENTITY_RECORD } from '@kynesyslabs/dacs/wire';
+import { bindTp1Profile, TESTNET_PROFILE_TP1, TP1_APPROVED_IDENTITY_RECORD } from '@kynesyslabs/dacs/wire';
 import { DEVNET_NATIVE_BINDING_PATH, DEVNET_NATIVE_RPC_PATH } from '@kynesyslabs/dacs-client';
 import { createNodeTransportOwner, createNodeWalletSession } from '@kynesyslabs/dacs-client/node-wallet';
 import { openDurableWalletJournal } from '@kynesyslabs/dacs-client/wallet/durable-journal';
@@ -36,7 +36,17 @@ export function testClock(at = START) {
 /** The relay's request bodies. */
 export const readback = (address = BUYER) => ({ phase: 'readback', address, hash: TX_HASH });
 export const release = (address = BUYER) => ({ phase: 'release', address });
+/** A release that names its lease, as the wallet client sends it. */
+export const leasedRelease = (address = BUYER) => ({ ...release(address), leaseId: 'test-lease' });
 export const nodeRead = { method: 'nodeCall', params: [{ message: 'getNetworkInfo', data: {} }] };
+
+/** Answers the reads the installed wallet bridge makes before it hands a CREATE to the wallet: identity, name search and nonce. */
+export function bridgeReads(_url, call) {
+  if (call.message === 'getBlockByNumber') return { result: 200, response: {
+    number: call.data.blockNumber, status: 'confirmed', hash: TP1_APPROVED_IDENTITY_RECORD.chainIdentity, content: {} } };
+  if (call.message === 'searchStoragePrograms') return { result: 200, response: [] };
+  if (call.message === 'getAddressNonce') return { result: 200, response: 0 };
+}
 
 /** Adds an account and a purchase in its payment handoff, bound to `wallet`, with its handoff open until `handoffExpiresAt`. */
 export function seedPurchase(db, { operationId, accountId = 'acct-relay', wallet = BUYER, handoffExpiresAt = START + HOUR }) {
@@ -49,24 +59,29 @@ export function seedPurchase(db, { operationId, accountId = 'acct-relay', wallet
 
 /**
  * Opens the client's held transport facade from its public entries, with the admission it was built under.
- * `nodeRequests` lists every request the transport sent to the node double.
+ * `nodeRequests` lists every request the transport sent to the node double. `readNode(url, call)` may answer a request;
+ * any request it does not answer must be the network query. The default fee ceiling admits no paid write.
  */
-export async function openHeldTransport() {
+export async function openHeldTransport({ readNode, feeCeilingOs = '1', clock } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'relay-transport-'));
   const nodeRequests = [];
   const owner = createNodeTransportOwner({ endpoint: 'https://node.test/', transportAuthority: 'node-test', fetchImpl: async (input, init) => {
     nodeRequests.push({ url: String(input), body: init?.body ?? null });
-    const body = JSON.parse(init.body);
+    const body = JSON.parse(init?.body ?? 'null');
+    const answer = readNode?.(new URL(input), body?.params?.[0] ?? {});
+    if (answer !== undefined) return Response.json(answer);
     assert.deepEqual(body, nodeRead, 'only a read-only network query may reach the node');
     return Response.json({ result: 200, response: { chainId: 1 }, require_reply: false, extra: null });
   } });
   const local = owner.currentLocal();
-  const readAuthority = async () => ({ local, chainIdentity: TP1_APPROVED_IDENTITY_RECORD.chainIdentity, provenance: 'relay-test', sessionId: null, participants: [] });
+  // The host's authority answers for the session and participants it is asked about: here each one uses the bound profile.
+  const readAuthority = async ({ sessionId, participants }) => ({ local, chainIdentity: TP1_APPROVED_IDENTITY_RECORD.chainIdentity, provenance: 'relay-test', sessionId,
+    participants: participants.map(claim => ({ claim, profile: binding.profile, modules: TESTNET_PROFILE_TP1.tuple })) });
   const binding = await bindTp1Profile({ record: TP1_APPROVED_IDENTITY_RECORD, local, readAuthority });
   const journal = openDurableWalletJournal({ path: join(dir, 'journal.db'), mode: 'create' });
   const admission = { binding, currentLocal: owner.currentLocal };
   const session = await createNodeWalletSession({ admission, owner, journal,
-    key: new TextEncoder().encode(TEST_PHRASE), approve: async () => false, stopped: () => false, feeCeilingOs: '1' });
+    key: new TextEncoder().encode(TEST_PHRASE), approve: async () => false, stopped: () => false, feeCeilingOs, clock });
   return {
     transport: session.transport, admission, owner, nodeRequests,
     async close() { await session.close(); journal.close(); owner.close(); rmSync(dir, { recursive: true, force: true }); },
@@ -118,6 +133,8 @@ export async function assertForwarded(held, relay, capability, path, body) {
     assert.deepEqual(answer, { status: 200, body: { result: 200, response: { chainId: 1 }, require_reply: false, extra: null } });
   } else if (body.phase === 'readback') {
     assert.deepEqual([answer.status, answer.body.error, answer.body.cause], [500, 'not_issued', undefined]);
+  } else if (body.leaseId !== undefined) {
+    assert.deepEqual(answer, { status: 200, body: { released: true } });
   } else {
     assert.equal(answer.status, 500);
     assert.equal(answer.body.error, 'network_binding_unavailable');

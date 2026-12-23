@@ -23,7 +23,7 @@ function nativeSend(from) {
   };
 }
 
-const NETWORK_INFO = { chainId: 7, forks: { osDenomination: { activated: true }, signatureDomain: { activated: false } } };
+const NETWORK_INFO = { chainId: 7, forks: { osDenomination: { activated: true, activationHeight: 0 }, signatureDomain: { activated: false } } };
 const NETWORK_PARAMETERS = { networkFee: 1, rpcFee: 0 };
 
 // The real SDK class with its node calls replaced: the node reports the
@@ -31,6 +31,7 @@ const NETWORK_PARAMETERS = { networkFee: 1, rpcFee: 0 };
 function demosRefusingConfirm(message) {
   return class extends Demos {
     async connect(url) { this.rpc_url = url; return true; }
+    async getLastBlockNumber() { return 1; }
     async nodeCall(name) { return name === 'getNetworkParameters' ? NETWORK_PARAMETERS : null; }
     async getNetworkInfo() { return NETWORK_INFO; }
     async confirm() { throw new Error(message); }

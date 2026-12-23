@@ -29,12 +29,17 @@ const answer = (response) => new Response(JSON.stringify({ result: 200, response
  */
 export function tp1Node({ chainIdentity = TP1_APPROVED_IDENTITY_RECORD.chainIdentity, mode = 'answer',
   fees = DEFAULT_NODE_FEES, balanceOs = DEFAULT_NODE_BALANCE_OS } = {}) {
-  const node = { chainIdentity, mode, fees, balanceOs, reads: [], releases: [] };
+  const node = { chainIdentity, mode, fees, balanceOs, reads: [], releases: [], programs: new Map() };
   let notify;
   node.reset = () => { node.requested = new Promise((resolve) => { notify = resolve; }); };
   node.reset();
   node.release = () => { for (const release of node.releases.splice(0)) release(); };
-  node.fetch = async (_input, init) => {
+  node.fetch = async (input, init) => {
+    const locator = node.programs.size && /^\/storage-program\/(stor-[0-9a-f]{40})$/.exec(new URL(String(input)).pathname)?.[1];
+    if (locator && node.programs.has(locator)) {
+      node.reads.push(`storage-program ${locator}`);
+      return Response.json({ success: true, programName: 'fixture', ...node.programs.get(locator) });
+    }
     const call = JSON.parse(init.body).params?.[0];
     node.reads.push(call?.message);
     notify();
@@ -159,12 +164,12 @@ export function seedHandoffPurchase(h, { accountId, wallet, key = 'seeded', hand
 /** Whether `error` is the client's refusal of an Agreement purchase whose session protocol has no Listing verifier or service. */
 export const prepareRefused = (error) => error?.code === 'dacs_protocol_unavailable' && error.cause === undefined;
 
-/** The installed client namespace with its purchase service factory wrapped: `services` lists each service it built. */
+/** The installed client namespace with its purchase service factory wrapped: `services` lists each buyer session's service it built. */
 export function capturedClient() {
   const services = [];
   const createPurchaseService = (options) => {
     const service = installedClient.createPurchaseService(options);
-    services.push(service);
+    if (!options.passiveOnly) services.push(service);
     return service;
   };
   return { services, purchaseClientNamespace: { ...installedClient, createPurchaseService } };
@@ -214,7 +219,7 @@ export async function recoveryWorld(t, actions = ['prepareHandoff'], settings = 
       try { entry.value = await service[action](args); return entry.value; }
       catch (error) { entry.error = error; throw error; }
     };
-    services.push(observed);
+    if (!options.passiveOnly) services.push(observed);
     return observed;
   } };
   const { linkedUser } = await import('./flows.mjs');

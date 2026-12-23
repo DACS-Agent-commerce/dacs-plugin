@@ -39,12 +39,14 @@ const prepared: PreparedTx = {
 // ---------------------------------------------------------------------------
 // DemosChain.getTx (receipt checks and demos_tx_get)
 
-function chainReading(status: unknown, tx: () => Promise<unknown>) {
+function chainReading(status: unknown, tx: () => Promise<unknown>, expectedHash = HASH) {
   const calls = { status: 0, tx: 0, send: 0 };
   const c = new DemosChain('http://127.0.0.1:1', new SecretGuard());
   (c as any).demos = {
-    nodeCall: async (message: string) => {
-      if (message === 'getTxByHash') { calls.tx++; return tx(); }
+    nodeCall: async (method: string, args: unknown) => {
+      assert.deepEqual(args, { hash: expectedHash });
+      if (method === 'getTxByHash') { calls.tx++; return tx(); }
+      assert.equal(method, 'getTransactionStatus');
       calls.status++;
       return status;
     },
@@ -53,7 +55,7 @@ function chainReading(status: unknown, tx: () => Promise<unknown>) {
   };
   return { chain: c, calls };
 }
-const reading = (status: unknown, tx: unknown) => chainReading(status, async () => tx);
+const reading = (status: unknown, tx: unknown, hash = HASH) => chainReading(status, async () => tx, hash);
 
 test('getTx: included whose execution failed is failed, never success', async () => {
   const { chain, calls } = reading(included, stored({ status: 'failed' }));
@@ -586,9 +588,9 @@ test('verifyArtifact: a receipt whose payment failed on execution is rejected en
   const issuer = (await h.call('demos_network_info')).json.safety.receipt_issuer;
   const h2 = real.chain.tx_hash;
   const c = { type: 'native', from: real.chain.from, to: real.chain.to, amount: real.chain.amount_os };
-  const failed = reading(included, { hash: h2, blockNumber: BLOCK, status: 'failed', content: c }).chain;
+  const failed = reading(included, { hash: h2, blockNumber: BLOCK, status: 'failed', content: c }, h2).chain;
   const r = await verifyArtifact(real, failed, { expectedSigner: issuer });
   assert.equal(r.decision, 'reject');
-  const ok = reading(included, { hash: h2, blockNumber: BLOCK, status: 'confirmed', content: c }).chain;
+  const ok = reading(included, { hash: h2, blockNumber: BLOCK, status: 'confirmed', content: c }, h2).chain;
   assert.equal((await verifyArtifact(real, ok, { expectedSigner: issuer })).decision, 'accept');
 });

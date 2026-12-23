@@ -34,6 +34,8 @@
 // the app's journal. The signed facade stays separate. Closing waits for every
 // session source to close, then closes the relay views, the signed relay transport
 // and the node connection; the app closes the journal and the database after that.
+// A new purchase is refused while the passive-only service, which a buyer needs to
+// check the delivery, cannot be built or lacks a reader.
 import { TP1_APPROVED_IDENTITY_RECORD, bindTp1Profile } from '@kynesyslabs/dacs/wire';
 import * as installedClient from '@kynesyslabs/dacs-client';
 import { OperationError, createAuthorityReader, createListingVerifier } from '@kynesyslabs/dacs-client';
@@ -300,12 +302,17 @@ function buyerResolver({ ops, accounts, now }) {
 // only reads through it. The page's recheck can continue a signed Agreement in a buyer session, so while the path is
 // held, and for a held purchase, it gets the passive reader and opens none; otherwise the recovery gate reserves the
 // purchase first. A held purchase's status, evidence and plan come from the passive reader, and its status says so.
+// `present()` says whether the process reader is really there: it can be built and has every passive member.
 function createPassiveReaders({ ops, accounts, now, open, settled, buildReader, tokens, off, held, pathHeld, admitEffect }) {
   let reader;
   function requireReader(name) {
     reader ??= buildReader();
     if (typeof reader[name] !== 'function') off[name]();
     return reader;
+  }
+  function present() {
+    try { reader ??= buildReader(); } catch { return false; }
+    return PURCHASE_SERVICE_PASSIVE.every((name) => typeof reader[name] === 'function');
   }
   function sessionMember(name, service) {
     if (typeof service[name] !== 'function') off[name]();
@@ -336,7 +343,7 @@ function createPassiveReaders({ ops, accounts, now, open, settled, buildReader, 
     const service = settled(operation.accountId, operation.terms?.buyer?.wallet);
     return service && sessionMember(name, service);
   }
-  return {
+  const readers = {
     portalOperation(id, token) {
       const operation = byLink(id, token);
       tokens.set(operation, token);
@@ -388,6 +395,7 @@ function createPassiveReaders({ ops, accounts, now, open, settled, buildReader, 
       return result;
     },
   };
+  return { readers, present };
 }
 
 /**
@@ -499,7 +507,18 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
       // One protocol per session, built with the service's own stop, ceiling and chain over the session's journal and source.
       const protocol = createProtocolPurchases({ admission: objects.admission, db, ops, coordinates, store: purchaseStore, fetchImpl, now, stopped, feeCeilingOs, chain,
         dacsProtocol: { walletAgreement: { bridgeFor, rpcUrl, network, journal, sourceCapability } } });
-      return { binding, service: createPurchaseService({ ...shared, ...objects, protocol, stopped, feeCeilingOs }) };
+      // A new purchase needs portalEvidence to return its approval link. Keep the
+      // client's admission, stop and Listing checks, but refuse before funding
+      // reads or an insert unless the process's passive reader is there. Rechecks
+      // name their existing purchase and still use the session's verifier.
+      const verifier = { async verify(request) {
+        const result = await objects.verifier.verify(request);
+        if (result.transactable && request.purchaseId === undefined && !passive.present()) {
+          throw new OperationError('not_configured', 'sdk_part_missing: P19', { part: 'P19' });
+        }
+        return result;
+      } };
+      return { binding, service: createPurchaseService({ ...shared, admission: objects.admission, verifier, protocol, stopped, feeCeilingOs }) };
     },
   });
   const rows = createRecoveryRows({ db, now });
@@ -530,9 +549,9 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
     const protocol = createProtocolPurchases({ ...options, db, ops, coordinates, store: purchaseStore, fetchImpl, now, chain });
     return createPurchaseService({ ...shared, ...options, verifier: atStartup.verifier, protocol });
   }
-  const passive = atStartup ? createPassiveReaders({ ops, accounts, now, open, settled, buildReader, tokens, off, held, pathHeld: purchasePathHeld, admitEffect }) : off;
+  const passive = atStartup ? createPassiveReaders({ ops, accounts, now, open, settled, buildReader, tokens, off, held, pathHeld: purchasePathHeld, admitEffect }) : { readers: off, present: () => false };
   const facade = {};
-  for (const name of PURCHASE_SERVICE_PASSIVE) facade[name] = passive[name];
+  for (const name of PURCHASE_SERVICE_PASSIVE) facade[name] = passive.readers[name];
   // Every member that is not a passive reader is a purchase action: it needs the Agreement mode and an open purchase path
   // before any buyer session, node read or client call.
   for (const name of PURCHASE_SERVICE_ACTIVE) {
