@@ -1279,6 +1279,51 @@ if (process.argv[2] === 'finalize') for (const name of ['http-mcp', 'stdio-mcp']
       assert.deepEqual(removedRun.calls, []);
     }
   });
+  subtest('the committed approved owner entry covers only the three pinned archives, refuses any changed version, digest or fourth package before fetch, and leaves demosdk on its own lock rule', async () => {
+    const COMMITTED_HASHES = ['5d8df0cdc378591d0092ee79220532b03b2502e51d6f62c00df36a51b4bd9063', 'd2f414ed239e8b39b01f2c87ce6c33aa36e513abe7e0c8ce76a2f46585680a19'];
+    const makeCommittedCheckout = (plant) => {
+      const dir = makeBuyerCheckout(plant);
+      cpSync(path.join(REPO_ROOT, VERIFIER), path.join(dir, VERIFIER));
+      return dir;
+    };
+    const recordFor = (dir) => ({ ...approvalRecord(dir), ownerLines: [...COMMITTED_HASHES] });
+
+    // Exact 3 pinned packages pass coverage and reach fetch (404 from local double proves coverage passed without real network)
+    const exactDir = makeCommittedCheckout();
+    const exactRec = recordFor(exactDir);
+    const demoUrl = readJson(path.join(exactDir, STDIO_LOCK)).packages[`node_modules/${DEMOSDK}`].resolved;
+    const plan404 = Object.fromEntries([...exactRec.packages.map((line) => [line.locator, { kind: 'status', status: 404 }]), [demoUrl, { kind: 'status', status: 404 }]]);
+    const reached = await runBuyerWithPlan('buyer', exactDir, exactRec, plan404);
+    assert.equal(reached.verify.status, 2, reached.verify.stderr);
+    assert.ok(reached.requests.length > 0, 'the three pinned packages passed approval coverage');
+
+    // Changed version, changed digest, or fourth package -> exit 1 not covered, zero requests
+    const badVersion = makeCommittedCheckout(({ editJson }) => {
+      for (const root of BUYER_ROOTS) lockSdkPackage(editJson, root, { name: CLIENT, version: OTHER_VERSION, integrity: committed(CLIENT).integrity });
+    });
+    const resVer = await runBuyerWithPlan('buyer', badVersion, recordFor(badVersion), {});
+    assert.deepEqual([resVer.verify.status, resVer.verify.stderr, resVer.requests], [1, `${quoted(CLIENT)} ${OTHER_VERSION}: not covered by the owner's approval\n`, []]);
+
+    const badDigest = makeCommittedCheckout(({ editJson }) => {
+      const other = otherIntegrity(committed(NODE).integrity);
+      for (const root of BUYER_ROOTS) lockSdkPackage(editJson, root, { name: NODE, version: committed(NODE).version, integrity: other });
+    });
+    const resDig = await runBuyerWithPlan('buyer', badDigest, recordFor(badDigest), {});
+    assert.deepEqual([resDig.verify.status, resDig.verify.stderr, resDig.requests], [1, `${quoted(NODE)} ${committed(NODE).version}: not covered by the owner's approval\n`, []]);
+
+    const fourthPkg = makeCommittedCheckout(({ editJson }) => {
+      for (const root of BUYER_ROOTS) lockSdkPackage(editJson, root, { name: '@kynesyslabs/dacs-seller', version: '0.1.0', integrity: integrityOf('seller') });
+    });
+    const resFourth = await runBuyerWithPlan('buyer', fourthPkg, recordFor(fourthPkg), {});
+    assert.deepEqual([resFourth.verify.status, resFourth.verify.stderr, resFourth.requests], [1, '"@kynesyslabs/dacs-seller" 0.1.0: not covered by the owner\'s approval\n', []]);
+
+    // demosdk keeps its own rule and is never covered by the owner answer
+    const withDemoLine = recordFor(exactDir);
+    withDemoLine.packages.push(approvalLine({ name: DEMOSDK, ...committed(DEMOSDK) }));
+    const resDemo = await runBuyerWithPlan('buyer', exactDir, withDemoLine, {});
+    assert.deepEqual([resDemo.verify.status, resDemo.verify.stderr, resDemo.requests], [2, `approval record: ${quoted(DEMOSDK)} takes no line\n`, []]);
+    assert.doesNotMatch(readFileSync(path.join(REPO_ROOT, VERIFIER), 'utf8').match(/const OWNER_APPROVALS = \[[\s\S]*?\n\];/)[0], /demosdk/);
+  });
   await Promise.all(running);
 });
 

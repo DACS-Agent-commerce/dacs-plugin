@@ -767,7 +767,7 @@ Files: 953 (verbatim 392, edited 247, changed here 103, added 211).
 | `scripts/ci/import-check-capability.mjs` | `f7376a2b09083adcb116b04d6b4c2aff5e54e2fd` | added: probes the prepared import checker before the plugins are scanned |
 | `scripts/ci/import-check-known-findings.json` | `49fade5b2a174f4881fe7f5633619eaa02ab8fa5` | added: checked-in list of known import-check violations and unverifiable counts |
 | `scripts/ci/import-check-known.mjs` | `cd22c7b5051a090396c1c2c624371166f70a6e9c` | added: compares finalized import-check reports against the checked-in known-findings list |
-| `scripts/ci/verify-buyer-archives.mjs` | `437f1c97b7cf497ce77b42bfbbf1746e5e4c7971` | added: compares the approval record of the SDK archives with every lock before an install |
+| `scripts/ci/verify-buyer-archives.mjs` | `50217e40efa12296d4ca8b89d88c7d0016d53d54` | added: compares the approval record of the SDK archives with every lock before an install |
 | `scripts/lib/choice.mjs` | `956d09e077317733b45898e1836f44dff3a48e0b` | added: public-content gate source; then changed here: rejection of a flag used as a value |
 | `scripts/public-gate/check-report.mjs` | `9d0b5797e4b26eb31ed5c6a9f32776050bea237a` | added: public-content gate source; then changed here: scanner executable digest in the report |
 | `scripts/public-gate/classify.mjs` | `32f20313f8cfa2274fce6b4263ef9f13a4ac8493` | added: public-content gate source; then changed here: the doc comment states that the text rule follows `textExtensions` |

@@ -12,12 +12,19 @@ import { candidateArchiveName, checkSdkInput, MAX_ARCHIVE_BYTES, neededSdkArchiv
 
 /**
  * The SHA-256 of each approved owner line an approval record must hold, in their order, each with the exact list of
- * packages (`name`, `version`, `integrity`) that its question covers. Both November lines cover no version or digest,
- * so every install is refused until a reviewed commit pins a line with its covered packages.
+ * packages (`name`, `version`, `integrity`) that its question covers. The first entry covers no version or digest; the
+ * second covers exactly the three pinned SDK archives below and nothing wider.
  */
 const OWNER_APPROVALS = [
   { hash: '5d8df0cdc378591d0092ee79220532b03b2502e51d6f62c00df36a51b4bd9063', packages: [] },
-  { hash: '798e85c52afa6a4bc78ec439471d117f4b3c9cc87f3e885a9c2d083d1c55247a', packages: [] },
+  {
+    hash: 'd2f414ed239e8b39b01f2c87ce6c33aa36e513abe7e0c8ce76a2f46585680a19',
+    packages: [
+      { name: '@kynesyslabs/dacs', version: '0.1.0-alpha.2', integrity: 'sha512-zGrFQ0zxrmqwu5HCRr+IVd3JVTuzoDiliOrZBS1vOM5pEjxMZVWTO3gs79U7f+a4V5XBJwU7iR+RFwn2mGzyUg==' },
+      { name: '@kynesyslabs/dacs-client', version: '0.1.0-alpha.2', integrity: 'sha512-lHcHbJfmMtCTfYtyz3yV6jX/56hFBhC3ep7h1gh8BhlhEya/CGBeFb5LzS4ANjxDyHhB4eAjo9MWXXJPG26FfQ==' },
+      { name: '@kynesyslabs/dacs-node', version: '0.1.0-alpha.2', integrity: 'sha512-00A77Ug2D08HtJALDh1CgeQHL5a0b8c8OH1QcLCd3EurPK+SomJSKpN2GO80wQ8NyF7UCgQE9HfYIyGBmxx5+w==' },
+    ],
+  },
 ];
 const [REFUSED, UNVERIFIABLE] = [1, 2];
 const FLAGS = ['--approval-record', '--repo', '--candidate-dir'];
