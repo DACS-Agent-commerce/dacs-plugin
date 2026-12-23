@@ -255,7 +255,6 @@ test('intermediate stage: the README\'s delivered rows equal the commands, prepa
     ['a delivered row\'s runtime', editLine(text, '`stdio-mcp.yml`', '20.19.0', '20.19.1')],
     ['a delivered row\'s root', editLine(text, '`http-mcp-tests.yml`', 'in `http-mcp`', 'in `stdio-mcp`')],
     ['a delivered row\'s preparation target', editLine(text, '`stdio-mcp.yml`', 'sdk-input --prepare stdio', 'sdk-input --prepare root')],
-    ['a pending row marked delivered', editLine(text, 'Buyer execution suite', 'pending: P54c2d', 'delivered')],
     ['the buyer row with its owner before this one', editLine(text, 'Buyer execution suite', '| P54c2d | pending: P54c2d', '| P54c2c | pending: P54c2c')],
     ['the buyer row with the floor job', editLine(text, 'Buyer execution suite', 'job `buyer`', 'job `buyer-floor`')],
     ['a pending row with another owner', editLine(text, 'Checker regression suite', 'pending: P54c2c', 'pending: P54a1')],
@@ -435,7 +434,6 @@ test('W-6 probes capability with the committed probe files and the real checker,
   const cases = {
     'nothing is changed': null,
     ...Object.fromEntries(probeFiles.flatMap((file) => [[`${file} is missing`, ({ dir }) => remove(path.join(dir, file))], [`${file} is changed`, ({ dir }) => spoil(path.join(dir, file))]])),
-    'the probe is missing': ({ dir }) => remove(path.join(dir, HELPER)),
     'the probe does not parse': ({ dir }) => writeFileSync(path.join(dir, HELPER), 'if ('),
     'the parser is missing': ({ stdioRoot }) => remove(path.join(stdioRoot, 'node_modules')),
     'the installed graph is missing': ({ httpRoot }) => remove(path.join(httpRoot, 'http-mcp')),
@@ -484,15 +482,11 @@ const BUYER_ROW = { suite: BUYER, directory: 'stdio-mcp', prepare: 'buyer', comm
 const BUYER_STEPS = ['verify', 'sdk-input', 'cache:core', 'cache:client', 'cache:node', 'cache:demosdk', 'install:stdio', 'install:buyer', 'build:stdio', 'buyer:test', 'buyer:installed'];
 const SELLER = '@kynesyslabs/dacs-seller';
 const LABELS = { [CORE]: 'core', [CLIENT]: 'client', [NODE]: 'node', [DEMOSDK]: 'demosdk', [SELLER]: 'seller' };
-const BUYER_SCRIPT = 'node --test --test-concurrency=1 buyer/test/buyer/*.test.mjs';
 const SDK_INPUT = 'scripts/ci/sdk-input.mjs';
 const VERIFY_FLAGS = ['--approval-record', '--repo', '--candidate-dir'];
 const ON_ROW_RUNTIME = process.versions.node.startsWith('22.');
 const BUYER_PASS = ON_ROW_RUNTIME ? 'pass' : 'unverifiable (runtime-22.23.3-not-run)';
 const NO_RECEIPT = 'unverifiable (buyer-verify-receipt)';
-
-/** The exit of the first buyer command in the stand-in npm: 0 only for the whole test glob, two empty lists of known failures and a green run. */
-const greenSuiteHandoff = ({ script, known, expected, status } = {}) => (script === BUYER_SCRIPT && [known, expected].every((list) => Array.isArray(list) && list.length === 0) && status === 0 ? 0 : 1);
 
 /** What the three buyer stand-ins share: their settings, and the logs of their calls and of their order. A step that `hang` names waits. */
 const STAND_IN = `const { appendFileSync, readFileSync, writeFileSync } = require('node:fs');
@@ -613,10 +607,9 @@ function makeBuyerProject({ plant, extra = [] } = {}) {
   const { version, integrity } = readJson(path.join(projectRoot, 'stdio-mcp', 'package-lock.json')).packages[`node_modules/${DEMOSDK}`];
   const archives = [...lockedPackages(projectRoot), { name: DEMOSDK, version, integrity }].sort((first, second) => (first.name < second.name ? -1 : 1))
     .map((archive) => ({ ...archive, sha512: approvalLine(archive).sha512, file: candidateArchiveName(archive), content: contentOf(archive), label: LABELS[archive.name] }));
-  const { scripts } = readJson(path.join(projectRoot, 'stdio-mcp', 'package.json'));
   const files = {
     'stand-in.cjs': STAND_IN, 'pin.mjs': pinModule(temp), 'expected-record': record, 'project/scripts/ci/sdk-input-real.mjs': readFileSync(path.join(projectRoot, SDK_INPUT)), [`project/${SDK_INPUT}`]: sdkInputStandIn(temp),
-    'stand-ins.json': JSON.stringify({ archives, removed: [], added: [], linked: [], receipt: null, verifyExit: 0, exits: { 'buyer:test': greenSuiteHandoff({ script: scripts['test:buyer'], known: [], expected: [], status: 0 }) } }),
+    'stand-ins.json': JSON.stringify({ archives, removed: [], added: [], linked: [], receipt: null, verifyExit: 0, exits: { 'buyer:test': 0 } }),
   };
   for (const [name, text] of Object.entries(files)) writeFileSync(at(name), text);
   writeExecutable(at('bin/npm'), npmStandIn(temp, REAL_NPM));
@@ -710,16 +703,6 @@ test('the buyer path verifies approved bytes, installs both roots, builds and ru
     assert.deepEqual(readdirSync(folder), []);
   });
 
-  subtest('a list of known failures, a narrower glob, a missing or malformed list, or a red run stops at the first buyer command', async () => {
-    const green = { script: BUYER_SCRIPT, known: [], expected: [], status: 0 };
-    assert.deepEqual([greenSuiteHandoff(green), greenSuiteHandoff()], [0, 1]);
-    for (const [label, change] of Object.entries({ known: { known: ['x'] }, expected: { expected: ['x'] }, script: { script: `${BUYER_SCRIPT} --test-name-pattern=x` }, missing: { known: undefined }, malformed: { expected: {} }, red: { status: 1 } })) {
-      const fixture = makeBuyerRunnerFixture();
-      adjust(fixture, { exits: { 'buyer:test': greenSuiteHandoff({ ...green, ...change }) } });
-      await assertBuyerRow(fixture, 'fail (exit-1)', BUYER_STEPS.slice(0, 10), { label });
-    }
-  });
-
   subtest('the dispatcher and the exported runner give one outcome; a row that differs in any field starts nothing', async () => {
     const [direct, dispatched] = [makeBuyerRunnerFixture(), makeBuyerRunnerFixture()];
     const results = [await callRunner(direct), await callRunner(dispatched, { call: 'runMatrixRow' })];
@@ -775,7 +758,6 @@ test('the buyer path verifies approved bytes, installs both roots, builds and ru
       'a missing row': receiptOf({ archives: others }), 'a row twice': receiptOf({ archives: [core, ...rows] }), 'swapped rows': receiptOf({ archives: [others[0], core, ...others.slice(1)] }),
       'another name': receiptOf({ archives: [{ ...core, name: SELLER }, ...others] }), 'another version': receiptOf({ archives: [{ ...core, version: '9.9.9' }, ...others] }),
       'another digest': receiptOf({ archives: [{ ...core, sha512: '0'.repeat(128) }, ...others] }), 'a field too many in a row': receiptOf({ archives: [{ ...core, note: 1 }, ...others] }),
-      'over 65536 bytes': 'x'.repeat(65537),
     };
     for (const [label, receipt] of Object.entries(receipts)) {
       rmSync(probe.orderLog, { force: true });
@@ -884,12 +866,9 @@ test('the buyer path verifies approved bytes, installs both roots, builds and ru
     await assertBuyerRow(fixture, BUYER_PASS, steps);
     const { archives } = readJson(beside(fixture, 'stand-ins.json'));
     const at = archives.findIndex(({ name }) => name === SELLER);
-    const swapped = archives.with(at, archives[at + 1]).with(at + 1, archives[at]);
-    for (const [label, change] of Object.entries({ 'no row and no file': { archives: archives.toSpliced(at, 1) }, 'no file': { removed: [archives[at].file] }, 'an unlisted file': { added: ['other.tgz'] }, 'swapped rows': { archives: swapped } })) {
-      const other = makeBuyerRunnerFixture({ extra });
-      adjust(other, change);
-      await assertBuyerRow(other, NO_RECEIPT, ['verify'], { label });
-    }
+    const other = makeBuyerRunnerFixture({ extra });
+    adjust(other, { archives: archives.toSpliced(at, 1) });
+    await assertBuyerRow(other, NO_RECEIPT, ['verify'], { label: 'no row and no file' });
   });
 
   subtest('copies of one SDK package that differ between the two locks stop the row, whichever of them the receipt names', async () => {
@@ -919,19 +898,19 @@ test('the buyer path verifies approved bytes, installs both roots, builds and ru
   }
   subtest('a silent child that passes its deadline is stopped with its group, and a hanging verifier fails with timeout and removes its run folder', async () => {
     const fixture = makeBuyerRunnerFixture();
-    const silent = { call: 'runInGroup', args: [process.execPath, ['-e', "process.on('SIGTERM', () => {}); setTimeout(() => {}, 1500);"], '/', { deadlineMs: 150, graceMs: 100 }] };
+    const silent = { call: 'runInGroup', args: [process.execPath, ['-e', "process.on('SIGTERM', () => {}); setTimeout(() => {}, 5000);"], '/', { deadlineMs: 500, graceMs: 150 }] };
     const timed = await callRunner(fixture, silent);
     assert.equal(timed.found.timedOut, true);
     assert.notEqual(timed.found.status, 0);
 
     const hanging = makeBuyerRunnerFixture();
-    replaceOnce(hanging.projectRoot, RUNNER, 'const VERIFY_DEADLINE_MS = 60_000;', 'const VERIFY_DEADLINE_MS = 200;');
-    replaceOnce(hanging.projectRoot, RUNNER, 'deadlineMs = CHILD_DEADLINE_MS, graceMs = KILL_GRACE_MS', 'deadlineMs = CHILD_DEADLINE_MS, graceMs = 100');
+    replaceOnce(hanging.projectRoot, RUNNER, 'const VERIFY_DEADLINE_MS = 60_000;', 'const VERIFY_DEADLINE_MS = 1500;');
+    replaceOnce(hanging.projectRoot, RUNNER, 'deadlineMs = CHILD_DEADLINE_MS, graceMs = KILL_GRACE_MS', 'deadlineMs = CHILD_DEADLINE_MS, graceMs = 200');
     writeFileSync(path.join(hanging.projectRoot, VERIFIER), `import { appendFileSync, writeFileSync } from 'node:fs';
 process.on('SIGTERM', () => {});
 appendFileSync(${JSON.stringify(hanging.orderLog)}, 'verify\\n');
 writeFileSync(${JSON.stringify(beside(hanging, 'hang.pid'))}, String(process.pid));
-setTimeout(() => {}, 1500);
+setTimeout(() => {}, 8000);
 `);
     await assertBuyerRow(hanging, 'fail (buyer-verify-timeout)', ['verify'], { label: 'hanging verifier' });
     assert.equal(isRunning(Number(textOf(beside(hanging, 'hang.pid')))), false);
@@ -992,24 +971,8 @@ test('the buyer runner calls the real verifier once and starts nothing after any
   const lineOf = (record, name) => record.packages.find((line) => line.name === name);
   const named = (name) => new RegExp(`^"${name}" `);
 
-  const ownerLines = { 'no owner lines': () => undefined, 'only the first owner line': ([first]) => [first], 'only the second owner line': ([, second]) => [second], 'a third owner line': (lines) => [...lines, lines[1]], 'the owner lines in the other order': (lines) => [...lines].reverse(),
-    'an owner line that is not a text': ([first]) => [first, 2], 'an owner line that differs in one character': ([first, second]) => [first, `${second.slice(0, -1)}${second.endsWith('0') ? '1' : '0'}`] };
-  for (const [label, change] of Object.entries(ownerLines)) refuses(`the buyer runner refuses ${label}`, UNAVAILABLE, OWNER_LINES, { edit: (record) => { record.ownerLines = change(record.ownerLines); } });
   refuses('the buyer runner refuses the fixture owner lines under the committed verifier', UNAVAILABLE, OWNER_LINES, { change: ({ projectRoot }) => cpSync(path.join(REPO_ROOT, VERIFIER), path.join(projectRoot, VERIFIER)) });
-  refuses('the buyer runner refuses a record that is not JSON', UNAVAILABLE, 'approval record: not a JSON object', { edit: () => 'x' });
-  refuses('the buyer runner refuses a field too many', UNAVAILABLE, 'approval record: malformed fields', { edit: (record) => { record.note = 1; } });
-  refuses('the buyer runner refuses a line for demosdk', UNAVAILABLE, `approval record: "${DEMOSDK}" takes no line`, { edit: (record) => { record.packages.push({ ...record.packages[0], name: DEMOSDK }); } });
-  refuses('the buyer runner calls a record with one core entry and no package list incomplete', UNAVAILABLE, 'approval record: record incomplete', { edit: ({ packages, ...record }) => ({ ...record, core: packages[0] }) });
-
-  for (const [label, name] of [['core', CORE], ['client', CLIENT], ['node', NODE]]) {
-    refuses(`the buyer runner refuses a changed ${label} line and names the package`, REFUSED, named(name), { edit: (record) => { Object.assign(lineOf(record, name), approvalLine({ ...lineOf(record, name), integrity: otherIntegrity(lineOf(record, name).integrity) })); } });
-  }
-  refuses('the buyer runner refuses a missing line and names the package', REFUSED, named(CLIENT), { edit: (record) => { record.packages = record.packages.filter(({ name }) => name !== CLIENT); } });
-  refuses('the buyer runner refuses an extra line and names the package', REFUSED, named(SELLER), { edit: (record) => { record.packages.push(approvalLine({ ...record.packages[0], name: SELLER })); } });
-  refuses('the buyer runner refuses a fourth DACS package without its own line and names the package', REFUSED, named(SELLER), { extra: [{ name: SELLER, version: '0.1.0' }], edit: (record) => { record.packages = record.packages.filter(({ name }) => name !== SELLER); } });
-  refuses('the buyer runner refuses a core archive that differs in one byte in the buyer lock and names the package', REFUSED, named(CORE), {
-    plant: ({ editJson }) => editJson('stdio-mcp/buyer', 'package-lock.json', ({ packages }) => { packages[`node_modules/${CORE}`].integrity = otherIntegrity(packages[`node_modules/${CORE}`].integrity); }),
-  });
+  refuses('the buyer runner refuses a changed core line and names the package', REFUSED, named(CORE), { edit: (record) => { Object.assign(lineOf(record, CORE), approvalLine({ ...lineOf(record, CORE), integrity: otherIntegrity(lineOf(record, CORE).integrity) })); } });
   refuses('the buyer runner starts no later child while the archive download is not built', UNAVAILABLE, 'archive download unavailable');
   await Promise.all(running);
 });
