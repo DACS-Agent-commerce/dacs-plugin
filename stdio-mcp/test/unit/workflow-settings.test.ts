@@ -1,8 +1,9 @@
 /**
  * These checks hold .github/workflows/stdio-mcp.yml to these rules:
  *  1. It runs on pull requests that touch stdio-mcp/, the workflow or the inputs shared with
- *     the other jobs (scripts/ci/, package.json, package-lock.json), and on pushes to any
- *     branch that touch the same paths, but not on tag pushes.
+ *     the other jobs (scripts/ci/, package.json, package-lock.json), and on pushes to main
+ *     and phase0-completion that touch the same paths. Other branch pushes and tag pushes
+ *     don't run it: the pull request already runs the same job.
  *  2. A newer run for the same ref cancels the one in progress, for pushes and pull requests.
  *  3. The token has read-only contents permission, set once at the top, and every checkout
  *     runs without persisted credentials.
@@ -98,7 +99,7 @@ const JOB_KEYS = new Set([
 const CHECKS = {
   triggers(w: Workflow): void {
     // GitHub ignores path filters on tag pushes; listing only branches under push skips tags.
-    assert.deepEqual(topBlock(w, 'on'), ['  pull_request:', ...PATHS, '  push:', "    branches: ['**']", ...PATHS]);
+    assert.deepEqual(topBlock(w, 'on'), ['  pull_request:', ...PATHS, '  push:', "    branches: [main, phase0-completion]", ...PATHS]);
   },
 
   concurrency(w: Workflow): void {
@@ -365,10 +366,11 @@ test('docs: Markdown discovery includes nested skills and commands and excludes 
 
 /** [check that must refuse it, what the edit does, text in the workflow, what replaces its first occurrence]. */
 const REFUSED: [keyof typeof CHECKS, string, string, string][] = [
-  ['triggers', 'a tags filter under push', "    branches: ['**']\n", "    branches: ['**']\n    tags: ['**']\n"],
-  ['triggers', 'no branch filter under push, so tags run', "    branches: ['**']\n", ''],
+  ['triggers', 'a tags filter under push', "    branches: [main, phase0-completion]\n", "    branches: [main, phase0-completion]\n    tags: ['**']\n"],
+  ['triggers', 'no branch filter under push, so tags run', "    branches: [main, phase0-completion]\n", ''],
+  ['triggers', 'pushes to every branch, so a pull request runs twice', "    branches: [main, phase0-completion]\n", "    branches: ['**']\n"],
   ['triggers', 'a pull_request_target trigger', '  push:\n', '  pull_request_target:\n  push:\n'],
-  ['triggers', 'a tags filter after a column-0 comment', "    branches: ['**']\n", "    branches: ['**']\n# note\n    tags: ['v*']\n"],
+  ['triggers', 'a tags filter after a column-0 comment', "    branches: [main, phase0-completion]\n", "    branches: [main, phase0-completion]\n# note\n    tags: ['v*']\n"],
   ['concurrency', 'cancel-in-progress: false', '  cancel-in-progress: true\n', '  cancel-in-progress: false\n'],
   ['concurrency', 'a group without the ref', '  group: ${{ github.workflow }}-${{ github.ref }}\n', '  group: ${{ github.workflow }}\n'],
   ['access', 'contents: write', '  contents: read\n', '  contents: write\n'],
