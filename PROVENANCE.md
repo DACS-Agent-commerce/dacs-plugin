@@ -52,7 +52,7 @@ Two small pieces are adapted from other sources.
   - docs and configuration: `http-mcp/README.md` (its "Provenance" section), `http-mcp/docs/CHATGPT-DEVELOPER-MODE.md`, `DEPLOYMENT-CHECKLIST.md`, `OFFLINE-TESTER.md`, `OVERNIGHT-CORE.md`, `OVERNIGHT-UI.md` and `TESTER-DASHBOARD.md` (all under `http-mcp/docs/`), and `http-mcp/.env.example` (the directory origin setting).
 - The `validateListingArtifact` wiring is adapted from an earlier demo, which was our own code.
 
-Files: 891 (verbatim 444, edited 247, changed here 51, added 149).
+Files: 893 (verbatim 444, edited 247, changed here 51, added 151).
 
 | Path | Blob | Disposition |
 | --- | --- | --- |
@@ -886,7 +886,7 @@ Files: 891 (verbatim 444, edited 247, changed here 51, added 149).
 | `stdio-mcp/src/amount.ts` | `85820ceb4cd07d5908d3f19ea3174cd1dbbe42c5` | verbatim |
 | `stdio-mcp/src/approval.ts` | `49717c3bfa9dd850d78f649cc88f790edd1832ff` | verbatim |
 | `stdio-mcp/src/chain.ts` | `777fba833ae1f960bbd2bb05e9d8efd278266468` | edited: comment no longer points to a document that is not carried; then changed here: each broadcast poll gives its status read and execution read one 10-second window, never later than the outer wait, and the execution read goes through `execution_read.ts`; a transaction lookup keeps the node's own error reply, and one that throws is an error, not "not found"; then changed here: an error reply to the execution read of an included transaction is reported as a failed read; the listed DACS messages are signed as exact bytes |
-| `stdio-mcp/src/config.ts` | `5da6b6d02429a179893bc12865a542d1f9d2264d` | edited: no built-in RPC or faucet host (reserved .invalid placeholders); testnet host list empty (testnet writes are refused); refusal message names no opt-in; behaviour change: testnet writes off a known testnet RPC are refused even with the mainnet opt-in; then changed here: check the purchase lock at both paths and check the marker again after the lock |
+| `stdio-mcp/src/config.ts` | `364f8720f808520fe266ce1384accc8d7ae95a8e` | edited: no built-in RPC or faucet host (reserved .invalid placeholders); testnet host list empty (testnet writes are refused); refusal message names no opt-in; behaviour change: testnet writes off a known testnet RPC are refused even with the mainnet opt-in; then changed here: check the purchase lock at both paths and check the marker again after the lock; then changed here: pass over the lock of the current call only, and give both servers one text for a taken lock |
 | `stdio-mcp/src/confirm-text.ts` | `2455d73648c54fb36a56b1f062cada9d21d051db` | verbatim |
 | `stdio-mcp/src/confirm.ts` | `23e0eea697daf0ab5f46e7448122261fc2a54d64` | verbatim |
 | `stdio-mcp/src/dacs/agreement.ts` | `4fa41505e8564520a43a6059825b88c13c1919fb` | verbatim |
@@ -899,14 +899,15 @@ Files: 891 (verbatim 444, edited 247, changed here 51, added 149).
 | `stdio-mcp/src/index.ts` | `86acbed88d3bf9c69ff76c6d3ca1931d7cc3ba53` | verbatim |
 | `stdio-mcp/src/json.ts` | `07614f5b83300adf9f896d073bd1dd71d39fd422` | verbatim |
 | `stdio-mcp/src/keyless.ts` | `f0391f4b3c7202dc35e54c6f104c58b1d417ff04` | verbatim |
+| `stdio-mcp/src/keystore-lock.ts` | `3885309ce2ef9f03ea94f195d0af803a05b43431` | added: the wallet lock a call holds while it uses a keystore: saved before the work, removed only while it is still the same file, with a failure shown |
 | `stdio-mcp/src/keystore.ts` | `791b33b25fe8e29e92857b346965533228813d65` | verbatim |
 | `stdio-mcp/src/log.ts` | `9164ef9bd5557aaa34ca0983806f12ed019a8728` | verbatim |
 | `stdio-mcp/src/mandates.ts` | `55fb569fe0137cc5d8a20c5e816ceb8cd1bff2a1` | verbatim |
-| `stdio-mcp/src/onboard.ts` | `ff7d53a9b31587e2cebd0cd90cb00544f5cec0a3` | verbatim; changed here: re-check STOP/KILL before wallet creation and after address lookup |
+| `stdio-mcp/src/onboard.ts` | `1dc8c039850e65440237fdb528e346afcec837e0` | verbatim; changed here: re-check STOP/KILL before wallet creation and after address lookup; then changed here: sign the proof text under the wallet lock, and name a wallet in use as its own step |
 | `stdio-mcp/src/prepare_core.ts` | `70d5ac863b27c7103f8a230ab3db8cc65d472a57` | verbatim |
 | `stdio-mcp/src/receipts.ts` | `3fb97e6ebe93a840a1df422d5ba6917b1c9d3578` | verbatim |
 | `stdio-mcp/src/secrets.ts` | `ca0c3736baf1961a77fab94f9db8844749de64f5` | verbatim |
-| `stdio-mcp/src/server.ts` | `61428c769f7e4c6c4918c9de7be738b84e7ea7c7` | verbatim; changed here: share the existing STOP/KILL marker predicate with onboarding; then changed here: a refused release does not replace the reason why nothing was sent, and after a sent payment the answer says when the clock kept its reservation open |
+| `stdio-mcp/src/server.ts` | `f85aa64b542c81a52b72de541d1b81deffd364eb` | verbatim; changed here: share the existing STOP/KILL marker predicate with onboarding; then changed here: a refused release does not replace the reason why nothing was sent, and after a sent payment the answer says when the clock kept its reservation open; then changed here: hold the wallet lock from the checks before the signature until the result of the send is known |
 | `stdio-mcp/src/spend.ts` | `a4e5a8db83f9c230a2789702fc7b13aeec2c2399` | verbatim; changed here: a day a stage moved off, or whose total was removed, takes no new debit; then changed here: a file that records a closed day has version 2, and releasing or settling waits while the clock is behind the charged day; then changed here: count both ledgers against the strictest limit and sync each debit before the journal links it |
 | `stdio-mcp/src/storage_tx.ts` | `9b7dc80438415ec47d414e60bc668633f3ba1b74` | added: the storage CREATE helpers for one Agreement anchor (program name, address, static fee, the exact payload and its check against independently approved values) |
 | `stdio-mcp/test/fixtures/listing-preserve-unknown-v0.1.json` | `6e64f1110858e005b52b2fe8559810bd41514943` | verbatim |
@@ -922,6 +923,7 @@ Files: 891 (verbatim 444, edited 247, changed here 51, added 149).
 | `stdio-mcp/test/unit/guard.test.ts` | `21da5541cc58f8fce07313f3c4b821d411134a33` | edited: comments and test names: internal review and process references removed; no behaviour change |
 | `stdio-mcp/test/unit/keyless-http.test.ts` | `9574b7eaceef3f45a1f00da924317a4532234dbf` | verbatim |
 | `stdio-mcp/test/unit/keystore-and-reads.test.ts` | `d8e40a28f796868c2cd55a0b34f4eb8cb60f67d2` | verbatim |
+| `stdio-mcp/test/unit/keystore-lock.test.ts` | `fad31fd01002493d40e97216c283de969b253038` | added: checks of the wallet lock for each signing path, each result, changes before the lock, faults, linked folders and two payments at once |
 | `stdio-mcp/test/unit/launch.test.ts` | `b3c826103b693cfd67228ce94f92fbe8e0f142b5` | added: checks the missing-build command from paths containing spaces, quotes and shell metacharacters |
 | `stdio-mcp/test/unit/listing.test.ts` | `908e337450b6cf3030ff97bd4d039550f601a43a` | changed here after a verbatim import: tests added for ordinary and small-order keys on listing and presentation signatures; then changed here: a test added for the SDK wallet signing the presentation and then the listing |
 | `stdio-mcp/test/unit/no-key-leak.test.ts` | `7d28d7c24e969954ae11bb97ab45facb77cdeb3c` | edited: comments and test names: internal review and process references removed; no behaviour change |
