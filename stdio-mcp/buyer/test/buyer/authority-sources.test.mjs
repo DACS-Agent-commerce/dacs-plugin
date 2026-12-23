@@ -227,6 +227,9 @@ test('a saved job gives only its own purchase and its own Listing, before and af
     await assert.rejects(s.entries(A, sessionId), missing, String(sessionId));
   }
   await assert.rejects(s.sources.participantImplementations.entriesFor(A.claim), missing);
+  // No claim is nobody's evidence, with or without a saved purchase for the job.
+  for (const claim of [undefined, null, '']) for (const sessionId of [NO_JOB, J1, DISCOVERY])
+    await assert.rejects(s.sources.participantImplementations.entriesFor(claim, {sessionId}), missing, `${claim} ${sessionId}`);
   // Without the caller's scope no participant of a job is admitted.
   s.keepScope = false;
   await assert.rejects(s.admit([own, A.claim], J1), missing);
@@ -332,11 +335,29 @@ test('a source that fails refuses the read by a short code, without the text of 
     for (const sessionId of [DISCOVERY, jobId]) await assert.rejects(made.participantImplementations.entriesFor(A.claim, {sessionId}), quiet(failed), name);
     if (change.readOnlyVerifier) await assert.rejects(made.listings.isRegistered(A.claim), quiet(failed), name);
   }
+  // The job lookup itself: a failed read keeps its code and nothing else, and a refusal of the store keeps no cause either.
+  const refusedRead = Object.assign(new Error('purchase_record_refused', {cause: new Error(SECRET)}), {code: 'purchase_record_refused'});
+  for (const [thrown, expected] of [[new Error(SECRET), failed], [refusedRead, coded('purchase_record_refused')]]) {
+    const {purchases, participantImplementations} = createStdioAuthoritySources({...good, store: {findByJobId() { throw thrown; }}});
+    assert.throws(() => purchases.findByJobId(jobId), quiet(expected));
+    await assert.rejects(participantImplementations.entriesFor(A.claim, {sessionId: jobId}), quiet(expected));
+  }
   // The verifier's own refusal is an answer: the Listing cannot be shown to be current.
   const unread = createStdioAuthoritySources({...good, readOnlyVerifier: {verify: async () => { throw new ReadOnlyListingError('listing_read_timeout'); }}});
   unread.registerVerifiedListing(pin);
   assert.equal(await unread.listings.isRegistered(A.claim), false);
   await assert.rejects(unread.participantImplementations.entriesFor(A.claim, {sessionId: jobId}), notCurrent);
+  // A revoked Listing keeps its pin. Only the disposition tells it from the current one.
+  for (const [disposition, isCurrent] of [['revoked', false], ['verified', true]]) {
+    const {listings, participantImplementations, registerVerifiedListing} = createStdioAuthoritySources({...good, readOnlyVerifier: {verify: async () => ({...pin, disposition})}});
+    registerVerifiedListing(pin);
+    for (const sessionId of [jobId, DISCOVERY]) {
+      const read = participantImplementations.entriesFor(A.claim, {sessionId});
+      if (isCurrent) assert.deepEqual(shown(await read), [current(A)]); else await assert.rejects(read, notCurrent);
+    }
+    registerVerifiedListing(pin);
+    assert.equal(await listings.isRegistered(A.claim), isCurrent);
+  }
 
   const terms = db.prepare('SELECT terms FROM operations WHERE id = ?').get(id);
   db.prepare('UPDATE operations SET terms = ? WHERE id = ?').run(`{"${SECRET}`, id);

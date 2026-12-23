@@ -34,10 +34,12 @@ export function createChainReader({ admission, rpcUrl, fetchImpl, timeoutMs = 10
   async function post(message, data) {
     if (await admission.admit() !== true) throw Error('testnet_admission_refused');
     const body = JSON.stringify({ method: 'nodeCall', params: [{ message, data, muid: 'chain-' + randomUUID() }] });
-    const controller = new AbortController(), deadline = Promise.withResolvers();
-    const timer = setTimeout(() => { controller.abort(); deadline.reject(Error('chain_rpc_timeout')); }, timeoutMs);
+    const controller = new AbortController();
+    let endWait;
+    const deadline = new Promise((_, reject) => { endWait = reject; });
+    const timer = setTimeout(() => { controller.abort(); endWait(Error('chain_rpc_timeout')); }, timeoutMs);
     const request = { method: 'POST', body, signal: controller.signal, redirect: 'error', cache: 'no-store', headers: { 'content-type': 'application/json' } };
-    try { return await Promise.race([deadline.promise, readReply(fetchImpl, rpcUrl, request, maxBytes)]); }
+    try { return await Promise.race([deadline, readReply(fetchImpl, rpcUrl, request, maxBytes)]); }
     finally { clearTimeout(timer); }
   }
   return Object.freeze({

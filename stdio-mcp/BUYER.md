@@ -241,6 +241,15 @@ This applies once funded purchases open. After a start, the server reads back ev
 - `run-incomplete`: reading back has not finished, for example because a lock was left behind. See Locks.
 - A purchase that has started and is not paid yet keeps both amounts charged. Cancelling it before the payment was prepared for signing does not free the payment's amount.
 
+## The record of what the wallet sent
+
+The package holds these parts, but no tool uses them yet.
+
+- The client's own journal is one file with everything this wallet signed and sent. `<keystore>.purchases.json` names it in `walletJournalId`, and the name is saved before the file is used. Keep both files.
+- `purchase_wallet_journal_missing_reconciliation_required` means that the two do not belong together, or that the name could not be saved. Nothing is repaired, replaced or sent. If there is no `walletJournalId`, a stop interrupted the creation: with both servers stopped, move the client's journal aside, keep it, and start again. If there is one, put the right file back.
+- A purchase needs a node address with HTTPS and nothing after the host (`purchase_https_required`, `rpc_endpoint_mismatch`), and a daily limit that you set (`purchase_limit_invalid`). There is no default limit.
+- A close first ends every open approval link, waits at most 10 seconds for what still runs, and closes the records last. `purchase_close_incomplete` names what did not close. It says nothing about the result of a payment.
+
 ## Saved purchases
 
 This version doesn't open the purchase store yet. The first three points say what holds once it does.

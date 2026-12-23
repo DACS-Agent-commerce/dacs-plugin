@@ -269,10 +269,12 @@ function boundModelResult(result) {
   return result;
 }
 
+const parseUrl = text => URL.canParse(text) ? new URL(text) : null;
+
 /** Returns a canonical HTTPS origin or throws a required or invalid origin error. */
 export function parseDirectoryOrigin(origin) {
   if (origin === undefined || origin === '') throw fail('directory_origin_required');
-  const url = typeof origin === 'string' ? URL.parse(origin) : null;
+  const url = typeof origin === 'string' ? parseUrl(origin) : null;
   if (url?.protocol !== 'https:' || url.origin !== origin) {
     throw fail('directory_origin_refused', 'directory_origin_invalid');
   }
@@ -317,7 +319,7 @@ export async function readCapped(response, maxBytes, timedOut = () => false) {
 
 function checkResponse(response, origin) {
   const { status, url } = response;
-  if (url && URL.parse(url)?.origin !== origin) throw fail('directory_origin_refused', 'directory_origin_mismatch');
+  if (url && parseUrl(url)?.origin !== origin) throw fail('directory_origin_refused', 'directory_origin_mismatch');
   if (status >= 300 && status < 400) throw fail('directory_response_invalid', 'directory_redirect_refused');
   if (!Number.isInteger(status) || status < 100 || status > 599) throw fail('directory_response_invalid');
   if (!response.ok) {
@@ -331,7 +333,7 @@ function checkResponse(response, origin) {
 
 /** Returns parsed JSON from a bounded GET or throws a coded Directory error. */
 export async function fetchDirectoryJson(url, { origin, fetchImpl, timeoutMs, maxBytes, onResponse }) {
-  const target = URL.parse(url);
+  const target = parseUrl(url);
   if (!target || target.origin !== origin) throw fail('directory_origin_refused', 'directory_origin_mismatch');
   const controller = new AbortController();
   let timedOut = false;
