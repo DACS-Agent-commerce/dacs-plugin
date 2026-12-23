@@ -423,7 +423,7 @@ for (const read of ['nativePaymentLaneRead', 'view', 'nativePaymentLane']) {
 
 test('both page polls check the link after waiting for the same recheck', async t => {
   const entered = Promise.withResolvers(), joined = Promise.withResolvers(), release = Promise.withResolvers();
-  const { h, ops, accountId, save, unlink, calls } = await readerApp(t, { env: autoEnv, session: {
+  const { h, user, ops, accountId, save, unlink, calls } = await readerApp(t, { env: autoEnv, session: {
     async protocolRecheck(_, { operationId }) {
       const operation = ops.get(accountId, operationId);
       entered.resolve();
@@ -431,7 +431,8 @@ test('both page polls check the link after waiting for the same recheck', async 
       return { operation };
     },
   } });
-  const { portal } = save();
+  // A saved commitment makes the recheck a recovery, which reaches the client without a new Listing check.
+  const { portal } = save({}, { state: committedState(h, user) });
   const first = portal('protocol/recheck');
   await Promise.race([entered.promise, first.then(() => assert.fail('expected a recheck'))]);
   // The automatic poll authenticates and joins the existing task in the same turn.

@@ -729,7 +729,7 @@ Files: 888 (verbatim 444, edited 247, changed here 51, added 146).
 | `http-mcp/test/start-intent-switch.test.mjs` | `bfd12a5d743a1b6441f5f9bfd05b894a951e9ca6` | verbatim |
 | `http-mcp/test/start-intent-wallet.test.mjs` | `d3f0b6c95036be12c1303de8eb03a209dfd12de5` | verbatim |
 | `http-mcp/test/store-transaction.test.mjs` | `a31edd1030546efbe018588780f1ef6ec06e5fcc` | verbatim |
-| `http-mcp/test/switch-on-sessions.test.mjs` | `5ec6de9d92216a6df12770a49ef7ac5c40dced1e` | added: buyer session tests, including purchase links that end during reads |
+| `http-mcp/test/switch-on-sessions.test.mjs` | `a069c647c13582b9b1a7d8834a9d50a6e0709861` | added: buyer session tests, including purchase links that end during reads |
 | `http-mcp/test/switch-registry-mutants.test.mjs` | `e274cb82de1c2493586bdebd13f23bdf20b5e8fa` | verbatim |
 | `http-mcp/test/switch-registry.test.mjs` | `8d90091a2fd18f6927a6759a81f65f0f32a62a6e` | verbatim |
 | `http-mcp/test/tester-dashboard.test.mjs` | `e925abe14db23674ccf48680f79a4d89b9312814` | verbatim |

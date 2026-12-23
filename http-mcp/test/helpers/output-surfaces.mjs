@@ -340,7 +340,7 @@ function scan(found) {
         const key = method + ' ' + (file.fileName.endsWith('wallet-extension-probe.mjs') ? probe : '') + path;
         found.add(key);
         const handler = node.arguments.at(-1);
-        if (ts.isCallExpression(handler) && handler.expression.getText() === 'api') handlers.push([key, handler.arguments[0]]);
+        if (ts.isCallExpression(handler) && ['api', 'readApi'].includes(handler.expression.getText())) handlers.push([key, handler.arguments[0]]);
       }
     });
   }
@@ -368,7 +368,11 @@ function branches(path) {
   answers = combine(answers, [[], ['sellerName'], ['sellerName', 'sellerIdentity']]);
   if (['approve', 'handoff'].includes(action)) answers = combine(answers, [['payload'], ['payload', 'refusal'], ['payload', 'relayAccess'], ['payload', 'relayAccess', 'refusal']]);
   else answers = combine(answers, [[...keys].filter(key => !words(purchaseKeys + ' ' + optional).includes(key))]);
-  return { branches: answers.map(keys => branch(keys)), unreachable: answers.filter(keys => cannotAnswer(action, keys)).map(keys => branch(keys)) };
+  const labels = answers.map(keys => branch(keys));
+  // The view route has two returns with the same keys: the first without seller identities, the second with them.
+  if (action === 'view') return { branches: [...labels, ...labels.map(label => label + '-1')],
+    unreachable: [...labels.filter((_, i) => answers[i].includes('sellerName')), ...labels.filter((_, i) => !answers[i].includes('sellerName')).map(label => label + '-1')] };
+  return { branches: labels, unreachable: answers.filter(keys => cannotAnswer(action, keys)).map(keys => branch(keys)) };
 }
 for (const row of SURFACES) if (json[row.route?.path]) Object.assign(row, branches(row.route.path));
 
@@ -390,6 +394,9 @@ function reach(world, id, { keys, status }, label = standalone.some(action => id
   assert.ok(SURFACES.find(item => item.id === id).branches.includes(label), 'branch:' + id + '#' + label);
   world.reached.add(id + '#' + label);
 }
+
+/** Names the return of the view route that answered: only the second one names the seller. */
+const viewLabel = (row, { keys, status }) => row.route.path === purchase + 'view' && keys.includes('sellerName') ? branch(keys, status) + '-1' : undefined;
 
 /** Collect registered routes and tools and independently check plugin response sites. */
 export function discoverSurfaces(app) {
@@ -509,7 +516,7 @@ async function drive(world, services, wallet, harness) {
     const body = await row.drive(world);
     if (body.start) world.intent = body.start.intent.id;
     classify(discovered, row.id, body, 'answer');
-    reach(world, row.id, world.fixture.answer);
+    reach(world, row.id, world.fixture.answer, viewLabel(row, world.fixture.answer));
   }
   if (config.intentApproval === 'off' && config.portalAutoAdvance === 'off') {
     const scope = 'dacs.account.read', provider = new TestOAuthProvider({ scope });
@@ -560,7 +567,7 @@ async function driveShapes(world) {
             const body = await row.drive(world);
             if (body.start) world.intent = body.start.intent.id;
             classify(discovered, row.id, body, 'answer');
-            reach(world, row.id, fixture.answer);
+            reach(world, row.id, fixture.answer, viewLabel(row, fixture.answer));
           }
         }
       }
