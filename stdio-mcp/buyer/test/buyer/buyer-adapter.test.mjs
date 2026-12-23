@@ -524,3 +524,58 @@ test('once a request may have left, buy answers a view and never a refusal', asy
   }
   assert.deepEqual([rows.stopped.class, rows.stopped.retry, rows.failed.class], ['unknown', 'resume', 'unknown']);
 });
+
+test('the status of a held purchase says that it is held and changes nothing', async t => {
+  const HELD_TEXT = 'This purchase is held, because the records about it on this computer do not match. '
+    + 'Nothing more is signed or sent for it, and its reserved amount stays reserved. It cannot be resolved by hand yet.';
+  const heldOutcome = { class: 'held', code: 'purchase_held_unmatched', retry: 'resume', transportInvoked: null };
+  const { run } = await open(t), { idA, idB, idC, requestA, requestC } = await run('setupHeld');
+  const got = await run('heldStatus', { idA, idB, idC, requestA, requestC });
+
+  // Before reconciliation runs in the new process: saved views without naming the hold, zero side effects.
+  const withoutError = ({ isError, ...view }) => { assert.equal(isError, false); return view; };
+  const preA = withoutError(got.preA), preB = withoutError(got.preB), preC = withoutError(got.preC);
+  assert.equal(preA.outcome.code, 'purchase_in_progress');
+  assert.equal(preB.outcome.code, 'purchase_in_progress');
+  assert.equal(preC.outcome.code, 'cancelled_unpaid');
+  assert.match(preC.message, /Nothing was paid/);
+
+  // After one full run: adapter status, tool status and registered MCP status all name the hold for A and ended C, leave B unchanged.
+  const keptFields = ({ status, stage, labels, approvals }) => ({ status, stage, labels, approvals });
+  const checkHeld = (view, expectedId, unheld) => {
+    assert.equal(view.purchaseId, expectedId);
+    assert.deepEqual(view.outcome, heldOutcome);
+    assert.equal(view.next, 'resume');
+    assert.equal(view.message, HELD_TEXT);
+    assert.doesNotMatch(view.message, /nothing was (signed or )?paid/i);
+    assert.deepEqual(keptFields(view), keptFields(unheld));
+  };
+  assert.equal(got.toolA.isError, false);
+  for (const view of [got.directA, got.toolA.result, withoutError(got.regA)]) checkHeld(view, idA, preA);
+  for (const view of [got.directB, withoutError(got.regB)]) assert.deepEqual(view, preB);
+  for (const view of [got.directC, withoutError(got.regC)]) checkHeld(view, idC, preC);
+
+  // Status did not start "serving", so a second full run directly after it is still accepted.
+  assert.equal(got.secondRunCode, null);
+
+  // Neither pre-run nor post-run status took locks, ran reconciliation, read the node or changed any file.
+  assert.deepEqual(got.preMeta, { heldCalls: [idA, idB, idC], lockCalls: 0, runCalls: 0, requireCalls: 0, nodeReads: 0, filesSame: true, countsSame: true });
+  assert.deepEqual(got.postMeta, { heldCalls: [idA, idA, idA, idB, idB, idC, idC], lockCalls: 0, runCalls: 0, requireCalls: 0, nodeReads: 0, filesSame: true, countsSame: true });
+
+  // Activated, unstopped default buy of A (and ended C) replays saved state with the held answer and zero new work.
+  assert.equal(got.repeatA.code, null);
+  checkHeld(got.repeatA.value, idA, preA);
+  assert.deepEqual(got.repeatA.touched, { byKey: 1 });
+  assert.equal(got.repeatC.code, null);
+  checkHeld(got.repeatC.value, idC, preC);
+  assert.deepEqual(got.repeatC.touched, { byKey: 1 });
+  assert.deepEqual(got.repeatMeta, { operationsDelta: 0, effects: 0, cards: 0 });
+
+  // Other held steps leave the durable views alone.
+  for (const [step, same] of Object.entries(got.otherSteps)) assert.deepEqual(same, { aSame: true, cSame: true }, step);
+
+  // Missing or non-function heldStep refuses construction; unbound port throws purchase_store_unavailable.
+  assert.deepEqual(got.mapperRefusals, Array(5).fill(HELD));
+  assert.deepEqual(got.adapterRefusals, Array(3).fill(HELD));
+  assert.equal(got.unboundCode, 'purchase_store_unavailable');
+});
