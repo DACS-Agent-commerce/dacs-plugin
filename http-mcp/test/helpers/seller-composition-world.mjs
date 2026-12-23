@@ -296,7 +296,7 @@ export async function sellerComposition(t, { automaticRecheck = false } = {}) {
     world.reserved = [];
     facade.verifyDeal = createPassiveReaders({ ops: tracedOps, accounts, now, open: sessions.open, settled: sessions.settled, tokens: new WeakMap(), off: {}, held: new Map(),
       buildReader: () => ({ verifyDeal: forbid('passive verifyDeal') }), pathHeld: () => false, admitEffect: (effect) => { world.reserved.push(effect); },
-      dispatchRecheck: gate.dispatchBuyerRecheck }).verifyDeal;
+      dispatchRecheck: gate.dispatchBuyerRecheck }).readers.verifyDeal;
   }
   Object.assign(world, { facade, slotInputs, begin: dispatch(gate.dispatchBuyerBegin) });
 
