@@ -366,6 +366,85 @@ async function readerApp(t, { env, ...overrides } = {}) {
   return { h, node, origins, clock, accountId, wallet, user, purchases, ops, save, unlink, ...recorder };
 }
 
+const absentPurchase = { status: 404, body: { error: 'not_found', message: 'operation not found' } };
+
+for (const read of ['nativePaymentLaneRead', 'view', 'nativePaymentLane']) {
+  for (const change of ['unlink', 'application clock', 'wall clock', 'still linked']) {
+    test(`${read} at the end of its last wait: ${change}`, async t => {
+      const entered = Promise.withResolvers(), release = Promise.withResolvers();
+      const retained = { record: 'private-lane-result' }, identity = { label: 'private-seller-identity' };
+      const wait = async () => { entered.resolve(); await release.promise; };
+      const { h, purchases, calls, save, unlink, clock } = await readerApp(t, {
+        env: { DACS_SELLER_IDENTITIES: 'on' },
+        // A service may retain evidence. The page must refuse before asking for it.
+        passive: { portalEvidence: () => ({ next: 'private-evidence' }) },
+        session: { [read]: async () => { await wait(); return retained; } },
+      });
+      t.mock.method(h.app.services.sellerIdentities, 'read', async () => { await wait(); return identity; });
+      const { operation, operationId, token, lane, portal } = save();
+      const deadline = Date.parse(operation.handoffExpiresAt);
+      const logStart = h.logs.length;
+      const before = databaseRows(h.app.db);
+      const work = read === 'view' ? portal('view') : purchases[read](lane);
+      await Promise.race([entered.promise, work.then(() => assert.fail('the last read was never reached'))]);
+      if (read !== 'nativePaymentLane') assert.equal(databaseRows(h.app.db), before);
+      if (change === 'unlink') unlink();
+      if (change === 'application clock') clock.value = deadline;
+      if (change === 'wall clock') t.mock.method(Date, 'now', () => deadline);
+      if (read === 'view' && change === 'still linked') {
+        h.app.db.prepare("UPDATE operations SET status = 'approved' WHERE id = ?").run(operationId);
+      }
+      const rows = databaseRows(h.app.db);
+      release.resolve();
+      if (change === 'still linked') {
+        if (read === 'view') {
+          const { status, body } = await work;
+          assert.equal(status, 200);
+          assert.deepEqual([body.id, body.status, body.termsHash, body.sellerIdentity], [operationId, 'approved', operation.termsHash, identity]);
+          assert.equal(body.evidence.next, 'private-evidence');
+        } else assert.equal(await work, retained);
+      } else {
+        if (read === 'view') {
+          assert.deepEqual(await work, absentPurchase);
+          assert.deepEqual(calls, []);
+        } else await assert.rejects(work, notFound);
+        const logs = h.logs.slice(logStart).join('\n');
+        for (const secret of [token, operation.termsHash, identity.label, retained.record, 'private-evidence', operation.terms.buyer.wallet, operationId]) {
+          assert.equal(logs.includes(secret), false);
+        }
+      }
+      assert.equal(databaseRows(h.app.db), rows);
+    });
+  }
+}
+
+test('both page polls check the link after waiting for the same recheck', async t => {
+  const entered = Promise.withResolvers(), joined = Promise.withResolvers(), release = Promise.withResolvers();
+  const { h, ops, accountId, save, unlink, calls } = await readerApp(t, { env: autoEnv, session: {
+    async protocolRecheck(_, { operationId }) {
+      const operation = ops.get(accountId, operationId);
+      entered.resolve();
+      await release.promise;
+      return { operation };
+    },
+  } });
+  const { portal } = save();
+  const first = portal('protocol/recheck');
+  await Promise.race([entered.promise, first.then(() => assert.fail('expected a recheck'))]);
+  // The automatic poll authenticates and joins the existing task in the same turn.
+  const read = ops.getByHandoff;
+  t.mock.method(ops, 'getByHandoff', (...args) => { joined.resolve(); return read(...args); });
+  const second = portal('auto/recheck');
+  await Promise.race([joined.promise, second.then(() => assert.fail('expected the second poll'))]);
+  unlink();
+  const rows = databaseRows(h.app.db);
+  release.resolve();
+  const answers = await Promise.all([first, second]);
+  assert.deepEqual(answers, [absentPurchase, absentPurchase]);
+  assert.deepEqual(calls.map(c => c.name), ['protocolRecheck']);
+  assert.equal(databaseRows(h.app.db), rows);
+});
+
 test('portalOperation returns the stored purchase synchronously, with its retained seller suspension, and binds no session', async t => {
   const { h, node, clock, accountId, wallet, purchases, ops, save, factories } = await readerApp(t);
   const { operationId, token } = save({ at: clock.value - DAY_MS });

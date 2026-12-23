@@ -307,7 +307,8 @@ async function assembleApp(options, cleanup) {
       });
     }
     res.on('finish', () => {
-      logger.info('http', { method: req.method, path: req.path, status: res.statusCode, ms: elapsed() });
+      const path = res.statusCode === 404 && req.path.startsWith('/portal/api/purchase/') ? '/portal/api/purchase/:id' : req.path;
+      logger.info('http', { method: req.method, path, status: res.statusCode, ms: elapsed() });
       if (request !== null) logger.debug('oauth_auth_request', { request, phase: 'finished', status: res.statusCode, ms: elapsed() });
     });
     next();
