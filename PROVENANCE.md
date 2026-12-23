@@ -52,7 +52,7 @@ Two small pieces are adapted from other sources.
   - docs and configuration: `http-mcp/README.md` (its "Provenance" section), `http-mcp/docs/CHATGPT-DEVELOPER-MODE.md`, `DEPLOYMENT-CHECKLIST.md`, `OFFLINE-TESTER.md`, `OVERNIGHT-CORE.md`, `OVERNIGHT-UI.md` and `TESTER-DASHBOARD.md` (all under `http-mcp/docs/`), and `http-mcp/.env.example` (the directory origin setting).
 - The `validateListingArtifact` wiring is adapted from an earlier demo, which was our own code.
 
-Files: 933 (verbatim 392, edited 247, changed here 103, added 191).
+Files: 935 (verbatim 392, edited 247, changed here 103, added 193).
 
 | Path | Blob | Disposition |
 | --- | --- | --- |
@@ -240,7 +240,7 @@ Files: 933 (verbatim 392, edited 247, changed here 103, added 191).
 | `http-mcp/src/portal/purchase-auto-advance.mjs` | `30549b5bef0d6092fd7276abfd653b999c8b9c3f` | edited: comments and test names: internal review and process references removed; no behaviour change |
 | `http-mcp/src/portal/purchase-poll.mjs` | `b7802bdd40bd1b23b6f66ad98868fbde77fdeef8` | verbatim |
 | `http-mcp/src/portal/purchase-receipt.mjs` | `b5ca613b54b63a151d678e533a65a5a54811aae7` | changed here: check stored anchor receipts with the SDK before exporting metadata |
-| `http-mcp/src/portal/routes.mjs` | `8c293cb335774e7a7390e77efd7bd30f7bb91279` | edited: comments and test names: internal review and process references removed; no behaviour change; then changed here. In this version, the portal reports the purchase link deadline.; then changed here: clarify the purchase hold response The page checks the purchase link again after identity and poll waits; then changed here: with the report view on, the delivered report is sent whole; then changed here: the purchase view shows the CREATE delivery's fee limit; then changed here: add the decline route, end a purchase page that ran out and pass on the payment limit and status; then changed here: a buyer can withdraw a purchase approval |
+| `http-mcp/src/portal/routes.mjs` | `a66b50c69a3e17a0d9166afd62d1c842aadd15e8` | edited: comments and test names: internal review and process references removed; no behaviour change; then changed here. In this version, the portal reports the purchase link deadline.; then changed here: clarify the purchase hold response The page checks the purchase link again after identity and poll waits; then changed here: with the report view on, the delivered report is sent whole; then changed here: the purchase view shows the CREATE delivery's fee limit; then changed here: add the decline route, end a purchase page that ran out and pass on the payment limit and status; then changed here: a buyer can withdraw a purchase approval; then changed here: the purchase view and its ledger show the client's status read |
 | `http-mcp/src/portal/saved-state-view.mjs` | `ec7c30907a64e6dfae97f209c8e69a6e2fc5baa5` | added: the bounded projection of saved purchase state for portal answers; a delivered report is kept whole up to the report limit |
 | `http-mcp/src/portal/signed-stage-proof.mjs` | `9392ff033d283ee75071f05613ced1d678908b71` | added: checks retained CREATE signatures using complete answers for both signature forms |
 | `http-mcp/src/portal/start-intent.mjs` | `91fb1551a12b6cfd692814279ec371c1ada82a59` | changed here after a verbatim import: edits up to this blob, the last that a Start uses the id reserved for its purchase; then changed here: a Start ends a purchase that ran out |
@@ -564,6 +564,7 @@ Files: 933 (verbatim 392, edited 247, changed here 103, added 191).
 | `http-mcp/test/helpers/publication-base-surface.mjs` | `b6e9d85e3cc610fb14eaadeadc2152dfc9afb00f` | verbatim |
 | `http-mcp/test/helpers/purchased-report-dom.mjs` | `4d3ed905bcb93e2c82e33a669c1008de7aa99c73` | verbatim |
 | `http-mcp/test/helpers/retained-answer-fixture.mjs` | `ac95f05b892947a1e4f7f514eefdc800f9a70d3f` | verbatim |
+| `http-mcp/test/helpers/saved-purchase.mjs` | `84b14ecbf54d230ffe64b60d8f235cafaa546650` | added: saves a purchase in a given status and with given deadlines for page and status tests |
 | `http-mcp/test/helpers/seller-composition-world.mjs` | `31f549ff1fb399e054a898b622a844f50e9c81cb` | added: exercise seller actions on local purchase records; then changed here: supply CREATE fees and expose the request key and approval link for replay checks; then changed here: use the session's own policy, the client's approval reader and the withdrawal guard; then changed here: use the composition's own resolver of the seller address |
 | `http-mcp/test/helpers/seller-durable-state-lock-holder.mjs` | `f1343e1d62330b0b1647859b5648e71d2ab46756` | verbatim |
 | `http-mcp/test/helpers/seller-sr2-agreement-harness.mjs` | `7beb23f213ee9f7d7386cba44c8911f91770d63d` | verbatim |
@@ -571,7 +572,7 @@ Files: 933 (verbatim 392, edited 247, changed here 103, added 191).
 | `http-mcp/test/helpers/seller-state-no-procfs.mjs` | `f1fcb6b70c6b28fdce13d2b89b1a58b785e17570` | verbatim |
 | `http-mcp/test/helpers/settlement-crash-child.mjs` | `3bbbd00e046c2010c87202ac425075136b140c26` | verbatim |
 | `http-mcp/test/helpers/settlement-crash-world.mjs` | `e5600f8cab64c2a2ac3369029a880817fba0076d` | verbatim |
-| `http-mcp/test/helpers/showcase-ledger-mutants.mjs` | `bc2a01ba643ff537b13adba50bae9ba0cad55a0c` | edited: comments and test names: internal review and process references removed; no behaviour change |
+| `http-mcp/test/helpers/showcase-ledger-mutants.mjs` | `095376f1a5d30e72b48806cacd81f51d69c9f58b` | edited: comments and test names: internal review and process references removed; no behaviour change; then changed here: the portal ledger control names the current source line |
 | `http-mcp/test/helpers/showcase-safety-child.mjs` | `46fe2703f179af3a3c5120b545f4980cb5cde88c` | verbatim |
 | `http-mcp/test/helpers/showcase-safety-fixture.mjs` | `48f356b2bd9b5c95474c400717cebd86344d1203` | verbatim |
 | `http-mcp/test/helpers/showcase-safety-mutants.mjs` | `8062a315dfe8b84cbd1fa2b0bf66c4c387f610c9` | verbatim |
@@ -649,12 +650,13 @@ Files: 933 (verbatim 392, edited 247, changed here 103, added 191).
 | `http-mcp/test/overnight-package.test.mjs` | `8bd0a3c4aff7936e145d8d55172a24c0d879f114` | changed here after a verbatim import: the Node-floor check no longer reads `deploy/Dockerfile`, which is not carried; then changed here: the clean-install case reads the client version from `package.json` and refuses any other version; then changed here: the other versions are derived from the pinned one; then changed here: expects SDK 0.1.0-alpha.2 |
 | `http-mcp/test/overnight-ui.test.mjs` | `ee29f12c9ed915c4a6822ce67af93a507cbe9660` | edited: public wording: internal process and layout references reworded |
 | `http-mcp/test/package-paths.test.mjs` | `7072517013e0e5643653f37c49625551f018fa9a` | edited: sample list shortened with the exclusion pattern |
-| `http-mcp/test/portal-auto-advance-hooks.test.mjs` | `b2592697551a0be4ff60e7d71c32e4cff34ae34f` | edited: comments and test names: internal review and process references removed; no behaviour change; then changed here: test expectations for the switched modules |
+| `http-mcp/test/portal-auto-advance-hooks.test.mjs` | `c147efd5becae6d3af7f67e60e065dc4edb06e33` | edited: comments and test names: internal review and process references removed; no behaviour change; then changed here: test expectations for the switched modules; then changed here: the purchase stand-in answers a status read |
 | `http-mcp/test/portal-auto-advance.test.mjs` | `a3fd970d666ca6f960c270908d21af2d37c40563` | edited: comments and test names: internal review and process references removed; no behaviour change; then changed here: isolation of record imports and payment context. The tests use matching payments and approval text and cover changes to the requested payment. |
-| `http-mcp/test/portal-auto-assets.test.mjs` | `be7b12ce7f3d76c44e5bf6bf5481c71963c8db95` | edited: comments and test names: internal review and process references removed; no behaviour change |
+| `http-mcp/test/portal-auto-assets.test.mjs` | `17ffd53f85f8c1014494db9c15ef076b73305b07` | edited: comments and test names: internal review and process references removed; no behaviour change; then changed here: the purchase stand-in answers a status read |
 | `http-mcp/test/portal-auto-create-reload.test.mjs` | `717d660fa15e289ac7344463557b3a3d6f9db867` | verbatim |
 | `http-mcp/test/portal-delivery-evidence-label.test.mjs` | `0488bb34bfcfabc5b0a66e588901a6676745271f` | edited: comments and test names: internal review and process references removed; no behaviour change. The render test supplies the statuses that remove a saved approval. |
 | `http-mcp/test/portal-embedded-wallet-profile.test.mjs` | `cfcaa3c957e0aab5312479d62b9639f3fb440371` | added: wallet profile tests with the page's approval store |
+| `http-mcp/test/portal-saved-purchase.test.mjs` | `4ccd9beb9e4f0280478939a033ddcbe3be88ab58` | added: tests of the page, ledger and status tools of a purchase that is already saved |
 | `http-mcp/test/portal-seller-session-delegation.test.mjs` | `659d927183ade5d10288309b35a36bde8bd6308d` | changed here after a verbatim import: TP-1 debit and approval checks |
 | `http-mcp/test/portal-source-binding.test.mjs` | `2f4c26c02659182573d30fe6b0b494b55a8052c7` | verbatim |
 | `http-mcp/test/portal-states.test.mjs` | `063101821d3ef4c92c734c7288a57adddeb2c393` | changed here after a verbatim import: refusal texts, the payment limit and status, and ending a purchase on the page |
@@ -731,7 +733,7 @@ Files: 933 (verbatim 392, edited 247, changed here 103, added 191).
 | `http-mcp/test/start-intent-wallet.test.mjs` | `159042ec7bbada0623e76b5794f79f43f7455a70` | changed here after a verbatim import: binding of portal approvals and CREATE checks |
 | `http-mcp/test/store-transaction.test.mjs` | `7a4a97a9749bd441f0e21ffaa4826696962d5967` | changed here after a verbatim import: transactional purchase store in the application database |
 | `http-mcp/test/switch-on-seller-session.test.mjs` | `4ee486dacd8840f8b2e2d669c0fbfa96004495da` | added: tests of each buyer session's own seller transport, its resolver and how both end with the session |
-| `http-mcp/test/switch-on-sessions.test.mjs` | `763d1baec6d62e45c6ac550c464b42d09a9449e1` | added: buyer session tests, including purchase links that end during reads; then changed here: its CREATE carries a fee limit; then changed here: count the read of the session's admission |
+| `http-mcp/test/switch-on-sessions.test.mjs` | `e35154c224cdaae90c3d639fa173c07cc61e1d33` | added: buyer session tests, including purchase links that end during reads; then changed here: its CREATE carries a fee limit; then changed here: count the read of the session's admission; then changed here: tests of page calls that share an opening session, wrong links on the delivery routes and the view's status read |
 | `http-mcp/test/switch-registry-mutants.test.mjs` | `e274cb82de1c2493586bdebd13f23bdf20b5e8fa` | verbatim |
 | `http-mcp/test/switch-registry.test.mjs` | `a8c5c206ced5a7e1cfda7bcd79738381d6f35e2d` | changed here after a verbatim import: TP-1 debit and approval checks |
 | `http-mcp/test/tester-dashboard.test.mjs` | `e925abe14db23674ccf48680f79a4d89b9312814` | verbatim |
@@ -739,7 +741,7 @@ Files: 933 (verbatim 392, edited 247, changed here 103, added 191).
 | `http-mcp/test/ui-status.test.mjs` | `6d50785684261ceb915f5f29332049ed3bd06d3a` | edited: comments and test names: internal review and process references removed; then changed here: the list of fields known to reach the model raw is removed and the test expects none; then changed here: TP-1 instructions and CREATE evidence |
 | `http-mcp/test/unit.test.mjs` | `cc2305f59d73dbf4a6e9a34186ca1fa5718affea` | edited: client address replaced by a documentation address; then changed here: single test root and carry-over results |
 | `http-mcp/test/unsent-agreement-decline.test.mjs` | `6451203ea3c6c91f4743f3238dca0d687930e014` | added: No and a page that ran out before the fetch |
-| `http-mcp/test/unsent-agreement-held.test.mjs` | `83e1b6ddb4f673b798a5dc18d5809674cbaceedc` | added: the closed hold and status reads |
+| `http-mcp/test/unsent-agreement-held.test.mjs` | `41c5e64aac30324456c60773185aff5e6f093404` | added: the closed hold and status reads; then changed here: the page of a purchase that ran out reads expired |
 | `http-mcp/test/unsent-agreement-release.test.mjs` | `7d692391a4c8ce665089d078cac1a659b986ceea` | added: the wallet release behind cancel and prepare |
 | `http-mcp/test/unsupported-node-fee.test.mjs` | `f5559258e76df9cc5852e9d13825dcd552c1a19e` | verbatim |
 | `http-mcp/test/untrusted-output-inventory.test.mjs` | `14f0795ad9d92a9e01d07faec83a7d2cbcb092e3` | added: the inventory of surfaces that carry outside text, and tests of their size bounds |
