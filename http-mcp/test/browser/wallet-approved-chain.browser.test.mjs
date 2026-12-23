@@ -26,6 +26,8 @@ const difference = (path, value) => ({ name: `${path} ${value === DROPPED ? 'mis
 const UNUSABLE = [
   difference('chainId', '7'), difference('chainId', -1),
   difference('chainIdentity', null), difference('chainIdentity', 7), difference('chainIdentity', OTHER_IDENTITY),
+  // The runtime hands over an object, so the member can be there without a value.
+  difference('chainIdentity', undefined),
   difference('forks', DROPPED), difference('forks', 'none'),
   difference('forks.osDenomination', DROPPED), difference('forks.osDenomination.activated', DROPPED), difference('forks.osDenomination.activated', 1),
   difference('forks.signatureDomain', DROPPED), difference('forks.signatureDomain.activated', DROPPED), difference('forks.signatureDomain.activated', 0),
