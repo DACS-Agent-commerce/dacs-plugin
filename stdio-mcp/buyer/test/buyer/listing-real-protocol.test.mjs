@@ -36,6 +36,24 @@ const allowed = {
       'SpendLedger', 'class SpendLedger extends real { constructor(...args) { spies.SpendLedger?.(...args); super(...args); } }',
       'const * = (...args) => spies.* ? spies.*(real, ...args) : real(...args);', 'createGuards', 'createPurchaseJournal',
       'createReservationLane', 'module', 'requireFundedPurchaseGate', 'wallet-seam.mjs', 'wallet.mjs'], preloads: []},
+  // It wraps six factories of the client for the purchase store and replaces three network readers inside the client.
+  'test/helpers/purchase-doubles.mjs': {replaces: "the seller connector and two chain readbacks inside the client, and the client's factories as the store calls them",
+    names: ['\n', '*?double=*', '*?double=factories', '/*', '/dacs-client/src/dacs/*', '/src/purchase-store.mjs', '?double=',
+      '@kynesyslabs/dacs-client', 'agreementAnchor', 'buyer-chain-readback.mjs', 'commitmentReadback', 'createBuyerChainReadback',
+      'createCoordinateStore', 'createLocalPurchaseAccount', 'createProtocolPurchases', 'createPurchaseChallenges',
+      'createPurchaseOperations', 'createPurchaseService', 'createSellerHttpsConnector', 'createSellerSr2AgreementAnchor',
+      'export const * = options => built(\'*\', client.*(options), options);', 'factories', 'module',
+      'native-agreement-payment-consumer.mjs', 'protocol-purchases.mjs', 'seller-https-connector.mjs',
+      'seller-sr2-agreement-consumer.mjs', 'sellerConnector'],
+    preloads: []},
+  // It runs alone in a process that install-archive.test.mjs starts.
+  'test/helpers/seller-held-entry.mjs': {replaces: "one function of the client's seller connector, and one text of its protocol code when the caller names a cut",
+    names: ['* holds the replaced text once', 'dacs/*'], preloads: []},
+  // A person runs it. No test run starts it.
+  'test/live/testnet-purchase.mjs': {replaces: 'nothing itself: it starts the plugin with the activation hook',
+    names: [], preloads: ['../helpers/activation-hook.mjs']},
+  'test/buyer/live-run-inputs.test.mjs': {replaces: 'nothing: it reads the options that the script above gives its child', names: [], preloads: []},
+  'test/installed/store-floor.test.mjs': {replaces: 'nothing: it lists the modules that are asked for', names: [], preloads: []},
   'test/installed/install-archive.test.mjs': {replaces: 'nothing itself: it starts a child with the client hold hook',
     names: [], preloads: ['../helpers/client-hold-hook.mjs']},
   // It wraps one export of seven modules that server.mjs imports and re-exports
@@ -51,13 +69,6 @@ const allowed = {
     preloads: []},
   'test/buyer/signer-world.mjs': {replaces: 'nothing itself: it starts a child with the activation hook and the key probe',
     names: [], preloads: ['../helpers/activation-hook.mjs', './key-call-probe.mjs']},
-  // It runs the installed client with a seller that never answers. The caller may cut one text out of the client's protocol code.
-  'test/helpers/seller-held-entry.mjs': {replaces: "the client's seller connector, so that a request is recorded and never sent",
-    names: ['* holds the replaced text once', 'dacs/*'], preloads: []},
-  'test/buyer/live-run-inputs.test.mjs': {replaces: 'nothing: it checks the text of the option that the hand-run script gives its child',
-    names: [], preloads: []},
-  'test/live/testnet-purchase.mjs': {replaces: 'nothing itself: a script run by hand that starts the buyer with the activation hook',
-    names: [], preloads: []},
   'test/buyer/listing-coverage.test.mjs': {replaces: 'node:test, to record the titles two files register',
     names: ['./*?titles', 'data:text/javascript,', 'node:test'], preloads: []},
   'test/buyer/fixtures/indexed-row.md': {replaces: 'nothing: a command for a person', names: [], preloads: ['tsx']},
@@ -103,7 +114,7 @@ function hookNames(text) {
 
 /** Lists what each --import option hands to a child: a package, or the file its constant names. */
 function preloadNames(text) {
-  return [...text.matchAll(/--import(?:="\$\{|', | )(\w+)/g)].map(([, name]) => {
+  return [...text.matchAll(/--import(?:="?\$\{|', | )(\w+)/g)].map(([, name]) => {
     const file = RegExp(`\\bconst ${name} = [^;']*'([^']*)'`).exec(text)?.[1] ?? name;
     return file || 'its own file';
   });

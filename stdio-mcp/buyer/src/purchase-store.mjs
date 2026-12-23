@@ -1,0 +1,227 @@
+// The wallet's SQLite purchase store and the client's purchase service built on it. One file per keystore,
+// `<realpath(keystore)>.purchases.sqlite` (0600), beside the purchase journal. The journal names the store's identity, so a lost or
+// exchanged file is refused and never becomes an empty history. The file also holds the handoff secret: it is created once with the
+// store, never changed, and never logged, printed or put in an error.
+import {closeSync, existsSync, openSync} from 'node:fs';
+import {randomBytes} from 'node:crypto';
+import {isAbsolute} from 'node:path';
+import {createCoordinateStore, createLocalPurchaseAccount, createProtocolPurchases, createPurchaseChallenges, createPurchaseOperations,
+  createPurchaseService, createSqlitePurchaseStore, PURCHASE_STATE_SCHEMA} from '@kynesyslabs/dacs-client';
+import {parseOs} from '../dist/amount.js';
+import {operationIsOver} from './approval-records.mjs';
+import {checkPurchaseRecord} from './journal.mjs';
+import {isPurchaseId} from './purchase-id.mjs';
+
+/** How long a purchase without an issued payment stays open, and the longest time a handoff value can open any purchase. */
+export const PURCHASE_HANDOFF_TTL_MS = 86_400_000, PURCHASE_ROW_TTL_MS = 2_592_000_000;
+export const APPROVAL_CHALLENGE_PURPOSE = 'approve-purchase', APPROVAL_CHALLENGE_TTL_MS = 300_000;
+/** The client's terminal statuses. Nothing here decides by this list: `operationIsOver` says when a purchase is finished. */
+export const PURCHASE_FINISHED_STATUSES = Object.freeze(['settled_verified', 'payment_failed', 'payment_mismatch', 'expired',
+  'terms_changed', 'cancelled', 'superseded', 'agreement_rejected']);
+/** Every member of the client's service whose use of a handoff value after 24 hours was reviewed. */
+export const PURCHASE_SERVICE_MEMBERS = Object.freeze(['prepare', 'status', 'issueApprovalChallenge', 'approve', 'prepareHandoff', 'nativePaymentLane',
+  'nativePaymentLaneRead', 'reportWalletResult', 'verifyDeal', 'verifyDealPassive', 'cancel', 'retireUnsentAgreementPlan', 'portalOperation', 'portalEvidence',
+  'agreementBeginRequest', 'agreementBeginAccept', 'agreementIdentity', 'agreementDelegation', 'agreementIdentityAccept', 'agreementContextAccept',
+  'agreementPlan', 'planRunning', 'agreementSubmit', 'completionRequest', 'completionCountersign', 'protocolRecheck', 'actionsAdmitted']);
+
+const MAX_PURCHASES = 10_000, MISSING = 'purchase_store_missing_reconciliation_required';
+const HOST_TABLES = `
+  CREATE TABLE stdio_store_identity (identity TEXT NOT NULL, handoff_secret TEXT NOT NULL);
+  CREATE TABLE stdio_handoff_ended (purchase_id TEXT PRIMARY KEY);
+  CREATE TABLE stdio_saved_purchases (purchase_id TEXT PRIMARY KEY, revision INTEGER NOT NULL, record TEXT NOT NULL);
+  CREATE TABLE stdio_purchase_charges (purchase_id TEXT PRIMARY KEY, charged_os TEXT NOT NULL);`;
+// The handles this module opened and has not closed, and the chain each built service reads its fee from.
+const openHandles = new WeakSet(), feeTies = new WeakMap();
+/** The client's own floor for purchases: ^22.22.2 or ^24.15.0. */
+function runtimeSupported() {
+  const [, major, minor, patch] = (/^v(\d+)\.(\d+)\.(\d+)$/.exec(process.version) ?? []).map(Number);
+  return (major === 22 && (minor > 22 || (minor === 22 && patch >= 2))) || (major === 24 && minor >= 15);
+}
+/** An error whose message and `code` are the same short code. */
+const refusal = (code, cause) => Object.assign(new Error(code, cause && {cause}), {code});
+/** Throws for the first option that failed its check. The value is not in the error. */
+function requireOptions(checks) {
+  const code = 'purchase_store_option_invalid', option = Object.keys(checks).find(name => !checks[name]);
+  if (option) throw Object.assign(new TypeError(code), {code, option});
+}
+const isText = value => typeof value === 'string' && value.length > 0;
+/** Runs client or SQLite work. The client's own refusal passes; any other failure means the store needs a person. */
+function readable(work) { try { return work(); } catch (cause) { throw String(cause?.code).startsWith('purchase_store_') ? cause : refusal(MISSING, cause); } }
+/** Creates the tables under a new identity, or checks that the file carries the one the journal `named`. */
+function settleIdentity(db, store, named) {
+  const {identity} = named ?? {identity: randomBytes(16).toString('hex')};
+  // The transaction runs the client's check of the open database, so a complete file goes through an empty one.
+  store.transaction(db, () => {
+    if (named) return;
+    db.exec(HOST_TABLES + PURCHASE_STATE_SCHEMA);
+    db.prepare('INSERT INTO stdio_store_identity VALUES (?, ?)').run(identity, randomBytes(32).toString('hex'));
+  });
+  const rows = db.prepare('SELECT identity FROM stdio_store_identity').all();
+  if (rows.length !== 1 || rows[0].identity !== identity) throw refusal(MISSING);
+  return identity;
+}
+function isCharge(value) { try { return parseOs(value) > 0n && String(parseOs(value)) === value; } catch { return false; } }
+
+/** The saved purchases and first-write charges of one open store. Every write holds the wallet lock. */
+function createSavedPurchases({db, store, journal}) {
+  const table = (name, column) => ({
+    row: db.prepare(`SELECT ${column} AS value FROM ${name} WHERE purchase_id = ?`), count: db.prepare(`SELECT COUNT(*) AS n FROM ${name}`)});
+  const records = table('stdio_saved_purchases', 'record'), charges = table('stdio_purchase_charges', 'charged_os');
+  const highest = db.prepare('SELECT COALESCE(MAX(revision), 0) AS n FROM stdio_saved_purchases');
+  const all = db.prepare('SELECT purchase_id AS purchaseId, record AS value FROM stdio_saved_purchases ORDER BY rowid');
+  const putRecord = db.prepare('INSERT INTO stdio_saved_purchases VALUES (?, ?, ?) ON CONFLICT DO UPDATE SET revision = excluded.revision, record = excluded.record');
+  const putCharge = db.prepare('INSERT INTO stdio_purchase_charges VALUES (?, ?) ON CONFLICT DO UPDATE SET charged_os = excluded.charged_os');
+  /** Refuses another form of ID and, when `options` are given, an owner that is not in its own lock callback. */
+  function admit(id, options) {
+    if (!isPurchaseId(id)) throw refusal('purchase_record_refused');
+    if (options !== undefined && !journal.isInOwnerCallback(options?.owner)) throw refusal('purchase_lane_owner_required');
+  }
+  function parse({value}) {
+    // The parser's error quotes the text it read, so it is not kept.
+    try { return checkPurchaseRecord(JSON.parse(value)); } catch { throw refusal('purchase_record_refused'); }
+  }
+  /** Writes one row of `target` in a transaction. `next` gets the stored row. */
+  const write = (target, id, next) => store.transaction(db, () => {
+    const stored = target.row.get(id);
+    if (!stored && target.count.get().n >= MAX_PURCHASES) throw refusal('purchase_store_full');
+    return next(stored);
+  });
+  return Object.freeze({
+    async savePurchase(id, record, options) {
+      admit(id, options);
+      const given = checkPurchaseRecord(record), revision = highest.get().n + 1, save = () => write(records, id, stored => {
+        const kept = stored ? parse(stored) : {};
+        if (highest.get().n >= revision) throw refusal('purchase_journal_conflict');
+        // The eight fields Pay compares come together, so a record without them keeps the stored ones.
+        putRecord.run(id, revision, JSON.stringify(Object.hasOwn(given, 'payment') ? given : {...kept, ...given}));
+        return revision;
+      });
+      return options ? save() : journal.withLock(save);
+    },
+    async getPurchase(id, options) {
+      admit(id, options);
+      const stored = records.row.get(id);
+      return stored ? parse(stored) : null;
+    },
+    async listPurchases() { return all.all().map(row => ({purchaseId: row.purchaseId, record: parse(row)})); },
+    async saveCharge(id, chargedOs, options) {
+      admit(id, options);
+      if (!isCharge(chargedOs)) throw refusal('purchase_record_refused');
+      const save = owner => {
+        const {useIntents} = journal.approvalView(owner), slots = useIntents[id] ?? journal.archivedApproval(owner, id)?.useIntents;
+        // The last save before the write is claimed stays. The charge of a write that may have been sent never changes.
+        if ((slots?.['1:anchor-create'] ?? {writeState: 'approved'}).writeState !== 'approved') throw refusal('purchase_journal_conflict');
+        write(charges, id, () => { putCharge.run(id, chargedOs); });
+      };
+      return options ? save(options.owner) : journal.withLock(save);
+    },
+    async getCharge(id, options) {
+      admit(id, options);
+      const stored = charges.row.get(id);
+      if (stored && !isCharge(stored.value)) throw refusal('purchase_record_refused');
+      return stored?.value ?? null;
+    },
+  });
+}
+
+/** Open the purchase store under the `owner` of a `journal.withLock` callback of the wallet's own handle, and create it once when neither the
+ * journal nor the directory has one. The caller ends it with `close()`. Refuses runtime_unsupported first, then purchase_store_option_invalid
+ * with the `option`. A file and a journal that do not belong together refuse until a person moves the file aside. */
+export async function openPurchaseStore({owner, journal, keystoreRealPath, clock} = {}) {
+  if (!runtimeSupported()) throw refusal('runtime_unsupported');
+  const methods = ['withLock', 'update', 'liveView', 'approvalView', 'archivedApproval', 'isLive', 'isInOwnerCallback'];
+  requireOptions({owner: owner !== null && typeof owner === 'object', journal: methods.every(name => typeof journal?.[name] === 'function'),
+    keystoreRealPath: isText(keystoreRealPath) && isAbsolute(keystoreRealPath), clock: typeof clock?.now === 'function'});
+  const {DatabaseSync} = await import('node:sqlite');
+  if (!journal.isInOwnerCallback(owner)) throw refusal('purchase_lane_owner_required');
+  const {revision, store: named} = journal.liveView(), path = `${keystoreRealPath}.purchases.sqlite`;
+  if (existsSync(path) !== !!named) throw refusal(MISSING);
+  if (!named) closeSync(openSync(path, 'wx', 0o600));
+  const db = new DatabaseSync(path);
+  try {
+    const store = readable(() => {
+      for (const pragma of ['busy_timeout = 5000', 'journal_mode = WAL', 'synchronous = FULL', 'foreign_keys = ON']) db.exec(`PRAGMA ${pragma}`);
+      return createSqlitePurchaseStore();
+    });
+    const identity = readable(() => settleIdentity(db, store, named));
+    if (!named) await journal.update(document => { document.store = {identity}; }, {expectedRevision: revision, owner});
+    const coordinates = createCoordinateStore({db, now: () => clock.now()}), savedPurchases = createSavedPurchases({db, store, journal});
+    openHandles.add(db);
+    return Object.freeze({db, store, coordinates, identity, path, savedPurchases, close() { if (openHandles.delete(db)) db.close(); }});
+  } catch (error) { db.close(); throw error; }
+}
+
+const GUARD_ISSUED = 'protocol_native_wallet_guard_issued', HANDOFF_EVENTS = ['payment_handoff', GUARD_ISSUED, 'handoff_not_issued', 'handoff_refused'];
+/** Whether the client's saved purchase and its whole history show a payment that may be out. A payload alone does not. */
+export function paymentIssued({status, state}, events) {
+  if (!events.some(({type}) => type === 'payment_handoff')) return false;
+  if (['broadcast_reported', 'payment_uncertain', 'settled_verified'].includes(status)) return true;
+  if (status !== 'payment_handoff') return false;
+  // Without a protocol there is no wallet guard to wait for.
+  return !state?.protocol || (state.protocol.nativePaymentLaneIssued === true
+    && events.findLast(({type}) => HANDOFF_EVENTS.includes(type)).type === GUARD_ISSUED);
+}
+/** The client's operations, where a handoff value opens a purchase only until it is finished or its time is over. */
+function narrowHandoff({db, store, ops, clock}) {
+  const late = {open: false}, ended = db.prepare('SELECT 1 FROM stdio_handoff_ended WHERE purchase_id = ?');
+  const end = db.prepare('INSERT OR IGNORE INTO stdio_handoff_ended SELECT id FROM operations WHERE created_at <= ?');
+  let seen = 0;
+  // Both clocks count and neither may go back, so a purchase whose day is over stays over.
+  function dayIsOver({id, createdAt}) {
+    if (ended.get(id)) return true;
+    const limit = (seen = Math.max(seen, clock.now(), Date.now())) - PURCHASE_HANDOFF_TTL_MS;
+    if (Date.parse(createdAt) > limit) return false;
+    try { store.transaction(db, () => { end.run(new Date(limit).toISOString()); }); } catch { /* This call is refused without the mark. */ }
+    return true;
+  }
+  const issued = found => { try { return paymentIssued(found, ops.history(found.id)); } catch { return false; } };
+  const handoffOps = Object.freeze({...ops, getByHandoff(id, token) {
+    const found = ops.getByHandoff(id, token);
+    return found && !operationIsOver(found) && (!dayIsOver(found) || (late.open && issued(found))) ? found : null;
+  }});
+  return {handoffOps, late};
+}
+function readHandoffSecret(db) {
+  let rows = [];
+  try { rows = db.prepare('SELECT handoff_secret AS secret FROM stdio_store_identity').all(); } catch { /* Refused below. */ }
+  if (rows.length === 1 && /^[0-9a-f]{64}$/.test(rows[0].secret)) return rows[0].secret;
+  throw Object.assign(new Error('purchase store handoff secret missing or malformed'), {code: MISSING});
+}
+
+/** Build the client's purchase service and its protocol factory on an open store, which stays the caller's to close. `readers` need no
+ * handoff value and write nothing; `readers.token(id)` answers a value for a service call only. Throws TypeError('stop_seam_invalid') first,
+ * then purchase_store_option_invalid with the `option`, the refusal of a missing handoff secret, or the client's own construction errors. */
+export function buildPurchaseService({db, store, coordinates, admission, wallet, origin, stopped, chain, verifier, service: listingService,
+  config, dacsProtocol, buyerAccess, clock, feeCeilingOs, receiptFeeCeilings, buyerMandateCapOs} = {}) {
+  if (Object.prototype.toString.call(stopped) !== '[object Function]') throw new TypeError('stop_seam_invalid');
+  requireOptions({clock: typeof clock?.now === 'function', wallet: isText(wallet), origin: isText(origin)});
+  const handoffSecret = readHandoffSecret(db), now = () => clock.now();
+  const ops = createPurchaseOperations({db, store, handoffSecret, handoffTtlMs: PURCHASE_ROW_TTL_MS, now});
+  const accounts = createLocalPurchaseAccount({db, store, wallet, now}), {accountId} = accounts;
+  const challenges = createPurchaseChallenges({db, store, origin, purpose: APPROVAL_CHALLENGE_PURPOSE, ttlMs: APPROVAL_CHALLENGE_TTL_MS, now});
+  const {handoffOps, late} = narrowHandoff({db, store, ops, clock});
+  const shared = {db, store, coordinates, ops: handoffOps, admission, stopped, chain, now, feeCeilingOs};
+  const protocol = createProtocolPurchases({...shared, dacsProtocol, buyerAccess, listingVerifier: verifier, service: listingService, receiptFeeCeilings, buyerMandateCapOs});
+  const service = createPurchaseService({...shared, config, accounts, challenges, purposes: {APPROVE_PURCHASE: APPROVAL_CHALLENGE_PURPOSE}, protocol, verifier});
+  // A service with a member nobody reviewed keeps no purchase open after its day.
+  late.open = Object.keys(service).every(name => PURCHASE_SERVICE_MEMBERS.includes(name));
+  if (openHandles.has(db)) feeTies.set(service, {db, chain});
+  return Object.freeze({service, protocol, accountId, readers: Object.freeze({
+    operation: id => ops.get(accountId, id), history: id => ops.history(id), token: id => ops.handoffTokenFor(id),
+    operationByKey(key) {
+      if (!isText(key)) throw refusal('buy_input_invalid');
+      return ops.findByKey(accountId, 'purchase', key);
+    },
+  })});
+}
+
+/** Read the network fee once, in OS, from the chain this exact service was built with. Rejects with the chain's own error,
+ * payment_fee_service_invalid for another service or a closed store, or payment_network_fee_invalid. */
+export async function readPaymentNetworkFeeOs(service) {
+  const {db, chain} = feeTies.get(service) ?? {}, requireOpen = () => { if (!openHandles.has(db)) throw refusal('payment_fee_service_invalid'); };
+  requireOpen();
+  const fee = await chain.getTransactionFees();
+  requireOpen();
+  if (typeof fee !== 'bigint' || fee < 0n) throw refusal('payment_network_fee_invalid');
+  return fee;
+}
