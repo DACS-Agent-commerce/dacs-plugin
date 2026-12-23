@@ -31,3 +31,10 @@ If a server stopped and left a lock behind:
 ## The marker
 
 The purchase server creates `<keystore>.purchase-only` as the last step of its first start. From then on the other server never signs with this keystore. If neither `<keystore>.purchase-initialized` nor `<keystore>.purchases.json` exists beside the marker, no purchase wallet was ever opened with this keystore: a failed start left the marker, or you made it yourself. Only the owner of the keystore may remove it, with both servers stopped.
+
+## Saved purchases
+
+- Purchases are saved in `<keystore>.purchases.sqlite`. The server creates this file once, and `<keystore>.purchases.json` names it. It holds a secret that opens purchases, so let nobody else read it. It is one of the records to keep under Locks. Move or copy the two files only together and with the server stopped.
+- `purchase_store_missing_reconciliation_required` means that the two files do not belong together. The server does not repair this and refuses until you do. If `<keystore>.purchases.json` has no `store` entry, a stop interrupted the creation: with both servers stopped, move `<keystore>.purchases.sqlite` aside, keep it, and start again. If it has one, put the right file back.
+- A purchase that was not paid closes after 24 hours. One whose payment may be out stays readable for up to 30 days, so that its result can be read back. A finished purchase cannot be paid again.
+- `<keystore>.purchases.json` holds at most 1,048,576 bytes. A larger file is refused, and so is a save that would pass the limit. A file of an earlier version is refused too. The server changes none of them.

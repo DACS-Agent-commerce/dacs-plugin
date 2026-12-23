@@ -375,29 +375,33 @@ row('a fresh guard reads a message intent with retained without signing, and a m
   }
 });
 
-const walletEntry = change => ({payment: 'approved', agreementAnchor: 'approved', termsHash: 'a'.repeat(64), state: 'reserved',
-  reservation: randomUUID(), payee: OTHER_PAYEE, amountOs: '1', feeCeilingOs: '1', ...change});
+const walletEntry = (id, change) => ({payment: 'approved', agreementAnchor: 'approved', termsHash: 'a'.repeat(64), state: 'reserved',
+  reservation: id, payee: OTHER_PAYEE, amountOs: '1', feeCeilingOs: '1', ...change});
 
-row('An older purchase stays readable after the approval guard is added', async t => {
-  const w = await createWorld(t), finished = randomUUID(), active = randomUUID();
+for (const held of ['agreementAnchor', 'payment']) row(`An older purchase stays readable after the approval guard is added, with its ${held} issued`, async t => {
+  const w = await createWorld(t), finished = 'pur_FINISHED00000000', active = 'pur_ACTIVE0000000000';
   const older = createPurchaseJournal({keystorePath: w.keystorePath});
   await older.open();
   const saved = await older.update(document => {
-    Object.assign(document, {active, purchases: {[finished]: {status: 'delivered'}, [active]: {status: 'paying'}},
-      entries: {[finished]: walletEntry({payment: 'done'}), [active]: walletEntry({payment: 'issued'})}});
+    Object.assign(document, {active, store: {identity: 'a'.repeat(32)},
+      entries: {[finished]: walletEntry(finished, {payment: 'done'}), [active]: walletEntry(active, {[held]: 'issued'})}});
   });
   assert.ok(!Object.hasOwn(saved, 'approvals'));
   await w.reopen();
   assert.deepEqual(await w.journal.read(), saved);
   for (const purchaseId of [finished, active]) {
-    await refuses(w, 'approval_intent_invalid', () => w.guard.retained({purchaseId, approval: 1, kind: 'delegation'}));
+    await refuses(w, 'approval_intent_missing', () => w.guard.retained({purchaseId, approval: 1, kind: 'delegation'}));
+    await refuses(w, 'approval_intent_invalid', () => w.guard.retained({purchaseId: randomUUID(), approval: 1, kind: 'delegation'}));
     await refuses(w, 'purchase_lane_owner_required', () => w.guard.requireOpenApproval({purchaseId, approval: 1}));
     await w.journal.withLock(owner => refuses(w, 'approval_binding_missing', () => w.step(owner, {id: purchaseId}, 1, assert.fail, {stages: []})));
   }
-  await inStep(w, 1, async ({owner, purchase}) => { await w.sign(owner, await w.input(purchase, 'delegation')); });
+  const signNew = () => inStep(w, 1, async ({owner, purchase}) => { await w.sign(owner, await w.input(purchase, 'delegation')); });
+  // A payment that may be out keeps its room, so nothing new starts beside it.
+  if (held === 'payment') await refuses(w, 'purchase_history_full', signNew);
+  else await signNew();
   await w.reopen();
-  const {active: holder, entries, purchases} = await w.journal.read();
-  assert.deepEqual({holder, entries, purchases}, {holder: saved.active, entries: saved.entries, purchases: saved.purchases});
+  const {active: holder, entries, store} = await w.journal.read();
+  assert.deepEqual({holder, entries, store}, {holder: saved.active, entries: saved.entries, store: saved.store});
 });
 
 row("every message class refuses with zero key signatures when the purchase's current reservation does not cover the stage", async t => {
@@ -931,9 +935,9 @@ row('capacity exhaustion retains completed records and refuses a new approval', 
   await w.journal.withLock(owner => assert.deepEqual(w.intents(owner, control), ['1:delegation']));
   // The waiting purchase started with room. As an older version could, other records then fill the file until its first use no longer fits.
   await w.journal.withLock(owner => w.prepare(owner, waiting, {approvals: [1]}));
-  const sizeOf = value => Buffer.byteLength(JSON.stringify(value)), entrySize = sizeOf({[randomUUID()]: walletEntry()}) - 1;
+  const sizeOf = value => Buffer.byteLength(JSON.stringify(value)), fillerId = n => 'pur_filler' + String(n).padStart(10, '0'), entrySize = sizeOf({[fillerId(0)]: walletEntry(fillerId(0))}) - 1;
   const spare = 64, count = Math.floor((PURCHASE_JOURNAL_MAX_BYTES - fileSize() - spare) / entrySize);
-  await w.journal.update(document => { for (let n = 0; n < count; n++) document.entries[randomUUID()] = walletEntry(); });
+  await w.journal.update(document => { for (let n = 0; n < count; n++) document.entries[fillerId(n)] = walletEntry(fillerId(n)); });
   const full = await w.journal.read(), room = PURCHASE_JOURNAL_MAX_BYTES - fileSize();
   assert.ok(room >= 0 && room < Math.min(binding, intent), 'neither a first use nor one more approval fits');
   const tooLarge = error => {

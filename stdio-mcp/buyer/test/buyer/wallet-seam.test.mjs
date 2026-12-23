@@ -14,6 +14,7 @@ import {SpendLedger} from '../../dist/spend.js';
 import {createPurchaseJournal} from '../../src/journal.mjs';
 import {observe} from '../helpers/wallet-spies.mjs';
 import {binding, dem, purchase} from './settlement-fixture.mjs';
+import {openStoredWallet} from './store-fixture.mjs';
 
 const runtime = new URL('../../src/runtime.mjs', import.meta.url);
 const seam = new URL('./wallet-seam.mjs', runtime);
@@ -43,9 +44,11 @@ async function fixture(t) {
   };
   const make = (changes = {}) => createKeystoreWalletActions({...options, ...changes});
   const open = (keystorePath = key) => make({config: {...config, keystorePath}});
+  /** Opens the wallet with its store of saved purchases, which gets each full entry the journal has by then. */
+  const openStored = async (keystorePath = key, changes = {}) => (await openStoredWallet(t, options => make({config: {...config, keystorePath}, ...changes, ...options}), key)).wallet;
   const file = key + '.purchases.json', budget = key + '.purchase-budget';
   return {
-    key, link, dir, file, budget, config, make, open, bytes: () => fs.readFileSync(file),
+    key, link, dir, file, budget, config, make, open, openStored, bytes: () => fs.readFileSync(file),
     journal: createPurchaseJournal({keystorePath: key}), ledger: new SpendLedger(budget, config.dailyCapOs, now),
   };
 }
@@ -80,7 +83,7 @@ test('the built buyer package imports the production wallet seam without the pro
   const seen = new Set();
   // The installed packages, and the modules that may read them. They are not followed.
   const packages = {'@kynesyslabs/dacs': ['approval-records'], '@kynesyslabs/dacs/wire': ['guards'],
-    '@kynesyslabs/dacs-client': ['approval-records', 'fees', 'wallet-seam']};
+    '@kynesyslabs/dacs-client': ['approval-records', 'fees', 'purchase-id', 'wallet-seam']};
   function inspect(url) {
     if (seen.has(url.href)) return;
     seen.add(url.href);
@@ -91,7 +94,7 @@ test('the built buyer package imports the production wallet seam without the pro
         assert.ok(packages[specifier].some(name => url.href === new URL(`./${name}.mjs`, runtime).href), url.href);
         continue;
       }
-      assert.ok(['./journal.mjs', './approval-records.mjs', './payee.mjs', './purchase-record.mjs', './directory.mjs',
+      assert.ok(['./journal.mjs', './approval-records.mjs', './payee.mjs', './purchase-record.mjs', './purchase-id.mjs', './directory.mjs',
         './activation.mjs', './fees.mjs', './guards.mjs', './reservation-lane.mjs', '../dist/spend.js', '../dist/amount.js', '../dist/config.js', './amount.js'].includes(specifier), specifier);
       inspect(new URL(specifier, url));
     }
@@ -247,8 +250,8 @@ test('the wallet seam refuses a changed public buyer claim', async t => {
 });
 
 test('the wallet seam reads remaining budget and refuses an absent purchase record', async t => {
-  const {open, link, ledger, budget, bytes} = await fixture(t);
-  const wallet = await open(link), before = bytes();
+  const {open, openStored, link, ledger, budget, bytes} = await fixture(t);
+  const wallet = await openStored(link), before = bytes();
   ledger.reserve({priceOs: 100n, networkFeeOs: 1n, storageFeeOs: 0n}, 'fixture');
   assert.equal(wallet.remainingOs(), ledger.remainingToday());
   for (const id of [purchase('absent'), randomUUID(), 'bad-id']) await assert.rejects(wallet.checkBudget(terms, fee, storage, id), {...invalid, field: 'record'});
@@ -265,7 +268,7 @@ async function reserved(t) {
   new SpendLedger(h.config.stateDir, dem, now).setUserLimit(39n * dem);
   const {id} = await seed(h.journal, {feeCeilingOs: ceiling});
   const proof = {}, settlementEvidence = () => ({isVerifiedEvidence: outcome => outcome === proof.outcome, currentHistorySeq: () => 1});
-  const open = () => h.make({config, settlementEvidence});
+  const open = () => h.openStored(h.key, {config, settlementEvidence});
   const ledgerFile = join(h.budget, 'spend-ledger.json'), stores = () => [h.bytes(), fs.readFileSync(ledgerFile)];
   return {...h, id, open, proof, ledgerFile, stores, check: wallet => wallet.checkBudget(terms, ceiling, storage, id)};
 }
@@ -378,11 +381,11 @@ test('the wallet seam checks stop and funded hold before purchase effects', asyn
 
 test('the wallet seam keeps a stored purchase record across a real reopen', async t => {
   for (const write of ['payment', 'agreementAnchor']) {
-    const {open, journal, bytes} = await fixture(t);
-    const {id, saved} = await seed(journal, {[write]: 'issued'}), stored = randomUUID();
-    const first = await open();
+    const {openStored, journal, bytes} = await fixture(t);
+    const {id, saved} = await seed(journal, {[write]: 'issued'}), stored = purchase('stored');
+    const first = await openStored();
     await first.store.savePurchase(stored, record);
-    const second = await open(), before = bytes();
+    const second = await openStored(), before = bytes();
     assert.deepEqual(await second.store.getPurchase(stored), record);
     assert.deepEqual((await journal.read()).entries[id], saved.entries[id]);
     await assert.rejects(second.checkBudget(terms, fee, storage, id), {...invalid, field: write});
@@ -391,12 +394,13 @@ test('the wallet seam keeps a stored purchase record across a real reopen', asyn
 });
 
 test('the wallet checks every retained field before asking the ledger for credit', async t => {
-  const {open, journal, bytes} = await fixture(t);
-  const wallet = await open();
-  const {id} = await seed(journal);
+  const {openStored, journal, bytes} = await fixture(t);
+  const wallet = await openStored();
+  const seedSaved = async changes => { const {id, saved} = await seed(journal, changes); await wallet.store.savePurchase(id, saved.entries[id]); return id; };
+  const id = await seedSaved();
   for (const changes of [{state: 'paying'}, {agreementAnchor: 'approved'}, {payment: 'done'},
     {amountOs: '1'}, {feeCeilingOs: '2'}, {payee: '0x' + 'c'.repeat(64)}]) {
-    const {id: other} = await seed(journal, changes);
+    const other = await seedSaved(changes);
     await assert.rejects(wallet.checkBudget(terms, fee, storage, other), {...invalid, field: Object.keys(changes)[0]});
   }
   const before = bytes();
@@ -407,8 +411,8 @@ test('the wallet checks every retained field before asking the ledger for credit
 });
 
 test('two seam wallets on one keystore share one journal lock', async t => {
-  const {open, key, link, bytes, journal} = await fixture(t);
-  const a = await open(), b = await open(link), before = bytes(), id = randomUUID();
+  const {openStored, key, link, bytes} = await fixture(t);
+  const a = await openStored(), b = await openStored(link), before = bytes(), id = purchase('one');
   const child = spawn(process.execPath, ['--input-type=module', '--eval', `
     import {createPurchaseJournal} from '${new URL('./journal.mjs', runtime)}';
     const journal = createPurchaseJournal({keystorePath: process.argv[1]});
@@ -429,23 +433,22 @@ test('two seam wallets on one keystore share one journal lock', async t => {
   assert.deepEqual(await exit, [0, null]);
   assert.equal(await b.store.savePurchase(id, record), 1);
   assert.deepEqual(await a.store.getPurchase(id), record);
-  const ids = [randomUUID(), randomUUID()];
+  const ids = [purchase('two'), purchase('three')];
   const results = await Promise.allSettled([a.store.savePurchase(ids[0], record), b.store.savePurchase(ids[1], record)]);
   const loser = results.findIndex(result => result.status === 'rejected');
   assert.notEqual(loser, -1);
   assert.equal(results[loser].reason.code, 'purchase_journal_conflict');
   assert.deepEqual(results[1 - loser], {status: 'fulfilled', value: 2});
-  const doc = await journal.read();
-  assert.equal(doc.revision, 2);
-  assert.deepEqual(doc.purchases, {[id]: record, [ids[1 - loser]]: record});
+  assert.deepEqual(await a.store.listPurchases(), [id, ids[1 - loser]].map(purchaseId => ({purchaseId, record})));
   assert.equal(await [a, b][loser].store.savePurchase(ids[loser], record), 3);
   assert.equal((await a.store.listPurchases()).length, 3);
+  assert.deepEqual(bytes(), before);
 });
 
 test('a failed or rejected journal open rejects the seam factory before any payload is built', async t => {
   const earlier = 'This keystore already has a purchase journal this version cannot read. It was not changed. Move the journal and its marker aside and keep them, or use a new keystore.';
   const code = 'purchase_journal_unreadable';
-  for (const [content, error] of [['{', {code}], ['{"version":1}', {code, message: earlier}], [null, {code: 'journal_locked'}]]) {
+  for (const [content, error] of [['{', {code}], ['{"version":1}', {code, message: earlier}], ['{"version":2}', {code, message: earlier}], [null, {code: 'journal_locked'}]]) {
     const {open, key, bytes, file, journal, budget} = await fixture(t);
     await journal.open();
     if (content) fs.writeFileSync(file, content);

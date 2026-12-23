@@ -10,9 +10,10 @@ import {join} from 'node:path';
 import {PAID_WRITE_FEE_CEILING_OS as FEE} from '@kynesyslabs/dacs-client';
 import {loadConfig} from '../../dist/config.js';
 import {SpendCapError, SpendLedger} from '../../dist/spend.js';
-import {createPurchaseJournal, createPurchaseStore} from '../../src/journal.mjs';
+import {createPurchaseJournal} from '../../src/journal.mjs';
 import {observe} from '../helpers/wallet-spies.mjs';
 import {STAGES, binding, code, dem, gate, purchase} from './settlement-fixture.mjs';
+import {FIELDS, openStoredWallet} from './store-fixture.mjs';
 
 // Every test here runs under the test activation. The held value has a process of its own below.
 process.env.NODE_ENV = 'test';
@@ -35,11 +36,12 @@ const keyOf = (id, stage) => JSON.stringify([id, stage]);
 const payEntry = (id, changes) => ({termsHash: 'a'.repeat(64), state: 'started', reservation: id, payee,
   amountOs: String(dem), feeCeilingOs: FEE, agreementAnchor: 'done', payment: 'approved', ...changes});
 
-/** Writes a saved purchase with a handle of its own, before or beside the wallet. */
+/** Writes a purchase to the journal with a handle of its own and, beside an open wallet, to that wallet's store too. */
 async function save(w, id, entry) {
   const journal = createPurchaseJournal({keystorePath: w.key});
   await journal.open();
   await journal.update(doc => { doc.entries[id] = entry; });
+  if (w.wallet && FIELDS.every(name => Object.hasOwn(entry, name))) await w.wallet.store.savePurchase(id, entry);
 }
 
 /** An address-only keystore with separate key and state directories, both limits set, and an open wallet. */
@@ -58,7 +60,11 @@ async function world(t, {cap = 100n * dem, limit = cap, paid = {[A]: {}}, start 
   w.options = {stateDir, now, config: {network: 'testnet', writesEnabled: true, keystorePath: key, stateDir, dailyCapOs: cap},
     admitTestnet: unexpected('admission'), loadKeystore: unexpected('key load'), openWallet: unexpected('wallet open'),
     fences: {beforeSignature: unexpected('signature'), beforeBroadcast: unexpected('broadcast')}, ...options};
-  w.open = async changes => { w.wallet = await wallet.createKeystoreWalletActions({...w.options, ...changes}); return w.wallet; };
+  // Each open binds the store of the same keystore. It gets the entries that were written before.
+  w.open = async changes => {
+    ({wallet: w.wallet} = await openStoredWallet(t, options => wallet.createKeystoreWalletActions({...w.options, ...changes, ...options}), key));
+    return w.wallet;
+  };
   w.ledger = (path = w.budget) => new SpendLedger(path, 1000n * dem, now);
   if (limit !== null) w.ledger(stateDir).setUserLimit(limit);
   w.bytes = () => [w.journalFile, w.buyerFile, w.legacyFile].map(contents);
@@ -233,18 +239,24 @@ test('the public wallet checks the saved purchase before reserving either stage'
     await refusesPay(passing, id, 'record');
   }
 
-  await refusesPay(await reserved({agreementAnchor: 'done', payment: 'approved'}), C, 'state');
+  const bare = await reserved({agreementAnchor: 'done', payment: 'approved'}), status = {status: 'agreement_anchored'};
+  await refusesPay(bare, C, 'record');
+  await bare.wallet.store.savePurchase(C, status);
+  await refusesPay(bare, C, 'state');
+  assert.deepEqual(await bare.wallet.store.getPurchase(C), status);
   for (const [field, value] of Object.entries({state: 'starting', agreementAnchor: 'approved', payment: 'failed',
     amountOs: String(dem + 1n), feeCeilingOs: String(BigInt(FEE) - 1n), payee: '0x' + 'c'.repeat(64)}))
     await refusesPay(await reserved(payEntry(C, {[field]: value})), C, field);
 
-  // A UUID purchase with a UUID reservation is a valid saved record, but no purchase this wallet can pay.
-  const uuid = randomUUID(), older = await reserved();
-  await save(older, uuid, payEntry(uuid));
-  const status = {status: 'agreement_anchored'}, statusOnly = randomUUID();
-  await createPurchaseStore(older.wallet.journal).savePurchase(statusOnly, status);
-  for (const id of [uuid, statusOnly]) await refusesPay(older, id, 'record');
-  assert.deepEqual(await older.wallet.store.getPurchase(statusOnly), status);
+  // The saved record can name another purchase's reservation. The journal cannot, so only this check refuses it.
+  const mixed = await reserved(payEntry(C));
+  await mixed.wallet.store.savePurchase(C, payEntry(C, {reservation: B}));
+  await refusesPay(mixed, C, 'reservation');
+  // The record is right and the journal's entry is not, as after a stop between the two saves.
+  const stale = await reserved(payEntry(C));
+  await save(stale, C, payEntry(C, {payment: 'failed'}));
+  await stale.wallet.store.savePurchase(C, payEntry(C));
+  await refusesPay(stale, C, 'payment');
 
   // The entry and the caller agree on a price the reserved pair does not have.
   const other = await reserved(payEntry(C, {amountOs: String(2n * dem)})), none = [];
@@ -266,21 +278,25 @@ test('the public wallet checks the saved purchase before reserving either stage'
     assert.equal(w.ledger().spentToday(), total);
   }
 
-  // A check that waits behind another holder reads the record as that holder left it.
-  const queued = await reserved(payEntry(C)), {journal} = queued.wallet;
-  assert.throws(journal.liveView, ownerRequired);
-  const held = gate();
-  const holder = journal.withLock(async owner => {
-    await held.pause();
-    assert.ok(Object.isFrozen(journal.liveView().entries[C]));
-    await journal.updateUnderOwner(owner, doc => { doc.entries[C].payment = 'failed'; });
-    assert.equal(journal.liveView().entries[C].payment, 'failed');
-  });
-  await held.reached;
-  const waiting = assert.rejects(check(queued, C), {...invalid, field: 'payment'});
-  held.release();
-  await Promise.all([holder, waiting]);
-  assert.deepEqual(seen.calls, []);
+  // A check that waits behind another holder reads the record, and the entry, as that holder left them.
+  for (const change of [
+    ({store}, owner) => store.savePurchase(C, payEntry(C, {payment: 'failed'}), {owner}),
+    async ({journal}, owner) => {
+      assert.ok(Object.isFrozen(journal.liveView().entries[C]));
+      await journal.updateUnderOwner(owner, doc => { doc.entries[C].payment = 'failed'; });
+      assert.equal(journal.liveView().entries[C].payment, 'failed');
+    },
+  ]) {
+    const queued = await reserved(payEntry(C)), {journal} = queued.wallet;
+    assert.throws(journal.liveView, ownerRequired);
+    const held = gate();
+    const holder = journal.withLock(async owner => { await held.pause(); await change(queued.wallet, owner); });
+    await held.reached;
+    const waiting = assert.rejects(check(queued, C), {...invalid, field: 'payment'});
+    held.release();
+    await Promise.all([holder, waiting]);
+    assert.deepEqual(seen.calls, []);
+  }
 });
 
 test('the wallet waits for both durable links before checking coverage', async t => {
@@ -489,8 +505,10 @@ const CHANGED_FEE = `
   import {SpendLedger} from './dist/spend.js';
   import {createPurchaseJournal} from './src/journal.mjs';
   import {createKeystoreWalletActions} from './src/wallet.mjs';
+  import {openStoredWallet} from './test/buyer/store-fixture.mjs';
   const dem = 1_000_000_000n, fee = process.env.DACS_TEST_FEE_CEILING_OS, id = 'pur_changedfee000000', payee = '0x' + 'a'.repeat(64);
   const dir = fs.mkdtempSync(join(tmpdir(), 'wallet-fee-')), keystorePath = join(dir, 'wallet.json');
+  let opened;
   try {
     fs.writeFileSync(keystorePath, '{}');
     new SpendLedger(dir, dem).setUserLimit(100n * dem);
@@ -498,15 +516,16 @@ const CHANGED_FEE = `
     await journal.open();
     await journal.update(doc => { doc.entries[id] = {termsHash: 'a'.repeat(64), state: 'started', reservation: id, payee,
       amountOs: String(dem), feeCeilingOs: fee, agreementAnchor: 'done', payment: 'approved'}; });
-    const wallet = await createKeystoreWalletActions({stateDir: dir, admitTestnet: assert.fail,
-      config: {network: 'testnet', writesEnabled: true, keystorePath, stateDir: dir, dailyCapOs: 100n * dem}});
+    opened = await openStoredWallet({after() {}}, options => createKeystoreWalletActions({stateDir: dir, admitTestnet: assert.fail, ...options,
+      config: {network: 'testnet', writesEnabled: true, keystorePath, stateDir: dir, dailyCapOs: 100n * dem}}), keystorePath);
+    const {wallet} = opened;
     const check = fee => wallet.checkBudget({price: {amount: '1'}, payee}, fee, 2n * dem, id);
     await assert.rejects(check(String(BigInt(fee) + 1n)), {code: 'purchase_authority_refused'});
     assert.deepEqual(wallet.ledger.keyedAll(), []);
     await check(fee);
     assert.deepEqual(wallet.ledger.keyedAll().map(r => r.parts), [
       {priceOs: 0n, networkFeeOs: BigInt(fee), storageFeeOs: 2n * dem}, {priceOs: dem, networkFeeOs: BigInt(fee), storageFeeOs: 0n}]);
-  } finally { fs.rmSync(dir, {recursive: true, force: true}); }`;
+  } finally { opened?.close(); fs.rmSync(dir, {recursive: true, force: true}); }`;
 
 test('a fee at the installed ceiling passes, one unit more refuses, and a changed ceiling moves the bound and both reserved fees', async t => {
   const seen = watchLane(t), w = await world(t);
@@ -808,7 +827,7 @@ test('an invalid recovery reader option refuses the wallet without a lane, a fen
       if (existing) assert.deepEqual(w.bytes(), before);
       else {
         for (const file of [w.journalFile, initialised]) assert.equal(fs.statSync(file).mode & 0o777, 0o600);
-        assert.deepEqual(JSON.parse(fs.readFileSync(w.journalFile)), {version: 2, revision: 0, active: null, entries: {}, purchases: {}});
+        assert.deepEqual(JSON.parse(fs.readFileSync(w.journalFile)), {version: 3, revision: 0, active: null, entries: {}});
       }
       await w.open({settlementEvidence: () => ready});
       assert.ok(fs.existsSync(marker));
