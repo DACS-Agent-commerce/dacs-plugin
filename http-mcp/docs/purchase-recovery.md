@@ -36,7 +36,7 @@ The buyer can also withdraw the approval of a held purchase, which only saves
 the withdrawal. None of these signs or sends anything. There is no operator
 release.
 While the constant purchase hold (`src/sdk/purchase-hold.mjs`) is set, purchase
-actions, payment relay grant issuance, and Agreement CREATE `claim` and `pass`
+actions after `prepare`, payment relay grant issuance, and Agreement CREATE `claim` and `pass`
 refuse with `purchase_path_held` (409 on the portal) before `recovery_held`,
 unless an earlier check refuses (see `SWITCHES.md`), and signed native relay phases return 403 `relay_access_denied`
 (logging `purchase_path_held` as the phase refusal cause, or
