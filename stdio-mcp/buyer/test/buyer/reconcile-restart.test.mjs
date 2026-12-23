@@ -293,6 +293,27 @@ test('a run for one purchase leaves the half-finished release of an unsent Start
   assert.deepEqual([w.gate(id), w.spent(), settlements(), states()], ['open', 0n, [1, 1], ['done', 'done']]);
 });
 
+test('a settlement that stopped before the ledger keeps its ID, so no second one is saved', async t => {
+  const w = await world(t), id = await w.buy('one');
+  await w.pay(id);
+  w.answer = w.verified;
+  // The journal saved the open row, and the process stopped before the ledger took it.
+  w.ledger.settle = () => { throw Error('stopped'); };
+  await w.run();
+  const [{settlementId}] = w.intents(id), asked = [];
+  // The client's history has grown, so a new decision would have another ID.
+  w.ops().record(id, 'setup', {});
+  await w.start('state', {lane: lane => ({settleStage: (owner, request) => { asked.push(request.settlementId); return lane.settleStage(owner, request); }})});
+  await w.run();
+  const before = w.bytes();
+  for (let time = 0; time < 2; time++) {
+    await w.run({purchaseId: id});
+    assert.deepEqual([w.intents(id).map(row => [row.settlementId, row.state]), w.record(id, 'payment').settlements], [[[settlementId, 'open']], []]);
+    assert.deepEqual([w.gate(id), w.entry(id).payment, w.charged(id, 'payment'), w.bytes()], [UNMATCHED, 'issued', full.payment, before]);
+  }
+  assert.deepEqual(asked, [settlementId, settlementId]);
+});
+
 test('a Start that sent nothing does not block the buyer after a restart', async t => {
   const {w, id, release} = await unsent(t);
   await release();
