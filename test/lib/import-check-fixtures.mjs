@@ -13,7 +13,7 @@ export const HTTP_CONFIG = 'http-mcp/scripts/thin-plugin.config.json';
 
 // The stub runs from <scenario>/run/<plugin>/preparation/source/stdio-mcp/scripts and takes its orders from <scenario>/control.
 const STUB_CHECKER = `import { createHash } from 'node:crypto';
-import { appendFileSync, existsSync, readFileSync, watch, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, readFileSync, renameSync, watch, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 const own = fileURLToPath(import.meta.url);
@@ -32,7 +32,8 @@ process.stdout.write(orders.stdout, () => {
   const watcher = watch(control, release);
   function release() { if (existsSync(path.join(control, 'release'))) watcher.close(); }
   release();
-  writeFileSync(path.join(control, 'waiting'), String(process.pid));
+  writeFileSync(path.join(control, 'pid'), String(process.pid));
+  renameSync(path.join(control, 'pid'), path.join(control, 'waiting'));
 });
 `;
 
