@@ -35,6 +35,12 @@ const allowed = {
       'createBuyer', 'createChainReader', 'createPageApproval', 'createPurchaseRuntime', 'engine.mjs', 'import',
       'killSwitchEngaged', 'mandates.js', 'markerPresent', 'module', 'page.mjs', 'runtime.mjs', 'withApprovalTerminal'],
     preloads: ['its own file']},
+  // It appends one call to two files of the wallet SDK and returns every other module as it was loaded.
+  'test/buyer/key-call-probe.mjs': {replaces: "the key entries of the wallet SDK's two signing classes, to count their calls",
+    names: ['/@kynesyslabs/demosdk/build/', 'Cryptography', 'Demos', 'encryption/Cryptography.js', 'utf8', 'websdk/demosclass.js'],
+    preloads: []},
+  'test/buyer/signer-world.mjs': {replaces: 'nothing itself: it starts a child with the activation hook and the key probe',
+    names: [], preloads: ['../helpers/activation-hook.mjs', './key-call-probe.mjs']},
   'test/buyer/listing-coverage.test.mjs': {replaces: 'node:test, to record the titles two files register',
     names: ['./*?titles', 'data:text/javascript,', 'node:test'], preloads: []},
   'test/buyer/fixtures/indexed-row.md': {replaces: 'nothing: a command for a person', names: [], preloads: ['tsx']},
