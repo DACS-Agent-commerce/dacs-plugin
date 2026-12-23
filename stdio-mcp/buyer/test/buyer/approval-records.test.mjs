@@ -1044,7 +1044,7 @@ test('approval transitions are checked on every journal write path', async t => 
     for (const transition of [1, undefined]) await h.refuses(() => h.journal.updateApprovals(owner, transition), transitionError);
     await h.refuses(() => save(null), transitionError);
     await h.refuses(() => h.journal.update(() => {}), refusal('journal_update_not_locked'));
-    assert.deepEqual(Object.keys(h.journal.liveView()).sort(), ['moves', 'reservations', 'revision', 'settlementIntents']);
+    assert.deepEqual(Object.keys(h.journal.liveView()).sort(), ['entries', 'moves', 'reservations', 'revision', 'settlementIntents']);
     await save(insert(renewal));
     assert.deepEqual(await save(insert(example)), {revision: 5, unchanged: false});
     const bytes = h.bytes();

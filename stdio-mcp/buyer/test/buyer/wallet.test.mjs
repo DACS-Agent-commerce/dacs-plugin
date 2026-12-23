@@ -18,9 +18,13 @@ import {fixtureOffer} from '../../src/adapters.mjs';
 import {createPurchaseJournal} from '../../src/journal.mjs';
 import {FEE_CEILING_DEM, FEE_CEILING_OS} from '../../src/write-fee.mjs';
 import {makeIntent, startApproval} from './wallet-worker.mjs';
+import {purchase} from './settlement-fixture.mjs';
 
 const address = '0x' + 'b'.repeat(64), claim = 'did:demos:agent:' + address.slice(2);
 const terms = {...fixtureOffer(1_750_000_000_000), payee: address};
+const fenced = key => `purchase-only wallet: legacy signing is disabled. If neither ${key}.purchase-initialized nor ${key}.purchases.json exists beside it, `
+  + 'no purchase wallet was ever opened with this keystore: a failed start left the marker, or you made it yourself. '
+  + 'Only the owner of the keystore may remove it, with both servers stopped.';
 
 async function openWalletFixture(t, changed = false) {
   const stateDir = mkdtempSync(join(tmpdir(), 'public-wallet-'));
@@ -38,7 +42,7 @@ async function openWalletFixture(t, changed = false) {
   const signer = {preparePay: prepare, prepareStorageCreate: prepare, signDacs: () => effects.push('sign'),
     broadcast: () => effects.push('broadcast'), transport: () => effects.push('transport')};
   assert.equal(writeBlocker(config), null);
-  const options = {config, admitTestnet: async () => true, loadKeystore: () => effects.push('load'),
+  const options = {config, stateDir, admitTestnet: async () => true, loadKeystore: () => effects.push('load'),
     openWallet: async () => { effects.push('open'); return signer; }};
   const wallet = await createKeystoreWalletActions(options);
   const journal = createPurchaseJournal({keystorePath});
@@ -103,16 +107,17 @@ test('even with an included plan or forged finalized claims', async t => {
 test('a real keystore is marked purchase-only and the legacy opener refuses it', async t => {
   const {config} = await openWalletFixture(t);
   assert.ok(existsSync(config.keystorePath + '.purchase-only'));
-  assert.equal(writeBlocker(config), 'purchase-only wallet: legacy signing is disabled');
+  assert.equal(writeBlocker(config), fenced(config.keystorePath));
 });
 
 test('the public wallet refuses a budget check with no fee ceiling', async t => {
-  const {wallet, unchanged} = await openWalletFixture(t), id = randomUUID();
+  const {wallet, unchanged} = await openWalletFixture(t), id = purchase('absent');
   for (const fee of [undefined, null, '', '0', '-1', '01', '1.5', ' 5', '1e3', 5, 5n]) {
-    await assert.rejects(wallet.checkBudget(terms, fee, 0n, id), {message: 'purchase_authority_refused'});
+    await assert.rejects(wallet.checkBudget(terms, fee, 1n, id), {message: 'purchase_authority_refused'});
     await unchanged();
   }
-  await assert.rejects(wallet.checkBudget(terms, FEE_CEILING_OS, 0n, id), {message: 'purchase_reservation_invalid'});
+  await assert.rejects(wallet.checkBudget(terms, FEE_CEILING_OS, 1n, id), {message: 'purchase_reservation_invalid'});
+  await assert.rejects(wallet.checkBudget(terms, FEE_CEILING_OS, 0n, id), {message: 'purchase_storage_reserve_required'});
   await unchanged();
 });
 
@@ -127,9 +132,9 @@ test('passing identity reader with redirecting/changed-route signer cannot trans
 test('legacy entry remains fenced and generic signing is unavailable', async t => {
   const {wallet, config} = await openWalletFixture(t);
   assert.ok(existsSync(config.keystorePath + '.purchase-only'));
-  assert.equal(writeBlocker(config), 'purchase-only wallet: legacy signing is disabled');
+  assert.equal(writeBlocker(config), fenced(config.keystorePath));
   assert.ok(Object.isFrozen(wallet));
-  assert.deepEqual(Reflect.ownKeys(wallet).sort(), ['buyerClaim','calls','checkBudget','execute','mode','purchase','remainingOs','start','store']);
+  assert.deepEqual(Reflect.ownKeys(wallet).sort(), ['buyerClaim','calls','checkBudget','execute','guards','journal','lane','ledger','mode','purchase','remainingOs','settlementEvidence','start','store']);
   for (const key of ['signDacs','signUtf8','preparePay','prepareStorageCreate']) assert.ok(!(key in wallet));
   await assert.rejects(wallet.execute('sign'), /purchase_only_operation_refused/);
 });

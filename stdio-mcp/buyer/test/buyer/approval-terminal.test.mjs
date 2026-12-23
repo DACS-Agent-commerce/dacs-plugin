@@ -212,9 +212,10 @@ test('keystore budget checks use the paid write ceiling and preserve the wallet 
     return (anchor, id) => wallet.checkBudget(terms, FEE_CEILING_OS, anchor, id);
   }
   const over = (total, cap) => ({ message: `This purchase plus fees (${total} DEM) exceeds today's remaining limit (${cap} DEM)` });
-  await assert.rejects((await composed('18.999999999'))(0n), over('19', '18.999999999'));
-  const check = await composed('19');
-  await check(0n);
-  await assert.rejects(check(1n), over('19.000000001', '19'));
-  await assert.rejects(check(0n, randomUUID()), { message: 'purchase_reservation_invalid' });
+  await assert.rejects((await composed('19'))(1n), over('19.000000001', '19'));
+  const check = await composed('19.000000001');
+  await check(1n);
+  await assert.rejects(check(2n), over('19.000000002', '19.000000001'));
+  await assert.rejects(check(1n, randomUUID()), { message: 'purchase_reservation_invalid' });
+  await assert.rejects(check(0n), { code: 'purchase_storage_reserve_required' });
 });

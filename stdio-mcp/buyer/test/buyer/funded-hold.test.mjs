@@ -46,19 +46,19 @@ test('funded Start and Pay stay shut while any purchase input check is loose', a
   identity[identity.length - 1] |= 0x80;
   const highBit = structuredClone(intent);
   Object.assign(highBit.writes[1], {bytes: identity.toString('hex'), messageHash: createHash('sha256').update(identity).digest('hex')});
-  const stoppedBy = async (dir, action) => {
+  const stoppedBy = async (dir, action, code) => {
     const marker = join(dir, 'STOP');
     fs.writeFileSync(marker, '');
-    try { return await refusal(action, 'Writes are stopped'); } finally { fs.unlinkSync(marker); }
+    try { return await refusal(action, code); } finally { fs.unlinkSync(marker); }
   };
   const budget = anchor => () => wallet.checkBudget(terms, '300000000', anchor);
   const checks = {
     'payee must be text': () => refusal(() => captureIntent({...intent, payee: [intent.payee]}, transport), 'purchase_authority_refused'),
     'presentation characters are plain hex': () => refusal(() => captureIntent(highBit, transport), 'purchase_authority_refused'),
-    'anchor cost is not negative': () => refusal(budget(-1n), 'purchase_authority_refused'),
-    'STOP beside the key stops the wallet': () => stoppedBy(keyDir, budget(0n)),
-    'STOP in the state folder stops the wallet': () => stoppedBy(stateDir, budget(0n)),
-    'STOP stops the engine': () => stoppedBy(stateDir, () => simulated.buy('fixture-report', approve)),
+    'the storage reserve is not negative': () => refusal(budget(-1n), 'purchase_storage_reserve_required'),
+    'STOP beside the key stops the wallet': () => stoppedBy(keyDir, budget(1n), 'funded_purchase_unavailable'),
+    'STOP in the state folder stops the wallet': () => stoppedBy(stateDir, budget(1n), 'funded_purchase_unavailable'),
+    'STOP stops the engine': () => stoppedBy(stateDir, () => simulated.buy('fixture-report', approve), 'Writes are stopped'),
   };
   const loose = [];
   for (const [name, check] of Object.entries(checks)) if (!await check()) loose.push(name);

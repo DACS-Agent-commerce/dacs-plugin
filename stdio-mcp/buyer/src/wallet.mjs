@@ -8,8 +8,12 @@ import {LISTING_ID} from './directory.mjs';
 import {MAX_PRICE_OS} from './protocol-contract.mjs';
 import {FEE_CEILING_DEM} from './write-fee.mjs';
 import {PAYEE} from './payee.mjs';
+import {requireFundedPurchaseGate} from './wallet-seam.mjs';
 
-export {FUNDED_HOLD, requireFundedPurchase, requirePurchaseRuntime, createKeystoreWalletActions} from './wallet-seam.mjs';
+export {FUNDED_HOLD, requirePurchaseRuntime, createKeystoreWalletActions} from './wallet-seam.mjs';
+
+/** Throw funded_purchase_unavailable while funded purchases are on hold. */
+export function requireFundedPurchase() { requireFundedPurchaseGate(); }
 
 const HEX64=/^[0-9a-f]{64}$/, HEX=/^(?:[0-9a-f]{2})+$/, OS=/^(0|[1-9][0-9]{0,35})$/;
 const SELLER={test: value => canonicalDemosAgentPublicKey(value) !== null};
