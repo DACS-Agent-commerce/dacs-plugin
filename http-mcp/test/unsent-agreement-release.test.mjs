@@ -2,6 +2,7 @@
 // over the enabled app, the installed client and its real wallet journal.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync, readdirSync } from 'node:fs';
 import './helpers/lift-purchase-hold.mjs';
 
 const { toolRaw } = await import('./helpers/flows.mjs');
@@ -147,6 +148,16 @@ test('a busy journal is told as not started, another journal fault as uncertain,
     assert.equal(w.events(elapsed, ANCHOR_NOT_ISSUED).length, 1);
     assert.equal(await stageOf(elapsed), 'denied-unsigned');
   });
+});
+
+test('no source file deletes, drops, renames or replaces a delivery row', () => {
+  const sources = new URL('../src/', import.meta.url), TABLE = 'agreement_create_deliveries';
+  const statements = [`DELETE\\s+FROM\\s+["'\`[]?${TABLE}`, `(DROP|ALTER)\\s+TABLE\\s+(IF\\s+EXISTS\\s+)?["'\`[]?${TABLE}`, `REPLACE\\s+INTO\\s+["'\`[]?${TABLE}`, '(DELETE\\s+FROM|(DROP|ALTER)\\s+TABLE|REPLACE\\s+INTO)\\s+["\'`[]?\\$\\{'];
+  const removes = text => statements.some(statement => new RegExp(statement, 'i').test(text));
+  for (const sql of [`DELETE FROM ${TABLE}`, `delete\n  from "${TABLE}"`, `DROP TABLE IF EXISTS ${TABLE}`, `ALTER TABLE ${TABLE} RENAME TO x`, `INSERT OR REPLACE INTO ${TABLE}`, 'DELETE FROM ${table}']) assert.ok(removes(sql), sql);
+  const files = readdirSync(sources, { recursive: true }).filter(name => name.endsWith('.mjs')), texts = files.map(name => readFileSync(new URL(name, sources), 'utf8'));
+  assert.ok(texts.some(text => text.includes(`CREATE TABLE IF NOT EXISTS ${TABLE}`)), 'the scan reads the file that makes the table');
+  assert.deepEqual(files.filter((_name, index) => removes(texts[index])), []);
 });
 
 test('a purchase stopped because its wallet is locked names the purchase that holds the wallet', async t => {

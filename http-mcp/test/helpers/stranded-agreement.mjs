@@ -38,10 +38,11 @@ const publicKeyOf = claim => createPublicKey({ format: 'jwk', key: { kty: 'OKP',
  *
  * `clock.at` sets the app's time, else it is the real one. `nonces.pass` lets that many more nonce reads through and fails the
  * rest. `asked` lists the purchase of each release call the client got, and `faults.retire`, when set, runs before that call.
+ * `faults.status` runs before every status read, and `faults.verify` before that read of the passive reader.
  */
 export async function releaseWorld(t, { settings = {}, base = installedClient } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'stranded-agreement-')), evidence = new WeakMap(), closers = [];
-  const clock = { at: null }, nonces = { pass: Infinity }, asked = [], faults = { retire: null };
+  const clock = { at: null }, nonces = { pass: Infinity }, asked = [], faults = { retire: null, status: null, verify: null };
   const client = { ...base,
     createProtocolPurchases(options) {
       if (options.passiveOnly === true) return base.createProtocolPurchases(options);
@@ -52,8 +53,8 @@ export async function releaseWorld(t, { settings = {}, base = installedClient } 
         dacsProtocol: { ...payable.dacsProtocol, sellerTransport, nativePaymentEvidence, walletAgreement } });
     },
     createPurchaseService(options) {
-      const service = base.createPurchaseService(options);
-      if (options.passiveOnly === true) return service;
+      const built = base.createPurchaseService(options), service = { ...built, status(...args) { faults.status?.(); return built.status(...args); } };
+      if (options.passiveOnly === true) return { ...service, async verifyDeal(args) { faults.verify?.(); return built.verifyDeal(args); } };
       return { ...service, async retireUnsentAgreementPlan(args) {
         asked.push(args.operationId);
         await faults.retire?.(args);
@@ -183,15 +184,16 @@ function saveAnchor(w, buyer, purchase, walletAnchor, event, data) {
  *
  * `read` names the nonce read that fails: `handoff` (the default) leaves a prepared plan, `plan` leaves none, and null fails none,
  * so the plan is issued and the real delivery stores its request. `beforeRequest(purchase)` runs once before the wallet is asked.
- * `fenced` expects the client's refusal `wallet-fenced` and saves it as the client does. Returns the purchase with its `plan()`.
+ * `fenced` expects the client's refusal `wallet-fenced` and saves it as the client does. `held` is for a closed purchase hold: the
+ * buyer's session is open already. Returns the purchase with its `plan()`.
  */
-export async function strandedAgreement(w, buyer, { purchase, read = 'handoff', beforeRequest, fenced = false, ...options } = {}) {
+export async function strandedAgreement(w, buyer, { purchase, read = 'handoff', beforeRequest, fenced = false, held = false, ...options } = {}) {
   purchase ??= await openPurchase(w, buyer, options);
   const { jobId, artifact } = purchase, logicalAddress = fixedPriceAgreementLogicalAddress(jobId), agreementHash = contentHash(artifact);
   const input = { logicalAddress, artifact, writer: buyer.user.wallet.claim, artifactKind: 'Agreement', jobId, receiptContentHash: agreementHash };
   saveAnchor(w, buyer, purchase, input, ANCHOR_INTENT, { logicalAddress, agreementHash });
   // The open purchase refuses its release, but the call writes the recovery row and opens the buyer's session.
-  await assert.rejects(w.retire(buyer, purchase), { code: 'invalid_state' });
+  await assert.rejects(w.retire(buyer, purchase), { code: held ? 'purchase_path_held' : 'invalid_state' });
   const bridge = w.bridgeOf(buyer, purchase);
   w.nonces.pass = { handoff: 1, plan: 0 }[read] ?? Infinity;
   w.hooks.beforeWalletRequest = beforeRequest && (() => beforeRequest(purchase));
