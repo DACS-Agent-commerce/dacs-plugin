@@ -60,8 +60,8 @@ test('a portal purchase action whose stored handoff expiry has passed, is missin
   const open = seedHandoffPurchase(h, { accountId, wallet: user.wallet.address, key: 'open' });
   const check = observe();
   await assert.rejects(h.app.services.purchases.prepareHandoff({ operationId: open.id, token: open.token }), clientRefusal('agreement_payment_held'), 'an open handoff reaches the client');
-  check(3, open.id);
-  assert.equal(node.reads.length - reads, 3);
+  check(4, open.id);
+  assert.equal(node.reads.length - reads, 4);
 });
 
 test('an expired MCP bearer token is refused 401 before any purchase session lookup or node read', async (t) => {
@@ -87,8 +87,8 @@ test("account A's purchase naming B's linked wallet is refused not_found on the 
   const [a, b] = [await linkedUser(h), await linkedUser(h)];
   const check = observe();
   await assert.rejects(h.app.services.purchases.prepare(prepareArgs(h, b, 'b-1')), clientRefusal('dacs_protocol_unavailable'), 'B\'s session is bound');
-  check(3);
-  assert.deepEqual(node.reads, Array(5).fill('getBlockByNumber'));
+  check(4);
+  assert.deepEqual(node.reads, Array(6).fill('getBlockByNumber'));
   const crossed = seedHandoffPurchase(h, { accountId: accountOf(h, a), wallet: b.wallet.address, key: 'crossed' });
   const reads = node.reads.length;
   const rows = databaseRows(h.app.db);
@@ -128,8 +128,8 @@ test('the purchase facade routes every member by startup state and buyer session
   await assert.rejects(purchases.prepare({ ...prepareArgs(h, user), accountId: 'acct_without_wallets' }), clientRefusal('not_found'), 'no proven session: prepare');
   check(0);
   await assert.rejects(purchases.prepare(prepareArgs(h, user)), clientRefusal('dacs_protocol_unavailable'), 'proven session: prepare');
-  check(3);
-  assert.deepEqual(node.reads, Array(5).fill('getBlockByNumber'));
+  check(4);
+  assert.deepEqual(node.reads, Array(6).fill('getBlockByNumber'));
   for (const name of ACTIONS) {
     await assert.rejects(purchases[name]({ operationId: unproven.id, token: unproven.token }), clientRefusal('not_found'), `no proven session: ${name}`);
     check(0);
@@ -170,11 +170,11 @@ test("after buyer session A ends by unlinking its wallet, A's next action refuse
   const purchaseOfA = seedHandoffPurchase(h, { accountId: accountOf(h, a), wallet: a.wallet.address, key: 'a' });
   const check = observe();
   await assert.rejects(h.app.services.purchases.prepareHandoff({ operationId: purchaseOfA.id, token: purchaseOfA.token }), clientRefusal('agreement_payment_held'), 'A\'s session is bound');
-  check(3, purchaseOfA.id);
-  assert.deepEqual(node.reads, Array(5).fill('getBlockByNumber'));
+  check(4, purchaseOfA.id);
+  assert.deepEqual(node.reads, Array(6).fill('getBlockByNumber'));
   await assert.rejects(h.app.services.purchases.prepare(prepareArgs(h, b, 'b-1')), clientRefusal('dacs_protocol_unavailable'), 'B\'s session is bound');
-  check(3);
-  assert.deepEqual(node.reads, Array(8).fill('getBlockByNumber'));
+  check(4);
+  assert.deepEqual(node.reads, Array(10).fill('getBlockByNumber'));
   h.app.db.prepare('DELETE FROM wallets WHERE address = ?').run(a.wallet.address);
   const remaining = observe();
   const reads = node.reads.length;
@@ -199,8 +199,8 @@ test('a restart after a buyer session bound and before any effect holds the purc
   const purchase = seedHandoffPurchase(h, { accountId: accountOf(h, user), wallet: user.wallet.address });
   const check = observe();
   await assert.rejects(h.app.services.purchases.prepareHandoff({ operationId: purchase.id, token: purchase.token }), clientRefusal('agreement_payment_held'));
-  check(3, purchase.id);
-  assert.deepEqual(node.reads, Array(5).fill('getBlockByNumber'));
+  check(4, purchase.id);
+  assert.deepEqual(node.reads, Array(6).fill('getBlockByNumber'));
   const rows = outsideRecovery(h), saved = recoveryRow(h, purchase.id);
   await h.restart();
   const reopened = observe();

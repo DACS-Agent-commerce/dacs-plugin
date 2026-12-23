@@ -380,7 +380,8 @@ test('after a successful startup binding and with SDK purchase admission admitte
   }
 
   const { h, node, a, b, composed, origins, reads, rows } = await closedOwnerSession(t);
-  await assert.rejects(composed.purchases.prepare(prepareArgs(h, a)), error => error.code === 'profile_not_admitted' && error.cause?.code === 'transport_closed');
+  // Closing retired A's session, so A's call binds again too and meets the same refusal as B's below.
+  await assert.rejects(composed.purchases.prepare(prepareArgs(h, a)), error => error.code === 'tp1_authority_failed' && error.cause?.code === 'transport_closed');
   // B's session would bind after the close: the closed owner refuses it before any node read, and the client's
   // transport_closed, not a tp1 code, answers as the bare tp1_authority_failed.
   await assert.rejects(composed.purchases.prepare(prepareArgs(h, b, 'bind-b')), (error) => error.code === 'tp1_authority_failed' && error.cause?.code === 'transport_closed');
@@ -392,7 +393,7 @@ test('after a successful startup binding and with SDK purchase admission admitte
   const open = await composeOver(t, h, node, origins);
   const opened = node.reads.length;
   await assert.rejects(open.purchases.prepare(prepareArgs(h, b, 'bind-b')), prepareRefused);
-  assert.equal(node.reads.length - opened, 3, 'B binds, its source reads the authority and the purchase checks authority');
+  assert.equal(node.reads.length - opened, 4, 'B binds, its source reads the authority, its admission checks it and so does the purchase');
   assert.deepEqual(sellerOrigins(h, origins), []);
   assert.equal(databaseRows(h.app.db), rows);
 });
@@ -401,7 +402,8 @@ test('after a successful startup binding, a closed owner connection makes prepar
   const { h, a, composed, origins, rows } = await closedOwnerSession(t);
   const lookup = t.mock.method(h.app.services.ops, 'findByKey');
   const error = await clientRefusal(() => composed.purchases.prepare(prepareArgs(h, a)));
-  assert.deepEqual([error.code, error.cause?.code], ['profile_not_admitted', 'transport_closed']);
+  // Closing retired A's session, so this call binds again and answers the code of a refused bind.
+  assert.deepEqual([error.code, error.cause?.code], ['tp1_authority_failed', 'transport_closed']);
   assert.equal(lookup.mock.callCount(), 0);
   assert.deepEqual(sellerOrigins(h, origins), []);
   assert.equal(databaseRows(h.app.db), rows, 'no action ran');

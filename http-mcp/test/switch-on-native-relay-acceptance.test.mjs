@@ -221,7 +221,7 @@ test('preparing an Agreement purchase refuses before any wallet bridge is built'
   const user = await linkedUser(h);
   const [originsBefore, readsBefore] = [origins.length, node.reads.length];
   await assert.rejects(h.app.services.purchases.prepare(prepareArgs(h, user, 'held-1')), prepareRefused);
-  assertOnlyBindingReads({ h, origins, node, originsBefore, readsBefore }, 3, 'the refused prepare');
+  assertOnlyBindingReads({ h, origins, node, originsBefore, readsBefore }, 4, 'the refused prepare');
   const [{ options, built: protocol }] = calls.protocol;
   const { walletAgreement } = options.dacsProtocol;
   assert.equal(walletAgreement.journal, h.app.services.clientJournal);
@@ -250,7 +250,7 @@ test('two purchases select separate bridges through one buyer-session protocol a
   assert.equal(calls.service[1].options.protocol, calls.protocol[1].built);
   assert.deepEqual(bridge.calls, []);
   // Each new session binds and builds its source (one read more); the second purchase of a session reads once.
-  assertOnlyBindingReads({ h, origins, node, originsBefore, readsBefore }, 7, 'the refused purchases');
+  assertOnlyBindingReads({ h, origins, node, originsBefore, readsBefore }, 9, 'the refused purchases');
 
   // (b) The selector over an injected test context and a spy receiver standing in for the walletAgreement configuration.
   const journal = laneJournal();
@@ -362,7 +362,7 @@ test('one buyer session builds one protocol and one purchase service that share 
   assert.equal(configuration.sourceCapability, recorded.sources[0]);
   assert.equal(typeof configuration.requestWallet, 'function');
   assert.equal(h.app.db.prepare('SELECT COUNT(*) AS n FROM agreement_create_deliveries').get().n, 0, 'no wallet request reached the CREATE delivery');
-  assertOnlyBindingReads({ h, origins, node, originsBefore, readsBefore }, 7, 'the buyer session');
+  assertOnlyBindingReads({ h, origins, node, originsBefore, readsBefore }, 9, 'the buyer session');
 });
 
 /** An atomic buyer-wallet journal double whose withWalletLock runs each lane's work one at a time; `locks` counts lock takes. */
