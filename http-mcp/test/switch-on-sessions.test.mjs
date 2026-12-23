@@ -20,11 +20,12 @@ const { createStartIntents } = await import('../src/portal/start-intent.mjs');
 const { OFFLINE_PROFILE, DEVNET_SOURCE } = await import('../public/portal-intent/intent.mjs');
 
 const clientRefusal = code => error => error.code === code && error.cause === undefined;
+// A step of a new order on a purchase that saved no Listing stops at the seller gate, before the client.
 const sessionRefusals = {
-  issueApprovalChallenge: 'agreement_payment_held', approve: 'agreement_payment_held', prepareHandoff: 'agreement_payment_held',
-  nativePaymentLane: 'native_payment_lane_held', reportWalletResult: 'agreement_payment_held', cancel: 'not_found', agreementIdentity: 'dacs_protocol_unavailable',
-  agreementPlan: 'dacs_protocol_unavailable', agreementSubmit: 'dacs_protocol_unavailable', completionRequest: 'dacs_protocol_unavailable',
-  completionCountersign: 'dacs_protocol_unavailable', protocolRecheck: 'dacs_protocol_unavailable',
+  issueApprovalChallenge: 'seller_listing_unverified', approve: 'agreement_payment_held', prepareHandoff: 'agreement_payment_held',
+  nativePaymentLane: 'native_payment_lane_held', reportWalletResult: 'agreement_payment_held', cancel: 'not_found', agreementIdentity: 'seller_listing_unverified',
+  agreementPlan: 'seller_listing_unverified', agreementSubmit: 'seller_listing_unverified', completionRequest: 'dacs_protocol_unavailable',
+  completionCountersign: 'dacs_protocol_unavailable', protocolRecheck: 'seller_listing_unverified',
 };
 const PASSIVE = ['status', 'portalOperation', 'portalEvidence', 'verifyDeal', 'planRunning', 'nativePaymentLaneRead'];
 // Every purchase action except prepare, each called with a purchase id and its handoff token.
@@ -58,8 +59,8 @@ test('a portal purchase action whose stored handoff expiry has passed, is missin
   const open = seedHandoffPurchase(h, { accountId, wallet: user.wallet.address, key: 'open' });
   const check = observe();
   await assert.rejects(h.app.services.purchases.prepareHandoff({ operationId: open.id, token: open.token }), clientRefusal('agreement_payment_held'), 'an open handoff reaches the client');
-  check(2, open.id);
-  assert.equal(node.reads.length - reads, 2);
+  check(3, open.id);
+  assert.equal(node.reads.length - reads, 3);
 });
 
 test('an expired MCP bearer token is refused 401 before any purchase session lookup or node read', async (t) => {
@@ -85,8 +86,8 @@ test("account A's purchase naming B's linked wallet is refused not_found on the 
   const [a, b] = [await linkedUser(h), await linkedUser(h)];
   const check = observe();
   await assert.rejects(h.app.services.purchases.prepare(prepareArgs(h, b, 'b-1')), clientRefusal('dacs_protocol_unavailable'), 'B\'s session is bound');
-  check(2);
-  assert.deepEqual(node.reads, Array(4).fill('getBlockByNumber'));
+  check(3);
+  assert.deepEqual(node.reads, Array(5).fill('getBlockByNumber'));
   const crossed = seedHandoffPurchase(h, { accountId: accountOf(h, a), wallet: b.wallet.address, key: 'crossed' });
   const reads = node.reads.length;
   const rows = databaseRows(h.app.db);
@@ -126,13 +127,14 @@ test('the purchase facade routes every member by startup state and buyer session
   await assert.rejects(purchases.prepare({ ...prepareArgs(h, user), accountId: 'acct_without_wallets' }), clientRefusal('not_found'), 'no proven session: prepare');
   check(0);
   await assert.rejects(purchases.prepare(prepareArgs(h, user)), clientRefusal('dacs_protocol_unavailable'), 'proven session: prepare');
-  check(2);
-  assert.deepEqual(node.reads, Array(4).fill('getBlockByNumber'));
+  check(3);
+  assert.deepEqual(node.reads, Array(5).fill('getBlockByNumber'));
   for (const name of ACTIONS) {
     await assert.rejects(purchases[name]({ operationId: unproven.id, token: unproven.token }), clientRefusal('not_found'), `no proven session: ${name}`);
     check(0);
     await assert.rejects(purchases[name]({ operationId: proven.id, token: proven.token }), clientRefusal(sessionRefusals[name]), `proven session: ${name}`);
-    check(1, name === ACTIONS[0] ? proven.id : undefined);
+    // The client reads the node once per call; the seller gate refuses before it.
+    check(sessionRefusals[name] === 'seller_listing_unverified' ? 0 : 1, name === ACTIONS[0] ? proven.id : undefined);
   }
 
   const { operation: { accountId, id }, handoffToken: token } = h.app.services.ops.createIdempotent(purchaseArgs(h, user));
@@ -167,11 +169,11 @@ test("after buyer session A ends by unlinking its wallet, A's next action refuse
   const purchaseOfA = seedHandoffPurchase(h, { accountId: accountOf(h, a), wallet: a.wallet.address, key: 'a' });
   const check = observe();
   await assert.rejects(h.app.services.purchases.prepareHandoff({ operationId: purchaseOfA.id, token: purchaseOfA.token }), clientRefusal('agreement_payment_held'), 'A\'s session is bound');
-  check(2, purchaseOfA.id);
-  assert.deepEqual(node.reads, Array(4).fill('getBlockByNumber'));
+  check(3, purchaseOfA.id);
+  assert.deepEqual(node.reads, Array(5).fill('getBlockByNumber'));
   await assert.rejects(h.app.services.purchases.prepare(prepareArgs(h, b, 'b-1')), clientRefusal('dacs_protocol_unavailable'), 'B\'s session is bound');
-  check(2);
-  assert.deepEqual(node.reads, Array(6).fill('getBlockByNumber'));
+  check(3);
+  assert.deepEqual(node.reads, Array(8).fill('getBlockByNumber'));
   h.app.db.prepare('DELETE FROM wallets WHERE address = ?').run(a.wallet.address);
   const remaining = observe();
   const reads = node.reads.length;
@@ -196,8 +198,8 @@ test('a restart after a buyer session bound and before any effect holds the purc
   const purchase = seedHandoffPurchase(h, { accountId: accountOf(h, user), wallet: user.wallet.address });
   const check = observe();
   await assert.rejects(h.app.services.purchases.prepareHandoff({ operationId: purchase.id, token: purchase.token }), clientRefusal('agreement_payment_held'));
-  check(2, purchase.id);
-  assert.deepEqual(node.reads, Array(4).fill('getBlockByNumber'));
+  check(3, purchase.id);
+  assert.deepEqual(node.reads, Array(5).fill('getBlockByNumber'));
   const rows = outsideRecovery(h), saved = recoveryRow(h, purchase.id);
   await h.restart();
   const reopened = observe();
@@ -324,7 +326,8 @@ test('after a successful startup binding, the recheck, Start and CREATE routes p
   const user = await linkedUser(h);
   const purchase = seedHandoffPurchase(h, { accountId: accountOf(h, user), wallet: user.wallet.address });
   const rows = outsideRecovery(h);
-  const expected = { 'protocol/recheck': 'dacs_protocol_unavailable', 'intent/start': 'intent_unsupported', 'intent/plan': 'intent_refused', 'intent/sign': 'intent_refused',
+  // The recheck of a purchase with no seller commitment is a new order step, and this one saved no Listing to verify.
+  const expected = { 'protocol/recheck': 'seller_listing_unverified', 'intent/start': 'intent_unsupported', 'intent/plan': 'intent_refused', 'intent/sign': 'intent_refused',
     'agreement-create/challenge': 'start_not_live', 'agreement-create/claim': 'delivery_missing', 'agreement-create/pass': 'not_found' };
   const bodies = { 'agreement-create/challenge': { start: 's' }, 'agreement-create/claim': { challengeId: 'c', signature: 's' },
     'agreement-create/pass': { hash: 'h', history: [], start: 's' } };
@@ -333,7 +336,7 @@ test('after a successful startup binding, the recheck, Start and CREATE routes p
       { ...bodies[route] ?? { address: user.wallet.address, intent: 'intent', signature: 'signature' }, token: purchase.token });
     assert.equal(answer.body.error, code, route);
   }
-  assert.equal(rechecks, 1);
+  assert.equal(rechecks, 0, 'the seller gate refused before the client');
   assert.equal(admissions, 1);
   assert.equal(h.app.db.prepare('SELECT COUNT(*) AS n FROM relay_capabilities').get().n, 0, 'no relay capability was minted');
   assert.deepEqual(outsideRecovery(h), rows);
@@ -366,6 +369,86 @@ async function readerApp(t, { env, ...overrides } = {}) {
   return { h, node, origins, clock, accountId, wallet, user, purchases, ops, save, unlink, ...recorder };
 }
 
+const absentPurchase = { status: 404, body: { error: 'not_found', message: 'operation not found' } };
+
+for (const read of ['nativePaymentLaneRead', 'view', 'nativePaymentLane']) {
+  for (const change of ['unlink', 'application clock', 'wall clock', 'still linked']) {
+    test(`${read} at the end of its last wait: ${change}`, async t => {
+      const entered = Promise.withResolvers(), release = Promise.withResolvers();
+      const retained = { record: 'private-lane-result' }, identity = { label: 'private-seller-identity' };
+      const wait = async () => { entered.resolve(); await release.promise; };
+      const { h, purchases, calls, save, unlink, clock } = await readerApp(t, {
+        env: { DACS_SELLER_IDENTITIES: 'on' },
+        // A service may retain evidence. The page must refuse before asking for it.
+        passive: { portalEvidence: () => ({ next: 'private-evidence' }) },
+        session: { [read]: async () => { await wait(); return retained; } },
+      });
+      t.mock.method(h.app.services.sellerIdentities, 'read', async () => { await wait(); return identity; });
+      const { operation, operationId, token, lane, portal } = save();
+      const deadline = Date.parse(operation.handoffExpiresAt);
+      const logStart = h.logs.length;
+      const before = databaseRows(h.app.db);
+      const work = read === 'view' ? portal('view') : purchases[read](lane);
+      await Promise.race([entered.promise, work.then(() => assert.fail('the last read was never reached'))]);
+      if (read !== 'nativePaymentLane') assert.equal(databaseRows(h.app.db), before);
+      if (change === 'unlink') unlink();
+      if (change === 'application clock') clock.value = deadline;
+      if (change === 'wall clock') t.mock.method(Date, 'now', () => deadline);
+      if (read === 'view' && change === 'still linked') {
+        h.app.db.prepare("UPDATE operations SET status = 'approved' WHERE id = ?").run(operationId);
+      }
+      const rows = databaseRows(h.app.db);
+      release.resolve();
+      if (change === 'still linked') {
+        if (read === 'view') {
+          const { status, body } = await work;
+          assert.equal(status, 200);
+          assert.deepEqual([body.id, body.status, body.termsHash, body.sellerIdentity], [operationId, 'approved', operation.termsHash, identity]);
+          assert.equal(body.evidence.next, 'private-evidence');
+        } else assert.equal(await work, retained);
+      } else {
+        if (read === 'view') {
+          assert.deepEqual(await work, absentPurchase);
+          assert.deepEqual(calls, []);
+        } else await assert.rejects(work, notFound);
+        const logs = h.logs.slice(logStart).join('\n');
+        for (const secret of [token, operation.termsHash, identity.label, retained.record, 'private-evidence', operation.terms.buyer.wallet, operationId]) {
+          assert.equal(logs.includes(secret), false);
+        }
+      }
+      assert.equal(databaseRows(h.app.db), rows);
+    });
+  }
+}
+
+test('both page polls check the link after waiting for the same recheck', async t => {
+  const entered = Promise.withResolvers(), joined = Promise.withResolvers(), release = Promise.withResolvers();
+  const { h, user, ops, accountId, save, unlink, calls } = await readerApp(t, { env: autoEnv, session: {
+    async protocolRecheck(_, { operationId }) {
+      const operation = ops.get(accountId, operationId);
+      entered.resolve();
+      await release.promise;
+      return { operation };
+    },
+  } });
+  // A saved commitment makes the recheck a recovery, which reaches the client without a new Listing check.
+  const { portal } = save({}, { state: committedState(h, user) });
+  const first = portal('protocol/recheck');
+  await Promise.race([entered.promise, first.then(() => assert.fail('expected a recheck'))]);
+  // The automatic poll authenticates and joins the existing task in the same turn.
+  const read = ops.getByHandoff;
+  t.mock.method(ops, 'getByHandoff', (...args) => { joined.resolve(); return read(...args); });
+  const second = portal('auto/recheck');
+  await Promise.race([joined.promise, second.then(() => assert.fail('expected the second poll'))]);
+  unlink();
+  const rows = databaseRows(h.app.db);
+  release.resolve();
+  const answers = await Promise.all([first, second]);
+  assert.deepEqual(answers, [absentPurchase, absentPurchase]);
+  assert.deepEqual(calls.map(c => c.name), ['protocolRecheck']);
+  assert.equal(databaseRows(h.app.db), rows);
+});
+
 test('portalOperation returns the stored purchase synchronously, with its retained seller suspension, and binds no session', async t => {
   const { h, node, clock, accountId, wallet, purchases, ops, save, factories } = await readerApp(t);
   const { operationId, token } = save({ at: clock.value - DAY_MS });
@@ -379,7 +462,8 @@ test('portalOperation returns the stored purchase synchronously, with its retain
   assert.equal(node.reads.length, reads);
   assert.equal(purchases.status(accountId, operationId).operation.status, 'expired');
   assert.equal(databaseRows(h.app.db), before);
-  await assert.rejects(purchases.issueApprovalChallenge({ operationId, token, address: wallet }), { code: 'agreement_payment_held' });
+  // The challenge is a new order step: the session's fresh verification of the saved Listing refuses it before the client.
+  await assert.rejects(purchases.issueApprovalChallenge({ operationId, token, address: wallet }), { code: 'listing_not_transactable' });
 });
 
 test('portalOperation and the lane read answer not_found before any session for a wrong, short or missing token, an unknown id, another kind of operation, a noncanonical, missing or passed expiry on either clock, and a wrong or unlinked wallet', async t => {
@@ -448,9 +532,16 @@ test('a reader the installed client lacks answers not_configured before a sessio
   }
 });
 
+/** The saved state of an order whose seller has committed, which the seller gate treats as recovery. */
+function committedState(h, user) {
+  const { state } = purchaseArgs(h, user);
+  state.protocol.commitment = { contentHash: 'c'.repeat(64) };
+  return state;
+}
+
 async function revokeDuringBinding(t, page, expire) {
-  const { h, purchases, save, calls, node, unlink, clock, accountId } = await readerApp(t);
-  const { lane, operationId } = save();
+  const { h, user, purchases, save, calls, node, unlink, clock, accountId } = await readerApp(t);
+  const { lane, operationId } = save({}, page ? { state: committedState(h, user) } : {});
   node.reset();
   node.mode = 'gated';
   const work = page ? purchases.verifyDeal({ operationId, accountId, attachOnly: true }) : purchases.nativePaymentLaneRead(lane);
@@ -460,6 +551,8 @@ async function revokeDuringBinding(t, page, expire) {
   assert.deepEqual(page ? [reserved?.state, reserved?.revision] : reserved, page ? ['active', 1] : undefined);
   if (expire) clock.value += 7 * DAY_MS;
   else unlink();
+  // The session's source makes its own authority read after the binding; it is answered, not held.
+  node.mode = 'answer';
   node.release();
   await assert.rejects(work, notFound);
   assert.equal(calls.length, 0);
@@ -470,7 +563,8 @@ test('a wallet unlinked or a link expired while the session binds reads no lane'
 });
 
 test('a wallet unlinked while the page binds prevents verification', async t => {
-  await revokeDuringBinding(t, true, false);
+  // The seller gate checks the wallet again but not the link of a committed order, so the expired link shows the page's own check.
+  for (const expire of [false, true]) await revokeDuringBinding(t, true, expire);
 });
 
 test('a failed lane binding keeps its cause and a retry opens a new session', async t => {
@@ -489,6 +583,27 @@ function toolError(result, code) {
   assert.equal(JSON.parse(result.content[0].text).error, code);
   assert.equal(result.structuredContent, undefined);
 }
+
+test("another account's status, verify_deal and cancel of a purchase answer not_found before any reader, and its account status does not list it", async t => {
+  const { h, user, save, calls, factories } = await readerApp(t);
+  const other = await linkedUser(h, scopes);
+  const { operationId, raw } = save();
+  assert.equal((await raw('get_purchase_status')).structuredContent.operationId, operationId);
+  assert.ok(calls.length > 0);
+  calls.length = 0;
+  const rows = databaseRows(h.app.db), sessions = factories.length;
+
+  for (const name of ['get_purchase_status', 'verify_deal', 'cancel_wallet_handoff']) {
+    const result = await toolRaw(h, other, name, { operationId });
+    assert.equal(calls.length, 0, name);
+    toolError(result, 'not_found');
+  }
+  assert.equal(factories.length, sessions);
+  assert.equal(databaseRows(h.app.db), rows);
+  const purchases = async account => (await toolRaw(h, account, 'get_account_status')).structuredContent.purchases;
+  assert.deepEqual(await purchases(other), []);
+  assert.deepEqual((await purchases(user)).map(p => p.operationId), [operationId]);
+});
 
 test('the portal view, get_purchase_status and verify_deal answer through the shared facade with their real arguments', async t => {
   for (const expired of [false, true]) {
@@ -536,6 +651,8 @@ test('evidence and planRunning answer only for a purchase an authenticated call 
   await Promise.race([node.requested, binding]);
   assert.equal(purchases.planRunning(status), false);
   assert.equal(purchases.portalEvidence(verified).actionable, false);
+  // The session's source makes its own authority read after the binding; it is answered, not held.
+  node.mode = 'answer';
   node.release();
   const action = (await binding).operation;
   const reads = node.reads.length;
@@ -712,15 +829,23 @@ test('automatic recheck uses the buyer session and both callers discard a result
       await release.promise;
       return result;
     };
-    const { h, ops, accountId, clock, unlink, save, calls } = await readerApp(t, {
+    const { h, user, ops, accountId, clock, unlink, save, calls } = await readerApp(t, {
       env: autoEnv, session: { verifyDeal: pause }, passive: { verifyDeal: pause },
     });
+    if (page) {
+      // Without a saved seller commitment the seller gate verifies the saved Listing first, and it does not verify here.
+      const { portal } = save({ key: 'uncommitted' }), rows = outsideRecovery(h);
+      const refused = await portal('auto/recheck');
+      assert.deepEqual(calls.map(c => [c.reader, c.name]), [], 'no session verifyDeal, no recheck and no reader call');
+      assert.deepEqual([refused.status, refused.body.error], [409, 'listing_not_transactable']);
+      assert.deepEqual(outsideRecovery(h), rows);
+    }
     for (const change of ['none', 'remove', 'expire', 'expired', 'unlink']) {
       entered = Promise.withResolvers();
       release = Promise.withResolvers();
       calls.length = 0;
       reserved = undefined;
-      const { operationId, token, portal, raw } = save({ key: change });
+      const { operationId, token, portal, raw } = save({ key: change }, page ? { state: committedState(h, user) } : {});
       if (change === 'expired') clock.value += 7 * DAY_MS;
       const work = page ? portal('auto/recheck') : raw('verify_deal');
       await Promise.race([entered.promise, work]);
@@ -752,7 +877,7 @@ test('automatic recheck uses the buyer session and both callers discard a result
   }
 });
 
-// Without a wallet context the client refuses an Agreement purchase before it counts the unpaid ones, so the limit is
+// Without a protocol Listing verifier and service the client refuses an Agreement purchase before it counts the unpaid ones, so the limit is
 // asked of the client service the server composed.
 test('the composed client service refuses a second unpaid purchase for the same account and writes nothing', async (t) => {
   const { services, purchaseClientNamespace } = capturedClient();
@@ -805,4 +930,15 @@ test('a recovered page recheck reads without opening a session or reserving an e
   assert.equal(answer.verification.outcome, 'readback_only');
   assert.deepEqual(calls.map(c => [c.name, c.reader, c.args[0].attachOnly]), [['verifyDeal', true, undefined]]);
   assert.equal(databaseRows(h.app.db), before);
+});
+
+test('a lane reader waiting on an open session refuses a replacement link before calling the service', async t => {
+  const { h, wallet, purchases, save, calls } = await readerApp(t, { session: { nativePaymentLaneRead: async () => ({}) } });
+  const { lane } = save();
+  await purchases.nativePaymentLaneRead(lane);
+  calls.length = 0;
+  const waiting = purchases.nativePaymentLaneRead(lane);
+  h.app.db.prepare('UPDATE wallets SET link_challenge_id = ? WHERE address = ?').run('new-link', wallet);
+  await assert.rejects(waiting, notFound);
+  assert.deepEqual(calls, []);
 });

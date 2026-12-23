@@ -55,8 +55,9 @@ test('the inventory lists every retained surface that can carry outside text and
     [server, 'error: code, message: rendered', 'error: code, message: rendered, hint: message', 'mcp:failure#hint'],
     [server, '...(cause ? { cause } : {}),', '', 'mcp:failure#cause'],
     [routes, 'delivery: deliveryView(operation.id)', "sellerNote: 'outside', delivery: deliveryView(operation.id)", 'portal:POST ' + purchasePath + '/view#answer.sellerNote'],
+    [routes, '{poll:{pending:polled.pending,afterMs:1000}});', '{echo:req.body.echo,poll:{pending:polled.pending,afterMs:1000}});', 'portal:POST ' + purchasePath + '/protocol/recheck#answer.echo'],
     [routes, '...body, ...(error.details', '...body, echo: error.message, ...(error.details', 'portal:error-body#error.echo'],
-    [routes, 'return purchaseView(operation, {}, identity);', 'if (req.body.echo) return res.status(202).json({ echo: req.body.echo }); return purchaseView(operation, {}, identity);', 'branch:POST ' + purchasePath + '/view#202-echo'],
+    [routes, 'return purchaseView(purchases.portalOperation(req.params.id, req.body?.token), {}, identity);', 'if (req.body.echo) return res.status(202).json({ echo: req.body.echo }); return purchaseView(purchases.portalOperation(req.params.id, req.body?.token), {}, identity);', 'branch:POST ' + purchasePath + '/view#202-echo'],
   ]) await checkMirror([{ file, find, replace }], diagnostic);
 });
 
@@ -110,6 +111,20 @@ async function reports(world, expanding = false) {
         assert.match(document.body.text, /untrusted seller.*truncated/is);
         assert.equal(document.body.querySelector('textarea'), null);
         assert.doesNotMatch(document.body.text, /SHA-256|Canonical report artifact/);
+      }
+      // Older links have no expiry. For dated links the same report must be
+      // followed by exactly one reminder, outside the seller data.
+      if (tool !== 'prepare_purchase') {
+        const { operation } = world;
+        const expiry = world.ops.get(operation.accountId, operation.id).handoffExpiresAt;
+        assert.ok(expiry);
+        operation.handoffExpiresAt = expiry;
+        try {
+          const dated = await world.call(tool);
+          assert.equal(dated.structuredContent.linkExpiresAt, expiry);
+          assert.deepEqual(dated.structuredContent.protocol.delivery.report, wrapper);
+          assert.equal(dated.content[0].text, content[0].text + ` The purchase link works until ${expiry}. Save your report before then.`);
+        } finally { delete operation.handoffExpiresAt; }
       }
     }
     const view = await world.post('view');

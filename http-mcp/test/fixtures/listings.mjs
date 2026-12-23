@@ -17,13 +17,14 @@ export function fixtureIdentityBundle(wallet, presentedAt) {
   return { ...unsigned, presentation: { kind: 'per-claim', signatures: [{ ref: wallet.claim, signature: sig }] } };
 }
 
-export function fixtureListing(wallet, { listingId = 'fixture-report', version = 1, price = '2.5', now = Date.now(), notAfter, title = 'Fixture market report', category = 'services.market-report', pricing, acceptedRails, pipeline, publicEndpoint = 'https://seller.example/agent', schemaUrl = 'urn:fixture' } = {}) {
+export function fixtureListing(wallet, { listingId = 'fixture-report', version = 1, price = '2.5', now = Date.now(), notAfter, title = 'Fixture market report', category = 'services.market-report', pricing, acceptedRails, pipeline,
+  publicEndpoint = 'https://seller.example/agent', schemaUrl = 'urn:fixture' } = {}) {
   const draft = {
     dacsVersion: '1',
     listingVersion: version,
     listingId,
     requiredCapabilities: ['SR-1', 'SR-2'],
-    seller: { identity: fixtureIdentityBundle(wallet, now - 1000), displayName: 'Fixture Seller', publicEndpoint },
+    seller: { identity: fixtureIdentityBundle(wallet, now - 1000), displayName: 'Fixture Seller', ...(publicEndpoint === null ? {} : { publicEndpoint }) },
     offering: {
       title,
       description: 'SIMULATED fixture listing for local tests.',
