@@ -80,13 +80,13 @@ function stageCliRun({ httpReport, stdioReport, known }) {
   return { dir, knownPath, rawKnown };
 }
 
-test('committed import-check-known-findings.json is valid, holds all 22 violations and 212 unverifiable findings without line numbers, and refuses release', () => {
+test('committed import-check-known-findings.json is valid, holds all 16 violations and 209 unverifiable findings without line numbers, and refuses release', () => {
   const known = readKnownFindings(DEFAULT_KNOWN_FILE);
-  assert.equal(known.violations.filter((v) => v.plugin === 'http-mcp').length, 5);
-  assert.equal(known.violations.filter((v) => v.plugin === 'stdio-mcp').length, 17);
+  assert.equal(known.violations.filter((v) => v.plugin === 'http-mcp').length, 4);
+  assert.equal(known.violations.filter((v) => v.plugin === 'stdio-mcp').length, 12);
   assert.equal(known.unverifiable.filter((u) => u.plugin === 'http-mcp').reduce((s, u) => s + u.count, 0), 83);
-  assert.equal(known.unverifiable.filter((u) => u.plugin === 'stdio-mcp').reduce((s, u) => s + u.count, 0), 129);
-  assert.equal(knownFindingsCount(known), 234);
+  assert.equal(known.unverifiable.filter((u) => u.plugin === 'stdio-mcp').reduce((s, u) => s + u.count, 0), 126);
+  assert.equal(knownFindingsCount(known), 225);
   assert.equal(isReleaseReadyKnownFindings(known), false);
   const raw = readFileSync(DEFAULT_KNOWN_FILE, 'utf8');
   assert.doesNotMatch(raw, /"line"\s*:/, 'no line numbers in the checked-in list');

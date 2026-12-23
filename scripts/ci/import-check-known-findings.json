@@ -20,14 +20,6 @@
     {
       "plugin": "http-mcp",
       "rule": "local-protocol-primitive",
-      "file": "public/portal-intent/intent.mjs",
-      "export": "exactKeys",
-      "cause": "canonical-json: plain-object key-set equality helper in browser page module matched by static JSON.stringify and sort heuristic",
-      "removal": "Split browser-only intent helpers from server-imported modules or rewrite key comparison without JSON.stringify on sorted keys"
-    },
-    {
-      "plugin": "http-mcp",
-      "rule": "local-protocol-primitive",
       "file": "public/portal/purchased-report.mjs",
       "export": "canon",
       "cause": "canonical-json: inner recursive helper inside reportCanonicalJson in browser page module",
@@ -136,46 +128,6 @@
       "export": "verifyArtifact",
       "cause": "artifact-crypto: local verifyArtifact implementation in src/dacs/verify.ts",
       "removal": "Replace with @kynesyslabs/dacs verification helpers and delete src/dacs/verify.ts"
-    },
-    {
-      "plugin": "stdio-mcp",
-      "rule": "missing-handler-registration",
-      "file": "src/server.ts",
-      "export": "dacs_buy",
-      "cause": "missing-handler-registration: thin-plugin config expects dacs_buy in src/server.ts, while dacs_buy is registered in buyer/src/server.mjs",
-      "removal": "Align stdio-mcp server tool registration and thin-plugin.config.json entry modules for dacs_buy"
-    },
-    {
-      "plugin": "stdio-mcp",
-      "rule": "missing-handler-registration",
-      "file": "src/server.ts",
-      "export": "dacs_buy_prepare",
-      "cause": "missing-handler-registration: thin-plugin config expects dacs_buy_prepare in src/server.ts, which does not register that tool name",
-      "removal": "Align stdio-mcp server tool registration and thin-plugin.config.json entry modules for dacs_buy_prepare"
-    },
-    {
-      "plugin": "stdio-mcp",
-      "rule": "missing-handler-registration",
-      "file": "src/server.ts",
-      "export": "dacs_get_listing",
-      "cause": "missing-handler-registration: thin-plugin config expects dacs_get_listing in src/server.ts, which registers demos_dacs_* tools while dacs_get_listing lives in buyer/src/tools-discovery.mjs",
-      "removal": "Align stdio-mcp server tool registration and thin-plugin.config.json entry modules for dacs_get_listing"
-    },
-    {
-      "plugin": "stdio-mcp",
-      "rule": "missing-handler-registration",
-      "file": "src/server.ts",
-      "export": "dacs_purchase_status",
-      "cause": "missing-handler-registration: thin-plugin config expects dacs_purchase_status in src/server.ts, while dacs_purchase_status is registered in buyer/src/server.mjs",
-      "removal": "Align stdio-mcp server tool registration and thin-plugin.config.json entry modules for dacs_purchase_status"
-    },
-    {
-      "plugin": "stdio-mcp",
-      "rule": "missing-handler-registration",
-      "file": "src/server.ts",
-      "export": "dacs_search",
-      "cause": "missing-handler-registration: thin-plugin config expects dacs_search in src/server.ts, which registers demos_dacs_* tools while dacs_search lives in buyer/src/tools-discovery.mjs",
-      "removal": "Align stdio-mcp server tool registration and thin-plugin.config.json entry modules for dacs_search"
     }
   ],
   "unverifiable": [
@@ -381,7 +333,7 @@
       "plugin": "stdio-mcp",
       "file": ".",
       "kind": "entry-client-unverifiable",
-      "count": 5
+      "count": 2
     },
     {
       "plugin": "stdio-mcp",

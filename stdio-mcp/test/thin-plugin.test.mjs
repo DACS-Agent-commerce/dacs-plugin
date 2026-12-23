@@ -376,9 +376,45 @@ test('argument-index and scan-only-root grammar passes positive controls and ref
   refusedUnscanned(f.run(), ['registrationCalls', 'scanOnlyRoots:"src/absent.mjs"'], 'both keys');
 });
 
+test('sameAs gives an entry its own row with its target\'s result, and refuses invalid forms', t => {
+  // Valid sameAs appearing before its target (dacs_buy_prepare -> dacs_buy)
+  const f = fixture(t);
+  f.config.entries[2] = {name: 'dacs_buy_prepare', sameAs: 'dacs_buy'};
+  const pass = f.run();
+  assert.equal(pass.exitCode, 0);
+  assert.deepEqual(pass.entries.map(e => e.name), names);
+  assert.deepEqual(pass.entries[2], {name: 'dacs_buy_prepare', modules: ['src/server.ts'], reachesClient: true});
+
+  // Target that does not reach client propagates reachesClient: false to the sameAs row
+  const g = fixture(t);
+  g.put('src/no-client.js', `server.registerTool('dacs_buy', {}, () => {});`);
+  g.config.entries[2] = {name: 'dacs_buy_prepare', sameAs: 'dacs_buy'};
+  g.config.entries[3] = {name: 'dacs_buy', modules: [{file: 'src/no-client.js', registration: 'dacs_buy'}]};
+  const noClient = g.run();
+  assert.equal(noClient.exitCode, 1);
+  assert.deepEqual(noClient.entries[2], {name: 'dacs_buy_prepare', modules: ['src/no-client.js'], reachesClient: false});
+  assert.deepEqual(noClient.entries[3], {name: 'dacs_buy', modules: ['src/no-client.js'], reachesClient: false});
+
+  // Invalid forms: absent target, target that is itself a sameAs, self-target, both sameAs and modules
+  for (const [label, edit] of [
+    ['absent target', c => { c.entries[2] = {name: 'dacs_buy_prepare', sameAs: 'no_such_tool'}; }],
+    ['sameAs chain', c => { c.entries[2] = {name: 'dacs_buy_prepare', sameAs: 'dacs_purchase_status'}; c.entries[4] = {name: 'dacs_purchase_status', sameAs: 'dacs_buy'}; }],
+    ['self target', c => { c.entries[2] = {name: 'dacs_buy_prepare', sameAs: 'dacs_buy_prepare'}; }],
+    ['both sameAs and modules', c => { c.entries[2] = {name: 'dacs_buy_prepare', sameAs: 'dacs_buy', modules: [{file: 'src/server.ts', registration: 'dacs_buy_prepare'}]}; }],
+  ]) {
+    const h = fixture(t);
+    edit(h.config);
+    const r = h.run();
+    assert.equal(r.exitCode, 2, label);
+    assert.ok(r.unverifiable.some(u => u.rule === 'invalid-entry'), label);
+  }
+});
+
 test('absent registration-call and scan-only keys behave as empty lists, and present null or non-array values are refused', t => {
   const shipped = JSON.parse(fs.readFileSync(new URL('../scripts/thin-plugin.config.json', import.meta.url), 'utf8'));
-  for (const config of [shipped, fixture(t).config]) assert.deepEqual(['registrationCalls', 'scanOnlyRoots'].filter(key => Object.hasOwn(config, key)), []);
+  assert.deepEqual(['registrationCalls', 'scanOnlyRoots'].filter(key => Object.hasOwn(shipped, key)), ['scanOnlyRoots']);
+  assert.deepEqual(shipped.scanOnlyRoots, ['src/server.ts']);
+  assert.deepEqual(['registrationCalls', 'scanOnlyRoots'].filter(key => Object.hasOwn(fixture(t).config, key)), []);
   const run = keys => { const f = fixture(t); f.put('src/app.mjs', 'export const start = () => 1;'); Object.assign(f.config, keys); return f.run(); };
   for (const [keys, modules] of [
     [{}, ['src/server.ts']],

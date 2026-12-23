@@ -8,14 +8,17 @@ text. It never imports or runs the modules it checks.
 
 The checker starts from five tools: `dacs_search`, `dacs_get_listing`,
 `dacs_buy_prepare`, `dacs_buy` and `dacs_purchase_status`. It reads the modules
-configured for each tool and follows their imports. `src/server.ts` has to
-register all five. The buyer's modules are read when they are present:
+configured for each tool and follows their imports:
 
 - `buyer/src/tools-discovery.mjs` has to register `dacs_search` and
   `dacs_get_listing`;
-- `buyer/src/server.mjs` has to register `dacs_buy` and `dacs_purchase_status`.
+- `buyer/src/server.mjs` has to register `dacs_buy` and `dacs_purchase_status`;
+- `dacs_buy_prepare` uses `sameAs` pointing to `dacs_buy`, because purchase
+  begins in `dacs_buy` rather than a separate tool.
 
-No buyer module registers `dacs_buy_prepare`. The checker reports:
+`src/server.ts` is listed under `scanOnlyRoots` so its full import graph is
+still scanned even though it does not register the purchase tools yet. The
+checker reports:
 
 - a module that does not register its tool, or does not reach the
   `@kynesyslabs/dacs-client` package (a type-only import does not count);
@@ -203,9 +206,9 @@ this boundary: they still open a wallet, sign and broadcast themselves.
 
 The `stdio-mcp` workflow runs the checker's own tests with
 `npm run test:thin-plugin`. One of those tests expects the checker to exit `1`
-and to name five missing tool registrations, so it has to change once the tools
-are registered. A green step means the checker works as tested, not that this
-package passes it. CI does not run `npm run check:thin-plugin`.
+because of local copies in `src/dacs/` with no missing tool registrations. A
+green step means the checker works as tested, not that this package passes it.
+CI does not run `npm run check:thin-plugin`.
 
 The command matrix in the root `README.md` has a `Checker regression suite` row
 for a separate job in `import-check.yml`. That row is pending and the job does
@@ -216,10 +219,10 @@ make the checker pass either.
 ## Current result
 
 Over this package the checker exits `1` (`violation`). Run it for the full list.
-A pass needs at least these two to be resolved:
+A pass needs at least these to be resolved:
 
-- `missing-handler-registration`: `src/server.ts`, the plugin's entry, registers
-  none of the five tools.
+- `local-dacs-module` and `local-protocol-primitive`: local copies remain under
+  `src/dacs/` and in `buyer/src/engine.mjs`.
 - `entry-does-not-reach-client`: every module of a tool must reach
   `@kynesyslabs/dacs-client` through imports that run. The core,
   `@kynesyslabs/dacs`, is a different package and does not count. If something

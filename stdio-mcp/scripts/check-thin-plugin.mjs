@@ -230,11 +230,31 @@ export function checkThinPlugin(root, config) {
   const report = {violation: row => violations.push(row), unverifiable: row => unverifiable.push(row), waiver: row => waivers.push(row), edge: row => edges.push(row)};
   const scan = createModuleScanner({ts, config, resolve, exportOrigin: originOf, rel, report, modules});
 
-  const entryResults = [];
+  const entryResultsByIndex = new Map(), plainResults = new Map(), plainEntries = [], sameAsEntries = [], sameAsNames = new Set();
   // A module registration serves one entry, so one handler cannot count as covering two.
   const claimed = new Map();
-  for (const entry of config.entries) {
-    if (typeof entry?.name !== 'string' || !Array.isArray(entry.modules) || !entry.modules.length) { issue(unverifiable, 'invalid-entry', root); continue; }
+  // Each module root reaches the client on its own, through runtime (not type-only) imports.
+  const reachesClient = start => {
+    const seen = new Set(); let hit = false;
+    const go = (file, runtime) => {
+      const key = `${file}:${runtime}`; if (seen.has(key)) return; seen.add(key);
+      for (const imp of modules.get(file)?.imports ?? []) {
+        const active = runtime && !imp.typeOnly;
+        if (imp.kind === 'package' && imp.name === CLIENT && active) hit = true;
+        if (imp.kind === 'local') go(imp.file, active);
+      }
+    }; go(start, true); return hit;
+  };
+  for (const [index, entry] of config.entries.entries()) {
+    if (!entry || typeof entry !== 'object' || typeof entry.name !== 'string') { issue(unverifiable, 'invalid-entry', root); continue; }
+    const hasSameAs = Object.hasOwn(entry, 'sameAs'), hasModules = Object.hasOwn(entry, 'modules');
+    if (hasSameAs) {
+      sameAsNames.add(entry.name);
+      if (hasModules || typeof entry.sameAs !== 'string' || !entry.sameAs) { issue(unverifiable, 'invalid-entry', root, 0, entry.name); continue; }
+      sameAsEntries.push({index, entry});
+      continue;
+    }
+    if (!Array.isArray(entry.modules) || !entry.modules.length) { issue(unverifiable, 'invalid-entry', root); continue; }
     const starts = [];
     for (const m of entry.modules) {
       if (typeof m?.file !== 'string' || typeof m.registration !== 'string') { issue(unverifiable, 'invalid-entry-module', root); continue; }
@@ -247,27 +267,24 @@ export function checkThinPlugin(root, config) {
       starts.push(f);
       if (!scan(f).registrations.includes(m.registration)) issue(violations, 'missing-handler-registration', f, 0, `${entry.name}:${m.registration}`);
     }
-    // Each module root reaches the client on its own, through runtime (not type-only) imports.
-    const reachesClient = start => {
-      const seen = new Set(); let hit = false;
-      const go = (file, runtime) => {
-        const key = `${file}:${runtime}`; if (seen.has(key)) return; seen.add(key);
-        for (const imp of modules.get(file)?.imports ?? []) {
-          const active = runtime && !imp.typeOnly;
-          if (imp.kind === 'package' && imp.name === CLIENT && active) hit = true;
-          if (imp.kind === 'local') go(imp.file, active);
-        }
-      }; go(start, true); return hit;
-    };
     const lacking = starts.filter(r => !reachesClient(r)), client = starts.length > 0 && lacking.length === 0;
     if (!starts.length) issue(unverifiable, 'missing-purchase-entry', root, 0, entry.name);
     if (!client) issue(unverifiable.length ? unverifiable : violations, unverifiable.length ? 'entry-client-unverifiable' : 'entry-does-not-reach-client', root, 0, `${entry.name}:${lacking.map(rel).join(',')}`);
-    entryResults.push({name: entry.name, modules: starts.map(rel), reachesClient: client});
+    const row = {name: entry.name, modules: starts.map(rel), reachesClient: client};
+    entryResultsByIndex.set(index, row);
+    plainResults.set(entry.name, row);
+    plainEntries.push(row);
   }
+  for (const {index, entry} of sameAsEntries) {
+    const target = plainResults.get(entry.sameAs);
+    if (!target || sameAsNames.has(entry.sameAs)) { issue(unverifiable, 'invalid-entry', root, 0, `${entry.name}:${entry.sameAs}`); continue; }
+    entryResultsByIndex.set(index, {name: entry.name, modules: [...target.modules], reachesClient: target.reachesClient});
+  }
+  const entryResults = [...entryResultsByIndex.entries()].sort((a, b) => a[0] - b[0]).map(([, row]) => row);
   for (const file of scanOnlyFiles) scan(file);
-  return finish(entryResults);
+  return finish(entryResults, plainEntries);
 
-  function finish(entries = []) {
+  function finish(entries = [], bfsEntries = entries) {
     const exitCode = violations.length ? 1 : unverifiable.length ? 2 : 0;
     const dedup = rows => [...new Map(rows.map(r => [JSON.stringify(r), r])).values()];
     // Multi-source breadth-first traversal from the entry modules: one shortest local import chain
@@ -275,7 +292,7 @@ export function checkThinPlugin(root, config) {
     // already reached is never queued again, so a cycle ends the walk.
     const adjacency = new Map(), shortest = new Map(), queue = [];
     for (const edge of edges) if (edge.kind === 'local') adjacency.set(edge.from, [...(adjacency.get(edge.from) ?? []), edge.to]);
-    for (const entry of entries) for (const module of entry.modules) if (!shortest.has(module)) { shortest.set(module, {entry: entry.name, chain: [module], chainKind: 'import'}); queue.push(module); }
+    for (const entry of bfsEntries) for (const module of entry.modules) if (!shortest.has(module)) { shortest.set(module, {entry: entry.name, chain: [module], chainKind: 'import'}); queue.push(module); }
     for (let i = 0; i < queue.length; i++) {
       const previous = shortest.get(queue[i]);
       for (const to of adjacency.get(queue[i]) ?? []) if (!shortest.has(to)) { shortest.set(to, {...previous, chain: [...previous.chain, to]}); queue.push(to); }
