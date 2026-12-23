@@ -41,7 +41,7 @@ test("an unavailable controlling terminal refuses before approval registration a
   assert.throws(() => terminal.acquire(), refused(cause));
   const buyer = { buy() { terminal.acquire(); registrations++; walletCalls++; } };
   const register = t.mock.method(McpServer.prototype, 'registerTool');
-  const server = createBuyerServer({ buyer, terminal });
+  const server = createBuyerServer({ buyer, terminal, projectListing: assert.fail });
   const buy = register.mock.calls.find(call => call.arguments[0] === 'dacs_buy').arguments[2];
   const result = await buy({ listingId: 'report', version: 1, seller: 'fixture-seller' });
   assert.deepEqual([opens, registrations, walletCalls], [2, 0, 0]);
@@ -220,7 +220,7 @@ test('keystore budget checks use the paid write ceiling and preserve the wallet 
   // The same wallet refusal through dacs_buy names the limit and gives no amount.
   const { createBuyerServer } = await import('../../src/server.mjs');
   const register = t.mock.method(McpServer.prototype, 'registerTool');
-  const server = createBuyerServer({ buyer: { buy: () => check(2n) } });
+  const server = createBuyerServer({ buyer: { buy: () => check(2n) }, projectListing: assert.fail });
   const { arguments: [, , buy] } = register.mock.calls.find(call => call.arguments[0] === 'dacs_buy');
   const reply = await buy({ listingId: 'report', version: 1, seller: 'fixture-seller' }), limit = { error: 'purchase_budget_cap_exceeded' };
   assert.deepEqual(reply, { content: [{ type: 'text', text: JSON.stringify(limit) }], structuredContent: limit, isError: true });

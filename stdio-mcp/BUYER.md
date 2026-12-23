@@ -192,7 +192,7 @@ purchase.
 
 ## Terminal
 
-The server writes each approval link only to its controlling terminal. Without one, as in Claude Desktop, it refuses every approval with `approval_terminal_unavailable`. `dacs_buy` names a refusal only by a code from a fixed list: a reason of the Listing check, a declined approval, a page or terminal that cannot open, purchases switched off (also by a stop file), or a spent daily limit (`purchase_budget_cap_exceeded`, without amounts). Every other cause is `buyer_operation_refused`. To start the server, run `npm run build` and then `npm run start:buyer` in `stdio-mcp`, from an interactive shell. That command copies the built files into `buyer/dist` first. A host that starts `buyer/src/server.mjs` itself needs `node buyer/scripts/stage-config.mjs` after each build.
+The server writes each approval link only to its controlling terminal. Without one, as in Claude Desktop, it refuses every approval with `approval_terminal_unavailable`. `dacs_buy` names a refusal only by a code from a fixed list: a reason of the Listing check, a declined approval, a page or terminal that cannot open, purchases switched off (also by a stop file), or a spent daily limit (`purchase_budget_cap_exceeded`, without amounts). Every other cause is `buyer_operation_refused`. If that cause is the Listing, the answer also says what to do next, and the server writes the reason as one line to its error output. To start the server, run `npm run build` and then `npm run start:buyer` in `stdio-mcp`, from an interactive shell. That command copies the built files into `buyer/dist` first. A host that starts `buyer/src/server.mjs` itself needs `node buyer/scripts/stage-config.mjs` after each build.
 
 ## Locks
 

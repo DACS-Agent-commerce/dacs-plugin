@@ -74,6 +74,14 @@ function isAnchor(value) {
     && Object.keys(value).length === 2;
 }
 
+/** Returns a frozen copy of the five fields that name one exact Listing on the chain, or null unless each has its one valid form. */
+export function exactListingPin(value) {
+  const { listingId, version, seller, contentHash, anchor } = value ?? {};
+  if (typeof listingId !== 'string' || !LISTING_ID.test(listingId) || normalizeVersion(version) === null || claimIdentity(seller) === null
+    || !isHash(contentHash) || !isAnchor(anchor) || anchor.kind !== 'storage-program' || anchor.locator === '') return null;
+  return Object.freeze({ listingId, version, seller, contentHash, anchor: Object.freeze(copyAnchor(anchor)) });
+}
+
 function copyAnchor({ kind, locator }) {
   return { kind, locator };
 }

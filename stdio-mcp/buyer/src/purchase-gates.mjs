@@ -1,0 +1,140 @@
+// The checks that decide whether a purchase may start or go on. They sign, send and write nothing, and open no page, key or wallet.
+import { CREATE_STORAGE_RESERVE_OS, isOfflineWalletAgreement, OFFLINE_AGREEMENT_MODE, OperationError, PAID_WRITE_FEE_CEILING_OS } from '@kynesyslabs/dacs-client';
+import { MAX_APPROVAL_SECTION_BYTES, MAX_CREATE_DATA_BYTES } from './approval-records.mjs';
+import { claimIdentity, LISTING_ID, normalizeVersion } from './directory.mjs';
+import { PURCHASE_JOURNAL_MAX_BYTES } from './journal.mjs';
+import { isPurchaseId } from './purchase-id.mjs';
+import { readPaymentNetworkFeeOs } from './purchase-store.mjs';
+
+const refuse = (code, message = code, details) => { throw new OperationError(code, message, details && Object.freeze(details)); };
+
+const MEMBERS = {
+  listingId: value => typeof value === 'string' && LISTING_ID.test(value),
+  version: value => normalizeVersion(value) !== null,
+  seller: value => claimIdentity(value) !== null,
+};
+const FLAGS = ['newPurchase', 'new_purchase'];
+const INPUT_TEXT = {
+  ...Object.fromEntries(Object.keys(MEMBERS).map(name => [name + ':missing', name + ' is missing.'])),
+  ...Object.fromEntries(FLAGS.map(name => [name + ':wrong', name + ' must be true or false.'])),
+  'listingId:wrong': 'listingId is not a valid Listing ID.',
+  'version:wrong': 'version must be a whole number of at least 1.',
+  'seller:wrong': "seller must be the seller's full lowercase identity.",
+  'null:extra': 'The request has a field that this tool does not know.',
+};
+
+/** One sentence for each row of `fields`, or null when a row is not one that purchaseInput makes. */
+function inputText(fields) {
+  const sentences = fields.map(({ field, problem }) => Object.hasOwn(INPUT_TEXT, `${field}:${problem}`) ? INPUT_TEXT[`${field}:${problem}`] : null);
+  return sentences.length && !sentences.includes(null) ? [...sentences, 'Nothing was signed or paid.'].join(' ') : null;
+}
+
+/**
+ * The request for a purchase in its one spelling, frozen: `{listingId, version, seller, newPurchase}`. `flag` is the caller's name for
+ * the last one, newPurchase or new_purchase, which is false when it is left out. Throws buy_input_invalid. Its `fields` name each
+ * member that is missing or wrong, and one row stands for all unknown members. No supplied value or unknown name is repeated.
+ */
+export function purchaseInput(args, flag) {
+  const given = args !== null && typeof args === 'object' ? args : {}, { [flag]: newPurchase = false } = given;
+  const rows = Object.keys(MEMBERS).filter(name => !MEMBERS[name](given[name])).map(field => ({ field, problem: given[field] === undefined ? 'missing' : 'wrong' }));
+  if (typeof newPurchase !== 'boolean') rows.push({ field: flag, problem: 'wrong' });
+  if (Object.keys(given).some(name => name !== flag && !Object.hasOwn(MEMBERS, name))) rows.push({ field: null, problem: 'extra' });
+  if (rows.length) refuse('buy_input_invalid', inputText(rows), { fields: Object.freeze(rows.map(Object.freeze)) });
+  const { listingId, version, seller } = given;
+  return Object.freeze({ listingId, version, seller, newPurchase });
+}
+
+/** What a person reads when an earlier paid write of purchase `id` blocks the wallet. `paying` is true in a payment step. */
+export function walletBlockedText(id, stage, paying) {
+  const [blocked, freed] = stage === 'payment'
+    ? [`an unfinished payment for purchase ${id}. That payment may or may not have been sent, so no new payment can start from this wallet.`, 'that it was paid']
+    : [`purchase ${id}. Its order record may or may not have been sent, so no new purchase can start from this wallet.`, 'what happened to it'];
+  return `This wallet is blocked by ${blocked} Check it with dacs_purchase_status and that purchase ID. If the network shows ${freed}, the wallet is free again. `
+    + 'If it was never sent, this version cannot free the wallet. You can buy with another wallet. '
+    + (paying ? "Nothing was signed or paid for this purchase's payment. The fee for starting it was already spent." : 'Nothing was signed or paid for this new request.');
+}
+
+/** The text for a refusal of these checks that a person can act on, made from its closed code and details and never from its message.
+ * Null for every other error and for details that these checks did not make. */
+export function gateRefusalText(error) {
+  try {
+    const { code, details } = error;
+    if (code === 'buy_input_invalid') return inputText(details.fields);
+    const { blockingPurchaseId: id, stage, paying } = details;
+    if (code === 'purchase_wallet_blocked' && isPurchaseId(id) && Object.hasOwn(SLOTS, stage) && typeof paying === 'boolean') return walletBlockedText(id, stage, paying);
+  } catch { /* nothing to say */ }
+  return null;
+}
+
+// The paid slot of each stage. A payment is named before an order record.
+const SLOTS = { payment: '2:payment', anchor: '1:anchor-create' };
+
+/** The purchase and stage whose paid write may have left and is not settled yet, or null. `except` is left out. Only the saved journal
+ * decides: a closed approval, elapsed time and a refused settlement prove nothing. */
+function blockingWrite({ entries, useIntents = {}, settlementIntents = [] }, except) {
+  const ids = [...new Set([...Object.keys(entries), ...Object.keys(useIntents)])].filter(id => id !== except).sort();
+  const settled = (id, stage) => (stage === 'anchor' && entries[id]?.agreementAnchor === 'done')
+    || settlementIntents.some(row => row.purchaseId === id && row.stage === stage && row.state === 'done');
+  for (const [stage, name] of Object.entries(SLOTS)) {
+    const id = ids.find(each => {
+      const slot = useIntents[each]?.[name];
+      // A slot saved without its state counts as claimed.
+      return (stage === 'payment' && entries[each]?.payment === 'issued') || (slot && (slot.writeState ?? 'issued') === 'issued' && !settled(each, stage));
+    });
+    if (id) return { id, stage };
+  }
+  return null;
+}
+function requireFreeWallet(snapshot, paying, except) {
+  const blocking = blockingWrite(snapshot, except);
+  if (blocking) refuse('purchase_wallet_blocked', walletBlockedText(blocking.id, blocking.stage, paying), { blockingPurchaseId: blocking.id, stage: blocking.stage, paying });
+}
+
+const bytesOf = value => Buffer.byteLength(JSON.stringify(value));
+/** Whether a validated journal has room for the records of one more purchase, in its approval section and as a whole. */
+export function approvalRecordHasRoom(snapshot) {
+  const { approvals = {}, useIntents = {} } = snapshot;
+  return bytesOf({ approvals, useIntents }) + MAX_CREATE_DATA_BYTES <= MAX_APPROVAL_SECTION_BYTES
+    && bytesOf(snapshot) + MAX_CREATE_DATA_BYTES <= PURCHASE_JOURNAL_MAX_BYTES;
+}
+
+/**
+ * The checks over one purchase service and one open journal, frozen. `assertPayeeAllowed(payee)` applies the user's address list: it
+ * returns nothing or throws. Throws buyer_operation_refused when a function is missing. Refusals of the journal, the client and the
+ * list pass through unchanged.
+ */
+export function createPurchaseGates({ service, journal, assertPayeeAllowed } = {}) {
+  if (![service?.prepare, journal?.withLock, journal?.read, assertPayeeAllowed].every(member => typeof member === 'function')) refuse('buyer_operation_refused');
+  /** Throws agreement_mode_required unless the saved purchase has the Agreement mode. */
+  function agreement(operation) {
+    if (isOfflineWalletAgreement(operation) !== true) refuse('agreement_mode_required');
+  }
+  return Object.freeze({
+    /** Before a new purchase: the wallet has no unsettled paid write and the journal has room. Takes the wallet lock for one read. */
+    beforeNew: () => journal.withLock(async () => {
+      const snapshot = await journal.read();
+      requireFreeWallet(snapshot, false);
+      if (!approvalRecordHasRoom(snapshot)) refuse('approval_record_full');
+    }),
+    /** The same wallet check in a step of `purchaseId`, which alone is left out. The caller holds the lock. `paying` picks the text. */
+    async freeFor(purchaseId, { paying } = {}) { requireFreeWallet(await journal.read(), paying === true, purchaseId); },
+    /** Throws purchase_charge_cap when the storage reserve and both network fees together pass the ceiling for one purchase. */
+    async cost() {
+      const total = BigInt(CREATE_STORAGE_RESERVE_OS) + 2n * await readPaymentNetworkFeeOs(service);
+      if (total > BigInt(PAID_WRITE_FEE_CEILING_OS)) refuse('purchase_charge_cap');
+    },
+    /** Prepares a purchase, always with an Agreement, and returns the client's result. A caller that names a mode is refused. */
+    async prepare(request) {
+      if ('protocol' in request) refuse('buyer_operation_refused');
+      const { accountId, listingId, version, seller, idempotencyKey } = request;
+      const result = await service.prepare({ accountId, listingId, version, seller, idempotencyKey, protocol: OFFLINE_AGREEMENT_MODE });
+      agreement(result?.operation);
+      return result;
+    },
+    agreement,
+    /** Asks the user's address list about the payee in the saved terms. An answer other than nothing is a refusal. */
+    payee(operation) {
+      if (assertPayeeAllowed(operation.terms.seller.payee) !== undefined) refuse('purchase_payee_not_allowed');
+    },
+  });
+}

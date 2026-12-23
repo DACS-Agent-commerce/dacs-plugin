@@ -113,10 +113,12 @@ function marker(real, target) {
   if (state.probe === 'invalid') return undefined;
   return real(target);
 }
-// Only the server composed from the observed runtime gets the test seller's discovery reads.
+// Only the server composed from the observed runtime gets the test seller's discovery reads. Its results, and with `raw` those of the
+// reader, are shown as they are: the shipped start shows no Listing as for sale.
 function discovery(real, target, deps) {
-  const composed = state?.seller && deps.directoryClient === state.runtime.directory;
-  return real(target, composed ? { ...deps, ...sellerDiscovery(state.seller, deps.clock) } : deps);
+  const composed = state?.seller && deps.directoryClient === state.runtime.directory, projectListing = async result => result;
+  if (composed) return real(target, { ...deps, ...sellerDiscovery(state.seller, log ? Date.now : () => state.clock), projectListing });
+  return real(target, state?.raw ? { ...deps, projectListing } : deps);
 }
 /** Forward dependencies in the isolated server import, recording only fixture events. */
 export const observe = {
@@ -175,7 +177,7 @@ export function keyless(dir, mismatch) {
 
 /** Run a real handler in keystore mode with a controlled clock, lease and memory store. The actions are simulated
  * unless `held` keeps the wallet's own. With `chain` or `held` the engine reads the signed test Listing through the real
- * reader, otherwise the current offer of a test seller. */
+ * reader, otherwise the current offer of a test seller. With `raw` the Listing tool shows the reader's own result. */
 export async function session(t, options = {}) {
   const s = reset({ ...options, dir: directory(t), active: [Promise.withResolvers(), Promise.withResolvers()] });
   const { createBuyerServerFromEnv } = await import('../../src/server.mjs');
