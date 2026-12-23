@@ -29,10 +29,19 @@ CREATE.
 
 Covered profiles are `fixed-price-pay-dem/v1` on the simulated fixture and
 `sr2-wallet-agreement/v1` on the source-pinned devnet Agreement transport,
-without an Agreement context. Fixture writes are server-side simulated writes;
-devnet covers one buyer Agreement CREATE with a ceiling of 4 DEM. The planned
-write list and total fee calculation support additional steps without changing
-the intent format, but no buyer Vet write is enabled yet.
+without an Agreement context, and SDK purchases on the approved testnet record.
+Fixture writes are server-side simulated writes; devnet covers one buyer
+Agreement CREATE with a ceiling of 4 DEM. On testnet one limit of 18 DEM covers
+all network costs of the purchase, storage included; the price comes on top.
+The planned write list and total fee calculation support additional steps
+without changing the intent format, but no buyer Vet write is enabled yet.
+
+The page passes on what it knows of SDK purchases. While that is unknown, it
+starts nothing and refuses step-by-step signing with `profile_unknown`. A page
+known to have no SDK purchases keeps the step-by-step approvals, except for an
+SDK purchase, which it refuses with `sdk_purchase_start_only`. The start
+sequence does not pass on the testnet fee limit yet, so a testnet Start
+refuses with `fee` before its dialog.
 
 The wallet hash-checks the signed Listing supplied at Start against the
 approved Listing pin and verifies its one ed25519 signature by the seller.
@@ -52,11 +61,25 @@ Agreement, wallet, chain, nonce and exact debit ceiling. The existing SDK
 verifies both Agreement signatures, builds the CREATE itself and keeps its
 write journal and no-resend fencing.
 
-Operator and DEM-delivery context profiles keep per-step approvals. The current
-DEM capability requires seller-signed records for both parties and does not
-expose their provenance to the browser. A buyer-written seller Vet needs new
-producer, consumer, broker and wallet artifact support; the one-approval path
-refuses these contexts until that work is done.
+Other operator and DEM-delivery context profiles keep per-step approvals. A
+testnet purchase has seller-signed Vet records for both parties. Its gate signs
+in this order, each step only after its own check:
+
+1. the app-session authorization, before its validity window ends;
+2. the identity presentation, only with the nonce of the seller's challenge,
+   which was checked against this bundle first, and before it expires. After an
+   attempt no other challenge is accepted; a resumed bundle must carry the nonce
+   saved with it;
+3. the Agreement, only for the draft checked with this purchase's own Vet
+   references and with the challenge time saved for the purchase;
+4. the claim of the one Agreement CREATE request. The wallet derives this text
+   itself from the approved Start, the checked Agreement and the served delivery,
+   and refuses any difference, a delivery that is not `issued`, a fee limit above
+   the Start's, and a passed deadline.
+
+Each Start takes a token before its first check. Only the Start that holds the
+token opens the dialog, uses the approval or ends it, so an older Start that
+finishes late neither uses nor ends a newer one.
 
 A mismatch stops before the affected signature or write. The Start lives for
 at most 10 minutes. Locks, wallet/session changes, newer Starts, peer-tab
@@ -81,7 +104,7 @@ auth signature) and only read back; a later drop changes nothing about it.
 
 Durable IndexedDB claims, keyed by the
 server's Start record, are written before each purchase signature request
-(identity, delegation, Agreement, anchor or broker session), so none of these
+(identity, delegation, Agreement, anchor, broker session or claim), so none of these
 is requested twice under one approval, even after a reload or in another tab.
 The four operator RPC auth signatures are not claimed: each is fresh by
 design (the operator refuses a reused or stale source set), so a claim could
