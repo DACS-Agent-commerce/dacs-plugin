@@ -1163,12 +1163,12 @@ function sizeError(update = false) {
 
 test('every committed write step reloads after the journal is reopened', async t => {
   const h = await journalCase(t), world = paidWorld('anchor-create'), first = await delegation();
-  assert.ok(isPurchaseOperationId(purchaseId));
-  const older = {active: oldId, entries: {[oldId]: {payment: 'issued', agreementAnchor: 'done'}},
-    purchases: {[oldId]: {status: 'started'}}};
+  const holder = 'pur_HOLDER0123456789';
+  assert.ok([purchaseId, holder].every(isPurchaseOperationId));
+  const older = {active: holder, entries: {[holder]: {payment: 'issued', agreementAnchor: 'done'}}};
   h.set({...h.disk(), ...older});
   const bytes = h.bytes();
-  assert.equal((await h.reopen()).version, 2);
+  assert.equal((await h.reopen()).version, 3);
   assert.equal(h.bytes(), bytes);
   await h.refuses(() => h.update(bind(1, {...bindingFor(1), purchaseId: oldId})), badBinding);
   const original = world.preview();

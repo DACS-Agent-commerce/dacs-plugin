@@ -416,7 +416,7 @@ row('the room kept for a new purchase holds the longest entry, reservations, day
   const id = idOf(7001), amount = '9'.repeat(39), hash = '0'.repeat(64), last = Number.MAX_SAFE_INTEGER, longest = '\u0001'.repeat(256), code = 'x'.repeat(64);
   const amounts = {priceOs: amount, networkFeeOs: amount, storageFeeOs: amount}, stages = ['anchor', 'payment'];
   const each = (count, make) => stages.flatMap(stage => Array.from({length: count}, () => ({stage, key: JSON.stringify([id, stage]), ...make(stage)})));
-  const empty = {version: 2, revision: 0, active: null, entries: {}, purchases: {}, reservations: [], moves: [], settlementIntents: []};
+  const empty = {version: 3, revision: 0, active: null, store: {identity: '0'.repeat(32)}, entries: {}, reservations: [], moves: [], settlementIntents: []};
   const full = {...empty, revision: last, active: id,
     entries: {[id]: {payment: 'approved', agreementAnchor: 'approved', termsHash: hash, state: 'executed', reservation: id, payee: '0x' + hash, amountOs: amount, feeCeilingOs: amount}},
     reservations: each(1, () => ({purchaseId: id, intentId: randomUUID(), state: 'closed-refused', parts: amounts, code, ledgerRevision: last, binding: {operationId: id, reservedWriteId: longest}})),
