@@ -254,7 +254,7 @@ Files: 862 (verbatim 446, edited 247, changed here 49, added 120).
 | `http-mcp/src/portal/wallet-extension-probe.mjs` | `fb8eba958202544a63b35f16ef7c4f99fa503dc3` | verbatim |
 | `http-mcp/src/portal/wallet-rpc.mjs` | `66273c8de2f5cece07c402218fb952fb555bc6ca` | edited: held-gate id renamed; comments: internal references removed; held-write message reworded to the approved status sentence; then changed here: the relay allows `getLastBlockNumber`, which SDK 4.0.34 reads before it signs; then changed here: edits up to this blob, the last that the native relay takes one keyless view per call |
 | `http-mcp/src/seller-identities.mjs` | `35040dac138ad5953c1711ab8927f0a1c16bcf70` | verbatim |
-| `http-mcp/src/store/database.mjs` | `47047a753a00f65f82c50ae1205551d2abb231c0` | changed here after a verbatim import: edits up to this blob, the last that the purchase recovery table is added |
+| `http-mcp/src/store/database.mjs` | `79462102b77f833cfc8bff90d735208944a371b7` | changed here after a verbatim import: edits up to this blob, the last that a signed relay grant keeps a canonical confirmation hash and the refusal of another schema says to keep the file |
 | `http-mcp/src/switch-files.mjs` | `42eb9b315d1674da3e00da5300f637e8b15fd9c8` | verbatim |
 | `http-mcp/src/switches/DACS_ALLOW_LOOPBACK_REDIRECTS.switch` | `a58d7fcbac098f2375e5f7a2eee30e78acfa9339` | verbatim |
 | `http-mcp/src/switches/DACS_BUYER_CHAIN_READBACK.switch` | `1aa8f6dff1549cbd8853fdab49c91619603b080a` | verbatim |

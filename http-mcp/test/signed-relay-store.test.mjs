@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { openDatabase, transaction } from '../src/store/database.mjs';
 import * as relay from '../src/wallet/relay-access.mjs';
@@ -95,6 +95,8 @@ test('a fresh database keeps the signed relay tables and enforces one signed gra
   add('another', 'unsigned', null);
   assert.throws(() => add('second', 'signed', 'signature'), /UNIQUE/);
   add('create', 'signed', 'confirmTx', operationId, 'create', 'claim');
+  assert.equal(db.prepare("SELECT confirmed_canonical_hash FROM signed_relay_grants WHERE kind='create'").get().confirmed_canonical_hash, null);
+  db.prepare("UPDATE signed_relay_grants SET confirmed_canonical_hash=? WHERE kind='create'").run('ab'.repeat(32));
   add('other', 'signed', 'broadcastTx', 'other');
   for (const args of [['signed', null], ['unsigned', 'bind'], ['unsigned', null, 'unused', 'other'],
     ['unsigned', null, 'unused', 'pay', 'other'], ['other', null], ['signed', 'broadcast']]) {
@@ -110,6 +112,7 @@ test('a fresh database keeps the signed relay tables and enforces one signed gra
   assert.throws(() => record('missing', 'bind', 'absent'), /FOREIGN KEY/);
   db.close();
   const reopened = file.open();
+  assert.equal(reopened.prepare("SELECT confirmed_canonical_hash FROM signed_relay_grants WHERE kind='create'").get().confirmed_canonical_hash, 'ab'.repeat(32));
   assert.equal(reopened.prepare('SELECT count(*) AS n FROM signed_relay_grants').get().n, 5);
   assert.equal(reopened.prepare('SELECT count(*) AS n FROM signed_relay_auth').get().n, 5);
 });
@@ -153,4 +156,26 @@ test('a database missing the signed relay tables is refused without changing its
   const before = readFileSync(file.path);
   assert.throws(file.open, { code: 'purchase_state_schema_mismatch' });
   assert.deepEqual(readFileSync(file.path), before);
+});
+
+test('a database made before the confirmed hash column is refused with a clear message and keeps its unfinished purchase', (t) => {
+  const file = databaseFile(t), db = file.open();
+  seedPurchase(db, { operationId });
+  db.exec("UPDATE operations SET status='approved'");
+  if (schema(db).some(({ sql }) => sql.includes('confirmed_canonical_hash'))) db.exec('ALTER TABLE signed_relay_grants DROP COLUMN confirmed_canonical_hash');
+  db.prepare(`INSERT INTO signed_relay_grants (capability_hash,operation_id,account_id,wallet,kind,approved_hash,issuer,expires_at,lane_stage,first_signed_phase)
+    VALUES ('held',?,'acct-relay',?,'pay','approved','handoff',123,'signed','bind')`).run(operationId, BUYER);
+  db.close();
+  const bytes = readFileSync(file.path), files = readdirSync(dirname(file.path));
+  const message = 'purchase state schema mismatch: signed_relay_grants differs. This app database was made by a different version, so this version cannot open it. ' +
+    'Nothing in the file was changed. It may hold an unfinished purchase: keep the file, and check that purchase before buying again. To start without it, use a new data directory.';
+  for (let attempt = 0; attempt < 2; attempt++) {
+    assert.throws(file.open, { code: 'purchase_state_schema_mismatch', message });
+    assert.deepEqual(readFileSync(file.path), bytes);
+    assert.deepEqual(readdirSync(dirname(file.path)), files);
+  }
+  const retained = new DatabaseSync(file.path, { readOnly: true });
+  t.after(() => retained.close());
+  assert.equal(retained.prepare("SELECT value FROM meta WHERE key='schema_version'").get().value, '3');
+  assert.equal(retained.prepare("SELECT status FROM operations JOIN signed_relay_grants ON id=operation_id WHERE lane_stage='signed' AND id=?").get(operationId).status, 'approved');
 });

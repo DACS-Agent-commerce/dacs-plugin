@@ -89,6 +89,17 @@ jobs:
           )
           # Both roots verify the same demosdk archive.
           npm pack @kynesyslabs/demosdk@4.0.34 --silent --pack-destination "$archive_dir" > /dev/null
+      # The pinned SDK's own relay authorization tests. They run after packing, so they
+      # cannot change the archives and can use the build that packing leaves behind.
+      - name: Run the pinned SDK relay authorization tests
+        run: |
+          sdk_source="$RUNNER_TEMP/http-mcp-sdk-source"
+          test "$(node -p "require('./package-lock.json').dacsSdkSourceCommit")" = "$(git -C "$sdk_source" rev-parse HEAD)"
+          report="$RUNNER_TEMP/relay-authorization.tap"
+          (cd "$sdk_source/packages/dacs-client" && node --test --test-concurrency=1 test/relay-authorization.test.mjs) | tee "$report"
+          grep -qx '# tests 7' "$report"
+          grep -qx '# pass 7' "$report"
+          grep -qx '# fail 0' "$report"
       # The candidate gate hashes the source archives and the published wallet SDK
       # against their lockfile pins before any package is placed in the npm cache.
       - name: Validate the SDK input before the http-mcp install

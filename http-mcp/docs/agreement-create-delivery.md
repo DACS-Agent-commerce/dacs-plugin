@@ -52,10 +52,13 @@ requires its original `wallet-journal.sqlite` on startup.
 
 ## Upgrade
 
-The two delivery tables and `purchase_session_recovery` use schema version 3 without migration.
-A version 3 file missing any of them is refused with
-`purchase_state_schema_mismatch`. This pre-release build needs a fresh data directory;
-the earlier file is not changed.
+Schema version 3 requires the two delivery tables, `purchase_session_recovery` and the
+signed relay grant's canonical confirmation hash column. There is no migration.
+The app refuses a different schema at startup with
+`purchase_state_schema_mismatch`, and another version number with
+`unsupported_state_schema_version`. It leaves the file unchanged. Keep it and check
+for an unfinished purchase before buying again. To start without it, this
+pre-release build needs a fresh data directory.
 
 ## Retirement
 
