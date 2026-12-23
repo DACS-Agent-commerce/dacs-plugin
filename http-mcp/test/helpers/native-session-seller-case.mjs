@@ -63,6 +63,7 @@ test('a paid prepare with a signed fixture offer pins that seller and keeps the 
   assert.equal(purchasePathHeld(), false, 'child process lifts the purchase hold');
   let world = null;
   let fixture = null;
+  const cleanupErrors = [];
   try {
     // Fund node double beyond price + both quoted fees + CREATE_STORAGE_RESERVE_OS, within the fee ceiling.
     const quotedFeeOs = BigInt(DEFAULT_NODE_FEES.networkFee + DEFAULT_NODE_FEES.rpcFee) * 1_000_000_000n;
@@ -167,16 +168,15 @@ test('a paid prepare with a signed fixture offer pins that seller and keeps the 
       'same Listing id/version with another seller must refuse listing_not_transactable',
     );
   } finally {
-    const errors = [];
     try {
       await world?.close();
     } catch (error) {
-      errors.push(error);
+      cleanupErrors.push(error);
     } finally {
       try {
         await fixture?.close();
       } catch (error) {
-        errors.push(error);
+        cleanupErrors.push(error);
       } finally {
         try {
           connectorScope.close();
@@ -186,13 +186,13 @@ test('a paid prepare with a signed fixture offer pins that seller and keeps the 
             'closed connector scope refuses bind',
           );
         } catch (error) {
-          errors.push(error);
+          cleanupErrors.push(error);
         } finally {
           observerHooks.deregister();
           delete globalThis[observerKey];
         }
       }
     }
-    if (errors.length > 0) throw errors[0];
   }
+  if (cleanupErrors.length > 0) throw cleanupErrors[0];
 });

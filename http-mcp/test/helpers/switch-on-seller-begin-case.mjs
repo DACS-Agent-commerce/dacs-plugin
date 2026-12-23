@@ -115,6 +115,7 @@ test('each buyer uses only its own verified seller and approval reader for begin
   let worldOffer = null;
   let offHarness = null;
   let fixture = null;
+  const cleanupErrors = [];
 
   try {
     let activeSigner = () => { throw new Error('buyer signer not bound yet'); };
@@ -466,21 +467,20 @@ test('each buyer uses only its own verified seller and approval reader for begin
       await closingDefault;
     }
   } finally {
-    const errors = [];
     for (const resource of [offHarness, worldOffer, worldDefault, fixture]) {
       try {
         await resource?.close();
       } catch (error) {
-        errors.push(error);
+        cleanupErrors.push(error);
       }
     }
     try {
       connectorScope.close();
     } catch (error) {
-      errors.push(error);
+      cleanupErrors.push(error);
     }
     observerHooks.deregister();
     delete globalThis[observerKey];
-    if (errors.length > 0) throw errors[0];
   }
+  if (cleanupErrors.length > 0) throw cleanupErrors[0];
 });

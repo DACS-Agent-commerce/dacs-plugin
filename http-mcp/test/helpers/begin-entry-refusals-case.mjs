@@ -20,6 +20,7 @@ test('begin entry refuses missing, switched-off, copied and closing facades befo
   let world = null;
   let offHarness = null;
   let fixture = null;
+  const cleanupErrors = [];
   try {
     let serviceDispatches = 0;
     const purchaseClientNamespace = {
@@ -95,26 +96,25 @@ test('begin entry refuses missing, switched-off, copied and closing facades befo
     assert.equal(fixture.counts().authenticatedRequests, 0, 'zero seller requests after close started');
     assert.equal(fixture.counts().firstBytes, 0, 'zero seller bytes after close started');
   } finally {
-    const errors = [];
     try {
       await offHarness?.close();
     } catch (error) {
-      errors.push(error);
+      cleanupErrors.push(error);
     } finally {
       try {
         await world?.close();
       } catch (error) {
-        errors.push(error);
+        cleanupErrors.push(error);
       } finally {
         try {
           await fixture?.close();
         } catch (error) {
-          errors.push(error);
+          cleanupErrors.push(error);
         } finally {
           connectorScope.close();
         }
       }
     }
-    if (errors.length > 0) throw errors[0];
   }
+  if (cleanupErrors.length > 0) throw cleanupErrors[0];
 });

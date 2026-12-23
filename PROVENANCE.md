@@ -526,7 +526,7 @@ Files: 1004 (verbatim 388, edited 243, changed here 107, added 266).
 | `http-mcp/test/helpers/agreement-context-interactions.mjs` | `394daf0a79c06daca32a652af4518a580b3eead1` | verbatim |
 | `http-mcp/test/helpers/answer-writer-worker.mjs` | `0dfaa97df64033fb3e15553fae6649b3c626a90d` | verbatim |
 | `http-mcp/test/helpers/approved-record.mjs` | `24405a919c3e6adba9ddf5598e80544e08e7363a` | added: matching approval messages, records and payments for page tests |
-| `http-mcp/test/helpers/begin-entry-refusals-case.mjs` | `f5786ddb799fa7780c5957f17dcddcf17355f9e4` | added: isolated child test verifying private begin-entry refusals on missing, switched-off, copied and closing purchase facades |
+| `http-mcp/test/helpers/begin-entry-refusals-case.mjs` | `df954227183cfec08f7165f1639700bf1a19ce16` | added: isolated child test verifying private begin-entry refusals on missing, switched-off, copied and closing purchase facades |
 | `http-mcp/test/helpers/buyer-chain-readback-flow.mjs` | `f2895f71dc8e79dc7359522fe48af6a59e7921d6` | verbatim |
 | `http-mcp/test/helpers/buyer-chain-readback-identity.mjs` | `318991bcfc372a7dde19bd2eadd128b7352b5432` | verbatim |
 | `http-mcp/test/helpers/claude-commit-retry-coverage-world.mjs` | `ce0def61b6c72ba097c9fc9b2adeaa9223fb201e` | verbatim |
@@ -589,7 +589,7 @@ Files: 1004 (verbatim 388, edited 243, changed here 107, added 266).
 | `http-mcp/test/helpers/native-payment-evidence-flow.mjs` | `130099289985e6c5183736f18c8c589906cd50e2` | verbatim |
 | `http-mcp/test/helpers/native-payment-evidence-harness.mjs` | `192ed2a44f6cd37f7b5a38ddeb6eb50a835a354c` | verbatim |
 | `http-mcp/test/helpers/native-seller-timeout-flow.mjs` | `f21c3866ab90ab39d6b627914b968f329b1aa03e` | verbatim |
-| `http-mcp/test/helpers/native-session-seller-case.mjs` | `cf35905e077ec9ca0a44fabd5c8e7199577031c3` | added: isolated child test verifying signed-offer prepare, internal connector scoping and pre-dispatch resolver isolation |
+| `http-mcp/test/helpers/native-session-seller-case.mjs` | `77b35d68ef0942e61b2b55bba31b648bc3984bd3` | added: isolated child test verifying signed-offer prepare, internal connector scoping and pre-dispatch resolver isolation |
 | `http-mcp/test/helpers/native-settlement-consumer-seller.mjs` | `68ce796bf67c3e6b703086e4b7da4efce6be6159` | verbatim |
 | `http-mcp/test/helpers/node-test-child.mjs` | `350b2db07a8c1b57dfb3d4fe3531e7810c5385fd` | verbatim |
 | `http-mcp/test/helpers/node2-reviewed-build.mjs` | `232ef50e896907a3e7bedb440e99b56510a99856` | verbatim |
@@ -630,7 +630,7 @@ Files: 1004 (verbatim 388, edited 243, changed here 107, added 266).
 | `http-mcp/test/helpers/source-demo-seller.mjs` | `fe1c4055b77e3a13b3cf24492a645f08fb2b190b` | verbatim |
 | `http-mcp/test/helpers/start-intent.mjs` | `08995b44d101cebc97ddb40190d25b91e0d2eafe` | changed here after a verbatim import: binding of portal approvals and CREATE checks |
 | `http-mcp/test/helpers/stranded-agreement.mjs` | `5111ba1fad074bd54faf2b464d2e4d7037831f75` | added: purchases with a planned Agreement over the enabled app; then changed here: each next purchase has its own key |
-| `http-mcp/test/helpers/switch-on-seller-begin-case.mjs` | `4f2419f562c422106af2d5620cb7d98fe1547956` | added: isolated child test verifying per-buyer seller selection, approval reader methods, reader and scope refusals and begin-entry controls |
+| `http-mcp/test/helpers/switch-on-seller-begin-case.mjs` | `ced41a9d34f44bb9cf0d300754182d316da8ecf7` | added: isolated child test verifying per-buyer seller selection, approval reader methods, reader and scope refusals and begin-entry controls |
 | `http-mcp/test/helpers/switch-registry-mutants.mjs` | `9b4406519a23d3f08d1c5e826ee8ae17a0038678` | edited: comments and test names: internal review and process references removed; no behaviour change; then changed here: single test root and carry-over results |
 | `http-mcp/test/helpers/synthetic-finality-app.mjs` | `0dd73119b63792e797f8f4eab9641f9e54fdc382` | verbatim |
 | `http-mcp/test/helpers/synthetic-finality-policy.mjs` | `e475cf904ae2c8a5e8048c697d5517bd6d0ff84a` | verbatim |
