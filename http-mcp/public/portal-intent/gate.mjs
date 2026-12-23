@@ -511,6 +511,7 @@ export function createIntentGate({ approve, checkDelegation = null, sameWireProf
       end();
       opening = wallet;
       holder = Object.freeze({ wallet, generation });
+      if (typeof wallet === 'string') announce?.({ type: START_ANNOUNCEMENT, wallet });
       return holder;
     },
     // For the caller's own steps after each wait: throws once `start` no longer owns this gate.
@@ -628,6 +629,7 @@ export function createIntentGate({ approve, checkDelegation = null, sameWireProf
           `Job: ${jobId}`, `Request ID: ${checked.requestId}`, `Route: ${s.route}`, `Context scope hash: ${s.contextScopeHash}`,
           `Valid until: ${new Date(s.expiresAt).toISOString()}`, `Scope: ${canonicalJson(checked.scope)}`, `Exact proof: ${checked.message}`,
         ].join('\n');
+        announce?.({ type: START_ANNOUNCEMENT, wallet });
         const ok = await approve({ method: BEGIN_PROOF_APPROVAL_METHOD, address: wallet, purpose: 'Step 1 of 2: Approve this session request proof only. This authorizes only the session begin request and does not authorize delegation, the Agreement or payment.', message: dialogText });
         assertTokenReady(tok);
         if (ok !== true) throw Object.assign(new IntentMismatch('rejected', 'you did not approve the session request proof'), { byBuyer: ok === 'rejected' });

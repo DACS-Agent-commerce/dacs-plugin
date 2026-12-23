@@ -133,7 +133,7 @@ export async function makeStagedFixture({ needsProof = true, resumeKind = 'begin
 }
 
 /** Creates a recording gate + real boundedJson transport + fake clock for offline runStart tests. */
-export function makeStagedWorld(fixture, { dialog = () => true, onStage, onHistory, stage5 } = {}) {
+export function makeStagedWorld(fixture, { dialog = () => true, onStage, onHistory, stage5, announce = null } = {}) {
   const wallet = fixture.input.wallet;
   const w = {
     time: now,
@@ -155,6 +155,7 @@ export function makeStagedWorld(fixture, { dialog = () => true, onStage, onHisto
     sameWireProfile,
     tp1IdentityRecord: TP1_IDENTITY_RECORD,
     now: () => w.time,
+    announce,
   });
 
   w.gate.attach({

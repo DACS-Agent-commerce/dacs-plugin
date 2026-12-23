@@ -244,6 +244,52 @@ test('second tab opening a Start prevents the first tab from signing or submitti
   assert.equal(tab1.posts.some((p) => p.stage === 'presentation' || p.stage === 'sign'), false);
 });
 
+test('two tabs at step 1: opening the step 1 dialog announces to peer tabs so the older dialog signs nothing', async () => {
+  const fx1 = await makeStagedFixture({ resumeKind: 'begin', needsProof: true });
+  const fx2 = await makeStagedFixture({ resumeKind: 'begin', needsProof: true });
+  const tab1DialogOpened = later();
+  const tab1DialogDecision = later();
+  const tab2DialogOpened = later();
+  const tab2DialogDecision = later();
+  const announcements = [];
+  let tab1, tab2;
+  tab1 = makeStagedWorld(fx1, {
+    announce: (msg) => { announcements.push({ from: 1, msg }); tab2?.gate.peerStarted(msg); },
+    dialog: async (_req, n) => {
+      if (n === 1) { tab1DialogOpened.resolve(); return tab1DialogDecision.promise; }
+      return true;
+    },
+  });
+  tab2 = makeStagedWorld(fx2, {
+    announce: (msg) => { announcements.push({ from: 2, msg }); tab1?.gate.peerStarted(msg); },
+    dialog: async (_req, n) => {
+      if (n === 1) { tab2DialogOpened.resolve(); return tab2DialogDecision.promise; }
+      return true;
+    },
+  });
+
+  const run1 = runStart(tab1.runArgs());
+  await tab1DialogOpened.promise;
+  assert.equal(tab1.dialogs.length, 1);
+
+  const run2 = runStart(tab2.runArgs());
+  await tab2DialogOpened.promise;
+  assert.equal(tab2.dialogs.length, 1);
+  assert.ok(announcements.some((a) => a.from === 2 && a.msg.type === START_ANNOUNCEMENT && a.msg.wallet === tab2.wallet), 'tab 2 announced at step 1');
+
+  // Approving tab 1's older step 1 dialog signs nothing and posts no /begin.
+  tab1DialogDecision.resolve(true);
+  await assert.rejects(run1, { name: 'IntentMismatch', field: 'superseded' });
+  assert.equal(tab1.signed.length, 0, 'older step 1 dialog signed nothing');
+  assert.equal(tab1.posts.some((p) => p.stage === 'begin'), false, 'older tab did not POST /begin');
+
+  // Tab 2 completes normally.
+  tab2DialogDecision.resolve(true);
+  const view2 = await run2;
+  assert.equal(view2.status, 'awaiting_approval');
+  assert.equal(tab2.signed.length, 4);
+});
+
 test('failed bootstrap throws before buildIntent, dialog or stage5 with bootstrapCode and freshPurchase, and renders on mounted portal (plain and auto-advance)', async () => {
   for (const [resumeKind, expectedCode, expectedFresh, expectedReason] of [
     ['failed-fresh', 'context_challenge_expired', true, 'this purchase bootstrap ended; prepare a fresh purchase'],
