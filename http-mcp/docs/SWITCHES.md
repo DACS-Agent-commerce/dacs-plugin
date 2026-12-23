@@ -90,11 +90,15 @@ the client's node connection, which refuses a missing or invalid value.
 
 With the switch on, the server binds the approved testnet record at startup and
 holds the paid path (`src/sdk/purchase-hold.mjs`). If that binding failed, purchase
-actions are refused with its `tp1_` code until the server restarts. Otherwise they
-are refused with `purchase_path_held` before a buyer session is built. The server
-holds no buyer key. The native wallet relay serves passive reads and retained
-readback, and holds signed phases; with the switch off, the paid path stays
-unmounted. Behind the purchase hold, the SDK admits actions only while the approved
+actions are refused with its `tp1_` code until the server restarts. Otherwise,
+after ownership and Agreement mode checks (`not_found` or `agreement_mode_required`),
+they are refused with `purchase_path_held` before a buyer session is built. The
+server holds no buyer key. While the purchase path is held, the native wallet
+relay answers retained readback only and returns 403 `relay_access_denied` for
+passive node reads and signed phases (once the purchase path is open, it also
+serves passive node reads for a purchase-enabled session and signed phases); with
+the switch off, the paid path stays unmounted. Behind the purchase hold, the SDK
+admits actions only while the approved
 testnet binding is valid. A failed binding check refuses the action with
 `profile_not_admitted` and keeps the cause. A new purchase that passes every other
 check answers `not_configured` (`sdk_part_missing: P19`) unless the server's passive

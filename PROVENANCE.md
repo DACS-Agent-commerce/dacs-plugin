@@ -52,7 +52,7 @@ Two small pieces are adapted from other sources.
   - docs and configuration: `http-mcp/README.md` (its "Provenance" section), `http-mcp/docs/CHATGPT-DEVELOPER-MODE.md`, `DEPLOYMENT-CHECKLIST.md`, `OFFLINE-TESTER.md`, `OVERNIGHT-CORE.md`, `OVERNIGHT-UI.md` and `TESTER-DASHBOARD.md` (all under `http-mcp/docs/`), and `http-mcp/.env.example` (the directory origin setting).
 - The `validateListingArtifact` wiring is adapted from an earlier demo, which was our own code.
 
-Files: 898 (verbatim 444, edited 247, changed here 51, added 156).
+Files: 900 (verbatim 444, edited 247, changed here 51, added 158).
 
 | Path | Blob | Disposition |
 | --- | --- | --- |
@@ -68,7 +68,7 @@ Files: 898 (verbatim 444, edited 247, changed here 51, added 156).
 | `http-mcp/.env.example` | `61149650b005fca4655a1ba4d338e3b2a5f52f7d` | verbatim |
 | `http-mcp/.gitignore` | `1a8d076aff4a0fae67103239e52b41dd82b25daf` | verbatim |
 | `http-mcp/Dockerfile` | `e5082b20497f0157febbd5df404bd0c3daeba052` | changed here: no vendored SDK copy; optional packages are not installed |
-| `http-mcp/README.md` | `24b6ba10092a5d9397cf5baeadfb51b1d2d81185` | edited: public wording: internal review, process, PR and private-path references removed or reworded; a "state of this repository" section; install directory corrected; no private commit id or planned tag; Community source license and re-implementation stated; then changed here. In this version, the purchase verification tool reads saved state. |
+| `http-mcp/README.md` | `fb03d42ec7de707ad58e50b597b4622e59740c75` | edited: public wording: internal review, process, PR and private-path references removed or reworded; a "state of this repository" section; install directory corrected; no private commit id or planned tag; Community source license and re-implementation stated; then changed here. In this version, the purchase verification tool reads saved state.; then changed here: state that passive relay node reads and signed phases answer 403 while the paid path is held |
 | `http-mcp/bin/dacs-chatgpt-offline-test.mjs` | `a7d035520a1632b822cb03c05fd589f19a9052ea` | verbatim |
 | `http-mcp/bin/dacs-chatgpt-plugin.mjs` | `7352d9ac1f5c9aa79a7591a4f52a6bb27b2744e1` | verbatim |
 | `http-mcp/bin/dacs-ops-health.mjs` | `2438240b572b4152d7c53aa53758f2b3e761a127` | changed here after a verbatim import: reads the configured node's network answer (size and deadline bounded) and adds exit code 3 |
@@ -136,17 +136,19 @@ Files: 898 (verbatim 444, edited 247, changed here 51, added 156).
 | `http-mcp/docs/SR2-PAIRED-ABSENT-PROVENANCE.md` | `0590240d97237215551c6b264945919ac5501f78` | verbatim |
 | `http-mcp/docs/START-INTENT.md` | `06a9696c413716341d31912f8fd294a761d7d142` | verbatim |
 | `http-mcp/docs/STORAGE-PROGRAM-BINDING-OMISSION-READBACK.md` | `e7d9c358e0f892e3b47eaeb857b9eeb355f3a125` | edited: public wording: internal review, process, PR and private-path references removed or reworded; further public wording |
-| `http-mcp/docs/SWITCHES.md` | `4f7eb86a7e57280d7d127eaa2839fd2c978d1358` | edited: "this PR" wording replaced by a description; further public wording; then changed here. In this version, the purchase reader, access checks and link lifetime are documented.; then changed here: describe buyer sessions, relinking and seller checks behind the hold |
+| `http-mcp/docs/SWITCHES.md` | `2a7bd94489ae7539da13d661c6c2c1a45e2896a4` | edited: "this PR" wording replaced by a description; further public wording; then changed here. In this version, the purchase reader, access checks and link lifetime are documented.; then changed here: describe buyer sessions, relinking and seller checks behind the hold; then changed here: state the purchase-action check order and that passive relay node reads answer 403 while the purchase path is held |
 | `http-mcp/docs/TESTER-DASHBOARD.md` | `1beab6f78d92fbe01b4312cf3da21aac9396ae10` | edited: public wording: internal review, process, PR and private-path references removed or reworded |
 | `http-mcp/docs/TESTER-QUICKSTART.md` | `ad5e77e9fc666f8dd383503beab9e9690c9667d3` | edited: public wording: internal review, process, PR and private-path references removed or reworded; status given in the exact public sentence; directory name in a command corrected |
 | `http-mcp/docs/TESTING.md` | `9194126bed7438a1432673c2bfd639ccb48d7b2e` | edited: a "state of this repository" note; install directory corrected; then changed here: the mention of the provenance file says "source checkout" |
 | `http-mcp/docs/WALLET-EXTENSION-PROBE.md` | `fe3e9432d64faa61b3c64f617163e8c65f50350b` | edited: public wording: internal process and layout references removed or reworded; further public wording |
 | `http-mcp/docs/WALLET-WRITE-BATCH.md` | `0853b7ee0a6a46510f99bedcae97ddf03fc7c65a` | edited: public wording: internal review, process, PR and private-path references removed or reworded |
+| `http-mcp/docs/agreement-create-delivery.md` | `ebed1429bcb015324a522f38470fc46d519f877b` | added: Agreement CREATE delivery, claim, recovery pass, journal and retirement; then changed here: note that the constant purchase hold answers `purchase_path_held` before `recovery_held` and signed relay grant refusals |
 | `http-mcp/docs/commit-on-signature.md` | `723174576d87f2895fccbc37b9a722896737f3c8` | edited: issue-number reference replaced by a description (its test changes in step) |
 | `http-mcp/docs/delivery-deadline-watch.md` | `18c9f8a42e457fa61b47f0ce203e1b4bbc60f79c` | edited: public wording: internal review, process, PR and private-path references removed or reworded |
 | `http-mcp/docs/devnet-agreement-transport.md` | `2f230216fa3a2ec5e03bb36016bddf2deb0cf309` | edited: public wording: internal review, process, PR and private-path references removed or reworded |
 | `http-mcp/docs/native-payment-evidence-consumer.md` | `3b121a3e61cb94325703c24f7956b31a443b4ee9` | edited: public wording: internal review, process, PR and private-path references removed or reworded |
 | `http-mcp/docs/portal-auto-advance.md` | `ccf48e2d4e8955c3d6745b09f9560d85c517be1a` | edited: public wording: internal review, process, PR and private-path references removed or reworded |
+| `http-mcp/docs/purchase-recovery.md` | `a93eaa3578958aa63a6b4948103560797324cdcc` | added: purchase readback and holds after restart; then changed here: note that the constant purchase hold answers `purchase_path_held` before `recovery_held` |
 | `http-mcp/mcp.json` | `565630e183d3559e9c0f7da0a81c054cc064ada0` | verbatim |
 | `http-mcp/package-lock.json` | `b189fa34f8081043bec9f751e5db8252a1ffbc76` | edited: root package license set to MIT, matching package.json; then changed here: the lock resolves the Demos SDK 4.0.34 and the pinned DACS client packages; then changed here: TypeScript is a development dependency |
 | `http-mcp/package.json` | `4e1fefe53fc20362adb018bb97037ba1f826d6c0` | edited: license set to MIT; repository points to this repository and directory; then changed here: the Demos SDK 4.0.34 and the DACS client packages are pinned exactly; then changed here: TypeScript is a development dependency |
@@ -944,7 +946,7 @@ Files: 898 (verbatim 444, edited 247, changed here 51, added 156).
 | `test/ci/carry-state.test.mjs` | `c485c97276f95617ca9aed75ff3bcd58696f1f43` | added: tests of the public-content gate and of the carried-file inventory |
 | `test/ci/claude-install.test.mjs` | `beae889edc2a3426d946f7929442f24bd25e7b3a` | added: tests of the root marketplace, the plugin manifest and the `/demos-find` command |
 | `test/ci/root-script.test.mjs` | `1113534311581054298466b4a169d518b8afc40b` | added: tests of the public-content gate and of the carried-file inventory |
-| `test/lib/choice.test.mjs` | `654dead8e6a23f82bf27272959eb827a1d5db717` | added: tests of the public-content gate and of the carried-file inventory |
+| `test/lib/choice.test.mjs` | `e3da47464d80468f0bd91aea5ce66b60ad5fead0` | added: tests of the public-content gate and of the carried-file inventory; then changed here: check structured stdout and status without requiring empty stderr |
 | `test/lib/gate-fixtures.mjs` | `53197b06b98db5fe0ab46759853e7bbbdc59d7d8` | added: tests of the public-content gate and of the carried-file inventory |
 | `test/public-gate/address.test.mjs` | `2cbe311fbc1d70a6d05e829e54f68555f8098006` | added: tests of the public-content gate and of the carried-file inventory; then changed here: the reviewed chunk and its token lines follow the bundle of SDK 4.0.34 |
 | `test/public-gate/check-report.test.mjs` | `09549b3b6da1fd548295b44933e1b2b0e59acbac` | added: tests of the public-content gate and of the carried-file inventory |

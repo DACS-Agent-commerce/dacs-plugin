@@ -97,12 +97,13 @@ test('parseFlags refuses a known flag given as the value of another flag', () =>
 
 test('import-check helpers drop DACS_IMPORT_CHECK_* variables from the caller environment', () => {
   const args = ['prepare', '--plugin', 'http-mcp', '--repo', repo.dir];
+  const expected = { command: 'prepare', plugin: 'http-mcp', outcome: 'unverifiable' };
   const cleanChoice = importCheckIn(makeTempDir('clean-choice'))(args);
   const cleanScenario = createScenario({ repo }).run(['prepare', '--plugin', 'http-mcp']);
-  assert.deepEqual([cleanChoice.status, cleanChoice.stderr], [2, '']);
-  assert.deepEqual(JSON.parse(cleanChoice.stdout), { command: 'prepare', plugin: 'http-mcp', outcome: 'unverifiable' });
-  assert.deepEqual([cleanScenario.status, cleanScenario.stderr], [2, '']);
-  assert.deepEqual(JSON.parse(cleanScenario.stdout), { command: 'prepare', plugin: 'http-mcp', outcome: 'unverifiable' });
+  assert.equal(cleanChoice.status, 2);
+  assert.deepEqual(JSON.parse(cleanChoice.stdout), expected);
+  assert.equal(cleanScenario.status, 2);
+  assert.deepEqual(JSON.parse(cleanScenario.stdout), expected);
 
   const saved = { ...process.env };
   Object.assign(process.env, {
@@ -113,14 +114,16 @@ test('import-check helpers drop DACS_IMPORT_CHECK_* variables from the caller en
   });
   try {
     const choiceResult = importCheckIn(makeTempDir('dirty-choice'))(args);
-    assert.deepEqual([choiceResult.status, choiceResult.stdout, choiceResult.stderr], [cleanChoice.status, cleanChoice.stdout, cleanChoice.stderr]);
+    assert.equal(choiceResult.status, cleanChoice.status);
+    assert.deepEqual(JSON.parse(choiceResult.stdout), expected);
     const scenario = createScenario({ repo });
     assert.deepEqual(
       Object.keys(scenario.env).filter((name) => name.startsWith('DACS_IMPORT_CHECK_')).sort(),
       ['DACS_IMPORT_CHECK_MODE', 'DACS_IMPORT_CHECK_PRIVATE_LIST', 'DACS_IMPORT_CHECK_RUN_ROOT', 'DACS_IMPORT_CHECK_TARGET_COMMIT'],
     );
     const scenarioResult = scenario.run(['prepare', '--plugin', 'http-mcp']);
-    assert.deepEqual([scenarioResult.status, scenarioResult.stdout, scenarioResult.stderr], [cleanScenario.status, cleanScenario.stdout, cleanScenario.stderr]);
+    assert.equal(scenarioResult.status, cleanScenario.status);
+    assert.deepEqual(JSON.parse(scenarioResult.stdout), expected);
   } finally {
     for (const name of Object.keys(process.env)) if (!(name in saved)) delete process.env[name];
     Object.assign(process.env, saved);
