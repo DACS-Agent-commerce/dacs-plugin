@@ -270,7 +270,13 @@ async function controller(options) {
         const url = bytes.toString('utf8', 0, fs.readSync(Number(process.env.DEMO_MASTER), bytes));
         assert.ok(/^http:\/\/127\.0\.0\.1:\d+\/a\/[\w-]{43}$/.test(url) && !links.includes(url));
         links.push(url);
-        if (options.duplicate && step === 1) result.duplicate = await call('dacs_buy', coords);
+        if (options.duplicate && step === 1) {
+          let refused = false;
+          const second = call('dacs_buy', coords).then(reply => { refused = true; return reply; }, () => null);
+          while (!refused && seen().filter(e => e === 'reserved').length < 2) await new Promise(resolve => setTimeout(resolve, 20));
+          assert.ok(refused, 'a second purchase was reserved');
+          result.duplicate = await second;
+        }
         if (options.step === step) Object.assign(offer, options.change);
         assert.equal(await answer(url), 200);
       }

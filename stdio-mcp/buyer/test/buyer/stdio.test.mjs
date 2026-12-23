@@ -400,7 +400,9 @@ test('a denied page or a lost terminal at either approval makes no further walle
     s.result = s.buy();
     if (step === 2) await pages.approve();
     if (refusal === 'denied') await pages.deny();
-    expectResult(await s.result, { error: refusal === 'denied' ? ['first', 'second'][step - 1] + '_approval_declined' : 'approval_terminal_unavailable' }, true);
+    // A further page would mean that the purchase went on. Without a terminal the refused approval has no page itself.
+    const reply = await Promise.race([s.result, s.active[refusal === 'terminal' ? step - 1 : step]?.promise ?? s.result]);
+    expectResult(reply, { error: refusal === 'denied' ? ['first', 'second'][step - 1] + '_approval_declined' : 'approval_terminal_unavailable' }, true);
     if (refusal === 'denied') assert.equal(s.reason, ['first', 'second'][step - 1] + '_approval_declined');
     assert.deepEqual(effects(s.events), step === 1 ? [] : ['start']);
     assert.ok(!s.events.includes('elicit'));
