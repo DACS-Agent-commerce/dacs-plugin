@@ -480,6 +480,7 @@ export function createReservationLane(options) {
    */
   function releasedStages() {
     const {reservations, moves, settlementIntents, resolutionAudit = []} = journal.liveView(), all = ledger.keyedAll();
+    if (!Array.isArray(resolutionAudit) || resolutionAudit.some(row => !row?.purchaseId || !row.state)) return () => null;
     return purchaseId => {
       const own = row => row.purchaseId === purchaseId, records = all.filter(own), keys = STAGES.map(stage => stageKey(purchaseId, stage));
       const unfinished = records.some(record => record.released !== true) ||

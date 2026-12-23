@@ -318,6 +318,16 @@ function keepRoom(next, {id, had, others, round}) {
   if ((bytesWithout(next, {id, had}) > others && !hasRoom(next, id)) || (renewed && !hasRoom(next, id, largestRest(next, id).renewal))) throw historyFull(id, paymentState(next, id));
 }
 
+/** Project the reservation lane's live fields without treating an unreadable operator log as an empty one. */
+export function laneView(document) {
+  const {revision, entries, reservations = [], moves = [], settlementIntents = []} = document;
+  const view = {revision, entries, reservations, moves, settlementIntents};
+  if (Object.hasOwn(document, 'resolutionAudit')) {
+    try { view.resolutionAudit = document.resolutionAudit ?? null; } catch { view.resolutionAudit = null; }
+  }
+  return view;
+}
+
 function tooLarge(action = '') {
   return journalError('purchase_journal_invalid', undefined,
     {message: `purchase journal${action} larger than ${PURCHASE_JOURNAL_MAX_BYTES} bytes`});
@@ -596,8 +606,7 @@ export function createPurchaseJournal({keystorePath, fsImpl = nodeFs}) {
   const liveView = () => requireOwner(active?.owner).lane;
   const approvalView = owner => requireOwner(owner).section;
   function viewOf(document) {
-    const {revision, entries, reservations = [], moves = [], settlementIntents = []} = document;
-    return deepFreeze({lane: {revision, entries, reservations, moves, settlementIntents}, section: approvalSection(document),
+    return deepFreeze({lane: laneView(document), section: approvalSection(document),
       approvalArchive: document.approvalArchive});
   }
   function commitUnderOwner(owner, mutator, expected, checks) {

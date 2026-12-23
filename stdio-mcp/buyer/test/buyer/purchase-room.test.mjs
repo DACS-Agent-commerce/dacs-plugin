@@ -6,7 +6,8 @@ import * as fs from 'node:fs';
 import {after, before, test} from 'node:test';
 import {canonicalize} from '@kynesyslabs/dacs';
 import {addBinding, largestRest, MAX_APPROVAL_SECTION_BYTES, NEW_TEXT_BYTES, requireTextSizes} from '../../src/approval-records.mjs';
-import {PURCHASE_JOURNAL_MAX_BYTES, purchaseRoom} from '../../src/journal.mjs';
+import {createReservationLane} from '../../src/reservation-lane.mjs';
+import {laneView, PURCHASE_JOURNAL_MAX_BYTES, purchaseRoom} from '../../src/journal.mjs';
 import {approvalsOf, DAY, filesOf, fillTo, finish, idOf, leaveRoom} from './approval-archive-child.mjs';
 import {createWorld, makePurchase, MESSAGE_KINDS, NOW, paidStep, refuses, sendsOnce, serveRows, START_KINDS, startRows} from './signer-world.mjs';
 
@@ -236,6 +237,16 @@ row('in a journal that is already full another purchase can still be closed, so 
     await w.guard.closeBinding(owner, {purchaseId: finished, approval: 1});
   });
   assert.deepEqual([waiting, finished].map(id => document(w).approvals[id][1].closed), [false, true]);
+});
+
+row('the live lane view keeps purchases with a pending or unreadable operator decision', () => {
+  const id = idOf(7001), pending = [{purchaseId: id, state: 'pending'}];
+  const released = document => createReservationLane({journal: {liveView: () => laneView(document)}, ledger: {keyedAll: () => []}, clock: Date.now}).releasedStages()(id);
+  assert.deepEqual(released({}), []);
+  assert.equal(released({resolutionAudit: pending}), null);
+  assert.equal(released({get resolutionAudit() { throw new Error('unreadable'); }}), null);
+  assert.equal(released({resolutionAudit: {}}), null);
+  assert.deepEqual(released({resolutionAudit: [{purchaseId: id, state: 'done'}]}), []);
 });
 
 /** Bring the canonical text of `value` to exactly `bytes` with one more member of `target`, a part of it. */
