@@ -253,10 +253,10 @@ for (const present of [true, false]) test(`prepare replays a retained purchase a
   }
   assert.equal(switchOn.listings.isRegistered(seller.claim), false);
   assert.equal(databaseRows(h.app.db), rows);
-  // Start asks the session's client service, which has no wallet context here: no Start is issued and only the admission is reserved.
+  // Start is a new order step: the seller gate's fresh check of the saved Listing refuses it before the client. No Start is issued and only the admission is reserved.
   const others = outsideRecovery(h);
   const answer = await postJson(h, '/portal/api/purchase/' + operation.id + '/intent/start', { token, address: wallet });
-  assert.deepEqual([answer.status, answer.body.error], [409, 'dacs_protocol_unavailable']);
+  assert.deepEqual([answer.status, answer.body.error], [409, 'listing_not_transactable']);
   assert.equal(answer.body.start, undefined);
   assert.deepEqual(outsideRecovery(h), others);
 });

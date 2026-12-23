@@ -36,6 +36,17 @@
 // and the node connection; the app closes the journal and the database after that.
 // A new purchase is refused while the passive-only service, which a buyer needs to
 // check the delivery, cannot be built or lacks a reader.
+//
+// Every purchase action that can reach a seller passes one gate in its buyer session.
+// A step of a new order needs a fresh Listing verification by that session, read
+// back against the saved purchase, and a seller session policy inside the approval
+// window; no policy is installed, so no new order step runs. A purchase whose
+// seller commitment is saved needs neither, so its payment can still be read back
+// and completed after the sale or the window has ended. The page's automatic recheck
+// does not pass this gate; only the path hold and the recovery gate stand before it.
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { isDeepStrictEqual } from 'node:util';
+import { canonicalize } from '@kynesyslabs/dacs';
 import { TP1_APPROVED_IDENTITY_RECORD, bindTp1Profile } from '@kynesyslabs/dacs/wire';
 import * as installedClient from '@kynesyslabs/dacs-client';
 import { OperationError, createAuthorityReader, createListingVerifier } from '@kynesyslabs/dacs-client';
@@ -45,7 +56,8 @@ import { purchaseStore } from '../store/database.mjs';
 import { claimForAddress } from '../wallet/demos-signature.mjs';
 import { PURPOSES } from '../wallet/challenges.mjs';
 import { createRelayAccess, handoffExpiry, RelayAccessError } from '../wallet/relay-access.mjs';
-import { createAgreementCreateDelivery } from '../portal/agreement-create-delivery.mjs';
+import { sha256Hex } from '../util/ids.mjs';
+import { CLOSED_PURCHASE_STATUSES, createAgreementCreateDelivery } from '../portal/agreement-create-delivery.mjs';
 import { bindingDigestOf, createRecoveryReaders, createRecoveryRows, validRecoveryId } from './purchase-recovery.mjs';
 import { createStartIntents } from '../portal/start-intent.mjs';
 import { PURCHASE_SERVICE_ACTIVE, PURCHASE_SERVICE_PASSIVE, createPurchasesOff, readActivationSeams } from './activation-seams.mjs';
@@ -61,6 +73,27 @@ const LOCAL_BINDING_INVALID = 'tp1_local_binding_invalid';
 const preparedOwners = new WeakMap();
 // The operation fields a wallet bridge is bound to; the client reads each from every operation.
 const BINDING_FIELDS = Object.freeze(['id', 'accountId', 'wallet', 'jobId']);
+// The shipped seller session policy: none, so no step of a new order passes the gate.
+const HELD_SESSION_POLICY = () => {
+  throw new OperationError('seller_session_policy_missing', 'no seller session policy is installed, so no new seller action runs');
+};
+// The two private steps that open a seller session. Neither is a facade member.
+const BEGIN_ACTIONS = Object.freeze(['agreementBeginRequest', 'agreementBeginAccept']);
+// The steps of an order up to its seller commitment, the begin steps and the Start flow's own steps included.
+const ORDER_ACTIONS = new Set([...BEGIN_ACTIONS, 'issueApprovalChallenge', 'agreementIdentity', 'agreementPlan', 'agreementSubmit',
+  'agreementDelegation', 'agreementIdentityAccept', 'agreementContextAccept']);
+const COMPLETION_ACTIONS = new Set(['completionRequest', 'completionCountersign']);
+// These continue a paid purchase once its seller commitment is saved; before it, a recheck continues the order.
+const COMMITTED_ACTIONS = new Set(['reportWalletResult', 'cancel', 'protocolRecheck']);
+// The private seller-session parts of each composed facade, keyed by that facade: its begin entry, its protocol factory
+// slot and the delegated effect boundary. No route or tool reaches them.
+const sellerSessionParts = new WeakMap();
+const DECIMAL_OS = /^(?:0|[1-9][0-9]*)$/;
+// The two service declarations the client's protocol factory takes.
+const TP1_SERVICES = Object.freeze([
+  Object.freeze({ kind: 'fixed-text' }),
+  Object.freeze({ kind: 'pure-synchronous-text-module', configured: true, pure: true, deterministic: true, synchronous: true }),
+]);
 
 const feeCeilingRequired = (why) => new ConfigError(`fee_ceiling_required: ${why}`, 'fee_ceiling_required');
 
@@ -219,6 +252,19 @@ const tp1Code = (error) => (TP1_CODE.test(error?.code) ? error.code : 'tp1_autho
 
 const notFound = () => new OperationError('not_found', 'operation not found');
 
+// A session builder: takes one `{ accountId, wallet, key }` object, so an account and a wallet cannot change places. A
+// missing or unknown member rejects TypeError before `build` runs.
+const SESSION_MEMBERS = Object.freeze(['accountId', 'key', 'wallet']);
+function sessionBuilder(build) {
+  return async (request, ...rest) => {
+    const members = isObject(request) ? Reflect.ownKeys(request) : [];
+    if (rest.length > 0 || members.length !== SESSION_MEMBERS.length || SESSION_MEMBERS.some((name) => !members.includes(name) || request[name] === undefined)) {
+      throw new TypeError(`a buyer session is built from one object with exactly ${SESSION_MEMBERS.join(', ')}`);
+    }
+    return build(request);
+  };
+}
+
 // The buyer sessions, keyed by account and wallet. Each build gets its own `key = { session, current }`; `current()` is
 // true until shutdown starts and while that very entry is in the map and `live`. Building a new one first sweeps those
 // that are not live. A removed entry is dropped once: deleted and handed to `dispose(session)` in the same turn, so a
@@ -244,7 +290,7 @@ function createBuyerSessions({ live, linkOf, shuttingDown, build, dispose }) {
       const created = { accountId, wallet, link: linkOf(wallet), bound: null };
       created.key = Object.freeze({ session, current: () => !shuttingDown() && live(created) && sessions.get(session) === created });
       sessions.set(session, created);
-      created.objects = build(wallet, created.key).then((bound) => {
+      created.objects = build({ accountId, wallet, key: created.key }).then((bound) => {
         if (!created.key.current()) throw notFound();
         created.bound = bound;
         return bound;
@@ -294,6 +340,240 @@ function buyerResolver({ ops, accounts, now }) {
     if (!wallets.includes(wallet)) throw notFound();
     return owned(accounts, args.accountId, wallet);
   };
+}
+
+const bindingChanged = (cause) => new OperationError('tp1_local_binding_changed', 'the buyer session or its node connection changed, so this purchase action is refused',
+  undefined, { cause });
+const sellerUnverified = (why) => new OperationError('seller_listing_unverified', `${why}; nothing was signed or sent`);
+const isObject = (value) => typeof value === 'object' && value !== null;
+
+// Throws tp1_local_binding_changed unless the session's node connection is still the one its binding was made over.
+function assertCurrentLocal({ binding, admission }) {
+  let digest;
+  try {
+    digest = sha256Hex(canonicalize(admission.currentLocal()));
+  } catch (error) {
+    throw bindingChanged(error);
+  }
+  if (digest !== binding.localDigest) throw bindingChanged();
+}
+
+// How the gate treats `action` on the stored `operation`: 'recovery', 'order', or null for an action outside the gate.
+function gateClassOf(action, operation) {
+  if (COMPLETION_ACTIONS.has(action)) return 'recovery';
+  if (COMMITTED_ACTIONS.has(action) && isObject(operation.state?.protocol?.commitment)) return 'recovery';
+  return action === 'protocolRecheck' || ORDER_ACTIONS.has(action) ? 'order' : null;
+}
+
+// Whether a verified Listing `result` is the one the purchase saved: its id, version, pin, anchor, seller and endpoint.
+function isSavedSeller(result, { terms, state }) {
+  const endpoint = result.listing?.seller?.publicEndpoint;
+  return isDeepStrictEqual([result.listingId, result.version, result.contentHash, result.anchor, result.seller],
+    [terms.listing?.listingId, terms.listing?.version, terms.listing?.contentHash, terms.listing?.anchor, terms.seller?.claim])
+    && URL.canParse(endpoint) && endpoint === state?.protocol?.listing?.seller?.publicEndpoint && new URL(endpoint).origin === terms.protocol?.sellerAgent;
+}
+
+/**
+ * Returns the gate of every action that can reach a seller, over the buyer sessions `open` and `lookup` answer.
+ *
+ * - `dispatchBuyerAction({ accountId, wallet, action, args })` opens the buyer's session, reads the purchase again through
+ *   the caller's own credential and runs the session service's `action` once with `args` unchanged, through
+ *   `dispatchBuyerProtocolAction` when the action needs the gate. Throws not_found when the purchase is no longer this
+ *   buyer's.
+ * - `dispatchBuyerBegin` does the same for the two begin steps only and throws TypeError for any other action.
+ * - `dispatchBuyerProtocolAction({ operation, binding, action, invoke })` is the gate. A new order step calls `invoke`
+ *   only after the session's own fresh verification of the saved Listing, its read-back and the policy check pass; a
+ *   committed purchase's recovery calls it at once. Returns or throws what `invoke` does; throws TypeError for an action
+ *   outside the gate and tp1_local_binding_changed for a session that is not the live one.
+ * - `readVerifiedSeller({ operation, binding })` returns the verified Listing result this dispatch captured, after checking
+ *   it against the current purchase and live session; throws seller_listing_unverified, not_found, invalid_state or
+ *   tp1_local_binding_changed, and a failed check drops the capture.
+ * - `preflightSellerAction({ operation, binding, action })` throws seller_session_policy_invalid unless
+ *   `sessionPolicyFor(operation).expiresAt` is a safe integer no later than the approval deadline, and session_key_expired
+ *   once it is not after now.
+ * - `isBuyerRecovery({ operation, binding })` is true only inside the matching committed recovery call of a live session.
+ * - `sessionVerifier(verifier, session)` wraps a new session's verifier so that the gate can capture its answer, and
+ *   `sessionOf(verifier)` returns the `{ accountId, wallet, admission }` a wrapped verifier was made for.
+ */
+function createSellerActionGate({ ops, accounts, now, buyerFor, open, lookup, sessionPolicyFor }) {
+  const dispatches = new AsyncLocalStorage();
+  const sessionsByVerifier = new WeakMap();
+
+  function liveSession(accountId, wallet, binding) {
+    owned(accounts, accountId, wallet);
+    const session = lookup(accountId, wallet);
+    if (!session || session.binding !== binding) throw bindingChanged();
+    assertCurrentLocal(session);
+    return session;
+  }
+
+  // The live dispatch running in this call when it is for this very purchase and session, else null.
+  function dispatchFor(operation, binding) {
+    const dispatch = dispatches.getStore();
+    return dispatch?.live && dispatch.binding === binding && dispatch.operationId === operation?.id && dispatch.accountId === operation.accountId
+      && dispatch.wallet === operation.terms?.buyer?.wallet ? dispatch : null;
+  }
+
+  function sessionVerifier(verifier, session) {
+    const wrapped = Object.freeze({
+      async verify(args) {
+        const dispatch = dispatches.getStore();
+        const result = await verifier.verify(args);
+        // Only the gate's own request fills the capture, never another verification by the client or the startup reader.
+        if (dispatch?.live && dispatch.query === args && result?.transactable === true) dispatch.capture = result;
+        return result;
+      },
+    });
+    sessionsByVerifier.set(wrapped, session);
+    return wrapped;
+  }
+
+  // Every route into a new order step authenticates by the purchase's approval link, so the link must still be open.
+  function readVerifiedSeller({ operation, binding }) {
+    const dispatch = dispatchFor(operation, binding);
+    if (!dispatch?.capture) throw sellerUnverified('this action verified no Listing for the purchase');
+    const { capture } = dispatch;
+    dispatch.capture = null;
+    const current = ops.get(operation.accountId, operation.id);
+    if (current?.kind !== 'purchase' || !handoffOpen(current, now)) throw notFound();
+    if (CLOSED_PURCHASE_STATUSES.has(current.status)) throw new OperationError('invalid_state', `operation is ${current.status}`, { status: current.status });
+    liveSession(current.accountId, current.terms?.buyer?.wallet, binding);
+    if (!isSavedSeller(capture, current)) throw sellerUnverified('the verified Listing is not the one this purchase saved');
+    dispatch.capture = capture;
+    return capture;
+  }
+
+  function preflightSellerAction({ operation, action }) {
+    const expiresAt = sessionPolicyFor(operation)?.expiresAt;
+    if (!Number.isSafeInteger(expiresAt) || !(expiresAt <= Date.parse(operation.terms.approvalExpiresAt))) {
+      throw new OperationError('seller_session_policy_invalid', `the seller session policy is not within the approval window, so ${action} is refused`);
+    }
+    if (expiresAt <= now()) throw new OperationError('session_key_expired', `the approval window has ended, so ${action} is refused`);
+  }
+
+  async function admitOrder(dispatch, operation, session) {
+    const { listing, seller } = operation.terms;
+    if (!listing || !seller) throw sellerUnverified('the purchase saved no Listing to verify');
+    dispatch.query = Object.freeze({ listingId: listing.listingId, version: listing.version, seller: seller.claim, fresh: true });
+    const { transactable, checks, disposition } = await session.verifier.verify(dispatch.query);
+    if (transactable !== true) throw new OperationError('listing_not_transactable', 'the Listing no longer verifies, so no new seller action runs', { checks, disposition });
+    readVerifiedSeller({ operation, binding: dispatch.binding });
+    preflightSellerAction({ operation, binding: dispatch.binding, action: dispatch.action });
+  }
+
+  async function dispatchBuyerProtocolAction({ operation, binding, action, invoke }) {
+    const gateClass = gateClassOf(action, operation);
+    if (!gateClass) throw new TypeError(`${action} is not a gated seller action`);
+    const { id: operationId, accountId } = operation, wallet = operation.terms?.buyer?.wallet;
+    const session = liveSession(accountId, wallet, binding);
+    const dispatch = { live: true, recovering: false, action, binding, operationId, accountId, wallet, query: null, capture: null };
+    return dispatches.run(dispatch, async () => {
+      try {
+        if (gateClass === 'order') await admitOrder(dispatch, operation, session);
+        dispatch.recovering = gateClass === 'recovery';
+        return await invoke();
+      } finally {
+        // A callback that outlives the action still holds this object, so it is ended here and not only left behind.
+        Object.assign(dispatch, { live: false, recovering: false, capture: null });
+      }
+    });
+  }
+
+  function isBuyerRecovery({ operation, binding }) {
+    const dispatch = dispatchFor(operation, binding);
+    if (!dispatch?.recovering) return false;
+    try {
+      liveSession(dispatch.accountId, dispatch.wallet, binding);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  async function dispatchBuyerAction({ accountId, wallet, action, args }) {
+    const service = await open(accountId, wallet);
+    if (!ORDER_ACTIONS.has(action) && !COMPLETION_ACTIONS.has(action) && !COMMITTED_ACTIONS.has(action)) return service[action](args);
+    // Opening a session can take seconds, so the purchase and the credential are read again before the class is fixed.
+    const { operation, ...buyer } = buyerFor(args);
+    if (!operation || buyer.accountId !== accountId || buyer.wallet !== wallet) throw notFound();
+    if (!gateClassOf(action, operation)) return service[action](args);
+    const session = lookup(accountId, wallet);
+    if (!session) throw notFound();
+    return dispatchBuyerProtocolAction({ operation, binding: session.binding, action, invoke: () => session.service[action](args) });
+  }
+
+  async function dispatchBuyerBegin({ accountId, wallet, action, args }) {
+    assertBeginAction(action);
+    return dispatchBuyerAction({ accountId, wallet, action, args });
+  }
+
+  return { sessionVerifier, sessionOf: (verifier) => sessionsByVerifier.get(verifier), readVerifiedSeller, preflightSellerAction,
+    dispatchBuyerProtocolAction, isBuyerRecovery, dispatchBuyerAction, dispatchBuyerBegin };
+}
+
+function assertBeginAction(action) {
+  if (!BEGIN_ACTIONS.includes(action)) throw new TypeError(`${action} does not begin a seller session`);
+}
+
+const isSyncFunction = (value) => typeof value === 'function' && Object.prototype.toString.call(value) !== '[object AsyncFunction]';
+const isOsText = (value) => typeof value === 'string' && DECIMAL_OS.test(value);
+
+// The names of the inputs the protocol factory must not be called with.
+function invalidProtocolInputs({ stopped, chain, feeCeilingOs, db, store, ops, coordinates, now, fetchImpl, buyerAccess, receiptFeeCeilings, buyerMandateCapOs,
+  dacsProtocol, service }) {
+  const valid = {
+    stopped: typeof stopped === 'function', chain: typeof chain?.getTransactionFees === 'function', feeCeilingOs: isOsText(feeCeilingOs) && feeCeilingOs !== '0',
+    db: isObject(db), store: isObject(store), ops: isObject(ops), coordinates: isObject(coordinates), now: typeof now === 'function', fetchImpl: typeof fetchImpl === 'function',
+    // With a native seller commitment the client refuses every step of a session without buyer access.
+    buyerAccess: buyerAccess === null ? isObject(dacsProtocol) && dacsProtocol.nativeSellerCommitment === undefined : isSyncFunction(buyerAccess?.assertWallet),
+    receiptFeeCeilings: isOsText(receiptFeeCeilings?.payFeeCeilingOs) && isOsText(receiptFeeCeilings.anchorFeeCeilingOs),
+    buyerMandateCapOs: isOsText(buyerMandateCapOs),
+    dacsProtocol: isObject(dacsProtocol) && !('sellerEndpoint' in dacsProtocol) && !('buyerAccess' in dacsProtocol),
+    service: TP1_SERVICES.some((shape) => isDeepStrictEqual(service, shape)),
+  };
+  return Object.keys(valid).filter((name) => !valid[name]);
+}
+
+/**
+ * Returns `buildProtocolForBuyer(options)`, the one place a buyer session with a seller transport builds its protocol
+ * purchases. It calls `createProtocolPurchases` once with `{ admission, stopped, chain, feeCeilingOs, db, store, ops,
+ * coordinates, now, fetchImpl, buyerAccess, receiptFeeCeilings, buyerMandateCapOs, dacsProtocol, listingVerifier, service }`,
+ * each member the caller's own, and returns that protocol; the factory's own error propagates. Throws TypeError before
+ * that call when an input is missing or malformed, `dacsProtocol` names `sellerEndpoint` or `buyerAccess`, or
+ * `listingVerifier` and `admission` are not those `sessionOf` knows for `accountId` and `wallet`. `buyerAccess` is null
+ * only without a native seller commitment.
+ */
+function createProtocolSlot({ createProtocolPurchases, sessionOf }) {
+  return function buildProtocolForBuyer({ accountId, wallet, admission, stopped, chain, feeCeilingOs, db, store, ops, coordinates, now, fetchImpl,
+    buyerAccess, receiptFeeCeilings, buyerMandateCapOs, dacsProtocol, listingVerifier, service }) {
+    const options = { admission, stopped, chain, feeCeilingOs, db, store, ops, coordinates, now, fetchImpl, buyerAccess, receiptFeeCeilings, buyerMandateCapOs,
+      dacsProtocol, listingVerifier, service };
+    const session = sessionOf(listingVerifier);
+    if (!session || session.accountId !== accountId || session.wallet !== wallet || session.admission.binding !== admission?.binding
+      || session.admission.currentLocal !== admission.currentLocal) {
+      throw new TypeError('the listing verifier and admission are not those of this buyer session');
+    }
+    const invalid = invalidProtocolInputs(options);
+    if (invalid.length > 0) throw new TypeError(`invalid protocol purchase inputs: ${invalid.join(', ')}`);
+    return createProtocolPurchases(options);
+  };
+}
+
+/**
+ * Returns the frozen effect boundary of a seller transport whose seller holds the session key: `signerFor()` always throws
+ * OperationError session_signer_unsupported, since this buyer has no key to sign a seller request with. Takes the
+ * session's own admitted binding, local reader, stop and fee ceiling, and throws TypeError when one is missing. It keeps
+ * none of them, opens nothing and grants nothing.
+ */
+function effectBoundary({ binding, currentLocal, stopped, feeCeilingOs }) {
+  if (!isObject(binding) || typeof currentLocal !== 'function' || typeof stopped !== 'function' || !isOsText(feeCeilingOs)) {
+    throw new TypeError('the effect boundary needs the session binding, local reader, stop and fee ceiling');
+  }
+  return Object.freeze({
+    signerFor() {
+      throw new OperationError('session_signer_unsupported', 'the seller holds the session key, so this buyer signs no seller request');
+    },
+  });
 }
 
 // Only snapshots returned by this facade carry access to evidence and plan state.
@@ -490,7 +770,7 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
     // Set by close() below, before its first await.
     shuttingDown: () => closing,
     dispose: (session) => walletParts.closeSession(session),
-    async build(wallet, key) {
+    build: sessionBuilder(async ({ accountId, wallet, key }) => {
       const claim = claimForAddress(wallet);
       let binding;
       try {
@@ -499,28 +779,31 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
         throw new OperationError(tp1Code(error), 'the TP-1 binding for this purchase session failed', undefined, { cause: error });
       }
       if (!key.current()) throw notFound();
-      const objects = objectsFor(binding);
-      const { journal, sourceCapability, rpcUrl, network } = await walletParts.partsFor({ session: key.session, admission: objects.admission });
+      const { admission, verifier: listingVerifier } = objectsFor(binding);
+      const { journal, sourceCapability, rpcUrl, network } = await walletParts.partsFor({ session: key.session, admission });
       if (!key.current()) throw notFound();
-      const bridgeFor = createBridgeSelector({ createPurchaseWalletBridge, contextOf: () => ({ journal, sourceCapability }),
-        requestWalletFor: (operationId) => delivery.walletFactoryFor(operationId), rpcUrl, network });
-      // One protocol per session, built with the service's own stop, ceiling and chain over the session's journal and source.
-      const protocol = createProtocolPurchases({ admission: objects.admission, db, ops, coordinates, store: purchaseStore, fetchImpl, now, stopped, feeCeilingOs, chain,
-        dacsProtocol: { walletAgreement: { bridgeFor, rpcUrl, network, journal, sourceCapability } } });
       // A new purchase needs portalEvidence to return its approval link. Keep the
       // client's admission, stop and Listing checks, but refuse before funding
       // reads or an insert unless the process's passive reader is there. Rechecks
-      // name their existing purchase and still use the session's verifier.
-      const verifier = { async verify(request) {
-        const result = await objects.verifier.verify(request);
+      // name their existing purchase and still use the session's verifier. The
+      // seller gate's own query names none, so without that reader it refuses too.
+      const verifier = sellerGate.sessionVerifier({ async verify(request) {
+        const result = await listingVerifier.verify(request);
         if (result.transactable && request.purchaseId === undefined && !passive.present()) {
           throw new OperationError('not_configured', 'sdk_part_missing: P19', { part: 'P19' });
         }
         return result;
-      } };
-      return { binding, service: createPurchaseService({ ...shared, admission: objects.admission, verifier, protocol, stopped, feeCeilingOs }) };
-    },
+      } }, { accountId, wallet, admission });
+      const bridgeFor = createBridgeSelector({ createPurchaseWalletBridge, contextOf: () => ({ journal, sourceCapability }),
+        requestWalletFor: (operationId) => delivery.walletFactoryFor(operationId), rpcUrl, network });
+      // One protocol per session, built with the service's own stop, ceiling and chain over the session's journal and source.
+      const protocol = createProtocolPurchases({ admission, db, ops, coordinates, store: purchaseStore, fetchImpl, now, stopped, feeCeilingOs, chain,
+        dacsProtocol: { walletAgreement: { bridgeFor, rpcUrl, network, journal, sourceCapability } } });
+      return { binding, admission, verifier, service: createPurchaseService({ ...shared, admission, verifier, protocol, stopped, feeCeilingOs }) };
+    }),
   });
+  const buyerFor = buyerResolver({ ops, accounts, now });
+  const sellerGate = createSellerActionGate({ ops, accounts, now, buyerFor, open, lookup, sessionPolicyFor: HELD_SESSION_POLICY });
   const rows = createRecoveryRows({ db, now });
   const digest = startupResult.ok && bindingDigestOf(startupResult.binding);
   function currentBindingDigest() {
@@ -541,7 +824,6 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
     if (!beforeAdmittedEffect) throw new OperationError('recovery_gate_missing', 'purchase admission is not ready');
     return beforeAdmittedEffect({ operationId, accountId, wallet, effect });
   }
-  const buyerFor = buyerResolver({ ops, accounts, now });
   const tokens = new WeakMap();
   const off = createPurchasesOff();
   function buildReader() {
@@ -552,21 +834,26 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
   const passive = atStartup ? createPassiveReaders({ ops, accounts, now, open, settled, buildReader, tokens, off, held, pathHeld: purchasePathHeld, admitEffect }) : { readers: off, present: () => false };
   const facade = {};
   for (const name of PURCHASE_SERVICE_PASSIVE) facade[name] = passive.readers[name];
-  // Every member that is not a passive reader is a purchase action: it needs the Agreement mode and an open purchase path
-  // before any buyer session, node read or client call.
+  // A purchase action needs the Agreement mode and an open purchase path before any buyer session, node read or client
+  // call. Returns the buyer the action acts for.
+  function admitAction(name, args) {
+    if (!startupResult.ok) throw refused();
+    if (name !== 'prepare' && !validRecoveryId(args?.operationId)) {
+      throw new OperationError('invalid_request', 'a purchase id is required');
+    }
+    const { accountId, wallet, operation } = buyerFor(args);
+    assertAgreementMode(name, { args, operation });
+    assertPurchasePathOpen();
+    // Behind the hold, so a held server reserves nothing.
+    if (name !== 'prepare') {
+      admitEffect({ operationId: args.operationId, accountId, wallet, effect: name });
+    }
+    return { accountId, wallet };
+  }
+  // Every member that is not a passive reader is a purchase action; one that can reach a seller passes the gate.
   for (const name of PURCHASE_SERVICE_ACTIVE) {
     facade[name] = async (args) => {
-      if (!startupResult.ok) throw refused();
-      if (name !== 'prepare' && !validRecoveryId(args?.operationId)) {
-        throw new OperationError('invalid_request', 'a purchase id is required');
-      }
-      const { accountId, wallet, operation } = buyerFor(args);
-      assertAgreementMode(name, { args, operation });
-      assertPurchasePathOpen();
-      // Behind the hold, so a held server reserves nothing.
-      if (name !== 'prepare') admitEffect({ operationId: args.operationId, accountId, wallet, effect: name });
-      const service = await open(accountId, wallet);
-      const result = await service[name](args);
+      const result = await sellerGate.dispatchBuyerAction({ ...admitAction(name, args), action: name, args });
       const answered = result?.operation;
       if (answered && typeof answered === 'object') {
         tokens.set(answered, Object.hasOwn(args, 'token') ? args.token : ops.handoffTokenFor(answered.id));
@@ -575,6 +862,17 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
     };
   }
   const purchases = Object.freeze(facade);
+  // A seller session's two begin steps for the buyer `accountId` and `wallet`, behind the same admission as a purchase
+  // action; throws TypeError for any other action and not_found when the purchase is another buyer's.
+  async function dispatchBuyerBegin({ accountId, wallet, action, args }) {
+    assertBeginAction(action);
+    const buyer = admitAction(action, args);
+    if (buyer.accountId !== accountId || buyer.wallet !== wallet) throw notFound();
+    return sellerGate.dispatchBuyerBegin({ accountId, wallet, action, args });
+  }
+  // The slot takes only the verifier and admission of a session this facade opened.
+  const buildProtocolForBuyer = createProtocolSlot({ createProtocolPurchases, sessionOf: sellerGate.sessionOf });
+  sellerSessionParts.set(purchases, Object.freeze({ dispatchBuyerBegin, buildProtocolForBuyer, effectBoundary }));
   const starts = createStartIntents({ purchases, accounts, chain, now, reservedStartId: id => rows.get(id)?.start_id ?? null });
   const delivery = createAgreementCreateDelivery({ db, starts, now, gates: {
     purchasesOn: () => true, stopped, bindingCause: () => startupResult.failureCode, pathHeld: purchasePathHeld,

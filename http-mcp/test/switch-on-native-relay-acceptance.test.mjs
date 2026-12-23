@@ -222,7 +222,10 @@ test('preparing an Agreement purchase refuses before any wallet bridge is built'
   const [originsBefore, readsBefore] = [origins.length, node.reads.length];
   await assert.rejects(h.app.services.purchases.prepare(prepareArgs(h, user, 'held-1')), prepareRefused);
   assertOnlyBindingReads({ h, origins, node, originsBefore, readsBefore }, 3, 'the refused prepare');
-  const [{ built: protocol }] = calls.protocol;
+  const [{ options, built: protocol }] = calls.protocol;
+  const { walletAgreement } = options.dacsProtocol;
+  assert.equal(walletAgreement.journal, h.app.services.clientJournal);
+  assert.equal(walletAgreement.sourceCapability.journal, walletAgreement.journal);
   // Without the Listing verifier and the service the offline Agreement mode is unavailable, so prepareTerms refuses before bridgeFor.
   assert.equal(protocol.supportsMode(OFFLINE_AGREEMENT_MODE), false);
   assert.deepEqual(bridge.calls, [], 'no wallet bridge was built');

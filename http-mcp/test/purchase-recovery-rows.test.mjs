@@ -316,8 +316,9 @@ test("a purchase that settles or is cancelled while the app runs still passes th
     assert.ok(saved, 'the handoff must reserve the purchase before later payment actions');
     assert.deepEqual([saved.state, saved.revision], ['active', 1]);
     const payment = action === 'reportWalletResult';
+    // A settled purchase has its seller commitment saved, so its recheck is a recovery and not a new order step.
     ops.transition(args.operationId, 'awaiting_approval', payment ? 'cancelled' : 'settled_verified',
-      { state: payment ? {} : { protocol: { stage: 'awaiting-countersignature' } } });
+      { state: payment ? {} : { protocol: { stage: 'awaiting-countersignature', commitment: { contentHash: 'c'.repeat(64) } } } });
     await Promise.resolve();
     assert.deepEqual(recoveryRow(h, args.operationId), saved);
     const input = { ...args, signature: 'fixture', txHash: 'ab'.repeat(32) };

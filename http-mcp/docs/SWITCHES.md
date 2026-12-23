@@ -195,6 +195,15 @@ Directory search, accounts, identity reads and identity actions work as usual.
   lane read and the page's recheck are not held, because they only read: under
   the hold the recheck reads the saved purchase without a buyer session. The
   hold is a constant in `src/sdk/purchase-hold.mjs`; no setting opens it.
+- Behind the hold, a purchase action that can reach a seller passes one gate in
+  its buyer session. A step of a new order (the approval challenge, the
+  Agreement identity, plan and submit steps, and a recheck before the seller
+  commitment) first verifies the purchase's saved Listing again in that
+  session, then checks a seller session policy against the approval deadline.
+  The server installs no such policy, so these steps answer
+  `seller_session_policy_missing` (409) once the Listing verifies. A wallet
+  report, cancel or recheck of a purchase whose seller commitment is saved, and
+  both completion calls, skip both checks, so a payment can still be read back.
 - A purchase needs the Agreement mode (`protocol: "dacs-sr2-wallet-agreement"`),
   which `prepare_purchase` requires. A saved purchase without it answers
   `agreement_mode_required` to every purchase action, with or without the hold.
