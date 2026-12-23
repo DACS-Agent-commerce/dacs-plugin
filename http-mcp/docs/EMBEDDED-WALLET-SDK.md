@@ -295,12 +295,15 @@ handed over now. A live handoff and bound buyer session allow network
 information, network parameters, the last block number and the linked wallet's nonce.
 
 A buyer session is an account and one of its wallets linked by the wallet-link
-challenge. A lane read or page recheck may open a session, but only a
+challenge. Unlinking or linking the wallet again ends that session.
+A lane read or page recheck may open a session, but only a
 purchase action enables it for relay node reads. While the paid purchase
 path is held only readback can answer.
 
 After expiry or restart, readback requires the linked wallet and a retained
 journal entry. A CREATE hash must match a signed stage for this purchase.
+For a saved CREATE from an older wallet, both the signed content and
+the saved request may omit the block height. New signatures require it.
 A payment hash must match its retained signed confirmation. Readback never
 resends. Release returns 403 `relay_access_denied`. So do bind, signature, the
 `broadcast` claim and execute, unless the app built signed admission over the
@@ -394,7 +397,12 @@ removes the note only when the wallet answers `user_rejected` or
 payment never left it. A started confirm request, an empty record and one that
 cannot be read keep the note. The warning ends when the server finds the payment
 on the chain, or finds that another transaction used its nonce on a network
-where that rules the payment out. A
+where that rules the payment out. Before each payment request the page compares
+the recipient, amount, currency, network and payer with the purchase the buyer
+approved, which it keeps in `localStorage` (`dacs:approved:<operation id>`) until
+the page shows that the purchase has ended. If a value differs or cannot be
+read, or this browser has no such record, the wallet is not asked for the
+payment, and the page sends the buyer to the purchase status in ChatGPT. A
 wallet result is never settlement or identity proof; the server decides from
 its own readback. Verified only against the loopback fixture in
 `test/helpers/embedded-wallet-transaction-chain.mjs`; never against a real

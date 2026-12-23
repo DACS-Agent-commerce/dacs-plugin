@@ -52,7 +52,7 @@ Two small pieces are adapted from other sources.
   - docs and configuration: `http-mcp/README.md` (its "Provenance" section), `http-mcp/docs/CHATGPT-DEVELOPER-MODE.md`, `DEPLOYMENT-CHECKLIST.md`, `OFFLINE-TESTER.md`, `OVERNIGHT-CORE.md`, `OVERNIGHT-UI.md` and `TESTER-DASHBOARD.md` (all under `http-mcp/docs/`), and `http-mcp/.env.example` (the directory origin setting).
 - The `validateListingArtifact` wiring is adapted from an earlier demo, which was our own code.
 
-Files: 868 (verbatim 445, edited 247, changed here 50, added 126).
+Files: 891 (verbatim 444, edited 247, changed here 51, added 149).
 
 | Path | Blob | Disposition |
 | --- | --- | --- |
@@ -103,7 +103,7 @@ Files: 868 (verbatim 445, edited 247, changed here 50, added 126).
 | `http-mcp/docs/EMBEDDED-WALLET-FLOW-COVERAGE.md` | `537a7d1d6036c8d95bc4273104d0ee821ec26330` | edited: public wording: internal review, process, PR and private-path references removed or reworded; directory name in a column header corrected; digests of internal run logs and a source manifest removed; then changed here: the error list no longer names `broadcast_rejected` |
 | `http-mcp/docs/EMBEDDED-WALLET-INTEGRATION.md` | `6b4d6e2cb32496241972398e73192bbf433ee1c6` | edited: public wording: internal review, process, PR and private-path references removed or reworded; then changed here: says that no wallet opens when the profile answer cannot be read or is not recognized |
 | `http-mcp/docs/EMBEDDED-WALLET-PACKAGING.md` | `c7c36b6a7013313bd871b60fd5268d7a95afb83c` | edited: exclusion wording follows the renamed label; then changed here: the working-notes file names are marked as a source checkout's, and a SDK version change must run the message-signing bytes test; the served-file table adds `tx-signature.mjs` and the runtime label and file counts follow the rebuilt bundle of SDK 4.0.20; then changed here: the container check and image-permission sections describe the root `Dockerfile`, and the deploy bundle's staging is marked historical; then changed here: the bundle version and file counts follow the bundle of SDK 4.0.34
-| `http-mcp/docs/EMBEDDED-WALLET-SDK.md` | `670e0d7f4d3baa4c9e3bac4cf72bc20596432c19` | edited: public wording: internal review, process, PR and private-path references removed or reworded; further public wording; build and test commands written as plain npm and node commands; then changed here. In this version, only a purchase action enables relay node reads for a session. |
+| `http-mcp/docs/EMBEDDED-WALLET-SDK.md` | `5a3290c920e7aaf289bdd669c6a7d48a5f3919c7` | edited: public wording: internal review, process, PR and private-path references removed or reworded; further public wording; build and test commands written as plain npm and node commands; then changed here. In this version, only a purchase action enables relay node reads for a session. The page now checks each payment against the approved purchase.; then changed here: explain link replacement and readback of older signed records |
 | `http-mcp/docs/EMBEDDED-WALLET-TESTER.md` | `8c9fa22eb95a036b42bde35227d8d2004d77ba6d` | edited: public wording: internal review, process, PR and private-path references removed or reworded; status given in the exact public sentence; directory name in a command corrected; public wording: internal process and layout references reworded; then changed here: the last prohibition no longer names the review, as the public-gate wording rule requires |
 | `http-mcp/docs/EMBEDDED-WALLET-UI.md` | `ef559cc6f95a207be660285391a0451d2b1ec348` | edited: public wording: internal review, process, PR and private-path references removed or reworded; public wording: internal process and layout references reworded |
 | `http-mcp/docs/FEE-APPROVAL-RECOVERY-CONTRACT.md` | `66133790dbd106b2453a777e554540e437b928de` | edited: public wording: internal review, process, PR and private-path references removed or reworded |
@@ -136,7 +136,7 @@ Files: 868 (verbatim 445, edited 247, changed here 50, added 126).
 | `http-mcp/docs/SR2-PAIRED-ABSENT-PROVENANCE.md` | `0590240d97237215551c6b264945919ac5501f78` | verbatim |
 | `http-mcp/docs/START-INTENT.md` | `06a9696c413716341d31912f8fd294a761d7d142` | verbatim |
 | `http-mcp/docs/STORAGE-PROGRAM-BINDING-OMISSION-READBACK.md` | `e7d9c358e0f892e3b47eaeb857b9eeb355f3a125` | edited: public wording: internal review, process, PR and private-path references removed or reworded; further public wording |
-| `http-mcp/docs/SWITCHES.md` | `af8f38c973d9c3a308594e914375c1563755e5ab` | edited: "this PR" wording replaced by a description; further public wording; then changed here. In this version, the purchase reader, access checks and link lifetime are documented. |
+| `http-mcp/docs/SWITCHES.md` | `39cb37f662e34f15ec0de475b49418d8b20e26ea` | edited: "this PR" wording replaced by a description; further public wording; then changed here. In this version, the purchase reader, access checks and link lifetime are documented.; then changed here: describe buyer sessions, relinking and seller checks behind the hold |
 | `http-mcp/docs/TESTER-DASHBOARD.md` | `1beab6f78d92fbe01b4312cf3da21aac9396ae10` | edited: public wording: internal review, process, PR and private-path references removed or reworded |
 | `http-mcp/docs/TESTER-QUICKSTART.md` | `ad5e77e9fc666f8dd383503beab9e9690c9667d3` | edited: public wording: internal review, process, PR and private-path references removed or reworded; status given in the exact public sentence; directory name in a command corrected |
 | `http-mcp/docs/TESTING.md` | `9194126bed7438a1432673c2bfd639ccb48d7b2e` | edited: a "state of this repository" note; install directory corrected; then changed here: the mention of the provenance file says "source checkout" |
@@ -156,6 +156,7 @@ Files: 868 (verbatim 445, edited 247, changed here 50, added 126).
 | `http-mcp/public/portal-intent/signature-journal.mjs` | `94824f52830dc08ae6c45a1bf9ce3c97e1b30693` | verbatim |
 | `http-mcp/public/portal-intent/start-flow.mjs` | `43659bef419d93452029a7d330950d2a7b8d78bf` | verbatim |
 | `http-mcp/public/portal-intent/start.mjs` | `00d3f80cc232e9f3855801036e45fa0e82e47461` | verbatim |
+| `http-mcp/public/portal/approved-payment.mjs` | `fca09c91d4b80a79f6dad5f1df07a9acc257df0b` | added: the browser's record of the purchase the buyer approved and the comparison of each payment with it, written for this repository |
 | `http-mcp/public/portal/embedded-wallet-bridge.mjs` | `6e80eb7812c0a87912b8ece019f9161ca01e3b9b` | verbatim |
 | `http-mcp/public/portal/embedded-wallet/approval.mjs` | `5a5ea17d477fbc03868584a1793661f0d971d7fe` | verbatim |
 | `http-mcp/public/portal/embedded-wallet/demos-runtime.mjs` | `67152aad51c451d4611b9fe81610c45fd6fe6806` | changed here after a verbatim import: rebuilt by `http-mcp/wallet-build/build.mjs` from SDK 4.0.34 |
@@ -187,7 +188,7 @@ Files: 868 (verbatim 445, edited 247, changed here 50, added 126).
 | `http-mcp/public/portal/index.html` | `12e87e4d5c4400f57ceb02756abce1af1679373a` | verbatim |
 | `http-mcp/public/portal/payment-notes.mjs` | `e727c1e4df31a38bfd66c9470b6f8378fba2804e` | added: the browser's note of a payment that may have been sent, written for this repository |
 | `http-mcp/public/portal/portal.css` | `a6385360ad0131096bf0ac4e5846e4bacfee8052` | verbatim |
-| `http-mcp/public/portal/portal.js` | `0dc03e94f1520ee6b660032db50e554b25114f3c` | edited: held-write message reworded to the approved status sentence; further public wording; then changed here. In this version, the purchase page shows when the link expires and reminds buyers to save the report. |
+| `http-mcp/public/portal/portal.js` | `6155eb801e5c239629f31b30b8bf72be95efd730` | edited: held-write message reworded to the approved status sentence; further public wording; then changed here. In this version, the purchase page shows when the link expires and reminds buyers to save the report. Each payment is compared with the purchase the buyer approved before the wallet is asked. |
 | `http-mcp/public/portal/purchased-report.mjs` | `9dfddfa3e4ce53b25733492535b2c355f4741a72` | changed here after a verbatim import: a cut report is shown as a labelled preview |
 | `http-mcp/public/portal/seller-identity.mjs` | `c21ce4ca4105ffa94b032c05be2d28bf9e284e09` | verbatim |
 | `http-mcp/public/portal/seller-name.mjs` | `bcddb5789d7d1f8c5e572001d3e4edd2b9729eb4` | verbatim |
@@ -224,7 +225,7 @@ Files: 868 (verbatim 445, edited 247, changed here 50, added 126).
 | `http-mcp/scripts/test-file-reporter.mjs` | `0313484a880f85d0f8372b1483046a4107663c44` | verbatim |
 | `http-mcp/skills/dacs-testnet-commerce/SKILL.md` | `01ac69fbfe8ef78933d6bc4c9e2a5de25380bd34` | verbatim |
 | `http-mcp/src/accounts.mjs` | `eb3d1ce3a675cd1ea275d3f2a7b58c7dd70fca95` | changed here after a verbatim import: edits up to this blob, the last that a wallet's link generation can be read |
-| `http-mcp/src/app.mjs` | `8d235cd38b8f5071ceb9575526fb0f6d8fae62c2` | changed here after a verbatim import. In this version, the startup description includes the shared passive purchase reader. |
+| `http-mcp/src/app.mjs` | `3e1391d973cfbc8ea7a81d8ef6fce20e1170f37b` | changed here after a verbatim import. In this version, the startup description includes the shared passive purchase reader.; then changed here: pass the node wallet namespace to buyer sessions Purchase lookup failures omit the purchase id from the access log. |
 | `http-mcp/src/auth/authorization-server.mjs` | `d523bd85cbbc5d53551fa2f74b44c44a5289448a` | verbatim |
 | `http-mcp/src/auth/oidc-adapter.mjs` | `2e4baffaebf016fecca53daef03d2bd80786d5a0` | verbatim |
 | `http-mcp/src/auth/scopes.mjs` | `8bf5d84ec5ad6dfb614459c2f32bfd811925c832` | verbatim |
@@ -236,7 +237,7 @@ Files: 868 (verbatim 445, edited 247, changed here 50, added 126).
 | `http-mcp/src/legacy-publications.mjs` | `0b51b6dc3c695abb05b84053db9356a3f0657ed8` | verbatim |
 | `http-mcp/src/mcp/purchase-model-view.mjs` | `cab480c4b8d564d6b090efe6f6ca4d78a71bd395` | edited: comments and test names: internal review and process references removed; no behaviour change; then changed here. In this version, the purchase view includes link expiry. |
 | `http-mcp/src/mcp/seller-content.mjs` | `53550272ef36f3647cc548029a71db4b74d4355d` | edited: comments and test names: internal review and process references removed; then changed here: the four seller fields that reached the model raw (`protocol.commitment.note`, `protocol.claim.message`, the keys and note of `protocol.paymentEvidence`) are put inside the seller-data envelope; behaviour change; then changed here: the event list follows the events the pinned client emits; then changed here: seller text for the model is bounded in size, and a large verified report becomes a preview |
-| `http-mcp/src/mcp/server.mjs` | `618cfa3c173b114f5dcf2715919770ca78ffeeaf` | edited: public wording: internal process and layout references reworded; then changed here. In this version, status and read-only verification include purchase link expiry and payment advice. |
+| `http-mcp/src/mcp/server.mjs` | `0bcc0caaa67ecc76f1ef85b13c21e67eefd2b45a` | edited: public wording: internal process and layout references reworded; then changed here. In this version, status and read-only verification include purchase link expiry and payment advice.; then changed here: report the restart hold and describe passive verification |
 | `http-mcp/src/mcp/showcase-model.mjs` | `b83fba85bff48699e7535f552d7553f5662dbce6` | verbatim |
 | `http-mcp/src/mcp/showcase-progress.mjs` | `bd3afa827dc0b3d6cde40d910d54d37d9a26011a` | verbatim |
 | `http-mcp/src/mcp/showcase-start.mjs` | `5f9f4f6f12f500f31d3e83626cd22aed7f344992` | verbatim |
@@ -244,16 +245,18 @@ Files: 868 (verbatim 445, edited 247, changed here 50, added 126).
 | `http-mcp/src/operations.mjs` | `e1c632a0067665ffb0fadf9aa3a0aede97150545` | changed here after a verbatim import. In this version, purchase creation persists the handoff deadline and job ID atomically. |
 | `http-mcp/src/ops/health.mjs` | `479d058b96aaa49254d0b0dce2380d80ade491a7` | changed here after a verbatim import: checks a retained failed transfer's signature against the configured node's answer and lists one signed in the other form; then changed here: reads the store's schema version 3. The current version preserves the node’s denomination data when checking the other signature form |
 | `http-mcp/src/ops/purchase-timeline.mjs` | `0762ca4d2bf7892f1e63a6725cdb695a9cb5e11c` | verbatim |
+| `http-mcp/src/portal/agreement-create-evidence.mjs` | `03cb8d7f184854d0fe1dcc22b23e300908a14079` | added: Agreement CREATE journal and result routes, including buyer checks on journal reads |
 | `http-mcp/src/portal/auto-advance-assets.mjs` | `c3865316bb72ef15b5144add5cc1639ee7db269e` | edited: comments and test names: internal review and process references removed; no behaviour change |
 | `http-mcp/src/portal/intent-hooks.mjs` | `32ff5094e0fefc710c722169cb5230141e3b6acf` | verbatim |
 | `http-mcp/src/portal/purchase-auto-advance.mjs` | `30549b5bef0d6092fd7276abfd653b999c8b9c3f` | edited: comments and test names: internal review and process references removed; no behaviour change |
 | `http-mcp/src/portal/purchase-poll.mjs` | `b7802bdd40bd1b23b6f66ad98868fbde77fdeef8` | verbatim |
 | `http-mcp/src/portal/purchase-receipt.mjs` | `b5ca613b54b63a151d678e533a65a5a54811aae7` | changed here: check stored anchor receipts with the SDK before exporting metadata |
-| `http-mcp/src/portal/routes.mjs` | `67c1557ac4f43934e18df801f2a9f4b8c540bb47` | edited: comments and test names: internal review and process references removed; no behaviour change; then changed here. In this version, the portal reports the purchase link deadline. |
-| `http-mcp/src/portal/signed-stage-proof.mjs` | `cf91201a16d98830d85f7a9c865def98e4f7a752` | added: checks retained CREATE signatures using complete answers for both signature forms |
+| `http-mcp/src/portal/routes.mjs` | `bfb2ecf749bd1d01844a77b027d0729503d8b286` | edited: comments and test names: internal review and process references removed; no behaviour change; then changed here. In this version, the portal reports the purchase link deadline.; then changed here: clarify the purchase hold response The page checks the purchase link again after identity and poll waits. |
+| `http-mcp/src/portal/signed-stage-proof.mjs` | `9392ff033d283ee75071f05613ced1d678908b71` | added: checks retained CREATE signatures using complete answers for both signature forms |
 | `http-mcp/src/portal/start-intent.mjs` | `9fd326f5590ffdfcdb6e6b256a9cc4f08afd52ba` | changed here after a verbatim import: edits up to this blob, the last that a Start uses the id reserved for its purchase |
 | `http-mcp/src/portal/wallet-extension-probe.mjs` | `fb8eba958202544a63b35f16ef7c4f99fa503dc3` | verbatim |
 | `http-mcp/src/portal/wallet-rpc.mjs` | `9f03bdb0d867489ef04b58633d5e7f93e9d07873` | edited: held-gate id renamed; comments: internal references removed; held-write message reworded to the approved status sentence. In this version, the relay retains raw request bytes and admits signed calls on the registered transport behind the hold. |
+| `http-mcp/src/sdk/switch-on.mjs` | `b84c62a987d4b89881b055328521f1222c70c3e5` | added: SDK purchase readers and actions, including link checks after wallet lane reads |
 | `http-mcp/src/seller-identities.mjs` | `35040dac138ad5953c1711ab8927f0a1c16bcf70` | verbatim |
 | `http-mcp/src/store/database.mjs` | `79462102b77f833cfc8bff90d735208944a371b7` | changed here after a verbatim import: edits up to this blob, the last that a signed relay grant keeps a canonical confirmation hash and the refusal of another schema says to keep the file |
 | `http-mcp/src/switch-files.mjs` | `42eb9b315d1674da3e00da5300f637e8b15fd9c8` | verbatim |
@@ -291,9 +294,12 @@ Files: 868 (verbatim 445, edited 247, changed here 50, added 126).
 | `http-mcp/test/agreement-context-single-vet.test.mjs` | `6c4d938a7d053e77232fdda3f89423c996118bb7` | edited: comments and test names: internal review and process references removed; no behaviour change |
 | `http-mcp/test/agreement-context-write-effect.test.mjs` | `992c39d39d7cc016d005014fe2d7674e4b5bd713` | edited: comments and test names: internal review and process references removed; no behaviour change |
 | `http-mcp/test/agreement-context-writeahead-cancellation.test.mjs` | `9d83eff1d4507f9ef77e9bb2d9c4343597b3c951` | edited: comments and test names: internal review and process references removed; no behaviour change |
+| `http-mcp/test/agreement-create-evidence.test.mjs` | `f3bb8d58ce76488d04d45ed7738d29d99a68b783` | added: Agreement CREATE evidence tests, including an unlink during a journal read |
+| `http-mcp/test/agreement-create-readback.test.mjs` | `e6a74e5047867fd8f34328695df102b87078ecb3` | added: check stored Agreement signatures with and without a signed block height |
 | `http-mcp/test/agreement-plan-route-single-vet.test.mjs` | `d4bcbcf23691dda70ea1fa68ac4b3fce9f536ff7` | edited: comments and test names: internal review and process references removed; no behaviour change |
 | `http-mcp/test/agreement-plan-single-flight.test.mjs` | `c50c9f25d5244f0491021ac7185ab18a4f3446c8` | verbatim |
 | `http-mcp/test/agreement-plan-speed-composition.test.mjs` | `06c9173712fe71394ae4c9827389d1e785c4387c` | edited: comments and test names: internal review and process references removed; no behaviour change |
+| `http-mcp/test/approved-payment.test.mjs` | `515cdb662509c94be87adc9dccf5b936600d588a` | added: tests of the saved approval and the payment comparison |
 | `http-mcp/test/browser/closure-acceptance-identity-recovery.browser.test.mjs` | `d7c0bb5ddf8d3fbdc866bc22ca6eb7079a20b41d` | edited: comments and test names: internal review and process references removed; no behaviour change |
 | `http-mcp/test/browser/closure-dashboard-recovery.browser.test.mjs` | `dc2eb9d969a75c32fb04a1204de49efd4cd0766c` | verbatim |
 | `http-mcp/test/browser/closure-identity-recovery.browser.test.mjs` | `af58197791cb1bfa3b5af8f6afaab428e42171b3` | verbatim |
@@ -309,6 +315,8 @@ Files: 868 (verbatim 445, edited 247, changed here 50, added 126).
 | `http-mcp/test/browser/overnight-ui-recovery.browser.test.mjs` | `d8e280118d6b64cce9210a191f2ef1cd91e9143c` | edited: comments and test names: internal review and process references removed; no behaviour change |
 | `http-mcp/test/browser/overnight-ui-start-over.browser.test.mjs` | `1067b19210ff42d45b90181cda8c8b4794e2d9c2` | verbatim |
 | `http-mcp/test/browser/overnight-ui.browser.test.mjs` | `90c29f3d746c97e2cc3893e7a2150a852bf5e3bf` | verbatim |
+| `http-mcp/test/browser/portal-tp1-gates.browser.test.mjs` | `9acf47775cd968b37e6e89c0e31f7d867ece40b8` | added: browser tests of the network and wallet checks before payment |
+| `http-mcp/test/browser/portal-tp1-handoff.browser.test.mjs` | `bf97e52828ec2da0064d4c37a310859609645167` | added: browser tests of approval, payment comparisons and relay access |
 | `http-mcp/test/browser/portal.browser.test.mjs` | `c12664085c3f4f51c7cfe477cef2e8f65a923041` | edited: comments and test names: internal review and process references removed; no behaviour change; further public wording; public wording: internal process and layout references reworded |
 | `http-mcp/test/browser/tester-dashboard.browser.test.mjs` | `96a257ac62a6de302d1a5357f5f28873870f766e` | verbatim |
 | `http-mcp/test/browser/wallet-inner-signer.browser.test.mjs` | `2a3ba4391bcad7208f4586f13b84a832cc1a50aa` | added: checks the signing text and refusal of retained signatures without a readable denomination flag |
@@ -408,7 +416,7 @@ Files: 868 (verbatim 445, edited 247, changed here 50, added 126).
 | `http-mcp/test/embedded-wallet-sdk-version.test.mjs` | `1d0d4fc3ec5150642e0d31bdcb1c628492245cdc` | added: the lock, build entry, manifest, package checks and bundle all name the one SDK version; then changed here: expects SDK 4.0.34; a test checks the version the wallet flow loads |
 | `http-mcp/test/embedded-wallet-sdk.test.mjs` | `c7b732c6f1d43ac789e3fa3a62b185809bac23a9` | edited: public wording: internal process and layout references reworded; then changed here: expects SDK 4.0.34
 | `http-mcp/test/embedded-wallet-sign-preimage.test.mjs` | `faf2e71326f1cf01916d5329213b142eca5ed19d` | added: message signing refuses a transaction hash or a `demos-tx:v1:` string; the wallet's own RPC-auth signing still works; then changed here: tests added for the reserved message prefixes and for the messages signed as exact bytes; then changed here: tests added for the `agreement-create-claim` and `approve-purchase` challenges, for the refused offline session challenge and for a host that does not start with `dacs-` |
-| `http-mcp/test/embedded-wallet-transaction.test.mjs` | `c2eeccc82fdcaf9c65c7c31c0ac7adfea40891ec` | changed here after a verbatim import: a refused broadcast is expected as `outcome_unknown`; then changed here: expects SDK 4.0.34 |
+| `http-mcp/test/embedded-wallet-transaction.test.mjs` | `d936e23dfdf3407a54bfd0245fe7ab4aa5ec5113` | changed here after a verbatim import: a refused broadcast is expected as `outcome_unknown`; then changed here: expects SDK 4.0.34; then changed here: require the wallet dependencies for the four payment cases |
 | `http-mcp/test/embedded-wallet-tx-signature-domain.test.mjs` | `976481824a8f3886016da745687054b6bb6a73cf` | added: the wallet checks a signed transaction in the form the node's network answer selects, against the real bundled SDK and simulated nodes; then changed here: expects SDK 4.0.34 and its refusal to sign without a fork answer |
 | `http-mcp/test/env-contract-defaults.test.mjs` | `fdfd7c4fd1c737d776ff29a0c3b8cd2ab65860a6` | edited: comments and test names: internal review and process references removed; no behaviour change |
 | `http-mcp/test/external-issuer.test.mjs` | `cae8d21ff3718b82dab42b8869d1a832c5b6789e` | verbatim |
@@ -431,8 +439,9 @@ Files: 868 (verbatim 445, edited 247, changed here 50, added 126).
 | `http-mcp/test/fixtures/ci-runner/suites.mjs` | `3fcb091784747d63fb19bfea268f12cd50d4263e` | verbatim |
 | `http-mcp/test/fixtures/ci-runner/timeout.mjs` | `45f83662db1d9117c7263e87d71b4d9550c48b65` | verbatim |
 | `http-mcp/test/fixtures/ci-runner/tmpdir.mjs` | `4faa420df587153dc65a3d6dee5ea1612971c4b3` | verbatim |
+| `http-mcp/test/fixtures/create-signed-without-height.json` | `7ae1474f52f2f0cbefefe7c942f9df6c6f9e6dc8` | added: saved testnet Agreement CREATE from before wallets signed the block height |
 | `http-mcp/test/fixtures/directory-server.mjs` | `fcab6b36b2b2dc8e0b17f75638149924984bfdc0` | verbatim |
-| `http-mcp/test/fixtures/listings.mjs` | `7b61fcf06227c2a81bf9ac04b9a673ba686fe63d` | verbatim |
+| `http-mcp/test/fixtures/listings.mjs` | `298b4bedeb758eec80ab5fb5f5d8ee1b9b577187` | changed here after a verbatim import: allow a fixture with no public endpoint |
 | `http-mcp/test/fixtures/mcp-seller-content-baseline.json` | `ace21bdaa957a3576b2762f3d37d89901a6f2fca` | verbatim |
 | `http-mcp/test/fixtures/mcp-seller-content.mjs` | `7b92ff4758f9779f12152f40076039d90c3f6961` | verbatim |
 | `http-mcp/test/fixtures/node-test-child/big-output.mjs` | `0742fe1dcc85343ace79857b983b1d051dfc0b2a` | verbatim |
@@ -472,9 +481,11 @@ Files: 868 (verbatim 445, edited 247, changed here 50, added 126).
 | `http-mcp/test/github-signals-showcase-combined.test.mjs` | `26cbc7790b6d94ced421d58fce7f39914afbba14` | edited: comments and test names: internal review and process references removed; no behaviour change |
 | `http-mcp/test/github-signals.test.mjs` | `04e036d8de34318cbe86cbb65efe1c1362f11477` | edited: comments and test names: internal review and process references removed; no behaviour change; then changed here: a test added that a small-order seller key gets no binding |
 | `http-mcp/test/harness-lifecycle.test.mjs` | `8575c2781259b0f9a677f5ea653f17a3127d4db3` | verbatim |
+| `http-mcp/test/helpers/admitted-session.mjs` | `839239e1e41d9833263ac21a0a7bc83c0cafb692` | added: exercise buyer sessions with local fixtures |
 | `http-mcp/test/helpers/agreement-context-integration.mjs` | `7d735e1afa8412981619011f1caf9c0b5d146ef1` | edited: default seller reference path replaced by a neutral absolute path |
 | `http-mcp/test/helpers/agreement-context-interactions.mjs` | `394daf0a79c06daca32a652af4518a580b3eead1` | verbatim |
 | `http-mcp/test/helpers/answer-writer-worker.mjs` | `0dfaa97df64033fb3e15553fae6649b3c626a90d` | verbatim |
+| `http-mcp/test/helpers/approved-record.mjs` | `24405a919c3e6adba9ddf5598e80544e08e7363a` | added: matching approval messages, records and payments for page tests |
 | `http-mcp/test/helpers/buyer-chain-readback-flow.mjs` | `f2895f71dc8e79dc7359522fe48af6a59e7921d6` | verbatim |
 | `http-mcp/test/helpers/buyer-chain-readback-identity.mjs` | `318991bcfc372a7dde19bd2eadd128b7352b5432` | verbatim |
 | `http-mcp/test/helpers/claude-commit-retry-coverage-world.mjs` | `ce0def61b6c72ba097c9fc9b2adeaa9223fb201e` | verbatim |
@@ -548,11 +559,13 @@ Files: 868 (verbatim 445, edited 247, changed here 50, added 126).
 | `http-mcp/test/helpers/overnight-ui-browser.mjs` | `ea22e972f014b51adac4b358692952e397ca4a73` | verbatim |
 | `http-mcp/test/helpers/party-vet-fixture.mjs` | `7734d2e4d975a99a9bd05b9d5c9cb1202e060409` | verbatim |
 | `http-mcp/test/helpers/portal-auto-dom.mjs` | `f7711a43162e316b145aa9de78850fab53462484` | verbatim |
-| `http-mcp/test/helpers/portal-auto-harness.mjs` | `de1febb101c0b2cf119397c05137e5618f8c5dc7` | changed here after a verbatim import: supplies the browser's shared storage and the payment notes module, and can run the default page entry and a chosen payment network; then changed here: supplies the browser's lock manager |
+| `http-mcp/test/helpers/portal-auto-harness.mjs` | `1d8b5fe35e95b724b401552f1e0429018e017a28` | changed here after a verbatim import: supplies the browser's shared storage and the payment notes module, and can run the default page entry and a chosen payment network; then changed here: supplies the browser's lock manager. The fixture supplies complete terms, the saved approval, the approval text and the matching payment. |
+| `http-mcp/test/helpers/portal-tp1.mjs` | `c0772ac3b44a15363ebfbaa6a3bc77477d16ddeb` | added: browser fixtures for approval, handoff and changes to the wallet network |
 | `http-mcp/test/helpers/public-sr2-projection-flow.mjs` | `808721834f1b1bc10178322f7f9c1ec2ef51cba8` | verbatim |
 | `http-mcp/test/helpers/publication-base-surface.mjs` | `b6e9d85e3cc610fb14eaadeadc2152dfc9afb00f` | verbatim |
 | `http-mcp/test/helpers/purchased-report-dom.mjs` | `4d3ed905bcb93e2c82e33a669c1008de7aa99c73` | verbatim |
 | `http-mcp/test/helpers/retained-answer-fixture.mjs` | `ac95f05b892947a1e4f7f514eefdc800f9a70d3f` | verbatim |
+| `http-mcp/test/helpers/seller-composition-world.mjs` | `f16067e15d65a73ddb0ecd76613b7f3859e314d7` | added: exercise seller actions on local purchase records; then changed here: supply CREATE fees and expose the request key and approval link for replay checks |
 | `http-mcp/test/helpers/seller-durable-state-lock-holder.mjs` | `f1343e1d62330b0b1647859b5648e71d2ab46756` | verbatim |
 | `http-mcp/test/helpers/seller-sr2-agreement-harness.mjs` | `7beb23f213ee9f7d7386cba44c8911f91770d63d` | verbatim |
 | `http-mcp/test/helpers/seller-state-lease-race.mjs` | `c194125b670458faed9375d2da7d197dce9b57d1` | verbatim |
@@ -586,6 +599,7 @@ Files: 868 (verbatim 445, edited 247, changed here 50, added 126).
 | `http-mcp/test/known-failures.json` | `6bbaf16ddb3eb917d8265035332806335e4b1b8c` | edited: the reason text says the entry does not apply in this repository; then changed here: carry-over entries for 67 more test files (53, then 14); then changed here: the entry for the probe routes test's switch-off case is removed, because the case passes with the re-pinned `portal.js` digest; then changed here: one entry follows the new name of its test; then changed here: entries whose cases pass with SDK 4.0.34 or the pinned client are removed. The current version refreshes only the quoted transaction signature module in the existing asset comparison |
 | `http-mcp/test/legacy-publication-cancel.test.mjs` | `3e10c754c17c7a9178e49c4bdb65f3bfc5c07778` | verbatim |
 | `http-mcp/test/listing-http-unavailable.test.mjs` | `f43c769cf92b4767fbeaa5b312a4fb48ad3ca739` | verbatim |
+| `http-mcp/test/log-redaction.test.mjs` | `018668e4f002f953f73628b9fffc65ba2c57d63e` | added: check log fields and portal request redaction |
 | `http-mcp/test/loopback-test-tls.test.mjs` | `aa3c5624eb24b6db6232aaf669c371ce0463629b` | verbatim |
 | `http-mcp/test/mcp-error-envelope.test.mjs` | `5c05dc39d3a52cfeb3721ea9d923edbe1e3700a9` | verbatim |
 | `http-mcp/test/mcp-listing-envelope.test.mjs` | `dfb869b039f8f38cc19878961d4d7bf7a3c50b90` | verbatim |
@@ -636,19 +650,22 @@ Files: 868 (verbatim 445, edited 247, changed here 50, added 126).
 | `http-mcp/test/overnight-ui.test.mjs` | `ee29f12c9ed915c4a6822ce67af93a507cbe9660` | edited: public wording: internal process and layout references reworded
 | `http-mcp/test/package-paths.test.mjs` | `7072517013e0e5643653f37c49625551f018fa9a` | edited: sample list shortened with the exclusion pattern |
 | `http-mcp/test/portal-auto-advance-hooks.test.mjs` | `eb12d446006f356849bbc27cc77e82a69cd25635` | edited: comments and test names: internal review and process references removed; no behaviour change |
-| `http-mcp/test/portal-auto-advance.test.mjs` | `520379f68034599fc0278d2f5314d4211c106d05` | edited: comments and test names: internal review and process references removed; no behaviour change |
+| `http-mcp/test/portal-auto-advance.test.mjs` | `a3fd970d666ca6f960c270908d21af2d37c40563` | edited: comments and test names: internal review and process references removed; no behaviour change. The tests use matching payments and approval text and cover changes to the requested payment. |
 | `http-mcp/test/portal-auto-assets.test.mjs` | `be7b12ce7f3d76c44e5bf6bf5481c71963c8db95` | edited: comments and test names: internal review and process references removed; no behaviour change |
 | `http-mcp/test/portal-auto-create-reload.test.mjs` | `717d660fa15e289ac7344463557b3a3d6f9db867` | verbatim |
-| `http-mcp/test/portal-delivery-evidence-label.test.mjs` | `03d5e968aeded0dd3727fc7a4f636218c6fd5e99` | edited: comments and test names: internal review and process references removed; no behaviour change |
+| `http-mcp/test/portal-delivery-evidence-label.test.mjs` | `0488bb34bfcfabc5b0a66e588901a6676745271f` | edited: comments and test names: internal review and process references removed; no behaviour change. The render test supplies the statuses that remove a saved approval. |
+| `http-mcp/test/portal-embedded-wallet-profile.test.mjs` | `cfcaa3c957e0aab5312479d62b9639f3fb440371` | added: wallet profile tests with the page's approval store |
 | `http-mcp/test/portal-seller-session-delegation.test.mjs` | `c6fac8465fa420880661236808c00e7b8239fd4d` | verbatim |
 | `http-mcp/test/portal-source-binding.test.mjs` | `2f4c26c02659182573d30fe6b0b494b55a8052c7` | verbatim |
 | `http-mcp/test/portal-states.test.mjs` | `5adf022620bac8cb22b0051269045feffaa36116` | verbatim |
+| `http-mcp/test/portal-unknown-payment.test.mjs` | `72b1abdd97ecc7ca00eb6217ada630402e732cf0` | added: tests of payment notes and uncertain outcomes across tabs and attempts |
 | `http-mcp/test/portal-wallet-sign.test.mjs` | `660cd223027bcc74100a0de6772836d7297edf73` | added: what the portal's `walletSign` returns for each wallet answer, run from the shipped `portal.js` |
 | `http-mcp/test/protocol-revision-races.test.mjs` | `12f7071276863c0e962f6da65e9b070cce776bfb` | edited: comments and test names: internal review and process references removed; no behaviour change |
 | `http-mcp/test/public-sr2-projection.browser.test.mjs` | `35d69e1df452cb36e9c2594cc8a867dc8c229fd2` | verbatim |
 | `http-mcp/test/public-sr2-projection.test.mjs` | `7a9d2bc74e19595d45f5ec8a9f108a8fdb7fbe8a` | verbatim |
 | `http-mcp/test/purchase-abuse-limits.test.mjs` | `f9d0b429fe4322b896a5641dcab066bcbaa32a7e` | verbatim |
 | `http-mcp/test/purchase-model-view.test.mjs` | `ced0b7e90cfc1ff98e869e18a01a7a616dfc4d6d` | edited: comments and test names: internal review and process references removed; then changed here: the test that read `paymentEvidence` fields raw from the model copy now decodes the seller-data envelope and asserts the same values |
+| `http-mcp/test/purchase-plugin-stores.test.mjs` | `874309b63b91cd9f15a878e4b4ebfeec1da9f2ee` | added: check purchase replay, concurrent requests and approval binding |
 | `http-mcp/test/purchase-poll.test.mjs` | `821f5e69e883f39f05419d3cc26cf35ab3f81eb8` | verbatim |
 | `http-mcp/test/purchase-readback-cache.test.mjs` | `e5630402e08a42858f3a8aea3d8c7c54b2d8295e` | verbatim |
 | `http-mcp/test/purchase-receipt.test.mjs` | `e1cfe4977b26a51002382ec092b0afe17005dee1` | edited: address replaced by a documentation address |
@@ -656,10 +673,12 @@ Files: 868 (verbatim 445, edited 247, changed here 50, added 126).
 | `http-mcp/test/purchase-step-log.test.mjs` | `f14929daa5c829820d159db44b8db75cafcc94c5` | verbatim |
 | `http-mcp/test/purchase.test.mjs` | `69cc870939a3bd7bbc7c1f311825492f29171422` | edited: comments and test names: internal review and process references removed; no behaviour change; then changed here: two assertion messages and a comment reworded to describe only the network guard; the checks are unchanged; then changed here: a refused broadcast is expected as `outcome_unknown` |
 | `http-mcp/test/purchased-report.test.mjs` | `1e84b71942bbce5b3a0791ba73bfe1c0129ef43e` | edited: comments and test names: internal review and process references removed; no behaviour change |
+| `http-mcp/test/relink-gate.test.mjs` | `eb82daabfee9304a7960b1c3bf8e9a4500a72283` | added: check seller actions and retained readback across a new wallet link |
 | `http-mcp/test/run-test-files.test.mjs` | `2e22fd81b823094275b46f025a5eab97d60d7750` | changed here: check the expected list size after removing two passing tests; then changed here: expects the current length of the shipped expected-failure list |
+| `http-mcp/test/seller-composition-slots.test.mjs` | `0eb0b30bbdf4ed2cf04b2e92ff7b49600bc5edd8` | added: check seller verification and recovery for each buyer session |
 | `http-mcp/test/seller-http-failure-cause.test.mjs` | `0fc5307e17bed8255862ac379fa1e7355982480e` | edited: comments and test names: internal review and process references removed; no behaviour change |
 | `http-mcp/test/seller-identities-integration.test.mjs` | `32f9623cf450814a63ef5365303a563026783904` | edited: comments and test names: internal review and process references removed; no behaviour change |
-| `http-mcp/test/seller-identities.test.mjs` | `6b238bf07d060456501035d6dcfe7636e8f8dbb2` | edited: comments and test names: internal review and process references removed; no behaviour change; then changed here: the sliced page render is given an empty set of payment notes |
+| `http-mcp/test/seller-identities.test.mjs` | `6ccde00559a57d98f0dfd5f5bfebf8cb9650a655` | edited: comments and test names: internal review and process references removed; no behaviour change; then changed here: the sliced page render is given an empty set of payment notes. The render test supplies the statuses that remove a saved approval. |
 | `http-mcp/test/seller-native-delivery-lock-fence.test.mjs` | `3c074074e5ab114c84db297b4e47062373d21c04` | verbatim |
 | `http-mcp/test/seller-payment-recovery-repair-prefixed.test.mjs` | `82530e0672b577dfe3fbd082aa27e8a526a16a41` | verbatim |
 | `http-mcp/test/seller-policy-delivery-evidence.test.mjs` | `80af6437abec94e51a02bbcf0bde9c1b9f258d14` | edited: fixture key literals passed through idem() so they are not credential-shaped; comments: internal references removed |
@@ -675,6 +694,9 @@ Files: 868 (verbatim 445, edited 247, changed here 50, added 126).
 | `http-mcp/test/seller-sr2-agreement.browser.test.mjs` | `70fab5089c5586a687a3f92d4bd6a226d7cead3e` | verbatim |
 | `http-mcp/test/seller-sr2-agreement.test.mjs` | `c08ee672a374af1f78d65c74bb8523da9d79b1a2` | verbatim |
 | `http-mcp/test/seller-uncertain-payment-recovery-prefixed.test.mjs` | `6e76194153d416bc3a4a530d8636abf833ff8967` | edited: comments and test names: internal review and process references removed; no behaviour change |
+| `http-mcp/test/session-restart-lifted.test.mjs` | `2756b0b7b66fc98a9dcbee886e3a611970ba1055` | added: check recovery reservations and retained wallet records in isolation |
+| `http-mcp/test/session-restart.test.mjs` | `606c1dbda38b107eb60b78b2cfc96c3d44c2352b` | added: check passive recovery after a restart |
+| `http-mcp/test/session-wallet-parts.test.mjs` | `3f602a997bd9aa9690570f9a8f93d82f95614e30` | added: check the keyless source and shared journal through session changes |
 | `http-mcp/test/settlement-kind-bridge.test.mjs` | `ed0a5ccf289098e042ad24c0043ce59754744be0` | verbatim |
 | `http-mcp/test/settlement-pointer-race.test.mjs` | `65b21f20c9954df5ba39a3ecf1f7065cd8896648` | verbatim |
 | `http-mcp/test/settlement-process-death.test.mjs` | `ceb44b94f6d5ef37b87b2237adf22767aead9328` | verbatim |
@@ -686,7 +708,7 @@ Files: 868 (verbatim 445, edited 247, changed here 50, added 126).
 | `http-mcp/test/showcase-receipt-config.test.mjs` | `027c9dce0615af772abc25cab8d62948acf8fff3` | verbatim |
 | `http-mcp/test/showcase-report-commit-on-signature.test.mjs` | `4d0eaa2c84b3e24a52d886e3f27e2a36c91192f9` | edited: comments and test names: internal review and process references removed; no behaviour change |
 | `http-mcp/test/showcase-report-main-switches.test.mjs` | `0311a0e6e8a00865082a3f4f4ac8aa8797dd8e29` | edited: public origin example replaced by a reserved example host; its origin-preflight test rejects any placeholder origin, and the file fails at load here because the code it tests is not carried |
-| `http-mcp/test/showcase-report-seller-identities.test.mjs` | `c07d672d1d69028ea1dbe7fb75f55b02f6092f19` | edited: comments and test names: internal review and process references removed; no behaviour change |
+| `http-mcp/test/showcase-report-seller-identities.test.mjs` | `d143301d41a75abdab4299ac5cc4a8f03a92eb27` | edited: comments and test names: internal review and process references removed; no behaviour change. The render test supplies the statuses that remove a saved approval. |
 | `http-mcp/test/showcase-report-settlement.test.mjs` | `fdf68c3813090c5c2b8d9f8d1aea7859cfb058b9` | edited: comments and test names: internal review and process references removed; no behaviour change |
 | `http-mcp/test/showcase-safety.test.mjs` | `33592ba9db541a08c7da0b6ab3886e11aba9ba44` | verbatim |
 | `http-mcp/test/showcase-walkthrough.test.mjs` | `f256ca7de7f9cf0bb8b843d1262e8ec8c53b3cdb` | verbatim |
@@ -707,6 +729,7 @@ Files: 868 (verbatim 445, edited 247, changed here 50, added 126).
 | `http-mcp/test/start-intent-switch.test.mjs` | `bfd12a5d743a1b6441f5f9bfd05b894a951e9ca6` | verbatim |
 | `http-mcp/test/start-intent-wallet.test.mjs` | `d3f0b6c95036be12c1303de8eb03a209dfd12de5` | verbatim |
 | `http-mcp/test/store-transaction.test.mjs` | `a31edd1030546efbe018588780f1ef6ec06e5fcc` | verbatim |
+| `http-mcp/test/switch-on-sessions.test.mjs` | `a069c647c13582b9b1a7d8834a9d50a6e0709861` | added: buyer session tests, including purchase links that end during reads |
 | `http-mcp/test/switch-registry-mutants.test.mjs` | `e274cb82de1c2493586bdebd13f23bdf20b5e8fa` | verbatim |
 | `http-mcp/test/switch-registry.test.mjs` | `8d90091a2fd18f6927a6759a81f65f0f32a62a6e` | verbatim |
 | `http-mcp/test/tester-dashboard.test.mjs` | `e925abe14db23674ccf48680f79a4d89b9312814` | verbatim |
@@ -721,7 +744,7 @@ Files: 868 (verbatim 445, edited 247, changed here 50, added 126).
 | `http-mcp/test/wallet-extension-probe-mutants.test.mjs` | `77a0c826dc69d56ea8df166cc42b9a2cb1c631c8` | verbatim |
 | `http-mcp/test/wallet-extension-probe-r4.test.mjs` | `b5a0ca08caab79ff4d001bbcc4179a47de0d5d72` | edited: comments and test names: internal review and process references removed; no behaviour change |
 | `http-mcp/test/wallet-extension-probe-r5.test.mjs` | `642d7f5fae1903aa01fc3cd22e77752c97440c80` | edited: comments and test names: internal review and process references removed; no behaviour change; further public wording; a pinned documentation sentence updated |
-| `http-mcp/test/wallet-extension-probe-routes.test.mjs` | `1171ff8d6a1823f842021dcebc929dd48c3a36fe` | edited: comments and test names: internal review and process references removed; no behaviour change; the pinned `portal.js` digest is the published file's; then changed here. In this version, the probe pins the portal script with its link reminder and supplies the denomination flag in the network route fixtures. |
+| `http-mcp/test/wallet-extension-probe-routes.test.mjs` | `b8aefcfea53f0fab5ed2488a092949c7864cc815` | edited: comments and test names: internal review and process references removed; no behaviour change; the pinned `portal.js` digest is the published file's; then changed here. In this version, the probe pins the portal script with its link reminder and its comparison with the approved purchase, and supplies the denomination flag in the network route fixtures. |
 | `http-mcp/test/wallet-extension-probe-tx-domain.test.mjs` | `08761f0a820db183cc3a4cd8d9310ea0223c1507` | added: the probe checks a wallet's transaction signature in the form the node selects; message checks stay exact-text; then changed here: names SDK 4.0.34. The current version checks malformed answers before and after signing and in the server verifier |
 | `http-mcp/test/wallet-extension-probe.test.mjs` | `263600d37d0dd5e4816729a6131853c7d95e0b56` | edited: comments and test names: internal review and process references removed; no behaviour change; further public wording; one test renamed and its stub simplified; one test fixture field and one assertion message reworded; two test fixture values changed |
 | `http-mcp/test/wallet-write-batch.test.mjs` | `1ac41ee542005e3dc2444addb7a5dfaddb607db8` | edited: comments and test names: internal review and process references removed; no behaviour change |
@@ -762,8 +785,8 @@ Files: 868 (verbatim 445, edited 247, changed here 50, added 126).
 | `stdio-mcp/buyer/claude_desktop_config.buyer.json` | `ccaacdded01d5f712a8c29907f3ba1599c7ccfba` | edited: from the contributed buyer source (SHA-256 `ba241c14ceb7a9c25f9e0d84bb5fd85044eaf15ed2d4df3a8b44eb8a0d1767cc`), show a direct Node invocation in offline mode. |
 | `stdio-mcp/buyer/expected-failures.json` | `fe51488c7066f6687ef680d6bfaa4f7768ef205c` | added: empty list of expected buyer test failures |
 | `stdio-mcp/buyer/known-failures.json` | `fe51488c7066f6687ef680d6bfaa4f7768ef205c` | added: an empty list; no buyer test may fail. |
-| `stdio-mcp/buyer/package-lock.json` | `c3cd62bd16b16f53f3b65b11b6f9f06acca654c5` | added: generated from the core candidate's registry record and sha512 and its dependency records; replaces the contributed lock (SHA-256 `dc56f1455588c9caff03dd507c822bca7a37247c416efe67be27863432628824`); then changed here: regenerated for the core, client and node archives and the avsc override; then changed here: the server dependencies MCP and zod; then changed here: the two packages the staged built files import |
 | `stdio-mcp/buyer/package.json` | `fbc1560fc107e5678c4c5fa102e0d8370596c416` | edited: from the contributed buyer source (SHA-256 `25625470debb59551bec62bf8efcdbb7b72bcb1b46281630edeb90ab0c3b0d23`); the core SDK by exact registry version instead of a vendored `file:` archive; no server start script and no server dependencies yet; the core's Node range; then changed here: core, client and node by exact version, the avsc override, and every module in `src` in the package; then changed here: MCP and zod for the server modules; then changed here: every staged built file, and the two packages those files import; then changed here: the approval guard is in the package |
+| `stdio-mcp/buyer/package-lock.json` | `c3cd62bd16b16f53f3b65b11b6f9f06acca654c5` | added: generated from the core candidate's registry record and sha512 and its dependency records; replaces the contributed lock (SHA-256 `dc56f1455588c9caff03dd507c822bca7a37247c416efe67be27863432628824`); then changed here: regenerated for the core, client and node archives and the avsc override; then changed here: the server dependencies MCP and zod; then changed here: the two packages the staged built files import |
 | `stdio-mcp/buyer/scripts/demo-offline.mjs` | `336d945becde95240e8ddcb512ccd22ff9c59460` | edited: from the contributed buyer source (SHA-256 `345e3e322ebd4644d10f2acb33dfb04d219207778f8ed26a7b5d6fdc398f0c5d`), run the offline demonstration on a private terminal; then changed here: stage the built files first. |
 | `stdio-mcp/buyer/scripts/demo-pty.py` | `ab96e5e6a145df9d711f1e1518c23b048d138d68` | added: attach a controlling terminal to the local demonstration. |
 | `stdio-mcp/buyer/scripts/stage-config.mjs` | `8978016a8142b61b5cbfcd6ab230c7816b13752c` | added: stages the built storage transaction module into the buyer package; then changed here: stages every built file the buyer sources import, and the files those import |
@@ -771,8 +794,8 @@ Files: 868 (verbatim 445, edited 247, changed here 50, added 126).
 | `stdio-mcp/buyer/src/adapters.mjs` | `5d2ce4b1c7430010286fbcd91ca57d6231453c57` | edited: from `src/adapters.mjs` (blob `09f64f8bbbabcf2f1449718ddc4bfd031cb14886`). The loopback reader aborts a slow request or body and discards late results. Both simulated actions record their step. |
 | `stdio-mcp/buyer/src/admission.mjs` | `7a92eec250ca8cd5b265da83965c6e36909aed7a` | edited: ported from the earlier buyer runtime (source SHA-256 `4cf82b9355d0d2ae1261a62ab58bd2fbc801499e35940180a924bbf2b8f11f23`). Reword comments, require an injected fetch, enforce canonical HTTPS, bound streaming reads, retain reader errors, check the saved connection at both effect fences and let overlapping checks take turns within their own deadlines. |
 | `stdio-mcp/buyer/src/approval-records.mjs` | `66703b1b77fa98556f96e891bf4f745370b49428` | added: builds, checks and reads the buyer approval records, and shares the SDK's purchase ID check with the journal |
-| `stdio-mcp/buyer/src/approval-terminal.mjs` | `d635fb4be4720f7ef5b2fbef2d8390fc4fb672a2` | added: acquire the controlling terminal and check complete writes. Prepare and revoke links under each lease. |
 | `stdio-mcp/buyer/src/chain-reader.mjs` | `d3c0af68112df34c96a3a757475f2c9514f480a8` | added: read one storage program or one account from the testnet RPC, with a deadline, a size limit and no redirects |
+| `stdio-mcp/buyer/src/approval-terminal.mjs` | `d635fb4be4720f7ef5b2fbef2d8390fc4fb672a2` | added: acquire the controlling terminal and check complete writes. Prepare and revoke links under each lease. |
 | `stdio-mcp/buyer/src/demo.mjs` | `8bc7c20a487b22e752162b1289652404a773e397` | edited: from the contributed buyer source (SHA-256 `e7b7c5f886943a6ea7bf58fca8b93829afcdb4de50ad5ff7c9efe7aff0117a8c`), run the production buyer factory with local approvals and keep simulated receipts separate from tool results. |
 | `stdio-mcp/buyer/src/directory.mjs` | `5a0953acd70dc62df53981d35a41ff72bab5add1` | edited: combine the buyer projections with bounded Directory reads, required HTTPS origins, coded errors and duplicate evidence |
 | `stdio-mcp/buyer/src/engine.mjs` | `185d7cec9e19a6aa39d49e38456a29a3efc0d96c` | changed here after a verbatim import: use public offline planning and receipt checks, check coordinates by wallet mode, await budgets and publish completion after saving; the `STOP` file also stops writes, like `KILL`, so the engine and the wallet obey the same files; then changed here: import the built files from inside the package |
@@ -814,8 +837,8 @@ Files: 868 (verbatim 445, edited 247, changed here 50, added 126).
 | `stdio-mcp/buyer/test/buyer/guards.test.mjs` | `ddf6e00473e8cf4d050e964164c1d0552eb6d248` | added: tests of the stop file, testnet and activation checks; then changed here: check STOP beside the keystore |
 | `stdio-mcp/buyer/test/buyer/install.test.mjs` | `8ecccc9b880f24d58ebe985a7afd1b599fe78b56` | added: checks the buyer manifest, lock, checker pin and scripts against the approved core candidate; then changed here: checks core, client and node, and that the package holds every module in `src`; then changed here: checks the server dependencies; then changed here: checks the staged built files and loads every file of the unpacked package; then changed here: no file of the package may fail to load; then changed here: check the packed wallet dependencies and the commands in the buyer guide |
 | `stdio-mcp/buyer/test/buyer/journal.test.mjs` | `a2613378e52a96977f723e7f3ce8b893d0d7923b` | edited: from the contributed buyer source (SHA-256 `c1edd424d2bc26b9ed23f1fbc2d4b84af84c7eafe0be526b942f39529bc89480`), compared with its later revision (SHA-256 `65acb83779b367906f80b616372c86443275401d5a9443730c57fa2cc138f83a`); follows the journal's changes and adds fault, lock, schema and holder tests, including version 2 wallet fields, both purchase ID forms and refusal of version 1; then changed here: lock owner and reservation record cases, and optional fields in both record kinds; then changed here: import the staged built files; then changed here: include entries in the live view |
-| `stdio-mcp/buyer/test/buyer/listing-coverage.test.mjs` | `b90609f739e7833bd886ea579397473393b68c59` | added: check deferred Listing titles and keep test modules out of source, build output and the package; then changed here: names every case whose missing modules all exist; then changed here: every Listing case runs in the buyer test glob, by name |
 | `stdio-mcp/buyer/test/buyer/listing-evidence.test.mjs` | `80db30edde701de29d858eb4d59748b27adfc93c` | added: check the Directory indexer anchor, contract marks, ordered observations and error filtering |
+| `stdio-mcp/buyer/test/buyer/listing-coverage.test.mjs` | `b90609f739e7833bd886ea579397473393b68c59` | added: check deferred Listing titles and keep test modules out of source, build output and the package; then changed here: names every case whose missing modules all exist; then changed here: every Listing case runs in the buyer test glob, by name |
 | `stdio-mcp/buyer/test/buyer/listing-reader.test.mjs` | `7c573c6ecd80324e55067bc778f8f3b6fa49bf6d` | edited: separate the offline reader cases from listing.test.mjs, retaining the assertions for Standard vectors, anchor checks, duplicates and failure causes; then changed here: load the real Listing reader, put the identity, revocation, rail and price cases first and check the rail refusal and the price limit through the reader |
 | `stdio-mcp/buyer/test/buyer/listing-real-protocol.test.mjs` | `15d63a1bf1f38b3845d2e4fb6869ca533dde9f8f` | added: check that no stand-in answers for the Listing reader or its protocol contract file, with a closed list of the files that use a loader hook |
 | `stdio-mcp/buyer/test/buyer/listing.test.mjs` | `54b127a35fa8e1b71c42954e03c203165ef3fd1c` | edited: retain the Listing cases requiring real protocol answers, tools, server or purchase engine; then changed here: run them on the real server start with a simulated wallet, and check the support reasons |

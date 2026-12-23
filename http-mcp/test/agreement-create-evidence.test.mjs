@@ -54,6 +54,31 @@ test('expiry and closure preserve empty reads and matching broadcast acceptance'
   }
 });
 
+for (const stage of ['read', 'unlock']) {
+  test(`a journal get refuses without repair after unlink during ${stage}`, async t => {
+    const { h, w, ports } = await world(t);
+    await stored(w);
+    const unlink = () => h.app.db.prepare('DELETE FROM wallets WHERE address = ?').run(w.address);
+    let writes = 0;
+    const journal = { ...ports.journal,
+      async get(key) {
+        if (stage === 'read' && !writes) { unlink(); return undefined; }
+        return ports.journal.get(key);
+      },
+      async put() { writes++; },
+      async withWalletLock(key, work) {
+        const result = await ports.journal.withWalletLock(key, work);
+        if (stage === 'unlock') unlink();
+        return result;
+      },
+    };
+    const origin = await mountEvidence(t, { ...ports, journal, accounts: h.app.services.accounts });
+    const answer = await w.send('journal', { op: 'get', lane: w.lane }, w.capability, origin);
+    assert.deepEqual(answer, { status: 404, error: 'not_found', message: 'not_found' });
+    assert.equal(writes, 0);
+  });
+}
+
 test('results remain reportable after expiry and closure', async t => {
   const { w, h, clock } = await world(t);
   clock.at += HOUR;

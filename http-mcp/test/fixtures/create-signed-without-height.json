@@ -1,0 +1,243 @@
+{
+  "signedBy": "@kynesyslabs/demosdk 4.0.23",
+  "beforeFork": {
+    "blockNumber": null,
+    "content": {
+      "amount": 0,
+      "chainIdentity": "834375ad6381d9eedbaea18bfe841416fe680e00fa74b09ab711fde45d08e8e2",
+      "data": [
+        "storageProgram",
+        {
+          "acl": {
+            "mode": "public"
+          },
+          "data": {
+            "artifactType": "Agreement",
+            "jobId": "job-purchase",
+            "terms": {
+              "amount": "2.5",
+              "currency": "DEM"
+            }
+          },
+          "encoding": "json",
+          "metadata": {
+            "contentHash": "7fbb2ea2100e7efccbdec281723fab6f48de5ea25571dc5690365a12f72bb99e",
+            "envelopeHash": "7fbb2ea2100e7efccbdec281723fab6f48de5ea25571dc5690365a12f72bb99e",
+            "logicalAddress": "dacs3:agreement:offline-sr2-job"
+          },
+          "operation": "CREATE_STORAGE_PROGRAM",
+          "programName": "dacs3%3Aagreement%3Aoffline-sr2-job",
+          "salt": "",
+          "storageAddress": "stor-22097ec94d981c794a5a840ef82eea1e04de7c98",
+          "storageLocation": "onchain"
+        }
+      ],
+      "from": "0x17aeba98faec33bbaf77c389ea83743e7dcc2bab6c9fbe671eed817d1c5e872a",
+      "network": "testnet",
+      "nonce": 1,
+      "timestamp": 1791144000000,
+      "to": "stor-22097ec94d981c794a5a840ef82eea1e04de7c98",
+      "transaction_fee": {
+        "network_fee": 2,
+        "rpc_fee": 3,
+        "additional_fee": 0,
+        "rpc_address": null
+      },
+      "type": "storageProgram",
+      "from_ed25519_address": "0x17aeba98faec33bbaf77c389ea83743e7dcc2bab6c9fbe671eed817d1c5e872a",
+      "gcr_edits": [
+        {
+          "type": "balance",
+          "operation": "remove",
+          "isRollback": false,
+          "account": "0x17aeba98faec33bbaf77c389ea83743e7dcc2bab6c9fbe671eed817d1c5e872a",
+          "txhash": "",
+          "amount": 1
+        },
+        {
+          "type": "storageProgram",
+          "target": "stor-22097ec94d981c794a5a840ef82eea1e04de7c98",
+          "isRollback": false,
+          "txhash": "",
+          "context": {
+            "operation": "CREATE_STORAGE_PROGRAM",
+            "sender": "0x17aeba98faec33bbaf77c389ea83743e7dcc2bab6c9fbe671eed817d1c5e872a",
+            "data": {
+              "variables": {
+                "acl": {
+                  "mode": "public"
+                },
+                "data": {
+                  "artifactType": "Agreement",
+                  "jobId": "job-purchase",
+                  "terms": {
+                    "amount": "2.5",
+                    "currency": "DEM"
+                  }
+                },
+                "encoding": "json",
+                "metadata": {
+                  "contentHash": "7fbb2ea2100e7efccbdec281723fab6f48de5ea25571dc5690365a12f72bb99e",
+                  "envelopeHash": "7fbb2ea2100e7efccbdec281723fab6f48de5ea25571dc5690365a12f72bb99e",
+                  "logicalAddress": "dacs3:agreement:offline-sr2-job"
+                },
+                "operation": "CREATE_STORAGE_PROGRAM",
+                "programName": "dacs3%3Aagreement%3Aoffline-sr2-job",
+                "salt": "",
+                "storageAddress": "stor-22097ec94d981c794a5a840ef82eea1e04de7c98",
+                "storageLocation": "onchain"
+              },
+              "metadata": {
+                "contentHash": "7fbb2ea2100e7efccbdec281723fab6f48de5ea25571dc5690365a12f72bb99e",
+                "envelopeHash": "7fbb2ea2100e7efccbdec281723fab6f48de5ea25571dc5690365a12f72bb99e",
+                "logicalAddress": "dacs3:agreement:offline-sr2-job"
+              }
+            }
+          }
+        },
+        {
+          "type": "balance",
+          "account": "0x17aeba98faec33bbaf77c389ea83743e7dcc2bab6c9fbe671eed817d1c5e872a",
+          "operation": "remove",
+          "amount": 1,
+          "txhash": "",
+          "isRollback": false
+        },
+        {
+          "type": "nonce",
+          "operation": "add",
+          "account": "0x17aeba98faec33bbaf77c389ea83743e7dcc2bab6c9fbe671eed817d1c5e872a",
+          "amount": 1,
+          "txhash": "",
+          "isRollback": false
+        }
+      ]
+    },
+    "hash": "b8fe6c8370a0631050fe6343fa43a32d4ca9af026cbcbd5f5f3595f3eac2ce2f",
+    "signature": {
+      "type": "ed25519",
+      "data": "0x9a3c3240e8871b5748e32ea417a3bc1e5a5d8c0aece1710c56ad8de1286202f7babfc00554f1b72e5ea841bf0cf35269afde5489617d28dfe9aa7e6093c45c09"
+    },
+    "status": ""
+  },
+  "afterFork": {
+    "blockNumber": null,
+    "content": {
+      "amount": "0",
+      "chainIdentity": "834375ad6381d9eedbaea18bfe841416fe680e00fa74b09ab711fde45d08e8e2",
+      "data": [
+        "storageProgram",
+        {
+          "acl": {
+            "mode": "public"
+          },
+          "data": {
+            "artifactType": "Agreement",
+            "jobId": "job-purchase",
+            "terms": {
+              "amount": "2.5",
+              "currency": "DEM"
+            }
+          },
+          "encoding": "json",
+          "metadata": {
+            "contentHash": "7fbb2ea2100e7efccbdec281723fab6f48de5ea25571dc5690365a12f72bb99e",
+            "envelopeHash": "7fbb2ea2100e7efccbdec281723fab6f48de5ea25571dc5690365a12f72bb99e",
+            "logicalAddress": "dacs3:agreement:offline-sr2-job"
+          },
+          "operation": "CREATE_STORAGE_PROGRAM",
+          "programName": "dacs3%3Aagreement%3Aoffline-sr2-job",
+          "salt": "",
+          "storageAddress": "stor-16ab9de8e5f60d683c8987713f6c42121e13f984",
+          "storageLocation": "onchain"
+        }
+      ],
+      "from": "0x75d7d0b7792fd3ebc128e236ba8e01836cfb48641b56a0d7336cc522ca4cc5e1",
+      "network": "testnet",
+      "nonce": 1,
+      "timestamp": 1791144000000,
+      "to": "stor-16ab9de8e5f60d683c8987713f6c42121e13f984",
+      "transaction_fee": {
+        "network_fee": "2000000000",
+        "rpc_fee": "3000000000",
+        "additional_fee": "0",
+        "rpc_address": null
+      },
+      "type": "storageProgram",
+      "from_ed25519_address": "0x75d7d0b7792fd3ebc128e236ba8e01836cfb48641b56a0d7336cc522ca4cc5e1",
+      "gcr_edits": [
+        {
+          "type": "balance",
+          "operation": "remove",
+          "isRollback": false,
+          "account": "0x75d7d0b7792fd3ebc128e236ba8e01836cfb48641b56a0d7336cc522ca4cc5e1",
+          "txhash": "",
+          "amount": "1000000000"
+        },
+        {
+          "type": "storageProgram",
+          "target": "stor-16ab9de8e5f60d683c8987713f6c42121e13f984",
+          "isRollback": false,
+          "txhash": "",
+          "context": {
+            "operation": "CREATE_STORAGE_PROGRAM",
+            "sender": "0x75d7d0b7792fd3ebc128e236ba8e01836cfb48641b56a0d7336cc522ca4cc5e1",
+            "data": {
+              "variables": {
+                "acl": {
+                  "mode": "public"
+                },
+                "data": {
+                  "artifactType": "Agreement",
+                  "jobId": "job-purchase",
+                  "terms": {
+                    "amount": "2.5",
+                    "currency": "DEM"
+                  }
+                },
+                "encoding": "json",
+                "metadata": {
+                  "contentHash": "7fbb2ea2100e7efccbdec281723fab6f48de5ea25571dc5690365a12f72bb99e",
+                  "envelopeHash": "7fbb2ea2100e7efccbdec281723fab6f48de5ea25571dc5690365a12f72bb99e",
+                  "logicalAddress": "dacs3:agreement:offline-sr2-job"
+                },
+                "operation": "CREATE_STORAGE_PROGRAM",
+                "programName": "dacs3%3Aagreement%3Aoffline-sr2-job",
+                "salt": "",
+                "storageAddress": "stor-16ab9de8e5f60d683c8987713f6c42121e13f984",
+                "storageLocation": "onchain"
+              },
+              "metadata": {
+                "contentHash": "7fbb2ea2100e7efccbdec281723fab6f48de5ea25571dc5690365a12f72bb99e",
+                "envelopeHash": "7fbb2ea2100e7efccbdec281723fab6f48de5ea25571dc5690365a12f72bb99e",
+                "logicalAddress": "dacs3:agreement:offline-sr2-job"
+              }
+            }
+          }
+        },
+        {
+          "type": "balance",
+          "account": "0x75d7d0b7792fd3ebc128e236ba8e01836cfb48641b56a0d7336cc522ca4cc5e1",
+          "operation": "remove",
+          "amount": "1000000000",
+          "txhash": "",
+          "isRollback": false
+        },
+        {
+          "type": "nonce",
+          "operation": "add",
+          "account": "0x75d7d0b7792fd3ebc128e236ba8e01836cfb48641b56a0d7336cc522ca4cc5e1",
+          "amount": 1,
+          "txhash": "",
+          "isRollback": false
+        }
+      ]
+    },
+    "hash": "b58a401037ccf398ab95d7fb0aa416a9c5e523a0bbc464397955a97b37f68cc2",
+    "signature": {
+      "type": "ed25519",
+      "data": "0x1aaa05e82ff0e3f899532d0625b858fb449db9bdff0848565552053ff60a28fc2b5ff2c84a1408be96c0116ed64434481027faf8c150ea199e44328396559000"
+    },
+    "status": ""
+  }
+}

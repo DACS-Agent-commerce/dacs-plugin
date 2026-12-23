@@ -233,7 +233,7 @@ export function createAgreementCreateDelivery({ db, starts, gates, now = () => D
       if (!['broadcast-started', 'broadcast-accepted'].includes(stage.stage) || stage.stage !== record.stage
         || stage.lane !== lane || record.lane !== lane || record.hash !== hash || stage.nonce !== nonce || record.nonce !== nonce
         || record.approved.nonce !== nonce || !['contentHash', 'envelopeHash', 'logicalAddress'].every(key => record.approved[key] === retained[key])) return false;
-      return await signedStageMatchesRetained({ stage, retained, wallet, hash, chainId }) === true;
+      return await signedStageMatchesRetained({ stage, retained, wallet, hash, chainId, savedRecord: true }) === true;
     } catch { return false; }
   }
 

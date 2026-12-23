@@ -112,7 +112,7 @@ function requireAuthority(delivery, row) {
   if (!authority.ok) fail(authority.reason);
 }
 
-async function journalRequest(delivery, view, row, { lane, record }, now) {
+async function journalRequest(delivery, view, row, { lane, record }, now, checkRead) {
   const request = JSON.parse(Buffer.from(row.request_bytes).toString('utf8'));
   if (lane !== walletLane({ network: request.network, chainIdentity: request.transaction.content.chainIdentity, address: row.wallet })) fail('not_found');
   if (record?.stage === started && !delivery.events(row.id).some(event => event.kind === 'browser-stage')) {
@@ -127,6 +127,7 @@ async function journalRequest(delivery, view, row, { lane, record }, now) {
     const retry = record && stages.some(previous => equal(previous, record));
     if (record && latest && !retry && (stages.length !== 1 || !equal({ ...latest, stage: accepted }, record))) fail('evidence_conflict');
     let current = await view.get(lane);
+    if (!record && latest) checkRead();
     if (latest) current = await project(view, delivery, row.id, current, latest);
     if (!record) return { record: current === undefined ? null : current };
     if (retry) return { record: current, stored: false };
@@ -170,11 +171,18 @@ export function createAgreementCreateEvidenceRouter({ delivery, journal, readPur
       const id = req.params.id;
       const body = action === 'retire' ? parseRetirement(req) : parse(req, action === 'result');
       const row = delivery.admitJournal({ operationId: id, presented: req.get(CREATE_JOURNAL_HEADER) });
-      const operation = authenticate(readPurchase, accounts, id, body.token);
-      if (operation.kind !== 'purchase' || operation.accountId !== row.account_id || row.wallet !== operation.terms.buyer.wallet) fail('not_found');
+      // Journal recovery survives expiry, but still needs the purchase token and the linked buyer.
+      const checkRead = () => {
+        const operation = authenticate(readPurchase, accounts, id, body.token);
+        if (operation.kind !== 'purchase' || operation.accountId !== row.account_id || row.wallet !== operation.terms.buyer.wallet) fail('not_found');
+        return operation;
+      };
+      const operation = checkRead();
       if (action === 'retire') return res.json({ retirement: await retireRequest(delivery, row, body, readRetirementNonce) });
       if (action === 'result') return resultRequest(res, recorder, operation.terms.protocol.jobId, body);
-      res.json(await journalRequest(delivery, view, row, body, now));
+      const answer = await journalRequest(delivery, view, row, body, now, checkRead);
+      if (body.op === 'get') checkRead();
+      res.json(answer);
     });
   }
   mount('journal', journalLimit);
