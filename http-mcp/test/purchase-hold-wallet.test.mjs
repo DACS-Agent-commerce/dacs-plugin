@@ -4,17 +4,18 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DEVNET_AGREEMENT_KIND, DEVNET_AGREEMENT_PROFILE } from '@kynesyslabs/dacs-client';
 import { createIntentGate } from '../public/portal-intent/gate.mjs';
+import { DEVNET_SOURCE } from '../public/portal-intent/intent.mjs';
 import { runStart } from '../public/portal-intent/start-flow.mjs';
 import { RELAY_ACCESS_HEADER, RELAY_PHASES } from '../src/wallet/relay-access.mjs';
 import { startHarness } from './helpers/harness.mjs';
 import { linkedUser } from './helpers/flows.mjs';
 import { databaseRows } from './helpers/database-rows.mjs';
 import { importEmbeddedModule } from './helpers/embedded-wallet-fixtures.mjs';
-import { accountOf, postJson } from './helpers/switch-on-world.mjs';
+import { AGREEMENT_PROFILE, accountOf, postJson } from './helpers/switch-on-world.mjs';
 import { BINDING_PATH, RPC_PATH, TX_HASH, bridgeReads, openHeldTransport, startRelay, testClock } from './helpers/relay-world.mjs';
 import { assertListingPayable, verifiedListingWorld } from './helpers/purchase-hold-world.mjs';
 
-const HELD = 'purchase_path_held', JOB = 'job-verified';
+const HELD = 'purchase_path_held', JOB = '1'.repeat(26);
 
 // The wallet's browser build looks for a page when it loads.
 globalThis.window ??= globalThis;
@@ -43,7 +44,8 @@ async function linkedSession(t, h, accountId) {
 
 // Queues the Agreement CREATE of the purchase `id` and binds it to a Start, so that only a claim is left.
 async function queuedCreate({ h }, { id, accountId, address }) {
-  const { ops, switchOn: { delivery, starts } } = h.app.services;
+  const { ops, switchOn: { delivery, starts, reserveEffectIds } } = h.app.services;
+  reserveEffectIds({ operationId: id, accountId, wallet: address, effect: 'agreementIdentity' });
   const request = { kind: DEVNET_AGREEMENT_KIND, profile: DEVNET_AGREEMENT_PROFILE, network: 'testnet', owner: `did:demos:agent:${address.slice(2)}`, artifactKind: 'Agreement',
     jobId: JOB, logicalAddress: 'agreement', contentHash: 'content', envelopeHash: 'envelope', transaction: { content: ['exact request'] } };
   assert.equal((await delivery.walletFactoryFor(id)().request({ method: 'sendTransaction', params: [request] })).error.code, 'outcome_unknown');
@@ -58,15 +60,15 @@ test('embedded wallet: a correct, verified testnet DEM Listing is still refused,
   await t.test('the page gets no Start, no CREATE and no payment, and its wallet is asked nothing', async (t) => {
     const { delivery, relayAccess } = h.app.services.switchOn, accountId = accountOf(h, await linkedUser(h));
     const { gate, address, request, assertUntouched } = await linkedSession(t, h, accountId);
-    const { id, token } = world.savePurchase({ accountId, wallet: address, jobId: JOB, status: 'agreement_pending', state: { protocol: { stage: 'agreement-signing' } } });
+    const { id, token } = world.savePurchase({ accountId, wallet: address, jobId: JOB, status: 'agreement_pending', state: { protocol: { stage: 'agreement-signing' } },
+      protocol: { profile: AGREEMENT_PROFILE, jobId: JOB, transportBinding: { source: DEVNET_SOURCE } } });
     const start = await queuedCreate(world, { id, accountId, address }), check = world.observe(), page = `/portal/api/purchase/${id}`;
     const api = async (path, body) => {
       const { status, body: answer } = await postJson(h, path, body, { origin: h.origin });
       if (status !== 200) throw Object.assign(new Error(answer.message), { code: answer.error });
       return answer;
     };
-    // The server has no passive purchase reader, so its Start route stops there, before the hold is asked.
-    await assert.rejects(runStart({ id, token, address, gate, api, origin: h.origin }), { code: 'not_configured', message: 'sdk_part_missing: P19' });
+    await assert.rejects(runStart({ id, token, address, gate, api, origin: h.origin }), { code: HELD });
     check(0);
     for (const [route, body] of [['agreement/identity', { token, address }], ['agreement-create/claim', { token, challengeId: 'challenge', signature: 'signature' }], ['handoff', { token }]]) {
       const { status, body: answer } = await postJson(h, `${page}/${route}`, body, { origin: h.origin });

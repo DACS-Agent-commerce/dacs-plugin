@@ -18,9 +18,9 @@ const { fixtureListing } = await import('./fixtures/listings.mjs');
 const { linkedUser, tool } = await import('./helpers/flows.mjs');
 const { databaseRows } = await import('./helpers/database-rows.mjs');
 const { agreementModeServer } = await import('./helpers/installed-purchases.mjs');
-const { DEM_AND_UNKNOWN_RAIL } = await import('./helpers/purchase-hold-world.mjs');
-const { NODE_ORIGIN, accountOf, capturedClient, clientAction, openClientService, outsideRecovery, postJson, publishListing: publish, purchaseArgs, switchOnHarness, tp1Node, verifiedListing } = await import('./helpers/switch-on-world.mjs');
-const { admittedSessionWorld, sessionProtocolClient } = await import('./helpers/admitted-session.mjs');
+const { DEM_AND_UNKNOWN_RAIL, noncedNode } = await import('./helpers/purchase-hold-world.mjs');
+const { NODE_ORIGIN, accountOf, capturedClient, clientAction, outsideRecovery, postJson, publishListing: publish, purchaseArgs, switchOnHarness, tp1Node } = await import('./helpers/switch-on-world.mjs');
+const { LISTING, SELLER, admittedSessionWorld, sellerVerifier, sessionProtocolClient } = await import('./helpers/admitted-session.mjs');
 
 const BUYER_NONCE = 7;
 const AGREEMENT_MODE = 'dacs-sr2-wallet-agreement';
@@ -111,7 +111,8 @@ test('with the switch on, the Start response for a verified Listing carries exac
 });
 
 test('the real service refuses an indeterminate DEM rail, and the Start route returns exactly the display-verified Listing of a purchase the test supplies', async (t) => {
-  // The rail is indeterminate, so nothing can be prepared. The Start route gets this test's own
+  // The node names another network once the Listing is read, so the DEM rail
+  // is indeterminate and nothing can be prepared. The Start route gets this test's own
   // operation and purchase methods, so it shows how the route copies a
   // Listing, not that the service can prepare or start this purchase.
   let operation;
@@ -131,6 +132,8 @@ test('the real service refuses an indeterminate DEM rail, and the Start route re
   assert.equal(verified.disposition, 'verified');
   const accountId = accountOf(h, user);
   const rows = databaseRows(h.app.db);
+  const approved = node.chainIdentity;
+  node.identityAfterListing = 'c'.repeat(64);
   await assert.rejects(service.prepare({ accountId, listingId: 'verified', version: 1,
     seller: seller.claim, idempotencyKey: 'verified-start', protocol: AGREEMENT_MODE }), error => {
     assert.equal(error.code, 'listing_not_transactable');
@@ -142,6 +145,7 @@ test('the real service refuses an indeterminate DEM rail, and the Start route re
   });
   assert.equal(h.app.services.switchOn.listings.isRegistered(seller.claim), false);
   assert.equal(databaseRows(h.app.db), rows);
+  Object.assign(node, { chainIdentity: approved, identityAfterListing: undefined });
   operation = { id: 'pur_AAAAAAAAAAAAAAAA', accountId, status: 'agreement_pending', expiresAt: new Date(Date.now() + 60000).toISOString(),
     terms: { buyer: { wallet: user.wallet.address }, seller: { claim: seller.claim }, domain: { mode: 'simulated-fixture' },
       protocol: { profile: FIXTURE_PROFILE, jobId: '1'.repeat(26) } },
@@ -187,14 +191,13 @@ for (const [label, reader] of Object.entries(READER_MISSING)) test(`an otherwise
   assert.equal(shipped.app.services.switchOn.listings.isRegistered(seller.claim), false);
 });
 
-test('with the passive reader there, a verified new purchase passes the reader check once the hold is lifted: it is saved awaiting approval and its link opens', async t => {
-  const { services, purchaseClientNamespace } = capturedClient();
-  const { h } = await switchOnHarness(t, { appOptions: { listingVerifierFactory: verifiedListing, purchaseClientNamespace } });
-  const user = await linkedUser(h);
-  const service = await openClientService(h, user, services);
-  const { operation, approvalUrl } = await service.prepare({ accountId: accountOf(h, user), listingId: 'verified', version: 1,
-    seller: createEphemeralWallet().claim, idempotencyKey: 'reader-there' });
-  assert.equal(operation.status, 'awaiting_approval');
+/** The client's prepare arguments for the fixture seller's Listing. */
+const newPurchase = (h, user, idempotencyKey) => ({ accountId: accountOf(h, user), listingId: LISTING.listingId, version: LISTING.listingVersion, seller: SELLER.claim, idempotencyKey, protocol: AGREEMENT_MODE });
+
+test('with the passive reader there, a verified new purchase passes the reader check once the hold is lifted: it is saved with its Agreement pending and its link opens', async t => {
+  const { h, user, service } = await agreementModeServer(t, { node: noncedNode(), appOptions: { listingVerifierFactory: sellerVerifier } });
+  const { operation, approvalUrl } = await service.prepare(newPurchase(h, user, 'reader-there'));
+  assert.equal(operation.status, 'agreement_pending');
   const token = new URLSearchParams(new URL(approvalUrl).hash.slice(1)).get('t');
   const { purchases } = h.app.services;
   const opened = purchases.portalOperation(operation.id, token);
@@ -251,15 +254,13 @@ for (const present of [true, false]) test(`prepare replays a retained purchase a
   assert.deepEqual(outsideRecovery(h), others);
 });
 
-// The facade takes only Agreement purchases, which the client cannot save without a seller commitment, so the new purchase
-// is asked of the client service the server composed. Its Listing check is the session's own.
+// The client saves an Agreement purchase only with the parts the server does not hand over yet, so this session's client gets
+// them from the test. Its Listing check is the session's own.
 test('with the passive reader present one new purchase is created with its approval link and the same request returns the same purchase and link, and without the reader that request is refused and changes no row', async t => {
   for (const missing of [undefined, 'portalEvidence']) {
-    const { services, purchaseClientNamespace } = clientWithReader(missing ? without(missing) : service => service);
-    const { h } = await switchOnHarness(t, { appOptions: { listingVerifierFactory: verifiedListing, purchaseClientNamespace } });
-    const user = await linkedUser(h), accountId = accountOf(h, user);
-    const service = await openClientService(h, user, services);
-    const args = { accountId, listingId: 'verified', version: 1, seller: createEphemeralWallet().claim, idempotencyKey: 'new-purchase' };
+    const { h, user, service } = await agreementModeServer(t, { node: noncedNode(), captured: clientWithReader(missing ? without(missing) : reader => reader),
+      appOptions: { listingVerifierFactory: sellerVerifier } });
+    const args = newPurchase(h, user, 'new-purchase');
     const saved = () => h.app.db.prepare("SELECT id FROM operations WHERE kind = 'purchase'").all().map(({ id }) => id);
     const before = databaseRows(h.app.db);
     if (missing) {
@@ -275,7 +276,7 @@ test('with the passive reader present one new purchase is created with its appro
     const { purchases } = h.app.services, link = new URL(first.approvalUrl);
     assert.equal(link.pathname, '/portal/purchase/' + id);
     const opened = purchases.portalOperation(id, new URLSearchParams(link.hash.slice(1)).get('t'));
-    assert.deepEqual([opened.id, opened.status], [id, 'awaiting_approval'], 'the link opens the purchase');
+    assert.deepEqual([opened.id, opened.status], [id, 'agreement_pending'], 'the link opens the purchase');
     assert.equal(purchases.portalEvidence(opened).actionable, true);
     const rows = databaseRows(h.app.db), again = await service.prepare(args);
     assert.deepEqual([again.created, again.operation.id, again.approvalUrl], [false, id, first.approvalUrl]);

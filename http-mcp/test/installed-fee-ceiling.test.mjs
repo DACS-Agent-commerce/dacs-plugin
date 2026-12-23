@@ -76,9 +76,9 @@ test('with the switch on, a payment handoff for an item priced above the fee cei
     node.fees = feesFor(fee);
     const request = approvedHandoff(world, `fee-${fee}`);
     const start = node.reads.length;
-    // The handoff goes on to the Listing, which this purchase does not have.
-    const { operation, payload } = await service.prepareHandoff(request);
-    assert.deepEqual([operation.status, payload], ['terms_changed', null]);
+    // The handoff goes on to the Listing. The chain has none for this purchase, which shows no change of its terms.
+    const { operation, payload, refused } = await service.prepareHandoff(request);
+    assert.deepEqual([operation.status, payload, refused], ['approved', null, 'listing_recheck_unavailable']);
     assert.equal(node.reads.slice(start).filter(name => name === 'getNetworkParameters').length, 1);
   }
   for (const [fee, missingCreate] of [[remaining + 1n, false], [ceilingDem, false], [3n, true]]) {

@@ -21,7 +21,8 @@ export const PORTAL_STEPS = Object.freeze(['challenge', 'approve', 'handoff', 'n
   'completion/request', 'completion/countersign']);
 
 const NONCE = 7;
-function noncedNode() {
+/** The scripted node, which also answers an account's nonce. */
+export function noncedNode() {
   const node = tp1Node(), inner = node.fetch;
   node.fetch = async (input, init) => {
     if (!init?.body || JSON.parse(init.body).params?.[0]?.message !== 'getAddressNonce') return inner(input, init);
@@ -56,7 +57,7 @@ export async function verifiedListingWorld(t) {
     return { published, listing: { listingId, version: 1, seller: seller.claim } };
   };
   const { published, listing } = publish('verified'), { listing: unknownRail } = publish('unknown-rail', { acceptedRails: DEM_AND_UNKNOWN_RAIL });
-  const savePurchase = ({ state = {}, ...purchase }) => seedHandoffPurchase(world.h, { ...purchase, terms: { network: 'testnet', listing },
+  const savePurchase = ({ state = {}, ...purchase }) => seedHandoffPurchase(world.h, { ...purchase, terms: { network: 'testnet', domain: { mode: 'public-chain-read' }, listing },
     state: { ...state, payment: STORED_PAYMENT, protocol: { ...state.protocol, listing: published } } });
   return { ...world, listing, unknownRail, savePurchase };
 }

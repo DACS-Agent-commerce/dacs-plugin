@@ -183,20 +183,37 @@ export function nativeTerms(held, { accountId, wallet, priceOs, jobId = JOB }) {
 }
 
 /**
- * Starts the server with SDK purchases on and a linked user, and opens that user's session with a client that also has the
- * parts the server does not hand over yet, so it takes Agreement purchases: a Listing reader, a service, and the payment parts
- * with the held transport as the wallet's source. `service` is the client service of that session. `captured` is the client the
+ * Opens the client's own parts that the server does not hand over yet: a Listing reader, a service, a declared seller transport,
+ * and the payment parts and their evidence reader with the held transport `held` as the wallet's source. `clientOf(base)` returns
+ * the client namespace `base` whose session protocol also gets them, so it takes Agreement purchases and `prepare` can save one.
+ */
+export async function agreementParts(t) {
+  const held = await openHeldTransport(), dir = mkdtempSync(join(tmpdir(), 'agreement-parts-')), stopped = () => false;
+  const journal = openDurableWalletJournal({ path: join(dir, 'evidence.db'), mode: 'create' }), { network, endpoint: rpcUrl } = held.transport.pins;
+  const { evidenceSourceCapability } = await createKeylessEvidenceSource({ admission: held.admission, owner: held.owner, journal, stopped, feeCeilingOs: client.PAID_WRITE_FEE_CEILING_OS });
+  t.after(async () => {
+    await evidenceSourceCapability.close().finally(() => journal.close());
+    await held.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const { dacsProtocol, options: payment } = payableParts(held), { service, sellerTransport } = serviceParts({}, held);
+  const nativePaymentEvidence = client.createNativePaymentEvidenceConsumer({ rpcUrl, sourceCapability: evidenceSourceCapability });
+  const clientOf = base => ({ ...base, createProtocolPurchases: composed => base.createProtocolPurchases(composed.passiveOnly ? composed : { ...composed, ...payment, service,
+    listingVerifier: client.createListingVerifier({ admission: composed.admission, chain: composed.chain }),
+    dacsProtocol: { ...dacsProtocol, sellerTransport, nativePaymentEvidence,
+      walletAgreement: { ...composed.dacsProtocol.walletAgreement, network, rpcUrl, sourceCapability: held.transport } } }) });
+  return { held, clientOf };
+}
+
+/**
+ * Starts the server with SDK purchases on and a linked user, and opens that user's session with a client that also has
+ * `agreementParts`. `service` is the client service of that session. `captured` is the client the
  * server gets, a `capturedClient()`; its passive reader is built from the server's own options. `refused` tells whether an error
  * is the refusal of the purchase that opens the session. The other options go to `switchOnHarness`.
  */
 export async function agreementModeServer(t, { appOptions = {}, captured = capturedClient(), refused = error => error.code === 'listing_not_transactable', ...options } = {}) {
-  const held = await openHeldTransport();
-  t.after(() => held.close());
-  const { services, purchaseClientNamespace } = captured, { dacsProtocol, options: payment } = payableParts(held), { network, endpoint: rpcUrl } = held.transport.pins;
-  const createProtocolPurchases = composed => client.createProtocolPurchases(composed.passiveOnly ? composed : { ...composed, ...payment, service: { kind: 'fixed-text' },
-    listingVerifier: client.createListingVerifier({ admission: composed.admission, chain: composed.chain }),
-    dacsProtocol: { ...dacsProtocol, walletAgreement: { ...composed.dacsProtocol.walletAgreement, network, rpcUrl, journal: world.h.app.services.clientJournal, sourceCapability: held.transport } } });
-  const world = await switchOnHarness(t, { ...options, appOptions: { ...appOptions, purchaseClientNamespace: { ...purchaseClientNamespace, createProtocolPurchases } } });
+  const { held, clientOf } = await agreementParts(t), { services, purchaseClientNamespace } = captured;
+  const world = await switchOnHarness(t, { ...options, appOptions: { ...appOptions, purchaseClientNamespace: clientOf(purchaseClientNamespace) } });
   const user = await linkedUser(world.h), service = await openClientService(world.h, user, services, refused);
   assert.ok(world.h.app.services.clientJournal);
   return { ...world, held, user, service };

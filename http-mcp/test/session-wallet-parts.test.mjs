@@ -161,12 +161,14 @@ test("the world's fixture Listing is signed with an origin-only public endpoint 
   assert.equal(LISTING.seller.publicEndpoint, SELLER_ENDPOINT);
   assert.equal(isPublicEndpoint(SELLER_ENDPOINT), true);
   assert.equal(isPublicEndpoint('https://seller.example/agent'), false);
-  const unpublished = (buyer) => ({ accountId: buyer.accountId, listingId: 'unpublished-report', version: 1, seller: SELLER.claim, idempotencyKey: 'unpublished' });
+  const unpublished = (buyer) => ({ accountId: buyer.accountId, listingId: 'unpublished-report', version: 1, seller: SELLER.claim, idempotencyKey: 'unpublished', protocol: OFFLINE_AGREEMENT_MODE });
+  // The client asks its verifier only when the session protocol takes the Agreement mode. The purchase that opens the session asks
+  // it too, and is refused for its Listing or, once that verifies, for the seller commitment this session does not have.
   const opened = async (options) => {
     const { services, purchaseClientNamespace } = capturedClient();
-    const world = await admittedSessionWorld(t, { appOptions: { purchaseClientNamespace, ...options } });
-    const buyer = await world.linkBuyer();
-    return { world, buyer, service: await openClientService(world.h, buyer.user, services) };
+    const world = await admittedSessionWorld(t, { appOptions: { purchaseClientNamespace: sessionProtocolClient(purchaseClientNamespace, { listingInputs: true }), ...options } });
+    const buyer = await world.linkBuyer(), code = options.listingVerifierFactory === null ? 'listing_not_transactable' : 'seller_commitment_unavailable';
+    return { world, buyer, service: await openClientService(world.h, buyer.user, services, (error) => error.code === code) };
   };
   const installed = await opened({ listingVerifierFactory: null });
   const refusal = await installed.service.prepare(unpublished(installed.buyer)).then(() => null, (error) => error);
@@ -174,10 +176,12 @@ test("the world's fixture Listing is signed with an origin-only public endpoint 
   assert.equal(installed.world.verifierCalls.length, 0, "the world's verifier is not used when the option is null");
   const own = [];
   const given = await opened({ listingVerifierFactory: () => fixtureVerifier(own) });
+  own.length = 0;
   await given.service.prepare(unpublished(given.buyer)).catch(() => {});
   assert.equal(own.length, 1, "the given factory's verifier is called");
   assert.equal(given.world.verifierCalls.length, 0);
   const absent = await opened({});
+  absent.world.verifierCalls.length = 0;
   await absent.service.prepare(unpublished(absent.buyer)).catch(() => {});
   assert.equal(absent.world.verifierCalls.length, 1, "without the option the world's verifier is called");
   assert.equal(absent.world.verifierCalls[0].seller, SELLER.claim);
@@ -377,13 +381,16 @@ test('a prepare takes the seller address only from the verified Listing it was g
   const answers = [], asked = [];
   const { services, purchaseClientNamespace } = capturedClient();
   const other = createEphemeralWallet();
-  const composed = await admittedSessionWorld(t, { appOptions: { purchaseClientNamespace,
+  const composed = await admittedSessionWorld(t, { appOptions: { purchaseClientNamespace: sessionProtocolClient(purchaseClientNamespace, { listingInputs: true }),
     listingVerifierFactory: () => ({ async verify(args) { asked.push(args); return answers.shift(); } }) } });
   const user = await composed.linkBuyer();
-  const service = await openClientService(composed.h, user.user, services);
+  const refusedListing = { ...verifiedListing(SELLER.claim), transactable: false, disposition: 'not_transactable' };
+  answers.push(refusedListing);
+  const service = await openClientService(composed.h, user.user, services, (error) => error.code === 'listing_not_transactable');
+  asked.length = 0;
   const rows = purchaseRows(composed);
-  const args = { accountId: user.accountId, listingId: LISTING.listingId, version: LISTING.listingVersion, seller: SELLER.claim, idempotencyKey: 'refused' };
-  answers.push({ ...verifiedListing(SELLER.claim), transactable: false, disposition: 'not_transactable' });
+  const args = { accountId: user.accountId, listingId: LISTING.listingId, version: LISTING.listingVersion, seller: SELLER.claim, idempotencyKey: 'refused', protocol: OFFLINE_AGREEMENT_MODE };
+  answers.push(refusedListing);
   await assert.rejects(service.prepare(args), { code: 'listing_not_transactable' });
   assert.equal(purchaseRows(composed), rows, 'no purchase row for the refused Listing');
   answers.push(verifiedListing(other.claim));

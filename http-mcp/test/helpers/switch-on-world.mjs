@@ -39,6 +39,7 @@ export function tp1Node({ chainIdentity = TP1_APPROVED_IDENTITY_RECORD.chainIden
     const locator = node.programs.size && /^\/storage-program\/(stor-[0-9a-f]{40})$/.exec(new URL(String(input)).pathname)?.[1];
     if (locator && node.programs.has(locator)) {
       node.reads.push(`storage-program ${locator}`);
+      if (node.identityAfterListing) node.chainIdentity = node.identityAfterListing;
       return Response.json({ success: true, programName: 'fixture', ...node.programs.get(locator) });
     }
     const call = JSON.parse(init.body).params?.[0];
@@ -217,9 +218,12 @@ export function outsideRecovery(h) {
   return JSON.parse(databaseRows(h.app.db)).filter(([name]) => name !== 'purchase_session_recovery');
 }
 
-/** Observes the installed client's entry and outcome without changing its arguments or result. */
-export async function recoveryWorld(t, actions = ['prepareHandoff'], settings = {}, listingVerifierFactory) {
-  const installed = await import('@kynesyslabs/dacs-client');
+/**
+ * Observes the installed client's entry and outcome without changing its arguments or result. `node` replaces the scripted node,
+ * `clientOf` returns the client namespace the server gets for the installed one, and `refused` is openClientService's.
+ */
+export async function recoveryWorld(t, actions = ['prepareHandoff'], settings = {}, listingVerifierFactory, { node: scripted, clientOf = base => base, refused } = {}) {
+  const installed = clientOf(await import('@kynesyslabs/dacs-client'));
   const entries = [], services = [];
   const purchaseClientNamespace = { ...installed, createPurchaseService(options) {
     const service = installed.createPurchaseService(options);
@@ -234,7 +238,7 @@ export async function recoveryWorld(t, actions = ['prepareHandoff'], settings = 
     return observed;
   } };
   const { linkedUser } = await import('./flows.mjs');
-  const { h, node, origins } = await switchOnHarness(t, { settings, appOptions: { purchaseClientNamespace, listingVerifierFactory } });
+  const { h, node, origins } = await switchOnHarness(t, { node: scripted, settings, appOptions: { purchaseClientNamespace, listingVerifierFactory } });
   const user = await linkedUser(h);
   const signatures = t.mock.method(user.wallet, 'signHex').mock;
   const accountId = accountOf(h, user), wallet = user.wallet.address;
@@ -245,7 +249,7 @@ export async function recoveryWorld(t, actions = ['prepareHandoff'], settings = 
   const reserve = ({ operationId }) => h.app.services.switchOn.reserveEffectIds({ operationId, accountId, wallet, effect: 'prepareHandoff' });
   const effects = () => ({ signatures: signatures.callCount(), nodeWrites: node.reads.filter(name => /write|send|broadcast|confirm/i.test(name)),
     sellerRequests: origins.filter(origin => ![NODE_ORIGIN, h.chain.url, h.directory.url].includes(origin)) });
-  return { h, user, accountId, wallet, entries, seed, reserve, effects, node, origins, service: () => services.at(-1), openService: () => openClientService(h, user, services) };
+  return { h, user, accountId, wallet, entries, seed, reserve, effects, node, origins, service: () => services.at(-1), openService: () => openClientService(h, user, services, refused) };
 }
 
 /** Seeds a signing operation and returns the request to use with the real delivery factory. */
@@ -263,25 +267,11 @@ export async function signingPurchase({ h, seed, wallet }) {
   return { args, send };
 }
 
-/** Supplies a verified listing to the real client when testing payment admission independently of rail resolution. */
-export function verifiedListing() {
-  return { verify: async ({ seller }) => ({ transactable: true, payee: '0x' + seller.slice(-64), contentHash: 'ab'.repeat(32),
-    anchor: 'fixture', price: { amount: '1', amountOs: '1000000000' } }) };
-}
-
 /**
- * Returns fresh-key prepare calls from a buyer to a different fixture wallet. They go to `world`'s latest client service
- * (opened with `world.openService()`) and outside the Agreement mode, which that service refuses without a wallet context.
+ * Returns fresh-key prepare calls from a buyer to the seller `seller`. They go to `world`'s latest client service (opened with
+ * `world.openService()`), whose client needs `agreementParts` to save a purchase.
  */
-export async function verifiedPrepare({ h, user, service }) {
-  const { createEphemeralWallet } = await import('../fixtures/wallet.mjs');
-  const seller = createEphemeralWallet();
-  return key => {
-    const args = { ...prepareArgs(h, user, key), seller: seller.claim };
-    delete args.protocol;
-    return service().prepare(args);
-  };
-}
+export const verifiedPrepare = ({ h, user, service }, seller) => key => service().prepare({ ...prepareArgs(h, user, key), seller });
 
 /** Builds the Agreement purchase arguments the client gives the operation store, optionally with a reserved Agreement write. */
 export function purchaseArgs(h, user, { key = 'order', jobId, at = Date.now() } = {}) {

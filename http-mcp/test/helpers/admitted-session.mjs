@@ -45,6 +45,10 @@ export function fixtureVerifier(calls = []) {
   return { calls, async verify(args) { calls.push(args); return verifiedListing(args.seller); } };
 }
 
+/** A listing verifier that accepts the fixture seller's Listing and no other, so a buyer session can be opened without saving a purchase. */
+export const sellerVerifier = () => ({ verify: async ({ seller }) => (seller === SELLER.claim ? verifiedListing(seller)
+  : { transactable: false, disposition: 'not-found', checks: [{ name: 'directory-summary', ok: false }] }) });
+
 /**
  * Returns `base` (a client root namespace) with its session `createProtocolPurchases` changed: with `listingInputs` the
  * session protocol also gets the fixture verifier and a fixed-text service, and with `recheck` it is a frozen copy whose

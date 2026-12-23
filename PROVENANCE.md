@@ -472,7 +472,7 @@ Files: 894 (verbatim 394, edited 247, changed here 101, added 152).
 | `http-mcp/test/github-signals-showcase-combined.test.mjs` | `8b7eda2ef8536f47deda837be913385538c9924e` | edited: comments and test names: internal review and process references removed; no behaviour change; then changed here: explicit Agreement mode when starting a purchase |
 | `http-mcp/test/github-signals.test.mjs` | `04e036d8de34318cbe86cbb65efe1c1362f11477` | edited: comments and test names: internal review and process references removed; no behaviour change; then changed here: a test added that a small-order seller key gets no binding |
 | `http-mcp/test/harness-lifecycle.test.mjs` | `8575c2781259b0f9a677f5ea653f17a3127d4db3` | verbatim |
-| `http-mcp/test/helpers/admitted-session.mjs` | `839239e1e41d9833263ac21a0a7bc83c0cafb692` | added: exercise buyer sessions with local fixtures |
+| `http-mcp/test/helpers/admitted-session.mjs` | `014720189ad4099bdc7347171db544bce606b72a` | added: exercise buyer sessions with local fixtures; then changed here: a Listing verifier for the fixture seller |
 | `http-mcp/test/helpers/agreement-context-integration.mjs` | `7d735e1afa8412981619011f1caf9c0b5d146ef1` | edited: default seller reference path replaced by a neutral absolute path |
 | `http-mcp/test/helpers/agreement-context-interactions.mjs` | `394daf0a79c06daca32a652af4518a580b3eead1` | verbatim |
 | `http-mcp/test/helpers/answer-writer-worker.mjs` | `0dfaa97df64033fb3e15553fae6649b3c626a90d` | verbatim |
@@ -687,7 +687,7 @@ Files: 894 (verbatim 394, edited 247, changed here 101, added 152).
 | `http-mcp/test/seller-uncertain-payment-recovery-prefixed.test.mjs` | `6e76194153d416bc3a4a530d8636abf833ff8967` | edited: comments and test names: internal review and process references removed; no behaviour change |
 | `http-mcp/test/session-restart-lifted.test.mjs` | `2756b0b7b66fc98a9dcbee886e3a611970ba1055` | added: check recovery reservations and retained wallet records in isolation |
 | `http-mcp/test/session-restart.test.mjs` | `606c1dbda38b107eb60b78b2cfc96c3d44c2352b` | added: check passive recovery after a restart |
-| `http-mcp/test/session-wallet-parts.test.mjs` | `3f602a997bd9aa9690570f9a8f93d82f95614e30` | added: check the keyless source and shared journal through session changes |
+| `http-mcp/test/session-wallet-parts.test.mjs` | `3df90970ff5fa9ad50c686b0acd902dcd8ae409c` | added: check the keyless source and shared journal through session changes; then changed here: prepares its purchases in the Agreement mode |
 | `http-mcp/test/settlement-kind-bridge.test.mjs` | `ed0a5ccf289098e042ad24c0043ce59754744be0` | verbatim |
 | `http-mcp/test/settlement-pointer-race.test.mjs` | `65b21f20c9954df5ba39a3ecf1f7065cd8896648` | verbatim |
 | `http-mcp/test/settlement-process-death.test.mjs` | `ceb44b94f6d5ef37b87b2237adf22767aead9328` | verbatim |
