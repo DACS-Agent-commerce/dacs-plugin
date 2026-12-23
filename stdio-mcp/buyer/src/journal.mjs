@@ -297,6 +297,7 @@ function paymentState({entries, useIntents = {}, settlementIntents = []}, id) {
 const PAYMENT_TEXT = {sent: 'was sent', failed: 'was sent and failed. The network fee was charged',
   'not sent': 'was not sent', unknown: 'may have been sent, and its result is not known yet'};
 const retry = 'Finish or close other purchases, then start again.';
+const retryPayment = 'Finish or close other purchases, then approve the payment again.';
 const restart = 'Close this purchase and start a new one.';
 const resume = "Resume this purchase to finish it: that moves finished purchases to the archive and reads this payment's result back. It never signs or sends again.";
 const paymentOf = state => state === 'failed' ? 'sent' : state;
@@ -308,9 +309,9 @@ export function purchaseRoom(document, id) {
   const room = hasRoom(document, id), state = paymentState(document, id);
   return Object.freeze({room, payment: paymentOf(state), message: room ? null : fullText(id, state)});
 }
-/** Check the whole purchase before Start, or the rest just before issuing the payment. */
+/** Check the whole purchase before Start, or the rest before the payment's approval is saved and just before the payment is issued. */
 export function requireRoom(document, id) {
-  if (!hasRoom(document, id)) throw historyFull(id, 'not sent', paying(document) === id ? restart : retry);
+  if (!hasRoom(document, id)) throw historyFull(id, 'not sent', paying(document) === id ? restart : document.approvals?.[id] ? retryPayment : retry);
 }
 const historyFull = (purchaseId, state, step) => journalError('purchase_history_full', undefined,
   {purchaseId, payment: paymentOf(state), message: fullText(purchaseId, state, step)});
@@ -405,6 +406,14 @@ const queues = new Map();
 const heldLocks = new AsyncLocalStorage();
 const holding = lockPath => heldLocks.getStore()?.get(lockPath)?.held === true;
 
+/** Whether `path` still names the file open as `fd`. Without a clear answer it does not. */
+function isOpenFile(fs, fd, path) {
+  try {
+    const mine = fs.fstatSync(fd), named = fs.lstatSync(path);
+    return mine.ino === named.ino && mine.dev === named.dev;
+  } catch { return false; }
+}
+
 async function withWalletLock(fs, lockPath, fn) {
   // Only open() comes here from inside a held lock. Without whileLocked its work is synchronous, so it ends before the release.
   if (holding(lockPath)) return fn();
@@ -423,8 +432,9 @@ async function withWalletLock(fs, lockPath, fn) {
       return await heldLocks.run(new Map([...(heldLocks.getStore() ?? []), [lockPath, token]]), fn);
     } finally {
       token.held = false;
-      // A lock that cannot be removed stays in place and refuses later callers.
-      try { fs.closeSync(fd); } finally { removeQuietly(fs, lockPath); }
+      // A lock that cannot be removed stays in place and refuses later callers. A file that took its place belongs to someone else.
+      const own = isOpenFile(fs, fd, lockPath);
+      try { fs.closeSync(fd); } finally { if (own) removeQuietly(fs, lockPath); }
     }
   } finally {
     release();
@@ -462,7 +472,7 @@ async function withWalletLock(fs, lockPath, fn) {
  * - approvalView(owner) returns frozen approval maps or refuses a missing or unusable owner.
  * - updateApprovals(owner, transition, newPurchase, purchaseId) returns {revision, unchanged} or rejects on owner or record errors.
  *   Returning the input section unchanged skips the write. With `newPurchase` it first refuses purchase_history_full
- *   unless the largest whole purchase fits. With purchaseId a save over either bound reports that purchase’s payment status.
+ *   unless the largest rest of that purchase fits, which for a new one is the largest whole purchase. With purchaseId a save over either bound reports that purchase’s payment status.
  * - archiveApprovals(owner, isOver, purchaseId) moves every closed purchase for which the synchronous isOver(purchaseId, claimedStages)
  *   returns true, once the journal is above half its bound, or with `purchaseId` once that purchase lacks room for its
  *   largest rest. An open purchase never moves. Resolves how many moved. Refuses approval_archive_write_failed.

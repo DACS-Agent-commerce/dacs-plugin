@@ -25,6 +25,7 @@ import type { SecretGuard } from './secrets.js';
 import { escapeHtml } from './approval.js';
 import { decryptKeystore, encryptMnemonic, setSessionPassphrase, type KeystoreFile } from './keystore.js';
 import { demToOs, osToDem } from './amount.js';
+import { withKeystoreLock } from './keystore-lock.js';
 import { printable } from './confirm-text.js';
 
 export interface WalletFactory {
@@ -224,6 +225,7 @@ export function registerOnboardTools(server: McpServer, d: OnboardDeps): void {
       };
       let next: { step: string; tool?: string; say: string };
       if (blocked && blocked.startsWith('purchase-only wallet')) next = { step: 'wallet fenced', say: `Writes are off (${blocked}). This wallet is fenced for purchase-only use; enabling wallet writes does not lift that, so nothing more can be done here.` };
+      else if (blocked?.startsWith('this wallet is in use')) next = { step: 'wallet in use', say: `Writes are off for now: ${blocked}` };
       else if (blocked) next = { step: 'enable writes', say: `Writes are off (${blocked}). In Claude Code: /config → demos plugin → "Enable wallet writes", then reconnect (/mcp).` };
       else if (!address) next = { step: 'create wallet', tool: 'demos_onboard_create_wallet', say: 'Create a wallet. The recovery phrase is shown once, on your local page, never in this chat.' };
       else if (!steps.recovery_phrase_backed_up) next = { step: 'confirm backup', tool: 'demos_onboard_create_wallet', say: 'The recovery phrase was not confirmed yet. Calling demos_onboard_create_wallet again opens a page where the human enters their passphrase to see it once more and confirm.' };
@@ -541,13 +543,15 @@ export function registerOnboardTools(server: McpServer, d: OnboardDeps): void {
     },
     d.guarded(async (a: { kind: 'github' | 'twitter'; username: string; proof_url: string }) => {
       const w = await d.getWallet();
-      const expected = await w.proofPayload(a.kind, a.username);
+      // The proof text is a signature, so it needs the lock, and getWallet looks for the marker again under it.
+      const { expected, ...unreleased } = await withKeystoreLock(config.keystorePath, async () => ({ expected: await (await d.getWallet()).proofPayload(a.kind, a.username) }));
       const result = (verified: boolean | 'indeterminate', detail: string) => ({
         kind: a.kind,
         username: a.username,
         wallet: w.address,
         verified,
         detail,
+        ...unreleased,
         ...(verified === true ? { next: `Call demos_identity_attest_prepare with kind "${a.kind}" and proof "${a.proof_url}".` } : {}),
       });
       if (a.kind === 'github') {

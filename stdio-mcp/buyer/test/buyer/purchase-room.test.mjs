@@ -31,7 +31,15 @@ function freeForResult(w, id, bound) {
 const messageOf = (id, payment, start = false) => `The purchase history is full. The payment of purchase ${id} ${payment}. ` +
   (start ? 'Finish or close other purchases, then start again.' : payment === NOT_SENT ? 'Close this purchase and start a new one.' :
     "Resume this purchase to finish it: that moves finished purchases to the archive and reads this payment's result back. It never signs or sends again.");
+const AGAIN = id => `The purchase history is full. The payment of purchase ${id} was not sent. Finish or close other purchases, then approve the payment again.`;
 const NOT_SENT = 'was not sent', UNKNOWN = 'may have been sent, and its result is not known yet';
+
+/** Make every signature of Start and claim its write. */
+const start = (w, owner, purchase) => w.step(owner, purchase, 1, async () => {
+  for (const kind of START_KINDS) await w.sign(owner, await w.input(purchase, kind));
+  const {shown} = await w.runPaid(owner, await w.paidInput(owner, purchase, 'anchor-create'), 'record');
+  await w.claim(owner, shown);
+});
 
 /**
  * Take a purchase through every signature of Start and Pay, claim both of its writes and send the payment. Returns the payment's run.
@@ -40,11 +48,7 @@ const NOT_SENT = 'was not sent', UNKNOWN = 'may have been sent, and its result i
 async function complete(w, owner, purchase) {
   let run;
   await w.preparePaid(owner, purchase, 'payment');
-  await w.step(owner, purchase, 1, async () => {
-    for (const kind of START_KINDS) await w.sign(owner, await w.input(purchase, kind));
-    const {shown} = await w.runPaid(owner, await w.paidInput(owner, purchase, 'anchor-create'), 'record');
-    await w.claim(owner, shown);
-  });
+  await start(w, owner, purchase);
   await w.step(owner, purchase, 2, async () => {
     await w.sign(owner, await w.input(purchase, 'approval-proof'));
     await sendsOnce(w, run = await w.runPaid(owner, await w.paidInput(owner, purchase, 'payment')));
@@ -87,6 +91,28 @@ row('with one byte less than a payment needs its claim is refused with nothing s
       const start = w.effects(), answer = await w.send(shown.originalRequest, permit);
       assert.deepEqual([answer.success, w.refusal.code], [false, 'approval_write_unclaimed']);
       assert.deepEqual({...w.effects(), rpcSignatures: null}, {...start, rpcSignatures: null});
+    });
+  }
+});
+
+row('with one byte less than a payment needs its approval is refused with nothing saved or signed, and with room again the same approval goes on', async t => {
+  for (const bound of BOUNDS) for (const short of [1, 0]) {
+    const w = await createWorld(t), purchase = w.add(makePurchase()), {id} = purchase;
+    await w.journal.withLock(async owner => {
+      await w.preparePaid(owner, purchase, 'payment', {approvals: [1]});
+      await leaveRoom(w.journal, owner, id, {bound, short});
+      assert.equal(free(w, id, bound) + short, 0);
+      if (short) {
+        await refuses(w, FULL, () => w.guard.recordApproval2(owner, purchase.approval2).catch(error => {
+          assert.deepEqual([error.payment, error.message], ['not sent', AGAIN(id)]);
+          throw error;
+        }));
+        assert.equal(document(w).approvals[id][2], undefined);
+        if (bound === 'section') return;
+        await w.journal.updateUnderOwner(owner, saved => { saved.reservations = saved.reservations.filter(({purchaseId}) => purchaseId !== 'filler'); });
+      }
+      await w.guard.recordApproval2(owner, purchase.approval2);
+      await w.step(owner, purchase, 2, async () => w.sign(owner, await w.input(purchase, 'approval-proof')));
     });
   }
 });
@@ -273,10 +299,13 @@ row('Approval 2 needs an open first approval even if the purchase is still in th
 for (const stage of ['Approval 2', 'first signature', 'paid preview', 'preview refresh']) {
   row(stage + ' makes room before saving and reports a full section before signing', async t => {
     for (const movable of [true, false]) {
-      const w = await createWorld(t), purchase = makePurchase(), {id} = purchase, finished = idOf(7001);
+      const w = await createWorld(t), purchase = makePurchase(), {id} = purchase, last = stage === 'Approval 2';
+      // Approval 2 needs room for the whole rest of the purchase, which is more than one finished purchase frees.
+      const finished = last ? [idOf(7001), idOf(7002)] : [idOf(7001)], message = last ? AGAIN(id) : messageOf(id, NOT_SENT);
       await w.journal.withLock(async owner => {
-        if (movable) await finish(w, owner, finished, {padding: 60_000});
-        await w.preparePaid(owner, purchase, 'payment', {approvals: stage === 'Approval 2' ? [1] : [1, 2]});
+        if (movable) for (const each of finished) await finish(w, owner, each, {padding: 60_000});
+        await w.preparePaid(owner, purchase, 'payment', {approvals: last ? [1] : [1, 2]});
+        if (last) await start(w, owner, purchase);
         const exercise = async save => {
           // Use a fixed target. The waiting payment's own allowance grows with every open filler binding.
           const unused = idOf(7999);
@@ -285,20 +314,20 @@ for (const stage of ['Approval 2', 'first signature', 'paid preview', 'preview r
           assert.equal(bytesOf({approvals, useIntents}), MAX_APPROVAL_SECTION_BYTES);
           if (!movable) {
             await refuses(w, FULL, () => save().catch(error => {
-              assert.deepEqual([error.purchaseId, error.payment, error.message], [id, 'not sent', messageOf(id, NOT_SENT)]);
+              assert.deepEqual([error.purchaseId, error.payment, error.message], [id, 'not sent', message]);
               throw error;
             }));
             return;
           }
           await save();
           const saved = document(w);
-          assert.equal(finished in saved.approvals, false);
+          assert.equal(finished.some(each => each in saved.approvals), false);
           assert.ok(id in saved.approvals);
-          assert.deepEqual(Object.keys(JSON.parse(fs.readFileSync(filesOf(w.dir + '/keys').archive, 'utf8')).moved), [finished]);
+          assert.deepEqual(Object.keys(JSON.parse(fs.readFileSync(filesOf(w.dir + '/keys').archive, 'utf8')).moved), finished);
           if (stage === 'Approval 2') assert.ok(saved.approvals[id][2]);
           else assert.equal(Object.keys(saved.useIntents[id]).length, stage === 'preview refresh' ? 2 : 1);
         };
-        if (stage === 'Approval 2') return exercise(() => w.guard.recordApproval2(owner, purchase.approval2));
+        if (last) return exercise(() => w.guard.recordApproval2(owner, purchase.approval2));
         if (stage === 'first signature') return w.step(owner, purchase, 1, async () => {
           const input = await w.input(purchase, 'delegation');
           await exercise(() => w.sign(owner, input));
@@ -383,11 +412,25 @@ row('another purchase can close an approval and a refused settlement without tak
   });
 });
 
+row('the room kept for a new purchase holds the longest entry, reservations, day moves and settlements it can save', () => {
+  const id = idOf(7001), amount = '9'.repeat(39), hash = '0'.repeat(64), last = Number.MAX_SAFE_INTEGER, longest = '\u0001'.repeat(256), code = 'x'.repeat(64);
+  const amounts = {priceOs: amount, networkFeeOs: amount, storageFeeOs: amount}, stages = ['anchor', 'payment'];
+  const each = (count, make) => stages.flatMap(stage => Array.from({length: count}, () => ({stage, key: JSON.stringify([id, stage]), ...make(stage)})));
+  const empty = {version: 2, revision: 0, active: null, entries: {}, purchases: {}, reservations: [], moves: [], settlementIntents: []};
+  const full = {...empty, revision: last, active: id,
+    entries: {[id]: {payment: 'approved', agreementAnchor: 'approved', termsHash: hash, state: 'executed', reservation: id, payee: '0x' + hash, amountOs: amount, feeCeilingOs: amount}},
+    reservations: each(1, () => ({purchaseId: id, intentId: randomUUID(), state: 'closed-refused', parts: amounts, code, ledgerRevision: last, binding: {operationId: id, reservedWriteId: longest}})),
+    moves: each(3, stage => ({moveId: `${longest}:${stage}`, state: 'open'})),
+    settlementIntents: each(4, () => ({purchaseId: id, intentId: randomUUID(), settlementId: longest, release: false, retained: amounts, historySeq: last, expectedRevision: last, state: 'closed-refused', code}))};
+  assert.ok(largestRest(empty, id).other >= bytesOf(full) - bytesOf(empty));
+});
+
 row('the live lane view keeps purchases with a pending or unreadable operator decision', () => {
   const id = idOf(7001), pending = [{purchaseId: id, state: 'pending'}];
   const released = document => createReservationLane({journal: {liveView: () => laneView(document)}, ledger: {keyedAll: () => []}, clock: Date.now}).releasedStages()(id);
   assert.deepEqual(released({}), []);
   assert.equal(released({resolutionAudit: pending}), null);
+  for (const damaged of [{state: 'pending'}, {purchaseId: id}, null]) assert.equal(released({resolutionAudit: [damaged]}), null);
   assert.equal(released({get resolutionAudit() { throw new Error('unreadable'); }}), null);
   assert.equal(released({resolutionAudit: {}}), null);
   assert.deepEqual(released({resolutionAudit: [{purchaseId: id, state: 'done'}]}), []);

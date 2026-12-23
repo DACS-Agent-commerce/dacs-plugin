@@ -28,6 +28,8 @@ const allowed = {
     names: [], preloads: ['../helpers/activation-hook.mjs']},
   'test/buyer/wallet-integration.test.mjs': {replaces: 'nothing itself: it starts children with the activation hook and the fee hook',
     names: [], preloads: ['../helpers/activation-hook.mjs', '../helpers/fee-ceiling-hook.mjs']},
+  'test/buyer/keystore-lock.test.mjs': {replaces: 'nothing itself: it starts the purchase server with its worker loaded first, which answers the admission reads',
+    names: [], preloads: ['./keystore-lock-worker.mjs']},
   // It wraps one export of five modules that the wallet imports. The real one runs unless a test sets an observer.
   'test/helpers/wallet-spies.mjs': {replaces: 'one observed factory in each of five modules of the wallet',
     names: ['*?spy=*', '../dist/spend.js', './guards.mjs', './journal.mjs', './reservation-lane.mjs', './wallet-seam.mjs', '/src/', '?spy=',
