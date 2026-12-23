@@ -97,7 +97,7 @@ With the switch on, the server binds the approved testnet record at startup and
 holds the paid path (`src/sdk/purchase-hold.mjs`). If that binding failed, purchase
 actions are refused with its `tp1_` code until the server restarts. Otherwise,
 after ownership and Agreement mode checks (`not_found` or `agreement_mode_required`),
-they are refused with `purchase_path_held` before a buyer session is built. The
+all but `prepare` are refused with `purchase_path_held` before a buyer session is built. The
 server holds no buyer key. While the purchase path is held, the native wallet
 relay answers retained readback only and returns 403 `relay_access_denied` for
 passive node reads and signed phases (once the purchase path is open, it also
@@ -202,7 +202,14 @@ Directory search, accounts, identity reads and identity actions work as usual.
 - ChatGPT's `verify_deal` only reads the saved purchase. A supplied hash must
   match the recorded hash. The read-only service has no transfer reader, so
   the observation is unavailable. It cannot confirm or settle a payment.
-- The paid purchase path is held: every purchase action answers
+- Preparing a purchase is open. `prepare` opens the buyer session, verifies the
+  Listing and saves one unpaid purchase with its approval link. It signs nothing
+  and asks no wallet and no seller. A purchase starts only when its session can
+  also pay for the delivery and check it: with an input missing, `prepare` answers
+  `sdk_part_missing`, `seller_commitment_unavailable` or
+  `seller_agent_unavailable` and saves nothing. The one-confirmation Start
+  (`DACS_INTENT_APPROVAL`) refuses these purchases for now.
+- Everything after `prepare` is held: every other purchase action answers
   `purchase_path_held` (409 on the portal, the wallet report included) before a
   buyer session is built, the node is read or anything is written. So do the
   challenge, claim and pass routes of a saved Agreement CREATE. The payment
@@ -235,18 +242,19 @@ Directory search, accounts, identity reads and identity actions work as usual.
 - A call for a wallet its account does not own, or by a portal link whose handoff
   has expired, answers `not_found` before either refusal. Each buyer session (an
   account and one of its linked wallets) gets its own client purchase objects,
-  bound on its first payment lane read or, behind the hold, purchase action or
-  page recheck. A session ends when its wallet is unlinked or linked again, when
+  bound on its first payment lane read, `prepare` or, behind the hold, other
+  purchase action or page recheck. A session ends when its wallet is unlinked or linked again, when
   its binding or the node connection changes, or when the app closes.
 - Each buyer session has its own seller transport, made for that session's
   binding only. It answers with a seller address and an approval reader only for
   this buyer's own stored purchase, at the address in the Listing that this
   action verified or, once the seller commitment is saved, in the Listing the
-  purchase kept. After the session ends it answers nothing. The purchase actions
-  do not use this transport yet: `prepare` behind the hold still answers
-  `dacs_protocol_unavailable`, and no request reaches a seller. While the client
+  purchase kept. After the session ends it answers nothing. `prepare` sends
+  nothing through it, so under the hold no request reaches a seller. While the client
   itself holds purchases, no session opens and the call answers
-  `profile_not_admitted`.
+  `profile_not_admitted`. If the client refuses only the seller transport that
+  way, the session opens without one: a payment lane read still answers, and
+  every purchase action and the wallet relay are refused.
 - A payment lane read with a live link may open the buyer session, also for a
   purchase held after a restart, and only reads through it. The page's recheck
   opens one only when neither the path nor the purchase is held, and only after

@@ -20,7 +20,7 @@ const { databaseRows } = await import('./helpers/database-rows.mjs');
 const { agreementModeServer } = await import('./helpers/installed-purchases.mjs');
 const { DEM_AND_UNKNOWN_RAIL, noncedNode } = await import('./helpers/purchase-hold-world.mjs');
 const { NODE_ORIGIN, accountOf, capturedClient, clientAction, outsideRecovery, postJson, publishListing: publish, purchaseArgs, switchOnHarness, tp1Node } = await import('./helpers/switch-on-world.mjs');
-const { LISTING, SELLER, admittedSessionWorld, sellerVerifier, sessionProtocolClient } = await import('./helpers/admitted-session.mjs');
+const { LISTING, SELLER, admittedSessionWorld, sellerVerifier } = await import('./helpers/admitted-session.mjs');
 
 const BUYER_NONCE = 7;
 const AGREEMENT_MODE = 'dacs-sr2-wallet-agreement';
@@ -37,11 +37,11 @@ function readingNode() {
   return node;
 }
 
-function rethrowUnconfiguredPrepare(error) {
-  if (error instanceof OperationError && error.code === 'dacs_protocol_unavailable' &&
-      error.message === 'DACS protocol purchases are not configured on this server; nothing was prepared' &&
+function rethrowUnreachableSeller(error) {
+  if (error instanceof OperationError && error.code === 'seller_agent_unavailable' &&
+      error.message === 'no public seller agent endpoint is known for this Listing; nothing was prepared' &&
       error.cause === undefined && error.details === undefined) {
-    throw new Error('dacs_protocol_unavailable at prepare from @kynesyslabs/dacs-client@0.1.0-alpha.2', { cause: error });
+    throw new Error('seller_agent_unavailable at prepare from @kynesyslabs/dacs-client@0.1.0-alpha.2', { cause: error });
   }
   throw error;
 }
@@ -73,8 +73,7 @@ const HOSTILE = {
 
 test('with the switch on, a purchase whose pinned Listing is unsigned, signed by another key, or changed after signing (price raised with the old signature kept) is refused by the server before any Start response or signed request', async (t) => {
   const origins = [];
-  // The server hands the client no protocol Listing verifier or service yet, and without them the client refuses an Agreement purchase
-  // before it reads the Listing. So this session's client gets those parts from the test.
+  // This session's client gets its protocol inputs from the test, so its Listing check is the only thing left to refuse.
   const { h, node, user, service } = await agreementModeServer(t, { node: readingNode(), origins, env: { DACS_INTENT_APPROVAL: 'on' } });
   const seller = createEphemeralWallet();
   assert.equal(await h.app.services.chain.getAddressNonce(user.wallet.address), BUYER_NONCE);
@@ -102,7 +101,7 @@ test('with the switch on, the Start response for a verified Listing carries exac
   const listing = fixtureListing(seller, { listingId: 'verified' });
   publish(h, node, seller, listing);
   const { operation, approvalUrl } = await clientAction(() => h.app.services.purchases.prepare({ accountId: accountOf(h, user), listingId: 'verified', version: 1,
-    seller: seller.claim, idempotencyKey: 'verified-start', protocol: 'dacs-sr2-wallet-agreement' }).catch(rethrowUnconfiguredPrepare));
+    seller: seller.claim, idempotencyKey: 'verified-start', protocol: 'dacs-sr2-wallet-agreement' }).catch(rethrowUnreachableSeller));
   const token = new URL(approvalUrl).hash.slice(1);
   const response = await fetch(`${h.origin}/portal/api/purchase/${operation.id}/intent/start`, {
     method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ token, address: user.wallet.address }) });
@@ -183,12 +182,12 @@ for (const [label, reader] of Object.entries(READER_MISSING)) test(`an otherwise
     assert.equal(databaseRows(h.app.db), rows);
   }
   assert.equal(h.app.services.switchOn.listings.isRegistered(seller.claim), true);
-  // The client as the server composes it refuses an Agreement purchase for its missing Listing verifier and service before the Listing is read.
+  // The client as the server composes it asks the same verifier, whose answer carries no Listing the client can sell from.
   const { h: shipped } = await switchOnHarness(t, { appOptions: { listingVerifierFactory } }), buyer = await linkedUser(shipped), before = databaseRows(shipped.app.db);
   const reply = await tool(shipped, buyer, 'prepare_purchase', { listingId: 'verified', version: 1, seller: seller.claim, idempotencyKey: 'verified-retry', protocol: AGREEMENT_MODE });
-  assert.equal(reply.error, 'dacs_protocol_unavailable');
+  assert.equal(reply.error, 'listing_not_dacs_protocol');
   assert.equal(databaseRows(shipped.app.db), before);
-  assert.equal(shipped.app.services.switchOn.listings.isRegistered(seller.claim), false);
+  assert.equal(shipped.app.services.switchOn.listings.isRegistered(seller.claim), true);
 });
 
 /** The client's prepare arguments for the fixture seller's Listing. */
@@ -254,8 +253,7 @@ for (const present of [true, false]) test(`prepare replays a retained purchase a
   assert.deepEqual(outsideRecovery(h), others);
 });
 
-// The client saves an Agreement purchase only with the parts the server does not hand over yet, so this session's client gets
-// them from the test. Its Listing check is the session's own.
+// This session's client gets its protocol inputs from the test. Its Listing check is the session's own.
 test('with the passive reader present one new purchase is created with its approval link and the same request returns the same purchase and link, and without the reader that request is refused and changes no row', async t => {
   for (const missing of [undefined, 'portalEvidence']) {
     const { h, user, service } = await agreementModeServer(t, { node: noncedNode(), captured: clientWithReader(missing ? without(missing) : reader => reader),
@@ -285,40 +283,39 @@ test('with the passive reader present one new purchase is created with its appro
   }
 });
 
-/** Asks the facade for one new Agreement purchase and returns its refusal; the request saves, signs and sends nothing. */
-async function refusedAgreement(t, missing) {
-  const world = await admittedSessionWorld(t, { appOptions: {
-    purchaseClientNamespace: sessionProtocolClient(clientWithReader(missing ? without(missing) : service => service).purchaseClientNamespace, { listingInputs: true }) } });
+/** Asks the facade for one new Agreement purchase; resolves its answer, or its refusal and the unchanged rows. The request signs and sends nothing. */
+async function newAgreement(t, missing) {
+  const world = await admittedSessionWorld(t, { appOptions: { purchaseClientNamespace: clientWithReader(missing ? without(missing) : service => service).purchaseClientNamespace } });
   const buyer = await world.linkBuyer(), rows = databaseRows(world.h.app.db);
-  const refusal = await world.h.app.services.purchases.prepare(world.prepareArgs(buyer)).then(() => assert.fail('prepared'), error => error);
+  const outcome = await world.h.app.services.purchases.prepare(world.prepareArgs(buyer)).catch(error => error);
   assert.equal(world.verifierCalls.length, 1, 'the Listing was verified once for the new purchase');
   assert.equal(world.captured.passive.length, 1, 'the check built the one passive reader');
-  assert.equal(databaseRows(world.h.app.db), rows);
   assert.deepEqual([world.counters.walletRequests, world.counters.sellerRequests, world.counters.writes], [0, 0, {}]);
-  return refusal;
+  return { outcome, saved: databaseRows(world.h.app.db) !== rows };
 }
 
-test("with the passive reader present a new purchase passes the passive service check and stops at the client's own next refusal", async t => {
-  assert.equal((await refusedAgreement(t)).code, 'seller_commitment_unavailable');
+test("with the passive reader present a new purchase passes the passive service check and is prepared by the server's own session", async t => {
+  const { outcome, saved } = await newAgreement(t);
+  assert.deepEqual([outcome.created, outcome.operation?.status, saved], [true, 'agreement_pending', true]);
 });
 
 test("without the passive reader the same new purchase is refused before the client's next check", async t => {
-  const { code, message } = await refusedAgreement(t, 'portalEvidence');
-  assert.deepEqual([code, message], ['not_configured', missingReader]);
+  const { outcome, saved } = await newAgreement(t, 'portalEvidence');
+  assert.deepEqual([outcome.code, outcome.message, saved], ['not_configured', missingReader, false]);
 });
 
-test("the client's refusal to prepare a DACS purchase it is not configured for is rethrown as one fixed line with the refusal as its cause, and every other failure is rethrown unchanged", () => {
-  const code = 'dacs_protocol_unavailable', message = 'DACS protocol purchases are not configured on this server; nothing was prepared';
+test("the client's refusal to prepare a purchase from a seller with no public address is rethrown as one fixed line with the refusal as its cause, and every other failure is rethrown unchanged", () => {
+  const code = 'seller_agent_unavailable', message = 'no public seller agent endpoint is known for this Listing; nothing was prepared';
   const refusal = new OperationError(code, message);
-  assert.throws(() => rethrowUnconfiguredPrepare(refusal), error => error.cause === refusal &&
-    error.message === 'dacs_protocol_unavailable at prepare from @kynesyslabs/dacs-client@0.1.0-alpha.2');
+  assert.throws(() => rethrowUnreachableSeller(refusal), error => error.cause === refusal &&
+    error.message === 'seller_agent_unavailable at prepare from @kynesyslabs/dacs-client@0.1.0-alpha.2');
   for (const other of [
-    new OperationError(code, 'source-bound ' + message),
-    new OperationError(code, 'DACS protocol purchases are not configured on this server; nothing was signed or sent'),
+    new OperationError(code, 'the seller agent endpoint needs a declared seller transport to authenticate requests; nothing was prepared'),
+    new OperationError(code, 'no seller agent endpoint is known for this seller; nothing was signed or paid'),
     new OperationError('different', message), new OperationError(code, message + ' again'),
     new OperationError(code, message, {}), new OperationError(code, message, undefined, { cause: refusal }),
     Object.assign(new Error(message), { code }), undefined,
   ]) {
-    assert.throws(() => rethrowUnconfiguredPrepare(other), error => error === other);
+    assert.throws(() => rethrowUnreachableSeller(other), error => error === other);
   }
 });

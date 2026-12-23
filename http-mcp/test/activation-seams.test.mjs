@@ -7,6 +7,9 @@ import { createRefusalObject, readActivationSeams } from '../src/sdk/activation-
 import { OperationError } from '../src/operations.mjs';
 
 const RECORDER = { part: 'evidence-recorder', name: 'createPurchaseEvidenceRecorder' };
+// The functions a buyer session's native inputs are made with, in their order: the first two are the node wallet's, the last the receipt subpath's.
+const NATIVE = [{ part: 'keyless-evidence-source', name: 'createKeylessEvidenceSource' }, ...['admitTp1Authority', 'createDevnetNativeCommitmentCapability',
+  'createNativePaymentEvidenceConsumer', 'createDemDeliveryContextRouteCaller', 'createNativeDemDeliveryCapability', 'createAuthenticatedReceiptReader'].map((name) => ({ part: 'dacs-client', name }))];
 
 test('the activation seams read the evidence recorder only from its subpath namespace and name it as missing when that is absent', () => {
   const installed = readActivationSeams();
@@ -38,8 +41,11 @@ test('the activation seams read the keyless purchase source from the node wallet
     const absent = readActivationSeams(rootWithoutCeiling, { recorderNamespace: null, bridgeNamespace: null, nodeWalletNamespace });
     assert.equal(absent.keylessPurchaseSource, null);
     assert.deepEqual(absent.missing, [{ part: 'fee ceiling', name: 'PAID_WRITE_FEE_CEILING_OS' }, RECORDER,
-      { part: 'wallet bridge', name: 'createPurchaseWalletBridge' }, KEYLESS], String(nodeWalletNamespace));
+      { part: 'wallet bridge', name: 'createPurchaseWalletBridge' }, KEYLESS, ...NATIVE.slice(0, 2)], String(nodeWalletNamespace));
   }
+  const none = readActivationSeams({}, { bridgeNamespace: null, nodeWalletNamespace: null, receiptsNamespace: null });
+  assert.deepEqual(none.missing.slice(4), NATIVE, 'the native session functions come after every earlier part');
+  assert.deepEqual(Object.entries(none).filter(([name, value]) => name !== 'missing' && value !== null), []);
 });
 
 test('the refusal object has exactly the listed names; passive names refuse not_configured naming the missing part and active names refuse sdk_purchases_off, with no state kept', async () => {
@@ -69,12 +75,12 @@ test('a name listed as both passive and active is refused when the refusal objec
 test('the fee ceiling reads missing unless it is a positive decimal string', () => {
   const recorderNamespace = { createPurchaseEvidenceRecorder() {} };
   for (const value of [undefined, null, 18000000000, 0, '0', '01', '-1', '1.5', '18 DEM', '18e9', ' 1', '']) {
-    const parts = readActivationSeams({ PAID_WRITE_FEE_CEILING_OS: value }, { recorderNamespace });
+    const parts = readActivationSeams({ ...installedClient, PAID_WRITE_FEE_CEILING_OS: value }, { recorderNamespace });
     assert.deepEqual(parts.missing, [{ part: 'fee ceiling', name: 'PAID_WRITE_FEE_CEILING_OS' }], String(value));
     assert.equal(parts.feeCeilingOs, null);
   }
   for (const value of ['1', '18000000000']) {
-    const parts = readActivationSeams({ PAID_WRITE_FEE_CEILING_OS: value }, { recorderNamespace });
+    const parts = readActivationSeams({ ...installedClient, PAID_WRITE_FEE_CEILING_OS: value }, { recorderNamespace });
     assert.deepEqual(parts.missing, []);
     assert.equal(parts.feeCeilingOs, value);
   }

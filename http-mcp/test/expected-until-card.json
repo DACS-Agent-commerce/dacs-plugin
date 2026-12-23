@@ -154,7 +154,7 @@
   {
     "file": "test/start-listing-verified.test.mjs",
     "test": "with the switch on, the Start response for a verified Listing carries exactly the verified bytes",
-    "expect": "dacs_protocol_unavailable at prepare from @kynesyslabs/dacs-client@0.1.0-alpha.2",
+    "expect": "seller_agent_unavailable at prepare from @kynesyslabs/dacs-client@0.1.0-alpha.2",
     "card": "P41d",
     "issue": "DACS-Agent-commerce/dacs-plugin#434",
     "reason": "The pinned client holds prepare, so no purchase reaches a Start; final candidate validation (P41d) owns admitted execution."

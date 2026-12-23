@@ -1,7 +1,8 @@
 // The paid purchase path is held in the shipped server, after a successful startup binding and with SDK purchases on.
-// Every purchase action refuses before a buyer session, a node read or a client call, for each kind of saved purchase
+// Every purchase action after `prepare` refuses before a buyer session, a node read or a client call, for each kind of saved purchase
 // and at each step, whether or not it was approved; and nothing a server finds stored at its start is handed out. The
-// listing verifier here accepts, and the node answers the nonce, so neither stops a purchase before the hold does.
+// listing verifier here accepts, and the node answers the nonce, so neither stops a purchase before the hold does. `prepare`
+// is not held: it saves an unpaid purchase that nobody has signed.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -11,6 +12,7 @@ import { databaseRows } from './helpers/database-rows.mjs';
 import { AGREEMENT_PROFILE, NODE_ORIGIN, accountOf, observePurchases, postJson, prepareArgs, purchaseArgs, seedHandoffPurchase } from './helpers/switch-on-world.mjs';
 import { SAVED_PURCHASES, PORTAL_STEPS, STORED_PAYMENT, acceptingWorld, assertListingPayable, clientServiceMembers, verifiedListingWorld } from './helpers/purchase-hold-world.mjs';
 import { PURCHASE_SERVICE_ACTIVE, PURCHASE_SERVICE_PASSIVE } from '../src/sdk/activation-seams.mjs';
+import { assertPurchasePathOpen } from '../src/sdk/purchase-hold.mjs';
 
 const HELD = { code: 'purchase_path_held', message: 'the paid purchase path is held, so this purchase action is refused' };
 // Members of the client's service that this server hands to no route and no tool.
@@ -18,7 +20,7 @@ const NOT_HANDED_ON = ['actionsAdmitted', 'agreementBeginAccept', 'agreementBegi
   'agreementIdentityAccept', 'verifyDealPassive'];
 const ON_SAVED = PURCHASE_SERVICE_ACTIVE.filter((name) => name !== 'prepare');
 
-test('every member of the client\'s purchase service is a passive reader, a purchase action or not handed on, and the server refuses each purchase action as held', async (t) => {
+test('every member of the client\'s purchase service is a passive reader, a purchase action or not handed on, and the server refuses each purchase action except prepare as held', async (t) => {
   const { h, node, observe } = await acceptingWorld(t);
   const members = clientServiceMembers(installedClient, h.app.db);
   assert.deepEqual([...members].sort(), [...PURCHASE_SERVICE_PASSIVE, ...PURCHASE_SERVICE_ACTIVE, ...NOT_HANDED_ON].sort(),
@@ -28,11 +30,14 @@ test('every member of the client\'s purchase service is a passive reader, a purc
   const user = await linkedUser(h), reads = node.reads.length;
   const purchase = seedHandoffPurchase(h, { accountId: accountOf(h, user), wallet: user.wallet.address });
   const check = observe();
-  for (const name of Object.keys(purchases).filter((member) => !PURCHASE_SERVICE_PASSIVE.includes(member))) {
-    await assert.rejects(purchases[name](name === 'prepare' ? prepareArgs(h, user) : { operationId: purchase.id, token: purchase.token }), HELD, name);
+  for (const name of Object.keys(purchases).filter((member) => !PURCHASE_SERVICE_PASSIVE.includes(member) && member !== 'prepare')) {
+    await assert.rejects(purchases[name]({ operationId: purchase.id, token: purchase.token }), HELD, name);
     check(0);
   }
   assert.equal(node.reads.length, reads, 'no buyer session was bound');
+  assert.equal(assertPurchasePathOpen('prepare'), undefined);
+  for (const name of [...ON_SAVED, undefined, null, '', 'Prepare', 'prepare ', 'another']) assert.throws(() => assertPurchasePathOpen(name), HELD, String(name));
+  assert.throws(() => assertPurchasePathOpen(), HELD, 'a call that names no action is held');
 });
 
 test('under the hold the lane read and the page recheck only read: they sign, send, claim and write nothing and ask the seller nothing', async (t) => {
@@ -43,14 +48,14 @@ test('under the hold the lane read and the page recheck only read: they sign, se
   const { operation: { id, accountId, status }, handoffToken: token } = ops.createIdempotent(purchaseArgs(h, user, { jobId: '01ARZ3NDEKTSV4RRFFQ69G5FAV' }));
   assert.equal(status, 'agreement_pending');
   const check = observe();
-  const laneRead = () => assert.rejects(purchases.nativePaymentLaneRead({ operationId: id, token, key: 'lane' }), { code: 'dacs_protocol_unavailable' });
+  const laneRead = () => assert.rejects(purchases.nativePaymentLaneRead({ operationId: id, token, key: 'lane' }), { code: 'native_payment_lane_held' });
   const recheck = async () => assert.equal((await purchases.verifyDeal({ accountId, operationId: id, attachOnly: true })).verification.outcome, 'readback_only');
   await recheck();
   check(0);
   await laneRead();
-  check(3);
-  // Those reads bound a buyer session, its source made its own authority read and its admission checked it. It is open
-  // now, and the recheck still leaves it alone.
+  check(5);
+  // Those reads bound a buyer session, its two sources each made an authority read and its two admissions checked it. It is
+  // open now, and the recheck still leaves it alone.
   await recheck();
   await laneRead();
   check(0);
@@ -86,7 +91,7 @@ for (const [kind, protocol, code] of SAVED_PURCHASES) {
   });
 }
 
-test('prepare needs the Agreement mode: an absent or other protocol is refused agreement_mode_required, never prepared the older way, and the Agreement mode is refused as held', async (t) => {
+test('prepare needs the Agreement mode: an absent or other protocol is refused agreement_mode_required, never prepared the older way, and the Agreement mode passes the hold', async (t) => {
   const { h, observe, listing } = await acceptingWorld(t);
   const user = await linkedUser(h), args = { ...prepareArgs(h, user), ...listing };
   const absent = { ...args };
@@ -102,7 +107,6 @@ test('prepare needs the Agreement mode: an absent or other protocol is refused a
   const saved = seedHandoffPurchase(h, { accountId: accountOf(h, user), wallet: user.wallet.address });
   const again = observe();
   await assert.rejects(h.app.services.purchases.prepare({ ...absent, operationId: saved.id, token: saved.token }), { code: 'agreement_mode_required' });
-  await assert.rejects(h.app.services.purchases.prepare(args), HELD);
   again(0);
 
   const call = { ...listing, idempotencyKey: 'hold-prepare' };
@@ -112,9 +116,11 @@ test('prepare needs the Agreement mode: an absent or other protocol is refused a
     assert.match(invalid.message, /protocol/);
     again(0);
   }
-  const held = await tool(h, user, 'prepare_purchase', { ...call, protocol: 'dacs-sr2-wallet-agreement' });
-  assert.deepEqual([held.error, held.message], [HELD.code, HELD.message]);
-  again(0);
+  // Past the hold the client itself refuses this fixture's Listing, for a buyer with no open purchase, and saves nothing.
+  const other = await linkedUser(h), purchases = () => h.app.db.prepare("SELECT COUNT(*) AS n FROM operations WHERE kind = 'purchase'").get().n, saves = purchases();
+  await assert.rejects(h.app.services.purchases.prepare({ ...prepareArgs(h, other), ...listing }), { code: 'listing_not_dacs_protocol' });
+  assert.equal((await tool(h, other, 'prepare_purchase', { ...call, protocol: 'dacs-sr2-wallet-agreement' })).error, 'listing_not_dacs_protocol');
+  assert.equal(purchases(), saves);
 });
 
 for (const [kind, protocol, code] of SAVED_PURCHASES) {
@@ -152,17 +158,20 @@ test('ChatGPT server: a correct, verified testnet DEM Listing is still refused, 
     assert.equal(transactable, false);
     assert.match(checks.find(({ name }) => name === 'standard-reader-verified').detail, /unknown-rail/);
   });
-  await t.test('the tools and every purchase action refuse it as held', async () => {
-    const { purchases } = h.app.services, user = await linkedUser(h), accountId = accountOf(h, user), before = world.observe();
+  await t.test('the tool prepares it as one unsigned purchase, and every later purchase action refuses it as held', async (t) => {
+    const { purchases } = h.app.services, user = await linkedUser(h), accountId = accountOf(h, user), signatures = t.mock.method(user.wallet, 'signHex').mock;
     const asked = await tool(h, user, 'prepare_purchase', { ...listing, idempotencyKey: 'verified-listing', protocol: 'dacs-sr2-wallet-agreement' });
-    assert.deepEqual([asked.error, asked.message], [HELD.code, HELD.message]);
-    before(0);
+    assert.equal(asked.error, undefined);
+    assert.deepEqual(h.app.db.prepare("SELECT id, status FROM operations WHERE kind = 'purchase'").all().map(({ id, status }) => [id, status]), [[asked.operationId, 'agreement_pending']]);
+    assert.deepEqual(origins.filter((origin) => ![NODE_ORIGIN, h.chain.url, h.directory.url].includes(origin)), [], 'no seller request');
+    const prepared = { id: asked.operationId, token: h.app.services.ops.handoffTokenFor(asked.operationId) };
     const purchase = savePurchase({ accountId, wallet: user.wallet.address, status: 'payment_handoff' }), check = observePurchases(h, node, origins);
-    assert.equal(PURCHASE_SERVICE_ACTIVE.length, 14);
-    for (const name of PURCHASE_SERVICE_ACTIVE) {
-      await assert.rejects(purchases[name](name === 'prepare' ? { ...prepareArgs(h, user), ...listing } : { operationId: purchase.id, token: purchase.token }), HELD, name);
+    assert.deepEqual([PURCHASE_SERVICE_ACTIVE.length, ON_SAVED.length], [14, 13]);
+    for (const { id, token } of [prepared, purchase]) for (const name of ON_SAVED) {
+      await assert.rejects(purchases[name]({ operationId: id, token }), HELD, name);
       check(0);
     }
+    assert.equal(signatures.callCount(), 0);
     assert.equal((await tool(h, user, 'cancel_wallet_handoff', { operationId: purchase.id })).error, HELD.code);
     check(0);
     assert.equal(h.app.db.prepare('SELECT COUNT(*) AS n FROM relay_capabilities').get().n, 0, 'no relay capability was minted');
@@ -176,8 +185,8 @@ test('the hold is a constant: its module reads no setting, and an environment na
   assert.doesNotMatch(code, /process|config|globalThis|\blet\b|\bvar\b/);
   assert.deepEqual([...code.matchAll(/from '([^']+)'/g)].map((match) => match[1]), ['@kynesyslabs/dacs-client']);
   const { h, observe } = await acceptingWorld(t, { env: { PURCHASE_PATH_HELD: 'false', DACS_PURCHASE_PATH_HELD: 'off', DACS_PURCHASE_HOLD: 'off' } });
-  const user = await linkedUser(h), check = observe();
-  await assert.rejects(h.app.services.purchases.prepare(prepareArgs(h, user)), HELD);
+  const user = await linkedUser(h), { id: operationId, token } = seedHandoffPurchase(h, { accountId: accountOf(h, user), wallet: user.wallet.address }), check = observe();
+  await assert.rejects(h.app.services.purchases.approve({ operationId, token }), HELD);
   check(0);
   assert.equal(h.app.services.purchases.prepare.length, 1);
 });

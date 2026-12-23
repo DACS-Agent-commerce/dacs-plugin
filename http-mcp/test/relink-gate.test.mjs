@@ -90,8 +90,9 @@ test("a recheck held in its Listing check stops when the same wallet is linked a
   assert.deepEqual(await refusal(), { code: 'recovery_generation_changed' });
   assert.deepEqual([queries.length, reached(), sessions(), recoveryRow(w.h, operationId)], [2, 0, 1, row]);
   await assertReadBack('after the new link');
+  // Preparing is not held, so the client answers in the new session: the buyer's saved purchase is still open.
   await assert.rejects(purchases.prepare({ accountId, listingId: 'TEST-listing', version: 1, seller: terms.seller.claim, idempotencyKey: 'open', protocol: 'dacs-sr2-wallet-agreement' }),
-    { code: 'dacs_protocol_unavailable' });
+    { code: 'unpaid_purchase_account_limit' });
   assert.equal(sessions(), 2, 'the new link gets its own session');
   await assertReadBack('in the new session');
   assert.deepEqual([reached(), w.origins.filter((origin) => origin === SELLER_ORIGIN)], [0, []]);

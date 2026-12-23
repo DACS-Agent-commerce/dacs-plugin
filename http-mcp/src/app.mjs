@@ -113,8 +113,9 @@ const TP1_AUTHORITY_READS_PER_MINUTE = 240;
  * prepareSwitchOnOwner handle for this `config`) or one of its own, and gives
  * the composition `recorderNamespace`, the evidence recorder's subpath
  * namespace or null, and `nodeWalletNamespace`, the node-wallet subpath
- * namespace its buyer sessions read the keyless purchase source from (the
- * installed one when absent). `listingVerifierFactory` and `routerFactories`
+ * namespace its buyer sessions read their keyless sources from, and
+ * `receiptsNamespace`, the receipt subpath namespace of their receipt reader (the
+ * installed ones when absent). `listingVerifierFactory` and `routerFactories`
  * (`{ portal, agreementCreate }`) replace the client's listing verifier and the
  * two router constructors for a direct test of the switch-on wiring, and
  * `purchaseClientNamespace` (the client root's purchase factories and fee
@@ -163,7 +164,7 @@ async function closeApp(cleanup, { startupFailed = false } = {}) {
 async function assembleApp(options, cleanup) {
   const { config, fetchImpl = globalThis.fetch, now = () => Date.now(), logger = createLogger({ level: config.logLevel }), preparedOwner = null, recorderNamespace = null,
     listingVerifierFactory, routerFactories = { portal: createPortalRouter, agreementCreate: createAgreementCreateRouter }, purchaseClientNamespace, walletBridgeNamespace,
-    nodeWalletNamespace, nodeObserverFactory = createNodeObserver } = options;
+    nodeWalletNamespace, receiptsNamespace, nodeObserverFactory = createNodeObserver } = options;
   assertTp1RecordCopy();
   if (options.tp1Relay !== undefined && options.tp1Relay !== null) throw new TypeError('createApp takes no caller-supplied relay');
   const removed = REMOVED_BROKER_OPTIONS.filter((name) => Object.hasOwn(options, name));
@@ -193,7 +194,7 @@ async function assembleApp(options, cleanup) {
   const held = new Map();
   const sdk = config.sdkPurchases === 'on'
     ? await composeSdkPurchasesOn({ held, config, db, accounts, ops, coordinates, challenges, directory, chain, fetchImpl, now, logger, preparedOwner, recorderNamespace,
-      nodeWalletNamespace, listingVerifierFactory, stopped: createStopFileCheckSync({ dataDir: config.dataDir, logger }), preflight, purchaseClientNamespace })
+      nodeWalletNamespace, receiptsNamespace, listingVerifierFactory, stopped: createStopFileCheckSync({ dataDir: config.dataDir, logger }), preflight, purchaseClientNamespace })
     : null;
   if (sdk) cleanup.closeSdk = () => sdk.close();
   let clientJournal = null, clientJournalOpens = 0;
