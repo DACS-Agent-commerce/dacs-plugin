@@ -18,7 +18,8 @@ const { agreementModeServer } = await import('./helpers/installed-purchases.mjs'
 const { FIXTURE_CHAIN, NODE_ORIGIN, accountOf, outsideRecovery, postJson, prepareArgs, purchaseArgs, recordingClient,
   recoveryRow, recoveryWorld, seedHandoffPurchase, signingPurchase, switchOnHarness, tp1Node } = await import('./helpers/switch-on-world.mjs');
 const { createStartIntents } = await import('../src/portal/start-intent.mjs');
-const { OFFLINE_PROFILE, DEVNET_SOURCE } = await import('../public/portal-intent/intent.mjs');
+const { tp1WireProfile } = await import('../public/portal/tp1-profile.mjs');
+const { START_ROUTES, startBody } = await import('./helpers/start-routes.mjs');
 
 const clientRefusal = code => error => error.code === code && error.cause === undefined;
 // A step of a new order on a purchase that saved no Listing stops at the seller gate, before the client.
@@ -27,11 +28,12 @@ const sessionRefusals = {
   nativePaymentLane: 'native_payment_lane_held', reportWalletResult: 'agreement_payment_held', cancel: 'not_found', agreementIdentity: 'seller_listing_unverified',
   agreementPlan: 'seller_listing_unverified', agreementSubmit: 'seller_listing_unverified', completionRequest: 'invalid_state',
   completionCountersign: 'invalid_state', protocolRecheck: 'seller_listing_unverified',
+  agreementDelegation: 'seller_listing_unverified', agreementIdentityAccept: 'seller_listing_unverified', agreementContextAccept: 'seller_listing_unverified',
 };
 const PASSIVE = ['status', 'portalOperation', 'portalEvidence', 'verifyDeal', 'planRunning', 'nativePaymentLaneRead'];
 // Every purchase action except prepare, each called with a purchase id and its handoff token.
 const ACTIONS = ['issueApprovalChallenge', 'approve', 'prepareHandoff', 'nativePaymentLane', 'reportWalletResult', 'cancel', 'agreementIdentity',
-  'agreementPlan', 'agreementSubmit', 'completionRequest', 'completionCountersign', 'protocolRecheck'];
+  'agreementPlan', 'agreementSubmit', 'completionRequest', 'completionCountersign', 'protocolRecheck', 'agreementDelegation', 'agreementIdentityAccept', 'agreementContextAccept'];
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 /** Each passive reader of `purchases` refuses not_configured naming the missing passive reader, as with purchases off. */
@@ -268,16 +270,16 @@ test("a restart in the middle of a purchase recovers by readback only: the saved
 
 function startRegistry() {
   const address = 'buyer';
-  const terms = { buyer: { wallet: address }, domain: { mode: 'public-chain-read' },
-    protocol: { profile: OFFLINE_PROFILE, jobId: '0'.repeat(26), transportBinding: { source: DEVNET_SOURCE } } };
-  const operation = id => ({ id, accountId: 'buyer', terms, termsHash: 'terms', expiresAt: new Date(10000).toISOString(),
-    state: { protocol: { listing: {}, identity: { bundle: {} } } } });
-  const purchases = { portalOperation: operation, agreementIdentity: async ({ operationId }) => ({ operation: operation(operationId) }) };
-  const records = createStartIntents({ purchases, accounts: { walletOwner: () => 'buyer' }, chain: { getAddressNonce: async () => 0 },
-    maxRecords: 2, reservedStartId: id => 'reserved-' + id, now: () => 1 });
+  const terms = { buyer: { wallet: address }, protocol: { jobId: '0'.repeat(26), wireProfile: tp1WireProfile(), sellerTransport: { delegation: 'TEST' } } };
+  // A purchase whose begin ended: its Start needs no session and no client step, only a record.
+  const operation = id => ({ id, accountId: 'buyer', status: 'agreement_rejected', terms, termsHash: 'terms', expiresAt: new Date(10000).toISOString(), handoffExpiresAt: new Date(Date.now() + 60000).toISOString(),
+    state: { protocol: { listing: {}, bootstrapEnd: { kind: 'failed-bootstrap', code: 'seller_rate_limited' } } } });
+  const unused = () => assert.fail('a Start of an ended begin calls no client step'), steps = ['agreementIdentity', 'agreementDelegation', 'agreementIdentityAccept', 'agreementContextAccept', 'agreementPlan', 'agreementSubmit'];
+  const records = createStartIntents({ purchases: Object.fromEntries(steps.map(name => [name, unused])), accounts: { walletOwner: () => 'buyer' }, chain: { getAddressNonce: unused },
+    readPurchase: operation, admittedBindingFor: unused, paidWriteFeeCeilingOs: client.PAID_WRITE_FEE_CEILING_OS, maxRecords: 2, reservedStartId: id => 'reserved-' + id, now: () => 1 });
   const routes = new Map();
-  records.mount({ post: (path, _json, action) => routes.set(path.split('/').at(-1), action) },
-    { api: x => x, json: null, purchaseView: (_op, extra) => extra, address: x => x });
+  records.mount({ use() {}, post: (path, _json, action) => routes.set(path.split('/').at(-1), action) },
+    { api: (handler, { beforeRead }) => req => { beforeRead(req); return handler(req); }, json: null, answerView: (_op, extra) => ({ delivery: null, ...extra }), address: x => x });
   const start = async id => (await routes.get('start')({ params: { id }, body: { address, token: 'token' } })).start.intent.id;
   return { records, start };
 }
@@ -310,7 +312,7 @@ test("a failed Start consumes the reserved id before the record is built", () =>
   const address = 'buyer', operation = { id: 'purchase', state: { protocol: {} }, expiresAt: new Date(5000).toISOString() };
   let offers = 0;
   const registry = createStartIntents({ reservedStartId: () => { offers++; return 'reserved'; } });
-  assert.throws(() => registry.issue({ ...operation, state: null }, address), TypeError);
+  assert.throws(() => registry.issue({ ...operation, get expiresAt() { throw new TypeError('TEST unreadable expiry'); } }, address), TypeError);
   assert.notEqual(registry.issue(operation, address).id, 'reserved');
   assert.equal(offers, 1);
 });
@@ -331,13 +333,14 @@ test('after a successful startup binding, the recheck, Start and CREATE routes p
   const purchase = seedHandoffPurchase(h, { accountId: accountOf(h, user), wallet: user.wallet.address });
   const rows = outsideRecovery(h);
   // The recheck of a purchase with no seller commitment is a new order step, and this one saved no Listing to verify.
-  const expected = { 'protocol/recheck': 'seller_listing_unverified', 'intent/start': 'intent_unsupported', 'intent/plan': 'intent_refused', 'intent/sign': 'intent_refused',
+  const expected = { 'protocol/recheck': 'seller_listing_unverified', ...Object.fromEntries(START_ROUTES.map(route => [route, route === 'intent/start' ? 'intent_unsupported' : 'intent_refused'])),
     'agreement-create/challenge': 'start_not_live', 'agreement-create/claim': 'delivery_missing', 'agreement-create/pass': 'not_found' };
   const bodies = { 'agreement-create/challenge': { start: 's' }, 'agreement-create/claim': { challengeId: 'c', signature: 's', feeCeilingOs: '1' },
     'agreement-create/pass': { hash: 'h', history: [], start: 's' } };
   for (const [route, code] of Object.entries(expected)) {
+    const holder = { address: user.wallet.address, token: purchase.token };
     const answer = await postJson(h, `/portal/api/purchase/${purchase.id}/${route}`,
-      { ...bodies[route] ?? { address: user.wallet.address, intent: 'intent', signature: 'signature' }, token: purchase.token });
+      START_ROUTES.includes(route) ? startBody(route, holder) : { ...bodies[route] ?? holder, token: purchase.token });
     assert.equal(answer.body.error, code, route);
   }
   assert.equal(rechecks, 0, 'the seller gate refused before the client');
