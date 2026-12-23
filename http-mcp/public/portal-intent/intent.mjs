@@ -45,6 +45,8 @@ export const DEVNET_CREATE_KIND = 'devnet-agreement-storage-create';
 const BROKER_PURPOSE = 'offline-agreement-browser-session';
 const BROKER_STATEMENT = 'Authenticate this linked wallet for one exact SIMULATED Agreement CREATE in this operation. This is not payment approval. The packaged wallet must separately show and approve the complete CREATE debit. No payment or completion is enabled.';
 const BROKER_AUTHORIZATION = 'one immutable Agreement CREATE; no payment or completion';
+const CLAIM_PURPOSE = 'agreement-create-claim';
+const CLAIM_STATEMENT = "Claim this purchase's one Agreement record request with this wallet. This signature sends nothing by itself; your wallet will ask separately before any transaction is sent.";
 const DEM_RAIL = 'demos-native:DEM';
 
 const DID_PREFIX = 'did:demos:agent:';
@@ -644,6 +646,41 @@ export function brokerChallengeMessage(intent, message, { origin, agreementHash,
   ].join('\n');
   if (expected !== message) refuse('broker', 'the browser session challenge differs from this purchase, account, wallet or Agreement');
   return { message };
+}
+
+const canonicalIso = value => typeof value === 'string' && Number.isFinite(Date.parse(value)) && new Date(Date.parse(value)).toISOString() === value;
+const plainOrigin = value => { try { return new URL(value).origin === value; } catch { return false; } };
+
+/**
+ * The claim of this purchase's one Agreement CREATE request, rendered as the server's challenges.mjs does. Only the nonce,
+ * the issue time and the delivery's expiry are read from the served message; the rest is the intent, the checked Agreement
+ * and the served answer, and the two texts must be equal. Refuses with `claim`, `expiry`, `fee` or `agreement`.
+ */
+export function createClaimMessage(intent, served, { origin, start, agreementHash, now }) {
+  const bad = (reason) => refuse('claim', `the claim of the Agreement record ${reason}`);
+  if (intent.profile !== TP1_KIND || !isHex64(agreementHash)) refuse('agreement', 'no checked Agreement to claim');
+  if (start !== intent.record || !plainOrigin(origin)) bad('is for another Start or origin');
+  const delivery = served?.delivery;
+  if (!exactKeys(served, ['challengeId', 'message', 'expiresAt', 'delivery']) || typeof served.challengeId !== 'string' || !/^chl_[A-Za-z0-9_-]{16}$/.test(served.challengeId)
+    || !exactKeys(delivery, ['id', 'state', 'requestHash', 'feeCeilingOs']) || typeof delivery.id !== 'string' || !/^[A-Za-z0-9_-]{16,64}$/.test(delivery.id) || !isHex64(delivery.requestHash)) bad('has an unexpected shape');
+  if (delivery.state !== 'issued') bad('was already used, or its delivery ended');
+  createFeeLimit(intent, delivery.feeCeilingOs);
+  const { message, expiresAt } = served;
+  if (typeof message !== 'string' || message.length > 4096 || message.includes('\r')) bad('is not a readable message');
+  const field = (name) => new RegExp(`^${name}: (.+)$`, 'm').exec(message)?.[1] ?? '';
+  const nonce = field('nonce'), issuedAt = field('issued-at'), deliveryExpires = field('delivery-expires');
+  if (!/^[A-Za-z0-9_-]{16,64}$/.test(nonce) || !canonicalIso(issuedAt) || !canonicalIso(expiresAt) || !OS.test(deliveryExpires) || !safeInt(Number(deliveryExpires))) bad('has a malformed nonce or time');
+  const binding = { account: intent.account, 'agreement-hash': agreementHash, delivery: delivery.id, 'delivery-expires': deliveryExpires,
+    operation: intent.purchase, 'request-hash': delivery.requestHash, start, 'terms-hash': intent.termsHash };
+  const expected = [
+    `${new URL(origin).host} requests a DACS wallet signature`, '', CLAIM_STATEMENT, '',
+    `origin: ${origin}`, `purpose: ${CLAIM_PURPOSE}`, `address: ${intent.wallet}`,
+    ...Object.keys(binding).sort().map((k) => `${k}: ${binding[k]}`),
+    `nonce: ${nonce}`, `issued-at: ${issuedAt}`, `expires-at: ${expiresAt}`,
+  ].join('\n');
+  if (expected !== message) bad('differs from this purchase, account, wallet, Start or Agreement');
+  if (!safeInt(now) || Date.parse(expiresAt) <= now || Date.parse(issuedAt) > now + CLOCK_SKEW_MS || Number(deliveryExpires) <= now) refuse('expiry', 'the claim of the Agreement record is expired or from the future');
+  return { message: expected, deliveryId: delivery.id, requestHash: delivery.requestHash, deliveryExpires: Number(deliveryExpires) };
 }
 
 /** One write's fee limit as a BigInt, or null when `value` is not the text of a positive whole number of OS of at most 19 digits. */

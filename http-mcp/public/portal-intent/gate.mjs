@@ -30,9 +30,15 @@
 // recalled. Its answer is discarded. The Start gets no write
 // dialog, and no issuance. Once issued, the CREATE is broadcast once and read
 // back as before; a later drop changes nothing about it.
+// beginStart hands out the one token that owns this gate until the next Start,
+// a drop or its own finish: an older Start neither opens, uses nor ends a newer
+// one. On testnet the caller first shows this gate the seller's challenge, the
+// purchase's challenge time and the seller-signed Vet references; the identity,
+// the Agreement and the claim of its CREATE are signed only for what was checked.
 import {
   IntentMismatch, describeIntent, identityMessage, delegationMessage, agreementMessage,
   anchorAuthorizationMessage, brokerChallengeMessage, checkAgreementCreate, checkPaymentRoom, createFeeLimit, TP1_KIND,
+  canonicalJson, checkSellerChallenge, createClaimMessage,
   OPERATOR_AUTH_SIGNATURES, OPERATOR_AUTH_TOTAL, TP1_BROADCAST_CLAIM_AUTH_SIGNATURES,
 } from './intent.mjs';
 
@@ -44,14 +50,22 @@ const MESSAGE_METHODS = ['sign', 'getWeb2IdentityProofPayload'];
 export { OPERATOR_AUTH_SIGNATURES, OPERATOR_AUTH_TOTAL };
 
 // announce(message): optional, tells other tabs a Start is opening.
-export function createIntentGate({ approve, checkDelegation = null, now = () => Date.now(), announce = null, claimSignature = null } = {}) {
+// sameWireProfile and tp1IdentityRecord: the approved testnet profile's comparator and record.
+export function createIntentGate({ approve, checkDelegation = null, sameWireProfile = null, tp1IdentityRecord = null, now = () => Date.now(), announce = null, claimSignature = null } = {}) {
   if (typeof approve !== 'function') throw new TypeError('createIntentGate needs the wallet approve function');
   let session = null;
   let intent = null;
   let generation = 0; // advances on every open and every drop
   let opening = null; // the wallet of an open() still waiting for its dialog
   let used = new Set();
-  let permit = null; // { step, message, address } for the one signature in flight
+  let permit = null; // { step, message, address, expiresAt? } for the one signature in flight
+  let holder = null; // the token of the Start that owns this gate (beginStart)
+  // Testnet only: the checked seller challenge with its identity message, whether that
+  // presentation was attempted, the retained challenge time and the checked Agreement draft.
+  let presentation = null;
+  let presented = false;
+  let challengeTime = null;
+  let vetted = null;
   let create = null; // { agreementHash } once the Agreement is checked
   let bundleHash = null;
   let presentedAt = null;
@@ -71,6 +85,11 @@ export function createIntentGate({ approve, checkDelegation = null, now = () => 
     generation += 1;
     intent = null;
     opening = null;
+    holder = null;
+    presentation = null;
+    presented = false;
+    challengeTime = null;
+    vetted = null;
     used = new Set();
     permit = null;
     create = null;
@@ -82,6 +101,10 @@ export function createIntentGate({ approve, checkDelegation = null, now = () => 
   // Throws when a newer Start or a drop happened since `mine` was taken.
   function alive(mine) {
     if (mine !== generation) throw new IntentMismatch('superseded', 'a newer purchase start, a lock or another tab replaced this one; start again');
+  }
+  // Throws unless `start` is the Start that owns this gate now.
+  function owned(start) {
+    if (!start || start !== holder) alive(null);
   }
   function current(step) {
     if (!intent) throw new IntentMismatch('intent', 'no purchase start is approved in this wallet session');
@@ -107,6 +130,8 @@ export function createIntentGate({ approve, checkDelegation = null, now = () => 
       if (request?.method === 'sign') {
         if (!permit || request.message !== permit.message || request.address !== permit.address) throw new IntentMismatch('bytes', 'the wallet was asked to sign bytes it did not derive for this purchase');
         current(permit.step);
+        // A deadline that is not a whole number of milliseconds never compares as reached, so it refuses too.
+        if (permit.expiresAt !== undefined && !(Number.isSafeInteger(permit.expiresAt) && now() < permit.expiresAt)) throw new IntentMismatch('expiry', `the time to sign ${permit.step} is over`);
         used.add(permit.step);
         permit = null;
         return true;
@@ -116,7 +141,7 @@ export function createIntentGate({ approve, checkDelegation = null, now = () => 
         current('agreementCreate');
         if (request.address !== intent.wallet) throw new IntentMismatch('parties', 'the wallet write is for a different wallet');
         if (intent.profile === TP1_KIND) checkPaymentRoom(intent, request.content.debit, spentOs);
-        const { chargedOs } = await checkAgreementCreate(intent, request.content, { agreementHash: create.agreementHash, spentOs });
+        const { chargedOs } = await checkAgreementCreate(intent, request.content, { agreementHash: create.agreementHash, spentOs, tp1IdentityRecord });
         alive(mine);
         current('agreementCreate');
         spentOs += chargedOs;
@@ -133,14 +158,15 @@ export function createIntentGate({ approve, checkDelegation = null, now = () => 
     }
   }
 
-  async function signDerived(step, message, mine) {
+  // expiresAt: the last moment for this signature in epoch milliseconds, checked when the wallet asks for consent.
+  async function signDerived(step, message, mine, expiresAt) {
     alive(mine);
     current(step);
     const checked = intent;
     if (claimSignature) await claimSignature(checked, step);
     alive(mine);
     current(step);
-    const mineToSign = { step, message, address: intent.wallet };
+    const mineToSign = { step, message, address: intent.wallet, expiresAt };
     permit = mineToSign;
     refusal = null;
     let answer;
@@ -153,6 +179,18 @@ export function createIntentGate({ approve, checkDelegation = null, now = () => 
     if (answer?.success === true && typeof answer.data?.signature === 'string') return answer.data.signature;
     if (refusal) throw refusal;
     throw new IntentMismatch('wallet', `the wallet did not sign (${answer?.error?.code ?? 'no answer'})`);
+  }
+
+  function firstPresentation() {
+    if (presented) throw new IntentMismatch('step', 'the identity presentation was already attempted under this approval');
+  }
+
+  // The Agreement message for `draft`: on testnet the one checkVetRefs recorded for exactly these bytes, else derived here.
+  async function agreementFor(checked, draft) {
+    if (!bundleHash) throw new IntentMismatch('parties', 'the identity presentation was not checked first');
+    if (checked.profile !== TP1_KIND) return agreementMessage(checked, draft, { bundleHash, presentedAt, now: now() });
+    if (!vetted || canonicalJson(draft) !== vetted.draft) throw new IntentMismatch('agreement', 'this Agreement draft and its Vet references were not checked first');
+    return vetted;
   }
 
   // A refusal of the covered write: kept as the reason the buyer is told, and
@@ -331,12 +369,30 @@ export function createIntentGate({ approve, checkDelegation = null, now = () => 
         withWalletLock: (key, work) => journal.withWalletLock(key, work),
       };
     },
+    sameWireProfile,
+    tp1IdentityRecord,
     get active() { return Boolean(intent); },
     get lastRefusal() { return refusal; },
-    // The one Start dialog. Resolves only when the person approves it and no
-    // newer Start or drop happened while the dialog was open.
-    async open(next) {
+    // Called before a Start's first digest: drops any earlier Start, and returns the token open, owned and finish take.
+    beginStart(wallet) {
       end();
+      opening = wallet;
+      holder = Object.freeze({ wallet, generation });
+      return holder;
+    },
+    // For the caller's own steps after each wait: throws once `start` no longer owns this gate.
+    owned,
+    // The one Start dialog. Resolves only when the person approves it and no
+    // newer Start or drop happened while the dialog was open. With `start`, only
+    // the Start that still owns the gate gets a dialog, once, and keeps the gate.
+    async open(next, { start } = {}) {
+      if (start !== undefined) {
+        owned(start);
+        alive(start.generation);
+        if (next?.wallet !== start.wallet) throw new IntentMismatch('wallet', 'the purchase start is for a different wallet');
+      }
+      end();
+      holder = start ?? null;
       const mine = generation;
       if (!session || session.isLocked() || session.getPublicAccount()?.address !== next?.wallet) throw new IntentMismatch('wallet', 'connect and unlock the wallet bound to this purchase');
       if (now() >= next.expiresAt) throw new IntentMismatch('expiry', 'the purchase start expired before approval');
@@ -355,21 +411,56 @@ export function createIntentGate({ approve, checkDelegation = null, now = () => 
       if (message?.type === START_ANNOUNCEMENT && typeof message.wallet === 'string' && (message.wallet === intent?.wallet || message.wallet === opening)) end();
     },
     // Each takes the server's structured draft, never bytes.
+    // Testnet: the seller's challenge for this bundle, before it is signed. A new check replaces the last one until a
+    // presentation was attempted.
+    async checkChallenge(value, bundle) {
+      const checked = current('identity');
+      const mine = generation;
+      firstPresentation();
+      presentation = null;
+      const challenge = checkSellerChallenge(checked, value, now());
+      const { message } = await identityMessage(checked, bundle, { now: now(), challenge });
+      alive(mine);
+      firstPresentation();
+      presentation = { challenge, message };
+    },
+    // The time the purchase's challenge was made, from its saved row: kept once, and the only time its Agreement may carry.
+    noteChallengeGeneratedAt(value) {
+      current();
+      if (!Number.isSafeInteger(value) || value < 0 || (challengeTime ?? value) !== value) throw new IntentMismatch('agreement', 'the purchase\'s challenge time is malformed or changed');
+      challengeTime = value;
+    },
     async signIdentity(bundle) {
       const checked = current('identity');
       const mine = generation;
-      const derived = await identityMessage(checked, bundle, { now: now() });
-      const signature = await signDerived('identity', derived.message, mine);
+      const tp1 = checked.profile === TP1_KIND;
+      const recorded = presentation;
+      if (tp1) {
+        firstPresentation();
+        if (!recorded) throw new IntentMismatch('challenge', 'the seller challenge was not checked first');
+      }
+      const derived = await identityMessage(checked, bundle, { now: now(), ...(tp1 ? { challenge: recorded.challenge } : {}) });
+      if (tp1) {
+        alive(mine);
+        firstPresentation();
+        if (derived.message !== recorded.message) throw new IntentMismatch('identity', 'the identity bundle is not the one checked with the seller challenge');
+        presented = true;
+      }
+      const signature = await signDerived('identity', derived.message, mine, recorded?.challenge.expiresAt);
       bundleHash = derived.bundleHash;
       presentedAt = derived.presentedAt;
       return signature;
     },
-    // Already presented (resume): checked and bound, nothing signed.
-    async noteIdentity(bundle) {
-      const checked = current();
+    // Already presented (resume): checked and bound, nothing signed. Testnet: challengeNonce is the nonce saved with it.
+    async noteIdentity(bundle, { challengeNonce } = {}) {
+      const checked = current('identity');
       const mine = generation;
-      const derived = await identityMessage(checked, bundle, { now: now() });
+      firstPresentation();
+      const derived = await identityMessage(checked, bundle, { now: now(), resumeNonce: challengeNonce });
       alive(mine);
+      current('identity');
+      firstPresentation();
+      presented = true;
       bundleHash = derived.bundleHash;
       presentedAt = derived.presentedAt;
       used.add('identity');
@@ -377,27 +468,37 @@ export function createIntentGate({ approve, checkDelegation = null, now = () => 
     async signDelegation(payload) {
       const mine = generation;
       const { message } = delegationMessage(current('delegation'), payload, { now: now(), check: checkDelegation });
-      return signDerived('delegation', message, mine);
+      return signDerived('delegation', message, mine, intent.delegation.expiresAt);
     },
     noteDelegation() {
       current();
       used.add('delegation');
     },
-    async signAgreement(draft) {
+    // Testnet: the seller-signed Vet references and the draft that carries them, before that draft is signed.
+    async checkVetRefs(vetRefs, draft) {
       const checked = current('agreement');
       const mine = generation;
       if (!bundleHash) throw new IntentMismatch('parties', 'the identity presentation was not checked first');
-      const derived = await agreementMessage(checked, draft, { bundleHash, presentedAt, now: now() });
+      vetted = null;
+      const bytes = canonicalJson(draft);
+      const derived = await agreementMessage(checked, draft, { bundleHash, presentedAt, now: now(), vetRefs, challengeGeneratedAt: challengeTime });
+      alive(mine);
+      vetted = { ...derived, draft: bytes };
+    },
+    async signAgreement(draft) {
+      const checked = current('agreement');
+      const mine = generation;
+      const derived = await agreementFor(checked, draft);
       const signature = await signDerived('agreement', derived.message, mine);
       agreementHash = derived.agreementHash;
       return signature;
     },
     async noteAgreement(draft) {
-      const checked = current();
+      const checked = current('agreement');
       const mine = generation;
-      if (!bundleHash) throw new IntentMismatch('parties', 'the identity presentation was not checked first');
-      const derived = await agreementMessage(checked, draft, { bundleHash, presentedAt, now: now() });
+      const derived = await agreementFor(checked, draft);
       alive(mine);
+      current('agreement');
       agreementHash = derived.agreementHash;
       used.add('agreement');
     },
@@ -410,6 +511,14 @@ export function createIntentGate({ approve, checkDelegation = null, now = () => 
       const derived = brokerChallengeMessage(current('brokerSession'), message, { origin, agreementHash, now: now() });
       return signDerived('brokerSession', derived.message, mine);
     },
+    // Testnet: the claim of the one Agreement CREATE request, for the Agreement this gate checked.
+    async signCreateClaim(served, { origin, start } = {}) {
+      const checked = current('createClaim');
+      const mine = generation;
+      if (!agreementHash) throw new IntentMismatch('agreement', 'the Agreement was not checked first');
+      const { message, deliveryExpires } = createClaimMessage(checked, served, { origin, start, agreementHash, now: now() });
+      return signDerived('createClaim', message, mine, Math.min(Date.parse(served.expiresAt), deliveryExpires));
+    },
     // Arms the one covered write for the Agreement this gate checked.
     expectAgreementCreate() {
       current('agreementCreate');
@@ -417,6 +526,9 @@ export function createIntentGate({ approve, checkDelegation = null, now = () => 
       create = { agreementHash };
       refusal = null;
     },
-    finish: end,
+    // With `start`, ends the gate only for the Start that owns it; without, ends whatever is current.
+    finish(start) {
+      if (start === undefined || (start !== null && start === holder)) end();
+    },
   });
 }

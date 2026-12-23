@@ -40,7 +40,8 @@ const legacy = {
   // Each payment is compared with the purchase the buyer approved before the wallet is asked.
   // The Agreement page offers "No, end this purchase", and an unproven payment is told as unknown in place of its code.
   // An immediate native refusal says plainly that nothing was sent only when this tab's wallet record proves it.
-  'portal.js': 'b27d896a70ca1968d6d9e1493eebbbb462d1676075f39a30a4191a4475e1855c',
+  // Step-by-step signing refuses an unknown wallet profile and SDK purchase terms, the wallet waits for the boot profile read, and it is told what the page knows.
+  'portal.js': '24ab38c8bacc0fd4538c484a3df5f362b5ef98b843b6eb14db7e59b3251a04fc',
   'portal.css': '89a42fa639c0cdd45a5fdd51ec33a4a9fcb218f2017e8528615c263687d3cb49',
 };
 

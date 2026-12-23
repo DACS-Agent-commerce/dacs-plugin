@@ -101,11 +101,25 @@ test('yes and No at the same moment in two tabs never both win, and the page of 
   await t.test('No against the fetch, in two processes over one database file', async () => {
     const child = fork(new URL('./helpers/decline-race-child.mjs', import.meta.url), [w.h.config.databasePath]);
     const ask = async message => { const answer = once(child, 'message'); child.send(message); return (await answer)[0]; };
-    async function race(purchase, lead) {
+    // `order` is the side that goes first, whose saved result starts the other one, or the milliseconds No starts ahead of the fetch.
+    async function race(purchase, order) {
       assert.deepEqual(await ask({ bind: { operationId: purchase.operationId, accountId: buyer.accountId, wallet: buyer.wallet } }), { bound: true });
-      const claimAt = performance.timeOrigin + performance.now() + 15, answer = ask({ claimAt });
-      while (performance.timeOrigin + performance.now() < claimAt - lead) { /* both sides start on the same moment */ }
-      const { ended, walletRelease } = await endOf(w, buyer, purchase), fetched = await answer, won = fetched.state === 'claimed';
+      let ending, answer;
+      if (order === 'No') {
+        ending = endOf(w, buyer, purchase);
+        assert.equal(w.stored(buyer, purchase).status, 'cancelled', 'No is saved before the fetch starts');
+        answer = ask({ claimAt: 0 });
+      } else if (order === 'fetch') {
+        answer = ask({ claimAt: 0 });
+        await answer;
+        ending = endOf(w, buyer, purchase);
+      } else {
+        const claimAt = performance.timeOrigin + performance.now() + 15;
+        answer = ask({ claimAt });
+        while (performance.timeOrigin + performance.now() < claimAt - order) { /* both sides start on the same moment */ }
+        ending = endOf(w, buyer, purchase);
+      }
+      const { ended, walletRelease } = await ending, fetched = await answer, won = fetched.state === 'claimed';
       assert.deepEqual([fetched.bytes, ended.state, w.stored(buyer, purchase).status, w.delivered(purchase).state],
         won ? [true, 'already-started', 'agreement_pending', 'claimed'] : [false, 'ended', 'cancelled', 'issued']);
       return { won, walletRelease };
@@ -116,7 +130,7 @@ test('yes and No at the same moment in two tabs never both win, and the page of 
         const purchase = await openPurchase(w, buyer);
         await storeRequest(w, buyer, purchase);
         // The first round lets No go first and the last one the fetch; the others start within 2 ms of each other.
-        wins.push((await race(purchase, round === 0 ? 10 : round === rounds - 1 ? -10 : (round % 9 - 4) / 2)).won);
+        wins.push((await race(purchase, round === 0 ? 'No' : round === rounds - 1 ? 'fetch' : (round % 9 - 4) / 2)).won);
       }
       assert.deepEqual([wins[0], wins.at(-1)], [false, true]);
       const planned = await strandedAgreement(w, buyer, { read: null }), { won, walletRelease } = await race(planned, 0);
