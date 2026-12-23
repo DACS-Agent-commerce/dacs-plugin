@@ -11,13 +11,16 @@
 //   { version: 2, revision: n, active: entryId | null,
 //     entries:   { [entryId]: { payment: <state>, agreementAnchor: <state> } },
 //     purchases: { [uuid]: { status } or an offline engine record },
-//     reservations?: [...], moves?: [...], settlementIntents?: [...], approvals?: {...}, useIntents?: {...} }
+//     reservations?: [...], moves?: [...], settlementIntents?: [...], approvals?: {...}, useIntents?: {...},
+//     approvalArchive?: <SHA-256> }
 //   <state> is one of approved, issued, done, failed. A wallet entry also holds termsHash, state,
 //   reservation, payee, amountOs and feeCeilingOs together. Saving a status leaves the entry alone.
 //   An entryId is the SDK's purchase ID or a UUID. Under an SDK purchase ID, `reservation` is that same
 //   ID. Under a UUID it is a UUID, which may differ from the entry's own. `purchases` takes only UUIDs.
 //   The UUID form exists for the purchase store in this file and is removed together with it.
 // Approval maps have their own strict record validator. The journal schema checks all other keys.
+// Finished approvals move to `<realpath(keystore)>.purchase-approvals.json` (0600), which `approvalArchive` seals.
+// Nothing is deleted: the archive is written first, and the journal drops only what it reads back there.
 // An `issued` agreement anchor or payment may have left the
 // process, so that entry must be the one `active` holder until its outcome is reconciled, and no update
 // may change or remove it.
@@ -28,11 +31,16 @@ import {AsyncLocalStorage} from 'node:async_hooks';
 import {randomBytes} from 'node:crypto';
 import {dirname} from 'node:path';
 import {isDeepStrictEqual} from 'node:util';
-import {checkApprovalTransition, isPurchaseOperationId, validateApprovalSection} from './approval-records.mjs';
+import {
+  checkApprovalMove, checkApprovalTransition, closedStages, isPurchaseOperationId, largestRest, MAX_APPROVAL_SECTION_BYTES, movedApprovals,
+  otherClosings, readApprovalArchive, validateApprovalSection,
+} from './approval-records.mjs';
 
 /** Maximum serialized journal size, in bytes, on both read and write. */
 export const PURCHASE_JOURNAL_MAX_BYTES = 1_048_576;
 const JOURNAL_VERSION = 2;
+/** Finished approvals leave the journal only while it is larger than this. */
+const ARCHIVE_ABOVE_BYTES = 524_288;
 /** Only these writes can hold a purchase active. */
 const TRANSMITTING_KEYS = ['agreementAnchor', 'payment'];
 const WRITE_STATES = ['approved', 'issued', 'done', 'failed'];
@@ -71,6 +79,7 @@ export const JOURNAL_RECORD_SCHEMA = deepFreeze({fields: {
   purchases: {each: PURCHASE_RECORD},
   approvals: {optional: true, approvalSection: true},
   useIntents: {optional: true, approvalSection: true},
+  approvalArchive: {kind: 'hash', optional: true},
   reservations: {optional: true, list: {fields: {
     ...stageFields, purchaseId: text, intentId: text, state: {kind: 'intentState'},
     parts: {fields: {priceOs: amount, networkFeeOs: amount, storageFeeOs: amount}},
@@ -196,10 +205,20 @@ function checkSettlementCodes({settlementIntents = []}) {
 
 const approvalSection = ({approvals = {}, useIntents = {}}) => ({approvals, useIntents});
 
-function checkApprovals(document, previous) {
+/** Checks a change of the approval records. Only a new seal may drop any, and a purchase that has moved gets no new approval. */
+function checkApprovalChange(previous, section, approvalArchive, openArchive) {
+  if (approvalArchive !== previous.approvalArchive) return checkApprovalMove(previous, {...section, approvalArchive}, openArchive(previous));
+  checkApprovalTransition(previous, section);
+  const added = Object.keys(section.approvals).filter(id => !Object.hasOwn(previous.approvals, id));
+  if (!added.length) return;
+  const {sealed} = openArchive(previous);
+  if (added.some(id => Object.hasOwn(sealed, id))) throw journalError('approval_binding_closed');
+}
+
+function checkApprovals(document, previous, openArchive) {
   const section = approvalSection(document);
   validateApprovalSection(section);
-  if (previous) checkApprovalTransition(previous, section);
+  if (previous) checkApprovalChange(previous, section, document.approvalArchive, openArchive);
   for (const [id, records] of Object.entries(section.approvals)) {
     for (const [key, record] of Object.entries(records)) {
       if (!record.closed) continue;
@@ -248,6 +267,79 @@ function checkCandidate(document, revision, held) {
   checkSettlementCodes(document);
   requireHeldEntry(held, document);
   checkActive(document);
+}
+
+const jsonBytes = value => Buffer.byteLength(JSON.stringify(value));
+/** The purchase whose payment may be out, or null. Its result, its stop and one renewal must always find room. */
+const paying = ({active, entries}) => isPurchaseOperationId(active) && entries[active]?.payment === 'issued' ? active : null;
+/** Whether the largest rest of `id`, and of a purchase whose payment may be out, fits both bounds. `spare` bytes of it may be missing. */
+function hasRoom(document, id, spare = 0) {
+  let section = jsonBytes(approvalSection(document)) - spare, file = jsonBytes(document) - spare;
+  for (const each of new Set([id, paying(document) ?? id])) {
+    const rest = largestRest(document, each);
+    section += rest.section;
+    file += rest.section + rest.other;
+  }
+  return section <= MAX_APPROVAL_SECTION_BYTES && file <= PURCHASE_JOURNAL_MAX_BYTES;
+}
+/** What the journal knows of a payment. An issued one counts as unknown until its settlement is saved. */
+function paymentState({entries, useIntents = {}, settlementIntents = []}, id) {
+  const slot = useIntents[id]?.['2:payment'], payment = entries[id]?.payment;
+  const result = settlementIntents.findLast(row => row.purchaseId === id && row.stage === 'payment' && row.state === 'done');
+  if (result) {
+    if (result.retained.priceOs !== '0') return 'sent';
+    return Object.values(result.retained).every(part => part === '0') ? 'not sent' : 'failed';
+  }
+  if (payment === 'done') return 'sent';
+  if (payment === 'failed' || (payment !== 'issued' && (!slot || slot.writeState === 'approved'))) return 'not sent';
+  return 'unknown';
+}
+const PAYMENT_TEXT = {sent: 'was sent', failed: 'was sent and failed. The network fee was charged',
+  'not sent': 'was not sent', unknown: 'may have been sent, and its result is not known yet'};
+const retry = 'Finish or close other purchases, then start again.';
+const restart = 'Close this purchase and start a new one.';
+const resume = "Resume this purchase to finish it: that moves finished purchases to the archive and reads this payment's result back. It never signs or sends again.";
+const paymentOf = state => state === 'failed' ? 'sent' : state;
+function fullText(id, state, step = state === 'not sent' ? restart : resume) {
+  return `The purchase history is full. The payment of purchase ${id} ${PAYMENT_TEXT[state]}. ${step}`;
+}
+/** The payment status is 'sent', 'not sent' or 'unknown'. The message is null while there is room. */
+export function purchaseRoom(document, id) {
+  const room = hasRoom(document, id), state = paymentState(document, id);
+  return Object.freeze({room, payment: paymentOf(state), message: room ? null : fullText(id, state)});
+}
+/** Check the whole purchase before Start, or the rest just before issuing the payment. */
+export function requireRoom(document, id) {
+  if (!hasRoom(document, id)) throw historyFull(id, 'not sent', paying(document) === id ? restart : retry);
+}
+const historyFull = (purchaseId, state, step) => journalError('purchase_history_full', undefined,
+  {purchaseId, payment: paymentOf(state), message: fullText(purchaseId, state, step)});
+/** Compare other purchases at their closed sizes, even in an older journal already short of room. */
+function bytesWithout(document, id) {
+  const {entries, approvals = {}, useIntents = {}, reservations = [], moves = [], settlementIntents = [], purchases} = document;
+  const keys = ['anchor', 'payment'].map(stage => JSON.stringify([id, stage]));
+  const drop = map => Object.fromEntries(Object.entries(map).filter(([key]) => key !== id));
+  const closing = otherClosings(document, id);
+  const section = jsonBytes({approvals: drop(approvals), useIntents: drop(useIntents)}) + closing.section;
+  const file = section + closing.other + jsonBytes([purchases, drop(entries), ...[reservations, moves, settlementIntents].map(rows => rows.filter(row => !keys.includes(row.key)))]);
+  return {section, file};
+}
+/** Other purchases and further renewals must leave enough room for the payment's result. */
+function keepRoom(next, {id, others, round}) {
+  const renewed = (next.approvals?.[id]?.R?.round ?? 0) > round;
+  const after = bytesWithout(next, id);
+  const grew = after.section > others.section || after.file > others.file;
+  if ((grew && !hasRoom(next, id)) || (renewed && !hasRoom(next, id, largestRest(next, id).renewal))) throw historyFull(id, paymentState(next, id));
+}
+
+/** Project the reservation lane's live fields without treating an unreadable operator log as an empty one. */
+export function laneView(document) {
+  const {revision, entries, reservations = [], moves = [], settlementIntents = []} = document;
+  const view = {revision, entries, reservations, moves, settlementIntents};
+  if (Object.hasOwn(document, 'resolutionAudit')) {
+    try { view.resolutionAudit = document.resolutionAudit ?? null; } catch { view.resolutionAudit = null; }
+  }
+  return view;
 }
 
 function tooLarge(action = '') {
@@ -368,10 +460,19 @@ async function withWalletLock(fs, lockPath, fn) {
  * - isLive(owner) checks that capability. isInOwnerCallback(owner) also checks the async context.
  * - liveView() returns frozen entries and reservation state or throws purchase_lane_owner_required.
  * - approvalView(owner) returns frozen approval maps or refuses a missing or unusable owner.
- * - updateApprovals(owner, transition) returns {revision, unchanged} or rejects on owner or record errors.
- *   Returning the input section unchanged skips the write.
+ * - updateApprovals(owner, transition, newPurchase, purchaseId) returns {revision, unchanged} or rejects on owner or record errors.
+ *   Returning the input section unchanged skips the write. With `newPurchase` it first refuses purchase_history_full
+ *   unless the largest whole purchase fits. With purchaseId a save over either bound reports that purchase’s payment status.
+ * - archiveApprovals(owner, isOver, purchaseId) moves every closed purchase for which the synchronous isOver(purchaseId, claimedStages)
+ *   returns true, once the journal is above half its bound, or with `purchaseId` once that purchase lacks room for its
+ *   largest rest. An open purchase never moves. Resolves how many moved. Refuses approval_archive_write_failed.
+ * - archivedApproval(owner, purchaseId) returns the frozen {approvals, useIntents} of a moved purchase, or null.
+ *   Both, and any new purchase in the approval maps, refuse approval_archive_missing, approval_archive_invalid or
+ *   approval_archive_conflict while the archive is not the sealed one. Purchases still in the journal go on.
  * - updateUnderOwner(owner, mutator) queues a revision-checked update under the held lock.
  *   An uncertain commit disables owner reads and writes until the next acquisition.
+ * While the payment of one purchase may be out, a save for another purchase that would take the room its result still
+ * needs refuses purchase_history_full, and so does a further renewal of it.
  * Documents are returned deep-frozen. After purchase_journal_commit_uncertain the handle refuses
  * updates until a read has fsynced the journal and its directory and read the actual revision.
  * Refusals: journal_locked, journal_update_not_locked, purchase_journal_unreadable,
@@ -386,7 +487,7 @@ export function createPurchaseJournal({keystorePath, fsImpl = nodeFs}) {
     if (paths) return paths;
     let base;
     try { base = fs.realpathSync(keystorePath); } catch (cause) { throw journalError(INVALID, cause); }
-    paths = {journal: `${base}.purchases.json`, marker: `${base}.purchase-initialized`, lock: `${base}.purchase-lock`, directory: dirname(base)};
+    paths = {journal: `${base}.purchases.json`, approvals: `${base}.purchase-approvals.json`, marker: `${base}.purchase-initialized`, lock: `${base}.purchase-lock`, directory: dirname(base)};
     return paths;
   }
   function readDocument(p) {
@@ -405,6 +506,15 @@ export function createPurchaseJournal({keystorePath, fsImpl = nodeFs}) {
     // An uncertain handle gets here only after settle(), so that state ends with a validated read and not before.
     uncertain = false;
     return document;
+  }
+  /** Reads the archive that belongs to these approval records. Without a file and a seal nothing has moved yet. */
+  function openArchive(p, document) {
+    let text;
+    try { text = fs.readFileSync(p.approvals, 'utf8'); } catch (cause) {
+      if (cause.code !== 'ENOENT') throw journalError('approval_archive_invalid', cause);
+      if (document.approvalArchive !== undefined) throw journalError('approval_archive_missing', cause);
+    }
+    return readApprovalArchive(text, document);
   }
   function settle(p) {
     try { syncPath(fs, p.journal); syncPath(fs, p.directory); } catch (cause) { throw journalError(UNCERTAIN, cause); }
@@ -473,11 +583,15 @@ export function createPurchaseJournal({keystorePath, fsImpl = nodeFs}) {
   }
   /** What an update does to its private copy: mutate it, refuse a bad result, raise the revision once, write durably. */
   async function change(p, next, mutator, owner, checks) {
-    const {revision} = next, held = heldEntry(next);
-    const previous = structuredClone(approvalSection(next));
+    const {revision} = next, held = heldEntry(next), id = paying(next);
+    const out = id && {id, others: bytesWithout(next, id), round: next.approvals?.[id]?.R?.round ?? 0};
+    const previous = structuredClone({...approvalSection(next), approvalArchive: next.approvalArchive});
     if (await mutator(next) !== undefined) throw journalError('purchase_journal_write_refused');
     try { checkCandidate(next, revision, held); } catch (error) { throw error.code === INVALID ? journalError('purchase_journal_write_refused', error) : error; }
-    checkApprovals(next, previous);
+    // With a payment out, a save over a bound says what became of that payment and what to do.
+    if (out && (jsonBytes({...next, revision: revision + 1}) > PURCHASE_JOURNAL_MAX_BYTES || jsonBytes(approvalSection(next)) > MAX_APPROVAL_SECTION_BYTES)) throw historyFull(id, paymentState(next, id));
+    checkApprovals(next, previous, document => openArchive(p, document));
+    if (out) keepRoom(next, out);
     next.revision = revision + 1;
     if (owner) requireOwner(owner, checks);
     try { commit(p, next); } catch (error) {
@@ -506,8 +620,8 @@ export function createPurchaseJournal({keystorePath, fsImpl = nodeFs}) {
   const liveView = () => requireOwner(active?.owner).lane;
   const approvalView = owner => requireOwner(owner).section;
   function viewOf(document) {
-    const {revision, entries, reservations = [], moves = [], settlementIntents = []} = document;
-    return deepFreeze({lane: {revision, entries, reservations, moves, settlementIntents}, section: approvalSection(document)});
+    return deepFreeze({lane: laneView(document), section: approvalSection(document),
+      approvalArchive: document.approvalArchive});
   }
   function commitUnderOwner(owner, mutator, expected, checks) {
     const view = requireOwner(owner, checks).lane;
@@ -531,24 +645,59 @@ export function createPurchaseJournal({keystorePath, fsImpl = nodeFs}) {
     requireOwner(owner);
     return queueOwnerUpdate(owner, mutator);
   }
-  async function updateApprovals(owner, transition) {
+  async function updateApprovals(owner, transition, newPurchase, purchaseId) {
     requireOwner(owner);
     if (typeof transition !== 'function') throw journalError('approval_transition_invalid');
     const unchanged = Symbol();
     try {
       const {revision} = await updateUnderOwner(owner, document => {
+        if (newPurchase !== undefined) requireRoom(document, newPurchase);
         const section = approvalSection(document);
-        const result = transition(section);
+        let result;
+        try { result = transition(section); } catch (error) {
+          if (purchaseId && error.sectionFull) throw historyFull(purchaseId, paymentState(document, purchaseId));
+          throw error;
+        }
         if (result === section) throw unchanged;
         if (!plain(result) || Object.keys(result).some(key => key !== 'approvals' && key !== 'useIntents'))
           throw journalError('approval_transition_invalid');
         Object.assign(document, approvalSection(result));
+        if (purchaseId && jsonBytes({...document, revision: document.revision + 1}) > PURCHASE_JOURNAL_MAX_BYTES)
+          throw historyFull(purchaseId, paymentState(document, purchaseId));
       });
       return {revision, unchanged: false};
     } catch (error) {
       if (error !== unchanged) throw error;
       return {revision: liveView().revision, unchanged: true};
     }
+  }
+  async function archiveApprovals(owner, isOver, purchaseId) {
+    const unchanged = Symbol();
+    let count;
+    try {
+      await updateUnderOwner(owner, document => {
+        if (purchaseId === undefined ? jsonBytes(document) <= ARCHIVE_ABOVE_BYTES : hasRoom(document, purchaseId)) throw unchanged;
+        const archive = openArchive(paths, document);
+        const ids = Object.keys(document.approvals ?? {}).filter(id => {
+          const stages = id === purchaseId || document.active === id || holds(document.entries[id] ?? {}) ? null : closedStages(document, id);
+          return stages && isOver(id, stages) === true;
+        });
+        if (!ids.length) throw unchanged;
+        const {text, members} = movedApprovals(document, archive, ids);
+        // Written even when the file already has this text: after a stop its rename may not have been synced.
+        try { writeDurably(fs, paths.approvals, text); } catch (cause) { throw journalError('approval_archive_write_failed', cause); }
+        Object.assign(document, members);
+        count = ids.length;
+      });
+      return count;
+    } catch (error) {
+      if (error !== unchanged) throw error;
+      return 0;
+    }
+  }
+  function archivedApproval(owner, purchaseId) {
+    const {section, approvalArchive} = requireOwner(owner), {sealed} = openArchive(paths, {...section, approvalArchive});
+    return Object.hasOwn(sealed, purchaseId) ? deepFreeze(sealed[purchaseId]) : null;
   }
   async function withLock(fn, {owner} = {}) {
     if (owner !== undefined) { requireOwner(owner); return fn(owner); }
@@ -563,7 +712,8 @@ export function createPurchaseJournal({keystorePath, fsImpl = nodeFs}) {
       try { return await fn(active.owner); } finally { active = undefined; }
     });
   }
-  return Object.freeze({open, read, update, withLock, updateUnderOwner, isLive, isInOwnerCallback, liveView, approvalView, updateApprovals});
+  return Object.freeze({open, read, update, withLock, updateUnderOwner, isLive, isInOwnerCallback, liveView, approvalView, updateApprovals,
+    archiveApprovals, archivedApproval});
 }
 
 /**
