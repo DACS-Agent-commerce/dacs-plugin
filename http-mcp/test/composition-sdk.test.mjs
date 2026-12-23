@@ -105,7 +105,7 @@ test('as shipped, a saved and approved purchase gets neither its payment nor its
     for (const step of ['challenge', 'approve', 'handoff', 'native-payment/lane']) {
       await refused(`${purchase}/${step}`, { token, address, challengeId: 'challenge', signature: 'signature', key: 'lane' }, [409, 'sdk_purchases_off']);
     }
-    for (const [step, body] of Object.entries({ challenge: { start: 's', token }, claim: { challengeId: 'c', signature: 's', token }, pass: { hash: 'h', history: [], start: 's', token } })) {
+    for (const [step, body] of Object.entries({ challenge: { start: 's', token }, claim: { challengeId: 'c', feeCeilingOs: '1', signature: 's', token }, pass: { hash: 'h', history: [], start: 's', token } })) {
       await refused(`${purchase}/agreement-create/${step}`, body, [404, 'not_found']);
     }
     await refused(`${purchase}/agreement-create/pass`, { hash: 'h', history: [], token }, [404, 'not_found']);
@@ -122,7 +122,7 @@ test('control: with purchases switched on, the server reads the same Agreement C
   const { id, token } = seedHandoffPurchase(h, { accountId: accountOf(h, user), wallet: address, key: 'approved', status: 'approved', state: { payment: STORED_PAYMENT } });
   // This purchase has no started Agreement and no saved delivery. Without a delivery `pass` answers not_found, as it does with purchases off, so a
   // `pass` without its `start` shows that the server reads it here.
-  for (const [step, body, expected] of [['challenge', { start: 's', token }, [409, 'start_not_live']], ['claim', { challengeId: 'c', signature: 's', token }, [409, 'delivery_missing']],
+  for (const [step, body, expected] of [['challenge', { start: 's', token }, [409, 'start_not_live']], ['claim', { challengeId: 'c', feeCeilingOs: '1', signature: 's', token }, [409, 'delivery_missing']],
     ['pass', { hash: 'h', history: [], start: 's', token }, [404, 'not_found']], ['pass', { hash: 'h', history: [], token }, [400, 'invalid_request']]]) {
     const answer = await postJson(h, `/portal/api/purchase/${id}/agreement-create/${step}`, body, headers);
     assert.deepEqual([answer.status, answer.body.error], expected, step);
