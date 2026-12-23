@@ -67,7 +67,7 @@ jobs:
       # Each archive must match its sha512 in the committed lock before any install reads it.
       # Nothing skips or tolerates this step.
       - run: node ../scripts/ci/sdk-input.mjs --prepare buyer --candidate-dir "$RUNNER_TEMP/stdio-sdk-candidate"
-      - run: for archive in kynesyslabs-dacs-0.1.0-alpha.1.tgz kynesyslabs-dacs-client-0.1.0-alpha.1.tgz kynesyslabs-dacs-node-0.1.0-alpha.1.tgz kynesyslabs-demosdk-4.0.34.tgz; do npm cache add "$RUNNER_TEMP/stdio-sdk-candidate/$archive" --cache "$RUNNER_TEMP/stdio-buyer-npm-cache"; done
+      - run: node ../scripts/ci/seed-sdk-cache.mjs buyer "$RUNNER_TEMP/stdio-sdk-candidate" "$RUNNER_TEMP/stdio-buyer-npm-cache"
       - run: npm ci --ignore-scripts --no-audit --no-fund --prefer-offline --cache "$RUNNER_TEMP/stdio-buyer-npm-cache"
       - run: npm ci --ignore-scripts --no-audit --no-fund --prefer-offline --cache "$RUNNER_TEMP/stdio-buyer-npm-cache"
         working-directory: stdio-mcp/buyer

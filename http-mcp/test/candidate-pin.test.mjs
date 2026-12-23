@@ -36,8 +36,9 @@ test('package.json pins the SDK packages to exact candidate versions with no fil
   assert.equal(pkg.bundledDependencies, undefined);
   assert.equal(existsSync(join(PACKAGE_ROOT, 'vendor')), false);
   assert.equal(execFileSync('git', ['ls-files', '*.tgz'], { cwd: REPO_ROOT, encoding: 'utf8' }), '', 'no archive is committed');
-  assert.equal(pkg.dependencies['@kynesyslabs/demosdk'], '4.0.34');
-  assert.equal(pkg.overrides['@kynesyslabs/demosdk'], '4.0.34');
+  assert.equal(pkg.dependencies['@kynesyslabs/demosdk'], '4.0.35');
+  assert.equal(pkg.overrides['@kynesyslabs/demosdk'], '4.0.35');
+  assert.equal(pkg.overrides.avsc, '5.4.7', 'avsc comes from the registry, not from a git address');
   assert.equal(pkg.dependencies.viem, '2.57.18');
 
   await t.test('the versions equal the candidate manifest', { skip }, () => {
@@ -66,25 +67,23 @@ test('package-lock.json integrity for each SDK package equals the candidate mani
   }
 });
 
-/** The problems of the SDK source pin: the lockfile's dacsSdkSourceCommit and the commit the CI workflow fetches. */
-function sourcePinProblems(lockfile, workflow) {
+/** The problems of the SDK source pin: the lockfile's dacsSdkSourceCommit and the commit in the archive script's PIN, which CI fetches. */
+function sourcePinProblems(lockfile, archiveScript) {
   const commit = lockfile.dacsSdkSourceCommit;
   if (commit === undefined) return ['package-lock.json has no dacsSdkSourceCommit (npm may drop the custom key; restore it)'];
   if (typeof commit !== 'string' || !/^[0-9a-f]{40}$/.test(commit)) return ['dacsSdkSourceCommit is not a full 40-character commit'];
-  const fetched = [...workflow.matchAll(/dacs-sdk\.git ([0-9a-f]+)\s*$/gm)].map((match) => match[1]);
+  const fetched = [...archiveScript.matchAll(/^ {2}commit: '([0-9a-f]+)',$/gm)].map((match) => match[1]);
   return fetched.length === 1 && fetched[0] === commit ? [] : [`CI fetches ${fetched.join(', ') || 'no SDK commit'}, not ${commit}`];
 }
 
 test('the plugin lock and CI use the reviewed SDK source and matching archive versions', async (t) => {
-  const workflow = readFileSync(join(REPO_ROOT, '.github', 'workflows', 'http-mcp-tests.yml'), 'utf8');
-  assert.deepEqual(sourcePinProblems(lock, workflow), []);
-  assert.equal(lock.dacsSdkSourceCommit, '59dcff3a20fa2846f8ec4ee961910b01509106df');
+  const archiveScript = readFileSync(join(REPO_ROOT, 'scripts', 'ci', 'sdk-archives.mjs'), 'utf8');
+  assert.deepEqual(sourcePinProblems(lock, archiveScript), []);
   // Keep the reviewed archive bytes pinned even when no candidate directory is supplied.
-  // CI checks out and installs with umask 022, then packs with umask 077.
   const archives = {
-    dacs: 'sha512-VBFJw5YuPrxDycdZAyoKwlCdKHYe0PN/X81CpLjnhMHZNbrO7MoFXTvrbIoFo3nwU5SJ4CcQSl6/CwSdCFEfsQ==',
-    'dacs-client': 'sha512-Bn1yafYuM5yymaxBWTRfgosIDlbOBAkbQGezmi03d2fPV3XLz53IzrPaPc775kSxrl+RaL/khYRQxAN1bu4z3Q==',
-    'dacs-node': 'sha512-2qijm4dPlVP04Lq6b6mzkrifseQqEwvqKnW/n0R36HqQe/+7xqpAzbehiBE4YAfprBwcwIrcHw6o8Cez/5Trpg==',
+    dacs: 'sha512-8YXPO9PUpFpZhZ5y1PkbnTX+IgWnT9th7ppLV+SaLaPCyHPDX+xfTPwQkcn8ZLuUf5ZhJv7JizisqTBnfSyWYQ==',
+    'dacs-client': 'sha512-j6yhcvxJf0P697xcHHTcjmULfXq0Mmu17eiZYCx89/bDvcdDpWMQZhHFBMtwi5P1sdrcibHJehT+g4rmtZA0pg==',
+    'dacs-node': 'sha512-bXhd3lmkol0yuoipBLCYtW4Dmd3rMaToLJ1B9eoji8BTCZSqULT34nrp4/sj+SeQdAlznqUaDOfT9HgevIqDpA==',
   };
   for (const [name, expected] of Object.entries(archives)) {
     const { version, integrity } = lock.packages[`node_modules/@kynesyslabs/${name}`];
@@ -92,11 +91,11 @@ test('the plugin lock and CI use the reviewed SDK source and matching archive ve
     assert.equal(integrity, expected, name);
   }
   const { dacsSdkSourceCommit, ...withoutKey } = lock;
-  assert.match(sourcePinProblems(withoutKey, workflow)[0], /has no dacsSdkSourceCommit/);
+  assert.match(sourcePinProblems(withoutKey, archiveScript)[0], /has no dacsSdkSourceCommit/);
   const other = `${dacsSdkSourceCommit.slice(0, 39)}${dacsSdkSourceCommit.endsWith('0') ? '1' : '0'}`;
-  assert.equal(sourcePinProblems({ ...lock, dacsSdkSourceCommit: other }, workflow).length, 1, 'a changed source commit refuses');
-  assert.equal(sourcePinProblems({ ...lock, dacsSdkSourceCommit: dacsSdkSourceCommit.slice(0, 12) }, workflow).length, 1, 'a short commit refuses');
-  assert.equal(sourcePinProblems(lock, workflow.replaceAll(dacsSdkSourceCommit, other)).length, 1, 'a changed CI commit refuses');
+  assert.equal(sourcePinProblems({ ...lock, dacsSdkSourceCommit: other }, archiveScript).length, 1, 'a changed source commit refuses');
+  assert.equal(sourcePinProblems({ ...lock, dacsSdkSourceCommit: dacsSdkSourceCommit.slice(0, 12) }, archiveScript).length, 1, 'a short commit refuses');
+  assert.equal(sourcePinProblems(lock, archiveScript.replaceAll(dacsSdkSourceCommit, other)).length, 1, 'a changed CI commit refuses');
 
   await t.test('the candidate archives were packed from that commit and match the lock', { skip }, () => {
     const manifest = JSON.parse(readFileSync(join(candidateDir, 'MANIFEST.json'), 'utf8'));
@@ -104,7 +103,8 @@ test('the plugin lock and CI use the reviewed SDK source and matching archive ve
     const candidate = readCandidate(candidateDir, REPO_ROOT);
     assert.ok(lockedClosure(lock, candidate).size > candidate.sdk.size);
     const altered = structuredClone(lock);
-    altered.packages['node_modules/@kynesyslabs/dacs-client'].version = '0.1.0-alpha.2';
+    const locked = altered.packages['node_modules/@kynesyslabs/dacs-client'];
+    locked.version = `${locked.version}.1`;
     assert.throws(() => lockedClosure(altered, candidate), /differs from the candidate manifest/, 'a changed version refuses');
   });
 });

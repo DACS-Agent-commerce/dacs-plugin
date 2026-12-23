@@ -21,7 +21,7 @@ import { createLogger } from '../src/util/log.mjs';
 // members, every one a purchase action.
 const PASSIVE = ['status', 'portalOperation', 'portalEvidence', 'verifyDeal', 'planRunning', 'nativePaymentLaneRead'];
 const ACTIVE = ['prepare', 'issueApprovalChallenge', 'approve', 'prepareHandoff', 'nativePaymentLane', 'reportWalletResult', 'cancel',
-  'agreementIdentity', 'agreementPlan', 'agreementSubmit', 'completionRequest', 'completionCountersign', 'protocolRecheck'];
+  'agreementIdentity', 'agreementPlan', 'agreementSubmit', 'completionRequest', 'completionCountersign', 'protocolRecheck', 'retireUnsentAgreementPlan'];
 // Members of the client's protocol object, which the off composition does not hand on at all.
 const ABSENT = ['holdChainReadback', 'assertBuyerAccess', 'readIssued', 'readIssuedPayment', 'observeReportedPayment'];
 const PURCHASE = { operationId: 'pur_AAAAAAAAAAAAAAAA', token: 'handoff-token', accountId: 'acct_1' };

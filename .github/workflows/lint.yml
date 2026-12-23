@@ -34,7 +34,7 @@ jobs:
 
       # An SDK input that cannot be verified stops the job here, before any install.
       - run: node scripts/ci/sdk-input.mjs --prepare stdio --candidate-dir "$RUNNER_TEMP/stdio-sdk-candidate"
-      - run: for archive in kynesyslabs-dacs-0.1.0-alpha.1.tgz kynesyslabs-dacs-client-0.1.0-alpha.1.tgz kynesyslabs-dacs-node-0.1.0-alpha.1.tgz kynesyslabs-demosdk-4.0.34.tgz; do npm cache add "$RUNNER_TEMP/stdio-sdk-candidate/$archive" --cache "$RUNNER_TEMP/stdio-npm-cache"; done
+      - run: node scripts/ci/seed-sdk-cache.mjs stdio "$RUNNER_TEMP/stdio-sdk-candidate" "$RUNNER_TEMP/stdio-npm-cache"
       - run: npm ci --prefix stdio-mcp --ignore-scripts --no-audit --no-fund --prefer-offline --cache "$RUNNER_TEMP/stdio-npm-cache"
       - run: npm ci --prefix tools/lint --ignore-scripts
 

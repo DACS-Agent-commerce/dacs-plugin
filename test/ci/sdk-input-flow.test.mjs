@@ -80,7 +80,14 @@ test('the stdio job\'s own preparation commands, run with a forbidden SDK spec i
     }));
     const { runs, npmCalls } = runSteps(checkout, text, steps, { RUNNER_TEMP: runner });
     assert.deepEqual(runs.map(({ status }) => status), [0, 1], runs[0].stderr);
-    assert.deepEqual(npmCalls.trim().split('\n').map((call) => call.replace(/ --cache .*$/, '')), archives.sort().map((archive) => `cache add ${path.join(candidates, archive)}`));
+    const cache = path.join(runner, 'stdio-npm-cache');
+    const adds = archives.map((archive) => `cache add ${path.join(candidates, archive)} --cache ${cache}`);
+    assert.deepEqual(npmCalls.trim().split('\n'), [adds[0]], 'the first failed cache add stops the seed before the install');
+    const seeded = runSteps(checkout, text, steps, { RUNNER_TEMP: runner }, { allowCacheAdd: true });
+    assert.deepEqual(seeded.runs.map(({ status }) => status), [0, 0, 1]);
+    const calls = seeded.npmCalls.trim().split('\n');
+    assert.equal(calls.pop(), `ci --ignore-scripts --no-audit --no-fund --prefer-offline --cache ${cache}`);
+    assert.deepEqual(calls, adds);
     const bare = runSteps(checkout, text, steps, { RUNNER_TEMP: makeTempDir('runner-temp') });
     assert.deepEqual([bare.runs.map(({ status }) => status), bare.npmCalls], [[2], '']);
   });

@@ -16,6 +16,7 @@ import { createRelayAccess } from '../../src/wallet/relay-access.mjs';
 import { createStartIntents } from '../../src/portal/start-intent.mjs';
 import { createEphemeralWallet } from '../fixtures/wallet.mjs';
 import { seedPurchase, testClock, recordingLogger, PUBLIC_ORIGIN, HOUR } from './relay-world.mjs';
+import { limitKeepingWallet } from './limit-keeping-wallet.mjs';
 
 export const hashOf = (value) => createHash('sha256').update(value).digest('hex');
 export const SIGNED_HASH = 'd3'.repeat(32);
@@ -103,13 +104,18 @@ export async function signedClaim(post, world, record = world.start(), { id, tok
   return { token, challengeId: challenge.body.challengeId, signature: world.wallet.signHex(challenge.body.message) };
 }
 
+/** The factory `walletFactory`, whose wallets keep the fee limit the client names. Each write costs the world's network fee. */
+export function limitKeepingFactory(walletFactory, signer = createEphemeralWallet()) {
+  return options => limitKeepingWallet(walletFactory(options), { signer, feesOs: () => WORLD_NETWORK_FEE_OS });
+}
+
 /** Constructs the installed protocol without reading fees. The seeded wallet and its fixed-text service belong together.
  * A caller supplying another purchase's wallet provides no Listing context for it. */
 export function installedProtocol(world, held, walletFactory = undefined, journal = held.journal) {
   const { feeCeilingOs = PAID_WRITE_FEE_CEILING_OS, chain = feeReader(WORLD_NETWORK_FEE_OS) } = world;
   const listing = {};
   if (walletFactory === undefined) {
-    walletFactory = world.delivery.walletFactoryFor('purchase');
+    walletFactory = limitKeepingFactory(world.delivery.walletFactoryFor('purchase'), world.wallet);
     listing.listingVerifier = createListingVerifier({ admission: held.admission, chain });
     listing.service = { kind: 'fixed-text' };
   }

@@ -14,11 +14,21 @@ const binding = await bindTp1Profile({
 });
 const operationId = 'purchase', token = 'example', accountId = 'buyer';
 const expiresAt = new Date(Date.now() + 60_000).toISOString();
+// Retained signed CREATE charge: 3 DEM storage, 1 gas, 1 network and 1 RPC.
+const content = {from: 'buyer', transaction_fee: {network_fee: 1, rpc_fee: 1, additional_fee: 0},
+  gcr_edits: [3, 1].map(amount => ({type: 'balance', operation: 'remove', account: 'buyer', amount}))};
+const hash = createHash('sha256').update(JSON.stringify(content)).digest('hex');
+const agreement = {signedProjection: {hash, content}, anchorReceipt: {transactionRef: {value: hash}}};
 const operation = {
+  state: {protocol: {agreement}},
   id: operationId, accountId, kind: 'purchase', status: 'approved', expiresAt,
   terms: {buyer: {wallet: 'buyer'}, seller: {claim: 'seller', payee: 'seller'},
-    listing: {listingId: 'listing', version: '1'}, price: {amountOs: '19000000000'}},
+    listing: {listingId: 'listing', version: '1'}, price: {amountOs: '19000000000'},
+    protocol: {profile: 'dacs-chatgpt-plugin/sr2-wallet-agreement/v1', sellerAgreementProjection: 'public-signed-create',
+      nativePayment: 'native-dem-once-after-public-agreement-and-fixture-commitment'}},
 };
+// An Agreement payment is prepared inside its wallet's lane. No other payment runs here, so the lane only runs the work.
+const protocol = {withNativePaymentLane: (_operation, work) => work()};
 const db = new DatabaseSync(':memory:');
 try {
   db.exec(PURCHASE_STATE_SCHEMA);
@@ -32,7 +42,7 @@ try {
   const service = createPurchaseService({
     admission: {binding, currentLocal: () => local}, db, coordinates: createCoordinateStore({db}),
     ops: {getByHandoff: (id, value) => id === operationId && value === token ? operation : null},
-    config: {}, accounts: {}, challenges: {}, store: createSqlitePurchaseStore(),
+    config: {}, accounts: {}, challenges: {}, protocol, store: createSqlitePurchaseStore(),
     purposes: {APPROVE_PURCHASE: 'purchase-approval'}, feeCeilingOs: '18000000000',
     chain: {network: 'testnet', getTransactionFees: async () => BigInt(process.argv[2]),
       getAddressBalance: async () => 100_000_000_000n},

@@ -25,6 +25,8 @@ function candidate(name) {
 }
 const lock = JSON.parse(read(join(root, 'package-lock.json')));
 const version = lock.packages['node_modules/@kynesyslabs/dacs-client'].version;
+// Every check below applies in full to the client version this package pins.
+const isPinned = version === JSON.parse(read(new URL('../package.json', import.meta.url))).dependencies['@kynesyslabs/dacs-client'];
 const report = { version };
 const functions = object => Object.keys(object).filter(name => typeof object[name] === 'function').sort();
 const client = await candidate('@kynesyslabs/dacs-client');
@@ -152,7 +154,7 @@ await check('constant', () => {
   const matches = [...text.matchAll(/^export const PURCHASE_ADMISSION = '([^']*)';$/gm)];
   assert.equal(matches.length, 1);
   const value = matches[0][1];
-  const expected = version === '0.1.0-alpha.1' ? 'testnet-tp1' : 'held';
+  const expected = isPinned ? 'testnet-tp1' : 'held';
   return { line: matches[0][0], value, ...(value === expected ? {} : { error: 'wrong admission' }) };
 });
 const setting = SWITCHES.find(item => item.env === 'DACS_SDK_PURCHASES');
@@ -160,7 +162,7 @@ report.switch = { default: setting.default, deploy: setting.deployValue };
 report.ceiling = client.PAID_WRITE_FEE_CEILING_OS ?? 'absent';
 db.close();
 console.log(JSON.stringify(report));
-if (version === '0.1.0-alpha.1' && (Object.values(report).some(item => item === 'absent' || item?.error)
+if (isPinned && (Object.values(report).some(item => item === 'absent' || item?.error)
     || report.imports.absent.length || report.admission.cause !== 'tp1_binding_required'
     || report.createPurchaseService.actionsAdmitted !== true || report.createProtocolPurchases.actionsAdmitted !== true
     || !report.createPurchaseService.passiveOnly.includes('nativePaymentLaneRead')
