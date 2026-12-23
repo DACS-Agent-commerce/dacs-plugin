@@ -10,7 +10,7 @@ const { sha256Hex } = await import('../src/util/ids.mjs');
 const { PURCHASE_SERVICE_ACTIVE, PURCHASE_SERVICE_PASSIVE } = await import('../src/sdk/activation-seams.mjs');
 const { composeSdkPurchasesOn, preflightSwitchOn } = await import('../src/sdk/switch-on.mjs');
 const { linkedUser } = await import('./helpers/flows.mjs');
-const { AGREEMENT_PROFILE, capturedClient, prepareArgs, prepareRefused, recoveryRow, recoveryWorld, routedFetch, signingPurchase, verifiedListing, verifiedPrepare } = await import('./helpers/switch-on-world.mjs');
+const { AGREEMENT_PROFILE, capturedClient, passiveReads, prepareArgs, prepareRefused, purchaseArgs, recoveryRow, recoveryWorld, routedFetch, signingPurchase, verifiedListing, verifiedPrepare } = await import('./helpers/switch-on-world.mjs');
 const { databaseRows } = await import('./helpers/database-rows.mjs');
 
 const effects = PURCHASE_SERVICE_ACTIVE.filter(name => name !== 'prepare');
@@ -40,7 +40,10 @@ test("the gate runs exactly once before each admitted action, never for prepare 
     assert.deepEqual(calls.splice(0), [{ effect, operationId: args.operationId, wallet: world.wallet, accountId: world.accountId }]);
   }
   assert.equal(world.node.reads.length, reads);
-  for (const name of PURCHASE_SERVICE_PASSIVE) assert.throws(() => sdk.purchases[name](args), expectCode('not_configured'));
+  const readers = passiveReads(sdk.purchases, world.h.app.services.ops.createIdempotent(purchaseArgs(world.h, world.user)));
+  assert.deepEqual(Object.keys(readers).sort(), [...PURCHASE_SERVICE_PASSIVE].sort());
+  for (const read of Object.values(readers)) await read();
+  assert.deepEqual(calls, []);
   await assert.rejects(sdk.purchases.prepare(prepareArgs(world.h, world.user)), prepareRefused);
   assert.deepEqual(calls, []);
 });
@@ -270,7 +273,7 @@ test("reading the retained purchase and its history returns bounded summaries an
   assert.deepEqual([deliveryEvents.at(-1).seq, operationEvents.at(-1).seq], [256, 256]);
 });
 
-test("starting from a fresh buyer session (the facade may bind it through the node, a permitted read), with the recovery gate failed (row missing, changed binding or gate not installed), `prepare` stops at the missing passive reader and saves, signs and sends nothing, and a saved purchase's next action refuses with no delivery and no journal effect (zero signer, send and delivery calls; binding reads allowed)", async t => {
+test("starting from a fresh buyer session (the facade may bind it through the node, a permitted read), with the recovery gate failed (row missing, changed binding or gate not installed), `prepare` creates its operation but signs nothing, sends nothing, creates no delivery and writes no journal effect (zero signer, send and delivery calls; binding reads allowed)", async t => {
   const world = await recoveryWorld(t);
   const { services, purchaseClientNamespace } = capturedClient();
   const sdk = await direct(t, world, verifiedListing, purchaseClientNamespace), { h, effects } = world;
@@ -278,15 +281,12 @@ test("starting from a fresh buyer session (the facade may bind it through the no
   const journal = h.app.services.clientJournal, entries = await journal.entries(), before = effects();
   const deliveryCalls = t.mock.method(sdk.delivery, 'walletFactoryFor').mock;
   await assert.rejects(sdk.purchases.prepare(prepareArgs(h, world.user, 'open-session')), prepareRefused);
-  const rows = databaseRows(h.app.db);
-  await assert.rejects(prepare('new'), { code: 'not_configured', message: 'sdk_part_missing: P19' });
-  assert.equal(databaseRows(h.app.db), rows);
+  const { operation } = await prepare('new');
   assert.equal(deliveryCalls.callCount(), 0);
-  const operation = h.app.services.ops.get(world.accountId, world.seed().operationId);
   assert.equal(operation.status, 'awaiting_approval');
   assert.equal(recoveryRow(h, operation.id), undefined);
   // Saved as an Agreement purchase, so the missing gate is what refuses its next action.
-  assert.equal(operation.terms.protocol.profile, AGREEMENT_PROFILE);
+  h.app.db.prepare("UPDATE operations SET terms = json_set(terms, '$.protocol', json(?)) WHERE id = ?").run(JSON.stringify({ profile: AGREEMENT_PROFILE }), operation.id);
   await assert.rejects(sdk.purchases.prepareHandoff({ operationId: operation.id, accountId: world.accountId }), expectCode('recovery_gate_missing'));
   assert.equal(h.app.db.prepare('SELECT count(*) AS n FROM agreement_create_deliveries').get().n, 0);
   assert.deepEqual(await journal.entries(), entries);

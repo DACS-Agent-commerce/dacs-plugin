@@ -36,8 +36,10 @@ const observations = registerHooks({
     if (url.endsWith('/src/sdk/switch-on.mjs')) {
       const source = String(loaded.source)
         .replace('const { feeCeilingOs, createPurchaseWalletBridge } = preflight;', `$& ${observe}.stop = stopped;`)
-        .replace('return { open, lookup };',
-        `return { open, lookup(...args) { const result = lookup(...args); ${observe}.sessions.push(result?.service); return result; } };`);
+        .replace('return { open, lookup, settled };',
+        `return { open, lookup(...args) { const result = lookup(...args); ${observe}.sessions.push(result?.service); return result; }, settled };`);
+      // Without this, a changed source line would only show as a session that was never seen.
+      assert.ok(source.includes(`${observe}.sessions.push(`), 'the session lookup is observed');
       return { ...loaded, source };
     }
     return loaded;

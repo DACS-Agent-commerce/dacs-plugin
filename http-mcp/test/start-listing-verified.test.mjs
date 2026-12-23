@@ -11,12 +11,13 @@ import './helpers/lift-purchase-hold.mjs';
 // These cases look behind the purchase hold; purchase-hold.test.mjs covers the hold itself.
 const { createPortalRouter } = await import('../src/portal/routes.mjs');
 const { createAgreementCreateRouter } = await import('../src/portal/agreement-create-routes.mjs');
-const { FIXTURE_PROFILE } = await import('../public/portal-intent/intent.mjs');
+const { DEVNET_SOURCE, FIXTURE_PROFILE } = await import('../public/portal-intent/intent.mjs');
+const { PURCHASE_SERVICE_PASSIVE } = await import('../src/sdk/activation-seams.mjs');
 const { createEphemeralWallet } = await import('./fixtures/wallet.mjs');
 const { fixtureListing, fixtureLocator, summaryFor } = await import('./fixtures/listings.mjs');
 const { linkedUser, tool } = await import('./helpers/flows.mjs');
 const { databaseRows } = await import('./helpers/database-rows.mjs');
-const { AGREEMENT_PROFILE, NODE_ORIGIN, accountOf, capturedClient, clientAction, openClientService, postJson, switchOnHarness, tp1Node } = await import('./helpers/switch-on-world.mjs');
+const { NODE_ORIGIN, accountOf, capturedClient, clientAction, openClientService, outsideRecovery, postJson, purchaseArgs, switchOnHarness, tp1Node, verifiedListing } = await import('./helpers/switch-on-world.mjs');
 
 const BUYER_NONCE = 7;
 const AGREEMENT_MODE = 'dacs-sr2-wallet-agreement';
@@ -118,7 +119,7 @@ test('with the switch on, the Start response for a verified Listing carries exac
 });
 
 test('the real service refuses an indeterminate DEM rail, and the Start route returns exactly the display-verified Listing of a purchase the test supplies', async (t) => {
-  // The host has no passive reader. The Start route gets this test's own
+  // The rail is indeterminate, so nothing can be prepared. The Start route gets this test's own
   // operation and purchase methods, so it shows how the route copies a
   // Listing, not that the service can prepare or start this purchase.
   let operation;
@@ -162,10 +163,24 @@ test('the real service refuses an indeterminate DEM rail, and the Start route re
   assert.equal(canonicalize((await response.json()).start.listing), canonicalize(listing));
 });
 
-test('an otherwise transactable result cannot create or replay an unusable approval while P19 is absent', async t => {
+/** The captured client whose process reader is built by `reader(service)`; buyer sessions keep the installed service. */
+function clientWithReader(reader) {
+  const { services, purchaseClientNamespace } = capturedClient();
+  const { createPurchaseService } = purchaseClientNamespace;
+  return { services, purchaseClientNamespace: { ...purchaseClientNamespace,
+    createPurchaseService: options => (options.passiveOnly ? reader(createPurchaseService(options)) : createPurchaseService(options)) } };
+}
+
+const without = name => service => { const rest = { ...service }; delete rest[name]; return rest; };
+const READER_MISSING = {
+  'cannot be built': () => { throw new TypeError('no passive reader'); },
+  ...Object.fromEntries(PURCHASE_SERVICE_PASSIVE.map(name => [`has no ${name}`, without(name)])),
+};
+
+for (const [label, reader] of Object.entries(READER_MISSING)) test(`an otherwise transactable result cannot create or replay an unusable approval while P19 is absent: the reader ${label}`, async t => {
   const seller = createEphemeralWallet();
   const listingVerifierFactory = () => ({ verify: async args => ({ ...args, seller: seller.claim, transactable: true }) });
-  const { services, purchaseClientNamespace } = capturedClient();
+  const { services, purchaseClientNamespace } = clientWithReader(reader);
   const { h } = await switchOnHarness(t, { appOptions: { listingVerifierFactory, purchaseClientNamespace } });
   const user = await linkedUser(h);
   const service = await openClientService(h, user, services);
@@ -182,8 +197,25 @@ test('an otherwise transactable result cannot create or replay an unusable appro
   assert.equal(h.app.services.switchOn.listings.isRegistered(seller.claim), true);
 });
 
-test('prepare replays a retained purchase and its own link before verification, while MCP and Start still require P19', async t => {
-  const { h, node } = await switchOnHarness(t, { node: readingNode(), env: { DACS_INTENT_APPROVAL: 'on' } });
+test('with the passive reader there, a verified new purchase passes the reader check once the hold is lifted: it is saved awaiting approval and its link opens', async t => {
+  const { services, purchaseClientNamespace } = capturedClient();
+  const { h } = await switchOnHarness(t, { appOptions: { listingVerifierFactory: verifiedListing, purchaseClientNamespace } });
+  const user = await linkedUser(h);
+  const service = await openClientService(h, user, services);
+  const { operation, approvalUrl } = await service.prepare({ accountId: accountOf(h, user), listingId: 'verified', version: 1,
+    seller: createEphemeralWallet().claim, idempotencyKey: 'reader-there' });
+  assert.equal(operation.status, 'awaiting_approval');
+  const token = new URLSearchParams(new URL(approvalUrl).hash.slice(1)).get('t');
+  const { purchases } = h.app.services;
+  const opened = purchases.portalOperation(operation.id, token);
+  assert.equal(opened.id, operation.id);
+  assert.equal(typeof purchases.portalEvidence(opened), 'object');
+  assert.equal(h.app.db.prepare('SELECT count(*) AS n FROM purchase_session_recovery').get().n, 0, 'preparing reserves nothing');
+});
+
+for (const present of [true, false]) test(`prepare replays a retained purchase and its own link before verification, while MCP ${present ? 'shows it through the passive reader' : 'still requires P19 without the passive reader'}`, async t => {
+  const { purchaseClientNamespace } = clientWithReader(present ? service => service : without('portalEvidence'));
+  const { h, node } = await switchOnHarness(t, { node: readingNode(), env: { DACS_INTENT_APPROVAL: 'on' }, appOptions: { purchaseClientNamespace } });
   const user = await linkedUser(h), accountId = accountOf(h, user), wallet = user.wallet.address;
   const seller = createEphemeralWallet();
   const listing = fixtureListing(seller, { listingId: 'retained' });
@@ -194,9 +226,10 @@ test('prepare replays a retained purchase and its own link before verification, 
   const idempotencyKey = 'retained-start', jobId = '2'.repeat(26);
   const { ops, purchases, switchOn } = h.app.services;
   const expiresAt = new Date(Date.now() + 60_000).toISOString();
+  const { terms } = purchaseArgs(h, user, { jobId });
   const { operation, handoffToken } = ops.createIdempotent({ accountId, kind: 'purchase', idempotencyKey,
     request: { ...request, wallet }, status: 'agreement_pending', expiresAt, termsHash: 'retained',
-    terms: { buyer: { accountId, wallet }, seller: { claim: seller.claim }, protocol: { profile: AGREEMENT_PROFILE, jobId } },
+    terms: { ...terms, seller: { ...terms.seller, claim: seller.claim }, protocol: { ...terms.protocol, transportBinding: { source: DEVNET_SOURCE } } },
     state: { protocol: { stage: 'identity', listing: verified.listing } } });
   h.app.db.prepare('UPDATE operations SET handoff_expires_at = ?, job_id = ? WHERE id = ?').run(expiresAt, jobId, operation.id);
   const rows = databaseRows(h.app.db);
@@ -213,13 +246,19 @@ test('prepare replays a retained purchase and its own link before verification, 
   assert.equal(ops.getByHandoff(operation.id, token).accountId, accountId);
   await assert.rejects(purchases.prepare({ accountId, ...args, version: 2 }), { code: 'idempotency_conflict' });
   const reply = await tool(h, user, 'prepare_purchase', args);
-  assert.equal(reply.error, 'not_configured');
-  assert.equal(reply.approvalUrl, undefined);
-  const answer = await postJson(h, '/portal/api/purchase/' + operation.id + '/intent/start', { token, address: wallet });
-  assert.deepEqual([answer.status, answer.body.error, answer.body.message], [503, 'not_configured', 'sdk_part_missing: P19']);
-  assert.equal(answer.body.start, undefined);
+  if (present) assert.deepEqual([reply.error, reply.created, reply.operationId, reply.approvalUrl], [undefined, false, operation.id, replay.approvalUrl]);
+  else {
+    assert.deepEqual([reply.error, reply.approvalUrl], ['not_configured', undefined]);
+    assert.match(reply.message, /"sdk_part_missing: P19"/);
+  }
   assert.equal(switchOn.listings.isRegistered(seller.claim), false);
   assert.equal(databaseRows(h.app.db), rows);
+  // Start asks the session's client service, which has no wallet context here: no Start is issued and only the admission is reserved.
+  const others = outsideRecovery(h);
+  const answer = await postJson(h, '/portal/api/purchase/' + operation.id + '/intent/start', { token, address: wallet });
+  assert.deepEqual([answer.status, answer.body.error], [409, 'dacs_protocol_unavailable']);
+  assert.equal(answer.body.start, undefined);
+  assert.deepEqual(outsideRecovery(h), others);
 });
 
 test("the client's refusal to prepare a DACS purchase it is not configured for is rethrown as one fixed line with the refusal as its cause, and every other failure is rethrown unchanged", () => {

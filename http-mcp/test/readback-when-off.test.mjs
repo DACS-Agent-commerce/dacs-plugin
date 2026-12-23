@@ -19,7 +19,7 @@ import { createLogger } from '../src/util/log.mjs';
 
 // The client purchase service's passive readers (named in its createPurchaseService documentation) and its other
 // members, every one a purchase action.
-const PASSIVE = ['status', 'portalOperation', 'portalEvidence', 'verifyDeal', 'planRunning'];
+const PASSIVE = ['status', 'portalOperation', 'portalEvidence', 'verifyDeal', 'planRunning', 'nativePaymentLaneRead'];
 const ACTIVE = ['prepare', 'issueApprovalChallenge', 'approve', 'prepareHandoff', 'nativePaymentLane', 'reportWalletResult', 'cancel',
   'agreementIdentity', 'agreementPlan', 'agreementSubmit', 'completionRequest', 'completionCountersign', 'protocolRecheck'];
 // Members of the client's protocol object, which the off composition does not hand on at all.

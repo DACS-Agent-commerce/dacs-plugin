@@ -1,7 +1,7 @@
 // SDK purchases on: what each purchase route answers after the startup TP-1 binding. A failed binding is latched, and
 // every purchase action answers its bare tp1_* code; the wallet report answers 503 naming that code. After a successful
-// binding, routes that first read the purchase through the passive reader answer its 503 not_configured, as with
-// purchases off. The node is a scripted double on an .invalid origin.
+// binding, routes that first read the purchase through the passive reader find it, and the hold refuses the purchase
+// actions behind them (switch-on-sessions.test.mjs has the same routes without the hold). The node is a scripted double on an .invalid origin.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
@@ -66,14 +66,15 @@ test('with the switch on and the startup binding refused, the recheck and Start 
   assert.equal(databaseRows(h.app.db), rows);
 });
 
-test('after a successful startup binding, the recheck and Start routes answer the passive reader\'s 503 not_configured and the CREATE challenge, claim and pass answer 409 purchase_path_held, before any Start, buyer session, relay capability or write', async (t) => {
+test('after a successful startup binding, the recheck and the CREATE challenge, claim and pass answer 409 purchase_path_held and the Start routes stop at their own check, before any Start, buyer session, relay capability or write', async (t) => {
   const { h, node } = await switchOnHarness(t, { env: { DACS_INTENT_APPROVAL: 'on' } });
   const { user, purchase } = await buyerWithPurchase(h);
   const reads = node.reads.length;
   const rows = databaseRows(h.app.db);
-  for (const route of PASSIVE_FIRST_ROUTES) {
+  const expected = ['purchase_path_held', 'intent_unsupported', 'intent_refused', 'intent_refused'];
+  for (const [index, route] of PASSIVE_FIRST_ROUTES.entries()) {
     const answer = await postJson(h, `/portal/api/purchase/${purchase.id}/${route}`, { token: purchase.token, address: user.wallet.address, intent: 'intent', signature: 'signature' });
-    assert.deepEqual(passiveRefusal(answer), PASSIVE_REFUSAL, route);
+    assert.equal(answer.body.error, expected[index], route);
   }
   const createBodies = { challenge: { start: 's', token: purchase.token }, claim: { challengeId: 'c', signature: 's', token: purchase.token },
     pass: { hash: 'h', history: [], start: 's', token: purchase.token } };

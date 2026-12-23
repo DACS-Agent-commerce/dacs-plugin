@@ -8,7 +8,7 @@ const { createLaneView } = await import('../src/portal/agreement-create-lane.mjs
 const { PURCHASE_SERVICE_ACTIVE, PURCHASE_SERVICE_PASSIVE } = await import('../src/sdk/activation-seams.mjs');
 const { linkedUser } = await import('./helpers/flows.mjs');
 const { databaseRows } = await import('./helpers/database-rows.mjs');
-const { accountOf, recoveryWorld, recoveryRow, signingPurchase, outsideRecovery, verifiedListing, verifiedPrepare } = await import('./helpers/switch-on-world.mjs');
+const { accountOf, passiveReads, purchaseArgs, recoveryWorld, recoveryRow, signingPurchase, outsideRecovery, verifiedListing, verifiedPrepare } = await import('./helpers/switch-on-world.mjs');
 
 const readbacks = h => h.logs.map(line => JSON.parse(line)).filter(e => e.event === 'purchase_recovery_readback');
 const held = (cause = 'recovery_readback_only') => ({ code: 'recovery_held', details: { cause } });
@@ -108,16 +108,20 @@ test("a restart where the retained delivery id differs from the row refuses reco
 test("a different bound Start refuses readback before the recovery row changes", t => wrongId(t, 'start_record_id'));
 
 test("a purchase with no recovery row at startup is read-back-only: every action is refused with recovery_row_missing and nothing is written", async t => {
-  const world = await recoveryWorld(t), { h, seed } = world;
-  const args = seed(), before = databaseRows(h.app.db), check = await unchanged(world);
+  const world = await recoveryWorld(t), { h, seed, effects } = world;
+  const args = seed(), saved = h.app.services.ops.createIdempotent(purchaseArgs(h, world.user));
+  const before = databaseRows(h.app.db), check = await unchanged(world);
   await h.restart();
   const { purchases } = h.app.services;
   for (const action of PURCHASE_SERVICE_ACTIVE.filter(name => name !== 'prepare')) {
     await assert.rejects(purchases[action](args), held('recovery_row_missing'));
   }
-  for (const read of PURCHASE_SERVICE_PASSIVE) assert.throws(() => purchases[read](args.operationId, args.token), { code: 'not_configured' });
-  assert.equal(databaseRows(h.app.db), before);
   await check();
+  const readers = passiveReads(purchases, saved), sent = effects();
+  assert.deepEqual(Object.keys(readers).sort(), [...PURCHASE_SERVICE_PASSIVE].sort());
+  for (const read of Object.values(readers)) await read();
+  assert.deepEqual(effects(), sent);
+  assert.equal(databaseRows(h.app.db), before);
 });
 
 async function restartReservation(t, interrupted) {
@@ -256,8 +260,7 @@ test("after a restart an unresolved payment stays held and prevents a new purcha
     const { h, seed, wallet, entries, effects, node } = world;
     const prepare = await verifiedPrepare(world);
     await world.openService();
-    // Without an unresolved payment a new purchase gets as far as the missing passive reader.
-    await assert.rejects(prepare('before'), { code: 'not_configured', message: 'sdk_part_missing: P19' });
+    assert.equal((await prepare('before')).operation.status, 'awaiting_approval');
     const args = seed('payment', new Date(Date.now() + 14_400_000).toISOString()), { operationId } = args, txHash = 'ab'.repeat(32);
     await admit(h, args);
     const { coordinates, ops } = h.app.services;
