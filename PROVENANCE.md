@@ -197,7 +197,7 @@ Files: 975 (verbatim 391, edited 243, changed here 104, added 237).
 | `stdio-mcp/buyer/test/buyer/authority-sources.test.mjs` | `d646d00dbd4bf2dd7331308706d7fb60c4209828` | added: tests of the authority sources over the real purchase store and the installed client readers |
 | `stdio-mcp/buyer/test/buyer/discovery.test.mjs` | `4724c6d1e31c8502ddda96275c2768aac588b465` | added: the refusals of a Directory search, from the real client through the registered tool |
 | `stdio-mcp/buyer/test/buyer/offline-doubles.test.mjs` | `516fd0c73d82a8f28c5a0de6ce7b182057e5b105` | added: the seller and wallet cases moved from `page-unit.test.mjs` |
-| `stdio-mcp/buyer/test/buyer/purchase-gates.test.mjs` | `30c575f6170e586456c6ab663f0f1cc8e195cf6c` | added: tests of the purchase checks over real journal files, the real store and the client's purchase service |
+| `stdio-mcp/buyer/test/buyer/purchase-gates.test.mjs` | `a5f47c11f11c40bc97336855ac304f658d0207bc` | added: tests of the purchase checks over real journal files, the real store and the client's purchase service; then changed here: the list of callers names the page's own link preparation |
 | `stdio-mcp/buyer/test/buyer/server.test.mjs` | `c6305293dd83185dfaf7c073f6fe38b8aa615b89` | added: the registered Listing tool with the real projection, and the refusals of a server without one |
 | `stdio-mcp/buyer/test/helpers/approval-child.mjs` | `6adde1dce9f8a61d9c363ac95164a32fdf1b234c` | added: local node and Directory replies, a signed test Listing and recorded wallet actions for the approval cases |
 | `stdio-mcp/buyer/test/helpers/enrollment-proof-fixture.mjs` | `fc2bdbcf01d59ccb165d3822386bebd1ba63dd7f` | added: signs a node's enrollment answers with a test key, in a test process only |
