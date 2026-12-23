@@ -52,7 +52,7 @@ Two small pieces are adapted from other sources.
   - docs and configuration: `http-mcp/README.md` (its "Provenance" section), `http-mcp/docs/CHATGPT-DEVELOPER-MODE.md`, `DEPLOYMENT-CHECKLIST.md`, `OFFLINE-TESTER.md`, `OVERNIGHT-CORE.md`, `OVERNIGHT-UI.md` and `TESTER-DASHBOARD.md` (all under `http-mcp/docs/`), and `http-mcp/.env.example` (the directory origin setting).
 - The `validateListingArtifact` wiring is adapted from an earlier demo, which was our own code.
 
-Files: 913 (verbatim 395, edited 247, changed here 100, added 171).
+Files: 914 (verbatim 395, edited 247, changed here 100, added 172).
 
 | Path | Blob | Disposition |
 | --- | --- | --- |
@@ -751,13 +751,14 @@ Files: 913 (verbatim 395, edited 247, changed here 100, added 171).
 | `package-lock.json` | `8d3847fcdb05e1b80c4fd43e7e5b8b0bff76166c` | added: lockfile of the root package; then changed here: the root package metadata declares Node 22 or later |
 | `package.json` | `3e921c439224ac21428af8afd4a8a3c270a58375` | added: root package with the gate scripts and the test command; then changed here: the `test:all` script; then changed here: declares Node 22 or later for the root test command |
 | `public-gate.config.json` | `56a55bca517cf3ffb7eeddfdb83687a503bf7675` | added: gate limits, text extensions and binary dispositions; then changed here: `.py` and `.exp` in `textExtensions`; then changed here: the generated-file list and the reviewed dispositions follow the bundle and lockfiles of SDK 4.0.35; then changed here: the reviewed dispositions follow the buyer lockfile with the server dependencies; then changed here: the reviewed dispositions follow the http-mcp lockfile with TypeScript; then changed here: the lockfile dispositions follow the locks of the new SDK pin; then changed here: the lockfile dispositions follow the SDK archives; then changed here: the lockfile dispositions follow the locks of SDK 0.1.0-alpha.2; then changed here: the reviewed dispositions follow the stdio and buyer lockfiles with axios 1.21.1 |
+| `scripts/ci/verify-buyer-archives.mjs` | `08fb16b7fa18f54ff2b236a372c51b0099cbacef` | added: compares the approval record of the SDK archives with every lock before an install |
 | `scripts/lib/choice.mjs` | `956d09e077317733b45898e1836f44dff3a48e0b` | added: public-content gate source; then changed here: rejection of a flag used as a value |
 | `scripts/public-gate/check-report.mjs` | `9d0b5797e4b26eb31ed5c6a9f32776050bea237a` | added: public-content gate source; then changed here: scanner executable digest in the report |
 | `scripts/public-gate/classify.mjs` | `32f20313f8cfa2274fce6b4263ef9f13a4ac8493` | added: public-content gate source; then changed here: the doc comment states that the text rule follows `textExtensions` |
 | `scripts/public-gate/gate.mjs` | `5dc0a3d2a9aee96c5facc6edc59f4d9c44e5e72b` | added: public-content gate source; then changed here: validation of checker results and evidence |
 | `scripts/public-gate/history.mjs` | `d6aef61b1eb348ad3c0bb3bfebc1b5c66270d7a5` | added: public-content gate source; then changed here: history message line numbers |
 | `scripts/public-gate/objects.mjs` | `11307f54b9b8b783332e2ce0fbf9a2e9bafcae65` | added: public-content gate source; then changed here: reporting unreadable commit objects |
-| `scripts/public-gate/redact.mjs` | `70e2e3810146bc87c94bdbc608a9707068f61705` | added: public-content gate source; then changed here: import check reports |
+| `scripts/public-gate/redact.mjs` | `72d8eae5307ff8347c8dd583fe7aef0867dc9bd2` | added: public-content gate source; then changed here: import check reports; then changed here: the output route of the SDK archive check |
 | `scripts/public-gate/rules-private.mjs` | `0becce923e30d40d4f73e296b5fee5ea52805f82` | added: public-content gate source; then changed here: import check reports |
 | `stdio-mcp/.claude-plugin/marketplace.json` | `d84732871f473d7f9e0bc6a1144bae8b0646af0f` | verbatim |
 | `stdio-mcp/.claude-plugin/plugin.json` | `2484d1ba9ba45887611ab6607fb08d6ac88a3466` | edited: RPC and opt-in descriptions name no host and do not direct testnet writes to the mainnet opt-in; then changed here: the DACS Directory URL option |
@@ -951,7 +952,7 @@ Files: 913 (verbatim 395, edited 247, changed here 100, added 171).
 | `test/public-gate/private-list.test.mjs` | `22210dc8b02878638e9b815c2b67c45171223832` | added: tests of the public-content gate and of the carried-file inventory; then changed here: shared deadline for private list queries |
 | `test/public-gate/private-matcher.test.mjs` | `29a85b25c38b7d568190dd59ec51c90107c6abf1` | added: tests of the public-content gate and of the carried-file inventory; then changed here: scan deadline around the case folding table |
 | `test/public-gate/private.test.mjs` | `26034bbb08bef947691def408362712b07034438` | added: tests of the public-content gate and of the carried-file inventory; then changed here: evaluation rule and parser checks |
-| `test/public-gate/redact.test.mjs` | `d0af295774172d4d6db0c62f3997ff5e2600b090` | added: tests of the public-content gate and of the carried-file inventory; then changed here: private match handling on refusal |
+| `test/public-gate/redact.test.mjs` | `7704aefe024628354a102ee213b6bdfc53d450cd` | added: tests of the public-content gate and of the carried-file inventory; then changed here: private match handling on refusal; then changed here: the output route of the SDK archive check |
 | `test/public-gate/report.test.mjs` | `57c62e4cf100d60a399dcb6b66e6fe97fc35948a` | added: tests of the public-content gate and of the carried-file inventory; then changed here: combined report entry limit |
 | `test/public-gate/text.test.mjs` | `7aa1008bade64dd28c10805fb1d257a464b18500` | added: tests of the public-content gate and of the carried-file inventory; then changed here: the stdio lockfile disposition rows follow its new blob and lines; then changed here: the lockfile dispositions follow the new lockfiles; then changed here: the lockfile dispositions follow the http-mcp lockfile with TypeScript; then changed here: the lockfile dispositions follow the locks of the new SDK pin; then changed here: the lockfile dispositions follow the SDK archives; then changed here: the lockfile dispositions follow the locks of SDK 0.1.0-alpha.2; then changed here: the lockfile dispositions follow the stdio and buyer lockfiles with axios 1.21.1 |
 | `http-mcp/public/portal/embedded-wallet/runtime-chunks/chunk-2C5NSABF.mjs` | `cf04bdec0ada14aeee4e4de7116b46645213b729` | added: generated by `http-mcp/wallet-build/build.mjs` from SDK 4.0.35 |
