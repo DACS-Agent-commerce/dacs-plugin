@@ -32,7 +32,7 @@ function discoveryTools({directory, chain, walletMode}) {
  * false, the simulated wallet stands in for the keystore actions.
  */
 async function connect(t, listing, {summary = row(listing), records = {[LOCATOR]: record(listing)}, headers = {}, simulated = true} = {}) {
-  const {env, clock, runtimeDeps} = keyless(stateDirectory(t)), reads = [], approvals = [];
+  const {env, clock, runtimeDeps} = keyless(stateDirectory(t)), reads = [];
   const claim = summary.seller.primaryClaim;
   async function fetchImpl(url, init) {
     if (url === origin + '/api/dacs/sellers/' + encodeURIComponent(claim)) {
@@ -50,9 +50,9 @@ async function connect(t, listing, {summary = row(listing), records = {[LOCATOR]
   // The server asks every wallet about its budget. The simulated wallet has none to check.
   const wallet = {...createOfflineWallet(), checkBudget() {}};
   const s = await session(t, {env, ...(simulated && {modify: runtime => ({...runtime, actions: wallet})}),
-    deps: {clock, runtimeDeps: {...runtimeDeps, fetchImpl}, observe: ({step}) => { if (step) approvals.push(step); }}});
+    deps: {clock, runtimeDeps: {...runtimeDeps, fetchImpl}}});
   const coordinates = {listingId: listing.listingId, version: listing.listingVersion, seller: listing.seller.identity.presentedBy};
-  return Object.assign(s, {reads, approvals, wallet, coordinates});
+  return Object.assign(s, {reads, wallet, coordinates});
 }
 
 test('registerDiscoveryTools registers two read-only tools whose arguments never name an origin, URL or wallet', async () => {
@@ -274,12 +274,20 @@ for(const vector of unknownVectors)test(`Standard connected vector: ${vector.nam
   const listing = listingWithMetadata(vector);
   await assertTerminalRefusal(t,listing,'listing_signature_invalid','listing_signature','listing-signature-invalid');
 });
-test('fixture MCP optional seller and version can both be omitted',async t=>{
-  const s=await session(t);
-  for(const args of [{listingId:'fixture-report'},{listingId:'fixture-report',version:1}]){
-    const result=await s.call('dacs_get_listing',args);assert.notEqual(result.isError,true,JSON.stringify(result));
+test('dacs_get_listing refuses a call without listingId, version or seller, or without both version and seller, with one closed code',async t=>{
+  const real=await connect(t,signedListing()),fixture=await session(t);
+  for(const [s,coordinates] of [[real,real.coordinates],[fixture,{listingId:'fixture-report',version:1,seller:'fixture-seller'}]]){
+    for(const missing of [['listingId'],['version'],['seller'],['version','seller']]){
+      const args={...coordinates};for(const name of missing)delete args[name];
+      const result=await s.call('dacs_get_listing',args);
+      assert.equal(result.isError,true,missing.join());assert.deepEqual(result.structuredContent,{error:'buyer_operation_refused'},missing.join());
+      assert.deepEqual(result.content,[{type:'text',text:'{"error":"buyer_operation_refused"}'}]);
+    }
+    if(s===real)assert.deepEqual(real.reads,[],'the Listing reader is never asked');
+    assert.notEqual((await s.call('dacs_get_listing',coordinates)).isError,true,'the complete call is answered');
+    assert.equal(s.wallet.calls.length,0);assert.deepEqual(s.approvals,[]);
   }
-  assert.equal(s.engine.diagnostics().walletCalls,0);
+  assert.equal(real.reads.length>0,true);
 });
 
 test('complete rail references are canonical duplicates even when object key order differs',async t=>{

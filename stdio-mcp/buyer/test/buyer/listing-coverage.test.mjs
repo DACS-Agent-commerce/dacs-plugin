@@ -48,7 +48,7 @@ const serverTitles = [
   'Standard connected vector: unused-accepted-rail-must-also-resolve',
   'Standard connected vector: mutated-unknown-field-breaks-signature',
   'Standard connected vector: removed-unknown-field-breaks-signature',
-  'fixture MCP optional seller and version can both be omitted',
+  'dacs_get_listing refuses a call without listingId, version or seller, or without both version and seller, with one closed code',
   'complete rail references are canonical duplicates even when object key order differs',
   'dacs_get_listing rejects qualified sellers and accepts safe integer versions',
   'rejects noncanonical Listing signatures: padding',

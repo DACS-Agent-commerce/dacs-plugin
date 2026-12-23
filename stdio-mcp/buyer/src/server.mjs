@@ -129,11 +129,12 @@ async function stopPolicy(stateDir) {
 }
 
 /** Return a registered, unconnected buyer. Refuse invalid modes or failed runtime setup.
- * The observer receives each approval step, purchase or refusal. Tool results never include it. */
+ * `observe` serves the offline demo and its tests. Any wallet but the simulated one refuses to start with it. It is told
+ * the approval step, wallet call count, simulated receipt, and an expired approval or changed quote, never more. */
 export async function createBuyerServerFromEnv(env, { terminal, runtimeDeps, transport, clock = Date.now, observe } = {}) {
   const mode = env.DACS_BUYER_WALLET_MODE;
   const offline = mode === undefined || mode === 'offline';
-  if (!offline && mode !== 'keystore') throw Error('wallet_mode_refused');
+  if (!offline && (mode !== 'keystore' || observe)) throw Error('wallet_mode_refused');
   if (env.DACS_BUYER_NETWORK && env.DACS_BUYER_NETWORK !== 'demos-testnet') throw Error('non_testnet_refused');
   const { createPurchaseRuntime } = await import('./runtime.mjs');
   const runtime = await createPurchaseRuntime(offline ? {
@@ -152,11 +153,11 @@ export async function createBuyerServerFromEnv(env, { terminal, runtimeDeps, tra
 async function bindBuyerSession(engine, { directory, verifier, stateDir, terminal = createApprovalTerminal(), transport, clock, observe }) {
   const report = event => observe?.({ ...event, walletCalls: engine.diagnostics().walletCalls });
   const stopped = await stopPolicy(stateDir);
-  const { approvalCard, createPageApproval } = await import('./page.mjs');
+  const { approvalCard, createPageApproval, EXPIRED } = await import('./page.mjs');
   const page = createPageApproval({ now: clock });
   const disconnect = new AbortController();
   async function approve(step, view) {
-    report({ step });
+    report({ step: step === 1 ? 'Start' : 'Pay' });
     const card = approvalCard(step, view);
     const now = clock();
     if (!Number.isSafeInteger(now) || now < 0) throw Error('approval_expiry_invalid');
@@ -169,8 +170,11 @@ async function bindBuyerSession(engine, { directory, verifier, stateDir, termina
     return decision === true && !disconnect.signal.aborted && !stopped();
   }
   async function buy(coords) {
-    const purchase = await engine.buy(coords, approve).catch(error => { report({ error }); throw error; });
-    report({ purchase });
+    const purchase = await engine.buy(coords, approve).catch(error => {
+      report({ failure: [EXPIRED, 'quote_changed'].find(reason => reason === error?.message) });
+      throw error;
+    });
+    report({ receipt: purchase.receipt });
     return purchaseView(purchase);
   }
   const buyer = Object.freeze({

@@ -6,6 +6,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { CLAIM, LISTING_ID, createDirectoryClient } from '../../src/directory.mjs';
+import { EXPIRED } from '../../src/page.mjs';
 
 const names = ['dacs_search', 'dacs_get_listing', 'dacs_buy', 'dacs_purchase_status'];
 const seller = 'did:demos:agent:' + 'a'.repeat(64);
@@ -228,6 +229,31 @@ test('the buyer refuses a non-testnet network before opening a runtime', async (
   const s = reset();
   await assert.rejects(compose({ DACS_BUYER_NETWORK: 'other' }), /non_testnet_refused/);
   assert.deepEqual(s.events, []);
+});
+test('a real wallet with the demo observer refuses startup before any chain or Directory read', async t => {
+  const s = reset(), { env, clock, admission, runtimeDeps } = keyless(directory(t));
+  const deps = { clock, runtimeDeps: { ...runtimeDeps, fetchImpl: assert.fail } };
+  await assert.rejects(compose(env, { ...deps, observe: assert.fail }), /^Error: wallet_mode_refused$/);
+  assert.deepEqual([s.events, admission], [[], []]);
+});
+test('the demo observer is told steps, call counts, the simulated receipt and two reasons, and nothing else', async t => {
+  const observed = async run => {
+    const seen = [], s = await session(t, { deps: { observe: event => seen.push(structuredClone(event)) } });
+    s.result = s.buy();
+    await run(s);
+    await s.result;
+    return { seen, s };
+  };
+  const start = { step: 'Start', walletCalls: 0 }, pay = { step: 'Pay', walletCalls: 1 };
+  const bought = await observed(async s => { for (const i of [0, 1]) await answer(await s.link(i)); });
+  const { receipt } = bought.s.saved;
+  assert.equal(receipt.kind, 'simulated-receipt');
+  assert.deepEqual(bought.seen, [start, pay, { receipt, walletCalls: 2 }]);
+  const expired = await observed(async s => { const url = await s.link(0); s.clock += 300_000; await answer(url); });
+  assert.deepEqual(expired.seen, [start, { failure: EXPIRED, walletCalls: 0 }]);
+  const declined = await observed(async s => answer(await s.link(0), false));
+  assert.equal(declined.s.reason, 'first_approval_declined');
+  assert.deepEqual(declined.seen, [start, { failure: undefined, walletCalls: 0 }]);
 });
 test('the registered four-tool server is the server connected to stdio', async () => {
   const h = await cli();
