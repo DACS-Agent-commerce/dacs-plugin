@@ -120,7 +120,11 @@ export async function sellerComposition(t, { automaticRecheck = false } = {}) {
   const h = await startHarness({ env: automaticRecheck ? { DACS_PORTAL_AUTO_ADVANCE: 'on' } : {}, appOptions: { routerFactories: { agreementCreate: createAgreementCreateRouter,
     portal: (inputs) => createPortalRouter({ ...inputs, now, purchases: facade }) } } });
   t.after(async () => {
-    try { for (const close of closers.reverse()) await close(); } finally { await h.close(); }
+    const errors = [];
+    for (const close of [...closers.reverse(), () => h.close()]) {
+      try { await close(); } catch (error) { errors.push(error); }
+    }
+    if (errors.length) throw errors[0];
   });
   const { accounts, ops, challenges, coordinates } = h.app.services, { db } = h.app;
 
@@ -321,11 +325,11 @@ export async function sellerComposition(t, { automaticRecheck = false } = {}) {
 
   let orders = 0;
   /** Prepares a real purchase of the seller's Listing for `buyer`, its handoff open well past the approval window. */
-  world.order = async (buyer) => {
-    const { operation } = await facade.prepare({ accountId: buyer.accountId, listingId: pin.listingId, version: pin.version, seller: seller.claim, idempotencyKey: `TEST-order-${++orders}`,
+  world.order = async (buyer, { key = `TEST-order-${++orders}` } = {}) => {
+    const { operation, approvalUrl } = await facade.prepare({ accountId: buyer.accountId, listingId: pin.listingId, version: pin.version, seller: seller.claim, idempotencyKey: key,
       walletAddress: buyer.wallet.address, protocol: 'dacs-sr2-wallet-agreement' });
     db.prepare('UPDATE operations SET handoff_expires_at = ? WHERE id = ?').run(iso(START + HANDOFF_LIFETIME), operation.id);
-    return { id: operation.id, buyer, args: { operationId: operation.id, token: ops.handoffTokenFor(operation.id) } };
+    return { id: operation.id, buyer, approvalUrl, args: { operationId: operation.id, token: ops.handoffTokenFor(operation.id) } };
   };
   world.row = ({ id, buyer }) => ops.get(buyer.accountId, id);
   /** Saves `protocol` members, and any other `columns`, on the order's row, as a later step of the client would have. */
@@ -354,7 +358,10 @@ export async function sellerComposition(t, { automaticRecheck = false } = {}) {
     const agreement = await signFixedPriceAgreement(deriveFixedPriceAgreement({ jobId, verifiedListing: { disposition: 'verified', listing, pin }, buyer: party(wallet.claim), seller: party(seller.claim),
       selectedRail: listing.acceptedRails[0], payoutBindings: [{ railId: 'demos-native:DEM', phaseIndex: 2, payeeAddress: seller.address }], generatedAt: sessionBegin.challengeScope.generatedAt }), signature(wallet), signature(seller));
     const agreementHash = contentHash(agreement), logicalAddress = fixedPriceAgreementLogicalAddress(jobId);
-    const content = { from: wallet.address, to: 'stor-agreement', data: ['storageProgram', { metadata: { logicalAddress, artifactKind: 'Agreement' } }] };
+    const content = { from: wallet.address, to: 'stor-agreement',
+      transaction_fee: { network_fee: '1000000000', rpc_fee: '0', additional_fee: '0', rpc_address: null },
+      gcr_edits: Array.from({ length: 2 }, () => ({ type: 'balance', operation: 'remove', account: wallet.address, amount: '1000000000' })),
+      data: ['storageProgram', { metadata: { logicalAddress, artifactKind: 'Agreement' } }] };
     const create = { hash: sha256Hex(JSON.stringify(content)), content, signature: { type: 'ed25519', data: '00' } };
     const receiptOf = ({ address, hash, writer, txHash, nonce, proofHash }) => ({ receiptVersion: '1', substrate: 'demos', finalityProfile: 'demos-bft-confirmed-native-read', logicalAddress: address, contentHash: hash,
       nativeAddress: `stor-${txHash.slice(0, 40)}`, transactionRef: { kind: 'demos-storage-program', value: txHash }, writer, nonce, state: 'finalized', observationDisposition: 'established', observedAt: START,

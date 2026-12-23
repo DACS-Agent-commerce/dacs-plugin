@@ -249,7 +249,7 @@ const paymentFor = (address) => ({ content: { type: 'native', from: address, to:
 signature: null, hash: '', status: '', blockNumber: null });
 const sendWith = (wallet, ...params) => wallet.session.request({ method: 'sendTransaction', params });
 
-test('payment: rejecting or locking during approval signs and sends nothing', { skip: SDK_BLOCKED }, async () => {
+test('payment: rejecting or locking during approval signs and sends nothing', async () => {
   let mode = 'reject';
   const wallet = await embedded((request, session) => {
     if (mode === 'lock') session.lock();
@@ -266,7 +266,7 @@ test('payment: rejecting or locking during approval signs and sends nothing', { 
   assert.equal((await sendWith(wallet, payment)).error.code, 'locked');
 });
 
-test('payment: a payload for another wallet and malformed payloads are refused before approval', { skip: SDK_BLOCKED }, async () => {
+test('payment: a payload for another wallet and malformed payloads are refused before approval', async () => {
   const wallet = await embedded(), payment = paymentFor(wallet.address), mark = chain.calls.length;
   const changed = (change) => { const copy = structuredClone(payment); change(copy.content); return copy; };
   const otherPayer = await sendWith(wallet, changed((content) => { content.from = `0x${'2'.repeat(64)}`; }));
@@ -286,7 +286,7 @@ test('payment: a payload for another wallet and malformed payloads are refused b
   wallet.session.lock();
 });
 
-test('payment: a node validation refusal is confirm_rejected and nothing is broadcast', { skip: SDK_BLOCKED }, async () => {
+test('payment: a node validation refusal is confirm_rejected and nothing is broadcast', async () => {
   // The installed SDK refuses an invalid node answer itself. The second SDK hands every answer over unchecked, so there only the wallet's own check stops the broadcast.
   class UncheckedDemos extends sdk.Demos {
     confirm(transaction) { return this.call('execute', '', transaction, 'confirmTx'); }
@@ -307,7 +307,7 @@ test('payment: a node validation refusal is confirm_rejected and nothing is broa
   }
 });
 
-test('payment: a refused broadcast and a lost answer are outcome_unknown and are never sent again within one request', { skip: SDK_BLOCKED }, async () => {
+test('payment: a refused broadcast and a lost answer are outcome_unknown and are never sent again within one request', async () => {
   const wallet = await embedded(), payment = paymentFor(wallet.address);
   chain.faults.broadcastRefuse = true;
   let mark = chain.calls.length;
