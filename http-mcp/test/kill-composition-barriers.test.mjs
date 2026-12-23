@@ -169,7 +169,7 @@ test('signed native relay phases refuse writes_stopped while KILL is present onc
     const origin = 'http://127.0.0.1:' + server.address().port;
     try {
       writeFileSync(join(dataDir, 'KILL'), '');
-      const headers = { 'content-type': 'application/json', origin: PUBLIC_ORIGIN, [RELAY_ACCESS_HEADER]: cap.token };
+      const headers = { 'content-type': 'application/json', origin: PUBLIC_ORIGIN, [RELAY_ACCESS_HEADER]: cap.capability };
       for (const [path, body] of [
         [BINDING_PATH, { phase: 'bind', address: BUYER }],
         [BINDING_PATH, { phase: 'signature', address: BUYER }],

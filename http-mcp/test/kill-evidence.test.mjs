@@ -22,7 +22,7 @@ import { createPortalRouter } from '../src/portal/routes.mjs';
 import { createPurchaseReportRecorder } from '../src/portal/purchase-report-evidence.mjs';
 import { createLogger } from '../src/util/log.mjs';
 import { linkedUser } from './helpers/flows.mjs';
-import { accountOf, postJson, seedHandoffPurchase, switchOnHarness } from './helpers/switch-on-world.mjs';
+import { accountOf, postJson, purchaseArgs, switchOnHarness } from './helpers/switch-on-world.mjs';
 import { BUYER, HOUR, PUBLIC_ORIGIN } from './helpers/relay-world.mjs';
 
 const HERE = fileURLToPath(new URL('.', import.meta.url));
@@ -144,7 +144,8 @@ test('/report records passively under KILL on the enabled app without active con
   // Mounted on real createApp(on): portalOperation returns the facade's operation so purchaseView never answers 404.
   const { h } = await switchOnHarness(t);
   const user = await linkedUser(h);
-  const p = seedHandoffPurchase(h, { accountId: accountOf(h, user), wallet: user.wallet.address, status: 'payment_handoff' });
+  const { operation: op1, handoffToken: tok1 } = h.app.services.ops.createIdempotent({ ...purchaseArgs(h, user, { key: 't17-report' }), status: 'payment_handoff' });
+  const p = { id: op1.id, token: tok1 };
   writeFileSync(join(h.dataDir, 'KILL'), '');
 
   const stoppedRes = await postJson(h, `/portal/api/purchase/${p.id}/report`, { token: p.token, txHash: HASH_1 });
@@ -249,7 +250,8 @@ test('/report records passively for a suspended purchase after KILL removal and 
   // Clean restart durability check on a separate suspended purchase with report.
   const { h } = await switchOnHarness(t);
   const user = await linkedUser(h);
-  const pRestart = seedHandoffPurchase(h, { accountId: accountOf(h, user), wallet: user.wallet.address, status: 'payment_uncertain' });
+  const { operation: opR, handoffToken: tokR } = h.app.services.ops.createIdempotent({ ...purchaseArgs(h, user, { key: 't18-restart' }), status: 'payment_uncertain' });
+  const pRestart = { id: opR.id, token: tokR };
   writeFileSync(join(h.dataDir, 'KILL'), '');
   const beforeRestart = await postJson(h, `/portal/api/purchase/${pRestart.id}/report`, { token: pRestart.token, txHash: HASH_1 });
   assert.equal(beforeRestart.status, 200);

@@ -24,8 +24,8 @@ import { createPurchaseReportRecorder } from '../src/portal/purchase-report-evid
 import { createLogger } from '../src/util/log.mjs';
 import { startHarness } from './helpers/harness.mjs';
 import { linkedUser } from './helpers/flows.mjs';
-import { accountOf, postJson, seedHandoffPurchase, switchOnHarness } from './helpers/switch-on-world.mjs';
-import { BINDING_PATH, BUYER, HOUR, PUBLIC_ORIGIN, RPC_PATH, START, nodeRead, openHeldTransport, readback, release, seedPurchase, startRelay, testClock } from './helpers/relay-world.mjs';
+import { accountOf, postJson, purchaseArgs, seedHandoffPurchase, switchOnHarness } from './helpers/switch-on-world.mjs';
+import { BINDING_PATH, BUYER, HOUR, PUBLIC_ORIGIN, RPC_PATH, START, leasedRelease, nodeRead, openHeldTransport, readback, seedPurchase, startRelay, testClock } from './helpers/relay-world.mjs';
 
 const HERE = fileURLToPath(new URL('.', import.meta.url));
 const PORTAL_JS_PATH = fileURLToPath(new URL('../public/portal/portal.js', import.meta.url));
@@ -190,7 +190,8 @@ test('every guarded ordinary portal route refuses writes_stopped before body par
 test('passive reads stay available under KILL while a guarded write refuses, and mounted native-payment readback enforces separation from the active lane route', async (t) => {
   const { h } = await switchOnHarness(t);
   const user = await linkedUser(h);
-  const purchase = seedHandoffPurchase(h, { accountId: accountOf(h, user), wallet: user.wallet.address });
+  const { operation, handoffToken } = h.app.services.ops.createIdempotent(purchaseArgs(h, user, { key: 't2-passive' }));
+  const purchase = { id: operation.id, token: handoffToken };
   writeFileSync(join(h.dataDir, 'KILL'), '');
 
   const viewRes = await postJson(h, `/portal/api/purchase/${purchase.id}/view`, { token: purchase.token });
@@ -385,8 +386,11 @@ test('every odd or unreadable stop-file or dataDir state and a throwing stop cal
     const locked = join(parent, 'locked');
     mkdirSync(locked);
     chmodSync(locked, 0o000);
-    t.after(() => chmodSync(locked, 0o700));
-    assert.equal(createStopFileCheckSync({ dataDir: locked, logger: SILENT_LOGGER })(), true, 'unreadable dataDir');
+    try {
+      assert.equal(createStopFileCheckSync({ dataDir: locked, logger: SILENT_LOGGER })(), true, 'unreadable dataDir');
+    } finally {
+      chmodSync(locked, 0o700);
+    }
   }
 
   // Throwing stop callback fails closed.
@@ -408,6 +412,9 @@ test('removing KILL leaves automatic routes suspended across restart until expli
         world.calls.push(['protocolRecheck', args]);
         if (args.resumeSuspensionId === 'pending-id') {
           await new Promise((resolve) => { releaseRecheck = resolve; });
+          const cur = world.ops.getByHandoff(args.operationId, args.token);
+          const nextState = { ...cur.state, protocol: { ...cur.state.protocol, sellerSuspension: undefined } };
+          world.db.prepare('UPDATE operations SET state = ? WHERE id = ?').run(JSON.stringify(nextState), cur.id);
         }
         return { operation: world.purchases.portalOperation(args.operationId, args.token), verification: null };
       },
@@ -453,13 +460,12 @@ test('removing KILL leaves automatic routes suspended across restart until expli
   // Restart durability check in a fresh harness on a real dataDir.
   const h = await startHarness();
   t.after(() => h.close());
-  const dbPath = join(h.dataDir, 'state.db');
   h.app.db.prepare("INSERT INTO stop_suspensions (operation_id, observed_at, cause, route) VALUES (?, ?, ?, ?)")
     .run('pur_restart_check', new Date().toISOString(), 'stopped', 'protocol/recheck');
   await h.restart();
   const rowAfter = h.app.db.prepare('SELECT * FROM stop_suspensions WHERE operation_id = ?').get('pur_restart_check');
   assert.ok(rowAfter, 'suspension row survives restart');
-  assert.ok(existsSync(dbPath));
+  assert.ok(existsSync(h.config.databasePath));
 
   // Verify portal.js first-click recheck sends resume: true + resumeSuspensionId and subsequent polls send token only.
   const source = readFileSync(PORTAL_JS_PATH, 'utf8');
@@ -474,7 +480,7 @@ test('removing KILL leaves automatic routes suspended across restart until expli
     setTimeout: (fn) => { fn(); return 0; },
   });
   await recheckPurchase('p1', 'tok-1', { resume: true, resumeSuspensionId: 'sus-1' });
-  assert.deepEqual(sent, [{ token: 'tok-1', resume: true, resumeSuspensionId: 'sus-1' }, { token: 'tok-1' }]);
+  assert.deepEqual(JSON.parse(JSON.stringify(sent)), [{ token: 'tok-1', resume: true, resumeSuspensionId: 'sus-1' }, { token: 'tok-1' }]);
 });
 
 test('observed SDK sellerSuspension records a durable plugin row and keeps payment unknown until explicit resume', async (t) => {
@@ -530,7 +536,8 @@ test('stop_suspension_commit_failure_restart: when the suspension row cannot be 
   const h = await startHarness();
   t.after(() => h.close());
   const user = await linkedUser(h);
-  const purchase = seedHandoffPurchase(h, { accountId: accountOf(h, user), wallet: user.wallet.address });
+  const { operation, handoffToken } = h.app.services.ops.createIdempotent(purchaseArgs(h, user, { key: 't2-passive' }));
+  const purchase = { id: operation.id, token: handoffToken };
 
   // Make the DB read-only so committing stop_suspensions fails.
   writeFileSync(join(h.dataDir, 'KILL'), '');
@@ -635,13 +642,14 @@ test('native direct-fixture readback stays available under KILL and held execute
   const server = await listenApp(app);
   t.after(() => server.close());
 
-  const headers = { 'x-dacs-relay-access': capability.token, origin: PUBLIC_ORIGIN };
+  const headers = { 'x-dacs-relay-access': capability.capability, origin: PUBLIC_ORIGIN };
   for (const withKill of [false, true]) {
     if (withKill) writeFileSync(join(dataDir, 'KILL'), '');
+    // Readback reaches the registered transport's journal identically with and without KILL (not_issued on empty journal, never 403 or 409 writes_stopped).
     const readRes = await postRaw(server.origin, BINDING_PATH, readback(), headers);
-    assert.equal(readRes.status, 200, `readback kill=${withKill}`);
-    const relRes = await postRaw(server.origin, BINDING_PATH, release(), headers);
-    assert.equal(relRes.status, 200, `release kill=${withKill}`);
+    assert.deepEqual([readRes.status, readRes.body.error], [500, 'not_issued'], `readback kill=${withKill}`);
+    const relRes = await postRaw(server.origin, BINDING_PATH, leasedRelease(), headers);
+    assert.deepEqual([relRes.status, relRes.body], [200, { released: true }], `release kill=${withKill}`);
     const nodeRes = await postRaw(server.origin, RPC_PATH, nodeRead, headers);
     assert.equal(nodeRes.status, 200, `nodeCall kill=${withKill}`);
 

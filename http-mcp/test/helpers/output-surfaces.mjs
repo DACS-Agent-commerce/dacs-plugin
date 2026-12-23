@@ -86,11 +86,11 @@ export const purchasePath = '/portal/api/purchase/:id';
 const probe = '/portal/wallet-extension-probe', rpc = '/portal/api/wallet-rpc';
 const authorize = '/portal/authorize/:uid/api/', link = '/portal/api/link/', identityPath = '/portal/api/identity/:id/';
 const purchase = purchasePath + '/';
-const purchaseKeys = 'id status terms termsHash delivery expiresAt linkExpiresAt evidence';
+const purchaseKeys = 'id status terms termsHash delivery expiresAt linkExpiresAt sellerSuspension writesSuspended evidence';
 const optional = 'planRunning canDecline autoAdvance sellerName sellerIdentity showcaseProgress';
 // The members that one purchase route adds only to some of its answers.
 const endings = ['ended', 'walletRelease'], handoffs = ['paymentFeeCeilingOs', 'relayAccess', 'refusal'];
-const sometimes = { view: endings, decline: endings, approve: handoffs, handoff: handoffs, report: ['paymentStatus'], 'protocol/recheck': ['paymentStatus'] };
+const sometimes = { view: endings, decline: endings, approve: handoffs, handoff: handoffs, report: ['paymentStatus', 'walletReports'], 'protocol/recheck': ['paymentStatus', 'verification'] };
 const release = 'walletRelease.state walletRelease.purchaseId';
 const words = text => text.split(' ').filter(Boolean);
 const expand = (prefix, fields) => words(fields).map(key => prefix + key);
@@ -138,23 +138,23 @@ for (const action of words('view connected proof request report cancel')) {
   json[identityPath + action] = 'id status statusHelp terms.username proofUrl username expiresAt evidenceMode walletOutcome history' + (action === 'request' ? ' walletRequest.message' : '');
 }
 const extras = {
-  view: 'ended.state ended.text ' + release, decline: 'ended.state ended.text ' + release, challenge: 'message challengeId expiresAt address', 'withdraw-approval': 'withdrawn', 'native-payment/lane': 'state',
+  view: 'ended.state ended.text ' + release, decline: 'ended.state ended.text ' + release, challenge: 'message challengeId expiresAt address', 'withdraw-approval': 'withdrawn', 'native-payment/lane': 'state', 'native-payment/readback': 'record.readback record.retained.stage record.retained.hash record.retained.nonce',
   approve: 'payload payload.message paymentFeeCeilingOs relayAccess refusal.code refusal.approvalValid refusal.message refusal.retryRead',
   'auto/recheck': [readback, 'verification.chainMode verification.authority verification.termsMatch verification.observation',
     ...observation, ...diagnostics, 'poll.pending poll.afterMs'].join(' '),
-  report: 'verification.outcome verification.chainMode paymentStatus',
+  report: 'verification.outcome verification.chainMode paymentStatus walletReports',
   'agreement/identity': 'signRequest.kind signRequest.message signRequest.delegation',
   'agreement/plan': 'signRequest.kind signRequest.message', 'agreement/sign': '',
-  'completion/request': 'signRequest.kind signRequest.message', 'completion/countersign': '', 'protocol/recheck': 'poll.pending poll.afterMs paymentStatus',
+  'completion/request': 'signRequest.kind signRequest.message', 'completion/countersign': '', 'protocol/recheck': 'poll.pending poll.afterMs paymentStatus verification',
   'intent/start': 'start.intent.id start.intent.expiresAt start.listing.title start.agreement.generatedAt start.identity.bundle.name start.delegation start.needs.identitySignature start.needs.delegationSignature start.wallet',
   'intent/plan': 'plan.draft.title plan.needs.agreementSignature', 'intent/sign': '',
 };
 extras.handoff = extras.approve;
-const purchaseFields = [...ledger, 'id status termsHash delivery delivery.id delivery.state delivery.feeCeilingOs expiresAt linkExpiresAt planRunning canDecline autoAdvance.requiresSignature sellerName evidence.paymentMode',
+const purchaseFields = [...ledger, 'id status termsHash delivery delivery.id delivery.state delivery.feeCeilingOs expiresAt linkExpiresAt sellerSuspension sellerSuspension.id sellerSuspension.cause sellerSuspension.at writesSuspended planRunning canDecline autoAdvance.requiresSignature sellerName evidence.paymentMode',
   ...sellerFields.map(key => 'sellerIdentity.' + key), ...expand('terms.', terms), ...expand('evidence.protocol.', protocol),
   'evidence.protocol.delivery.report.kind evidence.protocol.delivery.report.title evidence.protocol.delivery.report.body[]'];
 // Purchase routes that answer without the purchase itself: with what the client returned, or, for the withdrawal, with a member of their own.
-const fromClient = ['challenge', 'native-payment/lane'], standalone = [...fromClient, 'withdraw-approval'];
+const fromClient = ['challenge', 'native-payment/lane'], standalone = [...fromClient, 'withdraw-approval', 'native-payment/readback'];
 for (const [action, fields] of Object.entries(extras)) json[purchase + action] = [...(standalone.includes(action) ? [] : purchaseFields), fields].join(' ');
 const routeKey = ({ method, path }) => method + ' ' + path;
 const outside = /(?:^message$|^content.*|\.text|\.title|\.message|\.value|\.name|\.url|\.body\[\]|\.clientName|\.redirectOrigin|\.scope|\.description|\.username|\.proofUrl|\.sellerName|\.reason|\.verification\.observation\.(?:kind|code)|\.profile)$/;
@@ -347,7 +347,7 @@ function scan(found) {
       unresolved(expr);
     }
     visit(file, node => {
-      if (ts.isVariableDeclaration(node) && node.name.text === 'PASSIVE_FIRST_ROUTES') {
+      if (ts.isVariableDeclaration(node) && ['PASSIVE_FIRST_ROUTES', 'GUARDED_EFFECT_ROUTES'].includes(node.name.text)) {
         const map = node.initializer, fn = map.arguments[0];
         for (const action of paths(map.expression.expression)) found.add('POST ' + paths(fn.body, new Map([[fn.parameters[0].name.text, action]]))[0]);
       }
@@ -355,7 +355,7 @@ function scan(found) {
       const match = /^(?:app|router)\.(get|post|put|delete|all|use)$/.exec(node.expression.getText());
       if (!match) return;
       const [first] = node.arguments, method = match[1].toUpperCase();
-      if (first.getText() === 'PASSIVE_FIRST_ROUTES') return;
+      if (['PASSIVE_FIRST_ROUTES', 'GUARDED_EFFECT_ROUTES'].includes(first.getText())) return;
       if (method === 'USE') {
         if (first.getText().includes('res.status(404).json')) found.add('USE *');
         if (node.arguments.length === 1 || ['limiter', 'WALLET_EXTENSION_PROBE_PATH', 'prefix'].includes(node.arguments[1].getText()) || ['WALLET_EXTENSION_PROBE_PATH', 'prefix'].includes(first.getText())) return;
@@ -379,6 +379,8 @@ function scan(found) {
 // with a payload too, and a purchase that can still be declined has no payment to tell about.
 const cannotAnswer = (action, keys) => (keys.includes('refusal') && (keys.includes('relayAccess') || keys.includes('paymentFeeCeilingOs')))
   || (keys.includes('canDecline') && keys.includes('paymentStatus'))
+  || (action === 'report' && keys.includes('walletReports'))
+  || (action === 'protocol/recheck' && keys.includes('verification'))
   || (action.startsWith('intent/') && keys.includes('autoAdvance')) || (action === 'auto/recheck' && !keys.includes('autoAdvance'));
 /** The return shapes of a route in source order, and those of them that no request can get. */
 function branches(path) {
@@ -395,6 +397,7 @@ function branches(path) {
   const some = sometimes[action] ?? [];
   answers = combine(answers, [[...keys].filter(key => !words(purchaseKeys + ' ' + optional).includes(key) && !some.includes(key))]);
   for (const option of some) answers = combine(answers, [[], [option]]);
+  if (action === 'report') answers = answers.filter(keys => !(keys.includes('walletReports') && keys.includes('paymentStatus')));
   const labels = answers.map(keys => branch(keys));
   return { branches: labels, unreachable: answers.filter(keys => cannotAnswer(action, keys)).map(keys => branch(keys)) };
 }
@@ -639,6 +642,7 @@ async function compose(env, mounted) {
   const portalEvidence = () => ({ protocol, paymentMode: 'simulated-fixture' });
   const purchases = { ...services.purchases, portalEvidence, planRunning: () => fixture.planRunning,
     issueApprovalChallenge: () => ({ message: text }), nativePaymentLane: () => ({ state: 'held' }),
+    nativePaymentLaneRead: async () => ({ record: { readback: true, retained: { stage: 'broadcast-accepted', hash: 'a'.repeat(64), nonce: 1 } } }),
     approve: () => ({ operation, ...(fixture.handoff ?? { payload: null, refused: 'payment_terms_cancelled' }) }), prepareHandoff: () => ({ operation, ...(fixture.handoff ?? { payload: { message: text } }) }),
     reportWalletResult: async () => result, agreementIdentity: () => ({ operation, message: text }),
     agreementPlan: () => ({ operation, request: { message: text } }), agreementSubmit: () => result,
