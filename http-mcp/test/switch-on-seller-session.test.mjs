@@ -4,7 +4,9 @@
 // here, so the sessions are opened through the composition's own private `openRecord`.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { registerHooks } from 'node:module';
+import dns from 'node:dns/promises';
+import { registerHooks, syncBuiltinESMExports } from 'node:module';
+import { isDeepStrictEqual } from 'node:util';
 
 await import('./helpers/purchase-admission-hook.mjs');
 const { setAdmission } = await import('./helpers/purchase-admission-double.mjs');
@@ -38,6 +40,7 @@ const installedClient = await import('@kynesyslabs/dacs-client');
 const { OperationError, PAID_WRITE_FEE_CEILING_OS } = installedClient;
 const { createDelegatedCommandsFor, sellerSessionParts } = await import(SWITCH_ON);
 const { endpointProofFor } = await import('../src/sdk/seller-transport-inputs.mjs');
+const { PURCHASE_SERVICE_ACTIVE, PURCHASE_SERVICE_PASSIVE } = await import('../src/sdk/activation-seams.mjs');
 const { databaseRows } = await import('./helpers/database-rows.mjs');
 const { startHarness } = await import('./helpers/harness.mjs');
 const { AGREEMENT_PROFILE, tp1Node } = await import('./helpers/switch-on-world.mjs');
@@ -363,7 +366,10 @@ test('the real protocol factory receives every held session input and the matchi
       nativeSellerCommitment: made('createDevnetNativeCommitmentCapability', index), sellerTransport: seen.transports[index].transport })) assert.equal(dacsProtocol[name], value, name);
     assert.equal(record.transport, dacsProtocol.sellerTransport);
     assert.equal(record.protocol, serviceOptions.protocol, 'the service got the protocol the factory returned');
-    assert.equal(record.service, captured.services.get(record.protocol));
+    // The session's service is the client's over that protocol: its very readers, and its actions behind the hold.
+    const client = captured.services.get(record.protocol);
+    assert.deepEqual(Object.keys(record.service), Object.keys(client));
+    for (const name of PURCHASE_SERVICE_PASSIVE) assert.equal(record.service[name], client[name], name);
     assert.equal(prepared.terms.protocol.sellerAgent, SELLER_ENDPOINT);
 
     // Preparing captured no Listing for the seller gate, so the transport has no address for this purchase yet.
@@ -605,6 +611,27 @@ test('held SDK purchase admission refuses active transport', async (t) => {
     assert.deepEqual([world.recordOf(buyer), seen.transports.length], [null, transports]);
   }
   assert.ok((await world.openRecord(buyer)).transport);
+});
+
+test("called directly on the session's own service, every purchase action but prepare and both begin steps are held and change nothing", async (t) => {
+  const world = await sessionWorld(t), { db } = world.h.app, held = {}, changed = [];
+  const steps = [...PURCHASE_SERVICE_ACTIVE, 'agreementBeginRequest', 'agreementBeginAccept'];
+  assert.equal(steps.length, 16);
+  // The client reaches a seller over its own connector, which looks the seller's host up first.
+  const lookups = t.mock.method(dns, 'lookup', async () => { throw new Error('TEST-no-network'); }).mock;
+  syncBuiltinESMExports();
+  const asked = () => [world.counters.walletRequests, world.captured.bridges.length, world.counters.sellerRequests, lookups.callCount(), world.node.writes.length];
+  for (const name of steps) {
+    // Its own buyer and purchase for each step, so that what one step saves cannot hide what another one does.
+    const buyer = await world.linkBuyer(), signatures = t.mock.method(buyer.user.wallet, 'signHex').mock;
+    const { prepared, approvalUrl } = await world.openSession(buyer), { service } = world.recordOf(buyer), before = [databaseRows(db), asked()];
+    const args = { accountId: buyer.accountId, operationId: prepared.id, token: new URLSearchParams(new URL(approvalUrl).hash.slice(1)).get('t'), address: buyer.wallet, txHash: 'a'.repeat(64) };
+    if (name === 'prepare') {
+      assert.equal((await service.prepare(world.prepareArgs(buyer))).operation.id, prepared.id, 'prepare is not held');
+    } else held[name] = await service[name](args).then(() => 'not refused', ({ code }) => code);
+    if (!isDeepStrictEqual([databaseRows(db), asked(), signatures.callCount()], [...before, 0])) changed.push(name);
+  }
+  assert.deepEqual([held, changed], [Object.fromEntries(steps.slice(1).map((name) => [name, 'purchase_path_held'])), []]);
 });
 
 test('admittedBindingFor returns only the current owned binding', async (t) => {

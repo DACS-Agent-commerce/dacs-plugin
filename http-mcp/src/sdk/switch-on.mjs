@@ -604,6 +604,13 @@ function createProtocolSlot({ createProtocolPurchases, sessionOf }) {
   };
 }
 
+// A buyer session's own purchase service: the client's, with the purchase hold also in front of every member that is no
+// passive reader. The facade checks the hold first; this stops a call that reaches the service without it.
+function heldService(service) {
+  return Object.freeze(Object.fromEntries(Object.entries(service).map(([name, member]) => [name,
+    typeof member !== 'function' || PURCHASE_SERVICE_PASSIVE.includes(name) ? member : async (args) => { assertPurchasePathOpen(name); return service[name](args); }])));
+}
+
 // What binds a purchase to its buyer, job, Listing and seller. Throws for a row that lacks one of the objects.
 function sellerScope({ id, kind, accountId, terms, state }) {
   const { buyer, listing, protocol, seller } = terms;
@@ -945,7 +952,7 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
       checkNativeInputs({ session: key.session, made, dacsProtocol });
       const protocol = buildProtocolForBuyer({ accountId, wallet, admission, stopped, chain, feeCeilingOs, db, store: purchaseStore, ops, coordinates, now, fetchImpl,
         buyerAccess, receiptFeeCeilings, buyerMandateCapOs, dacsProtocol, listingVerifier: verifier, service: TP1_SERVICES[0] });
-      return Object.assign(record, { protocol, delegatedCommandsFor, transport, service: createPurchaseService({ ...shared, admission, verifier, protocol, stopped, feeCeilingOs }) });
+      return Object.assign(record, { protocol, delegatedCommandsFor, transport, service: heldService(createPurchaseService({ ...shared, admission, verifier, protocol, stopped, feeCeilingOs })) });
     }),
   });
   const buyerFor = buyerResolver({ ops, accounts, now });
