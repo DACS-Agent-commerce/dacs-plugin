@@ -52,7 +52,7 @@ Two small pieces are adapted from other sources.
   - docs and configuration: `http-mcp/README.md` (its "Provenance" section), `http-mcp/docs/CHATGPT-DEVELOPER-MODE.md`, `DEPLOYMENT-CHECKLIST.md`, `OFFLINE-TESTER.md`, `OVERNIGHT-CORE.md`, `OVERNIGHT-UI.md` and `TESTER-DASHBOARD.md` (all under `http-mcp/docs/`), and `http-mcp/.env.example` (the directory origin setting).
 - The `validateListingArtifact` wiring is adapted from an earlier demo, which was our own code.
 
-Files: 888 (verbatim 444, edited 247, changed here 51, added 146).
+Files: 891 (verbatim 444, edited 247, changed here 51, added 149).
 
 | Path | Blob | Disposition |
 | --- | --- | --- |
@@ -122,7 +122,7 @@ Files: 888 (verbatim 444, edited 247, changed here 51, added 146).
 | `http-mcp/docs/PUBLIC-SR2-PROJECTION.md` | `9b44e06734ab928d41c7ac517e5ac161f4701cca` | edited: public wording: internal review, process, PR and private-path references removed or reworded |
 | `http-mcp/docs/PURCHASE-READBACK-CACHE.md` | `77db1bf32cf47ae94d3cf7a12998bf0acf205270` | edited: public wording: internal review, process, PR and private-path references removed or reworded |
 | `http-mcp/docs/PURCHASE-RECEIPT.md` | `197bad70e821af1198f63b192a1e3bac6c858499` | edited: public wording: internal review, process, PR and private-path references removed or reworded; then changed here: document unverified evidence and the preserved receipt hash |
-| `http-mcp/docs/PURCHASED-REPORT-VIEW.md` | `8b99e756c06b538e49b99c9fec548384bdaf4e8f` | edited: public wording: internal review, process, PR and private-path references removed or reworded; then changed here: the four seller fields that reach the model raw are named as a known gap; then changed again: those four fields are described as labelled seller text and the known-gap note is removed; no behaviour change; then changed here: the size bounds and the previews of large reports are described |
+| `http-mcp/docs/PURCHASED-REPORT-VIEW.md` | `028e2d0ba4072ef365daa4d5a526f9bf6fd2c936` | edited: public wording: internal review, process, PR and private-path references removed or reworded; then changed here: the four seller fields that reach the model raw are named as a known gap; then changed again: those four fields are described as labelled seller text and the known-gap note is removed; no behaviour change; then changed here: the size bounds and the previews of large reports are described; then changed here: the page gets a delivered report whole, or a note that it is too long |
 | `http-mcp/docs/SELLER-POLICY-AND-DELIVERY-EVIDENCE.md` | `c2d72575e79f76d500cc356919c2d69cca894b2c` | verbatim |
 | `http-mcp/docs/SELLER-SESSION-DELEGATION.md` | `8fd3ab45639a1072833b4759b5111ecfeb5ca912` | edited: reference to a document that is not carried removed; decision dates removed |
 | `http-mcp/docs/SELLER-SR2-AGREEMENT-INTEGRATION.md` | `c2bcd14e05a0cb6886639bd18f2260faf68b85fc` | edited: public wording: internal review, process, PR and private-path references removed or reworded |
@@ -189,7 +189,7 @@ Files: 888 (verbatim 444, edited 247, changed here 51, added 146).
 | `http-mcp/public/portal/payment-notes.mjs` | `e727c1e4df31a38bfd66c9470b6f8378fba2804e` | added: the browser's note of a payment that may have been sent, written for this repository |
 | `http-mcp/public/portal/portal.css` | `a6385360ad0131096bf0ac4e5846e4bacfee8052` | verbatim |
 | `http-mcp/public/portal/portal.js` | `6155eb801e5c239629f31b30b8bf72be95efd730` | edited: held-write message reworded to the approved status sentence; further public wording; then changed here. In this version, the purchase page shows when the link expires and reminds buyers to save the report. Each payment is compared with the purchase the buyer approved before the wallet is asked. |
-| `http-mcp/public/portal/purchased-report.mjs` | `9dfddfa3e4ce53b25733492535b2c355f4741a72` | changed here after a verbatim import: a cut report is shown as a labelled preview |
+| `http-mcp/public/portal/purchased-report.mjs` | `0ceeeaeddd7b1d787b9dfd7c641541589f36d424` | changed here after a verbatim import: a cut report is shown as a labelled preview; then changed here: a report over the size limit is named too long to show, not a hash mismatch |
 | `http-mcp/public/portal/seller-identity.mjs` | `c21ce4ca4105ffa94b032c05be2d28bf9e284e09` | verbatim |
 | `http-mcp/public/portal/seller-name.mjs` | `bcddb5789d7d1f8c5e572001d3e4edd2b9729eb4` | verbatim |
 | `http-mcp/public/portal/seller-session-delegation.mjs` | `717d8986a2043f57409379655e1602dd916af484` | verbatim |
@@ -251,7 +251,8 @@ Files: 888 (verbatim 444, edited 247, changed here 51, added 146).
 | `http-mcp/src/portal/purchase-auto-advance.mjs` | `30549b5bef0d6092fd7276abfd653b999c8b9c3f` | edited: comments and test names: internal review and process references removed; no behaviour change |
 | `http-mcp/src/portal/purchase-poll.mjs` | `b7802bdd40bd1b23b6f66ad98868fbde77fdeef8` | verbatim |
 | `http-mcp/src/portal/purchase-receipt.mjs` | `b5ca613b54b63a151d678e533a65a5a54811aae7` | changed here: check stored anchor receipts with the SDK before exporting metadata |
-| `http-mcp/src/portal/routes.mjs` | `bfb2ecf749bd1d01844a77b027d0729503d8b286` | edited: comments and test names: internal review and process references removed; no behaviour change; then changed here. In this version, the portal reports the purchase link deadline.; then changed here: clarify the purchase hold response The page checks the purchase link again after identity and poll waits. |
+| `http-mcp/src/portal/routes.mjs` | `074fbef4a9edfb26dc72761fe0412708908dd465` | edited: comments and test names: internal review and process references removed; no behaviour change; then changed here. In this version, the portal reports the purchase link deadline.; then changed here: clarify the purchase hold response The page checks the purchase link again after identity and poll waits; then changed here: with the report view on, the delivered report is sent whole |
+| `http-mcp/src/portal/saved-state-view.mjs` | `ec7c30907a64e6dfae97f209c8e69a6e2fc5baa5` | added: the bounded projection of saved purchase state for portal answers; a delivered report is kept whole up to the report limit |
 | `http-mcp/src/portal/signed-stage-proof.mjs` | `9392ff033d283ee75071f05613ced1d678908b71` | added: checks retained CREATE signatures using complete answers for both signature forms |
 | `http-mcp/src/portal/start-intent.mjs` | `9fd326f5590ffdfcdb6e6b256a9cc4f08afd52ba` | changed here after a verbatim import: edits up to this blob, the last that a Start uses the id reserved for its purchase |
 | `http-mcp/src/portal/wallet-extension-probe.mjs` | `fb8eba958202544a63b35f16ef7c4f99fa503dc3` | verbatim |
@@ -659,6 +660,7 @@ Files: 888 (verbatim 444, edited 247, changed here 51, added 146).
 | `http-mcp/test/portal-source-binding.test.mjs` | `2f4c26c02659182573d30fe6b0b494b55a8052c7` | verbatim |
 | `http-mcp/test/portal-states.test.mjs` | `5adf022620bac8cb22b0051269045feffaa36116` | verbatim |
 | `http-mcp/test/portal-unknown-payment.test.mjs` | `72b1abdd97ecc7ca00eb6217ada630402e732cf0` | added: tests of payment notes and uncertain outcomes across tabs and attempts |
+| `http-mcp/test/portal-view-bounds.test.mjs` | `f85083237fa5b6a5beea56c6d137a30903389215` | added: tests of the bounds of portal answers, and of a delivered report from the view route to the page |
 | `http-mcp/test/portal-wallet-sign.test.mjs` | `660cd223027bcc74100a0de6772836d7297edf73` | added: what the portal's `walletSign` returns for each wallet answer, run from the shipped `portal.js` |
 | `http-mcp/test/protocol-revision-races.test.mjs` | `12f7071276863c0e962f6da65e9b070cce776bfb` | edited: comments and test names: internal review and process references removed; no behaviour change |
 | `http-mcp/test/public-sr2-projection.browser.test.mjs` | `35d69e1df452cb36e9c2594cc8a867dc8c229fd2` | verbatim |
@@ -737,6 +739,7 @@ Files: 888 (verbatim 444, edited 247, changed here 51, added 146).
 | `http-mcp/test/ui-status.test.mjs` | `82084a766e7d3f668ece00ccf54ffcac005907d5` | edited: comments and test names: internal review and process references removed; then changed here: the list of fields known to reach the model raw is removed and the test expects none |
 | `http-mcp/test/unit.test.mjs` | `b00c9262980fcdb5721e1a01a3c7b4524ac83de9` | edited: client address replaced by a documentation address |
 | `http-mcp/test/unsupported-node-fee.test.mjs` | `f5559258e76df9cc5852e9d13825dcd552c1a19e` | verbatim |
+| `http-mcp/test/untrusted-output-inventory.test.mjs` | `9eab569e74a99d0f0563b26c89b96a56f393041b` | added: the inventory of surfaces that carry outside text, and tests of their size bounds |
 | `http-mcp/test/v2-health.test.mjs` | `ffe4ce270556664372c03148aafc09bc3b13e767` | verbatim |
 | `http-mcp/test/v2-publication-removal.test.mjs` | `0f449b26ea963587bd05a677cdff2730afe463fc` | edited: two tests that read deploy scripts that are not carried deleted; unused imports removed |
 | `http-mcp/test/wallet-additional-fee-hold.test.mjs` | `4aa49aae05fa719992cc71c19ae3fd3ad5e13d34` | verbatim |
