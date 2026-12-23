@@ -52,8 +52,8 @@ const CONTRACTS = {
     createAuthorityJobLookup: READ, paymentIssued: READ, readPaymentNetworkFeeOs: READ},
   savedPurchases: {savePurchase: JOURNAL_LOCK, getPurchase: READ, listPurchases: READ, saveCharge: JOURNAL_LOCK, getCharge: READ},
   'spend.js': {STAGE_PARTS: READ, SpendCapError: READ, SpendLedger: LEDGER_LOCK, reservationKey: READ},
-  ledger: {constructor: READ, capOs: READ, configuredCapOs: READ, userLimitOs: READ, setUserLimit: LEDGER_LOCK, requiredLimitOs: READ, day: READ, read: READ,
-    write: IN_LOCK, withLock: LEDGER_LOCK, spentOn: READ, spentToday: READ, remainingToday: READ, check: READ, checkCap: READ, checkDay: READ, checkPurchase: READ,
+  ledger: {constructor: READ, capOs: READ, configuredCapOs: READ, userLimitOs: READ, setUserLimit: LEDGER_LOCK, requiredLimit: READ, savedLimit: READ, budgetDirs: READ, parseList: READ, badList: READ, day: READ, read: READ,
+    write: IN_LOCK, withLock: LEDGER_LOCK, withDebitLock: LEDGER_LOCK, checkDebitLock: LEDGER_LOCK, saveAgain: LEDGER_LOCK, registerBudget: IN_LOCK, spentToday: READ, remainingToday: READ, check: READ, checkCap: READ, checkCombined: READ, stillWithinLimits: READ, covered: READ, checkPurchase: READ,
     checkReservations: READ, debit: IN_LOCK, reserve: LEDGER_LOCK, reserveLocked: IN_LOCK, release: LEDGER_LOCK, keyed: READ, keyedAll: READ,
     requireStepDay: READ, reserveKeyed: LEDGER_LOCK, settle: LEDGER_LOCK, rollover: LEDGER_LOCK, egressSnapshot: READ, stillCovers: READ},
 };

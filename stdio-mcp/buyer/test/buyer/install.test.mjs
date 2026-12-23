@@ -208,7 +208,7 @@ test("The packed buyer reserves both canonical stage keys without the parent pac
     const journal = createPurchaseJournal({keystorePath: 'wallet'});
     await journal.open();
     const records = [];
-    const ledger = {keyedAll: () => records, keyed: key => records.find(r => r.key === key), check() {},
+    const ledger = {keyedAll: () => records, keyed: key => records.find(r => r.key === key), check() {}, checkDebitLock() {},
       reserveKeyed(key, parts) {
         const [purchaseId, stage] = JSON.parse(key);
         const row = {key, parts, purchaseId, stage, revision: 0, moves: [], settlements: []};
