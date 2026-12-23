@@ -84,7 +84,7 @@ window.parent.postMessage({
     let rejectAfter;
     const afterInitialized = new Promise((_resolve, reject) => { rejectAfter = reject; });
     try {
-      const frameId = await window.__host.mount(url, 100, {
+      const frameId = await window.__host.mount(url, 10_000, {
         transportFactory: (inner) => {
           const wrapped = {
             start: () => inner.start(),

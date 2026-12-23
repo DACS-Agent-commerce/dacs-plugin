@@ -12,6 +12,13 @@ import { purchasePathHeld } from '../../src/sdk/purchase-hold.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const OBSERVATIONS_DIR = join(HERE, '..', 'fixtures', 'tp1-observations');
+const OBSERVATION_FILES = Object.freeze({
+  block0: 'block0.json',
+  block1: 'block1.json',
+  block2: 'block2.json',
+  'genesis-string-zero': 'genesis-string-zero.json',
+  network: 'network.json',
+});
 const PURCHASE_HOLD_FILE = join(HERE, '..', '..', 'src', 'sdk', 'purchase-hold.mjs');
 
 export const RECORDED_RPC_ORIGIN = 'https://rpc.recorded.invalid';
@@ -35,7 +42,7 @@ const DIRECTORY_DETAIL_PATH = /^\/api\/dacs\/listings\/[^/]+\/\d+$/;
 function loadObservation(name, overrides) {
   const capture = overrides && Object.hasOwn(overrides, name)
     ? overrides[name]
-    : JSON.parse(readFileSync(join(OBSERVATIONS_DIR, `${name}.json`), 'utf8'));
+    : JSON.parse(readFileSync(join(OBSERVATIONS_DIR, OBSERVATION_FILES[name]), 'utf8'));
   if (!capture || typeof capture !== 'object') throw new Error(`missing TP-1 capture: ${name}`);
   if (typeof capture.time !== 'string' || !capture.time) throw new Error(`TP-1 capture ${name} lacks time provenance`);
   if (capture.http !== 200 || typeof capture.body !== 'string') throw new Error(`TP-1 capture ${name} has invalid status or body`);
