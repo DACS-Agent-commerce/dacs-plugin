@@ -15,7 +15,6 @@ const RESULT_ROUTE = 'test-all.stdout';
 const EXIT = { pass: 0, fail: 1, unverifiable: 2 };
 const SDK_INPUT_EXIT = { refused: 1, unavailable: 2 };
 const SIGNAL_EXIT = { SIGINT: 130, SIGTERM: 143 };
-const PENDING_OWNER = 'P54c2';
 
 /**
  * The rows of the command matrix in README.md, in its order. A delivered row names the directory it runs in, the SDK input
@@ -27,10 +26,10 @@ export const MATRIX = [
   { suite: 'Root gate, lib and CI tests', directory: '.', prepare: 'root', commands: ['npm test'], runtimes: ['22.23.3'] },
   { suite: 'http-mcp, browser files included', directory: 'http-mcp', prepare: 'http-mcp', commands: ['npm run test:ci'], runtimes: ['22.23.3'], needsBrowser: true },
   { suite: 'stdio typecheck and unit tests', directory: 'stdio-mcp', prepare: 'stdio', commands: ['npm run typecheck', 'npm test'], runtimes: ['20.19.0', '22.23.3'] },
-  { suite: 'Checker regression suite', pending: PENDING_OWNER },
-  { suite: 'W-6 import check, both plugins', pending: PENDING_OWNER },
-  { suite: 'Buyer execution suite', pending: PENDING_OWNER },
-  { suite: 'Buyer runtime refusal on the floor', pending: PENDING_OWNER },
+  { suite: 'Checker regression suite', pending: 'P54c2c' },
+  { suite: 'W-6 import check, both plugins', pending: 'P54c2c' },
+  { suite: 'Buyer execution suite', pending: 'P54c2c' },
+  { suite: 'Buyer runtime refusal on the floor', pending: 'P49e' },
 ];
 
 const outcome = (result, cause) => ({ result, cause });

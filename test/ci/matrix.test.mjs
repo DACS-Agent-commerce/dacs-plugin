@@ -7,8 +7,11 @@ import { REPO_ROOT } from '../lib/gate-fixtures.mjs';
 import { directoryOf, stepsOf, workflows } from '../lib/workflow-fixtures.mjs';
 
 const MATRIX_HEADER = '| Suite | Command | Prepared by | Runtime | Actions job | Owner card | Stage |';
-const PENDING_STAGE = 'pending: P54c2';
-const PENDING_OWNER = 'P54c2';
+/** The card that later delivers each pending row. A pending row may name a workflow that exists, but only under this owner. */
+const PENDING_OWNERS = {
+  'Checker regression suite': 'P54c2c', 'W-6 import check, both plugins': 'P54c2c', 'Buyer execution suite': 'P54c2c', 'Buyer runtime refusal on the floor': 'P49e',
+};
+const PENDING_SUITES = Object.keys(PENDING_OWNERS);
 const COLUMNS = ['suite', 'command', 'prepared', 'runtime', 'job', 'owner', 'stage'];
 const VERSION = /\d+\.\d+\.\d+/g;
 const FLOOR_RUNTIME = '20.19.0';
@@ -82,8 +85,8 @@ function matrixProblems(text, texts, roots) {
   const [delivered, pending] = [rows.filter((row) => row.stage === 'delivered'), rows.filter((row) => row.stage !== 'delivered')];
   for (const row of delivered) problems.push(...deliveredRowProblems(row, texts, roots));
   for (const row of pending) {
-    if (row.stage !== PENDING_STAGE || !row.owner.includes(PENDING_OWNER)) problems.push(`${row.suite}: a pending row must read "${PENDING_STAGE}" and name ${PENDING_OWNER}`);
-    if (texts[spans(row.job)[0]] !== undefined) problems.push(`${row.suite}: ${row.job} exists, so the row is not pending`);
+    const owner = PENDING_OWNERS[row.suite];
+    if (row.stage !== `pending: ${owner}` || row.owner.split(', ').at(-1) !== owner) problems.push(`${row.suite}: a pending row must read "pending: ${owner}" and name ${owner} last`);
   }
   const buyerRows = rows.filter((row) => /buyer/i.test(row.suite));
   if (buyerRows.length !== 2 || !buyerRows.every((row) => row.prepared.includes('sdk-input --prepare buyer'))) problems.push('both buyer rows are prepared by sdk-input --prepare buyer');
@@ -97,13 +100,13 @@ function matrixProblems(text, texts, roots) {
 /** `text` with `from` replaced by `to` on the one line that holds `marker`. */
 const editLine = (text, marker, from, to) => text.split('\n').map((line) => (line.includes(marker) ? line.replace(from, to) : line)).join('\n');
 
-test('intermediate stage: the README\'s delivered rows equal the commands, preparation and runtimes of the jobs that exist (public-gate, http-mcp, stdio), and each delivered job validates and prepares its roots before use; every other row is pending with owner P54c2 and uncredited; mutating a delivered row\'s command, runtime or root, or deleting a delivered job, fails; buyer is explicitly a preparation member of both stdio and buyer roots, and the pending buyer-floor row explicitly retains stdio build on 20.19.0 before refusal tests only', async (t) => {
+test('intermediate stage: the README\'s delivered rows equal the commands, preparation and runtimes of the jobs that exist (public-gate, http-mcp, stdio), and each delivered job validates and prepares its roots before use; every other row is pending under its own later owner and uncredited; mutating a delivered row\'s command, runtime or root, or deleting a delivered job, fails; buyer is explicitly a preparation member of both stdio and buyer roots, and the pending buyer-floor row explicitly retains stdio build on 20.19.0 before refusal tests only', async (t) => {
   const [text, texts, roots] = [readme(), workflowTexts(), inventory()];
 
   await t.test('the committed README matches the committed workflows and inventory', () => {
     assert.deepEqual(matrixProblems(text, texts, roots), []);
     assert.deepEqual(matrixRows(text).filter((row) => row.stage === 'delivered').map((row) => row.job), ['`public-gate.yml`', '`http-mcp-tests.yml`', '`stdio-mcp.yml`']);
-    assert.equal(matrixRows(text).filter((row) => row.stage === PENDING_STAGE).length, 4);
+    assert.deepEqual(matrixRows(text).filter((row) => row.stage !== 'delivered').map((row) => row.suite), PENDING_SUITES);
   });
 
   await t.test('the rows npm run test:all runs are the README\'s rows, in order, with the same commands, directories and preparations', () => {
@@ -128,8 +131,8 @@ test('intermediate stage: the README\'s delivered rows equal the commands, prepa
     ['a delivered row\'s runtime', editLine(text, '`stdio-mcp.yml`', '20.19.0', '20.19.1')],
     ['a delivered row\'s root', editLine(text, '`http-mcp-tests.yml`', 'in `http-mcp`', 'in `stdio-mcp`')],
     ['a delivered row\'s preparation target', editLine(text, '`stdio-mcp.yml`', 'sdk-input --prepare stdio', 'sdk-input --prepare root')],
-    ['a pending row marked delivered', editLine(text, 'Buyer execution suite', PENDING_STAGE, 'delivered')],
-    ['a pending row with another owner', editLine(text, 'Checker regression suite', PENDING_STAGE, 'pending: P54a1')],
+    ['a pending row marked delivered', editLine(text, 'Buyer execution suite', 'pending: P54c2c', 'delivered')],
+    ['a pending row with another owner', editLine(text, 'Checker regression suite', 'pending: P54c2c', 'pending: P54a1')],
     ['the buyer-floor build on the floor leg', editLine(text, 'Buyer runtime refusal', 'on the floor leg before refusal tests only', 'on every leg')],
   ];
   for (const [what, mutated] of MUTATIONS) {
@@ -153,4 +156,38 @@ test('intermediate stage: the README\'s delivered rows equal the commands, prepa
   await t.test('a buyer root dropped from the buyer preparation fails', () => {
     assert.notDeepEqual(matrixProblems(text, texts, roots.map((root) => (root.path === 'stdio-mcp' ? { ...root, prepare: ['stdio'] } : root))), []);
   });
+});
+
+test('with the import-check workflow present each pending row keeps its own later owner; a missing or swapped owner, or a delivered mark without its runner, fails', async (t) => {
+  const [text, texts, roots] = [readme(), workflowTexts(), inventory()];
+  const stageOf = (suite) => `pending: ${PENDING_OWNERS[suite]}`;
+  const withCells = (suite, change) => text.split('\n').map((line) => (line.startsWith(`| ${suite} |`) ? change(line.split(' | ')).join(' | ') : line)).join('\n');
+  /** Sets the last two cells of a row: the owner and the stage. */
+  const ending = (owner, stage) => (cells) => [...cells.slice(0, -2), owner ?? cells.at(-2), `${stage} |`];
+
+  await t.test('the four rows name jobs of the workflow, and the rows of npm run test:all carry the same owners', () => {
+    assert.ok(texts['import-check.yml'] !== undefined);
+    assert.deepEqual(matrixProblems(text, texts, roots), []);
+    for (const suite of PENDING_SUITES) {
+      const row = matrixRows(text).find((candidate) => candidate.suite === suite);
+      assert.equal(spans(row.job)[0], 'import-check.yml');
+      assert.equal(row.stage, stageOf(suite));
+      assert.equal(MATRIX.find((entry) => entry.suite === suite).pending, PENDING_OWNERS[suite]);
+    }
+  });
+
+  for (const suite of PENDING_SUITES) {
+    const own = PENDING_OWNERS[suite];
+    const other = own === 'P49e' ? 'P54c2c' : 'P49e';
+    for (const [label, change] of [
+      ['its earlier owner', ending(null, 'pending: P54c2')], ['the other later owner in the stage', ending(null, `pending: ${other}`)], ['the other later owner in both cells', ending(other, `pending: ${other}`)],
+      ['the owner cell of the other', ending(other, stageOf(suite))], ['no owner', ending('', stageOf(suite))], ['a delivered mark', ending(null, 'delivered')],
+    ]) {
+      await t.test(`${suite} with ${label} fails`, () => {
+        const changed = withCells(suite, change);
+        assert.notEqual(changed, text);
+        assert.ok(matrixProblems(changed, texts, roots).some((problem) => problem.startsWith(`${suite}: `)));
+      });
+    }
+  }
 });

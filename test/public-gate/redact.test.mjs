@@ -52,6 +52,7 @@ function gitFailingWith(stderr) {
 const INSTALLER = path.join(REPO_ROOT, 'scripts', 'ci', 'install-gitleaks.mjs');
 const SDK_INPUT = path.join(REPO_ROOT, 'scripts', 'ci', 'sdk-input.mjs');
 const EVAL_CHILD = path.join(REPO_ROOT, 'scripts', 'public-gate', 'rules-eval-child.mjs');
+const BUYER_VERIFIER = path.join(REPO_ROOT, 'scripts', 'ci', 'verify-buyer-archives.mjs');
 const REGISTERED_CAUSE_SOURCES = ['scripts/lib/fetch-bounded.mjs', 'scripts/lib/run-bounded.mjs', 'scripts/ci/install-gitleaks.mjs'];
 const HELPER_CAUSE = /'((?:download|subprocess|install)-[a-z-]+|unsupported-platform)'/g;
 
@@ -76,6 +77,18 @@ const scenarios = {
     assert.equal(result.status, 1);
     assert.match(result.stdout, /^test-all: stdio typecheck and unit tests: fail \(sdk-input-refused\)$/m);
     leaksNothing(result.stdout, result.stderr);
+  },
+  'verify-buyer-archives.stderr': () => {
+    const record = writeJsonFile({ schemaVersion: 2, revision: PRIVATE_VALUE, ownerLines: [PRIVATE_VALUE, PRIVATE_VALUE], packages: [{ name: PRIVATE_VALUE, locator: PRIVATE_VALUE }], [PRIVATE_VALUE]: 1 });
+    const run = (...flags) => spawnSync(process.execPath, [BUYER_VERIFIER, '--approval-record', record, '--repo', REPO_ROOT, ...flags], { encoding: 'utf8' });
+    for (const [flags, line] of [
+      [['--candidate-dir', path.dirname(record)], 'approval record: the owner lines are not the two approved ones'], [['--candidate-dir', record], '--candidate-dir is not an existing folder'],
+      [['--candidate-dir', PRIVATE_VALUE], '--candidate-dir is not an absolute path'], [[`--${PRIVATE_VALUE}`, 'x'], 'the arguments are not --approval-record, --repo and --candidate-dir, each once with a value'],
+    ]) {
+      const result = run(...flags);
+      assert.deepEqual([result.stdout, result.stderr], ['', `${line}\n`]);
+      leaksNothing(result.stderr);
+    }
   },
   'sdk-input.stdout': () => {
     const result = spawnSync(process.execPath, [SDK_INPUT, '--repo', sdkInputCheckout(), '--prepare', 'stdio'], { encoding: 'utf8' });
