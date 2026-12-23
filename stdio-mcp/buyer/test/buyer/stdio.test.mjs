@@ -669,6 +669,10 @@ const shown = `funded_purchase_unavailable directory_origin_required testnet_adm
   purchase_unsupported_deliverable purchase_unsupported_pricing purchase_unsupported_deadline purchase_unsupported_acceptance_model
   purchase_unsupported_price`.split(/\s+/);
 const plain = { error: 'buyer_operation_refused' };
+// The reasons about a Listing that dacs_buy does not name, also written out in full.
+const unnamed = `listing_mismatch payee_mismatch invalid_listing_id invalid_claim invalid_anchor_locator quote_expired_or_unbounded invalid_version
+  fixture_listing_refused_outside_simulation unsupported_price_or_rail invalid_price invalid_deliverable`.split(/\s+/);
+const nextStep = { ...plain, message: 'Look at the Listing with dacs_get_listing, which shows the exact reason, or choose another Listing.' };
 // Returns the refusal of dacs_buy when the buyer fails with a given value. A result has these three members only.
 async function failing(t) {
   let failure;
@@ -691,7 +695,23 @@ test('dacs_buy gives every listed reason exactly and no other code of this serve
   const codes = new Set(sources.flatMap(url => [...readFileSync(url, 'utf8').matchAll(/['"`]([a-z]+(?:_[a-z0-9]+)+)['"`]/g)].map(match => match[1])));
   for (const code of ['purchase_in_progress', 'start_outcome_unknown', 'purchase_journal_conflict', 'purchase_budget_reconciliation_required',
     'agreement_anchor_failed', 'quote_changed', 'buyer_claim_unavailable']) assert.ok(codes.has(code), code);
-  for (const code of codes) if (!shown.includes(code)) await refuse(Error(code), plain);
+  t.mock.method(console, 'error', () => {});
+  for (const code of unnamed) assert.ok(codes.has(code) && !shown.includes(code), code);
+  for (const code of codes) if (!shown.includes(code)) await refuse(Error(code), unnamed.includes(code) ? nextStep : plain);
+});
+test('a Listing refusal that dacs_buy does not name says what to do next, and only the local log has its reason', async t => {
+  const log = t.mock.method(console, 'error', () => {}), refuse = await failing(t);
+  for (const code of unnamed) for (const error of [Error(code), Object.assign(Error('private ' + link, { cause: Error(link) }), { code, path: link, title: link, details: { payee: link } })]) {
+    log.mock.resetCalls();
+    // The whole answer is compared, so neither the reason nor a detail can be in it.
+    await refuse(error, nextStep);
+    assert.deepEqual(log.mock.calls.map(call => call.arguments), [['dacs_buy refused: ' + code]]);
+  }
+  assert.ok(!unnamed.some(code => JSON.stringify(nextStep).includes(code)));
+  log.mock.resetCalls();
+  for (const code of shown) await refuse(Error(code), { error: code });
+  for (const error of [Error('quote_changed'), Error(link), Error(unnamed[0] + ' '), Object.assign(Error(unnamed[0]), { code: 'ENOENT' }), undefined]) await refuse(error, plain);
+  assert.equal(log.mock.callCount(), 0);
 });
 test('dacs_buy gives only the plain refusal for an unlisted or unreadable error', async t => {
   const refuse = await failing(t), listed = 'listing_revoked', trapped = { get() { throw Error(link); } };

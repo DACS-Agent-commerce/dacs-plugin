@@ -54,6 +54,11 @@ const buyRefusals = new Set([
     .map(part => 'purchase_unsupported_' + part),
 ]);
 
+// Reasons about the Listing that dacs_buy does not name. Its answer says what to do next, and the reason goes to the local log.
+const unnamedListingReasons = new Set(['listing_mismatch', 'payee_mismatch', 'invalid_listing_id', 'invalid_claim', 'invalid_anchor_locator', 'invalid_version',
+  'quote_expired_or_unbounded', 'fixture_listing_refused_outside_simulation', 'unsupported_price_or_rail', 'invalid_price', 'invalid_deliverable']);
+const NEXT_STEP = 'Look at the Listing with dacs_get_listing, which shows the exact reason, or choose another Listing.';
+
 /** Gives the listed code of an error and nothing else from it. An error that cannot be read gets the plain refusal. */
 function buyRefusal(error) {
   try {
@@ -61,6 +66,10 @@ function buyRefusal(error) {
     if (problem) return problem;
     const code = error?.code ?? error?.message;
     if (buyRefusals.has(code)) return { error: code };
+    if (unnamedListingReasons.has(code)) {
+      console.error('dacs_buy refused: ' + code); // stderr, and the code alone
+      return { error: 'buyer_operation_refused', message: NEXT_STEP };
+    }
   } catch { /* the plain refusal below */ }
   return { error: 'buyer_operation_refused' };
 }
