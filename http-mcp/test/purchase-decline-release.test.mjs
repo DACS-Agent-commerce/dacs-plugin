@@ -1,0 +1,162 @@
+// A payment the wallet stopped, from the page's report to the buyer's cancel and the next purchase, over the enabled app. The
+// wallet is freed only on the relay's answer that it took no signed step for that payment; every doubt keeps it held.
+import './helpers/lift-purchase-hold.mjs';
+import { transport } from './helpers/signed-transport-calls.mjs';
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+
+const { declinedPaymentWorld } = await import('./helpers/declined-payment-world.mjs');
+
+// Longer than the client's 30-second signature lease.
+const PAST_LEASE_MS = 31_000;
+const REFUSED = { status: 403, body: { error: 'relay_access_denied', message: 'relay access denied' } };
+const UNTOUCHED = { dialogs: 0, signatures: 0, relayed: 0, confirms: [], broadcasts: [] };
+const HELD = { cancelled: false, status: 'payment_uncertain' }, FREED = { cancelled: true, status: 'cancelled' };
+const unresolved = ({ id }) => (error) => error.code === 'unresolved_payment' && error.details.operationId === id;
+
+// Every late request for `order` is refused at the relay's admission, before the transport.
+async function assertLateRequestsRefused(w, order) {
+  const calls = transport.calls.length;
+  assert.deepEqual(await w.lateRequests(order), Array(5).fill(REFUSED));
+  assert.equal(transport.calls.length, calls, 'no late request reaches the transport');
+}
+
+// The wallet stopped `a` with `code` before it asked the relay for anything: the report frees nothing, the buyer's cancel does,
+// and the wallet then pays its next purchase once.
+async function assertReleasedByCancel(w, a, code, dialogs) {
+  assert.deepEqual(w.seen(), { ...UNTOUCHED, dialogs });
+  assert.equal((await w.report(a, code)).status, 'payment_handoff');
+  assert.deepEqual(w.events(a, 'handoff_not_issued'), [{ code }]);
+  await assert.rejects(w.prepare('next'), unresolved(a));
+  assert.deepEqual(await w.cancel(a), FREED);
+  const b = await w.handedOut('next');
+  assert.notEqual(b.id, a.id);
+  return b;
+}
+
+test('a declined payment is cancelled and the same wallet pays its next purchase once', async (t) => {
+  const held = spawnSync(process.execPath, ['--input-type=module', '-e', `import { purchasePathHeld } from ${JSON.stringify(new URL('../src/sdk/purchase-hold.mjs', import.meta.url).href)}; console.log(purchasePathHeld());`], { encoding: 'utf8' });
+  assert.equal(held.stdout, 'true\n', `only this process lifts the hold: ${held.stderr}`);
+  const w = await declinedPaymentWorld(t), a = await w.handedOut('first');
+  assert.deepEqual((await w.pay(a, { fails: { step: 'dialog', code: 'user_rejected' } })).refused, ['dialog', null, 'user_rejected']);
+  const b = await assertReleasedByCancel(w, a, 'user_rejected', 1), { hash, refused } = await w.pay(b);
+  assert.equal(refused, null);
+  assert.deepEqual(w.seen(), { dialogs: 2, signatures: 1, relayed: 5, confirms: [hash], broadcasts: [hash] });
+});
+
+test('a payment the wallet stops at the fee read is released the same way', async (t) => {
+  for (const code of ['upstream_unavailable', 'unsupported']) {
+    await t.test(code, async (t) => {
+      const w = await declinedPaymentWorld(t), a = await w.handedOut('first');
+      assert.deepEqual((await w.pay(a, { fails: { step: 'fee', code } })).refused, ['fee', null, code]);
+      await assertReleasedByCancel(w, a, code, 0);
+    });
+  }
+});
+
+test('once the relay took a signed step the wallet stays held', async (t) => {
+  // The step the wallet stops after, whether the node's answer to it is lost, and what the payment left at the relay and the node.
+  const stops = {
+    'after bind': { last: 'bind', relayed: 1, sent: [0, 0] },
+    'after the signature': { last: 'sign', relayed: 2, sent: [0, 0] },
+    'after the confirmation': { last: 'confirmTx', relayed: 3, sent: [1, 0] },
+    'after the broadcast': { last: 'broadcastTx', relayed: 5, sent: [1, 1] },
+    'after a broadcast whose answer is lost': { last: 'broadcastTx', lost: true, relayed: 5, sent: [1, 1] },
+  };
+  for (const [name, { last, lost = false, relayed, sent: [confirms, broadcasts] }] of Object.entries(stops)) {
+    await t.test(name, async (t) => {
+      t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+      const w = await declinedPaymentWorld(t), a = await w.handedOut('first');
+      if (lost) w.node.mode = 'drop-broadcast';
+      const { hash, refused } = await w.pay(a, { last });
+      assert.equal(refused?.[0], lost ? 'broadcastTx' : undefined);
+      const seen = w.seen();
+      assert.deepEqual(seen, { dialogs: 1, signatures: last === 'bind' ? 0 : 1, relayed, confirms: Array(confirms).fill(hash), broadcasts: Array(broadcasts).fill(hash) });
+      t.mock.timers.tick(PAST_LEASE_MS);
+      assert.deepEqual([(await w.report(a, 'user_rejected')).status, await w.cancel(a)], ['payment_uncertain', HELD]);
+      await assert.rejects(w.prepare('next'), unresolved(a));
+      assert.equal(w.laneOf(a), 'signed');
+      assert.deepEqual(w.seen(), seen, 'nothing more was asked, signed or sent');
+      if (!lost) return;
+      // The page's recheck finds the sent payment by the hash the relay itself kept. The app's public chain reader does not
+      // settle a native payment, so the purchase stays reported and the wallet held.
+      assert.equal(w.coordinates(a).reportedTxHash, null);
+      assert.equal((await w.recheck(a)).status, 'broadcast_reported');
+      const { reportedTxHash, observation } = w.coordinates(a);
+      assert.deepEqual([reportedTxHash, observation.observation.status], [hash, 'unavailable']);
+      await assert.rejects(w.prepare('next'), unresolved(a));
+      assert.deepEqual(w.seen(), seen, 'the recheck sends nothing');
+    });
+  }
+});
+
+test('a reader that fails keeps the wallet held until it answers again', async (t) => {
+  const w = await declinedPaymentWorld(t), a = await w.handedOut('first'), rename = (from, to) => w.h.app.db.exec(`ALTER TABLE ${from} RENAME TO ${to}`);
+  await w.pay(a, { fails: { step: 'fee', code: 'upstream_unavailable' } });
+  rename('signed_relay_grants', 'unreadable_grants');
+  assert.deepEqual([(await w.report(a, 'upstream_unavailable')).status, await w.cancel(a)], ['payment_uncertain', HELD]);
+  await assert.rejects(w.prepare('next'), unresolved(a));
+  assert.throws(() => w.laneOf(a), /no such table/);
+  assert.deepEqual(w.seen(), UNTOUCHED);
+  rename('unreadable_grants', 'signed_relay_grants');
+  await assert.rejects(w.prepare('next'), unresolved(a), 'an answer alone frees nothing');
+  assert.deepEqual(await w.cancel(a), FREED);
+  assert.equal((await w.prepare('next')).created, true);
+});
+
+// Regression coverage of the relay's own status check, which this release relies on.
+test('after the cancel every late request for the old payment is refused, also after a restart and while the next purchase pays', async (t) => {
+  const w = await declinedPaymentWorld(t), a = await w.handedOut('first');
+  await w.pay(a, { fails: { step: 'dialog', code: 'user_rejected' } });
+  await w.report(a, 'user_rejected');
+  assert.deepEqual(await w.cancel(a), FREED);
+  await assertLateRequestsRefused(w, a);
+  const b = await w.handedOut('next'), beforePay = transport.calls.length;
+  const { hash, refused } = await w.pay(b, { inDialog: () => assertLateRequestsRefused(w, a) });
+  assert.equal(refused, null);
+  assert.ok(transport.calls.length > beforePay, 'the transport hook records real relay calls');
+  await w.restart();
+  await assertLateRequestsRefused(w, a);
+  const { signatures, confirms, broadcasts } = w.seen();
+  assert.deepEqual([signatures, confirms, broadcasts, w.status(a)], [1, [hash], [hash], 'cancelled']);
+});
+
+// Regression coverage of the wallet source's own cancel record, which this release relies on.
+test('a request that slips in before the purchase is marked cancelled gets no lease', async (t) => {
+  for (const late of [true, false]) {
+    await t.test(late ? 'with the late request' : 'without it', async (t) => {
+      const w = await declinedPaymentWorld(t), a = await w.handedOut('first');
+      await w.pay(a, { fails: { step: 'dialog', code: 'user_rejected' } });
+      await w.report(a, 'user_rejected');
+      assert.deepEqual(await w.cancelAtSource(a), { cancelled: true, claimed: null });
+      assert.equal(w.status(a), 'payment_handoff', 'the process stopped before the purchase was marked');
+      if (late) {
+        assert.deepEqual(await w.pay(a), { hash: undefined, refused: ['signature', 409, 'payment_cancelled'] });
+        assert.deepEqual(w.relayed, [['bind', 200], ['signature', 409, 'payment_cancelled']]);
+      }
+      const { signatures, confirms, broadcasts } = w.seen();
+      assert.deepEqual([signatures, confirms, broadcasts], [0, [], []]);
+      if (!late) return assert.deepEqual(await w.cancel(a), FREED);
+      assert.equal((await w.cancel(a)).cancelled, false);
+      await assert.rejects(w.prepare('next'), unresolved(a));
+    });
+  }
+});
+
+test('a signature request with an upper-case payload digest is refused before any relay call', async (t) => {
+  const w = await declinedPaymentWorld(t), a = await w.handedOut('first');
+  await w.pay(a, { fails: { step: 'dialog', code: 'user_rejected' } });
+  await w.report(a, 'user_rejected');
+  assert.deepEqual(await w.cancelAtSource(a), { cancelled: true, claimed: null });
+  const bound = await a.steps.bind();
+  assert.equal(bound.status, 200);
+  const calls = transport.calls.length;
+  assert.ok(calls > 0);
+  const upper = { ...a.transfer, payloadDigest: a.transfer.payloadDigest.toUpperCase() };
+  assert.notEqual(upper.payloadDigest, a.transfer.payloadDigest);
+  assert.deepEqual(await a.steps.signature(bound.body.binding, upper), REFUSED);
+  assert.equal(transport.calls.length, calls, 'the upper-case digest never reaches the relay');
+  const { signatures, confirms, broadcasts } = w.seen();
+  assert.deepEqual([signatures, confirms, broadcasts], [0, [], []]);
+});

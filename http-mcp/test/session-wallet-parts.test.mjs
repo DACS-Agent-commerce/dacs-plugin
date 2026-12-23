@@ -406,11 +406,18 @@ test('a prepare takes the seller address only from the verified Listing it was g
 
 test('the session protocol is given the journal and the source capability and no seller endpoint', async (t) => {
   const world = await admittedSessionWorld(t);
-  await world.openSession(await world.linkBuyer());
+  const { prepared: { id: operationId } } = await world.openSession(await world.linkBuyer());
   const [options] = world.captured.protocols;
   const [{ sourceCapability, options: sourceOptions }] = world.captured.sources;
-  assert.deepEqual(Object.keys(options.dacsProtocol).sort(), [...NATIVE_INPUTS, 'walletAgreement']);
+  assert.deepEqual(Object.keys(options.dacsProtocol).sort(), [...NATIVE_INPUTS, 'signedLane', 'walletAgreement']);
   assert.equal(Object.hasOwn(options.dacsProtocol, 'sellerEndpoint'), false);
+  // The lane reader answers from this server's own grants, about a payment only.
+  const { signedLane } = options.dacsProtocol;
+  assert.equal(signedLane({ operationId, kind: 'native' }), 'unsigned');
+  assert.throws(() => signedLane({ operationId, kind: 'pay' }), { name: 'TypeError', message: 'signed_lane_kind_unknown' });
+  world.h.app.db.exec('ALTER TABLE signed_relay_grants RENAME TO unreadable_grants');
+  assert.throws(() => signedLane({ operationId, kind: 'native' }), /no such table/);
+  world.h.app.db.exec('ALTER TABLE unreadable_grants RENAME TO signed_relay_grants');
   const { walletAgreement } = options.dacsProtocol;
   assert.equal(Object.hasOwn(walletAgreement, 'sellerEndpoint'), false);
   assert.deepEqual(Object.keys(walletAgreement).sort(), ['bridgeFor', 'journal', 'network', 'readAgreementDelivery', 'rpcUrl', 'sourceCapability']);
