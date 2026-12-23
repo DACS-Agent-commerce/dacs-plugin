@@ -770,7 +770,7 @@ Files: 960 (verbatim 391, edited 243, changed here 104, added 222).
 | `scripts/public-gate/history.mjs` | `d6aef61b1eb348ad3c0bb3bfebc1b5c66270d7a5` | added: public-content gate source; then changed here: history message line numbers |
 | `scripts/public-gate/objects.mjs` | `11307f54b9b8b783332e2ce0fbf9a2e9bafcae65` | added: public-content gate source; then changed here: reporting unreadable commit objects |
 | `scripts/public-gate/redact.mjs` | `70e2e3810146bc87c94bdbc608a9707068f61705` | added: public-content gate source; then changed here: import check reports |
-| `scripts/public-gate/rules-private.mjs` | `0becce923e30d40d4f73e296b5fee5ea52805f82` | added: public-content gate source; then changed here: import check reports |
+| `scripts/public-gate/rules-private.mjs` | `06eada487c1363816f0c96b8bf19f677df62c905` | added: public-content gate source; then changed here: import check reports; then changed here: two comments name the documented exception |
 | `stdio-mcp/.claude-plugin/marketplace.json` | `d84732871f473d7f9e0bc6a1144bae8b0646af0f` | verbatim |
 | `stdio-mcp/.claude-plugin/plugin.json` | `2484d1ba9ba45887611ab6607fb08d6ac88a3466` | edited: RPC and opt-in descriptions name no host and do not direct testnet writes to the mainnet opt-in; then changed here: the DACS Directory URL option |
 | `stdio-mcp/.gitignore` | `db95153686d0c7bbbc1ffe2b84468bf9a5f979af` | verbatim |
