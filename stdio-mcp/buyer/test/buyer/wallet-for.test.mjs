@@ -49,6 +49,18 @@ async function setup(t, answer) {
   return { world, open, walletFor, step, refuses, opens, approve, reserve, bind };
 }
 
+/** Run `work` and assert that no unhandled promise rejection occurred while it ran or on the next turn. */
+async function withoutUnhandledRejections(work) {
+  const unhandled = [];
+  const onUnhandled = reason => unhandled.push(reason);
+  process.on('unhandledRejection', onUnhandled);
+  try {
+    await work();
+    await new Promise(resolve => setImmediate(resolve));
+  } finally { process.off('unhandledRejection', onUnhandled); }
+  assert.deepEqual(unhandled, []);
+}
+
 test('walletFor refuses a step that is not registered for every stage it is given, before any session is opened', async t => {
   const { world, walletFor, step, refuses, opens, approve } = await setup(t);
   await world.runLocked(async owner => {
@@ -63,6 +75,65 @@ test('walletFor refuses a step that is not registered for every stage it is give
     await opens(() => walletFor(owner, step({ stillCovers })));
     world.advance(DAY_MS);
     await refuses(DAY_CHANGED, () => walletFor(owner, step({ stillCovers })));
+  });
+});
+
+for (const approval of [1, 2]) test(`walletFor refuses an empty stage list for approval ${approval} before any session is opened`, async t => {
+  const { world, walletFor, step, refuses, approve } = await setup(t);
+  await world.runLocked(async owner => {
+    await approve(owner, approval);
+    await refuses(INVALID, () => walletFor(owner, step({ stages: [], approval })));
+    await refuses(INVALID, () => walletFor(owner, step({ stages: [], approval, stillCovers: () => {} })));
+  });
+});
+
+test('walletFor refuses a stage check that returns anything other than undefined, and suppresses a returned rejected promise', async t => {
+  const { world, walletFor, step, refuses, approve } = await setup(t);
+  await world.runLocked(async owner => {
+    await approve(owner, 1);
+    await withoutUnhandledRejections(async () => {
+      for (const returned of [false, true, null, 0, () => Promise.resolve(), () => Promise.reject(new Error('late stage rejection'))]) {
+        const stillCovers = () => typeof returned === 'function' ? returned() : returned;
+        await refuses(INVALID, () => walletFor(owner, step({ stillCovers })));
+      }
+    });
+  });
+});
+
+test('registrationCheck refuses a lane check that returns anything other than undefined, and suppresses a returned rejected promise', async t => {
+  let answer;
+  const { world, open, step, opens, approve } = await setup(t);
+  const lane = { ...world.lane, egressAllowed: () => typeof answer === 'function' ? answer() : answer };
+  const walletFor = createWalletFor({ lane, guard: world.guard, openStepSession: open });
+  await world.runLocked(async owner => {
+    await approve(owner, 1);
+    const { stillCovers } = world.openStep(owner, { stages: ['anchor'] });
+    const { step: { synchronousChecks: [, check] } } = await opens(() => walletFor(owner, step({ stillCovers })));
+    await withoutUnhandledRejections(async () => {
+      for (const returned of [false, true, null, 0, () => Promise.resolve(), () => Promise.reject(new Error('late lane rejection'))]) {
+        answer = returned;
+        for (const phase of ['confirmTx', 'broadcastTx']) assert.throws(() => check({ phase }), { code: INVALID });
+      }
+    });
+  });
+});
+
+test('registrationCheck refuses an unknown phase on both staged and stage-free steps', async t => {
+  const { world, open, step, opens, approve, bind } = await setup(t), asked = [];
+  const lane = { ...world.lane, egressAllowed(request) { asked.push(request); return world.lane.egressAllowed(request); } };
+  const walletFor = createWalletFor({ lane, guard: world.guard, openStepSession: open });
+  await world.runLocked(async owner => {
+    await approve(owner, 1);
+    await bind(owner, 'anchor');
+    const { stillCovers } = world.openStep(owner, { stages: ['anchor'] });
+    const { step: { synchronousChecks: [, stagedCheck] } } = await opens(() => walletFor(owner, step({ stillCovers })));
+    await approve(owner, 'R');
+    const { step: { synchronousChecks: [, renewalCheck] } } = await opens(() => walletFor(owner, step({ stages: [], approval: 'R' })));
+    for (const check of [stagedCheck, renewalCheck]) {
+      for (const phase of ['send', 'other', '', undefined, null]) assert.throws(() => check({ phase }), { code: 'approval_write_unknown' });
+      assert.throws(() => check({}), { code: 'approval_write_unknown' });
+    }
+    assert.deepEqual(asked, []);
   });
 });
 
@@ -131,7 +202,10 @@ test('walletFor opens a re-approval step that has no stages once its re-approval
     await refuses(MISSING, ask());
     // The guard itself takes no forged, changed or used selection, and saves nothing for one.
     const { input: other } = await world.renewal(PURCHASE, { sessionPublicKey: '5'.repeat(64) }), record = approvedSelection => () => world.guard.recordReapproval(owner, { ...input, approvedSelection });
-    for (const selection of [Object.freeze({}), undefined, world.issueSelection(other)]) await refuses(BAD_SELECTION, record(selection));
+    const mismatched = world.issueSelection(other);
+    for (const selection of [Object.freeze({}), undefined, mismatched]) await refuses(BAD_SELECTION, record(selection));
+    // A refused selection is voided before comparison and cannot be used for its original payload either.
+    await refuses(BAD_SELECTION, () => world.guard.recordReapproval(owner, { ...other, approvedSelection: mismatched }));
 
     const used = world.issueSelection(input), saved = await record(used)();
     assert.deepEqual([saved.payloadHash, saved.round], [sha256Hex(bytes), 1]);
@@ -174,7 +248,7 @@ test("walletFor hands the opener the guard's approve, the step's own fields and 
     }
     world.advance(DAY_MS);
     assert.throws(() => check({ phase: 'broadcastTx' }), { code: DAY_CHANGED });
-    world.advance(-DAY_MS);
+    world.advance(-DAY_MS, { counter: false });
     assert.equal(check({ phase: 'broadcastTx' }), undefined);
     registration.release();
     assert.throws(() => check({ phase: 'broadcastTx' }), { code: INVALID });
@@ -328,6 +402,32 @@ test('a paid request without a permit is refused through the wallet the frame ha
     return [...inside, ...await ask()];
   });
   assert.deepEqual(codes, Array(4).fill([false, 'paid_approval_required']));
+  assert.deepEqual(rig.counts(), { keystoreEntries: 1, signatures: 0, sends: 0 });
+});
+
+test('a permitted paid write that is not claimed in the guard is refused by synchronousChecks before any signature or send', async t => {
+  const { world, rig, run, approve1 } = await frameSetup(t);
+  await approve1();
+  const payee = world.readOperation(PURCHASE).payee, amount = String(world.priceOs);
+  const request = {
+    method: 'sendTransaction',
+    params: [{
+      content: {
+        type: 'native', from: world.address, to: payee, amount,
+        data: ['native', { nativeOperation: 'send', args: [payee, amount] }],
+        nonce: 8, timestamp: START,
+        transaction_fee: { network_fee: 0, rpc_fee: 0, additional_fee: 0, rpc_address: null },
+      },
+      signature: null, hash: '', status: '', blockNumber: null,
+    }],
+  };
+  const answer = await run(async ({ wallet }) => {
+    const { prepared, content } = await wallet.preparePaidWrite(request, { feeCeilingOs: PAID_WRITE_FEE_CEILING_OS });
+    const permit = await wallet.authorizePaidWrite(prepared, content);
+    return wallet.runStep(() => wallet.request(request, { paidApproval: permit }));
+  });
+  assert.equal(answer.success, false);
+  assert.equal(answer.error.code, 'approval_write_unclaimed');
   assert.deepEqual(rig.counts(), { keystoreEntries: 1, signatures: 0, sends: 0 });
 });
 

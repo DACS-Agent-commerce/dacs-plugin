@@ -49,7 +49,7 @@ export async function createWalletForWorld(t, { priceOs = 1_000_000_000n } = {})
   const clock = { now: () => now }, day = () => new Date(now);
   const guards = { effectsStopped: () => isStopped, effectsStoppedReason: () => isStopped ? 'kill' : null };
   const rig = createStepSessionRig(t, { clock, guards });
-  const { keystorePath, expectedAddress: address, binding, currentLocal, purchase, jobId, seller } = await rig.prepare();
+  const { keystorePath, expectedAddress: address, binding, currentLocal, purchase, jobId, seller, lookups } = await rig.prepare();
 
   const buyer = AGENT + address.slice(2).toLowerCase(), payee = '0x' + seller.slice(AGENT.length), { profile } = binding;
   const listingPin = { listingId: 'fixture-listing', version: 1, contentHash: 'a'.repeat(64) }, notBefore = START, expiresAt = START + 120_000;
@@ -83,17 +83,19 @@ export async function createWalletForWorld(t, { priceOs = 1_000_000_000n } = {})
   };
   const admission = { bind: observeNetwork, fences: { async beforeSignature(saved) {
     if (!issued.has(saved) || now >= saved.expiresAt) throw refusal('network_record_invalid');
-    return observeNetwork();
+    const fresh = await observeNetwork();
+    if (now >= saved.expiresAt) throw refusal('network_record_invalid');
+    return fresh;
   } } };
 
   const selections = new Map();
   const snapshot = ({ purchaseId, operationId, payload, message }) => canonicalize({ purchaseId, operationId, payload, message, sessionPublicKey: payload.sessionPublicKey });
-  /** Use up one selection. It must be unused, unexpired and for exactly this renewal. */
+  /** Use up one selection. It is voided before comparison and must be unused, unexpired and for exactly this renewal. */
   function consumeApprovedSelection(selection, { payload, message, sessionPublicKey, purchaseId, operationId }) {
     const kept = selections.get(selection);
+    selections.delete(selection);
     const isRight = kept && now < kept.expiresAt && !isStopped && kept.text === canonicalize({ purchaseId, operationId, payload, message, sessionPublicKey });
     if (!isRight) throw refusal('approval_selection_invalid');
-    selections.delete(selection);
   }
   function issueSelection(approved) {
     const selection = Object.freeze({});
@@ -111,7 +113,9 @@ export async function createWalletForWorld(t, { priceOs = 1_000_000_000n } = {})
   const binding2 = (id, feeCeilingOs) => ({ ...only(readOperation(id), [...SCOPE, 'payee', 'challenge']), priceOs: readOperation(id).agreement.priceOs, feeCeilingOs, expiresAt: START + 60_000 });
   async function renewal(id, { sessionPublicKey = '3'.repeat(64), ...change } = {}) {
     assert.ok(![firstKey, buyer.slice(AGENT.length), seller.slice(AGENT.length)].includes(sessionPublicKey), 'the renewed key is a new one');
-    const payload = { ...payloadWith(sessionPublicKey), ...change }, bytes = await sellerSessionDelegationSigningBytes(payload, binding, currentLocal());
+    const payload = { ...payloadWith(sessionPublicKey), ...change }, before = { jobs: lookups.jobs.length, claims: lookups.claims.length };
+    const bytes = await sellerSessionDelegationSigningBytes(payload, binding, currentLocal());
+    assert.ok(lookups.jobs.slice(before.jobs).includes(payload.jobId) && lookups.claims.slice(before.claims).includes(payload.seller), 'the renewal asked for this job and seller itself');
     return { bytes, input: { purchaseId: id, operationId: id, payload, message: bytes.toString('utf8'), expiresAt: START + 30_000 } };
   }
 
@@ -131,7 +135,7 @@ export async function createWalletForWorld(t, { priceOs = 1_000_000_000n } = {})
     return saved;
   }
   async function openReapproval(owner, input) {
-    const { purchaseId } = input, { lookups } = await rig.prepare();
+    const { purchaseId } = input;
     await openApproval1(owner, binding1(purchaseId));
     const approvedSelection = issueSelection(input), before = { jobs: lookups.jobs.length, claims: lookups.claims.length };
     const saved = await guard.recordReapproval(owner, { ...input, approvedSelection });
@@ -145,9 +149,13 @@ export async function createWalletForWorld(t, { priceOs = 1_000_000_000n } = {})
     return { registration, stillCovers: stage => registration.stillCovers(stage) };
   }
 
-  const advance = (ms, { counter = true } = {}) => { now += ms; if (counter) elapsed += ms; };
+  const advance = (ms, { counter = true } = {}) => {
+    assert.ok(!counter || ms >= 0, 'the monotonic counter does not move backwards');
+    now += ms;
+    if (counter) elapsed += ms;
+  };
   return { journal, ledger, lane, guard, clock, guards, rig, readOperation, issueSelection, payeeChecks, binding, currentLocal, address, priceOs,
     runLocked: fn => journal.withLock(fn), binding1, binding2, renewal, openApproval1, openApproval2, openReapproval, openStep,
-    advance, tick: ms => { elapsed += ms; }, stop: stopped => { isStopped = stopped; },
+    advance, tick: ms => { assert.ok(ms >= 0, 'the monotonic counter does not move backwards'); elapsed += ms; }, stop: stopped => { isStopped = stopped; },
     effects: async () => ({ journal: JSON.stringify(await journal.read()), spent: ledger.spentToday(), ...rig.counts() }) };
 }
