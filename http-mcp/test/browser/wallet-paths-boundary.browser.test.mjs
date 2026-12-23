@@ -351,7 +351,12 @@ test('TP-1 Agreement CREATE provider wiring commits the signed record before con
   assert.equal(w.prompts[0].content.chainIdentity, w.binding.chainIdentity);
   assert.equal(w.prompts[0].content.debit.totalDem, '7');
   assert.equal(w.prompts[0].content.exactCreate, JSON.stringify(w.signed.content.data[1]));
-  assert.ok(w.events.lastIndexOf('network') < w.events.indexOf('confirm'));
+  // The chain is read again before the confirmation, and once more between the broadcast claim and the send.
+  const reads = w.events.flatMap((event, at) => (event === 'network' ? [at] : []));
+  const [confirm, claim, send] = ['confirm', 'broadcast', 'send'].map((event) => w.events.indexOf(event));
+  assert.ok(reads.some((at) => at > w.events.indexOf('sign') && at < confirm));
+  assert.deepEqual(reads.filter((at) => at > confirm), [claim + 1]);
+  assert.equal(send, claim + 2);
 });
 
 test('transaction consent shows the review hold and only checked payment and binding fields', async (t) => {
@@ -639,6 +644,8 @@ test('only an explicit node fork answer can authorize the runtime transaction by
     if (variant === 'missing') delete answer.forks;
     if (variant === 'absent') delete answer.forks.signatureDomain;
     if (variant === 'malformed') answer.forks.signatureDomain.activated = 1;
+    // The approval is given for the chain with this fork active, so the wallet's own reads name it too.
+    if (variant === 'active') w.network = structuredClone(answer);
     if (variant === 'unread') {
       w.demos._isPostForkCached = async () => true;
       w.demos._chainIdCached = async () => 7;

@@ -59,6 +59,8 @@ async function purchase(t) {
       if (message !== 'getNetworkInfo') return reply;
       const info = await reply.json();
       info.response.forks.osDenomination.activationHeight = 0;
+      // The page signs only for a node whose answer names the pinned chain.
+      info.response.chainIdentity = authority().chainIdentity;
       return Response.json(info);
     }
     const send = (changes = {}) => networkFetch(url, { ...init, headers: { ...init.headers, origin: PUBLIC_ORIGIN }, ...changes });
