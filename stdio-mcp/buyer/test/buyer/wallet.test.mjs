@@ -13,7 +13,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {randomUUID} from 'node:crypto';
 import {contentHash} from '@kynesyslabs/dacs/canonical';
-import {writeBlocker} from '../../../dist/config.js';
+import {writeBlocker} from '../../dist/config.js';
 import {fixtureOffer} from '../../src/adapters.mjs';
 import {createPurchaseJournal} from '../../src/journal.mjs';
 import {FEE_CEILING_DEM, FEE_CEILING_OS} from '../../src/write-fee.mjs';

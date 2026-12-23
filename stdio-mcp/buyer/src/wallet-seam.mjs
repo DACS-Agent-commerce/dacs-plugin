@@ -1,7 +1,7 @@
 import {existsSync,realpathSync,openSync,closeSync,fsyncSync,readFileSync,statSync} from 'node:fs';
 import {dirname,join} from 'node:path';
-import {SpendLedger} from '../../dist/spend.js';
-import {demToOs,osToDem,parseOs} from '../../dist/amount.js';
+import {SpendLedger} from '../dist/spend.js';
+import {demToOs,osToDem,parseOs} from '../dist/amount.js';
 import {createPurchaseJournal,createPurchaseStore} from './journal.mjs';
 import {PAYEE} from './payee.mjs';
 
@@ -46,14 +46,14 @@ export async function createKeystoreWalletActions({config, admitTestnet, bindTes
   const store=createPurchaseStore(journal);
   const ledger=new SpendLedger(`${keyPath}.purchase-budget`,config.dailyCapOs,now);
   const calls=[];
-  function stopped(){if(existsSync(join(config.stateDir,'KILL')) || existsSync(join(dirname(keyPath),'KILL'))) throw Error('Writes are stopped');}
+  function stopped(){for(const dir of [config.stateDir,dirname(keyPath)]) for(const marker of ['KILL','STOP']) if(existsSync(join(dir,marker))) throw Error('Writes are stopped');}
   /** Check price, payment fee and anchor against today's remaining cap.
    * For Pay, check only the purchase's persisted reservation. */
   async function checkBudget(terms,feeCeiling,anchorCeilingOs=0n,purchaseId) {
     stopped();
     let feeOs = 0n;
     try { feeOs = parseOs(feeCeiling); } catch { /* refused below */ }
-    if (feeOs <= 0n || feeOs.toString() !== feeCeiling) throw Error('purchase_authority_refused');
+    if (feeOs <= 0n || feeOs.toString() !== feeCeiling || anchorCeilingOs < 0n) throw Error('purchase_authority_refused');
     const amount=demToOs(terms.price.amount)+feeOs+anchorCeilingOs;
     if (purchaseId !== undefined) {
       const entry=(await journal.read()).entries[purchaseId];

@@ -21,9 +21,12 @@ export function transactionDomainCases(label, makeCheck) {
       assert.equal(await check(answer, 'domain'), unavailable);
     });
   }
-  test(`${label}: unseen chain with no forks member verifies only the bare hash`, async (t) => {
+  // demosdk 4.0.34 websdk/demosclass.js:2368-2371,2438-2442 requires denomination data to sign.
+  // Read-only checks of historical signatures retain the legacy bare-hash rule.
+  const signing = label === 'browser provider';
+  test(`${label}: unseen chain with no forks member ${signing ? 'refuses signing' : 'verifies only the bare hash'}`, async (t) => {
     const check = await makeCheck(t);
-    assert.equal(await check(noForks(1), 'bare'), 'valid');
+    assert.equal(await check(noForks(1), 'bare'), signing ? 'invalid' : 'valid');
     assert.equal(await check(noForks(1), 'domain'), 'invalid');
   });
   test(`${label}: active chain 1 then no forks member refuses`, async (t) => {

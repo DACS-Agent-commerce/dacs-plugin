@@ -1,4 +1,4 @@
-/** The SDK's canonical job ID, copied so that the wallet loads no SDK purchase code; a test compares the two. */
+/** The SDK's canonical job ID, copied so that this module needs no SDK import; a test compares the two. */
 export const JOB_ID = /^[0-7][0-9A-HJKMNP-TV-Z]{25}$/;
 /** Freeze a journal tree and return it, including all nested records and arrays. */
 export function deepFreeze(value) {
