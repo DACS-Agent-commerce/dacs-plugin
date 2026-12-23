@@ -35,13 +35,15 @@ const HOST_TABLES = `
   CREATE TABLE stdio_purchase_charges (purchase_id TEXT PRIMARY KEY, charged_os TEXT NOT NULL);`;
 // The handles this module opened and has not closed, and the chain each built service reads its fee from.
 const openHandles = new WeakSet(), feeTies = new WeakMap();
-/** The client's own floor for purchases: ^22.22.2 or ^24.15.0. */
-function runtimeSupported() {
-  const [, major, minor, patch] = (/^v(\d+)\.(\d+)\.(\d+)$/.exec(process.version) ?? []).map(Number);
-  return (major === 22 && (minor > 22 || (minor === 22 && patch >= 2))) || (major === 24 && minor >= 15);
-}
 /** An error whose message and `code` are the same short code. */
 const refusal = (code, cause) => Object.assign(new Error(code, cause && {cause}), {code});
+/** Throws runtime_unsupported unless this Node is in the client's own range for purchases: ^22.22.2 or ^24.15.0. */
+export function assertPurchaseRuntime() {
+  const [, major, minor, patch] = (/^v(\d+)\.(\d+)\.(\d+)$/.exec(process.version) ?? []).map(Number);
+  if (!((major === 22 && (minor > 22 || (minor === 22 && patch >= 2))) || (major === 24 && minor >= 15))) throw refusal('runtime_unsupported');
+}
+/** The one file of a keystore's purchase store. */
+const storeFile = keystoreRealPath => `${keystoreRealPath}.purchases.sqlite`;
 /** Throws for the first option that failed its check. The value is not in the error. */
 function requireOptions(checks) {
   const code = 'purchase_store_option_invalid', option = Object.keys(checks).find(name => !checks[name]);
@@ -131,13 +133,13 @@ function createSavedPurchases({db, store, journal}) {
  * journal nor the directory has one. The caller ends it with `close()`. Refuses runtime_unsupported first, then purchase_store_option_invalid
  * with the `option`. A file and a journal that do not belong together refuse until a person moves the file aside. */
 export async function openPurchaseStore({owner, journal, keystoreRealPath, clock} = {}) {
-  if (!runtimeSupported()) throw refusal('runtime_unsupported');
+  assertPurchaseRuntime();
   const methods = ['withLock', 'update', 'liveView', 'approvalView', 'archivedApproval', 'isLive', 'isInOwnerCallback'];
   requireOptions({owner: owner !== null && typeof owner === 'object', journal: methods.every(name => typeof journal?.[name] === 'function'),
     keystoreRealPath: isText(keystoreRealPath) && isAbsolute(keystoreRealPath), clock: typeof clock?.now === 'function'});
   const {DatabaseSync} = await import('node:sqlite');
   if (!journal.isInOwnerCallback(owner)) throw refusal('purchase_lane_owner_required');
-  const {revision, store: named} = journal.liveView(), path = `${keystoreRealPath}.purchases.sqlite`;
+  const {revision, store: named} = journal.liveView(), path = storeFile(keystoreRealPath);
   if (existsSync(path) !== !!named) throw refusal(MISSING);
   if (!named) closeSync(openSync(path, 'wx', 0o600));
   const db = new DatabaseSync(path);
@@ -151,6 +153,47 @@ export async function openPurchaseStore({owner, journal, keystoreRealPath, clock
     const coordinates = createCoordinateStore({db, now: () => clock.now()}), savedPurchases = createSavedPurchases({db, store, journal});
     openHandles.add(db);
     return Object.freeze({db, store, coordinates, identity, path, savedPurchases, close() { if (openHandles.delete(db)) db.close(); }});
+  } catch (error) { db.close(); throw error; }
+}
+
+/** Runs one read of the saved view. No cause is kept: a parser's error quotes the text it read. */
+function readSaved(work) { try { return work(); } catch { throw refusal('purchase_store_unavailable'); } }
+/** A saved JSON object. Any other JSON value is not a purchase. */
+function savedObject(text) {
+  const value = JSON.parse(text);
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) throw new TypeError('not an object');
+  return value;
+}
+// The members of the client's own operation, by its private table. The hash of the handoff value is not among them.
+const SAVED_PURCHASE = `SELECT id, account_id AS accountId, kind, idempotency_key AS idempotencyKey, request_hash AS requestHash, status, subject_id AS subjectId,
+  terms, terms_hash AS termsHash, state, expires_at AS expiresAt, created_at AS createdAt, updated_at AS updatedAt
+  FROM operations WHERE id = ? AND account_id = ? AND kind = 'purchase'`;
+/** Open the saved purchases of one keystore to read them, without the wallet lock and without the handoff secret. The handle cannot write, and
+ * nothing is created. Resolves `{operation(accountId, purchaseId), history(purchaseId), close()}`, or null when neither the journal nor the
+ * directory has a store. Refuses runtime_unsupported first, then purchase_store_option_invalid with the `option`, then with the journal's own
+ * refusal, then like openPurchaseStore for a file and a journal that do not belong together, and purchase_store_unavailable for a failed read. */
+export async function openSavedPurchases({journal, keystoreRealPath} = {}) {
+  assertPurchaseRuntime();
+  requireOptions({journal: typeof journal?.read === 'function', keystoreRealPath: isText(keystoreRealPath) && isAbsolute(keystoreRealPath)});
+  // With the journal and its marker both gone there is nothing to read. With one of them gone the journal refuses by itself.
+  const hasJournal = ['.purchases.json', '.purchase-initialized'].some(suffix => existsSync(keystoreRealPath + suffix));
+  const named = hasJournal ? (await journal.read()).store : undefined, path = storeFile(keystoreRealPath);
+  if (existsSync(path) !== !!named) throw refusal(MISSING);
+  if (!named) return null;
+  const {DatabaseSync} = await import('node:sqlite');
+  const db = readSaved(() => new DatabaseSync(path, {readOnly: true, timeout: 1_000}));
+  try {
+    const rows = readSaved(() => db.prepare('SELECT identity FROM stdio_store_identity').all());
+    if (rows.length !== 1 || rows[0].identity !== named.identity) throw refusal(MISSING);
+    const [purchase, events] = readSaved(() => [SAVED_PURCHASE, 'SELECT seq, at, type, data FROM operation_events WHERE operation_id = ? ORDER BY seq'].map(sql => db.prepare(sql)));
+    return Object.freeze({
+      operation: (accountId, purchaseId) => readSaved(() => {
+        const row = purchase.get(purchaseId, accountId);
+        return row ? {...row, terms: savedObject(row.terms), state: savedObject(row.state)} : null;
+      }),
+      history: purchaseId => readSaved(() => events.all(purchaseId).map(row => ({...row, data: JSON.parse(row.data)}))),
+      close() { db.close(); },
+    });
   } catch (error) { db.close(); throw error; }
 }
 

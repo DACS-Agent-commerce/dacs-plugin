@@ -22,6 +22,9 @@ const allowed = {
     names: ['../fixtures/client-hold-open.mjs'], preloads: []},
   'test/helpers/fee-ceiling-hook.mjs': {replaces: 'the client package in the fee test',
     names: ['../fixtures/fee-ceiling-client.mjs', '@kynesyslabs/dacs-client'], preloads: []},
+  // The test that imports it holds one test and runs in a process of its own.
+  'test/helpers/sdk-export-hook.mjs': {replaces: 'the client package, by itself with a fee limit that the test can change',
+    names: ['../fixtures/sdk-export-client.mjs', '@kynesyslabs/dacs-client'], preloads: []},
   'test/buyer/budget.test.mjs': {replaces: 'nothing itself: it starts a child with the fee hook',
     names: [], preloads: ['../helpers/fee-ceiling-hook.mjs']},
   'test/buyer/guards.test.mjs': {replaces: 'nothing itself: it starts a child with the activation hook',
