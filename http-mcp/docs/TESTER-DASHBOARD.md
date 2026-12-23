@@ -188,8 +188,13 @@ points at the step most testers would do next.
       transaction hash. Waiting or unavailable is **not** completion. A
       `Prepare` answer for an already finished purchase shows its plain status,
       with no review link and no receipt until **Refresh receipt** reads it.
-   4. **Cancel pending purchase** (`cancel_wallet_handoff`) is offered while a
-      purchase is still pending.
+   4. The dashboard shows **Cancel pending purchase** while a purchase is
+      pending (`awaiting_approval`, `approved` or `payment_handoff`) and calls
+      `cancel_wallet_handoff`, but the plugin server refuses to cancel a
+      purchase (`sdk_purchases_off` in the offline launcher, and
+      `purchase_path_held` or `agreement_mode_required` when
+      `DACS_SDK_PURCHASES=on`). `cancel_wallet_handoff` cancels only an unsent
+      v1 publication.
    5. **Prepare simulated purchase** after a purchase has finished
       (`settled_verified`, `cancelled`, `payment_failed`, `payment_mismatch`,
       `expired`, `terms_changed` or `superseded`) starts a **new** purchase. It
@@ -311,8 +316,8 @@ keys, passwords, recovery phrases, backups or keys.
 - Close the portal tab, or press **Reject** in the wallet dialog. Nothing is
   retried automatically.
 - A declined sign-in links nothing.
-- A rejected purchase stays `awaiting_approval` and can be cancelled from the
-  dashboard; it never shows a receipt.
+- A rejected purchase stays `awaiting_approval` and never shows a receipt; the
+  plugin server refuses `cancel_wallet_handoff` for a purchase.
 - An unpublished listing can be cancelled; it never shows a published stage.
 - A rejected identity change reports `rejected_before_send`.
 - An identity action the built-in wallet stops before sending is
