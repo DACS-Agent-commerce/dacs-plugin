@@ -108,7 +108,8 @@ test('every tool refuses malformed input with a closed code and repeats nothing 
     buyer: { buy: () => record(buy), status: () => record(status) } });
   const refused = { error: 'buyer_operation_refused' };
   const wrong = message => ({ error: 'invalid_listing_coordinates', message });
-  const { listingId, ...withoutId } = coords, { version, ...withoutVersion } = coords, { seller: _, ...withoutSeller } = coords;
+  const without = name => Object.fromEntries(Object.entries(coords).filter(([key]) => key !== name));
+  const [withoutId, withoutVersion, withoutSeller] = ['listingId', 'version', 'seller'].map(without);
   const cases = [
     ...[{ query: 7 }, { category: [sent] }, { seller: sent }, { limit: sent }, { cursor: { [sent]: sent } }, { [sent]: sent }]
       .map(args => [search, args, refused]),
