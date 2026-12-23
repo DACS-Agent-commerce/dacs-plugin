@@ -122,8 +122,12 @@ export function createServer(deps: Deps): McpServer {
   let generation = 0;
   /** One approved write executes at a time (wallet state, nonces and reservations stay unambiguous). */
   let inFlight = false;
-  const blocker = writeBlocker(config);
-  /** The blocker now (a purchase-only marker can appear or go after start-up). An unreadable marker path counts as blocked, with its error code. */
+  const startBlocker = writeBlocker(config);
+  /** Kept until a restart, because the write tools are only registered at the start. The end of the lock alone does not lift it, so its text says that. */
+  const blocker = startBlocker?.startsWith('this wallet is in use')
+    ? `${startBlocker} This server started meanwhile. Restart it (/mcp) when the other one has finished.`
+    : startBlocker;
+  /** The blocker now(a purchase-only marker can appear or go after start-up). An unreadable marker path counts as blocked, with its error code. */
   const blockerNow = (): string | null => {
     try {
       return blocker ?? writeBlocker(config);

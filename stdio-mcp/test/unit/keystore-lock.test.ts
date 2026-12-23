@@ -376,6 +376,31 @@ test('a keystore reached through a linked folder is one keystore with one lock',
   assert.match((await h.call('demos_tx_submit', waiting)).text, IN_USE);
 });
 
+test('a server started while the lock was taken says that it must be restarted, also once the lock is gone', async (t) => {
+  const RESTART = 'This server started meanwhile. Restart it (/mcp) when the other one has finished.';
+  const running = await locked(t);
+  writeFileSync(running.lock, 'the other server');
+  const late = await harness({ DEMOS_KEYSTORE: running.key });
+  const off = await harness({ DEMOS_MCP_ENABLE_WRITES: '0' });
+  t.after(() => { for (const h of [late, off]) rmSync(h.config.stateDir, { recursive: true, force: true }); });
+  const shown = async () => {
+    const status = (await late.call('demos_onboard_status')).json;
+    assert.equal(status.next.step, 'wallet in use');
+    return [(await late.call('demos_network_info')).json.safety.writes, status.writes, status.next.say] as string[];
+  };
+  for (const text of await shown()) assert.ok(IN_USE.test(text) && text.endsWith(RESTART), text);
+  // The server that ran before needs no restart, and neither does a restart lift another reason.
+  const refused = await running.call('demos_tx_prepare', PAY);
+  assert.match(refused.text, IN_USE);
+  assert.ok(!refused.text.includes(RESTART), refused.text);
+  const other = (await off.call('demos_network_info')).json.safety.writes;
+  assert.ok(/writes are disabled/.test(other) && !other.includes(RESTART), other);
+
+  unlinkSync(running.lock);
+  for (const text of await shown()) assert.ok(text.endsWith(RESTART), text);
+  await approved(running);
+});
+
 test('a keystore path that cannot be resolved refuses, and no lock file is made', async (t) => {
   const h = await locked(t);
   const approval = await approved(h);
