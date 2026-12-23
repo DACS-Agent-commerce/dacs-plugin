@@ -85,7 +85,7 @@ export const purchasePath = '/portal/api/purchase/:id';
 const probe = '/portal/wallet-extension-probe', rpc = '/portal/api/wallet-rpc';
 const authorize = '/portal/authorize/:uid/api/', link = '/portal/api/link/', identityPath = '/portal/api/identity/:id/';
 const purchase = purchasePath + '/';
-const purchaseKeys = 'id status terms termsHash delivery expiresAt evidence';
+const purchaseKeys = 'id status terms termsHash delivery expiresAt linkExpiresAt evidence';
 const optional = 'planRunning autoAdvance sellerName sellerIdentity showcaseProgress';
 const words = text => text.split(' ').filter(Boolean);
 const expand = (prefix, fields) => words(fields).map(key => prefix + key);
@@ -115,7 +115,7 @@ const tools = {
   get_purchase_status: ['approval expectedNonce reportedTxHash settlement history history[].at history[].type history[].seq history[].data.status historyTruncated'],
   verify_deal: ['verification.outcome verification.chainMode'],
 };
-const purchaseModel = [...ledger, ...ledger.flatMap(envelope), 'operationId status next approvalUrl termsHash', ...expand('terms.', 'network rail buyerWallet seller payee listingId version listingContentHash amount amountOs approvalExpiresAt'),
+const purchaseModel = [...ledger, ...ledger.flatMap(envelope), 'operationId status next approvalUrl termsHash linkExpiresAt', ...expand('terms.', 'network rail buyerWallet seller payee listingId version listingContentHash amount amountOs approvalExpiresAt'),
   ...expand('protocol.', protocol), ...expand('protocol.delivery.report.', 'label text contentHash coordinates.address coordinates.block.id coordinates.block.height coordinates.block.timestamp truncated')];
 const json = {
   [authorize + 'view']: 'prompt clientName clientNote redirectOrigin resource scopes[].scope scopes[].description resourceScopes[]',
@@ -137,7 +137,7 @@ const extras = {
   'intent/plan': 'plan.draft.title plan.needs.agreementSignature', 'intent/sign': '',
 };
 extras.handoff = extras.approve;
-const purchaseFields = [...ledger, 'id status termsHash delivery delivery.id delivery.state expiresAt planRunning autoAdvance.requiresSignature sellerName evidence.paymentMode',
+const purchaseFields = [...ledger, 'id status termsHash delivery delivery.id delivery.state expiresAt linkExpiresAt planRunning autoAdvance.requiresSignature sellerName evidence.paymentMode',
   ...sellerFields.map(key => 'sellerIdentity.' + key), ...expand('terms.', terms), ...expand('evidence.protocol.', protocol),
   'evidence.protocol.delivery.report.kind evidence.protocol.delivery.report.title evidence.protocol.delivery.report.body[]'];
 const standalone = ['challenge', 'native-payment/lane'];
