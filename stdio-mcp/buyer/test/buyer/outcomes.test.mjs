@@ -240,9 +240,12 @@ test('each plain refusal has its text and no raw error', () => {
   for (const code of ['funded_purchase_unavailable', 'approval_expiry_invalid', 'directory_origin_required', 'testnet_admission_refused', 'approval_terminal_unavailable']) {
     assert.deepEqual(toolRefusal(Object.assign(Error('the seller wrote this'), { code })), { code });
   }
-  const hostile = { get code() { throw Error('the seller wrote this'); } }, seller = new SellerRefusedError('approval_declined', 'the seller wrote this', 409);
-  for (const thrown of [Error('approval_declined'), 'approval_declined', undefined, null, 7, seller, Object.assign(Error('x'), { code: 'purchase_wallet_blocked', details: { blockingPurchaseId: id, stage: 'payment', paying: false } }),
+  const hostile = { get code() { throw Error('the seller wrote this'); } }, seller = new SellerRefusedError('seller_unlisted', 'the seller wrote this', 409);
+  for (const thrown of [Error('approval_declined'), 'approval_declined', undefined, null, 7, seller, Object.assign(Error('x'), { code: 'unlisted_plain_code' }),
     new OperationError('Not a code', 'x'), new OperationError(undefined, 'x'), hostile]) assert.deepEqual(toolRefusal(thrown), { code: 'buyer_operation_refused' });
+  assert.deepEqual(toolRefusal(Object.assign(Error('x'), { code: 'purchase_wallet_blocked', details: { blockingPurchaseId: id, stage: 'payment', paying: false } })),
+    { code: 'purchase_wallet_blocked', message: walletBlockedText(id, 'payment', false), blockingPurchaseId: id });
+  assert.deepEqual(toolRefusal(new SellerRefusedError('approval_declined', 'the seller wrote this', 409)), { code: 'approval_declined' });
 
   const blocked = { blockingPurchaseId: id, stage: 'payment', paying: false }, fields = [{ field: 'seller', problem: 'missing' }];
   assert.deepEqual(toolRefusal(new OperationError('purchase_wallet_blocked', 'x', { ...blocked, url: 'x' })), { code: 'purchase_wallet_blocked', message: walletBlockedText(id, 'payment', false), blockingPurchaseId: id });

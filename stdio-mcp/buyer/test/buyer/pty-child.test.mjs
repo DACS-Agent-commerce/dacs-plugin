@@ -209,7 +209,8 @@ async function controller({ held, detached, elicit, duplicate, delay }) {
       result.status = await call('dacs_purchase_status', { purchaseId: result.again.structuredContent.purchaseId ?? 'pur_' + '0'.repeat(16) });
     }
     await client.close();
-    assert.equal(diagnostics, '');
+    assert.match(diagnostics, /^(dacs-buyer dacs_buy: [a-z][a-z0-9_]{0,63}\n)?$/);
+    assert.ok(!links.some(url => diagnostics.includes(url.slice(-43))));
     assert.ok(!links.some(url => JSON.stringify(result).includes(url.slice(-43))));
     console.log(JSON.stringify({ ...result, events: seen(), pages: links.length }));
   } finally {

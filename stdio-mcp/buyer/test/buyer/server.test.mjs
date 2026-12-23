@@ -6,6 +6,7 @@ import { projectBuyerListing } from '../../src/listing.mjs';
 import { protocolSupport } from '../../src/protocol-contract.mjs';
 import { plainRefusal } from '../../src/outcomes.mjs';
 import { walletBlockedText } from '../../src/purchase-gates.mjs';
+import { sellerData } from '../../src/seller-output.mjs';
 import { createBuyerServer } from '../../src/server.mjs';
 import { LISTING } from '../helpers/admitted-inputs.mjs';
 import { createListingVerifierDouble, supportedListing } from '../helpers/listing-verifier.mjs';
@@ -13,7 +14,12 @@ import { openFiles, PAGE, refusal, runRole, SEAM } from '../helpers/server-runs.
 import { connectTools, expectResult, expectSharedRegistration, watchRegistrations } from '../helpers/tool-client.mjs';
 
 const request = { listingId: 'fixture-report', version: 1, seller: 'did:demos:agent:' + 'a'.repeat(64) };
-const closed = { error: 'buyer_operation_refused' }, mismatch = { error: 'listing_mismatch' };
+const closed = { code: 'buyer_operation_refused' }, mismatch = { code: 'listing_mismatch' };
+const projectedListing = obj => ({
+  ...obj,
+  evidenceMode: sellerData(obj.evidenceMode), verified: sellerData(obj.verified), purchaseProfileSupported: sellerData(obj.purchaseProfileSupported),
+  coordinates: sellerData(obj.coordinates), contentHash: sellerData(obj.contentHash), listing: { title: sellerData(obj.listing.title) }, price: sellerData(obj.price),
+});
 // What the reader gives for a Listing that may be bought. Its coordinates are for display and differ from the request on purpose.
 const raw = Object.freeze({ evidenceMode: 'public-directory-read', verified: true, purchasable: true, purchaseProfileSupported: true,
   fundedPurchaseAvailable: false, coordinates: { ...request, listingId: 'display-only', logicalAddress: 'dacs1:display-only' }, contentHash: contentHash(supportedListing(request)),
@@ -44,7 +50,7 @@ test('registered Listing projects the fresh reader result with the configured ve
   assert.deepEqual(protocolSupport(supportedListing(request)), { supported: true, reasons: [] });
   const registrations = watchRegistrations(t), sold = await connect(t);
   expectSharedRegistration(registrations);
-  expectResult(await sold.call('dacs_get_listing', request), { ...raw, purchasable: true, fundedPurchaseAvailable: true });
+  expectResult(await sold.call('dacs_get_listing', request), projectedListing({ ...raw, purchasable: true, fundedPurchaseAvailable: true }));
   expectOneDisplay(sold.events);
 
   // With everything else in order, the named check and each verified coordinate still has to be right.
@@ -58,7 +64,7 @@ test('registered Listing projects the fresh reader result with the configured ve
     expectOneDisplay(events);
   }
 
-  const unavailable = { ...raw, purchasable: false, fundedPurchaseAvailable: false, purchaseReason: 'funded_purchase_unavailable' };
+  const unavailable = projectedListing({ ...raw, purchasable: false, fundedPurchaseAvailable: false, purchaseReason: 'funded_purchase_unavailable' });
   for (const setting of [{ activation: 'held' }, { activation: null }, { mode: null }, { mode: 'keystore-purchase-only' }, { mode: 'simulated-fixture' }]) {
     const { events, call } = await connect(t, setting);
     expectResult(await call('dacs_get_listing', request), unavailable);
@@ -71,7 +77,7 @@ test('a refused Listing keeps its reason and is never checked again, and no fail
   const unsupported = { ...raw, purchasable: false, purchaseReason: 'purchase_unsupported_deadline' };
   for (const result of [refused, unsupported]) {
     const { events, call } = await connect(t, { read: () => result });
-    expectResult(await call('dacs_get_listing', request), result);
+    expectResult(await call('dacs_get_listing', request), projectedListing(result));
     assert.deepEqual(events.map(([name]) => name), ['read', 'project']);
   }
 
@@ -174,7 +180,7 @@ test('a repeat through the registered buy returns the first purchase, and a full
   assert.deepEqual([first.bought.answer, names(first.order).filter(name => name === 'read').length], [SEAM, 1]);
   assert.deepEqual([isSame, again.answer.outcome?.code, again.answer.isError, again.touched, effects], [true, 'purchase_in_progress', false, { byKey: 1 }, 0]);
   // A new purchase does reach the reader, and is refused by it before anything is prepared.
-  assert.deepEqual(controls, [{ listing: 1 }, { listing: 1, byKey: 1 }].map(touched => ({ answer: refusal('listing_not_found'), touched, reads: 0 })));
+  assert.deepEqual(controls, [{ listing: 1 }, { listing: 1, byKey: 1 }].map(touched => ({ answer: refusal('buyer_operation_refused'), touched, reads: 0 })));
 
   assert.deepEqual(await runRole(t, 'full'), { answer: refusal('approval_record_full', { message: plainRefusal('approval_record_full') }), touched: {}, reads: 0, effects: 0 });
   const { answer, links, effects: signed } = await runRole(t, 'changed', { field: 'price' });
@@ -211,7 +217,7 @@ test('only an approval goes on: a declined, an expired and an unshown first page
   const rows = await runRole(t, 'unanswered'), dead = { effects: 0 }, no = (code, status) => ({ code, status, isError: false, ...dead });
   const seen = Object.fromEntries(Object.entries(rows).map(([name, { answer: { code, outcome, isError }, status, effects }]) => [name, { code: code ?? outcome.code, status, isError, effects }]));
   const kept = code => ({ code, status: 'agreement_pending', isError: true, ...dead }), NO_TERMINAL = kept('approval_terminal_unavailable'), HELD = kept('buyer_operation_refused');
-  assert.deepEqual(seen, { approved: kept('start_reached'), declined: no('approval_declined', 'cancelled'), expired: no('approval_expired', 'cancelled'),
+  assert.deepEqual(seen, { approved: kept('buyer_operation_refused'), declined: no('approval_declined', 'cancelled'), expired: no('approval_expired', 'cancelled'),
     open: NO_TERMINAL, short: NO_TERMINAL, throw: NO_TERMINAL, 'no activation': HELD, 'no page': HELD });
   for (const { links } of Object.values(rows)) assert.ok(links.every(link => link !== 200));
 });

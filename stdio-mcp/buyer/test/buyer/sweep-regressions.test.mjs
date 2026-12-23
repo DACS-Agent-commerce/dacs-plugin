@@ -35,7 +35,7 @@ test('dot-only Listing IDs are refused before approval by the tools and the engi
     for(const tool of ['dacs_get_listing','dacs_buy']) {
       const reply=await s.call(tool,asked);
       const refusal=tool==='dacs_buy' ? dotOnly ? {code:'buy_input_invalid',message,fields} : {code:'funded_purchase_unavailable'}
-        : dotOnly ? {error:'buyer_operation_refused'} : reply.structuredContent;
+        : dotOnly ? {code:'buyer_operation_refused'} : reply.structuredContent;
       assert.deepEqual(reply.structuredContent,refusal,`${tool} ${listingId}`);
       assert.deepEqual(reply.content,[{type:'text',text:JSON.stringify(refusal)}]);
       if(tool==='dacs_buy'||dotOnly) assert.ok(reply.isError);
@@ -62,7 +62,7 @@ test('without a wallet only search reads the Directory', async t => {
   const s = await session(t, { env: { DACS_BUYER_WALLET_MODE: undefined, DACS_DIRECTORY_ORIGIN: origin },
     deps: { runtimeDeps: { fetchImpl } } });
   const input = coords(verified());
-  assert.deepEqual((await s.call('dacs_get_listing', input)).structuredContent, { error: 'buyer_operation_refused' });
+  assert.deepEqual((await s.call('dacs_get_listing', input)).structuredContent, { code: 'buyer_operation_refused' });
   assert.deepEqual((await s.call('dacs_buy', input)).structuredContent, { code: 'wallet_mode_required' });
   assert.deepEqual(calls, []);
   assert.ok((await s.call('dacs_search', {})).isError);
