@@ -337,7 +337,7 @@ test('seller projection examines only the first 200 input positions without refi
 test('the Directory module exports only the projection and client interface and contains no host literal', () => {
   assert.deepEqual(Object.keys(directory), [
     'CLAIM', 'EVIDENCE_PUBLIC', 'EVIDENCE_SIMULATED', 'LISTING_ID', 'SAFE_DECIMAL', 'SIMULATION_HEADER',
-    'canonicalClaim', 'claimIdentity', 'createDirectoryClient', 'fetchDirectoryJson', 'normalizeVersion',
+    'canonicalClaim', 'claimIdentity', 'createDirectoryClient', 'exactListingPin', 'fetchDirectoryJson', 'normalizeVersion',
     'parseDirectoryOrigin', 'projectSeller', 'projectSummary', 'readCapped', 'safeCursor',
     'sameClaim', 'selectSummaryFromSellerHistory',
   ]);
