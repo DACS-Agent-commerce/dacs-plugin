@@ -2,7 +2,7 @@
 // `signed` holds what the wallet signed after the gate's consent, so an empty list means zero signer calls.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { canonicalize, compositeVerificationAddress, contentHash, createFixedPriceAgreementSigningPlan, deriveFixedPriceAgreement, identityBundleHash, sha256Hex } from '@kynesyslabs/dacs';
+import { compositeVerificationAddress, createFixedPriceAgreementSigningPlan, deriveFixedPriceAgreement, identityBundleHash, sha256Hex } from '@kynesyslabs/dacs';
 import { PAID_WRITE_FEE_CEILING_OS as ceiling } from '@kynesyslabs/dacs-client';
 import { checkSellerSessionDelegation, sameWireProfile, TP1_IDENTITY_RECORD } from '../public/portal/seller-session-delegation.mjs';
 import { createIntentGate, START_ANNOUNCEMENT } from '../public/portal-intent/gate.mjs';
@@ -11,7 +11,6 @@ import { createSignatureJournal } from '../public/portal-intent/signature-journa
 import { runStart } from '../public/portal-intent/start-flow.mjs';
 import { sellerTextLine } from '../public/portal/seller-text.mjs';
 import { PURPOSES, renderChallengeMessage } from '../src/wallet/challenges.mjs';
-import { fixtureIdentityBundle } from './fixtures/listings.mjs';
 import c0 from './fixtures/c0-agreement.json' with { type: 'json' };
 import { UNREADABLE_FEE_LIMITS } from './helpers/fee-limits.mjs';
 import { captureWalletDebit, now, offlinePurchase, party, purchase, tp1CreateContent } from './helpers/tp1-create-content.mjs';
@@ -505,16 +504,6 @@ test('a second gate write on the same checked step is refused by the one-use rul
 });
 
 // ---------------------------------------------------------------- one gate, two Starts
-
-const approvedTime = now;
-/** The Agreement the server plans for a purchase of the fixture profile. */
-function fixtureDraft({ view, start }) {
-  const { listing } = start, { jobId } = view.terms.protocol;
-  const vetRecordRef = (claimed) => ({ anchor: { kind: 'storage-program', locator: compositeVerificationAddress(jobId, claimed) }, contentHash: sha256Hex(canonicalize({ marker: 'dacs-chatgpt-plugin/vet-not-performed/v1', jobId, party: claimed })) });
-  return deriveFixedPriceAgreement({ jobId, verifiedListing: { disposition: 'verified', listing, pin: { listingId: listing.listingId, version: listing.listingVersion, contentHash: contentHash(listing) } }, selectedRail: { railId: 'demos-native:DEM', railVersion: 1 },
-    generatedAt: approvedTime, buyer: { identityBundle: { ...start.identity.bundle, presentation: fixtureIdentityBundle(party(1), approvedTime).presentation }, vetRecordRef: vetRecordRef(party(1).claim) },
-    seller: { identityBundle: listing.seller.identity, vetRecordRef: vetRecordRef(party(2).claim) }, payoutBindings: [{ railId: 'demos-native:DEM', phaseIndex: 2, payeeAddress: party(2).address }] });
-}
 
 /** Runs the shipped Start sequence of one purchase; `hold(step)` can keep a server answer back. */
 function flow(w, { record, hold = () => null, sdk = true } = {}) {

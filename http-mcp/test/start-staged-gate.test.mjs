@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { createFixedPriceAgreementSigningPlan, deriveFixedPriceAgreement, sha256Hex } from '@kynesyslabs/dacs';
 import { checkSellerSessionDelegation, sameWireProfile, TP1_IDENTITY_RECORD } from '../public/portal/seller-session-delegation.mjs';
 import { ebSign, ebTransmit } from '../public/portal/embedded-wallet/effect-boundary.mjs';
-import { createSdkWalletSession, DACS_STORAGE_ANCHOR_CHAIN_IDENTITY } from '../public/portal/embedded-wallet/sdk-provider.mjs';
+import { createSdkWalletSession } from '../public/portal/embedded-wallet/sdk-provider.mjs';
 import { createIntentGate, START_ANNOUNCEMENT } from '../public/portal-intent/gate.mjs';
 import { approvalRevision, beginProofRevision, effectFor } from '../public/portal-intent/effect-context.mjs';
 import * as portal from '../public/portal-intent/intent.mjs';

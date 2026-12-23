@@ -217,7 +217,7 @@ function detectSimulatedProfile() {
       const exact = typeof profile === 'object' && !Array.isArray(profile)
         && Reflect.ownKeys(profile).length === TP1_BOOT_KEYS.length && TP1_BOOT_KEYS.every((k) => Object.hasOwn(profile, k));
       if (exact) {
-        const { writes, ...projected } = profile;
+        const projected = Object.fromEntries(Object.entries(profile).filter(([k]) => k !== 'writes'));
         const { readTp1Transport } = await import('/portal/assets/embedded-wallet/tp1-pin.mjs');
         pageSdk = readTp1Transport(projected, location.origin, FIXTURE_CHAIN_IDENTITY).tp1 === true ? true : null;
       } else pageSdk = null;

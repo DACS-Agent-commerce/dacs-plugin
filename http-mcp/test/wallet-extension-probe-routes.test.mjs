@@ -42,7 +42,7 @@ const legacy = {
   // An immediate native refusal says plainly that nothing was sent only when this tab's wallet record proves it.
   // Step-by-step signing refuses an unknown wallet profile and SDK purchase terms, the wallet waits for the boot profile read, and it is told what the page knows.
   // Approved testnet boot profile sets sdk: true via readTp1Transport, and seller-derived text is sanitized via sellerTextLine.
-  'portal.js': 'd669b9dc6404e0604777614bae895514575285b1344eb3c4e2848f1d87f20068',
+  'portal.js': 'b1c1a93d94b142e9a720818aed92c58e6a53fc6df365104919b41d4552aed121',
   'portal.css': '89a42fa639c0cdd45a5fdd51ec33a4a9fcb218f2017e8528615c263687d3cb49',
 };
 
