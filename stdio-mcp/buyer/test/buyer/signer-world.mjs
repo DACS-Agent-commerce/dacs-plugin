@@ -17,7 +17,7 @@ import {
 import {entropyToMnemonic} from '@scure/bip39';
 import {wordlist} from '@scure/bip39/wordlists/english.js';
 import {encryptMnemonic, writeKeystore} from '../../../dist/keystore.js';
-import {SpendLedger} from '../../../dist/spend.js';
+import {SpendLedger} from '../../dist/spend.js';
 import {createTestnetAdmission} from '../../src/admission.mjs';
 import {createApprovalGuard} from '../../src/approval-guard.mjs';
 import {bindStdioTestnet, createGuards} from '../../src/guards.mjs';

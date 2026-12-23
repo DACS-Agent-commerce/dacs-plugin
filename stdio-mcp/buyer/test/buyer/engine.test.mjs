@@ -189,8 +189,13 @@ test('failed Listing reads release pending session slots',async()=>{
 });
 test('equivalent numeric/string versions cannot open concurrent approval flows',async()=>{
   let release; const wait=new Promise(resolve=>{release=resolve;});
-  const buyer=createBuyer(); const first=buyer.buy(C,async()=>{await wait;return false;});
-  await assert.rejects(buyer.buy({...C,version:'1'},async()=>false),/purchase_in_progress/);
+  let reads=0;
+  const wallet=createOfflineWallet(), seller=createFixtureSeller();
+  const buyer=createBuyer({wallet,seller:{...seller,async quote(id){reads++;await wait;return seller.quote(id);}}});
+  const first=buyer.buy(C,async()=>false);
+  await assert.rejects(buyer.buy({...C,version:'1'},yes),/invalid_listing_coordinates/);
+  await assert.rejects(buyer.buy({...C,version:1},yes),/purchase_in_progress/);
+  assert.equal(reads,1); assert.equal(wallet.calls.length,0);
   release(); await assert.rejects(first,/first_approval_declined/);
   assert.equal((await buyer.list()).length,1);
 });
@@ -200,7 +205,9 @@ test('equivalent seller identities share an in-flight coordinate even with diffe
   const wallet=createOfflineWallet(),seller='did:demos:agent:'+'1'.repeat(64);
   const buyer=createBuyer({wallet,listing:{get:async()=>{reads++;await wait;throw Error('read_failed');}}});
   const first=buyer.buy({...C,seller},async()=>false);
-  await assert.rejects(buyer.buy({...C,version:'1',seller:seller+'?foo=bar'},async()=>false),/purchase_in_progress/);
+  await assert.rejects(buyer.buy({...C,version:'1',seller:seller+'?foo=bar'},async()=>false),/invalid_listing_coordinates/);
+  await assert.rejects(buyer.buy({...C,seller:seller+'?foo=bar'},yes),/invalid_listing_coordinates/);
+  await assert.rejects(buyer.buy({...C,seller},yes),/purchase_in_progress/);
   assert.equal(reads,1); release(); await assert.rejects(first,/read_failed/);
   assert.equal(wallet.calls.length,0); assert.equal((await buyer.list()).length,0);
 });
@@ -216,7 +223,10 @@ test('a paid purchase whose final save fails is never relabelled pay_refused or 
   await assert.rejects(buyer.buy(C, yes), /synthetic_store_failure/);
   const [{purchaseId, record}] = await store.listPurchases();
   assert.equal(record.status, 'wallet_outcome_unknown', 'the durable record is the one saved before the seam');
-  assert.equal((await buyer.resume(purchaseId, yes)).status, 'simulated_complete', 'this engine knows the receipt');
+  const view = await buyer.status(purchaseId);
+  assert.deepEqual([view.status, view.receipt, view.actualSpendOs], ['wallet_outcome_unknown', null, '0']);
+  for (const key of Object.keys(view).filter(key => key !== 'intent' && Object.hasOwn(record, key))) assert.deepEqual(view[key], record[key], key);
+  await assert.rejects(buyer.resume(purchaseId, yes), /payment_outcome_unknown_reconcile/);
   await assert.rejects(createBuyer({wallet, store, seller}).resume(purchaseId, yes), /payment_outcome_unknown_reconcile/);
   assert.equal(startCalls(wallet), 1); assert.equal(payCalls(wallet), 1);
 });
