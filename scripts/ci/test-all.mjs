@@ -30,6 +30,10 @@ const MAX_COMMIT_BYTES = 41;
 const MAX_RECEIPT_BYTES = 65_536;
 const MAX_RECORD_BYTES = 16_384;
 const MAX_LIST_BYTES = 65_536;
+const GIT_DEADLINE_MS = 30_000;
+const VERIFY_DEADLINE_MS = 60_000;
+const STEP_DEADLINE_MS = 300_000;
+const CHILD_DEADLINE_MS = 600_000;
 
 /**
  * The rows of the command matrix in README.md, in its order. A delivered row names the directory it runs in, the SDK input
@@ -61,8 +65,9 @@ const IMPORT_ROW = {
 const BUYER_ROW = { suite: 'Buyer execution suite', directory: 'stdio-mcp', prepare: 'buyer', commands: ['npm run test:buyer', 'npm run test:buyer:installed'], runtimes: ['22.23.3'] };
 
 const outcome = (result, cause) => ({ result, cause });
-function exitCause({ status, signal, spawnFailed }) {
+function exitCause({ status, signal, spawnFailed, timedOut }) {
   if (spawnFailed) return 'spawn-failed';
+  if (timedOut) return 'timeout';
   return signal ? `signal-${signal}` : `exit-${status}`;
 }
 
@@ -77,13 +82,13 @@ function signalGroup(child, signal) {
 }
 
 /** Stops the child in progress, with its whole process group: SIGTERM now, SIGKILL if it is still there after the grace period. */
-function stopChild() {
+function stopChild(graceMs = KILL_GRACE_MS) {
   const child = running;
   if (child === null) return;
   signalGroup(child, 'SIGTERM');
   setTimeout(() => {
     if (running === child) signalGroup(child, 'SIGKILL');
-  }, KILL_GRACE_MS).unref();
+  }, graceMs).unref();
 }
 
 function stopRunning(signal) {
@@ -126,18 +131,33 @@ function npmHelperEnv(work, { cache, ignoreScripts = true, created = null } = {}
 /**
  * Runs `command` in `cwd` in its own process group with this process's output, an allowlisted environment, `env` added and CI set, as in Actions. With
  * `captureBytes` its stdout is not shown but returned as `captured`; one byte more, or a read error, stops the group and gives
- * `captureFailed` instead. Resolves { status, signal } with these, { spawnFailed }, or {} when this run was interrupted before the start; never rejects.
+ * `captureFailed` instead. A child that does not finish within `deadlineMs` is stopped with its group and gives `timedOut`.
+ * Resolves { status, signal } with these, { spawnFailed }, or {} when this run was interrupted before the start; never rejects.
  */
-async function runInGroup(command, args, cwd, { env = {}, captureBytes = 0 } = {}) {
+async function runInGroup(command, args, cwd, { env = {}, captureBytes = 0, deadlineMs = CHILD_DEADLINE_MS, graceMs = KILL_GRACE_MS } = {}) {
   if (interrupted) return {};
   return new Promise((resolve) => {
     const child = spawn(command, args, { cwd, stdio: ['inherit', captureBytes ? 'pipe' : 'inherit', 'inherit'], detached: true, env: { ...allowedEnv(), ...env, CI: 'true' } });
     running = child;
     let captured = Buffer.alloc(0);
+    let timedOut = false;
+    let deadlineTimer = null;
+    const clearDeadline = () => {
+      if (deadlineTimer !== null) {
+        clearTimeout(deadlineTimer);
+        deadlineTimer = null;
+      }
+    };
+    if (deadlineMs > 0) {
+      deadlineTimer = setTimeout(() => {
+        timedOut = true;
+        stopChild(graceMs);
+      }, deadlineMs);
+    }
     const refuseOutput = () => {
       if (captured === null) return;
       captured = null;
-      stopChild();
+      stopChild(graceMs);
     };
     child.stdout?.on('data', (chunk) => {
       if (captured === null) return;
@@ -146,13 +166,15 @@ async function runInGroup(command, args, cwd, { env = {}, captureBytes = 0 } = {
     });
     child.stdout?.on('error', refuseOutput);
     child.once('error', () => {
+      clearDeadline();
       running = null;
       resolve({ spawnFailed: true });
     });
     child.once('close', (status, signal) => {
+      clearDeadline();
       running = null;
       const output = captured === null ? { captureFailed: true } : { captured };
-      resolve({ status, signal, ...(captureBytes ? output : {}) });
+      resolve({ status, signal, ...(timedOut ? { timedOut: true } : {}), ...(captureBytes ? output : {}) });
     });
   });
 }
@@ -240,7 +262,7 @@ async function openImportRun(run) {
   const unavailable = outcome('unverifiable', 'import-check-setup-unavailable');
   try {
     run.root = makeRunFolder('import-check-');
-    const head = await runInGroup('git', ['rev-parse', '--verify', 'HEAD^{commit}'], REPO_ROOT, { env: gitHelperEnv(), captureBytes: MAX_COMMIT_BYTES });
+    const head = await runInGroup('git', ['rev-parse', '--verify', 'HEAD^{commit}'], REPO_ROOT, { env: gitHelperEnv(), captureBytes: MAX_COMMIT_BYTES, deadlineMs: GIT_DEADLINE_MS });
     const commit = head.status === 0 && /^([0-9a-f]{40})\n$/.exec(head.captured?.toString('latin1') ?? '')?.[1];
     if (!commit) return unavailable;
     const entries = [REPO_ROOT, run.root, `import-check-fixture-${commit}`];
@@ -282,7 +304,7 @@ async function runImportCheck(run) {
   const probe = unprepared ? null : await runInGroup(process.execPath, [
     'scripts/ci/import-check-capability.mjs', '--http-root', path.join(run.root, 'http-mcp', 'preparation', 'source'),
     '--stdio-root', path.join(run.root, 'stdio', 'preparation', 'source', 'stdio-mcp'), '--fixtures', 'test/fixtures/import-check-capability',
-  ], REPO_ROOT, options);
+  ], REPO_ROOT, { ...options, deadlineMs: STEP_DEADLINE_MS });
   const scans = probe?.status === 0 ? [await runCommand(checkHttp, REPO_ROOT, options), await runCommand(checkStdio, REPO_ROOT, options)] : [];
   const closed = await runCommand(finalize, REPO_ROOT, options);
   const accepted = await runCommand(graph, REPO_ROOT, options);
@@ -335,7 +357,7 @@ async function runNpm(calls, env) {
 
 /** Verifies the archives once, installs both buyer roots from them, builds stdio from nothing and runs the buyer's commands. Returns the row's outcome. */
 async function runVerifiedBuyer({ record, approval, candidateDir, cache, folder, created }) {
-  const verify = await runInGroup(process.execPath, [BUYER_VERIFIER, '--approval-record', approval, '--repo', REPO_ROOT, '--candidate-dir', candidateDir], REPO_ROOT, { captureBytes: MAX_RECEIPT_BYTES });
+  const verify = await runInGroup(process.execPath, [BUYER_VERIFIER, '--approval-record', approval, '--repo', REPO_ROOT, '--candidate-dir', candidateDir], REPO_ROOT, { captureBytes: MAX_RECEIPT_BYTES, deadlineMs: VERIFY_DEADLINE_MS });
   if (verify.captureFailed) return outcome('unverifiable', 'buyer-verify-receipt');
   // Each exit has one stop of its own, so that a test can remove the one for exit 1 and see a later step start.
   if (verify.status === 1) return outcome('fail', 'buyer-verify-refused');

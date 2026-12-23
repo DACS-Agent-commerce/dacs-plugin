@@ -917,6 +917,26 @@ test('the buyer path verifies approved bytes, installs both roots, builds and ru
       await assertBuyerRow(fixture, BUYER_PASS, BUYER_STEPS, { label: 'the next run' });
     });
   }
+  subtest('a silent child that passes its deadline is stopped with its group, and a hanging verifier fails with timeout and removes its run folder', async () => {
+    const fixture = makeBuyerRunnerFixture();
+    const silent = { call: 'runInGroup', args: [process.execPath, ['-e', "process.on('SIGTERM', () => {}); setTimeout(() => {}, 1500);"], '/', { deadlineMs: 150, graceMs: 100 }] };
+    const timed = await callRunner(fixture, silent);
+    assert.equal(timed.found.timedOut, true);
+    assert.notEqual(timed.found.status, 0);
+
+    const hanging = makeBuyerRunnerFixture();
+    replaceOnce(hanging.projectRoot, RUNNER, 'const VERIFY_DEADLINE_MS = 60_000;', 'const VERIFY_DEADLINE_MS = 200;');
+    replaceOnce(hanging.projectRoot, RUNNER, 'deadlineMs = CHILD_DEADLINE_MS, graceMs = KILL_GRACE_MS', 'deadlineMs = CHILD_DEADLINE_MS, graceMs = 100');
+    writeFileSync(path.join(hanging.projectRoot, VERIFIER), `import { appendFileSync, writeFileSync } from 'node:fs';
+process.on('SIGTERM', () => {});
+appendFileSync(${JSON.stringify(hanging.orderLog)}, 'verify\\n');
+writeFileSync(${JSON.stringify(beside(hanging, 'hang.pid'))}, String(process.pid));
+setTimeout(() => {}, 1500);
+`);
+    await assertBuyerRow(hanging, 'fail (buyer-verify-timeout)', ['verify'], { label: 'hanging verifier' });
+    assert.equal(isRunning(Number(textOf(beside(hanging, 'hang.pid')))), false);
+  });
+
   subtest('buyer children get only allowlisted env vars and isolated npm config, never secrets, GIT_*, external npm_config_* or DACS_BUYER_APPROVAL_RECORD', async () => {
     const fixture = makeBuyerRunnerFixture();
     adjust(fixture, { recordEnv: true });
