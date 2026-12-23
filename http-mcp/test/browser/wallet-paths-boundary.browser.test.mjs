@@ -808,10 +808,11 @@ test('two tabs serialize CREATE journal work and refuse stale or foreign sign ha
     return path === '/' ? route.fulfill({ contentType: 'text/html', body: '<title>Journal</title>' })
       : route.fulfill({ path: EMBEDDED_WALLET_DIR + path, contentType: 'text/javascript' });
   });
+  const approvedHashes = Object.fromEntries(['first', 'foreign', 'second'].map(hash => [hash, digest(JSON.stringify({ hash }))]));
   async function tab() {
     const page = await context.newPage();
     await page.goto('http://127.0.0.1/');
-    await page.evaluate(async ({ network, chainIdentity }) => {
+    await page.evaluate(async ({ network, chainIdentity, approvedHashes }) => {
       const { createSessionBoundary } = await import('/session-boundary.mjs');
       const { createWalletFence } = await import('/wallet-fence.mjs');
       const { ebSign, ebTransmit } = await import('/effect-boundary.mjs');
@@ -841,7 +842,7 @@ test('two tabs serialize CREATE journal work and refuse stale or foreign sign ha
         }
         return boundary.transaction({
           lane: JSON.stringify(['create', operationId]), identity: { operationId, approvalRevision: 'terms', pinVersion: 'pin' },
-          approval: () => true,
+          approvedHash: approvedHashes[operationId], approval: () => true,
           async sign(step, lock) {
             events.push(operationId + ' sign');
             handle = step;
@@ -872,7 +873,7 @@ test('two tabs serialize CREATE journal work and refuse stale or foreign sign ha
           beforeBroadcast() {}, broadcast() { return transmit(() => events.push(operationId + ' complete')); },
         });
       };
-    }, transport());
+    }, { ...transport(), approvedHashes });
     return page;
   }
   const first = await tab(), second = await tab();
