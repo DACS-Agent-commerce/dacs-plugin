@@ -1000,14 +1000,17 @@ function readableForkAnswer(answer) {
     && typeof answer.forks.signatureDomain.activated === 'boolean';
 }
 
-// What a testnet-tp1 approval holds of the node's network answer: the chain it names, its chain number and the forks that
-// decide the signature form and the unit. A member that is missing or of another type, or a chain other than `pinned`,
-// gives null. A fork's `currentHeight` moves with every block, so it is left out.
+// What a testnet-tp1 approval holds: the chain `pinned`, which the authority route read from the node's genesis block, and
+// of the node's network answer its chain number and the forks that decide the signature form and the unit. A node need not
+// name its chain there; a named chain other than `pinned` gives null, and so does a fork without a boolean `activated`.
+// The chain number may be missing or null only while the signatureDomain fork is inactive. A fork's `currentHeight` moves
+// with every block, so it is left out.
 function chainView(answer, pinned) {
   if (!isPlainObject(answer) || !establishesSigningRules(answer) || !readableForkAnswer(answer)) return null;
-  const { chainId, chainIdentity, simulated, forks } = answer;
-  if (!Number.isSafeInteger(chainId) || chainId < 0 || typeof pinned !== 'string' || chainIdentity !== pinned) return null;
-  return canonicalValue({ chainId, chainIdentity, simulated, postFork: forks.osDenomination.activated,
+  const { simulated, forks } = answer, chainId = answer.chainId ?? null;
+  if (chainId !== null && (!Number.isSafeInteger(chainId) || chainId < 0)) return null;
+  if (typeof pinned !== 'string' || (Object.hasOwn(answer, 'chainIdentity') && answer.chainIdentity !== pinned)) return null;
+  return canonicalValue({ chainId, chainIdentity: pinned, simulated, postFork: forks.osDenomination.activated,
     signatureDomain: { ...forks.signatureDomain, currentHeight: undefined } });
 }
 
@@ -1328,8 +1331,10 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
   const readNetwork = (demos, started) => nodeRead(demos, started, 'getNetworkInfo', {}, () => true);
 
   // The pinned chain's view in `answer`. An answer without one, or with another view than the `approved` one, refuses.
+  // The view to approve needs the node's genesis read now; a cached reading is enough to compare a later answer with it.
   async function pinnedView(answer, approved) {
-    const view = chainView(answer, (await pin.ensure()).chainIdentity);
+    const { chainIdentity } = await (approved === undefined ? pin.refresh() : pin.ensure());
+    const view = chainView(answer, chainIdentity);
     if (view === null || (approved !== undefined && view !== approved)) throw new EmbeddedWalletError('payload_mismatch', 'the node does not answer for the approved chain');
     return view;
   }
@@ -1484,7 +1489,8 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
     const tx = structuredClone(transaction);
     let network;
     if (pin) {
-      const { chainIdentity } = await pin.ensure();
+      // The node's genesis is read again before the runtime is asked to sign; another one, or a failed read, refuses here.
+      const { chainIdentity } = await pin.refresh();
       // The inner signer runs both in the tick in which it uses the key, on the one answer the runtime signs with.
       arm({ tx, signatureText: () => readableForkAnswer(network) ? txSignatureText(network, tx.hash, activatedChains) : null,
         check(content) {
@@ -1544,8 +1550,8 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
     const debit = nativeDebit(plan, fee);
     if (!debit) throw new EmbeddedWalletError('unsupported', 'the node reported fees this wallet cannot show exactly before signing; nothing was signed');
     const consent = await transactionConsent(operationId, plan, debit, address, tx);
-    const pinned = pin && await pin.ensure();
     const view = pin && await pinnedView(await readNetwork(demos, started));
+    const pinned = pin && await pin.ensure();
     await approvedWrite(started, {
       method: 'sendTransaction',
       address,

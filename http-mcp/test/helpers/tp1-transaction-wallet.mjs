@@ -9,6 +9,7 @@ import { createFakeIndexedDb } from './indexeddb-double.mjs';
 import { authority, payment, transport } from './portal-tp1.mjs';
 import { createFakeClock, createFakeLocks } from './wallet-fence-doubles.mjs';
 import { TEST_FEE_LIMIT } from './fee-limits.mjs';
+import { NODE2_REVIEWED_NODE_VERSION } from './node2-reviewed-build.mjs';
 
 const { Demos, validateMnemonic } = await import('../../public/portal/embedded-wallet/demos-runtime.mjs');
 
@@ -51,6 +52,12 @@ export async function agreement(buyer, binding, largest = false) {
   return request;
 }
 
+/** A testnet node's getNetworkInfo answer. It has these four members and names no chain identity. */
+const nodeNetworkInfo = () => ({
+  forks: { osDenomination: { activationHeight: 0, activated: true, currentHeight: 41 }, signatureDomain: { activationHeight: null, activated: false, currentHeight: 41 } },
+  forkScheduleDigest: 'f0'.repeat(32), chainId: 7, nodeVersion: structuredClone(NODE2_REVIEWED_NODE_VERSION),
+});
+
 /** The committed row of each wallet in the RPC-authentication clock's database, or an empty map before the first one. */
 export const clockRows = (w) => w.indexedDB.data.get(RPC_AUTH_CLOCK_DB_NAME)?.stores.get('timestamps').rows ?? new Map();
 
@@ -86,7 +93,8 @@ export async function transactionWallet(t, kind, { profile = 'testnet-tp1', exte
   const journal = memoryAnchorJournal(), nonceLane = JSON.stringify([network, binding.chainIdentity, address]);
   const w = { binding, request, journal, lane, nonceLane, rpcUrl: transactionTransport.rpcUrl, events: [], prompts: [], inputs: [], auths: [], confirms: [], posts: [], bindingHeaders: [], reads: 0, feeReads: 0, heights: 0, height: 41, stopReads: 0, clock: createFakeClock(),
     indexedDB: createFakeIndexedDb(), fee: { networkFee: 2, rpcFee: 3 },
-    network: { chainId: 7, simulated, chainIdentity: binding.chainIdentity, forks: { osDenomination: { activated: true, activationHeight: 0 }, signatureDomain: { activated: false } } } };
+    network: tp ? nodeNetworkInfo()
+      : { chainId: 7, simulated, chainIdentity: binding.chainIdentity, forks: { osDenomination: { activated: true, activationHeight: 0 }, signatureDomain: { activated: false } } } };
   w.rows = () => w.indexedDB.committedRecords(lane);
   // The relay looks at the chain again for every answer, so only the members of `binding` and the connection repeat.
   let observedAt = 1_800_000_000_000;
