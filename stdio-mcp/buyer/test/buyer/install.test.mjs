@@ -42,7 +42,10 @@ test('both manifests, both lock files and the checker config pin core, client an
   const {pinnedPackages} = readJson('../../../scripts/thin-plugin.config.json');
   const stdio = readJson('../../../package.json');
   const manifest = readJson('../../package.json'), lock = readJson('../../package-lock.json');
-  assert.deepEqual(manifest.dependencies, Object.fromEntries(candidates.map(({name, version}) => [name, version])));
+  assert.deepEqual(manifest.dependencies, {...Object.fromEntries(candidates.map(({name, version}) => [name, version])),
+    '@modelcontextprotocol/sdk': '1.32.1', zod: '^3.25.76'});
+  assert.equal(lock.packages['node_modules/@modelcontextprotocol/sdk'].version, '1.32.1');
+  assert.equal(lock.packages['node_modules/zod'].version, '3.25.76');
   checkPins(stdio, readJson('../../../package-lock.json'), pinnedPackages);
   checkPins(manifest, lock, pinnedPackages);
   for (const text of [readText('../../package.json'), readText('../../package-lock.json')]) assert.doesNotMatch(text, /file:|vendor|http-mcp|\.\.\//);

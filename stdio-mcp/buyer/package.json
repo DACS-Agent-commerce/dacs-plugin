@@ -14,7 +14,9 @@
   "dependencies": {
     "@kynesyslabs/dacs": "0.1.0-alpha.1",
     "@kynesyslabs/dacs-client": "0.1.0-alpha.1",
-    "@kynesyslabs/dacs-node": "0.1.0-alpha.1"
+    "@kynesyslabs/dacs-node": "0.1.0-alpha.1",
+    "@modelcontextprotocol/sdk": "1.32.1",
+    "zod": "^3.25.76"
   },
   "files": [
     "dist/storage_tx.js",
@@ -22,20 +24,28 @@
     "src/adapters.mjs",
     "src/admission.mjs",
     "src/approval-records.mjs",
+    "src/approval-terminal.mjs",
     "src/chain-reader.mjs",
     "src/directory.mjs",
+    "src/engine.mjs",
     "src/fees.mjs",
     "src/guards.mjs",
     "src/journal.mjs",
     "src/listing-evidence.mjs",
+    "src/listing-terms.mjs",
     "src/listing.mjs",
+    "src/offline-start.mjs",
     "src/page.mjs",
     "src/payee.mjs",
     "src/protocol-contract.mjs",
+    "src/purchase-record.mjs",
     "src/reservation-lane.mjs",
     "src/runtime.mjs",
+    "src/server.mjs",
+    "src/tools-discovery.mjs",
     "src/wallet-seam.mjs",
-    "src/wallet.mjs"
+    "src/wallet.mjs",
+    "src/write-fee.mjs"
   ],
   "overrides": {
     "avsc": "5.4.7"

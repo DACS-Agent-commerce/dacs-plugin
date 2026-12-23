@@ -288,6 +288,16 @@ const realScanner = findPinnedGitleaks();
 const needsRealScanner = (t) => skipWithoutScanner(t, realScanner);
 const scanReal = async (repo, config = CONFIG) => scan(repo, realScanner, config);
 
+test('real scanner: the shipped wallet chunks pass the secret gate with the checked-in rulings', async (t) => {
+  if (needsRealScanner(t)) return;
+  const directory = 'http-mcp/public/portal/embedded-wallet/runtime-chunks';
+  const chunks = readdirSync(path.join(REPO_ROOT, directory)).map((file) => ({
+    path: `${directory}/${file}`,
+    content: readFileSync(path.join(REPO_ROOT, directory, file)),
+  }));
+  assert.deepEqual(foundPaths(await scanReal(createRepo(chunks))), []);
+});
+
 test('real scanner: a key-shaped value built at test time is found in the target tree in an ordinary file, in a valid package-lock.json, in a file named .gitleaks.toml, beside a gitleaks:allow comment, in a file marked export-ignore and -diff, and in an export-subst file; a policy or ignore file inside the target changes nothing; in CI the test refuses to skip without the binary', async (t) => {
   if (needsRealScanner(t)) return;
   const keyed = (extra = '') => `const token = "${plantedKey()}";${extra}\n`;

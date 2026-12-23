@@ -1,5 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
+import {createHash} from 'node:crypto';
 import {mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
@@ -10,10 +11,9 @@ import {buildStorageProgramCreatePayload, storageFeeOs} from '../../../dist/stor
 import {createPurchaseJournal} from '../../src/journal.mjs';
 import {MAX_PRICE_OS} from '../../src/protocol-contract.mjs';
 import {createReservationLane} from '../../src/reservation-lane.mjs';
-import {loadWallet} from './wallet-protocol-stand-in-hook.mjs';
 import {DEM, makeIntent} from './wallet-worker.mjs';
 
-const {captureIntent, transportFor} = await loadWallet();
+import {captureIntent, transportFor} from '../../src/wallet.mjs';
 
 const address = '0x' + 'b'.repeat(64), another = '0x' + 'e'.repeat(64);
 const binding = Object.freeze({chainIdentity: 'c'.repeat(64)});
@@ -63,13 +63,20 @@ test('captureIntent accepts the unchanged approved anchor and refuses each chang
     assert.throws(() => captureIntent(intent, invalid), refused);
   assert.throws(() => captureIntent({get writes() { throw Error('intent cloned first'); }}), refused);
 
+  // A top bit in one signed character, or a list holding the payee, is not the approved value.
+  const identity = Buffer.from(intent.writes[1].bytes, 'hex');
+  identity[identity.length - 1] |= 0x80;
+  const highBit = structuredClone(intent);
+  Object.assign(highBit.writes[1], {bytes: identity.toString('hex'), messageHash: createHash('sha256').update(identity).digest('hex')});
+  for (const changed of [highBit, {...intent, payee: [intent.payee]}]) assert.throws(() => captureIntent(changed, transport), refused);
+
   function check(patch) {
     const changed = structuredClone(intent);
     Object.assign(changed.writes[3], patch);
     return captureIntent(changed, transport);
   }
   for (const bad of [{logicalAddress: 'dacs:agreement:other'}, {contentHash: 'e'.repeat(64)}, {envelopeHash: 'f'.repeat(64)},
-    {sizeBytes: anchor.sizeBytes + 1}, {maxFeeOs: (storageFeeOs(data) - 1n).toString()}, {maxFeeOs: (BigInt(anchor.maxFeeOs) + 1n).toString()}])
+    {createPayloadHash: '1'.repeat(64)}, {sizeBytes: anchor.sizeBytes + 1}, {maxFeeOs: (storageFeeOs(data) - 1n).toString()}, {maxFeeOs: (BigInt(anchor.maxFeeOs) + 1n).toString()}])
     assert.throws(() => check(bad), refused);
   for (const key of ['logicalAddress', 'contentHash', 'envelopeHash', 'sizeBytes']) assert.throws(() => check({[key]: undefined}), refused);
 
