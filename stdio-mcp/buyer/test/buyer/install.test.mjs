@@ -85,8 +85,9 @@ function neededBuilds() {
   return [...built].sort();
 }
 
-const pack = (...args) => JSON.parse(execFileSync('npm', ['pack', '--json', '--ignore-scripts', '--offline', ...args],
-  {cwd: buyer, encoding: 'utf8', timeout: 30_000}))[0];
+const packIn = (cwd, ...args) => JSON.parse(execFileSync('npm', ['pack', '--json', '--ignore-scripts', '--offline', ...args],
+  {cwd, encoding: 'utf8', timeout: 30_000}))[0];
+const pack = (...args) => packIn(buyer, ...args);
 
 function unpackBuyer(t) {
   const dir = mkdtempSync(join(tmpdir(), 'packed-buyer-'));
@@ -134,6 +135,59 @@ test('every file of the packed buyer loads in its own process with only the inst
   }
   await Promise.all(Array.from({length: 4}, load));
   assert.deepEqual({failed: failed.sort(), outside}, {failed: [], outside: []});
+});
+
+/** Follows every import from the published modules and names those that leave the published files or are computed, and each simulated part. */
+function simulationReach(published, read) {
+  const found = [], queue = published.filter(path => /\.[cm]?[jt]s$/.test(path)), seen = new Set(queue);
+  for (const path of published) if (/(^|\/)tests?\/|\bdemo\b|\.test\./.test(path)) found.push(path + ': published');
+  for (const path of queue) {
+    const text = read(path);
+    for (const [name] of text.matchAll(/\b(fixtureOffer|createFixtureSeller|createLoopbackSeller|createOfflineWallet)\b/g)) found.push(`${path}: ${name}`);
+    (function walk(node) {
+      const called = ts.isCallExpression(node) && (node.expression.kind === ts.SyntaxKind.ImportKeyword || node.expression.getText() === 'require');
+      const specifier = called ? node.arguments[0] : node.moduleSpecifier;
+      if (specifier && !ts.isStringLiteralLike(specifier)) found.push(`${path}: import(${specifier.getText()})`);
+      else if (specifier && !/^[@\w]/.test(specifier.text)) {
+        const target = resolveIn(path, specifier.text);
+        if (!published.includes(target)) found.push(`${path}: ${target}`);
+        else if (!seen.has(target)) { seen.add(target); queue.push(target); }
+      }
+      ts.forEachChild(node, walk);
+    })(ts.createSourceFile(path, text, ts.ScriptTarget.Latest, true));
+  }
+  return {found, seen};
+}
+
+test('no published module reaches the demo, the simulated seller, the simulated wallet or a test file', async t => {
+  const packed = cwd => packIn(cwd, '--dry-run').files.map(entry => entry.path);
+  const readFrom = cwd => path => readFileSync(join(cwd, path), 'utf8');
+  const stdio = join(buyer, '..'), files = packed(buyer), parent = packed(stdio);
+  const {found, seen} = simulationReach(files, readFrom(buyer));
+  assert.deepEqual(found, []);
+  for (const name of ['server', 'engine', 'adapters', 'runtime', 'page', 'wallet']) assert.ok(seen.has(`src/${name}.mjs`), name);
+  assert.ok(seen.has('dist/config.js'));
+
+  // The launcher's one computed import is the built server, which is published too.
+  const outer = simulationReach(parent, readFrom(stdio));
+  assert.deepEqual(outer.found, ['scripts/launch.mjs: import(pathToFileURL(entry).href)']);
+  assert.match(readFrom(stdio)('scripts/launch.mjs'), /^const entry = join\(root, 'dist', 'index\.js'\);$/m);
+  assert.ok(outer.seen.has('dist/index.js'));
+
+  for (const [name, path, added, fault] of [
+    ['the wallet helper', 'src/engine.mjs', "import {createOfflineWallet as local} from '../test/helpers/simulated-wallet.mjs';", 'src/engine.mjs: test/helpers/simulated-wallet.mjs'],
+    ['the seller helper behind a re-export', 'src/adapters.mjs', "export * from '../test/helpers/fixture-seller.mjs';", 'src/adapters.mjs: test/helpers/fixture-seller.mjs'],
+    ['the demo when it is used', 'src/server.mjs', "await import('./demo.mjs');", 'src/server.mjs: src/demo.mjs'],
+    ['a computed import', 'src/runtime.mjs', 'await import(process.env.LOCAL);', 'src/runtime.mjs: import(process.env.LOCAL)'],
+    ['a returned factory', 'src/adapters.mjs', 'export function createFixtureSeller() {}', 'src/adapters.mjs: createFixtureSeller'],
+  ]) await t.test('finds ' + name, () => {
+    const read = readFrom(buyer);
+    assert.ok(simulationReach(files, file => file === path ? read(file) + '\n' + added : read(file)).found.includes(fault));
+  });
+  await t.test('finds a published demo and helper', () => {
+    assert.deepEqual(simulationReach(['src/demo.mjs', 'test/helpers/page-double.mjs'], () => '').found,
+      ['src/demo.mjs: published', 'test/helpers/page-double.mjs: published']);
+  });
 });
 
 test('the packed buyer lists the guards, activation and fee modules with every earlier file, and a packed consumer can import them', t => {

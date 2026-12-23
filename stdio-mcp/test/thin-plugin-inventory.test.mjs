@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import {spawnSync} from 'node:child_process';
 import fs from 'node:fs';
 import {fileURLToPath} from 'node:url';
+import path from 'node:path';
+import ts from 'typescript';
 import {summarize} from '../scripts/check-thin-plugin.mjs';
 import {fixture, integrityOf} from './thin-plugin-fixture.mjs';
 
@@ -99,6 +101,130 @@ test('the inventory keeps all six primitive families', () => {
   assert.deepEqual(config.primitives.map(p => p.id), families);
   for (const p of config.primitives) assert.ok(p.names.length > 0, p.id);
   assert.deepEqual(config.primitives.find(p => p.id === 'execution-readback').references, ['getTxByHash']);
+});
+
+test('The offline demo is gone and its terminal launcher stays in the tests', () => {
+  const root = new URL('../', import.meta.url), at = name => new URL(name, root);
+  const launcher = 'buyer/test/helpers/pty-launcher.py';
+  for (const name of ['buyer/src/demo.mjs', 'buyer/scripts/demo-offline.mjs', 'buyer/scripts/demo-pty.py',
+    'buyer/claude_desktop_config.buyer.json', 'buyer/claude_desktop_config.buyer.README.md', 'buyer/test/buyer/demo.test.mjs',
+    'scripts/demo-offline.mjs', 'claude_desktop_config.buyer.json']) assert.ok(!fs.existsSync(at(name)), name);
+  for (const name of [launcher, 'buyer/test/buyer/pty-child.test.mjs']) assert.ok(fs.existsSync(at(name)), name);
+
+  const files = [];
+  (function walk(dir) {
+    for (const entry of fs.readdirSync(at(dir || './'), {withFileTypes: true})) {
+      if (entry.isDirectory() && !['node_modules', 'dist', '.git'].includes(entry.name)) walk(`${dir}${entry.name}/`);
+      else if (entry.isFile()) files.push(dir + entry.name);
+    }
+  })('');
+  const text = name => fs.readFileSync(at(name), 'utf8');
+  assert.deepEqual(files.filter(name => name.endsWith('.py') && text(name).includes('TIOCSCTTY')), [launcher]);
+  const shipped = files.filter(name => !/^(buyer\/)?test\//.test(name));
+  assert.ok(shipped.includes('buyer/src/server.mjs') && shipped.includes('BUYER.md'));
+  const removed = /demo-offline|demo-pty|demo:offline|pty-launcher|\bdemo\.mjs|claude_desktop_config\.buyer|^#+ .*offline demo/im;
+  assert.deepEqual(shipped.filter(name => removed.test(text(name))), []);
+  for (const step of ['npm run build', 'npm run start:buyer', 'node buyer/scripts/stage-config.mjs']) assert.ok(text('BUYER.md').includes('`' + step + '`'), step);
+
+  const stdio = JSON.parse(text('package.json')), buyer = JSON.parse(text('buyer/package.json'));
+  assert.equal(stdio.scripts['start:buyer'], 'node buyer/src/server.mjs');
+  assert.equal(buyer.private, true);
+  // An entry covers the launcher when it names the file, a folder above it, or a pattern that starts above it.
+  const covers = (entry, path) => {
+    const name = entry.replace(/^(\.?\/)+/, '').replace(/\/+$/, ''), [fixed] = name.split(/[*?[{!(]/);
+    return name === '' || name === '.' || (fixed === name ? `${path}/`.startsWith(`${name}/`) : path.startsWith(fixed));
+  };
+  for (const [manifest, path] of [[stdio, launcher], [buyer, launcher.replace('buyer/', '')]]) {
+    assert.ok(manifest.files.length > 0);
+    assert.deepEqual(manifest.files.filter(entry => covers(entry, path)), []);
+    assert.doesNotMatch(JSON.stringify([manifest.bin, manifest.exports, manifest.scripts]), /pty-launcher|test\/helpers/);
+  }
+});
+
+const FACTORIES = ['fixtureOffer', 'createFixtureSeller', 'createLoopbackSeller', 'createOfflineWallet'];
+const RETIRED = [...FACTORIES, 'EVIDENCE_MODE'], TOOLS = ['dacs_search', 'dacs_get_listing', 'dacs_buy', 'dacs_purchase_status'];
+
+/** Everything in the shipped buyer modules (path to text) that brings back a simulated seller or wallet, or another way to approve. */
+function simulationFaults(modules) {
+  const faults = [], add = (file, what) => faults.push(`${file}: ${what}`), registered = [];
+  for (const [file, text] of Object.entries(modules)) {
+    const literal = node => node && ts.isStringLiteralLike(node) ? node.text : undefined;
+    const imported = specifier => {
+      if (specifier === undefined) return add(file, 'computed import');
+      if (!specifier.startsWith('.')) return;
+      const target = path.posix.join(path.posix.dirname(file), specifier);
+      if (!/^(buyer\/src|buyer\/dist|dist)\//.test(target)) add(file, `import of ${target}`);
+    };
+    (function walk(node) {
+      if (ts.isIdentifier(node) && FACTORIES.includes(node.text)) add(file, node.text);
+      if ((ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) && node.moduleSpecifier) imported(literal(node.moduleSpecifier));
+      if (ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword) imported(literal(node.arguments[0]));
+      if (literal(node) === 'offline') add(file, 'offline mode');
+      if (/elicit/i.test(ts.isIdentifier(node) ? node.text : literal(node) ?? '')) add(file, 'elicitation');
+      if (ts.isCallExpression(node) && /(^|\.)register(Tool)?$/.test(node.expression.getText()) && literal(node.arguments[0]) !== undefined) registered.push(literal(node.arguments[0]));
+      // A renamed copy still has the shape: a seller lists and quotes and cannot buy, a simulated wallet returns the simulated receipt.
+      if (ts.isObjectLiteralExpression(node)) {
+        const members = node.properties.map(p => p.name?.getText());
+        if (members.includes('list') && members.includes('quote') && !members.includes('buy')) add(file, 'a seller');
+        if (node.properties.some(p => ts.isPropertyAssignment(p) && p.name.getText() === 'kind' && literal(p.initializer) === 'simulated-receipt')) add(file, 'a simulated wallet');
+      }
+      ts.forEachChild(node, walk);
+    })(ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS));
+  }
+  if (registered.toSorted().join() !== TOOLS.toSorted().join()) faults.push(`tools: ${registered}`);
+  return faults;
+}
+
+/** The names that a file takes from the buyer's adapters module, by import, re-export or destructured dynamic import. */
+function adapterNames(file, text) {
+  const names = [];
+  (function walk(node) {
+    const dynamic = ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword;
+    const specifier = dynamic ? node.arguments[0] : node.moduleSpecifier;
+    if (specifier && ts.isStringLiteralLike(specifier) && /(^|\/)adapters\.mjs$/.test(specifier.text)) {
+      const declaration = dynamic ? ts.findAncestor(node, ts.isVariableDeclaration)?.name : node.importClause?.namedBindings ?? node.exportClause;
+      names.push(...declaration?.elements?.map(e => (e.propertyName ?? e.name).text) ?? [dynamic ? 'module' : '*']);
+    }
+    ts.forEachChild(node, walk);
+  })(ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS));
+  return names;
+}
+
+test('Shipped buyer modules contain no fixture seller or simulated wallet', async t => {
+  const root = fileURLToPath(new URL('../', import.meta.url)), read = name => fs.readFileSync(path.join(root, name), 'utf8');
+  const under = dir => fs.readdirSync(path.join(root, dir), {recursive: true}).map(name => path.posix.join(dir, name)).filter(name => name.endsWith('.mjs'));
+  const modules = Object.fromEntries(under('buyer/src').map(name => [name, read(name)]));
+  for (const name of ['engine', 'adapters', 'runtime', 'server', 'tools-discovery']) assert.ok(`buyer/src/${name}.mjs` in modules, name);
+  assert.deepEqual(simulationFaults(modules), []);
+  assert.deepEqual(Object.keys(await import('../buyer/src/adapters.mjs')), ['NETWORK']);
+  assert.deepEqual(adapterNames('engine', modules['buyer/src/engine.mjs']), ['NETWORK']);
+  for (const name of [...Object.keys(modules), ...under('buyer/test')]) {
+    assert.deepEqual(adapterNames(name, read(name)).filter(taken => RETIRED.includes(taken)), [], name);
+  }
+  for (const [manifest, prefix] of [['package.json', 'buyer/'], ['buyer/package.json', '']]) {
+    const {files, bin, exports, main} = JSON.parse(read(manifest));
+    assert.doesNotMatch(JSON.stringify([files, bin, exports, main]), new RegExp(`"(\\./)?${prefix}test\\b`), manifest);
+  }
+
+  const seller = read('buyer/test/helpers/fixture-seller.mjs'), wallet = read('buyer/test/helpers/simulated-wallet.mjs');
+  for (const [name, file, added] of [
+    ['a factory export', 'adapters', 'export function createOfflineWallet() {}'],
+    ['a server import', 'server', "import {createFixtureSeller} from './adapters.mjs';"],
+    ['an engine import under another name', 'engine', "import {createOfflineWallet as local} from './adapters.mjs';"],
+    ['an unexported default', 'engine', 'function local(wallet = createOfflineWallet()) {}'],
+    ['a helper import', 'runtime', "import * as local from '../test/helpers/fixture-seller.mjs';"],
+    ['a dynamic helper import', 'runtime', "await import('../test/helpers/page-double.mjs');"],
+    ['a computed import', 'runtime', 'await import(process.env.LOCAL);'],
+    ['a helper re-export', 'adapters', "export * from '../test/helpers/simulated-wallet.mjs';"],
+    ['a renamed seller', 'adapters', seller.replace(/^import.*$/m, '').replace(/fixtureOffer|createFixtureSeller|createLoopbackSeller/g, name => 'local' + name.length)],
+    ['a renamed wallet', 'adapters', wallet.replace(/^import.*$/m, '').replace('createOfflineWallet', 'local')],
+    ['the offline mode', 'runtime', "if (mode === 'offline') start();"],
+    ['approval by elicitation', 'server', 'server.server.elicitInput({});'],
+    ['a fixture tool', 'server', "register('demos_dacs_search', server, {}, run, {});"],
+  ]) await t.test(`finds ${name}`, () => {
+    const target = `buyer/src/${file}.mjs`;
+    assert.notDeepEqual(simulationFaults({...modules, [target]: modules[target] + '\n' + added}), []);
+  });
 });
 
 // Stays red until the Claude Code entry registers the purchase tools from the client.

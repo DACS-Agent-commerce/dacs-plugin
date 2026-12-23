@@ -56,13 +56,17 @@ const allowed = {
   'test/installed/store-floor.test.mjs': {replaces: 'nothing: it lists the modules that are asked for', names: [], preloads: []},
   'test/installed/install-archive.test.mjs': {replaces: 'nothing itself: it starts a child with the client hold hook',
     names: [], preloads: ['../helpers/client-hold-hook.mjs']},
-  // It wraps one export of seven modules that server.mjs imports and re-exports
+  // It wraps one export of eight modules that server.mjs imports and re-exports
   // the real module around it. For ./listing.mjs it can only throw.
-  'test/buyer/pty-child.test.mjs': {replaces: 'one observed function in each of seven modules of server.mjs',
+  'test/buyer/pty-child.test.mjs': {replaces: 'one observed function in each of eight modules of server.mjs',
     names: ['./listing.mjs', '/', '/src/server.mjs', '?observe=', 'approval-terminal.mjs', 'chain-reader.mjs', 'config.js',
       'createBuyer', 'createChainReader', 'createPageApproval', 'createPurchaseRuntime', 'engine.mjs', 'import',
-      'killSwitchEngaged', 'mandates.js', 'markerPresent', 'module', 'page.mjs', 'runtime.mjs', 'withApprovalTerminal'],
+      'killSwitchEngaged', 'mandates.js', 'markerPresent', 'module', 'page.mjs', 'registerDiscoveryTools', 'runtime.mjs',
+      'tools-discovery.mjs', 'withApprovalTerminal'],
     preloads: ['its own file']},
+  // The child notes what the server loads without a wallet mode. The other preload answers one Directory search.
+  'test/buyer/stdio.test.mjs': {replaces: 'nothing itself: one child lists the modules the server loads, another gets a local fetch',
+    names: [], preloads: ['preload']},
   // It appends one call to two files of the wallet SDK and returns every other module as it was loaded.
   'test/buyer/key-call-probe.mjs': {replaces: "the key entries of the wallet SDK's two signing classes, to count their calls",
     names: ['/@kynesyslabs/demosdk/build/', 'Cryptography', 'Demos', 'encryption/Cryptography.js', 'utf8', 'websdk/demosclass.js'],

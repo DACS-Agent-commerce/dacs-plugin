@@ -142,7 +142,8 @@ export async function createKeystoreWalletActions({stateDir, config, admitTestne
       for (const [stage] of stages) lane.coverage({purchaseId,stage});
     });
     const left=ledger.remainingToday();
-    if(amount>left) throw Error(`This purchase plus fees (${osToDem(amount)} DEM) exceeds today's remaining limit (${osToDem(left)} DEM)`);
+    if(amount>left) throw Object.assign(Error(`This purchase plus fees (${osToDem(amount)} DEM) exceeds today's remaining limit (${osToDem(left)} DEM)`),
+      {code:'purchase_budget_cap_exceeded'});
   }
   function buyerClaim() {
     try {

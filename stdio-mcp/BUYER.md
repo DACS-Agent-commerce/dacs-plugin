@@ -1,6 +1,10 @@
 # Buyer wallet guide
 
-This guide is for the person who runs the purchase server with a keystore. Funded purchases are on hold: starting and paying always refuse. `<keystore>` means the real path of the keystore file, after any symlink. CI runs `npm run build`, `npm run test:buyer` and `npm run test:buyer:installed` on this server.
+This guide is for the person who runs the purchase server with a keystore. Funded purchases are on hold: starting and paying always refuse. `<keystore>` means the real path of the keystore file, after any symlink. CI runs `npm run build`, `npm run test:buyer:expected` and `npm run test:buyer:installed` on this server.
+
+## Settings
+
+`DACS_DIRECTORY_ORIGIN` is always required. `DACS_BUYER_WALLET_MODE=keystore` is the only buying mode. Without a mode only `dacs_search` works: `dacs_get_listing` refuses, and both purchase tools answer `wallet_mode_required`. The server does not start with any other mode, or while `DACS_BUYER_FIXTURE_ORIGIN` is set, even to an empty value. There is no offline mode, and an approval never goes through the MCP client.
 
 ## Limits and cost
 
@@ -10,6 +14,10 @@ This guide is for the person who runs the purchase server with a keystore. Funde
 - A held amount is lowered only by verified evidence of what a write used, and the used part stays charged. An unknown outcome keeps the whole amount.
 - A purchase whose journal and ledger disagree stays withheld, and its debit stays charged. A damaged ledger or journal stops every purchase of that wallet.
 - A file named `KILL` or `STOP` in the state directory, or `KILL` beside the keystore, also stops every purchase.
+
+## Terminal
+
+The server writes each approval link only to its controlling terminal. Without one, as in Claude Desktop, it refuses every approval with `approval_terminal_unavailable`. `dacs_buy` names a refusal only by a code from a fixed list: a reason of the Listing check, a declined approval, a page or terminal that cannot open, purchases switched off (also by a stop file), or a spent daily limit (`purchase_budget_cap_exceeded`, without amounts). Every other cause is `buyer_operation_refused`. To start the server, run `npm run build` and then `npm run start:buyer` in `stdio-mcp`, from an interactive shell. That command copies the built files into `buyer/dist` first. A host that starts `buyer/src/server.mjs` itself needs `node buyer/scripts/stage-config.mjs` after each build.
 
 ## Locks
 

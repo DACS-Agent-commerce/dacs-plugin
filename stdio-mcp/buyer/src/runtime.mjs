@@ -2,7 +2,6 @@ import { loadConfig } from '../dist/config.js';
 import { requirePurchaseRuntime, createKeystoreWalletActions } from './wallet-seam.mjs';
 import { ADMISSION_REFUSED, createTestnetAdmission, createTestnetReader } from './admission.mjs';
 import { createDirectoryClient, parseDirectoryOrigin } from './directory.mjs';
-import { createFixtureSeller, createLoopbackSeller, createOfflineWallet } from './adapters.mjs';
 
 function env(value) {
   if (typeof value !== 'string') return undefined;
@@ -24,7 +23,7 @@ function observeCalls(observe) {
     const [option] = args;
     const event = {fn, receiver, phase: 'enter'};
     if (fn === requirePurchaseRuntime) event.nodeVersion = option;
-    if (fn === parseDirectoryOrigin || fn === createLoopbackSeller) event.origin = option;
+    if (fn === parseDirectoryOrigin) event.origin = option;
     if (fn === createDirectoryClient) Object.assign(event, {origin: option.origin, fetchImpl: option.fetchImpl});
     if (fn === createTestnetReader || fn === createTestnetAdmission) {
       Object.assign(event, {rpcUrl: option.rpcUrl, fetchImpl: option.fetchImpl});
@@ -47,19 +46,14 @@ function observeCalls(observe) {
   };
 }
 
-/** Return simulated actions or admit testnet and open the purchase journal.
- * Reject unsupported settings, admission failures and refused journal opens. */
+/** Admit testnet and open the purchase journal. An omitted wallet mode means keystore, the only one.
+ * Reject any other mode, unsupported settings, admission failures and refused journal opens. */
 export async function createPurchaseRuntime(e = process.env, {
   fetchImpl = globalThis.fetch, now = Date.now, nodeVersion, observe,
 } = {}) {
   const call = observeCalls(observe);
-  const mode = e.DACS_BUYER_WALLET_MODE ?? 'keystore';
-  if (mode === 'offline') {
-    const origin = e.DACS_BUYER_FIXTURE_ORIGIN;
-    const seller = origin ? call(createLoopbackSeller, undefined, origin) : call(createFixtureSeller);
-    return Object.freeze({seller, actions: call(createOfflineWallet)});
-  }
-  if (mode !== 'keystore') throw Error('wallet_mode_refused');
+  const mode = e.DACS_BUYER_WALLET_MODE;
+  if (mode !== undefined && mode !== 'keystore') throw Error('wallet_mode_invalid');
   call(requirePurchaseRuntime, undefined, nodeVersion);
   if ((env(e.DEMOS_NETWORK) ?? 'testnet').toLowerCase() === 'mainnet' || truthy(env(e.DEMOS_ALLOW_MAINNET))) throw Error('mainnet_refused');
   let config;

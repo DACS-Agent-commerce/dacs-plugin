@@ -7,14 +7,15 @@ import {setImmediate} from 'node:timers/promises';
 import {createHash, randomUUID} from 'node:crypto';
 import {contentHash} from '@kynesyslabs/dacs/canonical';
 import {createBuyer, fixtureVerifiedListing, KEYSTORE_MODE, SIMULATED_BUYER_CLAIM} from '../../src/engine.mjs';
-import {createFixtureSeller, createOfflineWallet, EVIDENCE_MODE} from '../../src/adapters.mjs';
+import {createFixtureSeller} from '../helpers/fixture-seller.mjs';
+import {createOfflineWallet} from '../helpers/simulated-wallet.mjs';
 import {createPurchaseJournal, createPurchaseStore, validateJournal} from './fixtures/journal-v2/journal.mjs';
 import {createKeystoreWalletActions} from '../../src/wallet.mjs';
 import {EXPIRED} from '../../src/page.mjs';
 import {recordWalletCalls} from './fixtures/recording-wallet.mjs';
 
 const coords = {listingId: 'fixture-report', version: 1, seller: 'fixture-seller'};
-const request = 'fixed-text (no service input)', feeCeiling = '0.3';
+const request = 'fixed-text (no service input)', feeCeiling = '0.3', EVIDENCE_MODE = 'simulated-fixture';
 const stages = ['awaiting_first_approval', 'start_outcome_unknown', 'agreement_anchored', 'paying', 'wallet_outcome_unknown', 'simulated_complete'];
 const recordKeys = 'purchaseId status coords terms request feeCeiling termsHash startHash expiresAt evidenceMode verification railResolution jobId intent anchor startReceipt receipt createdAt updatedAt';
 const viewKeys = 'purchaseId status coords terms request feeCeiling termsHash startHash expiresAt evidenceMode verification railResolution jobId intent anchor capRemaining actualFeeOs actualSpendOs receipt';
@@ -369,7 +370,7 @@ test('each wallet validates listing coordinates before reading and ignores reque
   let reads = 0;
   const listing = {get: async () => { reads++; throw Error('read'); }};
   const seller = 'did:demos:agent:' + 'b'.repeat(64), valid = {...coords, seller};
-  const simulation = createBuyer({listing});
+  const simulation = createBuyer({listing, wallet: createOfflineWallet()});
   for (const changed of [seller.replace('did:', 'DID:'), seller.slice(0,-1) + 'B', seller + '?foo=bar']) {
     await assert.rejects(simulation.quote({...valid, seller: changed}), /invalid_listing_coordinates/);
     await assert.rejects(simulation.buy({...valid, seller: changed}, yes), /invalid_listing_coordinates/);

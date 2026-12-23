@@ -315,8 +315,8 @@ test('docs: a CI claim naming npm pack or npm cache add is checked against the w
     assert.deepEqual(unrunCiClaims(`CI runs ${command}.`, []), [command]);
     assert.deepEqual(unrunCiClaims(`CI runs \`${command}\`.`, [`${command} x`]), []);
   }
-  const claim = 'CI runs npm run test:buyer.';
-  assert.deepEqual(unrunCiClaims(claim, [...stdio, ...lint]), ['npm run test:buyer']);
+  const claim = 'CI runs npm run test:buyer:expected.';
+  assert.deepEqual(unrunCiClaims(claim, [...stdio, ...lint]), ['npm run test:buyer:expected']);
   assert.deepEqual(unrunCiClaims(claim, buyer), []);
 });
 

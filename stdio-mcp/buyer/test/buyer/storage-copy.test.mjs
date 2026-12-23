@@ -16,9 +16,9 @@ test('the staged storage checks match their source build and load inside the buy
   for (const name of staged) assert.deepEqual(fs.readFileSync(join(cwd, name)), built(name), name);
   const dir = fs.mkdtempSync(join(tmpdir(), 'storage-'));
   t.after(() => fs.rmSync(dir, {recursive: true, force: true}));
-  const buyer = join(dir, 'buyer'), script = 'scripts/stage-config.mjs', demo = 'scripts/demo-offline.mjs';
+  const buyer = join(dir, 'buyer'), script = 'scripts/stage-config.mjs';
   fs.mkdirSync(join(buyer, 'scripts'), {recursive: true});
-  for (const name of [script, demo]) fs.copyFileSync(join(cwd, name), join(buyer, name));
+  fs.copyFileSync(join(cwd, script), join(buyer, script));
   fs.cpSync(join(cwd, 'src'), join(buyer, 'src'), {recursive: true});
   function build(name, bytes) {
     fs.mkdirSync(dirname(name), {recursive: true});
@@ -36,7 +36,6 @@ test('the staged storage checks match their source build and load inside the buy
     for (const name of staged) if (name !== wrong) build(join(dir, name), built(name));
     if (bad === 'directory') fs.mkdirSync(join(dir, wrong), {recursive: true});
     refuses(script, wrong);
-    if (wrong === file) refuses(demo, wrong);
     assert.ok(!fs.existsSync(join(buyer, 'dist')), wrong);
   }
   fs.rmSync(join(dir, 'dist'), {recursive: true});
