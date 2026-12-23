@@ -1,6 +1,6 @@
 import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { copyFileSync, existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { cli, directory, keyless, reset, session } from './pty-child.test.mjs';
@@ -467,6 +467,22 @@ test('default-clock approval lasts five minutes and refuses at its deadline', as
   const { rows, invalid } = await runRole(t, 'deadline');
   assert.deepEqual(rows, [0, -1].flatMap(delta => ['GET', 'POST'].map(method => ({ delta, method, isAlive: delta === -1, code: delta ? SEAM.code : 'approval_expired', effects: 0 }))));
   assert.deepEqual(invalid, Array(3).fill({ code: 'approval_expiry_invalid', links: 0, effects: 0 }));
+});
+test('the shipped start gives the buyer the keystore mode and a stop check of its state and keystore folders', async t => {
+  const dir = directory(t), keys = directory(t), { env, runtimeDeps } = keyless(dir), key = join(keys, 'wallet.json');
+  copyFileSync(env.DEMOS_KEYSTORE, key);
+  const s = reset(), server = await compose({ ...env, DEMOS_KEYSTORE: key }, { runtimeDeps });
+  t.after(() => server.close());
+  const { guards, mode } = s.adapter, state = () => [guards.stopCheck(), guards.effectsStopped(), guards.effectsStoppedReason()];
+  assert.equal(mode, 'keystore');
+  // Without a stop file only the hold of this build stops a purchase.
+  assert.deepEqual(state(), [false, true, 'plugin_held']);
+  for (const folder of [dir, keys]) for (const name of ['STOP', 'KILL']) {
+    writeFileSync(join(folder, name), '');
+    assert.deepEqual(state(), [true, true, 'kill']);
+    rmSync(join(folder, name));
+    assert.deepEqual(state(), [false, true, 'plugin_held']);
+  }
 });
 test('the purchase status tool reads an existing purchase through the real engine', async () => {
   const { id, status, after, held: before, cards, effects: later } = await whileOpen();

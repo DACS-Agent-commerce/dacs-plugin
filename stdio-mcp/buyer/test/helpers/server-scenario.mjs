@@ -16,7 +16,7 @@ import { openServer } from './registered-server.mjs';
 const NEW = { new_purchase: true }, OTHER = 'another-report';
 /** A reader's answer for a Listing that is not for sale, with only the fields that it may show. */
 const unsold = request => ({ evidenceMode: 'public-directory-read', verified: false, purchasable: false, fundedPurchaseAvailable: false, coordinates: request, reason: 'listing_revoked', purchaseReason: 'listing_not_verified' });
-const sold = request => ({ verified: true, purchasable: true, coordinates: request });
+const sold = ({ fixture: { listing } }, request) => ({ verified: true, purchasable: true, coordinates: request, contentHash: contentHash(listing) });
 /** One change to the verified Listing, by the name of what changes. */
 const EDITS = {
   listingId: listing => { listing.listingId = OTHER; }, version: listing => { listing.listingVersion = 2; }, seller: listing => { listing.seller.identity.presentedBy = 'did:demos:agent:' + 'd'.repeat(64); },
@@ -47,7 +47,7 @@ const roles = {
     verifier.verify = async asked => { order.push(['verify', asked]); const verdict = await verify(asked); if (change) EDITS[change](verdict.listing); return verdict; };
     const spy = buyer => Object.fromEntries(['buy', 'status'].map(name => [name, (...args) => { given.push([name, ...args]); return buyer[name](...args); }]));
     const s = await openServer(world, { spy, extra: isObserved ? { observe() { throw Error('an observer was called'); } } : {},
-      listing: request => { order.push(['read', request]); if (reader === 'broken') throw Error(world.job.text); return (reader === 'unsold' ? unsold : sold)(request); } });
+      listing: request => { order.push(['read', request]); if (reader === 'broken') throw Error(world.job.text); return reader === 'unsold' ? unsold(request) : sold(world, request); } });
     const bought = await s.buy(flag), replies = (await Promise.all(s.b.visits)).map(({ reply }) => reply), id = s.b.operations() ? newest(world).id : null;
     const known = id && await s.status(id), unknown = await s.status('pur_' + '0'.repeat(16));
     for (const link of s.b.links) assert.ok(!JSON.stringify([bought, known, unknown]).includes(link.slice(-43)), 'an answer holds the approval link');
@@ -113,7 +113,7 @@ const roles = {
       const set = () => { if (['STOP', 'KILL'].includes(fault)) writeFileSync(join(storeDir, fault), ''); else isFaulty = true; }, guards = { effectsStoppedReason: files.effectsStoppedReason,
         effectsStopped() { if (isFaulty && fault === 'throw') throw Error('private probe failure'); return isFaulty && fault === 'undefined' ? undefined : files.effectsStopped(); } };
       const answer = async link => { if (moment === 'open') { await person.leave(link); set(); } const seen = await person.approve(link); if (moment === 'approved') set(); return seen; };
-      const s = await openServer(world, { ports: { guards }, answer, listing: request => { if (moment === 'before') assert.equal(fault, 'none', 'a stopped buy read the Listing'); return sold(request); } });
+      const s = await openServer(world, { ports: { guards }, answer, listing: request => { if (moment === 'before') assert.equal(fault, 'none', 'a stopped buy read the Listing'); return sold(world, request); } });
       if (moment === 'before') set();
       const { answer: { code, isError }, touched } = await s.buy(NEW), replies = (await Promise.all(s.b.visits.map(visit => visit.catch(() => ({ reply: null }))))).map(({ reply }) => reply), next = (await s.buy(NEW)).answer.code;
       rows[`${fault} ${moment}`] = { code, isError, cards: touched.cards ?? 0, replies, ended: touched.ended ?? 0, next, effects: s.b.effects() };
@@ -169,7 +169,7 @@ const roles = {
     return rows;
   },
 
-  /** The client closes its connection at one moment of the open approval, or a stop alone ends it. */
+  /** The client closes its connection at one moment of the open approval, or a stop alone ends it. 'answered' is after the page took the yes and before the buyer has it. */
   async leaves(world) {
     const { when } = world.job, stop = { reason: null }, waiting = Promise.withResolvers(), turn = Promise.withResolvers(), seen = [], outcomes = [];
     const leave = async link => {
@@ -180,7 +180,8 @@ const roles = {
       seen.push((await fetch(link + '/approve', { method: 'POST', headers: { origin: new URL(link).origin } })).status);
     };
     const s = await openServer(world, { stop, answer: leave, spy: buyer => ({ buy: args => { const answer = buyer.buy(args); outcomes.push(settle(answer)); return answer; }, status: id => buyer.status(id) }),
-      async beforePage() { if (when === 'preparation') { waiting.resolve(); await turn.promise; } } });
+      async beforePage() { if (when === 'preparation') { waiting.resolve(); await turn.promise; } },
+      wrapHandle: handle => when !== 'answered' ? handle : { ...handle, decision: handle.decision.then(async yes => { assert.equal(yes, true); await s.client.close(); return yes; }) } });
     // Another page of the same server keeps it answering, so a dead link gives an answer of its own.
     const other = await s.b.realPage.prepare({ card: { headline: 'Another page', digest: 'd'.repeat(64), rows: [] }, expiresAt: world.fixture.clock.now() + MINUTE }), called = s.call('dacs_buy', s.b.request).catch(() => null);
     other.activate();
@@ -206,10 +207,12 @@ const roles = {
     const seen = await s.asked('dacs_get_listing', s.b.request), shownBy = order.splice(0), bought = await s.buy();
     return { seen, shownBy, bought, boughtBy: order, operations: s.b.operations(), cards: s.b.cards.length, events: s.b.events, effects: s.b.effects() };
   },
-  /** A signed Listing with its Directory row and stored records, read by the real reader. The person gives `reply` on every page. */
+  /** A signed Listing with its Directory row and stored records, read by the real reader. The person gives `reply` on every page. The check right
+   * before the purchase stands for the check of the same signed content, so it names the hash of `signed`. */
   async listing(world) {
-    const { signed, summary, records, walletMode, reply = 'approve', requests = [] } = world.job, h = setup({ listing: signed, summary, records, walletMode }), pages = [];
-    const s = await openServer(world, { listing: h.get, answer: async link => { const seen = await person[reply](link); pages.push(seen.html); return seen; } });
+    const { signed, summary, records, walletMode, reply = 'approve', requests = [] } = world.job, h = setup({ listing: signed, summary, records, walletMode }), pages = [], { verifier } = world.fixture.options;
+    const checked = { verify: async asked => ({ ...await verifier.verify(asked), contentHash: contentHash(signed) }) };
+    const s = await openServer(world, { ports: { verifier: checked }, listing: h.get, answer: async link => { const seen = await person[reply](link); pages.push(seen.html); return seen; } });
     const shown = await s.call('dacs_get_listing', h.coordinates), refused = [];
     for (const change of requests) refused.push(await s.buy(change));
     const before = h.reads.length, bought = await s.buy();

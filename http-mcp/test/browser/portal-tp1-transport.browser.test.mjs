@@ -48,8 +48,8 @@ test('the page rejects malformed testnet wallet announcements before approval or
       assert.deepEqual(headers, []);
     });
   }
-  await t.test('a held announcement alone remains held', async (t) => {
-    const { page } = await openPortal(t, browser, { profile: held });
+  await t.test('a held announcement remains held', async (t) => {
+    const { page } = await openPortal(t, browser, { profile: { writes: 'off', ...held } });
     assert.deepEqual(await page.evaluate(() => window.transport), { profile: 'testnet-held', network: announced.network });
   });
   await t.test('a simulated profile with a broker hint still uses only the loopback transport', async (t) => {
