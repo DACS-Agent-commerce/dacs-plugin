@@ -52,7 +52,7 @@ Two small pieces are adapted from other sources.
   - docs and configuration: `http-mcp/README.md` (its "Provenance" section), `http-mcp/docs/CHATGPT-DEVELOPER-MODE.md`, `DEPLOYMENT-CHECKLIST.md`, `OFFLINE-TESTER.md`, `OVERNIGHT-CORE.md`, `OVERNIGHT-UI.md` and `TESTER-DASHBOARD.md` (all under `http-mcp/docs/`), and `http-mcp/.env.example` (the directory origin setting).
 - The `validateListingArtifact` wiring is adapted from an earlier demo, which was our own code.
 
-Files: 862 (verbatim 387, edited 247, changed here 108, added 120).
+Files: 864 (verbatim 387, edited 247, changed here 108, added 122).
 
 | Path | Blob | Disposition |
 | --- | --- | --- |
@@ -538,6 +538,7 @@ Files: 862 (verbatim 387, edited 247, changed here 108, added 120).
 | `http-mcp/test/helpers/node2-reviewed-build.mjs` | `232ef50e896907a3e7bedb440e99b56510a99856` | verbatim |
 | `http-mcp/test/helpers/oauth.mjs` | `a25931a5284890254d0e84479708e1dbd1377d1c` | verbatim |
 | `http-mcp/test/helpers/offline-agreement-fixture.mjs` | `e9cd3822df6511d2b077366a694ef4157de9ff29` | verbatim |
+| `http-mcp/test/helpers/output-surfaces.mjs` | `bd142b79bd7c8d8c108a9558566b66787ae7b781` | added: inventory of tool and portal outputs, including purchase recovery, link expiry and passive verification |
 | `http-mcp/test/helpers/overnight-acceptance-browser.mjs` | `26f197459811f2e91291bc60de99335976b6e7ba` | verbatim |
 | `http-mcp/test/helpers/overnight-acceptance-dashboard.mjs` | `e8dff9fe7ac714adaf882c18f249418157ddbcd6` | verbatim |
 | `http-mcp/test/helpers/overnight-acceptance-flows.mjs` | `0398518f4eba9bd1fb331bf7961a59378a25cecd` | verbatim |
@@ -711,6 +712,7 @@ Files: 862 (verbatim 387, edited 247, changed here 108, added 120).
 | `http-mcp/test/ui-status.test.mjs` | `6d50785684261ceb915f5f29332049ed3bd06d3a` | edited: comments and test names: internal review and process references removed; then changed here: the list of fields known to reach the model raw is removed and the test expects none; then changed here: edits up to this blob |
 | `http-mcp/test/unit.test.mjs` | `cc2305f59d73dbf4a6e9a34186ca1fa5718affea` | edited: client address replaced by a documentation address; then changed here: edits up to this blob |
 | `http-mcp/test/unsupported-node-fee.test.mjs` | `f5559258e76df9cc5852e9d13825dcd552c1a19e` | verbatim |
+| `http-mcp/test/untrusted-output-inventory.test.mjs` | `098e5385b88e15e0bd749be0a69793ad9bee1b08` | added: check output coverage and bounds, including the reminder after a full or truncated report |
 | `http-mcp/test/v2-health.test.mjs` | `ffe4ce270556664372c03148aafc09bc3b13e767` | verbatim |
 | `http-mcp/test/v2-publication-removal.test.mjs` | `6bf71e6a944d456415203a6d7f35839f399c2e3b` | edited: two tests that read deploy scripts that are not carried deleted; unused imports removed; then changed here: edits up to this blob |
 | `http-mcp/test/wallet-additional-fee-hold.test.mjs` | `4aa49aae05fa719992cc71c19ae3fd3ad5e13d34` | verbatim |
