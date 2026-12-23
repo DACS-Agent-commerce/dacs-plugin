@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { OperationError, PURCHASE_STATUS_HELP, SellerRefusedError, SellerTlsUnusableError, SellerUnavailableError } from '@kynesyslabs/dacs-client';
 import { createPurchaseViewMapper } from '../../src/buyer-adapter.mjs';
-import { earlierAttemptsOf, endingOf, OUTCOME_CLASSES, outcomeOf, plainRefusal, toolRefusal } from '../../src/outcomes.mjs';
+import { earlierAttemptsOf, endingOf, limitRefusal, OUTCOME_CLASSES, outcomeOf, plainRefusal, toolRefusal } from '../../src/outcomes.mjs';
 import { walletBlockedText } from '../../src/purchase-gates.mjs';
 import { PURCHASE_HANDOFF_TTL_MS } from '../../src/purchase-store.mjs';
 
@@ -206,6 +206,18 @@ test('an error raised on this computer after a step began its work is never a re
   for (const raise of [local, plain, caller]) assert.equal(saved({ history: events(...START) }).view({ clientResult: raise('writes_stopped'), historyMark: 3 }).outcome.class, 'refused');
   // The seller's own answer to this step is judged by the work before the step alone.
   assert.equal(saved({ history: left }).view({ clientResult: { answerClass: 'definite', code: 'seller_said_no' }, historyMark: 3 }).outcome.class, 'refused');
+});
+
+test('only a missing or older ledger is called outdated: its code and its step together, and never a seller\'s words', () => {
+  const RECORD = 'purchase_budget_reconciliation_required', OUTDATED = 'purchase_ledger_outdated', fault = (code, step, Kind = Error) => Object.assign(Reflect.construct(Kind, [code, 'private']), { code, step });
+  assert.equal(plainRefusal(OUTDATED), 'The spend ledger of this wallet is missing or older than its purchase journal, so nothing new can be reserved. Keep every file and put the current ledger file back. The buyer guide says how, under "Limits and cost".');
+  for (const [code, step, told] of [[RECORD, 'older-ledger', OUTDATED], [RECORD, 'spend-ledger', RECORD], [RECORD, undefined, RECORD], ['purchase_in_progress', 'older-ledger', 'purchase_in_progress']]) {
+    for (const error of [fault(code, step), fault(code, step, OperationError)]) {
+      assert.deepEqual([toolRefusal(error), limitRefusal(error), outcomeOf(error, {}).code], [{ code: told }, told, told], `${code} ${step}`);
+    }
+  }
+  const answer = Object.assign(new SellerRefusedError(RECORD, 'private', 409), { step: 'older-ledger' });
+  assert.equal(outcomeOf(answer, {}).code, RECORD);
 });
 
 test('each plain refusal has its text and no raw error', () => {

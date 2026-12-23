@@ -21,6 +21,11 @@ const DELEGATION_ENDS = ['seller_delegation_expiring', 'seller_delegation_expiri
 const CAUSES = [...STOPS, 'seller_stopped', 'explicit_resume_required', 'operation_suspended', 'profile_not_admitted',
   'tls', 'network', 'response-auth', 'status-4xx', 'status-5xx', 'client-sign', 'timeout', 'address', 'redirect', 'oversized', 'other'];
 const isCode = value => typeof value === 'string' && /^[a-z][a-z0-9_]{0,63}$/.test(value);
+/** The closed code of an error. Every fault of a ledger has one code; only a missing or older ledger file, that code and its step together, has its own. */
+function codeOf(error) {
+  const { code, step } = Object(error);
+  return !isCode(code) ? REFUSED : code === 'purchase_budget_reconciliation_required' && step === 'older-ledger' ? 'purchase_ledger_outdated' : code;
+}
 
 // Saved before the first byte can leave. Every other entry of a purchase's history, an unknown one too, may stand for a request that left.
 const BEFORE_FIRST_BYTE = ['created', 'agreement_pending', 'protocol_seller_session_begin_requested'];
@@ -45,7 +50,7 @@ export function outcomeOf(given, { earlierAttempts, context } = {}) {
   const answer = isClientAnswer(given) ? ANSWERS[given.answerClass] : null;
   // The client's own refusal, without a class, was raised on this computer.
   const isUnsent = given instanceof OperationError && given.answerClass === undefined && !hasEarlier;
-  const code = isCode(given?.code) ? given.code : REFUSED, transportInvoked = answer ? answer[2] : isUnsent ? false : null;
+  const code = codeOf(answer ? { code: given.code } : given), transportInvoked = answer ? answer[2] : isUnsent ? false : null;
   const outcome = (cls, itsCode, retry, more) => Object.freeze({ class: cls, code: itsCode, ...more, retry, transportInvoked });
 
   if (recordedSuspension) {
@@ -96,7 +101,7 @@ export const plainRefusal = code => typeof code === 'string' && Object.hasOwn(OU
  * Only the end of its own words tells them apart, and what it cannot tell apart counts as used up. Those words name files and go no further.
  */
 export function limitRefusal(error) {
-  const code = isCode(error?.code) ? error.code : REFUSED, words = String(error?.message);
+  const code = codeOf(error), words = String(error?.message);
   if (code !== 'purchase_budget_cap_exceeded' || !words.endsWith('; purchases are blocked')) return code;
   return words.endsWith(' does not exist; purchases are blocked') ? 'purchase_limit_missing' : 'purchase_limit_damaged';
 }
@@ -108,8 +113,8 @@ const isOutward = code => Object.hasOwn(OUTWARD_REFUSALS, code);
  */
 export function toolRefusal(error) {
   try {
-    const { code, details } = error;
-    if (!isCode(code) || !(error instanceof OperationError || isOutward(code))) return { code: REFUSED };
+    const { details } = error, code = codeOf(error);
+    if (!(error instanceof OperationError || isOutward(code))) return { code: REFUSED };
     const gateText = gateRefusalText(error), message = gateText ?? (code === 'approval_record_full' || details?.beforeSigning === true ? plainRefusal(code) : null);
     return { code, ...(message && { message }), ...(gateText && code === 'purchase_wallet_blocked' && { blockingPurchaseId: details.blockingPurchaseId }),
       ...(gateText && code === 'buy_input_invalid' && { fields: details.fields }) };

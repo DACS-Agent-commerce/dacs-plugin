@@ -285,7 +285,8 @@ test('the buyer never creates, stores or uses a session key', async t => {
     assert.deepEqual([found, effects], [[], 0]);
     codes.push(...rest.codes);
   }
-  assert.deepEqual(codes, ['start_reached', 'resume_unbuilt', 'purchase_in_progress', 'purchase_in_progress', 'start_reached', 'purchase_in_progress']);
+  // The registered tool shows the closed code in place of the internal one.
+  assert.deepEqual(codes, ['start_reached', 'resume_unbuilt', 'purchase_in_progress', 'purchase_in_progress', 'buyer_operation_refused', 'purchase_in_progress']);
   for (const name of readdirSync(new URL('../../src/', import.meta.url))) assert.doesNotMatch(source(name), /sessionSignerFor|sessionKeys|createSellerSessionKeys|generateKey|createPrivateKey|subtle/, name);
   // A wallet reaches the buyer only through its port.
   for (const name of ['buyer-adapter.mjs', 'outcomes.mjs']) assert.doesNotMatch(source(name), /wallet(-seam)?\.mjs/, name);

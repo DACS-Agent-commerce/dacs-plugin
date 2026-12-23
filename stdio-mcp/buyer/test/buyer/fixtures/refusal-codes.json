@@ -65,13 +65,13 @@
         "non_testnet_refused",
         "not_configured",
         "operator_context_drain_refused",
+        "purchase_close_timeout",
         "purchase_composition_closed",
         "purchase_composition_invalid",
         "purchase_configuration_refused",
         "purchase_history_full",
         "purchase_only_mode_required",
         "purchase_only_operation_refused",
-        "purchase_runtime_requires_node_22_13",
         "purchase_store_async_callback",
         "purchase_store_full",
         "purchase_store_invalid_callback",
@@ -149,6 +149,7 @@
         "journal-reentrant",
         "journal-required",
         "journal_error",
+        "journal_folder_not_writable",
         "journal_locked",
         "journal_update_not_locked",
         "locked",
@@ -177,7 +178,6 @@
         "plan_in_progress",
         "purchase_authority_refused",
         "purchase_budget_locked_reconcile_before_retry",
-        "purchase_budget_reconciliation_required",
         "purchase_close_incomplete",
         "purchase_evidence_out_of_scope",
         "purchase_journal_active_holder_invalid",
@@ -499,6 +499,7 @@
     "protocol_native_transfer_observed",
     "protocol_native_wallet_guard_issued",
     "protocol_seller_session_begin_requested",
+    "protocol_wallet_anchor_not_issued",
     "redirect_refused",
     "require_reply",
     "response_invalid",
@@ -636,6 +637,23 @@
       "code": "approval_deadline_passed",
       "file": "buyer/src/buyer-adapter.mjs",
       "test": "a late approval answer after its deadline refuses before signing or sending"
+    }
+  ],
+  "mapped": [
+    {
+      "code": "purchase_limit_missing",
+      "file": "buyer/src/outcomes.mjs",
+      "from": "purchase_budget_cap_exceeded"
+    },
+    {
+      "code": "purchase_limit_damaged",
+      "file": "buyer/src/outcomes.mjs",
+      "from": "purchase_budget_cap_exceeded"
+    },
+    {
+      "code": "purchase_ledger_outdated",
+      "file": "buyer/src/outcomes.mjs",
+      "from": "purchase_budget_reconciliation_required"
     }
   ],
   "computed": [

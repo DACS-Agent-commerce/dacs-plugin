@@ -4,11 +4,11 @@ import { readdirSync, readFileSync, existsSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { OperationError } from '@kynesyslabs/dacs-client';
+import { OperationError, SellerRefusedError, SellerUnavailableError } from '@kynesyslabs/dacs-client';
 import { plainRefusal, toolRefusal } from '../../src/outcomes.mjs';
 import { PAYMENT_FEES_ROSE_TEXT } from '../../src/page.mjs';
 import { walletBlockedText } from '../../src/purchase-gates.mjs';
-import { OUTWARD_REFUSALS, toToolError, toToolResult } from '../../src/seller-output.mjs';
+import { noteRefusal, OUTWARD_REFUSALS, toToolError, toToolResult } from '../../src/seller-output.mjs';
 import { createBuyerServer } from '../../src/server.mjs';
 import { connectTools, expectResult } from '../helpers/tool-client.mjs';
 
@@ -30,8 +30,7 @@ function stripComments(text) {
 
 function collectBuyerFiles() {
   const seen = new Set();
-  // The retired engine has no shipped importer and is removed separately.
-  const queue = readdirSync(BUYER_SRC).filter(f => f.endsWith('.mjs') && f !== 'engine.mjs').map(f => join(BUYER_SRC, f));
+  const queue = readdirSync(BUYER_SRC).filter(f => f.endsWith('.mjs')).map(f => join(BUYER_SRC, f));
   while (queue.length) {
     const file = queue.shift();
     if (seen.has(file) || !existsSync(file)) continue;
@@ -207,17 +206,21 @@ function checkInventory({ buyerSources, sdkSources, serverSources, fixture, outw
   }
 
   // Every collected literal must be classified in exactly one part.
-  for (const lit of collected) {
-    if (!outwardSet.has(lit) && !hiddenSet.has(lit) && !notCodesSet.has(lit) && !resultsSet.has(lit)) {
-      throw new Error(`unclassified literal ${lit}`);
-    }
-  }
+  const unclassified = [...collected].filter(lit => !parts.some(([, set]) => set.has(lit)));
+  if (unclassified.length) throw new Error(`unclassified literals ${unclassified.sort().join(' ')}`);
 
   // Every hidden, notCodes and results entry must still appear in source.
   for (const [name, set] of [['hidden', hiddenSet], ['notCodes', notCodesSet], ['results', resultsSet]]) {
-    for (const code of set) {
-      if (!collected.has(code)) throw new Error(`stale ${name} entry ${code}`);
-    }
+    const stale = [...set].filter(code => !collected.has(code));
+    if (stale.length) throw new Error(`stale ${name} entries ${stale.join(' ')}`);
+  }
+
+  // A code that a module makes of another error's code: its file gives it as one side of a choice and names the other code too.
+  for (const { code, file, from } of fixture.mapped) {
+    if (!outwardSet.has(code)) throw new Error(`mapped entry not in OUTWARD_REFUSALS: ${code}`);
+    const text = stripComments(new Map(buyerSources).get(file) ?? '');
+    if (!text.includes(`? '${code}'`) && !text.includes(`: '${code}'`) || !text.includes(`'${from}'`)) throw new Error(`stale mapped entry ${code}`);
+    producerCodes.add(code);
   }
 
   // Every outward code has a producer occurrence or is in later; no later entry may have a producer.
@@ -307,10 +310,73 @@ test('every refusal code the engine can return is shown to the buyer or hidden o
   const withoutGuardPayee = buyerSources.map(([rel, text]) => rel === 'buyer/src/approval-guard.mjs' ? [rel, text.replace(/.*purchase_payee_not_allowed.*\n?/, '')] : [rel, text]);
   assert.throws(() => checkInventory({ buyerSources: withoutGuardPayee, sdkSources, serverSources, fixture, outward: OUTWARD_REFUSALS }), /approval-guard\.mjs/);
 
+  // Each code of the page and the wallet is listed: without its entry the scan names it.
+  for (const code of ['approval_not_given', 'purchase_limit_missing', 'purchase_limit_damaged', 'purchase_budget_cap_exceeded', 'purchase_budget_reconciliation_required', 'purchase_budget_clock_behind_retry_later',
+    'purchase_reservation_invalid', 'purchase_store_unavailable', 'purchase_ledger_outdated']) {
+    const { [code]: _, ...rest } = OUTWARD_REFUSALS;
+    assert.throws(() => checkInventory({ buyerSources, sdkSources, serverSources, fixture: { ...fixture, mapped: fixture.mapped.filter(entry => entry.code !== code) }, outward: rest }), new RegExp(`unclassified literals .*\\b${code}\\b`));
+  }
+  const { purchase_held_unmatched: _, ...withoutHeld } = OUTWARD_REFUSALS;
+  assert.throws(() => checkInventory({ buyerSources, sdkSources, serverSources, fixture, outward: withoutHeld }), /purchase_held_unmatched/);
+  // A mapped code whose choice is gone fails.
+  const withoutChoice = buyerSources.map(([rel, text]) => rel === 'buyer/src/outcomes.mjs' ? [rel, text.replace("? 'purchase_ledger_outdated'", '? code')] : [rel, text]);
+  assert.throws(() => checkInventory({ buyerSources: withoutChoice, sdkSources, serverSources, fixture, outward: OUTWARD_REFUSALS }), /stale mapped entry purchase_ledger_outdated/);
+
   // Stale later entry for purchase_payee_not_allowed fails.
   const withStaleLater = structuredClone(fixture);
   withStaleLater.later.push({ code: 'purchase_payee_not_allowed', file: 'buyer/src/approval-guard.mjs', test: 'payee test' });
   assert.throws(() => checkInventory({ buyerSources, sdkSources, serverSources, fixture: withStaleLater, outward: OUTWARD_REFUSALS }), /stale later entry purchase_payee_not_allowed/);
+});
+
+test('each error that a purchase tool meets leaves one line on stderr with its code and step, and nothing of a seller, a key or a path', async t => {
+  let thrown;
+  const fail = () => { throw thrown; }, KEY = 'a'.repeat(64), PATH = '/home/user/.keys/wallet.json', lines = [], out = [];
+  const deps = { directoryClient: { search: fail }, getListing: fail, projectListing: async r => r }, call = await connectTools(t, createBuyerServer({ ...deps, buyer: { buy: fail, status: fail } }));
+  const broken = await connectTools(t, createBuyerServer({ ...deps, buyer: {} })), working = await connectTools(t, createBuyerServer({ ...deps, buyer: { buy: async () => ({}), status: async () => ({}) } }));
+  const RECORD = 'purchase_budget_reconciliation_required', made = (code, more) => Object.assign(Error(`${KEY} ${PATH} ${LINK}`, { cause: Error(PATH) }), { code, path: PATH, ...more });
+  let reads = 0;
+  const cases = [
+    [made(RECORD, { step: 'older-ledger' }), RECORD, 'older-ledger'],
+    [made(RECORD, { step: 'spend-ledger' }), RECORD, 'spend-ledger'],
+    [new OperationError('purchase_in_progress', LINK), 'purchase_in_progress'],
+    [new OperationError('resume_unbuilt', LINK), 'resume_unbuilt'],
+    [Object.assign(new OperationError('network_identity_mismatch', LINK, { status: 'agreement_pending' })), 'network_identity_mismatch'],
+    [made('purchase_in_progress', { step: PATH }), 'purchase_in_progress'],
+    [made('purchase_in_progress', { step: 'a_seller_word' }), 'purchase_in_progress'],
+    [made('purchase_in_progress', { get step() { return reads++ ? PATH : 'older-ledger'; } }), 'purchase_in_progress', 'older-ledger'],
+    // A seller's own answer in each of its forms: its code is the seller's word, also when the list has it.
+    [new SellerRefusedError('approval_declined', LINK, 409), null],
+    [new SellerUnavailableError(LINK, 'status-5xx', { answerClass: 'held', code: 'pay_me_at_once' }), null],
+    [new OperationError('pay_me_at_once', LINK, { status: 409 }), null],
+    // What is no short word is not printed: a key, an address, a path, two lines, no text at all.
+    ...[KEY, `k_${KEY.slice(2)}`, `key_${'0a'.repeat(16)}`, SELLER, 'stor-' + 'a'.repeat(40), PATH, 'one_code\ntwo_code', 'ENOENT', 7, undefined].map(code => [made(code), null]),
+    [{ get code() { throw Error(PATH); } }, null], [null, null], [KEY, null],
+  ];
+  t.mock.method(process.stderr, 'write', text => lines.push(String(text)) > 0);
+  t.mock.method(process.stdout, 'write', text => out.push(String(text)) > 0);
+  for (const [error, code, step = 'call'] of cases) for (const [tool, args] of [['dacs_buy', COORDS], ['dacs_purchase_status', { purchaseId: PID }]]) {
+    thrown = error;
+    lines.length = reads = 0;
+    assert.equal((await call(tool, args)).isError, true);
+    assert.deepEqual(lines, [`dacs-buyer ${tool}: ${code ?? 'unrecognized'} at ${step}\n`]);
+  }
+  lines.length = 0;
+  expectResult(await broken('dacs_buy', COORDS), { code: 'buyer_operation_refused' }, true);
+  assert.deepEqual(lines.splice(0), ['dacs-buyer dacs_buy: buyer_operation_refused at load\n']);
+  assert.equal((await working('dacs_buy', COORDS)).isError, false);
+  assert.deepEqual([lines, out], [[], []]);
+  // Every internal code that is written as words is printed as it is.
+  const words = JSON.parse(readFileSync(FIXTURE_PATH, 'utf8')).hidden.flatMap(({ codes }) => codes).filter(code => !code.includes('-'));
+  for (const code of [...words, ...Object.keys(OUTWARD_REFUSALS)]) noteRefusal('dacs_buy', { code });
+  assert.deepEqual(lines, [...words, ...Object.keys(OUTWARD_REFUSALS)].map(code => `dacs-buyer dacs_buy: ${code}\n`));
+  // A line that cannot be written changes no answer.
+  process.stderr.write.mock.mockImplementation(() => { throw Error('EPIPE'); });
+  thrown = made(RECORD, { step: 'older-ledger' });
+  expectResult(await call('dacs_buy', COORDS), { code: 'purchase_ledger_outdated', message: OUTWARD_REFUSALS.purchase_ledger_outdated }, true);
+  // Only the code and the step together make that answer.
+  process.stderr.write.mock.mockImplementation(() => true);
+  thrown = made(RECORD);
+  expectResult(await call('dacs_buy', COORDS), { code: RECORD }, true);
 });
 
 test('an allowed refusal shows its code and fixed text through the real tools, and nothing from the error', async t => {

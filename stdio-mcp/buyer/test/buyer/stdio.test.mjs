@@ -12,6 +12,7 @@ import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { OperationError } from '@kynesyslabs/dacs-client';
+import { contentHash } from '@kynesyslabs/dacs/canonical';
 import { CLAIM, LISTING_ID, createDirectoryClient } from '../../src/directory.mjs';
 import { projectBuyerListing } from '../../src/listing.mjs';
 import { plainRefusal } from '../../src/outcomes.mjs';
@@ -843,7 +844,7 @@ test('real Directory search and Listing handlers envelope hostile text in every 
   const double = createListingVerifierDouble({ listing: hostileListing, payee: '0x' + 'a'.repeat(64) });
   const rawSupported = {
     evidenceMode: 'public-directory-read', verified: true, purchasable: true, purchaseProfileSupported: true, fundedPurchaseAvailable: false,
-    coordinates: req, contentHash: 'b'.repeat(64), anchor: { kind: 'storage-program', locator: 'stor-' + 'a'.repeat(40) },
+    coordinates: req, contentHash: contentHash(hostileListing), anchor: { kind: 'storage-program', locator: 'stor-' + 'a'.repeat(40) },
     listing: { title: hostile, description: hostile, category: hostile, tags: [hostile], pricing: { kind: 'fixed', amount: '1.5', currency: 'DEM' }, terms: { cancellationPolicy: hostile }, unknownMember: hostile },
     price: { kind: 'fixed', amount: '1.5', currency: 'DEM', amountOs: '1500000000' },
     checks: [{ check: 'directory_summary', decision: 'pass', detail: hostile }],

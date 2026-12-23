@@ -5,7 +5,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 import { OperationError } from '@kynesyslabs/dacs-client';
 import { createDirectoryClient } from './directory.mjs';
-import { toToolError, toToolResult, validDirectoryDiagnostic } from './seller-output.mjs';
+import { noteRefusal, toToolError, toToolResult, validDirectoryDiagnostic } from './seller-output.mjs';
 import { checkedInput, coordinates, InvalidInput, registerDiscoveryTools } from './tools-discovery.mjs';
 
 /** The complete set of tools offered by the buyer server. */
@@ -49,8 +49,12 @@ async function blockedCatchResult(name, error) {
   return toToolError(name, { code });
 }
 
-/** The handler `name` of the buyer's purchase tools. They load with the first call, so a start without a wallet mode never loads them. */
-const purchaseTool = (buyer, name) => async args => (await Promise.all([import('./buyer-adapter.mjs'), loadOwnTexts()]))[0].createPurchaseTools(buyer)[name](args);
+/** The handler `name` of the buyer's purchase tools. They load with the first call, so a start without a wallet mode never loads them.
+ * Each error that a call meets leaves one line on stderr. Only loading can throw here; register notes that. */
+const purchaseTool = (buyer, name, tool) => async args => {
+  const [{ createPurchaseTools }] = await Promise.all([import('./buyer-adapter.mjs'), loadOwnTexts()]);
+  return createPurchaseTools(buyer, error => noteRefusal(tool, error, 'call'))[name](args);
+};
 
 // The two purchase handlers of a server without a wallet mode. Only their sentinel return gives the fixed refusal.
 const noModeHandlers = new WeakSet();
@@ -68,7 +72,7 @@ function register(name, server, schema, handler, options = {}) {
         try { tuple = describeRefusal(error); } catch { tuple = undefined; }
         if (validDirectoryDiagnostic(tuple)) return toToolResult('dacs_search', tuple, { isError: true });
       }
-      return (await blockedCatchResult(name, error)) ?? toToolError(name, error);
+      return (await blockedCatchResult(name, error)) ?? toToolError(name, error, isPurchase ? 'load' : undefined);
     }
     if (isNoMode && value === NO_MODE_REFUSAL) return noModeResult();
     if (isPurchase) return isPurchaseEnvelope(value) ? toToolResult(name, value.result, { isError: value.isError, ownTexts: (await loadOwnTexts()).ownTexts }) : toToolError(name, null);
@@ -102,7 +106,7 @@ export function createBuyerServer(deps) {
   const buyer = deps?.buyer;
   if (!buyer) throw TypeError('buyer_required');
   if (typeof deps.projectListing !== 'function') throw new OperationError('buyer_operation_refused', 'buyer_operation_refused');
-  return createServer(deps, purchaseTool(buyer, 'buy'), purchaseTool(buyer, 'status'));
+  return createServer(deps, purchaseTool(buyer, 'buy', 'dacs_buy'), purchaseTool(buyer, 'status', 'dacs_purchase_status'));
 }
 
 /** The page for one client: when `signal` aborts, an open question ends without an approval, and an answer that arrives with the client gone

@@ -186,10 +186,10 @@ test('ordinary seller text uses the established label, delimiters and bounds in 
   assert.equal('verified' in buyWithVerified, false);
   assert.equal('approvalUrl' in buyWithVerified, false);
 
-  // No unproven claim (F20): all 16 fixed texts x 4 transportInvoked values = 64 cases on pure projector.
+  // No unproven claim (F20): all 20 fixed texts x 4 transportInvoked values = 80 cases on pure projector.
   const fixedEntries = Object.entries(OUTWARD_REFUSALS).filter(([, text]) => text !== null);
-  assert.equal(fixedEntries.length, 16);
-  const stepSafe = new Set(['purchase_budget_cap_exceeded', 'purchase_held_unmatched', 'purchase_payee_not_allowed', 'purchase_wallet_blocked']);
+  assert.equal(fixedEntries.length, 20);
+  const stepSafe = new Set(['purchase_held_unmatched', 'purchase_ledger_outdated', 'purchase_payee_not_allowed', 'purchase_wallet_blocked']);
   const transports = [true, null, undefined, false];
   for (const [code, text] of fixedEntries) {
     for (const transport of transports) {

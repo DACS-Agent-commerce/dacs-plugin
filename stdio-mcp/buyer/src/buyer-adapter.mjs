@@ -508,7 +508,7 @@ function createStart({ accountId, service, readers, guard, guards, lane, journal
 
 /** A refusal made before anything was signed, marked so that its fixed text may be shown. */
 const beforeSigning = error => error instanceof OperationError && plainRefusal(error.code) !== null
-  ? new OperationError(error.code, plainRefusal(error.code), Object.freeze({ beforeSigning: true })) : error;
+  ? new OperationError(error.code, plainRefusal(error.code), Object.freeze({ ...error.details, beforeSigning: true })) : error;
 
 /**
  * The buyer's `{buy, resume, status, diagnostics}` over ports that it does not build. `ledger` is the wallet's own spending ledger, which is
@@ -536,7 +536,7 @@ export function createBuyerAdapter({ accountId, service, readers, getListing, wa
 
   /** Throw unless today's limit leaves room for `needOs`. With 0n that is a limit that is there and readable. A later reservation compares again and decides. */
   function requireLimit(needOs) {
-    try { ledger.checkPurchase(needOs, 'purchase'); } catch (error) { const code = limitRefusal(error); throw beforeSigning(new OperationError(code, code)); }
+    try { ledger.checkPurchase(needOs, 'purchase'); } catch (error) { const code = limitRefusal(error); throw Object.assign(beforeSigning(new OperationError(code, code)), { step: error?.step }); }
   }
 
   /** Show the first approval and resolve its answer. The person sees the whole text that the wallet signs first. */
@@ -621,10 +621,11 @@ export function createBuyerAdapter({ accountId, service, readers, getListing, wa
   });
 }
 
-/** The two purchase tools over `{buy, status}`, as functions that never throw: `{result, isError}` holds a view or a closed refusal. */
-export function createPurchaseTools(buyer) {
+/** The two purchase tools over `{buy, status}`, as functions that never throw: `{result, isError}` holds a view or a closed refusal.
+ * `onError` gets each caught error and must not throw. */
+export function createPurchaseTools(buyer, onError = () => {}) {
   needFunctions(buyer?.buy, buyer?.status);
-  const answering = run => async args => { try { return { result: await run(args), isError: false }; } catch (error) { return { result: toolRefusal(error), isError: true }; } };
+  const answering = run => async args => { try { return { result: await run(args), isError: false }; } catch (error) { onError(error); return { result: toolRefusal(error), isError: true }; } };
   return Object.freeze({ buy: answering(args => buyer.buy(purchaseInput(args, 'new_purchase'))), status: answering(args => buyer.status(args?.purchaseId)) });
 }
 
