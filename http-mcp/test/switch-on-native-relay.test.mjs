@@ -11,7 +11,7 @@ import { setAdmission } from './helpers/purchase-admission-double.mjs';
 import { countClientCalls } from './helpers/count-client-calls.mjs';
 
 const owners = countClientCalls().owners;
-const trace = globalThis.relayObservations = {};
+const trace = globalThis.relayObservations = { made: new WeakMap() };
 beforeEach(() => Object.assign(trace, { views: [], closed: [], rpc: [], binding: [], profiles: [], sessions: [], writes: 0, journalCloses: 0, gate: null }));
 // Observe the registered view in place. Wrapping it would change the identity the router checks.
 const observations = registerHooks({
@@ -36,10 +36,15 @@ const observations = registerHooks({
     if (url.endsWith('/src/sdk/switch-on.mjs')) {
       const source = String(loaded.source)
         .replace('const { feeCeilingOs, createPurchaseWalletBridge } = preflight;', `$& ${observe}.stop = stopped;`)
+        // A session keeps the guarded copy of its service: remember which service each copy was made from.
+        .replace('function heldService(service, refusal) {', `function heldService(service, refusal) {
+          const copy = guardedCopy(service, refusal); ${observe}.made.set(copy, service); return copy; }
+        function guardedCopy(service, refusal) {`)
         .replace('return { open, openRecord, lookup, settled, retireAll };',
-        `return { open, openRecord, lookup(...args) { const result = lookup(...args); ${observe}.sessions.push(result?.service); return result; }, settled, retireAll };`);
+        `return { open, openRecord, lookup(...args) { const result = lookup(...args); ${observe}.sessions.push(${observe}.made.get(result?.service)); return result; }, settled, retireAll };`);
       // Without this, a changed source line would only show as a session that was never seen.
       assert.ok(source.includes(`${observe}.sessions.push(`), 'the session lookup is observed');
+      assert.ok(source.includes(`${observe}.made.set(`), 'the guarded copy of a session service is observed');
       return { ...loaded, source };
     }
     return loaded;
