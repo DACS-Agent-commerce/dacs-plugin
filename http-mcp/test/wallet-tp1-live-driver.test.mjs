@@ -95,7 +95,7 @@ async function carriedPayment(t) {
   const readback = await live.readBack({ nodeUrl: NODE, hash, address: payment.tx.content.from, fetchImpl: scripted });
   const refused = () => { const [status, body] = rpcAuthRefusal({ code: 'wallet_auth_replayed' }); return Response.json(body, { status }); };
   const replays = [], replay = await live.replayConfirmation({ calls: node.calls, hash, fetchImpl: async (...sent) => { replays.push(sent); return refused(); } });
-  const records = ['signed', 'confirm-started', 'confirm-acknowledged', 'broadcast-started', 'broadcast-acknowledged'].map((kind, index) => ({ kind, seq: index + 1, ...(index === 0 && { bytes: [...signed] }) }));
+  const records = ['signing-started', 'signed', 'confirm-started', 'confirm-acknowledged', 'broadcast-started', 'broadcast-acknowledged'].map((kind, index) => ({ kind, seq: index + 1, ...(kind === 'signed' && { bytes: [...signed] }) }));
   return { s, scripted, payment, hash, replays, evidence: { signed, records, page: page.calls, node: node.calls, replay, readback } };
 }
 
@@ -133,7 +133,7 @@ test('the supervised payment run passes only one payment that went out once and 
     'listed twice': [{ readback: { ...readback, block: { ...block, content: { ordered_transactions: [hash, hash] } } } }, [P, F, F, 1]],
     'another payee': [{ readback: { ...readback, transaction: { ...tx, content: { ...tx.content, to: 'other' } } } }, [P, F, F, 1]],
     'the nonce advanced twice': [{ readback: { ...readback, nonce: payment.tx.content.nonce + 1 } }, [P, F, F, 1]],
-    'a withheld broadcast': [{ page: without('broadcastTx'), records: [...records.slice(0, 4), { kind: 'broadcast-withheld' }] }, [P, P, F, 1]],
+    'a withheld broadcast': [{ page: without('broadcastTx'), records: [...records.slice(0, 5), { kind: 'broadcast-withheld' }] }, [P, P, F, 1]],
     'nothing signed': [{ signed: undefined, records: [] }, [I, I, I, 2]],
   };
   for (const [name, [changes, expected]] of Object.entries(rows)) assert.deepEqual(results(changes), expected, name);

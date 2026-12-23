@@ -23,12 +23,14 @@ node scripts/public-gate/gate.mjs --repo <dir> --commit <full-sha> --scope compl
 - **Blobs.** A blob with a NUL byte or invalid UTF-8 is unscannable when its extension is in `textExtensions`; any other
   binary blob is unscannable unless `binaryDispositions` holds its exact path and SHA-256 with a reason. Binary blobs still
   get every rule, decoded as UTF-8 with U+FFFD for invalid bytes; UTF-16 text is not decoded.
-- **Private list.** A regular file outside `--repo` and every worktree and git directory of the repository git finds from
-  `--repo` (symlinks resolved; a FIFO or device is refused), at most `maxPrivateListBytes` bytes and `maxPrivateEntries`
+- **Private list.** A regular file outside `--repo` and, except as below, every worktree and git directory of the repository git
+  finds from `--repo` (symlinks resolved; a FIFO or device is refused), at most `maxPrivateListBytes` bytes and `maxPrivateEntries`
   entries, one exact entry per line. Blank and `#` lines and one leading byte-order mark are ignored; a line with leading or
   trailing whitespace is refused. A bare label fails only when listed. A list inside `--repo`, the main worktree, any linked
   worktree or any git directory (also when `--repo` points to a linked worktree, a subdirectory or `.git`, or the repository
-  has a separate git directory) is refused as `private-list-in-repo` (exit 2). Listing the worktrees needs git 2.36 or later;
+  has a separate git directory) is refused as `private-list-in-repo` (exit 2). Exception: when the git directory is not the
+  `.git` folder at the top of the main worktree (`--separate-git-dir` or a submodule), git may not name the main worktree from
+  a linked worktree or from that git directory. A list there may be read, so run with `--repo` in the main worktree. Listing the worktrees needs git 2.36 or later;
   when git finds the repository but refuses that listing, the run is refused as `git-refused`.
 - **Wording list.** `--wording-list` (complete scope only; refused in generic scope, required in complete scope) names a second list, read
   exactly as the private list is, with its own limits (`maxWordingListBytes`, `maxWordingEntries`) and causes (`wording-list-in-repo`,

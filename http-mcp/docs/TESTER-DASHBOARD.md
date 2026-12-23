@@ -192,8 +192,8 @@ points at the step most testers would do next.
       pending (`awaiting_approval`, `approved` or `payment_handoff`) and calls
       `cancel_wallet_handoff`, but the plugin server refuses to cancel a
       purchase (`sdk_purchases_off` in the offline launcher, and
-      `purchase_path_held` or `agreement_mode_required` when
-      `DACS_SDK_PURCHASES=on`). `cancel_wallet_handoff` cancels only an unsent
+      `purchase_path_held`, `agreement_mode_required` or, after a failed
+      startup binding, its `tp1_*` code when `DACS_SDK_PURCHASES=on`). `cancel_wallet_handoff` cancels only an unsent
       v1 publication.
    5. **Prepare simulated purchase** after a purchase has finished
       (`settled_verified`, `cancelled`, `payment_failed`, `payment_mismatch`,

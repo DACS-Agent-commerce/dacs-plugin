@@ -18,6 +18,8 @@ export function createSessionBoundary({ address, pin, readStopped, liveness, inn
   let fence;
   const walletFence = () => fence ??= createWalletFence({ walletId: address, locks, clock });
   let active = false, step = null, tail = null;
+  // The store keeps at most one signed record in a lane.
+  const signedRow = (rows) => rows.find(({ kind }) => kind === 'signed');
   async function callback(stage, work) {
     active = stage;
     try { return await work(); } finally { innerSigner.disarm(); active = false; }
@@ -39,9 +41,9 @@ export function createSessionBoundary({ address, pin, readStopped, liveness, inn
   async function history(lane) {
     const rows = await store.history(lane);
     if (!rows.length) return { lane, identity: null, hash: null, records: [] };
-    const { operationId, pinVersion, approvalRevision, bytes } = rows[0];
+    const { operationId, pinVersion, approvalRevision } = rows[0], signed = signedRow(rows);
     const tuple = JSON.parse(lane);
-    const hash = tuple[0] === 'msg' ? tuple[3] : JSON.parse(new TextDecoder().decode(bytes)).hash;
+    const hash = tuple[0] === 'msg' ? tuple[3] : signed ? JSON.parse(new TextDecoder().decode(signed.bytes)).hash : null;
     const records = rows.map(({ seq, kind, stage, passId, cause }) => ({ seq, kind, ...(stage && { stage }), passId,
       ...(savedCauses.has(cause?.code) && { cause: { code: cause.code } }) }));
     return { lane, identity: { operationId, pinVersion, approvalRevision }, hash, records };
@@ -50,10 +52,10 @@ export function createSessionBoundary({ address, pin, readStopped, liveness, inn
   async function openBroadcast(lane) {
     const rows = await store.history(lane), last = rows.at(-1);
     if (!['broadcast-started', 'broadcast-unknown'].includes(last?.kind)) return null;
-    const { hash, content } = JSON.parse(new TextDecoder().decode(rows[0].bytes));
+    const { hash, content } = JSON.parse(new TextDecoder().decode(signedRow(rows).bytes));
     return { hash, nonce: content.nonce };
   }
-  async function run({ lane, identity, purpose, bytes, approval, approvalRefresh, sign, submit,
+  async function run({ lane, identity, purpose, bytes, approval, approvalRefresh, approvedHash, prepare, sign, submit,
     beforeConfirm, confirm, beforeBroadcast, broadcast }, resume, transaction = false) {
     const [kind, operationId, retainedPurpose] = JSON.parse(lane);
     const transactionLane = kind === 'pay' || kind === 'create';
@@ -106,7 +108,7 @@ export function createSessionBoundary({ address, pin, readStopped, liveness, inn
         } finally { step = null; }
       }) });
       const own = tail = { checks, revision: identity.approvalRevision, digest: checks.connectionDigest() };
-      return pass.runPass({ ...identity, lane, sign: handle => callback('sign', async () => {
+      return pass.runPass({ ...identity, lane, approvedHash, prepare: prepare && (() => callback('sign', prepare)), sign: handle => callback('sign', async () => {
         const signed = await sign(handle, journalLock);
         signedText = JSON.stringify(signed) ?? '';
       }), stages: [stage('confirm', beforeConfirm, confirm), stage('broadcast', beforeBroadcast, broadcast)] }).finally(() => { if (tail === own) tail = null; });

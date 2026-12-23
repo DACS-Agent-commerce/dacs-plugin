@@ -11,6 +11,9 @@ import { AGREEMENT_CREATE_JOURNAL_MAX_BYTES } from '../agreement-create-limits.m
 export const EFFECT_REPLY_MAX_BYTES = 65_536;
 const MAX_ARRAY_LENGTH = 1_024;
 const MAX_DEPTH = 32;
+// The relay's answer to a confirmation or broadcast it had already taken: the first one may have reached the node, so it is
+// kept as an unknown outcome under this code.
+const ALREADY_FORWARDED = 'signed_relay_already_forwarded';
 const EFFECT_STAGES = { confirmTx: 'confirm', broadcastTx: 'broadcast' };
 const SIGNATURE_HEX = /^[0-9a-f]{128}$/;
 const utf8 = new TextEncoder();
@@ -62,17 +65,19 @@ export function installEffectTransport(demos, { address, rpcAuthClock, innerSign
   if (!origin || origin === 'null') throw new TypeError('the approved relay URL must be absolute and have an origin');
   const auth = { demos, address, rpcAuthClock, innerSigner, sessionBoundary };
   const ok = (status) => status >= 200 && status < 300;
-  // One bounded POST. A status outside 200-299 rejects bounded_status, whatever the body holds or however it fails.
+  // One bounded POST. A status outside 200-299 rejects bounded_status, or ALREADY_FORWARDED when a 403 body names it,
+  // whatever else the body holds or however it fails.
   async function post(url, { accept, ...request }) {
-    let info;
+    let info, code = 'bounded_status';
     try {
       const { json } = await boundedJson(url, { ...request, clock, accept: (value, meta) => { info = meta; return !ok(meta.status) || accept(value); } });
       if (ok(info.status)) return { data: json };
+      if (info.status === 403 && json?.error === ALREADY_FORWARDED) code = ALREADY_FORWARDED;
     } catch (error) {
       if (!error.status || ok(error.status)) throw error;
       info = error;
     }
-    throw new BoundedHttpError('bounded_status', { invoked: true, status: info.status, retryAfterMs: info.retryAfterMs });
+    throw new BoundedHttpError(code, { invoked: true, status: info.status, retryAfterMs: info.retryAfterMs });
   }
   const read = (url, body, headers) => boundedRetry(() => post(url, { headers: { ...headers, ...pin.relayHeaders() },
     body: JSON.stringify(body), maxBytes: EFFECT_REPLY_MAX_BYTES, accept: (value) => bounded(value) }), { clock });
