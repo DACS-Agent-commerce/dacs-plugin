@@ -264,6 +264,8 @@ test('/report records passively for a suspended purchase after KILL removal and 
   assert.equal(beforeRestart.status, 200);
   rmSync(join(h.dataDir, 'KILL'));
   await h.restart();
+  const automatic = await postJson(h, `/portal/api/purchase/${pRestart.id}/protocol/recheck`, { token: pRestart.token });
+  assert.deepEqual([automatic.status, automatic.body.error], [409, 'writes_suspended'], 'an automatic call refuses after the restart');
   const afterRestart = await postJson(h, `/portal/api/purchase/${pRestart.id}/report`, { token: pRestart.token, txHash: HASH_2 });
   assert.equal(afterRestart.status, 200);
   assert.equal(afterRestart.body.verification, null);

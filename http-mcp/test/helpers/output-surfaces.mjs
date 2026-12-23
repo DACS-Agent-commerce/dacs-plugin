@@ -374,7 +374,8 @@ function scan(found) {
   for (const [key, handler] of handlers) check(key, handler);
 }
 
-// Key combinations in the source that no request can get: a relay capability comes only with a payload and a refusal only without one,
+// Kept wallet reports, and the verification of a recheck that read a kept report, are answered only around a stop file, which these fixtures
+// do not have. The other key combinations are ones no request can get: a relay capability comes only with a payload and a refusal only without one,
 // automatic advance is refused together with Start approval, and its recheck route is mounted only with it. A payment's fee limit comes only
 // with a payload too, and a purchase that can still be declined has no payment to tell about.
 const cannotAnswer = (action, keys) => (keys.includes('refusal') && (keys.includes('relayAccess') || keys.includes('paymentFeeCeilingOs')))
@@ -382,7 +383,7 @@ const cannotAnswer = (action, keys) => (keys.includes('refusal') && (keys.includ
   || (action === 'report' && keys.includes('walletReports'))
   || (action === 'protocol/recheck' && keys.includes('verification'))
   || (action.startsWith('intent/') && keys.includes('autoAdvance')) || (action === 'auto/recheck' && !keys.includes('autoAdvance'));
-/** The return shapes of a route in source order, and those of them that no request can get. */
+/** The return shapes of a route in source order, and those of them that no request of these fixtures can get. */
 function branches(path) {
   const keys = new Set(words(json[path]).map(field => field.split('.')[0].replace('[]', ''))), all = labels => ({ branches: labels, unreachable: [] });
   if (path === link + 'view') return all(['200-state', '200-state-1', '200-state-2', '200-expiresAt,state', branch(keys)]);

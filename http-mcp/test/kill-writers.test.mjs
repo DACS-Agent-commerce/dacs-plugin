@@ -666,3 +666,24 @@ test('native direct-fixture readback stays available under KILL and held execute
     assert.equal(held.nodeRequests.length, beforeWrites, 'zero node sends for held phases');
   }
 });
+
+test('a stop met after the door ends no purchase by decline, and a view under a stop never ends a purchase that ran out', async (t) => {
+  const ended = [];
+  let stops = [];
+  const world = makeMountedPortal(t, {
+    stopCallback: () => (stops.length > 1 ? stops.shift() : stops[0] ?? false),
+    endPurchase: async (args) => { ended.push(args.why); return { ended: { state: 'ended', page: args.why, buyerSigned: false }, walletRelease: null }; },
+  });
+  const server = await listenApp(world.app);
+  t.after(() => server.close());
+  const p = world.seed('late-stop', { status: 'agreement_pending' }), out = world.seed('ran-out', { status: 'expired' });
+  const decline = () => postRaw(server.origin, `/portal/api/purchase/${p.id}/decline`, { token: p.token, page: 'start' });
+  const view = () => postRaw(server.origin, `/portal/api/purchase/${out.id}/view`, { token: out.token });
+
+  stops = [false, true];
+  const late = await decline();
+  assert.deepEqual([late.status, late.body.error, ended, world.stopGuard.isSuspended(p.id)], [409, 'writes_stopped', [], true]);
+  assert.deepEqual([(await view()).status, ended], [200, []]);
+  stops = [];
+  assert.deepEqual([(await view()).status, (await decline()).status, ended], [200, 200, ['expired', 'start']]);
+});
