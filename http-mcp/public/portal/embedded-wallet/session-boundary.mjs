@@ -129,6 +129,6 @@ export function createSessionBoundary({ address, pin, readStopped, liveness, inn
     return pass.runPass(request);
   }
   return { transaction: spec => run(spec, false, true), replaceConnection: work => walletFence().replaceConnection(work),
-    message: (spec) => run(spec, false), resume: (spec) => run(spec, true), history, openBroadcast, inCallback: () => Boolean(active),
-    sendStep: () => step, authTail };
+    message: (spec) => run(spec, false), resume: (spec) => run(spec, true), history, openBroadcast, fenceHeld: () => walletFence().held(),
+    inCallback: () => Boolean(active), sendStep: () => step, authTail };
 }

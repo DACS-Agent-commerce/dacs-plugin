@@ -168,4 +168,44 @@ for (const kind of KINDS) {
     checkUnknown(await second.answer, 'eb_persist_failed');
     assert.equal(w.inputs.length, 1);
   });
+
+  test(`${kind}: a second tab refused while the first one holds the wallet on an empty lane answers unknown without waiting`, async (t) => {
+    const w = await transactionWallet(t, kind);
+    const refuseConsent = () => { throw Object.assign(new Error('not approved'), { code: 'user_rejected' }); };
+    w.onConsent = refuseConsent;
+    assert.deepEqual([(await w.send()).error.code, w.rows()], ['user_rejected', []]);
+    w.onConsent = undefined;
+    const { bind } = holdPhases(w, 'bind');
+    const { session } = await separateTab(w), first = w.send(w.effect, session);
+    await bind.reached.promise;
+    assert.deepEqual(w.rows(), []);
+    const probes = [], { request } = w.locks;
+    w.locks.request = (name, options, callback) => {
+      if (options?.ifAvailable) probes.push({ name, options });
+      return request(name, options, callback);
+    };
+    w.onConsent = refuseConsent;
+    const answer = await w.send();
+    assert.deepEqual([w.rows(), probes.length, probes[0]?.options], [[], 1, { mode: 'exclusive', ifAvailable: true }]);
+    bind.go.resolve();
+    checkSent(w, await first);
+    checkUnknown(answer, 'user_rejected');
+  });
+
+  test(`${kind}: a tab whose first record fails and cannot read the lane afterwards answers unknown while another tab sends`, async (t) => {
+    const w = await transactionWallet(t, kind), { session: other } = await separateTab(w);
+    const { bind } = holdPhases(w, 'bind');
+    w.indexedDB.abortAt((rows) => {
+      if (rows[0]?.kind !== 'signing-started') return false;
+      w.indexedDB.failReads();
+      return true;
+    }, new Error('the disk is full'));
+    const first = w.send();
+    await bind.reached.promise;
+    const second = await sendBehind(w, other);
+    bind.go.resolve();
+    const answer = await first;
+    checkSent(w, await second.answer);
+    checkUnknown(answer, 'eb_persist_failed');
+  });
 }

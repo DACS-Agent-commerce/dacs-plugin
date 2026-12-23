@@ -60,10 +60,12 @@ for (const kind of KINDS) {
     assert.deepEqual([reached(w), w.inputs, kindsOf(w)], [['bind'], [], ['signing-started']]);
   });
 
-  test(`${kind}: a lane that cannot be read back after a failed first save counts as used up`, async (t) => {
+  test(`${kind}: a lane that cannot be read back after a failed first save answers unknown`, async (t) => {
     const w = await transactionWallet(t, kind);
     w.indexedDB.abortAt((rows) => saving('signing-started')(rows) && (w.indexedDB.failReads(), true), FULL);
-    checkUsedUp(w, kind, await w.send(), 'eb_persist_failed');
+    const answer = await w.send();
+    assert.deepEqual([answer.success, answer.error.code, answer.error.cause, answer.data],
+      [false, 'outcome_unknown', 'eb_persist_failed', { lane: w.lane, state: 'unknown' }]);
     assert.deepEqual([reached(w), w.inputs], [['bind'], []]);
   });
 

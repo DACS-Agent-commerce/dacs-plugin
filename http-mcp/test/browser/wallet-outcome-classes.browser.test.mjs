@@ -61,10 +61,10 @@ for (const kind of KINDS) {
     });
   }
 
-  test(`${kind}: a save that fails before the confirm request can leave stays a refusal and sends nothing`, async (t) => {
+  test(`${kind}: a save that fails before the confirm request can leave stays a refusal when readable and answers unknown when unreadable`, async (t) => {
     const unsaved = 'The wallet could not save its record of this payment, so it sent nothing.';
     const unopened = 'The wallet could not save this step. Nothing was signed or sent. End this purchase to use the wallet again.';
-    // Once signing may have started, records that cannot be read are answered as a used-up lane, never as an unused one.
+    // Only a readable history can prove that nothing left the wallet; unreadable records always answer unknown.
     for (const [saved, state, message, hold] of [['signing-started', 'held', unopened], ['signed', 'withheld', USED_UP[kind]], ['signed-held', 'withheld', unsaved, true], ['confirm-started', 'withheld', unsaved]]) for (const readable of [true, false]) {
       const w = await transactionWallet(t, kind);
       if (hold) w.onStop = () => { if (kindsOf(w).at(-1) === 'signed') w.stopped = true; };
@@ -74,8 +74,11 @@ for (const kind of KINDS) {
         return true;
       }, new Error('the disk is full'));
       const answer = await w.send();
-      assert.deepEqual([answer.success, answer.error, answer.data.state], [false,
-        { code: 'eb_persist_failed', message: readable ? message : USED_UP[kind] }, readable ? state : 'withheld'], saved);
+      if (readable) {
+        assert.deepEqual([answer.success, answer.error, answer.data.state], [false, { code: 'eb_persist_failed', message }, state], saved);
+      } else {
+        assert.deepEqual([answer.success, answer.error.code, answer.error.cause, answer.data.state], [false, 'outcome_unknown', 'eb_persist_failed', 'unknown'], saved);
+      }
       assert.equal(w.inputs.length, Number(saved !== 'signing-started'));
       assert.deepEqual(posts(w), []);
       w.restore();

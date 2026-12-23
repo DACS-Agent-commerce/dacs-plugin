@@ -62,6 +62,9 @@ export function createFakeLocks() {
     if (locks.failWith !== undefined) return Promise.reject(locks.failWith);
     const queue = queues.get(name) ?? { held: false, waiters: [] };
     queues.set(name, queue);
+    if (options?.ifAvailable && (queue.held || queue.waiters.length > 0)) {
+      return Promise.resolve().then(() => callback(null));
+    }
     return new Promise((resolve, reject) => {
       const waiter = { callback, resolve, reject };
       queue.waiters.push(waiter);
