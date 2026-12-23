@@ -58,7 +58,7 @@ const roles = {
     const s = await openServer(world), rows = [];
     if (world.job.isStarted) await s.buy();
     for (const [name, args] of world.job.calls) rows.push(await s.asked(name, args ?? undefined));
-    return { rows, tools: (await s.client.listTools()).tools.map(({ name, inputSchema }) => ({ name, inputSchema })), operations: s.b.operations(), effects: s.b.effects() };
+    return { rows, tools: (await s.client.listTools()).tools.map(({ name, description, inputSchema }) => ({ name, description, inputSchema })), operations: s.b.operations(), effects: s.b.effects() };
   },
   /** A second process, after the Listing was withdrawn. */
   async withdrawn(world) {
