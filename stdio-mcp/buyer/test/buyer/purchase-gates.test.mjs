@@ -96,8 +96,7 @@ test('a purchase request has one spelling and every other form names its field',
     assert.equal(gateRefusalText(error), error.message);
     assert.doesNotMatch(JSON.stringify([error.message, error.details, error.stack]), /private-value|foo=bar|demo-seller|keystore/);
   }
-  const { listingId, ...missing } = request;
-  assert.deepEqual(thrown(() => purchaseInput(missing, 'newPurchase')).details.fields, [{ field: 'listingId', problem: 'missing' }]);
+  assert.deepEqual(thrown(() => purchaseInput({ version: 1, seller }, 'newPurchase')).details.fields, [{ field: 'listingId', problem: 'missing' }]);
   for (const args of [undefined, null, 'text', []]) assert.equal(thrown(() => purchaseInput(args, 'newPurchase')).code, 'buy_input_invalid');
 });
 
@@ -306,7 +305,7 @@ test('a purchase without an Agreement is refused and no caller can ask for one',
   assert.equal(gates.agreement(result.operation), undefined);
 
   // A purchase saved without the mode, by the client's own writer. The same request finds it again.
-  const { protocol, ...terms } = result.operation.terms, { idempotencyKey, accountId, ...coordinates } = asked('old');
+  const terms = { ...result.operation.terms, protocol: undefined }, { idempotencyKey, accountId, ...coordinates } = asked('old');
   const { operation: old } = world.ops().createIdempotent({ accountId, kind: 'purchase', idempotencyKey, status: 'agreement_pending', terms, termsHash: 'a'.repeat(64),
     request: { ...coordinates, wallet: world.wallet.address, protocol: MODE }, expiresAt: result.operation.expiresAt });
   assert.equal((await prepare(world, 'old')).id, old.id, 'the client itself gives the saved purchase back');

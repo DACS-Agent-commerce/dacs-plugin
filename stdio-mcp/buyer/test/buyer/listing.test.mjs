@@ -414,7 +414,7 @@ test('the Listing support check names every failed requirement in a fixed order'
 // Showing a Listing: the reader's result, checked once more right before it may be offered.
 /** The reader's own result for the supported Listing, signed here, with the wallet mode a purchase will use. */
 async function candidate(walletMode = 'keystore') {
-  const {signature, ...draft} = signedListing(), supported = supportedListing({listingId: draft.listingId, version: 1, seller: CLAIM});
+  const draft = signedListing(), supported = supportedListing({listingId: draft.listingId, version: 1, seller: CLAIM});
   const listing = signedListing({...supported, seller: draft.seller, validity: draft.validity});
   assert.deepEqual(protocolSupport(listing), {supported: true, reasons: []});
   const {coordinates, get} = setup({listing, walletMode}), result = await get();
@@ -477,7 +477,7 @@ test('a missing or failed coordinate check, or a changed listing id, version or 
     'another ID': body(listing => { listing.listingId = 'other-report'; }), 'another version': body(listing => { listing.listingVersion = 2; }),
     'another seller': body(listing => { listing.seller.identity.presentedBy = OTHER_CLAIM; }),
     'no ID': body(listing => { delete listing.listingId; }), 'no version': body(listing => { delete listing.listingVersion; }), 'no seller': body(listing => { delete listing.seller; }),
-    'no Listing': ({listing, ...value}) => value, 'no checks': ({checks, ...value}) => value, 'not transactable': value => ({...value, transactable: false}),
+    'no Listing': value => ({...value, listing: undefined}), 'no checks': value => ({...value, checks: undefined}), 'not transactable': value => ({...value, transactable: false}),
     'a failed check beside a passed one': value => ({...value, checks: [...value.checks, {name: 'directory-coordinates-match', ok: false}]}),
     'no answer': () => undefined,
   })) refused(await verdict(change), name);
