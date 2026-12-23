@@ -1,10 +1,12 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {execFileSync} from 'node:child_process';
+import {execFile, execFileSync} from 'node:child_process';
 import {mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync} from 'node:fs';
 import {tmpdir} from 'node:os';
-import {join} from 'node:path';
-import {fileURLToPath} from 'node:url';
+import {join, posix} from 'node:path';
+import {fileURLToPath, pathToFileURL} from 'node:url';
+import {promisify} from 'node:util';
+import ts from 'typescript';
 
 const candidates = [
   {name: '@kynesyslabs/dacs', version: '0.1.0-alpha.1',
@@ -43,7 +45,9 @@ test('both manifests, both lock files and the checker config pin core, client an
   const stdio = readJson('../../../package.json');
   const manifest = readJson('../../package.json'), lock = readJson('../../package-lock.json');
   assert.deepEqual(manifest.dependencies, {...Object.fromEntries(candidates.map(({name, version}) => [name, version])),
-    '@modelcontextprotocol/sdk': '1.32.1', zod: '^3.25.76'});
+    '@modelcontextprotocol/sdk': '1.32.1', '@noble/hashes': '^1.8.0', canonicalize: '^2.1.0', zod: '^3.25.76'});
+  // The staged build reads these two packages by the same ranges as the stdio package it comes from.
+  for (const name of ['@noble/hashes', 'canonicalize']) assert.equal(manifest.dependencies[name], stdio.dependencies[name], name);
   assert.equal(lock.packages['node_modules/@modelcontextprotocol/sdk'].version, '1.32.1');
   assert.equal(lock.packages['node_modules/zod'].version, '3.25.76');
   checkPins(stdio, readJson('../../../package-lock.json'), pinnedPackages);
@@ -57,23 +61,80 @@ test('both manifests, both lock files and the checker config pin core, client an
   assert.throws(() => checkPins(manifest, lock, pinnedPackages), assert.AssertionError);
 });
 
-function packedBuyer(t) {
+test('every stdio script that runs buyer code stages the built files first', () => {
+  const {scripts} = readJson('../../../package.json');
+  const running = Object.keys(scripts).filter(name => /\bbuyer\/(src|test)\//.test(scripts[name]));
+  assert.deepEqual(running.sort(), ['start:buyer', 'test:buyer', 'test:buyer:expected', 'test:buyer:installed']);
+  for (const name of running) assert.equal(scripts['pre' + name], 'node buyer/scripts/stage-config.mjs', name);
+});
+
+const relativeImports = text => ts.preProcessFile(text).importedFiles.map(file => file.fileName).filter(name => name.startsWith('.'));
+const resolveIn = (importer, specifier) => posix.join(posix.dirname(importer), specifier);
+
+/** The built files the buyer sources import, directly or through another built file. */
+function neededBuilds() {
+  const built = new Set();
+  function follow(text, importer) {
+    for (const path of relativeImports(text).map(name => resolveIn(importer, name))) {
+      if (!path.startsWith('dist/') || built.has(path)) continue;
+      built.add(path);
+      follow(readText('../../../' + path), path);
+    }
+  }
+  for (const name of readdirSync(join(buyer, 'src'))) follow(readText('../../src/' + name), 'src/' + name);
+  return [...built].sort();
+}
+
+const pack = (...args) => JSON.parse(execFileSync('npm', ['pack', '--json', '--ignore-scripts', '--offline', ...args],
+  {cwd: buyer, encoding: 'utf8', timeout: 30_000}))[0];
+
+function unpackBuyer(t) {
   const dir = mkdtempSync(join(tmpdir(), 'packed-buyer-'));
   t.after(() => rmSync(dir, {recursive: true, force: true}));
-  const pack = (...args) => JSON.parse(execFileSync('npm', ['pack', '--json', '--ignore-scripts', '--offline', ...args],
-    {cwd: buyer, encoding: 'utf8', timeout: 30_000}))[0];
-  // The manifest names each module, so a new one that is left out fails here.
-  const files = readdirSync(join(buyer, 'src')).map(name => 'src/' + name).sort();
-  for (const name of ['activation', 'fees', 'guards', 'wallet']) assert.ok(files.includes(`src/${name}.mjs`), name);
-  assert.deepEqual(readJson('../../package.json').files.toSorted(), ['dist/storage_tx.js', ...files]);
-  assert.deepEqual(pack('--dry-run').files.map(entry => entry.path).sort(), ['dist/storage_tx.js', 'package.json', ...files]);
   const {filename} = pack('--pack-destination', dir);
   const modules = join(dir, 'node_modules'), dest = join(modules, readJson('../../package.json').name);
   mkdirSync(dest, {recursive: true});
   execFileSync('tar', ['-xzf', filename, '--strip-components=1', '-C', dest], {cwd: dir, timeout: 30_000});
   symlinkSync(join(buyer, 'node_modules'), join(dest, 'node_modules'), 'dir');
+  const shipped = execFileSync('tar', ['-tzf', filename], {cwd: dir, encoding: 'utf8', timeout: 30_000}).trim().split('\n')
+    .map(path => path.replace(/^package\//, ''));
+  return {dir, dest, shipped};
+}
+
+function packedBuyer(t) {
+  // The manifest names each module, so a new one that is left out fails here.
+  const files = readdirSync(join(buyer, 'src')).map(name => 'src/' + name).sort();
+  for (const name of ['activation', 'fees', 'guards', 'wallet']) assert.ok(files.includes(`src/${name}.mjs`), name);
+  const built = neededBuilds();
+  assert.ok(built.includes('dist/storage_tx.js'));
+  assert.deepEqual(readJson('../../package.json').files.toSorted(), [...built, ...files]);
+  assert.deepEqual(pack('--dry-run').files.map(entry => entry.path).sort(), [...built, 'package.json', ...files]);
+  const {dir} = unpackBuyer(t);
   return source => execFileSync(process.execPath, ['--input-type=module', '-e', source], {cwd: dir, timeout: 30_000});
 }
+
+test('every file of the packed buyer loads in its own process with only the installed dependencies', async t => {
+  const {dir, dest, shipped} = unpackBuyer(t);
+  const modules = shipped.filter(path => /^(src|dist)\//.test(path)).sort();
+  for (const folder of ['src/', 'dist/']) assert.ok(modules.some(path => path.startsWith(folder)), folder);
+
+  // Also covers the imports a module makes only when it is used.
+  const outside = modules.flatMap(path => relativeImports(readFileSync(join(dest, path), 'utf8'))
+    .filter(name => !modules.includes(resolveIn(path, name))).map(name => path + ' -> ' + name));
+
+  // The symlinks stay unresolved, so no package is found through the repository's own folders.
+  const failed = [], queue = [...modules];
+  async function load() {
+    for (let path; (path = queue.shift());) {
+      const program = `await import(${JSON.stringify(pathToFileURL(join(dest, path)).href)})`;
+      await promisify(execFile)(process.execPath, ['--preserve-symlinks', '--input-type=module', '-e', program],
+        {cwd: dir, env: {PATH: process.env.PATH, HOME: dir, TMPDIR: dir}, timeout: 60_000})
+        .catch(error => failed.push(path + ': ' + (/^\w*Error\b.*$/m.exec(error.stderr)?.[0] ?? error.message)));
+    }
+  }
+  await Promise.all(Array.from({length: 4}, load));
+  assert.deepEqual({failed: failed.sort(), outside}, {failed: [], outside: []});
+});
 
 test('the packed buyer lists the guards, activation and fee modules with every earlier file, and a packed consumer can import them', t => {
   packedBuyer(t)(`

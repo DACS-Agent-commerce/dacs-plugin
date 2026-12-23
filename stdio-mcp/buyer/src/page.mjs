@@ -1,8 +1,8 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
-import { escapeHtml as esc } from '../../dist/approval.js';
-import { osToDem } from '../../dist/amount.js';
+import { escapeHtml as esc } from '../dist/approval.js';
+import { osToDem } from '../dist/amount.js';
 
 /** Refusal shown when an approval has reached its deadline. */
 export const EXPIRED = 'Approval expired; run prepare again';

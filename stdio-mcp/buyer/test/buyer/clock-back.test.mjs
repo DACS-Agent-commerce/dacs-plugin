@@ -6,7 +6,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {createPurchaseJournal} from '../../src/journal.mjs';
 import {createReservationLane} from '../../src/reservation-lane.mjs';
-import {SpendLedger} from '../../../dist/spend.js';
+import {SpendLedger} from '../../dist/spend.js';
 
 const dem = 1_000_000_000n;
 const DAY1 = '2028-02-28', DAY2 = '2028-02-29', DAY3 = '2028-03-01';

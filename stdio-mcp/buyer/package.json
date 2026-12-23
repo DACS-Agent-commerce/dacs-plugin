@@ -16,9 +16,18 @@
     "@kynesyslabs/dacs-client": "0.1.0-alpha.1",
     "@kynesyslabs/dacs-node": "0.1.0-alpha.1",
     "@modelcontextprotocol/sdk": "1.32.1",
+    "@noble/hashes": "^1.8.0",
+    "canonicalize": "^2.1.0",
     "zod": "^3.25.76"
   },
   "files": [
+    "dist/amount.js",
+    "dist/approval.js",
+    "dist/config.js",
+    "dist/confirm-text.js",
+    "dist/dacs/jcs.js",
+    "dist/mandates.js",
+    "dist/spend.js",
     "dist/storage_tx.js",
     "src/activation.mjs",
     "src/adapters.mjs",
