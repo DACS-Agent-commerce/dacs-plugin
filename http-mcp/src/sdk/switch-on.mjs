@@ -67,7 +67,7 @@ import { createSignedLaneReader, createSignedRelayAdmission } from '../wallet/si
 import { CLOSED_PURCHASE_STATUSES, createAgreementCreateDelivery } from '../portal/agreement-create-delivery.mjs';
 import { bindingDigestOf, createRecoveryReaders, createRecoveryRows, validRecoveryId } from './purchase-recovery.mjs';
 import { createStartIntents } from '../portal/start-intent.mjs';
-import { PURCHASE_SERVICE_ACTIVE, PURCHASE_SERVICE_PASSIVE, createPurchasesOff, readActivationSeams } from './activation-seams.mjs';
+import { PURCHASE_SERVICE_ACTIVE, PURCHASE_SERVICE_PASSIVE, SESSION_RENEWALS, createPurchasesOff, readActivationSeams } from './activation-seams.mjs';
 import { loadParticipantEnrollment } from './participant-enrollment.mjs';
 import { assertAgreementMode, assertPurchasePathOpen, purchasePathHeld } from './purchase-hold.mjs';
 import { checkNativeInputs, createNativeSessionCapabilities } from './native-session-capabilities.mjs';
@@ -1066,6 +1066,10 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
   // Every member that is not a passive reader is a purchase action; one that can reach a seller passes the gate.
   for (const name of PURCHASE_SERVICE_ACTIVE) {
     facade[name] = async (args) => {
+      if (SESSION_RENEWALS.includes(name)) {
+        admitAction(name, args);
+        throw new OperationError('session_gone_reapprove', 'a seller session is never renewed under an earlier approval; prepare the purchase again');
+      }
       const result = await (['cancel', 'prepare'].includes(name) ? actAndRelease : act)(name, args);
       // This member needs action admission but returns only a wallet lane read.
       if (name === 'nativePaymentLane') buyerFor(args);
@@ -1088,7 +1092,9 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
   // The slot takes only the verifier and admission of a session this facade opened.
   const buildProtocolForBuyer = createProtocolSlot({ createProtocolPurchases, sessionOf: sellerGate.sessionOf });
   sellerSessionParts.set(purchases, Object.freeze({ dispatchBuyerBegin, buildProtocolForBuyer, effectBoundary }));
-  const starts = createStartIntents({ purchases, accounts, chain, now, reservedStartId: id => rows.get(id)?.start_id ?? null });
+  // A Start reads and selects through this composition alone; after a failed startup binding it has no purchase to read.
+  const starts = createStartIntents({ purchases, accounts, chain, now, reservedStartId: id => rows.get(id)?.start_id ?? null,
+    readPurchase: startupResult.ok ? readPurchase : null, admittedBindingFor, paidWriteFeeCeilingOs: feeCeilingOs });
   const relayAccess = createRelayAccess({ db, now });
   const recoveryHeld = id => held.has(id);
   const signedLane = createSignedLaneReader({ db });

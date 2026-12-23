@@ -26,6 +26,9 @@ import { setup, ctx, logger, cases } from '../fixtures/mcp-seller-content.mjs';
 import { createEphemeralWallet } from '../fixtures/wallet.mjs';
 import { startHarness } from './harness.mjs';
 import { TestOAuthProvider, beginAuthorizationInBrowser } from './oauth.mjs';
+// The Start routes answer behind the purchase hold only: import this fixture first and the present file after it.
+import { stagedWorld } from './staged-start-world.mjs';
+import { START_ROUTES } from './start-routes.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const require = createRequire(new URL('../../package.json', import.meta.url));
@@ -137,6 +140,11 @@ const json = {
 for (const action of words('view connected proof request report cancel')) {
   json[identityPath + action] = 'id status statusHelp terms.username proofUrl username expiresAt evidenceMode walletOutcome history' + (action === 'request' ? ' walletRequest.message' : '');
 }
+const listingPin = 'listingPin.listingId listingPin.version listingPin.contentHash', anchored = 'anchor.kind anchor.locator contentHash';
+const delegationFields = prefix => [prefix + 'message', ...expand(prefix + 'payload.', `version kind buyer sessionPublicKey seller jobId notBefore expiresAt profile.id profile.revision profile.base profile.chainIdentity profile.pinVersion ${listingPin}`)];
+const bundleFields = prefix => expand(prefix, 'name bundleVersion presentedBy presentedAt sessionNonce claims[].ref');
+const plannedFields = prefix => [...bundleFields(prefix + 'identity.bundle.'), prefix + 'challengeScope.generatedAt', ...expand(prefix + 'context.vetRefs.buyer.', anchored), ...expand(prefix + 'context.vetRefs.seller.', anchored),
+  ...expand(prefix + 'agreement.draft.', 'title jobId generatedAt terms.price parties[].role parties[].primaryClaim'), ...expand(prefix + 'agreement.draft.parties[].vetRecordRef.', anchored)];
 const extras = {
   view: 'ended.state ended.text ' + release, decline: 'ended.state ended.text ' + release, challenge: 'message challengeId expiresAt address', 'withdraw-approval': 'withdrawn', 'native-payment/lane': 'state',
   approve: 'payload payload.message paymentFeeCeilingOs relayAccess refusal.code refusal.approvalValid refusal.message refusal.retryRead',
@@ -146,16 +154,22 @@ const extras = {
   'agreement/identity': 'signRequest.kind signRequest.message signRequest.delegation',
   'agreement/plan': 'signRequest.kind signRequest.message', 'agreement/sign': '',
   'completion/request': 'signRequest.kind signRequest.message', 'completion/countersign': '', 'protocol/recheck': 'poll.pending poll.afterMs paymentStatus',
-  'intent/start': 'start.intent.id start.intent.expiresAt start.listing.title start.agreement.generatedAt start.identity.bundle.name start.delegation start.needs.identitySignature start.needs.delegationSignature start.wallet',
-  'intent/plan': 'plan.draft.title plan.needs.agreementSignature', 'intent/sign': '',
+  'intent/start': ['start.intent.id start.intent.expiresAt start.listing.title start.wallet.plannedNonce paidWriteFeeCeilingOs start.delegation', ...delegationFields('start.delegation.'),
+    'start.resume start.resume.kind start.resume.message start.resume.needsProof start.resume.next start.resume.code start.resume.freshPurchase start.resume.delivery.id start.resume.delivery.state',
+    ...expand('start.resume.scope.', `buyer seller jobId contextScopeHash agreementHash route expiresAt ${listingPin}`), 'start.resume.challenge.sessionNonce', ...plannedFields('start.resume.')].join(' '),
+  'intent/begin': delegationFields('delegation.').join(' '),
+  'intent/delegation': ['challenge.sessionNonce challenge.expiresAt challengeScope.generatedAt identity.message', ...bundleFields('identity.bundle.')].join(' '),
+  'intent/presentation': 'next challengeScope.generatedAt', 'intent/context': plannedFields('').join(' '), 'intent/sign': '',
 };
 extras.handoff = extras.approve;
-const purchaseFields = [...ledger, 'id status termsHash delivery delivery.id delivery.state delivery.feeCeilingOs expiresAt linkExpiresAt planRunning canDecline autoAdvance.requiresSignature sellerName evidence.paymentMode',
-  ...sellerFields.map(key => 'sellerIdentity.' + key), ...expand('terms.', terms), ...expand('evidence.protocol.', protocol),
+// The purchase as the Start routes answer it, and the members every other purchase route adds.
+const answerFields = ['id status termsHash delivery delivery.id delivery.state delivery.feeCeilingOs expiresAt sellerName', ...sellerFields.map(key => 'sellerIdentity.' + key), ...expand('terms.', terms)];
+const stagedTerms = expand('terms.', 'profile buyer.accountId protocol.wireProfile.id protocol.wireProfile.revision protocol.wireProfile.base protocol.wireProfile.chainIdentity protocol.wireProfile.pinVersion protocol.sellerTransport.profile protocol.sellerTransport.delegation');
+const purchaseFields = [...answerFields, ...ledger, 'linkExpiresAt planRunning canDecline autoAdvance.requiresSignature evidence.paymentMode', ...expand('evidence.protocol.', protocol),
   'evidence.protocol.delivery.report.kind evidence.protocol.delivery.report.title evidence.protocol.delivery.report.body[]'];
 // Purchase routes that answer without the purchase itself: with what the client returned, or, for the withdrawal, with a member of their own.
-const fromClient = ['challenge', 'native-payment/lane'], standalone = [...fromClient, 'withdraw-approval'];
-for (const [action, fields] of Object.entries(extras)) json[purchase + action] = [...(standalone.includes(action) ? [] : purchaseFields), fields].join(' ');
+const fromClient = ['challenge', 'native-payment/lane'], standalone = [...fromClient, 'withdraw-approval', 'intent/begin', 'intent/delegation', 'intent/presentation', 'intent/context'];
+for (const [action, fields] of Object.entries(extras)) json[purchase + action] = [...(standalone.includes(action) ? [] : START_ROUTES.includes(action) ? [...answerFields, ...stagedTerms] : purchaseFields), fields].join(' ');
 const routeKey = ({ method, path }) => method + ' ' + path;
 const outside = /(?:^message$|^content.*|\.text|\.title|\.message|\.value|\.name|\.url|\.body\[\]|\.clientName|\.redirectOrigin|\.scope|\.description|\.username|\.proofUrl|\.sellerName|\.reason|\.verification\.observation\.(?:kind|code)|\.profile)$/;
 function row(id, kind, paths, drive, route) {
@@ -203,7 +217,7 @@ export const PENDING_P46B = [
   { ...later('/portal/api/embedded-wallet/profile', authority), branch: 'testnet-tp1', field: 'testnet-tp1', ...switchOnly },
   ...words('journal result retire').map(action => later(purchase + 'agreement-create/' + action, action === 'retire' ? 'delivery retirement' : 'delivery evidence')),
   ...Object.keys(extras).filter(key => !standalone.includes(key)).map(key => ({ ...later(purchase + key, 'delivery retirement'), field: 'answer.delivery.retirement' })),
-  ...words('protocol/recheck intent/start intent/plan intent/sign').map(key => ({ ...later(purchase + key, binding), branch: 'startup', field: 'startup', ...switchOnly })),
+  ...['protocol/recheck', ...START_ROUTES].map(key => ({ ...later(purchase + key, binding), branch: 'startup', field: 'startup', ...switchOnly })),
   { ...later('/health', binding, 'GET'), field: 'answer.sdkPurchases.binding', ...switchOnly },
 ];
 const notMounted = new Map([
@@ -242,7 +256,7 @@ function shapeScanner(files) {
     if (ts.isVariableDeclaration(node) && node.initializer && ts.isArrowFunction(node.initializer)) producers.set(node.name.text, node.initializer);
   });
   const calls = new Map([['challenges.issue', 'issue'], ['accounts.linkWallet', 'linkWallet'], ['identityActions.portalView', 'portalView'],
-    ['purchaseView', 'purchaseView'], ['identityView', 'identityView'], ['handoffAnswer', 'handoffAnswer'],
+    ['purchaseView', 'purchaseView'], ['answerView', 'answerView'], ['advance', 'advance'], ['identityView', 'identityView'], ['handoffAnswer', 'handoffAnswer'],
     ['endBy', 'endBy'], ['ranOut', 'ranOut'], ['paymentStatus', 'paymentStatus']]);
   // The value of a constant that the same function declares, or undefined.
   function constant(node) {
@@ -271,13 +285,15 @@ function shapeScanner(files) {
     if (ts.isCallExpression(node)) {
       const name = node.expression.getText();
       if (name === 'transaction') return returns(node.arguments[1], bindings);
+      if (name === 'staged') return returns(node.arguments[2], bindings);
       if (name === 'purchases.issueApprovalChallenge' || name === 'purchases.nativePaymentLane') return [['sdk']];
       if (name.endsWith('.json')) return shapes(node.arguments[0], bindings);
       const producer = producers.get(calls.get(name));
       if (producer) {
         const env = new Map(bindings);
         producer.parameters.forEach((parameter, i) => {
-          if (parameter.name.text === 'extra') env.set('extra', shapes(node.arguments[i] ?? parameter.initializer, bindings));
+          const given = parameter.name.text;
+          if (given === 'extra' || (given === 'answer' && name === 'advance')) env.set(given, shapes(node.arguments[i] ?? parameter.initializer, bindings));
         });
         return returns(producer, env);
       }
@@ -375,11 +391,11 @@ function scan(found) {
 }
 
 // Key combinations in the source that no request can get: a relay capability comes only with a payload and a refusal only without one,
-// automatic advance is refused together with Start approval, and its recheck route is mounted only with it. A payment's fee limit comes only
+// and the automatic recheck route is mounted only with automatic advance. A payment's fee limit comes only
 // with a payload too, and a purchase that can still be declined has no payment to tell about.
 const cannotAnswer = (action, keys) => (keys.includes('refusal') && (keys.includes('relayAccess') || keys.includes('paymentFeeCeilingOs')))
   || (keys.includes('canDecline') && keys.includes('paymentStatus'))
-  || (action.startsWith('intent/') && keys.includes('autoAdvance')) || (action === 'auto/recheck' && !keys.includes('autoAdvance'));
+  || (action === 'auto/recheck' && !keys.includes('autoAdvance'));
 /** The return shapes of a route in source order, and those of them that no request can get. */
 function branches(path) {
   const keys = new Set(words(json[path]).map(field => field.split('.')[0].replace('[]', ''))), all = labels => ({ branches: labels, unreachable: [] });
@@ -389,9 +405,11 @@ function branches(path) {
   if (!path.startsWith(purchase)) return all([branch(keys)]);
   const action = path.slice(purchase.length);
   if (standalone.includes(action)) return all([fromClient.includes(action) ? '200-sdk' : branch(keys)]);
+  const sellers = [[], ['sellerName'], ['sellerName', 'sellerIdentity']];
+  if (START_ROUTES.includes(action)) return all(combine([[...keys].filter(key => !words(optional).includes(key))], sellers).map(answer => branch(answer)));
   let answers = [words(purchaseKeys)];
   for (const option of words('planRunning canDecline autoAdvance showcaseProgress')) answers = combine(answers, [[], [option]]);
-  answers = combine(answers, [[], ['sellerName'], ['sellerName', 'sellerIdentity']]);
+  answers = combine(answers, sellers);
   const some = sometimes[action] ?? [];
   answers = combine(answers, [[...keys].filter(key => !words(purchaseKeys + ' ' + optional).includes(key) && !some.includes(key))]);
   for (const option of some) answers = combine(answers, [[], [option]]);
@@ -405,7 +423,7 @@ function leaves(value, path = '') {
   return Object.entries(value).flatMap(([key, child]) => leaves(child, Array.isArray(value) ? path + '[]' : path ? path + '.' + key : key));
 }
 /** The fields that hold a number the server has set and checked itself, each with its only allowed form. Outside text never fits it. */
-const checkedNumbers = { 'answer.delivery.feeCeilingOs': /^[1-9][0-9]{0,18}$/, 'answer.paymentFeeCeilingOs': /^[1-9][0-9]{0,18}$/ };
+const checkedNumbers = { 'answer.delivery.feeCeilingOs': /^[1-9][0-9]{0,18}$/, 'answer.paymentFeeCeilingOs': /^[1-9][0-9]{0,18}$/, 'answer.paidWriteFeeCeilingOs': /^[1-9][0-9]{0,18}$/ };
 /** Refuses every leaf of `body` that the row `id` does not list, and a checked number that is anything else. */
 export function classify(discovered, id, body, prefix) {
   const row = SURFACES.find(item => item.id === id);
@@ -495,6 +513,37 @@ async function errorAnswers(call, purchases, discovered) {
   }
 }
 
+const isStart = path => START_ROUTES.includes(path.slice(purchase.length));
+/** Runs a purchase through the six Start routes with each form of the seller's name, and starts it again after every step and after its end. */
+async function driveStart({ identity, discovered, ...world }) {
+  const text = HOSTILE.instruction;
+  for (const [sellerIdentities, cached] of [['off', identity], ['on', identity], ['on', null]]) {
+    const closing = [], staged = await stagedWorld({ after: close => closing.push(close) }, { config: { sellerIdentities }, routerOptions: { sellerIdentities: { cached: () => cached } } });
+    try {
+      const see = (action, { status, body }) => {
+        const id = 'portal:POST ' + purchase + 'intent/' + action;
+        assert.equal(status, 200, action + ' ' + (body.error ?? ''));
+        classify(discovered, id, body, 'answer');
+        reach(world, id, { keys: Object.keys(body), status });
+      };
+      staged.write({ state: JSON.stringify({ sellerDisplayName: text, protocol: { stage: 'identity', listing: { title: text } } }) });
+      // The outside text that the client saves with the identity request and the Agreement draft.
+      staged.points['saved:challenge'] = () => { const { identity: { bundle, ...rest } } = staged.protocol(); staged.write({ protocol: { identity: { ...rest, bundle: { ...bundle, name: text } } } }); };
+      staged.points['saved:planned'] = () => { const { planned } = staged.protocol(); staged.write({ protocol: { planned: { ...planned, draft: { ...planned.draft, title: text } } } }); };
+      for (const action of ['begin', 'delegation', 'presentation', 'context', 'sign']) {
+        see('start', await staged.start());
+        if (action === 'presentation') see('delegation', await staged.stage('delegation'));
+        see(action, await staged.stage(action, staged.signed[action]()));
+      }
+      see('start', await staged.start());
+      staged.delivery = { ...staged.delivery, state: 'claimed' };
+      see('start', await staged.start());
+      staged.write({ protocol: { bootstrapEnd: { kind: 'failed-bootstrap', code: 'seller_rate_limited' } }, status: 'agreement_rejected' });
+      see('start', await staged.start());
+    } finally { for (const close of closing.reverse()) await close(); }
+  }
+}
+
 async function drive(world, services, wallet, harness) {
   const { config, call, request, origin, operation, discovered } = world;
   operation.handoffExpiresAt = world.ops.get(operation.accountId, operation.id).handoffExpiresAt;
@@ -545,12 +594,12 @@ async function drive(world, services, wallet, harness) {
       assert.equal(response.status, 200, url);
       assert.ok(!response.headers.get('content-type').includes('json') && (await response.text()).length > 0);
     }
-    if (type !== 'json' || path.startsWith(authorize) || path.startsWith(link)) continue;
+    if (type !== 'json' || path.startsWith(authorize) || path.startsWith(link) || isStart(path)) continue;
     const body = await row.drive(world);
-    if (body.start) world.intent = body.start.intent.id;
     classify(discovered, row.id, body, 'answer');
     reach(world, row.id, world.fixture.answer);
   }
+  if (config.intentApproval === 'on') await driveStart(world);
   if (config.intentApproval === 'off' && config.portalAutoAdvance === 'off') {
     const scope = 'dacs.account.read', provider = new TestOAuthProvider({ scope });
     assert.equal(await auth(provider, { serverUrl: harness.mcpUrl, scope }), 'REDIRECT');
@@ -585,18 +634,18 @@ async function drive(world, services, wallet, harness) {
 
 /** Request every purchase route once in each combination of the optional answer members that its composition allows. */
 async function driveShapes(world) {
-  const { config, fixture, identity, discovered } = world, intent = config.intentApproval === 'on';
-  const rows = SURFACES.filter(row => row.branches && row.route.path.startsWith(purchase) && !standalone.includes(row.route.path.slice(purchase.length)));
+  const { fixture, identity, discovered } = world;
+  const rows = SURFACES.filter(row => row.branches && row.route.path.startsWith(purchase) && !isStart(row.route.path) && !standalone.includes(row.route.path.slice(purchase.length)));
   const { operation, result } = world, saved = { status: operation.status, expiresAt: operation.expiresAt }, { verification } = result;
   const unproven = { outcome: 'absent', chainMode: 'simulated-fixture' };
   try {
-    for (const portalAutoAdvance of intent ? ['off'] : ['off', 'on']) for (const showcaseLedger of [false, true]) for (const sellerIdentities of ['off', 'on']) for (const relay of [false, true]) {
+    for (const portalAutoAdvance of ['off', 'on']) for (const showcaseLedger of [false, true]) for (const sellerIdentities of ['off', 'on']) for (const relay of [false, true]) {
       fixture.useRouter({ portalAutoAdvance, showcaseLedger, sellerIdentities }, relay);
       for (const planRunning of [false, true]) for (const canDecline of [false, true]) for (const cached of sellerIdentities === 'on' ? [identity, null] : [identity]) {
         Object.assign(fixture, { planRunning, identity: cached });
         for (const row of rows) {
           const action = row.route.path.slice(purchase.length), handsOff = ['approve', 'handoff'].includes(action);
-          if (action.startsWith('intent/') !== intent || (action === 'auto/recheck' && portalAutoAdvance === 'off') || (relay && !handsOff)) continue;
+          if ((action === 'auto/recheck' && portalAutoAdvance === 'off') || (relay && !handsOff)) continue;
           const variants = handsOff ? [{ payload: { message: HOSTILE.instruction } }, { payload: { message: HOSTILE.instruction }, paymentFeeCeilingOs: '1' }, { payload: null, refused: 'payment_terms_cancelled' }]
             : sometimes[action] === endings ? ['not-pending', 'ended'].flatMap(state => [null, { state: state === 'ended' ? 'try-again' : 'free', purchaseId: operation.id }].map(walletRelease => ({ ended: { state, page: 'agreement', buyerSigned: false }, walletRelease })))
               : sometimes[action] && !canDecline ? [null, { verification: unproven, status: 'payment_handoff' }] : [null];
@@ -608,7 +657,6 @@ async function driveShapes(world) {
             Object.assign(operation, saved, { status: canDecline ? 'agreement_pending' : variant?.ended ? 'cancelled' : variant?.status ?? saved.status },
               variant?.ended ? { expiresAt: new Date(0).toISOString() } : {});
             const body = await row.drive(world);
-            if (body.start) world.intent = body.start.intent.id;
             classify(discovered, row.id, body, 'answer');
             reach(world, row.id, fixture.answer);
           }
@@ -681,7 +729,6 @@ async function compose(env, mounted) {
     operation.state.sellerDisplayName = text;
     operation.terms.domain = { mode: 'simulated-fixture' };
     operation.terms.protocol = { jobId: '0'.repeat(26), profile: FIXTURE_PROFILE };
-    Object.assign(operation.state.protocol, { identity: { bundle: { name: text } }, listing: { title: text }, planned: { draft: { title: text } } });
     const stored = ops.createIdempotent({ ...operation, kind: 'purchase', accountId, request: {}, idempotencyKey: 'fixture', expiresAt: new Date(Date.now() + 600000).toISOString() });
     Object.assign(operation, { id: stored.operation.id, accountId, expiresAt: stored.operation.expiresAt });
     result.history = ops.history(operation.id);
@@ -707,7 +754,7 @@ async function compose(env, mounted) {
     const request = async (path, params, status = 200) => {
       const url = path.replace(':id', operation.id);
       const response = await fetch(origin + url, { method: 'POST', headers: { origin, connection: 'close', 'content-type': 'application/json' },
-        body: JSON.stringify(params ?? { token: stored.handoffToken, address: wallet.address, intent: world.intent, page: 'agreement' }) });
+        body: JSON.stringify(params ?? { token: stored.handoffToken, address: wallet.address, page: 'agreement' }) });
       const body = await response.json();
       assert.equal(response.status, status, url + ' ' + (body.error ?? ''));
       return body;
