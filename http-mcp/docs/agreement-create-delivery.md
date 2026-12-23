@@ -16,9 +16,9 @@ again before it signs.
 
 The standalone router uses the purchase handoff token, linked buyer wallet and live
 Start. While the constant purchase hold (`src/sdk/purchase-hold.mjs`) is set, its
-`challenge`, `claim` and `pass` routes refuse a valid request with
-`purchase_path_held` (409), before reaching `recovery_held` or signed relay grant
-refusals. Once the purchase
+`challenge`, `claim` and `pass` routes refuse with `purchase_path_held`
+(409), before reaching `recovery_held` or signed relay grant refusals, unless an
+earlier check refuses (see `SWITCHES.md`). Once the purchase
 path is open, the buyer signs an `agreement-create-claim` challenge binding the
 purchase, terms, Agreement, Start, delivery, request hash and expiry; a recovery-held
 purchase refuses the claim with `recovery_held` (409) before consuming the challenge.
@@ -38,7 +38,7 @@ recovery-held (else `recovery_held`), a CREATE lane that has not signed through 
 signed relay (else `signed_relay_recovery_unavailable`), a live recovery Start, the
 journal capability and complete bounded history proving no possible earlier dispatch
 or unknown confirmation (while the constant purchase hold is set, `pass` refuses
-first with `purchase_path_held`). A retained
+before these checks with `purchase_path_held`). A retained
 browser dispatch or broadcast record refuses the pass with `broadcast_unproven` until the
 server also retains its own withheld record for that hash and attempt; a presented
 history never clears it. A granted pass returns a fresh relay capability with no signed
