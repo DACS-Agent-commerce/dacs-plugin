@@ -84,6 +84,7 @@ test('a purchase request has one spelling and every other form names its field',
     [{ mode: 'keystore' }, [[null, 'extra']], extra],
     [{ newPurchase: true }, [[null, 'extra']], extra],
     [{ mode: secret, [secret]: secret }, [[null, 'extra']], extra],
+    ...['toString', 'constructor'].map(name => [{ [name]: 1 }, [[null, 'extra']], extra]),
     [{ seller: secret, listingId: undefined }, [['listingId', 'missing'], ['seller', 'wrong']], 'listingId is missing.', who],
     [{ [secret]: 1, new_purchase: secret, version: 0 }, [['version', 'wrong'], ['new_purchase', 'wrong'], [null, 'extra']], version, flagText, extra],
   ]) {
@@ -172,6 +173,21 @@ test('a paid write that may have left blocks every new purchase until the chain 
     delete document.useIntents[a][slot].writeState;
     writeFileSync(file, JSON.stringify(document));
     expectBlocked(await rejected(gatesOver(again()).beforeNew()), a, stage);
+  });
+
+  // Snapshots that no card writes today. The journal hands over what is saved, and an unfinished write blocks in any form.
+  const slot = (name, writeState) => ({ useIntents: { [a]: { [name]: { ...writeState && { writeState } } } } });
+  for (const [name, [snapshot, stage]] of Object.entries({
+    'an issued payment without a paid slot': [{ entries: { [a]: { payment: 'issued' } } }, 'payment'],
+    'an issued order record without a paid slot': [{ entries: { [a]: { agreementAnchor: 'issued' } } }, 'anchor'],
+    'an issued order record beside an approved slot': [{ entries: { [a]: { agreementAnchor: 'issued' } }, ...slot(ANCHOR, 'approved') }, 'anchor'],
+    'a paid slot in an unknown state': [{ entries: {}, ...slot(PAYMENT, 'later') }, 'payment'],
+    'an order slot in an unknown state': [{ entries: {}, ...slot(ANCHOR, 'later') }, 'anchor'],
+  })) await t.test(name, async () => {
+    const gates = gatesOver({ read: () => snapshot, withLock: work => work({}) });
+    expectBlocked(await rejected(gates.beforeNew()), a, stage);
+    for (const paying of [false, true]) expectBlocked(await rejected(gates.freeFor(b, { paying })), a, stage, paying);
+    await gates.freeFor(a, { paying: true });
   });
 
   await t.test('several blocking purchases are named in one fixed order', async t => {
@@ -325,7 +341,7 @@ test('a purchase without an Agreement is refused and no caller can ask for one',
 
   const root = new URL('../../src/', import.meta.url), callers = readdirSync(root).filter(name => name.endsWith('.mjs')).sort().flatMap(name =>
     [...readFileSync(new URL(name, root), 'utf8').matchAll(/([\w)\]]+)\s*\??\.\s*prepare\s*\(/g)].map(([, on]) => `${name}: ${on}`).filter(call => !call.endsWith(': db')));
-  assert.deepEqual(callers, ['page.mjs: this', 'purchase-gates.mjs: service', 'server.mjs: page']);
+  assert.deepEqual(callers, ['buyer-adapter.mjs: page', 'buyer-adapter.mjs: gates', 'page.mjs: this', 'purchase-gates.mjs: service', 'server.mjs: page']);
 });
 
 test('the address check gets the saved payee and its refusal is passed on unchanged', async t => {

@@ -430,10 +430,10 @@ async function installedVerifier() {
   return createClientVerifier({admission: {binding, currentLocal: () => ({...local, connectionId: 'two'})}, directory: {findSummary: unread}, chain: {readStorageProgram: unread}});
 }
 const refusing = (code, message, asked = []) => ({async verify(request) { asked.push(request); throw Object.assign(Error(message), {code}); }});
-const admitted = request => ({listing: supportedListing(request), payee: '0x' + PUB});
+const admitted = (request, {contentHash: hash}) => ({listing: supportedListing(request), payee: '0x' + PUB, hash});
 
 test('a held installed verifier gives false availability and purchasability, an admitted result with the activation substituted gives both true in keystore mode, and a Directory field turns neither on', async () => {
-  const {result, request} = await candidate(), counts = {}, verifier = createListingVerifierDouble({...admitted(request), counts});
+  const {result, request} = await candidate(), counts = {}, verifier = createListingVerifierDouble({...admitted(request, result), counts});
   assert.equal(result.purchasable, true);
   const project = (value, options) => projectBuyerListing(value, {request, verifier, activation: 'testnet-tp1', mode: 'keystore', ...options});
   assert.deepEqual(await project(result), {...result, purchasable: true, fundedPurchaseAvailable: true});
@@ -453,13 +453,14 @@ test('a held installed verifier gives false availability and purchasability, an 
   const asked = counts.verify.length;
   assert.deepEqual(await project({...result, ...hints, purchasable: false, purchaseReason: 'price_invalid'}),
     {...held, ...hints, purchaseReason: 'price_invalid', fundedPurchaseAvailable: false});
-  assert.equal(counts.verify.length, asked, 'a Listing that is not for sale is not checked again');
+  assert.deepEqual(await project({...result, verified: false}), {...held, verified: false});
+  assert.equal(counts.verify.length, asked, 'a Listing that is not verified or not for sale is not checked again');
 });
 
-test('a missing or failed coordinate check, or a changed listing id, version or seller in the verified listing, refuses listing_mismatch before preparation or approval', async () => {
+test('a missing or failed coordinate check, or a changed listing id, version, seller or content in the verified listing, refuses listing_mismatch before preparation or approval', async () => {
   const {result, request} = await candidate(), options = {request, activation: 'testnet-tp1', mode: 'keystore'};
   const verdict = async (change = value => value, coordinateCheck) => {
-    const double = createListingVerifierDouble({...admitted(request), coordinateCheck});
+    const double = createListingVerifierDouble({...admitted(request, result), coordinateCheck});
     let calls = 0;
     const verifier = {async verify(asked) { calls++; return change(await double.verify(asked)); }};
     const answer = await projectBuyerListing(result, {...options, verifier}).then(value => ({value}), error => ({error}));
@@ -479,11 +480,17 @@ test('a missing or failed coordinate check, or a changed listing id, version or 
     'no ID': body(listing => { delete listing.listingId; }), 'no version': body(listing => { delete listing.listingVersion; }), 'no seller': body(listing => { delete listing.seller; }),
     'no Listing': value => ({...value, listing: undefined}), 'no checks': value => ({...value, checks: undefined}), 'not transactable': value => ({...value, transactable: false}),
     'a failed check beside a passed one': value => ({...value, checks: [...value.checks, {name: 'directory-coordinates-match', ok: false}]}),
+    'other signed content': value => ({...value, contentHash: 'c'.repeat(64)}), 'no content hash': value => ({...value, contentHash: undefined}),
     'no answer': () => undefined,
   })) refused(await verdict(change), name);
+  // The same missing hash on both sides is no match.
+  for (const contentHash of [undefined, null]) {
+    const double = createListingVerifierDouble(admitted(request, result)), bare = {verify: async asked => ({...await double.verify(asked), contentHash})};
+    await assert.rejects(projectBuyerListing({...result, contentHash}, {...options, verifier: bare}), {code: 'listing_mismatch'}, String(contentHash));
+  }
   // The request is what the verified Listing is compared with, never the coordinates that the reader shows.
   const shown = {...result, coordinates: {...result.coordinates, listingId: 'display-only'}};
-  assert.equal((await projectBuyerListing(shown, {...options, verifier: createListingVerifierDouble(admitted(request))})).purchasable, true);
+  assert.equal((await projectBuyerListing(shown, {...options, verifier: createListingVerifierDouble(admitted(request, result))})).purchasable, true);
 });
 
 test('a supported Listing is a raw purchase candidate with the simulated or the keystore wallet mode and with no other', async () => {

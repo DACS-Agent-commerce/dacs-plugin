@@ -26,9 +26,10 @@ export function supportedListing({ listingId, version, seller }) {
 
 /**
  * `verify(request)` admits exactly the coordinates of `listing` and puts each request in `counts.verify`. With `coordinateCheck`
- * 'missing' or 'failed' only the named coordinate check changes, and everything else still says yes.
+ * 'missing' or 'failed' only the named coordinate check changes, and everything else still says yes. `hash` stands for the content
+ * hash of a signed Listing whose body `listing` is.
  */
-export function createListingVerifierDouble({ listing, payee, coordinateCheck, counts = {} }) {
+export function createListingVerifierDouble({ listing, payee, coordinateCheck, counts = {}, hash = contentHash(listing) }) {
   return {
     async verify(request) {
       (counts.verify ??= []).push(request);
@@ -36,7 +37,7 @@ export function createListingVerifierDouble({ listing, payee, coordinateCheck, c
       assert.equal(fresh, true);
       assert.deepEqual(asked, { listingId: listing.listingId, version: listing.listingVersion, seller: listing.seller.identity.presentedBy });
       const checks = coordinateCheck === 'missing' ? [] : [{ name: 'directory-coordinates-match', ok: coordinateCheck !== 'failed' }];
-      return { transactable: true, payee, price: { amount: '2.5', currency: 'DEM', amountOs: '2500000000' }, contentHash: contentHash(listing),
+      return { transactable: true, payee, price: { amount: '2.5', currency: 'DEM', amountOs: '2500000000' }, contentHash: hash,
         anchor: { kind: 'storage-program', locator: 'TEST-locator' }, listing: structuredClone(listing), checks, evidence: {} };
     },
   };

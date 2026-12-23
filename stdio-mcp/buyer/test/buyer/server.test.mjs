@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { contentHash } from '@kynesyslabs/dacs/canonical';
 import { OperationError } from '@kynesyslabs/dacs-client';
 import { projectBuyerListing } from '../../src/listing.mjs';
 import { protocolSupport } from '../../src/protocol-contract.mjs';
@@ -11,7 +12,7 @@ const request = { listingId: 'fixture-report', version: 1, seller: 'did:demos:ag
 const closed = { error: 'buyer_operation_refused' }, mismatch = { error: 'listing_mismatch' };
 // What the reader gives for a Listing that may be bought. Its coordinates are for display and differ from the request on purpose.
 const raw = Object.freeze({ evidenceMode: 'public-directory-read', verified: true, purchasable: true, purchaseProfileSupported: true,
-  fundedPurchaseAvailable: false, coordinates: { ...request, listingId: 'display-only', logicalAddress: 'dacs1:display-only' }, contentHash: 'b'.repeat(64),
+  fundedPurchaseAvailable: false, coordinates: { ...request, listingId: 'display-only', logicalAddress: 'dacs1:display-only' }, contentHash: contentHash(supportedListing(request)),
   listing: { title: 'Fixture report' }, price: { kind: 'fixed', amount: '2.5', currency: 'DEM', amountOs: '2500000000' },
   directoryCause: 'directory_http_status', directoryStatus: 503, checks: [{ check: 'directory_summary', decision: 'pass' }] });
 
