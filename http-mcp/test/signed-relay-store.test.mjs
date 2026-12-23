@@ -30,7 +30,7 @@ test('the minted capability and the admitted capability report the same stored h
   assert.deepEqual(JSON.parse(JSON.stringify(minted)), { capability: minted.capability, expiresAt: minted.expiresAt });
   assert.equal(admit(access, minted).capabilityHash, hash);
   assert.deepEqual(Object.keys(relay).sort(), [
-    'RELAY_ACCESS_HEADER', 'RELAY_LIVE_LIMIT', 'RELAY_PHASES', 'RelayAccessError', 'createRelayAccess', 'handoffExpiry',
+    'ALREADY_FORWARDED', 'RELAY_ACCESS_HEADER', 'RELAY_LIVE_LIMIT', 'RELAY_PHASES', 'RelayAccessError', 'createRelayAccess', 'handoffExpiry',
   ]);
 });
 

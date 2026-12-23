@@ -441,7 +441,7 @@ Files: 932 (verbatim 392, edited 247, changed here 103, added 190).
 | `http-mcp/test/fixtures/directory-server.mjs` | `fcab6b36b2b2dc8e0b17f75638149924984bfdc0` | verbatim |
 | `http-mcp/test/fixtures/listings.mjs` | `298b4bedeb758eec80ab5fb5f5d8ee1b9b577187` | changed here after a verbatim import: allow a fixture with no public endpoint; then changed here: Agreement CREATE through the installed client |
 | `http-mcp/test/fixtures/mcp-seller-content-baseline.json` | `ace21bdaa957a3576b2762f3d37d89901a6f2fca` | verbatim |
-| `http-mcp/test/fixtures/mcp-seller-content.mjs` | `86a2dc0805f3e4a58739f6806d51791c1dfab3c4` | changed here after a verbatim import: test expectations for the switched modules |
+| `http-mcp/test/fixtures/mcp-seller-content.mjs` | `8e1f1b1d1c4fed8b7e2aef82210675a686c8f08c` | changed here after a verbatim import: test expectations for the switched modules; then changed here: the store double also answers a read of a purchase's history |
 | `http-mcp/test/fixtures/node-test-child/big-output.mjs` | `0742fe1dcc85343ace79857b983b1d051dfc0b2a` | verbatim |
 | `http-mcp/test/fixtures/node-test-child/big-stderr.mjs` | `5aa11cb55f59bbd4720c41c5b38f52af9e4ef10c` | verbatim |
 | `http-mcp/test/fixtures/node-test-child/detached-holder.mjs` | `afda10c2840a148ccab62b53385161bac1813138` | verbatim |
@@ -734,7 +734,7 @@ Files: 932 (verbatim 392, edited 247, changed here 103, added 190).
 | `http-mcp/test/switch-registry-mutants.test.mjs` | `e274cb82de1c2493586bdebd13f23bdf20b5e8fa` | verbatim |
 | `http-mcp/test/switch-registry.test.mjs` | `a8c5c206ced5a7e1cfda7bcd79738381d6f35e2d` | changed here after a verbatim import: TP-1 debit and approval checks |
 | `http-mcp/test/tester-dashboard.test.mjs` | `e925abe14db23674ccf48680f79a4d89b9312814` | verbatim |
-| `http-mcp/test/tester-quickstart.test.mjs` | `f04d3924a32103f9e5c09faf3d2f1e421d90e3d4` | changed here after a verbatim import: the link check's list names the references in packed docs that are marked source-checkout-only; then changed here: the list drops the deployment checklist's removed runbook reference; then changed here: gate and purchase checks for the pinned SDK |
+| `http-mcp/test/tester-quickstart.test.mjs` | `8184338dcaf1abe02922c86b3306f301bbba5d95` | changed here after a verbatim import: the link check's list names the references in packed docs that are marked source-checkout-only; then changed here: the list drops the deployment checklist's removed runbook reference; then changed here: gate and purchase checks for the pinned SDK; then changed here: the line of the README link in that list |
 | `http-mcp/test/ui-status.test.mjs` | `6d50785684261ceb915f5f29332049ed3bd06d3a` | edited: comments and test names: internal review and process references removed; then changed here: the list of fields known to reach the model raw is removed and the test expects none; then changed here: TP-1 instructions and CREATE evidence |
 | `http-mcp/test/unit.test.mjs` | `cc2305f59d73dbf4a6e9a34186ca1fa5718affea` | edited: client address replaced by a documentation address; then changed here: single test root and carry-over results |
 | `http-mcp/test/unsent-agreement-decline.test.mjs` | `6451203ea3c6c91f4743f3238dca0d687930e014` | added: No and a page that ran out before the fetch |
