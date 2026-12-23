@@ -52,7 +52,7 @@ Two small pieces are adapted from other sources.
   - docs and configuration: `http-mcp/README.md` (its "Provenance" section), `http-mcp/docs/CHATGPT-DEVELOPER-MODE.md`, `DEPLOYMENT-CHECKLIST.md`, `OFFLINE-TESTER.md`, `OVERNIGHT-CORE.md`, `OVERNIGHT-UI.md` and `TESTER-DASHBOARD.md` (all under `http-mcp/docs/`), and `http-mcp/.env.example` (the directory origin setting).
 - The `validateListingArtifact` wiring is adapted from an earlier demo, which was our own code.
 
-Files: 1019 (verbatim 387, edited 242, changed here 106, added 284).
+Files: 1020 (verbatim 387, edited 242, changed here 106, added 285).
 
 | Path | Blob | Disposition |
 | --- | --- | --- |
@@ -202,6 +202,7 @@ Files: 1019 (verbatim 387, edited 242, changed here 106, added 284).
 | `http-mcp/test/gate-tp1.test.mjs` | `8b0c7da0e8741b4231eeb5c18da201a636bba44f` | added: tests of the testnet checks before each signature and of the owner of a Start; then changed here: early SDK handle check, note step bounds, claim deadlines and clock, checkVetRefs clearing, interrupted awaits and devnet owner checks |
 | `http-mcp/test/helpers/enabled-rpc.mjs` | `23652286533309ea306a2527116c9e9e90212ad5` | added: recorded-observation RPC fixture adapter, enabled config helper and shipped-form check |
 | `http-mcp/test/helpers/mcp-ui-host.mjs` | `f41bcd80013d00e4d1e7c0e4729871edb295e2c9` | added: in-process loopback host fixture for MCP Apps UI frames and browser bridge module serving |
+| `http-mcp/test/helpers/node-broadcast-answer.mjs` | `002bec4c5dac3f16a48c98bf01f286c3cbcfbf38` | added: the node's answers to a broadcast, for the wallet and relay tests |
 | `http-mcp/test/native-session-capabilities.test.mjs` | `7fda79cf6202f804e4febfb46ea4de01c33078c7` | added: check the native purchase inputs of a buyer session and an unpaid purchase prepared under the hold; then changed here: an evidence reader that is not admitted, a delivery capability that is no object and a missing entry of another part |
 | `http-mcp/test/seller-sdk-proof-handoff.test.mjs` | `2aab7f93f9fe7b45e40af7cf03bc7472e03511a2` | added: check the seller origin and claim of delegated requests |
 | `http-mcp/test/seller-transport-bindings.test.mjs` | `f00ffa33bdc3147db8c9d0863c715e0c9f7d20d1` | added: check one delegated seller transport for each buyer session |
