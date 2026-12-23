@@ -287,5 +287,19 @@ This version doesn't open the purchase store yet. The first three points say wha
 - `<keystore>.purchases.json` holds at most 1,048,576 bytes. A larger file is refused, and so is a save that would pass the limit. The server changes neither.
 - A `<keystore>.purchases.json` of an earlier version is refused, unchanged, and the server says so when it starts. Stop both servers. Move `<keystore>.purchases.json` and `<keystore>.purchase-initialized` aside together, with `<keystore>.purchase-approvals.json` if it exists, and keep them. Leave `<keystore>.purchase-only` and `<keystore>.purchase-budget` in place. Then start the purchase server again. Until it has started, the other server may say that no purchase wallet was ever opened with this keystore. Don't remove `<keystore>.purchase-only` because of that.
 
+## Seller text in tool results
+
+Every buyer tool projects its answer once into matching `content` text and `structuredContent`. Only reviewed local codes, identifiers and status booleans stay raw; every seller-controlled field and any unknown subtree is wrapped as `{ label, text, truncated }`, with escaped JSON between `<DACS_SELLER_DATA_JSON>` and `</DACS_SELLER_DATA_JSON>` and a 4,096-code-point bound per field. A long Listing description is cut in chat output at that bound, while the local approval page shows it whole.
+
+If a tool answer cannot be projected safely within the whole-result bound, the tool returns only `{ code: "seller_output_refused" }` with `isError: true`. Stored purchase records are unchanged, and `dacs_purchase_status` can read them again. Internal or unlisted errors return `{ code: "buyer_operation_refused" }` and write one short line with the tool name and code to stderr.
+
+Outward refusal codes use the member `code` and fall into five groups by what you can do:
+
+- **Change the request or Listing:** `buy_input_invalid`, `purchase_id_invalid`, `listing_mismatch`, `listing_not_transactable`, `profile_not_admitted`, `terms_changed`, `self_purchase`, `idempotency_conflict`.
+- **Check setup and limits:** `runtime_unsupported` (see Settings for the supported Node setup), `rpc_endpoint_mismatch`, `purchase_https_required`, `purchase_limit_invalid`, `purchase_budget_cap_exceeded`, `purchase_payee_not_allowed`, `purchase_allowlist_invalid`, `directory_origin_required`, `keystore_address_unavailable`, `funded_purchase_unavailable`, `testnet_admission_refused`, `writes_stopped`.
+- **Wait for the seller or an earlier purchase:** `purchase_in_progress`, `purchase_wallet_blocked`, `purchase_reconciliation_incomplete`, `purchase_wallet_locked_reconcile_before_retry`, `purchase_budget_clock_behind_retry_later`, `seller_agent_unavailable`, `seller_not_ready`, `seller_delegation_expiring`, `seller_delegation_invalid`.
+- **Retry or check the approval question:** `approval_terminal_unavailable`, `approval_expired`, `approval_declined`, `approval_expiry_invalid`, `approval_deadline_passed`, `approval_card_invalid`, `approval_prompt_mismatch`, `approval_binding_invalid`, `approval_material_invalid`, `approval_record_full`, `purchase_charge_cap`.
+- **Check saved records:** `purchase_not_found`, `purchase_store_unavailable`, `purchase_store_missing_reconciliation_required`, `purchase_journal_missing_reconciliation_required`, `purchase_journal_unreadable`, `purchase_reservation_invalid`, `agreement_mode_required`, `purchase_held_unmatched`.
+
 [BUYER-DESIGN.md](BUYER-DESIGN.md) explains who signs, who sends, what is kept and
 what a restart does.

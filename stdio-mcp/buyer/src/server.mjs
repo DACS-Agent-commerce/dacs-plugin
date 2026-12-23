@@ -5,7 +5,8 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 import { OperationError } from '@kynesyslabs/dacs-client';
 import { createDirectoryClient } from './directory.mjs';
-import { checkedInput, coordinates, registerDiscoveryTools, response } from './tools-discovery.mjs';
+import { toToolError, toToolResult, validDirectoryDiagnostic } from './seller-output.mjs';
+import { checkedInput, coordinates, InvalidInput, registerDiscoveryTools } from './tools-discovery.mjs';
 
 /** The complete set of tools offered by the buyer server. */
 export const TOOL_NAMES = Object.freeze(['dacs_search', 'dacs_get_listing', 'dacs_buy', 'dacs_purchase_status']);
@@ -14,29 +15,66 @@ export const TOOL_NAMES = Object.freeze(['dacs_search', 'dacs_get_listing', 'dac
 const raw = context => context.input, { listingId, version, seller } = coordinates.shape;
 const buyInput = z.object({ listingId: listingId.catch(raw), version: version.catch(raw), seller: seller.catch(raw), new_purchase: z.boolean().catch(raw) }).passthrough();
 
-/** The handler `name` of the buyer's purchase tools. They load with the first call, so a start without a wallet mode never loads them.
- * Input that is refused by the schema arrives as an error and goes no further. */
-const purchaseTool = (buyer, name) => async args => {
-  try {
-    if (args instanceof Error) throw args;
-    const { createPurchaseTools } = await import('./buyer-adapter.mjs');
-    const { result, isError } = await createPurchaseTools(buyer)[name](args);
-    return response(result, isError);
-  } catch { return response({ code: 'buyer_operation_refused' }, true); }
-};
+const PURCHASE_TOOLS = new Set(['dacs_buy', 'dacs_purchase_status']), NO_MODE_REFUSAL = Object.freeze({});
+const noModeResult = () => ({ content: [{ type: 'text', text: '{"code":"wallet_mode_required"}' }], structuredContent: { code: 'wallet_mode_required' }, isError: true });
+const ownData = (obj, key) => { const d = obj && typeof obj === 'object' ? Object.getOwnPropertyDescriptor(obj, key) : null; return d && 'value' in d ? d.value : undefined; };
+const isPurchaseEnvelope = v => v !== null && typeof v === 'object' && !Array.isArray(v) && Object.keys(v).length === 2
+  && Object.hasOwn(v, 'result') && Object.hasOwn(v, 'isError') && typeof v.isError === 'boolean';
 
-// The two purchase handlers of a server without a wallet mode. Only a handler in this set gives the fixed refusal.
-const noModeHandlers = new WeakSet();
-function noModeHandler() {
-  const handler = async () => ({ code: 'wallet_mode_required' });
-  noModeHandlers.add(handler);
-  return handler;
+let ownTextsPromise;
+const loadOwnTexts = () => ownTextsPromise ??= Promise.all([import('./outcomes.mjs'), import('./page.mjs'), import('./purchase-gates.mjs')])
+  .then(([{ endingTexts }, { PAYMENT_FEES_ROSE_TEXT }, { gateRefusalText, walletBlockedText }]) => ({
+    formatBlocked: (blockingPurchaseId, stage, paying) => gateRefusalText({ code: 'purchase_wallet_blocked', details: { blockingPurchaseId, stage, paying } }),
+    ownTexts({ code, purchaseId, blockingPurchaseId, fields, view } = {}) {
+      const out = [];
+      if (view && purchaseId) out.push(...endingTexts(purchaseId));
+      if (view ? view.isPostCreate && (code === 'purchase_charge_cap' || view.cause === 'purchase_charge_cap') : code === 'purchase_charge_cap') out.push(PAYMENT_FEES_ROSE_TEXT);
+      if (code === 'purchase_wallet_blocked' && blockingPurchaseId) for (const s of ['anchor', 'payment']) for (const p of [false, true]) out.push(walletBlockedText(blockingPurchaseId, s, p));
+      if (code === 'buy_input_invalid' && fields) { const t = gateRefusalText({ code, details: { fields } }); if (t) out.push(t); }
+      return out;
+    },
+  }));
+
+async function blockedCatchResult(name, error) {
+  let code;
+  try { code = ownData(error, 'code'); } catch { return null; }
+  if (code !== 'purchase_wallet_blocked') return null;
+  try {
+    const details = ownData(error, 'details'), blockingPurchaseId = ownData(details, 'blockingPurchaseId'), stage = ownData(details, 'stage'), paying = ownData(details, 'paying');
+    if ((stage === 'anchor' || stage === 'payment') && typeof paying === 'boolean' && typeof blockingPurchaseId === 'string') {
+      const { ownTexts, formatBlocked } = await loadOwnTexts(), message = formatBlocked(blockingPurchaseId, stage, paying);
+      if (message) return toToolResult(name, { code, message, blockingPurchaseId }, { isError: true, ownTexts });
+    }
+  } catch { /* fall back below */ }
+  return toToolError(name, { code });
 }
 
-/** Registers a tool under its literal name and checks its input. An ordinary handler keeps its own results and refusals. */
-function register(name, server, schema, handler, options) {
-  const run = noModeHandlers.has(handler) ? async () => response(await handler(), true) : handler;
-  server.registerTool(name, { ...options, inputSchema: checkedInput(schema) }, run);
+/** The handler `name` of the buyer's purchase tools. They load with the first call, so a start without a wallet mode never loads them. */
+const purchaseTool = (buyer, name) => async args => (await Promise.all([import('./buyer-adapter.mjs'), loadOwnTexts()]))[0].createPurchaseTools(buyer)[name](args);
+
+// The two purchase handlers of a server without a wallet mode. Only their sentinel return gives the fixed refusal.
+const noModeHandlers = new WeakSet();
+function noModeHandler() { const handler = async () => NO_MODE_REFUSAL; noModeHandlers.add(handler); return handler; }
+
+/** Registers a tool under its literal name, checks its input, and projects every outward result or error once. */
+function register(name, server, schema, handler, options = {}) {
+  const { describeRefusal, ...meta } = options, isNoMode = noModeHandlers.has(handler), isPurchase = PURCHASE_TOOLS.has(name);
+  const run = async args => {
+    if (args instanceof InvalidInput) return toToolError(name, args);
+    let value;
+    try { value = await handler(args); } catch (error) {
+      if (name === 'dacs_search' && typeof describeRefusal === 'function') {
+        let tuple;
+        try { tuple = describeRefusal(error); } catch { tuple = undefined; }
+        if (validDirectoryDiagnostic(tuple)) return toToolResult('dacs_search', tuple, { isError: true });
+      }
+      return (await blockedCatchResult(name, error)) ?? toToolError(name, error);
+    }
+    if (isNoMode && value === NO_MODE_REFUSAL) return noModeResult();
+    if (isPurchase) return isPurchaseEnvelope(value) ? toToolResult(name, value.result, { isError: value.isError, ownTexts: (await loadOwnTexts()).ownTexts }) : toToolError(name, null);
+    return toToolResult(name, value);
+  };
+  server.registerTool(name, { ...meta, inputSchema: checkedInput(schema) }, run);
 }
 
 function createServer({ directoryClient, getListing, projectListing }, buy, status) {
