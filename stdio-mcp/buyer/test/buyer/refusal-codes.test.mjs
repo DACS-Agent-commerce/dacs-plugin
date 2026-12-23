@@ -311,13 +311,12 @@ test('every refusal code the engine can return is shown to the buyer or hidden o
   assert.throws(() => checkInventory({ buyerSources: withoutGuardPayee, sdkSources, serverSources, fixture, outward: OUTWARD_REFUSALS }), /approval-guard\.mjs/);
 
   // Each code of the page and the wallet is listed: without its entry the scan names it.
+  const without = code => Object.fromEntries(Object.entries(OUTWARD_REFUSALS).filter(([each]) => each !== code));
   for (const code of ['approval_not_given', 'purchase_limit_missing', 'purchase_limit_damaged', 'purchase_budget_cap_exceeded', 'purchase_budget_reconciliation_required', 'purchase_budget_clock_behind_retry_later',
     'purchase_reservation_invalid', 'purchase_store_unavailable', 'purchase_ledger_outdated']) {
-    const { [code]: _, ...rest } = OUTWARD_REFUSALS;
-    assert.throws(() => checkInventory({ buyerSources, sdkSources, serverSources, fixture: { ...fixture, mapped: fixture.mapped.filter(entry => entry.code !== code) }, outward: rest }), new RegExp(`unclassified literals .*\\b${code}\\b`));
+    assert.throws(() => checkInventory({ buyerSources, sdkSources, serverSources, fixture: { ...fixture, mapped: fixture.mapped.filter(entry => entry.code !== code) }, outward: without(code) }), new RegExp(`unclassified literals .*\\b${code}\\b`));
   }
-  const { purchase_held_unmatched: _, ...withoutHeld } = OUTWARD_REFUSALS;
-  assert.throws(() => checkInventory({ buyerSources, sdkSources, serverSources, fixture, outward: withoutHeld }), /purchase_held_unmatched/);
+  assert.throws(() => checkInventory({ buyerSources, sdkSources, serverSources, fixture, outward: without('purchase_held_unmatched') }), /purchase_held_unmatched/);
   // A mapped code whose choice is gone fails.
   const withoutChoice = buyerSources.map(([rel, text]) => rel === 'buyer/src/outcomes.mjs' ? [rel, text.replace("? 'purchase_ledger_outdated'", '? code')] : [rel, text]);
   assert.throws(() => checkInventory({ buyerSources: withoutChoice, sdkSources, serverSources, fixture, outward: OUTWARD_REFUSALS }), /stale mapped entry purchase_ledger_outdated/);

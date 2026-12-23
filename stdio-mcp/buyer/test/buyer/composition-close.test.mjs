@@ -244,7 +244,7 @@ test('a part or a step that does not finish closing is reported after its limit,
     'only a close with something still stuck ends the program, never unwind, and never with code 0');
 
   // An existing non-zero exitCode is kept when the closer ends the program.
-  // The text '0', which Node takes for a clean end, is no such code.
+  // Node also takes the text '0', which is no such code.
   const prior = process.exitCode;
   try {
     for (const [set, ended] of [[2, 2], ['0', 1]]) {

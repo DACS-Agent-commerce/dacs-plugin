@@ -213,6 +213,14 @@ test('the registered buy names the purchase that blocks the wallet', async t => 
   assert.deepEqual([own.answer.purchaseId, own.answer.isError, own.touched, effects], [id, false, { byKey: 1 }, 0]);
 });
 
+test('a refusal right before the first page keeps its details: the purchase that blocks the wallet, and that a code came from a seller', async t => {
+  const details = { blockingPurchaseId: 'pur_' + 'b'.repeat(16), stage: 'payment', paying: false }, rest = { cards: 0, effects: 0 };
+  const [blocked, answered] = await runRole(t, 'noPayee', { failures: [['purchase_wallet_blocked', details], ['approval_expired', { status: 409 }]] });
+  assert.deepEqual(blocked, { answer: refusal('purchase_wallet_blocked', { message: walletBlockedText(details.blockingPurchaseId, 'payment', false), blockingPurchaseId: details.blockingPurchaseId }),
+    log: ['dacs-buyer dacs_buy: purchase_wallet_blocked at call\n'], ...rest });
+  assert.deepEqual([answered.answer.code, answered.log, answered.cards, answered.effects], ['approval_expired', ['dacs-buyer dacs_buy: unrecognized at call\n'], 0, 0]);
+});
+
 test('only an approval goes on: a declined, an expired and an unshown first page each end the registered buy without a wallet call', async t => {
   const rows = await runRole(t, 'unanswered'), dead = { effects: 0 }, no = (code, status) => ({ code, status, isError: false, ...dead });
   const seen = Object.fromEntries(Object.entries(rows).map(([name, { answer: { code, outcome, isError }, status, effects }]) => [name, { code: code ?? outcome.code, status, isError, effects }]));

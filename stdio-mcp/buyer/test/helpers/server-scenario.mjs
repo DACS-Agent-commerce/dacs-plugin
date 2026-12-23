@@ -44,6 +44,13 @@ async function ended(world, s, more = NEW) {
   return { answer, status: newest(world).status, events: s.b.events, links: await Promise.all(s.b.links.map(statusOf)), effects: s.b.effects() };
 }
 
+/** One new purchase, with what the call wrote to stderr. */
+async function buyLogged(s) {
+  const { write } = process.stderr, log = [];
+  process.stderr.write = text => log.push(text) > 0;
+  try { return { ...await s.buy(NEW), log }; } finally { process.stderr.write = write; }
+}
+
 const roles = {
   /** One purchase and two readbacks. `flag` is the last field of the request, `reader` what the Listing reader says, or 'broken' when it fails with `text`, and `change` an edit of the checked Listing.
    * `order` holds the reads and checks of the Listing. The client makes the second check inside its own prepare, and only there. */
@@ -179,12 +186,21 @@ const roles = {
     const need = 2_500_000_000n + 2n * BigInt(PAID_WRITE_FEE_CEILING_OS), rows = {};
     for (const [name, limitOs, change] of [['missing', DEM, file => rmSync(file)], ['damaged', DEM, file => writeFileSync(file, '{"version":1')], ['spent', need - 1n], ['enough', need],
       ['record', need, (_, { totalsFile }) => { mkdirSync(dirname(totalsFile), { recursive: true }); writeFileSync(totalsFile, '{"version":1'); }]]) {
-      const s = await openServer(world, { limitOs }), { write } = process.stderr, log = [];
+      const s = await openServer(world, { limitOs });
       change?.(s.b.limitFile, s.b);
-      process.stderr.write = text => log.push(text) > 0;
-      const { answer, touched } = await s.buy(NEW).finally(() => { process.stderr.write = write; });
+      const { answer, touched, log } = await buyLogged(s);
       rows[name] = { answer, cards: touched.cards ?? 0, terminals: touched.terminals ?? 0, effects: s.b.effects(), log };
       for (const file of [s.b.limitFile, s.b.totalsFile]) rmSync(file, { force: true });
+    }
+    return rows;
+  },
+
+  /** The check of the payee, right before the first page, refuses once with each code and details of `failures`. */
+  async noPayee(world) {
+    const rows = [];
+    for (const [code, details] of world.job.failures) {
+      const s = await openServer(world, { ports: { assertPayeeAllowed() { throw new OperationError(code, 'private words', details); } } }), { answer, log } = await buyLogged(s);
+      rows.push({ answer, log, cards: s.b.cards.length, effects: s.b.effects() });
     }
     return rows;
   },
