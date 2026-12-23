@@ -12,11 +12,16 @@ This guide is for the person who runs the purchase server with a keystore. Funde
 
 ## Locks
 
-Locks are taken in this order: the wallet lock `<keystore>.purchase-lock`, the ledger lock `<keystore>.purchase-budget/spend-ledger.json.lock`, then the lock in the purchase client's own journal. No lock is removed because of its age. While the wallet lock exists, the other server does not sign with this keystore.
+Locks are taken in this order: the wallet lock `<keystore>.purchase-lock`, the ledger lock `<keystore>.purchase-budget/spend-ledger.json.lock`, then the lock in the purchase client's own journal. No lock is removed because of its age. Both servers take the wallet lock before they use the key. While it exists, nobody else signs with this keystore.
+
+- The other server holds it from before a signature until the result of the send is known. That can take about a minute, and the purchase server cannot start in that time.
+- The purchase server holds it while it starts and during each change of its records.
+- Nobody waits for the lock. A server that finds it taken refuses, names the file and says what to do. An approval that was refused for this reason still works until it expires.
+- A server gives back only the lock it made. If that fails, the answer says so in `lock_warning`, beside the result of the payment.
 
 If a server stopped and left a lock behind:
 
-1. Stop both servers. Confirm that the old process is gone; the wallet lock holds its `pid`.
+1. Stop both servers. Confirm that the old process is gone; the wallet lock holds its `pid`. Check on the chain whether the last payment went out.
 2. Look at every record and keep it: `<keystore>.purchases.json`, `<keystore>.purchase-initialized`, `<keystore>.purchase-budget`, the state directory and the client's journal. Never delete one to regain room.
 3. Release a lock in the client's journal with that journal's `releaseAbandonedLock`.
 4. Remove only the lock files you confirmed as abandoned, then start the purchase server again.

@@ -201,5 +201,6 @@ async function main() {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  main().catch(() => { console.error('Buyer startup refused'); process.exitCode = 1; });
+  // A taken wallet lock is the one refusal a person has to act on, and its text holds no secret.
+  main().catch(error => { console.error('Buyer startup refused' + (error?.code === 'journal_locked' ? ': ' + error.message : '')); process.exitCode = 1; });
 }

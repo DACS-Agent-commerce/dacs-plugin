@@ -27,6 +27,8 @@ const SESSION_BEGIN_PREFIX = 'dacs-session-begin:v1:';
 const BUYER_CLAIM = /^did:demos:agent:[0-9a-f]{64}$/;
 /** What both approvals and every message of one purchase must agree on. */
 const SCOPE = ['buyer', 'seller', 'listingPin', 'jobId'];
+/** How far the two clocks may move apart during one step, in milliseconds. */
+const MAX_CLOCK_GAP_MS = 5_000;
 
 function refuse(code, cause) {
   throw Object.assign(new Error(code, {cause}), {code});
@@ -130,6 +132,8 @@ const CHECKS = {
  *   tries it once, after the permit and right before the wallet request. Nothing undoes it, and later the write is only read back.
  * - finalCheck({phase}) returns only for the paid write this step claimed, while nothing was saved since. It throws otherwise.
  * - requireOpenApproval({purchaseId, approval}) and reapproval(purchaseId) read under the last owner given to the guard.
+ *   requireOpenApproval({purchaseId, approval}, owner) reads under exactly that live owner, also before a step, and compares the approval
+ *   with the saved purchase too.
  * - retained({purchaseId, approval, kind}) resolves the stored request, also after a restart. It never signs. For a paid write it is
  *   {operationId, content, originalRequest, writeState}.
  * - closeBinding(owner, {purchaseId, approval}) resolves the revision of the first close, also while stopped or closed and after the
@@ -137,8 +141,8 @@ const CHECKS = {
  * - resumeFull(owner, {purchaseId}) is the step for a purchase that purchase_history_full stopped. It moves finished approvals if room is
  *   missing and resolves {moved, room, payment, message, write}: `payment` is 'sent', 'not sent' or 'unknown', `message` is null while there
  *   is room, and `write` is the stored payment or null. It never signs or sends, and works while stopped.
- * A new text over its limit refuses approval_text_too_long before its signature. A first approval, and the claim of a payment, refuse
- * purchase_history_full without room for the rest of the purchase.
+ * A new text over its limit refuses approval_text_too_long before its signature. Approvals 1 and 2, when first saved, and the claim of a
+ * payment refuse purchase_history_full without room for the rest of the purchase.
  * - lastRefusal(purchaseId) returns {code, at} or null. close() refuses every later use with wallet_closed.
  */
 export function createApprovalGuard(ports) {
@@ -185,10 +189,18 @@ export function createApprovalGuard(ports) {
   }
 
   // The calendar clock can be set back, and the counter can stand still while the computer sleeps. The first to run out ends the step.
+  // checkClocks compares the two.
   function timeLeft({deadlineAt, endsAt}) {
     const left = Math.min(endsAt - monotonic(), deadlineAt - clock.now());
     demand(left > 0, 'unavailable');
     return left;
+  }
+  // The clocks started together. If they moved apart, one of them stood still or was set, and the time of the step is not known.
+  // The step remembers that, so it stays refused when the clocks come together again.
+  function checkClocks(step) {
+    const {deadlineAt, endsAt} = step, gap = (endsAt - monotonic()) - (deadlineAt - clock.now());
+    if (!(Math.abs(gap) <= MAX_CLOCK_GAP_MS)) step.clocksParted = true;
+    demand(!step.clocksParted, 'unavailable');
   }
   function checkStep(step) {
     checkOpen();
@@ -220,6 +232,7 @@ export function createApprovalGuard(ports) {
       step.stillCovers('payment');
       try { checkCovered(step, ['payment']); } catch (error) { if (error.code !== 'purchase_reservation_unbound') throw error; }
     }
+    checkClocks(step);
     return open;
   }
 
@@ -250,8 +263,8 @@ export function createApprovalGuard(ports) {
   }
 
   /** Run one approval change and require it to read back at its own revision. */
-  async function commit(owner, transition, purchaseId, isNew = false) {
-    const result = await journal.updateApprovals(owner, transition, isNew ? purchaseId : undefined, purchaseId);
+  async function commit(owner, transition, purchaseId, needsRoom = false) {
+    const result = await journal.updateApprovals(owner, transition, needsRoom ? purchaseId : undefined, purchaseId);
     demand(journal.liveView().revision === result.revision, CONFLICT);
     return result;
   }
@@ -300,10 +313,11 @@ export function createApprovalGuard(ports) {
     // An approval saved before these limits may be longer, and a repeat of it changes nothing.
     if (!record) requireTextSizes(approval, {binding: canonicalize(approved)});
     // The save that starts a purchase also requires room for the largest whole one, so nothing is signed for one that cannot finish.
+    // The first save of Approval 2 requires room for the rest, before the proof and the payment's slot are used up.
     const {revision} = await commit(owner, section => {
       if (approval === 2) demand(section.approvals[purchaseId]?.[1]?.closed === false, 'approval_binding_closed');
       return addBinding(section, {purchaseId, approval, binding: approved});
-    }, purchaseId, isNew);
+    }, purchaseId, isNew || (approval === 2 && !record));
     checkOpen();
     demand(same(openApproval(owner, {purchaseId, approval}).approved, approved), CONFLICT);
     return {revision};
@@ -424,8 +438,15 @@ export function createApprovalGuard(ports) {
     // A renewal opens one message and no transaction. Without a registered stage it may only read.
     if (current.approval === 'R') checkCovered(current, STAGES);
     paid.checkClaimed(current, open);
+    checkClocks(current);
   }
-  const requireOpenApproval = scope => { checkOpen(); openApproval(lastOwner, scope); };
+  const requireOpenApproval = (scope, ...given) => {
+    checkOpen();
+    if (given.length === 0) { openApproval(lastOwner, scope); return; }
+    const [owner] = given, {purchaseId} = scope, {approved} = openApproval(owner, scope);
+    demand(!current || !journal.isLive(current.owner) || current.purchaseId === purchaseId, 'approval_step_active');
+    matching(() => approvedOperation(purchaseId, approved));
+  };
   function reapproval(purchaseId) {
     const {record} = stored(lastOwner, purchaseId, 'R');
     if (!record) return null;

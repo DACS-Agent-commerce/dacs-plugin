@@ -3,7 +3,8 @@
  * options onto these variables). Defaults are the safe ones: testnet, writes
  * off, a small daily cap.
  */
-import { lstatSync, realpathSync } from 'node:fs';
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { lstatSync, readFileSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { demToOs } from './amount.js';
@@ -208,7 +209,7 @@ export function loadConfig(e: NodeJS.ProcessEnv = process.env): Config {
 }
 
 /**
- * A `.purchase-only` marker beside the keystore fences it, and so does a purchase server's
+ * A `.purchase-only` marker beside the keystore fences it, and so does another call's or server's
  * `.purchase-lock`: beside the configured path and, when that path is a symlink, beside its target too.
  */
 function purchaseOnlyMarkerPaths(keystorePath: string, suffix: '.purchase-only' | '.purchase-lock'): string[] {
@@ -234,6 +235,28 @@ export function markerPresent(p: string): boolean {
   }
 }
 
+/** The lock file the current call made with `withKeystoreLock`, and what it wrote there. No other call sees it. */
+export const ownKeystoreLock = new AsyncLocalStorage<{ path: string; content: string }>();
+
+/** What both servers say when the wallet lock is taken. A server at work and one that stopped leave the same file, so it covers both. */
+export const walletInUse = (lock: string): string =>
+  `this wallet is in use, or a server stopped while using it (${lock}). Try again when that server has finished. ` +
+  'If the file stays, stop both servers, check on the chain whether the last payment went out, then remove it.';
+
+/** The lock file that stops this call: any but its own, and its own one too once that was removed or replaced. */
+function blockingLock(paths: string[]): string | undefined {
+  const own = ownKeystoreLock.getStore();
+  // Compared by content: a linked folder gives one file two names.
+  const isOwn = (p: string): boolean => {
+    try {
+      return own !== undefined && readFileSync(p, 'utf8') === own.content;
+    } catch {
+      return false;
+    }
+  };
+  return paths.find((p) => markerPresent(p) && !isOwn(p)) ?? (own && !isOwn(own.path) ? own.path : undefined);
+}
+
 /**
  * Why writes may NOT run with this config, or null if they may.
  * Writes need: the explicit enable flag, a key source, and either a known
@@ -250,8 +273,8 @@ export function writeBlocker(c: Config): string | null {
         'no purchase wallet was ever opened with this keystore: a failed start left the marker, or you made it yourself. ' +
         'Only the owner of the keystore may remove it, with both servers stopped.';
     }
-    const lock = purchaseOnlyMarkerPaths(c.keystorePath, '.purchase-lock').find(markerPresent);
-    if (lock) return `purchase-only wallet: a purchase server is starting or stopped while it held ${lock}; legacy signing is disabled`;
+    const lock = blockingLock(purchaseOnlyMarkerPaths(c.keystorePath, '.purchase-lock'));
+    if (lock) return walletInUse(lock);
     // A start that saved its marker and then dropped its lock between these two looks shows only now. Start over for the marker's text.
     if (purchaseOnlyMarkerPaths(c.keystorePath, '.purchase-only').some(markerPresent)) return writeBlocker(c);
   }
