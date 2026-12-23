@@ -14,13 +14,16 @@ const UNKNOWN = /the network did not state its amount unit; nothing was signed o
 const PAY = { to: ADDR_B, amount_dem: '1' };
 const unit = (activated: unknown) => ({ forks: { osDenomination: { activated } } });
 
-/** The server on the real chain class and the SDK's own reads. Only the node's answers and the wallet's key are replaced. */
+/**
+ * The server on the real chain class and the SDK's own reads, with replaced answers of the node. The server's own wallet is
+ * a double that always opens, so that only the fee quote can stop a prepared amount. `openWallet` is the real one.
+ */
 async function setup(t: TestContext) {
-  const node = { info: (): unknown => unit(true), asked: 0 };
+  const node = { info: (): unknown => unit(true), account: { balance: '5000000000', nonce: 3 } as unknown, asked: 0 };
   const reads: Record<string, () => unknown> = {
     getLastBlockNumber: () => 1000,
     getNetworkParameters: () => ({ networkFee: 1, rpcFee: 1, additionalFee: 0 }),
-    getAddressInfo: () => ({ balance: '5000000000', nonce: 3 }),
+    getAddressInfo: () => node.account,
     getNetworkInfo: () => (node.asked++, node.info()),
   };
   t.mock.method(console, 'warn', () => {});
@@ -32,7 +35,7 @@ async function setup(t: TestContext) {
   });
   t.mock.method(Demos.prototype, 'getAddress', () => '0x' + '11'.repeat(32));
   const chain = new DemosChain('http://127.0.0.1:1', new SecretGuard());
-  const h = await harness({}, { openWallet: () => chain.openWallet(MNEMONIC) });
+  const h = await harness();
   t.after(() => rmSync(h.config.stateDir, { recursive: true, force: true }));
   h.chain.networkInfo = () => chain.networkInfo();
   h.chain.addressInfo = (address) => chain.addressInfo(address);
@@ -71,6 +74,8 @@ test('an answer without the amount unit shows no balance and prepares and signs 
     h.node.info = info;
     await assertRefused(h, what);
   }
+  h.node.account = null;
+  assert.match((await h.call('demos_balance', { address: ADDR_B })).text, UNKNOWN, 'an address without an account');
 });
 
 test('an amount unit that is not a boolean counts as not stated', async (t) => {
@@ -94,6 +99,7 @@ test('a failed answer is not kept: the next call asks the node again, and a stat
     assert.equal((await h.call('demos_network_info')).json.os_denomination_active, true);
     h.node.info = () => null;
     assert.equal((await h.call('demos_balance', { address: ADDR_B })).json?.balance_dem, '5');
+    assert.equal((await h.openWallet()).address, '0x' + '11'.repeat(32));
     assert.equal(h.node.asked, 2, 'a stated unit is kept');
   }
 });
