@@ -15,13 +15,14 @@ push to `main` or `phase0-completion`, that changes `http-mcp/**`, the workflow 
 root `package.json` and `package-lock.json` (the shared validation tool and its
 inputs). It runs on the
 `ubuntu-24.04` host, with tests inside the digest-pinned Playwright 1.56.1 Noble
-container declared in the workflow, Node `22.23.3` and npm `10.9.9`. It fetches
-the full pinned `dacs-sdk` commit into the runner's temporary directory, installs
-its dependencies with `--ignore-scripts` and umask `022`, and packs the root,
-client and node packages with umask `077`. The job downloads the published Demos SDK archive for the
-wallet root's candidate check. `sdk-input --prepare http-mcp --candidate-dir`
-checks all four archives against the frozen lockfile before the three source
-archives enter a fresh npm cache. The install then runs
+container declared in the workflow, Node `22.23.3` and npm `10.9.9`. Before that,
+on Node `22.22.2`, it runs `scripts/ci/sdk-archives.mjs`, the one recipe that every
+workflow uses. The script fetches the pinned `dacs-sdk` commit, installs and builds
+it in the runner's temporary directory, packs the core, client and node packages,
+and adds the published Demos SDK archive.
+`sdk-input --prepare http-mcp --candidate-dir`
+checks all four archives against the frozen lockfiles before
+`scripts/ci/seed-sdk-cache.mjs` puts them in a fresh npm cache. The install then runs
 `npm ci --ignore-scripts --omit=optional --no-audit --no-fund --prefer-offline`
 with that cache in `http-mcp/` (the
 optional cross-chain bridge packages of the Demos SDK are not installed), and in
@@ -65,26 +66,31 @@ runs them on Node 24 instead and warns. Moving to the next majors waits for a
 change whose new SHAs can be checked against the actions' repositories.
 
 The lockfile's SHA-512 pins cover the complete archive bytes, including file
-modes and other tar metadata. Reproduce them with the workflow's pinned SDK
-commit and Node/npm versions, the `022` checkout/install umask, and the `077`
-pack subshell in root, client, node order. The source install disables dependency
-install scripts; the pack commands still run the SDK's `prepack` builds. Generated
-file permissions can affect the resulting archive bytes. A digest mismatch is a
+modes and other tar metadata. Reproduce them with `scripts/ci/sdk-archives.mjs`:
+its `PIN` holds the SDK commit, the Node and npm versions, the `022` umask and the
+build and pack steps. The source install and the packs run no package scripts; the
+script runs the three SDK builds itself. A digest mismatch is a
 reason to inspect the build recipe and candidate archive, keeping the existing
 lock integrity values as the comparison target.
 
-The SDK source commit is pinned twice: as the top-level `dacsSdkSourceCommit`
-string in `http-mcp/package-lock.json` and in the workflow's SDK fetch. The
-source commit names the pack input; the SHA-512 values name the bytes. The
-workflow fetches full history (no `--depth`), checks the checkout's `HEAD`
-against its own commit and then against the lockfile's `dacsSdkSourceCommit`,
-and requires `git merge-base --is-ancestor e8be7beeebb2796c31b0314c83cbc4b26550a78b HEAD`
-(the held transport facade's relay authorization option), all before the source
-install. npm may drop the custom key when it rewrites the lockfile; restore it,
+The SDK source commit is typed once, in that `PIN`. The top-level
+`dacsSdkSourceCommit` string in `http-mcp/package-lock.json` must name the same
+commit. The source commit names the pack input; the SHA-512 values name the bytes.
+The script fetches full history (no `--depth`) and checks the checkout's `HEAD`
+against the pin. It then refuses unless the lockfile's `dacsSdkSourceCommit` is the
+pin and every commit in `scripts/ci/sdk-required-commits.json` is in its history,
+all before the source install. Each row of that list says in plain words what the
+commit brings. This job restores no archive cache, so it always makes these checks.
+npm may drop the custom key when it rewrites the lockfile; restore it,
 or the comparison refuses before the install. A local candidate directory's
 `MANIFEST.json` names the same commit as `sourceCommit`.
 
-The three source archives seed a dedicated temporary cache. `--prefer-offline`
+A change of the pin moves the script, all three plugin locks and the typed digests
+in the tests together. It also adds the three records that leave the locks to the
+list of earlier archives in `test/ci/sdk-pin-digests.test.mjs`, so one version
+number never names two archives.
+
+The four archives seed a dedicated temporary cache under the names the lockfiles give. `--prefer-offline`
 can still request missing data from the registry; it does not disable networking
 or relax integrity checks. Published dependencies still use the registry.
 

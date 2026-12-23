@@ -227,7 +227,8 @@ function requestFor(buyer, alternate) {
 // A node double signs the wallet's planned transaction with the four SDK edits.
 // The two fees are safe whole-DEM integers. Their OS values are 25
 // digits, their sum uses 26, gas and three storage chunks each use 10, and additional fee uses 1.
-export function signingNode(buyer, nonce, referenceBlock = max, orderContent = value => value) {
+// `feeOs` replaces both fees in the signed content.
+export function signingNode(buyer, nonce, referenceBlock = max, orderContent = value => value, feeOs = os(max)) {
   return class {
     connectWallet() {}
     getAddress() { return buyer.address; }
@@ -244,7 +245,7 @@ export function signingNode(buyer, nonce, referenceBlock = max, orderContent = v
       const c = tx.content, variables = c.data[1], sender = c.from;
       const edit = (type, operation, amount) => ({ type, operation, amount, account: sender, isRollback: false, txhash: '' });
       c.reference_block = referenceBlock; c.from_ed25519_address = sender; c.amount = '0';
-      c.transaction_fee = { network_fee: os(max), rpc_fee: os(max), additional_fee: '0', rpc_address: null };
+      c.transaction_fee = { network_fee: feeOs, rpc_fee: feeOs, additional_fee: '0', rpc_address: null };
       c.gcr_edits = [edit('balance', 'remove', os(3)), { type: 'storageProgram', target: c.to, isRollback: false, txhash: '',
         context: { operation: variables.operation, sender, data: { variables, metadata: variables.metadata } } },
       edit('balance', 'remove', os(1)), edit('nonce', 'add', 1)];
@@ -256,10 +257,10 @@ export function signingNode(buyer, nonce, referenceBlock = max, orderContent = v
   };
 }
 
-/** Signs a claimed CREATE request as the buyer's wallet does, and returns the first journal record the browser stores for it. */
-export async function signedCreateRecord(buyer, request) {
+/** Signs a claimed CREATE request as the buyer's wallet does, with `feeOs` for each fee, and returns the first journal record the browser stores for it. */
+export async function signedCreateRecord(buyer, request, feeOs) {
   const { network, transaction } = request, { nonce } = transaction.content;
-  const node = new (signingNode(buyer, nonce, 7))(), signed = await node.sign(structuredClone(transaction));
+  const node = new (signingNode(buyer, nonce, 7, undefined, feeOs))(), signed = await node.sign(structuredClone(transaction));
   // The projected journal stores canonical JSON, so the wallet signs that exact key order.
   signed.content = JSON.parse(canonicalize(signed.content));
   signed.hash = sha256Hex(JSON.stringify(signed.content));
@@ -268,20 +269,25 @@ export async function signedCreateRecord(buyer, request) {
   return { lane, stage: 'broadcast-started', hash: signed.hash, nonce, signedTransaction: signed, approved: { ...request, nonce } };
 }
 
-/** Sends a signed CREATE through the held transport with the wallet's own calls, so the transport retains its issued record itself. */
+/** The buyer's signed headers for one request to the held transport at the time `at`. The transport takes each set once. */
+export function rpcHeaders(buyer, at) {
+  const identity = 'ed25519:' + buyer.address, timestamp = String(at);
+  return { identity, timestamp, signature: '0x' + buyer.signBytes(sha256Hex(identity + ':' + timestamp)).toString('hex') };
+}
+
+/** Sends a signed transaction through the held transport with the wallet's own calls, so the transport retains its issued record itself. Releases its lease at the end, also after a refusal, as the wallet does. */
 export async function issueCreate(transport, buyer, signed, clock) {
-  const { address } = buyer, identity = 'ed25519:' + address;
+  const { address } = buyer;
   let at = clock.now();
-  const headers = () => {
-    const timestamp = String(at++);
-    return { identity, timestamp, signature: '0x' + buyer.signBytes(sha256Hex(identity + ':' + timestamp)).toString('hex') };
-  };
+  const headers = () => rpcHeaders(buyer, at++);
   const execute = (extra, data) => transport.rpc({ method: 'execute', params: [{ extra, data }] }, headers());
   const { binding } = await transport.walletBinding({ phase: 'bind', address }, headers());
   const { leaseId } = await transport.walletBinding({ phase: 'signature', address, binding }, headers());
-  const confirmation = await execute('confirmTx', signed);
-  await transport.walletBinding({ phase: 'broadcast', address, leaseId, hash: signed.hash });
-  return execute('broadcastTx', confirmation);
+  try {
+    const confirmation = await execute('confirmTx', signed);
+    await transport.walletBinding({ phase: 'broadcast', address, leaseId, hash: signed.hash });
+    return await execute('broadcastTx', confirmation);
+  } finally { await transport.walletBinding({ phase: 'release', address, leaseId }); }
 }
 
 /** Captures a real wallet plan before egress, including the six approval amounts. */

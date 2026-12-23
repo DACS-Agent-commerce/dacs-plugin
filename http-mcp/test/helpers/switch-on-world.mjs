@@ -10,6 +10,7 @@ import { sha256Hex } from '../../src/util/ids.mjs';
 import * as evidenceRecorder from '@kynesyslabs/dacs-client/purchase/evidence-recorder';
 import { loadConfig } from '../../src/config.mjs';
 import { startHarness } from './harness.mjs';
+import { fixtureLocator, summaryFor } from '../fixtures/listings.mjs';
 
 export const NODE_ORIGIN = 'https://node.chain.invalid';
 /** The fixture node's fees in DEM before gas. */
@@ -142,6 +143,15 @@ export async function clientRefusal(work) {
   throw new Error('the call was not refused');
 }
 
+/** Puts `listing` of `seller` on the chain fixture and the node, and in the directory, as published. Returns its locator. */
+export function publishListing(h, node, seller, listing) {
+  const locator = fixtureLocator(`${seller.address}:${listing.listingId}:${listing.listingVersion}`);
+  h.chain.seedStorage(locator, { data: listing, owner: seller.address });
+  node.programs.set(locator, { data: listing, owner: seller.address });
+  h.directory.add(summaryFor(listing, locator), listing);
+  return locator;
+}
+
 /** The account id of a linked test user. */
 export const accountOf = (h, user) => h.app.services.accounts.walletOwner(user.wallet.address);
 
@@ -151,12 +161,12 @@ export const AGREEMENT_PROFILE = 'dacs-chatgpt-plugin/sr2-wallet-agreement/v1';
 /**
  * Saves a purchase of `wallet` for `accountId` through the operation store, as the client would have, in `status` and
  * with its handoff open until `handoffExpiresAt` (stored as given). `protocol` is its terms' protocol: an Agreement
- * purchase by default, null for none. Returns its `{ id, token }`, the token being its real handoff token.
+ * purchase by default, null for none, and `terms` holds further terms. Returns its `{ id, token }`, the token being its real handoff token.
  */
 export function seedHandoffPurchase(h, { accountId, wallet, key = 'seeded', handoffExpiresAt = new Date(Date.now() + 3_600_000).toISOString(), jobId = null,
-  status = 'awaiting_approval', protocol = { profile: AGREEMENT_PROFILE, jobId }, state }) {
+  status = 'awaiting_approval', protocol = { profile: AGREEMENT_PROFILE, jobId }, terms = {}, state }) {
   const { operation, handoffToken } = h.app.services.ops.createIdempotent({ accountId, kind: 'purchase', idempotencyKey: key, request: { key },
-    status, terms: { buyer: { accountId, wallet }, ...(protocol ? { protocol } : {}) }, termsHash: 'terms', ...(state ? { state } : {}), expiresAt: new Date(Date.now() + 3_600_000).toISOString() });
+    status, terms: { ...terms, buyer: { accountId, wallet }, ...(protocol ? { protocol } : {}) }, termsHash: 'terms', ...(state ? { state } : {}), expiresAt: new Date(Date.now() + 3_600_000).toISOString() });
   h.app.db.prepare('UPDATE operations SET handoff_expires_at = ?, job_id = ? WHERE id = ?').run(handoffExpiresAt, jobId, operation.id);
   return { id: operation.id, token: handoffToken };
 }
@@ -178,10 +188,11 @@ export function capturedClient() {
 /**
  * Opens `user`'s buyer session on `h`, whose client is a capturedClient() and whose purchase hold is lifted, and returns
  * the client service the session holds. A call on it passes none of the server's own checks, the Agreement mode included.
+ * `refused` tells whether an error is the client's refusal of the purchase that opens the session.
  */
-export async function openClientService(h, user, services) {
+export async function openClientService(h, user, services, refused = prepareRefused) {
   const count = services.length;
-  await assert.rejects(h.app.services.purchases.prepare(prepareArgs(h, user, 'open-session')), prepareRefused);
+  await assert.rejects(h.app.services.purchases.prepare(prepareArgs(h, user, 'open-session')), refused);
   assert.equal(services.length, count + 1, 'the session built one service');
   return services.at(-1);
 }

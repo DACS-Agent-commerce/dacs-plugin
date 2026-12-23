@@ -14,10 +14,12 @@ const { createAgreementCreateRouter } = await import('../src/portal/agreement-cr
 const { DEVNET_SOURCE, FIXTURE_PROFILE } = await import('../public/portal-intent/intent.mjs');
 const { PURCHASE_SERVICE_PASSIVE } = await import('../src/sdk/activation-seams.mjs');
 const { createEphemeralWallet } = await import('./fixtures/wallet.mjs');
-const { fixtureListing, fixtureLocator, summaryFor } = await import('./fixtures/listings.mjs');
+const { fixtureListing } = await import('./fixtures/listings.mjs');
 const { linkedUser, tool } = await import('./helpers/flows.mjs');
 const { databaseRows } = await import('./helpers/database-rows.mjs');
-const { NODE_ORIGIN, accountOf, capturedClient, clientAction, openClientService, outsideRecovery, postJson, purchaseArgs, switchOnHarness, tp1Node, verifiedListing } = await import('./helpers/switch-on-world.mjs');
+const { agreementModeServer } = await import('./helpers/installed-purchases.mjs');
+const { DEM_AND_UNKNOWN_RAIL } = await import('./helpers/purchase-hold-world.mjs');
+const { NODE_ORIGIN, accountOf, capturedClient, clientAction, openClientService, outsideRecovery, postJson, publishListing: publish, purchaseArgs, switchOnHarness, tp1Node, verifiedListing } = await import('./helpers/switch-on-world.mjs');
 const { admittedSessionWorld, sessionProtocolClient } = await import('./helpers/admitted-session.mjs');
 
 const BUYER_NONCE = 7;
@@ -44,15 +46,6 @@ function rethrowUnconfiguredPrepare(error) {
   throw error;
 }
 
-/** Puts `listing` on the chain fixture and the node under `seller` and in the directory, as published. */
-function publish(h, node, seller, listing) {
-  const locator = fixtureLocator(`${seller.address}:${listing.listingId}:${listing.listingVersion}`);
-  h.chain.seedStorage(locator, { data: listing, owner: seller.address });
-  node.programs.set(locator, { data: listing, owner: seller.address });
-  h.directory.add(summaryFor(listing, locator), listing);
-  return locator;
-}
-
 // The installed display verifier checks the signed bytes independently. Its
 // PA-1 display snapshot cannot authorize a purchase.
 function display(h, node, seller, listingId) {
@@ -75,16 +68,14 @@ const HOSTILE = {
     const listing = fixtureListing(seller, { listingId: 'price-raised' });
     return { ...listing, pricing: { kind: 'fixed', price: { amount: '250', currency: 'DEM' } } };
   },
+  'correctly signed, but also accepting an unknown rail': (seller) => fixtureListing(seller, { listingId: 'unknown-rail', acceptedRails: DEM_AND_UNKNOWN_RAIL }),
 };
 
 test('with the switch on, a purchase whose pinned Listing is unsigned, signed by another key, or changed after signing (price raised with the old signature kept) is refused by the server before any Start response or signed request', async (t) => {
   const origins = [];
-  const { services, purchaseClientNamespace } = capturedClient();
-  const { h, node } = await switchOnHarness(t, { node: readingNode(), origins, env: { DACS_INTENT_APPROVAL: 'on' }, appOptions: { purchaseClientNamespace } });
-  const user = await linkedUser(h);
-  // Without a protocol Listing verifier and service the server refuses an Agreement purchase before it reads the Listing, so the Listing check
-  // is asked of the client service the server composed.
-  const service = await openClientService(h, user, services);
+  // The server hands the client no protocol Listing verifier or service yet, and without them the client refuses an Agreement purchase
+  // before it reads the Listing. So this session's client gets those parts from the test.
+  const { h, node, user, service } = await agreementModeServer(t, { node: readingNode(), origins, env: { DACS_INTENT_APPROVAL: 'on' } });
   const seller = createEphemeralWallet();
   assert.equal(await h.app.services.chain.getAddressNonce(user.wallet.address), BUYER_NONCE);
   for (const [label, build] of Object.entries(HOSTILE)) {
@@ -92,7 +83,7 @@ test('with the switch on, a purchase whose pinned Listing is unsigned, signed by
     const locator = publish(h, node, seller, listing);
     const rows = databaseRows(h.app.db);
     await assert.rejects(display(h, node, seller, listing.listingId), { code: 'listing_read_unavailable', reason: 'listing_standard_invalid' }, label);
-    const refused = await service.prepare({ accountId: accountOf(h, user), listingId: listing.listingId, version: 1, seller: seller.claim, idempotencyKey: `hostile-${listing.listingId}` })
+    const refused = await service.prepare({ accountId: accountOf(h, user), listingId: listing.listingId, version: 1, seller: seller.claim, idempotencyKey: `hostile-${listing.listingId}`, protocol: AGREEMENT_MODE })
       .then(() => assert.fail(`${label}: prepared`), (error) => error);
     assert.equal(refused.code, 'listing_not_transactable', label);
     assert.ok(node.reads.includes(`storage-program ${locator}`), label);
@@ -132,10 +123,7 @@ test('the real service refuses an indeterminate DEM rail, and the Start route re
       portalEvidence: () => ({}),
     },
   }) };
-  const { services, purchaseClientNamespace } = capturedClient();
-  const { h, node } = await switchOnHarness(t, { node: readingNode(), env: { DACS_INTENT_APPROVAL: 'on' }, appOptions: { routerFactories, purchaseClientNamespace } });
-  const user = await linkedUser(h);
-  const service = await openClientService(h, user, services);
+  const { h, node, user, service } = await agreementModeServer(t, { node: readingNode(), env: { DACS_INTENT_APPROVAL: 'on' }, appOptions: { routerFactories } });
   const seller = createEphemeralWallet();
   const listing = fixtureListing(seller, { listingId: 'verified' });
   publish(h, node, seller, listing);
@@ -144,7 +132,7 @@ test('the real service refuses an indeterminate DEM rail, and the Start route re
   const accountId = accountOf(h, user);
   const rows = databaseRows(h.app.db);
   await assert.rejects(service.prepare({ accountId, listingId: 'verified', version: 1,
-    seller: seller.claim, idempotencyKey: 'verified-start' }), error => {
+    seller: seller.claim, idempotencyKey: 'verified-start', protocol: AGREEMENT_MODE }), error => {
     assert.equal(error.code, 'listing_not_transactable');
     assert.equal(error.details.disposition, 'indeterminate');
     const check = name => error.details.checks.find(c => c.name === name);
@@ -182,21 +170,21 @@ const READER_MISSING = {
 for (const [label, reader] of Object.entries(READER_MISSING)) test(`an otherwise transactable result cannot create or replay an unusable approval without a complete passive service: the reader ${label}`, async t => {
   const seller = createEphemeralWallet();
   const listingVerifierFactory = () => ({ verify: async args => ({ ...args, seller: seller.claim, transactable: true }) });
-  const { services, purchaseClientNamespace } = clientWithReader(reader);
-  const { h } = await switchOnHarness(t, { appOptions: { listingVerifierFactory, purchaseClientNamespace } });
-  const user = await linkedUser(h);
-  const service = await openClientService(h, user, services);
+  const notConfigured = { code: 'not_configured', message: missingReader };
+  const { h, user, service } = await agreementModeServer(t, { captured: clientWithReader(reader), appOptions: { listingVerifierFactory }, refused: error => error.code === notConfigured.code && error.message === notConfigured.message });
   const rows = databaseRows(h.app.db);
   for (let attempt = 0; attempt < 2; attempt++) {
     await assert.rejects(service.prepare({ accountId: accountOf(h, user), listingId: 'verified', version: 1,
-      seller: seller.claim, idempotencyKey: 'verified-retry' }), { code: 'not_configured', message: missingReader });
+      seller: seller.claim, idempotencyKey: 'verified-retry', protocol: AGREEMENT_MODE }), notConfigured);
     assert.equal(databaseRows(h.app.db), rows);
   }
-  // The Agreement protocol still lacks its Listing verifier and service, so it refuses before reading the Listing.
-  const reply = await tool(h, user, 'prepare_purchase', { listingId: 'verified', version: 1, seller: seller.claim, idempotencyKey: 'verified-retry', protocol: AGREEMENT_MODE });
-  assert.equal(reply.error, 'dacs_protocol_unavailable');
-  assert.equal(databaseRows(h.app.db), rows);
   assert.equal(h.app.services.switchOn.listings.isRegistered(seller.claim), true);
+  // The client as the server composes it refuses an Agreement purchase for its missing Listing verifier and service before the Listing is read.
+  const { h: shipped } = await switchOnHarness(t, { appOptions: { listingVerifierFactory } }), buyer = await linkedUser(shipped), before = databaseRows(shipped.app.db);
+  const reply = await tool(shipped, buyer, 'prepare_purchase', { listingId: 'verified', version: 1, seller: seller.claim, idempotencyKey: 'verified-retry', protocol: AGREEMENT_MODE });
+  assert.equal(reply.error, 'dacs_protocol_unavailable');
+  assert.equal(databaseRows(shipped.app.db), before);
+  assert.equal(shipped.app.services.switchOn.listings.isRegistered(seller.claim), false);
 });
 
 test('with the passive reader there, a verified new purchase passes the reader check once the hold is lifted: it is saved awaiting approval and its link opens', async t => {
