@@ -16,8 +16,8 @@ import { createMemoryStore } from '../../src/engine.mjs';
 import { DEC16_TESTNET, DEC16_BLOCK_ONE_HASH } from '../../src/admission.mjs';
 
 const path = name => fileURLToPath(new URL(name, import.meta.url));
-const self = path(''), launcher = path('../../scripts/demo-pty.py');
-const server = path('../../src/server.mjs'), demo = path('../../src/demo.mjs'), log = process.env.BUYER_EVENTS;
+const self = path(''), launcher = path('../helpers/pty-launcher.py');
+const server = path('../../src/server.mjs'), log = process.env.BUYER_EVENTS;
 const now = 1_800_000_000_000;
 const fixture = { listingId: 'fixture-report', version: 1, seller: 'fixture-seller' };
 let state;
@@ -228,13 +228,12 @@ async function controller(options) {
   const result = {}, links = [];
   let pending;
   try {
-    if (options.change || options.network || options.demo) {
+    if (options.change || options.network) {
       await new Promise(resolve => seller.listen(0, '127.0.0.1', resolve));
       env.DACS_BUYER_FIXTURE_ORIGIN = 'http://127.0.0.1:' + seller.address().port;
       if (options.network) offer.network = 'unsupported';
     }
-    const entry = options.demo ? [demo, '--fixture-buyer', env.DACS_BUYER_FIXTURE_ORIGIN, dir] : [server];
-    const transport = new StdioClientTransport({ command: process.execPath, args: ['--import', self, ...entry], env, stderr: 'pipe' });
+    const transport = new StdioClientTransport({ command: process.execPath, args: ['--import', self, server], env, stderr: 'pipe' });
     let diagnostics = '';
     transport.stderr.on('data', chunk => { diagnostics += chunk; });
     client.onerror = error => { diagnostics += error.message; };

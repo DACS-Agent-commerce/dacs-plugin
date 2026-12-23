@@ -101,6 +101,44 @@ test('the inventory keeps all six primitive families', () => {
   assert.deepEqual(config.primitives.find(p => p.id === 'execution-readback').references, ['getTxByHash']);
 });
 
+test('The offline demo is gone and its terminal launcher stays in the tests', () => {
+  const root = new URL('../', import.meta.url), at = name => new URL(name, root);
+  const launcher = 'buyer/test/helpers/pty-launcher.py';
+  for (const name of ['buyer/src/demo.mjs', 'buyer/scripts/demo-offline.mjs', 'buyer/scripts/demo-pty.py',
+    'buyer/claude_desktop_config.buyer.json', 'buyer/claude_desktop_config.buyer.README.md', 'buyer/test/buyer/demo.test.mjs',
+    'scripts/demo-offline.mjs', 'claude_desktop_config.buyer.json']) assert.ok(!fs.existsSync(at(name)), name);
+  for (const name of [launcher, 'buyer/test/buyer/pty-child.test.mjs']) assert.ok(fs.existsSync(at(name)), name);
+
+  const files = [];
+  (function walk(dir) {
+    for (const entry of fs.readdirSync(at(dir || './'), {withFileTypes: true})) {
+      if (entry.isDirectory() && !['node_modules', 'dist', '.git'].includes(entry.name)) walk(`${dir}${entry.name}/`);
+      else if (entry.isFile()) files.push(dir + entry.name);
+    }
+  })('');
+  const text = name => fs.readFileSync(at(name), 'utf8');
+  assert.deepEqual(files.filter(name => name.endsWith('.py') && text(name).includes('TIOCSCTTY')), [launcher]);
+  const shipped = files.filter(name => !/^(buyer\/)?test\//.test(name));
+  assert.ok(shipped.includes('buyer/src/server.mjs') && shipped.includes('BUYER.md'));
+  const removed = /demo-offline|demo-pty|demo:offline|pty-launcher|\bdemo\.mjs|claude_desktop_config\.buyer|^#+ .*offline demo/im;
+  assert.deepEqual(shipped.filter(name => removed.test(text(name))), []);
+  for (const step of ['npm run build', 'npm run start:buyer', 'node buyer/scripts/stage-config.mjs']) assert.ok(text('BUYER.md').includes('`' + step + '`'), step);
+
+  const stdio = JSON.parse(text('package.json')), buyer = JSON.parse(text('buyer/package.json'));
+  assert.equal(stdio.scripts['start:buyer'], 'node buyer/src/server.mjs');
+  assert.equal(buyer.private, true);
+  // An entry covers the launcher when it names the file, a folder above it, or a pattern that starts above it.
+  const covers = (entry, path) => {
+    const name = entry.replace(/^(\.?\/)+/, '').replace(/\/+$/, ''), [fixed] = name.split(/[*?[{!(]/);
+    return name === '' || name === '.' || (fixed === name ? `${path}/`.startsWith(`${name}/`) : path.startsWith(fixed));
+  };
+  for (const [manifest, path] of [[stdio, launcher], [buyer, launcher.replace('buyer/', '')]]) {
+    assert.ok(manifest.files.length > 0);
+    assert.deepEqual(manifest.files.filter(entry => covers(entry, path)), []);
+    assert.doesNotMatch(JSON.stringify([manifest.bin, manifest.exports, manifest.scripts]), /pty-launcher|test\/helpers/);
+  }
+});
+
 // Stays red until the Claude Code entry registers the purchase tools from the client.
 test('the checker over the stdio tree exits 1 and names each entry\'s missing registration', () => {
   const r = spawnSync(process.execPath, [fileURLToPath(new URL('../scripts/check-thin-plugin.mjs', import.meta.url))], {encoding: 'utf8'});
