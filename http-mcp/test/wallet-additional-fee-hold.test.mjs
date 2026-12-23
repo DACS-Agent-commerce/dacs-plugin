@@ -3,6 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createSdkWalletSession } from '../public/portal/embedded-wallet/sdk-provider.mjs';
 import { anchorRequest, memoryAnchorJournal, FIXTURE_IDENTITY } from './helpers/dacs-storage-anchor-wallet-fixture.mjs';
+import { nodeTook } from './helpers/node-broadcast-answer.mjs';
 import { buildNativeTransferPayload } from '../src/dacs/wallet-transactions.mjs';
 globalThis.window ??= globalThis;
 globalThis.document ??= { baseURI: 'http://127.0.0.1/portal/assets/embedded-wallet/', currentScript: null };
@@ -20,7 +21,7 @@ for (const kind of ['native transfer', 'storage anchor']) for (const additionalF
     }
     async sign(tx, options) { signatures++; return super.sign(tx, options); }
     async confirm(tx) { confirmations++; return { result: 200, response: { data: { valid: true, transaction: structuredClone(tx) } } }; }
-    async broadcast() { broadcasts++; return { result: 200 }; }
+    async broadcast(validity) { broadcasts++; return nodeTook(validity.response.data.transaction); }
   }
   const session = createSdkWalletSession({ DemosCtor: OfflineDemos, validateMnemonic, anchorJournal: memoryAnchorJournal(),
     transactionTransport: { profile: 'simulated-loopback', network: 'demos-testnet', rpcUrl: 'http://127.0.0.1:9/portal/api/wallet-rpc' },

@@ -491,6 +491,19 @@ test('seller action preflight stops at the purchase approval deadline', async (t
     assertContinued(order, 'reportWalletResult', hash);
   });
 
+  await t.test('a payment reported as unknown with its hash waits for the chain and tells the seller nothing, then settles once the chain shows it', async () => {
+    const order = await orderAt('handedOff'), hash = await world.pay(order);
+    const reported = await world.post(order, 'report', { walletError: `The payment may have been sent as transaction ${hash}.`, walletErrorCode: 'outcome_unknown', txHash: hash });
+    const waiting = world.coordinates.get(order.id);
+    assert.deepEqual([reported.status, reported.body.status, waiting.reportedTxHash, waiting.verifiedAt], [200, 'broadcast_reported', hash, null]);
+    assert.deepEqual(world.sends, []);
+    world.transfers.get(hash).state = 'included';
+    world.forget();
+    const answer = await world.post(order, 'protocol/recheck');
+    assert.deepEqual([answer.status, answer.body.status], [200, 'settled_verified']);
+    assertContinued(order, 'protocolRecheck', hash);
+  });
+
   await t.test('a cancel that finds the payment landed continues it once and cancels nothing', async () => {
     const order = await orderAt('handedOff'), hash = await world.pay(order);
     // The pending hash is reported; the row is then left as the client leaves it after an ambiguous readback of that hash.

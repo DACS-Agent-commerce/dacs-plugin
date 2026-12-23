@@ -392,7 +392,9 @@ bytes of `JSON.stringify(signed.content)`, including non-ASCII text.
 Post-fork amounts are OS
 strings (`getNetworkInfo` `osDenomination.activated`). After `broadcast` has
 started the answer is `broadcast_accepted` or `outcome_unknown` with
-`{hash, nonce}`; nothing retries. A refusal by the node (a 4xx result) is
+`{hash, nonce}`; nothing retries. An acceptance names the hash of the transaction
+that was sent; an answer without it is `outcome_unknown`, and the chain decides.
+A refusal by the node (a 4xx result) is
 `outcome_unknown` too: the node or a relay already had the transaction. After a
 reload the pinned wallet answers `outcome_unknown` again, from its saved record,
 for a payment or CREATE whose broadcast started and was not accepted. The

@@ -67,7 +67,7 @@ import { createStopStateReader } from './stop-state.mjs';
 import { EffectBoundaryRefusal, refuse } from './wallet-fence.mjs';
 import { boundedJson } from './bounded-http.mjs';
 import { TP1_IDENTITY_RECORD } from '../tp1-identity-record.mjs';
-import { EmbeddedWalletError, SAVED_CAUSES, boundaryAnswer, confirmationClass, knownRefusal } from './outcome-classes.mjs';
+import { EmbeddedWalletError, SAVED_CAUSES, boundaryAnswer, broadcastTaken, confirmationClass, knownRefusal } from './outcome-classes.mjs';
 import { authHeaders, installEffectTransport } from './effect-transport.mjs';
 import { createRpcAuthClock } from './rpc-auth-clock.mjs';
 
@@ -1370,15 +1370,15 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
   // Exactly one SDK broadcast. From here on nothing is retried and a lock no
   // longer changes the answer: the request may already have reached the node.
   async function broadcastOnce(demos, validity, nonce) {
-    const hash = validity.response.data.transaction.hash.toLowerCase().replace(/^0x/, '');
+    const sentHash = validity.response.data.transaction.hash, hash = sentHash.toLowerCase().replace(/^0x/, '');
     let res;
     try {
       res = await demos.broadcast(validity);
     } catch {
       res = null;
     }
-    const status = res && typeof res === 'object' ? res.result : null;
-    if (status === 200) return { hash, nonce, status: 'broadcast_accepted', ...(transport.devnetNative && res.writeProof?.disposition==='included' && res.writeProof.receipt?.hash===hash ? {writeProof:structuredClone(res.writeProof)} : {}), evidenceMode: transport.devnetNative ? DEVNET_NATIVE_EVIDENCE_MODE : TRANSPORT_EVIDENCE_MODE };
+    // An acceptance names the transaction that was sent.
+    if (broadcastTaken(res, sentHash)) return { hash, nonce, status: 'broadcast_accepted', ...(transport.devnetNative && res.writeProof?.disposition==='included' && res.writeProof.receipt?.hash===hash ? {writeProof:structuredClone(res.writeProof)} : {}), evidenceMode: transport.devnetNative ? DEVNET_NATIVE_EVIDENCE_MODE : TRANSPORT_EVIDENCE_MODE };
     // Any other answer, also a refusal, comes after the node or a relay was given the transaction: only the chain settles it.
     throw broadcastUnknown(hash, nonce);
   }

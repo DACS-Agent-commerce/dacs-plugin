@@ -6,6 +6,7 @@ import { createDevnetAgreementWalletTransport, createSdkWalletSession } from '..
 import { canonicalValue } from '../../public/portal/embedded-wallet/canonical-value.mjs';
 import { anchorRequest, memoryAnchorJournal, FIXTURE_IDENTITY, digest } from './dacs-storage-anchor-wallet-fixture.mjs';
 import { createFakeIndexedDb } from './indexeddb-double.mjs';
+import { nodeTook } from './node-broadcast-answer.mjs';
 import { authority, payment, transport } from './portal-tp1.mjs';
 import { createFakeClock, createFakeLocks } from './wallet-fence-doubles.mjs';
 import { TEST_FEE_LIMIT } from './fee-limits.mjs';
@@ -134,7 +135,7 @@ export async function transactionWallet(t, kind, { profile = 'testnet-tp1', exte
     w.events.push('send');
     w.sent = data.response.data.transaction;
     if (w.lost) throw new TypeError('connection reset');
-    const answer = { result: w.nodeAnswer ?? 200, response: JSON.stringify({ message: 'accepted' }) };
+    const answer = { ...nodeTook(w.sent), result: w.nodeAnswer ?? 200 };
     return w.reply?.(extra, answer) ?? Response.json(answer);
   }
   w.restore = () => fetch.mock.restore();
@@ -181,8 +182,7 @@ export async function transactionWallet(t, kind, { profile = 'testnet-tp1', exte
     async broadcast(validity) {
       if (tp) return super.broadcast(validity);
       try {
-        const answer = await (await relayRpc({ params: [{ extra: 'broadcastTx', data: validity }] })).json();
-        return { ...answer, response: JSON.parse(answer.response) };
+        return await (await relayRpc({ params: [{ extra: 'broadcastTx', data: validity }] })).json();
       } catch { return null; }
     }
   }

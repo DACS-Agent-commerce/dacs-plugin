@@ -20,6 +20,7 @@ import { transaction } from '../../src/store/database.mjs';
 import { RELAY_ACCESS_HEADER, RELAY_PHASES, RelayAccessError } from '../../src/wallet/relay-access.mjs';
 import { createSignedLaneReader, createSignedRelayAdmission } from '../../src/wallet/signed-relay-admission.mjs';
 import { deliveryWorld } from './create-delivery-world.mjs';
+import { nodeTook } from './node-broadcast-answer.mjs';
 import { BINDING_PATH, HOUR, OTHER_WALLET as PAYEE, PUBLIC_ORIGIN, RPC_PATH, START, recordingLogger, testClock } from './relay-world.mjs';
 
 // The client's payload digest a signature request names; the package does not export it.
@@ -34,7 +35,7 @@ const edit = (type, operation, account, amount) => ({ type, operation, isRollbac
 const zeroFee = { network_fee: 0, rpc_fee: 0, additional_fee: 0, rpc_address: null };
 
 // A node double answering the relay's reads and recording each confirm and broadcast; `mode` drops an answer after the
-// send, and a set `during(name)` runs before each answer.
+// send, a set `during(name)` runs before each answer, and a set `answer(tx)` may answer a broadcast in place of the acceptance.
 export function signedNode() {
   const node = { calls: [], confirms: [], broadcasts: [], applied: new Map(), nonce: 0, mode: 'accept' };
   node.fetch = async (url, init) => {
@@ -64,7 +65,7 @@ export function signedNode() {
     const tx = call.data.response.data.transaction;
     node.broadcasts.push(tx); node.applied.set(tx.hash, tx); node.nonce = tx.content.nonce;
     if (node.mode === 'drop-broadcast') throw new Error('the broadcast answer was lost');
-    return ok({ message: 'accepted' });
+    return Response.json(node.answer?.(tx) ?? nodeTook(tx));
   };
   return node;
 }

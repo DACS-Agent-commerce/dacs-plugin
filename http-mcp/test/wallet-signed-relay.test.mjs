@@ -17,7 +17,8 @@ const { agreement, checkAuthentication } = await import('./helpers/tp1-transacti
 const { memoryAnchorJournal, digest } = await import('./helpers/dacs-storage-anchor-wallet-fixture.mjs');
 const { canonicalize } = await import('@kynesyslabs/dacs');
 const { signedWorld, approvePayment, issue, readCreate } = await import('./helpers/signed-relay-world.mjs');
-const { mountEvidence } = await import('./helpers/create-evidence-world.mjs');
+const { nodeTook } = await import('./helpers/node-broadcast-answer.mjs');
+const { mountEvidence } =await import('./helpers/create-evidence-world.mjs');
 const { CREATE_JOURNAL_HEADER } = await import('../src/portal/agreement-create-delivery.mjs');
 const { BINDING_PATH, PUBLIC_ORIGIN } = await import('./helpers/relay-world.mjs');
 const { createSdkWalletSession } = await import('../public/portal/embedded-wallet/sdk-provider.mjs');
@@ -29,6 +30,23 @@ const LANES = { create: '["create","purchase"]', pay: '["pay","purchase",2]' };
 const PHASES = ['bind', 'signature', 'confirmTx', 'broadcast', 'broadcastTx'];
 const DENIED = { error: 'relay_access_denied', message: 'relay access denied' };
 const TAKEN = { error: 'signed_relay_already_forwarded', message: 'this request was already taken for this grant; read back, never resend' };
+const OTHER_HASH = 'e'.repeat(64);
+const took = (tx, extra) => { const answer = nodeTook(tx); return { ...answer, extra: { ...answer.extra, ...extra } }; };
+// Answers with result 200 that do not name exactly the sent transaction, or name it beside a failure. The node writes
+// the hash as it was sent: 64 lower-case hex digits without a prefix.
+const UNPROVEN = {
+  'only a status': () => ({ result: 200 }),
+  'another hash in response': () => ({ result: 200, response: { hash: OTHER_HASH }, require_reply: false, extra: null }),
+  'another hash in extra': (tx) => took(tx, { hash: OTHER_HASH }),
+  'a null response without extra': () => ({ result: 200, response: null, require_reply: false, extra: null }),
+  'the hash in upper case': (tx) => took(tx, { hash: tx.hash.toUpperCase() }),
+  'the hash with 0x': (tx) => took(tx, { hash: '0x' + tx.hash }),
+  'a message without a hash': () => ({ result: 200, response: { message: 'Transaction relayed to validators' }, require_reply: false, extra: null }),
+  'the hash in extra and another in response': (tx) => ({ ...nodeTook(tx), response: { hash: OTHER_HASH } }),
+  'the hash beside an error': (tx) => took(tx, { error: 'mempool full' }),
+  'the hash beside success false': (tx) => ({ ...nodeTook(tx), response: { success: false } }),
+  'the hash with another disposition': (tx) => took(tx, { disposition: 'rejected' }),
+};
 const refusals = (s) => s.logger.lines.map((line) => JSON.parse(line)).filter(({ event }) => event === 'native_wallet_signed_refused').map(({ fields }) => fields);
 
 /**
@@ -172,6 +190,48 @@ test('native payment and CREATE authenticate their one confirmed-hash claim', li
   }
   assert.deepEqual([p.s.node.confirms.length, p.s.node.broadcasts.length, refusals(p.s)], [2, 2, []]);
 });
+
+for (const kind of ['create', 'pay']) {
+  // The node takes the transaction under test and answers its broadcast with `answer`.
+  const answered = async (t, answer) => {
+    const p = await purchase(t);
+    p.s.node.answer = (tx) => ((tx.content.type === 'native') === (kind === 'pay') ? answer(tx) : undefined);
+    const result = await p.send(kind), { hash, content } = p.requests.find(({ name }) => name === 'confirmTx').body.params[0].data;
+    return { p, result, hash, nonce: content.nonce };
+  };
+
+  test(`${kind}: an answer that names the sent transaction is an acceptance`, limited, async (t) => {
+    const { p, result, hash, nonce } = await answered(t, nodeTook);
+    assert.deepEqual([result.success, result.data?.status, result.data?.hash, result.data?.nonce], [true, 'broadcast_accepted', hash, nonce], JSON.stringify(result));
+    assert.equal(p.last(kind).kind, 'broadcast-acknowledged');
+    assert.equal(p.record().stage, 'broadcast-accepted');
+  });
+
+  for (const [name, answer] of Object.entries(UNPROVEN)) test(`${kind}: ${name} leaves the outcome unknown until the chain shows the transaction`, limited, async (t) => {
+    const { p, result, hash, nonce } = await answered(t, answer), sent = p.requests.length;
+    assert.deepEqual([result.success, result.error?.code, result.data.state, result.data.hash, result.data.nonce], [false, 'outcome_unknown', 'unknown', hash, nonce]);
+    assert.deepEqual(p.names(), PHASES);
+    assert.equal(p.last(kind).kind, 'broadcast-unknown');
+    assert.equal(p.record().stage, kind === 'create' ? 'broadcast-started' : 'broadcast-accepted');
+    for (const reopened of [false, true]) {
+      if (reopened) await p.reopen();
+      for (const attempt of [p.again, () => p.resume(kind)]) {
+        const held = await attempt();
+        assert.deepEqual([held.success, held.data.hash, held.data.state], [false, hash, 'unknown']);
+      }
+    }
+    // One signature, one confirmation and one broadcast, whoever asks again.
+    assert.equal(p.requests.length, sent);
+    assert.equal(p.rows(kind).filter((row) => row === 'signing-started').length, 1);
+    for (const list of [p.s.node.confirms, p.s.node.broadcasts]) assert.equal(list.filter((tx) => tx.hash === hash).length, 1);
+    if (kind === 'create') await p.saveRecord();
+    const read = await p.readback(hash);
+    assert.deepEqual([read.body.disposition, read.body.receipt?.hash], ['included', hash]);
+    // An Agreement that the chain shows is paid for as usual.
+    if (kind === 'create') assert.equal((await p.pay()).success, true);
+    assert.equal(p.s.node.broadcasts.length, 2);
+  });
+}
 
 test('a payment without its saved Agreement record is refused and nothing is sent', limited, async (t) => {
   const p = await purchase(t);
