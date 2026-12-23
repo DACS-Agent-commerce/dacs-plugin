@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import {readdirSync, readFileSync, unlinkSync, writeFileSync} from 'node:fs';
 import {test} from 'node:test';
-import {ceiling, classifyDispatchHistory, code, CONFIRM_REFUSED, createReconciliation, createSettlementEvidence, dem, DISPATCH_WITHHELD, endCancelled, HOUR,
+import {ceiling, classifyDispatchHistory, code, CONFIRM_REFUSED, createReconciliation, createSettlementEvidence, dem, DISPATCH_WITHHELD, endCancelled, fullEntry, HOUR,
   incomplete, inScope, PRICE, purchaseId, SENT, SETTLEMENT_RETRY_LIMIT, STAGES, STORAGE, withSettlementHistory, world} from './reconcile-fixture.mjs';
 
 const reconcileModule = await import('../../src/reconcile.mjs');
@@ -658,6 +658,25 @@ test('any other refusal of a settlement still ends the run', async t => {
     await assert.rejects(w.run(), code(refused), name);
     assert.deepEqual([w.gate(id), w.gate(), w.entry(p).payment, w.record(id, 'payment').settlements], ['run-incomplete', 'run-incomplete', 'issued', []], name);
   }
+});
+
+test('a payment stays issued while the lane does not answer with its released stage', async t => {
+  const {w, id, hash} = await paid(t);
+  await w.land(id, hash);
+  await w.start('state', {lane: () => ({settleStage: async () => w.record(id, 'payment')})});
+  const before = w.bytes();
+  await w.run();
+  assert.equal(w.entry(id).payment, 'issued');
+  assert.deepEqual([w.gate(id), w.bytes(), await w.run({purchaseId: id})], [PAYMENT_OPEN, before, 'pending']);
+});
+
+test('an issued payment that only its entry names is held', async t => {
+  const w = await world(t), id = purchaseId('alone');
+  await w.edit(document => { document.entries[id] = fullEntry(id, {payment: 'issued'}); document.active = id; });
+  const {reservations = [], settlementIntents = []} = w.saved(), before = w.bytes();
+  assert.deepEqual([reservations, settlementIntents, w.record(id, 'payment') ?? null], [[], [], null]);
+  await w.run();
+  assert.deepEqual([w.gate(id), w.gate(), w.bytes()], [PAYMENT_OPEN, PAYMENT_OPEN, before]);
 });
 
 test('a run for one purchase finishes a revocation that stopped before its done mark', async t => {
