@@ -5,7 +5,7 @@ import {privateKeyFromSeed, signedBytes} from '@kynesyslabs/dacs/crypto';
 import {identityBundleHash} from '@kynesyslabs/dacs/identity';
 import {createOfflineWallet} from '../helpers/simulated-wallet.mjs';
 import {createBuyer} from '../../src/engine.mjs';
-import {createListingVerifier, purchaseGate, verifyComponent} from '../../src/listing.mjs';
+import {createListingVerifier, projectBuyerListing, purchaseGate, verifyComponent} from '../../src/listing.mjs';
 import {protocolSupport} from '../../src/protocol-contract.mjs';
 import {registerDiscoveryTools} from '../../src/tools-discovery.mjs';
 import {
@@ -14,12 +14,18 @@ import {
   NOW, sign, bundle, signedListing, row, projected, origin, sellerDirectory,
   record, setup, decisions, railVectors, listingWithSecondarySigner, revocationFixture,
 } from './fixtures/listing.mjs';
+import {createListingVerifierDouble, supportedListing} from '../helpers/listing-verifier.mjs';
+import {createListingVerifier as createClientVerifier} from '@kynesyslabs/dacs-client';
+import {TESTNET_PROFILE_TP1, TP1_APPROVED_IDENTITY_RECORD} from '@kynesyslabs/dacs/wire';
+import {bindStdioTestnet} from '../../src/guards.mjs';
 import {answer, directory as stateDirectory, keyless, session} from './pty-child.test.mjs';
 
-/** Registers the real discovery tools over the real reader and returns them by name. */
+const noVerifier = {verify: () => assert.fail('a Listing that is not for sale is not checked again')};
+/** Registers the real discovery tools over the real reader and the real projection, and returns them by name. */
 function discoveryTools({directory, chain, walletMode}) {
   const tools = new Map(), {getListing} = createListingVerifier({directory, chain, now: () => NOW, walletMode});
-  registerDiscoveryTools({}, {directoryClient: directory, getListing, register(name, server, schema, run, {description, annotations}) {
+  const projectListing = (result, request) => projectBuyerListing(result, {request, verifier: noVerifier, activation: 'held', mode: walletMode});
+  registerDiscoveryTools({}, {directoryClient: directory, getListing, projectListing, register(name, server, schema, run, {description, annotations}) {
     tools.set(name, {description, schema, readOnlyHint: annotations.readOnlyHint,
       run: async args => (await run(args)).structuredContent});
   }});
@@ -29,9 +35,10 @@ function discoveryTools({directory, chain, walletMode}) {
 /**
  * Starts the real server from its keystore settings and connects a client.
  * One local fetch answers for the Directory and the node. Unless `simulated` is
- * false, the simulated wallet stands in for the keystore actions.
+ * false, the simulated wallet stands in for the keystore actions. The shipped start never shows a Listing as for sale, so a case
+ * about a simulated purchase asks for the reader's own result with `raw`.
  */
-async function connect(t, listing, {summary = row(listing), records = {[LOCATOR]: record(listing)}, headers = {}, simulated = true} = {}) {
+async function connect(t, listing, {summary = row(listing), records = {[LOCATOR]: record(listing)}, headers = {}, simulated = true, raw = false} = {}) {
   const {env, clock, runtimeDeps} = keyless(stateDirectory(t)), reads = [];
   const claim = summary.seller.primaryClaim;
   async function fetchImpl(url, init) {
@@ -49,7 +56,7 @@ async function connect(t, listing, {summary = row(listing), records = {[LOCATOR]
   }
   // The server asks every wallet about its budget. The simulated wallet has none to check.
   const wallet = {...createOfflineWallet(), checkBudget() {}};
-  const s = await session(t, {env, ...(simulated ? {chain: true, modify: runtime => ({...runtime, actions: wallet})} : {held: true}),
+  const s = await session(t, {env, raw, ...(simulated ? {chain: true, modify: runtime => ({...runtime, actions: wallet})} : {held: true}),
     deps: {clock, runtimeDeps: {...runtimeDeps, fetchImpl}}});
   const coordinates = {listingId: listing.listingId, version: listing.listingVersion, seller: listing.seller.identity.presentedBy};
   return Object.assign(s, {reads, wallet, coordinates});
@@ -140,7 +147,7 @@ test('a Directory simulation header cannot make a Listing purchasable; the local
 });
 test('composed Directory and chain server with an explicit simulated wallet makes the Listing purchasable and dacs_buy reaches Approval 1',async t=>{
   const listing=signedListing(),coordinates={listingId:listing.listingId,version:1,seller:CLAIM};
-  const s=await connect(t,listing);
+  const s=await connect(t,listing,{raw:true});
   const r=(await s.call('dacs_get_listing',coordinates)).structuredContent;
   assert.deepEqual(s.reads,[LOCATOR]);
   assert.equal(r.verified,true);assert.equal(r.purchasable,true);assert.equal(r.fundedPurchaseAvailable,false);
@@ -191,7 +198,7 @@ async function assertTerminalRefusal(t, listing, reason, check, detail, {decisio
 
 test('publisher-endorsed secondary signer with both per-claim proofs is verified through MCP without effects',async t=>{
   const listing=listingWithSecondarySigner();
-  const s=await connect(t,listing);answerEveryPage(s,true);
+  const s=await connect(t,listing,{raw:true});answerEveryPage(s,true);
   const before=JSON.stringify(listing);
   const result=(await s.call('dacs_get_listing',setup({listing}).coordinates)).structuredContent;
   assert.equal(result.verified,true);assert.equal(result.purchasable,true);
@@ -402,4 +409,117 @@ test('the Listing support check names every failed requirement in a fixed order'
   assert.deepEqual(reasons(wrong), missing);
   assert.deepEqual(reasons({...priced('4'), pipeline: swapped.with(2, {}), acceptedRails: [], offering: {},
     pricing: {}, terms: {acceptanceModel: 'x'}}), ['pipeline', 'rail', 'accepted_rails', 'deliverable', 'pricing', 'deadline', 'acceptance_model', 'price']);
+});
+
+// Showing a Listing: the reader's result, checked once more right before it may be offered.
+/** The reader's own result for the supported Listing, signed here, with the wallet mode a purchase will use. */
+async function candidate(walletMode = 'keystore') {
+  const {signature, ...draft} = signedListing(), supported = supportedListing({listingId: draft.listingId, version: 1, seller: CLAIM});
+  const listing = signedListing({...supported, seller: draft.seller, validity: draft.validity});
+  assert.deepEqual(protocolSupport(listing), {supported: true, reasons: []});
+  const {coordinates, get} = setup({listing, walletMode}), result = await get();
+  assert.deepEqual([result.verified, result.purchaseProfileSupported, result.fundedPurchaseAvailable], [true, true, false]);
+  return {result, request: coordinates};
+}
+/** The verifier of the installed client. Its connection has changed since it was admitted, so it refuses every check. */
+async function installedVerifier() {
+  const local = {endpoint: 'https://rpc.example.invalid/', transportAuthority: 'fixture', connectionId: 'one'}, unread = () => assert.fail('nothing is read');
+  const {chainIdentity} = TP1_APPROVED_IDENTITY_RECORD;
+  const binding = await bindStdioTestnet({local, readAuthority: async scope => ({local: scope.local, sessionId: scope.sessionId, chainIdentity, provenance: 'fixture',
+    participants: (scope.participants ?? []).map(claim => ({claim, profile: {...binding.profile}, modules: TESTNET_PROFILE_TP1.tuple}))})});
+  return createClientVerifier({admission: {binding, currentLocal: () => ({...local, connectionId: 'two'})}, directory: {findSummary: unread}, chain: {readStorageProgram: unread}});
+}
+const refusing = (code, message, asked = []) => ({async verify(request) { asked.push(request); throw Object.assign(Error(message), {code}); }});
+const admitted = request => ({listing: supportedListing(request), payee: '0x' + PUB});
+
+test('a held installed verifier gives false availability and purchasability, an admitted result with the activation substituted gives both true in keystore mode, and a Directory field turns neither on', async () => {
+  const {result, request} = await candidate(), counts = {}, verifier = createListingVerifierDouble({...admitted(request), counts});
+  assert.equal(result.purchasable, true);
+  const project = (value, options) => projectBuyerListing(value, {request, verifier, activation: 'testnet-tp1', mode: 'keystore', ...options});
+  assert.deepEqual(await project(result), {...result, purchasable: true, fundedPurchaseAvailable: true});
+  assert.deepEqual(counts.verify, [{...request, fresh: true}]);
+
+  // The installed client's own verifier, on a connection that is not the admitted one: it refuses before it reads anything.
+  const held = {...result, purchasable: false, fundedPurchaseAvailable: false}, unavailable = {...held, purchaseReason: 'funded_purchase_unavailable'};
+  const installed = await installedVerifier(), refusal = await installed.verify({...request, fresh: true}).then(assert.fail, error => error);
+  assert.equal(refusal.code, 'profile_not_admitted');
+  assert.deepEqual(await project(result, {verifier: installed}), {...held, reason: refusal.message, purchaseReason: refusal.message});
+  for (const change of [{activation: 'held'}, {activation: undefined}, {activation: 'testnet'}, {mode: 'keystore-purchase-only'}, {mode: 'simulated-fixture'}, {mode: undefined}])
+    assert.deepEqual(await project(result, change), unavailable, JSON.stringify(change));
+
+  // The Directory's own fields change nothing, in either direction.
+  const hints = {directoryCause: 'directory_http_status', directoryStatus: 503, transactionReadiness: {disposition: 'ready'}, activation: 'testnet-tp1', fundedPurchaseAvailable: true};
+  assert.deepEqual(await project({...result, ...hints}, {activation: 'held'}), {...unavailable, ...hints, fundedPurchaseAvailable: false});
+  const asked = counts.verify.length;
+  assert.deepEqual(await project({...result, ...hints, purchasable: false, purchaseReason: 'price_invalid'}),
+    {...held, ...hints, purchaseReason: 'price_invalid', fundedPurchaseAvailable: false});
+  assert.equal(counts.verify.length, asked, 'a Listing that is not for sale is not checked again');
+});
+
+test('a missing or failed coordinate check, or a changed listing id, version or seller in the verified listing, refuses listing_mismatch before preparation or approval', async () => {
+  const {result, request} = await candidate(), options = {request, activation: 'testnet-tp1', mode: 'keystore'};
+  const verdict = async (change = value => value, coordinateCheck) => {
+    const double = createListingVerifierDouble({...admitted(request), coordinateCheck});
+    let calls = 0;
+    const verifier = {async verify(asked) { calls++; return change(await double.verify(asked)); }};
+    const answer = await projectBuyerListing(result, {...options, verifier}).then(value => ({value}), error => ({error}));
+    assert.equal(calls, 1);
+    return answer;
+  };
+  const refused = ({error, value}, name) => {
+    assert.equal(value, undefined, name);
+    assert.deepEqual([error.name, error.code], ['OperationError', 'listing_mismatch'], name);
+  };
+  assert.deepEqual((await verdict()).value, {...result, purchasable: true, fundedPurchaseAvailable: true});
+  for (const fault of ['missing', 'failed']) refused(await verdict(undefined, fault), fault);
+  const body = edit => value => { edit(value.listing); return value; };
+  for (const [name, change] of Object.entries({
+    'another ID': body(listing => { listing.listingId = 'other-report'; }), 'another version': body(listing => { listing.listingVersion = 2; }),
+    'another seller': body(listing => { listing.seller.identity.presentedBy = OTHER_CLAIM; }),
+    'no ID': body(listing => { delete listing.listingId; }), 'no version': body(listing => { delete listing.listingVersion; }), 'no seller': body(listing => { delete listing.seller; }),
+    'no Listing': ({listing, ...value}) => value, 'no checks': ({checks, ...value}) => value, 'not transactable': value => ({...value, transactable: false}),
+    'a failed check beside a passed one': value => ({...value, checks: [...value.checks, {name: 'directory-coordinates-match', ok: false}]}),
+    'no answer': () => undefined,
+  })) refused(await verdict(change), name);
+  // The request is what the verified Listing is compared with, never the coordinates that the reader shows.
+  const shown = {...result, coordinates: {...result.coordinates, listingId: 'display-only'}};
+  assert.equal((await projectBuyerListing(shown, {...options, verifier: createListingVerifierDouble(admitted(request))})).purchasable, true);
+});
+
+test('a supported Listing is a raw purchase candidate with the simulated or the keystore wallet mode and with no other', async () => {
+  for (const walletMode of ['simulated-fixture', 'keystore']) assert.equal((await candidate(walletMode)).result.purchasable, true, walletMode);
+  for (const walletMode of [null, 'keystore-purchase-only', 'other', ['keystore']]) {
+    const {result} = await candidate(walletMode);
+    assert.deepEqual([result.purchasable, result.purchaseReason], [false, 'funded_purchase_unavailable'], String(walletMode));
+  }
+  const unsupported = signedListing({terms: {...signedListing().terms, deadlineSecAfterCommit: 86_401}});
+  for (const walletMode of ['simulated-fixture', 'keystore', null, 'keystore-purchase-only']) {
+    const result = await setup({listing: unsupported, walletMode}).get();
+    assert.deepEqual([result.verified, result.purchasable, result.fundedPurchaseAvailable, result.purchaseReason], [true, false, false, 'purchase_unsupported_deadline']);
+  }
+});
+
+test('a purchase check that is not admitted keeps the Listing visible and not for sale', async () => {
+  const {result, request} = await candidate(), message = 'Purchases are not admitted in this release.', asked = [];
+  const options = {request, activation: 'testnet-tp1', mode: 'keystore'}, verifier = refusing('profile_not_admitted', message, asked);
+  const seen = {...result, directoryCause: 'directory_http_status', directoryStatus: 503};
+  assert.deepEqual(await projectBuyerListing(seen, {...options, verifier}), {...seen, purchasable: false, fundedPurchaseAvailable: false, reason: message, purchaseReason: message});
+  assert.deepEqual(asked, [{...request, fresh: true}]);
+  for (const code of ['listing_not_transactable', undefined]) {
+    const other = refusing(code, 'profile_not_admitted');
+    await assert.rejects(projectBuyerListing(result, {...options, verifier: other}), {code, message: 'profile_not_admitted'});
+  }
+
+  const {listing, marker, binding} = revocationFixture(), signed = signedListing(), badly = {...signed, signature: {...signed.signature, value: sign('dacs-listing:v1:', contentHash(signed), OTHER_PRIV)}};
+  for (const [reason, source] of Object.entries({
+    listing_revoked: {listing, summary: row(listing, {status: 'revoked', revocationBinding: binding}),
+      records: {[LOCATOR]: record(listing), [MARKER]: {...record(listing), storageAddress: MARKER, data: JSON.stringify(marker)}}},
+    listing_signature_invalid: {listing: badly},
+    listing_hash_mismatch: {summary: row(signed, {contentHash: 'c'.repeat(64)})},
+  })) {
+    const {coordinates, get} = setup({...source, walletMode: 'keystore'}), refused = await get();
+    assert.deepEqual([refused.verified, refused.purchasable, refused.reason], [false, false, reason]);
+    assert.deepEqual(await projectBuyerListing(refused, {...options, request: coordinates, verifier}), {...refused, fundedPurchaseAvailable: false});
+  }
+  assert.equal(asked.length, 1, 'a refused Listing is never checked again');
 });

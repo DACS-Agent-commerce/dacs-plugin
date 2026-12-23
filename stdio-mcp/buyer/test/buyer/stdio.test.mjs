@@ -13,7 +13,9 @@ import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { CLAIM, LISTING_ID, createDirectoryClient } from '../../src/directory.mjs';
+import { projectBuyerListing } from '../../src/listing.mjs';
 import { createPageDouble } from '../helpers/page-double.mjs';
+import { record, row, signedListing } from './fixtures/listing.mjs';
 
 const names = ['dacs_search', 'dacs_get_listing', 'dacs_buy', 'dacs_purchase_status'];
 const seller = 'did:demos:agent:' + 'a'.repeat(64);
@@ -21,9 +23,11 @@ const coords = { listingId: 'report', version: 1, seller };
 const purchaseId = 'purchase-one';
 const link = 'http://localhost/approval/private';
 
+/** Show a Listing through the real projection, held, with a check that no Listing of these cases may reach. */
+const projectListing = (result, request) => projectBuyerListing(result, { request, verifier: { verify: assert.fail }, activation: 'held', mode: 'keystore' });
 async function tools(t, deps) {
   const { createBuyerServer } = await import('../../src/server.mjs');
-  const server = createBuyerServer({ clock: () => 123, terminal: { acquire: assert.fail }, ...deps });
+  const server = createBuyerServer({ clock: () => 123, terminal: { acquire: assert.fail }, projectListing, ...deps });
   const [host, peer] = InMemoryTransport.createLinkedPair();
   const client = new Client({ name: 'buyer-test', version: '1' });
   t.after(async () => { await client.close(); await server.close(); });
@@ -42,7 +46,7 @@ test('the buyer server registers exactly the four tool names and no demos_dacs_*
   const registrations = t.mock.method(McpServer.prototype, 'registerTool');
   const connect = t.mock.method(McpServer.prototype, 'connect', assert.fail);
   const { TOOL_NAMES, createBuyerServer } = await import('../../src/server.mjs');
-  const server = createBuyerServer({ buyer: {}, transport: { start: assert.fail } });
+  const server = createBuyerServer({ buyer: {}, projectListing, transport: { start: assert.fail } });
   assert.ok(server instanceof McpServer);
   assert.equal(server.server.transport, undefined);
   assert.equal(connect.mock.callCount(), 0);
@@ -334,14 +338,14 @@ test('wallet mode empty', t => withoutWallet(t, { DACS_BUYER_WALLET_MODE: '' }))
 test('direct server without buyer', async t => {
   const { createBuyerServer } = await import('../../src/server.mjs');
   const register = t.mock.method(McpServer.prototype, 'registerTool');
-  const deps = Object.defineProperties({}, Object.fromEntries(['wallet', 'terminal', 'directoryClient', 'getListing', 'clock'].map(name => [name, trap(name)])));
+  const deps = Object.defineProperties({}, Object.fromEntries(['wallet', 'terminal', 'directoryClient', 'getListing', 'projectListing', 'clock'].map(name => [name, trap(name)])));
   for (const missing of [undefined, {}, { buyer: null }, deps]) {
     assert.throws(() => createBuyerServer(missing), error => error instanceof TypeError && error.message === 'buyer_required');
   }
   assert.equal(register.mock.callCount(), 0);
   // The fixed refusal belongs to two handlers. The same value from any other handler is an ordinary result.
   const same = async () => walletRequired;
-  const call = await tools(t, { buyer: { buy: same, status: same }, getListing: same });
+  const call = await tools(t, { buyer: { buy: same, status: same }, getListing: same, projectListing: async result => result });
   expectResult(await call('dacs_get_listing', coords), walletRequired, false);
   expectResult(await call('dacs_buy', coords), { error: 'buyer_operation_refused' }, true);
   expectResult(await call('dacs_purchase_status', { purchaseId }), { error: 'buyer_operation_refused' }, true);
@@ -557,6 +561,95 @@ test('keystore setup shares the admission endpoint and refuses a missing verifie
       assert.equal(obj.rpcUrl, admission[0].rpcUrl);
       assert.equal(obj.rpcUrl, env.DEMOS_RPC_URL);
     }
+  }
+});
+
+const claimOf = listing => listing.seller.identity.presentedBy;
+/** A keystore start over local Directory and node replies for one signed Listing. `reads` lists the node requests for a Listing and a nonce. */
+async function listingSession(t, options = {}, { summary = {}, stored = () => ({}), account = () => ({ result: 200, response: { nonce: 0 } }) } = {}) {
+  const listing = signedListing(), { env, clock, admission, runtimeDeps } = keyless(directory(t)), reads = [], count = name => reads.filter(read => read.message === name).length;
+  const identity = { bundleVersion: 1, presentedBy: claimOf(listing), claims: [{ ref: claimOf(listing) }], presentation: {} };
+  async function fetchImpl(target, init) {
+    if (target === env.DACS_DIRECTORY_ORIGIN + '/api/dacs/sellers/' + encodeURIComponent(claimOf(listing))) {
+      return Response.json({ identity, reputation: {}, deals: [], listings: [row(listing, summary)] });
+    }
+    const { message } = init?.body ? JSON.parse(init.body).params[0] : {};
+    if (!['getStorageProgram', 'getAddressNonce'].includes(message)) return runtimeDeps.fetchImpl(target, init);
+    const at = count(message);
+    reads.push({ target, message });
+    return Response.json(message === 'getAddressNonce' ? account() : { result: 200, response: record(listing), ...stored(at, listing) });
+  }
+  const s = await session(t, { ...options, env, deps: { clock, runtimeDeps: { ...runtimeDeps, fetchImpl } } });
+  const coordinates = { listingId: listing.listingId, version: listing.listingVersion, seller: claimOf(listing) };
+  return Object.assign(s, { reads, count, coordinates, admission, fetchImpl, buy: () => s.call('dacs_buy', coordinates) });
+}
+
+test('the shipped keystore start shows a Listing and never offers it for purchase', async t => {
+  // First with the wallet's own mode, then with a wallet mode in which the reader itself calls the Listing purchasable.
+  for (const options of [{ held: true }, { chain: true }]) {
+    const s = await listingSession(t, options), result = await s.call('dacs_get_listing', s.coordinates), listing = result.structuredContent;
+    assert.deepEqual((await s.client.listTools()).tools.map(tool => tool.name), names);
+    assert.deepEqual([listing.verified, listing.purchaseProfileSupported, listing.purchasable, listing.fundedPurchaseAvailable, listing.purchaseReason],
+      [true, true, false, false, 'funded_purchase_unavailable']);
+    expectResult(result, listing);
+    assert.deepEqual([s.links, effects(s.events), s.count('getStorageProgram')], [[], [], 1]);
+  }
+  const raw = await listingSession(t, { chain: true, raw: true });
+  assert.equal((await raw.call('dacs_get_listing', raw.coordinates)).structuredContent.purchasable, true, 'the reader itself would offer it');
+
+  const s = await listingSession(t, { held: true }, { summary: { contentHash: 'c'.repeat(64) } }), refused = await s.call('dacs_get_listing', s.coordinates);
+  const { verified, purchasable, fundedPurchaseAvailable, reason, purchaseReason } = refused.structuredContent;
+  assert.deepEqual([verified, purchasable, fundedPurchaseAvailable, reason, purchaseReason], [false, false, false, 'listing_hash_mismatch', 'listing_not_verified']);
+  expectResult(refused, refused.structuredContent);
+});
+
+test("the production composition reads the Listing and the anchor nonce through the chain reader on the admission's endpoint", async t => {
+  for (const nonce of [7, 9]) {
+    const s = await listingSession(t, { chain: true }, { account: () => ({ result: 200, response: { nonce } }) });
+    assert.deepEqual(s.events, composed, 'one runtime and one chain reader');
+    assert.equal(s.reader.admission, s.runtime.admission);
+    assert.equal(s.reader.admission, s.admission[1].value);
+    assert.equal(s.reader.fetchImpl, s.fetchImpl);
+    assert.equal(s.reader.rpcUrl, s.runtime.admission.expected.endpoint);
+    s.result = s.buy();
+    const first = await s.link(0);
+    // One read verifies the Listing and one takes the exact bytes the purchase is planned from, then comes the nonce. Right before
+    // the page both Listing reads are made again.
+    const twice = ['getStorageProgram', 'getStorageProgram'];
+    assert.deepEqual([s.reads.map(read => read.message), effects(s.events)], [[...twice, 'getAddressNonce', ...twice], []]);
+    assert.equal(await answer(first), 200);
+    assert.equal(await answer(await s.link(1), false), 200);
+    expectResult(await s.result, { error: 'second_approval_declined' }, true);
+    assert.ok(s.reads.every(read => read.target === s.runtime.admission.expected.endpoint));
+    const [start, ...later] = s.runtime.actions.calls, { anchorNonce } = start.intent.writes.find(write => write.anchorNonce !== undefined);
+    assert.deepEqual([start.step, anchorNonce, later], ['start', nonce + 1, []]);
+  }
+
+  const other = signedListing({ offering: { ...signedListing().offering, title: 'Another report' } }), at = (read, reply) => ({ stored: n => n === read ? reply : {} });
+  const swapped = { response: record(other) }, large = { response: { ...record(other), data: 'x'.repeat(1_048_576) } }, denied = { result: 403, response: null };
+  for (const [name, faults, reason, reads, answered = { error: reason }] of [
+    ['other bytes for the reader', at(0, swapped), 'listing_hash_mismatch', [1, 0]],
+    ['other bytes for the purchase', at(1, swapped), 'listing_hash_mismatch', [2, 0]],
+    ['a reply over the size limit', at(0, large), 'listing_read_unavailable', [1, 0]],
+    ['a reply over the size limit for the purchase', at(1, large), 'chain_rpc_too_large', [2, 0], plain],
+    ['a refused read', at(0, denied), 'listing_read_unavailable', [1, 0]],
+    ['a refused read for the purchase', at(1, denied), 'storage_read_denied', [2, 0], plain],
+    ['a refused nonce read', { account: () => ({ result: 500, response: null }) }, 'address_info_failed', [2, 1], plain],
+    ['a malformed nonce', { account: () => ({ result: 200, response: { nonce: '7' } }) }, 'address_info_malformed', [2, 1], plain],
+  ]) await t.test(name, async t => {
+    const s = await listingSession(t, { chain: true }, faults), opened = s.active[0].promise.then(() => assert.fail('a page opened'));
+    expectResult(await Promise.race([s.buy(), opened]), answered, true);
+    assert.equal(s.reason, reason);
+    assert.deepEqual([[s.count('getStorageProgram'), s.count('getAddressNonce')], s.runtime.actions.calls, s.links], [reads, [], []]);
+  });
+
+  // Each link turned back alone: the reads follow the runtime's own fetch, and an admission of another node is refused.
+  let elsewhere = 0;
+  const s = await listingSession(t, { chain: true, modify: runtime => ({ ...runtime, fetchImpl: async () => { elsewhere++; throw Error('other fetch'); } }) });
+  expectResult(await s.buy(), { error: 'listing_read_unavailable' }, true);
+  assert.deepEqual([s.reads, elsewhere > 0], [[], true]);
+  for (const [change, message] of [[{ rpcUrl: 'https://other.invalid/' }, 'testnet_admission_refused'], [null, 'chain_admission_node_mismatch']]) {
+    await assert.rejects(listingSession(t, { chain: true, modify: runtime => ({ ...runtime, ...change ?? { admission: { ...runtime.admission, expected: { ...runtime.admission.expected, endpoint: 'https://other.invalid/' } } } }) }), { message });
   }
 });
 

@@ -3,7 +3,7 @@ import { CLAIM, LISTING_ID, safeCursor } from './directory.mjs';
 
 const localRefusals = new Set([
   'funded_purchase_unavailable', 'approval_expiry_invalid', 'directory_origin_required',
-  'testnet_admission_refused', 'approval_terminal_unavailable',
+  'testnet_admission_refused', 'approval_terminal_unavailable', 'listing_mismatch',
 ]);
 
 // What a refused search may say: the Directory client's outward code and its cause.
@@ -74,8 +74,9 @@ export function toolHandler(run, describeRefusal) {
 
 const readOnly = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true };
 
-/** Registers read-only tools for the Directory's bounded projection and the verified Listing reader. */
-export function registerDiscoveryTools(server, { directoryClient, getListing, register }) {
+/** Registers read-only tools for the Directory's bounded projection and the verified Listing reader. A read Listing is shown
+ * only through `projectListing(result, request)`; if that refuses, the reader's result is not shown instead. */
+export function registerDiscoveryTools(server, { directoryClient, getListing, projectListing, register }) {
   register('dacs_search', server, z.object({
     query: z.string().min(1).max(200).optional(),
     category: z.string().min(1).max(64).optional(),
@@ -88,7 +89,10 @@ export function registerDiscoveryTools(server, { directoryClient, getListing, re
     annotations: readOnly,
   });
 
-  register('dacs_get_listing', server, coordinates, toolHandler(args => getListing(args)), {
+  register('dacs_get_listing', server, coordinates, toolHandler(async ({ listingId, version, seller }) => {
+    const request = { listingId, version, seller };
+    return projectListing(await getListing(request), request);
+  }), {
     description: 'Check the Listing and its purchase terms. Discovery hints alone cannot authorize a purchase.',
     annotations: readOnly,
   });
