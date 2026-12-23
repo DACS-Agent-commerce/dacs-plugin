@@ -302,12 +302,17 @@ async function pageWorld(t, portalAutoAdvance, page, { beforeVerify = async () =
   });
   const server = await listenApp(world.app), kill = join(world.dataDir, 'KILL');
   t.after(() => server.close());
-  async function open(p, { noted = false, onSend = () => {} } = {}) {
+  async function open(p, { noted = false, onSend = () => {}, reply = { success: true, data: { hash: HASH_1 } } } = {}) {
     const { status, terms, termsHash } = world.ops.get(p.accountId, p.id), sent = [], shared = tabStorage();
     if (noted) shared.setItem(`dacs:payment:${p.id}`, JSON.stringify({ nonce: 7, txHash: HASH_1 }));
     const h = portalHarness({ status }, null, { page, shared, token: p.token, profile: PINNED, fixture: { id: p.id, terms, termsHash, address: BUYER },
       transport: (path, options) => { sent.push([path.split('/').slice(5).join('/'), JSON.parse(options.body)]); return fetch(`${server.origin}${path}`, options); } });
-    h.context.fakeProvider.request = async (request) => { h.wallet.push(request); onSend(); return { success: true, data: { hash: HASH_1 } }; };
+    h.context.fakeProvider.request = async (request) => {
+      h.wallet.push(request);
+      if (request.method === 'readEffectHistory') return { success: true, data: { lane: request.params[0].lane, hash: null, records: [] } };
+      onSend();
+      return reply;
+    };
     t.after(() => h.destroy());
     const flow = h.document.getElementById('flow'), buttons = () => flow.querySelectorAll('button');
     await h.start();
@@ -472,3 +477,15 @@ test('the suspended row goes only when the client took the resumed call: a refus
     assert.equal(rowOf(p)?.cause, 'stopped');
   });
 });
+
+for (const [page, portalAutoAdvance] of PAGES) {
+  test(`${page} page: a wallet refusal reported while the stop file is there never names cancelled terms as the reason`, async (t) => {
+    const w = await pageWorld(t, portalAutoAdvance, page), p = w.seed('page-refusal', 'approved');
+    const { sent, text, labels, click } = await w.open(p, { onSend: w.stop, reply: { success: false, data: null, error: { code: 'user_rejected', message: 'TEST rejected' } } });
+    await click('Send payment from wallet');
+    assert.equal(sent.at(-1)[0], 'report');
+    assert.ok(text().includes(`Nothing was sent. Nothing was paid. You can ask to cancel this purchase. Keep your order number: ${p.id}.`), text());
+    assert.ok(!text().includes('same terms as a cancelled payment'), text());
+    assert.deepEqual(labels(), [RECHECK]);
+  });
+}

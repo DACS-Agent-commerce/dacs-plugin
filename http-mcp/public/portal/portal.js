@@ -1041,7 +1041,8 @@ async function purchaseFlow(id) {
         if (proof.empty && !reported.evidence?.reportedTxHash && ['payment_handoff', 'payment_uncertain', 'cancelled'].includes(reported.status)) {
           if (server && !proof.local && proof.pending?.()) paymentNotes.clear(id);
           if ((proof.local || server) && !paymentNotes.read(id))
-            unsent = { kind: handoff && reported.verification === null ? 'terms' : 'wallet', status: reported.status };
+            // A report kept while writes are stopped or paused has no verification either, and says nothing about the terms.
+            unsent = { kind: handoff && reported.verification === null && !reported.walletReports ? 'terms' : 'wallet', status: reported.status };
         }
         render(reported);
         if (unsent && !unsent.ended) return;
