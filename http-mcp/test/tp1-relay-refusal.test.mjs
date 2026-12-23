@@ -37,8 +37,9 @@ test('the native relay refuses signed phases once and admits passive readback wi
   assert.equal((await read()).error.code, denied);
   session.setRelayAccess(capability);
   const sign = t.mock.method(Demos.prototype, 'sign');
+  // Without an approved operation the wallet neither signs nor calls the relay.
   const result = await session.request({ method: 'sendTransaction', params: [payment(address)] });
-  assert.equal(result.error.code, 'held_for_review');
+  assert.equal(result.error.code, 'tp1_effect_context_required');
   assert.equal(sign.mock.callCount(), 0);
   for (const [path, body] of [[BINDING_PATH, { phase: 'signature', address }], [RPC_PATH, { method: 'execute' }]]) {
     const response = await relay.post(path, body, capability);

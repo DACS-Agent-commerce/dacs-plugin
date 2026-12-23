@@ -1,6 +1,7 @@
 import { createWalletFence, refuse } from './wallet-fence.mjs';
 import { createDurableEffectBoundary, createDurableRecordStore } from './effect-records.mjs';
 import { ebTransmit, passHoldFor } from './effect-boundary.mjs';
+import { BOUNDED_DEADLINE_MS, withDeadline } from './bounded-http.mjs';
 /** Returns the current pin and connection digest, or null for a missing or foreign endpoint. */
 export function connectionDigest(pin, transportRpcUrl, rpcUrl) {
   try {
@@ -10,16 +11,30 @@ export function connectionDigest(pin, transportRpcUrl, rpcUrl) {
   } catch { /* No current binding. */ }
   return null;
 }
-/** Creates message and transaction passes and public history for one unlock. Pass failures propagate as wallet refusals. */
+/** Creates message and transaction passes and public history (with record causes in `savedCauses`) for one unlock. Pass failures propagate as wallet refusals. */
 export function createSessionBoundary({ address, pin, readStopped, liveness, innerSigner, rpcUrl, transportRpcUrl,
-  indexedDB, locks = globalThis.navigator?.locks, clock }) {
+  indexedDB, locks = globalThis.navigator?.locks, clock, savedCauses = new Set() }) {
   const store = createDurableRecordStore({ indexedDB, locks });
   let fence;
   const walletFence = () => fence ??= createWalletFence({ walletId: address, locks, clock });
-  let active = false;
+  let active = false, step = null, tail = null;
   async function callback(stage, work) {
     active = stage;
     try { return await work(); } finally { innerSigner.disarm(); active = false; }
+  }
+  // The running pass's authority and stop reads, then a synchronous check of the wallet, its approval and connection.
+  async function authTail() {
+    const own = tail;
+    if (!own || !active) throw refuse('eb_effect_outside_stage');
+    await own.checks.readAuthority();
+    const stopped = await own.checks.stopped();
+    return () => {
+      const live = tail === own && active ? liveness() : 'eb_inner_unarmed', approved = own.checks.approval(own.revision);
+      if (live !== true) return live;
+      if (approved !== true) return approved || 'approval_consumed';
+      if (own.checks.connectionDigest() !== own.digest) return 'tp1_local_binding_changed';
+      return stopped === false || (stopped === true ? 'writes_stopped' : 'stop_check_invalid');
+    };
   }
   async function history(lane) {
     const rows = await store.history(lane);
@@ -27,7 +42,8 @@ export function createSessionBoundary({ address, pin, readStopped, liveness, inn
     const { operationId, pinVersion, approvalRevision, bytes } = rows[0];
     const tuple = JSON.parse(lane);
     const hash = tuple[0] === 'msg' ? tuple[3] : JSON.parse(new TextDecoder().decode(bytes)).hash;
-    const records = rows.map(({ seq, kind, stage, passId }) => ({ seq, kind, ...(stage && { stage }), passId }));
+    const records = rows.map(({ seq, kind, stage, passId, cause }) => ({ seq, kind, ...(stage && { stage }), passId,
+      ...(savedCauses.has(cause?.code) && { cause: { code: cause.code } }) }));
     return { lane, identity: { operationId, pinVersion, approvalRevision }, hash, records };
   }
   // The saved transaction whose broadcast started and was not saved as accepted or withheld, or null.
@@ -79,17 +95,26 @@ export function createSessionBoundary({ address, pin, readStopped, liveness, inn
         return underFence(work, handle);
       }
       const journalLock = (lane, work, stepHandle) => withWalletLock(lane, work, stepHandle);
+      // The runtime reaches the effect transport through sendStep() and turns its refusal into an answer: rethrow it.
       const stage = (name, before, transmit) => ({ name, send: (handle, saved) => callback(name, async () => {
-        await before(Uint8Array.from(saved));
-        return ebTransmit(transmit, handle)(saved);
+        let reported;
+        step = { handle, stage: name, lane, bytes: Uint8Array.from(saved), report(error) { reported ??= { error }; },
+          journalLock: (journalLane, work) => withWalletLock(journalLane, work, handle) };
+        try {
+          await before(Uint8Array.from(saved));
+          return await (async () => transmit())().finally(() => { if (reported) throw reported.error; });
+        } finally { step = null; }
       }) });
+      const own = tail = { checks, revision: identity.approvalRevision, digest: checks.connectionDigest() };
       return pass.runPass({ ...identity, lane, sign: handle => callback('sign', async () => {
         const signed = await sign(handle, journalLock);
         signedText = JSON.stringify(signed) ?? '';
-      }), stages: [stage('confirm', beforeConfirm, confirm), stage('broadcast', beforeBroadcast, broadcast)] });
+      }), stages: [stage('confirm', beforeConfirm, confirm), stage('broadcast', beforeBroadcast, broadcast)] }).finally(() => { if (tail === own) tail = null; });
     }
+    // A submission still open at the deadline ends its stage unknown and frees the wallet. Its late answer is dropped.
     const request = { ...identity, lane, stages: [{ name: 'dispatch', send: (handle, signed) =>
-      callback('dispatch', () => ebTransmit((saved) => submit(Array.from(saved, (b) => b.toString(16).padStart(2, '0')).join('')), handle)(signed)) }] };
+      callback('dispatch', () => ebTransmit((saved) => withDeadline(submit(Array.from(saved, (b) => b.toString(16).padStart(2, '0')).join('')),
+        BOUNDED_DEADLINE_MS, clock), handle)(signed)) }] };
     if (resume) {
       const { signed } = await store.head(lane);
       if (!signed || signed.operationId !== operationId || signed.approvalRevision !== identity.approvalRevision
@@ -101,5 +126,6 @@ export function createSessionBoundary({ address, pin, readStopped, liveness, inn
     return pass.runPass(request);
   }
   return { transaction: spec => run(spec, false, true), replaceConnection: work => walletFence().replaceConnection(work),
-    message: (spec) => run(spec, false), resume: (spec) => run(spec, true), history, openBroadcast, inCallback: () => Boolean(active) };
+    message: (spec) => run(spec, false), resume: (spec) => run(spec, true), history, openBroadcast, inCallback: () => Boolean(active),
+    sendStep: () => step, authTail };
 }
