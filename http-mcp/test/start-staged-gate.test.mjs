@@ -210,10 +210,21 @@ test('approvalRevision binds the immutable scope and ignores record id, clocks a
 test('one wallet consent stays valid through two refreshes and signer tail, permits one submit, and refuses invalidation or reuse', async () => {
   const w = await openTestnet();
   let submitCalls = 0;
+  let liveDuplicateRejected = false;
   const res = await w.gate.signDelegation(w.input.start.delegation.payload, {
     message: w.delegationMsg,
-    submit: async (sig) => { submitCalls += 1; return { accepted: sig }; },
+    submit: async (sig) => {
+      submitCalls += 1;
+      if (submitCalls === 1) {
+        // While tok is still live inside the first send, a second submit must reject via tok.dispatched.
+        assert.equal(w.lastEffect.approval(), true);
+        await assert.rejects(w.lastEffect.submit(sig), { code: 'approval_consumed' });
+        liveDuplicateRejected = true;
+      }
+      return { accepted: sig };
+    },
   });
+  assert.equal(liveDuplicateRejected, true);
   assert.equal(res.type, 'ed25519');
   assert.equal(res.address, w.wallet);
   assert.deepEqual(res.submitted, { accepted: res.signature });

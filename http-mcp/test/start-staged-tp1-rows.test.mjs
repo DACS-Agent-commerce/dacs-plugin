@@ -381,6 +381,19 @@ test('stage 2-3 challenge time, identity message and Vet ref checks enforce exac
     await assert.rejects(runStart(w.runArgs()), { name: 'IntentMismatch', field: 'identity' });
     assert.equal(w.signed.length, 0);
   }
+
+  // Context answer carrying an identity bundle different from the retained presentation refuses before Agreement signing.
+  {
+    const fx = await makeStagedFixture({ resumeKind: 'pending-context' });
+    const alteredBundle = { ...fx.bundle, presentedAt: fx.bundle.presentedAt - 1 };
+    const w = makeStagedWorld(fx, {
+      onStage: async (stage) => (stage === 'context'
+        ? { status: 200, json: { ...fx.answers.context.json, identity: { bundle: alteredBundle } } }
+        : fx.answers[stage]),
+    });
+    await assert.rejects(runStart(w.runArgs()), { name: 'IntentMismatch', field: 'identity' });
+    assert.equal(w.signed.length, 0);
+  }
 });
 
 test('mounted page sets sdk: true only for exact approved 8-member TP-1 boot answer and checks open/throw matrix for missing, malformed, held and off', async () => {
