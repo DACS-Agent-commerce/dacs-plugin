@@ -293,6 +293,7 @@ async function composeOver(t, h, node, origins) {
   const composed = await composeSdkPurchasesOn({ config: h.config, db, accounts, ops, coordinates, challenges, directory, chain,
     fetchImpl: routedFetch(node, origins), now: () => Date.now(), logger: createLogger({ level: 'error', sink: () => {} }), stopped: () => false,
     preflight: await preflightSwitchOn({ config: h.config }) });
+  composed.installRecoveryGate({ beforeAdmittedEffect: composed.reserveEffectIds });
   t.after(() => composed.close());
   return composed;
 }

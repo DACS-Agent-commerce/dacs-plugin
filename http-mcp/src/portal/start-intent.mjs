@@ -26,8 +26,10 @@ import { intentProfile } from '../../public/portal-intent/intent.mjs';
 
 export const START_INTENT_TTL_MS = 10 * 60 * 1000;
 
-export function createStartIntents({ purchases, accounts, chain = null, now = () => Date.now(), ttlMs = START_INTENT_TTL_MS, maxRecords = 1024 }) {
+export function createStartIntents({ purchases, accounts, chain = null, reservedStartId, now = () => Date.now(), ttlMs = START_INTENT_TTL_MS, maxRecords = 1024 }) {
   const records = new Map();
+  // Evicting a Start must never make its old id available again in this process.
+  const reservedTaken = new Set();
   const latest = new Map(); // operation id -> its one current Start record id
   // operation id -> the generation of the newest Start that arrived for it,
   // allocated before any await so arrival order, not completion, decides.
@@ -50,7 +52,9 @@ export function createStartIntents({ purchases, accounts, chain = null, now = ()
       records.delete(oldest);
       if (latest.get(record.operationId) === oldest) latest.delete(record.operationId);
     }
-    const id = randomBytes(16).toString('base64url');
+    const reserved = reservedTaken.has(operation.id) ? null : reservedStartId?.(operation.id);
+    if (reserved != null) reservedTaken.add(operation.id);
+    const id = reserved ?? randomBytes(16).toString('base64url');
     const record = Object.freeze({ id, operationId: operation.id, accountId: operation.accountId, wallet, termsHash: operation.termsHash,
       expiresAt: Math.min(now() + ttlMs, Date.parse(operation.expiresAt)),
       generatedAt: operation.state.protocol.planned?.draft.generatedAt ?? now() });
