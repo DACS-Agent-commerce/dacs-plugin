@@ -27,6 +27,23 @@ function requireFlags(files) {
   assert.deepEqual(problems, [], problems.join('\n'));
 }
 
+// The entries of a `paths:` or `paths-ignore:` list in the `on:` block only say when a workflow starts.
+// Everything else in the file counts, comments and lists in another form included.
+function withoutTriggerPaths(source) {
+  let inTrigger = false;
+  let listIndent = -1;
+  return source.split('\n').filter((line) => {
+    if (/^\s*(?:#|$)/.test(line)) return true;
+    const indent = line.search(/\S/);
+    if (indent === 0) inTrigger = /^(?:on|'on'|"on"):\s*(?:#.*)?$/.test(line);
+    if (inTrigger && listIndent >= 0 && indent >= listIndent && /^\s*- /.test(line)) return false;
+    listIndent = inTrigger && /^\s+paths(?:-ignore)?:\s*(?:#.*)?$/.test(line) ? indent : -1;
+    return true;
+  }).join('\n');
+}
+
+const usesHttpMcp = (source) => /http-mcp|wallet-build/.test(withoutTriggerPaths(source));
+
 function filesUnder(dir) {
   return readdirSync(join(root, dir), { withFileTypes: true }).flatMap((entry) => {
     const file = join(dir, entry.name);
@@ -38,7 +55,8 @@ function filesUnder(dir) {
 test('http-mcp installs always pass --omit=optional', () => {
   const workflows = readdirSync(join(root, '.github/workflows'))
     .filter((name) => /\.ya?ml$/.test(name)).map((name) => `.github/workflows/${name}`)
-    .filter((file) => /http-mcp|wallet-build/.test(readFileSync(join(root, file), 'utf8')));
+    .filter((file) => usesHttpMcp(readFileSync(join(root, file), 'utf8')));
+  assert.ok(workflows.includes('.github/workflows/http-mcp-tests.yml'), 'the http-mcp workflow is checked');
   const files = [...filesUnder('http-mcp/scripts'), ...filesUnder('http-mcp/test/helpers'),
     ...filesUnder('http-mcp/wallet-build'), 'http-mcp/package.json',
     'http-mcp/Dockerfile', 'http-mcp/test/overnight-package.test.mjs', ...workflows];
@@ -68,6 +86,38 @@ test('install flag fixture exempts only a workflow step that runs in wallet-buil
   assert.deepEqual(missingFlags('workflow.yml', step('http-mcp')), [
     'workflow.yml:2: install requires --omit=optional',
   ]);
+});
+
+test('install flag fixture skips a workflow that names http-mcp only in its trigger paths', () => {
+  const workflow = ({ trigger = '', steps = '' } = {}) => `on:
+  pull_request:
+    paths:
+      - 'stdio-mcp/**'
+      # Files the buyer reads.
+      - 'http-mcp/src/mcp/bounded-json.mjs'
+  push:
+    paths-ignore:
+    - 'http-mcp/wallet-build/**'
+${trigger}jobs:
+  buyer:
+    steps:
+      - run: npm ci --ignore-scripts
+        working-directory: stdio-mcp
+${steps}`;
+  assert.equal(usesHttpMcp(workflow()), false);
+  const step = workflow({ steps: '      - run: npm ci --ignore-scripts\n        working-directory: http-mcp\n' });
+  assert.equal(usesHttpMcp(step), true);
+  assert.deepEqual(missingFlags('workflow.yml', step), [
+    'workflow.yml:13: install requires --omit=optional',
+    'workflow.yml:15: install requires --omit=optional',
+  ]);
+  for (const [name, source] of [
+    ['a command', workflow({ steps: '      - run: npm ci --prefix http-mcp\n' })],
+    ['a script', workflow({ steps: '      - run: node http-mcp/scripts/candidate-archives.mjs\n' })],
+    ['an environment value', workflow({ steps: '      - run: npm ci\n        env:\n          TARGET: http-mcp\n' })],
+    ['a paths list outside the trigger', workflow({ steps: '      - uses: example/action\n        with:\n          paths:\n            - http-mcp\n' })],
+    ['another trigger list', workflow({ trigger: '    branches:\n      - http-mcp\n' })],
+  ]) assert.equal(usesHttpMcp(source), true, name);
 });
 
 test('install flag fixture exempts SDK source setup but still checks the plugin install', () => {
