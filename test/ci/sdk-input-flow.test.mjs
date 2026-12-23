@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { chmodSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
 import { candidateArchiveName } from '../../scripts/ci/sdk-input.mjs';
 import { makeTempDir } from '../lib/gate-fixtures.mjs';
-import { commandOf, makeJobCheckout, readWorkflow, runSteps, stepsOf } from '../lib/workflow-fixtures.mjs';
+import { CLIENT_ARCHIVE, makeFlowCheckout, runFlow } from '../lib/import-check-flow-fixtures.mjs';
+import { approvalRecord, commandOf, jobsOf, makeBuyerCheckout, makeJobCheckout, parseStep, readWorkflow, runJob, runSteps, stepsOf } from '../lib/workflow-fixtures.mjs';
 
 const SDK_KEY = '@kynesyslabs/demosdk';
 const SDK_LOCK_KEY = `node_modules/${SDK_KEY}`;
@@ -102,4 +104,77 @@ test('the stdio job\'s own preparation commands, run with a forbidden SDK spec i
     assert.equal(JSON.parse(runs[0].stdout).roots.find(({ root }) => root === STDIO_JOB.root).cause, cause);
     assert.equal(npmCalls, '');
   });
+});
+
+const BUYER_JOBS = ['buyer', 'buyer-floor'];
+
+test('each import-check, buyer and buyer-floor job\'s own preparation commands, run with a forbidden SDK spec and instrumented npm, fail at validation before npm; stale dist is removed and rebuilt before use', async (t) => {
+  const text = readWorkflow('buyer-archives.yml');
+  const jobs = jobsOf(text);
+
+  await t.test('import-check: a path spec committed in either plugin stops both preparations before any npm call', async () => {
+    for (const root of ['http-mcp', 'stdio-mcp']) {
+      const manifest = JSON.stringify({ name: 'fixture', version: '1.0.0', dependencies: { [SDK_KEY]: 'file:../sdk' } });
+      const run = await runFlow(makeFlowCheckout({ files: { [`${root}/package.json`]: manifest } }));
+      assert.deepEqual(['prepare_http', 'prepare_stdio', 'checker_capability', 'check_http', 'check_stdio'].map((id) => run.step(id).outcome), ['failure', 'failure', 'failure', 'skipped', 'skipped'], root);
+      assert.deepEqual(run.calls, [], root);
+      for (const report of Object.values(run.reports)) assert.deepEqual([report.status, report.cause], ['unverifiable', 'installation-mismatch'], root);
+    }
+  });
+
+  await t.test('import-check: a restored archive that is missing or has another sha512 stops the job before any npm call, and both reports say so', async () => {
+    const checkout = makeFlowCheckout();
+    for (const [archives, cause] of [[{ 'other.tgz': '' }, 'candidate-archive-missing'], [{ [CLIENT_ARCHIVE]: 'other bytes' }, 'candidate-archive-sha512-mismatch']]) {
+      const run = await runFlow(checkout, { archives });
+      const packed = run.step('sdk_archives');
+      assert.equal(packed.status, 2, cause);
+      const { archives: source, roots } = JSON.parse(packed.stdout);
+      assert.deepEqual([source, roots.find(({ root }) => root === 'stdio-mcp').cause], ['restored', cause]);
+      assert.deepEqual(run.calls, [], cause);
+      assert.deepEqual(['prepare_http', 'prepare_stdio', 'checker_suite', 'checker_capability', 'check_http', 'check_stdio'].map((id) => run.step(id).outcome), ['failure', 'failure', 'failure', 'failure', 'skipped', 'skipped'], cause);
+      for (const report of Object.values(run.reports)) assert.deepEqual([report.status, report.cause], ['unverifiable', 'installation-mismatch'], cause);
+      assert.deepEqual([Object.keys(run.reports).length, run.steps.at(-1).status, run.steps.at(-1).stderr], [2, 2, 'unverifiable: sdk-archives=failure\n'], cause);
+    }
+  });
+
+  for (const id of BUYER_JOBS) {
+    const steps = stepsOf(jobs[id]);
+    const validation = steps.findIndex((step) => /sdk-input\.mjs --prepare buyer /.test(commandOf(step) ?? ''));
+    const install = steps.findIndex((step) => (commandOf(step) ?? '').startsWith('npm ci '));
+
+    for (const root of ['stdio-mcp', 'stdio-mcp/buyer']) {
+      for (const [label, cause, plant] of FORBIDDEN_INPUTS) {
+        await t.test(`${id}: ${label} of ${root} fails at validation with exit 1, alone and in the whole job, and npm is never invoked`, async () => {
+          const checkout = makeBuyerCheckout(({ editJson }) => plant(editJson, root));
+          const temp = makeTempDir('runner-temp');
+          const { runs, npmCalls } = runSteps(checkout, jobs[id], steps.slice(validation, install + 1), { RUNNER_TEMP: temp, DACS_BUYER_CANDIDATE_DIR: temp });
+          assert.deepEqual([runs.length, runs[0].status, npmCalls], [1, 1, '']);
+          assert.match(runs[0].stderr, /^sdk-input-refused: /);
+          assert.equal(JSON.parse(runs[0].stdout).roots.find((row) => row.root === root).cause, cause);
+
+          const whole = await runJob(text, id, checkout, { vars: { DACS_BUYER_APPROVAL_RECORD: JSON.stringify(approvalRecord(checkout)) } });
+          assert.equal(whole.step('Verify the SDK archives').status, 1);
+          assert.equal(whole.step('Verify the SDK archives').stderr, `the SDK input is refused: ${root} ${cause}\n`);
+          assert.equal(whole.npmCalls, '');
+        });
+      }
+    }
+
+    await t.test(`${id}: the build starts from an empty output folder`, () => {
+      const parsed = steps.map(parseStep);
+      const clean = parsed.findIndex((step) => step.run === 'rm -rf dist');
+      const pair = parsed.slice(clean, clean + 2);
+      assert.deepEqual(pair.map((step) => [step.run, step['working-directory']]), [['rm -rf dist', 'stdio-mcp'], ['npm run build', 'stdio-mcp']]);
+      const [checkout, tools] = [makeJobCheckout(), makeTempDir('build-double')];
+      writeFileSync(path.join(tools, 'npm'), '#!/bin/sh\n[ "$*" = "run build" ] && mkdir dist && echo built > dist/server.js\n');
+      chmodSync(path.join(tools, 'npm'), 0o755);
+      const dist = path.join(checkout, 'stdio-mcp', 'dist');
+      mkdirSync(dist);
+      writeFileSync(path.join(dist, 'stale'), '');
+      const run = (step) => spawnSync('/bin/bash', ['-e', '-c', step.run], { cwd: path.join(checkout, step['working-directory']), env: { PATH: `${tools}:${process.env.PATH}` } }).status;
+      assert.notEqual(run(pair[1]), 0, 'the double refuses an existing folder');
+      assert.deepEqual(pair.map(run), [0, 0]);
+      assert.deepEqual(readdirSync(dist), ['server.js']);
+    });
+  }
 });

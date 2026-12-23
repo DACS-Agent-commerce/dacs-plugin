@@ -1,13 +1,17 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, truncateSync, writeFileSync } from 'node:fs';
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
-import { checkSdkInput } from '../../scripts/ci/sdk-input.mjs';
-import { REPO_ROOT } from '../lib/gate-fixtures.mjs';
-import { WORKFLOW_DIRECTORY, commandOf, directoryOf, inventoryRoots, makeJobCheckout, readWorkflow, runSteps, stepsOf, workflows } from '../lib/workflow-fixtures.mjs';
+import { candidateArchiveName, checkSdkInput, MAX_ARCHIVE_BYTES } from '../../scripts/ci/sdk-input.mjs';
+import { createFetchPlan, makeBuyerArchiveBundle, makeTgz } from '../lib/buyer-fetch-double.mjs';
+import { REPO_ROOT, git, makeTempDir, sha256, walkFiles } from '../lib/gate-fixtures.mjs';
+import {
+  BUYER_ROOTS, CLIENT, CORE, DEMOSDK, FIXTURE_OWNER_LINES, FIXTURE_OWNER_LINE_HASHES, NODE, VERIFIER, WORKFLOW_DIRECTORY, approvalLine, approvalRecord, commandOf, digestStart, directoryOf, integrityOf, inventoryRoots,
+  jobsOf, lockSdkPackage, makeBuyerCheckout, makeJobCheckout, otherIntegrity, parseStep, readJson, readWorkflow, registryEntry, replaceOnce, runJob, runSteps, setApprovedPackages, stepsOf, withoutNetwork, workflows,
+} from '../lib/workflow-fixtures.mjs';
 
 const GATE_WORKFLOW = 'public-gate.yml';
 const HTTP_WORKFLOW = 'http-mcp-tests.yml';
@@ -500,7 +504,8 @@ test('every workflow packs with the one script, validates the archives, seeds a 
     { file: LINT_WORKFLOW, up: '', folder: 'stdio', cache: 'stdio-npm-cache', prepare: 'stdio' },
     { file: BUYER_WORKFLOW, up: '../', packUp: '', folder: 'stdio', cache: 'stdio-buyer-npm-cache', prepare: 'buyer' },
   ];
-  assert.deepEqual(jobs.map(({ file }) => file).sort(), workflows().filter(({ text }) => text.includes('sdk-candidate')).map(({ file }) => file), 'every workflow that installs the SDK');
+  // The import checker validates the archives and seeds its own cache, so its job only packs them; its steps are fixed below.
+  assert.deepEqual([...jobs.map(({ file }) => file), IMPORT_WORKFLOW].sort(), workflows().filter(({ text }) => text.includes('sdk-candidate')).map(({ file }) => file), 'every workflow that installs the SDK');
   const assertJob = (text, { up, packUp = up, folder, cache, prepare }) => {
     const commands = stepsOf(text).map(commandOf);
     const validation = `node ${up}scripts/ci/sdk-input.mjs --prepare ${prepare} --candidate-dir "$RUNNER_TEMP/${folder}-sdk-candidate"`;
@@ -535,6 +540,916 @@ test('stdio and http-mcp share no archive folder, npm cache or cache key, so the
   const names = (file) => new Set([...readWorkflow(file).matchAll(/(?:\$RUNNER_TEMP|\$\{\{ runner\.temp \}\})\/([\w-]+)/g)].map(([, name]) => name));
   const http = names(HTTP_WORKFLOW);
   assert.ok(http.size > 0);
-  for (const file of [...CANDIDATE_JOBS, BUYER_WORKFLOW]) assert.deepEqual([...names(file)].filter((name) => http.has(name)), [], file);
+  for (const file of [...CANDIDATE_JOBS, BUYER_WORKFLOW, IMPORT_WORKFLOW]) assert.deepEqual([...names(file)].filter((name) => http.has(name)), [], file);
   assert.doesNotMatch(readWorkflow(HTTP_WORKFLOW), /stdio-sdk-archives/);
+});
+
+const IMPORT_WORKFLOW = 'import-check.yml';
+const ARCHIVES_WORKFLOW = 'buyer-archives.yml';
+const BUYER_JOBS = ['buyer', 'buyer-floor'];
+const RUN_ROOT = '$DACS_IMPORT_CHECK_RUN_ROOT';
+const checkoutOf = (ref) => ({ env: {}, uses: 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1', with: { ref, 'persist-credentials': 'false' } });
+const WRAPPER_COMMANDS = ['prepare --plugin http-mcp', 'prepare --plugin stdio', 'check --plugin http-mcp', 'check --plugin stdio'].map((command) => `node scripts/ci/import-check.mjs ${command}`);
+const notCovered = (packages) => [...packages].sort((a, b) => (a.name < b.name ? -1 : 1)).map(({ name, version }) => `${quoted(name)} ${version}: not covered by the owner's approval`);
+const VERIFY_COMMAND = `node ${VERIFIER} --approval-record "$RUNNER_TEMP/buyer-approval.json" --repo "$GITHUB_WORKSPACE" --candidate-dir "$DACS_BUYER_CANDIDATE_DIR"`;
+const BUYER_SDK_INPUT = 'node scripts/ci/sdk-input.mjs --prepare buyer --candidate-dir "$DACS_BUYER_CANDIDATE_DIR"';
+const BUYER_SEED = 'node scripts/ci/seed-sdk-cache.mjs buyer "$DACS_BUYER_CANDIDATE_DIR" "$RUNNER_TEMP/buyer-npm-cache"';
+const VERIFY_STEP = 'Verify the SDK archives';
+const parsedSteps = (job) => stepsOf(job).map(parseStep);
+const quoted = (name) => JSON.stringify(name);
+
+/** Runs one buyer job of the committed workflow in `checkout` with `record` (a value, or the text itself) as the repository variable, and without a network. */
+async function runBuyerJob(job, checkout, record) {
+  const network = withoutNetwork();
+  const vars = record === undefined ? {} : { DACS_BUYER_APPROVAL_RECORD: typeof record === 'string' ? record : JSON.stringify(record) };
+  const run = await runJob(readWorkflow(ARCHIVES_WORKFLOW), job, checkout, { vars, before: (step) => (step.name === VERIFY_STEP ? network.env : {}) });
+  return { ...run, verify: run.step(VERIFY_STEP), requests: network.requests() };
+}
+
+/** Asserts that the verify step of `run` ended the job with `status` and printed exactly `lines`: no request, no output on stdout, and none of the later steps. */
+function assertStopped(run, status, lines, label) {
+  assert.deepEqual([run.verify.status, run.verify.stderr, run.verify.stdout], [status, lines.map((line) => `${line}\n`).join(''), ''], label);
+  const after = run.steps.slice(run.steps.findIndex((step) => step.name === VERIFY_STEP) + 1);
+  assert.ok(after.length > 0 && after.every(({ outcome }) => outcome === 'skipped'), 'nothing runs after the verify step');
+  assert.deepEqual([run.npmCalls, run.requests, run.conclusion], ['', [], 'failure']);
+}
+
+/** Runs both buyer jobs side by side in `checkout` and asserts that each stopped with `status` and `lines`. */
+async function bothJobsStop(checkout, record, status, lines, label) {
+  for (const run of await Promise.all(BUYER_JOBS.map((job) => runBuyerJob(job, checkout, record)))) assertStopped(run, status, lines, label);
+}
+
+let unchanged;
+/** The buyer checkout with the committed locks, made once: no job that stops at the verify step writes to it. */
+const unchangedCheckout = () => (unchanged ??= makeBuyerCheckout());
+
+/** Runs `record` (default: the one that agrees with the locks, changed by `edit`) through both buyer jobs and asserts one refusal in both. */
+async function refusesInBothJobs({ plant, edit = (record) => record, record, status, lines }) {
+  const checkout = plant ? makeBuyerCheckout(plant) : unchangedCheckout();
+  const agreed = record ?? approvalRecord(checkout);
+  const given = edit(agreed) ?? agreed;
+  const expected = typeof lines === 'function' ? lines(checkout) : lines;
+  assert.ok(!expected.some((line) => line.includes("not covered by the owner's approval")), 'a refusal is told apart from the coverage stop');
+  await bothJobsStop(checkout, given, status, expected);
+}
+
+const place = (where, version, integrity) => `${where} ${version} ${digestStart(integrity)}`;
+const sameVersion = (name, version, first, second) => `${quoted(name)} ${version}: same version, different archive: ${place(first[0], version, first[1])}, ${place(second[0], version, second[1])}`;
+const otherVersion = (name, first, second) => `${quoted(name)} ${first[1]}: different version: ${place(...first)}, ${place(...second)}`;
+const otherAddress = (name, root) => `${quoted(name)}: not the registry address of its own package in ${root}/package-lock.json`;
+const [STDIO_LOCK, BUYER_LOCK] = BUYER_ROOTS.map((root) => `${root}/package-lock.json`);
+const HTTP_LOCK = 'http-mcp/package-lock.json';
+const RECORD = 'the approval record';
+const OTHER_VERSION = '9.9.9-fixture.1';
+const lineOf = (record, name) => record.packages.find((line) => line.name === name);
+const committedCore = () => readJson(path.join(REPO_ROOT, HTTP_LOCK)).packages[`node_modules/${CORE}`];
+const committed = (name) => readJson(path.join(REPO_ROOT, STDIO_LOCK)).packages[`node_modules/${name}`];
+const editEntry = (editJson, root, name, edit) => editJson(root, 'package-lock.json', (lock) => edit(lock.packages[`node_modules/${name}`]));
+
+test('import-check prepares both plugins and the buyer when present; all three jobs validate SDK input before npm; wrapper calls share one identity, checker suite runs in the prepared stdio path, reports upload under exact names, buyer roots match dependency-roots.json, and the floor refusal step is unverifiable on 20.19.0', { concurrency: 4 }, async (t) => {
+  const running = [];
+  const subtest = (name, run) => running.push(t.test(name, run));
+  const [text, buyerText] = [IMPORT_WORKFLOW, ARCHIVES_WORKFLOW].map(readWorkflow);
+  const jobs = { ...jobsOf(text), ...jobsOf(buyerText) };
+  const roots = JSON.parse(readFileSync(path.join(REPO_ROOT, 'scripts', 'ci', 'dependency-roots.json'), 'utf8')).roots;
+
+  subtest('import-check runs on every pull request and push, the two buyer jobs start only by hand, all on the pinned image with time limits, from the triggering commit, and the buyer file names no archive recipe of the test workflows', () => {
+    const expected = { 'import-check': ['import-check', 40], buyer: ['buyer archives', 25], 'buyer-floor': ['buyer-floor', 25] };
+    const assertShape = (workflow, name, triggers, ids, ref) => {
+      const code = workflow.replaceAll(/^ *#.*\n/gm, '');
+      assert.equal(code.slice(0, code.indexOf('\njobs:\n')), `name: ${name}\n\non:\n${triggers.map((trigger) => `  ${trigger}:\n`).join('')}\npermissions:\n  contents: read\n`);
+      const found = jobsOf(workflow);
+      assert.deepEqual(Object.keys(found), ids);
+      for (const [id, job] of Object.entries(found)) {
+        const [shown, timeout] = expected[id];
+        assert.match(job, new RegExp(`^ {2}${id}:\\n {4}name: ${shown}\\n {4}runs-on: ubuntu-24\\.04\\n {4}timeout-minutes: ${timeout}\\n`));
+        assert.deepEqual(parsedSteps(job)[0], checkoutOf(ref), id);
+        assert.doesNotMatch(job, /continue-on-error|defaults:|^ {4}(?:if|needs):/m, id);
+      }
+    };
+    const assertImport = (workflow) => assertShape(workflow, 'import-check', ['pull_request', 'push'], ['import-check'], HEAD_COMMIT_EXPRESSION);
+    const assertBuyers = (workflow) => {
+      assertShape(workflow, 'buyer-archives', ['workflow_dispatch'], BUYER_JOBS, '${{ github.sha }}');
+      assert.doesNotMatch(workflow, /^\s*(?:- )?if:/m, 'no job or step is conditional');
+    };
+    assertImport(text);
+    assertBuyers(buyerText);
+    for (const [id, [, timeout]] of Object.entries(expected)) {
+      const [whole, assertWhole] = id === 'import-check' ? [text, assertImport] : [buyerText, assertBuyers];
+      const withoutLimit = whole.replace(jobs[id], jobs[id].replace(`    timeout-minutes: ${timeout}\n`, ''));
+      assert.notEqual(withoutLimit, whole);
+      assert.throws(() => assertWhole(withoutLimit), `${id}: a job without a time limit is refused`);
+    }
+    for (const trigger of ['pull_request', 'push']) {
+      assert.throws(() => assertImport(text.replace(`  ${trigger}:\n`, '')), `import-check without ${trigger}`);
+      assert.throws(() => assertImport(text.replace(`  ${trigger}:\n`, `  ${trigger}:\n    branches: [main]\n`)), `import-check with a filter on ${trigger}`);
+      assert.throws(() => assertBuyers(buyerText.replace('  workflow_dispatch:\n', `  workflow_dispatch:\n  ${trigger}:\n`)), `the buyer jobs with ${trigger}`);
+    }
+    for (const line of ['    if: github.event_name != \'pull_request\'\n', '    continue-on-error: true\n']) {
+      assert.throws(() => assertBuyers(buyerText.replace('    runs-on:', () => `${line}    runs-on:`)), `a buyer job with ${line.trim()}`);
+    }
+    for (const line of ['        if: always()\n', '        continue-on-error: true\n']) {
+      assert.throws(() => assertBuyers(buyerText.replace('        run: node', () => `${line}        run: node`)), `a buyer step with ${line.trim()}`);
+    }
+    assert.doesNotMatch(buyerText, /sdk-archives\.mjs|stdio-sdk-archives-|stdio-sdk-candidate|stdio-buyer-npm-cache/);
+    for (const workflow of [text, buyerText]) assertOneRecipe(workflow);
+  });
+
+  subtest('the import-check job packs the shared archives on the packing release, checks a tree from Git objects without metadata changes on its own runtime, runs its steps in order, each under its own condition, and gives the five wrapper calls one identity', () => {
+    const job = jobs['import-check'];
+    const steps = parsedSteps(job);
+    assert.match(job, new RegExp(`^ {4}env:\\n {6}DACS_IMPORT_CHECK_MODE: candidate\\n {6}DACS_IMPORT_CHECK_TARGET_COMMIT: ${literal(HEAD_COMMIT_EXPRESSION)}\\n {4}steps:$`, 'm'));
+    const ready = '${{ !cancelled() }}';
+    const probed = "${{ !cancelled() && steps.checker_capability.outcome == 'success' }}";
+    assert.deepEqual(steps.slice(1, 3).map((step) => [step.name, step.if]), [['Create the run folder and its private list', undefined], ['Write the tree of the target commit from Git objects', undefined]]);
+    assert.deepEqual(steps[2].run.split('\n').slice(0, 5), ['tree="$DACS_IMPORT_CHECK_RUN_ROOT/candidate-tree"', 'mkdir "$tree"', 'git archive --output="$tree.tar" "$DACS_IMPORT_CHECK_TARGET_COMMIT"',
+      'tar -xf "$tree.tar" -C "$tree"', 'echo \'[]\' > "$DACS_IMPORT_CHECK_RUN_ROOT/metadata-changes.json"']);
+    assert.deepEqual(steps.slice(3, 7).map((step) => [step.with['node-version'] ?? step.run, step.if]), [['22.22.2', undefined], [undefined, undefined], [ARCHIVE_COMMAND, undefined], ['22.23.3', ready]]);
+    const cacheStep = (job_) => parsedSteps(job_).find((step) => step.uses?.startsWith('actions/cache@'));
+    assert.deepEqual(steps[4], cacheStep(jobsOf(readWorkflow(LINT_WORKFLOW)).eslint), 'the path and key are those of lint.yml');
+    assert.match(steps.at(-1).env.RESULTS, /^sdk-archives=\$\{\{ steps\.sdk_archives\.outcome \}\} /, 'archives that were not packed or verified are unverifiable');
+    assert.deepEqual(steps.slice(7).map((step) => [step.id, step.if]), [
+      ['prepare_http', ready], ['prepare_stdio', ready], ['checker_suite', ready], ['checker_capability', ready], ['check_http', probed], ['check_stdio', probed],
+      ['finalize', 'always()'], ['real_graph', 'always()'], ['upload_http', 'always()'], ['upload_stdio', 'always()'], [undefined, 'always()'],
+    ]);
+    assert.deepEqual([7, 8].map((index) => steps[index].run), WRAPPER_COMMANDS.slice(0, 2));
+    for (const [index, command] of [[11, WRAPPER_COMMANDS[2]], [12, WRAPPER_COMMANDS[3]]]) {
+      assert.ok(steps[index].run.startsWith(`${command} && status=0 || status=$?\n`), steps[index].run);
+    }
+    const byId = Object.fromEntries(steps.filter(({ id }) => id).map((step) => [step.id, step]));
+    assert.match(byId.checker_suite.run, new RegExp(`^cd "${literal(RUN_ROOT)}/stdio/preparation/source/stdio-mcp" && npm run test:thin-plugin$`, 'm'));
+    assert.ok(!('working-directory' in byId.checker_suite) && !/--prefix/.test(byId.checker_suite.run));
+    assert.ok(byId.checker_capability.run.includes(`node scripts/ci/import-check-capability.mjs --http-root "${RUN_ROOT}/http-mcp/preparation/source" --stdio-root "${RUN_ROOT}/stdio/preparation/source/stdio-mcp" --fixtures test/fixtures/import-check-capability\n`));
+    assert.match(byId.finalize.run, /node scripts\/ci\/import-check\.mjs finalize(?: |\n)/);
+    assert.equal(byId.real_graph.run, 'node --test test/ci/import-check-real-graph.mjs');
+    for (const [id, name] of [['upload_http', 'import-check-http-mcp'], ['upload_stdio', 'import-check-stdio-mcp']]) {
+      assert.deepEqual(byId[id].with, { name, path: `\${{ env.DACS_IMPORT_CHECK_RUN_ROOT }}/${name}.json`, 'if-no-files-found': 'error', overwrite: 'true' });
+    }
+    for (const step of steps) assert.doesNotMatch(JSON.stringify(step.env), /DACS_IMPORT_CHECK_/, 'no step replaces a wrapper input');
+    assert.equal([...job.matchAll(/DACS_IMPORT_CHECK_(?:MODE|TARGET_COMMIT):/g)].length, 2);
+    assert.deepEqual([...job.matchAll(/echo "DACS_IMPORT_CHECK_(\w+)=.*" >> "\$GITHUB_ENV"/g)].map(([, name]) => name), ['RUN_ROOT', 'PRIVATE_LIST', 'EXTERNAL_PREPARATION', 'METADATA_CHANGES', 'CANDIDATE_DIR'], 'each input is exported once');
+    assert.equal([...job.matchAll(/>> "\$GITHUB_ENV"/g)].length, 5);
+  });
+
+  subtest('the run root is a new private folder outside the checkout, and its list holds the checkout, the run root and the fixture entry of the commit, created once', async () => {
+    const checkout = makeTempDir('checkout');
+    const commit = 'd'.repeat(40);
+    const run = await runJob(text, 'import-check', checkout, { commit });
+    const runRoot = run.env.DACS_IMPORT_CHECK_RUN_ROOT;
+    const created = run.step('Create the run folder and its private list');
+    assert.equal(created.status, 0, created.stderr);
+    assert.equal(path.dirname(runRoot), run.env.RUNNER_TEMP);
+    assert.equal(statSync(runRoot).mode & 0o077, 0);
+    assert.equal(run.env.DACS_IMPORT_CHECK_PRIVATE_LIST, path.join(runRoot, 'private-list.txt'));
+    assert.equal(readFileSync(run.env.DACS_IMPORT_CHECK_PRIVATE_LIST, 'utf8'), `${checkout}\n${runRoot}\nimport-check-fixture-${commit}\n`);
+    assert.match(created.run, /^set -o noclobber$/m, 'an existing list is not replaced');
+    assert.deepEqual([run.env.DACS_IMPORT_CHECK_MODE, run.env.DACS_IMPORT_CHECK_TARGET_COMMIT], ['candidate', commit]);
+  });
+
+  subtest('a failed real-graph step fails the last step of the import-check job as unverifiable', async () => {
+    const checkout = makeTempDir('real-graph-job');
+    const npmDir = makeTempDir('real-graph-npm');
+    mkdirSync(path.join(checkout, 'scripts', 'ci'), { recursive: true });
+    mkdirSync(path.join(checkout, 'test', 'ci'), { recursive: true });
+    writeFileSync(path.join(checkout, 'scripts', 'ci', 'import-check.mjs'), `import { mkdirSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+const root = process.env.DACS_IMPORT_CHECK_RUN_ROOT;
+if (process.argv[2] === 'prepare') mkdirSync(path.join(root, 'stdio', 'preparation', 'source', 'stdio-mcp'), { recursive: true });
+if (process.argv[2] === 'finalize') for (const name of ['http-mcp', 'stdio-mcp']) writeFileSync(path.join(root, \`import-check-\${name}.json\`), '{}');
+`);
+    for (const script of ['import-check-capability.mjs', 'sdk-archives.mjs']) writeFileSync(path.join(checkout, 'scripts', 'ci', script), '');
+    writeFileSync(path.join(checkout, 'test', 'ci', 'import-check-real-graph.mjs'), "import { test } from 'node:test';\ntest('fails', () => { throw new Error('real-graph failure'); });\n");
+    writeFileSync(path.join(npmDir, 'npm'), '#!/bin/sh\nexit 0\n');
+    chmodSync(path.join(npmDir, 'npm'), 0o755);
+    for (const args of [['init', '-q'], ['add', '-A'], ['commit', '-q', '-m', 'fixture']]) git(checkout, args);
+    const run = await runJob(text, 'import-check', checkout, { npm: npmDir, commit: git(checkout, ['rev-parse', 'HEAD']) });
+    const last = run.steps.at(-1);
+    assert.deepEqual(['sdk_archives', 'prepare_http', 'prepare_stdio', 'checker_suite', 'checker_capability', 'check_http', 'check_stdio', 'finalize', 'real_graph', 'upload_http', 'upload_stdio'].map((id) => run.step(id).outcome),
+      ['success', 'success', 'success', 'success', 'success', 'success', 'success', 'success', 'failure', 'success', 'success']);
+    assert.deepEqual([last.status, last.stderr, run.conclusion], [2, 'unverifiable: real-graph=failure\n', 'failure']);
+  });
+
+  subtest('the buyer jobs verify the archives before any other script or npm, install both buyer roots from one new cache and name the folder of every npm step', () => {
+    assert.deepEqual(roots.filter(({ prepare }) => prepare.includes('buyer')).map((root) => root.path), BUYER_ROOTS, 'dependency-roots.json gives the buyer preparation both roots');
+    const install = `npm ci --ignore-scripts --no-audit --no-fund --prefer-offline --cache "$RUNNER_TEMP/buyer-npm-cache"`;
+    const [stdio, buyer] = BUYER_ROOTS;
+    const prepared = [[VERIFY_COMMAND, undefined], [BUYER_SDK_INPUT, undefined], [BUYER_SEED, undefined], [install, stdio], [install, buyer], ['rm -rf dist', stdio], ['npm run build', stdio]];
+    const own = { buyer: [['npm run test:buyer', stdio], ['npm run test:buyer:installed', stdio]], 'buyer-floor': [[BUYER_SDK_INPUT, undefined]] };
+    for (const id of BUYER_JOBS) {
+      const steps = parsedSteps(jobs[id]);
+      const verify = steps.findIndex((step) => step.name === VERIFY_STEP);
+      const after = steps.slice(verify, id === 'buyer' ? undefined : -1);
+      assert.deepEqual(after.map((step) => [step.run, step['working-directory']]), [...prepared, ...own[id]], id);
+      assert.ok(steps.every((step) => step.if === undefined), `${id}: no step is conditional`);
+      for (const step of steps) assert.ok(!/^\s*npm /m.test(step.run ?? '') || step['working-directory'], `${id}: ${step.run} names no folder`);
+      assert.doesNotMatch(steps.slice(0, verify).map((step) => step.run ?? '').join('\n'), /\bnpm (?:ci|install|run|cache)\b|sdk-input|seed-sdk/, `${id}: nothing is prepared before the check`);
+    }
+  });
+
+  subtest('the buyer job keeps the path of Node 20.19.0 and then runs on 22.23.3; the floor job runs on 20.19.0 and ends in a refusal', async () => {
+    const versions = (id) => parsedSteps(jobs[id]).filter((step) => step.uses?.startsWith('actions/setup-node@')).map((step) => step.with['node-version']);
+    assert.deepEqual([versions('import-check'), versions('buyer'), versions('buyer-floor')], [['22.22.2', '22.23.3'], ['20.19.0', '22.23.3'], ['20.19.0']]);
+    const buyer = parsedSteps(jobs.buyer);
+    const kept = buyer.findIndex((step) => step.run?.includes('DACS_TEST_NODE_20_19_0'));
+    assert.deepEqual([kept - 1, kept + 1].map((index) => buyer[index].with['node-version']), ['20.19.0', '22.23.3'], 'the path is saved between the two installs');
+    assert.ok(kept < buyer.findIndex((step) => step.run === 'npm run test:buyer'));
+    const run = await runBuyerJob('buyer', makeBuyerCheckout());
+    assert.match(run.env.DACS_TEST_NODE_20_19_0, /^\/.*\/node-20\.19\.0\/node$/);
+    assert.match(run.env.PATH, /^[^:]*\/node-22\.23\.3:/);
+
+    const floor = stepsOf(jobs['buyer-floor']).at(-1);
+    const { run: command } = parseStep(floor);
+    const result = spawnSync('/bin/bash', ['-e', '-c', command], { encoding: 'utf8' });
+    assert.deepEqual([result.status, result.stdout, result.stderr], [2, '', 'unverifiable: this job has no runtime refusal suite\n']);
+  });
+
+  subtest('each buyer job copies the record byte for byte into a new file, and refuses a missing, empty or oversized one before the check', async () => {
+    const checkout = makeBuyerCheckout();
+    const spaced = `\t${JSON.stringify({ ...approvalRecord(checkout), revision: 'fixture \'one\' "$HOME" `x` é' })}  `;
+    for (const job of BUYER_JOBS) {
+      const run = await runBuyerJob(job, checkout, spaced);
+      assert.equal(readFileSync(path.join(run.env.RUNNER_TEMP, 'buyer-approval.json'), 'utf8'), spaced, job);
+      assert.equal(run.env.DACS_BUYER_CANDIDATE_DIR, path.join(run.env.RUNNER_TEMP, 'buyer-archives'));
+      const saved = parsedSteps(jobs[job]).find((step) => step.env.APPROVAL_RECORD);
+      assert.equal(saved.env.APPROVAL_RECORD, '${{ vars.DACS_BUYER_APPROVAL_RECORD }}');
+      assert.match(saved.run, /flag: "wx"/, 'an existing record is not replaced');
+      for (const refused of [undefined, '', 'é'.repeat(8193)]) {
+        const stopped = await runBuyerJob(job, checkout, refused);
+        const step = stopped.steps.find((candidate) => candidate.env.APPROVAL_RECORD);
+        assert.deepEqual([step.status, step.stderr], [2, 'the approval record is missing or over 16384 bytes\n'], job);
+        assert.deepEqual([stopped.verify.outcome, stopped.npmCalls], ['skipped', '']);
+      }
+      assert.equal((await runBuyerJob(job, checkout, 'é'.repeat(8192))).verify.status, 2, '16384 bytes reach the check');
+    }
+  });
+
+  subtest('the verify step leaves the one receipt line on its own stdout', async () => {
+    const receipt = '{"revision":"fixture-1","candidateDir":"/fixture","archives":[]}';
+    const checkout = makeBuyerCheckout();
+    const record = approvalRecord(checkout);
+    writeFileSync(path.join(checkout, VERIFIER), `process.stdout.write(${JSON.stringify(`${receipt}\n`)});\n`);
+    for (const job of BUYER_JOBS) assert.deepEqual([(await runBuyerJob(job, checkout, record)).verify.stdout], [`${receipt}\n`], job);
+  });
+
+  subtest('a record without exactly the two approved owner-line hashes, in their order, is refused with its own line', async () => {
+    const [first, second] = FIXTURE_OWNER_LINES;
+    const [firstHash, secondHash] = FIXTURE_OWNER_LINE_HASHES;
+    const part = (line, index, value) => line.split(' | ').map((text_, at) => (at === index ? value : text_)).join(' | ');
+    const lines = [
+      ['no field', undefined], ['one hash', [firstHash]], ['three hashes', [firstHash, secondHash, secondHash]], ['a value that is not a text', [firstHash, 2]], ['the hashes in the other order', [secondHash, firstHash]],
+      ['the bare words alone', [first, second].map((line) => sha256(line.split('Answer: ')[1]))], ['one text', firstHash + secondHash],
+      ...[0, 1].flatMap((at) => ['2026-01-03T00:00Z', 'Question: another question?', 'Answer: another answer'].map((value, index) => [`line ${at + 1} with ${value}`, [first, second].map((line, position) => sha256(position === at ? part(line, index, value) : line))])),
+      ['a line with a trailing space', [firstHash, sha256(`${second} `)]], ['a hash in upper case', [firstHash, secondHash.toUpperCase()]],
+    ];
+    const checkout = makeBuyerCheckout();
+    for (const [label, ownerLines] of lines) {
+      await bothJobsStop(checkout, { ...approvalRecord(checkout), ownerLines }, 2, ['approval record: the owner lines are not the two approved ones'], label);
+    }
+    for (const run of await Promise.all(BUYER_JOBS.map((job) => runBuyerJob(job, checkout, { ...approvalRecord(checkout), ownerLines: [first, second] })))) {
+      assertStopped(run, 2, ['approval record: the owner lines are not the two approved ones'], 'plain text instead of hashes');
+      const output = run.steps.map(({ stdout, stderr }) => `${stdout}${stderr}`).join('');
+      for (const line of FIXTURE_OWNER_LINES) assert.equal(output.includes(line), false, 'the verifier prints neither owner line');
+    }
+  });
+
+  subtest('the committed verifier holds only the hashes of the approved owner lines, and a fixture record does not pass it', async () => {
+    const checkout = makeBuyerCheckout();
+    cpSync(path.join(REPO_ROOT, VERIFIER), path.join(checkout, VERIFIER));
+    assertStopped(await runBuyerJob('buyer', checkout, approvalRecord(checkout)), 2, ['approval record: the owner lines are not the two approved ones']);
+    const source = readFileSync(path.join(REPO_ROOT, VERIFIER), 'utf8');
+    assert.equal(source.match(/'[0-9a-f]{64}'/g)?.length, 2);
+    assert.doesNotMatch(source, /\| ?(?:Question|Answer):/);
+  });
+
+  subtest('a malformed record is refused, each part with its own line', async () => {
+    const checkout = makeBuyerCheckout();
+    const malformed = (part) => `approval record: malformed ${part}`;
+    const editLine = (edit) => (record) => { edit(record.packages[1], record); };
+    const cases = [
+      ['not JSON', 'x', 'approval record: not a JSON object'], ['a list', '[]', 'approval record: not a JSON object'],
+      ['invalid schema version', (record) => { record.schemaVersion = 1; }, malformed('fields')], ['an extra field', (record) => { record.note = 'x'; }, malformed('fields')],
+      ['no revision', (record) => { delete record.revision; }, malformed('fields')], ['an empty revision', (record) => { record.revision = ''; }, malformed('fields')],
+      ['packages that are not a list', (record) => { record.packages = {}; }, malformed('fields')],
+      ['a line that is not an object', (record) => { record.packages[1] = null; }, malformed('package line 2')],
+      ['an extra field in a line', editLine((line) => { line.note = 'x'; }), malformed('package line 2')],
+      ['a missing field in a line', editLine((line) => { delete line.sha512; }), malformed('package line 2')],
+      ['a package name with a line break', editLine((line) => { line.name = '@kynesyslabs/dacs\nx'; }), malformed('package line 2')],
+      ['a version that is not exact', editLine((line) => { line.version = '^0.1.0'; }), malformed('package line 2')],
+      ['a short integrity', editLine((line) => { line.integrity = 'sha512-AAAA'; }), malformed('package line 2')],
+      ['an upper-case sha512', editLine((line) => { line.sha512 = line.sha512.toUpperCase(); }), malformed('package line 2')],
+      ['another provenance kind', editLine((line) => { line.provenance.kind = 'download'; }), malformed('package line 2')],
+      ['another repository', editLine((line) => { line.provenance.repository = 'example/dacs-sdk'; }), malformed('package line 2')],
+      ['a short provenance commit', editLine((line) => { line.provenance.commit = '1'.repeat(12); }), malformed('package line 2')],
+      ['a run id that is not decimal', editLine((line) => { line.provenance.runId = 1; }), malformed('package line 2')],
+      ['a rebuild with a run id', editLine((line) => { line.provenance.kind = 'source-rebuild'; }), malformed('package line 2')],
+      ...['http://example.invalid/a.tgz', 'https://user:word@example.invalid/a.tgz', 'https://example.invalid/a.tgz?token=x', 'https://example.invalid/a.tgz#x', 'https://example.invalid/releases/latest/a.tgz', 'https://EXAMPLE.invalid/a.tgz', 'https://example.invalid:443/a.tgz', 'a.tgz', 7]
+        .map((locator) => [`the address ${locator}`, editLine((line) => { line.locator = locator; }), malformed('package line 2')]),
+      ['a second line for one package', editLine((line, record) => { record.packages.push(structuredClone(line)); }), `approval record: two lines for ${quoted(CLIENT)}`],
+      ['a line for demosdk', editLine((line, record) => { record.packages.push(approvalLine({ name: DEMOSDK, ...committed(DEMOSDK) })); }), `approval record: ${quoted(DEMOSDK)} takes no line`],
+    ];
+    for (const [label, edit, line] of cases) {
+      const record = approvalRecord(checkout);
+      if (typeof edit === 'function') edit(record);
+      await bothJobsStop(checkout, typeof edit === 'string' ? edit : record, 2, [line], label);
+    }
+    const rebuilt = approvalRecord(checkout);
+    rebuilt.packages[0].provenance = { kind: 'source-rebuild', repository: 'DACS-Agent-commerce/dacs-sdk', commit: '2'.repeat(40) };
+    assertStopped(await runBuyerJob('buyer', checkout, rebuilt), 1, notCovered(rebuilt.packages));
+  });
+
+  subtest('a missing, linked or oversized record file, a missing folder and a missing flag are unverifiable, each with its own line', () => {
+    const checkout = makeBuyerCheckout();
+    const outside = makeTempDir('verifier-inputs');
+    const at = (name) => path.join(outside, name);
+    mkdirSync(at('archives'));
+    writeFileSync(at('record.json'), JSON.stringify(approvalRecord(checkout)));
+    writeFileSync(at('large.json'), JSON.stringify(approvalRecord(checkout)).padEnd(16385));
+    symlinkSync(at('record.json'), at('link.json'));
+    const run = (flags) => spawnSync(process.execPath, [path.join(checkout, VERIFIER), ...Object.entries(flags).flat()], { cwd: checkout, encoding: 'utf8' });
+    const flags = { '--approval-record': at('record.json'), '--repo': checkout, '--candidate-dir': at('archives') };
+    const stops = (changed, status, lines) => {
+      const result = run({ ...flags, ...changed });
+      const expected = Array.isArray(lines) ? lines : [lines];
+      assert.deepEqual([result.status, result.stderr, result.stdout], [status, expected.map((line) => `${line}\n`).join(''), '']);
+    };
+    stops({}, 1, notCovered(approvalRecord(checkout).packages));
+    const unreadable = 'approval record: not a readable file of 1 to 16384 bytes';
+    for (const name of ['absent.json', 'link.json', 'large.json', 'archives']) stops({ '--approval-record': at(name) }, 2, unreadable);
+    stops({ '--candidate-dir': at('absent') }, 2, '--candidate-dir is not an existing folder');
+    stops({ '--candidate-dir': at('record.json') }, 2, '--candidate-dir is not an existing folder');
+    stops({ '--repo': at('absent') }, 2, '--repo is not an existing folder');
+    const { '--repo': repo, ...others } = flags;
+    assert.equal(repo, checkout);
+    const missing = run(others);
+    assert.deepEqual([missing.status, missing.stderr], [2, 'the arguments are not --approval-record, --repo and --candidate-dir, each once with a value\n']);
+    assert.equal(run({ ...flags, '--expected-hash': 'x' }).stderr, missing.stderr, 'the command takes no other flag');
+
+    const nested = path.join(checkout, 'stdio-mcp');
+    symlinkSync(checkout, at('link'));
+    for (const [flag, file] of [['--approval-record', 'record.json'], ['--candidate-dir', 'archives']]) {
+      stops({ [flag]: path.relative(checkout, at(file)) }, 1, `${flag} is not an absolute path`);
+      for (const inside of [path.join(checkout, 'absent'), nested, path.join(checkout, '.git', 'x'), path.join(at('link'), 'stdio-mcp')]) stops({ [flag]: inside }, 1, `${flag} is inside the checkout`);
+    }
+    stops({ '--repo': '.' }, 1, '--repo is not an absolute path');
+    stops({ '--repo': nested }, 1, '--repo is inside another repository folder');
+  });
+
+  subtest('an http-mcp lock without a readable core entry is unverifiable, and one that moved without the others is refused', async () => {
+    const { version, integrity } = committedCore();
+    const unreadable = [`${HTTP_LOCK} has no readable entry of ${quoted(CORE)}`];
+    for (const edit of [(lock) => { delete lock.packages[`node_modules/${CORE}`]; }, (lock) => { delete lock.packages[`node_modules/${CORE}`].version; },
+      (lock) => { lock.packages[`node_modules/${CORE}`].integrity = 'sha512-AAAA'; }, (lock) => { lock.packages[`node_modules/${CORE}`].integrity = integrity.replace('sha512', 'sha256'); }]) {
+      await refusesInBothJobs({ plant: ({ editJson }) => editJson('http-mcp', 'package-lock.json', edit), status: 2, lines: unreadable });
+    }
+    await refusesInBothJobs({ plant: ({ editJson }) => editJson('http-mcp', 'package-lock.json', (lock) => { lock.packages = []; }), status: 2, lines: unreadable });
+    await refusesInBothJobs({ plant: ({ dir }) => rmSync(path.join(dir, HTTP_LOCK)), status: 2, lines: [`${HTTP_LOCK} is not a readable JSON object`] });
+    await refusesInBothJobs({ plant: ({ dir }) => writeFileSync(path.join(dir, BUYER_LOCK), '{'), record: approvalRecord(unchangedCheckout()), status: 2, lines: [`${BUYER_LOCK} is not a readable JSON object`] });
+
+    const moved = otherIntegrity(integrity);
+    await refusesInBothJobs({
+      plant: ({ editJson }) => editEntry(editJson, 'http-mcp', CORE, (entry) => { entry.integrity = moved; }), status: 1,
+      lines: BUYER_ROOTS.map((root) => sameVersion(CORE, version, [`${root}/package-lock.json`, integrity], [HTTP_LOCK, moved])),
+    });
+    await refusesInBothJobs({
+      plant: ({ editJson }) => lockSdkPackage(editJson, 'http-mcp', { name: CORE, version: OTHER_VERSION, integrity: moved }), status: 1,
+      lines: BUYER_ROOTS.map((root) => otherVersion(CORE, [`${root}/package-lock.json`, version, integrity], [HTTP_LOCK, OTHER_VERSION, moved])),
+    });
+  });
+
+  subtest('a buyer lock whose core differs from the http-mcp lock is refused even when the record agrees with the buyer lock; another client in the http-mcp lock changes nothing', async () => {
+    const { version, integrity } = committedCore();
+    const other = otherIntegrity(integrity);
+    await refusesInBothJobs({
+      plant: ({ editJson }) => { for (const root of BUYER_ROOTS) editEntry(editJson, root, CORE, (entry) => { entry.integrity = other; }); }, status: 1,
+      lines: BUYER_ROOTS.map((root) => sameVersion(CORE, version, [`${root}/package-lock.json`, other], [HTTP_LOCK, integrity])),
+    });
+    const checkout = makeBuyerCheckout(({ editJson }) => lockSdkPackage(editJson, 'http-mcp', { name: CLIENT, version: OTHER_VERSION, integrity: integrityOf('client') }));
+    await bothJobsStop(checkout, approvalRecord(checkout), 1, notCovered(approvalRecord(checkout).packages));
+    await refusesInBothJobs({
+      plant: ({ editJson }) => editJson('stdio-mcp/buyer', 'package-lock.json', (lock) => { delete lock.packages[`node_modules/${CORE}`]; }), status: 1,
+      lines: [`${quoted(CORE)}: missing from ${BUYER_LOCK}`],
+    });
+  });
+
+  subtest('two copies with one version and different archives, a changed record line and two versions each name the package, both places and both digests', async () => {
+    for (const name of [CLIENT, NODE, DEMOSDK]) {
+      const { version, integrity } = committed(name);
+      const other = otherIntegrity(integrity);
+      await refusesInBothJobs({ plant: ({ editJson }) => editEntry(editJson, 'stdio-mcp/buyer', name, (entry) => { entry.integrity = other; }), status: 1, lines: [sameVersion(name, version, [STDIO_LOCK, integrity], [BUYER_LOCK, other])] });
+      await refusesInBothJobs({
+        plant: ({ editJson }) => lockSdkPackage(editJson, 'stdio-mcp/buyer', { name, version: OTHER_VERSION, integrity }), status: 1,
+        lines: [otherVersion(name, [STDIO_LOCK, version, integrity], [BUYER_LOCK, OTHER_VERSION, integrity])],
+      });
+      const respelled = integrity.replace(/.==$/, (last) => `${String.fromCharCode(last.charCodeAt(0) + 1)}==`);
+      assert.deepEqual(Buffer.from(respelled.slice(7), 'base64'), Buffer.from(integrity.slice(7), 'base64'), 'the same digest in another spelling');
+      await refusesInBothJobs({ plant: ({ editJson }) => editEntry(editJson, 'stdio-mcp/buyer', name, (entry) => { entry.integrity = respelled; }), status: 1, lines: [sameVersion(name, version, [STDIO_LOCK, integrity], [BUYER_LOCK, respelled])] });
+    }
+  });
+
+  for (const [label, name] of [['core', CORE], ['client', CLIENT], ['node', NODE]]) {
+    subtest(`a changed ${label} line refuses the install and names the ${label} package`, async () => {
+      const { version, integrity } = committed(name);
+      const other = otherIntegrity(integrity);
+      const { sha512 } = approvalLine({ name, version, integrity: other });
+      const change = (fields) => (record) => { Object.assign(lineOf(record, name), fields); };
+      const mixed = `${quoted(name)} ${version}: integrity and sha512 of the approval record name different archives`;
+      const differs = sameVersion(name, version, [STDIO_LOCK, integrity], [RECORD, other]);
+      await refusesInBothJobs({ edit: change({ version: OTHER_VERSION }), status: 1, lines: [otherVersion(name, [STDIO_LOCK, version, integrity], [RECORD, OTHER_VERSION, integrity])] });
+      await refusesInBothJobs({ edit: change({ integrity: other }), status: 1, lines: [mixed, differs] });
+      await refusesInBothJobs({ edit: change({ sha512 }), status: 1, lines: [mixed] });
+      await refusesInBothJobs({ edit: change({ integrity: other, sha512 }), status: 1, lines: [differs] });
+    });
+  }
+
+  subtest('a missing line refuses the install and names the package without one', async () => {
+    for (const name of [CORE, CLIENT, NODE]) {
+      await refusesInBothJobs({ edit: (record) => { record.packages = record.packages.filter((line) => line.name !== name); }, status: 1, lines: [`${quoted(name)} ${committed(name).version}: no line in the approval record`] });
+    }
+  });
+
+  subtest('an extra line refuses the install and names the package no lock holds', async () => {
+    for (const name of ['@kynesyslabs/dacs-seller', 'left-pad']) {
+      await refusesInBothJobs({ edit: (record) => { record.packages.push(approvalLine({ name, version: '1.0.0', integrity: integrityOf(name) })); }, status: 1, lines: [`${quoted(name)} 1.0.0: no buyer lock holds it`] });
+    }
+  });
+
+  const fourth = (root, key, name) => ({ editJson }) => editJson(root, 'package-lock.json', (lock) => { lock.packages[key] = registryEntry({ name, version: '1.0.0', integrity: integrityOf(name) }); });
+
+  subtest('a fourth DACS package in a buyer lock without its own line refuses the install', async () => {
+    for (const root of BUYER_ROOTS) {
+      for (const name of ['@kynesyslabs/dacs-seller', '@kynesyslabs/market']) {
+        for (const key of [`node_modules/${name}`, `node_modules/zod/node_modules/${name}`]) {
+          const plant = fourth(root, key, name);
+          const lines = [`${quoted(name)} 1.0.0: no line in the approval record`];
+          const withoutItsLine = (record) => { record.packages = record.packages.filter((line) => line.name !== name); };
+          await refusesInBothJobs({ plant, edit: withoutItsLine, status: 1, lines });
+
+          const checkout = makeBuyerCheckout(plant);
+          const record = approvalRecord(checkout);
+          withoutItsLine(record);
+          const read = "await neededSdkArchiveRecords({ prepare: 'buyer', repo })";
+          replaceOnce(checkout, VERIFIER, read, `(${read}).filter(({ name }) => ${JSON.stringify([CORE, CLIENT, NODE])}.includes(name))`);
+          assertStopped(await runBuyerJob('buyer', checkout, record), 1, notCovered(record.packages));
+        }
+      }
+    }
+  });
+
+  subtest('a record with one core entry and no package list is incomplete, and a list with only the core line names the other two packages', async () => {
+    for (const schemaVersion of [1, 2]) {
+      await refusesInBothJobs({ edit: ({ packages, ...record }) => ({ ...record, schemaVersion, core: packages.find((line) => line.name === CORE) }), status: 2, lines: ['approval record: record incomplete'] });
+    }
+    await refusesInBothJobs({ edit: (record) => { record.packages = [lineOf(record, CORE)]; }, status: 1, lines: [CLIENT, NODE].map((name) => `${quoted(name)} ${committed(name).version}: no line in the approval record`) });
+  });
+
+  subtest('an SDK package under another name, a link or a second copy with other bytes refuses the install', async () => {
+    const client = committed(CLIENT);
+    const { version, integrity } = client;
+    for (const [key, entry] of [
+      ['node_modules/dacs', registryEntry({ name: 'dacs', version: '1.0.0', integrity: integrityOf('dacs') })],
+      ['node_modules/@Kynesyslabs/market', registryEntry({ name: '@Kynesyslabs/market', version: '1.0.0', integrity: integrityOf('market') })],
+      ['node_modules/helper', { ...client, name: CLIENT }], ['node_modules/helper', { ...client }], ['node_modules/zod/node_modules/helper', { ...client }],
+      ['node_modules/helper', { ...client, resolved: 'https://registry.npmjs.org/@KYNESYSLABS%2fmarket/-/market-1.0.0.tgz', name: '@KYNESYSLABS/market' }],
+      ['node_modules/helper', { version, integrity, resolved: 'https://registry.npmjs.org/@kynesyslabs%2fmarket/-/market-1.0.0.tgz' }],
+      ['node_modules/helper', { version, integrity, resolved: 'https://registry.npmjs.org/%40KYNESYSLABS%2Fmarket/-/market-1.0.0.tgz' }],
+      ['node_modules/helper', { version, integrity, name: '%40kynesyslabs%2fmarket', resolved: 'https://registry.npmjs.org/helper/-/helper-1.0.0.tgz' }],
+      ['node_modules/helper', { version, integrity, resolved: 'https://registry.npmjs.org/%40kynesyslabs%2fmarket/-/market%zz.tgz' }],
+    ]) {
+      for (const root of BUYER_ROOTS) {
+        const name = key.split('node_modules/').at(-1);
+        await refusesInBothJobs({
+          plant: ({ editJson }) => editJson(root, 'package-lock.json', (lock) => { lock.packages[key] = entry; }), status: 1, edit: (record) => { record.packages.push(approvalLine({ name, version: '1.0.0', integrity: entry.integrity })); },
+          lines: [`${quoted(name)}: an SDK package under another name in ${root}/package-lock.json`],
+        });
+      }
+    }
+    // A broken percent sequence is refused, not thrown.
+    await refusesInBothJobs({
+      plant: ({ editJson }) => editJson('stdio-mcp', 'package-lock.json', (lock) => {
+        lock.packages['node_modules/helper'] = { version: '1.0.0', integrity: integrityOf('helper'), name: 'helper%zz', resolved: 'https://registry.npmjs.org/helper%zz%2/-/helper-1.0.0.tgz' };
+      }), status: 1, lines: [otherAddress('helper', 'stdio-mcp')],
+    });
+    await refusesInBothJobs({
+      plant: ({ editJson }) => editJson('stdio-mcp/buyer', 'package-lock.json', (lock) => { lock.packages[`node_modules/${CLIENT}`] = { resolved: '../client', link: true }; }),
+      status: 1, lines: ['the SDK input is refused: stdio-mcp/buyer lock-local-resolution'],
+    });
+    const other = otherIntegrity(client.integrity);
+    await refusesInBothJobs({
+      plant: ({ editJson }) => editJson('stdio-mcp', 'package-lock.json', (lock) => { lock.packages[`node_modules/zod/node_modules/${CLIENT}`] = { ...client, integrity: other }; }),
+      status: 1, lines: [sameVersion(CLIENT, client.version, [STDIO_LOCK, client.integrity], [STDIO_LOCK, other])],
+    });
+  });
+
+  subtest('a buyer lock entry whose address is not written as the registry address of its own package refuses the install', async () => {
+    const at = (rest) => ({ resolved: `https://registry.npmjs.org/${rest}` });
+    const plantIn = (root, entry) => ({ editJson }) => editJson(root, 'package-lock.json', (lock) => { lock.packages['node_modules/helper'] = { version: '1.0.0', integrity: integrityOf('helper'), ...entry }; });
+    const spellings = [
+      at('@%6bynesyslabs/market/-/market-1.0.0.tgz'), at('d%61cs/-/d%61cs-1.0.0.tgz'), at('@kynesyslabs\\market/-/market-1.0.0.tgz'), at('@kynesys\tlabs/market/-/market-1.0.0.tgz'), at('%2540kynesyslabs%252fmarket/-/market-1.0.0.tgz'),
+      at('other/-/other-1.0.0.tgz'), at('helper/-/../../@%6bynesyslabs/market/-/market-1.0.0.tgz'), at('helper/-/helper-1.0.0.tgz?x'), { resolved: 'https://example.invalid/helper/-/helper-1.0.0.tgz' }, {},
+      { name: '@%6bynesyslabs/market', ...at('@%6bynesyslabs/market/-/market-1.0.0.tgz') }, { name: 'other', ...at('helper/-/helper-1.0.0.tgz') },
+    ];
+    for (const entry of spellings) {
+      for (const root of BUYER_ROOTS) await refusesInBothJobs({ plant: plantIn(root, entry), status: 1, lines: [otherAddress('helper', root)] });
+    }
+    for (const entry of [at('helper/-/helper-1.0.0.tgz'), { name: '@example/other', ...at('@example/other/-/other-1.0.0.tgz') }]) {
+      const checkout = makeBuyerCheckout(plantIn('stdio-mcp', entry));
+      await bothJobsStop(checkout, approvalRecord(checkout), 1, notCovered(approvalRecord(checkout).packages));
+    }
+  });
+
+  subtest('an SDK input the policy refuses or cannot read stops the check with that policy\'s own status and cause', async () => {
+    const moved = 'https://example.invalid/demosdk.tgz';
+    await refusesInBothJobs({ plant: ({ editJson }) => { for (const root of BUYER_ROOTS) editEntry(editJson, root, DEMOSDK, (entry) => { entry.resolved = moved; }); }, status: 1, lines: ['the SDK input is refused: stdio-mcp lock-local-resolution, stdio-mcp/buyer lock-local-resolution'] });
+    await refusesInBothJobs({ plant: ({ editJson }) => editJson('stdio-mcp/buyer', 'package.json', (manifest) => { manifest.dependencies[CLIENT] = OTHER_VERSION; }), status: 2, lines: ['the SDK input is unavailable: stdio-mcp/buyer lock-version-mismatch'] });
+  });
+
+  /** Builds a disposable checkout whose locks and real .tgz archives match, with a fetch plan serving every archive. */
+  const makeDownloadFixture = ({ extra = [], approve = 'all', bundleOptions = {} } = {}) => {
+    const base = [
+      { name: CORE, version: committed(CORE).version }, { name: CLIENT, version: committed(CLIENT).version },
+      { name: NODE, version: committed(NODE).version }, { name: DEMOSDK, version: committed(DEMOSDK).version }, ...extra,
+    ];
+    const bundle = makeBuyerArchiveBundle(base, bundleOptions);
+    const checkout = makeBuyerCheckout(({ editJson }) => {
+      for (const root of BUYER_ROOTS) for (const item of bundle) lockSdkPackage(editJson, root, item);
+      lockSdkPackage(editJson, 'http-mcp', bundle.find((item) => item.name === CORE));
+    });
+    const sdkItems = bundle.filter((item) => item.name !== DEMOSDK);
+    if (approve === 'all') setApprovedPackages(checkout, sdkItems);
+    else if (Array.isArray(approve)) setApprovedPackages(checkout, approve);
+    const record = approvalRecord(checkout);
+    const demoEntry = readJson(path.join(checkout, STDIO_LOCK)).packages[`node_modules/${DEMOSDK}`];
+    const plan = {};
+    for (const line of record.packages) plan[line.locator] = { kind: 'file', file: bundle.find((item) => item.name === line.name).file };
+    plan[demoEntry.resolved] = { kind: 'file', file: bundle.find((item) => item.name === DEMOSDK).file };
+    return { checkout, bundle, sdkItems, record, demoUrl: demoEntry.resolved, plan };
+  };
+
+  /** Runs a buyer job with a fetch plan and an optional green npm stand-in that logs cwd + args. */
+  const runBuyerWithPlan = async (job, checkout, record, plan, { passNpm = false, before } = {}) => {
+    const fetchDouble = createFetchPlan(plan);
+    const npmDir = makeTempDir('buyer-npm');
+    const npmLog = path.join(npmDir, 'npm.log');
+    if (passNpm) {
+      writeFileSync(path.join(npmDir, 'npm'), `#!/bin/sh\necho "$PWD $*" >> '${npmLog}'\nexit 0\n`);
+      chmodSync(path.join(npmDir, 'npm'), 0o755);
+    }
+    const vars = { DACS_BUYER_APPROVAL_RECORD: JSON.stringify(record) };
+    const run = await runJob(buyerText, job, checkout, {
+      vars,
+      npm: passNpm ? npmDir : undefined,
+      env: fetchDouble.env,
+      before,
+    });
+    const calls = existsSync(npmLog) ? readFileSync(npmLog, 'utf8').trim().split('\n').filter(Boolean) : [];
+    return { ...run, verify: run.step(VERIFY_STEP), requests: fetchDouble.requests(), calls, candidateDir: run.env.DACS_BUYER_CANDIDATE_DIR };
+  };
+
+  subtest('an approval whose list does not name any version or digest, one of the packages, or the locked digest of one package installs nothing', async () => {
+    const { checkout: emptyCheckout, sdkItems, record: emptyRec, plan: emptyPlan } = makeDownloadFixture({ approve: [] });
+    for (const job of BUYER_JOBS) {
+      const run = await runBuyerWithPlan(job, emptyCheckout, emptyRec, emptyPlan);
+      assert.equal(run.verify.status, 1, job);
+      assert.equal(run.verify.stderr, notCovered(emptyRec.packages).map((line) => `${line}\n`).join(''));
+      assert.deepEqual([run.requests, run.npmCalls], [[], '']);
+    }
+    const missingOne = makeDownloadFixture({ approve: sdkItems.filter((item) => item.name !== CLIENT) });
+    for (const job of BUYER_JOBS) {
+      const run = await runBuyerWithPlan(job, missingOne.checkout, missingOne.record, missingOne.plan);
+      assert.equal(run.verify.status, 1);
+      assert.equal(run.verify.stderr, `${quoted(CLIENT)} ${committed(CLIENT).version}: not covered by the owner's approval\n`);
+      assert.deepEqual([run.requests, run.npmCalls], [[], '']);
+    }
+    const wrongDigest = makeDownloadFixture({ approve: sdkItems.map((item) => (item.name === NODE ? { ...item, integrity: otherIntegrity(item.integrity) } : item)) });
+    for (const job of BUYER_JOBS) {
+      const run = await runBuyerWithPlan(job, wrongDigest.checkout, wrongDigest.record, wrongDigest.plan);
+      assert.equal(run.verify.status, 1);
+      assert.equal(run.verify.stderr, `${quoted(NODE)} ${committed(NODE).version}: not covered by the owner's approval\n`);
+      assert.deepEqual([run.requests, run.npmCalls], [[], '']);
+    }
+    // Control: skipping checkApprovalCoverage reaches the fetch
+    replaceOnce(emptyCheckout, VERIFIER, '  checkApprovalCoverage(lines);\n', '');
+    const ctrl = await runBuyerWithPlan('buyer', emptyCheckout, emptyRec, emptyPlan);
+    assert.equal(ctrl.verify.status, 0);
+    assert.equal(ctrl.requests.length, 4);
+  });
+
+  subtest('an archive that is missing, changed by one byte, cut short, over the size limit, late, at an unsafe address, behind an unsafe redirect or without its approved wire record stops the whole install', async () => {
+    const assertFailed = (run, status, expectedLine, label) => {
+      assert.equal(run.verify.status, status, `${label}: ${run.verify.stderr}`);
+      assert.equal(run.verify.stdout, '', `${label}: no receipt`);
+      assert.equal(run.verify.stderr, `${expectedLine}\n`, `${label}: exact stderr`);
+      assert.deepEqual(readdirSync(run.candidateDir), [], `${label}: candidate dir emptied`);
+      const after = run.steps.slice(run.steps.findIndex((step) => step.name === VERIFY_STEP) + 1);
+      assert.ok(after.every(({ outcome }) => outcome === 'skipped'), `${label}: no later step ran`);
+      assert.equal(run.npmCalls, '', `${label}: no npm calls`);
+      assert.ok(!run.verify.stderr.includes('secret-query-token') && !run.verify.stdout.includes('secret-query-token'), `${label}: no redirect query leaked`);
+    };
+
+    // Missing (404), valid archive with right package.json and other content (sha512 mismatch), cut short, endless stream over 256 MiB
+    const base = makeDownloadFixture();
+    const coreUrl = base.record.packages.find((line) => line.name === CORE).locator;
+    const coreFile = base.bundle.find((item) => item.name === CORE).file;
+    const changedValidFile = path.join(makeTempDir('changed-valid'), 'other.tgz');
+    writeFileSync(changedValidFile, makeTgz({
+      'package/package.json': JSON.stringify({ name: CORE, version: committed(CORE).version, exports: { './wire': './wire.js' } }),
+      'package/wire.js': 'export const TP1_APPROVED_IDENTITY_RECORD = Object.freeze({});\n',
+      'package/extra.txt': 'other archive content\n',
+    }));
+
+    for (const [label, override, expectedLine] of [
+      ['missing', { [coreUrl]: { kind: 'status', status: 404 } }, `${quoted(CORE)}: download failed with status 404`],
+      ['demosdk missing', { [base.demoUrl]: { kind: 'status', status: 404 } }, `${quoted(DEMOSDK)}: download failed with status 404`],
+      ['changed valid archive', { [coreUrl]: { kind: 'file', file: changedValidFile } }, `${quoted(CORE)}: downloaded archive sha512 mismatch`],
+      ['cut short', { [coreUrl]: { kind: 'truncated', file: coreFile } }, `${quoted(CORE)}: archive download truncated`],
+      ['over the size limit', { [coreUrl]: { kind: 'stream', endless: true } }, `${quoted(CORE)}: archive exceeds ${MAX_ARCHIVE_BYTES} bytes`],
+    ]) {
+      for (const job of BUYER_JOBS) {
+        const run = await runBuyerWithPlan(job, base.checkout, base.record, { ...base.plan, ...override });
+        assertFailed(run, 2, expectedLine, `${job} ${label}`);
+      }
+    }
+
+    // Shared deadline: hanging archive and slow redirect chain
+    const late = makeDownloadFixture();
+    replaceOnce(late.checkout, VERIFIER, 'const FETCH_DEADLINE_MS = 30_000;', 'const FETCH_DEADLINE_MS = 200;');
+    const lateUrl = late.record.packages.find((line) => line.name === CORE).locator;
+    for (const job of BUYER_JOBS) {
+      assertFailed(await runBuyerWithPlan(job, late.checkout, late.record, { ...late.plan, [lateUrl]: { kind: 'hang' } }), 2, 'archive download timed out', `${job} hang`);
+      const hop1 = 'https://release-assets.githubusercontent.com/hop1/a.tgz?sig=secret-query-token';
+      assertFailed(await runBuyerWithPlan(job, late.checkout, late.record, {
+        ...late.plan,
+        [lateUrl]: { kind: 'redirect', location: hop1, delayMs: 120 },
+        [hop1]: { kind: 'redirect', location: 'https://release-assets.githubusercontent.com/hop2/a.tgz?sig=secret-query-token', delayMs: 150 },
+      }), 2, 'archive download timed out', `${job} slow redirect`);
+    }
+
+    // Unsafe locator: nonstandard port or wrong filename (exit 1, zero requests)
+    for (const [label, badLocator] of [
+      ['explicit port', `https://github.com:8443/DACS-Agent-commerce/dacs-sdk/releases/download/${'1'.repeat(40)}/${candidateArchiveName({ name: CORE, version: committed(CORE).version })}`],
+      ['wrong filename', `https://github.com/DACS-Agent-commerce/dacs-sdk/releases/download/${'1'.repeat(40)}/other.tgz`],
+    ]) {
+      const rec = structuredClone(base.record);
+      rec.packages.find((line) => line.name === CORE).locator = badLocator;
+      for (const job of BUYER_JOBS) {
+        const run = await runBuyerWithPlan(job, base.checkout, rec, base.plan);
+        assertFailed(run, 1, `${quoted(CORE)} ${committed(CORE).version}: unsafe archive locator`, `${job} ${label}`);
+        assert.deepEqual(run.requests, [], `${job} ${label}: zero requests`);
+      }
+    }
+
+    // Redirects: allowed github.com -> release-assets.githubusercontent.com with signed query passes without leaking query; unsafe redirects refuse
+    const signedHop = 'https://release-assets.githubusercontent.com/asset/core.tgz?X-Amz-Signature=secret-query-token';
+    const okRedirect = await runBuyerWithPlan('buyer', base.checkout, base.record, {
+      ...base.plan,
+      [coreUrl]: { kind: 'redirect', location: signedHop },
+      [signedHop]: { kind: 'file', file: coreFile },
+    }, { passNpm: true });
+    assert.equal(okRedirect.verify.status, 0, okRedirect.verify.stderr);
+    assert.ok(okRedirect.requests.includes('https://release-assets.githubusercontent.com/asset/core.tgz'));
+    assert.ok(!okRedirect.verify.stdout.includes('secret-query-token'));
+
+    const hopA = 'https://release-assets.githubusercontent.com/h1.tgz';
+    const hopB = 'https://release-assets.githubusercontent.com/h2.tgz';
+    const hopC = 'https://release-assets.githubusercontent.com/h3.tgz';
+    const hopD = 'https://release-assets.githubusercontent.com/h4.tgz';
+    const portHop = 'https://release-assets.githubusercontent.com:8443/a.tgz';
+    const userHop = 'https://user@release-assets.githubusercontent.com/a.tgz';
+    const passHop = 'https://:pass@release-assets.githubusercontent.com/a.tgz';
+    const credHop = 'https://user:pass@release-assets.githubusercontent.com/a.tgz';
+    for (const [label, planOverride, status, expectedLine] of [
+      ['downgrade to http', { [coreUrl]: { kind: 'redirect', location: 'http://release-assets.githubusercontent.com/a.tgz?tok=secret-query-token' } }, 1, `${quoted(CORE)}: unsafe redirect`],
+      ['another host', { [coreUrl]: { kind: 'redirect', location: 'https://evil.invalid/a.tgz?tok=secret-query-token' } }, 1, `${quoted(CORE)}: unsafe redirect`],
+      ['explicit port in redirect', { [coreUrl]: { kind: 'redirect', location: portHop }, [portHop]: { kind: 'file', file: coreFile } }, 1, `${quoted(CORE)}: unsafe redirect`],
+      ['username in redirect', { [coreUrl]: { kind: 'redirect', location: userHop }, [userHop]: { kind: 'file', file: coreFile } }, 1, `${quoted(CORE)}: unsafe redirect`],
+      ['password in redirect', { [coreUrl]: { kind: 'redirect', location: passHop }, [passHop]: { kind: 'file', file: coreFile } }, 1, `${quoted(CORE)}: unsafe redirect`],
+      ['credentials in redirect', { [coreUrl]: { kind: 'redirect', location: credHop }, [credHop]: { kind: 'file', file: coreFile } }, 1, `${quoted(CORE)}: unsafe redirect`],
+      ['demosdk off registry', { [base.demoUrl]: { kind: 'redirect', location: 'https://release-assets.githubusercontent.com/d.tgz' } }, 1, `${quoted(DEMOSDK)}: unsafe redirect`],
+      ['fourth hop', { [coreUrl]: { kind: 'redirect', location: hopA }, [hopA]: { kind: 'redirect', location: hopB }, [hopB]: { kind: 'redirect', location: hopC }, [hopC]: { kind: 'redirect', location: hopD } }, 1, `${quoted(CORE)}: too many redirects`],
+      ['missing Location', { [coreUrl]: { kind: 'redirect' } }, 2, `${quoted(CORE)}: redirect missing Location`],
+      ['malformed Location', { [coreUrl]: { kind: 'redirect', location: 'http://[::1' } }, 2, `${quoted(CORE)}: malformed redirect Location`],
+    ]) {
+      for (const job of BUYER_JOBS) {
+        const run = await runBuyerWithPlan(job, base.checkout, base.record, { ...base.plan, ...planOverride });
+        assertFailed(run, status, expectedLine, `${job} ${label}`);
+      }
+    }
+
+    // Missing ./wire target and missing TP1_APPROVED_IDENTITY_RECORD
+    for (const [label, bundleOptions, expectedLine] of [
+      ['missing ./wire export', { coreWireTarget: null }, `${quoted(CORE)}: missing ./wire export`],
+      ['missing ./wire file', { includeCoreWireFile: false }, `${quoted(CORE)}: missing TP1_APPROVED_IDENTITY_RECORD in ./wire`],
+      ['missing TP1_APPROVED_IDENTITY_RECORD', { coreWireText: 'export const other = 1;\n' }, `${quoted(CORE)}: missing TP1_APPROVED_IDENTITY_RECORD in ./wire`],
+    ]) {
+      const noWire = makeDownloadFixture({ bundleOptions });
+      for (const job of BUYER_JOBS) {
+        assertFailed(await runBuyerWithPlan(job, noWire.checkout, noWire.record, noWire.plan), 2, expectedLine, `${job} ${label}`);
+      }
+    }
+
+    // Fetch double self-controls: unknown URL fails; sdk-input.mjs writes nothing to fetch log
+    const emptyPlanDouble = createFetchPlan({});
+    const planWithoutCore = { ...base.plan };
+    delete planWithoutCore[coreUrl];
+    const unknownRun = await runBuyerWithPlan('buyer', base.checkout, base.record, planWithoutCore);
+    assertFailed(unknownRun, 2, `${quoted(CORE)}: download failed`, 'unknown URL fails');
+    const sdkProbe = spawnSync(process.execPath, [path.join(REPO_ROOT, 'scripts', 'ci', 'sdk-input.mjs'), '--prepare', 'root'], { cwd: REPO_ROOT, env: { ...process.env, ...emptyPlanDouble.env }, encoding: 'utf8' });
+    assert.equal(sdkProbe.status, 0, sdkProbe.stderr);
+    assert.deepEqual(emptyPlanDouble.requests(), []);
+  });
+
+  subtest('a record that agrees with every lock fetches and verifies every archive and reaches both installs', async () => {
+    const fixture = makeDownloadFixture();
+    const expectedFiles = fixture.bundle.map(({ filename }) => filename).sort();
+    for (const job of BUYER_JOBS) {
+      const run = await runBuyerWithPlan(job, fixture.checkout, fixture.record, fixture.plan, { passNpm: true });
+      assert.equal(run.verify.status, 0, `${job}: ${run.verify.stderr}`);
+      assert.equal(run.requests.length, 4, `${job}: one request per archive`);
+      const receipt = JSON.parse(run.verify.stdout);
+      assert.equal(receipt.revision, fixture.record.revision);
+      assert.equal(receipt.candidateDir, run.candidateDir);
+      assert.deepEqual(receipt.archives.map(({ name }) => name), [CORE, CLIENT, NODE, DEMOSDK].sort());
+      assert.deepEqual(readdirSync(run.candidateDir).sort(), expectedFiles);
+      assert.equal(run.steps.find((s) => s.run === BUYER_SDK_INPUT).status, 0, `${job}: real sdk-input passed`);
+      const cacheAdds = run.calls.filter((line) => line.includes(' cache add '));
+      assert.equal(cacheAdds.length, 4, `${job}: 4 cache adds`);
+      assert.deepEqual(cacheAdds.map((line) => path.basename(line.split(' ')[3])), fixture.bundle.sort((a, b) => (a.name < b.name ? -1 : 1)).map(({ filename }) => filename));
+      assert.ok(run.calls.some((line) => line.startsWith(`${path.join(fixture.checkout, 'stdio-mcp')} ci `)), `${job}: stdio-mcp installed`);
+      assert.ok(run.calls.some((line) => line.startsWith(`${path.join(fixture.checkout, 'stdio-mcp', 'buyer')} ci `)), `${job}: stdio-mcp/buyer installed`);
+    }
+
+    // Repeat with a fourth SDK package
+    const seller = { name: '@kynesyslabs/dacs-seller', version: '0.1.0' };
+    const fourthFix = makeDownloadFixture({ extra: [seller] });
+    const fourthRun = await runBuyerWithPlan('buyer', fourthFix.checkout, fourthFix.record, fourthFix.plan, { passNpm: true });
+    assert.equal(fourthRun.verify.status, 0, fourthRun.verify.stderr);
+    assert.equal(fourthRun.requests.length, 5);
+    assert.equal(JSON.parse(fourthRun.verify.stdout).archives.length, 5);
+    assert.equal(fourthRun.calls.filter((line) => line.includes(' cache add ')).length, 5);
+
+    // Control: removing each verified file before sdk-input stops with exit 2 and zero npm calls
+    for (const { filename } of fixture.bundle) {
+      const removedRun = await runBuyerWithPlan('buyer', fixture.checkout, fixture.record, fixture.plan, {
+        passNpm: true,
+        before: (step, ctx) => {
+          if (step.run === BUYER_SDK_INPUT) rmSync(path.join(ctx.env.DACS_BUYER_CANDIDATE_DIR, filename));
+        },
+      });
+      assert.equal(removedRun.verify.status, 0);
+      assert.equal(removedRun.steps.find((s) => s.run === BUYER_SDK_INPUT).status, 2);
+      assert.deepEqual(removedRun.calls, []);
+    }
+  });
+  subtest('the committed approved owner entry covers only the three pinned archives, refuses any changed version, digest or fourth package before fetch, and leaves demosdk on its own lock rule', async () => {
+    const COMMITTED_HASHES = ['5d8df0cdc378591d0092ee79220532b03b2502e51d6f62c00df36a51b4bd9063', 'd2f414ed239e8b39b01f2c87ce6c33aa36e513abe7e0c8ce76a2f46585680a19'];
+    const makeCommittedCheckout = (plant) => {
+      const dir = makeBuyerCheckout(plant);
+      cpSync(path.join(REPO_ROOT, VERIFIER), path.join(dir, VERIFIER));
+      return dir;
+    };
+    const recordFor = (dir) => ({ ...approvalRecord(dir), ownerLines: [...COMMITTED_HASHES] });
+
+    // Exact 3 pinned packages pass coverage and reach fetch (404 from local double proves coverage passed without real network)
+    const exactDir = makeCommittedCheckout();
+    const exactRec = recordFor(exactDir);
+    const demoUrl = readJson(path.join(exactDir, STDIO_LOCK)).packages[`node_modules/${DEMOSDK}`].resolved;
+    const plan404 = Object.fromEntries([...exactRec.packages.map((line) => [line.locator, { kind: 'status', status: 404 }]), [demoUrl, { kind: 'status', status: 404 }]]);
+    const reached = await runBuyerWithPlan('buyer', exactDir, exactRec, plan404);
+    assert.equal(reached.verify.status, 2, reached.verify.stderr);
+    assert.ok(reached.requests.length > 0, 'the three pinned packages passed approval coverage');
+
+    // Changed version, changed digest, or fourth package -> exit 1 not covered, zero requests
+    const badVersion = makeCommittedCheckout(({ editJson }) => {
+      for (const root of BUYER_ROOTS) lockSdkPackage(editJson, root, { name: CLIENT, version: OTHER_VERSION, integrity: committed(CLIENT).integrity });
+    });
+    const resVer = await runBuyerWithPlan('buyer', badVersion, recordFor(badVersion), {});
+    assert.deepEqual([resVer.verify.status, resVer.verify.stderr, resVer.requests], [1, `${quoted(CLIENT)} ${OTHER_VERSION}: not covered by the owner's approval\n`, []]);
+
+    const badDigest = makeCommittedCheckout(({ editJson }) => {
+      const other = otherIntegrity(committed(NODE).integrity);
+      for (const root of BUYER_ROOTS) lockSdkPackage(editJson, root, { name: NODE, version: committed(NODE).version, integrity: other });
+    });
+    const resDig = await runBuyerWithPlan('buyer', badDigest, recordFor(badDigest), {});
+    assert.deepEqual([resDig.verify.status, resDig.verify.stderr, resDig.requests], [1, `${quoted(NODE)} ${committed(NODE).version}: not covered by the owner's approval\n`, []]);
+
+    const fourthPkg = makeCommittedCheckout(({ editJson }) => {
+      for (const root of BUYER_ROOTS) lockSdkPackage(editJson, root, { name: '@kynesyslabs/dacs-seller', version: '0.1.0', integrity: integrityOf('seller') });
+    });
+    const resFourth = await runBuyerWithPlan('buyer', fourthPkg, recordFor(fourthPkg), {});
+    assert.deepEqual([resFourth.verify.status, resFourth.verify.stderr, resFourth.requests], [1, '"@kynesyslabs/dacs-seller" 0.1.0: not covered by the owner\'s approval\n', []]);
+
+    // demosdk keeps its own rule and is never covered by the owner answer
+    const withDemoLine = recordFor(exactDir);
+    withDemoLine.packages.push(approvalLine({ name: DEMOSDK, ...committed(DEMOSDK) }));
+    const resDemo = await runBuyerWithPlan('buyer', exactDir, withDemoLine, {});
+    assert.deepEqual([resDemo.verify.status, resDemo.verify.stderr, resDemo.requests], [2, `approval record: ${quoted(DEMOSDK)} takes no line\n`, []]);
+    assert.doesNotMatch(readFileSync(path.join(REPO_ROOT, VERIFIER), 'utf8').match(/const OWNER_APPROVALS = \[[\s\S]*?\n\];/)[0], /demosdk/);
+  });
+  await Promise.all(running);
+});
+
+const PIN_FILES = ['stdio-mcp/buyer/test/buyer/install.test.mjs', 'stdio-mcp/buyer/test/installed/install-archive.test.mjs', 'stdio-mcp/scripts/thin-plugin.config.json', 'stdio-mcp/test/thin-plugin-inventory.test.mjs'];
+/** The two places that name earlier archives on purpose; each value there must differ from every digest of today's set. */
+const EARLIER_ARCHIVES = { 'stdio-mcp/buyer/test/installed/install-archive.test.mjs': /^const previousCoreDigest = .*$/m, 'test/ci/sdk-pin-digests.test.mjs': /^const USED_ARCHIVES = \[\n(?: {2}\{.*\n)+\];$/m };
+const FULL_DIGEST = /sha512-[A-Za-z0-9+/]{86}==/g;
+const VERSION_LITERAL = /['"](\d+\.\d+\.\d+(?:-[\w.]+)?)['"]/g;
+const OWN_VERSION = /@kynesyslabs\/[\w-]+['"], version: /;
+
+/** The tracked files that may repeat a version or digest of the buyer's SDK packages, by path: those that name the core package, and every lock and manifest that pins it. */
+function pinTexts() {
+  const files = ['stdio-mcp', 'scripts', 'test', '.github'].flatMap((folder) => walkFiles(folder)).map((file) => path.relative(REPO_ROOT, file));
+  const texts = Object.fromEntries(files.filter((file) => !/\.(?:png|woff2?|tgz)$/.test(file)).map((file) => [file, readFileSync(path.join(REPO_ROOT, file), 'utf8')]));
+  return { ...Object.fromEntries(Object.entries(texts).filter(([, text]) => text.includes(CORE))), [HTTP_LOCK]: readFileSync(path.join(REPO_ROOT, HTTP_LOCK), 'utf8') };
+}
+
+/** Every repeated version or digest in `texts` (`{ file: text }`) that differs from its lock: core from the http-mcp lock, the other packages from the buyer lock. */
+function pinProblems(texts) {
+  const entries = (file) => JSON.parse(texts[file]).packages;
+  const entry = (file, name) => entries(file)[`node_modules/${name}`] ?? {};
+  const names = Object.keys(entries(BUYER_LOCK)).map((key) => key.split('node_modules/').at(-1)).filter((name) => name.startsWith('@kynesyslabs/') && name !== DEMOSDK);
+  const pins = new Map(names.map((name) => [name, { ...entry(name === CORE ? HTTP_LOCK : BUYER_LOCK, name), from: name === CORE ? HTTP_LOCK : BUYER_LOCK }]));
+  const digests = [...pins.values()].map(({ integrity }) => integrity);
+  const problems = [];
+  for (const root of BUYER_ROOTS) {
+    const [manifest, lock] = [`${root}/package.json`, `${root}/package-lock.json`];
+    for (const [name, pin] of pins) {
+      const own = entry(lock, name);
+      if (own.version === pin.version && own.integrity !== pin.integrity) problems.push(`${lock}: ${quoted(name)} ${pin.version}: same version, different archive than ${pin.from}`);
+      else if (own.version !== pin.version) problems.push(`${lock}: ${quoted(name)}: different version than ${pin.from}`);
+      for (const [file, table] of [[manifest, JSON.parse(texts[manifest]).dependencies], [lock, entries(lock)[''].dependencies]]) {
+        if (table[name] !== pin.version) problems.push(`${file}: the dependency ${quoted(name)}: different version than ${pin.from}`);
+      }
+    }
+  }
+  for (const [file, whole] of Object.entries(texts)) {
+    if (file.endsWith('package-lock.json')) continue;
+    const [earlier = ''] = EARLIER_ARCHIVES[file]?.exec(whole) ?? [];
+    for (const [digest] of earlier.matchAll(FULL_DIGEST)) if (digests.includes(digest)) problems.push(`${file}: an earlier archive is a current one`);
+    const text = whole.replace(earlier, '');
+    const nameBefore = (index) => text.slice(0, index).match(/@kynesyslabs\/[\w-]+/g)?.at(-1);
+    for (const match of text.matchAll(FULL_DIGEST)) {
+      const name = nameBefore(match.index);
+      if (pins.has(name) && match[0] !== pins.get(name).integrity) problems.push(`${file}: ${quoted(name)}: same version, different archive than ${pins.get(name).from}`);
+    }
+    if (!PIN_FILES.includes(file)) continue;
+    for (const match of text.matchAll(VERSION_LITERAL)) {
+      const line = text.slice(text.lastIndexOf('\n', match.index) + 1, match.index);
+      if (OWN_VERSION.test(line) && match[1] !== pins.get(nameBefore(match.index))?.version) problems.push(`${file}: ${quoted(nameBefore(match.index))}: different version`);
+    }
+    for (const [archive] of text.matchAll(/kynesyslabs-[\w.-]+\.tgz/g)) {
+      if (![...pins].some(([name, { version }]) => archive === `${name.slice(1).replace('/', '-')}-${version}.tgz`)) problems.push(`${file}: ${archive} is no archive of the locks`);
+    }
+  }
+  return problems;
+}
+
+test('every repeated buyer SDK version and digest equals its lock', async (t) => {
+  const texts = pinTexts();
+  const digestsIn = (file) => [...texts[file].replace(EARLIER_ARCHIVES[file] ?? /(?!)/, '').matchAll(FULL_DIGEST)].map(([digest]) => digest);
+
+  await t.test('the committed files agree, and the scan reads all of them', () => {
+    assert.deepEqual(pinProblems(texts), []);
+    const three = [CORE, CLIENT, NODE].map((name) => committed(name).integrity);
+    for (const file of [...PIN_FILES, BUYER_LOCK]) assert.equal(new Set(digestsIn(file).filter((digest) => three.includes(digest))).size, 3, `${file} names the three archives`);
+    for (const [file, pattern] of Object.entries(EARLIER_ARCHIVES)) assert.match(texts[file], pattern, `${file} still names its earlier archives`);
+  });
+
+  await t.test('one changed digest in any of the files is found and names the file', () => {
+    for (const file of PIN_FILES) {
+      for (const name of [CORE, CLIENT, NODE]) {
+        const { integrity } = committed(name);
+        const problems = pinProblems({ ...texts, [file]: texts[file].replace(integrity, otherIntegrity(integrity)) });
+        assert.equal(problems.length, 1, `${file} ${name}`);
+        assert.ok(problems[0].startsWith(`${file}: ${quoted(name)}: same version, different archive`), problems[0]);
+      }
+      const [client, node] = [CLIENT, NODE].map((name) => committed(name).integrity);
+      const swapped = texts[file].replace(client, 'swap').replace(node, client).replace('swap', node);
+      assert.equal(pinProblems({ ...texts, [file]: swapped }).length, 2, `${file}: the client and node digests change places`);
+    }
+  });
+
+  await t.test('a changed digest in a buyer lock, a changed version and an http-mcp lock that moves alone are found', () => {
+    const edited = (file, edit) => {
+      const value = JSON.parse(texts[file]);
+      edit(value);
+      return { ...texts, [file]: JSON.stringify(value) };
+    };
+    for (const name of [CORE, CLIENT, NODE]) {
+      const problems = pinProblems(edited(STDIO_LOCK, ({ packages }) => { packages[`node_modules/${name}`].integrity = integrityOf('other'); }));
+      assert.ok(problems.some((problem) => problem.startsWith(`${STDIO_LOCK}: ${quoted(name)} `) && problem.includes('same version, different archive')), name);
+    }
+    const manifest = 'stdio-mcp/buyer/package.json';
+    assert.deepEqual(pinProblems(edited(manifest, ({ dependencies }) => { dependencies[CLIENT] = OTHER_VERSION; })), [`${manifest}: the dependency ${quoted(CLIENT)}: different version than ${BUYER_LOCK}`]);
+    const moved = pinProblems(edited(HTTP_LOCK, ({ packages }) => { packages[`node_modules/${CORE}`].integrity = integrityOf('other'); }));
+    for (const file of [STDIO_LOCK, BUYER_LOCK, ...PIN_FILES]) assert.ok(moved.some((problem) => problem.startsWith(`${file}: `)), file);
+    for (const file of PIN_FILES.slice(0, 2)) {
+      const { version } = committed(CLIENT);
+      const problems = pinProblems({ ...texts, [file]: texts[file].replace(`${CLIENT}', version: '${version}`, `${CLIENT}', version: '${OTHER_VERSION}`) });
+      assert.deepEqual(problems, [`${file}: ${quoted(CLIENT)}: different version`]);
+    }
+    const installed = PIN_FILES[1];
+    assert.equal(pinProblems({ ...texts, [installed]: texts[installed].replace(/kynesyslabs-dacs-node-[\w.-]+\.tgz/, `kynesyslabs-dacs-node-${OTHER_VERSION}.tgz`) }).length, 1);
+    const [previous] = EARLIER_ARCHIVES[installed].exec(texts[installed]);
+    assert.deepEqual(pinProblems({ ...texts, [installed]: texts[installed].replace(previous, previous.replace(FULL_DIGEST, committed(NODE).integrity)) }), [`${installed}: an earlier archive is a current one`]);
+  });
 });
