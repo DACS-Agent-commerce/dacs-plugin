@@ -285,24 +285,35 @@ function hasRoom(document, id, spare = 0) {
 /** What the journal knows of a payment. An issued one counts as unknown until its settlement is saved. */
 function paymentState({entries, useIntents = {}, settlementIntents = []}, id) {
   const slot = useIntents[id]?.['2:payment'], payment = entries[id]?.payment;
-  if (payment === 'done' || payment === 'failed') return payment === 'done' ? 'sent' : 'not sent';
-  if (payment !== 'issued' && (!slot || slot.writeState === 'approved')) return 'not sent';
   const result = settlementIntents.findLast(row => row.purchaseId === id && row.stage === 'payment' && row.state === 'done');
-  return !result ? 'unknown' : result.retained.priceOs === '0' ? 'not sent' : 'sent';
+  if (result) {
+    if (result.retained.priceOs !== '0') return 'sent';
+    return Object.values(result.retained).every(part => part === '0') ? 'not sent' : 'failed';
+  }
+  if (payment === 'done') return 'sent';
+  if (payment === 'failed' || (payment !== 'issued' && (!slot || slot.writeState === 'approved'))) return 'not sent';
+  return 'unknown';
 }
-const PAYMENT_TEXT = {sent: 'was sent', 'not sent': 'was not sent', unknown: 'may have been sent, and its result is not known yet'};
-const fullText = (id, payment) => `The purchase history is full. The payment of purchase ${id} ${PAYMENT_TEXT[payment]}. Resume this purchase to finish it: ` +
-  "that moves finished purchases to the archive and reads this payment's result back. It never signs or sends again.";
-/** {room, payment, message} of a purchase: `payment` is 'sent', 'not sent' or 'unknown', and `message` is null while there is room. */
+const PAYMENT_TEXT = {sent: 'was sent', failed: 'was sent and failed. The network fee was charged',
+  'not sent': 'was not sent', unknown: 'may have been sent, and its result is not known yet'};
+const retry = 'Finish or close other purchases, then start again.';
+const restart = 'Close this purchase and start a new one.';
+const resume = "Resume this purchase to finish it: that moves finished purchases to the archive and reads this payment's result back. It never signs or sends again.";
+const paymentOf = state => state === 'failed' ? 'sent' : state;
+function fullText(id, state, step = state === 'not sent' ? restart : resume) {
+  return `The purchase history is full. The payment of purchase ${id} ${PAYMENT_TEXT[state]}. ${step}`;
+}
+/** The payment status is 'sent', 'not sent' or 'unknown'. The message is null while there is room. */
 export function purchaseRoom(document, id) {
-  const room = hasRoom(document, id), payment = paymentState(document, id);
-  return Object.freeze({room, payment, message: room ? null : fullText(id, payment)});
+  const room = hasRoom(document, id), state = paymentState(document, id);
+  return Object.freeze({room, payment: paymentOf(state), message: room ? null : fullText(id, state)});
 }
-/** Throws purchase_history_full, with `purchaseId` and `payment`, unless a purchase whose payment is not sent yet has room for its largest rest. */
+/** Check the whole purchase before Start, or the rest just before issuing the payment. */
 export function requireRoom(document, id) {
-  if (!hasRoom(document, id)) throw historyFull(id, 'not sent');
+  if (!hasRoom(document, id)) throw historyFull(id, 'not sent', paying(document) === id ? restart : retry);
 }
-const historyFull = (purchaseId, payment) => journalError('purchase_history_full', undefined, {purchaseId, payment, message: fullText(purchaseId, payment)});
+const historyFull = (purchaseId, state, step) => journalError('purchase_history_full', undefined,
+  {purchaseId, payment: paymentOf(state), message: fullText(purchaseId, state, step)});
 /** Compare other purchases at their closed sizes, even in an older journal already short of room. */
 function bytesWithout(document, id) {
   const {entries, approvals = {}, useIntents = {}, reservations = [], moves = [], settlementIntents = [], purchases} = document;

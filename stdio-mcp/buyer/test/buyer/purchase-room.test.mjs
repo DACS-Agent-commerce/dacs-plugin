@@ -28,8 +28,9 @@ function freeForResult(w, id, bound) {
   return free(w, id, bound) + largestRest(document(w), id).renewal + 2 * (request + payload + bindingDigests);
 }
 /** The plain message for a full history, with what is known of the payment. */
-const messageOf = (id, payment) => `The purchase history is full. The payment of purchase ${id} ${payment}. Resume this purchase to finish it: ` +
-  "that moves finished purchases to the archive and reads this payment's result back. It never signs or sends again.";
+const messageOf = (id, payment, start = false) => `The purchase history is full. The payment of purchase ${id} ${payment}. ` +
+  (start ? 'Finish or close other purchases, then start again.' : payment === NOT_SENT ? 'Close this purchase and start a new one.' :
+    "Resume this purchase to finish it: that moves finished purchases to the archive and reads this payment's result back. It never signs or sends again.");
 const NOT_SENT = 'was not sent', SENT = 'was sent', UNKNOWN = 'may have been sent, and its result is not known yet';
 
 /**
@@ -59,7 +60,10 @@ row('with exactly enough room a new purchase starts and finishes, and with one b
       assert.equal(free(w, id, bound) + short, 0);
       assert.ok(free(w, id, BOUNDS.find(name => name !== bound)) > 0, 'only one bound is reached');
       if (!short) return complete(w, owner, purchase);
-      await refuses(w, FULL, () => w.guard.recordApproval1(owner, purchase.approval1));
+      await refuses(w, FULL, () => w.guard.recordApproval1(owner, purchase.approval1).catch(error => {
+        assert.equal(error.message, messageOf(id, NOT_SENT, true));
+        throw error;
+      }));
       assert.equal(document(w).approvals?.[id], undefined);
       assert.deepEqual([w.guard.lastRefusal(id).code, w.permits], [FULL, 0]);
     });
@@ -240,6 +244,37 @@ row('in a journal that is already full another purchase can still be closed, so 
     await w.guard.closeBinding(owner, {purchaseId: finished, approval: 1});
   });
   assert.deepEqual([waiting, finished].map(id => document(w).approvals[id][1].closed), [false, true]);
+});
+
+row('a new purchase leaves the room already promised to a payment at either bound', async t => {
+  for (const bound of BOUNDS) {
+    const w = await createWorld(t), next = makePurchase();
+    await paidStep(w, 'payment', async ({owner, input, purchase: {id}}) => {
+      await w.runPaid(owner, input);
+      await leaveRoom(w.journal, owner, next.id, {bound});
+      assert.equal(free(w, next.id, bound), 0);
+      assert.ok(free(w, id, bound) > 0);
+      await refuses(w, FULL, () => w.guard.recordApproval1(owner, next.approval1));
+      assert.equal(document(w).approvals[next.id], undefined);
+    });
+  }
+});
+
+row('a failed payment was sent and cost its fee, while a revoked one retained nothing', async t => {
+  for (const failed of [true, false]) {
+    const w = await createWorld(t);
+    await paidStep(w, 'payment', async ({owner, input, purchase: {id}}) => {
+      const run = await w.runPaid(owner, input);
+      if (failed) await sendsOnce(w, run);
+      await w.settle(owner, id, 'payment', {outcome: failed ? {kind: 'failed-unused', feeOs: 1n, evidence: {unused: true}} : {kind: 'revoked', bindingClosedRevision: 1, clientOperation: 'cancelled'}});
+      const saved = document(w);
+      assert.equal(saved.settlementIntents.at(-1).retained.networkFeeOs, failed ? '1' : '0');
+      await fillTo(w.journal, PURCHASE_JOURNAL_MAX_BYTES, async change => change(saved));
+      const {payment, message} = purchaseRoom(saved, id);
+      assert.equal(payment, failed ? 'sent' : 'not sent');
+      assert.equal(message, messageOf(id, failed ? 'was sent and failed. The network fee was charged' : NOT_SENT));
+    });
+  }
 });
 
 const openSettlement = purchaseId => ({purchaseId, key: JSON.stringify([purchaseId, 'anchor']), stage: 'anchor', intentId: randomUUID(),
