@@ -87,8 +87,26 @@ export const JOURNAL_RECORD_SCHEMA = deepFreeze({fields: {
     retained: {fields: {priceOs: amount, networkFeeOs: amount, storageFeeOs: amount}},
     historySeq: {kind: 'revision'}, expectedRevision: {kind: 'revision'}, state: {kind: 'settlementState'}, code: optionalText,
   }}},
+  resolutionAudit: {optional: true, list: {fields: {
+    ...stageFields, purchaseId: {kind: 'id'}, kind: {kind: 'resolutionKind'},
+    operatorId: {kind: 'operatorId'}, assertedAt: {kind: 'utcTime'}, state: {kind: 'auditState'},
+    target: {fields: {
+      intentId: {kind: 'id', optional: true},
+      ledgerRevision: {kind: 'revision', optional: true},
+      settlementId: {kind: 'id', optional: true},
+    }},
+  }}},
 }});
 const ENTRY = JOURNAL_RECORD_SCHEMA.fields.entries.each, PURCHASE_RECORD = {fields: {status: optionalText}, group: {...ENTRY.fields, ...ENTRY.group}};
+function isUtcTime(v) {
+  if (typeof v !== 'string') return false;
+  const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d+)?Z$/.exec(v);
+  if (!m) return false;
+  const [, y, mo, d, h, mi, s] = m.map(Number);
+  if (mo < 1 || mo > 12 || d < 1 || h > 23 || mi > 59 || s > 59) return false;
+  const dt = new Date(Date.UTC(y, mo - 1, d, h, mi, s));
+  return dt.getUTCFullYear() === y && dt.getUTCMonth() === mo - 1 && dt.getUTCDate() === d;
+}
 const LEAVES = {
   stage: v => v === 'anchor' || v === 'payment',
   stageKey: v => typeof v === 'string' && v.length <= MAX_STAGE_KEY_LENGTH,
@@ -96,6 +114,10 @@ const LEAVES = {
   intentState: v => ['open', 'linked', 'closed-refused', 'abandoned-no-write'].includes(v),
   moveState: v => v === 'open' || v === 'done',
   settlementState: v => ['open', 'done', 'closed-refused'].includes(v),
+  resolutionKind: v => ['abandoned-no-write', 'link-ledger-only', 'replay-settlement'].includes(v),
+  operatorId: v => typeof v === 'string' && v.length > 0 && v.length <= 128 && !/[\x00-\x1f\x7f-\x9f]/.test(v),
+  utcTime: isUtcTime,
+  auditState: v => v === 'pending' || v === 'done',
   id: v => typeof v === 'string' && v.length > 0 && v.length <= MAX_TEXT_LENGTH,
   flag: v => typeof v === 'boolean',
   version: v => v === JOURNAL_VERSION,
@@ -187,6 +209,15 @@ function checkActive(document) {
 function checkSettlementCodes({settlementIntents = []}) {
   if (settlementIntents.some(i => (i.state === 'closed-refused') !== Object.hasOwn(i, 'code'))) throw journalError(INVALID);
 }
+const AUDIT_TARGET = {'abandoned-no-write': 'intentId', 'link-ledger-only': 'ledgerRevision', 'replay-settlement': 'settlementId'};
+/** A resolution audit row is pending only for a replay and holds only the target key of its kind. */
+function checkResolutionAudit({resolutionAudit = []}) {
+  for (const row of resolutionAudit) {
+    const keys = Object.keys(row.target);
+    if (!row.key.length || (row.state === 'pending' && row.kind !== 'replay-settlement') ||
+        keys.length !== 1 || keys[0] !== AUDIT_TARGET[row.kind]) throw journalError(INVALID);
+  }
+}
 
 const approvalSection = ({approvals = {}, useIntents = {}}) => ({approvals, useIntents});
 
@@ -225,6 +256,7 @@ export function validateJournal(document) {
   checkNode(JOURNAL_RECORD_SCHEMA, document, []);
   checkReservations(document);
   checkSettlementCodes(document);
+  checkResolutionAudit(document);
   checkActive(document);
   checkApprovals(document);
   return document;
@@ -249,6 +281,7 @@ function checkCandidate(document, revision, held) {
   checkNode(JOURNAL_RECORD_SCHEMA, document, []);
   if (document.revision !== revision || !LEAVES.revision(revision + 1)) throw journalError(INVALID);
   checkSettlementCodes(document);
+  checkResolutionAudit(document);
   requireHeldEntry(held, document);
   checkReservations(document);
   checkActive(document);
@@ -321,7 +354,7 @@ function keepRoom(next, {id, others, round}) {
 /** Project the reservation lane's live fields without treating an unreadable operator log as an empty one. */
 export function laneView(document) {
   const {revision, store, walletJournalId, entries, reservations = [], moves = [], settlementIntents = []} = document;
-  const view = {revision, ...(store && {store}), ...(walletJournalId && {walletJournalId}), entries, reservations, moves, settlementIntents};
+  const view = {revision, ...(store && {store}), ...(walletJournalId && {walletJournalId}), entries, reservations, moves, settlementIntents, resolutionAudit: []};
   if (Object.hasOwn(document, 'resolutionAudit')) {
     try { view.resolutionAudit = document.resolutionAudit ?? null; } catch { view.resolutionAudit = null; }
   }
