@@ -638,7 +638,7 @@ test('a stage settled after both stages moved to a new day lowers only the new d
       [dayOne, 22n * dem, anchor, ['done'], [settlementId]], `stopped: ${stopped}`);
     settled();
     const before = w.bytes();
-    await pay();
+    await assert.doesNotReject(pay(), 'the same settlement again changes nothing');
     settled();
     assert.deepEqual([w.bytes(), w.settles], [before, 1]);
   }

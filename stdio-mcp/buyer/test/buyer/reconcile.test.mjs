@@ -379,6 +379,10 @@ test('a release checks its owner, revision, target, entry and proof before any w
   await w.journal.read();
   await assert.rejects(w.journal.update(document => { document.entries[id].payment = 'done'; }), held);
   assert.deepEqual(w.bytes(), before);
+  // No payment is issued at all, so no held entry stands in the way.
+  const free = await world(t), waiting = await free.buy('one'), untouched = free.bytes();
+  await assert.rejects(free.locked(owner => free.journal.releaseIssuedPayment(owner, {...good, purchaseId: waiting, expectedRevision: free.saved().revision})), held, 'an entry that is not issued');
+  assert.deepEqual(free.bytes(), untouched);
   // The owner ends between the call and the write.
   let lateRelease;
   await w.locked(owner => { lateRelease = w.journal.releaseIssuedPayment(owner, good); lateRelease.catch(() => {}); });
@@ -600,12 +604,11 @@ test('a run without a purchase is refused once serving has begun', async t => {
 test('asking for the step of a purchase changes nothing and starts nothing', async t => {
   const w = await world(t), heldId = await w.buy('held', {anchor: SENT}), free = await w.buy('free'), before = w.bytes(), {heldStep} = w.reconciliation;
   assert.deepEqual([heldStep(heldId), heldStep(free), w.gate(), w.seen], [null, null, 'run-incomplete', []]);
-  await w.run();
+  await assert.doesNotReject(w.run(), 'asking before the first run does not begin serving');
   w.seen.length = 0;
   for (let time = 0; time < 2; time++) assert.deepEqual([heldStep(heldId), heldStep(free), heldStep('unknown'), heldStep()], [ANCHOR_OPEN, null, null, null]);
   assert.deepEqual([w.seen, w.bytes()], [[], before]);
-  // Nothing was served, so a run over every purchase is still allowed.
-  await w.run();
+  await assert.doesNotReject(w.run(), 'nothing was served, so a run over every purchase is still allowed');
   assert.equal(heldStep(heldId), ANCHOR_OPEN);
 });
 

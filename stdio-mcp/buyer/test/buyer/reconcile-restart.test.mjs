@@ -81,7 +81,9 @@ test('every stage of a paid purchase opens again after a clean restart, a finish
     ['completed', {bundle: {buyerCopyReadBack: false}}]]) {
     setStage(w, id, stage, more);
     await w.start();
-    const again = w.readers.token(id), operation = w.service.portalOperation(id, again);
+    const again = w.readers.token(id);
+    let operation;
+    assert.doesNotThrow(() => { operation = w.service.portalOperation(id, again); }, stage);
     assert.deepEqual([operation.id, operation.status, operation.state.protocol.stage], [id, 'settled_verified', stage]);
     // Until the buyer's copy is read back, the client shows a completed purchase as one that still waits.
     assert.equal(w.service.portalEvidence(id, again).protocol.stage, stage === 'completed' ? 'awaiting-countersignature' : stage);
@@ -112,7 +114,7 @@ test('a payment that is not bound yet is no unknown settlement, and a cancel bef
     if (cancelled) assert.equal((await w.service.cancel({accountId: w.accountId, operationId: id})).cancelled, true);
     await w.start();
     const before = w.bytes();
-    await w.run();
+    await assert.doesNotReject(w.run(), 'a payment that is not bound yet is no unknown settlement');
     assert.deepEqual([w.gate(), w.gate(id), w.bytes(), w.charged(id, 'payment'), w.record(id, 'payment').settlements], ['open', 'open', before, full.payment, []], `cancelled: ${cancelled}`);
   }
 });
@@ -171,7 +173,7 @@ test('a run that stopped between the settlement and the release finishes it once
     await w.start();
     const {revision} = w.saved(), [ledger] = w.bytes();
     for (let time = 0; time < 2; time++) {
-      await w.run();
+      await assert.doesNotReject(w.run(), `${name}: the stored settlement is used again`);
       assert.deepEqual([w.gate(), w.entry(id).payment, w.saved().revision - revision, w.bytes()[0] === ledger], ['open', 'done', landed ? 0 : 1, true], name);
       assert.deepEqual([w.record(id, 'payment').settlements.map(row => row.id), w.intents(id).length], [[first.id], 1], name);
     }
@@ -247,7 +249,7 @@ test('a Start that sent nothing does not block the buyer after a restart', async
   assert.equal(w.spent(), 0n);
   await w.start();
   const before = w.bytes();
-  await w.run();
+  await assert.doesNotReject(w.run(), 'a released Start is no unknown settlement');
   assert.deepEqual([w.gate(), w.gate(id), w.bytes()], ['open', 'open', before]);
   assert.equal(w.gate(await w.buy('next')), 'open');
 
