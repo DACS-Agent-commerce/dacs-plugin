@@ -11,7 +11,7 @@ const state = 'globalThis.testSellerComposition';
 const SWITCH_ON = new URL('../../src/sdk/switch-on.mjs', import.meta.url).href;
 // The client's name for a wallet handoff of the Agreement anchor create embedded in its session.
 const EMBEDDED_CREATE = 'embedded-storage-anchor-create';
-const PRIVATE_PARTS = 'createBuyerSessions, buyerResolver, createSellerActionGate, createProtocolSlot, effectBoundary, sellerSessionParts';
+const PRIVATE_PARTS = 'createBuyerSessions, sessionBuilder, buyerResolver, createSellerActionGate, createProtocolSlot, effectBoundary, sellerSessionParts';
 const CONNECTOR = `export const createSellerHttpsConnector = () => ({ send: (request) => ${state}.send(request) });`;
 // [the client module that imports, the module it imports, what it gets in place of that module's own export].
 const SEAMS = [
@@ -50,7 +50,7 @@ const { openDurableWalletJournal } = await import('@kynesyslabs/dacs-client/wall
 // The same module the installed factories check their native capabilities against, and the lane keys beside it.
 const native = await import(new URL('./devnet-native-transport.mjs', import.meta.resolve('@kynesyslabs/dacs-client/node-wallet')));
 const { walletLane, walletLaneKey } = await import(new URL('./wallet-lane.mjs', import.meta.resolve('@kynesyslabs/dacs-client/node-wallet')));
-const { createBuyerSessions, buyerResolver, createSellerActionGate, createProtocolSlot, effectBoundary, sellerSessionParts } = await import(SWITCH_ON);
+const { createBuyerSessions, sessionBuilder, buyerResolver, createSellerActionGate, createProtocolSlot, effectBoundary, sellerSessionParts } = await import(SWITCH_ON);
 const { PURCHASE_SERVICE_ACTIVE } = await import('../../src/sdk/activation-seams.mjs');
 const { createPortalRouter } = await import('../../src/portal/routes.mjs');
 const { createAgreementCreateRouter } = await import('../../src/portal/agreement-create-routes.mjs');
@@ -144,7 +144,10 @@ export async function sellerComposition(t) {
   const tracedOps = { ...ops, get(...args) { tell('read'); return ops.get(...args); }, getByHandoff(...args) { tell('read'); return ops.getByHandoff(...args); } };
   const policyOf = (operation) => Object.freeze({ expiresAt: world.policy?.(operation) ?? Date.parse(operation.terms.approvalExpiresAt) });
   const buyerFor = buyerResolver({ ops: tracedOps, accounts, now });
-  const sessions = createBuyerSessions({ live: ({ accountId, wallet }) => accounts.walletOwner(wallet) === accountId, build });
+  const build = sessionBuilder(buildSession);
+  // The sessions of the shipped composition, with no session source to dispose of: this world's journals close with it.
+  const sessions = createBuyerSessions({ live: ({ accountId, wallet, link }) => accounts.walletOwner(wallet) === accountId && accounts.walletLinkGeneration(wallet) === link,
+    linkOf: accounts.walletLinkGeneration, shuttingDown: () => false, dispose: async () => {}, build });
   const gate = createSellerActionGate({ ops: tracedOps, accounts, now, buyerFor, open: sessions.open, lookup: sessions.lookup,
     sessionPolicyFor: (operation) => { tell('policy'); return policyOf(operation); } });
   const buildProtocolForBuyer = createProtocolSlot({ sessionOf: gate.sessionOf, createProtocolPurchases(...args) {
@@ -155,7 +158,7 @@ export async function sellerComposition(t) {
     return protocol;
   } });
   const config = { ...h.config, demAmountEncoding: 'os-string', purchaseLimits: { maxUnpaidPerAccount: 99, maxUnpaidPerWallet: 99, maxStartsPerHour: 99 } };
-  Object.assign(world, { gate, sessions, buildProtocolForBuyer, bound: [] });
+  Object.assign(world, { gate, sessions, build, buildProtocolForBuyer, bound: [] });
 
   const journals = new Map();
   function journalOf(wallet) {
@@ -244,8 +247,10 @@ export async function sellerComposition(t) {
     return { options, transportOptions, journal, agreement };
   }
 
-  async function build(accountId, wallet) {
-    const inputs = await slotInputs(accountId, wallet), { admission, listingVerifier: verifier, chain, feeCeilingOs } = inputs.options;
+  async function buildSession({ accountId, wallet, key }) {
+    const inputs = await slotInputs(accountId, wallet);
+    if (!key.current()) throw new client.OperationError('not_found', 'operation not found');
+    const { admission, listingVerifier: verifier, chain, feeCeilingOs } = inputs.options;
     const protocol = buildProtocolForBuyer(inputs.options);
     const service = client.createPurchaseService({ db, config, ops, coordinates, accounts, chain, challenges, now, logger: null, store: purchaseStore, purposes: PURPOSES,
       admission, verifier, protocol, stopped, feeCeilingOs });

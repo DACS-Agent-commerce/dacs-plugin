@@ -2,6 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as installedClient from '@kynesyslabs/dacs-client';
+import * as installedNodeWallet from '@kynesyslabs/dacs-client/node-wallet';
 import { createRefusalObject, readActivationSeams } from '../src/sdk/activation-seams.mjs';
 import { OperationError } from '../src/operations.mjs';
 
@@ -21,6 +22,24 @@ test('the activation seams read the evidence recorder only from its subpath name
   assert.deepEqual(readActivationSeams(installedClient, { recorderNamespace: null }).missing, [RECORDER], 'an absent subpath');
   assert.deepEqual(readActivationSeams(installedClient, { recorderNamespace: { createPurchaseEvidenceRecorder: 'not a function' } }).missing, [RECORDER],
     'a non-function under the name is absent');
+});
+
+test('the activation seams read the keyless purchase source from the node wallet namespace and name it as missing when that is absent', () => {
+  const KEYLESS = { part: 'keyless-purchase-source', name: 'createKeylessPurchaseSource' };
+  assert.equal(typeof installedNodeWallet.createKeylessPurchaseSource, 'function', 'the installed pin has the part');
+  assert.equal(readActivationSeams().keylessPurchaseSource, installedNodeWallet.createKeylessPurchaseSource, 'with no namespace the installed one is read');
+  const keylessPurchaseSource = () => ({});
+  const given = readActivationSeams(installedClient, { nodeWalletNamespace: { createKeylessPurchaseSource: keylessPurchaseSource } });
+  assert.equal(given.keylessPurchaseSource, keylessPurchaseSource);
+  assert.equal(given.missing.some(({ part }) => part === KEYLESS.part), false);
+  const { PAID_WRITE_FEE_CEILING_OS, ...rootWithoutCeiling } = installedClient;
+  assert.equal(typeof PAID_WRITE_FEE_CEILING_OS, 'string');
+  for (const nodeWalletNamespace of [{}, { createKeylessPurchaseSource: 'not a function' }, null]) {
+    const absent = readActivationSeams(rootWithoutCeiling, { recorderNamespace: null, bridgeNamespace: null, nodeWalletNamespace });
+    assert.equal(absent.keylessPurchaseSource, null);
+    assert.deepEqual(absent.missing, [{ part: 'fee ceiling', name: 'PAID_WRITE_FEE_CEILING_OS' }, RECORDER,
+      { part: 'wallet bridge', name: 'createPurchaseWalletBridge' }, KEYLESS], String(nodeWalletNamespace));
+  }
 });
 
 test('the refusal object has exactly the listed names; passive names refuse not_configured naming the missing part and active names refuse sdk_purchases_off, with no state kept', async () => {

@@ -25,6 +25,8 @@ async function direct(t, { h, node, origins }, listingVerifierFactory, purchaseC
   const sdk = await composeSdkPurchasesOn({ config: h.config, db: h.app.db, ...h.app.services, listingVerifierFactory, purchaseClientNamespace,
     fetchImpl: routedFetch(node, origins), now: Date.now, logger, stopped: () => false,
     preflight: await preflightSwitchOn({ config: h.config }) });
+  // Its buyer sessions build their sources over the app's journal.
+  sdk.createSwitchOnEvidencePorts({ journal: h.app.services.clientJournal });
   t.after(() => sdk.close());
   return sdk;
 }

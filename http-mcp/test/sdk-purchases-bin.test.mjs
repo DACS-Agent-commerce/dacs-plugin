@@ -210,8 +210,9 @@ test('a real KILL file stops CREATE delivery while the bin remains live', async 
   }
   assert.equal(node.requests.length, readsBefore, 'the stopped routes read nothing');
   assert.equal((await prepare(bin, user, 'enabled-kill-1')).error, 'writes_stopped');
-  // Opening the buyer's session reads the chain once. The client then checks the stop before its own binding read.
-  assert.deepEqual(node.requests.slice(readsBefore), ['getBlockByNumber']);
+  // Opening the buyer's session reads the chain once and building its source once more. The client then checks the stop
+  // before its own binding read.
+  assert.deepEqual(node.requests.slice(readsBefore), ['getBlockByNumber', 'getBlockByNumber']);
   assert.deepEqual(node.unexpected, [], 'no write reached the node');
   assert.equal(databaseRows(store.db), rows, 'no purchase or journal row');
   assert.equal((await fetch(`${bin.origin}/health`)).status, 200);
@@ -258,7 +259,7 @@ test('the enabled bin holds the purchase path after session authority and expiry
   assert.deepEqual(node.unexpected, []);
 });
 
-test('the enabled bin without the hold reaches the SDK\'s own refusal of a purchase with no wallet context', async (t) => {
+test('the enabled bin without the hold reaches the SDK\'s own refusal of a purchase it has no Listing inputs for', async (t) => {
   const { node, dataDir } = await world(t);
   const bin = await startWithDirectory(t, node, dataDir, {}, HOLD_LIFTED);
   assert.equal((await health(bin)).switch, 'on');
@@ -266,7 +267,8 @@ test('the enabled bin without the hold reaches the SDK\'s own refusal of a purch
   const { db } = childStore(t, bin);
   const rows = databaseRows(db), reads = node.requests.length;
   assert.equal((await prepare(bin, user, 'enabled-listing-1')).error, 'dacs_protocol_unavailable');
-  assert.deepEqual(node.requests.slice(reads), Array(2).fill('getBlockByNumber'));
+  // The session binds, builds its source and the client checks authority.
+  assert.deepEqual(node.requests.slice(reads), Array(3).fill('getBlockByNumber'));
   assert.equal(databaseRows(db), rows);
   assert.deepEqual(node.unexpected, []);
 });
