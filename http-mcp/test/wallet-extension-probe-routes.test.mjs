@@ -29,7 +29,15 @@ const legacy = {
   // constant. Buyer and identity flows keep their existing write holds.
   // Plus pay() throwing, for a handoff refused before signing, the server's explanation of the refusal
   // code (view.refusal.message) in place of the fixed text.
-  'portal.js': '85d87beb8db0de6469364b64d092902919b7395e58297931d561692d9b36f36f',
+  // The pinned testnet transport, payment checks and relay access replace the two broker branches.
+  // Embedded payments carry the purchase operation ID to the wallet.
+  // An approval signature comes back as the signature and the submitted answer only.
+  // The embedded wallet opens only after a readable, recognized profile answer and can be chosen again after a failure.
+  // A payment that may have been sent is noted in the browser and shown as a warning in place of the payment actions.
+  // The texts for a payment with an unknown outcome show the order number and name no cancellation.
+  // A browser that cannot note a payment is told so before the server hands the payment out.
+  // The purchase page says when its link expires.
+  'portal.js': 'ced569b2fb2e9a36ab2c4641fb94acf44443985966de920a6ceb3f1099927b78',
   'portal.css': '89a42fa639c0cdd45a5fdd51ec33a4a9fcb218f2017e8528615c263687d3cb49',
 };
 

@@ -7,6 +7,8 @@
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { canonicalize, sha256Hex } from '@kynesyslabs/dacs';
 import { DEVNET_AGREEMENT_KIND, DEVNET_AGREEMENT_PROFILE, OperationError } from '@kynesyslabs/dacs-client';
+import { walletLane } from './agreement-create-lane.mjs';
+import { signedStageMatchesRetained } from './signed-stage-proof.mjs';
 import { transaction } from '../store/database.mjs';
 
 /** Maximum recovery passes retained for one delivery. */
@@ -14,7 +16,8 @@ export const CREATE_PASS_LIMIT = 8;
 /** The evidence capability header; it confers no claim or signing authority. */
 export const CREATE_JOURNAL_HEADER = 'x-dacs-create-journal';
 const REQUEST_LIMIT = 64 * 1024, HISTORY_LIMIT = 64;
-const CLOSED = new Set(['settled_verified', 'payment_failed', 'payment_mismatch', 'expired', 'terms_changed', 'cancelled', 'superseded', 'agreement_rejected']);
+/** Statuses that preclude a new Agreement CREATE, even if payment actions remain. */
+export const CLOSED_PURCHASE_STATUSES = new Set(['settled_verified', 'payment_failed', 'payment_mismatch', 'expired', 'terms_changed', 'cancelled', 'superseded', 'agreement_rejected']);
 const fail = code => { throw new OperationError(code, code); };
 const view = row => row && ({ id: row.delivery_id, state: row.state, requestHash: row.request_hash });
 const capabilityHash = value => sha256Hex(`dacs-create-journal:${value}`);
@@ -111,23 +114,28 @@ export function createAgreementCreateDelivery({ db, starts, gates, now = () => D
   const live = (operation, start) => Boolean(operation && start && starts.current(operation.id)?.id === start.id && starts.get(start.id)
     && start.operationId === operation.id && start.accountId === operation.account_id && start.termsHash === operation.terms_hash
     && start.wallet === JSON.parse(operation.terms).buyer.wallet && expiry(operation, start) > now());
-  const closed = operation => !operation || CLOSED.has(operation.status);
+  const closed = operation => !operation || CLOSED_PURCHASE_STATUSES.has(operation.status);
   const events = deliveryId => eventRows.all(deliveryId).map(row => ({ seq: row.seq, kind: row.kind, body: JSON.parse(row.body), createdAt: row.created_at }));
   function append(deliveryId, kind, body) {
     const seq = (db.prepare('SELECT max(seq) AS seq FROM agreement_create_events WHERE delivery_id = ?').get(deliveryId).seq ?? 0) + 1;
     eventInsert.run(deliveryId, seq, kind, canonicalize(body), new Date(now()).toISOString());
     return seq;
   }
-  // The switch, the write stop and any binding cause refuse; the stop is reported before a binding cause so it is never hidden.
+  // The purchase path is held unless its gate answers exactly false.
+  const held = () => (gates.pathHeld?.() === false ? null : 'purchase_path_held');
+  const requireOpen = () => { if (held()) fail('purchase_path_held'); };
+  // The switch, the write stop, any binding cause and the purchase hold refuse, in that order; the stop is reported before
+  // a binding cause so it is never hidden.
   function gate() {
     if (!gates.purchasesOn()) return 'sdk_purchases_off';
     if (gates.stopped()) return 'writes_stopped';
     const cause = gates.bindingCause();
-    return cause == null ? null : typeof cause === 'string' && cause ? cause : 'binding_unreadable';
+    return cause == null ? held() : typeof cause === 'string' && cause ? cause : 'binding_unreadable';
   }
   function effectAuthority(operationId) {
     const refusal = gate();
     if (refusal) return { ok: false, reason: refusal };
+    if (gates.recoveryHeld?.(operationId)) return { ok: false, reason: 'recovery_held' };
     const row = stored.get(operationId), operation = purchase.get(operationId);
     const pass = row && events(row.delivery_id).findLast(event => event.kind === 'pass');
     const start = row && starts.get(pass?.body.startRecordId ?? row.start_record_id);
@@ -136,11 +144,18 @@ export function createAgreementCreateDelivery({ db, starts, gates, now = () => D
     return reason ? { ok: false, reason } : { ok: true };
   }
   function bindStart({ operationId, start }) {
-    return transaction(db, () => {
-      const row = stored.get(operationId), operation = purchase.get(operationId);
-      if (!row || row.state !== 'issued' || closed(operation) || !live(operation, start)) return false;
-      return rebind.run(start.id, String(expiry(operation, start)), operationId, row.start_record_id).changes === 1;
-    });
+    try {
+      return transaction(db, () => {
+        const row = stored.get(operationId), operation = purchase.get(operationId);
+        if (!row || row.state !== 'issued' || closed(operation) || !live(operation, start)) return false;
+        if (!rebind.run(start.id, String(expiry(operation, start)), operationId, row.start_record_id).changes) return false;
+        gates.followStart?.(operationId, start.id);
+        return true;
+      });
+    } catch (error) {
+      if (error.code === 'recovery_row_not_active') return false;
+      throw error;
+    }
   }
   function walletFactoryFor(operationId) {
     const operation = purchase.get(operationId);
@@ -165,12 +180,14 @@ export function createAgreementCreateDelivery({ db, starts, gates, now = () => D
         || value.network !== terms.network || closed(operation) || !(Date.parse(operation.handoff_expires_at) > now())) return refused('delivery_unbound');
       if (stored.get(operation.id)) return refused('outcome_unknown');
       if (JSON.parse(operation.state).protocol?.stage !== 'agreement-signing') return refused('delivery_unbound');
-      insert.run(random(16).toString('base64url'), operation.id, operation.account_id, terms.buyer.wallet, operation.terms_hash,
+      const deliveryId = gates.deliveryIdFor ? gates.deliveryIdFor(operation.id) : random(16).toString('base64url');
+      insert.run(deliveryId, operation.id, operation.account_id, terms.buyer.wallet, operation.terms_hash,
         value.kind, bytes, sha256Hex(bytes.toString()), new Date(now()).toISOString());
       return refused('outcome_unknown');
     });
   }
   function claim({ operationId, start, consume, mintRelay }) {
+    requireOpen();
     return transaction(db, () => {
       const row = stored.get(operationId), operation = purchase.get(operationId);
       if (!row) fail('delivery_missing');
@@ -190,6 +207,26 @@ export function createAgreementCreateDelivery({ db, starts, gates, now = () => D
       || !timingSafeEqual(Buffer.from(row.journal_capability_hash, 'hex'), Buffer.from(capabilityHash(presented), 'hex'))) fail('not_found');
     return { ...row, ...view(row) };
   }
+  // The event can outlive a failed journal projection. A pass or a reported hash alone proves nothing.
+  async function hasReadbackHash({ operationId, wallet, hash, chainId }) {
+    try {
+      const row = stored.get(operationId);
+      if (!row || row.operation_id !== operationId || row.wallet !== wallet || row.state !== 'claimed' || !validHash(hash)) return false;
+      const bytes = Buffer.from(row.request_bytes).toString('utf8');
+      if (sha256Hex(bytes) !== row.request_hash) return false;
+      const retained = JSON.parse(bytes);
+      const { chainIdentity, nonce } = retained.transaction.content;
+      const lane = walletLane({ network: retained.network, chainIdentity, address: wallet });
+      const event = events(row.delivery_id).findLast(({ kind, body }) => kind === 'browser-stage' && body.hash === hash);
+      if (!event) return false;
+      const stage = event.body, { record } = stage;
+      if (!['broadcast-started', 'broadcast-accepted'].includes(stage.stage) || stage.stage !== record.stage
+        || stage.lane !== lane || record.lane !== lane || record.hash !== hash || stage.nonce !== nonce || record.nonce !== nonce
+        || record.approved.nonce !== nonce || !['contentHash', 'envelopeHash', 'logicalAddress'].every(key => record.approved[key] === retained[key])) return false;
+      return await signedStageMatchesRetained({ stage, retained, wallet, hash, chainId }) === true;
+    } catch { return false; }
+  }
+
   function forOperation(operationId) {
     const delivery = view(stored.get(operationId));
     if (!delivery) return null;
@@ -225,6 +262,7 @@ export function createAgreementCreateDelivery({ db, starts, gates, now = () => D
   }
 
   function appendPass({ operationId, start, hash, history, mintRelay }) {
+    requireOpen();
     return transaction(db, () => {
       const row = stored.get(operationId), operation = purchase.get(operationId);
       if (row?.state !== 'claimed') fail('not_claimed');
@@ -253,7 +291,7 @@ export function createAgreementCreateDelivery({ db, starts, gates, now = () => D
     return transaction(db, () => new Set(laneHashes.all(excludeDeliveryId, wallet, lane).map(row => row.hash)));
   }
   return { walletFactory: () => ({ request, getPublicAccount: () => null, getWriteProfile: () => null }), walletFactoryFor,
-    forOperation, retire, bindStart, claim, admitJournal, appendPass, events, browserStageHashesForLane, effectAuthority, gate,
+    forOperation, hasReadbackHash, retire, bindStart, claim, admitJournal, appendPass, events, browserStageHashesForLane, effectAuthority, gate,
     appendEvent: ({ deliveryId, kind, body }) => transaction(db, () => {
       if (!['browser-stage', 'result', 'retirement'].includes(kind)) fail('invalid_event');
       if (kind === 'browser-stage' && retirementBlocks(events(deliveryId))) fail('evidence_conflict');

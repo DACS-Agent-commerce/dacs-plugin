@@ -15,7 +15,6 @@ const AMOUNT_OS = '2000000000';
 const NATIVE_RPC_URL = 'http://127.0.0.1/portal/api/devnet-native-wallet-rpc';
 const BINDING_URL = 'http://127.0.0.1/portal/api/devnet-native-wallet-binding';
 const BINDING_DEADLINE_MS = 70_000;
-const SLOW_BUT_WORKING_MS = 10_500;
 const BINDING_MAX_BYTES = 262_144;
 const CHUNK_BYTES = 65_536;
 
@@ -116,7 +115,7 @@ test('a binding reply that stalls after its headers is cut at the deadline as ne
   assert.equal(res.error.code, 'network_binding_unavailable');
 });
 
-test('a binding reply that arrives after 10.5 s is still returned', async (t) => {
+test('a binding reply that arrives just before the deadline is still returned', async (t) => {
   const wallet = await unlockedNativeWallet(t);
   let answer;
   let called;
@@ -129,7 +128,7 @@ test('a binding reply that arrives after 10.5 s is still returned', async (t) =>
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const pending = readback(wallet);
   await fetchCalled;
-  t.mock.timers.tick(SLOW_BUT_WORKING_MS);
+  t.mock.timers.tick(BINDING_DEADLINE_MS - 1);
   answer();
   const res = await settleOrPending(pending);
   assert.notEqual(res, 'pending');

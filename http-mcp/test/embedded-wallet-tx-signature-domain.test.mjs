@@ -8,6 +8,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import { createHash, createPublicKey, verify } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import * as providerModule from '../public/portal/embedded-wallet/sdk-provider.mjs';
 import { startSdkChainFixture } from './helpers/embedded-wallet-transaction-chain.mjs';
 import { startAnchorFixture, anchorRequest, memoryAnchorJournal, FIXTURE_IDENTITY } from './helpers/dacs-storage-anchor-wallet-fixture.mjs';
@@ -126,15 +127,91 @@ test('CREATE, fork inactive: the bare-hash control still verifies and is sent on
   assert.equal(verifiesOver(w.address, out.data.hash, w.chain.record.accepted[0].signature.data), true);
 });
 
-test('CREATE: the check uses the network answer the SDK signed with, not a later read of the node', async (t) => {
-  // The node says "inactive" while the SDK signs; right after, its answer (and the SDK's
-  // cached copy) says "active". The signature is over the bare hash, as the answer the
-  // SDK used called for, so it verifies and is sent once (the node itself still accepts
-  // the bare hash). A check that read the node again would see "active" and refuse.
+test('anchor CREATE reads the reference block height and hashes the UTF-8 content', async (t) => {
+  const w = await createSession(t);
+  const artifact = { artifactType: 'Agreement', jobId: 'offline-sr2-job', text: 'café' };
+  const request = anchorRequest(w.address, 'demos-testnet', { artifact });
+  const result = await w.session.request({ method: 'sendTransaction', params: [request] });
+  assert.equal(result.success, true, JSON.stringify(result.error));
+  assert.ok(w.chain.record.calls.includes('nodeCall:getLastBlockNumber'));
+  const { content, hash } = w.chain.record.accepted[0];
+  assert.equal(content.reference_block, 1);
+  assert.match(JSON.stringify(content), /café/);
+  assert.equal(hash, sha256(JSON.stringify(content)));
+});
+
+test('seller listing approval shows a summary and byte count and leaves the fork lookup to the SDK', async (t) => {
+  let enteredSign = false;
+  class StopAtSign extends Demos {
+    async sign() {
+      enteredSign = true;
+      throw new Error('stop at SDK entry');
+    }
+  }
+  const w = await createSession(t, { DemosCtor: StopAtSign });
+  const { transaction, logicalAddress, owner } = w.request();
+  const { content } = transaction;
+  const programName = `dacs1-${Buffer.from(logicalAddress).toString('base64url')}`;
+  content.to = `stor-${sha256(`${w.address}:${programName}:${content.nonce}:`).slice(0, 40)}`;
+  const listing = { seller: { identity: { presentedBy: owner } }, offering: { title: 'café' } };
+  Object.assign(content.data[1], { programName, storageAddress: content.to, metadata: { logicalAddress }, data: listing });
+  const out = await w.session.request({ method: 'sendTransaction', params: [transaction] });
+  refusedBeforeAnyEffect(w, out, 'sdk_error');
+  assert.equal(enteredSign, true);
+  assert.deepEqual(w.chain.record.calls, ['nodeCall:getNetworkParameters']);
+  const approval = w.approvals.at(-1).content;
+  assert.equal(approval.listing.title, 'café');
+  assert.equal(approval.listingBytes, Buffer.byteLength(JSON.stringify(listing)));
+  assert.equal(Object.hasOwn(approval, 'exactStorageBytes'), false);
+});
+
+test('the wallet guide distinguishes anchor verification from seller listing signing', () => {
+  const guide = readFileSync(new URL('../docs/EMBEDDED-WALLET-SDK.md', import.meta.url), 'utf8');
+  const paragraphs = guide.split(/\r?\n\r?\n/).map((text) => text.replace(/\s+/g, ' '));
+  const anchor = paragraphs.find((text) => text.includes('storageProgramAnchor'));
+  const listing = paragraphs.find((text) => text.includes('storageProgramCreate'));
+  assert.ok(anchor && listing && anchor !== listing, 'document each storage path separately');
+  assert.match(anchor, /getNetworkInfo.*exact bytes.*independently.*SHA-256.*UTF-8/);
+  assert.match(listing, /SDK.*fork.*hash format.*without independently recomputing/);
+});
+
+test('CREATE can reach signing on the same RPC’s cached fork answer after a failed SDK refresh', async (t) => {
+  let now = Date.now(), reads = 0, signCalls = 0;
+  t.mock.method(Date, 'now', () => now);
+  class CachedFork extends Demos {
+    async nodeCall(method, ...args) {
+      // Only the SDK fork lookup omits the data argument. Leave the portal's
+      // separate network and denomination checks on the loopback fixture.
+      if (method === 'getNetworkInfo' && !args.length && ++reads > 1) return null;
+      return super.nodeCall(method, ...args);
+    }
+    async sign() { signCalls++; throw new Error('test signer disabled'); }
+  }
+  const w = await createSession(t, { DemosCtor: CachedFork, domain: { active: false, chainId: 7 } });
+  refusedBeforeAnyEffect(w, await sendCreate(w), 'sdk_error');
+  assert.deepEqual([reads, signCalls], [1, 1]);
+  now += 30_500;
+  refusedBeforeAnyEffect(w, await sendCreate(w), 'sdk_error');
+  assert.deepEqual([reads, signCalls], [2, 2]);
+});
+
+test('CREATE: a signature made without asking the node for its signing rules is refused, though the bytes would match', async (t) => {
+  class NeverAsks extends Demos {
+    async _isPostForkCached() { return true; }
+    async _chainIdCached() { return 7; }
+    async _isSignatureDomainActiveCached() { return false; }
+  }
+  const w = await createSession(t, { DemosCtor: NeverAsks, domain: { active: false, chainId: 7 } });
+  refusedBeforeAnyEffect(w, await sendCreate(w));
+});
+
+test('CREATE verifies the signing answer but refuses a fork change before confirmation', async (t) => {
+  let original;
   const domain = { active: false, chainId: 7 };
   const FlipsAfterSign = class extends Demos {
     async sign(tx, options) {
       const signed = await super.sign(tx, options);
+      original = structuredClone(signed);
       domain.answer = { activated: true, activationHeight: 0 };
       this._cachedNetworkInfoAt = 0;
       return signed;
@@ -142,9 +219,8 @@ test('CREATE: the check uses the network answer the SDK signed with, not a later
   };
   const w = await createSession(t, { DemosCtor: FlipsAfterSign, domain });
   const out = await sendCreate(w);
-  assert.equal(out.success, true, JSON.stringify(out));
-  assert.deepEqual(w.chain.record.broadcastAttempts, [out.data.hash]);
-  assert.equal(verifiesOver(w.address, out.data.hash, w.chain.record.accepted[0].signature.data), true);
+  assert.equal(verifiesOver(w.address, original.hash, original.signature.data), true);
+  refusedBeforeAnyEffect(w, out);
 });
 
 test('CREATE, fork inactive: a signature over the domain form is refused (no second form is tried)', async (t) => {
@@ -198,7 +274,7 @@ test('native send, fork active: a signature over demos-tx:v1:<chainId>:<hash> ve
   assert.equal(w.chain.broadcasts.length, 1);
   assert.equal(w.chain.broadcasts[0].hash, out.data.hash);
   assert.equal(w.chain.broadcasts[0].applied, true, 'the node itself verified the domain form');
-  assert.deepEqual(w.rpcAuth, [true, true], 'RPC authentication still signs its digest under SDK 4.0.20');
+  assert.deepEqual(w.rpcAuth, [true, true], 'RPC authentication still signs its digest under SDK 4.0.34');
   assert.equal(w.approvals.length, 1);
 });
 
@@ -233,7 +309,7 @@ test('native send, fork inactive: the bare-hash control still verifies and is se
 });
 
 // ---- messages are unchanged -------------------------------------------------
-test('ordinary messages still sign and verify under SDK 4.0.20, and a page request for the RPC-auth digest is still refused', async (t) => {
+test('ordinary messages still sign and verify under SDK 4.0.34, and a page request for the RPC-auth digest is still refused', async (t) => {
   const w = await nativeSession(t, { domain: { active: true, chainId: 7 } });
   const message = `dacs-payee-bound-agreement:v1:${sha256('scope')}`;
   const out = await w.session.request({ method: 'sign', params: [message] });
@@ -252,7 +328,9 @@ import { transactionDomainCases } from './helpers/transaction-domain-cases.mjs';
 transactionDomainCases('browser provider', async (t) => {
   const domain = { active: false, chainId: 1 };
   let form = 'bare';
+  let signCalls = 0;
   class SelectedForm extends Demos {
+    async sign(...args) { signCalls++; return super.sign(...args); }
     // The node's raw answer: the real SDK itself refuses an answer with no osDenomination fork.
     async getNetworkInfo() { return this.nodeCall('getNetworkInfo'); }
     async _isPostForkCached() { return true; }
@@ -267,8 +345,12 @@ transactionDomainCases('browser provider', async (t) => {
     delete domain.forks;
     if (answer.forks === null || typeof answer.forks !== 'object' || Array.isArray(answer.forks)) domain.forks = answer.forks;
     else domain.answer = answer.forks.signatureDomain;
-    const before = w.chain.broadcasts.length;
+    const before = w.chain.broadcasts.length, beforeSign = signCalls;
     const result = await w.send();
+    if (!Object.hasOwn(answer, 'forks')) {
+      assert.equal(signCalls, beforeSign, 'no SDK sign call without fork information');
+      assert.equal(result.data, null);
+    }
     if (result.success) return 'valid';    assert.equal(result.error.code, 'payload_mismatch', JSON.stringify(result));
     assert.equal(w.chain.broadcasts.length, before, 'refusal sends nothing');
     return 'invalid';

@@ -118,6 +118,19 @@ function requireSdkPurchaseParts(clientNamespace, recorderNamespace) {
   if (missing) throw new ConfigError(`sdk_part_missing: ${missing.part} ${missing.name}`, 'sdk_part_missing');
 }
 
+// The testnet pin announces the SDK record's testnet to the embedded wallet, so it runs only with SDK purchases on,
+// over an https root node URL (no path or query) and that network named explicitly.
+function requireTp1WalletSettings(env, sdkPurchases, chainRpcUrl) {
+  if (sdkPurchases !== 'on') throw new ConfigError('DACS_EMBEDDED_WALLET_WRITES=testnet-tp1 requires DACS_SDK_PURCHASES=on');
+  if (!isRemoteHttps(chainRpcUrl) || new URL(chainRpcUrl).pathname !== '/' || new URL(chainRpcUrl).search) {
+    throw new ConfigError('DACS_EMBEDDED_WALLET_WRITES=testnet-tp1 requires DACS_CHAIN_RPC_URL to be an https, non-loopback root with no path or query', 'tp1_local_binding_invalid');
+  }
+  if (env.DACS_CHAIN_NETWORK !== TP1_APPROVED_IDENTITY_RECORD.network) {
+    throw new ConfigError(`DACS_EMBEDDED_WALLET_WRITES=testnet-tp1 requires DACS_CHAIN_NETWORK=${TP1_APPROVED_IDENTITY_RECORD.network}`, 'tp1_local_binding_invalid');
+  }
+  if (env.DACS_EMBEDDED_WALLET_GITHUB_API_ORIGIN) throw new ConfigError('DACS_EMBEDDED_WALLET_GITHUB_API_ORIGIN applies only to the simulated-loopback profile');
+}
+
 // SDK purchases run only on the network of the SDK's approved TP-1 record, named explicitly.
 function requireSdkPurchasesNetwork(network) {
   if (network !== TP1_APPROVED_IDENTITY_RECORD.network) {
@@ -198,6 +211,7 @@ export function loadConfig(env = process.env, { clientNamespace, recorderNamespa
   // Auto-advance serves purchase pages its own portal.js rewrite and keeps its
   // own wallet-request journal and CREATE action, neither held to a Start.
   if (intentApproval === 'on' && switches.portalAutoAdvance === 'on') throw new ConfigError('DACS_INTENT_APPROVAL=on and DACS_PORTAL_AUTO_ADVANCE=on cannot be enabled together; turn one of them off');
+  if (switches.sdkPurchases === 'on' && intentApproval !== 'on') throw new ConfigError('DACS_SDK_PURCHASES=on requires DACS_INTENT_APPROVAL=on');
 
   // Identity add/remove stays held until real-wallet compatibility, the proof
   // format and the wallet network are established. "simulated-fixture-only"
@@ -222,8 +236,13 @@ export function loadConfig(env = process.env, { clientNamespace, recorderNamespa
   // the held state with the configured (non-loopback, https) chain and an
   // explicit network label. Un-holding needs a reviewed source change after
   // the security review and live gates, never a setting.
+  //
+  // "testnet-tp1" announces the testnet pin to the embedded wallet
+  // (src/portal/tp1-authority.mjs): the wallet signs and relays only while the
+  // server's unsigned authority reading equals its own copy of the SDK's
+  // approved record. It needs SDK purchases on (requireTp1WalletSettings).
   const embeddedWalletWrites = env.DACS_EMBEDDED_WALLET_WRITES || 'off';
-  if (!['off', 'simulated-loopback', 'testnet-held'].includes(embeddedWalletWrites)) throw new ConfigError('DACS_EMBEDDED_WALLET_WRITES must be off, simulated-loopback or testnet-held');
+  if (!['off', 'simulated-loopback', 'testnet-held', 'testnet-tp1'].includes(embeddedWalletWrites)) throw new ConfigError('DACS_EMBEDDED_WALLET_WRITES must be off, simulated-loopback, testnet-held or testnet-tp1');
   let embeddedWallet = { writes: 'off', githubApiOrigin: null };
   let embeddedWalletTestnet = { profile: 'off' };
   if (embeddedWalletWrites === 'testnet-held') {
@@ -246,6 +265,10 @@ export function loadConfig(env = process.env, { clientNamespace, recorderNamespa
       if (!LOCAL_HOSTS.has(new URL(githubApiOrigin).hostname)) throw new ConfigError('DACS_EMBEDDED_WALLET_GITHUB_API_ORIGIN must be a loopback fixture origin in the simulated-loopback profile');
     }
     embeddedWallet = { writes: 'simulated-loopback', githubApiOrigin };
+  }
+  if (embeddedWalletWrites === 'testnet-tp1') {
+    requireTp1WalletSettings(env, switches.sdkPurchases, chainRpcUrl);
+    embeddedWallet = { writes: 'testnet-tp1', githubApiOrigin: null };
   }
 
   // SDK purchases read the chain from a remote node over https only.

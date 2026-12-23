@@ -201,10 +201,10 @@ export const PROTOCOL_EVENTS = new Set(['protocol_step', ...[...STEPS].map((step
   'protocol_native_transfer_observed', 'protocol_native_wallet_guard_issued', 'protocol_check_not_saved', 'protocol_chain_pointer_kept',
   'protocol_chain_readback_held', 'protocol_commitment_tuple_kept', 'protocol_delivery_deadline_overdue',
   'protocol_agreement_identity_kept', 'protocol_proposal_result_saved', 'protocol_seller_agreement_bound', 'protocol_seller_command_answered',
-  'protocol_seller_approval_saved', 'protocol_seller_context_accepted', 'protocol_seller_context_challenged', 'protocol_seller_resume_restored',
+  'protocol_seller_context_accepted', 'protocol_seller_context_challenged', 'protocol_seller_resume_restored',
   'protocol_seller_session_begin_requested', 'protocol_seller_session_begin_signed', 'protocol_seller_session_refused',
-  // The client writes the next two events. It no longer writes either renewal event.
-  'protocol_identity_presented', 'protocol_seller_session_message_saved',
+  // The client writes the next three events. It no longer writes either renewal event.
+  'protocol_identity_presented', 'protocol_seller_session_message_saved', 'protocol_seller_approval_saved',
   'protocol_seller_session_renewal_requested', 'protocol_seller_session_renewed']);
 const STATUSES = new Set(['agreement_pending', 'agreement_rejected', 'awaiting_approval', 'approved', 'payment_handoff', 'broadcast_reported',
   'payment_uncertain', 'settled_verified', 'payment_failed', 'payment_mismatch', 'expired', 'terms_changed', 'superseded', 'cancelled']);

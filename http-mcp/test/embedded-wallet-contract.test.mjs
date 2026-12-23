@@ -195,7 +195,6 @@ test('loopback transactionTransport lifecycle: real bundled SDK sends once, then
   const seam = await loadSeam(t);
   const { startHarness } = await import('./helpers/harness.mjs');
   const { createEphemeralWallet } = await import('./fixtures/wallet.mjs');
-  const { buildNativeTransferPayload } = await import('../src/dacs/wallet-transactions.mjs');
   const { startSdkChainFixture, fetchProfile, transportFromProfile } = await import('./helpers/embedded-wallet-flow-fixtures.mjs');
   const chain = await startSdkChainFixture();
   let h;
@@ -207,7 +206,8 @@ test('loopback transactionTransport lifecycle: real bundled SDK sends once, then
     const approval = createRecordingApprove(() => true);
     session = newSession(seam, { approve: approval.approve, transactionTransport: transportFromProfile(h, profile) });
     const account = await session.create();
-    const payload = buildNativeTransferPayload({ from: account.address, to: createEphemeralWallet().address, amountOs: '1000000000', nonce: 1, timestamp: Date.now(), encoding: 'os-string' });
+    const to = createEphemeralWallet().address, amount = '1000000000';
+    const payload = { content: { type: 'native', from: account.address, to, amount, data: ['native', { nativeOperation: 'send', args: [to, amount] }], nonce: 1, timestamp: Date.now() }, signature: null, hash: '', status: '', blockNumber: null };
     const res = await session.request({ method: 'sendTransaction', params: [payload] });
     assert.equal(res.success, true);
     assert.equal(approval.requests.length, 1);

@@ -3,9 +3,9 @@ import { spawnSync } from 'node:child_process';
 import path from 'node:path';
 import { test } from 'node:test';
 import { ChoiceError, MAX_SELECTOR_CHARS, parseChoice, parseFlags } from '../../scripts/lib/choice.mjs';
-import { REPO_ROOT, cleanScannerArgs, createRepo, defaultWordingListFile, runGate, writeList } from './gate-fixtures.mjs';
+import { REPO_ROOT, cleanScannerArgs, createRepo, defaultWordingListFile, makeTempDir, runGate, writeList } from './gate-fixtures.mjs';
 
-// One row per real CLI selector. Later owners add theirs: sdk-input --prepare, import-check subcommands and --plugin.
+// One row per real CLI selector.
 const HOSTILE_VALUES = {
   empty: '',
   unknown: 'partial',
@@ -23,10 +23,22 @@ const gateWithScope = (value) => runGate(['--repo', repo.dir, '--commit', repo.c
 
 const sdkInputWithPrepare = (value) => spawnSync(process.execPath, [path.join(REPO_ROOT, 'scripts', 'ci', 'sdk-input.mjs'), ...(value === undefined ? [] : ['--prepare', value])], { encoding: 'utf8' });
 
+/** Runs an import-check command line on the fixture checkout, whose target has no plugin to prepare; `runRoot` is shared by the values of one selector. */
+function importCheckIn(runRoot) {
+  const env = { ...process.env, DACS_IMPORT_CHECK_RUN_ROOT: runRoot, DACS_IMPORT_CHECK_MODE: 'published', DACS_IMPORT_CHECK_TARGET_COMMIT: repo.commit, DACS_IMPORT_CHECK_PRIVATE_LIST: listFile };
+  return (args) => spawnSync(process.execPath, [path.join(REPO_ROOT, 'scripts', 'ci', 'import-check.mjs'), ...args], { env, encoding: 'utf8' });
+}
+const [runSubcommand, runPlugin] = [importCheckIn(makeTempDir('subcommand')), importCheckIn(makeTempDir('plugin'))];
+const importCheckSubcommand = (value) => runSubcommand(value === undefined ? [] : [value, ...(value === 'finalize' ? [] : ['--plugin', 'http-mcp']), '--repo', repo.dir]);
+const importCheckPlugin = (value) => runPlugin(['prepare', '--repo', repo.dir, ...(value === undefined ? [] : ['--plugin', value])]);
+
 // `accepted` lists the exit codes a valid value may give; `field` names the report field that echoes the accepted value.
+// The import-check subcommands run in the order listed, because check and finalize need the run that prepare starts.
 const SELECTORS = [
   { name: 'gate --scope', valid: ['generic', 'complete'], run: gateWithScope, accepted: [0, 1], field: 'scope' },
   { name: 'sdk-input --prepare', valid: ['root', 'http-mcp', 'stdio', 'buyer'], run: sdkInputWithPrepare, accepted: [0, 2], field: 'prepare' },
+  { name: 'import-check subcommand', valid: ['prepare', 'check', 'finalize'], run: importCheckSubcommand, accepted: [2], field: 'command' },
+  { name: 'import-check --plugin', valid: ['http-mcp', 'stdio'], run: importCheckPlugin, accepted: [2], field: 'plugin' },
 ];
 
 test('at this PR: gate `--scope` and the gate\'s own routes; later owners add their rows. Each real CLI selector accepts only its exact enum: gate --scope generic or complete; sdk-input --prepare root, http-mcp, stdio or buyer; import-check subcommand prepare, check or finalize; --plugin http-mcp or stdio when required by prepare/check; absent required, empty, unknown, wrong-case, complet, COMPLETE and 100,000-character inputs exit 2 with bounded diagnostics before any report or npm call and never default or become not-run/passed; valid bare finalize still runs, and an unknown supplied --plugin is refused; later owners register their CLI routes in this single table', async (t) => {

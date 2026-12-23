@@ -9,7 +9,8 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import express from 'express';
-import { bindTp1Profile, TP1_APPROVED_IDENTITY_RECORD } from '@kynesyslabs/dacs/wire';
+import { canonicalize } from '@kynesyslabs/dacs';
+import { bindTp1Profile, TESTNET_PROFILE_TP1, TP1_APPROVED_IDENTITY_RECORD } from '@kynesyslabs/dacs/wire';
 import { DEVNET_NATIVE_BINDING_PATH, DEVNET_NATIVE_RPC_PATH } from '@kynesyslabs/dacs-client';
 import { createNodeTransportOwner, createNodeWalletSession } from '@kynesyslabs/dacs-client/node-wallet';
 import { openDurableWalletJournal } from '@kynesyslabs/dacs-client/wallet/durable-journal';
@@ -35,7 +36,17 @@ export function testClock(at = START) {
 /** The relay's request bodies. */
 export const readback = (address = BUYER) => ({ phase: 'readback', address, hash: TX_HASH });
 export const release = (address = BUYER) => ({ phase: 'release', address });
+/** A release that names its lease, as the wallet client sends it. */
+export const leasedRelease = (address = BUYER) => ({ ...release(address), leaseId: 'test-lease' });
 export const nodeRead = { method: 'nodeCall', params: [{ message: 'getNetworkInfo', data: {} }] };
+
+/** Answers the reads the installed wallet bridge makes before it hands a CREATE to the wallet: identity, name search and nonce. */
+export function bridgeReads(_url, call) {
+  if (call.message === 'getBlockByNumber') return { result: 200, response: {
+    number: call.data.blockNumber, status: 'confirmed', hash: TP1_APPROVED_IDENTITY_RECORD.chainIdentity, content: {} } };
+  if (call.message === 'searchStoragePrograms') return { result: 200, response: [] };
+  if (call.message === 'getAddressNonce') return { result: 200, response: 0 };
+}
 
 /** Adds an account and a purchase in its payment handoff, bound to `wallet`, with its handoff open until `handoffExpiresAt`. */
 export function seedPurchase(db, { operationId, accountId = 'acct-relay', wallet = BUYER, handoffExpiresAt = START + HOUR }) {
@@ -48,24 +59,29 @@ export function seedPurchase(db, { operationId, accountId = 'acct-relay', wallet
 
 /**
  * Opens the client's held transport facade from its public entries, with the admission it was built under.
- * `nodeRequests` lists every request the transport sent to the node double.
+ * `nodeRequests` lists every request the transport sent to the node double. `readNode(url, call)` may answer a request;
+ * any request it does not answer must be the network query. The default fee ceiling admits no paid write.
  */
-export async function openHeldTransport() {
+export async function openHeldTransport({ readNode, feeCeilingOs = '1', clock } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'relay-transport-'));
   const nodeRequests = [];
   const owner = createNodeTransportOwner({ endpoint: 'https://node.test/', transportAuthority: 'node-test', fetchImpl: async (input, init) => {
     nodeRequests.push({ url: String(input), body: init?.body ?? null });
-    const body = JSON.parse(init.body);
+    const body = JSON.parse(init?.body ?? 'null');
+    const answer = readNode?.(new URL(input), body?.params?.[0] ?? {});
+    if (answer !== undefined) return Response.json(answer);
     assert.deepEqual(body, nodeRead, 'only a read-only network query may reach the node');
     return Response.json({ result: 200, response: { chainId: 1 }, require_reply: false, extra: null });
   } });
   const local = owner.currentLocal();
-  const readAuthority = async () => ({ local, chainIdentity: TP1_APPROVED_IDENTITY_RECORD.chainIdentity, provenance: 'relay-test', sessionId: null, participants: [] });
+  // The host's authority answers for the session and participants it is asked about: here each one uses the bound profile.
+  const readAuthority = async ({ sessionId, participants }) => ({ local, chainIdentity: TP1_APPROVED_IDENTITY_RECORD.chainIdentity, provenance: 'relay-test', sessionId,
+    participants: participants.map(claim => ({ claim, profile: binding.profile, modules: TESTNET_PROFILE_TP1.tuple })) });
   const binding = await bindTp1Profile({ record: TP1_APPROVED_IDENTITY_RECORD, local, readAuthority });
   const journal = openDurableWalletJournal({ path: join(dir, 'journal.db'), mode: 'create' });
   const admission = { binding, currentLocal: owner.currentLocal };
   const session = await createNodeWalletSession({ admission, owner, journal,
-    key: new TextEncoder().encode(TEST_PHRASE), approve: async () => false, stopped: () => false, feeCeilingOs: '1' });
+    key: new TextEncoder().encode(TEST_PHRASE), approve: async () => false, stopped: () => false, feeCeilingOs, clock });
   return {
     transport: session.transport, admission, owner, nodeRequests,
     async close() { await session.close(); journal.close(); owner.close(); rmSync(dir, { recursive: true, force: true }); },
@@ -79,12 +95,15 @@ export function recordingLogger() {
   return { lines, debug: write('debug'), info: write('info'), warn: write('warn'), error: write('error') };
 }
 
-/** Mounts the native relay on loopback. `post(path, body, capability)` sends the capability in the relay header when given. */
-export async function startRelay({ db, transport, clock, logger = recordingLogger(), relayAccess = createRelayAccess({ db, now: clock.now }) }) {
+/**
+ * Mounts the native relay on loopback, composed with `config` (by default only the public origin).
+ * `post(path, body, capability)` sends the capability in the relay header when given.
+ */
+export async function startRelay({ db, transport, nativeTransportFor, nativeProfile, clock, logger = recordingLogger(), relayAccess = createRelayAccess({ db, now: clock.now }), config = { publicOrigin: PUBLIC_ORIGIN } }) {
   const app = express();
   const requestTargets = [];
   app.use((req, _res, next) => { requestTargets.push(req.originalUrl); next(); });
-  app.use(createWalletRpcRouter({ config: { publicOrigin: PUBLIC_ORIGIN }, logger, nativeTransport: transport, relayAccess }));
+  app.use(createWalletRpcRouter({ config, logger, nativeTransport: transport, nativeTransportFor, nativeProfile, relayAccess }));
   const server = http.createServer(app);
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   const origin = `http://127.0.0.1:${server.address().port}`;
@@ -114,9 +133,95 @@ export async function assertForwarded(held, relay, capability, path, body) {
     assert.deepEqual(answer, { status: 200, body: { result: 200, response: { chainId: 1 }, require_reply: false, extra: null } });
   } else if (body.phase === 'readback') {
     assert.deepEqual([answer.status, answer.body.error, answer.body.cause], [500, 'not_issued', undefined]);
+  } else if (body.leaseId !== undefined) {
+    assert.deepEqual(answer, { status: 200, body: { released: true } });
   } else {
     assert.equal(answer.status, 500);
     assert.equal(answer.body.error, 'network_binding_unavailable');
     assert.equal(Object.hasOwn(answer.body, 'cause'), false);
   }
+}
+
+/** Gets a persisted CREATE stage from the shipped wallet, with real approval and signing over a loopback fixture. */
+export async function signedCreate({ nonce = 1, active = false } = {}) {
+  const { startHarness } = await import('./harness.mjs');
+  const { anchorRequest, startAnchorFixture, memoryAnchorJournal } = await import('./dacs-storage-anchor-wallet-fixture.mjs');
+  const { createSdkWalletSession } = await import('../../public/portal/embedded-wallet/sdk-provider.mjs');
+  globalThis.window ??= globalThis;
+  globalThis.document ??= { baseURI: 'http://127.0.0.1/portal/assets/embedded-wallet/', currentScript: null };
+  globalThis.location ??= new URL(globalThis.document.baseURI);
+  const { Demos, Identities, validateMnemonic } = await import('../../public/portal/embedded-wallet/demos-runtime.mjs');
+  const chain = await startAnchorFixture({ networkFee: 2, rpcFee: 3, domain: { active, chainId: 7 } });
+  const h = await startHarness({ chain, env: { DACS_EMBEDDED_WALLET_WRITES: 'simulated-loopback' } });
+  const journal = memoryAnchorJournal(), network = h.config.chain.network;
+  const session = createSdkWalletSession({ DemosCtor: Demos, IdentitiesCtor: Identities, validateMnemonic,
+    transactionTransport: { profile: 'simulated-loopback', network, rpcUrl: h.origin + '/portal/api/wallet-rpc' },
+    approve: async () => true, anchorJournal: journal });
+  try {
+    const { address: wallet } = await session.importMnemonic(TEST_PHRASE);
+    chain.setNonce(wallet, nonce - 1);
+    const retained = JSON.parse(canonicalize(anchorRequest(wallet, network, { nonce })));
+    const answer = await session.request({ method: 'sendTransaction', params: [structuredClone(retained)] });
+    assert.equal(answer.success, true, answer.error?.message);
+    const [[lane, record]] = journal.snapshot();
+    assert.equal(record.stage, 'broadcast-accepted');
+    assert.equal(record.approved.debit.networkFeeOs, '2000000000');
+    assert.equal(record.approved.debit.rpcFeeOs, '3000000000');
+    return { wallet, retained, stage: { stage: record.stage, nonce, lane, hash: record.hash, record } };
+  } finally { session.lock(); await h.close(); }
+}
+
+/** Stores the authenticated delivery event independently of the SDK's retained hash entry. */
+export async function retainCreate(h, operationId, { wallet, retained, stage }, { event = true, entry = true } = {}) {
+  const { db, services: { switchOn, clientJournal } } = h.app;
+  const bytes = Buffer.from(JSON.stringify(retained));
+  db.prepare(`INSERT INTO agreement_create_deliveries
+    (delivery_id, operation_id, account_id, wallet, terms_hash, kind, request_bytes, request_hash, state, created_at)
+    VALUES (?, ?, ?, ?, 'terms', ?, ?, ?, 'claimed', ?)`)
+    .run(operationId, operationId, h.app.services.accounts.walletOwner(wallet), wallet, retained.kind, bytes,
+      createHash('sha256').update(bytes).digest('hex'), new Date(START).toISOString());
+  if (event) switchOn.delivery.appendEvent({ deliveryId: operationId, kind: 'browser-stage', body: stage });
+  if (!entry) return;
+  const { bindingId, bindingVersion, network, chainIdentity, pinVersion, endpoint, transportAuthority } = switchOn.routeInputs.portal.nativeProfile.transportBinding;
+  const networkBinding = { bindingId, bindingVersion, network, chainIdentity, pinVersion, endpoint, transportAuthority,
+    connectionId: switchOn.owner.currentLocal().connectionId, observedAt: START, expiresAt: START + 60_000,
+    source: { kind: 'block-zero-hash', blockNumber: 0, blockHash: chainIdentity, fallbackDocumentation: null } };
+  await clientJournal.put('devnet/native-transfer/' + stage.hash, { ...stage.record, networkBinding });
+}
+
+/**
+ * Builds an enabled app over one scripted node. Each bind goes through the normal buyer session producer, so a test that
+ * binds imports lift-purchase-hold.mjs first.
+ */
+export async function mountedRelay(t, { appOptions = {}, env = {}, node, settings } = {}) {
+  const { switchOnHarness, tp1Node } = await import('./switch-on-world.mjs');
+  const clock = testClock(), logger = recordingLogger(), sends = [];
+  node ??= tp1Node();
+  const authority = node.fetch;
+  node.fetch = async (input, init) => {
+    const body = JSON.parse(init.body), { message } = body.params[0];
+    if (body.method !== 'nodeCall') sends.push(body);
+    if (message === 'getBlockByNumber') return authority(input, init);
+    node.reads.push(message);
+    const replies = { getNetworkInfo: { chainId: 7 }, getNetworkParameters: node.fees, getAddressNonce: 0, getTransactionStatus: { state: 'unknown' } };
+    assert.ok(Object.hasOwn(replies, message), message);
+    return node.reply?.(message, init) ?? Response.json({ result: 200, response: replies[message], require_reply: false, extra: null });
+  };
+  const { h, origins } = await switchOnHarness(t, { node, settings, env: { DACS_PUBLIC_ORIGIN: 'https://127.0.0.1:9443', ...env },
+    appOptions: { logger, now: clock.now, ...appOptions } });
+  const sdk = () => h.app.services.switchOn;
+  const mint = (operationId, phases) => sdk().relayAccess.mint({ operationId, phases }).capability;
+  function purchase(operationId, wallet = BUYER, accountId = 'buyer') {
+    seedPurchase(h.app.db, { operationId, wallet, accountId });
+    h.app.services.accounts.linkWallet({ accountId, address: wallet, challengeId: operationId });
+    return mint(operationId, ['rpc', 'readback', 'release', 'bind', 'signature']);
+  }
+  async function post(path, body, capability, headers = {}) {
+    const response = await fetch(h.origin + path, { method: 'POST', body: typeof body === 'string' ? body : JSON.stringify(body),
+      headers: { origin: h.config.publicOrigin, 'content-type': 'application/json', ...(capability && { [RELAY_ACCESS_HEADER]: capability }), ...headers } });
+    return { status: response.status, body: await response.json().catch(() => null) };
+  }
+  t.after(() => assert.deepEqual(sends, []));
+  return { h, sdk, node, clock, origins, logger, mint, purchase, post,
+    bind: (operationId, accountId = 'buyer') => sdk().purchases.prepare({ operationId, accountId, protocol: 'dacs-sr2-wallet-agreement' }) };
 }

@@ -34,13 +34,10 @@ as a marketplace, then install the `demos` plugin from it. The exact commands
 are in [`stdio-mcp/README.md`](stdio-mcp/README.md), which also describes the
 plugin's settings.
 
-When you add the repository from GitHub, the installed copy is not built. Run
-`npm ci && npm run build` in the installed plugin's folder (Claude Code's
-`${CLAUDE_PLUGIN_ROOT}`); the first start writes this command to Claude Code's MCP
-log, and `/mcp` shows the server's status. Then restart Claude Code or run `/mcp`.
-When you add a local clone, Claude Code loads the plugin from the clone, so build
-it there once with the same command if it is not built yet. Then restart Claude
-Code or run `/mcp`.
+The installed copy needs a local build. The SDK candidate is unpublished, so
+plain `npm ci` cannot prepare the plugin. Follow the [source and cache
+instructions](stdio-mcp/README.md#install) in a full checkout, then restart
+Claude Code or run `/mcp`. For a local marketplace, build in that clone.
 
 Then run `/demos:demos-find <what you want>`. It is written to search the public DACS
 Directory and check the signed Listing you pick, using two read-only tools. It
@@ -63,17 +60,17 @@ test-file glob in `npm test` from version 22.
 
 Each row is a suite, the command that runs it, how its inputs are prepared, the
 Node version it runs on and the Actions job that runs it. A suite's SDK input is
-validated with `sdk-input` before any install, so one that cannot be verified
-stops the job as unverifiable, not as a test failure. The last column says
+validated with `sdk-input` before the suite installs its dependencies. An
+unverifiable input stops the job before testing. The last column says
 whether the row is delivered or still pending.
 
 | Suite | Command | Prepared by | Runtime | Actions job | Owner card | Stage |
 |---|---|---|---|---|---|---|
 | Root gate, lib and CI tests | `npm test` at the root | `sdk-input --prepare root`, `npm ci` at the root, gitleaks through the bounded installer | 22.23.3 | `public-gate.yml` | P54a3ac | delivered |
 | http-mcp, browser files included | `npm run test:ci` in `http-mcp` | pack the pinned SDK source, `sdk-input --prepare http-mcp` against its archives, then `npm ci --omit=optional` with the seeded cache in `http-mcp` and `npm ci` in `http-mcp/wallet-build` | 22.23.3 in the pinned container | `http-mcp-tests.yml` | P54b1c | delivered |
-| stdio typecheck and unit tests | `npm run typecheck`, `npm test` in `stdio-mcp` | `sdk-input --prepare stdio`, then `npm ci` in `stdio-mcp` | 20.19.0 and 22.23.3 | `stdio-mcp.yml` | P54b2 | delivered |
+| stdio typecheck and unit tests | `npm run typecheck`, `npm test` in `stdio-mcp` | pack the pinned source, validate with `sdk-input --prepare stdio`, seed a fresh cache and install in `stdio-mcp` | 20.19.0 and 22.23.3 | `stdio-mcp.yml` | P54b2 | delivered |
 | Checker regression suite | `node --test test/thin-plugin.test.mjs` in `stdio-mcp`, when present | run-owned preparation: stdio's root (and the buyer root) installed and `npm run build` | 22.23.3 | `import-check.yml` | P54c2 | pending: P54c2 |
-| W-6 import check, both plugins | `node scripts/ci/import-check.mjs prepare`, `check`, `finalize`, per plugin | per plugin: `sdk-input`, materialization, fresh installs and, for stdio, the build | 22.23.3 | `import-check.yml` | P54c1a, P54c1b, P54c2 | pending: P54c2 |
+| W-6 import check, both plugins | `node scripts/ci/import-check.mjs` with `prepare --plugin <name>` and `check --plugin <name>` for `http-mcp` and `stdio`, then `finalize` | per plugin: `sdk-input`, materialization, fresh installs and, for stdio, the build | 22.23.3 | `import-check.yml` | P54c1a, P54c1b, P54c2 | pending: P54c2 |
 | Buyer execution suite | `node --test --test-concurrency=1 buyer/test/buyer/*.test.mjs` in `stdio-mcp`, when present | `sdk-input --prepare buyer`, then stdio's root and the buyer root installed and `npm run build` in stdio | 22.23.3 | `import-check.yml`, buyer job | P54c2 | pending: P54c2 |
 | Buyer runtime refusal on the floor | the buyer's refusal tests only, once they exist | `sdk-input --prepare buyer`, install both stdio and buyer roots, and `npm run build` in stdio on the floor leg before refusal tests only | 20.19.0 | `import-check.yml`, buyer-floor job | P54c2 | pending: P54c2 |
 
@@ -96,15 +93,77 @@ set `GITLEAKS_BIN` to the binary the bounded installer placed, or put it on
 `export DACS_TEST_CHROME="$(cd http-mcp && node -p "require('playwright-core').chromium.executablePath()")"`;
 without it the row is unverifiable.
 
+## Preparing inputs for the import check
+
+[`prepareImportInputs`](scripts/ci/preparation.mjs) creates a fresh directory
+outside the checkout. It reads a target commit from Git or checks a candidate
+source tree against that commit and the declared metadata changes. It stages
+candidate archives against the lockfile pins and uses a private npm cache.
+It runs `npm ci --ignore-scripts` at the repository root and in the selected
+plugin, including the buyer package when present for stdio. It then builds
+stdio with `npm run build` in the new source tree.
+
+The returned record identifies the target, source files, archives, Node version
+and TypeScript installation used by the checker. Each installation digest covers
+the sorted file paths, sizes, file contents and link text under `node_modules`.
+The stdio record also lists the files in `dist` and the command that built them.
+
+A saved record describes one run. Before using it, call
+`verifyPreparedImportInputs` with the intended repository, commit, plugin, mode
+and metadata changes. It compares the record with Git and the files on disk
+and returns the source, plugin and checker paths. Neither function starts the
+checker. If preparation fails, retry in a new directory.
+
+## Running the import check
+
+`node scripts/ci/import-check.mjs` runs the import checker on a prepared copy of
+each plugin. Run `prepare --plugin <name>` and `check --plugin <name>` for
+`http-mcp` and `stdio`, one command at a time, then `finalize`. `--repo` names
+the top folder of another Git checkout. No step repeats, and a killed command
+leaves its run root unusable, so start again in a new one.
+
+| Input, after `DACS_IMPORT_CHECK_` | Value |
+| --- | --- |
+| `RUN_ROOT` | absolute path of an existing directory outside the repository that only its owner can write |
+| `MODE` | `published` checks the commit's own files; `candidate` checks a tree that differs from it only in listed files |
+| `TARGET_COMMIT` | the full 40-character commit id |
+| `PRIVATE_LIST` | absolute path of a file outside the repository, one text per line that no report may show |
+| `EXTERNAL_PREPARATION`, `METADATA_CHANGES`, `CANDIDATE_DIR` | `candidate` only, all three: the tree, a JSON array of `path`, `beforeSha256` and `afterSha256`, and the folder of SDK archives, which may be empty |
+
+A run passes only if every step finishes for both plugins, in one run on one commit
+and tree. Each preparation has a complete schema 1 record; its source, installation,
+generated output and parser are checked again against that command's inputs before the
+checker starts. The checker ends normally with exit 0 and exactly one valid report that
+lists entries and no violation or unverifiable item. The saved evidence still matches its
+check, and that run writes both `import-check-<folder>.json` reports. A violation is `fail`
+(exit 1). Anything else is `unverifiable` (exit 2), and the report's `cause` says why:
+
+| Cause | Action |
+| --- | --- |
+| `checker-suite-failed`, `checker-unverifiable` | read the checker's findings in the report's `evidence` |
+| `preparation-failed`, `preparation-mismatch`, `installation-mismatch` | fix the install, the listed changes or the SDK pins; leave the run root alone between commands |
+| `checker-absent`, `config-invalid` | commit the checker or the plugin's `scripts/thin-plugin.config.json` |
+| `not-run`, `check-incomplete`, `interrupted` | run every step again in a new run root |
+| any other | the checker's output, time or exit broke a limit or rule, or a report could not be written or cleared of private text |
+
+A file over its size limit is refused, never cut, and the plugin is unverifiable.
+
 ## CI
 
 Actions jobs start once the repository is public. Until then the same commands
 run in our own runs, and a run counts only for the exact head it names. The
 `stdio-mcp` workflow runs on pull requests and branch pushes that touch
 `stdio-mcp/`, the workflow, `scripts/ci/`, `package.json` or `package-lock.json`.
-It validates the SDK input, installs, then runs `npm run typecheck`, `npm test`
-and `npm run build` on Node 20.19.0 and 22.23.3. It was written fresh for this
-repository from stdio's workflow tests; no source was carried from elsewhere.
+It tests on Node 20.19.0 and 22.23.3. Each leg first switches to Node 22.22.2
+and runs `scripts/ci/sdk-archives.mjs`, which packs core, client and node from
+the pinned SDK commit with npm 11.19.0, adds the locked demosdk, and checks
+every archive against the sha512 in both stdio locks. An archive cache keyed by
+the pin and those locks saves the build on later runs; restored archives are
+checked the same way. The job then restores the leg's runtime, validates the
+archives with `sdk-input`, seeds a fresh npm cache and installs from it. Type
+checking, unit tests, thin-plugin tests and the build follow. The lint job
+prepares the same archives, installs and lints. The buyer tests, including the
+installed archive checks, run only in `stdio-buyer.yml`.
 
 ## State of this repository
 
@@ -122,9 +181,8 @@ nothing in it has been run against a live wallet, node or ChatGPT.
 - **About half of `http-mcp/`'s tests fail.** Their files import the modules
   that are not carried. `npm run test:ci` runs every file under
   `http-mcp/test/` and reports those as failures.
-- **`stdio-mcp/` is the part that has been checked.** Its unit tests pass. Its
-  integration tests, type check, build and Claude Code plugin validation have
-  not been run for this import.
+- **`stdio-mcp/` needs the unpublished SDK archives.** A plain registry install
+  fails. The buyer's purchase switch remains held.
 
 ## License
 
