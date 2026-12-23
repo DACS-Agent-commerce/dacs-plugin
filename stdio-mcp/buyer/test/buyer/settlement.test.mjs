@@ -1,7 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {execFileSync, spawnSync} from 'node:child_process';
-import {createHash, randomBytes, randomUUID} from 'node:crypto';
+import {createHash, randomBytes} from 'node:crypto';
 import {copyFileSync, readFileSync, unlinkSync, writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
@@ -456,12 +456,12 @@ test('each malformed settlement request refuses with its code and writes nothing
 
 test('the settlement section loads through the real validator, reads back deep-frozen, and refuses unknown keys', async t => {
   const w = await world(t);
-  const savedId = randomUUID();
+  const savedId = 'pur_SAVED00000000000';
   const entry = {termsHash: 'a'.repeat(64), state: 'started', reservation: savedId, payee: '0x' + 'a'.repeat(64),
     amountOs: String(dem), feeCeilingOs: String(ceiling), agreementAnchor: 'done', payment: 'approved'};
   await edit(w, doc => {
     doc.entries[savedId] = entry;
-    doc.purchases[savedId] = {status: 'refused'};
+    doc.store = {identity: 'a'.repeat(32)};
   });
   await reserve(w);
   const older = w.saved();
@@ -487,7 +487,7 @@ test('the settlement section loads through the real validator, reads back deep-f
     assert.ok(Object.isFrozen(row.retained));
   });
   const saved = w.saved();
-  assert.deepEqual([saved.entries, saved.purchases], [older.entries, older.purchases]);
+  assert.deepEqual([saved.entries, saved.store], [older.entries, older.store]);
   await assert.rejects(settle(w, 'payment', outcome, {purchaseId: longId, settlementId: settlementId + 's'}), badRequest);
   for (const [damage, refused] of [
     [row => { row.note = 'x'; }, 'purchase_journal_field_unknown'],

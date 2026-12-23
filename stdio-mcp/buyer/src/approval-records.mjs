@@ -456,15 +456,23 @@ function withoutMembers(value, tests) {
   }
 }
 
-/** Everything of a stored preview that a fresh one must repeat. The purpose names the total, so that number is left out of it. */
-function repeatedPart(kind, {request, material, originalRequest}) {
-  const kept = JSON.parse(request), preview = kept.content, details = preview.content, limits = {...material};
-  requireValid(callback(preview));
+/** A copy of a wallet preview with only what a fresh one must repeat. The purpose names the total, so that number is left out of it. */
+function repeatedPreview(kind, given) {
+  requireValid(callback(given));
+  const preview = structuredClone(given), details = preview.content;
   preview.purpose = preview.purpose.replace(`Total debit ${details.debit.totalDem} DEM`, 'Total debit');
   withoutMembers(details.debit, FRESH_DEBIT);
   withoutMembers(details, FRESH_DETAILS[kind]);
+  return preview;
+}
+/** Whether a fresh preview of the wallet changes nothing that a refresh refuses. The renewed page uses the same rule. A malformed preview throws. */
+export const repeatsPreview = (kind, before, after) => same(repeatedPreview(kind, before), repeatedPreview(kind, after));
+
+/** Everything of a stored write that a fresh one must repeat. */
+function repeatedPart(kind, {request, material, originalRequest}) {
+  const {content, ...kept} = JSON.parse(request), limits = {...material};
   if (FRESH_DETAILS[kind].feeCeilingOs) delete limits.feeCeilingOs;
-  return {kept, limits, originalRequest};
+  return {kept, preview: repeatedPreview(kind, content), limits, originalRequest};
 }
 
 const freshPreview = (kind, before, after) => before.writeState === 'approved' && after.writeState === 'approved' &&

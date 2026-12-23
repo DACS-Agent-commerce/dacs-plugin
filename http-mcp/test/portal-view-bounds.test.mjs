@@ -101,6 +101,7 @@ test('from the view route to the page, a delivered report is shown whole up to t
   const members = await read();
   assert.equal(members.page.available, true);
   assert.equal(Object.hasOwn(members.delivery.report, 'signature'), false);
+  assert.equal(protocol.delivery.report.signature, 'top-level');
   assert.deepEqual([members.delivery.report.seed, members.delivery.report.extra], ['hashed', { signature: 'hashed' }]);
 
   // Measured as the assistant's copy is: the escaped JSON, where `<` takes six units.
@@ -110,19 +111,104 @@ test('from the view route to the page, a delivered report is shown whole up to t
   deliver(fitting);
   assert.equal((await read()).page.text, fitting);
   deliver(`${fitting}x`);
-  const over = await read();
-  assert.equal(Object.hasOwn(over.delivery, 'report'), false);
-  assert.equal(over.page.available, false);
-  assert.equal(reasonOf(over.page), JSON.stringify('The report is too long to show here. The assistant can read the beginning of it with the purchase status.'));
-  // That sentence is true: the purchase status carries a verified preview, not the whole report.
-  const preview = modelPurchaseView({ protocol }).protocol.delivery.report;
-  assert.equal(preview.truncated, true);
-  assert.ok(escapeJson(protocol.delivery.report).startsWith(JSON.parse(preview.text.split('\n')[1])));
-  // Nothing is promised for a long report the assistant would not get either.
+  for (const status of ['delivery-ready', 'delivered', 'verified']) {
+    protocol.delivery.status = status;
+    const over = await read();
+    assert.equal(Object.hasOwn(over.delivery, 'report'), false, status);
+    assert.equal(over.page.available, false, status);
+    assert.equal(reasonOf(over.page), JSON.stringify('The report is too long to show here. The assistant can read the beginning of it with the purchase status.'), status);
+    // That sentence is true: the purchase status carries a verified preview, not the whole report.
+    const preview = modelPurchaseView({ protocol }).protocol.delivery.report;
+    assert.equal(preview.truncated, true, status);
+    assert.ok(escapeJson(protocol.delivery.report).startsWith(JSON.parse(preview.text.split('\n')[1])), status);
+  }
+  // When the assistant's copy gives no preview, the page says only that the report is too long and promises nothing.
+  for (const status of ['held', 'pending', undefined]) {
+    protocol.delivery.status = status;
+    assert.equal(modelPurchaseView({ protocol }).protocol.delivery.report, null, String(status));
+    const held = await read();
+    assert.equal(Object.hasOwn(held.delivery, 'report'), false, String(status));
+    assert.equal(held.page.available, false, String(status));
+    assert.equal(reasonOf(held.page), JSON.stringify('The report is too long to show here.'), String(status));
+    assert.doesNotMatch(reasonOf(held.page), /assistant/, String(status));
+  }
+  protocol.delivery.status = 'delivery-ready';
+  const savedAddress = protocol.delivery.anchorReceipt.nativeAddress;
+  protocol.delivery.anchorReceipt.nativeAddress = '';
+  assert.equal(modelPurchaseView({ protocol }).protocol.delivery.report, null);
+  const noAddress = await read();
+  assert.equal(Object.hasOwn(noAddress.delivery, 'report'), false);
+  assert.equal(noAddress.page.available, false);
+  assert.equal(reasonOf(noAddress.page), JSON.stringify('The report is too long to show here.'));
+  assert.doesNotMatch(reasonOf(noAddress.page), /assistant/);
+  protocol.delivery.anchorReceipt.nativeAddress = savedAddress;
+
+  // A report above the limit whose bytes do not match its verified SHA-256 says so, and promises no preview.
   protocol.delivery.report.content.text += 'x';
   const unverified = await read();
   assert.equal(modelPurchaseView({ protocol }).protocol.delivery.report, null);
   assert.equal(Object.hasOwn(unverified.delivery, 'report'), false);
   assert.equal(unverified.page.available, false);
+  assert.equal(reasonOf(unverified.page), JSON.stringify('The report bytes do not match the verified SHA-256, so they are not shown.'));
   assert.doesNotMatch(reasonOf(unverified.page), /assistant/);
+
+  // An unshaped report above the limit gets neither a preview promise nor a hash-mismatch reason; spoofed flags are stripped.
+  protocol.delivery.report.kind = 'other';
+  // The shorter kind must not bring the report back under the limit.
+  protocol.delivery.report.content.text += 'x'.repeat(100);
+  assert.ok(escapeJson(protocol.delivery.report).length > SELLER_REPORT_MAX);
+  protocol.delivery.reportOmitted = 'preview';
+  const unshaped = await read();
+  assert.equal(Object.hasOwn(unshaped.delivery, 'report'), false);
+  assert.equal(Object.hasOwn(unshaped.delivery, 'reportOmitted'), false);
+  assert.equal(reasonOf(unshaped.page), 'The current status has no verified report projection.');
+});
+
+test('a delivered report holding a BigInt is left out without failing the portal view route', async (t) => {
+  const protocol = reportProjection();
+  protocol.delivery.report.extra = 1n;
+  const { service } = purchaseService();
+  service.portalEvidence = () => ({ protocol });
+  const db = openDatabase(':memory:');
+  const portal = await startPortal({ db, purchases: service, config: { showcaseReportView: true } });
+  t.after(async () => { await portal.close(); db.close(); });
+
+  const answer = await portal.post('view');
+  assert.equal(answer.status, 200);
+  assert.equal(Object.hasOwn(answer.body.evidence.protocol.delivery, 'report'), false);
+  assert.equal(purchasedReportView(answer.body.evidence.protocol).available, false);
+});
+
+test('removing top-level signature from the portal copy leaves the client saved report unchanged', async (t) => {
+  const protocol = reportProjection();
+  protocol.delivery.report.signature = 'top-level-signature';
+  rehash(protocol);
+  const saved = protocol.delivery.report;
+  const { service } = purchaseService();
+  service.portalEvidence = () => ({ protocol });
+  const db = openDatabase(':memory:');
+  const portal = await startPortal({ db, purchases: service, config: { showcaseReportView: true } });
+  t.after(async () => { await portal.close(); db.close(); });
+
+  const answer = await portal.post('view');
+  assert.equal(answer.status, 200);
+  assert.equal(Object.hasOwn(answer.body.evidence.protocol.delivery.report, 'signature'), false);
+  assert.equal(saved.signature, 'top-level-signature');
+  assert.equal(purchasedReportView(answer.body.evidence.protocol).available, true);
+});
+
+test('a saved report that is a plain string is cut to the saved string limit, not sent uncut', async (t) => {
+  const plain = 'S'.repeat(SAVED_STRING_LIMIT + 500);
+  const protocol = reportProjection();
+  protocol.delivery.report = plain;
+  const { service } = purchaseService();
+  service.portalEvidence = () => ({ protocol });
+  const db = openDatabase(':memory:');
+  const portal = await startPortal({ db, purchases: service, config: { showcaseReportView: true } });
+  t.after(async () => { await portal.close(); db.close(); });
+
+  const answer = await portal.post('view');
+  assert.equal(answer.status, 200);
+  assert.equal(answer.body.evidence.protocol.delivery.report, `${plain.slice(0, SAVED_STRING_LIMIT)}…[truncated]`);
+  assert.equal(purchasedReportView(answer.body.evidence.protocol).available, false);
 });

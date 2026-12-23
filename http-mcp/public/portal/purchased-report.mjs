@@ -77,13 +77,14 @@ export function purchasedReportView(protocol, error = null) {
     && typeof ref.contentHash === 'string' && /^[0-9a-f]{64}$/.test(ref.contentHash)
     && (d.payloadHash === undefined || d.payloadHash === ref.contentHash);
   // The shown bytes must hash to the SHA-256 shown beside them.
-  const available = shaped && reportSha256Hex(reportCanonicalJson(r)) === ref.contentHash;
-  // The portal route leaves a report over the size limit out and says so; the purchase status then has a preview of it.
-  const reason = error || (shaped && !available ? 'The report bytes do not match the verified SHA-256, so they are not shown.' : null)
-    || (d?.reportTooLong === true ? 'The report is too long to show here. The assistant can read the beginning of it with the purchase status.' : null) || protocol?.next;
+  const available = shaped && reportSha256Hex(reportCanonicalJson(r)) === ref.contentHash, mismatch = shaped && !available;
+  // The portal route leaves a report over the size limit out and names why; only 'preview' promises the assistant's copy.
+  const reason = error || (mismatch || d?.reportOmitted === 'hash-mismatch' ? 'The report bytes do not match the verified SHA-256, so they are not shown.' : null)
+    || (d?.reportOmitted === 'preview' ? 'The report is too long to show here. The assistant can read the beginning of it with the purchase status.'
+      : d?.reportOmitted === 'too-long' ? 'The report is too long to show here.' : null) || protocol?.next;
   const seller = (entries) => entries.filter(([, value]) => value !== undefined && value !== null && value !== '')
     .map(([label, value]) => [label, typeof value === 'string' ? value : JSON.stringify(value)]);
-  if (!available) return { available: false, rows: [
+  if (!available) return { available: false, ...(mismatch ? { hashMismatch: true } : {}), rows: [
     ['Report availability', 'Unavailable'],
     ['Reason', reason ? quote(reason) : 'The current status has no verified report projection.'],
     ['Delivery evidence', 'Not established by the current report projection'],

@@ -4,21 +4,23 @@ import assert from 'node:assert/strict';
 import {requirePurchaseRuntime, createKeystoreWalletActions} from '../../src/wallet.mjs';
 
 test('Node floor precedes any purchase state access',()=>{
-  for(const v of ['20.19.0','22.12.9']) assert.throws(()=>requirePurchaseRuntime(v),/22_13/);
-  requirePurchaseRuntime('22.13.0');
+  for(const v of ['20.19.0','22.12.9','23.3.0']) {
+    assert.throws(()=>requirePurchaseRuntime(v),error=>error.code==='runtime_unsupported' && error.message.includes(v),v);
+  }
+  for(const v of ['22.13.0','23.4.0']) requirePurchaseRuntime(v);
 });
 
 import {existsSync, mkdtempSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {randomUUID} from 'node:crypto';
 import {contentHash} from '@kynesyslabs/dacs/canonical';
 import {writeBlocker} from '../../dist/config.js';
-import {fixtureOffer} from '../../src/adapters.mjs';
+import {fixtureOffer} from '../helpers/fixture-seller.mjs';
 import {createPurchaseJournal} from '../../src/journal.mjs';
 import {FEE_CEILING_DEM, FEE_CEILING_OS} from '../../src/write-fee.mjs';
 import {makeIntent, startApproval} from './wallet-worker.mjs';
 import {purchase} from './settlement-fixture.mjs';
+import {openStoredWallet} from './store-fixture.mjs';
 
 const address = '0x' + 'b'.repeat(64), claim = 'did:demos:agent:' + address.slice(2);
 const terms = {...fixtureOffer(1_750_000_000_000), payee: address};
@@ -44,7 +46,8 @@ async function openWalletFixture(t, changed = false) {
   assert.equal(writeBlocker(config), null);
   const options = {config, stateDir, admitTestnet: async () => true, loadKeystore: () => effects.push('load'),
     openWallet: async () => { effects.push('open'); return signer; }};
-  const wallet = await createKeystoreWalletActions(options);
+  const reopen = async () => (await openStoredWallet(t, more => createKeystoreWalletActions({...options, ...more}), keystorePath)).wallet;
+  const wallet = await reopen();
   const journal = createPurchaseJournal({keystorePath});
   await journal.open();
   const before = await journal.read();
@@ -54,7 +57,7 @@ async function openWalletFixture(t, changed = false) {
     assert.deepEqual(await journal.read(), before);
     assert.equal(existsSync(keystorePath + '.purchase-budget/spend-ledger.json'), false);
   }
-  return {wallet, config, unchanged, reopen: () => createKeystoreWalletActions(options)};
+  return {wallet, config, unchanged, reopen};
 }
 
 test('the public wallet reports a buyer claim only for the bound identity', async t => {
@@ -64,9 +67,9 @@ test('the public wallet reports a buyer claim only for the bound identity', asyn
   assert.throws(() => wallet.buyerClaim(), /buyer_claim_unavailable/);
 });
 
-test('the public wallet keeps purchase status in its journal across a reopen', async t => {
+test('the public wallet keeps purchase status in its store across a reopen', async t => {
   const {wallet, reopen} = await openWalletFixture(t);
-  const id = randomUUID(), row = {status: 'refused'};
+  const id = purchase('status'), row = {status: 'refused'};
   await wallet.store.savePurchase(id, row);
   assert.deepEqual(await (await reopen()).store.getPurchase(id), row);
 });
@@ -86,7 +89,7 @@ test('the public wallet refuses a price one unit above the exact cap', async t =
 });
 
 async function held({wallet, unchanged}, evidence = {}) {
-  const id = randomUUID(), request = 'fixed-text', feeCeiling = FEE_CEILING_DEM;
+  const id = purchase('refused'), request = 'fixed-text', feeCeiling = FEE_CEILING_DEM;
   const offer = {...terms, ...evidence}, intent = {...makeIntent(terms), ...evidence};
   const approval = {request, feeCeiling, expiresAt: terms.expiresAt, termsHash: contentHash({terms: offer, request, feeCeiling})};
   const refusal = {message: 'funded_purchase_unavailable'};

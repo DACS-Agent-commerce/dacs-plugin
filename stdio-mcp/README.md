@@ -43,6 +43,21 @@ run against a live wallet or node.
 - **There is no built-in RPC.** Read-only use takes `DEMOS_RPC_URL`. The
   mainnet opt-in described below exists in the code, but has not been tried.
 
+## Buyer server
+
+`buyer/` holds a second MCP server (`dacs-stdio-buyer`), which finds a Listing,
+checks it, and is structured around two local human approvals for a purchase. The
+Claude Code plugin does not start it.
+
+- **Funded purchases are closed.** Keystore mode starts for read-only discovery and
+  Listing checks on testnet, and refuses `dacs_buy` with
+  `funded_purchase_unavailable`.
+- **Without a wallet mode only `dacs_search` works.** There is no offline mode.
+
+See the [buyer guide](BUYER.md) to install and start it.
+The [design note](BUYER-DESIGN.md) explains who signs, who sends, what is kept, and
+what a restart does. Everything else on this page is about the `demos_*` server.
+
 ## Quick start
 
 The faucet, identity and test-payment steps in step 2 need a testnet write or a
@@ -188,8 +203,8 @@ steps from `stdio-mcp/` in separate shells or subshells so each starts there.
 
 2. Switch back to Node 22.23.3. The workflow also runs the stdio checks on
    Node 20.19.0, which can warn about unsupported engines. The DACS SDK
-   packages require Node `^20.19.0 || >=22.12.0`. The buyer package requires
-   Node `^22.22.2 || ^24.15.0`.
+   packages and the buyer package require Node `^20.19.0 || >=22.12.0`. For a
+   keystore, use the version that the [buyer guide](BUYER.md#install) names.
 3. Validate the archives before adding them to a fresh cache. Run the workflow's
    seed command only if validation succeeds, then install and build. It takes the
    archive names from the lock.
@@ -351,7 +366,7 @@ once one exists.
 | `DACS_DIRECTORY_URL` | `https://directory.v2.agentcommerce.network` | Directory the two discovery tools query; an https origin, or http on `127.0.0.1`, `localhost` or `[::1]` for local tests |
 | `DEMOS_ALLOW_MAINNET` | off | Opt-in for mainnet only; testnet writes are refused in this release |
 | `DEMOS_MCP_ENABLE_WRITES` | off | Registers the write tools (not for a testnet RPC in this release) |
-| `DEMOS_KEYSTORE` | — | Encrypted keystore path (chmod 600) |
+| `DEMOS_KEYSTORE` | — | Encrypted keystore path (chmod 600). The folder of the file (for a link, of the file it points to) must be writable for the wallet lock; otherwise nothing is signed |
 | `DEMOS_KEYSTORE_PASSPHRASE` / `DEMOS_KEYSTORE_PASSPHRASE_FILE` | — | Keystore passphrase, or a chmod-600 file that holds it |
 | `DEMOS_MNEMONIC_FILE` | — | Plaintext mnemonic file (chmod 600). Discouraged; use a keystore |
 | `DEMOS_WALLET_MODE` | unset | `purchase-only` disables legacy key loading and signing; any other value refuses to start. A `<keystore>.purchase-only` file (beside the keystore path or its symlink target) does the same for keystore deployments; a mnemonic-file deployment is fenced only by this variable. A `<keystore>.purchase-lock` file, which either server holds while it buys or sends, blocks buying and sending too; a server started while it existed keeps writes off until it is restarted. [BUYER.md](BUYER.md) says how to recognise a marker left by a failed start and what to do with a lock that stays |

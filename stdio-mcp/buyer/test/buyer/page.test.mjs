@@ -2,7 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { answer, session } from './pty-child.test.mjs';
 import { createBuyer } from '../../src/engine.mjs';
-import { fixtureOffer, createOfflineWallet } from '../../src/adapters.mjs';
+import { fixtureOffer } from '../helpers/fixture-seller.mjs';
+import { createOfflineWallet } from '../helpers/simulated-wallet.mjs';
 import { approvalCard, createPageApproval } from '../../src/page.mjs';
 
 async function local(t, drift) {
@@ -40,5 +41,6 @@ test('MCP default uses actual local page, with no elicitation or approval secret
   const result = await s.result;
   assert.equal(result.structuredContent.status, 'simulated_complete');
   assert.doesNotMatch(JSON.stringify(result), /\/a\/|bearer/i);
+  assert.ok(!s.events.includes('elicit'));
   assert.equal(s.runtime.actions.calls.length, 2);
 });

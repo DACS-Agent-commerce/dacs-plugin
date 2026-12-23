@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
 import {once} from 'node:events';
-import {existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync} from 'node:fs';
+import {chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync} from 'node:fs';
 import {createServer} from 'node:http';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
@@ -10,6 +10,7 @@ import {test} from 'node:test';
 import {setTimeout as delay} from 'node:timers/promises';
 import {fileURLToPath} from 'node:url';
 import {encryptMnemonic, writeKeystore} from '../../../dist/keystore.js';
+import {createPurchaseJournal} from '../../src/journal.mjs';
 import {PASSPHRASE} from './keystore-lock-worker.mjs';
 
 const worker = new URL('./keystore-lock-worker.mjs', import.meta.url);
@@ -103,15 +104,15 @@ async function world(t) {
     assert.equal(isError, false, text);
     return {prepared_id: JSON.parse(text).prepared_id, confirmation_code: code};
   };
-  /** Start the real purchase server. It is stopped once it wrote its marker, and otherwise ends by itself. */
-  w.startPurchaseServer = async () => {
+  /** Start the real purchase server. It is stopped once the file `written` exists (its marker), and otherwise ends by itself. */
+  w.startPurchaseServer = async (written = w.marker) => {
     const env = {PATH: process.env.PATH, HOME: dir, TMPDIR: tmpdir(), NODE_ENV: 'test', DACS_BUYER_WALLET_MODE: 'keystore', DEMOS_NETWORK: 'testnet',
       DEMOS_WALLET_MODE: 'purchase-only', DEMOS_MCP_ENABLE_WRITES: '1', DEMOS_STATE_DIR: stateDir, DEMOS_KEYSTORE: key,
       DEMOS_RPC_URL: 'https://rpc.invalid/', DACS_DIRECTORY_ORIGIN: 'https://directory.invalid'};
     const started = child(t, ['--import', worker.href, purchaseServer], {env, stdio: ['pipe', 'ignore', 'pipe']});
     let ended = false;
     started.exited.then(() => { ended = true; });
-    while (!ended && !existsSync(w.marker)) await delay(20);
+    while (!ended && !existsSync(written)) await delay(20);
     started.process.kill();
     return {...await started.exited, marker: existsSync(w.marker)};
   };
@@ -152,6 +153,31 @@ test('a purchase server that starts while the other server signs is refused, and
   assert.equal((await w.startPurchaseServer()).marker, true, 'the purchase server starts afterwards');
 });
 
+for (const version of [1, 2]) {
+  test(`a journal of version ${version} stops the start with the exact files to move, and the start works once they are moved`, LIMIT, async t => {
+    const w = await world(t), base = realpathSync(w.key), journal = base + '.purchases.json', initialized = base + '.purchase-initialized';
+    const content = JSON.stringify({version, revision: 0, active: null, entries: {}});
+    writeFileSync(journal, content);
+    writeFileSync(initialized, '');
+    writeFileSync(w.marker, '');
+    const refused = await w.startPurchaseServer(w.key + '.never-written');
+    assert.equal(refused.status, 1);
+    assert.match(refused.stderr, /^Buyer startup refused: This keystore has a purchase journal of an earlier version/m);
+    for (const part of [`move ${journal} and ${initialized} aside together`, `with ${base}.purchase-approvals.json if it exists`,
+      `Leave ${base}.purchase-only in place`]) assert.ok(refused.stderr.includes(part), refused.stderr);
+    assert.equal(refused.stderr.includes(PASSPHRASE), false);
+    assert.equal(readFileSync(journal, 'utf8'), content, 'the old journal is unchanged');
+    assert.deepEqual([existsSync(initialized), existsSync(w.lock)], [true, false]);
+
+    for (const file of [journal, initialized]) renameSync(file, file + '.old');
+    const started = await w.startPurchaseServer(journal);
+    assert.doesNotMatch(started.stderr, /startup refused/);
+    assert.equal(JSON.parse(readFileSync(journal, 'utf8')).version > 2, true, 'a new journal');
+    assert.deepEqual([existsSync(initialized), started.marker], [true, true], 'the marker that stops the other server stayed');
+    assert.equal(readFileSync(journal + '.old', 'utf8'), content);
+  });
+}
+
 test('the other server refuses while a purchase server holds the lock, and the same approval works afterwards', LIMIT, async t => {
   const w = await world(t), server = await w.start('older'), approval = await w.approved(server);
   const purchase = await w.start('heldPurchaseStart'), before = readFileSync(w.lock, 'utf8');
@@ -166,6 +192,21 @@ test('the other server refuses while a purchase server holds the lock, and the s
   const paid = await server.call('demos_tx_submit', approval);
   assert.equal(JSON.parse(paid.text).status, 'included', paid.text);
   assert.deepEqual(w.node.writes(), [1, 1]);
+});
+
+test('a purchase server whose keystore folder takes no file names the setting to check, and writes nothing', LIMIT, async t => {
+  const w = await world(t), before = readdirSync(w.dir).sort();
+  let purchase;
+  chmodSync(w.dir, 0o500);
+  try {
+    assert.throws(() => writeFileSync(join(w.dir, 'control'), ''), {code: 'EACCES'}, 'control: this user cannot write there');
+    await assert.rejects(createPurchaseJournal({keystorePath: w.key}).withLock(assert.fail), {code: 'journal_folder_not_writable'});
+    purchase = await w.startPurchaseServer();
+  } finally { chmodSync(w.dir, 0o700); }
+  assert.deepEqual([purchase.marker, purchase.status], [false, 1]);
+  assert.equal(purchase.stderr, 'Buyer startup refused: The folder of the keystore must be writable for the wallet lock; check DEMOS_KEYSTORE.\n');
+  assert.deepEqual([readdirSync(w.dir).sort(), readdirSync(w.stateDir)], [before, []]);
+  assert.deepEqual(w.node.writes(), [0, 0]);
 });
 
 for (const [when, name, writes] of [['before the signature', 'getAddressNonce', [0, 0]], ['after the signature', 'confirmTx', [1, 0]], ['during the broadcast', 'broadcastTx', [1, 1]]]) {

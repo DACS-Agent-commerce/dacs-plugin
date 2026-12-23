@@ -96,7 +96,7 @@ row('node logins in one tick, with a clock that runs backwards or at the same ti
   for (const timing of ['one tick', 'backwards', 'at the same time']) for (const [end, code] of Object.entries({open: undefined, expired: 'approval_expired', closed: 'approval_binding_closed'})) {
     const w = await createWorld(t);
     await paidStep(w, 'anchor-create', async ({owner, input}) => {
-      const {permit} = await w.runPaid(owner, input), start = w.effects(), send = () => w.send(input.originalRequest, permit);
+      const {permit} = await w.runPaid(owner, input), start = w.effects(), send = () => w.send(input.originalRequest, permit, input.material.feeCeilingOs);
       w.onPhase = async phase => {
         if (phase === 'confirmTx' && timing === 'backwards') w.now -= 1_000;
         if (phase !== 'broadcastTx') return;
@@ -128,7 +128,7 @@ row('the installed wallet signs a CREATE of exactly eighteen DEM in all, and ref
   await run(16, async (w, owner, input) => {
     const {shown, permit} = await w.runPaid(owner, input), start = w.effects();
     assert.equal(shown.content.content.debit.totalDem, '19');
-    const answer = await w.send(shown.originalRequest, permit);
+    const answer = await w.send(shown.originalRequest, permit, shown.material.feeCeilingOs);
     assert.deepEqual([answer.success, answer.error.code], [false, 'write-fee-cap']);
     assert.deepEqual(usedSince(w, start), [0, 0, 0]);
   });

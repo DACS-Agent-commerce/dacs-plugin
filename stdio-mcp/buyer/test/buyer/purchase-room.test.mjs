@@ -5,11 +5,14 @@ import {randomUUID} from 'node:crypto';
 import * as fs from 'node:fs';
 import {after, before, test} from 'node:test';
 import {canonicalize} from '@kynesyslabs/dacs';
+import {PAID_WRITE_FEE_CEILING_OS} from '@kynesyslabs/dacs-client';
 import {addBinding, largestRest, MAX_APPROVAL_SECTION_BYTES, NEW_TEXT_BYTES, requireTextSizes} from '../../src/approval-records.mjs';
 import {createReservationLane} from '../../src/reservation-lane.mjs';
 import {laneView, PURCHASE_JOURNAL_MAX_BYTES, purchaseRoom} from '../../src/journal.mjs';
 import {approvalsOf, DAY, filesOf, fillTo, finish, idOf, leaveRoom} from './approval-archive-child.mjs';
-import {createWorld, makePurchase, MESSAGE_KINDS, NOW, paidStep, refuses, sendsOnce, serveRows, START_KINDS, startRows} from './signer-world.mjs';
+import {
+  CREATE_COST, createWorld, makePurchase, MESSAGE_KINDS, NOW, paidStep, refuses, sendsOnce, serveRows, signedCreate, START_KINDS, startRows,
+} from './signer-world.mjs';
 
 const rows = [];
 const row = (title, run) => rows.push({title, run});
@@ -88,7 +91,7 @@ row('with one byte less than a payment needs its claim is refused with nothing s
       const {active, entries, useIntents} = document(w);
       assert.deepEqual([active, entries[id].payment, useIntents[id]['2:payment'].writeState], [null, 'approved', 'approved']);
       // The permit is of no use without the claim.
-      const start = w.effects(), answer = await w.send(shown.originalRequest, permit);
+      const start = w.effects(), answer = await w.send(shown.originalRequest, permit, shown.material.feeCeilingOs);
       assert.deepEqual([answer.success, w.refusal.code], [false, 'approval_write_unclaimed']);
       assert.deepEqual({...w.effects(), rpcSignatures: null}, {...start, rpcSignatures: null});
     });
@@ -416,7 +419,7 @@ row('the room kept for a new purchase holds the longest entry, reservations, day
   const id = idOf(7001), amount = '9'.repeat(39), hash = '0'.repeat(64), last = Number.MAX_SAFE_INTEGER, longest = '\u0001'.repeat(256), code = 'x'.repeat(64);
   const amounts = {priceOs: amount, networkFeeOs: amount, storageFeeOs: amount}, stages = ['anchor', 'payment'];
   const each = (count, make) => stages.flatMap(stage => Array.from({length: count}, () => ({stage, key: JSON.stringify([id, stage]), ...make(stage)})));
-  const empty = {version: 2, revision: 0, active: null, entries: {}, purchases: {}, reservations: [], moves: [], settlementIntents: []};
+  const empty = {version: 3, revision: 0, active: null, store: {identity: '0'.repeat(32)}, entries: {}, reservations: [], moves: [], settlementIntents: []};
   const full = {...empty, revision: last, active: id,
     entries: {[id]: {payment: 'approved', agreementAnchor: 'approved', termsHash: hash, state: 'executed', reservation: id, payee: '0x' + hash, amountOs: amount, feeCeilingOs: amount}},
     reservations: each(1, () => ({purchaseId: id, intentId: randomUUID(), state: 'closed-refused', parts: amounts, code, ledgerRevision: last, binding: {operationId: id, reservedWriteId: longest}})),
@@ -520,7 +523,17 @@ row('the largest Agreement the installed wallet takes stays within every limit',
 
 row('an older journal with longer values opens and stays readable, and only new values are refused', async t => {
   const w = await createWorld(t, {wallet: false}), older = idOf(7001), next = idOf(7002), padding = 60_000;
-  const long = id => approvalsOf(id, {now: NOW, padding});
+  /** The approvals of a purchase whose CREATE is paid. Its payment gets what that CREATE left. */
+  const paidFor = (id, options) => {
+    const {approval1, approval2} = approvalsOf(id, {now: NOW, ...options});
+    return {approval1, approval2: {...approval2, feeCeilingOs: String(BigInt(PAID_WRITE_FEE_CEILING_OS) - CREATE_COST)}};
+  };
+  const long = id => paidFor(id, {padding});
+  for (const id of [older, next]) {
+    const {address, seller, listingPin, jobId, agreement: {payee, priceOs}} = approvalsOf(id).approval1;
+    w.operations.set(id, {id, kind: 'purchase', terms: {buyer: {wallet: address}, seller: {claim: seller, payee}, listing: listingPin, price: {amountOs: priceOs}, protocol: {jobId}},
+      state: {protocol: {agreement: signedCreate(address, CREATE_COST)}}});
+  }
   await w.journal.withLock(async owner => {
     await w.journal.updateApprovals(owner, bind(older, padding));
     await w.journal.updateApprovals(owner, section => addBinding(section, {purchaseId: older, approval: 2, binding: long(older).approval2}));
@@ -537,7 +550,7 @@ row('an older journal with longer values opens and stays readable, and only new 
     await refuses(w, TOO_LONG, () => w.guard.recordApproval1(owner, long(next).approval1));
     await w.guard.recordApproval1(owner, approvalsOf(next, {now: NOW}).approval1);
     await refuses(w, TOO_LONG, () => w.guard.recordApproval2(owner, long(next).approval2));
-    await w.guard.recordApproval2(owner, approvalsOf(next, {now: NOW}).approval2);
+    await w.guard.recordApproval2(owner, paidFor(next).approval2);
     await w.guard.closeBinding(owner, {purchaseId: older, approval: 1});
   });
 });

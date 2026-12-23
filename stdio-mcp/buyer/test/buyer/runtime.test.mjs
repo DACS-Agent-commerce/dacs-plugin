@@ -1,18 +1,18 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { execFile } from 'node:child_process';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { promisify } from 'node:util';
 import { loadConfig } from '../../dist/config.js';
 import { createPurchaseRuntime, directoryOrigin } from '../../src/runtime.mjs';
 import { ADMISSION_REFUSED, DEC16_TESTNET, DEC16_BLOCK_ONE_HASH, NetworkBindingError,
   createTestnetAdmission, createTestnetReader } from '../../src/admission.mjs';
 import { createDirectoryClient, parseDirectoryOrigin } from '../../src/directory.mjs';
 import { createKeystoreWalletActions, requirePurchaseRuntime } from '../../src/wallet-seam.mjs';
-import { createFixtureSeller, createLoopbackSeller, createOfflineWallet } from '../../src/adapters.mjs';
 
 const origin = 'https://directory.invalid', rpcUrl = 'https://rpc.invalid/';
-const offline = [createFixtureSeller, createLoopbackSeller, createOfflineWallet];
 const foreign = '9'.repeat(64);
 
 function setup(t) {
@@ -47,9 +47,6 @@ function setup(t) {
   t.after(() => {
     assert.equal(loadKeystore.mock.callCount(), 0);
     assert.equal(openWallet.mock.callCount(), 0);
-    if (env.DACS_BUYER_WALLET_MODE === 'keystore') {
-      for (const fn of offline) assert.equal(calls(fn).length, 0);
-    }
   });
   return {dir, key, env, events, requests, node, options, calls, run, untouched};
 }
@@ -57,8 +54,8 @@ function setup(t) {
 test('below-floor Node is refused before admission, journal, ledger, keystore or wallet actions', async t => {
   const h = setup(t);
   const bad = {DEMOS_NETWORK: 'unknown'};
-  for (const nodeVersion of ['20.19.0', '22.12.9', '18.0.0']) {
-    await assert.rejects(h.run(bad, {nodeVersion}), {message: 'purchase_runtime_requires_node_22_13'});
+  for (const nodeVersion of ['20.19.0', '22.12.9', '18.0.0', '23.3.0']) {
+    await assert.rejects(h.run(bad, {nodeVersion}), error => error.code === 'runtime_unsupported' && error.message.includes(nodeVersion), nodeVersion);
     assert.deepEqual(h.events.map(event => [event.fn, event.nodeVersion]), [[requirePurchaseRuntime, nodeVersion]]);
     h.events.length = 0;
   }
@@ -69,6 +66,74 @@ test('below-floor Node is refused before admission, journal, ledger, keystore or
   });
   assert.equal(h.calls(loadConfig).length, 1);
   h.untouched();
+});
+
+test('the seam and the public wallet export the one shared runtime check', async () => {
+  const [floor, seam, wallet] = await Promise.all(['runtime-floor', 'wallet-seam', 'wallet'].map(name => import(`../../src/${name}.mjs`)));
+  for (const module of [seam, wallet]) {
+    assert.equal(module.requirePurchaseRuntime, floor.requirePurchaseRuntime);
+    assert.equal(module.createKeystoreWalletActions, seam.createKeystoreWalletActions);
+  }
+  assert.equal(floor.purchaseRuntimeSupported(), true, 'this suite needs a Node version that purchases run on');
+  assert.equal(floor.requirePurchaseRuntime(), undefined);
+  for (const version of ['22.13.0', '23.4.0', '24.0.0'].flatMap(plain => [plain, 'v' + plain])) {
+    assert.equal(floor.requirePurchaseRuntime(version), undefined, version);
+  }
+  for (const version of ['20.19.0', '22.12.0', '22.12.9', '23.0.0', '23.3.0'].flatMap(plain => [plain, 'v' + plain])) {
+    assert.throws(() => floor.requirePurchaseRuntime(version),
+      error => error.code === 'runtime_unsupported' && error.message.includes(version), version);
+  }
+});
+
+// Runs in its own process, so that the reported Node version is set before the wallet modules load.
+// It opens the wallet once and prints the outcome, each path under the state folder it touched and each callback it called.
+const openOnce = `
+  import fs from 'node:fs';
+  import {syncBuiltinESMExports} from 'node:module';
+  const [module, dir, reported] = process.argv.slice(1);
+  if (reported) {
+    Object.defineProperty(process, 'version', {value: 'v' + reported});
+    Object.defineProperty(process.versions, 'node', {value: reported});
+  }
+  const touched = [], called = [];
+  for (const method of ['openSync', 'readFileSync', 'writeFileSync', 'realpathSync', 'statSync', 'lstatSync', 'mkdirSync', 'readdirSync', 'existsSync']) {
+    const original = fs[method];
+    fs[method] = (path, ...args) => {
+      if (String(path).startsWith(dir)) touched.push(String(path));
+      return original(path, ...args);
+    };
+  }
+  syncBuiltinESMExports();
+  const {createKeystoreWalletActions} = await import(module);
+  const counted = Object.fromEntries(['admitTestnet', 'bindTestnet', 'settlementEvidence', 'loadKeystore', 'openWallet']
+    .map(name => [name, () => { called.push(name); return {isVerifiedEvidence() {}, currentHistorySeq() {}}; }]));
+  const config = {network: 'testnet', writesEnabled: true, stateDir: dir, keystorePath: dir + '/buyer.keystore', dailyCapOs: 1n};
+  const outcome = await createKeystoreWalletActions({...counted, stateDir: dir, config})
+    .then(actions => ({mode: actions.mode}), ({code, message}) => ({code, message}));
+  console.log(JSON.stringify({...outcome, touched, called}));`;
+
+test('either wallet export refuses Node 23.3 before it reads or writes any purchase file', async t => {
+  async function openIn(name, ...reported) {
+    const dir = realpathSync(mkdtempSync(join(tmpdir(), 'purchase-floor-')));
+    t.after(() => rmSync(dir, {recursive: true, force: true}));
+    writeFileSync(join(dir, 'buyer.keystore'), JSON.stringify({address: '0x' + 'b'.repeat(64)}));
+    const module = new URL(`../../src/${name}.mjs`, import.meta.url).href;
+    const {stdout} = await promisify(execFile)(process.execPath, ['--input-type=module', '-e', openOnce, module, dir, ...reported], {timeout: 60_000});
+    return {...JSON.parse(stdout), files: readdirSync(dir)};
+  }
+  for (const name of ['wallet-seam', 'wallet']) {
+    const {code, message, touched, called, files} = await openIn(name, '23.3.0');
+    assert.equal(code, 'runtime_unsupported', name);
+    assert.match(message, /23\.3\.0/);
+    assert.deepEqual({touched, called, files}, {touched: [], called: [], files: ['buyer.keystore']});
+
+    // The same child on the real version opens the wallet, so the counts above can see an access.
+    const opened = await openIn(name);
+    assert.equal(opened.mode, 'keystore-purchase-only', opened.message);
+    assert.ok(opened.touched.length > 0);
+    assert.deepEqual(opened.called, ['settlementEvidence']);
+    assert.ok(opened.files.includes('buyer.keystore.purchase-only'));
+  }
 });
 
 test('mainnet refuses before admission with opt-in off and on', async t => {
@@ -149,19 +214,14 @@ test('admission refusals propagate unchanged with their cause and create no wall
   }
 });
 
-test('offline mode reads no Directory origin, chooses the fixture seller and simulated wallet, and records zero spend', async t => {
+test('the runtime refuses the former offline mode and every other mode before any effect', async t => {
   const h = setup(t);
-  h.env.DACS_BUYER_WALLET_MODE = 'offline';
-  const env = {DACS_BUYER_WALLET_MODE: 'offline', get DACS_DIRECTORY_ORIGIN() { throw Error('Directory read'); }};
-  const runtime = await createPurchaseRuntime(env, h.options);
-  const [offer] = await runtime.seller.list();
-  assert.deepEqual(await runtime.seller.quote(offer.listingId), offer);
-  assert.equal((await runtime.actions.start({}, 'test')).actualFeeOs, '0');
-  assert.equal((await runtime.actions.purchase(offer, 'test')).actualSpendOs, '0');
-  await createPurchaseRuntime(Object.assign(Object.create(env), {DACS_BUYER_FIXTURE_ORIGIN: 'http://127.0.0.1'}), h.options);
-  await assert.rejects(h.run({DACS_BUYER_WALLET_MODE: 'other'}), {message: 'wallet_mode_refused'});
-  assert.deepEqual(h.events.map(event => event.fn), [createFixtureSeller, createOfflineWallet, createLoopbackSeller, createOfflineWallet]);
+  for (const mode of ['offline', '', ' keystore', 'other', null]) {
+    await assert.rejects(h.run({DACS_BUYER_WALLET_MODE: mode}), {message: 'wallet_mode_invalid'});
+  }
+  assert.deepEqual(h.events, []);
   h.untouched();
+  assert.doesNotMatch(readFileSync(new URL('../../src/runtime.mjs', import.meta.url), 'utf8'), /adapters\.mjs/);
 });
 
 test('keystore runtime awaits wallet actions only after admission succeeds', async t => {

@@ -3,18 +3,21 @@
 import assert from 'node:assert/strict';
 import {spawnSync} from 'node:child_process';
 import {randomUUID} from 'node:crypto';
+import {once} from 'node:events';
 import * as fs from 'node:fs';
+import http from 'node:http';
 import {basename, join} from 'node:path';
 import {after, before, describe, test} from 'node:test';
 import {fileURLToPath} from 'node:url';
 import {canonicalize, sha256Hex} from '@kynesyslabs/dacs';
-import {PAID_WRITE_FEE_CEILING_OS} from '@kynesyslabs/dacs-client';
+import {PAID_WRITE_FEE_CEILING_OS, paymentFeeCeilingOs} from '@kynesyslabs/dacs-client';
 import {addBinding, addIntent, keptRequest, replaceReapprovalRound} from '../../src/approval-records.mjs';
 import {createPurchaseJournal, PURCHASE_JOURNAL_MAX_BYTES} from '../../src/journal.mjs';
+import {anchorCreateCard, consumeApprovedSelection, createPageApproval, paymentWriteCard, renewedApprovalCard} from '../../src/page.mjs';
 import {approvalsOf, completed, filesOf, fillTo, finish, idOf} from './approval-archive-child.mjs';
 import {
-  BUYER_ADDRESS, createWorld, DEM, everyPaid, makePurchase, MESSAGE_KINDS, MIDNIGHT, MINUTE, newPurchaseId, NOW, PAID_KINDS, paidStep, rebuildSaved, refuses,
-  sendsOnce, serveRows, START_KINDS, startRows, stopsAt,
+  BUYER_ADDRESS, CREATE_COST, createWorld, DEM, everyPaid, makePurchase, MESSAGE_KINDS, MIDNIGHT, MINUTE, newPurchaseId, NOW, PAID_KINDS, paidStep,
+  rebuildSaved, refuses, sendsOnce, serveRows, signedCreate, START_KINDS, startRows, stopsAt,
 } from './signer-world.mjs';
 
 const PHASES = ['sign', 'confirmTx', 'broadcastTx'];
@@ -375,29 +378,33 @@ row('a fresh guard reads a message intent with retained without signing, and a m
   }
 });
 
-const walletEntry = change => ({payment: 'approved', agreementAnchor: 'approved', termsHash: 'a'.repeat(64), state: 'reserved',
-  reservation: randomUUID(), payee: OTHER_PAYEE, amountOs: '1', feeCeilingOs: '1', ...change});
+const walletEntry = (id, change) => ({payment: 'approved', agreementAnchor: 'approved', termsHash: 'a'.repeat(64), state: 'reserved',
+  reservation: id, payee: OTHER_PAYEE, amountOs: '1', feeCeilingOs: '1', ...change});
 
-row('An older purchase stays readable after the approval guard is added', async t => {
-  const w = await createWorld(t), finished = randomUUID(), active = randomUUID();
+for (const held of ['agreementAnchor', 'payment']) row(`An older purchase stays readable after the approval guard is added, with its ${held} issued`, async t => {
+  const w = await createWorld(t), finished = 'pur_FINISHED00000000', active = 'pur_ACTIVE0000000000';
   const older = createPurchaseJournal({keystorePath: w.keystorePath});
   await older.open();
   const saved = await older.update(document => {
-    Object.assign(document, {active, purchases: {[finished]: {status: 'delivered'}, [active]: {status: 'paying'}},
-      entries: {[finished]: walletEntry({payment: 'done'}), [active]: walletEntry({payment: 'issued'})}});
+    Object.assign(document, {active, store: {identity: 'a'.repeat(32)},
+      entries: {[finished]: walletEntry(finished, {payment: 'done'}), [active]: walletEntry(active, {[held]: 'issued'})}});
   });
   assert.ok(!Object.hasOwn(saved, 'approvals'));
   await w.reopen();
   assert.deepEqual(await w.journal.read(), saved);
   for (const purchaseId of [finished, active]) {
-    await refuses(w, 'approval_intent_invalid', () => w.guard.retained({purchaseId, approval: 1, kind: 'delegation'}));
+    await refuses(w, 'approval_intent_missing', () => w.guard.retained({purchaseId, approval: 1, kind: 'delegation'}));
+    await refuses(w, 'approval_intent_invalid', () => w.guard.retained({purchaseId: randomUUID(), approval: 1, kind: 'delegation'}));
     await refuses(w, 'purchase_lane_owner_required', () => w.guard.requireOpenApproval({purchaseId, approval: 1}));
     await w.journal.withLock(owner => refuses(w, 'approval_binding_missing', () => w.step(owner, {id: purchaseId}, 1, assert.fail, {stages: []})));
   }
-  await inStep(w, 1, async ({owner, purchase}) => { await w.sign(owner, await w.input(purchase, 'delegation')); });
+  const signNew = () => inStep(w, 1, async ({owner, purchase}) => { await w.sign(owner, await w.input(purchase, 'delegation')); });
+  // A payment that may be out keeps its room, so nothing new starts beside it.
+  if (held === 'payment') await refuses(w, 'purchase_history_full', signNew);
+  else await signNew();
   await w.reopen();
-  const {active: holder, entries, purchases} = await w.journal.read();
-  assert.deepEqual({holder, entries, purchases}, {holder: saved.active, entries: saved.entries, purchases: saved.purchases});
+  const {active: holder, entries, store} = await w.journal.read();
+  assert.deepEqual({holder, entries, store}, {holder: saved.active, entries: saved.entries, store: saved.store});
 });
 
 row("every message class refuses with zero key signatures when the purchase's current reservation does not cover the stage", async t => {
@@ -588,10 +595,10 @@ row('a guard request after close refuses wallet_closed', async t => {
   }
 });
 
-row('Approval 2 records any fee limit up to the installed one exactly, and refuses every other limit and any purchase that differs from Approval 1', async t => {
+row('Approval 2 records only the fee limit that the CREATE left, and refuses every other limit and any purchase that differs from Approval 1', async t => {
   const w = await createWorld(t), ceiling = BigInt(PAID_WRITE_FEE_CEILING_OS);
   await w.journal.withLock(async owner => {
-    const {approval1, approval2} = makePurchase(), record = change => () => w.guard.recordApproval2(owner, {...approval2, ...change});
+    const {approval1, approval2} = w.add(makePurchase()), record = change => () => w.guard.recordApproval2(owner, {...approval2, ...change});
     await refuses(w, 'approval_binding_invalid', record({}));
     await w.guard.recordApproval1(owner, approval1);
     await refuses(w, 'approval_binding_invalid', () => w.guard.recordApproval2(owner, without(approval2, ['feeCeilingOs'])));
@@ -600,13 +607,108 @@ row('Approval 2 records any fee limit up to the installed one exactly, and refus
     for (const change of [{priceOs: '2'}, {payee: OTHER_PAYEE}, {seller: OTHER_CLAIM}, {buyer: OTHER_CLAIM}, {jobId: 'other'}, {operationId: 'other'},
       {address: OTHER_PAYEE}]) await refuses(w, 'approval_binding_invalid', record(change));
     await record({})();
-    for (const feeCeilingOs of ['1', String(ceiling - 1n), String(ceiling)]) {
-      const {id, ...purchase} = makePurchase({feeCeilingOs});
+    // From the gas alone, which is the least a payment costs, up to the whole installed limit.
+    for (const limitOs of [DEM, 2n * DEM, 15n * DEM + 1n, ceiling - 1n, ceiling]) {
+      const {id, ...purchase} = w.add(makePurchase({feeCeilingOs: String(limitOs)}));
       await w.guard.recordApproval1(owner, purchase.approval1);
+      for (const other of [limitOs - 1n, limitOs + 1n, ceiling].filter(os => os !== limitOs))
+        await refuses(w, 'approval_binding_invalid', () => w.guard.recordApproval2(owner, {...purchase.approval2, feeCeilingOs: String(other)}));
       await w.guard.recordApproval2(owner, purchase.approval2);
       const {approvals} = JSON.parse(fs.readFileSync(w.journalFile, 'utf8'));
       assert.deepEqual(JSON.parse(approvals[id][2].binding), purchase.approval2);
     }
+  });
+});
+
+/** Give the saved purchase another signed CREATE, one that cost `costOs`, or any other Agreement. */
+const resave = (w, {id, operation}, agreement) => {
+  const other = structuredClone(operation);
+  other.state.protocol.agreement = typeof agreement === 'bigint' ? signedCreate(BUYER_ADDRESS, agreement) : agreement;
+  w.operations.set(id, other);
+};
+/** What the SDK itself answers when nothing, or nothing readable, is left for a payment. */
+const NO_ROOM = 'write-fee-cap';
+
+row('a purchase whose CREATE used the whole fee limit, or whose CREATE cost cannot be read, gets no Approval 2 and signs nothing', async t => {
+  const w = await createWorld(t), ceiling = BigInt(PAID_WRITE_FEE_CEILING_OS);
+  await w.journal.withLock(async owner => {
+    const unreadable = signedCreate(BUYER_ADDRESS, CREATE_COST);
+    unreadable.signedProjection.content.transaction_fee.network_fee = '1';
+    const spent = {whole: ceiling, 'over it': ceiling + 1n, 'all but one unit of the gas': ceiling - DEM + 1n, 'a changed copy': unreadable, 'no signed copy': {}, 'another wallet': signedCreate(OTHER_PAYEE, CREATE_COST)};
+    for (const [name, agreement] of Object.entries(spent)) {
+      const purchase = w.add(makePurchase()), {id, approval1, approval2} = purchase;
+      await w.guard.recordApproval1(owner, approval1);
+      resave(w, purchase, agreement);
+      const facts = ({constructor, code, message, details}) => [constructor, code, message, details];
+      let sdk;
+      try { paymentFeeCeilingOs(w.operations.get(id), PAID_WRITE_FEE_CEILING_OS); } catch (error) { sdk = facts(error); }
+      for (const feeCeilingOs of [approval2.feeCeilingOs, PAID_WRITE_FEE_CEILING_OS, String(DEM), '1']) await refuses(w, NO_ROOM, async () => {
+        try { await w.guard.recordApproval2(owner, {...approval2, feeCeilingOs}); } catch (error) { assert.deepEqual(facts(error), sdk, name); throw error; }
+      });
+      assert.equal(w.section(owner).approvals[id][2], undefined, name);
+      await refuses(w, 'approval_binding_missing', () => w.step(owner, purchase, 2, assert.fail, {stages: []}));
+    }
+  });
+});
+
+row('a payment is compared again with what the CREATE left, before its record, its refresh and its claim', async t => {
+  const w = await createWorld(t);
+  await paidStep(w, 'payment', async ({owner, purchase, input}) => {
+    const view = await w.preview(input), shown = w.decide(view), {signedProjection, anchorReceipt} = purchase.operation.state.protocol.agreement;
+    /** Every saved purchase that leaves another limit, and one that leaves none. */
+    const refusesOthers = async (save, changed) => {
+      for (const costOs of [CREATE_COST - 1n, CREATE_COST + 1n]) { resave(w, purchase, costOs); await refuses(w, changed, save); }
+      resave(w, purchase, BigInt(PAID_WRITE_FEE_CEILING_OS));
+      await refuses(w, NO_ROOM, save);
+      resave(w, purchase, {signedProjection, anchorReceipt});
+    };
+    await refusesOthers(() => w.record(owner, shown), BAD_MATERIAL);
+    assert.equal(savedMarks(w, input).slot, null);
+    await w.record(owner, shown);
+    w.node({height: 2});
+    const freshView = await w.preview(input), fresh = w.decide(freshView);
+    await refusesOthers(() => w.refresh(owner, fresh), BAD_MATERIAL);
+    await w.refresh(owner, fresh);
+    const permit = await w.permit(freshView);
+    // The saved purchase changes during the last look at the network, so only the check inside the claim can see it.
+    w.onFence = () => resave(w, purchase, CREATE_COST + 1n);
+    await refuses(w, BAD_MATERIAL, () => w.claim(owner, fresh));
+    assert.deepEqual([savedMarks(w, input).slot, savedMarks(w, input).entry], ['approved', 'approved']);
+    await refusesPhases(w, UNCLAIMED);
+    const start = w.effects(), answer = await w.send(fresh.originalRequest, permit, fresh.material.feeCeilingOs), end = w.effects();
+    assert.equal(answer.success, false);
+    assert.deepEqual([end.transactionSignatures, end.dispatches], [start.transactionSignatures, start.dispatches]);
+  });
+});
+
+row('a payment recorded under an approval with the full installed limit is refused when the CREATE cost something', async t => {
+  const w = await createWorld(t), purchase = makePurchase(), full = {...purchase, approval2: {...purchase.approval2, feeCeilingOs: PAID_WRITE_FEE_CEILING_OS}};
+  await w.journal.withLock(async owner => {
+    // An approval of an older version, which had no such check. Only the comparison of the payment is left to refuse it.
+    await w.preparePaid(owner, purchase, 'payment', {approvals: [1]});
+    await w.journal.updateApprovals(owner, section => addBinding(section, {purchaseId: purchase.id, approval: 2, binding: full.approval2}));
+    await refuses(w, 'approval_binding_invalid', () => w.guard.recordApproval2(owner, full.approval2));
+    await w.step(owner, purchase, 2, async () => {
+      const shown = w.decide(await w.preview(await w.paidInput(owner, full, 'payment')));
+      assert.equal(shown.content.content.feeCeilingOs, PAID_WRITE_FEE_CEILING_OS);
+      await refuses(w, BAD_MATERIAL, () => w.record(owner, shown));
+      await refusesPhases(w, UNCLAIMED);
+    });
+  });
+});
+
+row('the payment page shows the limit that Approval 2 holds and the SDK gives, and the payment is sent once under it', async t => {
+  const w = await createWorld(t);
+  await paidStep(w, 'payment', async ({owner, purchase, input}) => {
+    const {id, operation, approval2: {feeCeilingOs}} = purchase, view = await w.preview(input), shown = w.decide(view);
+    const card = paymentWriteCard({purchaseId: id, operationId: id, content: shown.content, feeCeilingOs, chargedOs: String(CREATE_COST)});
+    assert.equal(feeCeilingOs, paymentFeeCeilingOs(operation, PAID_WRITE_FEE_CEILING_OS));
+    assert.deepEqual(card.rows.filter(([name]) => /^Fee limit|^Already/.test(name)), [['Fee limit for this write', '15 DEM'], ['Already charged for this purchase', '3 DEM']]);
+    assert.equal(JSON.parse(w.section(owner).approvals[id][2].binding).feeCeilingOs, feeCeilingOs);
+    await w.record(owner, shown);
+    const permit = await w.permit(view);
+    await w.claim(owner, shown);
+    await sendsOnce(w, {shown, permit});
   });
 });
 
@@ -931,9 +1033,9 @@ row('capacity exhaustion retains completed records and refuses a new approval', 
   await w.journal.withLock(owner => assert.deepEqual(w.intents(owner, control), ['1:delegation']));
   // The waiting purchase started with room. As an older version could, other records then fill the file until its first use no longer fits.
   await w.journal.withLock(owner => w.prepare(owner, waiting, {approvals: [1]}));
-  const sizeOf = value => Buffer.byteLength(JSON.stringify(value)), entrySize = sizeOf({[randomUUID()]: walletEntry()}) - 1;
+  const sizeOf = value => Buffer.byteLength(JSON.stringify(value)), fillerId = n => 'pur_filler' + String(n).padStart(10, '0'), entrySize = sizeOf({[fillerId(0)]: walletEntry(fillerId(0))}) - 1;
   const spare = 64, count = Math.floor((PURCHASE_JOURNAL_MAX_BYTES - fileSize() - spare) / entrySize);
-  await w.journal.update(document => { for (let n = 0; n < count; n++) document.entries[randomUUID()] = walletEntry(); });
+  await w.journal.update(document => { for (let n = 0; n < count; n++) document.entries[fillerId(n)] = walletEntry(fillerId(n)); });
   const full = await w.journal.read(), room = PURCHASE_JOURNAL_MAX_BYTES - fileSize();
   assert.ok(room >= 0 && room < Math.min(binding, intent), 'neither a first use nor one more approval fits');
   const tooLarge = error => {
@@ -1416,12 +1518,12 @@ row('a node login for another request, a closed pass, no pass or any text is ref
       assert.deepEqual([answer.success, answer.error?.code], [false, code]);
       assert.deepEqual(w.logins, []);
     };
-    await refused('paid_approval_mismatch', permit => w.send(other.originalRequest, permit));
+    await refused('paid_approval_mismatch', permit => w.send(other.originalRequest, permit, input.material.feeCeilingOs));
     await refused('effect_pass_required', permit => w.session.wallet.request(input.originalRequest, {paidApproval: permit}));
     await refused('effect_pass_invalid', async permit => {
       const fence = await w.owner.acquireConnectionFence();
       const pass = w.session.effectPass({fence, deadline: w.now + 10_000, refreshAuthority: async () => {}, finalStop: () => {},
-        synchronousChecks: [w.guard.finalCheck], feeCeilingOs: PAID_WRITE_FEE_CEILING_OS});
+        synchronousChecks: [w.guard.finalCheck], feeCeilingOs: input.material.feeCeilingOs});
       await fence.release();
       return w.session.runInEffectPass(pass, () => w.session.wallet.request(input.originalRequest, {paidApproval: permit}));
     });
@@ -1859,7 +1961,7 @@ row('each paid write counts one real transaction signature and one send, and its
     assert.ok(after.rpcSignatures - rpcSignatures >= w.logins.length);
     assert.deepEqual(w.logins.map(({body}) => JSON.parse(body).params[0].extra), ['confirmTx', 'broadcastTx']);
     assert.deepEqual(trace.slice(begun), PHASES);
-    const answer = await w.send(run.shown.originalRequest, run.permit);
+    const answer = await w.send(run.shown.originalRequest, run.permit, run.shown.material.feeCeilingOs);
     assert.equal(answer.error.code, 'paid_approval_used');
     assert.deepEqual(w.effects(), after);
   });
@@ -1882,17 +1984,17 @@ row('the fee limit covers the transaction fee and not the price or the storage f
     }
     for (const other of ['0', '01', '1.0', undefined, Number(ceiling)]) await refused(BAD_MATERIAL, limitedTo(other));
   });
-  // One DEM of gas and seventeen for the network are exactly the limit. The price comes on top.
+  // One DEM of gas and fourteen for the network are exactly the limit that a CREATE of three leaves. The price comes on top.
   const w = await createWorld(t);
   await paidStep(w, 'payment', async ({owner, input}) => {
-    w.node({networkFee: 17});
+    w.node({networkFee: 14});
     const run = await w.runPaid(owner, input);
-    assert.equal(run.shown.content.content.debit.totalDem, '19');
+    assert.equal(run.shown.content.content.debit.totalDem, '16');
     await sendsOnce(w, run);
   });
 });
 
-const withLimit = limitOs => ({purchase: makePurchase({feeCeilingOs: String(limitOs)})});
+const withLimit = limitOs => ({purchase: makePurchase({feeCeilingOs: String(limitOs), createCeilingOs: String(limitOs)})});
 
 row('a payment and a CREATE with a lower fee limit are recorded with exactly that limit, and the wallet pass opened with it sends each once', async t => {
   // The installed wallet counts the storage of a CREATE against its limit too, so this one needs a DEM more.
@@ -1932,6 +2034,65 @@ row('a payment whose fee limit is one unit below or above the one of Approval 2 
     await sendsOnce(w, {shown, permit});
     assert.equal(w.permits, 1);
   }, withLimit(limitOs));
+});
+
+row('the renewed page opens for exactly the fresh previews that the refresh accepts', async t => {
+  await everyPaid(t, async ({w, owner, purchase: {id}, kind, input}) => {
+    const [build, chargedOs] = kind === 'payment' ? [paymentWriteCard, String(CREATE_COST)] : [anchorCreateCard, '0'];
+    const cardOf = ({content}) => build({purchaseId: id, operationId: id, content, feeCeilingOs: content.content.feeCeilingOs, chargedOs});
+    const first = w.decide(await w.preview(input)), renewed = shown => renewedApprovalCard(cardOf(first), cardOf(shown));
+    await w.record(owner, first);
+    w.node({height: 2, networkFee: 2});
+    const view = await w.preview(input), shown = w.decide(view);
+    const others = {gas: priced({sdkGasDem: '2'}), 'RPC fee': priced({rpcFeeDem: '1'}), evidence: (copy, details) => { details.evidence += ' '; }, purpose: ({content}) => { content.purpose += ' More.'; },
+      nonce: paidCopy.nonce, ...(kind === 'payment' ? {limit: limitedTo(String(14n * DEM))} : {})};
+    for (const [name, change] of Object.entries(others)) {
+      const other = altered(shown, change);
+      assert.throws(() => renewed(other), {code: 'approval_card_invalid'}, name);
+      await refuses(w, SPENT, () => w.refresh(owner, other));
+    }
+    assert.match(renewed(shown).rows[0][1], /^The network fee changed\./);
+    await w.refresh(owner, shown);
+    const permit = await w.permit(view);
+    await w.claim(owner, shown);
+    await sendsOnce(w, {shown, permit});
+  });
+});
+
+row('a renewal needs the unused selection of its own page, and changes nothing about a payment that may be out', async t => {
+  const w = await createWorld(t, {ports: {consumeApprovedSelection}}), page = createPageApproval({now: () => w.now});
+  t.after(() => page.close());
+  await paidStep(w, 'payment', async ({owner, purchase, input}) => {
+    await w.runPaid(owner, input);
+    const {id} = purchase, {approvedSelection: forged, ...renewed} = await w.renewal(purchase);
+    const approveOnPage = async () => {
+      const link = await page.prepareReapproval({...renewed, stopped: () => false});
+      link.activate();
+      // `fetch` reaches only the fixture node here.
+      const press = http.request(link.url + '/approve', {method: 'POST', agent: false}).end(), [response] = await once(press, 'response');
+      assert.equal(response.resume().statusCode, 200);
+      assert.equal(await link.decision, 'approved');
+      return link.takeSelection();
+    };
+    const record = change => () => w.guard.recordReapproval(owner, {...renewed, ...change}), INVALID = 'approval_selection_invalid';
+    await refuses(w, INVALID, record({approvedSelection: forged}));
+    const wasted = await approveOnPage();
+    await refuses(w, INVALID, record({approvedSelection: wasted, payload: {...renewed.payload, sessionPublicKey: sha256Hex('another')}}));
+    await refuses(w, INVALID, record({approvedSelection: wasted}));
+
+    const state = () => {
+      const {active, entries, approvals: {[id]: approvals}, useIntents} = JSON.parse(fs.readFileSync(w.journalFile, 'utf8')), effects = w.effects();
+      delete approvals.R; // the record under test writes these two
+      delete effects.journal;
+      return {effects, active, entries, approvals, slots: useIntents[id]};
+    };
+    const approvedSelection = await approveOnPage(), before = state();
+    assert.deepEqual([before.entries[id].payment, before.slots['2:payment'].writeState], ['issued', 'issued']);
+    assert.equal((await record({approvedSelection})()).round, 1);
+    assert.deepEqual(state(), before);
+    await refuses(w, INVALID, record({approvedSelection}));
+    await refuses(w, ISSUED, () => w.claim(owner, input));
+  });
 });
 
 row('a CREATE may get another fee limit with its fresh preview, and is sent once under the last one', async t => {
@@ -2133,7 +2294,7 @@ async function onlyReadsBack(w, purchase, shown, writeState) {
   w.reset();
 }
 const failedSend = async (w, {shown, permit}, code, used) => {
-  const {transactionSignatures, dispatches} = w.effects(), answer = await w.send(shown.originalRequest, permit), after = w.effects();
+  const {transactionSignatures, dispatches} = w.effects(), answer = await w.send(shown.originalRequest, permit, shown.material.feeCeilingOs), after = w.effects();
   assert.deepEqual([answer.success, answer.error.code], [false, code]);
   assert.deepEqual([after.transactionSignatures - transactionSignatures, after.dispatches - dispatches], used);
 };

@@ -1,7 +1,8 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {createBuyer, captureOffer, createMemoryStore} from '../../src/engine.mjs';
-import {createFixtureSeller, createOfflineWallet, createLoopbackSeller, fixtureOffer} from '../../src/adapters.mjs';
+import {createFixtureSeller, createLoopbackSeller, fixtureOffer} from '../helpers/fixture-seller.mjs';
+import {createOfflineWallet} from '../helpers/simulated-wallet.mjs';
 
 // Ported from the prototype's two-call API (request/confirm) to the WF-3
 // single dacs_buy flow: buy() = Approval 1 (Start) then Approval 2 (Pay).
@@ -12,7 +13,7 @@ const payCalls = w => w.calls.filter(c => c.step !== 'start').length;
 
 test('unknown Pay outcome stays held: resume cannot call the wallet again', async () => {
   const wallet = createOfflineWallet(); wallet.purchase = async (...args) => {wallet.calls.push({args}); throw Error('synthetic_unknown');};
-  const buyer = createBuyer({wallet});
+  const buyer = createBuyer({wallet, seller: createFixtureSeller()});
   await assert.rejects(buyer.buy(C, yes), /synthetic_unknown/);
   const [{purchaseId}] = await buyer.list();
   assert.equal((await buyer.status(purchaseId)).status, 'wallet_outcome_unknown');
@@ -21,7 +22,7 @@ test('unknown Pay outcome stays held: resume cannot call the wallet again', asyn
 });
 test('unknown Start outcome never pays and cannot be resumed', async () => {
   const wallet = createOfflineWallet(); wallet.start = async (...args) => {wallet.calls.push({step: 'start', args}); throw Error('synthetic_unknown');};
-  const buyer = createBuyer({wallet});
+  const buyer = createBuyer({wallet, seller: createFixtureSeller()});
   await assert.rejects(buyer.buy(C, yes), /synthetic_unknown/);
   const [{purchaseId}] = await buyer.list();
   assert.equal((await buyer.status(purchaseId)).status, 'start_outcome_unknown');
@@ -31,7 +32,7 @@ test('unknown Start outcome never pays and cannot be resumed', async () => {
 test('a Start receipt that does not verify is never treated as anchored and never pays', async () => {
   const wallet = createOfflineWallet(), real = wallet.start;
   wallet.start = async (...args) => ({...(await real(...args)), actualFeeOs: '1'}); // simulated seam must report zero fee
-  const buyer = createBuyer({wallet});
+  const buyer = createBuyer({wallet, seller: createFixtureSeller()});
   await assert.rejects(buyer.buy(C, yes), /invalid_simulated_start_receipt/);
   const [{purchaseId}] = await buyer.list();
   assert.equal((await buyer.status(purchaseId)).status, 'start_outcome_unknown');
@@ -48,7 +49,7 @@ for (const entry of ['delegation', 'identityPresentation', 'agreementSignature',
       return mixed;
     };
     let approvals = 0;
-    const buyer = createBuyer({wallet});
+    const buyer = createBuyer({wallet, seller: createFixtureSeller()});
     await assert.rejects(buyer.buy(C, async () => {approvals++; return true;}), /invalid_simulated_start_receipt/);
     const [{purchaseId}] = await buyer.list();
     assert.equal((await buyer.status(purchaseId)).status, 'start_outcome_unknown');
@@ -59,19 +60,19 @@ for (const entry of ['delegation', 'identityPresentation', 'agreementSignature',
   });
 }
 test('Approval 1 declined: no wallet call at all', async () => {
-  const wallet = createOfflineWallet(), buyer = createBuyer({wallet});
+  const wallet = createOfflineWallet(), buyer = createBuyer({wallet, seller: createFixtureSeller()});
   await assert.rejects(buyer.buy(C, async () => false), /first_approval_declined/);
   assert.equal(wallet.calls.length, 0);
 });
 test('Approval 2 declined: Start ran, Pay never called, and resume asks again', async () => {
-  const wallet = createOfflineWallet(), buyer = createBuyer({wallet});
+  const wallet = createOfflineWallet(), buyer = createBuyer({wallet, seller: createFixtureSeller()});
   await assert.rejects(buyer.buy(C, async step => step === 1), /second_approval_declined/);
   const [{purchaseId}] = await buyer.list();
   assert.equal(startCalls(wallet), 1); assert.equal(payCalls(wallet), 0);
   assert.equal((await buyer.status(purchaseId)).anchor.state, 'simulated');
 });
 test('wallet sees zero calls before Approval 1 and exactly one Start call before Approval 2', async () => {
-  const wallet = createOfflineWallet(), buyer = createBuyer({wallet}), seen = [];
+  const wallet = createOfflineWallet(), buyer = createBuyer({wallet, seller: createFixtureSeller()}), seen = [];
   const done = await buyer.buy(C, async (step, card) => {seen.push([step, wallet.calls.length, card.intent?.writes?.length ?? null]); return true;});
   assert.deepEqual(seen.map(([s, n]) => [s, n]), [[1, 0], [2, 1]]);
   assert.equal(seen[0][2], 4, 'Approval 1 shows the four writes');
@@ -90,7 +91,7 @@ test('expiry during Approval 1 refuses before any wallet call', async () => {
   assert.equal(wallet.calls.length, 0);
 });
 test('duplicate dacs_buy for the same listing cannot start a second approval flow', async () => {
-  const wallet = createOfflineWallet(), buyer = createBuyer({wallet});
+  const wallet = createOfflineWallet(), buyer = createBuyer({wallet, seller: createFixtureSeller()});
   let release; const gate = new Promise(r => release = r);
   const first = buyer.buy(C, async step => {if (step === 1) await gate; return true;});
   await new Promise(r => setImmediate(r));
@@ -106,8 +107,8 @@ test('price drift between approvals refuses Pay with no Pay call', async () => {
 });
 test('purchase state persists through the store and a new engine reads it', async () => {
   const store = createMemoryStore(), wallet = createOfflineWallet();
-  const done = await createBuyer({wallet, store}).buy(C, yes);
-  const other = createBuyer({wallet: createOfflineWallet(), store});
+  const done = await createBuyer({wallet, store, seller: createFixtureSeller()}).buy(C, yes);
+  const other = createBuyer({wallet: createOfflineWallet(), store, seller: createFixtureSeller()});
   const s = await other.status(done.purchaseId);
   assert.equal(s.status, 'simulated_complete'); assert.equal(s.receipt.actualSpendOs, '0');
   assert.equal((await other.list()).length, 1);
@@ -122,7 +123,7 @@ test('resume after an anchored Start pays once and only once', async () => {
   assert.equal(startCalls(wallet), 1); assert.equal(payCalls(wallet), 1);
 });
 test('unknown purchase id is refused', async () => {
-  await assert.rejects(createBuyer().status('00000000-0000-4000-8000-000000000000'), /unknown_purchase/);
+  await assert.rejects(createBuyer({wallet: createOfflineWallet(), seller: createFixtureSeller()}).status('00000000-0000-4000-8000-000000000000'), /unknown_purchase/);
 });
 test('no live wallet injection or remote fixture endpoint', () => {
   assert.throws(() => createBuyer({wallet: {mode: 'live'}}), /live_wallet_adapter_held/);
@@ -131,14 +132,14 @@ test('no live wallet injection or remote fixture endpoint', () => {
   }
 });
 test('store without the PurchaseStore API is refused', () => {
-  assert.throws(() => createBuyer({store: {}}), /purchase_store_invalid/);
+  assert.throws(() => createBuyer({store: {}, wallet: createOfflineWallet(), seller: createFixtureSeller()}), /purchase_store_invalid/);
 });
 for (const amount of ['0','-1','1e0','1.0','1.0000000001','4','01',1,true]) test(`invalid/unsupported price ${JSON.stringify(amount)}`, () => {
   const now = Date.now(), offer = fixtureOffer(now); offer.price.amount = amount;
   assert.throws(() => captureOffer(offer, offer.listingId, now));
 });
 test('quote result and the purchase do not share mutable terms', async () => {
-  const wallet = createOfflineWallet(), buyer = createBuyer({wallet});
+  const wallet = createOfflineWallet(), buyer = createBuyer({wallet, seller: createFixtureSeller()});
   const q = await buyer.quote(C); q.terms.price.amount = '2'; q.terms.payee = 'tampered';
   const done = await buyer.buy(C, async (step, card) => {card.terms.payee = 'tampered'; return true;});
   assert.equal(done.terms.payee, 'fixture-payee'); assert.equal(done.receipt.amount, '1');
@@ -155,14 +156,14 @@ test('default fixture renews after five minutes; an old purchase expires, a new 
 });
 
 test('100 concurrent purchases reserve session slots before Listing reads; refusal has no wallet effects',async()=>{
-  const wallet=createOfflineWallet(), buyer=createBuyer({wallet});
+  const wallet=createOfflineWallet(), buyer=createBuyer({wallet, seller: createFixtureSeller()});
   const outcomes=await Promise.allSettled(Array.from({length:101},(_,i)=>buyer.buy({...C,version:i+1},async()=>false)));
   assert.equal(outcomes.filter(r=>r.reason?.message==='session_purchase_limit').length,1);
   assert.equal(outcomes.filter(r=>r.reason?.message==='first_approval_declined').length,100);
   assert.equal((await buyer.list()).length,100); assert.equal(wallet.calls.length,0);
 });
 test('101 concurrent distinct quotes reserve session slots before Listing reads',async()=>{
-  const wallet=createOfflineWallet(), buyer=createBuyer({wallet});
+  const wallet=createOfflineWallet(), buyer=createBuyer({wallet, seller: createFixtureSeller()});
   const outcomes=await Promise.allSettled(Array.from({length:101},(_,i)=>buyer.quote({...C,version:i+1})));
   assert.equal(outcomes.filter(r=>r.status==='fulfilled').length,100);
   assert.equal(outcomes.filter(r=>r.reason?.message==='session_quote_limit').length,1);
@@ -173,7 +174,7 @@ test('101 concurrent distinct quotes reserve session slots before Listing reads'
 test('failed quote reads release their reservation',async()=>{
   let fail=true;
   const fixture=createFixtureSeller();
-  const buyer=createBuyer({seller:{...fixture,quote:async(...args)=>{if(fail)throw Error('read_failed');return fixture.quote(...args);}}});
+  const buyer=createBuyer({wallet:createOfflineWallet(),seller:{...fixture,quote:async(...args)=>{if(fail)throw Error('read_failed');return fixture.quote(...args);}}});
   await Promise.allSettled(Array.from({length:101},(_,i)=>buyer.quote({...C,version:i+1})));
   fail=false;
   const outcomes=await Promise.allSettled(Array.from({length:101},(_,i)=>buyer.quote({...C,version:i+1})));
@@ -261,7 +262,7 @@ test('a Start that ran is never saved as refused when a later save fails', async
 test('a refusal from the Start seam itself is still recorded as refused', async () => {
   const store = createMemoryStore(), wallet = createOfflineWallet();
   wallet.start = async (...args) => {wallet.calls.push({step: 'start', args}); throw Error('Writes are stopped');};
-  await assert.rejects(createBuyer({wallet, store}).buy(C, yes), /Writes are stopped/);
+  await assert.rejects(createBuyer({wallet, store, seller: createFixtureSeller()}).buy(C, yes), /Writes are stopped/);
   const [{record}] = await store.listPurchases();
   assert.equal(record.status, 'refused'); assert.equal(payCalls(wallet), 0);
 });

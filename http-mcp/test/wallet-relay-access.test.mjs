@@ -169,7 +169,11 @@ test('capabilities are stored hashed and survive restart, and a pre-restart capa
   assert.doesNotMatch(JSON.stringify(rows), new RegExp(minted.capability), 'the capability itself is never stored');
   setAdmission('held');
   await w.h.restart();
+  // While the client holds purchase actions no new session gets a seller transport, so none opens.
+  await assert.rejects(w.bind('op-relay'), { code: 'profile_not_admitted' });
+  setAdmission('testnet-tp1');
   await w.bind('op-relay');
+  setAdmission('held');
   w.node.reads.length = 0;
   const answer = await w.post(RPC_PATH, nodeRead, minted.capability);
   assert.deepEqual([answer.status, answer.body.error], [409, 'profile_not_admitted']);

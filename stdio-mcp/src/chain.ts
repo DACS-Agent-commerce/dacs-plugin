@@ -25,9 +25,12 @@ export interface NetworkInfo {
   rpcUrl: string;
   lastBlock: number;
   nodeVersion?: string;
-  osDenominationActive: boolean;
+  /** null: the network did not state its amount unit, so no amount may be shown, quoted or signed. */
+  osDenominationActive: boolean | null;
   params?: Record<string, unknown> | null;
 }
+
+export const UNIT_UNKNOWN = 'the network did not state its amount unit; nothing was signed or sent';
 
 export interface AddressInfo {
   address: string;
@@ -277,28 +280,39 @@ export class DemosChain implements ChainReader {
     return this.demos;
   }
 
+  /**
+   * One question to the node. Only a boolean is a stated amount unit, and only that is kept. After any other answer the
+   * SDK client goes too, because it repeats a failed answer for 30 seconds: the next call then really asks the node again.
+   */
+  private async askNetwork(d: Demos): Promise<{ info: any; unit: boolean | null }> {
+    const info = (await d.getNetworkInfo().catch(() => null)) as any;
+    const unit: unknown = info?.forks?.osDenomination?.activated;
+    if (typeof unit === 'boolean') return { info, unit: (this.osActive = unit) };
+    this.demos = null;
+    return { info, unit: null };
+  }
+
+  /** Whether amounts are in OS. Throws when the network does not say. */
   async osDenominationActive(): Promise<boolean> {
     if (this.osActive !== null) return this.osActive;
-    const d = await this.client();
-    const info = (await d.getNetworkInfo().catch(() => null)) as any;
-    this.osActive = !!info?.forks?.osDenomination?.activated;
-    return this.osActive;
+    const { unit } = await this.askNetwork(await this.client());
+    if (unit === null) throw new Error(UNIT_UNKNOWN);
+    return unit;
   }
 
   async networkInfo(): Promise<NetworkInfo> {
     try {
       const d = await this.client();
-      const [lastBlock, info, params] = await Promise.all([
+      const [lastBlock, { info, unit }, params] = await Promise.all([
         d.getLastBlockNumber(),
-        d.getNetworkInfo().catch(() => null) as Promise<any>,
+        this.askNetwork(d),
         d.getNetworkParameters().catch(() => null) as Promise<any>,
       ]);
-      this.osActive = !!info?.forks?.osDenomination?.activated;
       return {
         rpcUrl: this.rpcUrl,
         lastBlock: Number(lastBlock),
         nodeVersion: info?.nodeVersion ? `${info.nodeVersion.name}@${info.nodeVersion.version} (${info.nodeVersion.commitShort ?? ''})` : undefined,
-        osDenominationActive: this.osActive,
+        osDenominationActive: unit,
         params: params ?? null,
       };
     } catch (e) {
@@ -310,8 +324,8 @@ export class DemosChain implements ChainReader {
     try {
       const d = await this.client();
       const info = (await d.getAddressInfo(address)) as any;
+      const osActive = await this.osDenominationActive(); // first: without a unit not even an empty balance is shown
       if (!info) return { address, exists: false, balanceOs: 0n, nonce: 0 };
-      const osActive = await this.osDenominationActive();
       return {
         address,
         exists: true,

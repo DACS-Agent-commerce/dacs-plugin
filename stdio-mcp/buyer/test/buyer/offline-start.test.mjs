@@ -2,7 +2,8 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {canonicalize, listingAddress, contentHash, sha256Hex} from '@kynesyslabs/dacs/canonical';
 import {generateCanonicalJobId, createFixedPriceAgreementSigningPlan, fixedPriceAgreementLogicalAddress, fixedPriceAgreementSignedBytes} from '@kynesyslabs/dacs/negotiate';
-import {fixtureOffer, createOfflineWallet, EVIDENCE_MODE} from '../../src/adapters.mjs';
+import {fixtureOffer} from '../helpers/fixture-seller.mjs';
+import {createOfflineWallet} from '../helpers/simulated-wallet.mjs';
 import {createBuyer, fixtureVerifiedListing, SIMULATED_BUYER_CLAIM} from '../../src/engine.mjs';
 import {addressForClaim, claimForAddress, protocolSupport, verifiedListingTerms} from '../../src/listing-terms.mjs';
 import {planStart, summarizeIntent, termsHashFor, verifyStartReceipt} from '../../src/offline-start.mjs';
@@ -14,7 +15,7 @@ import {buildStorageProgramCreatePayload, storageFeeOs} from '../../dist/storage
 const now = 1_750_000_000_000;
 const offer = fixtureOffer(now);
 const listing = fixtureVerifiedListing(offer);
-const options = {now, mode: EVIDENCE_MODE};
+const EVIDENCE_MODE = 'simulated-fixture', options = {now, mode: EVIDENCE_MODE};
 const buyerClaim = SIMULATED_BUYER_CLAIM;
 
 test('listing terms bind the seller, price, rail and lifetime before planning', async () => {

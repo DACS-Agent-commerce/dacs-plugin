@@ -291,6 +291,7 @@ test('a checker past its deadline is killed and unverifiable with a timeout caus
     const scenario = preparedRun();
     checkPastDeadline(scenario);
     const pid = Number(readFileSync(scenario.at('control', 'waiting'), 'utf8'));
+    assert.ok(pid > 0, 'the checker recorded its pid');
     assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' });
     keepsCause(scenario, 'http-mcp', 'subprocess-timeout');
   });
