@@ -16,6 +16,8 @@ const STAGES = ['payment', 'anchor'], OTHER_KIND = {anchor: 'native', payment: '
 const OUT_OF_SCOPE = 'purchase_evidence_out_of_scope', REJECTED = 'purchase_passive_result_rejected', UNPROVEN = 'purchase_revocation_unproven';
 const SCOPE_REQUIRED = 'purchase_reconciliation_scope_required', OWNER_REQUIRED = 'purchase_lane_owner_required';
 const WITHHELD = 'purchase_budget_reconciliation_required', STALE = 'purchase_settlement_stale_evidence', FULL = 'purchase_history_full';
+/** The client's event for an order record's intent that it dropped. It can follow the `cancelled` event. */
+const INTENT_DROPPED = 'protocol_wallet_anchor_not_issued';
 /** The steps at which the gate holds a purchase. */
 const INCOMPLETE = 'run-incomplete', ORPHAN = 'orphan-settlement', UNMATCHED = 'unmatched-reservation', EXHAUSTED = 'retry-exhausted';
 const PAYMENT_OPEN = 'payment-readback-unavailable', ANCHOR_OPEN = 'anchor-readback-unavailable';
@@ -40,12 +42,13 @@ const mayBeSent = (records, stage) => Object.values(Object.groupBy(ofStage(recor
   .some(group => classifyDispatchHistory(group).status !== 'never-transmitted');
 /**
  * Whether an anchor's CREATE may be out although `records`, the wallet's history of this purchase, has none of it. The wallet files a write
- * under the ID of the pass that sent it, and an older copy of its journal lacks the later records. So once the client kept the CREATE's intent
- * or the journal claimed it, no record is no proof. A claim stays in the journal or, for a finished purchase, in its archive.
+ * under the ID of the pass that sent it, and an older copy of its journal lacks the later records. So once the client or the journal claimed
+ * the CREATE, no record is no proof. A claim stays in the journal or, for a finished purchase, in its archive.
  */
 function mayBeUnrecorded(journal, owner, operation, purchaseId, stage, records) {
   if (stage !== 'anchor' || ofStage(records, stage).length > 0) return false;
-  if (operation.state?.protocol?.walletAnchor) return true;
+  // The client marks its intent as claimed before every handoff and keeps the mark when it drops the intent. An intent alone was never handed over.
+  if (operation.state?.protocol?.walletAnchorClaimed === true) return true;
   const {approvals, useIntents} = journal.approvalView(owner);
   const slot = (Object.hasOwn(approvals, purchaseId) ? useIntents[purchaseId] : journal.archivedApproval(owner, purchaseId)?.useIntents)?.['1:anchor-create'];
   // A slot without a state counts as issued, as it does for the journal.
@@ -114,7 +117,8 @@ export function createSettlementEvidence({readers, journal, ledger} = {}) {
       const operation = readers.operation(purchaseId), history = readers.history(purchaseId), stage = binding?.stage;
       const proven = effect?.stage === stage && Array.isArray(records) && effect.read?.records === records && retained(binding)
         && operation?.id === binding.operationId && operation.status === 'cancelled'
-        && history.every(({seq}, index) => seq === index + 1) && history.at(-1)?.type === 'cancelled'
+        // Dropping an intent after the cancel changes nothing about it. Any other later event does.
+        && history.every(({seq}, index) => seq === index + 1) && history.findLast(({type}) => type !== INTENT_DROPPED)?.type === 'cancelled'
         // A write the journal calls issued or done was sent, also when the wallet's history does not show it.
         && !['issued', 'done'].includes(writeState(view, purchaseId, stage))
         // Stricter than the client, which also calls bytes unsent that a node was asked to confirm: here nothing but `signed` counts.

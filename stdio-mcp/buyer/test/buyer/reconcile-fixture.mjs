@@ -101,12 +101,21 @@ export async function world(t, {cap = 500n, nonceSlotProof} = {}) {
       try { db.exec(`VACUUM INTO '${path}'`); } finally { db.close(); }
       return () => { const older = openDurableWalletJournal({path, mode: 'open'}); t.after(() => older.close()); w.walletJournal = older; };
     },
-    /** What the client saves before a CREATE leaves: its intent, and the claim that is never taken back. */
-    keepIntent({id, status, terms: {protocol: {jobId}}}) {
+    /**
+     * What the client saves before a CREATE leaves: its intent, then, directly before the handoff, the claim that is never taken back.
+     * With 'unclaimed' only the intent is saved, as after a stop between the two.
+     */
+    keepIntent({id, status, terms: {protocol: {jobId}}}, upTo) {
       const intent = {jobId, writer: w.wallet.address, logicalAddress: `dacs3:agreement:${jobId}`, receiptContentHash: sha(`agreement ${id}`), artifact: {jobId}};
-      for (const [members, event] of [[{walletAnchor: intent}, 'protocol_wallet_anchor_intent'], [{walletAnchorClaimed: true}, 'protocol_wallet_anchor_claimed']])
+      for (const [members, event] of [[{walletAnchor: intent}, 'protocol_wallet_anchor_intent'], [{walletAnchorClaimed: true}, 'protocol_wallet_anchor_claimed']].slice(0, upTo === 'unclaimed' ? 1 : 2))
         w.ops().transition(id, status, status, {state: {protocol: {...w.readers.operation(id).state.protocol, ...members}}, event, data: {logicalAddress: intent.logicalAddress}});
       return w.readers.operation(id);
+    },
+    /** The client drops the intent. A claimed one goes only on proof that its request was never fetched, and the claim's mark stays. */
+    dropIntent(id) {
+      const {status, state: {protocol}} = w.readers.operation(id), {logicalAddress, receiptContentHash: agreementHash} = protocol.walletAnchor;
+      w.ops().transition(id, status, status, {state: {protocol: {...protocol, walletAnchor: null}}, event: 'protocol_wallet_anchor_not_issued',
+        data: {logicalAddress, agreementHash, reason: protocol.walletAnchorClaimed ? 'request-not-fetched' : 'handoff-not-issued'}});
     },
     /**
      * The journal's own record of the CREATE, made by the shipped transitions up to `last`: 'approved', 'issued', 'closed' or 'archived'.
@@ -136,12 +145,13 @@ export async function world(t, {cap = 500n, nonceSlotProof} = {}) {
     payEntry: id => w.actions.checkBudget({price: {amount: '1.5'}, payee: w.readers.operation(id).terms.seller.payee}, client.PAID_WRITE_FEE_CEILING_OS, STORAGE, id),
     /**
      * A purchase after Start: committed by the seller unless `committed` is false, saved in both files, both stages reserved, the anchor bound.
-     * With the records `anchor` its CREATE was handed over, so the client keeps its `intent` and the journal its claimed `slot`.
+     * With the records `anchor` its CREATE was handed over, so the client keeps its claimed `intent` and the journal its claimed `slot`.
+     * The intent 'unclaimed' stands for a CREATE that was not handed over yet.
      */
     async buy(key, {anchor = [], named = false, intent = anchor.length > 0, slot = anchor.length > 0 ? 'issued' : null, bindAnchor = true, committed = true} = {}) {
       let operation = await prepare(w, key);
       const {id} = operation;
-      if (intent) operation = w.keepIntent(operation);
+      if (intent) operation = w.keepIntent(operation, intent);
       if (committed) ({operation} = await commitAgreement(w, operation));
       await w.locked(async owner => {
         const {entries} = await w.journal.updateUnderOwner(owner, document => {

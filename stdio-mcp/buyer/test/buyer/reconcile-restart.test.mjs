@@ -223,6 +223,37 @@ test('a repaired purchase whose anchor may have been sent before the start stays
   assert.deepEqual([w.gate(id), w.charged(id, 'anchor')], [ANCHOR_OPEN, full.anchor]);
 });
 
+test('a stop between the intent and the claim holds nothing after the restart, and a cancel then frees the order record once', async t => {
+  /** A Start whose client stopped with this intent. The journal kept the request and did not claim it. */
+  async function stoppedStart(intent) {
+    const w = await world(t), id = await w.buy('one', {intent, slot: 'approved', committed: false});
+    await w.edit(document => { document.entries[id].agreementAnchor = 'approved'; });
+    return {w, id, before: w.bytes()};
+  }
+  const {w, id, before} = await stoppedStart('unclaimed'), sent = effects(w);
+  await w.start();
+  await w.run();
+  // An open purchase settles nothing. Its order record was not handed over, so nothing holds it either.
+  assert.deepEqual([w.gate(), w.gate(id), w.bytes(), w.charged(id, 'anchor')], ['open', 'open', before, full.anchor]);
+  assert.equal((await w.service.cancel({accountId: w.accountId, operationId: id})).cancelled, true);
+  assert.equal(await w.run({purchaseId: id}), undefined);
+  const after = w.bytes();
+  assert.deepEqual([w.gate(id), w.charged(id, 'anchor'), w.charged(id, 'payment'), w.record(id, 'anchor').settlements.length], ['open', 0n, full.payment, 1]);
+  w.dropIntent(id);
+  await w.start();
+  await w.run();
+  assert.deepEqual([w.gate(), w.bytes(), effects(w)], ['open', after, sent]);
+
+  // The same stop directly after the claim: the order record may have been handed over, so the cancel frees nothing.
+  const late = await stoppedStart(true);
+  await late.w.start();
+  await late.w.run();
+  assert.equal(late.w.gate(late.id), ANCHOR_OPEN);
+  assert.equal((await late.w.service.cancel({accountId: late.w.accountId, operationId: late.id})).cancelled, true);
+  await late.w.run();
+  assert.deepEqual([late.w.gate(late.id), late.w.bytes(), late.w.charged(late.id, 'anchor')], [ANCHOR_OPEN, late.before, full.anchor]);
+});
+
 test('a run for one purchase adds no hold for an anchor this process sent, and lifts none from before', async t => {
   const w = await world(t), before = await w.buy('before', {anchor: SENT});
   await w.start();

@@ -214,11 +214,14 @@ async function endedStart(t, {older = false, ...options}) {
 }
 
 test('an anchor that may have been handed over keeps its charge and holds its purchase when the history shows no record of it', async t => {
-  const rows = {'records under the ID of the lease': {anchor: SENT}, 'an older copy of the wallet journal': {anchor: SENT, named: true, older: true}, 'only the intent of the client': {intent: true},
+  const rows = {'records under the ID of the lease': {anchor: SENT}, 'an older copy of the wallet journal': {anchor: SENT, named: true, older: true}, 'only the claimed intent of the client': {intent: true},
+    'a claimed intent that the client dropped': {intent: true, dropped: true}, 'an intent without a claim, with the claim in the journal': {intent: 'unclaimed', slot: 'issued', dropped: true},
     'only the claim in the journal': {slot: 'issued'}, 'a claim that names no state': {slot: 'stateless'},
     'only the closed claim in the journal': {slot: 'closed'}, 'only the claim in the archive': {slot: 'archived'}};
-  for (const [name, options] of Object.entries(rows)) {
-    const {w, id} = await endedStart(t, options), before = w.bytes();
+  for (const [name, {dropped = false, ...options}] of Object.entries(rows)) {
+    const {w, id} = await endedStart(t, options);
+    if (dropped) w.dropIntent(id);
+    const before = w.bytes();
     await inScope(w, id, 'anchor', async ({readChecked}) => {
       const records = await readChecked();
       assert.deepEqual(records, [], name);
@@ -247,6 +250,29 @@ test('an anchor that was never handed over is released', async t => {
       assert.deepEqual([w.charged(id, 'anchor'), w.record(id, 'anchor').settlements.length, w.charged(id, 'payment'), w.gate(id)], [0n, 1, full.payment, 'open'], name);
     }
   }
+});
+
+test('an order record whose intent was never claimed gets its amount back exactly once', async t => {
+  // The client drops the intent before the first run after the cancel, after it, or not at all.
+  for (const drop of ['before', 'after', 'never']) {
+    const {w, id} = await endedStart(t, {intent: 'unclaimed', slot: 'approved'}), charged = w.spent();
+    assert.deepEqual([w.charged(id, 'anchor'), w.charged(id, 'payment')], [full.anchor, full.payment], drop);
+    if (drop === 'before') w.dropIntent(id);
+    await assert.doesNotReject(w.run(), drop);
+    assert.deepEqual([w.charged(id, 'anchor'), charged - w.spent(), w.gate()], [0n, 20n * dem, 'open'], `the intent is dropped: ${drop}`);
+    const after = w.bytes(), [{id: settlementId}] = w.record(id, 'anchor').settlements;
+    if (drop === 'after') w.dropIntent(id);
+    for (const again of [false, true]) {
+      if (again) await w.start();
+      await w.run();
+      assert.deepEqual([w.bytes(), w.record(id, 'anchor').settlements.map(row => row.id), w.intents(id).map(row => row.state)], [after, [settlementId], ['done']], `${drop}, after a restart: ${again}`);
+    }
+  }
+  // Only the dropped intent may follow the cancel. The client writes this other event when it could not release the plan.
+  const {w, id} = await endedStart(t, {intent: 'unclaimed'}), before = w.bytes();
+  w.ops().record(id, 'protocol_wallet_anchor_release_refused', {});
+  await w.run();
+  assert.deepEqual([w.bytes(), w.charged(id, 'anchor')], [before, full.anchor]);
 });
 
 test('possible sends are judged per signed artifact, and an unknown payment keeps its whole charge', async t => {
