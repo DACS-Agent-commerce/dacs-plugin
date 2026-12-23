@@ -34,7 +34,7 @@
           "registration": "dacs_search"
         },
         {
-          "file": "buyer/src/server.mjs",
+          "file": "buyer/src/tools-discovery.mjs",
           "registration": "dacs_search",
           "optional": true
         }
@@ -48,7 +48,7 @@
           "registration": "dacs_get_listing"
         },
         {
-          "file": "buyer/src/server.mjs",
+          "file": "buyer/src/tools-discovery.mjs",
           "registration": "dacs_get_listing",
           "optional": true
         }
