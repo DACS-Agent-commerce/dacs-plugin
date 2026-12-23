@@ -1034,3 +1034,9 @@ test('a surviving grandchild that ignores SIGTERM is killed with SIGKILL after t
     if (gcPid && isRunning(gcPid)) try { process.kill(gcPid, 'SIGKILL'); } catch { /* gone */ }
   }
 });
+
+test('on another Node major the buyer row runs every step and is unverifiable, never a pass', async () => {
+  const fixture = makeBuyerRunnerFixture();
+  replaceOnce(fixture.projectRoot, RUNNER, 'nodeMajor(process.versions.node)', "nodeMajor('20.19.0')");
+  await assertBuyerRow(fixture, 'unverifiable (runtime-22.23.3-not-run)', BUYER_STEPS);
+});

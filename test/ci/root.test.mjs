@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
@@ -325,4 +325,12 @@ syncBuiltinESMExports();
   });
 
   await Promise.all(running);
+});
+
+test('a temporary folder whose path holds a newline is refused before the private list is written', async () => {
+  const base = makeTempDir('nl-parent');
+  const nlDir = path.join(base, 'line\nbreak');
+  mkdirSync(nlDir);
+  const dir = makeImportProject();
+  await assertImportRun(dir, { env: { TMPDIR: nlDir }, checker: NO_SETUP, imports: NO_SETUP, steps: ['git'], label: 'newline in TMPDIR' });
 });
