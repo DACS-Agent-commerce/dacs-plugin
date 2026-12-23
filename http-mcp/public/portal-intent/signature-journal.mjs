@@ -1,8 +1,9 @@
 // Public, durable once-per-approval claims. A claim is written before asking
 // the SDK for a signature and names the server's Start record, so no reload
 // or other tab can request the same step under the same approval again. A new
-// Start is a new record and a new approval: it may sign that step again (the
-// same bytes, or a fresh challenge), which is how an interrupted Start retries.
+// Start is a new record and a new approval. Check the server disposition and
+// wallet history before signing. Sign only on an empty lane. Never send a
+// retained wallet message again.
 // IndexedDB transactions serialize competing claims on the same object store.
 // No secrets, signatures or recovery phrases are stored here.
 import { IntentMismatch } from './intent.mjs';
