@@ -156,7 +156,7 @@ export function approvePayment(w, { nonce = 2 } = {}) {
 export function paymentContent(address, { nonce = 2, fees = fee(), unsigned = false } = {}) {
   const content = { type: 'native', from: address, to: PAYEE, amount: AMOUNT_OS, data: ['native', { nativeOperation: 'send', args: [PAYEE, AMOUNT_OS] }],
     nonce, timestamp: START, transaction_fee: unsigned ? zeroFee : fees };
-  return unsigned ? content : { ...content, from_ed25519_address: address, gcr_edits: [edit('balance', 'remove', address, AMOUNT_OS), edit('balance', 'add', PAYEE, AMOUNT_OS),
+  return unsigned ? content : { ...content, reference_block: 41, from_ed25519_address: address, gcr_edits: [edit('balance', 'remove', address, AMOUNT_OS), edit('balance', 'add', PAYEE, AMOUNT_OS),
     edit('balance', 'remove', address, 1), edit('nonce', 'add', address, 1)] };
 }
 
@@ -170,7 +170,7 @@ function createRequest({ w, wallet: { address } }) {
   const request = { kind: clientNamespace.DEVNET_AGREEMENT_KIND, profile: clientNamespace.DEVNET_AGREEMENT_PROFILE, network: NETWORK, owner: `did:demos:agent:${address.slice(2)}`,
     artifactKind: 'Agreement', jobId: JOB, logicalAddress, contentHash, envelopeHash: contentHash, transaction: { content: retained, signature: null, hash: '', status: '', blockNumber: null } };
   const storage = { type: 'storageProgram', target: to, isRollback: false, txhash: '', context: { operation: 'CREATE_STORAGE_PROGRAM', sender: address, data: { variables: operation, metadata: operation.metadata } } };
-  return { request, content: { ...retained, transaction_fee: fee(), from_ed25519_address: address,
+  return { request, content: { ...retained, transaction_fee: fee(), reference_block: 41, from_ed25519_address: address,
     gcr_edits: [edit('balance', 'remove', address, 1), storage, edit('balance', 'remove', address, 1), edit('nonce', 'add', address, 1)] } };
 }
 
