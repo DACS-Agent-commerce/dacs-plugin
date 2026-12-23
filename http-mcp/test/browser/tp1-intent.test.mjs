@@ -101,7 +101,7 @@ for (const page of PAGES) {
     await Promise.all([boot, opening]);
     assert.deepEqual(opened.map(({ sdk }) => sdk), [false]);
     // Failed boot read: even if a later profile fetch succeeds, the wallet stays closed with the present message.
-    for (const first of [{ ok: false, data: { writes: 'off' } }, { ok: true, brokenJson: true }, { ok: true, data: {} }]) {
+    for (const first of [{ ok: false, data: { writes: 'off' } }, { ok: true, brokenJson: true }, { ok: true, data: {} }, { ok: true, data: { testnet: { profile: 'held', network: 'demos-testnet' } } }]) {
       let n = 0;
       const h = portalHarness(pending, async () => (++n === 1 ? first : { ok: true, data: { writes: 'off' } }), { page, pageSdk: 'boot' }), got = [];
       h.context.load = async () => ({ openEmbeddedWallet: async (_root, options) => { got.push(options); return { ready: Promise.resolve(), destroy() {} }; } });
