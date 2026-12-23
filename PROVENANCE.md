@@ -980,7 +980,7 @@ Files: 928 (verbatim 392, edited 247, changed here 103, added 186).
 | `http-mcp/src/sdk/seller-transport-inputs.mjs` | `f0553f933f1303366b462d0bc836dac015a68ccd` | added: the seller session policy of a buyer session and the refused endpoint proof |
 | `http-mcp/test/approval-withdrawal-facade.test.mjs` | `a6eb3b678fa95c357f2edfbf852ab16c0a1c842d` | added: check the withdrawal and the seller session policy in the shipped composition |
 | `http-mcp/test/approval-withdrawal-held.test.mjs` | `dcb7bc1f61405330c95f3802ae0b1f0bfe474442` | added: check the withdrawal while purchases are held or off |
-| `http-mcp/test/approval-withdrawal.test.mjs` | `e1c7a4bb53999b4626bd4275c219383bc5a6ed06` | added: check the withdrawal against a restart, a begin, an approval and a payment |
+| `http-mcp/test/approval-withdrawal.test.mjs` | `d270007f16b8746928edc6b5d36600ba47dde058` | added: check the withdrawal against a restart, a begin, an approval and a payment |
 | `http-mcp/test/seller-sdk-proof-handoff.test.mjs` | `2aab7f93f9fe7b45e40af7cf03bc7472e03511a2` | added: check the seller origin and claim of delegated requests |
 | `http-mcp/test/seller-transport-bindings.test.mjs` | `f00ffa33bdc3147db8c9d0863c715e0c9f7d20d1` | added: check one delegated seller transport for each buyer session |
 | `http-mcp/test/seller-transport-inputs.test.mjs` | `535298beea3a6aa690d75efee167e43188169e16` | added: check the seller session policy |
