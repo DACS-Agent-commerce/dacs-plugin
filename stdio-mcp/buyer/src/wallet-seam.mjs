@@ -3,6 +3,7 @@ import {dirname,isAbsolute} from 'node:path';
 import {PAID_WRITE_FEE_CEILING_OS, isPurchaseOperationId} from '@kynesyslabs/dacs-client';
 import {SpendLedger} from '../dist/spend.js';
 import {demToOs,osToDem,parseOs} from '../dist/amount.js';
+import {walletInUse} from '../dist/config.js';
 import {STDIO_PURCHASE_ACTIVATION} from './activation.mjs';
 import {reservationParts} from './fees.mjs';
 import {createGuards} from './guards.mjs';
@@ -103,6 +104,7 @@ export async function createKeystoreWalletActions({stateDir, config, admitTestne
   }
   try { await journal.open({whileLocked}); } catch(error) {
     if(error.earlierVersion) error.message='This keystore already has a purchase journal this version cannot read. It was not changed. Move the journal and its marker aside and keep them, or use a new keystore.';
+    if(error.code==='journal_locked') error.message=walletInUse(error.cause.path);
     throw error;
   }
   const store=createPurchaseStore(journal);

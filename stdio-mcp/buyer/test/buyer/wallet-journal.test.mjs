@@ -197,8 +197,11 @@ test('a stop between the journal and the fence keeps both servers from signing',
   assert.equal(child.signal, 'SIGKILL', child.stderr);
   assert.equal(JSON.parse(readFileSync(file)).revision, 0);
   for (let attempt = 0; attempt < 2; attempt++) {
-    await assert.rejects(open(), {code: 'journal_locked'});
-    assert.equal(other(), `purchase-only wallet: a purchase server is starting or stopped while it held ${lock}; legacy signing is disabled`);
+    // Both servers name the same file and the same steps.
+    const inUse = `this wallet is in use, or a server stopped while using it (${lock}). Try again when that server has finished. `
+      + 'If the file stays, stop both servers, check on the chain whether the last payment went out, then remove it.';
+    await assert.rejects(open(), {code: 'journal_locked', message: inUse});
+    assert.equal(other(), inUse);
     assert.equal(existsSync(marker), false);
   }
   rmSync(lock);
