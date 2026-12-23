@@ -656,10 +656,7 @@ function transactionFee(debit, total) {
   return fee;
 }
 
-/**
- * Refuses a CREATE whose whole debit leaves no room in the purchase's limit for the payment's fee, estimated as the CREATE's own
- * fee once more. It reads a debit that nobody has checked yet.
- */
+/** Refuses a CREATE whose debit, still unchecked here, leaves no room for the payment's fee, taken as the CREATE's own fee once more. */
 export function checkPaymentRoom(intent, debit, spentOs) {
   const total = osAmount(debit?.totalOs), fee = osAmount(debit?.transactionFeeOs), limit = BigInt(intent.fees.totalOs);
   if (total === null || fee === null) refuse('fee', 'the Agreement CREATE shows no exact debit');
