@@ -129,6 +129,14 @@ async function registeredTitles(name) {
   return calls.map(([title]) => title);
 }
 
+// The cases about showing a Listing. They stand beside the 87 above and replace none.
+const displayTitles = [
+  'a held installed verifier gives false availability and purchasability, an admitted result with the activation substituted gives both true in keystore mode, and a Directory field turns neither on',
+  'a missing or failed coordinate check, or a changed listing id, version or seller in the verified listing, refuses listing_mismatch before preparation or approval',
+  'a supported Listing is a raw purchase candidate with the simulated or the keystore wallet mode and with no other',
+  'a purchase check that is not admitted keeps the Listing visible and not for sale',
+];
+
 test('every Listing case runs in the buyer test glob', async () => {
   const included = globSync(manifest.scripts['test:buyer'].split(' ').at(-1), {cwd: stdio});
   const listings = globSync('buyer/test/**/listing*.test.mjs', {cwd: stdio});
@@ -137,7 +145,7 @@ test('every Listing case runs in the buyer test glob', async () => {
 
   assert.deepEqual([serverTitles.length, readerTitles.length], [47, 40]);
   assert.equal(new Set([...serverTitles, ...readerTitles]).size, 87);
-  assert.deepEqual(await registeredTitles('listing.test.mjs'), [...serverTitles, supportTitle]);
+  assert.deepEqual(await registeredTitles('listing.test.mjs'), [...serverTitles, supportTitle, ...displayTitles]);
   assert.deepEqual(await registeredTitles('listing-reader.test.mjs'), readerTitles);
 });
 

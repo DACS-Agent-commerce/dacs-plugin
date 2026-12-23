@@ -7,9 +7,12 @@ import {randomBytes} from 'node:crypto';
 import {isAbsolute} from 'node:path';
 import {createCoordinateStore, createLocalPurchaseAccount, createProtocolPurchases, createPurchaseChallenges, createPurchaseOperations,
   createPurchaseService, createSqlitePurchaseStore, PURCHASE_STATE_SCHEMA} from '@kynesyslabs/dacs-client';
+import {isCanonicalJobId} from '@kynesyslabs/dacs/negotiate';
 import {parseOs} from '../dist/amount.js';
 import {operationIsOver} from './approval-records.mjs';
+import {claimIdentity, exactListingPin} from './directory.mjs';
 import {checkPurchaseRecord} from './journal.mjs';
+import {claimForAddress} from './listing-terms.mjs';
 import {isPurchaseId} from './purchase-id.mjs';
 
 /** How long a purchase without an issued payment stays open, and the longest time a handoff value can open any purchase. */
@@ -213,6 +216,37 @@ export function buildPurchaseService({db, store, coordinates, admission, wallet,
       return ops.findByKey(accountId, 'purchase', key);
     },
   })});
+}
+
+// The unique index over the job alone, which the client keeps so that no two purchases share a job.
+const UNIQUE_JOB = `SELECT 1 FROM pragma_index_list('operations') AS found WHERE found."unique" = 1 AND found.partial = 0
+  AND (SELECT group_concat(name) FROM pragma_index_info(found.name)) = 'job_id'`;
+/** Whether a saved purchase is for this job, this buyer and one exact Listing of the seller that Listing names. */
+function isOwnJob({terms, state}, jobId, ownClaim) {
+  try {
+    const pin = exactListingPin({...terms.listing, seller: terms.seller.claim});
+    return terms.protocol.jobId === jobId && claimForAddress(terms.buyer.wallet) === ownClaim
+      && pin !== null && state.protocol.listing.seller.identity.presentedBy === pin.seller;
+  } catch { return false; }
+}
+/** Read one wallet's saved purchases by their job, on the `db` of an open store. `findByJobId` answers `{accountId, terms, state}` as saved, or
+ * null for a job that is unknown, another buyer's or not saved in full. It writes nothing and asks no handoff value. Throws
+ * purchase_store_option_invalid with the `option`, the refusal of a store that cannot be read, or purchase_record_refused. */
+export function createAuthorityJobLookup({db, accountId, ownClaim} = {}) {
+  requireOptions({db: openHandles.has(db), accountId: isText(accountId), ownClaim: claimIdentity(ownClaim) !== null});
+  const find = readable(() => {
+    if (!db.prepare(UNIQUE_JOB).get()) throw refusal(MISSING);
+    return db.prepare("SELECT account_id AS accountId, terms, state FROM operations WHERE job_id = ? AND account_id = ? AND kind = 'purchase' LIMIT 2");
+  });
+  // The parser's error quotes the text it read, so it is not kept.
+  const parse = text => { try { return JSON.parse(text); } catch { throw refusal('purchase_record_refused'); } };
+  return Object.freeze({findByJobId(jobId) {
+    if (!isCanonicalJobId(jobId)) return null;
+    const rows = readable(() => find.all(jobId, accountId));
+    if (rows.length !== 1) return null;
+    const saved = {accountId: rows[0].accountId, terms: parse(rows[0].terms), state: parse(rows[0].state)};
+    return isOwnJob(saved, jobId, ownClaim) ? saved : null;
+  }});
 }
 
 /** Read the network fee once, in OS, from the chain this exact service was built with. Rejects with the chain's own error,
