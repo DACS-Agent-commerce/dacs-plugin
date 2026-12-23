@@ -439,7 +439,9 @@ test('stdio-buyer.yml shares the pinned SDK archives, checks them before any ins
   assert.throws(() => assertBuyerSetup(text.replace('      - run: npm run test:buyer:expected\n', '')), 'no buyer suite');
   assert.throws(() => assertBuyerSetup(text.replace('npm run test:buyer:expected', 'npm run test:buyer')), 'a suite without the list of expected failures');
   assert.throws(() => assertBuyerSetup(text.replace('        run: npm run test:buyer:installed', '        run: npm run test:buyer:installed || true')), 'a tolerated failure');
-  assert.deepEqual([...pathFilter(text, 'pull_request')].sort(), ['.github/workflows/stdio-buyer.yml', 'stdio-mcp/**', ...SHARED_INPUT_PATHS].sort());
+  assert.deepEqual([...pathFilter(text, 'pull_request')].sort(), [
+    '.github/workflows/stdio-buyer.yml', 'http-mcp/src/mcp/bounded-json.mjs', 'http-mcp/src/mcp/seller-content.mjs', 'stdio-mcp/**', ...SHARED_INPUT_PATHS,
+  ].sort());
 });
 
 test('sdk-archives.mjs names one full SDK commit, and refuses restored files that do not match the locks instead of using or rebuilding them', () => {

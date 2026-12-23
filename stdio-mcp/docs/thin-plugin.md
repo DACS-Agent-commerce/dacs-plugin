@@ -209,7 +209,7 @@ package passes it. CI does not run `npm run check:thin-plugin`.
 
 The command matrix in the root `README.md` has a `Checker regression suite` row
 for a separate job in `import-check.yml`. That row is pending and the job does
-not exist yet. [`thin-plugin-workflow.yml`](thin-plugin-workflow.yml) is an
+not exist yet. `thin-plugin-workflow.yml` is an
 example of its steps. It is not installed and checks nothing. That job would not
 make the checker pass either.
 

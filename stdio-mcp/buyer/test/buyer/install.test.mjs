@@ -244,14 +244,14 @@ function unusableCommands(guide, runs) {
       const files = command.split(' ').slice(1).filter(word => !word.startsWith('-'));
       return files.length > 0 && files.every(file => existsSync(join(stdio, file)));
     }
-    if (call === 'ci') return existsSync(join(stdio, folder, 'package-lock.json'));
+    if (/^ci(?: --[\w-]+| "[^"]+")*$/.test(call)) return existsSync(join(stdio, folder, 'package-lock.json'));
     const {scripts} = JSON.parse(readFileSync(join(stdio, folder, 'package.json'), 'utf8'));
     return Object.hasOwn(scripts, call === 'test' ? call : /^run (\S+)$/.exec(call)?.[1] ?? '');
   }
   for (const sentence of guide.split(/(?<=[.:])\s+|\n\n/)) {
     for (const [, inline, line] of sentence.matchAll(/`((?:npm|node) [^`\n]+)`|^((?:npm|node) .+)$/gm)) {
       const command = inline ?? line;
-      if (/\bCI runs\b/.test(sentence) ? !runs.includes(command) : !exists(command)) unusable.push(command);
+      if (!runs.includes(command) && (/\bCI runs\b/.test(sentence) || !exists(command))) unusable.push(command);
     }
   }
   return unusable;
@@ -264,6 +264,7 @@ test('CI runs each command the buyer guide says it runs, and every other command
   assert.match(guide, /\bCI runs\b/);
   assert.deepEqual(unusableCommands(guide, runs), []);
   for (const [planted, command] of [['CI runs `npm run test:integration`.', 'npm run test:integration'], ['Run `npm run absent`.', 'npm run absent'],
-    ['Run this:\n\nnode --test buyer/test/absent.test.mjs\n', 'node --test buyer/test/absent.test.mjs'], ['Run `npm --prefix scripts ci`.', 'npm --prefix scripts ci']])
+    ['Run this:\n\nnode --test buyer/test/absent.test.mjs\n', 'node --test buyer/test/absent.test.mjs'], ['Run `npm --prefix scripts ci`.', 'npm --prefix scripts ci'],
+    ['Run `npm --prefix scripts ci --ignore-scripts`.', 'npm --prefix scripts ci --ignore-scripts'], ['Run `node ../scripts/ci/absent.mjs buyer`.', 'node ../scripts/ci/absent.mjs buyer']])
     assert.deepEqual(unusableCommands(guide + '\n\n' + planted, runs), [command]);
 });

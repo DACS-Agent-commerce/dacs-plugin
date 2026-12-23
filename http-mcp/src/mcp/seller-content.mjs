@@ -55,15 +55,21 @@ function preview(json) {
     text: `${SELLER_DATA_BEGIN}\n${JSON.stringify(json.slice(0, end))}\n${SELLER_DATA_END}`, truncated: true };
 }
 
-function wrap(protocol) {
+export function verifiedReportTarget(protocol) {
   const delivery = protocol?.delivery;
   if (!CURRENT_STAGES.has(protocol?.stage) || protocol?.layers?.service !== 'test-report-delivered-and-verified'
       || !VERIFIED_STATUSES.has(delivery?.status)) return null;
   const hash = delivery.deliverableRef?.contentHash;
   const address = delivery.anchorReceipt?.nativeAddress ?? delivery.deliverableRef?.anchor?.locator;
   if (!/^[0-9a-f]{64}$/.test(hash ?? '') || typeof address !== 'string' || !address) return null;
+  try { return contentHash(delivery.report) === hash ? { hash, address } : null; } catch { return null; }
+}
+
+function wrap(protocol) {
+  const target = verifiedReportTarget(protocol);
+  if (!target) return null;
+  const { hash, address } = target, delivery = protocol.delivery;
   try {
-    if (contentHash(delivery.report) !== hash) return null;
     const json = escapeJson(delivery.report);
     if (json.length > SELLER_REPORT_MAX) return preview(json);
     return {

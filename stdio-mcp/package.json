@@ -19,6 +19,8 @@
     "adapters/",
     "README.md",
     "BUYER.md",
+    "BUYER-DESIGN.md",
+    "docs/thin-plugin.md",
     "SECURITY.md",
     "LICENSE",
     "alignment/"

@@ -33,7 +33,9 @@ function take(keystorePath: string): { path: string; content: string } {
   try {
     fd = openSync(path, 'wx', 0o600);
   } catch (cause) {
-    throw reason(cause) === 'EEXIST' ? new Error(walletInUse(path), { cause }) : cause;
+    if (reason(cause) === 'EEXIST') throw new Error(walletInUse(path), { cause });
+    if (['EACCES', 'EPERM', 'EROFS'].includes(reason(cause))) throw new Error('The folder of the keystore must be writable for the wallet lock; nothing was signed.', { cause });
+    throw cause;
   }
   const { ino } = fstatSync(fd);
   try {
