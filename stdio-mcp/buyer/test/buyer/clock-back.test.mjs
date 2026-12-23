@@ -20,8 +20,8 @@ const capRefused = {code: 'purchase_budget_cap_exceeded'};
 const stopped = {code: 'stopped'};
 const stored = JSON.parse(readFileSync(new URL('./fixtures/untaken-moves.json', import.meta.url), 'utf8'));
 
-/** One wallet's files, a clock the test sets, and the lane's calls. `state` starts from stored files. */
-async function wallet(t, now, {cap = PURCHASE, state} = {}) {
+/** One wallet's files, a clock the test sets, and the lane's calls. `state` starts from stored files, `limitOs` adds an onboarding ledger. */
+async function wallet(t, now, {cap = PURCHASE, state, limitOs} = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'clock-back-'));
   t.after(() => rmSync(dir, {recursive: true, force: true}));
   const keystorePath = join(dir, 'wallet'), ledgerPath = join(dir, 'spend-ledger.json'), journalPath = keystorePath + '.purchases.json';
@@ -33,9 +33,15 @@ async function wallet(t, now, {cap = PURCHASE, state} = {}) {
   }
   const w = {now, journalPath};
   const clock = () => new Date(w.now);
+  const onboardingDir = limitOs === undefined ? undefined : join(dir, 'onboarding');
+  if (onboardingDir) {
+    w.onboarding = new SpendLedger(onboardingDir, cap * dem, clock);
+    w.onboarding.setUserLimit(limitOs);
+    w.onboardingPath = join(onboardingDir, 'spend-ledger.json');
+  }
   w.restart = () => {
     w.journal = createPurchaseJournal({keystorePath});
-    w.ledger = new SpendLedger(dir, cap * dem, clock);
+    w.ledger = new SpendLedger(dir, cap * dem, clock, onboardingDir);
     w.lane = createReservationLane({ledger: w.ledger, journal: w.journal, clock});
   };
   w.restart();
@@ -247,6 +253,63 @@ test('a purchase does not move onto a day another purchase was moved off', async
   await w.move();
   for (const id of ['purchase', 'other']) await w.covered(id);
   assertCharged(w, {[DAY3]: 2n * PURCHASE}, {purchase: DAY3, other: DAY3});
+});
+
+test('a purchase does not move onto a day the onboarding ledger has closed', async t => {
+  const w = await wallet(t, midnight - 5 * SECOND, {limitOs: PURCHASE * dem});
+  await w.reserve();
+  writeFileSync(w.onboardingPath, JSON.stringify({version: 2, days: {}, prunedThrough: DAY2}));
+  const before = w.bytes();
+  w.now = midnight + SECOND;
+  await assert.rejects(w.move(), later);
+  assert.deepEqual(w.bytes(), before);
+  w.now = midnight + DAY + SECOND;
+  await w.move();
+  await w.covered();
+  assertCharged(w, {[DAY3]: PURCHASE});
+});
+
+const SHARED = (PURCHASE + 1n) * dem;
+const onboardingSpend = (w, priceOs) => w.onboarding.reserve({priceOs, networkFeeOs: 0n, storageFeeOs: 0n}, 'other');
+/** Refuses the move at one unit above the shared limit and changes nothing. Raising the limit by that unit makes room. */
+async function refusedUntilRoom(w) {
+  const before = w.bytes();
+  await assert.rejects(w.move(), capRefused);
+  assert.deepEqual(w.bytes(), before);
+  w.onboarding.setUserLimit(SHARED + 1n);
+}
+
+test('a purchase moves when both ledgers together are exactly at the daily limit, and one unit more refuses', async t => {
+  for (const more of [0n, 1n]) {
+    const w = await wallet(t, midnight - 5 * SECOND, {cap: 2n * PURCHASE, limitOs: SHARED});
+    await w.reserve();
+    w.now = midnight + SECOND;
+    onboardingSpend(w, dem + more);
+    if (more) await refusedUntilRoom(w);
+    await w.move();
+    await w.covered();
+    assertCharged(w, {[DAY2]: PURCHASE});
+  }
+});
+
+test('a move stopped between its stages counts only the stage still due against the shared limit', async t => {
+  for (const more of [0n, 1n]) {
+    const w = await wallet(t, midnight - 5 * SECOND, {cap: 2n * PURCHASE, limitOs: SHARED});
+    await w.reserve();
+    w.now = midnight + SECOND;
+    onboardingSpend(w, dem);
+    stopBefore(w, 2);
+    await assert.rejects(w.move(), stopped);
+    w.restart();
+    assert.deepEqual(w.ledger.keyedAll().map(r => [r.stage, r.day]), [['anchor', DAY2], ['payment', DAY1]]);
+    if (more) {
+      onboardingSpend(w, more);
+      await refusedUntilRoom(w);
+    }
+    await w.move();
+    await w.covered();
+    assertCharged(w, {[DAY2]: PURCHASE});
+  }
 });
 
 for (const name of Object.keys(stored)) {

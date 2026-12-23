@@ -245,8 +245,9 @@ export function createReservationLane(options) {
     const {purchaseId, moveId} = inputs(request, 'purchaseId', 'moveId');
     const {stages, pending, untaken} = inspect(purchaseId, {moveId});
     const due = dueMoves(stages, moveId);
-    // Refuses a day that takes no new debit before a move to it is saved.
-    if (due.length) ledger.check(0n, 'rollover');
+    // What moves must fit today like a new purchase, in both ledgers, before a move is saved.
+    const held = due.flatMap(m => Object.values(stages[m.stage].record.remaining));
+    if (due.length) ledger.check(held.reduce((sum, amount) => sum + amount, 0n), 'purchase');
     const withdrawn = untaken.filter(row => row.state === 'done' || !due.some(m => sameMove(m, row)));
     const added = due.filter(m => !pending.some(row => sameMove(row, m)));
     const taken = pending.filter(row => !untaken.includes(row));
