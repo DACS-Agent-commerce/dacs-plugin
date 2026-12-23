@@ -1,0 +1,170 @@
+// Freeing a wallet whose planned Agreement CREATE never reached it: the release behind the buyer's own cancel and prepare,
+// over the enabled app, the installed client and its real wallet journal.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import './helpers/lift-purchase-hold.mjs';
+
+const { toolRaw } = await import('./helpers/flows.mjs');
+const { PURCHASE_SERVICE_ACTIVE } = await import('../src/sdk/activation-seams.mjs');
+const { ANCHOR_NOT_ISSUED, fetchRequest, openPurchase, releaseWorld, storeRequest, strandedAgreement, wireCounts } = await import('./helpers/stranded-agreement.mjs');
+
+const PAST = -1;
+const released = (state, { operationId }) => ({ state, purchaseId: operationId });
+const stageOf = async purchase => (await purchase.plan())?.stage;
+const lockOf = ({ operationId }) => `plugin/agreement/${operationId}`;
+
+test('cancelling a purchase whose Agreement never reached the wallet frees the wallet, and the next purchase plans its Agreement', async t => {
+  const w = await releaseWorld(t), buyer = await w.linkBuyer(), stranded = await strandedAgreement(w, buyer), before = wireCounts(w);
+  const { cancelled, walletRelease } = await w.cancel(buyer, stranded);
+  assert.deepEqual([cancelled, walletRelease], [true, released('free', stranded)]);
+  assert.deepEqual(wireCounts(w), before, 'the release asks no wallet and no seller and writes nothing to the node');
+  assert.equal(await stageOf(stranded), 'denied-unsigned');
+  // Without the release the client refuses this plan as wallet-fenced.
+  assert.equal(await stageOf(await strandedAgreement(w, buyer, { read: null })), 'handoff-issued');
+});
+
+test('a purchase that expired while nobody looked and a rejected one are freed by the next prepare when their Agreement never reached the wallet, and a purchase refused wallet-fenced is not taken for the one that holds the wallet', async t => {
+  const w = await releaseWorld(t), buyer = await w.linkBuyer();
+  const elapsed = await strandedAgreement(w, buyer, { expiresAt: Date.now() + PAST }), fenced = await strandedAgreement(w, buyer, { fenced: true });
+  w.end(buyer, fenced, 'cancelled');
+  assert.equal(w.stored(buyer, elapsed).status, 'agreement_pending');
+  await (await w.openJournal()).withWalletLock(lockOf(elapsed), async () => assert.deepEqual(await w.nextPrepare(buyer), released('try-again', elapsed), 'the holder is named, not the purchase it stopped'));
+  assert.deepEqual(await w.nextPrepare(buyer), released('free', elapsed));
+  assert.equal(w.stored(buyer, elapsed).status, 'expired');
+  assert.deepEqual(w.events(elapsed, 'expired').map(({ data }) => data), [{ reason: 'approval window elapsed' }]);
+
+  await t.test('a terminal recovery row lets the release through and nothing else', async () => {
+    for (const status of ['expired', 'agreement_rejected']) {
+      const ended = await strandedAgreement(w, buyer), { operationId, token } = ended;
+      w.end(buyer, ended, status);
+      await Promise.resolve();
+      const row = w.row(ended);
+      assert.equal(row.state, 'terminal');
+      for (const name of PURCHASE_SERVICE_ACTIVE.filter(name => !['prepare', 'retireUnsentAgreementPlan'].includes(name))) {
+        await assert.rejects(w.h.app.services.purchases[name]({ operationId, token }), ({ code, details }) => code === 'recovery_held' && details.cause === 'terminal', name);
+      }
+      assert.deepEqual(await w.nextPrepare(buyer), released('free', ended));
+      assert.equal(await stageOf(ended), 'denied-unsigned');
+      assert.deepEqual(w.row(ended), row, 'the recovery row is read and not written');
+    }
+  });
+
+  await t.test("the buyer's own cancel of a purchase that ran out reports invalid_state and frees the wallet", async () => {
+    const ended = await strandedAgreement(w, buyer, { expiresAt: Date.now() + PAST });
+    await assert.rejects(w.cancel(buyer, ended), { code: 'invalid_state' });
+    assert.equal(w.stored(buyer, ended).status, 'expired');
+    assert.equal(await stageOf(ended), 'denied-unsigned');
+  });
+
+  await t.test('a rejected purchase is freed after a restart', async () => {
+    const rejected = await strandedAgreement(w, buyer);
+    w.end(buyer, rejected, 'agreement_rejected');
+    await w.restart();
+    assert.deepEqual(await w.nextPrepare(buyer), released('free', rejected));
+    assert.equal(await stageOf(rejected), 'denied-unsigned');
+  });
+});
+
+test('an Agreement that was handed to the wallet stays locked, and cancel and prepare name that purchase', async t => {
+  const w = await releaseWorld(t), buyer = await w.linkBuyer(), fetched = await strandedAgreement(w, buyer, { read: null });
+  const named = ({ release, text }, state, purchase, sentence) => {
+    assert.deepEqual(release, released(state, purchase));
+    assert.ok(text.includes(sentence(purchase.operationId)), text);
+    assert.match(text, /this wallet stays locked[\s\S]*To buy now, use a new wallet/);
+  };
+  const maySent = id => `Purchase ${id} may already have reached the wallet`;
+  assert.equal(fetchRequest(w, buyer, fetched).delivery.state, 'claimed');
+  const asked = w.asked.length;
+  named(await w.cancelTool(buyer, fetched), 'may-have-been-sent', fetched, maySent);
+  named(await w.prepareTool(buyer), 'may-have-been-sent', fetched, maySent);
+  await w.restart();
+  named(await w.prepareTool(buyer), 'may-have-been-sent', fetched, maySent);
+  assert.equal(await stageOf(fetched), 'handoff-issued');
+  assert.equal(w.asked.length, asked, 'the client is not asked about a request the wallet fetched');
+
+  // Its CREATE is verified, so the client has freed the wallet itself and a warning would never end.
+  w.h.app.db.prepare("UPDATE operations SET state = json_set(state, '$.protocol.agreement', json('{\"hash\":\"TEST\"}')) WHERE id = ?").run(fetched.operationId);
+  assert.equal(await w.nextPrepare(buyer), undefined);
+
+  await t.test('a newer purchase that made no plan does not hide the older one that holds the wallet', async () => {
+    const other = await w.linkBuyer(), order = await openPurchase(w, other, { expiresAt: Date.now() + PAST });
+    const newer = await strandedAgreement(w, other, { read: 'plan' }), older = await strandedAgreement(w, other, { purchase: order }), seen = w.asked.length;
+    w.end(other, newer, 'cancelled');
+    assert.deepEqual(await w.nextPrepare(other), released('free', older));
+    assert.deepEqual(w.asked.slice(seen), [newer.operationId, older.operationId]);
+    assert.equal(await stageOf(older), 'denied-unsigned');
+
+    const second = await openPurchase(w, other, { expiresAt: Date.now() + PAST }), unread = await strandedAgreement(w, other, { read: 'plan' });
+    await storeRequest(w, other, unread);
+    w.h.app.db.prepare("UPDATE agreement_create_deliveries SET request_bytes = x'7b' WHERE operation_id = ?").run(unread.operationId);
+    const behind = await strandedAgreement(w, other, { purchase: second }), before = w.asked.length;
+    w.end(other, unread, 'cancelled');
+    // The release goes through the gate like every purchase action, so it writes the missing row first.
+    w.h.app.db.prepare('DELETE FROM purchase_session_recovery WHERE operation_id = ?').run(behind.operationId);
+    named(await w.prepareTool(other), 'record-unreadable', unread, id => `It cannot be read whether purchase ${id} reached the wallet`);
+    assert.deepEqual(w.asked.slice(before), [behind.operationId], 'only the readable purchase is asked about');
+    assert.equal(await stageOf(behind), 'denied-unsigned');
+    assert.equal(w.row(behind)?.operation_id, behind.operationId);
+  });
+});
+
+test('a saved plan without a handoff mark keeps refusing agreement_handoff_unproven, and the answer says to use a new wallet', async t => {
+  const w = await releaseWorld(t), buyer = await w.linkBuyer(), old = await strandedAgreement(w, buyer), journal = w.h.app.services.clientJournal;
+  const [key, plan] = (await w.journal()).find(([, value]) => value.jobId === old.jobId || value.artifact?.jobId === old.jobId), { handoffMark, ...unmarked } = plan;
+  await journal.put(key, unmarked);
+  w.end(buyer, old, 'cancelled');
+  const { release, text } = await w.prepareTool(buyer);
+  assert.deepEqual(release, released('cannot-be-proven', old));
+  assert.ok(text.includes(`It cannot be proven that purchase ${old.operationId} was never handed out. This wallet stays locked. Use a new wallet`), text);
+  assert.deepEqual(await old.plan(), unmarked);
+
+  await journal.put(key, { ...unmarked, handoffMark });
+  const freed = await w.prepareTool(buyer);
+  assert.deepEqual(freed.release, released('free', old));
+  assert.ok(!freed.text.includes(old.operationId), 'a freed wallet adds no sentence');
+});
+
+test('a busy journal is told as not started, another journal fault as uncertain, and a repeat finishes the release once', async t => {
+  const w = await releaseWorld(t), buyer = await w.linkBuyer(), busy = await strandedAgreement(w, buyer);
+  await (await w.openJournal()).withWalletLock(lockOf(busy), async () => {
+    const { cancelled, walletRelease } = await w.cancel(buyer, busy);
+    assert.deepEqual([cancelled, walletRelease], [true, released('try-again', busy)]);
+  });
+  assert.equal(await stageOf(busy), 'prepared');
+  w.faults.retire = () => { throw Object.assign(new Error('TEST journal fault'), { code: 'journal-error' }); };
+  assert.deepEqual(await w.nextPrepare(buyer), released('uncertain', busy), 'the fault changes neither the purchase nor its answer');
+  assert.equal(await stageOf(busy), 'prepared');
+  w.faults.retire = null;
+  for (let repeat = 0; repeat < 2; repeat += 1) assert.deepEqual(await w.nextPrepare(buyer), released('free', busy));
+  assert.equal(w.events(busy, ANCHOR_NOT_ISSUED).length, 1);
+
+  await t.test('cancel and prepare at the same moment write one retirement', async () => {
+    const elapsed = await strandedAgreement(w, buyer, { expiresAt: Date.now() + PAST });
+    const [cancelled, next] = await Promise.allSettled([w.cancel(buyer, elapsed), w.nextPrepare(buyer)]);
+    assert.equal(cancelled.reason?.code, 'invalid_state');
+    assert.ok(['free', 'try-again'].includes(next.value?.state), JSON.stringify(next));
+    assert.equal(next.value.purchaseId, elapsed.operationId);
+    assert.equal(w.events(elapsed, ANCHOR_NOT_ISSUED).length, 1);
+    assert.equal(await stageOf(elapsed), 'denied-unsigned');
+  });
+});
+
+test('a purchase stopped because its wallet is locked names the purchase that holds the wallet', async t => {
+  const w = await releaseWorld(t), buyer = await w.linkBuyer(), holder = await strandedAgreement(w, buyer), stopped = await strandedAgreement(w, buyer, { fenced: true });
+  const next = async (user, { operationId }, name = 'get_purchase_status') => (await toolRaw(w.h, user, name, { operationId })).structuredContent.next;
+  const holds = `No Agreement was made, because purchase ${holder.operationId} may still hold this wallet.`, unknown = 'No Agreement was made, because another purchase may still hold this wallet.';
+  for (const name of ['get_purchase_status', 'verify_deal']) assert.ok((await next(buyer.user, stopped, name)).includes(holds), name);
+  assert.ok(!/No Agreement was made/.test(await next(buyer.user, holder)));
+  w.end(buyer, holder, 'cancelled');
+  assert.ok((await next(buyer.user, stopped)).includes(holds), 'an ended holder is named too');
+  await w.retire(buyer, holder);
+  assert.ok((await next(buyer.user, stopped)).includes(unknown), 'neither the freed purchase nor the stopped one is named');
+
+  await t.test('no older purchase is named past a newer one that may still hold the wallet', async () => {
+    const other = await w.linkBuyer(), order = await openPurchase(w, other), newer = await strandedAgreement(w, other);
+    w.end(other, newer, 'cancelled');
+    await w.retire(other, newer);
+    const older = await strandedAgreement(w, other, { purchase: order }), late = await strandedAgreement(w, other, { fenced: true }), text = await next(other.user, late);
+    assert.ok(text.includes(unknown) && !text.includes(older.operationId), text);
+  });
+});

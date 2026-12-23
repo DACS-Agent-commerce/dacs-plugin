@@ -3,6 +3,7 @@ import { OperationError } from '../operations.mjs';
 import { AccountError } from '../accounts.mjs';
 import { OutboundError } from '../util/http.mjs';
 import { allowlistedCause, sellerRefusalCode } from '../util/allowlisted-cause.mjs';
+import { purchaseRefusalText } from '../sdk/purchase-refusals.mjs';
 import { sellerData } from './seller-content.mjs';
 import { PURCHASES_OFF_TEXT } from './tp1-text.mjs';
 
@@ -27,6 +28,8 @@ export function classifyToolError(error) {
       return refusal(error.code, PURCHASES_OFF_TEXT, { fixed: true });
     }
     if (error instanceof OperationError && FIXED_REFUSALS.has(error.code)) return refusal(error.code, error.message, { fixed: true });
+    const text = error instanceof OperationError ? purchaseRefusalText(error.code) : null;
+    if (text) return refusal(error.code, text, { fixed: true, details: error.details });
     const cause = error instanceof OperationError && error.code === 'profile_not_admitted' ? allowlistedCause(error) : undefined;
     return refusal(error.code, error.message, { details: error.details, buyerFunding: error.buyerFunding, cause });
   }
