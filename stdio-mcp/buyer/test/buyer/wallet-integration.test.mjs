@@ -571,6 +571,21 @@ test('the wallet ledger sits beside the real keystore and shares its cap, clock 
   assert.deepEqual(w.bytes(), before);
 });
 
+test('a purchase is refused while either ledger has closed today to new debits', async t => {
+  const w = await world(t, {cap: 100n * dem}), {ledger} = w.wallet, today = w.options.now().toISOString().slice(0, 10);
+  const later = code('purchase_budget_clock_behind_retry_later');
+  for (const dir of [w.stateDir, w.budget]) {
+    const file = join(dir, 'spend-ledger.json'), saved = contents(file);
+    ledger.checkPurchase(dem, 'purchase');
+    fs.mkdirSync(dir, {recursive: true, mode: 0o700});
+    fs.writeFileSync(file, JSON.stringify({version: 2, days: {}, prunedThrough: today}));
+    assert.throws(() => ledger.checkPurchase(dem, 'purchase'), later);
+    assert.throws(() => ledger.reserve({priceOs: dem, networkFeeOs: 0n, storageFeeOs: 0n}, 'purchase'), later);
+    if (saved === 'ENOENT') fs.rmSync(file); else fs.writeFileSync(file, saved);
+  }
+  ledger.checkPurchase(dem, 'purchase');
+});
+
 const limitFile = fields => JSON.stringify({version: 1, dailyCapOs: String(100n * dem), setAt: '2027-01-15T12:00:00.000Z', ...fields});
 
 test('the strictest daily limit counts both ledgers and allows a first purchase', async t => {
