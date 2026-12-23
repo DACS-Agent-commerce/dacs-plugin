@@ -284,24 +284,27 @@ for fork checks. The wallet checks the returned payload, fees and hash format
 without independently recomputing the hash.
 
 The native relay (`/portal/api/devnet-native-wallet-rpc` and `-binding`) is
-mounted only by a composition root that passes the client's own transport. Each
-call carries a relay capability in the `x-dacs-relay-access` header. The portal's
-approve and handoff answers include one, as `relayAccess: {capability, expiresAt}`,
-whenever they hand the wallet a payment payload. The capability hash stays
-on the server. The capability admits only that purchase's
-wallet until its handoff expires; after that, only lease releases and readbacks.
-Answers: 403 `relay_access_denied`, 409 for a client refusal (including
-`profile_not_admitted`), 413 for a body over 64 KiB, 500 when the outcome is
-unknown. Without signed admission, bind, signature, `broadcast` claims and
-execute calls receive 403. The relay forwards no signed bytes.
+mounted with [SDK purchases on](SWITCHES.md). Each call uses a keyless view
+of the process connection and journal. The public profile requires a successful
+startup binding and an HTTPS origin. Present the purchase's relay capability in
+the `x-dacs-relay-access` header. The portal's approve and handoff answers
+include one, as `relayAccess: {capability, expiresAt}`, whenever they hand the
+wallet a payment payload. The capability hash stays on the server. A live handoff
+and bound buyer session allow network information, network parameters, the last
+block number and the linked wallet's nonce.
 
-No shipped composition mounts the native relay. The client's transport for it
-comes only from a node wallet session, which holds the buyer's key, and the
-server holds no buyer key. With `DACS_SDK_PURCHASES` on (see
-[SWITCHES.md](SWITCHES.md)), the paid purchase path is held. Behind that hold a
-purchase action needs a buyer session:
-an account and one of its wallets linked by the wallet-link challenge. The
-portal and the Agreement CREATE claim and pass routes mint and revoke relay
+A buyer session is an account and one of its wallets linked by the wallet-link
+challenge, bound on its first purchase action. While the paid purchase path is
+held no session is bound, so only readback can answer.
+
+After expiry or restart, readback still requires the linked wallet, a matching
+signed CREATE stage for this purchase and a retained journal entry. It never
+resends. Release, bind, signature, `broadcast` claims and execute return 403
+`relay_access_denied`. The relay forwards no signed bytes.
+Client refusals such as `profile_not_admitted` return 409. The body limit is
+64 KiB (413). An unknown outcome returns 500 and is never retried.
+
+The portal and the Agreement CREATE claim and pass routes mint and revoke relay
 capabilities in one shared store.
 
 ### The testnet pin (`testnet-tp1`)
