@@ -293,12 +293,16 @@ test('Pay refuses when the saved purchase is missing, malformed, unbound or diff
     put(text);
     await w.refuses(refused);
   }
-  // Each comparison alone. This purchase has no journal entry, so only the saved record can refuse.
-  const bare = purchaseId('bare');
+  // Each comparison alone. The journal's entry has only the two write states and they equal the record's, so only the record can refuse.
+  const bare = purchaseId('bare'), saveBare = async changes => {
+    const record = entryOf(bare, changes), {payment, agreementAnchor} = record;
+    await w.entry(bare, (_, document) => { document.entries[bare] = {payment, agreementAnchor}; });
+    await store.savePurchase(bare, record);
+  };
   for (const [index, field] of ORDER.entries()) {
-    await store.savePurchase(bare, entryOf(bare, {[field]: CHANGED[field]}));
+    await saveBare({[field]: CHANGED[field]});
     await w.refuses(invalid(field), {id: bare});
-    await store.savePurchase(bare, entryOf(bare, Object.fromEntries(ORDER.slice(index).map(name => [name, CHANGED[name]]))));
+    await saveBare(Object.fromEntries(ORDER.slice(index).map(name => [name, CHANGED[name]])));
     await w.refuses(invalid(field), {id: bare});
   }
   // The record matches and the journal's entry does not. An entry whose write may be out cannot be changed back, so the file is.
@@ -330,6 +334,17 @@ test('Pay refuses when the saved purchase is missing, malformed, unbound or diff
   assert.equal(w.wallet.ledger.spentToday(), 39n * dem);
 });
 
+test('Pay refuses a saved purchase that has no entry in the journal, and goes on once the entry is there', async t => {
+  const w = await payWorld(t);
+  // The saved record alone is complete, so nothing but the missing entry can refuse.
+  await w.wallet.store.savePurchase(ID, entryOf(ID));
+  await w.refuses(invalid('record'));
+  assert.deepEqual([w.seen.cap, w.seen.lane, w.wallet.ledger.keyedAll()], [0, [], []]);
+  await w.entry(ID, (_, document) => { document.entries[ID] = entryOf(ID); document.active = ID; });
+  await w.check();
+  assert.deepEqual([w.seen.lane.join(), w.seen.effects], ['reserve,anchor,payment', []]);
+});
+
 test('a status saved between Start and Pay keeps the eight fields Pay compares', async t => {
   const w = await payWorld(t), {store} = w.wallet, entry = await start(w), status = {status: 'awaiting_approval'};
   const eight = async () => JSON.stringify(Object.fromEntries(Object.entries(await store.getPurchase(ID)).filter(([name]) => name !== 'status')));
@@ -349,6 +364,8 @@ test('a status saved between Start and Pay keeps the eight fields Pay compares',
   assert.deepEqual(rows(), before);
   await store.savePurchase(ID, entry);
 
+  // The journal's entry is complete here, and the record never got the eight fields.
+  await w.entry(OTHER, (_, document) => { document.entries[OTHER] = entryOf(OTHER); });
   await store.savePurchase(OTHER, status);
   await w.refuses(invalid('state'), {id: OTHER});
   await w.entry(ID, found => { found.payment = 'issued'; });

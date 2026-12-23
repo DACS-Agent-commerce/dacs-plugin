@@ -68,14 +68,14 @@ function requireStore(store=Object.freeze(Object.fromEntries(STORE_METHODS.map(n
   return store;
 }
 
-/** Refuse unless the store holds this purchase as started, anchored and approved to pay on the same terms, and the journal's entry
- * agrees: these are two files, so a stop between their writes can leave an older record behind. */
+/** Refuse unless the store holds this purchase as started, anchored and approved to pay on the same terms, and the journal has an entry
+ * that agrees: these are two files, so a stop between their writes can leave one of them missing or older. */
 async function requireSavedPurchase(store, owner, entries, id, {priceOs, feeOs, payee}) {
   const record=isPurchaseId(id) ? await store.getPurchase(id,{owner}) : null;
-  if(!record) throw refusal(RESERVATION_INVALID,{field:'record'});
+  if(!record || !entries[id]) throw refusal(RESERVATION_INVALID,{field:'record'});
   const saved={state:'started', agreementAnchor:'done', payment:'approved', amountOs:String(priceOs), feeCeilingOs:String(feeOs), payee,
     reservation:id};
-  const entry=Object.entries(entries[id] ?? {}).filter(([field])=>Object.hasOwn(record,field));
+  const entry=Object.entries(entries[id]).filter(([field])=>Object.hasOwn(record,field));
   for(const [field,value] of [...Object.entries(saved),...entry]) if(record[field]!==value) throw refusal(RESERVATION_INVALID,{field});
 }
 
