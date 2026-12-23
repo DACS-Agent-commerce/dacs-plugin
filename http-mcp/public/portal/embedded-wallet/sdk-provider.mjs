@@ -1429,13 +1429,14 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
   }
 
   // The public answer of a testnet-tp1 payment or CREATE that did not finish, from its lane's saved records.
-  async function laneAnswer(error, { lane, boundary, hash, nonce, openingHash, openingKinds, resume }) {
+  async function laneAnswer(error, { lane, boundary, hash, nonce, openingHash, openingKinds, startedHere, resume }) {
     const history = await boundary.history(lane).catch(() => null), records = history?.records;
     const held = records?.findLast(({ kind }) => kind === 'signed-held' || kind.endsWith('-withheld'));
+    const elsewhere = records?.at(-1)?.kind === 'signing-started' && !startedHere && error?.code !== 'eb_lane_not_empty';
     // `hash` is set before the confirm request can leave. Without it this request sent nothing, and the kinds read
     // before signing still show all that can have been sent; with it, only a readable history can prove anything.
     const answer = boundaryAnswer(error, { lane, hash: hash ?? history?.hash ?? openingHash ?? undefined, nonce,
-      kinds: records ? records.map(({ kind }) => kind) : hash ? undefined : openingKinds,
+      kinds: elsewhere ? undefined : records ? records.map(({ kind }) => kind) : hash ? undefined : openingKinds,
       suspended: held?.cause && { lane, kind: held.kind, code: held.cause.code } });
     const code = resume ? error.code : answer.code, cause = answer.cause !== code && answer.cause;
     return { success: false, data: { ...answer.data, state: answer.state }, error: { code, message: resume ? error.message : answer.message, ...(cause && { cause }) } };
@@ -1469,6 +1470,7 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
       await steps.prepare();
       // The next save uses the lane up. Unless its records can be read afterwards, no answer may call it unused.
       context.openingKinds = ['signing-started'];
+      context.startedHere = true;
     };
     const { outcomes } = await boundary.transaction({ ...steps, prepare, sign, lane: consent.lane, identity: consent.identity, approvedHash: consent.approvedHash, approval });
     const final = outcomes.at(-1);
