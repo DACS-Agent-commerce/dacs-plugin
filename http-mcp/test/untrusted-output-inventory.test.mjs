@@ -128,7 +128,10 @@ async function reports(world, expanding = false) {
       }
     }
     const view = await world.post('view');
-    assert.ok(view.evidence.protocol.delivery.report.body[0].endsWith(marker));
+    // The page gets the report whole or not at all while it shows reports; otherwise the report is cut like any saved string.
+    const page = view.evidence.protocol.delivery;
+    if (!world.config.showcaseReportView) assert.ok(page.report.body[0].endsWith(marker));
+    else assert.deepEqual(page.report, size === fit ? report : undefined);
     assert.equal(seller.escapeJson(report), line);
     delivery.deliverableRef.contentHash = '0'.repeat(64);
     assert.equal(seller.sellerContentForModel({ protocol: world.protocol }).protocol.delivery.report, null);
