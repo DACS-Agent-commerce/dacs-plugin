@@ -101,7 +101,8 @@ A bad argument or an unreadable configuration ends before that. The one finding,
 | `forbiddenDirs` | no | Folders whose modules are refused. `src/dacs/` is always refused. |
 | `pinnedPackages` | no | SDK packages accepted only with the given SHA-512 integrity. |
 | `conditions` | no | More `exports` conditions to use when resolving a package. |
-| `registrationCalls` | no | More function names that register a tool, besides `registerTool` and `register`. |
+| `registrationCalls` | no | More calls that register a tool, besides `registerTool` and `register`. A plain name reads the tool's name from the first argument. A row such as `{"callee": "registerAppTool", "nameArg": 1}` names the argument (0 or 1), and a name there that is not a string literal is `unverifiable`. |
+| `scanOnlyRoots` | no | Modules that are scanned like the others but need not register a tool or reach the client. |
 
 An optional folder or module counts only once it is present. The configured
 kinds of local code are separate from the report's families above:

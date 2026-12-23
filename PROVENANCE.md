@@ -847,7 +847,7 @@ Files: 862 (verbatim 450, edited 247, changed here 45, added 120).
 | `stdio-mcp/commands/demos-verify-receipt.md` | `3859eb3b0c8375a3e08cff9d0d733e87b0a3c47e` | verbatim |
 | `stdio-mcp/docs/MANDATES.md` | `ddfa22924388adcc07fc785ab870aebc1e3b6631` | verbatim |
 | `stdio-mcp/docs/thin-plugin-workflow.yml` | `85a45bda45249bfa87b51e6b4eb1f23692826681` | added: an example of the pending checker job, written fresh; it is not an installed workflow |
-| `stdio-mcp/docs/thin-plugin.md` | `9c49825d1fd7e922ed83765484ebe90c77ace9f8` | added: the guide to the purchase-path checker, written fresh from the checker's source |
+| `stdio-mcp/docs/thin-plugin.md` | `bd72dcced23bea738bff98838d0a306e1bd4056b` | added: the guide to the purchase-path checker, written fresh from the checker's source |
 | `stdio-mcp/package-lock.json` | `d6df39197a4fa49b732b89ae6ce2c1c025cbf881` | changed here after a verbatim import: declares ajv, which a Directory unit test imports, as a devDependency; then changed here: core, client and node by exact version, demosdk 4.0.34 and the avsc override |
 | `stdio-mcp/package.json` | `7c91f46c809405efd1a5d51a031d506e69fbe9a6` | changed here after a verbatim import: add the buyer test command with per-title failure checks. The buyer tests stage the built storage transaction module first.. Add the buyer launch command; then changed here: every command that runs buyer code stages the built files first. |
 | `stdio-mcp/scripts/launch.mjs` | `dce5b8037684221b23a52eabcd7928d8bef33ef6` | changed here after a verbatim import: quotes the plugin folder for a POSIX shell in the missing-build command |
