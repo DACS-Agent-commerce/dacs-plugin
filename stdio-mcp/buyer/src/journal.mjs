@@ -20,7 +20,7 @@
 // Nothing is deleted: the archive is written first, and the journal drops only what it reads back there.
 // An `issued` agreement anchor or payment may have left the
 // process, so that entry must be the one `active` holder until its outcome is reconciled, and no update
-// may change or remove it.
+// may change or remove it. Only releaseIssuedPayment may, for a payment that is proven to be paid.
 import {deepFreeze} from './purchase-record.mjs';
 import {isPurchaseId} from './purchase-id.mjs';
 import * as nodeFs from 'node:fs';
@@ -468,6 +468,10 @@ async function withWalletLock(fs, lockPath, fn) {
  *   approval_archive_conflict while the archive is not the sealed one. Purchases still in the journal go on.
  * - updateUnderOwner(owner, mutator) queues a revision-checked update under the held lock.
  *   An uncertain commit disables owner reads and writes until the next acquisition.
+ * - releaseIssuedPayment(owner, {purchaseId, to, expectedRevision, isProven}) moves that entry's payment from `issued` to `done`,
+ *   the only `to` there is, and changes nothing else. Resolves {revision}. Refuses purchase_lane_owner_required, then
+ *   purchase_journal_conflict, then purchase_journal_active_holder_invalid for another entry or `to`, or unless isProven()
+ *   returns exactly true directly before the write.
  * While the payment of one purchase may be out, a save for another purchase that would take the room its result still
  * needs refuses purchase_history_full, and so does a further renewal of it.
  * Documents are returned deep-frozen. After purchase_journal_commit_uncertain the handle refuses
@@ -581,6 +585,8 @@ export function createPurchaseJournal({keystorePath, fsImpl = nodeFs}) {
   /** What an update does to its private copy: mutate it, refuse a bad result, raise the revision once, write durably. */
   async function change(p, next, mutator, owner, checks) {
     const {revision} = next, held = heldEntry(next), id = paying(next);
+    // A release is compared with the held entry like any other write. Only the payment it ends may differ.
+    if (held && checks?.release) held.entry.payment = 'done';
     const out = id && {id, others: bytesWithout(next, id), round: next.approvals?.[id]?.R?.round ?? 0};
     const previous = structuredClone({...approvalSection(next), approvalArchive: next.approvalArchive});
     if (await mutator(next) !== undefined) throw journalError('purchase_journal_write_refused');
@@ -591,6 +597,7 @@ export function createPurchaseJournal({keystorePath, fsImpl = nodeFs}) {
     if (out) keepRoom(next, out);
     next.revision = revision + 1;
     if (owner) requireOwner(owner, checks);
+    if (checks?.release && !checks.release()) throw journalError('purchase_journal_active_holder_invalid');
     try { commit(p, next); } catch (error) {
       if (owner && error.code === UNCERTAIN) active.view = null;
       throw error;
@@ -641,6 +648,18 @@ export function createPurchaseJournal({keystorePath, fsImpl = nodeFs}) {
   async function updateUnderOwner(owner, mutator) {
     requireOwner(owner);
     return queueOwnerUpdate(owner, mutator);
+  }
+  async function releaseIssuedPayment(owner, {purchaseId, to, expectedRevision, isProven} = {}) {
+    requireOwner(owner);
+    // A promise, another truthy value, a throw or a missing function proves nothing.
+    const release = () => { try { return isProven() === true; } catch { return false; } };
+    // Without a revision there is nothing to compare, so null matches none.
+    const {revision} = await queueOwnerUpdate(owner, document => {
+      const entry = document.entries[purchaseId];
+      if (entry?.payment !== 'issued' || to !== 'done') throw journalError('purchase_journal_active_holder_invalid');
+      entry.payment = to;
+    }, expectedRevision ?? null, {release});
+    return {revision};
   }
   async function updateApprovals(owner, transition, newPurchase, purchaseId) {
     requireOwner(owner);
@@ -710,5 +729,5 @@ export function createPurchaseJournal({keystorePath, fsImpl = nodeFs}) {
     });
   }
   return Object.freeze({open, read, update, withLock, updateUnderOwner, isLive, isInOwnerCallback, liveView, approvalView, updateApprovals,
-    archiveApprovals, archivedApproval});
+    archiveApprovals, archivedApproval, releaseIssuedPayment});
 }
