@@ -16,7 +16,7 @@ import { createAgreementCreateRouter } from '../src/portal/agreement-create-rout
 import { createEnabledApp } from '../src/sdk/enabled-bin-startup.mjs';
 import { prepareSwitchOnOwner } from '../src/sdk/switch-on.mjs';
 import { createLogger } from '../src/util/log.mjs';
-import { NODE_ORIGIN, TRANSPORT_AUTHORITY, accountOf, postJson, recordingClient, routedFetch, seedHandoffPurchase, tp1Node } from './helpers/switch-on-world.mjs';
+import { NODE_ORIGIN, TRANSPORT_AUTHORITY, accountOf, recordingClient, routedFetch, tp1Node } from './helpers/switch-on-world.mjs';
 
 const HERE = fileURLToPath(new URL('.', import.meta.url));
 

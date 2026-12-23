@@ -7,8 +7,6 @@ import http from 'node:http';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { spawnSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
 import express from 'express';
 import { contentHash } from '@kynesyslabs/dacs';
 import { OperationError } from '@kynesyslabs/dacs-client';
@@ -22,10 +20,9 @@ import { createPortalRouter } from '../src/portal/routes.mjs';
 import { createPurchaseReportRecorder } from '../src/portal/purchase-report-evidence.mjs';
 import { createLogger } from '../src/util/log.mjs';
 import { linkedUser } from './helpers/flows.mjs';
-import { accountOf, postJson, purchaseArgs, switchOnHarness } from './helpers/switch-on-world.mjs';
+import { postJson, purchaseArgs, switchOnHarness } from './helpers/switch-on-world.mjs';
 import { BUYER, HOUR, PUBLIC_ORIGIN } from './helpers/relay-world.mjs';
 
-const HERE = fileURLToPath(new URL('.', import.meta.url));
 const SILENT_LOGGER = createLogger({ level: 'error', sink: () => {} });
 const HASH_1 = '1'.repeat(64);
 const HASH_2 = '2'.repeat(64);
@@ -206,7 +203,6 @@ test('/report records passively for a suspended purchase after KILL removal and 
   const world = reportWorld(t, {
     verifyDealImpl: async (args, _purchases, ops, db) => {
       db.prepare("UPDATE operations SET status = 'settled_verified', state = json_set(state, '$.reportedTxHash', ?) WHERE id = ?").run(args.txHash, args.operationId);
-      const updated = ops.get(args.accountId, args.operationId);
       // Register through portalOperation so facade identity holds.
       const facadeOp = world.purchases.portalOperation(args.operationId, ops.handoffTokenFor(args.operationId));
       return { operation: facadeOp, verification: { outcome: 'verified', txHash: args.txHash } };

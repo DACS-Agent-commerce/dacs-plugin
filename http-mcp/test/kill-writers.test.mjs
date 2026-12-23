@@ -4,33 +4,32 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import vm from 'node:vm';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import express from 'express';
-import { createPurchaseService, createProtocolPurchases, OperationError } from '@kynesyslabs/dacs-client';
-import { canonicalize, contentHash } from '@kynesyslabs/dacs';
-import { openDatabase, purchaseStore } from '../src/store/database.mjs';
+import { OperationError } from '@kynesyslabs/dacs-client';
+import { contentHash } from '@kynesyslabs/dacs';
+import { openDatabase } from '../src/store/database.mjs';
 import { createAccountService } from '../src/accounts.mjs';
 import { createOperationStore } from '../src/operations.mjs';
 import { createChallengeService } from '../src/wallet/challenges.mjs';
 import { createStopFileCheck, createStopFileCheckSync } from '../src/stop-file.mjs';
-import { createStopGuard, WritesStopped } from '../src/stop-guard.mjs';
+import { createStopGuard } from '../src/stop-guard.mjs';
 import { createPortalRouter } from '../src/portal/routes.mjs';
 import { createWalletRpcRouter, WALLET_RPC_PATH } from '../src/portal/wallet-rpc.mjs';
 import { createPurchaseReportRecorder } from '../src/portal/purchase-report-evidence.mjs';
 import { createLogger } from '../src/util/log.mjs';
 import { startHarness } from './helpers/harness.mjs';
 import { linkedUser } from './helpers/flows.mjs';
-import { accountOf, postJson, purchaseArgs, seedHandoffPurchase, switchOnHarness } from './helpers/switch-on-world.mjs';
-import { BINDING_PATH, BUYER, HOUR, PUBLIC_ORIGIN, RPC_PATH, START, leasedRelease, nodeRead, openHeldTransport, readback, seedPurchase, startRelay, testClock } from './helpers/relay-world.mjs';
+import { postJson, purchaseArgs, switchOnHarness } from './helpers/switch-on-world.mjs';
+import { BINDING_PATH, BUYER, HOUR, PUBLIC_ORIGIN, RPC_PATH, leasedRelease, nodeRead, openHeldTransport, readback, seedPurchase, testClock } from './helpers/relay-world.mjs';
 
 const HERE = fileURLToPath(new URL('.', import.meta.url));
 const PORTAL_JS_PATH = fileURLToPath(new URL('../public/portal/portal.js', import.meta.url));
 const HASH_A = 'a'.repeat(64);
-const HASH_B = 'b'.repeat(64);
 const SILENT_LOGGER = createLogger({ level: 'error', sink: () => {} });
 
 const GUARDED_ORDINARY_ROUTES = [
@@ -228,7 +227,7 @@ test('passive reads stay available under KILL while a guarded write refuses, and
 
   // Mounted portal router over the real installed SDK's nativePaymentLaneRead and nativePaymentLane.
   const sdkWorld = makeMountedPortal(t);
-  const pSdk = sdkWorld.seed('sdk-lane-separation', { status: 'payment_handoff' });
+  sdkWorld.seed('sdk-lane-separation', { status: 'payment_handoff' });
   let laneIssued = true;
   const retainedRecord = { readback: true, retained: { stage: 'broadcast-accepted', hash: HASH_A, nonce: 7 } };
   const sdkFacadeWorld = makeMountedPortal(t, {
