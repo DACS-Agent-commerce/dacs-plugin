@@ -794,6 +794,19 @@ function createPassiveReaders({ ops, accounts, now, open, settled, buildReader, 
 }
 
 /**
+ * The reader a session's protocol asks before it frees a wallet: whether the signed relay took a signed step for a purchase's
+ * payment. The client's `'native'` is this server's `'pay'`; any other kind throws TypeError signed_lane_kind_unknown. The
+ * answer or error of `signedLane` passes unchanged, and without a reader the call throws. Only the exact answer `'unsigned'`
+ * lets the client free the wallet.
+ */
+export function clientLaneReader(signedLane) {
+  return ({ operationId, kind }) => {
+    if (kind !== 'native') throw new TypeError('signed_lane_kind_unknown');
+    return signedLane({ operationId, kind: 'pay' });
+  };
+}
+
+/**
  * Builds the SDK purchases on composition after binding at startup.
  *
  * Returns its frozen process descriptor: `startupResult` (frozen
@@ -820,7 +833,8 @@ function createPassiveReaders({ ops, accounts, now, open, settled, buildReader, 
  * wallet agreement and every bridge it selects get the journal the evidence
  * ports bound and the session's keyless source capability, built over the
  * same `owner`, `stopped` and `feeCeilingOs`; a session refuses
- * wallet_journal_unavailable before a journal is bound. The process reader uses
+ * wallet_journal_unavailable before a journal is bound. It also gets the one
+ * signed lane reader the delivery and the relay use. The process reader uses
  * startup admission and the same stop and chain without a fee ceiling.
  * `close()` returns one promise for every call; it never rejects. It closes the
  * session sources, then the relay views, the signed relay transport and the
@@ -959,7 +973,7 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
       // One protocol per session, built with the service's own stop, ceiling and chain over the session's own inputs. Without
       // its delivery inputs the client would prepare a purchase whose delivery nobody can check, so they are checked here.
       const made = { ...native, sellerTransport: transport };
-      const dacsProtocol = { walletAgreement: { bridgeFor, rpcUrl, network, journal, sourceCapability, readAgreementDelivery: delivery.releaseRecord }, ...made };
+      const dacsProtocol = { walletAgreement: { bridgeFor, rpcUrl, network, journal, sourceCapability, readAgreementDelivery: delivery.releaseRecord }, ...made, signedLane: clientLaneReader(signedLane) };
       checkNativeInputs({ session: key.session, made, dacsProtocol });
       const protocol = buildProtocolForBuyer({ accountId, wallet, admission, stopped, chain, feeCeilingOs, db, store: purchaseStore, ops, coordinates, now, fetchImpl,
         buyerAccess, receiptFeeCeilings, buyerMandateCapOs, dacsProtocol, listingVerifier: verifier, service: TP1_SERVICES[0] });
