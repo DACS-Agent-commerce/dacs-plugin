@@ -38,7 +38,7 @@ before reading state or a keystore.
 
 Both `stdio-mcp/package.json` and `stdio-mcp/buyer/package.json` pin
 `@kynesyslabs/dacs`, `@kynesyslabs/dacs-client`, and `@kynesyslabs/dacs-node` to
-`0.1.0-alpha.1` (and `stdio-mcp/package.json` pins `@kynesyslabs/demosdk` to
+`0.1.0-alpha.2` (and `stdio-mcp/package.json` pins `@kynesyslabs/demosdk` to
 `4.0.34`), with each archive's SHA-512 in the lock files. The three
 `@kynesyslabs/dacs*` packages are not published on the public npm registry. Prepare
 the archives and fill your npm cache first as `.github/workflows/stdio-buyer.yml`
@@ -144,16 +144,13 @@ in `DEMOS_STATE_DIR` refuses them.
 ## Check a purchase
 
 `dacs_purchase_status` reads a purchase by the `purchaseId` that `dacs_buy`
-returned. It asks for no approval and sends nothing. Every `dacs_buy` call starts a
-new purchase with a fresh UUID, so do not call it again to find out what happened
-to an earlier one.
+returned. It asks for no approval and sends nothing.
+Use it, not `dacs_buy`, to find out what happened to a purchase.
 
 The statuses `start_outcome_unknown` and `wallet_outcome_unknown` mean the server
 cannot tell whether that step took effect. It does not repeat the step and does not
 mark the purchase paid. No tool on this server resumes or settles an unknown
 purchase.
-
-A refused or interrupted `dacs_buy` returns an error result without a `purchaseId`.
 
 ## Offline mode and demo
 
