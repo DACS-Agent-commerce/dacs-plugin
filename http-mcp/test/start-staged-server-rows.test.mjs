@@ -25,6 +25,12 @@ const SIGNATURE = { begin: 'buyerProofSignature', delegation: 'delegationSignatu
 const VIEW = ['id', 'status', 'terms', 'termsHash', 'delivery', 'expiresAt'];
 const claimed = { id: 'TEST-delivery', state: 'claimed', feeCeilingOs: '1' };
 const turns = async (count = 20) => { for (let turn = 0; turn < count; turn += 1) await new Promise(setImmediate); };
+/** The answer to a request that must not wait for the one still running. */
+async function atOnce(answer, what) {
+  let timer;
+  const waited = new Promise((_, reject) => { timer = setTimeout(() => reject(new assert.AssertionError({ message: `${what}: it waits behind the running request` })), 5000); });
+  try { return await Promise.race([answer, waited]); } finally { clearTimeout(timer); }
+}
 /** The stage's own request, signed where the row holds no signature yet. */
 const own = (world, stage) => world.stage(stage, world.signed[stage]());
 
@@ -124,14 +130,14 @@ test('a late signed presentation cannot advance the Start', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const gate = world.hold('saved:bundle');
   let answer = null;
-  const signed = world.stage('presentation', presentation).then((value) => { answer = value; });
+  world.stage('presentation', presentation).then((value) => { answer = value; });
   await gate.reached;
   const poll = async () => { const polled = await world.stage('presentation'); assert.deepEqual(refused(polled), [202, 'context_attempt_pending']); };
   t.mock.timers.tick(7999);
   await poll();
   assert.equal(answer, null, 'no answer after 7,999 ms');
   t.mock.timers.tick(1);
-  await signed;
+  await until(() => answer, 'the answer at 8,000 ms');
   assert.deepEqual(refused(answer), [202, 'context_attempt_pending']);
   await poll();
   assert.deepEqual(refused(await world.stage('presentation', presentation)), REFUSED, 'the signature is not taken a second time');
@@ -309,6 +315,20 @@ test('each stage route refuses a replaced, expired, closed, relinked or re-terme
     assert.equal(world.record(), record);
   }
 
+  // A client step that answers for another purchase moves nothing, and neither does a begin message that is not the saved one.
+  const another = (result) => ({ ...result, operation: { ...result.operation, id: 'pur_other' } });
+  for (const [stage, action] of STEPS) {
+    const world = await stagedWorld(t), record = await world.openStage(stage);
+    world.alters[action] = another;
+    assert.deepEqual(refused(await own(world, stage)), REFUSED, `${action}: another purchase`);
+    assert.deepEqual([world.record(), world.actions().at(-1)], [record, action], action);
+  }
+  for (const [name, alter] of [['another purchase', another], ['another message', (result) => ({ ...result, message: 'TEST other' })]]) {
+    const world = await stagedWorld(t);
+    world.alters.agreementBeginRequest = alter;
+    assert.deepEqual([refused(await world.start()), world.record(), world.nonces], [REFUSED, null, []], name);
+  }
+
   // The answer comes from the purchase as it stands after the last await.
   const world = await stagedWorld(t);
   await world.start();
@@ -359,7 +379,7 @@ test('two unfinished requests cannot send twice', async (t) => {
   const world = await stagedWorld(t);
   await world.openStage('delegation');
   const both = await joined(world);
-  assert.deepEqual(refused(await world.stage('delegation', { delegationSignature: 'other' })), REFUSED, 'another body');
+  assert.deepEqual(refused(await atOnce(world.stage('delegation', { delegationSignature: 'other' }), 'another body')), REFUSED, 'another body');
   both.gate.release();
   const [first, second] = await Promise.all([both.first, both.second]);
   assert.deepEqual([first.status, second.status, second.text], [200, 200, first.text]);
@@ -386,7 +406,7 @@ test('two unfinished requests cannot send twice', async (t) => {
     await other.openStage('delegation');
     const late = await joined(other);
     await change(other);
-    if (name === 'a newer Start') assert.deepEqual(refused(await other.stage('delegation')), REFUSED, 'a newer Start waits for the running request');
+    if (name === 'a newer Start') assert.deepEqual(refused(await atOnce(other.stage('delegation'), name)), REFUSED, 'the newer Start sends nothing while the older request runs');
     late.gate.release();
     assert.deepEqual((await Promise.all([late.first, late.second])).map(refused), [REFUSED, REFUSED], name);
     assert.deepEqual([other.actions(), other.sends], [['agreementDelegation'], ['bootstrap']], name);
@@ -402,8 +422,8 @@ test('two unfinished requests cannot send twice', async (t) => {
   for (const stage of ['begin', 'presentation', 'context', 'sign']) {
     const action = STEPS.find(([name]) => name === stage)[1], other = await stagedWorld(t), record = await other.openStage(stage), gate = other.hold(`${action}:entry`), body = other.signed[stage](), running = other.stage(stage, body);
     await gate.reached;
-    for (const again of [body, ...(SIGNATURE[stage] ? [{ [SIGNATURE[stage]]: 'other' }] : [])]) assert.deepEqual(refused(await other.stage(stage, again)), REFUSED, stage);
-    if (stage === 'presentation') assert.deepEqual(refused(await other.stage(stage)), [202, 'context_attempt_pending']);
+    for (const again of [body, ...(SIGNATURE[stage] ? [{ [SIGNATURE[stage]]: 'other' }] : [])]) assert.deepEqual(refused(await atOnce(other.stage(stage, again), stage)), REFUSED, stage);
+    if (stage === 'presentation') assert.deepEqual(refused(await atOnce(other.stage(stage), stage)), [202, 'context_attempt_pending']);
     assert.deepEqual([other.actions(), other.record()], [[action], record], stage);
     gate.release();
     assert.equal((await running).status, 200, stage);

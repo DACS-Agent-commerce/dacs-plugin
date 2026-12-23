@@ -223,7 +223,7 @@ test('an older Start request that finishes after a newer Start answers refused a
 test('a Start resumes from the last saved seller step', async (t) => {
   const { startPlan, sessionKeyChanged } = await import('../src/portal/start-disposition.mjs');
   for (const cut of [...STEPS, 'claimed']) {
-    const step = cut === 'claimed' ? 'signatures' : cut, world = await stagedWorld(t);
+    const step = cut === 'claimed' ? 'signatures' : cut, world = await stagedWorld(t, { stored: true });
     assert.equal((await world.start()).status, 200);
     world.saveThrough(step);
     if (cut === 'claimed') world.delivery = claimed;
@@ -292,6 +292,12 @@ test('a Start resumes from the last saved seller step', async (t) => {
   world.forget();
   assert.deepEqual(refused(await world.start()), INVALID);
   assert.deepEqual([world.actions(), world.record()], [[], null]);
+  for (const [name, value] of [['jobId', 'other'], ['seller', `did:demos:agent:${'22'.repeat(32)}`], ['buyer', `did:demos:agent:${'22'.repeat(32)}`]]) {
+    world.saveThrough('begin');
+    const { sessionBegin } = world.protocol();
+    world.write({ protocol: { sessionBegin: { ...sessionBegin, scope: { ...sessionBegin.scope, [name]: value } } } });
+    assert.deepEqual([refused(await world.start()), world.actions(), world.record()], [INVALID, [], null], `a begin step for another ${name}`);
+  }
 
   world.saveThrough('draft');
   world.write({ protocol: { sessionBegin: { ...world.protocol().sessionBegin, claim: `did:demos:agent:${'11'.repeat(32)}` } } });
@@ -302,7 +308,7 @@ test('a Start resumes from the last saved seller step', async (t) => {
 
 test('after a plugin restart the server refuses a new Start on an unfinished purchase', async (t) => {
   for (const step of STEPS) {
-    const world = await stagedWorld(t);
+    const world = await stagedWorld(t, { stored: true });
     assert.equal((await world.start()).status, 200);
     world.saveThrough(step);
     assert.equal((await world.start()).status, 200, `${step}: the first process still resumes`);
@@ -316,11 +322,11 @@ test('after a plugin restart the server refuses a new Start on an unfinished pur
       assert.deepEqual([world.record(), world.rowText()], [null, row], step);
     }
   }
-  const fresh = await stagedWorld(t);
+  const fresh = await stagedWorld(t, { stored: true });
   await fresh.restart();
   assert.equal((await fresh.start()).body.start?.resume.kind, 'begin', 'nothing was begun yet');
   for (const [name, change, kind] of [['failed', (world) => world.write(over('failed-bootstrap', 'seller_rate_limited')), 'failed'], ['claimed', (world) => { world.saveThrough('signatures'); world.delivery = claimed; }, 'create-recovery']]) {
-    const world = await stagedWorld(t);
+    const world = await stagedWorld(t, { stored: true });
     world.saveThrough('begin');
     change(world);
     await world.restart();
@@ -377,6 +383,11 @@ test('context and planning resume from authenticated answers only', async (t) =>
   pending.write({ protocol: handoff({ stage: 'pending' }) });
   assert.equal((await pending.stage('context')).status, 200);
   assert.deepEqual(pending.actions(), ['agreementContextAccept', 'agreementPlan'], 'an unanswered command is the client\'s to reconcile');
+
+  const unresolved = await stagedWorld(t), kept = await unresolved.openStage('context');
+  unresolved.points['agreementContextAccept:end'] = () => unresolved.write({ protocol: { contextAcceptance: { requestId: 'TEST-context' } } });
+  assert.deepEqual(refused(await unresolved.stage('context')), REFUSED);
+  assert.deepEqual([unresolved.actions(), unresolved.record()], [['agreementContextAccept'], kept], 'no plan without the seller\'s resolved context');
 
   const final = await stagedWorld(t);
   await final.openStage('context');
@@ -441,7 +452,7 @@ test('saved wallet signatures cannot be supplied again', async (t) => {
 });
 
 test('a restart cannot authorize a different seller key', async (t) => {
-  const world = await stagedWorld(t);
+  const world = await stagedWorld(t, { stored: true });
   await world.start();
   world.saveThrough('draft');
   const { body: { start: { intent } } } = await world.start(), before = world.rowText();

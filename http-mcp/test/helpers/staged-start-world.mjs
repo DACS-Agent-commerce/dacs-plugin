@@ -87,17 +87,18 @@ function gateway(point) {
 }
 
 /**
- * Builds the world with one prepared purchase, `world.id`, of a linked wallet and serves it on loopback. `options` go to
+ * Builds the world with one prepared purchase, `world.id`, of a linked wallet and serves it on loopback. Its store is in memory, or
+ * with `stored` a file that outlives `world.restart()`. `options` go to
  * createStartIntents over the world's own, or are a function of the world that returns them; an option set to undefined is left out.
  * What it observed: `calls` (each staged client step with its arguments), `sends` (each message to the seller), `selected` (each
  * selector call), `nonces` (each nonce read), `reads` (timeline, stage row and passive result reads).
  * `points` runs a function at a named point of a step: `<step>:entry`, `<step>:end`, `saved:<step of STEPS>`, `selector`, `nonce`, and `read`
- * (synchronous) before each stage row read.
+ * (synchronous) before each stage row read. `alters` maps a step to a function that answers in place of the step's own result.
  */
-export async function stagedWorld(t, { options = {}, routerOptions = {}, listing: more = {}, config = {} } = {}) {
-  const directory = mkdtempSync(join(tmpdir(), 'staged-start-')), clock = { at: Date.now() }, wallet = createEphemeralWallet(), accountId = 'acct_staged';
+export async function stagedWorld(t, { stored = false, options = {}, routerOptions = {}, listing: more = {}, config = {} } = {}) {
+  const directory = stored ? mkdtempSync(join(tmpdir(), 'staged-start-')) : null, clock = { at: Date.now() }, wallet = createEphemeralWallet(), accountId = 'acct_staged';
   const listing = { ...fixtureListing(SELLER, { now: clock.at }), ...more };
-  const world = { clock, wallet, accountId, listing, listed: listing, nonce: 41, binding: Object.freeze({ state: 'admitted', wallet: wallet.address }), delivery: null, points: {},
+  const world = { clock, wallet, accountId, listing, listed: listing, nonce: 41, binding: Object.freeze({ state: 'admitted', wallet: wallet.address }), delivery: null, points: {}, alters: {},
     calls: [], sends: [], selected: [], nonces: [], timeline: [], reads: { timeline: 0, row: 0, passive: 0 }, logs: [], intent: null };
   const now = () => clock.at, saves = clientSaves({ wallet, listing, at: clock.at });
   const pass = async (point) => { await world.points[point]?.(); };
@@ -116,9 +117,10 @@ export async function stagedWorld(t, { options = {}, routerOptions = {}, listing
   world.saveThrough = (last) => {
     const fresh = STEPS.indexOf(last);
     assert.ok(fresh >= 0, last);
-    world.write({ protocol: Object.fromEntries(['sessionBegin', 'contextScopeHash', 'challengeScope', 'sessionDelegation', 'delegationMessage', 'challenge', 'identity', 'buyerBundle',
-      'sessionCommandCapability', 'contextChallenge', 'contextAcceptance', 'planned', 'signatures', 'bootstrapEnd'].map((name) => [name, undefined])) });
-    for (const step of STEPS.slice(0, fresh + 1)) world.write({ protocol: saves[step](world.protocol()) });
+    const protocol = Object.fromEntries(['sessionBegin', 'contextScopeHash', 'challengeScope', 'sessionDelegation', 'delegationMessage', 'challenge', 'identity', 'buyerBundle',
+      'sessionCommandCapability', 'contextChallenge', 'contextAcceptance', 'planned', 'signatures', 'bootstrapEnd'].map((name) => [name, undefined]));
+    for (const step of STEPS.slice(0, fresh + 1)) Object.assign(protocol, saves[step](protocol));
+    world.write({ protocol });
   };
   const save = async (step, ...args) => {
     world.write({ protocol: saves[step](world.protocol(), ...args) });
@@ -225,7 +227,7 @@ export async function stagedWorld(t, { options = {}, routerOptions = {}, listing
     await pass(`${action}:entry`);
     const result = await steps[action](args);
     await pass(`${action}:end`);
-    return result;
+    return world.alters[action]?.(result) ?? result;
   };
   world.actions = () => world.calls.map(({ action }) => action);
   /** Forgets what was observed so far. */
@@ -239,7 +241,7 @@ export async function stagedWorld(t, { options = {}, routerOptions = {}, listing
   world.fail = (point, error) => { world.points[point] = () => { delete world.points[point]; throw error; }; };
 
   async function open() {
-    db = openDatabase(join(directory, 'app.sqlite'));
+    db = openDatabase(directory ? join(directory, 'app.sqlite') : ':memory:');
     ops = createOperationStore({ db, handoffSecret: 'TEST-only-staged'.repeat(3), now });
     Object.assign(world, { db, ops });
     world.accounts = { walletOwner: (address) => db.prepare('SELECT account_id FROM wallets WHERE address = ?').get(address)?.account_id };
@@ -272,7 +274,7 @@ export async function stagedWorld(t, { options = {}, routerOptions = {}, listing
     await new Promise((resolve) => { server.close(resolve); server.closeAllConnections(); });
     db.close();
   }
-  t.after(async () => { try { await shut(); } finally { rmSync(directory, { recursive: true, force: true }); } });
+  t.after(async () => { try { await shut(); } finally { if (directory) rmSync(directory, { recursive: true, force: true }); } });
   await open();
   db.prepare("INSERT INTO accounts (id, auth_issuer, auth_subject, created_at) VALUES (?, 'wallet', ?, ?)").run(accountId, accountId, new Date(clock.at).toISOString());
   db.prepare("INSERT INTO wallets VALUES (?, ?, 'ed25519', ?, 'link-challenge')").run(wallet.address, accountId, new Date(clock.at).toISOString());
@@ -282,8 +284,8 @@ export async function stagedWorld(t, { options = {}, routerOptions = {}, listing
     jobId: JOB, state: { protocol: { stage: 'identity', listing } }, expiresAt: new Date(clock.at + 30 * MINUTE).toISOString() });
   Object.assign(world, { id: operation.id, token: handoffToken });
 
-  /** Ends the process's memory: the app closes and a new one opens on the same store. */
-  world.restart = async () => { await shut(); await open(); };
+  /** Ends the process's memory: the app closes and a new one opens on the same store, which must be a `stored` one. */
+  world.restart = async () => { assert.ok(stored, 'an in-memory store ends with its app'); await shut(); await open(); };
   world.unlink = () => db.prepare('DELETE FROM wallets WHERE address = ?').run(wallet.address);
   world.relink = (owner = accountId) => {
     db.prepare("INSERT OR IGNORE INTO accounts (id, auth_issuer, auth_subject, created_at) VALUES (?, 'wallet', ?, '')").run(owner, owner);
