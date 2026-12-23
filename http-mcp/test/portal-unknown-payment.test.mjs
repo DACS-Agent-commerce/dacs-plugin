@@ -137,6 +137,8 @@ for (const auto of [false, true]) {
         .map((then) => [history(...confirmed, ...then), 'sent']),
       [history('signed', 'confirm-started'), 'sent'], [history('signed', 'confirm-started', 'confirm-unknown'), 'sent'], [history('observed'), 'sent'], [history('signed', 'observed'), 'sent'],
       [history('signed'), 'unsent'], [history('signed', 'signed-held'), 'unsent'], [history('signed', 'confirm-started', 'confirm-withheld'), 'unsent'],
+      [history('signing-started'), 'unsent'], [history('signing-started', 'signed', 'confirm-started', 'confirm-withheld'), 'unsent'],
+      [history('signing-started', 'signed', 'confirm-started'), 'sent'], [history('signing-started', ...confirmed, 'broadcast-started'), 'sent'],
       [history(), 'empty'], [refusal('locked'), 'unread']]) {
       const shared = tabStorage(), asked = Promise.withResolvers();
       const closed = open({ auto, shared, wallet: () => { asked.resolve(); return new Promise(() => {}); } });

@@ -56,11 +56,14 @@ const earlySend = (world, { thenThrow } = {}) => async (armed, bytes) => {
   return { queued: true };
 };
 
+// The records of a signing pass up to its signed bytes: a transaction saves `signing-started` first, a message doesn't.
+const signedKinds = (workflow) => (workflow.includes('dispatch') ? ['signed'] : ['signing-started', 'signed']);
+
 const authorityWaits = [
   { name: 'signing rechecks authority after the lane head wait', wait: 'head', workflow: ['dispatch'], signer: 0, transport: 0, kinds: [] },
   { name: 'dispatch rechecks authority after the started record wait', wait: 'dispatch-started', workflow: ['dispatch'], signer: 1, transport: 0, kinds: ['signed', 'dispatch-started', 'dispatch-withheld'] },
-  { name: 'confirm rechecks authority after the started record wait', wait: 'confirm-started', workflow: ['confirm', 'broadcast'], signer: 1, transport: 0, kinds: ['signed', 'confirm-started', 'confirm-withheld'] },
-  { name: 'broadcast rechecks authority after the started record wait', wait: 'broadcast-started', workflow: ['confirm', 'broadcast'], signer: 1, transport: 1, kinds: ['signed', 'confirm-started', 'confirm-acknowledged', 'broadcast-started', 'broadcast-withheld'] },
+  { name: 'confirm rechecks authority after the started record wait', wait: 'confirm-started', workflow: ['confirm', 'broadcast'], signer: 1, transport: 0, kinds: ['signing-started', 'signed', 'confirm-started', 'confirm-withheld'] },
+  { name: 'broadcast rechecks authority after the started record wait', wait: 'broadcast-started', workflow: ['confirm', 'broadcast'], signer: 1, transport: 1, kinds: ['signing-started', 'signed', 'confirm-started', 'confirm-acknowledged', 'broadcast-started', 'broadcast-withheld'] },
   { name: 'signing rechecks authority after caller work before the wrapper', wait: 'sign', workflow: ['dispatch'], signer: 0, transport: 0, kinds: [] },
   { name: 'sending rechecks authority after caller work before the wrapper', wait: 'send', workflow: ['dispatch'], signer: 1, transport: 0, kinds: ['signed', 'dispatch-started', 'dispatch-withheld'] },
 ];
@@ -95,7 +98,7 @@ for (const row of authorityWaits) test(row.name, async (t) => {
       assert.equal(error, undefined);
       assert.deepEqual([world.counts.signer, world.counts.transport], [1, row.workflow.length]);
       assert.deepEqual(value.outcomes.map(({ state }) => state), row.workflow.map(() => 'acknowledged'));
-      assert.deepEqual(world.records.kinds(world.lane), ['signed', ...row.workflow.flatMap((name) => [`${name}-started`, `${name}-acknowledged`])]);
+      assert.deepEqual(world.records.kinds(world.lane), [...signedKinds(row.workflow), ...row.workflow.flatMap((name) => [`${name}-started`, `${name}-acknowledged`])]);
     } else {
       const before = mode === 'revoked before the pass';
       assert.deepEqual([world.counts.signer, world.counts.transport], before ? [0, 0] : [row.signer, row.transport]);
@@ -471,13 +474,13 @@ test('K0-F1 to K0-F11 barriers refuse or withhold with the listed signer and tra
     const acknowledged = createWorld();
     const both = await acknowledged.runPass({ stages: stages(acknowledged) });
     assert.deepEqual(both.outcomes.map((outcome) => `${outcome.stage}:${outcome.state}`), ['confirm:acknowledged', 'broadcast:acknowledged']);
-    assert.deepEqual(acknowledged.records.kinds('lane-1'), ['signed', 'confirm-started', 'confirm-acknowledged', 'broadcast-started', 'broadcast-acknowledged']);
+    assert.deepEqual(acknowledged.records.kinds('lane-1'), ['signing-started', 'signed', 'confirm-started', 'confirm-acknowledged', 'broadcast-started', 'broadcast-acknowledged']);
 
     const unknown = createWorld();
     unknown.behavior.transport = async () => { throw new Error('answer lost'); };
     const halted = await unknown.runPass({ stages: stages(unknown) });
     assert.deepEqual(halted.outcomes.map((outcome) => `${outcome.stage}:${outcome.state}`), ['confirm:unknown']);
-    assert.deepEqual(unknown.records.kinds('lane-1'), ['signed', 'confirm-started', 'confirm-unknown']);
+    assert.deepEqual(unknown.records.kinds('lane-1'), ['signing-started', 'signed', 'confirm-started', 'confirm-unknown']);
     assert.equal(unknown.counts.transport, 1);
   });
 
@@ -677,7 +680,7 @@ test('the EB signer and EB transmitter run the EB5r and EB8f tails immediately b
     assert.deepEqual(value.outcomes.map(({ stage, state }) => [stage, state]), [['confirm', 'unknown']]);
     assert.equal(value.outcomes[0].cause.code, 'eb_transmission_unfinished');
     assert.equal(world.counts.transport, 1);
-    assert.deepEqual(world.records.kinds(world.lane), ['signed', 'confirm-started', 'confirm-unknown']);
+    assert.deepEqual(world.records.kinds(world.lane), ['signing-started', 'signed', 'confirm-started', 'confirm-unknown']);
     assert.equal((await second).error, undefined);
     assert.deepEqual([other.counts.signer, other.counts.transport], [1, 1], 'the second operation runs once the first send settled');
   });
@@ -907,7 +910,8 @@ test('a pass runs only a closed stage tuple: anything else is a TypeError before
   await t.test('a signing pass records its workflow on the signed record', async () => {
     const world = createWorld();
     await world.runPass({ stages: stagesOf(world, ['confirm', 'broadcast']) });
-    assert.equal(world.records.records('lane-1')[0].workflow, 'confirm-broadcast');
+    const [started, signed] = world.records.records('lane-1');
+    assert.deepEqual([started.kind, signed.kind, signed.workflow], ['signing-started', 'signed', 'confirm-broadcast']);
   });
 });
 
@@ -1148,7 +1152,7 @@ test('each step has its own one-use handle: a kept, stale or other-stage handle 
 
 test('the pass copies its request on entry: changing the caller\'s request or stage descriptors at any await changes nothing', async (t) => {
   for (const workflow of [['dispatch'], ['confirm', 'broadcast']]) {
-    const points = [...Array.from({ length: workflow.length === 1 ? 5 : 7 }, (_, i) => ['stop', i + 1]), ...Array.from({ length: workflow.length === 1 ? 5 : 7 }, (_, i) => ['authority', i + 1]), ...['signed', ...workflow.flatMap((s) => [`${s}-started`, `${s}-acknowledged`])].map((kind) => ['commit', kind])];
+    const points = [...Array.from({ length: workflow.length === 1 ? 5 : 7 }, (_, i) => ['stop', i + 1]), ...Array.from({ length: workflow.length === 1 ? 5 : 7 }, (_, i) => ['authority', i + 1]), ...[...signedKinds(workflow), ...workflow.flatMap((s) => [`${s}-started`, `${s}-acknowledged`])].map((kind) => ['commit', kind])];
     for (const [kind, call] of points) await t.test(`${workflow.join('+')} request changed inside ${kind} ${call}`, async () => {
       const world = createWorld();
       let foreign = 0, changed = false;
@@ -1160,6 +1164,7 @@ test('the pass copies its request on entry: changing the caller\'s request or st
         request.stages.push({ name: 'dispatch', send: world.send });
         request.sign = async () => { foreign += 1; };
         request.lane = 'lane-other';
+        request.approvedHash = 'b'.repeat(64);
         for (const key of Object.keys(IDENTITY)) request[key] = { changed: true };
       };
       if (kind === 'commit') world.records.beforeCommit.set(call, tamper); else world.on(kind, call, tamper);
@@ -1167,7 +1172,8 @@ test('the pass copies its request on entry: changing the caller\'s request or st
       assert.equal(error, undefined);
       assert.equal(changed, true, 'the selected await point was reached');
       assert.deepEqual([world.counts.signer, world.counts.transport, foreign], [1, workflow.length, 0]);
-      assert.deepEqual(world.records.kinds('lane-1'), ['signed', ...workflow.flatMap((s) => [`${s}-started`, `${s}-acknowledged`])]);
+      assert.deepEqual(world.records.kinds('lane-1'), [...signedKinds(workflow), ...workflow.flatMap((s) => [`${s}-started`, `${s}-acknowledged`])]);
+      assert.equal(world.records.records('lane-1')[0].approvedHash, workflow.length === 1 ? undefined : 'a'.repeat(64));
       assert.deepEqual(world.records.kinds('lane-other'), []);
       for (const record of world.records.records(world.lane)) for (const [key, value] of Object.entries(IDENTITY)) assert.equal(record[key], value);
     });
@@ -1313,7 +1319,7 @@ test('the five stage outcome rows use actual transmission settlement and late su
     if (mode === 'not-invoked-error') assert.equal(error, failure);
     else assert.equal(value.outcomes[0].state, mode === 'fulfilled' ? 'acknowledged' : 'unknown');
     assert.equal(w.counts.transport, mode === 'fulfilled' ? 2 : mode.startsWith('not-invoked') ? 0 : 1);
-    if (mode.startsWith('pending')) assert.deepEqual(w.records.kinds(w.lane), ['signed', 'confirm-started', 'confirm-unknown']);
+    if (mode.startsWith('pending')) assert.deepEqual(w.records.kinds(w.lane), ['signing-started', 'signed', 'confirm-started', 'confirm-unknown']);
     const before = w.records.kinds(w.lane);
     await settle();
     assert.deepEqual(w.records.kinds(w.lane), before);
@@ -1850,23 +1856,23 @@ const crashRows = [
   {
     name: 'K0-P8 killed after the confirmation was acknowledged and before the broadcast intent: one broadcast of the original bytes, no new signature',
     stages: TX_STAGES, arrange: (idb) => idb.cutAt(onKind('broadcast-started'), 'before'), killed: true,
-    kinds: ['signed', 'confirm-started', 'confirm-acknowledged'], transport: 1,
+    kinds: ['signing-started', 'signed', 'confirm-started', 'confirm-acknowledged'], transport: 1,
     async restart(next) {
       assert.equal(deriveDispatchHistory(await next.store.history(LANE)).mayBroadcast, true);
       return resume(next, (await next.store.head(LANE)).signed.bytes, ['broadcast']);
     },
-    finalKinds: ['signed', 'confirm-started', 'confirm-acknowledged', 'broadcast-started', 'broadcast-acknowledged'], nextTransport: 1, nextSent: SIGNED,
+    finalKinds: ['signing-started', 'signed', 'confirm-started', 'confirm-acknowledged', 'broadcast-started', 'broadcast-acknowledged'], nextTransport: 1, nextSent: SIGNED,
   },
   {
     name: 'K0-P9 the confirmation answer was lost: confirm-unknown, never advanced to broadcast, never reported unsent',
     stages: TX_STAGES, arrange: (idb, proc) => { proc.behavior.transport = async () => { throw new Error('the confirmation answer was lost'); }; },
-    outcome: 'unknown', kinds: ['signed', 'confirm-started', 'confirm-unknown'], transport: 1,
+    outcome: 'unknown', kinds: ['signing-started', 'signed', 'confirm-started', 'confirm-unknown'], transport: 1,
     async restart(next) {
       const history = deriveDispatchHistory(await next.store.history(LANE));
       assert.deepEqual([history.confirmation, history.mayBroadcast], ['unknown', false]);
       return resume(next, SIGNED, ['broadcast']);
     },
-    resumeError: 'eb_resume_not_allowed', finalKinds: ['signed', 'confirm-started', 'confirm-unknown'],
+    resumeError: 'eb_resume_not_allowed', finalKinds: ['signing-started', 'signed', 'confirm-started', 'confirm-unknown'],
   },
 ];
 
@@ -1904,7 +1910,7 @@ test('K0-P1 to K0-P9 on the browser boundary give the contract\'s durable states
 function recordWhatLeaves(idb, snapshots) {
   return (armed, bytes) => ebTransmit(async (sent) => {
     const records = idb.committedRecords(LANE);
-    snapshots.push({ kinds: records.map((record) => record.kind), signed: records[0]?.bytes, sent, openTransactions: idb.openTransactionCount() });
+    snapshots.push({ kinds: records.map((record) => record.kind), signed: records.find((record) => record.kind === 'signed')?.bytes, sent, openTransactions: idb.openTransactionCount() });
     return { accepted: true };
   }, armed)(bytes);
 }
@@ -1921,13 +1927,13 @@ test("the exact signed transaction bytes are committed in a strict-durability tr
   await t.test('both stages leave only behind committed bytes and their own committed intent', async () => {
     const { idb, proc, snapshots, stages } = arrange();
     await proc.run({ stages });
-    assert.deepEqual(snapshots.map((snapshot) => snapshot.kinds), [['signed', 'confirm-started'], ['signed', 'confirm-started', 'confirm-acknowledged', 'broadcast-started']]);
+    assert.deepEqual(snapshots.map((snapshot) => snapshot.kinds), [['signing-started', 'signed', 'confirm-started'], ['signing-started', 'signed', 'confirm-started', 'confirm-acknowledged', 'broadcast-started']]);
     for (const snapshot of snapshots) {
       assert.deepEqual([...snapshot.signed], [...snapshot.sent], 'the persisted bytes are the bytes sent');
       assert.equal(snapshot.openTransactions, 0, 'no transaction is open while the request is out');
     }
     const writes = idb.transactions.filter((tx) => tx.mode === 'readwrite' && tx.writes.length > 0);
-    assert.equal(writes.length, 5);
+    assert.equal(writes.length, 6);
     assert.ok(writes.every((tx) => tx.durability === 'strict' && tx.state === 'committed'));
   });
 
@@ -1939,7 +1945,7 @@ test("the exact signed transaction bytes are committed in a strict-durability tr
       assertRefusal(error, 'eb_persist_failed');
       assert.deepEqual(snapshots, []);
       assert.equal(proc.counts.transport, 0);
-      assert.deepEqual(kindsOf(idb), kind === 'signed' ? [] : ['signed']);
+      assert.deepEqual(kindsOf(idb), kind === 'signed' ? ['signing-started'] : ['signing-started', 'signed']);
     });
   }
 
@@ -1949,7 +1955,7 @@ test("the exact signed transaction bytes are committed in a strict-durability tr
     proc.run({ stages });
     await untilKilled(idb);
     assert.equal(snapshots.length, 1);
-    assert.deepEqual(kindsOf(idb), ['signed', 'confirm-started']);
+    assert.deepEqual(kindsOf(idb), ['signing-started', 'signed', 'confirm-started']);
     const history = deriveDispatchHistory(await startProcess(idb.restart()).store.history(LANE));
     assert.deepEqual([history.confirmation, history.mayBroadcast], ['unknown', false]);
   });
@@ -2143,12 +2149,12 @@ test('each durable transition is its own short readwrite transaction that checks
     const proc = startProcess(idb);
     await proc.run({ stages: stagesOf(proc, TX_STAGES) });
     const transitions = idb.transactions.filter((tx) => tx.mode === 'readwrite' && tx.writes.length > 0);
-    assert.equal(transitions.length, 5);
+    assert.equal(transitions.length, 6);
     for (const tx of transitions) {
       assert.deepEqual(tx.writes.map((write) => write.store), ['records', 'heads']);
       assert.equal(tx.durability, 'strict');
     }
-    assert.deepEqual(idb.committedRecords(LANE).map((record) => record.seq), [1, 2, 3, 4, 5]);
+    assert.deepEqual(idb.committedRecords(LANE).map((record) => record.seq), [1, 2, 3, 4, 5, 6]);
   });
 
   await t.test('no transaction is open during any authority, stop, signer or network await', async () => {
@@ -2340,7 +2346,7 @@ test('where an opened transaction does not report strict durability, every effec
   });
 });
 
-const COMMIT_ORDER = ['signed', 'confirm-started', 'confirm-acknowledged', 'broadcast-started', 'broadcast-acknowledged'];
+const COMMIT_ORDER = ['signing-started', 'signed', 'confirm-started', 'confirm-acknowledged', 'broadcast-started', 'broadcast-acknowledged'];
 
 test("a browser process killed before and after each record's commit leaves egress possible only behind committed exact bytes and a committed dispatch intent, and every earlier possible-dispatch record survives", async (t) => {
   for (const [index, kind] of COMMIT_ORDER.entries()) {
@@ -2364,7 +2370,7 @@ test("a browser process killed before and after each record's commit leaves egre
         const next = startProcess(idb.restart());
         const history = deriveDispatchHistory(await next.store.history(LANE));
         assert.equal(history.neverDispatched, !durable.includes('broadcast-started'), 'a committed broadcast intent survives as a possible dispatch');
-        assert.equal(history.signed, durable.length > 0);
+        assert.equal(history.signed, durable.includes('signed'));
         assert.deepEqual([next.counts.signer, next.counts.transport], [0, 0], 'a restart sends nothing by itself');
       });
     }

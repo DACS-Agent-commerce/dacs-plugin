@@ -4,7 +4,8 @@
 // it reads the head, compares its revision with the one the caller read (the compare-and-swap), adds one record and
 // advances the head. It resolves only on the transaction's `complete` event, never on a request's `success`, and
 // nothing is carried across an authority, stop, signer or network await. A record is never updated or deleted.
-// Record kinds: `signed` (always first, with the workflow and the exact signed bytes), `signed-held`, for each stage
+// Record kinds: `signing-started` (opens a transaction lane before its key is used, with the hash of the approved bytes),
+// `signed` (the workflow and the exact signed bytes; first, or right after its own pass's `signing-started`), `signed-held`, for each stage
 // `dispatch`, `confirm` and `broadcast` `<stage>-started` (the intent) and then `-acknowledged`, `-unknown` or
 // `-withheld` from the same pass, and `observed`. An outcome that does not follow its own pass's intent is refused.
 // What is kept: the exact signed bytes (a transaction, or a signature over public bytes), the operation, lane, pin
@@ -35,8 +36,10 @@ const HEADS = 'heads';
 const STAGES = ['dispatch', 'confirm', 'broadcast'];
 const OUTCOME_PHASES = ['acknowledged', 'unknown', 'withheld'];
 const STAGE_KINDS = new Set(STAGES.flatMap((stage) => ['started', ...OUTCOME_PHASES].map((phase) => `${stage}-${phase}`)));
-const RECORD_KINDS = new Set(['signed', 'signed-held', 'observed', ...STAGE_KINDS]);
+const RECORD_KINDS = new Set(['signing-started', 'signed', 'signed-held', 'observed', ...STAGE_KINDS]);
 const IDENTITY_FIELDS = ['operationId', 'lane', 'pinVersion', 'approvalRevision', 'passId'];
+const OPENING_FIELDS = new Set([...IDENTITY_FIELDS, 'kind', 'approvedHash']);
+const HASH = /^[0-9a-f]{64}$/;
 const nonemptyString = (value) => typeof value === 'string' && value !== '';
 const invalidRecord = (detail) => refuse('eb_record_invalid', new TypeError(detail));
 const phaseOf = (record) => record.kind.slice(record.stage.length + 1);
@@ -46,6 +49,13 @@ function assertRecord(lane, record) {
   if (!RECORD_KINDS.has(record?.kind)) throw invalidRecord(`unknown record kind ${record?.kind}`);
   for (const field of IDENTITY_FIELDS) if (!nonemptyString(record[field])) throw invalidRecord(`${field} must be a non-empty string`);
   if (record.lane !== lane) throw invalidRecord('record lane differs from the lane appended to');
+  // The opening record says what was approved and nothing else, so no signature or secret can be kept with it.
+  if (record.kind === 'signing-started') {
+    if (typeof record.approvedHash !== 'string' || !HASH.test(record.approvedHash)) throw invalidRecord('approvedHash must be a SHA-256');
+    if (!Object.keys(record).every((field) => OPENING_FIELDS.has(field))) throw invalidRecord('an opening record has no other member');
+    return;
+  }
+  if (record.approvedHash !== undefined) throw invalidRecord('only an opening record carries approvedHash');
   if (record.kind === 'signed-held' || STAGE_KINDS.has(record.kind)) {
     if (!STAGES.includes(record.stage)) throw invalidRecord('a held or stage record names its stage');
     if (record.kind !== 'signed-held' && !record.kind.startsWith(`${record.stage}-`)) throw invalidRecord('stage differs from the record kind');
@@ -68,10 +78,13 @@ function snapshotRecord(lane, record) {
   return snapshot;
 }
 
-// What the transaction may append after `last`: `signed` opens a lane, an outcome answers its own pass's intent.
+// What the transaction may append after `last`: `signing-started` or `signed` opens a lane, `signed` may follow the
+// `signing-started` of its own pass once, an outcome answers its own pass's intent.
 function sequenceProblem(record, last) {
-  if (record.kind === 'signed') return last === undefined ? null : 'signed must be the first record of a lane';
-  if (last === undefined) return `${record.kind} needs signed bytes first`;
+  if (record.kind === 'signing-started') return last === undefined ? null : 'signing-started must be the first record of a lane';
+  const opened = last?.kind === 'signing-started';
+  if (record.kind === 'signed') return last === undefined || (opened && last.passId === record.passId) ? null : 'signed must open a lane or follow the signing-started of the same pass';
+  if (last === undefined || opened) return `${record.kind} needs signed bytes first`;
   if (STAGE_KINDS.has(record.kind) && phaseOf(record) !== 'started' && (last.kind !== `${record.stage}-started` || last.passId !== record.passId)) {
     return `${record.kind} must follow the ${record.stage}-started of the same pass`;
   }
@@ -168,16 +181,19 @@ const appendLaneRecord = (database, lane, expectedRevision, record) => transact(
   return () => ({ revision: next });
 });
 
-// The pass's view of a lane: the revision, the opening `signed` record and the newest record, as stored.
+// The lane's `signed` record: its first record, or the second after a `signing-started`; undefined without one.
+const signedRecordOf = (laneRecords) => laneRecords.slice(0, laneRecords[0]?.kind === 'signing-started' ? 2 : 1).find(({ kind }) => kind === 'signed');
+
+// The pass's view of a lane: the revision, its `signed` record and the newest record, as stored.
 const toLaneHead = (laneRecords) => ({
   revision: laneRecords.length,
-  signed: laneRecords[0]?.kind === 'signed' ? laneRecords[0] : undefined,
+  signed: signedRecordOf(laneRecords),
   last: laneRecords.at(-1),
 });
 
 /**
- * Reads a lane's records (oldest first, as stored) and says what they prove about dispatch: `signed` (the first
- * record is the signed bytes), `neverDispatched` (no transmission-stage intent without its own pass's `-withheld`,
+ * Reads a lane's records (oldest first, as stored) and says what they prove about dispatch: `signed` (the lane has
+ * its signed bytes), `neverDispatched` (no transmission-stage intent without its own pass's `-withheld`,
  * and no `observed`), `confirmation` (`none`, `acknowledged`, or `unknown` for any confirm intent without its own
  * `-acknowledged` or `-withheld`, or any `confirm-unknown`) and `mayBroadcast` (signed, confirmation acknowledged,
  * and no possible broadcast yet). Each intent is its own attempt, even under a reused pass id, and an outcome answers
@@ -199,7 +215,7 @@ export function deriveDispatchHistory(laneRecords) {
   }
   const possiblySent = (stage) => attempts.some((attempt) => attempt.stage === stage && attempt.phase !== 'withheld');
   const confirmations = attempts.filter((attempt) => attempt.stage === 'confirm');
-  const signed = laneRecords[0]?.kind === 'signed';
+  const signed = signedRecordOf(laneRecords) !== undefined;
   let confirmation = 'none';
   if (confirmations.some((attempt) => attempt.phase === 'started' || attempt.phase === 'unknown')) confirmation = 'unknown';
   else if (confirmations.some((attempt) => attempt.phase === 'acknowledged')) confirmation = 'acknowledged';
@@ -256,9 +272,9 @@ export function createDurableRecordStore({ indexedDB = globalThis.indexedDB, loc
 // A copy of what the boundary reads from a request, taken before any await so a later change to the caller's object
 // changes nothing. Values that are not the expected shape are passed on as they are, for the boundary to refuse.
 function copyRequest(request) {
-  const { operationId, lane, pinVersion, approvalRevision, capability, sign, retained, stages } = request ?? {};
+  const { operationId, lane, pinVersion, approvalRevision, approvedHash, capability, prepare, sign, retained, stages } = request ?? {};
   return {
-    operationId, lane, pinVersion, approvalRevision, capability, sign,
+    operationId, lane, pinVersion, approvalRevision, approvedHash, capability, prepare, sign,
     retained: retained?.bytes instanceof Uint8Array ? { bytes: Uint8Array.from(retained.bytes) } : retained,
     stages: Array.isArray(stages) ? stages.map((stage) => ({ name: stage?.name, send: stage?.send })) : stages,
   };

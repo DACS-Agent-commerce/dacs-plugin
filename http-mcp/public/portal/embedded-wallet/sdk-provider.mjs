@@ -1371,7 +1371,7 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
   const maxWriteOs = 50n * OS_PER_DEM;
   const maxSignedBytes = 1_048_576;
   const signatureShape = { type: 'ed25519', data: '0x' + '0'.repeat(128) };
-  async function transactionConsent(operationId, plan, debit, address) {
+  async function transactionConsent(operationId, plan, debit, address, transaction) {
     if (!pin) return null;
     const create = plan.kind === DEVNET_AGREEMENT_STORAGE_KIND;
     if (create && debit.totalOs > maxWriteOs) throw new EmbeddedWalletError('unsupported', 'The write is above the 50 DEM ceiling per write.');
@@ -1392,7 +1392,7 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
     }
     const scope = project();
     const identity = { operationId, pinVersion, approvalRevision: await sha256HexOfText(scope) };
-    return { lane, identity, matches: content => project(content) === scope };
+    return { lane, identity, approvedHash: await sha256HexOfText(JSON.stringify(transaction)), matches: content => project(content) === scope };
   }
 
   // After a reload the saved record answers for a broadcast that started: nothing is asked, signed or sent again.
@@ -1426,7 +1426,7 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
   }
 
   // Marks `attempt` when the broadcast starts and keeps the broadcast's own failure for sendFailure.
-  async function runTransaction(consent, started, attempt, { confirm, beforeBroadcast, broadcast, ...rest }) {
+  async function runTransaction(consent, started, attempt, context, { confirm, beforeBroadcast, broadcast, ...rest }) {
     const steps = { ...rest, beforeBroadcast: () => beforeBroadcast().catch((error) => {
       // The lane saves this refusal. A code the relay made up is dropped, or the record would show it as the wallet's own.
       if (pin && error?.fromRelay && !knownRefusal(error)) error.code = 'relay_refusal';
@@ -1438,6 +1438,7 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
       try { return await broadcast(); } catch (error) { attempt.failure = error; throw error; }
     } };
     if (!consent) {
+      await steps.prepare();
       await steps.sign();
       await steps.beforeConfirm();
       await steps.confirm();
@@ -1448,7 +1449,12 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
     const approval = () => generation === started || 'locked';
     const { boundary, innerSigner } = live;
     const sign = handle => steps.sign(spec => innerSigner.armStep({ ...spec, handle, kind: 'transaction' }));
-    const { outcomes } = await boundary.transaction({ ...steps, sign, lane: consent.lane, identity: consent.identity, approval });
+    const prepare = async () => {
+      await steps.prepare();
+      // The next save uses the lane up. Unless its records can be read afterwards, no answer may call it unused.
+      context.openingKinds = ['signing-started'];
+    };
+    const { outcomes } = await boundary.transaction({ ...steps, prepare, sign, lane: consent.lane, identity: consent.identity, approvedHash: consent.approvedHash, approval });
     const final = outcomes.at(-1);
     if (final.state === 'unknown') throw attempt.confirmation ?? attempt.failure ?? final.cause;
     return final.result;
@@ -1525,7 +1531,7 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
     const fee = await nodeRead(demos, started, 'getNetworkParameters', {}, (v) => typeof v?.networkFee === 'number' && typeof v?.rpcFee === 'number');
     const debit = nativeDebit(plan, fee);
     if (!debit) throw new EmbeddedWalletError('unsupported', 'the node reported fees this wallet cannot show exactly before signing; nothing was signed');
-    const consent = await transactionConsent(operationId, plan, debit, address);
+    const consent = await transactionConsent(operationId, plan, debit, address, tx);
     const pinned = pin && await pin.ensure();
     const view = pin && await pinnedView(await readNetwork(demos, started));
     await approvedWrite(started, {
@@ -1554,11 +1560,11 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
         && c.custom_charges == null && nativeEditsMatch(c.gcr_edits, plan, address, postFork)
         && feesMatch(c.transaction_fee, debit, postFork) && c.transaction_fee.rpc_address === null;
     };
+    const prepare = async () => { if (pin) await bind(); };
     const sign = async arm => {
       if (transport.devnetNative) {
         // Only a timestamped payload has a stable transfer digest. Otherwise the SDK stamps it.
         const prepared=Number.isSafeInteger(tx.content.timestamp) && tx.content.timestamp > 0;
-        if (pin) await bind();
         if (pin) await pin.ensure();
         const transfer = prepared && { nonce: plan.nonce, to: plan.to, amountOs: plan.amountOs.toString(), payloadDigest: await nativePayloadDigest(tx.content) };
         lease = await bindingCall({ phase: 'signature', binding: networkFence, ...(transfer && { transfer }) });
@@ -1607,7 +1613,7 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
     };
     const attempt = {};
     try {
-      return await runTransaction(consent, started, attempt, { sign, beforeConfirm, confirm, beforeBroadcast,
+      return await runTransaction(consent, started, attempt, context, { prepare, sign, beforeConfirm, confirm, beforeBroadcast,
         broadcast: () => broadcastOnce(demos, validity, plan.nonce) });
     } catch (error) {
       throw sendFailure(attempt, error, signed?.hash, plan.nonce);
@@ -1668,7 +1674,7 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
         storageFeeOs: debit.amountOs.toString(), gasOs: debit.gasOs.toString(), networkFeeOs: debit.networkFeeOs.toString(),
         rpcFeeOs: debit.rpcFeeOs.toString(), additionalFeeOs: debit.additionalFeeOs.toString(), totalOs: debit.totalOs.toString(),
       });
-      consent = await transactionConsent(operationId, plan, debit, address);
+      consent = await transactionConsent(operationId, plan, debit, address, plan.transaction);
       if (pin) view = await pinnedView(network);
       await approvedWrite(started, { method: 'sendTransaction', address,
         purpose: `Create immutable ${plan.artifactKind} for job ${plan.jobId}. Total debit ${formatDem(debit.totalOs)} DEM (${source ? 'explicit independently supplied source pin; single node, finality not established' : 'SIMULATED fixture; no real consensus'}).${review}`,
@@ -1685,7 +1691,7 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
     }
     let signed, answer, validity, issued, originalSignedBytes;
     const matches = content => anchorContentMatches(content, plan, debit, address, postFork);
-    const sign = async arm => {
+    const prepareSigning = async () => {
       if (tp1) takeBinding(await sourcePhase({ phase: 'bind' }));
       if (pin) await checkNonceLane();
       if (demos.rpc_url !== transport.rpcUrl) throw new EmbeddedWalletError('payload_mismatch', 'the approved anchor RPC route changed; nothing was signed');
@@ -1696,6 +1702,8 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
       if (pin) await pinnedView(recheckedNetwork, view);
       if (await nextNonce(demos, started, address) !== plan.nonce) throw new EmbeddedWalletError('stale_plan', 'the wallet nonce changed during approval; nothing was signed');
       if (pin) await recheckFees(demos, started, debit);
+    };
+    const sign = async arm => {
       if (source) lease = await sourcePhase({ phase: 'signature', binding });
       ({ signed, answer } = await signApproved({ demos, transaction: plan.transaction, nonce: plan.nonce, consent, arm, matches, started, view }));
       stillCurrent(started);
@@ -1761,7 +1769,7 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
     try {
       return await journal.withWalletLock(lane, async () => {
         await prepare();
-        return runTransaction(consent, started, attempt, { sign, beforeConfirm, confirm, beforeBroadcast, broadcast });
+        return runTransaction(consent, started, attempt, context, { prepare: prepareSigning, sign, beforeConfirm, confirm, beforeBroadcast, broadcast });
       });
     } catch (error) {
       throw sendFailure(attempt, error, signed?.hash, plan.nonce);

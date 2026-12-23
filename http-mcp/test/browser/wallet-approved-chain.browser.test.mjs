@@ -58,8 +58,8 @@ for (const kind of KINDS) {
       assert.equal(w.prompts.length, 1, name);
       assert.ok(w.events.includes('sign'), name);
       assert.deepEqual([w.inputs, posts(w)], [[], []], name);
-      assert.deepEqual([answer.success, answer.data.state], [false, 'held'], name);
-      assert.deepEqual(kindsOf(w), [], name);
+      assert.deepEqual([answer.success, answer.data.state], [false, 'withheld'], name);
+      assert.deepEqual(kindsOf(w), ['signing-started'], name);
       w.restore();
     }
   });
