@@ -83,7 +83,9 @@ the switch on, `prepare_purchase`, `get_purchase_status` and `verify_deal`:
   (`ref`, `txHash`, `anchorReceipt`, including the ones before the cut) for that purchase.
   No payment or authorization decision reads this copy. The same labelling is applied with the
   switch on and off. The purchase record keeps the full report. The portal
-  marks saved strings and containers cut at 4,096 characters or children.
+  marks saved strings and containers cut at 4,096 characters or children. With the
+  switch on, the delivered report is the exception: the page gets it whole, without a
+  top-level `signature`, because it recomputes the hash.
 - keep `structuredContent.protocol.delivery.report` only when the view accepts
   the stage, service layer, report shape, locator, payload hash and recomputed
   SHA-256. Otherwise the field is `null`.
@@ -97,6 +99,8 @@ the switch on, `prepare_purchase`, `get_purchase_status` and `verify_deal`:
   Between `<DACS_SELLER_DATA_JSON>` delimiters is one JSON string containing
   the beginning of the escaped report. The same limit includes its quotes.
   The App shows this preview with a truncation notice and no artifact panel.
+  The portal gets no part of such a report. It says that the report is too long to
+  show there and that the assistant can read the beginning of it with the purchase status.
 - repeat the label and text in `content[0].text` after the summary. Only a
   complete report includes a line with its hash and coordinates. The summary
   describes availability, the stage and, for previews, verification and
