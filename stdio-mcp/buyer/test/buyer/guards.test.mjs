@@ -19,7 +19,7 @@ function workspace(t) {
   const target = join(keys, 'example'), keystorePath = join(root, 'current');
   fs.writeFileSync(target, '');
   fs.symlinkSync(target, keystorePath);
-  const markers = [join(stateDir, 'KILL'), join(stateDir, 'STOP'), join(keys, 'KILL')];
+  const markers = [join(stateDir, 'KILL'), join(stateDir, 'STOP'), join(keys, 'KILL'), join(keys, 'STOP')];
   return {root, stateDir, target, keystorePath, markers};
 }
 
