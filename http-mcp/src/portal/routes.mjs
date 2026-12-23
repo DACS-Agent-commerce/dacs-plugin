@@ -20,7 +20,7 @@ import { AccountError } from '../accounts.mjs';
 import { OutboundError } from '../util/http.mjs';
 import { allowlistedCause, sellerRefusalCode } from '../util/allowlisted-cause.mjs';
 import { RELAY_PHASES, RelayAccessError } from '../wallet/relay-access.mjs';
-import { savedStateView } from './saved-state-view.mjs';
+import { savedField, savedStateView } from './saved-state-view.mjs';
 import { handoffRefusal } from './handoff-refusal.mjs';
 import { SCOPE_DESCRIPTIONS, RESOURCE_SCOPES } from '../auth/scopes.mjs';
 import { transaction } from '../store/database.mjs';
@@ -176,7 +176,10 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
     } catch (error) {
       const status = errorStatus(error);
       if (status === 500) logger.error('portal_error', { path: req.path, message: error.message });
-      res.status(status).json({ ...errorBody(error, status), ...(error.details ? { details: error.details } : {}), ...(error.buyerFunding ? { buyerFunding: error.buyerFunding } : {}) });
+      const body = errorBody(error, status);
+      body.message = savedField(body.message);
+      res.status(status).json({ ...body, ...(error.details ? { details: savedField(error.details) } : {}),
+        ...(error.buyerFunding ? { buyerFunding: savedField(error.buyerFunding) } : {}) });
     }
   };
   const address = (value) => normalizeDemosAddress(value);
@@ -328,8 +331,8 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
     // Only while this process runs the purchase's Agreement plan step.
     ...(purchases.planRunning?.(operation) ? { planRunning: true } : {}),
     ...(config.portalAutoAdvance==='on'?{autoAdvance:{requiresSignature:requiresSignature(operation)}}:{}),
-    ...(config.sellerIdentities === 'on' ? { sellerName: operation.state?.sellerDisplayName, ...(sellerIdentity ? { sellerIdentity } : {}) } : {}),
-    ...(config.showcaseLedger ? { showcaseProgress: showcaseProgress({ operation, history: purchases.status(operation.accountId, operation.id).history, protocol: purchases.portalEvidence(operation).protocol, evidence: purchases.portalEvidence(operation) }) } : {}),
+    ...(config.sellerIdentities === 'on' ? { sellerName: savedField(operation.state?.sellerDisplayName), ...(sellerIdentity ? { sellerIdentity: savedField(sellerIdentity) } : {}) } : {}),
+    ...(config.showcaseLedger ? { showcaseProgress: savedField(showcaseProgress({ operation, history: purchases.status(operation.accountId, operation.id).history, protocol: purchases.portalEvidence(operation).protocol, evidence: purchases.portalEvidence(operation) })) } : {}),
     ...extra,
   });
   if(config.portalAutoAdvance==='on')router.post('/portal/api/purchase/:id/auto/recheck',json,api(async(req)=>{
