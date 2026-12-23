@@ -83,5 +83,8 @@ export function createAccountService({ db, builtinIssuer, now = () => Date.now()
     return walletByAddress.get(address)?.account_id ?? null;
   }
 
-  return { getAccount, loginWithWallet, linkWallet, resolveFromToken, listWallets, walletOwner };
+  // The current link's challenge changes on a relink, even for the same account.
+  const walletLinkGeneration = address => walletByAddress.get(address)?.link_challenge_id ?? null;
+
+  return { walletLinkGeneration, getAccount, loginWithWallet, linkWallet, resolveFromToken, listWallets, walletOwner };
 }

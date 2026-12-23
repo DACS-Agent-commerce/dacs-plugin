@@ -514,6 +514,8 @@ test('a real budget refusal stops Start', async t => {
 });
 
 const stops = [['KILL'], ['STOP'], ['KILL', 'STOP']];
+// `index` is the last budget call that may be made. The exact number of budget calls and approvals
+// shows which check stopped the step, so a later check cannot hide a missing earlier one.
 async function interrupt(t, step, point, change, index = step * 3) {
   const h = await setup(t), wallet = await keystore(h);
   const reached = Promise.withResolvers(), release = Promise.withResolvers();
@@ -527,7 +529,8 @@ async function interrupt(t, step, point, change, index = step * 3) {
     if (hold && change) await pause();
   };
   const entry = step === 1 ? 1 : 4;
-  h.afterSave = async row => { if (point === 'save' && row.status === stages[entry]) await pause(); };
+  const pausedSave = {save: stages[entry], entry: stages[entry - 1]}[point];
+  h.afterSave = async row => { if (row.status === pausedSave) await pause(); };
   const operation = h.buy();
   const prior = stages.slice(0, entry + Number(point === 'save'));
   await paused(operation, reached, release, async () => {
@@ -538,7 +541,7 @@ async function interrupt(t, step, point, change, index = step * 3) {
     assert.deepEqual(saved(h), prior);
     assert.equal((await h.journal.read()).revision, prior.length);
     if (change === 'expiry' && point === 'budget') h.expireDuringRead = true;
-    if (change === 'expiry' && point === 'save') h.time = h.offer.expiresAt;
+    if (change === 'expiry' && point !== 'budget') h.time = h.offer.expiresAt;
     if (change === 'deadline') h.time = h.offer.expiresAt;
     if (change === 'listing') h.verified.listing.pricing.price.amount = '2';
     if (stops.includes(change)) for (const marker of change) fs.writeFileSync(join(h.stateDir, marker), '');
@@ -551,6 +554,10 @@ async function interrupt(t, step, point, change, index = step * 3) {
     const message = stops.includes(change) ? 'Writes are stopped' : change === 'listing' ? 'quote_changed' :
       change === 'deadline' ? 'quote_expired_or_unbounded' : EXPIRED;
     await assert.rejects(operation, {message});
+    assert.equal(count, index);
+    // The first answer comes before the approval; a changed or expired Listing then stops before it is asked.
+    const asked = point === 'budget' ? index % 3 !== 1 || change === 'expiry' || stops.includes(change) : point === 'save';
+    assert.equal(h.approvals.length, step - 1 + Number(asked));
     assert.equal(h.calls.length, step - 1);
     assert.deepEqual(saved(h), [...prior, step === 1 ? 'refused' : 'pay_refused']);
     assert.equal((await h.journal.read()).revision, prior.length + 1);
@@ -563,7 +570,10 @@ test('an unanswered budget check holds Start and Pay', async t => {
 
 test('expiry, a changed Listing or a stop during the budget check stops the wallet step', async t => {
   for (const step of [1,2]) {
-    for (const change of ['expiry','listing',...stops,'deadline']) await interrupt(t, step, 'budget', change);
+    for (const change of ['expiry',...stops]) await interrupt(t, step, 'entry', change, step * 3 - 3);
+    for (let index = step * 3 - 2; index <= step * 3; index++) {
+      for (const change of ['expiry','listing',...stops,'deadline']) await interrupt(t, step, 'budget', change, index);
+    }
     for (const change of [null,'expiry',...stops]) await interrupt(t, step, 'save', change);
   }
 });
