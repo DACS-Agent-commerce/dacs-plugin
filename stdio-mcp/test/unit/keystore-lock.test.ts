@@ -4,7 +4,7 @@
  */
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
-import fs, { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import fs, { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -399,6 +399,31 @@ test('a server started while the lock was taken says that it must be restarted, 
   unlinkSync(running.lock);
   for (const text of await shown()) assert.ok(text.endsWith(RESTART), text);
   await approved(running);
+});
+
+test('a keystore in a folder this server cannot write to signs nothing and says what is missing', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'keystore-lock-'));
+  t.after(() => { chmodSync(dir, 0o700); rmSync(dir, { recursive: true, force: true }); });
+  const h = await locked(t, { keystorePath: join(dir, 'wallet') });
+  const approval = await approved(h);
+  const refused = async (why: string) => {
+    const r = await h.call('demos_tx_submit', approval);
+    assert.equal(r.text, 'Error: The folder of the keystore must be writable for the wallet lock; nothing was signed.', why);
+    assert.equal(r.isError, true);
+    assert.deepEqual([h.names(), h.reserves(), existsSync(h.lock)], [[], 0, false]);
+  };
+  chmodSync(dir, 0o500);
+  await refused('a folder without the write permission');
+  chmodSync(dir, 0o700);
+  for (const code of ['EPERM', 'EROFS']) {
+    const restore = replaceFs(t, 'openSync', (open, path, ...rest) => {
+      if (path === h.lock) throw Object.assign(new Error('synthetic refusal'), { code });
+      return open(path, ...rest);
+    });
+    await refused(code);
+    restore();
+  }
+  assert.equal((await h.call('demos_tx_submit', approval)).json?.status, 'included', 'the approval was not used up');
 });
 
 test('a keystore path that cannot be resolved refuses, and no lock file is made', async (t) => {
