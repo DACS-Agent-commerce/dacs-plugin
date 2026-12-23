@@ -20,7 +20,8 @@
 // src/sdk/switch-on.mjs: the startup TP-1 binding, one set of client purchase
 // objects per buyer session, and, with DACS_INTENT_APPROVAL on, the Agreement
 // CREATE delivery and its challenge, claim and pass routes, which read KILL on
-// every call and share the portal's relay capability store. A new purchase is
+// every call and share the portal's relay capability store. The paid purchase
+// path is held (src/sdk/purchase-hold.mjs), and behind the hold a new purchase is
 // refused until the host has a passive purchase reader. Its chain reader adds the
 // client's public testnet reads, pinned to the SDK record's chain identity. The
 // native relay mounts passive reads and retained readback only. Its signed
@@ -52,6 +53,7 @@ import { createChallengeService } from './wallet/challenges.mjs';
 import { createOperationStore } from './operations.mjs';
 import { createDemosChainReader } from './sdk/chain-reader.mjs';
 import { createPurchasesOff, LISTING_VERIFICATION_OFF } from './sdk/activation-seams.mjs';
+import { createRecoveryGate, createRecoveryRows, recoverAtStartup, watchClosings } from './sdk/purchase-recovery.mjs';
 import { composeSdkPurchasesOn, preflightSwitchOn, releasePreparedOwner } from './sdk/switch-on.mjs';
 import { createStopFileCheck, createStopFileCheckSync } from './stop-file.mjs';
 import { createAgreementCreateRouter } from './portal/agreement-create-routes.mjs';
@@ -140,7 +142,7 @@ export async function createApp(options) {
 // The composition's relay views read the journal, so they close before it.
 async function closeApp(cleanup, { startupFailed = false } = {}) {
   for (const release of [
-    cleanup.stopPurge, cleanup.drainPolls, cleanup.closeSteps, cleanup.closeMcp,
+    cleanup.stopWatching, cleanup.stopPurge, cleanup.drainPolls, cleanup.closeSteps, cleanup.closeMcp,
     cleanup.closeSdk, cleanup.closeJournal, cleanup.closeDatabase, cleanup.releaseOwner,
   ]) {
     if (!release) continue;
@@ -185,11 +187,22 @@ async function assembleApp(options, cleanup) {
     : null;
   const chain = config.chain ? createDemosChainReader({ ...config.chain, fetchImpl, chainReads }) : null;
   // The CREATE delivery's write stop reads the KILL file at each call.
+  const held = new Map();
   const sdk = config.sdkPurchases === 'on'
-    ? await composeSdkPurchasesOn({ config, db, accounts, ops, coordinates, challenges, directory, chain, fetchImpl, now, logger, preparedOwner, recorderNamespace,
+    ? await composeSdkPurchasesOn({ held, config, db, accounts, ops, coordinates, challenges, directory, chain, fetchImpl, now, logger, preparedOwner, recorderNamespace,
       listingVerifierFactory, stopped: createStopFileCheckSync({ dataDir: config.dataDir, logger }), preflight, purchaseClientNamespace })
     : null;
   if (sdk) cleanup.closeSdk = () => sdk.close();
+  let clientJournal = null, clientJournalOpens = 0;
+  // Hold every unfinished purchase and read it back before any route or tool can reach a purchase action.
+  if (sdk) {
+    clientJournalOpens++;
+    clientJournal = openClientJournal({ config, db });
+    cleanup.closeJournal = () => clientJournal.close();
+    await recoverAtStartup({ descriptor: sdk, journal: clientJournal, db, held, logger, now });
+    sdk.installRecoveryGate({ beforeAdmittedEffect: createRecoveryGate({ descriptor: sdk, held }) });
+    cleanup.stopWatching = watchClosings({ ops, rows: createRecoveryRows({ db, now }), logger });
+  }
   const verifier = sdk?.verifier ?? LISTING_VERIFICATION_OFF;
   const purchases = sdk?.purchases ?? createPurchasesOff();
   const intents = config.intentApproval === 'on';
@@ -324,9 +337,9 @@ async function assembleApp(options, cleanup) {
     app.use(createTp1AuthorityRouter({ config, readAuthority, limiter: createRateLimiter({ limit: TP1_AUTHORITY_READS_PER_MINUTE, windowMs: 60_000, now }), logger,
       maxAgeMs: TP1_AUTHORITY_MAX_AGE_MS, now }));
   }
-  let clientJournal = null, clientJournalOpens = 0, routeInputs, tp1Relay = null;
+  let routeInputs, tp1Relay = null;
   {
-    if (sdk || db.prepare('SELECT 1 FROM agreement_create_deliveries LIMIT 1').get()) {
+    if (!sdk && db.prepare('SELECT 1 FROM agreement_create_deliveries LIMIT 1').get()) {
       clientJournalOpens++;
       clientJournal = openClientJournal({ config, db });
       cleanup.closeJournal = () => clientJournal.close();

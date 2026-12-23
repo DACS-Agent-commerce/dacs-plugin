@@ -115,6 +115,10 @@ test('createEnabledApp hands one checked endpoint, one prepared owner and the sa
 });
 
 test('startup failures print their own line and exit status, and an unknown failure is rethrown', () => {
+  const mismatch = Object.assign(new Error('purchase state schema mismatch: signed_relay_grants differs'), {
+    code: 'purchase_state_schema_mismatch',
+  });
+  assert.equal(startupFailure(mismatch), 'startup error: ' + mismatch.message);
   assert.equal(startupFailure(new ConfigError('DACS_PUBLIC_ORIGIN is required')), 'configuration error: DACS_PUBLIC_ORIGIN is required');
   for (const name of PREFLIGHT_NAMES) {
     assert.equal(startupFailure(new ConfigError(`${name}: why`, name)), `configuration error: ${name}: why`, `${name} as a ConfigError`);

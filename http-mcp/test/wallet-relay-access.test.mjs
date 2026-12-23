@@ -121,6 +121,7 @@ test('a capability past its handoff expiry is refused, and readback with it answ
   w.clock.at += HOUR;
   assert.ok(refusedByRelay(await w.post(RPC_PATH, nodeRead, w.capability)));
   for (const phase of ['bind', 'release']) assert.ok(refusedByRelay(await w.post(BINDING_PATH, { phase, address: fixture.wallet }, w.capability)));
+  assert.ok(refusedByRelay(await w.post(BINDING_PATH, leasedRelease(fixture.wallet), w.capability)));
   assert.equal(w.selected.length, 0);
   assert.ok(readFromRetainedRecord(await w.post(BINDING_PATH, w.body, w.capability)));
   assert.throws(() => w.mint('op-relay', RELAY_PHASES), RelayAccessError);

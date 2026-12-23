@@ -289,7 +289,9 @@ of the process connection and journal. The public profile requires a successful
 startup binding and an HTTPS origin. Present the purchase's relay capability in
 the `x-dacs-relay-access` header. The portal's approve and handoff answers
 include one, as `relayAccess: {capability, expiresAt}`, whenever they hand the
-wallet a payment payload. The capability hash stays on the server. A live handoff
+wallet a payment payload. The capability hash stays on the server. The paid
+purchase path is held (see [SWITCHES.md](SWITCHES.md)), so no payment payload is
+handed over now. A live handoff
 and bound buyer session allow network information, network parameters, the last
 block number and the linked wallet's nonce.
 
