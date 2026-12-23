@@ -26,7 +26,7 @@ const { loadConfig } = await import('../src/config.mjs');
 const { createApp } = await import('../src/app.mjs');
 const { createLogger } = await import('../src/util/log.mjs');
 const { composeSdkPurchasesOn, preflightSwitchOn } = await import('../src/sdk/switch-on.mjs');
-const { FIXTURE_CHAIN, NODE_ORIGIN, accountOf, clientRefusal, postJson, prepareArgs, prepareRefused, routedFetch, seedHandoffPurchase, switchOnHarness, tp1Node } = await import('./helpers/switch-on-world.mjs');
+const { FIXTURE_CHAIN, NODE_ORIGIN, accountOf, clientRefusal, postJson, prepareArgs, prepareRefused, routedFetch, seedHandoffPurchase, switchOnHarness, switchedOn, tp1Node } = await import('./helpers/switch-on-world.mjs');
 const { STORED_PAYMENT } = await import('./helpers/purchase-hold-world.mjs');
 const { BINDING_PATH, RPC_PATH } = await import('./helpers/relay-world.mjs');
 
@@ -598,4 +598,89 @@ test("the off app's retire route reads the account nonce once per authenticated 
   await app.restart(false);
   await checkPending(cases[0].w);
   assert.deepEqual(node.calls, []);
+});
+
+/** Boots a switch-on app with the evidence recorder over `config` and `node`, optionally timing out the startup binding. */
+async function bootEvidenceApp(t, { config, node, clock, timeout = false }) {
+  if (timeout) t.mock.timers.enable({ apis: ['setTimeout'] });
+  const starting = createApp({ config, fetchImpl: routedFetch(node), logger: createLogger({ level: 'error', sink: () => {} }),
+    recorderNamespace: { createPurchaseEvidenceRecorder }, now: clock.now });
+  if (timeout) {
+    try {
+      if (await Promise.race([starting.then(() => false, () => false), node.requested.then(() => true)])) t.mock.timers.tick(10_000);
+      await starting;
+    } finally {
+      t.mock.timers.reset();
+    }
+  }
+  const app = await starting;
+  const server = http.createServer(app.app);
+  let closed = false;
+  const close = async () => {
+    if (closed) return;
+    closed = true;
+    if (server.listening) await new Promise((resolve) => { server.close(resolve); server.closeAllConnections(); });
+    await app.close();
+  };
+  t.after(close);
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  return { app, origin: `http://127.0.0.1:${server.address().port}`, close };
+}
+
+test('with SDK purchases on and the startup binding refused or timed out, the CREATE journal and result routes still record retained evidence through the passive ports while refusing a new dispatch', async (t) => {
+  const cases = [
+    ['refused', () => tp1Node({ chainIdentity: FIXTURE_CHAIN }), false, 'tp1_connection_unverified'],
+    ['timed out', () => tp1Node({ mode: 'gated' }), true, 'tp1_authority_timeout'],
+  ];
+  for (const [label, makeNode, timeout, code] of cases) {
+    const dataDir = mkdtempSync(join(tmpdir(), 'switch-on-evidence-'));
+    t.after(() => rmSync(dataDir, { recursive: true, force: true }));
+    const env = { DACS_PUBLIC_ORIGIN: 'http://127.0.0.1:9', DACS_ALLOW_INSECURE_LOCALHOST: '1', DACS_OAUTH_COOKIE_KEYS: 'k'.repeat(64),
+      DACS_DATA_DIR: dataDir, DACS_INTENT_APPROVAL: 'on' };
+    const config = switchedOn({ chain: { rpcUrl: NODE_ORIGIN, network: 'demos-testnet', timeoutMs: 1000 } })(loadConfig(env));
+    const at = Date.now(), clock = { now: () => at };
+
+    const first = await bootEvidenceApp(t, { config, node: tp1Node(), clock });
+    const firstPorts = first.app.services.switchOn.createSwitchOnEvidencePorts({ journal: first.app.services.clientJournal });
+    const h = { app: first.app, origin: first.origin };
+    const w = await claimEvidence({ h, clock, ports: firstPorts });
+    const other = await claimEvidence({ h, clock, ports: firstPorts }, { nonce: 2 });
+    assert.deepEqual(await w.put(w.first), { status: 200, record: w.first, stored: true }, label);
+    await first.close();
+
+    const node = makeNode();
+    const second = await bootEvidenceApp(t, { config, node, clock, timeout });
+    h.app = second.app;
+    h.origin = second.origin;
+    const { switchOn, clientJournal: journal, clientJournalOpens } = h.app.services;
+    assert.deepEqual(switchOn.startupResult, { ok: false, binding: null, failureCode: code }, label);
+    assert.deepEqual((await healthOf(h)).binding, { state: 'refused', code }, label);
+    assert.equal(clientJournalOpens, 1, label);
+    const readsAfterStartup = node.reads.length;
+
+    assert.equal((await w.send('journal', { op: 'get', lane: w.lane }, '')).status, 404, label);
+    assert.equal((await w.send('result', w.report, '')).status, 404, label);
+    assert.deepEqual(await w.get(), { status: 200, record: w.first }, label);
+    assert.deepEqual(await w.put(w.first), { status: 200, record: w.first, stored: false }, label);
+    assert.deepEqual(await w.put(w.accepted), { status: 200, record: w.pending, stored: true }, label);
+    assert.deepEqual(await w.current(), w.pending, label);
+    assert.deepEqual(w.events().map((event) => event.record), [w.first, w.accepted], label);
+
+    assert.deepEqual(await w.result(), { status: 200, recorded: true, count: 1 }, label);
+    assert.deepEqual(await w.result(), { status: 200, recorded: true, count: 1 }, label);
+    const ports = switchOn.createSwitchOnEvidencePorts({ journal });
+    assert.deepEqual(await ports.recorder.resultHistory(w.jobId), [{ deliveryId: w.jobId, ...w.report, seq: 1, verified: false }], label);
+
+    assert.deepEqual(await other.put(other.first), { status: 409, error: code, message: code }, label);
+    assert.deepEqual(other.events(), [], label);
+    assert.equal(node.reads.length, readsAfterStartup, label);
+
+    if (timeout) {
+      node.release();
+      await new Promise((resolve) => setImmediate(resolve));
+      assert.deepEqual(await w.result({ state: 'unknown' }), { status: 200, recorded: true, count: 2 }, label);
+      assert.deepEqual(await other.put(other.first), { status: 409, error: code, message: code }, label);
+    }
+    await second.close();
+  }
 });
