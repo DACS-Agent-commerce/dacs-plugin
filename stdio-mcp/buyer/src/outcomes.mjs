@@ -2,6 +2,7 @@
 // of an error or a seller are passed on.
 import { OperationError } from '@kynesyslabs/dacs-client';
 import { gateRefusalText } from './purchase-gates.mjs';
+import { OUTWARD_REFUSALS } from './seller-output.mjs';
 
 /** Every class an outcome can have. */
 export const OUTCOME_CLASSES = Object.freeze(['result', 'progress', 'unknown', 'suspended', 'held', 'readback-only', 'not-started', 'refused']);
@@ -65,38 +66,30 @@ export function outcomeOf(given, { earlierAttempts, context } = {}) {
 }
 
 const PAYMENT_TRACES = ['protocol_native_wallet_guard_issued', 'protocol_native_transfer_observed', 'broadcast_reported', 'payment_uncertain'];
+const ORDER_ENDED = id => `The order for purchase ${id} was recorded but never paid. This purchase has ended. The seller was not paid. `
+  + 'No payment was signed or sent. Only the fee for recording the order was spent. If the seller acts on this order later, the purchase stays ended.';
+/** The five fixed ending texts for one purchase ID. */
+export const endingTexts = id => Object.freeze([
+  ORDER_ENDED(id),
+  `${ORDER_ENDED(id)} The seller has acted on this order. The purchase stays ended and you owe no payment here.`,
+  `Purchase ${id} has ended. The seller was not paid. This computer cannot tell whether the order was recorded.`,
+  `Purchase ${id} was cancelled before its order was recorded. Nothing was paid.`,
+  `Purchase ${id} ran out of time and has ended. Nothing was paid.`,
+]);
 /** How a cancelled or expired purchase ended, `{code, text}`, or null without proof that no payment was signed or sent. */
 export function endingOf({ id, status, state }, history) {
   const { nativePaymentLaneIssued, planned, walletAnchor, agreement, commitment } = state?.protocol ?? { nativePaymentLaneIssued: true };
   if (!['cancelled', 'expired'].includes(status) || nativePaymentLaneIssued === true || !Array.isArray(history)
     || history.some(entry => PAYMENT_TRACES.includes(entry?.type))) return null;
-  if (agreement?.anchorReceipt) {
-    return { code: 'order_recorded_never_paid', text: `The order for purchase ${id} was recorded but never paid. This purchase has ended. The seller was not paid. `
-      + 'No payment was signed or sent. Only the fee for recording the order was spent. If the seller acts on this order later, the purchase stays ended.'
-      + (commitment ? ' The seller has acted on this order. The purchase stays ended and you owe no payment here.' : '') };
-  }
-  if (planned || walletAnchor) return { code: 'ended_record_unknown', text: `Purchase ${id} has ended. The seller was not paid. This computer cannot tell whether the order was recorded.` };
+  const [order, orderActed, unknown, cancelled, expired] = endingTexts(id);
+  if (agreement?.anchorReceipt) return { code: 'order_recorded_never_paid', text: commitment ? orderActed : order };
+  if (planned || walletAnchor) return { code: 'ended_record_unknown', text: unknown };
   if (agreement) return null;
-  return status === 'cancelled' ? { code: 'cancelled_unpaid', text: `Purchase ${id} was cancelled before its order was recorded. Nothing was paid.` }
-    : { code: 'expired_unpaid', text: `Purchase ${id} ran out of time and has ended. Nothing was paid.` };
+  return status === 'cancelled' ? { code: 'cancelled_unpaid', text: cancelled } : { code: 'expired_unpaid', text: expired };
 }
 
-const NOTHING = 'Nothing was signed or paid.';
-const PLAIN = Object.freeze({
-  approval_record_full: 'The approval record on this computer is full, so no new purchase can start. Nothing was prepared, approved or paid. '
-    + 'Finish or cancel your open purchases, then try again. If none is open, keep the record file and ask for help. Do not delete it.',
-  purchase_charge_cap: `The fees and storage for this purchase would cost more than this buyer's limit. You were not asked to approve anything. ${NOTHING}`,
-  approval_expired: `You did not answer in time. That is not an approval. ${NOTHING}`,
-  approval_declined: `You declined. ${NOTHING}`,
-  approval_not_given: 'This purchase ended before anything was sent, and nothing was paid.',
-  purchase_limit_missing: `No daily limit is set on this computer, so no purchase can start. You were not asked to approve anything. ${NOTHING}`,
-  purchase_limit_damaged: `The saved daily limit on this computer is damaged or cannot be read, so no purchase can start. You were not asked to approve anything. ${NOTHING}`,
-  purchase_budget_cap_exceeded: `Your daily limit does not allow this purchase now. You were not asked to approve anything. ${NOTHING}`,
-  approval_card_invalid: `The text to sign could not be shown in full, so you were not asked. ${NOTHING}`,
-  approval_prompt_mismatch: `The text to sign is not the text you were shown. ${NOTHING}`,
-});
-/** The fixed text of a refusal before anything was signed, or null. */
-export const plainRefusal = code => typeof code === 'string' && Object.hasOwn(PLAIN, code) ? PLAIN[code] : null;
+/** The fixed text of an outward refusal, or null. */
+export const plainRefusal = code => typeof code === 'string' && Object.hasOwn(OUTWARD_REFUSALS, code) ? OUTWARD_REFUSALS[code] : null;
 
 /**
  * The closed code for a refusal of the wallet's spending ledger. The ledger gives a missing, a damaged and a used-up limit the same code.
@@ -108,8 +101,7 @@ export function limitRefusal(error) {
   return words.endsWith(' does not exist; purchases are blocked') ? 'purchase_limit_missing' : 'purchase_limit_damaged';
 }
 
-// Codes a tool may answer whatever class throws them.
-const PASSED = ['funded_purchase_unavailable', 'approval_expiry_invalid', 'directory_origin_required', 'testnet_admission_refused', 'approval_terminal_unavailable'];
+const isOutward = code => Object.hasOwn(OUTWARD_REFUSALS, code);
 /**
  * The closed answer `{code, message?, blockingPurchaseId?, fields?}` of a tool for anything thrown. Later pages and steps refuse with the
  * same codes as the first approval, so except for a full record a fixed text needs `details.beforeSigning`, which only `buy` sets.
@@ -117,7 +109,7 @@ const PASSED = ['funded_purchase_unavailable', 'approval_expiry_invalid', 'direc
 export function toolRefusal(error) {
   try {
     const { code, details } = error;
-    if (!isCode(code) || !(error instanceof OperationError || PASSED.includes(code))) return { code: REFUSED };
+    if (!isCode(code) || !(error instanceof OperationError || isOutward(code))) return { code: REFUSED };
     const gateText = gateRefusalText(error), message = gateText ?? (code === 'approval_record_full' || details?.beforeSigning === true ? plainRefusal(code) : null);
     return { code, ...(message && { message }), ...(gateText && code === 'purchase_wallet_blocked' && { blockingPurchaseId: details.blockingPurchaseId }),
       ...(gateText && code === 'buy_input_invalid' && { fields: details.fields }) };
