@@ -1,0 +1,354 @@
+// The checks that decide whether a purchase may start or go on. Journals, stores and the client's purchase service are the real
+// ones on real files; the network and the seller are scripted. Nothing here signs or sends.
+import { client, createWorld, MODE, prepare } from './purchase-world.mjs';
+import assert from 'node:assert/strict';
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+import { CREATE_STORAGE_RESERVE_OS, OperationError, PAID_WRITE_FEE_CEILING_OS } from '@kynesyslabs/dacs-client';
+import { addBinding, addIntent, closeSlots, keptRequest, markIssued, MAX_APPROVAL_SECTION_BYTES, MAX_CREATE_DATA_BYTES } from '../../src/approval-records.mjs';
+import { createPurchaseJournal, PURCHASE_JOURNAL_MAX_BYTES } from '../../src/journal.mjs';
+import { approvalRecordHasRoom, createPurchaseGates, gateRefusalText, purchaseInput, walletBlockedText } from '../../src/purchase-gates.mjs';
+import { approvalsOf, fillTo, idOf, openWorld, paidRequest } from './approval-archive-child.mjs';
+
+const seller = 'did:demos:agent:' + 'a'.repeat(64), request = Object.freeze({ listingId: 'fixture-report', version: 1, seller });
+const ANCHOR = '1:anchor-create', PAYMENT = '2:payment', bytesOf = value => Buffer.byteLength(JSON.stringify(value));
+const unused = name => () => assert.fail(`${name} was called`);
+const thrown = run => { try { run(); } catch (error) { return error; } return assert.fail('no refusal'); };
+const rejected = promise => promise.then(() => assert.fail('no refusal'), error => error);
+const gatesOver = (journal, more = {}) => createPurchaseGates({ service: { prepare: unused('prepare') }, journal, assertPayeeAllowed: unused('payee'), ...more });
+
+/** A journal on its own real file. `again()` opens the same file anew, as another process does. */
+async function openJournal(t) {
+  const dir = mkdtempSync(join(tmpdir(), 'purchase-gates-')), keystorePath = join(dir, 'wallet'), again = () => createPurchaseJournal({ keystorePath });
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  writeFileSync(keystorePath, '{}');
+  const journal = again(), file = keystorePath + '.purchases.json';
+  await journal.open();
+  return { journal, again, file, bytes: () => readFileSync(file, 'utf8') };
+}
+
+/** Save the approvals and paid requests of one purchase as its steps do, then claim the writes named in `issued`. */
+async function record(journal, id, { issued = [], closed = false, entry, rows = [] } = {}) {
+  await journal.withLock(async owner => {
+    const { approval1, approval2 } = approvalsOf(id), writes = [paidRequest(id, 'anchor-create'), paidRequest(id, 'payment')];
+    const save = change => journal.updateApprovals(owner, change);
+    await save(section => writes.reduce((next, write) => addIntent(next, { purchaseId: id, slot: write.slot, kept: keptRequest(write) }),
+      [approval1, approval2].reduce((next, binding, at) => addBinding(next, { purchaseId: id, approval: at + 1, binding }), section)));
+    if (issued.length) await save(section => issued.reduce((next, slot) => markIssued(next, { purchaseId: id, slot }), section));
+    if (closed) {
+      const closedRevision = journal.liveView().revision + 1;
+      await save(section => [1, 2].reduce((next, approval) => closeSlots(next, { purchaseId: id, approval, closedRevision }), section));
+    }
+  });
+  if (entry || rows.length) await journal.update(document => {
+    if (entry) document.entries[id] = { agreementAnchor: 'approved', payment: 'approved', ...entry };
+    if (entry?.payment === 'issued') document.active = id;
+    if (rows.length) (document.settlementIntents ??= []).push(...rows);
+  });
+}
+const settled = (purchaseId, stage, state = 'done') => ({ stage, key: `${purchaseId}:${stage}`, purchaseId, intentId: `${purchaseId}:${stage}`,
+  settlementId: `${purchaseId}:${stage}`, release: true, retained: { priceOs: '0', networkFeeOs: '0', storageFeeOs: '0' }, historySeq: 1, expectedRevision: 1,
+  state, ...state === 'closed-refused' && { code: 'settlement_refused' } });
+
+/** Require the whole blocked-wallet refusal: which purchase, which stage, and the text a person reads. */
+function expectBlocked(error, id, stage, paying = false) {
+  assert.ok(error instanceof OperationError, String(error));
+  assert.equal(error.code, 'purchase_wallet_blocked');
+  assert.deepEqual(error.details, { blockingPurchaseId: id, stage, paying });
+  assert.ok(Object.isFrozen(error.details));
+  assert.equal(error.message, walletBlockedText(id, stage, paying));
+  assert.equal(gateRefusalText(error), error.message);
+}
+
+test('a purchase request has one spelling and every other form names its field', () => {
+  for (const flag of ['newPurchase', 'new_purchase']) {
+    for (const [more, newPurchase] of [[{}, false], [{ [flag]: false }, false], [{ [flag]: true }, true]]) {
+      const input = purchaseInput({ ...request, ...more }, flag);
+      assert.deepEqual(input, { ...request, newPurchase });
+      assert.ok(Object.isFrozen(input));
+    }
+  }
+
+  const id = 'listingId is not a valid Listing ID.', who = "seller must be the seller's full lowercase identity.", version = 'version must be a whole number of at least 1.';
+  const extra = 'The request has a field that this tool does not know.', flagText = 'new_purchase must be true or false.', secret = 'private-value';
+  for (const [change, fields, ...sentences] of [
+    [{ listingId: undefined }, [['listingId', 'missing']], 'listingId is missing.'],
+    [{ version: undefined }, [['version', 'missing']], 'version is missing.'],
+    [{ seller: undefined }, [['seller', 'missing']], 'seller is missing.'],
+    ...['..', '', 'a b', 7, null, `${secret}/`].map(listingId => [{ listingId }, [['listingId', 'wrong']], id]),
+    ...['1', 0, 1.5, -1, null, 2 ** 53].map(value => [{ version: value }, [['version', 'wrong']], version]),
+    ...[`${seller}?foo=bar`, seller.toUpperCase(), 'demo-seller', '', null, [seller]].map(value => [{ seller: value }, [['seller', 'wrong']], who]),
+    ...['true', 1, null].map(value => [{ new_purchase: value }, [['new_purchase', 'wrong']], flagText]),
+    [{ mode: 'keystore' }, [[null, 'extra']], extra],
+    [{ newPurchase: true }, [[null, 'extra']], extra],
+    [{ mode: secret, [secret]: secret }, [[null, 'extra']], extra],
+    [{ seller: secret, listingId: undefined }, [['listingId', 'missing'], ['seller', 'wrong']], 'listingId is missing.', who],
+    [{ [secret]: 1, new_purchase: secret, version: 0 }, [['version', 'wrong'], ['new_purchase', 'wrong'], [null, 'extra']], version, flagText, extra],
+  ]) {
+    const error = thrown(() => purchaseInput({ ...request, ...change }, 'new_purchase')), rows = fields.map(([field, problem]) => ({ field, problem }));
+    assert.ok(error instanceof OperationError);
+    assert.equal(error.code, 'buy_input_invalid');
+    assert.deepEqual(error.details, { fields: rows });
+    assert.ok([error.details, error.details.fields, ...error.details.fields].every(Object.isFrozen));
+    assert.equal(error.message, [...sentences, 'Nothing was signed or paid.'].join(' '));
+    assert.equal(gateRefusalText(error), error.message);
+    assert.doesNotMatch(JSON.stringify([error.message, error.details, error.stack]), /private-value|foo=bar|demo-seller|keystore/);
+  }
+  const { listingId, ...missing } = request;
+  assert.deepEqual(thrown(() => purchaseInput(missing, 'newPurchase')).details.fields, [{ field: 'listingId', problem: 'missing' }]);
+  for (const args of [undefined, null, 'text', []]) assert.equal(thrown(() => purchaseInput(args, 'newPurchase')).code, 'buy_input_invalid');
+});
+
+test('refusal texts come from the closed code and details and never from the message of an error', () => {
+  const id = idOf(1), secret = 'private-value', error = (code, details) => new OperationError(code, secret, details);
+  const unpaid = 'Nothing was signed or paid for this new request.', paying = "Nothing was signed or paid for this purchase's payment. The fee for starting it was already spent.";
+  const texts = {
+    payment: `This wallet is blocked by an unfinished payment for purchase ${id}. That payment may or may not have been sent, so no new payment can start from this wallet. Check it with dacs_purchase_status and that purchase ID. If the network shows that it was paid, the wallet is free again. If it was never sent, this version cannot free the wallet. You can buy with another wallet. `,
+    anchor: `This wallet is blocked by purchase ${id}. Its order record may or may not have been sent, so no new purchase can start from this wallet. Check it with dacs_purchase_status and that purchase ID. If the network shows what happened to it, the wallet is free again. If it was never sent, this version cannot free the wallet. You can buy with another wallet. `,
+  };
+  for (const [stage, text] of Object.entries(texts)) for (const [flag, end] of [[false, unpaid], [true, paying]]) {
+    assert.equal(walletBlockedText(id, stage, flag), text + end);
+    assert.equal(gateRefusalText(error('purchase_wallet_blocked', { blockingPurchaseId: id, stage, paying: flag })), text + end);
+  }
+  const blocked = { blockingPurchaseId: id, stage: 'payment', paying: false }, wrong = { field: 'seller', problem: 'wrong' };
+  for (const value of [undefined, null, 'purchase_wallet_blocked', Error(secret), error('private_code', blocked), error('purchase_charge_cap'), error('purchase_wallet_blocked'),
+    ...[{ blockingPurchaseId: secret }, { blockingPurchaseId: undefined }, { stage: secret }, { stage: 'constructor' }, { paying: undefined }]
+      .map(change => error('purchase_wallet_blocked', { ...blocked, ...change })),
+    ...[undefined, secret, [], [null], [{ field: secret, problem: 'missing' }], [{ field: 'seller', problem: secret }], [wrong, { field: null, problem: 'missing' }]]
+      .map(fields => error('buy_input_invalid', { fields })),
+    { get code() { throw Error(secret); } }]) assert.equal(gateRefusalText(value), null);
+});
+
+test('a paid write that may have left blocks every new purchase until the chain has answered', async t => {
+  const a = idOf(5), b = idOf(6), anchor = { issued: [ANCHOR] }, payment = { issued: [PAYMENT] }, both = { issued: [ANCHOR, PAYMENT] };
+  const blocks = {
+    'order record claimed': [anchor, 'anchor'],
+    'payment claimed': [payment, 'payment'],
+    'payment before order record': [both, 'payment'],
+    'both approvals closed': [{ ...both, closed: true }, 'payment'],
+    'entry payment issued, although its settlement is saved': [{ ...payment, entry: { payment: 'issued' }, rows: [settled(a, 'payment')] }, 'payment'],
+    'order record claimed, its settlement open': [{ ...anchor, rows: [settled(a, 'anchor', 'open')] }, 'anchor'],
+    'order record claimed, its settlement refused': [{ ...anchor, rows: [settled(a, 'anchor', 'closed-refused')] }, 'anchor'],
+    'order record claimed, only the payment settled': [{ ...anchor, rows: [settled(a, 'payment')] }, 'anchor'],
+    'payment claimed, only the order record settled': [{ ...payment, rows: [settled(a, 'anchor')] }, 'payment'],
+    'payment claimed, the order record read back': [{ ...both, entry: { agreementAnchor: 'done' } }, 'payment'],
+    'order record claimed, another purchase settled': [{ ...anchor, rows: [settled(b, 'anchor')] }, 'anchor'],
+    'entry says the order record failed': [{ ...anchor, entry: { agreementAnchor: 'failed', payment: 'failed' } }, 'anchor'],
+  };
+  for (const [name, [state, stage]] of Object.entries(blocks)) await t.test(name, async t => {
+    const { journal, again, bytes } = await openJournal(t);
+    await record(journal, a, state);
+    const before = bytes();
+    for (const each of [journal, again()]) {
+      const gates = gatesOver(each);
+      expectBlocked(await rejected(gates.beforeNew()), a, stage);
+      for (const paying of [false, true]) expectBlocked(await rejected(each.withLock(() => gates.freeFor(b, { paying }))), a, stage, paying);
+      await each.withLock(() => gates.freeFor(a, { paying: true }));
+    }
+    assert.equal(bytes(), before);
+  });
+
+  const free = {
+    'nothing saved': null,
+    'both writes only approved': {},
+    'order record settled': { ...anchor, rows: [settled(a, 'anchor')] },
+    'order record read back': { ...anchor, entry: { agreementAnchor: 'done' } },
+    'both settled': { ...both, closed: true, rows: [settled(a, 'anchor'), settled(a, 'payment')] },
+  };
+  for (const [name, state] of Object.entries(free)) await t.test(name, async t => {
+    const { journal, again } = await openJournal(t);
+    if (state) await record(journal, a, state);
+    for (const each of [journal, again()]) {
+      await gatesOver(each).beforeNew();
+      await each.withLock(() => gatesOver(each).freeFor(b, { paying: false }));
+    }
+  });
+
+  for (const [slot, stage] of [[ANCHOR, 'anchor'], [PAYMENT, 'payment']]) await t.test(`${stage}: a paid slot saved without its state counts as claimed`, async t => {
+    const { journal, again, file, bytes } = await openJournal(t);
+    await record(journal, a);
+    const document = JSON.parse(bytes());
+    delete document.useIntents[a][slot].writeState;
+    writeFileSync(file, JSON.stringify(document));
+    expectBlocked(await rejected(gatesOver(again()).beforeNew()), a, stage);
+  });
+
+  await t.test('several blocking purchases are named in one fixed order', async t => {
+    const { journal } = await openJournal(t), c = idOf(7), gates = gatesOver(journal);
+    for (const [id, state] of [[c, payment], [b, payment], [a, anchor]]) await record(journal, id, state);
+    expectBlocked(await rejected(gates.beforeNew()), b, 'payment');
+    expectBlocked(await rejected(journal.withLock(() => gates.freeFor(b, { paying: false }))), c, 'payment');
+    await journal.update(document => { document.settlementIntents = [settled(b, 'payment'), settled(c, 'payment')]; });
+    expectBlocked(await rejected(gates.beforeNew()), a, 'anchor');
+  });
+
+  await t.test('of two purchases that both started, the second is refused once the first has claimed its write', async t => {
+    const { journal, again } = await openJournal(t), other = again(), first = gatesOver(journal), second = gatesOver(other);
+    await first.beforeNew();
+    await second.beforeNew();
+    await record(journal, a, anchor);
+    expectBlocked(await rejected(other.withLock(() => second.freeFor(b, { paying: false }))), a, 'anchor');
+    await journal.withLock(() => first.freeFor(a, { paying: false }));
+  });
+
+  await t.test('one read under the wallet lock, and a journal that cannot be read is never free', async t => {
+    const { journal, again, file } = await openJournal(t), events = [];
+    const watched = { read: () => { events.push('read'); return journal.read(); },
+      withLock: work => journal.withLock(async owner => { events.push('locked'); try { return await work(owner); } finally { events.push('released'); } }) };
+    await gatesOver(watched).beforeNew();
+    assert.deepEqual(events, ['locked', 'read', 'released']);
+    writeFileSync(file, '{"version":3');
+    const each = again(), gates = gatesOver(each);
+    assert.equal((await rejected(gates.beforeNew())).code, 'purchase_journal_unreadable');
+    assert.equal((await rejected(each.withLock(() => gates.freeFor(b, { paying: true })))).code, 'purchase_journal_unreadable');
+  });
+
+  await t.test('a stage settled by the reservation lane is free, and only that stage', async t => {
+    const dir = mkdtempSync(join(tmpdir(), 'purchase-gates-lane-'));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const w = await openWorld(dir), gates = gatesOver(w.journal);
+    await w.journal.withLock(async owner => {
+      await w.guard.recordApproval1(owner, approvalsOf(a, { now: w.now }).approval1);
+      await w.lane.reserveForPurchase(owner, { purchaseId: a, priceOs: 1n, storageReserveOs: 1n });
+      const { approval2 } = approvalsOf(a, { now: w.now }), writes = [paidRequest(a, 'anchor-create'), paidRequest(a, 'payment')];
+      await w.journal.updateApprovals(owner, section => writes.reduce((next, write) => addIntent(next, { purchaseId: a, slot: write.slot, kept: keptRequest(write) }),
+        addBinding(section, { purchaseId: a, approval: 2, binding: approval2 })));
+      await w.journal.updateApprovals(owner, section => writes.reduce((next, { slot }) => markIssued(next, { purchaseId: a, slot }), section));
+    });
+    expectBlocked(await rejected(gates.beforeNew()), a, 'payment');
+    await w.journal.withLock(owner => w.settle(owner, a, 'payment'));
+    expectBlocked(await rejected(gates.beforeNew()), a, 'anchor');
+    await w.journal.withLock(owner => w.settle(owner, a, 'anchor'));
+    await gates.beforeNew();
+  });
+});
+
+/** Fill the approval records with running purchases to exactly `bytes`. Their notes repeat `letter`. */
+async function fillSection(journal, bytes, letter) {
+  const width = Buffer.byteLength(letter);
+  await journal.withLock(owner => journal.updateApprovals(owner, section => {
+    for (let n = 8001, left; (left = bytes - bytesOf(section)) > 0; n++) {
+      const bind = size => {
+        const { approval1 } = approvalsOf(idOf(n));
+        approval1.agreement.parties[0].note = letter.repeat(Math.floor(size / width)) + 'x'.repeat(size % width);
+        return addBinding(section, { purchaseId: idOf(n), approval: 1, binding: approval1 });
+      };
+      section = bind((left > 55_000 ? 50_000 : left) - (bytesOf(bind(0)) - bytesOf(section)));
+    }
+    return section;
+  }));
+}
+
+test('a full approval record refuses before a new purchase and a blocked wallet is named first', async t => {
+  const sectionEdge = MAX_APPROVAL_SECTION_BYTES - MAX_CREATE_DATA_BYTES, fileEdge = PURCHASE_JOURNAL_MAX_BYTES - MAX_CREATE_DATA_BYTES;
+  const sectionOf = ({ approvals = {}, useIntents = {} }) => ({ approvals, useIntents });
+  await t.test('an empty record has room', async t => {
+    const { journal } = await openJournal(t), snapshot = await journal.read();
+    assert.equal(approvalRecordHasRoom(snapshot), true);
+    assert.equal(approvalRecordHasRoom({ ...snapshot, approvals: {}, useIntents: {} }), true);
+  });
+  for (const [name, fill, sizeOf, edge] of [
+    ['approval records', fillSection, snapshot => bytesOf(sectionOf(snapshot)), sectionEdge],
+    ['whole journal', (journal, bytes) => fillTo(journal, bytes), bytesOf, fileEdge],
+  ]) for (const over of [0, 1]) await t.test(`${name}, ${over} byte over the edge`, async t => {
+    const { journal, bytes } = await openJournal(t), gates = gatesOver(journal);
+    await fill(journal, edge + over, 'é');
+    const snapshot = await journal.read(), before = bytes();
+    assert.equal(sizeOf(snapshot), edge + over);
+    if (fill === fillSection) assert.ok(JSON.stringify(sectionOf(snapshot)).length < edge - 100_000, 'counted as characters it would fit');
+    assert.equal(approvalRecordHasRoom(snapshot), !over);
+    if (!over) await gates.beforeNew();
+    else {
+      const error = await rejected(gates.beforeNew());
+      assert.ok(error instanceof OperationError);
+      assert.equal(error.code, 'approval_record_full');
+    }
+    assert.equal(bytes(), before);
+    if (over && fill !== fillSection) {
+      await record(journal, idOf(5), { issued: [ANCHOR] });
+      assert.equal(approvalRecordHasRoom(await journal.read()), false);
+      expectBlocked(await rejected(gates.beforeNew()), idOf(5), 'anchor');
+    }
+  });
+});
+
+test('storage and two fees together may reach the limit and may not pass it', async t => {
+  const world = await createWorld(t);
+  await world.open();
+  const gates = gatesOver(world.journal, { service: world.service }), { state, chain } = world.native;
+  const most = (BigInt(PAID_WRITE_FEE_CEILING_OS) - BigInt(CREATE_STORAGE_RESERVE_OS)) / 2n;
+  assert.equal(2n * most + BigInt(CREATE_STORAGE_RESERVE_OS), BigInt(PAID_WRITE_FEE_CEILING_OS), 'the edge is exact');
+  for (const fee of [0n, 1_000_000n, most]) { state.fee = fee; await gates.cost(); }
+  for (const fee of [most + 1n, 10n ** 30n]) {
+    state.fee = fee;
+    const error = await rejected(gates.cost());
+    assert.ok(error instanceof OperationError);
+    assert.equal(error.code, 'purchase_charge_cap');
+  }
+  for (const fee of [undefined, null, '1', 1, -1n]) { state.fee = fee; assert.equal((await rejected(gates.cost())).code, 'payment_network_fee_invalid'); }
+  const failure = Object.assign(Error('fee read'), { code: 'fee_read_failed' });
+  chain.getTransactionFees = async () => { throw failure; };
+  assert.equal(await rejected(gates.cost()), failure);
+  assert.equal((await rejected(gatesOver(world.journal).cost())).code, 'payment_fee_service_invalid');
+});
+
+test('a purchase without an Agreement is refused and no caller can ask for one', async t => {
+  const world = await createWorld(t);
+  await world.open();
+  const gates = gatesOver(world.journal, { service: world.service }), asked = key => ({ accountId: world.accountId, listingId: `report-${key}`, version: 1, seller: world.seller.party.claim, idempotencyKey: key });
+  const result = await gates.prepare(asked('new'));
+  assert.deepEqual(Object.keys(result).sort(), ['approvalUrl', 'created', 'operation', 'verification']);
+  assert.equal(result.created, true);
+  assert.equal(client.isOfflineWalletAgreement(result.operation), true);
+  assert.deepEqual(world.readers.operation(result.operation.id).terms, result.operation.terms);
+  assert.equal(gates.agreement(result.operation), undefined);
+
+  // A purchase saved without the mode, by the client's own writer. The same request finds it again.
+  const { protocol, ...terms } = result.operation.terms, { idempotencyKey, accountId, ...coordinates } = asked('old');
+  const { operation: old } = world.ops().createIdempotent({ accountId, kind: 'purchase', idempotencyKey, status: 'agreement_pending', terms, termsHash: 'a'.repeat(64),
+    request: { ...coordinates, wallet: world.wallet.address, protocol: MODE }, expiresAt: result.operation.expiresAt });
+  assert.equal((await prepare(world, 'old')).id, old.id, 'the client itself gives the saved purchase back');
+  for (const refusal of [thrown(() => gates.agreement(old)), await rejected(gates.prepare(asked('old'))), ...[undefined, null, {}].map(operation => thrown(() => gates.agreement(operation)))]) {
+    assert.ok(refusal instanceof OperationError);
+    assert.equal(refusal.code, 'agreement_mode_required');
+  }
+
+  const calls = [], counting = gatesOver(world.journal, { service: { async prepare(input) { calls.push(input); return result; } } });
+  for (const protocol of [MODE, undefined, null, 'other']) assert.equal((await rejected(counting.prepare({ ...asked('new'), protocol }))).code, 'buyer_operation_refused');
+  assert.deepEqual(calls, []);
+  assert.equal(await counting.prepare({ ...asked('new'), walletAddress: 'other' }), result);
+  assert.deepEqual(calls, [{ ...asked('new'), protocol: MODE }]);
+  assert.equal((await rejected(gates.prepare({ ...asked('new'), version: 2 }))).code, 'idempotency_conflict');
+  const failure = Error('refused by the client');
+  assert.equal(await rejected(gatesOver(world.journal, { service: { async prepare() { throw failure; } } }).prepare(asked('new'))), failure);
+
+  const root = new URL('../../src/', import.meta.url), callers = readdirSync(root).filter(name => name.endsWith('.mjs')).sort().flatMap(name =>
+    [...readFileSync(new URL(name, root), 'utf8').matchAll(/([\w)\]]+)\s*\??\.\s*prepare\s*\(/g)].map(([, on]) => `${name}: ${on}`).filter(call => !call.endsWith(': db')));
+  assert.deepEqual(callers, ['purchase-gates.mjs: service', 'server.mjs: page']);
+});
+
+test('the address check gets the saved payee and its refusal is passed on unchanged', async t => {
+  const { journal } = await openJournal(t), service = { prepare: unused('prepare') }, payee = '0x' + 'b'.repeat(64), seen = [];
+  const operation = { payee: 'other', terms: { payee: 'other', seller: { payee, claim: 'other' } } };
+  const over = answer => createPurchaseGates({ service, journal, assertPayeeAllowed(...args) { seen.push(args); return answer(); } });
+  assert.equal(over(() => {}).payee(operation), undefined);
+  for (const code of ['purchase_payee_not_allowed', 'purchase_allowlist_invalid']) {
+    const failure = Object.assign(Error(code), { code });
+    assert.equal(thrown(() => over(() => { throw failure; }).payee(operation)), failure);
+  }
+  // A port that answers instead of refusing has not checked the address.
+  for (const answer of [false, true, null, Promise.resolve()]) assert.equal(thrown(() => over(() => answer).payee(operation)).code, 'purchase_payee_not_allowed');
+  assert.deepEqual(seen, Array(7).fill([payee]));
+
+  const whole = { service, journal, assertPayeeAllowed() {} };
+  assert.ok(Object.isFrozen(createPurchaseGates(whole)));
+  for (const change of [{ service: undefined }, { service: {} }, { journal: undefined }, { journal: { read() {} } }, { journal: { withLock() {} } },
+    { assertPayeeAllowed: undefined }, { assertPayeeAllowed: true }]) {
+    const error = thrown(() => createPurchaseGates({ ...whole, ...change }));
+    assert.ok(error instanceof OperationError);
+    assert.equal(error.code, 'buyer_operation_refused');
+  }
+  assert.equal(thrown(() => createPurchaseGates()).code, 'buyer_operation_refused');
+});
