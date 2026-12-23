@@ -534,7 +534,7 @@ test('reconciliation reports each kind of mismatch with its stage and lists ever
     lost: ['payment', 'settlement intent absent from history'],
   });
   assert.deepEqual(w.bytes(), before);
-  editLedger(w, file => { file.version = 2; });
+  editLedger(w, file => { file.version = 3; });
   await assert.rejects(reconcile(w), withheld);
 });
 
