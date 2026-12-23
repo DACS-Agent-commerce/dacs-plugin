@@ -128,7 +128,7 @@ leaves its run root unusable, so start again in a new one.
 | `MODE` | `published` checks the commit's own files; `candidate` checks a tree that differs from it only in listed files |
 | `TARGET_COMMIT` | the full 40-character commit id |
 | `PRIVATE_LIST` | absolute path of a file outside the repository, one text per line that no report may show |
-| `EXTERNAL_PREPARATION`, `METADATA_CHANGES`, `CANDIDATE_DIR` | `candidate` only, all three: the tree, a JSON array of `path`, `beforeSha256` and `afterSha256`, and the folder of SDK archives, which may be empty |
+| `EXTERNAL_PREPARATION`, `METADATA_CHANGES`, `CANDIDATE_DIR` | `candidate` only, all three as absolute paths: an existing directory holding the candidate tree, a file holding a JSON array of `path`, `beforeSha256` and `afterSha256`, and an existing directory of SDK archives, which may be empty |
 
 A run passes only if every step finishes for both plugins, in one run on one commit
 and tree. Each preparation has a complete schema 1 record; its source, installation,

@@ -4,6 +4,7 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { ChoiceError, MAX_SELECTOR_CHARS, parseChoice, parseFlags } from '../../scripts/lib/choice.mjs';
 import { REPO_ROOT, cleanScannerArgs, createRepo, defaultWordingListFile, makeTempDir, runGate, writeList } from './gate-fixtures.mjs';
+import { createScenario, importCheckEnvironment } from './import-check-fixtures.mjs';
 
 // One row per real CLI selector.
 const HOSTILE_VALUES = {
@@ -25,7 +26,7 @@ const sdkInputWithPrepare = (value) => spawnSync(process.execPath, [path.join(RE
 
 /** Runs an import-check command line on the fixture checkout, whose target has no plugin to prepare; `runRoot` is shared by the values of one selector. */
 function importCheckIn(runRoot) {
-  const env = { ...process.env, DACS_IMPORT_CHECK_RUN_ROOT: runRoot, DACS_IMPORT_CHECK_MODE: 'published', DACS_IMPORT_CHECK_TARGET_COMMIT: repo.commit, DACS_IMPORT_CHECK_PRIVATE_LIST: listFile };
+  const env = importCheckEnvironment({ DACS_IMPORT_CHECK_RUN_ROOT: runRoot, DACS_IMPORT_CHECK_MODE: 'published', DACS_IMPORT_CHECK_TARGET_COMMIT: repo.commit, DACS_IMPORT_CHECK_PRIVATE_LIST: listFile });
   return (args) => spawnSync(process.execPath, [path.join(REPO_ROOT, 'scripts', 'ci', 'import-check.mjs'), ...args], { env, encoding: 'utf8' });
 }
 const [runSubcommand, runPlugin] = [importCheckIn(makeTempDir('subcommand')), importCheckIn(makeTempDir('plugin'))];
@@ -92,4 +93,39 @@ test('parseFlags refuses an unknown flag, a repeated flag, a missing value and a
 test('parseFlags refuses a known flag given as the value of another flag', () => {
   assert.throws(() => parseFlags(['--a', '--b'], ['--a', '--b']), { cause: 'bad-arguments', message: '--a needs a value' });
   assert.throws(() => parseFlags(['--a', '1', '--b', '--a'], ['--a', '--b']), { cause: 'bad-arguments', message: '--b needs a value' });
+});
+
+test('import-check helpers drop DACS_IMPORT_CHECK_* variables from the caller environment', () => {
+  const args = ['prepare', '--plugin', 'http-mcp', '--repo', repo.dir];
+  const expected = { command: 'prepare', plugin: 'http-mcp', outcome: 'unverifiable' };
+  const cleanChoice = importCheckIn(makeTempDir('clean-choice'))(args);
+  const cleanScenario = createScenario({ repo }).run(['prepare', '--plugin', 'http-mcp']);
+  assert.equal(cleanChoice.status, 2);
+  assert.deepEqual(JSON.parse(cleanChoice.stdout), expected);
+  assert.equal(cleanScenario.status, 2);
+  assert.deepEqual(JSON.parse(cleanScenario.stdout), expected);
+
+  const saved = { ...process.env };
+  Object.assign(process.env, {
+    DACS_IMPORT_CHECK_EXTERNAL_PREPARATION: makeTempDir('outer-prep'),
+    DACS_IMPORT_CHECK_METADATA_CHANGES: listFile,
+    DACS_IMPORT_CHECK_CANDIDATE_DIR: makeTempDir('outer-archives'),
+    DACS_IMPORT_CHECK_EXTRA: 'from-shell',
+  });
+  try {
+    const choiceResult = importCheckIn(makeTempDir('dirty-choice'))(args);
+    assert.equal(choiceResult.status, cleanChoice.status);
+    assert.deepEqual(JSON.parse(choiceResult.stdout), expected);
+    const scenario = createScenario({ repo });
+    assert.deepEqual(
+      Object.keys(scenario.env).filter((name) => name.startsWith('DACS_IMPORT_CHECK_')).sort(),
+      ['DACS_IMPORT_CHECK_MODE', 'DACS_IMPORT_CHECK_PRIVATE_LIST', 'DACS_IMPORT_CHECK_RUN_ROOT', 'DACS_IMPORT_CHECK_TARGET_COMMIT'],
+    );
+    const scenarioResult = scenario.run(['prepare', '--plugin', 'http-mcp']);
+    assert.equal(scenarioResult.status, cleanScenario.status);
+    assert.deepEqual(JSON.parse(scenarioResult.stdout), expected);
+  } finally {
+    for (const name of Object.keys(process.env)) if (!(name in saved)) delete process.env[name];
+    Object.assign(process.env, saved);
+  }
 });

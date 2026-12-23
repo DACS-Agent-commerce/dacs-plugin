@@ -217,7 +217,7 @@ function settingsProblems(text: string): string[] {
   return problems;
 }
 
-test('workflow: runs on pull requests and on pushes to any branch that touch stdio-mcp/, not on tag pushes', { skip }, () => {
+test('workflow: runs on pull requests and on pushes to main and phase0-completion that touch stdio-mcp/, not on other branches or tag pushes', { skip }, () => {
   CHECKS.triggers(real());
 });
 

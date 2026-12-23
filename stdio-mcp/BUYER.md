@@ -12,7 +12,7 @@ This guide is for the person who runs the purchase server with a keystore. Funde
 
 ## Locks
 
-Locks are taken in this order: the wallet lock `<keystore>.purchase-lock`, the ledger lock `<keystore>.purchase-budget/spend-ledger.json.lock`, then the lock in the purchase client's own journal. No lock is removed because of its age. Both servers take the wallet lock before they use the key. While it exists, nobody else signs with this keystore.
+Locks are taken in this order: the wallet lock `<keystore>.purchase-lock`, the ledger lock `<keystore>.purchase-budget/spend-ledger.json.lock`, then the lock in the purchase client's own journal. No lock is removed because of its age. Both servers take the wallet lock before they buy or send. While it exists, nobody else buys or sends with this keystore.
 
 - The other server holds it from before a signature until the result of the send is known. That can take about a minute, and the purchase server cannot start in that time.
 - The purchase server holds it while it starts and during each change of its records.
