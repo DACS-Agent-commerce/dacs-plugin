@@ -10,8 +10,10 @@ import { createIntentGate, START_ANNOUNCEMENT } from '../public/portal-intent/ga
 import { approvalRevision, beginProofRevision, effectFor } from '../public/portal-intent/effect-context.mjs';
 import * as portal from '../public/portal-intent/intent.mjs';
 import { PURPOSES, renderChallengeMessage } from '../src/wallet/challenges.mjs';
+import { verifyDemosSignature } from '../src/wallet/demos-signature.mjs';
 import c0 from './fixtures/c0-agreement.json' with { type: 'json' };
 import { createWorld } from './helpers/effect-boundary-doubles.mjs';
+import { makeRealWalletStagedWorld } from './helpers/start-staged-tp1-world.mjs';
 import { captureWalletDebit, now, party, purchase, tp1CreateContent } from './helpers/tp1-create-content.mjs';
 
 const ORIGIN = 'https://portal.example';
@@ -677,4 +679,69 @@ test('a new seller key needs its own Start approval; old approval and changed by
   assert.equal(submits, 1);
   await assert.rejects(w.gate.signDelegation(input1.start.delegation.payload, { message: msg1, submit: async () => { submits += 1; } }), mismatch('step'));
   assert.equal(submits, 1);
+});
+
+test('real createSdkWalletSession signs all four Start messages made by the real gate and refuses begin-proof near misses', async (t) => {
+  const w = await makeRealWalletStagedWorld(t, { resumeKind: 'begin', needsProof: true });
+  const fx = w.fixture;
+
+  // Real gate step 1: begin proof signed through real createSdkWalletSession.
+  const fence = w.gate.beginStart(w.wallet);
+  let proofSig = null;
+  const beginRes = await w.gate.beginProof(fx.input.view, {
+    start: fx.answers.start.json.start,
+    fence,
+    submit: async (sig) => { proofSig = sig; return fx.answers.begin.json; },
+  });
+  assert.deepEqual(beginRes, fx.answers.begin.json);
+  assert.equal(verifyDemosSignature({ address: w.wallet, message: fx.proofMessage, signature: proofSig }), true);
+
+  // Real gate step 2: open Start, then delegation, identity presentation, and Agreement through real createSdkWalletSession.
+  await w.gate.open(fx.intent, { start: fence });
+  const delRes = await w.gate.signDelegation(fx.delegation.payload, {
+    message: fx.delegation.message,
+    submit: async (sig) => ({ delegationSignature: sig }),
+  });
+  assert.equal(verifyDemosSignature({ address: w.wallet, message: fx.delegation.message, signature: delRes.signature }), true);
+
+  await w.gate.checkChallenge(fx.challenge, fx.bundle);
+  const idRes = await w.gate.signIdentity(fx.bundle, {
+    message: fx.identityMessage,
+    submit: async (sig) => ({ signature: sig }),
+  });
+  assert.equal(verifyDemosSignature({ address: w.wallet, message: fx.identityMessage, signature: idRes.signature }), true);
+
+  w.gate.noteChallengeGeneratedAt(fx.generatedAt);
+  await w.gate.checkVetRefs(fx.vetRefs, fx.draft);
+  const agRes = await w.gate.signAgreement(fx.draft, {
+    submit: async (sig) => ({ agreementSignature: sig }),
+  });
+  const agMessage = `dacs-payee-bound-agreement:v1:${fx.plan.agreementHash}`;
+  assert.equal(verifyDemosSignature({ address: w.wallet, message: agMessage, signature: agRes.signature }), true);
+
+  assert.equal(w.signed.length, 4);
+  assert.deepEqual(w.signed.map((s) => s.message), [fx.proofMessage, fx.delegation.message, fx.identityMessage, agMessage]);
+  assert.equal(w.dialogs.length, 2);
+
+  // Near misses on the real wallet session are refused before consent.
+  w.gate.finish(fence);
+  const dialogsBefore = w.dialogs.length;
+  const signedBefore = w.signed.length;
+  const prefix = 'dacs-session-begin:v1:';
+  const body = JSON.parse(fx.proofMessage.slice(prefix.length));
+  const effect = { operationId: fx.input.view.id, approvalRevision: 'rev', purpose: 'delegation', approval: () => true, submit: async () => ({}) };
+  for (const bad of [
+    `\uFEFF${fx.proofMessage}`,
+    fx.proofMessage.replace('dacs-session-begin', 'dacs-Session-begin'),
+    fx.proofMessage.replace(':v1:', ':v2:'),
+    prefix,
+    `${prefix}[]`,
+    `${prefix}${portal.canonicalJson({ ...body, extra: 1 })}`,
+  ]) {
+    const res = await w.session.request({ method: 'sign', params: [bad], effect });
+    assert.equal(res.success, false, bad);
+    assert.equal(res.error.code, 'transaction_preimage_refused', bad);
+  }
+  assert.equal(w.dialogs.length, dialogsBefore);
+  assert.equal(w.signed.length, signedBefore);
 });

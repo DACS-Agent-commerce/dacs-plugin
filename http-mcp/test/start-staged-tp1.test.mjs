@@ -5,7 +5,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { START_ANNOUNCEMENT } from '../public/portal-intent/gate.mjs';
 import { runStart } from '../public/portal-intent/start-flow.mjs';
-import { makeStagedFixture, makeStagedWorld } from './helpers/start-staged-tp1-world.mjs';
+import { verifyDemosSignature } from '../src/wallet/demos-signature.mjs';
+import { makeRealWalletStagedWorld, makeStagedFixture, makeStagedWorld } from './helpers/start-staged-tp1-world.mjs';
 import { portalHarness } from './helpers/portal-auto-harness.mjs';
 import { flush } from './helpers/portal-auto-dom.mjs';
 
@@ -252,4 +253,20 @@ test('pending and accepted resumes restore retained challenge time and nonce wit
       assert.equal(w.posts.some((p) => p.stage === 'presentation' || p.stage === 'context'), false);
     }
   }
+});
+
+test('full six-stage Start runs end to end through the real createSdkWalletSession sign without a stand-in', async (t) => {
+  const w = await makeRealWalletStagedWorld(t, { resumeKind: 'begin', needsProof: true });
+  const fx = w.fixture;
+  const view = await runStart(w.runArgs());
+
+  assert.equal(view.status, 'awaiting_approval');
+  assert.deepEqual(w.posts.map((p) => p.stage), ['start', 'begin', 'delegation', 'presentation', 'context', 'sign']);
+  assert.equal(w.dialogs.length, 2);
+  assert.equal(w.signed.length, 4);
+  assert.equal(w.stage5Calls.length, 1);
+  assert.equal(verifyDemosSignature({ address: w.wallet, message: fx.proofMessage, signature: w.posts[1].body.buyerProofSignature }), true);
+  assert.equal(verifyDemosSignature({ address: w.wallet, message: fx.delegation.message, signature: w.posts[2].body.delegationSignature }), true);
+  assert.equal(verifyDemosSignature({ address: w.wallet, message: fx.identityMessage, signature: w.posts[3].body.signature }), true);
+  assert.equal(verifyDemosSignature({ address: w.wallet, message: `dacs-payee-bound-agreement:v1:${fx.plan.agreementHash}`, signature: w.posts[5].body.agreementSignature }), true);
 });

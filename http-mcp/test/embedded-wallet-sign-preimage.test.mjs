@@ -4,7 +4,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash, randomBytes } from 'node:crypto';
-import { generateCanonicalJobId } from '@kynesyslabs/dacs';
+import { canonicalize, generateCanonicalJobId } from '@kynesyslabs/dacs';
 import { TP1_APPROVED_IDENTITY_RECORD } from '@kynesyslabs/dacs/wire';
 import { contentHash, networkIdentityLabel, normalizeDemAmount } from '@kynesyslabs/dacs-client';
 // The client's own approval binding and claim-to-address rule, which its package entry does not export.
@@ -318,6 +318,78 @@ test('the seller session delegation the portal builds signs its exact bytes afte
   assert.deepEqual(approvals, [{ method: 'sign', address, message }]);
   assert.deepEqual(handed, [Buffer.from(message, 'utf8')]);
   assert.equal(verifyDemosSignature({ address, message, signature: result.data.signature }), true);
+});
+
+test('the session begin proof the SDK and gate build signs its exact bytes after approval, and near misses are refused before it', async (t) => {
+  const approvals = [];
+  let accept = false;
+  const { wallet, signed, handed, options, address } = await setup({ approve: (request) => { approvals.push(request); return accept; } });
+  t.after(() => wallet.lock());
+  const buyer = `did:demos:agent:${address.slice(2)}`;
+  const jobId = generateCanonicalJobId();
+  const requestId = '11111111-2222-4333-8aaa-555555555555';
+  const listingPin = { listingId: 'market-report.v2', version: 3, contentHash: HASH };
+  const body = { requestId, jobId, buyer, seller: SELLER, listingPin, scopeHash: createHash('sha256').update('scope').digest('hex'), expiresAt: 1793104200000 };
+  const prefix = 'dacs-session-begin:v1:';
+  const message = `${prefix}${canonicalize(body)}`;
+  const nearMisses = [
+    ['leading BOM', BOM + message],
+    ['double BOM', BOM + BOM + message],
+    ['uppercase prefix', message.replace('dacs-session-begin', 'dacs-Session-begin')],
+    ['uppercase version', message.replace(':v1:', ':V1:')],
+    ['other version', message.replace(':v1:', ':v2:')],
+    ['missing brace', prefix],
+    ['array body', `${prefix}[]`],
+    ['string body', `${prefix}"x"`],
+    ['invalid json', `${prefix}{bad}`],
+    ['extra member', `${prefix}${canonicalize({ ...body, extra: 1 })}`],
+    ['extra listingPin member', `${prefix}${canonicalize({ ...body, listingPin: { ...listingPin, extra: 1 } })}`],
+    ['missing scopeHash', `${prefix}${canonicalize(Object.fromEntries(Object.entries(body).filter(([k]) => k !== 'scopeHash')))}`],
+    ['non-canonical whitespace', `${prefix}{ ${message.slice(prefix.length + 1)}`],
+    ['uppercase scopeHash', `${prefix}${canonicalize({ ...body, scopeHash: body.scopeHash.toUpperCase() })}`],
+    ['uppercase requestId', `${prefix}${canonicalize({ ...body, requestId: requestId.toUpperCase() })}`],
+    ['wrong buyer', `${prefix}${canonicalize({ ...body, buyer: `did:demos:agent:${PAYEE.slice(2)}` })}`],
+  ];
+  for (const [label, other] of nearMisses) refusal(await wallet.request({ method: 'sign', params: [other] }), label);
+  assert.deepEqual([approvals.length, signed.length, handed.length], [0, 0, 0]);
+  accept = false;
+  const denied = await wallet.request({ method: 'sign', params: [message] });
+  assert.equal(denied.error.code, 'user_rejected');
+  assert.deepEqual([signed.length, handed.length], [0, 0]);
+  accept = true;
+  const result = await wallet.request({ method: 'sign', params: [message] });
+  assert.equal(result.success, true, JSON.stringify(result.error));
+  const prompt = { method: 'sign', address, message };
+  assert.deepEqual(approvals, [prompt, prompt]);
+  assert.deepEqual(handed, [Buffer.from(message, 'utf8')]);
+  assert.deepEqual(options, [{ algorithm: 'ed25519', raw: true }]);
+  assert.equal(verifyDemosSignature({ address, message, signature: result.data.signature }), true);
+});
+
+test('other portal messages through real createSdkWalletSession: presentation and agreement anchor sign; held completion texts stay refused', async (t) => {
+  const { wallet, signed, handed, options, approvals, address } = await setup();
+  t.after(() => wallet.lock());
+  const jobId = generateCanonicalJobId();
+  const allowed = [
+    `dacs-bundle-presentation:v1:${HASH}`,
+    `dacs-chatgpt-plugin/fixture-sr2-write/v1:dacs3:agreement:${jobId}:${HASH}`,
+  ];
+  // Completion counter-sign messages in portal.js:742,744 (held in SDK) remain refused by the wallet.
+  for (const refused of [
+    `dacs-fault-bundle:v1:${HASH}`,
+    `dacs-chatgpt-plugin/fixture-sr2-write/v1:stor-${'a'.repeat(40)}:${HASH}`,
+    BOM + allowed[0],
+    BOM + allowed[1],
+    allowed[0].replace(HASH, HASH.toUpperCase()),
+  ]) refusal(await wallet.request({ method: 'sign', params: [refused] }), refused);
+  assert.deepEqual([approvals.length, signed.length, handed.length], [0, 0, 0]);
+  for (const message of allowed) {
+    const res = await wallet.request({ method: 'sign', params: [message] });
+    assert.equal(res.success, true, JSON.stringify(res.error));
+    assert.equal(verifyDemosSignature({ address, message, signature: res.data.signature }), true);
+  }
+  assert.deepEqual(signed, allowed);
+  assert.deepEqual(options, allowed.map(() => ({ algorithm: 'ed25519', raw: true })));
 });
 
 test('a dacs- portal can sign its own login challenge only after approval', async (t) => {

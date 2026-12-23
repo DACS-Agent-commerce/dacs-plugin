@@ -1,16 +1,20 @@
 // Shared offline test world for staged testnet Start browser tests.
 // Uses the real gate, real intent checks, real boundedJson, real sellerTextLine and real effect-boundary doubles.
-import { createFixedPriceAgreementSigningPlan, deriveFixedPriceAgreement, sha256Hex } from '@kynesyslabs/dacs';
+import { canonicalize, compositeVerificationAddress, createFixedPriceAgreementSigningPlan, deriveFixedPriceAgreement, sha256Hex } from '@kynesyslabs/dacs';
 import { PAID_WRITE_FEE_CEILING_OS } from '@kynesyslabs/dacs-client';
 import { checkSellerSessionDelegation, sameWireProfile, TP1_IDENTITY_RECORD } from '../../public/portal/seller-session-delegation.mjs';
 import { boundedJson } from '../../public/portal/embedded-wallet/bounded-http.mjs';
 import { ebSign, ebTransmit } from '../../public/portal/embedded-wallet/effect-boundary.mjs';
+import { createSdkWalletSession } from '../../public/portal/embedded-wallet/sdk-provider.mjs';
 import { createIntentGate } from '../../public/portal-intent/gate.mjs';
 import * as portal from '../../public/portal-intent/intent.mjs';
 import { sellerTextLine } from '../../public/portal/seller-text.mjs';
 import c0 from '../fixtures/c0-agreement.json' with { type: 'json' };
 import { createWorld } from './effect-boundary-doubles.mjs';
+import { createFakeIndexedDb } from './indexeddb-double.mjs';
+import { authority, transport } from './portal-tp1.mjs';
 import { now, party, purchase } from './tp1-create-content.mjs';
+import { createFakeClock, createFakeLocks } from './wallet-fence-doubles.mjs';
 
 export const ORIGIN = 'https://portal.example';
 export const UUID_V4 = '11111111-2222-4333-8aaa-555555555555';
@@ -19,8 +23,15 @@ const hexOf = (bytes) => Buffer.from(bytes).toString('hex');
 const emptyHistory = (lane) => ({ success: true, data: { lane, identity: null, hash: null, records: [] } });
 
 /** Builds one coherent TP-1 purchase and all six stage answers matching the server contract. */
-export async function makeStagedFixture({ needsProof = true, resumeKind = 'begin', feeCeilingOs = PAID_WRITE_FEE_CEILING_OS, sessionKeySeed = 3 } = {}) {
+export async function makeStagedFixture({ needsProof = true, resumeKind = 'begin', feeCeilingOs = PAID_WRITE_FEE_CEILING_OS, sessionKeySeed = 3, buyerAddress = null } = {}) {
   const input = purchase(sameWireProfile, { verifiedListing: structuredClone(c0.input.verifiedListing) });
+  if (buyerAddress) {
+    const claim = `did:demos:agent:${buyerAddress.slice(2)}`;
+    input.wallet = buyerAddress;
+    input.view.terms.buyer.wallet = buyerAddress;
+    input.view.termsHash = sha256Hex(canonicalize(input.view.terms));
+    input.start.delegation.payload = { ...input.start.delegation.payload, buyer: claim };
+  }
   if (sessionKeySeed !== 3) {
     input.start.delegation.payload = { ...input.start.delegation.payload, sessionPublicKey: party(sessionKeySeed).raw };
   }
@@ -44,15 +55,21 @@ export async function makeStagedFixture({ needsProof = true, resumeKind = 'begin
   const proofBody = { requestId: UUID_V4, jobId: scope.jobId, buyer: scope.buyer, seller: scope.seller, listingPin: scope.listingPin, scopeHash, expiresAt: scope.expiresAt };
   const proofMessage = `dacs-session-begin:v1:${portal.canonicalJson(proofBody)}`;
 
-  const bundle = structuredClone(c0.input.buyer.identityBundle);
+  const agreementInput = structuredClone(c0.input);
+  if (buyerAddress) {
+    agreementInput.buyer.identityBundle.presentedBy = scope.buyer;
+    agreementInput.buyer.identityBundle.claims = [{ ref: scope.buyer }];
+    agreementInput.buyer.vetRecordRef.anchor = { kind: 'storage-program', locator: compositeVerificationAddress(t.protocol.jobId, scope.buyer) };
+  }
+  const bundle = structuredClone(agreementInput.buyer.identityBundle);
   delete bundle.presentation;
   const identityMessage = `dacs-bundle-presentation:v1:${await portal.sha256Hex(portal.canonicalJson(bundle))}`;
-  const generatedAt = c0.input.generatedAt - 1;
-  const draft = deriveFixedPriceAgreement({ ...structuredClone(c0.input), generatedAt });
+  const generatedAt = agreementInput.generatedAt - 1;
+  const draft = deriveFixedPriceAgreement({ ...agreementInput, generatedAt });
   const plan = createFixedPriceAgreementSigningPlan(draft);
   const challenge = { sessionNonce: bundle.sessionNonce, expiresAt: now + 60_000 };
   const challengeScope = { generatedAt };
-  const vetRefs = { buyer: c0.input.buyer.vetRecordRef, seller: c0.input.seller.vetRecordRef };
+  const vetRefs = { buyer: agreementInput.buyer.vetRecordRef, seller: agreementInput.seller.vetRecordRef };
   const delivery = { id: 'd'.repeat(22), state: 'issued' };
 
   const baseView = {
@@ -195,6 +212,103 @@ export function makeStagedWorld(fixture, { dialog = () => true, onStage, onHisto
     id: fixture.input.view.id,
     token: 'tok_test',
     address: wallet,
+    gate: w.gate,
+    api: async () => { throw new Error('unexpected passive api call'); },
+    origin: ORIGIN,
+    sdk: true,
+    boundedJson: w.boundedJson,
+    sellerTextLine,
+    stage5: w.stage5,
+    log: (text, cls) => w.logs.push({ text, cls }),
+    now: () => w.time,
+    wait: async (ms) => { w.waits.push(ms); w.time += ms; },
+  });
+  return w;
+}
+
+/** Creates a staged Start world backed by the real createSdkWalletSession and real Demos runtime (no sign stand-in). */
+export async function makeRealWalletStagedWorld(t, { needsProof = true, resumeKind = 'begin', dialog = () => true, onStage, stage5 } = {}) {
+  globalThis.window ??= globalThis;
+  globalThis.document ??= { baseURI: `${ORIGIN}/portal/assets/embedded-wallet/`, currentScript: null };
+  const prevLocation = globalThis.location;
+  globalThis.location = new URL(`${ORIGIN}/`);
+  t.after(() => { globalThis.location = prevLocation; });
+  const { Demos, validateMnemonic } = await import('../../public/portal/embedded-wallet/demos-runtime.mjs');
+
+  const profile = transport(ORIGIN);
+  const clock = createFakeClock();
+  const indexedDB = createFakeIndexedDb();
+  const locks = createFakeLocks();
+  const w = {
+    time: now,
+    dialogs: [],
+    signed: [],
+    posts: [],
+    boundedCalls: [],
+    logs: [],
+    waits: [],
+    stage5Calls: [],
+  };
+
+  t.mock.method(globalThis, 'fetch', async (url) => {
+    if (url === '/portal/api/stop-state') return Response.json({ stopped: false });
+    if (String(url) === profile.authorityUrl) return Response.json(authority());
+    throw new Error(`unexpected fetch: ${url}`);
+  });
+
+  class ObservedDemos extends Demos {
+    async signMessage(message, options) {
+      const res = await super.signMessage(message, options);
+      w.signed.push({ message, options, signature: String(res.data).replace(/^0x/, '').toLowerCase() });
+      return res;
+    }
+  }
+
+  w.gate = createIntentGate({
+    approve: async (request) => { w.dialogs.push(request); return dialog(request, w.dialogs.length); },
+    checkDelegation: checkSellerSessionDelegation,
+    sameWireProfile,
+    tp1IdentityRecord: TP1_IDENTITY_RECORD,
+    now: () => w.time,
+  });
+
+  w.session = createSdkWalletSession({
+    DemosCtor: ObservedDemos,
+    validateMnemonic,
+    approve: w.gate.approve,
+    transactionTransport: profile,
+    indexedDB,
+    locks,
+    clock,
+  });
+  t.after(() => w.session.lock());
+  const { address } = await w.session.create();
+  w.wallet = address;
+  w.gate.attach(w.session);
+
+  const fixture = await makeStagedFixture({ needsProof, resumeKind, buyerAddress: address });
+  w.fixture = fixture;
+
+  const fetchImpl = async (url, init) => {
+    const stage = String(url).split('/').at(-1);
+    const body = JSON.parse(init.body);
+    w.posts.push({ stage, url: String(url), body });
+    const reply = onStage ? await onStage(stage, body, w.posts.length) : fixture.answers[stage];
+    if (reply instanceof Error) throw reply;
+    const raw = typeof reply.raw === 'string' ? reply.raw : JSON.stringify(reply.json);
+    return new Response(raw, { status: reply.status ?? 200, headers: { 'content-type': 'application/json' } });
+  };
+
+  w.boundedJson = (url, options) => {
+    w.boundedCalls.push({ url, maxBytes: options.maxBytes, deadlineMs: options.deadlineMs, credentials: options.credentials, acceptType: typeof options.accept });
+    return boundedJson(url, { ...options, fetchImpl });
+  };
+
+  w.stage5 = stage5 ?? (async (args) => { w.stage5Calls.push(args); return args.view; });
+  w.runArgs = () => ({
+    id: fixture.input.view.id,
+    token: 'tok_test',
+    address: w.wallet,
     gate: w.gate,
     api: async () => { throw new Error('unexpected passive api call'); },
     origin: ORIGIN,
