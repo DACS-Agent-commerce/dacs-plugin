@@ -220,6 +220,19 @@ test("authenticated buyer actions use that buyer's verified listing and shared g
   });
 });
 
+test('a session builder takes one object with exactly its account, wallet and key', async (t) => {
+  const { build, factory, node, bound } = await sellerComposition(t);
+  const good = { accountId: 'TEST-account', wallet: `0x${'a'.repeat(64)}`, key: { session: 'TEST-session', current: () => true } };
+  const { accountId, wallet, key } = good, reads = node.reads.length;
+  const without = (name) => Object.fromEntries(Object.entries(good).filter(([member]) => member !== name));
+  const faults = [...Object.keys(good).flatMap((name) => [[`no ${name}`, [without(name)]], [`undefined ${name}`, [{ ...good, [name]: undefined }]]]),
+    ['an unknown member', [{ ...good, account: accountId }]], ['an unknown symbol', [{ ...good, [Symbol('TEST')]: 1 }]], ['nothing', []], ['null', [null]],
+    ['positions, account first', [accountId, wallet, key]], ['positions, wallet first', [wallet, key]], ['a second argument', [good, key]]];
+  for (const [fault, args] of faults) await assert.rejects(build(...args), TypeError, fault);
+  assert.deepEqual([factory.calls.length, node.reads.length, bound.length], [0, reads, 0], 'nothing was read or built');
+  assert.equal((await build(good)).wallet, wallet, 'the three members alone build a session');
+});
+
 // What the protocol factory takes, in order, and the members it must receive untouched.
 const FACTORY_OPTIONS = ['admission', 'stopped', 'chain', 'feeCeilingOs', 'db', 'store', 'ops', 'coordinates', 'now', 'fetchImpl', 'buyerAccess', 'receiptFeeCeilings', 'buyerMandateCapOs', 'dacsProtocol', 'listingVerifier', 'service'];
 const PROTOCOL_MEMBERS = ['walletAgreement', 'sellerTransport', 'nativeSellerCommitment', 'nativeAgreementPayment', 'nativePaymentEvidence', 'demDeliveryContext', 'nativeDemDelivery'];
