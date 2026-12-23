@@ -32,8 +32,8 @@
 // back as before; a later drop changes nothing about it.
 import {
   IntentMismatch, describeIntent, identityMessage, delegationMessage, agreementMessage,
-  anchorAuthorizationMessage, brokerChallengeMessage, checkAgreementCreate,
-  OPERATOR_AUTH_SIGNATURES, OPERATOR_AUTH_TOTAL, TP1_BROADCAST_CLAIM_AUTH_SIGNATURES,
+  anchorAuthorizationMessage, brokerChallengeMessage, checkAgreementCreate, checkPaymentRoom,
+  TP1_KIND, OPERATOR_AUTH_SIGNATURES, OPERATOR_AUTH_TOTAL, TP1_BROADCAST_CLAIM_AUTH_SIGNATURES,
 } from './intent.mjs';
 
 export const INTENT_APPROVAL_METHOD = 'approvePurchaseIntent';
@@ -115,6 +115,7 @@ export function createIntentGate({ approve, checkDelegation = null, now = () => 
         if (!create || used.has('agreementCreate')) throw new IntentMismatch('write', 'no wallet write is expected now');
         current('agreementCreate');
         if (request.address !== intent.wallet) throw new IntentMismatch('parties', 'the wallet write is for a different wallet');
+        if (intent.profile === TP1_KIND) checkPaymentRoom(intent, request.content.debit, spentOs);
         const { chargedOs } = await checkAgreementCreate(intent, request.content, { agreementHash: create.agreementHash, spentOs });
         alive(mine);
         current('agreementCreate');
@@ -341,7 +342,7 @@ export function createIntentGate({ approve, checkDelegation = null, now = () => 
       const ok = await approve({ method: INTENT_APPROVAL_METHOD, address: next.wallet, purpose: `Approve one bounded purchase start. Each later purchase signature is checked automatically against exactly these values${next.steps?.includes('agreementCreate') ? '; the operator RPC auth signatures listed with the Agreement record are built by the wallet itself' : ''}.`, message: describeIntent(next) });
       alive(mine);
       opening = null;
-      if (ok !== true) throw new IntentMismatch('rejected', 'you did not approve the purchase start');
+      if (ok !== true) throw Object.assign(new IntentMismatch('rejected', 'you did not approve the purchase start'), { byBuyer: ok === 'rejected' });
       if (!session || session.isLocked() || session.getPublicAccount()?.address !== next.wallet || now() >= next.expiresAt) throw new IntentMismatch('wallet', 'the wallet was locked or replaced, or the start expired, during approval');
       intent = next;
       return intent;

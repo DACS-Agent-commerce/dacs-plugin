@@ -543,8 +543,7 @@ export function createMcpServerFactory({ config, services, logger, showcaseLiveP
     }, guard('verify_deal', async ({ operationId: id, txHash }, ctx) => {
       const { account, denied } = principal(ctx, SCOPES.PURCHASES_WRITE);
       if (denied) return denied;
-      let r;
-      try { r = await services.purchases.verifyDeal({ accountId: account.id, operationId: id, txHash }); } catch (error) { r = unprovenPayment(error, account.id, id); }
+      const r = await services.purchases.verifyDeal({ accountId: account.id, operationId: id, txHash }).catch((error) => unprovenPayment(error, account.id, id));
       const out = { ...summarize(r.operation, null, r.verification?.chainMode), verification: r.verification ?? {} };
       const stage = r.operation.state?.protocol?.stage;
       if (out.status === 'awaiting_approval' || (out.status === 'agreement_pending' && ['seller-committed', 'agreement-anchored'].includes(stage))) {

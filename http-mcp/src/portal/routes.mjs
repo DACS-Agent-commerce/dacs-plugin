@@ -6,8 +6,7 @@ import { createPurchaseStepLog } from '../util/purchase-step-log.mjs';
 // Trusted signing portal. ChatGPT links out here because wallet extensions
 // cannot be assumed inside the ChatGPT iframe. Pages are static; all state
 // changes go through this JSON API, and every state change requires a wallet
-// signature that the server verifies against server-held bindings. Ending a
-// purchase whose request no wallet fetched needs its link's token alone.
+// signature checked against server-held bindings, except one that only ends work.
 import express from 'express';
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import { readFileSync } from 'node:fs';
@@ -344,6 +343,7 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
     evidence: savedStateView(purchases.portalEvidence(operation), EVIDENCE_MEMBERS),
     // Only while this process runs the purchase's Agreement plan step.
     ...(purchases.planRunning?.(operation) ? { planRunning: true } : {}),
+    ...(endPurchase && operation.status === 'agreement_pending' ? { canDecline: true } : {}),
     ...(config.portalAutoAdvance==='on'?{autoAdvance:{requiresSignature:requiresSignature(operation)}}:{}),
     ...(config.sellerIdentities === 'on' ? { sellerName: savedField(operation.state?.sellerDisplayName), ...(sellerIdentity ? { sellerIdentity: savedField(sellerIdentity) } : {}) } : {}),
     ...(config.showcaseLedger ? { showcaseProgress: savedField(showcaseProgress({ operation, history: purchases.status(operation.accountId, operation.id).history, protocol: purchases.portalEvidence(operation).protocol, evidence: purchases.portalEvidence(operation) })) } : {}),
@@ -356,27 +356,27 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
     purchases.portalOperation(operation.id, req.body?.token);
     return purchaseView(polled.result.operation,{verification:polled.result.verification??null,poll:{pending:polled.pending,afterMs:1000}});
   }));
-  // What ending a purchase did, as the page shows it; nothing when it changed nothing worth telling.
-  const endedView = ({ ended, walletRelease }) => {
+  // Ends a purchase and answers what that did, as the page shows it; nothing when it changed nothing worth telling.
+  const endBy = async ({ accountId, id: operationId }, why) => {
+    const { ended, walletRelease } = await endPurchase({ accountId, operationId, why });
     const text = [purchaseEndedText(ended), walletReleaseText(walletRelease)].filter(Boolean).join(' ');
     return { ...(text ? { ended: { state: ended.state, text } } : {}), ...(walletRelease ? { walletRelease } : {}) };
   };
-  const endBy = ({ accountId, id: operationId }, why) => endPurchase({ accountId, operationId, why });
   // The page of a purchase that ran out or ended frees its wallet without a click. A refusal never changes the page's own answer.
   const ranOut = async (operation) => {
     if (!endPurchase || !hasRunOut(operation, now)) return {};
-    try { return endedView(await endBy(operation, 'expired')); } catch { return {}; }
+    try { return await endBy(operation, 'expired'); } catch { return {}; }
   };
   router.post('/portal/api/purchase/:id/view', json, readApi(async (req) => {
     const operation = purchases.portalOperation(req.params.id, req.body?.token), ended = await ranOut(operation);
     const identity = config.sellerIdentities === 'on' ? await sellerIdentities.read(operation.terms.seller.claim) : undefined;
     return purchaseView(purchases.portalOperation(req.params.id, req.body?.token), ended, identity);
   }));
-  // The buyer's No, before any wallet fetched the Agreement request.
+  // The buyer's No, before any wallet fetched the Agreement request. It signs nothing, so the link's token alone allows it.
   if (endPurchase) router.post('/portal/api/purchase/:id/decline', json, api(async (req) => {
     const read = () => purchases.portalOperation(req.params.id, req.body?.token), operation = read(), page = req.body?.page;
     if (page !== 'start' && page !== 'agreement') throw new OperationError('invalid_request', 'page is start or agreement');
-    const answer = endedView(await endBy(operation, page));
+    const answer = await endBy(operation, page);
     return purchaseView(read(), answer);
   }));
   router.post('/portal/api/purchase/:id/challenge', json, api(async (req) =>
