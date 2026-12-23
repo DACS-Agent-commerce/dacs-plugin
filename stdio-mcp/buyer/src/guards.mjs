@@ -29,7 +29,7 @@ export function createGuards(options) {
       if (!lstatSync(directory).isDirectory()) return true;
       const keys = dirname(realpathSync(keystorePath));
       return stoppedAt(directory + sep + 'KILL') || stoppedAt(directory + sep + 'STOP') ||
-        stoppedAt(join(keys, 'KILL'));
+        stoppedAt(join(keys, 'KILL')) || stoppedAt(join(keys, 'STOP'));
     } catch {
       return true;
     }

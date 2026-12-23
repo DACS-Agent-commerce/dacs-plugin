@@ -338,8 +338,10 @@ test('the buyer reports completion only after the final purchase save succeeds',
 async function keystore(h, limit = 2_600_000_000n) {
   const stateDir = h.keystorePath + '.state';
   fs.mkdirSync(stateDir, {recursive: true});
-  return createKeystoreWalletActions({config: {keystorePath: h.keystorePath, stateDir, network: 'testnet',
+  const wallet = await createKeystoreWalletActions({stateDir, config: {keystorePath: h.keystorePath, stateDir, network: 'testnet',
     writesEnabled: true, dailyCapOs: limit}, admitTestnet: async () => true});
+  // The offline engine passes no storage reserve and the wallet requires one, so the smallest stands in for it.
+  return {...wallet, checkBudget: (terms, fee, _reserve, id) => wallet.checkBudget(terms, fee, 1n, id), exactCheck: wallet.checkBudget};
 }
 
 test('a funded engine request is refused before any wallet or journal effect', async t => {
@@ -488,13 +490,15 @@ test('the engine passes the real budget check base units and starts once', async
   await assert.rejects(h.buy(), /purchase_reservation_invalid/);
   const terms = h.approvals[0].view.terms;
   assert.deepEqual(observed, [undefined,undefined,undefined,h.id].map(id => [terms, '300000000', 0n, id]));
+  for (const args of observed) await assert.rejects(wallet.exactCheck(...args), {code: 'purchase_storage_reserve_required'});
+  assert.deepEqual(wallet.ledger.keyedAll(), []);
   assert.deepEqual(h.calls.map(c => c.method), ['start']);
   assert.deepEqual(saved(h), [...stages.slice(0,4), 'pay_refused']);
 });
 
 test('a real budget refusal stops Start', async t => {
   for (const index of [1,2,3]) for (const wrongUnits of [true,false]) {
-    const h = await setup(t), wallet = await keystore(h, wrongUnits ? 2_600_000_000n : 1_299_999_999n);
+    const h = await setup(t), wallet = await keystore(h, wrongUnits ? 2_600_000_000n : 1_300_000_000n);
     const passing = await keystore(h);
     let count = 0;
     h.budget = (...args) => {
@@ -503,7 +507,7 @@ test('a real budget refusal stops Start', async t => {
       return wallet.checkBudget(...args);
     };
     await assert.rejects(h.buy(), {message: wrongUnits ? 'purchase_authority_refused' :
-      "This purchase plus fees (1.3 DEM) exceeds today's remaining limit (1.299999999 DEM)"});
+      "This purchase plus fees (1.300000001 DEM) exceeds today's remaining limit (1.3 DEM)"});
     assert.deepEqual([h.approvals.length, h.calls.length, count], [index === 1 ? 0 : 1, 0, index]);
     assert.deepEqual(saved(h), [stages[0], 'refused']);
   }
