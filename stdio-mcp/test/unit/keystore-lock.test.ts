@@ -66,7 +66,7 @@ async function approved(h: Harness, name = 'demos_tx_prepare', args: Record<stri
 const submit = async (h: Harness, name?: string, args?: Record<string, unknown>) => h.call('demos_tx_submit', await approved(h, name, args));
 
 /** Replaces one `node:fs` function in every module until the test ends or `restore` is called. */
-function replaceFs(t: TestContext, method: 'openSync' | 'unlinkSync' | 'fsyncSync', replacement: (original: (...args: any[]) => any, ...args: any[]) => unknown) {
+function replaceFs(t: TestContext, method: 'openSync' | 'closeSync' | 'unlinkSync' | 'fsyncSync' | 'lstatSync' | 'readFileSync' | 'writeFileSync', replacement: (original: (...args: any[]) => any, ...args: any[]) => unknown) {
   const original = fs[method] as (...args: any[]) => any;
   const mock = t.mock.method(fs, method, (...args: any[]) => replacement(original, ...args));
   syncBuiltinESMExports();
@@ -580,6 +580,69 @@ test("a failed save leaves another server's lock alone when that took the place 
   assert.match(r.text, /could not save the wallet lock .*ENOSPC.*nothing was signed/);
   assert.deepEqual([h.names(), h.reserves()], [[], 0]);
   assert.equal(existsSync(h.lock) && readFileSync(h.lock, 'utf8'), 'the other server');
+});
+
+for (const failing of ['the file', 'its folder']) {
+  test(`a save that fails at ${failing} leaves another server's lock alone, also when that has the file number of its own closed file`, async (t) => {
+    for (const readable of [true, false]) {
+      const h = await locked(t);
+      const approval = await approved(h);
+      let own: { fd: number; ino: number } | undefined, taken = false, failed = 0;
+      const restores = [
+        replaceFs(t, 'openSync', (open, path, ...rest) => {
+          const fd = open(path, ...rest);
+          if (path === h.lock) own ??= { fd, ino: fstatSync(fd).ino };
+          return fd;
+        }),
+        replaceFs(t, 'fsyncSync', (sync, fd) => {
+          if (!own || failed > 0 || (failing === 'the file' ? fd !== own.fd : !taken)) return sync(fd);
+          failed++;
+          throw Object.assign(new Error('synthetic refusal'), { code: 'ENOSPC' });
+        }),
+        // The other server makes its lock right after the file was closed.
+        replaceFs(t, 'closeSync', (close, fd) => {
+          close(fd);
+          if (taken || fd !== own?.fd) return;
+          taken = true;
+          rmSync(h.lock, { force: true });
+          writeFileSync(h.lock, 'the other server');
+        }),
+        // ext4 gives the free number to that lock by itself. On a file system that does not, it is set here.
+        replaceFs(t, 'lstatSync', (stat, path, ...rest) => {
+          const found = stat(path, ...rest);
+          return taken && path === h.lock && found ? Object.assign(found, { ino: own!.ino }) : found;
+        }),
+        replaceFs(t, 'readFileSync', (read, path, ...rest) => {
+          if (!readable && taken && path === h.lock) throw Object.assign(new Error('synthetic refusal'), { code: 'EACCES' });
+          return read(path, ...rest);
+        }),
+      ];
+      const r = await h.call('demos_tx_submit', approval);
+      for (const restore of restores.reverse()) restore();
+      assert.deepEqual([failed, taken], [1, true], 'control: the save failed once, and the other server made its lock');
+      assert.match(r.text, /could not save the wallet lock .*ENOSPC.*nothing was signed/);
+      assert.deepEqual([h.names(), h.reserves()], [[], 0]);
+      assert.equal(existsSync(h.lock) && readFileSync(h.lock, 'utf8'), 'the other server', readable ? 'readable' : 'not readable');
+    }
+  });
+}
+
+test('a lock that was written only in part is taken away again', async (t) => {
+  const h = await locked(t);
+  const approval = await approved(h);
+  let part = '';
+  const restore = replaceFs(t, 'writeFileSync', (write, file, data, ...rest) => {
+    if (part || typeof file !== 'number' || !existsSync(h.lock)) return write(file, data, ...rest);
+    write(file, String(data).slice(0, 10));
+    part = readFileSync(h.lock, 'utf8');
+    throw Object.assign(new Error('synthetic refusal'), { code: 'ENOSPC' });
+  });
+  const r = await h.call('demos_tx_submit', approval);
+  restore();
+  assert.equal(part.length, 10, 'control: the lock held only a part of its content');
+  assert.match(r.text, /could not save the wallet lock .*ENOSPC.*nothing was signed/);
+  assert.deepEqual([h.names(), h.reserves(), existsSync(h.lock)], [[], 0, false]);
+  assert.equal((await h.call('demos_tx_submit', approval)).json?.status, 'included', 'the approval was not used up');
 });
 
 test('a keystore path that cannot be resolved refuses, and no lock file is made', async (t) => {

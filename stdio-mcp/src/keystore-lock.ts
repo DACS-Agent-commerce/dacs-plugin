@@ -19,6 +19,15 @@ function remove(path: string): void {
   syncAndClose(openSync(dirname(path), 'r'));
 }
 
+/** Removes the file after a failed save if `isOwn` says so. If not, or if that can't be told, it stays and both servers refuse; the caller's error names it. */
+function removeIf(path: string, isOwn: () => boolean): void {
+  try {
+    if (isOwn()) remove(path);
+  } catch {
+    /* see above */
+  }
+}
+
 /** Makes and saves the lock file, or throws before anything is signed. */
 function take(keystorePath: string): { path: string; content: string } {
   let path: string;
@@ -44,17 +53,18 @@ function take(keystorePath: string): { path: string; content: string } {
   try {
     try {
       writeFileSync(fd, content);
+      fsyncSync(fd);
+    } catch (cause) {
+      // Its content may be incomplete, so this call knows its file by the inode. No other file can have that while this one is open.
+      removeIf(path, () => lstatSync(path).ino === ino);
+      throw cause;
     } finally {
-      syncAndClose(fd);
+      closeSync(fd);
     }
     syncAndClose(openSync(dirname(path), 'r'));
   } catch (cause) {
-    try {
-      // Its content may be incomplete, so this call knows its file by the inode.
-      if (lstatSync(path).ino === ino) remove(path);
-    } catch {
-      /* the file stays and both servers refuse; the error below names it */
-    }
+    // The file is closed, so another server's new lock can have its inode. Only the content tells them apart now.
+    removeIf(path, () => readFileSync(path, 'utf8') === content);
     throw new Error(`could not save the wallet lock ${path} (${reason(cause)}); nothing was signed`, { cause });
   }
   return { path, content };
