@@ -381,7 +381,7 @@ export function createReservationLane(options) {
     }
     // The verified outcome decides what stays charged; a caller amount never lowers it.
     const retained = outcome.kind === 'revoked' ? ZERO
-      : {...record.remaining, networkFeeOs: outcome.feeOs, ...(outcome.kind === 'failed-unused' && {priceOs: 0n})};
+      : {...record.remaining, networkFeeOs: outcome.feeOs, ...(outcome.kind === 'failed-unused' && {priceOs: 0n, storageFeeOs: 0n})};
     if (prior) {
       if (prior.state === 'open' && !record.settlements.some(e => e.id === settlementId)) refuse(WITHHELD);
       if (!sameParts(prior, retained, 'retained') || !prior.release) refuse('purchase_reservation_id_conflict');
