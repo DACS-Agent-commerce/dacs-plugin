@@ -88,9 +88,9 @@ const reportLines = (report) => report.truncated ? `${report.label}\n${report.te
 
 // structuredContent is already the model's copy; its labelled report, if any,
 // follows the summary in the text copy.
-function modelResult(structuredContent, summary) {
+function modelResult(structuredContent, summary, closing = '') {
   const report = structuredContent?.protocol?.delivery?.report;
-  return { ...(report?.truncated ? { isError: false } : {}), structuredContent, content: text(summary == null ? structuredContent : `${summary}${report ? `\n${reportLines(report)}` : ''}`) };
+  return { ...(report?.truncated ? { isError: false } : {}), structuredContent, content: text(summary == null ? structuredContent : `${summary}${report ? `\n${reportLines(report)}` : ''}${closing}`) };
 }
 
 // `purchase` labels a purchase tool's wallet, node and chain diagnostics too.
@@ -415,12 +415,13 @@ export function createMcpServerFactory({ config, services, logger, showcaseLiveP
         // A price longer than a Demos amount can be is labelled seller data.
         listingId: z.string(), version: z.number(), listingContentHash: z.string(), amount: z.union([z.string(), sellerText]), amountOs: z.union([z.string(), sellerText]), approvalExpiresAt: z.string(),
       }),
-      termsHash: z.string(), sellerIdentity,
+      termsHash: z.string(), linkExpiresAt: z.string().nullable(), sellerIdentity,
       ...(config.showcaseLedger ? { showcaseProgress: z.record(z.string(), z.unknown()) } : {}),
       protocol: z.record(z.string(), z.unknown()).optional().describe('DACS protocol purchases only: stage and separately reported layers (transfer, dacsPurchase, service, completedCopies, humanAcceptance) with limits'),
     });
     const summarize = (operation, approvalUrl, chainMode) => ({
       operationId: operation.id, status: operation.status, next: purchaseNext(operation, chainMode), approvalUrl,
+      linkExpiresAt: operation.handoffExpiresAt ?? null,
       terms: {
         network: operation.terms.network, rail: operation.terms.rail, buyerWallet: operation.terms.buyer.wallet, seller: operation.terms.seller.claim,
         payee: operation.terms.seller.payee, listingId: operation.terms.listing.listingId, version: operation.terms.listing.version,
@@ -442,12 +443,14 @@ export function createMcpServerFactory({ config, services, logger, showcaseLiveP
     // The view is already the model's copy with its report wrapped once, so it
     // skips ok()'s labelling pass, which would turn that wrapper into null.
     // Switch off: main's purchase result, its diagnostics labelled by ok().
-    const purchaseResult = (out, summary) => {
-      if (config.showcaseReportView !== true) return ok(out, summary, { purchase: true });
+    const linkReminder = out => out.linkExpiresAt
+      ? ` The purchase link works until ${out.linkExpiresAt}. Save your report before then.` : '';
+    const purchaseResult = (out, summary, closing = '') => {
+      if (config.showcaseReportView !== true) return modelResult(sellerContentForModel(out, { purchase: true }), summary, closing);
       const shown = out.protocol ? purchasedReportView(out.protocol) : null;
       const view = modelPurchaseView(out, shown);
       const wrapper = view.protocol?.delivery?.report;
-      return modelResult(view, summary + purchasedReportNarration(out.protocol, Boolean(wrapper), shown, wrapper));
+      return modelResult(view, summary + purchasedReportNarration(out.protocol, Boolean(wrapper), shown, wrapper), closing);
     };
 
     server.registerTool('prepare_purchase', {
@@ -500,15 +503,15 @@ export function createMcpServerFactory({ config, services, logger, showcaseLiveP
         reportedTxHash: r.coordinates?.reportedTxHash ?? null, settlement: r.coordinates?.verifiedAt ? r.coordinates.observation : null,
         history: cut ? r.history.slice(-MODEL_COPY_ENTRIES_MAX) : r.history, ...(cut ? { historyTruncated: true } : {}),
       };
-      return purchaseResult(out, `Purchase ${out.operationId}: ${out.status}. ${out.next}${layerText(out.protocol)}`);
+      return purchaseResult(out, `Purchase ${out.operationId}: ${out.status}. ${out.next}${layerText(out.protocol)}`, linkReminder(out));
     }));
 
     server.registerTool('verify_deal', {
-      title: 'Verify a purchase on chain',
-      description: 'Use this to re-check a purchase against the configured Demos RPC node (one node\'s view). An optional txHash (e.g. from the user\'s wallet history) is only a pointer: settled_verified is reported only if that node shows a transfer with the exact approved payer, payee, amount and reserved nonce slot. That match is tuple-only: not finality, not a purchase-specific receipt and not service fulfillment.',
+      title: 'Read a saved purchase',
+      description: 'Read the saved purchase. An optional transaction hash must match the one already recorded. This tool cannot confirm payment on chain or save a new hash. Report a new hash on the purchase page. A saved settled_verified status is one node\'s tuple-only view: not finality, not a purchase-specific receipt and not service fulfillment.',
       inputSchema: z.object({ operationId, txHash: z.string().regex(/^(0x)?[0-9a-fA-F]{64}$/).optional() }).strict(),
       outputSchema: purchaseOut.extend({ verification: z.record(z.string(), z.unknown()) }),
-      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
       _meta: { securitySchemes: oauth(SCOPES.PURCHASES_WRITE), ...(config.showcaseReportView === true ? { ui: { resourceUri: statusResourceUri }, 'openai/outputTemplate': statusResourceUri } : {}) },
     }, guard('verify_deal', async ({ operationId: id, txHash }, ctx) => {
       const { account, denied } = principal(ctx, SCOPES.PURCHASES_WRITE);
@@ -520,7 +523,11 @@ export function createMcpServerFactory({ config, services, logger, showcaseLiveP
         out.next = HELD_PAYMENT_TEXT;
       }
       const outcome = out.verification.outcome == null ? 'no change' : VERIFY_OUTCOMES.has(out.verification.outcome) ? out.verification.outcome : 'see verification.outcome';
-      return purchaseResult(out, `Purchase ${out.operationId}: ${out.status} (${outcome}). ${out.next}${layerText(out.protocol)}`);
+      const verification = out.verification;
+      const unsaved = verification.outcome === 'readback_only' && verification.observation?.status === 'included'
+        && verification.termsMatch === true && services.ops.get(account.id, id).status !== 'settled_verified';
+      const advice = unsaved ? ' This payment matches your purchase, but it is not saved on it yet. Open your own purchase page to save it.' : '';
+      return purchaseResult(out, `Purchase ${out.operationId}: ${out.status} (${outcome}). ${out.next}${layerText(out.protocol)}`, advice + linkReminder(out));
     }));
 
 

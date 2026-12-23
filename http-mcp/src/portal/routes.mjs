@@ -27,6 +27,8 @@ import { transaction } from '../store/database.mjs';
 import { createStopStateRouter } from './stop-state.mjs';
 import { createRateLimiter } from '../util/rate-limit.mjs';
 import { createWalletRpcRouter } from './wallet-rpc.mjs';
+import { signedGrantRefusal } from './signed-grant-refusal.mjs';
+import { assertPurchasePathOpen } from '../sdk/purchase-hold.mjs';
 import { createStartIntents } from './start-intent.mjs';
 import { intentHookedAssets, validateIntentAssets } from './intent-hooks.mjs';
 
@@ -94,6 +96,8 @@ export function linkToken(secret, accountId, expires, nonce) {
 // timeline: the app's shared purchase step log (src/util/purchase-step-log.mjs).
 // relayAccess: the native wallet relay's capabilities (src/wallet/relay-access.mjs); with it, an answer that hands the
 // wallet a payment payload also carries a relay capability for that purchase.
+// signedAdmission and signedTransport: the signed relay admission and its registered transport, both or neither; with
+// them that capability also carries the purchase's payment grant, and the wallet router admits the signed phases.
 // startIntents: the Start store (src/portal/start-intent.mjs), present only with DACS_INTENT_APPROVAL on; the app
 // passes the one its Agreement CREATE routes share.
 // startupRefusal(operationId, token): with SDK purchases on, the failed startup binding's error for a purchase its
@@ -327,6 +331,7 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
     termsHash: operation.termsHash,
     delivery: deliveryView(operation.id),
     expiresAt: operation.expiresAt,
+    linkExpiresAt: operation.handoffExpiresAt ?? null,
     evidence: savedStateView(purchases.portalEvidence(operation), EVIDENCE_MEMBERS),
     // Only while this process runs the purchase's Agreement plan step.
     ...(purchases.planRunning?.(operation) ? { planRunning: true } : {}),
@@ -347,10 +352,23 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
   }));
   router.post('/portal/api/purchase/:id/challenge', json, api(async (req) =>
     purchases.issueApprovalChallenge({ operationId: req.params.id, token: req.body?.token, address: address(req.body?.address) })));
+  // With signed admission, the capability and its payment grant commit together while the purchase path is open; a lane
+  // that already signed gets neither and answers signed_relay_recovery_unavailable.
+  const paymentRelay = (operationId) => {
+    if (!signedAdmission) return relayAccess.mint({ operationId, phases: RELAY_PHASES });
+    assertPurchasePathOpen();
+    try {
+      return transaction(db, () => {
+        const relay = relayAccess.mint({ operationId, phases: RELAY_PHASES });
+        signedAdmission.grantPayment({ operationId, relay });
+        return relay;
+      });
+    } catch (error) { throw signedGrantRefusal(error); }
+  };
   // A payload comes with a relay capability for this purchase; a refusal code with this plugin's explanation of it.
   const handoffAnswer = (req, result) => ({
     payload: result.payload,
-    ...(result.payload && relayAccess ? { relayAccess: relayAccess.mint({ operationId: req.params.id, phases: RELAY_PHASES }) } : {}),
+    ...(result.payload && relayAccess ? { relayAccess: paymentRelay(req.params.id) } : {}),
     ...(!result.payload && result.refused ? { refusal: handoffRefusal(result.refused) } : {}),
   });
   router.post('/portal/api/purchase/:id/approve', json, api(async (req) => {

@@ -109,7 +109,8 @@ function signerText(r, wallet, storage, debit, postFork, height) {
 
 function signatureValid(hash, signature, publicKey, chainId) {
   const valid = networkInfo => verifyDemosTransactionSignature({ networkInfo, hash, signature, publicKey }) === 'valid';
-  return valid({}) || (chainId !== undefined && valid({ chainId, forks: { signatureDomain: { activated: true } } }));
+  return valid({ forks: { osDenomination: { activated: true } } })
+    || (chainId !== undefined && valid({ chainId, forks: { osDenomination: { activated: true }, signatureDomain: { activated: true } } }));
 }
 
 /** Resolves true for a linked wallet's signed retained CREATE and approved debit. Any mismatch or error resolves false. */

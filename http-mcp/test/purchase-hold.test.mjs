@@ -8,14 +8,14 @@ import { readFileSync } from 'node:fs';
 import * as installedClient from '@kynesyslabs/dacs-client';
 import { linkedUser, tool } from './helpers/flows.mjs';
 import { databaseRows } from './helpers/database-rows.mjs';
-import { AGREEMENT_PROFILE, NODE_ORIGIN, accountOf, observePurchases, postJson, prepareArgs, seedHandoffPurchase } from './helpers/switch-on-world.mjs';
+import { AGREEMENT_PROFILE, NODE_ORIGIN, accountOf, observePurchases, postJson, prepareArgs, purchaseArgs, seedHandoffPurchase } from './helpers/switch-on-world.mjs';
 import { SAVED_PURCHASES, PORTAL_STEPS, STORED_PAYMENT, acceptingWorld, clientServiceMembers } from './helpers/purchase-hold-world.mjs';
 import { PURCHASE_SERVICE_ACTIVE, PURCHASE_SERVICE_PASSIVE } from '../src/sdk/activation-seams.mjs';
 
 const HELD = { code: 'purchase_path_held', message: 'the paid purchase path is held, so this purchase action is refused' };
 // Members of the client's service that this server hands to no route and no tool.
 const NOT_HANDED_ON = ['actionsAdmitted', 'agreementBeginAccept', 'agreementBeginRequest', 'agreementContextAccept', 'agreementDelegation',
-  'agreementIdentityAccept', 'nativePaymentLaneRead', 'verifyDealPassive'];
+  'agreementIdentityAccept', 'verifyDealPassive'];
 const ON_SAVED = PURCHASE_SERVICE_ACTIVE.filter((name) => name !== 'prepare');
 
 test('every member of the client\'s purchase service is a passive reader, a purchase action or not handed on, and the server refuses each purchase action as held', async (t) => {
@@ -33,6 +33,28 @@ test('every member of the client\'s purchase service is a passive reader, a purc
     check(0);
   }
   assert.equal(node.reads.length, reads, 'no buyer session was bound');
+});
+
+test('under the hold the lane read and the page recheck only read: they sign, send, claim and write nothing and ask the seller nothing', async (t) => {
+  const { h, observe } = await acceptingWorld(t);
+  const { purchases, ops } = h.app.services;
+  const user = await linkedUser(h), signatures = t.mock.method(user.wallet, 'signHex').mock;
+  // A purchase with an open Agreement: a recheck in a buyer session would continue it.
+  const { operation: { id, accountId, status }, handoffToken: token } = ops.createIdempotent(purchaseArgs(h, user, { jobId: '01ARZ3NDEKTSV4RRFFQ69G5FAV' }));
+  assert.equal(status, 'agreement_pending');
+  const check = observe();
+  const laneRead = () => assert.rejects(purchases.nativePaymentLaneRead({ operationId: id, token, key: 'lane' }), { code: 'dacs_protocol_unavailable' });
+  const recheck = async () => assert.equal((await purchases.verifyDeal({ accountId, operationId: id, attachOnly: true })).verification.outcome, 'readback_only');
+  await recheck();
+  check(0);
+  await laneRead();
+  check(1);
+  // That one read bound a buyer session. It is open now, and the recheck still leaves it alone.
+  await recheck();
+  await laneRead();
+  check(0);
+  assert.equal(signatures.callCount(), 0);
+  assert.equal(ops.get(accountId, id).status, status);
 });
 
 for (const [kind, protocol, code] of SAVED_PURCHASES) {

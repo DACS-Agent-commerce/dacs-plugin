@@ -17,15 +17,16 @@
 //
 // With the switch on, the server bin builds the app through
 // src/sdk/enabled-bin-startup.mjs, and it gets the switch-on composition in
-// src/sdk/switch-on.mjs: the startup TP-1 binding, one set of client purchase
-// objects per buyer session, and, with DACS_INTENT_APPROVAL on, the Agreement
+// src/sdk/switch-on.mjs. It shares a lazy passive reader under the startup
+// TP-1 binding and builds a separate purchase service for each buyer session.
+// With DACS_INTENT_APPROVAL on, it also builds the Agreement
 // CREATE delivery and its challenge, claim and pass routes, which read KILL on
 // every call and share the portal's relay capability store. The paid purchase
 // path is held (src/sdk/purchase-hold.mjs), and behind the hold a new purchase is
-// refused until the host has a passive purchase reader. Its chain reader adds the
+// refused unless the passive reader is there. Its chain reader adds the
 // client's public testnet reads, pinned to the SDK record's chain identity. The
-// native relay mounts passive reads and retained readback only. Its signed
-// transport remains separate from the router. The composition's process
+// native relay serves passive reads and retained readback. Signed phases use
+// one admission and the registered transport behind the purchase hold. The composition's process
 // descriptor is returned as `services.switchOn`. With
 // DACS_EMBEDDED_WALLET_WRITES=testnet-tp1 it also serves GET
 // /portal/api/tp1/authority, the embedded wallet's unsigned authority reading,
@@ -347,13 +348,16 @@ async function assembleApp(options, cleanup) {
     const { delivery, journal, readPurchase, recorder } = sdk
       ? sdk.createSwitchOnEvidencePorts({ journal: clientJournal })
       : passiveEvidencePorts({ db, starts, ops, journal: clientJournal, recorderNamespace, now });
-    let native;
+    let native, signedAdmission = null;
     if (sdk) {
       tp1Relay = await sdk.createTp1Relay({ journal });
+      // One admission for the portal and the CREATE claim. Without it the signed transport is not passed either.
+      signedAdmission = sdk.createSignedAdmission({ tp1Relay });
       const { binding, ok } = sdk.startupResult, { publicOrigin } = config;
       const nativeProfile = ok && binding && publicOrigin?.startsWith('https://') && URL.canParse(publicOrigin)
         && new URL(publicOrigin).origin === publicOrigin ? keylessAgreementProfile({ binding, publicOrigin }) : null;
-      native = { nativeTransportFor: sdk.createNativeTransportFor({ journal, delivery }), nativeProfile, tp1Relay };
+      native = { nativeTransportFor: sdk.createNativeTransportFor({ journal, delivery }), nativeProfile, tp1Relay,
+        signedAdmission, signedTransport: signedAdmission ? tp1Relay.nativeTransport : null };
     }
     // The routers' options; with the switch on, both hold the composition's one relay capability store.
     routeInputs = Object.freeze({
@@ -362,7 +366,7 @@ async function assembleApp(options, cleanup) {
         authenticateProbeBearer: async (header) => verifyBearerToken(header, { verifier: await getVerifier(), resourceMetadataUrl: prmUrl }), chain, fetchImpl, now,
         ...native, timeline: purchaseSteps, startIntents, createDelivery, relayAccess: sdk?.relayAccess ?? null, startupRefusal: sdk?.startupRefusal ?? null }),
       agreementCreate: createDelivery
-        ? Object.freeze({ delivery: createDelivery, challenges, purchases, accounts, relayAccess: sdk.relayAccess, starts: startIntents, logger, now })
+        ? Object.freeze({ delivery: createDelivery, challenges, purchases, accounts, relayAccess: sdk.relayAccess, starts: startIntents, signedAdmission, logger, now })
         : null,
     });
     const portalRouter = routerFactories.portal(routeInputs.portal);

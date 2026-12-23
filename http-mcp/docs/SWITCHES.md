@@ -81,8 +81,9 @@ and serves `GET /portal/api/tp1/authority`: an unsigned reading of the node's
 chain, taken over the composition's node connection and refused when it is
 more than 10 s old. The portal passes the announcement to the wallet for
 validation. Native payments require a matching testnet and chain. The wallet
-keeps relay access only for the current unlock. The native relay still refuses
-signed phases.
+keeps relay access only for the current unlock. The native relay admits signed
+phases only through signed admission over the registered keyless relay, and only
+while the purchase path is open; otherwise they return 403.
 
 `loadConfig` does not judge `DACS_TP1_TRANSPORT_AUTHORITY`. The bin hands it to
 the client's node connection, which refuses a missing or invalid value.
@@ -91,9 +92,9 @@ With the switch on, the SDK admits actions only while the approved testnet
 binding is valid. A failed binding check refuses the action with
 `profile_not_admitted` and keeps the cause. The server holds no buyer key.
 The native wallet relay serves passive reads. The paid path stays unmounted.
-Behind the purchase hold, a new purchase that passes every other check still
-answers `not_configured` (`sdk_part_missing: P19`) until the server has a
-passive purchase reader.
+Behind the purchase hold, a new purchase that passes every other check
+answers `not_configured` (`sdk_part_missing: P19`) unless the server's passive
+purchase reader is there: it can be built and has every read member.
 
 An enabled start looks like this. It is an example, not a deployment value:
 
@@ -172,29 +173,50 @@ Directory search, accounts, identity reads and identity actions work as usual.
   `tp1_authority_failed` when the node could not be read. The wallet report
   answers 503 `not_configured` with that code as `details.reason`. `/health`
   reports `binding: { state: "refused", code }`, or `{ state: "bound", recordId }`.
-- After a successful binding, purchase views still answer as with `off`. The paid
-  purchase path is held: every purchase action answers `purchase_path_held`
-  (409 on the portal, the wallet report included) before a buyer session is
-  built, the node is read or anything is written. So do the challenge, claim and
-  pass routes of a saved Agreement CREATE. The hold is a constant in
-  `src/sdk/purchase-hold.mjs`; no setting opens it.
+- After a successful binding, the purchase page and status tools can read
+  saved purchases. Status and evidence use a live buyer session if one
+  exists and otherwise share a read-only service.
+  Unlinking the wallet ends access to the page and verification. The account
+  can still read its own status.
+- New purchase links last seven days from creation. Save or print the report
+  before the link expires. Approval has its own, shorter deadline. Without a
+  live link, the page, `get_purchase_status` and `verify_deal` return
+  `not_found`. In `get_account_status`, purchases among the account's 20 most
+  recent operations still show their ID, last saved status, listing, amount
+  and update time. The transaction hash, receipt and delivery are unavailable.
+- ChatGPT's `verify_deal` only reads the saved purchase. A supplied hash must
+  match the recorded hash. The read-only service has no transfer reader, so
+  the observation is unavailable. It cannot confirm or settle a payment.
+  The page's automatic recheck is unavailable with SDK purchases on.
+- The paid purchase path is held: every purchase action answers
+  `purchase_path_held` (409 on the portal, the wallet report included) before a
+  buyer session is built, the node is read or anything is written. So do the
+  challenge, claim and pass routes of a saved Agreement CREATE. The payment
+  lane read and the page's recheck are not held, because they only read: under
+  the hold the recheck reads the saved purchase without a buyer session. The
+  hold is a constant in `src/sdk/purchase-hold.mjs`; no setting opens it.
 - A purchase needs the Agreement mode (`protocol: "dacs-sr2-wallet-agreement"`),
   which `prepare_purchase` requires. A saved purchase without it answers
   `agreement_mode_required` to every purchase action, with or without the hold.
 - A call for a wallet its account does not own, or by a portal link whose handoff
-  has expired, answers `not_found` before either refusal. Behind the hold, each
-  buyer session (an account and one of its linked wallets) gets its own client
-  purchase objects, bound on its first purchase action. A session ends when its
-  wallet is unlinked.
+  has expired, answers `not_found` before either refusal. Each buyer session (an
+  account and one of its linked wallets) gets its own client purchase objects,
+  bound on its first payment lane read or, behind the hold, purchase action or
+  page recheck. A session ends when its wallet is unlinked. The server has no seller
+  approval reader, so the client refuses the seller session before contacting the
+  seller.
 - With `DACS_INTENT_APPROVAL` on, the Agreement CREATE delivery and its
   challenge, claim and pass routes are mounted. They read `KILL` on every call,
   before the hold.
 - The [native wallet relay](EMBEDDED-WALLET-SDK.md) uses the bound process
   connection and the app's journal. A failed binding or a public origin other
   than canonical HTTPS leaves the server running but refuses native requests.
-  Node reads need a bound buyer session, so while the purchase path is held only
-  readback can answer. Signed phases and lease release return 403. With the
-  shipped switch value `off`, the native paths stay unmounted.
+  Only a purchase action can enable a session for relay node reads. Opening
+  a session for a lane read or page recheck grants no relay access. While
+  the purchase path is held only readback can answer.
+  Lease release returns 403. Signed phases return 403 unless signed admission
+  was built over the registered keyless relay. With the shipped switch value
+  `off`, the native paths stay unmounted.
 
 Purchases with `on` need each seller enrolled in the data directory's
 participant enrollment file ([PARTICIPANT-ENROLLMENT.md](PARTICIPANT-ENROLLMENT.md)).

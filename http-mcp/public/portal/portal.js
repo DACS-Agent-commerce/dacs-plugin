@@ -748,6 +748,8 @@ async function purchaseFlow(id) {
     else if (lastSellerIdentity) view = { ...view, sellerIdentity: lastSellerIdentity };
     const ev = view.evidence ?? {};
     const t = view.terms;
+    const linkReminder = view.linkExpiresAt ? el('p', { class: 'warn' },
+      `This link works until ${new Date(view.linkExpiresAt).toLocaleString()}. Save or print your report before then: after that this page no longer opens.`) : null;
     const report = showcaseReportView ? el('section', { id: 'purchased-report', class: 'purchased-report' }) : null;
     if (report) renderPurchasedReport(report, ev.protocol);
     if (view.status === 'settled_verified' && ev.receipt) {
@@ -756,6 +758,7 @@ async function purchaseFlow(id) {
       // (and is not) is stated below it.
       flow(...compact(
         el('h2', {}, t.protocol?.transportBinding ? 'Native payment observation (mixed fixture commitment)' : ev.simulated || simulatedProfile ? 'Simulated purchase receipt' : 'Payment observation (single RPC node, tuple-only)'),
+        linkReminder,
         t.protocol?.transportBinding ? el('p',{class:'warn'},'Explicit source-pinned native Agreement and DEM transport; directory and seller commitment are TEST fixtures. One node observed the tuple; finality, delivery, completion and human acceptance are not established.') : simulatedBanner(ev.simulated),
         details([
           ['Status', 'settled_verified'],
@@ -796,6 +799,7 @@ async function purchaseFlow(id) {
     else heading = view.status === 'awaiting_approval' ? 'Approve DEM testnet purchase' : 'DEM testnet purchase status';
     const nodes = [
       el('h2', {}, heading),
+      linkReminder,
       simulatedBanner(ev.simulated),
       simulatedProfile && view.status === 'awaiting_approval'
         ? el('p', { class: 'muted' }, 'This simulated step stands in for “Approve DEM testnet purchase” on a real server: the seller, chain and payment here are local fixtures, and no real DEM moves.')
