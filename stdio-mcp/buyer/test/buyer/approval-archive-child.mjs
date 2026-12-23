@@ -8,9 +8,9 @@ import {PAID_WRITE_FEE_CEILING_OS} from '@kynesyslabs/dacs-client';
 import {TESTNET_PROFILE_TP1, TP1_APPROVED_IDENTITY_RECORD, TP1_BASE_REVISION, TP1_PROFILE_ID, TP1_PROFILE_REVISION} from '@kynesyslabs/dacs/wire';
 import {reservationKey, SpendLedger} from '../../../dist/spend.js';
 import {createApprovalGuard} from '../../src/approval-guard.mjs';
-import {addBinding, addIntent, closeSlots, keptRequest, markIssued} from '../../src/approval-records.mjs';
+import {addBinding, addIntent, closeSlots, keptRequest, largestRest, markIssued, MAX_APPROVAL_SECTION_BYTES} from '../../src/approval-records.mjs';
 import {bindStdioTestnet} from '../../src/guards.mjs';
-import {createPurchaseJournal} from '../../src/journal.mjs';
+import {createPurchaseJournal, PURCHASE_JOURNAL_MAX_BYTES} from '../../src/journal.mjs';
 import {createReservationLane} from '../../src/reservation-lane.mjs';
 
 export const DAY = 86_400_000;
@@ -83,10 +83,13 @@ export const release = (ledger, id, stage) => {
   return ledger.settle(key, `${id}:${stage}`, ledger.keyed(key).remaining, {release: true});
 };
 
-/** Record, reserve, use, release and close one purchase. `stages` are the ones released, by `settle` or right in the ledger. */
+/**
+ * Record, reserve, use, release and close one purchase. `stages` are the ones released, by `settle` or right in the ledger. The guard
+ * records Approval 1 without the padding, because it takes no new text that long.
+ */
 export async function finish(w, owner, id, {padding = 0, stages = STAGES, reserve = true, settle, operation = completed()} = {}) {
   const options = {now: w.now, padding};
-  await w.guard.recordApproval1(owner, approvalsOf(id, options).approval1);
+  await w.guard.recordApproval1(owner, approvalsOf(id, {now: w.now}).approval1);
   if (reserve) await w.lane.reserveForPurchase(owner, {purchaseId: id, priceOs: DEM, storageReserveOs: 2n * DEM});
   await useUp(w.journal, owner, id, options, async () => {
     if (reserve) for (const stage of stages) await (settle ? settle(owner, id, stage) : release(w.ledger, id, stage));
@@ -127,15 +130,41 @@ export async function openWorld(dir, {fsImpl = fs, now = START, overrides = () =
   return Object.assign(w, {journal, ledger, lane, guard, settle});
 }
 
+const bytesOf = value => Buffer.byteLength(JSON.stringify(value));
+/**
+ * Fill the journal until exactly the largest rest of purchase `id`, less `short` bytes, still fits under one bound: 'section' or 'file'.
+ * With `issued` that is the rest it has once its recorded payment is marked issued. The section is filled with other running purchases.
+ */
+export async function leaveRoom(journal, owner, id, {bound, short = 0, issued = false}) {
+  // Filling the file is one save, so it is measured at the next revision.
+  const missing = saved => {
+    const document = {...structuredClone(saved), revision: saved.revision + 1};
+    if (issued) {
+      Object.assign(document, markIssued(document, {purchaseId: id, slot: '2:payment'}), {active: id});
+      document.entries[id].payment = 'issued';
+    }
+    const {approvals = {}, useIntents = {}} = document, rest = largestRest(document, id);
+    return short + (bound === 'section' ? MAX_APPROVAL_SECTION_BYTES - bytesOf({approvals, useIntents}) : PURCHASE_JOURNAL_MAX_BYTES - bytesOf(document) - rest.other) - rest.section;
+  };
+  const saved = await journal.read();
+  if (bound === 'file') return fillTo(journal, bytesOf({...saved, revision: saved.revision + 1}) + missing(saved), change => journal.updateUnderOwner(owner, change));
+  const bind = (n, padding) => section => addBinding(section, {purchaseId: idOf(n), approval: 1, binding: approvalsOf(idOf(n), {padding}).approval1});
+  for (let n = 8001, left; (left = missing(await journal.read())) > 0; n++) {
+    const section = journal.approvalView(owner), empty = bytesOf(bind(n, 0)(section)) - bytesOf(section);
+    await journal.updateApprovals(owner, bind(n, (left > 55_000 ? 50_000 : left) - empty));
+  }
+}
+
 /** Bring the journal file to exactly `bytes` with closed reservations of another purchase, which no check looks at. */
-export async function fillTo(journal, bytes) {
+export async function fillTo(journal, bytes, update = change => journal.update(change)) {
   const row = length => ({stage: 'anchor', key: 'k'.repeat(length), purchaseId: 'filler', intentId: 'filler', state: 'closed-refused',
     parts: {priceOs: '0', networkFeeOs: '0', storageFeeOs: '0'}});
   await journal.read();
-  await journal.update(document => {
+  await update(document => {
     const rows = document.reservations ??= [];
     const left = () => bytes - Buffer.byteLength(JSON.stringify({...document, revision: document.revision + 1}));
-    for (let count = Math.floor(left() / Buffer.byteLength(JSON.stringify(row(1000)))) - 1; count > 0; count--) rows.push(row(1000));
+    // Each row takes a comma too. What is left for the last one then never needs a longer key than the journal takes.
+    for (let count = Math.floor((left() - bytesOf(row(1)) - 1) / (bytesOf(row(1000)) + 1)); count > 0; count--) rows.push(row(1000));
     rows.push(row(1));
     rows.at(-1).key = 'k'.repeat(1 + left());
   });

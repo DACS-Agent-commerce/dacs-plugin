@@ -11,7 +11,7 @@ import {canonicalize, sha256Hex} from '@kynesyslabs/dacs';
 import {PAID_WRITE_FEE_CEILING_OS} from '@kynesyslabs/dacs-client';
 import {addBinding, addIntent, keptRequest, replaceReapprovalRound} from '../../src/approval-records.mjs';
 import {createPurchaseJournal, PURCHASE_JOURNAL_MAX_BYTES} from '../../src/journal.mjs';
-import {approvalsOf, completed, filesOf, fillTo, finish, idOf, release} from './approval-archive-child.mjs';
+import {approvalsOf, completed, filesOf, fillTo, finish, idOf} from './approval-archive-child.mjs';
 import {
   BUYER_ADDRESS, createWorld, DEM, everyPaid, makePurchase, MESSAGE_KINDS, MIDNIGHT, MINUTE, newPurchaseId, NOW, PAID_KINDS, paidStep, rebuildSaved, refuses,
   sendsOnce, serveRows, START_KINDS, startRows, stopsAt,
@@ -832,16 +832,16 @@ row('capacity exhaustion retains completed records and refuses a new approval', 
     const {grants, artifactSignatures} = w.effects();
     assert.deepEqual([grants, artifactSignatures], [before.grants + 1, before.artifactSignatures + 1]);
   });
-  const [binding, reservation, intent] = [1, 2, 3].map(n => sizes[n] - sizes[n - 1]);
+  const [binding, , intent] = [1, 2, 3].map(n => sizes[n] - sizes[n - 1]);
   await w.reopen();
   await w.journal.withLock(owner => assert.deepEqual(w.intents(owner, control), ['1:delegation']));
-  // Fill the file until one approval and its reservation still fit, and the first use of that approval does not.
-  const sizeOf = value => Buffer.byteLength(JSON.stringify(value)), entrySize = sizeOf({[randomUUID()]: walletEntry()}) - 1;
-  const spare = 64, count = Math.floor((PURCHASE_JOURNAL_MAX_BYTES - fileSize() - binding - reservation - spare) / entrySize);
-  await w.journal.update(document => { for (let n = 0; n < count; n++) document.entries[randomUUID()] = walletEntry(); });
+  // The waiting purchase started with room. As an older version could, other records then fill the file until its first use no longer fits.
   await w.journal.withLock(owner => w.prepare(owner, waiting, {approvals: [1]}));
+  const sizeOf = value => Buffer.byteLength(JSON.stringify(value)), entrySize = sizeOf({[randomUUID()]: walletEntry()}) - 1;
+  const spare = 64, count = Math.floor((PURCHASE_JOURNAL_MAX_BYTES - fileSize() - spare) / entrySize);
+  await w.journal.update(document => { for (let n = 0; n < count; n++) document.entries[randomUUID()] = walletEntry(); });
   const full = await w.journal.read(), room = PURCHASE_JOURNAL_MAX_BYTES - fileSize();
-  assert.ok(room >= 0 && room < Math.min(binding, intent), 'the approval fits, and neither its first use nor one more approval does');
+  assert.ok(room >= 0 && room < Math.min(binding, intent), 'neither a first use nor one more approval fits');
   const tooLarge = error => {
     assert.deepEqual([error.message, error.code, error.cause],
       ['purchase journal update larger than 1048576 bytes', 'purchase_journal_invalid', undefined]);
@@ -851,7 +851,7 @@ row('capacity exhaustion retains completed records and refuses a new approval', 
   for (let round = 0; round < 2; round++) {
     const start = {...w.effects(), created: state.created};
     await w.journal.withLock(async owner => {
-      await assert.rejects(w.guard.recordApproval1(owner, refused.approval1), tooLarge);
+      await assert.rejects(w.guard.recordApproval1(owner, refused.approval1), {code: 'purchase_history_full'});
       await assert.rejects(w.step(owner, waiting, 1, () => w.sign(owner, input)), tooLarge);
       assert.deepEqual(w.intents(owner, waiting), []);
       assert.deepEqual(w.section(owner), {approvals: full.approvals, useIntents: full.useIntents});
@@ -897,7 +897,8 @@ row('a purchase whose payment is in flight in the wallet stays, and a move signs
   await paidStep(w, 'payment', ({owner, input}) => w.runPaid(owner, input), {purchase});
   await w.journal.withLock(async owner => {
     for (const approval of [1, 2]) await w.guard.closeBinding(owner, {purchaseId: id, approval});
-    for (const stage of ['anchor', 'payment']) release(w.ledger, id, stage);
+    // A payment without a saved result keeps the room for one, so this one is settled through the lane.
+    for (const stage of ['anchor', 'payment']) await w.settle(owner, id, stage);
     w.operations.set(id, completed());
     await finish(w, owner, FINISHED);
   });
@@ -2059,12 +2060,15 @@ row('a payment claim is refused when its purchase entry is missing or not approv
   await claimRefused(refusal, (document, id) => { delete document.entries[id]; });
   for (const payment of ['done', 'failed']) await claimRefused(refusal, (document, id) => { document.entries[id].payment = payment; });
   let first;
+  // The second purchase starts before the first is paid, because the first keeps room for its result from then on.
+  const second = makePurchase();
+  await w.journal.withLock(owner => w.preparePaid(owner, second, 'payment'));
   await paidStep(w, 'payment', async ({owner, purchase, input}) => { await w.runPaid(owner, input); first = {purchase, input}; });
   await paidStep(w, 'payment', async ({owner, input}) => {
     const {shown} = await w.runPaid(owner, input, 'permit');
     await refuses(w, 'purchase_journal_active_holder_invalid', () => w.claim(owner, shown));
     assert.deepEqual([savedMarks(w, input).slot, savedMarks(w, input).entry], ['approved', 'approved']);
-  });
+  }, {purchase: second, prepare: {approvals: [], entry: false}});
   assert.deepEqual({...savedMarks(w, first.input), revision: null}, {revision: null, active: first.purchase.id, entry: 'issued', slot: 'issued'});
 });
 

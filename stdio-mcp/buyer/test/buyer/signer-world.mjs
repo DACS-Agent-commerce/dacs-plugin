@@ -328,6 +328,11 @@ export async function createWorld(t, {wallet = true, fsImpl = fs, ports = {}} = 
   };
   w.bindPayment = (owner, {id}) =>
     w.lane.bindReservedWrite(owner, {purchaseId: id, operationId: id, stage: 'payment', reservedWriteId: `dem-transfer:${BUYER_ADDRESS}:1`});
+  /** Settle one bound stage through a lane that takes any evidence. `change` replaces parts of the request. */
+  w.settle = (owner, purchaseId, stage, change = {}) => createReservationLane({
+    ledger: w.ledger, journal: w.journal, clock: day, isVerifiedEvidence: () => true, currentHistorySeq: () => 1,
+  }).settleStage(owner, {purchaseId, stage, settlementId: `${purchaseId}:${stage}`, outcome: {kind: 'executed', feeOs: DEM}, historySeq: 1,
+    expectedRevision: w.journal.liveView().revision, ...change});
   /** The Agreement with both parties' signatures. The wallet signs each plan once, through the guard. */
   w.agreement = async (owner, purchase) => {
     const {plan} = purchase.operation.state.protocol.planned, [buyer, seller] = plan.draft.parties.map(party => party.primaryClaim);

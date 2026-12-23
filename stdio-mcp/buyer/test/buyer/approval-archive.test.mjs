@@ -81,7 +81,7 @@ test('the approval record refuses at its bound without the move and never fills 
   const without = await openWorld(directory(t), {overrides: () => ({archiveApprovals: async () => 0})});
   let count = 0;
   for (;; count++) {
-    try { await record(without, idOf(count + 1)); } catch (error) { assert.equal(error.code, 'approval_intent_invalid', error.stack); break; }
+    try { await record(without, idOf(count + 1)); } catch (error) { assert.equal(error.code, 'purchase_history_full', error.stack); break; }
   }
   assert.ok(count > 0);
 
