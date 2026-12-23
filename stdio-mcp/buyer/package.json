@@ -43,6 +43,7 @@
     "src/fees.mjs",
     "src/guards.mjs",
     "src/journal.mjs",
+    "src/keystore-address.mjs",
     "src/listing-evidence.mjs",
     "src/listing-terms.mjs",
     "src/listing.mjs",
