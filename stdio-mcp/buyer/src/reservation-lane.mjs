@@ -202,13 +202,13 @@ export function createReservationLane(options) {
     if (need) ledger.check(need, 'purchase', day);
     if (additions.length) await write(owner, doc => { doc.reservations.push(...additions); }, additions);
     requireOwner(owner);
-    /** Charges the day that was checked. After midnight the ledger writes nothing, and the new day is checked first. */
+    /** Charges the day that was checked. After midnight the ledger writes nothing, and the new day is checked first. A second change refuses. */
     const debit = (key, amounts) => {
-      for (;;) try { return ledger.reserveKeyed(key, amounts, 'purchase', day); } catch (error) {
-        if (error.code !== DAY_CHANGED) throw error;
-        day = todayFor(stages);
-        ledger.check(need, 'purchase', day);
-      }
+      const charge = () => ledger.reserveKeyed(key, amounts, 'purchase', day);
+      try { return charge(); } catch (error) { if (error.code !== DAY_CHANGED) throw error; }
+      day = todayFor(stages);
+      ledger.check(need, 'purchase', day);
+      return charge();
     };
     const pair = {};
     for (const stage of STAGES) {
@@ -248,7 +248,7 @@ export function createReservationLane(options) {
    * the ledger never took is asked for again, or withdrawn if the stage is charged today. A saved move it did take
    * is marked done in the same commit that saves new rows, so a stop never leaves a stage with two open rows.
    */
-  async function rolloverIfDue(owner, request) {
+  async function rolloverIfDue(owner, request, repeat = false) {
     requireOwner(owner);
     const {purchaseId, moveId} = inputs(request, 'purchaseId', 'moveId');
     const {stages, pending, untaken} = inspect(purchaseId, {moveId});
@@ -271,9 +271,9 @@ export function createReservationLane(options) {
     requireOwner(owner);
     for (const m of due) {
       try { ledger.rollover(m.key, m.moveId, today); } catch (error) {
-        if (error.code !== DAY_CHANGED) throw error;
-        // Midnight passed and nothing has moved: check the new day before asking for the saved rows again.
-        return rolloverIfDue(owner, request);
+        if (error.code !== DAY_CHANGED || repeat) throw error;
+        // Midnight passed and nothing has moved: check the new day before asking for the saved rows again. A second change refuses.
+        return rolloverIfDue(owner, request, true);
       }
     }
     if (due.length) await write(owner, doc => markDone(doc, due));

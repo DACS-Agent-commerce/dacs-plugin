@@ -541,6 +541,29 @@ test('a clock that steps back onto a closed day between the budget check and the
   assertCharged(w, {[DAY2]: 2n * PURCHASE}, {purchase: DAY2, other: DAY2});
 });
 
+test('a clock that shows another day after every budget check is refused after one repeat', async t => {
+  /** Moves the clock one day ahead after every check. Returns how many checks ran. */
+  function moving(w) {
+    let checks = 0;
+    const ledger = Object.assign(Object.create(w.ledger), {check: (...args) => { w.ledger.check(...args); checks++; w.now += DAY; }});
+    w.lane = createReservationLane({ledger, journal: w.journal, clock: () => new Date(w.now)});
+    return () => checks;
+  }
+  const changed = {code: 'purchase_reservation_day_changed'};
+  const fresh = await wallet(t, midnight - 5 * SECOND), reserved = moving(fresh);
+  await assert.rejects(fresh.reserve(), changed);
+  assert.equal(reserved(), 2);
+  assert.equal(fresh.bytes()[1], null);
+
+  const w = await wallet(t, midnight - 5 * SECOND);
+  await w.reserve();
+  w.now = midnight + SECOND;
+  const before = w.bytes()[1], moves = moving(w);
+  await assert.rejects(w.move(), changed);
+  assert.equal(moves(), 2);
+  assert.equal(w.bytes()[1], before);
+});
+
 /** Appends a move to a stage's ledger record, as the ledger stores one. */
 function takeMove(record, id) {
   record.moves.push({id, revision: ++record.revision, fromDay: DAY2, toDay: DAY3, amountOs: '20000000000'});

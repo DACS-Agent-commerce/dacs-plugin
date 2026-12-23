@@ -185,6 +185,18 @@ test('a purchase that crosses midnight never charges a day whose total in both l
   }
 });
 
+test('a purchase is refused after one repeat when the day keeps changing', (t) => {
+  const { dir, path } = fixture(t), onboarding = join(dir, 'onboarding');
+  new SpendLedger(onboarding, CAP, () => new Date(first)).setUserLimit(CAP);
+  let day = Date.parse(first), checks = 0;
+  const crossing = new SpendLedger(dir, CAP, () => new Date(day), onboarding);
+  const checkPurchase = crossing.checkPurchase.bind(crossing);
+  crossing.checkPurchase = (...args) => { checkPurchase(...args); checks++; day += 86_400_000; };
+  assert.throws(() => crossing.reserve(parts(1n), 'purchase'), { code: 'purchase_reservation_day_changed' });
+  assert.equal(checks, 2);
+  assert.equal(existsSync(path), false);
+});
+
 const DEM = 1_000_000_000n;
 const PAY = { to: ADDR_B, amount_dem: '1' }; // 1 DEM and a quoted fee of 2 DEM
 const CHARGED = '2026-10-05', BEHIND = Date.parse('2026-10-04T23:59:58Z');
