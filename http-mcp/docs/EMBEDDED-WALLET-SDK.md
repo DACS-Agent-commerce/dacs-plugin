@@ -420,8 +420,11 @@ its own readback. Verified only against the loopback fixture in
 `test/helpers/embedded-wallet-transaction-chain.mjs`; never against a real
 Demos node, the live testnet or `api.github.com`. Production/live enabling is
 held for the live gates. The external security review is on hold.
-On `testnet-tp1` a payment or CREATE that is not proven unsent always answers `outcome_unknown`, carrying its hash and nonce when a signed transaction is known.
+On `testnet-tp1` a payment or CREATE that is not proven unsent always answers `outcome_unknown`, with its hash when a signed transaction is known, and its nonce when this tab signed it or found its broadcast already started.
+`resumeEffect` is the exception: it keeps its own code and says `unknown` only in `state`.
 There `confirm_rejected`, `confirm_unknown` and the other known codes appear only as `error.cause`.
+A tab that signs or sends a payment or CREATE there also holds a browser lock named after it. While that lock is held,
+a buyer's refusal of the same payment or CREATE in another tab answers `outcome_unknown`; a tab that works on another purchase does not change the answer.
 
 ## Tests
 

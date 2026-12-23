@@ -33,8 +33,12 @@ test('a final stop withholds dispatch and a duplicate completion keeps its origi
     await createDurableRecordStore(w).append(lane, 0, { ...identity, lane, passId: 'pass', kind: 'signed',
       workflow: 'confirm-broadcast', bytes: new TextEncoder().encode(JSON.stringify({ hash })) });
     assert.deepEqual((await w.history(lane)).data, { lane, identity, hash, records: [{ seq: 1, kind: 'signed', passId: 'pass' }] });
-    assert.deepEqual(await w.resume({}, lane), { success: false, data: { lane, hash, state: 'withheld' },
+    const resumed = (state) => ({ success: false, data: { lane, hash, state },
       error: { code: 'signed_relay_recovery_unavailable', message: 'Read the retained transaction history. The wallet cannot resend it.' } });
+    // The pass that saved the signature may still send it; once that pass has saved that it held it back, nothing was sent.
+    assert.deepEqual(await w.resume({}, lane), resumed('unknown'));
+    await createDurableRecordStore(w).append(lane, 1, { ...identity, lane, passId: 'pass', kind: 'signed-held', stage: 'confirm' });
+    assert.deepEqual(await w.resume({}, lane), resumed('withheld'));
     assert.deepEqual([w.signatures.length, w.sent.length], counts);
   }
 });
@@ -174,8 +178,9 @@ test('a second purchase waiting ten seconds for the wallet fence times out witho
     identity: { ...w.spec.identity, operationId: 'other' }, async sign() { await hold.promise; throw Error('released'); } });
   const finished = assert.rejects(first, /released/);
   const attempt = w.run();
-  for (let turn = 0; w.locks.requests < 2 && turn < 20; turn++) await settle();
-  assert.equal(w.locks.requests, 2);
+  // The first purchase asked for the wallet's lock and its own lane's; the second one waits for the wallet's.
+  for (let turn = 0; w.locks.requests < 3 && turn < 20; turn++) await settle();
+  assert.equal(w.locks.requests, 3);
   w.clock.advance(10_000);
   await assert.rejects(attempt, error => error.code === 'tp1_fence_timeout' && /10000 ms/.test(error.cause.message));
   hold.resolve();

@@ -17,6 +17,15 @@ export function createSessionBoundary({ address, pin, readStopped, liveness, inn
   const store = createDurableRecordStore({ indexedDB, locks });
   let fence;
   const walletFence = () => fence ??= createWalletFence({ walletId: address, locks, clock });
+  const laneFence = (lane) => createWalletFence({ walletId: `${address}:${lane}`, locks, clock });
+  // A transaction holds the wallet's lock and, inside it, one named after its lane; the lane's is released first. So a
+  // tab can ask whether another one works on the same lane, whatever else the wallet is busy with.
+  const transactionFence = (lane) => ({ owns: walletFence().owns, get connectionGeneration() { return walletFence().connectionGeneration; },
+    run: (operationId, work) => walletFence().run(operationId, (capability) => laneFence(lane).run(operationId, () => work(capability))) });
+  // Whether another tab works on this lane now. A browser that cannot tell counts as yes.
+  async function laneHeld(lane) {
+    try { return await laneFence(lane).held(); } catch { return true; }
+  }
   let active = false, step = null, tail = null;
   // The store keeps at most one signed record in a lane.
   const signedRow = (rows) => rows.find(({ kind }) => kind === 'signed');
@@ -87,7 +96,7 @@ export function createSessionBoundary({ address, pin, readStopped, liveness, inn
         }
       },
     };
-    const pass = createDurableEffectBoundary({ indexedDB, locks, clock, fence: walletFence(), checks, newPassId: passId && (() => passId) });
+    const pass = createDurableEffectBoundary({ indexedDB, locks, clock, fence: transaction ? transactionFence(lane) : walletFence(), checks, newPassId: passId && (() => passId) });
     if (transaction) {
       function underFence(work, handle) {
         const hold = handle === undefined ? undefined : passHoldFor(handle, operationId);
@@ -129,6 +138,6 @@ export function createSessionBoundary({ address, pin, readStopped, liveness, inn
     return pass.runPass(request);
   }
   return { transaction: spec => run(spec, false, true), replaceConnection: work => walletFence().replaceConnection(work),
-    message: (spec) => run(spec, false), resume: (spec) => run(spec, true), history, openBroadcast, fenceHeld: () => walletFence().held(),
+    message: (spec) => run(spec, false), resume: (spec) => run(spec, true), history, openBroadcast, laneHeld,
     inCallback: () => Boolean(active), sendStep: () => step, authTail };
 }

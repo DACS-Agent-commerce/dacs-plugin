@@ -1431,11 +1431,11 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
   async function laneAnswer(error, { lane, boundary, hash, nonce, openingHash, passId, resume }) {
     const history = await boundary.history(lane).catch(() => null), records = history?.records, last = records?.at(-1);
     const held = records?.findLast(({ kind }) => kind === 'signed-held' || kind.endsWith('-withheld'));
-    // Another tab may still sign or send: it kept the wallet, holds the wallet lock over an empty lane, or its record
-    // leaves the next step open. `eb_lane_not_empty` was found while this tab held the wallet.
+    // Another tab may still sign or send: it kept the wallet, holds this lane's lock while the lane is empty, or its
+    // record leaves the next step open. `eb_lane_not_empty` was found while this tab held the wallet.
     const open = last?.kind === 'signing-started' || last?.kind === 'signed';
     const elsewhere = error?.code === 'tp1_fence_timeout' || (open && last.passId !== passId && error?.code !== 'eb_lane_not_empty')
-      || (records?.length === 0 && await boundary.fenceHeld());
+      || (records?.length === 0 && await boundary.laneHeld(lane));
     // Only a readable history proves that nothing left the wallet. Unreadable records answer unknown.
     const answer = boundaryAnswer(error, { lane, hash: hash ?? history?.hash ?? openingHash ?? undefined, nonce,
       kinds: elsewhere || !records ? undefined : records.map(({ kind }) => kind),
