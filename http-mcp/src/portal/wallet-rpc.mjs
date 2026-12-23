@@ -33,7 +33,7 @@ import { DEVNET_NATIVE_BINDING_PATH, DEVNET_NATIVE_RPC_PATH, rpcAuthRefusal, tra
 import { isDevnetAgreementTransport } from '@kynesyslabs/dacs-client/node-wallet';
 import { fetchBoundedJson, OutboundError } from '../util/http.mjs';
 import { allowlistedCause } from '../util/allowlisted-cause.mjs';
-import { RELAY_ACCESS_HEADER, RelayAccessError } from '../wallet/relay-access.mjs';
+import { ALREADY_FORWARDED, RELAY_ACCESS_HEADER, RelayAccessError } from '../wallet/relay-access.mjs';
 import { purchasePathHeld } from '../sdk/purchase-hold.mjs';
 import { tp1ProfileAnswer } from './tp1-authority.mjs';
 
@@ -79,7 +79,12 @@ const authHeaders = (req) => {
 
 // The native relay's answer to a failed call: the relay's own refusal, the client's held-profile refusal, a refused
 // RPC auth set (stale clock, replay, busy) or transfer as 409, and anything else as 500 (`unknown`), never retried.
+// A confirmation or broadcast already taken for its grant is the one refusal with a code of its own, as its first request may
+// have reached the node.
 function relayFailure(res, error, unknown) {
+  if (error instanceof RelayAccessError && error.causeCode === ALREADY_FORWARDED) {
+    return res.status(error.httpStatus).json({ error: ALREADY_FORWARDED, message: 'this request was already taken for this grant; read back, never resend' });
+  }
   if (error instanceof RelayAccessError) return res.status(error.httpStatus).json({ error: error.code, message: error.message });
   if (error?.code === 'profile_not_admitted') {
     const cause = allowlistedCause(error);

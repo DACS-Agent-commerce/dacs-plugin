@@ -16,8 +16,9 @@ again before it signs.
 
 The standalone router uses the purchase handoff token, linked buyer wallet and live
 Start. While the constant purchase hold (`src/sdk/purchase-hold.mjs`) is set, its
-`challenge`, `claim` and `pass` routes refuse first with `purchase_path_held` (409),
-before reaching `recovery_held` or signed relay grant refusals. Once the purchase
+`challenge`, `claim` and `pass` routes refuse a valid request with
+`purchase_path_held` (409), before reaching `recovery_held` or signed relay grant
+refusals. Once the purchase
 path is open, the buyer signs an `agreement-create-claim` challenge binding the
 purchase, terms, Agreement, Start, delivery, request hash and expiry; a recovery-held
 purchase refuses the claim with `recovery_held` (409) before consuming the challenge.

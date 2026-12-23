@@ -208,7 +208,7 @@ test('transaction signing returns the primitive result and retains its exact ser
     const lane = JSON.stringify(['pay', operationId, 1]);
     let serialized;
     const sends = [];
-    const pass = boundary.transaction({ lane, identity: { operationId, approvalRevision: 'terms', pinVersion: 'current' },
+    const pass = boundary.transaction({ lane, approvedHash: hash, identity: { operationId, approvalRevision: 'terms', pinVersion: 'current' },
       approval: () => true, async sign(handle) {
         const tx = { content: {}, hash };
         signer.armStep({ handle, kind: 'transaction', tx, signatureText: () => hash, check: () => true });
@@ -227,11 +227,12 @@ test('transaction signing returns the primitive result and retains its exact ser
     }
     if (change) await assert.rejects(pass, { code: 'payload_mismatch' });
     else assert.deepEqual((await pass).outcomes.map(o => o.state), ['acknowledged', 'acknowledged']);
-    const rows = w.indexedDB.committedRecords(lane);
-    assert.equal(Buffer.from(rows[0].bytes).toString(), serialized);
+    const [opening, signed, ...stages] = w.indexedDB.committedRecords(lane);
+    assert.deepEqual([opening.kind, opening.approvedHash, signed.kind], ['signing-started', hash, 'signed']);
+    assert.equal(Buffer.from(signed.bytes).toString(), serialized);
     assert.equal(sends.length, change ? 0 : 2);
-    for (const bytes of sends) assert.deepEqual(bytes, rows[0].bytes);
-    if (change) assert.equal(rows.some(r => r.kind.endsWith('-started')), false);
+    for (const bytes of sends) assert.deepEqual(bytes, signed.bytes);
+    if (change) assert.equal(stages.some(r => r.kind.endsWith('-started')), false);
   }
 });
 

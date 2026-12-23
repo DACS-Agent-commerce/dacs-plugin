@@ -493,11 +493,13 @@ test('the broadcast claim is admitted once for the retained confirmed hash and n
     const { w, tx } = p, other = p.other || issue(w, 'create');
     if (kind === 'create') p.ready();
     const claim = p.claim(tx.hash), wrong = revised(tx, { transaction_fee: fees(4) });
+    // Only the process that bound the CREATE's Start has its live authority, so elsewhere it is refused before that check.
+    const elsewhere = kind === 'pay' ? 'already_forwarded' : 'refused';
     p.refuse(claim);
     const check = p.callback(p.send(confirm(tx)));
     assert.equal(check(), true);
     assert.equal(p.grant().confirmed_hash, tx.hash);
-    p.refuse(confirm(wrong));
+    p.refuse(confirm(wrong), 'already_forwarded');
     p.refuse(p.claim(TX_HASH));
     p.refuse({ ...claim, leaseId: lease() });
     p.refuse(claim, 'header_invalid', {});
@@ -507,10 +509,10 @@ test('the broadcast claim is admitted once for the retained confirmed hash and n
     assert.equal(p.auth().filter(a => a.phase === 'broadcast').length, 1);
     denies(check);
     p.refuse(claim);
-    p.refuse(confirm(tx));
+    p.refuse(confirm(tx), 'already_forwarded');
     const reopened = lane(setup(t, { path, wallet: w.wallet, seed: false }), p.relay, kind);
     reopened.refuse(claim, 'refused', w.header());
-    reopened.refuse(confirm(tx), 'refused', w.header());
+    reopened.refuse(confirm(tx), elsewhere, w.header());
     p.refuse(broadcast(wrong));
     const send = p.callback(p.send(broadcast(tx)));
     assert.equal(send(), true);
@@ -518,8 +520,91 @@ test('the broadcast claim is admitted once for the retained confirmed hash and n
     rollback(w, () => { w.run('UPDATE signed_relay_grants SET confirmed_hash=?', TX_HASH); denies(send); });
     const again = lane(restart(t, w), p.relay, kind);
     again.refuse(claim, 'refused', w.header());
-    again.refuse(confirm(tx), 'refused', w.header());
+    again.refuse(confirm(tx), elsewhere, w.header());
   }
+});
+
+// A second connection to the lane of `p`, with its own admission. It shares the live authority of the bound Start.
+function connected(t, p, path, kind) {
+  const w = setup(t, { path, wallet: p.w.wallet, seed: false });
+  w.api = createSignedRelayAdmission({ ...w.ports, delivery: p.w.delivery });
+  return lane(w, p.relay, kind);
+}
+test('two connections that take one confirmation or one broadcast at the same moment let exactly one through', async t => {
+  const fixture = await accepted(t);
+  for (const kind of ['create', 'pay']) for (const inside of [false, true]) {
+    const path = join(directory(t), 'state');
+    const p = kind === 'pay' ? await purchase(t, fixture, { path }) : await creation(t, fixture, { path });
+    if (kind === 'create') p.ready();
+    const other = connected(t, p, path, kind);
+    other.w.db.exec('PRAGMA busy_timeout=0');
+    for (const body of [confirm(p.tx), broadcast(p.tx)]) {
+      const phase = body.params[0].extra, forwards = () => p.w.ports.registeredNativeTransport.forwards + other.w.ports.registeredNativeTransport.forwards;
+      if (phase === 'broadcastTx') p.send(p.claim(p.tx.hash));
+      const before = forwards();
+      // Admission reads the stop once before its write transaction and once inside it. The other connection asks then.
+      let reads = 0;
+      p.w.stop = () => {
+        if (++reads === (inside ? 2 : 1)) {
+          if (inside) denies(() => other.send(body, p.w.header()));
+          else other.send(body, p.w.header());
+        }
+        return false;
+      };
+      if (inside) p.send(body);
+      else denies(() => p.send(body), 'already_forwarded');
+      p.w.stop = () => false;
+      for (const each of [p, other]) each.refuse(body, 'already_forwarded', p.w.header());
+      assert.deepEqual([forwards() - before, p.auth().filter(a => a.phase === phase).length], [1, 1], [kind, phase, inside].join(' '));
+    }
+  }
+});
+
+test('a broadcast and a confirmation asked again carry the bytes that were confirmed first', async t => {
+  const fixture = await accepted(t);
+  for (const kind of ['create', 'pay']) {
+    const p = kind === 'pay' ? await purchase(t, fixture) : await creation(t, fixture), { tx } = p;
+    if (kind === 'create') p.ready();
+    // The hash covers the content only, so these name the same hash.
+    const others = [{ ...tx, signature: { ...tx.signature, data: 'other' } }, { ...tx, status: 'other' }];
+    const first = p.callback(p.send(confirm(tx)));
+    assert.deepEqual([p.grant().confirmed_hash, p.grant().confirmed_canonical_hash], [tx.hash, digest(canonicalize(tx))]);
+    for (const other of others) p.refuse(confirm(other));
+    const second = p.callback(p.send(confirm(tx)));
+    // Only the newest one can still go out.
+    denies(first);
+    assert.equal(second(), true);
+    denies(first);
+    p.refuse(confirm(tx), 'already_forwarded');
+    p.send(p.claim(tx.hash));
+    for (const other of others) p.refuse(broadcast(other));
+    const send = p.callback(p.send(broadcast(tx)));
+    p.refuse(broadcast(tx), 'already_forwarded');
+    assert.equal(send(), true);
+    p.refuse(broadcast(tx), 'already_forwarded');
+  }
+});
+
+test('a confirmation that this process cannot show to be unsent uses its grant up', async t => {
+  const fixture = await accepted(t);
+  for (const kind of ['create', 'pay']) {
+    const path = join(directory(t), 'state'), open = () => kind === 'pay' ? purchase(t, fixture, { path }) : creation(t, fixture, { path });
+    const p = await open();
+    if (kind === 'create') p.ready();
+    const check = p.callback(p.send(confirm(p.tx)));
+    const other = connected(t, p, path, kind);
+    other.refuse(confirm(p.tx), 'already_forwarded', p.w.header());
+    // A check that itself refuses sent nothing; the grant stays usable here and nowhere else.
+    p.w.stop = () => true;
+    denies(check);
+    p.w.stop = () => false;
+    rollback(p.w, () => p.send(confirm(p.tx)));
+    lane(restart(t, p.w), p.relay, kind).refuse(confirm(p.tx), kind === 'pay' ? 'already_forwarded' : 'refused', p.w.header());
+  }
+  // Admitted, but no final check was ever made for it.
+  const p = await purchase(t, fixture);
+  p.send(confirm(p.tx));
+  p.refuse(confirm(p.tx), 'already_forwarded');
 });
 
 test('the lease id is kept once and only as a hash', t => {
@@ -647,7 +732,7 @@ test('admission uses the request module through its listed exports and maps each
   assert.equal(result.requestHash, digest(rawBody));
   assert.equal(p.grant().confirmed_hash, tx.hash);
   assert.equal(p.auth().filter(a => a.auth_hash === signedDigest(headers)).length, 1);
-  p.refuse(body, 'refused', headers);
+  p.refuse(body, 'already_forwarded', headers);
   lane(w, p.other).refuse(bind);
   for (const [patch, cause] of [[{ nonce: 4 }, 'request_mismatch'], [{ transaction_fee: fees(19) }, 'fee_refused']]) {
     const changed = revised(tx, patch);
@@ -716,10 +801,10 @@ test('a payment and its agreement share one fee ceiling and a repeat counts once
   c.append();
   assert.ok(BigInt(amountOs) > BigInt(feeCeilingOs));
   p.send(confirm(tx));
-  p.send(confirm(tx));
+  p.refuse(confirm(tx), 'already_forwarded');
   p.refuse(confirm(withFees(tx, fees(4, 3, '3000000001'))), 'fee_refused');
   const again = lane(restart(t, p.w), p.relay);
-  again.send(confirm(tx), p.w.header());
+  again.refuse(confirm(tx), 'already_forwarded', p.w.header());
   again.send(p.claim(tx.hash), p.w.header());
   again.send(broadcast(tx), p.w.header());
   again.refuse(broadcast(withFees(tx, fees(11))), 'fee_refused', p.w.header());

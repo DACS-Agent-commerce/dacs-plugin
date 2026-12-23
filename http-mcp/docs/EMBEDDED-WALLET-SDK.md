@@ -316,7 +316,11 @@ registered keyless relay and the purchase path is open. Then each is admitted
 once at its turn in the purchase's queue, against the capability's grant and a
 fresh RPC authentication from the linked wallet. The claim names the exact
 confirmed hash and is accepted once. A repeated or other-hash claim returns
-403 and logs only its phase and cause. After a restart, unfinished purchases
+403 and logs only its phase and cause. Each grant forwards one `confirmTx` and
+one `broadcastTx`, with the same signed bytes. Asking again returns 403
+`signed_relay_already_forwarded`; the wallet shows that as an unknown outcome
+and never signs or sends again. Only a `confirmTx` that stopped before the node
+was asked can be asked for again, and only until the process ends. After a restart, unfinished purchases
 allow readback only. Client refusals
 such as `profile_not_admitted` return 409. The body limit is
 64 KiB (413). An unknown outcome returns 500 and is never retried.

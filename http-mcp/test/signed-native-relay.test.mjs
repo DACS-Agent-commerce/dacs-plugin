@@ -20,6 +20,7 @@ const { signedWorld, confirm, broadcast, fee, createFlow, finish, sendCreate, st
 const { appWorld, enabledApp } = await import('./helpers/signed-app-world.mjs');
 
 const denied = { status: 403, body: { error: 'relay_access_denied', message: 'relay access denied' } };
+const taken = { status: 403, body: { error: 'signed_relay_already_forwarded', message: 'this request was already taken for this grant; read back, never resend' } };
 const unknown = { status: 500, body: { result: 500, response: 'native transport held or outcome unknown; read back, never resend', require_reply: false, extra: null } };
 const effects = s => [transport.calls.length, s.node.confirms.length, s.node.broadcasts.length];
 const refusals = s => s.logger.lines.map(line => JSON.parse(line)).filter(line => line.event === 'native_wallet_signed_refused').map(line => line.fields);
@@ -221,7 +222,85 @@ test('a dropped answer after a confirmed send leaves the SDK journal as the only
   assert.deepEqual(await f.steps.confirm(f.tx), unknown);
   s.node.mode = 'accept';
   const repeat = await f.steps.confirm(f.tx); await s.restart();
-  assert.deepEqual([repeat, await f.steps.confirm(f.tx), s.node.confirms, s.node.broadcasts], [unknown, denied, [f.tx], []]);
+  assert.deepEqual([repeat, await f.steps.confirm(f.tx), s.node.confirms, s.node.broadcasts], [taken, denied, [f.tx], []]);
+});
+
+// One lane's flow of `kind` with its lease.
+async function leased(t, kind) {
+  const s = await signedWorld(t), f = kind === 'create' ? await createFlow(s) : await payable(s, await sendCreate(s));
+  f.leaseId = await f.steps.lease(f.transfer);
+  return { s, f };
+}
+// The answer and the logged cause of a repeat. A restart ends the live authority of a CREATE, which is refused before that check.
+const repeated = (kind, phase, restart) => (kind === 'create' && restart ? [denied, { phase, cause: 'signed_relay_refused' }]
+  : [taken, { phase, cause: 'signed_relay_already_forwarded' }]);
+// Repeats `send` with new and with its own first authentication, before and after a restart: each is refused and nothing moves.
+async function neverAgain(s, kind, phase, send, headers) {
+  for (const restart of [false, true]) {
+    if (restart) await s.restart();
+    const [answer, logged] = repeated(kind, phase, restart || s.restarted);
+    for (const options of [{}, { headers }, {}]) {
+      const before = effects(s);
+      assert.deepEqual([await send(options), effects(s), refusals(s).at(-1)], [answer, before, logged], `${kind} ${phase} ${restart}`);
+    }
+  }
+  s.restarted = true;
+}
+
+test('each grant forwards one confirmation and one broadcast, however often they are asked for', async t => {
+  for (const kind of ['create', 'pay']) {
+    const early = await leased(t, kind), sent = early.s.node.confirms.length, headers = early.s.header();
+    assert.equal((await early.f.steps.confirm(early.f.tx, { headers })).status, 200);
+    await neverAgain(early.s, kind, 'confirmTx', options => early.f.steps.confirm(early.f.tx, options), headers);
+    assert.deepEqual([early.s.node.confirms.length, early.s.node.broadcasts.length], [sent + 1, sent]);
+
+    const { s, f } = await leased(t, kind), last = s.header();
+    const confirmed = await f.steps.confirm(f.tx);
+    assert.deepEqual(await f.steps.confirm(f.tx), taken);
+    assert.equal((await f.steps.claim(f.leaseId, f.tx.hash)).status, 200, 'a refused repeat takes nothing from the first one');
+    assert.equal((await f.steps.broadcast(confirmed.body, { headers: last })).status, 200);
+    await neverAgain(s, kind, 'broadcastTx', options => f.steps.broadcast(confirmed.body, options), last);
+    await neverAgain(s, kind, 'confirmTx', options => f.steps.confirm(f.tx, options), last);
+    assert.deepEqual([s.node.confirms.length, s.node.broadcasts.length], [sent + 1, sent + 1]);
+  }
+});
+
+test('a confirmation or broadcast whose answer was lost is never forwarded again', async t => {
+  for (const kind of ['create', 'pay']) {
+    const { s, f } = await leased(t, kind), sent = s.node.confirms.length, headers = s.header();
+    s.node.mode = 'drop-confirm';
+    assert.deepEqual(await f.steps.confirm(f.tx, { headers }), unknown);
+    s.node.mode = 'accept';
+    await neverAgain(s, kind, 'confirmTx', options => f.steps.confirm(f.tx, options), headers);
+    assert.deepEqual([s.node.confirms.length, s.node.broadcasts.length], [sent + 1, sent]);
+
+    const late = await leased(t, kind), last = late.s.header();
+    const confirmed = await late.f.steps.confirm(late.f.tx);
+    assert.equal((await late.f.steps.claim(late.f.leaseId, late.f.tx.hash)).status, 200);
+    late.s.node.mode = 'drop-broadcast';
+    assert.deepEqual(await late.f.steps.broadcast(confirmed.body, { headers: last }), unknown);
+    late.s.node.mode = 'accept';
+    await neverAgain(late.s, kind, 'broadcastTx', options => late.f.steps.broadcast(confirmed.body, options), last);
+    assert.deepEqual([late.s.node.confirms.length, late.s.node.broadcasts.length], [sent + 1, sent + 1]);
+  }
+});
+
+test('a confirmation stopped before the node was asked leaves its grant usable until the process ends', async t => {
+  for (const kind of ['create', 'pay']) for (const restart of [false, true]) {
+    const { s, f } = await leased(t, kind), sent = s.node.confirms.length, held = holdNext(), pending = f.steps.confirm(f.tx);
+    await held.reached; s.state.stopped = true; held.open();
+    assert.deepEqual([await pending, s.node.confirms.length], [unknown, sent]);
+    s.state.stopped = false;
+    if (restart) {
+      await s.restart();
+      const before = effects(s), [answer, logged] = repeated(kind, 'confirmTx', true);
+      assert.deepEqual([await f.steps.confirm(f.tx), effects(s), refusals(s).at(-1)], [answer, before, logged]);
+      assert.deepEqual([s.node.confirms.length, s.node.broadcasts.length], [sent, sent]);
+    } else {
+      await finish(f);
+      assert.deepEqual([await f.steps.confirm(f.tx), s.node.confirms.length, s.node.broadcasts.length], [taken, sent + 1, sent + 1]);
+    }
+  }
 });
 
 test('signed relay persists only credential hashes and logs no credential or signed body', async t => {
