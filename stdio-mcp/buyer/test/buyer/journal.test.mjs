@@ -180,6 +180,45 @@ test('a lock file that took the place of this one is left alone and refuses the 
   await assert.rejects(h.journal.withLock(assert.fail), {code: 'journal_locked'});
 });
 
+test('a lock file with the same inode on another device is left alone and refuses the next caller', async t => {
+  const h = setup(t); await h.journal.open();
+  let checked = 0;
+  const swapped = h.another({
+    ...fs,
+    lstatSync(path, ...rest) {
+      const stat = fs.lstatSync(path, ...rest);
+      if (path !== h.paths.lock) return stat;
+      checked++;
+      return {ino: stat.ino, dev: stat.dev + 1};
+    },
+  });
+  assert.equal(await swapped.withLock(() => 'done'), 'done');
+  assert.equal(checked, 1);
+  assert.ok(existsSync(h.paths.lock));
+  await assert.rejects(h.journal.withLock(assert.fail), {code: 'journal_locked'});
+});
+
+test('a lock file whose identity cannot be checked is left alone and refuses the next caller', async t => {
+  for (const method of ['fstatSync', 'lstatSync']) {
+    const h = setup(t); await h.journal.open();
+    let checked = 0;
+    const unclear = h.another({
+      ...fs,
+      [method](...args) {
+        if (method === 'fstatSync' || args[0] === h.paths.lock) {
+          checked++;
+          throw Object.assign(new Error('injected EIO'), {code: 'EIO'});
+        }
+        return fs[method](...args);
+      },
+    });
+    assert.equal(await unclear.withLock(() => 'done'), 'done', method);
+    assert.equal(checked, 1, method);
+    assert.ok(existsSync(h.paths.lock), method);
+    await assert.rejects(h.journal.withLock(assert.fail), {code: 'journal_locked'}, method);
+  }
+});
+
 test('PurchaseStore persists records through the same CAS file, refuses secrets and leaves entries untouched', async t => {
   const h = setup(t); const id = randomUUID(), other = randomUUID(), kept = entry();
   await h.journal.open(); await h.journal.update(x => { x.entries[other] = kept; });
