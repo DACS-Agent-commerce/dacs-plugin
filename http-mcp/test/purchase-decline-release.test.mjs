@@ -74,10 +74,9 @@ test('once the relay took a signed step the wallet stays held', async (t) => {
       const seen = w.seen();
       assert.deepEqual(seen, { dialogs: 1, signatures: last === 'bind' ? 0 : 1, relayed, confirms: Array(confirms).fill(hash), broadcasts: Array(broadcasts).fill(hash) });
       t.mock.timers.tick(PAST_LEASE_MS);
-      assert.equal(w.laneOf(a), 'signed');
-      assert.equal((await w.report(a, 'user_rejected')).status, 'payment_uncertain');
-      assert.deepEqual(await w.cancel(a), HELD);
+      assert.deepEqual([(await w.report(a, 'user_rejected')).status, await w.cancel(a)], ['payment_uncertain', HELD]);
       await assert.rejects(w.prepare('next'), unresolved(a));
+      assert.equal(w.laneOf(a), 'signed');
       assert.deepEqual(w.seen(), seen, 'nothing more was asked, signed or sent');
       if (!lost) return;
       // The page's recheck finds the sent payment by the hash the relay itself kept. The app's public chain reader does not
@@ -96,10 +95,9 @@ test('a reader that fails keeps the wallet held until it answers again', async (
   const w = await declinedPaymentWorld(t), a = await w.handedOut('first'), rename = (from, to) => w.h.app.db.exec(`ALTER TABLE ${from} RENAME TO ${to}`);
   await w.pay(a, { fails: { step: 'fee', code: 'upstream_unavailable' } });
   rename('signed_relay_grants', 'unreadable_grants');
-  assert.throws(() => w.laneOf(a), /no such table/);
-  assert.equal((await w.report(a, 'upstream_unavailable')).status, 'payment_uncertain');
-  assert.deepEqual(await w.cancel(a), HELD);
+  assert.deepEqual([(await w.report(a, 'upstream_unavailable')).status, await w.cancel(a)], ['payment_uncertain', HELD]);
   await assert.rejects(w.prepare('next'), unresolved(a));
+  assert.throws(() => w.laneOf(a), /no such table/);
   assert.deepEqual(w.seen(), UNTOUCHED);
   rename('unreadable_grants', 'signed_relay_grants');
   await assert.rejects(w.prepare('next'), unresolved(a), 'an answer alone frees nothing');
