@@ -55,7 +55,7 @@ export interface OnboardDeps {
   /** Read the same STOP/KILL markers as the server before creating a wallet. */
   stopRequested: () => boolean;
   writesBlocked: string | null;
-  /** The write blocker evaluated now: a purchase-only marker can appear after start-up. */
+  /** The start-up value if there was one (it decided which tools exist), else the write blocker now: a purchase-only marker can appear later. Fit to be shown. */
   writesBlockedNow: () => string | null;
   now: () => number;
 }
@@ -122,8 +122,7 @@ export function registerOnboardTools(server: McpServer, d: OnboardDeps): void {
   const { config, chain, gate, ledger, guard } = d;
   const statePath = join(config.stateDir, 'onboard.json');
   const pendingSteps = new Map<string, { kind: string; done: boolean; denied: boolean }>();
-  // the stricter of the start-up value (it decided which tools exist) and the value now
-  const blockedNow = () => d.writesBlocked ?? d.writesBlockedNow();
+  const blockedNow = d.writesBlockedNow;
 
   const readState = (): OnboardState => {
     try {

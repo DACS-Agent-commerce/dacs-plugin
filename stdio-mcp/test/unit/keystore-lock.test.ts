@@ -645,6 +645,29 @@ test('a lock that was written only in part is taken away again', async (t) => {
   assert.equal((await h.call('demos_tx_submit', approval)).json?.status, 'included', 'the approval was not used up');
 });
 
+for (const [tool, said] of [
+  ['demos_network_info', (json: any) => [json.safety.writes]],
+  ['demos_onboard_status', (json: any) => [json.writes, json.next.say]],
+] as const) {
+  test(`${tool} says that the wallet is in use, also when the path of the lock contains the passphrase`, async (t) => {
+    for (const taken of ['before the start', 'later']) {
+      const dir = mkdtempSync(join(tmpdir(), 'keystore-lock-'));
+      t.after(() => rmSync(dir, { recursive: true, force: true }));
+      mkdirSync(join(dir, PASSPHRASE));
+      const key = join(dir, PASSPHRASE, 'wallet'), take = () => writeFileSync(`${key}.purchase-lock`, 'the other server');
+      writeFileSync(key, '{}');
+      const h = await harness({ DEMOS_MNEMONIC_FILE: '', DEMOS_KEYSTORE: key }, { beforeServer: () => { if (taken === 'before the start') take(); } });
+      t.after(() => rmSync(h.config.stateDir, { recursive: true, force: true }));
+      if (taken === 'later') take();
+      const r = await h.call(tool);
+      assert.equal(r.isError, false, `${taken}: ${r.text}`);
+      for (const text of said(r.json)) assert.ok(text.includes('(<keystore>.purchase-lock)') && (taken === 'later' ? IN_USE : RESTART).test(text), text);
+      if (tool === 'demos_onboard_status') assert.equal(r.json.next.step, 'wallet in use');
+      assert.equal(h.guard.leaks(r.text), false, r.text);
+    }
+  });
+}
+
 test('a keystore path that cannot be resolved refuses, and no lock file is made', async (t) => {
   const h = await locked(t);
   const approval = await approved(h);

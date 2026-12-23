@@ -226,6 +226,11 @@ export function createServer(deps: Deps): McpServer {
     const named = names.reduce((t, [p, name]) => t.replaceAll(p, name), text);
     return leaksSecret(named) ? null : named;
   };
+  /** `blockerNow()` as a status answer may show it. Checked at each answer, because the check can learn a passphrase after the start. */
+  const blockerShown = (): string | null => {
+    const current = blockerNow();
+    return current && (sayable(current) ?? WITHHELD);
+  };
   /** The lock warning joins an answer after its receipt was checked. It is checked by itself here, so that it never blocks what the payment did. */
   const checkLockWarning = (answer: unknown): unknown => {
     if (!answer || typeof answer !== 'object' || !('lock_warning' in answer)) return answer;
@@ -285,7 +290,7 @@ export function createServer(deps: Deps): McpServer {
     },
     guarded(async () => {
       const info = await chain.networkInfo();
-      const writeBlockerNow = blockerNow();
+      const writeBlockerNow = blockerShown();
       let remaining: string | null = null;
       try {
         remaining = osToDem(ledger.remainingToday());
@@ -578,7 +583,7 @@ export function createServer(deps: Deps): McpServer {
     guarded,
     stopRequested,
     writesBlocked: blocker,
-    writesBlockedNow: blockerNow,
+    writesBlockedNow: blockerShown,
     now,
   });
 
