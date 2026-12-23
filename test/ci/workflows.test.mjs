@@ -602,13 +602,23 @@ test('import-check prepares both plugins and the buyer when present; all three j
   const jobs = importJobs();
   const roots = JSON.parse(readFileSync(path.join(REPO_ROOT, 'scripts', 'ci', 'dependency-roots.json'), 'utf8')).roots;
 
-  subtest('three jobs run on every pull request and push, on the pinned image, from the triggering commit, and the file names no archive recipe of the test workflows', () => {
-    assert.match(text, /^name: import-check\n\non:\n {2}pull_request:\n {2}push:\n\npermissions:\n {2}contents: read\n\njobs:\n/);
-    assert.deepEqual(Object.keys(jobs), ['import-check', ...BUYER_JOBS]);
-    for (const [id, job] of Object.entries(jobs)) {
-      assert.match(job, new RegExp(`^ {2}${id}:\\n {4}name: ${id}\\n {4}runs-on: ubuntu-24\\.04\\n`));
-      assert.deepEqual(parsedSteps(job)[0], { env: {}, ...CHECKOUT_STEP }, id);
-      assert.doesNotMatch(job, /continue-on-error|defaults:|^ {4}(?:if|needs):/m, id);
+  subtest('three jobs run on every pull request and push, on the pinned image with time limits, from the triggering commit, and the file names no archive recipe of the test workflows', () => {
+    const expected = { 'import-check': ['import-check', 30], buyer: ['buyer archives', 20], 'buyer-floor': ['buyer-floor', 20] };
+    const assertShape = (workflow) => {
+      assert.match(workflow, /^name: import-check\n\non:\n {2}pull_request:\n {2}push:\n\npermissions:\n {2}contents: read\n\njobs:\n/);
+      const found = jobsOf(workflow);
+      assert.deepEqual(Object.keys(found), ['import-check', ...BUYER_JOBS]);
+      for (const [id, job] of Object.entries(found)) {
+        const [name, timeout] = expected[id];
+        assert.match(job, new RegExp(`^ {2}${id}:\\n {4}name: ${name}\\n {4}runs-on: ubuntu-24\\.04\\n {4}timeout-minutes: ${timeout}\\n`));
+        assert.deepEqual(parsedSteps(job)[0], { env: {}, ...CHECKOUT_STEP }, id);
+        assert.doesNotMatch(job, /continue-on-error|defaults:|^ {4}(?:if|needs):/m, id);
+      }
+    };
+    assertShape(text);
+    for (const [id, [, timeout]] of Object.entries(expected)) {
+      const withoutLimit = text.replace(jobs[id], jobs[id].replace(`    timeout-minutes: ${timeout}\n`, ''));
+      assert.throws(() => assertShape(withoutLimit), `${id}: a job without a time limit is refused`);
     }
     assert.doesNotMatch(text, /sdk-archives\.mjs|stdio-sdk-archives-|stdio-sdk-candidate|stdio-buyer-npm-cache/);
     assertOneRecipe(text);

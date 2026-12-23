@@ -164,7 +164,7 @@ archives with `sdk-input`, seeds a fresh npm cache and installs from it. Type
 checking, unit tests, thin-plugin tests and the build follow. The lint job
 prepares the same archives, installs and lints. The buyer tests, including the
 installed archive checks, run only in `stdio-buyer.yml`.
-`import-check.yml` scans both plugins; its two buyer jobs check the approval record and stop before any install.
+`import-check.yml` runs `import-check` in `published` mode for `http-mcp/` and `stdio-mcp/` (including `stdio-mcp/buyer/` when present): while the pinned SDK packages are not published on the registry, preparation cannot finish and neither folder is scanned (the job exits 2 with `unverifiable` reports); its two buyer jobs (`buyer archives` and `buyer-floor`) check the approval record and stop before any install.
 
 ## State of this repository
 

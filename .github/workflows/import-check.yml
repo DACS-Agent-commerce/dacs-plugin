@@ -11,6 +11,7 @@ jobs:
   import-check:
     name: import-check
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     env:
       DACS_IMPORT_CHECK_MODE: published
       DACS_IMPORT_CHECK_TARGET_COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
@@ -89,8 +90,9 @@ jobs:
           [ "$CHECKS" = "0 success success" ] || { echo "unverifiable: finalize and checks=$CHECKS" >&2; exit 2; }
 
   buyer:
-    name: buyer
+    name: buyer archives
     runs-on: ubuntu-24.04
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -135,6 +137,7 @@ jobs:
   buyer-floor:
     name: buyer-floor
     runs-on: ubuntu-24.04
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
