@@ -21,9 +21,9 @@ import { NODE_ORIGIN, TRANSPORT_AUTHORITY, routedFetch, tp1Node } from './switch
  * Starts the enabled app over `node`; `relay: 'reject'` makes the keyless relay factory fail. `portal` and `agreementCreate` are the
  * options the composition gave its routers, and `passive` lists the phase of each request the passive resolver served.
  */
-export async function enabledApp(t, { relay, node = tp1Node() } = {}) {
-  const dir = mkdtempSync(join(tmpdir(), 'signed-app-')), logger = recordingLogger(), captured = {}, passive = [];
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+export async function enabledApp(t, { relay, node = tp1Node(), dataDir } = {}) {
+  const dir = dataDir ?? mkdtempSync(join(tmpdir(), 'signed-app-')), logger = recordingLogger(), captured = {}, passive = [];
+  if (!dataDir) t.after(() => rmSync(dir, { recursive: true, force: true }));
   const config = loadConfig({ DACS_PUBLIC_ORIGIN: 'https://127.0.0.1:9443', DACS_ALLOW_INSECURE_LOCALHOST: '1', DACS_DATA_DIR: dir, DACS_OAUTH_COOKIE_KEYS: 'k'.repeat(64),
     DACS_SDK_PURCHASES: 'on', DACS_INTENT_APPROVAL: 'on', DACS_CHAIN_RPC_URL: NODE_ORIGIN, DACS_CHAIN_NETWORK: 'demos-testnet', DACS_TP1_TRANSPORT_AUTHORITY: TRANSPORT_AUTHORITY }, { recorderNamespace });
   const purchaseClientNamespace = { ...client, async createKeylessSignedRelayTransport(options) {
@@ -48,13 +48,16 @@ export async function enabledApp(t, { relay, node = tp1Node() } = {}) {
 }
 
 /** The signed world over an enabled app: it takes the flows of signed-relay-world.mjs. `close()` closes the app itself. */
-export async function appWorld(t) {
-  const node = signedNode(), wallet = createEphemeralWallet(), clock = { now: () => Date.now() };
-  const { app: { db }, sdk, portal, logger, config, origin, passive, close } = await enabledApp(t, { node });
-  seedAgreement(db, wallet, { at: clock.now(), handoffExpiresAt: clock.now() + HOUR });
+export async function appWorld(t, previous) {
+  const node = signedNode(), wallet = previous?.wallet ?? createEphemeralWallet(), clock = { now: () => Date.now() };
+  const { app: { db }, sdk, portal, logger, config, origin, passive, close } = await enabledApp(t, { node, dataDir: previous?.dataDir });
+  if (!previous) {
+    seedAgreement(db, wallet, { at: clock.now(), handoffExpiresAt: clock.now() + HOUR });
+    sdk.reserveEffectIds({ operationId: 'purchase', accountId: 'acct-relay', wallet: wallet.address, effect: 'prepareHandoff' });
+  }
   const load = () => loadPurchase(db, 'purchase');
   const w = { db, wallet, load, delivery: sdk.delivery, relayAccess: sdk.relayAccess, admission: portal.signedAdmission, nativeTransport: portal.signedTransport,
     owner: sdk.owner, transportBinding: portal.nativeProfile.transportBinding, start: () => sdk.starts.issue(load(), wallet.address),
     send: request => sdk.delivery.walletFactoryFor('purchase')({ anchorJournal: null }).request({ method: 'sendTransaction', params: [request] }) };
-  return { w, wallet, clock, node, logger, passive, close, ...buyerRequests({ wallet: () => wallet, clock, origin: () => origin, publicOrigin: config.publicOrigin }) };
+  return { w, wallet, clock, node, logger, passive, close, dataDir: config.dataDir, ...buyerRequests({ wallet: () => wallet, clock, origin: () => origin, publicOrigin: config.publicOrigin }) };
 }

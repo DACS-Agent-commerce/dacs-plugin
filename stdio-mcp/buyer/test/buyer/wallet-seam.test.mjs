@@ -8,7 +8,7 @@ import {isBuiltin, syncBuiltinESMExports} from 'node:module';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import ts from 'typescript';
-import {SpendLedger} from '../../../dist/spend.js';
+import {SpendLedger} from '../../dist/spend.js';
 import {createPurchaseJournal} from '../../src/journal.mjs';
 
 const runtime = new URL('../../src/runtime.mjs', import.meta.url);
@@ -73,20 +73,29 @@ test('the built buyer package imports the production wallet seam without the pro
   await import(seam);
   const dependencies = url => ts.preProcessFile(source(url)).importedFiles.map(file => file.fileName);
   const seen = new Set();
+  // The packages the approval records module reads its hashes and operation IDs from. They are not followed.
+  const packages = ['@kynesyslabs/dacs', '@kynesyslabs/dacs-client'];
   function inspect(url) {
     if (seen.has(url.href)) return;
     seen.add(url.href);
     assert.doesNotMatch(source(url), /\bFEE_CEILING_DEM\b/);
     for (const specifier of dependencies(url)) {
       if (isBuiltin(specifier)) continue;
-      assert.ok(['./journal.mjs', './payee.mjs', '../../dist/spend.js', '../../dist/amount.js', './amount.js'].includes(specifier), specifier);
+      if (packages.includes(specifier)) {
+        assert.equal(url.href, new URL('./approval-records.mjs', runtime).href);
+        continue;
+      }
+      assert.ok(['./journal.mjs', './approval-records.mjs', './payee.mjs', './purchase-record.mjs', './directory.mjs',
+        '../dist/spend.js', '../dist/amount.js', './amount.js'].includes(specifier), specifier);
       inspect(new URL(specifier, url));
     }
   }
   inspect(seam);
   const contract = new URL('./protocol-contract.mjs', runtime);
   assert.deepEqual(dependencies(contract), []);
-  assert.deepEqual({...await import(contract)}, {MAX_PRICE_OS: 3_000_000_000n});
+  const {protocolSupport, ...values} = await import(contract);
+  assert.equal(typeof protocolSupport, 'function');
+  assert.deepEqual(values, {MAX_PRICE_OS: 3_000_000_000n});
 });
 
 test('the wallet seam exports the runtime floor and keystore action factory with their public shapes', async t => {
@@ -280,6 +289,8 @@ test('the wallet seam refuses a malformed or over-ceiling fee', async t => {
   await wallet.checkBudget(terms, '300000001');
   const over = {message: "This purchase plus fees (1.300000002 DEM) exceeds today's remaining limit (1.300000001 DEM)"};
   await assert.rejects(wallet.checkBudget(terms, fee, 2n), over);
+  // A negative anchor cost would hide the same amount of the payment from the daily limit.
+  for (const cost of [fee, '300000002']) await assert.rejects(wallet.checkBudget(terms, cost, -1n), {message: 'purchase_authority_refused'});
   await assert.rejects(wallet.checkBudget(terms, '300000002'), over);
 });
 
@@ -288,13 +299,13 @@ test('a valid fee counts once against the retained payment reservation', awaitin
 test('the wallet seam checks stop and funded hold before purchase effects', async t => {
   const {open, dir, config, bytes, budget} = await fixture(t);
   const wallet = await open(), before = bytes();
-  for (const location of [dir, config.stateDir]) {
-    const stop = join(location, 'KILL');
-    fs.writeFileSync(stop, '');
+  for (const location of [dir, config.stateDir]) for (const markers of [['KILL'], ['STOP'], ['KILL', 'STOP']]) {
+    const stops = markers.map(marker => join(location, marker));
+    for (const stop of stops) fs.writeFileSync(stop, '');
     for (const value of [fee, undefined]) await assert.rejects(wallet.checkBudget(terms, value), {message: 'Writes are stopped'});
     for (const action of [wallet.start, wallet.purchase]) await assert.rejects(action(), {message: 'funded_purchase_unavailable'});
     await assert.rejects(wallet.execute(), {message: 'purchase_only_operation_refused'});
-    fs.unlinkSync(stop);
+    for (const stop of stops) fs.unlinkSync(stop);
   }
   await (await open()).checkBudget(terms, fee);
   assert.deepEqual(bytes(), before);

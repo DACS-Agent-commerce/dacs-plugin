@@ -1,7 +1,7 @@
 // The native wallet relay admits only the wallet bound to a live purchase handoff, through a capability minted
 // with the handoff. The mounted route uses keyless views. Direct fixtures exercise the header and body checks.
-import './helpers/lift-purchase-hold.mjs';
 import './helpers/purchase-admission-hook.mjs';
+import './helpers/lift-purchase-hold.mjs';
 import { setAdmission } from './helpers/purchase-admission-double.mjs';
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
@@ -15,21 +15,21 @@ const { createPortalRouter } = await import('../src/portal/routes.mjs');
 const { openDatabase } = await import('../src/store/database.mjs');
 const { RELAY_LIVE_LIMIT, RELAY_PHASES, RelayAccessError, createRelayAccess } = await import('../src/wallet/relay-access.mjs');
 const { databaseRows } = await import('./helpers/database-rows.mjs');
-const { mountedRelay, retainCreate, signedCreate, BINDING_PATH, BUYER, HOUR, OTHER_WALLET, RPC_PATH, START, TX_HASH, nodeRead, openHeldTransport, readback, release, seedPurchase, startRelay, testClock } = await import('./helpers/relay-world.mjs');
+const { assertForwarded, mountedRelay, retainCreate, signedCreate, BINDING_PATH, BUYER, HOUR, OTHER_WALLET, RPC_PATH, START, TX_HASH, nodeRead, openHeldTransport, readback, release, leasedRelease, seedPurchase, startRelay, testClock } = await import('./helpers/relay-world.mjs');
 const { purchaseOperation, purchaseService, startPortal } = await import('./helpers/portal-world.mjs');
 
 let held, fixture;
 before(async () => { held = await openHeldTransport(); });
 after(async () => { await held?.close(); });
 
-async function relayWorld(t, { purchases = [{ operationId: 'op-relay' }] } = {}) {
+async function relayWorld(t, { purchases = [{ operationId: 'op-relay' }], wrapAccess = (access) => access } = {}) {
   const db = openDatabase(':memory:');
   let relay;
   t.after(async () => { try { await relay?.close(); } finally { db.close(); } });
   for (const purchase of purchases) seedPurchase(db, purchase);
   const clock = testClock();
   const access = createRelayAccess({ db, now: clock.now });
-  relay = await startRelay({ db, transport: held.transport, clock, relayAccess: access });
+  relay = await startRelay({ db, transport: held.transport, clock, relayAccess: wrapAccess(access) });
   const sentBefore = held.nodeRequests.length;
   return {
     db, clock, relay, access,
@@ -67,16 +67,33 @@ async function until(condition) {
   assert.ok(condition(), 'the awaited state was not reached');
 }
 
+async function assertExpired(relay, path, body, capability) {
+  const rows = databaseRows(relay.db), sent = held.nodeRequests.length;
+  const answer = await relay.post(path, body, capability);
+  assert.ok(refusedByRelay(answer));
+  assert.equal(answer.body.cause, undefined);
+  assert.equal(databaseRows(relay.db), rows);
+  assert.equal(held.nodeRequests.length, sent);
+}
+
 test("a relay call carrying a live capability for the purchase's bound wallet is forwarded once to the client's native transport", async (t) => {
   const w = await bound(t);
   const rows = databaseRows(w.h.app.db);
   assert.ok(readFromRetainedRecord(await w.post(BINDING_PATH, w.body, w.capability)));
   assert.equal(databaseRows(w.h.app.db), rows);
-  assert.ok(refusedByRelay(await w.post(BINDING_PATH, release(fixture.wallet), w.capability)));
+  for (const body of [release(fixture.wallet), leasedRelease(fixture.wallet)]) assert.ok(refusedByRelay(await w.post(BINDING_PATH, body, w.capability)));
   assert.equal((await w.post(RPC_PATH, nodeRead, w.capability)).status, 200);
   assert.equal(w.selected.length, 2);
   assert.equal(w.node.reads.filter(name => name === 'getNetworkInfo').length, 2);
   assert.deepEqual(w.checks, [w.body.hash, w.body.hash]);
+  // A fixed registered transport also takes lease releases.
+  const fixed = await relayWorld(t);
+  const capability = fixed.mint();
+  await assertForwarded(held, fixed.relay, capability, BINDING_PATH, readback());
+  await assertForwarded(held, fixed.relay, capability, BINDING_PATH, release());
+  await assertForwarded(held, fixed.relay, capability, BINDING_PATH, leasedRelease());
+  await assertForwarded(held, fixed.relay, capability, RPC_PATH, nodeRead);
+  assert.equal(fixed.nodeRequestsSent(), 1);
 });
 
 test("a relay call with no capability, an unknown one or another purchase's capability is refused relay_access_denied and forwards nothing", async (t) => {
@@ -104,9 +121,22 @@ test('a capability past its handoff expiry is refused, and readback with it answ
   w.clock.at += HOUR;
   assert.ok(refusedByRelay(await w.post(RPC_PATH, nodeRead, w.capability)));
   for (const phase of ['bind', 'release']) assert.ok(refusedByRelay(await w.post(BINDING_PATH, { phase, address: fixture.wallet }, w.capability)));
+  assert.ok(refusedByRelay(await w.post(BINDING_PATH, leasedRelease(fixture.wallet), w.capability)));
   assert.equal(w.selected.length, 0);
   assert.ok(readFromRetainedRecord(await w.post(BINDING_PATH, w.body, w.capability)));
   assert.throws(() => w.mint('op-relay', RELAY_PHASES), RelayAccessError);
+  const fixed = await relayWorld(t);
+  const capability = fixed.mint();
+  fixed.clock.at = START + HOUR;
+  await assertExpired(fixed.relay, RPC_PATH, nodeRead, capability);
+  await assertExpired(fixed.relay, BINDING_PATH, { phase: 'bind', address: BUYER }, capability);
+  // Readback goes to the transport's passive retained-record read.
+  await assertForwarded(held, fixed.relay, capability, BINDING_PATH, readback());
+  // Releasing a lease never signs or resends, so it still reaches a fixed transport.
+  await assertForwarded(held, fixed.relay, capability, BINDING_PATH, release());
+  await assertForwarded(held, fixed.relay, capability, BINDING_PATH, leasedRelease());
+  assert.throws(() => fixed.mint(), RelayAccessError, 'a handoff past its expiry gets no capability');
+  assert.equal(fixed.nodeRequestsSent(), 0);
 });
 
 test("a relay body naming a wallet other than the capability's wallet is refused before the transport is called", async (t) => {

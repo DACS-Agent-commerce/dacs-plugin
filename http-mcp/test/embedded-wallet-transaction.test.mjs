@@ -1,5 +1,5 @@
 // Embedded wallet transactions with the REAL upstream @kynesyslabs/demosdk
-// 4.0.20 (installed in wallet-build/): sdk-provider.mjs signs, confirms and
+// 4.0.34 (installed in wallet-build/): sdk-provider.mjs signs, confirms and
 // broadcasts through the plugin server's same-origin relay
 // (/portal/api/wallet-rpc, simulated-loopback profile) to a SIMULATED loopback
 // Demos node that verifies hash, Ed25519 signature, request auth and nonce
@@ -42,7 +42,7 @@ registerHooks({
 
 async function loadSdk() {
   const require = createRequire(new URL('package.json', buildDir));
-  assert.equal(JSON.parse(readFileSync(new URL('package.json', sdkDir), 'utf8')).version, '4.0.20');
+  assert.equal(JSON.parse(readFileSync(new URL('package.json', sdkDir), 'utf8')).version, '4.0.34');
   const { Demos } = await import(pathToFileURL(require.resolve('@kynesyslabs/demosdk/websdk')).href);
   const { Identities } = await import(new URL('build/abstraction/Identities.js', sdkDir).href);
   const { validateMnemonic: bip39Validate } = await import(pathToFileURL(require.resolve('@scure/bip39')).href);
@@ -89,10 +89,10 @@ async function transportFrom(harness) {
 }
 
 // A real SDK session; approve answers from `decide` and records every request.
-async function embedded(decide = () => true) {
+async function embedded(decide = () => true, DemosCtor = sdk.Demos) {
   const asked = [];
   const session = createSdkWalletSession({
-    DemosCtor: sdk.Demos,
+    DemosCtor,
     IdentitiesCtor: sdk.Identities,
     validateMnemonic: sdk.validateMnemonic,
     transactionTransport: await transportFrom(h),
@@ -241,91 +241,97 @@ test('purchase: real SDK sign -> confirm -> one broadcast; the server settles on
   buyer.wallet.session.lock();
 });
 
-test('purchase: rejecting or locking during approval signs and sends nothing', { skip: SDK_BLOCKED }, async () => {
+// The payment the server hands the wallet, for the wallet's next nonce, with exactly the fields the server saves.
+// These tests check the wallet alone, so no purchase is prepared for them.
+const PAYEE = `0x${'71'.repeat(32)}`;
+const paymentFor = (address) => ({ content: { type: 'native', from: address, to: PAYEE, amount: '2000000000', nonce: chain.nonceOf(address) + 1,
+  data: ['native', { nativeOperation: 'send', args: [PAYEE, '2000000000'] }], timestamp: Date.now(), transaction_fee: { network_fee: 0, rpc_fee: 0, additional_fee: 0, rpc_address: null } },
+signature: null, hash: '', status: '', blockNumber: null });
+const sendWith = (wallet, ...params) => wallet.session.request({ method: 'sendTransaction', params });
+
+test('payment: rejecting or locking during approval signs and sends nothing', { skip: SDK_BLOCKED }, async () => {
   let mode = 'reject';
-  const buyer = await buyerWithEmbedded((request, session) => {
-    if (request.method !== 'sendTransaction') return true;
+  const wallet = await embedded((request, session) => {
     if (mode === 'lock') session.lock();
     return mode === 'lock';
   });
-  const p = await approvedPurchase(buyer);
-  const mark = chain.calls.length;
-  const broadcasts = chain.broadcasts.length;
-  const rejected = await buyer.wallet.session.request({ method: 'sendTransaction', params: [p.payload] });
-  assert.deepEqual(rejected, { success: false, data: null, error: { code: 'user_rejected', message: 'the request was not approved; nothing was signed' } });
+  const payment = paymentFor(wallet.address), mark = chain.calls.length, broadcasts = chain.broadcasts.length;
+  assert.deepEqual(await sendWith(wallet, payment), { success: false, data: null, error: { code: 'user_rejected', message: 'the request was not approved; nothing was signed' } });
   mode = 'lock';
-  const locked = await buyer.wallet.session.request({ method: 'sendTransaction', params: [p.payload] });
-  assert.equal(locked.error.code, 'locked');
-  assert.equal(buyer.wallet.session.isLocked(), true);
+  assert.equal((await sendWith(wallet, payment)).error.code, 'locked');
+  assert.equal(wallet.asked.length, 2, 'the holder was asked both times');
+  assert.equal(wallet.session.isLocked(), true);
   assert.deepEqual(executes(mark), [], 'no confirm or broadcast');
   assert.equal(chain.broadcasts.length, broadcasts);
-  assert.equal((await buyer.wallet.session.request({ method: 'sendTransaction', params: [p.payload] })).error.code, 'locked');
-  // Nothing was consumed: the server still sees the open handoff.
-  const verify = await tool(h, buyer.user, 'verify_deal', { operationId: p.operationId });
-  assert.equal(verify.status, 'payment_handoff');
+  assert.equal((await sendWith(wallet, payment)).error.code, 'locked');
 });
 
-test('purchase: payload for another wallet and malformed payloads are refused before approval', { skip: SDK_BLOCKED }, async () => {
-  const buyer = await buyerWithEmbedded();
-  const p = await approvedPurchase(buyer);
-  const asked = buyer.wallet.asked.length;
-  const other = structuredClone(p.payload);
-  other.content.from = `0x${'2'.repeat(64)}`;
-  assert.equal((await buyer.wallet.session.request({ method: 'sendTransaction', params: [other] })).error.code, 'wrong_wallet');
-  const storage = structuredClone(p.payload);
-  storage.content.type = 'storageProgram';
-  assert.equal((await buyer.wallet.session.request({ method: 'sendTransaction', params: [storage] })).error.code, 'invalid_params');
-  const mismatched = structuredClone(p.payload);
-  mismatched.content.data[1].args[1] = '1';
-  assert.equal((await buyer.wallet.session.request({ method: 'sendTransaction', params: [mismatched] })).error.code, 'invalid_params');
-  assert.equal((await buyer.wallet.session.request({ method: 'sendTransaction', params: [] })).error.code, 'invalid_params');
-  assert.equal(buyer.wallet.asked.length, asked, 'no approval was requested');
-  assert.equal((await buyer.wallet.session.request({ method: 'signTransaction', params: [p.payload] })).error.code, 'unsupported');
-  buyer.wallet.session.lock();
+test('payment: a payload for another wallet and malformed payloads are refused before approval', { skip: SDK_BLOCKED }, async () => {
+  const wallet = await embedded(), payment = paymentFor(wallet.address), mark = chain.calls.length;
+  const changed = (change) => { const copy = structuredClone(payment); change(copy.content); return copy; };
+  const otherPayer = await sendWith(wallet, changed((content) => { content.from = `0x${'2'.repeat(64)}`; }));
+  assert.deepEqual({ code: otherPayer.error?.code, sent: executes(mark) }, { code: 'wrong_wallet', sent: [] }, 'another payer');
+  for (const [label, change] of [
+    ['another transaction type', (content) => { content.type = 'web2Request'; }],
+    ['a storage transaction type', (content) => { content.type = 'storageProgram'; }],
+    ['another amount in the transfer', (content) => { content.data[1].args[1] = '1'; }],
+    ['another recipient in the transfer', (content) => { content.data[1].args[0] = `0x${'3'.repeat(64)}`; }],
+  ]) assert.equal((await sendWith(wallet, changed(change))).error.code, 'invalid_params', label);
+  assert.equal((await sendWith(wallet)).error.code, 'invalid_params');
+  assert.equal((await wallet.session.request({ method: 'signTransaction', params: [payment] })).error.code, 'unsupported');
+  assert.equal(wallet.asked.length, 0, 'no approval was requested');
+  assert.deepEqual(executes(mark), []);
+  // The same payment unchanged is sent, so each refusal above came from its change.
+  assert.equal((await sendWith(wallet, payment)).data?.status, 'broadcast_accepted');
+  wallet.session.lock();
 });
 
-test('purchase: a node validation refusal is confirm_rejected and nothing is broadcast', { skip: SDK_BLOCKED }, async () => {
-  const buyer = await buyerWithEmbedded();
-  const p = await approvedPurchase(buyer);
-  chain.faults.confirmInvalid = true;
-  const mark = chain.calls.length;
-  const res = await buyer.wallet.session.request({ method: 'sendTransaction', params: [p.payload] });
-  assert.equal(res.error.code, 'confirm_rejected');
-  assert.equal(res.data, null);
-  assert.deepEqual(executes(mark), ['execute:confirmTx']);
-  buyer.wallet.session.lock();
+test('payment: a node validation refusal is confirm_rejected and nothing is broadcast', { skip: SDK_BLOCKED }, async () => {
+  // The installed SDK refuses an invalid node answer itself. The second SDK hands every answer over unchecked, so there only the wallet's own check stops the broadcast.
+  class UncheckedDemos extends sdk.Demos {
+    confirm(transaction) { return this.call('execute', '', transaction, 'confirmTx'); }
+    broadcast(validity) { return this.call('execute', '', validity, 'broadcastTx'); }
+  }
+  for (const DemosCtor of [sdk.Demos, UncheckedDemos]) {
+    const wallet = await embedded(undefined, DemosCtor);
+    chain.faults.confirmInvalid = true;
+    const mark = chain.calls.length, broadcasts = chain.broadcasts.length, res = await sendWith(wallet, paymentFor(wallet.address));
+    assert.equal(res.error?.code, 'confirm_rejected', DemosCtor.name);
+    assert.equal(res.data, null);
+    assert.deepEqual(executes(mark), ['execute:confirmTx']);
+    assert.equal(chain.broadcasts.length, broadcasts);
+    // The same payment goes through when the node accepts it, so the refusal came from the node's answer.
+    chain.faults.confirmInvalid = false;
+    assert.equal((await sendWith(wallet, paymentFor(wallet.address))).data?.status, 'broadcast_accepted', DemosCtor.name);
+    wallet.session.lock();
+  }
 });
 
-test('purchase: a refused broadcast is broadcast_rejected; a lost answer is outcome_unknown, never retried, and readback still settles it', { skip: SDK_BLOCKED }, async () => {
-  const buyer = await buyerWithEmbedded();
-  const p = await approvedPurchase(buyer);
+test('payment: a refused broadcast and a lost answer are outcome_unknown and are never sent again within one request', { skip: SDK_BLOCKED }, async () => {
+  const wallet = await embedded(), payment = paymentFor(wallet.address);
   chain.faults.broadcastRefuse = true;
   let mark = chain.calls.length;
-  const refused = await buyer.wallet.session.request({ method: 'sendTransaction', params: [p.payload] });
-  assert.equal(refused.error.code, 'broadcast_rejected');
+  const refused = await sendWith(wallet, payment);
+  assert.equal(refused.error.code, 'outcome_unknown');
   assert.match(refused.data.hash, /^[0-9a-f]{64}$/);
   assert.deepEqual(executes(mark), ['execute:confirmTx', 'execute:broadcastTx']);
   chain.faults.broadcastRefuse = false;
 
-  // The node applies the transfer but the answer is lost.
-  chain.faults.broadcastDropAfterApply = true;
-  mark = chain.calls.length;
-  const broadcasts = chain.broadcasts.length;
-  const unknown = await buyer.wallet.session.request({ method: 'sendTransaction', params: [p.payload] });
-  assert.equal(unknown.success, false);
-  assert.equal(unknown.error.code, 'outcome_unknown');
-  assert.equal(unknown.data.nonce, p.payload.content.nonce);
-  assert.deepEqual(executes(mark), ['execute:confirmTx', 'execute:broadcastTx'], 'exactly one broadcast; no retry by SDK, relay or adapter');
-  assert.equal(chain.broadcasts.length, broadcasts + 1);
-  assert.equal(chain.broadcasts.at(-1).applied, true);
-
-  // The portal reports the wallet error (never a retry); the server's own
-  // readback with the hash as a pointer is what settles the purchase.
-  await post(h.origin, `/portal/api/purchase/${p.id}/report`, { token: p.token, walletError: unknown.error.message });
-  assert.equal((await tool(h, buyer.user, 'get_purchase_status', { operationId: p.operationId })).status, 'payment_handoff');
-  const verified = await tool(h, buyer.user, 'verify_deal', { operationId: p.operationId, txHash: unknown.data.hash });
-  assert.equal(verified.status, 'settled_verified', JSON.stringify(verified));
-  buyer.wallet.session.lock();
+  // The answer is lost, once after the node applied the transfer and once before it did.
+  for (const [fault, applied] of [['broadcastDropBeforeApply', false], ['broadcastDropAfterApply', true]]) {
+    chain.faults[fault] = true;
+    mark = chain.calls.length;
+    const broadcasts = chain.broadcasts.length;
+    const unknown = await sendWith(wallet, payment);
+    assert.equal(unknown.success, false);
+    assert.equal(unknown.error.code, 'outcome_unknown', fault);
+    assert.equal(unknown.data.nonce, payment.content.nonce);
+    assert.deepEqual(executes(mark), ['execute:confirmTx', 'execute:broadcastTx'], 'exactly one broadcast; no retry by SDK, relay or wallet');
+    assert.deepEqual(chain.broadcasts.slice(broadcasts), [{ hash: unknown.data.hash, applied }]);
+    assert.equal(chain.txs.has(unknown.data.hash), applied, 'the hash the wallet reports is the one to read back');
+    chain.faults[fault] = false;
+  }
+  wallet.session.lock();
 });
 
 // Drives the existing identity portal API exactly as portal.js does.

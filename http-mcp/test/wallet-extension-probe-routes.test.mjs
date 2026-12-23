@@ -33,7 +33,10 @@ const legacy = {
   // Embedded payments carry the purchase operation ID to the wallet.
   // An approval signature comes back as the signature and the submitted answer only.
   // The embedded wallet opens only after a readable, recognized profile answer and can be chosen again after a failure.
-  'portal.js': '80e0397f8846c5808ad275678f80374ee08f007f2e23f08a0d1a3c8db4d9f802',
+  // A payment that may have been sent is noted in the browser and shown as a warning in place of the payment actions.
+  // The texts for a payment with an unknown outcome show the order number and name no cancellation.
+  // A browser that cannot note a payment is told so before the server hands the payment out.
+  'portal.js': '7639ce62fac2a5cd0e31d24c358121d9027cc6c0c22c39f9fa954fda8a9e5939',
   'portal.css': '89a42fa639c0cdd45a5fdd51ec33a4a9fcb218f2017e8528615c263687d3cb49',
 };
 

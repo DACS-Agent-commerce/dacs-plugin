@@ -92,6 +92,9 @@ With the switch on, the SDK admits actions only while the approved testnet
 binding is valid. A failed binding check refuses the action with
 `profile_not_admitted` and keeps the cause. The server holds no buyer key.
 The native wallet relay serves passive reads. The paid path stays unmounted.
+Behind the purchase hold, a new purchase that passes every other check still
+answers `not_configured` (`sdk_part_missing: P19`) until the server has a
+passive purchase reader.
 
 An enabled start looks like this. It is an example, not a deployment value:
 
@@ -190,6 +193,8 @@ Directory search, accounts, identity reads and identity actions work as usual.
 - The [native wallet relay](EMBEDDED-WALLET-SDK.md) uses the bound process
   connection and the app's journal. A failed binding or a public origin other
   than canonical HTTPS leaves the server running but refuses native requests.
+  Node reads need a bound buyer session, so while the purchase path is held only
+  readback can answer.
   Lease release returns 403. Signed phases return 403 unless signed admission
   was built over the registered keyless relay. With the shipped switch value
   `off`, the native paths stay unmounted.

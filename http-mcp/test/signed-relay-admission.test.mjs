@@ -90,6 +90,7 @@ function payment(w, fee = fees(1)) {
   const payload = JSON.stringify(tx);
   const edit = (operation, account, amount, type = 'balance') => ({ type, operation, account, amount, txhash: '', isRollback: false });
   content.from_ed25519_address = from;
+  content.reference_block = 41;
   content.gcr_edits = [edit('remove', from, amountOs), edit('add', payee, amountOs), edit('remove', from, 1), edit('add', from, 1, 'nonce')];
   content.transaction_fee = fee;
   tx.signature = { type: 'ed25519', data: 'fixture' };

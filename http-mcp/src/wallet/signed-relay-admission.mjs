@@ -85,9 +85,9 @@ function validAccess(access) {
 
 /** Creates synchronous grant, admission and final authorization checks. Invalid dependencies throw TypeError. */
 export function createSignedRelayAdmission({ db, relayAccess, accounts, delivery, signedLane, registeredNativeTransport,
-  currentBinding, stopped, clientNamespace, feeCeilingOs, now } = {}) {
+  recoveryHeld = () => false, currentBinding, stopped, clientNamespace, feeCeilingOs, now } = {}) {
   const functions = [db?.prepare, relayAccess?.mint, relayAccess?.admit, accounts?.walletOwner, delivery?.effectAuthority,
-    delivery?.events, signedLane, currentBinding, stopped, now];
+    delivery?.events, signedLane, recoveryHeld, currentBinding, stopped, now];
   if (!functions.every(fn => typeof fn === 'function') || !object(registeredNativeTransport)) {
     throw new TypeError('signed_relay_input_invalid');
   }
@@ -132,6 +132,8 @@ export function createSignedRelayAdmission({ db, relayAccess, accounts, delivery
   }
 
   function authority(operationId, kind, at) {
+    // Both grants and every live check, including the final send check, use this same recovery decision.
+    requireRelay(recoveryHeld(operationId) === false, 'recovery_held');
     const operation = purchase.get(operationId);
     requireRelay(operation);
     const wallet = JSON.parse(operation.terms).buyer.wallet;

@@ -56,14 +56,14 @@ function instrumentedPath() {
   return { dir, npmCalls: () => (existsSync(log) ? readFileSync(log, 'utf8') : '') };
 }
 
-/** Runs the one-line commands of `steps` in order in `checkout`, each in its step's directory, stopping at the first failure as Actions does. Returns each run's { command, status, stdout, stderr } and the recorded npm calls. */
-export function runSteps(checkout, workflowText, steps) {
+/** Runs the one-line commands of `steps` in order in `checkout`, each in its step's directory, stopping at the first failure as Actions does. `env` adds variables the job has, such as RUNNER_TEMP. Returns each run's { command, status, stdout, stderr } and the recorded npm calls. */
+export function runSteps(checkout, workflowText, steps, env = {}) {
   const tools = instrumentedPath();
   const runs = [];
   for (const step of steps) {
     const command = commandOf(step);
     if (command === null) continue;
-    const result = spawnSync(BASH, ['-c', command], { cwd: path.join(checkout, directoryOf(workflowText, step)), encoding: 'utf8', env: { PATH: tools.dir } });
+    const result = spawnSync(BASH, ['-c', command], { cwd: path.join(checkout, directoryOf(workflowText, step)), encoding: 'utf8', env: { ...env, PATH: tools.dir } });
     runs.push({ command, status: result.status, stdout: result.stdout, stderr: result.stderr });
     if (result.status !== 0) break;
   }

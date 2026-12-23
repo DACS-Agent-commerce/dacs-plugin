@@ -22,7 +22,8 @@
 // holds no buyer key. Each passive relay call gets a keyless view over the
 // process connection and the app's journal. Signed relay calls go to the one
 // signed facade, through the signed relay admission over the same database.
-// The purchase bridge selector has no wallet context and builds no bridge.
+// The purchase bridge selector has no wallet context and builds no bridge. The
+// passive purchase reader is not composed here.
 import { TP1_APPROVED_IDENTITY_RECORD, bindTp1Profile } from '@kynesyslabs/dacs/wire';
 import * as installedClient from '@kynesyslabs/dacs-client';
 import { OperationError, createAuthorityReader, createListingVerifier } from '@kynesyslabs/dacs-client';
@@ -34,6 +35,7 @@ import { PURPOSES } from '../wallet/challenges.mjs';
 import { createRelayAccess, handoffExpiry, RelayAccessError } from '../wallet/relay-access.mjs';
 import { createSignedLaneReader, createSignedRelayAdmission } from '../wallet/signed-relay-admission.mjs';
 import { createAgreementCreateDelivery } from '../portal/agreement-create-delivery.mjs';
+import { bindingDigestOf, createRecoveryReaders, createRecoveryRows, validRecoveryId } from './purchase-recovery.mjs';
 import { createStartIntents } from '../portal/start-intent.mjs';
 import { PURCHASE_SERVICE_ACTIVE, PURCHASE_SERVICE_PASSIVE, createPurchasesOff, readActivationSeams } from './activation-seams.mjs';
 import { loadParticipantEnrollment } from './participant-enrollment.mjs';
@@ -282,7 +284,7 @@ function buyerResolver({ ops, accounts, now }) {
  * only with a database error.
  */
 export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordinates, challenges, directory, chain, fetchImpl, now, logger, stopped, preflight,
-  purchaseClientNamespace = installedClient, preparedOwner = null, recorderNamespace = null, listingVerifierFactory = createListingVerifier }) {
+  held = new Map(), purchaseClientNamespace = installedClient, preparedOwner = null, recorderNamespace = null, listingVerifierFactory = createListingVerifier }) {
   // Both purchase factories compare each paid write's network fee with the ceiling, so the chain reader must read it.
   if (typeof chain?.getTransactionFees !== 'function') throw feeCeilingRequired('the chain reader does not read the network fee');
   const { feeCeilingOs, createPurchaseWalletBridge } = preflight;
@@ -345,9 +347,35 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
       // One protocol per session, built with the service's own stop, ceiling and chain; no journal or source is admitted.
       const protocol = createProtocolPurchases({ admission: objects.admission, db, ops, coordinates, store: purchaseStore, fetchImpl, now, stopped, feeCeilingOs, chain,
         dacsProtocol: { walletAgreement: { bridgeFor, rpcUrl, network, journal: null, sourceCapability: null } } });
-      return { binding, service: createPurchaseService({ ...shared, ...objects, protocol, stopped, feeCeilingOs }) };
+      // A new purchase needs portalEvidence to return its approval link. Keep the
+      // client's admission, stop and Listing checks, but refuse before funding
+      // reads or an insert while the host has no passive reader. Rechecks name
+      // their existing purchase and still use the session's verifier.
+      const verifier = { async verify(request) {
+        const result = await objects.verifier.verify(request);
+        if (result.transactable && request.purchaseId === undefined) {
+          throw new OperationError('not_configured', 'sdk_part_missing: P19', { part: 'P19' });
+        }
+        return result;
+      } };
+      return { binding, service: createPurchaseService({ ...shared, admission: objects.admission, verifier, protocol, stopped, feeCeilingOs }) };
     },
   });
+  const rows = createRecoveryRows({ db, now });
+  const digest = startupResult.ok && bindingDigestOf(startupResult.binding);
+  function currentBindingDigest() {
+    if (!startupResult.ok) throw refused();
+    return digest;
+  }
+  const reserveEffectIds = args => rows.reserve({ ...args, accounts, currentBindingDigest });
+  let beforeAdmittedEffect;
+  function installRecoveryGate(gate) {
+    if (beforeAdmittedEffect) throw new TypeError('recovery_gate_already_installed');
+    if (!gate || !Object.hasOwn(gate, 'beforeAdmittedEffect') || typeof gate.beforeAdmittedEffect !== 'function' || Reflect.ownKeys(gate).length !== 1) {
+      throw new TypeError('expected only beforeAdmittedEffect');
+    }
+    beforeAdmittedEffect = gate.beforeAdmittedEffect;
+  }
   const buyerFor = buyerResolver({ ops, accounts, now });
   const passive = createPurchasesOff();
   const facade = {};
@@ -357,19 +385,35 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
   for (const name of PURCHASE_SERVICE_ACTIVE) {
     facade[name] = async (args) => {
       if (!startupResult.ok) throw refused();
+      if (name !== 'prepare' && !validRecoveryId(args?.operationId)) {
+        throw new OperationError('invalid_request', 'a purchase id is required');
+      }
       const { accountId, wallet, operation } = buyerFor(args);
       assertAgreementMode(name, { args, operation });
       assertPurchasePathOpen();
+      // Behind the hold, so a held server reserves nothing.
+      if (name !== 'prepare') {
+        if (!beforeAdmittedEffect) throw new OperationError('recovery_gate_missing', 'purchase admission is not ready');
+        beforeAdmittedEffect({ operationId: args.operationId, accountId, wallet, effect: name });
+      }
       const service = await open(accountId, wallet);
       return service[name](args);
     };
   }
   const purchases = Object.freeze(facade);
-  const starts = createStartIntents({ purchases, accounts, chain, now });
+  const starts = createStartIntents({ purchases, accounts, chain, now, reservedStartId: id => rows.get(id)?.start_id ?? null });
   const relayAccess = createRelayAccess({ db, now });
+  const recoveryHeld = id => held.has(id);
   const signedLane = createSignedLaneReader({ db });
-  const delivery = createAgreementCreateDelivery({ db, starts, gates: { purchasesOn: () => true, stopped, bindingCause: () => startupResult.failureCode,
-    pathHeld: purchasePathHeld }, now, signedLane });
+  const delivery = createAgreementCreateDelivery({ db, starts, now, signedLane, gates: {
+    purchasesOn: () => true, stopped, bindingCause: () => startupResult.failureCode, pathHeld: purchasePathHeld,
+    recoveryHeld, followStart: rows.followStart,
+    deliveryIdFor(id) {
+      const row = rows.get(id);
+      if (!row) throw new OperationError('recovery_row_missing', 'delivery requires a purchase reservation');
+      return row.delivery_id;
+    },
+  } });
   const recorderFactory = readActivationSeams(undefined, { recorderNamespace }).evidenceRecorderFactory;
   // The admission handed to the evidence recorder after a failed startup binding. The plugin establishes only this: the
   // admission and its binding are frozen, binding.state is 'refused' with the startup failure code, and currentLocal
@@ -406,7 +450,7 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
     try {
       if (tp1Relay === null || typeof tp1Relay !== 'object' || !Object.isFrozen(tp1Relay) || typeof tp1Relay.nativeTransport !== 'object'
         || tp1Relay.nativeTransport === null || typeof tp1Relay.currentBinding !== 'function') throw new TypeError('signed_relay_input_invalid');
-      return createSignedRelayAdmission({ db, relayAccess, accounts, delivery, signedLane, registeredNativeTransport: tp1Relay.nativeTransport,
+      return createSignedRelayAdmission({ db, relayAccess, accounts, delivery, signedLane, recoveryHeld, registeredNativeTransport: tp1Relay.nativeTransport,
         currentBinding: tp1Relay.currentBinding, stopped, clientNamespace: purchaseClientNamespace, feeCeilingOs, now });
     } catch (error) {
       if (!(error instanceof TypeError)) throw error;
@@ -477,6 +521,7 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
 
   let ports = null;
   return Object.freeze({
+    reserveEffectIds, installRecoveryGate, currentBindingDigest, ...createRecoveryReaders({ db, accounts }),
     startupResult, owner, listings, purchases, starts, delivery, relayAccess,
     bindingState: startupResult.ok ? { state: 'bound', recordId: TP1_APPROVED_IDENTITY_RECORD.recordId } : { state: 'refused', code: startupResult.failureCode },
     verifier: atStartup?.verifier ?? Object.freeze({ verify: async () => { throw refused(); } }),

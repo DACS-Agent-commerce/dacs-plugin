@@ -4,6 +4,7 @@ import { messages } from '../helpers/tp1-messages.mjs';
 import { createWorld } from '../helpers/effect-boundary-doubles.mjs';
 import { settle } from '../helpers/wallet-fence-doubles.mjs';
 import { txSignatureText } from '../../public/portal/embedded-wallet/tx-signature.mjs';
+import { SELLER_SESSION_DELEGATION_PREFIX } from '../../public/portal/seller-session-delegation.mjs';
 
 test('identity lookup repeats authority, approval, stop and wallet checks at the primitive', async (t) => {
   const w = await messages(t);
@@ -159,6 +160,21 @@ test("under TP-1, the existing native-only storage guard holds non-CREATE conten
   assert.deepEqual(w.requests, []);
 });
 
+test('a pinned wallet signs the identity, delegation and Agreement messages as their exact bytes, once each after consent', async (t) => {
+  for (const [purpose, text] of [
+    ['identity-presentation', 'dacs-bundle-presentation:v1:' + hash],
+    ['delegation', SELLER_SESSION_DELEGATION_PREFIX + '{"version":"1"}'],
+    ['agreement', 'dacs-payee-bound-agreement:v1:' + hash],
+  ]) await t.test(purpose, async (t) => {
+    const w = await messages(t, purpose);
+    const answer = await w.sign({}, text);
+    assert.equal(answer.data?.submitted, 'accepted', JSON.stringify(answer));
+    assert.deepEqual(w.consents.map((request) => request.message), [text]);
+    assert.deepEqual(w.signatures.map(([algorithm, bytes]) => [algorithm, Buffer.from(bytes).toString()]), [['ed25519', text]]);
+    assert.deepEqual(w.sent, [answer.data.signature]);
+  });
+});
+
 test("through the real runtime the signed record holds the 64 signature bytes of a message and the UTF-8 JSON of the signed transaction, while the runtime and the page receive the primitive's own result", async (t) => {
   const w = await messages(t);
   const result = await w.sign();
@@ -208,7 +224,8 @@ test('a valid bare signature cannot verify a retained transaction with an unread
   const { readFile } = await import('node:fs/promises');
   const { createHash, generateKeyPairSync, sign } = await import('node:crypto');
   const file = new URL('../../public/portal/embedded-wallet/sdk-provider.mjs', import.meta.url);
-  const body = (await readFile(file, 'utf8')).replaceAll("from './", "from '" + new URL('.', file).href) + '\nexport { anchorSignatureMatches };';
+  const body = (await readFile(file, 'utf8')).replaceAll("from './", "from '" + new URL('.', file).href)
+    .replaceAll("from '../", "from '" + new URL('..', file).href) + '\nexport { anchorSignatureMatches };';
   const { anchorSignatureMatches } = await import('data:text/javascript;base64,' + Buffer.from(body).toString('base64'));
   const pair = generateKeyPairSync('ed25519');
   const address = '0x' + Buffer.from(pair.publicKey.export({ format: 'jwk' }).x, 'base64url').toString('hex');

@@ -203,13 +203,19 @@ export function lane(s, relay) {
   return steps;
 }
 
-/** The SDK-acceptable Agreement CREATE saved, claimed through a live Start with its capability and grant, and ready to sign. */
-export async function createFlow(s) {
+/** Stores the Agreement CREATE and binds its live Start before the one-use claim. */
+export async function issuedCreate(s) {
   const { w } = s, { request, content } = createRequest(s);
   w.db.prepare("UPDATE operations SET terms=?, job_id=? WHERE id='purchase'").run(JSON.stringify({ ...w.load().terms, network: NETWORK }), JOB);
   await w.send(request);
   const start = w.start();
   assert.ok(w.delivery.bindStart({ operationId: 'purchase', start }));
+  return { start, content };
+}
+
+/** Claims the Agreement CREATE with its capability and grant, ready to sign. */
+export async function createFlow(s) {
+  const { w } = s, { start, content } = await issuedCreate(s);
   const relay = w.delivery.claim({ operationId: 'purchase', start, consume() {}, mintRelay: () => issue(w, 'create', start.expiresAt) }).relayAccess;
   return { relay, steps: lane(s, relay), content, tx: s.signTx(content) };
 }

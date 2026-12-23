@@ -3,14 +3,16 @@
 // the modules it checks.
 //
 // checkThinPlugin(root, config) reads the inventory (dependency roots, entries, forbidden
-// directories, primitive families), resolves each entry's imports through the per-file scanner,
-// and returns a report. Run as a command it prints the report as JSON on stdout and a summary on
-// stderr, and exits 0 (pass), 1 (violation) or 2 (unverifiable); a violation outranks unverifiable.
+// directories, primitive families, registration calls, scan-only roots), resolves the imports of each
+// entry and scan-only root through the per-file scanner, and returns a report. A scan-only root is a
+// module that need not register a tool or reach the client. Run as a command it prints the report as
+// JSON on stdout and a summary on stderr, and exits 0 (pass), 1 (violation) or 2 (unverifiable); a
+// violation outranks unverifiable.
 import fs from 'node:fs';
 import path from 'node:path';
 import {createRequire, isBuiltin} from 'node:module';
 import {fileURLToPath} from 'node:url';
-import {createModuleScanner} from './thin-plugin-scan.mjs';
+import {createModuleScanner, registrationPositions} from './thin-plugin-scan.mjs';
 // A missing parser must produce a JSON refusal, not a Node stack.
 let ts;
 try { ts = createRequire(import.meta.url)('typescript'); } catch { /* reported as parser-unavailable */ }
@@ -26,6 +28,7 @@ const registrySpec = (name, v) => { if (typeof v !== 'string') return false; con
 const sha512 = i => { const m = typeof i === 'string' && i.match(/^sha512-([A-Za-z0-9+/]{86}==)$/); return !!m && Buffer.from(m[1], 'base64').length === 64 && Buffer.from(m[1], 'base64').toString('base64') === m[1]; };
 const packageName = s => s.startsWith('@') ? s.split('/').slice(0, 2).join('/') : s.split('/')[0];
 const within = (r, p) => p === r || p.startsWith(r + path.sep);
+const plainSegments = segments => segments.every(x => x && x !== '.' && x !== '..' && !x.includes('\\'));
 const statusOf = code => code === 0 ? 'pass' : code === 1 ? 'violation' : 'unverifiable';
 // Absent, or a list of {name, integrity} SDK pins with one entry per name; anything else is a config error, never dropped.
 const validPins = list => list === undefined || (Array.isArray(list) && list.every(p => p && typeof p.name === 'string' && /^@kynesyslabs\/[\w.-]+$/.test(p.name) && sha512(p.integrity))
@@ -38,10 +41,21 @@ export function checkThinPlugin(root, config) {
   const issue = (list, rule, file, line = 0, detail = '') => list.push({rule, file: rel(file), line, detail});
   const readJson = p => { try { return JSON.parse(fs.readFileSync(p, 'utf8')); } catch { issue(unverifiable, 'unreadable-json', p); return null; } };
   const safeFile = p => { try { const real = fs.realpathSync(p); if (!within(root, real)) return null; return fs.statSync(real).isFile() ? real : null; } catch { return null; } };
+  const invalidConfig = detail => issue(unverifiable, 'invalid-config', path.join(root, 'scripts/thin-plugin.config.json'), 0, detail);
   if (!config || !Array.isArray(config.entries) || !config.entries.length || !Array.isArray(config.primitives) || !config.primitives.length || !Array.isArray(config.dependencyRoots) || !config.dependencyRoots.length || !validPins(config.pinnedPackages)) {
-    issue(unverifiable, 'invalid-config', path.join(root, 'scripts/thin-plugin.config.json'));
+    invalidConfig();
     return finish();
   }
+  if (!registrationPositions(config.registrationCalls)) invalidConfig('registrationCalls');
+  // Scan-only roots by real path, so a symlink cannot name one module twice. Null is not an absent list.
+  const scanOnlyFiles = new Set(), scanOnlyRoots = config.scanOnlyRoots === undefined ? [] : config.scanOnlyRoots;
+  if (!Array.isArray(scanOnlyRoots)) invalidConfig('scanOnlyRoots');
+  else for (const scanOnly of scanOnlyRoots) {
+    const file = typeof scanOnly === 'string' && plainSegments(scanOnly.split('/')) ? safeFile(path.join(root, scanOnly)) : null;
+    if (!file || scanOnlyFiles.has(file)) invalidConfig(`scanOnlyRoots:${JSON.stringify(scanOnly)}`);
+    else scanOnlyFiles.add(file);
+  }
+  if (unverifiable.length) return finish();
   if (!ts) { issue(unverifiable, 'parser-unavailable', root); return finish(); }
 
   // Package boundaries: installed package directories whose lock record is a concrete registry
@@ -57,7 +71,7 @@ export function checkThinPlugin(root, config) {
   const ownerOf = p => rootDirs.filter(d => within(d, p)).sort((a, b) => b.length - a.length)[0];
   const installedKey = key => {
     const s = key.split('/'), i = s.lastIndexOf('node_modules');
-    if (!s.every(x => x && x !== '.' && x !== '..' && !x.includes('\\'))) return false;
+    if (!plainSegments(s)) return false;
     return i >= 0 && ((i === s.length - 2 && !s[i + 1].startsWith('@')) || (i === s.length - 3 && s[i + 1].startsWith('@')));
   };
   // The installed copy must name the package it is installed as, so an alias cannot stand in for it.
@@ -250,6 +264,7 @@ export function checkThinPlugin(root, config) {
     if (!client) issue(unverifiable.length ? unverifiable : violations, unverifiable.length ? 'entry-client-unverifiable' : 'entry-does-not-reach-client', root, 0, `${entry.name}:${lacking.map(rel).join(',')}`);
     entryResults.push({name: entry.name, modules: starts.map(rel), reachesClient: client});
   }
+  for (const file of scanOnlyFiles) scan(file);
   return finish(entryResults);
 
   function finish(entries = []) {

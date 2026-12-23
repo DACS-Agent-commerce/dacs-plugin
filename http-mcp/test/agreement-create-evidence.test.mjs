@@ -16,9 +16,9 @@ const { opsHealth } = await import('../src/ops/health.mjs');
 const { createLaneView, walletLane } = await import('../src/portal/agreement-create-lane.mjs');
 const { AGREEMENT_CREATE_JOURNAL_MAX_BYTES: maximum, AGREEMENT_CREATE_FINISH_HEADROOM_BYTES: headroom,
   AGREEMENT_CREATE_JOURNAL_WRAPPER_BYTES: wrapper, AGREEMENT_CREATE_RESULT_MAX_BYTES: resultLimit } = await import('../public/portal/agreement-create-limits.mjs');
-const { seedNeverSigned, retireSpy, claimEvidence, evidenceApp, mountEvidence, largeAgreement, finishedRecord } = await import('./helpers/create-evidence-world.mjs');
-const { rethrowProtocolUnavailable, deliveryWorld, serveDelivery, SIGNED_HASH, signedHistory, hashOf, installedProtocol } = await import('./helpers/create-delivery-world.mjs');
-const { HOUR, openHeldTransport } = await import('./helpers/relay-world.mjs');
+const { party, signedAgreement, signingNode, issueCreate, seedNeverSigned, retireSpy, claimEvidence, evidenceApp, mountEvidence, largeAgreement, wideSignedEnvelope, finishedRecord } = await import('./helpers/create-evidence-world.mjs');
+const { rethrowProtocolUnavailable, deliveryWorld, serveDelivery, SIGNED_HASH, signedHistory, hashOf, installedProtocol, composedProtocol, installedBridge, recordWalletCalls } = await import('./helpers/create-delivery-world.mjs');
+const { HOUR, bridgeReads, openHeldTransport } = await import('./helpers/relay-world.mjs');
 const { clientAction } = await import('./helpers/switch-on-world.mjs');
 
 const bytes = value => Buffer.byteLength(canonicalize(value));
@@ -439,7 +439,7 @@ test('the larger accepted put fills the journal limit and either stage one byte 
 test('two worst case wallet plans and the largest portable receipt fit the bounded journal across restart', async t => {
   for (const alternate of [false, true]) {
     const fixture = await largeAgreement(alternate), app = await evidenceApp(t), w = await claimEvidence(app, fixture);
-    assert.equal(bytes({ token: w.token, ...write(w.accepted) }), alternate ? 227472 : maximum);
+    assert.equal(bytes({ token: w.token, ...write(w.accepted) }), alternate ? 227507 : maximum);
     assert.ok(bytes(w.accepted) + headroom <= maximum + headroom);
     await both(w);
     const finished = finishedRecord(w.first);
@@ -451,9 +451,157 @@ test('two worst case wallet plans and the largest portable receipt fit the bound
   }
 });
 
+// The installed bridge owns the CREATE handoff. Its receipt proves the write,
+// while the native transport still has no issuance for this operation.
+test('a signed wallet envelope over 64 KiB with an Agreement under 24 KiB survives both browser stages and restart', async t => {
+  const fixture = await wideSignedEnvelope();
+  const { request, record } = fixture;
+  const signed = record.signedTransaction, artifact = request.transaction.content.data[1].data;
+  assert.equal(bytes(artifact), 24575);
+  assert.equal(bytes(request), 65535);
+  assert.ok(bytes(signed) > 65536);
+  assert.deepEqual(signed.content.data[1].data, artifact);
+  const app = await evidenceApp(t), w = await claimEvidence(app, fixture);
+  assert.ok(bytes({ token: w.token, ...write(w.accepted) }) <= maximum);
+  await both(w);
+  await app.restart(false);
+  assert.deepEqual(w.events().map(event => event.record), [w.first, w.accepted]);
+  const { record: retained } = await w.get();
+  assert.deepEqual(retained, w.pending);
+  assert.equal(hashOf(JSON.stringify(retained.signedTransaction.content)), signed.hash);
+});
+
+function readCreate(signed, url, call) {
+  if (!signed) return;
+  const c = signed.content;
+  const { data, metadata, programName, storageAddress } = c.data[1];
+  if (url.pathname === '/storage-program/' + storageAddress) return { success: true, storageAddress, programName, owner: c.from,
+    data, metadata, createdByTx: signed.hash, interactionTxs: [signed.hash] };
+  if (call.extra === 'confirmTx') return { result: 200, response: { data: { valid: true, transaction: call.data, gas_operation: null, reference_block: 7 } } };
+  if (call.extra === 'broadcastTx') return { result: 200, response: {} };
+  if (call.message === 'getTransactionStatus' && call.data.hash === signed.hash) return { result: 200, response: { state: 'included', blockNumber: 8 } };
+  if (call.message === 'getTxByHash' && call.data.hash === signed.hash) return { result: 200, response: { ...signed, blockNumber: 8, status: 'confirmed' } };
+  if (call.message === 'getNetworkInfo') return { result: 200, response: { forks: { osDenomination: { activated: true }, signatureDomain: { activated: false } } } };
+  if (call.message === 'getBlockByNumber' && call.data.blockNumber === 8) return { result: 200, response: {
+    number: 8, status: 'confirmed', hash: 'b'.repeat(64), content: { timestamp: 1700000000, ordered_transactions: [signed.hash] },
+    validation_data: { chainIdentity: c.chainIdentity } } };
+}
+
+async function clientTransition(t, { report = false, lost = false, large = false, interrupt = false, issued = false } = {}) {
+  let signed, bridge, input;
+  const app = await evidenceApp(t), { h, ports } = app;
+  const held = await openHeldTransport({ readNode: (url, call) => readCreate(signed, url, call) ?? bridgeReads(url, call), feeCeilingOs: '1'.padEnd(30, '0'), clock: app.clock });
+  t.after(() => held.close());
+  const calls = recordWalletCalls(ports.delivery);
+  const buyer = party('buyer');
+  const w = await claimEvidence(app, { address: buyer.address, async issue({ id, jobId }) {
+    const artifact = { artifactType: 'Agreement', jobId };
+    if (large) {
+      artifact.schemaUrl = 'https://schema.invalid/';
+      const room = 24576 - bytes(artifact);
+      artifact.schemaUrl += '\\'.repeat(Math.floor(room / 2)) + 'x'.repeat(room % 2);
+      assert.equal(bytes(artifact), 24576);
+    }
+    input = { writer: buyer.primaryClaim, artifactKind: 'Agreement', logicalAddress: 'dacs3:agreement:' + jobId, artifact };
+    bridge = installedBridge(ports, held, id, h.app.services.clientJournal);
+    const answer = await bridge.anchor(input);
+    assert.deepEqual([answer.status, answer.code], ['indeterminate', 'outcome_unknown']);
+    const request = JSON.parse(Buffer.from(h.app.db.prepare('SELECT request_bytes FROM agreement_create_deliveries WHERE operation_id = ?').get(id).request_bytes).toString());
+    const node = new (signingNode(buyer, 1, 7))();
+    signed = await node.sign(request.transaction);
+    // The projected journal stores canonical JSON. Sign that exact key order.
+    signed.content = JSON.parse(canonicalize(signed.content));
+    signed.hash = hashOf(JSON.stringify(signed.content));
+    signed.signature = node.signMessage(signed.hash);
+    const lane = walletLane({ network: request.network, chainIdentity: signed.content.chainIdentity, address: buyer.address });
+    return { lane, stage: 'broadcast-started', hash: signed.hash, nonce: 1, signedTransaction: signed,
+      approved: { ...request, nonce: 1, transaction: answer.plan.unsignedTransaction } };
+  } });
+  const operation = () => h.app.services.ops.get('buyer', w.id);
+  const protocol = composedProtocol({ db: h.app.db, ops: h.app.services.ops, clock: app.clock }, held, ports.delivery.walletFactoryFor(w.id), w.journal());
+  await assert.rejects(clientAction(() => protocol.submitAgreement(operation())), { code: 'dacs_protocol_unavailable' });
+  const counts = () => [calls.length, h.app.db.prepare('SELECT count(*) AS n FROM operations').get().n,
+    h.app.db.prepare('SELECT count(*) AS n FROM agreement_create_deliveries').get().n];
+  assert.deepEqual(counts(), [1, 1, 1]);
+  assert.deepEqual(ports.delivery.effectAuthority(w.id), { ok: true });
+  if (interrupt) {
+    await w.discardReply('journal', write(w.first));
+    assert.deepEqual(w.events().map(event => event.record), [w.first]);
+    app.clock.at += HOUR;
+    assert.deepEqual(ports.delivery.effectAuthority(w.id), { ok: false, reason: 'expired' });
+    assert.deepEqual(await w.get(), { status: 200, record: w.first });
+    assert.deepEqual(await w.put(w.first), { status: 200, stored: false, record: w.first });
+    await stored(w, w.accepted, w.pending);
+  } else {
+    await both(w);
+  }
+  if (report && lost) {
+    await w.discardReply('result', w.report);
+    assert.deepEqual(await ports.recorder.resultHistory(w.jobId), history(w, w.report));
+  }
+  if (report) assert.equal((await w.result()).count, 1);
+  if (lost && !interrupt) app.clock.at += HOUR;
+  if (lost) assert.deepEqual(ports.delivery.effectAuthority(w.id), { ok: false, reason: 'expired' });
+  assert.equal(operation().status, 'agreement_pending');
+  assert.deepEqual(counts(), [1, 1, 1]);
+  await protocol.recheck(operation());
+  const readback = await bridge.resume(input);
+  // A verified portable receipt is retained, but a browser report cannot
+  // substitute for issuance in the independent native transport journal.
+  assert.deepEqual([readback.status, readback.code], ['indeterminate', 'not_issued']);
+  if (issued) {
+    assert.equal((await issueCreate(held.transport, buyer, signed, app.clock)).writeProof.receipt.hash, signed.hash);
+    for (const again of [await bridge.resume(input), await bridge.resume(input)]) {
+      assert.deepEqual([again.status, again.plan.stage, again.plan.transactionHash], ['native-read-visible', 'verified', signed.hash]);
+      assert.deepEqual(again.artifact, input.artifact);
+    }
+    assert.equal(held.nodeRequests.filter(({ body }) => body?.includes('"broadcastTx"')).length, 1);
+  }
+  if (report) {
+    if (lost) assert.equal((await w.result()).count, 1);
+    assert.deepEqual(await ports.recorder.resultHistory(w.jobId), history(w, w.report));
+  }
+  assert.deepEqual(w.events().map(event => event.record), [w.first, w.accepted]);
+  const current = await w.current();
+  assert.ok(current.anchorReceipt && current.observation);
+  assert.equal(current.anchorReceipt.transactionRef.value, signed.hash);
+  assert.equal(current.lane, w.lane);
+  assert.equal(operation().status, 'agreement_pending');
+  assert.equal(current.stage, 'broadcast-accepted');
+  assert.ok(bytes(current) <= maximum + headroom);
+  assert.deepEqual(counts(), [1, 1, 1]);
+  assert.deepEqual(calls.map(c => [c.id, c.request.method]), [[w.id, 'sendTransaction']]);
+  await app.restart(false);
+  assert.deepEqual((await w.get()).record, current);
+}
+
+test("after both browser stages the installed bridge verifies and persists a native receipt, and readback still answers not_issued because the transport issued nothing",
+  t => clientTransition(t, {}));
+
+test("when the handoff expires after both browser stages, readback still works and no further wallet request is made",
+  t => clientTransition(t, { lost: true }));
+
+test('loss of the committed first put and report across expiry permits journal replay without a second effect',
+  t => clientTransition(t, { report: true, lost: true, interrupt: true }));
+
+test("a submitted wallet result and a verified receipt cannot stand in for transport issuance",
+  t => clientTransition(t, { report: true }));
+
+test("a repeated wallet result after a lost answer keeps one report, and readback still answers not_issued",
+  t => clientTransition(t, { report: true, lost: true }));
+
+test("the installed bridge reads a CREATE back as visible only after the held transport issued it, with one wallet request, one delivery and one broadcast",
+  t => clientTransition(t, { issued: true }));
+
+test("after a lost and repeated wallet result and an expired handoff, the installed bridge still reads the issued CREATE back with no second effect",
+  t => clientTransition(t, { report: true, lost: true, issued: true }));
+
+test("the installed bridge retains a 24 KiB escaped Agreement and the verified receipt across restart",
+  t => clientTransition(t, { large: true }));
+
 // The installed purchase client controls admission. Exercise its public action
 // before checking the mounted evidence and the client's readback transition.
-async function clientTransition(t, { report = false, lost = false, large = false } = {}) {
+async function admittedTransition(t, { report = false, lost = false, large = false } = {}) {
   const held = await openHeldTransport();
   t.after(() => held.close());
   const app = await evidenceApp(t), { h, ports } = app;
@@ -485,19 +633,19 @@ async function clientTransition(t, { report = false, lost = false, large = false
 }
 
 test("through the installed client's public bridge and the real store, both browser stages, the client's recheck and its receipt transition reach payment eligibility, and readback and a restart then show the exact lane mapping, the current-record projection and a history holding both browser records, and a second delivery in the same lane starts over that released record, projects its own stages and completes the same way",
-  t => clientTransition(t, {}));
+  t => admittedTransition(t, {}));
 
 test("the same flow with the browser's answer lost, and with effect authority ended after broadcast-started, keeps journal access and completes the client's transition with no further effect",
-  t => clientTransition(t, { lost: true }));
+  t => admittedTransition(t, { lost: true }));
 
 test("a submitted wallet result after the accepted CREATE makes the purchase eligible through the admitted client",
-  t => clientTransition(t, { report: true }));
+  t => admittedTransition(t, { report: true }));
 
 test("a repeated wallet result after the browser loses its answer changes no count and the admitted client recovers payment eligibility",
-  t => clientTransition(t, { report: true, lost: true }));
+  t => admittedTransition(t, { report: true, lost: true }));
 
 test("the largest supported Agreement record, with a long schemaUrl and worst-case escaping, fits the journal limit and is retained, the client's finished record for it with its largest admitted anchorReceipt and observation is retained by the same configured journal bound through the real client transition, and a record whose artifact is under 24 KiB but whose envelope is over 64 KiB is retained too",
-  t => clientTransition(t, { large: true }));
+  t => admittedTransition(t, { large: true }));
 
 const neverSigned = { token: 'purchase', hash: null, history: [] };
 const signed = { ...neverSigned, hash: SIGNED_HASH, history: signedHistory };
@@ -787,4 +935,68 @@ test('a dispatch recorded during the nonce read prevents retirement', async t =>
   read.resolve(observed(8));
   await refused(response, 'readback_only');
   assert.deepEqual(w.events().map(event => event.kind), ['browser-stage']);
+});
+
+// The native transport owns a separate issuance journal. Here we can
+// establish app lane reuse after a real receipt, independently of payment.
+test('two signed Agreements on one app lane retain separate histories and the latest verified receipt after restart', async t => {
+  const app = await evidenceApp(t), { h, ports } = app;
+  const calls = recordWalletCalls(ports.delivery);
+  const buyer = party('buyer'), seller = party('seller');
+  let signed, observedNonce = 0;
+  const held = await openHeldTransport({ readNode: (url, call) => call?.message === 'getAddressNonce'
+    ? { result: 200, response: observedNonce } : readCreate(signed, url, call) ?? bridgeReads(url, call) });
+  t.after(() => held.close());
+  const jobs = [];
+  for (const nonce of [1, 2]) {
+    const jobId = String(nonce).padStart(26, '0');
+    const artifact = signedAgreement(buyer, seller, jobId, nonce === 1 ? 24576 : 24575, nonce === 1 ? '"' : '\\');
+    const input = { writer: buyer.primaryClaim, artifactKind: 'Agreement', logicalAddress: 'dacs3:agreement:' + jobId, artifact };
+    let bridge;
+    signed = undefined;
+    const w = await claimEvidence(app, { address: buyer.address, nonce, jobId, async issue({ id }) {
+      bridge = installedBridge(ports, held, id, h.app.services.clientJournal);
+      const answer = await bridge.anchor(input);
+      assert.deepEqual([answer.status, answer.code], ['indeterminate', 'outcome_unknown']);
+      assert.deepEqual(calls.map(c => c.id), [...jobs.map(j => j.id), id]);
+      const request = calls.at(-1).request.params[0];
+      assert.deepEqual(request.transaction.content.data[1].data, artifact);
+      assert.equal(request.transaction.content.nonce, nonce);
+      // Sign once, using the same key order as the canonical browser journal.
+      const node = new (signingNode(buyer, nonce, 7, content => JSON.parse(canonicalize(content))))();
+      signed = await node.sign(structuredClone(request.transaction));
+      const lane = walletLane({ network: request.network, chainIdentity: signed.content.chainIdentity, address: buyer.address });
+      return { lane, stage: 'broadcast-started', hash: signed.hash, nonce, signedTransaction: signed,
+        approved: { ...request, nonce, transaction: answer.plan.unsignedTransaction } };
+    } });
+    jobs.push(w);
+    assert.equal(w.lane, jobs[0].lane);
+    assert.ok(bytes(w.first) > 65536);
+    assert.ok(bytes({ token: w.token, ...write(w.accepted) }) <= maximum);
+    const original = JSON.stringify(signed.content);
+    assert.equal(hashOf(original), signed.hash);
+    await both(w);
+    assert.equal((await w.current()).stage, 'sr2-readback-pending');
+    observedNonce = nonce;
+    const result = await bridge.resume(input);
+    assert.deepEqual([result.status, result.code], ['indeterminate', 'not_issued']);
+    const current = await w.current();
+    assert.equal(JSON.stringify(current.signedTransaction.content), original);
+    assert.deepEqual(current.signedTransaction, signed);
+    assert.deepEqual([current.stage, current.nonce, current.lane], ['broadcast-accepted', nonce, w.lane]);
+    assert.deepEqual([current.anchorReceipt.transactionRef.value, current.observation], [signed.hash, 'native-read-visible']);
+    assert.ok(bytes(current) <= maximum + headroom);
+    assert.equal(h.app.services.ops.get('buyer', w.id).status, 'agreement_pending');
+    assert.equal(calls.length, nonce);
+  }
+  const [first, second] = jobs;
+  assert.notEqual(first.hash, second.hash);
+  assert.notEqual(first.id, second.id);
+  const latest = await second.current();
+  await app.restart(false);
+  for (const job of jobs) {
+    assert.deepEqual(job.events().map(e => e.record), [job.first, job.accepted]);
+    assert.deepEqual((await job.get()).record, latest);
+    assert.equal(h.app.services.ops.get('buyer', job.id).status, 'agreement_pending');
+  }
 });
