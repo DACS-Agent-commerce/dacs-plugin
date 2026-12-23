@@ -793,13 +793,13 @@ test('a payment or Agreement CREATE of the pinned wallet is approved once and th
     const answer = await w.send();
     assert.equal(answer.success, true, JSON.stringify(answer.error));
     assert.deepEqual(entered, [1, true, 0, 0]);
-    assert.equal(w.rows()[0].kind, 'signed');
+    assert.deepEqual(w.rows().slice(0, 2).map((row) => row.kind), ['signing-started', 'signed']);
     w.restore();
   }
 });
 
 test('an explicit resume of a signed payment makes no request at all, also after a restart', async (t) => {
-  for (const [arrange, state] of [[(w) => { w.lost = true; }, 'unknown'], [(w) => { w.onStop = () => { w.stopped = w.rows().length > 0; }; }, 'withheld']]) {
+  for (const [arrange, state] of [[(w) => { w.lost = true; }, 'unknown'], [(w) => { w.onStop = () => { w.stopped = w.rows().some((row) => row.kind === 'signed'); }; }, 'withheld']]) {
     const w = await transactionWallet(t, 'pay');
     arrange(w);
     assert.equal((await w.send()).data.state, state);

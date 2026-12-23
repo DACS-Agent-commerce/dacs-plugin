@@ -5,9 +5,9 @@ const ALREADY_ASKED = 'A payment for this purchase may already have been sent, o
 const keyOf = (id) => `dacs:payment:${id}`;
 
 // The bytes left the wallet when its confirm request started, so only these records show that they never did.
-const KEPT = new Set(['signed', 'signed-held', 'confirm-started', 'confirm-withheld']);
-/** Whether the wallet's record of a signed payment proves that the payment never left the wallet. An empty record proves nothing. */
-export const neverLeftWallet = (kinds) => kinds.includes('signed') && kinds.every((kind) => KEPT.has(kind))
+const KEPT = new Set(['signing-started', 'signed', 'signed-held', 'confirm-started', 'confirm-withheld']);
+/** Whether the wallet's record of a payment it started to sign proves that the payment never left the wallet. An empty record proves nothing. */
+export const neverLeftWallet = (kinds) => ['signing-started', 'signed'].includes(kinds[0]) && kinds.every((kind) => KEPT.has(kind))
   && (!kinds.includes('confirm-started') || kinds.includes('confirm-withheld'));
 
 /** `storage()` and `locks()` return the browser's storage and lock manager; `storage()` may throw where it is blocked. */

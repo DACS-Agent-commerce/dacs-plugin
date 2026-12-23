@@ -55,6 +55,7 @@ export const UNCLEAR_CONFIRMATIONS = {
   'a lost reply': (w) => confirmReply(w, reset),
   'a malformed reply': (w) => confirmReply(w, () => new Response('{"result":')),
   'a refused authentication': (w) => confirmReply(w, () => Response.json({ error: 'wallet_auth_replayed' }, { status: 409 })),
+  'a confirmation the server had already taken': (w) => confirmReply(w, () => Response.json({ error: 'signed_relay_already_forwarded' }, { status: 403 })),
   'a lost reply and then an unreadable history': (w) => { confirmReply(w, reset); loseHistory(w, 'confirm-unknown'); },
 };
 export const REFUSED_CONFIRMATIONS = {
@@ -65,9 +66,13 @@ export const REFUSED_CONFIRMATIONS = {
   'other bytes for the same transaction': changed((data) => { data.transaction.extra = true; }),
 };
 
+/** The server answers that it had already taken this broadcast. */
+export const takenBroadcast = (w) => { w.reply = (extra) => (extra === 'broadcastTx' ? Response.json({ error: 'signed_relay_already_forwarded' }, { status: 403 }) : undefined); };
+
 /** `[name, arrange]` of every way above that a payment can end, and of a relay code the wallet does not know. */
 export const UNKNOWN_PAYMENTS = [
   ...Object.entries({ ...UNCLEAR_CONFIRMATIONS, ...REFUSED_CONFIRMATIONS }),
   ...FAILED_SAVES.flatMap(({ point, saved, arrange }) => [[point, arrange], [point + ', with an unreadable history', (w) => { arrange(w); loseHistory(w, saved); }]]),
+  ['the server had already taken the broadcast', takenBroadcast],
   ['the relay refused the claim with an unknown code', (w) => claim(w, () => Response.json({ error: 'eb_made_up' }, { status: 403 }))],
 ];

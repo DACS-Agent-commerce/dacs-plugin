@@ -11,6 +11,8 @@ export const RELAY_ACCESS_HEADER = 'x-dacs-relay-access';
 export const RELAY_PHASES = Object.freeze(['bind', 'signature', 'broadcast', 'rpc', 'release', 'readback']);
 /** Unexpired capabilities kept per operation; minting another drops the oldest. */
 export const RELAY_LIVE_LIMIT = 4;
+/** The cause of a second confirmation or broadcast for one signed grant; the one refusal that is answered with its own code. */
+export const ALREADY_FORWARDED = 'signed_relay_already_forwarded';
 
 const CAPABILITY_BYTES = 32;
 // 32 bytes in unpadded base64url.
