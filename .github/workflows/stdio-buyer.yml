@@ -5,6 +5,8 @@ on:
     paths:
       - 'stdio-mcp/**'
       - '.github/workflows/stdio-buyer.yml'
+      - 'http-mcp/src/mcp/seller-content.mjs'
+      - 'http-mcp/src/mcp/bounded-json.mjs'
       - 'scripts/ci/**'
       - 'package.json'
       - 'package-lock.json'

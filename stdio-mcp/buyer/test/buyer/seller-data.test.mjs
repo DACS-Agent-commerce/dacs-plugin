@@ -122,6 +122,7 @@ test("the buyer's seller-data formatter answers exactly like the established one
     answers(cut(`"[\\"${'a'.repeat(4093)}\\""`), ['a'.repeat(4093)]);
     answers(cut(`"[\\"${'a'.repeat(4093)}\\\\"`), [`${'a'.repeat(4093)}\n${END}`]);
     answers(cut(`"[\\"${'\u{1F600}'.repeat(4094)}"`), ['\u{1F600}'.repeat(5000)]);
+    answers(cut(`"[\\"${'\u{1F600}'.repeat(4093)}"`), ['\u{1F600}'.repeat(4093) + '\u0000a']);
     // Members that are left out write nothing, but each one counts as read.
     const omitted = count => Object.fromEntries(Array.from({ length: count }, (_, i) => [`k${i}`, undefined]));
     answers(whole('{}'), omitted(4096));
