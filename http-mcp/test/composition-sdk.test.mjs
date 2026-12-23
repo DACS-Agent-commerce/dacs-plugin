@@ -627,7 +627,7 @@ async function bootEvidenceApp(t, { config, node, clock, timeout = false }) {
   return { app, origin: `http://127.0.0.1:${server.address().port}`, close };
 }
 
-test('with SDK purchases on and the startup binding refused or timed out, the CREATE journal and result routes still record retained evidence through the passive ports while refusing a new dispatch', async (t) => {
+test('with SDK purchases on and the startup binding refused or timed out, the CREATE journal and result routes still record retained evidence, and the journal route refuses a first dispatch record', async (t) => {
   const cases = [
     ['refused', () => tp1Node({ chainIdentity: FIXTURE_CHAIN }), false, 'tp1_connection_unverified'],
     ['timed out', () => tp1Node({ mode: 'gated' }), true, 'tp1_authority_timeout'],

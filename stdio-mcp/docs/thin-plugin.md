@@ -124,8 +124,8 @@ archive as a package boundary when that package is listed in `pinnedPackages`.
 
 Each entry in `pinnedPackages` gives one `@kynesyslabs/` package `name` (each
 name at most once) and a canonical 64-byte base64 `sha512-` `integrity` digest.
-When `pinnedPackages` is present, any other shape fails with `invalid-config`
-(`unverifiable`).
+A `pinnedPackages` that is not a list, a wrong or missing `name` or `integrity`,
+or a repeated `name` fails with `invalid-config` (`unverifiable`).
 
 In a dependency root, a pinned tarball counts as a package boundary and passes
 the dependency checks when all of these hold:
@@ -157,7 +157,9 @@ from the npm registry; a non-registry record also reports
 check, or when any pinned package has a mismatched `integrity`, `link: true`,
 a symlinked install directory or an installed `package.json` naming another
 package, the checker treats that directory as local code. It scans those files
-and does not count them as reaching `@kynesyslabs/dacs-client`. If a manifest
+and does not count them as reaching `@kynesyslabs/dacs-client`. Files behind a
+link that leaves the project are not scanned; the import is then unresolved and
+the check fails. If a manifest
 or lock spec does not match the pinned `resolved` value (or a registry spec),
 or drifts from `packages[""]`, the checker reports `non-registry-dependency`,
 `non-registry-lock-spec` or `manifest-lock-mismatch`.
