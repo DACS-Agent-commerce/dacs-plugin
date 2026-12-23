@@ -41,7 +41,7 @@ function rethrowUnconfiguredPrepare(error) {
   if (error instanceof OperationError && error.code === 'dacs_protocol_unavailable' &&
       error.message === 'DACS protocol purchases are not configured on this server; nothing was prepared' &&
       error.cause === undefined && error.details === undefined) {
-    throw new Error('dacs_protocol_unavailable at prepare from @kynesyslabs/dacs-client@0.1.0-alpha.1', { cause: error });
+    throw new Error('dacs_protocol_unavailable at prepare from @kynesyslabs/dacs-client@0.1.0-alpha.2', { cause: error });
   }
   throw error;
 }
@@ -310,7 +310,7 @@ test("the client's refusal to prepare a DACS purchase it is not configured for i
   const code = 'dacs_protocol_unavailable', message = 'DACS protocol purchases are not configured on this server; nothing was prepared';
   const refusal = new OperationError(code, message);
   assert.throws(() => rethrowUnconfiguredPrepare(refusal), error => error.cause === refusal &&
-    error.message === 'dacs_protocol_unavailable at prepare from @kynesyslabs/dacs-client@0.1.0-alpha.1');
+    error.message === 'dacs_protocol_unavailable at prepare from @kynesyslabs/dacs-client@0.1.0-alpha.2');
   for (const other of [
     new OperationError(code, 'source-bound ' + message),
     new OperationError(code, 'DACS protocol purchases are not configured on this server; nothing was signed or sent'),

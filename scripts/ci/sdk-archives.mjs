@@ -17,7 +17,7 @@ const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..
 const SDK_REPOSITORY = 'https://github.com/DACS-Agent-commerce/dacs-sdk.git';
 /** The one place that names the SDK pin and the tools its archives are packed with. A new pin changes this and the locks together. */
 const PIN = {
-  commit: '6b495b6d7d488cb4a579b96c766c62b9750740bd',
+  commit: '1744cd1296c07542b12a11a1e38a7b2979e8bd83',
   node: '22.22.2',
   npm: '11.19.0',
   /** Umask while packing: the packed file modes are part of the archive's sha512. */

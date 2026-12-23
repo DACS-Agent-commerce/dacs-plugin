@@ -31,6 +31,7 @@ const USED_ARCHIVES = [
   { package: '@kynesyslabs/dacs-client', version: '0.1.0-alpha.1', sha512: 'sha512-Rv/I7qUmymmqWqvuSel3mPg6zLFJQP26acvBgT5RFxgUOSR38q+OSS6ZY18N7pD4ux7CvX4EswlsZHfDVyyKUA==' },
   { package: '@kynesyslabs/dacs-client', version: '0.1.0-alpha.1', sha512: 'sha512-tIfghDq7GkreP4cKjQ0k+pqQalNyrzcB+HxbPHQZfS9Hyer+0vg4NHNAWKtB2cb4S//1+4FmRWUMrt+s/ttysQ==' },
   { package: '@kynesyslabs/dacs-client', version: '0.1.0-alpha.1', sha512: 'sha512-LEY6hxurFfeiOBeJcjqeToJbB95NDvShcrdF+wRxpaTo2VROYJC/9OFvhvwdkKCwb/U1/fpFMFz6pPxSQ2MRew==' },
+  { package: '@kynesyslabs/dacs-client', version: '0.1.0-alpha.1', sha512: 'sha512-j6yhcvxJf0P697xcHHTcjmULfXq0Mmu17eiZYCx89/bDvcdDpWMQZhHFBMtwi5P1sdrcibHJehT+g4rmtZA0pg==' },
   { package: '@kynesyslabs/dacs-node', version: '0.1.0-alpha.0.1', sha512: 'sha512-BMiv0bkN8p8G1eLpmN3iJ7QI1YTiTZxKc/XaHNSjfCK2WvnTquo8eylIoMY9Bmj1hbJW2EE7T1TI55W5IHICww==' },
   { package: '@kynesyslabs/dacs-node', version: '0.1.0-alpha.0', sha512: 'sha512-34nPabXkl8qWxOw0JQfklgC/1yW83gnXQbLDT3NB3HW0XR3ShlbrUeBHFjokj0sdDujuPO1NdAv+57QoiKNEcg==' },
   { package: '@kynesyslabs/dacs-node', version: '0.1.0-alpha.0', sha512: 'sha512-9+iMw1cT5NCbQvJmzrFKs01+oZ9BsK3GB/KrXjbqvvNvtvL8rHeC/8DJv912fnQ1+LiTx6sqG/s33xoSzkKbZA==' },
@@ -40,6 +41,7 @@ const USED_ARCHIVES = [
   { package: '@kynesyslabs/dacs-node', version: '0.1.0-alpha.0', sha512: 'sha512-vrFEsis/XehWfYX30Us8LRf68SGOkdEG6AedB9WcsWppcgjNwv6c3t1/zmcLacxR1Mn7lxQ3jCwmKgcs9cMW8A==' },
   { package: '@kynesyslabs/dacs-node', version: '0.1.0-alpha.1', sha512: 'sha512-2qijm4dPlVP04Lq6b6mzkrifseQqEwvqKnW/n0R36HqQe/+7xqpAzbehiBE4YAfprBwcwIrcHw6o8Cez/5Trpg==' },
   { package: '@kynesyslabs/dacs-node', version: '0.1.0-alpha.1', sha512: 'sha512-4HjyJITNEJq7PtQfSQSzDhYrEtzD8ulPE9uPUsxbfEPcD4EzYpNKUa0eU564OzY2p1lR505W02mDwp6zRuRI8A==' },
+  { package: '@kynesyslabs/dacs-node', version: '0.1.0-alpha.1', sha512: 'sha512-bXhd3lmkol0yuoipBLCYtW4Dmd3rMaToLJ1B9eoji8BTCZSqULT34nrp4/sj+SeQdAlznqUaDOfT9HgevIqDpA==' },
   { package: '@kynesyslabs/dacs', version: '0.1.0-alpha.0.1', sha512: 'sha512-Q+EFgmFOL7OZtIvfeFeq3TFvXh/GUpnsEAvxgFKksqR9PuHQ/i/3NX3d7fNK3aklIB9i3VuRqk9/IcmK+Ljw8w==' },
   { package: '@kynesyslabs/dacs', version: '0.1.0-alpha.0', sha512: 'sha512-0S+bm/PejFLduOGo+Z04rg3UVJ0CBQ+Chfhs4NzrIV7rWB/fEw3zsWVxKWp2vkVVl1LrC0WaGhTGEqp88J34uA==' },
   { package: '@kynesyslabs/dacs', version: '0.1.0-alpha.0', sha512: 'sha512-2UKuwbK1UX5Caic5bS630Uhbdz9DafVsVcIPfJ+uFg/odB+IQE7yJ437sOaAjWq5wpXLUBt5J/copUXEtFWGnA==' },
@@ -54,6 +56,7 @@ const USED_ARCHIVES = [
   { package: '@kynesyslabs/dacs', version: '0.1.0-alpha.1', sha512: 'sha512-oTA8a0Wmn0gpXsnPEQklxe9RdS4s3Q3f9JDQT+Fr5xyu6VTArCRf5L3a2le0iobyHA1W5l+K/43r2SVSZQpG/Q==' },
   { package: '@kynesyslabs/dacs', version: '0.1.0-alpha.1', sha512: 'sha512-VBFJw5YuPrxDycdZAyoKwlCdKHYe0PN/X81CpLjnhMHZNbrO7MoFXTvrbIoFo3nwU5SJ4CcQSl6/CwSdCFEfsQ==' },
   { package: '@kynesyslabs/dacs', version: '0.1.0-alpha.1', sha512: 'sha512-wibqx7zlEgB8oRI1opPWfeKY0PRF2QGjQYvej531ETvBi+weNQ2QGMiv4f3IT3hdp1/IlSDpT5tJRO6eUygSNg==' },
+  { package: '@kynesyslabs/dacs', version: '0.1.0-alpha.1', sha512: 'sha512-8YXPO9PUpFpZhZ5y1PkbnTX+IgWnT9th7ppLV+SaLaPCyHPDX+xfTPwQkcn8ZLuUf5ZhJv7JizisqTBnfSyWYQ==' },
 ];
 
 const readLock = (file) => JSON.parse(readFileSync(path.join(REPO_ROOT, file), 'utf8'));

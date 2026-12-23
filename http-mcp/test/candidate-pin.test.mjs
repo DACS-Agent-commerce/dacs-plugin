@@ -81,13 +81,13 @@ test('the plugin lock and CI use the reviewed SDK source and matching archive ve
   assert.deepEqual(sourcePinProblems(lock, archiveScript), []);
   // Keep the reviewed archive bytes pinned even when no candidate directory is supplied.
   const archives = {
-    dacs: 'sha512-8YXPO9PUpFpZhZ5y1PkbnTX+IgWnT9th7ppLV+SaLaPCyHPDX+xfTPwQkcn8ZLuUf5ZhJv7JizisqTBnfSyWYQ==',
-    'dacs-client': 'sha512-j6yhcvxJf0P697xcHHTcjmULfXq0Mmu17eiZYCx89/bDvcdDpWMQZhHFBMtwi5P1sdrcibHJehT+g4rmtZA0pg==',
-    'dacs-node': 'sha512-bXhd3lmkol0yuoipBLCYtW4Dmd3rMaToLJ1B9eoji8BTCZSqULT34nrp4/sj+SeQdAlznqUaDOfT9HgevIqDpA==',
+    dacs: 'sha512-gkGrkBobkyrjv9G9Biwz1QGi9oLSvcp0F9XV9p3/SL74tvyzvLtWeGozusK81MT+V8wj/Ii+DKpyIP4ho0Lhiw==',
+    'dacs-client': 'sha512-soYiDoRTEcEoC/l8uaovA2Cgo5ekKIBOzYu17FS2RzVoAdROM18y/7AvlIdp6Tm2VH+KBAldLhyCLndxBZD3eA==',
+    'dacs-node': 'sha512-mtpU07VVpP+2ixiRV1mpI6b19hG/YzZsz8vzBN0ScURORYfkYKdubYLCWhqqwoYdHfBonaz3OoQSj4mEbd6NNw==',
   };
   for (const [name, expected] of Object.entries(archives)) {
     const { version, integrity } = lock.packages[`node_modules/@kynesyslabs/${name}`];
-    assert.equal(version, '0.1.0-alpha.1', name);
+    assert.equal(version, '0.1.0-alpha.2', name);
     assert.equal(integrity, expected, name);
   }
   const { dacsSdkSourceCommit, ...withoutKey } = lock;

@@ -43,6 +43,7 @@ const REQUIRED_PARTS = [
   /18 DEM total limit/,
   /wallet release/, /delegated purchase approvals/,
   /retained DEM payment bridge/, /relay confirmation/, /keyless relay/, /integration of the signed relay/,
+  /never fetched/, /seller's journal/, /read as unknown/, /ordered by block/, /claimed once/, /payable on the approved testnet/,
 ];
 /** A plan card code or a pull request number, which a reader outside the project cannot follow. */
 const INTERNAL_CODE = /\bP\d{2,}[a-z0-9]*\b|(?:#|\bPR ?|\bpull request )\d{2,}/i;

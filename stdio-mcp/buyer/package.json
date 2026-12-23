@@ -12,9 +12,9 @@
     "test": "node --test --test-concurrency=1 test/buyer/*.test.mjs"
   },
   "dependencies": {
-    "@kynesyslabs/dacs": "0.1.0-alpha.1",
-    "@kynesyslabs/dacs-client": "0.1.0-alpha.1",
-    "@kynesyslabs/dacs-node": "0.1.0-alpha.1",
+    "@kynesyslabs/dacs": "0.1.0-alpha.2",
+    "@kynesyslabs/dacs-client": "0.1.0-alpha.2",
+    "@kynesyslabs/dacs-node": "0.1.0-alpha.2",
     "@modelcontextprotocol/sdk": "1.32.1",
     "@noble/hashes": "^1.8.0",
     "canonicalize": "^2.1.0",
