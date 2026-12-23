@@ -3,7 +3,7 @@
 // live hosts.
 //
 // Contract (docs/EMBEDDED-WALLET-SDK.md):
-//  - DemosCtor is the upstream @kynesyslabs/demosdk 4.0.34 `Demos` class (the
+//  - DemosCtor is the upstream @kynesyslabs/demosdk 4.0.35 `Demos` class (the
 //    browser build is ./demos-runtime.mjs). Its local wallet primitives are
 //    used for every session: newMnemonic, connectWallet(…, {algorithm:"ed25519"}),
 //    getAddress, signMessage, disconnect. Creating, importing and signing
@@ -148,7 +148,7 @@ const STORAGE_ADDRESS = /^stor-[0-9a-f]{40}$/;
 const PROGRAM_NAME = /^dacs1-[A-Za-z0-9_-]{1,1024}$/;
 // buildStorageProgramCreatePayload (src/dacs/wallet-transactions.mjs) fields.
 const STORAGE_CREATE_FIELDS = ['acl', 'data', 'encoding', 'metadata', 'operation', 'programName', 'salt', 'storageAddress', 'storageLocation'];
-// SDK 4.0.34 STORAGE_PROGRAM_CONSTANTS.PRICING_CHUNK_BYTES / FEE_PER_CHUNK and
+// SDK 4.0.35 STORAGE_PROGRAM_CONSTANTS.PRICING_CHUNK_BYTES / FEE_PER_CHUNK and
 // the fixed GCRGeneration gas edit (gasAmount = 1 DEM) on non-identity txs.
 const STORAGE_CHUNK_BYTES = 10240;
 const SDK_GAS_OS = OS_PER_DEM;
@@ -165,7 +165,7 @@ const BINDING_DEADLINE_MS = 70_000;
 const BINDING_MAX_BYTES = 262_144;
 // How much of the node's refusal text a confirm_rejected message carries.
 const CONFIRM_REASON_MAX_CHARS = 200;
-// SDK 4.0.34 Identities.formats.web2 prefixes for the two supported contexts.
+// SDK 4.0.35 Identities.formats.web2 prefixes for the two supported contexts.
 const PROOF_PREFIXES = {
   github: ['https://gist.github.com', 'https://raw.githubusercontent.com', 'https://gist.githubusercontent.com'],
   twitter: ['https://x.com', 'https://twitter.com'],
@@ -306,7 +306,7 @@ function osOf(value, postFork) {
 }
 
 // Everything a signed native send commits to debiting from this wallet. SDK
-// 4.0.34 Demos.sign writes the node's getNetworkParameters networkFee/rpcFee
+// 4.0.35 Demos.sign writes the node's getNetworkParameters networkFee/rpcFee
 // into transaction_fee as whole DEM (additional_fee 0); any other fee value
 // cannot be shown exactly before signing and is refused (null). A well-formed
 // positive additionalFee throws the specific wallet-version refusal.
@@ -337,7 +337,7 @@ function feesMatch(fees, debit, postFork) {
     && osOf(fees.additional_fee, postFork) === debit.additionalFeeOs;
 }
 
-// SDK 4.0.34 GCRGeneration for a native send, in order: the amount debit from
+// SDK 4.0.35 GCRGeneration for a native send, in order: the amount debit from
 // this wallet, the payee credit, the fixed gas debit (gasAmount 1 DEM) and the
 // nonce increment, each exactly {type, operation, isRollback, account, txhash,
 // amount}. Any other or extra edit is refused.
@@ -522,7 +522,7 @@ function base64UrlOfText(value) {
 // The storage-program create the server hands over to publish a signed DACS
 // listing (src/dacs/wallet-transactions.mjs buildStorageProgramCreatePayload).
 // Only that exact shape is accepted, and the storage address must be the one
-// SDK 4.0.34 StorageProgram.deriveStorageAddress gives for this wallet:
+// SDK 4.0.35 StorageProgram.deriveStorageAddress gives for this wallet:
 // "stor-" + sha256(`${deployer}:${programName}:${nonce}:${salt}`)[0..40].
 async function storageCreatePlan(tx, address) {
   const content = tx?.content;
@@ -897,7 +897,7 @@ export function createDevnetAgreementWalletTransport(profile) {
   return Object.freeze(candidate);
 }
 
-// SDK 4.0.34 exact storage edit projection, including rollback flags, nonce,
+// SDK 4.0.35 exact storage edit projection, including rollback flags, nonce,
 // txhash carriers, duplicated metadata and the complete edit field sets.
 const anchorOs = (value, postFork, executed) => executed && postFork && Number.isSafeInteger(value) && value >= 0 ? BigInt(value) : osOf(value, postFork);
 const anchorInteger = (value, expected, executed) => value === expected || (executed && value === String(expected));
@@ -1003,7 +1003,7 @@ async function anchorSignatureMatches(signed, address, answer, activatedChains, 
   } catch { return false; }
 }
 
-// Proof URL checks as SDK 4.0.34 applies them (formats.web2 prefixes; the
+// Proof URL checks as SDK 4.0.35 applies them (formats.web2 prefixes; the
 // github handle is proof.split("/")[3]), plus the handle shape the server uses.
 function proofHandle(context, proofUrl) {
   if (typeof proofUrl !== 'string' || !PROOF_PREFIXES[context].some((prefix) => proofUrl.startsWith(`${prefix}/`))) {
@@ -1862,7 +1862,7 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
       },
     });
     const identities = new IdentitiesCtor();
-    // SDK 4.0.34: inferWeb2Identity / removeWeb2Identity build the identity
+    // SDK 4.0.35: inferWeb2Identity / removeWeb2Identity build the identity
     // transaction, sign it and run confirm (node validation); no broadcast.
     // The add payload is exactly what addGithubIdentity/addTwitterIdentity pass.
     const validity = await confirmed(() => (remove
@@ -1962,7 +1962,7 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
           if (transport) throw new EmbeddedWalletError('unsupported', `${method} is not supported by the embedded wallet`);
           throw new EmbeddedWalletError(
             transactionTransport ? 'unsupported' : 'not_configured',
-            `${method} is not available in the embedded wallet: Demos SDK 4.0.34 sends it through its own network client, so a loopback-only path is not proven. Use the Demos wallet extension.`,
+            `${method} is not available in the embedded wallet: Demos SDK 4.0.35 sends it through its own network client, so a loopback-only path is not proven. Use the Demos wallet extension.`,
           );
         }
         if (!live) throw new EmbeddedWalletError('locked', 'the wallet is locked');

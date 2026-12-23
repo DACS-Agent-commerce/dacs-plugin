@@ -291,8 +291,7 @@ test('the clean-install card message needs npm\'s whole output to be the one lis
     'npm error A complete log of this run can be found in: /home/tester/.npm/_logs/2026-11-16T00_00_00_000Z-debug-0.log',
   ].join('\n');
   assert.equal(onlyCardInstallCause(report), true);
-  assert.equal(onlyCardInstallCause(report.replace(pinned, '0.1.0-alpha.0')), false);
-  assert.equal(onlyCardInstallCause(report.replace(pinned, '0.1.0-alpha.2')), false);
+  for (const other of [`${pinned}.1`, `1${pinned}`]) assert.equal(onlyCardInstallCause(report.replace(pinned, other)), false, other);
   assert.equal(onlyCardInstallCause(`npm error unrelated failure: response was invalid\n${report}`), false);
   assert.equal(onlyCardInstallCause(`${report}\nunrelated failure: response was invalid`), false);
   assert.equal(onlyCardInstallCause(`npm error code EINTEGRITY\n${report}`), false);

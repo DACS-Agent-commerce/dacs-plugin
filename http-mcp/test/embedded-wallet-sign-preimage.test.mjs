@@ -61,7 +61,7 @@ const readings = (bytes) => {
   return [Buffer.from(bytes).toString('utf8'), once, once.replace(/^\uFEFF+/, '')];
 };
 const preimageReached = (handed) => handed.some((bytes) => readings(bytes).some(isPreimage));
-// demosdk 4.0.34 encryption/unifiedCrypto.js:18,313 preserves the mark in the Ed25519 input.
+// demosdk 4.0.35 encryption/unifiedCrypto.js:18,313 preserves the mark in the Ed25519 input.
 const signedText = (bytes) => new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
 
 const MIXED = HASH.slice(0, 20).toUpperCase() + HASH.slice(20);

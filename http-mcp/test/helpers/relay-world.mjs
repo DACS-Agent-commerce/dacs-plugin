@@ -57,12 +57,26 @@ export function seedPurchase(db, { operationId, accountId = 'acct-relay', wallet
     .run(operationId, accountId, operationId, JSON.stringify({ buyer: { accountId, wallet } }), createHash('sha256').update(operationId).digest('hex'), until, until, at, at);
 }
 
+// Tells `hear` each row once the journal has saved it, also each record it adds to a payment's dispatch history.
+function hearPuts(journal, hear) {
+  const { put, appendUnderLock } = journal;
+  journal.put = async (key, row) => {
+    await put(key, row);
+    hear(key, row);
+  };
+  journal.appendUnderLock = async (lane, key, row) => {
+    await appendUnderLock(lane, key, row);
+    hear(key, row);
+  };
+}
+
 /**
  * Opens the client's held transport facade from its public entries, with the admission it was built under.
  * `nodeRequests` lists every request the transport sent to the node double. `readNode(url, call)` may answer a request;
- * any request it does not answer must be the network query. The default fee ceiling admits no paid write.
+ * any request it does not answer must be the network query. The default fee ceiling admits no paid write. `stopped` is the
+ * host stop, and `onPut(key, row)` hears each row the transport has saved in its journal.
  */
-export async function openHeldTransport({ readNode, feeCeilingOs = '1', clock } = {}) {
+export async function openHeldTransport({ readNode, feeCeilingOs = '1', clock, stopped = () => false, onPut } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'relay-transport-'));
   const nodeRequests = [];
   const owner = createNodeTransportOwner({ endpoint: 'https://node.test/', transportAuthority: 'node-test', fetchImpl: async (input, init) => {
@@ -79,9 +93,10 @@ export async function openHeldTransport({ readNode, feeCeilingOs = '1', clock } 
     participants: participants.map(claim => ({ claim, profile: binding.profile, modules: TESTNET_PROFILE_TP1.tuple })) });
   const binding = await bindTp1Profile({ record: TP1_APPROVED_IDENTITY_RECORD, local, readAuthority });
   const journal = openDurableWalletJournal({ path: join(dir, 'journal.db'), mode: 'create' });
+  if (onPut) hearPuts(journal, onPut);
   const admission = { binding, currentLocal: owner.currentLocal };
   const session = await createNodeWalletSession({ admission, owner, journal,
-    key: new TextEncoder().encode(TEST_PHRASE), approve: async () => false, stopped: () => false, feeCeilingOs, clock });
+    key: new TextEncoder().encode(TEST_PHRASE), approve: async () => false, stopped, feeCeilingOs, clock });
   return {
     transport: session.transport, admission, owner, nodeRequests,
     async close() { await session.close(); journal.close(); owner.close(); rmSync(dir, { recursive: true, force: true }); },

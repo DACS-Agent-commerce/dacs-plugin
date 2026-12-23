@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import * as installedClient from '@kynesyslabs/dacs-client';
 import './helpers/lift-purchase-hold.mjs';
 
 // These cases look behind the purchase hold; purchase-hold.test.mjs covers the hold itself.
@@ -8,7 +9,8 @@ const { createLaneView } = await import('../src/portal/agreement-create-lane.mjs
 const { PURCHASE_SERVICE_ACTIVE, PURCHASE_SERVICE_PASSIVE } = await import('../src/sdk/activation-seams.mjs');
 const { linkedUser } = await import('./helpers/flows.mjs');
 const { databaseRows } = await import('./helpers/database-rows.mjs');
-const { accountOf, passiveReads, purchaseArgs, recoveryWorld, recoveryRow, signingPurchase, outsideRecovery, verifiedListing, verifiedPrepare } = await import('./helpers/switch-on-world.mjs');
+const { agreementModeClient } = await import('./helpers/installed-purchases.mjs');
+const { accountOf, passiveReads, purchaseArgs, recoveryWorld, recoveryRow, signingPurchase, outsideRecovery, tp1Node, verifiedListing, verifiedPrepare } = await import('./helpers/switch-on-world.mjs');
 
 const readbacks = h => h.logs.map(line => JSON.parse(line)).filter(e => e.event === 'purchase_recovery_readback');
 const held = (cause = 'recovery_readback_only') => ({ code: 'recovery_held', details: { cause } });
@@ -256,11 +258,12 @@ test("after a restart a settled purchase that is not completed and a cancelled p
 test("after a restart an unresolved payment stays held and prevents a new purchase from its wallet even after expiry", async t => {
   t.mock.timers.enable({ apis: ['Date'], now: 2_000_000_000_000 });
   for (const status of ['payment_handoff', 'broadcast_reported', 'payment_uncertain']) {
-    const world = await recoveryWorld(t, ['prepare', 'reportWalletResult'], {}, verifiedListing);
+    const { purchaseClientNamespace: base } = await agreementModeClient(t, installedClient);
+    const world = await recoveryWorld(t, ['prepare', 'reportWalletResult'], {}, verifiedListing, { base, node: tp1Node({ nonce: 0 }) });
     const { h, seed, wallet, entries, effects, node } = world;
-    const prepare = await verifiedPrepare(world);
-    await world.openService();
-    assert.equal((await prepare('before')).operation.status, 'awaiting_approval');
+    const prepare = verifiedPrepare(world);
+    await world.openService(({ code }) => code === 'self_purchase');
+    assert.equal((await prepare('before')).operation.status, 'agreement_pending');
     const args = seed('payment', new Date(Date.now() + 14_400_000).toISOString()), { operationId } = args, txHash = 'ab'.repeat(32);
     await admit(h, args);
     const { coordinates, ops } = h.app.services;
@@ -274,7 +277,7 @@ test("after a restart an unresolved payment stays held and prevents a new purcha
       if (key === 'expired') t.mock.timers.tick(7_200_000);
       else {
         await h.restart();
-        await world.openService();
+        await world.openService(({ code }) => code === 'unresolved_payment');
       }
       const row = recoveryRow(h, operationId), reads = node.reads.length, snapshot = databaseRows(h.app.db);
       assert.equal(row.state, 'recovered');

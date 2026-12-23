@@ -12,7 +12,7 @@ const LIMITS = CONFIG.limits;
 const EVAL_CALL = 'eval("1 + 1");\n';
 const RUNTIME_DIR = 'http-mcp/public/portal/embedded-wallet';
 /** The listed chunk that holds dynamic evaluation today. */
-const GENERATED_PATH = `${RUNTIME_DIR}/runtime-chunks/chunk-LL72DYZF.mjs`;
+const GENERATED_PATH = `${RUNTIME_DIR}/runtime-chunks/chunk-H5XVR5LA.mjs`;
 const GENERATED_BYTES = readFileSync(path.join(REPO_ROOT, GENERATED_PATH));
 const UNLISTED_COPY = 'src/copy-of-runtime.mjs';
 
