@@ -2,7 +2,7 @@
 // dacs_buy (Start then Pay in one call, two human approvals), and
 // dacs_purchase_status. Session state goes through an injected PurchaseStore
 // (workstream C) or the in-memory store below with the same API.
-import {osToDem} from '../../dist/amount.js';
+import {osToDem} from '../dist/amount.js';
 import {existsSync} from 'node:fs';
 import {join} from 'node:path';
 import {generateKeyPairSync, randomUUID} from 'node:crypto';

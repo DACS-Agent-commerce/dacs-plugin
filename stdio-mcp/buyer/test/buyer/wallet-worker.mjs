@@ -1,7 +1,7 @@
 // Synthetic wallet intents and isolated reservation workers. No keys or network.
 import {FEE_CEILING_DEM, FEE_CEILING_OS} from '../../src/write-fee.mjs';
 import {contentHash,canonicalize} from '@kynesyslabs/dacs/canonical';
-import {buildStorageProgramCreatePayload,storageFeeOs} from '../../../dist/storage_tx.js';
+import {buildStorageProgramCreatePayload,storageFeeOs} from '../../dist/storage_tx.js';
 
 import {createHash} from 'node:crypto';
 
@@ -9,7 +9,7 @@ import assert from 'node:assert/strict';
 import {existsSync, readFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {SpendLedger} from '../../../dist/spend.js';
+import {SpendLedger} from '../../dist/spend.js';
 import {createPurchaseJournal} from '../../src/journal.mjs';
 import {createReservationLane} from '../../src/reservation-lane.mjs';
 

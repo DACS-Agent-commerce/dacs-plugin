@@ -1,0 +1,402 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {canonicalize, contentHash, encodeAddressSegment, sha256Hex} from '@kynesyslabs/dacs/canonical';
+import {privateKeyFromSeed, signedBytes} from '@kynesyslabs/dacs/crypto';
+import {identityBundleHash} from '@kynesyslabs/dacs/identity';
+import {createOfflineWallet} from '../../src/adapters.mjs';
+import {createBuyer} from '../../src/engine.mjs';
+import {createListingVerifier, purchaseGate, verifyComponent} from '../../src/listing.mjs';
+import {protocolSupport} from '../../src/protocol-contract.mjs';
+import {registerDiscoveryTools} from '../../src/tools-discovery.mjs';
+import {
+  listingOfSize, listingWithMetadata,
+  PRIV, PUB, CLAIM, OTHER_SEED, OTHER_PRIV, OTHER_CLAIM, LOCATOR, MARKER,
+  NOW, sign, bundle, signedListing, row, projected, origin, sellerDirectory,
+  record, setup, decisions, railVectors, listingWithSecondarySigner, revocationFixture,
+} from './fixtures/listing.mjs';
+import {answer, directory as stateDirectory, keyless, session} from './pty-child.test.mjs';
+
+/** Registers the real discovery tools over the real reader and returns them by name. */
+function discoveryTools({directory, chain, walletMode}) {
+  const tools = new Map(), {getListing} = createListingVerifier({directory, chain, now: () => NOW, walletMode});
+  registerDiscoveryTools({registerTool(name, {description, annotations, inputSchema}, run) {
+    tools.set(name, {description, schema: inputSchema, readOnlyHint: annotations.readOnlyHint,
+      run: async args => (await run(args)).structuredContent});
+  }}, {directoryClient: directory, getListing});
+  return tools;
+}
+
+/**
+ * Starts the real server from its keystore settings and connects a client.
+ * One local fetch answers for the Directory and the node. Unless `simulated` is
+ * false, the simulated wallet stands in for the keystore actions.
+ */
+async function connect(t, listing, {summary = row(listing), records = {[LOCATOR]: record(listing)}, headers = {}, simulated = true} = {}) {
+  const {env, clock, runtimeDeps} = keyless(stateDirectory(t)), reads = [];
+  const claim = summary.seller.primaryClaim;
+  async function fetchImpl(url, init) {
+    if (url === origin + '/api/dacs/sellers/' + encodeURIComponent(claim)) {
+      const identity = {bundleVersion: 1, presentedBy: claim, claims: [{ref: claim}], presentation: {}};
+      return Response.json({identity, reputation: {ignored: true}, deals: [], listings: [summary]}, {headers});
+    }
+    const {message, data} = JSON.parse(init.body).params[0];
+    if (message === 'getStorageProgram') {
+      reads.push(data.storageAddress);
+      return Response.json({result: 200, response: records[data.storageAddress] ?? null});
+    }
+    if (message === 'getAddressNonce') return Response.json({result: 200, response: {nonce: 0}});
+    return runtimeDeps.fetchImpl(url, init);
+  }
+  // The server asks every wallet about its budget. The simulated wallet has none to check.
+  const wallet = {...createOfflineWallet(), checkBudget() {}};
+  const s = await session(t, {env, ...(simulated && {modify: runtime => ({...runtime, actions: wallet})}),
+    deps: {clock, runtimeDeps: {...runtimeDeps, fetchImpl}}});
+  const coordinates = {listingId: listing.listingId, version: listing.listingVersion, seller: listing.seller.identity.presentedBy};
+  return Object.assign(s, {reads, wallet, coordinates});
+}
+
+test('registerDiscoveryTools registers two read-only tools whose arguments never name an origin, URL or wallet', async () => {
+  const listing = signedListing();
+  const directory = {evidenceMode: 'simulated-fixture', search: async args => ({listings: [], args}),
+    findSummary: async () => projected(row(listing))};
+  const chain = {storageRead: async () => record(listing)};
+  const tools = discoveryTools({directory, chain});
+  assert.deepEqual([...tools.keys()], ['dacs_search', 'dacs_get_listing']);
+  for (const [name, tool] of tools) {
+    assert.equal(tool.readOnlyHint, true, name);
+    assert.match(tool.description, /discovery hints|never admission|No approval/i);
+    assert.ok(!Object.keys(tool.schema.shape).some(k => /origin|url|wallet|network|approve/i.test(k)), name);
+  }
+  const search = tools.get('dacs_search');
+  assert.deepEqual((await search.run(search.schema.parse({query: 'report', seller: CLAIM, limit: 5}))).args, {query: 'report', category: undefined, primaryClaim: CLAIM, limit: 5, cursor: undefined});
+  assert.throws(() => search.schema.parse({query: 'x'.repeat(201)})); assert.throws(() => search.schema.parse({seller: 'nobody'})); assert.throws(() => search.schema.parse({origin: 'https://x.invalid'}));
+  const get = tools.get('dacs_get_listing');
+  const coordinates = {listingId: 'fixture-report', version: 1, seller: CLAIM};
+  assert.equal((await get.run(get.schema.parse(coordinates))).verified, true);
+  assert.throws(() => get.schema.parse({...coordinates, version: '1'}));
+  assert.throws(() => get.schema.parse({listingId: 'fixture-report', version: '0', seller: CLAIM})); assert.throws(() => get.schema.parse({listingId: 'a b', version: 1, seller: CLAIM}));
+  assert.throws(() => discoveryTools({directory, chain: {}}), /chain_reader_required/);
+  assert.throws(() => discoveryTools({chain}), /directory_client_required/);
+});
+
+for (const kind of ['wrong inner key','wrong bundle hash','swapped presentation signature']) test(`valid outer Listing rejects ${kind} at identity step, with zero Start/Pay`, async () => {
+  const identity=bundle();
+  const hash=identityBundleHash(identity);
+  identity.presentation.signatures[0].signature = kind==='wrong inner key'
+    ? sign('dacs-bundle-presentation:v1:',hash,privateKeyFromSeed(OTHER_SEED))
+    : kind==='wrong bundle hash' ? sign('dacs-bundle-presentation:v1:',sha256Hex('other bundle'))
+    : sign('dacs-listing:v1:',hash);
+  const listing=signedListing({seller:{identity,displayName:'Fixture seller'}});
+  const h=setup({listing}), result=await h.get();
+  assert.equal(result.verified,false);assert.equal(result.purchasable,false);
+  assert.equal(result.reason,'listing_identity_invalid');
+  assert.equal(decisions(result,'listing_signature'),'pass');
+  assert.equal(decisions(result,'identity_presentation'),'fail');
+  const wallet=createOfflineWallet();let approvals=0;
+  const chain={storageRead:async()=>record(listing)};
+  const buyer=createBuyer({wallet,verifier:h.verifier,chain,now:()=>NOW});
+  await assert.rejects(buyer.buy(h.coordinates,async()=>{approvals++;return true;}),/listing_identity_invalid/);
+  assert.equal(approvals,0);assert.equal(wallet.calls.length,0);
+});
+test('discovery and planning share price, pipeline and deadline support limits',async()=>{
+  for(const amount of ['3','3.000000001','4']) {
+    const listing=signedListing({pricing:{kind:'fixed',price:{amount,currency:'DEM'}}});
+    const r=await setup({listing}).get();assert.equal(r.verified,true);
+    assert.equal(r.purchasable,amount==='3');if(amount!=='3') assert.equal(r.purchaseReason,'price_exceeds_limit');
+  }
+  const fixed=signedListing();
+  assert.equal(purchaseGate({...fixed,terms:{...fixed.terms,deadlineSecAfterCommit:86400}}).purchasable,true);
+  assert.equal(purchaseGate({...fixed,terms:{...fixed.terms,deadlineSecAfterCommit:86401}}).reason,'purchase_unsupported_deadline');
+  assert.equal(purchaseGate({...fixed,pipeline:[fixed.pipeline[0],{kind:'commit-agreement'},...fixed.pipeline.slice(2)]}).reason,'purchase_unsupported_pipeline');
+});
+
+test('dot-only SDK Listing IDs are refused before reads and by the discovery tool schema',async()=>{
+  for(const listingId of ['.','..']) {
+    const listing=signedListing({listingId}),h=setup({listing});
+    await assert.rejects(h.get(), /invalid_listing_coordinates/);
+    assert.deepEqual(h.reads, []);
+    const tools=discoveryTools({directory:{evidenceMode:'simulated-fixture',search:async()=>({listings:[]}),findSummary:async()=>projected(row(listing))},
+      chain:{storageRead:async()=>record(listing)},walletMode:'simulated-fixture'});
+    const get=tools.get('dacs_get_listing');assert.throws(()=>get.schema.parse(h.coordinates));
+  }
+});
+test('a Directory simulation header cannot make a Listing purchasable; the local wallet mode decides',async t=>{
+  const listing=signedListing(),reads=[],coordinates={listingId:listing.listingId,version:1,seller:CLAIM};
+  const headers={'x-dacs-simulation':'simulated-fixture'},directory=sellerDirectory([row(listing)],headers);
+  const chain={storageRead:async locator=>{reads.push(locator);return record(listing);}};
+  for(const walletMode of [undefined,'keystore-purchase-only']) {
+    reads.length=0;
+    const result=await createListingVerifier({directory,chain,now:()=>NOW,walletMode}).getListing(coordinates);
+    assert.deepEqual(reads,[LOCATOR]);
+    assert.equal(directory.evidenceMode,'simulated-fixture');assert.equal(result.verified,true);assert.equal(result.purchaseProfileSupported,true);
+    assert.equal(result.purchasable,false);assert.equal(result.purchaseReason,'funded_purchase_unavailable');assert.equal(result.fundedPurchaseAvailable,false);
+  }
+  // Composed server: the keystore wallet's own mode reaches the verifier.
+  const s=await connect(t,listing,{headers,simulated:false});
+  assert.equal(s.runtime.actions.mode,'keystore-purchase-only');
+  const r=(await s.call('dacs_get_listing',coordinates)).structuredContent;
+  assert.deepEqual(s.reads,[LOCATOR]);assert.equal(r.evidenceMode,'simulated-fixture');
+  assert.equal(r.verified,true);assert.equal(r.purchasable,false);assert.equal(r.purchaseReason,'funded_purchase_unavailable');
+});
+test('composed Directory and chain server without a wallet: the default simulated wallet makes the Listing purchasable and dacs_buy reaches Approval 1',async t=>{
+  const listing=signedListing(),coordinates={listingId:listing.listingId,version:1,seller:CLAIM};
+  const s=await connect(t,listing);
+  const r=(await s.call('dacs_get_listing',coordinates)).structuredContent;
+  assert.deepEqual(s.reads,[LOCATOR]);
+  assert.equal(r.verified,true);assert.equal(r.purchasable,true);assert.equal(r.fundedPurchaseAvailable,false);
+  s.result=s.call('dacs_buy',coordinates);
+  const page=await (await fetch(await s.link(0))).text();
+  answerEveryPage(s,false);
+  const buy=await s.result;
+  assert.equal(buy.isError,true);assert.equal(JSON.parse(buy.content[0].text).error,'buyer_operation_refused');
+  assert.equal(s.reason,'first_approval_declined');
+  assert.deepEqual(s.approvals,[1]);
+  assert.match(page,/<b>BUY fixture-report<\/b>/);assert.match(page,/<td>Approval<\/td><td>Start<\/td>/);
+  const {purchaseId}=s.saved,status=(await s.call('dacs_purchase_status',{purchaseId})).structuredContent;
+  assert.deepEqual(status,{purchaseId,status:'refused',outcome:null});
+  assert.equal(s.engine.diagnostics().evidenceMode,'simulated-fixture');assert.equal(s.engine.diagnostics().walletCalls,0);
+  // The same counters rise when the same server is allowed to finish a purchase.
+  const second=await connect(t,listing);answerEveryPage(second,true);
+  assert.equal((await second.call('dacs_buy',coordinates)).structuredContent.status,'simulated_complete');
+  assert.deepEqual(second.approvals,[1,2]);assert.equal(second.engine.diagnostics().walletCalls,2);
+  assert.deepEqual(second.wallet.calls.map(call=>call.step),['start','purchase']);
+});
+// Connected Standard vectors: these execute the reader, its packed SDK, and
+// both MCP tools. Every negative case must terminate before Start or Pay.
+const unknownVectors = [
+  {"name":"mutated-unknown-field-breaks-signature","transform":{"kind":"set","path":"futureOptionalMetadata.displayTier","value":"red"},"expected":"fail"},
+  {"name":"removed-unknown-field-breaks-signature","transform":{"kind":"remove","path":"futureOptionalMetadata"},"expected":"fail"},
+];
+/** Gives one answer on every approval page. With yes, a purchase that is not refused does run. */
+function answerEveryPage(s, yes) {
+  for (const {promise} of s.active) promise.then(url => answer(url, yes));
+}
+async function assertTerminalRefusal(t, listing, reason, check, detail, {decision = 'fail', ...context} = {}) {
+  const s = await connect(t, listing, context), {coordinates} = s;
+  answerEveryPage(s, true);
+  const result=(await s.call('dacs_get_listing',coordinates)).structuredContent;
+  assert.equal(result.verified,false);assert.equal(result.purchasable,false);assert.equal(result.reason,reason);
+  assert.equal(result.checks.at(-1).check,check,'reader terminates at the required step');
+  assert.equal(result.checks.at(-1).decision,decision);
+  assert.ok(result.checks.slice(0,-1).every(c=>c.decision==='pass'),'all preceding reader checks pass');
+  if(detail)assert.equal(result.checks.at(-1).detail,detail);
+  const buy=await s.call('dacs_buy',coordinates);
+  assert.equal(buy.isError,true);assert.deepEqual(s.approvals,[],'no Start or Pay approval');
+  assert.equal(JSON.parse(buy.content[0].text).error,'buyer_operation_refused');
+  assert.equal(s.reason,reason,'the engine refuses with the exact reason');
+  assert.equal(s.engine.diagnostics().walletCalls,0,'no Start or Pay effect');
+  return result;
+}
+
+test('publisher-endorsed secondary signer with both per-claim proofs is verified through MCP without effects',async t=>{
+  const listing=listingWithSecondarySigner();
+  const s=await connect(t,listing);answerEveryPage(s,true);
+  const before=JSON.stringify(listing);
+  const result=(await s.call('dacs_get_listing',setup({listing}).coordinates)).structuredContent;
+  assert.equal(result.verified,true);assert.equal(result.purchasable,true);
+  assert.ok(result.checks.every(c=>c.decision==='pass'));assert.equal(result.checks.at(-1).check,'seller_control');
+  assert.equal(result.payee.address,`0x${PUB}`,'publisher remains the payout identity');
+  assert.deepEqual(s.approvals,[]);assert.equal(s.engine.diagnostics().walletCalls,0);
+  assert.equal(JSON.stringify(listing),before,'signed references are unchanged');
+});
+for(const [name,options] of [['missing',{secondaryProof:false}],['wrong-key',{invalidSecondaryProof:true}]])
+test(`carried secondary signer with ${name} control proof is rejected at step 9`,async t=>{
+  const listing=listingWithSecondarySigner(options);
+  assert.notEqual(listing.signature.signer,listing.seller.identity.presentedBy);
+  assert.ok(listing.seller.identity.claims.some(c=>c.ref===listing.signature.signer));
+  assert.equal(verifyComponent({signedBytes:signedBytes('dacs-listing:v1:',contentHash(listing)),signature:listing.signature}),true);
+  await assertTerminalRefusal(t,listing,'listing_signer_uncontrolled','seller_control','signer-control-invalid');
+});
+test('secondary signer added without publisher endorsement is rejected at the identity step',async t=>{
+  await assertTerminalRefusal(t,listingWithSecondarySigner({publisherEndorsed:false}),'listing_identity_invalid','identity_presentation','identity-presentation-invalid');
+});
+
+for(const [name,change] of [
+  ['publisher',b=>{b.sellerPrimaryClaim=OTHER_CLAIM;}],
+  ['Listing ID',b=>{b.listingId='another-listing';}],
+  ['Listing version',b=>{b.listingVersion=2;}],
+  ['Listing hash',b=>{b.listingContentHash='e'.repeat(64);}],
+  ['logical address',b=>{b.logicalAddress=`dacs1-revoked:${encodeAddressSegment(CLAIM)}:another-listing:v1`;}],
+  ['marker hash',b=>{b.markerContentHash='e'.repeat(64);}],
+]) test(`connected reader holds a binding with wrong ${name}`,async t=>{
+  const {listing,marker,binding}=revocationFixture();change(binding);
+  const detail=name==='logical address'?'logical-address-mismatch':name==='marker hash'?'marker-content-hash-mismatch':'binding-tuple-mismatch';
+  const result=await assertTerminalRefusal(t,listing,'listing_revocation_indeterminate','revocation',detail,{
+    summary:row(listing,{status:'revoked',revocation:binding}),records:{[LOCATOR]:record(listing),[MARKER]:{data:marker}},decision:'indeterminate',
+  });
+  assert.equal(result.revocation,'indeterminate');
+});
+for(const [name,change] of [
+  ['Listing ID',m=>{m.listingId='another-listing';}],
+  ['Listing version',m=>{m.listingVersion=2;}],
+  ['Listing hash',m=>{m.listingContentHash='e'.repeat(64);}],
+  ['signer',m=>{m.signature.signer=OTHER_CLAIM;}],
+  ['signature',()=>{}],
+]) test(`connected reader holds a marker with wrong ${name}`,async t=>{
+  const {listing,marker,binding}=revocationFixture();change(marker);
+  // Pin the changed marker's hash and re-sign its scope so earlier gates do
+  // not mask a tuple or signer failure. Only the signature case uses a wrong key.
+  marker.signature.value=sign('dacs-revocation:v1:',contentHash(marker),name==='signer'||name==='signature'?OTHER_PRIV:PRIV);
+  binding.markerContentHash=contentHash(marker);
+  const detail=name==='signer'?'marker-signer-mismatch':name==='signature'?'marker-signature-invalid':'marker-tuple-mismatch';
+  const result=await assertTerminalRefusal(t,listing,'listing_revocation_indeterminate','revocation',detail,{
+    summary:row(listing,{status:'revoked',revocation:binding}),records:{[LOCATOR]:record(listing),[MARKER]:{data:marker}},decision:'indeterminate',
+  });
+  assert.equal(result.revocation,'indeterminate');
+});
+for(const [name,change] of [
+  ['empty claims',identity=>{identity.claims=[];}],
+  ['presenter not carried',identity=>{identity.claims=[{ref:OTHER_CLAIM}];}],
+]) test(`connected reader rejects ${name}`,async t=>{
+  const identity=bundle();change(identity);
+  identity.presentation.signatures[0].signature=sign('dacs-bundle-presentation:v1:',identityBundleHash(identity));
+  await assertTerminalRefusal(t,signedListing({seller:{identity}}),'listing_schema_invalid','schema','schema-invalid');
+});
+test('pay-phase contradicting the DEM rail handler is rejected at step 8',async t=>{
+  const vector=railVectors.find(v=>v.name==='registered-handler-mismatch-rejected');
+  const pipeline=signedListing().pipeline.map(phase=>phase.kind==='pay-dem'?{kind:vector.input.payPhases[0].kind,parameters:{rail:'demos-native:DEM'}}:phase);
+  await assertTerminalRefusal(t,signedListing({pipeline}),'listing_rail_rejected','rails',vector.reason);
+});
+test('signed canonical Listing boundary 16385 bytes', async t => {
+  const listing = listingOfSize(16_385);
+  await assertTerminalRefusal(t,listing,'listing_schema_invalid','schema','schema-invalid');
+});
+test('unsupported protocol major terminates at step 2 independently of listingVersion coordinates',async t=>{
+  const supported=signedListing({listingVersion:2});assert.equal((await setup({listing:supported}).get()).verified,true);
+  await assertTerminalRefusal(t,signedListing({listingVersion:2,dacsVersion:'2'}),'listing_schema_invalid','dacs_version','unsupported-dacs-major-version');
+});
+for(const name of ['pay-phase-without-accepted-rails-rejected','pay-phase-rail-not-in-accepted-set-rejected','duplicate-canonical-accepted-ref-rejected','pinned-version-not-indexed-rejected','unused-accepted-rail-must-also-resolve'])test(`Standard connected vector: ${name}`,async t=>{
+  const vector=railVectors.find(v=>v.name===name);assert.equal(vector.expected,'fail');
+  const acceptedRails=vector.input.acceptedRails.map(ref=>({...ref,railId:ref.railId==='x402:default'?'demos-native:DEM':ref.railId}));
+  await assertTerminalRefusal(t,signedListing({acceptedRails}),'listing_rail_rejected','rails',vector.reason);
+});
+for(const vector of unknownVectors)test(`Standard connected vector: ${vector.name}`,async t=>{
+  const listing = listingWithMetadata(vector);
+  await assertTerminalRefusal(t,listing,'listing_signature_invalid','listing_signature','listing-signature-invalid');
+});
+test('dacs_get_listing refuses a call without listingId, version or seller, or without both version and seller, with one closed code',async t=>{
+  const real=await connect(t,signedListing()),fixture=await session(t);
+  for(const [s,coordinates] of [[real,real.coordinates],[fixture,{listingId:'fixture-report',version:1,seller:'fixture-seller'}]]){
+    for(const missing of [['listingId'],['version'],['seller'],['version','seller']]){
+      const args={...coordinates};for(const name of missing)delete args[name];
+      const result=await s.call('dacs_get_listing',args);
+      assert.equal(result.isError,true,missing.join());assert.deepEqual(result.structuredContent,{error:'buyer_operation_refused'},missing.join());
+      assert.deepEqual(result.content,[{type:'text',text:'{"error":"buyer_operation_refused"}'}]);
+    }
+    if(s===real)assert.deepEqual(real.reads,[],'the Listing reader is never asked');
+    assert.notEqual((await s.call('dacs_get_listing',coordinates)).isError,true,'the complete call is answered');
+    assert.equal(s.wallet.calls.length,0);assert.deepEqual(s.approvals,[]);
+  }
+  assert.equal(real.reads.length>0,true);
+});
+
+test('complete rail references are canonical duplicates even when object key order differs',async t=>{
+  const acceptedRails=[{railId:'demos-native:DEM',railVersion:1,parameters:{a:1,b:2}},{parameters:{b:2,a:1},railVersion:1,railId:'demos-native:DEM'}];
+  await assertTerminalRefusal(t,signedListing({acceptedRails}),'listing_rail_rejected','rails','duplicate-accepted-rail-ref');
+});
+
+test('dacs_get_listing rejects qualified sellers and accepts safe integer versions',async()=>{
+  const qualified=CLAIM+'?foo=bar';
+  for(const version of [1_000_000_000,Number.MAX_SAFE_INTEGER]) {
+    const listing=signedListing({listingVersion:version});
+    const before=JSON.stringify(listing), tools=discoveryTools({
+      directory:{search:async()=>({listings:[]}),findSummary:async()=>projected(row(listing))},
+      chain:{storageRead:async()=>record(listing)}});
+    const get=tools.get('dacs_get_listing');
+    const args={listingId:listing.listingId,version,seller:CLAIM};
+    assert.throws(()=>get.schema.parse({...args,seller:qualified}));
+    assert.throws(()=>get.schema.parse({...args,version:String(version)}));
+    const result=await get.run(get.schema.parse(args));
+    assert.equal(result.verified,true,result.reason); assert.equal(result.payee.address,'0x'+PUB);
+    assert.equal(result.listing.seller.primaryClaim,CLAIM); assert.equal(JSON.stringify(listing),before);
+    const search=tools.get('dacs_search'); assert.throws(()=>search.schema.parse({seller:qualified,cursor:'1000000000'}));
+  }
+});
+for(const [name,encode] of [
+  ['padding',value=>value+'=='],
+  ['leading whitespace',value=>' '+value],
+  ['embedded whitespace',value=>value.slice(0,10)+'\n'+value.slice(10)],
+  ['standard Base64 alphabet',value=>Buffer.from(value,'base64url').toString('base64').replace(/=+$/,'')],
+  ['residual bits',value=>value.slice(0,-1)+'B'],
+]) test(`rejects noncanonical Listing signatures: ${name}`,async t=>{
+  const valid=signedListing(); assert.equal((await setup({listing:valid}).get()).verified,true);
+  const malformed={...valid,signature:{...valid.signature,value:encode(valid.signature.value)}};
+  assert.notEqual(malformed.signature.value,valid.signature.value,name);
+  assert.equal(verifyComponent({signedBytes:signedBytes('dacs-listing:v1:',contentHash(valid)),signature:malformed.signature}),false);
+  await assertTerminalRefusal(t,malformed,'listing_schema_invalid','schema','schema-invalid');
+});
+test('Listing validity rejects notBefore in the future through both tools',async t=>{
+  const before=signedListing({validity:{notBefore:NOW+1,notAfter:NOW+60_000}});
+  await assertTerminalRefusal(t,before,'listing_outside_validity','validity_window','outside-validity-window');
+  assert.equal((await setup({listing:signedListing({validity:{notBefore:NOW,notAfter:NOW}})}).get()).verified,true);
+});
+
+test('changing an unknown member name breaks the signature even when its value is normalized',async t=>{
+  assert.equal(canonicalize({'e\u0301':'e\u0301'}),'{"e\u0301":"é"}');
+  const listing=signedListing({extension:{'e\u0301':'e\u0301'}});
+  const normalized=structuredClone(listing); normalized.extension['e\u0301']='é';
+  assert.equal((await setup({listing:normalized}).get()).verified,true);
+  const renamed=structuredClone(listing);delete renamed.extension['e\u0301'];renamed.extension['é']='é';
+  await assertTerminalRefusal(t,renamed,'listing_signature_invalid','listing_signature','listing-signature-invalid');
+});
+test('MCP buy rejects qualified sellers and accepts large safe Listing versions before declining Approval 1',async t=>{
+  const listing=signedListing({listingVersion:1_000_000_000});
+  const s=await connect(t,listing);answerEveryPage(s,false);
+  const args={listingId:listing.listingId,version:listing.listingVersion,seller:CLAIM};
+  for(const [field,value] of Object.entries({seller:CLAIM+'?foo=bar',version:'1000000000'})) {
+    const refused=await s.call('dacs_buy',{...args,[field]:value});
+    const refusal={error:'invalid_listing_coordinates',message:field+':wrong'};
+    assert.equal(refused.isError,true);assert.deepEqual(refused.structuredContent,refusal);
+    assert.deepEqual(refused.content,[{type:'text',text:JSON.stringify(refusal)}]);
+    assert.equal(s.reason,undefined,'the engine is never asked');assert.deepEqual(s.approvals,[]);
+  }
+  const result=await s.call('dacs_buy',args);
+  assert.equal(result.isError,true);assert.equal(JSON.parse(result.content[0].text).error,'buyer_operation_refused');
+  assert.equal(s.reason,'first_approval_declined');
+  assert.deepEqual(s.approvals,[1]);
+  assert.equal(s.engine.diagnostics().walletCalls,0);
+});
+
+test('connected catalog observation boundary at 86400001 ms', async t => {
+  const age = 86_400_000 + 1;
+  const listing=signedListing(),summary=row(listing,{catalogObservedAt:NOW-age});
+  await assertTerminalRefusal(t,listing,'listing_revocation_indeterminate','revocation','catalog-stale',{summary,decision:'indeterminate'});
+});
+
+test('the Listing support check names every failed requirement in a fixed order', () => {
+  const listing = signedListing(), {pipeline, terms, offering} = listing, [rail] = listing.acceptedRails;
+  const priced = amount => ({...listing, pricing: {kind: 'fixed', price: {amount, currency: 'DEM'}}});
+  const reasons = value => {
+    const support = protocolSupport(value);
+    assert.deepEqual(Object.keys(support), ['supported', 'reasons']);
+    assert.equal(support.supported, support.reasons.length === 0);
+    return support.reasons;
+  };
+  assert.deepEqual(protocolSupport(listing), {supported: true, reasons: []});
+  assert.deepEqual(reasons({...listing, acceptedRails: [{railId: 'evm:1:usdc', railVersion: 1}, {railVersion: 1, railId: rail.railId}]}), []);
+
+  const swapped = [pipeline[1], pipeline[0], ...pipeline.slice(2)];
+  const pay = parameters => pipeline.with(2, {kind: 'pay-dem', parameters});
+  for (const [reason, ...changes] of [
+    ['pipeline', {pipeline: swapped}, {pipeline: [...pipeline, {kind: 'deliver-storage-program'}]}, {pipeline: pipeline.slice(0, 3)},
+      {pipeline: pipeline.with(1, {kind: 'commit-agreement'})}],
+    ['rail', {pipeline: pay({rail: 'evm:1:usdc'})}, {pipeline: pay(undefined)}],
+    ['accepted_rails', {acceptedRails: []}, {acceptedRails: undefined}, {acceptedRails: [null]}, {acceptedRails: [{...rail, railVersion: 2}]},
+      {acceptedRails: [{railId: rail.railId}]}, {acceptedRails: [{...rail, parameters: {}}]}],
+    ['deliverable', {offering: {...offering, deliverable: {kind: 'attested-payload'}}}, {offering: undefined}],
+    ['pricing', {pricing: {...listing.pricing, kind: 'negotiable'}}, {pricing: {kind: 'fixed', price: {amount: '1', currency: 'USDC'}}}],
+    ['deadline', ...[0, 86_401, 1.5, '3600', undefined].map(value => ({terms: {...terms, deadlineSecAfterCommit: value}})), {terms: undefined}],
+    ['acceptance_model', {terms: {...terms, acceptanceModel: 'buyer-signature'}}, {terms: {...terms, acceptanceModel: null}}],
+    ['price', ...['0', '0.0000000001', '3.000000001', '03', '3.0', 3, '1'.repeat(25)].map(priced)],
+  ]) for (const change of changes) assert.deepEqual(reasons({...listing, ...change}), [reason], JSON.stringify(change));
+  for (const value of [1, 86_400]) assert.deepEqual(reasons({...listing, terms: {...terms, deadlineSecAfterCommit: value}}), []);
+  for (const amount of ['3', '0.000000001']) assert.deepEqual(reasons(priced(amount)), [], amount);
+
+  assert.deepEqual(reasons({...priced('4'), pipeline: swapped}), ['pipeline', 'price']);
+  const missing = ['pipeline', 'rail', 'accepted_rails', 'deliverable', 'pricing', 'deadline', 'price'];
+  for (const empty of [{}, null]) assert.deepEqual(reasons(empty), missing);
+  const wrong = Object.fromEntries(Object.keys(listing).map(name => [name, 7]));
+  assert.deepEqual(reasons(wrong), missing);
+  assert.deepEqual(reasons({...priced('4'), pipeline: swapped.with(2, {}), acceptedRails: [], offering: {},
+    pricing: {}, terms: {acceptanceModel: 'x'}}), ['pipeline', 'rail', 'accepted_rails', 'deliverable', 'pricing', 'deadline', 'acceptance_model', 'price']);
+});

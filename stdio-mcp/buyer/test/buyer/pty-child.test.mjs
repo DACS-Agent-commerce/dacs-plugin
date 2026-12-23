@@ -27,7 +27,7 @@ function record(name) {
 }
 /** Start a fresh observation for a factory call. */
 export function reset(options = {}) {
-  state = { events: [], links: [], active: [], clock: now, store: createMemoryStore(), ...options };
+  state = { events: [], links: [], approvals: [], active: [], clock: now, store: createMemoryStore(), ...options };
   return state;
 }
 function page(real, options) {
@@ -103,8 +103,8 @@ function engine(real, deps) {
     return store.savePurchase(id, row);
   } } });
   s.engine = buyer;
-  return { ...buyer, async buy(...args) {
-    try { return await buyer.buy(...args); }
+  return { ...buyer, async buy(coords, approve) {
+    try { return await buyer.buy(coords, (step, view) => { s.approvals.push(step); return approve(step, view); }); }
     catch (error) { s.reason = error.message; throw error; } finally { s.finished.resolve(); }
   } };
 }
