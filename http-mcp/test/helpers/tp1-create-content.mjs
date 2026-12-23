@@ -2,7 +2,7 @@ import { createPrivateKey, createPublicKey, sign } from 'node:crypto';
 import { canonicalize, contentHash, generateCanonicalJobId, sha256Hex } from '@kynesyslabs/dacs';
 import { PAID_WRITE_FEE_CEILING_OS } from '@kynesyslabs/dacs-client';
 import { TP1_APPROVED_IDENTITY_RECORD as record, TP1_PROFILE_ID, TP1_PROFILE_REVISION, TP1_BASE_REVISION } from '@kynesyslabs/dacs/wire';
-import { fixtureListing, fixtureLocator } from '../fixtures/listings.mjs';
+import { fixtureIdentityBundle, fixtureListing, fixtureLocator } from '../fixtures/listings.mjs';
 import { anchorRequest, memoryAnchorJournal, startAnchorFixture } from './dacs-storage-anchor-wallet-fixture.mjs';
 
 export const now = 1793102400000;
@@ -32,6 +32,18 @@ export function purchase(sameWireProfile, { title, listingId, verifiedListing } 
   const view = { id: 'pur_test', terms, termsHash: sha256Hex(canonicalize(terms)), expiresAt };
   const start = { intent: { id: 'rec_aaaaaaaaaaaaaaaaaaaaaa', expiresAt }, wallet: { plannedNonce: 1 }, listing, delegation: { payload } };
   return { view, start, wallet, now, sdk: true, sameWireProfile, tp1IdentityRecord: record, paidWriteFeeCeilingOs: PAID_WRITE_FEE_CEILING_OS };
+}
+
+/** The same purchase under a profile without the SDK, `devnet` or else the fixture one, with the identity its Start presents. */
+export function offlinePurchase(portal, devnet = false) {
+  const input = { ...purchase(), sdk: false }, { view, start } = input, { terms } = view, { jobId } = terms.protocol, buyer = party(1);
+  const { chainIdentity, network } = record;
+  terms.protocol = devnet ? { jobId, profile: portal.OFFLINE_PROFILE, transportBinding: { source: portal.DEVNET_SOURCE, network, chainIdentity } } : { jobId, profile: portal.FIXTURE_PROFILE };
+  Object.assign(terms.domain, { mode: devnet ? 'public-chain-read' : 'simulated-fixture', chainIdentity });
+  view.termsHash = sha256Hex(canonicalize(terms));
+  const { presentation, ...bundle } = fixtureIdentityBundle(buyer, now);
+  bundle.sessionNonce = sha256Hex(`dacs-chatgpt-plugin:${view.id}:${jobId}:${buyer.claim}:${now}`);
+  return { ...input, start: { ...start, identity: { bundle }, agreement: { generatedAt: now }, delegation: null } };
 }
 
 /** Capture the entire approval content, including the wallet's debit, before declining. */

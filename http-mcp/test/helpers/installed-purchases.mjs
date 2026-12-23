@@ -186,23 +186,34 @@ export function nativeTerms(held, { accountId, wallet, priceOs, jobId = JOB }) {
  * Opens the client's own parts that the server does not hand over yet: a Listing reader, a service, a declared seller transport,
  * and the payment parts and their evidence reader with the held transport `held` as the wallet's source. `clientOf(base)` returns
  * the client namespace `base` whose session protocol also gets them, so it takes Agreement purchases and `prepare` can save one.
+ *
+ * With `ownSource` there is no `held`: a session keeps the server's own wallet source, so its protocol finds the plans that the
+ * server's bridge makes. `beforeSource` then has to run before each session source opens, and opens the evidence reader beside it.
  */
-export async function agreementParts(t) {
-  const held = await openHeldTransport(), dir = mkdtempSync(join(tmpdir(), 'agreement-parts-')), stopped = () => false;
-  const journal = openDurableWalletJournal({ path: join(dir, 'evidence.db'), mode: 'create' }), { network, endpoint: rpcUrl } = held.transport.pins;
-  const { evidenceSourceCapability } = await createKeylessEvidenceSource({ admission: held.admission, owner: held.owner, journal, stopped, feeCeilingOs: client.PAID_WRITE_FEE_CEILING_OS });
+export async function agreementParts(t, { ownSource = false } = {}) {
+  const held = ownSource ? null : await openHeldTransport(), dir = mkdtempSync(join(tmpdir(), 'agreement-parts-')), stopped = () => false;
+  const evidence = new Map(), closers = held ? [held.close] : [];
+  async function beforeSource({ admission, owner }) {
+    const journal = openDurableWalletJournal({ path: join(dir, `evidence-${evidence.size}.db`), mode: 'create' });
+    const { evidenceSourceCapability } = await createKeylessEvidenceSource({ admission, owner, journal, stopped, feeCeilingOs: client.PAID_WRITE_FEE_CEILING_OS });
+    evidence.set(admission, evidenceSourceCapability);
+    closers.unshift(() => evidenceSourceCapability.close().finally(() => journal.close()));
+  }
   t.after(async () => {
-    await evidenceSourceCapability.close().finally(() => journal.close());
-    await held.close();
+    for (const close of closers) await close();
     rmSync(dir, { recursive: true, force: true });
   });
-  const { dacsProtocol, options: payment } = payableParts(held), { service, sellerTransport } = serviceParts({}, held);
-  const nativePaymentEvidence = client.createNativePaymentEvidenceConsumer({ rpcUrl, sourceCapability: evidenceSourceCapability });
-  const clientOf = base => ({ ...base, createProtocolPurchases: composed => base.createProtocolPurchases(composed.passiveOnly ? composed : { ...composed, ...payment, service,
-    listingVerifier: client.createListingVerifier({ admission: composed.admission, chain: composed.chain }),
-    dacsProtocol: { ...dacsProtocol, sellerTransport, nativePaymentEvidence,
-      walletAgreement: { ...composed.dacsProtocol.walletAgreement, network, rpcUrl, sourceCapability: held.transport } } }) });
-  return { held, clientOf };
+  if (held) await beforeSource(held);
+  const clientOf = base => ({ ...base, createProtocolPurchases(composed) {
+    if (composed.passiveOnly) return base.createProtocolPurchases(composed);
+    const given = composed.dacsProtocol.walletAgreement, session = held ?? { admission: composed.admission, transport: given.sourceCapability };
+    const walletAgreement = held ? { ...given, network: held.transport.pins.network, rpcUrl: held.transport.pins.endpoint, sourceCapability: held.transport } : given;
+    const { dacsProtocol, options: payment } = payableParts(session), { service, sellerTransport } = serviceParts({}, session);
+    const nativePaymentEvidence = client.createNativePaymentEvidenceConsumer({ rpcUrl: walletAgreement.rpcUrl, sourceCapability: evidence.get(session.admission) });
+    return base.createProtocolPurchases({ ...composed, ...payment, service, listingVerifier: client.createListingVerifier({ admission: composed.admission, chain: composed.chain }),
+      dacsProtocol: { ...dacsProtocol, sellerTransport, nativePaymentEvidence, walletAgreement } });
+  } });
+  return { held, clientOf, beforeSource };
 }
 
 /**

@@ -1,18 +1,19 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  canonicalize, sha256Hex, generateCanonicalJobId, identityBundleHash,
+  canonicalize, compositeVerificationAddress, contentHash, sha256Hex, generateCanonicalJobId, identityBundleHash,
   deriveFixedPriceAgreement, createFixedPriceAgreementSigningPlan,
 } from '@kynesyslabs/dacs';
 import { PAID_WRITE_FEE_CEILING_OS as ceiling } from '@kynesyslabs/dacs-client';
 import { TP1_APPROVED_IDENTITY_RECORD as record } from '@kynesyslabs/dacs/wire';
 import * as checker from '../public/portal/seller-session-delegation.mjs';
 import * as portal from '../public/portal-intent/intent.mjs';
+import { createIntentGate } from '../public/portal-intent/gate.mjs';
 import { fixtureIdentityBundle } from './fixtures/listings.mjs';
 // Exported from dacs-sdk bac497604b30ab88a35a8baa93498f649c88b80f, test/kit-client/fixtures.mjs:
 // { input: contextInput({ listing: await k4Listing() }), freshSellerBundle: freshSellerBundle(), wirePin: LISTING_PIN }.
 import c0 from './fixtures/c0-agreement.json' with { type: 'json' };
-import { purchase, now, party, profile, captureWalletDebit, tp1CreateContent } from './helpers/tp1-create-content.mjs';
+import { purchase, offlinePurchase, now, party, profile, captureWalletDebit, tp1CreateContent } from './helpers/tp1-create-content.mjs';
 
 const options = (fields) => purchase(checker.sameWireProfile, fields);
 const build = (overrides = {}) => portal.buildIntent({ ...options(), ...overrides });
@@ -188,7 +189,7 @@ test("the approval's fee ceiling is the installed SDK's ceiling string, and a mi
   assert.ok(Object.isFrozen(intent.agreement) && Object.isFrozen(intent.delegation));
   assert.ok(!('generatedAt' in intent.agreement || 'deadline' in intent.agreement));
   const dialog = portal.describeIntent(intent);
-  assert.match(dialog, /Transaction fee ceiling per write .*18 DEM\. Total debit ceiling .*storage fee: 18 DEM\./);
+  assert.match(dialog, /Limit for this whole purchase, .*18 DEM\. The price is paid on top\./);
   assert.match(dialog, /the one-time claim of this purchase's Agreement record request/);
   assert.match(dialog, /Buyer identity: presented later, to the seller's challenge/);
   assert.match(dialog, /Delivery deadline: 1 hour\(s\) after generation, from the Listing/);
@@ -216,6 +217,40 @@ test("checkAgreementCreate called directly with a non-zero spentOs and content t
   const remaining = BigInt(ceiling) - BigInt(small.totalOs);
   assert.deepEqual(await check(intent, small, remaining), { chargedOs: BigInt(small.totalOs) });
   await assert.rejects(check(intent, small, remaining + 1n), { field: 'fee', message: /approved total/ });
+});
+
+test("the page refuses an Agreement CREATE that leaves no room for the payment by one OS, before anything is signed, and its text says the limit covers the whole purchase", async () => {
+  const tp1 = await build(), dialog = portal.describeIntent(tp1);
+  assert.match(dialog, /limit for this whole purchase, the Agreement record and the payment together, with fees, gas and storage: 18 DEM\. The price is paid on top\./i);
+  assert.match(dialog, /^Reject ends this purchase\.$/m);
+  // 1 DEM of storage and a fee of 8.5 DEM; the payment's fee is taken as the same 8.5 DEM, so the sum is exactly the 18 DEM limit.
+  const full = { ...debit, networkFeeDem: '5.5', transactionFeeOs: '8500000000', totalOs: '9500000000', totalDem: '9.5' };
+  const oneOver = { ...full, storageFeeOs: '1000000001', storageFeeDem: '1.000000001', totalOs: '9500000001', totalDem: '9.500000001' };
+  const unread = [undefined, 9.5, '01', '9.5', ''].flatMap(value => [{ ...full, totalOs: value }, { ...full, transactionFeeOs: value }]);
+  assert.doesNotThrow(() => portal.checkPaymentRoom(tp1, full, 0n));
+  for (const [block, spentOs] of [[oneOver, 0n], [full, 1n], [undefined, 0n], ...unread.map(block => [block, 0n])]) {
+    assert.throws(() => portal.checkPaymentRoom(tp1, block, spentOs), { ...mismatch('fee'), message: /^Nothing was signed: / });
+  }
+
+  // No Start on the testnet profile gets this far in the gate yet, so an offline Start arms the write and then takes that profile.
+  const input = offlinePurchase(portal, true), { wallet, start } = input, { listing } = start, intent = { ...await portal.buildIntent(input) }, { jobId } = input.view.terms.protocol;
+  const vetRecordRef = async claim => ({ anchor: { kind: 'storage-program', locator: compositeVerificationAddress(jobId, claim) }, contentHash: sha256Hex(canonicalize({ marker: 'dacs-chatgpt-plugin/vet-not-performed/v1', jobId, party: claim })) });
+  const draft = deriveFixedPriceAgreement({ jobId, verifiedListing: { disposition: 'verified', listing, pin: { listingId: listing.listingId, version: listing.listingVersion, contentHash: contentHash(listing) } }, selectedRail: { railId: 'demos-native:DEM', railVersion: 1 },
+    generatedAt: now, buyer: { identityBundle: { ...start.identity.bundle, presentation: fixtureIdentityBundle(party(1), now).presentation }, vetRecordRef: await vetRecordRef(party(1).claim) },
+    seller: { identityBundle: listing.seller.identity, vetRecordRef: await vetRecordRef(party(2).claim) }, payoutBindings: [{ railId: 'demos-native:DEM', phaseIndex: 2, payeeAddress: party(2).address }] });
+  const signed = [], gate = createIntentGate({ approve: async () => true, now: () => now });
+  gate.attach({ isLocked: () => false, getPublicAccount: () => ({ address: wallet }), request: async asked => { signed.push(asked); } });
+  await gate.open(intent);
+  await gate.noteIdentity(start.identity.bundle);
+  await gate.noteAgreement(draft);
+  gate.expectAgreementCreate();
+  Object.assign(intent, { profile: portal.TP1_KIND, fees: tp1.fees });
+  for (const [block, field] of [[full, 'network'], [oneOver, 'fee'], ...unread.map(block => [block, 'fee'])]) {
+    const content = tp1CreateContent(intent, createFixedPriceAgreementSigningPlan(draft), { artifactKind: 'Agreement', debit: block });
+    assert.equal(await gate.approve({ method: 'sendTransaction', address: wallet, content }), false);
+    assert.equal(gate.lastRefusal.field, field, `${JSON.stringify(block)}: ${gate.lastRefusal.message}`);
+  }
+  assert.deepEqual(signed, []);
 });
 
 test("a CREATE with missing, malformed or inconsistent fee fields is refused", async () => {

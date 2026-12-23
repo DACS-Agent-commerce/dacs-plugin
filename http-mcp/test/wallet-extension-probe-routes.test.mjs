@@ -38,7 +38,8 @@ const legacy = {
   // A browser that cannot note a payment is told so before the server hands the payment out.
   // The purchase page says when its link expires.
   // Each payment is compared with the purchase the buyer approved before the wallet is asked.
-  'portal.js': '11d24f27b7a072d592c85d658e3e64806db22dc8bfcf12bfe406e3e8d46dab98',
+  // The Agreement page offers "No, end this purchase", and an unproven payment is told as unknown in place of its code.
+  'portal.js': 'e72094f3930ef220e057e68d3d84c88633827ffd60915f9515b2fff1d292aa45',
   'portal.css': '89a42fa639c0cdd45a5fdd51ec33a4a9fcb218f2017e8528615c263687d3cb49',
 };
 

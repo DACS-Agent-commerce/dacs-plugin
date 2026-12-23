@@ -441,7 +441,7 @@ export function describeIntent(intent) {
   const perWrite = formatDem(BigInt(intent.fees.perWriteOs));
   const total = formatDem(BigInt(intent.fees.totalOs));
   const limits = tp1
-    ? `Transaction fee ceiling per write (the write's whole fee: SDK gas, network, RPC and additional fee; the item price follows your purchase policy, and the storage fee is not part of this ceiling): ${perWrite} DEM. Total debit ceiling for the whole approval, which does count the storage fee: ${total} DEM.`
+    ? `Limit for this whole purchase, the Agreement record and the payment together, with fees, gas and storage: ${total} DEM. The price is paid on top.`
     : `Fee ceiling: ${perWrite} DEM per write, ${total} DEM in total.`;
   const lines = [
     `Start this purchase with one approval (purchase ${intent.purchase}).`,
@@ -479,6 +479,7 @@ export function describeIntent(intent) {
       : 'Wallet writes covered: none (no network fee from this wallet).',
     tp1 ? TP1_VET_LABEL : 'Vet records: not performed in this profile; only the fixed placeholder references are accepted.',
     `Valid until ${new Date(intent.expiresAt).toISOString()}, for this purchase, account and wallet only.`,
+    ...(tp1 ? ['Reject ends this purchase.'] : []),
     '',
     `${intent.steps.includes('agreementCreate') ? 'Before each purchase signature the wallet checks the exact bytes against these values; it builds the operator RPC auth messages itself.' : 'Before each signature the wallet checks the exact bytes against these values.'} Anything different stops with nothing signed, and you are told why. Sending funds is not included: it needs its own approval.`,
   ];
@@ -664,6 +665,13 @@ function transactionFee(debit, total) {
   if (fee === null || storage === null || parts.includes(null) || fee !== parts.reduce((sum, part) => sum + part, 0n)
     || total !== storage + fee || debit.sellerAmountDem !== '0') refuse('fee', 'the Agreement CREATE debit is inconsistent');
   return fee;
+}
+
+/** Refuses a CREATE whose debit, still unchecked here, leaves no room for the payment's fee, taken as the CREATE's own fee once more. */
+export function checkPaymentRoom(intent, debit, spentOs) {
+  const total = osAmount(debit?.totalOs), fee = osAmount(debit?.transactionFeeOs), limit = BigInt(intent.fees.totalOs);
+  if (total === null || fee === null) refuse('fee', 'the Agreement CREATE shows no exact debit');
+  if (spentOs + total + fee > limit) refuse('fee', `the Agreement CREATE leaves no room for the payment in the ${formatDem(limit)} DEM limit of this purchase`);
 }
 
 // The wallet's own Agreement CREATE approval request (sdk-provider.mjs

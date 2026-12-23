@@ -210,6 +210,13 @@ Directory search, accounts, identity reads and identity actions work as usual.
   `seller_session_policy_missing` (409) once the Listing verifies. A wallet
   report, cancel or recheck of a purchase whose seller commitment is saved, and
   both completion calls, skip both checks, so a payment can still be read back.
+- Behind the hold, `cancel_wallet_handoff` and `prepare_purchase` also free the
+  wallet of an ended purchase whose Agreement never reached it. `walletRelease`
+  names that purchase and the state; only `free` means that the wallet is free.
+- Behind the hold, `POST /portal/api/purchase/:id/decline` with the link's `token`
+  and `page` (`start` or `agreement`) ends a purchase whose Agreement request no
+  wallet fetched. A page that ran out does the same on its next read.
+- `verify_deal` and the page show a payment that is not proven as unknown.
 - A purchase needs the Agreement mode (`protocol: "dacs-sr2-wallet-agreement"`),
   which `prepare_purchase` requires. A saved purchase without it answers
   `agreement_mode_required` to every purchase action, with or without the hold.

@@ -410,7 +410,8 @@ test('the session protocol is given the journal and the source capability and no
   assert.deepEqual(Object.keys(options.dacsProtocol), ['walletAgreement']);
   const { walletAgreement } = options.dacsProtocol;
   assert.equal(Object.hasOwn(walletAgreement, 'sellerEndpoint'), false);
-  assert.deepEqual(Object.keys(walletAgreement).sort(), ['bridgeFor', 'journal', 'network', 'rpcUrl', 'sourceCapability']);
+  assert.deepEqual(Object.keys(walletAgreement).sort(), ['bridgeFor', 'journal', 'network', 'readAgreementDelivery', 'rpcUrl', 'sourceCapability']);
+  assert.equal(walletAgreement.readAgreementDelivery, world.h.app.services.switchOn.delivery.releaseRecord);
   assert.equal(walletAgreement.journal, world.h.app.services.clientJournal);
   assert.equal(walletAgreement.sourceCapability, sourceCapability);
   assert.equal(options.feeCeilingOs, PAID_WRITE_FEE_CEILING_OS);
