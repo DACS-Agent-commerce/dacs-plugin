@@ -172,6 +172,14 @@ test('withLock: O_EXCL, released after the callback, never stolen on age; in-pro
   assert.equal(readFileSync(h.paths.journal, 'utf8'), bytes);
 });
 
+test('a lock file that took the place of this one is left alone and refuses the next caller', async t => {
+  const h = setup(t); await h.journal.open();
+  const other = '{"pid":1}';
+  assert.equal(await h.journal.withLock(() => { rmSync(h.paths.lock); writeFileSync(h.paths.lock, other); return 'done'; }), 'done');
+  assert.equal(readFileSync(h.paths.lock, 'utf8'), other);
+  await assert.rejects(h.journal.withLock(assert.fail), {code: 'journal_locked'});
+});
+
 test('PurchaseStore persists records through the same CAS file, refuses secrets and leaves entries untouched', async t => {
   const h = setup(t); const id = randomUUID(), other = randomUUID(), kept = entry();
   await h.journal.open(); await h.journal.update(x => { x.entries[other] = kept; });

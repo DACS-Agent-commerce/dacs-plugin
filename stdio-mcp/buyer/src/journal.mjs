@@ -406,6 +406,14 @@ const queues = new Map();
 const heldLocks = new AsyncLocalStorage();
 const holding = lockPath => heldLocks.getStore()?.get(lockPath)?.held === true;
 
+/** Whether `path` still names the file open as `fd`. Without a clear answer it does not. */
+function isOpenFile(fs, fd, path) {
+  try {
+    const mine = fs.fstatSync(fd), named = fs.lstatSync(path);
+    return mine.ino === named.ino && mine.dev === named.dev;
+  } catch { return false; }
+}
+
 async function withWalletLock(fs, lockPath, fn) {
   // Only open() comes here from inside a held lock. Without whileLocked its work is synchronous, so it ends before the release.
   if (holding(lockPath)) return fn();
@@ -424,8 +432,9 @@ async function withWalletLock(fs, lockPath, fn) {
       return await heldLocks.run(new Map([...(heldLocks.getStore() ?? []), [lockPath, token]]), fn);
     } finally {
       token.held = false;
-      // A lock that cannot be removed stays in place and refuses later callers.
-      try { fs.closeSync(fd); } finally { removeQuietly(fs, lockPath); }
+      // A lock that cannot be removed stays in place and refuses later callers. A file that took its place belongs to someone else.
+      const own = isOpenFile(fs, fd, lockPath);
+      try { fs.closeSync(fd); } finally { if (own) removeQuietly(fs, lockPath); }
     }
   } finally {
     release();
