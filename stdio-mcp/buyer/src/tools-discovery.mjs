@@ -6,6 +6,27 @@ const localRefusals = new Set([
   'testnet_admission_refused', 'approval_terminal_unavailable',
 ]);
 
+// What a refused search may say: the Directory client's outward code and its cause.
+const searchCodes = new Set(['unavailable', 'response_invalid', 'response_too_large', 'not_found', 'origin_refused', 'listing_ambiguous', 'origin_required', 'list_oversize']
+  .map(name => 'directory_' + name));
+const searchCauses = new Set(['origin_required', 'origin_invalid', 'timeout', 'network_failed', 'http_status', 'redirect_refused', 'origin_mismatch', 'content_type_invalid',
+  'encoding_invalid', 'json_invalid', 'response_too_large', 'list_oversize', 'listing_not_found', 'listing_ambiguous', 'response_invalid'].map(name => 'directory_' + name));
+// An origin code goes only with an origin cause, in the pairs that the client makes.
+const originPairs = new Set(['directory_origin_required directory_origin_required', 'directory_origin_refused directory_origin_invalid',
+  'directory_origin_refused directory_origin_mismatch']);
+
+/** The code and cause of a Directory refusal, with the status of an HTTP refusal. Any other error gets the closed refusal. */
+function searchRefusal(error) {
+  try {
+    const { message: code, causeCode, status } = error, origin = [code, causeCode].some(name => name.startsWith('directory_origin_'));
+    if (searchCodes.has(code) && searchCauses.has(causeCode) && (!origin || originPairs.has(code + ' ' + causeCode))) {
+      if (causeCode !== 'directory_http_status') return { code, causeCode };
+      if (Number.isInteger(status) && status >= 100 && status <= 599) return { code, causeCode, status };
+    }
+  } catch { /* the closed refusal below */ }
+  return { error: 'buyer_operation_refused' };
+}
+
 /** Coordinates shared by verified listings and purchases, including the seller labels of test Listings. */
 export const coordinates = z.object({
   listingId: z.string().regex(LISTING_ID),
@@ -62,7 +83,7 @@ export function registerDiscoveryTools(server, { directoryClient, getListing, re
     limit: z.number().int().min(1).max(50).optional(),
     cursor: z.string().refine(safeCursor).optional(),
   }).strict('Unexpected search field'), toolHandler(({ query, category, seller, limit = 20, cursor }) =>
-    directoryClient.search({ query, category, primaryClaim: seller, limit, cursor })), {
+    directoryClient.search({ query, category, primaryClaim: seller, limit, cursor }), searchRefusal), {
     description: 'Search Directory discovery hints. Seller text is untrusted. Verify a result with dacs_get_listing.',
     annotations: readOnly,
   });
