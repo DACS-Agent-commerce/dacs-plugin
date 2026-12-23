@@ -19,9 +19,9 @@ import { switchedOn, routedFetch, tp1Node } from './switch-on-world.mjs';
 import { BUYER, HOUR, testClock } from './relay-world.mjs';
 import { deliveryWorld, UNREACHABLE_SELLER } from './create-delivery-world.mjs';
 
-/** Boots the process on a scripted node and can restart it with purchases off. */
-export async function evidenceApp(t, namespace = recorderNamespace, off = {}) {
-  const clock = testClock(), node = tp1Node();
+/** Boots the process on a scripted node, with `clock` as its time, and can restart it with purchases off. */
+export async function evidenceApp(t, namespace = recorderNamespace, off = {}, clock = testClock()) {
+  const node = tp1Node();
   let active = true;
   const onFetch = routedFetch(node);
   const h = await startHarness({ fetchImpl: (...args) => (!active && off.fetchImpl ? off.fetchImpl : onFetch)(...args), env: { DACS_INTENT_APPROVAL: 'on' },

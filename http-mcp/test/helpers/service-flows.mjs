@@ -18,6 +18,9 @@ import { createStorageNode } from './storage-node.mjs';
 
 export const JOB = '1'.repeat(26), SECOND_JOB = '2'.repeat(26);
 
+// A clock the test moves by hand from the present: the client ends an approval window on the later of its own clock and the wall clock.
+const presentClock = () => testClock(Math.ceil(Date.now() / 1000) * 1000);
+
 // The node, the held transport over it and a seller that uses both. `bridgeReads` answers the network identity at block zero.
 async function sellerWorld(t, clock, agreementBytes) {
   const node = createStorageNode(clock);
@@ -38,7 +41,7 @@ function redirectedOnly(protocol) {
  * seller itself, and a purchase from the public test address fails unless it does. `calls` lists the wallet requests the client made.
  */
 export async function deliveryFlow(t, endpoint = SELLER_ENDPOINT) {
-  const world = await sellerWorld(t, testClock()), { clock, held, seller } = world;
+  const world = await sellerWorld(t, presentClock()), { clock, held, seller } = world;
   const dir = mkdtempSync(join(tmpdir(), 'create-service-')), journal = openDurableWalletJournal({ path: join(dir, 'journal.db'), mode: 'create' });
   const w = deliveryWorld({ clock, network: held.transport.pins.network }), calls = recordWalletCalls(w.delivery), parts = serviceParts(w, held, endpoint);
   t.after(() => { w.close(); journal.close(); rmSync(dir, { recursive: true, force: true }); });
@@ -72,7 +75,7 @@ export async function deliveryFlow(t, endpoint = SELLER_ENDPOINT) {
  * claims its delivery. `agreementBytes` is as for the answering seller.
  */
 export async function payableFlow(t, agreementBytes) {
-  const app = await evidenceApp(t), { h, clock } = app, world = await sellerWorld(t, clock, agreementBytes), { node, held, seller } = world;
+  const app = await evidenceApp(t, undefined, undefined, presentClock()), { h, clock } = app, world = await sellerWorld(t, clock, agreementBytes), { node, held, seller } = world;
   const calls = [recordWalletCalls(app.ports.delivery)], buyer = createEphemeralWallet(), payable = payableParts(held), parts = { ...serviceParts({ load: id => h.app.services.ops.get('buyer', id) }, held, SELLER_ENDPOINT), payable };
   const { refused } = await serveSeller(t, seller.answer);
   const rows = table => h.app.db.prepare(`SELECT count(*) AS n FROM ${table}`).get().n;
