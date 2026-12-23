@@ -351,7 +351,8 @@ test('every row deadline in test-all.mjs is at least its Actions job timeout-min
     const limitMs = Number(/^\s+timeout-minutes:\s*(\d+)\s*$/m.exec(jobText)[1]) * 60_000;
     const shorter = { ...ROW_DEADLINES_MS, [row.suite]: limitMs - 1 };
     assert.ok(deadlineProblems(text, texts, shorter).some((problem) => problem.startsWith(`${row.suite}: `)), `${row.suite}: shorter deadline must fail`);
-    const { [row.suite]: _dropped, ...missing } = ROW_DEADLINES_MS;
+    const missing = { ...ROW_DEADLINES_MS };
+    delete missing[row.suite];
     assert.ok(deadlineProblems(text, texts, missing).some((problem) => problem.startsWith(`${row.suite}: `)), `${row.suite}: missing deadline must fail`);
   }
   // Runtime check: runDeliveredRow actually enforces ROW_DEADLINES_MS for the row it runs

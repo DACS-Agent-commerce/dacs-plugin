@@ -1241,7 +1241,8 @@ if (process.argv[2] === 'finalize') for (const name of ['http-mcp', 'stdio-mcp']
 
     // Fetch double self-controls: unknown URL fails; sdk-input.mjs writes nothing to fetch log
     const emptyPlanDouble = createFetchPlan({});
-    const { [coreUrl]: _missingCore, ...planWithoutCore } = base.plan;
+    const planWithoutCore = { ...base.plan };
+    delete planWithoutCore[coreUrl];
     const unknownRun = await runBuyerWithPlan('buyer', base.checkout, base.record, planWithoutCore);
     assertFailed(unknownRun, 2, `${quoted(CORE)}: download failed`, 'unknown URL fails');
     const sdkProbe = spawnSync(process.execPath, [path.join(REPO_ROOT, 'scripts', 'ci', 'sdk-input.mjs'), '--prepare', 'root'], { cwd: REPO_ROOT, env: { ...process.env, ...emptyPlanDouble.env }, encoding: 'utf8' });

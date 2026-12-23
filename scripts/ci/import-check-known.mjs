@@ -16,7 +16,8 @@
  *
  * Unfinished or unreadable reports, malformed lists or invalid arguments exit 2.
  */
-import { closeSync, constants, fstatSync, openSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { closeSync, constants, fstatSync, openSync, readFileSync, realpathSync } from 'node:fs';
+import { open } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { isRunPath } from '../../http-mcp/scripts/run-test-files.mjs';
@@ -137,13 +138,17 @@ function validateFinalReport(plugin, report) {
   return null;
 }
 
-function writeRegularUtf8(file, text) {
-  const fd = openSync(file, constants.O_WRONLY | constants.O_TRUNC | constants.O_NOFOLLOW);
+async function writeRegularUtf8(file, text) {
+  const handle = await open(file, constants.O_WRONLY | constants.O_TRUNC | constants.O_NOFOLLOW);
   try {
-    if (!fstatSync(fd).isFile()) throw new Error('file is not a regular file');
-    writeFileSync(fd, text, 'utf8');
+    if (!(await handle.stat()).isFile()) throw new Error('file is not a regular file');
+    const bytes = Buffer.from(text, 'utf8');
+    for (let offset = 0; offset < bytes.length;) {
+      const { bytesWritten } = await handle.write(bytes, offset, bytes.length - offset);
+      offset += bytesWritten;
+    }
   } finally {
-    closeSync(fd);
+    await handle.close();
   }
 }
 
@@ -339,7 +344,7 @@ async function main(argv) {
       return result.status;
     }
     try {
-      writeRegularUtf8(knownFile, `${JSON.stringify(result.updated, null, 2)}\n`);
+      await writeRegularUtf8(knownFile, `${JSON.stringify(result.updated, null, 2)}\n`);
     } catch (error) {
       await writeRecord(`unverifiable: ${error.message}\n`, 'import-check.stderr');
       return EXIT.unverifiable;
