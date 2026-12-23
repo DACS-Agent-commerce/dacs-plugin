@@ -332,7 +332,9 @@ function createPassiveReaders({ ops, accounts, now, open, settled, buildReader, 
       requireReader('nativePaymentLaneRead');
       const service = await open(operation.accountId, operation.terms.buyer.wallet);
       byLink(operationId, token);
-      return sessionMember('nativePaymentLaneRead', service).nativePaymentLaneRead({ operationId, token, key });
+      const result = await sessionMember('nativePaymentLaneRead', service).nativePaymentLaneRead({ operationId, token, key });
+      byLink(operationId, token);
+      return result;
     },
     status(accountId, id) {
       const operation = livePurchase(ops.get(accountId, id), id);
@@ -528,6 +530,8 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
       if (name !== 'prepare') admitEffect({ operationId: args.operationId, accountId, wallet, effect: name });
       const service = await open(accountId, wallet, { forRelay: true });
       const result = await service[name](args);
+      // This member needs action admission but returns only a wallet lane read.
+      if (name === 'nativePaymentLane') buyerFor(args);
       const answered = result?.operation;
       if (answered && typeof answered === 'object') {
         tokens.set(answered, Object.hasOwn(args, 'token') ? args.token : ops.handoffTokenFor(answered.id));

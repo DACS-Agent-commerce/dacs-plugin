@@ -52,7 +52,7 @@ Two small pieces are adapted from other sources.
   - docs and configuration: `http-mcp/README.md` (its "Provenance" section), `http-mcp/docs/CHATGPT-DEVELOPER-MODE.md`, `DEPLOYMENT-CHECKLIST.md`, `OFFLINE-TESTER.md`, `OVERNIGHT-CORE.md`, `OVERNIGHT-UI.md` and `TESTER-DASHBOARD.md` (all under `http-mcp/docs/`), and `http-mcp/.env.example` (the directory origin setting).
 - The `validateListingArtifact` wiring is adapted from an earlier demo, which was our own code.
 
-Files: 862 (verbatim 446, edited 247, changed here 49, added 120).
+Files: 866 (verbatim 445, edited 247, changed here 50, added 124).
 
 | Path | Blob | Disposition |
 | --- | --- | --- |
@@ -224,7 +224,7 @@ Files: 862 (verbatim 446, edited 247, changed here 49, added 120).
 | `http-mcp/scripts/test-file-reporter.mjs` | `0313484a880f85d0f8372b1483046a4107663c44` | verbatim |
 | `http-mcp/skills/dacs-testnet-commerce/SKILL.md` | `01ac69fbfe8ef78933d6bc4c9e2a5de25380bd34` | verbatim |
 | `http-mcp/src/accounts.mjs` | `eb3d1ce3a675cd1ea275d3f2a7b58c7dd70fca95` | changed here after a verbatim import: edits up to this blob, the last that a wallet's link generation can be read |
-| `http-mcp/src/app.mjs` | `8d235cd38b8f5071ceb9575526fb0f6d8fae62c2` | changed here after a verbatim import. In this version, the startup description includes the shared passive purchase reader. |
+| `http-mcp/src/app.mjs` | `8305b3569f0b2d8e42d227f842b834f0401b2ac2` | changed here after a verbatim import. In this version, the startup description includes the shared passive purchase reader. Purchase lookup failures omit the purchase id from the access log. |
 | `http-mcp/src/auth/authorization-server.mjs` | `d523bd85cbbc5d53551fa2f74b44c44a5289448a` | verbatim |
 | `http-mcp/src/auth/oidc-adapter.mjs` | `2e4baffaebf016fecca53daef03d2bd80786d5a0` | verbatim |
 | `http-mcp/src/auth/scopes.mjs` | `8bf5d84ec5ad6dfb614459c2f32bfd811925c832` | verbatim |
@@ -244,15 +244,17 @@ Files: 862 (verbatim 446, edited 247, changed here 49, added 120).
 | `http-mcp/src/operations.mjs` | `e1c632a0067665ffb0fadf9aa3a0aede97150545` | changed here after a verbatim import. In this version, purchase creation persists the handoff deadline and job ID atomically. |
 | `http-mcp/src/ops/health.mjs` | `de25c49c4e0c477a723c464641117be549a31075` | changed here after a verbatim import: checks a retained failed transfer's signature against the configured node's answer and lists one signed in the other form; then changed here: reads the store's schema version 3 |
 | `http-mcp/src/ops/purchase-timeline.mjs` | `0762ca4d2bf7892f1e63a6725cdb695a9cb5e11c` | verbatim |
+| `http-mcp/src/portal/agreement-create-evidence.mjs` | `03cb8d7f184854d0fe1dcc22b23e300908a14079` | added: Agreement CREATE journal and result routes, including buyer checks on journal reads |
 | `http-mcp/src/portal/auto-advance-assets.mjs` | `c3865316bb72ef15b5144add5cc1639ee7db269e` | edited: comments and test names: internal review and process references removed; no behaviour change |
 | `http-mcp/src/portal/intent-hooks.mjs` | `32ff5094e0fefc710c722169cb5230141e3b6acf` | verbatim |
 | `http-mcp/src/portal/purchase-auto-advance.mjs` | `30549b5bef0d6092fd7276abfd653b999c8b9c3f` | edited: comments and test names: internal review and process references removed; no behaviour change |
 | `http-mcp/src/portal/purchase-poll.mjs` | `b7802bdd40bd1b23b6f66ad98868fbde77fdeef8` | verbatim |
 | `http-mcp/src/portal/purchase-receipt.mjs` | `b5ca613b54b63a151d678e533a65a5a54811aae7` | changed here: check stored anchor receipts with the SDK before exporting metadata |
-| `http-mcp/src/portal/routes.mjs` | `67c1557ac4f43934e18df801f2a9f4b8c540bb47` | edited: comments and test names: internal review and process references removed; no behaviour change; then changed here. In this version, the portal reports the purchase link deadline. |
+| `http-mcp/src/portal/routes.mjs` | `d5b99c4484e5d61388ece555cf4fd676273d1e2e` | edited: comments and test names: internal review and process references removed; no behaviour change; then changed here. In this version, the portal reports the purchase link deadline. The page checks the purchase link again after identity and poll waits. |
 | `http-mcp/src/portal/start-intent.mjs` | `9fd326f5590ffdfcdb6e6b256a9cc4f08afd52ba` | changed here after a verbatim import: edits up to this blob, the last that a Start uses the id reserved for its purchase |
 | `http-mcp/src/portal/wallet-extension-probe.mjs` | `fb8eba958202544a63b35f16ef7c4f99fa503dc3` | verbatim |
 | `http-mcp/src/portal/wallet-rpc.mjs` | `9f03bdb0d867489ef04b58633d5e7f93e9d07873` | edited: held-gate id renamed; comments: internal references removed; held-write message reworded to the approved status sentence. In this version, the relay retains raw request bytes and admits signed calls on the registered transport behind the hold. |
+| `http-mcp/src/sdk/switch-on.mjs` | `b8f259bf14be4646fcd4e154a7dcdc9ca7918815` | added: SDK purchase readers and actions, including link checks after wallet lane reads |
 | `http-mcp/src/seller-identities.mjs` | `35040dac138ad5953c1711ab8927f0a1c16bcf70` | verbatim |
 | `http-mcp/src/store/database.mjs` | `79462102b77f833cfc8bff90d735208944a371b7` | changed here after a verbatim import: edits up to this blob, the last that a signed relay grant keeps a canonical confirmation hash and the refusal of another schema says to keep the file |
 | `http-mcp/src/switch-files.mjs` | `42eb9b315d1674da3e00da5300f637e8b15fd9c8` | verbatim |
@@ -290,6 +292,7 @@ Files: 862 (verbatim 446, edited 247, changed here 49, added 120).
 | `http-mcp/test/agreement-context-single-vet.test.mjs` | `6c4d938a7d053e77232fdda3f89423c996118bb7` | edited: comments and test names: internal review and process references removed; no behaviour change |
 | `http-mcp/test/agreement-context-write-effect.test.mjs` | `992c39d39d7cc016d005014fe2d7674e4b5bd713` | edited: comments and test names: internal review and process references removed; no behaviour change |
 | `http-mcp/test/agreement-context-writeahead-cancellation.test.mjs` | `9d83eff1d4507f9ef77e9bb2d9c4343597b3c951` | edited: comments and test names: internal review and process references removed; no behaviour change |
+| `http-mcp/test/agreement-create-evidence.test.mjs` | `f3bb8d58ce76488d04d45ed7738d29d99a68b783` | added: Agreement CREATE evidence tests, including an unlink during a journal read |
 | `http-mcp/test/agreement-plan-route-single-vet.test.mjs` | `d4bcbcf23691dda70ea1fa68ac4b3fce9f536ff7` | edited: comments and test names: internal review and process references removed; no behaviour change |
 | `http-mcp/test/agreement-plan-single-flight.test.mjs` | `c50c9f25d5244f0491021ac7185ab18a4f3446c8` | verbatim |
 | `http-mcp/test/agreement-plan-speed-composition.test.mjs` | `06c9173712fe71394ae4c9827389d1e785c4387c` | edited: comments and test names: internal review and process references removed; no behaviour change |
@@ -704,6 +707,7 @@ Files: 862 (verbatim 446, edited 247, changed here 49, added 120).
 | `http-mcp/test/start-intent-switch.test.mjs` | `bfd12a5d743a1b6441f5f9bfd05b894a951e9ca6` | verbatim |
 | `http-mcp/test/start-intent-wallet.test.mjs` | `d3f0b6c95036be12c1303de8eb03a209dfd12de5` | verbatim |
 | `http-mcp/test/store-transaction.test.mjs` | `a31edd1030546efbe018588780f1ef6ec06e5fcc` | verbatim |
+| `http-mcp/test/switch-on-sessions.test.mjs` | `aa5327a5f286b9295c3600190863e4eb8161db40` | added: buyer session tests, including purchase links that end during reads |
 | `http-mcp/test/switch-registry-mutants.test.mjs` | `e274cb82de1c2493586bdebd13f23bdf20b5e8fa` | verbatim |
 | `http-mcp/test/switch-registry.test.mjs` | `8d90091a2fd18f6927a6759a81f65f0f32a62a6e` | verbatim |
 | `http-mcp/test/tester-dashboard.test.mjs` | `e925abe14db23674ccf48680f79a4d89b9312814` | verbatim |

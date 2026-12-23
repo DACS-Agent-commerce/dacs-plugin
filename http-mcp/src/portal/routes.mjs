@@ -155,13 +155,15 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
       throw error;
     }
   };
-  const api = (handler) => async (req, res) => {
+  const api = (handler, { read = false } = {}) => async (req, res) => {
     try {
       const operation = req.path.startsWith('/portal/api/purchase/') ? actionPurchase(req) : null;
-      if (operation) {
-        timeline.record({purchaseId:operation.id,jobId:operation.terms.protocol?.jobId ?? null,timestampMs:now(),step:'page-action-received',phase:'complete',durationMs:0,action:req.path.split('/').slice(5).join('/')});
-      }
+      // A refused read must leave no purchase or job details in the timeline.
+      const received = operation && { purchaseId: operation.id, jobId: operation.terms.protocol?.jobId ?? null, timestampMs: now(),
+        step: 'page-action-received', phase: 'complete', durationMs: 0, action: req.path.split('/').slice(5).join('/') };
+      if (received && !read) timeline.record(received);
       const result=await handler(req,res);
+      if (received && read) timeline.record(received);
       if(req.path.startsWith('/portal/api/purchase/')) {
         for(const [field,kind] of [['signature','wallet-message'],['agreementSignature','Agreement'],['anchorSignature','anchor-authorization'],['bundleSignature','completed-bundle']]) {
           if(typeof req.body?.[field]==='string') {
@@ -194,6 +196,8 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
       return res.status(errorStatus(refusal)).json(errorBody(refusal, errorStatus(refusal)));
     });
   }
+
+  const readApi = handler => api(handler, { read: true });
 
   // ---- OAuth interaction: wallet login + consent for ChatGPT ----
   // These live under /portal/authorize/:uid because oidc-provider scopes the
@@ -340,15 +344,18 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
     ...(config.showcaseLedger ? { showcaseProgress: savedField(showcaseProgress({ operation, history: purchases.status(operation.accountId, operation.id).history, protocol: purchases.portalEvidence(operation).protocol, evidence: purchases.portalEvidence(operation) })) } : {}),
     ...extra,
   });
-  if(config.portalAutoAdvance==='on')router.post('/portal/api/purchase/:id/auto/recheck',json,api(async(req)=>{
+  if(config.portalAutoAdvance==='on')router.post('/portal/api/purchase/:id/auto/recheck',json,readApi(async(req)=>{
     const operation=purchases.portalOperation(req.params.id,req.body?.token);
     const polled=await purchasePoll.poll(operation.id,()=>purchases.verifyDeal({accountId:operation.accountId,operationId:operation.id,txHash:req.body?.txHash,attachOnly:true}),()=>({operation:purchases.portalOperation(operation.id,req.body?.token)}));
+    // Both routes can join the same poll. Check this caller before showing even a retained result.
+    purchases.portalOperation(operation.id, req.body?.token);
     return purchaseView(polled.result.operation,{verification:polled.result.verification??null,poll:{pending:polled.pending,afterMs:1000}});
   }));
-  router.post('/portal/api/purchase/:id/view', json, api(async (req) => {
+  router.post('/portal/api/purchase/:id/view', json, readApi(async (req) => {
     const operation = purchases.portalOperation(req.params.id, req.body?.token);
-    const identity = config.sellerIdentities === 'on' ? await sellerIdentities.read(operation.terms.seller.claim) : undefined;
-    return purchaseView(operation, {}, identity);
+    if (config.sellerIdentities !== 'on') return purchaseView(operation);
+    const identity = await sellerIdentities.read(operation.terms.seller.claim);
+    return purchaseView(purchases.portalOperation(req.params.id, req.body?.token), {}, identity);
   }));
   router.post('/portal/api/purchase/:id/challenge', json, api(async (req) =>
     purchases.issueApprovalChallenge({ operationId: req.params.id, token: req.body?.token, address: address(req.body?.address) })));
@@ -379,7 +386,7 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
     const result = await purchases.prepareHandoff({ operationId: req.params.id, token: req.body?.token });
     return purchaseView(result.operation, handoffAnswer(req, result));
   }));
-  router.post('/portal/api/purchase/:id/native-payment/lane', json, api(async (req) => {
+  router.post('/portal/api/purchase/:id/native-payment/lane', json, readApi(async (req) => {
     if (req.get('origin') !== config.publicOrigin) throw new OperationError('origin_mismatch', 'same-origin wallet lane reads are required');
     return purchases.nativePaymentLane({ operationId: req.params.id, token: req.body?.token, key: req.body?.key });
   }));
@@ -424,9 +431,10 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
     const r = await purchases.completionCountersign({ operationId: id(req), token: token(req), bundleSignature: sig(req.body?.bundleSignature), anchorSignature: sig(req.body?.anchorSignature) });
     return purchaseView(r.operation);
   }));
-  router.post('/portal/api/purchase/:id/protocol/recheck', json, api(async (req) => {
+  router.post('/portal/api/purchase/:id/protocol/recheck', json, readApi(async (req) => {
     purchases.portalOperation(id(req),token(req));
     const polled=await purchasePoll.poll(id(req),()=>purchases.protocolRecheck({operationId:id(req),token:token(req)}),()=>({operation:purchases.portalOperation(id(req),token(req))}));
+    purchases.portalOperation(id(req), token(req));
     return purchaseView(polled.result.operation,{poll:{pending:polled.pending,afterMs:1000}});
   }));
 
