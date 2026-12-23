@@ -35,6 +35,35 @@ function coordinateRefusal(error) {
   }
 }
 
+// All that dacs_buy says about a refusal, apart from coordinate problems. Any other cause is buyer_operation_refused.
+const buyRefusals = new Set([
+  // purchases switched off, setup, a declined approval, a page or terminal that cannot open, a spent limit
+  'funded_purchase_unavailable', 'directory_origin_required', 'testnet_admission_refused', 'first_approval_declined', 'second_approval_declined',
+  'approval_page_unavailable', 'approval_terminal_unavailable', 'approval_material_invalid', 'approval_expiry_invalid', 'purchase_budget_cap_exceeded',
+  // the Listing check
+  'invalid_listing_coordinates', 'directory_unavailable', 'directory_row_invalid', 'transaction_readiness_invalid', 'revocation_missing', 'revocation_on_active_row',
+  ...['sellerPrimaryClaim', 'listingId', 'listingVersion', 'listingContentHash', 'logicalAddress', 'markerAnchor', 'markerContentHash', 'unknown']
+    .map(member => 'revocation_member_invalid:' + member),
+  ...['unanchored', 'read_unavailable', 'hash_mismatch', 'coordinates_mismatch', 'schema_invalid', 'outside_validity', 'signature_invalid', 'signature_unverifiable',
+    'revoked', 'revocation_indeterminate', 'identity_invalid', 'pipeline_invalid', 'delivery_unsupported', 'rail_rejected', 'signer_uncontrolled',
+    'validation_failed', 'validation_indeterminate', 'not_verified', 'not_purchasable', 'invalid', 'pin_mismatch', 'unsupported'].map(reason => 'listing_' + reason),
+  // terms that this buyer cannot purchase
+  'pricing_not_fixed', 'currency_not_dem', 'price_invalid', 'price_exceeds_limit', 'price_not_canonical', 'rail_not_dem', 'negotiation_not_fixed_price',
+  'pipeline_not_pay_dem', 'invalid_counterparty', ...['pipeline', 'rail', 'accepted_rails', 'deliverable', 'pricing', 'deadline', 'acceptance_model', 'price']
+    .map(part => 'purchase_unsupported_' + part),
+]);
+
+/** Gives the listed code of an error and nothing else from it. An error that cannot be read gets the plain refusal. */
+function buyRefusal(error) {
+  try {
+    const problem = coordinateRefusal(error);
+    if (problem) return problem;
+    const code = error?.code ?? error?.message;
+    if (buyRefusals.has(code)) return { error: code };
+  } catch { /* the plain refusal below */ }
+  return { error: 'buyer_operation_refused' };
+}
+
 // The two purchase handlers of a server without a wallet mode. Only a handler in this set gives the fixed refusal.
 const noModeHandlers = new WeakSet();
 function noModeHandler() {
@@ -76,11 +105,12 @@ export function createBuyerServer(deps) {
     const missing = fields.filter(name => coords[name] === undefined);
     if (missing.length) throw new MissingCoordinates(missing);
     return purchaseSchema.parse(await buyer.buy(coords));
-  }, coordinateRefusal), toolHandler(async ({ purchaseId }) => purchaseSchema.parse(await buyer.status(purchaseId))));
+  }, buyRefusal), toolHandler(async ({ purchaseId }) => purchaseSchema.parse(await buyer.status(purchaseId))));
 }
 
 const APPROVAL_LIFETIME_MS = 300_000;
 const PAID_WRITE_FEE_CEILING_OS = '18000000000';
+const STOPPED = 'Writes are stopped'; // the words of the engine and the page for a stop file
 const states = new Set(['planning', 'awaiting_first_approval', 'start_outcome_unknown', 'start_failed',
   'agreement_anchored', 'refused', 'paying', 'wallet_outcome_unknown', 'pay_refused', 'simulated_complete', 'payment_executed']);
 
@@ -150,14 +180,20 @@ async function bindBuyerSession(engine, { directory, verifier, stateDir, termina
     if (!Number.isSafeInteger(now) || now < 0) throw Error('approval_expiry_invalid');
     const expiresAt = now + APPROVAL_LIFETIME_MS;
     if (!Number.isSafeInteger(expiresAt) || expiresAt <= now) throw Error('approval_expiry_invalid');
-    if (stopped()) return false;
-    const request = () => page.prepare({ card, expiresAt, stopped });
+    if (stopped()) throw Error(STOPPED);
+    const request = () => page.prepare({ card, expiresAt, stopped })
+      .catch(error => { throw error?.syscall === 'listen' ? Error('approval_page_unavailable') : error; });
     request.signal = disconnect.signal;
     const decision = await withApprovalTerminal(terminal, request);
-    return decision === true && !disconnect.signal.aborted && !stopped();
+    if (decision === true && stopped()) throw Error(STOPPED);
+    return decision === true && !disconnect.signal.aborted;
   }
   const buyer = Object.freeze({
-    buy: async coords => purchaseView(await engine.buy(coords, approve)),
+    async buy(coords) {
+      try { return purchaseView(await engine.buy(coords, approve)); }
+      // A stop file switches purchases off. The wallet answers it with this code too.
+      catch (error) { throw error?.message === STOPPED ? Error('funded_purchase_unavailable') : error; }
+    },
     status: async purchaseId => purchaseView(await engine.status(purchaseId)),
   });
   const registered = createBuyerServer({ buyer, directoryClient: directory, getListing: verifier.getListing, terminal, transport, clock });

@@ -104,7 +104,7 @@ function engine(real, deps) {
   } } });
   s.engine = buyer;
   return { ...buyer, async buy(coords, approve) {
-    try { return await buyer.buy(coords, (step, view) => { s.approvals.push(step); return approve(step, view); }); }
+    try { return await buyer.buy(coords, (step, view) => { s.approvals.push(step); return approve(step, s.view?.(step, view) ?? view); }); }
     catch (error) { s.reason = error.message; throw error; } finally { s.finished.resolve(); }
   } };
 }

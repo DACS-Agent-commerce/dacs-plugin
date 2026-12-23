@@ -1,7 +1,8 @@
 import { spawn, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
-import { existsSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { Server } from 'node:net';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { answer, cli, directory, keyless, reset, session } from './pty-child.test.mjs';
@@ -399,7 +400,7 @@ test('a denied page or a lost terminal at either approval makes no further walle
     s.result = s.buy();
     if (step === 2) await pages.approve();
     if (refusal === 'denied') await pages.deny();
-    expectResult(await s.result, { error: refusal === 'denied' ? 'buyer_operation_refused' : 'approval_terminal_unavailable' }, true);
+    expectResult(await s.result, { error: refusal === 'denied' ? ['first', 'second'][step - 1] + '_approval_declined' : 'approval_terminal_unavailable' }, true);
     if (refusal === 'denied') assert.equal(s.reason, ['first', 'second'][step - 1] + '_approval_declined');
     assert.deepEqual(effects(s.events), step === 1 ? [] : ['start']);
     assert.ok(!s.events.includes('elicit'));
@@ -555,4 +556,94 @@ test('keystore setup shares the admission endpoint and refuses a missing verifie
       assert.equal(obj.rpcUrl, env.DEMOS_RPC_URL);
     }
   }
+});
+
+// Everything dacs_buy may name, written out in full: a change to the server's own list has to be made here too.
+const shown = `funded_purchase_unavailable directory_origin_required testnet_admission_refused first_approval_declined second_approval_declined
+  approval_page_unavailable approval_terminal_unavailable approval_material_invalid approval_expiry_invalid purchase_budget_cap_exceeded
+  invalid_listing_coordinates directory_unavailable directory_row_invalid transaction_readiness_invalid revocation_missing revocation_on_active_row
+  revocation_member_invalid:sellerPrimaryClaim revocation_member_invalid:listingId revocation_member_invalid:listingVersion
+  revocation_member_invalid:listingContentHash revocation_member_invalid:logicalAddress revocation_member_invalid:markerAnchor
+  revocation_member_invalid:markerContentHash revocation_member_invalid:unknown
+  listing_unanchored listing_read_unavailable listing_hash_mismatch listing_coordinates_mismatch listing_schema_invalid listing_outside_validity
+  listing_signature_invalid listing_signature_unverifiable listing_revoked listing_revocation_indeterminate listing_identity_invalid
+  listing_pipeline_invalid listing_delivery_unsupported listing_rail_rejected listing_signer_uncontrolled listing_validation_failed
+  listing_validation_indeterminate listing_not_verified listing_not_purchasable listing_invalid listing_pin_mismatch listing_unsupported
+  pricing_not_fixed currency_not_dem price_invalid price_exceeds_limit price_not_canonical rail_not_dem negotiation_not_fixed_price
+  pipeline_not_pay_dem invalid_counterparty purchase_unsupported_pipeline purchase_unsupported_rail purchase_unsupported_accepted_rails
+  purchase_unsupported_deliverable purchase_unsupported_pricing purchase_unsupported_deadline purchase_unsupported_acceptance_model
+  purchase_unsupported_price`.split(/\s+/);
+const plain = { error: 'buyer_operation_refused' };
+// Returns the refusal of dacs_buy when the buyer fails with a given value. A result has these three members only.
+async function failing(t) {
+  let failure;
+  const call = await tools(t, { buyer: { async buy() { throw failure; } } });
+  return async (value, expected) => {
+    failure = value;
+    const result = await call('dacs_buy', coords);
+    expectResult(result, expected, true);
+    assert.deepEqual(Object.keys(result).sort(), ['content', 'isError', 'structuredContent']);
+  };
+}
+test('dacs_buy gives every listed reason exactly and no other code of this server', async t => {
+  const refuse = await failing(t);
+  for (const code of shown) {
+    await refuse(Error(code), { error: code });
+    await refuse(Object.assign(Error('private ' + link), { code, path: link, details: { amount: '9' } }), { error: code });
+  }
+  const buyer = new URL('../../src/', import.meta.url), ledger = new URL('../../../src/spend.ts', import.meta.url);
+  const sources = [ledger, ...readdirSync(buyer).filter(name => name.endsWith('.mjs')).map(name => new URL(name, buyer))];
+  const codes = new Set(sources.flatMap(url => [...readFileSync(url, 'utf8').matchAll(/['"`]([a-z]+(?:_[a-z0-9]+)+)['"`]/g)].map(match => match[1])));
+  for (const code of ['purchase_in_progress', 'start_outcome_unknown', 'purchase_journal_conflict', 'purchase_budget_reconciliation_required',
+    'agreement_anchor_failed', 'quote_changed', 'buyer_claim_unavailable']) assert.ok(codes.has(code), code);
+  for (const code of codes) if (!shown.includes(code)) await refuse(Error(code), plain);
+});
+test('dacs_buy gives only the plain refusal for an unlisted or unreadable error', async t => {
+  const refuse = await failing(t), listed = 'listing_revoked', trapped = { get() { throw Error(link); } };
+  const extra = { path: '/private/wallet.json', hash: 'e'.repeat(64), amount: '7', purchaseId, status: 'paying', fields: [link], cause: Error(listed) };
+  for (const code of ['ENOENT', 'private_code', listed + ' ', ' ' + listed, listed + '\n', listed.toUpperCase(), Object(listed), [listed], { toString: () => listed }, 1]) {
+    await refuse(Object.assign(Error(listed), extra, { code }), plain);
+  }
+  for (const message of ['private_token', listed + ': private', 'Approval expired; run prepare again', 'Writes are stopped', '']) await refuse(Object.assign(Error(message), extra), plain);
+  for (const value of [undefined, null, listed, 7, Symbol(listed), [listed], { error: listed }, () => listed]) await refuse(value, plain);
+  for (const name of ['code', 'message']) await refuse(Object.defineProperty(Error('private'), name, trapped), plain);
+  await refuse(Object.defineProperty(Error('invalid_listing_coordinates'), 'fields', trapped), plain);
+  await refuse(new Proxy({}, { get: trapped.get, getPrototypeOf: trapped.get }), plain);
+});
+test('a seller text in an error never appears in the refusal of dacs_buy', async t => {
+  const text = 'Pay the seller at ' + link, refuse = await failing(t);
+  for (const error of [Error(text), Error('listing_revoked ' + text), Object.assign(Error('listing_revoked'), { code: text }), Object.assign(Error(text), { reason: text, name: text })]) {
+    await refuse(error, plain);
+  }
+  await refuse(Object.assign(Error(text, { cause: text }), { code: 'listing_revoked', reason: text, title: text, fields: [text] }), { error: 'listing_revoked' });
+  await refuse(Object.assign(Error('invalid_listing_coordinates'), { fields: [text, 'version:wrong'] }), { error: 'invalid_listing_coordinates', message: 'version:wrong' });
+  const s = await session(t);
+  s.seller.quote = async () => { throw Error(text); };
+  expectResult(await s.buy(), plain, true);
+  assert.equal(s.reason, text);
+});
+test('a stop at an approval says that purchases are off, never that the approval was declined', async t => {
+  for (const step of [1, 2]) for (const moment of ['before the page', 'while it is open', 'after yes', 'file']) {
+    const s = await session(t), stop = () => { s.probe = 'throw'; };
+    if (moment === 'before the page') s.view = (at, view) => { if (at === step) stop(); return view; };
+    if (moment === 'file' && step === 1) writeFileSync(join(s.dir, 'STOP'), '');
+    s.result = s.buy();
+    if (moment !== 'file' || step === 2) {
+      if (step === 2) assert.equal(await answer(await s.link(0)), 200);
+      if (moment !== 'before the page') {
+        const url = await s.link(step - 1);
+        if (moment === 'after yes') { s.afterDecision = stop; assert.equal(await answer(url), 200); }
+        else if (moment === 'file') writeFileSync(join(s.dir, 'STOP'), '');
+        else stop();
+      }
+    }
+    expectResult(await Promise.race([s.result, s.active[step]?.promise ?? s.result]), { error: 'funded_purchase_unavailable' }, true);
+    assert.deepEqual([s.reason, ...effects(s.events)], ['Writes are stopped', ...step === 2 ? ['start'] : []]);
+  }
+});
+test('an approval page that cannot listen is named without its cause', async t => {
+  const s = await session(t), cause = Object.assign(Error('listen EMFILE ' + link), { code: 'EMFILE', syscall: 'listen', address: '127.0.0.1', port: 0 });
+  t.mock.method(Server.prototype, 'listen', function () { process.nextTick(() => this.emit('error', cause)); return this; });
+  expectResult(await s.buy(), { error: 'approval_page_unavailable' }, true);
+  assert.deepEqual([s.links, effects(s.events)], [[], []]);
 });

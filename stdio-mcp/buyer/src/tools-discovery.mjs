@@ -36,18 +36,17 @@ export function response(value, isError = false) {
   return { content: [{ type: 'text', text: JSON.stringify(value) }], structuredContent: value, isError };
 }
 
-/** Wraps a tool call in matching MCP results and confines exceptions to public refusals. */
+/** Wraps a tool call in matching MCP results and confines exceptions to public refusals.
+ * A tool's own `describeRefusal` alone decides what its errors say, and must not throw. */
 export function toolHandler(run, describeRefusal) {
   return async args => {
     try {
       if (args instanceof InvalidInput) throw args;
       return response(await run(args));
     } catch (error) {
+      if (describeRefusal) return response(describeRefusal(error), true);
       const code = error?.code ?? error?.message;
-      const refusal = describeRefusal?.(error) ?? {
-        error: localRefusals.has(code) ? code : 'buyer_operation_refused',
-      };
-      return response(refusal, true);
+      return response({ error: localRefusals.has(code) ? code : 'buyer_operation_refused' }, true);
     }
   };
 }

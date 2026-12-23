@@ -209,11 +209,20 @@ test('keystore budget checks use the paid write ceiling and preserve the wallet 
     assert.equal(wallet.mode, 'keystore-purchase-only');
     return (anchor, id) => wallet.checkBudget(terms, FEE_CEILING_OS, anchor, id);
   }
-  const over = (total, cap) => ({ message: `This purchase plus fees (${total} DEM) exceeds today's remaining limit (${cap} DEM)` });
+  const over = (total, cap) => ({ code: 'purchase_budget_cap_exceeded', message: `This purchase plus fees (${total} DEM) exceeds today's remaining limit (${cap} DEM)` });
   await assert.rejects((await composed('19'))(1n), over('19.000000001', '19'));
   const check = await composed('19.000000001');
   await check(1n);
   await assert.rejects(check(2n), over('19.000000002', '19.000000001'));
   await assert.rejects(check(1n, randomUUID()), { message: 'purchase_reservation_invalid' });
   await assert.rejects(check(0n), { code: 'purchase_storage_reserve_required' });
+
+  // The same wallet refusal through dacs_buy names the limit and gives no amount.
+  const { createBuyerServer } = await import('../../src/server.mjs');
+  const register = t.mock.method(McpServer.prototype, 'registerTool');
+  const server = createBuyerServer({ buyer: { buy: () => check(2n) } });
+  const { arguments: [, , buy] } = register.mock.calls.find(call => call.arguments[0] === 'dacs_buy');
+  const reply = await buy({ listingId: 'report', version: 1, seller: 'fixture-seller' }), limit = { error: 'purchase_budget_cap_exceeded' };
+  assert.deepEqual(reply, { content: [{ type: 'text', text: JSON.stringify(limit) }], structuredContent: limit, isError: true });
+  await server.close();
 });

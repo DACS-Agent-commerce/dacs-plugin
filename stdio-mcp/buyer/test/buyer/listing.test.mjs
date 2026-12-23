@@ -148,7 +148,7 @@ test('composed Directory and chain server with an explicit simulated wallet make
   const page=await (await fetch(await s.link(0))).text();
   answerEveryPage(s,false);
   const buy=await s.result;
-  assert.equal(buy.isError,true);assert.equal(JSON.parse(buy.content[0].text).error,'buyer_operation_refused');
+  assert.equal(buy.isError,true);assert.deepEqual(JSON.parse(buy.content[0].text),{error:'first_approval_declined'});
   assert.equal(s.reason,'first_approval_declined');
   assert.deepEqual(s.approvals,[1]);
   assert.match(page,/<b>BUY fixture-report<\/b>/);assert.match(page,/<td>Approval<\/td><td>Start<\/td>/);
@@ -182,7 +182,8 @@ async function assertTerminalRefusal(t, listing, reason, check, detail, {decisio
   if(detail)assert.equal(result.checks.at(-1).detail,detail);
   const buy=await s.call('dacs_buy',coordinates);
   assert.equal(buy.isError,true);assert.deepEqual(s.approvals,[],'no Start or Pay approval');
-  assert.equal(JSON.parse(buy.content[0].text).error,'buyer_operation_refused');
+  assert.deepEqual(buy.structuredContent,{error:reason},'dacs_buy names the same reason and nothing else');
+  assert.deepEqual(JSON.parse(buy.content[0].text),{error:reason});
   assert.equal(s.reason,reason,'the engine refuses with the exact reason');
   assert.equal(s.engine.diagnostics().walletCalls,0,'no Start or Pay effect');
   return result;
@@ -283,6 +284,8 @@ test('dacs_get_listing refuses a call without listingId, version or seller, or w
       assert.equal(result.isError,true,missing.join());assert.deepEqual(result.structuredContent,{error:'buyer_operation_refused'},missing.join());
       assert.deepEqual(result.content,[{type:'text',text:'{"error":"buyer_operation_refused"}'}]);
     }
+    const buy=await s.call('dacs_buy',{listingId:coordinates.listingId}),both={error:'listing_coordinates_required',message:'Missing version, seller'};
+    assert.equal(buy.isError,true);assert.deepEqual(buy.structuredContent,both);assert.equal(s.reason,undefined,'the engine is never asked');
     if(s===real)assert.deepEqual(real.reads,[],'the Listing reader is never asked');
     assert.notEqual((await s.call('dacs_get_listing',coordinates)).isError,true,'the complete call is answered');
     assert.equal(s.wallet.calls.length,0);assert.deepEqual(s.approvals,[]);
@@ -351,7 +354,7 @@ test('MCP buy rejects qualified sellers and accepts large safe Listing versions 
     assert.equal(s.reason,undefined,'the engine is never asked');assert.deepEqual(s.approvals,[]);
   }
   const result=await s.call('dacs_buy',args);
-  assert.equal(result.isError,true);assert.equal(JSON.parse(result.content[0].text).error,'buyer_operation_refused');
+  assert.equal(result.isError,true);assert.deepEqual(JSON.parse(result.content[0].text),{error:'first_approval_declined'});
   assert.equal(s.reason,'first_approval_declined');
   assert.deepEqual(s.approvals,[1]);
   assert.equal(s.engine.diagnostics().walletCalls,0);
