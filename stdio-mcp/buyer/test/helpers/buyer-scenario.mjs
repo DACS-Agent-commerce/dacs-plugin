@@ -499,11 +499,11 @@ const roles = {
     const repeatMeta = { operationsDelta: s.b.operations() - opsBeforeBuy, effects: s.b.effects(), cards: s.b.cards.length };
 
     // Another held step leaves durable views alone.
-    const otherSteps = {};
+    const otherSteps = {}, stripError = obj => Object.fromEntries(Object.entries(obj).filter(([k]) => k !== 'isError'));
     for (const step of ['run-incomplete', 'orphan-settlement', 'retry-exhausted', 'payment-readback-unavailable', 'anchor-readback-unavailable']) {
       const map = mapperOf(world, s.b, { heldStep: () => step });
-      otherSteps[step] = { aSame: JSON.stringify(map(world.readers.operation(idA))) === JSON.stringify(preA.answer && (({ isError: _, ...v }) => v)(preA.answer)),
-        cSame: JSON.stringify(map(world.readers.operation(idC))) === JSON.stringify(preC.answer && (({ isError: _, ...v }) => v)(preC.answer)) };
+      otherSteps[step] = { aSame: JSON.stringify(map(world.readers.operation(idA))) === JSON.stringify(stripError(preA.answer)),
+        cSame: JSON.stringify(map(world.readers.operation(idC))) === JSON.stringify(stripError(preC.answer)) };
     }
 
     // Construction and unbound port refusals.
