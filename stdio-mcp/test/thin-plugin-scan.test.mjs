@@ -594,6 +594,33 @@ test('a wrapped value under a parenthesised key still matches a renamed canonica
   assert.deepEqual(p.found.unverifiable, []);
 });
 
+test('canonical-json structural check exempts only direct sorted Object.keys strict equality comparisons', t => {
+  const canonicalConfig = {primitives: [{id: 'canonical-json', names: ['canonicalize'], calls: ['JSON.stringify', 'sort']}]};
+  const files = {
+    'exact-eq.mjs': 'const exactKeys = (v, keys) => plain(v) && JSON.stringify(Object.keys(v).sort()) === JSON.stringify([...keys].sort());\n',
+    'exact-neq.mjs': 'const exactKeys = (v, keys) => plain(v) && JSON.stringify(Object.keys(v).sort()) !== JSON.stringify([...keys].sort());\n',
+    'returns-string.mjs': 'const keyText = (v) => JSON.stringify(Object.keys(v).sort());\n',
+    'compares-and-serializes.mjs': 'const both = (v, keys) => JSON.stringify(Object.keys(v).sort()) === JSON.stringify([...keys].sort()) ? JSON.stringify(v) : "";\n',
+    'object-entries.mjs': 'const exactEntries = (v, pairs) => JSON.stringify(Object.entries(v).sort()) === JSON.stringify([...pairs].sort());\n',
+    'replacer-left.mjs': 'const withReplacer = (v, keys, r) => JSON.stringify(Object.keys(v).sort(), r) === JSON.stringify([...keys].sort());\n',
+    'replacer-right.mjs': 'const withRightReplacer = (v, keys, r) => JSON.stringify(Object.keys(v).sort()) === JSON.stringify([...keys].sort(), r);\n',
+    'stored-in-var.mjs': 'const viaVar = (v, keys) => { const s = JSON.stringify(Object.keys(v).sort()); return s === JSON.stringify([...keys].sort()); };\n',
+    'named-canonicalize.mjs': 'const canonicalize = (v, keys) => JSON.stringify(Object.keys(v).sort()) === JSON.stringify([...keys].sort());\n',
+  };
+  const p = project(t, files, canonicalConfig);
+  for (const f of Object.keys(files)) p.scan(f);
+  assert.deepEqual(p.found.violation.map(r => `${r.file}:${r.detail}`).sort(), [
+    'compares-and-serializes.mjs:canonical-json:both',
+    'named-canonicalize.mjs:canonical-json:canonicalize',
+    'object-entries.mjs:canonical-json:exactEntries',
+    'replacer-left.mjs:canonical-json:withReplacer',
+    'replacer-right.mjs:canonical-json:withRightReplacer',
+    'returns-string.mjs:canonical-json:keyText',
+    'stored-in-var.mjs:canonical-json:viaVar',
+  ]);
+  assert.deepEqual(p.found.unverifiable, []);
+});
+
 test('a type-only re-export of a waived dependency namespace is not a runtime namespace escape', t => {
   const p = project(t, {
     'helper.ts': '// thin-plugin-waiver primitive:execution-readback -- status display only\nexport function show(c: any) { return c.getTxByHash("h"); }\n',

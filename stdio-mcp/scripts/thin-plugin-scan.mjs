@@ -313,6 +313,45 @@ export function createModuleScanner(context) {
         if (ts.isExportAssignment(s) && !s.isExportEquals && ts.isIdentifier(s.expression)) { const b = resolveBinding(s.expression); if (b && aliasOf.has(b)) result.waivedReadback.set('default', aliasOf.get(b)); }
       }
     }
+    // Narrow exemption for canonical-json structural matches: a function whose every JSON.stringify
+    // call is a single-argument direct operand of === or !== where one side is exactly
+    // JSON.stringify(Object.keys(<one expression>).sort()) is comparing key lists, not serializing.
+    const isSortedObjectKeysStringify = n => {
+      if (!ts.isCallExpression(n) || n.questionDotToken || n.arguments.length !== 1 || ts.isSpreadElement(n.arguments[0])) return false;
+      const callee = n.expression;
+      if (!ts.isPropertyAccessExpression(callee) || callee.questionDotToken || !ts.isIdentifier(callee.expression) || callee.expression.text !== 'JSON' || callee.name.text !== 'stringify') return false;
+      const sortCall = n.arguments[0];
+      if (!ts.isCallExpression(sortCall) || sortCall.questionDotToken || sortCall.arguments.length !== 0) return false;
+      const sortCallee = sortCall.expression;
+      if (!ts.isPropertyAccessExpression(sortCallee) || sortCallee.questionDotToken || sortCallee.name.text !== 'sort') return false;
+      const keysCall = sortCallee.expression;
+      if (!ts.isCallExpression(keysCall) || keysCall.questionDotToken || keysCall.arguments.length !== 1 || ts.isSpreadElement(keysCall.arguments[0])) return false;
+      const keysCallee = keysCall.expression;
+      return ts.isPropertyAccessExpression(keysCallee) && !keysCallee.questionDotToken
+        && ts.isIdentifier(keysCallee.expression) && keysCallee.expression.text === 'Object' && keysCallee.name.text === 'keys';
+    };
+    const isKeyListComparisonOnly = root => {
+      let sawStringify = false, allKeyComparisons = true;
+      const check = n => {
+        if (!allKeyComparisons) return;
+        if (ts.isCallExpression(n) || ts.isNewExpression(n)) {
+          const text = n.expression.getText(ast);
+          if (text === 'JSON.stringify' || text.endsWith('.JSON.stringify')) {
+            sawStringify = true;
+            const p = n.parent;
+            const strictEq = p && ts.isBinaryExpression(p) && (p.operatorToken.kind === ts.SyntaxKind.EqualsEqualsEqualsToken || p.operatorToken.kind === ts.SyntaxKind.ExclamationEqualsEqualsToken) && (p.left === n || p.right === n);
+            const singleArg = ts.isCallExpression(n) && !n.questionDotToken && n.arguments.length === 1 && !ts.isSpreadElement(n.arguments[0]);
+            if (!strictEq || !singleArg || (!isSortedObjectKeysStringify(p.left) && !isSortedObjectKeysStringify(p.right))) {
+              allKeyComparisons = false;
+              return;
+            }
+          }
+        }
+        ts.forEachChild(n, check);
+      };
+      check(root);
+      return sawStringify && allKeyComparisons;
+    };
     const primitive = (node, name, rules = config.primitives) => {
       if (!name || !node) return;
       // Declaration-only signatures (.d.ts, declare, overloads) carry no implementation.
@@ -321,7 +360,8 @@ export function createModuleScanner(context) {
       if (fnLike) checkedTargets.add(target);
       for (const rule of rules) {
         const named = rule.names?.includes(name);
-        const structural = fnLike && (rule.calls?.length || rule.references?.length) && matches(rule, body);
+        const structural = fnLike && (rule.calls?.length || rule.references?.length) && matches(rule, body)
+          && !(rule.id === 'canonical-json' && isKeyListComparisonOnly(target));
         if (!named && !structural) continue;
         const w = commentWaivers.find(w => w.primitive === rule.id && [line - 1, line].includes(w.line));
         if (w && w.reason.length >= 8) { w.used = true; report.waiver({file: rel(file), line, primitive: rule.id, reason: w.reason}); }
