@@ -198,6 +198,17 @@ test('a plugin passes only after a normal exit 0 with one complete schema-valid 
   });
 });
 
+/** A preload under which reading the open file `suffix` fails as a broken disk does; opening it and its size stay as they are. */
+const readFails = (suffix) => `import fs from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
+const read = fs.readFileSync;
+fs.readFileSync = (file, ...rest) => {
+  if (typeof file === 'number' && fs.readlinkSync('/proc/self/fd/' + file).endsWith('/${suffix}')) throw Object.assign(new Error('EIO: i/o error, read'), { code: 'EIO' });
+  return read(file, ...rest);
+};
+syncBuiltinESMExports();
+`;
+
 test("primitives come from stdio's config at run time; a missing, unreadable or empty list is unverifiable", async (t) => {
   await t.test('each checker gets its own fields with the primitives of stdio', () => {
     const scenario = preparedRun();
@@ -223,6 +234,15 @@ test("primitives come from stdio's config at run time; a missing, unreadable or 
       const scenario = createScenario({ repo: commitFiles(files) });
       prepare(scenario, 'http-mcp');
       check(scenario, 'http-mcp', 'unverifiable');
+      assert.deepEqual(scenario.starts(), []);
+      keepsCause(scenario, 'http-mcp', 'config-invalid');
+    });
+  }
+
+  for (const [label, config] of [['stdio', STDIO_CONFIG], ['the plugin', HTTP_CONFIG]]) {
+    await t.test(`a config of ${label} that is an ordinary file whose read fails is config-invalid`, () => {
+      const scenario = preparedRun();
+      check(scenario, 'http-mcp', 'unverifiable', scenario.preload(readFails(config)));
       assert.deepEqual(scenario.starts(), []);
       keepsCause(scenario, 'http-mcp', 'config-invalid');
     });
