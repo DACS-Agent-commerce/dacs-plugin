@@ -1,1 +1,4 @@
-[]
+[
+  {"file": "buyer/test/buyer/stdio.test.mjs", "test": "page unavailable with elicitation-capable client", "expect": "buyer/src/server.mjs answered funded_purchase_unavailable before the first approval page", "card": "P49b3b", "issue": "DACS-Agent-commerce/dacs-plugin#434", "reason": "Funded purchases are on hold, so the engine refuses before the first approval."},
+  {"file": "buyer/test/buyer/stdio.test.mjs", "test": "keystore local-page Approval 1 and 2 success", "expect": "buyer/src/server.mjs answered funded_purchase_unavailable before the first approval page", "card": "P49b3b", "issue": "DACS-Agent-commerce/dacs-plugin#434", "reason": "Funded purchases are on hold, so the engine refuses before the first approval."}
+]

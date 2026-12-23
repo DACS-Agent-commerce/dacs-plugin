@@ -19,10 +19,10 @@ import {answer, directory as stateDirectory, keyless, session} from './pty-child
 /** Registers the real discovery tools over the real reader and returns them by name. */
 function discoveryTools({directory, chain, walletMode}) {
   const tools = new Map(), {getListing} = createListingVerifier({directory, chain, now: () => NOW, walletMode});
-  registerDiscoveryTools({registerTool(name, {description, annotations, inputSchema}, run) {
-    tools.set(name, {description, schema: inputSchema, readOnlyHint: annotations.readOnlyHint,
+  registerDiscoveryTools({}, {directoryClient: directory, getListing, register(name, server, schema, run, {description, annotations}) {
+    tools.set(name, {description, schema, readOnlyHint: annotations.readOnlyHint,
       run: async args => (await run(args)).structuredContent});
-  }}, {directoryClient: directory, getListing});
+  }});
   return tools;
 }
 
@@ -49,7 +49,7 @@ async function connect(t, listing, {summary = row(listing), records = {[LOCATOR]
   }
   // The server asks every wallet about its budget. The simulated wallet has none to check.
   const wallet = {...createOfflineWallet(), checkBudget() {}};
-  const s = await session(t, {env, ...(simulated && {modify: runtime => ({...runtime, actions: wallet})}),
+  const s = await session(t, {env, ...(simulated ? {chain: true, modify: runtime => ({...runtime, actions: wallet})} : {held: true}),
     deps: {clock, runtimeDeps: {...runtimeDeps, fetchImpl}}});
   const coordinates = {listingId: listing.listingId, version: listing.listingVersion, seller: listing.seller.identity.presentedBy};
   return Object.assign(s, {reads, wallet, coordinates});
@@ -138,7 +138,7 @@ test('a Directory simulation header cannot make a Listing purchasable; the local
   assert.deepEqual(s.reads,[LOCATOR]);assert.equal(r.evidenceMode,'simulated-fixture');
   assert.equal(r.verified,true);assert.equal(r.purchasable,false);assert.equal(r.purchaseReason,'funded_purchase_unavailable');
 });
-test('composed Directory and chain server without a wallet: the default simulated wallet makes the Listing purchasable and dacs_buy reaches Approval 1',async t=>{
+test('composed Directory and chain server with an explicit simulated wallet makes the Listing purchasable and dacs_buy reaches Approval 1',async t=>{
   const listing=signedListing(),coordinates={listingId:listing.listingId,version:1,seller:CLAIM};
   const s=await connect(t,listing);
   const r=(await s.call('dacs_get_listing',coordinates)).structuredContent;

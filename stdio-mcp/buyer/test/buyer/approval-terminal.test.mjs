@@ -113,7 +113,7 @@ test("approval terminal leases close after a decision or refusal", async t => {
 });
 
 const opening = ['open', 'prepare', 'ready', 'written', 'activate'];
-const before = step => ['offline', 'reserved', ...step === 2 ? [...opening, 'yes', 'closed', 'start'] : []];
+const before = step => ['keystore', 'reader', 'reserved', ...step === 2 ? [...opening, 'yes', 'closed', 'start'] : []];
 async function begin(s, step) {
   s.result = s.buy();
   if (step === 2) assert.equal(await answer(await s.link(0)), 200);
@@ -205,7 +205,7 @@ test('keystore budget checks use the paid write ceiling and preserve the wallet 
   // The wallet the factory gives the engine, with the engine's own smaller write fee.
   async function composed(cap) {
     const { env, clock, runtimeDeps } = keyless(directory(t));
-    const { wallet } = await session(t, { env: { ...env, DEMOS_DAILY_CAP_DEM: cap }, deps: { clock, runtimeDeps } });
+    const { wallet } = await session(t, { held: true, env: { ...env, DEMOS_DAILY_CAP_DEM: cap }, deps: { clock, runtimeDeps } });
     assert.equal(wallet.mode, 'keystore-purchase-only');
     return (anchor, id) => wallet.checkBudget(terms, FEE_CEILING_OS, anchor, id);
   }

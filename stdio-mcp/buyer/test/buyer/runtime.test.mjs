@@ -9,10 +9,8 @@ import { ADMISSION_REFUSED, DEC16_TESTNET, DEC16_BLOCK_ONE_HASH, NetworkBindingE
   createTestnetAdmission, createTestnetReader } from '../../src/admission.mjs';
 import { createDirectoryClient, parseDirectoryOrigin } from '../../src/directory.mjs';
 import { createKeystoreWalletActions, requirePurchaseRuntime } from '../../src/wallet-seam.mjs';
-import { createFixtureSeller, createLoopbackSeller, createOfflineWallet } from '../../src/adapters.mjs';
 
 const origin = 'https://directory.invalid', rpcUrl = 'https://rpc.invalid/';
-const offline = [createFixtureSeller, createLoopbackSeller, createOfflineWallet];
 const foreign = '9'.repeat(64);
 
 function setup(t) {
@@ -47,9 +45,6 @@ function setup(t) {
   t.after(() => {
     assert.equal(loadKeystore.mock.callCount(), 0);
     assert.equal(openWallet.mock.callCount(), 0);
-    if (env.DACS_BUYER_WALLET_MODE === 'keystore') {
-      for (const fn of offline) assert.equal(calls(fn).length, 0);
-    }
   });
   return {dir, key, env, events, requests, node, options, calls, run, untouched};
 }
@@ -149,19 +144,14 @@ test('admission refusals propagate unchanged with their cause and create no wall
   }
 });
 
-test('offline mode reads no Directory origin, chooses the fixture seller and simulated wallet, and records zero spend', async t => {
+test('the runtime refuses the former offline mode and every other mode before any effect', async t => {
   const h = setup(t);
-  h.env.DACS_BUYER_WALLET_MODE = 'offline';
-  const env = {DACS_BUYER_WALLET_MODE: 'offline', get DACS_DIRECTORY_ORIGIN() { throw Error('Directory read'); }};
-  const runtime = await createPurchaseRuntime(env, h.options);
-  const [offer] = await runtime.seller.list();
-  assert.deepEqual(await runtime.seller.quote(offer.listingId), offer);
-  assert.equal((await runtime.actions.start({}, 'test')).actualFeeOs, '0');
-  assert.equal((await runtime.actions.purchase(offer, 'test')).actualSpendOs, '0');
-  await createPurchaseRuntime(Object.assign(Object.create(env), {DACS_BUYER_FIXTURE_ORIGIN: 'http://127.0.0.1'}), h.options);
-  await assert.rejects(h.run({DACS_BUYER_WALLET_MODE: 'other'}), {message: 'wallet_mode_refused'});
-  assert.deepEqual(h.events.map(event => event.fn), [createFixtureSeller, createOfflineWallet, createLoopbackSeller, createOfflineWallet]);
+  for (const mode of ['offline', '', ' keystore', 'other', null]) {
+    await assert.rejects(h.run({DACS_BUYER_WALLET_MODE: mode}), {message: 'wallet_mode_invalid'});
+  }
+  assert.deepEqual(h.events, []);
   h.untouched();
+  assert.doesNotMatch(readFileSync(new URL('../../src/runtime.mjs', import.meta.url), 'utf8'), /adapters\.mjs/);
 });
 
 test('keystore runtime awaits wallet actions only after admission succeeds', async t => {

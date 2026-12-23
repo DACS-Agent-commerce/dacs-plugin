@@ -1,11 +1,18 @@
+import { spawn, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
+import { once } from 'node:events';
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { answer, cli, directory, keyless, reset, session } from './pty-child.test.mjs';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { CLAIM, LISTING_ID, createDirectoryClient } from '../../src/directory.mjs';
+import { createPageDouble } from '../helpers/page-double.mjs';
 
 const names = ['dacs_search', 'dacs_get_listing', 'dacs_buy', 'dacs_purchase_status'];
 const seller = 'did:demos:agent:' + 'a'.repeat(64);
@@ -34,7 +41,7 @@ test('the buyer server registers exactly the four tool names and no demos_dacs_*
   const registrations = t.mock.method(McpServer.prototype, 'registerTool');
   const connect = t.mock.method(McpServer.prototype, 'connect', assert.fail);
   const { TOOL_NAMES, createBuyerServer } = await import('../../src/server.mjs');
-  const server = createBuyerServer({ transport: { start: assert.fail } });
+  const server = createBuyerServer({ buyer: {}, transport: { start: assert.fail } });
   assert.ok(server instanceof McpServer);
   assert.equal(server.server.transport, undefined);
   assert.equal(connect.mock.callCount(), 0);
@@ -133,7 +140,7 @@ test('every tool refuses malformed input with a closed code and repeats nothing 
 });
 
 test('the published input schemas stay strict', async t => {
-  const { tools: published } = await (await tools(t, {})).list();
+  const { tools: published } = await (await tools(t, { buyer: {} })).list();
   const shapes = published.map(({ name, inputSchema: { type, additionalProperties, required = [], properties } }) =>
     [name, type, additionalProperties, required, properties]);
   const text = (minLength, maxLength) => ({ type: 'string', minLength, ...(maxLength && { maxLength }) });
@@ -200,6 +207,7 @@ test('discovery handlers bound inputs and preserve closed Listing causes without
 });
 
 const compose = async (...args) => (await import('../../src/server.mjs')).createBuyerServerFromEnv(...args);
+const composed = ['keystore', 'reader'];
 const effects = events => events.filter(e => ['start', 'purchase'].includes(e));
 function purchase(reply, id, status = 'simulated_complete') {
   // The random ID can contain any of these words by chance, so it is checked by its form and only it is taken out.
@@ -211,7 +219,7 @@ function purchase(reply, id, status = 'simulated_complete') {
 }
 test('official MCP client drives stdio fixture seller, two approvals, status and exactly two fake wallet calls', async () => {
   const h = await cli(), evidenceMode = 'simulated-fixture', listingId = 'fixture-report';
-  assert.deepEqual(h.before, ['offline']);
+  assert.deepEqual(h.before, composed);
   expectResult(h.search, { evidenceMode, discoveryOnly: true, verified: false, listings: [{ listingId, version: 1, seller: 'fixture-seller' }] });
   expectResult(h.quote, { listingId, evidenceMode, verified: false });
   assert.deepEqual(h.events.filter(e => ['yes', 'start', 'purchase'].includes(e)), ['yes', 'start', 'yes', 'purchase']);
@@ -220,13 +228,15 @@ test('official MCP client drives stdio fixture seller, two approvals, status and
 });
 test('an invalid buyer wallet mode refuses startup', async t => {
   const s = reset(), connect = t.mock.method(McpServer.prototype, 'connect');
-  for (const mode of ['', ' keystore', 'other', null]) await assert.rejects(compose({ DACS_BUYER_WALLET_MODE: mode }), /wallet_mode_refused/);
+  for (const mode of [' keystore', 'other', null]) await assert.rejects(compose({ DACS_BUYER_WALLET_MODE: mode }), { message: 'wallet_mode_invalid' });
   assert.deepEqual(s.events, []);
   assert.equal(connect.mock.callCount(), 0);
 });
 test('the buyer refuses a non-testnet network before opening a runtime', async () => {
   const s = reset();
-  await assert.rejects(compose({ DACS_BUYER_NETWORK: 'other' }), /non_testnet_refused/);
+  for (const mode of [undefined, '', 'keystore']) {
+    await assert.rejects(compose({ ...bare, DACS_BUYER_WALLET_MODE: mode, DACS_BUYER_NETWORK: 'other' }, untouched), { message: 'non_testnet_refused' });
+  }
   assert.deepEqual(s.events, []);
 });
 test('nobody outside is told about approvals or receipts: an observer that a caller passes is never called', async t => {
@@ -235,11 +245,197 @@ test('nobody outside is told about approvals or receipts: an observer that a cal
   for (const i of [0, 1]) await answer(await s.link(i));
   purchase(await s.result, s.saved.purchaseId);
 });
-test('the registered four-tool server is the server connected to stdio', async () => {
-  const h = await cli();
+test('the registered four-tool server is the server connected to stdio', async t => {
+  const fetchFixture = `globalThis.fetch = async url => { console.error(new URL(url).origin); return Response.json({ listings: [] }); };`;
+  const h = await shipped(t, bare, 'data:text/javascript,' + encodeURIComponent(fetchFixture));
   assert.deepEqual(h.names, names);
-  assert.equal(h.search.structuredContent.listings.length, 1);
-  purchase(h.status, h.buy.structuredContent.purchaseId);
+  const search = await h.call('dacs_search', {});
+  assert.equal(search.isError, false);
+  assert.deepEqual(search.structuredContent.listings, []);
+  expectResult(await h.call('dacs_purchase_status', { purchaseId }), walletRequired, true);
+  assert.equal(h.diagnostics(), bare.DACS_DIRECTORY_ORIGIN + '\n');
+});
+
+const entry = fileURLToPath(new URL('../../src/server.mjs', import.meta.url));
+const bare = { DACS_DIRECTORY_ORIGIN: 'https://directory.invalid' };
+const walletRequired = { code: 'wallet_mode_required' };
+/** Options no refused or wallet-less start may read. */
+const trap = name => ({ get() { throw Error('read ' + name); }, enumerable: true });
+const untouched = Object.defineProperties({}, Object.fromEntries(['terminal', 'runtimeDeps', 'transport', 'clock'].map(name => [name, trap(name)])));
+
+/** Connect to the shipped entry over pipes with no setting but the given ones. */
+async function shipped(t, env, preload) {
+  const transport = new StdioClientTransport({ command: process.execPath, args: [...preload ? ['--import', preload] : [], entry], env, stderr: 'pipe' });
+  const client = new Client({ name: 'pipe', version: '1' });
+  let diagnostics = '';
+  transport.stderr.on('data', chunk => { diagnostics += chunk; });
+  t.after(() => client.close());
+  await client.connect(transport);
+  return { names: (await client.listTools()).tools.map(tool => tool.name), diagnostics: () => diagnostics,
+    call: (name, args) => client.callTool({ name, arguments: args }) };
+}
+
+// Runs in its own process, so its list holds every module the server loads and nothing a test loaded before.
+const probe = `
+  import { registerHooks } from 'node:module';
+  const loaded = [], fetched = [];
+  registerHooks({ load(url, context, next) { loaded.push(url); return next(url, context); } });
+  const { createBuyerServerFromEnv } = await import(process.argv[3]);
+  const { Client } = await import('@modelcontextprotocol/sdk/client/index.js');
+  const { InMemoryTransport } = await import('@modelcontextprotocol/sdk/inMemory.js');
+  const refuse = name => ({ get() { throw Error('read ' + name); } });
+  const runtimeDeps = Object.defineProperties({ fetchImpl: async url => { fetched.push(new URL(url).origin); return Response.json({ listings: [] }); } },
+    { loadKeystore: refuse('loadKeystore'), openWallet: refuse('openWallet'), observe: refuse('observe'), now: refuse('now') });
+  const options = Object.defineProperties({ runtimeDeps }, { terminal: refuse('terminal'), transport: refuse('transport'), clock: refuse('clock') });
+  const server = await createBuyerServerFromEnv(JSON.parse(process.argv[1]), options);
+  const [host, peer] = InMemoryTransport.createLinkedPair(), client = new Client({ name: 'probe', version: '1' });
+  await server.connect(host);
+  await client.connect(peer);
+  const replies = [], before = fetched.length;
+  for (const [name, args] of JSON.parse(process.argv[2])) replies.push(await client.callTool({ name, arguments: args }));
+  await client.close();
+  const own = loaded.filter(url => url.includes('/buyer/src/')).map(url => url.split('/').at(-1)).sort();
+  console.log(JSON.stringify({ own, before, fetched, replies }));
+`;
+
+async function withoutWallet(t, setting) {
+  const state = join(directory(t), 'state'), env = { ...bare, ...setting, DEMOS_STATE_DIR: state, DEMOS_KEYSTORE: join(state, 'wallet.json') };
+  const h = await shipped(t, env);
+  assert.deepEqual(h.names, names);
+  expectResult(await h.call('dacs_get_listing', coords), { error: 'buyer_operation_refused' }, true);
+  expectResult(await h.call('dacs_buy', coords), walletRequired, true);
+  expectResult(await h.call('dacs_purchase_status', { purchaseId }), walletRequired, true);
+  assert.equal(h.diagnostics(), '');
+
+  const calls = [['dacs_get_listing', coords], ['dacs_buy', coords], ['dacs_purchase_status', { purchaseId }], ['dacs_search', {}]];
+  const child = spawnSync(process.execPath, ['--input-type=module', '-e', probe, JSON.stringify(env), JSON.stringify(calls), entry],
+    { cwd: fileURLToPath(new URL('../../', import.meta.url)), encoding: 'utf8', timeout: 20_000 });
+  assert.equal(child.status, 0, child.stderr);
+  const { own, before, fetched, replies: [listing, buy, status, search] } = JSON.parse(child.stdout);
+  // Neither the engine nor the runtime, a page, a wallet or a journal is ever loaded.
+  assert.deepEqual(own, ['approval-terminal.mjs', 'directory.mjs', 'server.mjs', 'tools-discovery.mjs']);
+  expectResult(listing, { error: 'buyer_operation_refused' }, true);
+  for (const reply of [buy, status]) expectResult(reply, walletRequired, true);
+  assert.deepEqual([search.isError, search.structuredContent.listings], [false, []]);
+  assert.deepEqual([before, fetched], [0, [bare.DACS_DIRECTORY_ORIGIN]]);
+  assert.equal(existsSync(state), false);
+
+  let reads = 0;
+  const runtimeDeps = { fetchImpl() { reads++; } };
+  for (const [origin, code] of [[undefined, 'directory_origin_required'], ['', 'directory_origin_required'], ['http://private.invalid', 'directory_origin_refused']]) {
+    await assert.rejects(compose({ ...setting, DACS_DIRECTORY_ORIGIN: origin }, { runtimeDeps }), { message: code });
+  }
+  assert.equal(reads, 0);
+}
+test('wallet mode absent', t => withoutWallet(t, {}));
+test('wallet mode empty', t => withoutWallet(t, { DACS_BUYER_WALLET_MODE: '' }));
+
+test('direct server without buyer', async t => {
+  const { createBuyerServer } = await import('../../src/server.mjs');
+  const register = t.mock.method(McpServer.prototype, 'registerTool');
+  const deps = Object.defineProperties({}, Object.fromEntries(['wallet', 'terminal', 'directoryClient', 'getListing', 'clock'].map(name => [name, trap(name)])));
+  for (const missing of [undefined, {}, { buyer: null }, deps]) {
+    assert.throws(() => createBuyerServer(missing), error => error instanceof TypeError && error.message === 'buyer_required');
+  }
+  assert.equal(register.mock.callCount(), 0);
+  // The fixed refusal belongs to two handlers. The same value from any other handler is an ordinary result.
+  const same = async () => walletRequired;
+  const call = await tools(t, { buyer: { buy: same, status: same }, getListing: same });
+  expectResult(await call('dacs_get_listing', coords), walletRequired, false);
+  expectResult(await call('dacs_buy', coords), { error: 'buyer_operation_refused' }, true);
+  expectResult(await call('dacs_purchase_status', { purchaseId }), { error: 'buyer_operation_refused' }, true);
+});
+
+const initialize = JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize',
+  params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'pipe', version: '1' } } }) + '\n';
+async function startupRefused(t, setting, code) {
+  const s = reset(), register = t.mock.method(McpServer.prototype, 'registerTool');
+  await assert.rejects(compose({ ...bare, ...setting }, untouched), { message: code });
+  assert.deepEqual([s.events, register.mock.callCount()], [[], 0]);
+  register.mock.restore();
+
+  const child = spawn(process.execPath, [entry], { env: { ...bare, ...setting } }), output = { stdout: '', stderr: '' };
+  for (const name of ['stdout', 'stderr']) child[name].on('data', chunk => { output[name] += chunk; });
+  child.stdin.on('error', () => {}); // the process may leave before it reads
+  child.stdin.write(initialize);
+  try {
+    const [status] = await once(child, 'close', { signal: AbortSignal.timeout(15_000) });
+    assert.deepEqual([status, output], [1, { stdout: '', stderr: 'Buyer startup refused\n' }]);
+  } finally { child.kill('SIGKILL'); }
+}
+test('invalid and old offline wallet modes', async t => {
+  for (const mode of ['other', ' keystore', 'offline']) await startupRefused(t, { DACS_BUYER_WALLET_MODE: mode }, 'wallet_mode_invalid');
+});
+test('fixture origin present empty and nonempty', async t => {
+  for (const [origin, mode] of [['', {}], ['http://127.0.0.1:9', {}], ['', { DACS_BUYER_WALLET_MODE: 'other' }], ['', { DACS_BUYER_WALLET_MODE: 'keystore' }]]) {
+    await startupRefused(t, { DACS_BUYER_FIXTURE_ORIGIN: origin, ...mode }, 'fixture_origin_refused');
+  }
+});
+
+test('over the verified Listing reader each wallet call waits for its own page decision', async t => {
+  let next = 0;
+  const s = await session(t, { chain: true }), pages = createPageDouble({ readLink: () => s.link(next++) });
+  s.result = s.buy();
+  for (const made of [[], ['start']]) {
+    pages.hold();
+    const decision = pages.approve();
+    await s.link(made.length);
+    assert.deepEqual(effects(s.events), made);
+    pages.release();
+    await decision;
+  }
+  const { purchaseId: id } = (await s.result).structuredContent;
+  purchase(await s.result, id);
+  purchase(await s.call('dacs_purchase_status', { purchaseId: id }), id);
+  assert.deepEqual([pages.cardsShown(), ...effects(s.events)], [2, 'start', 'purchase']);
+  for (const read of ['getStorageProgram', 'getAddressNonce']) assert.ok(s.requests.includes(read), read);
+  assert.ok(!s.events.includes('elicit'));
+});
+test('a denied page or a lost terminal at either approval makes no further wallet call', async t => {
+  for (const step of [1, 2]) for (const refusal of ['denied', 'terminal']) {
+    let next = 0, s;
+    const pages = createPageDouble({ readLink: () => s.link(next++), unavailableAt: refusal === 'terminal' ? step : null });
+    s = await session(t, { chain: true, deps: refusal === 'terminal' ? { terminal: pages.terminal } : {} });
+    s.result = s.buy();
+    if (step === 2) await pages.approve();
+    if (refusal === 'denied') await pages.deny();
+    expectResult(await s.result, { error: refusal === 'denied' ? 'buyer_operation_refused' : 'approval_terminal_unavailable' }, true);
+    if (refusal === 'denied') assert.equal(s.reason, ['first', 'second'][step - 1] + '_approval_declined');
+    assert.deepEqual(effects(s.events), step === 1 ? [] : ['start']);
+    assert.ok(!s.events.includes('elicit'));
+  }
+});
+test('the wallet keeps funded purchases on hold before any page opens', async t => {
+  const s = await session(t, { held: true });
+  const opened = s.active[0].promise.then(() => assert.fail('a page opened'));
+  expectResult(await Promise.race([s.buy(), opened]), { error: 'funded_purchase_unavailable' }, true);
+  assert.deepEqual([s.events, s.links], [composed, []]);
+  const h = await cli({ held: true, elicit: true });
+  expectResult(h.buy, { error: 'funded_purchase_unavailable' }, true);
+  assert.deepEqual([h.pages, h.elicited, h.before, effects(h.events)], [0, 0, composed, []]);
+});
+
+// Expected failures, listed in expected-failures.json: the funded hold answers before the first approval.
+const early = code => `buyer/src/server.mjs answered ${code} before the first approval page`;
+test('page unavailable with elicitation-capable client', async t => {
+  const s = await session(t, { held: true, deps: { terminal: createPageDouble({ unavailableAt: 1 }).terminal } });
+  const { error } = (await s.buy()).structuredContent;
+  assert.ok(error === 'approval_terminal_unavailable', early(error));
+  assert.deepEqual([s.links, effects(s.events), s.events.includes('elicit')], [[], [], false]);
+});
+test('keystore local-page Approval 1 and 2 success', async t => {
+  let next = 0;
+  const s = await session(t, { held: true }), pages = createPageDouble({ readLink: () => s.link(next++) });
+  s.result = s.buy();
+  const first = await Promise.race([s.result, s.active[0].promise]);
+  assert.ok(typeof first === 'string', early(first.structuredContent?.error));
+  for (const made of [[], ['start']]) {
+    await s.link(made.length);
+    assert.deepEqual(effects(s.events), made);
+    await pages.approve();
+  }
+  assert.equal((await s.result).isError, false);
+  assert.deepEqual([pages.cardsShown(), effects(s.events), s.events.includes('elicit')], [2, ['start', 'purchase'], false]);
 });
 test('default-clock approval lasts five minutes and refuses at its deadline', async t => {
   assert.deepEqual(effects((await cli()).events), ['start', 'purchase']);
@@ -292,7 +488,7 @@ test('unknown and interrupted purchases stay read-only after restart', async t =
     if (status === 'invalid') expectResult(reply, { error: 'buyer_operation_refused' }, true);
     else purchase(reply, id, status);
   }
-  assert.deepEqual(s.events, ['offline']);
+  assert.deepEqual(s.events, composed);
 });
 for (const [field, change] of Object.entries({ price: { price: { amount: '2', currency: 'DEM', kind: 'fixed' } },
   payee: { payee: 'changed' }, version: { version: 2 }, deliverable: { deliverableHash: 'changed' }, network: { network: 'unsupported' } })) {
@@ -310,7 +506,7 @@ for (const [field, change] of Object.entries({ price: { price: { amount: '2', cu
 test('non-testnet seller chain refused at dacs_get_listing', async () => {
   const h = await cli({ network: true });
   expectResult(h.quote, { error: 'buyer_operation_refused' }, true);
-  assert.deepEqual(h.before, ['offline']);
+  assert.deepEqual(h.before, composed);
 });
 test('concurrent duplicate dacs_buy reserves one purchase flow', async () => {
   const h = await cli({ duplicate: true });
@@ -321,7 +517,8 @@ test('concurrent duplicate dacs_buy reserves one purchase flow', async () => {
 async function withoutTerminal(elicit) {
   const h = await cli({ detached: true, elicit });
   expectResult(h.buy, { error: 'approval_terminal_unavailable' }, true);
-  assert.deepEqual(h.events, ['offline', 'reserved', 'eof', 'abort', 'prior']);
+  assert.deepEqual([h.pages, h.elicited], [0, 0]);
+  assert.deepEqual(h.events, [...composed, 'reserved', 'eof', 'abort', 'prior']);
 }
 test('client without human elicitation fails closed', () => withoutTerminal(false));
 test('the default CLI without a controlling terminal refuses approval with zero wallet effects', () => withoutTerminal(true));
@@ -334,7 +531,7 @@ test('without a terminal, dacs_buy refuses with approval_terminal_unavailable an
 test('keystore setup shares the admission endpoint and refuses a missing verifier without fallback', async t => {
   const register = t.mock.method(McpServer.prototype, 'registerTool');
   for (const fault of ['none', 'predecessor', 'admission', 'rpcUrl', 'fetchImpl', 'admit', 'url', 'fetch']) {
-    const block = Error('verifier unavailable'), s = reset({ block, modify(value) {
+    const block = Error('verifier unavailable'), s = reset({ block, held: true, modify(value) {
       const copy = { ...value };
       if (fault === 'url') copy.rpcUrl = 'https://other.invalid/';
       else if (fault === 'fetch') copy.fetchImpl = false;
