@@ -151,6 +151,37 @@ test('a resumed identity bundle must carry the matching challenge nonce, and an 
   assert.deepEqual(w.signed, []);
 });
 
+test('noteIdentity refuses a second bundle after a signed, failed or noted presentation, and noteAgreement refuses a second Agreement', async () => {
+  const other = (bundle) => ({ ...bundle, presentedAt: bundle.presentedAt - 1 });
+  // After a signed presentation.
+  const signed = await started('identity');
+  await assert.rejects(signed.gate.noteIdentity(other(signed.bundle), { challengeNonce: signed.challenge.sessionNonce }), mismatch('step'));
+  signed.gate.noteChallengeGeneratedAt(signed.generatedAt);
+  await signed.gate.checkVetRefs(signed.vetRefs, signed.draft);
+  // After a failed presentation attempt.
+  const held = later(), asked = later();
+  const failed = await started('open', { claimSignature: async () => { asked.resolve(); await held.promise; } });
+  await failed.gate.checkChallenge(failed.challenge, failed.bundle);
+  const pending = assert.rejects(failed.gate.signIdentity(failed.bundle), mismatch('expiry'));
+  await asked.promise;
+  failed.time = failed.challenge.expiresAt;
+  held.resolve();
+  await pending;
+  await assert.rejects(failed.gate.noteIdentity(failed.bundle, { challengeNonce: failed.challenge.sessionNonce }), mismatch('step'));
+  // After a noted presentation.
+  const noted = await started();
+  await noted.gate.noteIdentity(noted.bundle, { challengeNonce: noted.challenge.sessionNonce });
+  await assert.rejects(noted.gate.noteIdentity(other(noted.bundle), { challengeNonce: noted.challenge.sessionNonce }), mismatch('step'));
+  noted.gate.noteChallengeGeneratedAt(noted.generatedAt);
+  await noted.gate.checkVetRefs(noted.vetRefs, noted.draft);
+  await noted.gate.noteAgreement(noted.draft);
+  await assert.rejects(noted.gate.noteAgreement(noted.draft), mismatch('step'));
+  // After a signed Agreement.
+  const agreed = await started('agreement');
+  await assert.rejects(agreed.gate.noteAgreement(agreed.draft), mismatch('step'));
+  assert.deepEqual([failed.signed, noted.signed], [[], []]);
+});
+
 test('after a pending, an accepted and a signed resume the Agreement draft is still checked against the retained time and the Listing\'s bundles, and a signed resume asks for no new Agreement signature', async () => {
   for (const resume of ['pending', 'accepted', 'signed']) {
     const w = await started(), { gate, draft, vetRefs, generatedAt } = w;

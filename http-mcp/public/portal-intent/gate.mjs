@@ -453,10 +453,14 @@ export function createIntentGate({ approve, checkDelegation = null, sameWireProf
     },
     // Already presented (resume): checked and bound, nothing signed. Testnet: challengeNonce is the nonce saved with it.
     async noteIdentity(bundle, { challengeNonce } = {}) {
-      const checked = current();
+      const checked = current('identity');
       const mine = generation;
+      firstPresentation();
       const derived = await identityMessage(checked, bundle, { now: now(), resumeNonce: challengeNonce });
       alive(mine);
+      current('identity');
+      firstPresentation();
+      presented = true;
       bundleHash = derived.bundleHash;
       presentedAt = derived.presentedAt;
       used.add('identity');
@@ -490,10 +494,11 @@ export function createIntentGate({ approve, checkDelegation = null, sameWireProf
       return signature;
     },
     async noteAgreement(draft) {
-      const checked = current();
+      const checked = current('agreement');
       const mine = generation;
       const derived = await agreementFor(checked, draft);
       alive(mine);
+      current('agreement');
       agreementHash = derived.agreementHash;
       used.add('agreement');
     },
