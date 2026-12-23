@@ -254,7 +254,7 @@ test("the shared reader and the server's transaction check refuse the same malfo
 
 test('a malformed denomination is refused before reading the signature domain', () => {
   const seen = new Set();
-  const forks = { osDenomination: {}, get signatureDomain() { assert.fail('read signatureDomain'); } };
+  const forks = { osDenomination: {}, get signatureDomain() { return assert.fail('read signatureDomain'); } };
   assert.equal(txSignatureText({ chainId: 7, forks }, 'hash', seen), null);
   assert.equal(seen.size, 0);
 });
