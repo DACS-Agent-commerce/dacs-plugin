@@ -5,7 +5,7 @@ import {createKeystoreWalletActions} from '../../src/wallet.mjs';
 
 test('Node 20 refuses Start, Pay and resume before state, key or wallet access', async () => {
   assert.equal(process.versions.node.split('.')[0], '20');
-  const refusal = {message: 'purchase_runtime_requires_node_22_13'};
+  const refusal = {code: 'runtime_unsupported', message: /20\.19\./};
   let accesses = 0;
   const unexpected = () => { accesses++; throw Error('unexpected access'); };
   const store = {getPurchase: unexpected, savePurchase: unexpected, listPurchases: unexpected};

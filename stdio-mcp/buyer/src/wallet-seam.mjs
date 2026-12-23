@@ -10,6 +10,9 @@ import {createGuards} from './guards.mjs';
 import {createPurchaseJournal,createPurchaseStore} from './journal.mjs';
 import {PAYEE} from './payee.mjs';
 import {createReservationLane} from './reservation-lane.mjs';
+import {requirePurchaseRuntime} from './runtime-floor.mjs';
+
+export {requirePurchaseRuntime};
 
 /** Refusal code for purchases that require a funded wallet. */
 export const FUNDED_HOLD = 'funded_purchase_unavailable';
@@ -27,12 +30,6 @@ export function requireFundedPurchase() { throw refusal(FUNDED_HOLD); }
 /** Throw the funded purchase refusal unless the activation constant opens testnet purchases. */
 export function requireFundedPurchaseGate() {
   if (STDIO_PURCHASE_ACTIVATION !== 'testnet-tp1') throw refusal(FUNDED_HOLD);
-}
-
-/** Throw below Node 22.13 before accessing the keystore or journal. */
-export function requirePurchaseRuntime(version=process.versions.node) {
-  const [major,minor]=version.split('.').map(Number);
-  if(major<22 || (major===22 && minor<13)) throw Error('purchase_runtime_requires_node_22_13');
 }
 
 function syncAndClose(fd) { try{fsyncSync(fd);}finally{closeSync(fd);} }
