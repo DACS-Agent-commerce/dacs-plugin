@@ -56,6 +56,20 @@ const RESPONSE_LIMIT = 4 * 1024 * 1024;
 // The wallet phases that need signed admission: the two signing phases and the claim of a confirmed hash for broadcast.
 const SIGNED_BINDING_PHASES = new Set(['bind', 'signature', 'broadcast']);
 const PLAIN_CODE = /^[a-z0-9_]{1,64}$/;
+const WRITES_STOPPED = Object.freeze({ error: 'writes_stopped', message: 'writes are stopped while the stop file is present; readback stays available' });
+
+function validateStoppedNow(stoppedNow) {
+  if (stoppedNow === null) return () => false;
+  if (typeof stoppedNow !== 'function' || Object.prototype.toString.call(stoppedNow) === '[object AsyncFunction]') {
+    throw new TypeError('stoppedNow must be a synchronous function');
+  }
+  const check = () => { try { return stoppedNow() !== false; } catch { return true; } };
+  let first;
+  try { first = stoppedNow(); } catch { return check; }
+  if (typeof first?.then === 'function') Promise.resolve(first).catch(() => {});
+  if (typeof first !== 'boolean') throw new TypeError('stoppedNow must return a boolean synchronously');
+  return check;
+}
 
 const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 
@@ -82,6 +96,7 @@ const authHeaders = (req) => {
 // A confirmation or broadcast already taken for its grant is the one refusal with a code of its own, as its first request may
 // have reached the node.
 function relayFailure(res, error, unknown) {
+  if (error?.code === 'writes_stopped') return res.status(409).json(WRITES_STOPPED);
   if (error instanceof RelayAccessError && error.causeCode === ALREADY_FORWARDED) {
     return res.status(error.httpStatus).json({ error: ALREADY_FORWARDED, message: 'this request was already taken for this grant; read back, never resend' });
   }
@@ -129,7 +144,7 @@ function embeddedProfileAnswer(config) {
 // failures are never 502/503/504, never retried, and never logged with a capability.
 // With a resolver, as the app mounts it, it also answers the embedded-wallet profile route; with a fixed transport, only
 // for the testnet pin (tp1ProfileAnswer).
-function createNativeRelayRouter({ config, logger, nativeTransport, nativeTransportFor, nativeProfile, relayAccess, signedAdmission, signedTransport }) {
+function createNativeRelayRouter({ config, logger, nativeTransport, nativeTransportFor, nativeProfile, relayAccess, signedAdmission, signedTransport, isStopped = () => false }) {
   if (nativeTransport !== null && (nativeTransportFor !== null || !isDevnetAgreementTransport(nativeTransport))) {
     throw new TypeError('the native wallet relay requires one registered transport or one resolver');
   }
@@ -187,6 +202,7 @@ function createNativeRelayRouter({ config, logger, nativeTransport, nativeTransp
   // once at the turn (it burns the authentication), then `send` in the same tick. Every refusal is RelayAccessError.
   function signedRelayed(req, { wallet, phase }, admitSigned, send) {
     if (purchasePathHeld()) throw Object.assign(new RelayAccessError(), { causeCode: 'purchase_path_held' });
+    if (isStopped()) throw Object.assign(new Error(WRITES_STOPPED.message), { code: 'writes_stopped' });
     if (req.get('origin') !== config.publicOrigin) throw new RelayAccessError();
     const headers = { identity: req.get('identity'), timestamp: req.get('timestamp'), signature: req.get('signature') };
     const admit = () => {
@@ -196,6 +212,7 @@ function createNativeRelayRouter({ config, logger, nativeTransport, nativeTransp
     };
     const first = admit();
     return inQueue(first.operationId, () => {
+      if (isStopped()) throw Object.assign(new Error(WRITES_STOPPED.message), { code: 'writes_stopped' });
       const access = admit();
       if (access.operationId !== first.operationId || access.accountId !== first.accountId || access.wallet !== first.wallet) throw new RelayAccessError();
       const { requestHash } = admitSigned({ access, rawBody: req.rawBody, body: req.body, headers });
@@ -278,11 +295,12 @@ function createNativeRelayRouter({ config, logger, nativeTransport, nativeTransp
  * Without a transport the embedded wallet keeps its profile route and configured simulated or held routes.
  */
 export function createWalletRpcRouter({ config, fetchImpl = globalThis.fetch, logger, offlineAgreementBroker = null,
-  nativeTransport = null, nativeTransportFor = null, relayAccess = null, nativeProfile = null, signedAdmission = null, signedTransport = null }) {
+  nativeTransport = null, nativeTransportFor = null, relayAccess = null, nativeProfile = null, signedAdmission = null, signedTransport = null, stoppedNow = null }) {
+  const isStopped = validateStoppedNow(stoppedNow);
   if ((signedAdmission === null) !== (signedTransport === null)) throw new TypeError('signed relay needs both signedAdmission and signedTransport');
   if (signedTransport !== null && nativeTransport === null && nativeTransportFor === null) throw new TypeError('the signed relay requires the native wallet relay');
   if (nativeTransport !== null || nativeTransportFor !== null) {
-    return createNativeRelayRouter({ config, logger, nativeTransport, nativeTransportFor, relayAccess, nativeProfile, signedAdmission, signedTransport });
+    return createNativeRelayRouter({ config, logger, nativeTransport, nativeTransportFor, relayAccess, nativeProfile, signedAdmission, signedTransport, isStopped });
   }
   const router = express.Router();
   const enabled = config.embeddedWallet?.writes === 'simulated-loopback' && Boolean(config.chain);
@@ -327,6 +345,10 @@ export function createWalletRpcRouter({ config, fetchImpl = globalThis.fetch, lo
   router.post(WALLET_RPC_PATH, json, async (req, res) => {
     const kind = relayedCall(req.body);
     if (!kind) return res.status(403).json({ result: 403, response: 'not relayed', require_reply: false, extra: null });
+    if (kind.startsWith('execute:') && isStopped()) {
+      logger?.warn('wallet_rpc_writes_stopped', { call: kind });
+      return res.status(409).json(WRITES_STOPPED);
+    }
     if (kind.startsWith('execute:') && !fixtureObserved) {
       return res.status(409).json({ result: 409, response: 'not_simulated: the configured chain has not been observed as a simulated fixture', require_reply: false, extra: null });
     }
