@@ -23,32 +23,44 @@ real path of the keystore file, after any symlink. CI runs `npm run build`,
   testnet, the server starts. `dacs_search` queries the Directory,
   `dacs_get_listing` checks anchored Listings on chain, and `dacs_purchase_status`
   reads saved purchases from `<keystore>.purchases.json`. On a startup refusal it
-  prints `Buyer startup refused` to stderr and exits with code `1` (adding the lock
-  message when `<keystore>.purchase-lock` is taken).
+  prints only `Buyer startup refused` to stderr, with no error code, and exits
+  with code `1` (adding the lock message when `<keystore>.purchase-lock` is
+  taken).
 - **Testnet only.** Setting `DACS_BUYER_NETWORK` to any value other than
-  `demos-testnet` refuses with `non_testnet_refused`. Setting
-  `DEMOS_NETWORK=mainnet` or turning on `DEMOS_ALLOW_MAINNET` refuses with
-  `mainnet_refused`.
+  `demos-testnet` refuses startup. In keystore mode, setting
+  `DEMOS_NETWORK=mainnet` or turning on `DEMOS_ALLOW_MAINNET` also refuses
+  startup. None of these startup refusals prints an error code.
 
 ## Install
 
 Use Node.js `^22.22.2 || ^24.15.0` (`buyer/.nvmrc` pins `22.23.3`). Below Node
-`22.13`, keystore mode and buying refuse with `purchase_runtime_requires_node_22_13`
-before reading state or a keystore.
+`22.13`, keystore mode refuses to start (printing no error code) and `dacs_buy`
+refuses before reading state or a keystore.
 
 Both `stdio-mcp/package.json` and `stdio-mcp/buyer/package.json` pin
 `@kynesyslabs/dacs`, `@kynesyslabs/dacs-client`, and `@kynesyslabs/dacs-node` to
-`0.1.0-alpha.2` (and `stdio-mcp/package.json` pins `@kynesyslabs/demosdk` to
-`4.0.34`), with each archive's SHA-512 in the lock files. The three
-`@kynesyslabs/dacs*` packages are not published on the public npm registry. Prepare
-the archives and fill your npm cache first as `.github/workflows/stdio-buyer.yml`
-does with `scripts/ci/sdk-archives.mjs` and `scripts/ci/sdk-input.mjs`, then
-install, build, and stage from `stdio-mcp/`:
+`0.1.0-alpha.2`, and `stdio-mcp/package.json` pins `@kynesyslabs/demosdk` to
+`4.0.35`, with each archive's SHA-512 in the lock files. The three
+`@kynesyslabs/dacs*` packages are not published on the public npm registry, so
+plain `npm ci` cannot fetch them. Follow [Install](README.md#install) in the
+README (mirroring `.github/workflows/stdio-buyer.yml`): set `RUNNER_TEMP` to a
+new folder outside the checkout, pack the archives with
+`scripts/ci/sdk-archives.mjs` using Node `22.22.2` (the only version that script
+accepts), then switch to Node `22.23.3` to check them with
+`scripts/ci/sdk-input.mjs`, fill an npm cache with
+`scripts/ci/seed-sdk-cache.mjs`, install with `--ignore-scripts`, build, and
+stage:
 
 ```sh
-npm ci
+# With Node 22.22.2, from the repository root:
+node scripts/ci/sdk-archives.mjs "$RUNNER_TEMP/stdio-sdk-candidate" "$RUNNER_TEMP/stdio-sdk-work"
+
+# With Node 22.23.3, from stdio-mcp/:
+node ../scripts/ci/sdk-input.mjs --prepare buyer --candidate-dir "$RUNNER_TEMP/stdio-sdk-candidate"
+node ../scripts/ci/seed-sdk-cache.mjs buyer "$RUNNER_TEMP/stdio-sdk-candidate" "$RUNNER_TEMP/stdio-buyer-npm-cache"
+npm ci --ignore-scripts --no-audit --no-fund --prefer-offline --cache "$RUNNER_TEMP/stdio-buyer-npm-cache"
+npm --prefix buyer ci --ignore-scripts --no-audit --no-fund --prefer-offline --cache "$RUNNER_TEMP/stdio-buyer-npm-cache"
 npm run build
-npm --prefix buyer ci
 node buyer/scripts/stage-config.mjs
 ```
 
@@ -58,6 +70,12 @@ node buyer/scripts/stage-config.mjs
 
 ## Start the server
 
+Use a separate keystore for this server (see
+[Create a keystore](README.md#create-a-keystore)). The first start writes
+`<keystore>.purchase-only`, which stops the `demos_*` server from signing with
+that keystore. If `DEMOS_KEYSTORE` is unset, the server uses
+`<DEMOS_STATE_DIR>/wallet.keystore.json`.
+
 From an interactive shell in `stdio-mcp/`:
 
 ```sh
@@ -66,8 +84,9 @@ npm run start:buyer
 
 `prestart:buyer` stages the built files first, and the server then waits for an MCP
 client on stdin. In an MCP host, start `buyer/src/server.mjs` with Node directly.
-Do not launch it through a package runner, because runners print their own lines
-to stdout, where the host expects only MCP messages.
+Use the real path of the checkout (not a symlink) in the host command, or the
+server exits without starting. Do not launch it through a package runner, because
+runners print their own lines to stdout, where the host expects only MCP messages.
 
 ```json
 {
@@ -95,14 +114,14 @@ their link there.
 | Variable | Meaning |
 | --- | --- |
 | `DACS_BUYER_WALLET_MODE` | Set to `keystore` to open a purchase-only keystore wallet |
-| `DACS_BUYER_NETWORK` | Optional; if set, must be `demos-testnet` or startup refuses with `non_testnet_refused` |
+| `DACS_BUYER_NETWORK` | Optional; if set, must be `demos-testnet` or startup refuses (prints no error code) |
 | `DEMOS_WALLET_MODE` | Required in keystore mode; must be `purchase-only` |
 | `DEMOS_MCP_ENABLE_WRITES` | Required in keystore mode (`1`, `true`, `yes`, or `on`) |
 | `DEMOS_RPC_URL` | Canonical HTTPS URL of the pinned Demos testnet RPC node (no credentials, query, or fragment) |
 | `DACS_DIRECTORY_ORIGIN` | Canonical HTTPS origin of the DACS Directory (required in keystore mode) |
-| `DEMOS_STATE_DIR` | Absolute folder path in keystore mode; holds `limits.json` and the `KILL`/`STOP` stop files (`~/.demos-mcp` when unset outside keystore checks) |
+| `DEMOS_STATE_DIR` | Absolute folder path (defaults to `~/.demos-mcp` when unset); holds `limits.json` and the `KILL`/`STOP` stop files |
 | `DEMOS_KEYSTORE` | Keystore path; defaults to `<DEMOS_STATE_DIR>/wallet.keystore.json`. `DEMOS_MNEMONIC_FILE` is refused |
-| `DEMOS_NETWORK` / `DEMOS_ALLOW_MAINNET` | Testnet only; `DEMOS_NETWORK=mainnet` or truthy `DEMOS_ALLOW_MAINNET` refuses with `mainnet_refused` |
+| `DEMOS_NETWORK` / `DEMOS_ALLOW_MAINNET` | Testnet only in keystore mode; `DEMOS_NETWORK=mainnet` or truthy `DEMOS_ALLOW_MAINNET` refuses startup (prints no error code) |
 
 ## Tools
 
@@ -143,9 +162,11 @@ in `DEMOS_STATE_DIR` refuses them.
 
 ## Check a purchase
 
-`dacs_purchase_status` reads a purchase by the `purchaseId` that `dacs_buy`
-returned. It asks for no approval and sends nothing.
-Use it, not `dacs_buy`, to find out what happened to a purchase.
+`dacs_purchase_status` reads one purchase by its `purchaseId`. It asks for no
+approval and sends nothing. A refused or failed `dacs_buy` returns no
+`purchaseId`, and no tool lists purchases. In keystore mode, look under
+`purchases` in `<keystore>.purchases.json` for the ID and check it with
+`dacs_purchase_status` before calling `dacs_buy` again.
 
 The statuses `start_outcome_unknown` and `wallet_outcome_unknown` mean the server
 cannot tell whether that step took effect. It does not repeat the step and does not
@@ -165,7 +186,7 @@ paid.
 - `DACS_DIRECTORY_ORIGIN` (unset by default): if set to a canonical HTTPS origin,
   `dacs_search` queries that Directory, `dacs_get_listing` returns `verified: false`,
   `purchasable: false`, and `reason: 'chain_reader_unavailable'`, and `dacs_buy`
-  refuses with `chain_reader_unavailable`.
+  refuses with `buyer_operation_refused`.
 - Without `DACS_DIRECTORY_ORIGIN`, `dacs_get_listing` checks no on-chain Listing
   and returns `verified: false`.
 - In `dacs_buy`, both local terminal approvals (**Start** and **Pay**) run against

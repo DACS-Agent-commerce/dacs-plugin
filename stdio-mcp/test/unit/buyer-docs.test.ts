@@ -30,6 +30,7 @@ const relativeLinks = (markdown: string): string[] =>
   [...markdown.matchAll(/\]\(([^)\s]+)\)/g)].map((m) => m[1]!).filter((target) => !/^[a-z]+:/i.test(target));
 
 const headings = (markdown: string): string[] => [...markdown.matchAll(/^## (.+)$/gm)].map((m) => m[1]!);
+const allHeadings = (markdown: string): string[] => [...markdown.matchAll(/^#{1,6} (.+)$/gm)].map((m) => m[1]!);
 
 /** The fragment that GitHub gives a heading. */
 const fragment = (heading: string): string => heading.toLowerCase().replace(/[^\w\s-]/g, '').replace(/\s/g, '-');
@@ -44,7 +45,7 @@ function assertRelativeLinkResolves(sourceFile: string, target: string): string 
   const full = path.join(PACKAGE_ROOT, resolved);
   assert.ok(fs.existsSync(full) && fs.statSync(full).isFile(), `${sourceFile}: broken link target ${target}`);
   if (rawHash !== undefined) {
-    const targetHeadings = headings(read(resolved)).map(fragment);
+    const targetHeadings = allHeadings(read(resolved)).map(fragment);
     assert.ok(targetHeadings.includes(rawHash), `${sourceFile}: missing heading #${rawHash} in ${resolved}`);
   }
   return resolved;
@@ -84,7 +85,7 @@ test('buyer guide and design note are linked from the stdio README and all links
   for (const link of readmeLinks.filter((t) => t.startsWith(GUIDE) || t.startsWith(DESIGN_NOTE))) {
     assertRelativeLinkResolves('README.md', link);
   }
-  for (const doc of [GUIDE, DESIGN_NOTE]) {
+  for (const doc of [GUIDE, DESIGN_NOTE, CHECKER_GUIDE]) {
     for (const link of relativeLinks(read(doc))) assertRelativeLinkResolves(doc, link);
   }
 });
@@ -110,7 +111,7 @@ test('buyer signing seam is present in the checker document and design note and 
   });
   const packed = new Set(JSON.parse(report)[0].files.map((file: { path: string }) => file.path));
   const linked = new Set<string>([GUIDE, DESIGN_NOTE, CHECKER_GUIDE]);
-  for (const doc of [GUIDE, DESIGN_NOTE]) {
+  for (const doc of [GUIDE, DESIGN_NOTE, CHECKER_GUIDE]) {
     for (const link of relativeLinks(read(doc))) linked.add(assertRelativeLinkResolves(doc, link));
   }
   for (const file of linked) assert.ok(packed.has(file), `${file} is not in the packed archive`);
@@ -146,4 +147,23 @@ test('buyer documentation tool table equals the registered buyer tools', () => {
   for (const [name] of `${guide}\n${read(DESIGN_NOTE)}`.matchAll(/\bdacs_\w+/g)) {
     assert.ok(TOOL_NAMES.includes(name), `${name} is not a buyer tool`);
   }
+});
+
+test('buyer guide SDK and wallet library versions match package.json', () => {
+  const guide = read(GUIDE);
+  const stdioDeps: Record<string, string> = JSON.parse(read('package.json')).dependencies;
+  const buyerDeps: Record<string, string> = JSON.parse(read('buyer/package.json')).dependencies;
+  const dacsPin = guide.match(
+    /`@kynesyslabs\/dacs`, `@kynesyslabs\/dacs-client`, and `@kynesyslabs\/dacs-node` to\s+`([^`]+)`/,
+  );
+  assert.ok(dacsPin?.[1], `${GUIDE} does not state the pinned @kynesyslabs/dacs* version`);
+  for (const pkg of ['@kynesyslabs/dacs', '@kynesyslabs/dacs-client', '@kynesyslabs/dacs-node']) {
+    assert.ok(stdioDeps[pkg], `package.json is missing ${pkg}`);
+    assert.equal(dacsPin[1], stdioDeps[pkg], `${GUIDE} disagrees with package.json on ${pkg}`);
+    assert.equal(dacsPin[1], buyerDeps[pkg], `${GUIDE} disagrees with buyer/package.json on ${pkg}`);
+  }
+  const demosdkPin = guide.match(/`@kynesyslabs\/demosdk` to\s+`([^`]+)`/);
+  assert.ok(demosdkPin?.[1], `${GUIDE} does not state the pinned @kynesyslabs/demosdk version`);
+  assert.ok(stdioDeps['@kynesyslabs/demosdk'], 'package.json is missing @kynesyslabs/demosdk');
+  assert.equal(demosdkPin[1], stdioDeps['@kynesyslabs/demosdk'], `${GUIDE} disagrees with package.json on @kynesyslabs/demosdk`);
 });
