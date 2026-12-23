@@ -611,11 +611,25 @@ const LARGEST = freeze({
     intentId: anyUuid, settlementId: freeId, release: false, retained: parts, historySeq: last, expectedRevision: last, state: 'closed-refused', code}),
 });
 
+// A close may create an empty slot map. An open settlement can still acquire a fully escaped refusal code.
+const refusalGrowth = jsonBytes({state: 'closed-refused', code: freeId}) - jsonBytes({state: 'open'});
+export function otherClosings({approvals = {}, useIntents = {}, settlementIntents = []}, id) {
+  let section = 0, other = 0;
+  for (const [key, records] of Object.entries(approvals)) {
+    if (key === id) continue;
+    const count = Object.values(records).filter(record => !record.closed).length;
+    if (count) section += count * LARGEST.closing + (useIntents[key] ? 0 : memberBytes(key, {}));
+  }
+  for (const row of settlementIntents) if (row.purchaseId !== id && row.state === 'open') other += refusalGrowth;
+  return {section, other};
+}
+
 /**
  * The most bytes purchase `id` can still add to a journal: `section` to its approval maps, `other` outside them, and `renewal`, the part of
  * `section` that the record of one more renewal takes. For a purchase the journal does not know, that is the largest whole purchase.
  */
-export function largestRest({revision, approvals = {}, useIntents = {}, entries, reservations = [], settlementIntents = []}, id) {
+export function largestRest(document, id) {
+  const {revision, approvals = {}, useIntents = {}, entries, reservations = [], settlementIntents = []} = document;
   const records = approvals[id] ?? {}, slots = useIntents[id] ?? {}, open = records.R && !records.R.closed;
   // A renewal that is saved may still have to save its one delegation, so that stays counted until the next record replaces it.
   const renewal = records[1]?.closed && !open ? 0 : LARGEST.renewal + LARGEST.closing;
@@ -637,6 +651,13 @@ export function largestRest({revision, approvals = {}, useIntents = {}, entries,
     const own = row => row.purchaseId === id && row.stage === stage, held = reservations.find(row => own(row) && ['open', 'linked'].includes(row.state));
     if (!held?.binding) other += Math.max(0, LARGEST.reservation - (held ? rowBytes(held) : 0));
     if (!settlementIntents.some(row => own(row) && row.state === 'done')) other += LARGEST.outcome;
+  }
+  // Include these closes in the move before a claim too, even if they cost more than a fresh preview.
+  const claiming = document.active === null && entries[id]?.payment === 'approved' && slots['2:payment']?.writeState === 'approved';
+  if (claiming || (document.active === id && entries[id]?.payment === 'issued')) {
+    const closing = otherClosings(document, id);
+    section += closing.section;
+    other += closing.other;
   }
   return {section, other, renewal};
 }

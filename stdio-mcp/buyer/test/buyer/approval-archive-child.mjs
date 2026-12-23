@@ -151,7 +151,9 @@ export async function leaveRoom(journal, owner, id, {bound, short = 0, issued = 
   const bind = (n, padding) => section => addBinding(section, {purchaseId: idOf(n), approval: 1, binding: approvalsOf(idOf(n), {padding}).approval1});
   for (let n = 8001, left; (left = missing(await journal.read())) > 0; n++) {
     const section = journal.approvalView(owner), empty = bytesOf(bind(n, 0)(section)) - bytesOf(section);
-    await journal.updateApprovals(owner, bind(n, (left > 55_000 ? 50_000 : left) - empty));
+    // The issuing payment also reserves the new binding's close and its first empty slot map.
+    const close = issued ? 40 + bytesOf({[idOf(n)]: {}}) - 1 : 0;
+    await journal.updateApprovals(owner, bind(n, (left > 55_000 ? 50_000 : left) - empty - close));
   }
 }
 

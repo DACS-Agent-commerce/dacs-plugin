@@ -226,7 +226,8 @@ row('in a journal that is already full another purchase can still be closed, so 
   const w = await createWorld(t), waiting = idOf(7001), finished = idOf(7002);
   await paidStep(w, 'payment', ({owner, input}) => w.runPaid(owner, input));
   await w.journal.withLock(async owner => { for (const id of [waiting, finished]) await w.journal.updateApprovals(owner, bind(id, 0)); });
-  await fillTo(w.journal, PURCHASE_JOURNAL_MAX_BYTES - 100, async change => {
+  await w.journal.withLock(owner => w.journal.updateUnderOwner(owner, saved => { saved.settlementIntents = [openSettlement(finished)]; }));
+  await fillTo(w.journal, PURCHASE_JOURNAL_MAX_BYTES - 1556 - 100, async change => {
     const saved = document(w);
     change(saved);
     fs.writeFileSync(w.journalFile, JSON.stringify({...saved, revision: saved.revision + 1}));
@@ -234,9 +235,39 @@ row('in a journal that is already full another purchase can still be closed, so 
   await w.reopen();
   await w.journal.withLock(async owner => {
     await refuses(w, FULL, () => w.journal.updateUnderOwner(owner, saved => { saved.reservations.at(-1).key += 'k'; }));
+    await refuseSettlement(w, owner);
+    assert.equal(document(w).settlementIntents[0].state, 'closed-refused');
     await w.guard.closeBinding(owner, {purchaseId: finished, approval: 1});
   });
   assert.deepEqual([waiting, finished].map(id => document(w).approvals[id][1].closed), [false, true]);
+});
+
+const openSettlement = purchaseId => ({purchaseId, key: JSON.stringify([purchaseId, 'anchor']), stage: 'anchor', intentId: randomUUID(),
+  settlementId: randomUUID(), release: true, historySeq: 1, expectedRevision: 1, state: 'open', retained: {priceOs: '0', networkFeeOs: '0', storageFeeOs: '0'}});
+const refuseSettlement = (w, owner) => w.journal.updateUnderOwner(owner, saved => {
+  Object.assign(saved.settlementIntents[0], {state: 'closed-refused', code: '\u0001'.repeat(256)});
+});
+
+row('another purchase can close an approval and a refused settlement without taking the payment result', async t => {
+  const w = await createWorld(t), other = idOf(7001);
+  await paidStep(w, 'payment', async ({owner, input, purchase: {id}}) => {
+    const {shown} = await w.runPaid(owner, input, 'permit');
+    await w.journal.updateApprovals(owner, bind(other, 0));
+    await w.journal.updateUnderOwner(owner, saved => { saved.settlementIntents = [openSettlement(other)]; });
+    await leaveRoom(w.journal, owner, id, {bound: 'file', issued: true});
+    const before = document(w), preview = largestRest(before, id), alone = largestRest({...before, settlementIntents: []}, id);
+    assert.equal(preview.other - alone.other, 1556, 'the move before the claim counts the close');
+    await w.claim(owner, shown);
+    assert.equal(free(w, id, 'file'), 0);
+    const saved = document(w), own = largestRest({...saved, active: null}, id), total = largestRest(saved, id);
+    assert.deepEqual([total.section - own.section, total.other - own.other], [66, 1556]);
+    await refuseSettlement(w, owner);
+    assert.equal(free(w, id, 'file'), 0);
+    await w.guard.closeBinding(owner, {purchaseId: other, approval: 1});
+    assert.ok(free(w, id, 'file') >= 0);
+    await w.settle(owner, id, 'payment');
+    assert.equal(purchaseRoom(document(w), id).payment, 'sent');
+  });
 });
 
 row('the live lane view keeps purchases with a pending or unreadable operator decision', () => {
