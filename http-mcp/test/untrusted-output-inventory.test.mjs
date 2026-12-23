@@ -9,7 +9,7 @@ import * as saved from '../src/portal/saved-state-view.mjs';
 import { PURCHASED_REPORT_SCRIPT } from '../public/portal/purchased-report.mjs';
 import { fakeDocument } from './helpers/portal-auto-dom.mjs';
 import { modelReport, UNSAFE } from './helpers/model-report.mjs';
-import { SURFACES, HOSTILE, PENDING_P46B, discoverSurfaces, mirrorSource, worlds, purchaseTools, purchasePath } from './helpers/output-surfaces.mjs';
+import { SURFACES, HOSTILE, PENDING_P46B, classify, discoverSurfaces, mirrorSource, worlds, purchaseTools, purchasePath } from './helpers/output-surfaces.mjs';
 
 const inventory = 'the inventory lists every retained surface that can carry outside text and fails when a surface is added without a row';
 const server = 'src/mcp/server.mjs', routes = 'src/portal/routes.mjs';
@@ -312,4 +312,12 @@ test("seller JSON data holding an array of 200,000 elements, an object of 200,00
   const source = readFileSync(new URL('../src/mcp/seller-content.mjs', import.meta.url), 'utf8');
   assert.ok(source.includes('contentHash(delivery.report)'));
   assert.ok(source.indexOf('contentHash(delivery.report)') < source.indexOf('escapeJson(delivery.report)'));
+});
+
+test('the fee limit of a saved delivery is listed as the server\'s own number, and nothing else passes in its place', () => {
+  const id = 'portal:POST ' + purchasePath + '/view', view = feeCeilingOs => classify([], id, { delivery: { id: 'delivery', state: 'issued', feeCeilingOs } }, 'answer');
+  for (const value of ['1', '4200000001', '9'.repeat(19)]) view(value);
+  for (const value of ['Seller note', '1 DEM', '0', '-1', '1.5', '', '9'.repeat(20), 4200000001, null, { note: '1' }]) {
+    assert.throws(() => view(value), { message: new RegExp('^(not a checked number|unclassified): ' + id.replace(/[/:]/g, '.') + '#answer.delivery.feeCeilingOs') }, String(value));
+  }
 });

@@ -730,7 +730,7 @@ Files: 907 (verbatim 395, edited 247, changed here 100, added 165).
 | `http-mcp/test/ui-status.test.mjs` | `6d50785684261ceb915f5f29332049ed3bd06d3a` | edited: comments and test names: internal review and process references removed; then changed here: the list of fields known to reach the model raw is removed and the test expects none; then changed here: TP-1 instructions and CREATE evidence |
 | `http-mcp/test/unit.test.mjs` | `cc2305f59d73dbf4a6e9a34186ca1fa5718affea` | edited: client address replaced by a documentation address; then changed here: single test root and carry-over results |
 | `http-mcp/test/unsupported-node-fee.test.mjs` | `f5559258e76df9cc5852e9d13825dcd552c1a19e` | verbatim |
-| `http-mcp/test/untrusted-output-inventory.test.mjs` | `9eab569e74a99d0f0563b26c89b96a56f393041b` | added: the inventory of surfaces that carry outside text, and tests of their size bounds |
+| `http-mcp/test/untrusted-output-inventory.test.mjs` | `560c85dc679c161ca441d96a6b450a72d72b7f7f` | added: the inventory of surfaces that carry outside text, and tests of their size bounds |
 | `http-mcp/test/v2-health.test.mjs` | `ffe4ce270556664372c03148aafc09bc3b13e767` | verbatim |
 | `http-mcp/test/v2-publication-removal.test.mjs` | `6bf71e6a944d456415203a6d7f35839f399c2e3b` | edited: two tests that read deploy scripts that are not carried deleted; unused imports removed; then changed here: wording for the purchase cancellation hold |
 | `http-mcp/test/wallet-additional-fee-hold.test.mjs` | `4aa49aae05fa719992cc71c19ae3fd3ad5e13d34` | verbatim |
