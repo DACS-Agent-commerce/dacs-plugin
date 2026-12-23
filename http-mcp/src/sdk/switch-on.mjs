@@ -279,7 +279,7 @@ function sessionBuilder(build) {
 // `retireAll` drops every finished session for shutdown. Building a new one first sweeps those
 // that are not live. A removed entry is dropped once: deleted and handed to `dispose(session)` in the same turn, so a
 // later entry for the same key never shares its parts. A stale build answers not_found and publishes nothing; a failed
-// one waits for its own cleanup and keeps its error. A call that already holds a session's objects keeps them.
+// one waits for its own cleanup and keeps its error. A call that already holds a session's objects stops at its next connection check.
 // An entry keeps the wallet link it was made for (`linkOf`), so a wallet linked again gets a new session, not the old one.
 function createBuyerSessions({ live, linkOf, shuttingDown, build, dispose }) {
   const sessions = new Map();
@@ -316,8 +316,8 @@ function createBuyerSessions({ live, linkOf, shuttingDown, build, dispose }) {
     return entry.objects.then((record) => {
       // Recheck each waiter, including one reusing an already resolved session.
       if (sessions.get(session) !== entry || !live(entry)) throw notFound();
-      // A bound action keeps its service and the closed transport's own refusal.
-      // Shutdown cannot publish a new build, resume a reader or enable relay access.
+      // Shutdown drops every finished session first, so the check above already refuses then.
+      // This one stays as a second refusal: no new build, reader or relay access after shutdown started.
       const closing = shuttingDown();
       if (!forRelay && closing) throw notFound();
       if (forRelay && !closing) entry.relay = true;
