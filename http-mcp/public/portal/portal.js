@@ -330,7 +330,8 @@ const UNKNOWN_OUTCOME = {
 
 // The pinned wallet answers these before it signs anything.
 const NOTHING_SIGNED = new Set(['user_rejected', 'held_for_review']);
-const RECORD_UNSURE = new Set(['busy', 'eb_persist_failed']);
+// Codes that can follow a signature or mean the wallet could not save never prove that nothing was sent.
+const NEVER_PROVES = /^(?:locked|payload_mismatch|sdk_error|writes_stopped)$|^(?:eb|stop_check|tp1)_/;
 const senderFor = (proof) => (tx, options) => walletSend(tx, { ...options, proof });
 async function emptyHistory(wallet, lane) {
   try {
@@ -382,10 +383,11 @@ async function walletSend(tx, { kind = 'payment', effect, proof } = {}) {
     }
     // Any other failure keeps the note this call made: it may name an earlier attempt, or come after the confirm request.
     if (proof && res?.success === false) {
-      const code = res.error?.code;
+      const code = res.error?.code, state = res.data?.state;
+      const held = state === undefined || state === 'held';
       const empty = noted && await emptyHistory(wallet, JSON.stringify(['pay', id, nonce]));
-      proof.empty = !proof.blocked && empty && code !== 'locked' && !findHash(res);
-      proof.local = proof.empty && !RECORD_UNSURE.has(code);
+      proof.empty = !proof.blocked && empty && held && typeof code === 'string' && !NEVER_PROVES.test(code) && !findHash(res);
+      proof.local = proof.empty && code !== 'busy';
       if (proof.local && proof.pending?.()) paymentNotes.clear(id);
     } else if (noted && res?.success === false && NOTHING_SIGNED.has(res.error?.code)) paymentNotes.clear(id);
     envelopeError(res);
@@ -778,12 +780,14 @@ async function purchaseFlow(id) {
     : [el('p', { class: 'warn', role: 'alert' }, 'This payment may have been sent, and this page has no answer from the wallet. Unlock the wallet that was asked and check its record before doing anything else.'),
       action('Check this payment in your wallet', () => checkPayment(nonce))]);
   let lastSellerIdentity;
+  const UNSENT_OUTCOMES = new Set(['no_transaction_reported', 'not_broadcast', 'hash_required']);
+  const UNKNOWN_STATUSES = new Set(['payment_handoff', 'payment_uncertain', 'broadcast_reported']);
   let unsent = null, lastView = null;
   const unsentText = (status) => {
     const fact = 'Nothing was sent. Nothing was paid.';
     const terms = unsent.kind === 'terms' ? ' This payment has the same terms as a cancelled payment.' : '';
     const message = status === 'cancelled' ? `This purchase was cancelled. ${fact}`
-      : `${fact}${terms} You can cancel this purchase.`;
+      : `${fact}${terms} You can ask to cancel this purchase.`;
     return `${message} Keep your order number: ${id}.`;
   };
   const termsRows = (view) => {
@@ -811,8 +815,8 @@ async function purchaseFlow(id) {
     if (typeof unsent === 'object') {
       lastView = view;
       const outcome = view.verification?.outcome;
-      if (unsent && (paymentNotes.read(id) || ev.reportedTxHash || (view.status !== unsent.status && view.status !== 'cancelled') || (outcome != null && outcome !== 'no_transaction_reported'))) unsent = null;
-      else if (unsent && view.status === 'cancelled') unsent.status = 'cancelled';
+      if (unsent && !unsent.ended && (paymentNotes.read(id) || ev.reportedTxHash || (view.status !== unsent.status && view.status !== 'cancelled') || (outcome != null && !UNSENT_OUTCOMES.has(outcome)))) unsent = { ended: true };
+      else if (unsent && !unsent.ended && view.status === 'cancelled') unsent.status = 'cancelled';
     }
     const t = view.terms;
     const linkReminder = view.linkExpiresAt ? el('p', { class: 'warn' },
@@ -864,6 +868,7 @@ async function purchaseFlow(id) {
     if (view.status === 'agreement_pending') heading = sim('Review and sign the DACS Agreement');
     else if (simulatedProfile) heading = view.status === 'awaiting_approval' ? 'Approve simulated DEM purchase (SIMULATED fixture, not Demos testnet)' : 'Simulated DEM purchase status (SIMULATED fixture, not a DEM testnet purchase status)';
     else heading = view.status === 'awaiting_approval' ? 'Approve DEM testnet purchase' : 'DEM testnet purchase status';
+    const proven = typeof unsent === 'object' && !!unsent && !unsent.ended;
     const nodes = [
       el('h2', {}, heading),
       linkReminder,
@@ -873,14 +878,13 @@ async function purchaseFlow(id) {
         : null,
       details([...termsRows(view), ...(view.status === 'awaiting_approval' ? [['Approve before', new Date(t.approvalExpiresAt).toLocaleString()]] : [])]),
       renderShowcaseProgress(view.showcaseProgress, el),
-      ...protocolNodes(ev.protocol, ['agreement_pending', 'awaiting_approval', 'approved', 'payment_handoff'].includes(view.status), t.protocol?.transportBinding),
+      ...protocolNodes(ev.protocol, !proven && ['agreement_pending', 'awaiting_approval', 'approved', 'payment_handoff'].includes(view.status), t.protocol?.transportBinding),
       report,
     ];
     // Before payment, or once the server has read it back, a note says nothing new.
     const noteless = ['agreement_pending', 'broadcast_reported', 'settled_verified', 'payment_failed', 'payment_mismatch'];
     const note = noteless.includes(view.status) ? null : paymentNotes.read(id);
     if (note) nodes.push(...paymentWarning(note));
-    const proven = typeof unsent === 'object' && !!unsent;
     if (proven) nodes.push(el('p', { class: 'warn', role: 'alert' }, unsentText(view.status)));
     if (view.status === 'agreement_pending') {
       const agreementOnly = ev.protocol?.limits?.payment === 'held';
@@ -950,7 +954,8 @@ async function purchaseFlow(id) {
       nodes.push(el('p', {}, ev.next ?? 'Nothing more to do here. Check status in ChatGPT.'));
       if (view.verification?.outcome && !view.paymentStatus) nodes.push(el('p', { class: 'muted' }, `Verification: ${view.verification.outcome}`));
     }
-    for (const text of [view.ended?.text, proven ? null : view.paymentStatus]) if (text) nodes.push(el('p', { role: 'status' }, text));
+    const statusText = view.paymentStatus || (typeof unsent === 'object' && unsent?.ended && UNKNOWN_STATUSES.has(view.status) ? 'Payment status: unknown. Do not pay again.' : null);
+    for (const text of [view.ended?.text, proven ? null : statusText]) if (text) nodes.push(el('p', { role: 'status' }, text));
     flow(...compact(...nodes));
   };
   // Reports a wallet error and returns the last view the server answered, or `view` when no report of an unknown
@@ -965,7 +970,8 @@ async function purchaseFlow(id) {
         latest = await api(`/portal/api/purchase/${id}/report`, { token, ...body });
       } catch (failure) {
         if (!error.outcomeUnknown && !native) throw failure;
-        log('The wallet result could not be reported to the server.', 'warn');
+        const reason = native && Object.hasOwn(failure, 'code') && failure.message ? ` (${failure.message})` : '';
+        log(`The wallet result could not be reported to the server.${reason}`, 'warn');
       }
     };
     if (error.outcomeUnknown && error.txHash && !native) await report({ txHash: error.txHash });
@@ -1010,18 +1016,18 @@ async function purchaseFlow(id) {
             unsent = { kind: handoff && reported.verification === null ? 'terms' : 'wallet', status: reported.status };
         }
         render(reported);
-        if (unsent) return;
+        if (unsent && !unsent.ended) return;
         throw new Error(`Your wallet stopped with an error. This payment may have been sent. Do not pay again. Keep your order number: ${id}.`);
       }
       render(reported);
       throw error;
     }
     const reported = await api(`/portal/api/purchase/${id}/report`, { token, txHash });
-    log(`Wallet result reported${reported.paymentStatus && !unsent ? `. ${reported.paymentStatus}` : `; verification: ${reported.verification?.outcome ?? 'pending'}.`}`, reported.status === 'settled_verified' ? 'ok' : '');
+    log(`Wallet result reported${reported.paymentStatus ? `. ${reported.paymentStatus}` : `; verification: ${reported.verification?.outcome ?? 'pending'}.`}`, reported.status === 'settled_verified' ? 'ok' : '');
     render(reported);
   }
   window.addEventListener('storage', (event) => {
-    if (unsent && lastView && event.key === `dacs:payment:${id}` && (!event.storageArea || event.storageArea === localStorage)) render(lastView);
+    if (unsent && !unsent.ended && lastView && event.key === `dacs:payment:${id}` && (!event.storageArea || event.storageArea === localStorage)) render(lastView);
   });
   render(await api(`/portal/api/purchase/${id}/view`, { token }));
 }
