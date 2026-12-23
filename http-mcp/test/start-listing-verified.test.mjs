@@ -117,7 +117,8 @@ test('the real service refuses an indeterminate DEM rail, and the Start route re
   let operation;
   const token = 'fixture-token';
   const routerFactories = { agreementCreate: createAgreementCreateRouter, portal: options => createPortalRouter({
-    ...options, startIntents: undefined, purchases: {
+    // The purchase below is not in the store, where the shown status is looked up.
+    ...options, startIntents: undefined, shownPurchase: undefined, purchases: {
       portalOperation(id, presented) { assert.deepEqual([id, presented], [operation.id, token]); return operation; },
       async agreementIdentity(args) { assert.equal(args.address, operation.terms.buyer.wallet); return { operation }; },
       portalEvidence: () => ({}),

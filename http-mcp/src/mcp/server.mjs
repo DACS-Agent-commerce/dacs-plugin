@@ -16,7 +16,7 @@ import { sellerIdentityText } from '../seller-identities.mjs';
 import { GITHUB_VET_STATUS, GITHUB_DISPLAY_ONLY_PREFIX } from '../identity-signals/github.mjs';
 import { linkToken } from '../portal/routes.mjs';
 import { AGREEMENT_MODE } from '../sdk/purchase-hold.mjs';
-import { PAYMENT_OPEN_STATUSES, WALLET_RELEASE_STATES, paymentStatusText, walletReleaseText } from '../sdk/purchase-refusals.mjs';
+import { PAYMENT_OPEN_STATUSES, WALLET_RELEASE_STATES, outcomeUnknownText, paymentStatusText, walletReleaseText } from '../sdk/purchase-refusals.mjs';
 import { lastAnchorEvent, stoppedByLock, walletHolder } from '../sdk/unsent-agreement.mjs';
 import { uiResources, SHOWCASE_STATUS_RESOURCE_URI, uiHtml, LISTINGS_RESOURCE_URI, SIGNALS_LISTINGS_RESOURCE_URI, STATUS_RESOURCE_URI, REPORT_STATUS_RESOURCE_URI } from './ui.mjs';
 import { registerShowcaseStart } from './showcase-start.mjs';
@@ -302,7 +302,7 @@ export function createMcpServerFactory({ config, services, logger, showcaseLiveP
         accountId: account.id,
         wallets: services.accounts.listWallets(account.id),
         agents: services.agents.list(account.id).map(({ agent, operation }) => ({ agentId: agent.id, listingId: agent.listingId, status: agent.status, publicationStatus: operation?.status ?? null })),
-        purchases: services.ops.list(account.id, 20).filter((o) => o.kind === 'purchase').map((o) => ({ operationId: o.id, status: o.status, listingId: o.terms.listing.listingId, amount: priceForAccount(`${o.terms.price.amount} DEM`), updatedAt: o.updatedAt })),
+        purchases: services.ops.list(account.id, 20).filter((o) => o.kind === 'purchase').map((o) => ({ operationId: o.id, status: shownAs(o).status, listingId: o.terms.listing.listingId, amount: priceForAccount(`${o.terms.price.amount} DEM`), updatedAt: o.updatedAt })),
         authMode: config.authMode,
       };
       return ok(out, `${out.wallets.length} wallet(s), ${out.agents.length} agent(s), ${out.purchases.length} purchase(s).`);
@@ -427,8 +427,11 @@ export function createMcpServerFactory({ config, services, logger, showcaseLiveP
       ...(config.showcaseLedger ? { showcaseProgress: z.record(z.string(), z.unknown()) } : {}),
       protocol: z.record(z.string(), z.unknown()).optional().describe('DACS protocol purchases only: stage and separately reported layers (transfer, dacsPurchase, service, completedCopies, humanAcceptance) with limits'),
     });
-    const summarize = (operation, approvalUrl, chainMode) => ({
-      operationId: operation.id, status: operation.status, next: purchaseNext(operation, chainMode), approvalUrl,
+    // The status the purchase page shows too. `told` replaces the next step of one that ran out while a wallet may have its request.
+    const shownAs = ({ accountId, id, status }, shown = services.shownPurchase?.({ accountId, operationId: id, status })) => ({ status, ...shown,
+      told: shown?.outcomeUnknown ? { next: outcomeUnknownText(id, 'The purchase page') } : null });
+    const summarize = (operation, approvalUrl, chainMode, { status, told } = shownAs(operation)) => ({
+      operationId: operation.id, status, next: told?.next ?? purchaseNext(operation, chainMode), approvalUrl,
       linkExpiresAt: operation.handoffExpiresAt ?? null,
       terms: {
         network: operation.terms.network, rail: operation.terms.rail, buyerWallet: operation.terms.buyer.wallet, seller: operation.terms.seller.claim,
@@ -437,8 +440,8 @@ export function createMcpServerFactory({ config, services, logger, showcaseLiveP
         approvalExpiresAt: operation.terms.approvalExpiresAt,
       },
       termsHash: operation.termsHash,
-      ...(operation.terms.protocol ? { protocol: services.purchases.portalEvidence(operation).protocol } : {}),
-      ...(config.showcaseLedger ? { showcaseProgress: showcaseProgressForModel(showcaseProgress({ operation, history: services.ops.history(operation.id), protocol: services.purchases.portalEvidence(operation).protocol, evidence: services.purchases.portalEvidence(operation) })) } : {}),
+      ...(operation.terms.protocol ? { protocol: ((protocol) => protocol && { ...protocol, ...told })(services.purchases.portalEvidence(operation).protocol) } : {}),
+      ...(config.showcaseLedger ? { showcaseProgress: showcaseProgressForModel(showcaseProgress({ operation: { ...operation, status }, history: services.ops.history(operation.id), protocol: services.purchases.portalEvidence(operation).protocol, evidence: services.purchases.portalEvidence(operation) })) } : {}),
     });
     // One line per layer, so a DACS purchase is never summarized as one "done".
     const layerText = (protocol) => (protocol ? ` DACS ${protocol.stage}: transfer ${protocol.layers.transfer}; DACS purchase ${protocol.layers.dacsPurchase}; service ${protocol.layers.service}; completed copies ${protocol.layers.completedCopies}; human acceptance ${protocol.layers.humanAcceptance}.${protocol.deliveryDeadline ? ` Delivery deadline: ${protocol.deliveryDeadline.deadlineIso}; ${protocol.deliveryDeadline.pastDueMs > 0 ? `passed ${Math.floor(protocol.deliveryDeadline.pastDueMs / 1000)} seconds ago` : 'has not passed'}. ${protocol.deliveryDeadline.message ?? ''} ${protocol.deliveryDeadline.deliveryMessage ?? ''}` : ''}` : '');
@@ -490,11 +493,12 @@ export function createMcpServerFactory({ config, services, logger, showcaseLiveP
       const { account, denied } = principal(ctx, SCOPES.PURCHASES_WRITE);
       if (denied) return denied;
       const r = await services.purchases.prepare({ accountId: account.id, ...args, walletAddress: args.walletAddress?.toLowerCase() });
-      const out = { ...summarize(r.operation, r.approvalUrl, services.purchases.portalEvidence(r.operation).paymentMode), created: r.created, ...releaseOf(r), ...(config.sellerIdentities === 'on' ? { sellerIdentity: modelSellerIdentity(await services.sellerIdentities.read(r.operation.terms.seller.claim)) } : {}) };
+      const shown = shownAs(r.operation), out = { ...summarize(r.operation, r.approvalUrl, services.purchases.portalEvidence(r.operation).paymentMode, shown), created: r.created, ...releaseOf(r), ...(config.sellerIdentities === 'on' ? { sellerIdentity: modelSellerIdentity(await services.sellerIdentities.read(r.operation.terms.seller.claim)) } : {}) };
       // Text follows the persisted status: a replay of an existing purchase
       // never re-invites approval or payment.
       let text;
-      if (out.status === 'awaiting_approval') text = `${r.created ? 'Prepared' : 'Existing purchase, still'} awaiting approval (not approved, not paid): ${priceForSummary(out.terms.amount)} to ${out.terms.payee} for ${out.terms.listingId}@v${out.terms.version}. Approve in your wallet: ${r.approvalUrl}`;
+      if (shown.told) text = `Existing purchase ${out.operationId}: ${out.next}`;
+      else if (out.status === 'awaiting_approval') text = `${r.created ? 'Prepared' : 'Existing purchase, still'} awaiting approval (not approved, not paid): ${priceForSummary(out.terms.amount)} to ${out.terms.payee} for ${out.terms.listingId}@v${out.terms.version}. Approve in your wallet: ${r.approvalUrl}`;
       else if (out.protocol?.profile === 'dacs-chatgpt-plugin/sr2-wallet-agreement/v1' && out.protocol.stage === 'agreement-anchored') text = `Existing Agreement anchored. This does not establish payment or completion. ${out.next}`;
       else if (out.protocol?.storageGap) text = `DACS Agreement storage held: both parties signed, but the Agreement was not stored (protocol.storageGap says why). No storage approval or broadcast was issued; payment and completion remain held. ${out.next}`;
       else if (out.status === 'agreement_pending') text = `${r.created ? 'Prepared' : 'Existing'} DACS purchase awaiting the Agreement (nothing signed, not paid): ${priceForSummary(out.terms.amount)} to ${out.terms.payee} for ${out.terms.listingId}@v${out.terms.version}, job ${out.protocol?.jobId}. Review and sign the Agreement in your wallet: ${r.approvalUrl}`;
@@ -544,9 +548,9 @@ export function createMcpServerFactory({ config, services, logger, showcaseLiveP
       const { account, denied } = principal(ctx, SCOPES.PURCHASES_WRITE);
       if (denied) return denied;
       const r = await services.purchases.verifyDeal({ accountId: account.id, operationId: id, txHash }).catch((error) => unprovenPayment(error, account.id, id));
-      const out = { ...summarize(r.operation, null, r.verification?.chainMode), verification: r.verification ?? {} };
+      const shown = shownAs(r.operation), out = { ...summarize(r.operation, null, r.verification?.chainMode, shown), verification: r.verification ?? {} };
       const stage = r.operation.state?.protocol?.stage;
-      if (out.status === 'awaiting_approval' || (out.status === 'agreement_pending' && ['seller-committed', 'agreement-anchored'].includes(stage))) {
+      if (!shown.told && (out.status === 'awaiting_approval' || (out.status === 'agreement_pending' && ['seller-committed', 'agreement-anchored'].includes(stage)))) {
         out.next = HELD_PAYMENT_TEXT;
       }
       out.next += lockedText(r.operation);

@@ -30,7 +30,7 @@ import { createWalletRpcRouter } from './wallet-rpc.mjs';
 import { signedGrantRefusal } from './signed-grant-refusal.mjs';
 import { assertPurchasePathOpen } from '../sdk/purchase-hold.mjs';
 import { createApprovalWithdrawal } from '../sdk/approval-withdrawal.mjs';
-import { paymentStatusText, purchaseEndedText, purchaseRefusalText, walletReleaseText } from '../sdk/purchase-refusals.mjs';
+import { outcomeUnknownText, paymentStatusText, purchaseEndedText, purchaseRefusalText, walletReleaseText } from '../sdk/purchase-refusals.mjs';
 import { hasRunOut } from '../sdk/unsent-agreement.mjs';
 import { createStartIntents } from './start-intent.mjs';
 import { intentHookedAssets, validateIntentAssets } from './intent-hooks.mjs';
@@ -108,9 +108,10 @@ export function linkToken(secret, accountId, expires, nonce) {
 // action (recheck and the Start routes) answer it first.
 // endPurchase({ accountId, operationId, why }): with SDK purchases on, ends a purchase whose request no wallet fetched and
 // frees its wallet. Without it the decline route is not mounted and a page that ran out only shows its status.
+// shownPurchase({ accountId, operationId, status }): with SDK purchases on, how a purchase read as `status` is shown.
 export function createPortalRouter({ config, db, authServer, accounts, challenges, purchases, identityActions, sellerIdentities, linkSecret, logger, authenticateProbeBearer, chain, fetchImpl = globalThis.fetch, now = () => Date.now(), offlineAgreementBroker = null, timeline = createPurchaseStepLog({ logger }), relayAccess = null, createDelivery = null,
   nativeTransportFor = null, nativeProfile = null, signedAdmission = null, signedTransport = null,
-  stopped = null, startIntents = config.intentApproval === 'on' ? createStartIntents({ purchases, accounts, chain, now }) : null, startupRefusal = null, endPurchase = null }) {
+  stopped = null, startIntents = config.intentApproval === 'on' ? createStartIntents({ purchases, accounts, chain, now }) : null, startupRefusal = null, endPurchase = null, shownPurchase = null }) {
   const router = express.Router();
   const purchasePoll=createPurchasePoll(),signTimes=new Map();
   router.drainPurchasePolls=(options)=>purchasePoll.drain(options);
@@ -333,22 +334,24 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
     return !shown?.notSaved&&(operation.status==='agreement_pending'?!operation.state?.protocol?.signatures:shown?.stage==='awaiting-countersignature'?!operation.state.protocol.bundle?.buyerSignature:['awaiting_approval','approved'].includes(operation.status));
   };
   const deliveryView = operationId => { const retained = createDelivery?.forOperation(operationId); return retained ? savedStateView(retained, ['id', 'state', 'feeCeilingOs', 'retirement']) : null; };
-  const purchaseView = (operation, extra = {}, sellerIdentity = sellerIdentities?.cached(operation.terms.seller.claim)) => ({
+  const shownAs = ({ accountId, id: operationId }, status) => shownPurchase?.({ accountId, operationId, status }) ?? { status };
+  const purchaseView = (operation, extra = {}, sellerIdentity = sellerIdentities?.cached(operation.terms.seller.claim), read = operation.status, { status, outcomeUnknown } = shownAs(operation, read)) => ({
     id: operation.id,
-    status: operation.status,
+    status,
     terms: savedStateView(operation.terms, TERMS_MEMBERS),
     termsHash: operation.termsHash,
     delivery: deliveryView(operation.id),
     expiresAt: operation.expiresAt,
     linkExpiresAt: operation.handoffExpiresAt ?? null,
     // Only the report view shows the delivered report, so only then is it sent whole.
-    evidence: (config.showcaseReportView === true ? savedEvidenceView : savedStateView)(purchases.portalEvidence(operation), EVIDENCE_MEMBERS),
+    evidence: { ...(config.showcaseReportView === true ? savedEvidenceView : savedStateView)(purchases.portalEvidence(operation), EVIDENCE_MEMBERS),
+      ...(outcomeUnknown ? { outcomeUnknown, next: outcomeUnknownText(operation.id) } : {}) },
     // Only while this process runs the purchase's Agreement plan step.
     ...(purchases.planRunning?.(operation) ? { planRunning: true } : {}),
-    ...(endPurchase && operation.status === 'agreement_pending' ? { canDecline: true } : {}),
-    ...(config.portalAutoAdvance==='on'?{autoAdvance:{requiresSignature:requiresSignature(operation)}}:{}),
+    ...(endPurchase && status === 'agreement_pending' && !outcomeUnknown ? { canDecline: true } : {}),
+    ...(config.portalAutoAdvance==='on'?{autoAdvance:{requiresSignature:!outcomeUnknown&&requiresSignature(operation)}}:{}),
     ...(config.sellerIdentities === 'on' ? { sellerName: savedField(operation.state?.sellerDisplayName), ...(sellerIdentity ? { sellerIdentity: savedField(sellerIdentity) } : {}) } : {}),
-    ...(config.showcaseLedger ? { showcaseProgress: savedField(showcaseProgress({ operation, history: purchases.status(operation.accountId, operation.id).history, protocol: purchases.portalEvidence(operation).protocol, evidence: purchases.portalEvidence(operation) })) } : {}),
+    ...(config.showcaseLedger ? { showcaseProgress: savedField(showcaseProgress({ operation: { ...operation, status }, history: purchases.status(operation.accountId, operation.id).history, protocol: purchases.portalEvidence(operation).protocol, evidence: purchases.portalEvidence(operation) })) } : {}),
     ...extra,
   });
   if(config.portalAutoAdvance==='on')router.post('/portal/api/purchase/:id/auto/recheck',json,readApi(async(req)=>{
@@ -361,7 +364,9 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
   // Ends a purchase and answers what that did, as the page shows it; nothing when it changed nothing worth telling.
   const endBy = async ({ accountId, id: operationId }, why) => {
     const { ended, walletRelease } = await endPurchase({ accountId, operationId, why });
-    const text = [purchaseEndedText(ended), walletReleaseText(walletRelease)].filter(Boolean).join(' ');
+    // With an unknown outcome the page never says beside it that nothing was signed.
+    const unknown = ended.state === 'ended' && shownAs({ accountId, id: operationId }, purchases.status(accountId, operationId).operation.status).outcomeUnknown;
+    const text = [unknown ? null : purchaseEndedText(ended), walletReleaseText(walletRelease)].filter(Boolean).join(' ');
     return { ...(text ? { ended: { state: ended.state, text } } : {}), ...(walletRelease ? { walletRelease } : {}) };
   };
   // The page of a purchase that ran out or ended frees its wallet without a click. A refusal never changes the page's own answer.
@@ -372,7 +377,10 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
   router.post('/portal/api/purchase/:id/view', json, readApi(async (req) => {
     const operation = purchases.portalOperation(req.params.id, req.body?.token), ended = await ranOut(operation);
     const identity = config.sellerIdentities === 'on' ? await sellerIdentities.read(operation.terms.seller.claim) : undefined;
-    return purchaseView(purchases.portalOperation(req.params.id, req.body?.token), ended, identity);
+    const current = purchases.portalOperation(req.params.id, req.body?.token);
+    // The saved row keeps its status until an action saves the expiry. The page is given the client's status read, which
+    // shows a purchase past its approval window as expired.
+    return purchaseView(current, ended, identity, purchases.status(current.accountId, current.id).operation.status);
   }));
   // The buyer's No, before any wallet fetched the Agreement request. It signs nothing, so the link's token alone allows it.
   if (endPurchase) router.post('/portal/api/purchase/:id/decline', json, api(async (req) => {

@@ -4,17 +4,20 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { fork } from 'node:child_process';
 import { once } from 'node:events';
+import { canonicalize } from '@kynesyslabs/dacs';
 import './helpers/lift-purchase-hold.mjs';
 
 const { PURCHASE_SERVICE_ACTIVE } = await import('../src/sdk/activation-seams.mjs');
 const { bindStart, fetchRequest, openPurchase, releaseWorld, storeRequest, strandedAgreement } = await import('./helpers/stranded-agreement.mjs');
+const { toolRaw } = await import('./helpers/flows.mjs');
+const { sha256Hex } = await import('../src/util/ids.mjs');
 
 const PAST = -1;
 const NOTHING_SIGNED = 'Nothing was signed and nothing was paid. This purchase has ended.';
 const NO_TRANSACTION = 'No transaction was signed and nothing was paid. This purchase has ended.';
 const STARTED = 'The purchase already started. Nothing was ended. You can still say No on the Agreement page, as long as your wallet has not fetched the request.';
-const FETCHED = 'The purchase already started: a wallet fetched the Agreement request. This wallet stays locked. Do not approve it again. To buy now, use a new wallet.';
-const UNREADABLE = 'It cannot be read whether a wallet fetched the Agreement request. Nothing was ended, and this wallet stays locked. Do not approve it. Load this page again later. To buy now, use a new wallet.';
+const FETCHED = 'The purchase already started: a wallet fetched the Agreement request. This wallet stays locked. Do not approve it again.';
+const UNREADABLE = 'It cannot be read whether a wallet fetched the Agreement request. Nothing was ended, and this wallet stays locked. Do not approve it. Load this page again later.';
 const released = (state, { operationId }) => ({ state, purchaseId: operationId });
 const stageOf = async purchase => (await purchase.plan())?.stage;
 
@@ -182,6 +185,23 @@ test('an Agreement page that ran out before the fetch ends and frees the wallet 
   assert.deepEqual(await at(fetched.expiresAt, () => w.nextPrepare(buyer)), released('may-have-been-sent', fetched));
 });
 
+test('a page that ran out shows one outcome: its end when nobody fetched the stored request, and only the unknown outcome when that record is gone', async t => {
+  const w = await releaseWorld(t), buyer = await w.linkBuyer(), { db } = w.h.app;
+  for (const [name, gone, expected] of [['nobody fetched the stored request', false, ['expired', undefined, { state: 'ended', text: NO_TRANSACTION }]],
+    ['the record of the request is gone', true, ['agreement_pending', true, undefined]]]) await t.test(name, async () => {
+    const purchase = await strandedAgreement(w, buyer, { read: null }), { operationId } = purchase;
+    // The client marks the purchase before it gives the request to the server.
+    db.prepare("UPDATE operations SET state = json_set(state, '$.protocol.walletAnchorClaimed', json('true')), expires_at = ? WHERE id = ?").run(new Date(Date.now() + PAST).toISOString(), operationId);
+    assert.equal(w.stored(buyer, purchase).state.protocol.walletAnchorClaimed, true);
+    if (gone) assert.equal(db.prepare('DELETE FROM agreement_create_deliveries WHERE operation_id = ?').run(operationId).changes, 1);
+    for (const read of ['the first read', 'after the end is saved']) {
+      const page = await post(w, purchase, 'view');
+      assert.deepEqual([page.status, page.evidence.outcomeUnknown, page.ended], expected, read);
+      assert.equal(JSON.stringify(page).includes('It is not known whether'), gone, read);
+    }
+  });
+});
+
 test('a fetched or unreadable delivery record ends nothing, frees nothing and says what the buyer can do', async t => {
   const w = await releaseWorld(t), buyer = await w.linkBuyer(), { delivery } = w.h.app.services.switchOn;
   const change = sql => ({ operationId }) => w.h.app.db.prepare(`UPDATE agreement_create_deliveries SET ${sql} WHERE operation_id = ?`).run(operationId);
@@ -200,6 +220,53 @@ test('a fetched or unreadable delivery record ends nothing, frees nothing and sa
     for (const answer of answers) assert.deepEqual([answer.http, answer.ended, answer.walletRelease], [200, { state, text }, undefined], name);
     assert.equal(await w.saved(), before, name);
   }
+});
+
+test('a purchase whose request a wallet fetched is never called expired, also after the client saved the expiry and after a restart', async t => {
+  const w = await releaseWorld(t), buyer = await w.linkBuyer(), told = id => `Do not start or pay it a second time. Keep your order number: ${id}.`;
+  async function runOut(fetch) {
+    const purchase = await openPurchase(w, buyer);
+    await storeRequest(w, buyer, purchase);
+    if (fetch) assert.equal(fetchRequest(w, buyer, purchase).delivery.state, 'claimed');
+    w.h.app.db.prepare('UPDATE operations SET expires_at = ? WHERE id = ?').run(new Date(Date.now() + PAST).toISOString(), purchase.operationId);
+    return purchase;
+  }
+  const { fetched, control } = { fetched: await runOut(true), control: await runOut(false) };
+  async function read(purchase, page) {
+    const { operationId } = purchase, chat = await toolRaw(w.h, buyer.user, 'get_purchase_status', { operationId }), account = await toolRaw(w.h, buyer.user, 'get_account_status', {});
+    return { statuses: [page.status, chat.structuredContent.status, account.structuredContent.purchases.find(row => row.operationId === operationId).status],
+      texts: [page.evidence.next, chat.structuredContent.next, chat.structuredContent.protocol.next, chat.content.map(part => part.text).join('\n')],
+      unknown: page.evidence.outcomeUnknown, canDecline: page.canDecline, approvalUrl: chat.structuredContent.approvalUrl };
+  }
+  async function check(step, page) {
+    const { statuses, texts, unknown, canDecline, approvalUrl } = await read(fetched, page);
+    assert.deepEqual([statuses, unknown, canDecline, approvalUrl], [Array(3).fill('agreement_pending'), true, undefined, null], step);
+    for (const text of texts) assert.ok(text.includes(told(fetched.operationId)) && !/expired|new purchase|new wallet/i.test(text), `${step}: ${text}`);
+    assert.doesNotMatch(JSON.stringify(page), /new wallet/i, `${step}: an unknown outcome never sends the buyer to another wallet`);
+  }
+  // The same order asked for once more in the chat finds this purchase, and the answer offers nothing to approve.
+  const order = { ...w.prepareArgs(buyer) }, { db } = w.h.app, id = fetched.operationId;
+  delete order.accountId;
+  delete order.idempotencyKey;
+  db.prepare('UPDATE operations SET request_hash = ? WHERE id = ?').run(sha256Hex(canonicalize({ ...order, wallet: buyer.wallet })), id);
+  const { key } = db.prepare('SELECT idempotency_key AS key FROM operations WHERE id = ?').get(id);
+  await check('before the expiry is saved', await post(w, fetched, 'view'));
+  await check('the answer to a late No', await decline(w, fetched, 'agreement'));
+  assert.equal(w.stored(buyer, fetched).status, 'agreement_pending');
+
+  const { content, structuredContent: again } = await toolRaw(w.h, buyer.user, 'prepare_purchase', { ...order, idempotencyKey: key }), text = content.map(part => part.text).join('\n');
+  assert.deepEqual([again?.operationId, again?.created, again?.status, again?.approvalUrl], [id, false, 'agreement_pending', null], text);
+  assert.ok(text.startsWith(`Existing purchase ${id}: The time to approve this purchase is over.`) && text.includes(told(id)), text);
+  assert.doesNotMatch(text, /expired|nothing signed|not paid|review and sign|new wallet/i);
+  assert.equal(w.stored(buyer, fetched).status, 'expired', 'the client saved the expiry');
+  await check('after the expiry is saved', await post(w, fetched, 'view'));
+  await w.restart();
+  await check('after a restart', await post(w, fetched, 'view'));
+  assert.deepEqual((await post(w, fetched, 'view')).ended, { state: 'already-started', text: FETCHED });
+
+  const { statuses, texts, unknown } = await read(control, await post(w, control, 'view'));
+  assert.deepEqual([statuses.slice(0, 2), unknown], [['expired', 'expired'], undefined], 'nobody fetched this one');
+  for (const text of texts) assert.ok(!text?.includes('It is not known whether'), text);
 });
 
 test('after a restart a declined, an expired and a rejected purchase that nobody fetched are freed, and everything else stays held', async t => {

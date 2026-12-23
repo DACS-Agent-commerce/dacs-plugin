@@ -54,8 +54,8 @@ test('with the purchase hold closed cancel and prepare reach no release call, jo
   };
   const declined = await post('decline', { page: 'agreement' }), page = await post('view');
   assert.deepEqual([declined.ok, declined.error], [false, 'purchase_path_held']);
-  assert.deepEqual([page.ok, page.status, page.ended, page.walletRelease], [true, 'agreement_pending', undefined, undefined]);
-  assert.equal(await w.saved(), rows);
+  assert.deepEqual([page.ok, page.status, page.canDecline, page.ended, page.walletRelease], [true, 'expired', undefined, undefined, undefined], 'the page shows the client\'s status read');
+  assert.equal(await w.saved(), rows, 'and saves no expiry');
 });
 
 test('a payment that is not proven is shown as unknown, never as not paid or failed, and the answer says not to pay again', async t => {

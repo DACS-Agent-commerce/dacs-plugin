@@ -84,7 +84,7 @@ export async function transactionWallet(t, kind, { profile = 'testnet-tp1', exte
   const request = simulated ? anchorRequest(address, network) : create ? await agreement(buyer, binding, largest) : payment(address);
   const lane = JSON.stringify(create ? [kind, 'purchase'] : [kind, 'purchase', 1]);
   const journal = memoryAnchorJournal(), nonceLane = JSON.stringify([network, binding.chainIdentity, address]);
-  const w = { binding, request, journal, lane, nonceLane, rpcUrl: transactionTransport.rpcUrl, events: [], prompts: [], inputs: [], auths: [], confirms: [], posts: [], bindingHeaders: [], reads: 0, heights: 0, height: 41, stopReads: 0, clock: createFakeClock(),
+  const w = { binding, request, journal, lane, nonceLane, rpcUrl: transactionTransport.rpcUrl, events: [], prompts: [], inputs: [], auths: [], confirms: [], posts: [], bindingHeaders: [], reads: 0, feeReads: 0, heights: 0, height: 41, stopReads: 0, clock: createFakeClock(),
     indexedDB: createFakeIndexedDb(), fee: { networkFee: 2, rpcFee: 3 },
     network: { chainId: 7, simulated, chainIdentity: binding.chainIdentity, forks: { osDenomination: { activated: true, activationHeight: 0 }, signatureDomain: { activated: false } } } };
   w.rows = () => w.indexedDB.committedRecords(lane);
@@ -146,7 +146,7 @@ export async function transactionWallet(t, kind, { profile = 'testnet-tp1', exte
     async connect(url) { this.rpc_url = url; }
     async nodeCall(name) {
       if (name === 'getAddressNonce') return w.nonce ?? 0;
-      if (name === 'getNetworkParameters') return w.fee;
+      if (name === 'getNetworkParameters') { w.feeReads++; return w.fee; }
       if (name === 'getLastBlockNumber') {
         // The SDK reads the height while it signs, never between a confirmation and its broadcast.
         assert.ok(w.events.lastIndexOf('sign') > w.events.lastIndexOf('confirm'));
@@ -182,7 +182,7 @@ export async function transactionWallet(t, kind, { profile = 'testnet-tp1', exte
   // Another tab of the same page: its own session over the same stores and locks. `w.demos` is the newest one's.
   w.tab = async () => {
     const session = open({ DemosCtor: w.Runtime, validateMnemonic, transactionTransport,
-      approve(prompt) { w.prompts.push(prompt); w.onConsent?.(); return true; }, anchorJournal: w.journal,
+      approve(prompt) { w.prompts.push(prompt); w.onConsent?.(); return !w.declined; }, anchorJournal: w.journal,
       indexedDB: w.indexedDB, locks: w.locks, clock: w.clock });
     await session.importMnemonic(mnemonic);
     const sign = w.demos.crypto.sign.bind(w.demos.crypto);

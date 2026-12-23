@@ -251,7 +251,7 @@ async function assembleApp(options, cleanup) {
     resource_name: 'DACS testnet commerce',
   };
 
-  const services = { accounts, ops, directory, verifier, purchases, agents, identities, identityActions, sellerIdentities, linkSecret };
+  const services = { accounts, ops, directory, verifier, purchases, agents, identities, identityActions, sellerIdentities, linkSecret, shownPurchase: sdk?.shownPurchase ?? null };
   const factory = createMcpServerFactory({ config, services, logger });
   const maxRequestBodySize = 256 * 1024;
   const mcpHandler = createMcpHandler(factory, { legacy: 'stateless', maxRequestBodySize, onerror: (error) => logger.warn('mcp_protocol_error', { message: error.message }) });
@@ -369,7 +369,7 @@ async function assembleApp(options, cleanup) {
         stopped: createStopFileCheck({ dataDir: config.dataDir, logger }),
         authenticateProbeBearer: async (header) => verifyBearerToken(header, { verifier: await getVerifier(), resourceMetadataUrl: prmUrl }), chain, fetchImpl, now,
         ...native, timeline: purchaseSteps, startIntents, createDelivery, relayAccess: sdk?.relayAccess ?? null, startupRefusal: sdk?.startupRefusal ?? null,
-        endPurchase: sdk?.endPurchase ?? null }),
+        endPurchase: sdk?.endPurchase ?? null, shownPurchase: sdk?.shownPurchase ?? null }),
       agreementCreate: createDelivery
         ? Object.freeze({ delivery: createDelivery, challenges, purchases, accounts, relayAccess: sdk.relayAccess, starts: startIntents, signedAdmission, logger, now })
         : null,

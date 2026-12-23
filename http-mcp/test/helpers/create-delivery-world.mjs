@@ -61,7 +61,7 @@ export function deliveryWorld({ path = ':memory:', wallet = createEphemeralWalle
       return load(id);
     },
     portalEvidence: () => ({ protocol: { stage: 'agreement-signing' } }),
-    status: () => ({ history: [] }),
+    status: (_accountId, id) => ({ operation: load(id), history: [] }),
   };
   const accounts = { walletOwner: (address) => db.prepare('SELECT account_id FROM wallets WHERE address = ?').get(address)?.account_id };
   const starts = createStartIntents({ purchases, accounts, now: clock.now });

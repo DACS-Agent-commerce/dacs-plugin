@@ -290,7 +290,8 @@ export async function sellerComposition(t, { automaticRecheck = false } = {}) {
     return service;
   };
   const buyerOf = ({ accountId, terms }) => settled(accountId, terms.buyer.wallet);
-  Object.assign(facade, { portalEvidence: (operation) => buyerOf(operation).portalEvidence(operation.id, ops.handoffTokenFor(operation.id)), planRunning: (operation) => buyerOf(operation).planRunning(operation),
+  Object.assign(facade, { status: (accountId, id) => buyerOf(ops.get(accountId, id)).status(accountId, id, ops.handoffTokenFor(id)),
+    portalEvidence: (operation) => buyerOf(operation).portalEvidence(operation.id, ops.handoffTokenFor(operation.id)), planRunning: (operation) => buyerOf(operation).planRunning(operation),
     portalOperation(operationId, token) {
       const { accountId, wallet } = buyerFor({ operationId, token });
       return settled(accountId, wallet).portalOperation(operationId, token);
