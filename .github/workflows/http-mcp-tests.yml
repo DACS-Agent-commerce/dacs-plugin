@@ -9,7 +9,7 @@ on:
       - 'package.json'
       - 'package-lock.json'
   push:
-    branches: [main]
+    branches: [main, phase0-completion]
     paths:
       - 'http-mcp/**'
       - '.github/workflows/http-mcp-tests.yml'
@@ -21,8 +21,9 @@ permissions:
   contents: read
 
 concurrency:
-  # A new push to a pull request cancels its running test. Each push to main gets
-  # its own group, so a later push neither cancels nor replaces a pending run.
+  # A new push to a pull request cancels its running test. Each push to main or
+  # phase0-completion gets its own group, so a later push neither cancels nor
+  # replaces a pending run.
   group: ${{ github.workflow }}-${{ github.event_name == 'push' && github.sha || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 

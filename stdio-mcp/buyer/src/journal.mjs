@@ -8,12 +8,15 @@
 // operator to reconcile and remove it.
 //
 // Version 2 document:
-//   { version: 2, revision: n, active: purchaseId | null,
-//     entries:   { [purchaseId]: { payment: <state>, agreementAnchor: <state> } },
-//     purchases: { [purchaseId]: { status } or an offline engine record },
-//     reservations?: [...], moves?: [...], approvals?: {...}, useIntents?: {...} }
+//   { version: 2, revision: n, active: entryId | null,
+//     entries:   { [entryId]: { payment: <state>, agreementAnchor: <state> } },
+//     purchases: { [uuid]: { status } or an offline engine record },
+//     reservations?: [...], moves?: [...], settlementIntents?: [...], approvals?: {...}, useIntents?: {...} }
 //   <state> is one of approved, issued, done, failed. A wallet entry also holds termsHash, state,
 //   reservation, payee, amountOs and feeCeilingOs together. Saving a status leaves the entry alone.
+//   An entryId is the SDK's purchase ID or a UUID. Under an SDK purchase ID, `reservation` is that same
+//   ID. Under a UUID it is a UUID, which may differ from the entry's own. `purchases` takes only UUIDs.
+//   The UUID form exists for the purchase store in this file and is removed together with it.
 // Approval maps have their own strict record validator. The journal schema checks all other keys.
 // An `issued` agreement anchor or payment may have left the
 // process, so that entry must be the one `active` holder until its outcome is reconciled, and no update
@@ -25,7 +28,7 @@ import {AsyncLocalStorage} from 'node:async_hooks';
 import {randomBytes} from 'node:crypto';
 import {dirname} from 'node:path';
 import {isDeepStrictEqual} from 'node:util';
-import {checkApprovalTransition, validateApprovalSection} from './approval-records.mjs';
+import {checkApprovalTransition, isPurchaseOperationId, validateApprovalSection} from './approval-records.mjs';
 
 /** Maximum serialized journal size, in bytes, on both read and write. */
 export const PURCHASE_JOURNAL_MAX_BYTES = 1_048_576;
@@ -36,6 +39,8 @@ const WRITE_STATES = ['approved', 'issued', 'done', 'failed'];
 /** The write state whose outcome may have left the process: it holds the lane until reconciled. */
 const HOLDING_STATES = ['issued'];
 const PURCHASE_ID = /^[a-f0-9-]{36}$/;
+const isUuid = v => typeof v === 'string' && PURCHASE_ID.test(v);
+const isEntryId = v => isPurchaseOperationId(v) || isUuid(v);
 const MAX_TEXT_LENGTH = 256;
 const MAX_STAGE_KEY_LENGTH = 1550; // A JSON-escaped purchase ID and its stage.
 const MAX_MOVE_LENGTH = MAX_TEXT_LENGTH + ':payment'.length;
@@ -43,16 +48,20 @@ const MAX_RECORDS = 10_000;
 
 const INVALID = 'purchase_journal_unreadable';
 const UNCERTAIN = 'purchase_journal_commit_uncertain';
+const CALLBACK_WRITE = {ownerCode: 'journal_update_not_locked', inCallback: true};
 
 const PURCHASE_RECORD = {oneOf: [ENGINE_RECORD, {fields: {status: {kind: 'text'}}}]};
 const text = {kind: 'text'}, amount = {kind: 'amount'}, optionalText = {...text, optional: true};
 const stageFields = {stage: {kind: 'stage'}, key: {kind: 'stageKey'}};
-/** The only keys a journal document may hold, with each leaf's kind; anything else is refused. */
+/**
+ * The only keys a journal document may hold, with each leaf's kind; anything else is refused.
+ * The keys of an `each` map are UUIDs; with `purchaseIds` they may also be SDK purchase IDs.
+ */
 export const JOURNAL_RECORD_SCHEMA = deepFreeze({fields: {
   version: {kind: 'version'},
   revision: {kind: 'revision'},
   active: {kind: 'active'},
-  entries: {each: {
+  entries: {purchaseIds: true, each: {
     fields: Object.fromEntries(TRANSMITTING_KEYS.map(key => [key, {kind: 'writeState'}])),
     group: {
       termsHash: {kind: 'hash'}, state: {kind: 'purchaseState'}, reservation: {kind: 'reservation'},
@@ -69,6 +78,11 @@ export const JOURNAL_RECORD_SCHEMA = deepFreeze({fields: {
     binding: {optional: true, fields: {operationId: optionalText, reservedWriteId: optionalText}},
   }}},
   moves: {optional: true, list: {fields: {...stageFields, moveId: {kind: 'moveId'}, state: {kind: 'moveState'}}}},
+  settlementIntents: {optional: true, list: {fields: {
+    ...stageFields, purchaseId: {kind: 'id'}, intentId: {kind: 'id'}, settlementId: {kind: 'id'}, release: {kind: 'flag'},
+    retained: {fields: {priceOs: amount, networkFeeOs: amount, storageFeeOs: amount}},
+    historySeq: {kind: 'revision'}, expectedRevision: {kind: 'revision'}, state: {kind: 'settlementState'}, code: optionalText,
+  }}},
 }});
 const LEAVES = {
   stage: v => v === 'anchor' || v === 'payment',
@@ -76,9 +90,12 @@ const LEAVES = {
   moveId: v => typeof v === 'string' && v.length <= MAX_MOVE_LENGTH,
   intentState: v => ['open', 'linked', 'closed-refused', 'abandoned-no-write'].includes(v),
   moveState: v => v === 'open' || v === 'done',
+  settlementState: v => ['open', 'done', 'closed-refused'].includes(v),
+  id: v => typeof v === 'string' && v.length > 0 && v.length <= MAX_TEXT_LENGTH,
+  flag: v => typeof v === 'boolean',
   version: v => v === JOURNAL_VERSION,
   revision: v => Number.isSafeInteger(v) && v >= 0,
-  active: v => v === null || (typeof v === 'string' && PURCHASE_ID.test(v)),
+  active: v => v === null || isEntryId(v),
   text: v => typeof v === 'string' && v.length <= MAX_TEXT_LENGTH,
   request: v => typeof v === 'string' && v.length <= 1024,
   positive: v => Number.isSafeInteger(v) && v > 0,
@@ -94,7 +111,7 @@ const LEAVES = {
   writeState: v => WRITE_STATES.includes(v),
   hash: v => typeof v === 'string' && /^[0-9a-f]{64}$/.test(v),
   purchaseState: v => ['reserved', 'starting', 'started', 'paying', 'executed', 'failed'].includes(v),
-  reservation: v => typeof v === 'string' && PURCHASE_ID.test(v),
+  reservation: isEntryId,
   payee: v => typeof v === 'string' && /^0x[0-9a-f]{64}$/.test(v),
   amount: v => typeof v === 'string' && /^(0|[1-9][0-9]{0,38})$/.test(v),
 };
@@ -141,8 +158,8 @@ function matches(node, value, path, id = path.at(-1)) {
   }
   if (node.kind) return LEAVES[node.kind](value);
   if (!isObject || node.list) return false;
-  const keys = Object.keys(node.each ? value : fields);
-  let valid = node.tuple ? Array.isArray(value) && value.length === keys.length : plain(value) && (!node.each || (keys.length <= MAX_RECORDS && keys.every(key => PURCHASE_ID.test(key))));
+  const keys = Object.keys(node.each ? value : fields), isId = node.purchaseIds ? isEntryId : isUuid;
+  let valid = node.tuple ? Array.isArray(value) && value.length === keys.length : plain(value) && (!node.each || (keys.length <= MAX_RECORDS && keys.every(key => isId(key))));
   for (const key of keys) {
     const child = node.each ?? fields[key];
     if (child.optional === true && !Object.hasOwn(value, key)) continue;
@@ -156,6 +173,13 @@ function matches(node, value, path, id = path.at(-1)) {
 function checkNode(node, value, path) {
   if (!matches(node, value, path)) throw journalError(INVALID);
 }
+/** Checks that an entry reserves under its own SDK purchase ID, or a UUID entry under a UUID. An entry without a reservation passes. */
+function checkReservations(document) {
+  for (const [id, {reservation}] of Object.entries(document.entries)) {
+    if (reservation === undefined) continue;
+    if (isPurchaseOperationId(id) ? reservation !== id : !isUuid(reservation)) throw journalError(INVALID);
+  }
+}
 const holds = entry => TRANSMITTING_KEYS.some(key => HOLDING_STATES.includes(entry[key]));
 const holderOf = document => Object.keys(document.entries).filter(id => holds(document.entries[id]));
 /** Checks that `active` names an entry, and that it names the one entry holding an outcome if there is one. */
@@ -163,6 +187,11 @@ function checkActive(document) {
   if (document.active !== null && !Object.hasOwn(document.entries, document.active)) throw journalError(INVALID);
   const holders = holderOf(document);
   if (holders.length > 1 || (holders.length === 1 && document.active !== holders[0])) throw journalError('purchase_journal_active_holder_invalid');
+}
+
+/** A settlement intent carries a code exactly when a refusal closed it. */
+function checkSettlementCodes({settlementIntents = []}) {
+  if (settlementIntents.some(i => (i.state === 'closed-refused') !== Object.hasOwn(i, 'code'))) throw journalError(INVALID);
 }
 
 const approvalSection = ({approvals = {}, useIntents = {}}) => ({approvals, useIntents});
@@ -185,10 +214,13 @@ function checkApprovals(document, previous) {
  * Validates a whole version-2 document and returns it.
  * Throws purchase_journal_field_unknown (with the key `path`) for a key outside JOURNAL_RECORD_SCHEMA at
  * any depth, purchase_journal_active_holder_invalid unless the one entry holding an outcome is `active`,
- * approval_intent_invalid for invalid approval records and purchase_journal_unreadable for other shape errors.
+ * approval_intent_invalid for invalid approval records and purchase_journal_unreadable for other shape errors
+ * or a reservation that does not belong to its entry's ID.
  */
 export function validateJournal(document) {
   checkNode(JOURNAL_RECORD_SCHEMA, document, []);
+  checkReservations(document);
+  checkSettlementCodes(document);
   checkActive(document);
   checkApprovals(document);
   return document;
@@ -211,7 +243,9 @@ function requireHeldEntry(held, document) {
 /** Checks what a mutator left while it still carries the revision it was read at, which must be able to rise by one. */
 function checkCandidate(document, revision, held) {
   checkNode(JOURNAL_RECORD_SCHEMA, document, []);
+  checkReservations(document);
   if (document.revision !== revision || !LEAVES.revision(revision + 1)) throw journalError(INVALID);
+  checkSettlementCodes(document);
   requireHeldEntry(held, document);
   checkActive(document);
 }
@@ -307,9 +341,9 @@ async function withWalletLock(fs, lockPath, fn) {
 }
 
 /**
- * Creates the journal handle for one keystore. Construction touches no file. update and withLock take
- * the wallet lock themselves, so either one called while its caller holds that lock refuses
- * journal_update_not_locked.
+ * Creates the journal handle for one keystore. Construction touches no file. Without an explicit
+ * owner, update and withLock take the wallet lock themselves and refuse journal_update_not_locked
+ * if their caller already holds it.
  * Returns a handle with these operations:
  * - open(): under the wallet lock, creates the journal and its init marker once, or reads them.
  * - read(): the current document.
@@ -321,6 +355,12 @@ async function withWalletLock(fs, lockPath, fn) {
  *   purchase_journal_field_unknown. Approval errors keep their codes. An oversized journal refuses
  *   purchase_journal_invalid and other invalid results refuse purchase_journal_write_refused.
  *   Calls on one handle run in turn, each mutator seeing the latest document.
+ * - update(mutator, {expectedRevision, owner}): queues the same edit alongside updateUnderOwner.
+ *   Requires the live owner in its withLock callback or refuses journal_update_not_locked.
+ *   A missing or invalid revision throws TypeError('expected_revision_invalid'). The revision must
+ *   match both disk and the owner's view and be safe to increment, or the call refuses
+ *   purchase_journal_conflict before mutation. Success publishes the new view and returns the
+ *   frozen document after the directory sync.
  * - withLock(fn, {owner}): runs fn under the lock, reusing an explicit live owner when supplied.
  *   A new lock passes fn a capability only for an initialized journal. It expires on return.
  * - isLive(owner) checks that capability. isInOwnerCallback(owner) also checks the async context.
@@ -407,7 +447,18 @@ export function createPurchaseJournal({keystorePath, fsImpl = nodeFs}) {
     if (uncertain) settle(p);
     return remember(readDocument(p));
   }
-  async function update(mutator) {
+  async function update(mutator, options) {
+    if (options !== undefined) {
+      if (options === null || typeof options !== 'object') {
+        throw journalError(CALLBACK_WRITE.ownerCode);
+      }
+      const {owner} = options;
+      requireOwner(owner, CALLBACK_WRITE);
+      const expected = options.expectedRevision;
+      if (!LEAVES.revision(expected)) throw new TypeError('expected_revision_invalid');
+      return queueOwnerUpdate(owner, mutator, expected, CALLBACK_WRITE);
+    }
+
     const p = resolvePaths();
     if (holding(p.lock)) throw journalError('journal_update_not_locked');
     return withWalletLock(fs, p.lock, async () => {
@@ -418,14 +469,14 @@ export function createPurchaseJournal({keystorePath, fsImpl = nodeFs}) {
     });
   }
   /** What an update does to its private copy: mutate it, refuse a bad result, raise the revision once, write durably. */
-  async function change(p, next, mutator, owner) {
+  async function change(p, next, mutator, owner, checks) {
     const {revision} = next, held = heldEntry(next);
     const previous = structuredClone(approvalSection(next));
     if (await mutator(next) !== undefined) throw journalError('purchase_journal_write_refused');
     try { checkCandidate(next, revision, held); } catch (error) { throw error.code === INVALID ? journalError('purchase_journal_write_refused', error) : error; }
     checkApprovals(next, previous);
     next.revision = revision + 1;
-    if (owner) requireOwner(owner);
+    if (owner) requireOwner(owner, checks);
     try { commit(p, next); } catch (error) {
       if (owner && error.code === UNCERTAIN) active.view = null;
       throw error;
@@ -442,9 +493,11 @@ export function createPurchaseJournal({keystorePath, fsImpl = nodeFs}) {
   const writing = new AsyncLocalStorage();
   const isLive = owner => !!active?.view && active.owner === owner;
   const isInOwnerCallback = owner => isLive(owner) && active.token === heldLocks.getStore()?.get(paths.lock);
-  function requireOwner(owner) {
-    if (!active || active.owner !== owner) throw journalError('purchase_lane_owner_required');
-    if (!active.view) throw journalError(UNCERTAIN);
+  // Lane writes require a live owner. Explicit revision checks also require its callback context.
+  function requireOwner(owner, {ownerCode = 'purchase_lane_owner_required', inCallback = false} = {}) {
+    // Keep an uncertain commit distinguishable from a missing or expired owner.
+    if (active && active.owner === owner && !active.view) throw journalError(UNCERTAIN);
+    if (!isLive(owner) || (inCallback && !isInOwnerCallback(owner))) throw journalError(ownerCode);
     return active.view;
   }
   const liveView = () => requireOwner(active?.owner).lane;
@@ -453,19 +506,27 @@ export function createPurchaseJournal({keystorePath, fsImpl = nodeFs}) {
     const {revision, reservations = [], moves = [], settlementIntents = []} = document;
     return deepFreeze({lane: {revision, reservations, moves, settlementIntents}, section: approvalSection(document)});
   }
-  function commitUnderOwner(owner, mutator, expected) {
-    const view = requireOwner(owner).lane;
+  function commitUnderOwner(owner, mutator, expected, checks) {
+    const view = requireOwner(owner, checks).lane;
     const next = readDocument(paths);
-    if (next.revision !== view.revision || (expected !== undefined && next.revision !== expected))
+    const invalidExpectation = expected !== undefined &&
+      (next.revision !== expected || !LEAVES.revision(expected + 1));
+    if (next.revision !== view.revision || invalidExpectation) {
       throw journalError('purchase_journal_conflict');
-    return writing.run(owner, () => change(paths, next, mutator, owner));
+    }
+    return writing.run(owner, () => change(paths, next, mutator, owner, checks));
+  }
+  // Wait for earlier writes to publish their views before comparing revisions.
+  // A mutator cannot queue another write behind itself.
+  function queueOwnerUpdate(owner, mutator, expected, checks) {
+    if (writing.getStore() === owner) throw journalError('journal_update_not_locked');
+    const result = active.tail.then(() => commitUnderOwner(owner, mutator, expected, checks));
+    active.tail = result.catch(() => {});
+    return result;
   }
   async function updateUnderOwner(owner, mutator) {
     requireOwner(owner);
-    if (writing.getStore() === owner) throw journalError('journal_update_not_locked');
-    const result = active.tail.then(() => commitUnderOwner(owner, mutator));
-    active.tail = result.catch(() => {});
-    return result;
+    return queueOwnerUpdate(owner, mutator);
   }
   async function updateApprovals(owner, transition) {
     requireOwner(owner);
@@ -505,12 +566,12 @@ export function createPurchaseJournal({keystorePath, fsImpl = nodeFs}) {
 /**
  * Save status-only and full offline purchase records under the journal's revision check.
  * Returns { savePurchase(id, record) → new revision, getPurchase(id) → record | null,
- * listPurchases() → [{ purchaseId, record }] }. An id that is not a purchase id, or a record outside
- * the schema, refuses purchase_record_refused; `entries` are never written through the store.
+ * listPurchases() → [{ purchaseId, record }] }. An id that is not a UUID, so also an SDK purchase ID, or a
+ * record outside the schema, refuses purchase_record_refused; `entries` are never written through the store.
  * Each call reads through the given handle, so it also moves that handle's expected revision.
  */
 export function createPurchaseStore(journal) {
-  const requireId = id => { if (typeof id !== 'string' || !PURCHASE_ID.test(id)) throw journalError('purchase_record_refused'); };
+  const requireId = id => { if (!isUuid(id)) throw journalError('purchase_record_refused'); };
   async function savePurchase(id, record) {
     requireId(id);
     let copy;
