@@ -6,7 +6,8 @@ import {spawnSync} from 'node:child_process';
 import {readFileSync, rmSync, writeFileSync} from 'node:fs';
 import {fileURLToPath} from 'node:url';
 import {SpendLedger} from '../../../dist/spend.js';
-import {createPurchaseJournal} from '../../src/journal.mjs';
+import {largestRest} from '../../src/approval-records.mjs';
+import {createPurchaseJournal, PURCHASE_JOURNAL_MAX_BYTES} from '../../src/journal.mjs';
 import {createReservationLane} from '../../src/reservation-lane.mjs';
 import {PURCHASE, STAGES, binding, ceiling, code, decision, dem, executed, failCompletion, order, proven,
   purchase, reserve, run, settle, world} from './settlement-fixture.mjs';
@@ -237,6 +238,16 @@ test('linking a ledger-only record writes one linked row and done audit, refuses
   await assert.rejects(resolve(settledOnly, {purchaseId: PURCHASE, kind: 'link-ledger-only',
     proof: linkProof(PURCHASE, 'anchor', CREATE_PARTS, settledRec.revision)}), mismatch);
   assert.deepEqual(settledOnly.bytes(), before);
+
+  // A ledger-only record holding a move with no journal entry refuses purchase_resolution_mismatch with no write.
+  const movedOnly = await world(t);
+  const moveRec = movedOnly.ledger.reserveKeyed(keyOf(PURCHASE, 'anchor'), CREATE_PARTS, 'purchase');
+  movedOnly.now += 86_400_000;
+  const rolledRec = movedOnly.ledger.rollover(moveRec.key, 'unlogged-move', '1970-01-02');
+  const beforeMoved = movedOnly.bytes();
+  await assert.rejects(resolve(movedOnly, {purchaseId: PURCHASE, kind: 'link-ledger-only',
+    proof: linkProof(PURCHASE, 'anchor', CREATE_PARTS, rolledRec.revision)}), mismatch);
+  assert.deepEqual(movedOnly.bytes(), beforeMoved);
 });
 
 test('replaying an unmatched settlement checks four-field verified evidence, handles pending-audit crash cuts, reconcileAtOpen, retries, duplicates and all settling outcomes', async t => {
@@ -510,6 +521,24 @@ test('replaying an unmatched settlement checks four-field verified evidence, han
       proof: replayProof(PURCHASE, 'payment', 'dead-recheck', retained, deadOutcome)}), withheld);
     killOwner = false;
     assert.deepEqual([wDead.intents()[0].state, auditsOf(wDead)[0].state, wDead.spent()], ['open', 'pending', 39n * dem]);
+
+    // Evidence invalidated during the pending write -> purchase_budget_reconciliation_required, audit stays pending.
+    const wEv = await world(t);
+    await reserve(wEv, PURCHASE);
+    const evOutcome = executed(wEv, 'payment', dem);
+    await openSettlementWithoutEvent(wEv, 'payment', evOutcome, {settlementId: 'ev-recheck'});
+    const realEvUpd = wEv.wrapped.updateUnderOwner;
+    wEv.wrapped.updateUnderOwner = async (owner, mutator) => {
+      const r = await realEvUpd(owner, mutator);
+      wEv.proofs.delete(evOutcome);
+      wEv.wrapped.updateUnderOwner = realEvUpd;
+      return r;
+    };
+    const evSettlesBefore = wEv.settles;
+    await assert.rejects(resolve(wEv, {purchaseId: PURCHASE, kind: 'replay-settlement',
+      proof: replayProof(PURCHASE, 'payment', 'ev-recheck', retained, evOutcome)}), withheld);
+    assert.deepEqual([wEv.intents()[0].state, auditsOf(wEv)[0].state, wEv.spent(), wEv.settles],
+      ['open', 'pending', 39n * dem, evSettlesBefore]);
   }
 
   // 6. Every settling outcome: executed, failed-unused, and revoked (including live revision bound).
@@ -549,10 +578,16 @@ test('replaying an unmatched settlement checks four-field verified evidence, han
     assert.equal(w.spent(), 59n * dem); // OTHER (39) + PURCHASE anchor (20)
   }
 
-  // 7. Isolated pending-audit branch: fresh matched pair with a seeded pending audit alone.
+  // 7. Isolated pending-audit branch: fresh matched pair with a seeded pending audit alone, and null audit in liveView.
   {
     const w = await world(t);
     await reserve(w, PURCHASE);
+    const nullLane = createReservationLane({ledger: w.ledger, clock: () => new Date(w.now),
+      journal: {...w.wrapped, liveView: () => ({...w.journal.liveView(), resolutionAudit: null})}});
+    await run(w, () => {
+      assert.throws(() => nullLane.coverage({purchaseId: PURCHASE, stage: 'payment'}), withheld);
+      assert.equal(nullLane.releasedStages()(PURCHASE), null);
+    });
     await edit(w, doc => {
       doc.resolutionAudit = [{purchaseId: PURCHASE, kind: 'replay-settlement', key: keyOf(PURCHASE, 'payment'), stage: 'payment',
         operatorId: OP, assertedAt: AT, state: 'pending', target: {settlementId: 'orphan-sid'}}];
@@ -700,6 +735,15 @@ test('the resolutionAudit section validates on read and write, appears deep-froz
     proof: replayProof(PURCHASE, 'payment', 'audit-replay', {priceOs: dem, networkFeeOs: dem, storageFeeOs: 0n}, outcome)});
   assert.equal(wRep.plainUpdates, 0);
 
+  // Existing saved rows with 0, 3 or 9 fractional digits remain accepted on write and readable on reopen.
+  for (const ts of ['2026-12-23T12:00:00Z', '2026-12-23T12:00:00.123456789Z']) {
+    const okDoc = structuredClone(w.saved());
+    okDoc.resolutionAudit[0].assertedAt = ts;
+    const tmpOk = await world(t);
+    writeFileSync(tmpOk.journalFile, JSON.stringify(okDoc));
+    assert.equal((await createPurchaseJournal({keystorePath: tmpOk.keystorePath}).read()).resolutionAudit[0].assertedAt, ts);
+  }
+
   // Cross-field and schema rejections on BOTH write (file unchanged) and read (bytes unchanged).
   const validRow = w.saved().resolutionAudit[0];
   const badRows = [
@@ -717,6 +761,12 @@ test('the resolutionAudit section validates on read and write, appears deep-froz
     ['two target keys', r => { r.target = {intentId: 'i1', settlementId: 's1'}; },
       'purchase_journal_write_refused', 'purchase_journal_unreadable'],
     ['empty key', r => { r.key = ''; }, 'purchase_journal_write_refused', 'purchase_journal_unreadable'],
+    ['bad operatorId control char', r => { r.operatorId = 'op\n1'; }, 'purchase_journal_write_refused', 'purchase_journal_unreadable'],
+    ['empty operatorId', r => { r.operatorId = ''; }, 'purchase_journal_write_refused', 'purchase_journal_unreadable'],
+    ['long operatorId', r => { r.operatorId = 'a'.repeat(129); }, 'purchase_journal_write_refused', 'purchase_journal_unreadable'],
+    ['bad assertedAt date', r => { r.assertedAt = '2026-02-30T12:00:00Z'; }, 'purchase_journal_write_refused', 'purchase_journal_unreadable'],
+    ['long assertedAt', r => { r.assertedAt = '2026-12-23T12:00:00.1234567890Z'; }, 'purchase_journal_write_refused', 'purchase_journal_unreadable'],
+    ['bad kind', r => { r.kind = 'unknown-kind'; }, 'purchase_journal_write_refused', 'purchase_journal_unreadable'],
   ];
   for (const [label, damage, writeCode, readCode] of badRows) {
     const row = structuredClone(validRow);
@@ -748,6 +798,8 @@ test('malformed and mismatched resolution requests refuse with zero writes, and 
     null, [], {}, {...validAbandon, extra: 1},
     {...validAbandon, purchaseId: ''}, {...validAbandon, purchaseId: 'p'.repeat(257)},
     {...validAbandon, kind: 'unknown-kind'},
+    {...validAbandon, kind: ['abandoned-no-write']},
+    {...validReplay, kind: ['replay-settlement']},
     {...validAbandon, proof: null},
     {...validAbandon, proof: abandonProof(PURCHASE, 'anchor', 'i1', {operatorId: ''})},
     {...validAbandon, proof: abandonProof(PURCHASE, 'anchor', 'i1', {operatorId: 'a'.repeat(129)})},
@@ -755,6 +807,7 @@ test('malformed and mismatched resolution requests refuse with zero writes, and 
     {...validAbandon, proof: abandonProof(PURCHASE, 'anchor', 'i1', {operatorId: 'op\x00null'})},
     {...validAbandon, proof: abandonProof(PURCHASE, 'anchor', 'i1', {assertedAt: '2026-12-23T12:00:00+00:00'})},
     {...validAbandon, proof: abandonProof(PURCHASE, 'anchor', 'i1', {assertedAt: '2026-02-30T12:00:00Z'})},
+    {...validAbandon, proof: abandonProof(PURCHASE, 'anchor', 'i1', {assertedAt: '2026-12-23T12:00:00.1234567890Z'})},
     {...validAbandon, proof: abandonProof(PURCHASE, 'anchor', 'i1', {assertedAt: 'not-a-time'})},
     {...validAbandon, proof: abandonProof(PURCHASE, 'anchor', 'i1', {noDispatch: false})},
     {...validAbandon, proof: abandonProof(PURCHASE, 'anchor', 'i1', {extraField: 1})},
@@ -856,4 +909,47 @@ test('malformed and mismatched resolution requests refuse with zero writes, and 
       proof: replayProof(PURCHASE, 'anchor', 'unsent:anchor:1', ZERO, executed(wU, 'anchor', dem))}), mismatch);
     assert.deepEqual(wU.bytes(), beforeU);
   }
+
+  // Replay against an open (unlinked) reservation refuses purchase_resolution_mismatch before any write or settle.
+  {
+    const wOpenRes = await world(t);
+    await reserve(wOpenRes, PURCHASE);
+    const openEv = executed(wOpenRes, 'payment', dem);
+    await openSettlementWithoutEvent(wOpenRes, 'payment', openEv, {settlementId: 'open-res-sid'});
+    await edit(wOpenRes, doc => {
+      const row = doc.reservations.find(r => r.purchaseId === PURCHASE && r.stage === 'payment' && r.state === 'linked');
+      row.state = 'open';
+      delete row.ledgerRevision;
+    });
+    const beforeOpenRes = wOpenRes.bytes(), openResSettles = wOpenRes.settles;
+    await assert.rejects(resolve(wOpenRes, {purchaseId: PURCHASE, kind: 'replay-settlement',
+      proof: replayProof(PURCHASE, 'payment', 'open-res-sid', {priceOs: dem, networkFeeOs: dem, storageFeeOs: 0n}, openEv)}), mismatch);
+    assert.deepEqual([wOpenRes.bytes(), wOpenRes.settles], [beforeOpenRes, openResSettles]);
+  }
+});
+
+test('a replay audit row for another purchase cannot take the room kept for an issued payment', async t => {
+  const w = await world(t), filler = purchase('fill');
+  await reserve(w, PURCHASE);
+  const outcome = executed(w, 'payment', dem);
+  await openSettlementWithoutEvent(w, 'payment', outcome, {settlementId: 'room-replay'});
+  // Fill the journal near the space kept for OTHER's issued payment before marking OTHER issued.
+  await edit(w, doc => {
+    doc.entries[OTHER] = {agreementAnchor: 'done', payment: 'issued'};
+    doc.active = OTHER;
+    const rest = largestRest(doc, OTHER);
+    const limit = PURCHASE_JOURNAL_MAX_BYTES - rest.section - rest.other - 50;
+    const parts = {priceOs: '0', networkFeeOs: '0', storageFeeOs: '0'};
+    const padRow = (n, k) => ({stage: 'anchor', key: 'k'.repeat(k), purchaseId: filler, intentId: `f-${n}`, state: 'closed-refused', parts});
+    let n = 0;
+    while (Buffer.byteLength(JSON.stringify(doc)) + 1700 < limit) doc.reservations.push(padRow(n++, 1500));
+    doc.reservations.push(padRow(n, 1));
+    const left = limit - Buffer.byteLength(JSON.stringify(doc));
+    if (left > 0) doc.reservations.at(-1).key += 'k'.repeat(Math.min(1499, left));
+  });
+  const before = w.bytes(), settlesBefore = w.settles;
+  await assert.rejects(resolve(w, {purchaseId: PURCHASE, kind: 'replay-settlement',
+    proof: replayProof(PURCHASE, 'payment', 'room-replay', {priceOs: dem, networkFeeOs: dem, storageFeeOs: 0n}, outcome)}),
+  e => e.code === 'purchase_history_full' && e.purchaseId === OTHER && e.payment === 'unknown');
+  assert.deepEqual([w.bytes(), w.settles], [before, settlesBefore]);
 });

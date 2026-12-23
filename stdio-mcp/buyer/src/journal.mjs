@@ -10,8 +10,8 @@
 // Version 3 document:
 //   { version: 3, revision: n, active: entryId | null, store?: { identity }, walletJournalId?: identity,
 //     entries:   { [entryId]: { payment: <state>, agreementAnchor: <state> } },
-//     reservations?: [...], moves?: [...], settlementIntents?: [...], approvals?: {...}, useIntents?: {...},
-//     approvalArchive?: <SHA-256> }
+//     reservations?: [...], moves?: [...], settlementIntents?: [...], resolutionAudit?: [...],
+//     approvals?: {...}, useIntents?: {...}, approvalArchive?: <SHA-256> }
 //   <state> is one of approved, issued, done, failed. A wallet entry also holds termsHash, state,
 //   reservation, payee, amountOs and feeCeilingOs together. An entryId is the SDK's purchase ID, and
 //   `reservation` is that same ID. `store` names the wallet's SQLite purchase store (purchase-store.mjs), and
@@ -100,7 +100,7 @@ export const JOURNAL_RECORD_SCHEMA = deepFreeze({fields: {
 const ENTRY = JOURNAL_RECORD_SCHEMA.fields.entries.each, PURCHASE_RECORD = {fields: {status: optionalText}, group: {...ENTRY.fields, ...ENTRY.group}};
 function isUtcTime(v) {
   if (typeof v !== 'string') return false;
-  const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d+)?Z$/.exec(v);
+  const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d{1,9})?Z$/.exec(v);
   if (!m) return false;
   const [, y, mo, d, h, mi, s] = m.map(Number);
   if (mo < 1 || mo > 12 || d < 1 || h > 23 || mi > 59 || s > 59) return false;
@@ -335,12 +335,12 @@ const historyFull = (purchaseId, state, step) => journalError('purchase_history_
   {purchaseId, payment: paymentOf(state), message: fullText(purchaseId, state, step)});
 /** Compare other purchases at their closed sizes, even in an older journal already short of room. */
 function bytesWithout(document, id) {
-  const {entries, approvals = {}, useIntents = {}, reservations = [], moves = [], settlementIntents = [], store, walletJournalId} = document;
+  const {entries, approvals = {}, useIntents = {}, reservations = [], moves = [], settlementIntents = [], resolutionAudit = [], store, walletJournalId} = document;
   const keys = ['anchor', 'payment'].map(stage => JSON.stringify([id, stage]));
   const drop = map => Object.fromEntries(Object.entries(map).filter(([key]) => key !== id));
   const closing = otherClosings(document, id);
   const section = jsonBytes({approvals: drop(approvals), useIntents: drop(useIntents)}) + closing.section;
-  const file = section + closing.other + jsonBytes([store, walletJournalId, drop(entries), ...[reservations, moves, settlementIntents].map(rows => rows.filter(row => !keys.includes(row.key)))]);
+  const file = section + closing.other + jsonBytes([store, walletJournalId, drop(entries), ...[reservations, moves, settlementIntents, resolutionAudit].map(rows => rows.filter(row => !keys.includes(row.key)))]);
   return {section, file};
 }
 /** Other purchases and further renewals must leave enough room for the payment's result. */

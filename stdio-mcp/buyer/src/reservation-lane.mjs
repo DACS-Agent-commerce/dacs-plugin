@@ -39,7 +39,7 @@ const validOperator = v => typeof v === 'string' && v.length > 0 && v.length <= 
 const validParts = v => plain(v) && Object.keys(v).length === 3 && ['priceOs', 'networkFeeOs', 'storageFeeOs'].every(k => typeof v[k] === 'bigint' && v[k] >= 0n);
 function validUtc(v) {
   if (typeof v !== 'string') return false;
-  const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d+)?Z$/.exec(v);
+  const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d{1,9})?Z$/.exec(v);
   if (!m) return false;
   const [, y, mo, d, h, mi, s] = m.map(Number);
   if (mo < 1 || mo > 12 || d < 1 || h > 23 || mi > 59 || s > 59) return false;
@@ -101,7 +101,7 @@ function compare(view, records, purchaseId, {parts, moveId, settling, completing
   let missing = false;
   const rows = view.reservations.filter(r => r.purchaseId === purchaseId);
   const settled = view.settlementIntents.filter(i => i.purchaseId === purchaseId);
-  const auditRows = view.resolutionAudit ?? [];
+  const {resolutionAudit: auditRows = []} = view;
   if (!Array.isArray(auditRows)) withhold(null, 'pending resolution audit');
   const pendingAudits = auditRows.filter(a => a?.purchaseId === purchaseId && a.state === 'pending');
   for (const a of pendingAudits) {
@@ -175,7 +175,7 @@ function settlementRequest(request) {
 }
 function resolutionRequest(request) {
   const {purchaseId, kind, proof} = plain(request) ? request : {};
-  const members = Object.hasOwn(RES_PROOFS, kind) && RES_PROOFS[kind];
+  const members = typeof kind === 'string' && Object.hasOwn(RES_PROOFS, kind) && RES_PROOFS[kind];
   if (!members || Object.keys(request).length !== 3 || !validId(purchaseId) || !plain(proof) ||
       Object.keys(proof).length !== members.length || !members.every(m => Object.hasOwn(proof, m)) ||
       !validOperator(proof.operatorId) || !validUtc(proof.assertedAt) || typeof proof.key !== 'string' || !proof.key.length ||
@@ -194,8 +194,8 @@ function newIntent(purchaseId, stage, key, amounts) {
 /**
  * Reserve and roll over a purchase under the wallet lock. Mutations resolve after the
  * journal commit. Coverage checks are synchronous and throw on missing or stale authority.
- * settleStage, releaseUnsentStart and reconcileAtOpen run one at a time in call order and
- * always return a promise; they write the journal only through the live owner.
+ * settleStage, releaseUnsentStart, reconcileAtOpen and resolveMismatch run one at a time in
+ * call order and always return a promise; they write the journal only through the live owner.
  */
 export function createReservationLane(options) {
   const {ledger, journal} = options;
@@ -651,7 +651,7 @@ export function createReservationLane(options) {
     const stageRes = rows.filter(r => active(r) && r.stage === stage), [resIntent] = stageRes, record = ledger.keyed(key);
     const stageMoves = view.moves.filter(m => m.key === key);
     if (!intent || settled.filter(i => i.key === key && i.state === 'open').length > (intent.state === 'open' ? 1 : 0) ||
-        (doneAudit ? intent.state !== 'done' : intent.state !== 'open') || stageRes.length !== 1 || resIntent.key !== key ||
+        (doneAudit ? intent.state !== 'done' : intent.state !== 'open') || stageRes.length !== 1 || resIntent.key !== key || resIntent.state !== 'linked' ||
         !record || record.purchaseId !== purchaseId || record.stage !== stage || !sameParts(resIntent, record.parts) ||
         !resIntent.binding || !validBinding(stage, resIntent.binding) ||
         view.reservations.some(r => r !== resIntent && sameBinding(r.binding, resIntent.binding)) ||

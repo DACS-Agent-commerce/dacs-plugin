@@ -885,7 +885,7 @@ test("Existing journal entries and the active holder survive the first reservati
   writeFileSync(paths.marker, '');
   assert.deepEqual(await j.open(), old);
   assert.deepEqual(await j.read(), old);
-  await j.withLock(() => assert.deepEqual(j.liveView(), {revision: 3, store: STORE, reservations: [], moves: [], settlementIntents: [], entries: old.entries}));
+  await j.withLock(() => assert.deepEqual(j.liveView(), {revision: 3, store: STORE, reservations: [], moves: [], settlementIntents: [], resolutionAudit: [], entries: old.entries}));
   assert.equal(readFileSync(paths.journal, 'utf8'), bytes);
   assert.deepEqual(await j.update(nothing), {...old, revision: 4});
   const lane = await reservationLane(j, dir);
