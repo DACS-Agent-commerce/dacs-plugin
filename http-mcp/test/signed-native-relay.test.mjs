@@ -314,7 +314,8 @@ async function stopsAt(s, send, label) {
   s.state.stopped = false;
   const held = holdNext(), first = send(); await held.reached;
   const asked = s.state.asked, waiting = send();
-  for (let i = 0; i < 100 && s.state.asked === asked; i += 1) await settle();
+  for (let i = 0; i < 50 && s.state.asked === asked; i += 1) await settle();
+  assert.equal(s.state.asked, asked + 1, `${label}: the stop is asked once before the queue`);
   s.state.stopped = true; held.open();
   const last = await first;
   assert.deepEqual([await waiting, admitted(), ...effects(s)], [writesStopped, before[0] + 1, before[1] + 1, before[2], before[3]], `${label} at its turn`);

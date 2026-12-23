@@ -388,7 +388,7 @@ test('an automatic check that met the stop only reads, also when the stop goes a
   const w = await pageWorld(t, 'on', 'auto-advance', { beforeVerify: () => waiting }), p = w.seed('auto-read', 'payment_handoff');
   w.stop();
   const first = await w.post(p, 'auto/recheck', { txHash: HASH_1 });
-  assert.deepEqual([first.status, first.body.poll.pending, first.body.writesSuspended], [200, true, true]);
+  assert.deepEqual([first.status, first.body.poll?.pending, first.body.writesSuspended], [200, true, true]);
   assert.equal(w.world.db.prepare('SELECT route FROM stop_suspensions WHERE operation_id = ?').get(p.id).route, 'auto/recheck', 'the automatic check writes the row itself');
   w.go();
   assert.equal((await w.post(p, 'protocol/recheck', { resume: true })).status, 200);
@@ -477,6 +477,14 @@ test('the suspended row goes only when the client took the resumed call: a refus
     await stopAt(p);
     held.open(); await settled();
     assert.equal(rowOf(p)?.cause, 'stopped');
+  });
+
+  await t.test('a stop that no other check saw keeps the row when the client succeeds', async () => {
+    const p = await suspended('unseen'), row = rowOf(p);
+    recheck = async (args) => { writeFileSync(kill, ''); return done(args); };
+    assert.equal((await click(p)).status, 200);
+    rmSync(kill);
+    assert.deepEqual(rowOf(p), row);
   });
 });
 
