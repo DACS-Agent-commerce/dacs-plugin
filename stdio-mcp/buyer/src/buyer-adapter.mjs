@@ -232,8 +232,8 @@ export function createBuyerAdapter({ accountId, service, readers, getListing, wa
       const operation = readers.operation(id);
       if (!created) {
         if (operation.status === 'agreement_pending') gates.payee(operation);
-        const code = { cancelled: 'approval_declined', expired: 'approval_expired' }[operation.status];
-        return (code && unansweredView(operation, code, 'explicit-new')) ?? mapPurchaseView(operation);
+        // The saved status does not say whether the person declined or did not answer, so both get one code that is true either way.
+        return (['cancelled', 'expired'].includes(operation.status) ? unansweredView(operation, 'approval_not_given', 'explicit-new') : null) ?? mapPurchaseView(operation);
       }
       let answer;
       try { answer = await askFirst(operation, request); } catch (error) {

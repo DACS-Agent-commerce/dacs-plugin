@@ -200,6 +200,7 @@ test('each plain refusal has its text and no raw error', () => {
     purchase_charge_cap: `The fees and storage for this purchase would cost more than this buyer's limit. You were not asked to approve anything. ${nothing}`,
     approval_expired: `You did not answer in time. That is not an approval. ${nothing}`,
     approval_declined: `You declined. ${nothing}`,
+    approval_not_given: 'This purchase was not approved, because it was declined or not answered in time; nothing was sent and nothing was paid.',
     approval_card_invalid: `The text to sign could not be shown in full, so you were not asked. ${nothing}`,
     approval_prompt_mismatch: `The text to sign is not the text you were shown. ${nothing}`,
   };

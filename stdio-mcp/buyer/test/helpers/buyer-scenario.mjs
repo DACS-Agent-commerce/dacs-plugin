@@ -135,6 +135,8 @@ const roles = {
     const { clock, chainState } = world.fixture, { how } = world.job, late = value => { clock.advance(31 * MINUTE); return value; };
     const b = openBuyer(world, {
       declined: { answer: person.deny }, expired: { answer: async link => late(await person.leave(link)) },
+      // Only the time of the page is over, and the client still cancels the purchase.
+      pageExpired: { answer: async link => { const seen = await person.leave(link); clock.advance(5 * MINUTE + 1); return seen; } },
       // The person says no, and the time runs out before the answer is handled.
       lateNo: { answer: person.deny, wrapHandle: handle => ({ ...handle, decision: handle.decision.then(late) }) },
       // The client refuses the cancel, or the purchase is in a state that it does not cancel.

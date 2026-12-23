@@ -25,6 +25,8 @@ const only = async (t, role, job) => (await open(t)).run(role, job);
 /** What creating one purchase touches: one Listing read, its check here and in the client, one text and one page. The fee is read here, and by
  * the client when it saves the purchase and when it makes the text. */
 const CREATED = { listing: 1, verifier: 2, fee: 3, operations: 1, prompts: 1, cards: 1, terminals: 1 }, IN_PROGRESS = { class: 'progress', code: 'purchase_in_progress', retry: 'resume', transportInvoked: false, next: 'resume', message: null };
+/** What a repeat says about a purchase that ended without a yes. The saved purchase does not say whether the person declined or did not answer. */
+const NOT_GIVEN = { code: 'approval_not_given', message: 'This purchase was not approved, because it was declined or not answered in time; nothing was sent and nothing was paid.' };
 
 /** Recording ports for the step frame. Every call is one row, and `live` says whether the lock is held. */
 function framePorts({ history = [{ type: 'created' }, { type: 'one' }] } = {}) {
@@ -180,14 +182,14 @@ test('a stage-free renewal opens only its guarded wallet and releases no registr
 test('expiry during Approval 1 refuses before any wallet call', async t => {
   const { first, again, touched, last, cards, effects } = await only(t, 'unanswered', { how: 'expired' }), { purchaseId } = first;
   const ended = { purchaseId, status: 'expired', class: 'refused', code: 'approval_expired', retry: 'explicit-new', transportInvoked: false, next: 'none', message: plainRefusal('approval_expired') };
-  assert.deepEqual([first, again, touched, last, cards, effects], [ended, ended, { byKey: 1 }, 'expired', 1, 0]);
+  assert.deepEqual([first, again, touched, last, cards, effects], [ended, { ...ended, ...NOT_GIVEN }, { byKey: 1 }, 'expired', 1, 0]);
 });
 
 test('a cancel refused because time ran out still ends the purchase', async t => {
   const [late, noAccess, moved, settled] = [await only(t, 'unanswered', { how: 'lateNo' }), ...await Promise.all(['noAccess', 'moved'].map(how => only(t, 'unanswered', { how }))), await only(t, 'unanswered', { how: 'settled' })];
   // The answer was no, so the first answer says that. The saved purchase knows only that its time ran out.
   assert.deepEqual([late.first.code, late.first.status, late.first.retry, late.last], ['approval_declined', 'expired', 'explicit-new', 'expired']);
-  assert.deepEqual([late.again.code, late.again.retry, late.touched], ['approval_expired', 'explicit-new', { byKey: 1 }]);
+  assert.deepEqual([late.again.code, late.again.message, late.again.retry, late.touched], [NOT_GIVEN.code, NOT_GIVEN.message, 'explicit-new', { byKey: 1 }]);
   // Without a finished purchase there is nothing new to start.
   assert.deepEqual([noAccess.first.code, noAccess.first.status, noAccess.first.retry, noAccess.last], ['approval_declined', 'agreement_pending', 'none', 'protocol_seller_session_begin_requested']);
   assert.deepEqual([noAccess.again.code, noAccess.again.class], ['purchase_in_progress', 'progress']);
@@ -324,14 +326,15 @@ test('a repeat after the first process stopped between creating the purchase and
 });
 
 test('a repeat after Approval 1 was declined or expired returns the first purchase with retry explicit-new and starts no second purchase', async t => {
-  for (const [how, code, status] of [['declined', 'approval_declined', 'cancelled'], ['expired', 'approval_expired', 'expired']]) {
+  // The page can run out of time before the purchase does. The client then saves the same status as for a no, so the repeat cannot tell them apart.
+  await Promise.all([['declined', 'approval_declined', 'cancelled'], ['pageExpired', 'approval_expired', 'cancelled'], ['expired', 'approval_expired', 'expired']].map(async ([how, code, status]) => {
     const { run } = await open(t), { first, isOwn } = await run('unanswered', { how }), { isSaved, touched, operations, effects, last, ...again } = await run('repeat');
     assert.deepEqual(first, { purchaseId: first.purchaseId, status, class: 'refused', code, retry: 'explicit-new', transportInvoked: false, next: 'none', message: plainRefusal(code) });
-    assert.deepEqual([again, isOwn, isSaved, touched, operations, effects, last], [first, true, true, { byKey: 1 }, 1, 0, status]);
-  }
+    assert.deepEqual([again, isOwn, isSaved, touched, operations, effects, last], [{ ...first, ...NOT_GIVEN }, true, true, { byKey: 1 }, 1, 0, status], how);
+  }));
   const { rows, fresh } = await only(t, 'endedPurchases'), named = isRefused => Object.keys(rows).filter(name => (rows[name].class === 'refused') === isRefused);
   assert.deepEqual(named(true), ['without the text', 'expired without the text', 'with the text']);
-  assert.deepEqual(named(true).map(name => [rows[name].code, rows[name].retry]), [['approval_declined', 'explicit-new'], ['approval_expired', 'explicit-new'], ['approval_declined', 'explicit-new']]);
+  assert.deepEqual(named(true).map(name => [rows[name].code, rows[name].message, rows[name].retry]), Array(3).fill([NOT_GIVEN.code, NOT_GIVEN.message, 'explicit-new']));
   for (const name of named(false)) assert.deepEqual([rows[name].class, rows[name].retry], ['readback-only', 'none'], name);
   assert.deepEqual(fresh, { code: 'start_stage_unbuilt', created: 1, isNew: true });
 });
