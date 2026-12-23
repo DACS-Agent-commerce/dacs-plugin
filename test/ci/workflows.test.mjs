@@ -10,7 +10,7 @@ import { createFetchPlan, makeBuyerArchiveBundle } from '../lib/buyer-fetch-doub
 import { REPO_ROOT, git, makeTempDir, sha256, walkFiles } from '../lib/gate-fixtures.mjs';
 import {
   BUYER_ROOTS, CLIENT, CORE, DEMOSDK, FIXTURE_OWNER_LINES, FIXTURE_OWNER_LINE_HASHES, NODE, VERIFIER, WORKFLOW_DIRECTORY, approvalLine, approvalRecord, commandOf, digestStart, directoryOf, integrityOf, inventoryRoots,
-  jobsOf, lockSdkPackage, lockedPackages, makeBuyerCheckout, makeJobCheckout, otherIntegrity, parseStep, readJson, readWorkflow, registryEntry, replaceOnce, runJob, runSteps, setApprovedPackages, stepsOf, withoutNetwork, workflows,
+  jobsOf, lockSdkPackage, makeBuyerCheckout, makeJobCheckout, otherIntegrity, parseStep, readJson, readWorkflow, registryEntry, replaceOnce, runJob, runSteps, setApprovedPackages, stepsOf, withoutNetwork, workflows,
 } from '../lib/workflow-fixtures.mjs';
 
 const GATE_WORKFLOW = 'public-gate.yml';
