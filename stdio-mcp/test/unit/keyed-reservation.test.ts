@@ -553,3 +553,37 @@ test('the daily limits continue into the new year and each day counts its own pu
     else w.refuses(() => w.take(90), full('2026-12-31'));
   }
 });
+
+test('checkDebitLock takes and releases the debit lock without charging or writing', (t) => {
+  const locked = 'purchase_budget_locked_reconcile_before_retry';
+  const own = fixture(t);
+  own.unchanged(() => own.at().checkDebitLock());
+  assert.equal(existsSync(own.path), false);
+  assert.equal(existsSync(own.lock), false);
+
+  const { now } = Date;
+  const clock = t.mock.method(Date, 'now', () => now() + 1000 * clock.mock.callCount());
+  writeFileSync(own.lock, '');
+  own.refuses(locked, () => own.at().checkDebitLock());
+  assert.equal(existsSync(own.lock), true);
+  assert.equal(existsSync(own.path), false);
+  fs.unlinkSync(own.lock);
+  own.unchanged(() => own.at().checkDebitLock());
+  assert.equal(existsSync(own.lock), false);
+
+  const w = shared(t, '2027-03-01T12:00:00Z');
+  const stateLock = join(w.stateDir, 'spend-ledger.json.lock'), budgetLock = w.path + '.lock';
+  const before = [existsSync(w.path), existsSync(join(w.stateDir, 'spend-ledger.json'))];
+  w.open().checkDebitLock();
+  assert.deepEqual([existsSync(w.path), existsSync(join(w.stateDir, 'spend-ledger.json'))], before);
+  assert.deepEqual([existsSync(stateLock), existsSync(budgetLock)], [false, false]);
+  for (const lockFile of [stateLock, budgetLock]) {
+    writeFileSync(lockFile, '');
+    w.refuses(() => w.open().checkDebitLock(), /spend ledger is locked/, locked);
+    assert.equal(existsSync(lockFile), true);
+    fs.unlinkSync(lockFile);
+    w.open().checkDebitLock();
+    assert.equal(existsSync(lockFile), false);
+  }
+  assert.deepEqual([existsSync(w.path), existsSync(join(w.stateDir, 'spend-ledger.json'))], before);
+});

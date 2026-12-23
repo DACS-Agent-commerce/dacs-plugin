@@ -598,6 +598,11 @@ export class SpendLedger {
     this.withLock(() => syncFile(this.path));
   }
 
+  /** Take and release the debit lock once without charging or writing. Throws SpendCapError if a lock is held. */
+  checkDebitLock(): void {
+    this.withDebitLock(() => undefined);
+  }
+
   /**
    * Refuse with `purchase_reservation_day_changed` if the clock no longer shows `day`, the day a step checked.
    * A debit after midnight still joins the purchase's other stage on `day`, so one step charges one day.

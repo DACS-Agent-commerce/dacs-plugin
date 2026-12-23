@@ -1888,10 +1888,13 @@ test('a stop between such a refusal and the save that closes the purchase leaves
 
   await t.test('a killed process with the lock taken', async t => {
     const w = await world(t);
+    // The lock arrives after the initial lock check, right before the first save holds both intents; the writer ends before the second save closes them.
+    const child = await capWriter(t, w, 'wallet', {hold: {path: w.journalFile, endNext: true}});
+    const checking = child.call('check', {price: {amount: '1'}, payee}, FEE, storage, A);
+    await child.paused();
     fs.writeFileSync(w.legacyFile + '.lock', '');
-    // The first save of the call holds both intents. The writer ends before the second one, which would close them.
-    const child = await capWriter(t, w, 'wallet', {hold: {path: w.journalFile, nth: 1, end: true}});
-    await assert.rejects(child.call('check', {price: {amount: '1'}, payee}, FEE, storage, A), code('writer_ended'));
+    child.release();
+    await assert.rejects(checking, code('writer_ended'));
     await child.gone;
     removeLocks(w);
     await w.open();
@@ -1900,6 +1903,29 @@ test('a stop between such a refusal and the save that closes the purchase leaves
     await reserveDirect(w);
     await assertPaidOnce(w);
   });
+});
+
+test('thirty retries under a taken ledger lock leave the journal byte for byte the same and reserve once after it clears', async t => {
+  quick(t);
+  for (const [label, lockPath] of [['state lock', w => w.legacyFile + '.lock'], ['budget lock', w => w.buyerFile + '.lock']]) {
+    await t.test(label, async t => {
+      const w = await world(t);
+      const {now} = Date, clock = t.mock.method(Date, 'now', () => now() + 1000 * clock.mock.callCount());
+      const lock = lockPath(w);
+      fs.mkdirSync(join(lock, '..'), {recursive: true});
+      fs.writeFileSync(lock, '');
+      const before = w.bytes(), rev = journal(w).revision;
+      for (let i = 0; i < 30; i++) {
+        await assert.rejects(check(w), locked);
+        assert.deepEqual(w.bytes(), before);
+        assert.equal(journal(w).revision, rev);
+      }
+      fs.unlinkSync(lock);
+      clock.mock.restore();
+      await check(w);
+      await assertPaidOnce(w);
+    });
+  }
 });
 
 test('a repeated reservation, day move, settlement or limit is saved again before it counts as done', async t => {
@@ -2124,7 +2150,7 @@ test('a ledger older than the journal refuses every new debit of the wallet unti
     if (copied) fs.writeFileSync(w.buyerFile, older); else fs.unlinkSync(w.buyerFile);
     await w.open();
     const putBack = error => error.code === withheld.code && error.step === 'older-ledger' && !error.message.includes(w.dir) &&
-      /^the spend ledger is older than the purchase journal .* until the current ledger file is put back$/.test(error.message);
+      /^the spend ledger is missing or older than the purchase journal and lacks a reserved purchase or a finished move; .* until the current ledger file is put back$/.test(error.message);
     const cover = id => w.wallet.journal.withLock(() => w.wallet.lane.coverage({purchaseId: id, stage: 'anchor'}));
     for (const attempt of [() => check(w, B), () => reserveDirect(w, B)]) await refuses(w, attempt, putBack);
     // Purchases that are already there keep their answers. Moving one would add its debit to today, so that waits as well.
@@ -2204,6 +2230,33 @@ test('a purchase stopped before its first debit does not keep the wallet from an
   await refuses(w, () => check(w), withheld);
   await check(w, B);
   assert.equal(charged(w), total);
+});
+
+test('an older or missing ledger after a refused second debit refuses new debits and retries of the first purchase', async t => {
+  quick(t);
+  for (const deleted of [false, true]) await t.test(deleted ? 'missing ledger file' : 'older ledger copy', async t => {
+    const w = await world(t, {limit: 45n * dem, paid: {[A]: {}, [B]: {}}});
+    const {ledger} = w.wallet, {reserveKeyed} = ledger;
+    let blocker;
+    ledger.reserveKeyed = (key, ...args) => {
+      if (key === keyOf(A, 'payment')) blocker = spend(w.ledger(w.stateDir), 7n * dem);
+      return reserveKeyed.call(ledger, key, ...args);
+    };
+    await assert.rejects(check(w), overCap);
+    w.ledger(w.stateDir).release(blocker);
+    assert.deepEqual(rows(w), [['anchor', 'open', undefined], ['payment', 'closed-refused', overCap.code]]);
+    const current = contents(w.buyerFile);
+    if (deleted) fs.unlinkSync(w.buyerFile); else fs.writeFileSync(w.buyerFile, JSON.stringify({version: 1, days: {}}));
+    await w.open();
+    const putBack = error => error.code === withheld.code && error.step === 'older-ledger' && !error.message.includes(w.dir) &&
+      /^the spend ledger is missing or older than the purchase journal and lacks a reserved purchase or a finished move; .* until the current ledger file is put back$/.test(error.message);
+    for (const attempt of [() => check(w, B), () => reserveDirect(w, B), () => reserveDirect(w, A)]) await refuses(w, attempt, putBack);
+    fs.writeFileSync(w.buyerFile, current);
+    await w.open();
+    await refuses(w, () => check(w, B), overCap);
+    await check(w, A);
+    await assertPaidOnce(w);
+  });
 });
 
 /** A and C were each stopped inside a day move: the rows are saved and the ledger has not moved. B was not. */

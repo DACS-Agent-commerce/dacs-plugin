@@ -224,6 +224,7 @@ export function createReservationLane(options) {
     // It may leave a day that takes no new debit. A ledger that lost the day, or cannot be read, has refused in `inspect`.
     const moveId = RESTART + day, due = need ? dueMoves(stages, moveId, day) : [];
     checkFits(purchaseId, stages, due, day, need);
+    if (STAGES.some(s => stages[s].intent.state === 'open')) ledger.checkDebitLock();
     if (additions.length) await write(owner, doc => { doc.reservations.push(...additions); }, additions);
     if (need && (due.length || pending.length)) {
       try { await moveToToday(owner, {purchaseId, moveId}, {parts, need}); } catch (error) {
@@ -277,16 +278,19 @@ export function createReservationLane(options) {
     return due;
   }
   /**
-   * An intent is linked or bound, and a move marked done, only after the ledger is on disk, and no record is ever removed. One that
-   * the ledger lacks therefore shows an older ledger file. Its totals are too low, so no debit is added and none moves to another day.
-   * A done move of `purchaseId` itself does not count here: `compare` decides whether that purchase may repair it.
+   * An intent is linked or bound, left open alone after a refused second debit, or a move marked done, only after the ledger is on disk,
+   * and no record is ever removed. One that the ledger lacks therefore shows a missing or older ledger file. Its totals are too low,
+   * so no debit is added and none moves to another day. A done move of `purchaseId` itself does not count here: `compare` decides whether
+   * that purchase may repair it.
    */
   function requireCurrentLedger(purchaseId) {
     const records = ledger.keyedAll(), {reservations, moves} = journal.liveView(), own = STAGES.map(stage => stageKey(purchaseId, stage));
     const lacks = (key, moveId) => !records.some(r => r.key === key && (!moveId || moved(r, moveId)));
-    if (reservations.some(row => active(row) && (row.state === 'linked' || row.binding) && lacks(row.key)) ||
+    const loneOpen = row => row.state === 'open' &&
+      !reservations.some(other => other.purchaseId === row.purchaseId && other.stage !== row.stage && active(other));
+    if (reservations.some(row => active(row) && (row.state === 'linked' || row.binding || loneOpen(row)) && lacks(row.key)) ||
         moves.some(m => m.state === 'done' && !own.includes(m.key) && lacks(m.key, m.moveId))) {
-      throw Object.assign(new Error('the spend ledger is older than the purchase journal and lacks a reserved purchase or its last move; ' +
+      throw Object.assign(new Error('the spend ledger is missing or older than the purchase journal and lacks a reserved purchase or a finished move; ' +
         'nothing more can be reserved until the current ledger file is put back'), {code: WITHHELD, step: 'older-ledger'});
     }
   }

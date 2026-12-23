@@ -52,10 +52,14 @@ async function writer({cells, kind, hold, cap, key, stateDir, time}) {
   };
   let left = hold?.nth ?? 0;
   fs.renameSync = (from, to) => {
-    if (to === hold?.path && left-- === 0) {
-      signal(cells, PAUSED);
-      if (hold.end) process.exit();
-      if (Atomics.wait(cells, GO, 0, BOUND_MS) === 'timed-out') throw Error('the writer was never released');
+    if (to === hold?.path) {
+      if (left === 0) {
+        left--;
+        signal(cells, PAUSED);
+        if (hold.end) process.exit();
+        if (Atomics.wait(cells, GO, 0, BOUND_MS) === 'timed-out') throw Error('the writer was never released');
+      } else if (left < 0 && hold.endNext) process.exit();
+      else left--;
     }
     return renameSync(from, to);
   };
