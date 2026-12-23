@@ -53,5 +53,5 @@ async function admitWithoutNetwork() {
 }
 
 const main = process.argv[1];
-if (main === fileURLToPath(import.meta.url)) await {older, heldPurchaseStart}[process.argv[2]](...process.argv.slice(3));
+if (main === fileURLToPath(import.meta.url)) await ({older, heldPurchaseStart})[process.argv[2]](...process.argv.slice(3));
 else if (main === fileURLToPath(new URL('../../src/server.mjs', import.meta.url))) await admitWithoutNetwork();
