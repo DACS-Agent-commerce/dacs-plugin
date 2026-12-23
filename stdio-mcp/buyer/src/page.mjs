@@ -6,6 +6,7 @@ import { escapeHtml as esc } from '../dist/approval.js';
 import { osToDem } from '../dist/amount.js';
 import { printable } from '../dist/confirm-text.js';
 import { hasExactly, withinFeeCeiling, WRITES } from './approval-paid-writes.mjs';
+import { MAX_SIGN_BYTES, reapprovalBinding, repeatsPreview } from './approval-records.mjs';
 
 /** Refusal shown when an approval has reached its deadline. */
 export const EXPIRED = 'Approval expired; run prepare again';
@@ -16,6 +17,7 @@ const REFUSALS = {
   approval_expiry_invalid: 'The approval has no valid end time, so no page was opened.',
   approval_material_invalid: 'A fact of this purchase is missing, so no page was opened. Nothing was signed or sent.',
   approval_prompt_mismatch: 'The text to sign is not the text that was shown. Nothing was signed.',
+  approval_selection_invalid: 'This renewal has no open approval for exactly these facts. A new answer on a new page is needed.',
   buyer_operation_refused: 'The approval was stopped or cancelled. Nothing was approved.',
   purchase_charge_cap: 'The fees, gas and storage of this purchase would go over their limit. Nothing was sent.',
 };
@@ -126,6 +128,11 @@ function rowName(name) {
   return words[0].toUpperCase() + words.slice(1);
 }
 
+/** Whether the page shows every row whole and as it is. */
+const showsAll = rows => rows.every(([, value]) => isText(value) && printable(value) === value);
+/** What each paid card was built from. A look-alike object is not in it. */
+const paidCards = new WeakMap();
+
 /** Check one whole preview of the wallet and show every member of it. This opens no page and permits nothing. */
 const paidWriteCard = (kind, input) => checkedCard(() => {
   const {purchaseId, operationId, content: preview, feeCeilingOs, chargedOs} = input, {method, address, purpose, content} = preview;
@@ -154,14 +161,70 @@ const paidWriteCard = (kind, input) => checkedCard(() => {
     ...rowsOf(members), ...rowsOf(debit, 'Debit: '), ['Network binding', canonicalize(networkBinding)],
     ['Limit for the whole purchase', feeCeilingLine(PAID_WRITE_FEE_CEILING_OS)], ['Fee limit for this write', demText(feeCeilingOs)],
     ['This write adds', `${demText(chargeOs)} on top of the price`], ['Already charged for this purchase', demText(chargedOs)], ['SHA-256 of the whole text', digest]];
-  demand(rows.every(([, value]) => isText(value) && printable(value) === value));
+  demand(showsAll(rows));
   const headline = isCreate ? `RECORD the Agreement for ${demText(total)}` : `PAY ${content.amountDem} DEM → ${content.to}`;
-  return Object.freeze({headline, rows, digest});
+  const card = Object.freeze({headline, rows, digest});
+  paidCards.set(card, {kind, purchaseId, preview: structuredClone(preview), isRenewed: false});
+  return card;
 });
 /** The card of the Agreement's anchor CREATE. `content` is the wallet's whole `preview.content`; `chargedOs` is '0'. */
 export const anchorCreateCard = input => paidWriteCard('anchor-create', input);
 /** The card of the payment. `chargedOs` is what the approved CREATE cost, its `debit.totalOs`. */
 export const paymentWriteCard = input => paidWriteCard('payment', input);
+
+/**
+ * The card for a fresh preview of a write whose earlier approval was not used: `previous` with what changed, then all of `card`. Only while
+ * nothing was signed or sent may a caller show it. Both cards come from the builders above, for the same write of the same purchase, and may
+ * differ only as the guard's refresh allows. Anything else, the same preview included, throws approval_card_invalid.
+ */
+export const renewedApprovalCard = (previous, card) => checkedCard(() => {
+  const before = paidCards.get(previous), after = paidCards.get(card), old = before.preview.content, fresh = after.preview.content;
+  demand(before.kind === after.kind && before.purchaseId === after.purchaseId && !after.isRenewed && previous.digest !== card.digest);
+  demand(repeatsPreview(after.kind, before.preview, after.preview));
+  const costsChanged = old.debit.totalOs !== fresh.debit.totalOs || old.feeCeilingOs !== fresh.feeCeilingOs;
+  const reason = costsChanged ? 'The network fee changed. Nothing was sent. Please check the new amount.'
+    : 'The network moved on before your earlier approval was used. Nothing was signed or sent.';
+  const rows = [['Why this page opened again', `${reason} This is a new approval. The earlier one no longer counts.`],
+    ['Earlier block height', String(old.referenceBlock)], ['Block height now', String(fresh.referenceBlock)],
+    ...(costsChanged ? [['Earlier total with fees', `${old.debit.totalDem} DEM`], ['Total with fees now', `${fresh.debit.totalDem} DEM`]] : []), ...card.rows];
+  const renewed = Object.freeze({headline: `New approval needed: ${card.headline}`, rows, digest: card.digest});
+  paidCards.set(renewed, {...after, isRenewed: true});
+  return renewed;
+});
+
+/**
+ * Check a renewal of the seller session key and return its card and its own copy of the facts, so that later changes to the caller's objects
+ * have no effect. The key and every shown fact come from the payload. `isShown(offered)` tells whether the offered facts are the shown ones.
+ */
+const renewalOf = input => checkedCard(() => {
+  const {purchaseId, operationId, message, expiresAt, stopped} = input, payloadText = canonicalize(input.payload), payload = JSON.parse(payloadText);
+  const {buyer, seller, listingPin, jobId, sessionPublicKey} = payload;
+  demand(Number.isSafeInteger(expiresAt) && expiresAt >= 0, 'approval_expiry_invalid');
+  demand(typeof stopped === 'function' && isPurchaseOperationId(purchaseId) && isText(message) && Buffer.byteLength(payloadText) <= MAX_SIGN_BYTES);
+  demand(Number.isSafeInteger(payload.expiresAt));
+  const digest = sha256(message);
+  // The approval leads to this record, so a fact the record would refuse never reaches a page.
+  reapprovalBinding({round: 1, operationId, sessionPublicKey, messageSha256: digest, listingPin, seller, jobId, expiresAt});
+  const rows = [['Purchase', purchaseId], ['Operation', operationId], ['Buyer', buyer], ['Seller', seller], ['Listing', `${listingPin.listingId} v${listingPin.version}`],
+    ['Listing content hash', listingPin.contentHash], ['Job', jobId], ['Original permission ends', new Date(payload.expiresAt).toISOString()],
+    ['New seller session key', sessionPublicKey.match(/.{8}/g).join(' ')], ['Wallet message hash (payload hash)', digest],
+    ['Money', 'No money moves. This only renews the key of the seller session.']];
+  demand(showsAll(rows));
+  const isShown = offered => canonicalize(offered.payload) === payloadText && offered.message === message && offered.sessionPublicKey === sessionPublicKey &&
+    offered.purchaseId === purchaseId && offered.operationId === operationId;
+  return {card: Object.freeze({headline: 'RENEW the seller session key', rows, digest}), operationId, expiresAt, isStopped: stopGuard(stopped), isShown};
+});
+/** The use of each selection that a renewal page issued, by the selection itself. */
+const selections = new WeakMap();
+/**
+ * Use up the selection of an approved renewal. Returns undefined when it is unused, its page is open, not stopped and not expired, and these are
+ * exactly the shown facts. Otherwise it throws approval_selection_invalid. A refused selection is used up too: only a new page gives another.
+ */
+export function consumeApprovedSelection(selection, offered) {
+  let isApproved = false;
+  try { isApproved = selections.get(selection)(offered); } catch { /* unknown or malformed, refused below */ }
+  demand(isApproved, 'approval_selection_invalid');
+}
 
 /** The coded refusal for an error of the page. Nothing of the original error is kept. */
 export const pageFailure = error => refusal({[EXPIRED]: 'approval_expired', approval_expiry_invalid: 'approval_expiry_invalid'}[error?.message] ?? 'buyer_operation_refused');
@@ -340,11 +403,67 @@ export function createPageApproval({now = Date.now} = {}) {
     }
   }
 
+  /** The one open renewal of each operation, until it is answered with no, used, cancelled, stopped or expired. */
+  const renewals = new Map();
+  /**
+   * Prepare the page that asks for a renewed seller session key, from {payload, message, purchaseId, operationId, expiresAt, stopped}. Like
+   * `prepare` it resolves an inert {url, activate, cancel, decision}, but `decision` is 'approved', 'declined' or 'expired', and after
+   * 'approved' takeSelection() returns the selection for the guard, once. An operation with an open renewal refuses approval_selection_invalid.
+   * Keep the handle until the selection is used, and cancel it on every way out. It pays nothing and touches no paid write.
+   */
+  async function prepareReapproval(input) {
+    const {card, operationId, expiresAt, isStopped, ...facts} = renewalOf(input), selection = Object.freeze({});
+    let link, state = 'open';
+    const failure = () => closed || isStopped() ? 'buyer_operation_refused' : now() < expiresAt ? undefined : 'approval_expired';
+    const renewal = {failure, cancel};
+    /** The selection is void from here on, taken or not, and the operation is free for another renewal. */
+    function end() {
+      state = 'over';
+      facts.isShown = undefined;
+      if (renewals.get(operationId) === renewal) renewals.delete(operationId);
+    }
+    function cancel() { end(); link?.cancel(); }
+    function requireOpen() {
+      const code = state === 'over' ? 'buyer_operation_refused' : failure();
+      if (code) { cancel(); throw refusal(code); }
+    }
+    /** The renewal ends before the checks, so nothing can use its selection again, whatever they answer. */
+    function use(offered) {
+      const {isShown} = facts, isTaken = state === 'taken';
+      end();
+      return isTaken && !failure() && isShown(offered);
+    }
+
+    const earlier = renewals.get(operationId);
+    if (earlier?.failure()) earlier.cancel();
+    demand(!renewals.has(operationId), 'approval_selection_invalid');
+    requireOpen();
+    renewals.set(operationId, renewal);
+    try { link = await this.prepare({card, expiresAt, stopped: isStopped}); } catch (error) { end(); throw pageFailure(error); }
+    requireOpen();
+    const decision = pageAnswer(link.decision).then(answer => {
+      if (answer !== 'approved') { end(); return answer; }
+      requireOpen();
+      state = 'issued';
+      selections.set(selection, use);
+      return answer;
+    }).catch(error => { end(); throw error; });
+    // The caller may still be showing the link when the decision fails.
+    decision.catch(() => {});
+    return {url: link.url, cancel, decision,
+      activate() { try { link.activate(); } catch (error) { throw pageFailure(error); } },
+      takeSelection() {
+        demand(state === 'issued' && !failure(), 'approval_selection_invalid');
+        state = 'taken';
+        return selection;
+      }};
+  }
+
   async function close() {
     closed = true;
     for (const entry of holds) entry.finish?.(CANCELLED);
     await listener?.ready.catch(() => {});
     await Promise.all(draining);
   }
-  return {prepare, close};
+  return {prepare, prepareReapproval, close};
 }

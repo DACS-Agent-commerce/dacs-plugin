@@ -2,7 +2,7 @@
 // Approval 2. Each is recorded from the preview the buyer saw, claimed once right before the wallet request, and from
 // then on only read back.
 import {canonicalize, contentHash, fixedPriceAgreementLogicalAddress, sha256Hex} from '@kynesyslabs/dacs';
-import {PAID_WRITE_FEE_CEILING_OS} from '@kynesyslabs/dacs-client';
+import {PAID_WRITE_FEE_CEILING_OS, paymentFeeCeilingOs} from '@kynesyslabs/dacs-client';
 import {keylessAgreementProfile} from '@kynesyslabs/dacs-client/node-wallet';
 import {assertStorageCreatePayload, DACS_STORAGE_MAX_BYTES, storageFeeOs} from '../dist/storage_tx.js';
 import {keptRequest, markIssued, MAX_CREATE_DATA_BYTES, readKeptRequest, replaceStaleIntent, requireTextSizes, stageOf} from './approval-records.mjs';
@@ -45,6 +45,11 @@ function osOfDem(text) {
 }
 /** Whether a write may name this fee limit. The approval records accept only canonical positive amounts, so the upper bound is left to check. */
 export const withinFeeCeiling = limitOs => BigInt(limitOs) <= FEE_CEILING_OS;
+/**
+ * Whether this is the limit that the SDK gives the payment of a saved purchase: what its signed CREATE left of the installed one. The SDK's own
+ * refusal, when too little is left or the cost of the CREATE cannot be read, passes unchanged.
+ */
+export const isPaymentLimit = (operation, limitOs) => limitOs === paymentFeeCeilingOs(operation, PAID_WRITE_FEE_CEILING_OS);
 /** The parts add up to the total, and what is left after the approved amount is a fee within the write's own limit. */
 function debitCovers({note, totalDem, totalOs, ...parts}, amountOs, limitOs) {
   const total = Object.values(parts).reduce((sum, part) => sum + osOfDem(part), 0n), feeOs = total - amountOs;
@@ -108,6 +113,13 @@ export function createPaidWrites({
     let result;
     try { result = compare(); } catch (cause) { refuse(code, cause); }
     demand(result, code);
+    return result;
+  }
+  /** Before a payment is recorded, refreshed or claimed: its approval still holds exactly the limit that the CREATE left. Reading one back needs no limit. */
+  function checkLimit({purchaseId, approval}, approved) {
+    if (approval !== 2) return;
+    const operation = requireMatch(BAD_MATERIAL, () => approvedOperation(purchaseId, approved));
+    demand(isPaymentLimit(operation, approved.feeCeilingOs), BAD_MATERIAL);
   }
   /** Compare a complete write with the approval, the saved purchase and the bound network. */
   function checkWrite({purchaseId, approval, kind}, {content: {address, content: shown}, material, originalRequest}, approved, connectionId) {
@@ -132,6 +144,7 @@ export function createPaidWrites({
     const step = currentStep(), stage = stageOf(kind), {approved, slots} = checkNow(step, stage);
     demand(owner === step.owner, 'purchase_lane_owner_required');
     demand(purchaseId === step.purchaseId && operationId === step.operationId && approval === step.approval, 'approval_binding_invalid');
+    checkLimit(step, approved);
     return {step, stage, slot: `${approval}:${kind}`, approved, slots, selector: {purchaseId, approval, kind}};
   }
   /** Copy the caller's objects before the first await, so later changes to them have no effect, and compare the copy. */
@@ -141,7 +154,10 @@ export function createPaidWrites({
     requireTextSizes(selector.kind, {request: kept.request, originalRequest: kept.originalRequest, ...kept.material});
     const texts = Object.entries(kept.material).map(([name, text]) => [name, JSON.parse(text)]);
     const copy = {content: JSON.parse(kept.request).content, material: Object.fromEntries(texts), originalRequest: JSON.parse(kept.originalRequest)};
-    const check = ({approved}) => checkWrite(selector, copy, approved, binding.local.connectionId);
+    const check = ({approved}) => {
+      checkWrite(selector, copy, approved, binding.local.connectionId);
+      checkLimit(selector, approved);
+    };
     check(scope);
     return {kept, check};
   }

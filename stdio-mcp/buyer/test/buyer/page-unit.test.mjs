@@ -10,8 +10,8 @@ import { canonicalize, OperationError, PAID_WRITE_FEE_CEILING_OS } from '@kynesy
 import { keylessAgreementProfile } from '@kynesyslabs/dacs-client/node-wallet';
 import { TP1_APPROVED_IDENTITY_RECORD } from '@kynesyslabs/dacs/wire';
 import {
-  anchorCreateCard, APPROVAL_ARCHIVE_TEXT, approvalCard, assertShownText, createPageApproval, EXPIRED, feeCeilingLine, pageAnswer, pageFailure,
-  paidWriteLines, PAYMENT_FEES_ROSE_TEXT, paymentWriteCard, stopGuard, untrustedRows, wholeTextRows,
+  anchorCreateCard, APPROVAL_ARCHIVE_TEXT, approvalCard, assertShownText, consumeApprovedSelection, createPageApproval, EXPIRED, feeCeilingLine, pageAnswer,
+  pageFailure, paidWriteLines, PAYMENT_FEES_ROSE_TEXT, paymentWriteCard, renewedApprovalCard, stopGuard, untrustedRows, wholeTextRows,
 } from '../../src/page.mjs';
 import { bindStdioTestnet } from '../../src/guards.mjs';
 import { createOfflineWallet } from '../helpers/simulated-wallet.mjs';
@@ -704,4 +704,367 @@ test('each archive refusal says what stops, what goes on and what to do', () => 
     assert.match(text, /running purchases go on/, code);
     assert.match(text, code === 'approval_archive_write_failed' ? /free disk space/ : /put back/, code);
   }
+});
+
+const higher = {'content.content.referenceBlock': 2}, NEW = 'This is a new approval. The earlier one no longer counts.';
+const MOVED = `The network moved on before your earlier approval was used. Nothing was signed or sent. ${NEW}`;
+const ROSE = `The network fee changed. Nothing was sent. Please check the new amount. ${NEW}`;
+const limitOf = os => ({feeCeilingOs: String(os), 'content.content.feeCeilingOs': String(os)});
+
+for (const [kind, {build, input}] of Object.entries(CARDS)) test(`A renewed approval says that it is new: ${kind}`, async t => {
+  const first = build(input), second = build(changed(input, higher)), renewed = renewedApprovalCard(first, second);
+  const heights = [['Earlier block height', '1'], ['Block height now', '2']];
+  assert.equal(renewed.headline, 'New approval needed: ' + second.headline);
+  assert.deepEqual(renewed.rows, [['Why this page opened again', MOVED], ...heights, ...second.rows]);
+  assert.equal(renewed.digest, second.digest);
+  assert.doesNotMatch(JSON.stringify([first, second]), /new approval/i);
+
+  // A CREATE may get another fee limit with its fresh preview. The limit of a payment is part of its approval.
+  const dearer = changed(withDebit(input, {networkFeeDem: 2n * DEM}), {...higher, ...(kind === 'create' ? limitOf(CEILING - DEM) : {})}), third = build(dearer);
+  const totals = kind === 'create' ? ['3 DEM', '4 DEM'] : ['4.5 DEM', '5.5 DEM'];
+  assert.deepEqual(renewedApprovalCard(first, third).rows, [['Why this page opened again', ROSE], ...heights,
+    ['Earlier total with fees', totals[0]], ['Total with fees now', totals[1]], ...third.rows]);
+  const limited = changed(input, {...higher, ...limitOf(CEILING - DEM)});
+  if (kind === 'create') assert.equal(renewedApprovalCard(first, build(limited)).rows[0][1], ROSE);
+  // The network can move on again while the renewed page is open.
+  assert.equal(renewedApprovalCard(renewed, build(changed(input, {'content.content.referenceBlock': 3}))).rows[1][1], '2');
+  assert.deepEqual(await drive(t, () => renewedApprovalCard(first, third), canonicalize(dearer.content)), {code: null, pages: 1, permits: 1, signatures: 1});
+  assert.deepEqual(await drive(t, () => renewedApprovalCard(first, third), canonicalize(input.content)), {code: 'approval_prompt_mismatch', pages: 1, permits: 0, signatures: 0});
+
+  const {purpose} = input.content, otherId = 'pur_BCDEFGHIJKLMNOPQ', otherKind = CARDS[kind === 'create' ? 'payment' : 'create'];
+  const others = {
+    'another nonce': changed(input, {'content.content.nonce': 2, 'content.content.observedNonce': 2}),
+    'other gas': withDebit(input, {sdkGasDem: 2n * DEM}), 'another RPC fee': withDebit(input, {rpcFeeDem: DEM}), 'another additional fee': withDebit(input, {additionalFeeDem: DEM}),
+    'another ID': changed(input, {purchaseId: otherId, operationId: otherId}), 'another evidence text': changed(input, {'content.content.evidence': 'other'}),
+    'another word in the purpose': changed(input, {'content.purpose': purpose.replace('.', ' now.')}),
+    'a total in the purpose that is not the total': changed(input, {'content.purpose': purpose.replace(/Total debit \S+ DEM/, 'Total debit 9 DEM')}),
+    ...(kind === 'create'
+      ? {'another storage fee': withDebit(input, {storageFeeDem: 2n * DEM}), 'another storage address': changed(input, {'content.content.storageAddress': 'stor-' + 'c4'.repeat(20)})}
+      : {'another payee': changed(input, {'content.content.to': WALLET}), 'another fee limit': limited,
+        'another amount': changed(withDebit(input, {sellerAmountDem: 2n * DEM}), {'content.content.amountOs': '2000000000', 'content.content.amountDem': '2'})}),
+  };
+  const refusedCards = Object.entries(others).map(([name, other]) => [name, () => renewedApprovalCard(first, build(changed(other, higher)))]);
+  for (const [name, renew] of [...refusedCards, ['the other write', () => renewedApprovalCard(first, otherKind.build(changed(otherKind.input, higher)))],
+    ['the same preview again', () => renewedApprovalCard(first, build(input))], ['no earlier card', () => renewedApprovalCard(undefined, second)],
+    ['no new card', () => renewedApprovalCard(first)], ['a look-alike of the earlier card', () => renewedApprovalCard({...first}, second)],
+    ['a look-alike of the new card', () => renewedApprovalCard(first, structuredClone(second))], ['a renewed card as the new one', () => renewedApprovalCard(first, renewed)]]) {
+    assert.deepEqual(await drive(t, renew, canonicalize(input.content)), {code: 'approval_card_invalid', pages: 0, permits: 0, signatures: 0}, name);
+  }
+});
+
+// The renewal of the seller session key.
+const START = 1_700_000_000_000, SELECTION = 'approval_selection_invalid', REFUSED = 'buyer_operation_refused', OTHER_KEY = 'e4'.repeat(32);
+const renewalPayload = {version: '1', kind: 'seller-session-delegation', buyer: 'did:demos:agent:' + WALLET.slice(2), sessionPublicKey: '0123456789abcdef'.repeat(4),
+  seller: 'did:demos:agent:' + PAYEE.slice(2), listingPin: {listingId: 'report', version: 3, contentHash: 'd4'.repeat(32)}, jobId: 'JOB', notBefore: START,
+  expiresAt: START + 1_800_000, profile: {id: 'fixture', revision: 1}};
+const RENEWAL = {purchaseId: PURCHASE, operationId: PURCHASE, expiresAt: START + 60_000, payload: renewalPayload,
+  message: 'dacs-seller-http:v1:delegation:' + canonicalize(renewalPayload) + ' é😀'};
+const fields = (changes = {}) => ({...structuredClone({payload: renewalPayload, message: RENEWAL.message, sessionPublicKey: renewalPayload.sessionPublicKey,
+  purchaseId: PURCHASE, operationId: PURCHASE}), ...changes});
+const rejectsWith = (code, promise, name) => assert.rejects(promise, error => {
+  assert.ok(error instanceof OperationError, name + ': ' + error?.stack);
+  assert.equal(error.code, code, name);
+  assert.doesNotMatch(error.message + JSON.stringify([error.cause ?? null, error.details ?? null]), /https?:|127|secret|did:demos/, name);
+  return true;
+}, name);
+const refusesSelection = (selection, changes, name) => refusesWith(SELECTION, () => consumeApprovedSelection(selection, fields(changes)), name);
+
+function renewals(t) {
+  const h = setup(t), {page, clock} = h;
+  clock.now = START;
+  t.after(() => page.close());
+  const renew = (changes = {}) => page.prepareReapproval({...structuredClone(RENEWAL), stopped: () => clock.stopped, ...changes});
+  async function answered(action, changes) {
+    const link = await h.display(renew(changes));
+    await request(link.url, action);
+    return link;
+  }
+  /** Approve a renewal on its real page and take the selection. */
+  async function approved(changes) {
+    const link = await answered('approve', changes);
+    assert.equal(await link.decision, 'approved');
+    return {link, selection: link.takeSelection()};
+  }
+  /** Replace the page's own preparation with one the test settles. */
+  function deferred(controls = {}) {
+    const preparation = Promise.withResolvers(), decision = Promise.withResolvers(), calls = {activate: 0, cancel: 0};
+    const {mock} = t.mock.method(page, 'prepare', () => preparation.promise);
+    const link = {url: 'http://127.0.0.1:1/a/fixture', activate() { calls.activate++; }, cancel() { calls.cancel++; }, decision: decision.promise, ...controls};
+    return {mock, calls, decision, ready: () => preparation.resolve(link), fail: preparation.reject};
+  }
+  return {...h, renew, answered, approved, deferred};
+}
+/** The operation is free again: another renewal page opens for it. */
+async function frees(h, name) {
+  const link = await h.renew();
+  link.cancel();
+  await rejectsWith(REFUSED, link.decision, name);
+}
+
+test('a renewal page shows who, what and until when, the whole new key and one hash, and that no money moves', async t => {
+  const h = renewals(t), prepare = t.mock.method(h.page, 'prepare'), link = await h.display(h.renew()), {text} = await request(link.url);
+  const hash = sha256(RENEWAL.message), {card} = prepare.mock.calls[0].arguments[0];
+  assert.deepEqual(card.rows, [['Purchase', PURCHASE], ['Operation', PURCHASE], ['Buyer', renewalPayload.buyer], ['Seller', renewalPayload.seller], ['Listing', 'report v3'],
+    ['Listing content hash', 'd4'.repeat(32)], ['Job', 'JOB'], ['Original permission ends', '2023-11-14T22:43:20.000Z'],
+    ['New seller session key', '01234567 89abcdef 01234567 89abcdef 01234567 89abcdef 01234567 89abcdef'], ['Wallet message hash (payload hash)', hash],
+    ['Money', 'No money moves. This only renews the key of the seller session.']]);
+  assert.equal(card.digest, hash);
+  for (const [name, value] of card.rows) assert.ok(text.includes(`<td>${name}</td><td>${value}</td>`), name);
+  assert.ok(text.includes(`<code>${hash.slice(0, 16)}</code>`));
+  assert.deepEqual([...new Set(text.match(/\b[0-9a-f]{64}\b/g))].sort(), ['d4'.repeat(32), WALLET.slice(2), PAYEE.slice(2), hash].sort(), 'no other hash');
+  link.cancel();
+});
+
+test('an approved renewal gives one selection, once', async t => {
+  const h = renewals(t), link = await h.renew();
+  assert.match(link.url, /^http:\/\/127\.0\.0\.1:\d+\/a\/[\w-]{43}$/);
+  assert.equal((await request(link.url)).status, 404);
+  refusesWith(SELECTION, link.takeSelection, 'before the answer');
+  const ordinary = await h.page.prepare({card, expiresAt: START + 1000, stopped: () => false});
+  assert.ok(!('takeSelection' in ordinary));
+  await cancel(ordinary);
+  link.activate();
+  // The first caller that waits can take it at once.
+  const taken = link.decision.then(answer => [answer, link.takeSelection()]);
+  await request(link.url, 'approve');
+  const [answer, selection] = await taken;
+  assert.equal(answer, 'approved');
+  assert.ok(Object.isFrozen(selection));
+  assert.deepEqual(Reflect.ownKeys(selection), []);
+  refusesWith(SELECTION, link.takeSelection, 'a second time');
+  assert.equal(consumeApprovedSelection(selection, fields()), undefined);
+  refusesSelection(selection, {}, 'used');
+});
+
+test('a renewal that is not approved gives no selection, leaves no live link and frees the operation', async t => {
+  const h = renewals(t), expire = () => { h.clock.now = RENEWAL.expiresAt; t.mock.timers.tick(25); }, stop = () => { h.clock.stopped = true; t.mock.timers.tick(25); };
+  for (const [name, end, outcome] of [['denied', link => request(link.url, 'deny'), 'declined'], ['expired', expire, 'expired'], ['stopped', stop, REFUSED],
+    ['cancelled', link => link.cancel(), REFUSED]]) {
+    const link = await h.display(h.renew());
+    await end(link);
+    if (outcome === REFUSED) await rejectsWith(REFUSED, link.decision, name);
+    else assert.equal(await link.decision, outcome);
+    refusesWith(SELECTION, link.takeSelection, name);
+    await closed(link.url);
+    Object.assign(h.clock, {now: START, stopped: false});
+    await frees(h, name);
+  }
+  let shown;
+  await assert.rejects(h.display(h.renew(), {write(url) { shown = url; return 1; }}), {message: 'short write'});
+  await closed(shown);
+  await frees(h, 'after a failed terminal write');
+
+  await rejectsWith('approval_expiry_invalid', h.renew({expiresAt: -1}), 'invalid');
+  h.clock.now = RENEWAL.expiresAt;
+  await rejectsWith('approval_expired', h.renew(), 'late');
+  Object.assign(h.clock, {now: START, stopped: true});
+  await rejectsWith(REFUSED, h.renew(), 'stopped');
+});
+
+test('a selection is used once, for exactly the renewal that was shown', async t => {
+  const h = renewals(t), reordered = Object.fromEntries(Object.entries(renewalPayload).reverse());
+  assert.notEqual(JSON.stringify(reordered), JSON.stringify(renewalPayload));
+  assert.equal(consumeApprovedSelection((await h.approved()).selection, fields({payload: reordered})), undefined);
+  for (const forged of [undefined, null, 'approved', {}, Object.freeze({})]) refusesSelection(forged, {}, String(forged));
+  const changes = {
+    'another payload member': {payload: {...renewalPayload, jobId: 'OTHER'}}, 'one member more': {payload: {...renewalPayload, note: 'x'}}, 'no payload': {payload: undefined},
+    'another message': {message: RENEWAL.message.replace('é', 'e')}, 'half a character pair': {message: RENEWAL.message.replace('😀', '\ud83d')}, 'no message': {message: undefined},
+    'another key': {sessionPublicKey: OTHER_KEY}, 'another purchase': {purchaseId: 'pur_BCDEFGHIJKLMNOPQ'}, 'another operation': {operationId: 'other'},
+  };
+  for (const [name, change] of Object.entries(changes)) {
+    const {selection} = await h.approved();
+    refusesSelection(selection, change, name);
+    refusesSelection(selection, {}, name + ', then the right one');
+    await frees(h, name);
+  }
+  const replaced = await h.approved({message: 'x\ufffd'});
+  refusesSelection(replaced.selection, {message: 'x\ud800'}, 'half a character pair where the text has its replacement');
+  for (const [name, change] of Object.entries({late: {now: RENEWAL.expiresAt}, stopped: {stopped: true}, 'no time': {now: NaN}})) {
+    const {selection} = await h.approved();
+    Object.assign(h.clock, change);
+    refusesSelection(selection, {}, name);
+    Object.assign(h.clock, {now: START, stopped: false});
+    refusesSelection(selection, {}, name + ', used');
+  }
+  // The stop check belongs to the caller, so it could ask for the same selection while it is being used.
+  let during;
+  const stopped = () => { const use = during; during = undefined; use?.(); return false; }, {selection} = await h.approved({stopped});
+  let nested = 0;
+  during = () => { nested++; refusesSelection(selection, {}, 'inside its own use'); };
+  assert.equal(consumeApprovedSelection(selection, fields()), undefined);
+  assert.equal(nested, 1);
+});
+
+test('an operation has one renewal at a time, and an expired or stopped one frees it', async t => {
+  const h = renewals(t), prepare = t.mock.method(h.page, 'prepare'), count = () => prepare.mock.callCount();
+  const refusesSecond = async name => { const before = count(); await rejectsWith(SELECTION, h.renew(), name); assert.equal(count(), before, name); };
+  const first = await h.display(h.renew());
+  await refusesSecond('undecided');
+  const neighbour = await h.renew({operationId: 'another-operation'});
+  neighbour.cancel();
+  assert.equal((await request(first.url)).status, 200);
+  await request(first.url, 'deny');
+  assert.equal(await first.decision, 'declined');
+
+  const issued = await h.approved();
+  await refusesSecond('approved and not used');
+  consumeApprovedSelection(issued.selection, fields());
+  const cancelled = await h.approved();
+  cancelled.link.cancel();
+  refusesSelection(cancelled.selection, {}, 'cancelled after it was taken');
+
+  // Nobody used or cancelled this one. Its time is over, so the next request ends it.
+  const late = await h.approved({expiresAt: START + 1000});
+  h.clock.now = START + 999;
+  await refusesSecond('one millisecond before its end');
+  h.clock.now = START + 1000;
+  const next = await h.display(h.renew());
+  h.clock.now = START;
+  refusesSelection(late.selection, {}, 'expired, also when the clock goes back');
+  late.link.cancel();
+  await refusesSecond('the old handle does not free the new renewal');
+  await request(next.url, 'approve');
+  assert.equal(await next.decision, 'approved');
+  const selection = next.takeSelection();
+  h.clock.stopped = true;
+  await rejectsWith(REFUSED, h.renew(), 'while stopped');
+  h.clock.stopped = false;
+  refusesSelection(selection, {}, 'stopped, also when the stop is over');
+  await frees(h, 'after a stop');
+  const untaken = await h.answered('approve');
+  assert.equal(await untaken.decision, 'approved');
+  h.clock.now = RENEWAL.expiresAt;
+  refusesWith(SELECTION, untaken.takeSelection, 'taken too late');
+});
+
+test('later changes to the objects of the caller change neither the renewal page nor its check', async t => {
+  const h = renewals(t), input = {...structuredClone(RENEWAL), stopped: () => false}, preparing = h.page.prepareReapproval(input);
+  input.payload.seller = 'did:demos:agent:changed';
+  input.payload.sessionPublicKey = OTHER_KEY;
+  Object.assign(input, {message: 'other', purchaseId: 'other', operationId: 'other', expiresAt: 0, stopped: () => true});
+  const link = await h.display(preparing), {text} = await request(link.url);
+  assert.ok(text.includes(renewalPayload.seller) && !text.includes('changed'));
+  await request(link.url, 'approve');
+  assert.equal(await link.decision, 'approved');
+  assert.equal(consumeApprovedSelection(link.takeSelection(), fields()), undefined);
+});
+
+test('a renewal with a missing or malformed fact opens no page', async t => {
+  const h = renewals(t), prepare = t.mock.method(h.page, 'prepare'), withPayload = change => ({payload: {...structuredClone(renewalPayload), ...change}});
+  const invalid = {
+    'a purchase ID the client does not know': {purchaseId: 'a'.repeat(64)}, 'no purchase ID': {purchaseId: undefined}, 'no operation ID': {operationId: ''},
+    'a control character in the operation ID': {operationId: 'a\u0007'}, 'an operation ID in another normal form': {operationId: 'e\u0301'}, 'a long operation ID': {operationId: 'x'.repeat(129)},
+    'no payload': {payload: undefined}, 'a list as payload': {payload: [renewalPayload]}, 'a payload that is too long': withPayload({note: 'x'.repeat(65_536)}),
+    'no buyer': withPayload({buyer: undefined}), 'an empty buyer': withPayload({buyer: ''}), 'a direction mark in the seller': withPayload({seller: 'a\u202eb'}), 'no job': withPayload({jobId: undefined}),
+    'a pin with one member more': withPayload({listingPin: {...renewalPayload.listingPin, note: 'x'}}), 'a version of zero': withPayload({listingPin: {...renewalPayload.listingPin, version: 0}}),
+    'no original end': withPayload({expiresAt: undefined}), 'an original end written as text': withPayload({expiresAt: '1'}), 'an original end that is no date': withPayload({expiresAt: 2 ** 53 - 1}),
+    'a key in capitals': withPayload({sessionPublicKey: 'A'.repeat(64)}), 'a short key': withPayload({sessionPublicKey: 'a'.repeat(63)}),
+    'no message': {message: undefined}, 'an empty message': {message: ''}, 'half a character pair': {message: 'a\ud800'}, 'no stop check': {stopped: undefined}, 'a stop check that is a value': {stopped: false},
+  };
+  for (const [name, change] of Object.entries(invalid)) await rejectsWith('approval_card_invalid', h.renew(change), name);
+  for (const expiresAt of [undefined, null, '1', -1, 1.5, NaN, 2 ** 53]) await rejectsWith('approval_expiry_invalid', h.renew({expiresAt}), String(expiresAt));
+  await rejectsWith('approval_card_invalid', h.page.prepareReapproval(), 'nothing');
+  assert.equal(prepare.mock.callCount(), 0);
+
+  let fails = false;
+  const link = await h.renew({stopped: () => { if (fails) throw Error('secret'); return false; }}), [{arguments: [given]}] = prepare.mock.calls;
+  assert.equal(prepare.mock.callCount(), 1);
+  assert.deepEqual([given.expiresAt, given.stopped()], [RENEWAL.expiresAt, false]);
+  assert.ok(Object.isFrozen(given.card));
+  fails = true;
+  assert.equal(given.stopped(), true, 'the page gets a stop check that never throws');
+  fails = false;
+  link.cancel();
+});
+
+test('a renewal passes on only the known answers, and only a yes gives a selection', async t => {
+  const h = renewals(t), failing = message => ({error: Error(message)});
+  const settle = ({decision}, {error, value}) => error ? decision.reject(error) : decision.resolve(value);
+  for (const [name, settled, outcome] of [['yes', {value: true}, 'approved'], ['no', {value: false}, 'declined'], ['too late', failing(EXPIRED), 'expired']]) {
+    const page = h.deferred(), preparing = h.renew();
+    page.ready();
+    const link = await preparing;
+    settle(page, settled);
+    assert.equal(await link.decision, outcome, name);
+    if (outcome === 'approved') assert.ok(link.takeSelection());
+    else refusesWith(SELECTION, link.takeSelection, name);
+    link.cancel();
+    page.mock.restore();
+  }
+  const refusals = [['approval_expiry_invalid', failing('approval_expiry_invalid')], ...['Writes are stopped', 'approval_cancelled', 'http://127.0.0.1/a/secret'].map(message => [REFUSED, failing(message)]),
+    ...['approved', 'true', 1, null, undefined, {approvedSelection: {}}].map(value => [REFUSED, {value}])];
+  for (const [code, settled] of refusals) {
+    const page = h.deferred(), preparing = h.renew();
+    page.ready();
+    const link = await preparing;
+    settle(page, settled);
+    const name = settled.error?.message ?? String(settled.value);
+    await rejectsWith(code, link.decision, name);
+    refusesWith(SELECTION, link.takeSelection, name);
+    page.mock.restore();
+    await frees(h, name);
+  }
+});
+
+test('a renewal that ends while something is still pending never gives a selection', async t => {
+  const h = renewals(t), changes = {stopped: [{stopped: true}, REFUSED], late: [{now: RENEWAL.expiresAt}, 'approval_expired']};
+  // The preparation fails.
+  const broken = h.deferred(), failing = h.renew();
+  broken.fail(Error('http://127.0.0.1/secret'));
+  await rejectsWith(REFUSED, failing, 'failed preparation');
+  broken.mock.restore();
+  await frees(h, 'after a failed preparation');
+  for (const [name, [change, code]] of Object.entries(changes)) {
+    // It ends while the page is being prepared: the link is cancelled and never handed out.
+    const page = h.deferred(), preparing = h.renew();
+    Object.assign(h.clock, change);
+    page.ready();
+    await rejectsWith(code, preparing, name);
+    assert.deepEqual(page.calls, {activate: 0, cancel: 1}, name);
+    Object.assign(h.clock, {now: START, stopped: false});
+    page.mock.restore();
+    await frees(h, name);
+    // It ends between the answer on the page and the selection.
+    const answered = h.deferred(), opening = h.renew();
+    answered.ready();
+    const link = await opening;
+    Object.assign(h.clock, change);
+    answered.decision.resolve(true);
+    await rejectsWith(code, link.decision, name);
+    refusesWith(SELECTION, link.takeSelection, name);
+    Object.assign(h.clock, {now: START, stopped: false});
+    answered.mock.restore();
+    await frees(h, name);
+  }
+  // A yes that arrives after the cancellation.
+  const page = h.deferred({activate() { throw Error('approval_cancelled'); }}), preparing = h.renew();
+  page.ready();
+  const link = await preparing;
+  refusesWith(REFUSED, link.activate, 'an activation that fails');
+  link.cancel();
+  page.decision.resolve(true);
+  await rejectsWith(REFUSED, link.decision, 'late yes');
+  refusesWith(SELECTION, link.takeSelection, 'late yes');
+  assert.ok(page.calls.cancel > 0);
+  page.mock.restore();
+  await frees(h, 'after a late yes');
+  // Its time ends while its page is being prepared, and another renewal takes its place. The late link is cancelled and frees nothing.
+  const slow = h.deferred(), replaced = h.renew({expiresAt: START + 1000});
+  slow.mock.restore();
+  h.clock.now = START + 1000;
+  const next = await h.renew();
+  slow.ready();
+  await rejectsWith(REFUSED, replaced, 'replaced');
+  assert.deepEqual(slow.calls, {activate: 0, cancel: 1});
+  await rejectsWith(SELECTION, h.renew(), 'the new one is still open');
+  next.cancel();
+  // Closing the page ends a selection that was already taken, and a link that is still being prepared.
+  const {selection} = await h.approved(), pending = h.deferred(), closing = h.renew({operationId: 'another-operation'});
+  await h.page.close();
+  refusesSelection(selection, {}, 'closed page');
+  pending.ready();
+  await rejectsWith(REFUSED, closing, 'closed while preparing');
+  assert.deepEqual(pending.calls, {activate: 0, cancel: 1});
+  pending.mock.restore();
+  await rejectsWith(REFUSED, h.renew(), 'closed page');
 });
