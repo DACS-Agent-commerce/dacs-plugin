@@ -3,7 +3,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { transactionWallet } from '../helpers/tp1-transaction-wallet.mjs';
-import { FAILED_JOURNAL_SAVES, FAILED_SAVES, REFUSED_CONFIRMATIONS, UNCLEAR_CONFIRMATIONS, loseHistory } from '../helpers/unknown-outcome-cases.mjs';
+import { FAILED_JOURNAL_SAVES, FAILED_SAVES, REFUSED_CONFIRMATIONS, UNCLEAR_CONFIRMATIONS, loseHistory, takenBroadcast } from '../helpers/unknown-outcome-cases.mjs';
 import { refuse } from '../../public/portal/embedded-wallet/wallet-fence.mjs';
 import { EmbeddedWalletError, boundaryAnswer, confirmationClass, knownRefusal } from '../../public/portal/embedded-wallet/outcome-classes.mjs';
 
@@ -166,6 +166,19 @@ for (const kind of KINDS) {
     assert.equal(checkUnknown(w, await w.send(), undefined), undefined);
     assert.deepEqual([posts(w), kindsOf(w).at(-1)], [['confirmTx', 'broadcastTx'], 'broadcast-unknown']);
     await checkLaneHeld(w);
+  });
+
+  test(`${kind}: a confirmation or broadcast the server had already taken is unknown, keeps that code in its record and is never sent again`, async (t) => {
+    for (const [arrange, cause, record, sent] of [[UNCLEAR_CONFIRMATIONS['a confirmation the server had already taken'], 'confirm_unknown', 'confirm-unknown', ['confirmTx']],
+      [takenBroadcast, undefined, 'broadcast-unknown', ['confirmTx', 'broadcastTx']]]) {
+      const w = await transactionWallet(t, kind);
+      arrange(w);
+      assert.equal(checkUnknown(w, await w.send(), cause), undefined);
+      const last = w.rows().at(-1);
+      assert.deepEqual([posts(w), last.kind, last.cause.code], [sent, record, 'signed_relay_already_forwarded']);
+      await checkLaneHeld(w);
+      w.restore();
+    }
   });
 
   test(`${kind}: an unreadable history before signing signs nothing and answers unknown`, async (t) => {

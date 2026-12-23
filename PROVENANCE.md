@@ -161,7 +161,7 @@ Files: 899 (verbatim 395, edited 247, changed here 100, added 157).
 | `http-mcp/public/portal/embedded-wallet/approval.mjs` | `5a5ea17d477fbc03868584a1793661f0d971d7fe` | verbatim |
 | `http-mcp/public/portal/embedded-wallet/demos-runtime.mjs` | `27b83f8418d2cde736afbe5647ad22883d87117d` | changed here after a verbatim import: rebuilt by `http-mcp/wallet-build/build.mjs` from SDK 4.0.35 |
 | `http-mcp/public/portal/embedded-wallet/dom.mjs` | `8b30f91cbb86fccb7c0d33593167858ea52d9ca1` | verbatim |
-| `http-mcp/public/portal/embedded-wallet/effect-transport.mjs` | `9796561f5a97ee3a04fcdf064fd555177e767f45` | added: sends the embedded wallet's payments and Agreement writes through one bounded transport |
+| `http-mcp/public/portal/embedded-wallet/effect-transport.mjs` | `0082fe0631b542f19f740b5bf1c8f9fd5ef8a1b5` | added: sends the embedded wallet's payments and Agreement writes through one bounded transport; then changed here: keep the relay's code for a send it had already taken, as an unknown outcome |
 | `http-mcp/public/portal/embedded-wallet/embedded-wallet.css` | `477f2657448917ae6eb2635dbbbd7ac082da9a62` | verbatim |
 | `http-mcp/public/portal/embedded-wallet/index.html` | `fa3e6b7d8e81c18872bb6f7d756afb74b44afb6b` | verbatim |
 | `http-mcp/public/portal/embedded-wallet/main.mjs` | `81a817131e730bf02509924d89cb69f0d5b41a90` | edited: public wording: internal process and layout references reworded |
@@ -311,7 +311,7 @@ Files: 899 (verbatim 395, edited 247, changed here 100, added 157).
 | `http-mcp/test/browser/wallet-effect-send.browser.test.mjs` | `b0a5190aef019976f7696b3a7a8aaf6f5d5b24fb` | added: browser tests of the embedded wallet's send transport |
 | `http-mcp/test/browser/wallet-inner-signer.browser.test.mjs` | `7547b86a31828231579ef9ddee3d7cd917d2538f` | added: checks the signing text and refusal of retained signatures without a readable denomination flag |
 | `http-mcp/test/browser/wallet-message-dispatch.browser.test.mjs` | `33ffe5352ec1e4a7712a0bbac50bf7575eb135a7` | added: browser tests of the embedded wallet's message sending |
-| `http-mcp/test/browser/wallet-outcome-classes.browser.test.mjs` | `1ff54824094efce818b076df5bf959171dd89953` | added: browser tests of the embedded wallet's outcome names |
+| `http-mcp/test/browser/wallet-outcome-classes.browser.test.mjs` | `4717c4d08f6f86a966df0a6cff8d931d32295d25` | added: browser tests of the embedded wallet's outcome names; then changed here: a send the relay had already taken |
 | `http-mcp/test/browser/wallet-signs-once.browser.test.mjs` | `c2ef6f03b7cdd4d06b1efc13897dbea9c50cd7d4` | added: browser tests that the embedded wallet signs one operation once |
 | `http-mcp/test/buyer-chain-readback-commit-on-signature.test.mjs` | `43e02d6dfbc485effd7039dac21aaf99b13e7818` | edited: comments and test names: internal review and process references removed; no behaviour change |
 | `http-mcp/test/buyer-chain-readback-final-hold.test.mjs` | `8d22ce863ae8dec8a191335180b13d7dffd0b937` | edited: comments and test names: internal review and process references removed; no behaviour change |

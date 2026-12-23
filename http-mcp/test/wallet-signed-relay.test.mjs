@@ -19,7 +19,7 @@ const { canonicalize } = await import('@kynesyslabs/dacs');
 const { signedWorld, approvePayment, issue, readCreate } = await import('./helpers/signed-relay-world.mjs');
 const { mountEvidence } = await import('./helpers/create-evidence-world.mjs');
 const { CREATE_JOURNAL_HEADER } = await import('../src/portal/agreement-create-delivery.mjs');
-const { PUBLIC_ORIGIN } = await import('./helpers/relay-world.mjs');
+const { BINDING_PATH, PUBLIC_ORIGIN } = await import('./helpers/relay-world.mjs');
 const { createSdkWalletSession } = await import('../public/portal/embedded-wallet/sdk-provider.mjs');
 const { Demos, validateMnemonic } = await import('../public/portal/embedded-wallet/demos-runtime.mjs');
 
@@ -28,6 +28,7 @@ const limited = { timeout: 60_000 };
 const LANES = { create: '["create","purchase"]', pay: '["pay","purchase",2]' };
 const PHASES = ['bind', 'signature', 'confirmTx', 'broadcast', 'broadcastTx'];
 const DENIED = { error: 'relay_access_denied', message: 'relay access denied' };
+const TAKEN = { error: 'signed_relay_already_forwarded', message: 'this request was already taken for this grant; read back, never resend' };
 const refusals = (s) => s.logger.lines.map((line) => JSON.parse(line)).filter(({ event }) => event === 'native_wallet_signed_refused').map(({ fields }) => fields);
 
 /**
@@ -84,6 +85,9 @@ async function purchase(t) {
   const request = (params) => p.session.request({ method: 'sendTransaction', params: [params], effect: { operationId: 'purchase' } }, TEST_FEE_LIMIT);
   const use = ({ capability, capabilityHash }) => { p.capability = capability; p.grant = () => s.w.db.prepare('SELECT * FROM signed_relay_grants WHERE capability_hash=?').get(capabilityHash); p.session.setRelayAccess(capability); };
   p.rows = (kind) => indexedDB.committedRecords(LANES[kind]).map(({ kind: record }) => record);
+  p.last = (kind) => indexedDB.committedRecords(LANES[kind]).at(-1);
+  // The passive read of a saved hash, with the capability of this page.
+  p.readback = (hash) => s.post(BINDING_PATH, { phase: 'readback', address, hash }, { capability: p.capability, headers: {} });
   p.names = () => p.requests.map(({ name }) => name);
   p.resume = (kind) => p.session.request({ method: 'resumeEffect', params: [{ lane: LANES[kind] }], effect: { operationId: 'purchase', approval: () => true } });
   p.again = () => request(p.sending);
@@ -250,5 +254,50 @@ test('restart and a lost claim answer only read back the retained hash', limited
     const history = await p.session.request({ method: 'readEffectHistory', params: [{ lane: LANES[kind] }] });
     assert.equal(history.data.hash, hash);
     assert.deepEqual([p.requests.length, p.effects(), p.rows(kind)], [requests, effects, rows], `${kind} ${name}`);
+  }
+});
+
+test('a confirmation or broadcast asked for twice after a lost answer is shown as unknown, read back and never signed or sent again', limited, async (t) => {
+  for (const kind of ['create', 'pay']) for (const cut of ['confirmTx', 'broadcastTx']) for (const lost of [false, true]) {
+    const name = `${kind} ${cut} ${lost}`, p = await purchase(t);
+    let before, second;
+    p.at = async (phase, send) => {
+      if (phase !== cut) return undefined;
+      // The server takes the request, its answer does not reach the page, and the request arrives once more.
+      assert.equal((await send()).status, 200, name);
+      before = p.effects();
+      const { headers } = p.requests.at(-1);
+      const again = await send(lost ? { headers: { ...headers, ...await p.headers(Number(headers.timestamp)), origin: PUBLIC_ORIGIN } } : {});
+      second = [again.status, await again.clone().json()];
+      if (lost) throw new TypeError('connection reset');
+      return again;
+    };
+    const answer = await p.send(kind), { hash } = p.requests.find(({ name: phase }) => phase === 'confirmTx').body.params[0].data;
+    assert.deepEqual([second, refusals(p.s).at(-1)], [[403, TAKEN], { phase: cut, cause: TAKEN.error }], name);
+    // The page says that it may have been sent and never that nothing was, and offers no other try.
+    assert.deepEqual([answer.success, answer.error.code, answer.data.state, answer.data.hash], [false, 'outcome_unknown', 'unknown', hash], name);
+    assert.equal(answer.error.message, `The payment may have been sent as transaction ${hash}. It is not sent again; the purchase status shows whether it arrived.`);
+    const last = p.last(kind);
+    assert.deepEqual([last.kind, last.cause.code], [cut === 'confirmTx' ? 'confirm-unknown' : 'broadcast-unknown', lost ? 'bounded_network' : TAKEN.error], name);
+    const [requests, rows] = [p.requests.length, p.rows(kind)];
+    p.at = () => undefined;
+    // The chain is asked for the saved hash, and shows it only when its broadcast went out.
+    if (kind === 'create' && cut === 'broadcastTx') await p.saveRecord();
+    if (cut === 'confirmTx') {
+      // The unfinished send keeps the connection for its 30-second lease, and the read waits for that. A restart ends it.
+      await p.s.restart();
+      await p.reopen();
+    }
+    const read = await p.readback(hash);
+    assert.deepEqual([read.body.disposition === 'included', read.body.receipt?.hash], cut === 'broadcastTx' ? [true, hash] : [false, undefined], name);
+    for (const reopened of [false, true]) {
+      if (reopened) await p.reopen();
+      for (const attempt of [p.again, () => p.resume(kind)]) {
+        const held = await attempt();
+        assert.deepEqual([held.success, held.data.hash, held.data.state], [false, hash, 'unknown'], name);
+      }
+    }
+    assert.deepEqual([p.requests.length, p.effects().slice(1), p.rows(kind)], [requests, before.slice(1), rows], name);
+    assert.equal(rows.filter((row) => row === 'signing-started').length, 1);
   }
 });
