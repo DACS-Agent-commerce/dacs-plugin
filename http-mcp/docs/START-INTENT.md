@@ -126,8 +126,21 @@ requires the session module's source-phase marker; without it the portal keeps
 per-step approvals. Existing write
 recovery remains readback-only.
 
-The new `/intent/{start,plan,sign}` routes require a current Start record. The
-original `/agreement/*` routes retain their original admission checks. Server
+Six routes under `/portal/api/purchase/:id/intent/` take a TP-1 purchase from
+its Start to the signed Agreement: `start`, `begin`, `delegation`,
+`presentation`, `context` and `sign`. Every other profile is refused with
+`intent_unsupported`. `start` answers what the wallet checks and the first step
+that is still open; the others need the current Start record with that step open,
+take at most one wallet signature and answer from the saved purchase. One request
+runs per purchase at a time, and the server sends none again by itself. A signed
+`presentation` answers within eight seconds, with 202 while the seller's answer
+is still awaited. A Start whose answer was lost is not repeated: a new Start reads
+the saved steps and goes on from the last one. The records live in memory, so
+after a restart of the server a purchase whose first step is saved gets no new
+Start here. All six need the parts of a server with SDK purchases on and stop at
+the purchase hold before the purchase is read.
+
+The original `/agreement/*` routes retain their original admission checks. Server
 Start generations are allocated before awaits, and linkage is rechecked before
 issuance. Planned nonces still use the configured chain reader; a difference
 from the wallet's pinned relay causes safe refusal and requires a new purchase
