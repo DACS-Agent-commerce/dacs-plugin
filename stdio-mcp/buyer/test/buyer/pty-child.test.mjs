@@ -105,7 +105,11 @@ function engine(real, deps) {
   s.engine = buyer;
   return { ...buyer, async buy(...args) {
     try { return await buyer.buy(...args); }
-    catch (error) { s.reason = error.message; throw error; } finally { s.finished.resolve(); }
+    catch (error) {
+      s.reason = error.message;
+      if (log) fs.writeFileSync(log + '.reason', error.message);
+      throw error;
+    } finally { s.finished.resolve(); }
   } };
 }
 function marker(real, target) {
@@ -264,11 +268,13 @@ async function controller(options) {
         const url = bytes.toString('utf8', 0, fs.readSync(Number(process.env.DEMO_MASTER), bytes));
         assert.ok(/^http:\/\/127\.0\.0\.1:\d+\/a\/[\w-]{43}$/.test(url) && !links.includes(url));
         links.push(url);
+        if (options.expire) { fs.writeFileSync(join(dir, 'expire'), ''); break; }
         if (options.duplicate && step === 1) result.duplicate = await call('dacs_buy', fixture);
         if (options.step === step) Object.assign(offer, options.change);
         assert.equal(await answer(url), 200);
       }
       result.buy = await pending;
+      if (fs.existsSync(events + '.reason')) result.reason = fs.readFileSync(events + '.reason', 'utf8');
     }
     if (!options.delay) result.status = await call('dacs_purchase_status', { purchaseId: result.buy?.structuredContent?.purchaseId ?? 'unknown' });
     await client.close();

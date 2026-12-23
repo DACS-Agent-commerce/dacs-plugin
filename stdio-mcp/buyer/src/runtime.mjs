@@ -35,7 +35,7 @@ function observeCalls(observe) {
     }
     observe(event);
     const result = Reflect.apply(fn, receiver, args);
-    if (fn === createTestnetAdmission) observe({fn, phase: 'return', value: result});
+    if (fn === createTestnetAdmission || fn === createOfflineWallet) observe({fn, phase: 'return', value: result});
     if (!receiver && fn !== createKeystoreWalletActions) return result;
     return result.then(value => {
       observe({fn, phase: 'return', value});

@@ -21,7 +21,8 @@ async function tools(t, deps) {
   t.after(async () => { await client.close(); await server.close(); });
   await server.connect(host);
   await client.connect(peer);
-  return (name, args) => client.callTool({ name, arguments: args });
+  const call = (name, args, params) => client.callTool({ name, arguments: args, ...params });
+  return Object.assign(call, { list: () => client.listTools() });
 }
 
 function expectResult(result, expected, isError = false) {
@@ -109,6 +110,51 @@ test('unknown buyer errors map to buyer_operation_refused without raw text or ap
       expectResult(await call(names[i], args), { error: 'buyer_operation_refused' }, true);
     }
   }
+});
+
+function untouched(t) {
+  const touch = t.mock.fn();
+  return { touch, deps: { directoryClient: { search: touch }, getListing: touch, buyer: { buy: touch, status: touch } } };
+}
+const refused = 'buyer_operation_refused', invalid = 'invalid_listing_coordinates';
+for (const [name, error, wrong, message, missing] of [
+  ['dacs_search', refused, { query: '', limit: 'private' }, 'query:wrong, limit:wrong'],
+  ['dacs_get_listing', invalid, { ...coords, version: 'private' }, 'version:wrong',
+    { error: invalid, message: 'listingId:missing, version:missing, seller:missing' }],
+  ['dacs_buy', invalid, { ...coords, listingId: '..', seller: ['private'] }, 'listingId:wrong, seller:wrong',
+    { error: 'listing_coordinates_required', message: 'Missing listingId, version, seller' }],
+  ['dacs_purchase_status', refused, { purchaseId: { private: 1 } }, 'purchaseId:wrong', { error: refused, message: 'purchaseId:missing' }],
+]) test(`malformed ${name} input is refused with closed codes in text and structured form`, async t => {
+  const { touch, deps } = untouched(t), call = await tools(t, deps);
+  for (const input of [[], ['private'], 'private', null, 1, false]) {
+    expectResult(await call(name, input), { error, message: 'arguments:wrong' }, true);
+  }
+  expectResult(await call(name, wrong), { error, message }, true);
+  const valid = { dacs_search: {}, dacs_purchase_status: { purchaseId } }[name] ?? coords;
+  expectResult(await call(name, { ...valid, private: link }), { error, message: 'extra' }, true);
+  if (missing) for (const input of [undefined, {}]) expectResult(await call(name, input), missing, true);
+  expectResult(await call(name, valid, { task: 'private' }), { error: refused, message: 'task:wrong' }, true);
+  assert.equal(touch.mock.callCount(), 0);
+});
+
+test('a call to an unknown tool is refused without repeating its name', async t => {
+  const { touch, deps } = untouched(t), call = await tools(t, deps);
+  for (const name of ['private', 'constructor', '__proto__']) expectResult(await call(name, coords), { error: refused }, true);
+  assert.equal(touch.mock.callCount(), 0);
+});
+
+test('each tool still publishes its own strict input fields', async t => {
+  const { tools: listed } = await (await tools(t, untouched(t).deps)).list();
+  const published = listed.map(({ name, inputSchema }) => {
+    assert.equal(inputSchema.additionalProperties, false, name);
+    return [name, Object.keys(inputSchema.properties), inputSchema.required ?? []];
+  });
+  assert.deepEqual(published, [
+    ['dacs_search', ['query', 'category', 'seller', 'limit', 'cursor'], []],
+    ['dacs_get_listing', Object.keys(coords), Object.keys(coords)],
+    ['dacs_buy', Object.keys(coords), []],
+    ['dacs_purchase_status', ['purchaseId'], ['purchaseId']],
+  ]);
 });
 
 test('discovery handlers bound inputs and preserve closed Listing causes without wallet access', async t => {
@@ -218,6 +264,18 @@ test('the purchase status tool reads an existing purchase through the real engin
   purchase(await s.result, id);
   purchase(await status(), id);
   assert.deepEqual([s.links.length, ...effects(s.events)], [2, 'start', 'purchase']);
+});
+test('the buyer factory hands no approval step, purchase or refusal to its caller', async t => {
+  for (const approved of [true, false]) {
+    const observe = t.mock.fn(), s = await session(t, { deps: { observe } });
+    s.result = s.buy();
+    await answer(await s.link(0), approved);
+    if (approved) {
+      await answer(await s.link(1));
+      purchase(await s.result, s.saved.purchaseId);
+    } else expectResult(await s.result, { error: refused }, true);
+    assert.equal(observe.mock.callCount(), 0);
+  }
 });
 test('unknown and interrupted purchases stay read-only after restart', async t => {
   const original = await session(t);

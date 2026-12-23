@@ -158,9 +158,13 @@ test('offline mode reads no Directory origin, chooses the fixture seller and sim
   assert.deepEqual(await runtime.seller.quote(offer.listingId), offer);
   assert.equal((await runtime.actions.start({}, 'test')).actualFeeOs, '0');
   assert.equal((await runtime.actions.purchase(offer, 'test')).actualSpendOs, '0');
-  await createPurchaseRuntime(Object.assign(Object.create(env), {DACS_BUYER_FIXTURE_ORIGIN: 'http://127.0.0.1'}), h.options);
+  const loopback = await createPurchaseRuntime(Object.assign(Object.create(env), {DACS_BUYER_FIXTURE_ORIGIN: 'http://127.0.0.1'}), h.options);
   await assert.rejects(h.run({DACS_BUYER_WALLET_MODE: 'other'}), {message: 'wallet_mode_refused'});
-  assert.deepEqual(h.events.map(event => event.fn), [createFixtureSeller, createOfflineWallet, createLoopbackSeller, createOfflineWallet]);
+  assert.deepEqual(h.events.filter(event => event.phase === 'enter').map(event => event.fn),
+    [createFixtureSeller, createOfflineWallet, createLoopbackSeller, createOfflineWallet]);
+  const observed = h.events.filter(event => event.phase !== 'enter');
+  assert.deepEqual(observed.map(event => [event.fn, event.phase]), [[createOfflineWallet, 'return'], [createOfflineWallet, 'return']]);
+  assert.ok(observed[0].value === runtime.actions && observed[1].value === loopback.actions);
   h.untouched();
 });
 
