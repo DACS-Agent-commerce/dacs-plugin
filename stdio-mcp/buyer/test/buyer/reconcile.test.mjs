@@ -627,6 +627,39 @@ test('declining one purchase never holds another', async t => {
   }
 });
 
+/** Purchase q was cancelled with its payment bound and never sent. Purchase p, reserved after it, has paid. */
+async function cancelledBeforePaid(t) {
+  const w = await world(t), q = await w.buy('q');
+  await w.bind(q, 'payment', 99);
+  assert.equal((await w.service.cancel({accountId: w.accountId, operationId: q})).cancelled, true);
+  const p = await w.buy('p'), hash = await w.pay(p);
+  return {w, q, p, hash};
+}
+
+test('a revocation the full journal refuses keeps its charge, and the run still reads the next purchase back', async t => {
+  const {w, q, p, hash} = await cancelledBeforePaid(t);
+  await w.fill(p);
+  await w.land(p, hash);
+  const order = () => [...new Set(w.seen.filter(([kind, , stage]) => kind === 'effects' && stage === 'payment').map(([, id]) => id))].filter(id => [q, p].includes(id));
+  await assert.doesNotReject(w.run(), 'one refused revocation does not stop the run');
+  assert.deepEqual(order(), [q, p]);
+  assert.deepEqual([w.entry(p).payment, w.record(p, 'payment').settlements.length, w.reconciliation.heldStep(p)], ['done', 1, null]);
+  assert.deepEqual([w.charged(q, 'payment'), w.record(q, 'payment').settlements, w.intents(q), w.reconciliation.heldStep(q)], [full.payment, [], [], null]);
+  // With the payment settled the journal has room again, and the next run frees what was never sent.
+  await w.run();
+  assert.deepEqual([w.charged(q, 'payment'), w.record(q, 'payment').settlements.length, w.intents(q).map(row => row.state)], [0n, 1, ['done']]);
+});
+
+test('any other refusal of a settlement still ends the run', async t => {
+  const {w, q, p, hash} = await cancelledBeforePaid(t);
+  await w.land(p, hash);
+  for (const [name, id, refused] of [['another error of a revocation', q, 'disk_failed'], ['a full journal for a payment that was found', p, 'purchase_history_full']]) {
+    await w.start('state', {lane: lane => ({settleStage: async (owner, request) => { if (request.purchaseId === id) throw Object.assign(Error(refused), {code: refused}); return lane.settleStage(owner, request); }})});
+    await assert.rejects(w.run(), code(refused), name);
+    assert.deepEqual([w.gate(id), w.gate(), w.entry(p).payment, w.record(id, 'payment').settlements], ['run-incomplete', 'run-incomplete', 'issued', []], name);
+  }
+});
+
 test('a run without a purchase is refused once serving has begun', async t => {
   const w = await world(t), id = await w.buy('one');
   const wrong = [undefined, null, {}, {purchaseId: undefined}, {purchaseId: 'one'}, {purchaseId: id, all: true}, id, [id]];

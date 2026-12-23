@@ -15,7 +15,7 @@ export const SETTLEMENT_RETRY_LIMIT = 3;
 const STAGES = ['payment', 'anchor'], OTHER_KIND = {anchor: 'native', payment: 'create'};
 const OUT_OF_SCOPE = 'purchase_evidence_out_of_scope', REJECTED = 'purchase_passive_result_rejected', UNPROVEN = 'purchase_revocation_unproven';
 const SCOPE_REQUIRED = 'purchase_reconciliation_scope_required', OWNER_REQUIRED = 'purchase_lane_owner_required';
-const WITHHELD = 'purchase_budget_reconciliation_required', STALE = 'purchase_settlement_stale_evidence';
+const WITHHELD = 'purchase_budget_reconciliation_required', STALE = 'purchase_settlement_stale_evidence', FULL = 'purchase_history_full';
 /** The steps at which the gate holds a purchase. */
 const INCOMPLETE = 'run-incomplete', ORPHAN = 'orphan-settlement', UNMATCHED = 'unmatched-reservation', EXHAUSTED = 'retry-exhausted';
 const PAYMENT_OPEN = 'payment-readback-unavailable', ANCHOR_OPEN = 'anchor-readback-unavailable';
@@ -212,7 +212,14 @@ export function createReconciliation({journal, ledger, lane, readers, settlement
     // The first settlement fixes the ID, also when the client's history has grown since.
     const settlementId = record.settlements.at(-1)?.id ?? view.settlementIntents.findLast(row => row.key === record.key && row.state === 'open')?.settlementId
       ?? `${purchaseId}:${stage}:${historySeq}:${outcome.kind}`;
-    const settled = await lane.settleStage(owner, {purchaseId, stage, settlementId, outcome, historySeq, expectedRevision: outcome.bindingClosedRevision ?? view.revision});
+    let settled;
+    try {
+      settled = await lane.settleStage(owner, {purchaseId, stage, settlementId, outcome, historySeq, expectedRevision: outcome.bindingClosedRevision ?? view.revision});
+    } catch (error) {
+      // The journal keeps its last room for a payment that may be out. This write was never sent, so it keeps its charge until a later run.
+      if (sent || error.code !== FULL) throw error;
+      return step;
+    }
     if (!settled.released) return step;
     if (issued) await journal.releaseIssuedPayment(owner, {purchaseId, to: 'done', expectedRevision: journal.liveView().revision,
       isProven: () => settlementEvidence.isVerifiedEvidence(outcome, binding)});
