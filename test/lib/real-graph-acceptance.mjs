@@ -7,11 +7,12 @@ export const HTTP_TOOLS = [
 const VERDICTS = [
   { status: 'pass', causes: [null], checker: 'pass', exitCode: 0 },
   { status: 'fail', causes: ['checker-suite-failed', null], checker: 'violation', exitCode: 1 },
+  { status: 'unverifiable', causes: ['checker-unverifiable'], checker: 'unverifiable', exitCode: 2 },
 ];
 
 /**
  * What keeps http-mcp's final import-check report from showing a finished scan of the whole tool list; empty when nothing does.
- * A product violation is no problem here: it stays in the report, and the report's own status stays `fail`.
+ * A product violation or a finished scan with only unverifiable findings is no problem here: the findings stay in the report.
  */
 export function realGraphProblems(report) {
   const verdict = VERDICTS.find(({ status, causes }) => report?.status === status && causes.includes(report.cause));
@@ -26,6 +27,6 @@ export function realGraphProblems(report) {
   if (names.join() !== HTTP_TOOLS.join()) problems.push(`the scan lists ${names.join(', ')}`);
   if (!checker.modules.includes('src/app.mjs')) problems.push('src/app.mjs was not scanned');
   for (const { detail } of checker.violations.filter(({ rule }) => rule === 'missing-handler-registration')) problems.push(`no registration was found for ${detail}`);
-  if (checker.unverifiable.some(({ rule }) => rule === 'invalid-config')) problems.push('the checker refused its configuration');
+  if (checker.unverifiable.some(({ rule }) => rule === 'invalid-config' || rule === 'configuration-or-check-failure')) problems.push('the checker refused its configuration');
   return problems;
 }

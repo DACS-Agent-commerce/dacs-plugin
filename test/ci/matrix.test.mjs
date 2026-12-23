@@ -147,13 +147,13 @@ cd "${RUN_ROOT}/stdio/preparation/source/stdio-mcp" && npm run test:thin-plugin`
 node scripts/ci/import-check-capability.mjs --http-root "${RUN_ROOT}/http-mcp/preparation/source" --stdio-root "${RUN_ROOT}/stdio/preparation/source/stdio-mcp" --fixtures test/fixtures/import-check-capability`, {}],
   ['check_http', PROBED, `${CHECK_HTTP} && status=0 || status=$?
 echo "status=$status" >> "$GITHUB_OUTPUT"
-[ "$status" -eq 0 ] || [ "$status" -eq 1 ] || exit "$status"`, {}],
+[ "$status" -eq 0 ] || [ "$status" -eq 1 ] || [ "$status" -eq 2 ] || exit "$status"`, {}],
   ['check_stdio', PROBED, `${CHECK_STDIO} && status=0 || status=$?
 echo "status=$status" >> "$GITHUB_OUTPUT"
-[ "$status" -eq 0 ] || [ "$status" -eq 1 ] || exit "$status"`, {}],
+[ "$status" -eq 0 ] || [ "$status" -eq 1 ] || [ "$status" -eq 2 ] || exit "$status"`, {}],
   ['finalize', 'always()', `${FINALIZE} && status=0 || status=$?
 echo "status=$status" >> "$GITHUB_OUTPUT"
-[ "$status" -eq 0 ] || [ "$status" -eq 1 ] || exit "$status"`, {}],
+[ "$status" -eq 0 ] || [ "$status" -eq 1 ] || [ "$status" -eq 2 ] || exit "$status"`, {}],
   ['real_graph', 'always()', GRAPH, {}],
   ['upload_http', 'always()', 'actions/upload-artifact', upload('http-mcp')],
   ['upload_stdio', 'always()', 'actions/upload-artifact', upload('stdio-mcp')],

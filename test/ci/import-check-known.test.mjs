@@ -311,6 +311,58 @@ test('exact known findings end green with plain last line and step summary', asy
   assert.equal(readFileSync(summaryFile, 'utf8').trim(), 'known findings: 1, not release-ready');
 });
 
+test('workflow with only unverifiable known findings ends green without continue-on-error, while status 2 with missing evidence stays red with exit 2', async () => {
+  const workflowText = readFileSync(path.join(REPO_ROOT, '.github', 'workflows', 'import-check.yml'), 'utf8');
+  assert.doesNotMatch(workflowText, /continue-on-error/, 'import-check.yml must not use continue-on-error');
+
+  const unverifiableOnlyKnown = {
+    schemaVersion: 1,
+    violations: [],
+    unverifiable: [{ plugin: 'http-mcp', file: 'src/app.mjs', kind: 'computed-member-read', count: 1 }],
+  };
+  const unverifiableCheckout = makeFlowCheckout({
+    files: {
+      'http-mcp/src/app.mjs': 'export function app(obj, key) { return obj[key]; }\n',
+      'scripts/ci/import-check-known-findings.json': `${JSON.stringify(unverifiableOnlyKnown, null, 2)}\n`,
+    },
+  });
+  for (const github of [{ event_name: 'pull_request', base_ref: 'feature' }, { event_name: 'pull_request', base_ref: 'main' }]) {
+    const summaryFile = path.join(makeTempDir('step-summary'), 'summary.md');
+    writeFileSync(summaryFile, '');
+    const run = await runFlow(unverifiableCheckout, { env: { GITHUB_STEP_SUMMARY: summaryFile }, github });
+    const last = run.steps.at(-1);
+    assert.equal(run.conclusion, 'success', last.stderr);
+    assert.equal(run.step('check_http').outcome, 'success');
+    assert.equal(run.step('check_http').outputs.status, '2');
+    assert.equal(run.step('check_stdio').outputs.status, '0');
+    assert.equal(run.step('finalize').outcome, 'success');
+    assert.equal(run.step('finalize').outputs.status, '2');
+    assert.equal(run.step('real_graph').outcome, 'success');
+    assert.equal(last.status, 0);
+    assert.equal(last.stdout.trim(), 'known findings: 1, not release-ready');
+    assert.equal(readFileSync(summaryFile, 'utf8').trim(), 'known findings: 1, not release-ready');
+  }
+
+  // Status 2 with missing evidence stays red with exit 2 (both in the workflow flow and in the last-step CLI directly)
+  const missingEvidenceFlow = await runFlow(unverifiableCheckout, {
+    before: (step) => (step.id === 'check_http' ? { DACS_IMPORT_CHECK_TARGET_COMMIT: 'e'.repeat(40) } : {}),
+  });
+  assert.equal(missingEvidenceFlow.step('check_http').outputs.status, '2');
+  assert.equal(missingEvidenceFlow.step('finalize').outputs.status, '2');
+  assert.equal(missingEvidenceFlow.reports['http-mcp'].evidence, null);
+  assert.equal(missingEvidenceFlow.steps.at(-1).status, 2);
+  assert.equal(missingEvidenceFlow.conclusion, 'failure');
+
+  const staged = stageCliRun({
+    httpReport: { schemaVersion: 1, plugin: 'http-mcp', status: 'unverifiable', cause: 'run-manifest-mismatch', runIdentity: RUN_ID, evidence: null },
+    stdioReport: makeFinalReport('stdio-mcp'),
+    known: unverifiableOnlyKnown,
+  });
+  const direct = spawnSync(process.execPath, [CLI, '--run-root', staged.dir, '--known', staged.knownPath, '--checks', '2 2 0'], { encoding: 'utf8' });
+  assert.equal(direct.status, 2);
+  assert.equal(direct.stderr, 'http-mcp: final report has no checker evidence (unverifiable/run-manifest-mismatch)\n');
+});
+
 test('release is refused until both violations and unverifiable lists are empty', () => {
   const violationOnly = { schemaVersion: 1, violations: KNOWN_PRODUCT_VIOLATION.violations, unverifiable: [] };
   const unverifiableOnly = { schemaVersion: 1, violations: [], unverifiable: [{ plugin: 'http-mcp', file: 'src/app.mjs', kind: 'computed-member-read', count: 1 }] };

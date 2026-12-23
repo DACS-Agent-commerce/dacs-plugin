@@ -70,7 +70,7 @@ function assertNothingScanned(run) {
     const { status, cause, evidence } = run.reports[plugin];
     assert.deepEqual([status, cause, evidence], ['unverifiable', 'not-run', null], plugin);
   }
-  assert.deepEqual([run.step('finalize').status, run.steps.at(-1).status, run.conclusion], [2, 2, 'failure']);
+  assert.deepEqual([run.step('finalize').outputs.status, run.steps.at(-1).status, run.conclusion], ['2', 2, 'failure']);
 }
 
 test(PROBE_TITLE, async (t) => {
@@ -192,6 +192,14 @@ test('the acceptance of the real http-mcp graph needs a finished scan of the twe
       assert.deepEqual(realGraphProblems(report), []);
       assert.deepEqual(report, before);
     }
+    const unverifiable = passing();
+    Object.assign(unverifiable, { status: 'unverifiable', cause: 'checker-unverifiable' });
+    Object.assign(unverifiable.evidence.report, { status: 'unverifiable', exitCode: 2, unverifiable: [finding('computed-member-read')] });
+    unverifiable.evidence.process.status = 2;
+    assert.deepEqual(realGraphProblems(unverifiable), []);
+    const configFailed = structuredClone(unverifiable);
+    configFailed.evidence.report.unverifiable.push(finding('configuration-or-check-failure'));
+    assert.equal(realGraphProblems(configFailed).length, 1);
   });
 
   await t.test('the tool list is the committed configuration\'s', () => {

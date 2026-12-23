@@ -75,19 +75,19 @@ jobs:
         run: |
           node scripts/ci/import-check.mjs check --plugin http-mcp && status=0 || status=$?
           echo "status=$status" >> "$GITHUB_OUTPUT"
-          [ "$status" -eq 0 ] || [ "$status" -eq 1 ] || exit "$status"
+          [ "$status" -eq 0 ] || [ "$status" -eq 1 ] || [ "$status" -eq 2 ] || exit "$status"
       - id: check_stdio
         if: ${{ !cancelled() && steps.checker_capability.outcome == 'success' }}
         run: |
           node scripts/ci/import-check.mjs check --plugin stdio && status=0 || status=$?
           echo "status=$status" >> "$GITHUB_OUTPUT"
-          [ "$status" -eq 0 ] || [ "$status" -eq 1 ] || exit "$status"
+          [ "$status" -eq 0 ] || [ "$status" -eq 1 ] || [ "$status" -eq 2 ] || exit "$status"
       - id: finalize
         if: always()
         run: |
           node scripts/ci/import-check.mjs finalize && status=0 || status=$?
           echo "status=$status" >> "$GITHUB_OUTPUT"
-          [ "$status" -eq 0 ] || [ "$status" -eq 1 ] || exit "$status"
+          [ "$status" -eq 0 ] || [ "$status" -eq 1 ] || [ "$status" -eq 2 ] || exit "$status"
       - id: real_graph
         if: always()
         run: node --test test/ci/import-check-real-graph.mjs

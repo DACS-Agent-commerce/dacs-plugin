@@ -70,14 +70,14 @@ test('with stub npm and stub checker, failed plugin installation yields two exac
       assertReports(run);
       assert.deepEqual(verdicts(run), { 'http-mcp': ['unverifiable', causes[0]], 'stdio-mcp': ['unverifiable', causes[1]] });
       for (const plugin of PLUGINS) assert.equal(run.reports[plugin].evidence, null);
-      assert.deepEqual([run.step('finalize').status, run.steps.at(-1).status, run.conclusion], [2, 2, 'failure']);
+      assert.deepEqual([run.step('finalize').outputs.status, run.steps.at(-1).status, run.conclusion], ['2', 2, 'failure']);
     });
   }
 
   await t.test('without finalize there is no report to upload, and no earlier success turns the job green', async () => {
     const run = await runFlow(plain, { before: (step) => (step.id === 'finalize' ? { DACS_IMPORT_CHECK_PRIVATE_LIST: '/absent/list.txt' } : {}) });
-    assert.deepEqual(outcomes(run, 'check_http', 'check_stdio', 'finalize', 'real_graph', 'upload_http', 'upload_stdio'), ['success', 'success', 'failure', 'failure', 'failure', 'failure']);
-    assert.deepEqual([run.uploads, run.steps.at(-1).status], [{}, 2]);
+    assert.deepEqual(outcomes(run, 'check_http', 'check_stdio', 'finalize', 'real_graph', 'upload_http', 'upload_stdio'), ['success', 'success', 'success', 'failure', 'failure', 'failure']);
+    assert.deepEqual([run.step('finalize').outputs.status, run.uploads, run.steps.at(-1).status, run.conclusion], ['2', {}, 2, 'failure']);
   });
 
   await t.test('another target commit between prepare and check, and other candidate metadata, stop before the checker starts', () => {
