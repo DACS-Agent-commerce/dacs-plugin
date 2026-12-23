@@ -844,7 +844,7 @@ row('capacity exhaustion retains completed records and refuses a new approval', 
   assert.ok(room >= 0 && room < Math.min(binding, intent), 'neither a first use nor one more approval fits');
   const tooLarge = error => {
     assert.deepEqual([error.message, error.code, error.cause],
-      ['purchase journal update larger than 1048576 bytes', 'purchase_journal_invalid', undefined]);
+      [`The purchase history is full. The payment of purchase ${waiting.id} was not sent. Close this purchase and start a new one.`, 'purchase_history_full', undefined]);
     return true;
   };
   const input = await w.input(waiting, 'delegation');

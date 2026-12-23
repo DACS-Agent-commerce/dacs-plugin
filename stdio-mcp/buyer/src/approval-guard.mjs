@@ -250,12 +250,12 @@ export function createApprovalGuard(ports) {
   }
 
   /** Run one approval change and require it to read back at its own revision. */
-  async function commit(owner, transition, newPurchase) {
-    const result = await journal.updateApprovals(owner, transition, newPurchase);
+  async function commit(owner, transition, purchaseId, isNew = false) {
+    const result = await journal.updateApprovals(owner, transition, isNew ? purchaseId : undefined, purchaseId);
     demand(journal.liveView().revision === result.revision, CONFLICT);
     return result;
   }
-  const insertIntent = (owner, {purchaseId, slot, kept}) => commit(owner, section => addIntent(section, {purchaseId, slot, kept}));
+  const insertIntent = (owner, {purchaseId, slot, kept}) => commit(owner, section => addIntent(section, {purchaseId, slot, kept}), purchaseId);
 
   /** Whether each purchase asked about has ended with nothing held. One ledger read serves them all, and no clear answer means no. */
   function overChecker() {
@@ -269,7 +269,13 @@ export function createApprovalGuard(ports) {
     };
   }
   /** Move finished approvals away if purchase `id` lacks room for its largest rest. */
-  const makeRoom = (owner, id, isOver = overChecker()) => journal.archiveApprovals(owner, isOver, id);
+  async function makeRoom(owner, id) {
+    try { return await journal.archiveApprovals(owner, overChecker(), id); } catch (error) {
+      // Only a new purchase depends on the archive. A running one can use the space it already has.
+      if (error.code?.startsWith('approval_archive_')) return 0;
+      throw error;
+    }
+  }
   async function recordApproval(owner, approval, input) {
     checkOpen();
     const approved = approvalBinding({approval, binding: input}), {purchaseId} = approved, terms = approved.agreement ?? approved;
@@ -279,7 +285,10 @@ export function createApprovalGuard(ports) {
       // A move of many purchases can take seconds, so every check of this approval comes after it.
       const isOver = overChecker();
       await journal.archiveApprovals(owner, isOver);
-      await makeRoom(owner, purchaseId, isOver);
+      await journal.archiveApprovals(owner, isOver, purchaseId);
+      checkOpen();
+    } else if (approval === 2 && !record) {
+      await makeRoom(owner, purchaseId);
       checkOpen();
     }
     const {approved: first} = stored(owner, purchaseId, 1);
@@ -291,7 +300,10 @@ export function createApprovalGuard(ports) {
     // An approval saved before these limits may be longer, and a repeat of it changes nothing.
     if (!record) requireTextSizes(approval, {binding: canonicalize(approved)});
     // The save that starts a purchase also requires room for the largest whole one, so nothing is signed for one that cannot finish.
-    const {revision} = await commit(owner, section => addBinding(section, {purchaseId, approval, binding: approved}), isNew ? purchaseId : undefined);
+    const {revision} = await commit(owner, section => {
+      if (approval === 2) demand(section.approvals[purchaseId]?.[1]?.closed === false, 'approval_binding_closed');
+      return addBinding(section, {purchaseId, approval, binding: approved});
+    }, purchaseId, isNew);
     checkOpen();
     demand(same(openApproval(owner, {purchaseId, approval}).approved, approved), CONFLICT);
     return {revision};
@@ -330,7 +342,7 @@ export function createApprovalGuard(ports) {
       round = (section.approvals[purchaseId].R?.round ?? 0) + 1;
       const renewal = {round, operationId, sessionPublicKey, messageSha256: payloadHash, listingPin, seller, jobId, expiresAt};
       return replaceReapprovalRound(section, {purchaseId, binding: renewal});
-    });
+    }, purchaseId);
     checkOpen();
     openApproval(owner, {purchaseId, approval: 'R'});
     return {revision, round, payloadHash};
@@ -388,6 +400,7 @@ export function createApprovalGuard(ports) {
     const {kind, slot, kept, copy} = step.expected, {purchaseId, owner} = step;
     demand(!slots[slot] || kind !== PROOF, SPENT);
     demand(same(request, copy.request), slots[slot] ? SPENT : BAD_MATERIAL);
+    if (!slots[slot]) await makeRoom(owner, purchaseId);
     const {revision} = journal.liveView();
     await checkNetwork(step);
     checkNow(step, null);
@@ -437,7 +450,7 @@ export function createApprovalGuard(ports) {
     const archived = stored(owner, purchaseId, 1).record ? null : journal.archivedApproval(owner, purchaseId)?.approvals[approval];
     if (archived?.closed) return {revision: archived.closedRevision};
     const close = section => closeSlots(section, {purchaseId, approval, closedRevision: journal.liveView().revision + 1});
-    const {revision, unchanged} = await commit(owner, close), {closedRevision} = stored(owner, purchaseId, approval).record;
+    const {revision, unchanged} = await commit(owner, close, purchaseId), {closedRevision} = stored(owner, purchaseId, approval).record;
     demand(unchanged || closedRevision === revision, CONFLICT);
     return {revision: closedRevision};
   }

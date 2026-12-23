@@ -260,6 +260,84 @@ row('a new purchase leaves the room already promised to a payment at either boun
   }
 });
 
+row('Approval 2 needs an open first approval even if the purchase is still in the journal', async t => {
+  const w = await createWorld(t, {wallet: false}), purchase = makePurchase();
+  await w.journal.withLock(async owner => {
+    await w.prepare(owner, purchase, {approvals: [1], reserve: false});
+    await w.guard.closeBinding(owner, {purchaseId: purchase.id, approval: 1});
+    await refuses(w, 'approval_binding_closed', () => w.guard.recordApproval2(owner, purchase.approval2));
+    assert.equal(document(w).approvals[purchase.id][2], undefined);
+  });
+});
+
+for (const stage of ['Approval 2', 'first signature', 'paid preview', 'preview refresh']) {
+  row(stage + ' makes room before saving and reports a full section before signing', async t => {
+    for (const movable of [true, false]) {
+      const w = await createWorld(t), purchase = makePurchase(), {id} = purchase, finished = idOf(7001);
+      await w.journal.withLock(async owner => {
+        if (movable) await finish(w, owner, finished, {padding: 60_000});
+        await w.preparePaid(owner, purchase, 'payment', {approvals: stage === 'Approval 2' ? [1] : [1, 2]});
+        const exercise = async save => {
+          // Use a fixed target. The waiting payment's own allowance grows with every open filler binding.
+          const unused = idOf(7999);
+          await leaveRoom(w.journal, owner, unused, {bound: 'section', short: largestRest(document(w), unused).section});
+          const {approvals, useIntents} = document(w);
+          assert.equal(bytesOf({approvals, useIntents}), MAX_APPROVAL_SECTION_BYTES);
+          if (!movable) {
+            await refuses(w, FULL, () => save().catch(error => {
+              assert.deepEqual([error.purchaseId, error.payment, error.message], [id, 'not sent', messageOf(id, NOT_SENT)]);
+              throw error;
+            }));
+            return;
+          }
+          await save();
+          const saved = document(w);
+          assert.equal(finished in saved.approvals, false);
+          assert.ok(id in saved.approvals);
+          assert.deepEqual(Object.keys(JSON.parse(fs.readFileSync(filesOf(w.dir + '/keys').archive, 'utf8')).moved), [finished]);
+          if (stage === 'Approval 2') assert.ok(saved.approvals[id][2]);
+          else assert.equal(Object.keys(saved.useIntents[id]).length, stage === 'preview refresh' ? 2 : 1);
+        };
+        if (stage === 'Approval 2') return exercise(() => w.guard.recordApproval2(owner, purchase.approval2));
+        if (stage === 'first signature') return w.step(owner, purchase, 1, async () => {
+          const input = await w.input(purchase, 'delegation');
+          await exercise(() => w.sign(owner, input));
+        });
+        await w.step(owner, purchase, 2, async () => {
+          const input = await w.paidInput(owner, purchase, 'payment');
+          if (stage === 'preview refresh') {
+            await w.runPaid(owner, input, 'record');
+            w.node({height: 2});
+          }
+          const shown = w.decide(await w.preview(input));
+          await exercise(() => stage === 'paid preview' ? w.record(owner, shown) : w.refresh(owner, shown));
+        });
+      });
+    }
+  });
+}
+
+row('a missing or damaged archive blocks new purchases while resume and claim use the room left', async t => {
+  for (const missing of [true, false]) {
+    const w = await createWorld(t), finished = idOf(7001), file = filesOf(w.dir + '/keys').archive;
+    await w.journal.withLock(owner => finish(w, owner, finished));
+    await paidStep(w, 'payment', async ({owner, input, purchase: {id}}) => {
+      const {shown} = await w.runPaid(owner, input, 'permit');
+      await fillTo(w.journal, 530_000, change => w.journal.updateUnderOwner(owner, change));
+      assert.equal(await w.journal.archiveApprovals(owner, key => key === finished), 1);
+      if (missing) fs.unlinkSync(file);
+      else fs.writeFileSync(file, '{');
+      await leaveRoom(w.journal, owner, id, {bound: 'file', issued: true});
+      await refuses(w, missing ? 'approval_archive_missing' : 'approval_archive_invalid', () => w.guard.recordApproval1(owner, makePurchase().approval1));
+      const {moved, room, write} = await w.guard.resumeFull(owner, {purchaseId: id});
+      assert.deepEqual([moved, room, write.writeState], [0, false, 'approved']);
+      await w.claim(owner, shown);
+      assert.equal(document(w).entries[id].payment, 'issued');
+      assert.equal(free(w, id, 'file'), 0);
+    });
+  }
+});
+
 row('a failed payment was sent and cost its fee, while a revoked one retained nothing', async t => {
   for (const failed of [true, false]) {
     const w = await createWorld(t);

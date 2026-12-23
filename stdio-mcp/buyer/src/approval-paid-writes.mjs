@@ -154,7 +154,9 @@ export function createPaidWrites({
 
   /** Look at the network once more, check everything again, save the previewed write and require it to read back. */
   async function save(owner, scope, {kept, check}, write) {
-    const {step, stage, slot, selector: {purchaseId}} = scope, {revision} = journal.liveView();
+    const {step, stage, slot, selector: {purchaseId}} = scope;
+    await makeRoom(owner, purchaseId);
+    const {revision} = journal.liveView();
     await checkNetwork(step);
     const now = checkNow(step, stage);
     demand(now.slots[slot]?.requestHash === scope.slots[slot]?.requestHash, SPENT);
@@ -185,7 +187,7 @@ export function createPaidWrites({
     let preview;
     // A preview that does not match the approval is another write than the recorded one.
     try { preview = checkedCopy(scope, input); } catch (cause) { refuse(SPENT, cause); }
-    return save(owner, scope, preview, intent => commit(owner, section => replaceStaleIntent(section, intent)));
+    return save(owner, scope, preview, intent => commit(owner, section => replaceStaleIntent(section, intent), intent.purchaseId));
   }
 
   /** Mark a payment and its purchase entry in one save, so that a stop can never leave one mark without the other. */
@@ -222,7 +224,7 @@ export function createPaidWrites({
       paid.check(now);
       return issued;
     };
-    const {revision} = await (kind === 'payment' ? issuePayment(owner, purchaseId, issue) : commit(owner, issue));
+    const {revision} = await (kind === 'payment' ? issuePayment(owner, purchaseId, issue) : commit(owner, issue, purchaseId));
     readBack(owner, scope, paid.kept, 'issued', revision);
     checkNow(step, stage);
     paid.claimRevision = revision;

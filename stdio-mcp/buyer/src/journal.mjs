@@ -460,9 +460,9 @@ async function withWalletLock(fs, lockPath, fn) {
  * - isLive(owner) checks that capability. isInOwnerCallback(owner) also checks the async context.
  * - liveView() returns frozen entries and reservation state or throws purchase_lane_owner_required.
  * - approvalView(owner) returns frozen approval maps or refuses a missing or unusable owner.
- * - updateApprovals(owner, transition, newPurchase) returns {revision, unchanged} or rejects on owner or record errors.
+ * - updateApprovals(owner, transition, newPurchase, purchaseId) returns {revision, unchanged} or rejects on owner or record errors.
  *   Returning the input section unchanged skips the write. With `newPurchase` it first refuses purchase_history_full
- *   unless the largest whole purchase fits.
+ *   unless the largest whole purchase fits. With purchaseId a save over either bound reports that purchase’s payment status.
  * - archiveApprovals(owner, isOver, purchaseId) moves every closed purchase for which the synchronous isOver(purchaseId, claimedStages)
  *   returns true, once the journal is above half its bound, or with `purchaseId` once that purchase lacks room for its
  *   largest rest. An open purchase never moves. Resolves how many moved. Refuses approval_archive_write_failed.
@@ -645,7 +645,7 @@ export function createPurchaseJournal({keystorePath, fsImpl = nodeFs}) {
     requireOwner(owner);
     return queueOwnerUpdate(owner, mutator);
   }
-  async function updateApprovals(owner, transition, newPurchase) {
+  async function updateApprovals(owner, transition, newPurchase, purchaseId) {
     requireOwner(owner);
     if (typeof transition !== 'function') throw journalError('approval_transition_invalid');
     const unchanged = Symbol();
@@ -653,11 +653,17 @@ export function createPurchaseJournal({keystorePath, fsImpl = nodeFs}) {
       const {revision} = await updateUnderOwner(owner, document => {
         if (newPurchase !== undefined) requireRoom(document, newPurchase);
         const section = approvalSection(document);
-        const result = transition(section);
+        let result;
+        try { result = transition(section); } catch (error) {
+          if (purchaseId && error.sectionFull) throw historyFull(purchaseId, paymentState(document, purchaseId));
+          throw error;
+        }
         if (result === section) throw unchanged;
         if (!plain(result) || Object.keys(result).some(key => key !== 'approvals' && key !== 'useIntents'))
           throw journalError('approval_transition_invalid');
         Object.assign(document, approvalSection(result));
+        if (purchaseId && jsonBytes({...document, revision: document.revision + 1}) > PURCHASE_JOURNAL_MAX_BYTES)
+          throw historyFull(purchaseId, paymentState(document, purchaseId));
       });
       return {revision, unchanged: false};
     } catch (error) {
@@ -673,7 +679,7 @@ export function createPurchaseJournal({keystorePath, fsImpl = nodeFs}) {
         if (purchaseId === undefined ? jsonBytes(document) <= ARCHIVE_ABOVE_BYTES : hasRoom(document, purchaseId)) throw unchanged;
         const archive = openArchive(paths, document);
         const ids = Object.keys(document.approvals ?? {}).filter(id => {
-          const stages = document.active === id || holds(document.entries[id] ?? {}) ? null : closedStages(document, id);
+          const stages = id === purchaseId || document.active === id || holds(document.entries[id] ?? {}) ? null : closedStages(document, id);
           return stages && isOver(id, stages) === true;
         });
         if (!ids.length) throw unchanged;

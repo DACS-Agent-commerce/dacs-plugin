@@ -363,7 +363,10 @@ function purchaseRecords(section, id) {
 function commitSection({approvals = {}, useIntents = {}}, id, records, slots) {
   const next = {approvals: {...approvals, [id]: records}, useIntents: {...useIntents}};
   if (slots) next.useIntents[id] = slots;
-  validateApprovalSection(next);
+  try { validateApprovalSection(next); } catch (error) {
+    if (jsonBytes(next) > MAX_APPROVAL_SECTION_BYTES) error.sectionFull = true;
+    throw error;
+  }
   return freeze(structuredClone(next));
 }
 
