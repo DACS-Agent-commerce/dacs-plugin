@@ -973,7 +973,12 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
       // One protocol per session, built with the service's own stop, ceiling and chain over the session's own inputs. Without
       // its delivery inputs the client would prepare a purchase whose delivery nobody can check, so they are checked here.
       const made = { ...native, sellerTransport: transport };
-      const dacsProtocol = { walletAgreement: { bridgeFor, rpcUrl, network, journal, sourceCapability, readAgreementDelivery: delivery.releaseRecord }, ...made, signedLane: clientLaneReader(signedLane) };
+      const sessionLane = (query) => {
+        const operation = typeof query.operationId === 'string' ? ops.get(accountId, query.operationId) : null;
+        if (operation?.kind !== 'purchase' || operation.accountId !== accountId || operation.terms?.buyer?.wallet !== wallet) throw notFound();
+        return signedLane(query);
+      };
+      const dacsProtocol = { walletAgreement: { bridgeFor, rpcUrl, network, journal, sourceCapability, readAgreementDelivery: delivery.releaseRecord }, ...made, signedLane: clientLaneReader(sessionLane) };
       checkNativeInputs({ session: key.session, made, dacsProtocol });
       const protocol = buildProtocolForBuyer({ accountId, wallet, admission, stopped, chain, feeCeilingOs, db, store: purchaseStore, ops, coordinates, now, fetchImpl,
         buyerAccess, receiptFeeCeilings, buyerMandateCapOs, dacsProtocol, listingVerifier: verifier, service: TP1_SERVICES[0] });

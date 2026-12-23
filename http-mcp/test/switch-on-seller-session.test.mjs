@@ -344,8 +344,10 @@ test('the real protocol factory receives every held session input and the matchi
   const buyers = [await world.linkBuyer(), await world.linkBuyer()], signatures = buyers.map(({ user }) => t.mock.method(user.wallet, 'signHex').mock);
   const NATIVE = ['demDeliveryContext', 'nativeAgreementPayment', 'nativeDemDelivery', 'nativePaymentEvidence', 'nativeSellerCommitment', 'sellerTransport'];
   const made = (name, index) => captured.native.filter((call) => call.name === name)[index].result;
+  const orders = [];
   for (const [index, buyer] of buyers.entries()) {
     const { prepared } = await world.openSession(buyer), record = world.recordOf(buyer), options = captured.protocols[index], { dacsProtocol } = options;
+    orders.push(prepared.id);
     assert.equal(captured.protocols.length, index + 1, 'one factory call for each buyer');
     assert.deepEqual(Object.keys(options).sort(), ['admission', 'buyerAccess', 'buyerMandateCapOs', 'chain', 'coordinates', 'dacsProtocol', 'db', 'feeCeilingOs', 'fetchImpl', 'listingVerifier',
       'now', 'ops', 'receiptFeeCeilings', 'service', 'stopped', 'store']);
@@ -379,7 +381,16 @@ test('the real protocol factory receives every held session input and the matchi
     for (const { delegatedCommandsFor } of [record, record.transport]) assert.equal(delegatedCommandsFor(prepared), undefined);
   }
   const [one, two] = captured.protocols, [boundary, other] = seen.boundaries.map(({ result }) => result);
-  for (const name of NATIVE) assert.notEqual(one.dacsProtocol[name], two.dacsProtocol[name], `${name} is not shared`);
+  for (const name of [...NATIVE, 'signedLane']) assert.notEqual(one.dacsProtocol[name], two.dacsProtocol[name], `${name} is not shared`);
+  const { operation: sameAccountOtherWallet } = ops.createIdempotent({ accountId: buyers[0].accountId, kind: 'purchase', subjectId: 'other',
+    idempotencyKey: 'TEST-other-wallet', request: {}, status: 'agreement_pending', terms: { buyer: { accountId: buyers[0].accountId, wallet: buyers[1].wallet } },
+    termsHash: 'ab'.repeat(32), state: {}, expiresAt: '2099-01-01T00:00:00.000Z' });
+  for (const [index, protocol] of [one, two].entries()) {
+    assert.equal(protocol.dacsProtocol.signedLane({ operationId: orders[index], kind: 'native' }), 'unsigned');
+    assert.throws(() => protocol.dacsProtocol.signedLane({ operationId: orders[1 - index], kind: 'native' }), { code: 'not_found' });
+    assert.throws(() => protocol.dacsProtocol.signedLane({ operationId: 'pur_none', kind: 'native' }), { code: 'not_found' });
+  }
+  assert.throws(() => one.dacsProtocol.signedLane({ operationId: sameAccountOtherWallet.id, kind: 'native' }), { code: 'not_found' });
   assert.notEqual(boundary, other);
   for (const effects of [boundary, other]) assert.deepEqual([Object.keys(effects), Object.isFrozen(effects)], [['signerFor'], true]);
 

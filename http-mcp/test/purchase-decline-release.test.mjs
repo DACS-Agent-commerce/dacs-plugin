@@ -112,8 +112,10 @@ test('after the cancel every late request for the old payment is refused, also a
   await w.report(a, 'user_rejected');
   assert.deepEqual(await w.cancel(a), FREED);
   await assertLateRequestsRefused(w, a);
-  const b = await w.handedOut('next'), { hash, refused } = await w.pay(b, { inDialog: () => assertLateRequestsRefused(w, a) });
+  const b = await w.handedOut('next'), beforePay = transport.calls.length;
+  const { hash, refused } = await w.pay(b, { inDialog: () => assertLateRequestsRefused(w, a) });
   assert.equal(refused, null);
+  assert.ok(transport.calls.length > beforePay, 'the transport hook records real relay calls');
   await w.restart();
   await assertLateRequestsRefused(w, a);
   const { signatures, confirms, broadcasts } = w.seen();
@@ -140,4 +142,21 @@ test('a request that slips in before the purchase is marked cancelled gets no le
       await assert.rejects(w.prepare('next'), unresolved(a));
     });
   }
+});
+
+test('a signature request with an upper-case payload digest is refused before any relay call', async (t) => {
+  const w = await declinedPaymentWorld(t), a = await w.handedOut('first');
+  await w.pay(a, { fails: { step: 'dialog', code: 'user_rejected' } });
+  await w.report(a, 'user_rejected');
+  assert.deepEqual(await w.cancelAtSource(a), { cancelled: true, claimed: null });
+  const bound = await a.steps.bind();
+  assert.equal(bound.status, 200);
+  const calls = transport.calls.length;
+  assert.ok(calls > 0);
+  const upper = { ...a.transfer, payloadDigest: a.transfer.payloadDigest.toUpperCase() };
+  assert.notEqual(upper.payloadDigest, a.transfer.payloadDigest);
+  assert.deepEqual(await a.steps.signature(bound.body.binding, upper), REFUSED);
+  assert.equal(transport.calls.length, calls, 'the upper-case digest never reaches the relay');
+  const { signatures, confirms, broadcasts } = w.seen();
+  assert.deepEqual([signatures, confirms, broadcasts], [0, [], []]);
 });

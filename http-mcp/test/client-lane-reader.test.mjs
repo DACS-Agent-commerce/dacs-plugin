@@ -19,7 +19,7 @@ test("the client's question about a native payment is asked as pay, and every ot
     assert.throws(() => read({ operationId: 'purchase', kind }), { name: 'TypeError', message: 'signed_lane_kind_unknown' }, String(kind));
   }
   assert.equal(asked.length, 1, 'no other kind reaches the reader');
-  for (answer of ['signed', true, undefined, pending]) assert.equal(read({ operationId: 'purchase', kind: 'native' }), answer, 'the answer is returned as it is');
+  for (answer of ['signed', true, false, null, undefined, '', pending]) assert.equal(read({ operationId: 'purchase', kind: 'native' }), answer, 'the answer is returned as it is');
 
   const unreadable = new Error('the store cannot be read');
   assert.throws(() => clientLaneReader(() => { throw unreadable; })({ operationId: 'purchase', kind: 'native' }), (error) => error === unreadable);
@@ -30,9 +30,13 @@ test("the client's question about a native payment is asked as pay, and every ot
 });
 
 test('the server builds one lane reader', () => {
-  const built = readdirSync(SRC, { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile() && entry.name.endsWith('.mjs')).flatMap((entry) => {
+  const files = readdirSync(SRC, { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile() && entry.name.endsWith('.mjs'));
+  const built = files.flatMap((entry) => {
     const path = join(entry.parentPath, entry.name);
-    return [...readFileSync(path, 'utf8').matchAll(/(?<!function )\bcreateSignedLaneReader\(/g)].map(() => relative(SRC, path));
-  });
-  assert.deepEqual(built, [join('sdk', 'switch-on.mjs')]);
+    return [...readFileSync(path, 'utf8').matchAll(/\bcreateSignedLaneReader\b/g)].map(() => relative(SRC, path));
+  }).sort();
+  assert.deepEqual(built, [join('sdk', 'switch-on.mjs'), join('sdk', 'switch-on.mjs'), join('wallet', 'signed-relay-admission.mjs')]);
+  const grantReaders = files.filter((entry) => readFileSync(join(entry.parentPath, entry.name), 'utf8').includes('signed_relay_grants'))
+    .map((entry) => relative(SRC, join(entry.parentPath, entry.name))).sort();
+  assert.deepEqual(grantReaders, [join('portal', 'agreement-create-delivery.mjs'), join('store', 'database.mjs'), join('wallet', 'signed-relay-admission.mjs')]);
 });

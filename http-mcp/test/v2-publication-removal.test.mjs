@@ -49,7 +49,7 @@ test('the cancel tool offers a purchase only when purchases are enabled, and the
   t.after(() => server.close());
   const { title, description } = server._registeredTools.cancel_wallet_handoff;
   assert.equal(title, 'Cancel an unsent publication or an unpaid purchase');
-  assert.match(description, /^Use this when the user wants to abandon an agent publication that has not been sent.*\. When purchases are enabled, it also ends a purchase whose payment the buyer declined, and it refuses once that payment may have been signed or sent\. /);
+  assert.match(description, /^Use this when the user wants to abandon an agent publication that has not been sent.*\. When purchases are enabled, it also ends a purchase whose payment the buyer declined, and it refuses once that payment may have been signed or sent\. Allowed only while the wallet nonce proves nothing from this handoff was consumed; never moves funds\.$/);
   const lines = TP1_INSTRUCTION_LINES.filter((line) => /cancel/i.test(line));
   assert.deepEqual(lines.map((line) => /refuses to cancel a purchase|cancel an unsent v1 publication/.test(line)), [true, true]);
   assert.doesNotMatch(lines.join('\n'), /cancel a declined step/);

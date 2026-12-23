@@ -246,7 +246,8 @@ test('preparing an Agreement purchase refuses an unverified Listing before any w
   // The session protocol supports the offline Agreement mode, so the Listing check is what refuses.
   assert.equal(protocol.supportsMode(OFFLINE_AGREEMENT_MODE), true);
   assert.deepEqual(Object.keys(options.dacsProtocol).sort(), PROTOCOL_MEMBERS);
-  assertLaneReader(options.dacsProtocol, 'pur_none');
+  assert.throws(() => options.dacsProtocol.signedLane({ operationId: 'pur_none', kind: 'native' }), { code: 'not_found' });
+  assert.throws(() => options.dacsProtocol.signedLane({ operationId: 'pur_none', kind: 'pay' }), { name: 'TypeError', message: 'signed_lane_kind_unknown' });
   assert.deepEqual(bridge.calls, [], 'no wallet bridge was built');
 });
 

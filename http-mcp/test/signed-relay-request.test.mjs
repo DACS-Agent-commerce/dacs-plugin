@@ -179,7 +179,7 @@ test('payment and CREATE comparisons require the block height the SDK really sig
 
 test('payment comparison accepts the retained payload with only the permitted additions and refuses any other change', () => {
   assert.deepEqual(relay.checkTransfer({ transfer, coordinate }), ok);
-  for (const patch of [{ nonce: 4 }, { to: BUYER }, { amountOs: '2' }]) {
+  for (const patch of [{ nonce: 4 }, { to: BUYER }, { amountOs: '2' }, { payloadDigest: TX_HASH.toUpperCase() }]) {
     assert.deepEqual(relay.checkTransfer({ transfer: { ...transfer, ...patch }, coordinate }), invalid);
   }
   assert.deepEqual(relay.checkTransfer({}), invalid);
@@ -235,6 +235,7 @@ test('each signed phase body has one accepted shape and the confirmation envelop
   }
   for (const body of [{ ...bind, address: 1 }, { ...signature, binding: [] }, { ...signature, transfer: null },
     { ...signature, transfer: { ...transfer, extra: 1 } }, { ...signature, transfer: { ...transfer, payloadDigest: 'a' } },
+    { ...signature, transfer: { ...transfer, payloadDigest: TX_HASH.toUpperCase() } },
     { ...signature, transfer: { ...transfer, amountOs: 1 } }, { ...signature, transfer: { ...transfer, nonce: '3' } },
     { ...claim, leaseId: 'a' }, { ...claim, leaseId: 'A'.repeat(32) }, { ...claim, hash: TX_HASH.toUpperCase() },
     { ...claim, hash: '1' }, { ...bind, phase: 'broadcast' }]) assert.deepEqual(relay.readBindingBody({ body }), invalid);
