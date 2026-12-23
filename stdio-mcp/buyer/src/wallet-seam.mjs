@@ -113,7 +113,7 @@ export async function createKeystoreWalletActions({stateDir, config, admitTestne
     writeMarker(keyPath);
   }
   try { await journal.open({whileLocked}); } catch(error) {
-    if(error.earlierVersion) error.message='This keystore already has a purchase journal this version cannot read. It was not changed. Move the journal and its marker aside and keep them, or use a new keystore.';
+    if(error.earlierVersion) error.message=`This keystore has a purchase journal of an earlier version, which this version cannot read. Nothing was changed. Stop both servers, then move ${keyPath}.purchases.json and ${keyPath}.purchase-initialized aside together, with ${keyPath}.purchase-approvals.json if it exists. Keep them, and start this server again. Leave ${keyPath}.purchase-only in place: it stops the other server from signing with this keystore.`;
     if(error.code==='journal_locked') error.message=walletInUse(error.cause.path);
     throw error;
   }
