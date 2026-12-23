@@ -24,7 +24,8 @@ real path of the keystore file, after any symlink. CI runs `npm run build`,
   `dacs_get_listing` checks anchored Listings on chain, and `dacs_purchase_status`
   reads saved purchases from `<keystore>.purchases.json`. On a startup refusal it
   prints `Buyer startup refused` to stderr and exits with code `1` (adding the lock
-  message when `<keystore>.purchase-lock` is taken).
+  message when `<keystore>.purchase-lock` is taken, or that the folder of the
+  keystore must be writable when the lock can't be made there).
 - **Testnet only.** Setting `DACS_BUYER_NETWORK` to any value other than
   `demos-testnet` refuses with `non_testnet_refused`. Setting
   `DEMOS_NETWORK=mainnet` or turning on `DEMOS_ALLOW_MAINNET` refuses with

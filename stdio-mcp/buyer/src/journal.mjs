@@ -424,7 +424,11 @@ async function withWalletLock(fs, lockPath, fn) {
   await previous;
   try {
     let fd;
-    try { fd = fs.openSync(lockPath, 'wx', 0o600); } catch (cause) { throw cause.code === 'EEXIST' ? journalError('journal_locked', cause) : cause; }
+    try { fd = fs.openSync(lockPath, 'wx', 0o600); } catch (cause) {
+      if (cause.code === 'EEXIST') throw journalError('journal_locked', cause);
+      if (['EACCES', 'EPERM', 'EROFS'].includes(cause.code)) throw journalError('journal_folder_not_writable', cause);
+      throw cause;
+    }
     const token = {held: true};
     try {
       // The pid is a hint for the operator; the lock holds by the file existing.
@@ -485,7 +489,7 @@ async function withWalletLock(fs, lockPath, fn) {
  * needs refuses purchase_history_full, and so does a further renewal of it.
  * Documents are returned deep-frozen. After purchase_journal_commit_uncertain the handle refuses
  * updates until a read has fsynced the journal and its directory and read the actual revision.
- * Refusals: journal_locked, journal_update_not_locked, purchase_journal_unreadable,
+ * Refusals: journal_locked, journal_folder_not_writable, journal_update_not_locked, purchase_journal_unreadable,
  * purchase_journal_missing_reconciliation_required and the validateJournal codes.
  * `fsImpl` replaces node:fs for fault injection.
  */

@@ -105,6 +105,7 @@ export async function createKeystoreWalletActions({stateDir, config, admitTestne
   try { await journal.open({whileLocked}); } catch(error) {
     if(error.earlierVersion) error.message='This keystore already has a purchase journal this version cannot read. It was not changed. Move the journal and its marker aside and keep them, or use a new keystore.';
     if(error.code==='journal_locked') error.message=walletInUse(error.cause.path);
+    if(error.code==='journal_folder_not_writable') error.message='The folder of the keystore must be writable for the wallet lock; check DEMOS_KEYSTORE.';
     throw error;
   }
   const store=createPurchaseStore(journal);

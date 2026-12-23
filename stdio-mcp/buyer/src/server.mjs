@@ -201,6 +201,7 @@ async function main() {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  // A taken wallet lock is the one refusal a person has to act on, and its text holds no secret.
-  main().catch(error => { console.error('Buyer startup refused' + (error?.code === 'journal_locked' ? ': ' + error.message : '')); process.exitCode = 1; });
+  // A person has to act on a wallet lock that is taken or can't be made, and the text of neither holds a secret.
+  const shown = error => ['journal_locked', 'journal_folder_not_writable'].includes(error?.code);
+  main().catch(error => { console.error('Buyer startup refused' + (shown(error) ? ': ' + error.message : '')); process.exitCode = 1; });
 }
