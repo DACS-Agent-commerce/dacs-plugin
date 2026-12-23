@@ -1,7 +1,7 @@
 // Validate the purchase intent separately from the wallet actions.
 import {createHash} from 'node:crypto';
-import {demToOs} from '../../dist/amount.js';
-import {storageFeeOs,assertStorageCreatePayload,STORAGE_ADDRESS_RE} from '../../dist/storage_tx.js';
+import {demToOs} from '../dist/amount.js';
+import {storageFeeOs,assertStorageCreatePayload,STORAGE_ADDRESS_RE} from '../dist/storage_tx.js';
 import {contentHash,canonicalize,sha256Hex} from '@kynesyslabs/dacs/canonical';
 import {canonicalDemosAgentPublicKey} from '@kynesyslabs/dacs/identity';
 import {LISTING_ID} from './directory.mjs';

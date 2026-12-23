@@ -203,8 +203,11 @@ test('discovery handlers bound inputs and preserve closed Listing causes without
 const compose = async (...args) => (await import('../../src/server.mjs')).createBuyerServerFromEnv(...args);
 const effects = events => events.filter(e => ['start', 'purchase'].includes(e));
 function purchase(reply, id, status = 'simulated_complete') {
-  assert.doesNotMatch(JSON.stringify(reply), /terms|title|request|receipt|intent|fee|stored seller|Synthetic report|fixed-text|https?:|bearer|\/a\//i);
-  assert.match(id, /\S/);
+  // The random ID can contain any of these words by chance, so it is checked by its form and only it is taken out.
+  assert.match(id, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+  const parts = JSON.stringify(reply).split(id);
+  assert.equal(parts.length, 3, 'the ID appears once in each result format');
+  assert.doesNotMatch(parts.join('<id>'), /terms|title|request|receipt|intent|fee|stored seller|Synthetic report|fixed-text|https?:|bearer|\/a\//i);
   expectResult(reply, { purchaseId: id, status, outcome: status === 'simulated_complete' ? status : null });
 }
 test('official MCP client drives stdio fixture seller, two approvals, status and exactly two fake wallet calls', async () => {
