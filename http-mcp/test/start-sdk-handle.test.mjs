@@ -47,17 +47,17 @@ async function open(options) {
   await page.options.sessionFactory({ approve: async (request) => { w.dialogs.push(request); return true; } });
   return w;
 }
-const run = (input, needs) => start.run({ id: input.view.id, token: 'token', address: input.wallet, provider, log() {},
-  api: async (path) => { if (path.endsWith('/start')) return { ...input.view, start: { ...input.start, needs } }; throw new Error('stop after the first signatures'); } });
+const run = (input, needs, posts = []) => start.run({ id: input.view.id, token: 'token', address: input.wallet, provider, log() {},
+  api: async (path) => { posts.push(path); if (path.endsWith('/start')) return { ...input.view, start: { ...input.start, needs } }; throw new Error('stop after the first signatures'); } });
 
-test('production start.mjs covers a Start as before when the caller passes no sdk option, and refuses it for its profile when the caller passes null', async (t) => {
+test('production start.mjs covers a Start as before when the caller passes no sdk option, and refuses it for its profile before any request when the caller passes null', async (t) => {
   t.mock.method(Date, 'now', () => now);
   const asked = { provider, terms: plain.view.terms }, needs = { identitySignature: true };
   for (const sdk of [null, 'off']) {
-    const w = await open({ sdk });
+    const w = await open({ sdk }), posts = [];
     assert.throws(() => start.covers(asked), { code: 'intent_mismatch', field: 'profile' });
-    await assert.rejects(run(plain, needs), { code: 'intent_mismatch', field: 'profile' });
-    assert.deepEqual([w.dialogs, w.signed], [[], []]);
+    await assert.rejects(run(plain, needs, posts), { code: 'intent_mismatch', field: 'profile' });
+    assert.deepEqual([posts, w.dialogs, w.signed], [[], [], []]);
   }
   for (const options of [undefined, {}, { sdk: undefined }, { sdk: false }]) {
     const w = await open(options);

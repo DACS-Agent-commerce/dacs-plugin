@@ -7,13 +7,14 @@
 // Agreement CREATE. The difference is who approves: one intent dialog, then
 // the wallet gate (gate.mjs) checks each structured draft and derives the
 // bytes itself. A mismatch throws before that step is signed.
-import { buildIntent } from './intent.mjs';
+import { IntentMismatch, buildIntent } from './intent.mjs';
 
 // api(path, body) -> parsed JSON or throws; broker: the existing browser
 // Agreement broker client (devnet profile only); provider: the wallet's
 // request() target for the broker's one CREATE delivery; recheck(): the
 // portal's settled re-check after that write.
-export async function runStart({ id, token, address, gate, api, origin, broker = null, provider = null, recheck = null, log = () => {}, now = () => Date.now(), sdk }) {
+export async function runStart({ id, token, address, gate, api, origin, broker = null, provider = null, recheck = null, log = () => {}, now = () => Date.now(), sdk = false }) {
+  if (typeof sdk !== 'boolean') throw new IntentMismatch('profile', 'the wallet profile is unknown; nothing is signed');
   const base = `/portal/api/purchase/${encodeURIComponent(id)}/intent`;
   const started = await api(`${base}/start`, { token, address });
   const start = gate.beginStart(address);

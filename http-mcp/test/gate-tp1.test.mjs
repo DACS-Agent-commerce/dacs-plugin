@@ -575,12 +575,16 @@ test('with no WebCrypto the start refuses by name before the dialog and before a
   assert.deepEqual([w.dialogs, w.signed], [[], []]);
 });
 
-test('the start sequence passes on whether the page uses SDK purchases, and refuses before the dialog when that is unknown', async () => {
-  for (const [sdk, field] of [[null, 'profile'], [true, 'profile']]) {
-    const w = walletGate();
-    await assert.rejects(flow(w, { sdk }).run, mismatch(field));
-    assert.deepEqual([w.dialogs, w.signed], [[], []]);
+test('the start sequence passes on whether the page uses SDK purchases, and refuses before the first request or gate drop when that is unknown', async () => {
+  for (const sdk of [null, 'off']) {
+    const w = await started(), before = w.dialogs.length;
+    const attempt = flow(w, { sdk });
+    await assert.rejects(attempt.run, mismatch('profile'));
+    assert.deepEqual([attempt.posts, w.gate.active, w.dialogs.length, w.signed], [[], true, before, []]);
   }
+  const wrong = walletGate();
+  await assert.rejects(flow(wrong, { sdk: true }).run, mismatch('profile'));
+  assert.deepEqual([wrong.dialogs, wrong.signed], [[], []]);
   const w = walletGate();
   assert.equal((await flow(w, { sdk: false }).run).status, 'awaiting_approval');
 });
