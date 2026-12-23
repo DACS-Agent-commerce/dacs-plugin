@@ -583,6 +583,27 @@ function toolError(result, code) {
   assert.equal(result.structuredContent, undefined);
 }
 
+test("another account's status, verify_deal and cancel of a purchase answer not_found before any reader, and its account status does not list it", async t => {
+  const { h, user, save, calls, factories } = await readerApp(t);
+  const other = await linkedUser(h, scopes);
+  const { operationId, raw } = save();
+  assert.equal((await raw('get_purchase_status')).structuredContent.operationId, operationId);
+  assert.ok(calls.length > 0);
+  calls.length = 0;
+  const rows = databaseRows(h.app.db), sessions = factories.length;
+
+  for (const name of ['get_purchase_status', 'verify_deal', 'cancel_wallet_handoff']) {
+    const result = await toolRaw(h, other, name, { operationId });
+    assert.equal(calls.length, 0, name);
+    toolError(result, 'not_found');
+  }
+  assert.equal(factories.length, sessions);
+  assert.equal(databaseRows(h.app.db), rows);
+  const purchases = async account => (await toolRaw(h, account, 'get_account_status')).structuredContent.purchases;
+  assert.deepEqual(await purchases(other), []);
+  assert.deepEqual((await purchases(user)).map(p => p.operationId), [operationId]);
+});
+
 test('the portal view, get_purchase_status and verify_deal answer through the shared facade with their real arguments', async t => {
   for (const expired of [false, true]) {
     const { h, user, purchases, accountId, save, unlink, clock, calls } = await readerApp(t);
