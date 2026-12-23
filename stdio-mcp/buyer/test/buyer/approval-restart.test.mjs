@@ -173,6 +173,26 @@ const PHASES = {
     await pay(w, async owner => { for (const call of [w.claim, w.refresh]) await refuses(w, SPENT, () => call(owner, run.shown)); });
     return paymentStates(savedSlots(w));
   },
+  /** A step that has already tried to claim its write refuses refresh even if the saved slot carries another connection. */
+  async claimTried(w) {
+    const earlierSlot = savedSlots(w)[SLOT];
+    await pay(w, async (owner, input) => {
+      const run = await refreshed(w, owner, input, 2);
+      w.onFence = () => { throw Object.assign(new Error('fence_failed'), {code: 'fence_failed'}); };
+      await refuses(w, 'fence_failed', () => w.claim(owner, run.shown));
+      w.onFence = null;
+      w.node({height: 3});
+      const fresh = w.decide(await w.preview({...input, originalRequest: run.kept.originalRequest}));
+      w.onView = section => {
+        const copy = structuredClone(section);
+        copy.useIntents[purchase.id][SLOT] = earlierSlot;
+        return copy;
+      };
+      await refuses(w, 'approval_write_issued', () => w.refresh(owner, fresh));
+      w.onView = null;
+    });
+    return paymentStates(savedSlots(w));
+  },
 };
 
 /** In the child: open the files, run one phase and write down its answer. */
@@ -276,5 +296,11 @@ if (process.argv[2] === 'phase') {
     const before = sends();
     assert.deepEqual(await phase('sessions', restarted('sessions')), {[SLOT]: 'issued', [`${SLOT}#1`]: 'approved', [`${SLOT}#2`]: 'approved'});
     assert.equal(sends(), before + 1);
+  });
+
+  test('a step that has already tried to claim its write refuses refresh even if the saved slot carries another connection', async () => {
+    const before = sends();
+    assert.deepEqual(await phase('claimTried', restarted('claim-tried')), {[SLOT]: 'approved', [`${SLOT}#1`]: 'approved'});
+    assert.equal(sends(), before);
   });
 }
