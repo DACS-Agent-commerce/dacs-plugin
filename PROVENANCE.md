@@ -52,7 +52,7 @@ Two small pieces are adapted from other sources.
   - docs and configuration: `http-mcp/README.md` (its "Provenance" section), `http-mcp/docs/CHATGPT-DEVELOPER-MODE.md`, `DEPLOYMENT-CHECKLIST.md`, `OFFLINE-TESTER.md`, `OVERNIGHT-CORE.md`, `OVERNIGHT-UI.md` and `TESTER-DASHBOARD.md` (all under `http-mcp/docs/`), and `http-mcp/.env.example` (the directory origin setting).
 - The `validateListingArtifact` wiring is adapted from an earlier demo, which was our own code.
 
-Files: 892 (verbatim 444, edited 247, changed here 51, added 150).
+Files: 893 (verbatim 444, edited 247, changed here 51, added 151).
 
 | Path | Blob | Disposition |
 | --- | --- | --- |
@@ -849,6 +849,7 @@ Files: 892 (verbatim 444, edited 247, changed here 51, added 150).
 | `stdio-mcp/buyer/test/buyer/pty-child.test.mjs` | `9461ae2bc081b13f128173a4991b3d63091972df` | added: drive the CLI over pipes and observe terminal decisions and simulated effects. |
 | `stdio-mcp/buyer/test/buyer/public-imports.test.mjs` | `dd93b0b8c803f93eb77961e6b597b8b81a7ed5fe` | added: check public module loading, fee bindings, the copied job ID pattern and failure manifests; then changed here: check the funded gate and public wallet exports |
 | `stdio-mcp/buyer/test/buyer/runtime.test.mjs` | `55ba2cd4946bd3c659911bd0abb52f28b4de1bf0` | edited: from `test/buyer/runtime.test.mjs` (blob `ef8ceae9a47e448d0e5aa110be4f265461d0b23a`). The tests use the production admission and wallet actions, reserved origins, a local journal and a recording chain reader; then changed here: import the staged built files; then changed here: check that the wallet receives the state directory |
+| `stdio-mcp/buyer/test/buyer/seller-data.test.mjs` | `43d13846f8fd7ab09458608905707cf376c7a4ef` | added: compare the seller text formatter with the established one on fixed answers, for marks, hidden characters, long, deep and cyclic values, throwing getters and the number of children read |
 | `stdio-mcp/buyer/test/buyer/stdio.test.mjs` | `c91fe5c8f887fac479e33f57e88ac52c4d49d188` | added: direct registrations and handler tests using the tool names and calls from the contributed stdio tests (SHA-256 `792a53c7916de0d5f9d6ef9fda27950507aba6b7482167b846432e5ab8d44a48`). Exercise the real CLI, mode selection, status, deadlines and reader binding. Check malformed input and the published schemas of all four tools. |
 | `stdio-mcp/buyer/test/buyer/storage-copy.test.mjs` | `542293d6604d174d87f0f1c3f2a6933c69001a98` | added: tests of the staged storage transaction module; then changed here: covers every staged built file |
 | `stdio-mcp/buyer/test/buyer/sweep-regressions.test.mjs` | `dc647db5c5b930eec0e7f165d4063953cc865b99` | edited: from the contributed buyer source (SHA-256 `c1480d5a4ff90d438be4bb3c97069270e6233e828cb57f0dec705695b0d25012`), exercise the public engine, local admission, Directory and funded hold; then changed here: load the real Listing reader. |
