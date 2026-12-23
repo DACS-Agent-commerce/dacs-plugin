@@ -77,7 +77,7 @@ const SUSPENSIONS_DDL = 'CREATE TABLE stop_suspensions (operation_id TEXT PRIMAR
 test('a fresh version-3 database has both report and suspension tables', (t) => {
   const fresh = openDatabase(tempPath(t));
   t.after(() => fresh.close());
-  assert.equal(fresh.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get().value, '3');
+  assert.equal(fresh.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get().value, '4');
   const ddl = (name) => normalized(fresh.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?").get(name)?.sql ?? `no table ${name}`);
   assert.equal(ddl('purchase_wallet_reports'), normalized(REPORTS_DDL));
   assert.equal(ddl('stop_suspensions'), normalized(SUSPENSIONS_DDL));

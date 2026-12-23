@@ -84,8 +84,10 @@ export function createAgreementCreateRouter({ delivery, challenges, purchases, a
     signedAdmission?.grantCreate({ operationId: operation.id, relay, issuer: 'claim' });
     return relay;
   };
-  route('claim', ['token', 'challengeId', 'signature'], (req, operation) => {
+  // The page repeats the saved fee limit that its wallet will keep; nothing is used up when it differs.
+  route('claim', ['token', 'challengeId', 'signature', 'feeCeilingOs'], (req, operation) => {
     const retained = delivery.forOperation(operation.id), start = starts.current(operation.id);
+    if (retained && req.body.feeCeilingOs !== retained.feeCeilingOs) fail('fee_limit_changed');
     return delivery.claim({ operationId: operation.id, start,
       consume: () => challenges.verifyAndConsume({ challengeId: req.body.challengeId, signature: req.body.signature,
         purpose: PURPOSES.AGREEMENT_CREATE_CLAIM, expectedBinding: { ...binding(operation, start, retained), account: operation.accountId, address: start.wallet }, consumedBy: operation.id }),

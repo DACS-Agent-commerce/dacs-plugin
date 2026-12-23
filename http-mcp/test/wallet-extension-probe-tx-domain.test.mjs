@@ -40,7 +40,7 @@ test('active fork: a domain-aware extension\'s valid transaction signature is re
   assert.equal(record.ok, true, JSON.stringify(record.diffs));
 });
 
-test('active fork: the real SDK 4.0.34 signature over demos-tx:v1:<chainId>:<hash> is reported valid', async () => {
+test('active fork: the real SDK 4.0.35 signature over demos-tx:v1:<chainId>:<hash> is reported valid', async () => {
   wallet.useNetworkInfo(ACTIVE_NETWORK);
   try {
     const requested = tx(), signed = await wallet.sdkSign(requested, true);

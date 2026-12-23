@@ -50,14 +50,17 @@ test('the portal checks its stop file on every request and limits each origin cl
   for (const status of [403, 429]) assert.equal(await createStopStateReader({ fetchImpl: () => Response.json({ stopped: false }, { status }) })(), true);
 });
 
-test('held payments and unsupported proof requests show only fixed review wording', async (t) => {
+test('held requests, unsupported proof requests and a payment without an operation show only fixed wording', async (t) => {
   const { messages } = await import('./helpers/tp1-messages.mjs');
   const w = await messages(t);
-  for (const [method, tx] of [['getWeb2IdentityProofPayload'], ['addGithubIdentity'], ['sendTransaction', { content: { type: 'native' } }],
-    ['sendTransaction', { kind: 'devnet-agreement-storage-create' }], ['sendTransaction', { content: { type: 'storageProgram' } }]]) {
+  const review = 'The external security review is on hold.', operation = 'This transaction needs an approved operation.';
+  for (const [method, tx, code, wording] of [['getWeb2IdentityProofPayload', {}, 'unsupported', review], ['addGithubIdentity', {}, 'unsupported', review],
+    ['sendTransaction', { content: { type: 'native' } }, 'tp1_effect_context_required', operation],
+    ['sendTransaction', { kind: 'devnet-agreement-storage-create' }, 'tp1_effect_context_required', operation],
+    ['sendTransaction', { content: { type: 'storageProgram' } }, 'held_for_review', review]]) {
     const { error } = await w.call(method, { ...tx, text: 'untrusted' });
-    assert.equal(error.code, method === 'sendTransaction' ? 'held_for_review' : 'unsupported');
-    assert.ok(error.message.includes('The external security review is on hold.'));
+    assert.equal(error.code, code);
+    assert.ok(error.message.includes(wording), error.message);
     assert.ok(!error.message.includes('untrusted'));
   }
 });

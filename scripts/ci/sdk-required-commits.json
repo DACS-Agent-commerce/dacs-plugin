@@ -1,0 +1,23 @@
+[
+  { "commit": "5c76207a3bedfcdcbd666501f4d3e03d0b7e73c3", "why": "a seller-held session needs a buyer approval reader" },
+  { "commit": "5fb6680bc62ba883e0edec4a073d65dc536edf88", "why": "demosdk 4.0.35 and session-delegation revision" },
+  { "commit": "5e738acebd386bcfe37ddd33a6c5f80de1dd5dcd", "why": "release of an unsent Agreement" },
+  { "commit": "12f5785e6d49b5fb1b791fd102487913c5340a84", "why": "recovery of a withheld payment" },
+  { "commit": "586ac940139486cdf2b87c0fd33f5c590b0bfbed", "why": "the Agreement mode for every purchase" },
+  { "commit": "fb0d7ce81cbc1a6d96334f85e3e3921ee11dd41d", "why": "a DEM payment stays held until it is found" },
+  { "commit": "e8be7beeebb2796c31b0314c83cbc4b26550a78b", "why": "relay option of the transport facade" },
+  { "commit": "5fb6680bc62ba883e0edec4a073d65dc536edf88", "why": "earlier pins and delegation-first presentation" },
+  { "commit": "7cd06a91a33a364a5ad79ca775a5979ebacbf972", "why": "the 18 DEM total limit with its payment fee ceiling, the retirement of an unsent CREATE and the host record that frees a wallet" },
+  { "commit": "bac497604b30ab88a35a8baa93498f649c88b80f", "why": "retained DEM payment bridge" },
+  { "commit": "5bb2bf7b334d58a1ed35f9235d7f1b61d8fe7f47", "why": "relay confirmation and broadcast of a signed payment or Agreement CREATE" },
+  { "commit": "2d8240e67a3b596630484d76b306622d77058fc0", "why": "keyless relay of the buyer wallet’s own signed payment" },
+  { "commit": "e9054c2d497ecc050bf88f177e997f0df5d9f8cf", "why": "integration of the signed relay transport" },
+  { "commit": "46e76f2ff116c8dab267e3d722e69a8101d2e96f", "why": "wallet release when a CREATE is refused before signing" },
+  { "commit": "6b495b6d7d488cb4a579b96c766c62b9750740bd", "why": "the client reads delegated purchase approvals for one account and purchase" },
+  { "commit": "cc78f58ed2c75e3726ebd1c6320e2fc1314f0cd5", "why": "a wallet freed when the host's own record shows the request was never fetched" },
+  { "commit": "8c51a8deae7aa5331d1739c9b2157c65fa7b4c7b", "why": "room for a paid order in the seller's journal" },
+  { "commit": "19abf68659868dfce8a77474f88fb040e662faf3", "why": "incomplete node answers are read as unknown" },
+  { "commit": "ff40f09fc93bf4b8587606748f2471eb666a0285", "why": "deliveries are ordered by block, not by the seller's clock" },
+  { "commit": "bee63df5359ff723b07b26be4938d6ff27263530", "why": "an Agreement CREATE is claimed once" },
+  { "commit": "3076cd7671405f69224d639d27320c33aa07397c", "why": "native DEM Listings are payable on the approved testnet" }
+]

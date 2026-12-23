@@ -60,10 +60,10 @@
     "procurement"
   ],
   "dependencies": {
-    "@kynesyslabs/dacs": "0.1.0-alpha.1",
-    "@kynesyslabs/dacs-client": "0.1.0-alpha.1",
-    "@kynesyslabs/dacs-node": "0.1.0-alpha.1",
-    "@kynesyslabs/demosdk": "4.0.34",
+    "@kynesyslabs/dacs": "0.1.0-alpha.2",
+    "@kynesyslabs/dacs-client": "0.1.0-alpha.2",
+    "@kynesyslabs/dacs-node": "0.1.0-alpha.2",
+    "@kynesyslabs/demosdk": "4.0.35",
     "@modelcontextprotocol/sdk": "1.32.1",
     "@noble/ed25519": "^2.3.0",
     "@noble/hashes": "^1.8.0",

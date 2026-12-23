@@ -429,7 +429,9 @@ const duration = (ms) => (ms % DAY_MS === 0 ? `${ms / DAY_MS} day(s)` : ms % 3_6
 // allows exactly these (gate.mjs holdCreate), and the dialog lists them.
 export const OPERATOR_AUTH_SIGNATURES = Object.freeze({ source: 2, confirmTx: 1, broadcastTx: 1 });
 export const OPERATOR_AUTH_TOTAL = Object.values(OPERATOR_AUTH_SIGNATURES).reduce((a, b) => a + b, 0);
-export const operatorAuthLine = (wallet) => `   With the Agreement record the wallet also makes ${OPERATOR_AUTH_TOTAL} operator RPC auth signatures: ${OPERATOR_AUTH_SIGNATURES.source} for the source bind and signature requests, ${OPERATOR_AUTH_SIGNATURES.confirmTx} when the node validates the record (confirmTx) and ${OPERATOR_AUTH_SIGNATURES.broadcastTx} when it broadcasts it (broadcastTx). Each signs only SHA-256 of "ed25519:${wallet}:<current time>": no transaction, no funds moved. If this start is replaced, locked or expires before the record is issued, the wallet stops: no more of these signatures and no new operator or node request, except freeing the source lease. A request already sent, including the SDK's automatic retries of it, cannot be recalled; its answer is discarded.`;
+// On testnet-tp1 one more: the claim of the exact confirmed hash, made before the broadcast.
+export const TP1_BROADCAST_CLAIM_AUTH_SIGNATURES = 1;
+export const operatorAuthLine = (wallet) => `   With the Agreement record the wallet also makes operator RPC auth signatures: ${OPERATOR_AUTH_TOTAL + TP1_BROADCAST_CLAIM_AUTH_SIGNATURES} on testnet-tp1 and ${OPERATOR_AUTH_TOTAL} on other profiles. They are ${OPERATOR_AUTH_SIGNATURES.source} for the source bind and signature requests, ${OPERATOR_AUTH_SIGNATURES.confirmTx} when the node validates the record (confirmTx), on testnet-tp1 ${TP1_BROADCAST_CLAIM_AUTH_SIGNATURES} for the claim of the exact confirmed hash before the broadcast, and ${OPERATOR_AUTH_SIGNATURES.broadcastTx} when it broadcasts it (broadcastTx). Each signs only SHA-256 of "ed25519:${wallet}:<current time>": no transaction, no funds moved. If this start is replaced, locked or expires before the record is issued, the wallet stops: no more of these signatures and no new operator or node request, except freeing the source lease. A request already sent, including the SDK's automatic retries of it, cannot be recalled; its answer is discarded.`;
 
 // The one dialog: plain words, every value the later checks hold to.
 export function describeIntent(intent) {
@@ -641,6 +643,17 @@ export function brokerChallengeMessage(intent, message, { origin, agreementHash,
   ].join('\n');
   if (expected !== message) refuse('broker', 'the browser session challenge differs from this purchase, account, wallet or Agreement');
   return { message };
+}
+
+/** One write's fee limit as a BigInt, or null when `value` is not the text of a positive whole number of OS of at most 19 digits. */
+export const readFeeLimit = value => typeof value === 'string' && /^[1-9][0-9]{0,18}$/.test(value) ? BigInt(value) : null;
+
+/** The fee limit for this Start's Agreement CREATE, as a BigInt. Refuses `fee` when it is unreadable or above the approved Start's. */
+export function createFeeLimit(intent, value) {
+  const limit = readFeeLimit(value);
+  if (limit === null) refuse('fee', 'the Agreement CREATE came without a readable fee limit');
+  if (limit > BigInt(intent.fees.perWriteOs)) refuse('fee', `the Agreement CREATE's fee limit is above the approved ${formatDem(BigInt(intent.fees.perWriteOs))} DEM per write`);
+  return limit;
 }
 
 // The transaction fee excludes storage. The session still pays the whole debit.

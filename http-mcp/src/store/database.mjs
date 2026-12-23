@@ -28,7 +28,7 @@ export const { isUniqueViolation } = purchaseStore;
  * v3: the purchase tables are the client's schema (operations gains handoff_expires_at and job_id).
  * Pre-release: older files are refused rather than migrated.
  */
-export const SCHEMA_VERSION = 3;
+export const SCHEMA_VERSION = 4;
 const BUSY_TIMEOUT_MS = 5000;
 const IN_MEMORY = ':memory:';
 // Persistent settings come after busy_timeout so a concurrent first open waits instead of failing.
@@ -131,7 +131,7 @@ const PLUGIN_SCHEMA = [
   `CREATE TABLE IF NOT EXISTS agreement_create_deliveries (
      delivery_id TEXT PRIMARY KEY, operation_id TEXT NOT NULL UNIQUE,
      account_id TEXT NOT NULL, wallet TEXT NOT NULL, terms_hash TEXT NOT NULL, kind TEXT NOT NULL,
-     request_bytes BLOB NOT NULL, request_hash TEXT NOT NULL,
+     request_bytes BLOB NOT NULL, request_hash TEXT NOT NULL, fee_ceiling_os TEXT NOT NULL,
      state TEXT NOT NULL CHECK (state IN ('issued','claimed')),
      start_record_id TEXT, claim_expires_at TEXT, journal_capability_hash TEXT,
      created_at TEXT NOT NULL, claimed_at TEXT

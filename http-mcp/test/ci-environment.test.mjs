@@ -91,10 +91,10 @@ test('CI runs the pinned SDK relay authorization tests at the lockfile commit an
   assert.match(script, /cd "\$sdk_source\/packages\/dacs-client" && node --test --test-concurrency=1 test\/relay-authorization.test.mjs/);
   const root = mkdtempSync(join(tmpdir(), 'authorization-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
-  const dir = join(root, 'http-mcp-sdk-source/packages/dacs-client/test');
+  const dir = join(root, 'http-mcp-sdk-work/sdk-source/packages/dacs-client/test');
   mkdirSync(dir, { recursive: true });
   const sha = JSON.parse(readFileSync(new URL('../package-lock.json', import.meta.url))).dacsSdkSourceCommit;
-  writeFileSync(join(root, 'git'), '#!/bin/sh\n[ "$*" = "-C $RUNNER_TEMP/http-mcp-sdk-source rev-parse HEAD" ] && echo "$REVISION"\n', { mode: 0o700 });
+  writeFileSync(join(root, 'git'), '#!/bin/sh\n[ "$*" = "-C $RUNNER_TEMP/http-mcp-sdk-work/sdk-source rev-parse HEAD" ] && echo "$REVISION"\n', { mode: 0o700 });
   function run(count, last = 'test("last", () => {});', revision = sha) {
     const env = { ...process.env, RUNNER_TEMP: root, REVISION: revision, PATH: root + ':' + process.env.PATH };
     delete env.NODE_TEST_CONTEXT;

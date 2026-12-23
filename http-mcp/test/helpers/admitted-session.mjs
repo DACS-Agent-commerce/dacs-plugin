@@ -21,6 +21,7 @@ import { createEphemeralWallet } from '../fixtures/wallet.mjs';
 import { linkedUser } from './flows.mjs';
 import { startHarness } from './harness.mjs';
 import { NODE_ORIGIN, accountOf, prepareRefused, routedFetch, switchedOn, tp1Node } from './switch-on-world.mjs';
+import { TEST_FEE_LIMIT } from './fee-limits.mjs';
 
 // The client exports no subpath for its stop record, so it is loaded by file next to the package entry.
 const { bindHostStop } = await import(new URL('./host-stop.mjs', import.meta.resolve('@kynesyslabs/dacs-client')));
@@ -44,6 +45,10 @@ export function verifiedListing(seller) {
 export function fixtureVerifier(calls = []) {
   return { calls, async verify(args) { calls.push(args); return verifiedListing(args.seller); } };
 }
+
+/** A listing verifier that accepts the fixture seller's Listing and no other, so a buyer session can be opened without saving a purchase. */
+export const sellerVerifier = () => ({ verify: async ({ seller }) => (seller === SELLER.claim ? verifiedListing(seller)
+  : { transactable: false, disposition: 'not-found', checks: [{ name: 'directory-summary', ok: false }] }) });
 
 /**
  * Returns `base` (a client root namespace) with its session `createProtocolPurchases` changed: with `listingInputs` the
@@ -220,7 +225,7 @@ export async function admittedSessionWorld(t, { node = tp1Node(), settings = {},
         const value = { kind: DEVNET_AGREEMENT_KIND, profile: DEVNET_AGREEMENT_PROFILE, artifactKind: 'Agreement', network: 'demos-testnet',
           owner: 'did:demos:agent:' + wallet.slice(2), jobId, logicalAddress: 'agreement', contentHash: 'content', envelopeHash: 'envelope',
           transaction: { content: ['exact request'] } };
-        const answer = await switchOn.delivery.walletFactoryFor(operationId)().request({ method: 'sendTransaction', params: [value] });
+        const answer = await switchOn.delivery.walletFactoryFor(operationId)().request({ method: 'sendTransaction', params: [value] }, TEST_FEE_LIMIT);
         if (answer?.error?.code !== 'outcome_unknown') throw new Error(`the CREATE request answered ${JSON.stringify(answer)}`);
         const start = switchOn.starts.issue(ops.get(accountId, operationId), wallet);
         if (start.id !== startId) throw new Error('the first Start did not take the reserved id');

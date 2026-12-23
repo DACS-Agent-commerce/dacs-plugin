@@ -7,6 +7,7 @@ import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { PAID_WRITE_FEE_CEILING_OS } from '@kynesyslabs/dacs-client';
 import { linkedUser, tool } from './helpers/flows.mjs';
 import { databaseRows } from './helpers/database-rows.mjs';
 import { FIXTURE_CHAIN, accountOf, postJson, seedHandoffPurchase, switchOnHarness, tp1Node } from './helpers/switch-on-world.mjs';
@@ -76,7 +77,7 @@ test('after a successful startup binding, the recheck and the CREATE challenge, 
     const answer = await postJson(h, `/portal/api/purchase/${purchase.id}/${route}`, { token: purchase.token, address: user.wallet.address, intent: 'intent', signature: 'signature' });
     assert.equal(answer.body.error, expected[index], route);
   }
-  const createBodies = { challenge: { start: 's', token: purchase.token }, claim: { challengeId: 'c', signature: 's', token: purchase.token },
+  const createBodies = { challenge: { start: 's', token: purchase.token }, claim: { challengeId: 'c', feeCeilingOs: PAID_WRITE_FEE_CEILING_OS, signature: 's', token: purchase.token },
     pass: { hash: 'h', history: [], start: 's', token: purchase.token } };
   for (const [route, body] of Object.entries(createBodies)) {
     const answer = await postJson(h, `/portal/api/purchase/${purchase.id}/agreement-create/${route}`, body);

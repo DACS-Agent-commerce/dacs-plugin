@@ -146,7 +146,7 @@ const extras = {
   'intent/plan': 'plan.draft.title plan.needs.agreementSignature', 'intent/sign': '',
 };
 extras.handoff = extras.approve;
-const purchaseFields = [...ledger, 'id status termsHash delivery delivery.id delivery.state expiresAt linkExpiresAt planRunning autoAdvance.requiresSignature sellerName evidence.paymentMode',
+const purchaseFields = [...ledger, 'id status termsHash delivery delivery.id delivery.state delivery.feeCeilingOs expiresAt linkExpiresAt planRunning autoAdvance.requiresSignature sellerName evidence.paymentMode',
   ...sellerFields.map(key => 'sellerIdentity.' + key), ...expand('terms.', terms), ...expand('evidence.protocol.', protocol),
   'evidence.protocol.delivery.report.kind evidence.protocol.delivery.report.title evidence.protocol.delivery.report.body[]'];
 const standalone = ['challenge', 'native-payment/lane'];
@@ -380,9 +380,13 @@ function leaves(value, path = '') {
   if (!value || typeof value !== 'object' || !Object.keys(value).length) return [[path, value]];
   return Object.entries(value).flatMap(([key, child]) => leaves(child, Array.isArray(value) ? path + '[]' : path ? path + '.' + key : key));
 }
-function classify(discovered, id, body, prefix) {
+/** The fields that hold a number the server has set and checked itself, each with its only allowed form. Outside text never fits it. */
+const checkedNumbers = { 'answer.delivery.feeCeilingOs': /^[1-9][0-9]{0,18}$/ };
+/** Refuses every leaf of `body` that the row `id` does not list, and a checked number that is anything else. */
+export function classify(discovered, id, body, prefix) {
   const row = SURFACES.find(item => item.id === id);
   for (const [field, value] of leaves(body, prefix)) {
+    if (checkedNumbers[field]) assert.ok(typeof value === 'string' && checkedNumbers[field].test(value), 'not a checked number: ' + id + '#' + field);
     discovered.push({ id, field });
     const fixed = !String(value).includes(canary) && row.fixed.includes(field);
     assert.ok(fixed || row.fields.includes(field) || PENDING_P46B.some(entry => entry.id === id && entry.field === field), 'unclassified: ' + id + '#' + field);
@@ -428,7 +432,7 @@ export function discoverSurfaces(app) {
     discovered.push({ id });
   }
   for (const row of SURFACES.filter(row => row.branches && row.route.path.startsWith(purchase) && !standalone.includes(row.route.path.slice(purchase.length)))) {
-    if (source('src/portal/routes.mjs').includes("'state', 'retirement'")) discovered.push({ id: row.id, field: 'answer.delivery.retirement' });
+    if (source('src/portal/routes.mjs').includes("'state', 'feeCeilingOs', 'retirement'")) discovered.push({ id: row.id, field: 'answer.delivery.retirement' });
   }
   discovered.push({ id: 'portal:error-body' }, { id: 'mcp:failure' });
   app.discovered = discovered;

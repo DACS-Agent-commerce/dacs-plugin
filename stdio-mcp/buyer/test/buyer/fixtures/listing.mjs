@@ -96,10 +96,11 @@ function revocationFixture() {
   return {listing,marker,binding};
 }
 
+/** Returns a signed Listing whose canonical form without the signature has `bytes` bytes, which is what the size limit counts. */
 function listingOfSize(bytes) {
-  const base=signedListing({padding:''});
-  const listing=signedListing({padding:'x'.repeat(bytes-Buffer.byteLength(canonicalize(base),'utf8'))});
-  assert.equal(Buffer.byteLength(canonicalize(listing),'utf8'),bytes);
+  const size=(value)=>{const unsigned={...value};delete unsigned.signature;return Buffer.byteLength(canonicalize(unsigned),'utf8');};
+  const listing=signedListing({padding:'x'.repeat(bytes-size(signedListing({padding:''})))});
+  assert.equal(size(listing),bytes);
   return listing;
 }
 function listingWithMetadata(vector) {

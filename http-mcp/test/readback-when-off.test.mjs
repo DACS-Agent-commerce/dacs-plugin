@@ -9,6 +9,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { canonicalize } from '@kynesyslabs/dacs';
+import { PAID_WRITE_FEE_CEILING_OS } from '@kynesyslabs/dacs-client';
 import { startHarness } from './helpers/harness.mjs';
 import { databaseRows } from './helpers/database-rows.mjs';
 import { linkedUser, tool } from './helpers/flows.mjs';
@@ -21,7 +22,7 @@ import { createLogger } from '../src/util/log.mjs';
 // members, every one a purchase action.
 const PASSIVE = ['status', 'portalOperation', 'portalEvidence', 'verifyDeal', 'planRunning', 'nativePaymentLaneRead'];
 const ACTIVE = ['prepare', 'issueApprovalChallenge', 'approve', 'prepareHandoff', 'nativePaymentLane', 'reportWalletResult', 'cancel',
-  'agreementIdentity', 'agreementPlan', 'agreementSubmit', 'completionRequest', 'completionCountersign', 'protocolRecheck'];
+  'agreementIdentity', 'agreementPlan', 'agreementSubmit', 'completionRequest', 'completionCountersign', 'protocolRecheck', 'retireUnsentAgreementPlan'];
 // Members of the client's protocol object, which the off composition does not hand on at all.
 const ABSENT = ['holdChainReadback', 'assertBuyerAccess', 'readIssued', 'readIssuedPayment', 'observeReportedPayment'];
 const PURCHASE = { operationId: 'pur_AAAAAAAAAAAAAAAA', token: 'handoff-token', accountId: 'acct_1' };
@@ -50,7 +51,7 @@ test('the object the off composition passes to routes and tools has exactly the 
 // The portal routes whose first call is a purchase action, and the Agreement CREATE effect routes with their exact members.
 const PORTAL_ACTIONS = ['challenge', 'approve', 'handoff', 'native-payment/lane', 'agreement/identity', 'agreement/plan', 'agreement/sign',
   'completion/request', 'completion/countersign'];
-const CREATE_ROUTES = { challenge: { start: 's', token: 't' }, claim: { challengeId: 'c', signature: 's', token: 't' }, pass: { hash: 'h', history: [], start: 's', token: 't' } };
+const CREATE_ROUTES = { challenge: { start: 's', token: 't' }, claim: { challengeId: 'c', feeCeilingOs: PAID_WRITE_FEE_CEILING_OS, signature: 's', token: 't' }, pass: { hash: 'h', history: [], start: 's', token: 't' } };
 
 /** Every effect route of the app at `origin` (public origin `publicOrigin`) answers 409 with exactly `code`, and nothing is written. */
 async function assertEffectRoutesRefuse({ origin, publicOrigin = origin, db, purchases }, code) {

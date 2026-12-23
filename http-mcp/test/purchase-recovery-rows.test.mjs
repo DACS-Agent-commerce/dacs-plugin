@@ -10,7 +10,10 @@ const { sha256Hex } = await import('../src/util/ids.mjs');
 const { PURCHASE_SERVICE_ACTIVE, PURCHASE_SERVICE_PASSIVE } = await import('../src/sdk/activation-seams.mjs');
 const { composeSdkPurchasesOn, preflightSwitchOn } = await import('../src/sdk/switch-on.mjs');
 const { linkedUser } = await import('./helpers/flows.mjs');
-const { AGREEMENT_PROFILE, capturedClient, passiveReads, prepareArgs, prepareRefused, purchaseArgs, recoveryRow, recoveryWorld, routedFetch, signingPurchase, verifiedListing, verifiedPrepare } = await import('./helpers/switch-on-world.mjs');
+const { AGREEMENT_PROFILE, capturedClient, passiveReads, prepareArgs, prepareRefused, purchaseArgs, recoveryRow, recoveryWorld, routedFetch, signingPurchase, verifiedPrepare } = await import('./helpers/switch-on-world.mjs');
+const { agreementParts } = await import('./helpers/installed-purchases.mjs');
+const { SELLER, sellerVerifier } = await import('./helpers/admitted-session.mjs');
+const { noncedNode } = await import('./helpers/purchase-hold-world.mjs');
 const { databaseRows } = await import('./helpers/database-rows.mjs');
 
 const effects = PURCHASE_SERVICE_ACTIVE.filter(name => name !== 'prepare');
@@ -276,19 +279,18 @@ test("reading the retained purchase and its history returns bounded summaries an
 });
 
 test("starting from a fresh buyer session (the facade may bind it through the node, a permitted read), with the recovery gate failed (row missing, changed binding or gate not installed), `prepare` creates its operation but signs nothing, sends nothing, creates no delivery and writes no journal effect (zero signer, send and delivery calls; binding reads allowed)", async t => {
-  const world = await recoveryWorld(t);
+  const world = await recoveryWorld(t, undefined, {}, undefined, { node: noncedNode() }), { clientOf } = await agreementParts(t);
   const { services, purchaseClientNamespace } = capturedClient();
-  const sdk = await direct(t, world, verifiedListing, purchaseClientNamespace), { h, effects } = world;
-  const prepare = await verifiedPrepare({ ...world, service: () => services.at(-1) });
+  const sdk = await direct(t, world, sellerVerifier, clientOf(purchaseClientNamespace)), { h, effects } = world;
+  const prepare = verifiedPrepare({ ...world, service: () => services.at(-1) }, SELLER.claim);
   const journal = h.app.services.clientJournal, entries = await journal.entries(), before = effects();
   const deliveryCalls = t.mock.method(sdk.delivery, 'walletFactoryFor').mock;
-  await assert.rejects(sdk.purchases.prepare(prepareArgs(h, world.user, 'open-session')), prepareRefused);
+  await assert.rejects(sdk.purchases.prepare(prepareArgs(h, world.user, 'open-session')), expectCode('listing_not_transactable'));
   const { operation } = await prepare('new');
   assert.equal(deliveryCalls.callCount(), 0);
-  assert.equal(operation.status, 'awaiting_approval');
+  assert.deepEqual([operation.status, operation.terms.protocol.profile], ['agreement_pending', AGREEMENT_PROFILE]);
   assert.equal(recoveryRow(h, operation.id), undefined);
-  // Saved as an Agreement purchase, so the missing gate is what refuses its next action.
-  h.app.db.prepare("UPDATE operations SET terms = json_set(terms, '$.protocol', json(?)) WHERE id = ?").run(JSON.stringify({ profile: AGREEMENT_PROFILE }), operation.id);
+  // It is an Agreement purchase, so the missing gate is what refuses its next action.
   await assert.rejects(sdk.purchases.prepareHandoff({ operationId: operation.id, accountId: world.accountId }), expectCode('recovery_gate_missing'));
   assert.equal(h.app.db.prepare('SELECT count(*) AS n FROM agreement_create_deliveries').get().n, 0);
   assert.deepEqual(await journal.entries(), entries);

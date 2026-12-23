@@ -22,7 +22,7 @@ An MCP server and a Claude Code plugin for the Demos Network.
   receipts can be anchored.
 
 Testnet is the default and writes are off by default. The server is built on
-`@kynesyslabs/demosdk` 4.0.34 and the official `@modelcontextprotocol/sdk`.
+`@kynesyslabs/demosdk` 4.0.35 and the official `@modelcontextprotocol/sdk`.
 
 > Status: 0.1.0, pre-release. The code has not been externally audited. Use it
 > only with testnet keys until it has been.
@@ -190,15 +190,13 @@ steps from `stdio-mcp/` in separate shells or subshells so each starts there.
    Node 20.19.0, which can warn about unsupported engines. The SDK packages
    require Node `^22.22.2 || ^24.15.0`. Use a supported version for the buyer.
 3. Validate the archives before adding them to a fresh cache. Run the workflow's
-   `npm cache add` loop only if validation succeeds, then install and build.
+   seed command only if validation succeeds, then install and build. It takes the
+   archive names from the lock.
 
 ```bash
 set -e
 node ../scripts/ci/sdk-input.mjs --prepare stdio --candidate-dir "$RUNNER_TEMP/stdio-sdk-candidate"
-for archive in kynesyslabs-dacs-0.1.0-alpha.1.tgz kynesyslabs-dacs-client-0.1.0-alpha.1.tgz \
-  kynesyslabs-dacs-node-0.1.0-alpha.1.tgz kynesyslabs-demosdk-4.0.34.tgz; do
-  npm cache add "$RUNNER_TEMP/stdio-sdk-candidate/$archive" --cache "$RUNNER_TEMP/stdio-npm-cache"
-done
+node ../scripts/ci/seed-sdk-cache.mjs stdio "$RUNNER_TEMP/stdio-sdk-candidate" "$RUNNER_TEMP/stdio-npm-cache"
 npm ci --ignore-scripts --no-audit --no-fund --prefer-offline --cache "$RUNNER_TEMP/stdio-npm-cache"
 npm run build
 npm test                    # unit tests (mocked SDK, no network)

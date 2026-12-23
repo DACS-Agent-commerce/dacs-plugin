@@ -85,6 +85,11 @@ keeps relay access only for the current unlock. The native relay admits signed
 phases only through signed admission over the registered keyless relay, and only
 while the purchase path is open; otherwise they return 403.
 
+With `testnet-tp1` the wallet can sign a payment, but real purchases stay
+refused for now. The server accepts a payment only when the signed Agreement
+record of the same purchase is saved, and the page does not save it yet. A
+refused payment is not sent.
+
 `loadConfig` does not judge `DACS_TP1_TRANSPORT_AUTHORITY`. The bin hands it to
 the client's node connection, which refuses a missing or invalid value.
 
@@ -237,6 +242,7 @@ Directory search, accounts, identity reads and identity actions work as usual.
 
 Purchases with `on` need each seller enrolled in the data directory's
 participant enrollment file ([PARTICIPANT-ENROLLMENT.md](PARTICIPANT-ENROLLMENT.md)).
+This version needs a new, empty data directory.
 
 With either value, the portal serves the browser's copy of the SDK's approved
 TP-1 identity record at `/portal/assets/tp1-identity-record.mjs`. Before it

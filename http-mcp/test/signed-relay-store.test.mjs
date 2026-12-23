@@ -176,6 +176,6 @@ test('a database made before the confirmed hash column is refused with a clear m
   }
   const retained = new DatabaseSync(file.path, { readOnly: true });
   t.after(() => retained.close());
-  assert.equal(retained.prepare("SELECT value FROM meta WHERE key='schema_version'").get().value, '3');
+  assert.equal(retained.prepare("SELECT value FROM meta WHERE key='schema_version'").get().value, '4');
   assert.equal(retained.prepare("SELECT status FROM operations JOIN signed_relay_grants ON id=operation_id WHERE lane_stage='signed' AND id=?").get(operationId).status, 'approved');
 });

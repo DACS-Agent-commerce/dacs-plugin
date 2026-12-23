@@ -8,7 +8,10 @@ const { createLaneView } = await import('../src/portal/agreement-create-lane.mjs
 const { PURCHASE_SERVICE_ACTIVE, PURCHASE_SERVICE_PASSIVE } = await import('../src/sdk/activation-seams.mjs');
 const { linkedUser } = await import('./helpers/flows.mjs');
 const { databaseRows } = await import('./helpers/database-rows.mjs');
-const { accountOf, passiveReads, purchaseArgs, recoveryWorld, recoveryRow, signingPurchase, outsideRecovery, verifiedListing, verifiedPrepare } = await import('./helpers/switch-on-world.mjs');
+const { accountOf, passiveReads, purchaseArgs, recoveryWorld, recoveryRow, signingPurchase, outsideRecovery, verifiedPrepare } = await import('./helpers/switch-on-world.mjs');
+const { agreementParts } = await import('./helpers/installed-purchases.mjs');
+const { SELLER, sellerVerifier } = await import('./helpers/admitted-session.mjs');
+const { noncedNode } = await import('./helpers/purchase-hold-world.mjs');
 
 const readbacks = h => h.logs.map(line => JSON.parse(line)).filter(e => e.event === 'purchase_recovery_readback');
 const held = (cause = 'recovery_readback_only') => ({ code: 'recovery_held', details: { cause } });
@@ -256,11 +259,13 @@ test("after a restart a settled purchase that is not completed and a cancelled p
 test("after a restart an unresolved payment stays held and prevents a new purchase from its wallet even after expiry", async t => {
   t.mock.timers.enable({ apis: ['Date'], now: 2_000_000_000_000 });
   for (const status of ['payment_handoff', 'broadcast_reported', 'payment_uncertain']) {
-    const world = await recoveryWorld(t, ['prepare', 'reportWalletResult'], {}, verifiedListing);
+    // The purchase that opens a session is refused for its Listing, and later for the unresolved payment.
+    const { clientOf } = await agreementParts(t), refused = ({ code }) => ['listing_not_transactable', 'unresolved_payment'].includes(code);
+    const world = await recoveryWorld(t, ['prepare', 'reportWalletResult'], {}, sellerVerifier, { node: noncedNode(), clientOf, refused });
     const { h, seed, wallet, entries, effects, node } = world;
-    const prepare = await verifiedPrepare(world);
+    const prepare = verifiedPrepare(world, SELLER.claim);
     await world.openService();
-    assert.equal((await prepare('before')).operation.status, 'awaiting_approval');
+    assert.equal((await prepare('before')).operation.status, 'agreement_pending');
     const args = seed('payment', new Date(Date.now() + 14_400_000).toISOString()), { operationId } = args, txHash = 'ab'.repeat(32);
     await admit(h, args);
     const { coordinates, ops } = h.app.services;

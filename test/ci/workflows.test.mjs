@@ -23,13 +23,14 @@ const REPORT_FILE_EXPRESSION = '${{ runner.temp }}/gate-report/report.json';
 const PINNED_ACTION = /^[\w.-]+\/[\w.-]+@[0-9a-f]{40}\s+# v\d+\.\d+\.\d+$/;
 
 const literal = (text) => text.replaceAll(/[$.{|}]/g, '\\$&');
-// The SDK source commit the plugin pins, read from the http-mcp lockfile: CI fetches exactly this commit.
-const SDK_SOURCE_COMMIT = JSON.parse(readFileSync(path.join(REPO_ROOT, 'http-mcp', 'package-lock.json'), 'utf8')).dacsSdkSourceCommit;
-const SDK_FETCH = 'fetch https://github.com/DACS-Agent-commerce/dacs-sdk.git';
-// The SDK head whose held transport facade takes the relay authorization option; the pin must descend from it.
-const RELAY_FACADE_HEAD = 'e8be7beeebb2796c31b0314c83cbc4b26550a78b';
-const LOCK_COMPARISON = 'test "$(node -p "require(\'./package-lock.json\').dacsSdkSourceCommit")" = "$(git -C "$sdk_source" rev-parse HEAD)"';
-const ANCESTRY = `git -C "$sdk_source" merge-base --is-ancestor ${RELAY_FACADE_HEAD} HEAD`;
+const ARCHIVE_SCRIPT = 'scripts/ci/sdk-archives.mjs';
+const archiveScript = () => readFileSync(path.join(REPO_ROOT, ARCHIVE_SCRIPT), 'utf8');
+/** The commands that pack the archives of a job, and that put the ones its locks name in the job's own npm cache. `up` leads from the job's folder to the repository root. */
+const packInto = (folder, up) => `node ${up}${ARCHIVE_SCRIPT} "$RUNNER_TEMP/${folder}-sdk-candidate" "$RUNNER_TEMP/${folder}-sdk-work"`;
+const seedInto = (cache, { prepare = 'stdio', up = '../', folder = 'stdio' } = {}) => `node ${up}scripts/ci/seed-sdk-cache.mjs ${prepare} "$RUNNER_TEMP/${folder}-sdk-candidate" "$RUNNER_TEMP/${cache}"`;
+const HTTP_PACK = packInto('http-mcp', '../');
+const HTTP_SEED = seedInto('http-mcp-npm-cache', { prepare: 'http-mcp', folder: 'http-mcp' });
+const HTTP_INSTALL = 'npm ci --ignore-scripts --omit=optional --no-audit --no-fund --prefer-offline --cache "$RUNNER_TEMP/http-mcp-npm-cache"';
 
 const stepIndex = (steps, marker) => {
   const found = steps.map((step, index) => (step.includes(marker) ? index : -1)).filter((index) => index >= 0);
@@ -155,126 +156,95 @@ test('the http-mcp job runs sdk-input before both installs, http-mcp and wallet-
   });
 });
 
-test('http-mcp builds the pinned SDK archives outside the checkout, validates their lock digests, and seeds the npm cache before installing', () => {
-  const workflow = readWorkflow(HTTP_WORKFLOW);
-  const steps = stepsOf(workflow);
-  const preparation = steps.findIndex((step) => step.includes(SDK_FETCH));
-  const validation = steps.findIndex((step) => commandOf(step) === HTTP_VALIDATION);
-  const cache = steps.findIndex((step) => step.includes('npm cache add'));
-  const install = steps.findIndex((step) => (commandOf(step) ?? '').startsWith('npm ci --ignore-scripts --omit=optional'));
-  assert.ok(0 <= preparation && preparation < validation && validation < cache && cache < install);
-  assert.match(steps[preparation], /npm -v.*10\.9\.9/);
-  assert.match(steps[preparation], /npm install --global npm@10\.9\.9/);
-  assert.match(steps[preparation], /test "\$\(npm -v\)" = "10\.9\.9"/);
-  assert.match(steps[preparation], new RegExp(`umask 022[\\s\\S]*git -C "\\$sdk_source" fetch https://github\\.com/DACS-Agent-commerce/dacs-sdk\\.git ${SDK_SOURCE_COMMIT}`));
-  assert.match(steps[preparation], /\$RUNNER_TEMP\/http-mcp-sdk-candidate/);
-  const sourceInstalls = [...steps[preparation].matchAll(/cd "\$sdk_source" && (npm ci[^)\n]*)/g)].map((m) => m[1]);
-  assert.equal(sourceInstalls.length, 1);
-  assert.match(sourceInstalls[0], /--ignore-scripts/, 'the SDK source install runs no dependency scripts before the digest check');
-  assert.match(steps[preparation], /umask 077[\s\S]*npm pack --json --pack-destination[^\n]*[\s\S]*cd packages\/dacs-client[\s\S]*cd \.\.\/dacs-node/);
-  assert.equal([...steps[preparation].matchAll(/npm pack --json --pack-destination/g)].length, 3);
-  assert.match(steps[cache], /for name in dacs dacs-client dacs-node; do/);
-  assert.match(steps[cache], /kynesyslabs-\$\{name\}-0\.1\.0-alpha\.1\.tgz/);
-  assert.match(steps[install], /--prefer-offline --cache "\$RUNNER_TEMP\/http-mcp-npm-cache"/);
-});
-
+/**
+ * Asserts the chat job's order: the packing Node release and the archive script, the release of the plugin installs and its npm, the
+ * validation of the archives, the cache seed and the install that reads the seeded cache. Nothing else packs, seeds or fetches the SDK.
+ */
 function assertHttpSdkSetup(workflow) {
   const steps = stepsOf(workflow);
-  const preparation = steps[stepIndex(steps, SDK_FETCH)];
-  const commandLines = (step) => step.split('\n').map((line) => line.trim()
-    .replace(/("[^"]*"|'[^']*')|\s+#.*$/g, (match, quoted) => quoted ?? '')
-    .replace(/^run: /, '')).filter((line) => line && !line.startsWith('#'));
-  const commands = commandLines(preparation);
-  const position = (command) => {
-    assert.equal(commands.filter((line) => line === command).length, 1, `the setup step runs exactly once: ${command}`);
-    return commands.indexOf(command);
+  const only = (command) => {
+    const found = indicesOf(steps, (candidate) => candidate === command);
+    assert.equal(found.length, 1, `exactly one step runs ${command}`);
+    return found[0];
   };
-
-  const lockedDemosdk = (root) => JSON.parse(readFileSync(path.join(REPO_ROOT, root, 'package-lock.json'), 'utf8')).packages['node_modules/@kynesyslabs/demosdk'].version;
-  // Each http-mcp root's locked demosdk version has its own archive for the candidate check.
-  for (const version of new Set([lockedDemosdk('http-mcp'), lockedDemosdk('http-mcp/wallet-build')])) {
-    position(`npm pack @kynesyslabs/demosdk@${version} --silent --pack-destination "$archive_dir" > /dev/null`);
-  }
-
-  const checkout = position('git -C "$sdk_source" checkout -q --detach FETCH_HEAD');
-  const verified = position(`test "$(git -C "$sdk_source" rev-parse HEAD)" = "${SDK_SOURCE_COMMIT}"`);
-  const sourceInstall = commands.findIndex((line) => line.startsWith('(cd "$sdk_source" && npm ci'));
-  assert.ok(checkout < verified && verified < sourceInstall, 'the fetched commit is verified after checkout and before anything is installed from it');
-  position(`git -C "$sdk_source" ${SDK_FETCH} ${SDK_SOURCE_COMMIT}`);
-  const compared = position(LOCK_COMPARISON);
-  assert.ok(checkout < compared && compared < sourceInstall, 'the lockfile commit is compared with the checkout before anything is installed from it');
-  const ancestry = position(ANCESTRY);
-  assert.ok(verified < ancestry && ancestry < sourceInstall, 'the ancestry of the checkout is checked after its commit is verified and before anything is installed from it');
-
-  const cacheOf = (step, prefix) => {
-    const lines = commandLines(step).filter((line) => line.startsWith(prefix));
-    assert.equal(lines.length, 1, `exactly one executable ${prefix}command`);
-    return [...lines[0].matchAll(/ --cache ("[^"\n]+")/g)].map((match) => match[1]);
-  };
-  const seeded = cacheOf(steps[stepIndex(steps, 'npm cache add')], 'npm cache add ');
-  const installed = cacheOf(steps.find((step) => (commandOf(step) ?? '').startsWith('npm ci --ignore-scripts --omit=optional')), 'npm ci ');
-  assert.equal(seeded.length, 1);
-  assert.deepEqual(installed, seeded, 'the install reads the cache the archives were added to');
+  const setups = steps.flatMap((step, index) => (step.includes('actions/setup-node@') ? [index] : []));
+  assert.equal(setups.length, 2);
+  assert.match(steps[setups[0]], /node-version: "22\.22\.2"/, 'the archives are packed on the release the pin names');
+  assert.match(steps[setups[1]], /node-version: "22\.23\.3"/);
+  const npmStep = stepIndex(steps, 'npm install --global npm@10.9.9');
+  assert.match(steps[npmStep], /test "\$\(node -v\)" = "v22\.23\.3"[\s\S]*npm -v.*10\.9\.9[\s\S]*test "\$\(npm -v\)" = "10\.9\.9"/, 'the plugin installs use npm 10.9.9');
+  const order = [setups[0], only(HTTP_PACK), setups[1], npmStep, only(HTTP_VALIDATION), only(HTTP_SEED), only(HTTP_INSTALL)];
+  assert.deepEqual(order, [...order].sort((first, second) => first - second), 'the archives are packed, validated and seeded before the install');
+  for (const index of order) assert.doesNotMatch(steps[index], /^\s*(?:if|continue-on-error):|\|\||set \+e/m, 'no step of the setup is skipped or tolerated');
+  assertOneRecipe(workflow);
 }
 
-test('http-mcp setup verifies the fetched SDK commit, packs the published demosdk at the locked version before candidate validation, and seeds the cache directory the install reads', () => {
-  assertHttpSdkSetup(readWorkflow(HTTP_WORKFLOW));
-});
+/** Asserts that a workflow names no SDK commit, archive or recipe of its own: only the archive script and the lock do. */
+function assertOneRecipe(workflow) {
+  const code = workflow.replaceAll(/#.*$/gm, '');
+  assert.doesNotMatch(code, /dacs-sdk\.git|npm pack|npm cache add|kynesyslabs-/, 'no second recipe or typed archive name');
+  assert.doesNotMatch(code.replaceAll(/uses: \S+@[0-9a-f]{40}/g, ''), /\b[0-9a-f]{40}\b/, 'no second SDK commit');
+}
 
-test('the plugin lock and CI checkout name the same merged SDK source commit', () => {
-  assert.match(SDK_SOURCE_COMMIT, /^[0-9a-f]{40}$/, 'the lockfile names a full SDK source commit');
-  assert.notEqual(SDK_SOURCE_COMMIT, '7a05b3497f1eb94125426d37a90d3e09b2290aa7', 'not the old pin');
+test('http-mcp packs the pinned SDK outside the checkout, validates the archives against its lock, and installs from the cache that was seeded with them', () => {
   const workflow = readWorkflow(HTTP_WORKFLOW);
-  const fetched = [...workflow.matchAll(/dacs-sdk\.git ([0-9a-f]+)\s*$/gm)].map((match) => match[1]);
-  assert.deepEqual(fetched, [SDK_SOURCE_COMMIT], 'CI fetches exactly the lockfile commit, once');
-  assert.doesNotThrow(() => assertHttpSdkSetup(workflow));
-  const other = `${SDK_SOURCE_COMMIT.slice(0, 39)}${SDK_SOURCE_COMMIT.endsWith('0') ? '1' : '0'}`;
-  assert.throws(() => assertHttpSdkSetup(workflow.replaceAll(SDK_SOURCE_COMMIT, other)), 'a CI checkout of another commit than the lockfile names');
-  assert.throws(() => assertHttpSdkSetup(workflow.replace(`${LOCK_COMPARISON}\n`, '')), 'no lockfile comparison');
-  const lines = workflow.split('\n');
-  const comparison = lines.findIndex((line) => line.trim() === LOCK_COMPARISON);
-  const install = lines.findIndex((line) => line.includes('(cd "$sdk_source" && npm ci'));
-  const moved = [...lines.slice(0, comparison), ...lines.slice(comparison + 1, install + 1), lines[comparison], ...lines.slice(install + 1)].join('\n');
-  assert.throws(() => assertHttpSdkSetup(moved), 'the lockfile comparison placed after the source install');
+  assertHttpSdkSetup(workflow);
+  const withStep = (command, replacement) => workflow.replace(`        run: ${command}\n`, replacement);
+  assert.throws(() => assertHttpSdkSetup(withStep(HTTP_SEED, `        run: ": # ${HTTP_SEED}"\n`)), 'a seed command in a comment does not count');
+  assert.throws(() => assertHttpSdkSetup(withStep(HTTP_SEED, `        # run: ${HTTP_SEED}\n`)), 'a seed step without a command');
+  assert.throws(() => assertHttpSdkSetup(withStep(HTTP_SEED, `        run: ${HTTP_SEED.replace('http-mcp-npm-cache', 'other-npm-cache')}\n`)), 'a cache the install does not read');
+  assert.throws(() => assertHttpSdkSetup(withStep(HTTP_PACK, `        run: ${HTTP_PACK} || true\n`)), 'a tolerated archive script');
+  assert.throws(() => assertHttpSdkSetup(workflow.replace('node-version: "22.22.2"', 'node-version: "22.23.3"')), 'another packing release');
 });
 
-test('the CI checkout of the pinned SDK source descends from the held facade relay head', () => {
-  const workflow = readWorkflow(HTTP_WORKFLOW);
-  const fetchLine = workflow.split('\n').find((line) => line.includes(SDK_FETCH));
-  assert.ok(fetchLine, 'the SDK fetch line');
-  assert.doesNotMatch(fetchLine, /--depth/, 'a shallow clone cannot answer ancestry');
-  assert.doesNotThrow(() => assertHttpSdkSetup(workflow));
-  const lines = workflow.split('\n');
-  const ancestry = lines.findIndex((line) => line.trim() === ANCESTRY);
-  const install = lines.findIndex((line) => line.includes('(cd "$sdk_source" && npm ci'));
-  const moved = [...lines.slice(0, ancestry), ...lines.slice(ancestry + 1, install + 1), lines[ancestry], ...lines.slice(install + 1)].join('\n');
-  for (const [label, text] of [
-    ['the ancestry line removed', workflow.replace(`${ANCESTRY}\n`, '')],
-    ['the short SHA', workflow.replace(ANCESTRY, ANCESTRY.replace(RELAY_FACADE_HEAD, RELAY_FACADE_HEAD.slice(0, 8)))],
-    ['a changed SHA', workflow.replace(ANCESTRY, ANCESTRY.replace(RELAY_FACADE_HEAD, `${RELAY_FACADE_HEAD.slice(0, 39)}0`))],
-    ['the ancestry line after the source install', moved],
-  ]) {
-    assert.throws(() => assertHttpSdkSetup(text), label);
-  }
+/** The problems of the pinned SDK commit: the one the archive script fetches and the one the http-mcp lock names. */
+function sdkCommitProblems(script, lockCommit) {
+  const named = [...script.matchAll(/\b[0-9a-f]{40}\b/g)].map(([commit]) => commit);
+  if (named.length !== 1) return [`the archive script names ${named.length} full commits`];
+  return named[0] === lockCommit ? [] : [`the archive script fetches ${named[0]}, the lock names ${lockCommit}`];
+}
+
+test('the http-mcp lock and the archive script name the same full SDK commit, and no workflow names one', () => {
+  const { dacsSdkSourceCommit: lockCommit } = JSON.parse(readFileSync(path.join(REPO_ROOT, 'http-mcp', 'package-lock.json'), 'utf8'));
+  const script = archiveScript();
+  assert.match(lockCommit, /^[0-9a-f]{40}$/, 'the lockfile names a full SDK source commit');
+  assert.deepEqual(sdkCommitProblems(script, lockCommit), []);
+  const other = `${lockCommit.slice(0, 39)}${lockCommit.endsWith('0') ? '1' : '0'}`;
+  assert.equal(sdkCommitProblems(script, other).length, 1, 'a lock that names another commit');
+  assert.equal(sdkCommitProblems(script.replace(lockCommit, other), lockCommit).length, 1, 'a script that fetches another commit');
+  assert.equal(sdkCommitProblems(script.replace(lockCommit, lockCommit.slice(0, 12)), lockCommit).length, 1, 'a short commit');
+  assert.equal(sdkCommitProblems(`${script}\n// ${other}\n`, lockCommit).length, 1, 'a second commit in the script');
+  for (const { text } of workflows()) assertOneRecipe(text);
 });
 
-test('http-mcp setup checks ignore cache examples in comments and require executable cache seeding', () => {
-  const workflow = readWorkflow(HTTP_WORKFLOW);
-  const lines = workflow.split('\n');
-  const seedIndex = lines.findIndex((line) => line.trim().startsWith('npm cache add '));
-  assert.ok(seedIndex >= 0, 'the fixture replaces the real cache seed command');
-  const seed = lines[seedIndex];
-  const withSeed = (replacement) => lines.map((line, index) => index === seedIndex ? replacement : line).join('\n');
-  assert.throws(() => assertHttpSdkSetup(withSeed(`            # ${seed.trim()}`)));
-  assert.throws(() => assertHttpSdkSetup(withSeed(`            : # ${seed.trim()}`)));
-  assert.doesNotThrow(() => assertHttpSdkSetup(withSeed(`            # Example --cache "ignored"\n${seed}`)));
-  assert.doesNotThrow(() => assertHttpSdkSetup(withSeed(`${seed} # Example --cache "ignored"`)));
-  assert.doesNotThrow(() => assertHttpSdkSetup(withSeed(`            # Example: ${seed}\n${seed}`)));
-  assert.doesNotThrow(() => assertHttpSdkSetup(workflow.replaceAll('$RUNNER_TEMP/http-mcp-npm-cache', '$RUNNER_TEMP/cache # fixture')));
+/** Asserts that the archive script fetches the full history, checks the source and only then installs and packs it, without install scripts. */
+function assertSourceCheckedFirst(script) {
+  const at = (marker) => {
+    assert.equal(script.split(marker).length, 2, `the archive script holds once: ${marker}`);
+    return script.indexOf(marker);
+  };
+  assert.doesNotMatch(script, /--depth/, 'a shallow clone cannot answer ancestry');
+  const order = [at("['fetch', SDK_REPOSITORY, PIN.commit]"), at('if (fetched !== PIN.commit)'), at('checkSdkSource({ source, commit: PIN.commit, lockCommit: dacsSdkSourceCommit, required });'),
+    at("run('npm', ['ci', '--ignore-scripts', '--no-audit', '--no-fund'], { cwd: source, env });"), at('for (const args of PIN.packs)')];
+  assert.deepEqual(order, [...order].sort((first, second) => first - second), 'the source is checked before anything is installed from it');
+  assert.match(script, /packUmask: 0o022,/);
+  assert.equal([...script.matchAll(/\['--ignore-scripts'(?:, '--workspace', '@kynesyslabs\/dacs-(?:client|node)')?\]/g)].length, 3, 'core, client and node, each without scripts');
+}
+
+test('the archive script checks the lock\'s commit and the required commits on the full history before it installs or packs the SDK source', () => {
+  const script = archiveScript();
+  assertSourceCheckedFirst(script);
+  const lines = script.split('\n');
+  const check = lines.findIndex((line) => line.includes('checkSdkSource({'));
+  const install = lines.findIndex((line) => line.includes("run('npm', ['ci'"));
+  const moved = [...lines.slice(0, check), ...lines.slice(check + 1, install + 1), lines[check], ...lines.slice(install + 1)].join('\n');
+  assert.throws(() => assertSourceCheckedFirst(moved), 'the check after the source install');
+  assert.throws(() => assertSourceCheckedFirst(lines.filter((_, index) => index !== check).join('\n')), 'no check');
+  assert.throws(() => assertSourceCheckedFirst(script.replace("['fetch', SDK_REPOSITORY", "['fetch', '--depth', '1', SDK_REPOSITORY")), 'a shallow fetch');
+  const required = JSON.parse(readFileSync(path.join(REPO_ROOT, 'scripts', 'ci', 'sdk-required-commits.json'), 'utf8'));
+  assert.ok(required.some(({ why }) => why === 'relay option of the transport facade'), 'the pin must hold the relay authorization option');
 });
 
-/** The one-line step that puts the four packed SDK archives in the job's own npm cache. */
-const seedInto = (cache) => `for archive in kynesyslabs-dacs-0.1.0-alpha.1.tgz kynesyslabs-dacs-client-0.1.0-alpha.1.tgz kynesyslabs-dacs-node-0.1.0-alpha.1.tgz kynesyslabs-demosdk-4.0.34.tgz; do npm cache add "$RUNNER_TEMP/stdio-sdk-candidate/$archive" --cache "$RUNNER_TEMP/${cache}"; done`;
 const cachedInstall = (cache) => `npm ci --ignore-scripts --no-audit --no-fund --prefer-offline --cache "$RUNNER_TEMP/${cache}"`;
 
 const STDIO_WORKFLOW = 'stdio-mcp.yml';
@@ -283,7 +253,7 @@ const STDIO_VALIDATION = 'node ../scripts/ci/sdk-input.mjs --prepare stdio --can
  * The SHA-256 of .github/workflows/stdio-mcp.yml. Provenance: written fresh in this PR from stdio's workflow tests; no carried source.
  * A change to the file must update this value in the same PR.
  */
-const STDIO_WORKFLOW_SHA256 = '03c4ffdd72e5594b1eaa430a04c4e83e6df3117b194deb78de3152e5ffdc278d';
+const STDIO_WORKFLOW_SHA256 = '9e00d146ceac49055e6367ac9e303abf24e7ea56fffa8ed149e84c0c5bad67f3';
 
 test('stdio-mcp.yml matches its own recorded SHA-256 (written fresh in this PR from stdio\'s workflow tests, no carried source), runs the validation step after the last setup-node and before npm ci, and has the three shared-input additions in both the push and pull-request filters', async (t) => {
   const text = readWorkflow(STDIO_WORKFLOW);
@@ -328,7 +298,7 @@ test('lint.yml validates the stdio SDK input after the last setup-node and befor
   const validation = steps.findIndex((step) => commandOf(step) === LINT_VALIDATION);
   assert.equal(steps.filter((step) => commandOf(step) === LINT_VALIDATION).length, 1);
   assert.equal(validation, steps.findLastIndex((step) => step.includes('actions/setup-node@')) + 1);
-  assert.deepEqual(steps.slice(validation + 1).map(commandOf), [seedInto('stdio-npm-cache'), cachedInstall('stdio-npm-cache').replace('npm ci', 'npm ci --prefix stdio-mcp'),
+  assert.deepEqual(steps.slice(validation + 1).map(commandOf), [seedInto('stdio-npm-cache', { up: '' }), cachedInstall('stdio-npm-cache').replace('npm ci', 'npm ci --prefix stdio-mcp'),
     'npm ci --prefix tools/lint --ignore-scripts', 'npm run lint --prefix tools/lint'], 'lint installs and lints; the buyer tests run only in stdio-buyer.yml');
   assert.doesNotMatch(steps[validation], /^\s*(?:if|continue-on-error):|\|\||set \+e/m, 'the validation is neither skipped nor tolerated');
 
@@ -426,8 +396,7 @@ test('dependency roots: every directory any workflow job installs, builds or tes
 });
 
 const BUYER_WORKFLOW = 'stdio-buyer.yml';
-const ARCHIVE_SCRIPT = 'scripts/ci/sdk-archives.mjs';
-const ARCHIVE_COMMAND = `node ${ARCHIVE_SCRIPT} "$RUNNER_TEMP/stdio-sdk-candidate" "$RUNNER_TEMP/stdio-sdk-work"`;
+const ARCHIVE_COMMAND = packInto('stdio', '');
 const BUYER_VALIDATION = 'node ../scripts/ci/sdk-input.mjs --prepare buyer --candidate-dir "$RUNNER_TEMP/stdio-sdk-candidate"';
 
 /** Asserts that one job prepares the archives, and that the buyer job checks the shared files against the locks before its first install, builds stdio and then runs both suites. */
@@ -449,7 +418,7 @@ function assertBuyerSetup(text) {
   const restore = steps.indexOf(caches[1]);
   assert.equal(commandOf(steps[restore + 1]), BUYER_VALIDATION, 'the check follows the restore');
   assert.ok(steps.slice(0, restore).every((step) => !/\bnpm (?:ci|install|cache|run|pack)\b/.test(step)), 'no npm command runs before the check');
-  assert.equal(commandOf(steps[restore + 2]), seedInto('stdio-buyer-npm-cache'));
+  assert.equal(commandOf(steps[restore + 2]), seedInto('stdio-buyer-npm-cache', { prepare: 'buyer' }));
   for (const index of [restore + 3, restore + 4]) assert.equal(commandOf(steps[index]), cachedInstall('stdio-buyer-npm-cache'));
   assert.match(steps[restore + 4], /working-directory: stdio-mcp\/buyer/);
   assert.equal(commandOf(steps[restore + 5]), 'npm run build', 'the suite gets the compiled stdio files');
@@ -472,8 +441,7 @@ test('stdio-buyer.yml shares the pinned SDK archives, checks them before any ins
 });
 
 test('sdk-archives.mjs names one full SDK commit, and refuses restored files that do not match the locks instead of using or rebuilding them', () => {
-  const script = readFileSync(path.join(REPO_ROOT, ARCHIVE_SCRIPT), 'utf8');
-  assert.equal([...script.matchAll(/\b[0-9a-f]{40}\b/g)].length, 1);
+  assert.equal([...archiveScript().matchAll(/\b[0-9a-f]{40}\b/g)].length, 1);
   const directory = mkdtempSync(path.join(tmpdir(), 'sdk-archives-'));
   try {
     const [archives, work] = [path.join(directory, 'archives'), path.join(directory, 'work')];
@@ -493,8 +461,7 @@ test('sdk-archives.mjs names one full SDK commit, and refuses restored files tha
 });
 
 test('stdio and lint pack the pinned SDK commit on Node 22.22.2 with npm 11.19.0, validate the archives, seed a fresh cache and install from it', () => {
-  const script = readFileSync(path.join(REPO_ROOT, ARCHIVE_SCRIPT), 'utf8');
-  assert.match(script, /commit: '0bf0bf85289fe4ebfbe453cc890ea6b6a744d12f',\n {2}node: '22\.22\.2',\n {2}npm: '11\.19\.0',/);
+  assert.match(archiveScript(), /commit: '[0-9a-f]{40}',\n {2}node: '22\.22\.2',\n {2}npm: '11\.19\.0',/);
   const buyerSteps = stepsOf(readWorkflow(BUYER_WORKFLOW));
   assert.match(buyerSteps.find((step) => step.includes('actions/setup-node@')), /node-version: "22\.22\.2"/);
   const shared = buyerSteps.find((step) => step.includes('actions/cache@')).split('\n').slice(0, 4).join('\n');
@@ -512,21 +479,51 @@ test('stdio and lint pack the pinned SDK commit on Node 22.22.2 with npm 11.19.0
     assert.equal(commandOf(steps[pack + 2]), matrix ? ARCHIVE_COMMAND.replace('scripts/', '../scripts/') : ARCHIVE_COMMAND);
     const install = cachedInstall('stdio-npm-cache');
     assert.deepEqual(steps.slice(restore + 1, restore + 4).map(commandOf),
-      [matrix ? STDIO_VALIDATION : LINT_VALIDATION, seedInto('stdio-npm-cache'), matrix ? install : install.replace('npm ci', 'npm ci --prefix stdio-mcp')]);
+      [matrix ? STDIO_VALIDATION : LINT_VALIDATION, seedInto('stdio-npm-cache', { up: matrix ? '../' : '' }), matrix ? install : install.replace('npm ci', 'npm ci --prefix stdio-mcp')]);
     assert.ok(steps.slice(0, restore + 1).every((step) => !/\bnpm (?:ci|install|cache|run|pack)\b/.test(step.replaceAll(/^\s*#.*$/gm, ''))), 'no npm command runs before the check');
     assert.doesNotMatch(text, /^\s*(?:- )?(?:if|continue-on-error|restore-keys):|\|\||set \+e/m);
   }
 });
 
-test('the archive script packs the one demosdk version that both locks name, wherever they name it', () => {
-  const versions = new Set(['stdio-mcp', 'stdio-mcp/buyer'].flatMap((root) => {
+test('every workflow packs with the one script, validates the archives, seeds a fresh cache from the lock and installs from it', () => {
+  const jobs = [
+    { file: HTTP_WORKFLOW, up: '../', folder: 'http-mcp', cache: 'http-mcp-npm-cache', prepare: 'http-mcp' },
+    { file: STDIO_WORKFLOW, up: '../', folder: 'stdio', cache: 'stdio-npm-cache', prepare: 'stdio' },
+    { file: LINT_WORKFLOW, up: '', folder: 'stdio', cache: 'stdio-npm-cache', prepare: 'stdio' },
+    { file: BUYER_WORKFLOW, up: '../', packUp: '', folder: 'stdio', cache: 'stdio-buyer-npm-cache', prepare: 'buyer' },
+  ];
+  assert.deepEqual(jobs.map(({ file }) => file).sort(), workflows().filter(({ text }) => text.includes('sdk-candidate')).map(({ file }) => file), 'every workflow that installs the SDK');
+  const assertJob = (text, { up, packUp = up, folder, cache, prepare }) => {
+    const commands = stepsOf(text).map(commandOf);
+    const validation = `node ${up}scripts/ci/sdk-input.mjs --prepare ${prepare} --candidate-dir "$RUNNER_TEMP/${folder}-sdk-candidate"`;
+    const chain = [packInto(folder, packUp), validation, seedInto(cache, { prepare, up, folder })].map((command) => {
+      assert.equal(commands.filter((candidate) => candidate === command).length, 1, `one step runs ${command}`);
+      return commands.indexOf(command);
+    });
+    const install = commands.findIndex((command) => command?.startsWith('npm ci ') && command.endsWith(`--prefer-offline --cache "$RUNNER_TEMP/${cache}"`));
+    assert.deepEqual([...chain, install], [...chain, install].sort((first, second) => first - second), 'packed, validated, seeded, installed');
+    assertOneRecipe(text);
+  };
+  for (const job of jobs) {
+    const text = readWorkflow(job.file);
+    assertJob(text, job);
+    const planted = (line) => `${text}      - run: ${line}\n`;
+    assert.throws(() => assertJob(planted('npm pack --pack-destination "$RUNNER_TEMP/other"'), job), `${job.file}: a second recipe`);
+    assert.throws(() => assertJob(planted(`git fetch origin ${'a'.repeat(40)}`), job), `${job.file}: a second commit`);
+    assert.throws(() => assertJob(planted('npm cache add "$RUNNER_TEMP/kynesyslabs-dacs-1.0.0.tgz"'), job), `${job.file}: a typed archive name`);
+    assert.throws(() => assertJob(text.replace('scripts/ci/sdk-input.mjs --prepare', 'scripts/ci/sdk-input.mjs --repo . --prepare'), job), `${job.file}: another validation`);
+  }
+});
+
+test('the archive script packs the one demosdk version that all four locks name, wherever they name it', () => {
+  const versions = new Set(['http-mcp', 'http-mcp/wallet-build', 'stdio-mcp', 'stdio-mcp/buyer'].flatMap((root) => {
     const lock = JSON.parse(readFileSync(path.join(REPO_ROOT, root, 'package-lock.json'), 'utf8'));
     return Object.entries(lock.packages).filter(([key]) => key.endsWith('node_modules/@kynesyslabs/demosdk')).map(([, record]) => record.version);
   }));
-  assert.deepEqual([...versions], ['4.0.34']);
+  assert.deepEqual([...versions], ['4.0.35']);
 });
 
-test('stdio and http-mcp share no archive folder, npm cache or cache key, since both use the same package names and versions for different SDK commits', () => {
+test('stdio and http-mcp share no archive folder, npm cache or cache key, so the http-mcp job always packs the SDK itself and checks its history', () => {
   const names = (file) => new Set([...readWorkflow(file).matchAll(/(?:\$RUNNER_TEMP|\$\{\{ runner\.temp \}\})\/([\w-]+)/g)].map(([, name]) => name));
   const http = names(HTTP_WORKFLOW);
   assert.ok(http.size > 0);

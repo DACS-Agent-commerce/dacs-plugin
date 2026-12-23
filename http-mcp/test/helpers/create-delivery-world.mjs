@@ -16,6 +16,8 @@ import { createRelayAccess } from '../../src/wallet/relay-access.mjs';
 import { createStartIntents } from '../../src/portal/start-intent.mjs';
 import { createEphemeralWallet } from '../fixtures/wallet.mjs';
 import { seedPurchase, testClock, recordingLogger, PUBLIC_ORIGIN, HOUR } from './relay-world.mjs';
+import { limitKeepingWallet } from './limit-keeping-wallet.mjs';
+import { TEST_FEE_LIMIT } from './fee-limits.mjs';
 
 export const hashOf = (value) => createHash('sha256').update(value).digest('hex');
 export const SIGNED_HASH = 'd3'.repeat(32);
@@ -71,7 +73,7 @@ export function deliveryWorld({ path = ':memory:', wallet = createEphemeralWalle
   const start = () => starts.issue(load(), wallet.address);
   const request = { kind: DEVNET_AGREEMENT_KIND, profile: DEVNET_AGREEMENT_PROFILE, network, owner: `did:demos:agent:${wallet.address.slice(2)}`,
     artifactKind: 'Agreement', jobId: 'job-purchase', logicalAddress: 'agreement', contentHash: 'content', envelopeHash: 'envelope', transaction: { content: ['exact request'] } };
-  const send = (value = request) => delivery.walletFactoryFor('purchase')({ anchorJournal: null }).request({ method: 'sendTransaction', params: [value] });
+  const send = (value = request, options = TEST_FEE_LIMIT) => delivery.walletFactoryFor('purchase')({ anchorJournal: null }).request({ method: 'sendTransaction', params: [value] }, options);
   let closed = false;
   return { db, ops, chain: feeReader(networkFeeOs), feeCeilingOs, logger, load, wallet, clock, purchases, accounts, starts, start,
     gateState, gates, delivery, challenges, relayAccess, request, send, close: () => { if (!closed) { closed = true; db.close(); } } };
@@ -96,11 +98,16 @@ export async function serveDelivery(t, world) {
   return post;
 }
 
-/** Issues and signs a challenge from the mounted real service, for the purchase `id` with its handoff `token`. */
+/** Issues and signs a challenge from the mounted real service, for the purchase `id` with its handoff `token`. The claim repeats the limit shown. */
 export async function signedClaim(post, world, record = world.start(), { id, token } = { id: 'purchase', token: 'purchase' }) {
   const challenge = await post('challenge', { token, start: record.id }, { id });
   assert.equal(challenge.status, 200, JSON.stringify(challenge.body));
-  return { token, challengeId: challenge.body.challengeId, signature: world.wallet.signHex(challenge.body.message) };
+  return { token, challengeId: challenge.body.challengeId, signature: world.wallet.signHex(challenge.body.message), feeCeilingOs: challenge.body.delivery.feeCeilingOs };
+}
+
+/** The factory `walletFactory`, whose wallets keep the fee limit the client names. Each write costs the world's network fee. */
+export function limitKeepingFactory(walletFactory, signer = createEphemeralWallet()) {
+  return options => limitKeepingWallet(walletFactory(options), { signer, feesOs: () => WORLD_NETWORK_FEE_OS });
 }
 
 /** Constructs the installed protocol without reading fees. The seeded wallet and its fixed-text service belong together.
@@ -109,7 +116,7 @@ export function installedProtocol(world, held, walletFactory = undefined, journa
   const { feeCeilingOs = PAID_WRITE_FEE_CEILING_OS, chain = feeReader(WORLD_NETWORK_FEE_OS) } = world;
   const listing = {};
   if (walletFactory === undefined) {
-    walletFactory = world.delivery.walletFactoryFor('purchase');
+    walletFactory = limitKeepingFactory(world.delivery.walletFactoryFor('purchase'), world.wallet);
     listing.listingVerifier = createListingVerifier({ admission: held.admission, chain });
     listing.service = { kind: 'fixed-text' };
   }
@@ -172,7 +179,7 @@ export function installedBridge(world, held, id = 'purchase', journal = held.jou
 export function rethrowProtocolUnavailable(error) {
   if (error instanceof OperationError && error.code === 'dacs_protocol_unavailable' && error.cause === undefined && error.details === undefined &&
       error.message === 'source-bound DACS protocol purchases are not configured on this server; nothing was prepared') {
-    throw new Error('dacs_protocol_unavailable from @kynesyslabs/dacs-client@0.1.0-alpha.1', { cause: error });
+    throw new Error('dacs_protocol_unavailable from @kynesyslabs/dacs-client@0.1.0-alpha.2', { cause: error });
   }
 }
 

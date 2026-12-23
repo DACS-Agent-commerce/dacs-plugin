@@ -268,8 +268,8 @@ test('a malformed package.json or lock in any inventoried root, wallet-build inc
 test('on the real carried manifest-and-lock pairs, http-mcp is published and a stdio preparation is available, and both reports exist with their causes; the exact optional registry peer in http-mcp\'s lock is not a refused resolution; a forbidden spec planted in the unrelated http-mcp root still refuses before any installation; a path constraint in any position is refused', async (t) => {
   await t.test('stdio, HTTP and the embedded wallet resolve the same pinned Demos SDK', () => {
     for (const root of ['stdio-mcp', 'http-mcp', 'http-mcp/wallet-build']) {
-      assert.equal(carried[root]['package.json'].dependencies[DEMOSDK], '4.0.34', root);
-      assert.equal(carried[root]['package-lock.json'].packages[lockKey(DEMOSDK)].version, '4.0.34', root);
+      assert.equal(carried[root]['package.json'].dependencies[DEMOSDK], '4.0.35', root);
+      assert.equal(carried[root]['package-lock.json'].packages[lockKey(DEMOSDK)].version, '4.0.35', root);
     }
   });
 
@@ -301,7 +301,7 @@ test('on the real carried manifest-and-lock pairs, http-mcp is published and a s
 
   await t.test('the exact optional registry peer in http-mcp\'s lock is not a refused resolution', () => {
     const peers = carried['http-mcp']['package-lock.json'].packages[lockKey(`${SDK_SCOPE}/dacs`)].peerDependencies;
-    assert.equal(peers[DEMOSDK], '4.0.34');
+    assert.equal(peers[DEMOSDK], '4.0.35');
     assert.notEqual(stateOf(runSdkInput(['--prepare', 'stdio']), 'http-mcp').state, 'refused');
   });
 

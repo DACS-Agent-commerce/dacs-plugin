@@ -9,12 +9,12 @@ import {promisify} from 'node:util';
 import ts from 'typescript';
 
 const candidates = [
-  {name: '@kynesyslabs/dacs', version: '0.1.0-alpha.1',
-    integrity: 'sha512-e4xoj0zMvTdg9QHUOKj0uYz5cAbAiX22jtcOtYNbitLxkI9wb4EyB3vJWyj2H9lttk/GfbN8GVmMgqGDabL3AA=='},
-  {name: '@kynesyslabs/dacs-client', version: '0.1.0-alpha.1',
-    integrity: 'sha512-tIfghDq7GkreP4cKjQ0k+pqQalNyrzcB+HxbPHQZfS9Hyer+0vg4NHNAWKtB2cb4S//1+4FmRWUMrt+s/ttysQ=='},
-  {name: '@kynesyslabs/dacs-node', version: '0.1.0-alpha.1',
-    integrity: 'sha512-4HjyJITNEJq7PtQfSQSzDhYrEtzD8ulPE9uPUsxbfEPcD4EzYpNKUa0eU564OzY2p1lR505W02mDwp6zRuRI8A=='},
+  {name: '@kynesyslabs/dacs', version: '0.1.0-alpha.2',
+    integrity: 'sha512-zGrFQ0zxrmqwu5HCRr+IVd3JVTuzoDiliOrZBS1vOM5pEjxMZVWTO3gs79U7f+a4V5XBJwU7iR+RFwn2mGzyUg=='},
+  {name: '@kynesyslabs/dacs-client', version: '0.1.0-alpha.2',
+    integrity: 'sha512-lHcHbJfmMtCTfYtyz3yV6jX/56hFBhC3ep7h1gh8BhlhEya/CGBeFb5LzS4ANjxDyHhB4eAjo9MWXXJPG26FfQ=='},
+  {name: '@kynesyslabs/dacs-node', version: '0.1.0-alpha.2',
+    integrity: 'sha512-00A77Ug2D08HtJALDh1CgeQHL5a0b8c8OH1QcLCd3EurPK+SomJSKpN2GO80wQ8NyF7UCgQE9HfYIyGBmxx5+w=='},
 ];
 const buyer = fileURLToPath(new URL('../..', import.meta.url));
 const readJson = relative => JSON.parse(readFileSync(new URL(relative, import.meta.url), 'utf8'));

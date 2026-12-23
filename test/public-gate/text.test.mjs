@@ -127,18 +127,18 @@ const lockfileRow = (lockfilePath, blob, name, line, value) => ({
   path: lockfilePath, blob, field: `packages["node_modules/${name}"].deprecated`, line, valueSha256: DEPRECATED_VALUE_SHA256[value], reason: DISPOSITION_REASON,
 });
 const LOCKFILE_DISPOSITIONS = [
-  lockfileRow(LOCKFILE_PATHS[0], 'b189fa34f8081043bec9f751e5db8252a1ffbc76', '@confio/ics23', 1225, 'ics23'),
-  lockfileRow(LOCKFILE_PATHS[0], 'b189fa34f8081043bec9f751e5db8252a1ffbc76', '@cosmjs/crypto', 1280, 'crypto'),
-  lockfileRow(LOCKFILE_PATHS[0], 'b189fa34f8081043bec9f751e5db8252a1ffbc76', 'request', 14833, 'request'),
-  lockfileRow(LOCKFILE_PATHS[1], '5687866be3b85695a1499ac4eb78fb4f7fb39df8', '@confio/ics23', 1172, 'ics23'),
-  lockfileRow(LOCKFILE_PATHS[1], '5687866be3b85695a1499ac4eb78fb4f7fb39df8', '@cosmjs/crypto', 1227, 'crypto'),
-  lockfileRow(LOCKFILE_PATHS[1], '5687866be3b85695a1499ac4eb78fb4f7fb39df8', 'request', 15088, 'request'),
-  lockfileRow(LOCKFILE_PATHS[2], '3e23a9be113492e72cbfee33ad8da3b6155b53b2', '@confio/ics23', 1160, 'ics23'),
-  lockfileRow(LOCKFILE_PATHS[2], '3e23a9be113492e72cbfee33ad8da3b6155b53b2', '@cosmjs/crypto', 1215, 'crypto'),
-  lockfileRow(LOCKFILE_PATHS[2], '3e23a9be113492e72cbfee33ad8da3b6155b53b2', 'request', 14597, 'request'),
-  lockfileRow(LOCKFILE_PATHS[3], '345f46e1e052a398b54f12fdf9c262980892684b', '@confio/ics23', 1140, 'ics23'),
-  lockfileRow(LOCKFILE_PATHS[3], '345f46e1e052a398b54f12fdf9c262980892684b', '@cosmjs/crypto', 1195, 'crypto'),
-  lockfileRow(LOCKFILE_PATHS[3], '345f46e1e052a398b54f12fdf9c262980892684b', 'request', 14104, 'request'),
+  lockfileRow(LOCKFILE_PATHS[0], '18dabd4136a8e7ab4e491e7cf2fcd2c997427901', '@confio/ics23', 1225, 'ics23'),
+  lockfileRow(LOCKFILE_PATHS[0], '18dabd4136a8e7ab4e491e7cf2fcd2c997427901', '@cosmjs/crypto', 1280, 'crypto'),
+  lockfileRow(LOCKFILE_PATHS[0], '18dabd4136a8e7ab4e491e7cf2fcd2c997427901', 'request', 14834, 'request'),
+  lockfileRow(LOCKFILE_PATHS[1], 'f88678a486eed8270f1624659965f42dfe3bf980', '@confio/ics23', 1172, 'ics23'),
+  lockfileRow(LOCKFILE_PATHS[1], 'f88678a486eed8270f1624659965f42dfe3bf980', '@cosmjs/crypto', 1227, 'crypto'),
+  lockfileRow(LOCKFILE_PATHS[1], 'f88678a486eed8270f1624659965f42dfe3bf980', 'request', 15088, 'request'),
+  lockfileRow(LOCKFILE_PATHS[2], '7a59833ccafe75e8d94dde607f5abfba7e081efc', '@confio/ics23', 1160, 'ics23'),
+  lockfileRow(LOCKFILE_PATHS[2], '7a59833ccafe75e8d94dde607f5abfba7e081efc', '@cosmjs/crypto', 1215, 'crypto'),
+  lockfileRow(LOCKFILE_PATHS[2], '7a59833ccafe75e8d94dde607f5abfba7e081efc', 'request', 14597, 'request'),
+  lockfileRow(LOCKFILE_PATHS[3], '7e19159aa6397edd67096b3cbcfdba11432b426b', '@confio/ics23', 1140, 'ics23'),
+  lockfileRow(LOCKFILE_PATHS[3], '7e19159aa6397edd67096b3cbcfdba11432b426b', '@cosmjs/crypto', 1195, 'crypto'),
+  lockfileRow(LOCKFILE_PATHS[3], '7e19159aa6397edd67096b3cbcfdba11432b426b', 'request', 14105, 'request'),
 ];
 
 function realLockfiles() {

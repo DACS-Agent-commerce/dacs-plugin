@@ -5,6 +5,7 @@ import { createWorld } from '../helpers/effect-boundary-doubles.mjs';
 import { settle } from '../helpers/wallet-fence-doubles.mjs';
 import { txSignatureText } from '../../public/portal/embedded-wallet/tx-signature.mjs';
 import { SELLER_SESSION_DELEGATION_PREFIX } from '../../public/portal/seller-session-delegation.mjs';
+import { ebTransmit } from '../../public/portal/embedded-wallet/effect-boundary.mjs';
 
 test('identity lookup repeats authority, approval, stop and wallet checks at the primitive', async (t) => {
   const w = await messages(t);
@@ -137,18 +138,25 @@ test("a page cannot arm an RPC-authentication digest; the adapter permits only e
   const { createSessionBoundary } = await import('../../public/portal/embedded-wallet/session-boundary.mjs');
   const boundary = createSessionBoundary({ ...w, innerSigner: signer, liveness: () => true, readStopped: async () => false,
     transportRpcUrl: w.profile.rpcUrl, rpcUrl: () => null, pin: { digest: () => 'pin', refresh: async () => {} } });
-  const bytes = Uint8Array.of(1), inCallback = () => boundary.inCallback();
+  const bytes = Uint8Array.of(1), inCallback = () => boundary.inCallback(), check = () => true;
   const sign = (value) => demos.crypto.sign('ed25519', value);
-  for (const predicate of [undefined, inCallback]) assert.throws(() => signer.armNested({ bytes, inCallback: predicate }), { code: 'eb_inner_unarmed' });
-  await boundary.message({ ...w.effect, lane: w.lane, bytes, identity: { ...w.effect, pinVersion: 'p' },
+  for (const predicate of [undefined, inCallback]) assert.throws(() => signer.armNested({ bytes, inCallback: predicate, check }), { code: 'eb_inner_unarmed' });
+  const { outcomes: [submission] } = await boundary.message({ ...w.effect, lane: w.lane, bytes, identity: { ...w.effect, pinVersion: 'p' },
     sign: (arm) => { arm(); return sign(bytes); }, async submit() {
-      signer.armNested({ bytes, inCallback });
+      assert.throws(() => signer.armNested({ bytes, inCallback }), { code: 'eb_inner_unarmed' });
+      signer.armNested({ bytes, inCallback, check });
       await assert.rejects(sign(Uint8Array.of(2)), { code: 'eb_inner_bytes_mismatch' });
       await assert.rejects(sign(bytes), { code: 'eb_inner_unarmed' });
-      signer.armNested({ bytes, inCallback });
+      // The final check runs after the bytes match; its refusal code is kept, and any other answer is invalid.
+      for (const [answer, code] of [['writes_stopped', 'writes_stopped'], [false, 'eb_check_invalid'], ['', 'eb_check_invalid']]) {
+        signer.armNested({ bytes, inCallback, check: () => answer });
+        await assert.rejects(sign(bytes), { code });
+      }
+      signer.armNested({ bytes, inCallback, check });
       await sign(bytes);
-      signer.armNested({ bytes, inCallback });
+      signer.armNested({ bytes, inCallback, check });
     } });
+  assert.equal(submission.state, 'acknowledged', submission.cause?.message);
   await assert.rejects(sign(bytes), { code: 'eb_inner_unarmed' });
   assert.equal(calls.length, 2);
 });
@@ -210,9 +218,13 @@ test('transaction signing returns the primitive result and retains its exact ser
         serialized = JSON.stringify(tx);
         return change ? { ...tx, status: 'changed' } : tx;
       },
-      beforeConfirm() {}, confirm(bytes) { sends.push(bytes); },
-      beforeBroadcast() {}, broadcast(bytes) { sends.push(bytes); },
+      beforeConfirm() {}, confirm: transmit, beforeBroadcast() {}, broadcast: transmit,
     });
+    // Each stage's request carries the saved bytes through the effect transport's step.
+    function transmit() {
+      const { handle, bytes } = boundary.sendStep();
+      return ebTransmit((sent) => { sends.push(sent); }, handle)(bytes);
+    }
     if (change) await assert.rejects(pass, { code: 'payload_mismatch' });
     else assert.deepEqual((await pass).outcomes.map(o => o.state), ['acknowledged', 'acknowledged']);
     const rows = w.indexedDB.committedRecords(lane);

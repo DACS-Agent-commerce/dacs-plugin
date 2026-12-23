@@ -737,8 +737,8 @@ test('an agreement transaction of another purchase never counts', async t => {
   w.run(`INSERT INTO signed_relay_grants (capability_hash,operation_id,account_id,wallet,kind,approved_hash,issuer,expires_at,
     lane_stage,first_signed_phase,confirmed_hash,confirmed_canonical_hash) VALUES ('other','other','acct-relay',?,'create','approved',
     'claim',?,'signed','bind',?,?)`, fixture.wallet.address, START + 600000, tx.hash, digest(canonicalize(tx)));
-  w.run(`INSERT INTO agreement_create_deliveries (delivery_id,operation_id,account_id,wallet,terms_hash,kind,request_bytes,request_hash,state,created_at)
-    SELECT 'other','other',account_id,wallet,terms_hash,kind,request_bytes,request_hash,state,created_at FROM agreement_create_deliveries`);
+  w.run(`INSERT INTO agreement_create_deliveries (delivery_id,operation_id,account_id,wallet,terms_hash,kind,request_bytes,request_hash,fee_ceiling_os,state,created_at)
+    SELECT 'other','other',account_id,wallet,terms_hash,kind,request_bytes,request_hash,fee_ceiling_os,state,created_at FROM agreement_create_deliveries`);
   const other = { ...c.record, hash: tx.hash, signedTransaction: tx };
   w.delivery.appendEvent({ deliveryId: 'other', kind: 'browser-stage', body: { record: other } });
   rollback(w, () => p.send(confirm(p.tx)));

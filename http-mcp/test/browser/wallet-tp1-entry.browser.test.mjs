@@ -54,11 +54,11 @@ test('TP-1 refuses held paths before HTTP and checks authority first on supporte
   await session.importMnemonic(mnemonic);
   const hash = 'a'.repeat(64);
   for (const [name, method, param, code = 'held_for_review'] of [
-    ['native payment', 'sendTransaction', { content: { type: 'native' } }],
-    ['Agreement CREATE', 'sendTransaction', { kind: DEVNET_AGREEMENT_STORAGE_KIND }],
+    ['native payment without an operation', 'sendTransaction', { content: { type: 'native' } }, 'tp1_effect_context_required'],
+    ['Agreement CREATE without an operation', 'sendTransaction', { kind: DEVNET_AGREEMENT_STORAGE_KIND }, 'tp1_effect_context_required'],
     ['storage', 'sendTransaction', { content: { type: 'storageProgram' } }],
-    ['pay resume', 'resumeEffect', { lane: '["pay","purchase",0]' }],
-    ['create resume', 'resumeEffect', { lane: '["create","purchase"]' }],
+    ['pay resume', 'resumeEffect', { lane: '["pay","purchase",0]' }, 'signed_relay_recovery_unavailable'],
+    ['create resume', 'resumeEffect', { lane: '["create","purchase"]' }, 'signed_relay_recovery_unavailable'],
     ['proof payload', 'getWeb2IdentityProofPayload', undefined, 'unsupported'],
   ]) {
     await t.test(name, async () => {
@@ -67,7 +67,7 @@ test('TP-1 refuses held paths before HTTP and checks authority first on supporte
       for (const available of [true, false]) {
         admitted = available;
         const answer = await session.request(request);
-        assert.deepEqual({ calls, code: answer.error?.code }, { calls: [], code });
+        assert.deepEqual({ calls: [...calls], code: answer.error?.code }, { calls: [], code });
       }
     });
   }

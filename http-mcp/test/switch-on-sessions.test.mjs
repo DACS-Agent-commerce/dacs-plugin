@@ -14,7 +14,8 @@ const { createAgreementCreateRouter } = await import('../src/portal/agreement-cr
 const { portalHarness } = await import('./helpers/portal-auto-harness.mjs');
 const { linkedUser, tool, toolRaw } = await import('./helpers/flows.mjs');
 const { databaseRows } = await import('./helpers/database-rows.mjs');
-const { FIXTURE_CHAIN, NODE_ORIGIN, accountOf, capturedClient, openClientService, outsideRecovery, postJson, prepareArgs, purchaseArgs, recordingClient,
+const { agreementModeServer } = await import('./helpers/installed-purchases.mjs');
+const { FIXTURE_CHAIN, NODE_ORIGIN, accountOf, outsideRecovery, postJson, prepareArgs, purchaseArgs, recordingClient,
   recoveryRow, recoveryWorld, seedHandoffPurchase, signingPurchase, switchOnHarness, tp1Node } = await import('./helpers/switch-on-world.mjs');
 const { createStartIntents } = await import('../src/portal/start-intent.mjs');
 const { OFFLINE_PROFILE, DEVNET_SOURCE } = await import('../public/portal-intent/intent.mjs');
@@ -329,7 +330,7 @@ test('after a successful startup binding, the recheck, Start and CREATE routes p
   // The recheck of a purchase with no seller commitment is a new order step, and this one saved no Listing to verify.
   const expected = { 'protocol/recheck': 'seller_listing_unverified', 'intent/start': 'intent_unsupported', 'intent/plan': 'intent_refused', 'intent/sign': 'intent_refused',
     'agreement-create/challenge': 'start_not_live', 'agreement-create/claim': 'delivery_missing', 'agreement-create/pass': 'not_found' };
-  const bodies = { 'agreement-create/challenge': { start: 's' }, 'agreement-create/claim': { challengeId: 'c', signature: 's' },
+  const bodies = { 'agreement-create/challenge': { start: 's' }, 'agreement-create/claim': { challengeId: 'c', signature: 's', feeCeilingOs: '1' },
     'agreement-create/pass': { hash: 'h', history: [], start: 's' } };
   for (const [route, code] of Object.entries(expected)) {
     const answer = await postJson(h, `/portal/api/purchase/${purchase.id}/${route}`,
@@ -877,17 +878,13 @@ test('automatic recheck uses the buyer session and both callers discard a result
   }
 });
 
-// Without a protocol Listing verifier and service the client refuses an Agreement purchase before it counts the unpaid ones, so the limit is
-// asked of the client service the server composed.
+// The server hands the client no protocol Listing verifier or service yet, and without them the client refuses an Agreement purchase
+// before it counts the unpaid ones. So this session's client gets those parts from the test.
 test('the composed client service refuses a second unpaid purchase for the same account and writes nothing', async (t) => {
-  const { services, purchaseClientNamespace } = capturedClient();
-  const { h, node, observe } = await switchOnHarness(t, { appOptions: { purchaseClientNamespace } });
-  const user = await linkedUser(h), service = await openClientService(h, user, services);
+  const { h, node, observe, user, service } = await agreementModeServer(t);
   seedHandoffPurchase(h, { accountId: accountOf(h, user), wallet: user.wallet.address });
-  const args = prepareArgs(h, user, 'second-unpaid');
-  delete args.protocol;
   const check = observe(), reads = node.reads.length, rows = databaseRows(h.app.db);
-  await assert.rejects(service.prepare(args), clientRefusal('unpaid_purchase_account_limit'));
+  await assert.rejects(service.prepare(prepareArgs(h, user, 'second-unpaid')), clientRefusal('unpaid_purchase_account_limit'));
   check(1);
   assert.equal(node.reads.length - reads, 1);
   assert.equal(databaseRows(h.app.db), rows);
