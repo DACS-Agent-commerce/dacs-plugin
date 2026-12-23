@@ -134,7 +134,7 @@ for (const action of words('view connected proof request report cancel')) {
   json[identityPath + action] = 'id status statusHelp terms.username proofUrl username expiresAt evidenceMode walletOutcome history' + (action === 'request' ? ' walletRequest.message' : '');
 }
 const extras = {
-  view: '', challenge: 'message challengeId expiresAt address', 'native-payment/lane': 'state',
+  view: '', challenge: 'message challengeId expiresAt address', 'withdraw-approval': 'withdrawn', 'native-payment/lane': 'state',
   approve: 'payload payload.message relayAccess refusal.code refusal.approvalValid refusal.message refusal.retryRead',
   'auto/recheck': [readback, 'verification.chainMode verification.authority verification.termsMatch verification.observation',
     ...observation, ...diagnostics, 'poll.pending poll.afterMs'].join(' '),
@@ -149,7 +149,8 @@ extras.handoff = extras.approve;
 const purchaseFields = [...ledger, 'id status termsHash delivery delivery.id delivery.state expiresAt linkExpiresAt planRunning autoAdvance.requiresSignature sellerName evidence.paymentMode',
   ...sellerFields.map(key => 'sellerIdentity.' + key), ...expand('terms.', terms), ...expand('evidence.protocol.', protocol),
   'evidence.protocol.delivery.report.kind evidence.protocol.delivery.report.title evidence.protocol.delivery.report.body[]'];
-const standalone = ['challenge', 'native-payment/lane'];
+// Purchase routes that answer without the purchase itself: with what the client returned, or, for the withdrawal, with a member of their own.
+const fromClient = ['challenge', 'native-payment/lane'], standalone = [...fromClient, 'withdraw-approval'];
 for (const [action, fields] of Object.entries(extras)) json[purchase + action] = [...(standalone.includes(action) ? [] : purchaseFields), fields].join(' ');
 const routeKey = ({ method, path }) => method + ' ' + path;
 const outside = /(?:^message$|^content.*|\.text|\.title|\.message|\.value|\.name|\.url|\.body\[\]|\.clientName|\.redirectOrigin|\.scope|\.description|\.username|\.proofUrl|\.sellerName|\.reason|\.verification\.observation\.(?:kind|code)|\.profile)$/;
@@ -157,9 +158,15 @@ function row(id, kind, paths, drive, route) {
   return { id, kind, route, fields: paths.filter(path => outside.test(path)), fixed: paths.filter(path => !outside.test(path)),
     status: 'live', limit: 4096, drive };
 }
+// The fixture's purchase is past its approval, so it waits for that approval again while its withdrawal is asked for.
+async function withdrawal({ db, operation, request }, path) {
+  const { status } = db.prepare('SELECT status FROM operations WHERE id = ?').get(operation.id), save = db.prepare('UPDATE operations SET status = ?, withdrawn_at = NULL WHERE id = ?');
+  save.run('awaiting_approval', operation.id);
+  try { return await request(path); } finally { save.run(status, operation.id); }
+}
 function route(method, path, type) {
-  const spec = { method, path, class: type };
-  return row('portal:' + routeKey(spec), 'portal', expand('answer.', json[path] ?? ''), world => world.request(path), spec);
+  const spec = { method, path, class: type }, ask = path === purchase + 'withdraw-approval' ? withdrawal : (world) => world.request(path);
+  return row('portal:' + routeKey(spec), 'portal', expand('answer.', json[path] ?? ''), world => ask(world, path), spec);
 }
 /** Inventory of the plugin's model and portal outputs. */
 export const SURFACES = [
@@ -362,7 +369,7 @@ function branches(path) {
   if (path === authorize + 'view') return all([branch(keys), branch([...keys].filter(key => key !== 'clientNote'))]);
   if (!path.startsWith(purchase)) return all([branch(keys)]);
   const action = path.slice(purchase.length);
-  if (standalone.includes(action)) return all(['200-sdk']);
+  if (standalone.includes(action)) return all([fromClient.includes(action) ? '200-sdk' : branch(keys)]);
   let answers = [words(purchaseKeys)];
   for (const option of words('planRunning autoAdvance showcaseProgress')) answers = combine(answers, [[], [option]]);
   answers = combine(answers, [[], ['sellerName'], ['sellerName', 'sellerIdentity']]);
@@ -390,7 +397,7 @@ function classify(discovered, id, body, prefix) {
 }
 
 /** Record the return shape that a fixture reached. `label` names it where several returns of one route have the same keys. */
-function reach(world, id, { keys, status }, label = standalone.some(action => id.endsWith('/' + action)) && id.includes(purchase) ? '200-sdk' : branch(keys, status)) {
+function reach(world, id, { keys, status }, label = fromClient.some(action => id.endsWith('/' + action)) && id.includes(purchase) ? '200-sdk' : branch(keys, status)) {
   assert.ok(SURFACES.find(item => item.id === id).branches.includes(label), 'branch:' + id + '#' + label);
   world.reached.add(id + '#' + label);
 }
