@@ -628,10 +628,14 @@ test('an npm-shrinkwrap.json file, link or folder in an inventoried root is refu
     ['broken link', (target) => symlinkSync('absent.json', target)],
     ['folder', (target) => mkdirSync(target)],
   ];
-  for (const root of ['stdio-mcp', 'stdio-mcp/buyer']) {
+  const inventory = JSON.parse(readFileSync(path.join(REPO_ROOT, 'scripts', 'ci', 'dependency-roots.json'), 'utf8')).roots.map((entry) => entry.path);
+  assert.deepEqual(inventory, [...ROOTS, 'tools/lint']);
+  for (const root of inventory) {
     for (const [label, plant] of kinds) {
       await t.test(`npm-shrinkwrap.json as a ${label} in ${root} is refused with npm-shrinkwrap`, () => {
-        const dir = writeCheckout(makeCheckout());
+        const checkout = makeCheckout();
+        checkout.files['tools/lint'] = { 'package.json': readJson('tools/lint', 'package.json'), 'package-lock.json': readJson('tools/lint', 'package-lock.json') };
+        const dir = writeCheckout(checkout);
         plant(path.join(dir, root, 'npm-shrinkwrap.json'));
         const result = runSdkInput(['--prepare', 'buyer'], dir);
         assert.equal(result.status, 1, result.stderr);
@@ -642,4 +646,17 @@ test('an npm-shrinkwrap.json file, link or folder in an inventoried root is refu
       });
     }
   }
+});
+
+test('a lock record that says its package holds its own shrinkwrap file is refused with the same cause before any npm call', () => {
+  const locked = (flag) => {
+    const checkout = makeCheckout();
+    checkout.files['stdio-mcp']['package-lock.json'].packages['node_modules/helper'] = { version: '1.0.0', resolved: registryUrl('@example/helper', '1.0.0'), integrity: integrityOf('helper'), ...flag };
+    return runSdkInput(['--prepare', 'stdio'], writeCheckout(checkout));
+  };
+  for (const flag of [{ hasShrinkwrap: true }, { hasShrinkwrap: 'false' }, { hasShrinkwrap: 1 }, { _hasShrinkwrap: true }]) {
+    const result = locked(flag);
+    assert.deepEqual([result.status, stateOf(result, 'stdio-mcp'), result.npmCalls], [1, { root: 'stdio-mcp', state: 'refused', cause: 'npm-shrinkwrap' }, ''], JSON.stringify(flag));
+  }
+  assert.equal(locked({ hasShrinkwrap: false }).status, 0, 'a record without its own shrinkwrap file is accepted');
 });

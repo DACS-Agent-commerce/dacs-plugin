@@ -120,7 +120,8 @@ function classifyLock(rootPath, lock) {
     if (!isPlainObject(record)) throw new GateInputError('lock-malformed', 'lock holds a record that is not an object');
     const constraints = CONSTRAINT_SECTIONS.flatMap((section) => sdkEntries(record[section], 'lock')
       .map(([name, spec]) => (key === '' && isRecordedLegacy(rootPath, name, spec) ? LEGACY : classifyConstraint(spec))));
-    return [...constraints, key === '' ? null : classifySdkRecord(rootPath, key, record)];
+    // npm ci also installs the packages that a shrinkwrap file inside such a package names, and this lock lists none of them. npm reads both spellings.
+    return [...constraints, record.hasShrinkwrap || record._hasShrinkwrap ? SHRINKWRAP : null, key === '' ? null : classifySdkRecord(rootPath, key, record)];
   }).filter(Boolean);
 }
 
