@@ -18,7 +18,7 @@ import { createRequestContext } from './request_context.js';
 import { Alignment, CARD_HASH, cardStatus, hash as conductHash, verifyReceipts } from '../alignment/index.mjs';
 import type { Config } from './config.js';
 import { markerPresent, normalizeAddress, writeBlocker } from './config.js';
-import { withKeystoreLock } from './keystore-lock.js';
+import { LockNotReturnedError, withKeystoreLock } from './keystore-lock.js';
 import type { AttestKind, ChainReader, PreparedTx, Wallet } from './chain.js';
 import { TransmittedError } from './chain.js';
 import type { ConfirmationGate, ApprovedBy } from './confirm.js';
@@ -122,7 +122,7 @@ export function createServer(deps: Deps): McpServer {
   let generation = 0;
   /** One approved write executes at a time (wallet state, nonces and reservations stay unambiguous). */
   let inFlight = false;
-  const blocker = writeBlocker(config);
+  const blocker = writeBlocker(config, true);
   /** The blocker now (a purchase-only marker can appear or go after start-up). An unreadable marker path counts as blocked, with its error code. */
   const blockerNow = (): string | null => {
     try {
@@ -195,8 +195,9 @@ export function createServer(deps: Deps): McpServer {
   server.registerTool('demos_alignment_resume', {description: 'Repair: clear sticky STOP only with a signed generation-bound human resume. Removing the kill file alone never resumes.', inputSchema: {envelope: z.record(z.any())}, annotations: {readOnlyHint: true}}, async (a: any) => {conduct.resume(a.envelope); return ok({resumed: true, card_hash: CARD_HASH});});
 
   // ---- output discipline: every result is serialized, then checked by the SecretGuard
-  const ok = (value: unknown): ToolResult => {
+  const ok = (answer: unknown): ToolResult => {
     try {
+      const value = checkLockWarning(answer);
       // check raw string values first (escaping/truncation cannot hide a secret), then the serialized text
       if (guard.valueLeaks(value)) throw new SecretLeakError();
       return { content: [{ type: 'text', text: guard.assertClean(stringify(value)) }] };
@@ -206,11 +207,41 @@ export function createServer(deps: Deps): McpServer {
   };
   /** Whether `ok()` would refuse this value: the same two checks. Used on a result as it will be sent, to leave out the parts that would block it. */
   const leaksSecret = (value: unknown): boolean => guard.valueLeaks(value) || guard.leaks(stringify(value));
+  const WITHHELD = 'error details withheld: they contained secret material';
+  /**
+   * `text` as an answer may show it. A passphrase that is part of a path must not hide what happened, so a text the secret check
+   * refuses is given with `<keystore>` and `<state directory>` in place of the paths. Null if it is refused even then.
+   */
+  const sayable = (text: string): string | null => {
+    if (!leaksSecret(text)) return text;
+    const names: Array<[string, string]> = [[path.resolve(config.stateDir), '<state directory>']];
+    if (config.keystorePath) {
+      names.unshift([`${config.keystorePath}.purchase`, '<keystore>.purchase']);
+      try {
+        names.unshift([`${fs.realpathSync(config.keystorePath)}.purchase`, '<keystore>.purchase']);
+      } catch {
+        /* a keystore that is gone: the configured path still counts */
+      }
+    }
+    const named = names.reduce((t, [p, name]) => t.replaceAll(p, name), text);
+    return leaksSecret(named) ? null : named;
+  };
+  /** The lock warning joins an answer after its receipt was checked. It is checked by itself here, so that it never blocks what the payment did. */
+  const checkLockWarning = (answer: unknown): unknown => {
+    if (!answer || typeof answer !== 'object' || !('lock_warning' in answer)) return answer;
+    const { lock_warning, ...result } = answer;
+    const warning = sayable(String(lock_warning));
+    return warning === null || leaksSecret({ lock_warning: warning }) ? result : { ...answer, lock_warning: warning };
+  };
   function fail(e: unknown): ToolResult {
-    let msg: string;
-    if (e instanceof SecretLeakError) msg = e.message;
-    else msg = e instanceof Error ? e.message : String(e);
-    msg = guard.leaks(msg) ? 'error details withheld: they contained secret material' : msg.slice(0, 800);
+    if (e instanceof LockNotReturnedError) {
+      // The reason comes first and is checked by itself: the warning about the lock can neither hide it nor cut it off.
+      const reason = fail(e.failure).content[0]!.text;
+      const warning = sayable(e.lockWarning);
+      const both = `${reason}. ${warning}`;
+      return { content: [{ type: 'text', text: warning === null || guard.leaks(both) ? reason : both }], isError: true };
+    }
+    const msg = sayable(e instanceof Error ? e.message : String(e))?.slice(0, 800) ?? WITHHELD;
     return { content: [{ type: 'text', text: `Error: ${msg}` }], isError: true };
   }
   const guarded = <A>(fn: (a: A) => Promise<unknown>) => async (a: A): Promise<ToolResult> => {
@@ -1123,9 +1154,10 @@ export function createServer(deps: Deps): McpServer {
         }
         // signed bytes reached the RPC: the tx may still settle. Keep the reservation and
         // record an unknown-outcome receipt with the locally computed hash.
+        // Its reason can name the lock file: a passphrase in that path must not block the receipt.
         r = {
           chain: p.intent
-            ? { tx_hash: e.txHash, state: 'unknown', from: p.intent.from, to: p.intent.to, amount_os: p.intent.amountOs, fee_os: p.intent.feeQuoteOs, detail: `fee_os is the approved quote (maximum), not an observed fee. ${printable(e.message).slice(0, 250)}` }
+            ? { tx_hash: e.txHash, state: 'unknown', from: p.intent.from, to: p.intent.to, amount_os: p.intent.amountOs, fee_os: p.intent.feeQuoteOs, detail: `fee_os is the approved quote (maximum), not an observed fee. ${(sayable(printable(e.message)) ?? WITHHELD).slice(0, 250)}` }
             : undefined,
           output: { warning: 'Outcome unknown: the signed transaction was sent to the RPC before this error. The cap reservation is kept. Check demos_tx_get with the tx hash; do not resubmit.' },
         };

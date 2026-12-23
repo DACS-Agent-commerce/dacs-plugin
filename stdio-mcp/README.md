@@ -366,7 +366,7 @@ once one exists.
 | `DACS_DIRECTORY_URL` | `https://directory.v2.agentcommerce.network` | Directory the two discovery tools query; an https origin, or http on `127.0.0.1`, `localhost` or `[::1]` for local tests |
 | `DEMOS_ALLOW_MAINNET` | off | Opt-in for mainnet only; testnet writes are refused in this release |
 | `DEMOS_MCP_ENABLE_WRITES` | off | Registers the write tools (not for a testnet RPC in this release) |
-| `DEMOS_KEYSTORE` | — | Encrypted keystore path (chmod 600) |
+| `DEMOS_KEYSTORE` | — | Encrypted keystore path (chmod 600). The folder of the file (for a link, of the file it points to) must be writable for the wallet lock; otherwise nothing is signed |
 | `DEMOS_KEYSTORE_PASSPHRASE` / `DEMOS_KEYSTORE_PASSPHRASE_FILE` | — | Keystore passphrase, or a chmod-600 file that holds it |
 | `DEMOS_MNEMONIC_FILE` | — | Plaintext mnemonic file (chmod 600). Discouraged; use a keystore |
 | `DEMOS_WALLET_MODE` | unset | `purchase-only` disables legacy key loading and signing; any other value refuses to start. A `<keystore>.purchase-only` file (beside the keystore path or its symlink target) does the same for keystore deployments; a mnemonic-file deployment is fenced only by this variable. A `<keystore>.purchase-lock` file, which either server holds while it uses the key, blocks signing too; a server started while it existed keeps writes off until it is restarted. [BUYER.md](BUYER.md) says how to recognise a marker left by a failed start and what to do with a lock that stays |

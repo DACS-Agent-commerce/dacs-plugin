@@ -33,7 +33,12 @@ function take(keystorePath: string): { path: string; content: string } {
   try {
     fd = openSync(path, 'wx', 0o600);
   } catch (cause) {
-    throw reason(cause) === 'EEXIST' ? new Error(walletInUse(path), { cause }) : cause;
+    const code = reason(cause);
+    if (code === 'EEXIST') throw new Error(walletInUse(path), { cause });
+    if (code === 'EROFS' || code === 'EACCES' || code === 'EPERM') {
+      throw new Error(`the folder of the keystore must be writable for the wallet lock ${path} (${code}); nothing was signed`, { cause });
+    }
+    throw cause;
   }
   const { ino } = fstatSync(fd);
   try {
@@ -62,14 +67,23 @@ function giveBack({ path, content }: { path: string; content: string }): string 
     remove(path);
     return null;
   } catch (e) {
+    if (reason(e) === 'ENOENT') return `The wallet lock ${path} was removed while this call ran, so another server may have used this wallet. Before anything else, check on the chain whether the last payment went out.`;
     return `The wallet lock ${path} could not be given back (${reason(e)}). While that file exists, no server signs with this wallet. Stop both servers, check on the chain whether the last payment went out, then remove it.`;
+  }
+}
+
+/** `work` failed and its lock was not given back either. Both parts stay apart, so that the answer can check each by itself. */
+export class LockNotReturnedError extends Error {
+  constructor(readonly failure: unknown, readonly lockWarning: string) {
+    super(`${failure instanceof Error ? failure.message : String(failure)}. ${lockWarning}`, { cause: failure });
+    this.name = 'LockNotReturnedError';
   }
 }
 
 /**
  * Runs `work` while this call holds the keystore's lock, and gives the lock back however `work` ends.
  * Refuses at once, with `work` not started, when the lock is taken or cannot be made. Without a keystore no other server shares the key.
- * A lock that was not given back never hides what `work` did: it is `lock_warning` on the result, or the end of the error's message.
+ * A lock that was not given back never hides what `work` did: it is `lock_warning` on the result, or a LockNotReturnedError with the reason in it.
  */
 export async function withKeystoreLock<T extends object>(keystorePath: string | undefined, work: () => Promise<T>): Promise<T & { lock_warning?: string }> {
   if (!keystorePath) return work();
@@ -79,8 +93,7 @@ export async function withKeystoreLock<T extends object>(keystorePath: string | 
     result = await ownKeystoreLock.run(own, work);
   } catch (e) {
     const warning = giveBack(own);
-    if (warning === null) throw e;
-    throw new Error(`${e instanceof Error ? e.message : String(e)}. ${warning}`, { cause: e });
+    throw warning === null ? e : new LockNotReturnedError(e, warning);
   }
   const warning = giveBack(own);
   return warning === null ? result : { ...result, lock_warning: warning };
