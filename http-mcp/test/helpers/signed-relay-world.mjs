@@ -160,15 +160,15 @@ export function paymentContent(address, { nonce = 2, fees = fee(), unsigned = fa
     edit('balance', 'remove', address, 1), edit('nonce', 'add', address, 1)] };
 }
 
-/** The retained Agreement CREATE request at nonce 1 and its signed content. */
-function createRequest({ w, wallet: { address } }) {
-  const logicalAddress = 'dacs3:agreement:' + JOB, programName = logicalAddress.replace(/:/g, '%3A');
-  const to = clientNamespace.deriveStorageAddress(address, programName, 1, ''), contentHash = sha256Hex('agreement-1');
+/** The retained Agreement CREATE request of a job at `nonce` and its signed content. */
+export function createRequest({ w, wallet: { address } }, { jobId = JOB, nonce = 1 } = {}) {
+  const logicalAddress = 'dacs3:agreement:' + jobId, programName = logicalAddress.replace(/:/g, '%3A');
+  const to = clientNamespace.deriveStorageAddress(address, programName, nonce, ''), contentHash = sha256Hex('agreement-1');
   const operation = { operation: 'CREATE_STORAGE_PROGRAM', programName, storageAddress: to, salt: '', encoding: 'json', storageLocation: 'onchain', acl: { mode: 'public' },
-    data: { jobId: JOB, terms: { price: { currency: 'DEM', amount: '1' } } }, metadata: { logicalAddress, contentHash, envelopeHash: contentHash, artifactKind: 'Agreement', networkBinding: w.transportBinding } };
-  const retained = { type: 'storageProgram', from: address, to, amount: 0, data: ['storageProgram', operation], nonce: 1, timestamp: START, transaction_fee: zeroFee, network: NETWORK, chainIdentity: CHAIN };
+    data: { jobId, terms: { price: { currency: 'DEM', amount: '1' } } }, metadata: { logicalAddress, contentHash, envelopeHash: contentHash, artifactKind: 'Agreement', networkBinding: w.transportBinding } };
+  const retained = { type: 'storageProgram', from: address, to, amount: 0, data: ['storageProgram', operation], nonce, timestamp: START, transaction_fee: zeroFee, network: NETWORK, chainIdentity: CHAIN };
   const request = { kind: clientNamespace.DEVNET_AGREEMENT_KIND, profile: clientNamespace.DEVNET_AGREEMENT_PROFILE, network: NETWORK, owner: `did:demos:agent:${address.slice(2)}`,
-    artifactKind: 'Agreement', jobId: JOB, logicalAddress, contentHash, envelopeHash: contentHash, transaction: { content: retained, signature: null, hash: '', status: '', blockNumber: null } };
+    artifactKind: 'Agreement', jobId, logicalAddress, contentHash, envelopeHash: contentHash, transaction: { content: retained, signature: null, hash: '', status: '', blockNumber: null } };
   const storage = { type: 'storageProgram', target: to, isRollback: false, txhash: '', context: { operation: 'CREATE_STORAGE_PROGRAM', sender: address, data: { variables: operation, metadata: operation.metadata } } };
   return { request, content: { ...retained, transaction_fee: fee(), reference_block: 41, from_ed25519_address: address,
     gcr_edits: [edit('balance', 'remove', address, 1), storage, edit('balance', 'remove', address, 1), edit('nonce', 'add', address, 1)] } };
