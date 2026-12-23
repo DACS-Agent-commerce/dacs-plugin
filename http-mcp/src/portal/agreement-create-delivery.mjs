@@ -16,7 +16,8 @@ export const CREATE_PASS_LIMIT = 8;
 /** The evidence capability header; it confers no claim or signing authority. */
 export const CREATE_JOURNAL_HEADER = 'x-dacs-create-journal';
 const REQUEST_LIMIT = 64 * 1024, HISTORY_LIMIT = 64;
-const CLOSED = new Set(['settled_verified', 'payment_failed', 'payment_mismatch', 'expired', 'terms_changed', 'cancelled', 'superseded', 'agreement_rejected']);
+/** Statuses that preclude a new Agreement CREATE, even if payment actions remain. */
+export const CLOSED_PURCHASE_STATUSES = new Set(['settled_verified', 'payment_failed', 'payment_mismatch', 'expired', 'terms_changed', 'cancelled', 'superseded', 'agreement_rejected']);
 const fail = code => { throw new OperationError(code, code); };
 const view = row => row && ({ id: row.delivery_id, state: row.state, requestHash: row.request_hash });
 const capabilityHash = value => sha256Hex(`dacs-create-journal:${value}`);
@@ -113,7 +114,7 @@ export function createAgreementCreateDelivery({ db, starts, gates, now = () => D
   const live = (operation, start) => Boolean(operation && start && starts.current(operation.id)?.id === start.id && starts.get(start.id)
     && start.operationId === operation.id && start.accountId === operation.account_id && start.termsHash === operation.terms_hash
     && start.wallet === JSON.parse(operation.terms).buyer.wallet && expiry(operation, start) > now());
-  const closed = operation => !operation || CLOSED.has(operation.status);
+  const closed = operation => !operation || CLOSED_PURCHASE_STATUSES.has(operation.status);
   const events = deliveryId => eventRows.all(deliveryId).map(row => ({ seq: row.seq, kind: row.kind, body: JSON.parse(row.body), createdAt: row.created_at }));
   function append(deliveryId, kind, body) {
     const seq = (db.prepare('SELECT max(seq) AS seq FROM agreement_create_events WHERE delivery_id = ?').get(deliveryId).seq ?? 0) + 1;
@@ -134,6 +135,7 @@ export function createAgreementCreateDelivery({ db, starts, gates, now = () => D
   function effectAuthority(operationId) {
     const refusal = gate();
     if (refusal) return { ok: false, reason: refusal };
+    if (gates.recoveryHeld?.(operationId)) return { ok: false, reason: 'recovery_held' };
     const row = stored.get(operationId), operation = purchase.get(operationId);
     const pass = row && events(row.delivery_id).findLast(event => event.kind === 'pass');
     const start = row && starts.get(pass?.body.startRecordId ?? row.start_record_id);
@@ -142,11 +144,18 @@ export function createAgreementCreateDelivery({ db, starts, gates, now = () => D
     return reason ? { ok: false, reason } : { ok: true };
   }
   function bindStart({ operationId, start }) {
-    return transaction(db, () => {
-      const row = stored.get(operationId), operation = purchase.get(operationId);
-      if (!row || row.state !== 'issued' || closed(operation) || !live(operation, start)) return false;
-      return rebind.run(start.id, String(expiry(operation, start)), operationId, row.start_record_id).changes === 1;
-    });
+    try {
+      return transaction(db, () => {
+        const row = stored.get(operationId), operation = purchase.get(operationId);
+        if (!row || row.state !== 'issued' || closed(operation) || !live(operation, start)) return false;
+        if (!rebind.run(start.id, String(expiry(operation, start)), operationId, row.start_record_id).changes) return false;
+        gates.followStart?.(operationId, start.id);
+        return true;
+      });
+    } catch (error) {
+      if (error.code === 'recovery_row_not_active') return false;
+      throw error;
+    }
   }
   function walletFactoryFor(operationId) {
     const operation = purchase.get(operationId);
@@ -171,7 +180,8 @@ export function createAgreementCreateDelivery({ db, starts, gates, now = () => D
         || value.network !== terms.network || closed(operation) || !(Date.parse(operation.handoff_expires_at) > now())) return refused('delivery_unbound');
       if (stored.get(operation.id)) return refused('outcome_unknown');
       if (JSON.parse(operation.state).protocol?.stage !== 'agreement-signing') return refused('delivery_unbound');
-      insert.run(random(16).toString('base64url'), operation.id, operation.account_id, terms.buyer.wallet, operation.terms_hash,
+      const deliveryId = gates.deliveryIdFor ? gates.deliveryIdFor(operation.id) : random(16).toString('base64url');
+      insert.run(deliveryId, operation.id, operation.account_id, terms.buyer.wallet, operation.terms_hash,
         value.kind, bytes, sha256Hex(bytes.toString()), new Date(now()).toISOString());
       return refused('outcome_unknown');
     });

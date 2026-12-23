@@ -1,4 +1,5 @@
-// Exercise the enabled app's passive relay with the installed client and a single scripted node.
+// Exercise the enabled app's passive relay with the installed client and a single scripted node. These cases look behind the
+// purchase hold; purchase-hold.test.mjs covers the hold itself.
 import test, { beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, mkdtempSync, rmSync } from 'node:fs';
