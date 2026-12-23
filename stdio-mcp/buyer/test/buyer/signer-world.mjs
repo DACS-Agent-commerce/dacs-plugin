@@ -69,6 +69,15 @@ export function rebuildSaved(operation) {
   return operation;
 }
 
+/** The Agreement of a saved purchase after a signed CREATE that cost `costOs`: two amounts leave the wallet, and the rest is its fee. */
+export function signedCreate(address, costOs) {
+  const half = costOs / 3n, edit = amount => ({type: 'balance', operation: 'remove', account: address, amount: String(amount)});
+  const content = {from: address, gcr_edits: [edit(half), edit(half)],
+    transaction_fee: {network_fee: String(costOs - 2n * half), rpc_fee: '0', additional_fee: '0', rpc_address: null}};
+  const hash = sha256Hex(JSON.stringify(content));
+  return {signedProjection: {content, hash}, anchorReceipt: {transactionRef: {value: hash}}};
+}
+
 function savedPurchase(id, padding) {
   const buyer = claim(BUYER_ADDRESS), seller = claim(PAYEE_ADDRESS), expiresAt = NOW + 30 * MINUTE;
   const listingPin = {listingId: 'approved-identity', version: 1, contentHash: 'd'.repeat(64)};
@@ -86,7 +95,7 @@ function savedPurchase(id, padding) {
   const payload = {version: '1', kind: 'seller-session-delegation', buyer, sessionPublicKey: sha256Hex('session'), seller, listingPin,
     jobId: JOB_ID, notBefore: NOW - 1000, expiresAt, profile: PROFILE};
   return rebuildSaved(copy({
-    id, termsHash: sha256Hex(id),
+    id, kind: 'purchase', termsHash: sha256Hex(id),
     terms: {buyer: {wallet: BUYER_ADDRESS}, seller: {claim: seller, payee: PAYEE_ADDRESS}, listing: listingPin, price, rail: RAIL, protocol: {jobId: JOB_ID}},
     state: {protocol: {
       sessionBegin: {requestId: 'request', scope, proofPayload: {requestId: 'request', jobId: JOB_ID, buyer, seller, listingPin, expiresAt}},
@@ -97,12 +106,16 @@ function savedPurchase(id, padding) {
   }));
 }
 
+/** What the CREATE of a purchase cost here, unless a test says otherwise. */
+export const CREATE_COST = 3n * DEM;
 /**
- * Build one saved purchase with the two approvals a buyer would give for it. `padding` bytes make its Agreement larger, and
- * `feeCeilingOs` is the limit the SDK gave its paid writes.
+ * Build one saved purchase with the two approvals a buyer would give for it. `padding` bytes make its Agreement larger. Its signed CREATE cost
+ * exactly what leaves `feeCeilingOs` for the payment, and the CREATE itself has the limit `createCeilingOs`.
  */
-export function makePurchase({id = newPurchaseId(), expiresAt = NOW + 10 * MINUTE, padding = 0, feeCeilingOs = PAID_WRITE_FEE_CEILING_OS} = {}) {
+export function makePurchase({id = newPurchaseId(), expiresAt = NOW + 10 * MINUTE, padding = 0,
+  feeCeilingOs = String(BigInt(PAID_WRITE_FEE_CEILING_OS) - CREATE_COST), createCeilingOs = PAID_WRITE_FEE_CEILING_OS} = {}) {
   const operation = savedPurchase(id, padding), {terms, termsHash} = operation;
+  operation.state.protocol.agreement = signedCreate(BUYER_ADDRESS, BigInt(PAID_WRITE_FEE_CEILING_OS) - BigInt(feeCeilingOs));
   const {claim: seller, payee} = terms.seller, buyer = claim(BUYER_ADDRESS), pin = terms.listing;
   const shared = {purchaseId: id, operationId: id, address: BUYER_ADDRESS, buyer, seller, jobId: JOB_ID, listingPin: pin, expiresAt};
   const parties = [{role: 'buyer', primaryClaim: buyer}, {role: 'seller', primaryClaim: seller}];
@@ -113,7 +126,7 @@ export function makePurchase({id = newPurchaseId(), expiresAt = NOW + 10 * MINUT
       'listing-hash': pin.contentHash, amount: `${terms.price.amount} DEM`, 'amount-os': terms.price.amountOs, account: 'fixture'},
   };
   return {
-    id, operation,
+    id, operation, createCeilingOs,
     approval1: copy({...shared, agreement: {priceOs: terms.price.amountOs, payee, rail: RAIL, deadlineAt: NOW + 60 * MINUTE, parties}}),
     approval2: copy({...shared, priceOs: terms.price.amountOs, payee, challenge, feeCeilingOs}),
   };
@@ -343,7 +356,8 @@ export async function createWorld(t, {wallet = true, fsImpl = fs, ports = {}} = 
   };
   /** The unsigned wallet request and the material the driver would hand over for one paid write. */
   w.paidInput = async (owner, purchase, kind) => {
-    const {id, approval1: {buyer, jobId}, approval2: {payee, priceOs, feeCeilingOs}} = purchase;
+    const {id, approval1: {buyer, jobId}, approval2: {payee, priceOs, feeCeilingOs: paymentCeilingOs}, createCeilingOs} = purchase;
+    const feeCeilingOs = kind === 'payment' ? paymentCeilingOs : createCeilingOs;
     const input = (approval, transaction, material) => json({purchaseId: id, approval, kind, operationId: id,
       originalRequest: {method: 'sendTransaction', params: [transaction]}, material: {...material, feeCeilingOs}});
     if (kind === 'payment') {
@@ -400,7 +414,8 @@ export async function createWorld(t, {wallet = true, fsImpl = fs, ports = {}} = 
     return {view, shown, permit, saved: last === 'claim' ? await w.claim(owner, shown) : saved};
   };
   /** Send one permitted request in its own effect pass with this fee limit. `onPhase` runs before the guard's final check of each phase. */
-  w.send = async (originalRequest, permit, feeCeilingOs = PAID_WRITE_FEE_CEILING_OS) => {
+  /** Send under the write's own fee limit. There is no default, because the wallet refuses every other limit like a changed write. */
+  w.send = async (originalRequest, permit, feeCeilingOs) => {
     w.refusal = undefined;
     const fence = await w.owner.acquireConnectionFence();
     const finalCheck = input => {
