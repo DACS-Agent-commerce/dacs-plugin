@@ -30,7 +30,7 @@ test('a purchase that expired while nobody looked and a rejected one are freed b
   w.end(buyer, fenced, 'cancelled');
   assert.equal(w.stored(buyer, elapsed).status, 'agreement_pending');
   await (await w.openJournal()).withWalletLock(lockOf(elapsed), async () => assert.deepEqual(await w.nextPrepare(buyer), released('try-again', elapsed), 'the holder is named, not the purchase it stopped'));
-  assert.deepEqual(await w.nextPrepare(buyer), released('free', elapsed));
+  await (await w.openJournal()).withWalletLock(lockOf(fenced), async () => assert.deepEqual(await w.nextPrepare(buyer), released('free', elapsed), 'the purchase it stopped is not asked at all'));
   assert.equal(w.stored(buyer, elapsed).status, 'expired');
   assert.deepEqual(w.events(elapsed, 'expired').map(({ data }) => data), [{ reason: 'approval window elapsed' }]);
 

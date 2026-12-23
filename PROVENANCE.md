@@ -258,7 +258,7 @@ Files: 895 (verbatim 391, edited 247, changed here 104, added 153).
 | `http-mcp/src/portal/wallet-rpc.mjs` | `46071413222f2104ee88c4f42ade6fd1519c1b95` | edited: held-gate id renamed; comments: internal references removed; held-write message reworded to the approved status sentence; then changed here: the relay allows `getLastBlockNumber`, which SDK 4.0.35 reads before it signs; then changed here: the relay retains raw request bytes and admits signed calls on the registered transport behind the hold |
 | `http-mcp/src/sdk/purchase-refusals.mjs` | `cc57779b7dd9352cc651c4d8fb040b152030bd4f` | added: fixed texts of refused, ended and unproven purchases |
 | `http-mcp/src/sdk/switch-on.mjs` | `0c601cdbc19aad988bc3f4d326b59c31a2a8bd4a` | added: SDK purchase readers and actions, including link checks after wallet lane reads; then changed here: free the wallet of an ended purchase whose Agreement never reached it |
-| `http-mcp/src/sdk/unsent-agreement.mjs` | `e026b206e3ef5058b3a6c3df49e20945caccd558` | added: free a wallet whose Agreement never reached it and end an unfetched purchase |
+| `http-mcp/src/sdk/unsent-agreement.mjs` | `7423d6ec48b0c2e86de426734fd373c7456a3080` | added: free a wallet whose Agreement never reached it and end an unfetched purchase |
 | `http-mcp/src/seller-identities.mjs` | `35040dac138ad5953c1711ab8927f0a1c16bcf70` | verbatim |
 | `http-mcp/src/store/database.mjs` | `1b8cd7ec731d4d295071cbb6fb27858463a9fdd5` | changed here after a verbatim import: edits up to this blob, the last that a signed relay grant keeps a canonical confirmation hash and the refusal of another schema says to keep the file; then changed here: say why delivery rows stay |
 | `http-mcp/src/switch-files.mjs` | `d0a10e442dfd6ca7e29354ce3b393244463353bb` | changed here after a verbatim import: single test root and carry-over results |
@@ -742,7 +742,7 @@ Files: 895 (verbatim 391, edited 247, changed here 104, added 153).
 | `http-mcp/test/unit.test.mjs` | `cc2305f59d73dbf4a6e9a34186ca1fa5718affea` | edited: client address replaced by a documentation address; then changed here: single test root and carry-over results |
 | `http-mcp/test/unsent-agreement-decline.test.mjs` | `cf4485fd59217d6a5182e73bcea4da787f34c479` | added: No and a page that ran out before the fetch |
 | `http-mcp/test/unsent-agreement-held.test.mjs` | `2079039588b4ff8d1309d285826642ab00545a8c` | added: the closed hold and status reads |
-| `http-mcp/test/unsent-agreement-release.test.mjs` | `c2e6805806eba27c0fe14a562f6e6323c96f3350` | added: the wallet release behind cancel and prepare |
+| `http-mcp/test/unsent-agreement-release.test.mjs` | `2663058883329113ab389c32d536fb232a09903f` | added: the wallet release behind cancel and prepare |
 | `http-mcp/test/unsupported-node-fee.test.mjs` | `f5559258e76df9cc5852e9d13825dcd552c1a19e` | verbatim |
 | `http-mcp/test/v2-health.test.mjs` | `ffe4ce270556664372c03148aafc09bc3b13e767` | verbatim |
 | `http-mcp/test/v2-publication-removal.test.mjs` | `6bf71e6a944d456415203a6d7f35839f399c2e3b` | edited: two tests that read deploy scripts that are not carried deleted; unused imports removed; then changed here: wording for the purchase cancellation hold |

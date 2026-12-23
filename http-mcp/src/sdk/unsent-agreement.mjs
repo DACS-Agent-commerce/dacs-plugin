@@ -15,7 +15,7 @@ const REFUSED = new Map([['agreement_handoff_issued', 'may-have-been-sent'], ['a
 const elapsed = ({ status, expiresAt }, now) => status === 'agreement_pending' && Date.parse(expiresAt) <= Math.max(now(), Date.now());
 /** Whether a purchase has ended unpaid, or its time has passed and nobody saved that yet. */
 export const hasRunOut = (operation, now) => ENDED.has(operation.status) || elapsed(operation, now);
-const isAnchored =operation => Boolean(operation.state.protocol?.agreement);
+const isAnchored = operation => Boolean(operation.state.protocol?.agreement);
 /** Returns the last wallet anchor event of a purchase, or undefined. */
 export const lastAnchorEvent = (ops, id) => ops.history(id).findLast(({ type }) => type === ANCHOR_INTENT || type === ANCHOR_NOT_ISSUED);
 /** Whether the last anchor event says that another purchase held the wallet, so this one made no plan. */
