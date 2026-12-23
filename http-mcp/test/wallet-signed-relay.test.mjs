@@ -46,6 +46,9 @@ const UNPROVEN = {
   'the hash beside an error': (tx) => took(tx, { error: 'mempool full' }),
   'the hash beside success false': (tx) => ({ ...nodeTook(tx), response: { success: false } }),
   'the hash with another disposition': (tx) => took(tx, { disposition: 'rejected' }),
+  'the hash in response with a non-mempool disposition in extra': (tx) => ({ result: 200, response: { hash: tx.hash }, require_reply: false, extra: { disposition: 'rejected' } }),
+  'the hash beside published false': (tx) => took(tx, { published: false }),
+  'the hash in response and another txHash in extra': (tx) => ({ result: 200, response: { hash: tx.hash }, require_reply: false, extra: { txHash: OTHER_HASH } }),
 };
 const refusals = (s) => s.logger.lines.map((line) => JSON.parse(line)).filter(({ event }) => event === 'native_wallet_signed_refused').map(({ fields }) => fields);
 

@@ -5,7 +5,8 @@ import assert from 'node:assert/strict';
 import { transactionWallet } from '../helpers/tp1-transaction-wallet.mjs';
 import { FAILED_JOURNAL_SAVES, FAILED_SAVES, REFUSED_CONFIRMATIONS, UNCLEAR_CONFIRMATIONS, loseHistory, takenBroadcast } from '../helpers/unknown-outcome-cases.mjs';
 import { refuse } from '../../public/portal/embedded-wallet/wallet-fence.mjs';
-import { EmbeddedWalletError, boundaryAnswer, confirmationClass, knownRefusal } from '../../public/portal/embedded-wallet/outcome-classes.mjs';
+import { EmbeddedWalletError, boundaryAnswer, broadcastTaken, confirmationClass, knownRefusal } from '../../public/portal/embedded-wallet/outcome-classes.mjs';
+import { nodeTook } from '../helpers/node-broadcast-answer.mjs';
 
 const KINDS = ['pay', 'create'];
 const USED_UP = {
@@ -325,4 +326,25 @@ test('a refusal without the kinds of its lane is never reported as unsent', () =
   assert.equal(boundaryAnswer(stopped, { lane: 'l', kinds: ['signed', 'confirm-started'], hash }).state, 'unknown');
   const shown = boundaryAnswer(stopped, { lane: 'l', kinds: [], suspended: { lane: 'l', kind: 'signed-held', code: 'made_up' } });
   assert.equal(shown.data.suspended, undefined);
+});
+
+test('broadcastTaken accepts real node and loopback answers and refuses extra.txHash mismatch, published false and non-mempool dispositions', () => {
+  const hash = 'a'.repeat(64), other = 'b'.repeat(64);
+  const native = nodeTook({ hash, content: { type: 'native' } });
+  const create = nodeTook({ hash, content: { type: 'storageProgram' } });
+  for (const accepted of [
+    native,
+    create,
+    { result: 200, response: { hash, txHash: hash }, require_reply: false, extra: null },
+    { result: 200, response: null, extra: { txHash: hash, disposition: 'mempool', published: true } },
+  ]) assert.equal(broadcastTaken(accepted, hash), true, JSON.stringify(accepted));
+  for (const refused of [
+    { result: 200, response: { hash }, extra: { txHash: other } },
+    { result: 200, response: null, extra: { txHash: hash } },
+    { ...native, extra: { ...native.extra, published: false } },
+    { result: 200, response: { hash }, extra: { disposition: 'rejected' } },
+    { result: 200, response: { hash }, extra: { disposition: null } },
+    { result: 200, response: { hash }, extra: { disposition: '' } },
+    { result: 200, response: { hash }, extra: { published: false } },
+  ]) assert.equal(broadcastTaken(refused, hash), false, JSON.stringify(refused));
 });
