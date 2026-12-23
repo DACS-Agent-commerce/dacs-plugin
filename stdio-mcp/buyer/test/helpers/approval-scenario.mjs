@@ -12,7 +12,7 @@ import { DEM, MINUTE, newest, openBuyer, person, settle, statusOf, textOf } from
 const more = { newPurchase: true }, card = Object.freeze({ headline: 'START the second step', digest: 'd'.repeat(64), rows: [['Second card', 'yes']] });
 const only = (counts, names) => Object.fromEntries(names.map(name => [name, counts[name]]));
 /** Readers that change the saved purchase once, right after it was prepared. */
-function afterPrepare({ readers }, change) {
+export function afterPrepare({ readers }, change) {
   let isDone = false;
   return { ...readers, operation(id) { if (!isDone) { isDone = true; change(id); } return readers.operation(id); } };
 }
