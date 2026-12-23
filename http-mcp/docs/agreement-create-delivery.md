@@ -57,7 +57,8 @@ signed relay grant's canonical confirmation hash column. There is no migration.
 The app refuses a different schema at startup with
 `purchase_state_schema_mismatch`, and another version number with
 `unsupported_state_schema_version`. It leaves the file unchanged. Keep it and check
-for an unfinished purchase before buying again. To start without it, use a new data directory.
+for an unfinished purchase before buying again. To start without it, this
+pre-release build needs a fresh data directory.
 
 ## Retirement
 
