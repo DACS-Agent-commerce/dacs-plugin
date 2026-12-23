@@ -66,7 +66,7 @@ test('a yes that comes after No is refused for good, also after a restart', asyn
   w.h.app.services.switchOn.reserveEffectIds({ operationId: signing.operationId, accountId: buyer.accountId, wallet: buyer.wallet, effect: 'agreementSubmit' });
   assert.equal((await decline(w, signing, 'start')).ended.state, 'ended');
   w.faults.retire = stopAfterEnd;
-  assert.equal((await decline(w, unfetched, 'agreement')).walletRelease.state, 'uncertain');
+  assert.deepEqual((await decline(w, unfetched, 'agreement')).walletRelease, released('uncertain', unfetched));
   await late(closed);
   w.faults.retire = null;
   assert.deepEqual((await decline(w, unfetched, 'agreement')).walletRelease, released('free', unfetched));

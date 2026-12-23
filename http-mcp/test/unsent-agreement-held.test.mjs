@@ -83,7 +83,7 @@ test('a payment that is not proven is shown as unknown, never as not paid or fai
     const purchase = await purchaseAt(w, buyer, status);
     for (const failure of [null, refusal('chain_unavailable'), refusal('a_code_of_a_later_client')]) {
       w.faults.verify = failure && (() => { throw failure; });
-      const { isError, text, out } = await read(w, buyer, purchase), { outcome, reason } = out.verification;
+      const { isError, text, out = {} } = await read(w, buyer, purchase), { outcome, reason } = out.verification ?? {};
       assert.deepEqual([isError, out.status, outcome], [false, status, 'readback_only'], text);
       if (failure) assert.equal(decodeSellerDataEnvelope(reason), failure.code);
       assert.ok(text.includes(`${status}. ${textFor(status)}`), text);

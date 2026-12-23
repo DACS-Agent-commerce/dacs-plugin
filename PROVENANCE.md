@@ -740,8 +740,8 @@ Files: 895 (verbatim 391, edited 247, changed here 104, added 153).
 | `http-mcp/test/tester-quickstart.test.mjs` | `f04d3924a32103f9e5c09faf3d2f1e421d90e3d4` | changed here after a verbatim import: the link check's list names the references in packed docs that are marked source-checkout-only; then changed here: the list drops the deployment checklist's removed runbook reference; then changed here: gate and purchase checks for the pinned SDK |
 | `http-mcp/test/ui-status.test.mjs` | `6d50785684261ceb915f5f29332049ed3bd06d3a` | edited: comments and test names: internal review and process references removed; then changed here: the list of fields known to reach the model raw is removed and the test expects none; then changed here: TP-1 instructions and CREATE evidence |
 | `http-mcp/test/unit.test.mjs` | `cc2305f59d73dbf4a6e9a34186ca1fa5718affea` | edited: client address replaced by a documentation address; then changed here: single test root and carry-over results |
-| `http-mcp/test/unsent-agreement-decline.test.mjs` | `9426f0cd5ba796bd3adc9aea08ebf9b73771a23d` | added: No and a page that ran out before the fetch |
-| `http-mcp/test/unsent-agreement-held.test.mjs` | `2079039588b4ff8d1309d285826642ab00545a8c` | added: the closed hold and status reads |
+| `http-mcp/test/unsent-agreement-decline.test.mjs` | `6451203ea3c6c91f4743f3238dca0d687930e014` | added: No and a page that ran out before the fetch |
+| `http-mcp/test/unsent-agreement-held.test.mjs` | `83e1b6ddb4f673b798a5dc18d5809674cbaceedc` | added: the closed hold and status reads |
 | `http-mcp/test/unsent-agreement-release.test.mjs` | `7d692391a4c8ce665089d078cac1a659b986ceea` | added: the wallet release behind cancel and prepare |
 | `http-mcp/test/unsupported-node-fee.test.mjs` | `f5559258e76df9cc5852e9d13825dcd552c1a19e` | verbatim |
 | `http-mcp/test/v2-health.test.mjs` | `ffe4ce270556664372c03148aafc09bc3b13e767` | verbatim |
