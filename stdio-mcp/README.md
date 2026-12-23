@@ -187,8 +187,9 @@ steps from `stdio-mcp/` in separate shells or subshells so each starts there.
    ```
 
 2. Switch back to Node 22.23.3. The workflow also runs the stdio checks on
-   Node 20.19.0, which can warn about unsupported engines. The SDK packages
-   require Node `^22.22.2 || ^24.15.0`. Use a supported version for the buyer.
+   Node 20.19.0, which can warn about unsupported engines. The DACS SDK
+   packages require Node `^20.19.0 || >=22.12.0`. The buyer package requires
+   Node `^22.22.2 || ^24.15.0`.
 3. Validate the archives before adding them to a fresh cache. Run the workflow's
    `npm cache add` loop only if validation succeeds, then install and build.
 

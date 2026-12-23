@@ -7,19 +7,27 @@ retirement. Retirement is null until the first retirement event.
 
 The standalone router uses the purchase handoff token, linked buyer wallet and live
 Start. The buyer signs an `agreement-create-claim` challenge binding the purchase,
-terms, Agreement, Start, delivery, request hash and expiry. One app transaction consumes
-that challenge, changes `issued` to `claimed`, and stores the capability hashes.
+terms, Agreement, Start, delivery, request hash and expiry. A recovery-held purchase
+refuses the claim with `recovery_held` (409) before consuming the challenge. Otherwise
+one app transaction consumes that challenge, changes `issued` to `claimed`, stores the
+capability hashes, and (with signed admission) records the CREATE relay grant; a grant
+refusal rolls the whole claim back (409 `signed_relay_recovery_unavailable` if the
+CREATE lane already signed, or 403 `relay_access_denied`).
 Only the winning claim returns the stored bytes as base64, their hash, a journal
 capability and a relay capability. Repeated claims return state only.
 
 The journal capability permits evidence access, independently of effect authority.
 Effect authority rechecks purchase admission, binding, stop input, purchase state and
 Start expiry. An issued delivery may follow a newer matching Start; a claim never moves.
-A recovery pass requires a live recovery Start, the journal capability and complete
-bounded history proving no possible earlier dispatch or unknown confirmation. A retained
+A recovery pass requires a purchase that is not recovery-held (else `recovery_held`),
+a CREATE lane that has not signed through the signed relay (else
+`signed_relay_recovery_unavailable`), a live recovery Start, the journal capability
+and complete bounded history proving no possible earlier dispatch or unknown
+confirmation. A retained
 browser dispatch or broadcast record refuses the pass with `broadcast_unproven` until the
 server also retains its own withheld record for that hash and attempt; a presented
-history never clears it. A granted pass returns a fresh relay capability, revokes older ones and records the signed-byte hash
+history never clears it. A granted pass returns a fresh relay capability with no signed
+relay grant, revokes older ones and records the signed-byte hash
 and history digest. It returns no bytes and permits no new claim or signature.
 
 The app database and client's wallet journal have separate transactions. A lost claim

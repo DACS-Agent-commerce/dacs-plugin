@@ -88,12 +88,16 @@ while the purchase path is open; otherwise they return 403.
 `loadConfig` does not judge `DACS_TP1_TRANSPORT_AUTHORITY`. The bin hands it to
 the client's node connection, which refuses a missing or invalid value.
 
-With the switch on, the SDK admits actions only while the approved testnet
-binding is valid. A failed binding check refuses the action with
-`profile_not_admitted` and keeps the cause. The server holds no buyer key.
-The native wallet relay serves passive reads. The paid path stays unmounted.
-Behind the purchase hold, a new purchase that passes every other check
-answers `not_configured` (`sdk_part_missing: P19`) unless the server's passive
+With the switch on, the server binds the approved testnet record at startup and
+holds the paid path (`src/sdk/purchase-hold.mjs`). If that binding failed, purchase
+actions are refused with its `tp1_` code until the server restarts. Otherwise they
+are refused with `purchase_path_held` before a buyer session is built. The server
+holds no buyer key. The native wallet relay serves passive reads and retained
+readback, and holds signed phases; with the switch off, the paid path stays
+unmounted. Behind the purchase hold, the SDK admits actions only while the approved
+testnet binding is valid. A failed binding check refuses the action with
+`profile_not_admitted` and keeps the cause. A new purchase that passes every other
+check answers `not_configured` (`sdk_part_missing: P19`) unless the server's passive
 purchase reader is there: it can be built and has every read member.
 
 An enabled start looks like this. It is an example, not a deployment value:
@@ -232,8 +236,8 @@ Directory search, accounts, identity reads and identity actions work as usual.
   a session for a lane read or page recheck grants no relay access. While
   the purchase path is held only readback can answer.
   Lease release returns 403. Signed phases return 403 unless signed admission
-  was built over the registered keyless relay. With the shipped switch value
-  `off`, the native paths stay unmounted.
+  was built over the registered keyless relay and the purchase path is open.
+  With the shipped switch value `off`, the native paths stay unmounted.
 
 Purchases with `on` need each seller enrolled in the data directory's
 participant enrollment file ([PARTICIPANT-ENROLLMENT.md](PARTICIPANT-ENROLLMENT.md)).

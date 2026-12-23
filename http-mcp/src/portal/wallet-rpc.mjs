@@ -113,7 +113,7 @@ function embeddedProfileAnswer(config) {
   };
 }
 
-// Each buyer call uses a registered keyless view. The public profile comes from the process binding.
+// Each passive buyer call uses a registered keyless view; signed calls use the registered signed transport. The public profile comes from the process binding.
 // Every call needs a relay capability (src/wallet/relay-access.mjs) in the x-dacs-relay-access header, checked before the
 // body is parsed and again just before the transport is called, after any wait behind the same purchase's earlier call.
 // Only retained readback survives expiry. The keyless route refuses lease release before selecting a view; a fixed
@@ -269,7 +269,7 @@ function createNativeRelayRouter({ config, logger, nativeTransport, nativeTransp
  * route, or with a fixed registered transport and that route only for the testnet pin. With the resolver,
  * `signedAdmission` and `signedTransport` (the registered transport admission checks)
  * together turn on the signed phases; with both null they stay refused. Throws TypeError for conflicting transports,
- * missing access, or only one of the two signed options.
+ * missing access, only one of the two signed options, signed options without the resolver, or an unregistered signedTransport.
  * Without a transport the embedded wallet keeps its profile route and configured simulated or held routes.
  */
 export function createWalletRpcRouter({ config, fetchImpl = globalThis.fetch, logger, offlineAgreementBroker = null,

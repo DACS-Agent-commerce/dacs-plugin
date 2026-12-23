@@ -102,9 +102,9 @@ Two small MCP Apps views come with the tools: `ui://dacs/listings-v3.html` (`ui:
 
 ### DACS protocol purchase (offline fixture slice, not reviewed)
 
-`DACS_SDK_PURCHASES` defaults to `off` and is deployed off. When enabled,
-the SDK checks the approved testnet binding on each action. The native wallet
-relay allows passive reads and retained readback. The paid path stays unmounted.
+`DACS_SDK_PURCHASES` defaults to `off` and is deployed off; with it off, the paid path stays unmounted.
+When enabled, the server binds the approved testnet record at startup and holds the paid path
+(`purchase_path_held`). The native wallet relay allows passive reads and readback, and holds signed phases.
 
 In v1, `prepare_purchase` with `protocol: "dacs-pay-dem"` ran one fixed-price native-DEM DACS purchase with a seller agent acting as phase orchestrator, when the app was created with the programmatic `dacsProtocol` option. The v2 app takes no such option and builds purchases only through the SDK client. With `DACS_SDK_PURCHASES` off, as in every shipped configuration, every purchase action answers `sdk_purchases_off`. The points below describe the v1 slice.
 
