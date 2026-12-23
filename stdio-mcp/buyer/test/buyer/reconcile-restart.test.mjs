@@ -156,7 +156,7 @@ test('a run that stopped between the settlement and the release finishes it once
     'before the release': stop,
     'inside the release write': w => failOnce('renameSync', (from, to) => to === w.journalFile),
     // The new file is in place, but its directory is not synced: the write is uncertain.
-    'after the release write': w => { let synced = 0; return failOnce('fsyncSync', () => ++synced === 2); },
+    'after the release write': () => { let synced = 0; return failOnce('fsyncSync', () => ++synced === 2); },
   };
   for (const [name, cut] of Object.entries(cuts)) {
     const w = await world(t), id = await w.buy('one'), hash = await w.pay(id);

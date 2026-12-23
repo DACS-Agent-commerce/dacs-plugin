@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {readdirSync, readFileSync, unlinkSync, writeFileSync} from 'node:fs';
 import {test} from 'node:test';
 import {ceiling, classifyDispatchHistory, code, CONFIRM_REFUSED, createReconciliation, createSettlementEvidence, dem, DISPATCH_WITHHELD, endCancelled, fullEntry, HOUR,
-  incomplete, inScope, PRICE, purchaseId, SENT, SETTLEMENT_RETRY_LIMIT, STAGES, STORAGE, withSettlementHistory, world} from './reconcile-fixture.mjs';
+  inScope, PRICE, purchaseId, SENT, SETTLEMENT_RETRY_LIMIT, STORAGE, withSettlementHistory, world} from './reconcile-fixture.mjs';
 
 const reconcileModule = await import('../../src/reconcile.mjs');
 const outOfScope = code('purchase_evidence_out_of_scope'), rejected = code('purchase_passive_result_rejected'), unproven = code('purchase_revocation_unproven');
@@ -79,7 +79,8 @@ test('missing or foreign parts are refused before anything is read', async t => 
 test("only the payment's own verified answer for the retained write becomes evidence", async t => {
   const {w, id, other} = await paid(t), {evidence} = w, binding = w.binding(id, 'payment'), nonce = w.nonceOf(id), good = w.verified(id);
   const changed = (more, from = good) => ({...from, ...more}), evidenceWith = more => changed({evidence: {...good.evidence, ...more}});
-  const {chainIdentity, ...short} = good.evidence;
+  const short = {...good.evidence};
+  delete short.chainIdentity;
   const bad = {
     'an unused nonce': [w.unused(id)], 'no answer': [undefined], 'an unavailable answer': [w.unavailable(id)], 'an unknown status': [changed({status: 'settled'})],
     'another purchase': [changed({operationId: other})], 'the anchor stage': [changed({stage: 'anchor'})], 'an extra key': [changed({paid: true})], 'a missing key': [changed({evidence: short})],
