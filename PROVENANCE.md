@@ -52,7 +52,7 @@ Two small pieces are adapted from other sources.
   - docs and configuration: `http-mcp/README.md` (its "Provenance" section), `http-mcp/docs/CHATGPT-DEVELOPER-MODE.md`, `DEPLOYMENT-CHECKLIST.md`, `OFFLINE-TESTER.md`, `OVERNIGHT-CORE.md`, `OVERNIGHT-UI.md` and `TESTER-DASHBOARD.md` (all under `http-mcp/docs/`), and `http-mcp/.env.example` (the directory origin setting).
 - The `validateListingArtifact` wiring is adapted from an earlier demo, which was our own code.
 
-Files: 1018 (verbatim 388, edited 242, changed here 105, added 283).
+Files: 1020 (verbatim 388, edited 242, changed here 105, added 285).
 
 | Path | Blob | Disposition |
 | --- | --- | --- |
@@ -911,7 +911,7 @@ Files: 1018 (verbatim 388, edited 242, changed here 105, added 283).
 | `stdio-mcp/buyer/test/buyer/chain-reader.test.mjs` | `500a4eec008101417cb3e1e6c3abbf9e60f9a236` | added: check the chain reader's requests, limits, refusals and cleanup |
 | `stdio-mcp/buyer/test/buyer/delegation-fixture.mjs` | `c6b8ecc1901e10725f72137012718bcc55c09677` | added: a synthetic session delegation for the approval record tests |
 | `stdio-mcp/buyer/test/buyer/directory.test.mjs` | `acf9a0be9f9db853ee05f2194ed114b6dd517290` | edited: integrate offline client and transport tests with the buyer projection tests and check response limits and duplicate handling |
-| `stdio-mcp/buyer/test/buyer/fixture-node.mjs` | `b1e7a6969310409b44e31b6c20cd667726fa0087` | added: a local stand-in for one Demos node on loopback, for the signer tests; then changed here: a test can set the height and the network fee and make the node unavailable |
+| `stdio-mcp/buyer/test/buyer/fixture-node.mjs` | `866265a042d77c1f708448f3a0adeeea15550299` | added: a local stand-in for one Demos node on loopback, for the signer tests; then changed here: a test can set the height and the network fee and make the node unavailable; then changed here: exports the answer to a block read |
 | `stdio-mcp/buyer/test/buyer/fixtures/directory-duplicates.mjs` | `94bcca798274b88c6b05e91107929939c1f30d77` | added: matching Directory rows in both orders for contract and observation checks |
 | `stdio-mcp/buyer/test/buyer/fixtures/directory-rows.mjs` | `9df03f6470350d31fe887c3adeadc5130e80ea54` | added: new Directory row builders based on the stdio Directory test fixtures |
 | `stdio-mcp/buyer/test/buyer/fixtures/indexed-row.json` | `0dd852f2a0573f85fb8b0c22c5d3d306060af207` | added: unmodified Listing summary from the Community Directory indexer at 12811dce using a signed test Listing and local reads |
@@ -983,8 +983,10 @@ Files: 1018 (verbatim 388, edited 242, changed here 105, added 283).
 | `stdio-mcp/buyer/test/helpers/key-count-scenario.mjs` | `b1a8bcbd9a54213962beeadf7403f02d08fd7caa` | added: counts every key made or read and every signature during a purchase; then changed here: it can start the buyer or the server |
 | `stdio-mcp/buyer/test/helpers/purchase-doubles.mjs` | `753e5e5e5c4bcee2783b2ed1a353645b0cc23805` | added: replaces the seller's connector and two chain readbacks inside the installed client, in a test process only |
 | `stdio-mcp/buyer/test/helpers/scenario-fixture.mjs` | `117809dbe6e12dae9d4f97768accb80b83a35b4f` | added: one test wallet folder and the child processes that work on it |
+| `stdio-mcp/buyer/test/helpers/step-session.mjs` | `196ccd675b982f6ac558e0bb66e8c6d6332dfb08` | added: the installed wallet session over a scripted node, with signatures and sends counted, for tests of one step |
 | `stdio-mcp/buyer/test/helpers/terminal-server.mjs` | `8dde132fa18a9816c9d2177b317ec251a09e609b` | added: a stdio server on a real terminal |
 | `stdio-mcp/buyer/test/helpers/tool-client.mjs` | `89360602708f95257c809b5d003faf1f8773468b` | added: calls the tools of an unconnected server in this process and notes how each was registered |
+| `stdio-mcp/buyer/test/helpers/wallet-for-world.mjs` | `92af252f657cbff497e3a2622d94432e9713eba1` | added: two saved purchases over the real journal, ledger, lane and guard, for tests of the wallet of a step |
 | `stdio-mcp/buyer/test/helpers/wallet-spies.mjs` | `87c7da210768166876027d6b6b2bb2bdb6d33132` | added: observers for what the wallet builds from, in a test process only |
 | `stdio-mcp/buyer/test/installed/install-archive.test.mjs` | `0b269ba209aadabdf41f9c9f4151528c01b66b6b` | added: compares an installed core with the approved archive and its `./wire` export; then changed here: compares the client and node archives too, and checks the installed client's fee ceiling, purchase admission and identity presentation; then changed here: the approval rules of a seller-held session; then changed here: the core and client archives of the SDK with the 18 DEM total limit; then changed here: the SDK archives include the delegated purchase approval reader and wallet release before signing, and the tests check approval before signing and the total fee after CREATE; then changed here: the archives of SDK 0.1.0-alpha.2 |
 | `stdio-mcp/buyer/test/installed/purchase-floor.test.mjs` | `2dba84325e72f896174378df9745a0ff94916aa0` | added: check the runtime refusal before state access on Node 20; then changed here: supply the state directory; then changed here: expect the runtime refusal by its code and version; then changed here: the version check is reached through the wallet and the purchase runtime |
