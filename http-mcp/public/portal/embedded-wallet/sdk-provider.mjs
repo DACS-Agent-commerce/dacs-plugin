@@ -1433,7 +1433,7 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
     const held = records?.findLast(({ kind }) => kind === 'signed-held' || kind.endsWith('-withheld'));
     // Another tab may still sign or send: it kept the wallet, holds the wallet lock over an empty lane, or its record
     // leaves the next step open. `eb_lane_not_empty` was found while this tab held the wallet.
-    const open = last?.kind === 'signing-started' || (last?.kind === 'signed' && !resume);
+    const open = last?.kind === 'signing-started' || last?.kind === 'signed';
     const elsewhere = error?.code === 'tp1_fence_timeout' || (open && last.passId !== passId && error?.code !== 'eb_lane_not_empty')
       || (records?.length === 0 && await boundary.fenceHeld());
     // Only a readable history proves that nothing left the wallet. Unreadable records answer unknown.

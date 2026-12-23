@@ -208,4 +208,20 @@ for (const kind of KINDS) {
     checkSent(w, await second.answer);
     checkUnknown(answer, 'eb_persist_failed');
   });
+
+  test(`${kind}: resumeEffect answers unknown while another tab's signed pass is still live before confirmation`, async (t) => {
+    const w = await transactionWallet(t, kind), beforeConfirm = createHold(), { fetch } = globalThis;
+    t.mock.method(globalThis, 'fetch', async (url, init) => {
+      if (url === '/portal/api/stop-state' && kindsOf(w).at(-1) === 'signed') { beforeConfirm.reached.resolve(); await beforeConfirm.go.promise; }
+      return fetch(url, init);
+    });
+    const { session } = await separateTab(w), first = w.send(w.effect, session);
+    await beforeConfirm.reached.promise;
+    assert.deepEqual([kindsOf(w), extras(w)], [['signing-started', 'signed'], []]);
+    const resumed = await w.resume();
+    beforeConfirm.go.resolve();
+    checkSent(w, await first);
+    assert.deepEqual([resumed.success, resumed.error.code, resumed.data],
+      [false, 'signed_relay_recovery_unavailable', { lane: w.lane, hash: w.signed.hash, state: 'unknown' }]);
+  });
 }
