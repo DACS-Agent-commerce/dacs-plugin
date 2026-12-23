@@ -351,3 +351,22 @@ test('broadcastTaken accepts real node and loopback answers and refuses extra.tx
     { result: 200, response: { hash }, extra: { published: false } },
   ]) assert.equal(broadcastTaken(refused, hash), false, JSON.stringify(refused));
 });
+
+test('broadcastTaken refuses top-level answer failures and any own error property even when falsy', () => {
+  const hash = 'a'.repeat(64);
+  const native = nodeTook({ hash, content: { type: 'native' } });
+  for (const refused of [
+    { ...native, error: 'mempool full' },
+    { ...native, success: false },
+    { ...native, published: false },
+    { ...native, error: null },
+    { ...native, error: '' },
+    { ...native, error: false },
+    { ...native, error: 0 },
+    { ...native, error: undefined },
+    { ...native, response: { error: null } },
+    { ...native, response: { error: '' } },
+    { ...native, extra: { ...native.extra, error: null } },
+    { ...native, extra: { ...native.extra, error: 0 } },
+  ]) assert.equal(broadcastTaken(refused, hash), false, JSON.stringify(refused));
+});

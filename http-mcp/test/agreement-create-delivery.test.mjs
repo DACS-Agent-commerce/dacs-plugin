@@ -886,3 +886,15 @@ test("binding a Start moves the row's Start id with the delivery in one transact
     assert.deepEqual([row(w), rows.get('purchase')], before);
   }
 });
+
+test('delivery.retire called directly with a started history and a nonce proof stays pending-retirement', async t => {
+  const w = worldFor(t);
+  const { lane, planned, deliveryId } = await seedNeverSigned(w);
+  const result = w.delivery.retire({ operationId: 'purchase', hash: null, history: startedHistory, lane,
+    nonceProof: { planned, observed: planned + 1 } });
+  assert.deepEqual(result, { state: 'pending-retirement' });
+  const events = w.delivery.events(deliveryId);
+  assert.equal(events.length, 1);
+  assert.deepEqual([events[0].kind, events[0].body.state, events[0].body.hash, events[0].body.historyDigest],
+    ['retirement', 'pending', null, hashOf(canonicalize(startedHistory))]);
+});
