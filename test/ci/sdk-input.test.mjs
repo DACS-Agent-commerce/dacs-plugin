@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { chmodSync, closeSync, existsSync, ftruncateSync, mkdirSync, openSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, closeSync, existsSync, ftruncateSync, mkdirSync, openSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
 import { candidateArchiveName, checkSdkInput, neededSdkArchiveRecords } from '../../scripts/ci/sdk-input.mjs';
@@ -618,5 +618,28 @@ test('the needed SDK archive records of each preparation are exactly the registr
     };
     assert.equal((await checkSdkInput({ prepare, candidateDir: stage(), repo: dir })).exitCode, 0, prepare);
     for (const name of names) assert.equal((await checkSdkInput({ prepare, candidateDir: stage(name), repo: dir })).exitCode, 2, `${prepare} without ${name}`);
+  }
+});
+
+test('an npm-shrinkwrap.json file, link or folder in an inventoried root is refused with its own cause before any npm call', async (t) => {
+  const kinds = [
+    ['file', (target) => writeFileSync(target, '{}')],
+    ['link', (target) => symlinkSync('package-lock.json', target)],
+    ['broken link', (target) => symlinkSync('absent.json', target)],
+    ['folder', (target) => mkdirSync(target)],
+  ];
+  for (const root of ['stdio-mcp', 'stdio-mcp/buyer']) {
+    for (const [label, plant] of kinds) {
+      await t.test(`npm-shrinkwrap.json as a ${label} in ${root} is refused with npm-shrinkwrap`, () => {
+        const dir = writeCheckout(makeCheckout());
+        plant(path.join(dir, root, 'npm-shrinkwrap.json'));
+        const result = runSdkInput(['--prepare', 'buyer'], dir);
+        assert.equal(result.status, 1, result.stderr);
+        assert.deepEqual(stateOf(result, root), { root, state: 'refused', cause: 'npm-shrinkwrap' });
+        assert.equal(result.report.available, false);
+        assert.match(result.stderr, /^sdk-input-refused: /m);
+        assert.equal(result.npmCalls, '');
+      });
+    }
   }
 });
