@@ -160,22 +160,18 @@ package passes it. CI does not run `npm run check:thin-plugin`.
 The command matrix in the root `README.md` has a `Checker regression suite` row
 for a separate job in `import-check.yml`. That row is pending and the job does
 not exist yet. [`thin-plugin-workflow.yml`](thin-plugin-workflow.yml) is an
-example of its steps. It is not installed and checks nothing.
-
-That job would not make the checker pass either. This package does not depend on
-`@kynesyslabs/dacs-client`, which is the violation `missing-dacs-client`.
+example of its steps. It is not installed and checks nothing. That job would not
+make the checker pass either.
 
 ## Current result
 
 Over this package the checker exits `1` (`violation`). Run it for the full list.
-A pass needs at least these three to be resolved:
+A pass needs at least these two to be resolved:
 
-- `missing-dacs-client`: `package.json` and the lock do not have
-  `@kynesyslabs/dacs-client`. The buyer in `buyer/` depends on
-  `@kynesyslabs/dacs`, which is a different package and does not count.
 - `missing-handler-registration`: `src/server.ts`, the plugin's entry, registers
   none of the five tools.
 - `entry-does-not-reach-client`: every module of a tool must reach
-  `@kynesyslabs/dacs-client` through imports that run. If something was already
-  unverifiable when a tool is checked, that tool gets
+  `@kynesyslabs/dacs-client` through imports that run. The core,
+  `@kynesyslabs/dacs`, is a different package and does not count. If something
+  was already unverifiable when a tool is checked, that tool gets
   `entry-client-unverifiable` instead. One report can hold both.

@@ -3,7 +3,7 @@ import {signedBytes} from '@kynesyslabs/dacs/crypto';
 import {identityBundleHash} from '@kynesyslabs/dacs/identity';
 import {createFixedPriceAgreementSigningPlan, deriveFixedPriceAgreement, fixedPriceAgreementLogicalAddress,
   fixedPriceAgreementSignedBytes, isCanonicalJobId} from '@kynesyslabs/dacs/negotiate';
-import {assertStorageCreatePayload, buildStorageProgramCreatePayload, storageFeeOs} from '../../dist/storage_tx.js';
+import {assertStorageCreatePayload, buildStorageProgramCreatePayload, storageFeeOs} from '../dist/storage_tx.js';
 import {CLAIM} from './directory.mjs';
 import {addressForClaim, verifiedListingTerms} from './listing-terms.mjs';
 import {FEE_CEILING_DEM, FEE_CEILING_OS} from './write-fee.mjs';

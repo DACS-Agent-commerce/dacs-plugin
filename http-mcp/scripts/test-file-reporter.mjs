@@ -61,6 +61,7 @@ export default async function* reporter(events) {
     } else if (type === 'test:pass' || type === 'test:fail') {
       const test = [...suites.slice(0, data.nesting), data.name].join(' > '), error = data.details?.error;
       yield `${JSON.stringify({ type, test, skipped: data.skip !== undefined, todo: data.todo !== undefined,
+        ...(error?.failureType === 'cancelledByParent' ? { cancelled: true } : {}),
         ...(type === 'test:fail' ? { error: error?.message, cause: error?.cause?.message, exitCode: error?.exitCode, signal: error?.signal } : {}) })}\n`;
     } else if (type === 'test:complete' && data.nesting === 0 && data.file === resolve(data.name)) {
       const error = data.details.passed ? { exitCode: 0, signal: null } : data.details.error;

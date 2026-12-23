@@ -1,4 +1,4 @@
-import {demToOs, osToDem} from '../../dist/amount.js';
+import {demToOs, osToDem} from '../dist/amount.js';
 /** The fee ceiling displayed in simulated approvals. */
 export const FEE_CEILING_DEM = '0.3';
 const os = demToOs(FEE_CEILING_DEM);

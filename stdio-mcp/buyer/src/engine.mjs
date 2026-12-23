@@ -2,7 +2,7 @@
 // dacs_buy (Start then Pay in one call, two human approvals), and
 // dacs_purchase_status. Session state goes through an injected PurchaseStore
 // (workstream C) or the in-memory store below with the same API.
-import {osToDem} from '../../dist/amount.js';
+import {osToDem} from '../dist/amount.js';
 import {existsSync} from 'node:fs';
 import {join} from 'node:path';
 import {generateKeyPairSync, randomUUID} from 'node:crypto';
@@ -132,7 +132,7 @@ export function createBuyer({seller = createFixtureSeller(), directory, listing:
   demand([EVIDENCE_MODE, KEYSTORE_MODE].includes(mode), 'live_wallet_adapter_held');
   demand(['savePurchase', 'getPurchase', 'listPurchases'].every(k => typeof store?.[k] === 'function'), 'purchase_store_invalid');
   const feeCeiling = FEE_CEILING_DEM;
-  const stopped = () => stateDir && existsSync(join(stateDir, 'KILL'));
+  const stopped = () => stateDir && ['KILL', 'STOP'].some(marker => existsSync(join(stateDir, marker)));
   async function allowed(terms, purchaseId) {
     demand(!stopped(), 'Writes are stopped');
     await wallet.checkBudget?.(terms, FEE_CEILING_OS, 0n, purchaseId);

@@ -1,8 +1,5 @@
 import { session, keyless, directory, answer } from './pty-child.test.mjs';
 import { verifiedListingTerms } from '../../src/listing-terms.mjs';
-import { createPurchaseRuntime } from '../../src/runtime.mjs';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {createBuyer,createMemoryStore,fixtureVerifiedListing} from '../../src/engine.mjs';
@@ -54,16 +51,26 @@ test('inclusive Listing notAfter is distinct from future approval expiry',()=>{
   assert.throws(()=>verifiedListingTerms(v,{now:NOW+1,mode:'simulated-fixture'}),/^Error: listing_outside_validity$/);
 });
 test('dot-only Listing IDs are refused before approval by the tools and the engine',async t=>{
-  const s = await session(t,{env:{DACS_DIRECTORY_ORIGIN:"https://directory.example"}});
-  for(const listingId of ['.','..']) {
-    const v=verified(listingId);
+  const s = await session(t);
+  for(const listingId of ['.','..','.report','report..']) {
+    const v=verified(listingId), dotOnly=/^\.+$/.test(listingId);
     for(const tool of ['dacs_get_listing','dacs_buy']) {
-      assert.ok((await s.call(tool,coords(v))).isError);
+      const reply=await s.call(tool,coords(v));
+      assert.ok(reply.isError);
+      // Only the input check of dacs_buy names the field.
+      const refusal=dotOnly&&tool==='dacs_buy' ? {error:'invalid_listing_coordinates',message:'listingId:wrong'}
+        : {error:'buyer_operation_refused'};
+      assert.deepEqual(reply.structuredContent,refusal,`${tool} ${listingId}`);
+      assert.deepEqual(reply.content,[{type:'text',text:JSON.stringify(refusal)}]);
     }
-    const engine = createBuyer({listing:{get:async()=>v},now:()=>NOW});
-    await assert.rejects(engine.quote(coords(v)), /invalid_listing_id/);
-    await assert.rejects(engine.buy(coords(v), assert.fail), /invalid_listing_id/);
+    if(!dotOnly) continue;
+    for(const source of [{listing:{get:async()=>v}},{seller:{quote:assert.fail}}]) {
+      const engine=createBuyer({...source,now:()=>NOW});
+      await assert.rejects(engine.quote(coords(v)), /invalid_listing_id/);
+      await assert.rejects(engine.buy(coords(v), assert.fail), /invalid_listing_id/);
+    }
   }
+  assert.deepEqual(s.events,['offline']);
 });
 test('funded buy is held before any approval, whatever node or fee profile the wallet carries',async()=>{
   const wallet={mode:'keystore-purchase-only',calls:[],start:async()=>assert.fail('must not start'),purchase:async()=>assert.fail('must not pay'),
@@ -97,21 +104,12 @@ test('offline Directory environment starts and reports missing chain verificatio
 });
 test('composed runtime, server and keyless real seam expose identity and hold before approvals/loader', async t => {
   const { env, clock, runtimeDeps } = keyless(directory(t));
-  const { actions: wallet } = await createPurchaseRuntime(env, runtimeDeps);
-  assert.equal(wallet.buyerClaim(), 'did:demos:agent:' + 'b'.repeat(64));
-  let approvals = 0;
-  const engine = createBuyer({ wallet, listing: { get: async () => verified() }, now: clock });
-  const buyer = { buy: input => engine.buy(input, () => { approvals++; return true; }) };
-  const {createBuyerServer} = await import('../../src/server.mjs');
-  const host = createBuyerServer({ buyer }), client = new Client({ name: 'local', version: '1' });
-  const [a, b] = InMemoryTransport.createLinkedPair();
-  t.after(async () => { await client.close(); await host.close(); });
-  await host.connect(a);
-  await client.connect(b);
-  const reply = await client.callTool({ name: 'dacs_buy', arguments: coords(verified()) });
+  const s = await session(t, { env, deps: { clock, runtimeDeps } });
+  assert.equal(s.wallet.buyerClaim(), 'did:demos:agent:' + 'b'.repeat(64));
+  const reply = await s.call('dacs_buy', coords(verified()));
   assert.equal(reply.structuredContent.error, 'funded_purchase_unavailable');
-  await assert.rejects(engine.resume('00000000-0000-4000-8000-000000000001', assert.fail), /funded_purchase_unavailable/);
-  assert.deepEqual([approvals, ...wallet.calls], [0]);
+  await assert.rejects(s.engine.resume('00000000-0000-4000-8000-000000000001', assert.fail), /funded_purchase_unavailable/);
+  assert.deepEqual([s.events, s.links, s.wallet.calls], [['keystore', 'reader'], [], []]);
 });
 test('buyer tools keep approval links and secret material out of every result', async t => {
   const s = await session(t), row = (await s.call('dacs_search', {})).structuredContent.listings[0];

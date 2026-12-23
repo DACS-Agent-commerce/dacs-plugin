@@ -13,7 +13,7 @@ import { createWalletRpcRouter, WALLET_RPC_PATH } from '../src/portal/wallet-rpc
 import { openDatabase } from '../src/store/database.mjs';
 import { RELAY_PHASES, createRelayAccess } from '../src/wallet/relay-access.mjs';
 import { startChainFixture } from './fixtures/chain-server.mjs';
-import { BINDING_PATH, PUBLIC_ORIGIN, RPC_PATH, nodeRead, openHeldTransport, readback, release, seedPurchase, startRelay, testClock } from './helpers/relay-world.mjs';
+import { assertForwarded, BINDING_PATH, PUBLIC_ORIGIN, RPC_PATH, nodeRead, openHeldTransport, readback, release, leasedRelease, seedPurchase, startRelay, testClock } from './helpers/relay-world.mjs';
 
 const SOURCE = resolve(dirname(fileURLToPath(import.meta.url)), '../src');
 const PUBLIC_CLIENT_ENTRIES = ['@kynesyslabs/dacs-client', '@kynesyslabs/dacs-client/node-wallet'];
@@ -61,18 +61,16 @@ test('stale-clock, replayed and cancelled-transfer refusals from the client map 
     const [status, body] = rpcAuthRefusal(error) ?? transferRefusal(error);
     assert.equal(status, 409);
     assert.equal(body.error, code);
+    assert.equal(body.cause, undefined);
   }
-  // Through the relay, the client's hold refusal is a 409 too, with no cause it does not carry.
+  // A read reaches the node once. A release without a lease fails before any node call.
   const db = openDatabase(':memory:');
   seedPurchase(db, { operationId: 'op-relay' });
   const relay = await startRelay({ db, transport: held.transport, clock: testClock() });
   t.after(async () => { await relay.close(); db.close(); });
   const capability = relay.relayAccess.mint({ operationId: 'op-relay', phases: RELAY_PHASES }).capability;
-  for (const [path, body] of [[RPC_PATH, nodeRead], [BINDING_PATH, release()]]) {
-    const answer = await relay.post(path, body, capability);
-    assert.equal(answer.status, 409);
-    assert.equal(answer.body.error, 'profile_not_admitted');
-    assert.equal(Object.hasOwn(answer.body, 'cause'), false);
+  for (const [path, body] of [[RPC_PATH, nodeRead], [BINDING_PATH, release()], [BINDING_PATH, leasedRelease()]]) {
+    await assertForwarded(held, relay, capability, path, body);
   }
 });
 
@@ -119,8 +117,8 @@ test('the relay accepts the held facade over each transport the client\'s node-w
     const relay = await startRelay({ db, transport, clock, relayAccess });
     t.after(() => relay.close());
     const capability = relayAccess.mint({ operationId: 'op-relay', phases: RELAY_PHASES }).capability;
-    assert.equal((await relay.post(BINDING_PATH, readback(), capability)).body.error, 'not_issued', 'readback reaches the transport');
-    assert.equal((await relay.post(RPC_PATH, nodeRead, capability)).body.error, 'profile_not_admitted', 'an RPC call reaches the transport');
+    await assertForwarded(held, relay, capability, BINDING_PATH, readback());
+    await assertForwarded(held, relay, capability, RPC_PATH, nodeRead);
   }
   for (const other of [{}, [], () => {}, { ...held.transport }, Object.create(held.transport), new Proxy(held.transport, {})]) {
     assert.throws(() => createWalletRpcRouter({ config, nativeTransport: other, relayAccess }), TypeError);

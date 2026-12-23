@@ -97,7 +97,7 @@ test('all three on: GitHub signals stay display-only and the ledger stays its ow
     assert.doesNotMatch(listingsNode.innerHTML, /ledger|Verified/, 'listings v4 adds no ledger or verified wording to a search hint');
 
     const user = await linkedUser(h);
-    const prepared = await toolRaw(h, user, 'prepare_purchase', { seller: seller.claim, listingId, version: 1, idempotencyKey: 'github-signals-combined' });
+    const prepared = await toolRaw(h, user, 'prepare_purchase', { seller: seller.claim, listingId, version: 1, idempotencyKey: 'github-signals-combined', protocol: 'dacs-sr2-wallet-agreement' });
     assert.ok(!prepared.isError, prepared.content?.[0]?.text);
     const d = prepared.structuredContent;
     displayOnly(d.sellerIdentity.identities.github[0].signals, 'prepare_purchase');
@@ -177,7 +177,7 @@ test('signals with DACS_PORTAL_AUTO_ADVANCE=on: re-checks carry cached, labelled
     const g = githubSeller(h, h.app.services.chain, seller, login);
     h.chain.seedWeb2Identity(seller.address, 'github', g.entry);
     const user = await linkedUser(h);
-    const prepared = (await toolRaw(h, user, 'prepare_purchase', { seller: seller.claim, listingId, version: 1, idempotencyKey: 'github-signals-auto' })).structuredContent;
+    const prepared = (await toolRaw(h, user, 'prepare_purchase', { seller: seller.claim, listingId, version: 1, idempotencyKey: 'github-signals-auto', protocol: 'dacs-sr2-wallet-agreement' })).structuredContent;
     labelled(prepared.sellerIdentity.identities.github[0].signals, 'prepare_purchase', 'fresh');
     const token = tokenFrom(prepared.approvalUrl), recheck = () => portal(h, `/portal/api/purchase/${prepared.operationId}/auto/recheck`, { token });
     const view = await portal(h, `/portal/api/purchase/${prepared.operationId}/view`, { token });

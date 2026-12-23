@@ -5,7 +5,8 @@ import test from 'node:test';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
-import { createDirectoryClient } from '../../src/directory.mjs';
+import { CLAIM, LISTING_ID, createDirectoryClient } from '../../src/directory.mjs';
+import { EXPIRED } from '../../src/page.mjs';
 
 const names = ['dacs_search', 'dacs_get_listing', 'dacs_buy', 'dacs_purchase_status'];
 const seller = 'did:demos:agent:' + 'a'.repeat(64);
@@ -21,7 +22,7 @@ async function tools(t, deps) {
   t.after(async () => { await client.close(); await server.close(); });
   await server.connect(host);
   await client.connect(peer);
-  return (name, args) => client.callTool({ name, arguments: args });
+  return Object.assign((name, args) => client.callTool({ name, arguments: args }), { list: () => client.listTools() });
 }
 
 function expectResult(result, expected, isError = false) {
@@ -100,6 +101,55 @@ test('buy reports only recognized coordinate problems from the engine', async t 
   }, true);
 });
 
+test('every tool refuses malformed input with a closed code and repeats nothing the caller sent', async t => {
+  const handled = [], sent = 'private_token';
+  const record = name => { handled.push(name); return { purchaseId, status: 'pending', outcome: null }; };
+  const [search, get, buy, status] = names;
+  const call = await tools(t, { directoryClient: { search: () => record(search) }, getListing: () => record(get),
+    buyer: { buy: () => record(buy), status: () => record(status) } });
+  const refused = { error: 'buyer_operation_refused' };
+  const wrong = message => ({ error: 'invalid_listing_coordinates', message });
+  const without = name => Object.fromEntries(Object.entries(coords).filter(([key]) => key !== name));
+  const [withoutId, withoutVersion, withoutSeller] = ['listingId', 'version', 'seller'].map(without);
+  const cases = [
+    ...[{ query: 7 }, { category: [sent] }, { seller: sent }, { limit: sent }, { cursor: { [sent]: sent } }, { [sent]: sent }]
+      .map(args => [search, args, refused]),
+    ...[{ listingId: 7 }, { listingId: '.' }, { listingId: '..' }, { version: sent }, { version: null }, { seller: [sent] },
+      { [sent]: sent }].map(change => [get, { ...coords, ...change }, refused]),
+    ...[withoutId, withoutVersion, withoutSeller, {}, undefined].map(args => [get, args, refused]),
+    ...[[{ listingId: 7 }, 'listingId:wrong'], [{ listingId: '.' }, 'listingId:wrong'], [{ listingId: '..' }, 'listingId:wrong'],
+      [{ version: sent }, 'version:wrong'], [{ version: null }, 'version:wrong'], [{ seller: [sent] }, 'seller:wrong'],
+      [{ [sent]: sent }, 'extra'], [{ version: sent, [sent]: sent, [link]: link }, 'version:wrong, extra']]
+      .map(([change, message]) => [buy, { ...coords, ...change }, wrong(message)]),
+    ...[withoutId, withoutVersion, withoutSeller].map((args, i) => [buy, args,
+      { error: 'listing_coordinates_required', message: 'Missing ' + Object.keys(coords)[i] }]),
+    ...[{}, undefined, { purchaseId: '' }, { purchaseId: 7 }, { purchaseId: { [sent]: sent } }, { purchaseId, [sent]: sent }]
+      .map(args => [status, args, refused]),
+  ];
+  for (const [name, args, expected] of cases) expectResult(await call(name, args), expected, true);
+  assert.deepEqual(handled, []);
+  // dacs_search has no required field, so an empty call is valid.
+  for (const [i, args] of [undefined, coords, coords, { purchaseId }].entries()) await call(names[i], args);
+  assert.deepEqual(handled, names);
+});
+
+test('the published input schemas stay strict', async t => {
+  const { tools: published } = await (await tools(t, {})).list();
+  const shapes = published.map(({ name, inputSchema: { type, additionalProperties, required = [], properties } }) =>
+    [name, type, additionalProperties, required, properties]);
+  const text = (minLength, maxLength) => ({ type: 'string', minLength, ...(maxLength && { maxLength }) });
+  const integer = (minimum, maximum) => ({ type: 'integer', minimum, maximum });
+  const listing = { listingId: { type: 'string', pattern: LISTING_ID.source },
+    version: integer(1, Number.MAX_SAFE_INTEGER), seller: text(1, 200) };
+  assert.deepEqual(shapes, [
+    [names[0], 'object', false, [], { query: text(1, 200), category: text(1, 64),
+      seller: { type: 'string', pattern: CLAIM.source }, limit: integer(1, 50), cursor: { type: 'string' } }],
+    [names[1], 'object', false, Object.keys(coords), listing],
+    [names[2], 'object', false, [], listing],
+    [names[3], 'object', false, ['purchaseId'], { purchaseId: text(1) }],
+  ]);
+});
+
 test('unknown buyer errors map to buyer_operation_refused without raw text or approval links', async t => {
   let message;
   const fail = async () => { throw Error(message); };
@@ -153,8 +203,11 @@ test('discovery handlers bound inputs and preserve closed Listing causes without
 const compose = async (...args) => (await import('../../src/server.mjs')).createBuyerServerFromEnv(...args);
 const effects = events => events.filter(e => ['start', 'purchase'].includes(e));
 function purchase(reply, id, status = 'simulated_complete') {
-  assert.doesNotMatch(JSON.stringify(reply), /terms|title|request|receipt|intent|fee|stored seller|Synthetic report|fixed-text|https?:|bearer|\/a\//i);
-  assert.match(id, /\S/);
+  // The random ID can contain any of these words by chance, so it is checked by its form and only it is taken out.
+  assert.match(id, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+  const parts = JSON.stringify(reply).split(id);
+  assert.equal(parts.length, 3, 'the ID appears once in each result format');
+  assert.doesNotMatch(parts.join('<id>'), /terms|title|request|receipt|intent|fee|stored seller|Synthetic report|fixed-text|https?:|bearer|\/a\//i);
   expectResult(reply, { purchaseId: id, status, outcome: status === 'simulated_complete' ? status : null });
 }
 test('official MCP client drives stdio fixture seller, two approvals, status and exactly two fake wallet calls', async () => {
@@ -176,6 +229,31 @@ test('the buyer refuses a non-testnet network before opening a runtime', async (
   const s = reset();
   await assert.rejects(compose({ DACS_BUYER_NETWORK: 'other' }), /non_testnet_refused/);
   assert.deepEqual(s.events, []);
+});
+test('a real wallet with the demo observer refuses startup before any chain or Directory read', async t => {
+  const s = reset(), { env, clock, admission, runtimeDeps } = keyless(directory(t));
+  const deps = { clock, runtimeDeps: { ...runtimeDeps, fetchImpl: assert.fail } };
+  await assert.rejects(compose(env, { ...deps, observe: assert.fail }), /^Error: wallet_mode_refused$/);
+  assert.deepEqual([s.events, admission], [[], []]);
+});
+test('the demo observer is told steps, call counts, the simulated receipt and two reasons, and nothing else', async t => {
+  const observed = async run => {
+    const seen = [], s = await session(t, { deps: { observe: event => seen.push(structuredClone(event)) } });
+    s.result = s.buy();
+    await run(s);
+    await s.result;
+    return { seen, s };
+  };
+  const start = { step: 'Start', walletCalls: 0 }, pay = { step: 'Pay', walletCalls: 1 };
+  const bought = await observed(async s => { for (const i of [0, 1]) await answer(await s.link(i)); });
+  const { receipt } = bought.s.saved;
+  assert.equal(receipt.kind, 'simulated-receipt');
+  assert.deepEqual(bought.seen, [start, pay, { receipt, walletCalls: 2 }]);
+  const expired = await observed(async s => { const url = await s.link(0); s.clock += 300_000; await answer(url); });
+  assert.deepEqual(expired.seen, [start, { failure: EXPIRED, walletCalls: 0 }]);
+  const declined = await observed(async s => answer(await s.link(0), false));
+  assert.equal(declined.s.reason, 'first_approval_declined');
+  assert.deepEqual(declined.seen, [start, { failure: undefined, walletCalls: 0 }]);
 });
 test('the registered four-tool server is the server connected to stdio', async () => {
   const h = await cli();

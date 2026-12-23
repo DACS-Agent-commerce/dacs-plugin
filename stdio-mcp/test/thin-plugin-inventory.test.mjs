@@ -11,17 +11,22 @@ const names = ['dacs_search', 'dacs_get_listing', 'dacs_buy_prepare', 'dacs_buy'
 const families = ['canonical-json', 'artifact-crypto', 'job-id', 'agreement-hash', 'payment-state', 'execution-readback'];
 // The approved core candidate, copied from the owner's record rather than read from a manifest or lock.
 const CORE = '@kynesyslabs/dacs';
-const CORE_INTEGRITY = 'sha512-BIEtkAJkG53JcAlvPQMdBaYAt7KjXM3eIKdZmeo775Xe0h/uOYn3Jv7Ref56BuRONX3neanAgCeNYTgcPequQw==';
+// Only the version comes from the lock, so the fixtures follow it. The digests below stay independent of it.
+const CORE_VERSION = JSON.parse(fs.readFileSync(new URL('../package-lock.json', import.meta.url), 'utf8')).packages[`node_modules/${CORE}`].version;
+const CORE_INTEGRITY = 'sha512-e4xoj0zMvTdg9QHUOKj0uYz5cAbAiX22jtcOtYNbitLxkI9wb4EyB3vJWyj2H9lttk/GfbN8GVmMgqGDabL3AA==';
+// The other two archives of the same approved SDK build.
+const CLIENT_PIN = {name: '@kynesyslabs/dacs-client', integrity: 'sha512-tIfghDq7GkreP4cKjQ0k+pqQalNyrzcB+HxbPHQZfS9Hyer+0vg4NHNAWKtB2cb4S//1+4FmRWUMrt+s/ttysQ=='};
+const NODE_PIN = {name: '@kynesyslabs/dacs-node', integrity: 'sha512-4HjyJITNEJq7PtQfSQSzDhYrEtzD8ulPE9uPUsxbfEPcD4EzYpNKUa0eU564OzY2p1lR505W02mDwp6zRuRI8A=='};
 
 /** A fixture whose server imports the core from a registry lock record with the given integrity, pinned to integrityOf('core'). */
 function coreFixture(t, integrity) {
   const f = fixture(t, `import {core} from '${CORE}';`);
-  f.change('package.json', p => { p.dependencies[CORE] = '0.1.0-alpha.0'; });
+  f.change('package.json', p => { p.dependencies[CORE] = CORE_VERSION; });
   f.change('package-lock.json', p => {
-    p.packages[''].dependencies[CORE] = '0.1.0-alpha.0';
-    p.packages[`node_modules/${CORE}`] = {version: '0.1.0-alpha.0', resolved: `https://registry.npmjs.org/${CORE}/-/dacs-0.1.0-alpha.0.tgz`, integrity};
+    p.packages[''].dependencies[CORE] = CORE_VERSION;
+    p.packages[`node_modules/${CORE}`] = {version: CORE_VERSION, resolved: `https://registry.npmjs.org/${CORE}/-/dacs-${CORE_VERSION}.tgz`, integrity};
   });
-  f.put(`node_modules/${CORE}/package.json`, {name: CORE, version: '0.1.0-alpha.0', exports: {'.': './index.js'}});
+  f.put(`node_modules/${CORE}/package.json`, {name: CORE, version: CORE_VERSION, exports: {'.': './index.js'}});
   f.put(`node_modules/${CORE}/index.js`, 'export const core = {};');
   f.config.pinnedPackages = [{name: CORE, integrity: integrityOf('core')}];
   return f;
@@ -51,7 +56,7 @@ test('the inventory keeps the root dependency checks and the buyer roots as opti
 
 test('the core candidate is a package boundary only under its pinned integrity', async t => {
   await t.test('the inventory pins exactly the approved core candidate', () => {
-    assert.deepEqual(config.pinnedPackages, [{name: CORE, integrity: CORE_INTEGRITY}]);
+    assert.deepEqual(config.pinnedPackages, [{name: CORE, integrity: CORE_INTEGRITY}, CLIENT_PIN, NODE_PIN]);
   });
   await t.test('a registry record with the pinned integrity is a package boundary', t => {
     const r = coreFixture(t, integrityOf('core')).run();
@@ -66,7 +71,7 @@ test('the core candidate is a package boundary only under its pinned integrity',
   });
   await t.test('a file: record with another integrity keeps the existing resolution refusal as well', t => {
     const f = coreFixture(t, integrityOf('other'));
-    f.change('package-lock.json', p => { p.packages[`node_modules/${CORE}`].resolved = 'file:vendor/dacs-0.1.0-alpha.0.tgz'; });
+    f.change('package-lock.json', p => { p.packages[`node_modules/${CORE}`].resolved = `file:vendor/dacs-${CORE_VERSION}.tgz`; });
     const rules = f.run().violations.map(v => v.rule);
     assert.ok(rules.includes('pinned-integrity-mismatch'));
     assert.ok(rules.includes('non-registry-lock-resolution'));
@@ -178,7 +183,10 @@ test('the example checker workflow uses the repository action pins and stays out
     return steps.split(/^ {6}- /m).filter(step => values(step, 'run').length).map(step => [values(step, 'run')[0], values(step, 'working-directory')[0] ?? fallback]);
   };
   assert.match(example, /^# EXAMPLE ONLY: /);
-  assert.deepEqual(values(example, 'uses'), values(fs.readFileSync(new URL('stdio-mcp.yml', workflows), 'utf8'), 'uses'));
+  // The example needs a checkout and Node only. Each pin has to be one that the stdio workflow uses.
+  const pins = values(fs.readFileSync(new URL('stdio-mcp.yml', workflows), 'utf8'), 'uses');
+  assert.deepEqual(values(example, 'uses').map(pin => pin.split('@')[0]), ['actions/checkout', 'actions/setup-node']);
+  for (const pin of values(example, 'uses')) assert.ok(pins.includes(pin), pin);
 
   const row = read('../README.md').split('\n').find(line => line.startsWith('| Checker regression suite |'));
   const install = 'npm ci --ignore-scripts --no-audit --no-fund';
