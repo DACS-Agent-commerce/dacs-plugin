@@ -9,10 +9,7 @@ import {DEC16_BLOCK_ONE_HASH, DEC16_TESTNET} from '../../src/admission.mjs';
 import {STDIO_PURCHASE_ACTIVATION} from '../../src/activation.mjs';
 import {createPurchaseRuntime} from '../../src/runtime.mjs';
 import {FUNDED_HOLD} from '../../src/wallet-seam.mjs';
-import {loadListingReader} from './listing-reader-hook.mjs';
-
-await loadListingReader();
-const {setup} = await import('./fixtures/listing.mjs');
+import {setup} from './fixtures/listing.mjs';
 
 /** Opens the buyer on an approved testnet node. `requests` holds the blocks it asked for. */
 async function openBuyer(t) {
