@@ -43,6 +43,22 @@ run against a live wallet or node.
 - **There is no built-in RPC.** Read-only use takes `DEMOS_RPC_URL`. The
   mainnet opt-in described below exists in the code, but has not been tried.
 
+## Buyer server
+
+`buyer/` holds a second MCP server (`dacs-stdio-buyer`), which finds a Listing,
+checks it, and is structured around two local human approvals for a purchase. The
+Claude Code plugin does not start it.
+
+- **Funded purchases are closed.** Keystore mode starts for read-only discovery and
+  Listing checks on testnet, and refuses `dacs_buy` with
+  `funded_purchase_unavailable`.
+- **Offline mode and its demo work**, with a made-up seller and a simulated wallet.
+
+See the [buyer guide](BUYER.md) to install and start it, or
+[Offline mode and demo](BUYER.md#offline-mode-and-demo) for the local rehearsal.
+The [design note](BUYER-DESIGN.md) explains who signs, who sends, what is kept, and
+what a restart does. Everything else on this page is about the `demos_*` server.
+
 ## Quick start
 
 The faucet, identity and test-payment steps in step 2 need a testnet write or a
