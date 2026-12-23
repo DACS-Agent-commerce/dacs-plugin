@@ -34,6 +34,16 @@ const allowed = {
       'SpendLedger', 'class SpendLedger extends real { constructor(...args) { spies.SpendLedger?.(...args); super(...args); } }',
       'const * = (...args) => spies.* ? spies.*(real, ...args) : real(...args);', 'createGuards', 'createPurchaseJournal',
       'createReservationLane', 'module', 'requireFundedPurchaseGate', 'wallet-seam.mjs', 'wallet.mjs'], preloads: []},
+  // It wraps six factories of the client for the purchase store and replaces three network readers inside the client.
+  'test/helpers/purchase-doubles.mjs': {replaces: "the seller connector and two chain readbacks inside the client, and the client's factories as the store calls them",
+    names: ['\n', '*?double=*', '*?double=factories', '/*', '/dacs-client/src/dacs/*', '/src/purchase-store.mjs', '?double=',
+      '@kynesyslabs/dacs-client', 'agreementAnchor', 'buyer-chain-readback.mjs', 'commitmentReadback', 'createBuyerChainReadback',
+      'createCoordinateStore', 'createLocalPurchaseAccount', 'createProtocolPurchases', 'createPurchaseChallenges',
+      'createPurchaseOperations', 'createPurchaseService', 'createSellerHttpsConnector', 'createSellerSr2AgreementAnchor',
+      'export const * = options => built(\'*\', client.*(options), options);', 'factories', 'module',
+      'native-agreement-payment-consumer.mjs', 'protocol-purchases.mjs', 'seller-https-connector.mjs',
+      'seller-sr2-agreement-consumer.mjs', 'sellerConnector'],
+    preloads: []},
   'test/installed/install-archive.test.mjs': {replaces: 'nothing itself: it starts a child with the client hold hook',
     names: [], preloads: ['../helpers/client-hold-hook.mjs']},
   // It wraps one export of seven modules that server.mjs imports and re-exports

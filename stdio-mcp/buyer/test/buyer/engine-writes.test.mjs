@@ -4,11 +4,11 @@ import * as fs from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {setImmediate} from 'node:timers/promises';
-import {randomUUID} from 'node:crypto';
+import {createHash, randomUUID} from 'node:crypto';
 import {contentHash} from '@kynesyslabs/dacs/canonical';
 import {createBuyer, fixtureVerifiedListing, KEYSTORE_MODE, SIMULATED_BUYER_CLAIM} from '../../src/engine.mjs';
 import {createFixtureSeller, createOfflineWallet, EVIDENCE_MODE} from '../../src/adapters.mjs';
-import {createPurchaseJournal, createPurchaseStore, validateJournal} from '../../src/journal.mjs';
+import {createPurchaseJournal, createPurchaseStore, validateJournal} from './fixtures/journal-v2/journal.mjs';
 import {createKeystoreWalletActions} from '../../src/wallet.mjs';
 import {EXPIRED} from '../../src/page.mjs';
 import {recordWalletCalls} from './fixtures/recording-wallet.mjs';
@@ -335,11 +335,22 @@ test('the buyer reports completion only after the final purchase save succeeds',
   }
 });
 
+test('the offline engine is tested on an unchanged copy of its version 2 journal', () => {
+  const copy = fs.readFileSync(new URL('./fixtures/journal-v2/journal.mjs', import.meta.url));
+  assert.equal(createHash('sha256').update(copy).digest('hex'), '08862d3ac83092919361c58b7ef06ea005b24e75e9c8ecd991ff8cb6a3102abe');
+});
+
+/**
+ * The wallet has a keystore of its own beside the engine's: it reads a version 3 journal and would refuse the engine's. The engine
+ * saves nothing in the wallet's store, so every purchase is unknown there.
+ */
 async function keystore(h, limit = 2_600_000_000n) {
-  const stateDir = h.keystorePath + '.state';
+  const stateDir = h.keystorePath + '.state', keystorePath = h.keystorePath + '.seam';
   fs.mkdirSync(stateDir, {recursive: true});
-  const wallet = await createKeystoreWalletActions({stateDir, config: {keystorePath: h.keystorePath, stateDir, network: 'testnet',
-    writesEnabled: true, dailyCapOs: limit}, admitTestnet: async () => true});
+  fs.copyFileSync(h.keystorePath, keystorePath);
+  const purchaseStore = {savePurchase: assert.fail, getPurchase: async () => null, listPurchases: assert.fail};
+  const wallet = await createKeystoreWalletActions({stateDir, config: {keystorePath, stateDir, network: 'testnet',
+    writesEnabled: true, dailyCapOs: limit}, admitTestnet: async () => true, purchaseStore});
   // The offline engine passes no storage reserve and the wallet requires one, so the smallest stands in for it.
   return {...wallet, checkBudget: (terms, fee, _reserve, id) => wallet.checkBudget(terms, fee, 1n, id), exactCheck: wallet.checkBudget};
 }

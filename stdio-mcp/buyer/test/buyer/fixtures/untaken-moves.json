@@ -1,11 +1,10 @@
 {
   "openAfterStepBack": {
     "journal": {
-      "version": 2,
+      "version": 3,
       "revision": 3,
       "active": null,
       "entries": {},
-      "purchases": {},
       "reservations": [
         {
           "intentId": "f7d3f1ec-b496-4f83-9c6b-848243adff6e",
@@ -100,11 +99,10 @@
   },
   "doneAfterStepBack": {
     "journal": {
-      "version": 2,
+      "version": 3,
       "revision": 4,
       "active": null,
       "entries": {},
-      "purchases": {},
       "reservations": [
         {
           "intentId": "f7d3f1ec-b496-4f83-9c6b-848243adff6e",
@@ -199,11 +197,10 @@
   },
   "doneAfterStop": {
     "journal": {
-      "version": 2,
+      "version": 3,
       "revision": 4,
       "active": null,
       "entries": {},
-      "purchases": {},
       "reservations": [
         {
           "intentId": "386137fd-a337-43ef-859a-9240445b1743",
@@ -298,11 +295,10 @@
   },
   "doneAfterStopBetweenStages": {
     "journal": {
-      "version": 2,
+      "version": 3,
       "revision": 4,
       "active": null,
       "entries": {},
-      "purchases": {},
       "reservations": [
         {
           "intentId": "8f5fea9e-ff3d-4fcb-959b-f2c48b7d7687",
