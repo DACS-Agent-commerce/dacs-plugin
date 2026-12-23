@@ -40,17 +40,18 @@
 //
 // Every purchase action that can reach a seller passes one gate in its buyer session.
 // A step of a new order needs a fresh Listing verification by that session, read
-// back against the saved purchase, and a seller session policy inside the approval
-// window; no policy is installed, so no new order step runs. A purchase whose
+// back against the saved purchase, and the session's own seller session policy
+// inside the approval window (./seller-transport-inputs.mjs). A purchase whose
 // seller commitment is saved needs neither, so its payment can still be read back
 // and completed after the sale or the window has ended. The page's automatic recheck
-// passes this gate too, as a recheck, after the path hold and the recovery gate.
+// passes this gate too, as a recheck, after the path hold and the recovery gate. An
+// approval and a payment handoff also refuse a purchase whose approval the buyer
+// withdrew (./approval-withdrawal.mjs).
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { isDeepStrictEqual } from 'node:util';
-import { canonicalize } from '@kynesyslabs/dacs';
 import { TP1_APPROVED_IDENTITY_RECORD, bindTp1Profile } from '@kynesyslabs/dacs/wire';
 import * as installedClient from '@kynesyslabs/dacs-client';
-import { OperationError, createAuthorityReader, createListingVerifier } from '@kynesyslabs/dacs-client';
+import { OperationError, createAuthorityReader, createDelegatedPurchaseApprovalReader, createListingVerifier } from '@kynesyslabs/dacs-client';
 import { createKeylessAgreementTransport, createNodeAuthorityCapability, createNodeTransportOwner, isDevnetAgreementTransport } from '@kynesyslabs/dacs-client/node-wallet';
 import { ConfigError } from '../config.mjs';
 import { purchaseStore } from '../store/database.mjs';
@@ -58,7 +59,6 @@ import { claimForAddress } from '../wallet/demos-signature.mjs';
 import { PURPOSES } from '../wallet/challenges.mjs';
 import { createRelayAccess, handoffExpiry, RelayAccessError } from '../wallet/relay-access.mjs';
 import { createSignedLaneReader, createSignedRelayAdmission } from '../wallet/signed-relay-admission.mjs';
-import { sha256Hex } from '../util/ids.mjs';
 import { CLOSED_PURCHASE_STATUSES, createAgreementCreateDelivery } from '../portal/agreement-create-delivery.mjs';
 import { bindingDigestOf, createRecoveryReaders, createRecoveryRows, validRecoveryId } from './purchase-recovery.mjs';
 import { createStartIntents } from '../portal/start-intent.mjs';
@@ -67,6 +67,8 @@ import { loadParticipantEnrollment } from './participant-enrollment.mjs';
 import { assertAgreementMode, assertPurchasePathOpen, purchasePathHeld } from './purchase-hold.mjs';
 import { createSessionWalletParts } from './session-wallet-parts.mjs';
 import { anchorStands, endAgreement, lastAnchorEvent, releaseUnsentAgreement, withWalletRelease } from './unsent-agreement.mjs';
+import { withWithdrawalGuard } from './approval-withdrawal.mjs';
+import { assertCurrentLocal, bindingChanged, createSessionPolicyFor } from './seller-transport-inputs.mjs';
 
 // The deadline for one TP-1 binding, at startup and for each buyer session.
 const BINDING_DEADLINE_MS = 10_000;
@@ -76,10 +78,8 @@ const LOCAL_BINDING_INVALID = 'tp1_local_binding_invalid';
 const preparedOwners = new WeakMap();
 // The operation fields a wallet bridge is bound to; the client reads each from every operation.
 const BINDING_FIELDS = Object.freeze(['id', 'accountId', 'wallet', 'jobId']);
-// The shipped seller session policy: none, so no step of a new order passes the gate.
-const HELD_SESSION_POLICY = () => {
-  throw new OperationError('seller_session_policy_missing', 'no seller session policy is installed, so no new seller action runs');
-};
+// The two steps that approve or hand out a payment, which a withdrawn purchase refuses.
+const WITHDRAWABLE_ACTIONS = new Set(['approve', 'prepareHandoff']);
 // The two private steps that open a seller session. Neither is a facade member.
 const BEGIN_ACTIONS = Object.freeze(['agreementBeginRequest', 'agreementBeginAccept']);
 // The steps of an order up to its seller commitment, the begin steps and the Start flow's own steps included.
@@ -354,20 +354,16 @@ function buyerResolver({ ops, accounts, now }) {
   };
 }
 
-const bindingChanged = (cause) => new OperationError('tp1_local_binding_changed', 'the buyer session or its node connection changed, so this purchase action is refused',
-  undefined, { cause });
 const sellerUnverified = (why) => new OperationError('seller_listing_unverified', `${why}; nothing was signed or sent`);
 const isObject = (value) => typeof value === 'object' && value !== null;
 
-// Throws tp1_local_binding_changed unless the session's node connection is still the one its binding was made over.
-function assertCurrentLocal({ binding, admission }) {
-  let digest;
-  try {
-    digest = sha256Hex(canonicalize(admission.currentLocal()));
-  } catch (error) {
-    throw bindingChanged(error);
-  }
-  if (digest !== binding.localDigest) throw bindingChanged();
+// The seller inputs of one buyer session: its policy, and a new reader of a purchase's approval at each lookup. The reader
+// takes the session's own account and binding object, which the client compares by identity.
+function sellerSessionInputs({ db, accountId, wallet, admission: { binding, currentLocal }, now, readVerifiedSeller }) {
+  return {
+    sessionPolicyFor: createSessionPolicyFor({ db, accountId, wallet, binding, currentLocal, now, readVerifiedSeller }),
+    approvalReaderFor: (operation) => createDelegatedPurchaseApprovalReader({ db, accountId, purchaseId: operation.id, binding }),
+  };
 }
 
 // How the gate treats `action` on the stored `operation`: 'recovery', 'order', or null for an action outside the gate.
@@ -402,14 +398,14 @@ function isSavedSeller(result, { terms, state }) {
  * - `readVerifiedSeller({ operation, binding })` returns the verified Listing result this dispatch captured, after checking
  *   it against the current purchase and live session; throws seller_listing_unverified, not_found, invalid_state or
  *   tp1_local_binding_changed, and a failed check drops the capture.
- * - `preflightSellerAction({ operation, binding, action })` throws seller_session_policy_invalid unless
- *   `sessionPolicyFor(operation).expiresAt` is a safe integer no later than the approval deadline, and session_key_expired
- *   once it is not after now.
+ * - `preflightSellerAction({ operation, binding, action })` asks the live session's own `sessionPolicyFor`. It throws
+ *   seller_session_policy_missing for a session without one, what that policy throws, seller_session_policy_invalid unless
+ *   its `expiresAt` is a safe integer no later than the approval deadline, and session_key_expired once it is not after now.
  * - `isBuyerRecovery({ operation, binding })` is true only inside the matching committed recovery call of a live session.
  * - `sessionVerifier(verifier, session)` wraps a new session's verifier so that the gate can capture its answer, and
  *   `sessionOf(verifier)` returns the `{ accountId, wallet, admission }` a wrapped verifier was made for.
  */
-function createSellerActionGate({ ops, accounts, now, buyerFor, open, lookup, sessionPolicyFor }) {
+function createSellerActionGate({ ops, accounts, now, buyerFor, open, lookup }) {
   const dispatches = new AsyncLocalStorage();
   const sessionsByVerifier = new WeakMap();
 
@@ -417,7 +413,7 @@ function createSellerActionGate({ ops, accounts, now, buyerFor, open, lookup, se
     owned(accounts, accountId, wallet);
     const session = lookup(accountId, wallet);
     if (!session || session.binding !== binding) throw bindingChanged();
-    assertCurrentLocal(session);
+    assertCurrentLocal({ binding, currentLocal: session.admission.currentLocal });
     return session;
   }
 
@@ -457,7 +453,9 @@ function createSellerActionGate({ ops, accounts, now, buyerFor, open, lookup, se
     return capture;
   }
 
-  function preflightSellerAction({ operation, action }) {
+  function preflightSellerAction({ operation, binding, action }) {
+    const { sessionPolicyFor } = liveSession(operation.accountId, operation.terms.buyer.wallet, binding);
+    if (typeof sessionPolicyFor !== 'function') throw new OperationError('seller_session_policy_missing', `this buyer session has no seller session policy, so ${action} is refused`);
     const expiresAt = sessionPolicyFor(operation)?.expiresAt;
     if (!Number.isSafeInteger(expiresAt) || !(expiresAt <= Date.parse(operation.terms.approvalExpiresAt))) {
       throw new OperationError('seller_session_policy_invalid', `the seller session policy is not within the approval window, so ${action} is refused`);
@@ -829,11 +827,12 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
       // One protocol per session, built with the service's own stop, ceiling and chain over the session's journal and source.
       const protocol = createProtocolPurchases({ admission, db, ops, coordinates, store: purchaseStore, fetchImpl, now, stopped, feeCeilingOs, chain,
         dacsProtocol: { walletAgreement: { bridgeFor, rpcUrl, network, journal, sourceCapability, readAgreementDelivery: delivery.releaseRecord } } });
-      return { binding, admission, verifier, service: createPurchaseService({ ...shared, admission, verifier, protocol, stopped, feeCeilingOs }) };
+      return { binding, admission, verifier, ...sellerSessionInputs({ db, accountId, wallet, admission, now, readVerifiedSeller: sellerGate.readVerifiedSeller }),
+        service: createPurchaseService({ ...shared, admission, verifier, protocol, stopped, feeCeilingOs }) };
     }),
   });
   const buyerFor = buyerResolver({ ops, accounts, now });
-  const sellerGate = createSellerActionGate({ ops, accounts, now, buyerFor, open, lookup, sessionPolicyFor: HELD_SESSION_POLICY });
+  const sellerGate = createSellerActionGate({ ops, accounts, now, buyerFor, open, lookup });
   const rows = createRecoveryRows({ db, now, provenUnfetched: id => delivery.provenUnfetched(id) });
   const digest = startupResult.ok && bindingDigestOf(startupResult.binding);
   function currentBindingDigest() {
@@ -887,7 +886,10 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
   }
   // The buyer's `cancel` and `prepare` also free the wallet of an ended purchase whose Agreement never reached it. The release
   // goes through `act` itself, so the other purchase passes every step of its own.
-  const act = async (name, args) => sellerGate.dispatchBuyerAction({ ...admitAction(name, args), action: name, args });
+  const act = async (name, args) => {
+    const buyer = admitAction(name, args), invoke = () => sellerGate.dispatchBuyerAction({ ...buyer, action: name, args });
+    return WITHDRAWABLE_ACTIONS.has(name) ? withWithdrawalGuard({ db, accountId: buyer.accountId, operationId: args.operationId, invoke }) : invoke();
+  };
   const end = args => endAgreement({ ...args, db, ops, delivery, now });
   const release = buyer => releaseUnsentAgreement({ ...buyer, act, end, delivery, ops, now, pathHeld: purchasePathHeld });
   async function actAndRelease(name, args) {

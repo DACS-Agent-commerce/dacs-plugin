@@ -26,6 +26,8 @@ export const { isUniqueViolation } = purchaseStore;
 /**
  * The app database's schema version, stored as its decimal text in meta.schema_version.
  * v3: the purchase tables are the client's schema (operations gains handoff_expires_at and job_id).
+ * v4: also a fee limit with each CREATE delivery, beside the recovery table, the signed relay grant's confirmation hash and
+ * the two triggers of a withdrawn approval.
  * Pre-release: older files are refused rather than migrated.
  */
 export const SCHEMA_VERSION = 4;
@@ -34,7 +36,7 @@ const IN_MEMORY = ':memory:';
 // Persistent settings come after busy_timeout so a concurrent first open waits instead of failing.
 const CONNECTION_PRAGMAS = [`PRAGMA busy_timeout = ${BUSY_TIMEOUT_MS}`, 'PRAGMA journal_mode = WAL', 'PRAGMA synchronous = FULL', 'PRAGMA foreign_keys = ON'];
 
-// The plugin's own tables; the purchase tables come from PURCHASE_STATE_SCHEMA.
+// The plugin's own tables, and its triggers on the client's; the purchase tables come from PURCHASE_STATE_SCHEMA.
 const PLUGIN_SCHEMA = [
   `CREATE TABLE IF NOT EXISTS meta (
      key TEXT PRIMARY KEY,
@@ -178,6 +180,10 @@ const PLUGIN_SCHEMA = [
        OR NEW.binding_generation IS NOT OLD.binding_generation OR NEW.startup_binding_digest IS NOT OLD.startup_binding_digest
        OR NEW.delivery_id IS NOT OLD.delivery_id OR NEW.revision IS NOT OLD.revision + 1 OR OLD.state = 'terminal'
      BEGIN SELECT RAISE(ABORT, 'purchase_session_recovery row is fixed'); END`,
+  // A purchase whose approval the buyer withdrew takes no approval and no payment handoff (src/sdk/approval-withdrawal.mjs).
+  ...[['withdrawn_before_approval', 'approvals'], ['withdrawn_before_handoff', 'write_coordinates']].map(([name, table]) => `CREATE TRIGGER IF NOT EXISTS ${name} BEFORE INSERT ON ${table}
+     WHEN EXISTS (SELECT 1 FROM operations WHERE id = NEW.operation_id AND withdrawn_at IS NOT NULL)
+     BEGIN SELECT RAISE(ABORT, 'dacs_approval_withdrawn'); END`),
 ];
 
 // Thrown when an existing app database does not hold exactly the schema this build creates.
