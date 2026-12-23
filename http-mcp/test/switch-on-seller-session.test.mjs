@@ -816,9 +816,12 @@ const execFileAsync = promisify(execFile);
 
 test('each buyer uses only its own verified seller and approval reader for begin controls and approval guards', async () => {
   const childPath = fileURLToPath(new URL('./helpers/switch-on-seller-begin-case.mjs', import.meta.url));
-  const { stdout, stderr } = await execFileAsync(process.execPath, ['--test', childPath], {
+  const childEnv = { ...process.env };
+  delete childEnv.NODE_TEST_CONTEXT;
+  const { stdout, stderr } = await execFileAsync(process.execPath, ['--test', '--test-reporter=tap', childPath], {
     encoding: 'utf8',
     timeout: 120_000,
+    env: childEnv,
   });
   assert.match(
     stdout,

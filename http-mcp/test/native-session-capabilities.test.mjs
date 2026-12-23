@@ -762,9 +762,12 @@ const execFileAsync = promisify(execFile);
 
 async function runIsolatedChild(relativePath, expectedTitle) {
   const childPath = fileURLToPath(new URL(relativePath, import.meta.url));
-  const { stdout, stderr } = await execFileAsync(process.execPath, ['--test', childPath], {
+  const childEnv = { ...process.env };
+  delete childEnv.NODE_TEST_CONTEXT;
+  const { stdout, stderr } = await execFileAsync(process.execPath, ['--test', '--test-reporter=tap', childPath], {
     encoding: 'utf8',
     timeout: 120_000,
+    env: childEnv,
   });
   assert.match(stdout, new RegExp(`ok 1 - ${expectedTitle.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`), `child output missing expected pass:\n${stdout}\n${stderr}`);
   assert.match(stdout, /# tests 1\b/, `child ran unexpected test count:\n${stdout}`);
