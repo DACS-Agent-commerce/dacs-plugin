@@ -420,7 +420,7 @@ its own readback. Verified only against the loopback fixture in
 `test/helpers/embedded-wallet-transaction-chain.mjs`; never against a real
 Demos node, the live testnet or `api.github.com`. Production/live enabling is
 held for the live gates. The external security review is on hold.
-On `testnet-tp1` a payment or CREATE that may have been sent always answers `outcome_unknown` with its hash and nonce.
+On `testnet-tp1` a payment or CREATE that is not proven unsent always answers `outcome_unknown`, carrying its hash and nonce when a signed transaction is known.
 There `confirm_rejected`, `confirm_unknown` and the other known codes appear only as `error.cause`.
 
 ## Tests
