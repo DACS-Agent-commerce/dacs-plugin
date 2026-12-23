@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import {readFileSync, readdirSync} from 'node:fs';
 import {basename} from 'node:path';
 import ts from 'typescript';
+import {createFixtureSeller} from '../helpers/fixture-seller.mjs';
+import {createOfflineWallet} from '../helpers/simulated-wallet.mjs';
 
 const source = name => new URL('../../src/' + name, import.meta.url);
 const read = url => readFileSync(url, 'utf8');
@@ -39,7 +41,7 @@ test('public wallet and engine load without the excluded protocol module', async
     assert.throws(refuse, {code: wallet.FUNDED_HOLD, message: 'funded_purchase_unavailable'});
   assert.deepEqual(Object.keys(wallet), ['FUNDED_HOLD', 'captureIntent', 'createKeystoreWalletActions', 'requireFundedPurchase', 'requirePurchaseRuntime', 'transportFor']);
   assert.deepEqual(Object.keys(engine), ['KEYSTORE_MODE', 'SIMULATED_BUYER_CLAIM', 'TERMINAL', 'captureOffer', 'createBuyer', 'createMemoryStore', 'createVerifiedReader', 'fixtureVerifiedListing']);
-  const buyer = engine.createBuyer();
+  const buyer = engine.createBuyer({wallet: createOfflineWallet()});
   assert.deepEqual(Object.keys(buyer).sort(), ['buy', 'diagnostics', 'list', 'quote', 'resume', 'search', 'status']);
   for (const member of Object.values(buyer)) assert.equal(typeof member, 'function');
   for (const fn of [wallet.captureIntent, wallet.transportFor, engine.createBuyer, engine.fixtureVerifiedListing]) assert.equal(typeof fn, 'function');
@@ -51,6 +53,33 @@ test('a restored excluded protocol import fails the public import gate', () => {
   for (const name of ['engine', 'wallet', 'directory', 'page', 'adapters', 'wallet-seam', 'payee', 'journal', 'protocol-contract', 'write-fee', 'listing-terms', 'offline-start', 'purchase-record']) {
     assert.ok(closure.has(source(name + '.mjs').href), name);
   }
+});
+
+test('The buyer never supplies a missing wallet or seller', async t => {
+  assert.deepEqual({...await import('../../src/adapters.mjs')}, {NETWORK: 'demos-testnet'});
+  const {createBuyer, createMemoryStore, KEYSTORE_MODE} = await import('../../src/engine.mjs');
+  const unread = {get store() { throw Error('store read'); }};
+  for (const options of [undefined, {}, {wallet: null}, {wallet: unread}, {wallet: Object.create(unread, {mode: {value: 'live'}})}]) {
+    assert.throws(() => createBuyer(options), {message: 'live_wallet_adapter_held'});
+  }
+  const coords = {listingId: 'fixture-report', version: 1, seller: 'fixture-seller'};
+  const wallet = createOfflineWallet(), store = createMemoryStore(), save = t.mock.method(store, 'savePurchase');
+  const approve = t.mock.fn(async () => true);
+  for (const seller of [undefined, null, {}, {list: true, quote: 'no'}]) {
+    const buyer = createBuyer({wallet, store, seller});
+    await assert.rejects(buyer.search(), {message: 'seller_required'});
+    await assert.rejects(buyer.quote(coords), {message: 'seller_required'});
+    await assert.rejects(buyer.buy(coords, approve), {message: 'seller_required'});
+  }
+  assert.throws(() => createBuyer({wallet, store: null}), {message: 'purchase_store_invalid'});
+  const buyer = createBuyer({wallet, store, seller: createFixtureSeller()});
+  assert.equal((await buyer.search()).listings.length, 1);
+  assert.equal((await buyer.quote(coords)).listingId, coords.listingId);
+  // A keystore wallet reads neither a seller's list nor its quote.
+  const list = t.mock.fn(), quote = t.mock.fn(), held = createBuyer({wallet: {mode: KEYSTORE_MODE, calls: []}, seller: {list, quote}});
+  await assert.rejects(held.search(), {message: 'seller_required'});
+  await assert.rejects(held.quote({...coords, seller: 'did:demos:agent:' + 'a'.repeat(64)}), {message: 'verified_listing_reader_required'});
+  assert.deepEqual([wallet.calls.length, ...[save, approve, list, quote].map(fn => fn.mock.callCount())], [0, 0, 0, 0, 0]);
 });
 
 test('the buyer keeps the approved offline fee and converts it to OS for the budget check', async () => {

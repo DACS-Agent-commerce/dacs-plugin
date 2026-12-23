@@ -20,7 +20,7 @@ const serverTitles = [
   'discovery and planning share price, pipeline and deadline support limits',
   'dot-only SDK Listing IDs are refused before reads and by the discovery tool schema',
   'a Directory simulation header cannot make a Listing purchasable; the local wallet mode decides',
-  'composed Directory and chain server without a wallet: the default simulated wallet makes the Listing purchasable and dacs_buy reaches Approval 1',
+  'composed Directory and chain server with an explicit simulated wallet makes the Listing purchasable and dacs_buy reaches Approval 1',
   'publisher-endorsed secondary signer with both per-claim proofs is verified through MCP without effects',
   'carried secondary signer with missing control proof is rejected at step 9',
   'carried secondary signer with wrong-key control proof is rejected at step 9',

@@ -3,7 +3,8 @@ import { verifiedListingTerms } from '../../src/listing-terms.mjs';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {createBuyer,createMemoryStore,fixtureVerifiedListing} from '../../src/engine.mjs';
-import {fixtureOffer,createOfflineWallet} from '../../src/adapters.mjs';
+import {fixtureOffer} from '../helpers/fixture-seller.mjs';
+import {createOfflineWallet} from '../helpers/simulated-wallet.mjs';
 import {approvalCard} from '../../src/page.mjs';
 const NOW=1_800_000_000_000;
 function verified(listingId='report~1') {
@@ -65,12 +66,12 @@ test('dot-only Listing IDs are refused before approval by the tools and the engi
     }
     if(!dotOnly) continue;
     for(const source of [{listing:{get:async()=>v}},{seller:{quote:assert.fail}}]) {
-      const engine=createBuyer({...source,now:()=>NOW});
+      const engine=createBuyer({...source,wallet:createOfflineWallet(),now:()=>NOW});
       await assert.rejects(engine.quote(coords(v)), /invalid_listing_id/);
       await assert.rejects(engine.buy(coords(v), assert.fail), /invalid_listing_id/);
     }
   }
-  assert.deepEqual(s.events,['offline']);
+  assert.deepEqual(s.events,['keystore','reader']);
 });
 test('funded buy is held before any approval, whatever node or fee profile the wallet carries',async()=>{
   const wallet={mode:'keystore-purchase-only',calls:[],start:async()=>assert.fail('must not start'),purchase:async()=>assert.fail('must not pay'),
@@ -87,24 +88,22 @@ test('rail authority drift during approval refuses before any simulated Start',a
   assert.equal(wallet.calls.length,0);
 });
 
-test('offline Directory environment starts and reports missing chain verification', async t => {
+test('without a wallet only search reads the Directory', async t => {
   const calls = [], origin = 'https://directory.example';
   const fetchImpl = url => { calls.push(new URL(url).origin); throw Error('private upstream'); };
-  const s = await session(t, { env: { DACS_BUYER_WALLET_MODE: 'offline', DACS_DIRECTORY_ORIGIN: origin },
+  const s = await session(t, { env: { DACS_BUYER_WALLET_MODE: undefined, DACS_DIRECTORY_ORIGIN: origin },
     deps: { runtimeDeps: { fetchImpl } } });
-  const input = coords(verified()), listing = (await s.call('dacs_get_listing', input)).structuredContent;
-  assert.deepEqual([listing.verified, listing.purchasable, listing.reason], [false, false, 'chain_reader_unavailable']);
-  const refused = await s.call('dacs_buy', input);
-  assert.equal(s.reason, 'chain_reader_unavailable');
-  assert.equal(refused.structuredContent.error, 'buyer_operation_refused');
+  const input = coords(verified());
+  assert.deepEqual((await s.call('dacs_get_listing', input)).structuredContent, { error: 'buyer_operation_refused' });
+  assert.deepEqual((await s.call('dacs_buy', input)).structuredContent, { code: 'wallet_mode_required' });
   assert.deepEqual(calls, []);
   assert.ok((await s.call('dacs_search', {})).isError);
   assert.deepEqual(calls, [origin]);
-  assert.deepEqual(s.events, ['offline']);
+  assert.deepEqual([s.events, s.links], [[], []]);
 });
 test('composed runtime, server and keyless real seam expose identity and hold before approvals/loader', async t => {
   const { env, clock, runtimeDeps } = keyless(directory(t));
-  const s = await session(t, { env, deps: { clock, runtimeDeps } });
+  const s = await session(t, { held: true, env, deps: { clock, runtimeDeps } });
   assert.equal(s.wallet.buyerClaim(), 'did:demos:agent:' + 'b'.repeat(64));
   const reply = await s.call('dacs_buy', coords(verified()));
   assert.equal(reply.structuredContent.error, 'funded_purchase_unavailable');

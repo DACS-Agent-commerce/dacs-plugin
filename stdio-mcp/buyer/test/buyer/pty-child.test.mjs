@@ -11,13 +11,14 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
-import { createFixtureSeller, fixtureOffer } from '../../src/adapters.mjs';
+import { ElicitRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import { createMemoryStore } from '../../src/engine.mjs';
-import { DEC16_TESTNET, DEC16_BLOCK_ONE_HASH } from '../../src/admission.mjs';
+import { chainCoords, DIRECTORY, localReplies, recordedRuntime, RPC, sellerDiscovery, sellerListing } from '../helpers/approval-child.mjs';
+import { createFixtureSeller, createLoopbackSeller, fixtureOffer } from '../helpers/fixture-seller.mjs';
 
 const path = name => fileURLToPath(new URL(name, import.meta.url));
-const self = path(''), launcher = path('../../scripts/demo-pty.py');
-const server = path('../../src/server.mjs'), demo = path('../../src/demo.mjs'), log = process.env.BUYER_EVENTS;
+const self = path(''), launcher = path('../helpers/pty-launcher.py');
+const server = path('../../src/server.mjs'), log = process.env.BUYER_EVENTS;
 const now = 1_800_000_000_000;
 const fixture = { listingId: 'fixture-report', version: 1, seller: 'fixture-seller' };
 let state;
@@ -76,35 +77,34 @@ function lease(real, terminal, request) {
   } }, request);
 }
 async function runtime(real, env, deps) {
+  const s = state;
   record(env.DACS_BUYER_WALLET_MODE);
-  const original = await real(env, deps);
-  state.runtime = original;
-  if (!original.seller) return state.modify?.(original) ?? original;
-  assert.equal(original.actions.mode, 'simulated-fixture');
-  if (!env.DACS_BUYER_FIXTURE_ORIGIN) assert.deepEqual(Object.keys(env).sort(),
-    ['DACS_BUYER_FIXTURE_ORIGIN', 'DACS_BUYER_WALLET_MODE']);
-  const wallet = original.actions;
-  for (const method of ['start', 'purchase']) {
-    const invoke = wallet[method];
-    wallet[method] = (...args) => { record(method); return invoke(...args); };
-  }
-  if (log) return original;
+  const original = await real(env, deps ?? { fetchImpl: localReplies() });
+  assert.equal(original.actions.mode, 'keystore-purchase-only');
+  s.runtime = recordedRuntime(original, record, s.held);
+  if (!s.held && !s.chain) s.seller = log ? s.origin ? createLoopbackSeller(s.origin) : createFixtureSeller() : changingSeller();
+  return s.modify?.(s.runtime) ?? s.runtime;
+}
+function changingSeller() {
   const offer = { ...fixtureOffer(now), expiresAt: now + 3_600_000 };
   const seller = createFixtureSeller(offer), quote = seller.quote;
   let reads = 0;
-  seller.quote = id => { if (++reads === 2 && "invalid" in state) state.clock = state.invalid; return quote(id); };
-  return { ...original, seller };
+  seller.quote = async id => {
+    if (++reads === 2 && "invalid" in state) state.clock = state.invalid;
+    return Object.assign(await quote(id), state.change);
+  };
+  return seller;
 }
 function engine(real, deps) {
   const s = state, store = s.store; s.finished = Promise.withResolvers(); s.wallet = deps.wallet;
-  const buyer = real({ ...deps, store: { ...store, async savePurchase(id, row) {
+  const buyer = real({ ...deps, ...s.seller && { listing: sellerListing(s.seller, deps.now) }, store: { ...store, async savePurchase(id, row) {
     if (row.status === 'awaiting_first_approval') record('reserved');
     s.saved = row;
     return store.savePurchase(id, row);
   } } });
   s.engine = buyer;
   return { ...buyer, async buy(coords, approve) {
-    try { return await buyer.buy(coords, (step, view) => { s.approvals.push(step); return approve(step, view); }); }
+    try { return await buyer.buy(coords, (step, view) => { s.approvals.push(step); return approve(step, s.view?.(step, view) ?? view); }); }
     catch (error) { s.reason = error.message; throw error; } finally { s.finished.resolve(); }
   } };
 }
@@ -113,8 +113,14 @@ function marker(real, target) {
   if (state.probe === 'invalid') return undefined;
   return real(target);
 }
+// Only the server composed from the observed runtime gets the test seller's discovery reads.
+function discovery(real, target, deps) {
+  const composed = state?.seller && deps.directoryClient === state.runtime.directory;
+  return real(target, composed ? { ...deps, ...sellerDiscovery(state.seller, deps.clock) } : deps);
+}
 /** Forward dependencies in the isolated server import, recording only fixture events. */
 export const observe = {
+  registerDiscoveryTools: discovery,
   createPageApproval: page, withApprovalTerminal: lease, createBuyer: engine,
   createPurchaseRuntime: runtime, markerPresent: marker, killSwitchEngaged: marker,
   createChainReader(real, options) {
@@ -126,7 +132,7 @@ export const observe = {
 
 const modules = { 'page.mjs': 'createPageApproval', 'approval-terminal.mjs': 'withApprovalTerminal',
   'engine.mjs': 'createBuyer', 'runtime.mjs': 'createPurchaseRuntime', 'chain-reader.mjs': 'createChainReader',
-  'config.js': 'markerPresent', 'mandates.js': 'killSwitchEngaged' };
+  'config.js': 'markerPresent', 'mandates.js': 'killSwitchEngaged', 'tools-discovery.mjs': 'registerDiscoveryTools' };
 registerHooks({
   resolve(specifier, context, next) {
     if (context.parentURL?.endsWith('/src/server.mjs')) {
@@ -155,44 +161,39 @@ export function directory(t) {
 }
 /** Use a local block pair and an address-only keystore. Reject unexpected reads. */
 export function keyless(dir, mismatch) {
-  const key = join(dir, 'wallet.json'), rpc = 'https://rpc.invalid/';
+  const key = join(dir, 'wallet.json');
   fs.writeFileSync(key, JSON.stringify({ address: '0x' + 'b'.repeat(64) }));
   const env = { DACS_BUYER_WALLET_MODE: 'keystore', DEMOS_STATE_DIR: dir, DEMOS_KEYSTORE: key,
     DEMOS_MCP_ENABLE_WRITES: '1', DEMOS_WALLET_MODE: 'purchase-only', DEMOS_NETWORK: 'testnet',
-    DEMOS_RPC_URL: rpc, DACS_DIRECTORY_ORIGIN: 'https://directory.invalid' };
-  const admission = [], clock = () => now;
-  const fetchImpl = async (url, init) => {
-    const { blockNumber } = JSON.parse(init.body).params[0].data;
-    assert.equal(url, rpc);
-    assert.ok([0, 1].includes(blockNumber));
-    const body = blockNumber === 0 ? { result: 400, response: 'error' } :
-      { result: 200, response: { id: 2, number: 1, hash: DEC16_BLOCK_ONE_HASH, status: 'confirmed',
-        content: { previousHash: mismatch ? '0'.repeat(64) : DEC16_TESTNET.chainIdentity } } };
-    const response = Response.json(body);
-    return { url, status: 200, redirected: false, headers: response.headers, body: response.body };
-  };
+    DEMOS_RPC_URL: RPC, DACS_DIRECTORY_ORIGIN: DIRECTORY };
+  const admission = [], requests = [], clock = () => now, fetchImpl = localReplies({ mismatch, requests, now: clock });
   const observeAdmission = event => {
     if (event.fn.name === 'createTestnetAdmission') admission.push(event);
   };
-  return { env, clock, admission, runtimeDeps: { fetchImpl, now: clock, observe: observeAdmission } };
+  return { env, clock, admission, requests, runtimeDeps: { fetchImpl, now: clock, observe: observeAdmission } };
 }
 
-/** Run a real handler with a controlled clock, lease and memory store. */
+/** Run a real handler in keystore mode with a controlled clock, lease and memory store. The actions are simulated
+ * unless `held` keeps the wallet's own. With `chain` or `held` the engine reads the signed test Listing through the real
+ * reader, otherwise the current offer of a test seller. */
 export async function session(t, options = {}) {
   const s = reset({ ...options, dir: directory(t), active: [Promise.withResolvers(), Promise.withResolvers()] });
   const { createBuyerServerFromEnv } = await import('../../src/server.mjs');
   const { createApprovalTerminal } = await import('../../src/approval-terminal.mjs');
   const terminal = createApprovalTerminal({ openSync: () => 1, closeSync() {},
     writeSync: (_, url) => s.write?.(s.links.length, url) ?? Buffer.byteLength(url) });
-  const host = await createBuyerServerFromEnv({ DEMOS_STATE_DIR: s.dir, ...options.env },
-    { clock: () => s.clock, terminal, ...options.deps });
+  const local = keyless(s.dir);
+  s.requests = local.requests;
+  const host = await createBuyerServerFromEnv({ ...local.env, ...options.env },
+    { clock: () => s.clock, terminal, runtimeDeps: local.runtimeDeps, ...options.deps });
   const [a, b] = InMemoryTransport.createLinkedPair();
-  const client = new Client({ name: 'local', version: '1' });
+  const client = new Client({ name: 'local', version: '1' }, { capabilities: { elicitation: { form: {} } } });
+  client.setRequestHandler(ElicitRequestSchema, () => { record('elicit'); return { action: 'accept', content: { approve: true } }; });
   t.after(async () => { await client.close(); await host.close(); });
   await host.connect(a);
   await client.connect(b);
   s.call = (name, args) => client.callTool({ name, arguments: args });
-  s.buy = () => s.call('dacs_buy', fixture);
+  s.buy = () => s.call('dacs_buy', s.held || s.chain ? chainCoords : fixture);
   s.link = index => Promise.race([s.active[index].promise, s.result.then(() => assert.fail('page missing'))]);
   s.client = client;
   return s;
@@ -218,23 +219,28 @@ async function controller(options) {
   const { createServer } = await import('node:http');
   const dir = fs.mkdtempSync(join(tmpdir(), 'pty-')), events = join(dir, 'events');
   fs.writeFileSync(events, '');
-  const env = { DEMOS_STATE_DIR: dir, BUYER_EVENTS: events, DELAY_STEP: String(options.delay ?? 0) };
+  const { held, chain } = options, coords = held || chain ? chainCoords : fixture, setup = { held, chain };
+  const env = { ...keyless(dir).env, BUYER_EVENTS: events, DELAY_STEP: String(options.delay ?? 0) };
   const offer = fixtureOffer(), seen = () => fs.readFileSync(events, 'utf8').trim().split('\n');
   const seller = createServer((req, res) => {
     res.setHeader('x-dacs-simulation', 'simulated-fixture');
     res.end(JSON.stringify(req.url === '/listings' ? [offer] : offer));
   });
   const client = new Client({ name: 'pipe', version: '1' }, { capabilities: options.elicit ? { elicitation: { form: {} } } : {} });
-  const result = {}, links = [];
+  const result = { elicited: 0 }, links = [];
+  if (options.elicit) {
+    env.DACS_BUYER_ELICITATION_FALLBACK = '1';
+    client.setRequestHandler(ElicitRequestSchema, () => { result.elicited++; return { action: 'accept', content: { approve: true } }; });
+  }
   let pending;
   try {
-    if (options.change || options.network || options.demo) {
+    if (options.change || options.network) {
       await new Promise(resolve => seller.listen(0, '127.0.0.1', resolve));
-      env.DACS_BUYER_FIXTURE_ORIGIN = 'http://127.0.0.1:' + seller.address().port;
+      setup.origin = 'http://127.0.0.1:' + seller.address().port;
       if (options.network) offer.network = 'unsupported';
     }
-    const entry = options.demo ? [demo, '--fixture-buyer', env.DACS_BUYER_FIXTURE_ORIGIN, dir] : [server];
-    const transport = new StdioClientTransport({ command: process.execPath, args: ['--import', self, ...entry], env, stderr: 'pipe' });
+    env.BUYER_CASE = JSON.stringify(setup);
+    const transport = new StdioClientTransport({ command: process.execPath, args: ['--import', self, server], env, stderr: 'pipe' });
     let diagnostics = '';
     transport.stderr.on('data', chunk => { diagnostics += chunk; });
     client.onerror = error => { diagnostics += error.message; };
@@ -242,10 +248,10 @@ async function controller(options) {
     result.names = (await client.listTools()).tools.map(tool => tool.name);
     const call = (name, args) => client.callTool({ name, arguments: args });
     result.search = await call('dacs_search', {});
-    result.quote = await call('dacs_get_listing', fixture);
+    result.quote = await call('dacs_get_listing', coords);
     result.before = seen();
     if (!options.network) {
-      pending = call('dacs_buy', fixture).catch(() => null);
+      pending = call('dacs_buy', coords).catch(() => null);
       for (let step = 1; !options.detached && step <= 2; step++) {
         const waiting = options.delay === step;
         const ready = () => waiting ? seen().includes('waiting') : seen().filter(e => e === 'activate').length === step;
@@ -264,7 +270,13 @@ async function controller(options) {
         const url = bytes.toString('utf8', 0, fs.readSync(Number(process.env.DEMO_MASTER), bytes));
         assert.ok(/^http:\/\/127\.0\.0\.1:\d+\/a\/[\w-]{43}$/.test(url) && !links.includes(url));
         links.push(url);
-        if (options.duplicate && step === 1) result.duplicate = await call('dacs_buy', fixture);
+        if (options.duplicate && step === 1) {
+          let refused = false;
+          const second = call('dacs_buy', coords).then(reply => { refused = true; return reply; }, () => null);
+          while (!refused && seen().filter(e => e === 'reserved').length < 2) await new Promise(resolve => setTimeout(resolve, 20));
+          assert.ok(refused, 'a second purchase was reserved');
+          result.duplicate = await second;
+        }
         if (options.step === step) Object.assign(offer, options.change);
         assert.equal(await answer(url), 200);
       }
@@ -284,7 +296,7 @@ async function controller(options) {
 }
 
 if (log) {
-  reset({ barrier: Promise.withResolvers() });
+  reset({ barrier: Promise.withResolvers(), ...JSON.parse(process.env.BUYER_CASE) });
   process.stdin.prependOnceListener('end', () => record('eof'));
   const register = McpServer.prototype.registerTool;
   McpServer.prototype.registerTool = function (...args) {
