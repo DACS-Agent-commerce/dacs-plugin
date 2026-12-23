@@ -573,9 +573,10 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
       stopGuard?.afterAuthorization({ operationId: operation.id, route: 'protocol/recheck', automatic: true });
     }
     const recordedHash = isResume && REPORTABLE_STATUSES.has(operation.status) && !purchases.portalEvidence(operation).reportedTxHash ? latestRecordedHash.get(operation.id)?.tx_hash ?? null : null;
-    const work = () => observeSdkSuspension(operation.id, token(req), 'protocol/recheck', () => (recordedHash
-      ? purchases.verifyDeal({ accountId: operation.accountId, operationId: operation.id, txHash: recordedHash, attachOnly: true })
-      : purchases.protocolRecheck({ operationId: operation.id, token: token(req), ...(isResume && givenId ? { resumeSuspensionId: givenId } : {}) })));
+    const work = () => observeSdkSuspension(operation.id, token(req), 'protocol/recheck', () => {
+      if (recordedHash) return purchases.verifyDeal({ accountId: operation.accountId, operationId: operation.id, txHash: recordedHash, attachOnly: true });
+      return purchases.protocolRecheck({ operationId: operation.id, token: token(req), ...(isResume && givenId ? { resumeSuspensionId: givenId } : {}) });
+    });
     const polled=await purchasePoll.poll(id(req),work,()=>({operation:purchases.portalOperation(id(req),token(req))}));
     purchases.portalOperation(id(req), token(req));
     return purchaseView(polled.result.operation,{poll:{pending:polled.pending,afterMs:1000},...(recordedHash?{verification:polled.result.verification??null}:{}),...paymentStatus(polled.result)});
