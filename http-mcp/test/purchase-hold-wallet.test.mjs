@@ -14,6 +14,7 @@ import { importEmbeddedModule } from './helpers/embedded-wallet-fixtures.mjs';
 import { AGREEMENT_PROFILE, accountOf, postJson } from './helpers/switch-on-world.mjs';
 import { BINDING_PATH, RPC_PATH, TX_HASH, bridgeReads, openHeldTransport, startRelay, testClock } from './helpers/relay-world.mjs';
 import { assertListingPayable, verifiedListingWorld } from './helpers/purchase-hold-world.mjs';
+import { TEST_FEE_LIMIT } from './helpers/fee-limits.mjs';
 
 const HELD = 'purchase_path_held', JOB = '1'.repeat(26);
 
@@ -48,7 +49,7 @@ async function queuedCreate({ h }, { id, accountId, address }) {
   reserveEffectIds({ operationId: id, accountId, wallet: address, effect: 'agreementIdentity' });
   const request = { kind: DEVNET_AGREEMENT_KIND, profile: DEVNET_AGREEMENT_PROFILE, network: 'testnet', owner: `did:demos:agent:${address.slice(2)}`, artifactKind: 'Agreement',
     jobId: JOB, logicalAddress: 'agreement', contentHash: 'content', envelopeHash: 'envelope', transaction: { content: ['exact request'] } };
-  assert.equal((await delivery.walletFactoryFor(id)().request({ method: 'sendTransaction', params: [request] })).error.code, 'outcome_unknown');
+  assert.equal((await delivery.walletFactoryFor(id)().request({ method: 'sendTransaction', params: [request] }, TEST_FEE_LIMIT)).error.code, 'outcome_unknown');
   const start = starts.issue(ops.get(accountId, id), address);
   assert.equal(delivery.bindStart({ operationId: id, start }), true);
   return start;
@@ -70,7 +71,7 @@ test('embedded wallet: a correct, verified testnet DEM Listing is still refused,
     };
     await assert.rejects(runStart({ id, token, address, gate, api, origin: h.origin }), { code: HELD });
     check(0);
-    for (const [route, body] of [['agreement/identity', { token, address }], ['agreement-create/claim', { token, challengeId: 'challenge', signature: 'signature' }], ['handoff', { token }]]) {
+    for (const [route, body] of [['agreement/identity', { token, address }], ['agreement-create/claim', { token, challengeId: 'challenge', signature: 'signature', ...TEST_FEE_LIMIT }], ['handoff', { token }]]) {
       const { status, body: answer } = await postJson(h, `${page}/${route}`, body, { origin: h.origin });
       // The page would hand what it gets to its wallet.
       if (status === 200) await request({ method: 'sendTransaction', params: [answer.request ?? answer.payload ?? answer.signRequest] });

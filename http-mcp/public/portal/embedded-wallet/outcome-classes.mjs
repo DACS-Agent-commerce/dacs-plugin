@@ -14,14 +14,15 @@ export class EmbeddedWalletError extends Error {
 /** The codes of the wallet's own refusal classes. */
 export const TYPED_REFUSAL = /^(writes_stopped|stop_check_[a-z]+|wallet_auth_clock|signed_relay_recovery_unavailable|journal_envelope_too_large|tp1_[a-z0-9_]{1,48}|eb_[a-z0-9_]{1,48})$/;
 /** Codes shown as the wallet's own; a code read from a relay answer is shown only when it is in RELAY_REFUSAL. */
-export const WALLET_REFUSAL = new Set(['user_rejected', 'locked', 'busy', 'held_for_review', 'invalid_params', 'not_configured', 'unsupported', 'unsupported_node_fee', 'identity_mismatch', 'wrong_wallet', 'stale_plan', 'payload_mismatch', 'approval_consumed', 'journal_error', 'transaction_preimage_refused', 'sdk_error', 'upstream_unavailable']);
+export const WALLET_REFUSAL = new Set(['user_rejected', 'locked', 'busy', 'held_for_review', 'invalid_params', 'not_configured', 'unsupported', 'unsupported_node_fee', 'fee_limit_exceeded', 'identity_mismatch', 'wrong_wallet', 'stale_plan', 'payload_mismatch', 'approval_consumed', 'journal_error', 'transaction_preimage_refused', 'sdk_error', 'upstream_unavailable']);
 /** Codes the operator's relay may answer. */
 export const RELAY_REFUSAL = new Set(['payment_cancelled', 'network_binding_required', 'network_binding_unavailable', 'purchase_path_held', 'relay_access_denied', 'wrong_origin', 'wallet_auth_stale', 'wallet_auth_replayed', 'wallet_auth_busy', 'profile_not_admitted', 'transfer_mismatch', 'transfer_unreadable', 'fee_view_mismatch']);
 /** A code read from a saved record is shown only when it is here: the wallet's stop codes and both lists above. Any other gives no `cause`. */
 export const SAVED_CAUSES = new Set(['writes_stopped', 'stop_check_failed', 'stop_check_invalid', 'stop_check_timeout', 'wallet_auth_clock', 'journal_envelope_too_large', ...WALLET_REFUSAL, ...RELAY_REFUSAL]);
 const CONFIRM_FAILURES = new Set(['confirm_rejected', 'confirm_unknown']);
 const HASH = /^[0-9a-f]{64}$/;
-const MESSAGES = { eb_persist_failed: 'The wallet could not save its record of this payment, so it sent nothing.' };
+const MESSAGES = { eb_persist_failed: 'The wallet could not save its record of this payment, so it sent nothing.',
+  fee_limit_exceeded: "The network's fees for this step are above the limit you approved for it. Nothing was signed or sent. Cancel this purchase in ChatGPT." };
 /** Whether a value is an object and not an array or null. */
 export const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
 const codeOf = (error) => { try { return typeof error?.code === 'string' ? error.code : null; } catch { return null; } };
@@ -60,6 +61,7 @@ export function boundaryAnswer(result, { lane, hash, nonce, kinds, suspended } =
   else if (known && kinds && fields.hash === undefined && !kinds.includes('signed')) state = 'held';
   if (state !== 'unknown') {
     const cause = knownRefusal(result.cause);
+    if (known === 'fee_limit_exceeded') Object.assign(data, { feesOs: own.feesOs, feeLimitOs: own.feeLimitOs });
     return { code: known, message: MESSAGES[known] ?? 'The wallet refused this request. Nothing was sent.', state, data, ...(cause && cause !== known && { cause }) };
   }
   const confirmation = !latest && result instanceof EmbeddedWalletError && !result.fromRelay && CONFIRM_FAILURES.has(code) ? code : null;

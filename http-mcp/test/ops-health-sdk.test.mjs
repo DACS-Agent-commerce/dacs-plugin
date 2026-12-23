@@ -106,8 +106,8 @@ test('ops health verifies a retained failed native transfer with the node-derive
 // Appends the purchase's CREATE delivery and the given retirement event bodies (raw text) to the app database.
 function withRetirement(t, bodies) {
   const s = stateWith(t, createEphemeralWallet(), []), db = new DatabaseSync(s.databasePath);
-  db.prepare(`INSERT INTO agreement_create_deliveries (delivery_id, operation_id, account_id, wallet, terms_hash, kind, request_bytes, request_hash, state, created_at)
-    VALUES ('TEST-delivery', 'pur_AAAAAAAAAAAAAAAA', 'TEST-buyer', ?, ?, 'TEST-kind', ?, ?, 'claimed', ?)`).run(`0x${'1'.repeat(64)}`, 'a'.repeat(64), Buffer.from('{}'), 'b'.repeat(64), isoAt(at));
+  db.prepare(`INSERT INTO agreement_create_deliveries (delivery_id, operation_id, account_id, wallet, terms_hash, kind, request_bytes, request_hash, fee_ceiling_os, state, created_at)
+    VALUES ('TEST-delivery', 'pur_AAAAAAAAAAAAAAAA', 'TEST-buyer', ?, ?, 'TEST-kind', ?, ?, '1', 'claimed', ?)`).run(`0x${'1'.repeat(64)}`, 'a'.repeat(64), Buffer.from('{}'), 'b'.repeat(64), isoAt(at));
   bodies.forEach((body, index) => db.prepare("INSERT INTO agreement_create_events VALUES ('TEST-delivery', ?, 'retirement', ?, ?)").run(index + 1, body, isoAt(at)));
   db.close();
   return s;

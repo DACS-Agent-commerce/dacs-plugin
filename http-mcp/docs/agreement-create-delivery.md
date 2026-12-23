@@ -3,7 +3,16 @@
 The client's wallet handoff stores one canonical request per purchase and returns
 `outcome_unknown` immediately. It signs and sends nothing. Its public random delivery
 id survives a lost response. Authenticated purchase views expose its id, state and
-retirement. Retirement is null until the first retirement event.
+retirement, with the fee limit. Retirement is null until the first retirement event.
+
+The client names a fee limit for each CREATE: the text of a positive whole number of
+OS, at most 19 digits. It covers gas and the node's fees, not storage. A request
+without a readable limit is refused `fee_limit_missing` and saves no delivery. The
+limit is saved with the request and never changes. The claim repeats it as
+`feeCeilingOs`: a claim without it is refused `invalid_request`, and one with another
+value `fee_limit_changed`. Both leave the challenge unused. The embedded wallet
+refuses a CREATE whose fees are above the limit before it asks for approval, and
+again before it signs.
 
 The standalone router uses the purchase handoff token, linked buyer wallet and live
 Start. The buyer signs an `agreement-create-claim` challenge binding the purchase,
@@ -52,8 +61,8 @@ requires its original `wallet-journal.sqlite` on startup.
 
 ## Upgrade
 
-Schema version 3 requires the two delivery tables, `purchase_session_recovery` and the
-signed relay grant's canonical confirmation hash column. There is no migration.
+Schema version 4 requires the two delivery tables with the delivery's fee limit,
+`purchase_session_recovery` and the signed relay grant's canonical confirmation hash column. There is no migration.
 The app refuses a different schema at startup with
 `purchase_state_schema_mismatch`, and another version number with
 `unsupported_state_schema_version`. It leaves the file unchanged. Keep it and check

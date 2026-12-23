@@ -330,7 +330,7 @@ test('after a successful startup binding, the recheck, Start and CREATE routes p
   // The recheck of a purchase with no seller commitment is a new order step, and this one saved no Listing to verify.
   const expected = { 'protocol/recheck': 'seller_listing_unverified', 'intent/start': 'intent_unsupported', 'intent/plan': 'intent_refused', 'intent/sign': 'intent_refused',
     'agreement-create/challenge': 'start_not_live', 'agreement-create/claim': 'delivery_missing', 'agreement-create/pass': 'not_found' };
-  const bodies = { 'agreement-create/challenge': { start: 's' }, 'agreement-create/claim': { challengeId: 'c', signature: 's' },
+  const bodies = { 'agreement-create/challenge': { start: 's' }, 'agreement-create/claim': { challengeId: 'c', signature: 's', feeCeilingOs: '1' },
     'agreement-create/pass': { hash: 'h', history: [], start: 's' } };
   for (const [route, code] of Object.entries(expected)) {
     const answer = await postJson(h, `/portal/api/purchase/${purchase.id}/${route}`,

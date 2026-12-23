@@ -319,6 +319,17 @@ function nativeDebit(plan, fee) {
   return { amountOs: plan.amountOs, gasOs: SDK_GAS_OS, networkFeeOs, rpcFeeOs, additionalFeeOs: 0n, totalOs: plan.amountOs + SDK_GAS_OS + networkFeeOs + rpcFeeOs };
 }
 
+// The limit covers gas and the node's fees of one write, not the storage it pays for. The portal's intent modules hold the same
+// rule in readFeeLimit; they are served only with the one-approval switch on, so the wallet reads the limit itself.
+const readFeeLimit = (value) => (typeof value === 'string' && /^[1-9][0-9]{0,18}$/.test(value) ? BigInt(value) : null);
+const feesOf = (d) => d.gasOs + d.networkFeeOs + d.rpcFeeOs + d.additionalFeeOs;
+function keepFeeLimit(debit, feeLimitOs) {
+  if (feesOf(debit) > feeLimitOs) {
+    throw Object.assign(new EmbeddedWalletError('fee_limit_exceeded', 'the gas and fees are above the limit of this write; nothing was signed'),
+      { data: { feesOs: feesOf(debit).toString(), feeLimitOs: feeLimitOs.toString() } });
+  }
+}
+
 const debitView = (d) => ({
   sellerAmountDem: formatDem(d.amountOs),
   sdkGasDem: formatDem(d.gasOs),
@@ -1432,9 +1443,10 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
     return final.result;
   }
 
-  async function recheckFees(demos, started, debit) {
+  async function recheckFees(demos, started, debit, feeLimitOs = null) {
     const fee = await nodeRead(demos, started, 'getNetworkParameters', {}, isPlainObject);
     const current = nativeDebit({ amountOs: debit.amountOs }, fee);
+    if (current && feeLimitOs !== null) keepFeeLimit(current, feeLimitOs);
     if (!current || current.networkFeeOs !== debit.networkFeeOs || current.rpcFeeOs !== debit.rpcFeeOs) {
       throw new EmbeddedWalletError('payload_mismatch', 'The transaction fees changed during approval.');
     }
@@ -1462,7 +1474,7 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
     }
   }
 
-  async function sendTransaction(params, effect, context) {
+  async function sendTransaction(params, effect, context, feeCeilingOs) {
     if (!Array.isArray(params) || params.length !== 1) throw new EmbeddedWalletError('invalid_params', 'sendTransaction expects params: [transaction]');
     const tx = params[0];
     const sourceCreate = ((transport.tp1 || transport.devnetAgreement) && tx?.kind === DEVNET_AGREEMENT_STORAGE_KIND)
@@ -1472,7 +1484,7 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
     if (transport.devnetNative && !sourceCreate && (tx?.kind === DACS_STORAGE_ANCHOR_KIND || tx?.content?.type !== 'native')) throw new EmbeddedWalletError('held_for_review',pin ? HELD_MESSAGE : 'the native-only source capability does not enable this CREATE, listing or identity write');
     const operationId = effect?.operationId;
     if (pin && !nonempty(operationId)) throw new EmbeddedWalletError('tp1_effect_context_required', 'This transaction needs an approved operation.');
-    if (tx?.kind === DACS_STORAGE_ANCHOR_KIND || sourceCreate) return storageProgramAnchor(tx, operationId, context);
+    if (tx?.kind === DACS_STORAGE_ANCHOR_KIND || sourceCreate) return storageProgramAnchor(tx, operationId, context, feeCeilingOs);
     if (tx?.content?.type === 'storageProgram') return storageProgramCreate(tx);
     const { demos, address, auth: rpcAuth } = live;
     const started = generation;
@@ -1589,12 +1601,15 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
     }
   }
 
-  async function storageProgramAnchor(request, operationId, context) {
+  async function storageProgramAnchor(request, operationId, context, feeCeilingOs) {
     if (!journal) throw new EmbeddedWalletError('not_configured', 'an explicit atomic anchor journal is required');
     const { demos, address, auth: rpcAuth } = live;
     const started = generation;
     const source = transport.devnetAgreement || transport.tp1, tp1 = transport.profile === TP1_TRANSPORT_PROFILE;
     const plan = await (pin ? tp1AgreementAnchorPlan : source ? devnetAgreementAnchorPlan : storageAnchorPlan)(request, address, transport);
+    // Only the testnet CREATE needs a limit. Without one nothing is read, leased or asked.
+    const feeLimitOs = pin ? readFeeLimit(feeCeilingOs) : null;
+    if (pin && feeLimitOs === null) throw new EmbeddedWalletError('fee_limit_missing', 'This step came without a readable fee limit. Nothing was signed or sent.');
     await openLane(operationId, plan, started, context);
     const expected = pin ? plan.transaction.content.data[1].metadata.networkBinding : transport.transportBinding;
     const chainIdentity = source ? expected.chainIdentity : DACS_STORAGE_ANCHOR_CHAIN_IDENTITY;
@@ -1636,6 +1651,7 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
       const fee = await nodeRead(demos, started, 'getNetworkParameters', {}, (v) => typeof v?.networkFee === 'number' && typeof v?.rpcFee === 'number');
       debit = nativeDebit({ amountOs: plan.storageFeeOs }, fee);
       if (!debit) throw new EmbeddedWalletError('unsupported', 'the anchor fees cannot be shown exactly before signing');
+      if (pin) keepFeeLimit(debit, feeLimitOs);
       // Record the debit shown for approval before signing. The signed transaction cannot supply these amounts.
       approvedDebitRecord = Object.freeze({
         storageFeeOs: debit.amountOs.toString(), gasOs: debit.gasOs.toString(), networkFeeOs: debit.networkFeeOs.toString(),
@@ -1644,14 +1660,14 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
       consent = await transactionConsent(operationId, plan, debit, address);
       if (pin) pin.check(await pin.ensure());
       await approvedWrite(started, { method: 'sendTransaction', address,
-        purpose: `Create immutable ${plan.artifactKind} for job ${plan.jobId}. Total debit ${formatDem(debit.totalOs)} DEM (${source ? 'explicit independently supplied source pin; single node, finality not established' : 'SIMULATED fixture; no real consensus'}).${review}`,
+        purpose: `Create immutable ${plan.artifactKind} for job ${plan.jobId}. Total debit ${formatDem(debit.totalOs)} DEM (${source ? 'explicit independently supplied source pin; single node, finality not established' : 'SIMULATED fixture; no real consensus'}).${pin ? ` Gas and fees ${formatDem(feesOf(debit))} DEM, limit ${formatDem(feeLimitOs)} DEM.` : ''}${review}`,
         content: { kind: plan.kind, action: 'immutable DACS storage anchor CREATE', artifactKind: plan.artifactKind, jobId: plan.jobId,
           owner: plan.owner, wallet: address, logicalAddress: plan.logicalAddress, storageAddress: plan.storageAddress, programName: plan.programName,
           contentHash: plan.contentHash, contentHashProfile: 'SDK CF-1 signed scope (top-level signature/signatures omitted)', envelopeHash: plan.envelopeHash,
           ...(plan.artifactKind==='Deliverable'?{deliveryBinding:plan.transaction.content.data[1].metadata.deliveryBinding}:{}),
           storageBytes: plan.storageBytes, exactStorageBytes: plan.exactStorageBytes, exactCreate: plan.exactCreate,
           nonce: plan.nonce, timestamp: plan.transaction.content.timestamp, debit: { storageFeeDem: formatDem(plan.storageFeeOs), ...debitView(debit), sellerAmountDem: '0',
-            transactionFeeOs: (debit.gasOs + debit.networkFeeOs + debit.rpcFeeOs + debit.additionalFeeOs).toString(),
+            transactionFeeOs: feesOf(debit).toString(), ...(pin && { feeLimitOs: feeLimitOs.toString() }),
             storageFeeOs: plan.storageFeeOs.toString(),
             note: 'Complete debit: storage fee, SDK gas, network fee, RPC fee and zero additional fee. Exact CREATE bytes, signed fields and every edit are checked before one broadcast.' },
           network: transport.network, chainIdentity, ...(source ? {networkBinding:expected}:{}), evidence: source ? 'Explicit TEST/source pin; not independent review or consensus finality' : EVIDENCE_LABEL, sending: SENDING_NOTE } });
@@ -1667,7 +1683,7 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
         throw new EmbeddedWalletError('payload_mismatch', 'the approved fixture network or denomination changed; nothing was signed');
       }
       if (await nextNonce(demos, started, address) !== plan.nonce) throw new EmbeddedWalletError('stale_plan', 'the wallet nonce changed during approval; nothing was signed');
-      if (pin) await recheckFees(demos, started, debit);
+      if (pin) await recheckFees(demos, started, debit, feeLimitOs);
       if (source) lease = await sourcePhase({ phase: 'signature', binding });
       ({ signed, answer } = await signApproved({ demos, transaction: plan.transaction, nonce: plan.nonce, consent, arm, matches, started }));
       stillCurrent(started);
@@ -1880,8 +1896,8 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
     return broadcastOnce(demos, validity, nonce);
   }
 
-  async function write(method, params, effect, context) {
-    const run = () => method === 'sendTransaction' ? sendTransaction(params, effect, context) : identityWrite(method, params);
+  async function write(method, params, effect, context, feeCeilingOs) {
+    const run = () => method === 'sendTransaction' ? sendTransaction(params, effect, context, feeCeilingOs) : identityWrite(method, params);
     // The native source transport consumes its injected durable public host
     // journal. It must not reuse or reinterpret the synthetic SR-2 lane.
     if(transport.devnetNative && !transport.devnetAgreement) return run();
@@ -1947,7 +1963,8 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
       return live.mnemonic;
     },
 
-    async request({ method, params, effect } = {}) {
+    // `options.feeCeilingOs` is the fee limit of a testnet Agreement CREATE, in OS.
+    async request({ method, params, effect } = {}, options = undefined) {
       // A testnet-tp1 payment or CREATE sets its lane here before signing, then its hash and nonce once signed.
       const context = {};
       try {
@@ -1973,7 +1990,7 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
           const { httpOk,result }=await postToNetworkBinding(transport.bindingUrl,{ headers:{ 'content-type':'application/json',...pin?.relayHeaders() },credentials:'same-origin',body:JSON.stringify({ phase:'readback',address:live.address,hash:params[0].hash }) }, pin, clock); if(!httpOk)throw new EmbeddedWalletError(result.error ?? 'readback_unavailable','native readback is unavailable; no resend is allowed');
           return ok(result);
         }
-        if (writable) return ok(await exclusive(() => write(method, params, effect, context)));
+        if (writable) return ok(await exclusive(() => write(method, params, effect, context, options?.feeCeilingOs)));
         if (method === 'connect') return ok(live.address);
         if (pin && method === 'getWeb2IdentityProofPayload') throw new EmbeddedWalletError('unsupported', HELD_MESSAGE);
         if (pin && method === 'readEffectHistory') return ok(await live.boundary.history(effectLane(params)));

@@ -1,4 +1,5 @@
 import { deliveryWorld, installedBridge, recordWalletCalls } from '../helpers/create-delivery-world.mjs';
+import { TEST_FEE_LIMIT } from '../helpers/fee-limits.mjs';
 import { bridgeReads, openHeldTransport } from '../helpers/relay-world.mjs';
 import { openDurableWalletJournal } from '@kynesyslabs/dacs-client/wallet/durable-journal';
 
@@ -15,5 +16,5 @@ journal.put = async (key, record) => {
   process.send({ requests: calls.length, journalId: journal.journalId, key });
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0);
 };
-await installedBridge(world, held, 'purchase', journal).anchor(input);
+await installedBridge(world, held, 'purchase', journal).anchor(input, TEST_FEE_LIMIT.feeCeilingOs);
 throw new Error('the handoff was not recorded');

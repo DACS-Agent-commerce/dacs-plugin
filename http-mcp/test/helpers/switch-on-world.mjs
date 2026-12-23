@@ -10,6 +10,7 @@ import { sha256Hex } from '../../src/util/ids.mjs';
 import * as evidenceRecorder from '@kynesyslabs/dacs-client/purchase/evidence-recorder';
 import { loadConfig } from '../../src/config.mjs';
 import { startHarness } from './harness.mjs';
+import { TEST_FEE_LIMIT } from './fee-limits.mjs';
 import { fixtureLocator, summaryFor } from '../fixtures/listings.mjs';
 
 export const NODE_ORIGIN = 'https://node.chain.invalid';
@@ -263,7 +264,7 @@ export async function signingPurchase({ h, seed, wallet }) {
   h.app.db.prepare(`UPDATE operations SET status = 'agreement_pending', job_id = ?, state = ?,
     terms = json_set(terms, '$.network', ?, '$.protocol.jobId', ?) WHERE id = ?`)
     .run(request.jobId, JSON.stringify(state), terms.network, request.jobId, args.operationId);
-  const send = () => h.app.services.switchOn.delivery.walletFactoryFor(args.operationId)().request({ method: 'sendTransaction', params: [request] });
+  const send = () => h.app.services.switchOn.delivery.walletFactoryFor(args.operationId)().request({ method: 'sendTransaction', params: [request] }, TEST_FEE_LIMIT);
   return { args, send };
 }
 

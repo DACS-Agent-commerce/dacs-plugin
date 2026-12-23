@@ -20,6 +20,7 @@ const { party, signedAgreement, signingNode, issueCreate, seedNeverSigned, retir
 const { rethrowProtocolUnavailable, deliveryWorld, serveDelivery, SIGNED_HASH, signedHistory, hashOf, installedProtocol, composedProtocol, installedBridge, limitKeepingFactory, recordWalletCalls } = await import('./helpers/create-delivery-world.mjs');
 const { HOUR, bridgeReads, openHeldTransport } = await import('./helpers/relay-world.mjs');
 const { clientAction } = await import('./helpers/switch-on-world.mjs');
+const { TEST_FEE_LIMIT } = await import('./helpers/fee-limits.mjs');
 
 const bytes = value => Buffer.byteLength(canonicalize(value));
 const write = record => ({ op: 'put', lane: record.lane, record });
@@ -529,7 +530,7 @@ async function clientTransition(t, { report = false, lost = false, large = false
     }
     input = { writer: buyer.primaryClaim, artifactKind: 'Agreement', logicalAddress: 'dacs3:agreement:' + jobId, artifact };
     bridge = installedBridge(ports, held, id, h.app.services.clientJournal);
-    const answer = await bridge.anchor(input);
+    const answer = await bridge.anchor(input, TEST_FEE_LIMIT.feeCeilingOs);
     assert.deepEqual([answer.status, answer.code], ['indeterminate', 'outcome_unknown']);
     const request = JSON.parse(Buffer.from(h.app.db.prepare('SELECT request_bytes FROM agreement_create_deliveries WHERE operation_id = ?').get(id).request_bytes).toString());
     const node = new (signingNode(buyer, 1, 7))();
@@ -872,8 +873,8 @@ test('a retire request with a malformed history, a null hash beside a history, a
 test("the purchase view reports a CREATE delivery's retirement as null, pending-retirement or retired from its latest retirement event, and keeps it after a restart", async t => {
   const w = await retirementWorld(t, [observed(7), observed(8)]);
   const delivery = await w.view();
-  assert.deepEqual(Object.keys(delivery), ['id', 'state', 'retirement']);
-  assert.deepEqual(delivery, { id: w.deliveryId, state: 'claimed', retirement: null });
+  assert.deepEqual(Object.keys(delivery), ['id', 'state', 'feeCeilingOs', 'retirement']);
+  assert.deepEqual(delivery, { id: w.deliveryId, state: 'claimed', ...TEST_FEE_LIMIT, retirement: null });
   assert.deepEqual(await w.retire(), pendingRetirement);
   assert.equal((await w.view()).retirement, 'pending-retirement');
   assert.deepEqual(await w.retire(), retired);
@@ -981,7 +982,7 @@ test('two signed Agreements on one app lane retain separate histories and the la
     signed = undefined;
     const w = await claimEvidence(app, { address: buyer.address, nonce, jobId, async issue({ id }) {
       bridge = installedBridge(ports, held, id, h.app.services.clientJournal);
-      const answer = await bridge.anchor(input);
+      const answer = await bridge.anchor(input, TEST_FEE_LIMIT.feeCeilingOs);
       assert.deepEqual([answer.status, answer.code], ['indeterminate', 'outcome_unknown']);
       assert.deepEqual(calls.map(c => c.id), [...jobs.map(j => j.id), id]);
       const request = calls.at(-1).request.params[0];

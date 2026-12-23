@@ -21,6 +21,7 @@ import { createEphemeralWallet } from '../fixtures/wallet.mjs';
 import { linkedUser } from './flows.mjs';
 import { startHarness } from './harness.mjs';
 import { NODE_ORIGIN, accountOf, prepareRefused, routedFetch, switchedOn, tp1Node } from './switch-on-world.mjs';
+import { TEST_FEE_LIMIT } from './fee-limits.mjs';
 
 // The client exports no subpath for its stop record, so it is loaded by file next to the package entry.
 const { bindHostStop } = await import(new URL('./host-stop.mjs', import.meta.resolve('@kynesyslabs/dacs-client')));
@@ -224,7 +225,7 @@ export async function admittedSessionWorld(t, { node = tp1Node(), settings = {},
         const value = { kind: DEVNET_AGREEMENT_KIND, profile: DEVNET_AGREEMENT_PROFILE, artifactKind: 'Agreement', network: 'demos-testnet',
           owner: 'did:demos:agent:' + wallet.slice(2), jobId, logicalAddress: 'agreement', contentHash: 'content', envelopeHash: 'envelope',
           transaction: { content: ['exact request'] } };
-        const answer = await switchOn.delivery.walletFactoryFor(operationId)().request({ method: 'sendTransaction', params: [value] });
+        const answer = await switchOn.delivery.walletFactoryFor(operationId)().request({ method: 'sendTransaction', params: [value] }, TEST_FEE_LIMIT);
         if (answer?.error?.code !== 'outcome_unknown') throw new Error(`the CREATE request answered ${JSON.stringify(answer)}`);
         const start = switchOn.starts.issue(ops.get(accountId, operationId), wallet);
         if (start.id !== startId) throw new Error('the first Start did not take the reserved id');

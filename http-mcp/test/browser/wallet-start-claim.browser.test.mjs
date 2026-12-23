@@ -47,7 +47,7 @@ async function startWallet(t, kind, options = {}) {
       seller: { address: wallet, did: 'did:demos:agent:seller' }, price: { amount: '2.5', asset: 'DEM', amountOs: '2500000000' }, identity: { bundleHash: hash, presentedAt: 0 },
       agreement: { deliverable: { deliverableType: 'text', hash }, deadlineAfterMs: 60_000, generatedAt: 0, deadline: 60_000, sellerBundleHash: hash },
       network: { name: 'TEST', rail: 'demos-native:DEM' }, expiresAt: EXPIRES });
-    return gate.coverCreate(w.session).request({ method: 'sendTransaction', params: [w.request], effect: w.effect });
+    return gate.coverCreate(w.session).request({ method: 'sendTransaction', params: [w.request], effect: w.effect }, w.limits);
   };
   return Object.assign(w, { gate, time, dialogs, signers, phases, claim: () => w.demos.signClaimAuth(DIGEST, RAW) });
 }

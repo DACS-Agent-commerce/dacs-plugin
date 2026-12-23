@@ -328,15 +328,18 @@ function bridgeOver({ held, opened: { journal } }, requestWallet) {
   return createPurchaseWalletBridge({ walletFactory: () => ({ rpcUrl, network, journal, sourceCapability: held.transport, requestWallet }) });
 }
 
-/** The server's own wallet object does not say that it keeps the limit of a CREATE, so the client hands it nothing. */
-export async function refusesUnlimitedWallet(t) {
+/** The client hands a CREATE to the server's own wallet object with its limit, and nothing to one that does not say it keeps limits. */
+export async function serverKeepsLimit(t) {
   const world = await openInstalledPurchases(t), { purchase, opened } = world;
   await planUnsent(world);
   const input = purchase.read().state.protocol.walletAnchor, entries = await journalText(world);
-  const bridge = bridgeOver(world, opened.world.delivery.walletFactoryFor(purchase.id));
-  await assert.rejects(bridge.anchor(input, String(WORLD_NETWORK_FEE_OS)), { code: 'paid-write-limit-unsupported' }, 'the client refuses a wallet that does not keep the limit');
+  const own = opened.world.delivery.walletFactoryFor(purchase.id), limitOs = String(WORLD_NETWORK_FEE_OS);
+  const silent = bridgeOver(world, options => ({ ...own(options), enforcesFeeCeiling: undefined }));
+  await assert.rejects(silent.anchor(input, limitOs), { code: 'paid-write-limit-unsupported' }, 'the client refuses a wallet that does not keep the limit');
   assert.equal(opened.world.delivery.forOperation(purchase.id), null);
   assert.equal(await journalText(world), entries);
+  assert.equal((await bridgeOver(world, own).anchor(input, limitOs)).code, 'outcome_unknown');
+  assert.equal(opened.world.delivery.forOperation(purchase.id).feeCeilingOs, limitOs);
 }
 
 /** Through the client, the wallet double passes a CREATE on once at its limit, and refuses it one OS below. */

@@ -4,6 +4,7 @@
 // Agreement record yet, so the tests post the record that the wallet wrote to its journal, unchanged, to the mounted
 // journal route.
 import { transport as registered } from './helpers/signed-transport-calls.mjs';
+import { TEST_FEE_LIMIT } from './helpers/fee-limits.mjs';
 import './helpers/lift-purchase-hold.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -78,7 +79,7 @@ async function purchase(t) {
     if (p.capability) p.session.setRelayAccess(p.capability);
   };
   await p.reopen();
-  const request = (params) => p.session.request({ method: 'sendTransaction', params: [params], effect: { operationId: 'purchase' } });
+  const request = (params) => p.session.request({ method: 'sendTransaction', params: [params], effect: { operationId: 'purchase' } }, TEST_FEE_LIMIT);
   const use = ({ capability, capabilityHash }) => { p.capability = capability; p.grant = () => s.w.db.prepare('SELECT * FROM signed_relay_grants WHERE capability_hash=?').get(capabilityHash); p.session.setRelayAccess(capability); };
   p.rows = (kind) => indexedDB.committedRecords(LANES[kind]).map(({ kind: record }) => record);
   p.names = () => p.requests.map(({ name }) => name);

@@ -242,6 +242,7 @@ Directory search, accounts, identity reads and identity actions work as usual.
 
 Purchases with `on` need each seller enrolled in the data directory's
 participant enrollment file ([PARTICIPANT-ENROLLMENT.md](PARTICIPANT-ENROLLMENT.md)).
+This version needs a new, empty data directory.
 
 With either value, the portal serves the browser's copy of the SDK's approved
 TP-1 identity record at `/portal/assets/tp1-identity-record.mjs`. Before it

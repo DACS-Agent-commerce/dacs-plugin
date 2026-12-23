@@ -19,9 +19,11 @@ const REQUEST_LIMIT = 64 * 1024, HISTORY_LIMIT = 64;
 /** Statuses that preclude a new Agreement CREATE, even if payment actions remain. */
 export const CLOSED_PURCHASE_STATUSES = new Set(['settled_verified', 'payment_failed', 'payment_mismatch', 'expired', 'terms_changed', 'cancelled', 'superseded', 'agreement_rejected']);
 const fail = code => { throw new OperationError(code, code); };
-const view = row => row && ({ id: row.delivery_id, state: row.state, requestHash: row.request_hash });
+const view = row => row && ({ id: row.delivery_id, state: row.state, requestHash: row.request_hash, feeCeilingOs: row.fee_ceiling_os });
 const capabilityHash = value => sha256Hex(`dacs-create-journal:${value}`);
 const refused = code => ({ success: false, error: { code } });
+// The text of a positive whole number of OS, at most 19 digits. The browser's readFeeLimit has the same rule.
+const FEE_LIMIT = /^[1-9][0-9]{0,18}$/;
 
 // What a shape-checked presented history proves about dispatch. The server holds its own reading of the wallet's
 // dispatch-history rule (the wallet's browser module is never loaded here); the test table keeps the two equal.
@@ -107,8 +109,8 @@ export function createAgreementCreateDelivery({ db, starts, gates, now = () => D
   const purchase = db.prepare("SELECT * FROM operations WHERE id = ? AND kind = 'purchase'");
   const byJob = db.prepare("SELECT id FROM operations WHERE job_id = ? AND kind = 'purchase'");
   const insert = db.prepare(`INSERT INTO agreement_create_deliveries
-    (delivery_id, operation_id, account_id, wallet, terms_hash, kind, request_bytes, request_hash, state, created_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'issued', ?)`);
+    (delivery_id, operation_id, account_id, wallet, terms_hash, kind, request_bytes, request_hash, fee_ceiling_os, state, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'issued', ?)`);
   const rebind = db.prepare(`UPDATE agreement_create_deliveries SET start_record_id = ?, claim_expires_at = ?
     WHERE operation_id = ? AND state = 'issued' AND start_record_id IS ?`);
   const take = db.prepare(`UPDATE agreement_create_deliveries SET state = 'claimed', journal_capability_hash = ?, claimed_at = ?
@@ -170,17 +172,20 @@ export function createAgreementCreateDelivery({ db, starts, gates, now = () => D
     if (!operation) fail('delivery_unbound');
     const terms = JSON.parse(operation.terms);
     return () => ({
+      // The client gives a limit only to a wallet that says it keeps one: it is saved here and the browser wallet refuses above it.
+      enforcesFeeCeiling: true,
       getPublicAccount: () => ({ address: terms.buyer.wallet }),
       getWriteProfile: () => ({ profile: DEVNET_AGREEMENT_PROFILE, network: terms.network, transactionKinds: [DEVNET_AGREEMENT_KIND] }),
-      request: input => request(input, operationId),
+      request: (input, options) => request(input, operationId, options?.feeCeilingOs),
     });
   }
-  async function request({ method, params }, operationId) {
+  async function request({ method, params }, operationId, feeCeilingOs) {
     const value = Array.isArray(params) && params.length === 1 && params[0];
     if (method !== 'sendTransaction' || !value || typeof value !== 'object' || Array.isArray(value)
       || value.kind !== DEVNET_AGREEMENT_KIND || value.profile !== DEVNET_AGREEMENT_PROFILE || value.artifactKind !== 'Agreement') return refused('delivery_refused');
     const bytes = Buffer.from(canonicalize(value));
     if (bytes.length > REQUEST_LIMIT) return refused('delivery_refused');
+    if (typeof feeCeilingOs !== 'string' || !FEE_LIMIT.test(feeCeilingOs)) return refused('fee_limit_missing');
     return transaction(db, () => {
       const operation = purchase.get(operationId ?? byJob.get(value.jobId)?.id ?? null);
       const terms = operation && JSON.parse(operation.terms);
@@ -190,7 +195,7 @@ export function createAgreementCreateDelivery({ db, starts, gates, now = () => D
       if (JSON.parse(operation.state).protocol?.stage !== 'agreement-signing') return refused('delivery_unbound');
       const deliveryId = gates.deliveryIdFor ? gates.deliveryIdFor(operation.id) : random(16).toString('base64url');
       insert.run(deliveryId, operation.id, operation.account_id, terms.buyer.wallet, operation.terms_hash,
-        value.kind, bytes, sha256Hex(bytes.toString()), new Date(now()).toISOString());
+        value.kind, bytes, sha256Hex(bytes.toString()), feeCeilingOs, new Date(now()).toISOString());
       return refused('outcome_unknown');
     });
   }
@@ -302,7 +307,7 @@ export function createAgreementCreateDelivery({ db, starts, gates, now = () => D
     const [, , wallet] = JSON.parse(lane);
     return transaction(db, () => new Set(laneHashes.all(excludeDeliveryId, wallet, lane).map(row => row.hash)));
   }
-  return { walletFactory: () => ({ request, getPublicAccount: () => null, getWriteProfile: () => null }), walletFactoryFor,
+  return { walletFactory: () => ({ request: (input, options) => request(input, undefined, options?.feeCeilingOs), getPublicAccount: () => null, getWriteProfile: () => null }), walletFactoryFor,
     forOperation, hasReadbackHash, retire, bindStart, claim, admitJournal, appendPass, events, browserStageHashesForLane, effectAuthority, gate,
     appendEvent: ({ deliveryId, kind, body }) => transaction(db, () => {
       if (!['browser-stage', 'result', 'retirement'].includes(kind)) fail('invalid_event');

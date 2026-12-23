@@ -8,6 +8,7 @@ import { anchorRequest, memoryAnchorJournal, FIXTURE_IDENTITY, digest } from './
 import { createFakeIndexedDb } from './indexeddb-double.mjs';
 import { authority, payment, transport } from './portal-tp1.mjs';
 import { createFakeClock, createFakeLocks } from './wallet-fence-doubles.mjs';
+import { TEST_FEE_LIMIT } from './fee-limits.mjs';
 
 const { Demos, validateMnemonic } = await import('../../public/portal/embedded-wallet/demos-runtime.mjs');
 
@@ -67,7 +68,7 @@ export function checkAuthentication(address, { identity, timestamp, signature })
  * through the installed effect transport. `receive(init)` answers a request to the RPC route in the relay's place,
  * `reply(extra, answer)` replaces the relay's answer to a confirmTx or broadcastTx, `phase(name)` the binding answer,
  * and `onStop(count)` runs before each stop read. `events` lists what was reached. `open(options)` creates the session.
- * `largest` makes the Agreement CREATE the largest one the wallet and the portal accept.
+ * `largest` makes the Agreement CREATE the largest one the wallet and the portal accept. A CREATE is sent with the fee limit in `limits`.
  */
 export async function transactionWallet(t, kind, { profile = 'testnet-tp1', extend = (Runtime) => Runtime, open = createSdkWalletSession, largest = false } = {}) {
   const tp = profile === 'testnet-tp1', simulated = profile === 'simulated-loopback';
@@ -201,7 +202,8 @@ export async function transactionWallet(t, kind, { profile = 'testnet-tp1', exte
   };
   await w.reload();
   const effect = w.effect = { operationId: 'purchase', approval: () => false };
-  w.send = (options = effect, session = w.session) => session.request({ method: 'sendTransaction', params: [request], effect: options });
+  if (create) w.limits = TEST_FEE_LIMIT;
+  w.send = (options = effect, session = w.session) => session.request({ method: 'sendTransaction', params: [request], effect: options }, w.limits);
   w.resume = () => w.session.request({ method: 'resumeEffect', params: [{ lane }], effect: { ...effect, approval: () => true } });
   return w;
 }

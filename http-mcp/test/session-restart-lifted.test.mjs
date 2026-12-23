@@ -11,6 +11,7 @@ const { DEVNET_AGREEMENT_KIND, DEVNET_AGREEMENT_PROFILE, OFFLINE_AGREEMENT_MODE 
 const { databaseRows } = await import('./helpers/database-rows.mjs');
 const { prepareRefused, recoveryRow } = await import('./helpers/switch-on-world.mjs');
 const { admittedSessionWorld } = await import('./helpers/admitted-session.mjs');
+const { TEST_FEE_LIMIT } = await import('./helpers/fee-limits.mjs');
 
 const journalBytes = async (world) => JSON.stringify(await world.h.app.services.clientJournal.entries());
 const purchaseRows = (world) => world.h.app.db.prepare("SELECT COUNT(*) AS n FROM operations WHERE kind = 'purchase'").get().n;
@@ -104,7 +105,7 @@ test('a purchase seeded with a claimed delivery reads back as claimed through th
     envelopeHash: 'envelope', transaction: { content: ['exact request'] } };
   const check = (store) => {
     const found = store.forOperation(operationId);
-    assert.deepEqual(found, { id: delivery.id, state: 'claimed', requestHash: delivery.requestHash, retirement: null });
+    assert.deepEqual(found, { id: delivery.id, state: 'claimed', requestHash: delivery.requestHash, feeCeilingOs: TEST_FEE_LIMIT.feeCeilingOs, retirement: null });
     const admitted = store.admitJournal({ operationId, presented: delivery.journalCapability });
     assert.equal(Buffer.from(admitted.request_bytes).toString(), canonicalize(request));
     assert.throws(() => store.admitJournal({ operationId, presented: 'x'.repeat(43) }), { code: 'not_found' });

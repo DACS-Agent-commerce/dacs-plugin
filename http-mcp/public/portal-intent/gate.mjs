@@ -32,7 +32,7 @@
 // back as before; a later drop changes nothing about it.
 import {
   IntentMismatch, describeIntent, identityMessage, delegationMessage, agreementMessage,
-  anchorAuthorizationMessage, brokerChallengeMessage, checkAgreementCreate,
+  anchorAuthorizationMessage, brokerChallengeMessage, checkAgreementCreate, createFeeLimit, TP1_KIND,
   OPERATOR_AUTH_SIGNATURES, OPERATOR_AUTH_TOTAL, TP1_BROADCAST_CLAIM_AUTH_SIGNATURES,
 } from './intent.mjs';
 
@@ -290,19 +290,21 @@ export function createIntentGate({ approve, checkDelegation = null, now = () => 
     // the same request(), with every step inside it fenced by this Start
     // (fenceSdk) until it is issued. One-shot: its scope, and with it the
     // auth-signature bound, is taken here, so a second invocation is refused
-    // instead of starting a fresh allowance.
+    // instead of starting a fresh allowance. A testnet CREATE is passed on only
+    // with a fee limit this Start allows; the wallet keeps that limit.
     coverCreate(provider) {
-      current('agreementCreate');
+      const approved = current('agreementCreate');
       const scope = { mine: generation, auth: new Map(), issued: false, stopped: null };
       let invoked = false;
       return Object.freeze({
-        request: async (args) => {
+        request: async (args, options) => {
           if (invoked) throw new IntentMismatch('step', 'this start\'s Agreement CREATE was already handed to the wallet once; it is never requested again');
+          if (approved.profile === TP1_KIND) createFeeLimit(approved, options?.feeCeilingOs);
           invoked = true;
           if (createRequest) throw new IntentMismatch('step', 'another Agreement CREATE request is still running in this wallet');
           createRequest = scope;
           try {
-            const answer = await provider.request(args);
+            const answer = await provider.request(args, options);
             // The session can wrap a refused node read, confirm or signature
             // in its own failure (nodeRead and confirmed catch them); report
             // the fence's reason, as the buyer is told.

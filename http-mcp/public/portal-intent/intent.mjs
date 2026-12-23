@@ -645,6 +645,17 @@ export function brokerChallengeMessage(intent, message, { origin, agreementHash,
   return { message };
 }
 
+/** One write's fee limit as a BigInt, or null when `value` is not the text of a positive whole number of OS of at most 19 digits. */
+export const readFeeLimit = value => typeof value === 'string' && /^[1-9][0-9]{0,18}$/.test(value) ? BigInt(value) : null;
+
+/** The fee limit for this Start's Agreement CREATE, as a BigInt. Refuses `fee` when it is unreadable or above the approved Start's. */
+export function createFeeLimit(intent, value) {
+  const limit = readFeeLimit(value);
+  if (limit === null) refuse('fee', 'the Agreement CREATE came without a readable fee limit');
+  if (limit > BigInt(intent.fees.perWriteOs)) refuse('fee', `the Agreement CREATE's fee limit is above the approved ${formatDem(BigInt(intent.fees.perWriteOs))} DEM per write`);
+  return limit;
+}
+
 // The transaction fee excludes storage. The session still pays the whole debit.
 function transactionFee(debit, total) {
   const fee = osAmount(debit.transactionFeeOs);

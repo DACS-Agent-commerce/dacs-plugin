@@ -36,9 +36,9 @@ test("the installed client frees a wallet after an unsent Agreement and after a 
   await t.test('a payment the wallet has claimed is not cancelled', cases.keepsClaimed);
 });
 
-test('a chat server CREATE is refused paid-write-limit-unsupported with nothing handed out, and the wallet double that keeps the limit signs once at the limit and never above it', async t => {
+test('a chat server CREATE is saved with its limit, is refused paid-write-limit-unsupported with nothing handed out when the server does not say it keeps limits, and the wallet double that keeps the limit signs once at the limit and never above it', async t => {
   await t.test('the wallet double keeps the limit', cases.doubleKeepsLimit);
-  await t.test("the server's own wallet object is refused", cases.refusesUnlimitedWallet);
+  await t.test("the server's own wallet object is given the limit", cases.serverKeepsLimit);
   await t.test('the client names the limit and the wallet double keeps it', cases.limitThroughClient);
 });
 

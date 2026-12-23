@@ -247,6 +247,7 @@ test('lost confirmation and broadcast answers close their stages without retry',
 import { readFile } from 'node:fs/promises';
 import { transactionWallet as wallet } from '../helpers/tp1-transaction-wallet.mjs';
 import { memoryAnchorJournal, digest } from '../helpers/dacs-storage-anchor-wallet-fixture.mjs';
+import { READABLE_FEE_LIMITS, UNREADABLE_FEE_LIMITS } from '../helpers/fee-limits.mjs';
 import { canonicalValue } from '../../public/portal/embedded-wallet/canonical-value.mjs';
 import { MAX_SIGNED_BYTES } from '../../public/portal/embedded-wallet/effect-records.mjs';
 
@@ -1078,3 +1079,77 @@ for (const [label, fee] of [
     assert.equal(result.error.code, 'unsupported');
   });
 }
+
+// The fee limit of a testnet Agreement CREATE. The world's node takes 2 DEM network and 3 DEM RPC fee; the SDK's gas is 1 DEM.
+const CREATE_FEES_OS = 6_000_000_000n;
+const LIMIT_EXCEEDED = "The network's fees for this step are above the limit you approved for it. Nothing was signed or sent. Cancel this purchase in ChatGPT.";
+async function limitedWallet(t, feeCeilingOs) {
+  const w = await wallet(t, 'create');
+  w.limits = { feeCeilingOs: String(feeCeilingOs) };
+  return w;
+}
+const notSigned = (w, prompts) => assert.deepEqual([w.prompts.length, w.inputs, w.events.includes('sign'), w.confirms, w.sent, w.rows()], [prompts, [], false, [], undefined, []]);
+
+test('the wallet refuses a TP-1 CREATE without a readable limit before any node read, lease, approval or signature', async (t) => {
+  const w = await wallet(t, 'create'), { nodeCall, connect } = w.demos, reads = [];
+  w.demos.nodeCall = function read(...args) { reads.push(args[0]); return nodeCall.apply(this, args); };
+  w.demos.connect = function open(...args) { reads.push('connect'); return connect.apply(this, args); };
+  const locks = [], { request } = w.locks, before = [w.reads, w.stopReads];
+  w.locks.request = (name, ...rest) => { locks.push(name); return request.call(w.locks, name, ...rest); };
+  for (const limits of [undefined, null, {}, ...UNREADABLE_FEE_LIMITS.map((feeCeilingOs) => ({ feeCeilingOs }))]) {
+    w.limits = limits;
+    assert.deepEqual(await w.send(), { success: false, data: null, error: { code: 'fee_limit_missing', message: 'This step came without a readable fee limit. Nothing was signed or sent.' } }, JSON.stringify(limits));
+    assert.deepEqual([reads, w.events, w.prompts, w.inputs, w.auths, w.posts, w.rows(), locks, [w.reads, w.stopReads]], [[], [], [], [], [], [], [], [], before]);
+  }
+  w.restore();
+  for (const readable of READABLE_FEE_LIMITS) {
+    const asked = await limitedWallet(t, readable), answer = await asked.send();
+    assert.deepEqual([answer.success, answer.error?.code], BigInt(readable) >= CREATE_FEES_OS ? [true, undefined] : [false, 'fee_limit_exceeded'], readable);
+    asked.restore();
+  }
+});
+
+test('the wallet signs a CREATE whose gas and fees equal the limit and refuses one OS more before it asks for approval', async (t) => {
+  const equal = await limitedWallet(t, CREATE_FEES_OS);
+  checkStages(equal, await equal.send());
+  assert.match(equal.prompts[0].purpose, / Gas and fees 6 DEM, limit 6 DEM\./);
+  assert.equal(equal.prompts[0].content.debit.feeLimitOs, String(CREATE_FEES_OS));
+  assert.deepEqual(Object.keys(equal.journal.get(equal.nonceLane).approved.debit).sort(),
+    ['additionalFeeOs', 'gasOs', 'networkFeeOs', 'rpcFeeOs', 'storageFeeOs', 'totalOs'], 'the saved debit keeps its members');
+  equal.restore();
+  const above = await limitedWallet(t, CREATE_FEES_OS - 1n), answer = await above.send();
+  assert.deepEqual([answer.success, answer.error.code], [false, 'fee_limit_exceeded']);
+  notSigned(above, 0);
+});
+
+test('fees that rise above the limit after the approval are refused before the signature', async (t) => {
+  for (const [limit, code] of [[CREATE_FEES_OS, 'fee_limit_exceeded'], [CREATE_FEES_OS + 1_000_000_000n, 'payload_mismatch']]) {
+    const w = await limitedWallet(t, limit);
+    w.onConsent = () => { w.fee.rpcFee++; };
+    assert.equal((await w.send()).error.code, code);
+    notSigned(w, 1);
+    w.restore();
+  }
+});
+
+test('a CREATE that changes between approval and signing is not signed, and the limit does not open that', async (t) => {
+  for (const [label, change] of [['the fee in the content', (c) => { c.transaction_fee.rpc_fee = '4000000000'; }], ['the CREATE bytes', (c) => { c.data[1].programName += '-other'; }]]) {
+    const w = await limitedWallet(t, CREATE_FEES_OS + 1_000_000_000n);
+    let changed = false;
+    w.atInner = ({ content }) => { changed = true; change(content); };
+    assert.equal((await w.send()).success, false, label);
+    assert.deepEqual([changed, w.prompts.length, w.inputs, w.confirms, w.sent, w.rows()], [true, 1, [], [], undefined, []], label);
+    w.restore();
+  }
+});
+
+test('a fee limit refusal is answered with its own code and not as an unknown outcome', async (t) => {
+  for (const point of ['before the approval', 'before the signature']) {
+    const late = point === 'before the signature', w = await limitedWallet(t, late ? CREATE_FEES_OS : CREATE_FEES_OS - 1n);
+    if (late) w.onConsent = () => { w.fee.networkFee++; };
+    assert.deepEqual(await w.send(), { success: false, error: { code: 'fee_limit_exceeded', message: LIMIT_EXCEEDED }, data: { lane: w.lane, state: 'held',
+      feesOs: String(late ? CREATE_FEES_OS + 1_000_000_000n : CREATE_FEES_OS), feeLimitOs: w.limits.feeCeilingOs } }, point);
+    notSigned(w, Number(late));
+    w.restore();
+  }
+});

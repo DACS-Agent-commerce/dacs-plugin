@@ -18,6 +18,7 @@ import { startHarness } from './harness.mjs';
 import { switchedOn, routedFetch, tp1Node } from './switch-on-world.mjs';
 import { BUYER, HOUR, testClock } from './relay-world.mjs';
 import { deliveryWorld, UNREACHABLE_SELLER } from './create-delivery-world.mjs';
+import { TEST_FEE_LIMIT } from './fee-limits.mjs';
 
 /** Boots the process on a scripted node, with `clock` as its time, and can restart it with purchases off. */
 export async function evidenceApp(t, namespace = recorderNamespace, off = {}, clock = testClock()) {
@@ -53,7 +54,7 @@ export async function claimEvidence({ h, clock, ports }, { nonce = 1, address = 
   h.app.services.switchOn.reserveEffectIds({ operationId: id, accountId, wallet: address, effect: 'agreementSubmit' });
   const wallet = delivery.walletFactoryFor(id)();
   if (issue) record = await issue({ id, jobId });
-  else assert.equal((await wallet.request({ method: 'sendTransaction', params: [value] })).error.code, 'outcome_unknown');
+  else assert.equal((await wallet.request({ method: 'sendTransaction', params: [value] }, TEST_FEE_LIMIT)).error.code, 'outcome_unknown');
   const start = starts.issue(operation, address);
   assert.ok(delivery.bindStart({ operationId: id, start }));
   const claimed = delivery.claim({ operationId: id, start, consume() {}, mintRelay() {} });
@@ -356,7 +357,7 @@ export async function seedNeverSigned(world, { planned = 7, chainIdentity = 'c1'
   const wallet = world.wallet.address, operationId = world.operationId ?? 'purchase';
   const request = { ...world.request, network, transaction: { content: { chainIdentity, nonce: planned } } };
   const handoff = world.delivery.walletFactoryFor(operationId)();
-  assert.equal((await handoff.request({ method: 'sendTransaction', params: [request] })).error.code, 'outcome_unknown');
+  assert.equal((await handoff.request({ method: 'sendTransaction', params: [request] }, TEST_FEE_LIMIT)).error.code, 'outcome_unknown');
   const start = world.starts.issue(world.load(operationId), wallet);
   assert.ok(world.delivery.bindStart({ operationId, start }));
   const claim = world.delivery.claim({ operationId, start, consume() {}, mintRelay() {} });

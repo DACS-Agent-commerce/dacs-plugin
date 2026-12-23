@@ -16,6 +16,7 @@ import { loadPurchase, seedAgreement } from './create-delivery-world.mjs';
 import { HOUR, recordingLogger } from './relay-world.mjs';
 import { buyerRequests, signedNode } from './signed-relay-world.mjs';
 import { NODE_ORIGIN, TRANSPORT_AUTHORITY, routedFetch, tp1Node } from './switch-on-world.mjs';
+import { TEST_FEE_LIMIT } from './fee-limits.mjs';
 
 /**
  * Starts the enabled app over `node`; `relay: 'reject'` makes the keyless relay factory fail. `portal` and `agreementCreate` are the
@@ -58,6 +59,6 @@ export async function appWorld(t, previous) {
   const load = () => loadPurchase(db, 'purchase');
   const w = { db, wallet, load, delivery: sdk.delivery, relayAccess: sdk.relayAccess, admission: portal.signedAdmission, nativeTransport: portal.signedTransport,
     owner: sdk.owner, transportBinding: portal.nativeProfile.transportBinding, start: () => sdk.starts.issue(load(), wallet.address),
-    send: request => sdk.delivery.walletFactoryFor('purchase')({ anchorJournal: null }).request({ method: 'sendTransaction', params: [request] }) };
+    send: request => sdk.delivery.walletFactoryFor('purchase')({ anchorJournal: null }).request({ method: 'sendTransaction', params: [request] }, TEST_FEE_LIMIT) };
   return { w, wallet, clock, node, logger, passive, close, dataDir: config.dataDir, ...buyerRequests({ wallet: () => wallet, clock, origin: () => origin, publicOrigin: config.publicOrigin }) };
 }

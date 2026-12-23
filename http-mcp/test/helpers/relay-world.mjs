@@ -192,8 +192,8 @@ export async function retainCreate(h, operationId, { wallet, retained, stage }, 
   const { db, services: { switchOn, clientJournal } } = h.app;
   const bytes = Buffer.from(JSON.stringify(retained));
   db.prepare(`INSERT INTO agreement_create_deliveries
-    (delivery_id, operation_id, account_id, wallet, terms_hash, kind, request_bytes, request_hash, state, created_at)
-    VALUES (?, ?, ?, ?, 'terms', ?, ?, ?, 'claimed', ?)`)
+    (delivery_id, operation_id, account_id, wallet, terms_hash, kind, request_bytes, request_hash, fee_ceiling_os, state, created_at)
+    VALUES (?, ?, ?, ?, 'terms', ?, ?, ?, '1', 'claimed', ?)`)
     .run(operationId, operationId, h.app.services.accounts.walletOwner(wallet), wallet, retained.kind, bytes,
       createHash('sha256').update(bytes).digest('hex'), new Date(START).toISOString());
   if (event) switchOn.delivery.appendEvent({ deliveryId: operationId, kind: 'browser-stage', body: stage });
