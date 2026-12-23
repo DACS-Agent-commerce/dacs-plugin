@@ -263,17 +263,30 @@ export function replaceOnce(checkout, relative, from, to) {
   writeFileSync(file, parts.join(to));
 }
 
+/** Sets the pinned `OWNER_APPROVALS` package list on the second owner line in a disposable checkout's verifier. */
+export function setApprovedPackages(checkout, packages) {
+  const file = path.join(checkout, VERIFIER);
+  const text = readFileSync(file, 'utf8');
+  const entries = packages.map(({ name, version, integrity }) => ({ name, version, integrity }));
+  const updated = text.replace(
+    /const OWNER_APPROVALS = \[[\s\S]*?\n\];/,
+    `const OWNER_APPROVALS = [\n  { hash: '${FIXTURE_OWNER_LINE_HASHES[0]}', packages: [] },\n  { hash: '${FIXTURE_OWNER_LINE_HASHES[1]}', packages: ${JSON.stringify(entries)} },\n];`,
+  );
+  if (updated === text && !text.includes(`hash: '${FIXTURE_OWNER_LINE_HASHES[0]}'`)) throw new Error('OWNER_APPROVALS block not found in verifier');
+  writeFileSync(file, updated);
+}
+
 /**
  * A job checkout, edited by `plant`, that is its own Git repository. Its copy of the verifier expects the hashes of the fixture's
- * owner lines; only those two expected hashes differ from the committed file.
+ * owner lines with empty covered-package lists by default (pass `approvedPackages` to cover specific packages).
  */
-export function makeBuyerCheckout(plant) {
+export function makeBuyerCheckout(plant, { approvedPackages = [] } = {}) {
   const checkout = makeJobCheckout(plant);
   cpSync(path.join(REPO_ROOT, 'public-gate.config.json'), path.join(checkout, 'public-gate.config.json'));
   git(checkout, ['init', '-q']);
   const expected = readFileSync(path.join(checkout, VERIFIER), 'utf8').match(/'[0-9a-f]{64}'/g);
   if (expected?.length !== 2) throw new Error('the verifier holds exactly two expected hashes');
-  expected.forEach((hash, index) => replaceOnce(checkout, VERIFIER, hash, `'${FIXTURE_OWNER_LINE_HASHES[index]}'`));
+  setApprovedPackages(checkout, approvedPackages);
   return checkout;
 }
 

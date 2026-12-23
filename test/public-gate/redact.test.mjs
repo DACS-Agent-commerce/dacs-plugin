@@ -7,9 +7,11 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { context, finalReport, importScenarios, validEvidence, validState } from '../ci/import-check-evidence.test.mjs';
 import * as output from '../../scripts/public-gate/redact.mjs';
+import { createFetchPlan, makeBuyerArchiveBundle } from '../lib/buyer-fetch-double.mjs';
 import {
   REPO_ROOT, ROOT_COMMIT, cleanScannerArgs, completeArgs, createRepo, expectedScanIdentity, expectedWordingListSha256, makeTempDir, runCheckReport, runGate, writeList,
 } from '../lib/gate-fixtures.mjs';
+import { approvalRecord, BUYER_ROOTS, CLIENT, CORE, DEMOSDK, lockSdkPackage, makeBuyerCheckout, NODE, setApprovedPackages, VERIFIER } from '../lib/workflow-fixtures.mjs';
 
 const PRIVATE_VALUE = ['onyx', 'meridian'].join('-');
 const AWKWARD_PATH = `has space/${PRIVATE_VALUE}\nline.txt`;
@@ -78,6 +80,38 @@ const scenarios = {
     const result = spawnSync(process.execPath, [path.join(checkout, 'scripts', 'ci', 'test-all.mjs')], { cwd: checkout, encoding: 'utf8' });
     assert.equal(result.status, 1);
     assert.match(result.stdout, /^test-all: stdio typecheck and unit tests: fail \(sdk-input-refused\)$/m);
+    leaksNothing(result.stdout, result.stderr);
+  },
+  'verify-buyer-archives.stdout': () => {
+    const bundle = makeBuyerArchiveBundle([
+      { name: CORE, version: '0.1.0-alpha.2' }, { name: CLIENT, version: '0.1.0-alpha.2' },
+      { name: NODE, version: '0.1.0-alpha.2' }, { name: DEMOSDK, version: '4.0.35' },
+    ]);
+    const checkout = makeBuyerCheckout(({ editJson }) => {
+      for (const root of BUYER_ROOTS) for (const item of bundle) lockSdkPackage(editJson, root, item);
+      lockSdkPackage(editJson, 'http-mcp', bundle.find((item) => item.name === CORE));
+    });
+    setApprovedPackages(checkout, bundle.filter((item) => item.name !== DEMOSDK));
+    const record = approvalRecord(checkout);
+    const plan = {};
+    for (const line of record.packages) plan[line.locator] = { kind: 'file', file: bundle.find((item) => item.name === line.name).file };
+    const demo = readJson(path.join(checkout, 'stdio-mcp', 'package-lock.json')).packages[`node_modules/${DEMOSDK}`];
+    plan[demo.resolved] = { kind: 'file', file: bundle.find((item) => item.name === DEMOSDK).file };
+    const fetchDouble = createFetchPlan(plan);
+    const outDir = makeTempDir('verify-stdout');
+    const recordFile = path.join(outDir, 'approval.json');
+    const candidateDir = path.join(outDir, 'candidate');
+    writeFileSync(recordFile, JSON.stringify(record));
+    mkdirSync(candidateDir);
+    const result = spawnSync(process.execPath, [path.join(checkout, VERIFIER), '--approval-record', recordFile, '--repo', checkout, '--candidate-dir', candidateDir], {
+      encoding: 'utf8',
+      env: { ...process.env, ...fetchDouble.env, SECRET_ENV: PRIVATE_VALUE },
+    });
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stderr, '');
+    const receipt = JSON.parse(result.stdout);
+    assert.deepEqual(Object.keys(receipt).sort(), ['archives', 'candidateDir', 'revision']);
+    assert.equal(receipt.archives.length, 4);
     leaksNothing(result.stdout, result.stderr);
   },
   'verify-buyer-archives.stderr': () => {

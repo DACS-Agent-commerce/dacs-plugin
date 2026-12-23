@@ -4,15 +4,16 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { isDeepStrictEqual } from 'node:util';
 import { isReleaseReadyKnownFindings, readKnownFindings } from '../../scripts/ci/import-check-known.mjs';
-import { candidateArchiveName } from '../../scripts/ci/sdk-input.mjs';
+import { candidateArchiveName, MAX_ARCHIVE_BYTES } from '../../scripts/ci/sdk-input.mjs';
 import { MATRIX } from '../../scripts/ci/test-all.mjs';
 import { fixture as installedClient } from '../../stdio-mcp/test/thin-plugin-fixture.mjs';
+import { createFetchPlan, makeBuyerArchiveBundle } from '../lib/buyer-fetch-double.mjs';
 import { REPO_ROOT, makeTempDir } from '../lib/gate-fixtures.mjs';
 import { CAPABILITY_FIXTURES, EARLIER_CHECKER } from '../lib/import-check-flow-fixtures.mjs';
 import { IMPORT_ROWS, importSteps, interruptRunner, isRunning, makeImportProject, plantSuites, projectEnvironment, resultsOf, run, runTestAll, RUNNER, writeExecutable, writeFixtureConfig, writeReports } from '../lib/matrix-fixtures.mjs';
 import { HTTP_TOOLS } from '../lib/real-graph-acceptance.mjs';
 import {
-  approvalLine, approvalRecord, BUYER_ROOTS, CLIENT, CORE, DEMOSDK, directoryOf, integrityOf, jobsOf, lockedPackages, lockSdkPackage, makeBuyerCheckout, NODE, otherIntegrity, parseStep, readJson, replaceOnce, stepsOf,
+  approvalLine, approvalRecord, BUYER_ROOTS, CLIENT, CORE, DEMOSDK, directoryOf, integrityOf, jobsOf, lockedPackages, lockSdkPackage, makeBuyerCheckout, NODE, otherIntegrity, parseStep, readJson, replaceOnce, setApprovedPackages, stepsOf,
   VERIFIER, withoutNetwork, workflows,
 } from '../lib/workflow-fixtures.mjs';
 
@@ -987,8 +988,119 @@ test('the buyer runner calls the real verifier once and starts nothing after any
 
   refuses('the buyer runner refuses the fixture owner lines under the committed verifier', UNAVAILABLE, OWNER_LINES, { change: ({ projectRoot }) => cpSync(path.join(REPO_ROOT, VERIFIER), path.join(projectRoot, VERIFIER)) });
   refuses('the buyer runner refuses a changed core line and names the package', REFUSED, named(CORE), { edit: (record) => { Object.assign(lineOf(record, CORE), approvalLine({ ...lineOf(record, CORE), integrity: otherIntegrity(lineOf(record, CORE).integrity) })); } });
-  refuses('the buyer runner starts no later child while the archive download is not built', UNAVAILABLE, 'archive download unavailable');
   await Promise.all(running);
+});
+
+/** Builds a real-verifier buyer runner fixture with valid .tgz archives, real sdk-input and a fetch plan. */
+function makeRealDownloadRunnerFixture({ extra = [], approve = 'all', bundleOptions = {} } = {}) {
+  const fixture = makeBuyerProject({ extra });
+  cpSync(path.join(fixture.projectRoot, 'scripts', 'ci', 'sdk-input-real.mjs'), path.join(fixture.projectRoot, SDK_INPUT));
+  const locks = readJson(path.join(fixture.projectRoot, 'stdio-mcp', 'package-lock.json')).packages;
+  const pkgs = [CORE, CLIENT, NODE, DEMOSDK, ...extra.map(({ name }) => name)].map((name) => ({ name, version: locks[`node_modules/${name}`].version }));
+  const bundle = makeBuyerArchiveBundle(pkgs, bundleOptions);
+  for (const root of BUYER_ROOTS) {
+    const pkgPath = path.join(fixture.projectRoot, root, 'package.json');
+    const lockPath = path.join(fixture.projectRoot, root, 'package-lock.json');
+    const manifest = readJson(pkgPath);
+    const lock = readJson(lockPath);
+    for (const item of bundle) {
+      manifest.dependencies = { ...manifest.dependencies, [item.name]: item.version };
+      lock.packages[''].dependencies = { ...lock.packages[''].dependencies, [item.name]: item.version };
+      lock.packages[`node_modules/${item.name}`] = { ...lock.packages[`node_modules/${item.name}`], version: item.version, resolved: `https://registry.npmjs.org/${item.name}/-/${item.name.split('/').at(-1)}-${item.version}.tgz`, integrity: item.integrity };
+    }
+    writeFileSync(pkgPath, JSON.stringify(manifest));
+    writeFileSync(lockPath, JSON.stringify(lock));
+  }
+  const httpLockPath = path.join(fixture.projectRoot, 'http-mcp', 'package-lock.json');
+  const httpLock = readJson(httpLockPath);
+  const coreItem = bundle.find((item) => item.name === CORE);
+  httpLock.packages[`node_modules/${CORE}`] = { ...httpLock.packages[`node_modules/${CORE}`], version: coreItem.version, integrity: coreItem.integrity };
+  writeFileSync(httpLockPath, JSON.stringify(httpLock));
+  const sdkItems = bundle.filter((item) => item.name !== DEMOSDK);
+  if (approve === 'all') setApprovedPackages(fixture.projectRoot, sdkItems);
+  else if (Array.isArray(approve)) setApprovedPackages(fixture.projectRoot, approve);
+  const recordObj = approvalRecord(fixture.projectRoot);
+  const recordText = JSON.stringify(recordObj);
+  fixture.env.DACS_BUYER_APPROVAL_RECORD = recordText;
+  const archives = bundle.sort((a, b) => (a.name < b.name ? -1 : 1)).map((item) => ({ ...item, file: item.filename, content: item.bytes.toString('utf8'), label: LABELS[item.name] }));
+  adjust(fixture, { archives });
+  const demoUrl = readJson(path.join(fixture.projectRoot, 'stdio-mcp', 'package-lock.json')).packages[`node_modules/${DEMOSDK}`].resolved;
+  const plan = {};
+  for (const line of recordObj.packages) plan[line.locator] = { kind: 'file', file: bundle.find((item) => item.name === line.name).file };
+  plan[demoUrl] = { kind: 'file', file: bundle.find((item) => item.name === DEMOSDK).file };
+  return { fixture, bundle, sdkItems, recordObj, demoUrl, plan };
+}
+
+test('buyer runner with real verifier enforces approval coverage (T49), archive checks (T45), full download to installs (T46) and pending non-credit (T48)', async (t) => {
+  const realSteps = BUYER_STEPS.filter((step) => step !== 'verify' && step !== 'sdk-input');
+
+  await t.test('T49: an approval with empty list, missing package or wrong digest refuses in runBuyerRow with zero requests', async () => {
+    const empty = makeRealDownloadRunnerFixture({ approve: [] });
+    const fd1 = createFetchPlan(empty.plan);
+    const r1 = await assertBuyerRow(empty.fixture, 'fail (buyer-verify-refused)', [], { env: { NODE_OPTIONS: `${fd1.env.NODE_OPTIONS} --import=${beside(empty.fixture, 'pin.mjs')}` } });
+    assert.ok(r1.stderr.includes("not covered by the owner's approval"));
+    assert.deepEqual(fd1.requests(), []);
+
+    const missing = makeRealDownloadRunnerFixture({ approve: empty.sdkItems.filter((item) => item.name !== CLIENT) });
+    const fd2 = createFetchPlan(missing.plan);
+    const r2 = await assertBuyerRow(missing.fixture, 'fail (buyer-verify-refused)', [], { env: { NODE_OPTIONS: `${fd2.env.NODE_OPTIONS} --import=${beside(missing.fixture, 'pin.mjs')}` } });
+    assert.ok(r2.stderr.includes(`"${CLIENT}"`));
+    assert.deepEqual(fd2.requests(), []);
+
+    const wrong = makeRealDownloadRunnerFixture({ approve: empty.sdkItems.map((item) => (item.name === NODE ? { ...item, integrity: otherIntegrity(item.integrity) } : item)) });
+    const fd3 = createFetchPlan(wrong.plan);
+    const r3 = await assertBuyerRow(wrong.fixture, 'fail (buyer-verify-refused)', [], { env: { NODE_OPTIONS: `${fd3.env.NODE_OPTIONS} --import=${beside(wrong.fixture, 'pin.mjs')}` } });
+    assert.ok(r3.stderr.includes(`"${NODE}"`));
+    assert.deepEqual(fd3.requests(), []);
+  });
+
+  await t.test('T45: missing, changed, truncated, oversize, late, unsafe-redirect or wire-missing archive stops runBuyerRow before npm', async () => {
+    const base = makeRealDownloadRunnerFixture();
+    const coreUrl = base.recordObj.packages.find((line) => line.name === CORE).locator;
+    for (const [label, override, expected] of [
+      ['missing', { [coreUrl]: { kind: 'status', status: 404 } }, 'unverifiable (buyer-verify-unavailable)'],
+      ['cut short', { [coreUrl]: { kind: 'truncated', file: base.bundle.find((item) => item.name === CORE).file } }, 'unverifiable (buyer-verify-unavailable)'],
+      ['over limit', { [coreUrl]: { kind: 'stream', bytes: MAX_ARCHIVE_BYTES + 1 } }, 'unverifiable (buyer-verify-unavailable)'],
+      ['unsafe redirect', { [coreUrl]: { kind: 'redirect', location: 'https://evil.invalid/a.tgz' } }, 'fail (buyer-verify-refused)'],
+    ]) {
+      const fd = createFetchPlan({ ...base.plan, ...override });
+      await assertBuyerRow(base.fixture, expected, [], { env: { NODE_OPTIONS: `${fd.env.NODE_OPTIONS} --import=${beside(base.fixture, 'pin.mjs')}` }, label });
+    }
+    const noWire = makeRealDownloadRunnerFixture({ bundleOptions: { coreWireTarget: null } });
+    const fdWire = createFetchPlan(noWire.plan);
+    await assertBuyerRow(noWire.fixture, 'unverifiable (buyer-verify-unavailable)', [], { env: { NODE_OPTIONS: `${fdWire.env.NODE_OPTIONS} --import=${beside(noWire.fixture, 'pin.mjs')}` }, label: 'missing wire' });
+  });
+
+  await t.test('T46 & T48: agreeing record fetches and passes runBuyerRow directly, while committed pending test:all credits nothing and starts zero buyer calls', async () => {
+    const ok = makeRealDownloadRunnerFixture();
+    const fd = createFetchPlan(ok.plan);
+    await assertBuyerRow(ok.fixture, BUYER_PASS, realSteps, { env: { NODE_OPTIONS: `${fd.env.NODE_OPTIONS} --import=${beside(ok.fixture, 'pin.mjs')}` }, label: 'T46 direct runBuyerRow' });
+    assert.equal(fd.requests().length, 4);
+
+    // T48: in the same fixture, committed test:all keeps Buyer execution suite pending: P54c2d with zero calls
+    rmSync(ok.fixture.orderLog, { force: true });
+    const fdPending = createFetchPlan(ok.plan);
+    const pendingRes = await run(REAL_NPM, ['run', 'test:all', '--silent'], {
+      cwd: ok.fixture.projectRoot,
+      env: buyerEnvironment(ok.fixture, { NODE_OPTIONS: `${fdPending.env.NODE_OPTIONS} --import=${beside(ok.fixture, 'pin.mjs')}` }),
+    });
+    assert.equal(pendingRes.status, 2);
+    assert.ok(resultsOf(pendingRes.stdout).includes(`${BUYER}: unverifiable (pending-P54c2d)`), pendingRes.stdout);
+    assert.deepEqual([fdPending.requests(), orderOf(ok.fixture), leftBehind(ok.fixture)], [[], [], []]);
+    assert.equal(MATRIX.find((entry) => entry.suite === BUYER).pending, 'P54c2d');
+    assert.equal(matrixRows(readme()).find((row) => row.suite === BUYER).stage, 'pending: P54c2d');
+
+    // T48 red control: letting a pending row run in a disposable copy causes the pending assertion to fail
+    const ctrl = makeRealDownloadRunnerFixture();
+    replaceOnce(ctrl.fixture.projectRoot, RUNNER, `{ suite: '${BUYER}', pending: 'P54c2d' }`, JSON.stringify(BUYER_ROW));
+    const fdCtrl = createFetchPlan(ctrl.plan);
+    const ctrlRes = await run(REAL_NPM, ['run', 'test:all', '--silent'], {
+      cwd: ctrl.fixture.projectRoot,
+      env: buyerEnvironment(ctrl.fixture, { NODE_OPTIONS: `${fdCtrl.env.NODE_OPTIONS} --import=${beside(ctrl.fixture, 'pin.mjs')}` }),
+    });
+    assert.ok(!resultsOf(ctrlRes.stdout).includes(`${BUYER}: unverifiable (pending-P54c2d)`), 'red control: pending row ran when un-gated');
+    assert.equal(fdCtrl.requests().length, 4);
+  });
 });
 
 test('a surviving grandchild that ignores SIGTERM is killed with SIGKILL after the grace period even when the direct child already closed', async () => {

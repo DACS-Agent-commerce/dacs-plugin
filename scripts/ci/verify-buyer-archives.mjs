@@ -1,23 +1,35 @@
-import { closeSync, constants, fstatSync, openSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { closeSync, constants, fstatSync, openSync, readFileSync, realpathSync, rmSync, statSync } from 'node:fs';
+import { open } from 'node:fs/promises';
 import path from 'node:path';
+import { gunzipSync } from 'node:zlib';
 import { parseFlags } from '../lib/choice.mjs';
 import { compareText, loadConfig } from '../public-gate/gate.mjs';
 import { decodeUtf8Strict } from '../public-gate/objects.mjs';
 import { writeRecord } from '../public-gate/redact.mjs';
 import { repositoryRoots } from '../public-gate/rules-private.mjs';
-import { checkSdkInput, neededSdkArchiveRecords } from './sdk-input.mjs';
+import { candidateArchiveName, checkSdkInput, MAX_ARCHIVE_BYTES, neededSdkArchiveRecords } from './sdk-input.mjs';
 
 /**
- * The SHA-256 of each approved owner line an approval record must hold, in their order. These hashes and the repository variable with
- * the record are public, so a record that holds them proves nothing by itself: the protection is who may set that variable.
+ * The SHA-256 of each approved owner line an approval record must hold, in their order, each with the exact list of
+ * packages (`name`, `version`, `integrity`) that its question covers. Both November lines cover no version or digest,
+ * so every install is refused until a reviewed commit pins a line with its covered packages.
  */
-const OWNER_LINE_HASHES = ['5d8df0cdc378591d0092ee79220532b03b2502e51d6f62c00df36a51b4bd9063', '798e85c52afa6a4bc78ec439471d117f4b3c9cc87f3e885a9c2d083d1c55247a'];
+const OWNER_APPROVALS = [
+  { hash: '5d8df0cdc378591d0092ee79220532b03b2502e51d6f62c00df36a51b4bd9063', packages: [] },
+  { hash: '798e85c52afa6a4bc78ec439471d117f4b3c9cc87f3e885a9c2d083d1c55247a', packages: [] },
+];
 const [REFUSED, UNVERIFIABLE] = [1, 2];
 const FLAGS = ['--approval-record', '--repo', '--candidate-dir'];
 const USAGE = 'the arguments are not --approval-record, --repo and --candidate-dir, each once with a value';
 const [MAX_RECORD_BYTES, MAX_LOCK_BYTES] = [16384, 8 * 1024 * 1024];
 const [CORE, DEMOSDK] = ['@kynesyslabs/dacs', '@kynesyslabs/demosdk'];
 const [HTTP_LOCK, ...BUYER_LOCKS] = ['http-mcp/package-lock.json', 'stdio-mcp/package-lock.json', 'stdio-mcp/buyer/package-lock.json'];
+const FETCH_DEADLINE_MS = 30_000;
+const MAX_REDIRECTS = 3;
+const MAX_UNPACKED_BYTES = 512 * 1024 * 1024;
+const TAR_BLOCK_BYTES = 512;
+const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 
 const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
 const text = (pattern) => (value) => typeof value === 'string' && pattern.test(value);
@@ -39,6 +51,7 @@ const isOwnAddress = (name, resolved) => {
   return isName(name) && typeof resolved === 'string' && resolved.startsWith(folder) && /^[\w.+-]+\.tgz$/.test(resolved.slice(folder.length));
 };
 const digestOf = (integrity) => integrity.split('-')[1];
+const hexOf = (integrity) => Buffer.from(digestOf(integrity), 'base64').toString('hex');
 
 /** Thrown to end the check with an exit code and the lines to print. */
 class Stop extends Error {}
@@ -60,7 +73,7 @@ function readPaths(argv) {
   stop(REFUSED, isIn(roots.filter((root) => root !== top), top) ? ['--repo is inside another repository folder'] : []);
   stop(REFUSED, [[FLAGS[0], file], [FLAGS[2], candidateDir]].filter(([, target]) => isIn(roots, realPathOf(target))).map(([flag]) => `${flag} is inside the checkout`));
   need(isFolder(candidateDir), '--candidate-dir is not an existing folder');
-  return { file, repo };
+  return { file, repo, candidateDir };
 }
 
 /** Returns the JSON object in a regular file of 1 to `limit` bytes; a link is not followed. */
@@ -77,19 +90,19 @@ function readObject(file, limit, unreadable, malformed = unreadable) {
   return value;
 }
 
-/** Returns the record's package lines. Nothing of the record is printed except a well-formed package name. */
+/** Returns the record's revision and package lines. Nothing of the record is printed except a well-formed package name. */
 function readApprovedLines(file) {
   const record = readObject(file, MAX_RECORD_BYTES, `approval record: not a readable file of 1 to ${MAX_RECORD_BYTES} bytes`, 'approval record: not a JSON object');
   need(!('core' in record) || 'packages' in record, 'approval record: record incomplete');
-  need(Array.isArray(record.ownerLines) && record.ownerLines.length === OWNER_LINE_HASHES.length
-    && OWNER_LINE_HASHES.every((hash, index) => record.ownerLines[index] === hash), 'approval record: the owner lines are not the two approved ones');
+  need(Array.isArray(record.ownerLines) && record.ownerLines.length === OWNER_APPROVALS.length
+    && OWNER_APPROVALS.every(({ hash }, index) => record.ownerLines[index] === hash), 'approval record: the owner lines are not the two approved ones');
   need(row({ schemaVersion: (version) => version === 2, revision: text(/\S/), ownerLines: Array.isArray, packages: Array.isArray })(record), 'approval record: malformed fields');
   for (const [index, line] of record.packages.entries()) {
     need(isPackageLine(line), `approval record: malformed package line ${index + 1}`);
     need(line.name !== DEMOSDK, `approval record: "${DEMOSDK}" takes no line`);
     need(record.packages.findIndex((other) => other.name === line.name) === index, `approval record: two lines for "${line.name}"`);
   }
-  return record.packages;
+  return { revision: record.revision, lines: record.packages };
 }
 
 /** One line naming both places when `first` and `second` are not the same archive of the package `name`, else none. */
@@ -130,20 +143,176 @@ function disagreements(needed, lines, first) {
     const [held, line] = [locked.get(name), approved.get(name)];
     if (!line) return [`"${name}" ${held.version}: no line in the approval record`];
     if (!held) return [`"${name}" ${line.version}: no buyer lock holds it`];
-    const mixed = Buffer.from(digestOf(line.integrity), 'base64').toString('hex') !== line.sha512;
+    const mixed = hexOf(line.integrity) !== line.sha512;
     return [...(mixed ? [`"${name}" ${line.version}: integrity and sha512 of the approval record name different archives`] : []),
       ...difference(name, { ...held, place: first.get(name)?.place }, { ...line, place: 'the approval record' })];
   });
 }
 
+/** Refuses any record package not covered by the pinned list of one of the two owner lines. */
+function checkApprovalCoverage(lines) {
+  const covered = (line) => OWNER_APPROVALS.some(({ packages }) => packages.some((entry) => entry.name === line.name && entry.version === line.version && entry.integrity === line.integrity));
+  stop(REFUSED, [...lines].sort((a, b) => compareText(a.name, b.name)).filter((line) => !covered(line)).map(({ name, version }) => `"${name}" ${version}: not covered by the owner's approval`));
+}
+
+/** Refuses any record locator with credentials, explicit port, query, fragment or a path not ending in the package's canonical archive filename. */
+function checkLocators(lines) {
+  const bad = [...lines].sort((a, b) => compareText(a.name, b.name)).filter((line) => {
+    const url = new URL(line.locator);
+    return url.protocol !== 'https:' || url.username !== '' || url.password !== '' || url.port !== '' || url.search !== '' || url.hash !== ''
+      || !url.pathname.endsWith(`/${candidateArchiveName(line)}`);
+  });
+  stop(REFUSED, bad.map(({ name, version }) => `"${name}" ${version}: unsafe archive locator`));
+}
+
+/** Follows at most MAX_REDIRECTS manual redirects under the shared AbortSignal; never logs redirect queries. */
+async function fetchArchiveResponse(item, signal) {
+  let current = new URL(item.locator);
+  for (let hops = 0; ; hops += 1) {
+    let response;
+    try {
+      response = await fetch(current.href, { redirect: 'manual', credentials: 'omit', signal });
+    } catch {
+      stop(UNVERIFIABLE, [`"${item.name}": download failed`]);
+    }
+    if (!REDIRECT_STATUSES.has(response.status)) {
+      if (response.ok) return response;
+      await response.body?.cancel().catch(() => {});
+      stop(UNVERIFIABLE, [`"${item.name}": download failed with status ${response.status}`]);
+    }
+    await response.body?.cancel().catch(() => {});
+    if (hops >= MAX_REDIRECTS) stop(REFUSED, [`"${item.name}": too many redirects`]);
+    const location = response.headers.get('location');
+    need(typeof location === 'string' && location.length > 0, `"${item.name}": redirect missing Location`);
+    let next;
+    try { next = new URL(location, current); } catch { /* stops below */ }
+    need(next !== undefined, `"${item.name}": malformed redirect Location`);
+    const safeHost = item.name === DEMOSDK
+      ? next.hostname === 'registry.npmjs.org'
+      : next.hostname === current.hostname || (current.hostname === 'github.com' && next.hostname === 'release-assets.githubusercontent.com');
+    if (next.protocol !== 'https:' || next.username !== '' || next.password !== '' || next.port !== '' || !safeHost) {
+      stop(REFUSED, [`"${item.name}": unsafe redirect`]);
+    }
+    current = next;
+  }
+}
+
+/**
+ * Local tar-header reader (adapted from http-mcp/scripts/candidate-archives.mjs, whose readPackageJson is unexported and returns only package.json;
+ * here we also need core's ./wire export target text in the same pass without executing or importing any archive file).
+ */
+function inspectArchive(bytes, item) {
+  let tar;
+  try { tar = gunzipSync(bytes, { maxOutputLength: MAX_UNPACKED_BYTES }); } catch { /* stops below */ }
+  need(tar !== undefined, `"${item.name}": archive could not be unpacked`);
+  const entries = new Map();
+  let pkg = null;
+  let rootPrefix = null;
+  for (let offset = 0; offset + TAR_BLOCK_BYTES <= tar.length;) {
+    const header = tar.subarray(offset, offset + TAR_BLOCK_BYTES);
+    if (header.every((byte) => byte === 0)) break;
+    const field = (start, end) => header.toString('utf8', start, end).replace(/\0.*$/s, '');
+    const size = parseInt(field(124, 136).trim() || '0', 8);
+    need(!Number.isNaN(size) && size >= 0, `"${item.name}": archive is malformed`);
+    const prefix = field(345, 500);
+    const rawName = field(0, 100);
+    const fullName = (prefix ? `${prefix}/${rawName}` : rawName).replace(/^\.\//, '');
+    const body = offset + TAR_BLOCK_BYTES;
+    need(body + size <= tar.length, `"${item.name}": archive is truncated`);
+    const slice = tar.subarray(body, body + size);
+    if (/^[^/]+\/package\.json$/.test(fullName)) {
+      rootPrefix = fullName.slice(0, fullName.indexOf('/'));
+      try { pkg = JSON.parse(decodeUtf8Strict(slice)); } catch { /* stops below */ }
+    } else if (item.name === CORE) {
+      entries.set(fullName, slice);
+    }
+    offset = body + Math.ceil(size / TAR_BLOCK_BYTES) * TAR_BLOCK_BYTES;
+  }
+  need(isObject(pkg) && pkg.name === item.name && pkg.version === item.version, `"${item.name}": archive package.json does not match ${item.version}`);
+  if (item.name !== CORE) return;
+  const wireExport = pkg.exports?.['./wire'];
+  const target = typeof wireExport === 'string' ? wireExport : wireExport?.import ?? wireExport?.default;
+  need(typeof target === 'string' && target.startsWith('./') && !target.includes('..'), `"${CORE}": missing ./wire export`);
+  const wireBytes = entries.get(`${rootPrefix}/${target.slice(2)}`);
+  const wireText = wireBytes ? decodeUtf8Strict(wireBytes) : null;
+  need(wireText !== null && wireText.includes('TP1_APPROVED_IDENTITY_RECORD'), `"${CORE}": missing TP1_APPROVED_IDENTITY_RECORD in ./wire`);
+}
+
+/** Downloads all archives concurrently under one shared deadline, checks sha512 and contents, and removes every file on any failure. */
+async function downloadAndVerify({ revision, repo, candidateDir, lines }) {
+  const stdioLock = readObject(path.join(repo, BUYER_LOCKS[0]), MAX_LOCK_BYTES, `${BUYER_LOCKS[0]} is not a readable JSON object`);
+  const demoEntry = stdioLock.packages?.[`node_modules/${DEMOSDK}`];
+  need(isObject(demoEntry) && isVersion(demoEntry.version) && isIntegrity(demoEntry.integrity) && isOwnAddress(DEMOSDK, demoEntry.resolved), `${BUYER_LOCKS[0]} has no readable entry of "${DEMOSDK}"`);
+  const items = [
+    ...lines.map(({ name, version, integrity, sha512, locator }) => ({ name, version, integrity, sha512, locator })),
+    { name: DEMOSDK, version: demoEntry.version, integrity: demoEntry.integrity, sha512: hexOf(demoEntry.integrity), locator: demoEntry.resolved },
+  ].sort((a, b) => compareText(a.name, b.name));
+
+  const controller = new AbortController();
+  const written = [];
+  let timedOut = false;
+  const timer = setTimeout(() => { timedOut = true; controller.abort(); }, FETCH_DEADLINE_MS);
+
+  const downloadOne = async (item) => {
+    const response = await fetchArchiveResponse(item, controller.signal);
+    const declared = response.headers.get('content-length');
+    const expectedLen = declared !== null && /^\d+$/.test(declared.trim()) ? Number(declared.trim()) : null;
+    const dest = path.join(candidateDir, candidateArchiveName(item));
+    const handle = await open(dest, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL, 0o600);
+    written.push(dest);
+    const hash = createHash('sha512');
+    let total = 0;
+    try {
+      if (response.body) {
+        for await (const chunk of response.body) {
+          total += chunk.byteLength;
+          if (total > MAX_ARCHIVE_BYTES) {
+            await response.body.cancel().catch(() => {});
+            stop(UNVERIFIABLE, [`"${item.name}": archive exceeds ${MAX_ARCHIVE_BYTES} bytes`]);
+          }
+          hash.update(chunk);
+          await handle.write(chunk);
+        }
+      }
+    } catch (error) {
+      if (error instanceof Stop) throw error;
+      stop(UNVERIFIABLE, [`"${item.name}": download interrupted or truncated`]);
+    } finally {
+      await handle.close();
+    }
+    if (expectedLen !== null && total !== expectedLen) stop(UNVERIFIABLE, [`"${item.name}": archive download truncated`]);
+    const actualHex = hash.digest('hex');
+    if (actualHex !== item.sha512) stop(UNVERIFIABLE, [`"${item.name}": downloaded archive sha512 mismatch`]);
+    inspectArchive(readFileSync(dest), item);
+  };
+
+  const tasks = items.map((item) => downloadOne(item));
+  try {
+    await Promise.all(tasks);
+  } catch (error) {
+    controller.abort();
+    await Promise.allSettled(tasks);
+    for (const dest of written) rmSync(dest, { force: true });
+    if (timedOut) stop(UNVERIFIABLE, ['archive download timed out']);
+    throw error;
+  } finally {
+    clearTimeout(timer);
+  }
+
+  const receipt = `${JSON.stringify({ revision, candidateDir, archives: items.map(({ name, version, sha512 }) => ({ name, version, sha512 })) })}\n`;
+  await writeRecord(receipt, 'verify-buyer-archives.stdout');
+}
+
 try {
-  const { file, repo } = readPaths(process.argv.slice(2));
-  const [lines, first] = [readApprovedLines(file), compareLocks(repo)];
+  const { file, repo, candidateDir } = readPaths(process.argv.slice(2));
+  const [{ revision, lines }, first] = [readApprovedLines(file), compareLocks(repo)];
   const { exitCode, report } = await checkSdkInput({ prepare: 'buyer', repo });
   const causes = report.roots.filter(({ state }) => ['refused', 'unverifiable', 'legacy-unavailable'].includes(state)).map(({ root, cause }) => `${root} ${cause}`);
   stop(exitCode, exitCode ? [`the SDK input is ${exitCode === REFUSED ? 'refused' : 'unavailable'}: ${causes.join(', ')}`] : []);
   stop(REFUSED, disagreements(await neededSdkArchiveRecords({ prepare: 'buyer', repo }), lines, first));
-  need(false, 'archive download unavailable'); // nothing fetches the archives yet, so even full agreement is unverifiable
+  checkApprovalCoverage(lines);
+  checkLocators(lines);
+  await downloadAndVerify({ revision, repo, candidateDir, lines });
 } catch (error) {
   process.exitCode = error.exitCode ?? UNVERIFIABLE;
   const lines = error instanceof Stop ? error.lines : [error.cause === 'bad-arguments' ? USAGE : 'the check could not finish'];

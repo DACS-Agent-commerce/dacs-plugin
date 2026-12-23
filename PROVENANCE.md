@@ -52,7 +52,7 @@ Two small pieces are adapted from other sources.
   - docs and configuration: `http-mcp/README.md` (its "Provenance" section), `http-mcp/docs/CHATGPT-DEVELOPER-MODE.md`, `DEPLOYMENT-CHECKLIST.md`, `OFFLINE-TESTER.md`, `OVERNIGHT-CORE.md`, `OVERNIGHT-UI.md` and `TESTER-DASHBOARD.md` (all under `http-mcp/docs/`), and `http-mcp/.env.example` (the directory origin setting).
 - The `validateListingArtifact` wiring is adapted from an earlier demo, which was our own code.
 
-Files: 952 (verbatim 392, edited 247, changed here 103, added 210).
+Files: 953 (verbatim 392, edited 247, changed here 103, added 211).
 
 | Path | Blob | Disposition |
 | --- | --- | --- |
@@ -767,14 +767,14 @@ Files: 952 (verbatim 392, edited 247, changed here 103, added 210).
 | `scripts/ci/import-check-capability.mjs` | `f7376a2b09083adcb116b04d6b4c2aff5e54e2fd` | added: probes the prepared import checker before the plugins are scanned |
 | `scripts/ci/import-check-known-findings.json` | `49fade5b2a174f4881fe7f5633619eaa02ab8fa5` | added: checked-in list of known import-check violations and unverifiable counts |
 | `scripts/ci/import-check-known.mjs` | `cd22c7b5051a090396c1c2c624371166f70a6e9c` | added: compares finalized import-check reports against the checked-in known-findings list |
-| `scripts/ci/verify-buyer-archives.mjs` | `466b271afdb6e9b6d2738ca5921bc091100e9af9` | added: compares the approval record of the SDK archives with every lock before an install |
+| `scripts/ci/verify-buyer-archives.mjs` | `437f1c97b7cf497ce77b42bfbbf1746e5e4c7971` | added: compares the approval record of the SDK archives with every lock before an install |
 | `scripts/lib/choice.mjs` | `956d09e077317733b45898e1836f44dff3a48e0b` | added: public-content gate source; then changed here: rejection of a flag used as a value |
 | `scripts/public-gate/check-report.mjs` | `9d0b5797e4b26eb31ed5c6a9f32776050bea237a` | added: public-content gate source; then changed here: scanner executable digest in the report |
 | `scripts/public-gate/classify.mjs` | `32f20313f8cfa2274fce6b4263ef9f13a4ac8493` | added: public-content gate source; then changed here: the doc comment states that the text rule follows `textExtensions` |
 | `scripts/public-gate/gate.mjs` | `5dc0a3d2a9aee96c5facc6edc59f4d9c44e5e72b` | added: public-content gate source; then changed here: validation of checker results and evidence |
 | `scripts/public-gate/history.mjs` | `d6aef61b1eb348ad3c0bb3bfebc1b5c66270d7a5` | added: public-content gate source; then changed here: history message line numbers |
 | `scripts/public-gate/objects.mjs` | `11307f54b9b8b783332e2ce0fbf9a2e9bafcae65` | added: public-content gate source; then changed here: reporting unreadable commit objects |
-| `scripts/public-gate/redact.mjs` | `72d8eae5307ff8347c8dd583fe7aef0867dc9bd2` | added: public-content gate source; then changed here: import check reports; then changed here: the output route of the SDK archive check |
+| `scripts/public-gate/redact.mjs` | `4c35c737b5a15300055b284cc7b78616bc7f99ca` | added: public-content gate source; then changed here: import check reports; then changed here: the output route of the SDK archive check |
 | `scripts/public-gate/rules-private.mjs` | `0becce923e30d40d4f73e296b5fee5ea52805f82` | added: public-content gate source; then changed here: import check reports |
 | `stdio-mcp/.claude-plugin/marketplace.json` | `d84732871f473d7f9e0bc6a1144bae8b0646af0f` | verbatim |
 | `stdio-mcp/.claude-plugin/plugin.json` | `2484d1ba9ba45887611ab6607fb08d6ac88a3466` | edited: RPC and opt-in descriptions name no host and do not direct testnet writes to the mainnet opt-in; then changed here: the DACS Directory URL option |
@@ -808,6 +808,7 @@ Files: 952 (verbatim 392, edited 247, changed here 103, added 210).
 | `test/fixtures/import-check-capability/src/app.mjs` | `bed29d23a3fdb4815303735c127ad993ffb0ecac` | added: a probe file for the import checker; nothing runs it |
 | `test/fixtures/import-check-capability/src/dacs/blocked.mjs` | `9a49d5785db86998c56908fcc0e683803966aea4` | added: a probe file for the import checker; nothing runs it |
 | `test/fixtures/import-check-capability/src/tool.mjs` | `6c1d2188588135b282fa02e9b0347d5714c1fb49` | added: a probe file for the import checker; nothing runs it |
+| `test/lib/buyer-fetch-double.mjs` | `138941590e71f4813a171643105c56ed54baa1ed` | added: local fetch double and archive builder for buyer verifier tests |
 | `test/lib/import-check-flow-fixtures.mjs` | `a1cf070bf100e75ded95bd934f914034bf8ed3aa` | added: fixtures for the import-check job tests |
 | `test/lib/matrix-fixtures.mjs` | `336295a1041f82cd0978f10bf90f7e9bf814476a` | added: fixtures for the tests of `npm run test:all` |
 | `test/lib/real-graph-acceptance.mjs` | `d5341502b4315b8ff8efedbca568d742ef04e57f` | added: what a finished scan of the real http-mcp graph must hold |
@@ -982,7 +983,7 @@ Files: 952 (verbatim 392, edited 247, changed here 103, added 210).
 | `test/public-gate/private-list.test.mjs` | `617318029f41523c86ea292051f70d5b5e22dabf` | added: tests of the public-content gate and of the carried-file inventory; then changed here: shared deadline for private list queries |
 | `test/public-gate/private-matcher.test.mjs` | `29a85b25c38b7d568190dd59ec51c90107c6abf1` | added: tests of the public-content gate and of the carried-file inventory; then changed here: scan deadline around the case folding table |
 | `test/public-gate/private.test.mjs` | `26034bbb08bef947691def408362712b07034438` | added: tests of the public-content gate and of the carried-file inventory; then changed here: evaluation rule and parser checks |
-| `test/public-gate/redact.test.mjs` | `b3431154a42fff5e83d7e1ff1e521c026df2709b` | added: tests of the public-content gate and of the carried-file inventory; then changed here: private match handling on refusal; then changed here: the output route of the SDK archive check |
+| `test/public-gate/redact.test.mjs` | `4779ef1fb5bc438afaab34f0bcaebb2e2c408790` | added: tests of the public-content gate and of the carried-file inventory; then changed here: private match handling on refusal; then changed here: the output route of the SDK archive check |
 | `test/public-gate/report.test.mjs` | `57c62e4cf100d60a399dcb6b66e6fe97fc35948a` | added: tests of the public-content gate and of the carried-file inventory; then changed here: combined report entry limit |
 | `test/public-gate/text.test.mjs` | `7aa1008bade64dd28c10805fb1d257a464b18500` | added: tests of the public-content gate and of the carried-file inventory; then changed here: the stdio lockfile disposition rows follow its new blob and lines; then changed here: the lockfile dispositions follow the new lockfiles; then changed here: the lockfile dispositions follow the http-mcp lockfile with TypeScript; then changed here: the lockfile dispositions follow the locks of the new SDK pin; then changed here: the lockfile dispositions follow the SDK archives; then changed here: the lockfile dispositions follow the locks of SDK 0.1.0-alpha.2; then changed here: the lockfile dispositions follow the stdio and buyer lockfiles with axios 1.21.1 |
 | `http-mcp/public/portal/embedded-wallet/runtime-chunks/chunk-2C5NSABF.mjs` | `cf04bdec0ada14aeee4e4de7116b46645213b729` | added: generated by `http-mcp/wallet-build/build.mjs` from SDK 4.0.35 |
