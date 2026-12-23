@@ -9,6 +9,8 @@ import { join } from 'node:path';
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
 import { canonicalize, logicalToStorageProgramName } from '@kynesyslabs/dacs';
 import { assertTp1Binding } from '@kynesyslabs/dacs/wire';
+import * as installedClient from '@kynesyslabs/dacs-client';
+import { OperationError } from '@kynesyslabs/dacs-client';
 import { admittedSessionWorld } from './helpers/admitted-session.mjs';
 import { databaseRows } from './helpers/database-rows.mjs';
 import { linkedUser, tool } from './helpers/flows.mjs';
@@ -297,6 +299,27 @@ async function handedOutPayment(world, buyer) {
   await clientJournal.put(walletLaneKey(key), retained);
   return { operationId, token: new URLSearchParams(new URL(approvalUrl).hash.slice(1)).get('t'), key, retained };
 }
+
+test('a payment that was handed out is still read back after a restart whose client admits every session part but the seller transport', async t => {
+  let refused = false;
+  const purchaseClientNamespace = { ...installedClient, createSourceDemoSellerTransport(options) {
+    if (refused) throw new OperationError('profile_not_admitted', 'refused by this test');
+    return installedClient.createSourceDemoSellerTransport(options);
+  } };
+  const world = await admittedSessionWorld(t, { appOptions: { purchaseClientNamespace } }), buyer = await world.linkBuyer();
+  const { operationId, token, key, retained } = await handedOutPayment(world, buyer);
+  refused = true;
+  await world.restart();
+  const { db, services: { purchases, clientJournal } } = world.h.app, { captured, counters, node } = world;
+  const kept = async () => [databaseRows(db), await clientJournal.entries(), counters.walletRequests, counters.sellerRequests, captured.bridges.length, node.writes.length], before = await kept();
+  assert.deepEqual(await purchases.nativePaymentLaneRead({ operationId, token, key }), { record: { readback: true, retained } });
+  assert.equal(captured.protocols.at(-1).dacsProtocol.sellerTransport, null);
+  const { operation } = purchases.status(buyer.accountId, operationId);
+  assert.equal(operation.status, 'payment_handoff');
+  assert.equal(purchases.portalEvidence(operation).actionable, false);
+  await assert.rejects(purchases.prepare(world.prepareArgs(buyer, 'another')), { code: 'profile_not_admitted' });
+  assert.deepEqual(await kept(), before);
+});
 
 test('with KILL present an authenticated lookup and two lane reads return the retained lane, and nothing is refreshed, signed, sent or written', async t => {
   const world = await admittedSessionWorld(t), buyer = await world.linkBuyer();

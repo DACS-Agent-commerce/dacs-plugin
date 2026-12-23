@@ -613,6 +613,56 @@ test('held SDK purchase admission refuses active transport', async (t) => {
   assert.ok((await world.openRecord(buyer)).transport);
 });
 
+// The client's own refusal of the seller transport alone: it is held while the transport is made and admits every other part.
+const transportHeld = { transport(given) {
+  setAdmission('held');
+  try { return installedClient.createSourceDemoSellerTransport(given); } finally { setAdmission('testnet-tp1'); }
+} };
+
+test('a session whose seller transport alone is not admitted opens without one for passive reads, and nothing that writes, signs or asks a seller gets through', async (t) => {
+  const world = await sessionWorld(t), { seen, captured } = world, { db, services: { purchases, switchOn } } = world.h.app, buyer = await world.linkBuyer();
+  const { accountId, wallet } = buyer, { operation: { id: operationId }, handoffToken: token } = world.save(buyer), signatures = t.mock.method(buyer.user.wallet, 'signHex').mock;
+  const asked = () => [databaseRows(db), world.counters.walletRequests, captured.bridges.length, world.counters.sellerRequests, world.node.writes.length, signatures.callCount()], before = asked();
+  seen.faults = transportHeld;
+  const record = await world.openRecord(buyer);
+  seen.faults = {};
+  assert.deepEqual([record.transport, captured.protocols.at(-1).dacsProtocol.sellerTransport, world.recordOf(buyer) === record], [null, null, true]);
+
+  const { operation, approvalUrl } = purchases.status(accountId, operationId);
+  assert.deepEqual([operation.id, operation.status, approvalUrl, purchases.portalEvidence(operation).actionable], [operationId, 'agreement_pending', null, false], 'the page offers no step');
+  await assert.rejects(purchases.nativePaymentLaneRead({ operationId, token, key: 'lane' }), { code: 'native_payment_lane_held' }, "the lane read reaches the client's own answer");
+
+  const args = { accountId, operationId, token, address: wallet, txHash: 'a'.repeat(64) }, notAdmitted = { code: 'profile_not_admitted' };
+  await assert.rejects(purchases.prepare(world.prepareArgs(buyer)), notAdmitted);
+  for (const name of [...PURCHASE_SERVICE_ACTIVE, 'agreementBeginRequest', 'agreementBeginAccept']) {
+    await assert.rejects(record.service[name](name === 'prepare' ? world.prepareArgs(buyer) : args), notAdmitted, name);
+  }
+  await assert.rejects(async () => record.service.verifyDeal({ ...args, attachOnly: true }), notAdmitted, 'the check that saves a result');
+  assert.equal(seen.registries.at(-1).lookup(accountId, wallet, { forRelay: true }), null, 'the wallet relay gets no session');
+  assert.equal(await switchOn.admittedBindingFor(world.readPurchase(operationId, token)), null, 'no Start gets its binding');
+  assert.deepEqual([asked(), seen.builds, world.recordOf(buyer) === record], [before, 1, true]);
+});
+
+test('any other refusal of the seller transport, and any refusal of another session part, opens no session', async (t) => {
+  const world = await sessionWorld(t), { seen, hooks } = world, buyer = await world.linkBuyer(), notAdmitted = new OperationError('profile_not_admitted', 'TEST-held');
+  const fails = (error) => () => { throw error; };
+  const refusals = { 'another code': { transport: fails(new OperationError('authority_unbound', 'TEST-refused')) }, 'no code': { transport: fails(new Error('TEST-refused')) }, 'a wrong option': { transport: fails(new TypeError('TEST-refused')) },
+    'no transport and no refusal': { transport: () => null }, 'the session admission': { ...transportHeld, admission: fails(notAdmitted) }, 'the session inputs': { ...transportHeld, inputs: fails(notAdmitted) },
+    'the effect boundary': { ...transportHeld, boundary: fails(notAdmitted) }, 'the purchase service': { ...transportHeld, service: () => notAdmitted } };
+  for (const name of ['admitTp1Authority', 'createDevnetNativeCommitmentCapability', 'createKeylessEvidenceSource', 'createNativePaymentEvidenceConsumer', 'createNativeDemDeliveryCapability']) refusals[name] = { ...transportHeld, native: name };
+  for (const [label, { native, ...faults }] of Object.entries(refusals)) {
+    const before = databaseRows(world.h.app.db), disposed = seen.disposed.length;
+    seen.faults = faults;
+    hooks.native = native ? (name, make) => { if (name === native) throw notAdmitted; return make(); } : null;
+    const error = await refusalOf(world.openRecord(buyer));
+    if (Object.hasOwn(faults, 'admission') || faults.transport === transportHeld.transport) assert.equal(error, notAdmitted, `${label}: that part's own refusal`);
+    assert.deepEqual([world.recordOf(buyer), seen.disposed.length - disposed, databaseRows(world.h.app.db)], [null, 1, before], label);
+  }
+  seen.faults = {};
+  hooks.native = null;
+  assert.ok((await world.openRecord(buyer)).transport);
+});
+
 test("called directly on the session's own service, every purchase action but prepare and both begin steps are held and change nothing", async (t) => {
   const world = await sessionWorld(t), { db } = world.h.app, held = {}, changed = [];
   const steps = [...PURCHASE_SERVICE_ACTIVE, 'agreementBeginRequest', 'agreementBeginAccept'];

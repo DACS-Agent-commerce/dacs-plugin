@@ -30,15 +30,17 @@ const otherNetwork = () => new OperationError('network_identity_mismatch', 'the 
  * Throws OperationError unless `dacsProtocol` holds, for each checked input, the very object in `made` and that object was
  * never accepted for another session than `session`. The code is seller_commitment_unavailable for the seller commitment
  * and seller_agent_unavailable for any other input; `details.input` names it. Reads no member of an input and calls nothing.
+ * Only the seller transport may be null, in both: that session has none and its actions are refused.
  */
 export function checkNativeInputs({ session, made, dacsProtocol }) {
   for (const [input, [code, purpose]] of Object.entries(CHECKED_INPUTS)) {
     const value = dacsProtocol[input];
+    if (input === 'sellerTransport' && value === null && made[input] === null) continue;
     if (!isObject(value) || value !== made[input] || (acceptedFor.get(value) ?? session) !== session) {
       throw new OperationError(code, `this server cannot ${purpose} yet, so no purchase can start (${input})`, { input });
     }
   }
-  for (const input of Object.keys(CHECKED_INPUTS)) acceptedFor.set(made[input], session);
+  for (const input of Object.keys(CHECKED_INPUTS)) if (made[input]) acceptedFor.set(made[input], session);
 }
 
 // The client's synchronous buyer access check: only this session's wallet, and only while its account owns it.

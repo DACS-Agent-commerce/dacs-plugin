@@ -252,7 +252,9 @@ Directory search, accounts, identity reads and identity actions work as usual.
   purchase kept. After the session ends it answers nothing. `prepare` sends
   nothing through it, so under the hold no request reaches a seller. While the client
   itself holds purchases, no session opens and the call answers
-  `profile_not_admitted`.
+  `profile_not_admitted`. If the client refuses only the seller transport that
+  way, the session opens without one: a payment lane read still answers, and
+  every purchase action and the wallet relay are refused.
 - A payment lane read with a live link may open the buyer session, also for a
   purchase held after a restart, and only reads through it. The page's recheck
   opens one only when neither the path nor the purchase is held, and only after

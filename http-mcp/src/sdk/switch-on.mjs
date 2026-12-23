@@ -333,6 +333,8 @@ function createBuyerSessions({ live, linkOf, shuttingDown, build, dispose }) {
       // This one stays as a second refusal: no new build, reader or relay access after shutdown started.
       const closing = shuttingDown();
       if (!forRelay && closing) throw notFound();
+      // A session without a seller transport serves passive reads only: no action and no relay access.
+      if (forRelay && record.transport === null) throw record.transportRefusal;
       if (forRelay && !closing) entry.relay = true;
       return record;
     });
@@ -345,9 +347,9 @@ function createBuyerSessions({ live, linkOf, shuttingDown, build, dispose }) {
     else if (entry?.bound && (!forRelay || entry.relay)) return entry.bound;
     return null;
   }
-  function settled(accountId, wallet) {
+  function settled(accountId, wallet, { acting = false } = {}) {
     const entry = sessions.get(JSON.stringify([accountId, wallet]));
-    return entry?.bound && live(entry) ? entry.bound.service : null;
+    return entry?.bound && live(entry) && !(acting && entry.bound.transport === null) ? entry.bound.service : null;
   }
   function retireAll() {
     for (const entry of [...sessions.values()]) if (entry.bound) drop(entry);
@@ -604,11 +606,15 @@ function createProtocolSlot({ createProtocolPurchases, sessionOf }) {
   };
 }
 
-// A buyer session's own purchase service: the client's, with the purchase hold also in front of every member that is no
-// passive reader. The facade checks the hold first; this stops a call that reaches the service without it.
-function heldService(service) {
-  return Object.freeze(Object.fromEntries(Object.entries(service).map(([name, member]) => [name,
-    typeof member !== 'function' || PURCHASE_SERVICE_PASSIVE.includes(name) ? member : async (args) => { assertPurchasePathOpen(name); return service[name](args); }])));
+// A buyer session's own purchase service: the client's, with the purchase hold also in front of every member that is no passive
+// reader. With a `refusal` of the session's seller transport, those members and verifyDeal, which can save a result, reject with it.
+function heldService(service, refusal) {
+  const guards = ([name, member]) => typeof member === 'function' && (!PURCHASE_SERVICE_PASSIVE.includes(name) || (refusal && name === 'verifyDeal'));
+  return Object.freeze({ ...service, ...Object.fromEntries(Object.entries(service).filter(guards).map(([name]) => [name, async (args) => {
+    if (refusal) throw refusal;
+    assertPurchasePathOpen(name);
+    return service[name](args);
+  }])) });
 }
 
 // What binds a purchase to its buyer, job, Listing and seller. Throws for a row that lacks one of the objects.
@@ -722,7 +728,7 @@ function createPassiveReaders({ ops, accounts, now, open, settled, buildReader, 
   function sessionFor(name, operation) {
     requireReader(name);
     if (held.has(operation.id)) return null;
-    const service = settled(operation.accountId, operation.terms?.buyer?.wallet);
+    const service = settled(operation.accountId, operation.terms?.buyer?.wallet, { acting: true });
     return service && sessionMember(name, service);
   }
   const readers = {
@@ -939,8 +945,13 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
         boundary: effectBoundary({ binding, currentLocal, stopped, feeCeilingOs }), ...sellerSessionInputs({ db, accountId, wallet, admission, now, readVerifiedSeller }) };
       const { boundary: effects, sessionPolicyFor } = record;
       const delegatedCommandsFor = createDelegatedCommandsFor({ record, ops, accounts, isCurrent: key.current, readVerifiedSeller, isBuyerRecovery });
-      const transport = createSourceDemoSellerTransport({ authority: token, binding, sessionPolicyFor, endpointProofFor, effectBoundary: effects, delegatedCommandsFor });
-      if (transport.sessionPolicyFor !== sessionPolicyFor || transport.effectBoundary !== effects || transport.delegatedCommandsFor !== delegatedCommandsFor) {
+      // Without an admitted transport alone, the session still opens for passive reads, so a payment that may be out can be read back.
+      let transport = null, transportRefusal = null;
+      try { transport = createSourceDemoSellerTransport({ authority: token, binding, sessionPolicyFor, endpointProofFor, effectBoundary: effects, delegatedCommandsFor }); } catch (error) {
+        if (error?.code !== 'profile_not_admitted') throw error;
+        transportRefusal = error;
+      }
+      if (!transportRefusal && (transport.sessionPolicyFor !== sessionPolicyFor || transport.effectBoundary !== effects || transport.delegatedCommandsFor !== delegatedCommandsFor)) {
         throw new TypeError('the seller transport does not carry the inputs of this buyer session');
       }
       const { buyerAccess, receiptFeeCeilings, buyerMandateCapOs, ...native } = await nativeCapabilities.forSession({ session: key.session, accountId, wallet, admission, parts });
@@ -952,7 +963,7 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
       checkNativeInputs({ session: key.session, made, dacsProtocol });
       const protocol = buildProtocolForBuyer({ accountId, wallet, admission, stopped, chain, feeCeilingOs, db, store: purchaseStore, ops, coordinates, now, fetchImpl,
         buyerAccess, receiptFeeCeilings, buyerMandateCapOs, dacsProtocol, listingVerifier: verifier, service: TP1_SERVICES[0] });
-      return Object.assign(record, { protocol, delegatedCommandsFor, transport, service: heldService(createPurchaseService({ ...shared, admission, verifier, protocol, stopped, feeCeilingOs })) });
+      return Object.assign(record, { protocol, delegatedCommandsFor, transport, transportRefusal, service: heldService(createPurchaseService({ ...shared, admission, verifier, protocol, stopped, feeCeilingOs }), transportRefusal) });
     }),
   });
   const buyerFor = buyerResolver({ ops, accounts, now });
@@ -1204,7 +1215,7 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
    * Resolves the exact TP-1 binding of the buyer session `operation` belongs to, opening that session when needed, or null.
    * `operation` must be the very object this composition's `readPurchase` returned: a copy or any other object answers null
    * before a row is read or a session opened. So do a failed startup binding, a purchase changed since, an ended handoff
-   * link and a wallet its account no longer owns, which are all checked again once the session is open.
+   * link and a wallet its account no longer owns, all checked again once the session is open, and one without a seller transport.
    */
   async function admittedBindingFor(operation) {
     const proven = startupResult.ok ? provenPurchases.get(operation) : undefined;
@@ -1219,7 +1230,7 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
       assertStands();
       const record = await openRecord(accountId, wallet);
       assertStands();
-      return lookup(accountId, wallet) === record ? record.admission.binding : null;
+      return lookup(accountId, wallet) === record && record.transport ? record.admission.binding : null;
     } catch { return null; }
   }
 
