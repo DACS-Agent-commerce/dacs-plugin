@@ -63,7 +63,7 @@ test('one missing answer holds its own purchase and settles the other', async t 
   const w = await world(t), a = await w.buy('a'), b = await w.buy('b');
   // One wallet has one issued payment, so the other one is known from the wallet's own records alone.
   await w.bind(a, 'payment');
-  await w.records(a, 'payment', SENT);
+  await w.records(a, 'payment', SENT, {named: true});
   await w.pay(b, {reported: false});
   await w.start();
   w.answer = asked => asked === a ? w.unavailable(a) : w.verified(b);

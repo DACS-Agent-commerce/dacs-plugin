@@ -70,7 +70,8 @@ test('missing or foreign parts are refused before anything is read', async t => 
   for (const input of [undefined, {}, {...all, journal: undefined}, {...all, readers: null}, without('readers', 'passiveVerification'), without('lane', 'settleStage'), without('journal', 'isLive'),
     {...all, ledger: {}}, {...all, settlementEvidence: {...settlementEvidence}}, {...all, settlementEvidence: undefined}, {...all, journal: {...journal}}])
     assert.throws(() => createReconciliation(input), invalidPorts);
-  for (const input of [undefined, {journal, ledger}, {readers, ledger}, {readers, journal}, {...without('readers', 'withEffectHistory')}]) assert.throws(() => createSettlementEvidence(input), invalidPorts);
+  for (const input of [undefined, {journal, ledger}, {readers, ledger}, {readers, journal}, {...without('readers', 'withEffectHistory')},
+    without('journal', 'approvalView'), without('journal', 'archivedApproval')]) assert.throws(() => createSettlementEvidence(input), invalidPorts);
   await assert.rejects(w.locked(owner => withSettlementHistory({...settlementEvidence}, owner, purchaseId('one'), 'payment', () => assert.fail('work'))), invalidPorts);
   assert.deepEqual(w.seen, []);
 });
@@ -107,7 +108,7 @@ test('a cancelled write is revoked only when the latest checked records show tha
   async function cancelled(states = [['p1', 'signed']], {bound = true, end = true} = {}) {
     const w = await world(t), id = await w.buy('one');
     if (bound) await w.bind(id, 'payment');
-    if (states.length) await w.records(id, 'payment', states);
+    if (states.length) await w.records(id, 'payment', states, {named: true});
     if (end) assert.equal((await w.service.cancel({accountId: w.accountId, operationId: id})).cancelled, true);
     return {w, id, binding: w.binding(id, 'payment')};
   }
@@ -195,7 +196,7 @@ test('a cancelled write is revoked only when the latest checked records show tha
 test('an anchor is revoked by the same rule, and one the journal calls sent keeps its charge', async t => {
   for (const [name, agreementAnchor, states, charge] of [['signed and never sent', 'approved', [['p1', 'signed']], 0n], ['a refused confirm', 'approved', CONFIRM_REFUSED, full.anchor],
     ['sent for the journal', 'done', [['p1', 'signed']], full.anchor], ['sent for the journal, with no record', 'done', [], full.anchor]]) {
-    const w = await world(t), id = await w.buy('one', {anchor: states, committed: false});
+    const w = await world(t), id = await w.buy('one', {anchor: states, named: true, committed: false});
     await w.edit(document => { document.entries[id].agreementAnchor = agreementAnchor; });
     assert.equal((await w.service.cancel({accountId: w.accountId, operationId: id})).cancelled, true);
     await w.run();
@@ -203,14 +204,58 @@ test('an anchor is revoked by the same rule, and one the journal calls sent keep
   }
 });
 
+/** A purchase that ended during its Start: its anchor is bound and its entry says `approved`. `older` puts the wallet's journal back to before it. */
+async function endedStart(t, {older = false, ...options}) {
+  const w = await world(t), putBack = w.olderWalletJournal(), id = await w.buy('one', {...options, committed: false});
+  if (older) putBack();
+  await w.edit(document => { document.entries[id].agreementAnchor = 'approved'; });
+  assert.equal((await w.service.cancel({accountId: w.accountId, operationId: id})).cancelled, true);
+  return {w, id};
+}
+
+test('an anchor that may have been handed over keeps its charge and holds its purchase when the history shows no record of it', async t => {
+  const rows = {'records under the ID of the lease': {anchor: SENT}, 'an older copy of the wallet journal': {anchor: SENT, named: true, older: true}, 'only the intent of the client': {intent: true},
+    'only the claim in the journal': {slot: 'issued'}, 'a claim that names no state': {slot: 'stateless'},
+    'only the closed claim in the journal': {slot: 'closed'}, 'only the claim in the archive': {slot: 'archived'}};
+  for (const [name, options] of Object.entries(rows)) {
+    const {w, id} = await endedStart(t, options), before = w.bytes();
+    await inScope(w, id, 'anchor', async ({readChecked}) => {
+      const records = await readChecked();
+      assert.deepEqual(records, [], name);
+      assert.throws(() => w.evidence.acceptRevocation(w.binding(id, 'anchor'), {records}), unproven, name);
+    });
+    for (const again of [false, true]) {
+      if (again) await w.start();
+      await w.run();
+      assert.deepEqual([w.charged(id, 'anchor'), w.record(id, 'anchor').settlements, w.bytes()], [20n * dem, [], before], name);
+      assert.equal(w.gate(id), ANCHOR_OPEN, `${name}, after a restart: ${again}`);
+    }
+    if (options.slot !== 'archived') continue;
+    // Without its archive the journal cannot say whether the CREATE was claimed, so nothing is decided.
+    unlinkSync(`${w.keystoreRealPath}.purchase-approvals.json`);
+    await assert.rejects(w.run(), code('approval_archive_missing'));
+    assert.deepEqual([w.gate(id), w.bytes()], ['run-incomplete', before]);
+  }
+});
+
+test('an anchor that was never handed over is released', async t => {
+  for (const [name, options] of [['no intent and no claim', {}], ['a request that was saved and never claimed', {slot: 'approved'}]]) {
+    const {w, id} = await endedStart(t, options);
+    for (const again of [false, true]) {
+      if (again) await w.start();
+      await w.run();
+      assert.deepEqual([w.charged(id, 'anchor'), w.record(id, 'anchor').settlements.length, w.charged(id, 'payment'), w.gate(id)], [0n, 1, full.payment, 'open'], name);
+    }
+  }
+});
+
 test('possible sends are judged per signed artifact, and an unknown payment keeps its whole charge', async t => {
   const w = await world(t), id = await w.buy('one');
   await w.bind(id, 'payment');
-  await w.records(id, 'payment', [['p1', 'dispatch-started']], 'x');
-  await w.records(id, 'payment', [['p1', 'signed']], 'y');
+  await w.records(id, 'payment', [['p1', 'dispatch-started']], {artifact: 'x', named: true});
+  await w.records(id, 'payment', [['p1', 'signed']], {artifact: 'y', named: true});
   // The same pass ID in another artifact: together the two histories would read as held back.
-  const key = 'y';
-  await w.records(id, 'payment', [['p1', 'dispatch-started'], ['p1', 'dispatch-withheld']], key);
+  await w.records(id, 'payment', [['p1', 'dispatch-started'], ['p1', 'dispatch-withheld']], {artifact: 'y', named: true});
   const rows = await inScope(w, id, 'payment', ({readChecked}) => readChecked()), groups = Object.values(Object.groupBy(rows, row => row.artifactHash)).map(group => classifyDispatchHistory(group).status);
   assert.deepEqual([groups.sort(), classifyDispatchHistory(rows).status], [['earlier-possible', 'never-transmitted'], 'never-transmitted']);
   const before = w.bytes();
@@ -408,22 +453,26 @@ test('an issued anchor and an issued payment without a bound write stay held', a
 });
 
 test('an anchor that may have been sent before the start keeps its charge and holds the purchase', async t => {
-  const w = await world(t), id = await w.buy('one', {anchor: SENT}), before = w.bytes(), {signatures, broadcasts} = w.transport;
-  for (const status of ['unavailable', 'verified', 'unused']) {
+  // The history of the purchase's ID shows the CREATE only when its pass named the purchase.
+  for (const named of [false, true]) {
+    const w = await world(t), id = await w.buy('one', {anchor: SENT, named}), before = w.bytes(), {signatures, broadcasts} = w.transport;
+    for (const status of ['unavailable', 'verified', 'unused']) {
+      const name = `${status}, named: ${named}`;
+      await w.start();
+      w.answer = (purchase, stage) => ({...(status === 'unused' ? w.unused(purchase) : w.verified(purchase)), status, stage});
+      await w.run();
+      assert.deepEqual([w.gate(id), w.gate(), w.reconciliation.heldStep(id)], [ANCHOR_OPEN, ANCHOR_OPEN, ANCHOR_OPEN], name);
+      assert.deepEqual([w.bytes(), w.charged(id, 'anchor')], [before, full.anchor], name);
+    }
+    assert.deepEqual([w.transport.signatures, w.transport.broadcasts], [signatures, broadcasts]);
+    // Its payment still settles and is released.
+    const hash = await w.pay(id);
+    await w.land(id, hash);
+    w.answer = null;
     await w.start();
-    w.answer = (purchase, stage) => ({...(status === 'unused' ? w.unused(purchase) : w.verified(purchase)), status, stage});
     await w.run();
-    assert.deepEqual([w.gate(id), w.gate(), w.reconciliation.heldStep(id)], [ANCHOR_OPEN, ANCHOR_OPEN, ANCHOR_OPEN], status);
-    assert.deepEqual([w.bytes(), w.charged(id, 'anchor')], [before, full.anchor], status);
+    assert.deepEqual([w.entry(id).payment, w.gate(id), w.charged(id, 'anchor'), w.record(id, 'anchor').settlements], ['done', ANCHOR_OPEN, full.anchor, []]);
   }
-  assert.deepEqual([w.transport.signatures, w.transport.broadcasts], [signatures, broadcasts]);
-  // Its payment still settles and is released.
-  const hash = await w.pay(id);
-  await w.land(id, hash);
-  w.answer = null;
-  await w.start();
-  await w.run();
-  assert.deepEqual([w.entry(id).payment, w.gate(id), w.charged(id, 'anchor'), w.record(id, 'anchor').settlements], ['done', ANCHOR_OPEN, full.anchor, []]);
 });
 
 test('a debit the client does not know, or a settlement no binding explains, stops every purchase', async t => {
@@ -500,7 +549,7 @@ test('a dispatch record written after the classification stops that settlement, 
   // The client's own history refuses the same race at its end.
   const real = await paid(t);
   await real.w.land(real.id, real.hash);
-  real.w.answer = async asked => { await real.w.records(asked, 'payment', [['p9', 'signed']], 'late'); return real.w.verified(asked); };
+  real.w.answer = async asked => { await real.w.records(asked, 'payment', [['p9', 'signed']], {artifact: 'late', named: true}); return real.w.verified(asked); };
   const kept = real.w.bytes();
   await assert.rejects(real.w.run(), code('eb_history_unavailable'));
   assert.deepEqual([real.w.bytes(), real.w.gate(real.id)], [kept, 'run-incomplete']);
@@ -681,7 +730,7 @@ test('two runs for one purchase while the answer is missing give one payment', a
 
 test('every write a run can cause is on the list, and only a run releases a payment', async () => {
   const READ = 'read', calls = {'lane.settleStage': 'settlement', 'lane.reconcileAtOpen': 'settlement', 'journal.releaseIssuedPayment': 'release after its settlement', 'lane.coverage': READ,
-    'journal.liveView': READ, 'journal.isLive': READ, 'ledger.keyedAll': READ, 'ledger.release': 'takes the lock of the ledger and finds nothing to change'};
+    'journal.liveView': READ, 'journal.isLive': READ, 'journal.approvalView': READ, 'journal.archivedApproval': READ, 'ledger.keyedAll': READ, 'ledger.release': 'takes the lock of the ledger and finds nothing to change'};
   const text = source('reconcile.mjs');
   assert.deepEqual([...new Set([...text.matchAll(/\b((?:lane|journal|ledger)\.\w+)\(/g)].map(([, name]) => name))].sort(), Object.keys(calls).sort());
   assert.deepEqual(text.match(/ledger\.release\([^)]*\)/g), ["ledger.release('')"]);

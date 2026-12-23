@@ -1,6 +1,7 @@
 // Reads back what became of a purchase's two paid writes, after a start and after a step, and settles only what is proven. A payment is
 // settled as executed only on the chain's answer for that exact transaction, and a write as revoked only when the client cancelled the
-// purchase and the wallet's history shows that no request for the signed bytes was ever started. Any other answer keeps the full amount
+// purchase and the wallet's history shows that no request for the signed bytes was ever started. For an order record a history without any
+// record shows that only while neither the client nor the journal says that it was handed over. Any other answer keeps the full amount
 // charged and the payment `issued`. Nothing here signs, sends, resends or asks a seller, and no lapse of time decides anything.
 import {isDeepStrictEqual} from 'node:util';
 import {classifyDispatchHistory} from '@kynesyslabs/dacs-client/wallet/effect-history';
@@ -18,7 +19,7 @@ const WITHHELD = 'purchase_budget_reconciliation_required', STALE = 'purchase_se
 /** The steps at which the gate holds a purchase. */
 const INCOMPLETE = 'run-incomplete', ORPHAN = 'orphan-settlement', UNMATCHED = 'unmatched-reservation', EXHAUSTED = 'retry-exhausted';
 const PAYMENT_OPEN = 'payment-readback-unavailable', ANCHOR_OPEN = 'anchor-readback-unavailable';
-const PORTS = {readers: ['operation', 'history', 'withEffectHistory', 'passiveVerification'], journal: ['isLive', 'liveView', 'releaseIssuedPayment'],
+const PORTS = {readers: ['operation', 'history', 'withEffectHistory', 'passiveVerification'], journal: ['isLive', 'liveView', 'approvalView', 'archivedApproval', 'releaseIssuedPayment'],
   ledger: ['keyedAll', 'release'], lane: ['settleStage', 'reconcileAtOpen', 'coverage']};
 
 /** An error whose message and `code` are the same short code. */
@@ -37,6 +38,19 @@ const ofStage = (records, stage) => records.filter(({kind}) => kind !== OTHER_KI
 /** Whether a stage's records may mean that its bytes were sent. Each signed artifact is judged alone: two of them may share a pass ID. */
 const mayBeSent = (records, stage) => Object.values(Object.groupBy(ofStage(records, stage), ({artifactHash}) => artifactHash))
   .some(group => classifyDispatchHistory(group).status !== 'never-transmitted');
+/**
+ * Whether an anchor's CREATE may be out although `records`, the wallet's history of this purchase, has none of it. The wallet files a write
+ * under the ID of the pass that sent it, and an older copy of its journal lacks the later records. So once the client kept the CREATE's intent
+ * or the journal claimed it, no record is no proof. A claim stays in the journal or, for a finished purchase, in its archive.
+ */
+function mayBeUnrecorded(journal, owner, operation, purchaseId, stage, records) {
+  if (stage !== 'anchor' || ofStage(records, stage).length > 0) return false;
+  if (operation.state?.protocol?.walletAnchor) return true;
+  const {approvals, useIntents} = journal.approvalView(owner);
+  const slot = (Object.hasOwn(approvals, purchaseId) ? useIntents[purchaseId] : journal.archivedApproval(owner, purchaseId)?.useIntents)?.['1:anchor-create'];
+  // A slot without a state counts as issued, as it does for the journal.
+  return !!slot && slot.writeState !== 'approved';
+}
 /** What the journal says about a stage's write: `issued`, `done` or another state. */
 const writeState = ({entries}, purchaseId, stage) => entries[purchaseId]?.[stage === 'payment' ? 'payment' : 'agreementAnchor'];
 /** The four-field binding of a stage's linked reservation, or null. */
@@ -53,7 +67,8 @@ const evidenceParts = new WeakMap();
  * withPurchase(owner, purchaseId, work), for that purchase, under that live owner; outside it every member but isVerifiedEvidence refuses
  * purchase_evidence_out_of_scope. acceptPassiveResult(result, binding) registers the client's `verified` answer for the retained payment or
  * refuses purchase_passive_result_rejected. acceptRevocation(binding, {records}) registers a cancelled write that was never started, on the
- * array the open history last resolved from readChecked(), or refuses purchase_revocation_unproven. Throws TypeError('reconcile_ports_invalid').
+ * array the open history last resolved from readChecked(), or refuses purchase_revocation_unproven. An empty array proves nothing about an
+ * anchor that was handed over. Throws TypeError('reconcile_ports_invalid').
  */
 export function createSettlementEvidence({readers, journal, ledger} = {}) {
   requirePorts({readers, journal, ledger});
@@ -95,7 +110,7 @@ export function createSettlementEvidence({readers, journal, ledger} = {}) {
       return register({kind: 'executed', feeOs: record.parts.networkFeeOs}, binding);
     },
     acceptRevocation(binding, {records} = {}) {
-      const {purchaseId, effect} = requireScope(), view = journal.liveView();
+      const {owner, purchaseId, effect} = requireScope(), view = journal.liveView();
       const operation = readers.operation(purchaseId), history = readers.history(purchaseId), stage = binding?.stage;
       const proven = effect?.stage === stage && Array.isArray(records) && effect.read?.records === records && retained(binding)
         && operation?.id === binding.operationId && operation.status === 'cancelled'
@@ -103,7 +118,8 @@ export function createSettlementEvidence({readers, journal, ledger} = {}) {
         // A write the journal calls issued or done was sent, also when the wallet's history does not show it.
         && !['issued', 'done'].includes(writeState(view, purchaseId, stage))
         // Stricter than the client, which also calls bytes unsent that a node was asked to confirm: here nothing but `signed` counts.
-        && ofStage(records, stage).every(({state}) => state === 'signed');
+        && ofStage(records, stage).every(({state}) => state === 'signed')
+        && !mayBeUnrecorded(journal, owner, operation, purchaseId, stage, records);
       if (!proven) throw refusal(UNPROVEN);
       return register({kind: 'revoked', bindingClosedRevision: view.revision, clientOperation: 'cancelled'}, binding);
     },
@@ -179,7 +195,8 @@ export function createReconciliation({journal, ledger, lane, readers, settlement
     const records = await readChecked(), view = journal.liveView(), historySeq = settlementEvidence.currentHistorySeq();
     const operation = readers.operation(purchaseId), binding = bindingOf(view, purchaseId, stage), record = ledger.keyedAll().find(row => own(purchaseId)(row) && row.stage === stage);
     const issued = writeState(view, purchaseId, stage) === 'issued';
-    const sent = issued || mayBeSent(records, stage) || (stage === 'payment' && paymentIssued(operation, readers.history(purchaseId)));
+    const sent = issued || mayBeSent(records, stage) || (stage === 'payment' && paymentIssued(operation, readers.history(purchaseId)))
+      || mayBeUnrecorded(journal, owner, operation, purchaseId, stage, records);
     const step = !sent ? null : stage === 'payment' ? PAYMENT_OPEN : ANCHOR_OPEN;
     // Nothing can prove yet what became of an anchor that may have been sent.
     if (!matched || !record || binding?.operationId !== operation.id || step === ANCHOR_OPEN || (!sent && operation.status !== 'cancelled')) return step;

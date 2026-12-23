@@ -1,19 +1,24 @@
 // The real wallet, journal, ledger, lane, purchase store and client service on one keystore, put together in the order a server uses:
 // the evidence readers exist before the store they read is open. The chain, the seller and the Listing are scripted (purchase-world.mjs).
-// `transport` stands for the wallet's sender: it signs and sends nothing, counts both, and writes the dispatch records a real one leaves.
+// `transport` stands for the wallet's sender: it signs and sends nothing, counts both, and writes the dispatch records of a write. Like the
+// real wallet it files them under the ID of that write's own lease, because the passes of this package name no other. One ID covers one
+// signed transaction. So the history of a purchase's ID shows a write only where a test says `named`: its pass then named the purchase.
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
-import {existsSync, mkdirSync, readFileSync} from 'node:fs';
+import {existsSync, mkdirSync, readFileSync, writeFileSync} from 'node:fs';
 import {join} from 'node:path';
-import {approve, awaitingApproval, client, createWorld, HOUR, prepare, releaseGuard, report, transfer, wire} from './purchase-world.mjs';
+import {DatabaseSync} from 'node:sqlite';
+import {approve, client, commitAgreement, createWorld, HOUR, prepare, releaseGuard, report, transfer, wire} from './purchase-world.mjs';
 
 // Loaded after the hooks of the purchase world, because it loads the client.
 const {forwardingStore, fullEntry, purchaseId} = await import('./store-fixture.mjs');
-export {HOUR, client, purchaseId};
+export {HOUR, client, fullEntry, purchaseId};
 export const {createReconciliation, createSettlementEvidence, SETTLEMENT_RETRY_LIMIT, withSettlementHistory} = await import('../../src/reconcile.mjs');
 const {createKeystoreWalletActions} = await import('../../src/wallet-seam.mjs');
 const {SpendLedger} = await import('../../dist/spend.js');
-const {walletLaneKey} = await import('@kynesyslabs/dacs-client/wallet/durable-journal');
+const {addBinding, addIntent, closeSlots, keptRequest, markIssued, movedApprovals} = await import('../../src/approval-records.mjs');
+const {approvalsOf, leaveRoom, paidRequest} = await import('./approval-archive-child.mjs');
+const {openDurableWalletJournal, walletLaneKey} = await import('@kynesyslabs/dacs-client/wallet/durable-journal');
 const {nativeWalletLaneKey} = await import('@kynesyslabs/dacs-client/wallet/effect-history');
 export const {classifyDispatchHistory, withCheckedOperationHistory} = await import('@kynesyslabs/dacs-client/wallet/effect-history');
 
@@ -79,16 +84,49 @@ export async function world(t, {cap = 500n, nonceSlotProof} = {}) {
     intents: id => (w.saved().settlementIntents ?? []).filter(row => row.purchaseId === id),
     edit: change => w.locked(owner => w.journal.updateUnderOwner(owner, change)),
     clientRows: id => JSON.stringify([w.readers.operation(id), w.readers.history(id), w.store.coordinates.get(id) ?? null]),
-    /** Writes the wallet's dispatch records of one artifact, as its effect boundary does. */
-    async records(id, stage, states, artifact = 'one') {
-      const artifactHash = sha(`${id} ${stage} ${artifact}`);
+    /** Writes the wallet's dispatch records of one artifact, as its effect boundary does, under its lease's ID or, if `named`, the purchase's. */
+    async records(id, stage, states, {artifact = 'one', named = false} = {}) {
+      const artifactHash = sha(`${id} ${stage} ${artifact}`), operationId = named ? id : sha(`lease ${artifactHash}`).slice(0, 32);
       for (const [passId, state] of states) {
-        const record = {lane: laneKey, artifactHash, passId, state, operationId: id, kind: stage === 'anchor' ? 'create' : 'native', paidWrite: true};
+        const record = {lane: laneKey, artifactHash, passId, state, operationId, kind: stage === 'anchor' ? 'create' : 'native', paidWrite: true};
         const key = `eb/${encodeURIComponent(laneKey)}/${artifactHash}/${encodeURIComponent(passId)}/${encodeURIComponent(state)}`;
         await w.walletJournal.withOwnedOrAcquiredLane(laneKey, () => w.walletJournal.appendUnderLock(laneKey, key, record));
         if (state === 'signed') transport.signatures++;
         if (state === 'dispatch-started') transport.broadcasts++;
       }
+    },
+    /** Puts back the copy of the wallet's journal that this call makes: every record written after it is gone. The checked history reads the copy. */
+    olderWalletJournal() {
+      const path = join(w.dir, 'older.sqlite'), db = new DatabaseSync(join(w.dir, 'wallet.sqlite'));
+      try { db.exec(`VACUUM INTO '${path}'`); } finally { db.close(); }
+      return () => { const older = openDurableWalletJournal({path, mode: 'open'}); t.after(() => older.close()); w.walletJournal = older; };
+    },
+    /** What the client saves before a CREATE leaves: its intent, and the claim that is never taken back. */
+    keepIntent({id, status, terms: {protocol: {jobId}}}) {
+      const intent = {jobId, writer: w.wallet.address, logicalAddress: `dacs3:agreement:${jobId}`, receiptContentHash: sha(`agreement ${id}`), artifact: {jobId}};
+      for (const [members, event] of [[{walletAnchor: intent}, 'protocol_wallet_anchor_intent'], [{walletAnchorClaimed: true}, 'protocol_wallet_anchor_claimed']])
+        w.ops().transition(id, status, status, {state: {protocol: {...w.readers.operation(id).state.protocol, ...members}}, event, data: {logicalAddress: intent.logicalAddress}});
+      return w.readers.operation(id);
+    },
+    /**
+     * The journal's own record of the CREATE, made by the shipped transitions up to `last`: 'approved', 'issued', 'closed' or 'archived'.
+     * 'stateless' is a claim whose record names no state. The journal reads it as issued, and no transition writes it.
+     * The approval guard archives a purchase only after its stages were released, so 'archived' stands for a ledger put back from a copy.
+     */
+    async keepSlot(id, last) {
+      const slot = '1:anchor-create', selector = {purchaseId: id, slot}, change = transition => w.locked(owner => w.journal.updateApprovals(owner, transition));
+      await change(section => addIntent(addBinding(section, {purchaseId: id, approval: 1, binding: approvalsOf(id).approval1}), {...selector, kept: keptRequest(paidRequest(id, 'anchor-create'))}));
+      if (last !== 'approved') await change(section => markIssued(section, selector));
+      if (last === 'stateless') {
+        const document = w.saved();
+        delete document.useIntents[id][slot].writeState;
+        writeFileSync(journalFile, JSON.stringify(document));
+      }
+      if (last === 'closed' || last === 'archived') await change(section => closeSlots(section, {purchaseId: id, approval: 1, closedRevision: w.saved().revision + 1}));
+      if (last !== 'archived') return;
+      const {text, members} = movedApprovals(w.saved(), {moved: {}}, [id]);
+      writeFileSync(`${w.keystoreRealPath}.purchase-approvals.json`, text);
+      await w.edit(document => { Object.assign(document, members); });
     },
     nonceOf: id => w.store.coordinates.get(id)?.expectedNonce ?? w.native.state.nonce + 1,
     binding: (id, stage, nonce = w.nonceOf(id)) => ({purchaseId: id, operationId: id, stage,
@@ -96,9 +134,15 @@ export async function world(t, {cap = 500n, nonceSlotProof} = {}) {
     bind: (id, stage, nonce) => w.locked(owner => w.lanes.bindReservedWrite(owner, w.binding(id, stage, nonce))),
     /** Pay's own entry of the wallet: the lookup of the saved purchase, the budget and the reservation. */
     payEntry: id => w.actions.checkBudget({price: {amount: '1.5'}, payee: w.readers.operation(id).terms.seller.payee}, client.PAID_WRITE_FEE_CEILING_OS, STORAGE, id),
-    /** A purchase after Start: committed by the seller unless `committed` is false, saved in both files, both stages reserved, the anchor bound. */
-    async buy(key, {anchor = [], bindAnchor = true, committed = true} = {}) {
-      const operation = committed ? (await awaitingApproval(w, key)).operation : await prepare(w, key), {id} = operation;
+    /**
+     * A purchase after Start: committed by the seller unless `committed` is false, saved in both files, both stages reserved, the anchor bound.
+     * With the records `anchor` its CREATE was handed over, so the client keeps its `intent` and the journal its claimed `slot`.
+     */
+    async buy(key, {anchor = [], named = false, intent = anchor.length > 0, slot = anchor.length > 0 ? 'issued' : null, bindAnchor = true, committed = true} = {}) {
+      let operation = await prepare(w, key);
+      const {id} = operation;
+      if (intent) operation = w.keepIntent(operation);
+      if (committed) ({operation} = await commitAgreement(w, operation));
       await w.locked(async owner => {
         const {entries} = await w.journal.updateUnderOwner(owner, document => {
           document.entries[id] = fullEntry(id, {payee: operation.terms.seller.payee, amountOs: String(PRICE), feeCeilingOs: client.PAID_WRITE_FEE_CEILING_OS});
@@ -108,9 +152,12 @@ export async function world(t, {cap = 500n, nonceSlotProof} = {}) {
       });
       await w.payEntry(id);
       if (bindAnchor) await w.bind(id, 'anchor');
-      if (anchor.length) await w.records(id, 'anchor', anchor);
+      if (slot) await w.keepSlot(id, slot);
+      if (anchor.length) await w.records(id, 'anchor', anchor, {named});
       return id;
     },
+    /** Fills the journal until only what the issued payment of `id` still needs fits. */
+    fill: id => w.locked(owner => leaveRoom(w.journal, owner, id, {bound: 'file'})),
     setPayment: (id, payment) => w.edit(document => { document.entries[id].payment = payment; if (payment === 'issued') document.active = id; }),
     /** Pay: the buyer's approval, the binding, the `issued` mark, the wallet's records and the reported hash. Nothing is read back yet. */
     async pay(id, {states = SENT, issued = true, guard = true, reported = guard} = {}) {
