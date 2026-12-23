@@ -100,7 +100,9 @@ the switch on, `prepare_purchase`, `get_purchase_status` and `verify_deal`:
   the beginning of the escaped report. The same limit includes its quotes.
   The App shows this preview with a truncation notice and no artifact panel.
   The portal gets no part of such a report. It says that the report is too long to
-  show there and that the assistant can read the beginning of it with the purchase status.
+  show there, and adds that the assistant can read the beginning of it only when the
+  assistant's copy carries that preview; if the bytes do not match the verified SHA-256,
+  it says so instead.
 - repeat the label and text in `content[0].text` after the summary. Only a
   complete report includes a line with its hash and coordinates. The summary
   describes availability, the stage and, for previews, verification and
