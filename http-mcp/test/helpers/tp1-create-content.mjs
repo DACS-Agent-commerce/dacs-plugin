@@ -41,7 +41,8 @@ export function offlinePurchase(portal, devnet = false) {
   terms.protocol = devnet ? { jobId, profile: portal.OFFLINE_PROFILE, transportBinding: { source: portal.DEVNET_SOURCE, network, chainIdentity } } : { jobId, profile: portal.FIXTURE_PROFILE };
   Object.assign(terms.domain, { mode: devnet ? 'public-chain-read' : 'simulated-fixture', chainIdentity });
   view.termsHash = sha256Hex(canonicalize(terms));
-  const { presentation, ...bundle } = fixtureIdentityBundle(buyer, now);
+  const bundle = { ...fixtureIdentityBundle(buyer, now) };
+  delete bundle.presentation;
   bundle.sessionNonce = sha256Hex(`dacs-chatgpt-plugin:${view.id}:${jobId}:${buyer.claim}:${now}`);
   return { ...input, start: { ...start, identity: { bundle }, agreement: { generatedAt: now }, delegation: null } };
 }
