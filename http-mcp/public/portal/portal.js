@@ -850,6 +850,8 @@ async function purchaseFlow(id) {
       nodes.push(el('p', { class: 'muted' }, agreementOnly ? 'Payment remains held. Agreement storage approval includes only the exact simulated CREATE and the network debit displayed by the packaged wallet.' : 'Total debit when you pay later: the amount above plus the network fee your wallet shows before sending; the wallet refuses a different debit.'));
       if (!ev.protocol?.notSaved && (!agreementOnly || ['identity', 'agreement-signing'].includes(ev.protocol.stage))) nodes.push(action(simLabel('Sign the DACS Agreement'), () => signAgreement(t), { id: 'dacs-sign-agreement' }));
       nodes.push(recheckAction());
+      // Until the Agreement is planned this is the start page's No, afterwards the Agreement page's.
+      if (view.canDecline) nodes.push(action('No, end this purchase', async () => render(await api(`/portal/api/purchase/${id}/decline`, { token, page: ev.protocol?.stage === 'identity' ? 'start' : 'agreement' })), { cls: 'secondary', id: 'dacs-decline' }));
     } else if (note && view.status !== 'payment_uncertain') {
       nodes.push(el('p', {}, 'Use verify_deal with the wallet transaction hash to check this payment. No resend is offered.'));
     } else if (view.status === 'awaiting_approval') {
@@ -907,8 +909,9 @@ async function purchaseFlow(id) {
     } else {
       if (ev.reportedTxHash) nodes.push(details([['Reported transaction', ev.reportedTxHash], ['Payment evidence', modeText(ev.paymentMode)]]));
       nodes.push(el('p', {}, ev.next ?? 'Nothing more to do here. Check status in ChatGPT.'));
-      if (view.verification?.outcome) nodes.push(el('p', { class: 'muted' }, `Verification: ${view.verification.outcome}`));
+      if (view.verification?.outcome && !view.paymentStatus) nodes.push(el('p', { class: 'muted' }, `Verification: ${view.verification.outcome}`));
     }
+    for (const text of [view.ended?.text, view.paymentStatus]) if (text) nodes.push(el('p', { role: 'status' }, text));
     flow(...compact(...nodes));
   };
   // Reports a wallet error and returns the last view the server answered, or `view` when no report of an unknown
@@ -977,7 +980,7 @@ async function purchaseFlow(id) {
       throw error;
     }
     const reported = await api(`/portal/api/purchase/${id}/report`, { token, txHash });
-    log(`Wallet result reported; verification: ${reported.verification?.outcome ?? 'pending'}.`, reported.status === 'settled_verified' ? 'ok' : '');
+    log(`Wallet result reported${reported.paymentStatus ? `. ${reported.paymentStatus}` : `; verification: ${reported.verification?.outcome ?? 'pending'}.`}`, reported.status === 'settled_verified' ? 'ok' : '');
     render(reported);
   }
   render(await api(`/portal/api/purchase/${id}/view`, { token }));

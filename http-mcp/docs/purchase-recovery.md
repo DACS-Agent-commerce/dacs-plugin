@@ -27,8 +27,11 @@ A cancelled purchase stays eligible for readback because payment may arrive late
 
 ## Holds
 
-A held purchase remains read-back-only. There is no automatic or operator release.
-Actions refuse with `recovery_held`. Its cause can be `recovery_readback_only`,
+A held purchase remains read-back-only, with one exception: the unsent Agreement
+plan of an ended purchase is released when the server's delivery record proves
+that no wallet fetched it, also after a restart, and also after a changed wallet
+link while no payment was handed out. That signs and sends nothing. There is no
+operator release. Every other action refuses with `recovery_held`. Its cause can be `recovery_readback_only`,
 `recovery_row_missing`, a startup binding failure, or a readback refusal.
 Changed details give `recovery_account_changed`, `recovery_wallet_changed`,
 `recovery_generation_changed`, `recovery_ids_changed` or `recovery_binding_changed`.

@@ -66,6 +66,7 @@ import { PURCHASE_SERVICE_ACTIVE, PURCHASE_SERVICE_PASSIVE, createPurchasesOff, 
 import { loadParticipantEnrollment } from './participant-enrollment.mjs';
 import { assertAgreementMode, assertPurchasePathOpen, purchasePathHeld } from './purchase-hold.mjs';
 import { createSessionWalletParts } from './session-wallet-parts.mjs';
+import { anchorStands, endAgreement, lastAnchorEvent, releaseUnsentAgreement, withWalletRelease } from './unsent-agreement.mjs';
 
 // The deadline for one TP-1 binding, at startup and for each buyer session.
 const BINDING_DEADLINE_MS = 10_000;
@@ -715,8 +716,8 @@ function createPassiveReaders({ ops, accounts, now, open, settled, buildReader, 
  * (`{ isRegistered(seller) }`) and `verifier`, the listing verifier for
  * get_listing; `purchases`, frozen with the client service's member names;
  * `startupRefusal(operationId, token)`, the startup failure's error for a
- * purchase its token authenticates, else null; the one `starts`, `delivery` and
- * `relayAccess`; `createSwitchOnEvidencePorts`, `createNativeTransportFor`,
+ * purchase its token authenticates, else null; `endPurchase`, a buyer's No or a
+ * page that ran out; the one `starts`, `delivery` and `relayAccess`; `createSwitchOnEvidencePorts`, `createNativeTransportFor`,
  * `createTp1Relay` and `createSignedAdmission({ tp1Relay })` (the signed relay
  * admission over that relay, or null); and `close`, which closes session sources and relay
  * views before the connection. `preparedOwner` is a prepareSwitchOnOwner handle and
@@ -827,13 +828,13 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
         requestWalletFor: (operationId) => delivery.walletFactoryFor(operationId), rpcUrl, network });
       // One protocol per session, built with the service's own stop, ceiling and chain over the session's journal and source.
       const protocol = createProtocolPurchases({ admission, db, ops, coordinates, store: purchaseStore, fetchImpl, now, stopped, feeCeilingOs, chain,
-        dacsProtocol: { walletAgreement: { bridgeFor, rpcUrl, network, journal, sourceCapability } } });
+        dacsProtocol: { walletAgreement: { bridgeFor, rpcUrl, network, journal, sourceCapability, readAgreementDelivery: delivery.releaseRecord } } });
       return { binding, admission, verifier, service: createPurchaseService({ ...shared, admission, verifier, protocol, stopped, feeCeilingOs }) };
     }),
   });
   const buyerFor = buyerResolver({ ops, accounts, now });
   const sellerGate = createSellerActionGate({ ops, accounts, now, buyerFor, open, lookup, sessionPolicyFor: HELD_SESSION_POLICY });
-  const rows = createRecoveryRows({ db, now });
+  const rows = createRecoveryRows({ db, now, provenUnfetched: id => delivery.provenUnfetched(id) });
   const digest = startupResult.ok && bindingDigestOf(startupResult.binding);
   function currentBindingDigest() {
     if (!startupResult.ok) throw refused();
@@ -866,7 +867,7 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
   for (const name of PURCHASE_SERVICE_PASSIVE) facade[name] = passive.readers[name];
   // A purchase action needs the Agreement mode and an open purchase path before any buyer session, node read or client
   // call. Returns the buyer the action acts for.
-  function admitAction(name, args) {
+  function admitBuyer(name, args) {
     if (!startupResult.ok) throw refused();
     if (name !== 'prepare' && !validRecoveryId(args?.operationId)) {
       throw new OperationError('invalid_request', 'a purchase id is required');
@@ -874,16 +875,39 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
     const { accountId, wallet, operation } = buyerFor(args);
     assertAgreementMode(name, { args, operation });
     assertPurchasePathOpen();
+    return { accountId, wallet };
+  }
+  function admitAction(name, args) {
+    const { accountId, wallet } = admitBuyer(name, args);
     // Behind the hold, so a held server reserves nothing.
     if (name !== 'prepare') {
       admitEffect({ operationId: args.operationId, accountId, wallet, effect: name });
     }
     return { accountId, wallet };
   }
+  // The buyer's `cancel` and `prepare` also free the wallet of an ended purchase whose Agreement never reached it. The release
+  // goes through `act` itself, so the other purchase passes every step of its own.
+  const act = async (name, args) => sellerGate.dispatchBuyerAction({ ...admitAction(name, args), action: name, args });
+  const end = args => endAgreement({ ...args, db, ops, delivery, now });
+  const release = buyer => releaseUnsentAgreement({ ...buyer, act, end, delivery, ops, now, pathHeld: purchasePathHeld });
+  async function actAndRelease(name, args) {
+    const buyer = admitAction(name, args);
+    await open(buyer.accountId, buyer.wallet, { forRelay: true });
+    return withWalletRelease(name, () => sellerGate.dispatchBuyerAction({ ...buyer, action: name, args }), () => release(buyer));
+  }
+  /**
+   * Ends a purchase whose Agreement request no wallet fetched (`endAgreement`) and then frees its wallet. Resolves
+   * `{ ended, walletRelease }`, the release being null when there was none to make. It opens no session of its own, and rejects
+   * with the refusal of a purchase action before it writes.
+   */
+  async function endPurchase({ accountId, operationId, why }) {
+    const buyer = admitBuyer('cancel', { accountId, operationId }), ended = end({ accountId, operationId, why });
+    return { ended, walletRelease: ended.state === 'ended' && anchorStands(lastAnchorEvent(ops, operationId)) ? await release(buyer) : null };
+  }
   // Every member that is not a passive reader is a purchase action; one that can reach a seller passes the gate.
   for (const name of PURCHASE_SERVICE_ACTIVE) {
     facade[name] = async (args) => {
-      const result = await sellerGate.dispatchBuyerAction({ ...admitAction(name, args), action: name, args });
+      const result = await (['cancel', 'prepare'].includes(name) ? actAndRelease : act)(name, args);
       // This member needs action admission but returns only a wallet lane read.
       if (name === 'nativePaymentLane') buyerFor(args);
       const answered = result?.operation;
@@ -1046,6 +1070,7 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
     bindingState: startupResult.ok ? { state: 'bound', recordId: TP1_APPROVED_IDENTITY_RECORD.recordId } : { state: 'refused', code: startupResult.failureCode },
     verifier: atStartup?.verifier ?? Object.freeze({ verify: async () => { throw refused(); } }),
     startupRefusal: (operationId, token) => (!startupResult.ok && ops.getByHandoff(operationId, token) ? refused() : null),
+    endPurchase,
     /**
      * Returns the frozen evidence ports `{ delivery, starts, purchases, readPurchase, recorder, chain, journal }`, the
      * process's own members by reference. `readPurchase(operationId, token)` is the purchase its handoff token

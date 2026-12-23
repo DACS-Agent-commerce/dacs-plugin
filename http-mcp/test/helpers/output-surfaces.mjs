@@ -87,7 +87,11 @@ const probe = '/portal/wallet-extension-probe', rpc = '/portal/api/wallet-rpc';
 const authorize = '/portal/authorize/:uid/api/', link = '/portal/api/link/', identityPath = '/portal/api/identity/:id/';
 const purchase = purchasePath + '/';
 const purchaseKeys = 'id status terms termsHash delivery expiresAt linkExpiresAt evidence';
-const optional = 'planRunning autoAdvance sellerName sellerIdentity showcaseProgress';
+const optional = 'planRunning canDecline autoAdvance sellerName sellerIdentity showcaseProgress';
+// The members that one purchase route adds only to some of its answers.
+const endings = ['ended', 'walletRelease'], handoffs = ['paymentFeeCeilingOs', 'relayAccess', 'refusal'];
+const sometimes = { view: endings, decline: endings, approve: handoffs, handoff: handoffs, report: ['paymentStatus'], 'protocol/recheck': ['paymentStatus'] };
+const release = 'walletRelease.state walletRelease.purchaseId';
 const words = text => text.split(' ').filter(Boolean);
 const expand = (prefix, fields) => words(fields).map(key => prefix + key);
 const envelope = path => expand(path + '.', 'label text truncated');
@@ -116,11 +120,11 @@ const tools = {
   get_identities: ['accountId wallets operations readLimits.source readLimits.authority readLimits.freshness readLimits.projection note identityActions.capability identityActions.scope identityActions.requiredLiveChecks[]'],
   start_identity_action: ['id status walletAddress portalUrl note'],
   start_wallet_link: ['linkUrl expiresAt'],
-  cancel_wallet_handoff: ['operationId status cancelled'],
-  prepare_purchase: ['created', ...modelIdentity.map(key => 'sellerIdentity.' + key)],
+  cancel_wallet_handoff: ['operationId status cancelled', release],
+  prepare_purchase: ['created', release, ...modelIdentity.map(key => 'sellerIdentity.' + key)],
   get_purchase_status: ['approval expectedNonce reportedTxHash settlement history history[].at history[].type history[].seq history[].data.status historyTruncated recoveryHeld'],
   verify_deal: [readback, 'verification.chainMode verification.termsMatch verification.observation', ...observation,
-    ...['verification.authority', 'verification.termsMatch', ...diagnostics].flatMap(envelope)],
+    ...['verification.authority', 'verification.termsMatch', 'verification.reason', ...diagnostics].flatMap(envelope)],
 };
 const purchaseModel = [...ledger, ...ledger.flatMap(envelope), 'operationId status next approvalUrl termsHash linkExpiresAt', ...expand('terms.', 'network rail buyerWallet seller payee listingId version listingContentHash amount amountOs approvalExpiresAt'),
   ...expand('protocol.', protocol), ...expand('protocol.delivery.report.', 'label text contentHash coordinates.address coordinates.block.id coordinates.block.height coordinates.block.timestamp truncated')];
@@ -134,19 +138,19 @@ for (const action of words('view connected proof request report cancel')) {
   json[identityPath + action] = 'id status statusHelp terms.username proofUrl username expiresAt evidenceMode walletOutcome history' + (action === 'request' ? ' walletRequest.message' : '');
 }
 const extras = {
-  view: '', challenge: 'message challengeId expiresAt address', 'native-payment/lane': 'state',
-  approve: 'payload payload.message relayAccess refusal.code refusal.approvalValid refusal.message refusal.retryRead',
+  view: 'ended.state ended.text ' + release, decline: 'ended.state ended.text ' + release, challenge: 'message challengeId expiresAt address', 'native-payment/lane': 'state',
+  approve: 'payload payload.message paymentFeeCeilingOs relayAccess refusal.code refusal.approvalValid refusal.message refusal.retryRead',
   'auto/recheck': [readback, 'verification.chainMode verification.authority verification.termsMatch verification.observation',
     ...observation, ...diagnostics, 'poll.pending poll.afterMs'].join(' '),
-  report: 'verification.outcome verification.chainMode',
+  report: 'verification.outcome verification.chainMode paymentStatus',
   'agreement/identity': 'signRequest.kind signRequest.message signRequest.delegation',
   'agreement/plan': 'signRequest.kind signRequest.message', 'agreement/sign': '',
-  'completion/request': 'signRequest.kind signRequest.message', 'completion/countersign': '', 'protocol/recheck': 'poll.pending poll.afterMs',
+  'completion/request': 'signRequest.kind signRequest.message', 'completion/countersign': '', 'protocol/recheck': 'poll.pending poll.afterMs paymentStatus',
   'intent/start': 'start.intent.id start.intent.expiresAt start.listing.title start.agreement.generatedAt start.identity.bundle.name start.delegation start.needs.identitySignature start.needs.delegationSignature start.wallet',
   'intent/plan': 'plan.draft.title plan.needs.agreementSignature', 'intent/sign': '',
 };
 extras.handoff = extras.approve;
-const purchaseFields = [...ledger, 'id status termsHash delivery delivery.id delivery.state delivery.feeCeilingOs expiresAt linkExpiresAt planRunning autoAdvance.requiresSignature sellerName evidence.paymentMode',
+const purchaseFields = [...ledger, 'id status termsHash delivery delivery.id delivery.state delivery.feeCeilingOs expiresAt linkExpiresAt planRunning canDecline autoAdvance.requiresSignature sellerName evidence.paymentMode',
   ...sellerFields.map(key => 'sellerIdentity.' + key), ...expand('terms.', terms), ...expand('evidence.protocol.', protocol),
   'evidence.protocol.delivery.report.kind evidence.protocol.delivery.report.title evidence.protocol.delivery.report.body[]'];
 const standalone = ['challenge', 'native-payment/lane'];
@@ -197,7 +201,7 @@ export const PENDING_P46B = [
 ];
 const notMounted = new Map([
   [probe, 'walletExtensionProbe'], [rpc, 'simulated-loopback'], ['/portal/showcase', 'showcaseWalkthrough'],
-  ['/portal/api/devnet-native-', 'native wallet transport'], [purchase + 'agreement-create/', 'sdkPurchases'],
+  ['/portal/api/devnet-native-', 'native wallet transport'], [purchase + 'agreement-create/', 'sdkPurchases'], [purchase + 'decline', 'sdkPurchases'],
 ]);
 const mounts = new WeakMap();
 function walkRoutes(router, found, prefix = '') {
@@ -222,6 +226,7 @@ function unresolved(node) {
   assert.fail('unresolved ' + file.fileName + ':' + (file.getLineAndCharacterOfPosition(node.getStart()).line + 1));
 }
 const branch = (keys, status = 200) => status + '-' + [...keys].sort().join(',');
+const distinct = answers => [...new Map(answers.map(keys => [[...keys].sort().join(), keys])).values()];
 const combine = (base, additions) => base.flatMap(keys => additions.map(extra => [...keys, ...extra]));
 function shapeScanner(files) {
   const producers = new Map();
@@ -230,11 +235,23 @@ function shapeScanner(files) {
     if (ts.isVariableDeclaration(node) && node.initializer && ts.isArrowFunction(node.initializer)) producers.set(node.name.text, node.initializer);
   });
   const calls = new Map([['challenges.issue', 'issue'], ['accounts.linkWallet', 'linkWallet'], ['identityActions.portalView', 'portalView'],
-    ['purchaseView', 'purchaseView'], ['identityView', 'identityView'], ['handoffAnswer', 'handoffAnswer']]);
+    ['purchaseView', 'purchaseView'], ['identityView', 'identityView'], ['handoffAnswer', 'handoffAnswer'],
+    ['endBy', 'endBy'], ['ranOut', 'ranOut'], ['paymentStatus', 'paymentStatus']]);
+  // The value of a constant that the same function declares, or undefined.
+  function constant(node) {
+    let found;
+    for (let scope = node.parent; scope && !found; scope = scope.parent) if (ts.isFunctionLike(scope)) visit(scope.body, item => {
+      if (ts.isFunctionLike(item)) return false;
+      if (ts.isVariableDeclaration(item) && item.name.text === node.text && item.parent.flags & ts.NodeFlags.Const) found = item.initializer;
+    });
+    return found;
+  }
   function shapes(node, bindings) {
     if (ts.isParenthesizedExpression(node) || ts.isAwaitExpression(node)) return shapes(node.expression, bindings);
     if (ts.isConditionalExpression(node)) return [...shapes(node.whenTrue, bindings), ...shapes(node.whenFalse, bindings)];
     if (ts.isIdentifier(node) && bindings.has(node.text)) return bindings.get(node.text);
+    // One constant is one answer, whichever return of its producer made it.
+    if (ts.isIdentifier(node) && constant(node)) return distinct(shapes(constant(node), bindings));
     if (ts.isObjectLiteralExpression(node)) {
       let result = [[]];
       for (const member of node.properties) {
@@ -351,8 +368,10 @@ function scan(found) {
 }
 
 // Key combinations in the source that no request can get: a relay capability comes only with a payload and a refusal only without one,
-// automatic advance is refused together with Start approval, and its recheck route is mounted only with it.
-const cannotAnswer = (action, keys) => (keys.includes('relayAccess') && keys.includes('refusal'))
+// automatic advance is refused together with Start approval, and its recheck route is mounted only with it. A payment's fee limit comes only
+// with a payload too, and a purchase that can still be declined has no payment to tell about.
+const cannotAnswer = (action, keys) => (keys.includes('refusal') && (keys.includes('relayAccess') || keys.includes('paymentFeeCeilingOs')))
+  || (keys.includes('canDecline') && keys.includes('paymentStatus'))
   || (action.startsWith('intent/') && keys.includes('autoAdvance')) || (action === 'auto/recheck' && !keys.includes('autoAdvance'));
 /** The return shapes of a route in source order, and those of them that no request can get. */
 function branches(path) {
@@ -364,14 +383,12 @@ function branches(path) {
   const action = path.slice(purchase.length);
   if (standalone.includes(action)) return all(['200-sdk']);
   let answers = [words(purchaseKeys)];
-  for (const option of words('planRunning autoAdvance showcaseProgress')) answers = combine(answers, [[], [option]]);
+  for (const option of words('planRunning canDecline autoAdvance showcaseProgress')) answers = combine(answers, [[], [option]]);
   answers = combine(answers, [[], ['sellerName'], ['sellerName', 'sellerIdentity']]);
-  if (['approve', 'handoff'].includes(action)) answers = combine(answers, [['payload'], ['payload', 'refusal'], ['payload', 'relayAccess'], ['payload', 'relayAccess', 'refusal']]);
-  else answers = combine(answers, [[...keys].filter(key => !words(purchaseKeys + ' ' + optional).includes(key))]);
+  const some = sometimes[action] ?? [];
+  answers = combine(answers, [[...keys].filter(key => !words(purchaseKeys + ' ' + optional).includes(key) && !some.includes(key))]);
+  for (const option of some) answers = combine(answers, [[], [option]]);
   const labels = answers.map(keys => branch(keys));
-  // The view route has two returns with the same keys: the first without seller identities, the second with them.
-  if (action === 'view') return { branches: [...labels, ...labels.map(label => label + '-1')],
-    unreachable: [...labels.filter((_, i) => answers[i].includes('sellerName')), ...labels.filter((_, i) => !answers[i].includes('sellerName')).map(label => label + '-1')] };
   return { branches: labels, unreachable: answers.filter(keys => cannotAnswer(action, keys)).map(keys => branch(keys)) };
 }
 for (const row of SURFACES) if (json[row.route?.path]) Object.assign(row, branches(row.route.path));
@@ -381,7 +398,7 @@ function leaves(value, path = '') {
   return Object.entries(value).flatMap(([key, child]) => leaves(child, Array.isArray(value) ? path + '[]' : path ? path + '.' + key : key));
 }
 /** The fields that hold a number the server has set and checked itself, each with its only allowed form. Outside text never fits it. */
-const checkedNumbers = { 'answer.delivery.feeCeilingOs': /^[1-9][0-9]{0,18}$/ };
+const checkedNumbers = { 'answer.delivery.feeCeilingOs': /^[1-9][0-9]{0,18}$/, 'answer.paymentFeeCeilingOs': /^[1-9][0-9]{0,18}$/ };
 /** Refuses every leaf of `body` that the row `id` does not list, and a checked number that is anything else. */
 export function classify(discovered, id, body, prefix) {
   const row = SURFACES.find(item => item.id === id);
@@ -399,9 +416,6 @@ function reach(world, id, { keys, status }, label = standalone.some(action => id
   world.reached.add(id + '#' + label);
 }
 
-/** Names the return of the view route that answered: only the second one names the seller. */
-const viewLabel = (row, { keys, status }) => row.route.path === purchase + 'view' && keys.includes('sellerName') ? branch(keys, status) + '-1' : undefined;
-
 /** Collect registered routes and tools and independently check plugin response sites. */
 export function discoverSurfaces(app) {
   assert.equal(ts.version, '5.9.3');
@@ -418,6 +432,7 @@ export function discoverSurfaces(app) {
     assert.ok('linkExpiresAt' in schema, 'mcp:' + name + '#linkExpiresAt');
     assert.equal('recoveryHeld' in schema, name === 'get_purchase_status', 'mcp:' + name + '#recoveryHeld');
     assert.equal('history' in schema, name === 'get_purchase_status');
+    assert.equal('walletRelease' in schema, name === 'prepare_purchase', 'mcp:' + name + '#walletRelease');
     assert.equal('historyTruncated' in schema, name === 'get_purchase_status', 'mcp:' + name + '#historyTruncated');
   }
   const mounted = new Set(), registered = new Set();
@@ -488,6 +503,13 @@ async function drive(world, services, wallet, harness) {
     const content = Object.fromEntries(result.content.map(({ text }, i) => ['content[' + i + ']', text]));
     classify(discovered, 'mcp:' + name, { ...result.structuredContent, ...content });
   }
+  // A failed read of a payment that may have been sent answers with the error's code.
+  const { verifyDeal } = services.purchases, { status } = operation;
+  try {
+    operation.status = 'payment_handoff';
+    services.purchases.verifyDeal = async () => { throw new OperationError('payment_recovery_uncertain', HOSTILE.instruction); };
+    classify(discovered, 'mcp:verify_deal', (await call('verify_deal')).structuredContent);
+  } finally { services.purchases.verifyDeal = verifyDeal; operation.status = status; }
   if (config.portalAutoAdvance === 'on') {
     const original = world.result.verification;
     try {
@@ -520,7 +542,7 @@ async function drive(world, services, wallet, harness) {
     const body = await row.drive(world);
     if (body.start) world.intent = body.start.intent.id;
     classify(discovered, row.id, body, 'answer');
-    reach(world, row.id, world.fixture.answer, viewLabel(row, world.fixture.answer));
+    reach(world, row.id, world.fixture.answer);
   }
   if (config.intentApproval === 'off' && config.portalAutoAdvance === 'off') {
     const scope = 'dacs.account.read', provider = new TestOAuthProvider({ scope });
@@ -558,25 +580,35 @@ async function drive(world, services, wallet, harness) {
 async function driveShapes(world) {
   const { config, fixture, identity, discovered } = world, intent = config.intentApproval === 'on';
   const rows = SURFACES.filter(row => row.branches && row.route.path.startsWith(purchase) && !standalone.includes(row.route.path.slice(purchase.length)));
+  const { operation, result } = world, saved = { status: operation.status, expiresAt: operation.expiresAt }, { verification } = result;
+  const unproven = { outcome: 'absent', chainMode: 'simulated-fixture' };
   try {
     for (const portalAutoAdvance of intent ? ['off'] : ['off', 'on']) for (const showcaseLedger of [false, true]) for (const sellerIdentities of ['off', 'on']) for (const relay of [false, true]) {
       fixture.useRouter({ portalAutoAdvance, showcaseLedger, sellerIdentities }, relay);
-      for (const planRunning of [false, true]) for (const cached of sellerIdentities === 'on' ? [identity, null] : [identity]) {
+      for (const planRunning of [false, true]) for (const canDecline of [false, true]) for (const cached of sellerIdentities === 'on' ? [identity, null] : [identity]) {
         Object.assign(fixture, { planRunning, identity: cached });
         for (const row of rows) {
           const action = row.route.path.slice(purchase.length), handsOff = ['approve', 'handoff'].includes(action);
           if (action.startsWith('intent/') !== intent || (action === 'auto/recheck' && portalAutoAdvance === 'off') || (relay && !handsOff)) continue;
-          for (const handoff of handsOff ? [{ payload: { message: HOSTILE.instruction } }, { payload: null, refused: 'payment_terms_cancelled' }] : [null]) {
-            fixture.handoff = handoff;
+          const variants = handsOff ? [{ payload: { message: HOSTILE.instruction } }, { payload: { message: HOSTILE.instruction }, paymentFeeCeilingOs: '1' }, { payload: null, refused: 'payment_terms_cancelled' }]
+            : sometimes[action] === endings ? ['not-pending', 'ended'].flatMap(state => [null, { state: state === 'ended' ? 'try-again' : 'free', purchaseId: operation.id }].map(walletRelease => ({ ended: { state, page: 'agreement', buyerSigned: false }, walletRelease })))
+              : sometimes[action] && !canDecline ? [null, { verification: unproven, status: 'payment_handoff' }] : [null];
+          for (const variant of variants) {
+            Object.assign(fixture, { handoff: handsOff ? variant : null, ending: variant?.ended ? variant : null });
+            result.verification = variant?.verification ?? verification;
+            // A wallet that is free is answered without a sentence, so without `ended` too.
+            // The view ends only a purchase that ran out; one whose request was fetched still waits for its Agreement.
+            Object.assign(operation, saved, { status: canDecline ? 'agreement_pending' : variant?.ended ? 'cancelled' : variant?.status ?? saved.status },
+              variant?.ended ? { expiresAt: new Date(0).toISOString() } : {});
             const body = await row.drive(world);
             if (body.start) world.intent = body.start.intent.id;
             classify(discovered, row.id, body, 'answer');
-            reach(world, row.id, fixture.answer, viewLabel(row, fixture.answer));
+            reach(world, row.id, fixture.answer);
           }
         }
       }
     }
-  } finally { fixture.reset(); }
+  } finally { fixture.reset(); Object.assign(operation, saved); result.verification = verification; }
 }
 
 const envs = { default: {}, intent: { DACS_INTENT_APPROVAL: 'on' }, auto: { DACS_PORTAL_AUTO_ADVANCE: 'on' },
@@ -591,7 +623,7 @@ async function compose(env, mounted) {
   const identity = { status: 'observed', label: 'fixture', otherAssociations: 0, unrecognizedEntries: 0,
     evidence: { mode: 'simulated-fixture', network: null, rpcOrigin: null, observedAt: 'fixture', note: 'fixture', readLimits: IDENTITY_READ_LIMITS },
     identities: { github: [{ value: text, url: HOSTILE.link, signals }], x: [], domains: [] } };
-  const unused = { planRunning: false, identity, handoff: null, router: null }, fixture = { ...unused, reset: () => Object.assign(fixture, unused) };
+  const unused = { planRunning: false, identity, handoff: null, ending: null, router: null }, fixture = { ...unused, reset: () => Object.assign(fixture, unused) };
   const sellerIdentities = { read: () => fixture.identity, cached: () => fixture.identity, search: rows => rows.map(item => ({ ...item, sellerIdentity: identity })) };
   const report = { kind: 'dacs-chatgpt-plugin/fixture-test-report', title: text, body: [text] };
   const protocol = { ...operation.state.protocol, layers: { service: 'test-report-delivered-and-verified' } };
@@ -627,12 +659,13 @@ async function compose(env, mounted) {
     const built = [build()];
     // The same router with other switches; relayAccess is present when a server has the payment relay.
     fixture.useRouter = (switches, relay) => {
-      built.push(fixture.router = build({ config: { ...options.config, ...switches }, relayAccess: relay ? { mint: () => 'fixture' } : null }));
+      built.push(fixture.router = build({ config: { ...options.config, ...switches }, relayAccess: relay ? { mint: () => 'fixture' } : null,
+        endPurchase: async () => fixture.ending }));
     };
     router.drainPurchasePolls = async drain => { for (const routes of built) await routes.drainPurchasePolls(drain); };
     return router.use(built[0]);
   };
-  const harness = await startHarness({ env, appOptions: { routerFactories: { portal } } });
+  const harness = await startHarness({ env: { ...env, DACS_RATE_LIMIT_PER_MINUTE: '10000' }, appOptions: { routerFactories: { portal } } });
   try {
     const { origin, config, app: { app, services: { ops, accounts, linkSecret } } } = harness;
     if (env.DACS_SHOWCASE_LEDGER) assert.equal(config.showcaseLedger, true);
@@ -645,6 +678,7 @@ async function compose(env, mounted) {
     const stored = ops.createIdempotent({ ...operation, kind: 'purchase', accountId, request: {}, idempotencyKey: 'fixture', expiresAt: new Date(Date.now() + 600000).toISOString() });
     Object.assign(operation, { id: stored.operation.id, accountId, expiresAt: stored.operation.expiresAt });
     result.history = ops.history(operation.id);
+    result.walletRelease = { state: 'try-again', purchaseId: operation.id };
     purchases.portalOperation = (id, token) => {
       assert.equal(ops.getByHandoff(id, token)?.id, operation.id);
       return operation;
@@ -666,7 +700,7 @@ async function compose(env, mounted) {
     const request = async (path, params, status = 200) => {
       const url = path.replace(':id', operation.id);
       const response = await fetch(origin + url, { method: 'POST', headers: { origin, connection: 'close', 'content-type': 'application/json' },
-        body: JSON.stringify(params ?? { token: stored.handoffToken, address: wallet.address, intent: world.intent }) });
+        body: JSON.stringify(params ?? { token: stored.handoffToken, address: wallet.address, intent: world.intent, page: 'agreement' }) });
       const body = await response.json();
       assert.equal(response.status, status, url + ' ' + (body.error ?? ''));
       return body;

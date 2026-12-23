@@ -8,7 +8,7 @@ import * as z from 'zod/v4';
 import { SCOPES } from '../auth/scopes.mjs';
 import { classifyToolError } from './error-classifier.mjs';
 import { G3_VET_LABEL, HELD_PAYMENT_TEXT, PURCHASES_OFF_TEXT, TP1_INSTRUCTION_LINES } from './tp1-text.mjs';
-import { NotConfiguredError, purchaseNext } from '@kynesyslabs/dacs-client';
+import { NotConfiguredError, OperationError, purchaseNext } from '@kynesyslabs/dacs-client';
 import { showcaseProgress } from './showcase-progress.mjs';
 import { showcaseProgressForModel } from './showcase-model.mjs';
 import { IDENTITY_NOTE, IDENTITY_KINDS, IDENTITY_READ_LIMITS, IDENTITY_WRITE_SCOPE, REQUIRED_LIVE_CHECKS } from '../identities.mjs';
@@ -16,6 +16,8 @@ import { sellerIdentityText } from '../seller-identities.mjs';
 import { GITHUB_VET_STATUS, GITHUB_DISPLAY_ONLY_PREFIX } from '../identity-signals/github.mjs';
 import { linkToken } from '../portal/routes.mjs';
 import { AGREEMENT_MODE } from '../sdk/purchase-hold.mjs';
+import { PAYMENT_OPEN_STATUSES, WALLET_RELEASE_STATES, paymentStatusText, walletReleaseText } from '../sdk/purchase-refusals.mjs';
+import { lastAnchorEvent, stoppedByLock, walletHolder } from '../sdk/unsent-agreement.mjs';
 import { uiResources, SHOWCASE_STATUS_RESOURCE_URI, uiHtml, LISTINGS_RESOURCE_URI, SIGNALS_LISTINGS_RESOURCE_URI, STATUS_RESOURCE_URI, REPORT_STATUS_RESOURCE_URI } from './ui.mjs';
 import { registerShowcaseStart } from './showcase-start.mjs';
 import { MODEL_COPY_ENTRIES_MAX, sellerContentForModel, sellerData, escapeJson, SELLER_DATA_INSTRUCTIONS, VERIFY_OUTCOMES, modelErrorMessage, modelBuyerFunding, modelSellerIdentity, priceForSummary, priceForAccount } from './seller-content.mjs';
@@ -70,6 +72,12 @@ const PURCHASE_TOOLS = new Set(['prepare_purchase', 'get_purchase_status', 'veri
 // purchase (a pur_ id), so those error details are labelled the same way. A
 // publication's (pub_) are the agent service's.
 const purchaseErrors = (tool, args) => PURCHASE_TOOLS.has(tool) || (tool === 'cancel_wallet_handoff' && String(args?.operationId).startsWith('pur_'));
+const walletRelease = z.object({ state: z.enum(WALLET_RELEASE_STATES), purchaseId: z.string() }).optional().describe('Whether the wallet was freed from an ended purchase whose Agreement may not have reached it');
+// The tool's answer members and its sentence for a wallet release.
+const releaseOf = (result) => (result.walletRelease ? { walletRelease: result.walletRelease } : {});
+const releaseText = (result) => { const text = walletReleaseText(result.walletRelease); return text ? ` ${text}` : ''; };
+// Refusals of verify_deal's own request or buyer. Any other one is a failed read, which proves nothing about a payment.
+const READ_REFUSALS = new Set(['not_found', 'invalid_state', 'invalid_tx_hash', 'hash_conflict', 'buyer_access_closed']);
 const historyItem = z.object({ seq: z.number(), at: z.string(), type: z.string(), data: z.record(z.string(), z.unknown()) });
 
 const profileSchema = z.object({
@@ -453,6 +461,21 @@ export function createMcpServerFactory({ config, services, logger, showcaseLiveP
       return modelResult(view, summary + purchasedReportNarration(out.protocol, Boolean(wrapper), shown, wrapper), closing);
     };
 
+    // The client saves only that the wallet was locked, so the purchase that may hold it is named from the app's own records.
+    const lockedText = ({ id, accountId, status, terms }) => {
+      if (status !== 'agreement_pending' || !stoppedByLock(lastAnchorEvent(services.ops, id))) return '';
+      const holder = walletHolder({ ops: services.ops, accountId, wallet: terms.buyer.wallet });
+      return ` No Agreement was made, because ${holder ? `purchase ${holder}` : 'another purchase'} may still hold this wallet.`;
+    };
+    // Answers a failed read of a payment that may have been sent as `readback_only`, with the stored purchase and the error's code.
+    function unprovenPayment(error, accountId, id) {
+      if (!(error instanceof OperationError) || READ_REFUSALS.has(error.code) || error.details?.suspensionWriteError) throw error;
+      let operation;
+      try { ({ operation } = services.purchases.status(accountId, id)); } catch { throw error; }
+      if (!PAYMENT_OPEN_STATUSES.includes(operation.status)) throw error;
+      return { operation, verification: { outcome: 'readback_only', reason: error.code } };
+    }
+
     server.registerTool('prepare_purchase', {
       title: 'Prepare a DEM testnet purchase',
       description: config.sdkPurchases === 'on'
@@ -460,14 +483,14 @@ export function createMcpServerFactory({ config, services, logger, showcaseLiveP
         : PURCHASES_OFF_TEXT,
       inputSchema: z.object({ listingId, version: z.number().int().min(1), seller: claim, idempotencyKey, walletAddress: walletAddress.optional(),
         protocol: z.enum([AGREEMENT_MODE]).describe('TP-1 testnet Agreement approved in the user’s wallet') }).strict(),
-      outputSchema: purchaseOut.extend({ created: z.boolean() }),
+      outputSchema: purchaseOut.extend({ created: z.boolean(), walletRelease }),
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
       _meta: { securitySchemes: oauth(SCOPES.PURCHASES_WRITE), ui: { resourceUri: statusResourceUri }, 'openai/outputTemplate': statusResourceUri },
     }, guard('prepare_purchase', async (args, ctx) => {
       const { account, denied } = principal(ctx, SCOPES.PURCHASES_WRITE);
       if (denied) return denied;
       const r = await services.purchases.prepare({ accountId: account.id, ...args, walletAddress: args.walletAddress?.toLowerCase() });
-      const out = { ...summarize(r.operation, r.approvalUrl, services.purchases.portalEvidence(r.operation).paymentMode), created: r.created, ...(config.sellerIdentities === 'on' ? { sellerIdentity: modelSellerIdentity(await services.sellerIdentities.read(r.operation.terms.seller.claim)) } : {}) };
+      const out = { ...summarize(r.operation, r.approvalUrl, services.purchases.portalEvidence(r.operation).paymentMode), created: r.created, ...releaseOf(r), ...(config.sellerIdentities === 'on' ? { sellerIdentity: modelSellerIdentity(await services.sellerIdentities.read(r.operation.terms.seller.claim)) } : {}) };
       // Text follows the persisted status: a replay of an existing purchase
       // never re-invites approval or payment.
       let text;
@@ -476,7 +499,7 @@ export function createMcpServerFactory({ config, services, logger, showcaseLiveP
       else if (out.protocol?.storageGap) text = `DACS Agreement storage held: both parties signed, but the Agreement was not stored (protocol.storageGap says why). No storage approval or broadcast was issued; payment and completion remain held. ${out.next}`;
       else if (out.status === 'agreement_pending') text = `${r.created ? 'Prepared' : 'Existing'} DACS purchase awaiting the Agreement (nothing signed, not paid): ${priceForSummary(out.terms.amount)} to ${out.terms.payee} for ${out.terms.listingId}@v${out.terms.version}, job ${out.protocol?.jobId}. Review and sign the Agreement in your wallet: ${r.approvalUrl}`;
       else text = `Existing purchase ${out.operationId} is ${out.status}: ${out.next}${out.approvalUrl ? ` Continue at: ${out.approvalUrl}` : ''}`;
-      return purchaseResult(out, text + sellerIdentityText(out.sellerIdentity));
+      return purchaseResult(out, text + releaseText(r) + sellerIdentityText(out.sellerIdentity));
     }));
 
     server.registerTool('get_purchase_status', {
@@ -504,6 +527,7 @@ export function createMcpServerFactory({ config, services, logger, showcaseLiveP
         history: cut ? r.history.slice(-MODEL_COPY_ENTRIES_MAX) : r.history, ...(cut ? { historyTruncated: true } : {}),
         recoveryHeld: r.recoveryHeld === true,
       };
+      out.next += lockedText(r.operation);
       // A purchase held after a restart may still have a payment open; the buyer must not pay it again.
       if (out.recoveryHeld) out.next = `${out.next} This purchase is on hold after a restart. A payment may still be open. Do not pay again.`;
       return purchaseResult(out, `Purchase ${out.operationId}: ${out.status}. ${out.next}${layerText(out.protocol)}`, linkReminder(out));
@@ -519,18 +543,20 @@ export function createMcpServerFactory({ config, services, logger, showcaseLiveP
     }, guard('verify_deal', async ({ operationId: id, txHash }, ctx) => {
       const { account, denied } = principal(ctx, SCOPES.PURCHASES_WRITE);
       if (denied) return denied;
-      const r = await services.purchases.verifyDeal({ accountId: account.id, operationId: id, txHash });
+      const r = await services.purchases.verifyDeal({ accountId: account.id, operationId: id, txHash }).catch((error) => unprovenPayment(error, account.id, id));
       const out = { ...summarize(r.operation, null, r.verification?.chainMode), verification: r.verification ?? {} };
       const stage = r.operation.state?.protocol?.stage;
       if (out.status === 'awaiting_approval' || (out.status === 'agreement_pending' && ['seller-committed', 'agreement-anchored'].includes(stage))) {
         out.next = HELD_PAYMENT_TEXT;
       }
+      out.next += lockedText(r.operation);
+      const payment = paymentStatusText({ status: out.status, outcome: out.verification.outcome });
       const outcome = out.verification.outcome == null ? 'no change' : VERIFY_OUTCOMES.has(out.verification.outcome) ? out.verification.outcome : 'see verification.outcome';
       const verification = out.verification;
       const unsaved = verification.outcome === 'readback_only' && verification.observation?.status === 'included'
         && verification.termsMatch === true && services.ops.get(account.id, id).status !== 'settled_verified';
       const advice = unsaved ? ' This payment matches your purchase, but it is not saved on it yet. Open your own purchase page to save it.' : '';
-      return purchaseResult(out, `Purchase ${out.operationId}: ${out.status} (${outcome}). ${out.next}${layerText(out.protocol)}`, advice + linkReminder(out));
+      return purchaseResult(out, `Purchase ${out.operationId}: ${out.status}${payment ? `. ${payment}` : ` (${outcome}).`} ${out.next}${layerText(out.protocol)}`, advice + linkReminder(out));
     }));
 
 
@@ -538,7 +564,7 @@ export function createMcpServerFactory({ config, services, logger, showcaseLiveP
       title: 'Cancel an unsent publication',
       description: 'Use this when the user wants to abandon an agent publication that has not been sent, for example after rejecting it in their wallet. Do not suggest it for a purchase: this server refuses to cancel one. Allowed only while the wallet nonce proves nothing from this handoff was consumed; never moves funds.',
       inputSchema: z.object({ operationId }).strict(),
-      outputSchema: z.object({ operationId: z.string(), status: z.string(), cancelled: z.boolean() }),
+      outputSchema: z.object({ operationId: z.string(), status: z.string(), cancelled: z.boolean(), walletRelease }),
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
       _meta: { securitySchemes: [{ type: 'oauth2', scopes: [SCOPES.PURCHASES_WRITE] }, { type: 'oauth2', scopes: [SCOPES.AGENTS_WRITE] }] },
     }, guard('cancel_wallet_handoff', async ({ operationId: id }, ctx) => {
@@ -546,7 +572,8 @@ export function createMcpServerFactory({ config, services, logger, showcaseLiveP
       const { account, denied } = principal(ctx, isPurchase ? SCOPES.PURCHASES_WRITE : SCOPES.AGENTS_WRITE);
       if (denied) return denied;
       const r = isPurchase ? await services.purchases.cancel({ accountId: account.id, operationId: id }) : await services.agents.cancel({ accountId: account.id, operationId: id });
-      return ok({ operationId: id, status: r.operation.status, cancelled: r.cancelled }, r.message ?? (r.cancelled ? `Cancelled ${id}.` : `Not cancelled: ${id} is ${r.operation.status}.`));
+      return ok({ operationId: id, status: r.operation.status, cancelled: r.cancelled, ...releaseOf(r) },
+        (r.message ?? (r.cancelled ? `Cancelled ${id}.` : `Not cancelled: ${id} is ${r.operation.status}.`)) + releaseText(r));
     }));
     if (config.showcaseWalkthrough === 'on') registerShowcaseStart(server, { config, livePurchase: showcaseLivePurchase, guard, noauth });
     return server;

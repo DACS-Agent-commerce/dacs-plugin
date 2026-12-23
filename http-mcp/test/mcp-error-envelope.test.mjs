@@ -41,6 +41,24 @@ for (const [index, message] of payloads.entries()) test(`tool error envelope pre
   assert.equal(details.protocol.lastAttempt.reason, message);
 });
 
+test("each new purchase refusal has a fixed text with the next step in the tool and on the page, and an unknown code keeps the client's message", async (t) => {
+  const { services } = setup(), server = createMcpServerFactory({ config, services, logger })();
+  t.after(() => server.close());
+  for (const [code, step] of [['write-fee-cap', /Nothing was offered for signing by this step\. Try again when the network fee is lower\.$/],
+    ['payment_recovery_uncertain', /Do not pay again\. Check again later\.$/], ['a_code_of_a_later_client', null]]) {
+    const message = `TEST the client's own words for ${code}`, details = { protocol: { lastAttempt: { reason: payloads[1], step: 'native-evidence', outcome: 'held' } } };
+    for (const [name, method] of Object.entries(methods)) {
+      services.purchases[method] = () => { throw new OperationError(code, message, details); };
+      const result = await server._registeredTools[name].handler(cases[name], ctx), body = JSON.parse(result.content[0].text);
+      assert.deepEqual([result.isError, body.error], [true, code]);
+      if (step) assert.match(body.message, step, `${name} ${code}`);
+      else assert.equal(body.message, renderedMessage(message), `${name} ${code}`);
+      assert.equal(body.message.includes(message), step === null);
+      assert.equal(outsideEnvelopes(result).includes('remote-marker'), false, 'the details stay wrapped');
+    }
+  }
+});
+
 test('public discovery errors also envelope upstream and known-operation messages', async (t) => {
   const { services } = setup();
   const server = createMcpServerFactory({ config, services, logger })();
