@@ -41,8 +41,13 @@ test("the buyer's seller-data formatter answers exactly like the established one
     assert.equal(typeof sellerData, 'function');
     assert.deepEqual(constants, { SELLER_DATA_LABEL: LABEL, SELLER_DATA_BEGIN: BEGIN, SELLER_DATA_END: END, SELLER_DATA_MAX: 4096 });
     for (const [name, value] of Object.entries(constants)) assert.equal(established[name], value, name);
-    const escaping = file => /^const UNSAFE = (.+);$/m.exec(file)[1];
-    assert.equal(escaping(text), escaping(content));
+    // The same members and flags. Their order differs, because this package's lint wants the variation selectors first.
+    const escaping = file => {
+      const [, members, flags] = /^const UNSAFE = \/\[(.+)\]\/(\w+);$/m.exec(file), list = members.match(/\\[pu]\{\w+\}(?:-\\u\{\w+\})?|[<>]/g);
+      assert.equal(list.join(''), members);
+      return [list.sort(), flags];
+    };
+    assert.deepEqual(escaping(text), escaping(content));
   });
 
   await t.test('absent values stay absent and a string is cut at 4,096 code points', () => {

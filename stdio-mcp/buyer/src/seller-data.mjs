@@ -10,7 +10,7 @@ export const SELLER_DATA_MAX = 4096;
 // Escaped reversibly: < and >, controls, line separators, format and other hidden characters,
 // private-use and unassigned code points, look-alikes of angle brackets, and characters
 // that normalize to <, >, /, " or \. Astral characters become surrogate pairs.
-const UNSAFE = /[<>\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}\u{FE00}-\u{FE0F}\u{E0000}-\u{E007F}\u{E0100}-\u{E01EF}\u{2100}\u{2101}\u{2105}\u{2106}\u{226E}\u{226F}\u{FE64}\u{FE65}\u{FF0F}\u{FF1C}\u{FF1E}\u{2039}\u{203A}\u{2329}\u{232A}\u{3008}\u{3009}\p{Co}\p{Cn}\u{2800}\u{FFFC}\u{FE68}\u{FF02}\u{FF3C}\u{FE3F}\u{FE40}]/gu;
+const UNSAFE = /[\u{FE00}-\u{FE0F}\u{E0100}-\u{E01EF}<>\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}\u{E0000}-\u{E007F}\u{2100}\u{2101}\u{2105}\u{2106}\u{226E}\u{226F}\u{FE64}\u{FE65}\u{FF0F}\u{FF1C}\u{FF1E}\u{2039}\u{203A}\u{2329}\u{232A}\u{3008}\u{3009}\p{Co}\p{Cn}\u{2800}\u{FFFC}\u{FE68}\u{FF02}\u{FF3C}\u{FE3F}\u{FE40}]/gu;
 const unit = (code) => `\\u${code.toString(16).padStart(4, '0')}`;
 const escapeChar = (c) => {
   const code = c.codePointAt(0);
