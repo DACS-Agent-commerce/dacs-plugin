@@ -1,4 +1,4 @@
-/** The lock both servers take before they use a keystore's key: `<real path of the keystore>.purchase-lock`. */
+/** The lock both servers take before they buy or send: `<real path of the keystore>.purchase-lock`. */
 import { randomUUID } from 'node:crypto';
 import { closeSync, fstatSync, fsyncSync, lstatSync, openSync, readFileSync, realpathSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
