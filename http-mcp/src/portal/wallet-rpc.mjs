@@ -58,6 +58,11 @@ const SIGNED_BINDING_PHASES = new Set(['bind', 'signature', 'broadcast']);
 const PLAIN_CODE = /^[a-z0-9_]{1,64}$/;
 const WRITES_STOPPED = Object.freeze({ error: 'writes_stopped', message: 'writes are stopped while the stop file is present; readback stays available' });
 
+// The relay's own stop, before a request is admitted. A stop met later, on the way to the node, keeps the answer that the outcome is unknown.
+class RelayStopped extends Error {
+  constructor() { super(WRITES_STOPPED.message); this.code = WRITES_STOPPED.error; }
+}
+
 function validateStoppedNow(stoppedNow) {
   if (stoppedNow === null) return () => false;
   if (typeof stoppedNow !== 'function' || Object.prototype.toString.call(stoppedNow) === '[object AsyncFunction]') {
@@ -96,7 +101,7 @@ const authHeaders = (req) => {
 // A confirmation or broadcast already taken for its grant is the one refusal with a code of its own, as its first request may
 // have reached the node.
 function relayFailure(res, error, unknown) {
-  if (error?.code === 'writes_stopped') return res.status(409).json(WRITES_STOPPED);
+  if (error instanceof RelayStopped) return res.status(409).json(WRITES_STOPPED);
   if (error instanceof RelayAccessError && error.causeCode === ALREADY_FORWARDED) {
     return res.status(error.httpStatus).json({ error: ALREADY_FORWARDED, message: 'this request was already taken for this grant; read back, never resend' });
   }
@@ -202,7 +207,7 @@ function createNativeRelayRouter({ config, logger, nativeTransport, nativeTransp
   // once at the turn (it burns the authentication), then `send` in the same tick. Every refusal is RelayAccessError.
   function signedRelayed(req, { wallet, phase }, admitSigned, send) {
     if (purchasePathHeld()) throw Object.assign(new RelayAccessError(), { causeCode: 'purchase_path_held' });
-    if (isStopped()) throw Object.assign(new Error(WRITES_STOPPED.message), { code: 'writes_stopped' });
+    if (isStopped()) throw new RelayStopped();
     if (req.get('origin') !== config.publicOrigin) throw new RelayAccessError();
     const headers = { identity: req.get('identity'), timestamp: req.get('timestamp'), signature: req.get('signature') };
     const admit = () => {
@@ -212,7 +217,7 @@ function createNativeRelayRouter({ config, logger, nativeTransport, nativeTransp
     };
     const first = admit();
     return inQueue(first.operationId, () => {
-      if (isStopped()) throw Object.assign(new Error(WRITES_STOPPED.message), { code: 'writes_stopped' });
+      if (isStopped()) throw new RelayStopped();
       const access = admit();
       if (access.operationId !== first.operationId || access.accountId !== first.accountId || access.wallet !== first.wallet) throw new RelayAccessError();
       const { requestHash } = admitSigned({ access, rawBody: req.rawBody, body: req.body, headers });
