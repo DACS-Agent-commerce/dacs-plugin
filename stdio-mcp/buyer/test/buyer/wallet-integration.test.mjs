@@ -104,9 +104,11 @@ async function intercept(t, method, replacement, run) {
   try { return await run(); } finally { mock.mock.restore(); syncBuiltinESMExports(); }
 }
 
-function child(program, {env = {}, hook} = {}) {
-  const args = [...(hook ? ['--import', new URL('../helpers/' + hook, import.meta.url).href] : []), '--input-type=module', '-e', program];
-  const result = spawnSync(process.execPath, args, {cwd: new URL('../..', import.meta.url), encoding: 'utf8', timeout: 30_000,
+const activationHook = new URL('../helpers/activation-hook.mjs', import.meta.url).href;
+const feeHook = new URL('../helpers/fee-ceiling-hook.mjs', import.meta.url).href;
+
+function child(program, {env = {}, preload = []} = {}) {
+  const result = spawnSync(process.execPath, [...preload, '--input-type=module', '-e', program], {cwd: new URL('../..', import.meta.url), encoding: 'utf8', timeout: 30_000,
     env: {...process.env, ...env}});
   assert.equal(result.status, 0, result.stderr);
 }
@@ -446,7 +448,7 @@ const FUNDED = `
 
 test('the held activation refuses funded purchases before a keystore read, and the test activation opens only the gate', () => {
   for (const selector of ['held', 'testnet-tp1'])
-    child(FUNDED, {hook: 'activation-hook.mjs', env: {DACS_TEST_ACTIVATION_FIXTURE: selector}});
+    child(FUNDED, {preload: ['--import', activationHook], env: {DACS_TEST_ACTIVATION_FIXTURE: selector}});
 });
 
 test('the public funded check is one call of the seam gate, and the wallet factory is the seam factory', t => {
@@ -512,7 +514,7 @@ test('a fee at the installed ceiling passes, one unit more refuses, and a change
   assert.deepEqual(seen.calls, []);
   await check(w);
   assert.equal(w.wallet.ledger.spentToday(), total);
-  child(CHANGED_FEE, {hook: 'fee-ceiling-hook.mjs', env: {DACS_TEST_FEE_CEILING_OS: '5000000000'}});
+  child(CHANGED_FEE, {preload: ['--import', feeHook], env: {DACS_TEST_FEE_CEILING_OS: '5000000000'}});
 });
 
 test('a wallet without an absolute state directory is refused before any file is touched', async t => {
