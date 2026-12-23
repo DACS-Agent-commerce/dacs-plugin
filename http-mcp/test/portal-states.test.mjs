@@ -9,6 +9,7 @@ import { linkedUser, tool, toolRaw, portal, seedSellerListing, approvePurchase, 
 import { createEphemeralWallet } from './fixtures/wallet.mjs';
 import { linkToken } from '../src/portal/routes.mjs';
 import { OperationError } from '../src/operations.mjs';
+import { purchasePhase, signatureKind } from '../src/portal/purchase-auto-advance.mjs';
 import * as intents from '../public/portal-intent/intent.mjs';
 import { START_ANNOUNCEMENT, createIntentGate } from '../public/portal-intent/gate.mjs';
 import { runStart } from '../public/portal-intent/start-flow.mjs';
@@ -180,6 +181,61 @@ test('the payment page shows an unproven payment as unknown and says not to pay 
   const log = paying.document.getElementById('log').text;
   assert.ok(log.includes(`Wallet result reported. ${UNKNOWN}`), log);
   assert.doesNotMatch(log, /hash_required/);
+});
+
+const OVER = 'The time to approve this purchase is over. It is not known whether your wallet signed or sent something for it. Do not start or pay it a second time. Keep your order number: TEST. This page shows the result once the server finds it on the chain.';
+const agreementPending = { status: 'agreement_pending', canDecline: true, autoAdvance: { requiresSignature: true }, evidence: { protocol: { stage: 'agreement-signing' } } };
+// The view that the server sends once the time is over and nobody knows what the wallet did.
+const overView = ({ canDecline: _none, ...view }) => ({ ...view, autoAdvance: { requiresSignature: false }, evidence: { ...view.evidence, outcomeUnknown: true, next: OVER } });
+
+test('a purchase that ran out with an unclear payment shows its own text beside the payment warning, and neither replaces the other', async () => {
+  for (const auto of [false, true]) for (const status of ['agreement_pending', 'awaiting_approval']) {
+    const page = portalHarness({ ...overView(agreementPending), status, paymentStatus: UNKNOWN + CANCEL }, null, { auto });
+    await page.start();
+    const alerts = flowOf(page).querySelectorAll('p').filter(node => [OVER, UNKNOWN + CANCEL].includes(node.text)).map(node => node.text);
+    assert.deepEqual(alerts, [OVER, UNKNOWN + CANCEL], `${status}, automatic page ${auto}: ${flowOf(page).text}`);
+    assert.deepEqual(flowOf(page).querySelectorAll('button').map(button => button.text), ['Re-check DACS steps']);
+    if (auto) page.destroy();
+  }
+});
+
+test('the automatic page keeps reading a purchase whose outcome is unknown and asks the wallet for nothing', async () => {
+  const over = overView(agreementPending);
+  assert.deepEqual([purchasePhase(agreementPending), signatureKind(agreementPending)], ['approval', 'agreement-signature']);
+  for (const status of ['agreement_pending', 'awaiting_approval']) assert.deepEqual([purchasePhase({ ...over, status }), signatureKind({ ...over, status })], ['readback', null], status);
+  const page = portalHarness(over, async (_path, _body, enrich) => ({ ok: true, data: enrich(over) }));
+  await page.start();
+  await page.clock.advance(500);
+  await flush();
+  assert.deepEqual(page.requests.map(({ path }) => path.split('/').at(-1)), ['view', 'recheck']);
+  assert.ok(flowOf(page).text.includes(OVER), flowOf(page).text);
+  assert.deepEqual(page.wallet, []);
+  page.destroy();
+});
+
+test('a page left open past the end signs nothing: Sign shows the unknown outcome, and an approval waiting in the wallet is refused', async () => {
+  const click = (page, name) => flowOf(page).querySelectorAll('button').find(button => button.text.startsWith(name)).fire('click');
+  // The harness answers every view read from this object, so the change below is what the next read finds.
+  const pending = { id: 'TEST', ...agreementPending }, signing = portalHarness(pending, async path => { throw new Error(`TEST unexpected ${path}`); }, { auto: false });
+  await signing.start();
+  Object.assign(pending, overView(agreementPending));
+  await click(signing, 'Sign the DACS Agreement');
+  assert.deepEqual([signing.wallet, signing.requests.map(({ path }) => path.split('/').at(-1))], [[], ['view', 'view']], 'the wallet is not asked and no plan is fetched');
+  assert.ok(flowOf(signing).text.includes(OVER), flowOf(signing).text);
+  assert.equal(flowOf(signing).querySelector('button[id=dacs-sign-agreement]'), null);
+
+  const waiting = { id: 'TEST', status: 'awaiting_approval', evidence: {} }, verdicts = [];
+  const approving = portalHarness(waiting, async () => ({ ok: true, data: { challengeId: 'TEST', expiresAt: new Date(Date.now() + 60_000).toISOString() } }), { auto: false });
+  approving.context.fakeProvider.request = async ({ effect }) => {
+    verdicts.push(await effect.approvalRefresh());
+    Object.assign(waiting, { evidence: { outcomeUnknown: true, next: OVER } });
+    verdicts.push(await effect.approvalRefresh());
+    throw new Error('TEST the wallet stops here');
+  };
+  await approving.start();
+  await click(approving, 'Approve exact terms');
+  assert.deepEqual(verdicts, [true, 'approval_consumed']);
+  assert.ok(!approving.requests.some(({ path }) => path.endsWith('/approve')));
 });
 
 test("rejecting the start dialog and the Agreement page's No call the decline route once, and a replaced or expired dialog does not", async t => {

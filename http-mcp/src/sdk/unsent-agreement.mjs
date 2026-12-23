@@ -12,7 +12,8 @@ const REFUSED = new Map([['agreement_handoff_issued', 'may-have-been-sent'], ['a
   ['agreement_anchor_unproven', 'may-have-been-sent'], ['agreement_delivery_unproven', 'record-unreadable'], ['agreement_handoff_unproven', 'cannot-be-proven'],
   ['agreement_lane_held', 'held-by-another'], ['journal-busy', 'try-again'], ['journal-reentrant', 'try-again']]);
 
-const elapsed = ({ status, expiresAt }, now) => status === 'agreement_pending' && Date.parse(expiresAt) <= Math.max(now(), Date.now());
+const isPast = ({ expiresAt }, now) => Date.parse(expiresAt) <= Math.max(now(), Date.now());
+const elapsed = (operation, now) => operation.status === 'agreement_pending' && isPast(operation, now);
 /** Whether a purchase has ended unpaid, or its time has passed and nobody saved that yet. */
 export const hasRunOut = (operation, now) => ENDED.has(operation.status) || elapsed(operation, now);
 const isAnchored = operation => Boolean(operation.state.protocol?.agreement);
@@ -44,6 +45,20 @@ function fetchState(delivery, args) {
     const record = delivery.releaseRecord(args);
     return !record.complete ? 'unreadable' : record.delivery?.state === 'claimed' ? 'fetched' : 'unfetched';
   } catch { return 'unreadable'; }
+}
+
+/**
+ * Returns how a purchase read as `status` is shown: `{ status }`, or `{ status, outcomeUnknown: true }` with the status it waited in
+ * when its time to approve is over and nothing proves that no wallet got its request. The client reads and saves every such
+ * purchase as expired; some answers still carry the saved row, so the time is checked here too. Writes nothing.
+ */
+export function shownPurchase({ ops, delivery, accountId, operationId, status, now }) {
+  const operation = ops.get(accountId, operationId), { status: saved, state: { protocol } } = operation;
+  if (status !== 'expired' && !(['agreement_pending', 'awaiting_approval'].includes(status) && isPast(operation, now))) return { status };
+  // The client asks for the payment approval of an Agreement purchase only after the Agreement was found on the chain.
+  const reached = isAnchored(operation) || protocol?.walletAnchorClaimed || (saved === 'awaiting_approval' && operation.terms.protocol);
+  if (!reached && fetchState(delivery, { accountId, operationId }) === 'unfetched') return { status };
+  return { status: saved === 'awaiting_approval' || protocol?.commitment ? 'awaiting_approval' : 'agreement_pending', outcomeUnknown: true };
 }
 
 /**
