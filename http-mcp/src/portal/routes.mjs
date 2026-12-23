@@ -401,11 +401,12 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
   });
   if(config.portalAutoAdvance==='on')router.post('/portal/api/purchase/:id/auto/recheck',json,readApi(async(req)=>{
     const operation=purchases.portalOperation(req.params.id,req.body?.token);
-    if (stopGuard) {
-      if (stopGuard.rawStopped()) stopGuard.commitObservation({ operationId: operation.id, route: 'auto/recheck', cause: 'stopped' });
-      else stopGuard.afterAuthorization({ operationId: operation.id, route: 'auto/recheck', automatic: true });
-    }
-    const polled=await purchasePoll.poll(operation.id,()=>observeSdkSuspension(operation.id,req.body?.token,'auto/recheck',()=>purchases.verifyDeal({accountId:operation.accountId,operationId:operation.id,txHash:req.body?.txHash,attachOnly:true})),()=>({operation:purchases.portalOperation(operation.id,req.body?.token)}));
+    // A check that met the stop attaches nothing, also when the stop is gone before the client looks. It has a poll of its own,
+    // so that no later click is answered with it.
+    const readOnly = Boolean(stopGuard?.rawStopped());
+    if (readOnly) stopGuard.commitObservation({ operationId: operation.id, route: 'auto/recheck', cause: 'stopped' });
+    else stopGuard?.afterAuthorization({ operationId: operation.id, route: 'auto/recheck', automatic: true });
+    const polled=await purchasePoll.poll(readOnly?`${operation.id}:read`:operation.id,()=>observeSdkSuspension(operation.id,req.body?.token,'auto/recheck',()=>purchases.verifyDeal({accountId:operation.accountId,operationId:operation.id,...(readOnly?{}:{txHash:req.body?.txHash,attachOnly:true})})),()=>({operation:purchases.portalOperation(operation.id,req.body?.token)}));
     // Both routes can join the same poll. Check this caller before showing even a retained result.
     purchases.portalOperation(operation.id, req.body?.token);
     return purchaseView(polled.result.operation,{verification:polled.result.verification??null,poll:{pending:polled.pending,afterMs:1000}});

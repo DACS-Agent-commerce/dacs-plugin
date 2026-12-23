@@ -288,10 +288,11 @@ const RECHECK = 'Re-check DACS steps';
 const PAGES = [['plain', 'off'], ['auto-advance', 'on']];
 
 // The mounted router with a purchase that carries a native payment, and `open()`: the shipped page over HTTP to that router.
-async function pageWorld(t, portalAutoAdvance, page) {
+async function pageWorld(t, portalAutoAdvance, page, { beforeVerify = async () => {}, ...impl } = {}) {
   const world = reportWorld(t, {
-    portalAutoAdvance, domain: { mode: 'public-chain-read', network: PINNED.network, chainIdentity: CHAIN },
+    portalAutoAdvance, domain: { mode: 'public-chain-read', network: PINNED.network, chainIdentity: CHAIN }, ...impl,
     verifyDealImpl: async (args, purchases, ops, db) => {
+      await beforeVerify(args);
       // As the client does: only a call that may attach the hash it names settles the purchase.
       const settles = args.attachOnly === true && args.txHash !== undefined;
       if (settles) db.prepare("UPDATE operations SET status = 'settled_verified', state = json_set(state, '$.reportedTxHash', ?) WHERE id = ?").run(args.txHash, args.operationId);
@@ -373,3 +374,20 @@ for (const [page, portalAutoAdvance] of PAGES) {
     }
   });
 }
+
+test('an automatic check that met the stop only reads, also when the stop goes away while it waits, and a click meanwhile starts its own work', async (t) => {
+  let release;
+  const waiting = new Promise((resolve) => { release = resolve; });
+  const w = await pageWorld(t, 'on', 'auto-advance', { beforeVerify: () => waiting }), p = w.seed('auto-read', 'payment_handoff');
+  w.stop();
+  const first = await w.post(p, 'auto/recheck', { txHash: HASH_1 });
+  assert.deepEqual([first.status, first.body.poll.pending, first.body.writesSuspended], [200, true, true]);
+  assert.equal(w.world.db.prepare('SELECT route FROM stop_suspensions WHERE operation_id = ?').get(p.id).route, 'auto/recheck', 'the automatic check writes the row itself');
+  w.go();
+  assert.equal((await w.post(p, 'protocol/recheck', { resume: true })).status, 200);
+  release();
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.deepEqual(w.world.calls[0], ['verifyDeal', { accountId: p.accountId, operationId: p.id }], 'nothing to attach is handed to the client');
+  assert.equal(w.world.ops.get(p.accountId, p.id).status, 'payment_handoff', 'the check that met the stop continued nothing');
+  assert.deepEqual(w.world.calls.slice(1).map(([name]) => name), ['protocolRecheck'], 'the click ran its own work');
+});
