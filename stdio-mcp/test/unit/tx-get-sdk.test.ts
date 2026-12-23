@@ -63,6 +63,22 @@ test('an HTTP 404 that does not say what it searched is an error', async () => {
   await assert.rejects(getTx({ getTransactionStatus: statusUnknown200, getTxByHash: { status: 404, body: 'not found' } }));
 });
 
+test('included stays pending and distinguishes an HTTP 403 execution read from a searched 404', async () => {
+  const getTransactionStatus = { status: 200, body: { result: 200, response: { state: 'included', blockNumber: 6 } } };
+  const denied = { status: 403, body: { result: 403, response: 'private reply body' } };
+  const failed = await getTx({ getTransactionStatus, getTxByHash: denied });
+  const absent = await getTx({ getTransactionStatus, getTxByHash: txAbsent });
+  for (const result of [failed, absent]) {
+    assert.equal(result.found, true);
+    assert.equal(result.blockNumber, 6);
+    assert.equal(result.state, 'pending');
+    assert.equal(result.executed, false);
+  }
+  assert.match(failed.detail ?? '', /execution read failed: .*ERR_BAD_REQUEST/);
+  assert.doesNotMatch(failed.detail ?? '', /private reply body|no stored transaction/);
+  assert.match(absent.detail ?? '', /no stored transaction/);
+});
+
 test('an HTTP 500 lookup failure is an error unless the status shows the transaction', async () => {
   const lookupFailed: Reply = { status: 500, body: { result: 500, response: 'lookup_failed' } };
   await assert.rejects(getTx({ getTransactionStatus: statusUnknown200, getTxByHash: lookupFailed }));

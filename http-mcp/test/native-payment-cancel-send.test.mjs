@@ -57,7 +57,7 @@ globalThis.fetch = async (url, options) => {
 };
 
 const CANCELLED_TEXT = 'This purchase was cancelled. The operator refused this attempt at its transfer, so it was not sent. An earlier attempt may have been sent; the purchase status reads it back.';
-const TERMS_CANCELLED_TEXT = 'The operator refused this attempt at its transfer, so it was not sent: the transfer has the same terms as a cancelled purchase\'s payment. This purchase was not cancelled. Cancel it (cancel_wallet_handoff) and prepare it again: the new purchase pays at a new nonce.';
+const TERMS_CANCELLED_TEXT = (id) => `The operator refused this attempt at its transfer, so it was not sent: the transfer has the same terms as a cancelled purchase's payment. This purchase was not cancelled. Do not start another payment. Keep your order number: ${id}.`;
 const MAY_BE_ON_ITS_WAY = (id) => `Not cancelled: the wallet had already started sending this payment, so it may be on its way. ${id} is read back only (get_purchase_status, verify_deal); nothing is ever resent.`;
 const told = (e) => e.message === CANCELLED_TEXT;
 // The transfer a handoff's wallet names at its lease, and the source keeps:
@@ -222,7 +222,7 @@ test('a cancelled payment with this handoff\'s terms that appears after the hand
   x.nothingSent(m);
   assert.equal((await x.view()).status, 'payment_handoff', 'nothing was sent, so it is not left payment_uncertain');
   assert.equal(x.rendered.at(-1).status, 'payment_handoff');
-  assert.equal(error?.message, TERMS_CANCELLED_TEXT, 'the page says this purchase was not cancelled');
+  assert.equal(error?.message, TERMS_CANCELLED_TEXT(x.id), 'the page says this purchase was not cancelled');
   assert.equal(x.wallet.error.code, 'payment_cancelled');
   assert.doesNotMatch(x.wallet.error.message, /purchase was cancelled/, 'the wallet does not say its purchase was cancelled');
   const cancellation = await x.cancel();

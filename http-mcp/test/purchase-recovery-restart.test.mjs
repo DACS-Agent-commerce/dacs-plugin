@@ -1,16 +1,19 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { createLaneView } from '../src/portal/agreement-create-lane.mjs';
-import { PURCHASE_SERVICE_ACTIVE, PURCHASE_SERVICE_PASSIVE } from '../src/sdk/activation-seams.mjs';
-import { linkedUser } from './helpers/flows.mjs';
-import { databaseRows } from './helpers/database-rows.mjs';
-import { accountOf, recoveryWorld, recoveryRow, signingPurchase, outsideRecovery, verifiedListing, verifiedPrepare } from './helpers/switch-on-world.mjs';
+import './helpers/lift-purchase-hold.mjs';
+
+// These cases look behind the purchase hold; purchase-hold.test.mjs covers the hold itself.
+const { createLaneView } = await import('../src/portal/agreement-create-lane.mjs');
+const { PURCHASE_SERVICE_ACTIVE, PURCHASE_SERVICE_PASSIVE } = await import('../src/sdk/activation-seams.mjs');
+const { linkedUser } = await import('./helpers/flows.mjs');
+const { databaseRows } = await import('./helpers/database-rows.mjs');
+const { accountOf, recoveryWorld, recoveryRow, signingPurchase, outsideRecovery, verifiedListing, verifiedPrepare } = await import('./helpers/switch-on-world.mjs');
 
 const readbacks = h => h.logs.map(line => JSON.parse(line)).filter(e => e.event === 'purchase_recovery_readback');
 const held = (cause = 'recovery_readback_only') => ({ code: 'recovery_held', details: { cause } });
 const handoff = (h, args) => h.app.services.purchases.prepareHandoff(args);
-const admit = (h, args) => assert.rejects(handoff(h, args), { code: 'invalid_state' });
+const admit = (h, args) => assert.rejects(handoff(h, args), { code: 'agreement_payment_held' });
 const fixed = row => Object.fromEntries(Object.entries(row).filter(([key]) => !['state', 'revision', 'updated_at'].includes(key)));
 
 async function unchanged({ h, node, effects }) {
@@ -252,7 +255,9 @@ test("after a restart an unresolved payment stays held and prevents a new purcha
     const world = await recoveryWorld(t, ['prepare', 'reportWalletResult'], {}, verifiedListing);
     const { h, seed, wallet, entries, effects, node } = world;
     const prepare = await verifiedPrepare(world);
-    assert.equal((await prepare('before')).operation.status, 'awaiting_approval');
+    await world.openService();
+    // Without an unresolved payment a new purchase gets as far as the missing passive reader.
+    await assert.rejects(prepare('before'), { code: 'not_configured', message: 'sdk_part_missing: P19' });
     const args = seed('payment', new Date(Date.now() + 14_400_000).toISOString()), { operationId } = args, txHash = 'ab'.repeat(32);
     await admit(h, args);
     const { coordinates, ops } = h.app.services;
@@ -264,7 +269,10 @@ test("after a restart an unresolved payment stays held and prevents a new purcha
     const journal = await h.app.services.clientJournal.entries();
     for (const key of ['new', 'expired', 'reopened']) {
       if (key === 'expired') t.mock.timers.tick(7_200_000);
-      else await h.restart();
+      else {
+        await h.restart();
+        await world.openService();
+      }
       const row = recoveryRow(h, operationId), reads = node.reads.length, snapshot = databaseRows(h.app.db);
       assert.equal(row.state, 'recovered');
       assert.deepEqual(fixed(row), fixed(saved));

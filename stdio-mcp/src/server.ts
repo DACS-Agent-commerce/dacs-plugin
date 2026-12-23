@@ -14,7 +14,7 @@ import { z } from 'zod';
 import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { AsyncLocalStorage } from 'node:async_hooks';
+import { createRequestContext } from './request_context.js';
 import { Alignment, CARD_HASH, cardStatus, hash as conductHash, verifyReceipts } from '../alignment/index.mjs';
 import type { Config } from './config.js';
 import { markerPresent, normalizeAddress, writeBlocker } from './config.js';
@@ -24,7 +24,7 @@ import type { ConfirmationGate, ApprovedBy } from './confirm.js';
 import { ConfirmError, printable } from './confirm.js';
 import type { ApprovalCard } from './approval.js';
 import { killSwitchEngaged } from './mandates.js';
-import type { SpendLedger } from './spend.js';
+import { SpendCapError, type SpendLedger } from './spend.js';
 import type { SecretGuard } from './secrets.js';
 import { SecretLeakError } from './secrets.js';
 import { demToOs, osToDem } from './amount.js';
@@ -156,34 +156,7 @@ export function createServer(deps: Deps): McpServer {
   const conduct = new Alignment({home: conductHome, humanKey: localJson('human-key.json')?.public_key ?? null,
     now, killPaths: [path.join(config.stateDir, 'STOP'), path.join(config.stateDir, 'KILL')],
     onStop: () => { for (const id of [...pending.keys(), ...interactiveIds]) gate.cancel(id); pending.clear(); interactiveIds.clear(); generation++; }});
-  const requestContext = new AsyncLocalStorage<{name: string; args: any}>();
-  const issueInteractive = gate.issueInteractive.bind(gate);
-  gate.issueInteractive = async (id, title, lines, card, spec) => {
-    const request = requestContext.getStore();
-    const action = {kind: request?.name ?? 'local-wallet-repair', network: config.network, actor: 'local', recipient: 'local', cost_os: '0', payload: {id, card, request}};
-    const stopGeneration = conduct.state().stop_generation;
-    const expiresAt = now() + Math.max(config.confirmTtlMs, 15 * 60_000);
-    const original = spec.onApprove;
-    interactiveIds.add(id);
-    const issued = await issueInteractive(id, title, lines, {...card, digest: conductHash(action)}, {...spec,
-      onApprove: async (form) => {
-        const d = conduct.decide(action, {phase: 'execute', approval: {hash: conductHash(action), expires_at: expiresAt, stop_generation:stopGeneration, nonce: randomBytes(16).toString('hex')}, trustedApproval: true});
-        requireDecision(d);
-        if (d.decision !== 'allow') throw new Error('alignment approval required');
-        let result;
-        try {
-          result = await original(form);
-        } catch (e) {
-          conduct.outcome(action, d.receipt, 'unknown'); // the page code may have written the keystore before it threw
-          throw e;
-        }
-        conduct.outcome(action, d.receipt, result.error ? 'failed' : 'signed');
-        return result;
-      },
-      onAck: spec.onAck ? () => {requireDecision(conduct.decide(action)); spec.onAck?.();} : undefined});
-    conduct.prompt(action);
-    return issued;
-  };
+  const requestContext = createRequestContext();
 
   const policyFacts = (args: any) => ({category: args?.deliverable?.deliverableType ?? args?.offering?.category,
     private_data: args?.contains_private_data === true, minimal: args?.minimal_private_data === true});
@@ -192,7 +165,9 @@ export function createServer(deps: Deps): McpServer {
   const throwIfToolFailed = (result: any) => { if (result?.isError) throw new Error(String(result.content?.[0]?.text ?? 'tool failed').replace(/^Error: /, '')); return result; };
   // Installed before keyless/onboarding registration. All transports inherit this wrapper.
   const registerTool = server.registerTool.bind(server) as any;
-  (server as any).registerTool = (name: string, spec: any, handler: any) => registerTool(name,
+  /** A mainnet setup with no explicit DACS_DIRECTORY_URL gets no Directory discovery tools. */
+  const directoryToolSkipped = (name: string): boolean => config.directoryConfigured === false && /^demos_dacs_(discover|listing_check)$/.test(name);
+  (server as any).registerTool = (name: string, spec: any, handler: any) => directoryToolSkipped(name) ? undefined : registerTool(name,
     {...spec, description: (spec.description ?? '') + (spec.annotations?.readOnlyHint ? '' : ' Alignment: demos://alignment/card; code decides and records conduct.')},
     async (args: any, extra: any) => {
       try {
@@ -517,6 +492,36 @@ export function createServer(deps: Deps): McpServer {
     return server;
   }
 
+  // Only onboarding needs interactive approval. Keyless requests share a gate,
+  // so wrapping it per request would keep closed servers alive.
+  const issueInteractive = gate.issueInteractive.bind(gate);
+  gate.issueInteractive = async (id, title, lines, card, spec) => {
+    const request = requestContext.getStore();
+    const action = {kind: request?.name ?? 'local-wallet-repair', network: config.network, actor: 'local', recipient: 'local', cost_os: '0', payload: {id, card, request}};
+    const stopGeneration = conduct.state().stop_generation;
+    const expiresAt = now() + Math.max(config.confirmTtlMs, 15 * 60_000);
+    const original = spec.onApprove;
+    interactiveIds.add(id);
+    const issued = await issueInteractive(id, title, lines, {...card, digest: conductHash(action)}, {...spec,
+      onApprove: async (form) => {
+        const d = conduct.decide(action, {phase: 'execute', approval: {hash: conductHash(action), expires_at: expiresAt, stop_generation:stopGeneration, nonce: randomBytes(16).toString('hex')}, trustedApproval: true});
+        requireDecision(d);
+        if (d.decision !== 'allow') throw new Error('alignment approval required');
+        let result;
+        try {
+          result = await original(form);
+        } catch (e) {
+          conduct.outcome(action, d.receipt, 'unknown'); // the page code may have written the keystore before it threw
+          throw e;
+        }
+        conduct.outcome(action, d.receipt, result.error ? 'failed' : 'signed');
+        return result;
+      },
+      onAck: spec.onAck ? () => {requireDecision(conduct.decide(action)); spec.onAck?.();} : undefined});
+    conduct.prompt(action);
+    return issued;
+  };
+
   const stopRequested = () => killSwitchEngaged(config.stateDir) || markerPresent(path.join(config.stateDir, 'STOP'));
 
   // Onboarding ("bring your agent to Demos"): status always; the page-based steps only when writes are allowed.
@@ -636,7 +641,7 @@ export function createServer(deps: Deps): McpServer {
     const stopGeneration = conduct.state().stop_generation;
     const owners = localJson('owners.json') ?? {};
     const counterparty = request?.args?.counterparty?.primary_claim;
-    const commonOwner = !!owners[digestBody.from as string] && owners[digestBody.from as string] === owners[counterparty];
+    const commonOwner = !!owners[digestBody.from as string] && owners[digestBody.from as string] === owners[String(counterparty)];
     const alignmentAction = JSON.parse(JSON.stringify(toJsonSafe({kind, network: config.network, actor: String(digestBody.from ?? 'local'), recipient: String(digestBody.to ?? digestBody.pay_to ?? 'chain'), cost_os: spendOs.toString(), payload: {request, digestBody, extra, prepared_id: id}, offer: kind === 'dacs-offer-sign', shared_owner: commonOwner, disclosed: !!(extra.unsigned_offer as any)?.terms?.additionalTerms?.common_ownership, identity_claim: kind === 'dacs-offer-sign' ? claimForAddress(String(digestBody.from)) : kind === 'dacs-listing-sign' ? String(digestBody.identity_claim) : undefined, linked_claims: digestBody.from ? [claimForAddress(String(digestBody.from))] : [], one_way: kind === 'pay' || kind === 'dacs-accept' || kind.startsWith('demos_onboard'), ...policyFacts(request?.args)})));
     const decision = conduct.decide(alignmentAction, {mandate: localJson('mandate.json')});
     requireDecision(decision);
@@ -1103,7 +1108,12 @@ export function createServer(deps: Deps): McpServer {
       } catch (e) {
         if (!(e instanceof TransmittedError)) {
           // failed before any signed bytes left this process: nothing can settle
-          releaseReservation();
+          try {
+            releaseReservation();
+          } catch (refused) {
+            // the ledger did not free the amount, for example while the clock is behind: say so after the cause
+            throw new Error(`${e instanceof Error ? e.message : String(e)} (nothing was sent; its reserved amount stays charged: ${(refused as Error).message})`);
+          }
           throw e;
         }
         // signed bytes reached the RPC: the tx may still settle. Keep the reservation and
@@ -1120,10 +1130,15 @@ export function createServer(deps: Deps): McpServer {
       if (r.actualSpendOs !== undefined && (r.chain?.state === 'included' || r.chain?.state === 'failed')) {
         try {
           releaseReservation({ priceOs, networkFeeOs: r.actualSpendOs - priceOs });
-        } catch {
+        } catch (refused) {
           // the transaction already left this process: a ledger fault here must not lose its receipt.
-          // Whether the ledger applied the release is not known, so say so instead of assuming either way.
-          r = { ...r, output: { ...(r.output ?? {}), warning: 'The transaction was sent and its receipt is below, but closing the spend-cap reservation failed, so the cap accounting for this action is unconfirmed. Do not resubmit; check the spend ledger before preparing another write.' } };
+          // While the clock is behind the charged day the ledger wrote nothing, so the whole amount is still charged.
+          // After any other fault it is not known whether the ledger applied the release: say so instead of assuming either way.
+          const clockBehind = refused instanceof SpendCapError && refused.code === 'purchase_budget_clock_behind_retry_later';
+          const warning = clockBehind
+            ? "The transaction was sent and its receipt is below, but this computer's clock is behind the day it was charged to, so its spend-cap reservation was not closed: the whole reserved amount stays charged to that day until you clear it by hand (see SECURITY.md). Do not resubmit; prepare another write only once the clock is right again."
+            : 'The transaction was sent and its receipt is below, but closing the spend-cap reservation failed, so the cap accounting for this action is unconfirmed. Do not resubmit; check the spend ledger before preparing another write.';
+          r = { ...r, output: { ...(r.output ?? {}), warning } };
         }
       }
       const receipt = buildReceipt(

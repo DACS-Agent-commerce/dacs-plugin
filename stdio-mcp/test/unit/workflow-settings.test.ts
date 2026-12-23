@@ -9,8 +9,9 @@
  *  4. One job on ubuntu-24.04, one leg each for Node 20.19 and 22, fail-fast off, and
  *     setup-node installs the leg's own version. The versions are exact, and the 20.19 leg
  *     is the floor in package.json "engines", not whichever 20.19 patch is newest.
- *  5. The steps are checkout, setup-node, the SDK input validation, then npm ci
- *     --ignore-scripts, typecheck, test and build in stdio-mcp/, in that order and nothing else.
+ *  5. The steps are checkout, setup, the shared SDK archives, runtime restore, validation, cache seeding, npm ci
+ *     --ignore-scripts, typecheck, test, the thin-plugin tests and build in stdio-mcp/, in that
+ *     order and nothing else.
  *  6. No top-level, job or step key outside the ones it uses, since others could skip a step,
  *     mask a failure or widen access.
  *  7. The npm scripts those steps run are the ones in package.json today, and no project
@@ -91,6 +92,7 @@ const MATRIX = `        node-version: [${NODE_VERSIONS.map((v) => `'${v}'`).join
 const JOB_KEYS = new Set([
   'test', 'name', 'runs-on', 'timeout-minutes', 'strategy', 'fail-fast', 'matrix', 'node-version', 'defaults',
   'run', 'working-directory', 'steps', 'uses', 'with', 'persist-credentials', 'cache', 'cache-dependency-path',
+  'path', 'key',
 ]);
 
 const CHECKS = {
@@ -135,15 +137,25 @@ const CHECKS = {
       '      fail-fast: false',
       MATRIX,
       '          node-version: ${{ matrix.node-version }}',
+      '          node-version: "22.22.2"',
+      '          node-version: ${{ matrix.node-version }}',
     ]);
-    // setup-node installs the leg's own version.
-    const setupNodes = jobSteps(w).filter((s) => s.some((l) => /actions\/setup-node/.test(l)));
-    assert.equal(setupNodes.length, 1, 'not exactly one actions/setup-node step');
-    assert.ok(block(setupNodes[0]!, 'with:').includes('  node-version: ${{ matrix.node-version }}'));
+    const setups = jobSteps(w).filter((s) => s.some((l) => /actions\/setup-node/.test(l)));
+    const matrix = '  node-version: ${{ matrix.node-version }}';
+    assert.deepEqual(setups.map((step) => block(step, 'with:')), [
+      [matrix, '  cache: npm', '  cache-dependency-path: stdio-mcp/package-lock.json'],
+      ['  node-version: "22.22.2"'],
+      [matrix],
+    ]);
   },
 
   steps(w: Workflow): void {
     const jobs = topBlock(w, 'jobs');
+    // The key covers the pin and both locks, and there is no fallback key, so another pin's archives are never restored.
+    assert.deepEqual(jobSteps(w).filter((s) => /actions\/cache/.test(s[0]!)).map((s) => block(s, 'with:')), [[
+      '  path: ${{ runner.temp }}/stdio-sdk-candidate',
+      "  key: stdio-sdk-archives-${{ hashFiles('scripts/ci/sdk-archives.mjs', 'stdio-mcp/package-lock.json', 'stdio-mcp/buyer/package-lock.json') }}",
+    ]]);
     // The job default is the only working directory, so no step runs anywhere else.
     assert.deepEqual(block(jobs, '    defaults:'), ['      run:', '        working-directory: stdio-mcp']);
     assert.deepEqual(jobs.filter((l) => /working-directory/.test(l)), ['        working-directory: stdio-mcp']);
@@ -152,10 +164,16 @@ const CHECKS = {
     assert.deepEqual(sequence, [
       ['uses: actions/checkout', 'with:'],
       ['uses: actions/setup-node', 'with:'],
-      ['run: node ../scripts/ci/sdk-input.mjs --prepare stdio'],
-      ['run: npm ci --ignore-scripts --no-audit --no-fund'],
+      ['uses: actions/setup-node', 'with:'],
+      ['uses: actions/cache', 'with:'],
+      ['run: node ../scripts/ci/sdk-archives.mjs "$RUNNER_TEMP/stdio-sdk-candidate" "$RUNNER_TEMP/stdio-sdk-work"'],
+      ['uses: actions/setup-node', 'with:'],
+      ['run: node ../scripts/ci/sdk-input.mjs --prepare stdio --candidate-dir "$RUNNER_TEMP/stdio-sdk-candidate"'],
+      ['run: for archive in kynesyslabs-dacs-0.1.0-alpha.1.tgz kynesyslabs-dacs-client-0.1.0-alpha.1.tgz kynesyslabs-dacs-node-0.1.0-alpha.1.tgz kynesyslabs-demosdk-4.0.34.tgz; do npm cache add "$RUNNER_TEMP/stdio-sdk-candidate/$archive" --cache "$RUNNER_TEMP/stdio-npm-cache"; done'],
+      ['run: npm ci --ignore-scripts --no-audit --no-fund --prefer-offline --cache "$RUNNER_TEMP/stdio-npm-cache"'],
       ['run: npm run typecheck'],
       ['run: npm test'],
+      ['run: npm run test:thin-plugin'],
       ['run: npm run build'],
     ]);
   },
@@ -220,7 +238,7 @@ test('workflow: the Node legs are exact versions, and the first is the floor in 
   assert.equal(`>=${NODE_VERSIONS[0]}`, pkg.engines.node);
 });
 
-test('workflow: checkout, setup-node, the SDK input validation, then npm ci --ignore-scripts, typecheck, test and build in stdio-mcp/, and nothing else', { skip }, () => {
+test('workflow: checkout, pack the pinned SDK on Node 22, restore the matrix runtime, validate the candidate, seed the cache, install, typecheck, test and build in order, and nothing else', { skip }, () => {
   CHECKS.steps(real());
 });
 
@@ -228,12 +246,13 @@ test('workflow: no other top-level settings, and no job or step key that could s
   CHECKS.keys(real());
 });
 
-test('package.json: the scripts CI runs are the typecheck, unit tests and build, and no project .npmrc changes how npm runs them', () => {
+test('package.json: the scripts CI runs are the typecheck, unit tests, thin-plugin tests and build, and no project .npmrc changes how npm runs them', () => {
   const dir = path.join(import.meta.dirname, '../..');
   const { scripts } = JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf8'));
-  assert.deepEqual([scripts.typecheck, scripts.test, scripts.build], [
+  assert.deepEqual([scripts.typecheck, scripts.test, scripts['test:thin-plugin'], scripts.build], [
     'tsc -p tsconfig.json --noEmit',
     'tsx --test test/unit/*.test.ts',
+    'node --test test/thin-plugin-scan.test.mjs test/thin-plugin.test.mjs test/thin-plugin-report.test.mjs test/thin-plugin-inventory.test.mjs',
     'tsc -p tsconfig.json',
   ]);
   // A project .npmrc can set script-shell or node-options, so that every npm run exits 0.
@@ -248,10 +267,10 @@ test('package.json: the scripts CI runs are the typecheck, unit tests and build,
  */
 function unrunCiClaims(markdown: string, runs: string[]): string[] {
   const out: string[] = [];
-  for (const sentence of markdown.split(/\n\s*\n/).flatMap((p) => p.replace(/\s+/g, ' ').split(/(?<=[.;!?])\s+/))) {
+  for (const sentence of markdown.split(/\n\s*\n|\n(?=\|)/).flatMap((p) => p.replace(/\s+/g, ' ').split(/(?<=[.;!?])\s+/))) {
     if (!/\bCI\b/.test(sentence)) continue;
     for (const clause of sentence.split(/(?:[,;]|\bbut\b|\band(?=\s+CI\b))\s*/i)) {
-      for (const m of clause.matchAll(/`(npm (?:ci|test|run [\w:-]+)[^`]*)`|\b(npm (?:ci|test|run [\w:-]+))\b/g)) {
+      for (const m of clause.matchAll(/`(npm (?:ci|test|pack|cache add|run [\w:-]+)[^`]*)`|\b(npm (?:ci|test|pack|cache add|run [\w:-]+))\b/g)) {
         const before = clause.slice(0, m.index).trimEnd();
         if (/(?:\bnot|n't|\bnever)(?:\s+[\w-]+){0,3}\s*$/i.test(before)) continue;
         const command = m[1] ?? m[2]!;
@@ -273,12 +292,31 @@ function markdownFiles(dir: string): string[] {
   });
 }
 
-test('docs: stdio-mcp\'s Markdown says CI runs only npm commands the workflow runs', { skip }, () => {
-  const runs = jobSteps(real()).flatMap((s) => s.filter((l) => l.startsWith('run: ')).map((l) => l.slice(5)));
+function ciCommands(text: string): string[] {
+  return parse(text).lines.flatMap((line) => {
+    const run = /^\s*(?:- )?run: (.+)$/.exec(line)?.[1];
+    if (!run) return [];
+    return run.split(/ && |; do |; done/).map((part) => part.trim());
+  });
+}
+
+test('docs: a CI claim naming npm pack or npm cache add is checked against the workflow runs in the plugin and root READMEs', { skip }, () => {
   const dir = path.join(import.meta.dirname, '../..');
-  const docs = markdownFiles(dir);
+  const root = path.dirname(dir);
+  const stdio = ciCommands(real().text);
+  const lint = ciCommands(fs.readFileSync(path.join(root, '.github/workflows/lint.yml'), 'utf8'));
+  const buyer = ciCommands(fs.readFileSync(path.join(root, '.github/workflows/stdio-buyer.yml'), 'utf8'));
+  const docs = [...markdownFiles(dir), path.join(root, 'README.md')];
   assert.ok(docs.includes(path.join(dir, 'SECURITY.md')), 'no SECURITY.md');
-  for (const doc of docs) assert.deepEqual(unrunCiClaims(fs.readFileSync(doc, 'utf8'), runs), [], doc);
+  for (const doc of docs) assert.deepEqual(unrunCiClaims(fs.readFileSync(doc, 'utf8'), [...stdio, ...lint, ...buyer]), [], doc);
+  for (const command of ['npm pack', 'npm cache add']) {
+    assert.deepEqual(unrunCiClaims(`CI runs \`${command}\`.`, ['echo ' + command]), [command]);
+    assert.deepEqual(unrunCiClaims(`CI runs ${command}.`, []), [command]);
+    assert.deepEqual(unrunCiClaims(`CI runs \`${command}\`.`, [`${command} x`]), []);
+  }
+  const claim = 'CI runs npm run test:buyer.';
+  assert.deepEqual(unrunCiClaims(claim, [...stdio, ...lint]), ['npm run test:buyer']);
+  assert.deepEqual(unrunCiClaims(claim, buyer), []);
 });
 
 test('docs: unrelated negation cannot hide a CI claim in another sentence or clause', () => {
@@ -346,13 +384,23 @@ const REFUSED: [keyof typeof CHECKS, string, string, string][] = [
   ['job', 'fail-fast: true', '      fail-fast: false\n', '      fail-fast: true\n'],
   ['job', 'continue-on-error on the job', '    timeout-minutes: 20\n', '    timeout-minutes: 20\n    continue-on-error: true\n'],
   ['job', 'if: false on the job', '    timeout-minutes: 20\n', '    timeout-minutes: 20\n    if: false\n'],
-  ['steps', 'the SDK input validation dropped', '      - run: node ../scripts/ci/sdk-input.mjs --prepare stdio\n', ''],
-  ['steps', 'the SDK input validation tolerated with || true', '      - run: node ../scripts/ci/sdk-input.mjs --prepare stdio\n', '      - run: node ../scripts/ci/sdk-input.mjs --prepare stdio || true\n'],
+  ['steps', 'the SDK input validation dropped', '      - run: node ../scripts/ci/sdk-input.mjs --prepare stdio --candidate-dir "$RUNNER_TEMP/stdio-sdk-candidate"\n', ''],
+  ['steps', 'the SDK input validation tolerated', '      - run: node ../scripts/ci/sdk-input.mjs --prepare stdio --candidate-dir "$RUNNER_TEMP/stdio-sdk-candidate"\n', '      - run: node ../scripts/ci/sdk-input.mjs --prepare stdio --candidate-dir "$RUNNER_TEMP/stdio-sdk-candidate" || true\n'],
+  ['steps', 'the seed dropped', '      - run: for archive in kynesyslabs-dacs-0.1.0-alpha.1.tgz kynesyslabs-dacs-client-0.1.0-alpha.1.tgz kynesyslabs-dacs-node-0.1.0-alpha.1.tgz kynesyslabs-demosdk-4.0.34.tgz; do npm cache add "$RUNNER_TEMP/stdio-sdk-candidate/$archive" --cache "$RUNNER_TEMP/stdio-npm-cache"; done\n', ''],
+  ['steps', 'the archive script dropped', '      - run: node ../scripts/ci/sdk-archives.mjs "$RUNNER_TEMP/stdio-sdk-candidate" "$RUNNER_TEMP/stdio-sdk-work"\n', ''],
+  ['steps', 'the archive script tolerated', '      - run: node ../scripts/ci/sdk-archives.mjs "$RUNNER_TEMP/stdio-sdk-candidate" "$RUNNER_TEMP/stdio-sdk-work"\n', '      - run: node ../scripts/ci/sdk-archives.mjs "$RUNNER_TEMP/stdio-sdk-candidate" "$RUNNER_TEMP/stdio-sdk-work" || true\n'],
+  ['steps', 'a cache key without the pin', "'scripts/ci/sdk-archives.mjs', ", ''],
+  ['steps', 'a cache key without the buyer lock', ", 'stdio-mcp/buyer/package-lock.json'", ''],
+  ['steps', 'the http-mcp archive folder', '          path: ${{ runner.temp }}/stdio-sdk-candidate\n', '          path: ${{ runner.temp }}/http-mcp-sdk-candidate\n'],
+  ['keys', 'a fallback cache key', '          key: stdio-sdk-archives-', '          restore-keys: stdio-sdk-archives-\n          key: stdio-sdk-archives-'],
+  ['job', 'the packing runtime changed', 'node-version: "22.22.2"', 'node-version: "22.23.3"'],
+  ['job', 'the matrix restore changed', 'node-version: ${{ matrix.node-version }}\n      - run: node', 'node-version: "22.22.2"\n      - run: node'],
   ['steps', 'npm test dropped', '      - run: npm test\n', ''],
   ['steps', 'npm test || true', '      - run: npm test\n', '      - run: npm test || true\n'],
+  ['steps', 'the thin-plugin tests dropped', '      - run: npm run test:thin-plugin\n', ''],
   ['steps', 'a # inside a word before || true', '      - run: npm test\n', '      - run: npm test#|| true\n'],
   ['steps', 'continue-on-error on a step', '      - run: npm test\n', '      - run: npm test\n        continue-on-error: true\n'],
-  ['steps', '--ignore-scripts dropped', '      - run: npm ci --ignore-scripts --no-audit --no-fund\n', '      - run: npm ci --no-audit --no-fund\n'],
+  ['steps', '--ignore-scripts dropped', '      - run: npm ci --ignore-scripts ', '      - run: npm ci '],
   ['keys', 'checkout of the pull request head', '          persist-credentials: false\n', '          persist-credentials: false\n          ref: ${{ github.event.pull_request.head.sha }}\n'],
   ['keys', '|| true continued on the next line', '      - run: npm test\n', '      - run: npm test\n          || true\n'],
   ['keys', 'a block scalar run', '      - run: npm test\n', '      - run: |\n          npm test || true\n'],

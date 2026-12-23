@@ -11,18 +11,22 @@ import { join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { TP1_APPROVED_IDENTITY_RECORD, TP1_REFUSED_CHAIN_IDENTITIES, TP1_REFUSED_FIXTURE_CHAIN_IDENTITIES, bindTp1Profile } from '@kynesyslabs/dacs/wire';
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
-import { evidenceApp, claimEvidence, retirementNodeDouble } from './helpers/create-evidence-world.mjs';
 import { createPurchaseEvidenceRecorder } from '@kynesyslabs/dacs-client/purchase/evidence-recorder';
-import { AGREEMENT_CREATE_JOURNAL_MAX_BYTES, AGREEMENT_CREATE_FINISH_HEADROOM_BYTES } from '../public/portal/agreement-create-limits.mjs';
-import { startHarness } from './helpers/harness.mjs';
-import { linkedUser, seedSellerListing, tool, toolRaw } from './helpers/flows.mjs';
-import { databaseRows } from './helpers/database-rows.mjs';
-import { createEphemeralWallet } from './fixtures/wallet.mjs';
-import { loadConfig } from '../src/config.mjs';
-import { createApp } from '../src/app.mjs';
-import { createLogger } from '../src/util/log.mjs';
-import { composeSdkPurchasesOn, preflightSwitchOn } from '../src/sdk/switch-on.mjs';
-import { FIXTURE_CHAIN, NODE_ORIGIN, clientRefusal, prepareArgs, routedFetch, switchOnHarness, tp1Node } from './helpers/switch-on-world.mjs';
+import './helpers/lift-purchase-hold.mjs';
+
+// These cases look behind the purchase hold; purchase-hold.test.mjs covers the hold itself.
+const { renderedMessage } = await import('./helpers/model-report.mjs');
+const { evidenceApp, claimEvidence, retirementNodeDouble } = await import('./helpers/create-evidence-world.mjs');
+const { AGREEMENT_CREATE_JOURNAL_MAX_BYTES, AGREEMENT_CREATE_FINISH_HEADROOM_BYTES } = await import('../public/portal/agreement-create-limits.mjs');
+const { startHarness } = await import('./helpers/harness.mjs');
+const { linkedUser, seedSellerListing, tool, toolRaw } = await import('./helpers/flows.mjs');
+const { databaseRows } = await import('./helpers/database-rows.mjs');
+const { createEphemeralWallet } = await import('./fixtures/wallet.mjs');
+const { loadConfig } = await import('../src/config.mjs');
+const { createApp } = await import('../src/app.mjs');
+const { createLogger } = await import('../src/util/log.mjs');
+const { composeSdkPurchasesOn, preflightSwitchOn } = await import('../src/sdk/switch-on.mjs');
+const { FIXTURE_CHAIN, NODE_ORIGIN, clientRefusal, prepareArgs, prepareRefused, routedFetch, switchOnHarness, tp1Node } = await import('./helpers/switch-on-world.mjs');
 
 const PACKAGE_ROOT = fileURLToPath(new URL('..', import.meta.url));
 const PURCHASE_ID = 'pur_AAAAAAAAAAAAAAAA';
@@ -64,10 +68,11 @@ test('with DACS_SDK_PURCHASES off the app boots, read-only tools answer, and eve
     assert.ok(!answer.isError, `${name}: ${answer.content[0]?.text}`);
   }
   const verification = await tool(h, null, 'get_listing', { listingId: listing.listingId, version: listing.version, seller: listing.seller });
+  assert.equal(verification.message, renderedMessage('listing verification is off while SDK purchases are off'));
   assert.deepEqual([verification.error, verification.details], ['not_configured', { reason: 'sdk_purchases_off' }]);
 
   const before = databaseRows(h.app.db);
-  const prepared = await tool(h, user, 'prepare_purchase', { listingId: listing.listingId, version: listing.version, seller: listing.seller, idempotencyKey: 'off-composition-1' });
+  const prepared = await tool(h, user, 'prepare_purchase', { listingId: listing.listingId, version: listing.version, seller: listing.seller, idempotencyKey: 'off-composition-1', protocol: 'dacs-sr2-wallet-agreement' });
   assert.equal(prepared.error, 'sdk_purchases_off');
   assert.equal((await tool(h, user, 'cancel_wallet_handoff', { operationId: PURCHASE_ID })).error, 'sdk_purchases_off');
   const body = { token: 'handoff-token', address: user.wallet.address, challengeId: 'challenge', signature: 'signature', key: 'lane' };
@@ -90,7 +95,7 @@ test('with DACS_SDK_PURCHASES off, purchase views, status, readback and /report 
   }
   for (const name of ['get_purchase_status', 'verify_deal']) {
     const answer = await tool(h, user, name, { operationId: PURCHASE_ID });
-    assert.deepEqual([answer.error, answer.message], ['not_configured', PASSIVE_READER_MISSING], name);
+    assert.deepEqual([answer.error, answer.message], ['not_configured', renderedMessage(PASSIVE_READER_MISSING)], name);
   }
   const report = await post(h, `/portal/api/purchase/${PURCHASE_ID}/report`, { token: 'handoff-token', txHash: `0x${'ab'.repeat(32)}` });
   assert.deepEqual([report.status, report.error, report.details], [503, 'not_configured', { reason: 'sdk_purchases_off' }]);
@@ -193,7 +198,7 @@ test('no configuration key, environment variable or tool argument can supply an 
 // ---- SDK purchases on: the startup binding and each session's binding ----
 
 const healthOf = async (h) => (await (await fetch(`${h.origin}/health`)).json()).sdkPurchases;
-// A record the SDK has not approved: the approved record under another revision.
+// The approved record under an unapproved revision.
 const REVISION_ONE = { ...TP1_APPROVED_IDENTITY_RECORD, recordId: 'dacs-demos-testnet-identity/revision-1', pinVersion: 'dacs-demos-testnet-identity/revision-1' };
 const LOCAL = { endpoint: `${NODE_ORIGIN}/`, transportAuthority: 'tp1-node', connectionId: 'test-connection' };
 // The origins of requests that went neither to the node double nor to the chain and directory fixtures.
@@ -231,16 +236,18 @@ async function boundSession(t) {
   const origins = [];
   const { h, node } = await switchOnHarness(t, { origins });
   const user = await linkedUser(h);
-  await h.app.services.purchases.prepare({ ...prepareArgs(h, user, 'bind-session'), ...ABSENT_LISTING }).catch(() => {});
+  await assert.rejects(h.app.services.purchases.prepare({ ...prepareArgs(h, user, 'bind-session'), ...ABSENT_LISTING }), prepareRefused);
   node.reset();
   return { h, node, user, origins, reads: node.reads.length, rows: databaseRows(h.app.db) };
 }
 
 test('after a successful startup binding, an authority reader naming the revision-1 chain makes prepare_purchase reject profile_not_admitted, with the original refusal as its cause and cause code tp1_connection_unverified, and zero seller requests', async (t) => {
   const { h, node, user, origins } = await boundSession(t);
+  const lookup = t.mock.method(h.app.services.ops, 'findByKey');
   node.chainIdentity = PREVIOUS_CHAIN;
   const error = await clientRefusal(() => h.app.services.purchases.prepare({ ...prepareArgs(h, user), ...ABSENT_LISTING }));
   assert.deepEqual([error.code, error.cause?.code], ['profile_not_admitted', 'tp1_connection_unverified']);
+  assert.equal(lookup.mock.callCount(), 0);
   assert.deepEqual(sellerOrigins(h, origins), []);
 });
 
@@ -255,20 +262,30 @@ test("after a successful startup binding, the first chain identity on the SDK's 
 });
 
 test('after a successful startup binding, an authority reader that never answers makes prepare_purchase reject profile_not_admitted with cause code tp1_authority_timeout at 10,000 ms and zero action calls, and a late answer changes nothing', async (t) => {
-  const { h, node, user, rows } = await boundSession(t);
+  const { h, node, user, rows, origins } = await boundSession(t);
+  const lookup = t.mock.method(h.app.services.ops, 'findByKey');
   node.mode = 'gated';
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const refusal = clientRefusal(() => h.app.services.purchases.prepare({ ...prepareArgs(h, user), ...ABSENT_LISTING }));
-  if (await Promise.race([refusal.then(() => false, () => false), node.requested.then(() => true)])) t.mock.timers.tick(10_000);
+  assert.equal(await Promise.race([refusal.then(() => false, () => false), node.requested.then(() => true)]), true);
+  assert.equal(node.releases.length, 1);
+  const turn = () => new Promise(resolve => setImmediate(resolve));
+  t.mock.timers.tick(9_999);
+  assert.equal(await Promise.race([refusal.then(() => 'settled'), turn().then(() => 'pending')]), 'pending');
+  t.mock.timers.tick(1);
   const error = await refusal;
   assert.deepEqual([error.code, error.cause?.code], ['profile_not_admitted', 'tp1_authority_timeout']);
+  assert.equal(lookup.mock.callCount(), 0);
+  assert.equal(databaseRows(h.app.db), rows);
   node.release();
+  await turn();
+  assert.equal(lookup.mock.callCount(), 0);
+  assert.deepEqual(sellerOrigins(h, origins), []);
   assert.equal(databaseRows(h.app.db), rows, 'no action ran, before or after the late answer');
 });
 
 // The previous testnet chain is absent from the current record's explicit refusal list.
 const PREVIOUS_CHAIN = '83082fbb733d76475a33a9f52fe3700d667a976c2d46bef33a149f47057f7dd4';
-const listingRefused = error => error.code === 'listing_not_transactable' && error.cause === undefined;
 
 /** A switch-on composition built directly over `h`'s parts and its node double; closed after the test. */
 async function composeOver(t, h, node, origins) {
@@ -290,7 +307,7 @@ async function closedOwnerSession(t) {
   const { h, node } = await switchOnHarness(t, { origins });
   const [a, b] = [await linkedUser(h), await linkedUser(h)];
   const composed = await composeOver(t, h, node, origins);
-  await assert.rejects(composed.purchases.prepare(prepareArgs(h, a, 'bind-a')), listingRefused);
+  await assert.rejects(composed.purchases.prepare(prepareArgs(h, a, 'bind-a')), prepareRefused);
   composed.close();
   return { h, node, a, b, composed, origins, reads: node.reads.length, rows: databaseRows(h.app.db) };
 }
@@ -325,19 +342,21 @@ test('after a successful startup binding and with SDK purchase admission admitte
   assert.deepEqual(sellerOrigins(h, origins), []);
   assert.equal(databaseRows(h.app.db), rows);
 
-  // A fresh owner lets B bind and reach listing verification.
+  // A fresh owner lets B bind and reach the client.
   const open = await composeOver(t, h, node, origins);
   const opened = node.reads.length;
-  await assert.rejects(open.purchases.prepare(prepareArgs(h, b, 'bind-b')), listingRefused);
-  assert.equal(node.reads.length - opened, 3, 'B binds and the purchase and verifier each check authority');
+  await assert.rejects(open.purchases.prepare(prepareArgs(h, b, 'bind-b')), prepareRefused);
+  assert.equal(node.reads.length - opened, 2, 'B binds and the purchase checks authority');
   assert.deepEqual(sellerOrigins(h, origins), []);
   assert.equal(databaseRows(h.app.db), rows);
 });
 
 test('after a successful startup binding, a closed owner connection makes prepare_purchase reject profile_not_admitted with cause code transport_closed and zero seller requests and zero action calls', async (t) => {
   const { h, a, composed, origins, rows } = await closedOwnerSession(t);
+  const lookup = t.mock.method(h.app.services.ops, 'findByKey');
   const error = await clientRefusal(() => composed.purchases.prepare(prepareArgs(h, a)));
   assert.deepEqual([error.code, error.cause?.code], ['profile_not_admitted', 'transport_closed']);
+  assert.equal(lookup.mock.callCount(), 0);
   assert.deepEqual(sellerOrigins(h, origins), []);
   assert.equal(databaseRows(h.app.db), rows, 'no action ran');
 });

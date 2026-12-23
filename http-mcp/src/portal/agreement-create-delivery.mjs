@@ -121,12 +121,16 @@ export function createAgreementCreateDelivery({ db, starts, gates, now = () => D
     eventInsert.run(deliveryId, seq, kind, canonicalize(body), new Date(now()).toISOString());
     return seq;
   }
-  // The switch, the write stop and any binding cause refuse; the stop is reported before a binding cause so it is never hidden.
+  // The purchase path is held unless its gate answers exactly false.
+  const held = () => (gates.pathHeld?.() === false ? null : 'purchase_path_held');
+  const requireOpen = () => { if (held()) fail('purchase_path_held'); };
+  // The switch, the write stop, any binding cause and the purchase hold refuse, in that order; the stop is reported before
+  // a binding cause so it is never hidden.
   function gate() {
     if (!gates.purchasesOn()) return 'sdk_purchases_off';
     if (gates.stopped()) return 'writes_stopped';
     const cause = gates.bindingCause();
-    return cause == null ? null : typeof cause === 'string' && cause ? cause : 'binding_unreadable';
+    return cause == null ? held() : typeof cause === 'string' && cause ? cause : 'binding_unreadable';
   }
   function effectAuthority(operationId) {
     const refusal = gate();
@@ -183,6 +187,7 @@ export function createAgreementCreateDelivery({ db, starts, gates, now = () => D
     });
   }
   function claim({ operationId, start, consume, mintRelay }) {
+    requireOpen();
     return transaction(db, () => {
       const row = stored.get(operationId), operation = purchase.get(operationId);
       if (!row) fail('delivery_missing');
@@ -257,6 +262,7 @@ export function createAgreementCreateDelivery({ db, starts, gates, now = () => D
   }
 
   function appendPass({ operationId, start, hash, history, mintRelay }) {
+    requireOpen();
     return transaction(db, () => {
       const row = stored.get(operationId), operation = purchase.get(operationId);
       if (row?.state !== 'claimed') fail('not_claimed');

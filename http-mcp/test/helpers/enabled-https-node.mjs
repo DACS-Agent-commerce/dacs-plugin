@@ -41,7 +41,7 @@ export function spawnBin({ binPath, env, execArgv = [] }) {
 export function enabledBinEnv({ node, dataDir, port, settings = {} }) {
   const env = { PATH: process.env.PATH, DACS_OAUTH_COOKIE_KEYS: 'k'.repeat(64), DACS_DATA_DIR: dataDir, HOST: '127.0.0.1', PORT: String(port),
     DACS_PUBLIC_ORIGIN: `http://127.0.0.1:${port}`, DACS_ALLOW_INSECURE_LOCALHOST: '1', DACS_ALLOWED_REDIRECT_ORIGINS: CALLBACK_ORIGIN,
-    DACS_SDK_PURCHASES: 'on', DACS_CHAIN_RPC_URL: node.origin, DACS_CHAIN_NETWORK: 'demos-testnet', DACS_TP1_TRANSPORT_AUTHORITY: 'tp1-node',
+    DACS_SDK_PURCHASES: 'on', DACS_INTENT_APPROVAL: 'on', DACS_CHAIN_RPC_URL: node.origin, DACS_CHAIN_NETWORK: 'demos-testnet', DACS_TP1_TRANSPORT_AUTHORITY: 'tp1-node',
     DACS_EMBEDDED_WALLET_WRITES: 'testnet-held', NODE_EXTRA_CA_CERTS: node.certPath, ...settings };
   for (const [name, value] of Object.entries(env)) if (value === undefined) delete env[name];
   return env;

@@ -1,8 +1,9 @@
-// Durable state for accounts, wallets, agents, operations, challenges, relay capabilities and the OAuth provider, on
-// node:sqlite (WAL, synchronous=FULL), so idempotency keys, one-use challenges and approvals are
-// enforced by UNIQUE constraints and survive process restarts. The client's PurchaseStore owns every
-// transaction, and the client's PURCHASE_STATE_SCHEMA is the only DDL for the purchase tables: a new
-// file is created from it, and an existing file must match it exactly before anything is written.
+// Durable state for accounts, wallets, agents, operations, wallet reports, stop suspensions, challenges, relay
+// capabilities and the OAuth provider, on node:sqlite (WAL, synchronous=FULL), so idempotency keys, one-use
+// challenges and approvals are enforced by UNIQUE constraints and survive process restarts. The client's
+// PurchaseStore owns every transaction, and the client's PURCHASE_STATE_SCHEMA is the only DDL for the
+// purchase tables: a new file is created from it, and an existing file must match it exactly before
+// anything is written.
 import { DatabaseSync } from 'node:sqlite';
 import { existsSync, mkdirSync, realpathSync, statSync } from 'node:fs';
 import { dirname } from 'node:path';
@@ -95,6 +96,37 @@ const PLUGIN_SCHEMA = [
      created_at TEXT NOT NULL
    )`,
   `CREATE INDEX IF NOT EXISTS relay_capabilities_by_operation ON relay_capabilities(operation_id)`,
+  `CREATE TABLE IF NOT EXISTS signed_relay_grants (
+    capability_hash TEXT PRIMARY KEY,
+    operation_id TEXT NOT NULL,
+    account_id TEXT NOT NULL,
+    wallet TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('pay','create')),
+    approved_hash TEXT NOT NULL,
+    issuer TEXT NOT NULL CHECK (issuer IN ('handoff','claim')),
+    expires_at INTEGER NOT NULL,
+    lane_stage TEXT NOT NULL DEFAULT 'unsigned' CHECK (lane_stage IN ('unsigned','signed')),
+    first_signed_phase TEXT CHECK (first_signed_phase IN ('bind','signature','confirmTx','broadcastTx')),
+    signed_at INTEGER,
+    lease_hash TEXT,
+    confirmed_hash TEXT,
+    CHECK ((lane_stage = 'signed') = (first_signed_phase IS NOT NULL))
+  )`,
+  `CREATE TABLE IF NOT EXISTS signed_relay_auth (
+    auth_hash TEXT PRIMARY KEY,
+    capability_hash TEXT NOT NULL REFERENCES signed_relay_grants(capability_hash),
+    request_hash TEXT NOT NULL,
+    phase TEXT NOT NULL CHECK (phase IN ('bind','signature','confirmTx','broadcast','broadcastTx')),
+    admitted_at INTEGER NOT NULL
+  )`,
+  `CREATE INDEX IF NOT EXISTS signed_relay_by_lane ON signed_relay_grants(operation_id, kind)`,
+  `CREATE UNIQUE INDEX IF NOT EXISTS signed_relay_one_signed_per_lane
+    ON signed_relay_grants(operation_id, kind) WHERE lane_stage = 'signed'`,
+  `CREATE UNIQUE INDEX IF NOT EXISTS signed_relay_one_signature
+    ON signed_relay_auth(capability_hash) WHERE phase = 'signature'`,
+  `CREATE UNIQUE INDEX IF NOT EXISTS signed_relay_one_broadcast_claim
+    ON signed_relay_auth(capability_hash) WHERE phase = 'broadcast'`,
+  `CREATE INDEX IF NOT EXISTS signed_relay_auth_by_time ON signed_relay_auth(admitted_at)`,
   `CREATE TABLE IF NOT EXISTS agreement_create_deliveries (
      delivery_id TEXT PRIMARY KEY, operation_id TEXT NOT NULL UNIQUE,
      account_id TEXT NOT NULL, wallet TEXT NOT NULL, terms_hash TEXT NOT NULL, kind TEXT NOT NULL,
@@ -108,6 +140,27 @@ const PLUGIN_SCHEMA = [
      kind TEXT NOT NULL CHECK (kind IN ('pass','browser-stage','result','retirement')),
      body TEXT NOT NULL, created_at TEXT NOT NULL,
      PRIMARY KEY (delivery_id, seq)
+   )`,
+  // Purchases whose automatic work stays paused after a stop was observed; operation_id '*' is the whole process.
+  `CREATE TABLE IF NOT EXISTS stop_suspensions (
+     operation_id TEXT PRIMARY KEY,
+     observed_at TEXT NOT NULL,
+     cause TEXT NOT NULL,
+     route TEXT NOT NULL
+   )`,
+  // Unverified wallet payment reports, kept for display only (src/portal/purchase-report-evidence.mjs).
+  `CREATE TABLE IF NOT EXISTS purchase_wallet_reports (
+     operation_id TEXT NOT NULL REFERENCES operations(id),
+     seq INTEGER NOT NULL CHECK (seq BETWEEN 1 AND 8),
+     report_digest TEXT NOT NULL CHECK (length(report_digest) = 64 AND report_digest NOT GLOB '*[^0-9a-f]*'),
+     tx_hash TEXT CHECK (tx_hash IS NULL OR (length(tx_hash) = 64 AND tx_hash NOT GLOB '*[^0-9a-f]*')),
+     wallet_error TEXT CHECK (wallet_error IS NULL OR (length(wallet_error) BETWEEN 1 AND 200)),
+     wallet_error_code TEXT CHECK (wallet_error_code IS NULL OR (length(wallet_error_code) BETWEEN 1 AND 64)),
+     recorded_at TEXT NOT NULL,
+     PRIMARY KEY (operation_id, seq),
+     UNIQUE (operation_id, report_digest),
+     CHECK (tx_hash IS NOT NULL OR wallet_error IS NOT NULL),
+     CHECK (wallet_error_code IS NULL OR wallet_error IS NOT NULL)
    )`,
   `CREATE TABLE IF NOT EXISTS purchase_session_recovery (
      operation_id TEXT PRIMARY KEY REFERENCES operations(id),

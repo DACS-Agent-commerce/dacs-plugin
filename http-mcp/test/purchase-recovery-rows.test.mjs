@@ -3,12 +3,15 @@ import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { registerHooks } from 'node:module';
 import { canonicalize } from '@kynesyslabs/dacs';
-import { sha256Hex } from '../src/util/ids.mjs';
-import { PURCHASE_SERVICE_ACTIVE, PURCHASE_SERVICE_PASSIVE } from '../src/sdk/activation-seams.mjs';
-import { composeSdkPurchasesOn, preflightSwitchOn } from '../src/sdk/switch-on.mjs';
-import { linkedUser } from './helpers/flows.mjs';
-import { recoveryWorld, recoveryRow, routedFetch, verifiedListing, verifiedPrepare, signingPurchase, prepareArgs } from './helpers/switch-on-world.mjs';
-import { databaseRows } from './helpers/database-rows.mjs';
+import './helpers/lift-purchase-hold.mjs';
+
+// These cases look behind the purchase hold; purchase-hold.test.mjs covers the hold itself.
+const { sha256Hex } = await import('../src/util/ids.mjs');
+const { PURCHASE_SERVICE_ACTIVE, PURCHASE_SERVICE_PASSIVE } = await import('../src/sdk/activation-seams.mjs');
+const { composeSdkPurchasesOn, preflightSwitchOn } = await import('../src/sdk/switch-on.mjs');
+const { linkedUser } = await import('./helpers/flows.mjs');
+const { AGREEMENT_PROFILE, capturedClient, prepareArgs, prepareRefused, recoveryRow, recoveryWorld, routedFetch, signingPurchase, verifiedListing, verifiedPrepare } = await import('./helpers/switch-on-world.mjs');
+const { databaseRows } = await import('./helpers/database-rows.mjs');
 
 const effects = PURCHASE_SERVICE_ACTIVE.filter(name => name !== 'prepare');
 const logger = { info() {}, warn() {} };
@@ -18,8 +21,8 @@ async function rowStore(h) {
 }
 const expectCode = code => error => error.code === code;
 
-async function direct(t, { h, node, origins }, listingVerifierFactory) {
-  const sdk = await composeSdkPurchasesOn({ config: h.config, db: h.app.db, ...h.app.services, listingVerifierFactory,
+async function direct(t, { h, node, origins }, listingVerifierFactory, purchaseClientNamespace) {
+  const sdk = await composeSdkPurchasesOn({ config: h.config, db: h.app.db, ...h.app.services, listingVerifierFactory, purchaseClientNamespace,
     fetchImpl: routedFetch(node, origins), now: Date.now, logger, stopped: () => false,
     preflight: await preflightSwitchOn({ config: h.config }) });
   t.after(() => sdk.close());
@@ -38,14 +41,14 @@ test("the gate runs exactly once before each admitted action, never for prepare 
   }
   assert.equal(world.node.reads.length, reads);
   for (const name of PURCHASE_SERVICE_PASSIVE) assert.throws(() => sdk.purchases[name](args), expectCode('not_configured'));
-  await assert.rejects(sdk.purchases.prepare(prepareArgs(world.h, world.user)), expectCode('unpaid_purchase_account_limit'));
+  await assert.rejects(sdk.purchases.prepare(prepareArgs(world.h, world.user)), prepareRefused);
   assert.deepEqual(calls, []);
 });
 
 test("the first admitted effect writes one row with the account, wallet, link generation, startup binding digest and reserved ids before the client is reached", async t => {
   const { h, seed, entries, accountId, wallet } = await recoveryWorld(t);
   const args = seed();
-  await assert.rejects(h.app.services.purchases.prepareHandoff(args), expectCode('invalid_state'));
+  await assert.rejects(h.app.services.purchases.prepareHandoff(args), expectCode('agreement_payment_held'));
   const { row } = entries[0];
   assert.ok(row, 'the reservation must exist at client entry');
   assert.deepEqual([row.operation_id, row.account_id, row.wallet, row.binding_generation, row.startup_binding_digest],
@@ -59,7 +62,7 @@ test("the first admitted effect writes one row with the account, wallet, link ge
 test("two first effects of one purchase started together share one row and the same reserved ids", async t => {
   const { h, seed, entries } = await recoveryWorld(t);
   const args = seed();
-  await Promise.all([1, 2].map(() => assert.rejects(h.app.services.purchases.prepareHandoff(args), expectCode('invalid_state'))));
+  await Promise.all([1, 2].map(() => assert.rejects(h.app.services.purchases.prepareHandoff(args), expectCode('agreement_payment_held'))));
   assert.equal(entries.length, 2);
   assert.ok(entries.every(entry => entry.row), 'both calls must see the reservation at client entry');
   assert.equal(entries[0].row.revision, 1);
@@ -226,12 +229,8 @@ async function failedStartup(t, rejectClose) {
   const app = createApp({ config: h.config, fetchImpl: routedFetch(node),
     listingVerifierFactory: ({ admission }) => { currentLocal = admission.currentLocal; return {}; },
     logger: { ...logger, closed() { order.push('connection'); if (rejectClose) throw closeFailure; } } });
-  await assert.rejects(app, error => {
-    if (!rejectClose) return error === failure;
-    assert.ok(error instanceof AggregateError);
-    assert.deepEqual(error.errors, [failure, closeFailure]);
-    return error.message === 'startup recovery cleanup failed';
-  });
+  // createApp keeps the startup error; a failed clean-up step does not replace it or stop the later steps.
+  await assert.rejects(app, error => error === failure);
   assert.throws(currentLocal, expectCode('transport_closed'));
   assert.deepEqual(order.slice(-3), ['connection', h.dataDir + '/wallet-journal.sqlite', h.config.databasePath]);
 }
@@ -271,16 +270,23 @@ test("reading the retained purchase and its history returns bounded summaries an
   assert.deepEqual([deliveryEvents.at(-1).seq, operationEvents.at(-1).seq], [256, 256]);
 });
 
-test("starting from a fresh buyer session (the facade may bind it through the node, a permitted read), with the recovery gate failed (row missing, changed binding or gate not installed), `prepare` creates its operation but signs nothing, sends nothing, creates no delivery and writes no journal effect (zero signer, send and delivery calls; binding reads allowed)", async t => {
+test("starting from a fresh buyer session (the facade may bind it through the node, a permitted read), with the recovery gate failed (row missing, changed binding or gate not installed), `prepare` stops at the missing passive reader and saves, signs and sends nothing, and a saved purchase's next action refuses with no delivery and no journal effect (zero signer, send and delivery calls; binding reads allowed)", async t => {
   const world = await recoveryWorld(t);
-  const sdk = await direct(t, world, verifiedListing), { h, effects } = world;
-  const prepare = await verifiedPrepare(world, sdk.purchases);
+  const { services, purchaseClientNamespace } = capturedClient();
+  const sdk = await direct(t, world, verifiedListing, purchaseClientNamespace), { h, effects } = world;
+  const prepare = await verifiedPrepare({ ...world, service: () => services.at(-1) });
   const journal = h.app.services.clientJournal, entries = await journal.entries(), before = effects();
   const deliveryCalls = t.mock.method(sdk.delivery, 'walletFactoryFor').mock;
-  const { operation } = await prepare('new');
+  await assert.rejects(sdk.purchases.prepare(prepareArgs(h, world.user, 'open-session')), prepareRefused);
+  const rows = databaseRows(h.app.db);
+  await assert.rejects(prepare('new'), { code: 'not_configured', message: 'sdk_part_missing: P19' });
+  assert.equal(databaseRows(h.app.db), rows);
   assert.equal(deliveryCalls.callCount(), 0);
+  const operation = h.app.services.ops.get(world.accountId, world.seed().operationId);
   assert.equal(operation.status, 'awaiting_approval');
   assert.equal(recoveryRow(h, operation.id), undefined);
+  // Saved as an Agreement purchase, so the missing gate is what refuses its next action.
+  assert.equal(operation.terms.protocol.profile, AGREEMENT_PROFILE);
   await assert.rejects(sdk.purchases.prepareHandoff({ operationId: operation.id, accountId: world.accountId }), expectCode('recovery_gate_missing'));
   assert.equal(h.app.db.prepare('SELECT count(*) AS n FROM agreement_create_deliveries').get().n, 0);
   assert.deepEqual(await journal.entries(), entries);
@@ -303,7 +309,7 @@ test("a purchase that settles or is cancelled while the app runs still passes th
   for (const action of actions) {
     const { h, seed, entries, accountId, wallet } = await recoveryWorld(t, [...actions, 'prepareHandoff']);
     const { ops, purchases, accounts } = h.app.services, args = seed();
-    await assert.rejects(purchases.prepareHandoff(args), expectCode('invalid_state'));
+    await assert.rejects(purchases.prepareHandoff(args), expectCode('agreement_payment_held'));
     const saved = recoveryRow(h, args.operationId);
     assert.ok(saved, 'the handoff must reserve the purchase before later payment actions');
     assert.deepEqual([saved.state, saved.revision], ['active', 1]);
