@@ -47,15 +47,15 @@ test('each buyer session binds once on its own first purchase action, and sessio
   const startup = node.reads.length;
   const check = observe();
   await assert.rejects(prepare(h, a, 'a-1'), prepareRefused);
-  check(2);
+  check(3);
   const afterA = node.reads.length;
-  assert.equal(afterA - startup, 2, 'session A bound and the purchase checked authority');
+  assert.equal(afterA - startup, 3, 'session A bound, its source read the authority, and the purchase checked authority');
   await assert.rejects(prepare(h, a, 'a-2'), prepareRefused);
   check(1);
   assert.equal(node.reads.length - afterA, 1, 'the purchase rechecks authority without rebinding A');
   await assert.rejects(prepare(h, b, 'b-1'), prepareRefused);
-  check(2);
-  assert.equal(node.reads.length - afterA, 3, 'B also bound its own session');
+  check(3);
+  assert.equal(node.reads.length - afterA, 4, 'B also bound its own session and source');
   const bound = node.reads.length;
   const purchaseOfA = 'pur_AAAAAAAAAAAAAAAA';
   seedPurchase(h, { id: purchaseOfA, accountId: accountOf(h, a), wallet: a.wallet.address });
@@ -72,8 +72,8 @@ test('account A\'s request naming wallet B, which is B\'s linked wallet, is refu
   const [a, b] = [await linkedUser(h), await linkedUser(h)];
   const check = observe();
   await assert.rejects(prepare(h, b, 'b-1'), prepareRefused);
-  check(2);
-  assert.deepEqual(node.reads, Array(4).fill('getBlockByNumber'));
+  check(3);
+  assert.deepEqual(node.reads, Array(5).fill('getBlockByNumber'));
   const reads = node.reads.length;
   const rows = databaseRows(h.app.db);
   await assert.rejects(prepare(h, a, 'a-names-b', { walletAddress: b.wallet.address }), (error) => error.code === 'not_found' && error.cause === undefined);
@@ -86,6 +86,11 @@ test('a purchase session that ends mid-operation lets the call in flight finish 
   const node = tp1Node();
   const { h, observe } = await switchOnHarness(t, { node });
   const user = await linkedUser(h);
+  // The session is open before the call; an unlink while a session is still binding answers not_found instead.
+  const opened = observe();
+  await assert.rejects(prepare(h, user, 'open'), prepareRefused);
+  opened(3);
+  const before = node.reads.length;
   node.mode = 'gated';
   node.reset();
   const inFlight = prepare(h, user, 'in-flight');
@@ -95,8 +100,8 @@ test('a purchase session that ends mid-operation lets the call in flight finish 
   node.release();
   node.mode = 'answer';
   await assert.rejects(inFlight, error => error.code === 'wallet_required' && error.cause === undefined, 'the call in flight reached the client on its session\'s objects');
-  check(1);
-  assert.deepEqual(node.reads, Array(4).fill('getBlockByNumber'));
+  check(0);
+  assert.deepEqual(node.reads.slice(before), ['getBlockByNumber'], 'the call in flight made its one authority read');
   const reads = node.reads.length;
   await assert.rejects(prepare(h, user, 'after-end'), (error) => error.code === 'not_found' && error.cause === undefined);
   check(0);
@@ -119,8 +124,8 @@ test('a process restart while a purchase session is binding loses nothing, and t
   const reads = node.reads.length;
   const check = observe();
   await assert.rejects(prepare(h, user, 'after-restart'), prepareRefused);
-  check(2);
-  assert.equal(node.reads.length - reads, 2, 'the new process bound a new session');
+  check(3);
+  assert.equal(node.reads.length - reads, 3, 'the new process bound a new session and its source');
   assert.equal(databaseRows(h.app.db), rows, 'the interrupted call wrote nothing');
 });
 
@@ -135,8 +140,8 @@ test("a buyer session whose binding is refused rejects with the refusal's own ba
   node.chainIdentity = TP1_APPROVED_IDENTITY_RECORD.chainIdentity;
   const reads = node.reads.length;
   await assert.rejects(prepare(h, user, 'rebound-session'), prepareRefused);
-  check(2);
-  assert.equal(node.reads.length - reads, 2, 'the next call bound a new session');
+  check(3);
+  assert.equal(node.reads.length - reads, 3, 'the next call bound a new session and its source');
 });
 
 test('the operation store finds a saved purchase by its job id, writes nothing, and answers null for an unknown job', async (t) => {

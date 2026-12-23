@@ -2,6 +2,7 @@
 import './helpers/lift-purchase-hold.mjs';
 import { transport } from './helpers/signed-transport-calls.mjs';
 import test from 'node:test';
+import { databaseRows } from './helpers/database-rows.mjs';
 import assert from 'node:assert/strict';
 const { appWorld } = await import('./helpers/signed-app-world.mjs');
 const { approvePayment, issue, issuedCreate, createFlow, lane } = await import('./helpers/signed-relay-world.mjs');
@@ -32,7 +33,12 @@ for (const kind of ['pay', 'create']) {
     const relay = kind === 'pay' ? issue(before.w, kind) : (await createFlow(before)).relay;
     const after = await restart(t, before), calls = transport.calls.length;
     if (kind === 'create') after.w.start();
-    assert.equal((await lane(after, relay).bind()).status, 403);
+    const rows = databaseRows(after.w.db);
+    const steps = lane(after, relay);
+    assert.equal((await steps.bind()).status, 403);
+    assert.equal((await steps.signature('binding')).status, 403);
+    assert.equal(after.w.db.prepare('SELECT lease_hash FROM signed_relay_grants').get().lease_hash, null);
+    assert.equal(databaseRows(after.w.db), rows, 'neither request changed the retained grant or its authorization');
     assert.equal(transport.calls.length, calls);
     assert.equal(after.w.db.prepare('SELECT lane_stage FROM signed_relay_grants').get().lane_stage, 'unsigned');
     assert.equal(after.w.db.prepare('SELECT count(*) AS n FROM signed_relay_auth').get().n, 0);

@@ -1,0 +1,258 @@
+// The admitted-session test world: the enabled app over the fake TP-1 node with its real durable wallet journal,
+// recorders around the client's protocol factory, the node-wallet keyless source, the wallet bridge and the evidence
+// recorder, and a signed fixture Listing whose seller endpoint is the origin https://seller.example.
+//
+// It never lifts the purchase hold. A file that opens a session imports ./lift-purchase-hold.mjs first and loads this
+// module after it; openSession and a claimed delivery seed throw while the hold stands in the process.
+import assert from 'node:assert/strict';
+import { join } from 'node:path';
+import { canonicalize, contentHash } from '@kynesyslabs/dacs';
+import * as installedClient from '@kynesyslabs/dacs-client';
+import { DEVNET_AGREEMENT_KIND, DEVNET_AGREEMENT_PROFILE, OFFLINE_AGREEMENT_MODE } from '@kynesyslabs/dacs-client';
+import * as installedNodeWallet from '@kynesyslabs/dacs-client/node-wallet';
+import * as installedBridge from '@kynesyslabs/dacs-client/purchase/wallet-bridge';
+import * as installedRecorder from '@kynesyslabs/dacs-client/purchase/evidence-recorder';
+import { TP1_APPROVED_IDENTITY_RECORD } from '@kynesyslabs/dacs/wire';
+import { createLaneView, walletLane } from '../../src/portal/agreement-create-lane.mjs';
+import { AGREEMENT_PROFILE, purchasePathHeld } from '../../src/sdk/purchase-hold.mjs';
+import { sha256Hex } from '../../src/util/ids.mjs';
+import { fixtureListing } from '../fixtures/listings.mjs';
+import { createEphemeralWallet } from '../fixtures/wallet.mjs';
+import { linkedUser } from './flows.mjs';
+import { startHarness } from './harness.mjs';
+import { NODE_ORIGIN, accountOf, prepareRefused, routedFetch, switchedOn, tp1Node } from './switch-on-world.mjs';
+
+// The client exports no subpath for its stop record, so it is loaded by file next to the package entry.
+const { bindHostStop } = await import(new URL('./host-stop.mjs', import.meta.resolve('@kynesyslabs/dacs-client')));
+
+const HOLD_STANDS = 'this step needs the hold lifted in this test process';
+/** The seller's public endpoint in the fixture Listing: an origin with no path. */
+export const SELLER_ENDPOINT = 'https://seller.example';
+/** The fixture seller and its signed Listing; the buyer's wallet is never the seller's. */
+export const SELLER = createEphemeralWallet();
+export const LISTING = fixtureListing(SELLER, { publicEndpoint: SELLER_ENDPOINT });
+// Node messages the double answers; any other one is counted as an attempted write and refused.
+const NODE_READS = new Set(['getBlockByNumber', 'getNetworkParameters', 'getAddressInfo', 'searchStoragePrograms', 'getAddressNonce']);
+
+/** The verified result for `seller` over LISTING, as a listing verifier returns it. */
+export function verifiedListing(seller) {
+  return { transactable: true, seller, disposition: 'valid', checks: [], evidence: { chainMode: 'public-chain-read' }, contentHash: contentHash(LISTING),
+    anchor: 'fixture', price: { amount: '2.5', currency: 'DEM', amountOs: '2500000000' }, payee: SELLER.address, listing: LISTING };
+}
+
+/** The world's listing verifier: it answers every asked seller with verifiedListing and records each request in `calls`. */
+export function fixtureVerifier(calls = []) {
+  return { calls, async verify(args) { calls.push(args); return verifiedListing(args.seller); } };
+}
+
+/**
+ * Returns `base` (a client root namespace) with its session `createProtocolPurchases` changed: with `listingInputs` the
+ * session protocol also gets the fixture verifier and a fixed-text service, and with `recheck` it is a frozen copy whose
+ * `recheck` is that function, carrying the production stop record. Passive-only protocols are built unchanged.
+ */
+export function sessionProtocolClient(base, { listingInputs = false, recheck } = {}) {
+  return { ...base, createProtocolPurchases(options) {
+    if (options.passiveOnly === true) return base.createProtocolPurchases(options);
+    const protocol = base.createProtocolPurchases(listingInputs ? { ...options, listingVerifier: fixtureVerifier(), service: { kind: 'fixed-text' } } : options);
+    return recheck ? bindHostStop(Object.freeze({ ...protocol, recheck }), options.stopped) : protocol;
+  } };
+}
+
+function listingVerifierOption(value, calls) {
+  if (value === undefined) return { listingVerifierFactory: () => fixtureVerifier(calls) };
+  if (value === null) return {};
+  if (typeof value === 'function') return { listingVerifierFactory: value };
+  throw new TypeError('listingVerifierFactory is a function, null or absent');
+}
+
+// The node double with the storage index and nonce reads the wallet bridge makes; `writes` lists any other message.
+function worldNode(node) {
+  const answer = node.fetch;
+  node.writes = [];
+  node.fetch = async (input, init) => {
+    const { message } = JSON.parse(init.body).params?.[0] ?? {};
+    if (!NODE_READS.has(message)) node.writes.push(message);
+    if (message === 'searchStoragePrograms' || message === 'getAddressNonce') {
+      node.reads.push(message);
+      return Response.json({ result: 200, response: message === 'getAddressNonce' ? 0 : [], require_reply: false, extra: null });
+    }
+    return answer(input, init);
+  };
+  return node;
+}
+
+const countBy = (list) => list.reduce((counts, name) => ({ ...counts, [name]: (counts[name] ?? 0) + 1 }), {});
+
+/**
+ * Starts the enabled app at the installed pin over `node` (tp1Node() by default) and returns the world. `appOptions` are
+ * further createApp options; its `purchaseClientNamespace` is the base under the world's recorder, and its
+ * `listingVerifierFactory` is absent (the world's verifier), a function (the caller's) or null (the installed one).
+ * `nodeWalletNamespace`, when given, replaces the installed node-wallet namespace; null or one without the keyless
+ * source constructor is passed on as it is. Closed after the test.
+ */
+export async function admittedSessionWorld(t, { node = tp1Node(), settings = {}, appOptions = {}, nodeWalletNamespace = installedNodeWallet } = {}) {
+  const captured = { protocols: [], passive: [], services: new Map(), serviceOptions: [], bridgeFors: [], sources: [], bridges: [], walletRequests: [], relays: [], recorders: [] };
+  const hooks = {};
+  const verifierCalls = [];
+  const { purchaseClientNamespace: base = installedClient, listingVerifierFactory, ...rest } = appOptions;
+  const client = { ...base,
+    createProtocolPurchases(options) {
+      if (options.passiveOnly === true) {
+        captured.passive.push(options);
+        return base.createProtocolPurchases(options);
+      }
+      hooks.beforeProtocol?.(options);
+      captured.protocols.push(options);
+      captured.bridgeFors.push(options.dacsProtocol.walletAgreement.bridgeFor);
+      return base.createProtocolPurchases(options);
+    },
+    createPurchaseService(options) {
+      const service = base.createPurchaseService(options);
+      if (options.passiveOnly !== true) {
+        captured.services.set(options.protocol, service);
+        captured.serviceOptions.push(options);
+      }
+      return service;
+    },
+    async createKeylessSignedRelayTransport(options) {
+      const entry = { options };
+      captured.relays.push(entry);
+      entry.relay = await base.createKeylessSignedRelayTransport(options);
+      return entry.relay;
+    },
+  };
+  const nodeWallet = typeof nodeWalletNamespace?.createKeylessPurchaseSource !== 'function' ? nodeWalletNamespace : { ...nodeWalletNamespace,
+    async createKeylessPurchaseSource(options) {
+      const entry = { options };
+      captured.sources.push(entry);
+      await hooks.beforeSource?.(options);
+      const result = await nodeWalletNamespace.createKeylessPurchaseSource(options);
+      entry.sourceCapability = result.sourceCapability;
+      return result;
+    } };
+  const walletBridgeNamespace = { createPurchaseWalletBridge({ walletFactory }) {
+    const built = { configuration: null, requestWallets: 0 };
+    captured.bridges.push(built);
+    return installedBridge.createPurchaseWalletBridge({ walletFactory() {
+      const configuration = walletFactory();
+      built.configuration = configuration;
+      return { ...configuration, requestWallet(options) {
+        built.requestWallets += 1;
+        const wallet = configuration.requestWallet(options);
+        return { ...wallet, async request(...args) {
+          captured.walletRequests.push({ wallet, args });
+          await hooks.beforeWalletRequest?.(...args);
+          return wallet.request(...args);
+        } };
+      } };
+    } });
+  } };
+  const recorderNamespace = { createPurchaseEvidenceRecorder(options) {
+    captured.recorders.push(options);
+    return installedRecorder.createPurchaseEvidenceRecorder(options);
+  } };
+  const origins = [];
+  worldNode(node);
+  const h = await startHarness({ fetchImpl: routedFetch(node, origins), configure: switchedOn(settings), appOptions: { ...rest, purchaseClientNamespace: client,
+    nodeWalletNamespace: nodeWallet, walletBridgeNamespace, recorderNamespace, ...listingVerifierOption(listingVerifierFactory, verifierCalls) } });
+  const extraHandles = [];
+  let closed = false;
+  async function close() {
+    if (closed) return;
+    closed = true;
+    for (const handle of extraHandles.splice(0)) handle.close();
+    await h.close();
+  }
+  t.after(close);
+
+  const sessions = new Map();
+  let opened = 0, seeded = 0;
+  const sessionParts = (options) => {
+    const { journal, sourceCapability, rpcUrl, network } = options.dacsProtocol.walletAgreement;
+    return { journal, sourceCapability, rpcUrl, network };
+  };
+  return {
+    h, node, origins, captured, hooks, verifierCalls, nodeWalletNamespace: nodeWallet, journalPath: join(h.dataDir, 'wallet-journal.sqlite'),
+    counters: {
+      get reads() { return countBy(node.reads); },
+      get writes() { return countBy(node.writes); },
+      get walletRequests() { return captured.walletRequests.length; },
+      get sellerRequests() { return origins.filter(origin => ![NODE_ORIGIN, h.chain.url, h.directory.url].includes(origin)).length; },
+    },
+    /** Links one more buyer wallet to its own account; returns `{ user, accountId, wallet }`. */
+    async linkBuyer() {
+      const user = await linkedUser(h);
+      return { user, accountId: accountOf(h, user), wallet: user.wallet.address };
+    },
+    /** The facade's prepare arguments for `buyer` and the fixture Listing in the Agreement mode. */
+    prepareArgs(buyer, idempotencyKey = `open-${++opened}`) {
+      return { accountId: buyer.accountId, listingId: LISTING.listingId, version: LISTING.listingVersion, seller: SELLER.claim, idempotencyKey,
+        protocol: OFFLINE_AGREEMENT_MODE };
+    },
+    /** Opens `buyer`'s session through prepare, which refuses dacs_protocol_unavailable; resolves its captured parts. */
+    async openSession(buyer) {
+      if (purchasePathHeld()) throw new Error(HOLD_STANDS);
+      const before = captured.protocols.length;
+      await assert.rejects(h.app.services.purchases.prepare(this.prepareArgs(buyer)), prepareRefused);
+      if (captured.protocols.length > before) sessions.set(buyer.wallet, sessionParts(captured.protocols.at(-1)));
+      return sessions.get(buyer.wallet);
+    },
+    /**
+     * Saves an Agreement purchase of `wallet` for `accountId` in `status`. With `claimedDelivery: true` it first reserves
+     * the recovery row, then writes one claimed CREATE delivery through the real delivery and Start stores under that
+     * row's ids. Resolves `{ operationId, handoffToken, delivery }`, `delivery` being null without the option and
+     * otherwise `{ id, journalCapability, startId, requestHash }`.
+     */
+    async seedPurchase({ accountId, wallet, status = 'agreement_pending', claimedDelivery } = {}) {
+      if (![undefined, false, true].includes(claimedDelivery)) throw new TypeError('claimedDelivery is true or false');
+      if (claimedDelivery && purchasePathHeld()) throw new Error(HOLD_STANDS);
+      const { ops, switchOn } = h.app.services;
+      const expiresAt = new Date(Date.now() + 3_600_000).toISOString();
+      const { operation, handoffToken } = ops.createIdempotent({ accountId, kind: 'purchase', idempotencyKey: `seed-${++seeded}`, request: { seeded },
+        status: 'agreement_pending', terms: {}, termsHash: 'pending', state: { protocol: { stage: 'agreement-signing' } }, expiresAt });
+      const operationId = operation.id, jobId = `job-${operationId}`;
+      const terms = { buyer: { accountId, wallet }, network: 'demos-testnet', protocol: { profile: AGREEMENT_PROFILE, jobId } };
+      h.app.db.prepare('UPDATE operations SET terms = ?, terms_hash = ?, job_id = ?, handoff_expires_at = ? WHERE id = ?')
+        .run(JSON.stringify(terms), sha256Hex(canonicalize(terms)), jobId, expiresAt, operationId);
+      let delivery = null;
+      if (claimedDelivery) {
+        const { startId, deliveryId } = switchOn.reserveEffectIds({ operationId, accountId, wallet, effect: 'agreementIdentity' });
+        const value = { kind: DEVNET_AGREEMENT_KIND, profile: DEVNET_AGREEMENT_PROFILE, artifactKind: 'Agreement', network: 'demos-testnet',
+          owner: 'did:demos:agent:' + wallet.slice(2), jobId, logicalAddress: 'agreement', contentHash: 'content', envelopeHash: 'envelope',
+          transaction: { content: ['exact request'] } };
+        const answer = await switchOn.delivery.walletFactoryFor(operationId)().request({ method: 'sendTransaction', params: [value] });
+        if (answer?.error?.code !== 'outcome_unknown') throw new Error(`the CREATE request answered ${JSON.stringify(answer)}`);
+        const start = switchOn.starts.issue(ops.get(accountId, operationId), wallet);
+        if (start.id !== startId) throw new Error('the first Start did not take the reserved id');
+        if (switchOn.delivery.bindStart({ operationId, start }) !== true) throw new Error('the Start did not bind the delivery');
+        const { journalCapability } = switchOn.delivery.claim({ operationId, start, consume: () => {}, mintRelay: () => null });
+        const row = h.app.db.prepare('SELECT delivery_id, request_hash FROM agreement_create_deliveries WHERE operation_id = ?').get(operationId);
+        assert.equal(row.delivery_id, deliveryId);
+        delivery = { id: row.delivery_id, journalCapability, startId: start.id, requestHash: row.request_hash };
+      }
+      h.app.db.prepare('UPDATE operations SET status = ? WHERE id = ?').run(status, operationId);
+      return { operationId, handoffToken, delivery };
+    },
+    /**
+     * Reserves the recovery row of an unfinished Agreement purchase of `buyer` (`seeded`, else a new seedPurchase) and
+     * writes a retained wallet lane record through the app's own journal. Resolves `{ operationId, handoffToken, lane }`.
+     */
+    async retainedPurchase(buyer, { seeded } = {}) {
+      seeded ??= await this.seedPurchase(buyer);
+      h.app.services.switchOn.reserveEffectIds({ operationId: seeded.operationId, accountId: buyer.accountId, wallet: buyer.wallet, effect: 'protocolRecheck' });
+      const lane = walletLane({ network: 'demos-testnet', chainIdentity: TP1_APPROVED_IDENTITY_RECORD.chainIdentity, address: buyer.wallet });
+      await createLaneView({ journal: h.app.services.clientJournal }).put(lane, { stage: 'issued', nonce: 1, hash: 'ab'.repeat(32) });
+      return { ...seeded, lane };
+    },
+    /** Opens another handle on the app's journal file; it is closed with the world. */
+    async openJournal() {
+      const { openDurableWalletJournal } = await import('@kynesyslabs/dacs-client/wallet/durable-journal');
+      const handle = openDurableWalletJournal({ path: join(h.dataDir, 'wallet-journal.sqlite'), mode: 'open' });
+      extraHandles.push(handle);
+      return handle;
+    },
+    /** Restarts the app over the same data directory and journal file, keeping every recorder. */
+    restart: () => h.restart(),
+    close,
+  };
+}

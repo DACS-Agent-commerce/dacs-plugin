@@ -486,7 +486,7 @@ export function createMcpServerFactory({ config, services, logger, showcaseLiveP
       outputSchema: purchaseOut.extend({
         approval: z.object({ signer: z.string(), approvedAt: z.string(), termsHash: z.string() }).nullable(),
         expectedNonce: z.number().nullable(), reportedTxHash: z.string().nullable(), settlement: z.record(z.string(), z.unknown()).nullable(),
-        history: z.array(historyItem), historyTruncated: z.boolean().optional(),
+        history: z.array(historyItem), historyTruncated: z.boolean().optional(), recoveryHeld: z.boolean(),
       }),
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
       _meta: { securitySchemes: oauth(SCOPES.ACCOUNT_READ), ui: { resourceUri: statusResourceUri }, 'openai/outputTemplate': statusResourceUri },
@@ -502,13 +502,16 @@ export function createMcpServerFactory({ config, services, logger, showcaseLiveP
         ...summarize(r.operation, canAct ? r.approvalUrl : null, r.coordinates?.observation?.chainMode), approval: r.approval, expectedNonce: r.coordinates?.expectedNonce ?? null,
         reportedTxHash: r.coordinates?.reportedTxHash ?? null, settlement: r.coordinates?.verifiedAt ? r.coordinates.observation : null,
         history: cut ? r.history.slice(-MODEL_COPY_ENTRIES_MAX) : r.history, ...(cut ? { historyTruncated: true } : {}),
+        recoveryHeld: r.recoveryHeld === true,
       };
+      // A purchase held after a restart may still have a payment open; the buyer must not pay it again.
+      if (out.recoveryHeld) out.next = `${out.next} This purchase is on hold after a restart. A payment may still be open. Do not pay again.`;
       return purchaseResult(out, `Purchase ${out.operationId}: ${out.status}. ${out.next}${layerText(out.protocol)}`, linkReminder(out));
     }));
 
     server.registerTool('verify_deal', {
       title: 'Read a saved purchase',
-      description: 'Read the saved purchase. An optional transaction hash must match the one already recorded. This tool cannot confirm payment on chain or save a new hash. Report a new hash on the purchase page.',
+      description: 'Read the saved purchase. An optional transaction hash must match the one already recorded. This tool cannot confirm payment on chain or save a new hash. Report a new hash on the purchase page. A saved settled_verified means that one Demos RPC node (one node\'s view) showed a transfer with the exact approved payer, payee, amount and reserved nonce slot. That match is tuple-only: not finality, not a purchase-specific receipt and not service fulfillment.',
       inputSchema: z.object({ operationId, txHash: z.string().regex(/^(0x)?[0-9a-fA-F]{64}$/).optional() }).strict(),
       outputSchema: purchaseOut.extend({ verification: z.record(z.string(), z.unknown()) }),
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },

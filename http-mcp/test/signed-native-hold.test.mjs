@@ -1,6 +1,7 @@
 // While the purchase path is held, no signed relay phase or payment grant gets past the hold. This file must not lift it.
 import { transport } from './helpers/signed-transport-calls.mjs';
 import test from 'node:test';
+import { databaseRows } from './helpers/database-rows.mjs';
 import assert from 'node:assert/strict';
 
 const { RELAY_PHASES } = await import('../src/wallet/relay-access.mjs');
@@ -13,8 +14,10 @@ test('while the purchase path is held the signed relay admits, signs, sends and 
     s.w.admission[name] = input => { admitted.push(name); return real(input); };
   }
   const steps = lane(s, s.w.relayAccess.mint({ operationId: 'purchase', phases: RELAY_PHASES })), tx = s.signTx({ type: 'native', from: s.wallet.address });
+  const before = databaseRows(s.w.db);
   for (const answer of [await steps.bind(), await steps.signature('binding'), await steps.claim('a'.repeat(32), 'a'.repeat(64)), await steps.confirm(tx),
     await steps.broadcast({ result: 200 })]) assert.deepEqual(answer, { status: 403, body: { error: 'relay_access_denied', message: 'relay access denied' } });
+  assert.equal(databaseRows(s.w.db), before, 'no signed phase reserved or changed a row');
   approvePayment(s.w);
   const handoff = await (await routes(t, s))('handoff', { token: 'purchase' });
   assert.deepEqual([handoff.status, handoff.body.error, handoff.body.payload], [409, 'purchase_path_held', undefined]);
