@@ -197,9 +197,18 @@ export function createPaidWrites({
     demand(!paid.claimTried, ISSUED);
     return paid;
   }
+  /**
+   * Whether the stored write was approved on another connection than this one and never claimed. A claim saves `issued` before the wallet is
+   * asked, so nothing was signed for it. Only a payment names its connection. The stored preview itself stays unusable here.
+   */
+  function isFromEarlierConnection(owner, {slots, slot, selector}) {
+    if (slots[slot]?.writeState !== 'approved') return false;
+    const {connectionId = binding.local.connectionId} = read(owner, selector).content.content.networkBinding;
+    return connectionId !== binding.local.connectionId;
+  }
   async function refresh(owner, input) {
     const scope = open(owner, input, RECORD_MEMBERS);
-    unclaimed(scope);
+    if (scope.step.paid || !isFromEarlierConnection(owner, scope)) unclaimed(scope);
     let preview;
     // A preview that does not match the approval is another write than the recorded one.
     try { preview = checkedCopy(scope, input); } catch (cause) { refuse(SPENT, cause); }
