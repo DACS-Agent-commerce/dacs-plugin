@@ -508,7 +508,7 @@ export function createMcpServerFactory({ config, services, logger, showcaseLiveP
 
     server.registerTool('verify_deal', {
       title: 'Read a saved purchase',
-      description: 'Read the saved purchase. An optional transaction hash must match the one already recorded. This tool cannot confirm payment on chain or save a new hash. Report a new hash on the purchase page.',
+      description: 'Read the saved purchase. An optional transaction hash must match the one already recorded. This tool cannot confirm payment on chain or save a new hash. Report a new hash on the purchase page. A saved settled_verified status is one node\'s tuple-only view: not finality, not a purchase-specific receipt and not service fulfillment.',
       inputSchema: z.object({ operationId, txHash: z.string().regex(/^(0x)?[0-9a-fA-F]{64}$/).optional() }).strict(),
       outputSchema: purchaseOut.extend({ verification: z.record(z.string(), z.unknown()) }),
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
