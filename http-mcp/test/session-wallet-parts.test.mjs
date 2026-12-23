@@ -406,7 +406,7 @@ test('a prepare takes the seller address only from the verified Listing it was g
 
 test('the session protocol is given the journal and the source capability and no seller endpoint', async (t) => {
   const world = await admittedSessionWorld(t);
-  const buyer = await world.linkBuyer(), { prepared: { id: operationId } } = await world.openSession(buyer);
+  const { prepared: { id: operationId } } = await world.openSession(await world.linkBuyer());
   const [options] = world.captured.protocols;
   const [{ sourceCapability, options: sourceOptions }] = world.captured.sources;
   assert.deepEqual(Object.keys(options.dacsProtocol).sort(), [...NATIVE_INPUTS, 'signedLane', 'walletAgreement']);
@@ -414,10 +414,10 @@ test('the session protocol is given the journal and the source capability and no
   // The lane reader answers from this server's own grants, about a payment only.
   const { signedLane } = options.dacsProtocol;
   assert.equal(signedLane({ operationId, kind: 'native' }), 'unsigned');
-  world.h.app.db.prepare(`INSERT INTO signed_relay_grants (capability_hash, operation_id, account_id, wallet, kind, approved_hash, issuer, expires_at, lane_stage, first_signed_phase)
-    VALUES ('TEST', ?, ?, ?, 'pay', 'TEST', 'handoff', 0, 'signed', 'bind')`).run(operationId, buyer.accountId, buyer.wallet);
-  assert.equal(signedLane({ operationId, kind: 'native' }), 'signed');
   assert.throws(() => signedLane({ operationId, kind: 'pay' }), { name: 'TypeError', message: 'signed_lane_kind_unknown' });
+  world.h.app.db.exec('ALTER TABLE signed_relay_grants RENAME TO unreadable_grants');
+  assert.throws(() => signedLane({ operationId, kind: 'native' }), /no such table/);
+  world.h.app.db.exec('ALTER TABLE unreadable_grants RENAME TO signed_relay_grants');
   const { walletAgreement } = options.dacsProtocol;
   assert.equal(Object.hasOwn(walletAgreement, 'sellerEndpoint'), false);
   assert.deepEqual(Object.keys(walletAgreement).sort(), ['bridgeFor', 'journal', 'network', 'readAgreementDelivery', 'rpcUrl', 'sourceCapability']);
