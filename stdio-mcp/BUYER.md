@@ -247,8 +247,8 @@ The package holds these parts, but no tool uses them yet.
 
 - The client's own journal is one file with everything this wallet signed and sent. `<keystore>.purchases.json` names it in `walletJournalId`, and the name is saved before the file is used. Keep both files.
 - `purchase_wallet_journal_missing_reconciliation_required` means that the two do not belong together, or that the name could not be saved. Nothing is repaired, replaced or sent. If there is no `walletJournalId`, a stop interrupted the creation: with both servers stopped, move the client's journal aside, keep it, and start again. If there is one, put the right file back.
-- A purchase needs a node address with HTTPS and nothing after the host (`purchase_https_required`, `rpc_endpoint_mismatch`), and a daily limit that you set (`purchase_limit_invalid`). There is no default limit.
-- A close first ends every open approval link, waits at most 10 seconds for what still runs, and closes the records last. `purchase_close_incomplete` names what did not close. It says nothing about the result of a payment.
+- A purchase needs a node address that is only an HTTPS origin: the host, with a port if it is not 443, and at most a `/` after it (`purchase_https_required`, `rpc_endpoint_mismatch`), and a daily limit that you set (`purchase_limit_invalid`). There is no default limit.
+- A close first ends every open approval link, waits at most 10 seconds for what still runs and 5 seconds for each part to close, and closes the records last. `purchase_close_incomplete` names what did not close. Something that still hangs ends with the program; a lock it held stays (see Locks). It says nothing about the result of a payment.
 
 ## Saved purchases
 

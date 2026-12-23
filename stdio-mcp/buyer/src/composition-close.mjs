@@ -5,6 +5,9 @@ import {types} from 'node:util';
 
 /** The longest `close()` waits for the passes that are running. */
 export const PURCHASE_CLOSE_DRAIN_MS = 10_000;
+/** The longest it waits for one part, or for the step sessions together. The journals and the store have no limit. */
+export const PURCHASE_CLOSE_PART_MS = 5_000;
+const EXIT_MS = 1_000, wait = (ms, signal) => sleep(ms, undefined, {signal});
 const FIRST = ['guard', 'page'], TRANSPORT = 'transportOwner', JOURNALS = ['durableJournal', 'purchaseJournal'], LAST = [...JOURNALS, 'store'];
 const FIXED = [...FIRST, TRANSPORT, ...LAST];
 /** How `trackPageApprovals` registers a page handle on the closer it is given. */
@@ -15,18 +18,21 @@ const invalid = field => refusal('purchase_composition_invalid', {field});
 
 /**
  * Creates the closer of one composition. A malformed input throws purchase_composition_invalid with `details.field`, and once the close has
- * begun `own`, `trackStep` and `enterPass` throw purchase_composition_closed. `delay(ms, signal)` is the only timer.
+ * begun `own`, `trackStep` and `enterPass` throw purchase_composition_closed. `exit(code)` is required from the caller so a library never ends
+ * a process that is not its own. `delay(ms, signal)` times the wait for the passes and `partDelay(ms, signal)` the close of a part or a step;
+ * one over its limit fails with purchase_close_timeout. A pass or a close that is still stuck a second after `close()` ends, and keeps the
+ * program running, ends with it through `exit(code)` with a non-zero exit code. The lock it holds then stays, as after a stop.
  * - own(name, closeFn) registers a part under a new name, trackStep(handle) an open step session until the returned `release()`, and
  *   enterPass() a running pass until the returned `leave()`.
  * - close() returns the same promise each time. Before its first await it revokes every open approval link. Then it closes `guard` and `page`,
  *   waits for the running passes, and closes `transportOwner`, the step sessions, every part with another name (newest first) and the
  *   records. A journal that fails to close is tried once more. A failure stops nothing: the promise rejects at the end with
  *   purchase_close_incomplete, `details.failed` and the cause.
- * - unwind(error) is for a construction that failed. It closes everything newest first and rejects with that same error.
+ * - unwind(error) is for a construction that failed. It closes everything newest first, never arms `exit`, and rejects with that same error.
  */
-export function createCloser({delay = (ms, signal) => sleep(ms, undefined, {signal})} = {}) {
-  if (typeof delay !== 'function') throw invalid('delay');
-  const parts = new Map(), steps = new Map(), passes = new Set(), links = new Set(), failures = [];
+export function createCloser({delay = wait, partDelay = wait, exit} = {}) {
+  for (const [field, value] of Object.entries({delay, partDelay, exit})) if (typeof value !== 'function') throw invalid(field);
+  const parts = new Map(), steps = new Map(), passes = new Set(), links = new Set(), stuck = new Set(), failures = [];
   let ending = null, lastPassLeft;
   const requireOpen = () => { if (ending) throw refusal('purchase_composition_closed'); };
 
@@ -36,15 +42,28 @@ export function createCloser({delay = (ms, signal) => sleep(ms, undefined, {sign
       failures.push({name, error});
     }
   }
-  async function end(names) {
-    for (const name of names) if (parts.has(name)) await attempt(name, parts.get(name), JOURNALS.includes(name) ? 2 : 1);
+  /** Waits for one close up to its limit. What takes longer goes on by itself, and nothing it holds is given back here. */
+  async function inTime(work) {
+    const timer = new AbortController(), closing = (async () => work())(), ended = () => { stuck.delete(closing); };
+    stuck.add(closing);
+    closing.then(ended, ended);
+    try {
+      await Promise.race([closing, partDelay(PURCHASE_CLOSE_PART_MS, timer.signal).then(() => { throw refusal('purchase_close_timeout'); })]);
+    } finally { timer.abort(); }
   }
-  const endSteps = () => Promise.all([...steps.keys()].map(step => attempt('step', () => step.close())));
+  async function end(names) {
+    for (const name of names) if (parts.has(name))
+      await (LAST.includes(name) ? attempt(name, parts.get(name), JOURNALS.includes(name) ? 2 : 1) : attempt(name, () => inTime(parts.get(name))));
+  }
+  const endSteps = () => Promise.all([...steps.keys()].map(step => attempt('step', () => inTime(() => step.close()))));
   async function drain() {
     if (!passes.size) return;
     const timer = new AbortController(), left = new Promise(resolve => { lastPassLeft = resolve; });
-    await attempt('drain', () => Promise.race([left, delay(PURCHASE_CLOSE_DRAIN_MS, timer.signal)]));
-    timer.abort();
+    try {
+      await attempt('drain', () => Promise.race([left, delay(PURCHASE_CLOSE_DRAIN_MS, timer.signal).then(() => {
+        if (passes.size) throw refusal('purchase_close_timeout');
+      })]));
+    } finally { timer.abort(); }
   }
   /** Revokes one link at once. An answer that comes later cannot be waited for here, so it counts as a failure. */
   function revoke(handle) {
@@ -54,12 +73,14 @@ export function createCloser({delay = (ms, signal) => sleep(ms, undefined, {sign
     throw invalid('cancel');
   }
   /** Begins the close once. The promise exists before anything else runs, so a part that closes again gets the same one. */
-  function begin(run) {
+  function begin(run, allowExit = false) {
     if (ending) return ending;
     let settle;
     ending = new Promise(resolve => { settle = resolve; });
     for (const handle of links) try { revoke(handle); } catch (error) { failures.push({name: 'approval', error}); }
     settle(run().then(() => {
+      // This timer keeps nothing running. It fires only while something else does.
+      if (allowExit) setTimeout(() => { if (stuck.size || passes.size) exit(Number(process.exitCode) || 1); }, EXIT_MS).unref();
       const errors = failures.map(({error}) => error), failed = failures.map(({name}) => name);
       if (errors.length) throw refusal('purchase_close_incomplete', {failed}, errors.length > 1 ? new AggregateError(errors) : errors[0]);
     }));
@@ -93,7 +114,7 @@ export function createCloser({delay = (ms, signal) => sleep(ms, undefined, {sign
       await end([TRANSPORT]);
       await endSteps();
       await end([...[...parts.keys()].filter(name => !FIXED.includes(name)).reverse(), ...LAST]);
-    }),
+    }, true),
     async unwind(error) {
       await begin(async () => { await endSteps(); await end([...parts.keys()].reverse()); }).catch(() => {});
       throw error;

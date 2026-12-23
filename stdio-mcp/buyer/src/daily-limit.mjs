@@ -1,4 +1,4 @@
-// The two wallet settings a purchase cannot start without. This only checks that they are set; the SDK's own wallet does the counting.
+// The two wallet settings a purchase cannot start without. This only checks that they are set; the wallet's spend ledger does the counting.
 const refusal = code => Object.assign(new Error(code), {code});
 
 /**

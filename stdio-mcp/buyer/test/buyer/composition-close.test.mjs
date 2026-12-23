@@ -1,31 +1,39 @@
 // How a purchase composition ends: the order of its parts, the wait for running passes, its approval links and what is reported.
 // The page and the wallet journal are the real ones. Nothing signs or sends.
 import assert from 'node:assert/strict';
-import {mkdtempSync, rmSync} from 'node:fs';
+import {spawn} from 'node:child_process';
+import {once} from 'node:events';
+import {mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test} from 'node:test';
-import {setImmediate as turn} from 'node:timers/promises';
+import {setImmediate as turn, setTimeout as sleep} from 'node:timers/promises';
 import {canonicalize} from '@kynesyslabs/dacs-client';
 import {openDurableWalletJournal} from '@kynesyslabs/dacs-client/wallet/durable-journal';
-import {createCloser, PURCHASE_CLOSE_DRAIN_MS, trackPageApprovals} from '../../src/composition-close.mjs';
+import {createCloser, PURCHASE_CLOSE_DRAIN_MS, PURCHASE_CLOSE_PART_MS, trackPageApprovals} from '../../src/composition-close.mjs';
+import {createPurchaseJournal} from '../../src/journal.mjs';
 import {consumeApprovedSelection, createPageApproval} from '../../src/page.mjs';
 
 const refusal = (code, more) => ({code, message: code, ...more}), CLOSED = refusal('purchase_composition_closed');
 const invalid = field => refusal('purchase_composition_invalid', {details: {field}});
 const incomplete = failed => refusal('purchase_close_incomplete', {details: {failed}});
+const drainTimedOut = error => assert.deepEqual([error.code, error.message, error.details, error.cause?.code, error.cause?.message],
+  ['purchase_close_incomplete', 'purchase_close_incomplete', {failed: ['drain']}, 'purchase_close_timeout', 'purchase_close_timeout']) ?? true;
 // Registered in this order on purpose: it is neither the order of close() nor its reverse.
 const MIXED = ['store', 'guard', 'durableJournal', 'enrollments', 'transportOwner', 'purchaseJournal', 'page', 'listingSource'];
 const IN_ORDER = ['guard', 'page', 'transportOwner', 'step', 'listingSource', 'enrollments', 'durableJournal', 'purchaseJournal', 'store'];
 
-/** A closer whose timer the test settles by hand. `order` gets the name of each part as it closes, and `fail` makes one refuse. */
-function setup({names = MIXED, fail = {}, closes = {}} = {}) {
-  const order = [], timers = [];
+/**
+ * A closer whose timer the test settles by hand. `order` gets the name of each part as it closes, and `fail` makes one refuse. `exits` counts
+ * how often the program would have been ended.
+ */
+function setup({names = MIXED, fail = {}, closes = {}, ...more} = {}) {
+  const order = [], timers = [], exits = [];
   const delay = (ms, signal) => new Promise((resolve, reject) => {
     timers.push({ms, signal, end: resolve, fail: reject});
     signal.addEventListener('abort', () => reject(signal.reason));
   });
-  const closer = createCloser({delay});
+  const closer = createCloser({delay, exit: code => exits.push(code), ...more});
   for (const name of names) closer.own(name, async () => {
     order.push(name);
     if (fail[name]?.length) throw fail[name].shift();
@@ -38,7 +46,7 @@ function setup({names = MIXED, fail = {}, closes = {}} = {}) {
     assert.equal(timers.length, 1, 'the wait for the running passes has one limit');
     return timers[0];
   }
-  return {closer, order, timers, step, waiting};
+  return {closer, order, timers, exits, step, waiting};
 }
 /** A page double that hands out one handle. `calls` counts what was done to it. */
 function pageDouble(change = {}) {
@@ -80,7 +88,7 @@ test('close cancels pending approvals synchronously, drains steps for the pass w
   assert.deepEqual([timer.ms, timer.signal.aborted, order], [PURCHASE_CLOSE_DRAIN_MS, false, ['guard', 'page']]);
   await assert.rejects(fetch(handle.url), 'the page is no longer served');
   timer.end();
-  await ending;
+  await assert.rejects(ending, drainTimedOut);
   await stalled;
   assert.deepEqual(order.filter(name => name !== 'pass'), IN_ORDER);
   assert.ok(order.indexOf('pass') < order.indexOf('durableJournal'), 'the stalled pass was woken before the journals closed');
@@ -119,11 +127,11 @@ test('the drain waits for every running pass, ends with the last one and starts 
   assert.deepEqual(broken.order, IN_ORDER.filter(name => name !== 'step'));
 
   // The timer that ships is stopped by the last pass, or this row would take ten seconds.
-  const real = createCloser(), leave = real.enterPass(), started = performance.now(), done = real.close();
+  const real = createCloser({exit: () => assert.fail('unexpected exit')}), leave = real.enterPass(), started = performance.now(), done = real.close();
   setImmediate(leave);
   await done;
   assert.ok(performance.now() - started < PURCHASE_CLOSE_DRAIN_MS / 2);
-  assert.throws(() => createCloser({delay: 10}), invalid('delay'));
+  assert.throws(() => createCloser({delay: 10, exit() {}}), invalid('delay'));
 });
 
 test('a repeated close returns the same promise and runs the close once', async () => {
@@ -186,6 +194,149 @@ test('a journal that fails to close once is closed on the second try, and one th
   assert.deepEqual(many.order, IN_ORDER);
 });
 
+const TIMEOUT = refusal('purchase_close_timeout');
+/** Each limit of one part passes in the next turn, long after a close that has nothing to wait for. `limits` gets the length of each. */
+function shortLimits(onTick) {
+  const limits = [], signals = [];
+  return {limits, signals, partDelay: async (ms, signal) => { limits.push(ms); signals.push(signal); await turn(); onTick?.(); }};
+}
+
+test('a part or a step that does not finish closing is reported after its limit, and every later part is closed', async () => {
+  assert.equal(PURCHASE_CLOSE_PART_MS, 5_000);
+  assert.throws(() => createCloser(), invalid('exit'));
+  assert.throws(() => createCloser({partDelay: 10, exit() {}}), invalid('partDelay'));
+  assert.throws(() => createCloser({exit: 10}), invalid('exit'));
+  let stepsStarted = 0, stepsAtFirstLimit = 0;
+  const {limits, signals, partDelay} = shortLimits(() => { if (stepsStarted && !stepsAtFirstLimit) stepsAtFirstLimit = stepsStarted; });
+  const hang = () => new Promise(() => {}), late = Promise.withResolvers();
+  const {closer, order, exits} = setup({partDelay, closes: {page: hang, enrollments: () => late.promise}});
+  // Two steps that never end share one limit's time, so they do not add up.
+  for (let n = 0; n < 2; n++) closer.trackStep({close() { stepsStarted++; order.push('step'); return hang(); }});
+  await assert.rejects(closer.close(), error => {
+    assert.deepEqual([error.code, error.details], ['purchase_close_incomplete', {failed: ['page', 'step', 'step', 'enrollments']}]);
+    return assert.deepEqual(error.cause.errors.map(({code, message}) => ({code, message})), Array(4).fill(TIMEOUT)) ?? true;
+  });
+  assert.deepEqual(order, IN_ORDER.toSpliced(IN_ORDER.indexOf('step'), 0, 'step'));
+  assert.deepEqual(limits, Array(7).fill(PURCHASE_CLOSE_PART_MS), 'five parts and two steps have a limit, the journals and the store have none');
+  assert.deepEqual(signals.map(signal => signal.aborted), Array(7).fill(true), 'every part and step timer is aborted');
+  assert.equal(stepsAtFirstLimit, 2, 'the second step starts before the first limit ends');
+
+  // A close that fails after its limit is not an unhandled rejection. One that ends late does not end the program either.
+  late.reject(Error('late'));
+  const slow = Promise.withResolvers(), other = setup({...shortLimits(), closes: {page: () => slow.promise}});
+  await assert.rejects(other.closer.close(), incomplete(['page']));
+  slow.resolve();
+  const lateFail = Promise.withResolvers(), soloRejected = setup({...shortLimits(), closes: {page: () => lateFail.promise}});
+  await assert.rejects(soloRejected.closer.close(), incomplete(['page']));
+  lateFail.reject(Error('late-solo'));
+  const failed = setup({...shortLimits(), closes: {listingSource: hang}}), original = Error('construction');
+  await assert.rejects(failed.closer.unwind(original), error => error === original);
+  assert.deepEqual(failed.order, MIXED.toReversed());
+  // A pass that is still running when the drain limit ends fails the drain and ends with the program too.
+  const held = setup(shortLimits());
+  held.closer.enterPass();
+  const ending = held.closer.close();
+  (await held.waiting()).end();
+  await assert.rejects(ending, drainTimedOut);
+  const until = performance.now() + 5_000;
+  while (!held.exits.length && performance.now() < until) await sleep(20);
+  assert.deepEqual([exits, failed.exits, held.exits, other.exits, soloRejected.exits], [[1], [], [1], [], []],
+    'only a close with something still stuck ends the program, never unwind, and never with code 0');
+
+  // An existing non-zero exitCode is kept when the closer ends the program.
+  const prior = process.exitCode;
+  try {
+    process.exitCode = 2;
+    const preset = setup({...shortLimits(), closes: {page: hang}});
+    await assert.rejects(preset.closer.close(), incomplete(['page']));
+    const waitPreset = performance.now() + 5_000;
+    while (!preset.exits.length && performance.now() < waitPreset) await sleep(20);
+    assert.deepEqual(preset.exits, [2]);
+  } finally { process.exitCode = prior; }
+});
+
+/**
+ * The end of a program with a real keystore, wallet lock, wallet journal and store. An open connection keeps it running until it is ended.
+ * `quiet` has none, so that only the closer's own timer keeps it from ending too early.
+ */
+const PROGRAM = `
+  import {existsSync, writeSync} from 'node:fs';
+  import {once} from 'node:events';
+  import {connect, createServer} from 'node:net';
+  import {setTimeout as sleep} from 'node:timers/promises';
+  const [, dir, stuck, ...modules] = process.argv, keystorePath = dir + '/keystore', lock = keystorePath + '.purchase-lock', order = [];
+  const [{createCloser}, {createPurchaseJournal}, {openStore}, {openDurableWalletJournal}] = await Promise.all(modules.map(each => import(each)));
+  const journal = createPurchaseJournal({keystorePath});
+  await journal.open();
+  const store = await openStore(journal, keystorePath), wallet = openDurableWalletJournal({path: dir + '/wallet.sqlite', mode: 'create'});
+  const server = createServer(() => {});
+  if (stuck !== 'quiet' && stuck !== 'clean') {
+    const accepted = once(server, 'connection');
+    await once(server.listen(0, '127.0.0.1'), 'listening');
+    connect(server.address().port, '127.0.0.1');
+    await accepted;
+  }
+  // Only the wait for the passes is shortened. The limit of a part and the end of the program are the ones that ship.
+  const closer = createCloser({delay: (ms, signal) => sleep(ms / 50, undefined, {signal}), exit: code => process.exit(code)}), noop = () => {};
+  const pages = {part: () => new Promise(resolve => server.close(resolve)), quiet: () => new Promise(() => {}), step: noop, clean: noop};
+  const closes = {guard: noop, page: pages[stuck], transportOwner: noop, listingSource: noop,
+    durableJournal: () => wallet.close(), purchaseJournal: noop, store: () => store.close()};
+  for (const [name, close] of Object.entries(closes)) closer.own(name, () => { order.push(name); return close(); });
+  if (stuck === 'step') await new Promise(entered => {
+    // A send without an answer, under the wallet lock and the lane of the wallet journal.
+    const work = journal.withLock(() => wallet.withWalletLock('lane', () => { entered(); return new Promise(() => {}); }));
+    closer.enterPass();
+    closer.trackStep({close() { order.push('step'); return work; }});
+  });
+  const isWalletClosed = () => { try { wallet.inspectLocks(); return false; } catch (error) { return error.code === 'journal-closed'; } };
+  const started = performance.now();
+  let report;
+  process.on('exit', () => writeSync(1, JSON.stringify({...report, order, isStoreOpen: store.db.isOpen, isWalletClosed: isWalletClosed(), isLocked: existsSync(lock),
+    took: performance.now() - started})));
+  closer.close().then(() => { report = {code: null, closedAfter: performance.now() - started}; }, ({code, details, cause}) => {
+    report = {code, failed: details.failed, causes: (cause.errors ?? [cause]).map(error => error.code), closedAfter: performance.now() - started};
+  });`;
+/** Runs that program until it ends. One that does not end by itself is killed, and the signal says so. */
+async function programEnd(t, stuck) {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'program-end-')));
+  t.after(() => rmSync(dir, {recursive: true, force: true}));
+  writeFileSync(join(dir, 'keystore'), '{}');
+  const modules = [...['../../src/composition-close.mjs', '../../src/journal.mjs', './store-fixture.mjs'].map(name => new URL(name, import.meta.url).href),
+    import.meta.resolve('@kynesyslabs/dacs-client/wallet/durable-journal')];
+  const child = spawn(process.execPath, ['--input-type=module', '--eval', PROGRAM, dir, stuck, ...modules], {stdio: ['ignore', 'pipe', 'inherit'], timeout: 20_000, killSignal: 'SIGKILL'});
+  let out = '';
+  child.stdout.setEncoding('utf8').on('data', text => { out += text; });
+  const expectedExit = stuck === 'quiet' || stuck === 'clean' ? 0 : 1;
+  assert.deepEqual(await once(child, 'close'), [expectedExit, null], `${stuck}: the program ends by itself`);
+  return {dir, pid: child.pid, ...JSON.parse(out)};
+}
+
+test('a program whose part or step never ends still closes its records and ends by itself, and a lock of unfinished work stays', async t => {
+  const [part, quiet, step, clean] = await Promise.all(['part', 'quiet', 'step', 'clean'].map(stuck => programEnd(t, stuck)));
+  for (const {closedAfter, took} of [part, quiet, step]) {
+    assert.ok(closedAfter >= PURCHASE_CLOSE_PART_MS - 50 && closedAfter < PURCHASE_CLOSE_PART_MS + 3_000, `closed after ${closedAfter} ms`);
+    assert.ok(took < closedAfter + 4_000, `ended after ${took} ms`);
+  }
+  assert.ok(quiet.took < quiet.closedAfter + 500, `quiet ended after ${quiet.took} ms`);
+  assert.ok(clean.took < 500, `clean ended after ${clean.took} ms`);
+  assert.deepEqual([clean.code, clean.order, clean.isStoreOpen, clean.isWalletClosed, clean.isLocked],
+    [null, IN_ORDER.filter(name => name !== 'step' && name !== 'enrollments'), false, true, false]);
+  for (const {code, failed, causes, order, isStoreOpen, isWalletClosed, isLocked} of [part, quiet]) {
+    assert.deepEqual([code, failed, causes], ['purchase_close_incomplete', ['page'], ['purchase_close_timeout']]);
+    assert.deepEqual([order, isStoreOpen, isWalletClosed, isLocked], [IN_ORDER.filter(name => name !== 'step' && name !== 'enrollments'), false, true, false]);
+  }
+
+  // The wallet journal does not close under a lane that is in use. The store does, and nothing gives the lock back.
+  assert.deepEqual([step.code, step.failed, step.causes], ['purchase_close_incomplete', ['drain', 'step', 'durableJournal'], ['purchase_close_timeout', 'purchase_close_timeout', 'journal-busy']]);
+  assert.deepEqual([step.isStoreOpen, step.isWalletClosed, step.isLocked], [false, false, true]);
+  const keystorePath = join(step.dir, 'keystore'), lock = keystorePath + '.purchase-lock';
+  assert.deepEqual(JSON.parse(readFileSync(lock, 'utf8')), {pid: step.pid});
+  await assert.rejects(createPurchaseJournal({keystorePath}).open(), {code: 'journal_locked'});
+  const wallet = openDurableWalletJournal({path: join(step.dir, 'wallet.sqlite'), mode: 'open'});
+  t.after(() => wallet.close());
+  assert.deepEqual(wallet.inspectLocks().map(({key, pid}) => [key, pid]), [['lane', step.pid]]);
+});
+
 test('a part needs a new name and a close function, and a step is registered once until its release', async () => {
   const {closer, order} = setup({names: ['guard']}), close = () => {};
   for (const [name, closeFn, field] of [['', close, 'name'], [undefined, close, 'name'], [7, close, 'name'], ['guard', close, 'name'], ['source', undefined, 'closeFn'], ['source', 'close', 'closeFn']])
@@ -241,6 +392,14 @@ test('a page handle without activate, cancel or a decision promise, or with an a
   await closer.close();
 });
 
+test('once the close has begun, the page is not asked for a link any more', async () => {
+  const {closer} = setup(), asked = [], page = {async prepare() { asked.push('prepare'); }, async prepareReapproval() { asked.push('prepareReapproval'); }};
+  const tracked = trackPageApprovals(page, closer), ending = closer.close();
+  for (const member of ['prepare', 'prepareReapproval']) await assert.rejects(tracked[member]({}), CLOSED, member);
+  assert.deepEqual(asked, []);
+  await ending;
+});
+
 test('a page handle that arrives after the close began is cancelled and never handed out, and a decided one is let go', async () => {
   for (const member of ['prepare', 'prepareReapproval']) {
     const {closer} = setup(), {handle, calls} = pageDouble({takeSelection() {}}), ready = Promise.withResolvers();
@@ -274,7 +433,7 @@ test('an approved renewal can still be revoked by the close until its selection 
   const REFUSED = {code: 'approval_selection_invalid'};
   /** Opens a renewal on the real page and approves it there. */
   async function approved() {
-    const closer = createCloser(), raw = createPageApproval(), {input, fields} = renewal();
+    const closer = createCloser({exit: () => assert.fail('unexpected exit')}), raw = createPageApproval(), {input, fields} = renewal();
     t.after(() => raw.close());
     const link = await trackPageApprovals(raw, closer).prepareReapproval(input);
     link.activate();

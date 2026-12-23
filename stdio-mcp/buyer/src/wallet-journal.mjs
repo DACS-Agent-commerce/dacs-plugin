@@ -1,6 +1,6 @@
 // The wallet's durable record of what it signed and sent, and the two readers that tell from it and from the chain what became of a write.
 // Nothing here signs, sends or retries, and a lock that another process left is never released here.
-import {existsSync} from 'node:fs';
+import {lstatSync} from 'node:fs';
 import {isAbsolute} from 'node:path';
 import * as client from '@kynesyslabs/dacs-client';
 import {openDurableWalletJournal} from '@kynesyslabs/dacs-client/wallet/durable-journal';
@@ -15,10 +15,13 @@ function requireAll(checks) {
   for (const [field, isValid] of Object.entries(checks)) if (!isValid) throw refusal('purchase_composition_invalid', {field});
 }
 
+/** Whether anything is at `path`, a link to nothing too. A path that cannot be looked at is left to the client's own refusal. */
+const isTaken = path => { try { return !!lstatSync(path, {throwIfNoEntry: false}); } catch { return false; } };
+
 /**
  * Opens the wallet's one journal file at the absolute `path`. Call it under the wallet lock. `journalIdentity` is the identity the purchase
  * journal records, and `recordIdentity(id)` commits a new one there and resolves it. The file is created only when there is neither an
- * identity nor a file, and the new journal is answered only after its identity is committed. A file without an identity, an identity without
+ * identity nor anything at `path`, and the new journal is answered only after its identity is committed. A file without an identity, an identity without
  * its file, another file and a failed commit refuse purchase_wallet_journal_missing_reconciliation_required. The file is then closed and
  * kept as it is. The client's other options and its other refusals pass unchanged.
  */
@@ -31,13 +34,17 @@ export async function openWalletJournal({path, journalIdentity, recordIdentity, 
       throw ['journal-absent', 'journal-integrity'].includes(cause.code) ? refusal(RECONCILE, null, cause) : cause;
     }
   }
-  if (existsSync(path)) throw refusal(RECONCILE);
-  const journal = openDurableWalletJournal({...options, path, mode: 'create', expectedJournalId: undefined});
+  if (isTaken(path)) throw refusal(RECONCILE);
+  let journal;
+  try { journal = openDurableWalletJournal({...options, path, mode: 'create', expectedJournalId: undefined}); } catch (cause) {
+    // Another creator was faster, or is still writing.
+    throw ['journal-exists', 'journal-busy', 'journal-integrity'].includes(cause.code) ? refusal(RECONCILE, null, cause) : cause;
+  }
   try {
     if (await recordIdentity(journal.journalId) !== journal.journalId) throw refusal(RECONCILE);
     return journal;
   } catch (error) {
-    journal.close();
+    try { journal.close(); } catch { /* the first error says why */ }
     throw error?.code === RECONCILE ? error : refusal(RECONCILE, null, error);
   }
 }

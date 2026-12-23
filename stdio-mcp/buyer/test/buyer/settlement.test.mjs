@@ -1104,9 +1104,13 @@ test('the lane refuses a purchase whose settlement never reached the ledger, bef
   await settle(w, 'payment', () => executed(w, 'payment', dem, OTHER), {purchaseId: OTHER, settlementId: unsettled.settlementId});
   assert.deepEqual([events(w, 'payment', OTHER), events(w, 'payment')], [['paid'], []]);
   await assert.rejects(covers(w), withheld);
-  // The settlement ID is the caller's, so its text alone never lifts the refusal.
-  await edit(w, doc => { doc.settlementIntents[0].settlementId = 'unsent:payment:1'; });
-  await assert.rejects(covers(w), withheld);
+  // The settlement ID is the caller's, so its text alone never lifts the refusal. Only a row with both IDs in that form is an unsent release.
+  const absent = {stage: 'payment', reason: 'settlement intent absent from history'}, id = 'unsent:payment:1';
+  for (const [ids, held] of [[{settlementId: id}, absent], [{intentId: id}, absent], [{settlementId: id, intentId: id}, {stage: null, reason: 'unsent release pending'}]]) {
+    await edit(w, doc => { doc.settlementIntents[0] = {...unsettled, ...ids}; });
+    await assert.rejects(covers(w), {...withheld, ...held}, Object.keys(ids).join());
+    assert.deepEqual((await reconcile(w)).unmatched, [{purchaseId: PURCHASE, ...held}], Object.keys(ids).join());
+  }
 
   // A saved day move, asked for again with its own ID, waits too. Without the unfinished settlement it goes through once.
   const moving = await world(t), move = () => run(moving, owner => moving.lane.rolloverIfDue(owner, {purchaseId: PURCHASE, moveId: 'next'}));
@@ -1144,6 +1148,78 @@ test('only an open settlement row without its event holds a purchase', async t =
   live.fault = (_, after) => { if (after.some(i => i.state === 'closed-refused')) throw Error('closure write failed'); };
   await assert.rejects(settle(live, 'payment', () => executed(live, 'payment', dem)), withheld);
   await assert.rejects(covers(live), withheld);
+});
+
+test('an open settlement row is finished only by the event of its own purchase and stage', async t => {
+  const w = await world(t), held = {stage: 'payment', reason: 'settlement intent absent from history'};
+  for (const id of [PURCHASE, OTHER]) await reserve(w, id);
+  await settle(w, 'anchor', () => executed(w, 'anchor', dem), {settlementId: 'paid'});
+  await settle(w, 'payment', () => executed(w, 'payment', dem, OTHER), {purchaseId: OTHER, settlementId: 'beside'});
+  const [anchor, beside] = w.intents(), payment = {...anchor, stage: 'payment', state: 'open', intentId: 'unfinished'};
+  for (const [name, row] of Object.entries({
+    'the ID is on the other stage': {...payment, key: keyOf(PURCHASE, 'payment')},
+    'the key of the other stage': {...payment, key: keyOf(PURCHASE, 'anchor')},
+    'the key of another purchase': {...payment, key: keyOf(OTHER, 'payment'), settlementId: 'beside'},
+  })) {
+    // The purchase beside it has an open row whose event the ledger took, as after a stop.
+    await edit(w, doc => { doc.settlementIntents = [anchor, row, {...beside, state: 'open'}]; });
+    await assert.rejects(covers(w), {...withheld, ...held}, name);
+    const {matched, unmatched} = await reconcile(w);
+    assert.deepEqual(unmatched, [{purchaseId: PURCHASE, ...held}], name);
+    assert.deepEqual(matched.map(r => [r.purchaseId, r.stage]), STAGES.map(stage => [OTHER, stage]), name);
+    assert.deepEqual(w.intents(), [anchor, row, beside], `${name}: only the other purchase was finished`);
+  }
+});
+
+test('a settlement row whose release, retained amounts or own key disagree with the ledger holds its purchase', async t => {
+  const w = await world(t), openHeld = {stage: 'payment', reason: 'settlement intent absent from history'};
+  const doneHeld = {stage: 'payment', reason: 'settlement absent from history'};
+  for (const id of [PURCHASE, OTHER]) await reserve(w, id);
+  await settle(w, 'anchor', () => executed(w, 'anchor', dem), {settlementId: 'paid'});
+  await settle(w, 'payment', () => executed(w, 'payment', dem, OTHER), {purchaseId: OTHER, settlementId: 'beside'});
+  const [anchor, beside] = w.intents(), foreignDone = {...anchor, stage: 'payment', state: 'done', intentId: 'foreign'};
+  const spentBefore = w.spent();
+  for (const [name, row] of Object.entries({
+    'done row with the key of the other stage': {...foreignDone, key: keyOf(PURCHASE, 'anchor')},
+    'done row with the key of another purchase': {...foreignDone, key: keyOf(OTHER, 'payment'), settlementId: 'beside'},
+  })) {
+    await edit(w, doc => { doc.settlementIntents = [anchor, row, beside]; });
+    const before = w.bytes();
+    await assert.rejects(covers(w), {...withheld, ...doneHeld}, name);
+    const {matched, unmatched} = await reconcile(w);
+    assert.deepEqual(unmatched, [{purchaseId: PURCHASE, ...doneHeld}], name);
+    assert.deepEqual(matched.map(r => [r.purchaseId, r.stage]), STAGES.map(stage => [OTHER, stage]), name);
+    assert.deepEqual([w.bytes(), w.spent()], [before, spentBefore], name);
+  }
+
+  await edit(w, doc => { doc.settlementIntents = [anchor, beside]; });
+  await settle(w, 'payment', () => executed(w, 'payment', dem), {settlementId: 'paid'});
+  const paid = w.intents().find(i => i.purchaseId === PURCHASE && i.stage === 'payment');
+  const zero = {priceOs: '0', networkFeeOs: '0', storageFeeOs: '0'};
+  for (const [name, bad] of Object.entries({
+    'open row with release false': {...paid, intentId: 'bad-open', state: 'open', release: false},
+    'open row with zero retained': {...paid, intentId: 'bad-open', state: 'open', retained: zero},
+    'open row with wrong fee': {...paid, intentId: 'bad-open', state: 'open', retained: {...paid.retained, networkFeeOs: '0'}},
+  })) {
+    await edit(w, doc => { doc.settlementIntents = [anchor, paid, bad, {...beside, state: 'open'}]; });
+    await assert.rejects(covers(w), {...withheld, ...openHeld}, name);
+    const {matched, unmatched} = await reconcile(w);
+    assert.deepEqual(unmatched, [{purchaseId: PURCHASE, ...openHeld}], name);
+    assert.deepEqual(matched.map(r => [r.purchaseId, r.stage]), STAGES.map(stage => [OTHER, stage]), name);
+    assert.deepEqual(w.intents(), [anchor, paid, bad, beside], `${name}: bogus open row stays open while other purchase finishes`);
+  }
+  for (const [name, bad] of Object.entries({
+    'done row with release false': {...paid, intentId: 'bad-done', release: false},
+    'done row with zero retained': {...paid, intentId: 'bad-done', retained: zero},
+  })) {
+    await edit(w, doc => { doc.settlementIntents = [anchor, paid, bad, beside]; });
+    const before = w.bytes();
+    await assert.rejects(covers(w), {...withheld, ...doneHeld}, name);
+    const {matched, unmatched} = await reconcile(w);
+    assert.deepEqual(unmatched, [{purchaseId: PURCHASE, ...doneHeld}], name);
+    assert.deepEqual(matched.map(r => [r.purchaseId, r.stage]), STAGES.map(stage => [OTHER, stage]), name);
+    assert.deepEqual(w.bytes(), before, name);
+  }
 });
 
 test("the lane's refusal and the open report name the same purchase, and its reserved amount stays", async t => {

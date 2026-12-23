@@ -4,6 +4,7 @@ import { client, createWorld, MODE, prepare } from './purchase-world.mjs';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { registerHooks } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -403,6 +404,26 @@ test('a purchase needs an HTTPS node address and a set daily limit', t => {
   for (const dailyCapOs of [undefined, null, -1n, 0, 1000000000, '1000000000', NaN]) refuses(limits({ dailyCapOs, keystorePath: undefined }), 'purchase_limit_invalid');
   for (const wrong of [undefined, null, '', 7, new URL('file:///keystore')]) refuses(limits({ keystorePath: wrong }), 'keystore_path_required');
   refuses(undefined, 'purchase_limit_invalid');
+});
+
+test("the client's own address rule gets the origin and the network, and its refusal for that network stays the cause", async t => {
+  // The installed client takes an HTTPS origin under any network name, so a rule that looks at the name stands in for it here.
+  const rule = `export const seen = [];
+    export function assertNodeRpcEndpoint(input) {
+      seen.push(input);
+      if (!['testnet', 'mainnet'].includes(input.network)) throw Object.assign(Error('rpc_endpoint_invalid'), {code: 'rpc_endpoint_invalid'});
+      return input.rpcUrl;
+    }`, url = `data:text/javascript,${encodeURIComponent(rule)}`;
+  const hook = registerHooks({ resolve: (specifier, context, next) => context.parentURL?.endsWith('/rpc-binding.mjs?rule') && specifier === '@kynesyslabs/dacs-client/rpc-endpoint'
+    ? { url, shortCircuit: true } : next(specifier, context) });
+  t.after(() => hook.deregister());
+  const [{ assertPurchaseRpcEndpoint: check }, { seen }] = await Promise.all([import('../../src/rpc-binding.mjs?rule'), import(url)]), root = 'https://node.example.com/';
+  for (const network of ['testnet', 'mainnet']) assert.equal(check('https://node.example.com', { network }), root);
+  for (const network of ['demos-testnet', '', undefined]) {
+    const { code, message, cause } = thrown(() => check(root, { network }));
+    assert.deepEqual([code, message, cause.code], ['rpc_endpoint_mismatch', 'rpc_endpoint_mismatch', 'rpc_endpoint_invalid'], String(network));
+  }
+  assert.deepEqual(seen, ['testnet', 'mainnet', 'demos-testnet', '', undefined].map(network => ({ rpcUrl: root, network })));
 });
 
 test('the address check and the limit check read no file, clock or setting', async () => {

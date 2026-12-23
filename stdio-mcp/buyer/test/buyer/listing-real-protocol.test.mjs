@@ -27,7 +27,7 @@ const allowed = {
   'test/buyer/guards.test.mjs': {replaces: 'nothing itself: it starts a child with the activation hook',
     names: [], preloads: ['../helpers/activation-hook.mjs']},
   'test/buyer/wallet-integration.test.mjs': {replaces: 'nothing itself: it starts children with the activation hook and the fee hook',
-    names: [], preloads: ['../helpers/activation-hook.mjs', '../helpers/fee-ceiling-hook.mjs']},
+    names: [], preloads: ['../helpers/activation-hook.mjs', '../helpers/fee-ceiling-hook.mjs', '../helpers/fee-ceiling-hook.mjs']},
   'test/buyer/keystore-lock.test.mjs': {replaces: 'nothing itself: it starts the purchase server with its worker loaded first, which answers the admission reads',
     names: [], preloads: ['./keystore-lock-worker.mjs']},
   // It loads the readers once more beside a client in which one or two functions are recorded, missing or malformed.
@@ -79,6 +79,8 @@ const allowed = {
     names: [], preloads: ['../helpers/activation-hook.mjs', './key-call-probe.mjs']},
   'test/buyer/listing-coverage.test.mjs': {replaces: 'node:test, to record the titles two files register',
     names: ['./*?titles', 'data:text/javascript,', 'node:test'], preloads: []},
+  'test/buyer/purchase-gates.test.mjs': {replaces: "the client's RPC endpoint rule, for the network name check only",
+    names: ['/rpc-binding.mjs?rule', '@kynesyslabs/dacs-client/rpc-endpoint', 'data:text/javascript,*'], preloads: []},
   'test/buyer/fixtures/indexed-row.md': {replaces: 'nothing: a command for a person', names: [], preloads: ['tsx']},
   // It names the scanned words and starts the children below.
   [self]: {replaces: 'nothing'},

@@ -6,6 +6,7 @@ import fs, {existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rm
 import {registerHooks, syncBuiltinESMExports} from 'node:module';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
+import {DatabaseSync} from 'node:sqlite';
 import {setImmediate} from 'node:timers/promises';
 import {TP1_APPROVED_IDENTITY_RECORD} from '@kynesyslabs/dacs/wire';
 import * as client from '@kynesyslabs/dacs-client';
@@ -360,6 +361,53 @@ test('a wallet journal whose identity commit fails, conflicts or is uncertain is
   assert.equal((await w.open({}, later)).journalId, w.saved().walletJournalId);
 });
 
+/** Runs `act` right after the `at`-th look at `path` by any module. The first look is ours, the second the client's own. */
+function afterLook(t, path, at, act) {
+  const original = {existsSync: fs.existsSync, lstatSync: fs.lstatSync}, undo = () => { Object.assign(fs, original); syncBuiltinESMExports(); };
+  let looks = 0;
+  for (const [name, look] of Object.entries(original)) fs[name] = (from, ...rest) => {
+    const answer = look(from, ...rest);
+    if (from === path && ++looks === at) { undo(); act(); }
+    return answer;
+  };
+  syncBuiltinESMExports();
+  t.after(undo);
+}
+
+test('a wallet journal is not created on a link to nothing or beside a second creator, and nothing of theirs changes', async t => {
+  for (const folder of ['', 'absent/']) {
+    const w = await sendWorld(t), target = join(w.dir, folder + 'elsewhere.sqlite');
+    symlinkSync(target, w.path);
+    await assert.rejects(w.open(), reconcile(undefined));
+    assert.deepEqual([existsSync(target), 'walletJournalId' in w.saved(), w.saved().revision], [false, false, 0]);
+  }
+  const create = path => openDurableWalletJournal({path, mode: 'create'}).close();
+  /** Another creator that has the new file open and has not committed yet. */
+  const write = path => { const db = new DatabaseSync(path); t.after(() => { if (db.isOpen) db.close(); }); db.exec('BEGIN EXCLUSIVE'); return db; };
+  for (const [name, at, act, cause] of [['before the client looks', 1, create, 'journal-exists'], ['after the client looked', 2, create, 'journal-exists'],
+    ['while it is writing', 2, write, 'journal-busy'], ['with other bytes', 2, path => writeFileSync(path, 'x'.repeat(4096)), 'journal-integrity']]) {
+    const w = await sendWorld(t);
+    let bytes, db;
+    afterLook(t, w.path, at, () => { db = act(w.path); bytes = readFileSync(w.path); });
+    await assert.rejects(w.open({busyTimeoutMs: 0}), reconcile(cause), name);
+    assert.deepEqual([readFileSync(w.path), 'walletJournalId' in w.saved(), w.saved().revision], [bytes, false, 0], name);
+    db?.close();
+  }
+});
+
+test('a wallet journal that fails to close still answers why it was not handed out', async t => {
+  const w = await sendWorld(t), before = readFileSync(w.file), {close} = DatabaseSync.prototype, unclosed = [];
+  t.after(() => { DatabaseSync.prototype.close = close; });
+  await assert.rejects(w.open({async recordIdentity() {
+    DatabaseSync.prototype.close = function () { unclosed.push(this); throw Error('close'); };
+    throw Object.assign(Error('disk'), {code: 'EIO'});
+  }}), reconcile('EIO'));
+  DatabaseSync.prototype.close = close;
+  assert.equal(unclosed.length, 1, 'the close was tried and failed');
+  unclosed[0].close();
+  assert.deepEqual([existsSync(w.path), readFileSync(w.file)], [true, before]);
+});
+
 test('the wallet journal gets its options unchanged, keeps the limits of the client without any and keeps its own refusals', async t => {
   const w = await sendWorld(t), limits = ({maxRecords, maxValueBytes, maxTotalBytes}) => [maxRecords, maxValueBytes, maxTotalBytes], usage = handle => limits(handle.usage(() => null));
   const plain = await w.open();
@@ -371,6 +419,9 @@ test('the wallet journal gets its options unchanged, keeps the limits of the cli
   assert.deepEqual(usage(small), limits(options));
   await assert.rejects(small.put('k'.repeat(17), 1), {code: 'journal-invalid'});
   small.close();
+  const first = await sendWorld(t), created = await first.open({mode: 'open', expectedJournalId: 'd'.repeat(32)});
+  assert.equal(first.saved().walletJournalId, created.journalId, 'nor how it is created');
+  created.close();
   await assert.rejects(w.open({maxRecords: 0}), {code: 'journal-invalid'});
   const fresh = await sendWorld(t);
   await assert.rejects(fresh.open({maxRecords: 0}), {code: 'journal-invalid'});

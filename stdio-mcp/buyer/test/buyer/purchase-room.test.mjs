@@ -415,6 +415,22 @@ row('another purchase can close an approval and a refused settlement without tak
   });
 });
 
+row('the identity of the wallet journal is not saved into the room that a payment which is out still needs', async t => {
+  const w = await createWorld(t);
+  await paidStep(w, 'payment', async ({owner, input, purchase: {id}}) => {
+    const {shown} = await w.runPaid(owner, input, 'permit');
+    await leaveRoom(w.journal, owner, id, {bound: 'file', issued: true});
+    await w.claim(owner, shown);
+    assert.equal(free(w, id, 'file'), 0);
+    const before = fs.readFileSync(w.journalFile), save = () => w.journal.updateUnderOwner(owner, saved => { saved.walletJournalId = 'f'.repeat(32); });
+    assert.equal(await codeOf(save), FULL);
+    assert.deepEqual(fs.readFileSync(w.journalFile), before);
+    // With the room it takes, the same save goes through.
+    await w.journal.updateUnderOwner(owner, saved => { saved.reservations = saved.reservations.filter(({purchaseId}) => purchaseId !== 'filler'); });
+    assert.equal(await codeOf(save), null);
+  });
+});
+
 row('the room kept for a new purchase holds the longest entry, reservations, day moves and settlements it can save', () => {
   const id = idOf(7001), amount = '9'.repeat(39), hash = '0'.repeat(64), last = Number.MAX_SAFE_INTEGER, longest = '\u0001'.repeat(256), code = 'x'.repeat(64);
   const amounts = {priceOs: amount, networkFeeOs: amount, storageFeeOs: amount}, stages = ['anchor', 'payment'];

@@ -33,8 +33,12 @@ const plain = v => !!v && typeof v === 'object' && Object.getPrototypeOf(v) === 
 const sameParts = (row, parts, field = 'parts') => Object.entries(parts).every(([name, value]) => row[field][name] === String(value));
 const moved = (record, id) => record.moves.some(event => event.id === id);
 const sameMove = (a, b) => a.key === b.key && a.moveId === b.moveId;
-/** Whether the ledger took the settlement of this row. */
-const reachedLedger = (records, row) => records.some(r => r.key === row.key && r.settlements.some(event => event.id === row.settlementId));
+/** Whether the ledger took the settlement of this row. A row whose key, release or retained amounts do not match says nothing about them. */
+const reachedLedger = (records, row) => row.key === stageKey(row.purchaseId, row.stage) &&
+  records.some(r => r.key === row.key && r.settlements.some(event => event.id === row.settlementId &&
+    event.released === row.release && sameParts(row, event.retained, 'retained')));
+/** Whether this row belongs to the unsent Start release, which writes the prefix in both of its IDs. */
+const isUnsentRelease = row => row.intentId.startsWith(UNSENT) && row.settlementId.startsWith(UNSENT);
 
 function refuse(code = INVALID, cause) {
   throw Object.assign(new Error(code, {cause}), {code});
@@ -76,9 +80,9 @@ function compare(view, records, purchaseId, {parts, moveId, settling} = {}) {
   const rows = view.reservations.filter(r => r.purchaseId === purchaseId);
   const settled = view.settlementIntents.filter(i => i.purchaseId === purchaseId);
   if (rows.some(r => r.binding && !active(r))) withhold(null, 'binding on a closed reservation');
-  if (settled.some(i => i.state === 'open' && i.settlementId.startsWith(UNSENT) && !settling?.(i))) withhold(null, 'unsent release pending');
+  if (settled.some(i => i.state === 'open' && isUnsentRelease(i) && !settling?.(i))) withhold(null, 'unsent release pending');
   // A settlement that was started and never reached the ledger holds the whole purchase for every caller. An unsent release finishes its own rows.
-  const unfinished = settled.find(i => i.state === 'open' && !i.intentId.startsWith(UNSENT) && !reachedLedger(records, i));
+  const unfinished = settled.find(i => i.state === 'open' && !isUnsentRelease(i) && !reachedLedger(records, i));
   if (unfinished) withhold(unfinished.stage, 'settlement intent absent from history');
   for (const stage of STAGES) {
     const key = stageKey(purchaseId, stage);
@@ -102,8 +106,8 @@ function compare(view, records, purchaseId, {parts, moveId, settling} = {}) {
       if (!parts || intent.state !== 'open') withhold(stage, 'intent without record');
       missing = true;
     }
-    // A ledger older than the journal shows a settled stage as still reserved.
-    if (settled.some(i => i.key === key && i.state === 'done' && !record?.settlements.some(event => event.id === i.settlementId)))
+    // A ledger older than the journal shows a settled stage as still reserved, and a done row under another key or values does not match it.
+    if (settled.some(i => i.stage === stage && i.state === 'done' && !reachedLedger(records, i)))
       withhold(stage, 'settlement absent from history');
     const moves = view.moves.filter(m => m.key === key);
     const notTaken = moves.filter(m => !record || !moved(record, m.moveId));
