@@ -30,8 +30,8 @@ A cancelled purchase stays eligible for readback because payment may arrive late
 A held purchase remains read-back-only. There is no automatic or operator release.
 While the constant purchase hold (`src/sdk/purchase-hold.mjs`) is set, purchase
 actions, payment relay grant issuance, and Agreement CREATE `claim` and `pass`
-refuse a valid request with `purchase_path_held` (409 on the portal) before
-`recovery_held`, and signed native relay phases return 403 `relay_access_denied`
+refuse with `purchase_path_held` (409 on the portal) before `recovery_held`,
+unless an earlier check refuses (see `SWITCHES.md`), and signed native relay phases return 403 `relay_access_denied`
 (logging `purchase_path_held` as the phase refusal cause, or
 `native_wallet_binding_held` or `native_wallet_rpc_held` when signed admission
 did not start). Once the purchase path is open, purchase actions and

@@ -28,9 +28,9 @@ node scripts/public-gate/gate.mjs --repo <dir> --commit <full-sha> --scope compl
   entries, one exact entry per line. Blank and `#` lines and one leading byte-order mark are ignored; a line with leading or
   trailing whitespace is refused. A bare label fails only when listed. A list inside `--repo`, the main worktree, any linked
   worktree or any git directory (also when `--repo` points to a linked worktree, a subdirectory or `.git`, or the repository
-  has a separate git directory) is refused as `private-list-in-repo` (exit 2). Exception: when the git directory lies outside
-  the main worktree (`--separate-git-dir` or a submodule), git does not name the main worktree from a linked worktree or from
-  that git directory. A list there is read, so run with `--repo` in the main worktree. Listing the worktrees needs git 2.36 or later;
+  has a separate git directory) is refused as `private-list-in-repo` (exit 2). Exception: when the git directory is not the
+  `.git` folder at the top of the main worktree (`--separate-git-dir` or a submodule), git may not name the main worktree from
+  a linked worktree or from that git directory. A list there may be read, so run with `--repo` in the main worktree. Listing the worktrees needs git 2.36 or later;
   when git finds the repository but refuses that listing, the run is refused as `git-refused`.
 - **Wording list.** `--wording-list` (complete scope only; refused in generic scope, required in complete scope) names a second list, read
   exactly as the private list is, with its own limits (`maxWordingListBytes`, `maxWordingEntries`) and causes (`wording-list-in-repo`,

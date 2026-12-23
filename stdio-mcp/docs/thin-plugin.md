@@ -159,7 +159,8 @@ a symlinked install directory or an installed `package.json` naming another
 package, the checker treats that directory as local code. It scans those files
 and does not count them as reaching `@kynesyslabs/dacs-client`. Files behind a
 link that leaves the project are not scanned; the import is then unresolved and
-the check fails. If a manifest
+the check fails, unless a parent folder has its own copy, which is checked
+instead. If a manifest
 or lock spec does not match the pinned `resolved` value (or a registry spec),
 or drifts from `packages[""]`, the checker reports `non-registry-dependency`,
 `non-registry-lock-spec` or `manifest-lock-mismatch`.
