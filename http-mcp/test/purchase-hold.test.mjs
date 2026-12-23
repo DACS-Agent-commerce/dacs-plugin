@@ -9,7 +9,7 @@ import * as installedClient from '@kynesyslabs/dacs-client';
 import { linkedUser, tool } from './helpers/flows.mjs';
 import { databaseRows } from './helpers/database-rows.mjs';
 import { AGREEMENT_PROFILE, NODE_ORIGIN, accountOf, observePurchases, postJson, prepareArgs, seedHandoffPurchase } from './helpers/switch-on-world.mjs';
-import { SAVED_PURCHASES, PORTAL_STEPS, STORED_PAYMENT, acceptingWorld, clientServiceMembers } from './helpers/purchase-hold-world.mjs';
+import { SAVED_PURCHASES, PORTAL_STEPS, STORED_PAYMENT, acceptingWorld, assertListingPayable, clientServiceMembers, verifiedListingWorld } from './helpers/purchase-hold-world.mjs';
 import { PURCHASE_SERVICE_ACTIVE, PURCHASE_SERVICE_PASSIVE } from '../src/sdk/activation-seams.mjs';
 
 const HELD = { code: 'purchase_path_held', message: 'the paid purchase path is held, so this purchase action is refused' };
@@ -119,6 +119,32 @@ for (const [kind, protocol, code] of SAVED_PURCHASES) {
     assert.equal(h.app.services.ops.get(accountId, purchase.id).status, 'payment_handoff');
   });
 }
+
+// The held half is regression coverage: the hold was there before this SDK commit.
+test('ChatGPT server: a correct, verified testnet DEM Listing is still refused, and nothing is signed, sent or reserved', async (t) => {
+  const world = await verifiedListingWorld(t), { h, node, origins, listing, unknownRail, savePurchase } = world;
+  await t.test("the server's own check calls the Listing payable", () => assertListingPayable(world));
+  await t.test('the client itself refuses the Listing that also accepts an unknown rail', async () => {
+    const { transactable, checks } = await h.app.services.verifier.verify(unknownRail);
+    assert.equal(transactable, false);
+    assert.match(checks.find(({ name }) => name === 'standard-reader-verified').detail, /unknown-rail/);
+  });
+  await t.test('the tools and every purchase action refuse it as held', async () => {
+    const { purchases } = h.app.services, user = await linkedUser(h), accountId = accountOf(h, user), before = world.observe();
+    const asked = await tool(h, user, 'prepare_purchase', { ...listing, idempotencyKey: 'verified-listing', protocol: 'dacs-sr2-wallet-agreement' });
+    assert.deepEqual([asked.error, asked.message], [HELD.code, HELD.message]);
+    before(0);
+    const purchase = savePurchase({ accountId, wallet: user.wallet.address, status: 'payment_handoff' }), check = observePurchases(h, node, origins);
+    assert.equal(PURCHASE_SERVICE_ACTIVE.length, 14);
+    for (const name of PURCHASE_SERVICE_ACTIVE) {
+      await assert.rejects(purchases[name](name === 'prepare' ? { ...prepareArgs(h, user), ...listing } : { operationId: purchase.id, token: purchase.token }), HELD, name);
+      check(0);
+    }
+    assert.equal((await tool(h, user, 'cancel_wallet_handoff', { operationId: purchase.id })).error, HELD.code);
+    check(0);
+    assert.equal(h.app.db.prepare('SELECT COUNT(*) AS n FROM relay_capabilities').get().n, 0, 'no relay capability was minted');
+  });
+});
 
 test('the hold is a constant: its module reads no setting, and an environment naming it changes nothing', async (t) => {
   const source = readFileSync(new URL('../src/sdk/purchase-hold.mjs', import.meta.url), 'utf8');

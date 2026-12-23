@@ -5,7 +5,7 @@
 // held for the independent security and live gates.
 //
 // Why it exists: the portal CSP is connect-src 'self', and the upstream
-// @kynesyslabs/demosdk 4.0.34 sends every node call through axios to the
+// @kynesyslabs/demosdk 4.0.35 sends every node call through axios to the
 // Demos instance's rpc_url (set by its public connect(rpc_url)). Pointing that
 // rpc_url at this route keeps the browser same-origin without CDN, CSP or
 // axios changes. The browser keeps the key: it signs locally and this route
@@ -280,7 +280,7 @@ export function createWalletRpcRouter({ config, fetchImpl = globalThis.fetch, lo
     }
   });
 
-  // GitHub user lookup that SDK 4.0.34 addGithubIdentity performs directly
+  // GitHub user lookup that SDK 4.0.35 addGithubIdentity performs directly
   // against api.github.com (GET /users/<name> -> login, id). The portal CSP
   // forbids that origin, so in this simulated profile the server reads the one
   // configured loopback origin instead and returns only {login, id}.

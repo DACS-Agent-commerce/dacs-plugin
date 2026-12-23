@@ -11,9 +11,9 @@ import './helpers/lift-purchase-hold.mjs';
 const { createEphemeralWallet } = await import('./fixtures/wallet.mjs');
 const { deliveryWorld, installedProtocol } = await import('./helpers/create-delivery-world.mjs');
 const { databaseRows } = await import('./helpers/database-rows.mjs');
-const { linkedUser } = await import('./helpers/flows.mjs');
+const { agreementModeServer, nativeTerms } = await import('./helpers/installed-purchases.mjs');
 const { openHeldTransport } = await import('./helpers/relay-world.mjs');
-const { NODE_ORIGIN, accountOf, capturedClient, openClientService, seedHandoffPurchase, switchOnHarness, tp1Node } = await import('./helpers/switch-on-world.mjs');
+const { NODE_ORIGIN, accountOf, seedHandoffPurchase, switchOnHarness, tp1Node } = await import('./helpers/switch-on-world.mjs');
 
 const OS_PER_DEM = 10n ** 9n;
 const ceilingDem = BigInt(PAID_WRITE_FEE_CEILING_OS) / OS_PER_DEM;
@@ -50,11 +50,11 @@ test("the switch-on node answers the public reader's fee and balance reads with 
   assert.deepEqual(node.reads.filter(name => name !== 'getBlockByNumber'), ['getNetworkParameters', 'getAddressInfo']);
 });
 
-// An approved purchase of the older route. The server refuses it, so these cases ask the client service the server composed.
-function approvedHandoff(h, user, key) {
+// An approved Agreement purchase. The server holds its payment, so these cases ask the client service of the session.
+function approvedHandoff({ h, user, held }, key) {
   const buyer = { accountId: accountOf(h, user), wallet: user.wallet.address };
   const { id, token } = seedHandoffPurchase(h, { ...buyer, key });
-  const terms = { buyer, price: { amountOs: String((ceilingDem + 2n) * OS_PER_DEM) } };
+  const terms = nativeTerms(held, { ...buyer, priceOs: String((ceilingDem + 2n) * OS_PER_DEM) });
   h.app.db.prepare("UPDATE operations SET status = 'approved', terms = ? WHERE id = ?").run(JSON.stringify(terms), id);
   return { operationId: id, token };
 }
@@ -64,33 +64,29 @@ const feesFor = totalDem => ({ networkFee: Number(totalDem) - 2, rpcFee: 1 });
 const settle = call => call.then(() => ({}), error => ({ error }));
 
 test('with the switch on, a payment handoff for an item priced above the fee ceiling is not refused by the ceiling when the network fee is within it or equal to it', async t => {
-  const { services, purchaseClientNamespace } = capturedClient();
-  const { h, node } = await switchOnHarness(t, { appOptions: { purchaseClientNamespace } });
-  const user = await linkedUser(h);
-  const service = await openClientService(h, user, services);
+  const world = await agreementModeServer(t), { node, service } = world;
   for (const fee of [3n, ceilingDem]) {
     node.fees = feesFor(fee);
-    const request = approvedHandoff(h, user, `fee-${fee}`);
+    const request = approvedHandoff(world, `fee-${fee}`);
     const start = node.reads.length;
-    const { error } = await settle(service.prepareHandoff(request));
-    assert.notEqual(error?.code, 'write-fee-cap');
+    // The handoff goes on to the Listing, which this purchase does not have.
+    const { operation, payload } = await service.prepareHandoff(request);
+    assert.deepEqual([operation.status, payload], ['terms_changed', null]);
     assert.equal(node.reads.slice(start).filter(name => name === 'getNetworkParameters').length, 1);
   }
 });
 
 test('with the switch on, a network fee above the fee ceiling refuses the payment handoff with write-fee-cap before any send, row or history entry', async t => {
-  const node = tp1Node({ fees: feesFor(ceilingDem + 1n) });
-  const { services, purchaseClientNamespace } = capturedClient();
-  const { h, origins } = await switchOnHarness(t, { node, appOptions: { purchaseClientNamespace } });
-  const user = await linkedUser(h), service = await openClientService(h, user, services);
-  const request = approvedHandoff(h, user, 'over-limit');
+  const node = tp1Node({ fees: feesFor(ceilingDem + 1n) }), world = await agreementModeServer(t, { node }), { h, origins, service } = world;
+  const request = approvedHandoff(world, 'over-limit');
   const { clientJournal, ops, switchOn } = h.app.services;
   const { journal } = switchOn.createSwitchOnEvidencePorts({ journal: clientJournal });
   assert.equal(journal, clientJournal);
   const rows = databaseRows(h.app.db), history = ops.history(request.operationId);
   const entries = await journal.entries();
-  // Unchanged entries alone would miss a read or a write of the same value.
-  const calls = ['get', 'put', 'entries', 'withWalletLock', 'close'].map(name => [name, t.mock.method(journal, name).mock]);
+  // The handoff reads the wallet's lane before the fee. Unchanged entries alone would miss a write of the same value.
+  const calls = ['put', 'appendUnderLock', 'close'].map(name => [name, t.mock.method(journal, name).mock]);
+  const reads = node.reads.length;
   const { error } = await settle(service.prepareHandoff(request));
   for (const [name, spy] of calls) {
     spy.restore();
@@ -98,7 +94,7 @@ test('with the switch on, a network fee above the fee ceiling refuses the paymen
   }
   assert.equal(error.code, 'write-fee-cap');
   assert.equal(error.cause, undefined);
-  assert.deepEqual(node.reads.filter(name => name !== 'getBlockByNumber'), ['getNetworkParameters']);
+  assert.deepEqual(node.reads.slice(reads).filter(name => name !== 'getBlockByNumber'), ['getNetworkParameters']);
   const allowed = [NODE_ORIGIN, new URL(h.chain.url).origin, new URL(h.directory.url).origin];
   assert.ok(origins.every(origin => allowed.includes(origin)));
   assert.equal(databaseRows(h.app.db), rows);

@@ -274,7 +274,7 @@ test('native send, fork active: a signature over demos-tx:v1:<chainId>:<hash> ve
   assert.equal(w.chain.broadcasts.length, 1);
   assert.equal(w.chain.broadcasts[0].hash, out.data.hash);
   assert.equal(w.chain.broadcasts[0].applied, true, 'the node itself verified the domain form');
-  assert.deepEqual(w.rpcAuth, [true, true], 'RPC authentication still signs its digest under SDK 4.0.34');
+  assert.deepEqual(w.rpcAuth, [true, true], 'RPC authentication still signs its digest under SDK 4.0.35');
   assert.equal(w.approvals.length, 1);
 });
 
@@ -309,7 +309,7 @@ test('native send, fork inactive: the bare-hash control still verifies and is se
 });
 
 // ---- messages are unchanged -------------------------------------------------
-test('ordinary messages still sign and verify under SDK 4.0.34, and a page request for the RPC-auth digest is still refused', async (t) => {
+test('ordinary messages still sign and verify under SDK 4.0.35, and a page request for the RPC-auth digest is still refused', async (t) => {
   const w = await nativeSession(t, { domain: { active: true, chainId: 7 } });
   const message = `dacs-payee-bound-agreement:v1:${sha256('scope')}`;
   const out = await w.session.request({ method: 'sign', params: [message] });

@@ -20,7 +20,7 @@ const RAIL = { railId: 'demos-native:DEM', railVersion: 1 }, PAYMENT_PHASE = 2, 
 const LISTING_LIMIT = 16 * 1024;
 const COMMAND_NAMES = ['body', 'bodyHash', 'capability', 'delegation', 'requestId', 'scope'];
 /** The buyer's own limits for a payable purchase, in OS: the most it pays in fees for each write, and its mandate cap. */
-const BUYER_LIMITS = { receiptFeeCeilings: { payFeeCeilingOs: '1000000000', anchorFeeCeilingOs: '1000000000' }, buyerMandateCapOs: '10000000000' };
+export const BUYER_LIMITS = { receiptFeeCeilings: { payFeeCeilingOs: '1000000000', anchorFeeCeilingOs: '1000000000' }, buyerMandateCapOs: '10000000000' };
 
 const publicKeyOf = claim => createPublicKey({ format: 'jwk', key: { kty: 'OKP', crv: 'Ed25519', x: Buffer.from(claim.split(':').at(-1), 'hex').toString('base64url') } });
 const verifies = (claim, bytes, signature) => verify(null, Buffer.from(bytes), publicKeyOf(claim), signature);
@@ -48,13 +48,14 @@ function assertPresented(bundle) {
 /**
  * Creates a seller with one Listing. `held` is the buyer's held transport, whose network and wire profile both sides use, and
  * `node` the storage node that holds the buyer's Agreement and gets the seller's commitment. `agreementBytes` is the size of each
- * signed Agreement, by default the size its terms need. `answer` serves `serveSeller`, `inputFor` returns what an Agreement is
+ * signed Agreement, by default the size its terms need. `price` is the Listing's price in DEM, by default the fixture's, and
+ * `limits` the buyer's limits its receipt reserves. `answer` serves `serveSeller`, `inputFor` returns what an Agreement is
  * derived from, and `openSession` returns what a purchase saves when its buyer opens a session with this seller.
  */
-export function createAnsweringSeller({ held, clock, node, agreementBytes }) {
+export function createAnsweringSeller({ held, clock, node, agreementBytes, price, limits = BUYER_LIMITS }) {
   const wallet = createEphemeralWallet(), { claim } = wallet, { binding, currentLocal } = held.admission, now = clock.now();
   const { schemaUrl, vetNote } = agreementBytes ? agreementPadding(wallet, now, agreementBytes) : {};
-  const listing = fixtureListing(wallet, { now, publicEndpoint: SELLER_ENDPOINT, schemaUrl }), listingPin = pinOf(listing);
+  const listing = fixtureListing(wallet, { now, publicEndpoint: SELLER_ENDPOINT, schemaUrl, ...(price ? { price } : {}) }), listingPin = pinOf(listing);
   const inputFor = (buyerBundle, jobId, generatedAt) => agreementInput({ listing, buyerBundle, jobId, generatedAt, vetNote });
   const sessions = new Map(), commands = [];
 
@@ -113,7 +114,7 @@ export function createAnsweringSeller({ held, clock, node, agreementBytes }) {
     assert.ok(node.holds(anchored), 'the node does not hold the Agreement');
     assert.deepEqual([contentHash(data), metadata.logicalAddress], [session.agreementHash, fixedPriceAgreementLogicalAddress(jobId)]);
     session.commitment ??= await writeCommitment(data);
-    const { amount } = data.terms.price, reservedMaximumOs = Object.values(BUYER_LIMITS.receiptFeeCeilings).reduce((sum, value) => sum + BigInt(value), osOf(amount));
+    const { amount } = data.terms.price, reservedMaximumOs = Object.values(limits.receiptFeeCeilings).reduce((sum, value) => sum + BigInt(value), osOf(amount));
     return { status: 'committed', sellerReceipt: { agreementHash: session.agreementHash, reservedMaximumOs: String(reservedMaximumOs) },
       publicSignedCreates: { [finalityCommitmentAddress(jobId)]: JSON.stringify(session.commitment) } };
   }
@@ -174,11 +175,11 @@ const osOf = amount => { const [whole, part = ''] = amount.split('.'); return Bi
 
 /**
  * The client's own parts for a purchase that becomes payable: the seller's commitment on chain and native payment. `dacsProtocol`
- * and `options` go to `createProtocolPurchases`; `terms` are the protocol terms that name them.
+ * and `options` go to `createProtocolPurchases`; `terms` are the protocol terms that name them. `limits` are the buyer's limits.
  */
-export function payableParts(held) {
+export function payableParts(held, limits = BUYER_LIMITS) {
   const nativeSellerCommitment = createDevnetNativeCommitmentCapability({ authority: 'TEST-RUN-seller-commitment' });
-  return { dacsProtocol: { nativeSellerCommitment, nativeAgreementPayment: held.transport }, options: { ...BUYER_LIMITS, buyerAccess: { assertWallet() {} } },
+  return { dacsProtocol: { nativeSellerCommitment, nativeAgreementPayment: held.transport }, options: { ...limits, buyerAccess: { assertWallet() {} } },
     terms: { sellerCommitment: DEVNET_NATIVE_COMMITMENT_MARKER, sellerAgreementProjection: nativeSellerCommitment.publicProjection,
       nativePayment: 'native-dem-once-after-public-agreement-and-fixture-commitment' } };
 }
@@ -195,7 +196,7 @@ export async function seedDelegatedPurchase({ db, ops, clock }, held, seller, { 
   const draft = deriveFixedPriceAgreement(seller.inputFor(buyerBundle, jobId, now)), plan = createFixedPriceAgreementSigningPlan(draft);
   const agreementMessage = Buffer.from(fixedPriceAgreementSignedBytes(plan)).toString(), { amount, currency } = draft.terms.price, { network, chainIdentity } = transport.pins;
   const terms = { buyer: { accountId, wallet: wallet.address }, seller: { claim: seller.wallet.claim, payee: seller.wallet.address }, listing: listingPin, rail: RAIL.railId,
-    price: { amount, currency, amountOs: String(osOf(amount)) }, network, domain: { network, mode: 'public-chain-read', chainIdentity },
+    price: { amount, currency, amountOs: String(osOf(amount)) }, network, domain: { network, rail: RAIL.railId, mode: 'public-chain-read', chainIdentity },
     protocol: { jobId, profile: 'dacs-chatgpt-plugin/sr2-wallet-agreement/v1', sellerAgent: new URL(endpoint).origin, sellerTransport: sellerTransport.declaration,
       transportBinding: transport.transportBinding, ...protocolTerms } };
   const protocol = { stage: 'agreement-signing', listing, buyerBundle, ...await seller.openSession({ buyer: wallet, jobId }),

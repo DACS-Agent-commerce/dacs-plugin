@@ -1,4 +1,4 @@
-// Source-aware offline compatibility evidence. Real packaged demosdk 4.0.34
+// Source-aware offline compatibility evidence. Real packaged demosdk 4.0.35
 // signing through the unchanged real plugin relay to a test-owned SDK-wire
 // fixture. Approval callbacks here are test adapters; browser proof is separate.
 import test from 'node:test';
@@ -250,7 +250,7 @@ test("the refreshed wallet's largest supported issued records are kept exactly b
 });
 
 test('explicit anchor kind: actual SDK signing, independent owner, exact bytes and complete debit; pre/post fork controls', async (t) => {
-  assert.equal(JSON.parse(readFileSync(new URL('../public/portal/embedded-wallet/runtime-manifest.json', import.meta.url))).sdk.version, '4.0.34');
+  assert.equal(JSON.parse(readFileSync(new URL('../public/portal/embedded-wallet/runtime-manifest.json', import.meta.url))).sdk.version, '4.0.35');
   assert.equal(shipped.DACS_STORAGE_ANCHOR_CHAIN_IDENTITY, FIXTURE_IDENTITY);
   for (const postFork of [true, false]) await t.test(postFork ? 'post-fork OS strings' : 'pre-fork whole DEM', async (s) => {
     const w = await setup(s, { fixture: { postFork } });
@@ -410,7 +410,7 @@ test('browser CF-1 snapshot agrees with the pinned SDK; non-JSON or mutable memb
   assert.equal(a.exactStorageBytes, JSON.stringify(w.chain.record.accepted[0].content.data[1].data), 'the approval shows the actual JSON storage bytes, including numeric-key ordering');
   assert.equal(JSON.parse(a.exactStorageBytes).text, 'ASCII exact bytes');
   assert.equal(a.storageBytes, Buffer.byteLength(a.exactStorageBytes));
-  // demosdk 4.0.34 websdk/demosclass.js:920 and encryption/Hashing.js:24-38 hash UTF-8.
+  // demosdk 4.0.35 websdk/demosclass.js:920 and encryption/Hashing.js:24-38 hash UTF-8.
   await t.test('non-ASCII CREATE requires the exact UTF-8 digest before confirm/send', async (s) => {
     let captured;
     class Capture extends Demos { async sign(...args) { captured = await super.sign(...args); return captured; } }
