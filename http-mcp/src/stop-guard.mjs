@@ -62,7 +62,7 @@ export function createStopGuard({ stopped, db, dataDir, now = () => Date.now(), 
   }
   function commitObservation({ operationId, route = 'unknown', cause = 'stopped' } = {}) {
     const at = isoNow();
-    let exists = false, existingIds = null;
+    let exists, existingIds = null;
     try {
       exists = Boolean(operationId && purchaseExists.get(operationId));
       if (unrecorded) existingIds = allPurchases.all().map((r) => r.id);
