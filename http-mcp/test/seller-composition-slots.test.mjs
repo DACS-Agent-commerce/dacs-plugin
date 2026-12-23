@@ -632,6 +632,23 @@ test('delegated seller commands never request a buyer session signer', async (t)
     }
   });
 
+  await t.test('a running begin call finishes for its own buyer, purchase, seller and approval after the wallet is unlinked, and no new call starts', async () => {
+    const { order, accept } = await signed(), { delegatedCommandsFor } = session.transportOptions, before = world.row(order);
+    let checked = 0;
+    // The call has taken its seller address and approval; the wallet is unlinked just before its request leaves.
+    world.connecting = () => { checked += 1; world.unlink(a); assert.equal(delegatedCommandsFor(world.row(order)), undefined, 'nothing new is selected'); };
+    const { claim } = await accept();
+    world.connecting = null;
+    const { terms, termsHash, state: { protocol: { sessionBegin } } } = world.row(order);
+    assert.deepEqual([checked, claim, sessionBegin.claim, sessionBegin.approvalSnapshot], [1, world.sellerSession.claim, world.sellerSession.claim, before.state.protocol.sessionBegin.approvalSnapshot]);
+    assert.deepEqual([terms, termsHash], [before.terms, before.termsHash]);
+    assert.deepEqual(world.sends.map(({ origin, path, parsed }) => [origin, path, parsed.scope.seller, parsed.scope.buyer, parsed.scope.jobId]),
+      [[SELLER_ORIGIN, BEGIN, world.seller.claim, a.wallet.claim, terms.protocol.jobId]]);
+    world.forget();
+    for (const again of [accept, () => world.facade.agreementIdentity({ ...order.args, address: a.wallet.address }), () => world.order(a)]) await assert.rejects(again(), { code: 'not_found' });
+    assert.deepEqual([world.effects(), world.sessionOf(a)], [NOTHING, null]);
+  });
+
   await t.test('the client\'s transport refuses a session signer before anything else', () => {
     let asked = 0;
     for (const options of [{}, transportOptions]) {
