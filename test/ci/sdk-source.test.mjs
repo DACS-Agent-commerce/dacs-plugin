@@ -40,6 +40,7 @@ test('the pinned SDK source must be the lock\'s commit and hold every required c
 /** One word group per part the pinned SDK must hold; a row dropped from the list leaves its group without a match. */
 const REQUIRED_PARTS = [
   /approval reader/, /demosdk/, /unsent Agreement/, /withheld payment/, /Agreement mode/, /stays held until it is found/, /relay option/, /earlier pins/,
+  /18 DEM total limit/,
 ];
 /** A plan card code or a pull request number, which a reader outside the project cannot follow. */
 const INTERNAL_CODE = /\bP\d{2,}[a-z0-9]*\b|(?:#|\bPR ?|\bpull request )\d{2,}/i;

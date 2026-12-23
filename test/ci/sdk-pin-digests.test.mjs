@@ -28,6 +28,7 @@ const USED_ARCHIVES = [
   { package: '@kynesyslabs/dacs-client', version: '0.1.0-alpha.1', sha512: 'sha512-3iMN1L9Qn1CemMkj9y46UaASKk6dztXS3DxkWb7PwurnMVSRxMIllQ7ncK0sqynaapsm/mvXDC0vS99Oy7vsYQ==' },
   { package: '@kynesyslabs/dacs-client', version: '0.1.0-alpha.1', sha512: 'sha512-Bn1yafYuM5yymaxBWTRfgosIDlbOBAkbQGezmi03d2fPV3XLz53IzrPaPc775kSxrl+RaL/khYRQxAN1bu4z3Q==' },
   { package: '@kynesyslabs/dacs-client', version: '0.1.0-alpha.1', sha512: 'sha512-kTrSuJ5R5YkbkSSyETN8hpaCQckM0wfsEE/MygeVibx0lDWH2Z9x/7SF242MptqU1ml8heckbuiToT4J+4AbPQ==' },
+  { package: '@kynesyslabs/dacs-client', version: '0.1.0-alpha.1', sha512: 'sha512-Rv/I7qUmymmqWqvuSel3mPg6zLFJQP26acvBgT5RFxgUOSR38q+OSS6ZY18N7pD4ux7CvX4EswlsZHfDVyyKUA==' },
   { package: '@kynesyslabs/dacs-client', version: '0.1.0-alpha.1', sha512: 'sha512-tIfghDq7GkreP4cKjQ0k+pqQalNyrzcB+HxbPHQZfS9Hyer+0vg4NHNAWKtB2cb4S//1+4FmRWUMrt+s/ttysQ==' },
   { package: '@kynesyslabs/dacs-node', version: '0.1.0-alpha.0.1', sha512: 'sha512-BMiv0bkN8p8G1eLpmN3iJ7QI1YTiTZxKc/XaHNSjfCK2WvnTquo8eylIoMY9Bmj1hbJW2EE7T1TI55W5IHICww==' },
   { package: '@kynesyslabs/dacs-node', version: '0.1.0-alpha.0', sha512: 'sha512-34nPabXkl8qWxOw0JQfklgC/1yW83gnXQbLDT3NB3HW0XR3ShlbrUeBHFjokj0sdDujuPO1NdAv+57QoiKNEcg==' },
@@ -51,6 +52,7 @@ const USED_ARCHIVES = [
   { package: '@kynesyslabs/dacs', version: '0.1.0-alpha.1', sha512: 'sha512-e4xoj0zMvTdg9QHUOKj0uYz5cAbAiX22jtcOtYNbitLxkI9wb4EyB3vJWyj2H9lttk/GfbN8GVmMgqGDabL3AA==' },
   { package: '@kynesyslabs/dacs', version: '0.1.0-alpha.1', sha512: 'sha512-oTA8a0Wmn0gpXsnPEQklxe9RdS4s3Q3f9JDQT+Fr5xyu6VTArCRf5L3a2le0iobyHA1W5l+K/43r2SVSZQpG/Q==' },
   { package: '@kynesyslabs/dacs', version: '0.1.0-alpha.1', sha512: 'sha512-VBFJw5YuPrxDycdZAyoKwlCdKHYe0PN/X81CpLjnhMHZNbrO7MoFXTvrbIoFo3nwU5SJ4CcQSl6/CwSdCFEfsQ==' },
+  { package: '@kynesyslabs/dacs', version: '0.1.0-alpha.1', sha512: 'sha512-wibqx7zlEgB8oRI1opPWfeKY0PRF2QGjQYvej531ETvBi+weNQ2QGMiv4f3IT3hdp1/IlSDpT5tJRO6eUygSNg==' },
 ];
 
 const readLock = (file) => JSON.parse(readFileSync(path.join(REPO_ROOT, file), 'utf8'));

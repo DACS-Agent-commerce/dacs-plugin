@@ -81,8 +81,8 @@ test('the plugin lock and CI use the reviewed SDK source and matching archive ve
   assert.deepEqual(sourcePinProblems(lock, archiveScript), []);
   // Keep the reviewed archive bytes pinned even when no candidate directory is supplied.
   const archives = {
-    dacs: 'sha512-wibqx7zlEgB8oRI1opPWfeKY0PRF2QGjQYvej531ETvBi+weNQ2QGMiv4f3IT3hdp1/IlSDpT5tJRO6eUygSNg==',
-    'dacs-client': 'sha512-Rv/I7qUmymmqWqvuSel3mPg6zLFJQP26acvBgT5RFxgUOSR38q+OSS6ZY18N7pD4ux7CvX4EswlsZHfDVyyKUA==',
+    dacs: 'sha512-8YXPO9PUpFpZhZ5y1PkbnTX+IgWnT9th7ppLV+SaLaPCyHPDX+xfTPwQkcn8ZLuUf5ZhJv7JizisqTBnfSyWYQ==',
+    'dacs-client': 'sha512-LEY6hxurFfeiOBeJcjqeToJbB95NDvShcrdF+wRxpaTo2VROYJC/9OFvhvwdkKCwb/U1/fpFMFz6pPxSQ2MRew==',
     'dacs-node': 'sha512-bXhd3lmkol0yuoipBLCYtW4Dmd3rMaToLJ1B9eoji8BTCZSqULT34nrp4/sj+SeQdAlznqUaDOfT9HgevIqDpA==',
   };
   for (const [name, expected] of Object.entries(archives)) {
