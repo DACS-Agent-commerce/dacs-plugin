@@ -265,7 +265,7 @@ test('each plain refusal has its text and no raw error', () => {
 });
 
 const HELD_TEXT = 'This purchase is held, because the records about it on this computer do not match. '
-  + 'Nothing more is signed or sent for it, and its reserved amount stays reserved. It cannot be resolved by hand yet.';
+  + 'Nothing more is signed or sent for it, and any amount still reserved for it stays reserved. It cannot be resolved by hand yet. Do not buy it again.';
 const GATE_STEPS = ['run-incomplete', 'orphan-settlement', 'unmatched-reservation', 'retry-exhausted',
   'payment-readback-unavailable', 'anchor-readback-unavailable', 'purchase-id-invalid'];
 

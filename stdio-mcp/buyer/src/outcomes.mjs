@@ -97,7 +97,7 @@ const PLAIN = Object.freeze({
   approval_card_invalid: `The text to sign could not be shown in full, so you were not asked. ${NOTHING}`,
   approval_prompt_mismatch: `The text to sign is not the text you were shown. ${NOTHING}`,
   purchase_held_unmatched: 'This purchase is held, because the records about it on this computer do not match. '
-    + 'Nothing more is signed or sent for it, and its reserved amount stays reserved. It cannot be resolved by hand yet.',
+    + 'Nothing more is signed or sent for it, and any amount still reserved for it stays reserved. It cannot be resolved by hand yet. Do not buy it again.',
 });
 /** The fixed text of a refusal before anything was signed, or null. */
 export const plainRefusal = code => typeof code === 'string' && Object.hasOwn(PLAIN, code) ? PLAIN[code] : null;

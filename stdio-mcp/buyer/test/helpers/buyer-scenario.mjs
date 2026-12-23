@@ -391,18 +391,26 @@ const roles = {
     return rows;
   },
 
-  /** Create purchases A (open), B (matched) and ended C, reserve/bind all three, and kill children after writing open settlement rows for A and C. */
+  /** Create purchases A (open), B (matched), ended C, settled D and uncertain E, reserve/bind all five, and kill children after writing open settlement rows for A, C, D and E. */
   async setupHeld(world) {
     const { storeDir, keystoreRealPath } = world.job, { clock, journal } = world.fixture;
     const { b, operation: opA } = await start(world);
     const { id: idB } = savePurchase(world, opA, OTHER);
     const { id: idC, request: requestC } = savePurchase(world, opA, 'ended-report', { status: 'cancelled', events: ['cancelled'], protocol: { sessionBegin: undefined } });
+    const { id: idD, request: requestD } = savePurchase(world, opA, 'settled-report', {
+      status: 'settled_verified', events: ['protocol_native_wallet_guard_issued', 'broadcast_reported'],
+      protocol: { stage: 'completed', bundle: { buyerCopyReadBack: true }, nativePaymentLaneIssued: true },
+    });
+    const { id: idE, request: requestE } = savePurchase(world, opA, 'uncertain-report', {
+      status: 'payment_uncertain', events: ['protocol_native_wallet_guard_issued', 'payment_uncertain'],
+      protocol: { stage: 'payment', nativePaymentLaneIssued: true },
+    });
     const budgetDir = keystoreRealPath + '.purchase-budget', limitDir = join(storeDir, 'state'), day = () => new Date(clock.now());
     mkdirSync(budgetDir, { recursive: true });
     const ledger = new SpendLedger(budgetDir, 10_000n * DEM, day, limitDir);
     const lane = createReservationLane({ ledger, journal, clock: day, stopCheck: () => false, currentHistorySeq: () => 5, isVerifiedEvidence: () => true });
     await journal.withLock(async owner => {
-      for (const pid of [opA.id, idB, idC]) {
+      for (const pid of [opA.id, idB, idC, idD, idE]) {
         await lane.reserveForPurchase(owner, { purchaseId: pid, priceOs: DEM, storageReserveOs: 2n * DEM });
         await lane.bindReservedWrite(owner, { purchaseId: pid, stage: 'anchor', operationId: pid, reservedWriteId: 'a'.repeat(64) });
         await lane.bindReservedWrite(owner, { purchaseId: pid, stage: 'payment', operationId: pid, reservedWriteId: `dem-transfer:${pid}:7` });
@@ -426,7 +434,7 @@ const roles = {
       await journal.withLock(owner => lane.settleStage(owner, { purchaseId, stage: 'payment', settlementId: 'paid-' + purchaseId,
         outcome: { kind: 'executed', feeOs: 1_000_000_000n }, historySeq: 5, expectedRevision: journal.liveView().revision }));
     `;
-    for (const pid of [opA.id, idC]) {
+    for (const pid of [opA.id, idC, idD, idE]) {
       const child = spawn(process.execPath, ['--input-type=module', '-e', childSource, keystoreRealPath, budgetDir, limitDir, pid, String(clock.now())], { stdio: ['ignore', 'pipe', 'inherit'] });
       const ended = once(child, 'exit');
       const [line] = await Promise.race([once(createInterface(child.stdout), 'line'), ended.then(() => { throw Error('settlement child ended early'); })]);
@@ -437,12 +445,12 @@ const roles = {
       unlinkSync(keystoreRealPath + '.purchase-lock');
     }
     assert.deepEqual(readFileSync(join(budgetDir, 'spend-ledger.json')), ledgerBytes);
-    return { idA: opA.id, idB, idC, requestA: b.request, requestC };
+    return { idA: opA.id, idB, idC, idD, idE, requestA: b.request, requestC, requestD, requestE };
   },
 
   /** Fresh process on the killed files: registered status before and after run, adapter/tools status, second run, repeated buy, and port refusals. */
   async heldStatus(world) {
-    const { storeDir, keystoreRealPath, databasePath, idA, idB, idC, requestA, requestC } = world.job, { clock, journal, counts } = world.fixture;
+    const { storeDir, keystoreRealPath, databasePath, idA, idB, idC, idD, idE, requestA, requestC, requestD, requestE } = world.job, { clock, journal, counts } = world.fixture;
     const budgetDir = keystoreRealPath + '.purchase-budget', limitDir = join(storeDir, 'state'), day = () => new Date(clock.now());
     const ledger = new SpendLedger(budgetDir, 10_000n * DEM, day, limitDir);
     let lockCalls = 0, runCalls = 0, requireCalls = 0, nodeReads = 0;
@@ -468,11 +476,11 @@ const roles = {
 
     // Before reconciliation runs: registered status answers the saved views and touches nothing.
     const filesBeforePre = snapshot(), countsBeforePre = countSnapshot();
-    const preA = await s.status(idA), preB = await s.status(idB), preC = await s.status(idC);
+    const preA = await s.status(idA), preB = await s.status(idB), preC = await s.status(idC), preD = await s.status(idD), preE = await s.status(idE);
     const preMeta = { heldCalls: [...heldCalls], lockCalls, runCalls, requireCalls, nodeReads,
       filesSame: JSON.stringify(snapshot()) === JSON.stringify(filesBeforePre), countsSame: JSON.stringify(countSnapshot()) === JSON.stringify(countsBeforePre) };
 
-    // One full run holds A and C as unmatched-reservation and leaves B clear.
+    // One full run holds A, C, D and E as unmatched-reservation and leaves B clear.
     await journal.withLock(owner => reconciliation.run(owner));
     reset();
     const filesBeforePost = snapshot(), countsBeforePost = countSnapshot();
@@ -485,16 +493,22 @@ const roles = {
     const regB = await s.status(idB);
     const directC = await s.b.buyer.status(idC);
     const regC = await s.status(idC);
+    const directD = await s.b.buyer.status(idD);
+    const regD = await s.status(idD);
+    const directE = await s.b.buyer.status(idE);
+    const regE = await s.status(idE);
     const postMeta = { heldCalls: [...heldCalls], lockCalls, runCalls, requireCalls, nodeReads,
       filesSame: JSON.stringify(snapshot()) === JSON.stringify(filesBeforePost), countsSame: JSON.stringify(countSnapshot()) === JSON.stringify(countsBeforePost) };
 
     // A second full run right after the status calls still succeeds (proving status did not begin serving).
     const secondRunCode = (await settle(journal.withLock(owner => realReconciliation.run(owner)))).code;
 
-    // Activated, unstopped default buy of A and ended C: operationByKey hit + admitted prepare replay gives the held answer.
+    // Activated, unstopped default buy of A, ended C, settled D and uncertain E: operationByKey hit + admitted prepare replay gives the held answer.
     const opsBeforeBuy = s.b.operations();
     const repeatA = await touchedBy(s.b, () => s.b.buyer.buy(requestA));
     const repeatC = await touchedBy(s.b, () => s.b.buyer.buy(requestC));
+    const repeatD = await touchedBy(s.b, () => s.b.buyer.buy(requestD));
+    const repeatE = await touchedBy(s.b, () => s.b.buyer.buy(requestE));
     const repeatMeta = { operationsDelta: s.b.operations() - opsBeforeBuy, effects: s.b.effects(), cards: s.b.cards.length };
 
     // Another held step leaves durable views alone.
@@ -502,7 +516,9 @@ const roles = {
     for (const step of ['run-incomplete', 'orphan-settlement', 'retry-exhausted', 'payment-readback-unavailable', 'anchor-readback-unavailable']) {
       const map = mapperOf(world, s.b, { heldStep: () => step });
       otherSteps[step] = { aSame: JSON.stringify(map(world.readers.operation(idA))) === JSON.stringify(stripError(preA.answer)),
-        cSame: JSON.stringify(map(world.readers.operation(idC))) === JSON.stringify(stripError(preC.answer)) };
+        cSame: JSON.stringify(map(world.readers.operation(idC))) === JSON.stringify(stripError(preC.answer)),
+        dSame: JSON.stringify(map(world.readers.operation(idD))) === JSON.stringify(stripError(preD.answer)),
+        eSame: JSON.stringify(map(world.readers.operation(idE))) === JSON.stringify(stripError(preE.answer)) };
     }
 
     // Construction and unbound port refusals.
@@ -520,8 +536,9 @@ const roles = {
     try { unboundPurchasePorts().reconciliation.heldStep(idA); } catch (error) { unboundCode = error.code ?? error.name; }
 
     await s.client.close();
-    return { preA: preA.answer, preB: preB.answer, preC: preC.answer, preMeta, directA, toolA, regA: regA.answer, directB, regB: regB.answer, directC, regC: regC.answer,
-      postMeta, secondRunCode, repeatA, repeatC, repeatMeta, otherSteps, mapperRefusals, adapterRefusals, unboundCode };
+    return { preA: preA.answer, preB: preB.answer, preC: preC.answer, preD: preD.answer, preE: preE.answer, preMeta,
+      directA, toolA, regA: regA.answer, directB, regB: regB.answer, directC, regC: regC.answer, directD, regD: regD.answer, directE, regE: regE.answer,
+      postMeta, secondRunCode, repeatA, repeatC, repeatD, repeatE, repeatMeta, otherSteps, mapperRefusals, adapterRefusals, unboundCode };
   },
 };
 export default world => roles[world.job.role](world);
