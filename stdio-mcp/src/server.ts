@@ -122,8 +122,12 @@ export function createServer(deps: Deps): McpServer {
   let generation = 0;
   /** One approved write executes at a time (wallet state, nonces and reservations stay unambiguous). */
   let inFlight = false;
-  const blocker = writeBlocker(config);
-  /** The blocker now (a purchase-only marker can appear or go after start-up). An unreadable marker path counts as blocked, with its error code. */
+  const startBlocker = writeBlocker(config);
+  /** Kept until a restart, because the write tools are only registered at the start. The end of the lock alone does not lift it, so its text says that. */
+  const blocker = startBlocker?.startsWith('this wallet is in use')
+    ? `${startBlocker} This server started meanwhile. Restart it (/mcp) when the other one has finished.`
+    : startBlocker;
+  /** The blocker now(a purchase-only marker can appear or go after start-up). An unreadable marker path counts as blocked, with its error code. */
   const blockerNow = (): string | null => {
     try {
       return blocker ?? writeBlocker(config);
@@ -267,7 +271,7 @@ export function createServer(deps: Deps): McpServer {
         rpc_is_known_testnet: config.rpcIsKnownTestnet,
         last_block: info.lastBlock,
         node_version: info.nodeVersion ?? null,
-        os_denomination_active: info.osDenominationActive,
+        os_denomination_active: info.osDenominationActive ?? 'unknown: the network did not state its amount unit, so balances and payments are refused',
         fee_params: info.params
           ? { network_fee_dem: info.params.networkFee, rpc_fee_dem: info.params.rpcFee, additional_fee_dem: info.params.additionalFee }
           : null,

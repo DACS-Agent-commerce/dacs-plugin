@@ -4,7 +4,7 @@
  */
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
-import fs, { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import fs, { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -374,6 +374,56 @@ test('a keystore reached through a linked folder is one keystore with one lock',
   const waiting = await approved(h);
   writeFileSync(h.lock, 'the other server');
   assert.match((await h.call('demos_tx_submit', waiting)).text, IN_USE);
+});
+
+test('a server started while the lock was taken says that it must be restarted, also once the lock is gone', async (t) => {
+  const RESTART = 'This server started meanwhile. Restart it (/mcp) when the other one has finished.';
+  const running = await locked(t);
+  writeFileSync(running.lock, 'the other server');
+  const late = await harness({ DEMOS_KEYSTORE: running.key });
+  const off = await harness({ DEMOS_MCP_ENABLE_WRITES: '0' });
+  t.after(() => { for (const h of [late, off]) rmSync(h.config.stateDir, { recursive: true, force: true }); });
+  const shown = async () => {
+    const status = (await late.call('demos_onboard_status')).json;
+    assert.equal(status.next.step, 'wallet in use');
+    return [(await late.call('demos_network_info')).json.safety.writes, status.writes, status.next.say] as string[];
+  };
+  for (const text of await shown()) assert.ok(IN_USE.test(text) && text.endsWith(RESTART), text);
+  // The server that ran before needs no restart, and neither does a restart lift another reason.
+  const refused = await running.call('demos_tx_prepare', PAY);
+  assert.match(refused.text, IN_USE);
+  assert.ok(!refused.text.includes(RESTART), refused.text);
+  const other = (await off.call('demos_network_info')).json.safety.writes;
+  assert.ok(/writes are disabled/.test(other) && !other.includes(RESTART), other);
+
+  unlinkSync(running.lock);
+  for (const text of await shown()) assert.ok(text.endsWith(RESTART), text);
+  await approved(running);
+});
+
+test('a keystore in a folder this server cannot write to signs nothing and says what is missing', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'keystore-lock-'));
+  t.after(() => { chmodSync(dir, 0o700); rmSync(dir, { recursive: true, force: true }); });
+  const h = await locked(t, { keystorePath: join(dir, 'wallet') });
+  const approval = await approved(h);
+  const refused = async (why: string) => {
+    const r = await h.call('demos_tx_submit', approval);
+    assert.equal(r.text, 'Error: The folder of the keystore must be writable for the wallet lock; nothing was signed.', why);
+    assert.equal(r.isError, true);
+    assert.deepEqual([h.names(), h.reserves(), existsSync(h.lock)], [[], 0, false]);
+  };
+  chmodSync(dir, 0o500);
+  await refused('a folder without the write permission');
+  chmodSync(dir, 0o700);
+  for (const code of ['EPERM', 'EROFS']) {
+    const restore = replaceFs(t, 'openSync', (open, path, ...rest) => {
+      if (path === h.lock) throw Object.assign(new Error('synthetic refusal'), { code });
+      return open(path, ...rest);
+    });
+    await refused(code);
+    restore();
+  }
+  assert.equal((await h.call('demos_tx_submit', approval)).json?.status, 'included', 'the approval was not used up');
 });
 
 test('a keystore path that cannot be resolved refuses, and no lock file is made', async (t) => {
