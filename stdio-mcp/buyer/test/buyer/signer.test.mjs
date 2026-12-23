@@ -2077,7 +2077,9 @@ row('a renewal needs the unused selection of its own page, and changes nothing a
     await refuses(w, INVALID, record({approvedSelection: wasted}));
 
     const state = () => {
-      const {active, entries, approvals: {[id]: {R, ...approvals}}, useIntents} = JSON.parse(fs.readFileSync(w.journalFile, 'utf8')), {journal, ...effects} = w.effects();
+      const {active, entries, approvals: {[id]: approvals}, useIntents} = JSON.parse(fs.readFileSync(w.journalFile, 'utf8')), effects = w.effects();
+      delete approvals.R; // the record under test writes these two
+      delete effects.journal;
       return {effects, active, entries, approvals, slots: useIntents[id]};
     };
     const approvedSelection = await approveOnPage(), before = state();
