@@ -194,7 +194,9 @@ for (const state of ['included', 'failed'] as const) {
     assert.equal(answer.isError, false, answer.text);
     assert.equal(answer.json.status, state);
     assert.equal(answer.json.receipt.chain.tx_hash, h.wallet.broadcasts[0]!.hash);
-    assert.match(answer.json.warning, /was sent .* closing the spend-cap reservation failed.* Do not resubmit/);
+    assert.equal(answer.json.warning, "The transaction was sent and its receipt is below, but this computer's clock is behind the day it was charged to, "
+      + 'so its spend-cap reservation was not closed: the whole reserved amount stays charged to that day until you clear it by hand (see SECURITY.md). '
+      + 'Do not resubmit; prepare another write only once the clock is right again.');
     assert.deepEqual(held(h.config.stateDir), { days: { [CHARGED]: String(3n * DEM) }, open: [heldRow] });
 
     const again = await h.call('demos_tx_submit', submit);

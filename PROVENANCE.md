@@ -845,7 +845,7 @@ Files: 829 (verbatim 474, edited 239, changed here 26, added 90).
 | `stdio-mcp/src/prepare_core.ts` | `70d5ac863b27c7103f8a230ab3db8cc65d472a57` | verbatim |
 | `stdio-mcp/src/receipts.ts` | `3fb97e6ebe93a840a1df422d5ba6917b1c9d3578` | verbatim |
 | `stdio-mcp/src/secrets.ts` | `ca0c3736baf1961a77fab94f9db8844749de64f5` | verbatim |
-| `stdio-mcp/src/server.ts` | `b9e9e8fb23f4dd4c90afeaf254400c9030ecc840` | verbatim; changed here: share the existing STOP/KILL marker predicate with onboarding; then changed here: a refused release does not replace the reason why nothing was sent |
+| `stdio-mcp/src/server.ts` | `61428c769f7e4c6c4918c9de7be738b84e7ea7c7` | verbatim; changed here: share the existing STOP/KILL marker predicate with onboarding; then changed here: a refused release does not replace the reason why nothing was sent, and after a sent payment the answer says when the clock kept its reservation open |
 | `stdio-mcp/src/spend.ts` | `15ef002a034eb14e819dbf8da877659d54605845` | verbatim; changed here: a day a stage moved off, or whose total was removed, takes no new debit; then changed here: a file that records a closed day has version 2, and releasing or settling waits while the clock is behind the charged day |
 | `stdio-mcp/src/storage_tx.ts` | `9b7dc80438415ec47d414e60bc668633f3ba1b74` | added: the storage CREATE helpers for one Agreement anchor (program name, address, static fee, the exact payload and its check against independently approved values) |
 | `stdio-mcp/test/fixtures/listing-preserve-unknown-v0.1.json` | `6e64f1110858e005b52b2fe8559810bd41514943` | verbatim |
