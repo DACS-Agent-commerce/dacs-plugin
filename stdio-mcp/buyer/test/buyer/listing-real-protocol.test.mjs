@@ -58,14 +58,13 @@ const allowed = {
   'test/installed/store-floor.test.mjs': {replaces: 'nothing: it lists the modules that are asked for', names: [], preloads: []},
   'test/installed/install-archive.test.mjs': {replaces: 'nothing itself: it starts a child with the client hold hook',
     names: [], preloads: ['../helpers/client-hold-hook.mjs']},
-  // It wraps one export of eight modules that server.mjs imports and re-exports
+  // It wraps one export of five modules that server.mjs imports and re-exports
   // the real module around it. For ./listing.mjs it can only throw.
-  'test/buyer/pty-child.test.mjs': {replaces: 'one observed function in each of eight modules of server.mjs',
-    names: ['./listing.mjs', '/', '/src/server.mjs', '?observe=', 'approval-terminal.mjs', 'chain-reader.mjs', 'config.js',
-      'createBuyer', 'createChainReader', 'createPageApproval', 'createPurchaseRuntime', 'engine.mjs', 'import',
-      'killSwitchEngaged', 'mandates.js', 'markerPresent', 'module', 'page.mjs', 'registerDiscoveryTools', 'runtime.mjs',
-      'tools-discovery.mjs', 'withApprovalTerminal'],
-    preloads: ['its own file']},
+  'test/buyer/pty-child.test.mjs': {replaces: 'one observed function in each of five modules of server.mjs',
+    names: ['./listing.mjs', '/', '/src/server.mjs', '?observe=', 'buyer-adapter.mjs', 'chain-reader.mjs',
+      'createBuyerAdapter', 'createChainReader', 'createPageApproval', 'createPurchaseRuntime', 'import', 'module', 'page.mjs',
+      'registerDiscoveryTools', 'runtime.mjs', 'tools-discovery.mjs'],
+    preloads: ['../helpers/activation-hook.mjs', '../helpers/client-hold-hook.mjs', 'its own file']},
   // The child notes what the server loads without a wallet mode. The other preload answers one Directory search.
   'test/buyer/stdio.test.mjs': {replaces: 'nothing itself: one child lists the modules the server loads, another gets a local fetch',
     names: [], preloads: ['preload']},

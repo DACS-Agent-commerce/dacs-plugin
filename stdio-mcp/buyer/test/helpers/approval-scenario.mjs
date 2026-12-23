@@ -12,7 +12,7 @@ import { DEM, MINUTE, newest, openBuyer, person, settle, statusOf, textOf } from
 const more = { newPurchase: true }, card = Object.freeze({ headline: 'START the second step', digest: 'd'.repeat(64), rows: [['Second card', 'yes']] });
 const only = (counts, names) => Object.fromEntries(names.map(name => [name, counts[name]]));
 /** Readers that change the saved purchase once, right after it was prepared. */
-function afterPrepare({ readers }, change) {
+export function afterPrepare({ readers }, change) {
   let isDone = false;
   return { ...readers, operation(id) { if (!isDone) { isDone = true; change(id); } return readers.operation(id); } };
 }
@@ -94,13 +94,19 @@ const roles = {
   async second(world) {
     const runs = [];
     for (const [answer, expected] of [[person.approve, 'approved'], [person.deny, 'declined'], [person.leave, 'expired']]) {
-      const { clock } = world.fixture, answers = [person.approve, answer], b = openBuyer(world, { answer: (link, n) => answers[n - 1](link) });
+      let allow;
+      const { clock } = world.fixture, isAllowed = new Promise(resolve => { allow = resolve; }), later = async link => { await isAllowed; return answer(link); };
+      const answers = [person.approve, later], b = openBuyer(world, { answer: (link, n) => answers[n - 1](link) });
       assert.equal((await settle(b.buyer.buy({ ...b.request, ...more }))).code, 'start_stage_unbuilt');
       const first = b.events.splice(0), { operations, prompts, ended } = b.touched(), expiresAt = clock.now() + MINUTE;
       let isSettled = false;
       const asked = boundTo(b)({ card, expiresAt }).finally(() => { isSettled = true; });
-      while (b.visits.length < 2) await new Promise(resolve => { setTimeout(resolve, 5); });
-      const isPending = !isSettled, page = await b.visits[1];
+      while (b.visits.length < 2 && !isSettled) await new Promise(resolve => { setTimeout(resolve, 5); });
+      // The person answers only once `allow` is called. Until then the page is open and nothing may have settled the question.
+      assert.equal(await statusOf(b.links[1]), 200, 'the second page closed before the person answered');
+      const isPending = !isSettled;
+      allow();
+      const page = await b.visits[1];
       if (expected === 'expired') clock.advance(MINUTE);
       assert.equal(await asked, expected);
       assert.equal(new Set(b.links).size, 2);

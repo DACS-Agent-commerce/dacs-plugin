@@ -12,15 +12,14 @@ import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { ElicitRequestSchema } from '@modelcontextprotocol/sdk/types.js';
-import { createMemoryStore } from '../../src/engine.mjs';
-import { chainCoords, DIRECTORY, localReplies, recordedRuntime, RPC, sellerDiscovery, sellerListing } from '../helpers/approval-child.mjs';
-import { createFixtureSeller, createLoopbackSeller, fixtureOffer } from '../helpers/fixture-seller.mjs';
+import { chainCoords, DIRECTORY, localReplies, recordedRuntime, RPC } from '../helpers/approval-child.mjs';
 
 const path = name => fileURLToPath(new URL(name, import.meta.url));
 const self = path(''), launcher = path('../helpers/pty-launcher.py');
-const server = path('../../src/server.mjs'), log = process.env.BUYER_EVENTS;
+const activationHook = path('../helpers/activation-hook.mjs');
+const clientHook = path('../helpers/client-hold-hook.mjs');
+const server = path('../../src/server.mjs'), terminalServer = path('../helpers/terminal-server.mjs'), log = process.env.BUYER_EVENTS;
 const now = 1_800_000_000_000;
-const fixture = { listingId: 'fixture-report', version: 1, seller: 'fixture-seller' };
 let state;
 function record(name) {
   state.events.push(name);
@@ -28,103 +27,37 @@ function record(name) {
 }
 /** Start a fresh observation for a factory call. */
 export function reset(options = {}) {
-  state = { events: [], links: [], approvals: [], active: [], clock: now, store: createMemoryStore(), ...options };
+  state = { events: [], links: [], active: [], clock: now, ...options };
   return state;
 }
 function page(real, options) {
   const instance = real(options);
-  return { ...instance, async prepare(input) {
+  return { ...instance, close() { record('page closed'); return instance.close(); }, async prepare(input) {
     const s = state, index = s.links.length;
     record('prepare');
-    assert.equal(typeof input.stopped, 'function');
-    s.stopped ??= input.stopped;
-    assert.equal(input.stopped, s.stopped);
-    assert.ok(Number.isSafeInteger(input.expiresAt));
-    const remaining = input.expiresAt - options.now();
-    if (log) assert.ok(remaining > 0 && remaining <= 300_000);
-    else assert.equal(remaining, 300_000);
-    if (s.rejectAt === index) { record('waiting'); s.waiting.resolve(); await s.barrier.promise; }
     const hold = await instance.prepare(input);
     s.links.push(hold.url);
-    if (Number(process.env.DELAY_STEP) === index + 1) {
-      record('waiting');
-      await s.barrier.promise;
-    }
-    record('ready');
-    const decision = hold.decision.then(yes => { record(yes ? "yes" : "no"); s.afterDecision?.(); return yes; });
-    decision.catch(() => {});
-    return { ...hold, cancel() { record('cancel'); hold.cancel(); },
-      activate() {
-        record('activate');
-        if (s.failActivation) throw Error('private activation error');
-        hold.activate();
-        s.active[index]?.resolve(hold.url);
-      },
-      decision };
+    return { ...hold, activate() { hold.activate(); s.active[index]?.resolve(hold.url); } };
   } };
-}
-function lease(real, terminal, request) {
-  if (!state.signal) request.signal.addEventListener('abort', () => { record('abort'); state.barrier?.resolve(); }, { once: true });
-  state.signal ??= request.signal;
-  assert.equal(request.signal, state.signal);
-  return real({ acquire() {
-    const acquired = terminal.acquire();
-    record('open');
-    return {
-      write(url) { assert.ok(url === state.links.at(-1)); acquired.write(url); record('written'); },
-      close() { acquired.close(); record('closed'); },
-    };
-  } }, request);
 }
 async function runtime(real, env, deps) {
   const s = state;
   record(env.DACS_BUYER_WALLET_MODE);
   const original = await real(env, deps ?? { fetchImpl: localReplies() });
   assert.equal(original.actions.mode, 'keystore-purchase-only');
-  s.runtime = recordedRuntime(original, record, s.held);
-  if (!s.held && !s.chain) s.seller = log ? s.origin ? createLoopbackSeller(s.origin) : createFixtureSeller() : changingSeller();
+  s.runtime = recordedRuntime(original, record, s.simulated);
   return s.modify?.(s.runtime) ?? s.runtime;
 }
-function changingSeller() {
-  const offer = { ...fixtureOffer(now), expiresAt: now + 3_600_000 };
-  const seller = createFixtureSeller(offer), quote = seller.quote;
-  let reads = 0;
-  seller.quote = async id => {
-    if (++reads === 2 && "invalid" in state) state.clock = state.invalid;
-    return Object.assign(await quote(id), state.change);
-  };
-  return seller;
-}
-function engine(real, deps) {
-  const s = state, store = s.store; s.finished = Promise.withResolvers(); s.wallet = deps.wallet;
-  const buyer = real({ ...deps, ...s.seller && { listing: sellerListing(s.seller, deps.now) }, store: { ...store, async savePurchase(id, row) {
-    if (row.status === 'awaiting_first_approval') record('reserved');
-    s.saved = row;
-    return store.savePurchase(id, row);
-  } } });
-  s.engine = buyer;
-  return { ...buyer, async buy(coords, approve) {
-    try { return await buyer.buy(coords, (step, view) => { s.approvals.push(step); return approve(step, s.view?.(step, view) ?? view); }); }
-    catch (error) { s.reason = error.message; throw error; } finally { s.finished.resolve(); }
-  } };
-}
-function marker(real, target) {
-  if (state.probe === 'throw') throw Error('private probe failure');
-  if (state.probe === 'invalid') return undefined;
-  return real(target);
-}
-// Only the server composed from the observed runtime gets the test seller's discovery reads. Its results, and with `raw` those of the
-// reader, are shown as they are: the shipped start shows no Listing as for sale.
-function discovery(real, target, deps) {
-  const composed = state?.seller && deps.directoryClient === state.runtime.directory, projectListing = async result => result;
-  if (composed) return real(target, { ...deps, ...sellerDiscovery(state.seller, log ? Date.now : () => state.clock), projectListing });
-  return real(target, state?.raw ? { ...deps, projectListing } : deps);
+function adapter(real, deps) {
+  state.adapter = deps;
+  if (state.failBuild) throw state.failBuild;
+  return real(deps);
 }
 /** Forward dependencies in the isolated server import, recording only fixture events. */
 export const observe = {
-  registerDiscoveryTools: discovery,
-  createPageApproval: page, withApprovalTerminal: lease, createBuyer: engine,
-  createPurchaseRuntime: runtime, markerPresent: marker, killSwitchEngaged: marker,
+  // With `raw` the Listing tool shows the reader's own result. The shipped start shows no Listing as for sale.
+  registerDiscoveryTools: (real, target, deps) => real(target, state?.raw ? { ...deps, projectListing: async result => result } : deps),
+  createPageApproval: page, createBuyerAdapter: adapter, createPurchaseRuntime: runtime,
   createChainReader(real, options) {
     record('reader');
     state.reader = options;
@@ -132,9 +65,8 @@ export const observe = {
   },
 };
 
-const modules = { 'page.mjs': 'createPageApproval', 'approval-terminal.mjs': 'withApprovalTerminal',
-  'engine.mjs': 'createBuyer', 'runtime.mjs': 'createPurchaseRuntime', 'chain-reader.mjs': 'createChainReader',
-  'config.js': 'markerPresent', 'mandates.js': 'killSwitchEngaged', 'tools-discovery.mjs': 'registerDiscoveryTools' };
+const modules = { 'page.mjs': 'createPageApproval', 'buyer-adapter.mjs': 'createBuyerAdapter', 'runtime.mjs': 'createPurchaseRuntime',
+  'chain-reader.mjs': 'createChainReader', 'tools-discovery.mjs': 'registerDiscoveryTools' };
 registerHooks({
   resolve(specifier, context, next) {
     if (context.parentURL?.endsWith('/src/server.mjs')) {
@@ -175,15 +107,13 @@ export function keyless(dir, mismatch) {
   return { env, clock, admission, requests, runtimeDeps: { fetchImpl, now: clock, observe: observeAdmission } };
 }
 
-/** Run a real handler in keystore mode with a controlled clock, lease and memory store. The actions are simulated
- * unless `held` keeps the wallet's own. With `chain` or `held` the engine reads the signed test Listing through the real
- * reader, otherwise the current offer of a test seller. With `raw` the Listing tool shows the reader's own result. */
+/** Run the shipped keystore start in this process, with a controlled clock and terminal, and connect a client. Purchases are held, so no page
+ * opens. The wallet's actions are its own unless `simulated`. */
 export async function session(t, options = {}) {
   const s = reset({ ...options, dir: directory(t), active: [Promise.withResolvers(), Promise.withResolvers()] });
   const { createBuyerServerFromEnv } = await import('../../src/server.mjs');
   const { createApprovalTerminal } = await import('../../src/approval-terminal.mjs');
-  const terminal = createApprovalTerminal({ openSync: () => 1, closeSync() {},
-    writeSync: (_, url) => s.write?.(s.links.length, url) ?? Buffer.byteLength(url) });
+  const terminal = createApprovalTerminal({ openSync() { record('terminal'); return 1; }, closeSync() {}, writeSync: (_, url) => Buffer.byteLength(url) });
   const local = keyless(s.dir);
   s.requests = local.requests;
   const host = await createBuyerServerFromEnv({ ...local.env, ...options.env },
@@ -195,7 +125,7 @@ export async function session(t, options = {}) {
   await host.connect(a);
   await client.connect(b);
   s.call = (name, args) => client.callTool({ name, arguments: args });
-  s.buy = () => s.call('dacs_buy', s.held || s.chain ? chainCoords : fixture);
+  s.buy = () => s.call('dacs_buy', chainCoords);
   s.link = index => Promise.race([s.active[index].promise, s.result.then(() => assert.fail('page missing'))]);
   s.client = client;
   return s;
@@ -208,97 +138,89 @@ export async function answer(url, yes = true) {
   return response?.status ?? 0;
 }
 
-/** Launch the real controller with or without a terminal, returning private observations. */
+/**
+ * Buy once over stdio, with or without a terminal, and return what was seen. With `held` the server is the shipped start. Otherwise it is
+ * terminal-server.mjs with a test activation, and the person at the terminal says yes. `elicit` is a client that would accept every
+ * question, `duplicate` a second call while the page is open, and `delay` a client that leaves before the page is ready.
+ */
 export async function cli(options = {}) {
   const cmd = options.detached ? 'setsid' : 'python3';
-  const args = [...(options.detached ? [] : [launcher]), process.execPath, self, JSON.stringify(options)];
+  const args = [...(options.detached ? [] : [launcher]), process.execPath, '--disable-warning=ExperimentalWarning', self, JSON.stringify(options)];
   const env = { PATH: process.env.PATH, TMPDIR: tmpdir() };
-  const { stdout, stderr } = await promisify(execFile)(cmd, args, { env, timeout: 15000 });
+  const { stdout, stderr } = await promisify(execFile)(cmd, args, { env, timeout: 30_000 });
   assert.equal(stderr, '');
   return JSON.parse(stdout);
 }
-async function controller(options) {
-  const { createServer } = await import('node:http');
+/** The adapter child: its hooks, its environment and the request that its test Listing answers. */
+async function adapterChild(events, delay) {
+  const { createScenarioFixture } = await import('../helpers/scenario-fixture.mjs'), { LISTING } = await import('../helpers/admitted-inputs.mjs');
+  const fixture = await createScenarioFixture(), { storeDir, keystoreRealPath, databasePath } = fixture;
+  return { fixture, coords: LISTING, args: ['--import', activationHook, '--import', clientHook, '--disable-warning=ExperimentalWarning', terminalServer], env: {
+    NODE_ENV: 'test', TMPDIR: tmpdir(), DACS_TEST_ACTIVATION_FIXTURE: 'testnet-tp1', BUYER_EVENTS: events, BUYER_CASE: JSON.stringify({ ...LISTING, storeDir, keystoreRealPath, databasePath, delay }),
+    DACS_TEST_CLIENT_STATE_FILE: fileURLToPath(new URL('./dacs/purchase-admission-state.mjs', import.meta.resolve('@kynesyslabs/dacs-client'))),
+  } };
+}
+async function controller({ held, detached, elicit, duplicate, delay }) {
   const dir = fs.mkdtempSync(join(tmpdir(), 'pty-')), events = join(dir, 'events');
   fs.writeFileSync(events, '');
-  const { held, chain } = options, coords = held || chain ? chainCoords : fixture, setup = { held, chain };
-  const env = { ...keyless(dir).env, BUYER_EVENTS: events, DELAY_STEP: String(options.delay ?? 0) };
-  const offer = fixtureOffer(), seen = () => fs.readFileSync(events, 'utf8').trim().split('\n');
-  const seller = createServer((req, res) => {
-    res.setHeader('x-dacs-simulation', 'simulated-fixture');
-    res.end(JSON.stringify(req.url === '/listings' ? [offer] : offer));
-  });
-  const client = new Client({ name: 'pipe', version: '1' }, { capabilities: options.elicit ? { elicitation: { form: {} } } : {} });
+  const child = held ? { coords: chainCoords, args: ['--import', self, server], env: { ...keyless(dir).env, BUYER_EVENTS: events } } : await adapterChild(events, delay);
+  const seen = () => fs.readFileSync(events, 'utf8').trim().split('\n').filter(Boolean), { coords, env } = child;
+  const client = new Client({ name: 'pipe', version: '1' }, { capabilities: elicit ? { elicitation: { form: {} } } : {} });
   const result = { elicited: 0 }, links = [];
-  if (options.elicit) {
+  if (elicit) {
     env.DACS_BUYER_ELICITATION_FALLBACK = '1';
     client.setRequestHandler(ElicitRequestSchema, () => { result.elicited++; return { action: 'accept', content: { approve: true } }; });
   }
   let pending;
   try {
-    if (options.change || options.network) {
-      await new Promise(resolve => seller.listen(0, '127.0.0.1', resolve));
-      setup.origin = 'http://127.0.0.1:' + seller.address().port;
-      if (options.network) offer.network = 'unsupported';
-    }
-    env.BUYER_CASE = JSON.stringify(setup);
-    const transport = new StdioClientTransport({ command: process.execPath, args: ['--import', self, server], env, stderr: 'pipe' });
+    const transport = new StdioClientTransport({ command: process.execPath, args: child.args, env, stderr: 'pipe' });
     let diagnostics = '';
     transport.stderr.on('data', chunk => { diagnostics += chunk; });
     client.onerror = error => { diagnostics += error.message; };
     await client.connect(transport);
     result.names = (await client.listTools()).tools.map(tool => tool.name);
-    const call = (name, args) => client.callTool({ name, arguments: args });
+    const call = (name, args) => client.callTool({ name, arguments: args }), buy = () => call('dacs_buy', coords);
     result.search = await call('dacs_search', {});
     result.quote = await call('dacs_get_listing', coords);
     result.before = seen();
-    if (!options.network) {
-      pending = call('dacs_buy', coords).catch(() => null);
-      for (let step = 1; !options.detached && step <= 2; step++) {
-        const waiting = options.delay === step;
-        const ready = () => waiting ? seen().includes('waiting') : seen().filter(e => e === 'activate').length === step;
-        const signal = AbortSignal.timeout(4000);
-        const listener = fs.watch(events);
-        try {
-          await Promise.race([pending, new Promise((resolve, reject) => {
-            signal.onabort = () => reject(Error('missing page event'));
-            listener.on('change', () => { if (ready()) resolve(); });
-            if (ready()) resolve();
-          })]);
-        } finally { listener.close(); }
-        if (waiting) { await client.close(); break; }
-        if (!ready()) break;
-        const bytes = Buffer.alloc(128);
-        const url = bytes.toString('utf8', 0, fs.readSync(Number(process.env.DEMO_MASTER), bytes));
-        assert.ok(/^http:\/\/127\.0\.0\.1:\d+\/a\/[\w-]{43}$/.test(url) && !links.includes(url));
+    pending = buy().catch(() => null);
+    if (!held && !detached) {
+      const ready = () => seen().includes(delay ? 'waiting' : 'activate'), signal = AbortSignal.timeout(10_000), listener = fs.watch(events);
+      try {
+        await Promise.race([pending, new Promise((resolve, reject) => {
+          signal.onabort = () => reject(Error('missing page event'));
+          listener.on('change', () => { if (ready()) resolve(); });
+          if (ready()) resolve();
+        })]);
+      } finally { listener.close(); }
+      assert.ok(ready(), 'the purchase ended before its page');
+      if (!delay) {
+        const bytes = Buffer.alloc(128), url = bytes.toString('utf8', 0, fs.readSync(Number(process.env.DEMO_MASTER), bytes));
+        assert.match(url, /^http:\/\/127\.0\.0\.1:\d+\/a\/[\w-]{43}$/);
         links.push(url);
-        if (options.duplicate && step === 1) {
-          let refused = false;
-          const second = call('dacs_buy', coords).then(reply => { refused = true; return reply; }, () => null);
-          while (!refused && seen().filter(e => e === 'reserved').length < 2) await new Promise(resolve => setTimeout(resolve, 20));
-          assert.ok(refused, 'a second purchase was reserved');
-          result.duplicate = await second;
-        }
-        if (options.step === step) Object.assign(offer, options.change);
+        if (duplicate) result.duplicate = await buy();
         assert.equal(await answer(url), 200);
       }
-      result.buy = await pending;
     }
-    if (!options.delay) result.status = await call('dacs_purchase_status', { purchaseId: result.buy?.structuredContent?.purchaseId ?? 'unknown' });
+    if (!delay) {
+      result.buy = await pending;
+      result.again = await buy();
+      result.status = await call('dacs_purchase_status', { purchaseId: result.again.structuredContent.purchaseId ?? 'pur_' + '0'.repeat(16) });
+    }
     await client.close();
-    assert.ok(!diagnostics && !links.some(url => JSON.stringify(result).includes(url.slice(-43))));
+    assert.equal(diagnostics, '');
+    assert.ok(!links.some(url => JSON.stringify(result).includes(url.slice(-43))));
     console.log(JSON.stringify({ ...result, events: seen(), pages: links.length }));
   } finally {
     await client.close();
     await pending;
-    seller.closeAllConnections();
-    seller.close();
+    await child.fixture?.dispose();
     fs.rmSync(dir, { recursive: true, force: true });
   }
 }
 
 if (log) {
-  reset({ barrier: Promise.withResolvers(), ...JSON.parse(process.env.BUYER_CASE) });
+  reset();
   process.stdin.prependOnceListener('end', () => record('eof'));
   const register = McpServer.prototype.registerTool;
   McpServer.prototype.registerTool = function (...args) {

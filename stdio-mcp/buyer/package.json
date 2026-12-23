@@ -25,8 +25,6 @@
     "dist/approval.js",
     "dist/config.js",
     "dist/confirm-text.js",
-    "dist/dacs/jcs.js",
-    "dist/mandates.js",
     "dist/spend.js",
     "dist/storage_tx.js",
     "src/activation.mjs",

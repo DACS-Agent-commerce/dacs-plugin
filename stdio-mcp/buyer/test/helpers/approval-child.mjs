@@ -3,13 +3,10 @@
 // reader checks the test Listing. A pass here says nothing about a live node or Directory.
 import assert from 'node:assert/strict';
 import { DEC16_BLOCK_ONE_HASH, DEC16_TESTNET } from '../../src/admission.mjs';
-import { captureOffer, fixtureVerifiedListing } from '../../src/engine.mjs';
 import { LOCATOR, record, row, signedListing } from '../buyer/fixtures/listing.mjs';
-import { recordWalletCalls } from '../buyer/fixtures/recording-wallet.mjs';
 import { createOfflineWallet } from './simulated-wallet.mjs';
 
 export const RPC = 'https://rpc.invalid/', DIRECTORY = 'https://directory.invalid';
-const evidenceMode = 'simulated-fixture';
 // Valid for the fixed clock and for the real one, which the server on a terminal uses.
 const listing = signedListing({ validity: { notBefore: 1_700_000_000_000, notAfter: 4_000_000_000_000 } });
 const claim = listing.seller.identity.presentedBy;
@@ -45,32 +42,9 @@ export function localReplies({ mismatch, requests = [], now = Date.now } = {}) {
   };
 }
 
-/** Copy an admitted runtime and record each paid action. Without `held`, simulated actions replace the wallet's own. */
-export function recordedRuntime(runtime, record, held) {
-  // The server asks every wallet for a budget check. Simulated actions keep no budget.
-  const actions = held ? runtime.actions : { ...createOfflineWallet(), checkBudget() {} };
+/** Copy an admitted runtime and record each paid action. The actions are the wallet's own, or simulated ones when `isSimulated`. */
+export function recordedRuntime(runtime, record, isSimulated) {
+  const actions = isSimulated ? createOfflineWallet() : runtime.actions;
   const observed = Object.fromEntries(['start', 'purchase'].map(name => [name, (...args) => { record(name); return actions[name](...args); }]));
-  return { ...runtime, actions: recordWalletCalls({ ...actions, ...observed }).wallet };
-}
-
-/** Read the current offer of a test seller as an unverified Listing. */
-export function sellerListing(seller, now) {
-  return { async get({ listingId }) {
-    const at = now();
-    return fixtureVerifiedListing(captureOffer(await seller.quote(listingId), listingId, at));
-  } };
-}
-
-/** The two discovery reads over a test seller. */
-export function sellerDiscovery(seller, now) {
-  return {
-    directoryClient: { async search() {
-      const listings = (await seller.list()).map(offer => captureOffer(offer, offer.listingId, now()));
-      return { evidenceMode, discoveryOnly: true, verified: false, listings: listings.map(({ listingId, version, seller: name }) => ({ listingId, version, seller: name })) };
-    } },
-    async getListing({ listingId }) {
-      captureOffer(await seller.quote(listingId), listingId, now());
-      return { listingId, evidenceMode, verified: false };
-    },
-  };
+  return { ...runtime, actions: { ...actions, ...observed } };
 }
