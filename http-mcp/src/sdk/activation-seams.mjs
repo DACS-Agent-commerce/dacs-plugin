@@ -8,13 +8,17 @@
 // read only from its package subpath's namespace
 // (@kynesyslabs/dacs-client/purchase/evidence-recorder), which the caller
 // imports and passes in; an export of the same name at the client root is not it.
+// The keyless purchase source is read from the node-wallet subpath's namespace, the installed one unless the caller
+// passes another; it is listed last, so an earlier part keeps its place as the first one missing.
 import * as installedClient from '@kynesyslabs/dacs-client';
 import { OperationError } from '@kynesyslabs/dacs-client';
+import * as installedNodeWallet from '@kynesyslabs/dacs-client/node-wallet';
 
 const NAMED_PARTS = Object.freeze([
   { part: 'fee ceiling', name: 'PAID_WRITE_FEE_CEILING_OS', namespace: 'root', kind: 'decimal-string' },
   { part: 'evidence-recorder', name: 'createPurchaseEvidenceRecorder', namespace: 'recorder', kind: 'function' },
   { part: 'wallet bridge', name: 'createPurchaseWalletBridge', namespace: 'bridge', kind: 'function' },
+  { part: 'keyless-purchase-source', name: 'createKeylessPurchaseSource', namespace: 'nodeWallet', kind: 'function' },
 ].map(Object.freeze));
 // The passive readers refuse while purchases are off or the startup binding failed.
 const PASSIVE_READER = Object.freeze({ part: 'P19' });
@@ -28,9 +32,14 @@ export const PURCHASE_SERVICE_ACTIVE = Object.freeze(['prepare', 'issueApprovalC
  * The root supplies the fee ceiling. Factories belong to their own subpaths.
  * Config omits bridgeNamespace. The app supplies it, using null when the
  * subpath is unavailable, so only the app checks the bridge.
+ * `nodeWalletNamespace` defaults to the installed node-wallet subpath; null or a
+ * namespace without the function lists the keyless purchase source as missing.
+ * Returns a frozen `{ feeCeilingOs, evidenceRecorderFactory, walletBridgeFactory,
+ * keylessPurchaseSource, missing }`: each part found, or null, and the frozen
+ * `{ part, name }` of every part not found, in the order listed above.
  */
-export function readActivationSeams(rootNamespace = installedClient, { recorderNamespace = null, bridgeNamespace } = {}) {
-  const namespaces = { root: rootNamespace, recorder: recorderNamespace, bridge: bridgeNamespace };
+export function readActivationSeams(rootNamespace = installedClient, { recorderNamespace = null, bridgeNamespace, nodeWalletNamespace = installedNodeWallet } = {}) {
+  const namespaces = { root: rootNamespace, recorder: recorderNamespace, bridge: bridgeNamespace, nodeWallet: nodeWalletNamespace };
   const missing = [];
   const found = {};
   for (const { part, name, namespace, kind } of NAMED_PARTS) {
@@ -44,6 +53,7 @@ export function readActivationSeams(rootNamespace = installedClient, { recorderN
     feeCeilingOs: found.root ?? null,
     evidenceRecorderFactory: found.recorder ?? null,
     walletBridgeFactory: found.bridge ?? null,
+    keylessPurchaseSource: found.nodeWallet ?? null,
     missing: Object.freeze(missing),
   });
 }

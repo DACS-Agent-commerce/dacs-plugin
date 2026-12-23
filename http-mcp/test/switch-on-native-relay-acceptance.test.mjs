@@ -1,7 +1,7 @@
 // SDK purchases on, over the pinned client: what the switch-on composition gives the client's two purchase factories
 // (one synchronous KILL stop, the installed paid-write fee ceiling and the fee-capable public chain reader), the
-// pre-database start checks, and the per-operation wallet bridge selector. The sessions have no wallet context. Nothing
-// here admits a purchase, builds a wallet bridge from real context, signs or sends.
+// pre-database start checks, and the per-operation wallet bridge selector. Each session's protocol and bridges get the
+// process journal and the session's keyless source. Nothing here admits a purchase, signs or sends.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
@@ -12,6 +12,7 @@ import { pathToFileURL } from 'node:url';
 import { TP1_APPROVED_IDENTITY_RECORD } from '@kynesyslabs/dacs/wire';
 import * as installedClient from '@kynesyslabs/dacs-client';
 import { OFFLINE_AGREEMENT_MODE } from '@kynesyslabs/dacs-client';
+import * as installedNodeWallet from '@kynesyslabs/dacs-client/node-wallet';
 import './helpers/lift-purchase-hold.mjs';
 
 // These cases look behind the purchase hold; purchase-hold.test.mjs covers the hold itself.
@@ -47,6 +48,16 @@ function factorySpies(overrides = {}) {
   };
   const namespace = { ...installedClient, createPurchaseService: spy('createPurchaseService', calls.service), createProtocolPurchases: spy('createProtocolPurchases', calls.protocol), ...overrides };
   return { calls, namespace };
+}
+
+/** The installed node-wallet namespace with its keyless source constructor recorded: `sources` lists each source built. */
+function sourceRecorder() {
+  const sources = [];
+  return { sources, namespace: { ...installedNodeWallet, async createKeylessPurchaseSource(options) {
+    const built = await installedNodeWallet.createKeylessPurchaseSource(options);
+    sources.push(built.sourceCapability);
+    return built;
+  } } };
 }
 
 /** A wallet bridge subpath namespace whose factory is a spy that builds nothing; `calls` lists each call's options. */
@@ -115,7 +126,8 @@ test('the pinned purchase factories take the same synchronous stop source and th
 
   // A buyer session gets one protocol and one service, given the same stop, the installed ceiling and the public reader.
   const { namespace, calls } = factorySpies();
-  const { h } = await switchOnHarness(t, { appOptions: { purchaseClientNamespace: namespace } });
+  const recorded = sourceRecorder();
+  const { h } = await switchOnHarness(t, { appOptions: { purchaseClientNamespace: namespace, nodeWalletNamespace: recorded.namespace } });
   assert.equal(h.app.services.switchOn.startupResult.ok, true);
   assert.deepEqual([calls.service.length, calls.protocol.length], [0, 0], 'nothing is built before a purchase action');
   const user = await linkedUser(h);
@@ -141,8 +153,11 @@ test('the pinned purchase factories take the same synchronous stop source and th
   assert.equal(chain.network, TP1_APPROVED_IDENTITY_RECORD.network);
   assert.equal(chain.rpcOrigin, new URL(NODE_ORIGIN).origin);
   assert.deepEqual(Object.keys(protocol.dacsProtocol), ['walletAgreement']);
-  assert.equal(protocol.dacsProtocol.walletAgreement.journal, null);
-  assert.equal(protocol.dacsProtocol.walletAgreement.sourceCapability, null);
+  const { walletAgreement } = protocol.dacsProtocol;
+  assert.equal(Object.hasOwn(walletAgreement, 'sellerEndpoint'), false, 'no seller address is passed');
+  assert.equal(walletAgreement.journal, h.app.services.clientJournal, 'the process journal');
+  assert.equal(recorded.sources.length, 1);
+  assert.equal(walletAgreement.sourceCapability, recorded.sources[0], 'the session source');
 });
 
 test('the configured chain timeout reaches the public reader that the purchase factories read the network fee from', async (t) => {
@@ -198,7 +213,7 @@ test('the pinned factories reject an async stop seam and keep the KILL source sy
   assert.deepEqual(touched, []);
 });
 
-test('preparing an Agreement purchase refuses before any wallet bridge is built while no source capability is admitted', async (t) => {
+test('preparing an Agreement purchase refuses before any wallet bridge is built', async (t) => {
   const { namespace, calls } = factorySpies();
   const bridge = bridgeSpy();
   const origins = [];
@@ -206,16 +221,10 @@ test('preparing an Agreement purchase refuses before any wallet bridge is built 
   const user = await linkedUser(h);
   const [originsBefore, readsBefore] = [origins.length, node.reads.length];
   await assert.rejects(h.app.services.purchases.prepare(prepareArgs(h, user, 'held-1')), prepareRefused);
-  assertOnlyBindingReads({ h, origins, node, originsBefore, readsBefore }, 2, 'the refused prepare');
-  const [{ options, built: protocol }] = calls.protocol;
-  const { walletAgreement } = options.dacsProtocol;
-  assert.equal(walletAgreement.sourceCapability, null);
-  assert.equal(walletAgreement.journal, null);
-  // With no source the offline Agreement mode is unavailable, so prepareTerms refuses before bridgeFor.
+  assertOnlyBindingReads({ h, origins, node, originsBefore, readsBefore }, 3, 'the refused prepare');
+  const [{ built: protocol }] = calls.protocol;
+  // Without the Listing verifier and the service the offline Agreement mode is unavailable, so prepareTerms refuses before bridgeFor.
   assert.equal(protocol.supportsMode(OFFLINE_AGREEMENT_MODE), false);
-  // The shipped selector answers no wallet context and builds nothing.
-  assert.throws(() => walletAgreement.bridgeFor(operation('op_a', { wallet: user.wallet.address })),
-    (error) => error.code === 'wallet_context_unavailable' && error.name === 'OperationError');
   assert.deepEqual(bridge.calls, [], 'no wallet bridge was built');
 });
 
@@ -237,7 +246,8 @@ test('two purchases select separate bridges through one buyer-session protocol a
   assert.equal(calls.service[0].options.protocol, calls.protocol[0].built);
   assert.equal(calls.service[1].options.protocol, calls.protocol[1].built);
   assert.deepEqual(bridge.calls, []);
-  assertOnlyBindingReads({ h, origins, node, originsBefore, readsBefore }, 5, 'the refused purchases');
+  // Each new session binds and builds its source (one read more); the second purchase of a session reads once.
+  assertOnlyBindingReads({ h, origins, node, originsBefore, readsBefore }, 7, 'the refused purchases');
 
   // (b) The selector over an injected test context and a spy receiver standing in for the walletAgreement configuration.
   const journal = laneJournal();
@@ -314,11 +324,13 @@ test('a selector with no admitted wallet context calls neither the request-walle
   assert.deepEqual(calls, { requestWalletFor: 0, createPurchaseWalletBridge: 0, contextOf: 3 }, 'the context is asked once per unbuilt operation; nothing else is called');
 });
 
-test('one buyer session builds one protocol and one purchase service that share the stop source, the fee ceiling and the fee reader, and its held bridge selector refuses an operation', async (t) => {
+test('one buyer session builds one protocol and one purchase service that share the stop source, the fee ceiling and the fee reader, and its bridge selector builds one bridge for an operation', async (t) => {
   const { namespace, calls } = factorySpies();
   const bridge = bridgeSpy();
+  const recorded = sourceRecorder();
   const origins = [];
-  const { h, node } = await switchOnHarness(t, { origins, appOptions: { purchaseClientNamespace: namespace, walletBridgeNamespace: bridge.namespace } });
+  const { h, node } = await switchOnHarness(t, { origins, appOptions: { purchaseClientNamespace: namespace, walletBridgeNamespace: bridge.namespace,
+    nodeWalletNamespace: recorded.namespace } });
   const [a, b] = [await linkedUser(h), await linkedUser(h)];
   const [originsBefore, readsBefore] = [origins.length, node.reads.length];
   for (const key of ['session-one', 'session-two']) await assert.rejects(h.app.services.purchases.prepare(prepareArgs(h, a, key)), prepareRefused);
@@ -335,13 +347,19 @@ test('one buyer session builds one protocol and one purchase service that share 
   assert.equal(typeof service.chain.getTransactionFees, 'function');
   assert.equal(service.protocol, protocolObject, 'the service runs over the session protocol');
 
-  // A purchase read back from the store reaches the held selector, which answers no wallet context and builds nothing.
+  // A purchase read back from the store gets one bridge over the session's journal and source, and the same one again.
   const accountId = h.app.services.accounts.walletOwner(a.wallet.address);
   const stored = seedHandoffPurchase(h, { accountId, wallet: a.wallet.address, key: 'stored', jobId: 'job-stored' });
-  assert.throws(() => protocol.dacsProtocol.walletAgreement.bridgeFor(h.app.services.ops.get(accountId, stored.id)),
-    (error) => error.code === 'wallet_context_unavailable' && error.name === 'OperationError');
-  assert.deepEqual(bridge.calls, [], 'no wallet bridge was built');
-  assertOnlyBindingReads({ h, origins, node, originsBefore, readsBefore }, 5, 'the buyer session');
+  const read = () => h.app.services.ops.get(accountId, stored.id);
+  const built = protocol.dacsProtocol.walletAgreement.bridgeFor(read());
+  assert.equal(protocol.dacsProtocol.walletAgreement.bridgeFor(read()), built, 'the repeat answers the same bridge');
+  assert.equal(bridge.calls.length, 1, 'one wallet bridge was built');
+  const configuration = bridge.calls[0].walletFactory();
+  assert.equal(configuration.journal, h.app.services.clientJournal);
+  assert.equal(configuration.sourceCapability, recorded.sources[0]);
+  assert.equal(typeof configuration.requestWallet, 'function');
+  assert.equal(h.app.db.prepare('SELECT COUNT(*) AS n FROM agreement_create_deliveries').get().n, 0, 'no wallet request reached the CREATE delivery');
+  assertOnlyBindingReads({ h, origins, node, originsBefore, readsBefore }, 7, 'the buyer session');
 });
 
 /** An atomic buyer-wallet journal double whose withWalletLock runs each lane's work one at a time; `locks` counts lock takes. */
@@ -464,12 +482,20 @@ test('a missing wallet bridge subpath or export refuses at start and other impor
     const config = directConfig(t);
     await assertRefusedBeforeDatabase(t, { config, options: { walletBridgeNamespace }, code: 'wallet_bridge_unavailable', repair: () => ({ walletBridgeNamespace: bridgeSpy().namespace }) });
   }
-  // With the installed subpath the app starts, and the first session reaches the held wallet context.
+  // With the installed subpath the app starts, and the first session's selector builds a real bridge over its journal and source.
   const { namespace, calls } = factorySpies();
-  const { h } = await switchOnHarness(t, { appOptions: { purchaseClientNamespace: namespace } });
+  const { h, node } = await switchOnHarness(t, { appOptions: { purchaseClientNamespace: namespace } });
   assert.equal(h.app.services.switchOn.startupResult.ok, true);
   const user = await linkedUser(h);
   await assert.rejects(h.app.services.purchases.prepare(prepareArgs(h, user, 'installed-bridge')), prepareRefused);
-  assert.throws(() => calls.protocol[0].options.dacsProtocol.walletAgreement.bridgeFor(operation('op_a', { wallet: user.wallet.address })),
-    (error) => error.code === 'wallet_context_unavailable');
+  const { walletAgreement } = calls.protocol[0].options.dacsProtocol;
+  assert.equal(walletAgreement.journal, h.app.services.clientJournal);
+  assert.equal(installedNodeWallet.isDevnetAgreementTransport(walletAgreement.sourceCapability), true);
+  const accountId = h.app.services.accounts.walletOwner(user.wallet.address);
+  const stored = seedHandoffPurchase(h, { accountId, wallet: user.wallet.address, key: 'stored', jobId: 'job-stored' });
+  const reads = node.reads.length;
+  const built = walletAgreement.bridgeFor(h.app.services.ops.get(accountId, stored.id));
+  assert.deepEqual(Object.keys(built).sort(), ['anchor', 'resume', 'verifyReceipt'], 'the installed bridge');
+  assert.equal(node.reads.length, reads, 'building the bridge read nothing');
+  assert.equal(h.app.db.prepare('SELECT COUNT(*) AS n FROM agreement_create_deliveries').get().n, 0, 'no wallet request was sent');
 });

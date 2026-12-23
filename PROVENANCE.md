@@ -52,7 +52,7 @@ Two small pieces are adapted from other sources.
   - docs and configuration: `http-mcp/README.md` (its "Provenance" section), `http-mcp/docs/CHATGPT-DEVELOPER-MODE.md`, `DEPLOYMENT-CHECKLIST.md`, `OFFLINE-TESTER.md`, `OVERNIGHT-CORE.md`, `OVERNIGHT-UI.md` and `TESTER-DASHBOARD.md` (all under `http-mcp/docs/`), and `http-mcp/.env.example` (the directory origin setting).
 - The `validateListingArtifact` wiring is adapted from an earlier demo, which was our own code.
 
-Files: 860 (verbatim 446, edited 247, changed here 49, added 118).
+Files: 860 (verbatim 445, edited 247, changed here 50, added 118).
 
 | Path | Blob | Disposition |
 | --- | --- | --- |
@@ -136,7 +136,7 @@ Files: 860 (verbatim 446, edited 247, changed here 49, added 118).
 | `http-mcp/docs/SR2-PAIRED-ABSENT-PROVENANCE.md` | `0590240d97237215551c6b264945919ac5501f78` | verbatim |
 | `http-mcp/docs/START-INTENT.md` | `06a9696c413716341d31912f8fd294a761d7d142` | verbatim |
 | `http-mcp/docs/STORAGE-PROGRAM-BINDING-OMISSION-READBACK.md` | `e7d9c358e0f892e3b47eaeb857b9eeb355f3a125` | edited: public wording: internal review, process, PR and private-path references removed or reworded; further public wording |
-| `http-mcp/docs/SWITCHES.md` | `60bec0112e1154811964c26445f47d6e19dd962d` | edited: "this PR" wording replaced by a description; further public wording; then changed here: edits up to this blob, the last that the read-only purchase service, the seven-day links and the refusal of a new purchase without it are described |
+| `http-mcp/docs/SWITCHES.md` | `4367d7976174638586f608a95809fea95a5b21fc` | edited: "this PR" wording replaced by a description; further public wording; then changed here: edits up to this blob, the last that each buyer session's wallet journal and keyless source and a purchase held after a restart are described |
 | `http-mcp/docs/TESTER-DASHBOARD.md` | `1beab6f78d92fbe01b4312cf3da21aac9396ae10` | edited: public wording: internal review, process, PR and private-path references removed or reworded |
 | `http-mcp/docs/TESTER-QUICKSTART.md` | `ad5e77e9fc666f8dd383503beab9e9690c9667d3` | edited: public wording: internal review, process, PR and private-path references removed or reworded; status given in the exact public sentence; directory name in a command corrected |
 | `http-mcp/docs/TESTING.md` | `9194126bed7438a1432673c2bfd639ccb48d7b2e` | edited: a "state of this repository" note; install directory corrected; then changed here: the mention of the provenance file says "source checkout" |
@@ -224,7 +224,7 @@ Files: 860 (verbatim 446, edited 247, changed here 49, added 118).
 | `http-mcp/scripts/test-file-reporter.mjs` | `0313484a880f85d0f8372b1483046a4107663c44` | verbatim |
 | `http-mcp/skills/dacs-testnet-commerce/SKILL.md` | `01ac69fbfe8ef78933d6bc4c9e2a5de25380bd34` | verbatim |
 | `http-mcp/src/accounts.mjs` | `eb3d1ce3a675cd1ea275d3f2a7b58c7dd70fca95` | changed here after a verbatim import: edits up to this blob, the last that a wallet's link generation can be read |
-| `http-mcp/src/app.mjs` | `26ec33b946aaadb73c99b1a08df28269c226af99` | changed here after a verbatim import: edits up to this blob, the last that unfinished purchases are held and read back at startup, the native relay is mounted and the header names the shared passive reader |
+| `http-mcp/src/app.mjs` | `27234172832721005283d8f2b0b25d196c64cceb` | changed here after a verbatim import: edits up to this blob, the last that buyer sessions can be given another keyless purchase source for a test |
 | `http-mcp/src/auth/authorization-server.mjs` | `d523bd85cbbc5d53551fa2f74b44c44a5289448a` | verbatim |
 | `http-mcp/src/auth/oidc-adapter.mjs` | `2e4baffaebf016fecca53daef03d2bd80786d5a0` | verbatim |
 | `http-mcp/src/auth/scopes.mjs` | `8bf5d84ec5ad6dfb614459c2f32bfd811925c832` | verbatim |
@@ -236,7 +236,7 @@ Files: 860 (verbatim 446, edited 247, changed here 49, added 118).
 | `http-mcp/src/legacy-publications.mjs` | `0b51b6dc3c695abb05b84053db9356a3f0657ed8` | verbatim |
 | `http-mcp/src/mcp/purchase-model-view.mjs` | `b4ca3440f64603cc114c6f77dd91f9ec514ddea5` | edited: comments and test names: internal review and process references removed; no behaviour change; then changed here: edits up to this blob, the last that the model's copy carries the link expiry |
 | `http-mcp/src/mcp/seller-content.mjs` | `ef9fd94478ea3d04b50fab0cea1a366da19037fc` | edited: comments and test names: internal review and process references removed; then changed here: the four seller fields that reached the model raw (`protocol.commitment.note`, `protocol.claim.message`, the keys and note of `protocol.paymentEvidence`) are put inside the seller-data envelope; behaviour change; then changed here: the event list follows the events the pinned client emits |
-| `http-mcp/src/mcp/server.mjs` | `b516c95e86891de586614e422df216f32a53d9da` | edited: public wording: internal process and layout references reworded; then changed here: edits up to this blob, the last that the saved-purchase check only reads and both status tools give the link expiry |
+| `http-mcp/src/mcp/server.mjs` | `a944b79ea80bef0c7e10f046023e6cfecb66bdb2` | edited: public wording: internal process and layout references reworded; then changed here: edits up to this blob, the last that the status tool says when a purchase is held after a restart |
 | `http-mcp/src/mcp/showcase-model.mjs` | `b83fba85bff48699e7535f552d7553f5662dbce6` | verbatim |
 | `http-mcp/src/mcp/showcase-progress.mjs` | `bd3afa827dc0b3d6cde40d910d54d37d9a26011a` | verbatim |
 | `http-mcp/src/mcp/showcase-start.mjs` | `5f9f4f6f12f500f31d3e83626cd22aed7f344992` | verbatim |
@@ -249,7 +249,7 @@ Files: 860 (verbatim 446, edited 247, changed here 49, added 118).
 | `http-mcp/src/portal/purchase-auto-advance.mjs` | `30549b5bef0d6092fd7276abfd653b999c8b9c3f` | edited: comments and test names: internal review and process references removed; no behaviour change |
 | `http-mcp/src/portal/purchase-poll.mjs` | `b7802bdd40bd1b23b6f66ad98868fbde77fdeef8` | verbatim |
 | `http-mcp/src/portal/purchase-receipt.mjs` | `b5ca613b54b63a151d678e533a65a5a54811aae7` | changed here: check stored anchor receipts with the SDK before exporting metadata |
-| `http-mcp/src/portal/routes.mjs` | `a1ac63d4d1b59a150191501535ff9bf5680e0f16` | edited: comments and test names: internal review and process references removed; no behaviour change; then changed here: edits up to this blob, the last that the purchase view carries the link expiry |
+| `http-mcp/src/portal/routes.mjs` | `83b6ec85145a23be7c92453fbb94de4a1247499b` | edited: comments and test names: internal review and process references removed; no behaviour change; then changed here: edits up to this blob, the last that the purchase view says when a purchase is held after a restart |
 | `http-mcp/src/portal/start-intent.mjs` | `9fd326f5590ffdfcdb6e6b256a9cc4f08afd52ba` | changed here after a verbatim import: edits up to this blob, the last that a Start uses the id reserved for its purchase |
 | `http-mcp/src/portal/wallet-extension-probe.mjs` | `fb8eba958202544a63b35f16ef7c4f99fa503dc3` | verbatim |
 | `http-mcp/src/portal/wallet-rpc.mjs` | `66273c8de2f5cece07c402218fb952fb555bc6ca` | edited: held-gate id renamed; comments: internal references removed; held-write message reworded to the approved status sentence; then changed here: the relay allows `getLastBlockNumber`, which SDK 4.0.34 reads before it signs; then changed here: edits up to this blob, the last that the native relay takes one keyless view per call |
@@ -430,7 +430,7 @@ Files: 860 (verbatim 446, edited 247, changed here 49, added 118).
 | `http-mcp/test/fixtures/ci-runner/timeout.mjs` | `45f83662db1d9117c7263e87d71b4d9550c48b65` | verbatim |
 | `http-mcp/test/fixtures/ci-runner/tmpdir.mjs` | `4faa420df587153dc65a3d6dee5ea1612971c4b3` | verbatim |
 | `http-mcp/test/fixtures/directory-server.mjs` | `fcab6b36b2b2dc8e0b17f75638149924984bfdc0` | verbatim |
-| `http-mcp/test/fixtures/listings.mjs` | `7b61fcf06227c2a81bf9ac04b9a673ba686fe63d` | verbatim |
+| `http-mcp/test/fixtures/listings.mjs` | `298b4bedeb758eec80ab5fb5f5d8ee1b9b577187` | changed here after a verbatim import: edits up to this blob, the last that a fixture Listing can name another public endpoint or none |
 | `http-mcp/test/fixtures/mcp-seller-content-baseline.json` | `ace21bdaa957a3576b2762f3d37d89901a6f2fca` | verbatim |
 | `http-mcp/test/fixtures/mcp-seller-content.mjs` | `7b92ff4758f9779f12152f40076039d90c3f6961` | verbatim |
 | `http-mcp/test/fixtures/node-test-child/big-output.mjs` | `0742fe1dcc85343ace79857b983b1d051dfc0b2a` | verbatim |

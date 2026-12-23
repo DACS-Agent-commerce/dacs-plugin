@@ -17,7 +17,8 @@ import { INSTRUCTIONS } from '../src/mcp/server.mjs';
 import { createLogger } from '../src/util/log.mjs';
 import { createPortalRouter } from '../src/portal/routes.mjs';
 import { createAgreementCreateRouter } from '../src/portal/agreement-create-routes.mjs';
-import { prepareSwitchOnOwner } from '../src/sdk/switch-on.mjs';
+import { composeSdkPurchasesOn, preflightSwitchOn, prepareSwitchOnOwner } from '../src/sdk/switch-on.mjs';
+import { openDurableWalletJournal } from '@kynesyslabs/dacs-client/wallet/durable-journal';
 import { purchaseStore, transaction } from '../src/store/database.mjs';
 import { RelayAccessError } from '../src/wallet/relay-access.mjs';
 
@@ -325,4 +326,96 @@ test('a failed creation event leaves the purchase key and job available on resta
   assert.equal(reopened.findByJobId(JOB), null);
   assert.equal(reopened.createIdempotent(args).created, true);
   assert.equal(reopened.findByJobId(JOB).terms.protocol.jobId, JOB);
+});
+
+/**
+ * A switch-on descriptor the test composes itself over a harness's stores, with `recorderNamespace`, so that its
+ * evidence ports start unbound; `journal()` opens a new durable journal of its own. Both are closed after the test.
+ */
+async function unboundPorts(t, recorderNamespace) {
+  const { h, node } = await switchOnHarness(t);
+  const { db, services: { accounts, ops, coordinates, challenges, directory, chain } } = h.app;
+  const composed = await composeSdkPurchasesOn({ config: h.config, db, accounts, ops, coordinates, challenges, directory, chain, fetchImpl: routedFetch(node),
+    now: () => Date.now(), logger: createLogger({ level: 'error', sink: () => {} }), stopped: () => false, preflight: await preflightSwitchOn({ config: h.config }),
+    recorderNamespace });
+  t.after(() => composed.close());
+  const dir = mkdtempSync(join(tmpdir(), 'switch-on-ports-'));
+  const journals = [];
+  t.after(() => { for (const journal of journals) journal.close(); rmSync(dir, { recursive: true, force: true }); });
+  const journal = () => {
+    const opened = openDurableWalletJournal({ path: join(dir, `journal-${journals.length}.sqlite`), mode: 'create' });
+    journals.push(opened);
+    return opened;
+  };
+  return { composed, journal };
+}
+
+test('evidence ports asked for with no journal build no recorder and bind nothing, so a later journal still binds', async (t) => {
+  const { built, recorderNamespace } = admissionRequiringRecorder();
+  const { composed, journal } = await unboundPorts(t, recorderNamespace);
+  const ports = composed.createSwitchOnEvidencePorts({ journal: null });
+  assert.deepEqual(Object.keys(ports).sort(), PORT_NAMES);
+  assert.deepEqual([ports.journal, ports.recorder, built.length], [null, null, 0]);
+  assert.notEqual(composed.createSwitchOnEvidencePorts(), ports, 'nothing was kept');
+  const first = journal();
+  assert.equal(composed.createSwitchOnEvidencePorts({ journal: first }).journal, first);
+});
+
+test('the first evidence ports asked for with a journal bind it and build the recorder once', async (t) => {
+  const { built, recorderNamespace } = admissionRequiringRecorder();
+  const { composed, journal } = await unboundPorts(t, recorderNamespace);
+  const first = journal();
+  const ports = composed.createSwitchOnEvidencePorts({ journal: first });
+  assert.equal(ports.journal, first);
+  assert.equal(built.length, 1);
+  assert.equal(built[0].journal, first);
+  assert.equal(built[0].admission.binding, composed.startupResult.binding, 'the startup admission');
+  assert.deepEqual(ports.recorder, { recorder: 1 });
+});
+
+test('evidence ports asked for again with the same journal are the same object and build nothing', async (t) => {
+  const { built, recorderNamespace } = admissionRequiringRecorder();
+  const { composed, journal } = await unboundPorts(t, recorderNamespace);
+  const first = journal();
+  const ports = composed.createSwitchOnEvidencePorts({ journal: first });
+  assert.equal(composed.createSwitchOnEvidencePorts({ journal: first }), ports);
+  assert.equal(built.length, 1);
+});
+
+test('evidence ports asked for with another journal, or with none, after binding are refused and the first journal stays bound', async (t) => {
+  const { built, recorderNamespace } = admissionRequiringRecorder();
+  const { composed, journal } = await unboundPorts(t, recorderNamespace);
+  const first = journal();
+  const ports = composed.createSwitchOnEvidencePorts({ journal: first });
+  assert.throws(() => composed.createSwitchOnEvidencePorts({ journal: journal() }), TypeError);
+  assert.throws(() => composed.createSwitchOnEvidencePorts({ journal: null }), TypeError);
+  assert.throws(() => composed.createSwitchOnEvidencePorts(), TypeError);
+  assert.equal(composed.createSwitchOnEvidencePorts({ journal: first }), ports);
+  assert.equal(built.length, 1);
+});
+
+test('a recorder that fails to build leaves the evidence ports unbound and the same journal binds on a later call', async (t) => {
+  const failure = new Error('recorder failed');
+  let calls = 0;
+  const recorderNamespace = { createPurchaseEvidenceRecorder: (options) => {
+    calls += 1;
+    if (calls === 1) throw failure;
+    return Object.freeze({ journal: options.journal });
+  } };
+  const { composed, journal } = await unboundPorts(t, recorderNamespace);
+  const first = journal();
+  assert.throws(() => composed.createSwitchOnEvidencePorts({ journal: first }), (error) => error === failure);
+  const ports = composed.createSwitchOnEvidencePorts({ journal: first });
+  assert.equal(ports.journal, first);
+  assert.equal(ports.recorder.journal, first);
+  assert.equal(calls, 2);
+});
+
+test('evidence ports asked for with a journal that is not an object are refused and bind nothing', async (t) => {
+  const { built, recorderNamespace } = admissionRequiringRecorder();
+  const { composed, journal } = await unboundPorts(t, recorderNamespace);
+  for (const value of ['journal', 1]) assert.throws(() => composed.createSwitchOnEvidencePorts({ journal: value }), TypeError);
+  assert.equal(built.length, 0);
+  const first = journal();
+  assert.equal(composed.createSwitchOnEvidencePorts({ journal: first }).journal, first);
 });
