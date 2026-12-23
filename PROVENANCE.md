@@ -52,7 +52,7 @@ Two small pieces are adapted from other sources.
   - docs and configuration: `http-mcp/README.md` (its "Provenance" section), `http-mcp/docs/CHATGPT-DEVELOPER-MODE.md`, `DEPLOYMENT-CHECKLIST.md`, `OFFLINE-TESTER.md`, `OVERNIGHT-CORE.md`, `OVERNIGHT-UI.md` and `TESTER-DASHBOARD.md` (all under `http-mcp/docs/`), and `http-mcp/.env.example` (the directory origin setting).
 - The `validateListingArtifact` wiring is adapted from an earlier demo, which was our own code.
 
-Files: 967 (verbatim 391, edited 243, changed here 104, added 229).
+Files: 969 (verbatim 391, edited 243, changed here 104, added 231).
 
 | Path | Blob | Disposition |
 | --- | --- | --- |
@@ -193,8 +193,10 @@ Files: 967 (verbatim 391, edited 243, changed here 104, added 229).
 | `http-mcp/test/seller-transport-inputs.test.mjs` | `535298beea3a6aa690d75efee167e43188169e16` | added: check the seller session policy |
 | `stdio-mcp/buyer/src/authority-sources.mjs` | `879c85b7ceebaeb1f7a07f5b410b6b83a76b8e55` | added: relates a seller to the buyer through a registered Listing or the buyer's own saved purchase, checked again on every read |
 | `stdio-mcp/buyer/src/enrollment-source.mjs` | `2ad6321b3cf99de607df2ff8f6c435fc0a013e03` | added: opens the client's verified enrollment reader under the node key the buyer pinned |
+| `stdio-mcp/buyer/test/buyer/authority-sources.test.mjs` | `d646d00dbd4bf2dd7331308706d7fb60c4209828` | added: tests of the authority sources over the real purchase store and the installed client readers |
 | `stdio-mcp/buyer/test/buyer/offline-doubles.test.mjs` | `516fd0c73d82a8f28c5a0de6ce7b182057e5b105` | added: the seller and wallet cases moved from `page-unit.test.mjs` |
 | `stdio-mcp/buyer/test/helpers/approval-child.mjs` | `6adde1dce9f8a61d9c363ac95164a32fdf1b234c` | added: local node and Directory replies, a signed test Listing and recorded wallet actions for the approval cases |
+| `stdio-mcp/buyer/test/helpers/enrollment-proof-fixture.mjs` | `fc2bdbcf01d59ccb165d3822386bebd1ba63dd7f` | added: signs a node's enrollment answers with a test key, in a test process only |
 | `stdio-mcp/buyer/test/helpers/fixture-seller.mjs` | `65c8e563a34f075789cf7628c7a41de70d2e4651` | added: the simulated seller, moved here from the buyer's `src/adapters.mjs` |
 | `stdio-mcp/buyer/test/helpers/page-double.mjs` | `88ca7f774dd88398a1a4256ea6e4ff3c03a1a0c4` | added: answers the approval page as a person would and counts the cards shown |
 | `stdio-mcp/buyer/test/helpers/pty-launcher.py` | `ab96e5e6a145df9d711f1e1518c23b048d138d68` | added: gives a test controller its own controlling terminal; moved here unchanged from the buyer scripts |
