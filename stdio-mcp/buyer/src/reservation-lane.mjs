@@ -12,7 +12,7 @@ const STALE = 'purchase_settlement_stale_evidence';
 const BAD_REQUEST = 'purchase_settlement_invalid_request';
 const UNPROVEN = 'purchase_release_unproven';
 /** Settlement IDs with this prefix belong to the unsent Start release alone. */
-const UNSENT = 'unsent:';
+export const UNSENT = 'unsent:';
 const TERMINAL = ['agreement_rejected', 'cancelled', 'expired'];
 const HELD = ['pending', 'unsigned-authorized', 'signed', 'signed-held', 'dispatch-withheld'];
 /** The members of each outcome kind besides `kind`. */
@@ -381,7 +381,7 @@ export function createReservationLane(options) {
     }
     // The verified outcome decides what stays charged; a caller amount never lowers it.
     const retained = outcome.kind === 'revoked' ? ZERO
-      : {...record.remaining, networkFeeOs: outcome.feeOs, ...(outcome.kind === 'failed-unused' && {priceOs: 0n})};
+      : {...record.remaining, networkFeeOs: outcome.feeOs, ...(outcome.kind === 'failed-unused' && {priceOs: 0n, storageFeeOs: 0n})};
     if (prior) {
       if (prior.state === 'open' && !record.settlements.some(e => e.id === settlementId)) refuse(WITHHELD);
       if (!sameParts(prior, retained, 'retained') || !prior.release) refuse('purchase_reservation_id_conflict');
