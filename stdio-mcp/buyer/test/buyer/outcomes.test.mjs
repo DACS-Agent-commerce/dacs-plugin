@@ -214,7 +214,7 @@ test('each plain refusal has its text and no raw error', () => {
     purchase_charge_cap: `The fees and storage for this purchase would cost more than this buyer's limit. You were not asked to approve anything. ${nothing}`,
     approval_expired: `You did not answer in time. That is not an approval. ${nothing}`,
     approval_declined: `You declined. ${nothing}`,
-    approval_not_given: 'This purchase ended before anything was signed; nothing was sent and nothing was paid.',
+    approval_not_given: 'This purchase ended before anything was sent, and nothing was paid.',
     purchase_limit_missing: `No daily limit is set on this computer, so no purchase can start. You were not asked to approve anything. ${nothing}`,
     purchase_limit_damaged: `The saved daily limit on this computer is damaged or cannot be read, so no purchase can start. You were not asked to approve anything. ${nothing}`,
     purchase_budget_cap_exceeded: `Your daily limit does not allow this purchase now. You were not asked to approve anything. ${nothing}`,

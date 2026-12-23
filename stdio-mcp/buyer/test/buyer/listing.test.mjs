@@ -483,8 +483,11 @@ test('a missing or failed coordinate check, or a changed listing id, version, se
     'other signed content': value => ({...value, contentHash: 'c'.repeat(64)}), 'no content hash': value => ({...value, contentHash: undefined}),
     'no answer': () => undefined,
   })) refused(await verdict(change), name);
-  const unhashed = {...result, contentHash: undefined}, bare = createListingVerifierDouble({...admitted(request, result), hash: null});
-  await assert.rejects(projectBuyerListing(unhashed, {...options, verifier: bare}), {code: 'listing_mismatch'});
+  // The same missing hash on both sides is no match.
+  for (const contentHash of [undefined, null]) {
+    const double = createListingVerifierDouble(admitted(request, result)), bare = {verify: async asked => ({...await double.verify(asked), contentHash})};
+    await assert.rejects(projectBuyerListing({...result, contentHash}, {...options, verifier: bare}), {code: 'listing_mismatch'}, String(contentHash));
+  }
   // The request is what the verified Listing is compared with, never the coordinates that the reader shows.
   const shown = {...result, coordinates: {...result.coordinates, listingId: 'display-only'}};
   assert.equal((await projectBuyerListing(shown, {...options, verifier: createListingVerifierDouble(admitted(request, result))})).purchasable, true);

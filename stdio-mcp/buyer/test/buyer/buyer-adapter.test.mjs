@@ -26,7 +26,7 @@ const only = async (t, role, job) => (await open(t)).run(role, job);
  * the client when it saves the purchase and when it makes the text. */
 const CREATED = { listing: 1, verifier: 2, fee: 3, operations: 1, prompts: 1, cards: 1, terminals: 1 }, IN_PROGRESS = { class: 'progress', code: 'purchase_in_progress', retry: 'resume', transportInvoked: false, next: 'resume', message: null };
 /** What a repeat says about a purchase that ended without a yes. The saved purchase does not say whether the person declined or did not answer. */
-const NOT_GIVEN = { code: 'approval_not_given', message: 'This purchase ended before anything was signed; nothing was sent and nothing was paid.' };
+const NOT_GIVEN = { code: 'approval_not_given', message: 'This purchase ended before anything was sent, and nothing was paid.' };
 
 /** Recording ports for the step frame. Every call is one row, and `live` says whether the lock is held. */
 function framePorts({ history = [{ type: 'created' }, { type: 'one' }] } = {}) {
