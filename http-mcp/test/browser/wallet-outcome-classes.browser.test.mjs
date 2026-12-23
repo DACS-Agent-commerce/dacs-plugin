@@ -8,6 +8,10 @@ import { refuse } from '../../public/portal/embedded-wallet/wallet-fence.mjs';
 import { EmbeddedWalletError, boundaryAnswer, confirmationClass, knownRefusal } from '../../public/portal/embedded-wallet/outcome-classes.mjs';
 
 const KINDS = ['pay', 'create'];
+const USED_UP = {
+  pay: 'This payment was not sent and will not be sent again. This purchase can\'t go on. The wallet stays held.',
+  create: 'This Agreement was not sent and will not be sent again, and nothing was paid. This purchase can\'t go on. The wallet stays held.',
+};
 const posts = (w) => w.posts.map(({ extra }) => extra);
 const kindsOf = (w) => w.rows().map(({ kind }) => kind);
 // Everything a request can cause outside the page: signatures, binding phases and posts. Node reads are not effects.
@@ -57,7 +61,10 @@ for (const kind of KINDS) {
   }
 
   test(`${kind}: a save that fails before the confirm request can leave stays a refusal and sends nothing`, async (t) => {
-    for (const [saved, state, hold] of [['signed', 'held'], ['signed-held', 'withheld', true], ['confirm-started', 'withheld']]) for (const readable of [true, false]) {
+    const unsaved = 'The wallet could not save its record of this payment, so it sent nothing.';
+    const unopened = 'The wallet could not save this step. Nothing was signed or sent. End this purchase to use the wallet again.';
+    // Once signing may have started, records that cannot be read are answered as a used-up lane, never as an unused one.
+    for (const [saved, state, message, hold] of [['signing-started', 'held', unopened], ['signed', 'withheld', USED_UP[kind]], ['signed-held', 'withheld', unsaved, true], ['confirm-started', 'withheld', unsaved]]) for (const readable of [true, false]) {
       const w = await transactionWallet(t, kind);
       if (hold) w.onStop = () => { if (kindsOf(w).at(-1) === 'signed') w.stopped = true; };
       w.indexedDB.abortAt((rows) => {
@@ -67,7 +74,8 @@ for (const kind of KINDS) {
       }, new Error('the disk is full'));
       const answer = await w.send();
       assert.deepEqual([answer.success, answer.error, answer.data.state], [false,
-        { code: 'eb_persist_failed', message: 'The wallet could not save its record of this payment, so it sent nothing.' }, readable ? state : 'held'], saved);
+        { code: 'eb_persist_failed', message: readable ? message : USED_UP[kind] }, readable ? state : 'withheld'], saved);
+      assert.equal(w.inputs.length, Number(saved !== 'signing-started'));
       assert.deepEqual(posts(w), []);
       w.restore();
     }
@@ -75,15 +83,27 @@ for (const kind of KINDS) {
 
   test(`${kind}: a stop before signing is held, a stop before the confirm request is withheld, and neither sends anything`, async (t) => {
     const early = await transactionWallet(t, kind);
-    early.onStop = () => { if (early.tx) early.stopped = true; };
+    early.onStop = () => { if (early.prompts.length === 1) early.stopped = true; };
     const held = await early.send();
     assert.deepEqual([held.error?.code, held.error?.cause, held.data], ['writes_stopped', undefined, { lane: early.lane, state: 'held' }]);
     assert.deepEqual([early.inputs, early.rows(), posts(early)], [[], [], []]);
-    // Nothing was signed, so a new request may pay once the stop is gone.
+    // The lane was not opened, so a new request may pay once the stop is gone.
     early.onStop = undefined;
     early.stopped = false;
     assert.equal((await early.send()).success, true);
     early.restore();
+
+    // A stop after the lane was opened: nothing is signed, and nothing is signed for this operation later either.
+    const opened = await transactionWallet(t, kind);
+    opened.onStop = () => { if (opened.tx) opened.stopped = true; };
+    const stopped = await opened.send();
+    assert.deepEqual([stopped.error, stopped.data], [{ code: 'writes_stopped', message: USED_UP[kind] }, { lane: opened.lane, state: 'withheld' }]);
+    opened.onStop = undefined;
+    opened.stopped = false;
+    const again = await opened.send();
+    assert.deepEqual([again.error, again.data.state], [{ code: 'eb_lane_not_empty', message: USED_UP[kind] }, 'withheld']);
+    assert.deepEqual([opened.inputs, kindsOf(opened), posts(opened)], [[], ['signing-started'], []]);
+    opened.restore();
 
     for (const [record, at] of [['signed-held', 'signed'], ['confirm-withheld', 'confirm-started']]) {
       const w = await transactionWallet(t, kind);
@@ -156,13 +176,13 @@ for (const kind of KINDS) {
     assert.deepEqual([w.prompts, w.inputs, w.auths, posts(w)], [[], [], [], []]);
   });
 
-  test(`${kind}: a signer that fails before anything is signed answers sdk_error, held, without the signer's text`, async (t) => {
+  test(`${kind}: a signer that fails before anything is signed answers sdk_error, withheld, without the signer's text`, async (t) => {
     const w = await transactionWallet(t, kind);
     w.atInner = () => { throw Object.assign(new Error('signer text'), { code: 'made_up_code' }); };
     const answer = await w.send();
-    assert.deepEqual([answer.error.code, answer.error.cause, answer.data], ['sdk_error', undefined, { lane: w.lane, state: 'held' }]);
+    assert.deepEqual([answer.error, answer.data], [{ code: 'sdk_error', message: USED_UP[kind] }, { lane: w.lane, state: 'withheld' }]);
     assert.doesNotMatch(JSON.stringify(answer), /signer text|made_up_code/);
-    assert.deepEqual([w.rows(), posts(w)], [[], []]);
+    assert.deepEqual([w.inputs, kindsOf(w), posts(w)], [[], ['signing-started'], []]);
   });
 
   test(`${kind}: a code the wallet does not know is never shown, and its outcome is unknown`, async (t) => {
@@ -194,7 +214,7 @@ for (const kind of KINDS) {
       assert.deepEqual([answer.error.code, answer.error.cause, answer.data.state], ['outcome_unknown', undefined, 'unknown'], String(failing));
       assert.equal(answer.data.hash, failing < 2 ? undefined : w.signed.hash);
       assert.doesNotMatch(JSON.stringify([answer, history]), /signer text|made_up_code/);
-      assert.deepEqual([posts(w), kindsOf(w).at(-1)], [failing < 3 ? [] : ['confirmTx'], failing < 2 ? undefined : failing < 3 ? 'confirm-withheld' : 'broadcast-withheld']);
+      assert.deepEqual([posts(w), kindsOf(w).at(-1)], [failing < 3 ? [] : ['confirmTx'], [undefined, 'signing-started', 'confirm-withheld'][failing] ?? (failing < 3 ? undefined : 'broadcast-withheld')]);
       w.restore();
     }
   });

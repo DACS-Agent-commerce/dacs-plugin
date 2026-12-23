@@ -23,6 +23,17 @@ const CONFIRM_FAILURES = new Set(['confirm_rejected', 'confirm_unknown']);
 const HASH = /^[0-9a-f]{64}$/;
 const MESSAGES = { eb_persist_failed: 'The wallet could not save its record of this payment, so it sent nothing.',
   fee_limit_exceeded: "The network's fees for this step are above the limit you approved for it. Nothing was signed or sent. Cancel this purchase in ChatGPT." };
+const NOT_STARTED = 'The wallet could not save this step. Nothing was signed or sent. End this purchase to use the wallet again.';
+// A lane whose signing started and whose signed bytes were not saved: never sent, and never signed again.
+const USED_UP = {
+  pay: 'This payment was not sent and will not be sent again. This purchase can\'t go on. The wallet stays held.',
+  create: 'This Agreement was not sent and will not be sent again, and nothing was paid. This purchase can\'t go on. The wallet stays held.',
+};
+function refusalMessage(code, kinds, lane) {
+  if (kinds.includes('signing-started') && !kinds.includes('signed')) return USED_UP[/^\["create"/.test(lane) ? 'create' : 'pay'];
+  if (code === 'eb_persist_failed' && kinds.length === 0) return NOT_STARTED;
+  return MESSAGES[code] ?? 'The wallet refused this request. Nothing was sent.';
+}
 /** Whether a value is an object and not an array or null. */
 export const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
 const codeOf = (error) => { try { return typeof error?.code === 'string' ? error.code : null; } catch { return null; } };
@@ -62,7 +73,7 @@ export function boundaryAnswer(result, { lane, hash, nonce, kinds, suspended } =
   if (state !== 'unknown') {
     const cause = knownRefusal(result.cause);
     if (known === 'fee_limit_exceeded') Object.assign(data, { feesOs: own.feesOs, feeLimitOs: own.feeLimitOs });
-    return { code: known, message: MESSAGES[known] ?? 'The wallet refused this request. Nothing was sent.', state, data, ...(cause && cause !== known && { cause }) };
+    return { code: known, message: refusalMessage(known, kinds, lane), state, data, ...(cause && cause !== known && { cause }) };
   }
   const confirmation = !latest && result instanceof EmbeddedWalletError && !result.fromRelay && CONFIRM_FAILURES.has(code) ? code : null;
   const cause = confirmation ?? known ?? (code === 'outcome_unknown' ? knownRefusal(result.cause) : null) ?? (latest ? knownRefusal(latest.cause) : null) ?? shown?.code;

@@ -60,6 +60,8 @@ async function purchase(t) {
       if (message !== 'getNetworkInfo') return reply;
       const info = await reply.json();
       info.response.forks.osDenomination.activationHeight = 0;
+      // The page signs only for a node whose answer names the pinned chain.
+      info.response.chainIdentity = authority().chainIdentity;
       return Response.json(info);
     }
     const send = (changes = {}) => networkFetch(url, { ...init, headers: { ...init.headers, origin: PUBLIC_ORIGIN }, ...changes });
@@ -162,7 +164,7 @@ test('native payment and CREATE authenticate their one confirmed-hash claim', li
     const grant = p.grant();
     assert.deepEqual([grant.lane_stage, grant.confirmed_hash, grant.lease_hash], ['signed', signed.hash, digest(claim.leaseId)]);
     assert.deepEqual([p.s.node.confirms.at(-1), p.s.node.broadcasts.at(-1)], [signed, signed]);
-    assert.deepEqual(p.rows(kind), ['signed', 'confirm-started', 'confirm-acknowledged', 'broadcast-started', 'broadcast-acknowledged']);
+    assert.deepEqual(p.rows(kind), ['signing-started', 'signed','confirm-started', 'confirm-acknowledged', 'broadcast-started', 'broadcast-acknowledged']);
   }
   assert.deepEqual([p.s.node.confirms.length, p.s.node.broadcasts.length, refusals(p.s)], [2, 2, []]);
 });
