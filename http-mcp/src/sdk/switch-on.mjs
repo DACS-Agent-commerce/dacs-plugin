@@ -8,8 +8,8 @@
 // admission that admits no purchase action.
 //
 // After a successful startup binding, each buyer session (an account and one of
-// its linked wallets) gets its own authority reader, binding, listing verifier,
-// keyless source capability, protocol purchases and purchase service, built on the
+// its linked wallets) gets its own authority reader, binding, listing verifier, keyless source
+// capability, native inputs, protocol purchases and purchase service, built on the
 // session's first purchase action, lane read or automatic page recheck and never
 // shared. The session's protocol and every wallet bridge it selects take the one
 // process wallet journal and that source (./session-wallet-parts.mjs); the node
@@ -21,7 +21,7 @@
 // only selects among the account's own linked wallets. A call for a wallet its
 // account no longer owns, or by an expired handoff link, answers not_found before
 // any session. The paid purchase path is held (./purchase-hold.mjs): every purchase
-// action, and the delivery of a saved Agreement CREATE, refuses before a buyer
+// action after `prepare`, and the delivery of a saved Agreement CREATE, refuses before a buyer
 // session is built. An action on a purchase outside the Agreement mode
 // is refused with or without that hold. With the path open, an action on a purchase
 // held after a restart is refused by the recovery gate before a session opens. An
@@ -32,11 +32,12 @@
 // paid-write fee ceiling and the fee-capable chain reader. The server holds no buyer
 // key. A session also has its own seller transport, whose seller holds the session
 // key, and the resolver that says which seller address and approval reader a purchase
-// gets. The session's protocol is not given that transport, so no request reaches a
-// seller. Each passive relay call gets a keyless view over the process connection and
+// gets. The session's protocol takes that transport and the session's own native inputs
+// (./native-session-capabilities.mjs), and is not built when one is missing or another
+// session's. Each passive relay call gets a keyless view over the process connection and
 // the app's journal. Signed calls use the shared admission and registered transport behind
-// the hold. Closing ends every finished session at once, waits for every session
-// source to close, then closes the relay views, the signed relay transport
+// the hold. Closing ends every finished session at once, waits for every session's evidence
+// source and then its Agreement source to close, then closes the relay views, the signed relay transport
 // and the node connection; the app closes the journal and the database after that.
 // A new purchase is refused while the passive-only service, which a buyer needs to
 // check the delivery, cannot be built or lacks a reader.
@@ -69,6 +70,7 @@ import { createStartIntents } from '../portal/start-intent.mjs';
 import { PURCHASE_SERVICE_ACTIVE, PURCHASE_SERVICE_PASSIVE, createPurchasesOff, readActivationSeams } from './activation-seams.mjs';
 import { loadParticipantEnrollment } from './participant-enrollment.mjs';
 import { assertAgreementMode, assertPurchasePathOpen, purchasePathHeld } from './purchase-hold.mjs';
+import { checkNativeInputs, createNativeSessionCapabilities } from './native-session-capabilities.mjs';
 import { createSessionWalletParts } from './session-wallet-parts.mjs';
 import { anchorStands, endAgreement, lastAnchorEvent, releaseUnsentAgreement, withWalletRelease } from './unsent-agreement.mjs';
 import { withWithdrawalGuard } from './approval-withdrawal.mjs';
@@ -93,7 +95,7 @@ const COMPLETION_ACTIONS = new Set(['completionRequest', 'completionCountersign'
 // These continue a paid purchase once its seller commitment is saved; before it, a recheck continues the order.
 const COMMITTED_ACTIONS = new Set(['reportWalletResult', 'cancel', 'protocolRecheck']);
 // The private seller-session parts of each composed facade, keyed by that facade: its begin entry, its protocol factory
-// slot and the delegated effect boundary. No route or tool reaches them.
+// slot and the delegated effect boundary. No route or tool reaches them. A closing composition takes its own out.
 const sellerSessionParts = new WeakMap();
 const DECIMAL_OS = /^(?:0|[1-9][0-9]*)$/;
 // The two service declarations the client's protocol factory takes.
@@ -103,6 +105,17 @@ const TP1_SERVICES = Object.freeze([
 ]);
 
 const feeCeilingRequired = (why) => new ConfigError(`fee_ceiling_required: ${why}`, 'fee_ceiling_required');
+
+/**
+ * Runs a seller session's begin step on the running composition whose `purchases` this very object is. `request` is
+ * `{ accountId, wallet, action, args }`. Rejects TypeError for a copy of it, for any other value and once that composition
+ * started to close; otherwise it resolves or rejects as the admitted step does. No route or tool calls it.
+ */
+export async function invokeBuyerBegin(purchases, request) {
+  const parts = sellerSessionParts.get(purchases);
+  if (!parts) throw new TypeError('a begin step needs the purchases of a running server');
+  return parts.dispatchBuyerBegin(request);
+}
 
 /**
  * Returns the wallet bridge factory: `createPurchaseWalletBridge` of `walletBridgeNamespace` when given (tests), else of
@@ -784,8 +797,8 @@ function createPassiveReaders({ ops, accounts, now, open, settled, buildReader, 
  * buyer session of a purchase `readPurchase` returned, or null; and `close`, which ends the
  * sessions and closes their sources and the relay views before the connection. `preparedOwner` is a prepareSwitchOnOwner handle and
  * `recorderNamespace` the evidence recorder's subpath namespace, or null;
- * `nodeWalletNamespace` the node-wallet subpath namespace the keyless purchase
- * source is read from (the installed one when undefined);
+ * `nodeWalletNamespace` and `receiptsNamespace` the node-wallet and receipt subpath namespaces
+ * the keyless sources and native inputs are made from (the installed ones when undefined);
  * `listingVerifierFactory` replaces the client's createListingVerifier.
  * `preflight` is preflightSwitchOn's result; `stopped` the synchronous KILL
  * stop. Each buyer session's protocol purchases and purchase service, from
@@ -805,7 +818,7 @@ function createPassiveReaders({ ops, accounts, now, open, settled, buildReader, 
  * only with a database error.
  */
 export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordinates, challenges, directory, chain, fetchImpl, now, logger, stopped, preflight,
-  held = new Map(), purchaseClientNamespace = installedClient, preparedOwner = null, recorderNamespace = null, nodeWalletNamespace, listingVerifierFactory = createListingVerifier }) {
+  held = new Map(), purchaseClientNamespace = installedClient, preparedOwner = null, recorderNamespace = null, nodeWalletNamespace, receiptsNamespace, listingVerifierFactory = createListingVerifier }) {
   // Both purchase factories compare each paid write's network fee with the ceiling, so the chain reader must read it.
   if (typeof chain?.getTransactionFees !== 'function') throw feeCeilingRequired('the chain reader does not read the network fee');
   const { feeCeilingOs, createPurchaseWalletBridge } = preflight;
@@ -854,11 +867,12 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
     return { admission, verifier: registering(listingVerifierFactory({ admission, directory, chain })) };
   };
   const atStartup = startupResult.ok ? objectsFor(startupResult.binding) : null;
-  // The one seam read: the evidence recorder, and the keyless source with the missing list the session parts check.
-  const { evidenceRecorderFactory: recorderFactory, keylessPurchaseSource, missing } = readActivationSeams(undefined, { recorderNamespace, nodeWalletNamespace });
+  // The one seam read: the evidence recorder, the keyless source and the native session functions, with the missing list their factories check.
+  const { evidenceRecorderFactory: recorderFactory, keylessPurchaseSource, missing, ...nativeParts } = readActivationSeams(purchaseClientNamespace, { recorderNamespace, nodeWalletNamespace, receiptsNamespace });
   // The journal the evidence ports bound, or null before that.
   let boundJournal = null;
   const walletParts = createSessionWalletParts({ journalOf: () => boundJournal, owner, stopped, feeCeilingOs, keylessPurchaseSource, missing, logger });
+  const nativeCapabilities = createNativeSessionCapabilities({ ...nativeParts, accounts, owner, stopped, feeCeilingOs, missing, logger });
 
   // The authority token of one buyer session. A build that lost its session meanwhile answers not_found either way.
   async function admitSession({ binding, currentLocal }, key) {
@@ -884,7 +898,8 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
     linkOf: accounts.walletLinkGeneration,
     // Set by close() below, before its first await.
     shuttingDown: () => closing,
-    dispose: (session) => walletParts.closeSession(session),
+    // Both are detached in this turn; the evidence source closes first.
+    dispose: (session) => walletParts.closeSession(session, nativeCapabilities.closeSession(session)),
     build: sessionBuilder(async ({ accountId, wallet, key }) => {
       const claim = claimForAddress(wallet);
       let binding;
@@ -895,7 +910,7 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
       }
       if (!key.current()) throw notFound();
       const { admission, verifier: listingVerifier } = objectsFor(binding, key);
-      const { journal, sourceCapability, rpcUrl, network } = await walletParts.partsFor({ session: key.session, admission });
+      const parts = await walletParts.partsFor({ session: key.session, admission }), { journal, sourceCapability, rpcUrl, network } = parts;
       if (!key.current()) throw notFound();
       const token = await admitSession(admission, key);
       // A new purchase needs portalEvidence to return its approval link. Keep the
@@ -912,11 +927,6 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
       } }, { accountId, wallet, admission });
       const bridgeFor = createBridgeSelector({ createPurchaseWalletBridge, contextOf: () => ({ journal, sourceCapability }),
         requestWalletFor: (operationId) => delivery.walletFactoryFor(operationId), rpcUrl, network });
-      // One protocol per session, built with the service's own stop, ceiling and chain over the session's journal and source.
-      const protocol = createProtocolPurchases({ admission, db, ops, coordinates, store: purchaseStore, fetchImpl, now, stopped, feeCeilingOs, chain,
-        dacsProtocol: { walletAgreement: { bridgeFor, rpcUrl, network, journal, sourceCapability, readAgreementDelivery: delivery.releaseRecord } } });
-      // `record.protocol` stays null until a session is built with its transport (buildProtocolForBuyer). The service's own
-      // protocol above knows no seller transport, so the client refuses every seller request before it is made.
       const { readVerifiedSeller, isBuyerRecovery } = sellerGate, { currentLocal } = admission;
       const record = { accountId, wallet, binding, admission, admitted: Object.freeze({ ...admission }), verifier, token, sources: null, protocol: null,
         boundary: effectBoundary({ binding, currentLocal, stopped, feeCeilingOs }), ...sellerSessionInputs({ db, accountId, wallet, admission, now, readVerifiedSeller }) };
@@ -926,7 +936,16 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
       if (transport.sessionPolicyFor !== sessionPolicyFor || transport.effectBoundary !== effects || transport.delegatedCommandsFor !== delegatedCommandsFor) {
         throw new TypeError('the seller transport does not carry the inputs of this buyer session');
       }
-      return Object.assign(record, { delegatedCommandsFor, transport, service: createPurchaseService({ ...shared, admission, verifier, protocol, stopped, feeCeilingOs }) });
+      const { buyerAccess, receiptFeeCeilings, buyerMandateCapOs, ...native } = await nativeCapabilities.forSession({ session: key.session, accountId, wallet, admission, parts });
+      if (!key.current()) throw notFound();
+      // One protocol per session, built with the service's own stop, ceiling and chain over the session's own inputs. Without
+      // its delivery inputs the client would prepare a purchase whose delivery nobody can check, so they are checked here.
+      const made = { ...native, sellerTransport: transport };
+      const dacsProtocol = { walletAgreement: { bridgeFor, rpcUrl, network, journal, sourceCapability, readAgreementDelivery: delivery.releaseRecord }, ...made };
+      checkNativeInputs({ session: key.session, made, dacsProtocol });
+      const protocol = buildProtocolForBuyer({ accountId, wallet, admission, stopped, chain, feeCeilingOs, db, store: purchaseStore, ops, coordinates, now, fetchImpl,
+        buyerAccess, receiptFeeCeilings, buyerMandateCapOs, dacsProtocol, listingVerifier: verifier, service: TP1_SERVICES[0] });
+      return Object.assign(record, { protocol, delegatedCommandsFor, transport, service: createPurchaseService({ ...shared, admission, verifier, protocol, stopped, feeCeilingOs }) });
     }),
   });
   const buyerFor = buyerResolver({ ops, accounts, now });
@@ -955,7 +974,10 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
   const off = createPurchasesOff();
   function buildReader() {
     const options = { admission: atStartup.admission, stopped, passiveOnly: true };
-    const protocol = createProtocolPurchases({ ...options, db, ops, coordinates, store: purchaseStore, fetchImpl, now, chain });
+    // Without a buyer access the client refuses to read a purchase that declares a seller commitment. This reader signs
+    // and sends nothing, and the readers above check the account and, where it matters, the wallet's link.
+    const buyerAccess = Object.freeze({ assertWallet() {} });
+    const protocol = createProtocolPurchases({ ...options, db, ops, coordinates, store: purchaseStore, fetchImpl, now, chain, buyerAccess });
     return createPurchaseService({ ...shared, ...options, verifier: atStartup.verifier, protocol });
   }
   const passive = atStartup ? createPassiveReaders({ ops, accounts, now, open, settled, buildReader, tokens, off, held, pathHeld: purchasePathHeld, admitEffect,
@@ -971,7 +993,7 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
     }
     const { accountId, wallet, operation } = buyerFor(args);
     assertAgreementMode(name, { args, operation });
-    assertPurchasePathOpen();
+    assertPurchasePathOpen(name);
     return { accountId, wallet };
   }
   function admitAction(name, args) {
@@ -1152,9 +1174,10 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
   let closed = null;
   function close() {
     closing = true;
+    sellerSessionParts.delete(purchases);
     retireAll();
     closed ??= (async () => {
-      await closeStep('session_sources', () => walletParts.close());
+      await closeStep('session_sources', () => walletParts.close(nativeCapabilities.close()));
       await closeStep('relay_views', () => Promise.all([...closeViews].map(dispose => dispose())));
       await closeStep('relay_transport', () => signedTransport?.close());
       await closeStep('node_connection', () => owner?.close());

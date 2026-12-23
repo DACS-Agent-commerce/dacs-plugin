@@ -10,7 +10,7 @@ const { sha256Hex } = await import('../src/util/ids.mjs');
 const { PURCHASE_SERVICE_ACTIVE, PURCHASE_SERVICE_PASSIVE } = await import('../src/sdk/activation-seams.mjs');
 const { composeSdkPurchasesOn, preflightSwitchOn } = await import('../src/sdk/switch-on.mjs');
 const { linkedUser } = await import('./helpers/flows.mjs');
-const { AGREEMENT_PROFILE, capturedClient, passiveReads, prepareArgs, prepareRefused, purchaseArgs, recoveryRow, recoveryWorld, routedFetch, signingPurchase, verifiedPrepare } = await import('./helpers/switch-on-world.mjs');
+const { AGREEMENT_PROFILE, capturedClient, passiveReads, prepareArgs, purchaseArgs, recoveryRow, recoveryWorld, routedFetch, signingPurchase, verifiedPrepare } = await import('./helpers/switch-on-world.mjs');
 const { agreementParts } = await import('./helpers/installed-purchases.mjs');
 const { SELLER, sellerVerifier } = await import('./helpers/admitted-session.mjs');
 const { noncedNode } = await import('./helpers/purchase-hold-world.mjs');
@@ -49,7 +49,8 @@ test("the gate runs exactly once before each admitted action, never for prepare 
   assert.deepEqual(Object.keys(readers).sort(), [...PURCHASE_SERVICE_PASSIVE].sort());
   for (const read of Object.values(readers)) await read();
   assert.deepEqual(calls, []);
-  await assert.rejects(sdk.purchases.prepare(prepareArgs(world.h, world.user)), prepareRefused);
+  // The client counts the buyer's seeded purchases as open, so its own limit answers.
+  await assert.rejects(sdk.purchases.prepare(prepareArgs(world.h, world.user)), error => error.code === 'unpaid_purchase_account_limit' && error.cause === undefined);
   assert.deepEqual(calls, []);
 });
 

@@ -195,8 +195,10 @@ test('each fixed SDK part refuses by its plain label when omitted', async (t) =>
   const bridgeNamespace = await import('@kynesyslabs/dacs-client/purchase/wallet-bridge');
   const options = { recorderNamespace, bridgeNamespace };
   assert.deepEqual(readActivationSeams(client, options).missing, []);
+  const { PAID_WRITE_FEE_CEILING_OS: ceiling, ...withoutFeeCeiling } = client;
+  assert.equal(typeof ceiling, 'string');
   for (const [part, name, root, namespaces] of [
-    ['fee ceiling', 'PAID_WRITE_FEE_CEILING_OS', {}, options],
+    ['fee ceiling', 'PAID_WRITE_FEE_CEILING_OS', withoutFeeCeiling, options],
     ['evidence-recorder', 'createPurchaseEvidenceRecorder', client, { bridgeNamespace }],
     ['wallet bridge', 'createPurchaseWalletBridge', client, { recorderNamespace, bridgeNamespace: null }],
   ]) {
@@ -248,7 +250,7 @@ test('the final admitted pin exposes one 18 DEM fee ceiling to both purchase fac
   const recorderNamespace = await import('@kynesyslabs/dacs-client/purchase/evidence-recorder');
   const h = await startHarness({ configure: loadedOn(), fetchImpl: routedFetch(tp1Node()), appOptions: { purchaseClientNamespace, recorderNamespace } });
   t.after(() => h.close());
-  await assert.rejects(h.app.services.purchases.prepare(prepareArgs(h, await linkedUser(h))), { code: 'dacs_protocol_unavailable' });
+  await assert.rejects(h.app.services.purchases.prepare(prepareArgs(h, await linkedUser(h))), { code: 'listing_not_transactable' });
   assert.deepEqual(built.map(([name]) => name).sort(), ['createProtocolPurchases', 'createPurchaseService']);
   for (const [, options] of built) {
     assert.equal(options.feeCeilingOs, client.PAID_WRITE_FEE_CEILING_OS);

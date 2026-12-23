@@ -7,7 +7,9 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
+import { canonicalize, logicalToStorageProgramName } from '@kynesyslabs/dacs';
 import { assertTp1Binding } from '@kynesyslabs/dacs/wire';
+import { admittedSessionWorld } from './helpers/admitted-session.mjs';
 import { databaseRows } from './helpers/database-rows.mjs';
 import { linkedUser, tool } from './helpers/flows.mjs';
 import { FIXTURE_CHAIN, NODE_ORIGIN, TRANSPORT_AUTHORITY, accountOf, purchaseArgs, recordingClient, routedFetch, seedHandoffPurchase, switchOnHarness, switchedOn, tp1Node } from './helpers/switch-on-world.mjs';
@@ -18,10 +20,12 @@ import { createLogger } from '../src/util/log.mjs';
 import { createPortalRouter } from '../src/portal/routes.mjs';
 import { createAgreementCreateRouter } from '../src/portal/agreement-create-routes.mjs';
 import { composeSdkPurchasesOn, preflightSwitchOn, prepareSwitchOnOwner } from '../src/sdk/switch-on.mjs';
-import { openDurableWalletJournal } from '@kynesyslabs/dacs-client/wallet/durable-journal';
+import { openDurableWalletJournal, walletLane, walletLaneKey } from '@kynesyslabs/dacs-client/wallet/durable-journal';
 import { purchaseStore, transaction } from '../src/store/database.mjs';
 import { RelayAccessError } from '../src/wallet/relay-access.mjs';
 
+// The client exports no subpath for its retained payment proof, so it is loaded by file next to the package entry.
+const { purchaseCommitment, sellerCommitmentWitness } = await import(new URL('./dacs/retained-native-lane-proof.mjs', import.meta.resolve('@kynesyslabs/dacs-client')));
 const PORT_NAMES = ['chain', 'delivery', 'journal', 'purchases', 'readPurchase', 'recorder', 'starts'];
 const LOCAL = { endpoint: `${NODE_ORIGIN}/`, transportAuthority: TRANSPORT_AUTHORITY, connectionId: 'test-connection' };
 
@@ -239,7 +243,7 @@ test('one facade reaches services, both routers and the evidence ports, and the 
     assert.equal(options.chain, h.app.services.chain);
     for (const name of ['feeCeilingOs', 'dacsProtocol', 'journal']) assert.ok(!(name in options));
   }
-  await assert.rejects(purchases.nativePaymentLaneRead({ operationId: id, token }), { code: 'dacs_protocol_unavailable' });
+  await assert.rejects(purchases.nativePaymentLaneRead({ operationId: id, token }), { code: 'native_payment_lane_held' });
   assert.equal(factories.length, 4);
   for (const options of factories) assert.equal(options.stopped, factories[2].stopped);
 });
@@ -253,7 +257,7 @@ test('with actions admitted a live buyer session supplies the approval link and 
     return [approvalUrl, purchases.portalEvidence(operation).actionable];
   };
   assert.deepEqual(read(), [null, false]);
-  await assert.rejects(purchases.nativePaymentLaneRead({ operationId: id, token }), { code: 'dacs_protocol_unavailable' });
+  await assert.rejects(purchases.nativePaymentLaneRead({ operationId: id, token }), { code: 'native_payment_lane_held' });
   const live = read();
   assert.match(live[0], /\/portal\/purchase\//);
   assert.equal(live[1], true);
@@ -264,15 +268,70 @@ test('with actions admitted a live buyer session supplies the approval link and 
   assert.equal(calls[1].result.actionable, false);
 });
 
-test("without the payment session settings the lane read answers the client's own dacs_protocol_unavailable and never the active lane", async t => {
-  const { h, user, purchases, ops, calls } = await buyerApp(t);
-  const { operation, handoffToken } = ops.createIdempotent({ ...purchaseArgs(h, user), status: 'approved' });
-  const rows = databaseRows(h.app.db);
-  const read = purchases.nativePaymentLaneRead({ operationId: operation.id, token: handoffToken, key: 'lane' });
-  await assert.rejects(read, { code: 'dacs_protocol_unavailable' });
-  assert.deepEqual(calls.map(c => c.name), ['nativePaymentLaneRead']);
-  assert.equal(await read.catch(e => e), await calls[0].result.catch(e => e));
-  assert.equal(databaseRows(h.app.db), rows);
+/**
+ * Turns `buyer`'s prepared purchase into one whose payment was approved and handed out once, in the app's own stores and journal,
+ * with its Agreement's transaction on the wallet's lane. Resolves `{ operationId, token, key, retained }`, `key` naming the lane.
+ */
+async function handedOutPayment(world, buyer) {
+  const { prepared: { id: operationId, terms }, approvalUrl } = await world.openSession(buyer);
+  const { db, services: { ops, coordinates, clientJournal } } = world.h.app;
+  const { payee } = terms.seller, { amountOs } = terms.price, payload = { fixture: 'payment' }, at = new Date().toISOString();
+  const retained = { stage: 'broadcast-accepted', hash: 'c'.repeat(64), nonce: 1 };
+  const commitment = { signer: terms.seller.claim, contentHash: 'd'.repeat(64), committedAt: at, verifiedAt: at };
+  const proof = { proofVersion: '1', chainIdentity: terms.domain.chainIdentity, writer: buyer.wallet, operation: 'create', signedTransactionHash: retained.hash, finalityProofHash: 'f'.repeat(64),
+    nativeRead: { programName: logicalToStorageProgramName('agreement'), valueHash: 'e'.repeat(64), observedAt: 1 } };
+  const anchorReceipt = { receiptVersion: '1', substrate: 'demos', finalityProfile: 'demos-bft-confirmed-native-read', state: 'finalized', observationDisposition: 'established',
+    logicalAddress: 'agreement', nativeAddress: 'stor-fixture', contentHash: 'e'.repeat(64), transactionRef: { kind: 'demos-storage-program', value: retained.hash }, writer: 'did:demos:agent:' + buyer.wallet.slice(2),
+    nonce: String(retained.nonce), observedAt: 1, blockRef: { id: 'block', height: '1', timestamp: 1 }, evidence: { kind: 'demos-bft-write-proof-v1', value: Buffer.from(canonicalize(proof)).toString('base64url') } };
+  const state = ops.get(buyer.accountId, operationId).state;
+  Object.assign(state.protocol, { stage: 'seller-committed', nativePaymentLaneIssued: true, commitment, agreement: { terms: { payee, price: { amountOs } }, anchorReceipt } });
+  db.prepare("UPDATE operations SET status = 'payment_handoff', state = ? WHERE id = ?").run(JSON.stringify(state), operationId);
+  const operation = ops.get(buyer.accountId, operationId);
+  db.prepare("INSERT INTO challenges (id, nonce, purpose, account_id, binding, message, issued_at, expires_at) VALUES ('challenge', 'nonce', 'approval', ?, '{}', 'message', ?, ?)").run(buyer.accountId, at, at);
+  db.prepare("INSERT INTO approvals (id, operation_id, challenge_id, signer_address, terms_hash, signature, approved_at) VALUES ('approval', ?, 'challenge', ?, ?, 'signature', ?)").run(operationId, buyer.wallet, operation.termsHash, at);
+  const { payloadHash, nonceFence, expectedNonce } = coordinates.save({ operationId, kind: 'purchase', network: terms.network, from: buyer.wallet, target: payee, amountOs, nonceFence: 1, expectedNonce: 2, payload });
+  ops.record(operationId, 'payment_handoff', { recheck: state.preparedVerification.evidence.chainMode, commitment: purchaseCommitment(operation), sellerCommitmentWitness: sellerCommitmentWitness(commitment), payloadHash, nonceFence, expectedNonce });
+  ops.record(operationId, 'protocol_native_wallet_guard_issued', { createHash: retained.hash, createNonce: retained.nonce });
+  const key = walletLane({ network: terms.network, chainIdentity: terms.domain.chainIdentity, address: buyer.wallet });
+  // Written as the client's receipt readback leaves it: a lane view stores no accepted broadcast.
+  await clientJournal.put(walletLaneKey(key), retained);
+  return { operationId, token: new URLSearchParams(new URL(approvalUrl).hash.slice(1)).get('t'), key, retained };
+}
+
+test('with KILL present an authenticated lookup and two lane reads return the retained lane, and nothing is refreshed, signed, sent or written', async t => {
+  const world = await admittedSessionWorld(t), buyer = await world.linkBuyer();
+  const { operationId, token, key, retained } = await handedOutPayment(world, buyer);
+  const { db, services: { purchases, clientJournal, ops } } = world.h.app;
+  writeFileSync(join(world.h.dataDir, 'KILL'), '');
+  const { captured, counters, node } = world;
+  const kept = async () => ({ rows: databaseRows(db), journal: await clientJournal.entries(), built: [captured.protocols.length, captured.sources.length, captured.native.length],
+    asked: [counters.walletRequests, counters.sellerRequests, captured.bridges.length, node.writes.length] });
+  const before = await kept(), read = (lane = key) => purchases.nativePaymentLaneRead({ operationId, token, key: lane });
+  assert.equal(purchases.portalOperation(operationId, token).id, operationId);
+  for (let time = 0; time < 2; time += 1) assert.deepEqual(await read(), { record: { readback: true, retained } });
+  assert.deepEqual(await kept(), before);
+  assert.deepEqual(before.built.slice(0, 2), [1, 1]);
+  assert.deepEqual(before.asked, [0, 0, 0, 0]);
+  // A foreign lane or link, and each part of the retained proof when it no longer holds, gives the client's own refusal.
+  await assert.rejects(read('another-lane'), { code: 'wallet_lane_mismatch' });
+  await assert.rejects(purchases.nativePaymentLaneRead({ operationId, token: 'x'.repeat(43), key }), { code: 'not_found' });
+  const row = db.prepare('SELECT terms, state FROM operations WHERE id = ?').get(operationId);
+  const changed = async (sql, value, restore, code) => {
+    db.prepare(sql).run(value, operationId);
+    const rows = databaseRows(db);
+    await assert.rejects(read(), { code });
+    assert.equal(databaseRows(db), rows);
+    db.prepare(sql).run(restore, operationId);
+  };
+  await changed('UPDATE approvals SET signer_address = ? WHERE operation_id = ?', `0x${'9'.repeat(64)}`, buyer.wallet, 'native_payment_lane_held');
+  const terms = JSON.parse(row.terms), state = JSON.parse(row.state);
+  await changed('UPDATE operations SET terms = ? WHERE id = ?', JSON.stringify({ ...terms, domain: { ...terms.domain, chainIdentity: FIXTURE_CHAIN } }), row.terms, 'native_payment_lane_unverified');
+  await changed('UPDATE operations SET state = ? WHERE id = ?', JSON.stringify({ ...state, protocol: { ...state.protocol, nativePaymentLaneIssued: undefined } }), row.state, 'native_payment_lane_held');
+  assert.deepEqual(await read(), { record: { readback: true, retained } }, 'the restored proof reads again');
+  assert.deepEqual((({ built, asked, journal }) => ({ built, asked, journal }))(await kept()), { built: before.built, asked: before.asked, journal: before.journal });
+  // A second handoff makes the issued guard stale.
+  ops.record(operationId, 'payment_handoff', ops.history(operationId).findLast(({ type }) => type === 'payment_handoff').data);
+  await assert.rejects(read(), { code: 'native_payment_lane_unverified' });
 });
 
 test("a purchase inserted with the client's arguments is readable by link and job id until the link expires", async t => {

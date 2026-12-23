@@ -22,6 +22,7 @@ const { createLogger } = await import('../src/util/log.mjs');
 const { createStopFileCheckSync } = await import('../src/stop-file.mjs');
 const { composeSdkPurchasesOn, createBridgeSelector, prepareSwitchOnOwner } = await import('../src/sdk/switch-on.mjs');
 const { linkedUser } = await import('./helpers/flows.mjs');
+const { SELLER_ENDPOINT, admittedSessionWorld } = await import('./helpers/admitted-session.mjs');
 const { NODE_ORIGIN, prepareArgs, prepareRefused, routedFetch, seedHandoffPurchase, switchOnHarness, switchedOn, tp1Node } = await import('./helpers/switch-on-world.mjs');
 
 const silentLogger = () => createLogger({ level: 'error', sink: () => {} });
@@ -31,6 +32,9 @@ function scratchDir(t, prefix) {
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   return directory;
 }
+
+// The seven inputs a buyer session's protocol is built with.
+const PROTOCOL_MEMBERS = ['demDeliveryContext', 'nativeAgreementPayment', 'nativeDemDelivery', 'nativePaymentEvidence', 'nativeSellerCommitment', 'sellerTransport', 'walletAgreement'];
 
 /** A switch-on configuration over NODE_ORIGIN with its own data directory. */
 function directConfig(t) {
@@ -127,12 +131,18 @@ test('the pinned purchase factories take the same synchronous stop source and th
   // A buyer session gets one protocol and one service, given the same stop, the installed ceiling and the public reader.
   const { namespace, calls } = factorySpies();
   const recorded = sourceRecorder();
-  const { h } = await switchOnHarness(t, { appOptions: { purchaseClientNamespace: namespace, nodeWalletNamespace: recorded.namespace } });
+  const world = await admittedSessionWorld(t, { appOptions: { purchaseClientNamespace: namespace }, nodeWalletNamespace: recorded.namespace });
+  const { h } = world;
   assert.equal(h.app.services.switchOn.startupResult.ok, true);
   assert.deepEqual([calls.service.length, calls.protocol.length], [0, 0], 'nothing is built before a purchase action');
-  const user = await linkedUser(h);
-  await assert.rejects(h.app.services.purchases.prepare(prepareArgs(h, user, 'pinned-1')), prepareRefused);
-  assert.deepEqual([calls.service.length, calls.protocol.length], [1, 1]);
+  const buyer = await world.linkBuyer();
+  // openSession checks that the terms declare every native input and that no seller and no wallet was asked.
+  const { prepared } = await world.openSession(buyer);
+  assert.equal(h.app.services.ops.get(buyer.accountId, prepared.id).status, 'agreement_pending', 'the purchase was created');
+  assert.equal(prepared.terms.protocol.sellerAgent, SELLER_ENDPOINT, 'the seller address comes from the verified Listing');
+  const pairs = (passiveOnly) => [calls.service, calls.protocol].map((list) => list.filter(({ options }) => (options.passiveOnly === true) === passiveOnly).length);
+  assert.deepEqual(pairs(false), [1, 1], 'one buyer-session pair');
+  assert.deepEqual(pairs(true), [1, 1], "registering the verified seller needs the process's one passive reader");
   const [{ options: service }] = calls.service;
   const [{ options: protocol, built: protocolObject }] = calls.protocol;
   assert.equal(typeof service.stopped, 'function');
@@ -141,9 +151,10 @@ test('the pinned purchase factories take the same synchronous stop source and th
   for (const options of [service, protocol]) {
     assert.equal(options.feeCeilingOs, installedClient.PAID_WRITE_FEE_CEILING_OS);
     assert.equal(options.feeCeilingOs, '18000000000');
-    assert.deepEqual(Object.keys(options).filter((key) => /fee|ceiling/i.test(key)), ['feeCeilingOs'], 'no other fee input');
+    assert.deepEqual(Object.keys(options).filter((key) => /fee|ceiling/i.test(key)), options === protocol ? ['feeCeilingOs', 'receiptFeeCeilings'] : ['feeCeilingOs'], 'no other fee input');
     assert.equal(options.chain, h.app.services.chain, 'the one chain reader');
   }
+  assert.deepEqual(protocol.receiptFeeCeilings, { payFeeCeilingOs: service.feeCeilingOs, anchorFeeCeilingOs: service.feeCeilingOs }, 'both receipt ceilings are the paid write ceiling');
   assert.equal(service.protocol, protocolObject, 'the service is built over the session protocol');
   assert.equal(service.admission, protocol.admission);
   const chain = h.app.services.chain;
@@ -152,7 +163,7 @@ test('the pinned purchase factories take the same synchronous stop source and th
   assert.equal(chain.network, h.config.chain.network);
   assert.equal(chain.network, TP1_APPROVED_IDENTITY_RECORD.network);
   assert.equal(chain.rpcOrigin, new URL(NODE_ORIGIN).origin);
-  assert.deepEqual(Object.keys(protocol.dacsProtocol), ['walletAgreement']);
+  assert.deepEqual(Object.keys(protocol.dacsProtocol).sort(), PROTOCOL_MEMBERS);
   const { walletAgreement } = protocol.dacsProtocol;
   assert.equal(Object.hasOwn(walletAgreement, 'sellerEndpoint'), false, 'no seller address is passed');
   assert.equal(walletAgreement.journal, h.app.services.clientJournal, 'the process journal');
@@ -213,7 +224,7 @@ test('the pinned factories reject an async stop seam and keep the KILL source sy
   assert.deepEqual(touched, []);
 });
 
-test('preparing an Agreement purchase refuses before any wallet bridge is built', async (t) => {
+test('preparing an Agreement purchase refuses an unverified Listing before any wallet bridge is built', async (t) => {
   const { namespace, calls } = factorySpies();
   const bridge = bridgeSpy();
   const origins = [];
@@ -221,13 +232,14 @@ test('preparing an Agreement purchase refuses before any wallet bridge is built'
   const user = await linkedUser(h);
   const [originsBefore, readsBefore] = [origins.length, node.reads.length];
   await assert.rejects(h.app.services.purchases.prepare(prepareArgs(h, user, 'held-1')), prepareRefused);
-  assertOnlyBindingReads({ h, origins, node, originsBefore, readsBefore }, 4, 'the refused prepare');
+  assertOnlyBindingReads({ h, origins, node, originsBefore, readsBefore }, 7, 'the refused prepare');
   const [{ options, built: protocol }] = calls.protocol;
   const { walletAgreement } = options.dacsProtocol;
   assert.equal(walletAgreement.journal, h.app.services.clientJournal);
   assert.equal(walletAgreement.sourceCapability.journal, walletAgreement.journal);
-  // Without the Listing verifier and the service the offline Agreement mode is unavailable, so prepareTerms refuses before bridgeFor.
-  assert.equal(protocol.supportsMode(OFFLINE_AGREEMENT_MODE), false);
+  // The session protocol supports the offline Agreement mode, so the Listing check is what refuses.
+  assert.equal(protocol.supportsMode(OFFLINE_AGREEMENT_MODE), true);
+  assert.deepEqual(Object.keys(options.dacsProtocol).sort(), PROTOCOL_MEMBERS);
   assert.deepEqual(bridge.calls, [], 'no wallet bridge was built');
 });
 
@@ -249,8 +261,8 @@ test('two purchases select separate bridges through one buyer-session protocol a
   assert.equal(calls.service[0].options.protocol, calls.protocol[0].built);
   assert.equal(calls.service[1].options.protocol, calls.protocol[1].built);
   assert.deepEqual(bridge.calls, []);
-  // Each new session binds and builds its source (one read more); the second purchase of a session reads once.
-  assertOnlyBindingReads({ h, origins, node, originsBefore, readsBefore }, 9, 'the refused purchases');
+  // Building each session takes five reads; each purchase and its Listing check read once each.
+  assertOnlyBindingReads({ h, origins, node, originsBefore, readsBefore }, 16, 'the refused purchases');
 
   // (b) The selector over an injected test context and a spy receiver standing in for the walletAgreement configuration.
   const journal = laneJournal();
@@ -362,7 +374,7 @@ test('one buyer session builds one protocol and one purchase service that share 
   assert.equal(configuration.sourceCapability, recorded.sources[0]);
   assert.equal(typeof configuration.requestWallet, 'function');
   assert.equal(h.app.db.prepare('SELECT COUNT(*) AS n FROM agreement_create_deliveries').get().n, 0, 'no wallet request reached the CREATE delivery');
-  assertOnlyBindingReads({ h, origins, node, originsBefore, readsBefore }, 9, 'the buyer session');
+  assertOnlyBindingReads({ h, origins, node, originsBefore, readsBefore }, 16, 'the buyer session');
 });
 
 /** An atomic buyer-wallet journal double whose withWalletLock runs each lane's work one at a time; `locks` counts lock takes. */

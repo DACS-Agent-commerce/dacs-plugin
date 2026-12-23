@@ -1,22 +1,7 @@
 // While the purchase hold is closed nothing is freed, ended, signed or sent, and a status read changes nothing at any time.
-// This file's own load hook opens `prepare` alone, and only while `prepareOpen(true)` stands; every other action keeps the hold.
+// Only `prepare` is open; every other action keeps the hold.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { registerHooks } from 'node:module';
-
-const EDITS = new Map([['../src/sdk/purchase-hold.mjs', ['export function assertPurchasePathOpen() {\n  if (PURCHASE_PATH_HELD)',
-  "export function assertPurchasePathOpen(name) {\n  if (PURCHASE_PATH_HELD && !(name === 'prepare' && globalThis.TEST_prepareOpen))"]],
-['../src/sdk/switch-on.mjs', ['    assertPurchasePathOpen();\n', '    assertPurchasePathOpen(name);\n']]].map(([file, edit]) => [new URL(file, import.meta.url).href, edit]));
-registerHooks({
-  load(url, context, nextLoad) {
-    const loaded = nextLoad(url, context), edit = EDITS.get(url);
-    if (!edit) return loaded;
-    const parts = String(loaded.source).split(edit[0]);
-    assert.equal(parts.length, 2, `${url} asks for the open path once`);
-    return { ...loaded, source: parts.join(edit[1]) };
-  },
-});
-const prepareOpen = value => { globalThis.TEST_prepareOpen = value; };
 
 const { purchasePathHeld } = await import('../src/sdk/purchase-hold.mjs');
 const { OperationError } = await import('../src/operations.mjs');
@@ -32,8 +17,6 @@ const refusal = (code, details) => new OperationError(code, `TEST ${code}`, deta
 
 async function heldWorld(t) {
   assert.equal(purchasePathHeld(), true, 'the shipped hold stands');
-  prepareOpen(true);
-  t.after(() => prepareOpen(false));
   const w = await releaseWorld(t), buyer = await w.linkBuyer();
   await w.nextPrepare(buyer); // opens the buyer's session
   return { w, buyer };
@@ -54,10 +37,8 @@ test('with the purchase hold closed cancel and prepare reach no release call, jo
   w.end(buyer, stranded, 'cancelled');
   await assert.rejects(w.cancel(buyer, stranded), held);
   assert.equal(await w.nextPrepare(buyer), undefined, 'prepare alone is open, and its answer has no release');
-  prepareOpen(false);
   const saved = await w.saved();
   await assert.rejects(w.cancel(buyer, stranded), held);
-  await assert.rejects(w.nextPrepare(buyer), held);
   assert.equal(await w.saved(), saved);
   assert.deepEqual([w.asked, await stranded.plan(), wireCounts(w)], [[], plan, before]);
 

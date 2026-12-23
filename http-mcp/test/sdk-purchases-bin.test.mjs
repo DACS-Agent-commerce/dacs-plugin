@@ -211,9 +211,9 @@ test('a real KILL file stops CREATE delivery while the bin remains live', async 
   }
   assert.equal(node.requests.length, readsBefore, 'the stopped routes read nothing');
   assert.equal((await prepare(bin, user, 'enabled-kill-1')).error, 'writes_stopped');
-  // Opening the buyer's session reads the chain once, building its source once more and admitting it a third time. The
-  // client then checks the stop before its own binding read.
-  assert.deepEqual(node.requests.slice(readsBefore), Array(3).fill('getBlockByNumber'));
+  // Opening the buyer's session reads the chain five times: its binding, its source, its admission, its token and its
+  // evidence source. The client then checks the stop before its own binding read.
+  assert.deepEqual(node.requests.slice(readsBefore), Array(5).fill('getBlockByNumber'));
   assert.deepEqual(node.unexpected, [], 'no write reached the node');
   assert.equal(databaseRows(store.db), rows, 'no purchase or journal row');
   assert.equal((await fetch(`${bin.origin}/health`)).status, 200);
@@ -246,8 +246,7 @@ test('the enabled bin holds the purchase path after session authority and expiry
   const reads = node.requests.length;
   const handoff = await postJson(bin, `/portal/api/purchase/${own.id}/handoff`, { token: own.token });
   assert.deepEqual([handoff.status, handoff.body.error, handoff.body.cause], [409, 'purchase_path_held', undefined], 'A\'s own purchase');
-  assert.equal((await prepare(bin, a, 'enabled-held-1')).error, 'purchase_path_held');
-  assert.equal(node.requests.length, reads, 'the held calls read nothing');
+  assert.equal(node.requests.length, reads, 'the held call read nothing');
   assert.equal((await tool(bin, b, 'cancel_wallet_handoff', { operationId: own.id })).error, 'not_found', 'B cannot name A\'s purchase');
   assert.equal(node.requests.length, reads, 'B\'s refusal reads nothing');
   const expired = store.seed(a, { key: 'expired', handoffExpiresAt: new Date(Date.now() - 60_000).toISOString() });
@@ -260,16 +259,16 @@ test('the enabled bin holds the purchase path after session authority and expiry
   assert.deepEqual(node.unexpected, []);
 });
 
-test('the enabled bin without the hold reaches the SDK\'s own refusal of a purchase it has no Listing inputs for', async (t) => {
+test('the enabled bin reads the Listing before it prepares and refuses one that no directory lists', async (t) => {
   const { node, dataDir } = await world(t);
-  const bin = await startWithDirectory(t, node, dataDir, {}, HOLD_LIFTED);
+  const bin = await startWithDirectory(t, node, dataDir);
   assert.equal((await health(bin)).switch, 'on');
   const user = await linkedUser(bin);
   const { db } = childStore(t, bin);
   const rows = databaseRows(db), reads = node.requests.length;
-  assert.equal((await prepare(bin, user, 'enabled-listing-1')).error, 'dacs_protocol_unavailable');
-  // The session binds, builds its source and is admitted, and the client checks authority.
-  assert.deepEqual(node.requests.slice(reads), Array(4).fill('getBlockByNumber'));
+  assert.equal((await prepare(bin, user, 'enabled-listing-1')).error, 'listing_not_transactable');
+  // Five reads build the session; the client checks authority for the purchase and for its Listing check.
+  assert.deepEqual(node.requests.slice(reads), Array(7).fill('getBlockByNumber'));
   assert.equal(databaseRows(db), rows);
   assert.deepEqual(node.unexpected, []);
 });

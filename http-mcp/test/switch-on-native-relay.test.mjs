@@ -463,10 +463,11 @@ test("native relay extension keeps the installed SDK fee ceiling at the existing
   w.purchase('first');
   await w.bind('first');
   assert.equal(client.PAID_WRITE_FEE_CEILING_OS, '18000000000');
-  for (const options of [w.protocols[0], w.services[0].options]) {
+  for (const [options, names] of [[w.protocols[0], ['feeCeilingOs', 'receiptFeeCeilings']], [w.services[0].options, ['feeCeilingOs']]]) {
     assert.equal(options.feeCeilingOs, client.PAID_WRITE_FEE_CEILING_OS);
-    assert.deepEqual(Object.keys(options).filter(key => /ceiling|fee/i.test(key)), ['feeCeilingOs']);
+    assert.deepEqual(Object.keys(options).filter(key => /ceiling|fee/i.test(key)).sort(), names);
   }
+  assert.deepEqual(w.protocols[0].receiptFeeCeilings, { payFeeCeilingOs: client.PAID_WRITE_FEE_CEILING_OS, anchorFeeCeilingOs: client.PAID_WRITE_FEE_CEILING_OS });
 });
 
 test("native relay mounts without a process binding and refuses without constructing a profile", async t => {

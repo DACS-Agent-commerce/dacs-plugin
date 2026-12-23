@@ -29,19 +29,18 @@ registerHooks({
       assert.equal(source.split(line).length, 2, `one place in the composition reads: ${line}`);
       source = source.replace(line, () => replacement);
     }
-    return { ...loaded, source: `${source}\nexport { createDelegatedCommandsFor };\n` };
+    return { ...loaded, source: `${source}\nexport { createDelegatedCommandsFor, sellerSessionParts };\n` };
   },
 });
 
 const { canonicalize, contentHash, sha256Hex } = await import('@kynesyslabs/dacs');
 const installedClient = await import('@kynesyslabs/dacs-client');
-const { OFFLINE_AGREEMENT_MODE, OperationError, PAID_WRITE_FEE_CEILING_OS } = installedClient;
-const { createDelegatedCommandsFor } = await import(SWITCH_ON);
-const { PURCHASE_SERVICE_ACTIVE } = await import('../src/sdk/activation-seams.mjs');
+const { OperationError, PAID_WRITE_FEE_CEILING_OS } = installedClient;
+const { createDelegatedCommandsFor, sellerSessionParts } = await import(SWITCH_ON);
 const { endpointProofFor } = await import('../src/sdk/seller-transport-inputs.mjs');
 const { databaseRows } = await import('./helpers/database-rows.mjs');
 const { startHarness } = await import('./helpers/harness.mjs');
-const { AGREEMENT_PROFILE, prepareRefused, tp1Node } = await import('./helpers/switch-on-world.mjs');
+const { AGREEMENT_PROFILE, tp1Node } = await import('./helpers/switch-on-world.mjs');
 const { LISTING, SELLER, SELLER_ENDPOINT, admittedSessionWorld, verifiedListing } = await import('./helpers/admitted-session.mjs');
 
 const HOUR = 3_600_000;
@@ -153,7 +152,8 @@ test('each admitted buyer gets its own delegated seller transport', async (t) =>
 
   for (const [index, [buyer, record]] of [[a, first], [b, other]].entries()) {
     const { given, transport } = seen.transports[index], { given: boundaryInputs, result: boundary } = seen.boundaries[index], { result: inputs } = seen.sessionInputs[index];
-    assert.deepEqual([record.accountId, record.wallet, record.protocol, record.sources], [buyer.accountId, buyer.wallet, null, null]);
+    assert.deepEqual([record.accountId, record.wallet, record.sources], [buyer.accountId, buyer.wallet, null]);
+    assert.equal(record.protocol, world.captured.serviceOptions[index].protocol, "the service got the record's own protocol");
     assert.equal(world.recordOf(buyer), record, 'the action gate reads this very record');
     assert.equal(record.transport, transport);
     assert.equal(seen.admissions[index].binding, record.admission.binding);
@@ -168,8 +168,7 @@ test('each admitted buyer gets its own delegated seller transport', async (t) =>
     assert.equal(boundaryInputs.stopped, world.captured.serviceOptions[index].stopped);
     assert.deepEqual([Object.keys(boundary), Object.isFrozen(boundary)], [['signerFor'], true]);
     assert.throws(() => boundary.signerFor(), { code: 'session_signer_unsupported' });
-    // The service's own protocol is given no seller transport, so nothing of this session can reach a seller yet.
-    assert.deepEqual(Object.keys(world.captured.protocols[index].dacsProtocol), ['walletAgreement']);
+    assert.equal(world.captured.protocols[index].dacsProtocol.sellerTransport, transport, 'that protocol was given this very transport');
     assert.equal(world.captured.serviceOptions[index].admission, record.admission);
   }
   for (const name of ['transport', 'token', 'boundary', 'delegatedCommandsFor', 'sessionPolicyFor', 'approvalReaderFor', 'service', 'verifier']) {
@@ -337,33 +336,57 @@ test('closing the app retires every published buyer before closing the connectio
   assert.equal(seen.admissions.length, admissions, 'nothing is admitted after the close');
 });
 
-test('a transport without the installed session protocol cannot prepare a paid purchase', async (t) => {
-  const world = await sessionWorld(t), { seen } = world, { purchases, ops } = world.h.app.services;
-  const buyers = [await world.linkBuyer(), await world.linkBuyer()], purchased = buyers.map((buyer) => world.save(buyer));
-  const signatures = buyers.map(({ user }) => t.mock.method(user.wallet, 'signHex').mock), before = databaseRows(world.h.app.db), reads = world.node.reads.length;
+test('the real protocol factory receives every held session input and the matching transport', async (t) => {
+  const world = await sessionWorld(t), { seen, captured } = world, { db, services: { purchases, ops, coordinates, chain, clientJournal } } = world.h.app;
+  const buyers = [await world.linkBuyer(), await world.linkBuyer()], signatures = buyers.map(({ user }) => t.mock.method(user.wallet, 'signHex').mock);
+  const NATIVE = ['demDeliveryContext', 'nativeAgreementPayment', 'nativeDemDelivery', 'nativePaymentEvidence', 'nativeSellerCommitment', 'sellerTransport'];
+  const made = (name, index) => captured.native.filter((call) => call.name === name)[index].result;
   for (const [index, buyer] of buyers.entries()) {
-    const { operation: { id }, handoffToken: token } = purchased[index], codes = {};
-    for (const action of PURCHASE_SERVICE_ACTIVE) {
-      codes[action] = (await refusalOf(purchases[action](action === 'prepare' ? world.prepareArgs(buyer) : { operationId: id, token }))).code;
-    }
-    assert.deepEqual(codes, Object.fromEntries(PURCHASE_SERVICE_ACTIVE.map((action) => [action, 'purchase_path_held'])));
-    const { protocol: mode, ...outside } = world.prepareArgs(buyer);
-    assert.equal(mode, OFFLINE_AGREEMENT_MODE);
-    await assert.rejects(purchases.prepare(outside), { code: 'agreement_mode_required' });
-    assert.equal(purchases.status(buyer.accountId, id).operation.id, id, 'the passive read still answers');
-  }
-  assert.deepEqual([seen.builds, seen.admissions.length, seen.transports.length, world.node.reads.length], [0, 0, 0, reads], 'the held calls opened no session');
+    const { prepared } = await world.openSession(buyer), record = world.recordOf(buyer), options = captured.protocols[index], { dacsProtocol } = options;
+    assert.equal(captured.protocols.length, index + 1, 'one factory call for each buyer');
+    assert.deepEqual(Object.keys(options).sort(), ['admission', 'buyerAccess', 'buyerMandateCapOs', 'chain', 'coordinates', 'dacsProtocol', 'db', 'feeCeilingOs', 'fetchImpl', 'listingVerifier',
+      'now', 'ops', 'receiptFeeCeilings', 'service', 'stopped', 'store']);
+    const serviceOptions = captured.serviceOptions[index];
+    for (const [name, value] of Object.entries({ admission: record.admission, db, ops, coordinates, chain, listingVerifier: record.verifier, stopped: serviceOptions.stopped,
+      store: serviceOptions.store, now: serviceOptions.now, feeCeilingOs: PAID_WRITE_FEE_CEILING_OS, buyerMandateCapOs: '200000000000' })) assert.equal(options[name], value, name);
+    assert.deepEqual([options.receiptFeeCeilings, options.service], [{ payFeeCeilingOs: PAID_WRITE_FEE_CEILING_OS, anchorFeeCeilingOs: PAID_WRITE_FEE_CEILING_OS }, { kind: 'fixed-text' }]);
+    assert.equal(options.buyerAccess.assertWallet(buyer.wallet), undefined);
+    assert.throws(() => options.buyerAccess.assertWallet(buyers[1 - index].wallet), { code: 'buyer_access_closed' });
 
-  for (const buyer of buyers) {
-    const record = await world.openRecord(buyer);
-    assert.equal(record.protocol, null);
-    assert.ok(record.transport);
-    await assert.rejects(record.service.prepare(world.prepareArgs(buyer)), prepareRefused);
+    assert.deepEqual(Reflect.ownKeys(dacsProtocol).sort(), [...NATIVE, 'walletAgreement']);
+    const { walletAgreement } = dacsProtocol, { sourceCapability } = captured.sources[index];
+    assert.deepEqual(Object.keys(walletAgreement).sort(), ['bridgeFor', 'journal', 'network', 'readAgreementDelivery', 'rpcUrl', 'sourceCapability']);
+    assert.deepEqual([walletAgreement.journal === clientJournal, walletAgreement.sourceCapability === sourceCapability, walletAgreement.rpcUrl, walletAgreement.network],
+      [true, true, sourceCapability.pins.endpoint, sourceCapability.pins.network]);
+    for (const [name, value] of Object.entries({ demDeliveryContext: made('createDemDeliveryContextRouteCaller', index), nativeAgreementPayment: sourceCapability,
+      nativeDemDelivery: made('createNativeDemDeliveryCapability', index), nativePaymentEvidence: made('createNativePaymentEvidenceConsumer', index),
+      nativeSellerCommitment: made('createDevnetNativeCommitmentCapability', index), sellerTransport: seen.transports[index].transport })) assert.equal(dacsProtocol[name], value, name);
+    assert.equal(record.transport, dacsProtocol.sellerTransport);
+    assert.equal(record.protocol, serviceOptions.protocol, 'the service got the protocol the factory returned');
+    assert.equal(record.service, captured.services.get(record.protocol));
+    assert.equal(prepared.terms.protocol.sellerAgent, SELLER_ENDPOINT);
+
+    // Preparing captured no Listing for the seller gate, so the transport has no address for this purchase yet.
+    assert.equal(world.verifierCalls.some(({ fresh }) => fresh === true), false);
+    for (const { delegatedCommandsFor } of [record, record.transport]) assert.equal(delegatedCommandsFor(prepared), undefined);
   }
-  assert.equal(world.captured.protocols.some(({ dacsProtocol }) => 'sellerTransport' in dacsProtocol), false);
-  assert.equal(databaseRows(world.h.app.db), before);
-  assert.deepEqual([world.counters.sellerRequests, world.node.writes, world.captured.walletRequests, signatures.map((mock) => mock.callCount())], [0, [], [], [0, 0]]);
-  assert.equal(ops.get(buyers[0].accountId, purchased[0].operation.id).status, 'agreement_pending');
+  const [one, two] = captured.protocols, [boundary, other] = seen.boundaries.map(({ result }) => result);
+  for (const name of NATIVE) assert.notEqual(one.dacsProtocol[name], two.dacsProtocol[name], `${name} is not shared`);
+  assert.notEqual(boundary, other);
+  for (const effects of [boundary, other]) assert.deepEqual([Object.keys(effects), Object.isFrozen(effects)], [['signerFor'], true]);
+
+  // The same inputs with one of them wrong stop before the factory, and the client itself takes no separate seller address.
+  const { buildProtocolForBuyer } = sellerSessionParts.get(purchases), [{ accountId, wallet }] = buyers;
+  for (const [label, changed] of Object.entries({ 'no receipt ceilings': { receiptFeeCeilings: undefined }, 'no mandate cap': { buyerMandateCapOs: undefined }, 'no buyer access': { buyerAccess: null },
+    'a nested buyer access': { dacsProtocol: { ...one.dacsProtocol, buyerAccess: one.buyerAccess } }, 'a seller address': { dacsProtocol: { ...one.dacsProtocol, sellerEndpoint: undefined } },
+    "another buyer's verifier": { listingVerifier: two.listingVerifier }, "another buyer's admission": { admission: two.admission } })) {
+    assert.throws(() => buildProtocolForBuyer({ ...one, accountId, wallet, ...changed }), TypeError, label);
+  }
+  assert.throws(() => installedClient.createProtocolPurchases({ ...one, dacsProtocol: { ...one.dacsProtocol, sellerEndpoint: SELLER_ENDPOINT } }), { name: 'TypeError', message: 'sellerEndpoint is no longer accepted' });
+  world.unlink(buyers[0]);
+  await assert.rejects(purchases.prepare(world.prepareArgs(buyers[0])), { code: 'not_found' });
+  assert.equal(captured.protocols.length, 2, 'no further factory call');
+  assert.deepEqual([world.counters.sellerRequests, world.node.writes, captured.walletRequests, signatures.map((mock) => mock.callCount())], [0, [], [], [0, 0]]);
 });
 
 test('off and refused startup expose no delegated transport', async (t) => {

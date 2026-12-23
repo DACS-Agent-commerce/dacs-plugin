@@ -393,7 +393,7 @@ test('after a successful startup binding and with SDK purchase admission admitte
   const open = await composeOver(t, h, node, origins);
   const opened = node.reads.length;
   await assert.rejects(open.purchases.prepare(prepareArgs(h, b, 'bind-b')), prepareRefused);
-  assert.equal(node.reads.length - opened, 4, 'B binds, its source reads the authority, its admission checks it and so does the purchase');
+  assert.equal(node.reads.length - opened, 7, 'B binds, its source reads the authority, its admission checks it, its token and its evidence source do, and so do the purchase and its Listing check');
   assert.deepEqual(sellerOrigins(h, origins), []);
   assert.equal(databaseRows(h.app.db), rows);
 });

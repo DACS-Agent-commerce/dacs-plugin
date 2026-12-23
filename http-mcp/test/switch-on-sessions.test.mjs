@@ -25,8 +25,8 @@ const clientRefusal = code => error => error.code === code && error.cause === un
 const sessionRefusals = {
   issueApprovalChallenge: 'seller_listing_unverified', approve: 'agreement_payment_held', prepareHandoff: 'agreement_payment_held',
   nativePaymentLane: 'native_payment_lane_held', reportWalletResult: 'agreement_payment_held', cancel: 'not_found', agreementIdentity: 'seller_listing_unverified',
-  agreementPlan: 'seller_listing_unverified', agreementSubmit: 'seller_listing_unverified', completionRequest: 'dacs_protocol_unavailable',
-  completionCountersign: 'dacs_protocol_unavailable', protocolRecheck: 'seller_listing_unverified',
+  agreementPlan: 'seller_listing_unverified', agreementSubmit: 'seller_listing_unverified', completionRequest: 'invalid_state',
+  completionCountersign: 'invalid_state', protocolRecheck: 'seller_listing_unverified',
 };
 const PASSIVE = ['status', 'portalOperation', 'portalEvidence', 'verifyDeal', 'planRunning', 'nativePaymentLaneRead'];
 // Every purchase action except prepare, each called with a purchase id and its handoff token.
@@ -60,8 +60,9 @@ test('a portal purchase action whose stored handoff expiry has passed, is missin
   const open = seedHandoffPurchase(h, { accountId, wallet: user.wallet.address, key: 'open' });
   const check = observe();
   await assert.rejects(h.app.services.purchases.prepareHandoff({ operationId: open.id, token: open.token }), clientRefusal('agreement_payment_held'), 'an open handoff reaches the client');
-  check(4, open.id);
-  assert.equal(node.reads.length - reads, 4);
+  // Five reads build the session and one checks authority for the action.
+  check(6, open.id);
+  assert.equal(node.reads.length - reads, 6);
 });
 
 test('an expired MCP bearer token is refused 401 before any purchase session lookup or node read', async (t) => {
@@ -86,9 +87,10 @@ test("account A's purchase naming B's linked wallet is refused not_found on the 
   const { h, node, observe } = await switchOnHarness(t);
   const [a, b] = [await linkedUser(h), await linkedUser(h)];
   const check = observe();
-  await assert.rejects(h.app.services.purchases.prepare(prepareArgs(h, b, 'b-1')), clientRefusal('dacs_protocol_unavailable'), 'B\'s session is bound');
-  check(4);
-  assert.deepEqual(node.reads, Array(6).fill('getBlockByNumber'));
+  await assert.rejects(h.app.services.purchases.prepare(prepareArgs(h, b, 'b-1')), clientRefusal('listing_not_transactable'), 'B\'s session is bound');
+  // The Listing check reads authority once more.
+  check(7);
+  assert.deepEqual(node.reads, Array(9).fill('getBlockByNumber'));
   const crossed = seedHandoffPurchase(h, { accountId: accountOf(h, a), wallet: b.wallet.address, key: 'crossed' });
   const reads = node.reads.length;
   const rows = databaseRows(h.app.db);
@@ -127,9 +129,10 @@ test('the purchase facade routes every member by startup state and buyer session
   check(0);
   await assert.rejects(purchases.prepare({ ...prepareArgs(h, user), accountId: 'acct_without_wallets' }), clientRefusal('not_found'), 'no proven session: prepare');
   check(0);
-  await assert.rejects(purchases.prepare(prepareArgs(h, user)), clientRefusal('dacs_protocol_unavailable'), 'proven session: prepare');
-  check(4);
-  assert.deepEqual(node.reads, Array(6).fill('getBlockByNumber'));
+  // The buyer's saved purchases are open, so the client's own limit answers, before any Listing check.
+  await assert.rejects(purchases.prepare(prepareArgs(h, user)), (error) => error.code === 'unpaid_purchase_account_limit' && error.cause === undefined, 'proven session: prepare');
+  check(6);
+  assert.deepEqual(node.reads, Array(8).fill('getBlockByNumber'));
   for (const name of ACTIONS) {
     await assert.rejects(purchases[name]({ operationId: unproven.id, token: unproven.token }), clientRefusal('not_found'), `no proven session: ${name}`);
     check(0);
@@ -146,7 +149,7 @@ test('the purchase facade routes every member by startup state and buyer session
   assert.equal(purchases.portalEvidence(snapshot).actionable, true);
   assert.equal(purchases.planRunning(snapshot), false);
   assert.equal((await purchases.verifyDeal(read)).verification.outcome, 'readback_only');
-  await assert.rejects(purchases.nativePaymentLaneRead({ operationId: id, token }), { code: 'dacs_protocol_unavailable' });
+  await assert.rejects(purchases.nativePaymentLaneRead({ operationId: id, token }), { code: 'native_payment_lane_held' });
   linked(0);
 
   h.app.db.prepare('DELETE FROM wallets WHERE address = ?').run(user.wallet.address);
@@ -170,11 +173,11 @@ test("after buyer session A ends by unlinking its wallet, A's next action refuse
   const purchaseOfA = seedHandoffPurchase(h, { accountId: accountOf(h, a), wallet: a.wallet.address, key: 'a' });
   const check = observe();
   await assert.rejects(h.app.services.purchases.prepareHandoff({ operationId: purchaseOfA.id, token: purchaseOfA.token }), clientRefusal('agreement_payment_held'), 'A\'s session is bound');
-  check(4, purchaseOfA.id);
-  assert.deepEqual(node.reads, Array(6).fill('getBlockByNumber'));
-  await assert.rejects(h.app.services.purchases.prepare(prepareArgs(h, b, 'b-1')), clientRefusal('dacs_protocol_unavailable'), 'B\'s session is bound');
-  check(4);
-  assert.deepEqual(node.reads, Array(10).fill('getBlockByNumber'));
+  check(6, purchaseOfA.id);
+  assert.deepEqual(node.reads, Array(8).fill('getBlockByNumber'));
+  await assert.rejects(h.app.services.purchases.prepare(prepareArgs(h, b, 'b-1')), clientRefusal('listing_not_transactable'), 'B\'s session is bound');
+  check(7);
+  assert.deepEqual(node.reads, Array(15).fill('getBlockByNumber'));
   h.app.db.prepare('DELETE FROM wallets WHERE address = ?').run(a.wallet.address);
   const remaining = observe();
   const reads = node.reads.length;
@@ -186,9 +189,9 @@ test("after buyer session A ends by unlinking its wallet, A's next action refuse
   assert.equal(node.reads.length, reads, 'the ended session bound nothing and read nothing');
   assert.equal(h.app.db.prepare('SELECT COUNT(*) AS n FROM agreement_create_events').get().n, 0);
   assert.equal(databaseRows(h.app.db), rows);
-  await assert.rejects(h.app.services.purchases.prepare(prepareArgs(h, b, 'b-2')), clientRefusal('dacs_protocol_unavailable'), 'B is still served by its own session');
-  remaining(1);
-  assert.equal(node.reads.length - reads, 1, 'B rechecked authority without binding again');
+  await assert.rejects(h.app.services.purchases.prepare(prepareArgs(h, b, 'b-2')), clientRefusal('listing_not_transactable'), 'B is still served by its own session');
+  remaining(2);
+  assert.equal(node.reads.length - reads, 2, 'B and its Listing check rechecked authority without binding again');
   assert.equal(databaseRows(h.app.db), rows);
 });
 
@@ -199,8 +202,8 @@ test('a restart after a buyer session bound and before any effect holds the purc
   const purchase = seedHandoffPurchase(h, { accountId: accountOf(h, user), wallet: user.wallet.address });
   const check = observe();
   await assert.rejects(h.app.services.purchases.prepareHandoff({ operationId: purchase.id, token: purchase.token }), clientRefusal('agreement_payment_held'));
-  check(4, purchase.id);
-  assert.deepEqual(node.reads, Array(6).fill('getBlockByNumber'));
+  check(6, purchase.id);
+  assert.deepEqual(node.reads, Array(8).fill('getBlockByNumber'));
   const rows = outsideRecovery(h), saved = recoveryRow(h, purchase.id);
   await h.restart();
   const reopened = observe();
@@ -575,7 +578,7 @@ test('a failed lane binding keeps its cause and a retry opens a new session', as
   await assert.rejects(purchases.nativePaymentLaneRead(lane), { code: 'tp1_connection_unverified' });
   assert.equal(calls.length, 0);
   node.chainIdentity = tp1Node().chainIdentity;
-  await assert.rejects(purchases.nativePaymentLaneRead(lane), { code: 'dacs_protocol_unavailable' });
+  await assert.rejects(purchases.nativePaymentLaneRead(lane), { code: 'native_payment_lane_held' });
   assert.deepEqual(calls.map(c => c.name), ['nativePaymentLaneRead']);
 });
 
@@ -618,7 +621,7 @@ test('the portal view, get_purchase_status and verify_deal answer through the sh
     assert.deepEqual(calls.map(c => [c.name, c.args]), [evidence, ['status', [accountId, operationId, token]], evidence,
       ['verifyDeal', [{ accountId, operationId, token, txHash: undefined }]], evidence]);
     if (expired) {
-      await assert.rejects(purchases.nativePaymentLaneRead(lane), { code: 'dacs_protocol_unavailable' });
+      await assert.rejects(purchases.nativePaymentLaneRead(lane), { code: 'native_payment_lane_held' });
       clock.value += 7 * DAY_MS;
     } else unlink();
     calls.length = 0;
@@ -676,7 +679,7 @@ test('after restart a cold reader rejects old objects and authenticates the stor
   const { h, node, purchases, save, accountId, factories } = await readerApp(t);
   const { operationId, token, lane } = save();
   const old = purchases.portalOperation(operationId, token);
-  await assert.rejects(purchases.nativePaymentLaneRead(lane), { code: 'dacs_protocol_unavailable' });
+  await assert.rejects(purchases.nativePaymentLaneRead(lane), { code: 'native_payment_lane_held' });
   const rows = databaseRows(h.app.db);
   await h.restart();
   factories.length = 0;

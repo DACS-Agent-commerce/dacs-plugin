@@ -294,14 +294,15 @@ test('with DACS_SDK_PURCHASES=on, a purchase reaches the SDK client purchase pat
   const user = await linkedUser(h);
   const check = observe(14);
   const readsAtStartup = node.reads.length;
-  // The session binds, builds its source and is admitted, then the client rechecks authority for each purchase.
+  // The session binds, builds its source and is admitted, admits its token and connects its evidence source; then the
+  // client rechecks authority for each purchase and for its Listing check, which refuses this unlisted purchase.
   const prepared = await tool(h, user, 'prepare_purchase', { listingId: 'fixture-report', version: 1, seller: user.wallet.claim, idempotencyKey: 'switch-on-1', protocol: 'dacs-sr2-wallet-agreement' });
-  check(4);
-  assert.deepEqual([prepared.error, JSON.parse(prepared.raw.content[0].text).cause], ['dacs_protocol_unavailable', undefined]);
-  assert.equal(node.reads.length - readsAtStartup, 4, 'the buyer bound once, its source and its admission each read the authority once and the purchase checked authority once');
-  await assert.rejects(h.app.services.purchases.prepare(prepareArgs(h, user, 'switch-on-2')), (error) => error.code === 'dacs_protocol_unavailable' && error.cause === undefined);
-  check(1);
-  assert.equal(node.reads.length - readsAtStartup, 5);
+  check(7);
+  assert.deepEqual([prepared.error, JSON.parse(prepared.raw.content[0].text).cause], ['listing_not_transactable', undefined]);
+  assert.equal(node.reads.length - readsAtStartup, 7, 'the buyer bound once, its source, its admission, its token and its evidence source each read the authority once, and the purchase and its Listing check once each');
+  await assert.rejects(h.app.services.purchases.prepare(prepareArgs(h, user, 'switch-on-2')), (error) => error.code === 'listing_not_transactable' && error.cause === undefined);
+  check(2);
+  assert.equal(node.reads.length - readsAtStartup, 9);
 });
 
 test("the SDK purchases switch needs the intent approval switch and the refusal names both", () => {
@@ -325,9 +326,9 @@ test('the enabled app forwards its pinned public fee reader to both factories', 
   assert.equal(h.config.sdkPurchases, 'on', 'the real loadConfig result');
   const user = await linkedUser(h);
   const check = observePurchases(h, node, origins, 14);
-  await assert.rejects(h.app.services.purchases.prepare(prepareArgs(h, user, 'fee-reader-1')), (error) => error.code === 'dacs_protocol_unavailable' && error.cause === undefined);
-  check(4);
-  assert.deepEqual(node.reads, Array(6).fill('getBlockByNumber'));
+  await assert.rejects(h.app.services.purchases.prepare(prepareArgs(h, user, 'fee-reader-1')), (error) => error.code === 'listing_not_transactable' && error.cause === undefined);
+  check(7);
+  assert.deepEqual(node.reads, Array(9).fill('getBlockByNumber'));
   assert.deepEqual([built.service.length, built.protocol.length], [1, 1], 'one buyer-session pair');
   const [[service], [protocol]] = [built.service, built.protocol];
   const chain = h.app.services.chain;

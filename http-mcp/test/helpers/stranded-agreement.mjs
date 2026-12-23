@@ -68,7 +68,7 @@ export async function releaseWorld(t, { settings = {}, base = installedClient } 
   return Object.assign(w, { clock, nonces, asked, faults,
     /** Prepares one more purchase and ends it again, so the wallet can start another. Returns the answer's `walletRelease`. */
     async nextPrepare(buyer) {
-      const { operation, walletRelease } = await opening(buyer, () => services().purchases.prepare(w.prepareArgs(buyer)));
+      const { operation, walletRelease } = await opening(buyer, () => services().purchases.prepare(w.prepareArgs(buyer, `next-${++orders}`)));
       drop(operation.id);
       return walletRelease;
     },
