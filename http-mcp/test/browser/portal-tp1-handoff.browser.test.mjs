@@ -12,13 +12,14 @@ test('approval and handoff each supply their own capability to the first relay r
   ]) {
     for (const removed of [false, true]) {
       await t.test(`${site} ${removed ? 'without forwarding sends no header' : 'forwards its answer'}`, async (t) => {
-        const { page, headers, click } = await openPortal(t, browser, { status, removeCall: removed ? site : undefined });
+        const { page, headers, click, paymentStopped } = await openPortal(t, browser, { status, removeCall: removed ? site : undefined });
+        const access = removed ? undefined : capability;
         await click(action);
-        await page.waitForFunction(() => window.results.some((r) => r.error?.code === 'held_for_review'));
-        assert.deepEqual(headers, []);
-        assert.equal(await page.evaluate(() => window.primitives), site === 'approve' ? 1 : 0);
+        await paymentStopped({ access, signatures: site === 'approve' ? 1 : 0 });
+        const payments = headers.length;
         await page.evaluate(() => window.wallet.request({ method: 'readNativeTransfer', params: [{ hash: 'ab'.repeat(32) }] }));
-        assert.deepEqual(headers, [removed ? undefined : capability]);
+        assert.ok(headers.length > payments);
+        assert.deepEqual([...new Set(headers)], [access]);
       });
     }
   }
@@ -44,7 +45,6 @@ const steps = (requests) => requests.map(({ url }) => new URL(url).pathname.spli
 const stored = (page, key) => page.evaluate((name) => localStorage.getItem(name), key);
 const store = (page, key, value) => page.evaluate(([name, text]) => localStorage.setItem(name, text), [key, value]);
 const sends = (page) => page.evaluate(() => window.calls.filter((method) => method === 'sendTransaction').length);
-const answered = (page, count = 1) => page.waitForFunction((n) => window.results.filter((r) => r.error?.code === 'held_for_review').length === n, count);
 /** Waits for the page's refusal and checks that it is exactly this text after the time of day. */
 async function refused(page, refusal) {
   const line = page.locator('#log .bad').last();
@@ -80,9 +80,9 @@ test('the page asks the wallet for nothing when a payment field differs from the
       });
     }
     await t.test(`${action}: the matching payment reaches the wallet once`, async (t) => {
-      const { page, click } = await openPortal(t, browser, { status });
+      const { page, click, paymentStopped } = await openPortal(t, browser, { status });
       await click(action);
-      await answered(page);
+      await paymentStopped(action === APPROVE ? { access: 'approved', signatures: 1 } : { access: 'handed' });
       assert.equal(await sends(page), 1);
     });
   }
@@ -112,7 +112,7 @@ test('after a reload the page still compares with the approval, and without a re
   for (const [name, change] of [['the matching payment', null], ['another amount', anotherAmount]]) {
     await t.test(`approved before the reload: ${name}`, async (t) => {
       let approved = false;
-      const { page, scope, password, click } = await openPortal(t, browser, { status: 'awaiting_approval', respond(step, value) {
+      const { page, scope, password, click, paymentStopped } = await openPortal(t, browser, { status: 'awaiting_approval', respond(step, value) {
         if (step === 'approve') approved = true;
         const answer = { ...value, ...(value.status && approved && { status: 'approved' }) };
         // The approval is recorded, and the payment is asked for after the reload.
@@ -131,7 +131,7 @@ test('after a reload the page still compares with the approval, and without a re
       assert.equal(await stored(page, RECORD), record);
       await click(SEND);
       if (change) await refused(page, paymentDiffers('amount'));
-      else await answered(page);
+      else await paymentStopped({ access: 'handed' });
       assert.equal(await sends(page), change ? 0 : 1);
     });
   }
@@ -158,13 +158,23 @@ test('a second attempt is compared again', options, async (t) => {
     if (handoffs) value.status = 'payment_handoff';
     return handoffs > 1 ? anotherAmount(step, value) : value;
   } });
-  // The wallet declines the first payment, which matches.
+  // The buyer declines the first payment, which matches, so the page offers it again. The wallet itself is asked for nothing.
+  await page.evaluate(() => {
+    const wallet = window.wallet;
+    window.declined = [];
+    window.useProvider({ ...wallet, request: async (args) => {
+      if (args.method !== 'sendTransaction') return wallet.request(args);
+      window.declined.push(args.params[0].content.amount);
+      return { success: false, error: { code: 'user_rejected', message: 'The buyer declined.' } };
+    } }, 'embedded');
+  });
   await click(SEND);
-  await answered(page);
+  await page.waitForFunction(() => window.declined.length === 1);
   await click(SEND);
   await page.locator('#log .bad').filter({ hasText: '(amount)' }).waitFor();
   assert.equal(handoffs, 2);
-  assert.equal(await sends(page), 1);
+  assert.equal(await page.evaluate(() => window.declined.length), 1);
+  assert.equal(await sends(page), 0);
 });
 
 test('after an earlier payment request a refusal points to the check of the payment and never to a new purchase', options, async (t) => {
@@ -209,10 +219,10 @@ test('the saved terms hold nothing else and are removed when the purchase ends',
   const browser = await testBrowser(t);
   await t.test('no token, capability or signature is saved', async (t) => {
     const link = 'TEST-link', relay = 'TEST-relay';
-    const { page, click, requests } = await openPortal(t, browser, { status: 'awaiting_approval', token: link,
+    const { page, click, requests, paymentStopped } = await openPortal(t, browser, { status: 'awaiting_approval', token: link,
       respond: (_step, value) => (value.relayAccess ? { ...value, relayAccess: { capability: relay } } : value) });
     await click(APPROVE);
-    await answered(page);
+    await paymentStopped({ access: relay, signatures: 1 });
     const approval = JSON.parse(requests.find(({ url }) => url.endsWith('/approve')).body);
     assert.ok(approval.signature && approval.token === link);
     const record = await stored(page, RECORD);
@@ -232,10 +242,10 @@ test('the saved terms hold nothing else and are removed when the purchase ends',
     }
   });
   await t.test('a second approval of the same terms goes on', async (t) => {
-    const { page, click } = await openPortal(t, browser, { status: 'awaiting_approval', approval: true });
+    const { page, click, paymentStopped } = await openPortal(t, browser, { status: 'awaiting_approval', approval: true });
     const record = await stored(page, RECORD);
     await click(APPROVE);
-    await answered(page);
+    await paymentStopped({ access: 'approved', signatures: 1 });
     assert.equal(await sends(page), 1);
     assert.equal(await stored(page, RECORD), record);
   });

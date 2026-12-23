@@ -108,11 +108,25 @@ test('as shipped, a saved and approved purchase gets neither its payment nor its
     for (const [step, body] of Object.entries({ challenge: { start: 's', token }, claim: { challengeId: 'c', signature: 's', token }, pass: { hash: 'h', history: [], start: 's', token } })) {
       await refused(`${purchase}/agreement-create/${step}`, body, [404, 'not_found']);
     }
+    await refused(`${purchase}/agreement-create/pass`, { hash: 'h', history: [], token }, [404, 'not_found']);
     for (const path of [BINDING_PATH, RPC_PATH]) await refused(path, { phase: 'bind', address }, [404, 'not_found']);
     assert.equal(databaseRows(h.app.db), before, `${status}: nothing was written`);
     assert.equal(origins.length, sent, `${status}: no request left the server`);
   }
   assert.equal(h.chain.txs.size, 0, 'no transaction reached the node');
+});
+
+test('control: with purchases switched on, the server reads the same Agreement CREATE requests and refuses each for what it lacks', async (t) => {
+  const { h } = await switchOnHarness(t, { env: { DACS_INTENT_APPROVAL: 'on' } });
+  const user = await linkedUser(h), address = user.wallet.address, headers = { origin: h.config.publicOrigin };
+  const { id, token } = seedHandoffPurchase(h, { accountId: accountOf(h, user), wallet: address, key: 'approved', status: 'approved', state: { payment: STORED_PAYMENT } });
+  // This purchase has no started Agreement and no saved delivery. Without a delivery `pass` answers not_found, as it does with purchases off, so a
+  // `pass` without its `start` shows that the server reads it here.
+  for (const [step, body, expected] of [['challenge', { start: 's', token }, [409, 'start_not_live']], ['claim', { challengeId: 'c', signature: 's', token }, [409, 'delivery_missing']],
+    ['pass', { hash: 'h', history: [], start: 's', token }, [404, 'not_found']], ['pass', { hash: 'h', history: [], token }, [400, 'invalid_request']]]) {
+    const answer = await postJson(h, `/portal/api/purchase/${id}/agreement-create/${step}`, body, headers);
+    assert.deepEqual([answer.status, answer.body.error], expected, step);
+  }
 });
 
 test('with DACS_SDK_PURCHASES off, purchase views, status, readback and /report answer 503 not_configured with zero writes when the installed client has no passive reader or recorder, and /health answers 200', async (t) => {

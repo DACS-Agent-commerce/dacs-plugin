@@ -309,7 +309,7 @@ Files: 897 (verbatim 395, edited 247, changed here 100, added 155).
 | `http-mcp/test/browser/dacs-offline-browser-broker.browser.test.mjs` | `a8119846f294e54f3ae376f3c7c67834d3b39c4c` | verbatim |
 | `http-mcp/test/browser/dacs-storage-anchor-wallet.browser.test.mjs` | `fce110d3f6e66d93d2e95f51e93d1224727dabd9` | verbatim |
 | `http-mcp/test/browser/embedded-wallet-flow.browser.test.mjs` | `ac188ba2de1079c279e187a224e7bffd34c91549` | edited: public wording: internal process and layout references reworded; then changed here: browser download directory and purchase hold
-| `http-mcp/test/browser/embedded-wallet-portal.browser.test.mjs` | `81ad40229dc5b82636c716d42f03decd0f299fae` | changed here after a verbatim import: limited approval response fields |
+| `http-mcp/test/browser/embedded-wallet-portal.browser.test.mjs` | `8c1a92d5bee89b23919f0fa0a71b1a12cf8a488b` | changed here after a verbatim import: limited approval response fields |
 | `http-mcp/test/browser/embedded-wallet.browser.test.mjs` | `3287c3d6c72c30fb9cad812916f7ae4bc75a3133` | verbatim |
 | `http-mcp/test/browser/offline-tester.browser.test.mjs` | `2308f8015d40dcb5f046cb16751fe3116b6c88b6` | verbatim |
 | `http-mcp/test/browser/overnight-acceptance-widget-click.browser.test.mjs` | `c6d23a25e13331035daa3dd2ec13069a04910cc3` | verbatim |
@@ -318,8 +318,8 @@ Files: 897 (verbatim 395, edited 247, changed here 100, added 155).
 | `http-mcp/test/browser/overnight-ui-recovery.browser.test.mjs` | `06c1155d9bf058677ef6b5d0d1ff9a4dee112fbd` | edited: comments and test names: internal review and process references removed; no behaviour change; then changed here: browser download directory and purchase hold |
 | `http-mcp/test/browser/overnight-ui-start-over.browser.test.mjs` | `740cc7c5a680e7e9b246296898b3e0add8061382` | changed here after a verbatim import: browser download directory and purchase hold |
 | `http-mcp/test/browser/overnight-ui.browser.test.mjs` | `334f0f18b0c2590dd80d51e8af7efe20f1fa701c` | changed here after a verbatim import: browser download directory and purchase hold |
-| `http-mcp/test/browser/portal-tp1-gates.browser.test.mjs` | `9acf47775cd968b37e6e89c0e31f7d867ece40b8` | added: browser tests of the network and wallet checks before payment |
-| `http-mcp/test/browser/portal-tp1-handoff.browser.test.mjs` | `bf97e52828ec2da0064d4c37a310859609645167` | added: browser tests of approval, payment comparisons and relay access |
+| `http-mcp/test/browser/portal-tp1-gates.browser.test.mjs` | `530c01310fb854cdbe673931cd8cab93a73b6618` | added: browser tests of the network and wallet checks before payment |
+| `http-mcp/test/browser/portal-tp1-handoff.browser.test.mjs` | `2212ad6dfda97578e62146b24bb566d3ae3b49f0` | added: browser tests of approval, payment comparisons and relay access |
 | `http-mcp/test/browser/portal.browser.test.mjs` | `53a70dbc75b59cfa17d17f4d3cff8bfcabcfdd10` | edited: comments and test names: internal review and process references removed; no behaviour change; further public wording; public wording: internal process and layout references reworded; then changed here: browser download directory and purchase hold |
 | `http-mcp/test/browser/tester-dashboard.browser.test.mjs` | `aaa938b2e4068a3cd8441162c3f380c95d7bc4c5` | changed here after a verbatim import: browser download directory and purchase hold |
 | `http-mcp/test/browser/wallet-effect-send.browser.test.mjs` | `0fafa0db2fd9026633b2a5ca3b56c06bb1050d51` | added: browser tests of the embedded wallet's send transport |
@@ -566,7 +566,7 @@ Files: 897 (verbatim 395, edited 247, changed here 100, added 155).
 | `http-mcp/test/helpers/party-vet-fixture.mjs` | `7734d2e4d975a99a9bd05b9d5c9cb1202e060409` | verbatim |
 | `http-mcp/test/helpers/portal-auto-dom.mjs` | `f7711a43162e316b145aa9de78850fab53462484` | verbatim |
 | `http-mcp/test/helpers/portal-auto-harness.mjs` | `1d8b5fe35e95b724b401552f1e0429018e017a28` | changed here after a verbatim import: supplies the browser's shared storage and the payment notes module, and can run the default page entry and a chosen payment network; then changed here: supplies the browser's lock manager. The fixture supplies complete terms, the saved approval, the approval text and the matching payment. |
-| `http-mcp/test/helpers/portal-tp1.mjs` | `c0772ac3b44a15363ebfbaa6a3bc77477d16ddeb` | added: browser fixtures for approval, handoff and changes to the wallet network |
+| `http-mcp/test/helpers/portal-tp1.mjs` | `b17bf0da8f3b935814cec3ff63049681460cb9b0` | added: browser fixtures for approval, handoff and changes to the wallet network |
 | `http-mcp/test/helpers/public-sr2-projection-flow.mjs` | `808721834f1b1bc10178322f7f9c1ec2ef51cba8` | verbatim |
 | `http-mcp/test/helpers/publication-base-surface.mjs` | `b6e9d85e3cc610fb14eaadeadc2152dfc9afb00f` | verbatim |
 | `http-mcp/test/helpers/purchased-report-dom.mjs` | `4d3ed905bcb93e2c82e33a669c1008de7aa99c73` | verbatim |
