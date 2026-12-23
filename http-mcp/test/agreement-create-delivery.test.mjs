@@ -771,3 +771,57 @@ test('a later CREATE on the same wallet after app retirement still refuses walle
     });
   } finally { assert.deepEqual(await journal.entries(), before); }
 });
+
+test("effect authority for a held purchase is refused recovery_held", async t => {
+  const { w } = await claimedWorld(t);
+  w.gates.recoveryHeld = id => id === 'purchase';
+  assert.deepEqual(w.delivery.effectAuthority('purchase'), { ok: false, reason: 'recovery_held' });
+  w.gateState.stopped = true;
+  assert.equal(w.delivery.effectAuthority('purchase').reason, 'writes_stopped');
+});
+
+test("the delivery record takes the reserved delivery id, and a purchase with no row cannot record a delivery", async t => {
+  const { recoveryWorld, signingPurchase } = await import('./helpers/switch-on-world.mjs');
+  const world = await recoveryWorld(t), { args, send } = await signingPurchase(world);
+  await assert.rejects(send(), { code: 'recovery_row_missing' });
+  assert.equal(count(world.h.app), 0);
+  const { deliveryId, startId } = world.reserve(args);
+  assert.equal((await send()).error.code, 'outcome_unknown');
+  assert.equal(row(world.h.app).delivery_id, deliveryId);
+  const { ops, switchOn } = world.h.app.services;
+  const operation = ops.getByHandoff(args.operationId, args.token);
+  const start = switchOn.starts.issue(operation, world.wallet);
+  assert.equal(start.id, startId);
+  assert.ok(switchOn.delivery.bindStart({ operationId: operation.id, start }));
+  assert.equal(row(world.h.app).start_record_id, startId);
+  const next = switchOn.starts.issue(operation, world.wallet);
+  assert.ok(switchOn.delivery.bindStart({ operationId: operation.id, start: next }));
+  assert.notEqual(next.id, startId);
+  assert.equal(world.h.app.db.prepare('SELECT start_id FROM purchase_session_recovery').get().start_id, next.id);
+});
+
+test("binding a Start moves the row's Start id with the delivery in one transaction; with the row missing or not active, the public challenge route answers `start_not_live` and both the delivery row and the recovery row are unchanged; any other error from the row update is rethrown", async t => {
+  const { createRecoveryRows } = await import('../src/sdk/purchase-recovery.mjs');
+  const w = deliveryWorld(), { db, gates, delivery } = w;
+  t.after(w.close);
+  const rows = createRecoveryRows({ db, now: w.clock.now });
+  gates.followStart = rows.followStart;
+  await w.send();
+  db.prepare("INSERT INTO purchase_session_recovery VALUES ('purchase', 'acct-relay', ?, 'link-challenge', 'binding', ?, 'first', 'active', 1, 'created', 'updated')")
+    .run(w.wallet.address, row(w).delivery_id);
+  const post = await serveDelivery(t, w), start = w.start();
+  assert.equal((await post('challenge', { token: 'purchase', start: start.id })).status, 200);
+  assert.deepEqual([row(w).start_record_id, rows.get('purchase').start_id, rows.get('purchase').revision], [start.id, start.id, 2]);
+  const failure = new Error('row update failed');
+  gates.followStart = () => { throw failure; };
+  assert.throws(() => delivery.bindStart({ operationId: 'purchase', start: w.start() }), error => error === failure);
+  assert.equal(row(w).start_record_id, start.id);
+  gates.followStart = rows.followStart;
+  rows.markTerminal('purchase');
+  for (const state of ['terminal', 'missing']) {
+    if (state === 'missing') db.exec('DELETE FROM purchase_session_recovery');
+    const before = [row(w), rows.get('purchase')];
+    assert.equal((await post('challenge', { token: 'purchase', start: w.start().id })).body.error, 'start_not_live');
+    assert.deepEqual([row(w), rows.get('purchase')], before);
+  }
+});
