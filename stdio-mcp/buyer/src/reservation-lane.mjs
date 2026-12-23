@@ -20,6 +20,7 @@ const OUTCOMES = {held: ['state'], unknown: [], executed: ['feeOs'], 'failed-unu
   revoked: ['bindingClosedRevision', 'clientOperation']};
 const ZERO = {priceOs: 0n, networkFeeOs: 0n, storageFeeOs: 0n};
 const RETRY_LATER = 'purchase_budget_clock_behind_retry_later';
+const DAY_CHANGED = 'purchase_reservation_day_changed';
 const active = row => row.state === 'open' || row.state === 'linked';
 const validId = id => typeof id === 'string' && id.length > 0 && id.length <= MAX_ID_LENGTH;
 const count = n => Number.isSafeInteger(n) && n >= 0;
@@ -187,7 +188,7 @@ export function createReservationLane(options) {
     if (typeof priceOs !== 'bigint' || priceOs <= 0n || typeof storageReserveOs !== 'bigint' || storageReserveOs < 0n) refuse();
     const parts = reservationParts(priceOs, storageReserveOs);
     const {stages} = inspect(purchaseId, {parts});
-    todayFor(stages);
+    let day = todayFor(stages);
     const additions = [];
     let need = 0n;
     for (const stage of STAGES) {
@@ -198,15 +199,23 @@ export function createReservationLane(options) {
         additions.push(row.intent);
       }
     }
-    if (need) ledger.check(need, 'purchase');
+    if (need) ledger.check(need, 'purchase', day);
     if (additions.length) await write(owner, doc => { doc.reservations.push(...additions); }, additions);
     requireOwner(owner);
+    /** Charges the day that was checked. After midnight the ledger writes nothing, and the new day is checked first. */
+    const debit = (key, amounts) => {
+      for (;;) try { return ledger.reserveKeyed(key, amounts, 'purchase', day); } catch (error) {
+        if (error.code !== DAY_CHANGED) throw error;
+        day = todayFor(stages);
+        ledger.check(need, 'purchase', day);
+      }
+    };
     const pair = {};
     for (const stage of STAGES) {
       const {record, key} = stages[stage];
       try {
         // An unlinked debit may be left from a call whose save failed. The ledger counts it once and saves it again.
-        pair[stage] = stages[stage].intent.state === 'linked' ? record : ledger.reserveKeyed(key, parts[stage], 'purchase');
+        pair[stage] = stages[stage].intent.state === 'linked' ? record : debit(key, parts[stage]);
       } catch (error) {
         if (error.code === CAP || error.code === CONFLICT) return closeRefused(owner, stages, key, error);
         throw error;
@@ -223,9 +232,8 @@ export function createReservationLane(options) {
     return pair;
   }
 
-  /** The moves that bring the purchase to today. Refuses while the clock is behind a day it is charged to. */
-  function dueMoves(stages, moveId) {
-    const today = todayFor(stages);
+  /** The moves that bring the purchase to today. */
+  function dueMoves(stages, moveId, today) {
     const due = [];
     for (const stage of STAGES) {
       const {key, record} = stages[stage];
@@ -244,10 +252,11 @@ export function createReservationLane(options) {
     requireOwner(owner);
     const {purchaseId, moveId} = inputs(request, 'purchaseId', 'moveId');
     const {stages, pending, untaken} = inspect(purchaseId, {moveId});
-    const due = dueMoves(stages, moveId);
+    const today = todayFor(stages);
+    const due = dueMoves(stages, moveId, today);
     // What moves must fit today like a new purchase, in both ledgers, before a move is saved.
     const held = due.flatMap(m => Object.values(stages[m.stage].record.remaining));
-    if (due.length) ledger.check(held.reduce((sum, amount) => sum + amount, 0n), 'purchase');
+    if (due.length) ledger.check(held.reduce((sum, amount) => sum + amount, 0n), 'purchase', today);
     const withdrawn = untaken.filter(row => row.state === 'done' || !due.some(m => sameMove(m, row)));
     const added = due.filter(m => !pending.some(row => sameMove(row, m)));
     const taken = pending.filter(row => !untaken.includes(row));
@@ -261,8 +270,11 @@ export function createReservationLane(options) {
     });
     requireOwner(owner);
     for (const m of due) {
-      // The clock may have stepped back to the stage's own day, where the ledger has nothing to move.
-      if (!moved(ledger.rollover(m.key, m.moveId), m.moveId)) refuse(RETRY_LATER);
+      try { ledger.rollover(m.key, m.moveId, today); } catch (error) {
+        if (error.code !== DAY_CHANGED) throw error;
+        // Midnight passed and nothing has moved: check the new day before asking for the saved rows again.
+        return rolloverIfDue(owner, request);
+      }
     }
     if (due.length) await write(owner, doc => markDone(doc, due));
   }

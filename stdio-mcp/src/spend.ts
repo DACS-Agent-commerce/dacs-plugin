@@ -310,25 +310,29 @@ export class SpendLedger {
     return r > 0n ? r : 0n;
   }
 
-  /** Throws SpendCapError if spending `os` now would exceed today's cap or today is closed to new debits. A purchase wallet's `'purchase'` must also pass `checkPurchase`. */
-  check(os: bigint, what: string): void {
+  /**
+   * Throws SpendCapError if spending `os` would exceed the day's cap or the day is closed to new debits. A purchase
+   * wallet's `'purchase'` must also pass `checkPurchase`. The day is today, or the day the caller read for its whole step.
+   */
+  check(os: bigint, what: string, day = this.day()): void {
     if (os < 0n) throw new SpendCapError('negative spend');
-    this.checkDay(this.read(), this.day(), os, what);
-    if (this.onboarding && what === 'purchase') this.checkPurchase(os, what);
+    this.checkDay(this.read(), day, os, what);
+    if (this.onboarding && what === 'purchase') this.checkPurchase(os, what, day);
   }
 
   /**
-   * Throws SpendCapError unless `os` more fits today's strictest limit, counting this ledger and the other server's.
+   * Throws SpendCapError unless `os` more fits the day's strictest limit, counting this ledger and the other server's.
    * The onboarding limit must exist and be well formed. Reads only: an absent ledger counts zero and is not created.
    * A day closed in either ledger refuses: its total may no longer show all that was sent.
+   * Without `stepDay` the day is today, and it must not change during the check.
    */
-  checkPurchase(os: bigint, what: 'purchase'): void {
+  checkPurchase(os: bigint, what: 'purchase', stepDay?: string): void {
     const { onboarding } = this;
     if (!onboarding || typeof os !== 'bigint' || os < 0n || what !== 'purchase') refuse();
-    const day = this.day();
+    const day = stepDay ?? this.day();
     const spent = this.spentOn(day) + onboarding.spentOn(day);
     const limit = onboarding.requiredLimitOs(), cap = this.capOs;
-    if (this.day() !== day) overBudget('the UTC day changed during the budget check; check again');
+    if (stepDay === undefined && this.day() !== day) overBudget('the UTC day changed during the budget check; check again');
     this.checkCap(spent, os, what, limit < cap ? limit : cap);
   }
 
@@ -461,8 +465,20 @@ export class SpendLedger {
     f.days[day] = (this.checkDay(f, day, amount, what) + amount).toString();
   }
 
-  /** Reserve a stage once. Return its current record on replay or throw SpendCapError on conflict or refusal. */
-  reserveKeyed(key: string, parts: ReservationParts, what: string): KeyedReservation {
+  /**
+   * Refuse with `purchase_reservation_day_changed` if the clock no longer shows `day`, the day a step checked.
+   * A debit after midnight still joins the purchase's other stage on `day`, so one step charges one day.
+   */
+  private requireStepDay(f: LedgerFile, day: string, { key, purchaseId }: { key: string; purchaseId: string }): void {
+    const other = f.keyedReservations?.some(r => r.purchaseId === purchaseId && r.key !== key && r.day === day);
+    if (!other && this.day() !== day) refuse('purchase_reservation_day_changed');
+  }
+
+  /**
+   * Reserve a stage once. Return its current record on replay or throw SpendCapError on conflict or refusal.
+   * With `stepDay`, the day the caller checked, the debit is charged to that day or nothing is written.
+   */
+  reserveKeyed(key: string, parts: ReservationParts, what: string, stepDay?: string): KeyedReservation {
     return this.withLock(() => {
       const f = this.read();
       const { purchaseId, stage } = decodeKey(key);
@@ -475,7 +491,8 @@ export class SpendLedger {
         [this.path, dirname(this.path)].forEach(syncPath);
         return previous;
       }
-      const day = this.day();
+      const day = stepDay ?? this.day();
+      if (stepDay !== undefined) this.requireStepDay(f, day, { key, purchaseId });
       this.debit(f, day, totalOs(parts), what);
       const record: KeyedReservation = {
         key, purchaseId, stage, day, parts: { ...parts }, remaining: { ...parts },
@@ -516,16 +533,24 @@ export class SpendLedger {
     });
   }
 
-  /** Move an open debit to today once. Return the stage or throw SpendCapError if the move is refused. */
-  rollover(key: string, moveId: string): KeyedReservation {
+  /**
+   * Move an open debit to today once. Return the stage or throw SpendCapError if the move is refused.
+   * With `stepDay`, the day the caller checked, the debit moves to that day or nothing is written. A clock behind it refuses.
+   */
+  rollover(key: string, moveId: string, stepDay?: string): KeyedReservation {
     return this.withLock(() => {
       const f = this.read();
       const r = requiredStage(f, key);
       if (!nonempty(moveId)) refuse();
       if (r.released) refuse('purchase_reservation_released');
       if (r.settlements.some(s => s.id === moveId)) refuse('purchase_reservation_id_conflict');
-      const toDay = this.day(), fromDay = r.day;
+      const toDay = stepDay ?? this.day(), fromDay = r.day;
       if (r.moves.some(m => m.id === moveId) || toDay === fromDay) return r;
+      if (stepDay !== undefined) {
+        const today = this.day();
+        if (today < toDay) retryLater(today);
+        this.requireStepDay(f, toDay, r);
+      }
       if (toDay < fromDay) refuse();
       const amountOs = totalOs(r.remaining);
       this.debit(f, toDay, amountOs, 'rollover');
@@ -588,11 +613,14 @@ export class SpendLedger {
 
   private reserveLocked(parts: ReservationParts, what: string): string {
     if (PART_KEYS.some((k) => parts[k] < 0n)) throw new SpendCapError('negative spend');
-    // Also checks the other server's ledger and the onboarding limit.
-    this.check(totalOs(parts), what);
     const f = this.read();
     const day = this.day();
     this.debit(f, day, totalOs(parts), what);
+    if (this.onboarding && what === 'purchase') {
+      // Also counts the other server's ledger and the onboarding limit. On a new day nothing is written and all is checked again.
+      this.checkPurchase(totalOs(parts), what, day);
+      if (this.day() !== day) return this.reserveLocked(parts, what);
+    }
     const id = randomUUID();
     f.reservations = [...(f.reservations ?? []), { id, day, priceOs: parts.priceOs.toString(), networkFeeOs: parts.networkFeeOs.toString(), storageFeeOs: parts.storageFeeOs.toString() }];
     this.write(f, day);
