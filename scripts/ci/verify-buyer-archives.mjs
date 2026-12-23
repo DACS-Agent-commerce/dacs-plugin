@@ -7,7 +7,10 @@ import { writeRecord } from '../public-gate/redact.mjs';
 import { repositoryRoots } from '../public-gate/rules-private.mjs';
 import { checkSdkInput, neededSdkArchiveRecords } from './sdk-input.mjs';
 
-/** The SHA-256 of each approved owner line an approval record must hold, in their order. */
+/**
+ * The SHA-256 of each approved owner line an approval record must hold, in their order. These hashes and the repository variable with
+ * the record are public, so a record that holds them proves nothing by itself: the protection is who may set that variable.
+ */
 const OWNER_LINE_HASHES = ['5d8df0cdc378591d0092ee79220532b03b2502e51d6f62c00df36a51b4bd9063', '798e85c52afa6a4bc78ec439471d117f4b3c9cc87f3e885a9c2d083d1c55247a'];
 const [REFUSED, UNVERIFIABLE] = [1, 2];
 const FLAGS = ['--approval-record', '--repo', '--candidate-dir'];
@@ -20,15 +23,21 @@ const isObject = (value) => value !== null && typeof value === 'object' && !Arra
 const text = (pattern) => (value) => typeof value === 'string' && pattern.test(value);
 const row = (fields) => (value) => isObject(value) && Object.keys(value).length === Object.keys(fields).length
   && Object.entries(fields).every(([key, accept]) => Object.hasOwn(value, key) && accept(value[key]));
+const isName = text(/^(?:@[a-z0-9][\w.-]*\/)?[a-z0-9][\w.-]*$/i);
 const isVersion = text(/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/);
 const isIntegrity = text(/^sha512-[A-Za-z0-9+/]{85}[AQgw]==$/); // the one base64 spelling of 64 bytes
 const isAddress = text(/^https:\/\/[^/?#@]+\/(?!(?:.*\/)?latest(?:\/|$))[^?#]+$/); // no credentials, query, fragment or path part `latest`
 const SOURCE = { repository: text(/^DACS-Agent-commerce\/dacs-sdk$/), commit: text(/^[0-9a-f]{40}$/) };
 const PROVENANCES = [row({ kind: text(/^source-rebuild$/), ...SOURCE }), row({ kind: text(/^workflow-artifact$/), ...SOURCE, runId: text(/^\d+$/), artifactId: text(/^\d+$/) })];
 const isPackageLine = row({
-  name: text(/^(?:@[a-z0-9][\w.-]*\/)?[a-z0-9][\w.-]*$/i), version: isVersion, integrity: isIntegrity, sha512: text(/^[0-9a-f]{128}$/),
+  name: isName, version: isVersion, integrity: isIntegrity, sha512: text(/^[0-9a-f]{128}$/),
   provenance: (value) => PROVENANCES.some((accept) => accept(value)), locator: (value) => isAddress(value) && URL.canParse(value) && new URL(value).href === value,
 });
+/** True when `resolved` is written exactly as the registry's address of an archive of the package `name`, with nothing encoded and no further path part. */
+const isOwnAddress = (name, resolved) => {
+  const folder = `https://registry.npmjs.org/${name}/-/`;
+  return isName(name) && typeof resolved === 'string' && resolved.startsWith(folder) && /^[\w.+-]+\.tgz$/.test(resolved.slice(folder.length));
+};
 const digestOf = (integrity) => integrity.split('-')[1];
 
 /** Thrown to end the check with an exit code and the lines to print. */
@@ -90,7 +99,7 @@ function difference(name, first, second) {
   return [`"${name}" ${first.version}: ${first.version === second.version ? 'same version, different archive' : 'different version'}: ${one}, ${other}`];
 }
 
-/** Refuses an SDK package under another name and copies of one package that differ, core also from the http-mcp lock. Returns each package's first copy. */
+/** Refuses an SDK package under another name, an entry whose address is not its own package's and copies of one package that differ, core also from the http-mcp lock. Returns each package's first copy. */
 function compareLocks(repo) {
   const entriesOf = (place) => Object.entries(readObject(path.join(repo, place), MAX_LOCK_BYTES, `${place} is not a readable JSON object`).packages ?? {})
     .filter(([key]) => key !== '').map(([key, entry]) => ({ version: entry?.version, integrity: entry?.integrity, claims: [entry?.name, entry?.resolved], key, place, name: key.split('node_modules/').at(-1) }));
@@ -101,7 +110,10 @@ function compareLocks(repo) {
   const decode = (value) => (typeof value === 'string' ? value.replaceAll(/%40|%2f/gi, (part) => (part === '%40' ? '@' : '/')) : value);
   const problems = entries.flatMap((entry) => {
     const { name, claims, place } = entry;
-    if (!/^@kynesyslabs\/[^/]+$/.test(name)) return [name, ...claims].map(decode).some(text(/dacs|@kynesyslabs\//i)) ? [`${JSON.stringify(name)}: an SDK package under another name in ${place}`] : [];
+    if (!/^@kynesyslabs\/[^/]+$/.test(name)) {
+      if ([name, ...claims].map(decode).some(text(/dacs|@kynesyslabs\//i))) return [`${JSON.stringify(name)}: an SDK package under another name in ${place}`];
+      return isOwnAddress(claims[0] ?? name, claims[1]) ? [] : [`${JSON.stringify(name)}: not the registry address of its own package in ${place}`];
+    }
     if (!isPinned(entry)) return []; // the SDK input check names the cause
     if (!first.has(name)) first.set(name, entry);
     return name === CORE ? difference(name, entry, pin) : difference(name, first.get(name), entry);

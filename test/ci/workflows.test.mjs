@@ -586,6 +586,7 @@ async function refusesInBothJobs({ plant, edit = (record) => record, record, sta
 const place = (where, version, integrity) => `${where} ${version} ${digestStart(integrity)}`;
 const sameVersion = (name, version, first, second) => `${quoted(name)} ${version}: same version, different archive: ${place(first[0], version, first[1])}, ${place(second[0], version, second[1])}`;
 const otherVersion = (name, first, second) => `${quoted(name)} ${first[1]}: different version: ${place(...first)}, ${place(...second)}`;
+const otherAddress = (name, root) => `${quoted(name)}: not the registry address of its own package in ${root}/package-lock.json`;
 const [STDIO_LOCK, BUYER_LOCK] = BUYER_ROOTS.map((root) => `${root}/package-lock.json`);
 const HTTP_LOCK = 'http-mcp/package-lock.json';
 const RECORD = 'the approval record';
@@ -765,7 +766,7 @@ if (process.argv[2] === 'finalize') for (const name of ['http-mcp', 'stdio-mcp']
     for (const run of await Promise.all(BUYER_JOBS.map((job) => runBuyerJob(job, checkout, { ...approvalRecord(checkout), ownerLines: [first, second] })))) {
       assertStopped(run, 2, ['approval record: the owner lines are not the two approved ones'], 'plain text instead of hashes');
       const output = run.steps.map(({ stdout, stderr }) => `${stdout}${stderr}`).join('');
-      for (const line of FIXTURE_OWNER_LINES) assert.equal(output.includes(line), false, 'neither owner line appears in the job output');
+      for (const line of FIXTURE_OWNER_LINES) assert.equal(output.includes(line), false, 'the verifier prints neither owner line');
     }
   });
 
@@ -979,10 +980,12 @@ if (process.argv[2] === 'finalize') for (const name of ['http-mcp', 'stdio-mcp']
         });
       }
     }
-    const broken = makeBuyerCheckout(({ editJson }) => editJson('stdio-mcp', 'package-lock.json', (lock) => {
-      lock.packages['node_modules/helper'] = { version: '1.0.0', integrity: integrityOf('helper'), name: 'helper%zz', resolved: 'https://registry.npmjs.org/helper%zz%2/-/helper-1.0.0.tgz' };
-    }));
-    await bothJobsStop(broken, approvalRecord(broken), 2, [FINAL_STOP], 'broken percent sequence does not throw');
+    // A broken percent sequence is refused, not thrown.
+    await refusesInBothJobs({
+      plant: ({ editJson }) => editJson('stdio-mcp', 'package-lock.json', (lock) => {
+        lock.packages['node_modules/helper'] = { version: '1.0.0', integrity: integrityOf('helper'), name: 'helper%zz', resolved: 'https://registry.npmjs.org/helper%zz%2/-/helper-1.0.0.tgz' };
+      }), status: 1, lines: [otherAddress('helper', 'stdio-mcp')],
+    });
     await refusesInBothJobs({
       plant: ({ editJson }) => editJson('stdio-mcp/buyer', 'package-lock.json', (lock) => { lock.packages[`node_modules/${CLIENT}`] = { resolved: '../client', link: true }; }),
       status: 1, lines: ['the SDK input is refused: stdio-mcp/buyer lock-local-resolution'],
@@ -992,6 +995,23 @@ if (process.argv[2] === 'finalize') for (const name of ['http-mcp', 'stdio-mcp']
       plant: ({ editJson }) => editJson('stdio-mcp', 'package-lock.json', (lock) => { lock.packages[`node_modules/zod/node_modules/${CLIENT}`] = { ...client, integrity: other }; }),
       status: 1, lines: [sameVersion(CLIENT, client.version, [STDIO_LOCK, client.integrity], [STDIO_LOCK, other])],
     });
+  });
+
+  subtest('a buyer lock entry whose address is not written as the registry address of its own package refuses the install', async () => {
+    const at = (rest) => ({ resolved: `https://registry.npmjs.org/${rest}` });
+    const plantIn = (root, entry) => ({ editJson }) => editJson(root, 'package-lock.json', (lock) => { lock.packages['node_modules/helper'] = { version: '1.0.0', integrity: integrityOf('helper'), ...entry }; });
+    const spellings = [
+      at('@%6bynesyslabs/market/-/market-1.0.0.tgz'), at('d%61cs/-/d%61cs-1.0.0.tgz'), at('@kynesyslabs\\market/-/market-1.0.0.tgz'), at('@kynesys\tlabs/market/-/market-1.0.0.tgz'), at('%2540kynesyslabs%252fmarket/-/market-1.0.0.tgz'),
+      at('other/-/other-1.0.0.tgz'), at('helper/-/../../@%6bynesyslabs/market/-/market-1.0.0.tgz'), at('helper/-/helper-1.0.0.tgz?x'), { resolved: 'https://example.invalid/helper/-/helper-1.0.0.tgz' }, {},
+      { name: '@%6bynesyslabs/market', ...at('@%6bynesyslabs/market/-/market-1.0.0.tgz') }, { name: 'other', ...at('helper/-/helper-1.0.0.tgz') },
+    ];
+    for (const entry of spellings) {
+      for (const root of BUYER_ROOTS) await refusesInBothJobs({ plant: plantIn(root, entry), status: 1, lines: [otherAddress('helper', root)] });
+    }
+    for (const entry of [at('helper/-/helper-1.0.0.tgz'), { name: '@example/other', ...at('@example/other/-/other-1.0.0.tgz') }]) {
+      const checkout = makeBuyerCheckout(plantIn('stdio-mcp', entry));
+      await bothJobsStop(checkout, approvalRecord(checkout), 2, [FINAL_STOP]);
+    }
   });
 
   subtest('an SDK input the policy refuses or cannot read stops the check with that policy\'s own status and cause', async () => {
