@@ -332,6 +332,14 @@ test('Waiting rechecks share one settled answer', async (t) => {
   });
   t.after(() => mounted.close());
 
+  // Each recheck reads the purchase with its own token and joins the running poll in the same turn. Once both tokens were seen, both wait.
+  const bothWait = async (...tokens) => {
+    for (const until = Date.now() + 10_000; !tokens.every((token) => calls.some((c) => c.name === 'portalOperation' && c.argument.token === token));) {
+      assert.ok(Date.now() < until, 'the two rechecks did not arrive');
+      await new Promise((resolve) => setTimeout(resolve, 1));
+    }
+  };
+
   const view = await mounted.post('view');
   assert.equal(view.status, 200);
   assert.deepEqual(view.body.autoAdvance, { requiresSignature: true });
@@ -348,8 +356,8 @@ test('Waiting rechecks share one settled answer', async (t) => {
   const verifyCalls = () => calls.filter((c) => c.name === 'verifyDeal');
   assert.deepEqual(verifyCalls(), [{ name: 'verifyDeal', argument: { accountId: operation.accountId, operationId: operation.id, txHash, attachOnly: true } }]);
 
-  const autoWaiters = Promise.all([mounted.post('auto/recheck', { txHash }), mounted.post('auto/recheck', { txHash })]);
-  await new Promise((resolve) => setTimeout(resolve, 25));
+  const autoWaiters = Promise.all([mounted.post('auto/recheck', { txHash, token: 'auto-1' }), mounted.post('auto/recheck', { txHash, token: 'auto-2' })]);
+  await bothWait('auto-1', 'auto-2');
   autoDeferred.resolve({ operation: settledOperation, verification: { outcome: 'verified' } });
   const [autoFirst, autoSecond] = await autoWaiters;
   for (const answer of [autoFirst, autoSecond]) {
@@ -371,8 +379,8 @@ test('Waiting rechecks share one settled answer', async (t) => {
   const recheckCalls = () => calls.filter((c) => c.name === 'protocolRecheck');
   assert.deepEqual(recheckCalls(), [{ name: 'protocolRecheck', argument: { operationId: operation.id, token: 'handoff-token' } }]);
 
-  const protocolWaiters = Promise.all([mounted.post('protocol/recheck'), mounted.post('protocol/recheck')]);
-  await new Promise((resolve) => setTimeout(resolve, 25));
+  const protocolWaiters = Promise.all([mounted.post('protocol/recheck', { token: 'protocol-1' }), mounted.post('protocol/recheck', { token: 'protocol-2' })]);
+  await bothWait('protocol-1', 'protocol-2');
   protocolDeferred.resolve({ operation: settledOperation, verification: { outcome: 'verified' } });
   const [protoFirst, protoSecond] = await protocolWaiters;
   for (const answer of [protoFirst, protoSecond]) {
