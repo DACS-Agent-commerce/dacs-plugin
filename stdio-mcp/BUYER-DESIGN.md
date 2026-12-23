@@ -67,7 +67,7 @@ records in the SQLite store passed to `createPurchaseService`.
 - Before a wallet call, `engine.mjs` saves `start_outcome_unknown` or
   `wallet_outcome_unknown`, and in the journal an `issued` write keeps `active` so
   nothing overwrites it. A crash in between leaves the purchase unknown, not
-  refused. Repeating a write could pay twice; recovery reads the chain instead, and
+  refused. No write is repeated; recovery reads the chain instead, and
   no MCP tool here performs that readback.
 
 ## Trust boundaries
