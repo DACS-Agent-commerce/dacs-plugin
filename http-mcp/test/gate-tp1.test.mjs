@@ -247,6 +247,43 @@ test('a Vet ref or context arriving after the Agreement was signed adds no permi
   assert.equal(w.signed.length, 2);
 });
 
+test('a refused checkVetRefs clears an earlier checked draft so signAgreement signs nothing', async () => {
+  const w = await started('identity'), { gate, draft, vetRefs } = w;
+  gate.noteChallengeGeneratedAt(w.generatedAt);
+  await gate.checkVetRefs(vetRefs, draft);
+  await assert.rejects(gate.checkVetRefs(undefined, draft), mismatch('agreement'));
+  await assert.rejects(gate.signAgreement(draft), mismatch('agreement'));
+  assert.equal(w.signed.length, 1, 'only the identity');
+});
+
+test('an interrupted checkChallenge await leaves no checked challenge on the replacing Start', async (t) => {
+  const w = await started(), digest = heldDigest(t);
+  const stale = settledOf(w.gate.checkChallenge(w.challenge, w.bundle));
+  await digest.reached;
+  await w.gate.open(w.intent, { start: w.gate.beginStart(w.wallet) });
+  digest.release();
+  const { error } = await stale;
+  assert.deepEqual([error?.name, error?.field], ['IntentMismatch', 'superseded']);
+  await assert.rejects(w.gate.signIdentity(w.bundle), mismatch('challenge'));
+  assert.deepEqual(w.signed, []);
+});
+
+test('an interrupted checkVetRefs await leaves no checked draft on the replacing Start', async (t) => {
+  const w = await started('identity');
+  w.gate.noteChallengeGeneratedAt(w.generatedAt);
+  const digest = heldDigest(t);
+  const stale = settledOf(w.gate.checkVetRefs(w.vetRefs, w.draft));
+  await digest.reached;
+  await w.gate.open(w.intent, { start: w.gate.beginStart(w.wallet) });
+  await w.gate.noteIdentity(w.bundle, { challengeNonce: w.challenge.sessionNonce });
+  w.gate.noteChallengeGeneratedAt(w.generatedAt);
+  digest.release();
+  const { error } = await stale;
+  assert.deepEqual([error?.name, error?.field], ['IntentMismatch', 'superseded']);
+  await assert.rejects(w.gate.signAgreement(w.draft), mismatch('agreement'));
+  assert.equal(w.signed.length, 1, 'only the first Start identity');
+});
+
 test('each signing step opens a permit only after its own check and signs once', async () => {
   const w = await started(), { gate, bundle, draft } = w;
   const refusals = async (expected) => {
@@ -627,4 +664,56 @@ test('the start sequence passes on whether the page uses SDK purchases, and refu
   assert.deepEqual([wrong.dialogs, wrong.signed], [[], []]);
   const w = walletGate();
   assert.equal((await flow(w, { sdk: false }).run).status, 'awaiting_approval');
+});
+
+/** Runs the shipped Start sequence on the devnet profile; `hold(step)` pauses a server or broker step. */
+function devnetFlow(w, { record, hold = () => null } = {}) {
+  if (!w.gate.fencesSdk) w.gate.fenceSdk(class {}, Error);
+  const input = offlinePurchase(portal, true), draft = fixtureDraft(input), { agreementHash } = createFixedPriceAgreementSigningPlan(draft);
+  if (record) input.start.intent.id = record;
+  const approved = [];
+  const answers = { start: { ...input.view, start: { ...input.start, needs: { identitySignature: true } } }, plan: { plan: { needs: { agreementSignature: true }, draft } }, sign: { status: 'agreement_pending', evidence: { protocol: { stage: 'agreement-signing' } } } };
+  const api = async (path) => { const step = path.split('/').at(-1); await hold(step); return answers[step]; };
+  const challenge = renderChallengeMessage({ origin: ORIGIN, purpose: PURPOSES.OFFLINE_AGREEMENT_BROKER, address: w.wallet,
+    binding: { account: input.view.terms.buyer.accountId, 'agreement-hash': agreementHash, authorization: 'one immutable Agreement CREATE; no payment or completion', job: input.view.terms.protocol.jobId, network: input.view.terms.network, operation: input.view.id, 'terms-hash': input.view.termsHash, wallet: w.wallet },
+    nonce: 'n'.repeat(22), issuedAt: iso(w.time), expiresAt: iso(w.time + 60_000) });
+  const broker = {
+    async authenticate({ sign }) { await hold('broker'); return sign(challenge); },
+    async approveOne() { approved.push(record ?? 'first'); return { state: 'completed' }; },
+  };
+  const run = runStart({ id: input.view.id, token: 'token', address: w.wallet, gate: w.gate, api, origin: ORIGIN, broker, provider: { request: async () => ({ success: true }) }, now: () => w.time });
+  return { run, approved };
+}
+
+test('an older devnet start cannot sign a broker challenge with a newer start\'s approval', async () => {
+  const olderGate = later(), olderAt = later(), newerGate = later(), newerAt = later(), w = walletGate();
+  const older = devnetFlow(w, { hold: (step) => (step === 'broker' ? (olderAt.resolve(), olderGate.promise) : null) }), stale = settledOf(older.run);
+  await olderAt.promise;
+  const newer = devnetFlow(w, { record: 'rec_bbbbbbbbbbbbbbbbbbbbbb', hold: (step) => (step === 'broker' ? (newerAt.resolve(), newerGate.promise) : null) });
+  await newerAt.promise;
+  assert.equal(w.signed.length, 4, 'identity and Agreement for each');
+  olderGate.resolve();
+  const { error } = await stale;
+  assert.deepEqual([error?.name, error?.field], ['IntentMismatch', 'superseded']);
+  assert.equal(w.signed.length, 4, 'the older start did not sign a broker challenge under the newer approval');
+  assert.equal(w.gate.active, true);
+  newerGate.resolve();
+  await newer.run;
+  assert.deepEqual([w.signed.length, older.approved, newer.approved], [5, [], ['rec_bbbbbbbbbbbbbbbbbbbbbb']]);
+});
+
+test('an older devnet start cannot arm or run Agreement CREATE with a newer start\'s approval', async () => {
+  const olderGate = later(), olderAt = later(), newerGate = later(), newerAt = later(), w = walletGate();
+  const older = devnetFlow(w, { hold: (step) => (step === 'sign' ? (olderAt.resolve(), olderGate.promise) : null) }), stale = settledOf(older.run);
+  await olderAt.promise;
+  const newer = devnetFlow(w, { record: 'rec_bbbbbbbbbbbbbbbbbbbbbb', hold: (step) => (step === 'sign' ? (newerAt.resolve(), newerGate.promise) : null) });
+  await newerAt.promise;
+  assert.equal(w.signed.length, 6, 'identity, Agreement and broker challenge for each');
+  olderGate.resolve();
+  const { error } = await stale;
+  assert.deepEqual([error?.name, error?.field], ['IntentMismatch', 'superseded']);
+  assert.deepEqual([older.approved, w.gate.active], [[], true]);
+  newerGate.resolve();
+  await newer.run;
+  assert.deepEqual(newer.approved, ['rec_bbbbbbbbbbbbbbbbbbbbbb']);
 });
