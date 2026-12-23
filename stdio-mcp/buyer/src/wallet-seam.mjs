@@ -1,8 +1,8 @@
 import {realpathSync,openSync,closeSync,fsyncSync,readFileSync,statSync,unlinkSync} from 'node:fs';
 import {dirname,isAbsolute} from 'node:path';
 import {PAID_WRITE_FEE_CEILING_OS, isPurchaseOperationId} from '@kynesyslabs/dacs-client';
-import {SpendLedger} from '../../dist/spend.js';
-import {demToOs,osToDem,parseOs} from '../../dist/amount.js';
+import {SpendLedger} from '../dist/spend.js';
+import {demToOs,osToDem,parseOs} from '../dist/amount.js';
 import {STDIO_PURCHASE_ACTIVATION} from './activation.mjs';
 import {reservationParts} from './fees.mjs';
 import {createGuards} from './guards.mjs';

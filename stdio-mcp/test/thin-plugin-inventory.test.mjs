@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {spawnSync} from 'node:child_process';
 import fs from 'node:fs';
 import {fileURLToPath} from 'node:url';
+import {summarize} from '../scripts/check-thin-plugin.mjs';
 import {fixture, integrityOf} from './thin-plugin-fixture.mjs';
 
 const config = JSON.parse(fs.readFileSync(new URL('../scripts/thin-plugin.config.json', import.meta.url), 'utf8'));
@@ -108,4 +109,129 @@ test('the checker over the stdio tree exits 1 and names each entry\'s missing re
   assert.equal(report.status, 'violation');
   const missing = report.violations.filter(v => v.rule === 'missing-handler-registration').map(v => v.detail);
   assert.deepEqual(missing, names.map(n => `${n}:${n}`));
+});
+
+const read = file => fs.readFileSync(new URL(`../${file}`, import.meta.url), 'utf8');
+const plain = cell => cell.trim().replaceAll('`', '');
+/** The guide's sections by level-two heading, in order. */
+const guideSections = () => new Map(read('docs/thin-plugin.md').split(/^## /m).slice(1).map(s => [s.slice(0, s.indexOf('\n')), s.slice(s.indexOf('\n') + 1)]));
+/** The tables of a section, each as its body rows of unquoted cells. */
+const tables = section => (section.match(/(?:^\|.*\n)+/gm) ?? []).map(t => t.trim().split('\n').slice(2).map(row => row.split('|').slice(1, -1).map(plain)));
+const column = (rows, i) => rows.map(row => row[i]);
+
+const sentencesOf = text => text.replace(/\s+/g, ' ').trim().split(/(?<=\.) /);
+
+/** What a description of the client requirement leaves out or weakens. */
+function clientProblems(text, client) {
+  const sentences = sentencesOf(text), problems = [];
+  const says = (name, ...patterns) => sentences.some(s => s.includes(`\`${name}\``) && patterns.every(p => p.test(s)));
+  if (!says(CORE, /\bdifferent package\b/, /\bdoes not count\b/)) problems.push('the core is not the client');
+  if (!says(client, /\bevery module of a tool must reach\b/, /\bthrough imports that run\b/)) problems.push('every module reaches the client at run time');
+  if (sentences.some(s => /\b(?:satisf(?:y|ies)|suffices?|enough|instead of the client)\b/i.test(s))) problems.push('a weaker client requirement');
+  return problems;
+}
+
+test('documented exit codes and families match the checker\'s report fields', t => {
+  const guide = guideSections(), source = read('scripts/check-thin-plugin.mjs');
+  assert.deepEqual([...guide.keys()], ['What it checks', 'Running it', 'Exit codes', 'Report', 'Inventory', 'Waivers', 'The signing and transmission seam', 'In CI', 'Current result']);
+
+  const outcomes = ['', 'export function deriveJobId(x) { return x; }', 'await import(target);'].map(body => fixture(t, body).run());
+  assert.deepEqual(tables(guide.get('Exit codes'))[0].map(row => row.slice(0, 2)), outcomes.map(r => [String(r.exitCode), r.status]));
+
+  const [fields, summary] = tables(guide.get('Report'));
+  assert.deepEqual(column(fields, 0), Object.keys(outcomes[0]));
+  assert.deepEqual(summary.map(row => [row[0], row[1].split(', ')]), Object.entries(summarize([], [])).map(([name, family]) => [name, Object.keys(family)]));
+
+  const [keys, primitives] = tables(guide.get('Inventory'));
+  const keysRead = [source, read('scripts/thin-plugin-scan.mjs')].flatMap(s => [...s.matchAll(/(?<![\w.-])config\??\.(\w+)/g)].map(m => m[1]));
+  assert.deepEqual(column(keys, 0).sort(), [...new Set(keysRead)].sort());
+  for (const [key, required] of keys) {
+    const f = fixture(t); delete f.config[key];
+    assert.equal(f.run().unverifiable.some(u => u.rule === 'invalid-config'), required === 'yes', key);
+  }
+  assert.deepEqual(column(primitives, 0), config.primitives.map(p => p.id));
+
+  // The guide names a blocking rule exactly while the checker still reports it over this package.
+  const client = source.match(/^const CLIENT = '(.+)';$/m)[1], current = guide.get('Current result');
+  const clientRule = source.match(/\[CLIENT\]\) issue\(violations, '([\w-]+)'/)[1];
+  const report = JSON.parse(spawnSync(process.execPath, [fileURLToPath(new URL('../scripts/check-thin-plugin.mjs', import.meta.url))], {encoding: 'utf8'}).stdout);
+  const reported = rule => report.violations.some(v => v.rule === rule);
+  // The manifest and the lock are separate rules: a declared client without a lock record is another finding.
+  const declared = !!JSON.parse(read('package.json')).dependencies[client];
+  const locked = !!JSON.parse(read('package-lock.json')).packages[`node_modules/${client}`];
+  assert.equal(reported(clientRule), !declared);
+  assert.equal(report.violations.some(v => v.rule === 'missing-lock-resolution' && v.detail.includes(`node_modules/${client}"`)), declared && !locked);
+  for (const name of ['In CI', 'Current result']) assert.equal(guide.get(name).includes(`\`${clientRule}\``) && guide.get(name).includes(`\`${client}\``), !declared, name);
+  assert.ok(current.includes(`exits \`${report.exitCode}\` (\`${report.status}\`)`));
+  assert.equal(current.includes('`missing-handler-registration`'), reported('missing-handler-registration'));
+  const entryRules = [...report.violations, ...report.unverifiable].map(v => v.rule).filter(rule => /^entry-.*client/.test(rule));
+  assert.equal(entryRules.length > 0, report.entries.some(e => !e.reachesClient));
+  for (const rule of new Set(entryRules)) assert.ok(current.includes(`\`${rule}\``), rule);
+  assert.ok(JSON.parse(read('buyer/package.json')).dependencies[CORE]);
+  assert.deepEqual(clientProblems(current, client), []);
+  // The same check refuses a guide that weakens either half of the requirement.
+  assert.deepEqual(clientProblems(`The buyer's \`${CORE}\` satisfies the client requirement. One type-only import of \`${client}\` is enough.`, client),
+    ['the core is not the client', 'every module reaches the client at run time', 'a weaker client requirement']);
+});
+
+test('the example checker workflow uses the repository action pins and stays outside CI', () => {
+  const example = read('docs/thin-plugin-workflow.yml'), workflows = new URL('../../.github/workflows/', import.meta.url);
+  const values = (text, key) => [...text.matchAll(new RegExp(`^\\s*(?:- )?${key}: (.+)$`, 'gm'))].map(m => m[1]);
+  // Each command with the folder it runs in: the step's own, else the job's default.
+  const commands = text => {
+    const [job, steps] = text.split(/^ +steps:\n/m), [fallback] = values(job, 'working-directory');
+    return steps.split(/^ {6}- /m).filter(step => values(step, 'run').length).map(step => [values(step, 'run')[0], values(step, 'working-directory')[0] ?? fallback]);
+  };
+  assert.match(example, /^# EXAMPLE ONLY: /);
+  // The example needs a checkout and Node only. Each pin has to be one that the stdio workflow uses.
+  const pins = values(fs.readFileSync(new URL('stdio-mcp.yml', workflows), 'utf8'), 'uses');
+  assert.deepEqual(values(example, 'uses').map(pin => pin.split('@')[0]), ['actions/checkout', 'actions/setup-node']);
+  for (const pin of values(example, 'uses')) assert.ok(pins.includes(pin), pin);
+
+  const row = read('../README.md').split('\n').find(line => line.startsWith('| Checker regression suite |'));
+  const install = 'npm ci --ignore-scripts --no-audit --no-fund';
+  const expected = [['node ../scripts/ci/sdk-input.mjs --prepare buyer', 'stdio-mcp'], [install, 'stdio-mcp'], [install, 'stdio-mcp/buyer'],
+    ['npm run build', 'stdio-mcp'], [row.match(/`([^`]+)`/)[1], 'stdio-mcp']];
+  assert.deepEqual(commands(example), expected);
+  // The buyer's folder on the build step instead of its install is another workflow.
+  const folder = '\n        working-directory: stdio-mcp/buyer';
+  const moved = example.replace(folder, '').replace('- run: npm run build', `- run: npm run build${folder}`);
+  assert.notDeepEqual(commands(moved), expected);
+
+  for (const file of fs.readdirSync(workflows)) assert.ok(!fs.readFileSync(new URL(file, workflows), 'utf8').includes('thin-plugin-workflow'), file);
+});
+
+/** What is missing from, or wrong in, a description of the purchase tools' signing boundary. */
+function seamProblems(text, refusal) {
+  const sentences = sentencesOf(text);
+  const says = (...patterns) => sentences.some(s => patterns.every(p => p.test(s)));
+  const problems = names.filter(name => !text.includes(`\`${name}\``));
+  if (!says(/\bclient prepares and transmits\b/, /\breads\b.*\bback independently\b/)
+    || sentences.some(s => /\bclient\b.*\b(?:not|never|cannot)\b.*\btransmit/i.test(s))) problems.push('client transmission and readback');
+  if (!says(/\blater\b/, /\bguarded signer\b/)) problems.push('later guarded signer');
+  if (!says(/\brefuses\b/, new RegExp(`\`${refusal}\``))) problems.push('funded refusal');
+  // Only the separate wallet tools may be said to open a wallet, prepare a payment or broadcast.
+  if (sentences.some(s => /\bwallet open|\bopens? (?:a|the) wallet|preparePay|\bbroadcast/i.test(s) && !s.includes('`demos_*`'))) problems.push('purchase tools that transmit');
+  // Any sentence about paying has to say that it is not possible.
+  if (sentences.some(s => /\bfunded purchases?\b|\bpays?\b|\bpaid\b|\bpayments?\b/i.test(s) && !/\b(?:no|not|never|cannot|unavailable|refuse[sd]?)\b/i.test(s))) problems.push('a working funded purchase');
+  return problems;
+}
+
+test('the signing and transmission seam keeps the purchase boundary', () => {
+  const seam = guideSections().get('The signing and transmission seam');
+  const refusal = read('buyer/src/wallet-seam.mjs').match(/^export const FUNDED_HOLD = '(\w+)';$/m)[1];
+  assert.deepEqual(seamProblems(seam, refusal), []);
+  assert.ok(!seam.includes('@kynesyslabs/'));
+  // The same check refuses the plugin-side story and a claim that funded purchases work.
+  assert.ok(seamProblems(`${seam}\nWallet open, \`preparePay\` and broadcast stay in the plugin.`, refusal).includes('purchase tools that transmit'));
+  for (const claim of ['A funded purchase now works.', 'The buyer can now pay for purchases with wallet funds.']) {
+    assert.deepEqual(seamProblems(`${seam}\n${claim}`, refusal), ['a working funded purchase'], claim);
+  }
+  assert.deepEqual(seamProblems(`${seam}\nThe client does not transmit the purchase.`, refusal), ['client transmission and readback']);
+  assert.deepEqual(seamProblems(`${seam}\nA funded purchase is unavailable today.`, refusal), []);
+  // The refusal the guide names is still what guards every funded call in the buyer.
+  const guards = [...read('buyer/src/wallet-seam.mjs').matchAll(/async (\w+)\(\)\{requireFundedPurchase\(\);\}/g)].map(m => m[1]);
+  assert.deepEqual(guards, ['start', 'purchase']);
+  assert.equal([...read('buyer/src/engine.mjs').matchAll(/^ +if \(wallet\.mode === KEYSTORE_MODE\) requireFundedPurchase\(\);$/gm)].length, 2);
+  assert.ok(seamProblems('The plugin opens the wallet, calls `preparePay` and broadcasts.', refusal).length > names.length);
 });

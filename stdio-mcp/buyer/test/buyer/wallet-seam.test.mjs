@@ -9,8 +9,8 @@ import {tmpdir} from 'node:os';
 import {dirname, join} from 'node:path';
 import ts from 'typescript';
 import {PAID_WRITE_FEE_CEILING_OS} from '@kynesyslabs/dacs-client';
-import {writeBlocker} from '../../../dist/config.js';
-import {SpendLedger} from '../../../dist/spend.js';
+import {writeBlocker} from '../../dist/config.js';
+import {SpendLedger} from '../../dist/spend.js';
 import {createPurchaseJournal} from '../../src/journal.mjs';
 import {observe} from '../helpers/wallet-spies.mjs';
 import {binding, dem, purchase} from './settlement-fixture.mjs';
@@ -92,7 +92,7 @@ test('the built buyer package imports the production wallet seam without the pro
         continue;
       }
       assert.ok(['./journal.mjs', './approval-records.mjs', './payee.mjs', './purchase-record.mjs', './directory.mjs',
-        './activation.mjs', './fees.mjs', './guards.mjs', './reservation-lane.mjs', '../../dist/spend.js', '../../dist/amount.js', './amount.js'].includes(specifier), specifier);
+        './activation.mjs', './fees.mjs', './guards.mjs', './reservation-lane.mjs', '../dist/spend.js', '../dist/amount.js', './amount.js'].includes(specifier), specifier);
       inspect(new URL(specifier, url));
     }
   }
@@ -100,7 +100,9 @@ test('the built buyer package imports the production wallet seam without the pro
   assert.doesNotMatch(source(seam), /MAX_PRICE_OS/);
   const contract = new URL('./protocol-contract.mjs', runtime);
   assert.deepEqual(dependencies(contract), []);
-  assert.deepEqual({...await import(contract)}, {MAX_PRICE_OS: 3_000_000_000n});
+  const {protocolSupport, ...values} = await import(contract);
+  assert.equal(typeof protocolSupport, 'function');
+  assert.deepEqual(values, {MAX_PRICE_OS: 3_000_000_000n});
 });
 
 test('the wallet seam exports the runtime floor and keystore action factory with their public shapes', async t => {

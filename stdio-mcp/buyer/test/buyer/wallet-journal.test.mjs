@@ -10,7 +10,7 @@ import {setImmediate} from 'node:timers/promises';
 import {createPurchaseJournal, createPurchaseStore} from '../../src/journal.mjs';
 
 import {createKeystoreWalletActions} from '../../src/wallet.mjs';
-import {writeBlocker} from '../../../dist/config.js';
+import {writeBlocker} from '../../dist/config.js';
 import {purchase} from './settlement-fixture.mjs';
 
 const terms = {price: {amount: '1'}, payee: '0x' + 'a'.repeat(64)};

@@ -1,4 +1,4 @@
-import { loadConfig } from '../../dist/config.js';
+import { loadConfig } from '../dist/config.js';
 import { requirePurchaseRuntime, createKeystoreWalletActions } from './wallet-seam.mjs';
 import { ADMISSION_REFUSED, createTestnetAdmission, createTestnetReader } from './admission.mjs';
 import { createDirectoryClient, parseDirectoryOrigin } from './directory.mjs';

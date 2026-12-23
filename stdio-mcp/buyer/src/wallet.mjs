@@ -1,9 +1,10 @@
 // Validate the purchase intent separately from the wallet actions.
 import {createHash} from 'node:crypto';
-import {demToOs} from '../../dist/amount.js';
-import {storageFeeOs,assertStorageCreatePayload,STORAGE_ADDRESS_RE} from '../../dist/storage_tx.js';
+import {demToOs} from '../dist/amount.js';
+import {storageFeeOs,assertStorageCreatePayload,STORAGE_ADDRESS_RE} from '../dist/storage_tx.js';
 import {contentHash,canonicalize,sha256Hex} from '@kynesyslabs/dacs/canonical';
 import {canonicalDemosAgentPublicKey} from '@kynesyslabs/dacs/identity';
+import {MAX_SIGN_BYTES} from './approval-records.mjs';
 import {LISTING_ID} from './directory.mjs';
 import {MAX_PRICE_OS} from './protocol-contract.mjs';
 import {FEE_CEILING_DEM} from './write-fee.mjs';
@@ -20,7 +21,6 @@ const SELLER={test: value => canonicalDemosAgentPublicKey(value) !== null};
 const AGREEMENT_SEPARATORS=['dacs-agreement:v1:','dacs-payee-bound-agreement:v1:'];
 const DELEGATION_DOMAIN='dacs-chatgpt-plugin:seller-session-delegation:v1:';
 const PRESENTATION_DOMAIN='dacs-bundle-presentation:v1:';
-const MAX_SIGN_BYTES=65_536;
 const sha256hex=b=>createHash('sha256').update(b).digest('hex');
 
 const bad=()=>{throw Error('purchase_authority_refused');};

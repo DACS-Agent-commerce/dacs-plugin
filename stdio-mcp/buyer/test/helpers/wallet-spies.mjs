@@ -14,7 +14,7 @@ export function observe(t, name, observer) {
 
 const WRAPPED = {
   'wallet-seam.mjs': {'./journal.mjs': 'createPurchaseJournal', './reservation-lane.mjs': 'createReservationLane',
-    './guards.mjs': 'createGuards', '../../dist/spend.js': 'SpendLedger'},
+    './guards.mjs': 'createGuards', '../dist/spend.js': 'SpendLedger'},
   'wallet.mjs': {'./wallet-seam.mjs': 'requireFundedPurchaseGate'},
 };
 registerHooks({
