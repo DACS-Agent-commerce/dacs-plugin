@@ -61,8 +61,11 @@ async function wallet(t, now, {cap = PURCHASE, state, limitOs} = {}) {
   return w;
 }
 
-/** Counts the budget and the holds: DEM charged per day, one full hold per stage, and done rows equal to the ledger's moves. */
-function assertCharged(w, charged, purchases = {purchase: Object.keys(charged)[0]}) {
+/**
+ * Counts the budget and the holds: DEM charged per day, one full hold per stage, and done rows equal to the ledger's moves.
+ * `refused` names every intent that an earlier refusal closed, as [purchase, stage, code]. There is no other one.
+ */
+function assertCharged(w, charged, purchases = {purchase: Object.keys(charged)[0]}, refused = []) {
   const [journal, ledger] = w.files();
   const totals = Object.entries(ledger.days).filter(([, total]) => total !== '0').map(([day, total]) => [day, BigInt(total) / dem]);
   assert.deepEqual(Object.fromEntries(totals), charged);
@@ -70,7 +73,8 @@ function assertCharged(w, charged, purchases = {purchase: Object.keys(charged)[0
   const sum = parts => Object.values(parts).reduce((total, part) => total + BigInt(part), 0n) / dem;
   assert.deepEqual(ledger.keyedReservations.map(r => [r.purchaseId, r.stage, r.day, sum(r.remaining)]).sort(), holds.sort());
   assert.ok(ledger.keyedReservations.every(r => !r.released && !r.settlements.length));
-  assert.deepEqual(journal.reservations.map(r => [r.purchaseId, r.stage, r.state]).sort(), holds.map(([id, stage]) => [id, stage, 'linked']).sort());
+  assert.deepEqual(journal.reservations.map(r => [r.purchaseId, r.stage, r.state, r.code]).sort(),
+    [...holds.map(([id, stage]) => [id, stage, 'linked', undefined]), ...refused.map(([id, stage, code]) => [id, stage, 'closed-refused', code])].sort());
   const taken = ledger.keyedReservations.flatMap(r => r.moves.map(m => [r.key, m.id, 'done']));
   assert.deepEqual((journal.moves ?? []).map(m => [m.key, m.moveId, m.state]).sort(), taken.sort());
 }
@@ -590,7 +594,7 @@ test('a clock that steps back onto a closed day between the budget check and the
   w.now = midnight + 3 * SECOND;
   await w.reserve('other');
   await w.covered('other');
-  assertCharged(w, {[DAY2]: 2n * PURCHASE}, {purchase: DAY2, other: DAY2});
+  assertCharged(w, {[DAY2]: 2n * PURCHASE}, {purchase: DAY2, other: DAY2}, ['anchor', 'payment'].map(stage => ['other', stage, later.code]));
 });
 
 const PAIR = ['purchase', 'other'], ORDERS = [PAIR, [...PAIR].reverse()];
@@ -602,7 +606,7 @@ async function twoStopped(t, limitOs) {
   w.now = midnight + SECOND;
   return w;
 }
-const assertBothOnDay2 = w => assertCharged(w, {[DAY2]: 2n * PURCHASE}, {purchase: DAY2, other: DAY2});
+const assertBothOnDay2 = (w, refused) => assertCharged(w, {[DAY2]: 2n * PURCHASE}, {purchase: DAY2, other: DAY2}, refused);
 
 test('two purchases that stopped after their first debit both go on the next day, in either order', async t => {
   for (const ids of ORDERS) {
@@ -634,6 +638,77 @@ test('the second of two stopped purchases is refused whole when both servers tog
     await w.reserve(second);
     await w.covered(second);
     assertBothOnDay2(w);
+  }
+});
+
+test('a refused move takes back only its own saved row, and the stopped move of another purchase goes on', async t => {
+  for (const [first, second] of ORDERS) {
+    const w = await twoStopped(t, 2n * PURCHASE * dem);
+    // The first one stops again, after its move to day 2 is saved and before the ledger takes it.
+    stopBefore(w, 1);
+    await assert.rejects(w.reserve(first), stopped);
+    w.restart();
+    const saved = () => w.files()[0].moves, waiting = saved();
+    assert.deepEqual(waiting.map(m => [JSON.parse(m.key), m.moveId, m.state]), [[[first, 'anchor'], `restart:${DAY2}:anchor`, 'open']]);
+    // Other spending takes the room of the second one after its own move is saved.
+    const {rollover} = w.ledger;
+    let sent;
+    w.ledger.rollover = (...args) => {
+      assert.equal(saved().length, 2);
+      sent = onboardingSpend(w, 59n * dem);
+      return rollover.apply(w.ledger, args);
+    };
+    await assert.rejects(w.reserve(second), capRefused);
+    assert.deepEqual(saved(), waiting);
+    assert.deepEqual(chargedDays(w), [DAY1, DAY1]);
+    w.onboarding.release(sent);
+    w.restart();
+    for (const id of [first, second]) { await w.reserve(id); await w.covered(id); }
+    assertBothOnDay2(w, [[second, 'payment', capRefused.code]]);
+  }
+});
+
+test('a move stopped at any step leaves room for another purchase', async t => {
+  for (const nth of [1, 2, 3]) {
+    const w = await wallet(t, midnight - 5 * SECOND, {cap: 2n * PURCHASE});
+    await w.reserve();
+    w.now = midnight + SECOND;
+    stopBefore(w, nth);
+    await assert.rejects(w.move(), stopped);
+    w.restart();
+    await w.reserve('other');
+    await w.covered('other');
+    await w.move();
+    await w.covered();
+    assertBothOnDay2(w);
+  }
+});
+
+test('no order of the steps of two purchases keeps a third one from being reserved', async t => {
+  const steps = {purchase: ['reserve', 'move', 'move'], other: ['reserve', 'move', 'settle']}, orders = [];
+  /** Every order that keeps the steps of each purchase in their own order. */
+  (function weave(order, a, b) {
+    if (!a.length && !b.length) orders.push(order);
+    if (a.length) weave([...order, ['purchase', a[0]]], a.slice(1), b);
+    if (b.length) weave([...order, ['other', b[0]]], a, b.slice(1));
+  })([], steps.purchase, steps.other);
+  assert.equal(orders.length, 20);
+  for (const order of orders) {
+    const w = await wallet(t, midnight - 5 * SECOND, {cap: 1000n}), {ledger, journal} = w;
+    w.lane = createReservationLane({ledger, journal, clock: () => new Date(w.now), isVerifiedEvidence: () => true, currentHistorySeq: () => 5});
+    for (const [n, [purchaseId, step]] of order.entries()) {
+      const stage = 'anchor';
+      if (step === 'reserve') {
+        await w.reserve(purchaseId);
+        await w.run(owner => w.lane.bindReservedWrite(owner, {purchaseId, stage, operationId: 'start-' + purchaseId, reservedWriteId: 'create-' + purchaseId}));
+      }
+      if (step === 'move') { w.now += DAY; await w.move('move' + n, purchaseId); }
+      if (step === 'settle') await w.run(owner => w.lane.settleStage(owner, {purchaseId, stage, settlementId: 'paid', outcome: {kind: 'executed', feeOs: dem},
+        historySeq: 5, expectedRevision: journal.liveView().revision}));
+      const spent = ledger.spentToday();
+      await w.reserve('third' + n);
+      assert.equal(ledger.spentToday(), spent + PURCHASE * dem, order.slice(0, n + 1).join(' '));
+    }
   }
 });
 
@@ -677,7 +752,7 @@ test('a clock set back at any step of the second purchase leaves each of its deb
     w.now = midnight + 2 * SECOND;
     await w.reserve('other');
     for (const id of PAIR) await w.covered(id);
-    assertBothOnDay2(w);
+    assertBothOnDay2(w, nth === 1 ? [['other', 'payment', later.code]] : []);
   }
 });
 

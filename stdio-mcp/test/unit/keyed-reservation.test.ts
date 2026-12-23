@@ -195,7 +195,7 @@ test('every ledger authority refuses inconsistent history, missing debit and unr
   const original = readLedgerFile(dir);
   const aggregate = `spend ledger: the open reservations charged to ${next} add up to more than that day's total; ${next} needs reconciliation by the human; writes are blocked`;
   const badRecord = 'spend ledger is corrupted; writes are blocked';
-  check('{', `spend ledger ${path} is unreadable; writes are blocked until it is fixed or removed by the human`);
+  check('{', `spend ledger ${path} is unreadable; writes are blocked until it is repaired; do not remove it`);
   check('{"version":2}', `spend ledger ${path} has an unknown format; writes are blocked`);
   check(JSON.stringify({ ...original, reservations: [{}] }), badRecord);
   check(JSON.stringify({ ...original, days: { [first]: -1 } }), badRecord);

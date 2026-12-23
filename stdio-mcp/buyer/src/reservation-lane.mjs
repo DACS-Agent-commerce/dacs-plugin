@@ -23,6 +23,9 @@ const OUTCOMES = {held: ['state'], unknown: [], executed: ['feeOs'], 'failed-unu
 const ZERO = {priceOs: 0n, networkFeeOs: 0n, storageFeeOs: 0n};
 const RETRY_LATER = 'purchase_budget_clock_behind_retry_later';
 const DAY_CHANGED = 'purchase_reservation_day_changed';
+const LOCKED = 'purchase_budget_locked_reconcile_before_retry';
+/** Refusals of a debit or a move that can pass on a later try. */
+const PASSING = [CAP, LOCKED, RETRY_LATER, DAY_CHANGED];
 const active = row => row.state === 'open' || row.state === 'linked';
 const validId = id => typeof id === 'string' && id.length > 0 && id.length <= MAX_ID_LENGTH;
 const count = n => Number.isSafeInteger(n) && n >= 0;
@@ -224,7 +227,7 @@ export function createReservationLane(options) {
     if (additions.length) await write(owner, doc => { doc.reservations.push(...additions); }, additions);
     if (need && (due.length || pending.length)) {
       try { await moveToToday(owner, {purchaseId, moveId}, {parts, need}); } catch (error) {
-        if (error.code === CAP) return closeRefused(owner, stages, error);
+        if (PASSING.includes(error.code)) return closeRefused(owner, stages, error);
         throw error;
       }
     }
@@ -246,7 +249,8 @@ export function createReservationLane(options) {
         // An unlinked debit may be left from a call whose save failed. The ledger counts it once and saves it again.
         pair[stage] = stages[stage].intent.state === 'linked' ? record : debit(key, parts[stage]);
       } catch (error) {
-        if (error.code === CAP || error.code === CONFLICT) return closeRefused(owner, stages, error, key);
+        // A taken lock also refuses to save a debit again that is already there. That debit stays as it is.
+        if (PASSING.includes(error.code) || error.code === CONFLICT) return closeRefused(owner, stages, error, error.code === LOCKED ? undefined : key);
         throw error;
       }
     }
@@ -273,21 +277,24 @@ export function createReservationLane(options) {
     return due;
   }
   /**
-   * An intent is linked only after its debit is on disk, and no record is ever removed. A linked intent without a record
-   * therefore shows an older ledger file. Its totals lack that debit, so no debit is added and none moves to another day.
+   * An intent is linked or bound, and a move marked done, only after the ledger is on disk, and no record is ever removed. One that
+   * the ledger lacks therefore shows an older ledger file. Its totals are too low, so no debit is added and none moves to another day.
+   * A done move of `purchaseId` itself does not count here: `compare` decides whether that purchase may repair it.
    */
-  function requireCurrentLedger() {
-    const records = ledger.keyedAll();
-    if (journal.liveView().reservations.some(row => row.state === 'linked' && !records.some(record => record.key === row.key))) {
-      throw Object.assign(new Error('the spend ledger is older than the purchase journal and lacks a reserved purchase; ' +
-        'nothing more can be reserved until the current ledger file is put back'), {code: WITHHELD});
+  function requireCurrentLedger(purchaseId) {
+    const records = ledger.keyedAll(), {reservations, moves} = journal.liveView(), own = STAGES.map(stage => stageKey(purchaseId, stage));
+    const lacks = (key, moveId) => !records.some(r => r.key === key && (!moveId || moved(r, moveId)));
+    if (reservations.some(row => active(row) && (row.state === 'linked' || row.binding) && lacks(row.key)) ||
+        moves.some(m => m.state === 'done' && !own.includes(m.key) && lacks(m.key, m.moveId))) {
+      throw Object.assign(new Error('the spend ledger is older than the purchase journal and lacks a reserved purchase or its last move; ' +
+        'nothing more can be reserved until the current ledger file is put back'), {code: WITHHELD, step: 'older-ledger'});
     }
   }
   /** What moves, and `need` more, must fit `today` like a new purchase, in every counted ledger. A purchase that counts today keeps its place. */
   function checkFits(purchaseId, stages, due, today, need = 0n) {
     const held = due.flatMap(m => Object.values(stages[m.stage].record.remaining));
     if (!due.length && !need) return;
-    requireCurrentLedger();
+    requireCurrentLedger(purchaseId);
     ledger.check(held.reduce((sum, amount) => sum + amount, need), 'purchase', today, purchaseId);
   }
   /**

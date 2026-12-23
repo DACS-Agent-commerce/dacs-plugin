@@ -6,7 +6,8 @@
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import fs, { existsSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { join } from 'node:path';
 import { request } from 'node:http';
 import { createHash, randomInt } from 'node:crypto';
@@ -278,6 +279,25 @@ test('onboard limit: a damaged limit file is named on the page and left as it is
     assert.equal(readFileSync(file, 'utf8'), damaged);
   }
   renameSync(file, file + '.damaged');
+  assert.match((await http(url + '/approve', 'POST', { limit: '3' })).body, /3 DEM/);
+  assert.equal(h.ledger.userLimitOs(), 3_000_000_000n);
+  await h.approval!.stop();
+});
+
+test('onboard limit: a full disk is not reported as a damaged limit file, and the same page works once there is room', async (t) => {
+  const h = await harness({ ...NO_KEY, DEMOS_DAILY_CAP_DEM: '10' }, { approval: true, walletFactory: factory() });
+  await h.call('demos_onboard_set_limit');
+  const url = h.channel.last().approveUrl!, file = join(h.config.stateDir, 'limits.json'), { openSync } = fs;
+  const full = t.mock.method(fs, 'openSync', (path: fs.PathLike, ...rest: [fs.OpenMode, fs.Mode?]) => {
+    if (String(path).startsWith(file)) throw Object.assign(new Error('no space left on device'), { code: 'ENOSPC' });
+    return openSync(path, ...rest);
+  });
+  syncBuiltinESMExports();
+  let reply;
+  try { reply = await http(url + '/approve', 'POST', { limit: '3' }); } finally { full.mock.restore(); syncBuiltinESMExports(); }
+  assert.equal(reply.status, 500);
+  for (const unwanted of ['damaged', 'moved aside', '3 DEM', h.config.stateDir, 'limits.json']) assert.ok(!reply.body.includes(unwanted), unwanted);
+  assert.equal(h.ledger.userLimitOs(), null);
   assert.match((await http(url + '/approve', 'POST', { limit: '3' })).body, /3 DEM/);
   assert.equal(h.ledger.userLimitOs(), 3_000_000_000n);
   await h.approval!.stop();

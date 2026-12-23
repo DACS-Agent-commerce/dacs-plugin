@@ -317,7 +317,7 @@ export class SpendLedger {
       if (!entry.isFile()) throw new Error('not a regular file');
       parsed = JSON.parse(readFileSync(this.path, 'utf8'));
     } catch (cause) {
-      reconcile(`spend ledger ${this.path} is unreadable; writes are blocked until it is fixed or removed by the human`, { cause });
+      reconcile(`spend ledger ${this.path} is unreadable; writes are blocked until it is repaired; do not remove it`, { cause });
     }
     const f = parsed as LedgerFile<string>;
     if ((f?.version !== 1 && f?.version !== 2) || typeof f.days !== 'object' || f.days === null || Array.isArray(f.days)) {

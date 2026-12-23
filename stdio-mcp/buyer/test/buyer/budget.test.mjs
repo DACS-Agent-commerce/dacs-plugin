@@ -242,6 +242,24 @@ test("A linked intent without its record withholds its purchase and every new de
   }
 });
 
+test("A bound intent that was never linked shows an older ledger too when its record is missing", async t => {
+  const w = await wallet(t, 100n);
+  // Stopped after the second debit, before the link. The payment is bound all the same, because both debits are there.
+  cut(w, 'payment');
+  await run(w, owner => w.lane.bindReservedWrite(owner, pay));
+  assert.deepEqual((await w.journal.read()).reservations.map(r => [r.stage, r.state, !!r.binding]), [['anchor', 'open', false], ['payment', 'open', true]]);
+  const current = readFileSync(w.file, 'utf8'), older = JSON.parse(current);
+  older.keyedReservations.pop();
+  older.days['1970-01-01'] = String(20n * dem);
+  writeFileSync(w.file, JSON.stringify(older));
+  const before = w.bytes(), fresh = w.reopen();
+  await assert.rejects(reserve(fresh, {...order, purchaseId: 'other'}), {...withheld, step: 'older-ledger'});
+  assert.deepEqual(w.bytes(), before);
+  writeFileSync(w.file, current);
+  await reserve(fresh, {...order, purchaseId: 'other'});
+  assert.equal(fresh.ledger.spentToday(), 78n * dem);
+});
+
 test("A stop at any step of a reservation leaves room for another purchase", async t => {
   for (const point of ['intents', 'anchor', 'payment', 'link', 'next-intents', 'next-move', 'next-done', 'next-payment']) {
     const w = point.startsWith('next-') ? await stoppedYesterday(t, 100n) : await wallet(t, 100n);
