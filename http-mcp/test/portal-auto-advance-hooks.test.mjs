@@ -27,7 +27,7 @@ const CLOSED={error:'buyer_access_closed',message:'this operator accepts only it
 // so the displayed stage and notSaved marker are the ones the page receives.
 test('enabled readiness follows the displayed stage and is never "needs signature" on a notSaved view',async()=>{
   let operation=null;
-  const purchases={portalOperation(id,token){if(id!=='TEST'||token!=='TEST-token')throw new OperationError('not_found','invalid purchase token');return operation;},portalEvidence:op=>({protocol:protocolView(op)}),verifyDeal:async()=>({operation})};
+  const purchases={portalOperation(id,token){if(id!=='TEST'||token!=='TEST-token')throw new OperationError('not_found','invalid purchase token');return operation;},portalEvidence:op=>({protocol:protocolView(op)}),status:()=>({operation,history:[]}),verifyDeal:async()=>({operation})};
   const app=express(),router=createPortalRouter({config:{portalAutoAdvance:'on'},db:{prepare:()=>({get(){},run(){}})},purchases,logger:{error(){},info(){},debug(){}},timeline:{record(){}}});app.use(router);
   const server=http.createServer(app);await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
   const post=(path)=>new Promise((resolve,reject)=>{

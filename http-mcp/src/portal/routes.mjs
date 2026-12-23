@@ -333,9 +333,9 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
     return !shown?.notSaved&&(operation.status==='agreement_pending'?!operation.state?.protocol?.signatures:shown?.stage==='awaiting-countersignature'?!operation.state.protocol.bundle?.buyerSignature:['awaiting_approval','approved'].includes(operation.status));
   };
   const deliveryView = operationId => { const retained = createDelivery?.forOperation(operationId); return retained ? savedStateView(retained, ['id', 'state', 'feeCeilingOs', 'retirement']) : null; };
-  const purchaseView = (operation, extra = {}, sellerIdentity = sellerIdentities?.cached(operation.terms.seller.claim)) => ({
+  const purchaseView = (operation, extra = {}, sellerIdentity = sellerIdentities?.cached(operation.terms.seller.claim), status = operation.status) => ({
     id: operation.id,
-    status: operation.status,
+    status,
     terms: savedStateView(operation.terms, TERMS_MEMBERS),
     termsHash: operation.termsHash,
     delivery: deliveryView(operation.id),
@@ -345,10 +345,10 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
     evidence: (config.showcaseReportView === true ? savedEvidenceView : savedStateView)(purchases.portalEvidence(operation), EVIDENCE_MEMBERS),
     // Only while this process runs the purchase's Agreement plan step.
     ...(purchases.planRunning?.(operation) ? { planRunning: true } : {}),
-    ...(endPurchase && operation.status === 'agreement_pending' ? { canDecline: true } : {}),
+    ...(endPurchase && status === 'agreement_pending' ? { canDecline: true } : {}),
     ...(config.portalAutoAdvance==='on'?{autoAdvance:{requiresSignature:requiresSignature(operation)}}:{}),
     ...(config.sellerIdentities === 'on' ? { sellerName: savedField(operation.state?.sellerDisplayName), ...(sellerIdentity ? { sellerIdentity: savedField(sellerIdentity) } : {}) } : {}),
-    ...(config.showcaseLedger ? { showcaseProgress: savedField(showcaseProgress({ operation, history: purchases.status(operation.accountId, operation.id).history, protocol: purchases.portalEvidence(operation).protocol, evidence: purchases.portalEvidence(operation) })) } : {}),
+    ...(config.showcaseLedger ? { showcaseProgress: savedField(showcaseProgress({ operation: { ...operation, status }, history: purchases.status(operation.accountId, operation.id).history, protocol: purchases.portalEvidence(operation).protocol, evidence: purchases.portalEvidence(operation) })) } : {}),
     ...extra,
   });
   if(config.portalAutoAdvance==='on')router.post('/portal/api/purchase/:id/auto/recheck',json,readApi(async(req)=>{
@@ -372,7 +372,10 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
   router.post('/portal/api/purchase/:id/view', json, readApi(async (req) => {
     const operation = purchases.portalOperation(req.params.id, req.body?.token), ended = await ranOut(operation);
     const identity = config.sellerIdentities === 'on' ? await sellerIdentities.read(operation.terms.seller.claim) : undefined;
-    return purchaseView(purchases.portalOperation(req.params.id, req.body?.token), ended, identity);
+    const current = purchases.portalOperation(req.params.id, req.body?.token);
+    // The saved row keeps its status until an action saves the expiry. The page is given the client's status read, which
+    // shows a purchase past its approval window as expired.
+    return purchaseView(current, ended, identity, purchases.status(current.accountId, current.id).operation.status);
   }));
   // The buyer's No, before any wallet fetched the Agreement request. It signs nothing, so the link's token alone allows it.
   if (endPurchase) router.post('/portal/api/purchase/:id/decline', json, api(async (req) => {
