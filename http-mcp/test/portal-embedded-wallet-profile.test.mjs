@@ -6,6 +6,7 @@ import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import { fakeDocument, flush } from './helpers/portal-auto-dom.mjs';
 // portal.js imports these; the page runs here without its imports.
+import { createApprovedPayments } from '../public/portal/approved-payment.mjs';
 import { createPaymentNotes, neverLeftWallet } from '../public/portal/payment-notes.mjs';
 
 const BRIDGE_IMPORT = "import('/portal/assets/embedded-wallet-bridge.mjs')";
@@ -23,7 +24,7 @@ async function openPage() {
   const page = { profile: answered({ writes: 'off' }), opened: [], state: () => document.getElementById('wallet-status').dataset.state,
     shown: (id) => !document.getElementById(id).hidden, click: (id) => document.getElementById(id).fire('click'),
     log: () => document.getElementById('log').textContent };
-  const context = vm.createContext({ Node: document.constructor, document, URL, URLSearchParams, Event, setTimeout, clearTimeout, setInterval, clearInterval, createPaymentNotes, neverLeftWallet,
+  const context = vm.createContext({ Node: document.constructor, document, URL, URLSearchParams, Event, setTimeout, clearTimeout, setInterval, clearInterval, createApprovedPayments, createPaymentNotes, neverLeftWallet,
     window: { demos: { request: async () => ({}) }, addEventListener() {}, removeEventListener() {}, dispatchEvent() {} },
     location: { origin, pathname: '/portal/authorize/example', hash: '' }, history: { replaceState() {} },
     fetch: async (path) => (path === '/portal/api/embedded-wallet/profile' ? page.profile() : Response.json({ error: 'not_found' }, { status: 404 })),
