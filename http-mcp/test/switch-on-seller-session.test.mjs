@@ -352,8 +352,10 @@ test('the real protocol factory receives every held session input and the matchi
     assert.deepEqual(Object.keys(options).sort(), ['admission', 'buyerAccess', 'buyerMandateCapOs', 'chain', 'coordinates', 'dacsProtocol', 'db', 'feeCeilingOs', 'fetchImpl', 'listingVerifier',
       'now', 'ops', 'receiptFeeCeilings', 'service', 'stopped', 'store']);
     const serviceOptions = captured.serviceOptions[index];
-    for (const [name, value] of Object.entries({ admission: record.admission, db, ops, coordinates, chain, listingVerifier: record.verifier, stopped: serviceOptions.stopped,
+    for (const [name, value] of Object.entries({ admission: record.admission, db, ops, coordinates, chain: serviceOptions.chain, listingVerifier: record.verifier, stopped: serviceOptions.stopped,
       store: serviceOptions.store, now: serviceOptions.now, feeCeilingOs: PAID_WRITE_FEE_CEILING_OS, buyerMandateCapOs: '200000000000' })) assert.equal(options[name], value, name);
+    assert.notEqual(options.chain, chain, "not the process's shared reader");
+    for (const name of ['network', 'rpcOrigin', 'pinnedIdentity']) assert.equal(options.chain[name], chain[name], name);
     assert.deepEqual([options.receiptFeeCeilings, options.service], [{ payFeeCeilingOs: PAID_WRITE_FEE_CEILING_OS, anchorFeeCeilingOs: PAID_WRITE_FEE_CEILING_OS }, { kind: 'fixed-text' }]);
     assert.equal(options.buyerAccess.assertWallet(buyer.wallet), undefined);
     assert.throws(() => options.buyerAccess.assertWallet(buyers[1 - index].wallet), { code: 'buyer_access_closed' });
@@ -391,6 +393,7 @@ test('the real protocol factory receives every held session input and the matchi
     assert.throws(() => protocol.dacsProtocol.signedLane({ operationId: 'pur_none', kind: 'native' }), { code: 'not_found' });
   }
   assert.throws(() => one.dacsProtocol.signedLane({ operationId: sameAccountOtherWallet.id, kind: 'native' }), { code: 'not_found' });
+  assert.notEqual(one.chain, two.chain, 'the chain reader is not shared');
   assert.notEqual(boundary, other);
   for (const effects of [boundary, other]) assert.deepEqual([Object.keys(effects), Object.isFrozen(effects)], [['signerFor'], true]);
 
