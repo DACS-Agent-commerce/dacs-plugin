@@ -168,6 +168,15 @@ async function refusedRecords(t, h, row) {
     }
   ]) await bad(change);
   await bad(r => r.intent.writes.push(r.intent.writes[0]), 'writes.4');
+  // A hole exists only in memory; in the file it would read as a fifth write. The save itself must refuse it.
+  const holed = structuredClone(row);
+  holed.intent.writes.length++;
+  await assert.rejects(h.store.savePurchase(h.id, holed), error => {
+    assert.equal(error.code, 'purchase_record_refused');
+    assert.equal(error.cause.code, 'purchase_journal_unreadable');
+    return true;
+  });
+  assert.deepEqual(fs.readFileSync(h.file), original);
   await bad(r => r.coords.extra = 'unlisted-value', 'coords.extra');
   const bounds = structuredClone(row);
   bounds.request = 'é'.repeat(1024);

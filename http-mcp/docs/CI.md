@@ -10,8 +10,8 @@ because a module it imports is not carried fails, unless the baseline holds a
 description below is of the source repository's CI; the counts of baseline
 entries and runs it once gave are removed because they do not hold here.
 
-The `http-mcp tests` GitHub Actions workflow runs on every pull request and push
-to `main` that changes `http-mcp/**`, the workflow itself, `scripts/ci/**` or the
+The `http-mcp tests` GitHub Actions workflow runs on every pull request, and every
+push to `main` or `phase0-completion`, that changes `http-mcp/**`, the workflow itself, `scripts/ci/**` or the
 root `package.json` and `package-lock.json` (the shared validation tool and its
 inputs). It runs on the
 `ubuntu-24.04` host, with tests inside the digest-pinned Playwright 1.56.1 Noble
