@@ -241,7 +241,7 @@ const roles = {
   },
   /** The wallet's real ledger, on which every method that is not named here as a reader writes its name down and throws, also when the ledger itself calls it. */
   async readsOnly(world) {
-    const reads = ['constructor', 'capOs', 'configuredCapOs', 'userLimitOs', 'day', 'read', 'checkReservations', 'spentToday', 'remainingToday', 'check', 'checkPurchase', 'stillWithinLimits', 'checkCombined', 'budgetDirs', 'parseList', 'badList', 'requiredLimit',
+    const reads = ['constructor', 'capOs', 'configuredCapOs', 'userLimitOs', 'day', 'read', 'checkReservations', 'spentToday', 'remainingToday', 'check', 'checkPurchase', 'checkDay', 'spentOn', 'requiredLimitOs', 'stillWithinLimits', 'checkCombined', 'budgetDirs', 'parseList', 'badList', 'requiredLimit',
       'savedLimit', 'checkCap', 'keyed', 'keyedAll', 'requireStepDay', 'egressSnapshot', 'covered', 'stillCovers'], first = openBuyer(world), { ledger } = first.inputs, writes = [], asked = [];
     const guarded = Object.getOwnPropertyNames(Object.getPrototypeOf(ledger)).filter(name => !reads.includes(name)), { checkPurchase } = ledger;
     for (const name of guarded) ledger[name] = () => { writes.push(name); throw Error(`${name} writes`); };

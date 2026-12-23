@@ -121,7 +121,7 @@ test('a missing, damaged or used-up daily limit refuses before the first page', 
 
 test("the wallet's ledger is only read, and a writing method of it is never called", async () => {
   const { codes, writes, asked, guarded } = await run('readsOnly'), whole = String(2_500_000_000n + 2n * BigInt(PAID_WRITE_FEE_CEILING_OS));
-  for (const name of ['reserve', 'reserveKeyed', 'release', 'settle', 'rollover', 'saveAgain', 'setUserLimit', 'write', 'withLock']) assert.ok(guarded.includes(name), name);
+  for (const name of ['reserve', 'reserveKeyed', 'release', 'settle', 'rollover', 'setUserLimit', 'write', 'withLock']) assert.ok(guarded.includes(name), name);
   // A yes, a no, and a repeat of the declined purchase, which asks the ledger nothing.
   assert.deepEqual(codes, [['start_stage_unbuilt', true, 0], ['approval_declined', true, 0], ['approval_not_given', true, 0]]);
   assert.deepEqual([writes, asked], [[], [['0', 'purchase'], [whole, 'purchase'], ['0', 'purchase'], [whole, 'purchase']]]);
