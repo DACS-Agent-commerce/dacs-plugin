@@ -1447,7 +1447,7 @@ test('a preview from another connection replaces an unsigned payment, and a chan
     'the fee limit': [({example, details}) => { details.feeCeilingOs = example.material.feeCeilingOs = '17000000000'; }],
     'the time of the transaction': [({transaction}) => { transaction.timestamp++; }],
     'the purchase': [({example}) => { example.request.operationId = 'other'; }],
-    'the form of the connection ID': [...['', 7, null].map(connectionId => declared({connectionId})),
+    'the form of the connection ID': [...['', 7, null, 'a'.repeat(257), 'conn\n2'].map(connectionId => declared({connectionId})),
       ({details, summary}) => { for (const place of [details, summary]) delete place.networkBinding.connectionId; }],
   };
   const {slot} = paidCase('payment'), replace = (example, name = slot) => s => replaceStaleIntent(s, {purchaseId, slot: name, kept: encode(example)});
@@ -1466,11 +1466,14 @@ test('a preview from another connection replaces an unsigned payment, and a chan
     const example = paidCase('anchor-create'), h = await kept(subtest, example);
     await h.refuses(() => h.update(replace(previewed(undefined, 'anchor-create'), example.slot)), spent);
   });
-  await t.test('the connection alone may differ, and the new preview is claimed once', async subtest => {
-    const h = await kept(subtest), before = slotOf(h.disk(), slot), claim = s => markIssued(s, {purchaseId, slot});
-    await h.update(replace(previewed()));
+  for (const [name, change] of [
+    ['the connection alone may differ, and the new preview is claimed once', ({details}) => { details.referenceBlock = 100; }],
+    ['the connection and the block height may both differ, and the new preview is claimed once', () => {}],
+  ]) await t.test(name, async subtest => {
+    const h = await kept(subtest), before = slotOf(h.disk(), slot), claim = s => markIssued(s, {purchaseId, slot}), next = previewed(change);
+    await h.update(replace(next));
     assert.deepEqual(slotOf(h.disk(), replacedSlot(slot, 1)), closedSlot(before));
-    verifyPaid(h.disk(), previewed());
+    verifyPaid(h.disk(), next);
     await h.update(claim);
     for (const action of [claim, replace(paidCase('payment'))]) await h.refuses(() => h.update(action), refusal('approval_write_issued'));
   });

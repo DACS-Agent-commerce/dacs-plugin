@@ -185,7 +185,11 @@ export const renewedApprovalCard = (previous, card) => checkedCard(() => {
   demand(before.kind === after.kind && before.purchaseId === after.purchaseId && !after.isRenewed && previous.digest !== card.digest);
   demand(repeatsPreview(after.kind, before.preview, after.preview));
   const costsChanged = old.debit.totalOs !== fresh.debit.totalOs || old.feeCeilingOs !== fresh.feeCeilingOs;
+  const connectionChanged = old.networkBinding.connectionId !== fresh.networkBinding.connectionId;
+  const blockChanged = old.referenceBlock !== fresh.referenceBlock;
   const reason = costsChanged ? 'The network fee changed. Nothing was sent. Please check the new amount.'
+    : connectionChanged && blockChanged ? 'The connection changed and the network moved on before your earlier approval was used. Nothing was signed or sent.'
+    : connectionChanged ? 'The connection changed before your earlier approval was used. Nothing was signed or sent.'
     : 'The network moved on before your earlier approval was used. Nothing was signed or sent.';
   const rows = [['Why this page opened again', `${reason} This is a new approval. The earlier one no longer counts.`],
     ['Earlier block height', String(old.referenceBlock)], ['Block height now', String(fresh.referenceBlock)],
