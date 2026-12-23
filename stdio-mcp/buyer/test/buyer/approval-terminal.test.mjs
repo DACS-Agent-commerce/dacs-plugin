@@ -1,8 +1,8 @@
-import { answer, cli, directory, keyless, session } from './pty-child.test.mjs';
-import { FEE_CEILING_OS } from '../../src/write-fee.mjs';
+import { cli, directory, keyless, session } from './pty-child.test.mjs';
+import { PAGE, refusal, runRole, SEAM, sharedRole } from '../helpers/server-runs.mjs';
+import { plainRefusal } from '../../src/outcomes.mjs';
+import { PAID_WRITE_FEE_CEILING_OS } from '@kynesyslabs/dacs-client';
 import { randomUUID } from 'node:crypto';
-import { writeFileSync } from 'node:fs';
-import { join } from 'node:path';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import test from 'node:test';
@@ -10,7 +10,10 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 
 const unavailable = 'approval_terminal_unavailable';
 const moduleUrl = new URL('../../src/approval-terminal.mjs', import.meta.url);
-const text = 'http://localhost/approval/é';
+const text = 'http://localhost/approval/é', seller = 'did:demos:agent:' + 'a'.repeat(64);
+// The first approval of dacs_buy in every way in which it can end, and with a stop at each moment. Both run once for this file.
+const unanswered = sharedRole('unanswered'), stops = sharedRole('stops');
+const CLOSED = refusal('buyer_operation_refused'), dead = ({ links, effects }) => assert.ok(effects === 0 && links.every(link => link !== 200));
 
 function refused(cause) {
   return error => {
@@ -24,8 +27,8 @@ function refused(cause) {
 
 test("an unavailable controlling terminal refuses before approval registration and wallet access", async t => {
   const h = await cli({ detached: true });
-  assert.deepEqual(h.buy.structuredContent, { error: unavailable });
-  assert.deepEqual(h.events.filter(e => ['prepare', 'activate', 'start', 'purchase'].includes(e)), []);
+  assert.deepEqual(h.buy.structuredContent, { code: unavailable });
+  assert.deepEqual(h.events, ['eof', '{"operations":1,"effects":0}']);
   const { createApprovalTerminal } = await import(moduleUrl);
   const { createBuyerServer } = await import('../../src/server.mjs');
   const child = spawnSync(process.execPath, ['--input-type=module', '-e', `
@@ -39,29 +42,23 @@ test("an unavailable controlling terminal refuses before approval registration a
   let opens = 0, registrations = 0, walletCalls = 0;
   const terminal = createApprovalTerminal({ openSync() { opens++; throw cause; }, closeSync: assert.fail });
   assert.throws(() => terminal.acquire(), refused(cause));
-  const buyer = { buy() { terminal.acquire(); registrations++; walletCalls++; } };
+  const buyer = { buy() { terminal.acquire(); registrations++; walletCalls++; }, status: assert.fail };
   const register = t.mock.method(McpServer.prototype, 'registerTool');
   const server = createBuyerServer({ buyer, terminal, projectListing: assert.fail });
   const buy = register.mock.calls.find(call => call.arguments[0] === 'dacs_buy').arguments[2];
-  const result = await buy({ listingId: 'report', version: 1, seller: 'fixture-seller' });
+  const result = await buy({ listingId: 'report', version: 1, seller });
   assert.deepEqual([opens, registrations, walletCalls], [2, 0, 0]);
   assert.equal(result.isError, true);
-  assert.deepEqual(result.structuredContent, { error: unavailable });
-  assert.deepEqual(result.content, [{ type: 'text', text: JSON.stringify({ error: unavailable }) }]);
+  assert.deepEqual(result.structuredContent, { code: unavailable });
+  assert.deepEqual(result.content, [{ type: 'text', text: JSON.stringify({ code: unavailable }) }]);
   await server.close();
 });
 
-test("a failed or short terminal write makes no live bearer registration and zero wallet calls", async t => {
-  for (const step of [1, 2]) for (const fault of ['short', 'throw']) {
-    const s = await session(t, { write(index) {
-      if (index !== step) return;
-      s.events.push('attempt');
-      if (fault === 'throw') throw Error('private write error');
-      return 1;
-    } });
-    await begin(s, step);
-    assert.deepEqual((await Promise.race([s.result, s.active[step]?.promise ?? s.result])).structuredContent, { error: unavailable });
-    assert.deepEqual(s.events, [...before(step), 'open', 'prepare', 'ready', 'attempt', 'cancel', 'closed']);
+test("a failed or short terminal write makes no live bearer registration and zero wallet calls", async () => {
+  const rows = await unanswered();
+  for (const fault of ['short', 'throw']) {
+    assert.deepEqual([rows[fault].answer, rows[fault].events], [refusal(unavailable), PAGE.filter(event => event !== 'activate')]);
+    dead(rows[fault]);
   }
   const { createApprovalTerminal } = await import(moduleUrl);
   const cause = Error(text);
@@ -83,14 +80,11 @@ test("a failed or short terminal write makes no live bearer registration and zer
   }
 });
 
-test("approval terminal leases close after a decision or refusal", async t => {
-  for (const failActivation of [false, true]) {
-    const s = await session(t, { failActivation });
-    await begin(s, 1);
-    if (!failActivation) await answer(await s.link(0), false);
-    assert.ok((await s.result).isError);
-    assert.deepEqual(s.events, [...before(1), ...opening, failActivation ? 'cancel' : 'no', 'closed']);
-  }
+test("approval terminal leases close after a decision or refusal", async () => {
+  const { declined, 'no activation': unactivated } = await unanswered();
+  assert.deepEqual([declined.answer.outcome.code, declined.events], ['approval_declined', PAGE]);
+  assert.deepEqual([unactivated.answer, unactivated.events], [CLOSED, PAGE.filter(event => event !== 'activate')]);
+  for (const row of [declined, unactivated]) dead(row);
   const { createApprovalTerminal } = await import(moduleUrl);
   const calls = [];
   const terminal = createApprovalTerminal({
@@ -112,102 +106,110 @@ test("approval terminal leases close after a decision or refusal", async t => {
   assert.equal(closes, 1);
 });
 
-const opening = ['open', 'prepare', 'ready', 'written', 'activate'];
-const before = step => ['keystore', 'reader', 'reserved', ...step === 2 ? [...opening, 'yes', 'closed', 'start'] : []];
-async function begin(s, step) {
-  s.result = s.buy();
-  if (step === 2) assert.equal(await answer(await s.link(0)), 200);
-}
 test('approval links are written only to the controlling terminal', async () => {
   const h = await cli();
-  assert.equal(h.pages, 2);
+  assert.equal(h.pages, 1);
   assert.doesNotMatch(JSON.stringify(h), /\/a\/|https?:|bearer/i);
 });
 test('a rejected or aborted page preparation closes the lease without writing', async t => {
-  for (const step of [1, 2]) {
-    const barrier = Promise.withResolvers(), waiting = Promise.withResolvers();
-    const s = await session(t, { barrier, waiting, rejectAt: step - 1 });
-    await begin(s, step);
-    await Promise.race([waiting.promise, s.result.then(() => assert.fail('missing preparation'))]);
-    const paused = [...before(step), 'open', 'prepare', 'waiting'];
-    assert.deepEqual(s.events, paused);
-    barrier.reject(Error('private bind error'));
-    assert.deepEqual((await s.result).structuredContent, { error: 'buyer_operation_refused' });
-    assert.deepEqual(s.events, [...paused, 'closed']);
-    const h = await cli({ delay: step });
-    assert.deepEqual(h.events, [...paused, 'eof', 'abort', 'prior', 'ready', 'cancel', 'closed']);
+  const { 'no page': rejected } = await unanswered();
+  assert.deepEqual([rejected.answer, rejected.events, rejected.links], [CLOSED, ['acquire', 'prepare', 'close'], []]);
+  // A client that ends its pipe while the page is being prepared.
+  assert.deepEqual((await cli({ delay: true })).events, ['acquire', 'prepare', 'waiting', 'eof', 'close', '{"operations":1,"effects":0}']);
+
+  // The same two endings with the terminal lease that the package also offers alone, over the real page.
+  const { createApprovalTerminal, withApprovalTerminal } = await import(moduleUrl), { createPageApproval } = await import('../../src/page.mjs');
+  for (const isAborted of [false, true]) {
+    const calls = [], controller = new AbortController(), page = createPageApproval();
+    t.after(() => page.close());
+    const terminal = createApprovalTerminal({ openSync: () => 7, writeSync: assert.fail, closeSync: fd => calls.push(fd) });
+    let link;
+    const request = async () => {
+      if (!isAborted) throw Error('private bind error');
+      const hold = await page.prepare({ card: { headline: 'A page', digest: 'd'.repeat(64), rows: [] }, expiresAt: Date.now() + 60_000, stopped: () => false });
+      link = hold.url;
+      hold.decision.catch(() => {});
+      controller.abort(Error('the client left'));
+      return hold;
+    };
+    request.signal = controller.signal;
+    await assert.rejects(withApprovalTerminal(terminal, request), { message: isAborted ? 'the client left' : 'private bind error' });
+    assert.deepEqual(calls, [7]);
+    if (isAborted) assert.notEqual(await fetch(link).then(({ status }) => status, () => 0), 200);
   }
 });
-test('each approval needs a finished terminal write and a local decision before its wallet call', async t => {
-  for (const step of [1, 2]) for (const fault of ['STOP', 'KILL', 'throw', 'invalid', 'expired', 'late stop', 'yes']) {
-    const s = await session(t);
-    await begin(s, step);
-    const url = await s.link(step - 1);
-    assert.deepEqual(s.events, [...before(step), ...opening]);
-    if (['STOP', 'KILL'].includes(fault)) writeFileSync(join(s.dir, fault), '');
-    if (fault === 'expired') s.clock += 300_000;
-    if (fault === 'late stop') s.afterDecision = () => { s.probe = 'throw'; };
-    else s.probe = fault;
-    const yes = ['yes', 'late stop'].includes(fault);
-    assert.equal((await answer(url)) === 200, yes);
-    if (fault === 'yes' && step === 1) await answer(await s.link(1));
-    const reply = await s.result;
-    if (fault === 'yes') assert.deepEqual(s.events, [...before(2), ...opening, 'yes', 'closed', 'purchase']);
-    else {
-      assert.ok(reply.isError);
-      assert.deepEqual(s.events, [...before(step), ...opening, ...yes ? ['yes'] : [], 'closed']);
-      assert.notEqual(await answer(url), 200);
-    }
+test('each approval needs a finished terminal write and a local decision before its wallet call', async () => {
+  const rows = await stops(), { expired, approved } = await unanswered();
+  for (const fault of ['STOP', 'KILL', 'throw', 'undefined']) {
+    // A stop before the call, while the page is open and right after the yes. Afterwards every new buy is refused before the Listing is read.
+    assert.deepEqual(rows[fault + ' before'], { code: 'writes_stopped', isError: true, cards: 0, replies: [], ended: 0, next: 'writes_stopped', effects: 0 });
+    assert.deepEqual(rows[fault + ' open'], { code: 'buyer_operation_refused', isError: true, cards: 1, replies: [null], ended: 0, next: 'writes_stopped', effects: 0 });
+    assert.deepEqual(rows[fault + ' approved'], { code: 'start_stage_unbuilt', isError: true, cards: 1, replies: [200], ended: 0, next: 'writes_stopped', effects: 0 });
   }
+  for (const moment of ['before', 'open', 'approved']) assert.deepEqual(rows['none ' + moment], { code: 'start_stage_unbuilt', isError: true, cards: 1, replies: [200], ended: 0, next: 'start_stage_unbuilt', effects: 0 });
+  assert.deepEqual([expired.answer.outcome.code, expired.events, approved.answer, approved.events], ['approval_expired', PAGE, SEAM, PAGE]);
+  for (const row of [expired, approved]) dead(row);
 });
-test('a purchase through the server calls the page approval before each wallet call', async t => {
-  const s = await session(t);
-  await begin(s, 2);
-  await answer(await s.link(1));
-  assert.equal((await s.result).structuredContent.status, 'simulated_complete');
-  assert.notEqual(s.links[0], s.links[1]);
-  assert.deepEqual(s.events, [...before(2), ...opening, 'yes', 'closed', 'purchase']);
-  const { createApprovalTerminal } = await import(moduleUrl);
-  const failed = await session(t, { deps: { terminal: createApprovalTerminal({ openSync() { throw Error(); } }) } });
-  assert.equal((await failed.buy()).structuredContent.error, unavailable);
-  assert.deepEqual(failed.events, before(1));
+test('a purchase through the server calls the page approval before each wallet call', async () => {
+  const { approved, open } = await unanswered();
+  assert.deepEqual([approved.answer, approved.events, approved.links.length], [SEAM, PAGE, 1]);
+  assert.deepEqual([open.answer, open.events, open.links], [refusal(unavailable), ['acquire'], []]);
+  for (const row of [approved, open]) dead(row);
 });
-async function decline(t, answers) {
-  const s = await session(t);
-  await begin(s, answers.length);
-  const url = await s.link(answers.length - 1);
-  if (answers.at(-1) === 'cancel') {
-    s.result.catch(() => {});
-    await s.client.close();
-    await s.finished.promise;
-    assert.notEqual(await answer(url), 200);
-  } else {
-    await answer(url, false);
-    assert.ok((await Promise.race([s.result, s.active[answers.length]?.promise ?? s.result])).isError);
-  }
-  assert.equal(s.runtime.actions.calls.length, answers.length - 1);
-}
-for (const answers of [[false], ['cancel']]) test(`declined/cancelled Approval 1 ${JSON.stringify(answers)} cannot call wallet`, t => decline(t, answers));
-for (const answers of [[true, false], [true, 'cancel']]) test(`declined/cancelled Approval 2 ${JSON.stringify(answers)} cannot call Pay`, t => decline(t, answers));
+test('declined/cancelled Approval 1 [false] cannot call wallet', async () => {
+  const { declined } = await unanswered();
+  assert.deepEqual([declined.answer.outcome, declined.status], [{ class: 'refused', code: 'approval_declined', retry: 'explicit-new', transportInvoked: false }, 'cancelled']);
+  dead(declined);
+});
+/** What is left of an approval whose client is gone: the page is over, the lease closed once, and the purchase is still open and readable. */
+const LEFT = { code: 'buyer_operation_refused', events: PAGE, links: [404], status: 'agreement_pending', isReadable: true, ended: 0, effects: 0 };
+test('declined/cancelled Approval 1 ["cancel"] cannot call wallet', async t => {
+  assert.deepEqual(await runRole(t, 'leaves', { when: 'link' }), { ...LEFT, seen: [404, 404] });
+});
 test('disconnect after activation revokes the page and prevents the wallet call', async t => {
-  const s = await session(t);
-  await begin(s, 2);
-  const url = await s.link(1);
-  s.result.catch(() => {});
-  await s.client.close();
-  assert.notEqual(await answer(url), 200);
-  await s.finished.promise;
-  assert.deepEqual(s.events.slice(-2), ['cancel', 'closed']);
-  assert.equal(s.runtime.actions.calls.length, 1);
+  assert.deepEqual(await runRole(t, 'leaves', { when: 'post' }), { ...LEFT, seen: [200, 404] });
+});
+test('a client that disconnects ends its open approval and nothing is approved', async t => {
+  // While the page is prepared. The two tests above are the other moments: right after the link was written, and right before the yes.
+  assert.deepEqual(await runRole(t, 'leaves', { when: 'preparation' }), { ...LEFT, events: ['acquire', 'prepare', 'close'], links: [], seen: [] });
+  // The page has taken the yes, and the client is gone before the buyer has it.
+  assert.deepEqual(await runRole(t, 'leaves', { when: 'answered' }), { ...LEFT, seen: [200, 200] });
+  // A stop alone ends it too, and with neither the yes counts.
+  assert.deepEqual(await runRole(t, 'leaves', { when: 'stop' }), { ...LEFT, seen: [200, 404] });
+  assert.deepEqual(await runRole(t, 'leaves'), { ...LEFT, code: 'start_stage_unbuilt', seen: [200, 200] });
+
+  const { stopWithClient, watchClientClose } = await import('../../src/server.mjs');
+  for (const members of [['prepare'], ['prepare', 'prepareReapproval']]) {
+    const controller = new AbortController(), asked = [], page = { closes: 0, close() { this.closes++; } };
+    for (const name of members) page[name] = function (request) { assert.equal(this, page); asked.push([name, request]); return { url: name, decision: Promise.resolve('yes') }; };
+    const wrapped = stopWithClient(page, controller.signal);
+    assert.deepEqual(Object.keys(wrapped).sort(), ['close', ...members]);
+    let isStopped = false;
+    const ask = name => wrapped[name]({ card: 'card', expiresAt: 7, stopped: () => isStopped }), early = await Promise.all(members.map(ask));
+    assert.deepEqual(await Promise.all(early.map(async ({ url, decision }) => [url, await decision])), members.map(name => [name, 'yes']));
+    const states = () => asked.map(([, { stopped }]) => stopped());
+    assert.deepEqual(asked.map(([name, { card, expiresAt }]) => [name, card, expiresAt]), members.map(name => [name, 'card', 7]));
+    assert.deepEqual(states(), members.map(() => false));
+    isStopped = true;
+    assert.deepEqual(states(), members.map(() => true));
+    isStopped = false;
+    const protocol = { onclose() { assert.equal(this, protocol); assert.equal(controller.signal.aborted, true); protocol.told = true; } };
+    watchClientClose({ server: protocol }, controller);
+    protocol.onclose();
+    assert.deepEqual([protocol.told, states()], [true, members.map(() => true)]);
+    for (const { decision } of await Promise.all(members.map(ask))) await assert.rejects(decision, { message: 'approval_cancelled' });
+    wrapped.close();
+    assert.equal(page.closes, 1);
+  }
 });
 test('keystore budget checks use the paid write ceiling and preserve the wallet decision', async t => {
   const terms = { price: { amount: '1' } };
-  // The wallet the factory gives the engine, with the engine's own smaller write fee.
+  // The wallet that the shipped start opens, asked for the most that one paid write may cost.
   async function composed(cap) {
     const { env, clock, runtimeDeps } = keyless(directory(t));
-    const { wallet } = await session(t, { held: true, env: { ...env, DEMOS_DAILY_CAP_DEM: cap }, deps: { clock, runtimeDeps } });
-    assert.equal(wallet.mode, 'keystore-purchase-only');
-    return (anchor, id) => wallet.checkBudget(terms, FEE_CEILING_OS, anchor, id);
+    const { runtime: { actions } } = await session(t, { env: { ...env, DEMOS_DAILY_CAP_DEM: cap }, deps: { clock, runtimeDeps } });
+    assert.equal(actions.mode, 'keystore-purchase-only');
+    return (anchor, id) => actions.checkBudget(terms, PAID_WRITE_FEE_CEILING_OS, anchor, id);
   }
   const over = (total, cap) => ({ code: 'purchase_budget_cap_exceeded', message: `This purchase plus fees (${total} DEM) exceeds today's remaining limit (${cap} DEM)` });
   await assert.rejects((await composed('19'))(1n), over('19.000000001', '19'));
@@ -217,12 +219,8 @@ test('keystore budget checks use the paid write ceiling and preserve the wallet 
   await assert.rejects(check(1n, randomUUID()), { message: 'purchase_reservation_invalid' });
   await assert.rejects(check(0n), { code: 'purchase_storage_reserve_required' });
 
-  // The same wallet refusal through dacs_buy names the limit and gives no amount.
-  const { createBuyerServer } = await import('../../src/server.mjs');
-  const register = t.mock.method(McpServer.prototype, 'registerTool');
-  const server = createBuyerServer({ buyer: { buy: () => check(2n) }, projectListing: assert.fail });
-  const { arguments: [, , buy] } = register.mock.calls.find(call => call.arguments[0] === 'dacs_buy');
-  const reply = await buy({ listingId: 'report', version: 1, seller: 'fixture-seller' }), limit = { error: 'purchase_budget_cap_exceeded' };
-  assert.deepEqual(reply, { content: [{ type: 'text', text: JSON.stringify(limit) }], structuredContent: limit, isError: true });
-  await server.close();
+  // Through dacs_buy a spent limit refuses before the page, gives no amount and never reads as an approval.
+  const { spent, enough } = await runRole(t, 'limits');
+  const spentCode = 'purchase_budget_cap_exceeded', usedUp = refusal(spentCode, { message: plainRefusal(spentCode) });
+  assert.deepEqual([spent, enough], [{ answer: usedUp, cards: 0, terminals: 0, effects: 0 }, { answer: SEAM, cards: 1, terminals: 1, effects: 0 }]);
 });
