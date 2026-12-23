@@ -1,0 +1,63 @@
+// One purchase start in a process of its own, for tests that stop a process, that start another one on the same wallet, or that change what
+// the adapter takes from the client. This file is both the parent's `startChild` and the child's program.
+import { fork } from 'node:child_process';
+import { once } from 'node:events';
+import { fileURLToPath } from 'node:url';
+
+const SELF = fileURLToPath(import.meta.url), TIMEOUT_MS = 600_000;
+
+/**
+ * Start a child that buys once over `job.home`, or in a folder of its own. `job` is plain data:
+ * - killAt ends the process with SIGKILL at a named call of the world, `{name, when: 'before' | 'after', phase?}`, or `{name: 'sent'}`, where
+ *   the node took the CREATE and its answer is not read yet.
+ * - holdAt keeps the process at a named call, or at `{name: 'open'}` before it buys, until `go()`. `held` resolves when it is there.
+ * - refuseBegin lets the seller refuse the first request, reserveOs replaces the client's storage reserve, startAt and buy are passed on.
+ * - answer names what the person does on a page, by its kind. Without it every page is approved.
+ * `ended` resolves `{code, signal, result}`. `result` is what the child answered, and undefined when it was stopped.
+ */
+export function startChild(t, job) {
+  const env = { ...process.env, NODE_ENV: 'test' };
+  delete env.NODE_TEST_CONTEXT;
+  const child = fork(SELF, [JSON.stringify(job)], { env, serialization: 'advanced', stdio: ['ignore', 'ignore', 'pipe', 'ipc'] }), held = Promise.withResolvers();
+  let result, log = '';
+  child.stderr.setEncoding('utf8').on('data', text => { log += text; });
+  child.on('message', message => { if (message.held) held.resolve(); else ({ result } = message); });
+  const timer = setTimeout(() => child.kill('SIGKILL'), TIMEOUT_MS);
+  const ended = once(child, 'exit').then(([code, signal]) => {
+    clearTimeout(timer);
+    held.reject(new Error(`the child left before it was held\n${log}`));
+    return { code, signal, result, log };
+  });
+  held.promise.catch(() => {});
+  t.after(async () => { if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL'); await ended; });
+  return { held: held.promise, go: () => child.send('go'), ended };
+}
+
+async function main(job) {
+  const { adapterClient } = await import('./start-client.mjs');
+  if (job.reserveOs) adapterClient.reserveOs = job.reserveOs;
+  const { mock } = await import('node:test'), { createStartWorld, settle } = await import('./start-world.mjs'), { REFUSAL } = await import('./start-checks.mjs');
+  const endings = [], leave = () => process.kill(process.pid, 'SIGKILL');
+  const world = await createStartWorld({ mock, after: end => { endings.unshift(end); } }, {
+    ...job.home && { home: job.home }, ...job.startAt && { startAt: job.startAt },
+    answer: page => job.answer?.[page.kind] ?? 'approve',
+  });
+  if (job.refuseBegin) world.seller.refuse('begin', REFUSAL);
+  const { killAt, holdAt } = job;
+  if (killAt?.name === 'sent') world.node.afterApplied = leave;
+  // The last checks before a signature or a send must answer at once, so this waits only for a call that it lets finish first.
+  else if (killAt) world.on(killAt.name, (run, ...args) => {
+    if (killAt.phase && args[0]?.phase !== killAt.phase) return run();
+    return killAt.when === 'after' ? run().then(leave) : leave();
+  });
+  const hold = async () => { process.send({ held: true }); await once(process, 'message'); };
+  if (holdAt?.name === 'open') await hold();
+  else if (holdAt) world.on(holdAt.name, async run => { world.on(holdAt.name, null); await hold(); return run(); });
+  const { code, message, value: view } = await world.buy(job.buy?.listingId, job.buy?.more), id = world.newest()?.id ?? null, effects = world.effects();
+  // Another process may hold the wallet lock, and then nothing can be read back here.
+  const { value: saved } = id ? await settle(world.saved(id)) : {};
+  for (const end of endings) await end();
+  process.send({ result: { code, message, view: view && { ...view }, id, effects, saved, reserved: world.argsOf('lane.reserveForPurchase').map(([, input]) => input) } });
+  process.disconnect();
+}
+if (process.argv[1] === SELF) await main(JSON.parse(process.argv[2]));

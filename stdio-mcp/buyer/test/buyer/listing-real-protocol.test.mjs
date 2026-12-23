@@ -57,6 +57,10 @@ const allowed = {
       'native-agreement-payment-consumer.mjs', 'protocol-purchases.mjs', 'seller-https-connector.mjs',
       'seller-sr2-agreement-consumer.mjs', 'sellerConnector'],
     preloads: []},
+  // It observes two exports of the client as buyer-adapter.mjs imports it, in start tests only.
+  'test/helpers/start-client.mjs': {replaces: "two exports of the client as buyer-adapter.mjs imports it, for start tests",
+    names: ['*?double=adapter', '/buyer/src/buyer-adapter.mjs', '?double=', '@kynesyslabs/dacs-client', 'adapter', 'module'],
+    preloads: []},
   // It runs alone in a process that install-archive.test.mjs starts.
   'test/helpers/seller-held-entry.mjs': {replaces: "one function of the client's seller connector, and one text of its protocol code when the caller names a cut",
     names: ['* holds the replaced text once', 'dacs/*'], preloads: []},

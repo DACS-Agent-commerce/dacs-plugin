@@ -2,7 +2,7 @@
 // Nothing here changes or maps the purchase hold of the installed client, so it runs only on a client that admits purchases.
 import assert from 'node:assert/strict';
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { OperationError, PAID_WRITE_FEE_CEILING_OS } from '@kynesyslabs/dacs-client';
@@ -16,7 +16,8 @@ import { blockAt } from '../buyer/fixture-node.mjs';
 
 export const JOB_ID = '01ARZ3NDEKTSV4RRFFQ69G5FAV';
 export const SELLER = 'did:demos:agent:' + '2'.repeat(64);
-const ENDPOINT = 'https://rpc.example.invalid/', TRANSPORT_AUTHORITY = 'vector-authority';
+/** The pinned node and the label of its connection. Every request to it goes to the scripted node of the rig. */
+export const ENDPOINT = 'https://rpc.example.invalid/', TRANSPORT_AUTHORITY = 'vector-authority';
 const PASSPHRASE = 'TEST-keystore-passphrase';
 /** The stages whose request body reaches the network as an effect. */
 const SENDS = ['confirmTx', 'broadcastTx'];
@@ -30,18 +31,19 @@ const frozen = value => {
 };
 
 /**
- * One node in this process. `calls` holds every request as `{method, message, extra, data}`, `confirms` and `broadcasts` count the two effect
- * stages and `applied` holds each broadcast transaction that the node took. A test may change `nonce`, `height` and `networkFee`, set `mode` to
- * 'lost', which takes a broadcast and then loses its answer, and set `intercept(call)`: what it returns is the node's answer, and
- * undefined leaves the call to the node. `intercept` is the place for a user of this rig to add routes.
+ * One node in this process. `calls` holds every request as `{method, message, extra, data}`, or `{method, path}` for a request without a body,
+ * `confirms` and `broadcasts` count the two effect stages and `applied` holds each broadcast transaction that the node took. A test may change
+ * `nonce`, `height`, `networkFee` and `rpcFee`, set `mode` to 'lost', which takes a broadcast and then loses its answer, and set
+ * `intercept(call)`: what it returns is the node's answer, and undefined leaves the call to the node. `intercept` is the place for a user of
+ * this rig to add routes, and `onApplied()` runs when the node took a broadcast, before its answer.
  */
 function createScriptedNode() {
-  const node = { calls: [], confirms: 0, broadcasts: 0, applied: [], mode: 'answer', nonce: 7, height: 1, networkFee: 1, intercept: null };
+  const node = { calls: [], confirms: 0, broadcasts: 0, applied: [], mode: 'answer', nonce: 7, height: 1, networkFee: 1, rpcFee: 0, intercept: null, onApplied: null };
   const reads = {
     getBlockByNumber: ({ blockNumber }) => blockAt(blockNumber, TP1_APPROVED_IDENTITY_RECORD.chainIdentity),
     getLastBlockNumber: () => accepted(node.height),
     getAddressNonce: () => accepted(node.nonce),
-    getNetworkParameters: () => accepted({ networkFee: node.networkFee, rpcFee: 0, additionalFee: 0 }),
+    getNetworkParameters: () => accepted({ networkFee: node.networkFee, rpcFee: node.rpcFee, additionalFee: 0 }),
     getNetworkInfo: () => accepted({ chainId: 1, forks: { osDenomination: { activated: true }, signatureDomain: { activated: false } } }),
     searchStoragePrograms: () => accepted([]),
   };
@@ -53,12 +55,17 @@ function createScriptedNode() {
       node.broadcasts++;
       node.applied.push(call.data);
       node.nonce++;
+      node.onApplied?.();
       if (node.mode === 'lost') throw new TypeError('fetch failed');
     }
     return accepted({ data: { valid: true, message: 'fixture', gas_operation: null, transaction: call.data } });
   }
   node.fetch = async (input, init) => {
-    const { method, params: [{ message, extra, data }] } = JSON.parse(init.body), call = { method, message, extra, data };
+    let call = { method: init?.method ?? 'GET', path: new URL(input).pathname };
+    if (init?.body) {
+      const { method, params: [{ message, extra, data }] } = JSON.parse(init.body);
+      call = { method, message, extra, data };
+    }
     node.calls.push(call);
     const reply = await node.intercept?.(call) ?? answer(call);
     const response = new Response(JSON.stringify(reply), { status: 200, headers: { 'content-type': 'application/json' } });
@@ -68,33 +75,39 @@ function createScriptedNode() {
 }
 
 /**
- * Create the rig. `clock` and `guards` are the caller's own objects.
+ * Create the rig. `clock` and `guards` are the caller's own objects. A caller with purchases of its own gives `home`, its folder, where a second
+ * rig opens the same wallet again, `seller`, the claim of its Listing, `isRegistered(claim)`, whether that Listing was checked, and
+ * `findPurchase(jobId)`, its saved purchase or null.
  * - prepare() resolves, once per rig, `{keystorePath, expectedAddress, binding, currentLocal, purchase, jobId, seller, lookups, opening}`. `binding` and
  *   its live authority reader come from a wallet that was opened for this and closed again. `lookups` keeps what that reader asked for.
  * - openStepSession(lockOwner, step) opens the wallet of one step and resolves its five members. Without prepare() it prepares first.
+ * - dispose() closes everything before the end of the test, so that another rig can open the same `home`.
+ * - live() is the composition that is open now, and bridgeWallet({anchorJournal}) a view of its wallet for the bridge of a purchase.
  * - counts() is `{keystoreEntries, signatures, sends}`: steps opened, transaction signatures of the key, and effect requests at the node.
  * - lastView() is the installed wallet view of the last step. `passes` has the fee limit of each pass, and `fences` counts the connection
  *   fences. `closes` counts closed steps.
  */
-export function createStepSessionRig(t, { clock, guards }) {
-  const dir = mkdtempSync(join(tmpdir(), 'step-session-')), keystorePath = join(dir, 'wallet');
-  const node = createScriptedNode(), lookups = { jobs: [], claims: [] }, open = new Set(), closers = [() => rmSync(dir, { recursive: true, force: true })];
-  t.after(async () => {
+export function createStepSessionRig(t, { clock, guards, home, seller = SELLER, isRegistered = () => false, findPurchase }) {
+  const dir = home ?? mkdtempSync(join(tmpdir(), 'step-session-')), keystorePath = join(dir, 'wallet'), walletFile = join(dir, 'wallet.sqlite');
+  const node = createScriptedNode(), lookups = { jobs: [], claims: [] }, open = new Set(), closers = home ? [] : [() => rmSync(dir, { recursive: true, force: true })];
+  async function closeAll() {
     const failures = [];
-    for (const close of [...[...open].map(composition => () => composition.close()), ...closers.reverse()]) try { await close(); } catch (error) { failures.push(error); }
+    for (const close of [...[...open].map(composition => () => composition.close()), ...closers.splice(0).reverse()]) try { await close(); } catch (error) { failures.push(error); }
+    open.clear();
     if (failures.length) throw failures[0];
-  });
+  }
+  t.after(closeAll);
   const owner = createNodeTransportOwner({ endpoint: ENDPOINT, transportAuthority: TRANSPORT_AUTHORITY, fetchImpl: node.fetch });
   closers.push(() => owner.close());
-  const durableJournal = openDurableWalletJournal({ path: join(dir, 'wallet.sqlite'), mode: 'create' });
+  const durableJournal = openDurableWalletJournal({ path: walletFile, mode: existsSync(walletFile) ? 'open' : 'create' });
   closers.push(() => durableJournal.close());
 
   let purchase = null, enrolled = null;
   const chain = {
     identityRecord: TP1_APPROVED_IDENTITY_RECORD,
-    listings: { isRegistered: () => false },
-    purchases: { findByJobId(jobId) { lookups.jobs.push(jobId); return jobId === JOB_ID ? purchase : null; } },
-    participantImplementations: { entriesFor(claim) { lookups.claims.push(claim); return claim === SELLER && enrolled ? [enrolled] : []; } },
+    listings: { isRegistered },
+    purchases: { findByJobId(jobId) { lookups.jobs.push(jobId); return findPurchase ? findPurchase(jobId) : jobId === JOB_ID ? purchase : null; } },
+    participantImplementations: { entriesFor(claim) { lookups.claims.push(claim); return claim === seller && enrolled ? [enrolled] : []; } },
   };
   const shared = { owner, journal: durableJournal, clock, stopped: () => guards.effectsStopped(), feeCeilingOs: PAID_WRITE_FEE_CEILING_OS, ...chain };
 
@@ -105,10 +118,10 @@ export function createStepSessionRig(t, { clock, guards }) {
     try {
       bootstrap = await composeNodeWalletSession({ ...shared, key, approve: async () => false });
       const { binding } = bootstrap, expectedAddress = bootstrap.wallet.getPublicAccount().address;
-      writeKeystore(keystorePath, encryptMnemonic(phrase, PASSPHRASE, { N: 2 ** 14, address: expectedAddress }));
+      if (!existsSync(keystorePath)) writeKeystore(keystorePath, encryptMnemonic(phrase, PASSPHRASE, { N: 2 ** 14, address: expectedAddress }));
       purchase = frozen({ terms: { protocol: { jobId: JOB_ID }, buyer: { wallet: expectedAddress } },
         state: { protocol: { listing: { seller: { identity: { presentedBy: SELLER } } }, challenge: { sessionNonce: 'c'.repeat(64) } } } });
-      enrolled = { claim: SELLER, revoked: false, evidence: 'fixture-enrollment', profile: binding.profile, modules: TESTNET_PROFILE_TP1.tuple };
+      enrolled = { claim: seller, revoked: false, evidence: 'fixture-enrollment', profile: binding.profile, modules: TESTNET_PROFILE_TP1.tuple };
       return { binding, expectedAddress };
     } finally {
       key.fill(0);
@@ -119,10 +132,10 @@ export function createStepSessionRig(t, { clock, guards }) {
     const { binding, expectedAddress } = await readWallet();
     await assertTp1Binding(binding, owner.currentLocal());
     assert.deepEqual(lookups, { jobs: [], claims: [] }, 'the connection alone was checked');
-    return { keystorePath, expectedAddress, binding, currentLocal: owner.currentLocal, purchase, jobId: JOB_ID, seller: SELLER, lookups,
+    return { keystorePath, expectedAddress, binding, currentLocal: owner.currentLocal, purchase, jobId: JOB_ID, seller, lookups,
       opening: { owner, durableJournal, keystore: { path: keystorePath, passphrase: PASSPHRASE, address: expectedAddress }, chain, node } };
   }
-  let prepared = null, counting = null, captured = null, signatures = 0, keystoreEntries = 0, lastView = null;
+  let prepared = null, counting = null, captured = null, signatures = 0, keystoreEntries = 0, lastView = null, current = null;
   const prepare = () => prepared ??= prepareOnce();
   const passes = [], tally = { fences: 0, closes: 0 };
 
@@ -138,6 +151,7 @@ export function createStepSessionRig(t, { clock, guards }) {
     return composition;
   }
   async function close(composition) {
+    if (current === composition) current = null;
     if (open.delete(composition)) await composition.close();
   }
 
@@ -166,6 +180,7 @@ export function createStepSessionRig(t, { clock, guards }) {
     const composition = await openKeystore(approve);
     try { countSignatures(); } catch (error) { await close(composition); throw error; }
     const { request, preparePaidWrite, authorizePaidWrite } = lastView = composition.wallet;
+    current = composition;
     return {
       request, preparePaidWrite, authorizePaidWrite,
       async runStep(work, { feeCeilingOs = PAID_WRITE_FEE_CEILING_OS } = {}) {
@@ -186,6 +201,7 @@ export function createStepSessionRig(t, { clock, guards }) {
     };
   }
 
-  return { prepare, openStepSession, passes, lastView: () => lastView, fences: () => tally.fences, closes: () => tally.closes,
+  const live = () => { if (!current) throw new OperationError('purchase_composition_invalid', 'no wallet is open'); return current; };
+  return { prepare, openStepSession, dispose: closeAll, live, bridgeWallet: input => live().walletFactory(input), passes, lastView: () => lastView, fences: () => tally.fences, closes: () => tally.closes,
     counts: () => ({ keystoreEntries, signatures, sends: node.calls.filter(({ method, extra }) => method === 'execute' && SENDS.includes(extra)).length }) };
 }
