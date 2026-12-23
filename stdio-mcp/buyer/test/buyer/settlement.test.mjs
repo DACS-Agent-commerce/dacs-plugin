@@ -967,7 +967,7 @@ test('a restart between stage releases frees only the remaining debit', async t 
   assert.equal(w.spent(), 0n);
 });
 
-test('no shipped module but the lane names the settlement calls, and a journal without settlements stays byte-identical until a stage settles', async t => {
+test('no shipped module but the lane and the reconciliation names the settlement calls, and a journal without settlements stays byte-identical until a stage settles', async t => {
   const shipped = [], naming = [];
   for (const name of ['stdio-mcp/buyer', 'stdio-mcp', 'http-mcp']) {
     const root = fileURLToPath(new URL(`../../../../${name}/`, import.meta.url));
@@ -979,7 +979,7 @@ test('no shipped module but the lane names the settlement calls, and a journal w
     }
   }
   for (const path of ['stdio-mcp/buyer/src/wallet-seam.mjs', 'stdio-mcp/dist/spend.js']) assert.ok(shipped.includes(path), path);
-  assert.deepEqual(naming, ['stdio-mcp/buyer/src/reservation-lane.mjs']);
+  assert.deepEqual(naming.sort(), ['stdio-mcp/buyer/src/reconcile.mjs', 'stdio-mcp/buyer/src/reservation-lane.mjs']);
 
   // The saved purchase has both stages reserved, bound and rolled over to the second day, and no settlement section.
   const w = await world(t);

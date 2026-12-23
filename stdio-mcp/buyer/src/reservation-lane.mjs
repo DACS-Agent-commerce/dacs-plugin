@@ -12,7 +12,7 @@ const STALE = 'purchase_settlement_stale_evidence';
 const BAD_REQUEST = 'purchase_settlement_invalid_request';
 const UNPROVEN = 'purchase_release_unproven';
 /** Settlement IDs with this prefix belong to the unsent Start release alone. */
-const UNSENT = 'unsent:';
+export const UNSENT = 'unsent:';
 const TERMINAL = ['agreement_rejected', 'cancelled', 'expired'];
 const HELD = ['pending', 'unsigned-authorized', 'signed', 'signed-held', 'dispatch-withheld'];
 /** The members of each outcome kind besides `kind`. */
