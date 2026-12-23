@@ -14,25 +14,30 @@
 // wallet-link challenge proved; a wallet named in a request only selects among
 // the account's own linked wallets. A call for a wallet its account no longer
 // owns, or by an expired handoff link, answers not_found before any session.
+// The paid purchase path is held (./purchase-hold.mjs): every purchase action, and
+// the delivery of a saved Agreement CREATE, refuses before a session is built. A
+// purchase outside the Agreement mode is refused with or without that hold.
 // Both purchase factories take the same synchronous KILL stop, the installed
 // client's paid-write fee ceiling and the fee-capable chain reader. The server
-// holds no buyer key and opens no wallet journal, so the session's wallet bridge
-// selector has no wallet context and builds no bridge. The client's passive
-// purchase reader and HTTPS seller client have no public names yet, so they are
-// not composed here, and the native wallet relay stays unmounted.
+// holds no buyer key. Each passive relay call gets a keyless view over the
+// process connection and the app's journal. The signed facade stays separate.
+// The purchase bridge selector has no wallet context and builds no bridge. The
+// passive purchase reader is not composed here.
 import { TP1_APPROVED_IDENTITY_RECORD, bindTp1Profile } from '@kynesyslabs/dacs/wire';
 import * as installedClient from '@kynesyslabs/dacs-client';
 import { OperationError, createAuthorityReader, createListingVerifier } from '@kynesyslabs/dacs-client';
-import { createNodeAuthorityCapability, createNodeTransportOwner } from '@kynesyslabs/dacs-client/node-wallet';
+import { createKeylessAgreementTransport, createNodeAuthorityCapability, createNodeTransportOwner, isDevnetAgreementTransport } from '@kynesyslabs/dacs-client/node-wallet';
 import { ConfigError } from '../config.mjs';
 import { purchaseStore } from '../store/database.mjs';
 import { claimForAddress } from '../wallet/demos-signature.mjs';
 import { PURPOSES } from '../wallet/challenges.mjs';
-import { createRelayAccess, handoffExpiry } from '../wallet/relay-access.mjs';
+import { createRelayAccess, handoffExpiry, RelayAccessError } from '../wallet/relay-access.mjs';
 import { createAgreementCreateDelivery } from '../portal/agreement-create-delivery.mjs';
+import { bindingDigestOf, createRecoveryReaders, createRecoveryRows, validRecoveryId } from './purchase-recovery.mjs';
 import { createStartIntents } from '../portal/start-intent.mjs';
 import { PURCHASE_SERVICE_ACTIVE, PURCHASE_SERVICE_PASSIVE, createPurchasesOff, readActivationSeams } from './activation-seams.mjs';
 import { loadParticipantEnrollment } from './participant-enrollment.mjs';
+import { assertAgreementMode, assertPurchasePathOpen, purchasePathHeld } from './purchase-hold.mjs';
 
 // The deadline for one TP-1 binding, at startup and for each buyer session.
 const BINDING_DEADLINE_MS = 10_000;
@@ -40,8 +45,6 @@ const TP1_CODE = /^tp1_[a-z0-9_]{1,59}$/;
 const LOCAL_BINDING_INVALID = 'tp1_local_binding_invalid';
 // Node connections prepared before createApp, each with the configuration object it was prepared for.
 const preparedOwners = new WeakMap();
-// A fee ceiling as the client takes it: a positive decimal OS amount.
-const POSITIVE_OS_AMOUNT = /^[1-9][0-9]*$/;
 // The operation fields a wallet bridge is bound to; the client reads each from every operation.
 const BINDING_FIELDS = Object.freeze(['id', 'accountId', 'wallet', 'jobId']);
 // The shipped wallet context: none. No buyer-wallet journal or Agreement source capability is admitted yet.
@@ -65,10 +68,11 @@ export async function resolveWalletBridgeFactory({ walletBridgeNamespace } = {})
       namespace = null;
     }
   }
-  if (typeof namespace?.createPurchaseWalletBridge !== 'function') {
+  const { walletBridgeFactory } = readActivationSeams(undefined, { bridgeNamespace: namespace });
+  if (!walletBridgeFactory) {
     throw new ConfigError('wallet_bridge_unavailable: the installed client has no wallet bridge subpath with createPurchaseWalletBridge', 'wallet_bridge_unavailable');
   }
-  return namespace.createPurchaseWalletBridge;
+  return walletBridgeFactory;
 }
 
 /**
@@ -84,8 +88,8 @@ export async function preflightSwitchOn({ config, purchaseClientNamespace = inst
   if (config.chain.network !== TP1_APPROVED_IDENTITY_RECORD.network) {
     throw new ConfigError(`invalid_configuration: DACS_CHAIN_NETWORK must be ${TP1_APPROVED_IDENTITY_RECORD.network}, the approved record's network`, 'invalid_configuration');
   }
-  const feeCeilingOs = purchaseClientNamespace.PAID_WRITE_FEE_CEILING_OS;
-  if (typeof feeCeilingOs !== 'string' || !POSITIVE_OS_AMOUNT.test(feeCeilingOs)) {
+  const { feeCeilingOs } = readActivationSeams(purchaseClientNamespace);
+  if (!feeCeilingOs) {
     throw feeCeilingRequired('the installed client exports no positive decimal PAID_WRITE_FEE_CEILING_OS');
   }
   const createPurchaseWalletBridge = await resolveWalletBridgeFactory({ walletBridgeNamespace });
@@ -205,21 +209,32 @@ const tp1Code = (error) => (TP1_CODE.test(error?.code) ? error.code : 'tp1_autho
 // the wallet; a failed binding is dropped. A call that already holds a session's objects keeps them.
 function createBuyerSessions({ live, build }) {
   const sessions = new Map();
-  return async function open(accountId, wallet) {
+  async function open(accountId, wallet) {
     const key = JSON.stringify([accountId, wallet]);
     if (!sessions.has(key)) {
       for (const [other, session] of sessions) if (!live(session)) sessions.delete(other);
-      const objects = build(wallet);
-      sessions.set(key, { accountId, wallet, objects });
-      objects.catch(() => { if (sessions.get(key)?.objects === objects) sessions.delete(key); });
+      const session = { accountId, wallet, objects: build(wallet) };
+      sessions.set(key, session);
+      session.objects.then(bound => { session.bound = bound; }, () => {
+        if (sessions.get(key) === session) sessions.delete(key);
+      });
     }
-    return sessions.get(key).objects;
-  };
+    return (await sessions.get(key).objects).service;
+  }
+  function lookup(accountId, wallet) {
+    const key = JSON.stringify([accountId, wallet]);
+    const session = sessions.get(key);
+    if (session && !live(session)) sessions.delete(key);
+    else if (session?.bound) return session.bound;
+    return null;
+  }
+  return { open, lookup };
 }
 
 // The linked wallet a purchase call acts for, or OperationError not_found. A call naming an operation acts for that
 // operation's buyer wallet: by handoff token (portal), whose handoff must still be open, or by account (MCP). prepare
-// acts for the requested or only wallet of the account. Either way the account must own the wallet.
+// acts for the requested or only wallet of the account. Either way the account must own the wallet. The answer carries
+// the named operation, if any.
 function buyerResolver({ ops, accounts, now }) {
   const notFound = () => new OperationError('not_found', 'operation not found');
   const owned = (accountId, wallet) => {
@@ -232,7 +247,7 @@ function buyerResolver({ ops, accounts, now }) {
       const byHandoff = Object.hasOwn(args, 'token');
       const operation = byHandoff ? ops.getByHandoff(args.operationId, args.token) : ops.get(args.accountId, args.operationId);
       if (!operation || (byHandoff && !handoffOpen(operation))) throw notFound();
-      return owned(operation.accountId, operation.terms?.buyer?.wallet);
+      return { ...owned(operation.accountId, operation.terms?.buyer?.wallet), operation };
     }
     const wallets = accounts.listWallets(args.accountId).map((w) => w.address);
     const wallet = args.walletAddress ?? (wallets.length === 1 ? wallets[0] : null);
@@ -252,8 +267,8 @@ function buyerResolver({ ops, accounts, now }) {
  * get_listing; `purchases`, frozen with the client service's member names;
  * `startupRefusal(operationId, token)`, the startup failure's error for a
  * purchase its token authenticates, else null; the one `starts`, `delivery` and
- * `relayAccess`; `createSwitchOnEvidencePorts`; and `close`, which closes the
- * node connection. `preparedOwner` is a prepareSwitchOnOwner handle and
+ * `relayAccess`; `createSwitchOnEvidencePorts`, `createNativeTransportFor` and
+ * `createTp1Relay`; and `close`, which closes relay views before the connection. `preparedOwner` is a prepareSwitchOnOwner handle and
  * `recorderNamespace` the evidence recorder's subpath namespace, or null;
  * `listingVerifierFactory` replaces the client's createListingVerifier.
  * `preflight` is preflightSwitchOn's result; `stopped` the synchronous KILL
@@ -266,7 +281,7 @@ function buyerResolver({ ops, accounts, now }) {
  * only with a database error.
  */
 export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordinates, challenges, directory, chain, fetchImpl, now, logger, stopped, preflight,
-  purchaseClientNamespace = installedClient, preparedOwner = null, recorderNamespace = null, listingVerifierFactory = createListingVerifier }) {
+  held = new Map(), purchaseClientNamespace = installedClient, preparedOwner = null, recorderNamespace = null, listingVerifierFactory = createListingVerifier }) {
   // Both purchase factories compare each paid write's network fee with the ceiling, so the chain reader must read it.
   if (typeof chain?.getTransactionFees !== 'function') throw feeCeilingRequired('the chain reader does not read the network fee');
   const { feeCeilingOs, createPurchaseWalletBridge } = preflight;
@@ -312,7 +327,7 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
   };
   const atStartup = startupResult.ok ? objectsFor(startupResult.binding) : null;
 
-  const open = createBuyerSessions({
+  const { open, lookup } = createBuyerSessions({
     live: ({ accountId, wallet }) => accounts.walletOwner(wallet) === accountId,
     async build(wallet) {
       const claim = claimForAddress(wallet);
@@ -329,24 +344,70 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
       // One protocol per session, built with the service's own stop, ceiling and chain; no journal or source is admitted.
       const protocol = createProtocolPurchases({ admission: objects.admission, db, ops, coordinates, store: purchaseStore, fetchImpl, now, stopped, feeCeilingOs, chain,
         dacsProtocol: { walletAgreement: { bridgeFor, rpcUrl, network, journal: null, sourceCapability: null } } });
-      return createPurchaseService({ ...shared, ...objects, protocol, stopped, feeCeilingOs });
+      // A new purchase needs portalEvidence to return its approval link. Keep the
+      // client's admission, stop and Listing checks, but refuse before funding
+      // reads or an insert while the host has no passive reader. Rechecks name
+      // their existing purchase and still use the session's verifier.
+      const verifier = { async verify(request) {
+        const result = await objects.verifier.verify(request);
+        if (result.transactable && request.purchaseId === undefined) {
+          throw new OperationError('not_configured', 'sdk_part_missing: P19', { part: 'P19' });
+        }
+        return result;
+      } };
+      return { binding, service: createPurchaseService({ ...shared, admission: objects.admission, verifier, protocol, stopped, feeCeilingOs }) };
     },
   });
+  const rows = createRecoveryRows({ db, now });
+  const digest = startupResult.ok && bindingDigestOf(startupResult.binding);
+  function currentBindingDigest() {
+    if (!startupResult.ok) throw refused();
+    return digest;
+  }
+  const reserveEffectIds = args => rows.reserve({ ...args, accounts, currentBindingDigest });
+  let beforeAdmittedEffect;
+  function installRecoveryGate(gate) {
+    if (beforeAdmittedEffect) throw new TypeError('recovery_gate_already_installed');
+    if (!gate || !Object.hasOwn(gate, 'beforeAdmittedEffect') || typeof gate.beforeAdmittedEffect !== 'function' || Reflect.ownKeys(gate).length !== 1) {
+      throw new TypeError('expected only beforeAdmittedEffect');
+    }
+    beforeAdmittedEffect = gate.beforeAdmittedEffect;
+  }
   const buyerFor = buyerResolver({ ops, accounts, now });
   const passive = createPurchasesOff();
   const facade = {};
   for (const name of PURCHASE_SERVICE_PASSIVE) facade[name] = passive[name];
+  // Every member that is not a passive reader is a purchase action: it needs the Agreement mode and an open purchase path
+  // before any buyer session, node read or client call.
   for (const name of PURCHASE_SERVICE_ACTIVE) {
     facade[name] = async (args) => {
       if (!startupResult.ok) throw refused();
-      const { accountId, wallet } = buyerFor(args);
+      if (name !== 'prepare' && !validRecoveryId(args?.operationId)) {
+        throw new OperationError('invalid_request', 'a purchase id is required');
+      }
+      const { accountId, wallet, operation } = buyerFor(args);
+      assertAgreementMode(name, { args, operation });
+      assertPurchasePathOpen();
+      // Behind the hold, so a held server reserves nothing.
+      if (name !== 'prepare') {
+        if (!beforeAdmittedEffect) throw new OperationError('recovery_gate_missing', 'purchase admission is not ready');
+        beforeAdmittedEffect({ operationId: args.operationId, accountId, wallet, effect: name });
+      }
       const service = await open(accountId, wallet);
       return service[name](args);
     };
   }
   const purchases = Object.freeze(facade);
-  const starts = createStartIntents({ purchases, accounts, chain, now });
-  const delivery = createAgreementCreateDelivery({ db, starts, gates: { purchasesOn: () => true, stopped, bindingCause: () => startupResult.failureCode }, now });
+  const starts = createStartIntents({ purchases, accounts, chain, now, reservedStartId: id => rows.get(id)?.start_id ?? null });
+  const delivery = createAgreementCreateDelivery({ db, starts, now, gates: {
+    purchasesOn: () => true, stopped, bindingCause: () => startupResult.failureCode, pathHeld: purchasePathHeld,
+    recoveryHeld: id => held.has(id), followStart: rows.followStart,
+    deliveryIdFor(id) {
+      const row = rows.get(id);
+      if (!row) throw new OperationError('recovery_row_missing', 'delivery requires a purchase reservation');
+      return row.delivery_id;
+    },
+  } });
   const recorderFactory = readActivationSeams(undefined, { recorderNamespace }).evidenceRecorderFactory;
   // The admission handed to the evidence recorder after a failed startup binding. The plugin establishes only this: the
   // admission and its binding are frozen, binding.state is 'refused' with the startup failure code, and currentLocal
@@ -355,8 +416,90 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
   // admission's shape. With no recorder factory or no journal, no recorder is built and nothing checks this admission.
   const passiveOnlyAdmission = () => Object.freeze({ binding: Object.freeze({ state: 'refused', code: startupResult.failureCode }),
     currentLocal: () => { throw refused(); } });
+  // The startup and buyer bindings are separate wire objects for the same local connection.
+  const { binding } = startupResult;
+  const local = binding && owner.currentLocal();
+  const admission = binding && { binding, currentLocal: owner.currentLocal };
+  const closeViews = new Set();
+  let signedTransport, closing = false;
+  function currentBinding() {
+    try {
+      if (!closing && local && owner.currentLocal() === local) return { current: true, binding };
+    } catch { /* The process connection has closed. */ }
+    return { current: false, code: 'tp1_local_binding_changed' };
+  }
+
+  async function createTp1Relay({ journal }) {
+    if (!currentBinding().current) return null;
+    try {
+      const relay = await purchaseClientNamespace.createKeylessSignedRelayTransport({ admission, owner, journal, stopped, feeCeilingOs });
+      signedTransport = relay.nativeTransport;
+      return Object.freeze({ nativeTransport: signedTransport, currentBinding });
+    } catch { return null; }
+  }
+
+  // Include pending constructors in shutdown. The request and shutdown share one close promise.
+  function trackView(pending) {
+    let closed;
+    const dispose = () => closed ??= pending.then(view => view.close(), () => {}).finally(() => closeViews.delete(dispose));
+    closeViews.add(dispose);
+    return dispose;
+  }
+
+  // Keep the registered SDK object intact. Its checks and lifetime belong to the queued request.
+  function createNativeTransportFor({ journal, delivery }) {
+    return async function nativeTransportFor({ accountId, operationId, wallet }, request) {
+      const { phase, hash, admit } = request;
+      const session = lookup(accountId, wallet);
+      const readback = phase === 'readback';
+      function check() {
+        if (!currentBinding().current) throw new RelayAccessError();
+        const access = admit();
+        if (access.operationId !== operationId || access.accountId !== accountId || access.wallet !== wallet) throw new RelayAccessError();
+        const operation = ops.get(accountId, operationId);
+        if (operation?.accountId !== accountId || operation.kind !== 'purchase' || operation.terms?.buyer?.wallet !== wallet) throw new RelayAccessError();
+        if (session) {
+          if (lookup(accountId, wallet) !== session || session.binding.localDigest !== binding.localDigest
+            || session.binding.recordDigest !== binding.recordDigest) throw new RelayAccessError();
+        } else if (!readback || accounts.walletOwner(wallet) !== accountId) throw new RelayAccessError();
+      }
+      check();
+      if (readback && (typeof hash !== 'string' || !/^[0-9a-f]{64}$/.test(hash))) throw new RelayAccessError();
+      const pending = createKeylessAgreementTransport({ admission, owner, journal, walletAddress: wallet });
+      request.close = trackView(pending);
+      request.check = check;
+      const view = await pending;
+      check();
+      if (!isDevnetAgreementTransport(view)) throw new RelayAccessError();
+      if (readback) {
+        // Only a node-supplied chain id can admit a domain signature. A bare hash needs none.
+        let chainId;
+        try {
+          const info = await view.rpc({ method: 'nodeCall', params: [{ message: 'getNetworkInfo', data: {} }] }, {});
+          const id = info?.response?.chainId;
+          if (info?.result === 200 && Number.isSafeInteger(id) && id >= 0) chainId = id;
+        } catch { /* The SDK also holds this read when purchase admission is held. */ }
+        check();
+        request.verify = async () => {
+          if (await delivery.hasReadbackHash({ operationId, wallet, hash, chainId }) !== true) throw new RelayAccessError();
+          check();
+        };
+        await request.verify();
+      }
+      return view;
+    };
+  }
+
+  async function close() {
+    closing = true;
+    await Promise.all([...closeViews].map(dispose => dispose()));
+    await signedTransport?.close();
+    owner?.close();
+  }
+
   let ports = null;
   return Object.freeze({
+    reserveEffectIds, installRecoveryGate, currentBindingDigest, ...createRecoveryReaders({ db, accounts }),
     startupResult, owner, listings, purchases, starts, delivery, relayAccess: createRelayAccess({ db, now }),
     bindingState: startupResult.ok ? { state: 'bound', recordId: TP1_APPROVED_IDENTITY_RECORD.recordId } : { state: 'refused', code: startupResult.failureCode },
     verifier: atStartup?.verifier ?? Object.freeze({ verify: async () => { throw refused(); } }),
@@ -374,34 +517,6 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
         recorder: recorderFactory && journal ? recorderFactory({ admission: atStartup?.admission ?? passiveOnlyAdmission(), journal }) : null });
       return ports;
     },
-    close: () => owner?.close(),
+    createNativeTransportFor, createTp1Relay, close,
   });
-}
-
-/**
- * Checks the client parts the native wallet relay needs: the client root's
- * PAID_WRITE_FEE_CEILING_OS as a positive decimal OS amount and the evidence
- * recorder subpath's createPurchaseEvidenceRecorder (`clientNamespace` and
- * `recorderNamespace` stand in for the installed root and subpath). Rejects
- * OperationError sdk_part_missing naming the first missing part. With both
- * present it still rejects OperationError native_relay_not_wired: the relay
- * needs a keyless wallet handoff, and the server holds no buyer key. It
- * rejects before any wallet session or transport exists.
- */
-export async function requireNativeRelayParts({ clientNamespace = installedClient, recorderNamespace } = {}) {
-  if (typeof clientNamespace.PAID_WRITE_FEE_CEILING_OS !== 'string' || !POSITIVE_OS_AMOUNT.test(clientNamespace.PAID_WRITE_FEE_CEILING_OS)) {
-    throw new OperationError('sdk_part_missing', 'sdk_part_missing: client PAID_WRITE_FEE_CEILING_OS');
-  }
-  let recorder = recorderNamespace;
-  if (recorder === undefined) {
-    try {
-      recorder = await import('@kynesyslabs/dacs-client/purchase/evidence-recorder');
-    } catch (error) {
-      if (error?.code !== 'ERR_PACKAGE_PATH_NOT_EXPORTED') throw error;
-      recorder = null;
-    }
-  }
-  const [missing] = readActivationSeams(clientNamespace, { recorderNamespace: recorder }).missing;
-  if (missing) throw new OperationError('sdk_part_missing', `sdk_part_missing: ${missing.part} ${missing.name}`);
-  throw new OperationError('native_relay_not_wired', 'native_relay_not_wired: the native wallet relay needs a keyless wallet handoff, so it is not mounted');
 }

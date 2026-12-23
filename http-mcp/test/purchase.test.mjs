@@ -1469,7 +1469,7 @@ test('P2 negative: a node confirmation that adds a debit or another fee is never
     const filled = await rig.wallet({ DemosCtor: rig.confirmTampering((d) => { d.transaction.content.transaction_fee.rpc_address = `0x${'ab'.repeat(32)}`; }), mnemonic: buy.mnemonic });
     let mark = rig.chain.calls.length;
     const passed = await filled.session.request({ method: 'sendTransaction', params: [buy.payload] });
-    assert.equal(passed.error?.code, 'broadcast_rejected', JSON.stringify(passed));
+    assert.equal(passed.error?.code, 'outcome_unknown', JSON.stringify(passed));
     assert.deepEqual(rig.executes(mark), ['execute:confirmTx', 'execute:broadcastTx']);
     filled.session.lock();
     assert.equal(rig.chain.nonceOf(buy.buyer.address), 0);

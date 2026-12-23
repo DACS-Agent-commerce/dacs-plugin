@@ -1,10 +1,19 @@
-// Source-aware offline compatibility evidence. Real packaged demosdk 4.0.20
+// Source-aware offline compatibility evidence. Real packaged demosdk 4.0.34
 // signing through the unchanged real plugin relay to a test-owned SDK-wire
 // fixture. Approval callbacks here are test adapters; browser proof is separate.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import { contentHash, canonicalize, logicalToStorageProgramName } from '@kynesyslabs/dacs';
+import { createPublicKey, verify } from 'node:crypto';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { contentHash, canonicalize, demosSignedTransactionProofHash, demosWriteEvidenceToAnchorReceipt, logicalToStorageProgramName } from '@kynesyslabs/dacs';
+import { openDurableWalletJournal } from '@kynesyslabs/dacs-client/wallet/durable-journal';
+import { createEphemeralWallet } from './fixtures/wallet.mjs';
+import { TP1_IDENTITY_RECORD } from '../public/portal/tp1-identity-record.mjs';
+import { AGREEMENT_CREATE_JOURNAL_MAX_BYTES as maximum, AGREEMENT_CREATE_FINISH_HEADROOM_BYTES as headroom,
+  AGREEMENT_CREATE_JOURNAL_WRAPPER_BYTES as wrapper } from '../public/portal/agreement-create-limits.mjs';
 import * as shipped from '../public/portal/embedded-wallet/sdk-provider.mjs';
 import { describeRequest } from '../public/portal/embedded-wallet/approval.mjs';
 import { startHarness } from './helpers/harness.mjs';
@@ -42,8 +51,206 @@ function failed(result, code) {
   assert.equal(result.error.code, code, result.error.message);
 }
 
+function recordingJournal() {
+  const journal = memoryAnchorJournal(), puts = [];
+  return { ...journal, puts, put(lane, record) {
+    const write = { lane, record: clone(record) };
+    puts.push(write);
+    journal.put(lane, record);
+    write.retained = journal.get(lane);
+  } };
+}
+
+test('the issued and the sent record of an anchor both keep the approved debit as six exact decimal strings, after the fork and before it', async t => {
+  for (const postFork of [true, false]) await t.test(postFork ? 'post-fork' : 'pre-fork', async s => {
+    const journal = recordingJournal();
+    const w = await setup(s, { journal, fixture: { postFork, networkFee: 2, rpcFee: 3 } });
+    const result = await send(w, w.request());
+    assert.equal(result.success, true, result.error?.message);
+    assert.equal(w.approvals.length, 1);
+    const shown = w.approvals[0].content.debit;
+    const os = dem => String(BigInt(dem) * 1_000_000_000n);
+    assert.deepEqual(journal.puts.map(({ record }) => record.stage), ['broadcast-started', 'broadcast-accepted']);
+    for (const { lane, record, retained } of journal.puts) {
+      assert.equal(record.lane, lane);
+      assert.deepEqual(retained, record);
+      assert.deepEqual(record.approved.debit, {
+        storageFeeOs: '1000000000', gasOs: '1000000000', networkFeeOs: '2000000000',
+        rpcFeeOs: '3000000000', additionalFeeOs: '0', totalOs: '7000000000',
+      });
+      assert.deepEqual(record.approved.debit, {
+        storageFeeOs: os(shown.storageFeeDem), gasOs: os(shown.sdkGasDem), networkFeeOs: os(shown.networkFeeDem),
+        rpcFeeOs: os(shown.rpcFeeDem), additionalFeeOs: os(shown.additionalFeeDem), totalOs: shown.totalOs,
+      });
+    }
+  });
+});
+
+// Exercise both bounds in agreement-create-limits. Short integers leave room
+// for escaped publication metadata. Wide integers maximize receipt growth.
+const widest = Number.MAX_SAFE_INTEGER;
+const encodedBytes = value => Buffer.byteLength(JSON.stringify(value));
+function fillLimit(object, key, character, remaining) {
+  object[key] += character.repeat(Math.floor(remaining / 2)) + 'x'.repeat(remaining % 2);
+}
+
+function limitRequest(buyer, wide) {
+  const seller = createEphemeralWallet();
+  const { network, chainIdentity, pinVersion } = TP1_IDENTITY_RECORD;
+  const jobId = '1'.repeat(26);
+  const nonce = wide ? widest : 1;
+  const parties = [{ role: 'buyer', primaryClaim: buyer.claim }, { role: 'seller', primaryClaim: seller.claim }];
+  const key = wide ? 'schemaUrl' : '';
+  const artifact = {
+    payeeBoundAgreementVersion: '1', derivedFromPattern: 'fixed-price', jobId, parties,
+    terms: { price: { currency: 'DEM' }, rail: { railId: 'demos-native:DEM', railVersion: 1 },
+      payoutBindings: [{ payeeAddress: seller.address, phaseIndex: 2, railId: 'demos-native:DEM' }] },
+    [key]: wide ? 'https://schema.invalid/é/' : '',
+    signatures: parties.map(({ primaryClaim }) => ({ party: primaryClaim, algorithm: 'ed25519', value: 'x'.repeat(86) })),
+  };
+  fillLimit(artifact, key, wide ? '\\' : '"', 24 * 1024 - encodedBytes(artifact));
+  const options = { artifact, nonce, artifactKind: 'Agreement', logicalAddress: 'dacs3:agreement:' + jobId };
+  const message = 'dacs-payee-bound-agreement:v1:' + anchorRequest(buyer.address, network, options).contentHash;
+  for (const [i, wallet] of [buyer, seller].entries()) artifact.signatures[i].value = wallet.signBytes(message).toString('base64url');
+  assert.equal(encodedBytes(artifact), 24 * 1024);
+  const request = anchorRequest(buyer.address, network, options);
+  request.kind = shipped.DEVNET_AGREEMENT_STORAGE_KIND;
+  request.profile = shipped.DEVNET_AGREEMENT_TRANSPORT_PROFILE;
+  const content = request.transaction.content;
+  Object.assign(content, { chainIdentity, timestamp: nonce });
+  const bindingVersion = 'dacs-demos-network-binding/v1', endpoint = 'https://a/', transportAuthority = 'a';
+  const bindingId = digest(JSON.stringify([bindingVersion, network, chainIdentity, pinVersion, endpoint, transportAuthority]));
+  const binding = { source: 'devnet-agreement-transport/v1', bindingVersion, network, chainIdentity, pinVersion, endpoint, transportAuthority, bindingId };
+  op(request).metadata.networkBinding = binding;
+  if (wide) content.from_ed25519_address = buyer.address;
+  else {
+    binding.settlementPublication = { policy: shipped.DEVNET_SETTLEMENT_POLICY, artifactKind: 'SettlementEvidence',
+      phase: 'pay-dem', railId: 'demos-native:DEM', phaseIndex: 2, authority: 'TEST-' };
+    fillLimit(binding.settlementPublication, 'authority', '"', 64 * 1024 - encodedBytes(request));
+    assert.equal(encodedBytes(request), 64 * 1024);
+  }
+  return request;
+}
+
+async function sendLimitRequest(wide, anchorJournal) {
+  const buyer = createEphemeralWallet(), request = limitRequest(buyer, wide);
+  const transportBinding = op(request).metadata.networkBinding;
+  const { settlementPublication, network, bindingId, bindingVersion, chainIdentity } = transportBinding;
+  const fee = String(BigInt(widest) * 1_000_000_000n);
+  class SigningNode {
+    connectWallet() {}
+    getAddress() { return buyer.address; }
+    connect(url) { this.rpc_url = url; }
+    getNetworkInfo() { return { forks: { osDenomination: { activated: true, activationHeight: 0 } } }; }
+    nodeCall(method) {
+      if (method === 'getAddressNonce') return request.transaction.content.nonce - 1;
+      if (method === 'getNetworkParameters') return { networkFee: widest, rpcFee: widest };
+      return this.getNetworkInfo();
+    }
+    signMessage(text) { return { type: 'ed25519', data: buyer.signHex(text) }; }
+    async sign(tx) {
+      await this.getNetworkInfo();
+      const c = tx.content, variables = c.data[1], sender = c.from;
+      const edit = (type, operation, amount) => ({ type, operation, amount, account: sender, isRollback: false, txhash: '' });
+      c.reference_block = widest;
+      c.from_ed25519_address = sender;
+      c.amount = '0';
+      c.transaction_fee = { network_fee: fee, rpc_fee: fee, additional_fee: '0', rpc_address: null };
+      c.gcr_edits = [edit('balance', 'remove', '3000000000'), { type: 'storageProgram', target: c.to, isRollback: false, txhash: '',
+        context: { operation: variables.operation, sender, data: { variables, metadata: variables.metadata } } },
+      edit('balance', 'remove', '1000000000'), edit('nonce', 'add', 1)];
+      tx.hash = digest(JSON.stringify(c));
+      tx.signature = this.signMessage(tx.hash);
+      return tx;
+    }
+    confirm(transaction) { return { result: 200, response: { data: { transaction, valid: true } } }; }
+    broadcast() { return { result: 200 }; }
+  }
+  const origin = globalThis.location.origin;
+  const savedFetch = globalThis.fetch;
+  try {
+    globalThis.fetch = async () => Response.json({ binding: { network, bindingId, bindingVersion, chainIdentity } });
+    const wallet = shipped.createSdkWalletSession({ DemosCtor: SigningNode, validateMnemonic: () => true, approve: () => true, anchorJournal,
+      transactionTransport: { network, profile: request.profile, transportBinding, ...(settlementPublication ? { settlementPublication } : {}),
+        rpcUrl: origin + '/portal/api/devnet-native-wallet-rpc', bindingUrl: origin + '/portal/api/devnet-native-wallet-binding' } });
+    await wallet.importMnemonic('fixture');
+    const result = await wallet.request({ method: 'sendTransaction', params: [request] });
+    assert.equal(result.success, true, JSON.stringify(result.error));
+    assert.equal(result.data.status, 'broadcast_accepted');
+  } finally { globalThis.fetch = savedFetch; }
+}
+
+function finishAtLimit(accepted) {
+  const { signedTransaction, hash, nonce, approved } = accepted;
+  const { chainIdentity, from, to, data } = signedTransaction.content;
+  const { programName, data: artifact, metadata } = data[1];
+  const { logicalAddress, contentHash, owner: writer } = approved;
+  const evidence = {
+    evidenceVersion: '1', operation: 'create', chainIdentity, writer: from, logicalName: logicalAddress, nativeAddress: to,
+    nonce, transactionRef: hash, signedTransaction: canonicalize(signedTransaction), signedTransactionHash: demosSignedTransactionProofHash(signedTransaction),
+    blockNumber: widest, blockTimestamp: widest - widest % 1000, blockHash: 'b'.repeat(64), finalityProof: '{}', finalityProofHash: digest('{}'),
+    nativeRead: { owner: from, programName, valueHash: digest(canonicalize(artifact)), metadataHash: digest(canonicalize(metadata)), observedAt: widest },
+  };
+  const anchorReceipt = demosWriteEvidenceToAnchorReceipt({ logicalAddress, contentHash, writer, evidence });
+  return { ...accepted, anchorReceipt, observation: 'native-read-visible' };
+}
+
+test("the refreshed wallet's largest supported issued records are kept exactly by the bounded journal and fit both journal limits", async t => {
+  assert.equal(wrapper, 245);
+  assert.equal(maximum, 539641);
+  assert.equal(headroom, 1754);
+  const dir = mkdtempSync(join(tmpdir(), 'anchor-journal-'));
+  const maxValueBytes = maximum + headroom;
+  const journal = openDurableWalletJournal({ path: join(dir, 'wallet.sqlite'), mode: 'create', maxValueBytes });
+  t.after(() => {
+    journal.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const keyFor = lane => 'sr2/wallet/' + lane;
+  for (const wide of [false, true]) {
+    const writes = [];
+    await sendLimitRequest(wide, {
+      withWalletLock: (lane, run) => journal.withWalletLock(keyFor(lane), run),
+      get: lane => journal.get(keyFor(lane)),
+      async put(lane, issued) {
+        const key = keyFor(lane);
+        const text = JSON.stringify(issued);
+        await journal.put(key, issued);
+        writes.push({ lane, text, retained: await journal.get(key) });
+      },
+    });
+    for (const { lane, text, retained } of writes) {
+      assert.equal(JSON.stringify(retained), text);
+      assert.equal(lane, retained.lane);
+      // Both shapes pay 3 DEM for storage, 1 for gas and two maximum safe integer fees.
+      assert.deepEqual(retained.approved.debit, {
+        storageFeeOs: '3000000000', gasOs: '1000000000',
+        networkFeeOs: '9007199254740991000000000', rpcFeeOs: '9007199254740991000000000',
+        additionalFeeOs: '0', totalOs: '18014398509481986000000000',
+      });
+      const bodyBytes = encodedBytes({ token: 'x'.repeat(43), op: 'put', lane, record: retained });
+      assert.equal(bodyBytes, Buffer.byteLength(text) + wrapper);
+      assert.ok(bodyBytes <= maximum);
+      assert.ok(bodyBytes + headroom <= maxValueBytes);
+    }
+    const records = writes.map(write => write.retained);
+    assert.deepEqual(records.map(record => record.stage), ['broadcast-started', 'broadcast-accepted']);
+    const [started, accepted] = records;
+    assert.deepEqual(Object.values(started.approved.debit).map(value => value.length), [10, 10, 25, 25, 1, 26]);
+    assert.equal(Object.keys(accepted.approved.debit).length, 6);
+    assert.deepEqual(accepted, { ...started, stage: 'broadcast-accepted' });
+    const finished = finishAtLimit(accepted);
+    assert.equal(encodedBytes(started), wide ? 227261 : 539395);
+    assert.equal(encodedBytes(accepted), encodedBytes(started) + 1);
+    assert.equal(encodedBytes(accepted) + wrapper, wide ? 227507 : maximum);
+    assert.equal(encodedBytes(finished), wide ? 229015 : 541134);
+    assert.equal(encodedBytes(finished) - encodedBytes(started), wide ? headroom : 1739);
+    assert.ok(encodedBytes(finished) <= maxValueBytes);
+  }
+});
+
 test('explicit anchor kind: actual SDK signing, independent owner, exact bytes and complete debit; pre/post fork controls', async (t) => {
-  assert.equal(JSON.parse(readFileSync(new URL('../public/portal/embedded-wallet/runtime-manifest.json', import.meta.url))).sdk.version, '4.0.20');
+  assert.equal(JSON.parse(readFileSync(new URL('../public/portal/embedded-wallet/runtime-manifest.json', import.meta.url))).sdk.version, '4.0.34');
   assert.equal(shipped.DACS_STORAGE_ANCHOR_CHAIN_IDENTITY, FIXTURE_IDENTITY);
   for (const postFork of [true, false]) await t.test(postFork ? 'post-fork OS strings' : 'pre-fork whole DEM', async (s) => {
     const w = await setup(s, { fixture: { postFork } });
@@ -159,6 +366,20 @@ test('exact storage fee chunk boundary and 24 KiB relay-safe/name bounds', async
   assert.equal(w.approvals.length, 0);
 });
 
+test('an unavailable signing fork answer refuses before SDK signing, confirmation or broadcast', async (t) => {
+  let signCalls = 0;
+  class MissingFork extends Demos {
+    async getNetworkInfo() { return null; }
+    async sign(...args) { signCalls++; return super.sign(...args); }
+  }
+  const w = await setup(t, { DemosCtor: MissingFork });
+  const result = await send(w, w.request());
+  failed(result, 'payload_mismatch');
+  assert.equal(result.data, null);
+  assert.equal(signCalls, 0);
+  assert.deepEqual([w.chain.record.confirms.length, w.chain.record.broadcastAttempts.length, w.chain.record.accepted.length], [0, 0, 0]);
+});
+
 test('browser CF-1 snapshot agrees with the pinned SDK; non-JSON or mutable members are refused', async (t) => {
   const w = await setup(t);
   const cases = [
@@ -189,24 +410,39 @@ test('browser CF-1 snapshot agrees with the pinned SDK; non-JSON or mutable memb
   assert.equal(a.exactStorageBytes, JSON.stringify(w.chain.record.accepted[0].content.data[1].data), 'the approval shows the actual JSON storage bytes, including numeric-key ordering');
   assert.equal(JSON.parse(a.exactStorageBytes).text, 'ASCII exact bytes');
   assert.equal(a.storageBytes, Buffer.byteLength(a.exactStorageBytes));
-  // Exact upstream limitation, not permission to weaken the UTF-8 hash check:
-  // 4.0.16's signed hash differs from SHA256(UTF8(JSON.stringify(content)))
-  // when non-ASCII strings are present. The scoped wallet rejects it locally.
-  await t.test('non-ASCII packaged SDK hash mismatch is held before confirm/send', async (s) => {
+  // demosdk 4.0.34 websdk/demosclass.js:920 and encryption/Hashing.js:24-38 hash UTF-8.
+  await t.test('non-ASCII CREATE requires the exact UTF-8 digest before confirm/send', async (s) => {
     let captured;
     class Capture extends Demos { async sign(...args) { captured = await super.sign(...args); return captured; } }
-    const x = await setup(s, { DemosCtor: Capture });
+    const x = await setup(s, { DemosCtor: Capture, journal: recordingJournal() });
     const value = { artifactType: 'Agreement', jobId: 'offline-sr2-job', text: 'Cafe\u0301 \u{1f680}' };
     const request = x.request({ artifact: value });
     assert.equal(request.contentHash, contentHash(value));
     assert.equal(request.envelopeHash, digest(canonicalize(value)));
-    failed(await send(x, request), 'payload_mismatch');
+    const result = await send(x, request);
+    assert.equal(result.success, true, JSON.stringify(result));
     const expectedUtf8Hash = digest(JSON.stringify(captured.content));
-    assert.notEqual(captured.hash, expectedUtf8Hash, 'independent UTF-8 digest exposes the upstream mismatch');
-    s.diagnostic(`packaged SDK hash ${captured.hash}; independent SHA256 UTF-8 content hash ${expectedUtf8Hash}; payload_mismatch before confirm/broadcast`);
+    assert.equal(captured.hash, expectedUtf8Hash);
+    assert.equal(result.data.hash, expectedUtf8Hash);
     assert.equal(captured.content.data[1].data.text, 'Caf\u00e9 \u{1f680}');
-    assert.equal(x.chain.record.confirms.length, 0);
-    assert.equal(x.chain.record.broadcastAttempts.length, 0);
+    assert.equal(x.approvals[0].content.exactStorageBytes, JSON.stringify(captured.content.data[1].data));
+    assert.equal(x.chain.record.confirms.length, 1);
+    assert.deepEqual(x.chain.record.broadcastAttempts, [expectedUtf8Hash]);
+
+    // A correctly signed hash over different bytes must still be held locally.
+    class WrongEncoding extends Demos {
+      async sign(...args) {
+        const signed = await super.sign(...args);
+        signed.hash = digest(JSON.stringify(signed.content).normalize('NFD'));
+        assert.notEqual(signed.hash, digest(JSON.stringify(signed.content)));
+        signed.signature = await this.signMessage(signed.hash, { algorithm: 'ed25519', raw: true });
+        return signed;
+      }
+    }
+    const altered = await setup(s, { DemosCtor: WrongEncoding });
+    failed(await send(altered, altered.request({ artifact: value })), 'payload_mismatch');
+    assert.equal(altered.chain.record.confirms.length, 0);
+    assert.equal(altered.chain.record.broadcastAttempts.length, 0);
   });
 });
 
@@ -219,7 +455,9 @@ test('approval must explicitly accept; locking, changed nonce/network/fees and i
     ['denomination drift', (_r, { chain }) => { chain.faults.postFork = false; return true; }, 'payload_mismatch'],
     ['fee drift', (_r, { chain }) => { chain.faults.networkFee = 12; return true; }, 'payload_mismatch'],
   ]) await t.test(name, async (s) => {
-    const w = await setup(s, { decide }); failed(await send(w, w.request()), code);
+    const w = await setup(s, { decide, journal: recordingJournal() });
+    failed(await send(w, w.request()), code);
+    assert.deepEqual(w.journal.puts, []);
     assert.equal(w.chain.record.broadcastAttempts.length, 0);
     assert.equal(w.chain.record.confirms.length, 0);
   });
@@ -228,6 +466,75 @@ test('approval must explicitly accept; locking, changed nonce/network/fees and i
   original = w.request();
   assert.equal((await send(w, original)).success, true);
   assert.equal(w.chain.record.accepted[0].content.data[1].data.terms.amount, '2.5', 'signs the captured exact bytes');
+});
+
+test('CREATE outside the testnet pin: a height that does not fix the unit is refused before the key is used', async t => {
+  for (const [height, activationHeight, allowed] of [[1, 0, true], [0, 0, true], [5, 5, true], [4, 5, false],
+    [1, undefined, false], [1, null, false], [1, '0', false], [1, -1, false], [1, 1.5, false], [null, 0, false], ['1', 0, false]]) {
+    let keyUses = 0;
+    const w = await setup(t, { DemosCtor: class extends Demos {
+      async sign(...args) {
+        const primitive = this.crypto.sign;
+        this.crypto.sign = (...input) => { keyUses++; return primitive.apply(this.crypto, input); };
+        try { return await super.sign(...args); } finally { this.crypto.sign = primitive; }
+      }
+    } });
+    Object.assign(w.chain.faults, { height, activationHeight });
+    const result = await send(w, w.request());
+    if (allowed) assert.equal(result.success, true, JSON.stringify(result.error)); else failed(result, 'payload_mismatch');
+    assert.deepEqual([keyUses, w.chain.record.confirms.length, w.chain.record.broadcastAttempts.length], Array(3).fill(Number(allowed)));
+  }
+});
+
+test('CREATE outside the testnet pin: a signed height below the activation height is refused though the SDK read no height', async t => {
+  for (const [activationHeight, allowed] of [[5, false], [4, true]]) {
+    const w = await setup(t, { DemosCtor: class extends Demos { async _signingReferenceBlock() { return 4; } } });
+    w.chain.faults.activationHeight = activationHeight;
+    const result = await send(w, w.request());
+    if (allowed) assert.equal(result.success, true, JSON.stringify(result.error)); else failed(result, 'payload_mismatch');
+    assert.deepEqual([w.chain.record.confirms.length, w.chain.record.broadcastAttempts.length], Array(2).fill(Number(allowed)));
+  }
+});
+
+// Capture what actually left the signer. The provider can map more than one
+// failure to payload_mismatch, including an invalid signature.
+function observedSigner(change, resign, attempts) {
+  return class extends Demos {
+    async sign(...args) {
+      const attempt = {};
+      attempts.push(attempt);
+      const signed = await super.sign(...args);
+      attempt.original = JSON.stringify(signed.content);
+      change(signed);
+      if (resign) {
+        signed.hash = digest(JSON.stringify(signed.content));
+        signed.signature = await this.signMessage(signed.hash, { algorithm: 'ed25519', raw: true });
+      }
+      attempt.returned = clone(signed);
+      return signed;
+    }
+  };
+}
+
+function checkSigned(attempts, address, changed, valid) {
+  assert.equal(attempts.length, 1);
+  const [{ original, returned }] = attempts;
+  assert.ok(returned);
+  const bytes = JSON.stringify(returned.content);
+  assert.equal(bytes !== original, changed);
+  assert.equal(returned.hash, digest(bytes));
+  const key = createPublicKey({ format: 'jwk', key: { crv: 'Ed25519', kty: 'OKP', x: Buffer.from(address.slice(2), 'hex').toString('base64url') } });
+  assert.equal(verify(null, Buffer.from(returned.hash), key, Buffer.from(returned.signature.data.replace(/^0x/, ''), 'hex')), valid);
+}
+
+test('re-signing the unchanged CREATE digest with the same signer reaches the loopback relay once', async t => {
+  const attempts = [];
+  const w = await setup(t, { DemosCtor: observedSigner(() => {}, true, attempts) });
+  const result = await send(w, w.request());
+  checkSigned(attempts, w.account.address, false, true);
+  assert.equal(result.success, true);
+  assert.equal(w.chain.record.confirms.length, 1);
+  assert.equal(w.chain.record.broadcastAttempts.length, 1);
 });
 
 test('actual signer alterations cannot issue a payload with hidden debit, storage edit, signature, fees or network changes', async (t) => {
@@ -241,15 +548,12 @@ test('actual signer alterations cannot issue a payload with hidden debit, storag
     ['bad signature', (s) => { s.signature.data = `0x${'0'.repeat(128)}`; }, false],
   ];
   for (const [name, change, resign = true] of cases) await t.test(name, async (s) => {
-    class Altered extends Demos {
-      async sign(...args) {
-        const signed = await super.sign(...args); change(signed);
-        if (resign) { signed.hash = digest(JSON.stringify(signed.content)); signed.signature = await this.signMessage(signed.hash, { algorithm: 'ed25519' }); }
-        return signed;
-      }
-    }
-    const w = await setup(s, { DemosCtor: Altered });
+    const attempts = [];
+    const Altered = observedSigner(change, resign, attempts);
+    const w = await setup(s, { DemosCtor: Altered, journal: recordingJournal() });
     failed(await send(w, w.request()), 'payload_mismatch');
+    assert.deepEqual(w.journal.puts, []);
+    checkSigned(attempts, w.account.address, resign, resign);
     assert.equal(w.approvals.length, 1);
     assert.equal(w.chain.record.confirms.length, 0);
     assert.equal(w.chain.record.broadcastAttempts.length, 0);
@@ -283,9 +587,10 @@ test('confirmation retains every approved field, projection and debit; changed r
     ['edit hidden property', (d) => { d.transaction.content.gcr_edits[2].hidden = 'charge'; }],
   ];
   for (const [name, change] of cases) await t.test(name, async (s) => {
-    const w = await setup(s);
+    const w = await setup(s, { journal: recordingJournal() });
     w.chain.faults.confirmation = (response) => change(response.data);
     failed(await send(w, w.request()), 'confirm_rejected');
+    assert.deepEqual(w.journal.puts, []);
     assert.equal(w.approvals.length, 1);
     assert.equal(w.chain.record.confirms.length, 1);
     assert.equal(w.chain.record.broadcastAttempts.length, 0);
@@ -368,7 +673,16 @@ test('shared atomic lane serializes separate sessions; persistence failures neve
 });
 
 test('repeatable guard witnesses retain controls and catch envelope-hash and node-charge guard removal', async (t) => {
-  const source = readFileSync(new URL('../public/portal/embedded-wallet/sdk-provider.mjs', import.meta.url), 'utf8');
+  const shippedUrl = new URL('../public/portal/embedded-wallet/sdk-provider.mjs', import.meta.url);
+  const source = readFileSync(shippedUrl, 'utf8');
+  const dir = mkdtempSync(join(tmpdir(), 'anchor-witness-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  // The changed copy is a file of its own. Its relative imports name the shipped neighbours.
+  const loadChanged = async (code, text) => {
+    const file = join(dir, `sdk-provider-${code}.mjs`);
+    writeFileSync(file, text.replace(/((?:from |import\())'(\.[^']+)'/g, (_, head, path) => `${head}'${new URL(path, shippedUrl)}'`));
+    return import(pathToFileURL(file).href);
+  };
   const cases = [
     { before: 'await sha256HexOfText(envelope) !== r.envelopeHash', after: 'false',
       change: (w, r) => { r.envelopeHash = op(r).metadata.envelopeHash = 'f'.repeat(64); }, code: 'invalid_params' },
@@ -377,7 +691,7 @@ test('repeatable guard witnesses retain controls and catch envelope-hash and nod
   ];
   for (const witness of cases) await t.test(witness.code, async (s) => {
     assert.ok(source.includes(witness.before));
-    const mutant = await import(`data:text/javascript;base64,${Buffer.from(source.replace(witness.before, witness.after)).toString('base64')}`);
+    const mutant = await loadChanged(witness.code, source.replace(witness.before, witness.after));
     for (const sdk of [shipped, mutant]) {
       const control = await setup(s, { sdk });
       assert.equal((await send(control, control.request())).success, true, 'accepting control retained');
@@ -388,4 +702,65 @@ test('repeatable guard witnesses retain controls and catch envelope-hash and nod
       else { assert.equal(out.success, true, 'wrong implementation accepts the independently prepared negative'); assert.equal(negative.chain.record.broadcastAttempts.length, 1); }
     }
   });
+});
+
+test('an issued anchor that cannot be retained exactly never broadcasts', async t => {
+  const journal = memoryAnchorJournal();
+  const wallet = await setup(t, { journal: { ...journal, get(lane) {
+    const saved = journal.get(lane);
+    return saved && { ...saved, approved: { ...saved.approved, debit: null } };
+  } } });
+  failed(await send(wallet, wallet.request()), 'journal_error');
+  assert.equal(wallet.chain.record.broadcastAttempts.length, 0);
+  assert.equal(journal.snapshot()[0][1].stage, 'broadcast-started');
+});
+
+function durableAnchor(t) {
+  const dir = mkdtempSync(join(tmpdir(), 'anchor-reopen-'));
+  const path = join(dir, 'journal.db');
+  let journal = openDurableWalletJournal({ path, mode: 'create' });
+  t.after(() => { journal.close(); rmSync(dir, { recursive: true, force: true }); });
+  return { journal, reopen() {
+    const expectedJournalId = journal.journalId;
+    journal.close();
+    journal = openDurableWalletJournal({ path, mode: 'open', expectedJournalId });
+    return journal;
+  } };
+}
+
+test('a lost anchor answer or accepted write leaves a durable fence after reopening', async t => {
+  for (const loseAnswer of [true, false]) {
+    const disk = durableAnchor(t);
+    const wallet = await setup(t, { journal: { ...disk.journal, async put(lane, value) {
+      if (value.stage === 'broadcast-accepted') throw new Error('accepted write failed');
+      await disk.journal.put(lane, value);
+    } } });
+    wallet.chain.faults.dropAfterApply = loseAnswer;
+    const request = wallet.request();
+    failed(await send(wallet, request), 'outcome_unknown');
+    const mnemonic = wallet.session.exportMnemonicForUser();
+    wallet.session.lock();
+    const journal = disk.reopen();
+    const restored = shipped.createSdkWalletSession({ DemosCtor: Demos, validateMnemonic, transactionTransport: wallet.transport,
+      anchorJournal: journal, approve: () => assert.fail('an issued anchor cannot be approved again') });
+    t.after(() => restored.lock());
+    await restored.importMnemonic(mnemonic);
+    failed(await send({ session: restored }, request), 'outcome_unknown');
+    assert.equal(wallet.chain.record.broadcastAttempts.length, 1);
+  }
+});
+
+test('both anchor stages keep the approved debit across a journal restart', async t => {
+  const disk = durableAnchor(t), stages = [];
+  const wallet = await setup(t, { journal: { ...disk.journal, async put(lane, value) {
+    await disk.journal.put(lane, value);
+    stages.push(await disk.journal.get(lane));
+  } } });
+  assert.equal((await send(wallet, wallet.request())).success, true);
+  assert.deepEqual(stages.map(r => r.stage), ['broadcast-started', 'broadcast-accepted']);
+  const retained = await disk.reopen().get(stages[0].lane);
+  assert.deepEqual(retained, stages[1]);
+  assert.deepEqual(retained.approved.debit, stages[0].approved.debit);
+  assert.equal(retained.approved.debit.totalOs, wallet.approvals[0].content.debit.totalOs);
+  assert.equal(wallet.chain.record.broadcastAttempts.length, 1);
 });

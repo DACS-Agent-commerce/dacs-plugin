@@ -1,0 +1,178 @@
+# Purchase-path checker
+
+`scripts/check-thin-plugin.mjs` checks that the purchase tools stay thin: they
+use the DACS client and hold no protocol code of their own. It parses source
+text. It never imports or runs the modules it checks.
+
+## What it checks
+
+The checker starts from five tools: `dacs_search`, `dacs_get_listing`,
+`dacs_buy_prepare`, `dacs_buy` and `dacs_purchase_status`. It reads the modules
+configured for each tool and follows their imports. `src/server.ts` has to
+register all five. The buyer's modules are read when they are present:
+
+- `buyer/src/tools-discovery.mjs` has to register `dacs_search` and
+  `dacs_get_listing`;
+- `buyer/src/server.mjs` has to register `dacs_buy` and `dacs_purchase_status`.
+
+No buyer module registers `dacs_buy_prepare`. The checker reports:
+
+- a module that does not register its tool, or does not reach the
+  `@kynesyslabs/dacs-client` package (a type-only import does not count);
+- a module under `src/dacs/`, or a local function that does the client's work,
+  such as signing an artifact or deriving a job ID;
+- an SDK package in a manifest or lock that comes from neither the npm registry
+  nor a pinned archive;
+- code it cannot follow, such as an import with a computed name. This is
+  `unverifiable`, never a pass.
+
+A pass describes the source code only. It does not show that a purchase is
+safe, has been paid for or can run.
+
+## Running it
+
+From `stdio-mcp/`, with its dependencies installed:
+
+```sh
+npm run check:thin-plugin   # check this package
+npm run test:thin-plugin    # test the checker itself
+```
+
+The JSON report goes to stdout. A short summary and one line per finding go to
+stderr. To save clean JSON, run `node scripts/check-thin-plugin.mjs` directly,
+because `npm run` prints its own lines to stdout first.
+
+`--root <dir>` checks another tree and `--config <file>` uses another inventory.
+Without a build and an installed `buyer/`, the report has extra
+`unresolved-import` items for the buyer's imports.
+
+## Exit codes
+
+| Exit | Status | Meaning |
+| --- | --- | --- |
+| `0` | `pass` | Nothing to report. |
+| `1` | `violation` | At least one rule is broken, whatever else could not be checked. |
+| `2` | `unverifiable` | No broken rule was found, but something could not be checked. Bad arguments, an unreadable configuration and a missing parser also end here, with a JSON report. |
+
+## Report
+
+| Field | What it holds |
+| --- | --- |
+| `schemaVersion` | The version of the report format. |
+| `status` | `pass`, `violation` or `unverifiable`. |
+| `exitCode` | The exit code for that status. |
+| `summary` | Counts per family; see the next table. |
+| `entries` | Each tool, the modules found for it, and whether all of them reach the client (`reachesClient`). |
+| `modules` | Every module read. |
+| `edges` | Every import it could resolve: `from`, `to`, `kind` and `typeOnly`. |
+| `violations` | The broken rules. |
+| `unverifiable` | What could not be checked. |
+| `waivers` | Each waiver in use, with its `file`, `line`, `primitive` and `reason`. |
+| `skipped` | Optional modules that are absent. They were not checked. |
+
+| Family | Keys | What it counts |
+| --- | --- | --- |
+| `graph` | `violations`, `unverifiable`, `status`, `rules` | Findings in a tool's module or in a file it imports, a missing registration included. |
+| `inventory` | `violations`, `unverifiable`, `status`, `rules` | All other findings, such as those about a manifest, a lock or the configuration. |
+| `overall` | `violations`, `unverifiable`, `status`, `exitCode` | All findings together. |
+
+`rules` counts the findings of each rule. A finding has a `rule`, `file`, `line`
+and `detail`. At the end of a check, each finding also gets an `entry`, a `chain`
+and a `chainKind`, and `chainKind` decides the family:
+
+- `import`: a `graph` finding. `chain` is the shortest import path from a tool's
+  module to the file.
+- `inventory`: an `inventory` finding. It has no import path, and its `entry` is
+  `null`.
+
+A bad argument or an unreadable configuration ends before that. The one finding,
+`configuration-or-check-failure`, has only the first four fields and counts as
+`inventory`.
+
+## Inventory
+
+`scripts/thin-plugin.config.json` says what to check.
+
+| Key | Required | What it holds |
+| --- | --- | --- |
+| `dependencyRoots` | yes | Folders whose manifest and lock are checked: this package and the optional `buyer`. |
+| `entries` | yes | The five tools and the modules that register each one. |
+| `primitives` | yes | The kinds of local protocol code to look for. |
+| `forbiddenDirs` | no | Folders whose modules are refused. `src/dacs/` is always refused. |
+| `pinnedPackages` | no | SDK packages accepted only with the given SHA-512 integrity. |
+| `conditions` | no | More `exports` conditions to use when resolving a package. |
+| `registrationCalls` | no | More calls that register a tool, besides `registerTool` and `register`. A plain name reads the tool's name from the first argument. A row such as `{"callee": "registerAppTool", "nameArg": 1}` names the argument (0 or 1), and a name there that is not a string literal is `unverifiable`. |
+| `scanOnlyRoots` | no | Modules that are scanned like the others but need not register a tool or reach the client. |
+
+An optional folder or module counts only once it is present. The configured
+kinds of local code are separate from the report's families above:
+
+| Kind | Local code it looks for |
+| --- | --- |
+| `canonical-json` | Canonical JSON encoding. |
+| `artifact-crypto` | Signing or checking an artifact. |
+| `job-id` | Deriving a job ID. |
+| `agreement-hash` | Hashing an Agreement. |
+| `payment-state` | Tracking the state of a payment. |
+| `execution-readback` | Reading whether a transaction executed. |
+
+## Waivers
+
+A line comment allows one kind of code in a declaration that starts on the
+comment's own line or on the next line:
+
+```js
+// thin-plugin-waiver primitive:<family> -- <reason>
+```
+
+Put it on a line of its own, right before the declaration. At the end of a line
+of code, it also covers a declaration that starts on the next line.
+
+`<family>` is a kind from the table above. The reason needs at least eight
+characters. Every waiver in use is listed in `waivers`. An unused waiver, or one
+with a shorter reason, is a violation.
+
+A waiver never covers a whole file or the function's callers. Using a waived
+`execution-readback` function, even through an alias or an import, gives a new
+finding: a violation in the function that uses it, or `unverifiable` where the
+checker cannot follow the reference. A readback waived for display therefore
+cannot quietly decide that a payment was made.
+
+## The signing and transmission seam
+
+This is the intended boundary for the five purchase tools, `dacs_search`,
+`dacs_get_listing`, `dacs_buy_prepare`, `dacs_buy` and `dacs_purchase_status`,
+including their modules under `buyer/`. The client prepares and transmits the
+purchase, then reads the result back independently. The stdio server may later
+hand over a guarded signer that signs only the action it was authorized for.
+The tools must add no signing, transmission or readback code of their own. Today
+there is no such signer and no funded purchase: with a wallet, the buyer refuses
+with `funded_purchase_unavailable`. The separate `demos_*` write tools are outside
+this boundary: they still open a wallet, sign and broadcast themselves.
+
+## In CI
+
+The `stdio-mcp` workflow runs the checker's own tests with
+`npm run test:thin-plugin`. One of those tests expects the checker to exit `1`
+and to name five missing tool registrations, so it has to change once the tools
+are registered. A green step means the checker works as tested, not that this
+package passes it. CI does not run `npm run check:thin-plugin`.
+
+The command matrix in the root `README.md` has a `Checker regression suite` row
+for a separate job in `import-check.yml`. That row is pending and the job does
+not exist yet. [`thin-plugin-workflow.yml`](thin-plugin-workflow.yml) is an
+example of its steps. It is not installed and checks nothing. That job would not
+make the checker pass either.
+
+## Current result
+
+Over this package the checker exits `1` (`violation`). Run it for the full list.
+A pass needs at least these two to be resolved:
+
+- `missing-handler-registration`: `src/server.ts`, the plugin's entry, registers
+  none of the five tools.
+- `entry-does-not-reach-client`: every module of a tool must reach
+  `@kynesyslabs/dacs-client` through imports that run. The core,
+  `@kynesyslabs/dacs`, is a different package and does not count. If something
+  was already unverifiable when a tool is checked, that tool gets
+  `entry-client-unverifiable` instead. One report can hold both.

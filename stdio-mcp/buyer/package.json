@@ -7,9 +7,58 @@
     "node": "^22.22.2 || ^24.15.0"
   },
   "scripts": {
+    "prepack": "node scripts/stage-config.mjs",
+    "pretest": "node scripts/stage-config.mjs",
     "test": "node --test --test-concurrency=1 test/buyer/*.test.mjs"
   },
   "dependencies": {
-    "@kynesyslabs/dacs": "0.1.0-alpha.0"
+    "@kynesyslabs/dacs": "0.1.0-alpha.1",
+    "@kynesyslabs/dacs-client": "0.1.0-alpha.1",
+    "@kynesyslabs/dacs-node": "0.1.0-alpha.1",
+    "@modelcontextprotocol/sdk": "1.32.1",
+    "@noble/hashes": "^1.8.0",
+    "canonicalize": "^2.1.0",
+    "zod": "^3.25.76"
+  },
+  "files": [
+    "dist/amount.js",
+    "dist/approval.js",
+    "dist/config.js",
+    "dist/confirm-text.js",
+    "dist/dacs/jcs.js",
+    "dist/mandates.js",
+    "dist/spend.js",
+    "dist/storage_tx.js",
+    "src/activation.mjs",
+    "src/adapters.mjs",
+    "src/admission.mjs",
+    "src/approval-guard.mjs",
+    "src/approval-records.mjs",
+    "src/approval-terminal.mjs",
+    "src/chain-reader.mjs",
+    "src/demo.mjs",
+    "src/directory.mjs",
+    "src/engine.mjs",
+    "src/fees.mjs",
+    "src/guards.mjs",
+    "src/journal.mjs",
+    "src/listing-evidence.mjs",
+    "src/listing-terms.mjs",
+    "src/listing.mjs",
+    "src/offline-start.mjs",
+    "src/page.mjs",
+    "src/payee.mjs",
+    "src/protocol-contract.mjs",
+    "src/purchase-record.mjs",
+    "src/reservation-lane.mjs",
+    "src/runtime.mjs",
+    "src/server.mjs",
+    "src/tools-discovery.mjs",
+    "src/wallet-seam.mjs",
+    "src/wallet.mjs",
+    "src/write-fee.mjs"
+  ],
+  "overrides": {
+    "avsc": "5.4.7"
   }
 }

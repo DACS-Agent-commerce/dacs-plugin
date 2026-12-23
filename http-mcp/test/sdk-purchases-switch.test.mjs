@@ -12,15 +12,18 @@ import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import * as installedClient from '@kynesyslabs/dacs-client';
-import { ConfigError, SWITCHES, loadConfig } from '../src/config.mjs';
-import { createApp } from '../src/app.mjs';
-import { createLogger } from '../src/util/log.mjs';
 import { TP1_APPROVED_IDENTITY_RECORD } from '@kynesyslabs/dacs/wire';
-import { CALLBACK_ORIGIN, startHarness } from './helpers/harness.mjs';
-import { linkedUser, tool, toolRaw } from './helpers/flows.mjs';
-import { NODE_ORIGIN, TRANSPORT_AUTHORITY, loadedOn, prepareArgs, routedFetch, switchOnHarness, tp1Node } from './helpers/switch-on-world.mjs';
 import { createNodeTransportOwner } from '@kynesyslabs/dacs-client/node-wallet';
-import { prepareSwitchOnOwner, tp1EndpointFromConfig } from '../src/sdk/switch-on.mjs';
+import './helpers/lift-purchase-hold.mjs';
+
+// These cases look behind the purchase hold; purchase-hold.test.mjs covers the hold itself.
+const { ConfigError, SWITCHES, loadConfig } = await import('../src/config.mjs');
+const { createApp } = await import('../src/app.mjs');
+const { createLogger } = await import('../src/util/log.mjs');
+const { CALLBACK_ORIGIN, startHarness } = await import('./helpers/harness.mjs');
+const { linkedUser, tool, toolRaw } = await import('./helpers/flows.mjs');
+const { NODE_ORIGIN, TRANSPORT_AUTHORITY, loadedOn, observePurchases, prepareArgs, routedFetch, switchOnHarness, tp1Node } = await import('./helpers/switch-on-world.mjs');
+const { prepareSwitchOnOwner, tp1EndpointFromConfig } = await import('../src/sdk/switch-on.mjs');
 
 const base = { DACS_PUBLIC_ORIGIN: 'https://plugin.example', DACS_OAUTH_COOKIE_KEYS: 'k'.repeat(32) };
 const remoteChain = { DACS_CHAIN_RPC_URL: 'https://node.chain.invalid' };
@@ -267,7 +270,7 @@ test('every shipped call of loadConfig (bin/dacs-chatgpt-plugin.mjs and bin/offl
 
   const bin = await startBinOff(t);
   const user = await linkedUser(bin);
-  const purchase = { listingId: 'fixture-report', version: 1, seller: `did:demos:agent:${'a'.repeat(64)}`, idempotencyKey: 'switch-off-namespace-1' };
+  const purchase = { listingId: 'fixture-report', version: 1, seller: `did:demos:agent:${'a'.repeat(64)}`, idempotencyKey: 'switch-off-namespace-1', protocol: 'dacs-sr2-wallet-agreement' };
   const withNamespace = await toolRaw(bin, user, 'prepare_purchase', { ...purchase, clientNamespace: namespaceFile }).catch((error) => ({ isError: true, content: [{ text: error.message }] }));
   assert.equal(withNamespace.isError, true, 'a clientNamespace argument is refused');
   assert.equal((await tool(bin, user, 'prepare_purchase', purchase)).error, 'sdk_purchases_off');
@@ -285,16 +288,20 @@ test('with DACS_SDK_PURCHASES off a purchase never reaches a client purchase pat
 
 test('with DACS_SDK_PURCHASES=on, a purchase reaches the SDK client purchase path; a build without that path refuses `on` at config load', async (t) => {
   assert.throws(() => loadConfig(on), (error) => error instanceof ConfigError && error.code === 'sdk_part_missing');
-  const { h, node } = await switchOnHarness(t);
+  const { h, node, observe } = await switchOnHarness(t);
   assert.equal(h.app.services.switchOn.startupResult.ok, true);
   assert.equal((await (await fetch(`${h.origin}/health`)).json()).sdkPurchases.switch, 'on');
   const user = await linkedUser(h);
+  const check = observe(14);
   const readsAtStartup = node.reads.length;
-  // The client's own purchase hold answers: the call went through the session's client purchase service.
-  const prepared = await tool(h, user, 'prepare_purchase', { listingId: 'fixture-report', version: 1, seller: user.wallet.claim, idempotencyKey: 'switch-on-1' });
-  assert.equal(prepared.error, 'profile_not_admitted');
-  assert.ok(node.reads.length > readsAtStartup, 'the buyer session bound over the node before the client answered');
-  await assert.rejects(h.app.services.purchases.prepare(prepareArgs(h, user, 'switch-on-2')), (error) => error.code === 'profile_not_admitted' && error.cause === undefined);
+  // The session binds, then the client rechecks authority for each purchase.
+  const prepared = await tool(h, user, 'prepare_purchase', { listingId: 'fixture-report', version: 1, seller: user.wallet.claim, idempotencyKey: 'switch-on-1', protocol: 'dacs-sr2-wallet-agreement' });
+  check(2);
+  assert.deepEqual([prepared.error, JSON.parse(prepared.raw.content[0].text).cause], ['dacs_protocol_unavailable', undefined]);
+  assert.equal(node.reads.length - readsAtStartup, 2, 'the buyer bound once and checked authority once');
+  await assert.rejects(h.app.services.purchases.prepare(prepareArgs(h, user, 'switch-on-2')), (error) => error.code === 'dacs_protocol_unavailable' && error.cause === undefined);
+  check(1);
+  assert.equal(node.reads.length - readsAtStartup, 3);
 });
 
 test("the SDK purchases switch needs the intent approval switch and the refusal names both", () => {
@@ -312,12 +319,15 @@ test('the enabled app forwards its pinned public fee reader to both factories', 
   };
   const purchaseClientNamespace = { ...installedClient, createPurchaseService: spy('createPurchaseService', built.service), createProtocolPurchases: spy('createProtocolPurchases', built.protocol) };
   const recorderNamespace = await import('@kynesyslabs/dacs-client/purchase/evidence-recorder');
-  const node = tp1Node();
-  const h = await startHarness({ fetchImpl: routedFetch(node), configure: loadedOn(), appOptions: { purchaseClientNamespace, recorderNamespace } });
+  const node = tp1Node(), origins = [];
+  const h = await startHarness({ fetchImpl: routedFetch(node, origins), configure: loadedOn(), appOptions: { purchaseClientNamespace, recorderNamespace } });
   t.after(() => h.close());
   assert.equal(h.config.sdkPurchases, 'on', 'the real loadConfig result');
   const user = await linkedUser(h);
-  await assert.rejects(h.app.services.purchases.prepare(prepareArgs(h, user, 'fee-reader-1')), (error) => error.code === 'profile_not_admitted');
+  const check = observePurchases(h, node, origins, 14);
+  await assert.rejects(h.app.services.purchases.prepare(prepareArgs(h, user, 'fee-reader-1')), (error) => error.code === 'dacs_protocol_unavailable' && error.cause === undefined);
+  check(2);
+  assert.deepEqual(node.reads, Array(4).fill('getBlockByNumber'));
   assert.deepEqual([built.service.length, built.protocol.length], [1, 1], 'one buyer-session pair');
   const [[service], [protocol]] = [built.service, built.protocol];
   const chain = h.app.services.chain;
