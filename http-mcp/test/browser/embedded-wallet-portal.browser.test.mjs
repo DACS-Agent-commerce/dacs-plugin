@@ -222,7 +222,7 @@ import { openPortal, testBrowser } from '../helpers/portal-tp1.mjs';
 test("the shipped purchase approval click dispatches once through the mounted embedded provider; the extension gate refuses before signing", gate, async (t) => {
   const browser = await testBrowser(t);
   for (const mode of ['approved', 'lost', 'refused', 'consumed', 'extension', 'simulated']) await t.test(mode, async (t) => {
-    const { page, click, headers, log } = await openPortal(t, browser, { status: 'awaiting_approval' });
+    const { page, click, headers, log, paymentStopped } = await openPortal(t, browser, { status: 'awaiting_approval' });
     const url = new URL('/portal/api/purchase/example/', page.url()).href;
     let posts = 0, consumed = false;
     await page.route(url + 'approve', (route) => {
@@ -270,9 +270,12 @@ test("the shipped purchase approval click dispatches once through the mounted em
     assert.equal(await page.evaluate(() => window.payCalls), Number(paid));
     if (paid) {
       assert.deepEqual(await page.evaluate(() => window.paymentEffect), { operationId: 'example' });
-      assert.equal(results.at(-1).error.code, 'held_for_review');
+      // The scripted relay refuses the payment's first read, so nothing is signed or sent for it.
+      await paymentStopped({ access: 'approved', signatures: mode === 'approved' ? 1 : 0 });
+      const payments = headers.length;
       await page.evaluate(() => window.wallet.request({ method: 'readNativeTransfer', params: [{ hash: 'ab'.repeat(32) }] }));
-      assert.deepEqual(headers, ['approved']);
+      assert.ok(headers.length > payments);
+      assert.deepEqual([...new Set(headers)], ['approved']);
     }
     if (mode === 'extension' || mode === 'simulated') return;
     assert.deepEqual(await page.evaluate(() => [window.effect.operationId, window.effect.purpose, window.effect.approvalRevision,
