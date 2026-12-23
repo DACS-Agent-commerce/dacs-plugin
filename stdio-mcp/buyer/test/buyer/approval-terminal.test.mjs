@@ -1,5 +1,6 @@
 import { cli, directory, keyless, session } from './pty-child.test.mjs';
 import { PAGE, refusal, runRole, SEAM, sharedRole } from '../helpers/server-runs.mjs';
+import { plainRefusal } from '../../src/outcomes.mjs';
 import { PAID_WRITE_FEE_CEILING_OS } from '@kynesyslabs/dacs-client';
 import { randomUUID } from 'node:crypto';
 import assert from 'node:assert/strict';
@@ -216,5 +217,6 @@ test('keystore budget checks use the paid write ceiling and preserve the wallet 
 
   // Through dacs_buy a spent limit refuses before the page, gives no amount and never reads as an approval.
   const { spent, enough } = await runRole(t, 'limits');
-  assert.deepEqual([spent, enough], [{ answer: CLOSED, cards: 0, terminals: 0, effects: 0 }, { answer: SEAM, cards: 1, terminals: 1, effects: 0 }]);
+  const spentCode = 'purchase_budget_cap_exceeded', usedUp = refusal(spentCode, { message: plainRefusal(spentCode) });
+  assert.deepEqual([spent, enough], [{ answer: usedUp, cards: 0, terminals: 0, effects: 0 }, { answer: SEAM, cards: 1, terminals: 1, effects: 0 }]);
 });

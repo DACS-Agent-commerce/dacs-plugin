@@ -218,6 +218,8 @@ test('only an approval goes on: a declined, an expired and an unshown first page
 
 test('a missing or damaged daily limit never reads as a spent one, and each refuses before the first page', async t => {
   const { enough, ...refused } = await runRole(t, 'limits');
-  for (const [name, row] of Object.entries(refused)) assert.deepEqual(row, { answer: refusal('buyer_operation_refused'), cards: 0, terminals: 0, effects: 0 }, name);
+  const codes = { missing: 'purchase_limit_missing', damaged: 'purchase_limit_damaged', spent: 'purchase_budget_cap_exceeded' };
+  assert.deepEqual(refused, Object.fromEntries(Object.entries(codes).map(([name, code]) => [name, { answer: refusal(code, { message: plainRefusal(code) }), cards: 0, terminals: 0, effects: 0 }])));
+  assert.equal(new Set(Object.values(refused).map(({ answer }) => answer.message)).size, 3);
   assert.deepEqual([enough.answer, enough.cards], [SEAM, 1]);
 });
