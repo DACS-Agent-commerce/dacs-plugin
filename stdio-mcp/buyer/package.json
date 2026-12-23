@@ -23,6 +23,8 @@
     "src/activation.mjs",
     "src/adapters.mjs",
     "src/admission.mjs",
+    "src/approval-guard.mjs",
+    "src/approval-paid-writes.mjs",
     "src/approval-records.mjs",
     "src/approval-terminal.mjs",
     "src/chain-reader.mjs",
