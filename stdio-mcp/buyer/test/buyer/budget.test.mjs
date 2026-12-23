@@ -576,6 +576,57 @@ test("A wallet opens only while the registered payment still has coverage", asyn
   assert.equal(opens, 0);
 });
 
+test("released stages are reported only when nothing is held", async t => {
+  const id = order.purchaseId, both = ['anchor', 'payment'], key = stage => reservationKey(id, stage);
+  for (const nextDay of [false, true]) {
+    const w = await wallet(t, 100n);
+    const released = (purchaseId = id, lane = w.lane) => run(w, async () => lane.releasedStages()(purchaseId));
+    const settle = (stage, settlementId, release) => w.ledger.settle(key(stage), settlementId, w.ledger.keyed(key(stage)).remaining, {release});
+    /** What the lane says while one more row stands in a section of the journal. */
+    const beside = async (section, row, purchaseId) => {
+      await run(w, owner => w.journal.updateUnderOwner(owner, doc => { (doc[section] ??= []).push(row); }));
+      const answer = await released(purchaseId);
+      await run(w, owner => w.journal.updateUnderOwner(owner, doc => { doc[section].pop(); }));
+      return answer;
+    };
+    assert.deepEqual(await released(), []);
+    await reserve(w);
+    // Another purchase stays held to the end and must not matter.
+    await reserve(w, {...order, purchaseId: 'another'});
+    if (nextDay) w.next();
+    assert.equal(await released(), null);
+    settle('anchor', 'done', true);
+    assert.equal(await released(), null, 'the payment is still held');
+    settle('payment', 'kept', false);
+    assert.equal(await released(), null, 'a settlement without release ends nothing');
+    settle('payment', 'done', true);
+    const answer = await released();
+    assert.deepEqual(answer, both);
+    assert.ok(Object.isFrozen(answer));
+    assert.equal(await released('another'), null);
+
+    const [row] = await run(w, async () => w.journal.liveView().reservations);
+    assert.equal(await beside('reservations', {...row, intentId: 'late', state: 'open'}), null);
+    assert.deepEqual(await beside('reservations', {...row, intentId: 'late', state: 'closed-refused'}), both);
+    const lost = {...row, purchaseId: 'lost', key: reservationKey('lost', 'anchor'), intentId: 'lost'};
+    assert.equal(await beside('reservations', lost, 'lost'), null, 'a linked reservation without its debit');
+    assert.deepEqual(await beside('reservations', {...lost, state: 'abandoned-no-write'}, 'lost'), []);
+    const moving = {stage: 'payment', key: key('payment'), moveId: 'late:payment', state: 'open'};
+    assert.equal(await beside('moves', moving), null);
+    assert.deepEqual(await beside('moves', {...moving, state: 'done'}), both);
+    const settling = {stage: 'payment', key: key('payment'), purchaseId: id, intentId: 'late', settlementId: 'late', release: true,
+      retained: row.parts, historySeq: 1, expectedRevision: 1, state: 'open'};
+    assert.equal(await beside('settlementIntents', settling), null);
+    assert.deepEqual(await beside('settlementIntents', {...settling, state: 'done'}), both);
+    assert.deepEqual(await beside('settlementIntents', {...settling, purchaseId: 'another'}), both);
+    // The journal has no section for an operator's decision yet, so a stand-in shows one the way the live view will.
+    for (const [state, purchaseId, expected] of [['pending', id, null], ['done', id, both], ['pending', 'another', both]]) {
+      const journal = {...w.journal, liveView: () => ({...w.journal.liveView(), resolutionAudit: [{purchaseId, state}]})};
+      assert.deepEqual(await released(id, createReservationLane({...w, journal})), expected);
+    }
+  }
+});
+
 test("Invalid inputs, duplicate steps and missing or expired owners grant no authority", async t => {
   const w = await wallet(t), foreign = await wallet(t);
   const hooks = {isVerifiedEvidence: assert.fail, currentHistorySeq: assert.fail};
