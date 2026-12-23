@@ -11,7 +11,7 @@ test('Node 20 refuses Start, Pay and resume before state, key or wallet access',
   const store = {getPurchase: unexpected, savePurchase: unexpected, listPurchases: unexpected};
   const wallet = {mode: 'simulated-fixture', start: unexpected, purchase: unexpected, buyerClaim: unexpected};
   const buyer = createBuyer({wallet, store, listing: {get: unexpected}});
-  await assert.rejects(createKeystoreWalletActions({config: {get keystorePath() { return unexpected(); }}}), refusal);
+  await assert.rejects(createKeystoreWalletActions({stateDir: import.meta.dirname, config: {get keystorePath() { return unexpected(); }}}), refusal);
   await assert.rejects(buyer.buy('fixture-report', unexpected), refusal);
   await assert.rejects(buyer.resume('pending-pay', unexpected), refusal);
   assert.equal(accesses, 0);

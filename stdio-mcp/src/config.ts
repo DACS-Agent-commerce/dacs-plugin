@@ -208,16 +208,17 @@ export function loadConfig(e: NodeJS.ProcessEnv = process.env): Config {
 }
 
 /**
- * A `.purchase-only` marker beside the keystore fences it: beside the configured
- * path and, when that path is a symlink, beside its target too.
+ * A `.purchase-only` marker beside the keystore fences it, and so does a purchase server's
+ * `.purchase-lock`: beside the configured path and, when that path is a symlink, beside its target too.
  */
-function purchaseOnlyMarkerPaths(keystorePath: string): string[] {
-  const paths = [`${keystorePath}.purchase-only`];
+function purchaseOnlyMarkerPaths(keystorePath: string, suffix: '.purchase-only' | '.purchase-lock'): string[] {
+  const paths = [keystorePath + suffix];
   try {
     const real = realpathSync(keystorePath);
-    if (real !== keystorePath) paths.push(`${real}.purchase-only`);
-  } catch {
+    if (real !== keystorePath) paths.push(real + suffix);
+  } catch (e) {
     // missing or dangling keystore: the marker beside the configured path still counts
+    if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e;
   }
   return paths;
 }
@@ -241,7 +242,19 @@ export function markerPresent(p: string): boolean {
  */
 export function writeBlocker(c: Config): string | null {
   if (c.purchaseOnly) return 'purchase-only wallet: legacy signing is disabled';
-  if (c.keystorePath && purchaseOnlyMarkerPaths(c.keystorePath).some(markerPresent)) return 'purchase-only wallet: legacy signing is disabled';
+  if (c.keystorePath) {
+    const marker = purchaseOnlyMarkerPaths(c.keystorePath, '.purchase-only').find(markerPresent);
+    if (marker) {
+      const base = marker.slice(0, -'.purchase-only'.length);
+      return `purchase-only wallet: legacy signing is disabled. If neither ${base}.purchase-initialized nor ${base}.purchases.json exists beside it, ` +
+        'no purchase wallet was ever opened with this keystore: a failed start left the marker, or you made it yourself. ' +
+        'Only the owner of the keystore may remove it, with both servers stopped.';
+    }
+    const lock = purchaseOnlyMarkerPaths(c.keystorePath, '.purchase-lock').find(markerPresent);
+    if (lock) return `purchase-only wallet: a purchase server is starting or stopped while it held ${lock}; legacy signing is disabled`;
+    // A start that saved its marker and then dropped its lock between these two looks shows only now. Start over for the marker's text.
+    if (purchaseOnlyMarkerPaths(c.keystorePath, '.purchase-only').some(markerPresent)) return writeBlocker(c);
+  }
   if (!c.writesEnabled) return 'writes are disabled (set DEMOS_MCP_ENABLE_WRITES=1)';
   // The mainnet opt-in never opens testnet writes on an unlisted RPC.
   if (!c.rpcIsKnownTestnet && (c.network === 'testnet' || !c.allowMainnet)) {
