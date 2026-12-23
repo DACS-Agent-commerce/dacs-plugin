@@ -52,7 +52,7 @@ Two small pieces are adapted from other sources.
   - docs and configuration: `http-mcp/README.md` (its "Provenance" section), `http-mcp/docs/CHATGPT-DEVELOPER-MODE.md`, `DEPLOYMENT-CHECKLIST.md`, `OFFLINE-TESTER.md`, `OVERNIGHT-CORE.md`, `OVERNIGHT-UI.md` and `TESTER-DASHBOARD.md` (all under `http-mcp/docs/`), and `http-mcp/.env.example` (the directory origin setting).
 - The `validateListingArtifact` wiring is adapted from an earlier demo, which was our own code.
 
-Files: 1030 (verbatim 388, edited 243, changed here 107, added 292).
+Files: 1035 (verbatim 388, edited 243, changed here 107, added 297).
 
 | Path | Blob | Disposition |
 | --- | --- | --- |
@@ -200,7 +200,7 @@ Files: 1030 (verbatim 388, edited 243, changed here 107, added 292).
 | `http-mcp/test/gate-tp1.test.mjs` | `8b0c7da0e8741b4231eeb5c18da201a636bba44f` | added: tests of the testnet checks before each signature and of the owner of a Start; then changed here: early SDK handle check, note step bounds, claim deadlines and clock, checkVetRefs clearing, interrupted awaits and devnet owner checks |
 | `http-mcp/test/helpers/enabled-rpc.mjs` | `23652286533309ea306a2527116c9e9e90212ad5` | added: recorded-observation RPC fixture adapter, enabled config helper and shipped-form check |
 | `http-mcp/test/helpers/mcp-ui-host.mjs` | `f41bcd80013d00e4d1e7c0e4729871edb295e2c9` | added: in-process loopback host fixture for MCP Apps UI frames and browser bridge module serving |
-| `http-mcp/test/native-session-capabilities.test.mjs` | `a1d80439857f9399d55e9d23187eb12ef0314c1b` | added: check the native purchase inputs of a buyer session and an unpaid purchase prepared under the hold; then changed here: an evidence reader that is not admitted, a delivery capability that is no object and a missing entry of another part; then changed here: each of the six Start routes stops at the purchase hold |
+| `http-mcp/test/native-session-capabilities.test.mjs` | `cbe22b602fb2029812585dfd57e4c0c516611958` | added: check the native purchase inputs of a buyer session and an unpaid purchase prepared under the hold; then changed here: an evidence reader that is not admitted, a delivery capability that is no object and a missing entry of another part; then changed here: each of the six Start routes stops at the purchase hold |
 | `http-mcp/test/seller-sdk-proof-handoff.test.mjs` | `2aab7f93f9fe7b45e40af7cf03bc7472e03511a2` | added: check the seller origin and claim of delegated requests |
 | `http-mcp/test/seller-transport-bindings.test.mjs` | `f00ffa33bdc3147db8c9d0863c715e0c9f7d20d1` | added: check one delegated seller transport for each buyer session |
 | `http-mcp/test/seller-transport-inputs.test.mjs` | `535298beea3a6aa690d75efee167e43188169e16` | added: check the seller session policy |
@@ -544,11 +544,12 @@ Files: 1030 (verbatim 388, edited 243, changed here 107, added 292).
 | `http-mcp/test/github-signals-showcase-combined.test.mjs` | `8b7eda2ef8536f47deda837be913385538c9924e` | edited: comments and test names: internal review and process references removed; no behaviour change; then changed here: explicit Agreement mode when starting a purchase |
 | `http-mcp/test/github-signals.test.mjs` | `04e036d8de34318cbe86cbb65efe1c1362f11477` | edited: comments and test names: internal review and process references removed; no behaviour change; then changed here: a test added that a small-order seller key gets no binding |
 | `http-mcp/test/harness-lifecycle.test.mjs` | `8575c2781259b0f9a677f5ea653f17a3127d4db3` | verbatim |
-| `http-mcp/test/helpers/admitted-session.mjs` | `071ee50570888cdbcbd75c473095d1a88694bf34` | added: exercise buyer sessions with local fixtures; then changed here: a Listing verifier for the fixture seller; then changed here: its CREATEs carry a fee limit; then changed here: the session prepares a purchase, and its native inputs are recorded |
+| `http-mcp/test/helpers/admitted-session.mjs` | `0075f4d3e478c0266619cbac1df49da689bccf69` | added: exercise buyer sessions with local fixtures; then changed here: a Listing verifier for the fixture seller; then changed here: its CREATEs carry a fee limit; then changed here: the session prepares a purchase, and its native inputs are recorded; then changed here: accept a signed fixture offer in openSession, expose signBuyerMessage on linkBuyer and accept (accountId, wallet) in sessionService |
 | `http-mcp/test/helpers/agreement-context-integration.mjs` | `7d735e1afa8412981619011f1caf9c0b5d146ef1` | edited: default seller reference path replaced by a neutral absolute path |
 | `http-mcp/test/helpers/agreement-context-interactions.mjs` | `394daf0a79c06daca32a652af4518a580b3eead1` | verbatim |
 | `http-mcp/test/helpers/answer-writer-worker.mjs` | `0dfaa97df64033fb3e15553fae6649b3c626a90d` | verbatim |
 | `http-mcp/test/helpers/approved-record.mjs` | `24405a919c3e6adba9ddf5598e80544e08e7363a` | added: matching approval messages, records and payments for page tests |
+| `http-mcp/test/helpers/begin-entry-refusals-case.mjs` | `df954227183cfec08f7165f1639700bf1a19ce16` | added: isolated child test verifying private begin-entry refusals on missing, switched-off, copied and closing purchase facades |
 | `http-mcp/test/helpers/buyer-chain-readback-flow.mjs` | `f2895f71dc8e79dc7359522fe48af6a59e7921d6` | verbatim |
 | `http-mcp/test/helpers/buyer-chain-readback-identity.mjs` | `318991bcfc372a7dde19bd2eadd128b7352b5432` | verbatim |
 | `http-mcp/test/helpers/claude-commit-retry-coverage-world.mjs` | `ce0def61b6c72ba097c9fc9b2adeaa9223fb201e` | verbatim |
@@ -563,6 +564,7 @@ Files: 1030 (verbatim 388, edited 243, changed here 107, added 292).
 | `http-mcp/test/helpers/dacs-storage-anchor-wallet-fixture.mjs` | `3cf0a03c7e07b1b45648546f6749bfdefce362ff` | changed here after a verbatim import: the simulated node answers `getLastBlockNumber`, with the height and activation height a test sets |
 | `http-mcp/test/helpers/decline-race-child.mjs` | `bf271b7d77686b4fa40e1d7cd02e96da85e1d542` | added: the second process of the race between No and the fetch |
 | `http-mcp/test/helpers/declined-payment-world.mjs` | `d5f97915328c9daca9ea89e97f83a59425379634` | added: one buyer's purchases from the payment handoff on, over the enabled app |
+| `http-mcp/test/helpers/delegated-seller-fixture.mjs` | `6a42e4ab00595ad36b014afb153ae7962052a3bc` | added: ephemeral loopback HTTPS fixture seller that signs its Listing and delegated session answers with its own identity key |
 | `http-mcp/test/helpers/devnet-agreement-transport-flow.mjs` | `a49879d76bdd034101f29e777aa2f18859967e2e` | verbatim |
 | `http-mcp/test/helpers/devnet-agreement-transport-harness.mjs` | `914e4bc7544d69a2c3db3a539a3591a6409edc8a` | verbatim |
 | `http-mcp/test/helpers/devnet-agreement-transport-repeat.mjs` | `ccae92ecda1e6b7b506f5d930e4acab475cc90f7` | verbatim |
@@ -611,6 +613,7 @@ Files: 1030 (verbatim 388, edited 243, changed here 107, added 292).
 | `http-mcp/test/helpers/native-payment-evidence-flow.mjs` | `130099289985e6c5183736f18c8c589906cd50e2` | verbatim |
 | `http-mcp/test/helpers/native-payment-evidence-harness.mjs` | `192ed2a44f6cd37f7b5a38ddeb6eb50a835a354c` | verbatim |
 | `http-mcp/test/helpers/native-seller-timeout-flow.mjs` | `f21c3866ab90ab39d6b627914b968f329b1aa03e` | verbatim |
+| `http-mcp/test/helpers/native-session-seller-case.mjs` | `bde4e947faa06021876fb6a720305e6210b005c9` | added: isolated child test verifying signed-offer prepare, internal connector scoping and pre-dispatch resolver isolation |
 | `http-mcp/test/helpers/native-settlement-consumer-seller.mjs` | `68ce796bf67c3e6b703086e4b7da4efce6be6159` | verbatim |
 | `http-mcp/test/helpers/node-test-child.mjs` | `350b2db07a8c1b57dfb3d4fe3531e7810c5385fd` | verbatim |
 | `http-mcp/test/helpers/node2-reviewed-build.mjs` | `232ef50e896907a3e7bedb440e99b56510a99856` | verbatim |
@@ -632,6 +635,7 @@ Files: 1030 (verbatim 388, edited 243, changed here 107, added 292).
 | `http-mcp/test/helpers/retained-answer-fixture.mjs` | `ac95f05b892947a1e4f7f514eefdc800f9a70d3f` | verbatim |
 | `http-mcp/test/helpers/saved-purchase.mjs` | `84b14ecbf54d230ffe64b60d8f235cafaa546650` | added: saves a purchase in a given status and with given deadlines for page and status tests |
 | `http-mcp/test/helpers/seller-composition-world.mjs` | `fcca1cd5a6b33bd01d0d5d23ac279a08aa9024c7` | added: exercise seller actions on local purchase records; then changed here: supply CREATE fees and expose the request key and approval link for replay checks; then changed here: use the session's own policy, the client's approval reader and the withdrawal guard; then changed here: use the composition's own resolver of the seller address; then changed here: answer the status read as the shipped purchases do |
+| `http-mcp/test/helpers/seller-connector-scope.mjs` | `118a42c0cdfc1a784e3a87698fbba07e95e274c0` | added: scoped module resolution hook that injects loopback dependencies into the installed client's internal seller HTTPS connector |
 | `http-mcp/test/helpers/seller-durable-state-lock-holder.mjs` | `f1343e1d62330b0b1647859b5648e71d2ab46756` | verbatim |
 | `http-mcp/test/helpers/seller-sr2-agreement-harness.mjs` | `7beb23f213ee9f7d7386cba44c8911f91770d63d` | verbatim |
 | `http-mcp/test/helpers/seller-state-lease-race.mjs` | `c194125b670458faed9375d2da7d197dce9b57d1` | verbatim |
@@ -652,6 +656,7 @@ Files: 1030 (verbatim 388, edited 243, changed here 107, added 292).
 | `http-mcp/test/helpers/start-intent.mjs` | `08995b44d101cebc97ddb40190d25b91e0d2eafe` | changed here after a verbatim import: binding of portal approvals and CREATE checks |
 | `http-mcp/test/helpers/start-routes.mjs` | `1016b6d5de43622cc2f22df79a83d2c2418ed764` | added: the six Start routes and a complete body for each |
 | `http-mcp/test/helpers/stranded-agreement.mjs` | `5111ba1fad074bd54faf2b464d2e4d7037831f75` | added: purchases with a planned Agreement over the enabled app; then changed here: each next purchase has its own key |
+| `http-mcp/test/helpers/switch-on-seller-begin-case.mjs` | `9e6ad2eedd4464f2895c4f03b173010511a1cd02` | added: isolated child test verifying per-buyer seller selection, approval reader methods, reader and scope refusals and begin-entry controls |
 | `http-mcp/test/helpers/switch-registry-mutants.mjs` | `9b4406519a23d3f08d1c5e826ee8ae17a0038678` | edited: comments and test names: internal review and process references removed; no behaviour change; then changed here: single test root and carry-over results |
 | `http-mcp/test/helpers/synthetic-finality-app.mjs` | `0dd73119b63792e797f8f4eab9641f9e54fdc382` | verbatim |
 | `http-mcp/test/helpers/synthetic-finality-policy.mjs` | `e475cf904ae2c8a5e8048c697d5517bd6d0ff84a` | verbatim |
@@ -806,7 +811,7 @@ Files: 1030 (verbatim 388, edited 243, changed here 107, added 292).
 | `http-mcp/test/start-staged-server-rows.test.mjs` | `86f311d562bddb56026d88753cafe3a53be24f13` | added: check what each Start route answers, takes and refuses |
 | `http-mcp/test/start-staged-server.test.mjs` | `72881a1ed91671b6f29dc6cee37d86ce3c5312fb` | added: check the order of a Start, its resumes, restarts and refusals |
 | `http-mcp/test/store-transaction.test.mjs` | `7a4a97a9749bd441f0e21ffaa4826696962d5967` | changed here after a verbatim import: transactional purchase store in the application database |
-| `http-mcp/test/switch-on-seller-session.test.mjs` | `127f77b5a258ac618e8de9dd37caef77bce18e44` | added: tests of each buyer session's own seller transport, its resolver and how both end with the session; then changed here: the protocol factory gets every session input and the matching transport; then changed here: every held action and begin step is refused when called on the session's own service; then changed here: a session without a seller transport only reads; then changed here: the session inputs include the lane reader |
+| `http-mcp/test/switch-on-seller-session.test.mjs` | `12fe63eee7087923cdcb1b87a5c3a2177e7d9caf` | added: tests of each buyer session's own seller transport, its resolver and how both end with the session; then changed here: the protocol factory gets every session input and the matching transport; then changed here: every held action and begin step is refused when called on the session's own service; then changed here: a session without a seller transport only reads; then changed here: the session inputs include the lane reader |
 | `http-mcp/test/switch-on-sessions.test.mjs` | `99813a4d18480c99c6868cb5bea84049f35d04c3` | added: buyer session tests, including purchase links that end during reads; then changed here: its CREATE carries a fee limit; then changed here: count the read of the session's admission; then changed here: tests of page calls that share an opening session, wrong links on the delivery routes and the view's status read; then changed here: count the reads of the session's native inputs; then changed here: the Start registry over purchases whose begin ended, and the six Start routes |
 | `http-mcp/test/switch-registry-mutants.test.mjs` | `e274cb82de1c2493586bdebd13f23bdf20b5e8fa` | verbatim |
 | `http-mcp/test/switch-registry.test.mjs` | `a8c5c206ced5a7e1cfda7bcd79738381d6f35e2d` | changed here after a verbatim import: TP-1 debit and approval checks |

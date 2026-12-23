@@ -4,9 +4,11 @@
 // here, so the sessions are opened through the composition's own private `openRecord`.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
 import dns from 'node:dns/promises';
 import { registerHooks, syncBuiltinESMExports } from 'node:module';
-import { isDeepStrictEqual } from 'node:util';
+import { fileURLToPath } from 'node:url';
+import { isDeepStrictEqual, promisify } from 'node:util';
 
 await import('./helpers/purchase-admission-hook.mjs');
 const { setAdmission } = await import('./helpers/purchase-admission-double.mjs');
@@ -821,4 +823,25 @@ test("one buyer never receives another buyer's delegated transport", async (t) =
     crossed(freshA, freshB, world.row(rowA), world.row(rowB));
     assertRetired(recordB, rowB);
   });
+});
+
+const execFileAsync = promisify(execFile);
+
+test('each buyer uses only its own verified seller and approval reader for begin controls and approval guards', async () => {
+  const childPath = fileURLToPath(new URL('./helpers/switch-on-seller-begin-case.mjs', import.meta.url));
+  const childEnv = { ...process.env };
+  delete childEnv.NODE_TEST_CONTEXT;
+  const { stdout, stderr } = await execFileAsync(process.execPath, ['--test', '--test-reporter=tap', childPath], {
+    encoding: 'utf8',
+    timeout: 120_000,
+    env: childEnv,
+  });
+  assert.match(
+    stdout,
+    /ok 1 - each buyer uses only its own verified seller and approval reader for begin controls and approval guards/,
+    `child output missing expected pass:\n${stdout}\n${stderr}`,
+  );
+  assert.match(stdout, /# tests 1\b/, `child ran unexpected test count:\n${stdout}`);
+  assert.match(stdout, /# pass 1\b/, `child did not pass:\n${stdout}`);
+  assert.match(stdout, /# fail 0\b/, `child reported failures:\n${stdout}`);
 });

@@ -2,6 +2,9 @@
 // every test here, so a purchase can be prepared and nothing after that can run.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
 import { contentHash } from '@kynesyslabs/dacs';
 import * as installedClient from '@kynesyslabs/dacs-client';
 import { OperationError, PAID_WRITE_FEE_CEILING_OS } from '@kynesyslabs/dacs-client';
@@ -764,4 +767,37 @@ test("a session build that finishes late closes only its own evidence source and
   assert.deepEqual(await Promise.all(world.captured.sources.map(({ sourceCapability }) => sourceClosed(sourceCapability))), [true, false]);
   assert.equal((await purchases.prepare(args(second.wallet, 'again'))).created, true, 'the other session still prepares');
   assert.deepEqual([world.captured.protocols.length, evidenceSources(world).length], [1, 2], 'and is reused');
+});
+
+const execFileAsync = promisify(execFile);
+
+async function runIsolatedChild(relativePath, expectedTitle) {
+  const childPath = fileURLToPath(new URL(relativePath, import.meta.url));
+  const childEnv = { ...process.env };
+  delete childEnv.NODE_TEST_CONTEXT;
+  const { stdout, stderr } = await execFileAsync(process.execPath, ['--test', '--test-reporter=tap', childPath], {
+    encoding: 'utf8',
+    timeout: 120_000,
+    env: childEnv,
+  });
+  assert.match(stdout, new RegExp(`ok 1 - ${expectedTitle.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`), `child output missing expected pass:\n${stdout}\n${stderr}`);
+  assert.match(stdout, /# tests 1\b/, `child ran unexpected test count:\n${stdout}`);
+  assert.match(stdout, /# pass 1\b/, `child did not pass:\n${stdout}`);
+  assert.match(stdout, /# fail 0\b/, `child reported failures:\n${stdout}`);
+}
+
+test('a paid prepare with a signed fixture offer pins that seller and keeps the resolver empty before begin dispatch', async () => {
+  assert.equal(purchasePathHeld(), true, 'parent file keeps the purchase hold closed');
+  await runIsolatedChild(
+    './helpers/native-session-seller-case.mjs',
+    'a paid prepare with a signed fixture offer pins that seller and keeps the resolver empty before begin dispatch',
+  );
+});
+
+test('the private begin entry refuses missing, switched-off, copied and closing purchase facades before dispatch or seller contact', async () => {
+  assert.equal(purchasePathHeld(), true, 'parent file keeps the purchase hold closed');
+  await runIsolatedChild(
+    './helpers/begin-entry-refusals-case.mjs',
+    'begin entry refuses missing, switched-off, copied and closing facades before dispatch or seller contact',
+  );
 });
