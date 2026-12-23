@@ -69,7 +69,7 @@ function membersIn(value, names, found = new Set()) {
 }
 
 /** The inputs factory over plain functions. `sources` lists the evidence sources with their close counts. */
-function plainNative(changed = {}, { pins = {}, owned = () => 'account', logger = createLogger({ level: 'error', sink: () => {} }) } = {}) {
+function plainNative(changed = {}, { pins = {}, missing = [], owned = () => 'account', logger = createLogger({ level: 'error', sink: () => {} }) } = {}) {
   const sourcePins = { endpoint: `${NODE_ORIGIN}/`, network: 'demos-testnet', chainIdentity: 'c'.repeat(64) }, sources = [], seen = [];
   const maker = (name, make) => (options) => { seen.push({ name, options }); return make(options); };
   const functions = { admitTp1Authority: async () => ({}), createDevnetNativeCommitmentCapability: () => ({}), createNativePaymentEvidenceConsumer: () => ({}),
@@ -79,7 +79,7 @@ function plainNative(changed = {}, { pins = {}, owned = () => 'account', logger 
       sources.push(source);
       return { evidenceSourceCapability: source };
     }, ...changed };
-  const capabilities = createNativeSessionCapabilities({ accounts: { walletOwner: owned }, owner: {}, stopped: () => false, feeCeilingOs: '18', missing: [], logger,
+  const capabilities = createNativeSessionCapabilities({ accounts: { walletOwner: owned }, owner: {}, stopped: () => false, feeCeilingOs: '18', missing, logger,
     ...Object.fromEntries(Object.entries(functions).map(([name, make]) => [name, typeof make === 'function' ? maker(name, make) : make])) });
   const sourceCapability = { pins: sourcePins }, binding = {};
   const ask = ({ session = 'a', admission = { binding, currentLocal() {} }, rpcUrl = sourcePins.endpoint } = {}) => capabilities.forSession({ session, accountId: 'account', wallet: 'wallet',
@@ -253,11 +253,13 @@ test('a session build that fails after some capabilities were made closes what i
     'the delivery context': { ...invalid(failing('createDemDeliveryContextRouteCaller', thrown), 'delivery'), evidence: 0 },
     'the delivery capability': { ...invalid(failing('createNativeDemDeliveryCapability', thrown), 'delivery'), evidence: 0 },
     'a delivery context that is no object': { ...invalid(answering('createDemDeliveryContextRouteCaller', undefined), 'delivery'), evidence: 0 },
+    'a delivery capability that is no object': { ...invalid(answering('createNativeDemDeliveryCapability', undefined), 'delivery'), evidence: 0 },
     'an unbound authority': { ...failing('createDemDeliveryContextRouteCaller', refused('authority_unbound')), evidence: 0 },
     'a profile that is not admitted': { ...failing('createDemDeliveryContextRouteCaller', refused('profile_not_admitted')), evidence: 0 },
     'the evidence source': { ...rejecting('createKeylessEvidenceSource', refused('source-held')), evidence: 0 },
     'an evidence source that is no object': { ...invalid(answering('createKeylessEvidenceSource', Promise.resolve({})), 'evidence'), evidence: 0 },
     'the evidence consumer': { ...invalid(failing('createNativePaymentEvidenceConsumer', new TypeError('not admitted')), 'evidence'), evidence: 1 },
+    'an evidence consumer that is not admitted': { ...failing('createNativePaymentEvidenceConsumer', refused('profile_not_admitted')), evidence: 1 },
     'an evidence consumer that is no object': { ...invalid(answering('createNativePaymentEvidenceConsumer', null), 'evidence'), evidence: 1 },
     'the protocol': { protocol: thrown, error: thrown, evidence: 1 },
   };
@@ -347,6 +349,14 @@ test('a missing client part refuses with its name before native capabilities are
   // The factory checks the functions it was given, also when the list says none is missing.
   const { ask, seen } = plainNative({ admitTp1Authority: undefined });
   await assert.rejects(ask(), { code: 'sdk_part_missing', message: 'sdk_part_missing: dacs-client admitTp1Authority' });
+  assert.equal(seen.length, 0);
+});
+
+test('a missing entry refuses only the client function of its own part and name, also when that function is given', async () => {
+  const name = 'admitTp1Authority', listed = (part) => plainNative({}, { missing: [{ part, name }] });
+  assert.equal(Object.isFrozen(await listed('another-part').ask()), true, 'the same name in another part is another function');
+  const { ask, seen } = listed('dacs-client');
+  await assert.rejects(ask(), { code: 'sdk_part_missing', details: { part: 'dacs-client', name } });
   assert.equal(seen.length, 0);
 });
 

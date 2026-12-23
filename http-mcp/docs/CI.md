@@ -487,7 +487,9 @@ Deferred: `test/start-listing-verified.test.mjs` — with the switch on, the Sta
 The first three tests never sign the Agreement: their setup holds a purchase with
 no buyer signature, so the client is right to refuse it and the tests need
 correcting. The last test's Listing names a seller address with a path, which the
-client does not accept, so its setup needs correcting too. The `reason` text of these
+client does not accept, so its setup needs correcting too. Behind that is a second
+refusal: `/intent/start` answers `intent_unsupported` for a purchase prepared in the
+buyer session, until Start supports such purchases. The `reason` text of these
 four rows in `test/expected-until-card.json` predates this finding; the audit keeps
 it fixed, and `test/fixtures/deferred-pass-revisions.json` records the current cause.
 

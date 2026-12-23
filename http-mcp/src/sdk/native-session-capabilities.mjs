@@ -84,7 +84,7 @@ function deliveryFunctions(receipts) {
  * Neither close rejects: an evidence source that fails to close is logged once as native_evidence_close_failed.
  */
 export function createNativeSessionCapabilities({ accounts, owner, stopped, feeCeilingOs, missing, logger, ...functions }) {
-  const absent = NATIVE_SESSION_PARTS.find(({ name, member }) => missing.some((entry) => entry.name === name) || typeof functions[member] !== 'function');
+  const absent = NATIVE_SESSION_PARTS.find(({ part, name, member }) => missing.some((entry) => entry.part === part && entry.name === name) || typeof functions[member] !== 'function');
   const { keylessEvidenceSource, admitTp1Authority, createDevnetNativeCommitmentCapability, createNativePaymentEvidenceConsumer,
     createDemDeliveryContextRouteCaller, createNativeDemDeliveryCapability, createAuthenticatedReceiptReader } = functions;
   const receiptFeeCeilings = Object.freeze({ payFeeCeilingOs: feeCeilingOs, anchorFeeCeilingOs: feeCeilingOs });
