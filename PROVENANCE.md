@@ -52,7 +52,7 @@ Two small pieces are adapted from other sources.
   - docs and configuration: `http-mcp/README.md` (its "Provenance" section), `http-mcp/docs/CHATGPT-DEVELOPER-MODE.md`, `DEPLOYMENT-CHECKLIST.md`, `OFFLINE-TESTER.md`, `OVERNIGHT-CORE.md`, `OVERNIGHT-UI.md` and `TESTER-DASHBOARD.md` (all under `http-mcp/docs/`), and `http-mcp/.env.example` (the directory origin setting).
 - The `validateListingArtifact` wiring is adapted from an earlier demo, which was our own code.
 
-Files: 961 (verbatim 391, edited 243, changed here 104, added 223).
+Files: 962 (verbatim 391, edited 243, changed here 104, added 224).
 
 | Path | Blob | Disposition |
 | --- | --- | --- |
@@ -621,6 +621,7 @@ Files: 961 (verbatim 391, edited 243, changed here 104, added 223).
 | `http-mcp/test/native-payment-cancel-failed-lane.test.mjs` | `8873705a1cc4c121a961131e4fe3e560ad40a277` | verbatim |
 | `http-mcp/test/native-payment-cancel-out-of-order.test.mjs` | `3c13d5f7ed51f4ba2bf1ec94bb624c9330dc70dd` | verbatim |
 | `http-mcp/test/native-payment-cancel-refused.test.mjs` | `8db37e978f0810751910e61bc41f21dedbaee736` | verbatim |
+| `http-mcp/test/native-payment-cancel-route.test.mjs` | `a7d746b2080c81d8d828354612f96f60f00bec89` | added: check that the wallet lane read of a cancelled purchase is refused |
 | `http-mcp/test/native-payment-cancel-send.test.mjs` | `26e333ce0abc9f630bf25bad70165323be0c2530` | changed here after a verbatim import: wording for the purchase cancellation hold |
 | `http-mcp/test/native-payment-evidence.test.mjs` | `8b621484673ce423199ee32ae9810dc030e6912f` | verbatim |
 | `http-mcp/test/native-seller-timeout-reproduction.test.mjs` | `ddd996882c71e7f7a1ca57de178eec4f2bd00ef8` | verbatim |
