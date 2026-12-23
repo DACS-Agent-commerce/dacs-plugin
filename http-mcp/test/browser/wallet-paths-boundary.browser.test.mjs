@@ -4,6 +4,8 @@ import { messages } from '../helpers/tp1-messages.mjs';
 import { createDurableRecordStore } from '../../public/portal/embedded-wallet/effect-records.mjs';
 import { chromeSkipReason } from '../helpers/embedded-wallet-fixtures.mjs';
 import { openPortal, testBrowser, transport } from '../helpers/portal-tp1.mjs';
+import { portalHarness, tabStorage } from '../helpers/portal-auto-harness.mjs';
+import { saveApproval } from '../helpers/approved-record.mjs';
 import { SIGNED_CHANGES, CONFIRMED_BESIDE } from '../helpers/native-debit-cases.mjs';
 
 test('a final stop withholds dispatch and a duplicate completion keeps its original history', async (t) => {
@@ -1190,5 +1192,108 @@ test('a fee limit refusal is answered with its own code and not as an unknown ou
       feesOs: String(late ? CREATE_FEES_OS + 1_000_000_000n : CREATE_FEES_OS), feeLimitOs: w.limits.feeCeilingOs } }, point);
     notSigned(w, Number(late));
     w.restore();
+  }
+});
+
+test('the page distinguishes a refusal before signing from a lost confirmation and a refused broadcast', async (t) => {
+  const TERMS_HASH = 'a'.repeat(64);
+  const PAYMENT_UNKNOWN = 'Payment status: unknown. Do not pay again. You can ask to cancel; the cancel checks the wallet once more.';
+  const NOT_SENT = 'Nothing was sent. Nothing was paid. You can cancel this purchase. Keep your order number: purchase.';
+  const STOPPED_UNCLEAR = 'Your wallet stopped with an error. This payment may have been sent. Do not pay again. Keep your order number: purchase.';
+  const NATIVE = { protocol: { stage: 'agreement-anchored', nativePayment: {} } };
+  const phaseCount = (events, name) => events.filter((event) => event === name).length;
+  for (const [label, arrange, reportStatus] of [
+    ['decline', (w) => { w.declined = true; }, 'payment_uncertain'],
+    ['fee', (w) => { w.fee = null; }, 'payment_uncertain'],
+    ['signature', (w) => { w.phase = (phase) => (phase === 'signature' ? Response.json({ error: 'payment_cancelled' }, { status: 409 }) : undefined); }, 'cancelled'],
+    ['confirm', (w) => { w.confirm = () => { throw new Error('confirm failed'); }; }, 'payment_uncertain'],
+    ['broadcast', (w) => { w.phase = (phase) => (phase === 'broadcast' ? Response.json({ error: 'payment_cancelled' }, { status: 409 }) : undefined); }, 'cancelled'],
+  ]) {
+    const w = await wallet(t, 'pay');
+    try {
+      arrange(w);
+      const address = w.request.content.from, to = w.request.content.to, amountOs = w.request.content.amount;
+      const domain = { mode: 'public-chain-read', network: w.binding.network, chainIdentity: w.binding.chainIdentity };
+      const terms = { buyer: { wallet: address }, listing: { listingId: 'TEST', version: 1, contentHash: 'x' },
+        seller: { claim: 'TEST-seller', payee: to }, price: { amount: '2.5', amountOs }, domain,
+        network: w.binding.network, rail: 'demos-native:DEM', approvalExpiresAt: Date.now() + 100000 };
+      const shared = tabStorage();
+      saveApproval({ storage: shared, id: 'purchase', terms, termsHash: TERMS_HASH, address });
+      const h = portalHarness({ status: 'approved', evidence: NATIVE }, async (path, _body, enrich) => {
+        if (path.endsWith('/handoff')) return { ok: true, data: { ...enrich({ status: 'payment_handoff', evidence: NATIVE }), payload: w.request } };
+        if (path.endsWith('/report')) return { ok: true, data: enrich({ status: reportStatus, evidence: NATIVE, verification: null,
+          ...(reportStatus === 'payment_uncertain' ? { paymentStatus: PAYMENT_UNKNOWN } : {}) }) };
+        return { ok: true, data: enrich({ status: reportStatus, evidence: NATIVE }) };
+      }, { auto: false, shared, approval: false, domain, fixture: { id: 'purchase', address, terms, termsHash: TERMS_HASH } });
+      assert.equal(shared.getItem('dacs:approval:TEST'), null, label);
+      let reply = null;
+      h.context.fakeProvider.writeProfile = () => w.session.getWriteProfile();
+      h.context.fakeProvider.setRelayAccess = () => {};
+      h.context.fakeProvider.request = async (req) => {
+        h.wallet.push(req);
+        const answer = await w.session.request(req);
+        if (req.method === 'sendTransaction') reply = answer;
+        return answer;
+      };
+      await h.start('purchase');
+      const flow = h.document.getElementById('flow');
+      const sendButton = flow.querySelectorAll('button').find((button) => button.text === 'Send payment from wallet');
+      await sendButton.fire('click');
+      const sends = h.wallet.filter((req) => req.method === 'sendTransaction');
+      const reads = h.wallet.filter((req) => req.method === 'readEffectHistory');
+      const handoffs = h.requests.filter(({ path }) => path.endsWith('/handoff'));
+      const reports = h.requests.filter(({ path }) => path.endsWith('/report')).map(({ body }) => ({ ...body }));
+      const text = flow.text, log = h.document.getElementById('log').text;
+      const buttons = flow.querySelectorAll('button').map((button) => button.text);
+      assert.equal(handoffs.length, 1, label);
+      assert.equal(sends.length, 1, label);
+      assert.deepEqual(sends[0].params[0], w.request, label);
+      assert.equal(sends[0].effect?.operationId, 'purchase', label);
+      assert.equal(reports.length, 1, label);
+      assert.equal(w.prompts.length, label === 'fee' ? 0 : 1, label);
+      if (label === 'fee') assert.equal(w.feeReads, 1, label);
+      const beforeBind = label === 'decline' || label === 'fee';
+      assert.equal(phaseCount(w.events, 'bind'), beforeBind ? 0 : 1, label);
+      assert.equal(phaseCount(w.events, 'signature'), beforeBind ? 0 : 1, label);
+      assert.equal(phaseCount(w.events, 'broadcast'), label === 'broadcast' ? 1 : 0, label);
+      const afterSign = label === 'confirm' || label === 'broadcast';
+      assert.deepEqual([w.inputs.length, w.confirms.length, Number(w.sent !== undefined)], afterSign ? [1, 1, 0] : [0, 0, 0], label);
+      assert.equal(reads.length, afterSign ? 0 : 1, label);
+      if (!afterSign) assert.equal(reads[0].params[0].lane, w.lane, label);
+      if (beforeBind) {
+        assert.deepEqual(w.rows(), [], label);
+        assert.equal(reply.error.code, label === 'decline' ? 'user_rejected' : 'upstream_unavailable', label);
+        assert.deepEqual(reports, [{ token: 'TEST', walletError: reply.error.message, walletErrorCode: reply.error.code }], label);
+        assert.equal(text.split(NOT_SENT).length - 1, 1, text);
+        assert.ok(!text.includes(PAYMENT_UNKNOWN) && !log.includes(PAYMENT_UNKNOWN), `${text}\n${log}`);
+        assert.doesNotMatch(text + log, /may have been sent|Do not pay again/, label);
+        assert.ok(!(text + log).includes(reply.error.message), label);
+        assert.deepEqual(buttons, [], label);
+        assert.deepEqual(shared.notes(), [], label);
+      } else if (label === 'signature') {
+        assert.deepEqual(w.rows().map((row) => row.kind), ['signing-started'], label);
+        assert.equal(reply.error.code, 'payment_cancelled', label);
+        assert.deepEqual(reports, [{ token: 'TEST', walletError: reply.error.message, walletErrorCode: 'payment_cancelled' }], label);
+        assert.match(text, /This payment may have been sent/, text);
+        assert.ok(log.includes(STOPPED_UNCLEAR), log);
+        assert.doesNotMatch(text + log, /Nothing was sent|Nothing was paid/, label);
+        assert.deepEqual(buttons, ['Check this payment in your wallet'], label);
+        assert.deepEqual(shared.notes(), ['dacs:payment:purchase'], label);
+      } else {
+        assert.equal(w.rows().at(-1).kind, label === 'confirm' ? 'confirm-unknown' : 'broadcast-withheld', label);
+        assert.equal(reply.error.code, 'outcome_unknown', label);
+        assert.equal(reply.error.cause, label === 'confirm' ? 'confirm_unknown' : 'payment_cancelled', label);
+        assert.equal(reply.data.hash, w.signed.hash, label);
+        const expected = `Payment outcome unknown: the wallet may have sent transaction ${w.signed.hash}. It was not retried. Do not start another payment. Keep your order number: purchase. This page shows the payment once the server finds it on the chain.`;
+        assert.deepEqual(reports, [{ token: 'TEST', walletError: expected, txHash: w.signed.hash }], label);
+        assert.ok(text.includes(expected), text);
+        assert.doesNotMatch(text + log, /Nothing was sent|Nothing was paid/, label);
+        assert.ok(!log.includes(STOPPED_UNCLEAR), log);
+        assert.deepEqual(buttons, [], label);
+        assert.deepEqual(JSON.parse(shared.getItem('dacs:payment:purchase')), { nonce: 1, txHash: w.signed.hash }, label);
+      }
+    } finally {
+      w.restore();
+    }
   }
 });

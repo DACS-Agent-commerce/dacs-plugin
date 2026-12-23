@@ -12,16 +12,31 @@ const PINNED = { profile: 'testnet-tp1', evidenceMode: 'testnet-tp1-pinned', net
 const DOMAIN = { mode: 'public-chain-read', network: PINNED.network, chainIdentity: PINNED.chainIdentity };
 const NATIVE = { evidence: { protocol: { stage: 'agreement-anchored', nativePayment: {} } } };
 const UNKNOWN = `Payment outcome unknown: the wallet may have sent transaction ${HASH}. It was not retried. Do not start another payment. Keep your order number: TEST. This page shows the payment once the server finds it on the chain.`;
+const PAYMENT_UNKNOWN = 'Payment status: unknown. Do not pay again. You can ask to cancel; the cancel checks the wallet once more.';
+const NOT_SENT = 'Nothing was sent. Nothing was paid. You can cancel this purchase. Keep your order number: TEST.';
+const NOT_SENT_TERMS = 'Nothing was sent. Nothing was paid. This payment has the same terms as a cancelled payment. You can cancel this purchase. Keep your order number: TEST.';
+const NOT_SENT_CANCELLED = 'This purchase was cancelled. Nothing was sent. Nothing was paid. Keep your order number: TEST.';
+const STOPPED_UNCLEAR = 'Your wallet stopped with an error. This payment may have been sent. Do not pay again. Keep your order number: TEST.';
+const LANE = '["pay","TEST",7]';
 const FORBIDDEN = /refused this attempt|not sent|was refused|rejected|prepare it again|cancel_wallet_handoff|TEST-next|Send payment from wallet|Approve exact terms/;
 const unknownOutcome = { success: false, data: { hash: HASH, nonce: 7 }, error: { code: 'outcome_unknown', message: 'TEST unknown' } };
-const refusal = (code) => ({ success: false, data: null, error: { code, message: `TEST ${code}` } });
+const refusal = (code, message = `TEST ${code}`) => ({ success: false, data: null, error: { code, message } });
+const emptyHistory = (lane = LANE, hash = null, records = []) => ({ success: true, data: { lane, hash, records } });
+const historyOf = (kinds, { lane = LANE, hash = null } = {}) => emptyHistory(lane, hash, kinds.map((kind) => ({ kind })));
+const walletWithHistory = (sendReply, historyReply = () => emptyHistory()) => (req) => (req.method === 'readEffectHistory' ? historyReply(req) : typeof sendReply === 'function' ? sendReply(req) : sendReply);
+const reportView = (status, { evidence = NATIVE, verification = null, paymentStatus } = {}) => (_body, enrich) => ({
+  ok: true, data: enrich({ status, ...evidence, ...(verification !== undefined ? { verification } : {}), ...(paymentStatus ? { paymentStatus } : {}) }),
+});
+const DIRECT_NO_TX = reportView('payment_handoff', { verification: { outcome: 'no_transaction_reported' }, paymentStatus: PAYMENT_UNKNOWN });
+const UNCERTAIN = reportView('payment_uncertain', { verification: null, paymentStatus: PAYMENT_UNKNOWN });
 
 // `status` is what the server answers from the report on, and `wallet` answers each request the page makes.
-function open({ status = 'payment_handoff', initial = 'approved', evidence = NATIVE, wallet, report, profile = PINNED, ...options }) {
+function open({ status = 'payment_handoff', initial = 'approved', initialView = {}, handoffView = {}, evidence = NATIVE, wallet, report, recheck, profile = PINNED, ...options }) {
   const view = { evidence: { ...evidence.evidence, next: 'TEST-next' } };
-  const h = portalHarness({ status: initial, ...view }, async (path, _body, enrich) => {
-    if (path.endsWith('/handoff')) return { ok: true, data: { ...enrich({ status: 'payment_handoff', ...view }), payload: enrich.payment({ nonce: 7 }) } };
+  const h = portalHarness({ status: initial, ...view, ...initialView }, async (path, _body, enrich) => {
+    if (path.endsWith('/handoff')) return { ok: true, data: { ...enrich({ status: 'payment_handoff', ...view, ...handoffView }), payload: enrich.payment({ nonce: 7 }) } };
     if (path.endsWith('/report') && report) return report(_body, enrich);
+    if ((path.endsWith('/auto/recheck') || path.endsWith('/protocol/recheck')) && recheck) return recheck(_body, enrich);
     return { ok: true, data: enrich({ status, ...view }) };
   }, { domain: DOMAIN, ...options });
   h.context.fakeProvider.writeProfile = () => profile;
@@ -40,6 +55,28 @@ function checkWarning(h, auto, hash = HASH) {
   assert.ok(h.text().includes(UNKNOWN.replace(HASH, hash)), h.text());
   assert.doesNotMatch(h.text() + h.log(), FORBIDDEN);
   assert.deepEqual(h.buttons(), recheck(auto));
+}
+function checkProven(h, auto, expected, { buttons = recheck(auto), raw, readCount = 1 } = {}) {
+  const text = h.text(), log = h.log();
+  assert.equal(text.split(expected).length - 1, 1, text);
+  assert.ok(!text.includes(PAYMENT_UNKNOWN) && !log.includes(PAYMENT_UNKNOWN), `${text}\n${log}`);
+  assert.doesNotMatch(text + log, /may have been sent|may have sent|operator refused|refused this attempt|Do not pay again|Do not start another payment|TEST-next|Send payment from wallet|Approve exact terms/);
+  if (raw) assert.ok(!(text + log).includes(raw), `${text}\n${log}`);
+  assert.deepEqual(h.buttons(), buttons);
+  assert.deepEqual(h.shared.notes(), []);
+  const reads = h.wallet.filter((r) => r.method === 'readEffectHistory');
+  assert.equal(reads.length, readCount);
+  if (readCount === 1) assert.equal(reads[0].params[0].lane, LANE);
+  assert.equal(h.wallet.filter((r) => r.method === 'sendTransaction').length, 1);
+}
+function checkUnclear(h, auto, { buttons = ['Check this payment in your wallet', ...recheck(auto)], note = { nonce: 7, txHash: null }, paymentStatus = false } = {}) {
+  const text = h.text(), log = h.log();
+  assert.match(text, /This payment may have been sent/);
+  if (paymentStatus) assert.ok(text.includes(PAYMENT_UNKNOWN), text);
+  assert.ok(log.includes(STOPPED_UNCLEAR), log);
+  assert.doesNotMatch(text + log, /Nothing was sent|Nothing was paid|not broadcast|refused this attempt|operator refused|Send payment from wallet|Approve exact terms/);
+  assert.deepEqual(h.buttons(), buttons);
+  assert.deepEqual(JSON.parse(h.shared.getItem('dacs:payment:TEST')), note);
 }
 
 for (const auto of [false, true]) {
@@ -209,17 +246,358 @@ for (const auto of [false, true]) {
     }
   });
 
-  test(`${entry} page: a definite wallet refusal keeps today's report and leaves no warning`, async () => {
-    for (const code of ['user_rejected', 'held_for_review']) {
-      const shared = tabStorage(), h = open({ auto, shared, wallet: () => refusal(code) });
+  test(`${entry} page: a definite wallet refusal says that nothing was sent and offers no payment`, async () => {
+    for (const [code, report] of [
+      ['user_rejected', undefined],
+      ['held_for_review', undefined],
+      ['user_rejected', DIRECT_NO_TX],
+      ['user_rejected', UNCERTAIN],
+    ]) {
+      const shared = tabStorage(), h = open({ auto, shared, report, wallet: walletWithHistory(refusal(code)) });
       await h.start();
       await h.click('Send payment from wallet');
       assert.deepEqual(h.reports(), [{ token: 'TEST', walletError: `TEST ${code}`, walletErrorCode: code }]);
-      assert.match(h.log(), /The operator refused this attempt at its transfer, so it was not sent.*Do not start another payment\. Keep your order number: TEST\./);
-      assert.doesNotMatch(h.log(), /Cancel it|cancel_wallet_handoff|prepare it again/);
-      assert.doesNotMatch(h.text() + h.log(), /may have been sent|may have sent/);
-      assert.deepEqual(shared.notes(), []);
+      checkProven(h, auto, NOT_SENT, { raw: `TEST ${code}` });
+      assert.doesNotMatch(h.text() + h.log(), /same terms as a cancelled/);
     }
+    // Without a readable empty wallet record, even user_rejected keeps the warning.
+    const shared = tabStorage(), h = open({ auto, shared, report: DIRECT_NO_TX, wallet: walletWithHistory(refusal('user_rejected'), () => refusal('locked')) });
+    await h.start();
+    await h.click('Send payment from wallet');
+    checkUnclear(h, auto, { paymentStatus: true });
+  });
+
+  test(`${entry} page: a fresh empty history proves a stop before transmission`, async () => {
+    for (const code of ['upstream_unavailable', 'stale_plan', 'network_binding_unavailable']) {
+      const shared = tabStorage(), h = open({ auto, shared, report: UNCERTAIN, wallet: walletWithHistory(refusal(code)) });
+      await h.start();
+      await h.click('Send payment from wallet');
+      assert.deepEqual(h.reports(), [{ token: 'TEST', walletError: `TEST ${code}`, walletErrorCode: code }]);
+      checkProven(h, auto, NOT_SENT, { raw: `TEST ${code}` });
+    }
+  });
+
+  test(`${entry} page: an inconclusive or non-empty history keeps the warning`, async () => {
+    const raw = 'TEST upstream_unavailable; it was not broadcast';
+    const cases = [
+      ['missing data', () => ({ success: true })],
+      ['refusal', () => refusal('locked')],
+      ['throw', () => { throw new Error('TEST read failed'); }],
+      ['non-array records', () => ({ success: true, data: { lane: LANE, hash: null, records: '[]' } })],
+      ['missing records', () => ({ success: true, data: { lane: LANE, hash: null } })],
+      ['wrong id', () => emptyHistory('["pay","OTHER",7]')],
+      ['wrong nonce', () => emptyHistory('["pay","TEST",8]')],
+      ['hash on empty list', () => emptyHistory(LANE, HASH, [])],
+      ['signing-started', () => historyOf(['signing-started'])],
+      ['signed', () => historyOf(['signed'])],
+      ['signed then signed-held', () => historyOf(['signed', 'signed-held'])],
+      ['signed then confirm-withheld', () => historyOf(['signed', 'confirm-started', 'confirm-withheld'])],
+      ['signed then confirm-started', () => historyOf(['signed', 'confirm-started'])],
+      ['signed then confirm-acknowledged', () => historyOf(['signed', 'confirm-started', 'confirm-acknowledged'])],
+    ];
+    for (const [label, historyReply] of cases) {
+      const shared = tabStorage(), h = open({ auto, shared, report: UNCERTAIN, wallet: walletWithHistory(refusal('upstream_unavailable', raw), historyReply) });
+      await h.start();
+      await h.click('Send payment from wallet');
+      assert.deepEqual(h.reports(), [{ token: 'TEST', walletError: raw, walletErrorCode: 'upstream_unavailable' }], label);
+      checkUnclear(h, auto, { paymentStatus: true });
+      assert.equal(h.wallet.filter((r) => r.method === 'readEffectHistory').length, 1, label);
+    }
+    // A second tab with a started signature leaves a record in this lane, so even a decline keeps the warning.
+    for (const code of ['user_rejected', 'held_for_review']) {
+      const shared = tabStorage(), h = open({ auto, shared, report: DIRECT_NO_TX, wallet: walletWithHistory(refusal(code), () => historyOf(['signing-started'])) });
+      await h.start();
+      await h.click('Send payment from wallet');
+      checkUnclear(h, auto, { paymentStatus: true });
+    }
+    // Busy and persistence failures need the server's direct report answer as well as an empty history.
+    for (const code of ['busy', 'eb_persist_failed']) {
+      const shared = tabStorage(), h = open({ auto, shared, report: UNCERTAIN, wallet: walletWithHistory(refusal(code)) });
+      await h.start();
+      await h.click('Send payment from wallet');
+      checkUnclear(h, auto, { paymentStatus: true });
+    }
+  });
+
+  test(`${entry} page: a locked wallet keeps the warning, whatever the server answers`, async () => {
+    for (const historyReply of [() => refusal('locked'), () => emptyHistory()]) {
+      for (const report of [
+        DIRECT_NO_TX,
+        reportView('payment_handoff', { verification: null }),
+        reportView('payment_uncertain', { verification: { outcome: 'no_transaction_reported' }, paymentStatus: PAYMENT_UNKNOWN }),
+      ]) {
+        const shared = tabStorage(), h = open({ auto, shared, report, wallet: walletWithHistory(refusal('locked'), historyReply) });
+        await h.start();
+        await h.click('Send payment from wallet');
+        checkUnclear(h, auto);
+      }
+    }
+  });
+
+  test(`${entry} page: only the direct report with an empty history proves busy or persistence failures stopped`, async () => {
+    for (const code of ['busy', 'eb_persist_failed']) {
+      const ok = open({ auto, shared: tabStorage(), report: DIRECT_NO_TX, wallet: walletWithHistory(refusal(code)) });
+      await ok.start();
+      await ok.click('Send payment from wallet');
+      checkProven(ok, auto, NOT_SENT, { raw: `TEST ${code}` });
+
+      for (const [label, report, historyReply] of [
+        ['handoff null verification', reportView('payment_handoff', { verification: null }), () => emptyHistory()],
+        ['uncertain with outcome', reportView('payment_uncertain', { verification: { outcome: 'no_transaction_reported' }, paymentStatus: PAYMENT_UNKNOWN }), () => emptyHistory()],
+        ['refused history with direct reply', DIRECT_NO_TX, () => refusal('locked')],
+        ['signing-started with direct reply', DIRECT_NO_TX, () => historyOf(['signing-started'])],
+        ['confirm-started with direct reply', DIRECT_NO_TX, () => historyOf(['signed', 'confirm-started'])],
+        ['empty history with hash and direct reply', DIRECT_NO_TX, () => emptyHistory(LANE, HASH, [])],
+      ]) {
+        const h = open({ auto, shared: tabStorage(), report, wallet: walletWithHistory(refusal(code), historyReply) });
+        await h.start();
+        await h.click('Send payment from wallet');
+        checkUnclear(h, auto);
+      }
+
+      // If another tab writes a known hash note before the direct report answers, that note is never cleared.
+      const shared = tabStorage();
+      const raced = open({ auto, shared, wallet: walletWithHistory(refusal(code)), report: (_body, enrich) => {
+        shared.setItem('dacs:payment:TEST', JSON.stringify({ nonce: 7, txHash: HASH }));
+        return DIRECT_NO_TX(_body, enrich);
+      } });
+      await raced.start();
+      await raced.click('Send payment from wallet');
+      assert.deepEqual(JSON.parse(shared.getItem('dacs:payment:TEST')), { nonce: 7, txHash: HASH });
+      assert.ok(raced.text().includes(UNKNOWN), raced.text());
+      assert.doesNotMatch(raced.text() + raced.log(), /Nothing was sent|Nothing was paid/);
+    }
+  });
+
+  test(`${entry} page: unknown outcomes and hashes survive a direct no-transaction reply`, async () => {
+    for (const reply of [
+      { success: false, data: { nonce: 7 }, error: { code: 'outcome_unknown', message: 'TEST unknown' } },
+      unknownOutcome,
+    ]) {
+      const shared = tabStorage(), h = open({ auto, shared, report: DIRECT_NO_TX, wallet: () => reply });
+      await h.start();
+      await h.click('Send payment from wallet');
+      const expectedHash = reply.data.hash ?? 'unknown';
+      const expectedText = UNKNOWN.replace(HASH, expectedHash);
+      if (reply.data.hash) checkWarning(h, auto, HASH);
+      else {
+        assert.match(h.text(), /This payment may have been sent/);
+        assert.ok(h.text().includes(PAYMENT_UNKNOWN), h.text());
+        assert.deepEqual(h.buttons(), ['Check this payment in your wallet', ...recheck(auto)]);
+        if (!auto) assert.ok(h.log().includes(expectedText), h.log());
+      }
+      assert.deepEqual(h.reports(), [{ token: 'TEST', walletError: expectedText, ...(reply.data.hash && { txHash: HASH }), ...(auto && { walletErrorCode: 'outcome_unknown' }) }]);
+      assert.equal(h.wallet.length, 1);
+      assert.ok(!h.log().includes(STOPPED_UNCLEAR));
+      assert.doesNotMatch(h.text() + h.log(), /Nothing was sent|Nothing was paid/);
+      assert.deepEqual(JSON.parse(shared.getItem('dacs:payment:TEST')), { nonce: 7, txHash: reply.data.hash ?? null });
+    }
+    const working = tabLocks({}), failing = { request: async (name, ...rest) => {
+      const answer = await working.request(name, ...rest);
+      if (!name.endsWith(':check')) throw new Error('TEST lock lost');
+      return answer;
+    } };
+    const shared = tabStorage(), h = open({ auto, shared, locks: failing, report: DIRECT_NO_TX, wallet: () => ({ success: true, data: { hash: HASH, nonce: 7 } }) });
+    await h.start();
+    await h.click('Send payment from wallet');
+    assert.equal(h.wallet.length, 1);
+    assert.deepEqual(JSON.parse(shared.getItem('dacs:payment:TEST')), { nonce: 7, txHash: HASH });
+    checkWarning(h, auto);
+  });
+
+  test(`${entry} page: a later outcome or recheck proves nothing`, async () => {
+    const viewOnly = open({ auto, initial: 'payment_handoff', initialView: { verification: { outcome: 'no_transaction_reported' }, paymentStatus: PAYMENT_UNKNOWN } });
+    await viewOnly.start();
+    assert.ok(viewOnly.text().includes(PAYMENT_UNKNOWN), viewOnly.text());
+    assert.doesNotMatch(viewOnly.text(), /Nothing was sent|Nothing was paid/);
+    assert.equal(viewOnly.wallet.length, 0);
+    assert.deepEqual(viewOnly.reports(), []);
+
+    const shared = tabStorage();
+    shared.setItem('dacs:payment:TEST', JSON.stringify({ nonce: 7, txHash: null }));
+    const noted = open({ auto, shared, initial: 'payment_handoff', initialView: { verification: { outcome: 'no_transaction_reported' }, paymentStatus: PAYMENT_UNKNOWN },
+      wallet: () => emptyHistory() });
+    await noted.start();
+    assert.match(noted.text(), /This payment may have been sent/);
+    assert.ok(noted.text().includes(PAYMENT_UNKNOWN));
+    await noted.click('Check this payment in your wallet');
+    assert.match(noted.text(), /This payment may have been sent/);
+    assert.doesNotMatch(noted.text(), /Nothing was sent|Nothing was paid/);
+    assert.deepEqual(noted.reports(), []);
+
+    // A recheck returning no_transaction_reported after an unclear refusal never creates proof and keeps the warning.
+    const unclear = open({ auto, shared: tabStorage(), report: UNCERTAIN, recheck: DIRECT_NO_TX,
+      wallet: walletWithHistory(refusal('upstream_unavailable'), () => refusal('locked')) });
+    await unclear.start();
+    await unclear.click('Send payment from wallet');
+    checkUnclear(unclear, auto, { paymentStatus: true });
+    if (auto) {
+      await unclear.click('Re-check DACS steps');
+      assert.ok(unclear.text().includes(PAYMENT_UNKNOWN), unclear.text());
+      assert.match(unclear.text(), /This payment may have been sent/);
+      assert.doesNotMatch(unclear.text(), /Nothing was sent|Nothing was paid/);
+    }
+  });
+
+  test(`${entry} page: a non-native refusal keeps its original path`, async () => {
+    const shared = tabStorage(), h = open({ auto, shared, evidence: {},
+      report: reportView('payment_handoff', { evidence: {}, verification: { outcome: 'no_transaction_reported' } }),
+      wallet: walletWithHistory(refusal('upstream_unavailable')) });
+    await h.start();
+    await h.click('Send payment from wallet');
+    assert.equal(h.wallet.length, 1);
+    assert.deepEqual(JSON.parse(shared.getItem('dacs:payment:TEST')), { nonce: 7, txHash: null });
+    assert.match(h.text(), /This payment may have been sent/);
+    assert.ok(h.log().includes(auto ? 'Checking purchase state. Nothing is signed or resent.' : 'TEST upstream_unavailable'), h.log());
+    assert.ok(!h.log().includes(STOPPED_UNCLEAR));
+    assert.doesNotMatch(h.text() + h.log(), /Nothing was sent|Nothing was paid/);
+    assert.deepEqual(h.reports(), [{ token: 'TEST', walletError: 'TEST upstream_unavailable' }]);
+  });
+
+  test(`${entry} page: a payment with a cancelled payment's terms names that reason`, async () => {
+    const shared = tabStorage(), h = open({ auto, shared, report: reportView('payment_handoff', { verification: null }),
+      wallet: walletWithHistory(refusal('payment_cancelled')) });
+    await h.start();
+    await h.click('Send payment from wallet');
+    checkProven(h, auto, NOT_SENT_TERMS, { raw: 'TEST payment_cancelled' });
+    assert.ok(!h.text().includes(NOT_SENT));
+  });
+
+  test(`${entry} page: after the operator's cancel the page names the purchase as cancelled and offers no payment`, async () => {
+    for (const code of ['payment_cancelled', 'relay_access_denied']) {
+      const shared = tabStorage(), storage = tabStorage();
+      const h = open({ auto, shared, storage, report: reportView('cancelled', { verification: null }), wallet: walletWithHistory(refusal(code)) });
+      await h.start();
+      await h.click('Send payment from wallet');
+      checkProven(h, auto, NOT_SENT_CANCELLED, { buttons: [], raw: `TEST ${code}` });
+      const reloaded = open({ auto, shared, storage, initial: 'cancelled', wallet: walletWithHistory(refusal(code)) });
+      await reloaded.start();
+      assert.doesNotMatch(reloaded.text(), /Nothing was sent|Nothing was paid|Send payment from wallet/);
+      assert.equal(h.wallet.filter((r) => r.method === 'sendTransaction').length + reloaded.wallet.length, 1);
+
+      for (const kinds of [['signing-started'], ['signed', 'confirm-started']]) {
+        const kept = open({ auto, shared: tabStorage(), report: reportView('cancelled', { verification: null }),
+          wallet: walletWithHistory(refusal(code), () => historyOf(kinds)) });
+        await kept.start();
+        await kept.click('Send payment from wallet');
+        assert.match(kept.text(), /cancelled/);
+        checkUnclear(kept, auto, { buttons: ['Check this payment in your wallet'] });
+      }
+    }
+  });
+
+  test(`${entry} page: a lost report still leaves the buyer with one of the two messages`, async () => {
+    const lost = () => { throw new TypeError('TEST dropped'); };
+    for (const code of ['user_rejected', 'upstream_unavailable']) {
+      const shared = tabStorage(), h = open({ auto, shared, handoffView: { verification: null }, report: lost, wallet: walletWithHistory(refusal(code)) });
+      await h.start();
+      await h.click('Send payment from wallet');
+      checkProven(h, auto, NOT_SENT, { raw: `TEST ${code}` });
+      assert.ok(!h.text().includes(NOT_SENT_TERMS));
+      assert.equal(h.log().split('The wallet result could not be reported to the server.').length - 1, 1, h.log());
+      assert.doesNotMatch(h.log(), /TEST dropped/);
+    }
+    for (const [code, historyReply] of [
+      ['user_rejected', () => refusal('locked')],
+      ['locked', () => refusal('locked')],
+      ['locked', () => emptyHistory()],
+      ['busy', () => emptyHistory()],
+      ['eb_persist_failed', () => emptyHistory()],
+      ['upstream_unavailable', () => historyOf(['signed', 'confirm-started'])],
+    ]) {
+      const shared = tabStorage(), h = open({ auto, shared, report: lost, wallet: walletWithHistory(refusal(code), historyReply) });
+      await h.start();
+      await h.click('Send payment from wallet');
+      checkUnclear(h, auto);
+      assert.equal(h.log().split('The wallet result could not be reported to the server.').length - 1, 1, h.log());
+      assert.doesNotMatch(h.log(), /TEST dropped/);
+    }
+    const nonNative = open({ auto, shared: tabStorage(), evidence: {}, report: lost, wallet: walletWithHistory(refusal('upstream_unavailable')) });
+    await nonNative.start();
+    await nonNative.click('Send payment from wallet');
+    assert.match(nonNative.log(), auto ? /Checking purchase state\. Nothing is signed or resent\./ : /TEST dropped/);
+    assert.doesNotMatch(nonNative.text() + nonNative.log(), /Nothing was sent|Nothing was paid/);
+  });
+
+  test(`${entry} page: the proof ends with the page, yields for good to later evidence, and listens to another tab`, async () => {
+    // Reload forgets the proof and shows the server's status again.
+    const shared0 = tabStorage(), storage0 = tabStorage();
+    const first = open({ auto, shared: shared0, storage: storage0, report: DIRECT_NO_TX, wallet: walletWithHistory(refusal('user_rejected')) });
+    await first.start();
+    await first.click('Send payment from wallet');
+    checkProven(first, auto, NOT_SENT, { raw: 'TEST user_rejected' });
+    const reloaded = open({ auto, shared: shared0, storage: storage0, initial: 'payment_handoff',
+      initialView: { verification: { outcome: 'no_transaction_reported' }, paymentStatus: PAYMENT_UNKNOWN } });
+    await reloaded.start();
+    assert.doesNotMatch(reloaded.text(), /Nothing was sent|Nothing was paid/);
+    assert.ok(reloaded.text().includes(PAYMENT_UNKNOWN));
+    assert.equal(reloaded.wallet.length, 0);
+
+    // Repeating no_transaction_reported at the same status keeps the proof; moving to cancelled gives the cancelled text.
+    const repeat = open({ auto, shared: tabStorage(), report: DIRECT_NO_TX, wallet: walletWithHistory(refusal('user_rejected')),
+      recheck: DIRECT_NO_TX });
+    await repeat.start();
+    await repeat.click('Send payment from wallet');
+    checkProven(repeat, auto, NOT_SENT);
+    if (auto) {
+      await repeat.click('Re-check DACS steps');
+      checkProven(repeat, auto, NOT_SENT);
+    }
+
+    // Each contrary piece of evidence ends the proof for good, and it stays ended when that value is gone again.
+    if (auto) {
+      const cleanReply = DIRECT_NO_TX;
+      for (const [label, contrary, cleanup] of [
+        ['payment note', (h) => { h.shared.setItem('dacs:payment:TEST', JSON.stringify({ nonce: 7, txHash: null })); return cleanReply; }, (h) => h.shared.removeItem('dacs:payment:TEST')],
+        ['reported hash', () => (_b, enrich) => ({ ok: true, data: enrich({ status: 'payment_handoff', evidence: { ...NATIVE.evidence, reportedTxHash: HASH }, verification: { outcome: 'no_transaction_reported' }, paymentStatus: PAYMENT_UNKNOWN }) }), () => {}],
+        ['changed status', () => reportView('payment_uncertain', { verification: { outcome: 'no_transaction_reported' }, paymentStatus: PAYMENT_UNKNOWN }), () => {}],
+        ['other verification outcome', () => reportView('payment_handoff', { verification: { outcome: 'hash_required' }, paymentStatus: PAYMENT_UNKNOWN }), () => {}],
+      ]) {
+        let nextReply = cleanReply;
+        const shared = tabStorage(), h = open({ auto, shared, report: DIRECT_NO_TX, wallet: walletWithHistory(refusal('user_rejected')),
+          recheck: (b, enrich) => nextReply(b, enrich) });
+        await h.start();
+        await h.click('Send payment from wallet');
+        checkProven(h, auto, NOT_SENT);
+        nextReply = contrary(h);
+        await h.click('Re-check DACS steps');
+        assert.doesNotMatch(h.text(), /Nothing was sent|Nothing was paid/, label);
+        assert.ok(h.text().includes(PAYMENT_UNKNOWN), label);
+        cleanup(h);
+        nextReply = cleanReply;
+        await h.click('Re-check DACS steps');
+        assert.doesNotMatch(h.text(), /Nothing was sent|Nothing was paid/, `${label} stays ended`);
+        assert.ok(h.text().includes(PAYMENT_UNKNOWN), `${label} keeps warning`);
+      }
+
+      // Moving from payment_handoff to cancelled keeps the proof and shows the cancelled text.
+      let cancelReply = reportView('cancelled', { verification: null });
+      const cancelled = open({ auto, shared: tabStorage(), report: DIRECT_NO_TX, wallet: walletWithHistory(refusal('user_rejected')),
+        recheck: (b, enrich) => cancelReply(b, enrich) });
+      await cancelled.start();
+      await cancelled.click('Send payment from wallet');
+      checkProven(cancelled, auto, NOT_SENT);
+      await cancelled.click('Re-check DACS steps');
+      checkProven(cancelled, auto, NOT_SENT_CANCELLED, { buttons: [] });
+    }
+
+    // Another tab writing a payment note fires storage and ends the proof at once, and for good.
+    const shared = tabStorage();
+    let recheckReply = DIRECT_NO_TX;
+    const h = open({ auto, shared, report: DIRECT_NO_TX, recheck: (b, enrich) => recheckReply(b, enrich), wallet: walletWithHistory(refusal('user_rejected')) });
+    await h.start();
+    await h.click('Send payment from wallet');
+    checkProven(h, auto, NOT_SENT);
+    shared.setItem('dacs:payment:TEST', JSON.stringify({ nonce: 7, txHash: null }));
+    await h.window.fire('storage', { key: 'dacs:payment:TEST', storageArea: shared });
+    assert.doesNotMatch(h.text(), /Nothing was sent|Nothing was paid/);
+    assert.match(h.text(), /This payment may have been sent/);
+    assert.ok(h.text().includes(PAYMENT_UNKNOWN));
+    shared.removeItem('dacs:payment:TEST');
+    await h.window.fire('storage', { key: 'dacs:payment:TEST', storageArea: shared });
+    if (auto) await h.click('Re-check DACS steps');
+    assert.doesNotMatch(h.text(), /Nothing was sent|Nothing was paid/);
+    assert.ok(h.text().includes(PAYMENT_UNKNOWN));
   });
 }
 
