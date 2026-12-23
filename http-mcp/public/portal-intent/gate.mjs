@@ -299,12 +299,13 @@ export function createIntentGate({ approve, checkDelegation = null, now = () => 
       return Object.freeze({
         request: async (args, options) => {
           if (invoked) throw new IntentMismatch('step', 'this start\'s Agreement CREATE was already handed to the wallet once; it is never requested again');
-          if (approved.profile === TP1_KIND) createFeeLimit(approved, options?.feeCeilingOs);
+          // Read once: the wallet gets the checked limit itself, never the caller's object, which could change after the check.
+          const limit = approved.profile === TP1_KIND ? createFeeLimit(approved, options?.feeCeilingOs) : null;
           invoked = true;
           if (createRequest) throw new IntentMismatch('step', 'another Agreement CREATE request is still running in this wallet');
           createRequest = scope;
           try {
-            const answer = await provider.request(args, options);
+            const answer = await provider.request(args, limit === null ? options : Object.freeze({ feeCeilingOs: limit.toString() }));
             // The session can wrap a refused node read, confirm or signature
             // in its own failure (nodeRead and confirmed catch them); report
             // the fence's reason, as the buyer is told.

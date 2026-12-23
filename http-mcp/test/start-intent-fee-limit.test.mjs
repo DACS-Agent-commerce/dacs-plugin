@@ -1,5 +1,5 @@
 // The gate of one approved testnet Start (DACS_INTENT_APPROVAL=on) and the fee limit of its Agreement CREATE: the wallet is
-// called only with a limit that the Start allows, and gets the same options.
+// called only with a limit that the Start allows, and gets exactly the limit that was checked.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createIntentGate } from '../public/portal-intent/gate.mjs';
@@ -30,14 +30,30 @@ test('the gate passes the limit to the wallet and refuses a limit that is missin
     await assert.rejects(covered.request(request, options), (e) => e.code === 'intent_mismatch' && e.field === 'fee', JSON.stringify(options));
   }
   assert.deepEqual(calls, [], 'the wallet was not called');
-  // Nothing was used up: the same covered provider still takes the Start's own limit, once, and hands the same options on.
+  // Nothing was used up: the same covered provider still takes the Start's own limit, once.
   const options = { feeCeilingOs: APPROVED_OS };
   assert.equal(await covered.request(request, options), 'answered');
   assert.equal(calls.length, 1);
-  assert.deepEqual([calls[0][0] === request, calls[0][1] === options], [true, true]);
+  assert.equal(calls[0][0], request);
+  assert.deepEqual(calls[0][1], { feeCeilingOs: APPROVED_OS });
   await assert.rejects(covered.request(request, options), (e) => e.field === 'step');
   assert.deepEqual(READABLE_FEE_LIMITS.map(readFeeLimit), READABLE_FEE_LIMITS.map(BigInt));
   // A Start for another profile has no limit to keep.
   const older = await openGate('devnet');
   assert.equal(await older.covered.request(request), 'answered');
+});
+
+test('the wallet gets the limit that was checked, also when the caller\'s object answers or holds another one later', async () => {
+  const savedOs = '4000000000', request = { method: 'sendTransaction' };
+  let reads = 0;
+  const answersOnce = { get feeCeilingOs() { reads += 1; return reads === 1 ? savedOs : APPROVED_OS; } };
+  const first = await openGate(TP1_KIND);
+  await first.covered.request(request, answersOnce);
+  assert.deepEqual([first.calls[0][1].feeCeilingOs, reads], [savedOs, 1]);
+  // The wallet reads its options late, when its own lock is free.
+  const second = await openGate(TP1_KIND), changed = { feeCeilingOs: savedOs };
+  await second.covered.request(request, changed);
+  changed.feeCeilingOs = APPROVED_OS;
+  assert.equal(second.calls[0][1].feeCeilingOs, savedOs);
+  assert.throws(() => { second.calls[0][1].feeCeilingOs = APPROVED_OS; }, TypeError);
 });
