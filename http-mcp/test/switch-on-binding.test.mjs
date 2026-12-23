@@ -90,16 +90,17 @@ test('after a successful startup binding, the recheck, the Start routes and the 
   assert.equal(databaseRows(h.app.db), rows);
 });
 
-test('after a successful startup binding, a changed purchase link and the link of another purchase answer 404 not_found on the recheck and the three Start routes, before any Start, buyer session, relay capability or write', async (t) => {
+test('after a successful startup binding, a changed purchase link and the link of another purchase answer 404 not_found on the recheck and 409 purchase_path_held on the six Start routes, before any Start, buyer session, relay capability or write', async (t) => {
   const { h, observe } = await switchOnHarness(t, { env: { DACS_INTENT_APPROVAL: 'on' } });
   const { user, purchase } = await buyerWithPurchase(h);
   const other = seedHandoffPurchase(h, { accountId: accountOf(h, user), wallet: user.wallet.address, key: 'other' });
-  const body = { address: user.wallet.address, intent: 'intent', signature: 'signature', agreementSignature: 'signature', anchorSignature: 'signature' };
   const check = observe();
   for (const route of PASSIVE_FIRST_ROUTES) {
+    // A Start route answers the hold before it looks up the purchase; switch-on-sessions.test.mjs has its lookup with the hold lifted.
+    const expected = START_ROUTES.includes(route) ? [409, 'purchase_path_held'] : [404, 'not_found'];
     for (const [label, token] of [['changed', 'x'.repeat(purchase.token.length)], ["another purchase's", other.token]]) {
-      const answer = await postJson(h, `/portal/api/purchase/${purchase.id}/${route}`, { ...body, token });
-      assert.deepEqual(answer, { status: 404, body: { error: 'not_found', message: 'operation not found' } }, `${route}: ${label} link`);
+      const answer = await postJson(h, `/portal/api/purchase/${purchase.id}/${route}`, bodyOf(route, { address: user.wallet.address, token }));
+      assert.deepEqual([answer.status, answer.body.error], expected, `${route}: ${label} link`);
       check(0);
     }
   }

@@ -371,6 +371,23 @@ test('a wrong link stops the three delivery routes at the purchase lookup, with 
   for (const table of ['relay_capabilities', 'agreement_create_events']) assert.equal(h.app.db.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get().n, 0, table);
 });
 
+// The hold is lifted here too: as shipped, the Start routes answer it before they look up a purchase.
+test('a wrong link stops the recheck and the six Start routes at the purchase lookup, with no Start, buyer session, relay capability or write', async (t) => {
+  const { h, observe } = await switchOnHarness(t, { env: { DACS_INTENT_APPROVAL: 'on' } });
+  const user = await linkedUser(h), address = user.wallet.address, buyer = { accountId: accountOf(h, user), wallet: address };
+  const purchase = seedHandoffPurchase(h, { ...buyer, key: 'own' }), other = seedHandoffPurchase(h, { ...buyer, key: 'other' });
+  const check = observe();
+  for (const route of ['protocol/recheck', ...START_ROUTES]) {
+    for (const token of ['x'.repeat(purchase.token.length), other.token]) {
+      const answer = await postJson(h, `/portal/api/purchase/${purchase.id}/${route}`, START_ROUTES.includes(route) ? startBody(route, { address, token }) : { address, token });
+      assert.deepEqual(answer, { status: 404, body: { error: 'not_found', message: 'operation not found' } }, route);
+      check(0);
+    }
+  }
+  assert.equal(h.app.services.switchOn.starts.current(purchase.id), null, 'no Start was made');
+  assert.equal(h.app.db.prepare('SELECT COUNT(*) AS n FROM relay_capabilities').get().n, 0, 'no relay capability was minted');
+});
+
 const notFound = { code: 'not_found' };
 const autoEnv = { DACS_PORTAL_AUTO_ADVANCE: 'on', DACS_INTENT_APPROVAL: 'off', DACS_SDK_PURCHASES: 'off' };
 const scopes = 'dacs.account.read dacs.purchases.write';
