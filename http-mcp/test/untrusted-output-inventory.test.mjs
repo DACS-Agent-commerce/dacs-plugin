@@ -9,7 +9,10 @@ import * as saved from '../src/portal/saved-state-view.mjs';
 import { PURCHASED_REPORT_SCRIPT } from '../public/portal/purchased-report.mjs';
 import { fakeDocument } from './helpers/portal-auto-dom.mjs';
 import { modelReport, UNSAFE } from './helpers/model-report.mjs';
-import { SURFACES, HOSTILE, PENDING_P46B, classify, discoverSurfaces, mirrorSource, worlds, purchaseTools, purchasePath } from './helpers/output-surfaces.mjs';
+
+// The inventory lists what every route can answer, so it looks behind the purchase hold, which this fixture lifts first; purchase-hold.test.mjs covers the hold itself.
+await import('./helpers/staged-start-world.mjs');
+const { SURFACES, HOSTILE, PENDING_P46B, classify, discoverSurfaces, mirrorSource, worlds, purchaseTools, purchasePath } = await import('./helpers/output-surfaces.mjs');
 
 const inventory = 'the inventory lists every retained surface that can carry outside text and fails when a surface is added without a row';
 const server = 'src/mcp/server.mjs', routes = 'src/portal/routes.mjs';
@@ -34,7 +37,7 @@ test('the inventory lists every retained surface that can carry outside text and
   await worlds(async world => {
     const found = discoverSurfaces(world);
     await world.drive();
-    if (!process.env.OUTPUT_INVENTORY_CHILD && ['default', 'intent'].includes(world.name)) await world.shapes();
+    if (!process.env.OUTPUT_INVENTORY_CHILD && world.name === 'default') await world.shapes();
     for (const shape of world.reached) reached.add(shape);
     for (const { id, field } of found) {
       const entry = PENDING_P46B.find(row => row.id === id && row.field === field);
@@ -58,6 +61,7 @@ test('the inventory lists every retained surface that can carry outside text and
     [routes, '{poll:{pending:polled.pending,afterMs:1000},', '{echo:req.body.echo,poll:{pending:polled.pending,afterMs:1000},', 'portal:POST ' + purchasePath + '/protocol/recheck#answer.echo'],
     [routes, '...body, ...(error.details', '...body, echo: error.message, ...(error.details', 'portal:error-body#error.echo'],
     [routes, 'return purchaseView(current, ended, identity, purchases.status(current.accountId, current.id).operation.status);', 'if (req.body.echo) return res.status(202).json({ echo: req.body.echo }); return purchaseView(current, ended, identity, purchases.status(current.accountId, current.id).operation.status);', 'branch:POST ' + purchasePath + '/view#202-echo'],
+    ['src/portal/start-intent.mjs', '{ delegation: draftOf(p) });', '{ echo: p, delegation: draftOf(p) });', 'portal:POST ' + purchasePath + '/intent/begin#answer.echo'],
   ]) await checkMirror([{ file, find, replace }], diagnostic);
 });
 
