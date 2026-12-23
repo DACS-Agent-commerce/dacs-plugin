@@ -52,7 +52,7 @@ Two small pieces are adapted from other sources.
   - docs and configuration: `http-mcp/README.md` (its "Provenance" section), `http-mcp/docs/CHATGPT-DEVELOPER-MODE.md`, `DEPLOYMENT-CHECKLIST.md`, `OFFLINE-TESTER.md`, `OVERNIGHT-CORE.md`, `OVERNIGHT-UI.md` and `TESTER-DASHBOARD.md` (all under `http-mcp/docs/`), and `http-mcp/.env.example` (the directory origin setting).
 - The `validateListingArtifact` wiring is adapted from an earlier demo, which was our own code.
 
-Files: 999 (verbatim 388, edited 243, changed here 107, added 261).
+Files: 1008 (verbatim 388, edited 243, changed here 107, added 270).
 
 | Path | Blob | Disposition |
 | --- | --- | --- |
@@ -189,8 +189,17 @@ Files: 999 (verbatim 388, edited 243, changed here 107, added 261).
 | `http-mcp/test/approval-withdrawal-facade.test.mjs` | `a6eb3b678fa95c357f2edfbf852ab16c0a1c842d` | added: check the withdrawal and the seller session policy in the shipped composition |
 | `http-mcp/test/approval-withdrawal-held.test.mjs` | `dcb7bc1f61405330c95f3802ae0b1f0bfe474442` | added: check the withdrawal while purchases are held or off |
 | `http-mcp/test/approval-withdrawal.test.mjs` | `d270007f16b8746928edc6b5d36600ba47dde058` | added: check the withdrawal against a restart, a begin, an approval and a payment |
+| `http-mcp/test/browser/mcp-ui-host.browser.test.mjs` | `4da10086fc14dae87c95f439368c3a452b49db17` | added: browser module-load smoke and initialization timeout/rejection checks for the MCP UI host fixture |
 | `http-mcp/test/browser/tp1-intent.test.mjs` | `e367e025631b93930449e706ca511aee1648467e` | added: page tests of step-by-step signing and of the Start with a known and an unknown wallet profile; then changed here: boot profile read race and failed read cases |
+| `http-mcp/test/enabled-rpc-fixture.test.mjs` | `ecce09b52498e68f2ffac7a0315e4234108d755f` | added: non-browser checks for first-boot harness cleanup, recorded RPC fixture validity, recorder handoff, listing forwarding, missing-protocol refusal and UI host module resolution |
+| `http-mcp/test/fixtures/tp1-observations/block0.json` | `2f39e6cc0eceda6b4acde1937ccc1b5aed52281d` | added: recorded testnet numeric block-zero refusal observation from the pinned SDK |
+| `http-mcp/test/fixtures/tp1-observations/block1.json` | `462df3eff469c89ac652c2c9e6435bb02904114e` | added: recorded testnet block-one observation from the pinned SDK |
+| `http-mcp/test/fixtures/tp1-observations/block2.json` | `29d7edcf110b7da6113a40a8b634f0e1672decde` | added: recorded testnet block-two observation from the pinned SDK |
+| `http-mcp/test/fixtures/tp1-observations/genesis-string-zero.json` | `1b4fdf02440ef3239373273fa389ee7b541d96e8` | added: recorded testnet string-zero genesis observation from the pinned SDK |
+| `http-mcp/test/fixtures/tp1-observations/network.json` | `9e5445242d78ab3cb3b7506f75bf343307f07fc2` | added: recorded testnet network-info observation from the pinned SDK |
 | `http-mcp/test/gate-tp1.test.mjs` | `8b0c7da0e8741b4231eeb5c18da201a636bba44f` | added: tests of the testnet checks before each signature and of the owner of a Start; then changed here: early SDK handle check, note step bounds, claim deadlines and clock, checkVetRefs clearing, interrupted awaits and devnet owner checks |
+| `http-mcp/test/helpers/enabled-rpc.mjs` | `10dcc1cf2bbb6ee64db5fdceb72c6da45a63d0a9` | added: recorded-observation RPC fixture adapter, enabled config helper and shipped-form check |
+| `http-mcp/test/helpers/mcp-ui-host.mjs` | `f41bcd80013d00e4d1e7c0e4729871edb295e2c9` | added: in-process loopback host fixture for MCP Apps UI frames and browser bridge module serving |
 | `http-mcp/test/native-session-capabilities.test.mjs` | `d330378c4e91cf009a6b2a6870fb0a2497a06834` | added: check the native purchase inputs of a buyer session and an unpaid purchase prepared under the hold; then changed here: an evidence reader that is not admitted, a delivery capability that is no object and a missing entry of another part |
 | `http-mcp/test/seller-sdk-proof-handoff.test.mjs` | `2aab7f93f9fe7b45e40af7cf03bc7472e03511a2` | added: check the seller origin and claim of delegated requests |
 | `http-mcp/test/seller-transport-bindings.test.mjs` | `f00ffa33bdc3147db8c9d0863c715e0c9f7d20d1` | added: check one delegated seller transport for each buyer session |
@@ -575,7 +584,7 @@ Files: 999 (verbatim 388, edited 243, changed here 107, added 261).
 | `http-mcp/test/helpers/env-contract-view.mjs` | `95131ee0b7837d1c85d6014dde96f6adee2f224e` | changed here after a verbatim import: single test root and carry-over results |
 | `http-mcp/test/helpers/finalized-payment.mjs` | `ee482c1b5f09d69c1b63eb8257210e199916ba8d` | verbatim |
 | `http-mcp/test/helpers/flows.mjs` | `2d4339090cf98d55c1231f23c22129e3a7db6e49` | verbatim |
-| `http-mcp/test/helpers/harness.mjs` | `94ec6f91368f4c9f731e7c2bcb86a556249faae0` | changed here after a verbatim import: SDK switch configuration and TP-1 codes |
+| `http-mcp/test/helpers/harness.mjs` | `713bcca7aa119cc96ef54abbe05f6bd44b489682` | changed here after a verbatim import: SDK switch configuration and TP-1 codes; then changed here: close the server and remove a harness-owned data directory when the first boot throws |
 | `http-mcp/test/helpers/listener-guard.mjs` | `7915bac5268baf9bfafa259cbe710f1731caf917` | verbatim |
 | `http-mcp/test/helpers/loopback-test-ca.mjs` | `bfe8faf4eea14100728ce274f186af84be20450d` | verbatim |
 | `http-mcp/test/helpers/loopback-test-tls.mjs` | `669b8675efb0be64181ba3fa8137d3e9f0983ea9` | verbatim |
@@ -702,7 +711,7 @@ Files: 999 (verbatim 388, edited 243, changed here 107, added 261).
 | `http-mcp/test/portal-saved-purchase.test.mjs` | `f864454a8cedfb1b70b966b20cadb5ac03353534` | added: tests of the page, ledger and status tools of a purchase that is already saved, in each saved state before and after its window |
 | `http-mcp/test/portal-seller-session-delegation.test.mjs` | `659d927183ade5d10288309b35a36bde8bd6308d` | changed here after a verbatim import: TP-1 debit and approval checks |
 | `http-mcp/test/portal-source-binding.test.mjs` | `2f4c26c02659182573d30fe6b0b494b55a8052c7` | verbatim |
-| `http-mcp/test/portal-states.test.mjs` | `d8947060132028f3000062fbc4afb18a673b6a08` | changed here after a verbatim import: refusal texts, the payment limit and status, ending a purchase on the page, and a purchase that ran out with an unknown outcome |
+| `http-mcp/test/portal-states.test.mjs` | `21a4c4ca39c41bb37c5d9bc83b6631ead1dcc373` | changed here after a verbatim import: refusal texts, the payment limit and status, ending a purchase on the page, and a purchase that ran out with an unknown outcome; then changed here: cover shared settled answers and link expiry on portal recheck polls |
 | `http-mcp/test/portal-unknown-payment.test.mjs` | `d91fe546a678ea50c890b336dea9172d1b92bf59` | added: tests of payment notes and uncertain outcomes across tabs and attempts; then changed here: cover proven unsent native refusals, lost reports, invalidation on contrary evidence, and cross-tab storage events; then changed here: cover wallet state and never-proving codes, real automatic recheck outcomes, fallback unknown-status warning, hidden protocol next step, refused report reasons, and guard conditions |
 | `http-mcp/test/portal-view-bounds.test.mjs` | `8359b586d984a2115c928f9d8e1974030fbf49f4` | added: tests of the bounds of portal answers, and of a delivered report from the view route to the page; then changed here: cover preview eligibility, oversized hash mismatch, BigInt omission, preserved saved signature, and plain-string truncation |
 | `http-mcp/test/portal-wallet-sign.test.mjs` | `660cd223027bcc74100a0de6772836d7297edf73` | added: what the portal's `walletSign` returns for each wallet answer, run from the shipped `portal.js` |
