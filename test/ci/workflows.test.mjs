@@ -283,7 +283,7 @@ const STDIO_VALIDATION = 'node ../scripts/ci/sdk-input.mjs --prepare stdio --can
  * The SHA-256 of .github/workflows/stdio-mcp.yml. Provenance: written fresh in this PR from stdio's workflow tests; no carried source.
  * A change to the file must update this value in the same PR.
  */
-const STDIO_WORKFLOW_SHA256 = '1b4ce931aaa4605ba0be75bc508d92794ff35ee36a9ff64c18ff89adec38aa49';
+const STDIO_WORKFLOW_SHA256 = '03c4ffdd72e5594b1eaa430a04c4e83e6df3117b194deb78de3152e5ffdc278d';
 
 test('stdio-mcp.yml matches its own recorded SHA-256 (written fresh in this PR from stdio\'s workflow tests, no carried source), runs the validation step after the last setup-node and before npm ci, and has the three shared-input additions in both the push and pull-request filters', async (t) => {
   const text = readWorkflow(STDIO_WORKFLOW);
