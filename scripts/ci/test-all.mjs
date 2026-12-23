@@ -81,14 +81,18 @@ function signalGroup(child, signal) {
   } catch { /* the group is already gone */ }
 }
 
-/** Stops the child in progress, with its whole process group: SIGTERM now, SIGKILL if it is still there after the grace period. */
+function groupAlive(child) {
+  try {
+    process.kill(-child.pid, 0);
+    return true;
+  } catch (error) {
+    return error.code === 'EPERM';
+  }
+}
+
+/** Stops the child in progress, with its whole process group: SIGTERM now, SIGKILL after the grace period even if the direct child already closed. */
 function stopChild(graceMs = KILL_GRACE_MS) {
-  const child = running;
-  if (child === null) return;
-  signalGroup(child, 'SIGTERM');
-  setTimeout(() => {
-    if (running === child) signalGroup(child, 'SIGKILL');
-  }, graceMs).unref();
+  running?.stop(graceMs);
 }
 
 function stopRunning(signal) {
@@ -138,26 +142,44 @@ async function runInGroup(command, args, cwd, { env = {}, captureBytes = 0, dead
   if (interrupted) return {};
   return new Promise((resolve) => {
     const child = spawn(command, args, { cwd, stdio: ['inherit', captureBytes ? 'pipe' : 'inherit', 'inherit'], detached: true, env: { ...allowedEnv(), ...env, CI: 'true' } });
-    running = child;
     let captured = Buffer.alloc(0);
     let timedOut = false;
+    let stopped = false;
+    let killed = false;
+    let closed = false;
+    let closeResult = null;
     let deadlineTimer = null;
+    let killTimer = null;
     const clearDeadline = () => {
       if (deadlineTimer !== null) {
         clearTimeout(deadlineTimer);
         deadlineTimer = null;
       }
     };
+    const finish = () => {
+      if (closed && (!stopped || killed)) resolve(closeResult);
+    };
+    const stop = (ms = graceMs) => {
+      if (stopped) return;
+      stopped = true;
+      signalGroup(child, 'SIGTERM');
+      killTimer = setTimeout(() => {
+        signalGroup(child, 'SIGKILL');
+        killed = true;
+        finish();
+      }, ms);
+    };
+    running = { child, stop };
     if (deadlineMs > 0) {
       deadlineTimer = setTimeout(() => {
         timedOut = true;
-        stopChild(graceMs);
+        stop(graceMs);
       }, deadlineMs);
     }
     const refuseOutput = () => {
       if (captured === null) return;
       captured = null;
-      stopChild(graceMs);
+      stop(graceMs);
     };
     child.stdout?.on('data', (chunk) => {
       if (captured === null) return;
@@ -167,14 +189,25 @@ async function runInGroup(command, args, cwd, { env = {}, captureBytes = 0, dead
     child.stdout?.on('error', refuseOutput);
     child.once('error', () => {
       clearDeadline();
+      if (killTimer !== null) clearTimeout(killTimer);
       running = null;
       resolve({ spawnFailed: true });
     });
     child.once('close', (status, signal) => {
       clearDeadline();
       running = null;
+      closed = true;
       const output = captured === null ? { captureFailed: true } : { captured };
-      resolve({ status, signal, ...(timedOut ? { timedOut: true } : {}), ...(captureBytes ? output : {}) });
+      closeResult = { status, signal, ...(timedOut ? { timedOut: true } : {}), ...(captureBytes ? output : {}) };
+      if (stopped) {
+        if (!groupAlive(child)) {
+          clearTimeout(killTimer);
+          killed = true;
+        }
+      } else {
+        signalGroup(child, 'SIGKILL');
+      }
+      finish();
     });
   });
 }

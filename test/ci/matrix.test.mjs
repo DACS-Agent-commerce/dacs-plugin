@@ -1013,3 +1013,24 @@ test('the buyer runner calls the real verifier once and starts nothing after any
   refuses('the buyer runner starts no later child while the archive download is not built', UNAVAILABLE, 'archive download unavailable');
   await Promise.all(running);
 });
+
+test('a surviving grandchild that ignores SIGTERM is killed with SIGKILL after the grace period even when the direct child already closed', async () => {
+  const fixture = makeBuyerRunnerFixture();
+  const gcPidFile = beside(fixture, 'grandchild.pid');
+  const childCode = `
+    const { spawn } = require('node:child_process');
+    spawn(process.execPath, ['-e', ${JSON.stringify(`process.on('SIGTERM', () => {}); require('node:fs').writeFileSync(${JSON.stringify(gcPidFile)}, String(process.pid)); setTimeout(() => {}, 15000);`)}], { stdio: 'ignore' });
+    process.on('SIGTERM', () => process.exit(0));
+    setTimeout(() => {}, 15000);
+  `;
+  let gcPid = null;
+  try {
+    const result = await callRunner(fixture, { call: 'runInGroup', args: [process.execPath, ['-e', childCode], '/', { deadlineMs: 1200, graceMs: 200 }] });
+    gcPid = Number(textOf(gcPidFile));
+    assert.ok(Number.isInteger(gcPid) && gcPid > 0, 'grandchild started');
+    assert.equal(result.found.timedOut, true);
+    assert.equal(isRunning(gcPid), false, 'grandchild process group was sent SIGKILL');
+  } finally {
+    if (gcPid && isRunning(gcPid)) try { process.kill(gcPid, 'SIGKILL'); } catch { /* gone */ }
+  }
+});
