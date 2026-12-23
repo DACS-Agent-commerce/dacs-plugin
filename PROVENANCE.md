@@ -52,7 +52,7 @@ Two small pieces are adapted from other sources.
   - docs and configuration: `http-mcp/README.md` (its "Provenance" section), `http-mcp/docs/CHATGPT-DEVELOPER-MODE.md`, `DEPLOYMENT-CHECKLIST.md`, `OFFLINE-TESTER.md`, `OVERNIGHT-CORE.md`, `OVERNIGHT-UI.md` and `TESTER-DASHBOARD.md` (all under `http-mcp/docs/`), and `http-mcp/.env.example` (the directory origin setting).
 - The `validateListingArtifact` wiring is adapted from an earlier demo, which was our own code.
 
-Files: 860 (verbatim 450, edited 247, changed here 45, added 118).
+Files: 862 (verbatim 450, edited 247, changed here 45, added 120).
 
 | Path | Blob | Disposition |
 | --- | --- | --- |
@@ -766,9 +766,9 @@ Files: 860 (verbatim 450, edited 247, changed here 45, added 118).
 | `stdio-mcp/buyer/src/activation.mjs` | `6ae1ad80bc3f030bc45816e929ff67fd05e506a8` | added: keeps the plugin's own purchase switch on hold, apart from the SDK's |
 | `stdio-mcp/buyer/src/adapters.mjs` | `5d2ce4b1c7430010286fbcd91ca57d6231453c57` | edited: from `src/adapters.mjs` (blob `09f64f8bbbabcf2f1449718ddc4bfd031cb14886`). The loopback reader aborts a slow request or body and discards late results. Both simulated actions record their step. |
 | `stdio-mcp/buyer/src/admission.mjs` | `7a92eec250ca8cd5b265da83965c6e36909aed7a` | edited: ported from the earlier buyer runtime (source SHA-256 `4cf82b9355d0d2ae1261a62ab58bd2fbc801499e35940180a924bbf2b8f11f23`). Reword comments, require an injected fetch, enforce canonical HTTPS, bound streaming reads, retain reader errors, check the saved connection at both effect fences and let overlapping checks take turns within their own deadlines. |
-| `stdio-mcp/buyer/src/chain-reader.mjs` | `d3c0af68112df34c96a3a757475f2c9514f480a8` | added: read one storage program or one account from the testnet RPC, with a deadline, a size limit and no redirects |
 | `stdio-mcp/buyer/src/approval-records.mjs` | `294fcb3736682360282e6c99d0960e7aeac4b4c2` | added: builds, checks and reads the buyer approval records |
 | `stdio-mcp/buyer/src/approval-terminal.mjs` | `d635fb4be4720f7ef5b2fbef2d8390fc4fb672a2` | added: acquire the controlling terminal and check complete writes. Prepare and revoke links under each lease. |
+| `stdio-mcp/buyer/src/chain-reader.mjs` | `d3c0af68112df34c96a3a757475f2c9514f480a8` | added: read one storage program or one account from the testnet RPC, with a deadline, a size limit and no redirects |
 | `stdio-mcp/buyer/src/demo.mjs` | `8bc7c20a487b22e752162b1289652404a773e397` | edited: from the contributed buyer source (SHA-256 `e7b7c5f886943a6ea7bf58fca8b93829afcdb4de50ad5ff7c9efe7aff0117a8c`), run the production buyer factory with local approvals and keep simulated receipts separate from tool results. |
 | `stdio-mcp/buyer/src/directory.mjs` | `5a0953acd70dc62df53981d35a41ff72bab5add1` | edited: combine the buyer projections with bounded Directory reads, required HTTPS origins, coded errors and duplicate evidence |
 | `stdio-mcp/buyer/src/engine.mjs` | `185d7cec9e19a6aa39d49e38456a29a3efc0d96c` | changed here after a verbatim import: use public offline planning and receipt checks, check coordinates by wallet mode, await budgets and publish completion after saving; the `STOP` file also stops writes, like `KILL`, so the engine and the wallet obey the same files; then changed here: import the built files from inside the package |
@@ -791,10 +791,10 @@ Files: 860 (verbatim 450, edited 247, changed here 45, added 118).
 | `stdio-mcp/buyer/src/wallet.mjs` | `49068e8e0fe120284934dd561506b9faaffb9724` | edited: from `3540f0975beaf6944b25a182be41ae8c316e1ad4` at `stdio-mcp/buyer/src/wallet.mjs` (source SHA-256 `8dffbc3469459e37af3a08b8852ef66ae154c45ee809c7d00df64fc7a6780d35`). The wallet checks storage creation against the approved terms and a separate transaction preview. Changed here to re-export the purchase-only actions; then changed here: use the offline fee and shared price bound; then changed here: import the built files from inside the package; then changed here: take the signed message size limit from the approval records |
 | `stdio-mcp/buyer/src/write-fee.mjs` | `dc7baab7a162c85ccc0a1f13e3d356a7f8931ad1` | added: offline fee in DEM and base units; then changed here: import the built files from inside the package |
 | `stdio-mcp/buyer/test/buyer/admission.test.mjs` | `3408b3c5dc94e54b11e2c2a0b7c366e54e474596` | edited: ported from the earlier buyer runtime (source SHA-256 `2fafe48ec6a20e88f0be2c86e06e270c6d745e03c036e6ff02aad9da500b854e`). Use reserved hosts, deterministic clocks and a configured live endpoint. Compare the SDK record and check fetch injection, reader limits, causes, repeat reads, saved bindings at both fences and overlapping checks. |
-| `stdio-mcp/buyer/test/buyer/chain-reader.test.mjs` | `500a4eec008101417cb3e1e6c3abbf9e60f9a236` | added: check the chain reader's requests, limits, refusals and cleanup |
 | `stdio-mcp/buyer/test/buyer/approval-records.test.mjs` | `44cf3473f0806d65b535798c45b22b9a3a007f48` | added: tests of the buyer approval records |
 | `stdio-mcp/buyer/test/buyer/approval-terminal.test.mjs` | `52fed562f21ae65735e5d1bb2b41dd95edf0c18c` | added: detached terminal and injected file operations exercise lease failures and closure. Check order, disconnects, stopped writes and the fee cap through the buyer; then changed here: load the real Listing reader. |
 | `stdio-mcp/buyer/test/buyer/budget.test.mjs` | `e5704e726645e81dafc67b3499869f268181a7cd` | added: tests of the stage debits and the fee ceiling; then changed here: import the staged built files |
+| `stdio-mcp/buyer/test/buyer/chain-reader.test.mjs` | `500a4eec008101417cb3e1e6c3abbf9e60f9a236` | added: check the chain reader's requests, limits, refusals and cleanup |
 | `stdio-mcp/buyer/test/buyer/delegation-fixture.mjs` | `c6b8ecc1901e10725f72137012718bcc55c09677` | added: a synthetic session delegation for the approval record tests |
 | `stdio-mcp/buyer/test/buyer/demo.test.mjs` | `cf8e5aae0a421dd46addf9a889220b53526fd55c` | edited: from the contributed buyer source (SHA-256 `ca5a214e71342c8048529fff4694ec710c101d766f9945fa8bcf950d7b444a24`), use the buyer launcher and isolated temporary directory. Compare the demo buyer with the CLI. |
 | `stdio-mcp/buyer/test/buyer/directory.test.mjs` | `2129ad32f9660ffda227348aecc5e11466c75eea` | edited: integrate offline client and transport tests with the buyer projection tests and check response limits and duplicate handling |
@@ -846,6 +846,8 @@ Files: 860 (verbatim 450, edited 247, changed here 45, added 118).
 | `stdio-mcp/commands/demos-onboard.md` | `7c2f187772845f801d0cced18a967a0c52442a2c` | verbatim |
 | `stdio-mcp/commands/demos-verify-receipt.md` | `3859eb3b0c8375a3e08cff9d0d733e87b0a3c47e` | verbatim |
 | `stdio-mcp/docs/MANDATES.md` | `ddfa22924388adcc07fc785ab870aebc1e3b6631` | verbatim |
+| `stdio-mcp/docs/thin-plugin-workflow.yml` | `85a45bda45249bfa87b51e6b4eb1f23692826681` | added: an example of the pending checker job, written fresh; it is not an installed workflow |
+| `stdio-mcp/docs/thin-plugin.md` | `9c49825d1fd7e922ed83765484ebe90c77ace9f8` | added: the guide to the purchase-path checker, written fresh from the checker's source |
 | `stdio-mcp/package-lock.json` | `d6df39197a4fa49b732b89ae6ce2c1c025cbf881` | changed here after a verbatim import: declares ajv, which a Directory unit test imports, as a devDependency; then changed here: core, client and node by exact version, demosdk 4.0.34 and the avsc override |
 | `stdio-mcp/package.json` | `7c91f46c809405efd1a5d51a031d506e69fbe9a6` | changed here after a verbatim import: add the buyer test command with per-title failure checks. The buyer tests stage the built storage transaction module first.. Add the buyer launch command; then changed here: every command that runs buyer code stages the built files first. |
 | `stdio-mcp/scripts/launch.mjs` | `dce5b8037684221b23a52eabcd7928d8bef33ef6` | changed here after a verbatim import: quotes the plugin folder for a POSIX shell in the missing-build command |
@@ -882,7 +884,7 @@ Files: 860 (verbatim 450, edited 247, changed here 45, added 118).
 | `stdio-mcp/test/helpers.ts` | `d3268f22e3aa85f7436ee7788372c1b1cb5291cc` | edited: mock RPC uses a reserved .invalid host and counts as the known testnet as a test double |
 | `stdio-mcp/test/integration/testnet-read.test.ts` | `c98ead67551b8f5e1f2233eae41e26cb973f5abd` | edited: RPC comes from DEMOS_RPC_URL; the test skips without it |
 | `stdio-mcp/test/live/testnet-write-cycle.ts` | `8d2fcf26bb53751e43eeba5bddc3c5ce69dd5df2` | edited: RPC comes from DEMOS_RPC_URL; the driver skips without it |
-| `stdio-mcp/test/thin-plugin-inventory.test.mjs` | `4e4ba7e8c3e8944014e4adbaab2717c191d69376` | changed here: check the optional module for each buyer tool. |
+| `stdio-mcp/test/thin-plugin-inventory.test.mjs` | `b1aac69eb8a57c467b4f952bab75027a31808585` | changed here: check the optional module for each buyer tool; then changed here: compare the checker guide and its example workflow with the checker. |
 | `stdio-mcp/test/unit/alignment.test.ts` | `93121f7475c19cd5b5e7db79fdb9bde9331a1c49` | edited: comments and test names: internal review and process references removed; no behaviour change |
 | `stdio-mcp/test/unit/buyer-stage-key.test.ts` | `995570142d7663f3a4c82c879f2d4e167a568e9d` | added: tests that the buyer's reservation keys match the spend ledger's |
 | `stdio-mcp/test/unit/confirmation.test.ts` | `f640b29fe6ecd72a4adf79995e9317e04ee6fc5a` | edited: comments and test names: internal review and process references removed; no behaviour change |
