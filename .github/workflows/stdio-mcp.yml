@@ -9,7 +9,7 @@ on:
       - 'package.json'
       - 'package-lock.json'
   push:
-    branches: ['**']
+    branches: [main, phase0-completion]
     paths:
       - 'stdio-mcp/**'
       - '.github/workflows/stdio-mcp.yml'
