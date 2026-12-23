@@ -84,6 +84,11 @@ The app refuses a different schema at startup with
 for an unfinished purchase before buying again. To start without it, this
 pre-release build needs a fresh data directory.
 
+First settle every open payment and Agreement CREATE with the old build, because
+the new directory does not know what the wallets already sent. Keep the old
+directory whole, with its database and `wallet-journal.sqlite` together, and copy
+only `participant-enrollment.json` to the new one.
+
 ## Retirement
 
 For a claimed delivery, post canonical JSON with `token`, `hash` and `history` to

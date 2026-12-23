@@ -27,12 +27,14 @@ A cancelled purchase stays eligible for readback because payment may arrive late
 
 ## Holds
 
-A held purchase remains read-back-only, with two exceptions. The unsent Agreement
+A held purchase remains read-back-only, with three exceptions. The unsent Agreement
 plan of an ended purchase is released when the server's delivery record proves
 that no wallet fetched it, also after a restart, and also after a changed wallet
 link while no payment was handed out. The buyer's No, or the end of its time,
 also ends an open held purchase when no wallet fetched its Agreement request.
-Neither signs or sends anything. There is no operator release.
+The buyer can also withdraw the approval of a held purchase, which only saves
+the withdrawal. None of these signs or sends anything. There is no operator
+release.
 While the constant purchase hold (`src/sdk/purchase-hold.mjs`) is set, purchase
 actions, payment relay grant issuance, and Agreement CREATE `claim` and `pass`
 refuse with `purchase_path_held` (409 on the portal) before `recovery_held`,
