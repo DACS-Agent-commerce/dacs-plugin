@@ -71,10 +71,10 @@ whether the row is delivered or still pending.
 | stdio typecheck and unit tests | `npm run typecheck`, `npm test` in `stdio-mcp` | pack the pinned source, validate with `sdk-input --prepare stdio`, seed a fresh cache and install in `stdio-mcp` | 20.19.0 and 22.23.3 | `stdio-mcp.yml` | P54b2 | delivered |
 | Checker regression suite | `node --test test/thin-plugin.test.mjs` in `stdio-mcp`, when present | run-owned preparation: stdio's root (and the buyer root) installed and `npm run build` | 22.23.3 | `import-check.yml` | P54c2c | pending: P54c2c |
 | W-6 import check, both plugins | `node scripts/ci/import-check.mjs` with `prepare --plugin <name>` and `check --plugin <name>` for `http-mcp` and `stdio`, then `finalize` | per plugin: `sdk-input`, materialization, fresh installs and, for stdio, the build | 22.23.3 | `import-check.yml` | P54c1a, P54c1b, P54c2c | pending: P54c2c |
-| Buyer execution suite | `node --test --test-concurrency=1 buyer/test/buyer/*.test.mjs` in `stdio-mcp`, when present | `sdk-input --prepare buyer`, then stdio's root and the buyer root installed and `npm run build` in stdio | 22.23.3 | `import-check.yml`, buyer job | P54c2c | pending: P54c2c |
-| Buyer runtime refusal on the floor | the buyer's refusal tests only, once they exist | `sdk-input --prepare buyer`, install both stdio and buyer roots, and `npm run build` in stdio on the floor leg before refusal tests only | 20.19.0 | `import-check.yml`, buyer-floor job | P49e | pending: P49e |
+| Buyer execution suite | `node --test --test-concurrency=1 buyer/test/buyer/*.test.mjs` in `stdio-mcp`, when present | `sdk-input --prepare buyer`, then stdio's root and the buyer root installed and `npm run build` in stdio | 22.23.3 | `import-check.yml`, job `buyer` | P54c2d | pending: P54c2d |
+| Buyer runtime refusal on the floor | the buyer's refusal tests only, once they exist | `sdk-input --prepare buyer`, install both stdio and buyer roots, and `npm run build` in stdio on the floor leg before refusal tests only | 20.19.0 | `import-check.yml`, job `buyer-floor` | P49e | pending: P49e |
 
-A pending row is never credited. `npm run test:all` runs the matrix in order for
+A pending row is never credited and starts nothing. `npm run test:all` runs the matrix in order for
 our own runs while the repository is private: it validates each delivered row's
 SDK input, then runs its commands, and prints `test-all: <suite>: <result>` for
 every row. It runs every suite with `CI=true`, as Actions does, so suites that
@@ -83,8 +83,17 @@ is unverifiable, else 0. A row is unverifiable when its suite is absent, its SDK
 input is unavailable, its job runs on a Node major version this run is not on
 (so the stdio row is always unverifiable here: run its commands by hand on the
 other Node version and record that run), or it is pending. It stops the
-suite it is running when interrupted. It installs nothing: run the preparation
-commands of the matrix first.
+suite it is running when interrupted. For the root, http-mcp and stdio rows it
+installs nothing: run the preparation commands of the matrix first.
+
+The checker, import-check and buyer rows have runners of their own, which stay
+unused while those rows are pending. The first two share one new folder outside
+the checkout, where the import check prepares both plugins. The buyer runner
+needs the approval record of the SDK archives in `DACS_BUYER_APPROVAL_RECORD`:
+it installs only archives that `scripts/ci/verify-buyer-archives.mjs` has just
+checked against that record, and replaces `node_modules` and `dist` in
+`stdio-mcp`. That check cannot fetch the archives yet, so the runner always stops
+before npm.
 
 Two things come from the environment. The root tests need the pinned gitleaks:
 set `GITLEAKS_BIN` to the binary the bounded installer placed, or put it on
