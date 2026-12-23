@@ -4,6 +4,7 @@ import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
 import {fileURLToPath} from 'node:url';
 import {cli} from './pty-child.test.mjs';
+import {EXPIRED} from '../../src/page.mjs';
 const exec=promisify(execFile),entry=fileURLToPath(new URL('../../scripts/demo-offline.mjs',import.meta.url));
 const options={env:{TMPDIR:process.env.TMPDIR,PATH:process.env.PATH??'/usr/bin:/bin'},timeout:20_000};
 test('offline executable drives real stdio and Start/Pay pages to fixture delivery and zero-spend receipt',async()=>{
@@ -24,6 +25,15 @@ test('the offline demo buyer is composed by the production factory',async()=>{
   assert.deepEqual(demo.events,production.events);
   assert.deepEqual(demo.names,production.names);
   assert.equal(demo.status.structuredContent.status,'simulated_complete');
+});
+test('the offline demo buyer refuses an expired approval and a changed price for those exact reasons',async()=>{
+  const price={kind:'fixed',amount:'2',currency:'DEM'};
+  const [expired,drift]=await Promise.all([cli({demo:true,expire:true}),cli({demo:true,step:2,change:{price}})]);
+  for(const [run,reason,wallet] of [[expired,EXPIRED,[]],[drift,'quote_changed',['start']]]) {
+    assert.equal(run.reason,reason);
+    assert.deepEqual(run.buy.structuredContent,{error:'buyer_operation_refused'});
+    assert.deepEqual(run.events.filter(event=>['start','purchase'].includes(event)),wallet);
+  }
 });
 test('demo refuses unexpected arguments',async()=>{
   await assert.rejects(exec(process.execPath,[entry,'--live'],options),error=>error.code===1 && error.stderr.includes('Usage:'));

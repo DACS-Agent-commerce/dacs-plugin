@@ -9,32 +9,38 @@ import { fileURLToPath } from 'node:url';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
-import { createLoopbackSeller, fixtureOffer } from './adapters.mjs';
+import { createLoopbackSeller, createOfflineWallet, fixtureOffer } from './adapters.mjs';
 import { EXPIRED } from './page.mjs';
 import { createBuyerServerFromEnv } from './server.mjs';
 
 const self = fileURLToPath(import.meta.url);
 const delivery = 'Synthetic report from the offline fixture seller.';
 
-// The controller can inspect a simulated receipt without adding it to a tool response.
+// The simulated wallet saves its receipts for the controller. No tool response carries one.
 async function fixtureBuyer(origin, dir) {
-  const save = (name, value) => writeFileSync(join(dir, name), JSON.stringify(value), { flag: 'wx' });
+  const receipts = [];
+  function observe({ fn, phase, value: wallet }) {
+    if (fn !== createOfflineWallet || phase !== 'return') return;
+    for (const step of ['start', 'purchase']) {
+      const simulate = wallet[step];
+      wallet[step] = async (...args) => {
+        receipts.push(await simulate(...args));
+        writeFileSync(join(dir, 'receipts'), JSON.stringify(receipts));
+        return receipts.at(-1);
+      };
+    }
+  }
   const env = { DACS_BUYER_WALLET_MODE: 'offline', DACS_BUYER_FIXTURE_ORIGIN: origin, DEMOS_STATE_DIR: dir };
-  const host = await createBuyerServerFromEnv(env, {
-    clock: () => Date.now() + (existsSync(join(dir, 'expire')) ? 300_001 : 0),
-    observe({ step, purchase, error, walletCalls }) {
-      if (step) return save(String(step), walletCalls);
-      const failure = [EXPIRED, 'quote_changed'].find(reason => reason === error?.message);
-      save('result', { receipt: purchase?.receipt, failure, calls: walletCalls });
-    },
-  });
+  const host = await createBuyerServerFromEnv(env, { runtimeDeps: { observe },
+    clock: () => Date.now() + (existsSync(join(dir, 'expire')) ? 300_001 : 0) });
   const transport = new StdioServerTransport();
   process.stdin.once('end', () => void transport.close());
   await host.connect(transport);
 }
 
 async function scenario(kind, links, write) {
-  const dir = mkdtempSync(join(tmpdir(), 'offline-')), offer = fixtureOffer();
+  const dir = mkdtempSync(join(tmpdir(), 'offline-')), offer = fixtureOffer(), saved = join(dir, 'receipts');
+  const receipts = () => existsSync(saved) ? JSON.parse(readFileSync(saved)) : [];
   const seller = createServer((req, res) => {
     res.setHeader('content-type', 'application/json');
     res.setHeader('x-dacs-simulation', 'simulated-fixture');
@@ -64,33 +70,28 @@ async function scenario(kind, links, write) {
       };
       assert.equal(await request(''), 200);
       const before = step === 'Start' ? 0 : 1;
-      assert.equal(readFileSync(join(dir, String(before + 1)), 'utf8'), String(before));
+      assert.equal(receipts().length, before);
       write(`${step} card: wallet calls before approval ${before}.`);
       if (kind === 'expired') {
         writeFileSync(join(dir, 'expire'), '');
+        await buying.then(() => assert.rejects(request('/approve')));
         break;
       }
       if (kind === 'drift' && step === 'Pay') offer.price.amount = '2';
       assert.equal(await request('/approve'), 200);
       write(`${step} approved through local page (synthetic human).`);
     }
-    const result = await buying;
-    const { receipt, failure, calls } = JSON.parse(readFileSync(join(dir, 'result')));
-    if (kind !== 'success') {
-      assert.equal(result.isError, true);
-      assert.equal(calls, kind === 'expired' ? 0 : 1);
-      assert.equal(failure, kind === 'expired' ? EXPIRED : 'quote_changed');
-      write((kind === 'expired' ? 'Expired approval refused: ' : 'Price drift refused: ') + failure);
-      return;
-    }
-    const { purchaseId } = result.structuredContent;
-    const status = await call('dacs_purchase_status', { purchaseId });
-    assert.equal(status.structuredContent.status, 'simulated_complete');
-    assert.equal(calls, 2);
+    const result = await buying, made = receipts();
+    assert.deepEqual([!!result.isError, made.length], { success: [false, 2], drift: [true, 1], expired: [true, 0] }[kind]);
+    if (kind === 'expired') return write('Expired approval refused: ' + EXPIRED);
+    const [{ purchaseId }, receipt] = made;
+    const { status } = (await call('dacs_purchase_status', { purchaseId })).structuredContent;
+    assert.equal(status, kind === 'drift' ? 'pay_refused' : 'simulated_complete');
+    if (kind === 'drift') return write('Price drift refused: quote_changed');
     assert.equal(receipt.actualSpendOs, '0');
     assert.equal(receipt.transactionHash, null);
     write('Status: simulated_complete; wallet calls 2 (Start, Pay); actual spend 0.');
-    assert.equal(receipt.purchaseId, purchaseId);
+    assert.deepEqual([receipt.purchaseId, result.structuredContent.purchaseId], [purchaseId, purchaseId]);
     offer.result = delivery;
     const delivered = await createLoopbackSeller(origin).quote(coords.listingId);
     assert.equal(delivered.result, delivery);
