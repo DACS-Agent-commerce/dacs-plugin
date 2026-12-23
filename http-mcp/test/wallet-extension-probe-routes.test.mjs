@@ -39,8 +39,8 @@ const legacy = {
   // The purchase page says when its link expires.
   // Each payment is compared with the purchase the buyer approved before the wallet is asked.
   // The Agreement page offers "No, end this purchase", and an unproven payment is told as unknown in place of its code.
-  // Step-by-step signing refuses an unknown wallet profile and SDK purchase terms, and the wallet is told what the page knows.
-  'portal.js': 'caf6faba09f3685e9379de0ce9b5fade97920cdb859c89dd38cab57e9a5d9765',
+  // Step-by-step signing refuses an unknown wallet profile and SDK purchase terms, the wallet waits for the boot profile read, and it is told what the page knows.
+  'portal.js': 'b2780982c72bf8d3ae1b5d4c6714c582355f6808d0e267d7ff5323e6e20c8c17',
   'portal.css': '89a42fa639c0cdd45a5fdd51ec33a4a9fcb218f2017e8528615c263687d3cb49',
 };
 

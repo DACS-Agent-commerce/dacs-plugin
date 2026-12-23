@@ -86,6 +86,32 @@ for (const page of PAGES) {
       assert.deepEqual(opened.map(({ sdk }) => sdk), [pageSdk]);
     }
   });
+
+  test(`useEmbeddedWallet waits for the boot profile read and leaves the wallet closed after a failed read (${page})`, async () => {
+    // Boot race: opening while detectSimulatedProfile is still pending waits for it before taking pageSdk.
+    let release, calls = 0;
+    const held = new Promise((resolve) => { release = resolve; });
+    const racing = portalHarness(pending, async () => { if (++calls === 1) await held; return { ok: true, data: { writes: 'off' } }; }, { page, pageSdk: 'boot' }), opened = [];
+    racing.context.load = async () => ({ openEmbeddedWallet: async (_root, options) => { opened.push(options); return { ready: Promise.resolve(), destroy() {} }; } });
+    const boot = vm.runInContext('detectSimulatedProfile()', racing.context);
+    const opening = vm.runInContext('useEmbeddedWallet()', racing.context);
+    await flush();
+    assert.deepEqual(opened, []);
+    release();
+    await Promise.all([boot, opening]);
+    assert.deepEqual(opened.map(({ sdk }) => sdk), [false]);
+    // Failed boot read: even if a later profile fetch succeeds, the wallet stays closed with the present message.
+    for (const first of [{ ok: false, data: { writes: 'off' } }, { ok: true, brokenJson: true }, { ok: true, data: {} }]) {
+      let n = 0;
+      const h = portalHarness(pending, async () => (++n === 1 ? first : { ok: true, data: { writes: 'off' } }), { page, pageSdk: 'boot' }), got = [];
+      h.context.load = async () => ({ openEmbeddedWallet: async (_root, options) => { got.push(options); return { ready: Promise.resolve(), destroy() {} }; } });
+      await vm.runInContext('detectSimulatedProfile()', h.context);
+      await assert.rejects(vm.runInContext('useEmbeddedWallet()', h.context));
+      assert.deepEqual(got, []);
+      assert.equal(h.document.getElementById('embedded-choice').hidden, false);
+      assert.equal(h.document.getElementById('wallet-status').textContent, 'The experimental embedded wallet could not be loaded on this page.');
+    }
+  });
 }
 
 test('the hooked start branch is reached before the step-by-step refusal', async () => {
