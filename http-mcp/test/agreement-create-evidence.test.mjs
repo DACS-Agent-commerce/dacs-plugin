@@ -852,6 +852,29 @@ test('a retire request whose history opens with signing-started is saved as pend
   assert.deepEqual([w.spy.calls, w.events()], [[], []]);
 });
 
+test('an earlier retirement note that names a signature or non-empty history blocks a nonce proof and refuses readback_only, also during a read', async t => {
+  for (const body of [{ ...neverSigned, history: startedHistory }, signed, { ...signed, history: openedHistory }]) {
+    const w = await retirementWorld(t, [observed(8)]);
+    assert.deepEqual(await w.retire(body), pendingRetirement);
+    await refused(w.retire(), 'readback_only');
+    if (body.hash !== null) {
+      await refused(w.retire({ ...neverSigned, history: startedHistory }), 'readback_only');
+      await refused(w.retire({ ...signed, hash: 'ab'.repeat(32) }), 'readback_only');
+    }
+    assert.deepEqual([w.spy.calls, w.events()], [[], expectedEvents(w, 'pending', body)]);
+    assert.deepEqual([w.health(), (await w.view()).retirement], ['pending-retirement', 'pending-retirement']);
+  }
+  for (const body of [{ ...neverSigned, history: startedHistory }, { ...signed, history: openedHistory }]) {
+    const read = heldRead(), w = await retirementWorld(t, [read.read]);
+    const empty = w.retire();
+    await Promise.race([read.started, empty]);
+    assert.deepEqual(await w.retire(body), pendingRetirement);
+    read.resolve(observed(8));
+    await refused(empty, 'readback_only');
+    assert.deepEqual(w.events(), expectedEvents(w, 'pending', body));
+  }
+});
+
 test('a retire request with a malformed history, a null hash beside a history, an unusable retained request or the wrong authority is refused before any nonce read or write', async t => {
   const w = await retirementWorld(t, [observed(8)]);
   const held = { kind: 'signed-held', stage: 'dispatch', passId: 'approval' };

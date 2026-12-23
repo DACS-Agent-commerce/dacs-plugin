@@ -29,6 +29,10 @@ const FEE_LIMIT = /^[1-9][0-9]{0,18}$/;
 const signedAt = history => (history[0]?.kind === 'signing-started' ? 1 : 0);
 /** Whether a history says only that signing started: no signed bytes were saved, so it comes without a transaction hash. */
 export const onlySigningStarted = history => history.length === 1 && history[0]?.kind === 'signing-started';
+const EMPTY_HISTORY_DIGEST = sha256Hex(canonicalize([]));
+/** Whether a retained retirement event already named a signature or a non-empty history. */
+export const retirementStarted = retained => retained.some(({ kind, body }) => kind === 'retirement' && body.state !== 'retired'
+  && (body.hash !== null || body.historyDigest !== EMPTY_HISTORY_DIGEST));
 
 // What a shape-checked presented history proves about dispatch. The server holds its own reading of the wallet's
 // dispatch-history rule (the wallet's browser module is never loaded here); the test table keeps the two equal.
@@ -288,6 +292,8 @@ export function createAgreementCreateDelivery({ db, starts, gates, now = () => D
       if (retained.some(({ kind, body }) => kind === 'browser-stage' && body.stage === 'broadcast-accepted')
         || retainedAttemptOpen(retained, hash) || unknownConfirmation(retained)
         || retained.some(({ kind, body }) => ['browser-stage', 'pass'].includes(kind) && (hash === null || body.hash !== hash))
+        || (retirementStarted(retained) && ((hash === null && history.length === 0)
+          || retained.some(({ kind, body }) => kind === 'retirement' && body.hash !== null && body.hash !== hash)))
         || (hash !== null && !safeSignedHistory(history))) fail('readback_only');
 
       const { planned } = binding;

@@ -6,7 +6,7 @@
 import express from 'express';
 import { canonicalize } from '@kynesyslabs/dacs';
 import { OperationError } from '../operations.mjs';
-import { CREATE_JOURNAL_HEADER, onlySigningStarted, retainedRetirementBinding } from './agreement-create-delivery.mjs';
+import { CREATE_JOURNAL_HEADER, onlySigningStarted, retainedRetirementBinding, retirementStarted } from './agreement-create-delivery.mjs';
 import { createLaneView, walletLane } from './agreement-create-lane.mjs';
 import { authenticate, readCanonicalBody } from './agreement-create-routes.mjs';
 import { AGREEMENT_CREATE_JOURNAL_MAX_BYTES as journalLimit, AGREEMENT_CREATE_RESULT_MAX_BYTES as resultLimit,
@@ -60,7 +60,7 @@ async function retireRequest(delivery, row, { hash, history }, readRetirementNon
   if (hash === null && history.length === 0 && typeof readRetirementNonce === 'function') {
     const retained = delivery.events(row.delivery_id);
     const latest = retained.findLast(event => event.kind === 'retirement');
-    if (latest?.body.state !== 'retired' && !retained.some(event => ['browser-stage', 'pass'].includes(event.kind))) {
+    if (latest?.body.state !== 'retired' && !retirementStarted(retained) && !retained.some(event => ['browser-stage', 'pass'].includes(event.kind))) {
       nonceProof = await readProof(readRetirementNonce, binding);
     }
   }
