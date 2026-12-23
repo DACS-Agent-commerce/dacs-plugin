@@ -910,6 +910,8 @@ async function purchaseFlow(id) {
     const note = noteless.includes(view.status) ? null : paymentNotes.read(id);
     if (note) nodes.push(...paymentWarning(note));
     if (proven) nodes.push(el('p', { class: 'warn', role: 'alert' }, unsentText(view.status)));
+    // A native payment paused by a stop is checked further only when the buyer asks for it.
+    const resumable = view.writesSuspended === true && !ev.outcomeUnknown && !!ev.protocol?.nativePayment && UNKNOWN_STATUSES.has(view.status);
     if (ev.outcomeUnknown) nodes.push(el('p', { class: 'warn', role: 'alert' }, ev.next), recheckAction()); else
     if (view.status === 'agreement_pending') {
       const agreementOnly = ev.protocol?.limits?.payment === 'held';
@@ -979,6 +981,7 @@ async function purchaseFlow(id) {
       nodes.push(el('p', {}, ev.next ?? 'Nothing more to do here. Check status in ChatGPT.'));
       if (view.verification?.outcome && !view.paymentStatus) nodes.push(el('p', { class: 'muted' }, `Verification: ${view.verification.outcome}`));
     }
+    if (resumable) nodes.push(el('p', {}, 'Checking this payment was paused while writes were stopped. Use “Re-check DACS steps” to continue. No payment is sent again.'), recheckAction());
     const statusText = view.paymentStatus || (typeof unsent === 'object' && unsent?.ended && UNKNOWN_STATUSES.has(view.status) ? 'Payment status: unknown. Do not pay again.' : null);
     for (const text of [view.ended?.text, proven ? null : statusText]) if (text) nodes.push(el('p', { role: 'status' }, text));
     flow(...compact(...nodes));

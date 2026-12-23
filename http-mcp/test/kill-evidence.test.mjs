@@ -22,6 +22,8 @@ import { createLogger } from '../src/util/log.mjs';
 import { linkedUser } from './helpers/flows.mjs';
 import { postJson, purchaseArgs, switchOnHarness } from './helpers/switch-on-world.mjs';
 import { BUYER, HOUR, PUBLIC_ORIGIN } from './helpers/relay-world.mjs';
+import { matchingPayment } from './helpers/approved-record.mjs';
+import { portalHarness, tabStorage } from './helpers/portal-auto-harness.mjs';
 
 const SILENT_LOGGER = createLogger({ level: 'error', sink: () => {} });
 const HASH_1 = '1'.repeat(64);
@@ -46,7 +48,7 @@ async function postJsonRaw(origin, path, body) {
   return { status: response.status, body: await response.json() };
 }
 
-function reportWorld(t, { withRecorder = true, activeReport, verifyDealImpl, protocolRecheckImpl } = {}) {
+function reportWorld(t, { withRecorder = true, activeReport, verifyDealImpl, protocolRecheckImpl, portalAutoAdvance = 'off', domain = { mode: 'public-chain-read' } } = {}) {
   const dataDir = mkdtempSync(join(tmpdir(), 'dacs-kill-report-'));
   t.after(() => rmSync(dataDir, { recursive: true, force: true }));
   const db = openDatabase(join(dataDir, 'state.db'));
@@ -63,11 +65,11 @@ function reportWorld(t, { withRecorder = true, activeReport, verifyDealImpl, pro
   db.prepare('INSERT INTO wallets (address, account_id, scheme, linked_at, link_challenge_id) VALUES (?, ?, ?, ?, ?)')
     .run(BUYER, account.id, 'ed25519', new Date(now()).toISOString(), ch.challengeId);
 
-  const tokens = new WeakMap();
+  const tokens = new WeakMap(), held = new Set();
   const calls = [];
   const baseTerms = {
     profile: 'dacs-chatgpt-plugin/fixed-price-dem-purchase/v1', operation: 'purchase',
-    network: 'demos-testnet', rail: 'demos-native:DEM', domain: { mode: 'public-chain-read' },
+    network: 'demos-testnet', rail: 'demos-native:DEM', domain,
     buyer: { accountId: account.id, wallet: BUYER },
     seller: { claim: 'did:demos:agent:' + 'c'.repeat(64), payee: '0x' + 'd'.repeat(64) },
     listing: { listingId: 'item-1', version: 1, contentHash: HASH_1, anchor: null },
@@ -76,11 +78,11 @@ function reportWorld(t, { withRecorder = true, activeReport, verifyDealImpl, pro
     approvalExpiresAt: new Date(now() + HOUR).toISOString(),
     protocol: { profile: 'dacs-chatgpt-plugin/sr2-wallet-agreement/v1', jobId: 'job-r1' },
   };
-  const seed = (key, status = 'payment_handoff') => {
+  const seed = (key, status = 'payment_handoff', protocol = {}) => {
     const { operation, handoffToken } = ops.createIdempotent({
       accountId: account.id, kind: 'purchase', idempotencyKey: key, request: { key },
       status, terms: baseTerms, termsHash: contentHash(baseTerms), expiresAt: new Date(now() + HOUR).toISOString(),
-      state: { protocol: { stage: 'payment-handoff' } },
+      state: { protocol: { stage: 'payment-handoff', ...protocol } },
     });
     return { id: operation.id, token: handoffToken, accountId: account.id };
   };
@@ -95,11 +97,20 @@ function reportWorld(t, { withRecorder = true, activeReport, verifyDealImpl, pro
     },
     portalEvidence(snapshot) {
       if (!tokens.has(snapshot)) throw new OperationError('not_found', 'snapshot not from facade');
-      return { paymentMode: 'native', reportedTxHash: snapshot.state?.reportedTxHash ?? null, protocol: snapshot.state?.protocol ?? { stage: 'payment-handoff' } };
+      return { paymentMode: 'native', reportedTxHash: snapshot.state?.reportedTxHash ?? null, protocol: snapshot.state?.protocol ?? { stage: 'payment-handoff' },
+        ...(snapshot.status === 'settled_verified' ? { receipt: { txHash: snapshot.state.reportedTxHash, verifiedAt: snapshot.updatedAt } } : {}) };
+    },
+    // The native payment is handed out once, as the terms name it.
+    async prepareHandoff({ operationId, token }) {
+      db.prepare("UPDATE operations SET status = 'payment_handoff' WHERE id = ? AND status = 'approved'").run(operationId);
+      return { operation: purchases.portalOperation(operationId, token), payload: matchingPayment(baseTerms, BUYER, { nonce: 7 }) };
     },
     planRunning(snapshot) {
       if (!tokens.has(snapshot)) throw new OperationError('not_found', 'snapshot not from facade');
       return false;
+    },
+    status(accountId, id) {
+      return { operation: purchases.portalOperation(id, ops.handoffTokenFor(id)), history: ops.history(id), recoveryHeld: held.has(id) };
     },
     async reportWalletResult(args) {
       calls.push(['reportWalletResult', args]);
@@ -121,7 +132,7 @@ function reportWorld(t, { withRecorder = true, activeReport, verifyDealImpl, pro
   };
   const purchaseReportRecorder = withRecorder ? createPurchaseReportRecorder({ db, ops, now }) : null;
   const config = {
-    publicOrigin: PUBLIC_ORIGIN, dataDir, portalAutoAdvance: 'off', intentApproval: 'off',
+    publicOrigin: PUBLIC_ORIGIN, dataDir, portalAutoAdvance, intentApproval: 'off',
     showcaseWalkthrough: 'off', showcaseReportView: false, showcaseLedger: false, sellerIdentities: 'off',
     embeddedWallet: { writes: 'off' }, identityWrites: 'held',
   };
@@ -134,7 +145,7 @@ function reportWorld(t, { withRecorder = true, activeReport, verifyDealImpl, pro
   });
   const app = express();
   app.use(router);
-  return { dataDir, db, ops, purchases, stopGuard, calls, seed, app };
+  return { dataDir, db, ops, purchases, stopGuard, calls, seed, app, held };
 }
 
 test('/report records passively under KILL on the enabled app without active continuation, handles SDK stop-seam races, maps refusal codes, and refuses when recorder is absent', async (t) => {
@@ -269,3 +280,96 @@ test('/report records passively for a suspended purchase after KILL removal and 
   assert.equal(world.calls[0][1].txHash, HASH_2, 'newest recorded hash reaches verifyDeal');
   assert.equal(world.calls[0][1].attachOnly, true);
 });
+
+const CHAIN = 'b'.repeat(64);
+const PINNED = { profile: 'testnet-tp1', evidenceMode: 'testnet-tp1-pinned', network: 'demos-testnet', chainIdentity: CHAIN, methods: ['sendTransaction'] };
+const LAYERS = { transfer: 'not-observed', dacsPurchase: 'not-evidenced', service: 'not-delivered', completedCopies: 'not-exchanged', humanAcceptance: 'not-recorded' };
+const RECHECK = 'Re-check DACS steps';
+const PAGES = [['plain', 'off'], ['auto-advance', 'on']];
+
+// The mounted router with a purchase that carries a native payment, and `open()`: the shipped page over HTTP to that router.
+async function pageWorld(t, portalAutoAdvance, page) {
+  const world = reportWorld(t, {
+    portalAutoAdvance, domain: { mode: 'public-chain-read', network: PINNED.network, chainIdentity: CHAIN },
+    verifyDealImpl: async (args, purchases, ops, db) => {
+      // As the client does: only a call that may attach the hash it names settles the purchase.
+      const settles = args.attachOnly === true && args.txHash !== undefined;
+      if (settles) db.prepare("UPDATE operations SET status = 'settled_verified', state = json_set(state, '$.reportedTxHash', ?) WHERE id = ?").run(args.txHash, args.operationId);
+      return { operation: purchases.portalOperation(args.operationId, ops.handoffTokenFor(args.operationId)),
+        verification: { outcome: settles ? 'verified' : args.attachOnly ? 'not_broadcast' : 'readback_only' } };
+    },
+  });
+  const server = await listenApp(world.app), kill = join(world.dataDir, 'KILL');
+  t.after(() => server.close());
+  async function open(p, { noted = false, onSend = () => {} } = {}) {
+    const { status, terms, termsHash } = world.ops.get(p.accountId, p.id), sent = [], shared = tabStorage();
+    if (noted) shared.setItem(`dacs:payment:${p.id}`, JSON.stringify({ nonce: 7, txHash: HASH_1 }));
+    const h = portalHarness({ status }, null, { page, shared, token: p.token, profile: PINNED, fixture: { id: p.id, terms, termsHash, address: BUYER },
+      transport: (path, options) => { sent.push([path.split('/').slice(5).join('/'), JSON.parse(options.body)]); return fetch(`${server.origin}${path}`, options); } });
+    h.context.fakeProvider.request = async (request) => { h.wallet.push(request); onSend(); return { success: true, data: { hash: HASH_1 } }; };
+    t.after(() => h.destroy());
+    const flow = h.document.getElementById('flow'), buttons = () => flow.querySelectorAll('button');
+    await h.start();
+    return { h, sent, text: () => flow.text, labels: () => buttons().map((button) => button.text),
+      click: (label) => buttons().find((button) => button.text === label).fire('click') };
+  }
+  const post = (p, route, body = {}) => postJsonRaw(server.origin, `/portal/api/purchase/${p.id}/${route}`, { token: p.token, ...body });
+  return { world, open, post, stop: () => writeFileSync(kill, ''), go: () => rmSync(kill), seed: (key, status) => world.seed(key, status, { nativePayment: {}, layers: LAYERS }) };
+}
+
+for (const [page, portalAutoAdvance] of PAGES) {
+  test(`${page} page: a payment reported while the stop file is there is verified after the removal by one click, and by nothing before it`, async (t) => {
+    const w = await pageWorld(t, portalAutoAdvance, page), p = w.seed('page-resume', 'approved');
+    const { h, sent, text, labels, click } = await w.open(p, { onSend: w.stop });
+    await click('Send payment from wallet');
+    assert.deepEqual(sent.at(-1), ['report', { token: p.token, txHash: HASH_1 }]);
+    assert.deepEqual(w.world.db.prepare('SELECT tx_hash FROM purchase_wallet_reports WHERE operation_id = ?').all(p.id).map((row) => row.tx_hash), [HASH_1]);
+    assert.ok(text().includes('Payment outcome unknown'), 'the payment is noted on the page');
+    assert.deepEqual(labels(), [RECHECK], 'one click is offered beside the noted payment');
+
+    // Under the stop a click only learns that writes are stopped, and after the removal time alone resumes nothing.
+    await click(RECHECK);
+    assert.deepEqual(w.world.ops.get(p.accountId, p.id).status, 'payment_handoff');
+    w.go();
+    const before = sent.length;
+    for (let i = 0; i < 4; i++) await h.clock.advance(10000);
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    assert.ok(sent.slice(before).every(([route, body]) => ['auto/recheck', 'view'].includes(route) && body.resume === undefined), JSON.stringify(sent));
+    assert.equal(w.world.calls.some(([, args]) => args.attachOnly), false, 'nothing resumes without a click');
+    assert.equal(w.world.stopGuard.isSuspended(p.id), true);
+    assert.deepEqual(labels(), [RECHECK]);
+
+    await click(RECHECK);
+    assert.deepEqual(sent.filter(([, body]) => body.resume).at(-1), ['protocol/recheck', { token: p.token, resume: true }]);
+    assert.deepEqual(w.world.calls.filter(([, args]) => args.attachOnly).map(([name, args]) => [name, args.txHash]), [['verifyDeal', HASH_1]]);
+    assert.equal(w.world.ops.get(p.accountId, p.id).status, 'settled_verified');
+    assert.ok(text().includes('settled_verified') && text().includes(HASH_1), text());
+    assert.equal(w.world.stopGuard.isSuspended(p.id), false);
+    assert.equal(h.wallet.length, 1, 'the wallet was asked for one payment');
+  });
+
+  test(`${page} page: each native payment status offers the resuming click only while its row is there, also beside a noted payment`, async (t) => {
+    const w = await pageWorld(t, portalAutoAdvance, page), auto = page === 'auto-advance';
+    for (const status of ['payment_handoff', 'payment_uncertain', 'broadcast_reported']) for (const noted of [false, true]) {
+      const label = `${status} noted=${noted}`, open = w.seed(`open-${label}`, status), paused = w.seed(`paused-${label}`, status);
+      // Without a row the default page has no click, and the automatic page keeps its Re-check, which only reads.
+      const plain = await w.open(open, { noted });
+      assert.deepEqual(plain.labels(), auto ? [RECHECK] : [], label);
+      assert.ok(!plain.text().includes('was paused while writes were stopped'), label);
+      if (auto) {
+        await plain.click(RECHECK);
+        assert.deepEqual(plain.sent.at(-1), ['auto/recheck', { token: open.token }], label);
+      }
+      w.stop();
+      assert.equal((await w.post(paused, 'report', { txHash: HASH_2 })).status, 200, label);
+      w.go();
+      const shown = await w.open(paused, { noted });
+      assert.deepEqual(shown.labels(), [RECHECK], label);
+      assert.ok(shown.text().includes('was paused while writes were stopped'), label);
+      w.world.calls.length = 0;
+      await shown.click(RECHECK);
+      assert.deepEqual([shown.sent.at(-1), w.world.calls.length, w.world.ops.get(paused.accountId, paused.id).status],
+        [['protocol/recheck', { token: paused.token, resume: true }], 1, 'settled_verified'], label);
+    }
+  });
+}
