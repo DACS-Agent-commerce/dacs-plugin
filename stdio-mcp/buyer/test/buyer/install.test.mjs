@@ -64,7 +64,7 @@ test('both manifests, both lock files and the checker config pin core, client an
 test('every stdio script that runs buyer code stages the built files first', () => {
   const {scripts} = readJson('../../../package.json');
   const running = Object.keys(scripts).filter(name => /\bbuyer\/(src|test)\//.test(scripts[name]));
-  assert.deepEqual(running.sort(), ['start:buyer', 'test:buyer', 'test:buyer:expected', 'test:buyer:installed']);
+  assert.deepEqual(running.sort(), ['start:buyer', 'test:buyer', 'test:buyer:expected', 'test:buyer:floor', 'test:buyer:installed']);
   for (const name of running) assert.equal(scripts['pre' + name], 'node buyer/scripts/stage-config.mjs', name);
 });
 

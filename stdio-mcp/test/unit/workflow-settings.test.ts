@@ -256,6 +256,8 @@ test('package.json: the scripts CI runs are the typecheck, unit tests, thin-plug
     'node --test test/thin-plugin-scan.test.mjs test/thin-plugin.test.mjs test/thin-plugin-report.test.mjs test/thin-plugin-inventory.test.mjs',
     'tsc -p tsconfig.json',
   ]);
+  // The whole folder, so that a new floor test runs in the buyer workflow without another change.
+  assert.equal(scripts['test:buyer:floor'], 'node --test --test-concurrency=1 buyer/test/floor/*.test.mjs');
   // A project .npmrc can set script-shell or node-options, so that every npm run exits 0.
   assert.ok(!fs.existsSync(path.join(dir, '.npmrc')), 'stdio-mcp/.npmrc exists');
 });

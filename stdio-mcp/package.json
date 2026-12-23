@@ -38,6 +38,8 @@
     "test:buyer": "node --test --test-concurrency=1 buyer/test/buyer/*.test.mjs",
     "pretest:buyer:expected": "node buyer/scripts/stage-config.mjs",
     "test:buyer:expected": "node ../http-mcp/scripts/run-test-files.mjs . \"${TMPDIR:?}/buyer-results.jsonl\" 600 --known buyer/known-failures.json --expected buyer/expected-failures.json buyer/test/buyer/*.test.mjs",
+    "pretest:buyer:floor": "node buyer/scripts/stage-config.mjs",
+    "test:buyer:floor": "node --test --test-concurrency=1 buyer/test/floor/*.test.mjs",
     "pretest:buyer:installed": "node buyer/scripts/stage-config.mjs",
     "test:buyer:installed": "node --test buyer/test/installed/install-archive.test.mjs",
     "validate:plugin": "claude plugin validate .",
