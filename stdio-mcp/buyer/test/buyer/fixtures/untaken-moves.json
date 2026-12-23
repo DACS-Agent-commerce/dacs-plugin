@@ -1,0 +1,407 @@
+{
+  "openAfterStepBack": {
+    "journal": {
+      "version": 2,
+      "revision": 3,
+      "active": null,
+      "entries": {},
+      "purchases": {},
+      "reservations": [
+        {
+          "intentId": "f7d3f1ec-b496-4f83-9c6b-848243adff6e",
+          "purchaseId": "purchase",
+          "stage": "anchor",
+          "key": "[\"purchase\",\"anchor\"]",
+          "parts": {
+            "priceOs": "0",
+            "networkFeeOs": "18000000000",
+            "storageFeeOs": "2000000000"
+          },
+          "state": "linked",
+          "ledgerRevision": 0
+        },
+        {
+          "intentId": "1bdf84bd-fa39-4e10-90f4-457bfa186b3d",
+          "purchaseId": "purchase",
+          "stage": "payment",
+          "key": "[\"purchase\",\"payment\"]",
+          "parts": {
+            "priceOs": "1000000000",
+            "networkFeeOs": "18000000000",
+            "storageFeeOs": "0"
+          },
+          "state": "linked",
+          "ledgerRevision": 0
+        }
+      ],
+      "moves": [
+        {
+          "key": "[\"purchase\",\"anchor\"]",
+          "stage": "anchor",
+          "moveId": "first:anchor",
+          "state": "open"
+        },
+        {
+          "key": "[\"purchase\",\"payment\"]",
+          "stage": "payment",
+          "moveId": "first:payment",
+          "state": "open"
+        }
+      ]
+    },
+    "ledger": {
+      "version": 1,
+      "days": {
+        "2028-02-29": "39000000000"
+      },
+      "keyedReservations": [
+        {
+          "key": "[\"purchase\",\"anchor\"]",
+          "purchaseId": "purchase",
+          "stage": "anchor",
+          "day": "2028-02-29",
+          "parts": {
+            "priceOs": "0",
+            "networkFeeOs": "18000000000",
+            "storageFeeOs": "2000000000"
+          },
+          "remaining": {
+            "priceOs": "0",
+            "networkFeeOs": "18000000000",
+            "storageFeeOs": "2000000000"
+          },
+          "revision": 0,
+          "released": false,
+          "settlements": [],
+          "moves": []
+        },
+        {
+          "key": "[\"purchase\",\"payment\"]",
+          "purchaseId": "purchase",
+          "stage": "payment",
+          "day": "2028-02-29",
+          "parts": {
+            "priceOs": "1000000000",
+            "networkFeeOs": "18000000000",
+            "storageFeeOs": "0"
+          },
+          "remaining": {
+            "priceOs": "1000000000",
+            "networkFeeOs": "18000000000",
+            "storageFeeOs": "0"
+          },
+          "revision": 0,
+          "released": false,
+          "settlements": [],
+          "moves": []
+        }
+      ]
+    }
+  },
+  "doneAfterStepBack": {
+    "journal": {
+      "version": 2,
+      "revision": 4,
+      "active": null,
+      "entries": {},
+      "purchases": {},
+      "reservations": [
+        {
+          "intentId": "f7d3f1ec-b496-4f83-9c6b-848243adff6e",
+          "purchaseId": "purchase",
+          "stage": "anchor",
+          "key": "[\"purchase\",\"anchor\"]",
+          "parts": {
+            "priceOs": "0",
+            "networkFeeOs": "18000000000",
+            "storageFeeOs": "2000000000"
+          },
+          "state": "linked",
+          "ledgerRevision": 0
+        },
+        {
+          "intentId": "1bdf84bd-fa39-4e10-90f4-457bfa186b3d",
+          "purchaseId": "purchase",
+          "stage": "payment",
+          "key": "[\"purchase\",\"payment\"]",
+          "parts": {
+            "priceOs": "1000000000",
+            "networkFeeOs": "18000000000",
+            "storageFeeOs": "0"
+          },
+          "state": "linked",
+          "ledgerRevision": 0
+        }
+      ],
+      "moves": [
+        {
+          "key": "[\"purchase\",\"anchor\"]",
+          "stage": "anchor",
+          "moveId": "first:anchor",
+          "state": "done"
+        },
+        {
+          "key": "[\"purchase\",\"payment\"]",
+          "stage": "payment",
+          "moveId": "first:payment",
+          "state": "done"
+        }
+      ]
+    },
+    "ledger": {
+      "version": 1,
+      "days": {
+        "2028-02-29": "39000000000"
+      },
+      "keyedReservations": [
+        {
+          "key": "[\"purchase\",\"anchor\"]",
+          "purchaseId": "purchase",
+          "stage": "anchor",
+          "day": "2028-02-29",
+          "parts": {
+            "priceOs": "0",
+            "networkFeeOs": "18000000000",
+            "storageFeeOs": "2000000000"
+          },
+          "remaining": {
+            "priceOs": "0",
+            "networkFeeOs": "18000000000",
+            "storageFeeOs": "2000000000"
+          },
+          "revision": 0,
+          "released": false,
+          "settlements": [],
+          "moves": []
+        },
+        {
+          "key": "[\"purchase\",\"payment\"]",
+          "purchaseId": "purchase",
+          "stage": "payment",
+          "day": "2028-02-29",
+          "parts": {
+            "priceOs": "1000000000",
+            "networkFeeOs": "18000000000",
+            "storageFeeOs": "0"
+          },
+          "remaining": {
+            "priceOs": "1000000000",
+            "networkFeeOs": "18000000000",
+            "storageFeeOs": "0"
+          },
+          "revision": 0,
+          "released": false,
+          "settlements": [],
+          "moves": []
+        }
+      ]
+    }
+  },
+  "doneAfterStop": {
+    "journal": {
+      "version": 2,
+      "revision": 4,
+      "active": null,
+      "entries": {},
+      "purchases": {},
+      "reservations": [
+        {
+          "intentId": "386137fd-a337-43ef-859a-9240445b1743",
+          "purchaseId": "purchase",
+          "stage": "anchor",
+          "key": "[\"purchase\",\"anchor\"]",
+          "parts": {
+            "priceOs": "0",
+            "networkFeeOs": "18000000000",
+            "storageFeeOs": "2000000000"
+          },
+          "state": "linked",
+          "ledgerRevision": 0
+        },
+        {
+          "intentId": "4db286f9-f522-41c7-9fbb-89428066739b",
+          "purchaseId": "purchase",
+          "stage": "payment",
+          "key": "[\"purchase\",\"payment\"]",
+          "parts": {
+            "priceOs": "1000000000",
+            "networkFeeOs": "18000000000",
+            "storageFeeOs": "0"
+          },
+          "state": "linked",
+          "ledgerRevision": 0
+        }
+      ],
+      "moves": [
+        {
+          "key": "[\"purchase\",\"anchor\"]",
+          "stage": "anchor",
+          "moveId": "first:anchor",
+          "state": "done"
+        },
+        {
+          "key": "[\"purchase\",\"payment\"]",
+          "stage": "payment",
+          "moveId": "first:payment",
+          "state": "done"
+        }
+      ]
+    },
+    "ledger": {
+      "version": 1,
+      "days": {
+        "2028-02-28": "39000000000"
+      },
+      "keyedReservations": [
+        {
+          "key": "[\"purchase\",\"anchor\"]",
+          "purchaseId": "purchase",
+          "stage": "anchor",
+          "day": "2028-02-28",
+          "parts": {
+            "priceOs": "0",
+            "networkFeeOs": "18000000000",
+            "storageFeeOs": "2000000000"
+          },
+          "remaining": {
+            "priceOs": "0",
+            "networkFeeOs": "18000000000",
+            "storageFeeOs": "2000000000"
+          },
+          "revision": 0,
+          "released": false,
+          "settlements": [],
+          "moves": []
+        },
+        {
+          "key": "[\"purchase\",\"payment\"]",
+          "purchaseId": "purchase",
+          "stage": "payment",
+          "day": "2028-02-28",
+          "parts": {
+            "priceOs": "1000000000",
+            "networkFeeOs": "18000000000",
+            "storageFeeOs": "0"
+          },
+          "remaining": {
+            "priceOs": "1000000000",
+            "networkFeeOs": "18000000000",
+            "storageFeeOs": "0"
+          },
+          "revision": 0,
+          "released": false,
+          "settlements": [],
+          "moves": []
+        }
+      ]
+    }
+  },
+  "doneAfterStopBetweenStages": {
+    "journal": {
+      "version": 2,
+      "revision": 4,
+      "active": null,
+      "entries": {},
+      "purchases": {},
+      "reservations": [
+        {
+          "intentId": "8f5fea9e-ff3d-4fcb-959b-f2c48b7d7687",
+          "purchaseId": "purchase",
+          "stage": "anchor",
+          "key": "[\"purchase\",\"anchor\"]",
+          "parts": {
+            "priceOs": "0",
+            "networkFeeOs": "18000000000",
+            "storageFeeOs": "2000000000"
+          },
+          "state": "linked",
+          "ledgerRevision": 0
+        },
+        {
+          "intentId": "b5a1c856-3518-4aaf-a87d-cb38ba353945",
+          "purchaseId": "purchase",
+          "stage": "payment",
+          "key": "[\"purchase\",\"payment\"]",
+          "parts": {
+            "priceOs": "1000000000",
+            "networkFeeOs": "18000000000",
+            "storageFeeOs": "0"
+          },
+          "state": "linked",
+          "ledgerRevision": 0
+        }
+      ],
+      "moves": [
+        {
+          "key": "[\"purchase\",\"anchor\"]",
+          "stage": "anchor",
+          "moveId": "first:anchor",
+          "state": "done"
+        },
+        {
+          "key": "[\"purchase\",\"payment\"]",
+          "stage": "payment",
+          "moveId": "first:payment",
+          "state": "done"
+        }
+      ]
+    },
+    "ledger": {
+      "version": 1,
+      "days": {
+        "2028-02-28": "19000000000",
+        "2028-02-29": "20000000000"
+      },
+      "keyedReservations": [
+        {
+          "key": "[\"purchase\",\"anchor\"]",
+          "purchaseId": "purchase",
+          "stage": "anchor",
+          "day": "2028-02-29",
+          "parts": {
+            "priceOs": "0",
+            "networkFeeOs": "18000000000",
+            "storageFeeOs": "2000000000"
+          },
+          "remaining": {
+            "priceOs": "0",
+            "networkFeeOs": "18000000000",
+            "storageFeeOs": "2000000000"
+          },
+          "revision": 1,
+          "released": false,
+          "settlements": [],
+          "moves": [
+            {
+              "id": "first:anchor",
+              "revision": 1,
+              "fromDay": "2028-02-28",
+              "toDay": "2028-02-29",
+              "amountOs": "20000000000"
+            }
+          ]
+        },
+        {
+          "key": "[\"purchase\",\"payment\"]",
+          "purchaseId": "purchase",
+          "stage": "payment",
+          "day": "2028-02-28",
+          "parts": {
+            "priceOs": "1000000000",
+            "networkFeeOs": "18000000000",
+            "storageFeeOs": "0"
+          },
+          "remaining": {
+            "priceOs": "1000000000",
+            "networkFeeOs": "18000000000",
+            "storageFeeOs": "0"
+          },
+          "revision": 0,
+          "released": false,
+          "settlements": [],
+          "moves": []
+        }
+      ]
+    }
+  }
+}
