@@ -29,6 +29,9 @@ export function paymentStatusText({ status, outcome }) {
   return `Payment status: unknown. Do not pay again.${status === 'broadcast_reported' ? '' : ' You can ask to cancel; the cancel checks the wallet once more.'}`;
 }
 
+/** Returns the text of a purchase whose time to approve is over while a wallet may have its request. `place` shows the result. */
+export const outcomeUnknownText = (id, place = 'This page') => `The time to approve this purchase is over. It is not known whether your wallet signed or sent something for it. Do not start or pay it a second time. Keep your order number: ${id}. ${place} shows the result once the server finds it on the chain.`;
+
 /** Returns what an attempt to end a purchase did (endAgreement's answer), or null when it changed nothing worth telling. */
 export function purchaseEndedText({ state, page, buyerSigned }) {
   if (state === 'ended') return `${buyerSigned ? 'No transaction' : 'Nothing'} was signed and nothing was paid. This purchase has ended.`;

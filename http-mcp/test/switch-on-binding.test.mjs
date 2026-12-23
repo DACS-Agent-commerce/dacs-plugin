@@ -88,6 +88,23 @@ test('after a successful startup binding, the recheck and the CREATE challenge, 
   assert.equal(databaseRows(h.app.db), rows);
 });
 
+test('after a successful startup binding, a changed purchase link and the link of another purchase answer 404 not_found on the recheck and the three Start routes, before any Start, buyer session, relay capability or write', async (t) => {
+  const { h, observe } = await switchOnHarness(t, { env: { DACS_INTENT_APPROVAL: 'on' } });
+  const { user, purchase } = await buyerWithPurchase(h);
+  const other = seedHandoffPurchase(h, { accountId: accountOf(h, user), wallet: user.wallet.address, key: 'other' });
+  const body = { address: user.wallet.address, intent: 'intent', signature: 'signature', agreementSignature: 'signature', anchorSignature: 'signature' };
+  const check = observe();
+  for (const route of PASSIVE_FIRST_ROUTES) {
+    for (const [label, token] of [['changed', 'x'.repeat(purchase.token.length)], ["another purchase's", other.token]]) {
+      const answer = await postJson(h, `/portal/api/purchase/${purchase.id}/${route}`, { ...body, token });
+      assert.deepEqual(answer, { status: 404, body: { error: 'not_found', message: 'operation not found' } }, `${route}: ${label} link`);
+      check(0);
+    }
+  }
+  assert.equal(h.app.services.switchOn.starts.current(purchase.id), null, 'no Start was made');
+  assert.equal(h.app.db.prepare('SELECT COUNT(*) AS n FROM relay_capabilities').get().n, 0, 'no relay capability was minted');
+});
+
 test('after a successful startup binding, the wallet report answers 409 purchase_path_held before a buyer session or node read, and 404 not_found for a purchase with no proven buyer session, with nothing written', async (t) => {
   const { h, node, observe } = await switchOnHarness(t);
   const [a, b] = [await linkedUser(h), await linkedUser(h)];

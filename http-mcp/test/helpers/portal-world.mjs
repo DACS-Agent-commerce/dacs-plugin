@@ -29,7 +29,7 @@ export function purchaseService({ operation = purchaseOperation(), answers = {} 
     portalOperation(id, token) { calls.push({ name: 'portalOperation', argument: { id, token } }); return operation; },
     portalEvidence() { return { protocol: null }; },
     planRunning() { return false; },
-    status() { return { history: [] }; },
+    status() { return { operation, history: [] }; },
     verifyDeal: active('verifyDeal'),
   };
   for (const name of ['issueApprovalChallenge', 'approve', 'prepareHandoff', 'nativePaymentLane', 'reportWalletResult', 'agreementIdentity', 'agreementPlan',

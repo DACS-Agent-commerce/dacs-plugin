@@ -646,6 +646,18 @@ for (const auto of [false, true]) {
         assert.ok(!ended.text().includes(PAYMENT_UNKNOWN_SHORT), `dropped at ${terminal}: ${ended.text()}`);
       }
 
+      // An answer that the time to approve is over with an unknown outcome ends the proof: only that text stands, and nothing is offered to sign or pay.
+      const RAN_OUT = 'The time to approve this purchase is over. TEST outcome not known.';
+      const ranOut = open({ auto, shared: tabStorage(), evidence: NATIVE_NEXT, report: DIRECT_NO_TX, wallet: walletWithHistory(refusal('user_rejected')),
+        recheck: autoView('awaiting_approval', null, { evidence: { evidence: { ...NATIVE_NEXT.evidence, outcomeUnknown: true, next: RAN_OUT } } }) });
+      await ranOut.start();
+      await ranOut.click('Send payment from wallet');
+      checkProven(ranOut, auto, NOT_SENT);
+      await ranOut.click('Re-check DACS steps');
+      assert.ok(ranOut.text().includes(RAN_OUT), ranOut.text());
+      assert.doesNotMatch(ranOut.text(), /Nothing was sent|Nothing was paid|Send payment from wallet|Approve exact terms/);
+      assert.ok(!ranOut.text().includes(PROTOCOL_NEXT), ranOut.text());
+
       // Moving from payment_handoff to cancelled keeps the proof and shows the cancelled text.
       const cancelled = open({ auto, shared: tabStorage(), report: DIRECT_NO_TX, wallet: walletWithHistory(refusal('user_rejected')),
         recheck: autoView('cancelled', null) });

@@ -70,7 +70,7 @@ import { PURCHASE_SERVICE_ACTIVE, PURCHASE_SERVICE_PASSIVE, createPurchasesOff, 
 import { loadParticipantEnrollment } from './participant-enrollment.mjs';
 import { assertAgreementMode, assertPurchasePathOpen, purchasePathHeld } from './purchase-hold.mjs';
 import { createSessionWalletParts } from './session-wallet-parts.mjs';
-import { anchorStands, endAgreement, lastAnchorEvent, releaseUnsentAgreement, withWalletRelease } from './unsent-agreement.mjs';
+import { anchorStands, endAgreement, lastAnchorEvent, releaseUnsentAgreement, shownPurchase, withWalletRelease } from './unsent-agreement.mjs';
 import { withWithdrawalGuard } from './approval-withdrawal.mjs';
 import { assertCurrentLocal, bindingChanged, createSessionPolicyFor, endpointProofFor } from './seller-transport-inputs.mjs';
 
@@ -778,7 +778,7 @@ function createPassiveReaders({ ops, accounts, now, open, settled, buildReader, 
  * get_listing; `purchases`, frozen with the client service's member names;
  * `startupRefusal(operationId, token)`, the startup failure's error for a
  * purchase its token authenticates, else null; `endPurchase`, a buyer's No or a
- * page that ran out; the one `starts`, `delivery` and `relayAccess`; `createSwitchOnEvidencePorts`, `createNativeTransportFor`,
+ * page that ran out; `shownPurchase`, the status the page and the chat show; the one `starts`, `delivery` and `relayAccess`; `createSwitchOnEvidencePorts`, `createNativeTransportFor`,
  * `createTp1Relay` and `createSignedAdmission({ tp1Relay })` (the signed relay
  * admission over that relay, or null); `admittedBindingFor(operation)`, the binding of the
  * buyer session of a purchase `readPurchase` returned, or null; and `close`, which ends the
@@ -1203,6 +1203,7 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
     verifier: atStartup?.verifier ?? Object.freeze({ verify: async () => { throw refused(); } }),
     startupRefusal: (operationId, token) => (!startupResult.ok && ops.getByHandoff(operationId, token) ? refused() : null),
     endPurchase,
+    shownPurchase: ({ accountId, operationId, status }) => shownPurchase({ ops, delivery, accountId, operationId, status, now }),
     /**
      * Returns the frozen evidence ports `{ delivery, starts, purchases, readPurchase, recorder, chain, journal }`, the
      * process's own members by reference. `readPurchase(operationId, token)` is the purchase its handoff token

@@ -5,6 +5,7 @@ const WAITING=['agreement-signing','agreement-anchored','committed','seller-comm
 export function purchasePhase(view){
   const p=view.evidence?.protocol;
   if(FAILED.includes(view.status)||p?.stage?.endsWith('-rejected')||p?.stage==='completed')return 'ended';
+  if(view.evidence?.outcomeUnknown)return 'readback';
   if(['awaiting_approval','approved'].includes(view.status))return 'approval';
   if(['payment_handoff','broadcast_reported','payment_uncertain'].includes(view.status))return 'readback';
   if(view.status==='agreement_pending')return !p?.notSaved&&(p?.stage==='identity'||view.autoAdvance?.requiresSignature!==false)?'approval':'readback';

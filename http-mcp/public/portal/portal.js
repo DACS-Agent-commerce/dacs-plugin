@@ -653,12 +653,12 @@ async function purchaseFlow(id) {
   // it is, without a signature.
   async function savedPlan() {
     const view = await api(`/portal/api/purchase/${id}/view`, { token });
-    const p = view.evidence?.protocol;
-    if (view.status === 'agreement_pending' && p?.stage === 'agreement-signing' && !p.notSaved) {
+    const p = view.evidence?.protocol, pending = view.status === 'agreement_pending' && !view.evidence?.outcomeUnknown;
+    if (pending && p?.stage === 'agreement-signing' && !p.notSaved) {
       log('The Agreement plan is saved; continuing from it. Nothing before the Agreement is signed again.');
       return api(`/portal/api/purchase/${id}/agreement/plan`, { token });
     }
-    if (view.status !== 'agreement_pending') {
+    if (!pending) {
       render(view);
       return false;
     }
@@ -865,20 +865,21 @@ async function purchaseFlow(id) {
     // names the "Approve DEM testnet purchase" step it stands in for, because
     // existing tests outside core find these pages by those phrases.
     let heading;
-    if (view.status === 'agreement_pending') heading = sim('Review and sign the DACS Agreement');
-    else if (simulatedProfile) heading = view.status === 'awaiting_approval' ? 'Approve simulated DEM purchase (SIMULATED fixture, not Demos testnet)' : 'Simulated DEM purchase status (SIMULATED fixture, not a DEM testnet purchase status)';
-    else heading = view.status === 'awaiting_approval' ? 'Approve DEM testnet purchase' : 'DEM testnet purchase status';
+    const asked = ev.outcomeUnknown ? null : view.status; // With an unknown outcome the buyer is asked for no step.
+    if (asked === 'agreement_pending') heading = sim('Review and sign the DACS Agreement');
+    else if (simulatedProfile) heading = asked === 'awaiting_approval' ? 'Approve simulated DEM purchase (SIMULATED fixture, not Demos testnet)' : 'Simulated DEM purchase status (SIMULATED fixture, not a DEM testnet purchase status)';
+    else heading = asked === 'awaiting_approval' ? 'Approve DEM testnet purchase' : 'DEM testnet purchase status';
     const proven = typeof unsent === 'object' && !!unsent && !unsent.ended;
     const nodes = [
       el('h2', {}, heading),
       linkReminder,
       simulatedBanner(ev.simulated),
-      simulatedProfile && view.status === 'awaiting_approval'
+      simulatedProfile && asked === 'awaiting_approval'
         ? el('p', { class: 'muted' }, 'This simulated step stands in for “Approve DEM testnet purchase” on a real server: the seller, chain and payment here are local fixtures, and no real DEM moves.')
         : null,
       details([...termsRows(view), ...(view.status === 'awaiting_approval' ? [['Approve before', new Date(t.approvalExpiresAt).toLocaleString()]] : [])]),
       renderShowcaseProgress(view.showcaseProgress, el),
-      ...protocolNodes(ev.protocol, !proven && ['agreement_pending', 'awaiting_approval', 'approved', 'payment_handoff'].includes(view.status), t.protocol?.transportBinding),
+      ...protocolNodes(ev.protocol, !proven && ['agreement_pending', 'awaiting_approval', 'approved', 'payment_handoff'].includes(asked), t.protocol?.transportBinding),
       report,
     ];
     // Before payment, or once the server has read it back, a note says nothing new.
@@ -886,6 +887,7 @@ async function purchaseFlow(id) {
     const note = noteless.includes(view.status) ? null : paymentNotes.read(id);
     if (note) nodes.push(...paymentWarning(note));
     if (proven) nodes.push(el('p', { class: 'warn', role: 'alert' }, unsentText(view.status)));
+    if (ev.outcomeUnknown) nodes.push(el('p', { class: 'warn', role: 'alert' }, ev.next), recheckAction()); else
     if (view.status === 'agreement_pending') {
       const agreementOnly = ev.protocol?.limits?.payment === 'held';
       nodes.push(el('p', { class: 'muted' }, agreementOnly ? 'Payment remains held. Agreement storage approval includes only the exact simulated CREATE and the network debit displayed by the packaged wallet.' : 'Total debit when you pay later: the amount above plus the network fee your wallet shows before sending; the wallet refuses a different debit.'));
@@ -922,7 +924,7 @@ async function purchaseFlow(id) {
         const approval = () => (current && Date.parse(challenge.expiresAt) > Date.now()) || 'approval_consumed';
         const approvalRefresh = async () => {
           const fresh = await api(`/portal/api/purchase/${id}/view`, { token }).catch(() => null);
-          current &&= fresh?.id === id && fresh.status === 'awaiting_approval' && !!view.termsHash && fresh.termsHash === view.termsHash;
+          current &&= fresh?.id === id && fresh.status === 'awaiting_approval' && !fresh.evidence?.outcomeUnknown && !!view.termsHash && fresh.termsHash === view.termsHash;
           return approval();
         };
         const post = async (signature) => {
