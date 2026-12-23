@@ -126,7 +126,7 @@ export async function openPortal(t, browser, { bin, flow = 'purchase', status = 
         const original = reverted ?? await readFile(new URL(file, assets), 'utf8');
         const body = original.replace('async function pay(view) {', 'async function pay(view) { window.payCalls++;')
           .replace('async function savedPlan()', `Object.assign(window, { purchaseFlow, walletSign, signAgreement, planAgreement, countersign,
-            useProvider(value, source) { provider = value; walletSource = source; }, payCalls: 0 });
+            useProvider(value, source) { provider = value; walletSource = source; }, setPageSdk(value) { pageSdk = value; }, payCalls: 0 });
           async function savedPlan()`);
         return route.fulfill({ body, contentType: 'text/javascript' });
       }

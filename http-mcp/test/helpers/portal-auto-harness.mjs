@@ -5,7 +5,10 @@
 // the scripted fetch, for example with loopback HTTP to a real harness, and
 // `token` is the handoff token in the page fragment. `reportView` marks the
 // shell as DACS_SHOWCASE_REPORT_VIEW=1 does. `auto: false` runs the default
-// entry, and `domain` is the network the purchase terms are bound to.
+// entry, which `page` also names: 'auto-advance', 'plain', or 'hooked' as served
+// with DACS_INTENT_APPROVAL=on. `pageSdk` is what the page's boot learned of its
+// wallet profile ('boot' leaves that to the page), and a test sets `context.load`
+// to answer the page's dynamic imports. `domain` is the network the purchase terms are bound to.
 // `protocol` goes into the terms, and `profile` is what the wallet session
 // answers for its network. A purchase that starts after its approval has that
 // approval saved in `shared`; `approval: false` leaves it out. A /challenge
@@ -13,6 +16,8 @@
 // `enrich.payment()` is the payment that matches them.
 import vm from 'node:vm';
 import {readFileSync} from 'node:fs';
+import {fileURLToPath} from 'node:url';
+import {applyIntentHooks} from '../../src/portal/intent-hooks.mjs';
 import {autoAdvancePortalSource} from '../../src/portal/auto-advance-assets.mjs';
 import {createPurchaseAutoAdvance,createPurchaseWalletIdle} from '../../src/portal/purchase-auto-advance.mjs';
 import {approvalMessage,matchingPayment,saveApproval} from './approved-record.mjs';
@@ -46,11 +51,11 @@ export function tabLocks(shared){
   return managers.get(shared);
 }
 
-export function portalHarness(initial,answer,{storage=tabStorage(),shared=tabStorage(),locks=tabLocks(shared),transport=null,token='TEST',reportView=false,auto=true,domain={mode:'simulated-fixture',network:'TEST'},protocol,profile,approval=true,fixture=null}={}){
+export function portalHarness(initial,answer,{storage=tabStorage(),shared=tabStorage(),locks=tabLocks(shared),transport=null,token='TEST',reportView=false,auto=true,page=auto?'auto-advance':'plain',pageSdk=false,domain={mode:'simulated-fixture',network:'TEST'},protocol,profile,approval=true,fixture=null}={}){
   const document=fakeDocument(),win=new Node('window'),clock=fakeClock(),requests=[],wallet=[];
   if(reportView)document.body.setAttribute('data-showcase-report-view','1');
-  const portal=readFileSync(new URL('../../public/portal/portal.js',import.meta.url),'utf8'),source=auto?autoAdvancePortalSource(portal):portal;
-  const runnable=source.slice(0,source.indexOf('// ---------------- boot ----------------')).replace(/^import .*;$/gm,'');
+  const portal=readFileSync(new URL('../../public/portal/portal.js',import.meta.url),'utf8'),source=page==='auto-advance'?autoAdvancePortalSource(portal):page==='hooked'?applyIntentHooks(fileURLToPath(new URL('../../public/portal/',import.meta.url))).get('portal.js').body.toString('utf8'):portal;
+  const runnable=source.slice(0,source.indexOf('// ---------------- boot ----------------')).replace(/^import .*;$/gm,'').replaceAll("await import('/portal/","await load('/portal/");
   const id=fixture?.id??'TEST';
   const terms=fixture?.terms??{buyer:{wallet:'0x'+'1'.repeat(64)},listing:{listingId:'TEST',version:1,contentHash:'x'},seller:{claim:'TEST-seller',payee:'0x'+'7'.repeat(64)},price:{amount:'1',amountOs:'1000000000'},
     domain:domain.mode==='simulated-fixture'?{chainIdentity:null,...domain}:domain,network:domain.network,rail:'demos-native:DEM',...(protocol?{protocol}:{}),approvalExpiresAt:Date.now()+100000};
@@ -71,5 +76,6 @@ export function portalHarness(initial,answer,{storage=tabStorage(),shared=tabSto
   vm.runInContext(runnable,context);
   context.fakeProvider={isDacsEmbeddedWallet:true,writeProfile:()=>profile??{profile:'simulated-loopback',network:'TEST',evidenceMode:'simulated-fixture',methods:['sendTransaction']},...(profile?{setRelayAccess(){}}:{}),request:async req=>{wallet.push(req);return{success:true,data:req.method==='sign'?'TEST-signature':{hash:'a'.repeat(64)}};}};
   vm.runInContext(`provider=fakeProvider;walletSource='embedded';address=${JSON.stringify(address)};`,context);
-  return{document,window:win,clock,requests,wallet,context,storage,shared,payment:enrich.payment,start:(target=id)=>vm.runInContext(`purchaseFlow(${JSON.stringify(target)})`,context),destroy:()=>vm.runInContext('purchaseAuto.destroy();purchaseIdle.destroy()',context)};
+  if(pageSdk!=='boot')vm.runInContext(`pageSdk=${JSON.stringify(pageSdk)}`,context);
+  return{document,window:win,clock,requests,wallet,context,storage,shared,payment:enrich.payment,start:(target=id)=>vm.runInContext(`purchaseFlow(${JSON.stringify(target)})`,context),destroy:()=>page==='auto-advance'&&vm.runInContext('purchaseAuto.destroy();purchaseIdle.destroy()',context)};
 }

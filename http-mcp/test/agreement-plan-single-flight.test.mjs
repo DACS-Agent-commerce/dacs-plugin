@@ -78,7 +78,7 @@ function portalSignAgreement(w, seen) {
   assert.ok(start > 0 && body > start, 'the portal checks a plan saved after a plan-step error');
   const context = {
     id: w.p.operationId, token: w.p.token, address: w.buyer.wallet.address, offlineAgreementBroker: null, provider: null,
-    needWallet() {}, needPaymentNetwork() {}, needBoundWallet() {}, log(message, kind) { seen.logs?.push({ message, kind }); },
+    needWallet() {}, needPaymentNetwork() {}, needBoundWallet() {}, needStepByStep() {}, log(message, kind) { seen.logs?.push({ message, kind }); },
     checkSellerSessionDelegation() { throw new Error('TEST no delegation expected'); },
     walletSign(message) { seen.signs.push(message); return w.buyer.wallet.signHex(message); },
     render(view) { seen.rendered = view; },

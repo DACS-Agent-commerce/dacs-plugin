@@ -39,6 +39,9 @@ const log = (message, cls = '') => $('log').append(el('p', { class: cls }, `${ne
 // primary approval labels then say SIMULATED and never present the page as
 // Demos testnet. Every other profile keeps the existing wording.
 let simulatedProfile = false;
+// Whether this server buys through the SDK: false for a profile read at boot that does not, null while unknown.
+let pageSdk = null;
+let profileRead = null;
 const sim = (text) => (simulatedProfile ? `${text} (SIMULATED fixture, not Demos testnet)` : text);
 const simLabel = (text) => (simulatedProfile ? `${text} (SIMULATED fixture)` : text);
 const flow = (...nodes) => $('flow').replaceChildren(...nodes);
@@ -203,20 +206,21 @@ async function embeddedTransport() {
 }
 
 // Read once at boot, before any flow renders.
-async function detectSimulatedProfile() {
-  let profile;
-  try {
-    profile = await api('/portal/api/embedded-wallet/profile');
-  } catch {
-    return;
-  }
-  simulatedProfile = profile?.writes === 'simulated-loopback' && profile?.evidenceMode === 'simulated-fixture';
-  if (!simulatedProfile) return;
-  const title = 'DACS wallet portal — SIMULATED offline fixture';
-  document.title = title;
-  $('portal-title').textContent = title;
-  $('network-scope').textContent = 'SIMULATED offline fixture — not Demos testnet, no real funds, not ChatGPT.';
-  $('wallet-network-note').textContent = 'This server uses a local SIMULATED fixture chain, not Demos testnet. A wallet extension’s network does not apply here; use the experimental embedded wallet below.';
+function detectSimulatedProfile() {
+  profileRead = (async () => {
+    const profile = await api('/portal/api/embedded-wallet/profile');
+    if (profile?.writes === 'off' || profile?.writes === 'simulated-loopback') pageSdk = false;
+    else if (profile?.writes === 'testnet-tp1') pageSdk = null;
+    else throw new Error('The server’s embedded wallet settings were not recognized, so no wallet was opened.');
+    simulatedProfile = profile.writes === 'simulated-loopback' && profile.evidenceMode === 'simulated-fixture';
+    if (!simulatedProfile) return;
+    const title = 'DACS wallet portal — SIMULATED offline fixture';
+    document.title = title;
+    $('portal-title').textContent = title;
+    $('network-scope').textContent = 'SIMULATED offline fixture — not Demos testnet, no real funds, not ChatGPT.';
+    $('wallet-network-note').textContent = 'This server uses a local SIMULATED fixture chain, not Demos testnet. A wallet extension’s network does not apply here; use the experimental embedded wallet below.';
+  })();
+  return profileRead.catch(() => {});
 }
 
 async function useEmbeddedWallet() {
@@ -231,12 +235,13 @@ async function useEmbeddedWallet() {
     document.head.append(el('link', { rel: 'stylesheet', href: '/portal/assets/embedded-wallet/embedded-wallet.css', 'data-embedded-wallet': 'true' }));
   }
   try {
+    await profileRead;
     const transactionTransport = await embeddedTransport();
     embeddedWritesConfigured = transactionTransport?.profile === 'simulated-loopback';
     embeddedTestnetHeld = transactionTransport?.profile === 'testnet-held';
     const { openEmbeddedWallet } = await import('/portal/assets/embedded-wallet-bridge.mjs');
     if (walletSource !== 'embedded') return;
-    embedded = await openEmbeddedWallet($('embedded-wallet'), { onPublicState: onEmbeddedState, onProviderReady: onEmbeddedProvider, transactionTransport });
+    embedded = await openEmbeddedWallet($('embedded-wallet'), { onPublicState: onEmbeddedState, onProviderReady: onEmbeddedProvider, transactionTransport, sdk: pageSdk });
     await embedded.ready;
   } catch (error) {
     // The person may have gone back to the extension while this was loading.
@@ -632,6 +637,11 @@ async function purchaseFlow(id) {
   const needBoundWallet = (t) => {
     if (address !== t.buyer.wallet) throw new Error('connect the wallet bound to this purchase');
   };
+  // Step-by-step signing is for purchases without the SDK, on a page that knows its profile.
+  const needStepByStep = (t) => {
+    if (typeof pageSdk !== 'boolean') throw Object.assign(new Error('This page could not read its wallet profile, so nothing is signed. Reload the page to try again.'), { code: 'profile_unknown' });
+    if (pageSdk || t.protocol?.wireProfile !== undefined) throw Object.assign(new Error('This purchase cannot be signed step by step. It needs the one purchase start in the embedded wallet.'), { code: 'sdk_purchase_start_only' });
+  };
   // The saved approval of this purchase, for a wallet session on the approved network.
   function approvedRecord() {
     const record = approvedPayments.read(id);
@@ -665,6 +675,7 @@ async function purchaseFlow(id) {
     return null;
   }
   async function planAgreement(t) {
+    needStepByStep(t);
     const identity = await api(`/portal/api/purchase/${id}/agreement/identity`, { token, address });
     // Check the delegation against these purchase terms before the wallet
     // signs anything; a mismatch throws and nothing is signed.
@@ -698,6 +709,7 @@ async function purchaseFlow(id) {
     needPaymentNetwork(t);
     needBoundWallet(t);
     let planned = await savedPlan();
+    needStepByStep(t);
     if (planned === false) return;
     planned ??= await planAgreement(t);
     const s = planned.signRequest.summary;
@@ -724,6 +736,7 @@ async function purchaseFlow(id) {
     render(next);
   }
   async function countersign(t) {
+    needStepByStep(t);
     needWallet();
     needBoundWallet(t);
     let request;
