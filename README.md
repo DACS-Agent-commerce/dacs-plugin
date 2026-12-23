@@ -13,7 +13,7 @@ DACS here means Demos Agent Commerce Standards. It is not related to other softw
 | `.claude-plugin/` | Claude Code marketplace file at the repository root; it lists the `demos` plugin from `stdio-mcp/` |
 | `scripts/`, `test/`, [`docs/`](docs/) | Repository tooling: the public-content gate, the CI helpers and their tests |
 | [`tools/lint/`](tools/lint/) | Linter: ESLint with bug-finding rules only, kept apart from the plugins so it never ships in their packages; see [`tools/lint/README.md`](tools/lint/README.md) |
-| `.github/workflows/` | CI: `public-gate`, `http-mcp tests`, `stdio-mcp`, `lint` and `import-check` |
+| `.github/workflows/` | CI: `public-gate`, `http-mcp tests`, `stdio-mcp`, `stdio-buyer`, `lint`, `import-check` and, started by hand, `buyer-archives` |
 
 Each plugin directory is a separate Node package with its own README, setup steps and
 tests. `tools/lint/` is a separate Node package too, with its own README and lockfile;
@@ -70,9 +70,9 @@ whether the row is delivered or still pending.
 | http-mcp, browser files included | `npm run test:ci` in `http-mcp` | pack the pinned SDK source, `sdk-input --prepare http-mcp` against its archives, then `npm ci --omit=optional` with the seeded cache in `http-mcp` and `npm ci` in `http-mcp/wallet-build` | 22.23.3 in the pinned container | `http-mcp-tests.yml` | P54b1c | delivered |
 | stdio typecheck and unit tests | `npm run typecheck`, `npm test` in `stdio-mcp` | pack the pinned source, validate with `sdk-input --prepare stdio`, seed a fresh cache and install in `stdio-mcp` | 20.19.0 and 22.23.3 | `stdio-mcp.yml` | P54b2 | delivered |
 | Checker regression suite | `node --test test/thin-plugin.test.mjs` in `stdio-mcp`, when present | run-owned preparation: stdio's root (and the buyer root) installed and `npm run build` | 22.23.3 | `import-check.yml` | P54c2c | pending: P54c2c |
-| W-6 import check, both plugins | `node scripts/ci/import-check.mjs` with `prepare --plugin <name>` and `check --plugin <name>` for `http-mcp` and `stdio`, then `finalize` | per plugin: `sdk-input`, materialization, fresh installs and, for stdio, the build | 22.23.3 | `import-check.yml` | P54c1a, P54c1b, P54c2c | pending: P54c2c |
-| Buyer execution suite | `node --test --test-concurrency=1 buyer/test/buyer/*.test.mjs` in `stdio-mcp`, when present | `sdk-input --prepare buyer`, then stdio's root and the buyer root installed and `npm run build` in stdio | 22.23.3 | `import-check.yml`, buyer job | P54c2c | pending: P54c2c |
-| Buyer runtime refusal on the floor | the buyer's refusal tests only, once they exist | `sdk-input --prepare buyer`, install both stdio and buyer roots, and `npm run build` in stdio on the floor leg before refusal tests only | 20.19.0 | `import-check.yml`, buyer-floor job | P49e | pending: P49e |
+| W-6 import check, both plugins | `node scripts/ci/import-check.mjs` with `prepare --plugin <name>` and `check --plugin <name>` for `http-mcp` and `stdio`, then `finalize` | pack the pinned SDK source; then per plugin: `sdk-input` against its archives, materialization, fresh installs and, for stdio, the build | 22.23.3 | `import-check.yml` | P54c1a, P54c1b, P54c2c | pending: P54c2c |
+| Buyer execution suite | `node --test --test-concurrency=1 buyer/test/buyer/*.test.mjs` in `stdio-mcp`, when present | `sdk-input --prepare buyer`, then stdio's root and the buyer root installed and `npm run build` in stdio | 22.23.3 | `buyer-archives.yml`, buyer job | P54c2c | pending: P54c2c |
+| Buyer runtime refusal on the floor | the buyer's refusal tests only, once they exist | `sdk-input --prepare buyer`, install both stdio and buyer roots, and `npm run build` in stdio on the floor leg before refusal tests only | 20.19.0 | `buyer-archives.yml`, buyer-floor job | P49e | pending: P49e |
 
 A pending row is never credited. `npm run test:all` runs the matrix in order for
 our own runs while the repository is private: it validates each delivered row's
@@ -164,7 +164,21 @@ archives with `sdk-input`, seeds a fresh npm cache and installs from it. Type
 checking, unit tests, thin-plugin tests and the build follow. The lint job
 prepares the same archives, installs and lints. The buyer tests, including the
 installed archive checks, run only in `stdio-buyer.yml`.
-`import-check.yml` runs `import-check` in `published` mode for `http-mcp/` and `stdio-mcp/` (including `stdio-mcp/buyer/` when present): while the pinned SDK packages are not published on the registry, preparation cannot finish and neither folder is scanned (the job exits 2 with `unverifiable` reports); its two buyer jobs (`buyer archives` and `buyer-floor`) check the approval record and stop before any install.
+
+`import-check.yml` runs on every pull request and push. It shares that archive
+cache and checks `http-mcp/` and `stdio-mcp/` (with `stdio-mcp/buyer/` when
+present) in `candidate` mode: a tree written from the commit's Git objects, no
+metadata changes, and those archives. The core, client and node archives it
+installs were packed from the pinned SDK commit and checked against the locks;
+they were not downloaded from the registry. demosdk is the registry's own
+package, checked the same way. A missing or different archive stops the check
+before it installs a plugin. The job exits 0 for a pass, 1 for a violation and 2
+for anything that did not finish.
+
+`buyer-archives.yml` holds the jobs `buyer archives` and `buyer-floor`, which
+check the approval record against the locks and stop before any install. It starts
+only by hand (`workflow_dispatch`). A later change turns it on for pull requests,
+once it downloads the approved archives and the refusal tests exist.
 
 ## State of this repository
 

@@ -22,7 +22,7 @@ function assertReports(run) {
   assert.equal(run.reports['http-mcp'].runIdentity, run.reports['stdio-mcp'].runIdentity);
 }
 
-test('with stub npm and stub checker, failed plugin installation yields two exact reports and names preparation-failed; failed checker suite still runs both scans and fails the workflow; a published-input control passes', async (t) => {
+test('with stub npm and stub checker, failed plugin installation yields two exact reports and names preparation-failed; failed checker suite still runs both scans and fails the workflow; a control with the packed archives passes', async (t) => {
   const plain = makeFlowCheckout();
   const withBuyer = makeFlowCheckout({ files: BUYER_FILES });
 
@@ -33,7 +33,10 @@ test('with stub npm and stub checker, failed plugin installation yields two exac
     assertReports(run);
     assert.deepEqual(verdicts(run), { 'http-mcp': ['pass', null], 'stdio-mcp': ['pass', null] });
     assert.deepEqual([installsIn(run, 'http-mcp'), installsIn(run, 'stdio-mcp'), installsIn(run, 'buyer')], [1, 1, 0]);
-    for (const plugin of PLUGINS) assert.equal(run.reports[plugin].evidence.target.commit, plain.commit);
+    for (const plugin of PLUGINS) {
+      const { target, mode, candidatePreparation } = run.reports[plugin].evidence;
+      assert.deepEqual([target.commit, mode, candidatePreparation], [plain.commit, 'candidate', { target, metadataChanges: [] }]);
+    }
   });
 
   await t.test('a present buyer package is installed with stdio', async () => {

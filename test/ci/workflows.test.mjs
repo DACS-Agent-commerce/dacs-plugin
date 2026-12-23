@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { checkSdkInput } from '../../scripts/ci/sdk-input.mjs';
-import { REPO_ROOT, makeTempDir, sha256, walkFiles } from '../lib/gate-fixtures.mjs';
+import { REPO_ROOT, git, makeTempDir, sha256, walkFiles } from '../lib/gate-fixtures.mjs';
 import {
   BUYER_ROOTS, CLIENT, CORE, DEMOSDK, FIXTURE_OWNER_LINES, FIXTURE_OWNER_LINE_HASHES, NODE, VERIFIER, WORKFLOW_DIRECTORY, approvalLine, approvalRecord, commandOf, digestStart, directoryOf, integrityOf, inventoryRoots,
   jobsOf, lockSdkPackage, lockedPackages, makeBuyerCheckout, makeJobCheckout, otherIntegrity, parseStep, readJson, readWorkflow, registryEntry, replaceOnce, runJob, runSteps, stepsOf, withoutNetwork, workflows,
@@ -495,7 +495,8 @@ test('every workflow packs with the one script, validates the archives, seeds a 
     { file: LINT_WORKFLOW, up: '', folder: 'stdio', cache: 'stdio-npm-cache', prepare: 'stdio' },
     { file: BUYER_WORKFLOW, up: '../', packUp: '', folder: 'stdio', cache: 'stdio-buyer-npm-cache', prepare: 'buyer' },
   ];
-  assert.deepEqual(jobs.map(({ file }) => file).sort(), workflows().filter(({ text }) => text.includes('sdk-candidate')).map(({ file }) => file), 'every workflow that installs the SDK');
+  // The import checker validates the archives and seeds its own cache, so its job only packs them; its steps are fixed below.
+  assert.deepEqual([...jobs.map(({ file }) => file), IMPORT_WORKFLOW].sort(), workflows().filter(({ text }) => text.includes('sdk-candidate')).map(({ file }) => file), 'every workflow that installs the SDK');
   const assertJob = (text, { up, packUp = up, folder, cache, prepare }) => {
     const commands = stepsOf(text).map(commandOf);
     const validation = `node ${up}scripts/ci/sdk-input.mjs --prepare ${prepare} --candidate-dir "$RUNNER_TEMP/${folder}-sdk-candidate"`;
@@ -530,21 +531,21 @@ test('stdio and http-mcp share no archive folder, npm cache or cache key, so the
   const names = (file) => new Set([...readWorkflow(file).matchAll(/(?:\$RUNNER_TEMP|\$\{\{ runner\.temp \}\})\/([\w-]+)/g)].map(([, name]) => name));
   const http = names(HTTP_WORKFLOW);
   assert.ok(http.size > 0);
-  for (const file of [...CANDIDATE_JOBS, BUYER_WORKFLOW]) assert.deepEqual([...names(file)].filter((name) => http.has(name)), [], file);
+  for (const file of [...CANDIDATE_JOBS, BUYER_WORKFLOW, IMPORT_WORKFLOW]) assert.deepEqual([...names(file)].filter((name) => http.has(name)), [], file);
   assert.doesNotMatch(readWorkflow(HTTP_WORKFLOW), /stdio-sdk-archives/);
 });
 
 const IMPORT_WORKFLOW = 'import-check.yml';
+const ARCHIVES_WORKFLOW = 'buyer-archives.yml';
 const BUYER_JOBS = ['buyer', 'buyer-floor'];
 const RUN_ROOT = '$DACS_IMPORT_CHECK_RUN_ROOT';
-const CHECKOUT_STEP = { uses: 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1', with: { ref: HEAD_COMMIT_EXPRESSION, 'persist-credentials': 'false' } };
+const checkoutOf = (ref) => ({ env: {}, uses: 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1', with: { ref, 'persist-credentials': 'false' } });
 const WRAPPER_COMMANDS = ['prepare --plugin http-mcp', 'prepare --plugin stdio', 'check --plugin http-mcp', 'check --plugin stdio'].map((command) => `node scripts/ci/import-check.mjs ${command}`);
 const FINAL_STOP = 'archive download unavailable';
 const VERIFY_COMMAND = `node ${VERIFIER} --approval-record "$RUNNER_TEMP/buyer-approval.json" --repo "$GITHUB_WORKSPACE" --candidate-dir "$DACS_BUYER_CANDIDATE_DIR"`;
 const BUYER_SDK_INPUT = 'node scripts/ci/sdk-input.mjs --prepare buyer --candidate-dir "$DACS_BUYER_CANDIDATE_DIR"';
 const BUYER_SEED = 'node scripts/ci/seed-sdk-cache.mjs buyer "$DACS_BUYER_CANDIDATE_DIR" "$RUNNER_TEMP/buyer-npm-cache"';
 const VERIFY_STEP = 'Verify the SDK archives';
-const importJobs = () => jobsOf(readWorkflow(IMPORT_WORKFLOW));
 const parsedSteps = (job) => stepsOf(job).map(parseStep);
 const quoted = (name) => JSON.stringify(name);
 
@@ -552,7 +553,7 @@ const quoted = (name) => JSON.stringify(name);
 async function runBuyerJob(job, checkout, record) {
   const network = withoutNetwork();
   const vars = record === undefined ? {} : { DACS_BUYER_APPROVAL_RECORD: typeof record === 'string' ? record : JSON.stringify(record) };
-  const run = await runJob(readWorkflow(IMPORT_WORKFLOW), job, checkout, { vars, before: (step) => (step.name === VERIFY_STEP ? network.env : {}) });
+  const run = await runJob(readWorkflow(ARCHIVES_WORKFLOW), job, checkout, { vars, before: (step) => (step.name === VERIFY_STEP ? network.env : {}) });
   return { ...run, verify: run.step(VERIFY_STEP), requests: network.requests() };
 }
 
@@ -599,44 +600,70 @@ const editEntry = (editJson, root, name, edit) => editJson(root, 'package-lock.j
 test('import-check prepares both plugins and the buyer when present; all three jobs validate SDK input before npm; wrapper calls share one identity, checker suite runs in the prepared stdio path, reports upload under exact names, buyer roots match dependency-roots.json, and the floor refusal step is unverifiable on 20.19.0', { concurrency: 4 }, async (t) => {
   const running = [];
   const subtest = (name, run) => running.push(t.test(name, run));
-  const text = readWorkflow(IMPORT_WORKFLOW);
-  const jobs = importJobs();
+  const [text, buyerText] = [IMPORT_WORKFLOW, ARCHIVES_WORKFLOW].map(readWorkflow);
+  const jobs = { ...jobsOf(text), ...jobsOf(buyerText) };
   const roots = JSON.parse(readFileSync(path.join(REPO_ROOT, 'scripts', 'ci', 'dependency-roots.json'), 'utf8')).roots;
 
-  subtest('three jobs run on every pull request and push, on the pinned image with time limits, from the triggering commit, and the file names no archive recipe of the test workflows', () => {
-    const expected = { 'import-check': ['import-check', 30], buyer: ['buyer archives', 20], 'buyer-floor': ['buyer-floor', 20] };
-    const assertShape = (workflow) => {
-      assert.match(workflow, /^name: import-check\n\non:\n {2}pull_request:\n {2}push:\n\npermissions:\n {2}contents: read\n\njobs:\n/);
+  subtest('import-check runs on every pull request and push, the two buyer jobs start only by hand, all on the pinned image with time limits, from the triggering commit, and the buyer file names no archive recipe of the test workflows', () => {
+    const expected = { 'import-check': ['import-check', 30], buyer: ['buyer archives', 25], 'buyer-floor': ['buyer-floor', 25] };
+    const assertShape = (workflow, name, triggers, ids, ref) => {
+      const code = workflow.replaceAll(/^ *#.*\n/gm, '');
+      assert.equal(code.slice(0, code.indexOf('\njobs:\n')), `name: ${name}\n\non:\n${triggers.map((trigger) => `  ${trigger}:\n`).join('')}\npermissions:\n  contents: read\n`);
       const found = jobsOf(workflow);
-      assert.deepEqual(Object.keys(found), ['import-check', ...BUYER_JOBS]);
+      assert.deepEqual(Object.keys(found), ids);
       for (const [id, job] of Object.entries(found)) {
-        const [name, timeout] = expected[id];
-        assert.match(job, new RegExp(`^ {2}${id}:\\n {4}name: ${name}\\n {4}runs-on: ubuntu-24\\.04\\n {4}timeout-minutes: ${timeout}\\n`));
-        assert.deepEqual(parsedSteps(job)[0], { env: {}, ...CHECKOUT_STEP }, id);
+        const [shown, timeout] = expected[id];
+        assert.match(job, new RegExp(`^ {2}${id}:\\n {4}name: ${shown}\\n {4}runs-on: ubuntu-24\\.04\\n {4}timeout-minutes: ${timeout}\\n`));
+        assert.deepEqual(parsedSteps(job)[0], checkoutOf(ref), id);
         assert.doesNotMatch(job, /continue-on-error|defaults:|^ {4}(?:if|needs):/m, id);
       }
     };
-    assertShape(text);
+    const assertImport = (workflow) => assertShape(workflow, 'import-check', ['pull_request', 'push'], ['import-check'], HEAD_COMMIT_EXPRESSION);
+    const assertBuyers = (workflow) => {
+      assertShape(workflow, 'buyer-archives', ['workflow_dispatch'], BUYER_JOBS, '${{ github.sha }}');
+      assert.doesNotMatch(workflow, /^\s*(?:- )?if:/m, 'no job or step is conditional');
+    };
+    assertImport(text);
+    assertBuyers(buyerText);
     for (const [id, [, timeout]] of Object.entries(expected)) {
-      const withoutLimit = text.replace(jobs[id], jobs[id].replace(`    timeout-minutes: ${timeout}\n`, ''));
-      assert.throws(() => assertShape(withoutLimit), `${id}: a job without a time limit is refused`);
+      const [whole, assertWhole] = id === 'import-check' ? [text, assertImport] : [buyerText, assertBuyers];
+      const withoutLimit = whole.replace(jobs[id], jobs[id].replace(`    timeout-minutes: ${timeout}\n`, ''));
+      assert.notEqual(withoutLimit, whole);
+      assert.throws(() => assertWhole(withoutLimit), `${id}: a job without a time limit is refused`);
     }
-    assert.doesNotMatch(text, /sdk-archives\.mjs|stdio-sdk-archives-|stdio-sdk-candidate|stdio-buyer-npm-cache/);
-    assertOneRecipe(text);
+    for (const trigger of ['pull_request', 'push']) {
+      assert.throws(() => assertImport(text.replace(`  ${trigger}:\n`, '')), `import-check without ${trigger}`);
+      assert.throws(() => assertImport(text.replace(`  ${trigger}:\n`, `  ${trigger}:\n    branches: [main]\n`)), `import-check with a filter on ${trigger}`);
+      assert.throws(() => assertBuyers(buyerText.replace('  workflow_dispatch:\n', `  workflow_dispatch:\n  ${trigger}:\n`)), `the buyer jobs with ${trigger}`);
+    }
+    for (const line of ['    if: github.event_name != \'pull_request\'\n', '    continue-on-error: true\n']) {
+      assert.throws(() => assertBuyers(buyerText.replace('    runs-on:', () => `${line}    runs-on:`)), `a buyer job with ${line.trim()}`);
+    }
+    for (const line of ['        if: always()\n', '        continue-on-error: true\n']) {
+      assert.throws(() => assertBuyers(buyerText.replace('        run: node', () => `${line}        run: node`)), `a buyer step with ${line.trim()}`);
+    }
+    assert.doesNotMatch(buyerText, /sdk-archives\.mjs|stdio-sdk-archives-|stdio-sdk-candidate|stdio-buyer-npm-cache/);
+    for (const workflow of [text, buyerText]) assertOneRecipe(workflow);
   });
 
-  subtest('the import-check job runs its steps in order, each under its own condition, and gives the five wrapper calls one identity', () => {
+  subtest('the import-check job packs the shared archives on the packing release, checks a tree from Git objects without metadata changes on its own runtime, runs its steps in order, each under its own condition, and gives the five wrapper calls one identity', () => {
     const job = jobs['import-check'];
     const steps = parsedSteps(job);
-    assert.match(job, new RegExp(`^ {4}env:\\n {6}DACS_IMPORT_CHECK_MODE: published\\n {6}DACS_IMPORT_CHECK_TARGET_COMMIT: ${literal(HEAD_COMMIT_EXPRESSION)}\\n {4}steps:$`, 'm'));
+    assert.match(job, new RegExp(`^ {4}env:\\n {6}DACS_IMPORT_CHECK_MODE: candidate\\n {6}DACS_IMPORT_CHECK_TARGET_COMMIT: ${literal(HEAD_COMMIT_EXPRESSION)}\\n {4}steps:$`, 'm'));
     const ready = '${{ !cancelled() }}';
     const probed = "${{ !cancelled() && steps.checker_capability.outcome == 'success' }}";
-    assert.deepEqual(steps.slice(3).map((step) => [step.id, step.if]), [
+    assert.deepEqual(steps.slice(1, 3).map((step) => [step.name, step.if]), [['Create the run folder and its private list', undefined], ['Write the tree of the target commit from Git objects', undefined]]);
+    assert.deepEqual(steps[2].run.split('\n').slice(0, 5), ['tree="$DACS_IMPORT_CHECK_RUN_ROOT/candidate-tree"', 'mkdir "$tree"', 'git archive --output="$tree.tar" "$DACS_IMPORT_CHECK_TARGET_COMMIT"',
+      'tar -xf "$tree.tar" -C "$tree"', 'echo \'[]\' > "$DACS_IMPORT_CHECK_RUN_ROOT/metadata-changes.json"']);
+    assert.deepEqual(steps.slice(3, 7).map((step) => [step.with['node-version'] ?? step.run, step.if]), [['22.22.2', undefined], [undefined, undefined], [ARCHIVE_COMMAND, undefined], ['22.23.3', ready]]);
+    const cacheStep = (job_) => parsedSteps(job_).find((step) => step.uses?.startsWith('actions/cache@'));
+    assert.deepEqual(steps[4], cacheStep(jobsOf(readWorkflow(LINT_WORKFLOW)).eslint), 'the path and key are those of lint.yml');
+    assert.match(steps.at(-1).env.RESULTS, /^sdk-archives=\$\{\{ steps\.sdk_archives\.outcome \}\} /, 'archives that were not packed or verified are unverifiable');
+    assert.deepEqual(steps.slice(7).map((step) => [step.id, step.if]), [
       ['prepare_http', ready], ['prepare_stdio', ready], ['checker_suite', ready], ['checker_capability', ready], ['check_http', probed], ['check_stdio', probed],
       ['finalize', 'always()'], ['real_graph', 'always()'], ['upload_http', 'always()'], ['upload_stdio', 'always()'], [undefined, 'always()'],
     ]);
-    assert.equal(steps[1].with['node-version'], '22.23.3');
-    assert.deepEqual([3, 4, 7, 8].map((index) => steps[index].run), WRAPPER_COMMANDS);
+    assert.deepEqual([7, 8, 11, 12].map((index) => steps[index].run), WRAPPER_COMMANDS);
     const byId = Object.fromEntries(steps.filter(({ id }) => id).map((step) => [step.id, step]));
     assert.match(byId.checker_suite.run, new RegExp(`^cd "${literal(RUN_ROOT)}/stdio/preparation/source/stdio-mcp" && npm run test:thin-plugin$`, 'm'));
     assert.ok(!('working-directory' in byId.checker_suite) && !/--prefix/.test(byId.checker_suite.run));
@@ -648,7 +675,8 @@ test('import-check prepares both plugins and the buyer when present; all three j
     }
     for (const step of steps) assert.doesNotMatch(JSON.stringify(step.env), /DACS_IMPORT_CHECK_/, 'no step replaces a wrapper input');
     assert.equal([...job.matchAll(/DACS_IMPORT_CHECK_(?:MODE|TARGET_COMMIT):/g)].length, 2);
-    assert.equal([...job.matchAll(/>> "\$GITHUB_ENV"/g)].length, 2, 'the run root and the list are exported once');
+    assert.deepEqual([...job.matchAll(/echo "DACS_IMPORT_CHECK_(\w+)=.*" >> "\$GITHUB_ENV"/g)].map(([, name]) => name), ['RUN_ROOT', 'PRIVATE_LIST', 'EXTERNAL_PREPARATION', 'METADATA_CHANGES', 'CANDIDATE_DIR'], 'each input is exported once');
+    assert.equal([...job.matchAll(/>> "\$GITHUB_ENV"/g)].length, 5);
   });
 
   subtest('the run root is a new private folder outside the checkout, and its list holds the checkout, the run root and the fixture entry of the commit, created once', async () => {
@@ -656,13 +684,14 @@ test('import-check prepares both plugins and the buyer when present; all three j
     const commit = 'd'.repeat(40);
     const run = await runJob(text, 'import-check', checkout, { commit });
     const runRoot = run.env.DACS_IMPORT_CHECK_RUN_ROOT;
-    assert.equal(run.steps[2].status, 0, run.steps[2].stderr);
+    const created = run.step('Create the run folder and its private list');
+    assert.equal(created.status, 0, created.stderr);
     assert.equal(path.dirname(runRoot), run.env.RUNNER_TEMP);
     assert.equal(statSync(runRoot).mode & 0o077, 0);
     assert.equal(run.env.DACS_IMPORT_CHECK_PRIVATE_LIST, path.join(runRoot, 'private-list.txt'));
     assert.equal(readFileSync(run.env.DACS_IMPORT_CHECK_PRIVATE_LIST, 'utf8'), `${checkout}\n${runRoot}\nimport-check-fixture-${commit}\n`);
-    assert.match(run.steps[2].run, /^set -o noclobber$/m, 'an existing list is not replaced');
-    assert.deepEqual([run.env.DACS_IMPORT_CHECK_MODE, run.env.DACS_IMPORT_CHECK_TARGET_COMMIT], ['published', commit]);
+    assert.match(created.run, /^set -o noclobber$/m, 'an existing list is not replaced');
+    assert.deepEqual([run.env.DACS_IMPORT_CHECK_MODE, run.env.DACS_IMPORT_CHECK_TARGET_COMMIT], ['candidate', commit]);
   });
 
   subtest('a failed real-graph step fails the last step of the import-check job as unverifiable', async () => {
@@ -676,14 +705,15 @@ const root = process.env.DACS_IMPORT_CHECK_RUN_ROOT;
 if (process.argv[2] === 'prepare') mkdirSync(path.join(root, 'stdio', 'preparation', 'source', 'stdio-mcp'), { recursive: true });
 if (process.argv[2] === 'finalize') for (const name of ['http-mcp', 'stdio-mcp']) writeFileSync(path.join(root, \`import-check-\${name}.json\`), '{}');
 `);
-    writeFileSync(path.join(checkout, 'scripts', 'ci', 'import-check-capability.mjs'), '');
+    for (const script of ['import-check-capability.mjs', 'sdk-archives.mjs']) writeFileSync(path.join(checkout, 'scripts', 'ci', script), '');
     writeFileSync(path.join(checkout, 'test', 'ci', 'import-check-real-graph.mjs'), "import { test } from 'node:test';\ntest('fails', () => { throw new Error('real-graph failure'); });\n");
     writeFileSync(path.join(npmDir, 'npm'), '#!/bin/sh\nexit 0\n');
     chmodSync(path.join(npmDir, 'npm'), 0o755);
-    const run = await runJob(text, 'import-check', checkout, { npm: npmDir });
+    for (const args of [['init', '-q'], ['add', '-A'], ['commit', '-q', '-m', 'fixture']]) git(checkout, args);
+    const run = await runJob(text, 'import-check', checkout, { npm: npmDir, commit: git(checkout, ['rev-parse', 'HEAD']) });
     const last = run.steps.at(-1);
-    assert.deepEqual(['prepare_http', 'prepare_stdio', 'checker_suite', 'checker_capability', 'check_http', 'check_stdio', 'finalize', 'real_graph', 'upload_http', 'upload_stdio'].map((id) => run.step(id).outcome),
-      ['success', 'success', 'success', 'success', 'success', 'success', 'success', 'failure', 'success', 'success']);
+    assert.deepEqual(['sdk_archives', 'prepare_http', 'prepare_stdio', 'checker_suite', 'checker_capability', 'check_http', 'check_stdio', 'finalize', 'real_graph', 'upload_http', 'upload_stdio'].map((id) => run.step(id).outcome),
+      ['success', 'success', 'success', 'success', 'success', 'success', 'success', 'success', 'failure', 'success', 'success']);
     assert.deepEqual([last.status, last.stderr, run.conclusion], [2, 'unverifiable: real-graph=failure\n', 'failure']);
   });
 
@@ -706,7 +736,7 @@ if (process.argv[2] === 'finalize') for (const name of ['http-mcp', 'stdio-mcp']
 
   subtest('the buyer job keeps the path of Node 20.19.0 and then runs on 22.23.3; the floor job runs on 20.19.0 and ends in a refusal', async () => {
     const versions = (id) => parsedSteps(jobs[id]).filter((step) => step.uses?.startsWith('actions/setup-node@')).map((step) => step.with['node-version']);
-    assert.deepEqual([versions('import-check'), versions('buyer'), versions('buyer-floor')], [['22.23.3'], ['20.19.0', '22.23.3'], ['20.19.0']]);
+    assert.deepEqual([versions('import-check'), versions('buyer'), versions('buyer-floor')], [['22.22.2', '22.23.3'], ['20.19.0', '22.23.3'], ['20.19.0']]);
     const buyer = parsedSteps(jobs.buyer);
     const kept = buyer.findIndex((step) => step.run?.includes('DACS_TEST_NODE_20_19_0'));
     assert.deepEqual([kept - 1, kept + 1].map((index) => buyer[index].with['node-version']), ['20.19.0', '22.23.3'], 'the path is saved between the two installs');

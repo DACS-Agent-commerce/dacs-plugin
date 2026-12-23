@@ -96,7 +96,7 @@ const TARGET_COMMIT = 'github.event.pull_request.head.sha || github.sha';
 /**
  * The value of one workflow expression. Supported: `always()`, `!cancelled()`, `runner.temp`, `vars.<name>`, `env.<name>`,
  * `steps.<id>.outcome`, `steps.<id>.outputs.<name>`, a comparison of one of them with a quoted text, several of these joined by
- * `&&`, and the triggering commit. Throws on every other expression and on a step id the job does not have.
+ * `&&`, `github.sha`, the triggering commit, and the archive cache's key, which is not computed. Throws on every other expression and on a step id the job does not have.
  */
 function evaluate(expression, context) {
   const parts = expression.split(' && ');
@@ -104,7 +104,8 @@ function evaluate(expression, context) {
   const [, left, right] = /^(\S+) == '([^']*)'$/.exec(expression) ?? [];
   if (left !== undefined) return evaluate(left, context) === right;
   if (expression === 'always()' || expression === '!cancelled()') return true;
-  if (expression === TARGET_COMMIT) return context.commit;
+  if (expression === TARGET_COMMIT || expression === 'github.sha') return context.commit;
+  if (/^hashFiles\('[^']+'(?:, '[^']+')*\)$/.test(expression)) return 'fixture-key';
   if (expression === 'runner.temp') return context.env.RUNNER_TEMP;
   const [, table, name] = /^(vars|env)\.(\w+)$/.exec(expression) ?? [];
   if (table) return context[table][name] ?? '';
@@ -124,7 +125,7 @@ function isDue(condition, failed, context) {
   return evaluate(expression, context) === true && (!failed || /\b(?:always|cancelled)\(\)/.test(expression));
 }
 
-/** Stands in for the actions the workflows use: a checkout that is already there, one folder on PATH per Node release, and uploads kept in memory. */
+/** Stands in for the actions the workflows use: a checkout that is already there, one folder on PATH per Node release, a cache that restores the run's `cache` folder, and uploads kept in memory. */
 const ACTIONS = {
   'actions/checkout': () => {},
   'actions/setup-node': ({ 'node-version': version }, { env, tools }) => {
@@ -132,6 +133,9 @@ const ACTIONS = {
     mkdirSync(folder, { recursive: true });
     if (!existsSync(path.join(folder, 'node'))) symlinkSync(process.execPath, path.join(folder, 'node'));
     env.PATH = `${folder}:${env.PATH}`;
+  },
+  'actions/cache': ({ path: folder }, { cache }) => {
+    if (cache) cpSync(cache, folder, { recursive: true });
   },
   'actions/upload-artifact': ({ name, path: file, 'if-no-files-found': missing }, { uploads }) => {
     if (existsSync(file)) uploads[name] = readFileSync(file, 'utf8');
@@ -153,10 +157,10 @@ const runCommand = (command, options) => new Promise((resolve, reject) => {
 /**
  * Runs the job `id` of `workflowText` in `checkout` as Actions does: conditions, step outcomes and outputs, variables that a step
  * exports, and `bash -e` for every command. `vars` are the repository's variables, `commit` the triggering commit, `npm` a folder
- * whose `npm` replaces the default one, which records its calls and fails. `before(step)` runs before each due step and may return
+ * whose `npm` replaces the default one, which records its calls and fails, and `cache` a folder that the cache step restores. `before(step)` runs before each due step and may return
  * environment variables for it. Resolves { conclusion, steps, step(id or name), npmCalls, uploads, env }; a step that is not due is `skipped`.
  */
-export async function runJob(workflowText, id, checkout, { vars = {}, commit = 'c'.repeat(40), npm, env = {}, before = () => ({}) } = {}) {
+export async function runJob(workflowText, id, checkout, { vars = {}, commit = 'c'.repeat(40), npm, cache, env = {}, before = () => ({}) } = {}) {
   const job = jobsOf(workflowText)[id];
   const [head] = job.split(/^ {4}steps:$/m);
   const parsed = stepsOf(job).map(parseStep);
@@ -165,7 +169,7 @@ export async function runJob(workflowText, id, checkout, { vars = {}, commit = '
   for (const created of [toolFolder, runnerTemp]) mkdirSync(created);
   const tools = instrumentedPath(false, toolFolder);
   const context = {
-    vars, commit, steps: {}, uploads: {}, tools: tools.dir, ids: new Set(parsed.map((step) => step.id).filter(Boolean)),
+    vars, commit, cache, steps: {}, uploads: {}, tools: tools.dir, ids: new Set(parsed.map((step) => step.id).filter(Boolean)),
     env: { ...jobEnvironment(), PATH: `${npm ? `${npm}:` : ''}${tools.dir}:${process.env.PATH}`, RUNNER_TEMP: runnerTemp, GITHUB_WORKSPACE: checkout, ...env },
   };
   for (const [, name, value] of (/^ {4}env:\n((?: {6}.+\n)+)/m.exec(head)?.[1] ?? '').matchAll(/^ {6}(\w+): (.+)$/gm)) context.env[name] = substitute(plain(value), context);

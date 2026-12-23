@@ -1,5 +1,6 @@
 import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
+import { candidateArchiveName } from '../../scripts/ci/sdk-input.mjs';
 import { REPO_ROOT, git, makeTempDir } from './gate-fixtures.mjs';
 import { CLIENT, integrityOf, readWorkflow, registryEntry, runJob } from './workflow-fixtures.mjs';
 
@@ -81,16 +82,20 @@ export function makeFlowCheckout({ files = {}, earlierChecker = false } = {}) {
   return { dir, commit: git(dir, ['rev-parse', 'HEAD']) };
 }
 
+/** The archive that every fixture lock pins: its bytes are the package's name. */
+export const CLIENT_ARCHIVE = candidateArchiveName({ name: CLIENT, version: CLIENT_VERSION });
+
 /**
- * Runs the committed import-check job in `checkout` with the stub npm. Each name in `failing` is a folder whose install fails, or
+ * Runs the committed import-check job in `checkout` with the stub npm. The job's cache restores `archives`, as { file: content }. Each name in `failing` is a folder whose install fails, or
  * `suite` for the checker suite. Returns the run plus `calls`, the recorded npm calls, and `reports`, the two uploaded final reports by plugin folder.
  */
-export async function runFlow({ dir, commit }, { failing = [], before } = {}) {
-  const [npm, control] = [makeTempDir('stub-npm'), makeTempDir('control')];
+export async function runFlow({ dir, commit }, { failing = [], archives = { [CLIENT_ARCHIVE]: CLIENT }, before } = {}) {
+  const [npm, control, cache] = ['stub-npm', 'control', 'cache'].map((name) => makeTempDir(name));
+  for (const [file, content] of Object.entries(archives)) writeFileSync(path.join(cache, file), content);
   writeFileSync(path.join(npm, 'npm'), STUB_NPM);
   chmodSync(path.join(npm, 'npm'), 0o755);
   for (const name of failing) writeFileSync(path.join(control, name === 'suite' ? 'suite-fails' : `install-fails-${name}`), '');
-  const run = await runJob(readWorkflow('import-check.yml'), 'import-check', dir, { commit, npm, env: { FIXTURE_CONTROL: control }, before });
+  const run = await runJob(readWorkflow('import-check.yml'), 'import-check', dir, { commit, npm, cache, env: { FIXTURE_CONTROL: control }, before });
   const log = path.join(control, 'npm-calls');
   const reports = Object.fromEntries(Object.entries(run.uploads).map(([name, text]) => [name.replace('import-check-', ''), JSON.parse(text)]));
   return { ...run, calls: existsSync(log) ? readFileSync(log, 'utf8').trimEnd().split('\n') : [], reports };

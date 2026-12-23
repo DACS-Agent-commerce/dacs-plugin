@@ -4,7 +4,7 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { MATRIX } from '../../scripts/ci/test-all.mjs';
 import { REPO_ROOT } from '../lib/gate-fixtures.mjs';
-import { directoryOf, stepsOf, workflows } from '../lib/workflow-fixtures.mjs';
+import { directoryOf, jobsOf, stepsOf, workflows } from '../lib/workflow-fixtures.mjs';
 
 const MATRIX_HEADER = '| Suite | Command | Prepared by | Runtime | Actions job | Owner card | Stage |';
 /** The card that later delivers each pending row. A pending row may name a workflow that exists, but only under this owner. */
@@ -12,6 +12,10 @@ const PENDING_OWNERS = {
   'Checker regression suite': 'P54c2c', 'W-6 import check, both plugins': 'P54c2c', 'Buyer execution suite': 'P54c2c', 'Buyer runtime refusal on the floor': 'P49e',
 };
 const PENDING_SUITES = Object.keys(PENDING_OWNERS);
+/** The workflow and the job, when the file holds more than one, that each pending row names. */
+const PENDING_JOBS = {
+  'Checker regression suite': ['import-check.yml'], 'W-6 import check, both plugins': ['import-check.yml'], 'Buyer execution suite': ['buyer-archives.yml', 'buyer'], 'Buyer runtime refusal on the floor': ['buyer-archives.yml', 'buyer-floor'],
+};
 const COLUMNS = ['suite', 'command', 'prepared', 'runtime', 'job', 'owner', 'stage'];
 const VERSION = /\d+\.\d+\.\d+/g;
 const FLOOR_RUNTIME = '20.19.0';
@@ -158,19 +162,20 @@ test('intermediate stage: the README\'s delivered rows equal the commands, prepa
   });
 });
 
-test('with the import-check workflow present each pending row keeps its own later owner; a missing or swapped owner, or a delivered mark without its runner, fails', async (t) => {
+test('with the import-check and buyer workflows present each pending row keeps its own later owner; a missing or swapped owner, or a delivered mark without its runner, fails', async (t) => {
   const [text, texts, roots] = [readme(), workflowTexts(), inventory()];
   const stageOf = (suite) => `pending: ${PENDING_OWNERS[suite]}`;
   const withCells = (suite, change) => text.split('\n').map((line) => (line.startsWith(`| ${suite} |`) ? change(line.split(' | ')).join(' | ') : line)).join('\n');
   /** Sets the last two cells of a row: the owner and the stage. */
   const ending = (owner, stage) => (cells) => [...cells.slice(0, -2), owner ?? cells.at(-2), `${stage} |`];
 
-  await t.test('the four rows name jobs of the workflow, and the rows of npm run test:all carry the same owners', () => {
-    assert.ok(texts['import-check.yml'] !== undefined);
+  await t.test('the four rows name jobs of the two workflows, and the rows of npm run test:all carry the same owners', () => {
     assert.deepEqual(matrixProblems(text, texts, roots), []);
     for (const suite of PENDING_SUITES) {
       const row = matrixRows(text).find((candidate) => candidate.suite === suite);
-      assert.equal(spans(row.job)[0], 'import-check.yml');
+      const [file, job] = PENDING_JOBS[suite];
+      assert.equal(row.job, job ? `\`${file}\`, ${job} job` : `\`${file}\``);
+      assert.ok(Object.hasOwn(jobsOf(texts[file]), job ?? 'import-check'), `${file} holds the job`);
       assert.equal(row.stage, stageOf(suite));
       assert.equal(MATRIX.find((entry) => entry.suite === suite).pending, PENDING_OWNERS[suite]);
     }

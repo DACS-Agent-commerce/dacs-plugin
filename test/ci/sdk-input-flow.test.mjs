@@ -6,7 +6,7 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { candidateArchiveName } from '../../scripts/ci/sdk-input.mjs';
 import { makeTempDir } from '../lib/gate-fixtures.mjs';
-import { makeFlowCheckout, runFlow } from '../lib/import-check-flow-fixtures.mjs';
+import { CLIENT_ARCHIVE, makeFlowCheckout, runFlow } from '../lib/import-check-flow-fixtures.mjs';
 import { approvalRecord, commandOf, jobsOf, makeBuyerCheckout, makeJobCheckout, parseStep, readWorkflow, runJob, runSteps, stepsOf } from '../lib/workflow-fixtures.mjs';
 
 const SDK_KEY = '@kynesyslabs/demosdk';
@@ -109,7 +109,7 @@ test('the stdio job\'s own preparation commands, run with a forbidden SDK spec i
 const BUYER_JOBS = ['buyer', 'buyer-floor'];
 
 test('each import-check, buyer and buyer-floor job\'s own preparation commands, run with a forbidden SDK spec and instrumented npm, fail at validation before npm; stale dist is removed and rebuilt before use', async (t) => {
-  const text = readWorkflow('import-check.yml');
+  const text = readWorkflow('buyer-archives.yml');
   const jobs = jobsOf(text);
 
   await t.test('import-check: a path spec committed in either plugin stops both preparations before any npm call', async () => {
@@ -119,6 +119,21 @@ test('each import-check, buyer and buyer-floor job\'s own preparation commands, 
       assert.deepEqual(['prepare_http', 'prepare_stdio', 'checker_capability', 'check_http', 'check_stdio'].map((id) => run.step(id).outcome), ['failure', 'failure', 'failure', 'skipped', 'skipped'], root);
       assert.deepEqual(run.calls, [], root);
       for (const report of Object.values(run.reports)) assert.deepEqual([report.status, report.cause], ['unverifiable', 'installation-mismatch'], root);
+    }
+  });
+
+  await t.test('import-check: a restored archive that is missing or has another sha512 stops the job before any npm call, and both reports say so', async () => {
+    const checkout = makeFlowCheckout();
+    for (const [archives, cause] of [[{ 'other.tgz': '' }, 'candidate-archive-missing'], [{ [CLIENT_ARCHIVE]: 'other bytes' }, 'candidate-archive-sha512-mismatch']]) {
+      const run = await runFlow(checkout, { archives });
+      const packed = run.step('sdk_archives');
+      assert.equal(packed.status, 2, cause);
+      const { archives: source, roots } = JSON.parse(packed.stdout);
+      assert.deepEqual([source, roots.find(({ root }) => root === 'stdio-mcp').cause], ['restored', cause]);
+      assert.deepEqual(run.calls, [], cause);
+      assert.deepEqual(['prepare_http', 'prepare_stdio', 'checker_suite', 'checker_capability', 'check_http', 'check_stdio'].map((id) => run.step(id).outcome), ['failure', 'failure', 'failure', 'failure', 'skipped', 'skipped'], cause);
+      for (const report of Object.values(run.reports)) assert.deepEqual([report.status, report.cause], ['unverifiable', 'installation-mismatch'], cause);
+      assert.deepEqual([Object.keys(run.reports).length, run.steps.at(-1).status, run.steps.at(-1).stderr], [2, 2, 'unverifiable: sdk-archives=failure\n'], cause);
     }
   });
 
