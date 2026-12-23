@@ -22,10 +22,9 @@ async function fixtureBuyer(origin, dir) {
   const env = { DACS_BUYER_WALLET_MODE: 'offline', DACS_BUYER_FIXTURE_ORIGIN: origin, DEMOS_STATE_DIR: dir };
   const host = await createBuyerServerFromEnv(env, {
     clock: () => Date.now() + (existsSync(join(dir, 'expire')) ? 300_001 : 0),
-    observe({ step, purchase, error, walletCalls }) {
-      if (step) return save(String(step), walletCalls);
-      const failure = [EXPIRED, 'quote_changed'].find(reason => reason === error?.message);
-      save('result', { receipt: purchase?.receipt, failure, calls: walletCalls });
+    observe({ step, receipt, failure, walletCalls }) {
+      if (step) return save(step, walletCalls);
+      save('result', { receipt, failure, calls: walletCalls });
     },
   });
   const transport = new StdioServerTransport();
@@ -64,7 +63,7 @@ async function scenario(kind, links, write) {
       };
       assert.equal(await request(''), 200);
       const before = step === 'Start' ? 0 : 1;
-      assert.equal(readFileSync(join(dir, String(before + 1)), 'utf8'), String(before));
+      assert.equal(readFileSync(join(dir, step), 'utf8'), String(before));
       write(`${step} card: wallet calls before approval ${before}.`);
       if (kind === 'expired') {
         writeFileSync(join(dir, 'expire'), '');
