@@ -52,7 +52,7 @@ Two small pieces are adapted from other sources.
   - docs and configuration: `http-mcp/README.md` (its "Provenance" section), `http-mcp/docs/CHATGPT-DEVELOPER-MODE.md`, `DEPLOYMENT-CHECKLIST.md`, `OFFLINE-TESTER.md`, `OVERNIGHT-CORE.md`, `OVERNIGHT-UI.md` and `TESTER-DASHBOARD.md` (all under `http-mcp/docs/`), and `http-mcp/.env.example` (the directory origin setting).
 - The `validateListingArtifact` wiring is adapted from an earlier demo, which was our own code.
 
-Files: 894 (verbatim 394, edited 247, changed here 101, added 152).
+Files: 902 (verbatim 394, edited 247, changed here 101, added 160).
 
 | Path | Blob | Disposition |
 | --- | --- | --- |
@@ -124,7 +124,7 @@ Files: 894 (verbatim 394, edited 247, changed here 101, added 152).
 | `http-mcp/docs/PURCHASE-RECEIPT.md` | `197bad70e821af1198f63b192a1e3bac6c858499` | edited: public wording: internal review, process, PR and private-path references removed or reworded; then changed here: document unverified evidence and the preserved receipt hash |
 | `http-mcp/docs/PURCHASED-REPORT-VIEW.md` | `8b99e756c06b538e49b99c9fec548384bdaf4e8f` | edited: public wording: internal review, process, PR and private-path references removed or reworded; then changed here: the four seller fields that reach the model raw are named as a known gap; then changed again: those four fields are described as labelled seller text and the known-gap note is removed; no behaviour change; then changed here: the size bounds and the previews of large reports are described |
 | `http-mcp/docs/SELLER-POLICY-AND-DELIVERY-EVIDENCE.md` | `c2d72575e79f76d500cc356919c2d69cca894b2c` | verbatim |
-| `http-mcp/docs/SELLER-SESSION-DELEGATION.md` | `36dc5aab2b79bdcb983c92d05fbeaa716ce821d8` | edited: reference to a document that is not carried removed; decision dates removed; then changed here: binding of portal approvals and CREATE checks |
+| `http-mcp/docs/SELLER-SESSION-DELEGATION.md` | `dbe6c4610e6db90b4dd4fdaf103fce16e8171d6d` | edited: reference to a document that is not carried removed; decision dates removed; then changed here: binding of portal approvals and CREATE checks; then changed here: sessions whose seller holds the key, and the approval withdrawal |
 | `http-mcp/docs/SELLER-SR2-AGREEMENT-INTEGRATION.md` | `ab696735a3d1778c962cbf96dd54d0806469527a` | edited: public wording: internal review, process, PR and private-path references removed or reworded; then changed here: SDK startup with purchases off |
 | `http-mcp/docs/SELLER-UNCERTAIN-PAYMENT-RECOVERY.md` | `b921e31e9beb2e7ff4147aeaeccb1f63fb4f87f6` | edited: public wording: internal review, process, PR and private-path references removed or reworded; then changed here: the outside-this-result list ends with a disclaimer sentence, as the public-gate wording rule requires |
 | `http-mcp/docs/SERVICE-PUBLIC-TEXT-REPORT.md` | `386b1e8778be522ecc55786e6ef377fe6c6c6233` | edited: public wording: internal review, process, PR and private-path references removed or reworded |
@@ -136,7 +136,7 @@ Files: 894 (verbatim 394, edited 247, changed here 101, added 152).
 | `http-mcp/docs/SR2-PAIRED-ABSENT-PROVENANCE.md` | `0590240d97237215551c6b264945919ac5501f78` | verbatim |
 | `http-mcp/docs/START-INTENT.md` | `5ef9f7d196991f8fae6abb35f6b935e8e9f3f3ab` | changed here after a verbatim import: seller key and listing checks |
 | `http-mcp/docs/STORAGE-PROGRAM-BINDING-OMISSION-READBACK.md` | `e7d9c358e0f892e3b47eaeb857b9eeb355f3a125` | edited: public wording: internal review, process, PR and private-path references removed or reworded; further public wording |
-| `http-mcp/docs/SWITCHES.md` | `106ab3558a901e845e79b01b7b12cf01d602fb35` | edited: "this PR" wording replaced by a description; further public wording; then changed here. In this version, the purchase reader, access checks and link lifetime are documented.; then changed here: describe buyer sessions, relinking and seller checks behind the hold; then changed here: payment prerequisites and the purchase hold |
+| `http-mcp/docs/SWITCHES.md` | `be8d6eb2bfbbd6fba3d5d15bdff78033ff4481c5` | edited: "this PR" wording replaced by a description; further public wording; then changed here. In this version, the purchase reader, access checks and link lifetime are documented.; then changed here: describe buyer sessions, relinking and seller checks behind the hold; then changed here: payment prerequisites and the purchase hold; then changed here: the seller session policy and the approval withdrawal route |
 | `http-mcp/docs/TESTER-DASHBOARD.md` | `5191e9c5ade1933cecae5b6eb94d07b2b482d5d2` | edited: public wording: internal review, process, PR and private-path references removed or reworded; then changed here: Demos SDK version and packaging |
 | `http-mcp/docs/TESTER-QUICKSTART.md` | `fecdd3dd74a5b7c69e10452a4f8f1d05923ccffd` | edited: public wording: internal review, process, PR and private-path references removed or reworded; status given in the exact public sentence; directory name in a command corrected; then changed here: supported Node releases |
 | `http-mcp/docs/TESTING.md` | `2646ac1de6ff44b0227cc138335a29c63420e5cd` | edited: a "state of this repository" note; install directory corrected; then changed here: the mention of the provenance file says "source checkout"; then changed here: SDK pin for keyless purchases |
@@ -238,15 +238,15 @@ Files: 894 (verbatim 394, edited 247, changed here 101, added 152).
 | `http-mcp/src/portal/purchase-auto-advance.mjs` | `30549b5bef0d6092fd7276abfd653b999c8b9c3f` | edited: comments and test names: internal review and process references removed; no behaviour change |
 | `http-mcp/src/portal/purchase-poll.mjs` | `b7802bdd40bd1b23b6f66ad98868fbde77fdeef8` | verbatim |
 | `http-mcp/src/portal/purchase-receipt.mjs` | `b5ca613b54b63a151d678e533a65a5a54811aae7` | changed here: check stored anchor receipts with the SDK before exporting metadata |
-| `http-mcp/src/portal/routes.mjs` | `bfb2ecf749bd1d01844a77b027d0729503d8b286` | edited: comments and test names: internal review and process references removed; no behaviour change; then changed here. In this version, the portal reports the purchase link deadline.; then changed here: clarify the purchase hold response The page checks the purchase link again after identity and poll waits. |
+| `http-mcp/src/portal/routes.mjs` | `fedf11da535dd1a0dd63a331ea848c3e452e05bf` | edited: comments and test names: internal review and process references removed; no behaviour change; then changed here. In this version, the portal reports the purchase link deadline.; then changed here: clarify the purchase hold response The page checks the purchase link again after identity and poll waits.; then changed here: a buyer can withdraw a purchase approval |
 | `http-mcp/src/portal/signed-stage-proof.mjs` | `9392ff033d283ee75071f05613ced1d678908b71` | added: checks retained CREATE signatures using complete answers for both signature forms |
 | `http-mcp/src/portal/start-intent.mjs` | `9fd326f5590ffdfcdb6e6b256a9cc4f08afd52ba` | changed here after a verbatim import: edits up to this blob, the last that a Start uses the id reserved for its purchase |
 | `http-mcp/src/portal/wallet-extension-probe.mjs` | `fb8eba958202544a63b35f16ef7c4f99fa503dc3` | verbatim |
 | `http-mcp/src/portal/wallet-rpc.mjs` | `46071413222f2104ee88c4f42ade6fd1519c1b95` | edited: held-gate id renamed; comments: internal references removed; held-write message reworded to the approved status sentence. In this version, the relay retains raw request bytes and admits signed calls on the registered transport behind the hold.; then changed here: the relay allows `getLastBlockNumber`, which SDK 4.0.35 reads before it signs |
 | `http-mcp/src/sdk/session-wallet-parts.mjs` | `8e978512d7136b7dc100b40c4458f954b23ce33d` | added: gives each buyer session its wallet journal and keyless source |
-| `http-mcp/src/sdk/switch-on.mjs` | `b84c62a987d4b89881b055328521f1222c70c3e5` | added: SDK purchase readers and actions, including link checks after wallet lane reads |
+| `http-mcp/src/sdk/switch-on.mjs` | `81e5946493c206ab5562b5d6433b77681b87a080` | added: SDK purchase readers and actions, including link checks after wallet lane reads; then changed here: each buyer session has its own seller session policy and approval reader, and a withdrawn purchase is refused |
 | `http-mcp/src/seller-identities.mjs` | `35040dac138ad5953c1711ab8927f0a1c16bcf70` | verbatim |
-| `http-mcp/src/store/database.mjs` | `79462102b77f833cfc8bff90d735208944a371b7` | changed here after a verbatim import: edits up to this blob, the last that a signed relay grant keeps a canonical confirmation hash and the refusal of another schema says to keep the file |
+| `http-mcp/src/store/database.mjs` | `318f6299b6cd13e6c492b1cc9f7b65b0f5351a3f` | changed here after a verbatim import: edits up to this blob, the last that a signed relay grant keeps a canonical confirmation hash and the refusal of another schema says to keep the file; then changed here: two triggers refuse an approval or a payment handoff of a withdrawn purchase |
 | `http-mcp/src/switch-files.mjs` | `d0a10e442dfd6ca7e29354ce3b393244463353bb` | changed here after a verbatim import: single test root and carry-over results |
 | `http-mcp/src/switches/DACS_ALLOW_LOOPBACK_REDIRECTS.switch` | `a58d7fcbac098f2375e5f7a2eee30e78acfa9339` | verbatim |
 | `http-mcp/src/switches/DACS_BUYER_CHAIN_READBACK.switch` | `1aa8f6dff1549cbd8853fdab49c91619603b080a` | verbatim |
@@ -556,7 +556,7 @@ Files: 894 (verbatim 394, edited 247, changed here 101, added 152).
 | `http-mcp/test/helpers/publication-base-surface.mjs` | `b6e9d85e3cc610fb14eaadeadc2152dfc9afb00f` | verbatim |
 | `http-mcp/test/helpers/purchased-report-dom.mjs` | `4d3ed905bcb93e2c82e33a669c1008de7aa99c73` | verbatim |
 | `http-mcp/test/helpers/retained-answer-fixture.mjs` | `ac95f05b892947a1e4f7f514eefdc800f9a70d3f` | verbatim |
-| `http-mcp/test/helpers/seller-composition-world.mjs` | `f16067e15d65a73ddb0ecd76613b7f3859e314d7` | added: exercise seller actions on local purchase records; then changed here: supply CREATE fees and expose the request key and approval link for replay checks |
+| `http-mcp/test/helpers/seller-composition-world.mjs` | `2b2a9db77fef4620e9b61108cad7495592f1f41e` | added: exercise seller actions on local purchase records; then changed here: supply CREATE fees and expose the request key and approval link for replay checks; then changed here: use the session's own policy, the client's approval reader and the withdrawal guard |
 | `http-mcp/test/helpers/seller-durable-state-lock-holder.mjs` | `f1343e1d62330b0b1647859b5648e71d2ab46756` | verbatim |
 | `http-mcp/test/helpers/seller-sr2-agreement-harness.mjs` | `7beb23f213ee9f7d7386cba44c8911f91770d63d` | verbatim |
 | `http-mcp/test/helpers/seller-state-lease-race.mjs` | `c194125b670458faed9375d2da7d197dce9b57d1` | verbatim |
@@ -664,7 +664,7 @@ Files: 894 (verbatim 394, edited 247, changed here 101, added 152).
 | `http-mcp/test/purchase-step-log.test.mjs` | `f14929daa5c829820d159db44b8db75cafcc94c5` | verbatim |
 | `http-mcp/test/purchase.test.mjs` | `69cc870939a3bd7bbc7c1f311825492f29171422` | edited: comments and test names: internal review and process references removed; no behaviour change; then changed here: two assertion messages and a comment reworded to describe only the network guard; the checks are unchanged; then changed here: a refused broadcast is expected as `outcome_unknown` |
 | `http-mcp/test/purchased-report.test.mjs` | `1e84b71942bbce5b3a0791ba73bfe1c0129ef43e` | edited: comments and test names: internal review and process references removed; no behaviour change |
-| `http-mcp/test/relink-gate.test.mjs` | `eb82daabfee9304a7960b1c3bf8e9a4500a72283` | added: check seller actions and retained readback across a new wallet link |
+| `http-mcp/test/relink-gate.test.mjs` | `7cf6c666690c504f7c7e0f23833e4a6d7f949bb2` | added: check seller actions and retained readback across a new wallet link; then changed here: the session policy refuses the uncommitted purchase |
 | `http-mcp/test/run-test-files.test.mjs` | `2e22fd81b823094275b46f025a5eab97d60d7750` | changed here: check the expected list size after removing two passing tests; then changed here: expects the current length of the shipped expected-failure list |
 | `http-mcp/test/seller-composition-slots.test.mjs` | `0eb0b30bbdf4ed2cf04b2e92ff7b49600bc5edd8` | added: check seller verification and recovery for each buyer session |
 | `http-mcp/test/seller-http-failure-cause.test.mjs` | `0fc5307e17bed8255862ac379fa1e7355982480e` | edited: comments and test names: internal review and process references removed; no behaviour change |
@@ -687,7 +687,7 @@ Files: 894 (verbatim 394, edited 247, changed here 101, added 152).
 | `http-mcp/test/seller-uncertain-payment-recovery-prefixed.test.mjs` | `6e76194153d416bc3a4a530d8636abf833ff8967` | edited: comments and test names: internal review and process references removed; no behaviour change |
 | `http-mcp/test/session-restart-lifted.test.mjs` | `2756b0b7b66fc98a9dcbee886e3a611970ba1055` | added: check recovery reservations and retained wallet records in isolation |
 | `http-mcp/test/session-restart.test.mjs` | `606c1dbda38b107eb60b78b2cfc96c3d44c2352b` | added: check passive recovery after a restart |
-| `http-mcp/test/session-wallet-parts.test.mjs` | `3f602a997bd9aa9690570f9a8f93d82f95614e30` | added: check the keyless source and shared journal through session changes |
+| `http-mcp/test/session-wallet-parts.test.mjs` | `b89370883d6742fa3d81701176d89e94508fc6c5` | added: check the keyless source and shared journal through session changes; then changed here: the session policy refuses the uncommitted purchase |
 | `http-mcp/test/settlement-kind-bridge.test.mjs` | `ed0a5ccf289098e042ad24c0043ce59754744be0` | verbatim |
 | `http-mcp/test/settlement-pointer-race.test.mjs` | `65b21f20c9954df5ba39a3ecf1f7065cd8896648` | verbatim |
 | `http-mcp/test/settlement-process-death.test.mjs` | `ceb44b94f6d5ef37b87b2237adf22767aead9328` | verbatim |
@@ -950,3 +950,11 @@ Files: 894 (verbatim 394, edited 247, changed here 101, added 152).
 | `http-mcp/public/portal/embedded-wallet/runtime-chunks/chunk-YTA3QHX4.mjs` | `9fa82d6ce9ec3eee3b795844e39306531b103812` | added: generated by `http-mcp/wallet-build/build.mjs` from SDK 4.0.35 |
 | `http-mcp/public/portal/embedded-wallet/runtime-chunks/chunk-ZSP3X36D.mjs` | `cf04bdec0ada14aeee4e4de7116b46645213b729` | added: generated by `http-mcp/wallet-build/build.mjs` from SDK 4.0.35 |
 | `http-mcp/public/portal/embedded-wallet/runtime-chunks/entry-EUWZF7NH.mjs` | `9ae292c971e012d007a47ba75851059e75b23d52` | added: generated by `http-mcp/wallet-build/build.mjs` from SDK 4.0.35 |
+| `http-mcp/src/sdk/approval-withdrawal.mjs` | `cf11adbc0a95ce63049dada5b1809c2010a70175` | added: save a withdrawn purchase approval and refuse its approval and payment |
+| `http-mcp/src/sdk/seller-transport-inputs.mjs` | `f0553f933f1303366b462d0bc836dac015a68ccd` | added: the seller session policy of a buyer session and the refused endpoint proof |
+| `http-mcp/test/approval-withdrawal-facade.test.mjs` | `a6eb3b678fa95c357f2edfbf852ab16c0a1c842d` | added: check the withdrawal and the seller session policy in the shipped composition |
+| `http-mcp/test/approval-withdrawal-held.test.mjs` | `dcb7bc1f61405330c95f3802ae0b1f0bfe474442` | added: check the withdrawal while purchases are held or off |
+| `http-mcp/test/approval-withdrawal.test.mjs` | `e1c7a4bb53999b4626bd4275c219383bc5a6ed06` | added: check the withdrawal against a restart, a begin, an approval and a payment |
+| `http-mcp/test/seller-sdk-proof-handoff.test.mjs` | `2aab7f93f9fe7b45e40af7cf03bc7472e03511a2` | added: check the seller origin and claim of delegated requests |
+| `http-mcp/test/seller-transport-bindings.test.mjs` | `f00ffa33bdc3147db8c9d0863c715e0c9f7d20d1` | added: check one delegated seller transport for each buyer session |
+| `http-mcp/test/seller-transport-inputs.test.mjs` | `535298beea3a6aa690d75efee167e43188169e16` | added: check the seller session policy |
