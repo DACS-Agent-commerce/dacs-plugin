@@ -556,6 +556,91 @@ export function checkApprovalTransition(prev, next) {
   });
 }
 
+/**
+ * The longest stored text, in UTF-8 bytes, that a new record may hold, per approval and request kind. Each limit holds the largest value
+ * of the format that fills it: the wallet refuses CREATE data over 24 KiB, and the request text holds that data twice, escaped once more.
+ * Only new values are refused. A saved record may be longer and stays readable.
+ */
+export const NEW_TEXT_BYTES = freeze({
+  1: {binding: 4096}, 2: {binding: 4096},
+  'session-begin': {request: 2048, proofPayload: 1024},
+  delegation: {request: 2048, payload: 2048, bindingDigests: 1024},
+  'identity-presentation': {request: 1024, bundleSession: 2048, challenge: 2048},
+  'agreement-signature': {request: 1024, plan: 26_624},
+  'anchor-create': {request: 108_544, originalRequest: 28_672, createPreimage: 27_648, feeCeilingOs: 64},
+  'approval-proof': {request: 4096, challengeFields: 3072},
+  payment: {request: 5120, originalRequest: 2048, transactionSummary: 2048, feeCeilingOs: 64},
+});
+/** Refuse a new text that is longer than its format fills, before anything is signed for it. */
+export function requireTextSizes(kind, texts) {
+  if (Object.entries(texts).some(([name, json]) => Buffer.byteLength(json) > NEW_TEXT_BYTES[kind][name])) refuse('approval_text_too_long');
+}
+
+/** How often a purchase may do what has no limit of its own: fresh previews per paid write, and per stage the day moves and settlement records. */
+const PREVIEWS = 4, DAY_MOVES = 3, SETTLEMENTS = 4;
+/** `active` and the first use of a section, and the digits of the largest revision. */
+const SLACK_BYTES = 240, REVISION_DIGITS = 16;
+const jsonBytes = value => Buffer.byteLength(JSON.stringify(value));
+/** What one more member or list row takes, with its comma. */
+const memberBytes = (key, value) => jsonBytes({[key]: value}) - 1, rowBytes = row => jsonBytes(row) + 1;
+// A text is JSON inside the journal's JSON, so at worst each of its bytes takes two. A free ID may be all control characters, which take six.
+const escaped = limit => '"'.repeat(limit), freeId = '\u0001'.repeat(256);
+const last = Number.MAX_SAFE_INTEGER, anyHash = '0'.repeat(64), anyId = 'pur_' + '0'.repeat(16), anyUuid = '0'.repeat(36), code = 'x'.repeat(64);
+const anyOs = '9'.repeat(39), parts = {priceOs: anyOs, networkFeeOs: anyOs, storageFeeOs: anyOs};
+const stageRow = {stage: 'payment', key: JSON.stringify([anyId, 'payment'])};
+
+function largestIntent(kind) {
+  const {request, originalRequest, ...material} = mapValues(NEW_TEXT_BYTES[kind], escaped);
+  return {version: 1, closed: false, bindingHash: anyHash, request, requestHash: anyHash, material, materialHashes: mapValues(material, () => anyHash),
+    ...originalRequest ? {originalRequest, originalRequestHash: anyHash, writeState: 'approved'} : {}};
+}
+const LARGEST = freeze({
+  binding: mapValues({1: 1, 2: 2}, n => memberBytes(n, {version: 1, closed: false, binding: escaped(NEW_TEXT_BYTES[n].binding), bindingHash: anyHash, closedRevision: last})),
+  slot: Object.fromEntries([1, 2].flatMap(n => APPROVAL_KINDS[n].map(kind => [`${n}:${kind}`, memberBytes(`${n}:${kind}`, largestIntent(kind))]))),
+  preview: Object.fromEntries([[1, 'anchor-create'], [2, 'payment']].map(([n, kind]) => [`${n}:${kind}`, memberBytes(`${n}:${kind}#9999`, hashesOnly(largestIntent(kind)))])),
+  renewed: memberBytes('R256:delegation', largestIntent('delegation')),
+  renewal: memberBytes('R', {version: 1, operationId: escaped(128), seller: escaped(256),
+    listingPin: {listingId: escaped(128), version: last, contentHash: anyHash}, jobId: escaped(128), expiresAt: last, round: 256, sessionPublicKey: anyHash,
+    messageSha256: anyHash, bindingHash: anyHash, closed: false, closedRevision: last}),
+  closing: 40,
+  entry: memberBytes(anyId, {payment: 'approved', agreementAnchor: 'approved', termsHash: anyHash, state: 'executed', reservation: anyId, payee: '0x' + anyHash,
+    amountOs: anyOs, feeCeilingOs: anyOs}),
+  reservation: rowBytes({...stageRow, purchaseId: anyId, intentId: anyUuid, state: 'closed-refused', parts, code, ledgerRevision: last,
+    binding: {operationId: anyId, reservedWriteId: freeId}}),
+  outcome: DAY_MOVES * rowBytes({...stageRow, moveId: freeId + ':payment', state: 'open'}) + SETTLEMENTS * rowBytes({...stageRow, purchaseId: anyId,
+    intentId: anyUuid, settlementId: freeId, release: false, retained: parts, historySeq: last, expectedRevision: last, state: 'closed-refused', code}),
+});
+
+/**
+ * The most bytes purchase `id` can still add to a journal: `section` to its approval maps, `other` outside them, and `renewal`, the part of
+ * `section` that the record of one more renewal takes. For a purchase the journal does not know, that is the largest whole purchase.
+ */
+export function largestRest({revision, approvals = {}, useIntents = {}, entries, reservations = [], settlementIntents = []}, id) {
+  const records = approvals[id] ?? {}, slots = useIntents[id] ?? {}, open = records.R && !records.R.closed;
+  // A renewal that is saved may still have to save its one delegation, so that stays counted until the next record replaces it.
+  const renewal = records[1]?.closed && !open ? 0 : LARGEST.renewal + LARGEST.closing;
+  let section = (renewal && renewal + LARGEST.renewed) + (open ? LARGEST.closing : 0);
+  let other = SLACK_BYTES + REVISION_DIGITS - String(revision).length + (entries[id] ? 0 : LARGEST.entry);
+  for (const map of [approvals, useIntents]) if (!Object.hasOwn(map, id)) section += memberBytes(id, {});
+  for (const n of [1, 2]) {
+    if (records[n]?.closed) continue;
+    section += records[n] ? LARGEST.closing : LARGEST.binding[n];
+    for (const slot of APPROVAL_KINDS[n].map(kind => `${n}:${kind}`)) {
+      const saved = slots[slot];
+      // A saved text stays as it is, except that a fresh preview may replace an approved paid write.
+      if (saved && saved.writeState !== 'approved') continue;
+      section += Math.max(0, LARGEST.slot[slot] - (saved ? memberBytes(slot, saved) : 0));
+      if (LARGEST.preview[slot]) section += Math.max(0, PREVIEWS - Object.keys(slots).filter(name => name.startsWith(slot + '#')).length) * LARGEST.preview[slot];
+    }
+  }
+  for (const stage of ['anchor', 'payment']) {
+    const own = row => row.purchaseId === id && row.stage === stage, held = reservations.find(row => own(row) && ['open', 'linked'].includes(row.state));
+    if (!held?.binding) other += Math.max(0, LARGEST.reservation - (held ? rowBytes(held) : 0));
+    if (!settlementIntents.some(row => own(row) && row.state === 'done')) other += LARGEST.outcome;
+  }
+  return {section, other, renewal};
+}
+
 /** The exact text of the archive file: per purchase, its closed records as the journal held them. */
 const archiveText = moved => JSON.stringify({version: 1, moved});
 const recordOf = ({approvals, useIntents = {}}, id) => ({approvals: approvals[id], useIntents: useIntents[id] ?? {}});

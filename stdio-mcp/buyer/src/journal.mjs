@@ -32,7 +32,8 @@ import {randomBytes} from 'node:crypto';
 import {dirname} from 'node:path';
 import {isDeepStrictEqual} from 'node:util';
 import {
-  checkApprovalMove, checkApprovalTransition, closedStages, isPurchaseOperationId, movedApprovals, readApprovalArchive, validateApprovalSection,
+  checkApprovalMove, checkApprovalTransition, closedStages, isPurchaseOperationId, largestRest, MAX_APPROVAL_SECTION_BYTES, movedApprovals,
+  readApprovalArchive, validateApprovalSection,
 } from './approval-records.mjs';
 
 /** Maximum serialized journal size, in bytes, on both read and write. */
@@ -268,6 +269,55 @@ function checkCandidate(document, revision, held) {
   checkActive(document);
 }
 
+const jsonBytes = value => Buffer.byteLength(JSON.stringify(value));
+/** The purchase whose payment may be out, or null. Its result, its stop and one renewal must always find room. */
+const paying = ({active, entries}) => isPurchaseOperationId(active) && entries[active]?.payment === 'issued' ? active : null;
+/** Whether the largest rest of `id`, and of a purchase whose payment may be out, fits both bounds. `spare` bytes of it may be missing. */
+function hasRoom(document, id, spare = 0) {
+  let section = jsonBytes(approvalSection(document)) - spare, file = jsonBytes(document) - spare;
+  for (const each of new Set([id, paying(document) ?? id])) {
+    const rest = largestRest(document, each);
+    section += rest.section;
+    file += rest.section + rest.other;
+  }
+  return section <= MAX_APPROVAL_SECTION_BYTES && file <= PURCHASE_JOURNAL_MAX_BYTES;
+}
+/** What the journal knows of a payment. An issued one counts as unknown until its settlement is saved. */
+function paymentState({entries, useIntents = {}, settlementIntents = []}, id) {
+  const slot = useIntents[id]?.['2:payment'], payment = entries[id]?.payment;
+  if (payment === 'done' || payment === 'failed') return payment === 'done' ? 'sent' : 'not sent';
+  if (payment !== 'issued' && (!slot || slot.writeState === 'approved')) return 'not sent';
+  const result = settlementIntents.findLast(row => row.purchaseId === id && row.stage === 'payment' && row.state === 'done');
+  return !result ? 'unknown' : result.retained.priceOs === '0' ? 'not sent' : 'sent';
+}
+const PAYMENT_TEXT = {sent: 'was sent', 'not sent': 'was not sent', unknown: 'may have been sent, and its result is not known yet'};
+const fullText = (id, payment) => `The purchase history is full. The payment of purchase ${id} ${PAYMENT_TEXT[payment]}. Resume this purchase to finish it: ` +
+  "that moves finished purchases to the archive and reads this payment's result back. It never signs or sends again.";
+/** {room, payment, message} of a purchase: `payment` is 'sent', 'not sent' or 'unknown', and `message` is null while there is room. */
+export function purchaseRoom(document, id) {
+  const room = hasRoom(document, id), payment = paymentState(document, id);
+  return Object.freeze({room, payment, message: room ? null : fullText(id, payment)});
+}
+/** Throws purchase_history_full, with `purchaseId` and `payment`, unless a purchase whose payment is not sent yet has room for its largest rest. */
+export function requireRoom(document, id) {
+  if (!hasRoom(document, id)) throw historyFull(id, 'not sent');
+}
+const historyFull = (purchaseId, payment) => journalError('purchase_history_full', undefined, {purchaseId, payment, message: fullText(purchaseId, payment)});
+/** The size of a journal without the records of purchase `id`, and unless `had` without closed approvals. */
+function bytesWithout({entries, approvals = {}, useIntents = {}, reservations = [], moves = [], settlementIntents = [], purchases}, {id, had}) {
+  const kept = value => !had && value?.closed ? undefined : value, keys = ['anchor', 'payment'].map(stage => JSON.stringify([id, stage]));
+  const drop = map => Object.entries(map).filter(([key]) => key !== id).map(([key, records]) => [key, Object.entries(records).map(([name, value]) => [name, kept(value)])]);
+  return jsonBytes([purchases, ...[entries, approvals, useIntents].map(drop), ...[reservations, moves, settlementIntents].map(rows => rows.filter(row => !keys.includes(row.key)))]);
+}
+/**
+ * While a payment may be out, refuse a save of another purchase, or a further renewal, that would take the room its result still needs.
+ * If the room was missing before (`had` is false), another purchase may still be closed, since only a closed one can move.
+ */
+function keepRoom(next, {id, had, others, round}) {
+  const renewed = (next.approvals?.[id]?.R?.round ?? 0) > round;
+  if ((bytesWithout(next, {id, had}) > others && !hasRoom(next, id)) || (renewed && !hasRoom(next, id, largestRest(next, id).renewal))) throw historyFull(id, paymentState(next, id));
+}
+
 function tooLarge(action = '') {
   return journalError('purchase_journal_invalid', undefined,
     {message: `purchase journal${action} larger than ${PURCHASE_JOURNAL_MAX_BYTES} bytes`});
@@ -386,15 +436,19 @@ async function withWalletLock(fs, lockPath, fn) {
  * - isLive(owner) checks that capability. isInOwnerCallback(owner) also checks the async context.
  * - liveView() returns frozen entries and reservation state or throws purchase_lane_owner_required.
  * - approvalView(owner) returns frozen approval maps or refuses a missing or unusable owner.
- * - updateApprovals(owner, transition) returns {revision, unchanged} or rejects on owner or record errors.
- *   Returning the input section unchanged skips the write.
- * - archiveApprovals(owner, isOver) moves every closed purchase for which the synchronous isOver(purchaseId, claimedStages)
- *   returns true, once the journal is above half its bound. Resolves how many moved. Refuses approval_archive_write_failed.
+ * - updateApprovals(owner, transition, newPurchase) returns {revision, unchanged} or rejects on owner or record errors.
+ *   Returning the input section unchanged skips the write. With `newPurchase` it first refuses purchase_history_full
+ *   unless the largest whole purchase fits.
+ * - archiveApprovals(owner, isOver, purchaseId) moves every closed purchase for which the synchronous isOver(purchaseId, claimedStages)
+ *   returns true, once the journal is above half its bound, or with `purchaseId` once that purchase lacks room for its
+ *   largest rest. An open purchase never moves. Resolves how many moved. Refuses approval_archive_write_failed.
  * - archivedApproval(owner, purchaseId) returns the frozen {approvals, useIntents} of a moved purchase, or null.
  *   Both, and any new purchase in the approval maps, refuse approval_archive_missing, approval_archive_invalid or
  *   approval_archive_conflict while the archive is not the sealed one. Purchases still in the journal go on.
  * - updateUnderOwner(owner, mutator) queues a revision-checked update under the held lock.
  *   An uncertain commit disables owner reads and writes until the next acquisition.
+ * While the payment of one purchase may be out, a save for another purchase that would take the room its result still
+ * needs refuses purchase_history_full, and so does a further renewal of it.
  * Documents are returned deep-frozen. After purchase_journal_commit_uncertain the handle refuses
  * updates until a read has fsynced the journal and its directory and read the actual revision.
  * Refusals: journal_locked, journal_update_not_locked, purchase_journal_unreadable,
@@ -505,11 +559,15 @@ export function createPurchaseJournal({keystorePath, fsImpl = nodeFs}) {
   }
   /** What an update does to its private copy: mutate it, refuse a bad result, raise the revision once, write durably. */
   async function change(p, next, mutator, owner, checks) {
-    const {revision} = next, held = heldEntry(next);
+    const {revision} = next, held = heldEntry(next), id = paying(next), had = id && hasRoom(next, id);
+    const out = id && {id, had, others: bytesWithout(next, {id, had}), round: next.approvals?.[id]?.R?.round ?? 0};
     const previous = structuredClone({...approvalSection(next), approvalArchive: next.approvalArchive});
     if (await mutator(next) !== undefined) throw journalError('purchase_journal_write_refused');
     try { checkCandidate(next, revision, held); } catch (error) { throw error.code === INVALID ? journalError('purchase_journal_write_refused', error) : error; }
+    // With a payment out, a save over a bound says what became of that payment and what to do.
+    if (out && (jsonBytes(next) > PURCHASE_JOURNAL_MAX_BYTES || jsonBytes(approvalSection(next)) > MAX_APPROVAL_SECTION_BYTES)) throw historyFull(id, paymentState(next, id));
     checkApprovals(next, previous, document => openArchive(p, document));
+    if (out) keepRoom(next, out);
     next.revision = revision + 1;
     if (owner) requireOwner(owner, checks);
     try { commit(p, next); } catch (error) {
@@ -564,12 +622,13 @@ export function createPurchaseJournal({keystorePath, fsImpl = nodeFs}) {
     requireOwner(owner);
     return queueOwnerUpdate(owner, mutator);
   }
-  async function updateApprovals(owner, transition) {
+  async function updateApprovals(owner, transition, newPurchase) {
     requireOwner(owner);
     if (typeof transition !== 'function') throw journalError('approval_transition_invalid');
     const unchanged = Symbol();
     try {
       const {revision} = await updateUnderOwner(owner, document => {
+        if (newPurchase !== undefined) requireRoom(document, newPurchase);
         const section = approvalSection(document);
         const result = transition(section);
         if (result === section) throw unchanged;
@@ -583,12 +642,12 @@ export function createPurchaseJournal({keystorePath, fsImpl = nodeFs}) {
       return {revision: liveView().revision, unchanged: true};
     }
   }
-  async function archiveApprovals(owner, isOver) {
+  async function archiveApprovals(owner, isOver, purchaseId) {
     const unchanged = Symbol();
     let count;
     try {
       await updateUnderOwner(owner, document => {
-        if (Buffer.byteLength(JSON.stringify(document)) <= ARCHIVE_ABOVE_BYTES) throw unchanged;
+        if (purchaseId === undefined ? jsonBytes(document) <= ARCHIVE_ABOVE_BYTES : hasRoom(document, purchaseId)) throw unchanged;
         const archive = openArchive(paths, document);
         const ids = Object.keys(document.approvals ?? {}).filter(id => {
           const stages = document.active === id || holds(document.entries[id] ?? {}) ? null : closedStages(document, id);
