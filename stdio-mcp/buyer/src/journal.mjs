@@ -11,13 +11,16 @@
 //   { version: 2, revision: n, active: entryId | null,
 //     entries:   { [entryId]: { payment: <state>, agreementAnchor: <state> } },
 //     purchases: { [uuid]: { status } or an offline engine record },
-//     reservations?: [...], moves?: [...], settlementIntents?: [...], approvals?: {...}, useIntents?: {...} }
+//     reservations?: [...], moves?: [...], settlementIntents?: [...], approvals?: {...}, useIntents?: {...},
+//     approvalArchive?: <SHA-256> }
 //   <state> is one of approved, issued, done, failed. A wallet entry also holds termsHash, state,
 //   reservation, payee, amountOs and feeCeilingOs together. Saving a status leaves the entry alone.
 //   An entryId is the SDK's purchase ID or a UUID. Under an SDK purchase ID, `reservation` is that same
 //   ID. Under a UUID it is a UUID, which may differ from the entry's own. `purchases` takes only UUIDs.
 //   The UUID form exists for the purchase store in this file and is removed together with it.
 // Approval maps have their own strict record validator. The journal schema checks all other keys.
+// Finished approvals move to `<realpath(keystore)>.purchase-approvals.json` (0600), which `approvalArchive` seals.
+// Nothing is deleted: the archive is written first, and the journal drops only what it reads back there.
 // An `issued` agreement anchor or payment may have left the
 // process, so that entry must be the one `active` holder until its outcome is reconciled, and no update
 // may change or remove it.
@@ -28,11 +31,15 @@ import {AsyncLocalStorage} from 'node:async_hooks';
 import {randomBytes} from 'node:crypto';
 import {dirname} from 'node:path';
 import {isDeepStrictEqual} from 'node:util';
-import {checkApprovalTransition, isPurchaseOperationId, validateApprovalSection} from './approval-records.mjs';
+import {
+  checkApprovalMove, checkApprovalTransition, closedStages, isPurchaseOperationId, movedApprovals, readApprovalArchive, validateApprovalSection,
+} from './approval-records.mjs';
 
 /** Maximum serialized journal size, in bytes, on both read and write. */
 export const PURCHASE_JOURNAL_MAX_BYTES = 1_048_576;
 const JOURNAL_VERSION = 2;
+/** Finished approvals leave the journal only while it is larger than this. */
+const ARCHIVE_ABOVE_BYTES = 524_288;
 /** Only these writes can hold a purchase active. */
 const TRANSMITTING_KEYS = ['agreementAnchor', 'payment'];
 const WRITE_STATES = ['approved', 'issued', 'done', 'failed'];
@@ -71,6 +78,7 @@ export const JOURNAL_RECORD_SCHEMA = deepFreeze({fields: {
   purchases: {each: PURCHASE_RECORD},
   approvals: {optional: true, approvalSection: true},
   useIntents: {optional: true, approvalSection: true},
+  approvalArchive: {kind: 'hash', optional: true},
   reservations: {optional: true, list: {fields: {
     ...stageFields, purchaseId: text, intentId: text, state: {kind: 'intentState'},
     parts: {fields: {priceOs: amount, networkFeeOs: amount, storageFeeOs: amount}},
@@ -196,10 +204,20 @@ function checkSettlementCodes({settlementIntents = []}) {
 
 const approvalSection = ({approvals = {}, useIntents = {}}) => ({approvals, useIntents});
 
-function checkApprovals(document, previous) {
+/** Checks a change of the approval records. Only a new seal may drop any, and a purchase that has moved gets no new approval. */
+function checkApprovalChange(previous, section, approvalArchive, openArchive) {
+  if (approvalArchive !== previous.approvalArchive) return checkApprovalMove(previous, {...section, approvalArchive}, openArchive(previous));
+  checkApprovalTransition(previous, section);
+  const added = Object.keys(section.approvals).filter(id => !Object.hasOwn(previous.approvals, id));
+  if (!added.length) return;
+  const {sealed} = openArchive(previous);
+  if (added.some(id => Object.hasOwn(sealed, id))) throw journalError('approval_binding_closed');
+}
+
+function checkApprovals(document, previous, openArchive) {
   const section = approvalSection(document);
   validateApprovalSection(section);
-  if (previous) checkApprovalTransition(previous, section);
+  if (previous) checkApprovalChange(previous, section, document.approvalArchive, openArchive);
   for (const [id, records] of Object.entries(section.approvals)) {
     for (const [key, record] of Object.entries(records)) {
       if (!record.closed) continue;
@@ -370,6 +388,11 @@ async function withWalletLock(fs, lockPath, fn) {
  * - approvalView(owner) returns frozen approval maps or refuses a missing or unusable owner.
  * - updateApprovals(owner, transition) returns {revision, unchanged} or rejects on owner or record errors.
  *   Returning the input section unchanged skips the write.
+ * - archiveApprovals(owner, isOver) moves every closed purchase for which the synchronous isOver(purchaseId, claimedStages)
+ *   returns true, once the journal is above half its bound. Resolves how many moved. Refuses approval_archive_write_failed.
+ * - archivedApproval(owner, purchaseId) returns the frozen {approvals, useIntents} of a moved purchase, or null.
+ *   Both, and any new purchase in the approval maps, refuse approval_archive_missing, approval_archive_invalid or
+ *   approval_archive_conflict while the archive is not the sealed one. Purchases still in the journal go on.
  * - updateUnderOwner(owner, mutator) queues a revision-checked update under the held lock.
  *   An uncertain commit disables owner reads and writes until the next acquisition.
  * Documents are returned deep-frozen. After purchase_journal_commit_uncertain the handle refuses
@@ -386,7 +409,7 @@ export function createPurchaseJournal({keystorePath, fsImpl = nodeFs}) {
     if (paths) return paths;
     let base;
     try { base = fs.realpathSync(keystorePath); } catch (cause) { throw journalError(INVALID, cause); }
-    paths = {journal: `${base}.purchases.json`, marker: `${base}.purchase-initialized`, lock: `${base}.purchase-lock`, directory: dirname(base)};
+    paths = {journal: `${base}.purchases.json`, approvals: `${base}.purchase-approvals.json`, marker: `${base}.purchase-initialized`, lock: `${base}.purchase-lock`, directory: dirname(base)};
     return paths;
   }
   function readDocument(p) {
@@ -405,6 +428,15 @@ export function createPurchaseJournal({keystorePath, fsImpl = nodeFs}) {
     // An uncertain handle gets here only after settle(), so that state ends with a validated read and not before.
     uncertain = false;
     return document;
+  }
+  /** Reads the archive that belongs to these approval records. Without a file and a seal nothing has moved yet. */
+  function openArchive(p, document) {
+    let text;
+    try { text = fs.readFileSync(p.approvals, 'utf8'); } catch (cause) {
+      if (cause.code !== 'ENOENT') throw journalError('approval_archive_invalid', cause);
+      if (document.approvalArchive !== undefined) throw journalError('approval_archive_missing', cause);
+    }
+    return readApprovalArchive(text, document);
   }
   function settle(p) {
     try { syncPath(fs, p.journal); syncPath(fs, p.directory); } catch (cause) { throw journalError(UNCERTAIN, cause); }
@@ -474,10 +506,10 @@ export function createPurchaseJournal({keystorePath, fsImpl = nodeFs}) {
   /** What an update does to its private copy: mutate it, refuse a bad result, raise the revision once, write durably. */
   async function change(p, next, mutator, owner, checks) {
     const {revision} = next, held = heldEntry(next);
-    const previous = structuredClone(approvalSection(next));
+    const previous = structuredClone({...approvalSection(next), approvalArchive: next.approvalArchive});
     if (await mutator(next) !== undefined) throw journalError('purchase_journal_write_refused');
     try { checkCandidate(next, revision, held); } catch (error) { throw error.code === INVALID ? journalError('purchase_journal_write_refused', error) : error; }
-    checkApprovals(next, previous);
+    checkApprovals(next, previous, document => openArchive(p, document));
     next.revision = revision + 1;
     if (owner) requireOwner(owner, checks);
     try { commit(p, next); } catch (error) {
@@ -507,7 +539,8 @@ export function createPurchaseJournal({keystorePath, fsImpl = nodeFs}) {
   const approvalView = owner => requireOwner(owner).section;
   function viewOf(document) {
     const {revision, entries, reservations = [], moves = [], settlementIntents = []} = document;
-    return deepFreeze({lane: {revision, entries, reservations, moves, settlementIntents}, section: approvalSection(document)});
+    return deepFreeze({lane: {revision, entries, reservations, moves, settlementIntents}, section: approvalSection(document),
+      approvalArchive: document.approvalArchive});
   }
   function commitUnderOwner(owner, mutator, expected, checks) {
     const view = requireOwner(owner, checks).lane;
@@ -550,6 +583,34 @@ export function createPurchaseJournal({keystorePath, fsImpl = nodeFs}) {
       return {revision: liveView().revision, unchanged: true};
     }
   }
+  async function archiveApprovals(owner, isOver) {
+    const unchanged = Symbol();
+    let count;
+    try {
+      await updateUnderOwner(owner, document => {
+        if (Buffer.byteLength(JSON.stringify(document)) <= ARCHIVE_ABOVE_BYTES) throw unchanged;
+        const archive = openArchive(paths, document);
+        const ids = Object.keys(document.approvals ?? {}).filter(id => {
+          const stages = document.active === id || holds(document.entries[id] ?? {}) ? null : closedStages(document, id);
+          return stages && isOver(id, stages) === true;
+        });
+        if (!ids.length) throw unchanged;
+        const {text, members} = movedApprovals(document, archive, ids);
+        // Written even when the file already has this text: after a stop its rename may not have been synced.
+        try { writeDurably(fs, paths.approvals, text); } catch (cause) { throw journalError('approval_archive_write_failed', cause); }
+        Object.assign(document, members);
+        count = ids.length;
+      });
+      return count;
+    } catch (error) {
+      if (error !== unchanged) throw error;
+      return 0;
+    }
+  }
+  function archivedApproval(owner, purchaseId) {
+    const {section, approvalArchive} = requireOwner(owner), {sealed} = openArchive(paths, {...section, approvalArchive});
+    return Object.hasOwn(sealed, purchaseId) ? deepFreeze(sealed[purchaseId]) : null;
+  }
   async function withLock(fn, {owner} = {}) {
     if (owner !== undefined) { requireOwner(owner); return fn(owner); }
     const p = resolvePaths();
@@ -563,7 +624,8 @@ export function createPurchaseJournal({keystorePath, fsImpl = nodeFs}) {
       try { return await fn(active.owner); } finally { active = undefined; }
     });
   }
-  return Object.freeze({open, read, update, withLock, updateUnderOwner, isLive, isInOwnerCallback, liveView, approvalView, updateApprovals});
+  return Object.freeze({open, read, update, withLock, updateUnderOwner, isLive, isInOwnerCallback, liveView, approvalView, updateApprovals,
+    archiveApprovals, archivedApproval});
 }
 
 /**

@@ -555,3 +555,59 @@ export function checkApprovalTransition(prev, next) {
     }
   });
 }
+
+/** The exact text of the archive file: per purchase, its closed records as the journal held them. */
+const archiveText = moved => JSON.stringify({version: 1, moved});
+const recordOf = ({approvals, useIntents = {}}, id) => ({approvals: approvals[id], useIntents: useIntents[id] ?? {}});
+const without = (map = {}, ids) => Object.fromEntries(Object.entries(map).filter(([id]) => !ids.includes(id)));
+/** The seal covers only purchases that left the journal, so a move that was cut short does not look like damage. */
+const sealOf = moved => Object.keys(moved).length ? sha256Hex(archiveText(moved)) : undefined;
+
+/**
+ * Read an archive against its journal. `moved` is all it holds, `both` the purchases the journal still holds too, and
+ * `sealed` the rest. Throws approval_archive_conflict if two copies differ and approval_archive_invalid without the journal's seal.
+ */
+export function readApprovalArchive(text = archiveText({}), document) {
+  const moved = checked('approval_archive_invalid', () => {
+    const {moved: purchases} = JSON.parse(text);
+    requireValid(object(purchases) && archiveText(purchases) === text);
+    return purchases;
+  });
+  const both = Object.keys(moved).filter(id => Object.hasOwn(document.approvals ?? {}, id)), sealed = without(moved, both);
+  if (!both.every(id => same(moved[id], recordOf(document, id)))) refuse('approval_archive_conflict');
+  if (sealOf(sealed) !== document.approvalArchive) refuse('approval_archive_invalid');
+  return {moved, sealed, both};
+}
+
+/** The paid stages a purchase may have used, or null while Approval 1 is missing or any approval or slot is open. */
+export function closedStages({approvals = {}, useIntents = {}}, id) {
+  const bindings = approvals[id] ?? {}, slots = useIntents[id] ?? {};
+  if (!bindings[1] || [bindings, slots].flatMap(Object.values).some(record => record.closed !== true)) return null;
+  return Object.keys(slots).filter(slot => slots[slot].writeState !== 'approved').map(slot => stageOf(parseSlot(slot).kind)).filter(Boolean);
+}
+
+/** The archive text that adds purchases `ids`, and the journal members left after they moved. The archive only grows. */
+export function movedApprovals(document, {moved}, ids) {
+  const all = {...moved, ...Object.fromEntries(ids.map(id => [id, recordOf(document, id)]))}, approvals = without(document.approvals, ids);
+  return {text: archiveText(all), members: {approvals, useIntents: without(document.useIntents, ids),
+    approvalArchive: sealOf(without(all, Object.keys(approvals)))}};
+}
+
+/** Allow one deletion: closed purchases whose same copy is in the archive on disk, sealed in the same change. */
+export function checkApprovalMove(prev, next, archive) {
+  const ids = archive.both.filter(id => !Object.hasOwn(next.approvals, id));
+  checked('approval_transition_invalid', () =>
+    requireValid(ids.length && ids.every(id => closedStages(prev, id)) && same(movedApprovals(prev, archive, ids).members, next)));
+}
+
+/** What the SDK ends a purchase with, apart from `settled_verified`. A status or stage it adds later does not count as over. */
+const OVER = ['payment_failed', 'payment_mismatch', 'expired', 'terms_changed', 'cancelled', 'superseded', 'agreement_rejected'];
+const REJECTED = ['agreement-rejected', 'claim-rejected', 'evidence-rejected', 'delivery-rejected', 'bundle-rejected'];
+
+/** Whether a saved purchase can never go on. A paid one is over once it is rejected, or completed with the buyer's copy read back. */
+export function operationIsOver(operation) {
+  if (operation?.status !== 'settled_verified') return OVER.includes(operation?.status);
+  const protocol = operation.state?.protocol;
+  if (!protocol) return !operation.terms?.protocol;
+  return REJECTED.includes(protocol.stage) || (protocol.stage === 'completed' && protocol.bundle?.buyerCopyReadBack === true);
+}
