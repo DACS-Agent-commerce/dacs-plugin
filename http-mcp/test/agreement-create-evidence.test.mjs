@@ -17,7 +17,7 @@ const { createLaneView, walletLane } = await import('../src/portal/agreement-cre
 const { AGREEMENT_CREATE_JOURNAL_MAX_BYTES: maximum, AGREEMENT_CREATE_FINISH_HEADROOM_BYTES: headroom,
   AGREEMENT_CREATE_JOURNAL_WRAPPER_BYTES: wrapper, AGREEMENT_CREATE_RESULT_MAX_BYTES: resultLimit } = await import('../public/portal/agreement-create-limits.mjs');
 const { party, signedAgreement, signingNode, issueCreate, seedNeverSigned, retireSpy, claimEvidence, evidenceApp, mountEvidence, largeAgreement, wideSignedEnvelope, finishedRecord } = await import('./helpers/create-evidence-world.mjs');
-const { rethrowProtocolUnavailable, deliveryWorld, serveDelivery, SIGNED_HASH, signedHistory, hashOf, installedProtocol, composedProtocol, installedBridge, limitKeepingFactory, recordWalletCalls } = await import('./helpers/create-delivery-world.mjs');
+const { rethrowProtocolUnavailable, deliveryWorld, serveDelivery, MISORDERED_HISTORIES, SIGNED_HASH, openedHistory, signedHistory, startedHistory, hashOf, installedProtocol, composedProtocol, installedBridge, limitKeepingFactory, recordWalletCalls } = await import('./helpers/create-delivery-world.mjs');
 const { HOUR, bridgeReads, openHeldTransport } = await import('./helpers/relay-world.mjs');
 const { clientAction } = await import('./helpers/switch-on-world.mjs');
 const { TEST_FEE_LIMIT } = await import('./helpers/fee-limits.mjs');
@@ -835,6 +835,21 @@ test('a retire request after retirement answers retired from the stored event an
     assert.equal(w.spy.calls.length, answer === retired ? 2 : 3);
     await assertLatest(w, answer);
   }
+});
+
+test('a retire request whose history opens with signing-started is saved as pending without a nonce read, and stays pending when it is sent again', async t => {
+  for (const body of [{ ...neverSigned, history: startedHistory }, { ...signed, history: openedHistory }]) {
+    // The nonce would prove the transaction absent, which only a request that never started signing may use.
+    const w = await retirementWorld(t, [observed(8), observed(8)]);
+    assert.deepEqual(await w.retire(body), pendingRetirement);
+    assert.deepEqual(await w.retire(body), pendingRetirement);
+    assert.deepEqual([w.spy.calls, w.events()], [[], expectedEvents(w, 'pending', body)]);
+    assert.deepEqual([w.health(), (await w.view()).retirement], ['pending-retirement', 'pending-retirement']);
+  }
+  const w = await retirementWorld(t, [observed(8)]);
+  for (const history of MISORDERED_HISTORIES) await refused(w.retire({ ...signed, history }), 'history_invalid');
+  await refused(w.retire({ ...neverSigned, history: openedHistory }), 'invalid_request', 400);
+  assert.deepEqual([w.spy.calls, w.events()], [[], []]);
 });
 
 test('a retire request with a malformed history, a null hash beside a history, an unusable retained request or the wrong authority is refused before any nonce read or write', async t => {

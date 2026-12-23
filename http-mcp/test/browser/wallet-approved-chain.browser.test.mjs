@@ -214,6 +214,18 @@ for (const kind of KINDS) {
   });
 }
 
+test('create: a network answer that differs once the approval is given leaves no record at all', async (t) => {
+  for (const { name, apply } of DIFFERENCES) {
+    const w = await transactionWallet(t, 'create');
+    w.onConsent = () => apply(w);
+    const answer = await w.send();
+    assert.deepEqual([w.prompts.length, w.rows(), w.events.includes('sign'), w.inputs, posts(w)], [1, [], false, [], []], name);
+    assert.deepEqual([answer.success, answer.data.state], [false, 'held'], name);
+    assert.ok(['payload_mismatch', 'upstream_unavailable'].includes(answer.error.code), name + answer.error.code);
+    w.restore();
+  }
+});
+
 test('the write profile lists exactly what sendTransaction accepts, with and without a journal', async (t) => {
   for (const journalled of [true, false]) {
     const accepted = [];
