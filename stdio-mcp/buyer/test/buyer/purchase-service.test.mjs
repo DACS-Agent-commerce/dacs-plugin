@@ -8,7 +8,7 @@ import {test} from 'node:test';
 import {inspect} from 'node:util';
 import {SpendLedger} from '../../dist/spend.js';
 import {doubles} from '../helpers/purchase-doubles.mjs';
-import {answerSessions, approve, awaitingApproval, call, client, createWorld, DAY, heldService, openSession, ORIGIN, party, pay, prepare, READ_BACK,
+import {answerSessions, awaitingApproval, call, client, createWorld, DAY, heldService, openSession, ORIGIN, party, pay, prepare, READ_BACK,
   refuse, scriptedChain, setStage} from './purchase-world.mjs';
 
 const {buildPurchaseService, openPurchaseStore, PURCHASE_ROW_TTL_MS, readPaymentNetworkFeeOs} = await import('../../src/purchase-store.mjs');

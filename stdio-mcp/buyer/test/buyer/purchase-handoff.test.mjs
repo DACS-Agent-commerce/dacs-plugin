@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import {readdirSync, readFileSync} from 'node:fs';
 import {test} from 'node:test';
 import {doubles} from '../helpers/purchase-doubles.mjs';
-import {answerSessions, approve, awaitingApproval, call, client, commitAgreement, createWorld, DAY, heldService, HOUR, openSession, party, pay, prepare,
+import {answerSessions, approve, awaitingApproval, call, commitAgreement, createWorld, DAY, heldService, HOUR, openSession, party, pay, prepare,
   READ_BACK, releaseGuard, report, setStage, transfer, wallClock} from './purchase-world.mjs';
 
 const {paymentIssued, PURCHASE_FINISHED_STATUSES, PURCHASE_HANDOFF_TTL_MS, PURCHASE_ROW_TTL_MS, PURCHASE_SERVICE_MEMBERS} = await import('../../src/purchase-store.mjs');
@@ -232,7 +232,7 @@ test('the store has one finish rule, and the client gets one narrowed adapter on
   }
 });
 
-test('a payment counts as issued only once the wallet may have signed it', async t => {
+test('a payment counts as issued only once the wallet may have signed it', async () => {
   const event = type => ({type}), handed = event('payment_handoff'), guard = event('protocol_native_wallet_guard_issued');
   const inProtocol = (status, nativePaymentLaneIssued = true) => ({status, state: {protocol: {nativePaymentLaneIssued}}});
   for (const [name, expected, operation, events] of [

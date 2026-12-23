@@ -634,7 +634,7 @@ test('saved purchases keep the store\'s rules in SQLite', async t => {
     await assert.rejects(store.getPurchase(id), refused);
     await assert.rejects(store.savePurchase(id, input), refused);
   }
-  const partial = FIELDS.map(name => { const {[name]: _, ...rest} = entry; return rest; });
+  const partial = FIELDS.map(name => Object.fromEntries(Object.entries(entry).filter(([key]) => key !== name)));
   const offline = {purchaseId: first, status: 'started', coords: {listingId: 'listing', version: 1}, request: 'test', feeCeiling: '0.3'};
   for (const record of [{}, null, 'text', [], ...partial, ...partial.map(rest => ({...rest, status: 'started'})), offline, {status: 7}, {status: 'x'.repeat(300_000)},
     {status: 'x', passphrase: 'fixture'}, {...entry, writes: {payment: {state: 'approved'}}}, {...entry, payment: 'unknown'}, {...entry, state: 'unknown'}, {...entry, amountOs: 1n},
