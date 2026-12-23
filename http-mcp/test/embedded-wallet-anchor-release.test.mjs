@@ -5,8 +5,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
+import { fileURLToPath } from 'node:url';
+import { readFileSync } from 'node:fs';
+import { applyIntentHooks, INTENT_HOOKS } from '../src/portal/intent-hooks.mjs';
 import { createHash, generateKeyPairSync, sign as nodeSign } from 'node:crypto';
-import { createSdkWalletSession, createDevnetAgreementWalletTransport } from '../public/portal/embedded-wallet/sdk-provider.mjs';
+import * as shippedProvider from '../public/portal/embedded-wallet/sdk-provider.mjs';
 import { startAnchorFixture, anchorRequest, memoryAnchorJournal, FIXTURE_IDENTITY } from './helpers/dacs-storage-anchor-wallet-fixture.mjs';
 
 globalThis.window ??= globalThis;
@@ -73,7 +76,7 @@ async function agreementRequest(wallet, address) {
 }
 
 // The release phase is answered by `onRelease`; every other phase is granted.
-async function anchorAfterBroadcast(t, onRelease, { mockTimersAfterBroadcast = false } = {}) {
+async function runAnchor(t, onRelease, { mockTimersAfterBroadcast = false, provider = shippedProvider, DemosCtor = Demos, rejectBind = false } = {}) {
   const chain = await startAnchorFixture({ domain: { active: false, chainId: 7 } });
   t.after(() => chain.close());
   const origin = await relay(t, chain.url);
@@ -83,15 +86,16 @@ async function anchorAfterBroadcast(t, onRelease, { mockTimersAfterBroadcast = f
     if (String(url) !== `${origin}/portal/api/devnet-native-wallet-binding`) return originalFetch(url, init);
     const { phase } = JSON.parse(init.body);
     phases.push(phase);
+    if (rejectBind && phase === 'bind') return Response.json({ error: 'network_binding_required' }, { status: 403 });
     if (phase === 'broadcast' && mockTimersAfterBroadcast) t.mock.timers.enable({ apis: ['setTimeout'] });
     if (phase === 'release') return onRelease(init);
     return new Response(JSON.stringify(phase === 'signature' ? { leaseId: 'lease-1', binding: transportBinding } : phase === 'bind' ? { binding: transportBinding } : {}),
       { status: 200, headers: { 'content-type': 'application/json' } });
   };
   t.after(() => { globalThis.fetch = originalFetch; });
-  const transport = createDevnetAgreementWalletTransport({ profile: 'devnet-agreement', network: NETWORK, rpcUrl: `${origin}/portal/api/devnet-native-wallet-rpc`,
+  const transport = provider.createDevnetAgreementWalletTransport({ profile: 'devnet-agreement', network: NETWORK, rpcUrl: `${origin}/portal/api/devnet-native-wallet-rpc`,
     bindingUrl: `${origin}/portal/api/devnet-native-wallet-binding`, transportBinding });
-  const wallet = createSdkWalletSession({ DemosCtor: Demos, IdentitiesCtor: Identities, validateMnemonic, anchorJournal: memoryAnchorJournal(), transactionTransport: transport, approve: async () => true });
+  const wallet = provider.createSdkWalletSession({ DemosCtor, IdentitiesCtor: Identities, validateMnemonic, anchorJournal: memoryAnchorJournal(), transactionTransport: transport, approve: async () => true });
   const { address } = await wallet.create();
   t.after(() => wallet.lock());
   const request = await agreementRequest(wallet, address);
@@ -108,14 +112,72 @@ function assertAnchorResultKept({ chain, phases, result }) {
 }
 
 test('an anchor whose lease release is refused after the broadcast keeps its own result', async (t) => {
-  const out = await anchorAfterBroadcast(t, async () => { throw new TypeError('release refused'); });
+  const out = await runAnchor(t, async () => { throw new TypeError('release refused'); });
   assertAnchorResultKept(out);
 });
 
 test('an anchor whose lease release hangs past the deadline after the broadcast keeps its own result', async (t) => {
-  const out = await anchorAfterBroadcast(t, (init) => new Promise((resolve, reject) => {
+  const out = await runAnchor(t, (init) => new Promise((resolve, reject) => {
     init.signal.addEventListener('abort', () => reject(init.signal.reason));
     t.mock.timers.tick(BINDING_DEADLINE_MS);
   }), { mockTimersAfterBroadcast: true });
   assertAnchorResultKept(out);
+});
+
+const portal = new URL('../public/portal/', import.meta.url);
+const asset = 'embedded-wallet/sdk-provider.mjs';
+
+for (const name of ['source-phase-fence', 'source-phase-answer-fence']) {
+  test(`the shipped CREATE has one ${name} anchor and the Start inserts it once`, () => {
+    const { anchor, replacement } = INTENT_HOOKS.find(h => h.name === name);
+    const shipped = readFileSync(new URL(asset, portal), 'utf8');
+    assert.equal(shipped.split(anchor).length, 2);
+    assert.ok(!shipped.includes(replacement));
+    const served = applyIntentHooks(fileURLToPath(portal)).get(asset).body.toString();
+    assert.equal(served.split(replacement).length, 2);
+  });
+}
+
+async function startAnchor(t, { drop = false, rejectBind = false } = {}) {
+  const served = applyIntentHooks(fileURLToPath(portal)).get(asset).body.toString();
+  const source = served.replaceAll("from './", "from '" + new URL('embedded-wallet/', portal).href)
+    .replaceAll("from '../", "from '" + portal.href);
+  const provider = await import('data:text/javascript;base64,' + Buffer.from(source).toString('base64'));
+  const checks = [];
+  class FencedDemos extends Demos {
+    holdSourcePhase(phase) {
+      checks.push(phase);
+      if (drop && phase === 'signature' && checks.at(-2) === phase) throw new Error('Start dropped');
+    }
+  }
+  const releases = [];
+  const out = await runAnchor(t, init => {
+    releases.push(JSON.parse(init.body).leaseId);
+    return Response.json({});
+  }, { provider, DemosCtor: FencedDemos, rejectBind });
+  assert.deepEqual(releases, rejectBind ? [] : ['lease-1']);
+  return { ...out, checks };
+}
+
+test('Start checks both sides of each CREATE source phase and broadcasts once', async t => {
+  const out = await startAnchor(t);
+  assertAnchorResultKept(out);
+  assert.deepEqual(out.phases, ['bind', 'signature', 'broadcast', 'release']);
+  assert.deepEqual(out.checks, out.phases.flatMap(phase => [phase, phase]));
+});
+
+test('a late Start refusal releases the granted CREATE lease without broadcasting', async t => {
+  const out = await startAnchor(t, { drop: true });
+  assert.equal(out.result.success, false);
+  assert.deepEqual(out.phases, ['bind', 'signature', 'release']);
+  assert.deepEqual(out.checks, out.phases.flatMap(phase => [phase, phase]));
+  assert.equal(out.chain.record.accepted.length, 0);
+});
+
+test('Start rechecks a refused CREATE response too', async t => {
+  const out = await startAnchor(t, { rejectBind: true });
+  assert.equal(out.result.success, false);
+  assert.deepEqual(out.phases, ['bind']);
+  assert.deepEqual(out.checks, ['bind', 'bind']);
+  assert.equal(out.chain.record.accepted.length, 0);
 });

@@ -7,12 +7,11 @@
 // cannot verify which network an extension would send on (needPaymentNetwork).
 // The experimental embedded wallet (embedded-wallet-bridge.mjs) is an explicit
 // opt-in alternative with the same provider envelope; it is loaded only on
-// request and supports connect and sign. Payments, identity add/remove and
-// seller listing publication are available in it only when the server reports
-// the simulated-loopback profile (a local fixture chain). The explicit testnet
-// profile is held: the page says so and the wallet refuses every write.
+// request and supports connect and sign. The server can enable simulated
+// writes or pinned native testnet payments. The held profile refuses writes.
 // All rendering uses textContent; server data is never parsed as HTML.
 
+import { createPaymentNotes, neverLeftWallet } from './payment-notes.mjs';
 import { renderShowcaseProgress } from './showcase-progress.mjs';
 import { sellerNamePanel } from './seller-name.mjs';
 import { sellerIdentityPanel } from './seller-identity.mjs';
@@ -55,6 +54,7 @@ let embeddedWritesConfigured = false; // server profile is simulated-loopback
 let embeddedTestnetHeld = false; // server profile is the held testnet profile
 let offlineAgreementBroker = null; // explicit loopback public-envelope client
 const WRITE_METHODS = ['sendTransaction', 'addGithubIdentity', 'addTwitterIdentity', 'removeWeb2Identity'];
+const paymentNotes = createPaymentNotes(() => localStorage, () => navigator.locks);
 
 function discoverProvider() {
   return new Promise((resolve) => {
@@ -165,11 +165,6 @@ function onEmbeddedProvider(embeddedProvider) {
   enableConnect();
 }
 
-// The server's embedded-wallet write profile. Only the explicit simulated
-// loopback profile, with a same-origin relay URL, becomes a writing transport;
-// the default ("off") leaves payments, publication and identity changes
-// unavailable. The held testnet profile becomes a transport that carries only
-// its network label, so the wallet itself answers held_for_review.
 // Each optional publication block in a source binding, with its exact fields.
 const SOURCE_PUBLICATIONS={settlementPublication:['policy','artifactKind','phase','railId','phaseIndex','authority'],
   deliveryPublication:['policy','artifactKind','phase','phaseIndex','authority'],demoArtifactPublication:['policy','artifactKinds','authority']};
@@ -181,46 +176,22 @@ function sameSourceBinding(a,b){
   return Boolean(a&&b&&Object.keys(a).length===keys.length&&Object.keys(b).length===keys.length&&base.every(k=>Object.hasOwn(a,k)&&Object.hasOwn(b,k)&&a[k]===b[k])
     &&extensions.every(k=>samePublication(a[k],b[k],SOURCE_PUBLICATIONS[k])));
 }
+// The wallet validates the entire testnet announcement, including unexpected
+// fields. A malformed announcement must still select the testnet reader.
+// Only `writes: 'off'` opens a wallet without a transport. A failed read or an
+// answer this page does not recognize throws: an unpinned wallet still signs.
 async function embeddedTransport() {
-  const match = /^\/portal\/purchase\/([^/]+)$/.exec(location.pathname);
-  const token = match && (fragment.get('t') || sessionStorage.getItem(`dacs:${match[1]}`));
-  if(match && token){
-    const view=await api(`/portal/api/purchase/${match[1]}/view`,{token});
-    const binding=view.terms?.protocol?.transportBinding;
-    if(binding?.source==='devnet-agreement-transport/v1'){
-      const profile=await api('/portal/api/devnet-native-wallet-profile');
-      if(profile.profile!=='devnet-agreement'||!sameSourceBinding(binding,profile.transportBinding)||view.terms.domain?.mode!=='public-chain-read'||view.terms.domain.chainIdentity!==binding.chainIdentity||view.terms.domain.network!==binding.network)throw new Error('The separately supplied source transport does not match these signed purchase terms. Nothing is sent.');
-      const {createOfflineAgreementBrokerClient}=await import('/portal/assets/offline-agreement-broker.mjs');
-      offlineAgreementBroker=createOfflineAgreementBrokerClient({id:match[1],token,api});
-      const {createDevnetAgreementWalletTransport}=await import('/portal/assets/embedded-wallet/sdk-provider.mjs');
-      return createDevnetAgreementWalletTransport(profile);
-    }
-  }
-  let profile;
-  try {
-    profile = await api('/portal/api/embedded-wallet/profile');
-  } catch {
-    return undefined;
+  const profile = await api('/portal/api/embedded-wallet/profile');
+  if (profile?.writes === 'testnet-tp1') {
+    const { writes, ...transport } = profile;
+    return transport.profile === writes ? transport : { profile: writes };
   }
   if (profile?.testnet?.profile === 'held' && typeof profile.testnet.network === 'string' && profile.testnet.network) {
     return { profile: 'testnet-held', network: profile.testnet.network };
   }
-  if (profile?.writes !== 'simulated-loopback' || typeof profile.rpcUrl !== 'string') return undefined;
-  let rpc;
-  try {
-    rpc = new URL(profile.rpcUrl);
-  } catch {
-    return undefined;
-  }
-  if (rpc.origin !== location.origin) return undefined;
-  if (profile.agreementBroker?.enabled === true && profile.agreementBroker.kind === 'loopback-test-only') {
-    const match = /^\/portal\/purchase\/([^/]+)$/.exec(location.pathname);
-    const token = match && (fragment.get('t') || sessionStorage.getItem(`dacs:${match[1]}`));
-    if (match && token) {
-      const { createOfflineAgreementBrokerClient } = await import('/portal/assets/offline-agreement-broker.mjs');
-      offlineAgreementBroker = createOfflineAgreementBrokerClient({ id: match[1], token, api });
-    }
-  }
+  if (profile?.writes === 'off') return undefined;
+  const rpc = profile?.writes === 'simulated-loopback' && typeof profile.rpcUrl === 'string' ? new URL(profile.rpcUrl) : null;
+  if (rpc?.origin !== location.origin) throw new Error('The server’s embedded wallet settings were not recognized, so no wallet was opened.');
   return {
     profile: 'simulated-loopback',
     rpcUrl: rpc.href,
@@ -247,7 +218,8 @@ async function detectSimulatedProfile() {
 }
 
 async function useEmbeddedWallet() {
-  if (walletSource === 'embedded') return;
+  // Hidden while a wallet is opening or open; shown again after a failure.
+  if ($('embedded-choice').hidden) return;
   walletSource = 'embedded';
   forgetConnection();
   $('embedded-choice').hidden = true;
@@ -262,10 +234,14 @@ async function useEmbeddedWallet() {
     embeddedTestnetHeld = transactionTransport?.profile === 'testnet-held';
     const { openEmbeddedWallet } = await import('/portal/assets/embedded-wallet-bridge.mjs');
     if (walletSource !== 'embedded') return;
-    embedded = await openEmbeddedWallet($('embedded-wallet'), { onPublicState: onEmbeddedState, onProviderReady: onEmbeddedProvider, transactionTransport, anchorJournal: offlineAgreementBroker?.anchorJournal });
+    embedded = await openEmbeddedWallet($('embedded-wallet'), { onPublicState: onEmbeddedState, onProviderReady: onEmbeddedProvider, transactionTransport });
     await embedded.ready;
   } catch (error) {
-    walletState('embedded_unavailable', 'The experimental embedded wallet could not be loaded on this page.');
+    // The person may have gone back to the extension while this was loading.
+    if (walletSource === 'embedded') {
+      walletState('embedded_unavailable', 'The experimental embedded wallet could not be loaded on this page.');
+      $('embedded-choice').hidden = false;
+    }
     throw error;
   }
 }
@@ -292,15 +268,17 @@ const otherWallet = (writes) => (writes === 'payment'
   : 'Use the Demos wallet extension for this page.');
 const EXTENSION_PAYMENT_HELD = 'Payments from an installed wallet extension are held: this page cannot verify which Demos network the extension would send on. Nothing was signed or sent.';
 
-// A payment leaves only a wallet whose network this page can match to the
-// purchase's bound network. An installed extension reports none, so it is
-// held. The embedded wallet's session network is the server's simulated
-// loopback relay, accepted only for a purchase bound to that same simulated
-// network. Called before the approval signature and again before sending.
+// Match the embedded session to the purchase before approval and again
+// before sending. An installed extension reports no verifiable network.
 function needPaymentNetwork(terms) {
   if (walletSource !== 'embedded' || provider?.isDacsEmbeddedWallet !== true) throw new Error(EXTENSION_PAYMENT_HELD);
   const session = provider.writeProfile?.() ?? null;
   const bound = terms?.domain ?? null;
+  if (session?.profile === 'testnet-tp1') {
+    if (session.evidenceMode === 'testnet-tp1-pinned' && bound?.mode === 'public-chain-read'
+      && session.network === bound.network && session.chainIdentity === bound.chainIdentity) return;
+    throw new Error('This wallet session does not match the testnet and chain in these terms. Nothing was signed or sent.');
+  }
   if(terms?.protocol?.transportBinding?.source==='devnet-agreement-transport/v1'){
     if(bound?.mode==='public-chain-read'&&session?.profile==='devnet-agreement'&&session.evidenceMode==='explicit-pinned-transport-single-node'&&session.network===bound.network&&bound.chainIdentity===terms.protocol.transportBinding.chainIdentity&&sameSourceBinding(session.transportBinding,terms.protocol.transportBinding))return;
     throw new Error('This wallet source capability does not match the exact pin and domain in these approved terms. Nothing was signed or sent.');
@@ -312,15 +290,19 @@ function needPaymentNetwork(terms) {
 
 // The reviewed Demos wallet 0.5.7 source (pin cafb747) reads sign params[0] as
 // the plain message string, so that is exactly what is sent. Source
-// compatibility only: not confirmed against an installed wallet.
-async function walletSign(message) {
+// compatibility only: not confirmed against an installed wallet. Returns the
+// signature string; with an effect, `{ signature }`, plus the server's answer as
+// `submitted` when the embedded wallet has already submitted the signature.
+async function walletSign(message, effect) {
   if (typeof message !== 'string') throw new Error('sign message must be a string');
-  const res = await provider.request({ method: 'sign', params: [message] });
-  if (typeof res === 'string') return res;
+  const embedded = walletSource === 'embedded' && provider.isDacsEmbeddedWallet === true;
+  const res = await provider.request({ method: 'sign', params: [message], ...(embedded && effect && { effect }) });
+  if (typeof res === 'string') return effect ? { signature: res } : res;
   envelopeError(res);
   const sig = res?.data?.signature ?? res?.data?.data ?? (typeof res?.data === 'string' ? res.data : null) ?? res?.signature;
   if (typeof sig !== 'string') throw new Error('wallet did not return a signature');
-  return sig;
+  if (!effect) return sig;
+  return { signature: sig, ...(embedded && Object.hasOwn(res.data ?? {}, 'submitted') && { submitted: res.data.submitted }) };
 }
 
 // Only values under hash-named keys count; a bare 64-hex string elsewhere
@@ -341,19 +323,39 @@ function findHash(value, depth = 0) {
 }
 
 const UNKNOWN_OUTCOME = {
-  payment: (hash) => `Payment outcome unknown: the wallet may have sent transaction ${hash}. It was not retried. Check the purchase status in ChatGPT before doing anything else.`,
+  payment: (hash, order) => `Payment outcome unknown: the wallet may have sent transaction ${hash}. It was not retried. Do not start another payment. Keep your order number: ${order}. This page shows the payment once the server finds it on the chain.`,
 };
 
-async function walletSend(tx, { kind = 'payment' } = {}) {
-  const res = await provider.request({ method: 'sendTransaction', params: [tx] });
-  // The embedded wallet's broadcast may have reached the node: never retried.
-  // The hash is shown so the person can give it to verify_deal or re-check.
-  if (res?.success === false && res.error?.code === 'outcome_unknown') {
-    const hash = typeof res.data?.hash === 'string' ? res.data.hash : 'unknown';
-    throw Object.assign(new Error(UNKNOWN_OUTCOME[kind](hash)), { txHash: hash === 'unknown' ? null : hash });
-  }
-  envelopeError(res);
-  return findHash(res);
+// The pinned wallet answers these before it signs anything.
+const NOTHING_SIGNED = new Set(['user_rejected', 'held_for_review']);
+
+// The pinned wallet keeps a record of each send, so this browser must be able to note the payment before asking it.
+const notesPayments = () => provider.writeProfile?.()?.profile === 'testnet-tp1';
+
+async function walletSend(tx, { kind = 'payment', effect } = {}) {
+  const request = { method: 'sendTransaction', params: [tx] };
+  if (effect && walletSource === 'embedded' && provider.isDacsEmbeddedWallet === true) request.effect = effect;
+  const id = effect?.operationId, nonce = tx.content?.nonce;
+  // This page may close before the wallet answers, so the payment is noted before the wallet is asked.
+  const noted = notesPayments();
+  const send = async () => {
+    const res = await provider.request(request);
+    // The embedded wallet's broadcast may have reached the node: never retried.
+    // The hash is shown so the person can give it to verify_deal or re-check.
+    if (res?.success === false && res.error?.code === 'outcome_unknown') {
+      const hash = typeof res.data?.hash === 'string' ? res.data.hash : 'unknown';
+      paymentNotes.write(id, { nonce, txHash: findHash(res.data) });
+      throw Object.assign(new Error(UNKNOWN_OUTCOME[kind](hash, id)), { txHash: hash === 'unknown' ? null : hash }, { outcomeUnknown: true });
+    }
+    // Any other failure keeps the note this call made: it may name an earlier attempt, or come after the confirm request.
+    if (noted && res?.success === false && NOTHING_SIGNED.has(res.error?.code)) paymentNotes.clear(id);
+    envelopeError(res);
+    if (noted) paymentNotes.write(id, { nonce, txHash: findHash(res) });
+    return findHash(res);
+  };
+  if (noted) return paymentNotes.once(id, nonce, send);
+  paymentNotes.refuseNoted(id);
+  return send();
 }
 
 // ---------------- server API ----------------
@@ -395,9 +397,8 @@ const fragment = new URLSearchParams(location.hash.slice(1));
 if (location.hash) history.replaceState(null, '', location.pathname);
 const path = location.pathname.split('/').filter(Boolean); // ['portal', kind, id]
 
-// Embedded payments and identity changes require the server's explicit
-// simulated-loopback transport. Unconfigured and held profiles keep their
-// existing refusals; consent alone never grants a write capability.
+// The simulated wallet can pay and change identities. The pinned testnet
+// wallet supports native payments only.
 function needWallet({ writes = false } = {}) {
   if (writes && walletSource === 'embedded') {
     // Locked: no session yet, so the server profile decides; unlocked: the
@@ -705,6 +706,25 @@ async function purchaseFlow(id) {
     return view;
   }
   const recheckAction = () => action('Re-check DACS steps', async () => render(await recheckUntilSettled()), { cls: 'secondary', id: 'dacs-recheck' });
+  // Reads the wallet's own record of a payment this page got no answer for. Nothing is signed or sent.
+  async function checkPayment(nonce) {
+    needWallet();
+    const res = await paymentNotes.alone(id, () => provider.request({ method: 'readEffectHistory', params: [{ lane: JSON.stringify(['pay', id, nonce]) }] }));
+    envelopeError(res);
+    const kinds = res?.data?.records?.map((record) => record.kind);
+    if (!kinds) throw new Error('This wallet keeps no payment record. Connect the embedded wallet that was asked to pay.');
+    if (neverLeftWallet(kinds)) {
+      paymentNotes.clear(id);
+      log('The wallet record shows that this payment never left the wallet.');
+    } else if (kinds.length) paymentNotes.write(id, { nonce, txHash: findHash(res.data) });
+    else log(`This wallet has no record of this payment, but it may already have been sent. Do not start another payment. Keep your order number: ${id}. This page shows the payment once the server finds it on the chain.`, 'warn');
+    render(await api(`/portal/api/purchase/${id}/view`, { token }));
+  }
+  // Shown in place of every payment action while a payment may have been sent.
+  const paymentWarning = ({ nonce, txHash }) => (txHash
+    ? [el('p', { class: 'warn', role: 'alert' }, UNKNOWN_OUTCOME.payment(txHash, id))]
+    : [el('p', { class: 'warn', role: 'alert' }, 'This payment may have been sent, and this page has no answer from the wallet. Unlock the wallet that was asked and check its record before doing anything else.'),
+      action('Check this payment in your wallet', () => checkPayment(nonce))]);
   let lastSellerIdentity;
   const termsRows = (view) => {
     const t = view.terms;
@@ -785,14 +805,21 @@ async function purchaseFlow(id) {
       ...protocolNodes(ev.protocol, ['agreement_pending', 'awaiting_approval', 'approved', 'payment_handoff'].includes(view.status), t.protocol?.transportBinding),
       report,
     ];
+    // Before payment, or once the server has read it back, a note says nothing new.
+    const noteless = ['agreement_pending', 'broadcast_reported', 'settled_verified', 'payment_failed', 'payment_mismatch'];
+    const note = noteless.includes(view.status) ? null : paymentNotes.read(id);
+    if (note) nodes.push(...paymentWarning(note));
     if (view.status === 'agreement_pending') {
       const agreementOnly = ev.protocol?.limits?.payment === 'held';
       nodes.push(el('p', { class: 'muted' }, agreementOnly ? 'Payment remains held. Agreement storage approval includes only the exact simulated CREATE and the network debit displayed by the packaged wallet.' : 'Total debit when you pay later: the amount above plus the network fee your wallet shows before sending; the wallet refuses a different debit.'));
       if (!ev.protocol?.notSaved && (!agreementOnly || ['identity', 'agreement-signing'].includes(ev.protocol.stage))) nodes.push(action(simLabel('Sign the DACS Agreement'), () => signAgreement(t), { id: 'dacs-sign-agreement' }));
       nodes.push(recheckAction());
+    } else if (note && view.status !== 'payment_uncertain') {
+      nodes.push(el('p', {}, 'Use verify_deal with the wallet transaction hash to check this payment. No resend is offered.'));
     } else if (view.status === 'awaiting_approval') {
       nodes.push(action(simLabel('Approve exact terms'), async () => {
         needWallet({ writes: 'payment' });
+        if (notesPayments()) await paymentNotes.requireNotes(id);
         let challenge;
         try {
           challenge = await api(`/portal/api/purchase/${id}/challenge`, { token, address });
@@ -807,8 +834,22 @@ async function purchaseFlow(id) {
         // The server's re-checks passed; only a wallet on the bound network signs.
         needPaymentNetwork(t);
         log('Sign the exact purchase terms in your wallet.');
-        const signature = await walletSign(challenge.message);
-        const next = await api(`/portal/api/purchase/${id}/approve`, { token, challengeId: challenge.challengeId, signature });
+        if (t.domain?.mode !== 'simulated-fixture' && typeof provider.setRelayAccess !== 'function') throw new Error('The embedded wallet cannot accept payment access.');
+        let current = true;
+        const approval = () => (current && Date.parse(challenge.expiresAt) > Date.now()) || 'approval_consumed';
+        const approvalRefresh = async () => {
+          const fresh = await api(`/portal/api/purchase/${id}/view`, { token }).catch(() => null);
+          current &&= fresh?.id === id && fresh.status === 'awaiting_approval' && !!view.termsHash && fresh.termsHash === view.termsHash;
+          return approval();
+        };
+        const post = async (signature) => {
+          const next = await api(`/portal/api/purchase/${id}/approve`, { token, challengeId: challenge.challengeId, signature });
+          current = false;
+          return next;
+        };
+        const signed = await walletSign(challenge.message, { operationId: id, approvalRevision: challenge.challengeId, purpose: 'approval', approval, approvalRefresh, submit: post });
+        const next = Object.hasOwn(signed, 'submitted') ? signed.submitted : await post(signed.signature);
+        provider.setRelayAccess?.(next.relayAccess?.capability);
         log('Approval recorded.', 'ok');
         await pay(next);
       }));
@@ -818,7 +859,10 @@ async function purchaseFlow(id) {
       nodes.push(action(simLabel('Send payment from wallet'), async () => {
         needWallet({ writes: 'payment' });
         needPaymentNetwork(t);
-        await pay(await api(`/portal/api/purchase/${id}/handoff`, { token }));
+        if (notesPayments()) await paymentNotes.requireNotes(id);
+        const next = await api(`/portal/api/purchase/${id}/handoff`, { token });
+        provider.setRelayAccess?.(next.relayAccess?.capability);
+        await pay(next);
       }));
     } else {
       if (ev.reportedTxHash) nodes.push(details([['Reported transaction', ev.reportedTxHash], ['Payment evidence', modeText(ev.paymentMode)]]));
@@ -827,6 +871,25 @@ async function purchaseFlow(id) {
     }
     flow(...compact(...nodes));
   };
+  // Reports a wallet error and returns the last view the server answered, or `view` when no report of an unknown
+  // outcome got through. The server keeps the hash given with an error only for a native payment. For any other payment
+  // the hash goes first and on its own: the server stores it and reads it back, also if the error text is lost.
+  async function reportWalletError(view, error) {
+    if (error.notAsked) return view;
+    const native = view.evidence?.protocol?.nativePayment;
+    let latest = view;
+    const report = async (body) => {
+      try {
+        latest = await api(`/portal/api/purchase/${id}/report`, { token, ...body });
+      } catch (failure) {
+        if (!error.outcomeUnknown) throw failure;
+        log('The wallet result could not be reported to the server.', 'warn');
+      }
+    };
+    if (error.outcomeUnknown && error.txHash && !native) await report({ txHash: error.txHash });
+    await report({ walletError: error.message, ...(native && error.txHash ? { txHash: error.txHash } : {}), ...(native && error.code ? { walletErrorCode: error.code } : {}) });
+    return latest;
+  }
   async function pay(view) {
     if (!view.payload) {
       render(view);
@@ -841,12 +904,14 @@ async function purchaseFlow(id) {
     let txHash = null;
     try {
       if (view.evidence?.protocol?.nativePayment) offlineAgreementBroker?.useNativePaymentLane();
-      txHash = await walletSend(view.payload);
+      txHash = await walletSend(view.payload, { effect: { operationId: id } });
     } catch (error) {
-      const reported = await api(`/portal/api/purchase/${id}/report`, { token, walletError: error.message, ...(view.evidence?.protocol?.nativePayment && error.txHash ? { txHash: error.txHash } : {}), ...(view.evidence?.protocol?.nativePayment && error.code ? { walletErrorCode: error.code } : {}) });
+      const reported = await reportWalletError(view, error);
       // A native payment's report carries the wallet's code; the server
       // decides from the operator's own records.
       render(reported);
+      // The refusals below say that nothing was sent. That is not known here.
+      if (error.outcomeUnknown || error.notAsked || paymentNotes.read(id)) throw error;
       // A native payment cancelled meanwhile: the server refuses the wallet's
       // lane read and the operator's source refuses its transfer (signature
       // lease, confirmTx, broadcast), so this attempt was not sent. An earlier
@@ -859,7 +924,7 @@ async function purchaseFlow(id) {
       // terms of another purchase's cancelled payment, so the operator's
       // source refused it and this purchase was not cancelled.
       if (view.evidence?.protocol?.nativePayment && reported.status === 'payment_handoff') {
-        throw new Error('The operator refused this attempt at its transfer, so it was not sent: the transfer has the same terms as a cancelled purchase\'s payment. This purchase was not cancelled. Cancel it (cancel_wallet_handoff) and prepare it again: the new purchase pays at a new nonce.');
+        throw new Error(`The operator refused this attempt at its transfer, so it was not sent: the transfer has the same terms as a cancelled purchase's payment. This purchase was not cancelled. Do not start another payment. Keep your order number: ${id}.`);
       }
       throw error;
     }

@@ -53,8 +53,9 @@ through the SDK client's purchase service.
 
 `loadConfig` refuses `on` in this order:
 
-1. Unless `DACS_CHAIN_RPC_URL` is an `https` URL on a host that is not loopback.
-2. With `sdk_part_missing: fee ceiling PAID_WRITE_FEE_CEILING_OS` if the client
+1. Unless `DACS_INTENT_APPROVAL=on` enables the single Start approval.
+2. Unless `DACS_CHAIN_RPC_URL` is an `https` URL on a host that is not loopback.
+3. With `sdk_part_missing: fee ceiling PAID_WRITE_FEE_CEILING_OS` if the client
    root lacks a positive decimal string for the fee ceiling. It then checks for the
    evidence recorder and reports `sdk_part_missing` if it is absent. The
    factory, `createPurchaseEvidenceRecorder`, is looked up only in its
@@ -63,12 +64,25 @@ through the SDK client's purchase service.
    export of that name at the client root does not count. Before opening
    the database the app checks `createPurchaseWalletBridge` separately on
    `@kynesyslabs/dacs-client/purchase/wallet-bridge`.
-3. With `sdk_purchases_network_invalid` unless `DACS_CHAIN_NETWORK` is set to
+4. With `sdk_purchases_network_invalid` unless `DACS_CHAIN_NETWORK` is set to
    `demos-testnet`, the network of the SDK's approved TP-1 record. With the
    switch off the network still defaults to `demos-testnet`.
 
 With `DACS_EMBEDDED_WALLET_WRITES=testnet-held`, that profile's own check runs
 first and refuses an unset network with its own message.
+
+`DACS_EMBEDDED_WALLET_WRITES=testnet-tp1` (the embedded wallet's testnet pin)
+is refused with the switch off. With it on, its own checks run before the three
+above: `DACS_CHAIN_RPC_URL` must be an `https` root on a host that is not
+loopback, with no path or query, and `DACS_CHAIN_NETWORK` must be
+`demos-testnet`. Each is refused with `tp1_local_binding_invalid`. The server
+then announces the testnet-tp1 profile on `POST /portal/api/embedded-wallet/profile`
+and serves `GET /portal/api/tp1/authority`: an unsigned reading of the node's
+chain, taken over the composition's node connection and refused when it is
+more than 10 s old. The portal passes the announcement to the wallet for
+validation. Native payments require a matching testnet and chain. The wallet
+keeps relay access only for the current unlock. The native relay still refuses
+signed phases.
 
 `loadConfig` does not judge `DACS_TP1_TRANSPORT_AUTHORITY`. The bin hands it to
 the client's node connection, which refuses a missing or invalid value.
@@ -77,6 +91,9 @@ With the switch on, the SDK admits actions only while the approved testnet
 binding is valid. A failed binding check refuses the action with
 `profile_not_admitted` and keeps the cause. The server holds no buyer key.
 The native wallet relay serves passive reads. The paid path stays unmounted.
+Behind the purchase hold, a new purchase that passes every other check still
+answers `not_configured` (`sdk_part_missing: P19`) until the server has a
+passive purchase reader.
 
 An enabled start looks like this. It is an example, not a deployment value:
 
@@ -155,20 +172,29 @@ Directory search, accounts, identity reads and identity actions work as usual.
   `tp1_authority_failed` when the node could not be read. The wallet report
   answers 503 `not_configured` with that code as `details.reason`. `/health`
   reports `binding: { state: "refused", code }`, or `{ state: "bound", recordId }`.
-- After a successful binding, purchase views still answer as with `off`. Each
+- After a successful binding, purchase views still answer as with `off`. The paid
+  purchase path is held: every purchase action answers `purchase_path_held`
+  (409 on the portal, the wallet report included) before a buyer session is
+  built, the node is read or anything is written. So do the challenge, claim and
+  pass routes of a saved Agreement CREATE. The hold is a constant in
+  `src/sdk/purchase-hold.mjs`; no setting opens it.
+- A purchase needs the Agreement mode (`protocol: "dacs-sr2-wallet-agreement"`),
+  which `prepare_purchase` requires. A saved purchase without it answers
+  `agreement_mode_required` to every purchase action, with or without the hold.
+- A call for a wallet its account does not own, or by a portal link whose handoff
+  has expired, answers `not_found` before either refusal. Behind the hold, each
   buyer session (an account and one of its linked wallets) gets its own client
-  purchase objects, bound on its first purchase action; the client then holds
-  the action (`profile_not_admitted`, and 503 for the wallet report). A call for
-  a wallet its account does not own, or by a portal link whose handoff has
-  expired, answers `not_found` before any session. A session ends when its
+  purchase objects, bound on its first purchase action. A session ends when its
   wallet is unlinked.
 - With `DACS_INTENT_APPROVAL` on, the Agreement CREATE delivery and its
-  challenge, claim and pass routes are mounted. They read `KILL` on every call.
+  challenge, claim and pass routes are mounted. They read `KILL` on every call,
+  before the hold.
 - The [native wallet relay](EMBEDDED-WALLET-SDK.md) uses the bound process
   connection and the app's journal. A failed binding or a public origin other
   than canonical HTTPS leaves the server running but refuses native requests.
-  Signed phases and lease release return 403. With the shipped switch value
-  `off`, the native paths stay unmounted.
+  Node reads need a bound buyer session, so while the purchase path is held only
+  readback can answer. Signed phases and lease release return 403. With the
+  shipped switch value `off`, the native paths stay unmounted.
 
 Purchases with `on` need each seller enrolled in the data directory's
 participant enrollment file ([PARTICIPANT-ENROLLMENT.md](PARTICIPANT-ENROLLMENT.md)).

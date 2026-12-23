@@ -81,7 +81,7 @@ export function publicView(value, basis = null, rootPath = '$') {
 }
 // Fields the bundled SDK's sign() adds to content; named so they can be told
 // apart from unknown additions, whose names are never reported.
-const SDK_ADDED = ['gcr_edits', 'from_ed25519_address'];
+const SDK_ADDED = ['gcr_edits', 'from_ed25519_address', 'reference_block'];
 export function fieldDiffs(expected, actual) {
   const diffs = [];
   const visit = (a, b, path) => {
@@ -98,7 +98,7 @@ export function fieldDiffs(expected, actual) {
   visit(expected, actual, '$');
   return diffs.map((d) => ({ path: d.path, kind: d.kind }));
 }
-// The bundled SDK's sign() (4.0.20) always sets content.gcr_edits, adds
+// The bundled SDK's sign() (4.0.34) always sets content.gcr_edits, adds
 // content.from_ed25519_address (the signing key) when absent and replaces the
 // transaction_fee values. It then serializes the whole content in one fork
 // mode: pre-fork, amounts and fees are DEM numbers; post-fork, they are decimal
@@ -144,6 +144,7 @@ function sdkFields({ wire, fee }, content, address, requested) {
     '$.content.transaction_fee.rpc_fee': () => fee(fees?.rpc_fee),
     '$.content.transaction_fee.additional_fee': () => fees?.additional_fee === wire(0n),
     '$.content.from_ed25519_address': () => content?.from_ed25519_address === address,
+    '$.content.reference_block': () => Number.isSafeInteger(content?.reference_block) && content.reference_block >= 0,
     '$.content.gcr_edits': () => sdkEditsMatch(content?.gcr_edits, requested, address, wire),
   };
 }

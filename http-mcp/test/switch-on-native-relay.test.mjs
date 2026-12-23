@@ -42,6 +42,8 @@ const observations = registerHooks({
     return loaded;
   },
 });
+// The buyer sessions here are behind the purchase hold. Lift it after the hooks above, since lifting loads the client.
+await import('./helpers/lift-purchase-hold.mjs');
 const { canonicalize } = await import('@kynesyslabs/dacs');
 const client = await import('@kynesyslabs/dacs-client');
 const { createKeylessAgreementTransport, keylessAgreementProfile, isDevnetAgreementTransport } = await import('@kynesyslabs/dacs-client/node-wallet');
@@ -62,7 +64,7 @@ observations.deregister();
 const origin = 'https://127.0.0.1:9443';
 const profilePath = '/portal/api/devnet-native-wallet-profile';
 const request = (message, address) => ({ method: 'nodeCall', params: [{ message, data: address ? { address } : {} }] });
-const reads = wallet => [nodeRead, request('getNetworkParameters'), request('getAddressNonce', wallet)];
+const reads = wallet => [nodeRead, request('getNetworkParameters'), request('getAddressNonce', wallet), request('getLastBlockNumber')];
 const readback = ({ wallet, stage }) => ({ phase: 'readback', address: wallet, hash: stage.hash });
 const denied = { status: 403, body: { error: 'relay_access_denied', message: 'relay access denied' } };
 const refuse = async result => assert.deepEqual(await result, denied);
@@ -171,7 +173,7 @@ test("an admitted buyer capability resolves the registered keyless transport for
   assert.equal(trace.sessions.at(-1), w.services[0].service);
   assert.equal(w.services.length, 2);
   await refuse(w.post(BINDING_PATH, release(wallet), capability));
-  closedViews(5);
+  closedViews(6);
 });
 
 test("held purchase admission refuses passive node reads while retained readback stays available", async t => {
@@ -190,7 +192,7 @@ test("held purchase admission refuses passive node reads while retained readback
   await refuse(w.post(BINDING_PATH, readback(domain), second));
   assert.equal(trace.binding.length, 1);
   assert.deepEqual(w.node.reads, w.prefix);
-  closedViews(5);
+  closedViews(6);
 });
 
 test("native relay refuses foreign account wallet and operation before selecting another buyer session", async t => {
@@ -516,7 +518,7 @@ test("native relay is refused while SDK purchases are off", async t => {
   for (const body of reads(w.fixture.wallet)) assert.equal((await w.rpc(body)).status, 200);
   retainedResult(await w.retained(), w.fixture);
   await refuse(w.post(BINDING_PATH, release(w.fixture.wallet), w.capability));
-  closedViews(4);
+  closedViews(5);
   for (const { view } of trace.views) {
     assert.ok(Object.isFrozen(view) && isDevnetAgreementTransport(view));
     assert.deepEqual(Object.keys(view).sort(), ['binding', 'close', 'rpc', 'walletBinding']);
@@ -527,7 +529,7 @@ async function enabled(t, mode) {
   const dir = mkdtempSync(join(tmpdir(), 'relay-app-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const config = loadConfig({ DACS_PUBLIC_ORIGIN: origin, DACS_ALLOW_INSECURE_LOCALHOST: '1', DACS_DATA_DIR: dir,
-    DACS_OAUTH_COOKIE_KEYS: 'k'.repeat(64), DACS_SDK_PURCHASES: 'on', DACS_CHAIN_RPC_URL: NODE_ORIGIN,
+    DACS_OAUTH_COOKIE_KEYS: 'k'.repeat(64), DACS_SDK_PURCHASES: 'on', DACS_INTENT_APPROVAL: 'on', DACS_CHAIN_RPC_URL: NODE_ORIGIN,
     DACS_CHAIN_NETWORK: 'demos-testnet', DACS_TP1_TRANSPORT_AUTHORITY: TRANSPORT_AUTHORITY }, { recorderNamespace });
   const node = tp1Node(mode === 'failed' ? { chainIdentity: FIXTURE_CHAIN } : {});
   const captured = { inputs: [] };

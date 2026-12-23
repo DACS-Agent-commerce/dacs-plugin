@@ -5,9 +5,8 @@
 // anything opens; and a composition whose protocol cannot prepare the live
 // purchase, or that is not built for it, reports none. Uses the loopback Node2
 // fixture; nothing is bought. Also pins two properties the showcase relies on:
-// the operator reads the switch before its first await; and prepare_purchase's
-// live default protocol follows devnetLivePurchase alone, never the showcase's
-// stricter signal.
+// the operator reads the switch before its first await, and the showcase
+// does not choose a purchase protocol for the user.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import net from 'node:net';
@@ -130,29 +129,22 @@ test('the operator reads the showcase switch before its first await', { timeout:
   await assert.rejects(pending.finally(() => set(previous)), /DACS_SHOWCASE_WALKTHROUGH must be off or on/);
 });
 
-// The reason for keeping the protocol check out of devnetLivePurchase:
-// that flag alone gives prepare_purchase its live default protocol. Pinned at
-// the factory with a capturing purchases.prepare stub.
-test('prepare_purchase defaults to the live protocol on devnetLivePurchase alone, whatever the showcase reports', async (t) => {
+test('prepare_purchase leaves the protocol omitted or passes the agreement protocol regardless of the showcase', async (t) => {
   const config = loadConfig({ DACS_PUBLIC_ORIGIN: 'https://plugin.example', DACS_AUTH_MODE: 'external', DACS_OAUTH_ISSUER: 'https://issuer.example', DACS_DATABASE_PATH: ':memory:', DACS_SHOWCASE_WALKTHROUGH: 'on' });
   const ctx = { http: { authInfo: { scopes: ['dacs.purchases.write'], extra: { issuer: 'https://issuer.example', subject: 'TEST-buyer' } } } };
   const args = { listingId: 'showcase-operator-report', version: 1, seller: `did:demos:agent:${'a'.repeat(64)}`, idempotencyKey: 'TEST-showcase-default-protocol' };
-  for (const [devnetLivePurchase, showcaseLivePurchase] of [[true, true], [true, false], [false, false], [false, true]]) {
-    const label = JSON.stringify({ devnetLivePurchase, showcaseLivePurchase });
+  for (const showcaseLivePurchase of [true, false]) {
+    const label = JSON.stringify({ showcaseLivePurchase });
     const prepared = [];
     const purchases = { prepare: async (input) => { prepared.push(input); throw new Error('TEST stop after capture'); } };
-    const server = createMcpServerFactory({ config, services: { purchases, accounts: { resolveFromToken: () => ({ id: 'acct_TEST' }) } }, logger: { info() {}, error() {} }, devnetLivePurchase, showcaseLivePurchase })();
+    const server = createMcpServerFactory({ config, services: { purchases, accounts: { resolveFromToken: () => ({ id: 'acct_TEST' }) } }, logger: { info() {}, error() {} }, showcaseLivePurchase })();
     t.after(() => server.close());
     const tool = server._registeredTools.prepare_purchase;
-    for (const protocol of [undefined, 'dacs-pay-dem', OFFLINE_AGREEMENT_MODE]) assert.equal((await tool.handler({ ...args, ...(protocol ? { protocol } : {}) }, ctx)).isError, true, label);
-    assert.equal(prepared.length, 3, label);
+    for (const protocol of [undefined, OFFLINE_AGREEMENT_MODE]) assert.equal((await tool.handler({ ...args, ...(protocol ? { protocol } : {}) }, ctx)).isError, true, label);
+    assert.equal(prepared.length, 2, label);
     assert.equal(prepared[0].accountId, 'acct_TEST', label);
-    // Omitted: the live default only when devnetLivePurchase is true; otherwise no protocol at all.
-    assert.equal('protocol' in prepared[0], devnetLivePurchase, label);
-    assert.equal(prepared[0].protocol, devnetLivePurchase ? OFFLINE_AGREEMENT_MODE : undefined, label);
-    // Explicit: passed through unchanged either way.
-    assert.equal(prepared[1].protocol, 'dacs-pay-dem', label);
-    assert.equal(prepared[2].protocol, OFFLINE_AGREEMENT_MODE, label);
+    assert.equal('protocol' in prepared[0], false, label);
+    assert.equal(prepared[1].protocol, OFFLINE_AGREEMENT_MODE, label);
   }
 });
 
@@ -225,7 +217,7 @@ test('the built-in operator passes the report view setting into its app config, 
 // showcaseLivePurchase is needed: without the seller endpoint resolver every
 // native capability is present but the protocol cannot prepare; without native
 // DEM delivery the protocol can prepare but the app is not built for the live
-// purchase (devnetLivePurchase is false).
+// purchase.
 const LIVE_DESCRIPTION = /^Use this when the user wants to buy a verified fixed-price DACS listing with DEM on the Demos testnet\. Uses protocol "dacs-sr2-wallet-agreement"/;
 for (const [removed, preparable] of [['sellerEndpoint', false], ['nativeDemDelivery', true]]) {
   test(`an operator composition without ${removed} reports no live purchase`, { timeout: 150000 }, async (t) => {

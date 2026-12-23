@@ -211,7 +211,7 @@ const { prepareSwitchOnOwner } = await import('./src/sdk/switch-on.mjs');
 const { createEnabledApp } = await import('./src/sdk/enabled-bin-startup.mjs');
 const recorderNamespace = await import('@kynesyslabs/dacs-client/purchase/evidence-recorder');
 const dataDir = process.argv[2];
-const config = loadConfig({ DACS_PUBLIC_ORIGIN: 'https://plugin.example', DACS_OAUTH_COOKIE_KEYS: 'k'.repeat(64), DACS_DATA_DIR: dataDir, DACS_SDK_PURCHASES: 'on',
+const config = loadConfig({ DACS_PUBLIC_ORIGIN: 'https://plugin.example', DACS_OAUTH_COOKIE_KEYS: 'k'.repeat(64), DACS_DATA_DIR: dataDir, DACS_SDK_PURCHASES: 'on', DACS_INTENT_APPROVAL: 'on',
   DACS_CHAIN_RPC_URL: 'https://node.chain.invalid', DACS_CHAIN_NETWORK: 'demos-testnet', DACS_TP1_TRANSPORT_AUTHORITY: 'tp1-node' }, { recorderNamespace });
 const fetchImpl = async () => { throw new TypeError('fetch failed: no network in this run'); };
 const code = await createEnabledApp({ config, recorderNamespace, prepareSwitchOnOwner, createApp, logger: createLogger({ level: 'error', sink: () => {} }), fetchImpl })

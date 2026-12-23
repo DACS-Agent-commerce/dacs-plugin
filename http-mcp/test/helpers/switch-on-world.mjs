@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import { databaseRows } from './database-rows.mjs';
 import { TP1_APPROVED_IDENTITY_RECORD, TP1_REFUSED_FIXTURE_CHAIN_IDENTITIES } from '@kynesyslabs/dacs/wire';
 import { canonicalize } from '@kynesyslabs/dacs';
+import * as installedClient from '@kynesyslabs/dacs-client';
 import * as evidenceRecorder from '@kynesyslabs/dacs-client/purchase/evidence-recorder';
 import { loadConfig } from '../../src/config.mjs';
 import { startHarness } from './harness.mjs';
@@ -27,12 +28,17 @@ const answer = (response) => new Response(JSON.stringify({ result: 200, response
  */
 export function tp1Node({ chainIdentity = TP1_APPROVED_IDENTITY_RECORD.chainIdentity, mode = 'answer',
   fees = DEFAULT_NODE_FEES, balanceOs = DEFAULT_NODE_BALANCE_OS } = {}) {
-  const node = { chainIdentity, mode, fees, balanceOs, reads: [], releases: [] };
+  const node = { chainIdentity, mode, fees, balanceOs, reads: [], releases: [], programs: new Map() };
   let notify;
   node.reset = () => { node.requested = new Promise((resolve) => { notify = resolve; }); };
   node.reset();
   node.release = () => { for (const release of node.releases.splice(0)) release(); };
-  node.fetch = async (_input, init) => {
+  node.fetch = async (input, init) => {
+    const locator = node.programs.size && /^\/storage-program\/(stor-[0-9a-f]{40})$/.exec(new URL(String(input)).pathname)?.[1];
+    if (locator && node.programs.has(locator)) {
+      node.reads.push(`storage-program ${locator}`);
+      return Response.json({ success: true, programName: 'fixture', ...node.programs.get(locator) });
+    }
     const call = JSON.parse(init.body).params?.[0];
     node.reads.push(call?.message);
     notify();
@@ -71,7 +77,7 @@ export const switchedOn = (settings = {}) => (config) => ({ ...config, sdkPurcha
  */
 export const loadedOn = () => (config) => loadConfig({ DACS_PUBLIC_ORIGIN: config.publicOrigin, DACS_ALLOW_INSECURE_LOCALHOST: '1',
   DACS_OAUTH_COOKIE_KEYS: config.cookieKeys.join(','), DACS_DATA_DIR: config.dataDir, DACS_ALLOWED_REDIRECT_ORIGINS: config.allowedRedirectOrigins.join(','),
-  ...(config.directory ? { DACS_DIRECTORY_ORIGIN: config.directory.origin } : {}), DACS_SDK_PURCHASES: 'on', DACS_CHAIN_RPC_URL: NODE_ORIGIN,
+  ...(config.directory ? { DACS_DIRECTORY_ORIGIN: config.directory.origin } : {}), DACS_SDK_PURCHASES: 'on', DACS_INTENT_APPROVAL: 'on', DACS_CHAIN_RPC_URL: NODE_ORIGIN,
   DACS_CHAIN_NETWORK: 'demos-testnet', DACS_TP1_TRANSPORT_AUTHORITY: TRANSPORT_AUTHORITY }, { recorderNamespace: evidenceRecorder });
 
 // Capture each call separately. A later call cannot offset an extra read or
@@ -130,15 +136,45 @@ export async function clientRefusal(work) {
 /** The account id of a linked test user. */
 export const accountOf = (h, user) => h.app.services.accounts.walletOwner(user.wallet.address);
 
+/** The protocol profile the client saves for an Agreement purchase. */
+export const AGREEMENT_PROFILE = 'dacs-chatgpt-plugin/sr2-wallet-agreement/v1';
+
 /**
- * Saves a purchase of `wallet` for `accountId` through the operation store, as the client would have, with its handoff
- * open until `handoffExpiresAt` (stored as given). Returns its `{ id, token }`, the token being its real handoff token.
+ * Saves a purchase of `wallet` for `accountId` through the operation store, as the client would have, in `status` and
+ * with its handoff open until `handoffExpiresAt` (stored as given). `protocol` is its terms' protocol: an Agreement
+ * purchase by default, null for none. Returns its `{ id, token }`, the token being its real handoff token.
  */
-export function seedHandoffPurchase(h, { accountId, wallet, key = 'seeded', handoffExpiresAt = new Date(Date.now() + 3_600_000).toISOString(), jobId = null }) {
+export function seedHandoffPurchase(h, { accountId, wallet, key = 'seeded', handoffExpiresAt = new Date(Date.now() + 3_600_000).toISOString(), jobId = null,
+  status = 'awaiting_approval', protocol = { profile: AGREEMENT_PROFILE, jobId }, state }) {
   const { operation, handoffToken } = h.app.services.ops.createIdempotent({ accountId, kind: 'purchase', idempotencyKey: key, request: { key },
-    status: 'awaiting_approval', terms: { buyer: { accountId, wallet }, protocol: { jobId } }, termsHash: 'terms', expiresAt: new Date(Date.now() + 3_600_000).toISOString() });
+    status, terms: { buyer: { accountId, wallet }, ...(protocol ? { protocol } : {}) }, termsHash: 'terms', ...(state ? { state } : {}), expiresAt: new Date(Date.now() + 3_600_000).toISOString() });
   h.app.db.prepare('UPDATE operations SET handoff_expires_at = ?, job_id = ? WHERE id = ?').run(handoffExpiresAt, jobId, operation.id);
   return { id: operation.id, token: handoffToken };
+}
+
+/** Whether `error` is the client's refusal of an Agreement purchase in a buyer session that has no wallet context. */
+export const prepareRefused = (error) => error?.code === 'dacs_protocol_unavailable' && error.cause === undefined;
+
+/** The installed client namespace with its purchase service factory wrapped: `services` lists each service it built. */
+export function capturedClient() {
+  const services = [];
+  const createPurchaseService = (options) => {
+    const service = installedClient.createPurchaseService(options);
+    services.push(service);
+    return service;
+  };
+  return { services, purchaseClientNamespace: { ...installedClient, createPurchaseService } };
+}
+
+/**
+ * Opens `user`'s buyer session on `h`, whose client is a capturedClient() and whose purchase hold is lifted, and returns
+ * the client service the session holds. A call on it passes none of the server's own checks, the Agreement mode included.
+ */
+export async function openClientService(h, user, services) {
+  const count = services.length;
+  await assert.rejects(h.app.services.purchases.prepare(prepareArgs(h, user, 'open-session')), prepareRefused);
+  assert.equal(services.length, count + 1, 'the session built one service');
+  return services.at(-1);
 }
 
 /** POSTs `body` as canonical JSON to `path` of `h` (with `headers`); resolves `{ status, body }`. */
@@ -147,6 +183,6 @@ export async function postJson(h, path, body, headers = {}) {
   return { status: response.status, body: await response.json() };
 }
 
-/** prepare's arguments for `user`'s account and a fixture listing. */
+/** prepare's arguments for `user`'s account and a fixture listing, in the Agreement mode. */
 export const prepareArgs = (h, user, idempotencyKey = 'switch-on') => ({ accountId: accountOf(h, user), listingId: 'fixture-report', version: 1,
-  seller: user.wallet.claim, idempotencyKey });
+  seller: user.wallet.claim, idempotencyKey, protocol: 'dacs-sr2-wallet-agreement' });

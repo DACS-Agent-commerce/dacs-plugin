@@ -20,10 +20,15 @@
 // src/sdk/switch-on.mjs: the startup TP-1 binding, one set of client purchase
 // objects per buyer session, and, with DACS_INTENT_APPROVAL on, the Agreement
 // CREATE delivery and its challenge, claim and pass routes, which read KILL on
-// every call and share the portal's relay capability store. The native relay
-// mounts passive reads and retained readback only. Its signed transport remains
-// separate from the router. The process descriptor is returned as `services.switchOn`.
-import { keylessAgreementProfile } from '@kynesyslabs/dacs-client/node-wallet';
+// every call and share the portal's relay capability store. A new purchase is
+// refused until the host has a passive purchase reader. Its chain reader adds the
+// client's public testnet reads, pinned to the SDK record's chain identity. The
+// native relay mounts passive reads and retained readback only. Its signed
+// transport remains separate from the router. The composition's process
+// descriptor is returned as `services.switchOn`. With
+// DACS_EMBEDDED_WALLET_WRITES=testnet-tp1 it also serves GET
+// /portal/api/tp1/authority, the embedded wallet's unsigned authority reading,
+// observed afresh over the composition's one node connection.
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { openDurableWalletJournal } from '@kynesyslabs/dacs-client/wallet/durable-journal';
@@ -39,6 +44,8 @@ import { hostHeaderValidation, originValidation } from '@modelcontextprotocol/ex
 import { TP1_APPROVED_IDENTITY_RECORD } from '@kynesyslabs/dacs/wire';
 import { createCoordinateStore, createDirectoryClient, SDK_PROVENANCE } from '@kynesyslabs/dacs-client';
 import { createDemosPublicChainReader } from '@kynesyslabs/dacs-client/substrate/demos';
+import { createNodeObserver, keylessAgreementProfile } from '@kynesyslabs/dacs-client/node-wallet';
+import { TP1_IDENTITY_RECORD_DIGEST } from '../public/portal/tp1-identity-record.mjs';
 import { openDatabase } from './store/database.mjs';
 import { createAccountService } from './accounts.mjs';
 import { createChallengeService } from './wallet/challenges.mjs';
@@ -46,8 +53,9 @@ import { createOperationStore } from './operations.mjs';
 import { createDemosChainReader } from './sdk/chain-reader.mjs';
 import { createPurchasesOff, LISTING_VERIFICATION_OFF } from './sdk/activation-seams.mjs';
 import { composeSdkPurchasesOn, preflightSwitchOn, releasePreparedOwner } from './sdk/switch-on.mjs';
-import { createStopFileCheckSync } from './stop-file.mjs';
+import { createStopFileCheck, createStopFileCheckSync } from './stop-file.mjs';
 import { createAgreementCreateRouter } from './portal/agreement-create-routes.mjs';
+import { TP1_AUTHORITY_MAX_AGE_MS, createTp1AuthorityRouter, createTp1ProcessReader } from './portal/tp1-authority.mjs';
 import { createStartIntents } from './portal/start-intent.mjs';
 import { createLegacyPublicationService } from './legacy-publications.mjs';
 import { createSellerIdentityReader } from './seller-identities.mjs';
@@ -92,6 +100,8 @@ function serverSecret(db, name) {
 
 // Options of the in-process Agreement brokers this app no longer composes.
 const REMOVED_BROKER_OPTIONS = Object.freeze(['dacsProtocol', 'nativeWalletTransport', 'devnetAgreementTransport', 'offlineAgreementBroker']);
+// Testnet authority reads a client address may make per minute; the embedded wallet reads it before its signatures.
+const TP1_AUTHORITY_READS_PER_MINUTE = 240;
 
 /**
  * Builds the app for `config`: the Express `app`, an async `close`, the
@@ -104,27 +114,51 @@ const REMOVED_BROKER_OPTIONS = Object.freeze(['dacsProtocol', 'nativeWalletTrans
  * two router constructors for a direct test of the switch-on wiring, and
  * `purchaseClientNamespace` (the client root's purchase factories and fee
  * ceiling) and `walletBridgeNamespace` (the wallet bridge subpath) replace the
- * installed client's for it. In either
+ * installed client's for it. `nodeObserverFactory` (the client's
+ * createNodeObserver by default) builds the testnet authority route's node
+ * observer over the composition's node connection. In either
  * composition it first rejects Tp1RecordCopyDrift when the browser's TP-1
  * record copy differs from the SDK's (src/tp1-record-copy.mjs). Rejects
  * TypeError before opening the database for a removed broker option or for
  * switch combinations that cannot run together, and with SDK purchases on
  * preflightSwitchOn's ConfigError (fee_ceiling_required, invalid_configuration,
- * wallet_bridge_unavailable); a prepared connection it did not take is closed
- * when it rejects.
+ * wallet_bridge_unavailable). On failure it releases acquired resources and
+ * any untaken prepared connection before rethrowing the startup error.
  */
 export async function createApp(options) {
+  const cleanup = {};
   try {
-    return await assembleApp(options);
+    return await assembleApp(options, cleanup);
   } catch (error) {
-    releasePreparedOwner(options.preparedOwner);
+    cleanup.releaseOwner = () => releasePreparedOwner(options.preparedOwner);
+    await closeApp(cleanup, { startupFailed: true });
     throw error;
   }
 }
 
-async function assembleApp(options) {
+// Register each step at acquisition, but always drain the portal before its dependencies.
+// The composition's relay views read the journal, so they close before it.
+async function closeApp(cleanup, { startupFailed = false } = {}) {
+  for (const release of [
+    cleanup.stopPurge, cleanup.drainPolls, cleanup.closeSteps, cleanup.closeMcp,
+    cleanup.closeSdk, cleanup.closeJournal, cleanup.closeDatabase, cleanup.releaseOwner,
+  ]) {
+    if (!release) continue;
+    try {
+      // Start draining in the same turn that stops the purge interval.
+      const pending = release();
+      if (pending) await pending;
+    } catch (error) {
+      // Only startup has an earlier error to preserve and no caller left to finish cleanup.
+      if (!startupFailed) throw error;
+    }
+  }
+}
+
+async function assembleApp(options, cleanup) {
   const { config, fetchImpl = globalThis.fetch, now = () => Date.now(), logger = createLogger({ level: config.logLevel }), preparedOwner = null, recorderNamespace = null,
-    listingVerifierFactory, routerFactories = { portal: createPortalRouter, agreementCreate: createAgreementCreateRouter }, purchaseClientNamespace, walletBridgeNamespace } = options;
+    listingVerifierFactory, routerFactories = { portal: createPortalRouter, agreementCreate: createAgreementCreateRouter }, purchaseClientNamespace, walletBridgeNamespace,
+    nodeObserverFactory = createNodeObserver } = options;
   assertTp1RecordCopy();
   if (options.tp1Relay !== undefined && options.tp1Relay !== null) throw new TypeError('createApp takes no caller-supplied relay');
   const removed = REMOVED_BROKER_OPTIONS.filter((name) => Object.hasOwn(options, name));
@@ -135,10 +169,12 @@ async function assembleApp(options) {
   // The fee ceiling, network and wallet bridge checks run before the database exists.
   const preflight = config.sdkPurchases === 'on' ? await preflightSwitchOn({ config, purchaseClientNamespace, walletBridgeNamespace }) : null;
   const db = openDatabase(config.databasePath);
+  cleanup.closeDatabase = () => db.close();
   const accounts = createAccountService({ db, builtinIssuer: config.builtinIssuer, now });
   const challenges = createChallengeService({ db, origin: config.publicOrigin, ttlSeconds: config.challengeTtlSeconds, now });
   // Per-step purchase timeline at debug; one buffered summary line per stage at info.
   const purchaseSteps = createPurchaseStepLog({ logger });
+  cleanup.closeSteps = () => purchaseSteps.close();
   const ops = createOperationStore({ db, timeline: purchaseSteps, handoffSecret: serverSecret(db, 'handoff-hmac-key'), now });
   const coordinates = createCoordinateStore({ db, now });
   const directory = config.directory ? createDirectoryClient({ ...config.directory, fetchImpl }) : null;
@@ -153,6 +189,7 @@ async function assembleApp(options) {
     ? await composeSdkPurchasesOn({ config, db, accounts, ops, coordinates, challenges, directory, chain, fetchImpl, now, logger, preparedOwner, recorderNamespace,
       listingVerifierFactory, stopped: createStopFileCheckSync({ dataDir: config.dataDir, logger }), preflight, purchaseClientNamespace })
     : null;
+  if (sdk) cleanup.closeSdk = () => sdk.close();
   const verifier = sdk?.verifier ?? LISTING_VERIFICATION_OFF;
   const purchases = sdk?.purchases ?? createPurchasesOff();
   const intents = config.intentApproval === 'on';
@@ -198,9 +235,10 @@ async function assembleApp(options) {
   };
 
   const services = { accounts, ops, directory, verifier, purchases, agents, identities, identityActions, sellerIdentities, linkSecret };
-  const factory = createMcpServerFactory({ config, services, logger, devnetLivePurchase: false });
+  const factory = createMcpServerFactory({ config, services, logger });
   const maxRequestBodySize = 256 * 1024;
   const mcpHandler = createMcpHandler(factory, { legacy: 'stateless', maxRequestBodySize, onerror: (error) => logger.warn('mcp_protocol_error', { message: error.message }) });
+  cleanup.closeMcp = () => mcpHandler.close();
   const nodeMcp = toNodeHandler(mcpHandler, { maxRequestBodySize, onerror: (error) => logger.error('mcp_adapter_error', { message: error.message }) });
 
   const app = express();
@@ -278,11 +316,20 @@ async function assembleApp(options) {
     app.use('/oauth', (req, res) => authServer.callback(req, res));
   }
 
-  let clientJournal = null, clientJournalOpens = 0, purgeTimer, routeInputs, portalRouter, tp1Relay = null;
-  try {
+  // The testnet pin's authority reading: one observer and reader for the process, over the composition's one node
+  // connection, which the composition alone closes. Without a connection the route is absent and the wallet refuses.
+  if (sdk?.owner && config.embeddedWallet.writes === 'testnet-tp1') {
+    const readAuthority = createTp1ProcessReader({ observer: nodeObserverFactory({ owner: sdk.owner, clock: { now } }), record: TP1_APPROVED_IDENTITY_RECORD,
+      recordDigest: TP1_IDENTITY_RECORD_DIGEST, now });
+    app.use(createTp1AuthorityRouter({ config, readAuthority, limiter: createRateLimiter({ limit: TP1_AUTHORITY_READS_PER_MINUTE, windowMs: 60_000, now }), logger,
+      maxAgeMs: TP1_AUTHORITY_MAX_AGE_MS, now }));
+  }
+  let clientJournal = null, clientJournalOpens = 0, routeInputs, tp1Relay = null;
+  {
     if (sdk || db.prepare('SELECT 1 FROM agreement_create_deliveries LIMIT 1').get()) {
       clientJournalOpens++;
       clientJournal = openClientJournal({ config, db });
+      cleanup.closeJournal = () => clientJournal.close();
     }
     const { delivery, journal, readPurchase, recorder } = sdk
       ? sdk.createSwitchOnEvidencePorts({ journal: clientJournal })
@@ -298,13 +345,21 @@ async function assembleApp(options) {
     // The routers' options; with the switch on, both hold the composition's one relay capability store.
     routeInputs = Object.freeze({
       portal: Object.freeze({ config, db, authServer, accounts, challenges, purchases, identityActions, sellerIdentities, linkSecret, logger,
+        stopped: createStopFileCheck({ dataDir: config.dataDir, logger }),
         authenticateProbeBearer: async (header) => verifyBearerToken(header, { verifier: await getVerifier(), resourceMetadataUrl: prmUrl }), chain, fetchImpl, now,
         ...native, timeline: purchaseSteps, startIntents, createDelivery, relayAccess: sdk?.relayAccess ?? null, startupRefusal: sdk?.startupRefusal ?? null }),
       agreementCreate: createDelivery
         ? Object.freeze({ delivery: createDelivery, challenges, purchases, accounts, relayAccess: sdk.relayAccess, starts: startIntents, logger, now })
         : null,
     });
-    portalRouter = routerFactories.portal(routeInputs.portal);
+    const portalRouter = routerFactories.portal(routeInputs.portal);
+    cleanup.drainPolls = async () => {
+      // Let in-flight portal rechecks finish before their dependencies close,
+      // but never for longer than the bound: a hung seller call must not hold
+      // shutdown open. A timed-out drain closes exactly as a shutdown without a
+      // drain would; any unknown outcome stays readback-only.
+      if (!await portalRouter.drainPurchasePolls({ timeoutMs: PURCHASE_POLL_DRAIN_MS })) logger.warn('portal_poll_drain_timeout', { timeoutMs: PURCHASE_POLL_DRAIN_MS });
+    };
     app.use(portalRouter);
     // A retained delivery pins its own chain, including after a restart with purchases off.
     const readRetirementNonce = async ({ network, chainIdentity, wallet }) => {
@@ -317,9 +372,6 @@ async function assembleApp(options) {
       } catch { return { status: 'unavailable' }; }
     };
     app.use(createAgreementCreateEvidenceRouter({ delivery, journal, readPurchase, accounts, recorder, logger, now, readRetirementNonce }));
-  } catch (error) {
-    await close();
-    throw error;
   }
   if (routeInputs.agreementCreate) app.use(routerFactories.agreementCreate(routeInputs.agreementCreate));
 
@@ -344,23 +396,11 @@ async function assembleApp(options) {
 
   app.use((_req, res) => res.status(404).json({ error: 'not_found' }));
 
-  purgeTimer = setInterval(() => authServer?.purgeExpired(), 10 * 60 * 1000);
+  const purgeTimer = setInterval(() => authServer?.purgeExpired(), 10 * 60 * 1000);
+  cleanup.stopPurge = () => clearInterval(purgeTimer);
   purgeTimer.unref();
 
-  async function close() {
-    clearInterval(purgeTimer);
-    // Let in-flight portal rechecks finish before their dependencies close,
-    // but never for longer than the bound: a hung seller call must not hold
-    // shutdown open. A timed-out drain closes exactly as a shutdown without a
-    // drain would; any unknown outcome stays readback-only.
-    if (portalRouter && !await portalRouter.drainPurchasePolls({ timeoutMs: PURCHASE_POLL_DRAIN_MS })) logger.warn('portal_poll_drain_timeout', { timeoutMs: PURCHASE_POLL_DRAIN_MS });
-    purchaseSteps.close();
-    await mcpHandler.close();
-    await sdk?.close();
-    clientJournal?.close();
-    db.close();
-  }
-
+  const close = () => closeApp(cleanup);
   const switchOn = sdk ? Object.freeze({ ...sdk, routeInputs, tp1Relay }) : null;
   return { app, close, db, services: { ...services, challenges, coordinates, chain, switchOn, clientJournal, clientJournalOpens }, authServer, issuer, protectedResourceMetadata };
 }

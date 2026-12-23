@@ -32,9 +32,9 @@ function scratchDir(t) {
 }
 
 /** The real loadConfig result with SDK purchases on over NODE_ORIGIN, in its own data directory. */
-const enabledConfig = (t, origin = 'http://127.0.0.1:9') => loadConfig({ DACS_PUBLIC_ORIGIN: origin, DACS_ALLOW_INSECURE_LOCALHOST: '1', DACS_OAUTH_COOKIE_KEYS: 'k'.repeat(64),
-  DACS_DATA_DIR: scratchDir(t), DACS_SDK_PURCHASES: 'on', DACS_CHAIN_RPC_URL: NODE_ORIGIN, DACS_CHAIN_NETWORK: 'demos-testnet',
-  DACS_TP1_TRANSPORT_AUTHORITY: TRANSPORT_AUTHORITY }, { recorderNamespace });
+const enabledConfig = (t, origin = 'http://127.0.0.1:9', env = {}) => loadConfig({ DACS_PUBLIC_ORIGIN: origin, DACS_ALLOW_INSECURE_LOCALHOST: '1', DACS_OAUTH_COOKIE_KEYS: 'k'.repeat(64),
+  DACS_DATA_DIR: scratchDir(t), DACS_SDK_PURCHASES: 'on', DACS_INTENT_APPROVAL: 'on', DACS_CHAIN_RPC_URL: NODE_ORIGIN, DACS_CHAIN_NETWORK: 'demos-testnet',
+  DACS_TP1_TRANSPORT_AUTHORITY: TRANSPORT_AUTHORITY, ...env }, { recorderNamespace });
 
 /** Wraps `fn` so that `seen` lists the argument object of each call. */
 function counted(fn, seen) {
@@ -187,5 +187,20 @@ test('enabled app keeps its null caller handoff and mounted signed phases refuse
       assert.deepEqual(await probe.json(), { result: 200, response: { relay: 'dacs-native-only', profile: 'devnet-native' } });
     }
     assert.equal(node.reads.length, baseline);
+  }
+});
+
+test('the enabled app answers the embedded wallet profile, which the portal page must read before it opens a wallet', async (t) => {
+  for (const [writes, held] of [['off', undefined], ['testnet-held', 'held']]) {
+    const config = enabledConfig(t, 'https://127.0.0.1:9443', { DACS_EMBEDDED_WALLET_WRITES: writes });
+    const { app, close } = await createEnabledApp({ config, recorderNamespace, prepareSwitchOnOwner, createApp, logger, fetchImpl: routedFetch(tp1Node()) });
+    t.after(close);
+    const server = app.listen(0, '127.0.0.1');
+    t.after(() => new Promise(resolve => server.close(resolve)));
+    await new Promise(resolve => server.once('listening', resolve));
+    const answer = await fetch(`http://127.0.0.1:${server.address().port}/portal/api/embedded-wallet/profile`, { method: 'POST' });
+    assert.equal(answer.status, 200, writes);
+    const profile = await answer.json();
+    assert.deepEqual([profile.writes, profile.testnet?.profile], ['off', held], writes);
   }
 });
