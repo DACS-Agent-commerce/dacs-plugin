@@ -286,8 +286,8 @@ test("Midnight moves open debits under the cap and a ledger-only release blocks 
   w.next();
   w.ledger.setUserLimit(0n);
   await assert.rejects(roll(w), {...capRefused,
-    message: "rollover needs 20 DEM but only 0 DEM of today's 0 DEM cap remains (DEMOS_DAILY_CAP_DEM)"});
-  assert.deepEqual((await w.journal.read()).moves.map(x => x.state), ['open', 'open']);
+    message: "purchase needs 39 DEM but only 0 DEM of today's 0 DEM cap remains (DEMOS_DAILY_CAP_DEM)"});
+  assert.deepEqual(w.bytes(), before);
   w.ledger.setUserLimit(39n * dem);
   await roll(w);
   await roll(w);

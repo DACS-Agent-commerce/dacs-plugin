@@ -20,8 +20,8 @@ const capRefused = {code: 'purchase_budget_cap_exceeded'};
 const stopped = {code: 'stopped'};
 const stored = JSON.parse(readFileSync(new URL('./fixtures/untaken-moves.json', import.meta.url), 'utf8'));
 
-/** One wallet's files, a clock the test sets, and the lane's calls. `state` starts from stored files. */
-async function wallet(t, now, {cap = PURCHASE, state} = {}) {
+/** One wallet's files, a clock the test sets, and the lane's calls. `state` starts from stored files, `limitOs` adds an onboarding ledger. */
+async function wallet(t, now, {cap = PURCHASE, state, limitOs} = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'clock-back-'));
   t.after(() => rmSync(dir, {recursive: true, force: true}));
   const keystorePath = join(dir, 'wallet'), ledgerPath = join(dir, 'spend-ledger.json'), journalPath = keystorePath + '.purchases.json';
@@ -33,9 +33,15 @@ async function wallet(t, now, {cap = PURCHASE, state} = {}) {
   }
   const w = {now, journalPath};
   const clock = () => new Date(w.now);
+  const onboardingDir = limitOs === undefined ? undefined : join(dir, 'onboarding');
+  if (onboardingDir) {
+    w.onboarding = new SpendLedger(onboardingDir, cap * dem, clock);
+    w.onboarding.setUserLimit(limitOs);
+    w.onboardingPath = join(onboardingDir, 'spend-ledger.json');
+  }
   w.restart = () => {
     w.journal = createPurchaseJournal({keystorePath});
-    w.ledger = new SpendLedger(dir, cap * dem, clock);
+    w.ledger = new SpendLedger(dir, cap * dem, clock, onboardingDir);
     w.lane = createReservationLane({ledger: w.ledger, journal: w.journal, clock});
   };
   w.restart();
@@ -249,6 +255,63 @@ test('a purchase does not move onto a day another purchase was moved off', async
   assertCharged(w, {[DAY3]: 2n * PURCHASE}, {purchase: DAY3, other: DAY3});
 });
 
+test('a purchase does not move onto a day the onboarding ledger has closed', async t => {
+  const w = await wallet(t, midnight - 5 * SECOND, {limitOs: PURCHASE * dem});
+  await w.reserve();
+  writeFileSync(w.onboardingPath, JSON.stringify({version: 2, days: {}, prunedThrough: DAY2}));
+  const before = w.bytes();
+  w.now = midnight + SECOND;
+  await assert.rejects(w.move(), later);
+  assert.deepEqual(w.bytes(), before);
+  w.now = midnight + DAY + SECOND;
+  await w.move();
+  await w.covered();
+  assertCharged(w, {[DAY3]: PURCHASE});
+});
+
+const SHARED = (PURCHASE + 1n) * dem;
+const onboardingSpend = (w, priceOs) => w.onboarding.reserve({priceOs, networkFeeOs: 0n, storageFeeOs: 0n}, 'other');
+/** Refuses the move at one unit above the shared limit and changes nothing. Raising the limit by that unit makes room. */
+async function refusedUntilRoom(w) {
+  const before = w.bytes();
+  await assert.rejects(w.move(), capRefused);
+  assert.deepEqual(w.bytes(), before);
+  w.onboarding.setUserLimit(SHARED + 1n);
+}
+
+test('a purchase moves when both ledgers together are exactly at the daily limit, and one unit more refuses', async t => {
+  for (const more of [0n, 1n]) {
+    const w = await wallet(t, midnight - 5 * SECOND, {cap: 2n * PURCHASE, limitOs: SHARED});
+    await w.reserve();
+    w.now = midnight + SECOND;
+    onboardingSpend(w, dem + more);
+    if (more) await refusedUntilRoom(w);
+    await w.move();
+    await w.covered();
+    assertCharged(w, {[DAY2]: PURCHASE});
+  }
+});
+
+test('a move stopped between its stages counts only the stage still due against the shared limit', async t => {
+  for (const more of [0n, 1n]) {
+    const w = await wallet(t, midnight - 5 * SECOND, {cap: 2n * PURCHASE, limitOs: SHARED});
+    await w.reserve();
+    w.now = midnight + SECOND;
+    onboardingSpend(w, dem);
+    stopBefore(w, 2);
+    await assert.rejects(w.move(), stopped);
+    w.restart();
+    assert.deepEqual(w.ledger.keyedAll().map(r => [r.stage, r.day]), [['anchor', DAY2], ['payment', DAY1]]);
+    if (more) {
+      onboardingSpend(w, more);
+      await refusedUntilRoom(w);
+    }
+    await w.move();
+    await w.covered();
+    assertCharged(w, {[DAY2]: PURCHASE});
+  }
+});
+
 for (const name of Object.keys(stored)) {
   test(`stored moves the ledger never took go on: ${name}`, async t => {
     const open = name === 'openAfterStepBack', chargedAhead = name !== 'doneAfterStop';
@@ -377,6 +440,128 @@ test('a reservation stopped after its first stage waits while the clock is behin
   await w.reserve();
   await w.covered();
   assertCharged(w, {[DAY2]: PURCHASE});
+});
+
+/** Sets the clock to `now` after the nth effect of the lane's next call. The effects are journal saves and the ledger calls `name`. */
+function clockAfter(w, nth, name, now) {
+  let effects = 0;
+  const tick = result => { if (++effects === nth) w.now = now; return result; };
+  const charge = w.ledger[name].bind(w.ledger);
+  const ledger = Object.assign(Object.create(w.ledger), {[name]: (...args) => tick(charge(...args))});
+  const journal = {...w.journal, updateUnderOwner: async (...args) => tick(await w.journal.updateUnderOwner(...args))};
+  w.lane = createReservationLane({ledger, journal, clock: () => new Date(w.now)});
+}
+/** A wallet at `now` whose onboarding ledger has already spent `os` on a later day. */
+async function spentLater(t, now, laterTime, os) {
+  const w = await wallet(t, laterTime, {cap: 2n * PURCHASE, limitOs: SHARED});
+  onboardingSpend(w, os);
+  w.now = now;
+  return w;
+}
+const chargedDays = w => w.ledger.keyedAll().map(r => r.day);
+
+test('midnight between the budget check and the first debit checks the new day and charges all of it or nothing', async t => {
+  for (const more of [0n, 1n]) {
+    const w = await spentLater(t, midnight - 5 * SECOND, midnight + SECOND, dem + more);
+    clockAfter(w, 1, 'reserveKeyed', midnight + SECOND);
+    if (more) {
+      await assert.rejects(w.reserve(), capRefused);
+      assert.equal(w.bytes()[1], null);
+      assert.deepEqual(JSON.parse(w.bytes()[0]).reservations.map(r => r.state), ['closed-refused', 'closed-refused']);
+      w.onboarding.setUserLimit(SHARED + 1n);
+    }
+    await w.reserve();
+    assert.deepEqual(chargedDays(w), [DAY2, DAY2]);
+    await w.covered();
+  }
+});
+
+test('a clock that crosses midnight between the two debits leaves both on the day that was checked', async t => {
+  const back = await wallet(t, midnight + SECOND);
+  clockAfter(back, 2, 'reserveKeyed', midnight - SECOND);
+  await back.reserve();
+  assert.deepEqual(chargedDays(back), [DAY2, DAY2]);
+  await assert.rejects(back.covered(), later);
+
+  const w = await spentLater(t, midnight - 5 * SECOND, midnight + SECOND, dem + 1n);
+  clockAfter(w, 2, 'reserveKeyed', midnight + SECOND);
+  await w.reserve();
+  assert.deepEqual(chargedDays(w), [DAY1, DAY1]);
+  await assert.rejects(w.covered(), {code: 'purchase_reservation_day_changed'});
+  await refusedUntilRoom(w);
+  await w.move();
+  await w.covered();
+  assertCharged(w, {[DAY2]: PURCHASE});
+});
+
+test('midnight between the check of a move and its first debit checks the new day before anything moves', async t => {
+  const nextDay = midnight + DAY + SECOND;
+  for (const more of [0n, 1n]) {
+    const w = await spentLater(t, midnight - 5 * SECOND, nextDay, dem + more);
+    await w.reserve();
+    w.now = midnight + DAY - 5 * SECOND;
+    clockAfter(w, 1, 'rollover', nextDay);
+    if (more) {
+      const before = w.bytes()[1];
+      await assert.rejects(w.move(), capRefused);
+      assert.equal(w.bytes()[1], before);
+      w.onboarding.setUserLimit(SHARED + 1n);
+    }
+    await w.move();
+    await w.covered();
+    assertCharged(w, {[DAY3]: PURCHASE});
+  }
+});
+
+test('midnight between the two debits of a move leaves both on the day that was checked', async t => {
+  const w = await wallet(t, midnight - 5 * SECOND);
+  await w.reserve();
+  w.now = midnight + DAY - 5 * SECOND;
+  clockAfter(w, 2, 'rollover', midnight + DAY + SECOND);
+  await w.move();
+  assert.deepEqual(chargedDays(w), [DAY2, DAY2]);
+  await assert.rejects(w.covered(), {code: 'purchase_reservation_day_changed'});
+  await w.move('second');
+  await w.covered();
+  assertCharged(w, {[DAY3]: PURCHASE});
+});
+
+test('a clock that steps back onto a closed day between the budget check and the first debit charges nothing', async t => {
+  const w = await wallet(t, midnight - 5 * SECOND, {cap: 2n * PURCHASE});
+  await w.reserve();
+  w.now = midnight + SECOND;
+  await w.move();
+  const before = w.bytes()[1];
+  clockAfter(w, 1, 'reserveKeyed', midnight - SECOND);
+  await assert.rejects(w.reserve('other'), later);
+  assert.equal(w.bytes()[1], before);
+  w.now = midnight + 3 * SECOND;
+  await w.reserve('other');
+  await w.covered('other');
+  assertCharged(w, {[DAY2]: 2n * PURCHASE}, {purchase: DAY2, other: DAY2});
+});
+
+test('a clock that shows another day after every budget check is refused after one repeat', async t => {
+  /** Moves the clock one day ahead after every check. Returns how many checks ran. */
+  function moving(w) {
+    let checks = 0;
+    const ledger = Object.assign(Object.create(w.ledger), {check: (...args) => { w.ledger.check(...args); checks++; w.now += DAY; }});
+    w.lane = createReservationLane({ledger, journal: w.journal, clock: () => new Date(w.now)});
+    return () => checks;
+  }
+  const changed = {code: 'purchase_reservation_day_changed'};
+  const fresh = await wallet(t, midnight - 5 * SECOND), reserved = moving(fresh);
+  await assert.rejects(fresh.reserve(), changed);
+  assert.equal(reserved(), 2);
+  assert.equal(fresh.bytes()[1], null);
+
+  const w = await wallet(t, midnight - 5 * SECOND);
+  await w.reserve();
+  w.now = midnight + SECOND;
+  const before = w.bytes()[1], moves = moving(w);
+  await assert.rejects(w.move(), changed);
+  assert.equal(moves(), 2);
+  assert.equal(w.bytes()[1], before);
 });
 
 /** Appends a move to a stage's ledger record, as the ledger stores one. */

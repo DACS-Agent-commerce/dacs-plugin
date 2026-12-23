@@ -408,6 +408,24 @@ test('a failed ledger replacement leaves the previous debit intact for retry', (
   assert.equal(at(next).spentToday(), 1n);
 });
 
+test('a reservation whose save fails is not returned, stays charged once renamed and leaves no temporary file', (t) => {
+  for (const [method, onFolder, charged] of [['writeFileSync', false, 1n], ['fsyncSync', false, 1n], ['fsyncSync', true, 6n]] as const) {
+    const { at, dir, path } = fixture(t);
+    at().reserve(fee, 'other');
+    const failure = Object.assign(new Error('disk failed'), { code: 'EIO' }), original = fs[method] as (...args: unknown[]) => void;
+    const fault = t.mock.method(fs, method, (target: number, ...rest: unknown[]) => {
+      if (typeof target === 'number' && fs.fstatSync(target).isDirectory() === onFolder) throw failure;
+      return original(target, ...rest);
+    });
+    syncBuiltinESMExports();
+    try { assert.throws(() => at().reserve(storage, 'other'), failure); }
+    finally { fault.mock.restore(); syncBuiltinESMExports(); }
+    assert.equal(at().spentToday(), charged);
+    assert.deepEqual(fs.readdirSync(dir), ['spend-ledger.json']);
+    assert.equal(statSync(path).mode & 0o777, 0o600);
+  }
+});
+
 test('release by an open reservation ID never frees a matching keyed debit', (t) => {
   const { at, dir, path, unchanged } = fixture(t);
   const original = at().reserveKeyed(anchor, storage, 'store');

@@ -84,6 +84,6 @@ export async function createPurchaseRuntime(e = process.env, {
   const bindTestnet = () => call(admission.bind, admission);
   if ((await admitTestnet()) !== true) throw Error(ADMISSION_REFUSED);
   const fences = admission.fences;
-  const actions = await call(createKeystoreWalletActions, undefined, {config, admitTestnet, bindTestnet, fences});
+  const actions = await call(createKeystoreWalletActions, undefined, {stateDir: config.stateDir, config, admitTestnet, bindTestnet, fences});
   return Object.freeze({config, directoryOrigin: origin, directory, actions, admission, rpcUrl, fetchImpl, admitTestnet, bindTestnet, fences});
 }
