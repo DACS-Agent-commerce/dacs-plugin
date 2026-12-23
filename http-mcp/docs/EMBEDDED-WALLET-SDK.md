@@ -284,12 +284,17 @@ for fork checks. The wallet checks the returned payload, fees and hash format
 without independently recomputing the hash.
 
 The native relay (`/portal/api/devnet-native-wallet-rpc` and `-binding`) is
-mounted with [SDK purchases on](SWITCHES.md). Each call uses a keyless view
-of the process connection and journal. The public profile requires a successful
-startup binding and an HTTPS origin. Present the purchase's relay capability in
-the `x-dacs-relay-access` header. The portal's approve and handoff answers
-include one, as `relayAccess: {capability, expiresAt}`, whenever they hand the
-wallet a payment payload. The capability hash stays on the server. The paid
+mounted with [SDK purchases on](SWITCHES.md). Each passive read or readback
+call uses a keyless view of the process connection and journal, while signed
+phases use the process's one registered keyless relay transport. The public
+profile requires a successful startup binding and an HTTPS origin. Present the
+purchase's relay capability in the `x-dacs-relay-access` header. The portal's
+approve and handoff answers include one, as `relayAccess: {capability, expiresAt}`,
+whenever they hand the wallet a payment payload. With signed admission and an
+open purchase path, the capability and its payment grant commit in one
+transaction; a grant refusal rolls the capability back with 409
+`signed_relay_recovery_unavailable` if the lane already signed, or 403
+`relay_access_denied` otherwise. The capability hash stays on the server. The paid
 purchase path is held (see [SWITCHES.md](SWITCHES.md)), so no payment payload is
 handed over now. A live handoff and bound buyer session allow network
 information, network parameters, the last block number and the linked wallet's nonce.

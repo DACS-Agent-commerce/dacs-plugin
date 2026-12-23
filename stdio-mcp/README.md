@@ -187,8 +187,9 @@ steps from `stdio-mcp/` in separate shells or subshells so each starts there.
    ```
 
 2. Switch back to Node 22.23.3. The workflow also runs the stdio checks on
-   Node 20.19.0, which can warn about unsupported engines. The SDK packages
-   require Node `^22.22.2 || ^24.15.0`. Use a supported version for the buyer.
+   Node 20.19.0, which can warn about unsupported engines. The DACS SDK
+   packages require Node `^20.19.0 || >=22.12.0`. The buyer package requires
+   Node `^22.22.2 || ^24.15.0`.
 3. Validate the archives before adding them to a fresh cache. Run the workflow's
    seed command only if validation succeeds, then install and build. It takes the
    archive names from the lock.
@@ -353,7 +354,7 @@ once one exists.
 | `DEMOS_KEYSTORE` | — | Encrypted keystore path (chmod 600) |
 | `DEMOS_KEYSTORE_PASSPHRASE` / `DEMOS_KEYSTORE_PASSPHRASE_FILE` | — | Keystore passphrase, or a chmod-600 file that holds it |
 | `DEMOS_MNEMONIC_FILE` | — | Plaintext mnemonic file (chmod 600). Discouraged; use a keystore |
-| `DEMOS_WALLET_MODE` | unset | `purchase-only` disables legacy key loading and signing; any other value refuses to start. A `<keystore>.purchase-only` file (beside the keystore path or its symlink target) does the same for keystore deployments; a mnemonic-file deployment is fenced only by this variable. A `<keystore>.purchase-lock` file, which either server holds while it uses the key, blocks signing too; a server started while it existed keeps writes off until it is restarted. [BUYER.md](BUYER.md) says how to recognise a marker left by a failed start and what to do with a lock that stays |
+| `DEMOS_WALLET_MODE` | unset | `purchase-only` disables legacy key loading and signing; any other value refuses to start. A `<keystore>.purchase-only` file (beside the keystore path or its symlink target) does the same for keystore deployments; a mnemonic-file deployment is fenced only by this variable. A `<keystore>.purchase-lock` file, which either server holds while it buys or sends, blocks buying and sending too; a server started while it existed keeps writes off until it is restarted. [BUYER.md](BUYER.md) says how to recognise a marker left by a failed start and what to do with a lock that stays |
 | `DEMOS_DAILY_CAP_DEM` | `10` | Per-UTC-day cap on amount + fees |
 | `DEMOS_RECIPIENT_ALLOWLIST` | — | Comma-separated addresses |
 | `DEMOS_CONFIRM_CHANNELS` | `tty,desktop` | Any of `tty`, `desktop`, `webhook`, `stderr` |
