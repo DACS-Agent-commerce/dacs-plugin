@@ -1,4 +1,5 @@
-import { session, keyless, directory, answer } from './pty-child.test.mjs';
+import { session, keyless, directory } from './pty-child.test.mjs';
+import { runRole } from '../helpers/server-runs.mjs';
 import { verifiedListingTerms } from '../../src/listing-terms.mjs';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
@@ -53,16 +54,18 @@ test('inclusive Listing notAfter is distinct from future approval expiry',()=>{
 });
 test('dot-only Listing IDs are refused before approval by the tools and the engine',async t=>{
   const s = await session(t);
+  // A dot-only ID is no Listing ID. Any other goes on, and the start holds the purchase.
+  const fields=[{field:'listingId',problem:'wrong'}],message='listingId is not a valid Listing ID. Nothing was signed or paid.';
   for(const listingId of ['.','..','.report','report..']) {
-    const v=verified(listingId), dotOnly=/^\.+$/.test(listingId);
+    const v=verified(listingId), dotOnly=/^\.+$/.test(listingId), asked={...coords(v),seller:'did:demos:agent:'+'a'.repeat(64)};
     for(const tool of ['dacs_get_listing','dacs_buy']) {
-      const reply=await s.call(tool,coords(v));
-      assert.ok(reply.isError);
-      // Only the input check of dacs_buy names the field.
-      const refusal=dotOnly&&tool==='dacs_buy' ? {error:'invalid_listing_coordinates',message:'listingId:wrong'}
-        : {error:'buyer_operation_refused'};
+      const reply=await s.call(tool,asked);
+      const refusal=tool==='dacs_buy' ? dotOnly ? {code:'buy_input_invalid',message,fields} : {code:'funded_purchase_unavailable'}
+        : dotOnly ? {error:'buyer_operation_refused'} : reply.structuredContent;
       assert.deepEqual(reply.structuredContent,refusal,`${tool} ${listingId}`);
       assert.deepEqual(reply.content,[{type:'text',text:JSON.stringify(refusal)}]);
+      if(tool==='dacs_buy'||dotOnly) assert.ok(reply.isError);
+      else assert.equal(refusal.purchasable,false);
     }
     if(!dotOnly) continue;
     for(const source of [{listing:{get:async()=>v}},{seller:{quote:assert.fail}}]) {
@@ -103,23 +106,18 @@ test('without a wallet only search reads the Directory', async t => {
 });
 test('composed runtime, server and keyless real seam expose identity and hold before approvals/loader', async t => {
   const { env, clock, runtimeDeps } = keyless(directory(t));
-  const s = await session(t, { held: true, env, deps: { clock, runtimeDeps } });
-  assert.equal(s.wallet.buyerClaim(), 'did:demos:agent:' + 'b'.repeat(64));
-  const reply = await s.call('dacs_buy', coords(verified()));
-  assert.equal(reply.structuredContent.error, 'funded_purchase_unavailable');
-  await assert.rejects(s.engine.resume('00000000-0000-4000-8000-000000000001', assert.fail), /funded_purchase_unavailable/);
-  assert.deepEqual([s.events, s.links, s.wallet.calls], [['keystore', 'reader'], [], []]);
+  const s = await session(t, { env, deps: { clock, runtimeDeps } }), { actions } = s.runtime;
+  assert.equal(actions.buyerClaim(), 'did:demos:agent:' + 'b'.repeat(64));
+  assert.equal((await s.buy()).structuredContent.code, 'funded_purchase_unavailable');
+  assert.deepEqual(s.events, ['keystore', 'reader']);
 });
 test('buyer tools keep approval links and secret material out of every result', async t => {
-  const s = await session(t), row = (await s.call('dacs_search', {})).structuredContent.listings[0];
-  s.result = s.buy();
-  for (const i of [0, 1]) await answer(await s.link(i));
-  for (const [tool, input] of Object.entries({ dacs_search: {}, dacs_get_listing: row, dacs_buy: row,
-    dacs_purchase_status: { purchaseId: s.saved.purchaseId } })) {
-    for (const error of [false, true]) {
-      const result = await (!error && tool === 'dacs_buy' ? s.result : s.call(tool, error ? { extra: 'private value' } : input));
-      assert.equal(!!result.isError, error);
-      assert.doesNotMatch(JSON.stringify(result), /private value|https?:|\/a\/|Synthetic report|passphrase|keystore|bearer|fixed-text/i);
-    }
+  const shown = { listingId: 'fixture-report', version: 1, seller: 'did:demos:agent:' + 'c'.repeat(64) }, { texts, links } = await runRole(t, 'secrets', { shown });
+  assert.deepEqual([texts.length, links.length], [8, 1]);
+  for (const [i, [tool, text]] of texts.entries()) {
+    assert.equal(JSON.parse(text).isError, i % 2 === 1, tool);
+    // The help text of an open purchase tells the person to open the approval link. The link itself is never in it.
+    assert.doesNotMatch(text, /private value|https?:|\/a\/|Synthetic report|passphrase|keystore|bearer|fixed-text/i);
+    for (const link of links) assert.ok(!text.includes(link), tool);
   }
 });

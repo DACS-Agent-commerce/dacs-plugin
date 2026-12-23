@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { answer, session } from './pty-child.test.mjs';
+import { answer } from './pty-child.test.mjs';
+import { PAGE, runRole, SEAM } from '../helpers/server-runs.mjs';
 import { createBuyer } from '../../src/engine.mjs';
 import { fixtureOffer } from '../helpers/fixture-seller.mjs';
 import { createOfflineWallet } from '../helpers/simulated-wallet.mjs';
@@ -35,12 +36,9 @@ async function local(t, drift) {
 test('actual loopback Start then Pay cards: zero wallet calls before Start, four writes listed, single-use codes', t => local(t, false));
 test('terms changed during real Pay page require a new approval with no wallet call', t => local(t, true));
 test('MCP default uses actual local page, with no elicitation or approval secret in tool results', async t => {
-  const s = await session(t);
-  s.result = s.buy();
-  for (const index of [0, 1]) await answer(await s.link(index));
-  const result = await s.result;
-  assert.equal(result.structuredContent.status, 'simulated_complete');
-  assert.doesNotMatch(JSON.stringify(result), /\/a\/|bearer/i);
-  assert.ok(!s.events.includes('elicit'));
-  assert.equal(s.runtime.actions.calls.length, 2);
+  const { bought, known, replies, events, elicited, effects } = await runRole(t, 'flow');
+  assert.deepEqual([bought.answer, replies, events], [SEAM, [200], PAGE]);
+  assert.doesNotMatch(JSON.stringify([bought, known]), /\/a\/|bearer/i);
+  // The client would have accepted every question asked in the chat.
+  assert.deepEqual([elicited, effects], [0, 0]);
 });
