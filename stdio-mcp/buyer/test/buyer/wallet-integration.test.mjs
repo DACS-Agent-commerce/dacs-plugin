@@ -1613,8 +1613,13 @@ test('the budget check inside a held lock refuses what the public one refuses an
   await pays(w);
   await refuses(w, () => check(w, C), code('purchase_reservation_day_changed'));
 
-  // The same settlement before it is finished, with and without its event in the ledger.
-  const unfinished = {...journal(w), settlementIntents: journal(w).settlementIntents.map(i => ({...i, state: 'open'}))};
+  // The same settlement before it is finished, with and without its event in the ledger, and with a pending audit.
+  const settledDoc = journal(w);
+  fs.writeFileSync(w.journalFile, JSON.stringify({...settledDoc,
+    resolutionAudit: [{purchaseId: C, kind: 'replay-settlement', key: keyOf(C, 'anchor'), stage: 'anchor',
+      operatorId: 'operator-check', assertedAt: '2027-01-15T12:00:00.000Z', state: 'pending', target: {settlementId: 'paid'}}]}));
+  await pays(w, {}, withheld);
+  const unfinished = {...settledDoc, settlementIntents: settledDoc.settlementIntents.map(i => ({...i, state: 'open'}))};
   fs.writeFileSync(w.journalFile, JSON.stringify(unfinished));
   await pays(w, {}, withheld);
   fs.writeFileSync(w.journalFile, JSON.stringify({...JSON.parse(before), settlementIntents: unfinished.settlementIntents}));
@@ -2009,6 +2014,44 @@ test('a repeated reservation, day move, settlement or limit is saved again befor
     }
     assert.deepEqual(await saves(t, w, complete(w), undefined, last), [...again, row('done')]);
     assert.equal(contents(w.buyerFile), settledBytes);
+  }
+  {
+    const w = await settled(), op = {operatorId: 'operator-save', assertedAt: '2027-01-15T12:00:00.000Z'};
+    const replay = () => w.wallet.journal.withLock(owner => w.wallet.lane.resolveMismatch(owner, {
+      purchaseId: A, kind: 'replay-settlement',
+      proof: {...op, key: keyOf(A, 'anchor'), stage: 'anchor', settlementId: 'paid',
+        retained: amounts(0n, dem, storage), evidence: {kind: 'executed', feeOs: dem}},
+    }));
+    // Open settlement without event, then replay fails its directory sync right after ledger settle.
+    w.wallet.ledger.settle = () => { throw Error('stopped before settle'); };
+    await assert.rejects(settle(w), withheld);
+    delete w.wallet.ledger.settle;
+    await fails(w, replay, 1);
+    const settledBytes = contents(w.buyerFile);
+    const auditStates = x => (journal(x).resolutionAudit ?? []).map(a => a.state);
+    assert.deepEqual([event(w, 'anchor').settlements.length, intents(w), auditStates(w)], [1, ['open'], ['pending']]);
+    w.wallet.ledger.settle = () => assert.fail('settled again');
+    for (const number of [0, 1]) {
+      await fails(w, replay, number);
+      assert.deepEqual([intents(w), auditStates(w)], [['open'], ['pending']]);
+    }
+    assert.deepEqual(await saves(t, w, replay, undefined, x => `${intents(x)},${auditStates(x)}`), [...again, row('done,done')]);
+    assert.equal(contents(w.buyerFile), settledBytes);
+  }
+  {
+    const w = await world(t, {options: evidence});
+    const rec = w.wallet.ledger.reserveKeyed(keyOf(A, 'anchor'), CREATE, 'purchase');
+    const link = () => w.wallet.journal.withLock(owner => w.wallet.lane.resolveMismatch(owner, {
+      purchaseId: A, kind: 'link-ledger-only',
+      proof: {operatorId: 'operator-save', assertedAt: '2027-01-15T12:00:00.000Z', key: keyOf(A, 'anchor'), stage: 'anchor',
+        parts: CREATE, ledgerRevision: rec.revision},
+    }));
+    const beforeJournal = contents(w.journalFile);
+    for (const number of [0, 1]) {
+      await fails(w, link, number);
+      assert.equal(contents(w.journalFile), beforeJournal);
+    }
+    assert.deepEqual(await saves(t, w, link, undefined, x => rows(x).map(([, s]) => s).join()), [...again, row('linked')]);
   }
   const unsent = await world(t, {options: {readUnsentStart: () => unsentProof(unsent, A)}});
   await check(unsent);
