@@ -28,25 +28,7 @@ globalThis.setTimeout = (run, ms, ...rest) => later(run, noteLimit(ms), ...rest)
 AbortSignal.timeout = ms => Reflect.apply(timeout, AbortSignal, [noteLimit(ms)]);
 
 const { construction } = await import('./construction-observer-hook.mjs'), { createListingMarket } = await import('./listing-market.mjs');
-const { connectTools } = await import('./tool-client.mjs'), { createBuyerServerFromEnv } = await import(server), { projections } = await import(noted);
-
-const CHUNK = 262_144, MOST = 256 * CHUNK, MARKER = 'TEXT-OF-THE-SCRIPTED-READ';
-/** An answer that sends its first bytes and then nothing, or one that goes on sending until somebody cancels it. As with a real request, the end of
- * `signal` ends the answer too. */
-function badAnswer(kind, seen, signal) {
-  const chunk = Buffer.from(MARKER.repeat(Math.ceil(CHUNK / MARKER.length))).subarray(0, CHUNK);
-  return new Response(new ReadableStream({
-    start(controller) { signal.addEventListener('abort', () => { if (!seen.cancelled) { seen.cancelled = true; controller.error(signal.reason); } }, { once: true }); },
-    pull(controller) {
-      if (seen.sent && (kind === 'stalled' || seen.sent >= MOST)) return new Promise(() => {});
-      const bytes = kind === 'stalled' ? chunk.subarray(0, MARKER.length) : chunk;
-      seen.sent += bytes.length;
-      controller.enqueue(new Uint8Array(bytes));
-      return undefined;
-    },
-    cancel() { seen.cancelled = true; },
-  }), { headers: { 'content-type': 'application/json' } });
-}
+const { badAnswer, MARKER } = await import('./bad-answer.mjs'), { connectTools } = await import('./tool-client.mjs'), { createBuyerServerFromEnv } = await import(server), { projections } = await import(noted);
 
 /** One call of the tool on a server of its own. `fault` is `{what, kind}`: which read goes wrong, and how. */
 async function show(fault) {

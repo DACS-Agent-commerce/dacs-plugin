@@ -2,8 +2,11 @@
 // file. A row that also needs the held one runs once more in a second process of this file.
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
+import { setTimeout as later } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
+import { isDeepStrictEqual } from 'node:util';
 
 const isHeld = process.env.DACS_TEST_SELLER_SWITCH === 'held';
 Object.assign(process.env, { NODE_ENV: 'test', DACS_TEST_ACTIVATION_FIXTURE: 'testnet-tp1',
@@ -14,10 +17,13 @@ const network = await import('../helpers/seller-connector-hook.mjs');
 await import('../helpers/client-hold-hook.mjs');
 const { entry } = await import('../helpers/keystore-entry-hook.mjs');
 const { construction } = await import('../helpers/construction-observer-hook.mjs');
-const { createFactoryWorld, DEM, SELLER, SELLER_ORIGIN, settle } = await import('../helpers/factory-world.mjs');
+const { createFactoryWorld, DEM, LISTING_ID, SELLER, SELLER_ORIGIN, settle } = await import('../helpers/factory-world.mjs');
 const { observeStart } = await import('../helpers/observed-start.mjs');
 const { countRequests, effectsOf, filesUnder } = await import('../helpers/world-effects.mjs');
 const { runInSecondProcess } = await import('../helpers/second-process.mjs');
+const { MARKER, MOST, shortenLimit } = await import('../helpers/bad-answer.mjs');
+const { createShownListing, MARKER_LOCATOR, revocationOf } = await import('../helpers/shown-listing.mjs');
+const { signedListing } = await import('../helpers/start-seller.mjs');
 const { expectResult } = await import('../helpers/tool-client.mjs');
 const { row: listingRow } = await import('./fixtures/listing.mjs');
 const { canonicalize, fixedPriceAgreementLogicalAddress, sha256Hex } = await import('@kynesyslabs/dacs');
@@ -133,4 +139,128 @@ test('a purchase talks only to the endpoint of its verified Listing, never to on
   assert.deepEqual([start.view?.status, world.listing.seller.publicEndpoint], ['awaiting_approval', SELLER_ORIGIN], JSON.stringify(start.view ?? start.error?.code));
   assert.ok(network.requests.length > 0 && network.requests.every(({ sent }) => sent));
   assert.deepEqual([...new Set(network.requests.map(({ origin }) => origin))], [SELLER_ORIGIN]);
+});
+
+const BEGIN = `POST ${DACS_SELLER_SESSION_PATHS.begin}`, DESCRIPTION = 'GET /.well-known/dacs-seller.json';
+/** Each reserved amount of a world as `[stage, state, isWhole]`, where `isWhole` says that all of it still counts toward the daily limit. */
+function amountsOf(w) {
+  const { reservations = [] } = JSON.parse(readFileSync(`${w.keystorePath}.purchases.json`, 'utf8')), debits = w.budgetLedger().keyedAll();
+  return reservations.map(({ stage, state, key }) => { const debit = debits.find(row => row.key === key); return [stage, state, !debit.released && isDeepStrictEqual(debit.parts, debit.remaining)]; }).sort();
+}
+const BOTH_HELD = [['anchor', 'linked', true], ['payment', 'linked', true]];
+
+/**
+ * Buys in a world of its own whose seller describes itself as `describe(answer, w)` says, where `answer()` is the seller's own signed description.
+ * Gives `{w, view, requests, begins, effects}`: the requests as `METHOD path`, the bodies of `begin`, and what the purchase opened, showed, signed and sent.
+ */
+async function buyFromDescribed(t, describe) {
+  const w = await sellerWorld(t), { routes } = w.seller, { [BEGIN]: begin, [DESCRIPTION]: own } = routes, begins = [];
+  routes[BEGIN] = given => { begins.push(JSON.parse(Buffer.from(given.body).toString('utf8'))); return begin(given); };
+  routes[DESCRIPTION] = given => describe(() => own(given), w);
+  const { adapter } = await w.factory.get();
+  w.mark();
+  const { value: view, error } = await settle(adapter.buy(w.request));
+  await Promise.allSettled(w.visits);
+  assert.ok(view, error?.stack);
+  const { openings, pages, messageSignatures, transactionSignatures, broadcasts } = w.seen();
+  return { w, view, requests: network.requests.filter(({ sent }) => sent).map(({ method, path }) => `${method} ${path}`), begins, effects: { openings, pages, messageSignatures, transactionSignatures, broadcasts } };
+}
+/** The Start stopped at the description. One `begin` left before it, and one signature was made, for that request. Nothing was ordered, delegated or paid. */
+function assertStoppedAtDescription({ requests, begins, effects }) {
+  assert.deepEqual(requests, [BEGIN, DESCRIPTION]);
+  assert.deepEqual(effects, { openings: 1, pages: 1, messageSignatures: 1, transactionSignatures: 0, broadcasts: 0 });
+  // The seller of this world checked the one signature as the buyer's over exactly this session's proof.
+  const [{ buyerProof: { payload, signature }, challengeScope, scope, requestId, ...more }] = begins;
+  assert.deepEqual([more, typeof signature, requestId, scope.agreementHash], [{}, 'string', payload.requestId, null]);
+  assert.deepEqual(Object.keys(payload).sort(), ['buyer', 'expiresAt', 'jobId', 'listingPin', 'requestId', 'scopeHash', 'seller']);
+  assert.deepEqual(Object.keys(challengeScope).sort(), ['buyer', 'generatedAt', 'jobId', 'listingPin', 'payee', 'price', 'rail', 'seller', 'source', 'wallet']);
+}
+
+test('a seller description that cannot be checked stops the Start before the wallet signs a delegation', async t => {
+  function changeSignature(answer) {
+    const { payload, signature } = JSON.parse(Buffer.from(answer.body).toString('utf8')), bytes = Buffer.from(signature, 'base64url');
+    bytes[10] ^= 1;
+    return { ...answer, body: Buffer.from(canonicalize({ payload, signature: bytes.toString('base64url') })) };
+  }
+  for (const [name, code, describe] of [
+    ['another status', 'discovery_status_invalid', async answer => ({ ...await answer(), status: 503 })],
+    ['another content type', 'discovery_content_type_invalid', async answer => ({ ...await answer(), headers: { 'content-type': 'text/html' } })],
+    ['one changed byte in the signature', 'discovery_signature_invalid', async answer => changeSignature(await answer())],
+    ['a description that has run out', 'discovery_expired', (answer, w) => { w.seller.describe({ issuedAt: w.clock.now() - 600_001 }); return answer(); }],
+  ]) await t.test(name, async t => {
+    const bought = await buyFromDescribed(t, describe), { w, view: { status, outcome } } = bought;
+    assertStoppedAtDescription(bought);
+    assert.deepEqual([status, outcome.class, outcome.code, amountsOf(w)], ['agreement_pending', 'unknown', code, BOTH_HELD]);
+  });
+});
+
+test('an oversized or stalled read ends before anything is decoded or sent to the seller', async t => {
+  const CHAIN_LIMIT_MS = 10_000, DESCRIPTION_LIMIT_MS = 15_000, WAIT_MS = 20_000;
+  /** What `work` answers, or a failure when it answers nothing for longer than any limit. The limit of `ms` runs at one hundredth in a stalled case. */
+  async function answered(work, kind, ms) {
+    const restore = kind === 'stalled' ? shortenLimit(ms) : () => {}, waited = new AbortController();
+    try { return await Promise.race([settle(work()), later(WAIT_MS, null, { signal: waited.signal }).then(() => assert.fail('the read did not end'))]); } finally { waited.abort(); restore(); }
+  }
+  // Two programs on chain. The purchase reads each with the plugin's own reader. The check right before a purchase reads them once more with the
+  // client's, which is asked directly here, because the purchase stops at the first.
+  const market = createShownListing(), w = await sellerWorld(t, { directory: market.directory, chain: market.chain }), revoked = revocationOf(w.listing, SELLER, w.clock.now());
+  market.attach(w);
+  const { adapter, readers } = await w.factory.get(), { verifier } = await w.port.ready();
+  for (const [what, locator, shown] of [['copy', w.listingAnchor.locator, {}], ['revocation marker', MARKER_LOCATOR, { rows: [revoked.row], marker: revoked.marker }]]) for (const kind of ['stalled', 'oversized']) {
+    for (const [reader, work] of [['purchase', () => adapter.buy(w.request)], ['check', () => verifier.verify({ ...w.request, fresh: true })]]) await t.test(`the ${what} on chain, ${kind}, read by the ${reader}`, async () => {
+      const seen = { sent: 0, cancelled: false };
+      market.show({ ...shown, bad: { locator, kind, seen } });
+      w.mark();
+      const { value, code, message } = await answered(work, kind, CHAIN_LIMIT_MS);
+      assert.equal(reader === 'purchase' ? code : value?.transactable ?? code, reader === 'purchase' ? 'listing_not_transactable' : false, message);
+      assert.deepEqual([seen.sent > 0 && seen.sent < MOST, seen.cancelled, JSON.stringify([value, message]).includes(MARKER)], [true, true, false], `${seen.sent} bytes`);
+      assert.deepEqual({ ...w.seen(), nodeRequests: 0, directoryRequests: 0 }, NOTHING);
+      assert.deepEqual([readers.operationByKey(firstKeyOf(w.request)), amountsOf(w)], [null, []]);
+    });
+  }
+  for (const [kind, rest, cause] of [['stalled', 'stall', 'timeout'], ['oversized', 'repeat', 'oversized']]) await t.test(`the seller's description, ${kind}`, async t => {
+    const body = Buffer.from(MARKER.repeat(100)), { value: bought } = await answered(() => buyFromDescribed(t, async answer => ({ ...await answer(), body, rest })), kind, DESCRIPTION_LIMIT_MS);
+    assertStoppedAtDescription(bought);
+    const { w: described, view } = bought, { status, outcome } = view;
+    assert.deepEqual([status, outcome.class, outcome.code, outcome.cause, amountsOf(described)], ['agreement_pending', 'unknown', 'seller_https_failed', cause, BOTH_HELD]);
+    assert.deepEqual([network.requests[1].cancelled, JSON.stringify(view).includes(MARKER)], [true, false]);
+  });
+});
+
+/** The registered tools of one server, a person who declines each page, and what the Directory and the node say about the Listing. */
+async function marketTools(t) {
+  const market = createShownListing(), w = await sellerWorld(t, { directory: market.directory, chain: market.chain, answer: () => 'deny' }), call = await w.serverTools();
+  market.attach(w);
+  return { w, market, call, savedPurchases: () => construction.named('buildPurchaseService')[0].args[0].db.prepare('SELECT count(*) AS saved FROM operations').get().saved };
+}
+/** The Listing is shown with `reason` as not for sale, and a purchase of it refuses before it saves, reserves, shows, signs or sends anything. */
+async function assertNotForSale({ w, call, savedPurchases }, name, reason) {
+  const { structuredContent: shown } = await call('dacs_get_listing', w.request);
+  assert.deepEqual([shown.purchasable, shown.reason ?? shown.purchaseReason], [false, reason], name);
+  expectResult(await call('dacs_buy', w.request), { code: 'listing_not_transactable' }, true);
+  assert.deepEqual({ ...w.seen(), nodeRequests: 0, directoryRequests: 0 }, NOTHING, name);
+  assert.deepEqual([savedPurchases(), amountsOf(w)], [0, []], name);
+}
+/** The Listing opens the first page of a purchase, which the person declines. */
+async function assertForSale({ w, call, savedPurchases }) {
+  const { structuredContent: shown } = await call('dacs_buy', w.request);
+  assert.deepEqual([shown.outcome?.code ?? shown.code, w.links.length, savedPurchases()], ['approval_declined', 1, 1]);
+}
+
+test('only a Listing that can be bought reaches the first approval', async t => {
+  const tools = await marketTools(t), { w, market } = tools, now = w.clock.now(), { offering, pipeline } = w.listing, revoked = revocationOf(w.listing, SELLER, now);
+  const signed = changes => ({ listing: signedListing(SELLER, { listingId: LISTING_ID, origin: SELLER_ORIGIN, now, changes }) });
+  for (const [name, shown, reason] of [
+    ['a changed copy on chain', { stored: { ...w.listing, offering: { ...offering, title: 'Another title' } } }, 'listing_hash_mismatch'],
+    ['a revoked Listing', { rows: [revoked.row], marker: revoked.marker }, 'listing_revoked'],
+    ['a Listing outside its time window', signed({ validity: { notBefore: now - 7_200_000, notAfter: now - 3_600_000 } }), 'listing_outside_validity'],
+    ['a price in another currency', signed({ pricing: { kind: 'fixed', price: { amount: '2.5', currency: 'USDC' } } }), 'currency_not_dem'],
+    ['a delivery that the buyer does not support', signed({ pipeline: [...pipeline.slice(0, -1), { kind: 'deliver-entitlement' }],
+      offering: { ...offering, deliverable: { kind: 'entitlement', durationSec: 86_400, renewable: false } } }), 'purchase_unsupported_pipeline'],
+  ]) {
+    market.show(shown);
+    await assertNotForSale(tools, name, reason);
+  }
+  market.show();
+  await assertForSale(tools);
 });

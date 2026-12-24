@@ -15,12 +15,12 @@ const hashOf = value => sha256Hex(canonicalize(value));
 const publicKeyOf = claim => createPublicKey({ format: 'jwk', key: { kty: 'OKP', crv: 'Ed25519', x: Buffer.from(claim.split(':').at(-1), 'hex').toString('base64url') } });
 const verifies = (claim, bytes, signature) => verify(null, Buffer.from(bytes), publicKeyOf(claim), signature);
 
-/** A supported Listing of `party`, with the seller's signatures on its identity and on the whole, valid for a week from `now`. */
-export function signedListing(party, { listingId, origin, now }) {
+/** A supported Listing of `party`, with the seller's signatures on its identity and on the whole, valid for a week from `now`. `changes` are signed with it. */
+export function signedListing(party, { listingId, origin, now, changes = {} }) {
   const listing = supportedListing({ listingId, version: 1, seller: party.claim }), signed = (domain, hash) => party.sign(signedBytes(domain, hash)).toString('base64url');
   const identity = { bundleVersion: '1', presentedBy: party.claim, presentedAt: now - 1000, sessionNonce: 'a'.repeat(64), claims: [{ ref: party.claim }] };
   const presentation = { kind: 'per-claim', signatures: [{ ref: party.claim, signature: signed('dacs-bundle-presentation:v1:', hashOf(identity)) }] };
-  Object.assign(listing, { seller: { ...listing.seller, identity: { ...identity, presentation }, publicEndpoint: origin }, validity: { notBefore: now - 3_600_000, notAfter: now + 7 * 86_400_000 } });
+  Object.assign(listing, { seller: { ...listing.seller, identity: { ...identity, presentation }, publicEndpoint: origin }, validity: { notBefore: now - 3_600_000, notAfter: now + 7 * 86_400_000 }, ...changes });
   return { ...listing, signature: { algorithm: 'ed25519', signer: party.claim, value: signed('dacs-listing:v1:', contentHash(listing)) } };
 }
 const pinOf = listing => ({ listingId: listing.listingId, version: listing.listingVersion, contentHash: contentHash(listing) });
@@ -31,10 +31,12 @@ const pinOf = listing => ({ listingId: listing.listingId, version: listing.listi
  * - requests holds every request in order: a session path, or the inner route of a command.
  * - refuse(name, answer) lets the seller refuse the named request, signed, until `refuse(name, null)`. `answer` is `{status, error, message}`.
  * - before(name, fn) runs `fn` before the seller answers the named request.
+ * - describe(members) puts these members into the seller's signed description of itself, in place of its own ones. An issue time gives it ten minutes.
  * - committed(jobId, anchored) is called when the seller commits, with the signed CREATE that the buyer sent it.
  */
 export function createStartSeller({ party, listings, binding, currentLocal, clock, origin, committed = () => {} }) {
   const sessions = new Map(), requests = [], refusals = new Map(), hooks = new Map(), own = { claim: party.claim, sign: party.sign };
+  let described = {};
   const wire = () => ({ binding, local: currentLocal() });
 
   /** A session answer with the seller's proof over the request bytes and the answer. */
@@ -137,14 +139,14 @@ export function createStartSeller({ party, listings, binding, currentLocal, cloc
 
   const routes = {
     async [DISCOVERY]() {
-      const issuedAt = clock.now();
+      const { issuedAt = clock.now() } = described;
       return { status: 200, headers: JSON_TYPE, body: await signDiscoveryDocument({ format: DACS_SELLER_DISCOVERY_FORMAT, profile: { ...binding.profile }, seller: party.claim, publicEndpoint: origin,
-        transport: [DACS_SELLER_HTTP_V1], listings: [...listings.values()].map(pinOf), capabilities: TP1_CAPABILITIES, ready: true, issuedAt, expiresAt: issuedAt + 600_000 }, own, binding, currentLocal()) };
+        transport: [DACS_SELLER_HTTP_V1], listings: [...listings.values()].map(pinOf), capabilities: TP1_CAPABILITIES, ready: true, issuedAt, expiresAt: issuedAt + 600_000, ...described }, own, binding, currentLocal()) };
     },
     [`POST ${DACS_SELLER_SESSION_PATHS.begin}`]: sessionRoute('begin', begin),
     [`POST ${DACS_SELLER_SESSION_PATHS.bootstrap}`]: sessionRoute('bootstrap', bootstrap),
     [`POST ${DACS_SELLER_SESSION_PATHS.identity}`]: sessionRoute('identity', identity),
     [`POST ${DACS_SELLER_SESSION_PATHS.commands}`]: command,
   };
-  return { party, routes, calls: {}, requests, before: (name, fn) => hooks.set(name, fn), refuse: (name, answer) => answer ? refusals.set(name, answer) : refusals.delete(name) };
+  return { party, routes, calls: {}, requests, before: (name, fn) => hooks.set(name, fn), describe(members) { described = members; }, refuse: (name, answer) => answer ? refusals.set(name, answer) : refusals.delete(name) };
 }
