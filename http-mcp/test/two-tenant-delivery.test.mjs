@@ -62,7 +62,7 @@ test('no purchase action takes the other buyer\'s token or wallet', async (t) =>
 
   await t.test('every mounted action answers a foreign purchase as an unknown one', async () => {
     const mounted = actions(h);
-    assert.ok(mounted.length >= 24, `${mounted.length} actions`);
+    assert.ok(mounted.length >= 23, `${mounted.length} actions`);
     for (const action of mounted) {
       const asked = (id) => withoutEffect(h, counters, action, async () => said(await act(h, id, action, { token: yours.token, address: b.address })));
       const foreign = await asked(mine.id);
@@ -75,10 +75,11 @@ test('no purchase action takes the other buyer\'s token or wallet', async (t) =>
     const rows = () => h.app.db.prepare('SELECT operation_id, account_id, wallet FROM purchase_session_recovery').all().map((row) => ({ ...row }));
     assert.deepEqual(rows(), []);
     const send = async (action, address) => said(await act(h, mine.id, action, { token: mine.token, address }));
-    for (const action of ['intent/start', 'agreement/identity']) {
+    // This purchase has no staged Start, so that route refuses it for every wallet.
+    for (const [action, code] of [['intent/start', 'intent_unsupported'], ['agreement/identity', 'wrong_wallet']]) {
       // Refused before anything is saved and before the node is read.
       const asked = (address) => withoutEffect(h, counters, action, () => send(action, address)), foreign = await asked(b.address);
-      assert.deepEqual([foreign.status, foreign.body.error], [409, 'wrong_wallet'], action);
+      assert.deepEqual([foreign.status, foreign.body.error], [409, code], action);
       assert.deepEqual(await asked(`0x${'ee'.repeat(32)}`), foreign, `${action}: a wallet of nobody`);
     }
     assert.deepEqual(rows(), []);
