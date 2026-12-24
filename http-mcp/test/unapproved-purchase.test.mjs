@@ -1,9 +1,30 @@
 // A purchase whose payment its buyer has not approved, beside another open purchase of the same buyer and wallet: the page's own
 // checks, repeated requests and a session opened again. The purchases go through the installed client's own steps, with a scripted
-// seller and node. start-to-delivery.test.mjs has the restart of the enabled app.
+// seller and node. start-to-delivery.test.mjs has the restart of the enabled app. And the settings the server refuses to start with.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { mkdirSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
+import { connect, createServer } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { sellerComposition } from './helpers/seller-composition-world.mjs';
+
+const BIN = fileURLToPath(new URL('../bin/dacs-chatgpt-plugin.mjs', import.meta.url));
+
+async function freePort() {
+  const server = createServer();
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address();
+  await new Promise((resolve) => server.close(resolve));
+  return port;
+}
+/** Resolves the error code of a connection to `port`, or null when something accepts it. */
+const connectionError = (port) => new Promise((resolve) => {
+  const socket = connect(port, '127.0.0.1');
+  socket.once('connect', () => { socket.destroy(); resolve(null); });
+  socket.once('error', ({ code }) => resolve(code));
+});
 
 test('an unapproved purchase is never paid by an automatic check, a repeated request or a restart, and pays once after approval', async (t) => {
   const world = await sellerComposition(t, { automaticRecheck: true }), { facade } = world, buyer = await world.buyer(), { accountId, wallet } = buyer;
@@ -48,4 +69,30 @@ test('an unapproved purchase is never paid by an automatic check, a repeated req
   assert.deepEqual([once.approvals, once.handouts, once.transfers], [handedOut.approvals, handedOut.handouts, [hash]]);
   await repeat(first, 'settled_verified', (name) => assert.deepEqual([world.row(first).status, settled()], ['settled_verified', once], name));
   await repeat(other, 'awaiting_approval', (name) => assert.deepEqual([world.row(other).status, settled()], ['awaiting_approval', once], name));
+});
+
+test('the server refuses to start with purchases on and approval off, or with approval and automatic advance both on', async (t) => {
+  // Loaded here: the world above replaces modules, and each must be asked for after that.
+  const recorderNamespace = await import('@kynesyslabs/dacs-client/purchase/evidence-recorder'), { ConfigError, loadConfig } = await import('../src/config.mjs');
+  const { enabledBinEnv, spawnBin, startEnabledHttpsNode } = await import('./helpers/enabled-https-node.mjs');
+  const directory = mkdtempSync(join(tmpdir(), 'refused-start-')), node = await startEnabledHttpsNode({ directory });
+  t.after(async () => { await node.close(); rmSync(directory, { recursive: true, force: true }); });
+  const needsApproval = 'DACS_SDK_PURCHASES=on requires DACS_INTENT_APPROVAL=on', notBoth = 'DACS_INTENT_APPROVAL=on and DACS_PORTAL_AUTO_ADVANCE=on cannot be enabled together; turn one of them off';
+  const cases = [[undefined, undefined, needsApproval], ['off', 'off', needsApproval], ['off', 'on', needsApproval], ['on', 'on', notBoth], ['on', 'off', null]];
+  for (const [index, [approval, advance, refusal]] of cases.entries()) {
+    const name = `approval ${approval}, automatic advance ${advance}`, dataDir = join(directory, `data-${index}`), port = await freePort();
+    mkdirSync(dataDir, { mode: 0o700 });
+    const env = enabledBinEnv({ node, dataDir, port, settings: { DACS_INTENT_APPROVAL: approval, DACS_PORTAL_AUTO_ADVANCE: advance } });
+    if (refusal) assert.throws(() => loadConfig(env, { recorderNamespace }), (error) => error instanceof ConfigError && error.message === refusal, name);
+    const bin = spawnBin({ binPath: BIN, env });
+    assert.equal(await bin.listening, refusal === null, `${name}: ${bin.lines.join('\n')}`);
+    if (refusal === null) {
+      assert.equal(await connectionError(port), null, 'the same settings with approval on and automatic advance off start');
+      bin.child.kill('SIGTERM');
+      await bin.closed;
+      continue;
+    }
+    const [status] = await bin.closed;
+    assert.deepEqual([status, bin.lines, readdirSync(dataDir), await connectionError(port)], [2, [`configuration error: ${refusal}`], [], 'ECONNREFUSED'], name);
+  }
 });
