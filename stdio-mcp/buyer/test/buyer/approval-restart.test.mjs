@@ -16,6 +16,8 @@ const OTHER = '0x' + '7'.repeat(64);
 /** The approval ends before the day does, so that a test about its end meets nothing else first. */
 const purchase = makePurchase({id: 'pur_ABCDEFGHIJKLMNOP', expiresAt: NOW + 4 * MINUTE});
 const PAYMENT = {purchaseId: purchase.id, approval: 2, kind: 'payment'}, SLOT = '2:payment';
+/** The name of the slot of the nth renewed payment approval. */
+const renewedSlot = n => SLOT + '#' + n;
 
 const ownConnection = w => w.owner.currentLocal().connectionId;
 const savedSlots = w => JSON.parse(fs.readFileSync(w.journalFile, 'utf8')).useIntents[purchase.id];
@@ -250,14 +252,14 @@ if (process.argv[2] === 'phase') {
   test('a payment approved before a restart is claimed with a fresh preview of the new process and sent once', async () => {
     const dir = restarted('restart'), before = sends();
     const {shown, slots} = await phase('pay', dir);
-    assert.deepEqual(paymentStates(slots), {[SLOT]: 'issued', [`${SLOT}#1`]: 'approved'});
+    assert.deepEqual(paymentStates(slots), {[SLOT]: 'issued', [renewedSlot(1)]: 'approved'});
     assert.equal(sends(), before + 1);
     await phase('readBack', dir, {shown});
     assert.equal(sends(), before + 1);
   });
 
   test('after a restart every other payment than the approved one is refused, and so is a preview of another connection', async () => {
-    assert.deepEqual(await phase('compare', restarted('compare')), {[SLOT]: 'approved', [`${SLOT}#1`]: 'approved'});
+    assert.deepEqual(await phase('compare', restarted('compare')), {[SLOT]: 'approved', [renewedSlot(1)]: 'approved'});
   });
 
   test('a payment claimed before a restart is only read back', async () => {
@@ -271,10 +273,10 @@ if (process.argv[2] === 'phase') {
   test('a stop between the save of the fresh preview and its claim goes on once after the next restart', async () => {
     const dir = restarted('stopped'), before = sends(), {signal, answer} = await start('pay', dir, {stopAfter: 'refresh'}).ended;
     assert.equal(signal, 'SIGKILL');
-    assert.deepEqual(paymentStates(answer), {[SLOT]: 'approved', [`${SLOT}#1`]: 'approved'});
+    assert.deepEqual(paymentStates(answer), {[SLOT]: 'approved', [renewedSlot(1)]: 'approved'});
     await removeLock(dir);
     const {slots} = await phase('pay', dir, {height: 3});
-    assert.deepEqual(paymentStates(slots), {[SLOT]: 'issued', [`${SLOT}#1`]: 'approved', [`${SLOT}#2`]: 'approved'});
+    assert.deepEqual(paymentStates(slots), {[SLOT]: 'issued', [renewedSlot(1)]: 'approved', [renewedSlot(2)]: 'approved'});
     assert.equal(sends(), before + 1);
   });
 
@@ -294,13 +296,13 @@ if (process.argv[2] === 'phase') {
 
   test('a second client session in the same process takes its own fresh preview, and only one of the two sessions pays', async () => {
     const before = sends();
-    assert.deepEqual(await phase('sessions', restarted('sessions')), {[SLOT]: 'issued', [`${SLOT}#1`]: 'approved', [`${SLOT}#2`]: 'approved'});
+    assert.deepEqual(await phase('sessions', restarted('sessions')), {[SLOT]: 'issued', [renewedSlot(1)]: 'approved', [renewedSlot(2)]: 'approved'});
     assert.equal(sends(), before + 1);
   });
 
   test('a step that has already tried to claim its write refuses refresh even if the saved slot carries another connection', async () => {
     const before = sends();
-    assert.deepEqual(await phase('claimTried', restarted('claim-tried')), {[SLOT]: 'approved', [`${SLOT}#1`]: 'approved'});
+    assert.deepEqual(await phase('claimTried', restarted('claim-tried')), {[SLOT]: 'approved', [renewedSlot(1)]: 'approved'});
     assert.equal(sends(), before);
   });
 }
