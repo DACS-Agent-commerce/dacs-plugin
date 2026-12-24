@@ -4,6 +4,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import { tp1WireProfile } from '../../public/portal/tp1-profile.mjs';
+import { databaseRows } from '../helpers/database-rows.mjs';
 import { startHarness } from '../helpers/harness.mjs';
 import { flush } from '../helpers/portal-auto-dom.mjs';
 import { portalHarness } from '../helpers/portal-auto-harness.mjs';
@@ -124,6 +125,33 @@ test('the hooked start branch is reached before the step-by-step refusal', async
     assert.deepEqual(calls, [['covers', options.protocol?.wireProfile], ['run', 'TEST']]);
     assert.doesNotMatch(logged(h), refused);
     assert.deepEqual(h.wallet, []);
+  }
+});
+
+test('with SDK purchases off, no signing step of the page reaches the wallet and the server changes no row, with intent approval off and on', async (t) => {
+  for (const env of [{}, { DACS_INTENT_APPROVAL: 'on' }]) {
+    const server = await startHarness({ env });
+    t.after(() => server.close());
+    const before = databaseRows(server.app.db), page = env.DACS_INTENT_APPROVAL ? 'hooked' : 'plain';
+    const steps = [['identity', pending, 'dacs-sign-agreement', ['agreement/identity']], ['saved plan', { ...pending, evidence: { protocol: { stage: 'agreement-signing' } } }, 'dacs-sign-agreement', ['agreement/plan']],
+      ['completion', awaiting, 'dacs-countersign', ['completion/request']]];
+    for (const [step, view, button, asked] of steps) {
+      const answers = [];
+      // The page's view is scripted, because this server has no purchase; every other request goes to the server.
+      const h = portalHarness(view, async (path, body, enrich) => {
+        const response = await fetch(server.origin + path, { method: 'POST', headers: { 'content-type': 'application/json', origin: server.origin }, body: JSON.stringify(body) });
+        const data = await response.json();
+        if (path.endsWith('/embedded-wallet/profile')) assert.equal(data.writes, 'off');
+        else answers.push([path.replace('/portal/api/purchase/TEST/', ''), response.status, data.error]);
+        return { ok: response.ok, status: response.status, data: response.ok ? data : { ...enrich({}), ...data } };
+      }, { page, pageSdk: 'boot' });
+      await vm.runInContext('detectSimulatedProfile()', h.context);
+      assert.notEqual(vm.runInContext('pageSdk', h.context), true, step);
+      await h.start();
+      await h.document.getElementById('flow').querySelector(`button[id="${button}"]`).fire('click');
+      assert.deepEqual([h.wallet, answers], [[], asked.map((path) => [path, 409, 'sdk_purchases_off'])], `${step} (${page})`);
+    }
+    assert.equal(databaseRows(server.app.db), before);
   }
 });
 
