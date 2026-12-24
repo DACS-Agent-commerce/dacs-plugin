@@ -582,7 +582,7 @@ Files: 1048 (verbatim 374, edited 242, changed here 119, added 313).
 | `http-mcp/test/helpers/current-broker-interactions.mjs` | `2926448f6d3377e2de395be177a6bd71aa9ba92e` | verbatim |
 | `http-mcp/test/helpers/dacs-storage-anchor-wallet-fixture.mjs` | `3cf0a03c7e07b1b45648546f6749bfdefce362ff` | changed here after a verbatim import: the simulated node answers `getLastBlockNumber`, with the height and activation height a test sets |
 | `http-mcp/test/helpers/decline-race-child.mjs` | `bf271b7d77686b4fa40e1d7cd02e96da85e1d542` | added: the second process of the race between No and the fetch |
-| `http-mcp/test/helpers/declined-payment-world.mjs` | `e1025dcc2efcc4e76bfc4ed93bb893a474ad70fe` | added: one buyer's purchases from the payment handoff on, over the enabled app |
+| `http-mcp/test/helpers/declined-payment-world.mjs` | `07da551c8ac2f90fc930df8a43d3a4064fb5d61e` | added: one buyer's purchases from the payment handoff on, over the enabled app |
 | `http-mcp/test/helpers/devnet-agreement-transport-flow.mjs` | `a49879d76bdd034101f29e777aa2f18859967e2e` | verbatim |
 | `http-mcp/test/helpers/devnet-agreement-transport-harness.mjs` | `914e4bc7544d69a2c3db3a539a3591a6409edc8a` | verbatim |
 | `http-mcp/test/helpers/devnet-agreement-transport-repeat.mjs` | `ccae92ecda1e6b7b506f5d930e4acab475cc90f7` | verbatim |
@@ -835,7 +835,7 @@ Files: 1048 (verbatim 374, edited 242, changed here 119, added 313).
 | `http-mcp/test/tester-quickstart.test.mjs` | `8184338dcaf1abe02922c86b3306f301bbba5d95` | changed here after a verbatim import: the link check's list names the references in packed docs that are marked source-checkout-only; then changed here: the list drops the deployment checklist's removed runbook reference; then changed here: gate and purchase checks for the pinned SDK; then changed here: the line of the README link in that list |
 | `http-mcp/test/two-tenant-accounts.test.mjs` | `1924eb3d920485219e5a399f34d3155010ca7ec3` | added: two buyers on the wallet link, the identity actions and the sign-in server, also after a restart |
 | `http-mcp/test/two-tenant-approval.test.mjs` | `bf3d3d99f5d9d8c480eb5d44a37dbcfc504acda3` | added: two buyers through approval, payment handoff and report |
-| `http-mcp/test/two-tenant-delivery.test.mjs` | `66a6f84bc0154c814cbb5310bf632bcd030bb91a` | added: two buyers on the Start and CREATE routes and the mounted native relay, with the purchase hold lifted for the process |
+| `http-mcp/test/two-tenant-delivery.test.mjs` | `830fd78388786ed08e74ae19ab413050a1bb2904` | added: two buyers on the Start and CREATE routes and the mounted native relay, with the purchase hold lifted for the process |
 | `http-mcp/test/two-tenant-matrix.test.mjs` | `0fc7fe41aac662df961978efbde8be50bca1bd08` | added: every mounted route and tool with a row for two buyers, in each purchase and intent composition |
 | `http-mcp/test/ui-status.test.mjs` | `6d50785684261ceb915f5f29332049ed3bd06d3a` | edited: comments and test names: internal review and process references removed; then changed here: the list of fields known to reach the model raw is removed and the test expects none; then changed here: TP-1 instructions and CREATE evidence |
 | `http-mcp/test/unit.test.mjs` | `cc2305f59d73dbf4a6e9a34186ca1fa5718affea` | edited: client address replaced by a documentation address; then changed here: single test root and carry-over results |
