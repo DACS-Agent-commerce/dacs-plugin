@@ -1400,6 +1400,19 @@ if (process.argv[2] === 'finalize') for (const name of ['http-mcp', 'stdio-mcp']
     const resFourth = await runBuyerWithPlan('buyer', fourthPkg, recordFor(fourthPkg), {});
     assert.deepEqual([resFourth.verify.status, resFourth.verify.stderr, resFourth.requests], [1, '"@kynesyslabs/dacs-seller" 0.1.0: not covered by the owner\'s approval\n', []]);
 
+    // Each of the three packages in turn: its version, its digest and its name are compared, each on its own
+    for (const name of [CORE, CLIENT, NODE]) {
+      const { version, integrity } = committed(name);
+      await Promise.all([['version', { name, version: OTHER_VERSION, integrity }], ['digest', { name, version, integrity: otherIntegrity(integrity) }], ['name', { name: `${name}-other`, version, integrity }]].map(async ([label, other]) => {
+        const changed = makeCommittedCheckout(({ editJson }) => {
+          for (const root of BUYER_ROOTS) lockSdkPackage(editJson, root, other);
+          if (other.name === CORE) lockSdkPackage(editJson, 'http-mcp', other);
+        });
+        const run = await runBuyerWithPlan('buyer', changed, recordFor(changed), {});
+        assert.deepEqual([run.verify.status, run.verify.stderr, run.requests, run.npmCalls], [1, `${quoted(other.name)} ${other.version}: not covered by the owner's approval\n`, [], ''], `${name}: another ${label}`);
+      }));
+    }
+
     // demosdk keeps its own rule and is never covered by the owner answer
     const withDemoLine = recordFor(exactDir);
     withDemoLine.packages.push(approvalLine({ name: DEMOSDK, ...committed(DEMOSDK) }));
