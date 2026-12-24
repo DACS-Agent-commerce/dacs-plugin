@@ -476,7 +476,7 @@ test('a purchase journal without a wallet journal identity is read as before, an
   const reader = w.another();
   assert.deepEqual(await reader.open(), JSON.parse(older));
   await reader.withLock(owner => {
-    assert.deepEqual(Object.keys(reader.liveView()), ['revision', 'store', 'entries', 'reservations', 'moves', 'settlementIntents']);
+    assert.deepEqual(Object.keys(reader.liveView()), ['revision', 'store', 'entries', 'reservations', 'moves', 'settlementIntents', 'resolutionAudit']);
     assert.deepEqual(readWalletJournalIdentity(reader, owner), {id: undefined, revision: 6});
   });
   assert.equal(readFileSync(w.file, 'utf8'), older, 'reading changes nothing');
