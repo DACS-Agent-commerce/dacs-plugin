@@ -772,3 +772,89 @@ test('every Start route refuses writes_stopped while KILL is present before runn
   }
   assert.deepEqual(world.calls, [], 'zero purchase service calls while stopped');
 });
+
+test('explicit ordinary portal routes remove a saved pause only when accepted, and keep it on refusal or mid-request stop', async (t) => {
+  let refuseWith = null, onCall = null;
+  const checkRefusal = async (fn) => {
+    if (onCall) await onCall();
+    if (refuseWith) throw refuseWith;
+    return fn();
+  };
+  const world = makeMountedPortal(t, {
+    endPurchase: async (args) => checkRefusal(() => ({ ended: { state: 'ended', page: args.why, buyerSigned: false }, walletRelease: null })),
+    purchasesOverride: {
+      async issueApprovalChallenge(args) { return checkRefusal(() => ({ challengeId: 'c1', message: 'm', address: args.address, expiresAt: new Date(Date.now() + HOUR).toISOString() })); },
+      async approve(args) { return checkRefusal(() => ({ operation: world.purchases.portalOperation(args.operationId, args.token), payload: null })); },
+      async prepareHandoff(args) { return checkRefusal(() => ({ operation: world.purchases.portalOperation(args.operationId, args.token), payload: null })); },
+      async nativePaymentLane() { return checkRefusal(() => ({ state: 'lane-active' })); },
+      async agreementIdentity(args) { return checkRefusal(() => ({ operation: world.purchases.portalOperation(args.operationId, args.token), message: 'id' })); },
+      async agreementPlan(args) { return checkRefusal(() => ({ operation: world.purchases.portalOperation(args.operationId, args.token), request: { message: 'plan' } })); },
+      async agreementSubmit(args) { return checkRefusal(() => ({ operation: world.purchases.portalOperation(args.operationId, args.token) })); },
+      async completionRequest(args) { return checkRefusal(() => ({ operation: world.purchases.portalOperation(args.operationId, args.token), request: { message: 'comp' } })); },
+      async completionCountersign(args) { return checkRefusal(() => ({ operation: world.purchases.portalOperation(args.operationId, args.token) })); },
+    },
+  });
+  const server = await listenApp(world.app);
+  t.after(() => server.close());
+  const p = world.seed('explicit-keep-row');
+  const suspend = async () => {
+    writeFileSync(join(world.dataDir, 'KILL'), '');
+    assert.equal((await postRaw(server.origin, `/portal/api/purchase/${p.id}/handoff`, { token: p.token })).status, 409);
+    rmSync(join(world.dataDir, 'KILL'));
+    assert.equal(world.stopGuard.isSuspended(p.id), true);
+  };
+  const assertStillPaused = async (label) => {
+    assert.equal(world.stopGuard.isSuspended(p.id), true, `${label}: row stays`);
+    const auto = await postRaw(server.origin, `/portal/api/purchase/${p.id}/protocol/recheck`, { token: p.token });
+    assert.deepEqual([auto.status, auto.body.error], [409, 'writes_suspended'], `${label}: automatic check still refuses`);
+  };
+
+  const explicitRoutes = [
+    ['challenge', { token: p.token, address: p.wallet }, { token: p.token, address: 'not-a-wallet' }],
+    ['approve', { token: p.token, challengeId: 'c1', signature: 'sig' }, null],
+    ['handoff', { token: p.token }, null],
+    ['native-payment/lane', { token: p.token, key: 'lane' }, null],
+    ['decline', { token: p.token, page: 'start' }, { token: p.token, page: 'bad' }],
+    ['agreement/identity', { token: p.token, address: p.wallet }, { token: p.token, address: 'not-a-wallet' }],
+    ['agreement/plan', { token: p.token, signature: 'sig' }, null],
+    ['agreement/sign', { token: p.token, agreementSignature: 'sig' }, null],
+    ['completion/request', { token: p.token }, null],
+    ['completion/countersign', { token: p.token, bundleSignature: 'sig' }, null],
+  ];
+
+  for (const [route, validBody, badBody] of explicitRoutes) {
+    await suspend();
+    if (badBody) {
+      refuseWith = null;
+      const bad = await postRaw(server.origin, `/portal/api/purchase/${p.id}/${route}`, badBody, { origin: PUBLIC_ORIGIN });
+      assert.ok(bad.status >= 400, `${route} bad body refused`);
+      await assertStillPaused(`${route} bad body`);
+    }
+    for (const [label, err] of [
+      ['wrong_wallet', new OperationError('wrong_wallet', 'connect the wallet bound to this purchase')],
+      ['purchase_path_held', new OperationError('purchase_path_held', 'purchase path is held')],
+    ]) {
+      refuseWith = err;
+      const res = await postRaw(server.origin, `/portal/api/purchase/${p.id}/${route}`, validBody, { origin: PUBLIC_ORIGIN });
+      assert.deepEqual([res.status, res.body.error], [409, label], `${route} ${label}`);
+      await assertStillPaused(`${route} ${label}`);
+    }
+
+    // A stop appearing during the request keeps the pause row even if KILL is removed before return.
+    refuseWith = null;
+    onCall = async () => {
+      writeFileSync(join(world.dataDir, 'KILL'), '');
+      world.stopGuard.stoppedNow();
+      rmSync(join(world.dataDir, 'KILL'));
+    };
+    const duringStop = await postRaw(server.origin, `/portal/api/purchase/${p.id}/${route}`, validBody, { origin: PUBLIC_ORIGIN });
+    assert.equal(duringStop.status, 200, `${route} during-stop call`);
+    onCall = null;
+    await assertStillPaused(`${route} mid-request stop`);
+
+    // Accepted request with no stop removes the pause row.
+    const ok = await postRaw(server.origin, `/portal/api/purchase/${p.id}/${route}`, validBody, { origin: PUBLIC_ORIGIN });
+    assert.equal(ok.status, 200, `${route} accepted`);
+    assert.equal(world.stopGuard.isSuspended(p.id), false, `${route} accepted removes pause row`);
+  }
+});

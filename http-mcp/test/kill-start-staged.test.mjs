@@ -37,6 +37,7 @@ async function stopStagedWorld(t, { stored = false, startupRefusal = null, stopW
     rawStopped: (...a) => currentGuard.rawStopped(...a),
     isSuspended: (...a) => currentGuard.isSuspended(...a),
     afterAuthorization: (...a) => currentGuard.afterAuthorization(...a),
+    beginResume: (...a) => currentGuard.beginResume(...a),
     checkEffect: (...a) => currentGuard.checkEffect(...a),
     commitObservation: (...a) => currentGuard.commitObservation(...a),
     noteObserved: (...a) => currentGuard.noteObserved(...a),
@@ -544,5 +545,62 @@ test('C6: late KILL during held Start awaits stops next step and publication, co
     assert.equal(res.body.agreement, undefined, `plan not published (${label})`);
     assert.equal(world.record(), rec, `stage did not advance (${label})`);
     assert.equal(suspendRow().length, 1);
+  }
+});
+
+test('explicit Start routes remove a saved pause only when accepted, and keep it on refusal or mid-request stop', async (t) => {
+  // 1. intent/start with buyerClick: true: refused by client error during prepareStart keeps pause row; accepted removes it.
+  {
+    const s = await stopStagedWorld(t);
+    await s.suspendPurchase('start');
+    s.world.points['agreementBeginRequest:entry'] = () => { throw new OperationError('purchase_path_held', 'held'); };
+    assert.deepEqual(refused(await s.world.start({ buyerClick: true })), [409, 'purchase_path_held']);
+    assert.equal(s.suspendRow().length, 1, 'refused intent/start keeps pause row');
+    assert.deepEqual(refused(await s.world.start()), SUSPENDED, 'automatic intent/start still suspended');
+    delete s.world.points['agreementBeginRequest:entry'];
+    assert.equal((await s.world.start({ buyerClick: true })).status, 200);
+    assert.equal(s.suspendRow().length, 0, 'accepted intent/start removes pause row');
+  }
+
+  // 2. Explicit intent/delegation, intent/presentation, intent/sign with fresh signatures:
+  //    client refusal keeps the pause row; mid-request stop keeps the pause row; accepted call removes it.
+  for (const [stage, action, sigOf] of [
+    ['delegation', 'agreementDelegation', (w) => w.signed.delegation()],
+    ['presentation', 'agreementIdentityAccept', (w) => w.signed.presentation()],
+    ['sign', 'agreementSubmit', (w) => w.signed.sign()],
+  ]) {
+    const s = await stopStagedWorld(t);
+    await s.world.openStage(stage);
+    await s.suspendPurchase(stage);
+
+    // Refused for bad signature / closed hold keeps row and automatic check still refuses.
+    for (const err of [
+      new OperationError('bad_signature', 'bad signature'),
+      new OperationError('purchase_path_held', 'held'),
+    ]) {
+      s.world.points[`${action}:entry`] = () => { throw err; };
+      assert.deepEqual(refused(await s.world.stage(stage, sigOf(s.world))), [409, err.code], `${stage} ${err.code}`);
+      assert.equal(s.suspendRow().length, 1, `${stage} ${err.code}: row stays`);
+      assert.deepEqual(refused(await s.world.start()), SUSPENDED, `${stage} ${err.code}: automatic start still refuses`);
+    }
+    delete s.world.points[`${action}:entry`];
+
+    // A stop appearing during the client call keeps the pause row even if removed before return.
+    s.world.points[`${action}:end`] = () => {
+      s.installKill();
+      s.guard().stoppedNow();
+      s.removeKill();
+    };
+    const pulsed = await s.world.stage(stage, sigOf(s.world));
+    assert.equal(pulsed.status, 200, `${stage} mid-request stop pulse`);
+    assert.equal(s.suspendRow().length, 1, `${stage} mid-request stop pulse keeps pause row`);
+    assert.deepEqual(refused(await s.world.start()), SUSPENDED, `${stage} mid-request stop pulse keeps automatic refused`);
+
+    // Fresh paused instance: accepted explicit call removes the pause row.
+    const okWorld = await stopStagedWorld(t);
+    await okWorld.world.openStage(stage);
+    await okWorld.suspendPurchase(stage);
+    assert.equal((await okWorld.world.stage(stage, sigOf(okWorld.world))).status, 200, `${stage} accepted`);
+    assert.equal(okWorld.suspendRow().length, 0, `${stage} accepted removes pause row`);
   }
 });

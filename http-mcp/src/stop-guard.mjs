@@ -25,6 +25,7 @@ export function createStopGuard({ stopped, db, dataDir, now = () => Date.now(), 
   if (typeof stopped !== 'function') throw new TypeError('stop guard requires a synchronous stopped callback');
   const markerPath = join(dataDir, MARKER_NAME);
   let unrecorded = false, stopsSeen = 0;
+  const observed = new Map();
   const purchaseExists = db.prepare("SELECT 1 AS present FROM operations WHERE id = ? AND kind = 'purchase'");
   const allPurchases = db.prepare("SELECT id FROM operations WHERE kind = 'purchase'");
   const hasRow = db.prepare('SELECT 1 AS present FROM stop_suspensions WHERE operation_id = ?');
@@ -66,6 +67,7 @@ export function createStopGuard({ stopped, db, dataDir, now = () => Date.now(), 
     } catch (error) { return failCommit(error); }
   }
   function commitObservation({ operationId, route = 'unknown', cause = 'stopped' } = {}) {
+    if (operationId) observed.set(operationId, (observed.get(operationId) ?? 0) + 1);
     const at = isoNow();
     let exists, existingIds = null;
     try {
@@ -76,13 +78,12 @@ export function createStopGuard({ stopped, db, dataDir, now = () => Date.now(), 
     return exists ? commitRows([[operationId, at, cause, route]]) : false;
   }
   const isSuspended = (operationId) => Boolean(operationId && hasRow.get(operationId));
-  function checkEffect({ operationId, route = 'unknown', automatic = false, keepRow = false }) {
+  function checkEffect({ operationId, route = 'unknown', automatic = false }) {
     if (stoppedNow()) throw new WritesStopped('writes_stopped', { operationId, route });
-    if (automatic) { if (isSuspended(operationId)) throw new WritesStopped('writes_suspended', { operationId, route }); return; }
-    if (operationId && !keepRow) deleteRow.run(operationId);
+    if (automatic && isSuspended(operationId)) throw new WritesStopped('writes_suspended', { operationId, route });
   }
-  function afterAuthorization({ operationId, route = 'unknown', automatic = false, keepRow = false }) {
-    try { checkEffect({ operationId, route, automatic, keepRow }); }
+  function afterAuthorization({ operationId, route = 'unknown', automatic = false }) {
+    try { checkEffect({ operationId, route, automatic }); }
     catch (error) {
       if (error instanceof WritesStopped && error.code === 'writes_stopped') commitObservation({ operationId, route, cause: 'stopped' });
       throw error;
@@ -91,10 +92,10 @@ export function createStopGuard({ stopped, db, dataDir, now = () => Date.now(), 
   // Refuses while stopped and leaves the row. `taken()` removes it, unless a stop was seen since; `kept()` has it there again
   // after a refusal, a failure or a call that only read. Neither writes anything for a purchase that was not suspended.
   function beginResume({ operationId, route }) {
-    afterAuthorization({ operationId, route, keepRow: true });
-    const suspended = isSuspended(operationId), seen = stopsSeen;
+    afterAuthorization({ operationId, route });
+    const suspended = isSuspended(operationId), seen = stopsSeen, opSeen = observed.get(operationId) ?? 0;
     return Object.freeze({
-      taken() { if (suspended && !stoppedNow() && stopsSeen === seen) deleteRow.run(operationId); },
+      taken() { if (suspended && !stoppedNow() && stopsSeen === seen && (observed.get(operationId) ?? 0) === opSeen) deleteRow.run(operationId); },
       kept() { if (suspended) commitObservation({ operationId, route, cause: 'resume_refused' }); },
     });
   }

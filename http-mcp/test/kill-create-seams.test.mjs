@@ -16,6 +16,7 @@ import { canonicalize } from '@kynesyslabs/dacs';
 import { createPaidSendAuthorizer } from '@kynesyslabs/dacs-client';
 
 const { createStopFileCheckSync } = await import('../src/stop-file.mjs');
+const { OperationError } = await import('../src/operations.mjs');
 const { createStopGuard } = await import('../src/stop-guard.mjs');
 const { createAgreementCreateRouter } = await import('../src/portal/agreement-create-routes.mjs');
 const { CREATE_JOURNAL_HEADER } = await import('../src/portal/agreement-create-delivery.mjs');
@@ -180,6 +181,56 @@ test('T1 & C2: CREATE routes refuse writes_stopped before parsing under KILL, wr
   const okPass = await post('pass', { token: 'purchase', start: recStart.id, hash: SIGNED_HASH, history: signedHistory }, { journal: claimed.body.journalCapability });
   assert.equal(okPass.status, 200);
   assert.ok(okPass.body.relayAccess?.capability);
+
+  // Explicit CREATE routes on a paused purchase keep the pause row when refused (closed hold, expired/closed delivery, duplicate claim) and remove it only when accepted.
+  {
+    const c = await serveCreateWithStop(t);
+    await c.w.send();
+    const s1 = c.w.start();
+    const suspend = async () => {
+      writeFileSync(c.killPath, '');
+      assert.equal((await c.post('challenge', { token: 'purchase', start: s1.id })).status, 409);
+      rmSync(c.killPath);
+      assert.equal(c.rows().length, 1);
+    };
+    await suspend();
+    c.w.gates.pathHeld = () => true;
+    assert.deepEqual((await c.post('challenge', { token: 'purchase', start: s1.id })).body.error, 'purchase_path_held');
+    assert.equal(c.rows().length, 1, 'held challenge keeps pause row');
+    assert.deepEqual((await c.post('claim', { token: 'purchase', challengeId: 'c', signature: 's', feeCeilingOs: '1000' })).body.error, 'purchase_path_held');
+    assert.equal(c.rows().length, 1, 'held claim keeps pause row');
+    assert.deepEqual((await c.post('resume', { token: 'purchase', start: s1.id })).body.error, 'purchase_path_held');
+    assert.equal(c.rows().length, 1, 'held resume keeps pause row');
+    c.w.gates.pathHeld = () => false;
+
+    // Challenge refusal after bindStart (e.g. challenge issuance failure) must not remove the pause row.
+    const origIssue = c.w.challenges.issue;
+    c.w.challenges.issue = () => { throw new OperationError('challenge_refused', 'challenge_refused'); };
+    const refusedCh = await c.post('challenge', { token: 'purchase', start: s1.id });
+    c.w.challenges.issue = origIssue;
+    assert.equal(refusedCh.status, 409);
+    assert.equal(c.rows().length, 1, 'refused challenge after bindStart keeps pause row');
+
+    // Accepted challenge removes pause; then claim; then re-suspend and verify duplicate claim without verifyAndConsume keeps pause.
+    const chOk = await c.post('challenge', { token: 'purchase', start: s1.id });
+    assert.equal(chOk.status, 200);
+    assert.equal(c.rows().length, 0);
+    const sig = Buffer.from(c.w.wallet.signBytes(chOk.body.message)).toString('base64url');
+    const clOk = await c.post('claim', { token: 'purchase', challengeId: chOk.body.challengeId, signature: sig, feeCeilingOs: chOk.body.delivery.feeCeilingOs });
+    assert.equal(clOk.status, 200);
+
+    await suspend();
+    const dupClaim = await c.post('claim', { token: 'purchase', challengeId: 'any', signature: 'any', feeCeilingOs: chOk.body.delivery.feeCeilingOs });
+    assert.equal(dupClaim.status, 200);
+    assert.equal(dupClaim.body.journalCapability, undefined);
+    assert.equal(c.rows().length, 1, 'duplicate claim without consume keeps pause row');
+    const rec = c.recoveryStart();
+    const autoPass = await c.post('pass', { token: 'purchase', start: rec.id, hash: SIGNED_HASH, history: signedHistory }, { journal: clOk.body.journalCapability });
+    assert.deepEqual([autoPass.status, autoPass.body.error], [409, 'writes_suspended']);
+    const resumedOk = await c.post('resume', { token: 'purchase', start: rec.id }, { journal: clOk.body.journalCapability });
+    assert.equal(resumedOk.status, 200);
+    assert.equal(c.rows().length, 0, 'accepted resume removes pause row');
+  }
 });
 
 test('T19, T20 & C2: CREATE result stays passive under KILL, mixed journal preserves refusal order before first broadcast-started, and suspended journal waits for explicit CREATE resume', async (t) => {

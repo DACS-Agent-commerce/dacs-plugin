@@ -191,23 +191,23 @@ export function createStartIntents({ purchases, accounts, chain = null, reserved
     const checks = (action) => ({ beforeRead(req) { req.startBody = readBody(action, req.body); if (readPurchase) assertPurchasePathOpen(); } });
 
     /** Selects the buyer's session, saves the begin message if none is, and reads the nonce; each result counts only while the Start does. */
-    async function prepareStart(first, token, operation) {
+    async function prepareStart(first, token, operation, automatic) {
       const fresh = () => stillOpen(recordChecks(first.operationId, token, first.id).operation);
       let binding = null, nonce = null;
       try { binding = await admittedBindingFor(operation); } catch { /* A failed selection admits nobody. */ }
-      if (!binding) { guard(first.operationId, 'start', true); throw notConfigured('an admitted buyer session'); }
+      if (!binding) { guard(first.operationId, 'start', automatic); throw notConfigured('an admitted buyer session'); }
       const checked = fresh();
-      guard(first.operationId, 'start', true);
+      guard(first.operationId, 'start', automatic);
       if (!stepsSaved(saved(checked))) {
         const result = await alone(first.operationId, { record: first }, () => clientStep(first, token, 'agreementBeginRequest', { address: first.wallet }))
-          .catch((error) => { fresh(); guard(first.operationId, 'start', true); throw error; });
+          .catch((error) => { fresh(); guard(first.operationId, 'start', automatic); throw error; });
         const afterBegin = fresh();
-        guard(first.operationId, 'start', true);
+        guard(first.operationId, 'start', automatic);
         if (result.message !== saved(afterBegin).sessionBegin?.buyerProofMessage) throw refused('the begin message is not the saved one');
       }
       try { nonce = await chain.getAddressNonce(first.wallet); } catch { /* Refused below. */ }
       const row = fresh();
-      guard(first.operationId, 'start', true);
+      guard(first.operationId, 'start', automatic);
       if (!Number.isSafeInteger(nonce) || nonce < 0 || !Number.isSafeInteger(nonce + 1)) throw notConfigured('the wallet nonce');
       return { row, plannedNonce: nonce + 1 };
     }
@@ -238,18 +238,22 @@ export function createStartIntents({ purchases, accounts, chain = null, reserved
         const row = stillOpen(current());
         try { return { row, p: saved(row), plan: planOf(row) }; } catch (error) { throw error.code === 'bootstrap_disposition_invalid' ? refused('the saved steps do not fit this one') : error; }
       };
+      let resume = null, explicit = false;
       const step = { record, signature, read, given: signature === undefined ? {} : { [field]: signature },
-        guard: (automatic = true) => guard(id, action, automatic),
+        guard(automatic = true) {
+          if (automatic) guard(id, action, true);
+          else { explicit = true; resume = stopGuard?.beginResume({ operationId: id, route: `intent/${action}` }) ?? null; }
+        },
         need(met) { if (!met) throw refused('the saved purchase does not fit this step'); },
         signs(needed) { if (needed !== (signature !== undefined)) throw refused(needed ? `a ${action} signature is required` : 'the purchase already holds this signature'); },
         async call(name, more = {}) {
           let result;
-          try { result = await clientStep(record, token, name, more); } catch (error) { current(); guard(id, action, true); throw UNFINISHED[error?.code] ? unfinished(UNFINISHED[error.code], error) : error; }
+          try { result = await clientStep(record, token, name, more); } catch (error) { current(); guard(id, action, !explicit); throw UNFINISHED[error?.code] ? unfinished(UNFINISHED[error.code], error) : error; }
           const state = read();
-          guard(id, action, true);
+          guard(id, action, !explicit);
           return { ...state, result };
         } };
-      flight.done = alone(id, flight, async () => { const answer = await work(step); flight.landed = records.get(record.id); return answer; });
+      flight.done = alone(id, flight, async () => { const answer = await work(step); flight.landed = records.get(record.id); resume?.taken(); return answer; });
       if (action !== 'presentation' || signature === undefined) return flight.done;
       let timer;
       const cap = new Promise((_, reject) => { timer = setTimeout(() => { flight.late = true; reject(unfinished('context_attempt_pending')); }, SIGNED_PRESENTATION_ANSWER_MS); });
@@ -271,17 +275,19 @@ export function createStartIntents({ purchases, accounts, chain = null, reserved
       const missing = missingPart();
       if (missing) throw notConfigured(missing);
       if (!over && stepsSaved(saved(operation)) && !arrivals.has(id)) throw new OperationError('intent_refused', 'The plugin restarted during this purchase, so it cannot be started again here. This request signed and sent nothing. Open the saved purchase to see where it stands.');
-      guard(operation.id, 'start', buyerClick !== true);
+      const resume = buyerClick === true ? stopGuard?.beginResume({ operationId: operation.id, route: 'intent/start' }) : (guard(operation.id, 'start', true), null);
       arrive(id);
       const first = issue(operation, operation.terms.buyer.wallet);
       try {
-        const { row, plannedNonce } = over ? { row: operation, plannedNonce: null } : await prepareStart(first, token, operation), plan = planOf(row), p = saved(row);
+        const { row, plannedNonce } = over ? { row: operation, plannedNonce: null } : await prepareStart(first, token, operation, buyerClick !== true), plan = planOf(row), p = saved(row);
         const next = { stage: plan === null ? 'delegation' : plan.next ?? OPENS[plan.kind], resume: plan?.kind ?? null, ...(plan?.kind === 'create-recovery' ? { recovery: true } : {}) };
-        return advance(first, next, answerView(row, { start: {
+        const answer = advance(first, next, answerView(row, { start: {
           intent: { id: first.id, expiresAt: new Date(first.expiresAt).toISOString() },
           // The Listing saved with the purchase, unchanged: the wallet checks its hash against the terms.
           listing: p.listing, delegation: over ? null : draftOf(p), wallet: { plannedNonce }, resume: plan,
         }, paidWriteFeeCeilingOs }));
+        resume?.taken();
+        return answer;
       } catch (error) { dropIfCurrent(first); throw error; }
     }, checks('start')));
 

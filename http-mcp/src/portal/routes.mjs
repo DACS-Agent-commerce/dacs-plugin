@@ -242,11 +242,10 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
   };
   const stopMiddleware = stopGuard ? stopGuard.middleware({ formatError, authorize: authorizeStop }) : (_req, _res, next) => next();
   if (stopGuard) router.post(GUARDED_EFFECT_ROUTES, (req, res, next) => (!startIntents && req.path.includes('/intent/') ? next() : stopMiddleware(req, res, next)));
-  const guardAfterAuth = (req, route, { automatic = false } = {}) => {
+  const resumeExplicit = (req, route) => {
     if (!stopGuard) return null;
     const operation = actionPurchase(req);
-    if (operation) stopGuard.afterAuthorization({ operationId: operation.id, route, automatic });
-    return operation;
+    return operation ? stopGuard.beginResume({ operationId: operation.id, route }) : null;
   };
   async function observeSdkSuspension(operationId, tok, route, work) {
     const inspect = () => {
@@ -481,13 +480,16 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
   if (endPurchase) router.post('/portal/api/purchase/:id/decline', stopMiddleware, json, api(async (req) => {
     const read = () => purchases.portalOperation(req.params.id, req.body?.token), operation = read(), page = req.body?.page;
     if (page !== 'start' && page !== 'agreement') throw new OperationError('invalid_request', 'page is start or agreement');
-    stopGuard?.afterAuthorization({ operationId: operation.id, route: 'decline', automatic: false });
+    const resume = stopGuard?.beginResume({ operationId: operation.id, route: 'decline' });
     const answer = await endBy(operation, page);
+    if (answer.ended?.state !== 'already-started') resume?.taken();
     return purchaseView(read(), answer);
   }));
   router.post('/portal/api/purchase/:id/challenge', json, api(async (req) => {
-    guardAfterAuth(req, 'challenge');
-    return purchases.issueApprovalChallenge({ operationId: req.params.id, token: req.body?.token, address: address(req.body?.address) });
+    const resume = resumeExplicit(req, 'challenge');
+    const result = await purchases.issueApprovalChallenge({ operationId: req.params.id, token: req.body?.token, address: address(req.body?.address) });
+    resume?.taken();
+    return result;
   }));
   // Only takes an approval back, so it also answers while the purchase path is held.
   const withdrawApproval = createApprovalWithdrawal({ db, now });
@@ -516,19 +518,25 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
     ...(!result.payload && result.refused ? { refusal: handoffRefusal(result.refused) } : {}),
   });
   router.post('/portal/api/purchase/:id/approve', json, api(async (req) => {
-    guardAfterAuth(req, 'approve');
+    const resume = resumeExplicit(req, 'approve');
     const result = await purchases.approve({ operationId: req.params.id, token: req.body?.token, challengeId: String(req.body?.challengeId ?? ''), signature: String(req.body?.signature ?? '') });
-    return purchaseView(result.operation, handoffAnswer(req, result));
+    const extra = handoffAnswer(req, result);
+    resume?.taken();
+    return purchaseView(result.operation, extra);
   }));
   router.post('/portal/api/purchase/:id/handoff', json, api(async (req) => {
-    guardAfterAuth(req, 'handoff');
+    const resume = resumeExplicit(req, 'handoff');
     const result = await purchases.prepareHandoff({ operationId: req.params.id, token: req.body?.token });
-    return purchaseView(result.operation, handoffAnswer(req, result));
+    const extra = handoffAnswer(req, result);
+    resume?.taken();
+    return purchaseView(result.operation, extra);
   }));
   router.post('/portal/api/purchase/:id/native-payment/lane', json, readApi(async (req) => {
     if (req.get('origin') !== config.publicOrigin) throw new OperationError('origin_mismatch', 'same-origin wallet lane reads are required');
-    guardAfterAuth(req, 'native-payment/lane');
-    return purchases.nativePaymentLane({ operationId: req.params.id, token: req.body?.token, key: req.body?.key });
+    const resume = resumeExplicit(req, 'native-payment/lane');
+    const result = await purchases.nativePaymentLane({ operationId: req.params.id, token: req.body?.token, key: req.body?.key });
+    resume?.taken();
+    return result;
   }));
   router.post('/portal/api/purchase/:id/native-payment/readback', json, readApi(async (req) => {
     if (req.get('origin') !== config.publicOrigin) throw new OperationError('origin_mismatch', 'same-origin wallet lane reads are required');
@@ -594,28 +602,33 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
   const token = (req) => req.body?.token;
   const sig = (value) => String(value ?? '');
   router.post('/portal/api/purchase/:id/agreement/identity', json, api(async (req) => {
-    guardAfterAuth(req, 'agreement/identity');
+    const resume = resumeExplicit(req, 'agreement/identity');
     const r = await purchases.agreementIdentity({ operationId: id(req), token: token(req), address: address(req.body?.address) });
+    resume?.taken();
     return purchaseView(r.operation, { signRequest: { kind: 'identity-presentation', message: r.message, ...(r.delegation ? { delegation: r.delegation } : {}) } });
   }));
   router.post('/portal/api/purchase/:id/agreement/plan', json, api(async (req) => {
-    guardAfterAuth(req, 'agreement/plan');
+    const resume = resumeExplicit(req, 'agreement/plan');
     const r = await purchases.agreementPlan({ operationId: id(req), token: token(req), signature: sig(req.body?.signature), delegationSignature: req.body?.delegationSignature === undefined ? undefined : sig(req.body.delegationSignature) });
+    resume?.taken();
     return purchaseView(r.operation, { signRequest: { kind: 'agreement', ...r.request } });
   }));
   router.post('/portal/api/purchase/:id/agreement/sign', json, api(async (req) => {
-    guardAfterAuth(req, 'agreement/sign');
+    const resume = resumeExplicit(req, 'agreement/sign');
     const r = await purchases.agreementSubmit({ operationId: id(req), token: token(req), agreementSignature: req.body?.agreementSignature === undefined ? undefined : sig(req.body.agreementSignature), anchorSignature: req.body?.anchorSignature === undefined ? undefined : sig(req.body.anchorSignature) });
+    resume?.taken();
     return purchaseView(r.operation);
   }));
   router.post('/portal/api/purchase/:id/completion/request', json, api(async (req) => {
-    guardAfterAuth(req, 'completion/request');
+    const resume = resumeExplicit(req, 'completion/request');
     const r = await purchases.completionRequest({ operationId: id(req), token: token(req) });
+    resume?.taken();
     return purchaseView(r.operation, { signRequest: { kind: 'completed-bundle', ...r.request } });
   }));
   router.post('/portal/api/purchase/:id/completion/countersign', json, api(async (req) => {
-    guardAfterAuth(req, 'completion/countersign');
+    const resume = resumeExplicit(req, 'completion/countersign');
     const r = await purchases.completionCountersign({ operationId: id(req), token: token(req), bundleSignature: sig(req.body?.bundleSignature), anchorSignature: sig(req.body?.anchorSignature) });
+    resume?.taken();
     return purchaseView(r.operation);
   }));
   router.post('/portal/api/purchase/:id/protocol/recheck', json, readApi(async (req) => {
