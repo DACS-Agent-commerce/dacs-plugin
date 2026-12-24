@@ -1,6 +1,6 @@
 // Child-process worker for prepare-recovery-row.test.mjs: boots the real app on an existing data folder and prepares one purchase.
 // Between the insert of the purchase and the insert of its recovery row it writes how many there are of each, and stands still
-// until the parent kills this process with SIGKILL.
+// until the parent kills this process with SIGKILL, for 120 seconds at most.
 import { writeSync } from 'node:fs';
 
 const { createApp } = await import('../../src/app.mjs');
@@ -28,7 +28,8 @@ accounts.walletLinkGeneration = (wallet) => {
   const purchases = count('operations'), rows = count('purchase_session_recovery');
   if (purchases === 1 && rows === 0) {
     tell({ purchases, rows });
-    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0);
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 120_000);
+    process.exit(1);
   }
   return walletLinkGeneration(wallet);
 };

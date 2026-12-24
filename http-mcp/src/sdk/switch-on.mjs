@@ -1097,7 +1097,15 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
     return { ended, walletRelease: ended.state === 'ended' && anchorStands(lastAnchorEvent(ops, operationId)) ? await release(buyer) : null };
   }
   async function cancelPurchase(name, args) {
-    if (!held.has(args?.operationId)) return actAndRelease(name, args);
+    if (!held.has(args?.operationId)) {
+      try { return await actAndRelease(name, args); } catch (error) {
+        // The cancel after a restart ends the recovery row, which refuses every later action. Asked again, it only says so.
+        if (error?.code !== 'recovery_held' || error.details?.cause !== 'terminal') throw error;
+        const { operation } = buyerFor(args);
+        if (operation.status !== 'cancelled') throw error;
+        return { operation, cancelled: true, message: `Already cancelled: ${operation.id}.` };
+      }
+    }
     let buyer;
     try { buyer = admitBuyer(name, args); } catch (error) {
       if (!(error instanceof SyntaxError)) throw error;
@@ -1326,10 +1334,10 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
     verifier: atStartup?.verifier ?? Object.freeze({ verify: async () => { throw refused(); } }),
     startupRefusal: (operationId, token) => (!startupResult.ok && ops.getByHandoff(operationId, token) ? refused() : null),
     endPurchase,
-    // `held` says whether the purchase is on hold, `earlierVersion` that it is so for its missing recovery row, except one whose payment is known.
+    // `held` says whether the purchase is on hold, `earlierVersion` that it is so for its missing recovery row, except one whose payment is verified.
     shownPurchase({ accountId, operationId, status }) {
       const shown = { ...shownPurchase({ ops, delivery, accountId, operationId, status, now }), held: held.has(operationId) };
-      return held.get(operationId) === 'recovery_row_missing' && !shown.deliveryOpen ? { ...shown, earlierVersion: true } : shown;
+      return held.get(operationId) === 'recovery_row_missing' && status !== 'settled_verified' ? { ...shown, earlierVersion: true } : shown;
     },
     /**
      * Returns the frozen evidence ports `{ delivery, starts, purchases, readPurchase, recorder, chain, journal }`, the

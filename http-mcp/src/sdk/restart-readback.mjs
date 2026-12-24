@@ -304,7 +304,7 @@ const CANCEL_REASON = 'cancelled after restart; saved state proved nothing was s
 const BLOCKING_ROWS = [
   ['SELECT 1 FROM approvals WHERE operation_id = ?', 'an approval is already recorded'],
   ['SELECT 1 FROM challenges WHERE consumed_by = ?', 'an approval challenge was already claimed'],
-  ["SELECT 1 FROM challenges WHERE CASE WHEN json_valid(binding) THEN json_extract(binding, '$.operation') = ? ELSE 1 END", 'a signature was already asked for'],
+  ["SELECT 1 FROM challenges WHERE CASE WHEN json_valid(binding) THEN json_extract(binding, '$.operation') = ? ELSE 1 END", 'a signature may already have been asked for'],
   ['SELECT 1 FROM agreement_create_deliveries WHERE operation_id = ?', 'an Agreement CREATE delivery exists for this purchase'],
   ['SELECT 1 FROM write_coordinates WHERE operation_id = ?', 'payment coordinates exist for this purchase'],
   ['SELECT 1 FROM purchase_wallet_reports WHERE operation_id = ?', 'a wallet report exists for this purchase'],
@@ -360,7 +360,9 @@ export function createRestartCancel({ db, ops, accounts, held, starts, journalOf
       if (row.status === 'cancelled') {
         // Only the record this function wrote: its reason, the withdrawn approval and the ended recovery row.
         const { type, data } = events.at(-1) ?? {};
-        if (type !== 'cancelled' || data !== JSON.stringify({ reason: CANCEL_REASON }) || !row.withdrawn_at || rec.state !== 'terminal') refuse('the saved record does not show this cancel');
+        if (type !== 'cancelled' || data !== JSON.stringify({ reason: CANCEL_REASON }) || !row.withdrawn_at || rec.state !== 'terminal') {
+          throw new OperationError('recovery_held', 'this purchase is already cancelled, but not by this cancel, so its hold stays', { cause });
+        }
         return { operation: ops.get(accountId, operationId), cancelled: true };
       }
       if (rec.state !== 'recovered') refuse(`the recovery row is ${rec.state}`);
@@ -370,7 +372,7 @@ export function createRestartCancel({ db, ops, accounts, held, starts, journalOf
       if (row.status !== PREPARED.status || p.stage !== PREPARED.stage) refuse(`the purchase is at ${row.status}/${p.stage}, later than prepared`);
       const later = [...Object.keys(state).filter((key) => !PREPARED_STATE.has(key)), ...Object.keys(p).filter((key) => !PREPARED_PROTOCOL.has(key))];
       if (later.length > 0) refuse(`the purchase already holds ${later.join(', ')}`);
-      if (!Array.isArray(p.attempts) || p.attempts.length > 0) refuse('a write attempt is already recorded');
+      if (!Array.isArray(p.attempts) || p.attempts.length > 0) refuse('the list of write attempts is missing or not empty');
       for (const [stmt, detail] of blockingRows) if (stmt.get(operationId)) refuse(detail);
       if (hasSignedRelayGrant(db, operationId)) refuse('a signed relay grant exists for this purchase');
       if (events.length !== 1 || events[0].type !== 'created') refuse('the saved history is not that of a prepared purchase');

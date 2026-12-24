@@ -194,6 +194,16 @@ for (const auto of [false, true]) {
     }
   });
 
+  test(`${entry} page: a re-check button that the next answer takes away is no longer named`, async () => {
+    const shared = tabStorage();
+    shared.setItem('dacs:payment:TEST', JSON.stringify({ nonce: 7, txHash: HASH }));
+    const h = open({ auto, shared, initial: 'payment_handoff', recheck: autoView('cancelled', null) });
+    await h.start();
+    checkWarning(h, true);
+    await h.click('Re-check DACS steps');
+    checkWarning(h, false);
+  });
+
   test(`${entry} page: a page closed during the send warns after a reload until the wallet's record is read`, async () => {
     const lane = '["pay","TEST",7]', CHECK = 'Check this payment in your wallet';
     const history = (...kinds) => ({ success: true, data: { lane, hash: kinds.length ? HASH : null, records: kinds.map((kind) => ({ kind })) } });

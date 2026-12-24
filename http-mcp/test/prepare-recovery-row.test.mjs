@@ -180,7 +180,9 @@ test('a purchase without a recovery row is refused for every gated action one by
 
 test('the chat and the page tell the buyer of a purchase from an earlier version that it is held, and never that nothing was signed or paid', async (t) => {
   assert.doesNotMatch(EARLIER_VERSION_TEXT, CLAIMS);
-  for (const said of [/started with an earlier version/, /It is held/, /cannot go on or be cancelled here/]) assert.match(EARLIER_VERSION_TEXT, said);
+  for (const said of [/started with an earlier version/, /It is held\./, /It cannot go on, and it cannot be cancelled from the chat\. While no wallet has fetched its request, you can end it with No on its page\./]) {
+    assert.match(EARLIER_VERSION_TEXT, said);
+  }
   const world = await admittedSessionWorld(t, { settings: { intentApproval: 'on', portalAutoAdvance: 'off' } }), buyer = await world.linkBuyer(), { h } = world;
   const { operation: { id: operationId }, approvalUrl } = await prepare(world, buyer, 'earlier-purchase');
   const token = new URLSearchParams(new URL(approvalUrl).hash.slice(1)).get('t');
@@ -213,16 +215,21 @@ test('the chat and the page tell the buyer of a purchase from an earlier version
   assert.equal(view.evidence.protocol.next, EARLIER_VERSION_TEXT);
   const page = portalHarness(view, async () => ({ ok: false }));
   await page.start();
-  const shown = page.document.getElementById('flow').text;
+  const flow = page.document.getElementById('flow'), shown = flow.text, buttons = flow.querySelectorAll('button').map(({ text }) => text);
   page.destroy();
   assert.ok(shown.includes(EARLIER_VERSION_TEXT), shown);
+  assert.ok(buttons.includes('No, end this purchase'), 'the button that the text names is on the page');
   assert.deepEqual(TABLES.map((table) => h.app.db.prepare(`SELECT * FROM ${table}`).all()), rows);
+  const { status: http, body: ended } = await postJson(h, `/portal/api/purchase/${operationId}/decline`, { token, page: 'start' });
+  assert.deepEqual([http, ended.status], [200, 'cancelled'], 'and it ends the purchase');
 });
 
 test('the text of an earlier version hides neither that a wallet may have the request nor a payment that is known', async (t) => {
   const world = await admittedSessionWorld(t, { settings: { intentApproval: 'on', portalAutoAdvance: 'off' } }), { h } = world, purchases = [];
-  // Its time is over and the client's mark says that a wallet may have the request; and one whose payment is verified and whose delivery is not.
-  for (const change of [{ expires_at: new Date(Date.now() - 1000).toISOString(), protocol: { walletAnchorClaimed: true } }, { status: 'settled_verified', protocol: { stage: 'payment-evidenced' } }]) {
+  // Its time is over and the client's mark says that a wallet may have the request; one whose payment is verified and whose delivery is not;
+  // and two whose payment is verified and whose delivery is over.
+  for (const change of [{ expires_at: new Date(Date.now() - 1000).toISOString(), protocol: { walletAnchorClaimed: true } }, { status: 'settled_verified', protocol: { stage: 'payment-evidenced' } },
+    ...['delivered', 'awaiting-countersignature'].map((stage) => ({ status: 'settled_verified', protocol: { stage } }))]) {
     const buyer = await world.linkBuyer(), { operation, approvalUrl } = await prepare(world, buyer, 'earlier-purchase'), { protocol, ...columns } = change;
     dropRow(world, operation.id);
     const values = { ...columns, state: JSON.stringify({ ...operation.state, protocol: { ...operation.state.protocol, ...protocol } }) };
@@ -230,7 +237,7 @@ test('the text of an earlier version hides neither that a wallet may have the re
     purchases.push({ buyer, id: operation.id, token: new URLSearchParams(new URL(approvalUrl).hash.slice(1)).get('t') });
   }
   await world.restart();
-  const [unknown, paid] = purchases;
+  const [unknown, paid, ...delivered] = purchases;
   async function read({ buyer, id, token }) {
     const { structuredContent: { next } } = await toolRaw(h, buyer.user, 'get_purchase_status', { operationId: id });
     const { body: { evidence } } = await postJson(h, `/portal/api/purchase/${id}/view`, { token }), page = portalHarness(null, null, { auto: false, token, transport: (path, options) => fetch(h.origin + path, options) });
@@ -247,4 +254,8 @@ test('the text of an earlier version hides neither that a wallet may have the re
   assert.ok(second.next.startsWith(deliveryOpenText(paid.id, { place: 'on the purchase page' })), second.next);
   assert.equal(second.evidence.protocol.next, deliveryOpenText(paid.id));
   for (const told of [second.next, second.shown]) assert.ok(!told.includes('does not know whether something was signed or paid'), told);
+  for (const purchase of delivered) {
+    const { next, evidence, shown } = await read(purchase);
+    for (const told of [next, shown, JSON.stringify(evidence)]) assert.doesNotMatch(told, /earlier version|does not know whether/);
+  }
 });

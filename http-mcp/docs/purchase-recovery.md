@@ -82,20 +82,24 @@ journal, which then sees it, or never, because the submission finds the purchase
 stays taken refuses.
 
 The cancel also marks the approval withdrawn and the recovery row `terminal`. Only its own answer says
-that nothing was signed. After another restart the cancelled purchase is held again; repeating the
-cancel lifts that hold when the saved record is the one this cancel writes, and refuses otherwise.
+that nothing was signed. Asked again, the cancel answers that the purchase is already cancelled and
+writes nothing. After another restart the cancelled purchase is held again; repeating the cancel lifts
+that hold when the saved record is the one this cancel writes. For a purchase that was cancelled in
+another way it refuses, says that it is already cancelled, and the hold stays.
 
 ## Purchases without a recovery row
 
 A purchase without a row was prepared by a version that did not write one with it. No row is added
-later. Startup holds it with the cause `recovery_row_missing`, and every action on it refuses with
-`recovery_held`, with or without a restart. The refusal, `get_purchase_status`, `verify_deal`, a repeated
-`prepare_purchase` and the purchase page say that it was started with an earlier version, that it is
-held and cannot go on or be cancelled there, and that the server does not know whether something was
-signed or paid. The warnings that a wallet may have the request and that a purchase is on hold after a
-restart stay beside it, and a purchase whose payment is known keeps its own text. The buyer's No on the
-purchase page keeps its own rules and texts, and can still end such a purchase when no wallet fetched its
-Agreement request.
+later. Startup holds it with the cause `recovery_row_missing`, and every purchase action on it refuses
+with `recovery_held`, with or without a restart. Taking an approval back and the buyer's No on the
+purchase page are not refused. The No keeps its own rules and texts: it ends such a purchase while no
+wallet has fetched its Agreement request, and opening the page after the time to approve ends it under
+the same condition. The refusal, `get_purchase_status`, `verify_deal`, a repeated `prepare_purchase`
+and the purchase page say that the purchase was started with an earlier version, that it is held, cannot
+go on and cannot be cancelled from the chat, that the No can end it, and that the server does not know
+whether something was signed or paid. The warnings that a wallet may have the request and that a purchase
+is on hold after a restart stay beside it. In the status answers and on the page, a purchase whose payment
+is verified keeps its own text.
 
 ## A payment that may be out
 

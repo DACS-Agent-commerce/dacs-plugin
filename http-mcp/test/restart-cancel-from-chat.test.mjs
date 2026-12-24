@@ -126,7 +126,7 @@ const saveMember = (member, value) => changeState((state) => { state.protocol[me
 const holds = (member) => new RegExp(`the purchase already holds ${member}, so`);
 const recordEvent = (type, data = {}) => ({ services, id }) => services.ops.record(id, type, data);
 const challengeOf = ({ services, wallet, accountId }, binding, purpose = 'approve-purchase') => services.challenges.issue({ purpose, address: wallet, accountId, binding });
-const ASKED = /a signature was already asked for/, DELIVERY = /an Agreement CREATE delivery exists/, RECORDED = /a wallet journal record exists/, HISTORY = /the saved history is not that of a prepared purchase/;
+const ASKED = /a signature may already have been asked for/, DELIVERY = /an Agreement CREATE delivery exists/, RECORDED = /a wallet journal record exists/, HISTORY = /the saved history is not that of a prepared purchase/;
 
 // Each sign is the only difference from a purchase that cancels: [the sign, how it is saved, why the cancel refuses].
 const REFUSED_CASES = [
@@ -169,7 +169,7 @@ const REFUSED_CASES = [
   ['Agreement plan', saveMember('planned', { anchorMessage: null }), holds('planned')],
   ['wallet anchor hold', saveMember('walletAnchor', { logicalAddress: 'TEST' }), holds('walletAnchor')],
   ['a member outside the protocol state', changeState((state) => { state.txHash = HASH; }), holds('txHash')],
-  ['a write attempt', changeState(({ protocol }) => { protocol.attempts = [{ step: 'agreement' }]; }), /a write attempt is already recorded/],
+  ['a write attempt', changeState(({ protocol }) => { protocol.attempts = [{ step: 'agreement' }]; }), /the list of write attempts is missing or not empty/],
   ['a later stage', saveMember('stage', 'agreement-signing'), /the purchase is at agreement_pending\/agreement-signing, later than prepared/],
   ['a later status', ({ db, id }) => { db.prepare("UPDATE operations SET status = 'awaiting_approval' WHERE id = ?").run(id); }, /the purchase is at awaiting_approval\/identity, later than prepared/],
   ['an event of a later step', recordEvent('protocol_identity_requested'), HISTORY],
@@ -263,7 +263,7 @@ const INPUT_CASES = [
   ['terms without a job id', changeTerms((terms) => { delete terms.protocol.jobId; }), /the job id of this purchase is unknown/],
   ['state without a protocol', changeState((state) => { delete state.protocol; }), INCOMPLETE],
   ['state without a stage', changeState(({ protocol }) => { delete protocol.stage; }), /the purchase is at agreement_pending\/undefined/],
-  ['state without its list of attempts', changeState(({ protocol }) => { delete protocol.attempts; }), /a write attempt is already recorded/],
+  ['state without its list of attempts', changeState(({ protocol }) => { delete protocol.attempts; }), /the list of write attempts is missing or not empty/],
   ['no history', ({ db, id }) => { db.prepare('DELETE FROM operation_events WHERE operation_id = ?').run(id); }, HISTORY],
   ['no wallet journal', null, /the wallet journal is missing/, { journalOf: () => null }],
   ['no way to a wallet journal', null, /the wallet journal is missing/, { journalOf: undefined }],
@@ -306,11 +306,12 @@ test('a repeated cancel lifts the hold only when the saved record shows this can
   const c = await manyRestarted(t, Array.from({ length: 7 }, () => null)), { h } = c.w, [own, declinedOnPage, ...changed] = c.purchases;
   const token = c.services().ops.handoffTokenFor(declinedOnPage.id);
   for (const purchase of [own, ...changed]) assert.match((await cancelText(h, c.buyer, purchase.id)).text, NOTHING_SIGNED);
-  // At once: the hold is gone, so the ordinary cancel answers. The ended recovery row refuses it, and nothing is written.
-  const before = await c.saved(), repeated = await CANCEL(h, c.buyer, own.id);
-  assert.equal(repeated.error, 'recovery_held');
-  assert.doesNotMatch(repeated.message, NOTHING_SIGNED);
+  // At once: the hold is gone, so the ordinary cancel answers that nothing is left to cancel, to its own buyer only, and nothing is written.
+  const stranger = await c.w.linkBuyer(), before = await c.saved(), sessions = c.w.captured.protocols.length;
+  assert.deepEqual(await cancelText(h, c.buyer, own.id), { operationId: own.id, status: 'cancelled', cancelled: true, text: `Already cancelled: ${own.id}.` });
+  assert.equal((await CANCEL(h, stranger, own.id)).error, 'not_found');
   assert.equal(await c.saved(), before);
+  assert.equal(c.w.captured.protocols.length, sessions, 'no buyer session is opened');
 
   assert.equal((await postJson(h, `/portal/api/purchase/${declinedOnPage.id}/decline`, { token, page: 'start' })).status, 200);
   assert.equal(c.statusOf(declinedOnPage), 'cancelled');
@@ -330,7 +331,8 @@ test('a repeated cancel lifts the hold only when the saved record shows this can
   for (const purchase of [declinedOnPage, noWithdrawal, otherReason, laterEvent, openRow, noRow]) {
     const { error, message } = await CANCEL(c.w.h, c.buyer, purchase.id);
     assert.equal(error, 'recovery_held');
-    assert.match(message, purchase === noRow ? /started with an earlier version/ : /the saved record does not show this cancel/);
+    assert.match(message, purchase === noRow ? /started with an earlier version/ : /this purchase is already cancelled, but not by this cancel, so its hold stays/);
+    assert.doesNotMatch(message, /was not cancelled/);
     assert.equal(await heldOf(purchase), true);
   }
   assert.equal(await c.saved(), saved);
@@ -369,6 +371,18 @@ test('a plan written to the wallet journal while the cancel waits for its lock i
     assert.equal(await c.saved(), before);
   });
   assert.equal((await CANCEL(c.w.h, c.buyer, busy.id)).cancelled, true);
+});
+
+test('a journal lock that is released badly after the cancel is saved changes neither the answer nor the end of the hold', async (t) => {
+  const c = await manyRestarted(t, [null, null]), own = c.services().clientJournal;
+  for (const [index, error] of [Object.assign(new Error('TEST fenced'), { code: 'journal-fenced' }), new Error('TEST lock lost')].entries()) {
+    const purchase = c.purchases[index], held = new Map([[purchase.id, 'recovery_readback_only']]), revoked = [];
+    const journal = { entries: () => own.entries(), async withWalletLock(key, work) { await own.withWalletLock(key, work); throw error; } };
+    const { operation, cancelled, message } = await c.cancel(purchase, { held, journalOf: () => journal, starts: { revoke: (id) => revoked.push(id) } });
+    assert.deepEqual([operation.status, cancelled], ['cancelled', true], error.message);
+    assert.match(message, NOTHING_SIGNED);
+    assert.deepEqual([held.has(purchase.id), revoked], [false, [purchase.id]]);
+  }
 });
 
 // Opens a write transaction on the app's database, runs `sql` in it and commits only once the cancel has read the journal.
