@@ -1,0 +1,60 @@
+// A process that stops at any save between the claim of an order record and the free wallet: the next start brings the purchase to the same end.
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import test from 'node:test';
+import { NOTHING, sentOf } from '../helpers/start-checks.mjs';
+import { startChild } from '../helpers/start-child.mjs';
+import { createStartWorld, HOUR, START } from '../helpers/start-world.mjs';
+import { assertBlocksNext, assertBuysNext, newHome, REAL, released, standing, stillHeld, unlockKilled } from '../helpers/unsent-anchor.mjs';
+
+const CLAIM = 'guard.claimPreparedWrite', SENDING = { name: 'guard.startSending', phase: 'confirmTx' }, SAVE = 'saves.updateApprovals';
+const PLAN = { name: 'plans.put', stage: 'denied-unsigned' };
+/** Buy in a process that is killed at `killAt`, take its lock file away and open the wallet again. */
+async function restart(t, killAt, fault) {
+  const home = newHome(t), { signal, log } = await startChild(t, { home, ...REAL, fault, killAt }).ended;
+  assert.equal(signal, 'SIGKILL', log);
+  await unlockKilled(home);
+  const world = await createStartWorld(t, { home, startAt: START + HOUR / 60, ...REAL });
+  return { home, world, id: world.newest().id };
+}
+/** Nothing but reads, and never a request for the order record of the stopped process. */
+const assertSentNothing = world => assert.deepEqual([sentOf(world.effects()), world.node.included.length], [NOTHING, 0]);
+
+/** Each stop, what the step meets, and whether a next purchase runs too: once per kind of plan that the client can have left behind. */
+const CUTS = {
+  'after the claim': [{ name: CLAIM, when: 'after' }, undefined, true],
+  'after the signature, before the first request is saved': [{ ...SENDING, when: 'before' }, undefined, true],
+  'before the closing mark': [{ name: SAVE, call: 1, when: 'before' }, 'connection'],
+  'after the closing mark': [{ name: SAVE, call: 1, when: 'after' }, 'connection'],
+  'after the purchase ended': [{ name: 'service.cancel', when: 'after' }, 'connection'],
+  'before the client gives up its plan': [{ ...PLAN, when: 'before' }, 'connection'],
+  'after the client gave up its plan': [{ ...PLAN, when: 'after' }, 'connection'],
+  'before the wallet is free': [{ name: SAVE, call: 2, when: 'before' }, 'connection', true],
+  'after the wallet is free': [{ name: SAVE, call: 2, when: 'after' }, 'connection'],
+};
+test('a process that stops at any save of the release is followed by a start that ends the purchase once and frees the wallet', async t => {
+  for (const [name, [killAt, fault, buysNext]] of Object.entries(CUTS)) await t.test(name, async t => {
+    const { world, id } = await restart(t, killAt, fault);
+    assertSentNothing(world);
+    assert.deepEqual(await standing(world, id), released());
+    // One more read of everything changes no byte.
+    const before = readFileSync(world.journalFile, 'utf8');
+    await world.journal.withLock(owner => world.reconciliation.run(owner));
+    assert.equal(readFileSync(world.journalFile, 'utf8'), before);
+    if (buysNext) await assertBuysNext(world, id);
+    await world.close();
+  });
+});
+
+test('a process that stops before the claim leaves an unclaimed order record, which the start neither ends nor holds', async t => {
+  const { world, id } = await restart(t, { name: CLAIM, when: 'before' });
+  assertSentNothing(world);
+  assert.deepEqual(await standing(world, id), stillHeld({ writeState: 'approved' }));
+});
+
+test('a process that stops after its first request was saved as started keeps the wallet held', async t => {
+  const { world, id } = await restart(t, { ...SENDING, when: 'after' });
+  assertSentNothing(world);
+  assert.deepEqual(await standing(world, id), stillHeld({ heldStep: 'anchor-readback-unavailable' }));
+  await assertBlocksNext(world, id);
+});

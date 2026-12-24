@@ -1,0 +1,144 @@
+// After the closing mark no path sends an order record, two processes release it once, and journals of another version are not released.
+import assert from 'node:assert/strict';
+import { readFileSync, writeFileSync } from 'node:fs';
+import test from 'node:test';
+import '../helpers/start-resume-parts.mjs';
+import { atDispatch, coded, NOTHING, ONE_CREATE, runStart, sentOf } from '../helpers/start-checks.mjs';
+import { startChild } from '../helpers/start-child.mjs';
+import { lastStartResumeParts } from '../helpers/start-resume-parts.mjs';
+import { createStartWorld, HOUR, settle, START } from '../helpers/start-world.mjs';
+import { assertBlocksNext, assertBuysNext, copyHome, FAULTS, newHome, REAL, released, standing, stillHeld, unlockKilled } from '../helpers/unsent-anchor.mjs';
+
+const { createPurchaseJournal } = await import('../../src/journal.mjs');
+const { createStartResume } = await import('../../src/start-resume.mjs');
+const SAVE = 'saves.updateApprovals', LATER = START + HOUR / 60, SIGNED_ONLY = { signatures: 1, confirms: 0, broadcasts: 0 };
+const reopen = (t, home, more) => createStartWorld(t, { home, startAt: LATER, ...REAL, ...more });
+/** Kill a process that buys at `killAt`, and take its lock file away. */
+async function killedAt(t, killAt, fault) {
+  const home = newHome(t), { signal, log } = await startChild(t, { home, ...REAL, fault, killAt }).ended;
+  assert.equal(signal, 'SIGKILL', log);
+  await unlockKilled(home);
+  return home;
+}
+/** A purchase whose order record was signed, and whose release stops right after the closing mark because the purchase cannot be ended. */
+const marked = (t, more) => runStart(t, { ...REAL, before(world) {
+  FAULTS.signed(world);
+  world.on('service.retireUnsentAgreementPlan', () => { throw coded('store_unavailable'); });
+}, ...more });
+
+test('a repeated request of the client after the closing mark sends nothing', async t => {
+  const { world, id, effects } = await marked(t);
+  assert.deepEqual(await standing(world, id), stillHeld({ status: 'agreement_rejected', writeState: 'unsent' }));
+  const again = await settle(world.service.agreementSubmit({ operationId: id, token: world.readers.token(id) }));
+  assert.notEqual(again.code, null);
+  assert.deepEqual([sentOf(effects), sentOf(world.effects())], [SIGNED_ONLY, SIGNED_ONLY]);
+  await assertBlocksNext(world, id);
+});
+
+test('a resumed step after the closing mark sends nothing', async t => {
+  const { world, id } = await marked(t);
+  for (const stage of ['agreementSubmit', 'anchorReopen']) await settle(createStartResume(lastStartResumeParts())({ purchaseId: id, operationId: id, stage, approval: 1 }));
+  assert.deepEqual(sentOf(world.effects()), SIGNED_ONLY);
+  await assertBlocksNext(world, id);
+});
+
+test('a late answer of the wallet after the closing mark leads to no request', async t => {
+  const gate = Promise.withResolvers();
+  let late = null;
+  const { world, id } = await runStart(t, { ...REAL, before(given) {
+    given.on('bridgeWallet.request', run => { late = settle(run()); throw coded('wallet_timeout'); });
+    given.on('guard.startSending', async (run, { phase }) => { if (phase === 'sign') await gate.promise; return run(); });
+  } });
+  assert.deepEqual(await standing(world, id), released());
+  gate.resolve();
+  await late;
+  assert.deepEqual([sentOf(world.effects()), await standing(world, id)], [NOTHING, released()]);
+  await assertBuysNext(world, id);
+});
+
+test('a step that finds the closing mark of its own order record signs and sends nothing', async t => {
+  const { endClaim } = await import('../../src/approval-records.mjs'), { world, id, effects } = await runStart(t, { ...REAL, before(given) {
+    atDispatch(given, async () => {
+      const { id: purchaseId } = given.newest();
+      await given.journal.withLock(owner => given.journal.updateApprovals(owner, section => endClaim(section, { purchaseId, slot: '1:anchor-create', writeState: 'unsent' })), { owner: given.argsOf('guard.claimPreparedWrite')[0][0] });
+    });
+  } });
+  assert.deepEqual(sentOf(effects), NOTHING);
+  assert.deepEqual(await standing(world, id), released());
+  await assertBuysNext(world, id);
+});
+
+test('a restart after the closing mark of a signed order record sends nothing and frees the wallet', async t => {
+  const { world, id } = await marked(t);
+  const { home } = world;
+  await world.close();
+  const next = await reopen(t, home);
+  assert.deepEqual([await standing(next, id), sentOf(next.effects()), next.node.included.length], [released('agreement_rejected'), NOTHING, 0]);
+  await assertBuysNext(next, id);
+  assert.deepEqual(sentOf(next.effects()), ONE_CREATE);
+});
+
+test('a second process waits for no release: it refuses, changes nothing, and finds the wallet free afterwards', async t => {
+  const home = newHome(t), first = startChild(t, { home, ...REAL, fault: 'connection', holdAt: { name: 'service.cancel' } });
+  await first.held;
+  const world = `${home}/wallet`, before = readFileSync(`${world}.purchases.json`, 'utf8');
+  await assert.rejects(createPurchaseJournal({ keystorePath: world }).open(), { code: 'journal_locked' });
+  const second = await startChild(t, { home, ...REAL, openOnly: true }).ended;
+  assert.equal(second.result, undefined);
+  assert.match(second.log, /journal_locked/);
+  assert.equal(readFileSync(`${world}.purchases.json`, 'utf8'), before);
+  first.go();
+  const { signal, log } = await first.ended;
+  assert.equal(signal, null, log);
+  const next = await reopen(t, home), { id } = next.newest();
+  assert.deepEqual([await standing(next, id), sentOf(next.effects())], [released(), NOTHING]);
+  await assertBuysNext(next, id);
+});
+
+test('two starts at once release one order record once', async t => {
+  const home = await killedAt(t, { name: 'guard.claimPreparedWrite', when: 'after' }), first = startChild(t, { home, ...REAL, startAt: LATER, openOnly: true, holdAt: { name: 'service.cancel' } });
+  await first.held;
+  const second = await startChild(t, { home, ...REAL, startAt: LATER, openOnly: true }).ended;
+  assert.match(second.log, /journal_locked/);
+  first.go();
+  const { result, log } = await first.ended;
+  assert.deepEqual([result?.stands, sentOf(result?.effects ?? {})], [released(), NOTHING], log);
+});
+
+test('a start that stops at any save of its release is followed by one that finishes it', async t => {
+  const seed = await killedAt(t, { name: 'guard.claimPreparedWrite', when: 'after' }), plan = { name: 'plans.put', stage: 'denied-unsigned' };
+  for (const killAt of [{ name: SAVE, call: 1, when: 'before' }, { name: SAVE, call: 1, when: 'after' }, { name: 'service.cancel', when: 'after' },
+    { ...plan, when: 'before' }, { ...plan, when: 'after' }, { name: SAVE, call: 2, when: 'after' }]) await t.test(`${killAt.name} ${killAt.call ?? ''} ${killAt.when}`, async t => {
+    const home = copyHome(t, seed), { signal, log } = await startChild(t, { home, ...REAL, startAt: LATER, openOnly: true, killAt }).ended;
+    assert.equal(signal, 'SIGKILL', log);
+    await unlockKilled(home);
+    const world = await reopen(t, home), { id } = world.newest();
+    assert.deepEqual([await standing(world, id), sentOf(world.effects())], [released(), NOTHING]);
+    await world.close();
+  });
+});
+
+test('a claim that an earlier version saved, or one without a state, stays held, and a newer journal is refused', async t => {
+  const seed = await killedAt(t, { name: 'guard.claimPreparedWrite', when: 'after' });
+  const changed = change => {
+    const home = copyHome(t, seed), file = `${home}/wallet.purchases.json`, journal = JSON.parse(readFileSync(file, 'utf8'));
+    change(journal, Object.values(journal.useIntents)[0]['1:anchor-create']);
+    writeFileSync(file, JSON.stringify(journal));
+    return { home, file, text: JSON.stringify(journal) };
+  };
+  for (const [name, change] of Object.entries({
+    'saved as issued with the claim': (_, slot) => { slot.writeState = 'issued'; },
+    'without a state': (_, slot) => { delete slot.writeState; },
+  })) await t.test(name, async t => {
+    const { home, file, text } = changed(change), world = await reopen(t, home), { id } = world.newest(), stands = await standing(world, id);
+    assert.deepEqual({ ...stands, writeState: 'issued' }, stillHeld({ heldStep: 'anchor-readback-unavailable' }));
+    assert.equal(readFileSync(file, 'utf8'), text);
+    await assertBlocksNext(world, id);
+    await world.close();
+  });
+  await t.test('a newer kind of journal', async () => {
+    const { home, file, text } = changed(journal => { journal.version = 4; });
+    await assert.rejects(createPurchaseJournal({ keystorePath: `${home}/wallet` }).open(), error => /^purchase_journal_/.test(error.code));
+    assert.equal(readFileSync(file, 'utf8'), text);
+  });
+});

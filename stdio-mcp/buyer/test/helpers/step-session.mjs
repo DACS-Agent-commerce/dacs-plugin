@@ -14,6 +14,10 @@ import { wordlist } from '@scure/bip39/wordlists/english.js';
 import { encryptMnemonic, writeKeystore } from '../../../dist/keystore.js';
 import { blockAt } from '../buyer/fixture-node.mjs';
 
+const { OS_IDENTITY } = await import(new URL('./wallet/holder-incarnation.mjs', import.meta.resolve('@kynesyslabs/dacs-client')).href);
+/** Locks in the wallet journal carry the computer's time, also when a test gives `Date.now` a time of its own. */
+const LOCK_IDENTITY = Object.freeze({ ...OS_IDENTITY, now: () => performance.timeOrigin + performance.now() });
+
 export const JOB_ID = '01ARZ3NDEKTSV4RRFFQ69G5FAV';
 export const SELLER = 'did:demos:agent:' + '2'.repeat(64);
 /** The pinned node and the label of its connection. Every request to it goes to the scripted node of the rig. */
@@ -99,7 +103,7 @@ export function createStepSessionRig(t, { clock, guards, home, seller = SELLER, 
   t.after(closeAll);
   const owner = createNodeTransportOwner({ endpoint: ENDPOINT, transportAuthority: TRANSPORT_AUTHORITY, fetchImpl: node.fetch });
   closers.push(() => owner.close());
-  const durableJournal = openDurableWalletJournal({ path: walletFile, mode: existsSync(walletFile) ? 'open' : 'create' });
+  const durableJournal = openDurableWalletJournal({ path: walletFile, mode: existsSync(walletFile) ? 'open' : 'create', identity: LOCK_IDENTITY });
   closers.push(() => durableJournal.close());
 
   let purchase = null, enrolled = null;
@@ -173,7 +177,7 @@ export function createStepSessionRig(t, { clock, guards, home, seller = SELLER, 
   }
 
   const isPassLimit = value => typeof value === 'string' && /^[1-9][0-9]*$/.test(value) && BigInt(value) <= BigInt(PAID_WRITE_FEE_CEILING_OS);
-  async function openStepSession(lockOwner, { approve, synchronousChecks }) {
+  async function openStepSession(lockOwner, { approve, startSending, synchronousChecks }) {
     const countSignatures = await (counting ??= startCounting());
     captured = null;
     keystoreEntries++;
@@ -191,7 +195,7 @@ export function createStepSessionRig(t, { clock, guards, home, seller = SELLER, 
           const pass = composition.effectPass({
             fence, deadline: clock.now() + PASS_MS, synchronousChecks, feeCeilingOs, context: passContext(),
             refreshAuthority: () => assertTp1Binding(composition.binding, owner.currentLocal()),
-            finalStop: () => { if (guards.effectsStopped()) throw new Error('stopped'); },
+            finalStop: async request => { if (guards.effectsStopped()) throw new Error('stopped'); await startSending?.(request); },
           });
           passes.push(feeCeilingOs);
           return await composition.runInEffectPass(pass, work);
