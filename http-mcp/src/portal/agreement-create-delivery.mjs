@@ -169,6 +169,11 @@ export function createAgreementCreateDelivery({ db, starts, gates, signedLane, n
   }
   // Whether the signed CREATE lane has no signature lease: after a withdrawal the relay refuses its every later step. False when unreadable.
   function onlyBound(operationId) { try { return Boolean(unleased.get(operationId)); } catch { return false; } }
+  // Whether the relay admitted only the bind of the CREATE lane and can give no lease any more: the purchase is withdrawn or closed.
+  function neverLeased(operationId) {
+    const operation = purchase.get(operationId);
+    return Boolean(operation) && signedCreate(operationId).provenSigned && onlyBound(operationId) && (isWithdrawn(operation) || closed(operation));
+  }
   function effectAuthority(operationId) {
     const refusal = gate();
     if (refusal) return { ok: false, reason: refusal };
@@ -387,7 +392,11 @@ export function createAgreementCreateDelivery({ db, starts, gates, signedLane, n
       const retained = events(row.delivery_id), latest = latestRetirement(retained);
       // A concurrent request can finish while this one waits for the node.
       if (latest?.state === 'retired') return { state: 'retired' };
-      if (signedCreate(operationId).mayBeSigned) fail('signed_relay_recovery_unavailable');
+      const { planned } = binding;
+      const nonceUsed = nonceProof?.planned === planned && Number.isSafeInteger(nonceProof.observed) && nonceProof.observed > planned;
+      // A signed lane passes only without a signature: its lease never came and cannot come, and the planned nonce is used.
+      const unsigned = nonceUsed && hash === null && (history.length === 0 || onlySigningStarted(history)) && neverLeased(operationId);
+      if (!unsigned && signedCreate(operationId).mayBeSigned) fail('signed_relay_recovery_unavailable');
       if (retained.some(({ kind, body }) => kind === 'result' || (kind === 'browser-stage' && body.stage === 'broadcast-accepted'))
         || retainedAttemptOpen(retained, hash) || unknownConfirmation(retained)
         || retained.some(({ kind, body }) => ['browser-stage', 'pass'].includes(kind) && (hash === null || body.hash !== hash))
@@ -395,12 +404,10 @@ export function createAgreementCreateDelivery({ db, starts, gates, signedLane, n
           || retained.some(({ kind, body }) => kind === 'retirement' && body.hash !== null && body.hash !== hash)))
         || (hash !== null && !safeSignedHistory(history))) fail('readback_only');
 
-      const { planned } = binding;
       const pending = { state: 'pending', hash, lane, nonce: planned, historyDigest: sha256Hex(canonicalize(history)) };
       if (latest?.state !== 'pending' || canonicalize(latest) !== canonicalize(pending)) append(row.delivery_id, 'retirement', pending);
       // A signed request also needs proof of absence, which the public reader cannot supply.
-      if (hash !== null || history.length || nonceProof?.planned !== planned
-        || !Number.isSafeInteger(nonceProof.observed) || nonceProof.observed <= planned) return { state: 'pending-retirement' };
+      if (hash !== null || (history.length && !unsigned) || !nonceUsed) return { state: 'pending-retirement' };
       append(row.delivery_id, 'retirement', { state: 'retired', hash: null,
         proofs: { lane: { browserStages: 0 }, absence: null, nonce: { planned, observed: nonceProof.observed } } });
       return { state: 'retired' };
@@ -441,7 +448,7 @@ export function createAgreementCreateDelivery({ db, starts, gates, signedLane, n
     return transaction(db, () => new Set(laneHashes.all(excludeDeliveryId, wallet, lane).map(row => row.hash)));
   }
   return { walletFactory: () => ({ request: (input, options) => request(input, undefined, options?.feeCeilingOs), getPublicAccount: () => null, getWriteProfile: () => null }), walletFactoryFor,
-    forOperation, releaseRecord, awaitsFetch, endWithdrawn, askClient, provenUnfetched, hasReadbackHash, retire, bindStart, claim, admitJournal, appendPass, events, browserStageHashesForLane, effectAuthority, signedCreate, onlyBound, wasFetched, gate,
+    forOperation, releaseRecord, awaitsFetch, endWithdrawn, askClient, provenUnfetched, hasReadbackHash, retire, bindStart, claim, admitJournal, appendPass, events, browserStageHashesForLane, effectAuthority, signedCreate, onlyBound, neverLeased, wasFetched, gate,
     appendEvent: ({ deliveryId, kind, body }) => transaction(db, () => {
       if (!['browser-stage', 'result', 'retirement'].includes(kind)) fail('invalid_event');
       if (kind === 'browser-stage' && retirementBlocks(events(deliveryId))) fail('evidence_conflict');

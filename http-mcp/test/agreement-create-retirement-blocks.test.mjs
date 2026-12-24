@@ -1,6 +1,7 @@
 // A retired or pending-retirement Agreement CREATE delivery takes no further signed relay write or grant,
 // while retire() itself refuses when a result event is saved or the signed relay lane is signed or unreadable,
-// keeps readback open, and leaves the wallet held across restarts.
+// except for a lane where only the bind was admitted and no lease can follow, keeps readback open, and leaves
+// the wallet held across restarts.
 import './helpers/lift-purchase-hold.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -123,6 +124,76 @@ test('Condition A: refused retire() changes nothing; result event, signed lane, 
     assert.deepEqual(s.w.delivery.retire({ operationId: 'purchase', hash: null, history: [], lane: laneOf(s.w.db), nonceProof: { planned: 1, observed: 2 } }),
       { state: 'retired' });
     assert.equal(f.deliveryId, deliveryRow(s.w.db).delivery_id);
+  });
+});
+
+// A claimed purchase whose lane admitted only the bind, then withdrawn, closed or left open.
+const STARTED = [{ seq: 1, kind: 'signing-started', passId: 'TEST-pass' }];
+const over = { withdrawn: db => db.prepare("UPDATE operations SET withdrawn_at = '2026-01-01T00:00:00.000Z' WHERE id = 'purchase'").run(), closed: db => db.prepare("UPDATE operations SET status = 'cancelled' WHERE id = 'purchase'").run(), open: () => {} };
+async function boundFlow(t, state, lease = false) {
+  const s = await signedWorld(t), f = await claimedFlow(s);
+  if (lease) f.leaseId = await f.steps.lease(); else assert.equal((await f.steps.bind()).status, 200);
+  over[state](s.w.db);
+  assert.equal(s.w.delivery.onlyBound('purchase'), !lease);
+  return { s, f };
+}
+const retireRoute = async (t, { s, f }, { hash = null, history = [], nonce = 2, ...more } = {}) => (await mountEvidence(t, s, {
+  readRetirementNonce: async () => { if (nonce === null) throw new Error('TEST the node read fails'); return { status: 'observed', nonce }; }, ...more,
+}))('retire', { token: 'purchase', hash, history }, f.journalCapability);
+
+test('a lane where only the bind was admitted is retired once its purchase is withdrawn or closed and the nonce is used, and its wallet stays held', async (t) => {
+  for (const state of ['withdrawn', 'closed']) for (const [name, history] of [['an empty history', []], ['a history of one started signing', STARTED]]) await t.test(`${state}, ${name}`, async (t) => {
+    const w = await boundFlow(t, state), { s, f } = w;
+    assert.deepEqual(await retireRoute(t, w, { history }), { status: 200, body: { retirement: { state: 'retired' } } });
+    const { events } = snapshot(s.w.db, f.deliveryId);
+    assert.deepEqual(events.map(event => [event.kind, JSON.parse(event.body).state]), [['retirement', 'pending'], ['retirement', 'retired']]);
+    assert.deepEqual(JSON.parse(events[1].body), { state: 'retired', hash: null, proofs: { lane: { browserStages: 0 }, absence: null, nonce: { planned: 1, observed: 2 } } });
+    // The relay still takes no step of it, a repeat reads nothing more, and the record that frees a wallet still says fetched.
+    for (const step of [() => f.steps.signature({}), () => f.steps.bind(), () => f.steps.confirm(f.tx)]) assert.equal((await step()).status, 403);
+    assert.deepEqual((await retireRoute(t, w, { history, nonce: null })).body, { retirement: { state: 'retired' } });
+    assert.equal(snapshot(s.w.db, f.deliveryId).events.length, 2);
+    assert.equal(s.w.delivery.releaseRecord({ accountId: s.w.load().accountId, operationId: 'purchase' }).delivery.state, 'claimed');
+    assert.equal(s.w.delivery.provenUnfetched('purchase'), false);
+    assert.deepEqual([s.node.confirms.length, s.node.broadcasts.length], [0, 0]);
+  });
+});
+
+test('any other signed lane is not retired, and nothing is saved', async (t) => {
+  const RECOVERY = 'signed_relay_recovery_unavailable', signed = f => ({ hash: f.tx.hash, history: signedHistory });
+  for (const [name, state, lease, given, code] of [
+    ['the purchase is open', 'open', false, () => ({}), RECOVERY],
+    ['the purchase is open and its signing started', 'open', false, () => ({ history: STARTED }), RECOVERY],
+    ['a lease was given before the withdrawal', 'withdrawn', true, () => ({}), RECOVERY],
+    ['a lease was given before the purchase closed', 'closed', true, () => ({ history: STARTED }), RECOVERY],
+    ['the nonce is the planned one', 'withdrawn', false, () => ({ nonce: 1 }), RECOVERY],
+    ['the nonce is the planned one and signing started', 'closed', false, () => ({ nonce: 1, history: STARTED }), RECOVERY],
+    ['the nonce cannot be read', 'withdrawn', false, () => ({ nonce: null }), RECOVERY],
+    ['the wallet names a signed transaction', 'withdrawn', false, signed, RECOVERY],
+    ['a wallet result is stored', 'withdrawn', false, () => ({ recorder: { resultHistory: async () => [{}] } }), 'readback_only'],
+  ]) await t.test(name, async (t) => {
+    const w = await boundFlow(t, state, lease), { s, f } = w, before = snapshot(s.w.db, f.deliveryId);
+    const answer = await retireRoute(t, w, given(f));
+    assert.deepEqual([answer.status, answer.body.error], [409, code]);
+    assert.deepEqual(snapshot(s.w.db, f.deliveryId), before);
+  });
+  await t.test('the lane cannot be read', async (t) => {
+    const { s, f } = await boundFlow(t, 'withdrawn'), before = snapshot(s.w.db, f.deliveryId);
+    const unreadable = createAgreementCreateDelivery({ db: s.w.db, starts: s.w.starts, now: s.clock.now, signedLane: () => { throw new Error('TEST lane unreadable'); }, gates: { purchasesOn: () => true, bindingCause: () => null, stopped: () => false, pathHeld: () => false } });
+    assert.throws(() => unreadable.retire({ operationId: 'purchase', hash: null, history: [], lane: laneOf(s.w.db), nonceProof: { planned: 1, observed: 2 } }), { code: RECOVERY });
+    assert.deepEqual(snapshot(s.w.db, f.deliveryId), before);
+  });
+  await t.test('a lease is saved on another connection while the retirement waits for the write lock', async (t) => {
+    const { s, f } = await boundFlow(t, 'withdrawn'), before = snapshot(s.w.db, f.deliveryId);
+    const race = raceWorker(t, { databasePath: s.w.db.location(), action: 'retire-wait', nowMs: s.clock.now(),
+      retireArgs: { operationId: 'purchase', hash: null, history: [], lane: laneOf(s.w.db), nonceProof: { planned: 1, observed: 2 } } });
+    await race.ready;
+    s.w.db.exec('BEGIN IMMEDIATE');
+    s.w.db.prepare("UPDATE signed_relay_grants SET lease_hash = ? WHERE kind = 'create'").run('a'.repeat(64));
+    race.holdWhileItWaits();
+    s.w.db.exec('COMMIT');
+    const { ok, code, waited } = await race.result;
+    assert.deepEqual([ok, code, waited], [false, RECOVERY, true]);
+    assert.deepEqual(snapshot(s.w.db, f.deliveryId), before);
   });
 });
 

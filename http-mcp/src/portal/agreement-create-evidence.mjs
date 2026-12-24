@@ -96,9 +96,10 @@ async function retireRequest(delivery, journal, recorder, deliveryId, row, { has
   const latest = retained.findLast(event => event.kind === 'retirement');
   if (latest?.body?.state === 'retired') return delivery.retire({ operationId: row.operation_id, hash, history, lane, nonceProof: null });
   let nonceProof = null;
-  // A nonce proof releases only a request whose signing never started; any other stays pending without a read.
-  if (hash === null && history.length === 0 && typeof readRetirementNonce === 'function'
-    && !retirementStarted(retained) && !retained.some(event => ['browser-stage', 'pass'].includes(event.kind))) {
+  // A nonce proof releases only a request whose signing never started, or whose signature lease never came and cannot come; any
+  // other stays pending without a read.
+  if (hash === null && typeof readRetirementNonce === 'function'
+    && (history.length === 0 ? !retirementStarted(retained) : delivery.neverLeased(row.operation_id)) && !retained.some(event => ['browser-stage', 'pass'].includes(event.kind))) {
     await requireNoStoredResults(recorder, deliveryId);
     nonceProof = await readProof(readRetirementNonce, binding);
   }

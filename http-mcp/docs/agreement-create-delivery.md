@@ -112,7 +112,12 @@ the delivery. A failed read leaves it pending. Retry the same request to check a
 
 The response gives `retirement.state`. Retirement is refused with `readback_only`
 when a `result` event is saved, and with `signed_relay_recovery_unavailable` when
-the signed relay lane is `signed` or cannot be read, also with purchases off. No route
+the signed relay lane is `signed` or cannot be read, also with purchases off. One signed
+lane is closed all the same: the relay admitted only its bind and gave no signature lease,
+the purchase is withdrawn or closed, so that no lease can follow, the hash is null, the
+history is empty or holds only `signing-started`, and the wallet nonce is above the planned
+value. The lane, the purchase and the lease are read in the transaction that saves
+`retired`. While one of these is missing the refusal stays and nothing is saved. No route
 writes a `result` event: `/result` reports go to the client journal, where the retire
 route reads them before it asks for the retirement. Both `pending-retirement` and
 `retired` block effect authority (new browser stages, recovery passes, signed relay
