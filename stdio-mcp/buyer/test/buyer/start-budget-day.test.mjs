@@ -1,16 +1,17 @@
 // Declined or expired order-record pages keep the amount reserved for that UTC budget day only, never carry it over to the next day, and
-// tell the buyer in plain words that the reserved amount still counts for its day and that nothing was paid.
+// tell the buyer in plain words that the reserved amount still counts for its day and that nothing was paid. A first page whose time is over
+// before it can be answered reserves nothing, so the whole limit of the day is there for the next purchase.
 import assert from 'node:assert/strict';
-import { readdirSync, readFileSync } from 'node:fs';
+import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { createStartWorld, CEILING_OS, HOUR, PRICE_OS } from '../helpers/start-world.mjs';
-import { assertSaysKept, assertUnsent, BOTH, finished, KEPT, REFUSAL, runStart } from '../helpers/start-checks.mjs';
+import { createStartWorld, CEILING_OS, HOUR, PRICE_OS, START } from '../helpers/start-world.mjs';
+import { assertSaysKept, assertUnsent, BOTH, finished, KEPT, ONE_CREATE, REFUSAL, runStart, sentOf } from '../helpers/start-checks.mjs';
 import { connectTools } from '../helpers/tool-client.mjs';
 
-const { CREATE_STORAGE_RESERVE_OS } = await import('@kynesyslabs/dacs-client');
+const { CREATE_STORAGE_RESERVE_OS, OperationError } = await import('@kynesyslabs/dacs-client');
 const { createPurchaseTools, startOwnTexts } = await import('../../src/buyer-adapter.mjs');
-const { SELLER_DATA_LABEL } = await import('../../src/seller-output.mjs');
+const { OUTWARD_REFUSALS, SELLER_DATA_LABEL } = await import('../../src/seller-output.mjs');
 const { createBuyerServer } = await import('../../src/server.mjs');
 
 const ONE_PURCHASE_OS = PRICE_OS + BigInt(CREATE_STORAGE_RESERVE_OS) + 2n * BigInt(CEILING_OS);
@@ -92,7 +93,7 @@ test('a declined or expired order-record answer tells the buyer in plain words t
 const ORDER_RECORDED = 'The order is recorded on the network. Nothing is paid yet. The payment needs your approval on a page of its own.';
 const PAGE_ENDED = 'The page ended without an answer. The order record was not sent. Nothing was paid. Resuming this purchase is not available yet.';
 const DECLINED = 'You declined the order record. It was not sent to the network. Nothing was paid.';
-const EXPIRED = 'You did not answer in time, so the order record was not sent to the network. Nothing was paid.';
+const EXPIRED = 'The time to answer ran out, so the order record was not sent to the network. Nothing was paid.';
 const UNSENT_ENDED = 'This purchase could not go on and has ended. Its order record was not sent to the network. Nothing was paid.';
 /** The registered tools of a server over `buyer`. */
 const registerBuyer = async (sub, buyer) => connectTools(sub, createBuyerServer({
@@ -111,6 +112,112 @@ async function buyRegistered(sub, { onAnchor = () => 'approve', before = () => {
   assert.deepEqual(res.content, [{ type: 'text', text: JSON.stringify(res.structuredContent) }]);
   return res.structuredContent;
 }
+
+/** The two ways in which the time of a first page is over before anyone can answer it, each with the status that the purchase ends in. */
+const LATE_FIRST_PAGES = [
+  ['the time of the purchase ends before its page is prepared', 'expired', (world, run) => { world.advance(HOUR); return run(); }],
+  ['the time of the page ends before its link works', 'cancelled', async (world, run) => { const handle = await run(); return { ...handle, activate() { world.advance(300_001); handle.activate(); } }; }],
+];
+const ledgerFolder = world => world.journalFile.replace(/\.purchases\.json$/, '.purchase-budget');
+const ledgerFiles = world => readdirSync(ledgerFolder(world)).sort().map(name => [name, readFileSync(join(ledgerFolder(world), name), 'utf8')]);
+/** What the spending ledger answers and what its files hold. */
+const ledgerOf = world => ({ rows: world.ledger.keyedAll(), today: world.ledger.spentToday(), files: ledgerFiles(world) });
+/** A new world and its registered `dacs_buy`, which takes `new_purchase`. */
+async function openRegistered(sub, options) {
+  const world = await createStartWorld(sub, options), call = await registerBuyer(sub, world.buyer);
+  return { world, async buy(newPurchase) { const { isError, structuredContent } = await call('dacs_buy', { ...world.requestOf(), new_purchase: newPurchase }); assert.equal(isError, false); return structuredContent; } };
+}
+/** Buy once with a first page that the person declines, or leaves until its time is over. */
+async function buyAnswered(sub, action) {
+  const { world, buy } = await openRegistered(sub, { answer(_page, given) { if (action === 'leave') given.advance(300_001); return action; } });
+  return { world, buy, view: await buy(false) };
+}
+/** Buy once with a late first page, and check the answer. `atPage` is the ledger right before that page. */
+async function buyLate(sub, [, status, late], options) {
+  const { world, buy } = await openRegistered(sub, options);
+  let id, atPage;
+  world.on('page.prepare', run => { ({ id } = world.newest()); atPage = ledgerOf(world); return late(world, run); });
+  const view = await buy(false);
+  world.on('page.prepare', null);
+  assert.deepEqual([view.purchaseId, view.status, view.outcome.class, view.outcome.code, view.outcome.retry], [id, status, 'refused', 'approval_expired', 'explicit-new']);
+  return { world, buy, view, atPage };
+}
+
+test('a first page whose time is over before it can be answered reserves nothing, and a repeat leaves the spending ledger as it is', async t => {
+  for (const way of LATE_FIRST_PAGES) await t.test(way[0], async sub => {
+    const { world, buy, view: { purchaseId }, atPage } = await buyLate(sub, way), shown = world.pages.length;
+    const assertUntouched = async () => {
+      assert.deepEqual([ledgerOf(world), atPage.rows, atPage.today], [atPage, [], 0n]);
+      const { reservations, debits, approval1, slots, entry, record } = await world.saved(purchaseId);
+      assert.deepEqual([reservations, debits, approval1, slots, entry, record], [[], [], null, {}, null, null]);
+      const { signatures, confirms, broadcasts, messages, sellerRequests, pages, keystoreEntries } = world.effects();
+      assert.deepEqual([signatures, confirms, broadcasts, messages, sellerRequests, pages, keystoreEntries], [0, 0, 0, 0, 0, shown, 0]);
+      assert.deepEqual(world.names('lane.reserveForPurchase', 'lane.releaseUnsentStart', 'guard.recordApproval1', 'adapter.walletFor'), []);
+    };
+    await assertUntouched();
+    const again = await buy(false);
+    assert.deepEqual([again.purchaseId, again.outcome.code, again.outcome.retry], [purchaseId, 'approval_not_given', 'explicit-new']);
+    await assertUntouched();
+  });
+});
+
+test('after a first page whose time was over, a new purchase of the same Listing on the same day goes on to its recorded order', async t => {
+  for (const way of LATE_FIRST_PAGES) for (const [room, limitOs] of [['room for many purchases', undefined], ['room for one purchase only', ONE_PURCHASE_OS]]) await t.test(`${way[0]}, ${room}`, async sub => {
+    const { world, buy, view: ended } = await buyLate(sub, way, { limitOs }), shown = world.pages.length, day = () => new Date(world.clock.now()).toISOString().slice(0, 10);
+    const view = await buy(true), rows = world.ledger.keyedAll();
+    assert.notEqual(view.purchaseId, ended.purchaseId);
+    assert.deepEqual([view.status, view.outcome.class, view.message], ['awaiting_approval', 'progress', ORDER_RECORDED]);
+    // The new purchase asked on two pages of its own, and only its own amounts are in the ledger.
+    assert.deepEqual(world.pages.slice(shown).map(({ kind, reply }) => [kind, reply]), [['start', 200], ['anchor', 200]]);
+    assert.deepEqual(rows.map(row => [row.purchaseId, row.stage, row.day, row.released]).sort(), BOTH.map(stage => [view.purchaseId, stage, new Date(START).toISOString().slice(0, 10), false]));
+    assert.deepEqual([day(), world.ledger.spentToday(), sentOf(world.effects())], [rows[0].day, ONE_PURCHASE_OS, ONE_CREATE]);
+    if (limitOs) assert.throws(() => world.ledger.checkPurchase(1n, 'purchase'), { code: 'purchase_budget_cap_exceeded' });
+    else assert.doesNotThrow(() => world.ledger.checkPurchase(ONE_PURCHASE_OS, 'purchase'));
+  });
+});
+
+/** Write a spending ledger that cannot be read in place of the saved one. */
+function damageLedger(world) {
+  writeFileSync(join(ledgerFolder(world), 'spend-ledger.json'), '{', { mode: 0o600 });
+  assert.throws(() => world.ledger.keyedAll(), { code: 'purchase_budget_reconciliation_required' });
+}
+
+test('a repeat of a purchase without a saved first approval says approval_not_given and names no reserved amount, also when the spending ledger cannot be read', async t => {
+  const page = (action, status) => ['', status, null, action];
+  for (const [name, way] of [...LATE_FIRST_PAGES.map(late => [late[0], late]), ['the person declines the first page', page('deny', 'cancelled')], ['the person leaves the first page', page('leave', 'cancelled')]]) await t.test(name, async sub => {
+    const [, , late, action] = way;
+    const { world, buy, view } = late ? await buyLate(sub, way) : await buyAnswered(sub, action);
+    const expected = [view.purchaseId, 'refused', 'approval_not_given', 'explicit-new', 'none', OUTWARD_REFUSALS.approval_not_given];
+    const repeat = async () => { const { purchaseId, outcome, next, message } = await buy(false); return [purchaseId, outcome.class, outcome.code, outcome.retry, next, message]; };
+    assert.deepEqual([view.status, await repeat()], [way[1], expected]);
+    damageLedger(world);
+    const damaged = ledgerFiles(world);
+    assert.deepEqual([await repeat(), ledgerFiles(world)], [expected, damaged]);
+  });
+});
+
+test('a repeat of an ended purchase whose first approval is saved, or may be, names the reserved amount while the spending ledger cannot be read', async t => {
+  const closedWallet = () => { throw new OperationError('keystore_unlock_failed', 'keystore_unlock_failed'); }, refuse = code => () => { throw new OperationError(code, code); };
+  for (const [name, { before = () => {}, answer = () => 'approve', after = () => {}, hasBody = false, hasApproval = true, held = BOTH, code = 'cancelled_unpaid' }] of Object.entries({
+    'the wallet did not open and the release is not saved': { before(world) { world.on('adapter.walletFor', closedWallet); world.on('lane.releaseUnsentStart', refuse('purchase_journal_commit_uncertain')); } },
+    'the reservation was refused after the approval': { held: [], before(world) { world.on('lane.reserveForPurchase', refuse('purchase_budget_cap_exceeded')); }, after: world => world.service.cancel({ accountId: world.accountId, operationId: world.newest().id }) },
+    'the order page was declined': { answer: page => page.kind === 'start' ? 'approve' : 'deny', hasBody: true, code: 'ended_record_unknown' },
+    'the approval was moved to the archive and the journal keeps its reservation': { held: [], before(world) { world.on('adapter.walletFor', closedWallet); }, after(world) { world.on('journal.read', async run => ({ ...await run(), approvals: {} })); } },
+    'only the client still has the approval': { answer: page => page.kind === 'start' ? 'approve' : 'deny', hasBody: true, code: 'ended_record_unknown', after(world) { world.on('journal.read', async run => ({ ...await run(), approvals: {}, reservations: [] })); } },
+    'the journal cannot be read either': { answer: () => 'deny', hasApproval: false, held: [], after(world) { world.on('journal.read', refuse('purchase_journal_unreadable')); } },
+  })) await t.test(name, async sub => {
+    const world = await createStartWorld(sub, { answer });
+    await before(world);
+    await world.buy();
+    await after(world);
+    const { id, status, state: { protocol } } = world.newest(), saved = await world.saved(id);
+    assert.deepEqual([status, Boolean(protocol.sessionBegin.body), saved.approval1 !== null, saved.held], ['cancelled', hasBody, hasApproval, held]);
+    damageLedger(world);
+    const { value, message } = await world.buy();
+    assert.deepEqual([value?.purchaseId, value?.outcome.code, value?.next], [id, code, 'none'], message);
+    assertSaysKept(value);
+  });
+});
 
 test('registered buy leaves the recorded-order sentence unwrapped while the commitment of the seller is not read back or the purchase is suspended', async t => {
   const COMMIT = '/dacs/v1/commitments', stopDuring = world => world.seller.before(COMMIT, () => world.stop('kill'));
@@ -193,6 +300,12 @@ test('a fixed Start sentence leaves unwrapped only in its own view state', async
       'the purchase goes on': ['agreement_pending', 'agreement-signing', 'refused', 'seller_unavailable', 'none'],
       'the outcome is unknown': ['cancelled', 'agreement-signing', 'unknown', 'seller_unavailable', 'none'],
       'an ending with a text of its own': ['cancelled', 'agreement-signing', 'refused', 'cancelled_unpaid', 'none'],
+    }],
+    // The time of the purchase itself ran out.
+    [UNSENT_ENDED, ['expired', 'agreement-signing', 'refused', 'approval_expired', 'none'], {
+      'the order is recorded': ['expired', 'agreement-anchored', 'refused', 'approval_expired', 'none'],
+      'the outcome is unknown': ['expired', 'agreement-signing', 'unknown', 'approval_expired', 'none'],
+      'an ending with a text of its own': ['expired', 'agreement-signing', 'refused', 'expired_unpaid', 'none'],
     }],
   ]) for (const text of [sentence, `${sentence} ${KEPT}`]) {
     assert.equal(await messageOf(text, own), text);
