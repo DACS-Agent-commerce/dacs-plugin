@@ -99,6 +99,27 @@ test('an enabled Start and sign answer carry the TP-1 view and call no passive r
   assert.equal((await own(signShown, 'sign')).body.status, 'shown_pending');
 });
 
+test('a purchase that is closed or gets another status during a Start is refused before any step, and its Start admits nothing', async (t) => {
+  for (const status of ['declined', 'failed', 'cancelled', 'expired', 'terms_changed', 'superseded', 'payment_failed']) {
+    const world = await stagedWorld(t);
+    assert.equal((await world.start()).status, 200);
+    assert.equal(world.starts.admit(world.id, world.token, world.intent).id, world.id);
+    world.write({ status });
+    assert.throws(() => world.starts.admit(world.id, world.token, world.intent), { code: 'intent_refused', message: /this purchase is no longer open/ }, status);
+    world.forget();
+    const answer = await world.start();
+    assert.deepEqual(refused(answer), REFUSED, status);
+    assert.match(answer.body.message, /the purchase ended or moved on/, status);
+    world.quiet();
+  }
+  // The purchase leaves the status it was read in while the buyer's session opens.
+  const moved = await stagedWorld(t);
+  moved.points.selector = () => moved.write({ status: 'awaiting_approval' });
+  const answer = await moved.start();
+  assert.deepEqual([...refused(answer), moved.actions(), moved.nonces], [...REFUSED, [], []]);
+  assert.match(answer.body.message, /the purchase ended or moved on/);
+});
+
 test('Start and sign take the buyer binding only from the admitted row and refuse a binding id in the request', async (t) => {
   const world = await stagedWorld(t);
   for (const name of ['binding', 'bindingId', 'approval', 'port']) assert.deepEqual(refused(await world.start({ [name]: 'TEST' })), REFUSED, name);

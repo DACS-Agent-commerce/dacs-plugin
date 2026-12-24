@@ -312,6 +312,11 @@ test('a repeated cancel lifts the hold only when the saved record shows this can
   assert.equal((await CANCEL(h, stranger, own.id)).error, 'not_found');
   assert.equal(await c.saved(), before);
   assert.equal(c.w.captured.protocols.length, sessions, 'no buyer session is opened');
+  // A purchase whose recovery row is still open keeps the ordinary refusal when it is cancelled again.
+  const { operation: open } = await c.services().purchases.prepare(c.w.prepareArgs(c.buyer, 'after-the-restart'));
+  const no = await postJson(h, `/portal/api/purchase/${open.id}/decline`, { token: c.services().ops.handoffTokenFor(open.id), page: 'start' });
+  assert.deepEqual([no.status, no.body.status, recoveryRow(h, open.id).state], [200, 'cancelled', 'active']);
+  assert.equal((await CANCEL(h, c.buyer, open.id)).error, 'invalid_state');
 
   assert.equal((await postJson(h, `/portal/api/purchase/${declinedOnPage.id}/decline`, { token, page: 'start' })).status, 200);
   assert.equal(c.statusOf(declinedOnPage), 'cancelled');
@@ -371,6 +376,22 @@ test('a plan written to the wallet journal while the cancel waits for its lock i
     assert.equal(await c.saved(), before);
   });
   assert.equal((await CANCEL(c.w.h, c.buyer, busy.id)).cancelled, true);
+});
+
+test('a stop that could not be saved as a pause refuses the cancel also after the stop file is gone', async (t) => {
+  const c = await manyRestarted(t, [null]), [purchase] = c.purchases, { h } = c.w, kill = join(h.config.dataDir, 'KILL');
+  const token = c.services().ops.handoffTokenFor(purchase.id), recheck = () => postJson(h, `/portal/api/purchase/${purchase.id}/protocol/recheck`, { token });
+  writeFileSync(kill, '');
+  c.db().exec('PRAGMA query_only = ON');
+  try { assert.equal((await recheck()).body.error, 'writes_stopped'); } finally { c.db().exec('PRAGMA query_only = OFF'); }
+  unlinkSync(kill);
+  assert.equal(c.db().prepare('SELECT count(*) AS n FROM stop_suspensions').get().n, 0, 'the pause was not saved');
+  assert.equal((await CANCEL(h, c.buyer, purchase.id)).error, 'writes_stopped');
+  assert.equal(c.statusOf(purchase), 'agreement_pending');
+  // The next request saves the pause, which refuses the cancel as well.
+  assert.equal((await recheck()).body.error, 'writes_stopped');
+  assert.equal((await CANCEL(h, c.buyer, purchase.id)).error, 'writes_suspended');
+  assert.equal(c.statusOf(purchase), 'agreement_pending');
 });
 
 test('a journal lock that is released badly after the cancel is saved changes neither the answer nor the end of the hold', async (t) => {
