@@ -1471,3 +1471,36 @@ test("a signature inside the step's deadline goes through and one after it refus
     assert.deepEqual([w.sigs, usesOf(w), w.node.confirms, w.node.broadcasts], [{ messages: signed, logins: 0, transactions: 0 }, signed, 0, 0], 'the key was not used again');
   });
 });
+
+test('a status read answers from the saved purchase without waiting for the purchase setup', async t => {
+  const during = [];
+  let atNode = null;
+  // The no on its second page ends the first purchase, so that another one may begin.
+  const w = await createFactoryWorld(t, { moreListings: ['fixture-second'], onNodeRequest: () => atNode?.(), answer: ({ number }) => number === 1 ? 'approve' : 'deny' });
+  const first = await settle((await w.factory.get()).adapter.buy(w.request)), id = first.value?.purchaseId;
+  await Promise.allSettled(w.visits);
+  await w.factory.close();
+  const call = await w.serverTools(), files = () => readdirSync(w.dir, { recursive: true }).filter(name => !/-(wal|shm)$/.test(name)).sort();
+  /** The view that the registered tool gives, or 'late', and the files that the read left behind. */
+  const ask = async () => {
+    const before = files(), answer = await Promise.race([call('dacs_purchase_status', { purchaseId: id }), delay(5_000, 'late', { ref: false })]);
+    return { answer, left: files().filter(name => !before.includes(name)) };
+  };
+  const saved = await ask(), view = saved.answer.structuredContent;
+  assert.deepEqual([view?.purchaseId, view?.status, saved.left], [id, 'cancelled', []], inspect([first, saved]));
+
+  // The other purchase is the first call that needs the factory. The first node read of its setup waits until the status has answered.
+  atNode = async () => {
+    const asked = [];
+    // Whatever reaches the node from here on comes from the status read.
+    atNode = () => { asked.push('node'); };
+    const { answer, left } = await ask();
+    atNode = null;
+    during.push({ answer, left, asked, pages: w.links.length });
+  };
+  const bought = await call('dacs_buy', { ...w.request, listingId: 'fixture-second' });
+  await Promise.allSettled(w.visits);
+  assert.deepEqual(during, [{ ...saved, asked: [], pages: 2 }], 'the saved view, before the other purchase had a page');
+  assert.equal(w.links.length, 3, `the setup went on afterwards: ${inspect(bought)}`);
+  assert.deepEqual(await ask(), saved);
+});
