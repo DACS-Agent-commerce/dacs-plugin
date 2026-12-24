@@ -3,9 +3,10 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import '../helpers/start-resume-parts.mjs';
-import { atDispatch, BOTH, coded, finished, ONE_CREATE, NOTHING, sentOf } from '../helpers/start-checks.mjs';
+import { assertSaysKept, atDispatch, BOTH, coded, finished, ONE_CREATE, NOTHING, sentOf } from '../helpers/start-checks.mjs';
 import { startResumeCalls } from '../helpers/start-resume-parts.mjs';
 import { createStartWorld, HOUR } from '../helpers/start-world.mjs';
+import { assertBuysNext, REAL, released, standing, stillHeld } from '../helpers/unsent-anchor.mjs';
 
 const cleanups = () => startResumeCalls.at(-1).calls;
 /** Buy once in a new world, then let `change` alter what is saved. */
@@ -75,7 +76,7 @@ test('a repeat after the saved time ends a recorded unpaid order and frees no am
 });
 
 test('a repeat after the saved time neither ends nor frees a purchase whose order record or payment may be out', async t => {
-  const issued = world => atDispatch(world, () => { throw coded('approval_declined'); });
+  const issued = world => { world.node.onCall = ({ extra }) => { if (extra === 'broadcastTx') throw new TypeError('fetch failed'); }; };
   const approvePay = (world, { id }) => world.on('journal.approvalView', run => {
     const view = run();
     return { ...view, approvals: { ...view.approvals, [id]: { ...view.approvals[id], 2: { closed: false } } } };
@@ -94,6 +95,24 @@ test('a repeat after the saved time neither ends nor frees a purchase whose orde
     assert.doesNotMatch(view.message ?? '', /ended|not paid|Nothing was paid/);
     assert.deepEqual([saved.held, world.count('service.cancel'), world.count('lane.releaseUnsentStart')], [BOTH, 0, 0]);
   });
+});
+
+test('a repeat after the saved time finishes the ending of an order record that was claimed and never sent, once, and frees no amount', async t => {
+  let isLost = true;
+  const run = await begun(t, { ...REAL, before(world) {
+    atDispatch(world, () => { throw coded('approval_declined'); });
+    // The first save of the release is lost, so the step leaves the order record as it was claimed.
+    world.on('saves.updateApprovals', save => { if (isLost) throw coded('purchase_journal_commit_uncertain'); return save(); });
+  } }), { world, id } = run;
+  assert.deepEqual(await standing(world, id), stillHeld({ writeState: 'claimed' }));
+  isLost = false;
+  const { view } = await repeated(run), ended = released('expired');
+  assert.deepEqual([view.status, view.next, await standing(world, id), world.count('lane.releaseUnsentStart')], ['expired', 'none', ended, 0]);
+  assertSaysKept(view);
+
+  const bytes = readFileSync(world.journalFile, 'utf8'), again = await repeated(run);
+  assert.deepEqual([again.view, await standing(world, id), readFileSync(world.journalFile, 'utf8') === bytes], [view, ended, true]);
+  await assertBuysNext(world, id);
 });
 
 test('a repeat after the saved time shows an unmatched purchase as held and changes nothing', async t => {

@@ -1,7 +1,7 @@
 // New block and network fee changes before the anchor CREATE is claimed: fresh preview, renewed page, and sending at most one CREATE.
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { anchorPages, assertHeld, assertUnsent, coded, NOTHING, ONE_CREATE, runStart, sentOf } from '../helpers/start-checks.mjs';
+import { anchorPages, assertHeld, assertReleased, assertUnsent, coded, NOTHING, ONE_CREATE, runStart, sentOf } from '../helpers/start-checks.mjs';
 import { CEILING_OS, DEM } from '../helpers/start-world.mjs';
 
 const { CREATE_STORAGE_RESERVE_OS } = await import('@kynesyslabs/dacs-client'), { canonicalize } = await import('@kynesyslabs/dacs');
@@ -98,8 +98,8 @@ test('a network fee that changes before the second submission opens a new page w
     },
     async 'it rises after the claim'(t) {
       const run = await runStart(t, { before(world) { world.on(CLAIM, async run => { const claimed = await run(); raiseFee(1)(world); return claimed; }); } });
-      assertHeld(run, { isRejected: true });
-      assert.deepEqual([stepsOf(run.world), sentOf(run.effects)], [ONCE, NOTHING]);
+      assertReleased(run, { status: 'agreement_rejected' });
+      assert.deepEqual(stepsOf(run.world), ONCE);
     },
   });
 });

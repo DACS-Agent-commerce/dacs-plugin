@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { lastStartResumeParts } from '../helpers/start-resume-parts.mjs';
 import { OUTWARD_REFUSALS } from '../../src/seller-output.mjs';
-import { anchorPages, assertHeld, assertSaysKept, assertUnsent, atDispatch, BOTH, coded, finished, NOTHING, ONE_CREATE, REFUSAL, runStart, sentOf } from '../helpers/start-checks.mjs';
+import { anchorPages, assertHeld, assertReleased, assertSaysKept, assertUnsent, atDispatch, BOTH, coded, finished, NOTHING, ONE_CREATE, REFUSAL, runStart, sentOf } from '../helpers/start-checks.mjs';
 import { startChild } from '../helpers/start-child.mjs';
 import { createStartWorld, HOUR, START } from '../helpers/start-world.mjs';
 
@@ -134,10 +134,10 @@ test('a purchase whose records do not match is shown as held at each end of its 
       assertHold(run);
       assert.deepEqual([run.world.count('service.cancel'), run.world.count('guard.closeBinding'), run.world.count('lane.releaseUnsentStart'), run.saved.approval1.closed === true, sentOf(run.effects)], [0, 0, 0, false, NOTHING]);
     },
-    async 'a CREATE that was issued'(t) {
+    async 'a CREATE that was claimed and never sent'(t) {
       const run = await runStart(t, { before(world) { unmatched(world); atDispatch(world, () => { throw coded('approval_declined'); }); } });
       assertHold(run);
-      assert.equal(run.saved.writeState, 'issued');
+      assert.equal(run.saved.writeState, 'unsent');
     },
     async 'a step that fails while it closes'(t) {
       const run = await runStart(t, { before(world) { unmatched(world); world.on('guard.beginStep', run => { const step = run(); return { ...step, end() { step.end(); throw coded('step_close_failed'); } }; }); } });
@@ -262,10 +262,15 @@ test('a process that ends between the cancel and the release frees both stages o
   assertOnlyApproved({ world: { pages: [null] }, effects: world.effects() });
 });
 
-test('a Start whose anchor CREATE was issued or may have been keeps both reserved stages held', async t => {
+test('a Start whose anchor CREATE was claimed keeps both reserved stages held, and ends once its first request can never start', async t => {
   await each(t, {
-    async 'issued, and the wallet never asked'(t) {
+    async 'claimed, and the wallet never asked'(t) {
       const run = await runStart(t, { before(world) { atDispatch(world, () => { throw coded('approval_declined'); }); } });
+      assertReleased(run, { code: 'buyer_operation_refused' });
+      assert.equal(run.operation.state.protocol.walletAnchor, null);
+    },
+    async 'issued, because its first request failed'(t) {
+      const run = await runStart(t, { before(world) { world.node.onCall = ({ extra }) => { if (extra === 'broadcastTx') throw new TypeError('fetch failed'); }; } });
       assertHeld(run);
       assert.equal(run.operation.state.protocol.walletAnchor.jobId, run.operation.terms.protocol.jobId);
     },

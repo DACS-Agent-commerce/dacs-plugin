@@ -35,7 +35,7 @@ export function createWalletFor({ lane, guard, openStepSession }) {
     };
     return openStepSession(owner, {
       purchaseId, operationId, priceOs, stages: registered, deadlineAt, approval,
-      approve: guard.approve, synchronousChecks: Object.freeze([guard.finalCheck, registrationCheck]),
+      approve: guard.approve, startSending: guard.startSending, synchronousChecks: Object.freeze([guard.finalCheck, registrationCheck]),
     });
   };
 }

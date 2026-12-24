@@ -273,6 +273,12 @@ function checkOwner({kind, paid, round}, {request, material}, binding, current) 
   }
 }
 
+/**
+ * What only an order record can be between `approved` and its end. `claimed`: its first request has not started, because `issued` is always saved
+ * before that. `unsent`: it never will. A claim that was saved as `issued` at once says neither.
+ */
+const CLAIM_STATES = ['claimed', 'unsent'], WRITE_STEPS = {approved: ['issued', 'claimed'], claimed: ['issued', 'unsent']};
+
 function readSlot(slot, intent, records, bindings) {
   const descriptor = parseSlot(slot);
   requireValid(descriptor && object(intent));
@@ -289,7 +295,7 @@ function readSlot(slot, intent, records, bindings) {
   const state = hasState ? intent.writeState : 'issued';
   if (paid) {
     requireValid(!closed || hasState);
-    requireValid(hex(intent.originalRequestHash) && (state === 'approved' || (!replaced && state === 'issued')));
+    requireValid(hex(intent.originalRequestHash) && (state === 'approved' || (!replaced && (state === 'issued' || (kind === 'anchor-create' && CLAIM_STATES.includes(state))))));
     hashes.originalRequestHash = intent.originalRequestHash;
     if (hasState) hashes.writeState = state;
   }
@@ -426,9 +432,15 @@ function unissued(section, purchaseId, slot) {
 }
 
 /** Claim an approved paid request once. An issued or uncertain request cannot be claimed again. */
-export function markIssued(section, {purchaseId, slot}) {
+export function markIssued(section, {purchaseId, slot, writeState = 'issued'}) {
   const {records, slots, current} = unissued(section, purchaseId, slot);
-  return commitSection(section, purchaseId, records, {...slots, [slot]: {...current, writeState: 'issued'}});
+  return commitSection(section, purchaseId, records, {...slots, [slot]: {...current, writeState}});
+}
+/** End the claim of an order record: `issued` right before its first request, or `unsent`, after which no request of it can start. */
+export function endClaim(section, {purchaseId, slot, writeState}) {
+  const {records, slots} = purchaseRecords(section, purchaseId), current = slots[slot];
+  if (current?.closed !== false || current.writeState !== 'claimed') refuse('approval_write_unclaimed');
+  return commitSection(section, purchaseId, records, {...slots, [slot]: {...current, writeState}});
 }
 
 function hashesOnly({version, bindingHash, requestHash, materialHashes, originalRequestHash, writeState}) {
@@ -549,8 +561,8 @@ function checkSlots(before, after, records) {
     const binding = records[approval];
     if (binding.closed || (round && round < binding.round)) {
       requireValid(same(next, hashesOnly(old)));
-    } else if (old.writeState === 'approved' && next.writeState === 'issued') {
-      requireValid(same(next, {...old, writeState: 'issued'}));
+    } else if (WRITE_STEPS[old.writeState]?.includes(next.writeState)) {
+      requireValid(same(next, {...old, writeState: next.writeState}));
     } else {
       requireValid(freshPreview(kind, old, next));
       const archive = nextArchive(before, name);

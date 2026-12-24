@@ -192,6 +192,13 @@ password is wrong, nothing is signed or sent. The purchase ends and the amounts 
 reserved are freed. If that cannot be proved or saved, or a stop file is present, the
 purchase stays as it is and its view says that the reserved amount still counts.
 
+An order record that you approved may still not go out, for example because a new block
+arrived or the node did not answer. If the saved records prove that no request with it
+ever started, the order record is closed and is never sent, the purchase ends, and the
+wallet can buy again. Both reserved amounts still count toward the daily limit of the
+day they were reserved. If there is no such proof, the purchase stays as it is and holds
+the wallet. After a stop or a crash, the next start does the same check.
+
 Funded purchases are closed, so keystore mode checks the input (`buy_input_invalid`)
 and refuses `dacs_buy` with `funded_purchase_unavailable` before asking for either
 approval, also when it gets a `purchaseId`.
@@ -292,7 +299,7 @@ The purchase server creates `<keystore>.purchase-only` as the last step of its f
 This applies once funded purchases open. After a start, the server reads back every purchase before it signs or sends. One that is not clear is refused with `purchase_reconciliation_incomplete` and a `step`; reading back never signs, pays or sends again.
 
 - `payment-readback-unavailable`: the payment may be out. Only the chain's own answer for that exact payment releases it. Waiting, restarting or cancelling never does, and no other purchase can pay meanwhile.
-- `anchor-readback-unavailable`: the order record may have been sent before this start. Its full amount stays charged.
+- `anchor-readback-unavailable`: the order record may have been sent before this start, or its purchase could not be ended yet. Its full amount stays charged. If it was never sent, release a lock that a stopped server left in the client's journal (see Locks, step 3), and restart.
 - `unmatched-reservation`: the journal and the ledger disagree about this purchase. Other purchases go on.
 - `retry-exhausted`: the records changed while they were read. The next read back tries again.
 - `orphan-settlement`: a debit belongs to no known purchase. After a start this stops every purchase. Keep all records.

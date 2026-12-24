@@ -159,7 +159,7 @@ test('refusal texts come from the closed code and details and never from the mes
   const unpaid = 'Nothing was signed or paid for this new request.', paying = "Nothing was signed or paid for this purchase's payment. The fee for starting it was already spent.";
   const texts = {
     payment: `This wallet is blocked by an unfinished payment for purchase ${id}. That payment may or may not have been sent, so no new payment can start from this wallet. Check it with dacs_purchase_status and that purchase ID. If the network shows that it was paid, the wallet is free again. If it was never sent, this version cannot free the wallet. You can buy with another wallet. `,
-    anchor: `This wallet is blocked by purchase ${id}. Its order record may or may not have been sent, so no new purchase can start from this wallet. Check it with dacs_purchase_status and that purchase ID. If the network shows what happened to it, the wallet is free again. If it was never sent, this version cannot free the wallet. You can buy with another wallet. `,
+    anchor: `This wallet is blocked by purchase ${id}. Its order record may or may not have been sent, so no new purchase can start from this wallet. Check it with dacs_purchase_status and that purchase ID. If the network shows what happened to it, the wallet is free again. If it was never sent, restart this server and try again: the wallet is free if the saved records prove that. You can buy with another wallet. `,
   };
   for (const [stage, text] of Object.entries(texts)) for (const [flag, end] of [[false, unpaid], [true, paying]]) {
     assert.equal(walletBlockedText(id, stage, flag), text + end);

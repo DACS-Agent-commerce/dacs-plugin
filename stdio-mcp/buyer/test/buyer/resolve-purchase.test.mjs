@@ -604,6 +604,7 @@ test('a started reservation is not given up while anything says that a write may
     'an order record that the journal calls done': {ports: entry({agreementAnchor: 'done'})}, 'an order record that the journal calls issued': {ports: entry({agreementAnchor: 'issued'})},
     'a payment that the journal calls issued': {ports: entry({payment: 'issued'})},
     'a claimed payment slot of the journal': {ports: slot('2:payment', 'issued')},
+    'an order record that was claimed and has no ending yet': {ports: slot('1:anchor-create', 'claimed')}, 'an order record that is closed as never sent': {ports: slot('1:anchor-create', 'unsent')},
     // Last, because it stays.
     'a claimed order record of the journal': {before: () => w.keepSlot(id, 'issued')},
   };
