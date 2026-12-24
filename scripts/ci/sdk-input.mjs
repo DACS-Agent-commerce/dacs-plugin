@@ -38,6 +38,7 @@ const ALIAS_SPEC = refused('alias-spec');
 const LOCAL_RESOLUTION = refused('lock-local-resolution');
 const IDENTITY_MISMATCH = refused('lock-identity-mismatch');
 const COMMITTED_ARCHIVE = refused('committed-archive');
+const SHRINKWRAP = refused('npm-shrinkwrap');
 const UNCLASSIFIABLE = unverifiable('unclassifiable-spec');
 const OPTIONAL_SDK = unverifiable('optional-sdk-dependency');
 const LEGACY = { state: 'legacy-unavailable', cause: 'recorded-legacy-file-vendor' };
@@ -119,7 +120,8 @@ function classifyLock(rootPath, lock) {
     if (!isPlainObject(record)) throw new GateInputError('lock-malformed', 'lock holds a record that is not an object');
     const constraints = CONSTRAINT_SECTIONS.flatMap((section) => sdkEntries(record[section], 'lock')
       .map(([name, spec]) => (key === '' && isRecordedLegacy(rootPath, name, spec) ? LEGACY : classifyConstraint(spec))));
-    return [...constraints, key === '' ? null : classifySdkRecord(rootPath, key, record)];
+    // npm ci also installs the packages that a shrinkwrap file inside such a package names, and this lock lists none of them. npm reads both spellings.
+    return [...constraints, record.hasShrinkwrap || record._hasShrinkwrap ? SHRINKWRAP : null, key === '' ? null : classifySdkRecord(rootPath, key, record)];
   }).filter(Boolean);
 }
 
@@ -170,6 +172,8 @@ async function checkRootPolicy(repo, { path: rootPath, optional }) {
   const present = await lstat(dir).then((found) => found.isDirectory(), () => false);
   if (!present) return { root: rootPath, ...(optional ? { state: 'absent', cause: 'optional-root-absent' } : unverifiable('root-absent')), records: [] };
   const findings = await findCommittedArchive(dir).catch((error) => [unverifiable(error.cause)]);
+  const shrinkwrap = await lstat(path.join(dir, 'npm-shrinkwrap.json')).then(() => SHRINKWRAP, (error) => (error.code === 'ENOENT' ? null : unverifiable('lock-unreadable')));
+  if (shrinkwrap) findings.push(shrinkwrap);
   try {
     const manifest = await readJsonObject(path.join(dir, 'package.json'), 'manifest');
     const manifestFindings = classifyManifest(rootPath, manifest);

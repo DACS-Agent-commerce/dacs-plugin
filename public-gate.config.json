@@ -37,6 +37,7 @@
     { "value": "api.github.com", "reason": "code host API that the identity signals call" },
     { "value": "raw.githubusercontent.com", "reason": "code host raw content that the identity signals read" },
     { "value": "gist.githubusercontent.com", "reason": "code host raw gist content that the identity signals read" },
+    { "value": "release-assets.githubusercontent.com", "reason": "GitHub redirects release downloads there, and the archive check must follow that redirect" },
     { "value": "registry.npmjs.org", "reason": "package registry the lockfiles resolve from" },
     { "value": "www.npmjs.com", "reason": "package registry pages the docs link to" },
     { "value": "x.com", "reason": "social site whose posts the identity signals read" },
@@ -129,7 +130,9 @@
     { "path": ".github/workflows/http-mcp-tests.yml", "rule": "R-HOST", "value": "mcr.microsoft.com", "context": "bare", "reason": "registry host of the digest-pinned test container image" },
     { "path": ".github/workflows/http-mcp-tests.yml", "rule": "R-ACCOUNT", "value": "v1.56.1-noble@sha256", "context": "email", "reason": "image tag and digest separator of the pinned test container, not an email address" },
     { "path": "http-mcp/Dockerfile", "rule": "R-ACCOUNT", "value": "22.23.3-bookworm-slim@sha256", "context": "email", "reason": "image tag and digest separator of the pinned base image, not an email address" },
-    { "path": "http-mcp/test/overnight-package.test.mjs", "rule": "R-ACCOUNT", "value": ".3-bookworm-slim@sha256", "context": "email", "reason": "image tag and digest separator in the test that checks the pinned base image, not an email address" }
+    { "path": "http-mcp/test/overnight-package.test.mjs", "rule": "R-ACCOUNT", "value": ".3-bookworm-slim@sha256", "context": "email", "reason": "image tag and digest separator in the test that checks the pinned base image, not an email address" },
+    { "path": "test/ci/workflows.test.mjs", "rule": "R-ACCOUNT", "value": "user@release-assets.githubusercontent.com", "context": "email", "reason": "made-up address; the test shows that such a redirect is refused" },
+    { "path": "test/ci/workflows.test.mjs", "rule": "R-ACCOUNT", "value": "pass@release-assets.githubusercontent.com", "context": "email", "reason": "made-up address; the test shows that such a redirect is refused" }
   ],
   "ipDispositions": [
     { "path": "http-mcp/public/portal/embedded-wallet/runtime-chunks/chunk-MUNJXEFH.mjs", "blob": "cf84237f13fb432bf0d8d1ec3936910c1444317a", "line": 5, "context": "P(\"<ip>\",\"", "sha256": "e9ec165c059f1c8d01edb61146307e0f2483cedc96eb8677c7280a16fa5a02f9", "reason": "ASN.1 object identifier in the generated wallet bundle, not an address" },
