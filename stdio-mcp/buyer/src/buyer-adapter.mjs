@@ -411,8 +411,9 @@ function createStart({ accountId, service, readers, guard, guards, lane, reconci
   async function endUnsentStart(owner, { purchaseId, operationId }) {
     const done = { ended: false, plan: 'none', reservation: 'none' };
     try {
-      // A claimed order record that was never sent has an ending of its own, which keeps both amounts reserved.
-      if (UNSENT_CLAIM.includes(slotOf(owner, purchaseId)?.writeState)) {
+      // A claimed order record that was never sent has an ending of its own, which keeps both amounts reserved, also once it is in the archive.
+      const slot = slotOf(owner, purchaseId) ?? journal.archivedApproval(owner, purchaseId)?.useIntents[ANCHOR_SLOT];
+      if (UNSENT_CLAIM.includes(slot?.writeState)) {
         demand(await reconciliation.release(owner, purchaseId), UNPROVEN);
         return Object.freeze({ ended: true, plan: 'retired', reservation: 'kept' });
       }
@@ -632,7 +633,7 @@ export function createBuyerAdapter({ accountId, service, protocol, readers, getL
   needFunctions(requirePassword, getListing, walletFor, assertPayeeAllowed, readers?.operation, readers?.operationByKey, readers?.history, readers?.token, reconciliation?.heldStep, ledger?.checkPurchase,
     anchorPermit?.withStep, savedPurchases?.savePurchase, savedPurchases?.getPurchase, savedPurchases?.saveCharge, savedPurchases?.getCharge);
   demand(isObject(binding), 'buyer_operation_refused');
-  const gates = createPurchaseGates({ service, journal, assertPayeeAllowed });
+  const gates = createPurchaseGates({ service, journal, assertPayeeAllowed, lane });
   const mapPurchaseView = createPurchaseViewMapper({ readers, guard, guards, clock, handoffTtlMs: PURCHASE_HANDOFF_TTL_MS, outcomeOf, heldStep: id => reconciliation.heldStep(id) });
   const pages = { page, terminal, guards, clock, showDecisionPage: showDecisionPage.bind({ page, terminal, guards, clock }) };
   const runStepFrame = createStepFrame({ readers, walletFor, guard, lane, reconciliation, journal, clock, gates });

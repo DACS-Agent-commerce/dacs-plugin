@@ -725,6 +725,12 @@ export function closedStages({approvals = {}, useIntents = {}}, id) {
   return Object.keys(slots).filter(slot => slots[slot].writeState !== 'approved').map(slot => stageOf(parseSlot(slot).kind)).filter(Boolean);
 }
 
+/** Whether purchase `id` claimed a paid write and each one it claimed is saved as never sent. Its amounts stay reserved. */
+export function isUnsentOnly({useIntents = {}}, id) {
+  const claimed = Object.entries(useIntents[id] ?? {}).filter(([slot, {writeState}]) => writeState !== 'approved' && stageOf(parseSlot(slot).kind));
+  return claimed.length > 0 && claimed.every(([, {writeState}]) => writeState === 'unsent');
+}
+
 /** The archive text that adds purchases `ids`, and the journal members left after they moved. The archive only grows. */
 export function movedApprovals(document, {moved}, ids) {
   const all = {...moved, ...Object.fromEntries(ids.map(id => [id, recordOf(document, id)]))}, approvals = without(document.approvals, ids);

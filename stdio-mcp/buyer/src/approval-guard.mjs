@@ -294,10 +294,10 @@ export function createApprovalGuard(ports) {
   /** Whether each purchase asked about has ended with nothing held. One ledger read serves them all, and no clear answer means no. */
   function overChecker() {
     let releasedStages;
-    return (purchaseId, claimed) => {
+    return (purchaseId, claimed, isUnsent) => {
       try {
         releasedStages ??= lane.releasedStages();
-        const released = releasedStages(purchaseId);
+        const released = releasedStages(purchaseId, isUnsent);
         return released !== null && claimed.every(stage => released.includes(stage)) && operationIsOver(readOperation(purchaseId));
       } catch { return false; }
     };

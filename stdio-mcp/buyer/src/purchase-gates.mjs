@@ -1,6 +1,7 @@
 // The checks that decide whether a purchase may start or go on. They sign, send and write nothing, and open no page, key or wallet.
 import { CREATE_STORAGE_RESERVE_OS, isOfflineWalletAgreement, OFFLINE_AGREEMENT_MODE, OperationError, PAID_WRITE_FEE_CEILING_OS } from '@kynesyslabs/dacs-client';
 import { claimIdentity, LISTING_ID, normalizeVersion } from './directory.mjs';
+import { isUnsentOnly } from './approval-records.mjs';
 import { archivableStages, purchaseRoom } from './journal.mjs';
 import { isPurchaseId } from './purchase-id.mjs';
 import { readPaymentNetworkFeeOs } from './purchase-store.mjs';
@@ -122,10 +123,12 @@ function unusedPurchaseId({ active, entries = {}, approvals = {}, useIntents = {
  * Purchases that `archivableStages` allows to move to the archive are left out of `approvals` and `useIntents`, and the
  * seal that a move leaves behind is counted, while their IDs stay in the `used` set. The gate does not read the ledger
  * or purchase store to ask `isOver`; the first approval makes that exact check after the Start page is answered, before anything is signed.
+ * Only for a purchase that sent nothing `isDayOver(purchaseId)` answers whether the day of its reservation is over.
  */
-export function approvalRecordHasRoom(snapshot) {
+export function approvalRecordHasRoom(snapshot, isDayOver = () => false) {
   const id = unusedPurchaseId(snapshot);
-  const movable = new Set(Object.keys(snapshot.approvals ?? {}).filter(each => archivableStages(snapshot, each, id) !== null));
+  const movable = new Set(Object.keys(snapshot.approvals ?? {}).filter(each => archivableStages(snapshot, each, id) !== null
+    && (!isUnsentOnly(snapshot, each) || isDayOver(each))));
   if (!movable.size) return purchaseRoom(snapshot, id).room;
   const drop = map => Object.fromEntries(Object.entries(map).filter(([each]) => !movable.has(each)));
   return purchaseRoom({
@@ -141,7 +144,7 @@ export function approvalRecordHasRoom(snapshot) {
  * returns nothing or throws. Throws buyer_operation_refused when a function is missing. Refusals of the journal, the client and the
  * list pass through unchanged.
  */
-export function createPurchaseGates({ service, journal, assertPayeeAllowed } = {}) {
+export function createPurchaseGates({ service, journal, assertPayeeAllowed, lane } = {}) {
   if (![service?.prepare, journal?.withLock, journal?.read, assertPayeeAllowed].every(member => typeof member === 'function')) refuse('buyer_operation_refused');
   /** Throws agreement_mode_required unless the saved purchase has the Agreement mode. */
   function agreement(operation) {
@@ -152,7 +155,9 @@ export function createPurchaseGates({ service, journal, assertPayeeAllowed } = {
     beforeNew: () => journal.withLock(async () => {
       const snapshot = await journal.read();
       requireFreeWallet(snapshot, false);
-      if (!approvalRecordHasRoom(snapshot)) throw markRefusalProof(new OperationError('approval_record_full', 'approval_record_full'), 'before-approval');
+      let released;
+      const isDayOver = id => { try { return (released ??= lane.releasedStages())(id, true) !== null; } catch { return false; } };
+      if (!approvalRecordHasRoom(snapshot, isDayOver)) throw markRefusalProof(new OperationError('approval_record_full', 'approval_record_full'), 'before-approval');
     }),
     /** The same wallet check in a step of `purchaseId`, which alone is left out. The caller holds the lock. `paying` picks the text. */
     async freeFor(purchaseId, { paying } = {}) { requireFreeWallet(await journal.read(), paying === true, purchaseId); },

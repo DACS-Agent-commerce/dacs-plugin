@@ -783,14 +783,16 @@ export function createReservationLane(options) {
 
   /**
    * Reads the ledger once and returns purchaseId → the frozen list of its released stages, or null while any debit,
-   * reservation, move, settlement or operator decision of that purchase is unfinished.
+   * reservation, move, settlement or operator decision of that purchase is unfinished. With `isUnsent`, for a purchase that sent nothing, a
+   * debit of an earlier day is finished too: it stays charged to that day.
    */
   function releasedStages() {
     const {reservations, moves, settlementIntents, resolutionAudit = []} = journal.liveView(), all = ledger.keyedAll();
     if (!Array.isArray(resolutionAudit) || resolutionAudit.some(row => !row?.purchaseId || !row.state)) return () => null;
-    return purchaseId => {
+    return (purchaseId, isUnsent = false) => {
+      const today = isUnsent && options.clock().toISOString().slice(0, 10);
       const own = row => row.purchaseId === purchaseId, records = all.filter(own), keys = STAGES.map(stage => stageKey(purchaseId, stage));
-      const unfinished = records.some(record => record.released !== true) ||
+      const unfinished = records.some(record => record.released !== true && !(isUnsent && record.day < today)) ||
         reservations.some(row => own(row) && (row.state === 'open' || (row.state === 'linked' && !records.some(record => record.key === row.key)))) ||
         moves.some(move => move.state === 'open' && keys.includes(move.key)) ||
         settlementIntents.some(intent => own(intent) && intent.state === 'open') ||

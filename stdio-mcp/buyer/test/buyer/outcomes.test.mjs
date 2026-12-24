@@ -250,7 +250,7 @@ test('only a missing or older ledger is called outdated: its code and its step t
 
 test('each plain refusal has its text and no raw error', () => {
   const nothing = 'Nothing was signed or paid.', texts = {
-    approval_record_full: 'The approval record on this computer is full, so no new purchase can start. Nothing was prepared, approved or paid. Finish or cancel your open purchases, then try again. If none is open, keep the record file and ask for help. Do not delete it.',
+    approval_record_full: 'The approval record on this computer is full, so no new purchase can start. Nothing was prepared, approved or paid. Finish or cancel your open purchases, then try again. A purchase that ended before its order record was sent makes room once the day of its reservation is over (UTC). If none is open, keep the record file and ask for help. Do not delete it.',
     purchase_charge_cap: `The fees and storage for this purchase would cost more than this buyer's limit. You were not asked to approve anything. ${nothing}`,
     approval_expired: `You did not answer in time. That is not an approval. ${nothing}`,
     approval_declined: `You declined. ${nothing}`,

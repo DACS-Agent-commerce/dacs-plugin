@@ -73,21 +73,23 @@ function mayBeUnrecorded(journal, owner, operation, purchaseId, stage, records) 
   // The client marks its intent as claimed before every handoff and keeps the mark when it drops the intent. An intent alone was never handed over.
   // A missing mark proves that, because no saved purchase is older than it: the purchase store is new here, and the journal refuses earlier versions.
   if (operation.state?.protocol?.walletAnchorClaimed === true) return true;
-  const {approvals, useIntents} = journal.approvalView(owner);
-  let slots;
-  try { slots = Object.hasOwn(approvals, purchaseId) ? useIntents[purchaseId] : journal.archivedApproval(owner, purchaseId)?.useIntents; } catch (error) {
-    // A missing or damaged archive may hold this purchase's claim. That says nothing about any other purchase.
-    if (error.code?.startsWith('approval_archive_')) return true;
-    throw error;
-  }
-  const slot = slots?.[ANCHOR_SLOT];
+  const slot = anchorSlot(journal, owner, purchaseId);
   // A slot without a state counts as issued, as it does for the journal.
   return !!slot && slot.writeState !== 'approved';
 }
 const ANCHOR_SLOT = '1:anchor-create';
+/** The saved order record of a purchase, or of a finished one in the archive. A missing or damaged archive may hold any state of it. */
+function anchorSlot(journal, owner, purchaseId) {
+  const {approvals, useIntents} = journal.approvalView(owner);
+  try { return (Object.hasOwn(approvals, purchaseId) ? useIntents[purchaseId] : journal.archivedApproval(owner, purchaseId)?.useIntents)?.[ANCHOR_SLOT]; } catch (error) {
+    // That says nothing about any other purchase.
+    if (error.code?.startsWith('approval_archive_')) return {};
+    throw error;
+  }
+}
 /** The saved order record of a purchase while the journal says that no request of it has started, or null. Only `release` ends such a one. */
 function unsentClaim(journal, owner, purchaseId) {
-  const slot = journal.approvalView(owner).useIntents[purchaseId]?.[ANCHOR_SLOT];
+  const slot = anchorSlot(journal, owner, purchaseId);
   return ['claimed', 'unsent'].includes(slot?.writeState) ? slot : null;
 }
 /** What the journal says about a stage's write: `issued`, `done` or another state. */
