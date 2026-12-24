@@ -1276,6 +1276,10 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
   return Object.freeze({
     reserveEffectIds, installRecoveryGate, currentBindingDigest, ...createRecoveryReaders({ db, accounts }),
     startupResult, owner, listings, purchases, starts, delivery, relayAccess,
+    // What the check after a restart reads and saves with, or null without a startup binding. No protocol: no step can follow.
+    restartParts: atStartup && Object.freeze({ chain, pathHeld: purchasePathHeld,
+      openSource: async () => (await nativeParts.keylessEvidenceSource({ admission: atStartup.admission, owner, journal: boundJournal, stopped, feeCeilingOs })).evidenceSourceCapability,
+      verifyDealOver: (stores) => createPurchaseService({ ...shared, ...stores, ...atStartup, stopped, feeCeilingOs }).verifyDeal }),
     bindingState: startupResult.ok ? { state: 'bound', recordId: TP1_APPROVED_IDENTITY_RECORD.recordId } : { state: 'refused', code: startupResult.failureCode },
     verifier: atStartup?.verifier ?? Object.freeze({ verify: async () => { throw refused(); } }),
     startupRefusal: (operationId, token) => (!startupResult.ok && ops.getByHandoff(operationId, token) ? refused() : null),

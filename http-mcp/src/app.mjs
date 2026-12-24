@@ -55,6 +55,7 @@ import { createOperationStore } from './operations.mjs';
 import { createDemosChainReader } from './sdk/chain-reader.mjs';
 import { createPurchasesOff, LISTING_VERIFICATION_OFF } from './sdk/activation-seams.mjs';
 import { createRecoveryGate, createRecoveryRows, recoverAtStartup, watchClosings } from './sdk/purchase-recovery.mjs';
+import { createRestartCheck, startRestartReadback } from './sdk/restart-readback.mjs';
 import { composeSdkPurchasesOn, preflightSwitchOn, releasePreparedOwner } from './sdk/switch-on.mjs';
 import { createStopFileCheck, createStopFileCheckSync } from './stop-file.mjs';
 import { createAgreementCreateRouter } from './portal/agreement-create-routes.mjs';
@@ -146,7 +147,7 @@ export async function createApp(options) {
 // The composition's relay views read the journal, so they close before it.
 async function closeApp(cleanup, { startupFailed = false } = {}) {
   for (const release of [
-    cleanup.stopWatching, cleanup.stopPurge, cleanup.drainPolls, cleanup.closeSteps, cleanup.closeMcp,
+    cleanup.stopRestartReadback, cleanup.stopWatching, cleanup.stopPurge, cleanup.drainPolls, cleanup.closeSteps, cleanup.closeMcp,
     cleanup.closeSdk, cleanup.closeJournal, cleanup.closeDatabase, cleanup.releaseOwner,
   ]) {
     if (!release) continue;
@@ -421,6 +422,13 @@ async function assembleApp(options, cleanup) {
   const purgeTimer = setInterval(() => authServer?.purgeExpired(), 10 * 60 * 1000);
   cleanup.stopPurge = () => clearInterval(purgeTimer);
   purgeTimer.unref();
+
+  // In the background: the server answers while the payments that may be out are read back.
+  if (sdk?.restartParts) {
+    const deliver = (args) => purchases.verifyDeal({ ...args, attachOnly: true })
+      .catch((error) => logger.warn('purchase_restart_delivery_failed', { operationId: args.operationId, cause: error?.code ?? 'unknown' }));
+    cleanup.stopRestartReadback = startRestartReadback({ ...createRestartCheck({ parts: sdk.restartParts, db, ops, coordinates, journal: clientJournal, held, deliver, now }), logger, now });
+  }
 
   const close = () => closeApp(cleanup);
   const switchOn = sdk ? Object.freeze({ ...sdk, routeInputs, tp1Relay }) : null;

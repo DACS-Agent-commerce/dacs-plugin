@@ -1,0 +1,206 @@
+// After a restart the purchases whose payment may be out are read back once, against the signed copy in the wallet journal. The
+// app, the client and the journal are the real ones; the node is scripted. The hold of the purchase path is lifted here, so that a
+// delivery can start; restart-paid-readback-held.test.mjs restarts with it standing.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import './helpers/lift-purchase-hold.mjs';
+
+const { createEphemeralWallet } = await import('./fixtures/wallet.mjs');
+const { RESTART_BOUNDS, createRestartCheck, startRestartReadback } = await import('../src/sdk/restart-readback.mjs');
+const { openDatabase } = await import('../src/store/database.mjs');
+const { databaseRows } = await import('./helpers/database-rows.mjs');
+const { includedAnswers, paidPurchase, until } = await import('./helpers/paid-readback-world.mjs');
+const { outsideRecovery, recoveryRow } = await import('./helpers/switch-on-world.mjs');
+
+const OTHER = createEphemeralWallet().address, HELD = 'recovery_readback_only';
+const started = (p) => p.services().ops.history(p.operationId).filter(({ type }) => type === 'restart_delivery_started').length;
+const held = async (p) => (await p.services().purchases.status(p.accountId, p.operationId)).recoveryHeld;
+const wait = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); });
+const nothingAsked = (p) => assert.deepEqual([p.node.sent, p.w.captured.walletRequests], [[], []], 'no confirm, no broadcast and no wallet request');
+
+/** Asserts that the check left the purchase as it was: held, unverified, its wallet blocked and no delivery started. */
+async function untouched(p, rows, journal, cause = HELD) {
+  assert.deepEqual(outsideRecovery(p.w.h), rows);
+  assert.deepEqual(await p.services().clientJournal.entries(), journal);
+  assert.equal(await held(p), true);
+  await assert.rejects(p.services().purchases.cancel({ accountId: p.accountId, operationId: p.operationId }), { code: 'recovery_held', details: { cause } });
+  assert.equal((await p.state()).blocked, true);
+  assert.deepEqual([p.deliveries, started(p)], [[], 0]);
+  nothingAsked(p);
+}
+
+for (const [name, reported] of [['whose hash was reported', true], ['whose broadcast answer was lost', false]]) {
+  test(`a purchase paid just before the restart, ${name}, becomes paid and verified, its hold ends and its delivery starts once, also over two more restarts`, async (t) => {
+    const p = await paidPurchase(t, { reported });
+    assert.equal(await p.restart(), 'verified');
+    const { status, hash, verified, blocked } = await p.state();
+    assert.deepEqual({ status, hash, verified, blocked }, { status: 'settled_verified', hash: p.signed.hash, verified: true, blocked: false });
+    await until(() => p.deliveries.length > 0);
+    assert.deepEqual([await held(p), recoveryRow(p.w.h, p.operationId).state, started(p)], [false, 'active', 1]);
+    const asked = p.node.asked.length;
+    assert.deepEqual([...p.node.asked].sort(), ['getBlockByNumber', 'getTransactionStatus', 'getTxByHash', 'getTxByHash'], 'the saved decision reads nothing a second time');
+    for (let again = 0; again < 2; again += 1) {
+      assert.equal(await p.restart(), 'verified');
+      assert.deepEqual([await held(p), started(p)], [false, 1]);
+    }
+    assert.deepEqual([p.deliveries, p.node.asked.length], [[p.operationId], asked], 'the saved result is not read again and no second delivery starts');
+    nothingAsked(p);
+  });
+}
+
+const failing = () => { throw new TypeError('fetch failed'); };
+// Each row is a restart with another answer of the node; `after` rows change it once the server is up.
+const UNCHANGED = [
+  ['the node does not know the payment', (node) => { node.status = { state: 'not_found' }; node.tx = null; }],
+  ['the payment is still pending', (node) => { node.status = { state: 'pending' }; node.tx.status = 'pending'; }],
+  ['the payment went to another payee', (node) => { Object.assign(node.tx.content, { to: OTHER, data: ['native', { nativeOperation: 'send', args: [OTHER, '2500000000'] }] }); }],
+  ['the payment has another amount', (node) => { node.tx.content.amount = node.tx.content.data[1].args[1] = '2500000001'; }],
+  ['the transaction failed while its status says included', (node) => { node.tx.status = 'failed'; }],
+  ['the block does not list the payment', (node) => { node.block.content.ordered_transactions = []; }],
+  ['the answer is unreadable', (node) => { node.status = 'included'; }],
+  ['the node breaks off while it answers', (node) => { node.during = failing; }],
+  ['the node is unreachable', (node) => { node.mode = 'unreachable'; }, true],
+  ['the node is on another chain', (node) => { node.chainIdentity = 'f'.repeat(64); }, true],
+];
+test('any other answer after a restart leaves the purchase as it was, held, with nothing sent and nothing delivered', async (t) => {
+  const p = await paidPurchase(t), { chainIdentity } = p.node, rows = outsideRecovery(p.w.h), journal = await p.services().clientJournal.entries();
+  const reset = () => Object.assign(p.node, includedAnswers(p.signed), { chainIdentity, mode: 'answer', during: undefined });
+  for (const [name, change, after] of UNCHANGED) {
+    await t.test(name, async () => {
+      reset();
+      if (!after) change(p.node);
+      assert.notEqual(await p.restart(after && (() => change(p.node))), 'verified');
+      await untouched(p, rows, journal);
+    });
+  }
+  reset();
+  assert.equal(await p.restart(), 'verified', 'the unchanged answer settles the same purchase');
+});
+
+test('a purchase stopped between the signature and the send stays held, and one without a saved signed copy is not read at all', async (t) => {
+  const p = await paidPurchase(t, { reported: false }), { clientJournal } = p.services(), row = await clientJournal.get(p.lane);
+  for (const key of [p.lane, p.intent]) await clientJournal.put(key, { ...row, stage: 'signed' });
+  Object.assign(p.node, { status: { state: 'not_found' }, tx: null });
+  let rows = outsideRecovery(p.w.h), journal = await clientJournal.entries();
+  assert.notEqual(await p.restart(), 'verified');
+  await untouched(p, rows, journal);
+
+  const q = await paidPurchase(t, { retained: false });
+  rows = outsideRecovery(q.w.h);
+  journal = await q.services().clientJournal.entries();
+  assert.equal(await q.restart(), 'no_signed_copy');
+  assert.deepEqual(q.node.asked, []);
+  await untouched(q, rows, journal);
+});
+
+test('a payment whose own journal entry is missing stays held, although the wallet lane still names it', async (t) => {
+  const p = await paidPurchase(t, { retained: 'lane' }), rows = outsideRecovery(p.w.h), journal = await p.services().clientJournal.entries();
+  assert.notEqual(await p.restart(), 'verified');
+  await untouched(p, rows, journal);
+});
+
+test('while another payment of the same wallet is open, neither purchase is changed', async (t) => {
+  const p = await paidPurchase(t), { db } = p.w.h.app, other = 'pur_another-open-one';
+  const copy = (table, key, changes) => {
+    const row = { ...db.prepare(`SELECT * FROM ${table} WHERE ${key} = ?`).get(p.operationId), [key]: other, ...changes }, names = Object.keys(row);
+    db.prepare(`INSERT INTO ${table} (${names}) VALUES (${names.map(() => '?')})`).run(...Object.values(row));
+  };
+  copy('operations', 'id', { idempotency_key: 'another', job_id: 'another', handoff_token_hash: 'another', status: 'payment_handoff' });
+  copy('write_coordinates', 'operation_id', { reported_tx_hash: null });
+  const rows = outsideRecovery(p.w.h), journal = await p.services().clientJournal.entries();
+  assert.equal(await p.restart(), 'another_payment_open');
+  assert.deepEqual(p.node.asked, []);
+  await untouched(p, rows, journal);
+});
+
+test('a purchase held for another reason is not read and stays held', async (t) => {
+  const p = await paidPurchase(t), { db } = p.w.h.app;
+  db.prepare('DELETE FROM wallets WHERE address = ?').run(p.wallet);
+  p.services().accounts.linkWallet({ accountId: p.accountId, address: p.wallet, challengeId: 'linked-again' });
+  const rows = outsideRecovery(p.w.h), journal = await p.services().clientJournal.entries();
+  await p.w.restart();
+  await wait(RESTART_BOUNDS.pauseMs + 500);
+  assert.deepEqual([p.outcomes(), p.node.asked], [[], []]);
+  await untouched(p, rows, journal, 'recovery_generation_changed');
+});
+
+test('with the client package held as a whole the purchase stays held after a restart', async (t) => {
+  const client = {}, p = await paidPurchase(t, { client }), rows = outsideRecovery(p.w.h), journal = await p.services().clientJournal.entries();
+  client.held = true;
+  assert.notEqual(await p.restart(), 'verified');
+  await untouched(p, rows, journal);
+});
+
+test('two servers on one data folder end the hold on both and start one delivery', async (t) => {
+  const p = await paidPurchase(t), logs = [];
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  p.node.during = () => gate;
+  await p.w.restart();
+  const second = await p.secondServer(logs);
+  // The first check waits for the node's answer until the second one is under way too.
+  await wait(RESTART_BOUNDS.pauseMs + 500);
+  assert.deepEqual([p.node.asked.length, p.outcomes(), p.outcomes(logs)], [1, [], []]);
+  release();
+  await until(() => p.outcomes().length > 0 && p.outcomes(logs).length > 0 && p.deliveries.length > 0);
+  assert.deepEqual([p.outcomes(), p.outcomes(logs)], [['verified'], ['verified']]);
+  assert.deepEqual([p.deliveries, started(p)], [[p.operationId], 1]);
+  for (const { services } of [p.w.h.app, second]) assert.equal((await services.purchases.status(p.accountId, p.operationId)).recoveryHeld, false);
+  nothingAsked(p);
+});
+
+test('the server answers while the check runs; closing it ends the check, and an answer of the node that comes later changes nothing', async (t) => {
+  const p = await paidPurchase(t);
+  let answer;
+  const late = new Promise((resolve) => { answer = resolve; });
+  p.node.during = (message, signal) => Promise.race([late, new Promise((_, reject) => { signal?.addEventListener('abort', () => reject(signal.reason)); })]);
+  await p.w.restart();
+  await until(() => p.node.asked.length > 0);
+  assert.equal((await fetch(`${p.w.h.origin}/health`)).status, 200);
+  const { db } = p.w.h.app, rows = databaseRows(db), { dataDir } = p.w.h, path = db.prepare('PRAGMA database_list').get().file;
+  assert.ok(path.startsWith(dataDir));
+  await p.w.h.app.close();
+  p.w.h.app.close = async () => {}; // The harness closes the app again at the end of the test.
+  answer();
+  await wait(200);
+  const reopened = openDatabase(path);
+  assert.equal(databaseRows(reopened), rows);
+  reopened.close();
+  assert.deepEqual([p.deliveries, p.node.sent], [[], []]);
+});
+
+test('a check that is ended after the client decided on its copy saves nothing', async (t) => {
+  const p = await paidPurchase(t), { db, services } = p.w.h.app, control = new AbortController(), holds = new Map([[p.operationId, HELD]]), deliver = [];
+  const { restartParts } = services.switchOn, rows = databaseRows(db);
+  const verifyDealOver = (stores) => { const verifyDeal = restartParts.verifyDealOver(stores); return async (request) => { const result = await verifyDeal(request); control.abort(); return result; }; };
+  const { check, due, close } = createRestartCheck({ parts: { ...restartParts, verifyDealOver }, db, ops: services.ops, coordinates: services.coordinates, journal: services.clientJournal, held: holds, deliver: (args) => deliver.push(args), now: Date.now });
+  const [purchase] = due();
+  assert.deepEqual({ ...purchase }, { operationId: p.operationId, accountId: p.accountId, wallet: p.wallet });
+  assert.equal(await check(purchase, control.signal), 'stopped');
+  await close();
+  assert.equal(databaseRows(db), rows);
+  assert.deepEqual([[...holds.keys()], deliver], [[p.operationId], []]);
+});
+
+/** Runs the check over `found` purchases with a clock that only its pauses and its reads move; a read takes `readMs`. */
+async function bounded(found, readMs) {
+  const logs = [], pauses = [], read = [];
+  let clock = 0, running = 0, closed = 0;
+  const note = (event, fields) => logs.push([event, fields.left ?? fields.outcome]);
+  const stop = startRestartReadback({ due: () => Array.from({ length: found }, (_, index) => ({ operationId: `purchase-${index}` })),
+    async check({ operationId }) { running += 1; assert.equal(running, 1, 'one at a time'); read.push([operationId, clock]); await null; clock += readMs; running -= 1; return 'pending'; },
+    close: async () => { closed += 1; }, drain: async () => {}, logger: { info: note, warn: note }, now: () => clock, pause: async (ms) => { pauses.push(ms); clock += ms; } });
+  await until(() => closed === 1);
+  await stop();
+  return { read, pauses, left: logs.filter(([event]) => event === 'purchase_restart_readback_left').map(([, count]) => count), clock };
+}
+test('one start reads at most 20 purchases, one at a time and a second apart, and begins none after 60 seconds', async () => {
+  assert.deepEqual(RESTART_BOUNDS, { purchases: 20, pauseMs: 1_000, totalMs: 60_000 });
+  const many = await bounded(25, 100);
+  assert.equal(many.read.length, 20);
+  assert.deepEqual(many.read.map(([id]) => id), Array.from({ length: 20 }, (_, index) => `purchase-${index}`));
+  assert.deepEqual([many.pauses, many.left], [Array(20).fill(1_000), [5]]);
+  const slow = await bounded(10, 18_000);
+  assert.deepEqual([slow.read.map(([, at]) => at), slow.left], [[1_000, 20_000, 39_000, 58_000], [6]]);
+  assert.deepEqual((await bounded(0, 1)).pauses, []);
+});
