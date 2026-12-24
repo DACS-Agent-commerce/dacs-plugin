@@ -318,6 +318,9 @@ const PLAN_KEPT = ['paid-write-permit-required', 'paid-write-callback-required',
 const ASK_AGAIN = ['paid_approval_stale', 'anchor_fee_changed'];
 const ENDED = ['agreement_rejected', 'cancelled', 'expired'], UNPROVEN = 'purchase_release_unproven', MISMATCH = 'purchase_reservation_invalid';
 const START_STAGES = ['agreementBeginRequest', 'agreementBeginAccept', 'agreementIdentity', 'agreementDelegation', 'agreementIdentityAccept', 'agreementContextAccept', 'agreementPlan', 'agreementSubmit', 'anchorReopen'];
+/** Where the client keeps the signed refusal of each of its three session requests. */
+const KEPT_REFUSALS = Object.freeze({ agreementBeginAccept: ({ sessionBegin }) => sessionBegin?.refusal, agreementDelegation: ({ sessionDelegation }) => sessionDelegation?.bootstrapRefusal,
+  agreementIdentityAccept: ({ sessionDelegation }) => sessionDelegation?.identityRefusal });
 const ORDER_RECORDED = 'The order is recorded on the network. Nothing is paid yet. The payment needs your approval on a page of its own.';
 const PAGE_ENDED = 'The page ended without an answer. The order record was not sent. Nothing was paid. Resuming this purchase is not available yet.';
 const KEPT = 'The reserved amount still counts toward the daily limit of the day it was reserved.';
@@ -416,12 +419,16 @@ function createStart({ accountId, service, readers, guard, guards, lane, journal
     return async ({ owner, wallet, operation, token, historyMark, markHistory }) => {
       const scope = { purchaseId, operationId, approval }, address = operation.terms.buyer.wallet, saved = () => readers.operation(purchaseId).state.protocol;
       // isUnanswered: a request may be without its answer. isOut: the CREATE may have been issued.
-      let mark = historyMark, isUnanswered = isResumed, isOut = false, isPageEnd = false, sellerRefusal = null;
+      let mark = historyMark, isUnanswered = false, isOut = false, isPageEnd = false, sellerRefusal = null;
       const outcomeAt = error => mapPurchaseView(readers.operation(purchaseId), { historyMark: mark, clientResult: error }).outcome;
-      /** What the step answers when it cannot go on. A fresh Start ends on any coded refusal with nothing open; a resumed step ends only after a declined/expired page or a signed seller refusal. Never during a stop. */
+      /**
+       * What the step answers when it cannot go on. A purchase whose end the client has saved is over. Otherwise a fresh Start ends on any coded
+       * refusal with nothing open, and a resumed step only after a declined or expired page or a signed seller refusal, new or already saved by
+       * the client. Never during a stop.
+       */
       function settle(error) {
         if (isOver(purchaseId)) return { isUnsent: !isOut };
-        const mayEnd = isResumed ? (isPageEnd || (!isUnanswered && error === sellerRefusal)) : !isUnanswered;
+        const mayEnd = isResumed ? isPageEnd || error === sellerRefusal : !isUnanswered;
         const isUnsent = !isOut && mayEnd && typeof error?.code === 'string' && !isStopped();
         return { isUnsent, clientResult: error ?? undefined, historyMark: mark, refusal: isUnsent && outcomeAt(error) };
       }
@@ -430,12 +437,14 @@ function createStart({ accountId, service, readers, guard, guards, lane, journal
         mark = markHistory();
         isUnanswered = true;
         const answer = await service[name](given).catch(thrown => {
-          // The client throws a signed refusal of the seller as an error of its own. Only its history says whose it is.
-          const isSellers = mark !== null && historyOf(readers, purchaseId)?.slice(mark).some(({ type, data }) => type === 'protocol_seller_session_refused' && data.code === thrown?.code);
+          // The client throws a signed refusal of the seller as an error of its own. Its history says whose a new one is. One that it has saved for
+          // this request it throws again without a new event.
+          const isNew = mark !== null && historyOf(readers, purchaseId)?.slice(mark).some(({ type, data }) => type === 'protocol_seller_session_refused' && data.code === thrown?.code);
+          const isSellers = isNew || (typeof thrown?.code === 'string' && KEPT_REFUSALS[name]?.(saved())?.error === thrown.code);
           const error = isSellers ? Object.assign(new OperationError(thrown.code, thrown.code), { answerClass: 'definite' }) : thrown;
           if (isSellers) sellerRefusal = error;
-          // Nothing is open after a refusal on this computer that saved nothing (fresh Start only), or after the seller refused the very first request.
-          const isLocal = !isResumed && error instanceof OperationError && error.answerClass === undefined && mark !== null && markHistory() === mark;
+          // Nothing is open after a refusal on this computer that saved nothing, or after the seller refused the very first request.
+          const isLocal = error instanceof OperationError && error.answerClass === undefined && mark !== null && markHistory() === mark;
           isUnanswered = !isLocal && outcomeAt(error).class !== 'refused';
           throw error;
         });
@@ -541,7 +550,7 @@ function createStart({ accountId, service, readers, guard, guards, lane, journal
         return await anchorPermit.withStep({ ...scope, stage: 'anchor', owner, wallet, guard, readOperation: () => readers.operation(purchaseId), readCharge: () => savedPurchases.getCharge(purchaseId, { owner }) }, drive);
       } catch (error) {
         if (beforeUsedSlot && ['approval_intent_invalid', 'approval_intent_missing'].includes(error?.code)) throw error;
-        if (approval !== 1) return { isUnsent: false, clientResult: error ?? undefined, historyMark: mark };
+        if (approval !== 1 && !isOver(purchaseId)) return { isUnsent: false, clientResult: error ?? undefined, historyMark: mark };
         return settle(error);
       }
     };

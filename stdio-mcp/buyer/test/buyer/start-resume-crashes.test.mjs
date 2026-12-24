@@ -59,8 +59,10 @@ test('a crash after any step of ending an unsent Start is finished by the next r
     await unlockKilled(home);
 
     // Reopen and run status: changes no byte.
+    const journalPath = join(home, readdirSync(home, { recursive: true }).find(name => name.endsWith('.purchases.json'))), beforeStart = readFileSync(journalPath, 'utf8');
     const w = await createStartWorld(t, { home, startAt: deadline + 2000, realReconciliation: true });
     const beforeStatus = readFileSync(w.journalFile, 'utf8');
+    if (expectUnmatched) assert.equal(beforeStatus, beforeStart);
     await w.buyer.status(id);
     assert.equal(readFileSync(w.journalFile, 'utf8'), beforeStatus);
     if (expectUnmatched) assert.equal(w.reconciliation.heldStep(id), 'unmatched-reservation');
@@ -138,6 +140,49 @@ test('a crash after any step of ending an unsent Start is finished by the next r
     const heldSaved = await badWorld.saved(cid);
     assert.deepEqual([held.status, heldSaved.held, held.diagnostics?.reservation, badWorld.count('lane.releaseUnsentStart')], ['cancelled', ['payment'], 'purchase_release_unproven', 1]);
     assert.equal(heldSaved.debits.find(d => d.stage === 'payment').settlements.length, 0);
+    await badWorld.close();
+
+    // A stop just before or just after the ledger takes the payment release, beside the finished revocation of the order record.
+    for (const when of ['before', 'after']) await t.test(`stopped ${when} the payment release beside a revoked anchor`, async t => {
+      const home = copyDir(t, cancelHome);
+      const cut = await startChild(t, { home, startAt: cDeadline + 1000, realReconciliation: true, killAt: { name: 'ledger.settle', call: 1, when }, resume: { stage: 'cleanup' } }).ended;
+      assert.equal(cut.signal, 'SIGKILL', cut.log);
+      await unlockKilled(home);
+      const next = await createStartWorld(t, { home, startAt: cDeadline + 2000, realReconciliation: true });
+      const open = await next.saved(cid);
+      assert.deepEqual([next.reconciliation.heldStep(cid), open.held], ['unmatched-reservation', when === 'before' ? ['payment'] : []]);
+      const finishedOp = await createStartResume(lastStartResumeParts())({ purchaseId: cid, operationId: cid, stage: 'cleanup' });
+      const done = await next.saved(cid);
+      assert.deepEqual([finishedOp.status, done.held, next.reconciliation.heldStep(cid), finishedOp.diagnostics?.reservation], ['cancelled', [], null, 'released']);
+      assert.ok(done.debits.every(d => d.released && d.settlements.length === 1));
+      assert.deepEqual([next.effects().keystoreEntries, next.pages.length, sentOf(next.effects())], [0, 0, NOTHING]);
+      await next.close();
+      const last = await createStartWorld(t, { home, startAt: cDeadline + 3000, realReconciliation: true });
+      assert.deepEqual([last.reconciliation.heldStep(cid), (await last.saved(cid)).held], [null, []]);
+    });
+
+    // The ledger refuses the revocation once with a coded error. The next start-up saves a new row, and the refused one says nothing more.
+    for (const kill of [null, 'before', 'after']) await t.test(`a revocation that the ledger refused once${kill ? `, stopped ${kill} the payment release` : ''}`, async t => {
+      const home = copyDir(t, cancelHome);
+      const refused = await createStartWorld(t, { home, startAt: START + HOUR / 60, realReconciliation: true, skipReconcileRun: true });
+      refused.ledger.settle = () => { throw Object.assign(new Error('ENOSPC'), { code: 'ENOSPC' }); };
+      assert.equal((await settle(refused.journal.withLock(owner => refused.reconciliation.run(owner)))).code, 'ENOSPC');
+      assert.deepEqual(JSON.parse(readFileSync(refused.journalFile, 'utf8')).settlementIntents.map(({ stage, state }) => [stage, state]), [['anchor', 'closed-refused']]);
+      await refused.close();
+      if (kill) {
+        const cut = await startChild(t, { home, startAt: cDeadline + 1000, realReconciliation: true, killAt: { name: 'ledger.settle', call: 1, when: kill }, resume: { stage: 'cleanup' } }).ended;
+        assert.equal(cut.signal, 'SIGKILL', cut.log);
+        await unlockKilled(home);
+      }
+      const next = await createStartWorld(t, { home, startAt: cDeadline + 2000, realReconciliation: true });
+      const ended = await createStartResume(lastStartResumeParts())({ purchaseId: cid, operationId: cid, stage: 'cleanup' });
+      const done = await next.saved(cid);
+      assert.deepEqual([ended.status, done.held, next.reconciliation.heldStep(cid), ended.diagnostics?.reservation], ['cancelled', [], null, 'released']);
+      assert.ok(done.debits.every(d => d.released && d.settlements.length === 1));
+      await next.close();
+      const last = await createStartWorld(t, { home, startAt: cDeadline + 3000, realReconciliation: true });
+      assert.deepEqual([last.reconciliation.heldStep(cid), (await last.saved(cid)).held], [null, []]);
+    });
   });
 
   // Half-released pair stays held without proof, with another purchase's proof, or with a second mismatch beside it; files unchanged.

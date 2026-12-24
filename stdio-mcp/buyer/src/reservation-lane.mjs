@@ -554,7 +554,8 @@ export function createReservationLane(options) {
     const pair = () => {
       let stages;
       try { ({stages} = inspect(purchaseId, {settling: i => i.settlementId.startsWith(UNSENT)})); } catch (cause) { refuse(UNPROVEN, cause); }
-      const rows = journal.liveView().settlementIntents.filter(i => i.purchaseId === purchaseId);
+      // A refused row never reached the ledger and says nothing about this release.
+      const rows = journal.liveView().settlementIntents.filter(i => i.purchaseId === purchaseId && i.state !== 'closed-refused');
       const [anchor, payment] = STAGES.map(stage => stages[stage]);
       const events = [anchor, payment].map(s => s.record?.settlements.map(e => e.id) ?? []);
       if (!anchor.record || !payment.record || payment.intent.binding || (anchor.intent.binding && anchor.intent.binding.operationId !== operationId)) refuse(UNPROVEN);

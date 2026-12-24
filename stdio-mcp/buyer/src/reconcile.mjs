@@ -165,7 +165,9 @@ function isRevokedAnchorId(purchaseId, id) {
     && /^(0|[1-9][0-9]*)$/.test(id.slice(prefix.length, -suffix.length));
 }
 /** Whether the lane freed both stages of a Start that sent nothing, including when reconciliation already revoked the bound anchor stage. */
-function isReleasedStart(records, intents, operation, view, purchaseId) {
+function isReleasedStart(records, allIntents, operation, view, purchaseId) {
+  // A refused row never reached the ledger. The lane leaves it out of the pair too.
+  const intents = allIntents.filter(row => row.state !== 'closed-refused');
   if (records.length !== 2 || intents.length !== 2 || !operationIsOver(operation)) return false;
   const doneMatch = (record, id) => record.released && record.settlements.length === 1 && record.settlements[0].id === id
     && Object.values(record.remaining).every(part => part === 0n)

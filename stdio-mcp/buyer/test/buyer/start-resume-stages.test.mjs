@@ -69,6 +69,9 @@ test('each Start stage continues at its own call and repeats no earlier seller r
       assert.equal(world.seller.requests.filter(r => r === route).length, 1, `${stage}: route ${route}`);
     }
     assert.deepEqual(checked, expectedSlots);
+    // Four messages in all. Only the one that was signed for the stopped call itself, and never saved, is signed again, over the same bytes.
+    const signed = world.argsOf('wallet.request').map(([{ params }]) => params[0]), isSignedAgain = ['agreementBeginAccept', 'agreementDelegation', 'agreementIdentityAccept', 'agreementSubmit'].includes(stage);
+    assert.deepEqual([new Set(signed).size, signed.length], [4, isSignedAgain ? 5 : 4], `${stage}: signed messages`);
   });
 
   await t.test('unknown stage refuses invalid_state', async t => {
@@ -188,5 +191,61 @@ test('a resumed step ends only after a declined or expired page or a signed sell
       const saved = await world.saved(id);
       assert.deepEqual([ended.status, saved.approval1.closed, saved.held, ended.diagnostics], ['cancelled', true, [], { ended: true, plan: 'none', reservation: 'released' }]);
     });
+
+    for (const [route, stage] of [['bootstrap', 'agreementDelegation'], ['identity', 'agreementIdentityAccept']]) {
+      await t.test(`signed seller refusal of ${stage} that the client has already saved`, async t => {
+        const world = await createStartWorld(t, { realReconciliation: true });
+        world.seller.refuse(route, REFUSAL);
+        const first = await finished(world, await world.buy()), id = first.id;
+        assert.deepEqual([first.operation.status, first.saved.held], ['agreement_pending', BOTH]);
+        const asked = world.seller.requests.length;
+        const ended = await createStartResume(lastStartResumeParts())({ purchaseId: id, operationId: id, stage, approval: 1 });
+        const saved = await world.saved(id);
+        assert.deepEqual([ended.status, saved.approval1.closed, saved.held, ended.diagnostics], ['cancelled', true, [], { ended: true, plan: 'none', reservation: 'released' }]);
+        assert.deepEqual([world.seller.requests.length, sentOf(world.effects())], [asked, NOTHING]);
+      });
+
+      await t.test(`new signed seller refusal of ${stage}`, async t => {
+        const world = await createStartWorld(t, { realReconciliation: true });
+        world.on(`service.${stage}`, () => { world.stop('pause'); throw coded('writes_stopped'); });
+        const { id } = await finished(world, await world.buy());
+        world.stop(null);
+        world.on(`service.${stage}`, null);
+        world.seller.refuse(route, REFUSAL);
+        const ended = await createStartResume(lastStartResumeParts())({ purchaseId: id, operationId: id, stage, approval: 1 });
+        const saved = await world.saved(id);
+        assert.deepEqual([ended.status, saved.approval1.closed, saved.held, ended.diagnostics], ['cancelled', true, [], { ended: true, plan: 'none', reservation: 'released' }]);
+        assert.deepEqual(sentOf(world.effects()), NOTHING);
+      });
+    }
+
+    await t.test('another error of a request whose earlier refusal is saved for a different request holds', async t => {
+      const world = await createStartWorld(t, { realReconciliation: true });
+      world.seller.refuse('bootstrap', REFUSAL);
+      const { id } = await finished(world, await world.buy());
+      world.on('service.agreementDelegation', async () => { throw new OperationError('seller_timeout', 'seller_timeout'); });
+      const held = await createStartResume(lastStartResumeParts())({ purchaseId: id, operationId: id, stage: 'agreementDelegation', approval: 1 });
+      const saved = await world.saved(id);
+      assert.deepEqual([held.status, saved.approval1.closed === true, saved.held, world.count('service.cancel')], ['agreement_pending', false, BOTH, 0]);
+    });
+  });
+});
+
+test('under a renewed approval an ending that the client saved is cleaned up, and any other error holds', async t => {
+  for (const status of ['agreement_rejected', 'expired']) await t.test(status, async t => {
+    const world = await createStartWorld(t, { realReconciliation: true });
+    world.on('service.agreementContextAccept', () => { world.stop('pause'); throw coded('writes_stopped'); });
+    const { id } = await finished(world, await world.buy());
+    world.stop(null);
+    world.on('service.agreementContextAccept', null);
+    await recordRenewal(world, id);
+    world.on('service.agreementPlan', async () => {
+      world.ops.transition(id, 'agreement_pending', status, {});
+      throw new OperationError('invalid_state', 'invalid_state');
+    });
+    const ended = await createStartResume(lastStartResumeParts())({ purchaseId: id, operationId: id, stage: 'agreementContextAccept', approval: 'R' });
+    const saved = await world.saved(id);
+    assert.deepEqual([ended.status, saved.approval1.closed, saved.held, ended.diagnostics], [status, true, [], { ended: true, plan: 'none', reservation: 'released' }]);
+    assert.deepEqual([world.count('service.cancel'), world.count('lane.releaseUnsentStart'), sentOf(world.effects())], [0, 1, NOTHING]);
   });
 });

@@ -38,7 +38,8 @@ function isRevokedAnchorId(purchaseId, id) {
  * anchor revocation), return its stored Approval 1 close revision; otherwise return null so the gate refusal stands untouched.
  */
 function openUnsentClosedRev(view, purchaseId, operationId) {
-  const allIntents = view?.settlementIntents ?? [], ownIntents = allIntents.filter(row => row.purchaseId === purchaseId);
+  // A refused row never reached the ledger. The lane leaves it out of the pair too.
+  const allIntents = view?.settlementIntents ?? [], ownIntents = allIntents.filter(row => row.purchaseId === purchaseId && row.state !== 'closed-refused');
   if (ownIntents.length !== 2 || allIntents.some(row => row.purchaseId !== purchaseId && row.state === 'open')) return null;
   const byStage = Object.fromEntries(ownIntents.map(row => [row.stage, row]));
   if (!byStage.anchor || !byStage.payment) return null;
