@@ -344,6 +344,7 @@ test('broadcastTaken accepts real node and loopback answers and refuses extra.tx
   for (const refused of [
     { result: 200, response: { hash }, extra: { txHash: other } },
     { result: 200, response: null, extra: { txHash: hash } },
+    { result: 200, response: null, extra: { hash } },
     { ...native, extra: { ...native.extra, published: false } },
     { result: 200, response: { hash }, extra: { disposition: 'rejected' } },
     { result: 200, response: { hash }, extra: { disposition: null } },
