@@ -651,7 +651,9 @@ test("the production composition reads the Listing through the chain reader on t
 
 // The refusals that dacs_buy passes from any error, written out in full: a change to the list has to be made here too. The buyer's own refusals
 // come as one closed class of error, and only their code passes.
-const shown = 'funded_purchase_unavailable approval_expiry_invalid directory_origin_required testnet_admission_refused approval_terminal_unavailable'.split(' ');
+const shown = 'funded_purchase_unavailable approval_expiry_invalid directory_origin_required testnet_admission_refused approval_terminal_unavailable keystore_passphrase_unavailable'.split(' ');
+// The listed reasons that carry their own fixed text.
+const withText = ['approval_record_full', 'keystore_passphrase_unavailable'];
 // Returns the refusal of dacs_buy when the buyer fails with a given value. A result has these three members only.
 async function failing(t) {
   let failure;
@@ -673,8 +675,8 @@ test('dacs_buy gives every listed reason exactly and no other code of this serve
     'listing_mismatch', 'listing_revoked', 'payee_mismatch', ...shown]) assert.ok(codes.has(code), code);
   for (const code of codes) {
     await refuse(Error(code), closed);
-    await refuse(Object.assign(Error('private ' + link), { code, path: link, details: { amount: '9' } }), shown.includes(code) ? { code } : closed);
-    await refuse(new OperationError(code, 'private ' + link, { path: link, amount: '9' }), { code, ...code === 'approval_record_full' && { message: plainRefusal(code) } });
+    await refuse(Object.assign(Error('private ' + link), { code, path: link, details: { amount: '9' } }), shown.includes(code) ? { code, ...withText.includes(code) && { message: plainRefusal(code) } } : closed);
+    await refuse(new OperationError(code, 'private ' + link, { path: link, amount: '9' }), { code, ...withText.includes(code) && { message: plainRefusal(code) } });
   }
   assert.equal(log.mock.callCount(), 0);
 });

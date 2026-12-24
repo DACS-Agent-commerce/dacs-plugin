@@ -48,7 +48,7 @@ function setup(t) {
   const env = {
     DACS_BUYER_WALLET_MODE: 'keystore', DEMOS_NETWORK: 'testnet', DEMOS_WALLET_MODE: 'purchase-only',
     DEMOS_MCP_ENABLE_WRITES: '1', DEMOS_DAILY_CAP_DEM: '100', DEMOS_STATE_DIR: dir, DEMOS_KEYSTORE: key,
-    DEMOS_RPC_URL: rpcUrl, DACS_DIRECTORY_ORIGIN: origin,
+    DEMOS_RPC_URL: rpcUrl, DACS_DIRECTORY_ORIGIN: origin, DEMOS_KEYSTORE_PASSPHRASE: 'TEST-runtime-password',
   };
   const events = [], requests = [], node = { previousHash: DEC16_TESTNET.chainIdentity, delay: null };
   const fetchImpl = async (url, init) => {

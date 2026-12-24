@@ -3,10 +3,11 @@
 // member of dacsProtocol built by the factory itself. Also covers client disconnect and stopWithClient wiring.
 import assert from 'node:assert/strict';
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { chmodSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { inspect } from 'node:util';
 import { doubles } from '../helpers/purchase-doubles.mjs';
 
 process.env.NODE_ENV = 'test';
@@ -25,6 +26,7 @@ const { SpendLedger } = await import('../../dist/spend.js');
 const { DEC16_BLOCK_ONE_HASH } = await import('../../src/admission.mjs');
 const { stepFeeCeilings } = await import('../../src/fee-ceilings.mjs');
 const { createPurchaseFactory, createPurchaseRuntime, listingPortFor } = await import('../../src/runtime.mjs');
+const { createPurchaseTools } = await import('../../src/buyer-adapter.mjs');
 const { stopWithClient } = await import('../../src/server.mjs');
 const { createApprovalTerminal } = await import('../../src/approval-terminal.mjs');
 const { signEnrollmentAnswer, trustedNode } = await import('../helpers/enrollment-proof-fixture.mjs');
@@ -51,7 +53,7 @@ const reply = (url, body, status = 200) => Object.defineProperty(Response.json(b
 const settle = promise => Promise.resolve(promise).then(value => ({ code: null, value }), error => ({ code: error?.code ?? error?.name, message: error?.message, error }));
 
 /** Derive a deterministic buyer keystore through the client's own wallet loader (never preloading demosdk). */
-async function createBuyerKeystore(dir, fetchImpl, clock) {
+async function createBuyerKeystore(dir, fetchImpl, clock, keystorePath) {
   const phrase = entropyToMnemonic(new Uint8Array(32).fill(5), wordlist);
   const key = new TextEncoder().encode(phrase);
   const bootDir = join(dir, 'boot');
@@ -67,7 +69,6 @@ async function createBuyerKeystore(dir, fetchImpl, clock) {
       participantImplementations: { entriesFor: () => [] }, approve: async () => false,
     });
     const address = bootstrap.wallet.getPublicAccount().address;
-    const keystorePath = join(dir, 'buyer.keystore');
     writeKeystore(keystorePath, encryptMnemonic(phrase, PASSPHRASE, { N: 2 ** 14, address }));
     return { keystorePath, address };
   } finally {
@@ -105,8 +106,12 @@ async function countWalletSignatures(t) {
 /**
  * Stand up a real purchase factory with a scripted node, Directory and seller.
  * Every member of `dacsProtocol` is built by `createPurchaseFactory` itself.
+ * `password({dir, stateDir})` returns the settings that say where the keystore's password is. With `isDefaultKeystore` the keystore lies where
+ * the server looks for it when `DEMOS_KEYSTORE` is unset.
  */
 async function createFactoryWorld(t, {
+  password = () => ({ DEMOS_KEYSTORE_PASSPHRASE: PASSPHRASE }),
+  isDefaultKeystore = false,
   answer = () => 'approve',
   onPagePrepared = null,
   onBroadcast = null,
@@ -272,7 +277,7 @@ async function createFactoryWorld(t, {
     return nativeFetch(input, init);
   });
 
-  const { keystorePath, address } = await createBuyerKeystore(dir, nodeFetch, clock);
+  const { keystorePath, address } = await createBuyerKeystore(dir, nodeFetch, clock, isDefaultKeystore ? join(stateDir, 'wallet.keystore.json') : join(dir, 'buyer.keystore'));
   const sigs = await countWalletSignatures(t);
   const disconnect = new AbortController();
   const links = [], visits = [];
@@ -302,8 +307,8 @@ async function createFactoryWorld(t, {
     DEMOS_MCP_ENABLE_WRITES: '1',
     DEMOS_DAILY_CAP_DEM: '1000',
     DEMOS_STATE_DIR: stateDir,
-    DEMOS_KEYSTORE: keystorePath,
-    DEMOS_KEYSTORE_PASSPHRASE: PASSPHRASE,
+    ...(!isDefaultKeystore && { DEMOS_KEYSTORE: keystorePath }),
+    ...password({ dir, stateDir }),
     DEMOS_RPC_URL: RPC_URL,
     DACS_DIRECTORY_ORIGIN: DIRECTORY_ORIGIN,
   }, {
@@ -379,6 +384,26 @@ async function createFactoryWorld(t, {
   const request = { listingId: LISTING_ID, version: 1, seller: SELLER.claim };
   const budgetLedger = () => new SpendLedger(`${keystorePath}.purchase-budget`, 10_000n * DEM, () => new Date(clock.now()), stateDir);
   return { dir, stateDir, keystorePath, address, clock, node, sigs, seller, factory, port, disconnect, links, visits, request, purchaseConfig, budgetLedger };
+}
+
+const NO_PASSWORD = {
+  code: 'keystore_passphrase_unavailable',
+  message: 'The password of your keystore could not be read. Name a file that only you can read (chmod 600) in DEMOS_KEYSTORE_PASSPHRASE_FILE, or set DEMOS_KEYSTORE_PASSPHRASE, and restart the server. The refused step opened no wallet and sent nothing.',
+};
+/** Put this text into a fresh file with exactly these permissions. */
+function putFile(path, text, mode = 0o600) {
+  rmSync(path, { recursive: true, force: true });
+  writeFileSync(path, text);
+  chmodSync(path, mode);
+}
+/** Everything this process writes from now on, as `{stdout, stderr}`. It is still written. The test runner writes its own messages to stdout. */
+function watchOutput(t) {
+  const seen = { stdout: '', stderr: '' };
+  for (const name of Object.keys(seen)) {
+    const { write } = process[name];
+    t.mock.method(process[name], 'write', function written(chunk, ...rest) { seen[name] += Buffer.from(chunk); return Reflect.apply(write, this, [chunk, ...rest]); });
+  }
+  return seen;
 }
 
 test('a real purchase runs through createPurchaseFactory up to the recorded Agreement with no test-supplied dacsProtocol members', async t => {
@@ -521,6 +546,107 @@ test('when the client leaves after a yes, no later step runs and an uncertain se
     assert.equal(op.state.protocol.walletAnchorClaimed, true);
     const debits = w.budgetLedger().keyedAll().filter(r => r.purchaseId === view.purchaseId);
     assert.deepEqual(debits.filter(r => !r.released).map(r => r.stage).sort(), ['anchor', 'payment']);
+  });
+});
+
+const named = { fileOf: ({ dir }) => join(dir, 'unlock'), settings: file => ({ DEMOS_KEYSTORE_PASSPHRASE_FILE: file }) };
+for (const [name, { isDefaultKeystore = false, fileOf, settings, put = (file, text) => putFile(file, text + '\n') }] of Object.entries({
+  'the file that is named': named,
+  'a private file that the named link leads to': { ...named, put: (file, text) => { putFile(file + '.target', text); rmSync(file, { force: true }); symlinkSync(file + '.target', file); } },
+  'the default file beside the default keystore': { isDefaultKeystore: true, fileOf: ({ stateDir }) => join(stateDir, 'wallet.passphrase'), settings: () => ({}) },
+})) {
+  test(`a purchase opens its wallet with the password that is in ${name} when the wallet opens`, async t => {
+    const output = watchOutput(t), EARLIER = 'TEST-an-earlier-password';
+    let file;
+    const w = await createFactoryWorld(t, {
+      isDefaultKeystore,
+      password(folders) { put(file = fileOf(folders), EARLIER); return settings(file); },
+      // The checks before the first approval find another password, so a kept one would not open the wallet.
+      answer({ kind }) { if (kind === 'start') put(file, PASSPHRASE); return 'approve'; },
+    });
+    const { adapter } = await w.factory.get(), answer = await settle(adapter.buy(w.request));
+    await Promise.allSettled(w.visits);
+    assert.equal(answer.code, null, answer.message);
+    assert.equal(answer.value.status, 'awaiting_approval', JSON.stringify(answer.value));
+    assert.deepEqual([w.sigs.transactions, w.node.broadcasts], [1, 1], 'the wallet opened and signed one CREATE');
+    await w.factory.close();
+    const everything = output.stdout + output.stderr + inspect(answer, { depth: Infinity });
+    for (const secret of [PASSPHRASE, EARLIER]) assert.ok(!everything.includes(secret), 'the password is nowhere');
+  });
+}
+
+test('a factory keeps no password: when the file goes away during the approval, the next wallet does not open', async t => {
+  let file;
+  const w = await createFactoryWorld(t, {
+    password: folders => { putFile(file = named.fileOf(folders), PASSPHRASE); return named.settings(file); },
+    // The second page belongs to the first wallet. Its no ends the first purchase, so that another one may begin on the third.
+    answer({ number }) { if (number === 3) rmSync(file); return number === 2 ? 'deny' : 'approve'; },
+  });
+  const { adapter } = await w.factory.get(), first = await settle(adapter.buy(w.request)), signed = w.sigs.messages;
+  assert.ok(signed > 0, `the first wallet opened: ${inspect(first)}`);
+  const second = await settle(adapter.buy({ ...w.request, newPurchase: true }));
+  await Promise.allSettled(w.visits);
+  assert.equal(second.code, NO_PASSWORD.code, inspect(second));
+  assert.deepEqual([w.links.length, w.sigs.messages, w.sigs.transactions], [3, signed, 0], 'the second purchase was approved and signed nothing');
+});
+
+test('with both sources set the setting is used, right or wrong, as the other server does', async t => {
+  const both = (setting, inFile) => ({ dir }) => {
+    putFile(join(dir, 'unlock'), inFile);
+    return { DEMOS_KEYSTORE_PASSPHRASE: setting, DEMOS_KEYSTORE_PASSPHRASE_FILE: join(dir, 'unlock') };
+  };
+  const buy = async password => {
+    const w = await createFactoryWorld(t, { password }), answer = await settle((await w.factory.get()).adapter.buy(w.request));
+    await Promise.allSettled(w.visits);
+    await w.factory.close();
+    t.mock.restoreAll();
+    return { code: answer.code, signed: w.sigs.transactions, text: inspect(answer, { depth: Infinity }) };
+  };
+  const right = await buy(both(PASSPHRASE, 'TEST-another-password'));
+  assert.deepEqual([right.code, right.signed], [null, 1]);
+  const wrong = await buy(both('TEST-another-password', PASSPHRASE));
+  assert.deepEqual([wrong.code, wrong.signed], ['keystore_unlock_failed', 0]);
+  for (const { text } of [right, wrong]) for (const secret of [PASSPHRASE, 'TEST-another-password']) assert.ok(!text.includes(secret));
+});
+
+test('a password that cannot be read refuses before any approval and before anything is reserved, and nothing shows the password or its file', async t => {
+  const broken = {
+    'no file': () => {},
+    'an empty file': file => putFile(file, ''),
+    'a file with only a line end': file => putFile(file, '\n'),
+    ...Object.fromEntries([0o640, 0o620, 0o610, 0o604, 0o602, 0o601].map(mode => [`a file with mode ${mode.toString(8)}`, file => putFile(file, PASSPHRASE, mode)])),
+    'a file that its owner cannot read': file => putFile(file, PASSPHRASE, 0o000),
+    'a folder': file => mkdirSync(file, { mode: 0o700 }),
+    'a link to nothing': (file, target) => symlinkSync(target, file),
+    'a link to a file that others can read': (file, target) => { putFile(target, PASSPHRASE, 0o644); symlinkSync(target, file); },
+  };
+  for (const [name, put] of Object.entries(broken)) await t.test(name, async t => {
+    const output = watchOutput(t), errors = [], answers = [];
+    let file;
+    const w = await createFactoryWorld(t, { password: ({ dir }) => ({ DEMOS_KEYSTORE_PASSPHRASE_FILE: file = join(dir, 'unlock') }) }), target = join(w.dir, 'target');
+    const clear = () => { for (const path of [file, target]) rmSync(path, { recursive: true, force: true }); };
+    const refused = async (run, when) => {
+      const before = w.budgetLedger().remainingToday(), { code, error } = await settle(run());
+      assert.equal(code, NO_PASSWORD.code, `${when}: ${inspect(error)}`);
+      assert.deepEqual([error.message, 'cause' in error], [NO_PASSWORD.code, false], when);
+      errors.push(error);
+      assert.equal(w.budgetLedger().remainingToday(), before, `${when}: the daily limit is unchanged`);
+      assert.deepEqual(w.budgetLedger().keyedAll(), [], `${when}: nothing is reserved`);
+      assert.deepEqual([w.links.length, w.sigs, w.node.confirms, w.node.broadcasts, w.seller.requests], [0, { messages: 0, transactions: 0 }, 0, 0, []], `${when}: nobody was asked, and nothing was signed or sent`);
+    };
+    clear(); put(file, target);
+    await refused(() => w.factory.get(), 'building');
+    assert.equal(w.factory.built(), false);
+
+    // The same factory builds once the file can be read. A later purchase checks the file again.
+    clear(); putFile(file, PASSPHRASE);
+    const { adapter } = await w.factory.get();
+    clear(); put(file, target);
+    await refused(() => adapter.buy(w.request), 'buying');
+    answers.push(await createPurchaseTools(adapter).buy(w.request));
+    assert.deepEqual(answers, [{ result: NO_PASSWORD, isError: true }]);
+    const everything = output.stdout + output.stderr + inspect([errors, answers], { depth: Infinity, showHidden: true });
+    for (const secret of [PASSPHRASE, file, target]) assert.ok(!everything.includes(secret), secret);
   });
 });
 

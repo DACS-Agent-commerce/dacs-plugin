@@ -102,6 +102,7 @@ function limitsOf({stepFeeCeilings, readOperation}, {purchaseId, operationId, pr
  * `trackStep`, `enterPass` and `closing`.
  * - A missing or malformed input throws purchase_composition_invalid with `details.field` before the keystore is read. So does a payment step
  *   without its saved purchase, and a fee limit above the installed one. A refusal of the client passes unchanged.
+ * - `keystore.passphrase()` is asked once for each wallet, after every other check, and its answer is not kept. What it throws passes unchanged.
  * - runStep(work, {feeCeilingOs}) runs `work` in one pass, alone on the connection and at most PURCHASE_PASS_WINDOW_MS after it got it, under
  *   the step's fee limit or a lower one. Right before each signature and each send the chain, the stop and the step's two checks are asked again.
  * - close() resolves once the session has closed, and is one close however often it is called. Later passes, and an opening or a pass while the
@@ -123,14 +124,14 @@ export function createStepSessionOpener(inputs = {}) {
   async function openView(lockOwner, given, letGo) {
     requireAll({
       owner: has(owner, 'acquireConnectionFence', 'currentLocal', 'getContext'), durableJournal: has(durableJournal, ...JOURNAL),
-      'keystore.path': isText(keystore?.path) && isAbsolute(keystore.path), 'keystore.passphrase': isText(keystore?.passphrase), 'keystore.address': isAddress(keystore?.address),
+      'keystore.path': isText(keystore?.path) && isAbsolute(keystore.path), 'keystore.passphrase': isFunction(keystore?.passphrase), 'keystore.address': isAddress(keystore?.address),
       'chain.identityRecord': isObject(identityRecord ?? null), 'chain.listings': has(listings, 'isRegistered'), 'chain.purchases': has(purchases, 'findByJobId'),
       'chain.participantImplementations': has(participantImplementations, 'entriesFor'), stopped: isFunction(stopped), clock: has(clock, 'now'),
       'router.signerFor': has(router, 'signerFor'), 'router.withSession': has(router, 'withSession'), stepFeeCeilings: isFunction(stepFeeCeilings), readOperation: isFunction(readOperation),
     });
     const step = checkedStep(lockOwner, given), {sessionCeilingOs, passCeilingOs} = limitsOf(inputs, step);
     if (closer.closing()) throw closedNow();
-    const composition = await openKeystoreWalletSession({keystorePath: keystore.path, passphrase: keystore.passphrase, expectedAddress: keystore.address, owner, journal: durableJournal,
+    const composition = await openKeystoreWalletSession({keystorePath: keystore.path, passphrase: keystore.passphrase(), expectedAddress: keystore.address, owner, journal: durableJournal,
       identityRecord, listings, purchases, participantImplementations, approve: step.approve, stopped, clock, feeCeilingOs: sessionCeilingOs});
     let release, ending;
     try {

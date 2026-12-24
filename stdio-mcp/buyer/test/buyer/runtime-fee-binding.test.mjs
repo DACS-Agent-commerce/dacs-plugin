@@ -48,7 +48,7 @@ test('the factory checks the installed fee ceiling before service construction a
   const { purchaseConfig } = await createPurchaseRuntime({
     DACS_BUYER_WALLET_MODE: 'keystore', DEMOS_NETWORK: 'testnet', DEMOS_WALLET_MODE: 'purchase-only',
     DEMOS_MCP_ENABLE_WRITES: '1', DEMOS_DAILY_CAP_DEM: '100', DEMOS_STATE_DIR: dir, DEMOS_KEYSTORE: key,
-    DEMOS_RPC_URL: rpcUrl, DACS_DIRECTORY_ORIGIN: 'https://directory.invalid',
+    DEMOS_RPC_URL: rpcUrl, DACS_DIRECTORY_ORIGIN: 'https://directory.invalid', DEMOS_KEYSTORE_PASSPHRASE: 'TEST-runtime-password',
   }, { fetchImpl, now: () => 1_700_000_000_000, purchaseConfig: { trustedNode, approvalOrigin: 'https://buyer.invalid' } });
 
   const factory = createPurchaseFactory(purchaseConfig, {

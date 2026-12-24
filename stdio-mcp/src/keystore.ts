@@ -6,8 +6,8 @@
  * or passed to the model; every loaded secret is registered with the SecretGuard.
  */
 import { createCipheriv, createDecipheriv, randomBytes, scryptSync } from 'node:crypto';
-import { existsSync, readFileSync, statSync, writeFileSync } from 'node:fs';
-import type { Config } from './config.js';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { assertPrivateFile, readPassphrase, type Config } from './config.js';
 import type { SecretGuard } from './secrets.js';
 
 export interface KeystoreFile {
@@ -68,14 +68,6 @@ export function decryptKeystore(ks: KeystoreFile, passphrase: string): string {
   }
 }
 
-function assertPrivateFile(path: string, what: string): void {
-  const st = statSync(path);
-  if (!st.isFile()) throw new Error(`${what} is not a regular file`);
-  if (process.platform !== 'win32' && (st.mode & 0o077) !== 0) {
-    throw new Error(`${what} must not be readable by group/others (chmod 600 ${path})`);
-  }
-}
-
 function validateMnemonic(m: string): string {
   const words = m.trim().split(/\s+/);
   if (![12, 15, 18, 21, 24].includes(words.length) || !words.every((w) => /^[a-z]+$/.test(w))) {
@@ -101,13 +93,7 @@ export function setSessionPassphrase(p: string | null): void {
 export function loadMnemonic(cfg: Config, guard: SecretGuard): string {
   if (cfg.keystorePath) {
     if (!existsSync(cfg.keystorePath)) throw new NoWalletError(cfg.keystorePath);
-    let pass = cfg.keystorePassphrase ?? sessionPassphrase ?? undefined;
-    if (!pass && cfg.keystorePassphraseFile && existsSync(cfg.keystorePassphraseFile)) {
-      assertPrivateFile(cfg.keystorePassphraseFile, 'keystore passphrase file');
-      // the file holds the passphrase plus one trailing newline; onboarding refuses passphrases with edge whitespace
-      pass = readFileSync(cfg.keystorePassphraseFile, 'utf8').replace(/\r?\n$/, '');
-    }
-    if (!pass) throw new Error('the keystore needs a passphrase (DEMOS_KEYSTORE_PASSPHRASE or DEMOS_KEYSTORE_PASSPHRASE_FILE)');
+    const pass = readPassphrase(cfg, sessionPassphrase);
     guard.register(pass);
     assertPrivateFile(cfg.keystorePath, 'keystore');
     const ks = JSON.parse(readFileSync(cfg.keystorePath, 'utf8')) as KeystoreFile;

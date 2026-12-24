@@ -94,6 +94,7 @@ const PLAIN = Object.freeze({
   purchase_budget_cap_exceeded: `Your daily limit does not allow this purchase now. You were not asked to approve anything. ${NOTHING}`,
   approval_card_invalid: `The text to sign could not be shown in full, so you were not asked. ${NOTHING}`,
   approval_prompt_mismatch: `The text to sign is not the text you were shown. ${NOTHING}`,
+  keystore_passphrase_unavailable: 'The password of your keystore could not be read. Name a file that only you can read (chmod 600) in DEMOS_KEYSTORE_PASSPHRASE_FILE, or set DEMOS_KEYSTORE_PASSPHRASE, and restart the server. The refused step opened no wallet and sent nothing.',
 });
 /** The fixed text of a refusal before anything was signed, or null. */
 export const plainRefusal = code => typeof code === 'string' && Object.hasOwn(PLAIN, code) ? PLAIN[code] : null;
@@ -109,16 +110,18 @@ export function limitRefusal(error) {
 }
 
 // Codes a tool may answer whatever class throws them.
-const PASSED = ['funded_purchase_unavailable', 'approval_expiry_invalid', 'directory_origin_required', 'testnet_admission_refused', 'approval_terminal_unavailable'];
+const PASSED = ['funded_purchase_unavailable', 'approval_expiry_invalid', 'directory_origin_required', 'testnet_admission_refused', 'approval_terminal_unavailable', 'keystore_passphrase_unavailable'];
+/** The fixed texts that are true wherever their code is thrown. */
+const ALWAYS_SHOWN = ['approval_record_full', 'keystore_passphrase_unavailable'];
 /**
  * The closed answer `{code, message?, blockingPurchaseId?, fields?}` of a tool for anything thrown. Later pages and steps refuse with the
- * same codes as the first approval, so except for a full record a fixed text needs `details.beforeSigning`, which only `buy` sets.
+ * same codes as the first approval, so except for ALWAYS_SHOWN a fixed text needs `details.beforeSigning`, which only `buy` sets.
  */
 export function toolRefusal(error) {
   try {
     const { code, details } = error;
     if (!isCode(code) || !(error instanceof OperationError || PASSED.includes(code))) return { code: REFUSED };
-    const gateText = gateRefusalText(error), message = gateText ?? (code === 'approval_record_full' || details?.beforeSigning === true ? plainRefusal(code) : null);
+    const gateText = gateRefusalText(error), message = gateText ?? (ALWAYS_SHOWN.includes(code) || details?.beforeSigning === true ? plainRefusal(code) : null);
     return { code, ...(message && { message }), ...(gateText && code === 'purchase_wallet_blocked' && { blockingPurchaseId: details.blockingPurchaseId }),
       ...(gateText && code === 'buy_input_invalid' && { fields: details.fields }) };
   } catch { return { code: REFUSED }; }

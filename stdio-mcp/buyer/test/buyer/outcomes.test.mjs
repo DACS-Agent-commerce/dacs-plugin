@@ -220,7 +220,10 @@ test('each plain refusal has its text and no raw error', () => {
     purchase_budget_cap_exceeded: `Your daily limit does not allow this purchase now. You were not asked to approve anything. ${nothing}`,
     approval_card_invalid: `The text to sign could not be shown in full, so you were not asked. ${nothing}`,
     approval_prompt_mismatch: `The text to sign is not the text you were shown. ${nothing}`,
+    keystore_passphrase_unavailable: 'The password of your keystore could not be read. Name a file that only you can read (chmod 600) in DEMOS_KEYSTORE_PASSPHRASE_FILE, or set DEMOS_KEYSTORE_PASSPHRASE, and restart the server. The refused step opened no wallet and sent nothing.',
   };
+  // These two texts speak only of the refused step, so they need no mark.
+  const always = ['approval_record_full', 'keystore_passphrase_unavailable'];
   for (const [code, text] of Object.entries(texts)) assert.equal(plainRefusal(code), text);
   for (const code of ['another_code', 'toString', '__proto__', '', undefined, null, {}]) assert.equal(plainRefusal(code), null);
 
@@ -228,9 +231,9 @@ test('each plain refusal has its text and no raw error', () => {
   const marked = code => new OperationError(code, 'the seller wrote this', { beforeSigning: true });
   for (const [code, text] of Object.entries(texts)) {
     assert.deepEqual(toolRefusal(marked(code)), { code, message: text });
-    assert.deepEqual(toolRefusal(local(code)), code === 'approval_record_full' ? { code, message: text } : { code }, code);
+    assert.deepEqual(toolRefusal(local(code)), always.includes(code) ? { code, message: text } : { code }, code);
     const purchase = saved({ history: events(...START) }).view({ clientResult: local(code), historyMark: 3 });
-    assert.deepEqual([purchase.outcome.code, purchase.message], [code, code === 'approval_record_full' ? text : null]);
+    assert.deepEqual([purchase.outcome.code, purchase.message], [code, always.includes(code) ? text : null]);
     // Even a marked refusal says nothing about a purchase whose history shows more.
     assert.equal(saved({ history: events(...START, 'protocol_seller_session_begin_signed') }).view({ clientResult: marked(code), historyMark: 3 }).message, null);
   }
@@ -240,6 +243,7 @@ test('each plain refusal has its text and no raw error', () => {
   for (const code of ['funded_purchase_unavailable', 'approval_expiry_invalid', 'directory_origin_required', 'testnet_admission_refused', 'approval_terminal_unavailable']) {
     assert.deepEqual(toolRefusal(Object.assign(Error('the seller wrote this'), { code })), { code });
   }
+  assert.deepEqual(toolRefusal(Object.assign(Error('the seller wrote this'), { code: 'keystore_passphrase_unavailable' })), { code: 'keystore_passphrase_unavailable', message: texts.keystore_passphrase_unavailable });
   const hostile = { get code() { throw Error('the seller wrote this'); } }, seller = new SellerRefusedError('approval_declined', 'the seller wrote this', 409);
   for (const thrown of [Error('approval_declined'), 'approval_declined', undefined, null, 7, seller, Object.assign(Error('x'), { code: 'purchase_wallet_blocked', details: { blockingPurchaseId: id, stage: 'payment', paying: false } }),
     new OperationError('Not a code', 'x'), new OperationError(undefined, 'x'), hostile]) assert.deepEqual(toolRefusal(thrown), { code: 'buyer_operation_refused' });
