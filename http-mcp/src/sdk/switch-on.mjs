@@ -1071,7 +1071,7 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
     return WITHDRAWABLE_ACTIONS.has(name) ? withWithdrawalGuard({ db, accountId: buyer.accountId, operationId: args.operationId, invoke }) : invoke();
   };
   const end = args => endAgreement({ ...args, db, ops, delivery, now });
-  const release = buyer => releaseUnsentAgreement({ ...buyer, act, end, delivery, ops, now, pathHeld: purchasePathHeld });
+  const release = buyer => releaseUnsentAgreement({ ...buyer, act, end, delivery, ops, now, pathHeld: purchasePathHeld, stopped: () => (stoppedNow ?? stopped)?.() });
   async function actAndRelease(name, args) {
     const buyer = admitAction(name, args);
     await open(buyer.accountId, buyer.wallet, { forRelay: true });

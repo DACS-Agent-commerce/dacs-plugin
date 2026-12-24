@@ -99,7 +99,9 @@ async function makeLiveRestartWorld(t, { stopBeforeBegin = false, withStopGuard 
     async agreementBeginAccept({ buyerProofSignature }) {
       w.beginCalls += 1;
       if (w.stopped) throw new OperationError('writes_stopped', 'host stop refused: writes_stopped');
+      await w.onStep?.('agreementBeginAccept:entry');
       const p = proto();
+      if (p.sellerSuspension) throw new OperationError('invalid_state', 'the purchase no longer authorizes this seller request');
       if (!p.sessionBegin.body) write({ protocol: { sessionBegin: { ...p.sessionBegin, body: { requestId: UUID_V4, scope: fx.scope, challengeScope, buyerProof: { payload: proofPayload, signature: buyerProofSignature } } } } });
       if (!proto().sessionBegin.claim) write({ protocol: { sessionBegin: { ...proto().sessionBegin, claim: claimDid } } });
       return { operation: row(), claim: proto().sessionBegin.claim };
@@ -132,6 +134,11 @@ async function makeLiveRestartWorld(t, { stopBeforeBegin = false, withStopGuard 
       if (!proto().signatures) write({ protocol: { signatures: { agreement: agreementSignature } } });
       w.delivery ??= { id: fx.delivery.id, state: 'issued' };
       await w.onStep?.('agreementSubmit:end');
+      return { operation: row() };
+    },
+    // As in the client, a suspension is lifted only by the call that names it.
+    async protocolRecheck({ resumeSuspensionId }) {
+      if (proto().sellerSuspension && proto().sellerSuspension.id === resumeSuspensionId) write({ protocol: { sellerSuspension: undefined } });
       return { operation: row() };
     },
   };
@@ -696,4 +703,37 @@ test('6: a purchase paused mid-staged-step by an older version either goes on af
     assert.equal(body.start.resume.kind, 'create-recovery');
     assert.equal(w.suspendRows().length, 0, 'pause cleared once create-recovery Start was accepted');
   }
+});
+
+test('7: after a stop inside a client step the Start page names the button that lifts the client\'s own suspension, and the purchase then goes on to the signed Agreement', async (t) => {
+  const w = await makeLiveRestartWorld(t, { withStopGuard: true }), b = attachBrowserToLiveWorld(w);
+  // The client saves its suspension before it refuses, and the stop file is gone before the route looks again.
+  w.onStep = async (point) => {
+    if (point !== 'agreementBeginAccept:entry') return;
+    w.onStep = null;
+    w.installKill();
+    w.write({ protocol: { sellerSuspension: { id: '5d1f0f5e-0000-4000-8000-000000000001', cause: 'writes_stopped', path: '/dacs/v1/sessions/begin', at: new Date(w.clock.at).toISOString() } } });
+    throw new OperationError('writes_stopped', 'host stop refused: writes_stopped');
+  };
+  await assert.rejects(b.run(), { code: 'writes_stopped' });
+  w.removeKill();
+  assert.equal(w.suspendRows().length, 1);
+  const signed = b.signed.length, calls = w.beginCalls;
+
+  const h = mountOpenStartPage(w, b);
+  await h.start();
+  await h.document.getElementById('flow').querySelector('button[id="dacs-sign-agreement"]').fire('click');
+  await flush();
+  assert.match(h.document.getElementById('log').text, /Load this page again, use “Re-check DACS steps”/);
+  assert.equal(h.document.getElementById('flow').querySelector('button[id="dacs-recheck"]').text, 'Re-check DACS steps');
+  assert.deepEqual([b.signed.length, w.beginCalls, w.suspendRows().length], [signed, calls, 1], 'nothing is signed or sent, and the pause stays');
+  h.destroy?.();
+
+  const post = async (action, body = {}) => (await fetch(`${w.origin}/portal/api/purchase/${w.id}/${action}`, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ token: w.token, ...body }) })).json();
+  const { sellerSuspension } = await post('view');
+  assert.equal((await post('protocol/recheck', { resume: true, resumeSuspensionId: sellerSuspension.id })).sellerSuspension, null);
+  await b.run();
+  assert.deepEqual([w.delivery?.state, w.suspendRows().length], ['issued', 0]);
+  assert.equal(b.signed.filter((s) => s.purpose === 'agreement').length, 1);
 });

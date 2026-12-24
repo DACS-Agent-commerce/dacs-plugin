@@ -97,9 +97,11 @@ export function endAgreement({ db, ops, delivery, accountId, operationId, why, n
 /**
  * Asks the client to free the wallet from the newest ended purchase that may hold it, and goes on to the next older one while the
  * answer is that a purchase holds nothing. `act` runs a purchase action through the facade's own steps, and `end` saves the expiry
- * of a purchase nobody opened again. Returns null, or a frozen `{ state, purchaseId }`. A refusal never throws.
+ * of a purchase nobody opened again. A stop that comes up in the waits of this loop is met before each write: `act` asks for it
+ * itself, and `stopped` is asked before `end`, so that purchase stays as it was for a later pass. Returns null, or a frozen
+ * `{ state, purchaseId }`. A refusal never throws.
  */
-export async function releaseUnsentAgreement({ act, end, delivery, ops, accountId, wallet, now, pathHeld }) {
+export async function releaseUnsentAgreement({ act, end, delivery, ops, accountId, wallet, now, pathHeld, stopped }) {
   if (pathHeld()) return null;
   let unread = null, purchaseId = null;
   const tell = state => Object.freeze({ state, purchaseId });
@@ -113,6 +115,7 @@ export async function releaseUnsentAgreement({ act, end, delivery, ops, accountI
       if (fetched === 'fetched') return tell('may-have-been-sent');
       if (fetched === 'unreadable') { unread ??= tell('record-unreadable'); continue; }
       if (!ended) {
+        if (stopped()) return tell('try-again');
         const { state } = end({ ...args, why: 'expired' });
         if (state === 'already-started') return tell('may-have-been-sent');
         if (state === 'record-unreadable') unread ??= tell(state);
