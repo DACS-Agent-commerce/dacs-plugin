@@ -8,9 +8,11 @@ import { transaction } from '../store/database.mjs';
 /** The request header that carries a relay capability. */
 export const RELAY_ACCESS_HEADER = 'x-dacs-relay-access';
 /** The relay phases a capability can name. */
-export const RELAY_PHASES = Object.freeze(['bind', 'signature', 'rpc', 'release', 'readback']);
+export const RELAY_PHASES = Object.freeze(['bind', 'signature', 'broadcast', 'rpc', 'release', 'readback']);
 /** Unexpired capabilities kept per operation; minting another drops the oldest. */
 export const RELAY_LIVE_LIMIT = 4;
+/** The cause of a second confirmation or broadcast for one signed grant; the one refusal that is answered with its own code. */
+export const ALREADY_FORWARDED = 'signed_relay_already_forwarded';
 
 const CAPABILITY_BYTES = 32;
 // 32 bytes in unpadded base64url.
@@ -36,11 +38,13 @@ export function handoffExpiry(stored) {
 /**
  * Returns `{ mint, admit, revokeOperation, sweep }` over the app database `db`; every method is synchronous.
  * - `mint({ operationId, phases, expiresAt? })` stores a new capability for a purchase whose handoff is open and returns
- *   `{ capability, expiresAt }`; the account, wallet and handoff expiry come from the purchase's own row, and `expiresAt` is
+ *   `{ capability, expiresAt }` with a read-only, non-enumerable `capabilityHash` that stays out of JSON.
+ *   The account, wallet and handoff expiry come from the purchase's own row, and `expiresAt` is
  *   clamped to the handoff expiry. Throws RelayAccessError for an unknown purchase or a handoff that is not open.
- * - `admit({ presented, wallet, phase })` returns the frozen `{ accountId, operationId, wallet, phases, expiresAt, live }`
+ * - `admit({ presented, wallet, phase })` returns the frozen `{ accountId, operationId, wallet, phases, expiresAt, live, capabilityHash, recheck }`
  *   of a stored capability; `live` is false once it or its handoff has expired. `wallet` null means the request names no
- *   wallet. Throws RelayAccessError for a malformed or unknown value, another wallet or a phase outside the set. Reads only.
+ *   wallet. `recheck()` reads the same capability again and returns false on revocation, expiry or a read error.
+ *   Throws RelayAccessError for a malformed or unknown value, another wallet or a phase outside the set. Reads only.
  * - `revokeOperation(operationId)` and `sweep()` delete an operation's capabilities or every expired one, returning the count.
  */
 export function createRelayAccess({ db, now = () => Date.now(), random = randomBytes }) {
@@ -58,10 +62,16 @@ export function createRelayAccess({ db, now = () => Date.now(), random = randomB
       if (!row || typeof row.wallet !== 'string' || !(handoffEnds > at)) throw new RelayAccessError();
       const ends = iso(Math.min(expiresAt ?? handoffEnds, handoffEnds));
       const capability = random(CAPABILITY_BYTES).toString('base64url');
-      insert.run(hashOf(capability).toString('hex'), row.account_id, operationId, row.wallet, phases.join(','), ends, iso(at));
+      const capabilityHash = hashOf(capability).toString('hex');
+      insert.run(capabilityHash, row.account_id, operationId, row.wallet, phases.join(','), ends, iso(at));
       for (const { capability_hash: older } of newestFirst.all(operationId, iso(at)).slice(RELAY_LIVE_LIMIT)) remove.run(older);
-      return { capability, expiresAt: ends };
+      return Object.defineProperty({ capability, expiresAt: ends }, 'capabilityHash', { value: capabilityHash });
     });
+  }
+
+  function isLive(row) {
+    const at = now();
+    return at < Date.parse(row.expires_at) && handoffExpiry(purchase.get(row.operation_id)?.handoff_expires_at) > at;
   }
 
   function admit({ presented, wallet, phase }) {
@@ -70,9 +80,16 @@ export function createRelayAccess({ db, now = () => Date.now(), random = randomB
     if (!row || !timingSafeEqual(Buffer.from(row.capability_hash, 'hex'), computed)) throw new RelayAccessError();
     const phases = row.phases.split(',');
     if ((wallet !== null && wallet !== row.wallet) || !phases.includes(phase)) throw new RelayAccessError();
-    const at = now();
-    const live = at < Date.parse(row.expires_at) && handoffExpiry(purchase.get(row.operation_id)?.handoff_expires_at) > at;
-    return Object.freeze({ accountId: row.account_id, operationId: row.operation_id, wallet: row.wallet, phases: Object.freeze(phases), expiresAt: row.expires_at, live });
+    const capabilityHash = row.capability_hash;
+    function recheck() {
+      try {
+        const current = stored.get(capabilityHash);
+        return current?.operation_id === row.operation_id && current.account_id === row.account_id
+          && current.wallet === row.wallet && current.phases === row.phases && isLive(current);
+      } catch { return false; }
+    }
+    return Object.freeze({ accountId: row.account_id, operationId: row.operation_id, wallet: row.wallet,
+      phases: Object.freeze(phases), expiresAt: row.expires_at, live: isLive(row), capabilityHash, recheck });
   }
 
   return Object.freeze({

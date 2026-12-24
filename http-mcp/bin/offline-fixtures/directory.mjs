@@ -85,7 +85,7 @@ export async function startFixtureDirectory({ chain = null, now = () => Date.now
         skipped.push({ locator, reason: why });
         continue;
       }
-      add(directorySummary(listing, locator, new Date(now()).toISOString()), listing);
+      add(directorySummary(listing, locator, now()), listing);
       indexed.push({ locator, listingId: listing.listingId, version: listing.listingVersion });
     }
     counters.indexed += indexed.length;

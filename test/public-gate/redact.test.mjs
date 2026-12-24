@@ -1,9 +1,12 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { chmodSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { createHmac } from 'node:crypto';
+import fs, { chmodSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import path from 'node:path';
 import { test } from 'node:test';
-import { DIAGNOSTIC_ROUTES } from '../../scripts/public-gate/redact.mjs';
+import { context, finalReport, importScenarios, validEvidence, validState } from '../ci/import-check-evidence.test.mjs';
+import * as output from '../../scripts/public-gate/redact.mjs';
 import {
   REPO_ROOT, ROOT_COMMIT, cleanScannerArgs, completeArgs, createRepo, expectedScanIdentity, expectedWordingListSha256, makeTempDir, runCheckReport, runGate, writeList,
 } from '../lib/gate-fixtures.mjs';
@@ -14,7 +17,7 @@ const DIAGNOSTIC_DIRS = ['scripts/public-gate', 'scripts/ci'];
 const EMITTER_FILE = path.join('scripts', 'public-gate', 'redact.mjs');
 const OUTPUT_SINK = /\bconsole\.|process\.std(?:out|err)\b|\b(?:writeFile|writeFileSync|appendFile|appendFileSync|createWriteStream|writeSync)\b/;
 // Exact-byte export and materialization writers are data writes, not diagnostics; later cards list theirs here.
-const EXACT_BYTE_WRITERS = [path.join('scripts', 'public-gate', 'secret-scan.mjs')];
+const EXACT_BYTE_WRITERS = [path.join('scripts', 'public-gate', 'secret-scan.mjs'), path.join('scripts', 'ci', 'preparation.mjs')];
 // The eval parser child answers its parent on stdout with line numbers and fixed cause names only; its error text goes through the emitter.
 const PARENT_PIPE_WRITERS = [path.join('scripts', 'public-gate', 'rules-eval-child.mjs')];
 
@@ -65,6 +68,7 @@ function sdkInputCheckout() {
 }
 
 const scenarios = {
+  ...importScenarios,
   'test-all.stdout': () => {
     const checkout = sdkInputCheckout();
     cpSync(path.join(REPO_ROOT, 'scripts'), path.join(checkout, 'scripts'), { recursive: true });
@@ -149,7 +153,7 @@ const scenarios = {
 
 test('at this PR: gate `--scope` and the gate\'s own routes; later owners add their rows. A private value in a path, including one with spaces or a newline, appears in no report field, stdout or stderr record; the finding keeps rule id, location identifier, line and cause; the exact mapping is only in the private evidence file; one table enumerates the diagnostic routes; a static route check rejects direct console.*, process.std*.write or diagnostic writeFile sinks outside the emitter; stderr carries only a cause and its fixed text', async (t) => {
   await t.test('the route table holds exactly the routes this PR registers, each with a runtime scenario', () => {
-    assert.deepEqual(Object.keys(DIAGNOSTIC_ROUTES).sort(), Object.keys(scenarios).sort());
+    assert.deepEqual(Object.keys(output.DIAGNOSTIC_ROUTES).sort(), Object.keys(scenarios).sort());
   });
 
   for (const [route, scenario] of Object.entries(scenarios)) {
@@ -159,6 +163,10 @@ test('at this PR: gate `--scope` and the gate\'s own routes; later owners add th
   await t.test('every cause the download, subprocess and installer code can raise has a fixed diagnostic text', () => {
     const emitter = readFileSync(path.join(REPO_ROOT, EMITTER_FILE), 'utf8');
     const causes = REGISTERED_CAUSE_SOURCES.flatMap((file) => [...readFileSync(path.join(REPO_ROOT, file), 'utf8').matchAll(HELPER_CAUSE)].map(([, cause]) => cause));
+    const refusals = ['import-check-input', 'repo-not-checkout-top', 'run-root-refused', 'run-manifest-mismatch', 'run-busy', 'attempt-exists'];
+    for (const cause of [...output.IMPORT_CHECK_CAUSES, ...refusals]) {
+      assert.match(emitter, new RegExp(`(?:'${cause}'|\\b${cause}): '[^']+'`));
+    }
     assert.ok(causes.length >= 15, `found only ${causes.length} causes`);
     for (const cause of causes) assert.ok(emitter.includes(`'${cause}':`), `${cause} has no diagnostic text`);
   });
@@ -168,6 +176,13 @@ test('at this PR: gate `--scope` and the gate\'s own routes; later owners add th
       .filter((file) => file !== EMITTER_FILE && !EXACT_BYTE_WRITERS.includes(file) && !PARENT_PIPE_WRITERS.includes(file))
       .filter((file) => OUTPUT_SINK.test(readFileSync(path.join(REPO_ROOT, file), 'utf8')));
     assert.deepEqual(sinks, []);
+  });
+
+  await t.test('the exact-byte exception covers only the preparation writer, so the import-check wrapper stays under the diagnostic-sink scan', () => {
+    const preparation = readFileSync(path.join(REPO_ROOT, 'scripts', 'ci', 'preparation.mjs'), 'utf8');
+    assert.ok(EXACT_BYTE_WRITERS.includes(path.join('scripts', 'ci', 'preparation.mjs')));
+    assert.ok(!EXACT_BYTE_WRITERS.includes(path.join('scripts', 'ci', 'import-check.mjs')));
+    assert.doesNotMatch(preparation, /\bconsole\.|process\.std(?:out|err)\b|\bwriteDiagnostic\b/);
   });
 
   await t.test('a huge or malformed argument gives one bounded cause line and no echo', () => {
@@ -266,4 +281,395 @@ test('the report file and the private evidence file must be different files, how
     leaksNothing(result.stdout, result.stderr);
     assert.deepEqual(readdirSync(dir), []);
   }
+});
+
+function startRun(list) {
+  const options = context(list);
+  assert.equal(output.privateListDigest(options.privateList), options.mapping.privateListDigest);
+  output.writeImportCheckMapping(options);
+  return options;
+}
+
+const readJson = (file) => JSON.parse(readFileSync(file, 'utf8'));
+const finalRoute = (plugin) => plugin === 'stdio' ? 'import-check.stdio-report-file' : 'import-check.http-report-file';
+
+function writePair(options, plugin, otherProcess) {
+  const evidence = validEvidence(plugin, 1);
+  const finding = evidence.report.violations[0];
+  const upper = PRIVATE_VALUE.toUpperCase();
+  evidence.report.entries[0].name = PRIVATE_VALUE;
+  finding.file = `🌐${PRIVATE_VALUE}/index`;
+  finding.chain = [upper, `${PRIVATE_VALUE}-end`];
+  finding.detail = `first\nsecond\n${PRIVATE_VALUE}!`;
+  evidence.candidatePreparation.metadataChanges[0].path = `dir/${PRIVATE_VALUE}`;
+  if (evidence.generated) evidence.generated.entries[0][0] = PRIVATE_VALUE;
+  const writes = [
+    { ...options, file: path.join(options.runRoot, plugin), value: evidence },
+    { ...options, file: path.join(options.runRoot, plugin + '.json'), route: finalRoute(plugin), value: finalReport(evidence) },
+  ];
+  if (otherProcess) {
+    const script = `import { writeImportCheckFile } from './scripts/public-gate/redact.mjs';
+      for (const options of JSON.parse(process.argv[1])) writeImportCheckFile(options);`;
+    execFileSync(process.execPath, ['--input-type=module', '-e', script, JSON.stringify(writes)], { cwd: REPO_ROOT });
+  } else {
+    for (const write of writes) assert.equal(output.writeImportCheckFile(write), readFileSync(write.file, 'utf8'));
+  }
+  for (const { file } of writes) leaksNothing(readFileSync(file, 'utf8'));
+  const projected = readJson(writes[0].file);
+  assert.deepEqual(readJson(writes[1].file).evidence, projected);
+  return projected;
+}
+
+test('a private value in import-check evidence and both final reports becomes an opaque id and never reaches the stdout record: a repeat keeps one id across files and processes, a case variant gets its own, overlapping matches become one id, and only the owner-only private map holds the exact values', () => {
+  const options = startRun([PRIVATE_VALUE, 'meridian-end']);
+  const first = writePair(options, 'http-mcp', false);
+  const second = writePair(options, 'stdio', true);
+  const id = first.report.entries[0].name;
+  assert.match(id, /^[0-9a-f]{64}$/);
+  assert.deepEqual(first.report, second.report);
+  assert.equal(second.generated.entries[0][0], id);
+  assert.equal(first.candidatePreparation.metadataChanges[0].path, 'dir/' + id);
+  const { file, detail, chain: [upper, overlap] } = first.report.violations[0];
+  assert.equal(file, `🌐${id}/index`);
+  assert.equal(detail, `first\nsecond\n${id}!`);
+  assert.equal(new Set([id, upper, overlap]).size, 3);
+  assert.notEqual(readJson(startRun().mapFile).key, readJson(options.mapFile).key);
+  const { key, matches } = readJson(options.mapFile);
+  for (const [opaque, exact] of Object.entries(matches)) {
+    assert.equal(opaque, createHmac('sha256', Buffer.from(key, 'hex')).update(exact).digest('hex'));
+  }
+  assert.deepEqual(matches, {
+    [id]: PRIVATE_VALUE, [upper]: PRIVATE_VALUE.toUpperCase(), [overlap]: PRIVATE_VALUE + '-end',
+  });
+  assert.equal(statSync(options.mapFile).mode & 0o777, 0o600);
+  const value = { command: 'finalize', outcome: 'fail' };
+  assert.deepEqual(JSON.parse(output.projectImportCheck({ ...options, route: 'import-check.stdout', value })), value);
+});
+
+function noOutput(options, cause = 'projection-failed') {
+  const descriptors = () => readdirSync('/proc/self/fd').length;
+  const before = descriptors();
+  assert.throws(() => output.writeImportCheckFile(options), { name: 'GateInputError', cause });
+  assert.equal(descriptors(), before);
+  assert.ok(!existsSync(options.file));
+  assert.ok(!existsSync(options.lock));
+}
+
+function failRename(t, action) {
+  const rename = t.mock.method(fs, 'renameSync', () => { throw new Error('move failed'); });
+  syncBuiltinESMExports();
+  try { action(); } finally {
+    rename.mock.restore();
+    syncBuiltinESMExports();
+  }
+}
+
+test('an import-check public write is projection-failed and leaves no file when the context is missing or stale, the private map is locked, readable by others, malformed, keyless, conflicting or cannot be saved, the projection passes its deadline, a private value is left or sits in a fixed field of a file or of the stdout record, or the text is over its cap; every case releases the lock and closes the map', (t) => {
+  const options = { ...startRun(), value: validEvidence() };
+  const { mapFile, mapping, lock } = options;
+  const before = readFileSync(mapFile);
+  assert.throws(() => output.writeImportCheckMapping(options), { cause: 'output-exists' });
+  assert.deepEqual(readFileSync(mapFile), before);
+  for (const patch of [
+    { privateList: undefined }, { privateList: ['changed'] }, { mapping: undefined },
+    { mapping: { ...mapping, privateListDigest: 'a'.repeat(64) } }, { mapping: { ...mapping, runIdentity: 'a'.repeat(32) } },
+  ]) noOutput({ ...options, ...patch });
+  writeFileSync(lock, 'held');
+  assert.throws(() => output.writeImportCheckFile(options), { cause: 'projection-failed' });
+  assert.equal(readFileSync(lock, 'utf8'), 'held');
+  assert.deepEqual(readFileSync(mapFile), before);
+  fs.unlinkSync(lock);
+  chmodSync(mapFile, 0o644);
+  noOutput(options);
+  chmodSync(mapFile, 0o600);
+  for (const patch of [
+    { key: undefined }, { key: 'short' }, { matches: { ['a'.repeat(64)]: PRIVATE_VALUE } },
+    { matches: [] }, { runIdentity: 'b'.repeat(32) }, { privateListDigest: 'f'.repeat(64) },
+  ]) {
+    writeFileSync(mapFile, JSON.stringify({ ...JSON.parse(before), ...patch }));
+    noOutput(options);
+  }
+  writeFileSync(mapFile, '{');
+  noOutput(options);
+  fs.truncateSync(mapFile, output.IMPORT_CHECK_LIMITS.mapBytes + 1);
+  noOutput(options);
+  fs.unlinkSync(mapFile);
+  noOutput(options);
+  const target = mapFile + '.other';
+  writeFileSync(target, before, { mode: 0o600 });
+  symlinkSync(target, mapFile);
+  noOutput(options);
+  fs.unlinkSync(mapFile);
+  fs.renameSync(target, mapFile);
+  failRename(t, () => {
+    const value = validEvidence();
+    value.report.modules.push(PRIVATE_VALUE);
+    noOutput({ ...options, value });
+  });
+  const now = t.mock.method(performance, 'now', () => output.IMPORT_CHECK_LIMITS.projectionMs + 1);
+  now.mock.mockImplementationOnce(() => 0);
+  try { noOutput(options); } finally { now.mock.restore(); }
+  for (const word of ['checker-suite-failed', 'entries', '12345678']) {
+    const value = validEvidence('stdio', 1);
+    value.generated.entries[0][2] = 12345678;
+    noOutput({ ...startRun([word]), value });
+  }
+  const stdout = { ...startRun(['pass']), route: 'import-check.stdout', value: { command: 'check', outcome: 'pass' } };
+  assert.throws(() => output.projectImportCheck(stdout), { cause: 'projection-failed' });
+  assert.ok(!existsSync(stdout.lock));
+  assert.deepEqual(output.IMPORT_CHECK_LIMITS, {
+    stateBytes: 4 * 2 ** 20, manifestBytes: 4 * 2 ** 20, evidenceBytes: 16 * 2 ** 20,
+    reportBytes: 32 * 2 ** 20, mapBytes: 16 * 2 ** 20, projectionMs: 30000,
+  });
+  const large = validEvidence();
+  large.report.modules = Array(4100).fill('x'.repeat(4032) + PRIVATE_VALUE);
+  noOutput({ ...options, value: large });
+  large.report.modules.push(...large.report.modules);
+  noOutput({ ...options, route: finalRoute('stdio'), value: finalReport(large) });
+});
+
+test('a partial private map or a lock left after a stop requires a fresh run', () => {
+  const options = { ...startRun(), value: validEvidence() };
+  writeFileSync(options.mapFile, '{');
+  noOutput(options);
+  assert.throws(() => output.writeImportCheckMapping(options), { cause: 'output-exists' });
+  const abandoned = startRun();
+  writeFileSync(abandoned.lock, 'abandoned');
+  for (let attempt = 0; attempt < 2; attempt++) {
+    assert.throws(() => output.writeImportCheckFile({ ...abandoned, value: options.value }), { cause: 'projection-failed' });
+    assert.ok(!existsSync(abandoned.file));
+    assert.equal(readFileSync(abandoned.lock, 'utf8'), 'abandoned');
+  }
+  output.writeImportCheckFile({ ...startRun(), value: options.value });
+});
+
+test('a failed map replacement keeps the old map and publishes nothing', (t) => {
+  const options = startRun();
+  const before = readFileSync(options.mapFile);
+  const value = validEvidence();
+  value.report.modules = [PRIVATE_VALUE];
+  failRename(t, () => noOutput({ ...options, value }));
+  assert.deepEqual(readFileSync(options.mapFile), before);
+  assert.deepEqual(readdirSync(options.runRoot), [path.basename(options.mapFile)]);
+});
+
+test('a refused public destination preserves its bytes and the saved private id', () => {
+  const options = startRun();
+  const value = validEvidence();
+  value.report.modules = [PRIVATE_VALUE];
+  writeFileSync(options.file, 'earlier');
+  assert.throws(() => output.writeImportCheckFile({ ...options, value }), { cause: 'output-exists' });
+  assert.equal(readFileSync(options.file, 'utf8'), 'earlier');
+  assert.ok(!existsSync(options.lock));
+  const [id] = Object.keys(readJson(options.mapFile).matches);
+  const text = output.writeImportCheckFile({ ...options, value, file: options.file + '.new' });
+  assert.deepEqual(JSON.parse(text).report.modules, [id]);
+});
+
+test('each import-check route takes only its own schema, and an evidence file or final report whose checker report was not accepted by the validator is refused and leaves no file', () => {
+  const options = startRun();
+  const evidence = validEvidence();
+  const http = validEvidence('http-mcp', 1);
+  const unknown = validEvidence('stdio', 2);
+  const report = finalReport(evidence);
+  const route = finalRoute('stdio');
+  for (const original of [evidence, http, unknown]) {
+    const value = finalReport(original);
+    const input = { ...options, value, route: finalRoute(original.plugin) };
+    assert.deepEqual(JSON.parse(output.projectImportCheck(input)), value);
+    const bad = { ...original, report: { ...original.report, schemaVersion: 0 } };
+    noOutput({ ...options, value: bad }, 'invalid-schema');
+    noOutput({ ...input, value: finalReport(bad) }, 'invalid-schema');
+  }
+  const published = { ...http, mode: 'published', candidatePreparation: null };
+  assert.deepEqual(JSON.parse(output.projectImportCheck({ ...options, value: published })), published);
+  const finalPatches = [
+    { status: 'unverifiable', cause: 'checker-suite-failed', evidence: null },
+    { status: 'fail', cause: 'not-run', evidence: null }, { status: 'unverifiable', cause: null, evidence: null },
+    { status: 'unverifiable', cause: 'unknown', evidence: null }, { status: 'fail', cause: 'checker-suite-failed', evidence: null },
+    { cause: 'checker-suite-failed' }, { extra: true }, { evidence: null }, { evidence: validEvidence('stdio', 1) },
+    { evidence: validEvidence('http-mcp') }, { runIdentity: 'a'.repeat(32) }, { plugin: 'http-mcp' },
+    { schemaVersion: 2 }, { status: 'fail', cause: 'checker-suite-failed' },
+  ];
+  for (const patch of finalPatches) noOutput({ ...options, route, value: { ...report, ...patch } });
+  assert.deepEqual(output.IMPORT_CHECK_CAUSES, [
+    'preparation-failed', 'preparation-mismatch', 'installation-mismatch', 'checker-absent', 'config-invalid',
+    'checker-suite-failed', 'checker-unverifiable', 'check-incomplete', 'not-run', 'subprocess-timeout',
+    'subprocess-output-limit', 'subprocess-spawn-failed', 'interrupted', 'invalid-json', 'invalid-schema',
+    'child-exit', 'child-signal', 'projection-failed', 'output-exists', 'output-unwritable',
+  ]);
+  for (const cause of output.IMPORT_CHECK_CAUSES.filter((item) => item !== 'checker-suite-failed')) {
+    const value = { ...report, status: 'unverifiable', cause, evidence: null };
+    assert.deepEqual(JSON.parse(output.projectImportCheck({ ...options, route, value })), value);
+  }
+  for (const patch of [
+    { schemaVersion: 2 }, { plugin: 'stdio-mcp' }, { mode: 'published' }, { mode: 'other' }, { root: 'http-mcp' },
+    { runIdentity: 'A'.repeat(32) }, { runIdentity: 'b'.repeat(32) }, { preparationIdentity: null },
+    { installations: [] }, { candidatePreparation: null }, { generated: null }, { cause: 'checker-suite-failed' },
+    { checkerSha256: '1'.repeat(63) }, { configSha256: 'A'.repeat(64) }, { extra: true },
+  ]) noOutput({ ...options, value: { ...evidence, ...patch } });
+  noOutput({ ...options, value: { ...http, generated: evidence.generated } });
+  noOutput({ ...options, value: { ...evidence, report: { ...evidence.report, entries: [] } } });
+  for (const [select, patches] of [
+    [(v) => v.target, [{ commit: 'bad' }, { tree: 1 }]],
+    [(v) => v.process, [{ status: 1 }, { signal: 'SIGTERM' }]],
+    [(v) => v.candidatePreparation, [{ metadataChanges: null }]],
+    [(v) => v.candidatePreparation.target, [{ tree: 'bad' }, { commit: 'a'.repeat(39) }]],
+    [(v) => v.candidatePreparation.metadataChanges[0], [{ path: 0 }, { path: '../file' }, { beforeSha256: 'bad' }, { afterSha256: 'bad' }]],
+    [(v) => v.installations[0], [{ root: 'unknown' }, { entriesDigest: 'A'.repeat(64) }, { entriesCount: 0 }, { entriesCount: -1 }, { entriesCount: 0.1 }, { entriesCount: 2 ** 53 }]],
+    [(v) => v.generated, [{ root: 'dist' }, { entries: [] }, { entries: [evidence.generated.entries[1]] }]],
+    [(v) => v.generated.producer, [{ command: 'build' }, { cwd: '.' }, { node: 1 }]],
+  ]) {
+    for (const patch of [...patches, { extra: true }]) {
+      const value = validEvidence();
+      Object.assign(select(value), patch);
+      noOutput({ ...options, value });
+    }
+  }
+  const entry = evidence.generated.entries[0];
+  for (const row of [
+    [...entry, true], entry.slice(1), [1, ...entry.slice(1)], ['../bad', ...entry.slice(1)], ['file', 'd', 1, entry[3]],
+    ['file', 'f', -1, entry[3]], ['file', 'f', 2 ** 53, entry[3]], ['file', 'f', 0, 'bad'],
+  ]) {
+    const value = validEvidence();
+    value.generated.entries.push(row);
+    noOutput({ ...options, value });
+  }
+  for (const other of ['gate.report-file', 'import-check.stdout', 'import-check.stderr', 'import-check.mapping-file', 'unknown', 1]) {
+    noOutput({ ...options, value: evidence, route: other });
+  }
+  for (const value of [
+    { command: 'prepare', outcome: 'unknown' }, { command: 'go', outcome: 'pass' },
+    { command: 'check', plugin: 'stdio-mcp', outcome: 'pass' }, { command: 'check', outcome: 'fail', extra: 1 },
+  ]) assert.throws(() => output.projectImportCheck({ ...options, route: 'import-check.stdout', value }), { cause: 'projection-failed' });
+});
+
+const stateRoute = 'import-check.state-file';
+const manifestRoute = 'import-check.manifest-file';
+function writeState(file, value, replace = false) {
+  return output.writeImportCheckFile({ file, value, replace, route: stateRoute });
+}
+
+function refusedMove(file, value, cause = 'output-exists') {
+  const before = readFileSync(file);
+  assert.throws(() => writeState(file, value, true), { cause });
+  assert.deepEqual(readFileSync(file), before);
+}
+
+test('an import-check state file is created once, owner-only, and moves once from its open state to a final one of the same run and plugin, and a crossed, repeated or incomplete move is refused', () => {
+  for (const [kind, states] of [
+    ['manifest', ['manifest']], ['preparation', ['preparing', 'prepared', 'preparation-failed']], ['check', ['in-progress', 'checked']],
+  ]) {
+    for (const state of states) {
+      const value = validState(state);
+      const { file } = context();
+      const route = kind === 'manifest' ? manifestRoute : stateRoute;
+      const write = (record) => output.writeImportCheckFile({ route, value: record, file });
+      assert.equal(output.requireImportCheckRecord(kind, value), value);
+      for (const key of [...Object.keys(value), 'extra']) {
+        const changed = { ...value };
+        if (key === 'extra') changed[key] = 1;
+        else delete changed[key];
+        assert.throws(() => write(changed), { cause: 'invalid-schema' });
+        assert.ok(!existsSync(file));
+      }
+      assert.equal(write(value), readFileSync(file, 'utf8'));
+      assert.deepEqual(readJson(file), value);
+      assert.equal(statSync(file).mode & 0o777, 0o600);
+      assert.throws(() => write(value), { cause: 'output-exists' });
+    }
+  }
+  for (const [from, to, crossed] of [
+    ['preparing', 'prepared', 'checked'], ['preparing', 'preparation-failed', 'checked'], ['in-progress', 'checked', 'prepared'],
+  ]) {
+    const { file } = context();
+    const next = validState(to);
+    assert.throws(() => writeState(file, next, true), { cause: 'output-exists' });
+    writeState(file, validState(from));
+    refusedMove(file, validState(crossed));
+    refusedMove(file, validState(from));
+    for (const patch of [{ runIdentity: 'f'.repeat(32) }, { plugin: 'http-mcp' }, { mode: 'published' }, { targetCommit: 'e'.repeat(40) }]) {
+      const other = { ...next, ...patch };
+      if (other.record) other.record = { ...next.record, plugin: other.plugin, mode: other.mode, target: { ...next.record.target, commit: other.targetCommit } };
+      refusedMove(file, other);
+    }
+    writeState(file, next, true);
+    assert.deepEqual(readJson(file), next);
+    refusedMove(file, next);
+  }
+  for (const patch of [
+    { status: 'fail', cause: 'checker-suite-failed' }, { status: 'unverifiable', cause: 'checker-unverifiable' },
+    { status: 'unverifiable', cause: 'preparation-failed', runCause: 'subprocess-timeout', preparationIdentity: null, evidenceSha256: null },
+  ]) {
+    const checked = { ...validState('checked'), ...patch };
+    assert.equal(output.requireImportCheckRecord('check', checked), checked);
+  }
+  const { file, runRoot } = context();
+  const open = validState('preparing');
+  writeState(file, open);
+  const failed = validState('preparation-failed');
+  refusedMove(file, { ...failed, cause: 'installation-mismatch' }, 'invalid-schema');
+  for (const patch of [{ plugin: 'http-mcp' }, { complete: false }, { target: {} }, { mode: 'published' }, { schemaVersion: 0 }]) {
+    const value = validState('prepared');
+    Object.assign(value.record, patch);
+    refusedMove(file, value, 'invalid-schema');
+  }
+  for (const patch of [
+    { cause: 'checker-suite-failed' }, { preparationIdentity: null }, { evidenceSha256: null }, { runCause: 'install-nonzero' },
+    { status: 'unverifiable', cause: 'check-incomplete', evidenceSha256: null }, { status: 'unverifiable', cause: 'checker-suite-failed' },
+    { status: 'unverifiable', cause: 'checker-unverifiable', evidenceSha256: null }, { status: 'fail', cause: 'not-run' },
+    { status: 'unverifiable', cause: 'not-run' }, { preparationIdentity: 'bad' }, { evidenceSha256: 'bad' },
+  ]) refusedMove(file, { ...validState('checked'), ...patch }, 'invalid-schema');
+  for (const patch of [
+    { plugin: 'unknown' }, { runIdentity: 'bad' }, { mode: 'other' }, { targetCommit: 'a'.repeat(64) }, { schemaVersion: 0 },
+  ]) refusedMove(file, { ...open, ...patch }, 'invalid-schema');
+  for (const [route, value] of [[manifestRoute, validState('manifest')], ['import-check.config-file', '{}'], ['import-check.evidence-file', validEvidence()]]) {
+    assert.throws(() => output.writeImportCheckFile({ route, file, value, replace: true }), { cause: 'invalid-schema' });
+  }
+  assert.throws(() => output.writeImportCheckFile({ route: manifestRoute, file, value: open }), { cause: 'invalid-schema' });
+  assert.throws(() => output.writeImportCheckFile({ route: 'import-check.config-file', file, value: {} }), { cause: 'invalid-schema' });
+  const oversized = validState('prepared');
+  oversized.record.source.path = 'x'.repeat(output.IMPORT_CHECK_LIMITS.stateBytes);
+  refusedMove(file, oversized, 'output-unwritable');
+
+  // Model the caller's exclusive run lock. Both callers observed the same open state.
+  const lock = path.join(runRoot, 'run.lock');
+  const move = (value, during) => {
+    try { writeFileSync(lock, '', { flag: 'wx' }); } catch (error) {
+      assert.equal(error.code, 'EEXIST');
+      return 'run-busy';
+    }
+    try {
+      during?.();
+      return writeState(file, value, true);
+    } finally { fs.unlinkSync(lock); }
+  };
+  move(failed, () => {
+    assert.deepEqual(readJson(file), open);
+    assert.equal(move(validState('prepared')), 'run-busy');
+  });
+  assert.deepEqual(readJson(file), failed);
+});
+
+test('a partial state or failed replacement cannot advance a check', (t) => {
+  const { file, runRoot } = context();
+  const next = validState('checked');
+  writeState(file, validState('in-progress'));
+  failRename(t, () => refusedMove(file, next, 'output-unwritable'));
+  assert.deepEqual(readdirSync(runRoot), [path.basename(file)]);
+  for (const broken of ['{', '{}', JSON.stringify({ ...validState('in-progress'), extra: true })]) {
+    writeFileSync(file, broken);
+    refusedMove(file, next);
+  }
+});
+
+test('the gate revision changes when the checker-report validator changes', () => {
+  const copy = makeTempDir('gate-revision');
+  for (const name of ['scripts', 'public-gate.config.json']) cpSync(path.join(REPO_ROOT, name), path.join(copy, name), { recursive: true });
+  const revision = () => execFileSync(process.execPath, [
+    '--input-type=module', '-e', "import { gateRevision } from './scripts/public-gate/gate.mjs'; process.stdout.write(gateRevision());",
+  ], { cwd: copy, encoding: 'utf8' });
+  const before = revision();
+  fs.appendFileSync(path.join(copy, 'scripts', 'ci', 'checker-report.mjs'), ' ');
+  assert.notEqual(revision(), before);
 });

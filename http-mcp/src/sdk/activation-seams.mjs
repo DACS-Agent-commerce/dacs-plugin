@@ -8,34 +8,71 @@
 // read only from its package subpath's namespace
 // (@kynesyslabs/dacs-client/purchase/evidence-recorder), which the caller
 // imports and passes in; an export of the same name at the client root is not it.
+// The keyless purchase source is read from the node-wallet subpath's namespace, the installed one unless the caller
+// passes another. The seven functions a buyer session's native inputs are made with come from the root, that subpath and
+// the receipt subpath; they are listed last, so an earlier part keeps its place as the first one missing.
 import * as installedClient from '@kynesyslabs/dacs-client';
 import { OperationError } from '@kynesyslabs/dacs-client';
+import * as installedNodeWallet from '@kynesyslabs/dacs-client/node-wallet';
+import * as installedReceipts from '@kynesyslabs/dacs-client/dacs/sr2-receipts';
 
-const EVIDENCE_RECORDER = Object.freeze({ part: 'P19r', name: 'createPurchaseEvidenceRecorder', namespace: 'recorder' });
-const NAMED_PARTS = Object.freeze([EVIDENCE_RECORDER]);
-// The client's passive purchase reader has no fixed public name, so a refusal names its part alone.
+const clientFunction = (name, namespace) => ({ part: 'dacs-client', name, namespace, kind: 'function', member: name });
+/** The client functions a buyer session's native inputs are made with, in the order they are checked. */
+export const NATIVE_SESSION_PARTS = Object.freeze([
+  { part: 'keyless-evidence-source', name: 'createKeylessEvidenceSource', namespace: 'nodeWallet', kind: 'function', member: 'keylessEvidenceSource' },
+  clientFunction('admitTp1Authority', 'nodeWallet'),
+  clientFunction('createDevnetNativeCommitmentCapability', 'root'),
+  clientFunction('createNativePaymentEvidenceConsumer', 'root'),
+  clientFunction('createDemDeliveryContextRouteCaller', 'root'),
+  clientFunction('createNativeDemDeliveryCapability', 'root'),
+  clientFunction('createAuthenticatedReceiptReader', 'receipts'),
+].map(Object.freeze));
+const NAMED_PARTS = Object.freeze([
+  { part: 'fee ceiling', name: 'PAID_WRITE_FEE_CEILING_OS', namespace: 'root', kind: 'decimal-string', member: 'feeCeilingOs' },
+  { part: 'evidence-recorder', name: 'createPurchaseEvidenceRecorder', namespace: 'recorder', kind: 'function', member: 'evidenceRecorderFactory' },
+  { part: 'wallet bridge', name: 'createPurchaseWalletBridge', namespace: 'bridge', kind: 'function', member: 'walletBridgeFactory' },
+  { part: 'keyless-purchase-source', name: 'createKeylessPurchaseSource', namespace: 'nodeWallet', kind: 'function', member: 'keylessPurchaseSource' },
+  ...NATIVE_SESSION_PARTS,
+].map(Object.freeze));
+// The passive readers refuse while purchases are off, the startup binding failed or the client lacks the reader.
 const PASSIVE_READER = Object.freeze({ part: 'P19' });
+// Two calls that would renew a seller session under an earlier approval. The client has neither and a running server refuses both.
+export const SESSION_RENEWALS = Object.freeze(['sessionRenewal', 'sessionRenewalAccept']);
 // The client purchase service's passive readers, as its createPurchaseService documentation lists them, and its
 // other members, each a purchase action.
-export const PURCHASE_SERVICE_PASSIVE = Object.freeze(['status', 'portalOperation', 'portalEvidence', 'verifyDeal', 'planRunning']);
+export const PURCHASE_SERVICE_PASSIVE = Object.freeze(['status', 'portalOperation', 'portalEvidence', 'verifyDeal', 'planRunning', 'nativePaymentLaneRead']);
 export const PURCHASE_SERVICE_ACTIVE = Object.freeze(['prepare', 'issueApprovalChallenge', 'approve', 'prepareHandoff', 'nativePaymentLane',
-  'reportWalletResult', 'cancel', 'agreementIdentity', 'agreementPlan', 'agreementSubmit', 'completionRequest', 'completionCountersign', 'protocolRecheck']);
+  'reportWalletResult', 'cancel', 'agreementIdentity', 'agreementPlan', 'agreementSubmit', 'completionRequest', 'completionCountersign', 'protocolRecheck', 'retireUnsentAgreementPlan',
+  'agreementDelegation', 'agreementIdentityAccept', 'agreementContextAccept', ...SESSION_RENEWALS]);
+// The two private steps that open a seller session. They reserve like a purchase action and are no member of the service.
+export const SESSION_BEGIN_ACTIONS = Object.freeze(['agreementBeginRequest', 'agreementBeginAccept']);
 
 /**
- * Reads the named SDK purchase parts: root parts from `rootNamespace` (the
- * installed client by default) and the evidence recorder from
- * `recorderNamespace`, its subpath's namespace or null when the subpath is
- * absent. Returns a frozen `{ evidenceRecorderFactory, missing }`: the
- * evidence recorder factory or null, and the `{ part, name }` of each named
- * part that is not a function in its namespace.
+ * The root supplies the fee ceiling and four of the native session functions. Other factories belong to their own subpaths.
+ * Config omits bridgeNamespace. The app supplies it, using null when the
+ * subpath is unavailable, so only the app checks the bridge.
+ * `nodeWalletNamespace` defaults to the installed node-wallet subpath; null or a
+ * namespace without the function lists the keyless purchase source as missing.
+ * `receiptsNamespace` defaults to the installed receipt subpath in the same way.
+ * Returns a frozen `{ feeCeilingOs, evidenceRecorderFactory, walletBridgeFactory,
+ * keylessPurchaseSource, keylessEvidenceSource, missing }` and the other native
+ * session functions under their own names: each part found, or null, and the frozen
+ * `{ part, name }` of every part not found, in the order listed above.
  */
-export function readActivationSeams(rootNamespace = installedClient, { recorderNamespace = null } = {}) {
-  const namespaces = { root: rootNamespace, recorder: recorderNamespace ?? {} };
-  const present = ({ name, namespace }) => typeof namespaces[namespace][name] === 'function';
-  return Object.freeze({
-    evidenceRecorderFactory: present(EVIDENCE_RECORDER) ? namespaces.recorder[EVIDENCE_RECORDER.name] : null,
-    missing: Object.freeze(NAMED_PARTS.filter((part) => !present(part)).map(({ part, name }) => Object.freeze({ part, name }))),
-  });
+export function readActivationSeams(rootNamespace = installedClient, { recorderNamespace = null, bridgeNamespace, nodeWalletNamespace = installedNodeWallet,
+  receiptsNamespace = installedReceipts } = {}) {
+  const namespaces = { root: rootNamespace, recorder: recorderNamespace, bridge: bridgeNamespace, nodeWallet: nodeWalletNamespace, receipts: receiptsNamespace };
+  const missing = [];
+  const found = {};
+  for (const { part, name, namespace, kind, member } of NAMED_PARTS) {
+    found[member] = null;
+    if (namespace === 'bridge' && bridgeNamespace === undefined) continue;
+    const value = namespaces[namespace]?.[name];
+    const valid = kind === 'decimal-string' ? typeof value === 'string' && /^[1-9][0-9]*$/.test(value) : typeof value === 'function';
+    if (valid) found[member] = value;
+    else missing.push(Object.freeze({ part, name }));
+  }
+  return Object.freeze({ ...found, missing: Object.freeze(missing) });
 }
 
 /**

@@ -154,7 +154,7 @@ async function serve(): Promise<void> {
       },
     },
   });
-  const blocker = writeBlocker(config);
+  const blocker = writeBlocker(config, true);
   log(`v${VERSION} network=${config.network} rpc=${config.rpcUrl} writes=${blocker ? 'off (' + blocker + ')' : 'ON, confirm via ' + config.confirmChannels.join('+')}`);
   await server.connect(new StdioServerTransport());
 }

@@ -7,7 +7,8 @@ import { randomBytes } from 'node:crypto';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createCoordinateStore, createPurchaseService, createSqlitePurchaseStore, SellerUnavailableError } from '@kynesyslabs/dacs-client';
+import { PAID_WRITE_FEE_CEILING_OS, createCoordinateStore, createPurchaseService, createSqlitePurchaseStore, SellerUnavailableError } from '@kynesyslabs/dacs-client';
+import { databaseRows } from './helpers/database-rows.mjs';
 import { openDatabase } from '../src/store/database.mjs';
 import { createOperationStore } from '../src/operations.mjs';
 import { ChallengeError, PURPOSES, createChallengeService } from '../src/wallet/challenges.mjs';
@@ -19,11 +20,13 @@ import { PASSIVE_READERS, purchaseOperation, purchaseService, startPortal } from
 const SOURCES = ['../src/portal/routes.mjs', '../src/portal/start-intent.mjs'].map((path) => readFileSync(new URL(path, import.meta.url), 'utf8'));
 const FAR_FUTURE = '2999-01-01T00:00:00.000Z';
 
-// The client's purchase service as the composition root builds it, with the plugin's stores.
+// The client's purchase service as the composition root builds it, with the plugin's stores. The pinned client takes the
+// host's per-write fee ceiling and a chain reader that answers `getTransactionFees`; construction calls neither.
 const operationStore = (db) => createOperationStore({ db, handoffSecret: randomBytes(32).toString('hex'), now: () => START });
 function clientService(db, { purposes = PURPOSES, challenges = {}, ops = operationStore(db) } = {}) {
-  return createPurchaseService({ admission: { binding: {}, currentLocal: () => ({}) }, db, config: {}, ops,
-    coordinates: createCoordinateStore({ db }), accounts: {}, verifier: {}, chain: {}, challenges, store: createSqlitePurchaseStore(), purposes, now: () => START });
+  return createPurchaseService({ admission: { binding: {}, currentLocal: () => ({}) }, db, config: {}, ops, feeCeilingOs: PAID_WRITE_FEE_CEILING_OS,
+    coordinates: createCoordinateStore({ db }), accounts: {}, verifier: {}, chain: { async getTransactionFees() { throw new Error('not called at construction'); } },
+    challenges, store: createSqlitePurchaseStore(), purposes, now: () => START });
 }
 
 const count = (db, table) => db.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get().n;
@@ -55,15 +58,20 @@ test('approve consumes the wallet-signed challenge once, and a second approve wi
   const portal = await startPortal({ db, id: operation.id, purchases: clientService(db, { challenges, ops }), relayAccess });
   t.after(async () => { await portal.close(); db.close(); });
 
-  // While the client holds purchase actions, approve is refused before it reads the challenge: nothing is consumed or changed.
+  const rows = databaseRows(db);
+  const requests = t.mock.method(globalThis, 'fetch').mock;
+  // An unbound service cannot consume the challenge, even on a repeat.
   for (let attempt = 0; attempt < 2; attempt += 1) {
     const answer = await portal.post('approve', { token: handoffToken, challengeId: issued.challengeId, signature });
+    assert.equal(databaseRows(db), rows);
+    assert.deepEqual(requests.calls.map(call => call.arguments[0]), [`${portal.origin}/portal/api/purchase/${operation.id}/approve`]);
+    requests.resetCalls();
     assert.equal(answer.status, 409);
-    assert.equal(answer.body.error, 'profile_not_admitted');
+    assert.deepEqual([answer.body.error, answer.body.cause], ['profile_not_admitted', 'tp1_binding_required']);
+    assert.equal(db.prepare('SELECT consumed_at FROM challenges WHERE id = ?').get(issued.challengeId).consumed_at, null);
+    assert.deepEqual([count(db, 'approvals'), count(db, 'relay_capabilities')], [0, 0]);
+    assert.equal(ops.get('acct-approve', operation.id).status, 'awaiting_approval');
   }
-  assert.equal(db.prepare('SELECT consumed_at FROM challenges WHERE id = ?').get(issued.challengeId).consumed_at, null);
-  assert.deepEqual([count(db, 'approvals'), count(db, 'relay_capabilities')], [0, 0]);
-  assert.equal(ops.get('acct-approve', operation.id).status, 'awaiting_approval');
 
   // The challenge store the plugin gives the client consumes that challenge once; the second use is refused and changes nothing.
   const consume = () => challenges.verifyAndConsume({ challengeId: issued.challengeId, purpose: PURPOSES.APPROVE_PURCHASE, expectedBinding: { address: wallet.address, operation: operation.id }, signature, consumedBy: operation.id });
@@ -138,7 +146,7 @@ test('/completion/request returns the client\'s operation and the exact completi
   assert.deepEqual(answer.body.signRequest, { kind: 'completed-bundle', message, anchorMessage: 'anchor bytes' });
 });
 
-test('every call of an active method in routes.mjs and start-intent.mjs awaits it, and every passive reader keeps its synchronous signature, against the client\'s passive-reader list', async () => {
+test('every call of an active method in routes.mjs and start-intent.mjs awaits it, and every passive reader keeps its synchronous signature, against the client\'s passive-reader list', async t => {
   // Statically: an active call is awaited, or is the value an async handler returns or hands to the purchase poll, both of
   // which await it; a passive reader is never awaited.
   for (const source of SOURCES) {
@@ -148,17 +156,28 @@ test('every call of an active method in routes.mjs and start-intent.mjs awaits i
       else assert.match(prefix, /await|return|=>/, `${name} is awaited`);
     }
   }
-  // At run time, against the candidate: every method but the passive readers returns a Promise that the client's hold
-  // rejects profile_not_admitted; the passive readers are not held, and all but verifyDeal (itself async) answer synchronously.
+  // Actions check the missing binding before consulting the supplied identifiers.
+  // Passive reads retain their own result and timing.
+  const asyncPassive = ['verifyDeal', 'nativePaymentLaneRead', 'verifyDealPassive'];
   const db = openDatabase(':memory:');
   try {
     const service = clientService(db);
+    const requests = t.mock.method(globalThis, 'fetch').mock;
+    const rows = databaseRows(db);
+    const passive = (name) => PASSIVE_READERS.includes(name) || asyncPassive.includes(name);
     for (const [name, member] of Object.entries(service).filter(([, value]) => typeof value === 'function')) {
-      let result, held = false;
+      let result;
       try { result = member({ operationId: 'op-none', token: 'token-none', accountId: 'acct-none' }, 'token-none'); } catch { result = 'threw synchronously'; }
-      if (result instanceof Promise) await result.catch((error) => { held = error.code === 'profile_not_admitted'; });
-      assert.equal(held, !PASSIVE_READERS.includes(name), `${name} is ${held ? '' : 'not '}held`);
-      if (PASSIVE_READERS.includes(name) && name !== 'verifyDeal') assert.equal(result instanceof Promise, false, `${name} answers synchronously`);
+      if (!passive(name)) {
+        assert.ok(result instanceof Promise, name);
+        await assert.rejects(result, error => error.code === 'profile_not_admitted' && error.cause?.code === 'tp1_binding_required', name);
+      } else if (result instanceof Promise) {
+        await result.catch(error => assert.notEqual(error.code, 'profile_not_admitted', name));
+      }
+
+      assert.equal(databaseRows(db), rows, name);
+      assert.equal(requests.callCount(), 0, name);
+      if (passive(name) && !asyncPassive.includes(name)) assert.equal(result instanceof Promise, false, `${name} answers synchronously`);
     }
   } finally {
     db.close();

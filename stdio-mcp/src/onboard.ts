@@ -20,11 +20,12 @@ import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { Config } from './config.js';
 import type { ChainReader, Wallet } from './chain.js';
 import type { ConfirmationGate } from './confirm.js';
-import type { SpendLedger } from './spend.js';
+import { SpendCapError, type SpendLedger } from './spend.js';
 import type { SecretGuard } from './secrets.js';
 import { escapeHtml } from './approval.js';
 import { decryptKeystore, encryptMnemonic, setSessionPassphrase, type KeystoreFile } from './keystore.js';
 import { demToOs, osToDem } from './amount.js';
+import { withKeystoreLock } from './keystore-lock.js';
 import { printable } from './confirm-text.js';
 
 export interface WalletFactory {
@@ -54,7 +55,7 @@ export interface OnboardDeps {
   /** Read the same STOP/KILL markers as the server before creating a wallet. */
   stopRequested: () => boolean;
   writesBlocked: string | null;
-  /** The write blocker evaluated now: a purchase-only marker can appear after start-up. */
+  /** The start-up value if there was one (it decided which tools exist), else the write blocker now: a purchase-only marker can appear later. Fit to be shown. */
   writesBlockedNow: () => string | null;
   now: () => number;
 }
@@ -121,8 +122,7 @@ export function registerOnboardTools(server: McpServer, d: OnboardDeps): void {
   const { config, chain, gate, ledger, guard } = d;
   const statePath = join(config.stateDir, 'onboard.json');
   const pendingSteps = new Map<string, { kind: string; done: boolean; denied: boolean }>();
-  // the stricter of the start-up value (it decided which tools exist) and the value now
-  const blockedNow = () => d.writesBlocked ?? d.writesBlockedNow();
+  const blockedNow = d.writesBlockedNow;
 
   const readState = (): OnboardState => {
     try {
@@ -224,6 +224,7 @@ export function registerOnboardTools(server: McpServer, d: OnboardDeps): void {
       };
       let next: { step: string; tool?: string; say: string };
       if (blocked && blocked.startsWith('purchase-only wallet')) next = { step: 'wallet fenced', say: `Writes are off (${blocked}). This wallet is fenced for purchase-only use; enabling wallet writes does not lift that, so nothing more can be done here.` };
+      else if (blocked && /^this wallet (is|was) in use/.test(blocked)) next = { step: 'wallet in use', say: `Writes are off for now: ${blocked}` };
       else if (blocked) next = { step: 'enable writes', say: `Writes are off (${blocked}). In Claude Code: /config → demos plugin → "Enable wallet writes", then reconnect (/mcp).` };
       else if (!address) next = { step: 'create wallet', tool: 'demos_onboard_create_wallet', say: 'Create a wallet. The recovery phrase is shown once, on your local page, never in this chat.' };
       else if (!steps.recovery_phrase_backed_up) next = { step: 'confirm backup', tool: 'demos_onboard_create_wallet', say: 'The recovery phrase was not confirmed yet. Calling demos_onboard_create_wallet again opens a page where the human enters their passphrase to see it once more and confirm.' };
@@ -541,13 +542,15 @@ export function registerOnboardTools(server: McpServer, d: OnboardDeps): void {
     },
     d.guarded(async (a: { kind: 'github' | 'twitter'; username: string; proof_url: string }) => {
       const w = await d.getWallet();
-      const expected = await w.proofPayload(a.kind, a.username);
+      // The proof text is a signature, so it needs the lock, and getWallet looks for the marker again under it.
+      const { expected, ...unreleased } = await withKeystoreLock(config.keystorePath, async () => ({ expected: await (await d.getWallet()).proofPayload(a.kind, a.username) }));
       const result = (verified: boolean | 'indeterminate', detail: string) => ({
         kind: a.kind,
         username: a.username,
         wallet: w.address,
         verified,
         detail,
+        ...unreleased,
         ...(verified === true ? { next: `Call demos_identity_attest_prepare with kind "${a.kind}" and proof "${a.proof_url}".` } : {}),
       });
       if (a.kind === 'github') {
@@ -615,7 +618,13 @@ export function registerOnboardTools(server: McpServer, d: OnboardDeps): void {
           if (!/^(0|[1-9][0-9]{0,6})$/.test(v)) return { error: 'Enter a whole number of DEM.' };
           const os = demToOs(v);
           if (os > ledger.configuredCapOs) return { error: `The limit cannot exceed the operator cap of ${osToDem(ledger.configuredCapOs)} DEM.` };
-          ledger.setUserLimit(os);
+          try {
+            ledger.setUserLimit(os);
+          } catch (error) {
+            // The refusal names the file with its path, which does not belong on the page.
+            if (!(error instanceof SpendCapError)) throw error;
+            return { error: 'The daily limit file is damaged or cannot be read, so your limit was not changed. Repair that file or move it aside on this machine, then try again.' };
+          }
           applied = v;
           step.done = true;
           return { html: `<p>Your daily limit is now <b>${escapeHtml(v)} DEM</b>. You can go back to the assistant.</p>` };

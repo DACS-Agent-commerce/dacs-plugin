@@ -401,7 +401,9 @@ test('actual portal render retains its last panel when subsequent responses omit
   const rows = [];
   // renderShowcaseProgress: the ledger mounts in the same render body (it renders nothing without view.showcaseProgress).
   // showcaseReportView: the module-level report switch, off here (no report section is built).
-  const context = { el, sellerNamePanel, sellerIdentityPanel, renderShowcaseProgress, showcaseReportView:false, simulatedProfile:false, modeText:String, simulatedBanner:()=>null, details:(r)=>{rows.push(r);return null;}, protocolNodes:()=>[], action:()=>null, compact:(...n)=>n.filter(Boolean), flow:()=>{}, simLabel:String,
+  // paymentNotes and id: the payments that may have been sent, none here.
+  // ENDED: the statuses that remove a saved approval, none here.
+  const context = { paymentNotes:{read:()=>null}, id:'TEST', ENDED:new Set(), el, sellerNamePanel, sellerIdentityPanel, renderShowcaseProgress, showcaseReportView:false, simulatedProfile:false, modeText:String, simulatedBanner:()=>null, details:(r)=>{rows.push(r);return null;}, protocolNodes:()=>[], action:()=>null, compact:(...n)=>n.filter(Boolean), flow:()=>{}, simLabel:String,
     initial:{status:'awaiting_approval',terms,sellerIdentity:identity}, later:{status:'approved',terms}, receipt:{status:'settled_verified',terms,evidence:{receipt:{verifiedAt:'2026-10-08T00:00:00Z'}}} };
   vm.runInNewContext(`${body}; render(initial); render(later); render(receipt);`, context);
   for (const list of rows) {

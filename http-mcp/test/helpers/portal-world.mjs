@@ -29,7 +29,7 @@ export function purchaseService({ operation = purchaseOperation(), answers = {} 
     portalOperation(id, token) { calls.push({ name: 'portalOperation', argument: { id, token } }); return operation; },
     portalEvidence() { return { protocol: null }; },
     planRunning() { return false; },
-    status() { return { history: [] }; },
+    status() { return { operation, history: [] }; },
     verifyDeal: active('verifyDeal'),
   };
   for (const name of ['issueApprovalChallenge', 'approve', 'prepareHandoff', 'nativePaymentLane', 'reportWalletResult', 'agreementIdentity', 'agreementPlan',
@@ -50,7 +50,7 @@ export async function startPortal({ db, purchases, relayAccess = null, logger = 
     return { status: response.status, body: await response.json() };
   }
   return {
-    post, logger,
+    origin, post, logger,
     async close() { await router.drainPurchasePolls(); await new Promise((resolve) => { server.close(resolve); server.closeAllConnections(); }); },
   };
 }

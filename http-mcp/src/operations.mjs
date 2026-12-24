@@ -15,6 +15,8 @@ import { newId, sha256Hex } from './util/ids.mjs';
 // The client's class, so the client's recovery branches recognise this store's errors.
 export { OperationError };
 
+const PURCHASE_HANDOFF_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+
 function hydrate(row) {
   if (!row) return null;
   return {
@@ -29,7 +31,7 @@ function hydrate(row) {
     termsHash: row.terms_hash,
     state: JSON.parse(row.state),
     expiresAt: row.expires_at,
-    // The portal handoff's expiry as stored, unparsed; null until the client opens the handoff.
+    // Purchase links expire seven days after creation. Older rows and other operation kinds may have no expiry.
     handoffExpiresAt: row.handoff_expires_at,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
@@ -48,8 +50,8 @@ export function createOperationStore({ db, handoffSecret, now = () => Date.now()
   const handoffTokenFor = (id) => createHmac('sha256', handoffSecret).update(`dacs-handoff:${id}`).digest('base64url');
   const hashHandoffToken = (token) => sha256Hex(`dacs-handoff-hash:${token}`);
   const iso = () => new Date(now()).toISOString();
-  const insert = db.prepare(`INSERT INTO operations (id, account_id, kind, idempotency_key, request_hash, status, subject_id, terms, terms_hash, state, handoff_token_hash, expires_at, created_at, updated_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+  const insert = db.prepare(`INSERT INTO operations (id, account_id, kind, idempotency_key, request_hash, status, subject_id, terms, terms_hash, state, handoff_token_hash, expires_at, created_at, updated_at, handoff_expires_at, job_id)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
   const byKey = db.prepare('SELECT * FROM operations WHERE account_id = ? AND kind = ? AND idempotency_key = ?');
   const byIdForAccount = db.prepare('SELECT * FROM operations WHERE id = ? AND account_id = ?');
   const byId = db.prepare('SELECT * FROM operations WHERE id = ?');
@@ -75,7 +77,7 @@ export function createOperationStore({ db, handoffSecret, now = () => Date.now()
 
   // Same (account, kind, key) + same request -> the existing operation.
   // Same key with a different request -> conflict, never a silent overwrite.
-  function createIdempotent({ accountId, kind, idempotencyKey, request, status, subjectId = null, terms, termsHash, expiresAt, state = {} }) {
+  function createIdempotent({ accountId, kind, idempotencyKey, request, status, subjectId = null, terms, termsHash, expiresAt, state = {}, jobId = null }) {
     const requestHash = requestHashOf(request);
     return transaction(db, () => {
       const existing = byKey.get(accountId, kind, idempotencyKey);
@@ -87,11 +89,17 @@ export function createOperationStore({ db, handoffSecret, now = () => Date.now()
       }
       const id = newId(kind === 'purchase' ? 'pur' : kind === 'identity' ? 'idn' : 'pub');
       const handoffToken = handoffTokenFor(id);
+      const created = now();
+      const createdAt = new Date(created).toISOString();
+      const purchase = kind === 'purchase';
+      const linkExpiresAt = purchase ? new Date(created + PURCHASE_HANDOFF_TTL_MS).toISOString() : null;
       try {
-        insert.run(id, accountId, kind, idempotencyKey, requestHash, status, subjectId, JSON.stringify(terms), termsHash, JSON.stringify(state), hashHandoffToken(handoffToken), expiresAt, iso(), iso());
+        insert.run(id, accountId, kind, idempotencyKey, requestHash, status, subjectId, JSON.stringify(terms), termsHash, JSON.stringify(state),
+          hashHandoffToken(handoffToken), expiresAt, createdAt, createdAt, linkExpiresAt, purchase ? jobId : null);
       } catch (error) {
-        if (isUniqueViolation(error)) throw new OperationError('idempotency_conflict', 'concurrent request with the same idempotency key');
-        throw error;
+        if (!isUniqueViolation(error)) throw error;
+        if (/operations\.job_id/.test(error.message)) throw new OperationError('job_id_collision', 'the job id is already used by a retained operation');
+        throw new OperationError('idempotency_conflict', 'concurrent request with the same idempotency key');
       }
       appendEvent(id, 'created', { status });
       const operation=hydrate(byId.get(id));stageEvent(operation);

@@ -474,6 +474,39 @@ test('the system clock reads a non-decreasing number, fires a timer, and a cance
   assert.deepEqual(fired, ['kept']);
 });
 
+test('a timer canceller that runs the timeout callback synchronously during a grant refuses tp1_fence_timeout and leaves the fence free for the next run', { timeout: 2000 }, async () => {
+  const baseClock = createFakeClock();
+  let fireOnCancel = true;
+  const clock = {
+    now: () => baseClock.now(),
+    setTimer(callback, ms) {
+      const cancel = baseClock.setTimer(callback, ms);
+      return () => {
+        cancel();
+        if (fireOnCancel) {
+          fireOnCancel = false;
+          callback();
+        }
+      };
+    },
+  };
+  const tab = createTab({ clock });
+  let sections = 0;
+  const first = await settled(tab.fence.run('op-1', async () => { sections += 1; }));
+  assertRefusal(first.error, 'tp1_fence_timeout');
+  assert.ok(first.error.cause, 'the abort reason is kept as the cause');
+  assert.equal(sections, 0, 'the expired grant ran no work');
+
+  const second = settled(tab.fence.run('op-2', async () => 'granted'));
+  await settle();
+  baseClock.advance(FENCE_TIMEOUT_MS);
+  const outcome = await second;
+  assert.equal(outcome.error, undefined, 'the second run is not left waiting for a lock nobody releases');
+  assert.equal(outcome.value, 'granted');
+  assert.equal(baseClock.pendingTimers(), 0);
+  assert.ok(await tab.isFree(), 'the expired grant did not keep the lock');
+});
+
 // Acquisition failures must be the same refusal for both public entry points.
 for (const entry of ['run', 'replaceConnection']) {
   for (const broken of ['initial-now', 'setTimer', 'grant-now', 'cancelTimer']) {
@@ -532,4 +565,22 @@ test('a throwing timer cancellation during lock rejection preserves the lock err
   const outcome = await settled(fence.run('op', () => assert.fail('must not run')));
   assertRefusal(outcome.error, 'eb_fence_failed');
   assert.equal(outcome.error.cause, cause);
+});
+
+test('held probes the wallet lock with ifAvailable without waiting or holding a lock, and fails closed on error', async () => {
+  const tab = createTab(), seen = [], { request } = tab.locks;
+  tab.locks.request = (name, options, callback) => { seen.push({ name, options }); return request(name, options, callback); };
+  assert.equal(await tab.fence.held(), false);
+  assert.deepEqual(seen, [{ name: 'dacs-wallet-effects:wallet-1', options: { mode: 'exclusive', ifAvailable: true } }]);
+  assert.equal(await tab.isFree(), true);
+  const hold = tab.hold('op-1');
+  await settle();
+  const probed = tab.fence.held();
+  assert.equal(await hasSettled(probed), true);
+  assert.equal(await probed, true);
+  hold.release();
+  await Promise.all(tab.background);
+  assert.equal(await tab.fence.held(), false);
+  tab.locks.failWith = new Error('locks unavailable');
+  assert.equal(await tab.fence.held(), true);
 });

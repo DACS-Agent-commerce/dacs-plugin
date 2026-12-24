@@ -20,6 +20,7 @@ import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { startHarness } from '../helpers/harness.mjs';
 import { linkedUser, tool, seedSellerListing } from '../helpers/flows.mjs';
+import { openWalletLink } from '../helpers/wallet-link.mjs';
 import { createEphemeralWallet } from '../fixtures/wallet.mjs';
 import {
   SDK_MODULES, UI_MODULES, UI, modulePresence, chromeSkipReason, launchTestChrome, openRecordedPage, createCleanupStack,
@@ -107,7 +108,7 @@ async function approveDialog(p, expectText = []) {
 // Creates the embedded wallet on the one-time link page and links it.
 async function createAndLink(p, user) {
   const password = freshPassword();
-  await p.page.goto((await tool(h, user, 'start_wallet_link')).linkUrl);
+  await openWalletLink(p.page, await tool(h, user, 'start_wallet_link'));
   await useEmbedded(p);
   const address = await uiCreate(p.wallet, password);
   const phrase = await uiShownPhrase(p.wallet);

@@ -58,12 +58,12 @@ export const INTENT_HOOKS = Object.freeze([
   // SDK class has no such method, so outside a Start nothing changes.
   Object.freeze({ asset: 'embedded-wallet/sdk-provider.mjs', name: 'source-phase-fence',
     anchor: '    const sourcePhase=async(body)=>{const auth=',
-    replacement: '    const sourcePhase=async(body)=>{demos.holdSourcePhase?.(body.phase);try{const auth=' }),
+    replacement: '    const sourcePhase=async(body)=>{demos.holdSourcePhase?.(body.phase,{tp1});try{const auth=' }),
   // Keep a successfully granted signature lease before the recheck can throw,
   // so the session's existing finally still releases it after a dropped Start.
   Object.freeze({ asset: 'embedded-wallet/sdk-provider.mjs', name: 'source-phase-answer-fence',
-    anchor: 'return v;};\n    if(transport.devnetAgreement){const bound=await sourcePhase',
-    replacement: "if(body.phase==='signature')lease=v;return v;}finally{demos.holdSourcePhase?.(body.phase);}};\n    if(transport.devnetAgreement){const bound=await sourcePhase" }),
+    anchor: 'return v;};\n    if(transport.devnetAgreement&&!tp1){const bound=await sourcePhase',
+    replacement: "if(body.phase==='signature')lease=v;return v;}finally{demos.holdSourcePhase?.(body.phase,{tp1,finish:true});}};\n    if(transport.devnetAgreement&&!tp1){const bound=await sourcePhase" }),
 ]);
 export const INTENT_HOOK_ASSETS = Object.freeze([...new Set(INTENT_HOOKS.map((h) => h.asset))]);
 

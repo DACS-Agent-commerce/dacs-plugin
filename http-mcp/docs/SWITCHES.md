@@ -49,22 +49,102 @@ run; the ledger switch has `order` 26 so that its parsed value is ready there.
 `DACS_SDK_PURCHASES` (`config.sdkPurchases`) is an `off`/`on` enum. It is `off`
 by default and in a deployment (`deployValue` is `off`); `1`, `true` and an
 empty value are refused. It is the plugin's own setting for running purchases
-through the SDK client's purchase service, and it does not change the client's
-purchase hold.
+through the SDK client's purchase service.
 
 `loadConfig` refuses `on` in this order:
 
-1. Unless `DACS_CHAIN_RPC_URL` is an `https` URL on a host that is not loopback.
-2. With `sdk_part_missing: <part> <name>` while the installed client lacks a
-   purchase part that has a fixed public name. Today that is one part: the
-   evidence recorder, `createPurchaseEvidenceRecorder`, looked up only in its
+1. Unless `DACS_INTENT_APPROVAL=on` enables the single Start approval.
+2. Unless `DACS_CHAIN_RPC_URL` is an `https` URL on a host that is not loopback.
+3. With `sdk_part_missing: fee ceiling PAID_WRITE_FEE_CEILING_OS` if the client
+   root lacks a positive decimal string for the fee ceiling. It then checks for the
+   evidence recorder and reports `sdk_part_missing` if it is absent. The
+   factory, `createPurchaseEvidenceRecorder`, is looked up only in its
    package subpath `@kynesyslabs/dacs-client/purchase/evidence-recorder`
    (the namespace `loadConfig` and `createApp` take as `recorderNamespace`). An
-   export of that name at the client root does not count.
-3. With `switch_on_not_validated` in every other case, until the whole
-   switch-on path is validated. The client's passive purchase reader, its stop
-   seam, its fee-ceiling and wallet-handoff members and its HTTPS seller client
-   have no fixed public names yet, so `loadConfig` cannot look them up.
+   export of that name at the client root does not count. Before opening
+   the database the app checks `createPurchaseWalletBridge` separately on
+   `@kynesyslabs/dacs-client/purchase/wallet-bridge`.
+4. With `sdk_purchases_network_invalid` unless `DACS_CHAIN_NETWORK` is set to
+   `demos-testnet`, the network of the SDK's approved TP-1 record. With the
+   switch off the network still defaults to `demos-testnet`.
+
+With `DACS_EMBEDDED_WALLET_WRITES=testnet-held`, that profile's own check runs
+first and refuses an unset network with its own message.
+
+`DACS_EMBEDDED_WALLET_WRITES=testnet-tp1` (the embedded wallet's testnet pin)
+is refused with the switch off. With it on, its own checks run before the three
+above: `DACS_CHAIN_RPC_URL` must be an `https` root on a host that is not
+loopback, with no path or query, and `DACS_CHAIN_NETWORK` must be
+`demos-testnet`. Each is refused with `tp1_local_binding_invalid`. The server
+then announces the testnet-tp1 profile on `POST /portal/api/embedded-wallet/profile`
+and serves `GET /portal/api/tp1/authority`: an unsigned reading of the node's
+chain, taken over the composition's node connection and refused when it is
+more than 10 s old. The portal passes the announcement to the wallet for
+validation. Native payments require a matching testnet and chain. The wallet
+keeps relay access only for the current unlock. The native relay admits signed
+phases only through signed admission over the registered keyless relay, and only
+while the purchase path is open; otherwise they return 403.
+
+With `testnet-tp1` the wallet can sign a payment, but real purchases stay
+refused for now. The server accepts a payment only when the signed Agreement
+record of the same purchase is saved, and the page does not save it yet. A
+refused payment is not sent.
+
+`loadConfig` does not judge `DACS_TP1_TRANSPORT_AUTHORITY`. The bin hands it to
+the client's node connection, which refuses a missing or invalid value.
+
+With the switch on, the server binds the approved testnet record at startup and
+holds the paid path (`src/sdk/purchase-hold.mjs`). If that binding failed, purchase
+actions are refused with its `tp1_` code until the server restarts. Otherwise,
+after ownership and Agreement mode checks (`not_found` or `agreement_mode_required`),
+all but `prepare` are refused with `purchase_path_held` before a buyer session is built. The
+server holds no buyer key. While the purchase path is held, the native wallet
+relay answers retained readback only and returns 403 `relay_access_denied` for
+passive node reads and signed phases (once the purchase path is open, it also
+serves passive node reads for a purchase-enabled session and signed phases); with
+the switch off, the paid path stays unmounted. Behind the purchase hold, the SDK
+admits actions only while the approved
+testnet binding is valid. A failed binding check refuses the action with
+`profile_not_admitted` and keeps the cause. A new purchase that passes every other
+check answers `not_configured` (`sdk_part_missing: P19`) unless the server's passive
+purchase reader is there: it can be built and has every read member.
+
+An enabled start looks like this. It is an example, not a deployment value:
+
+```sh
+DACS_SDK_PURCHASES=on
+DACS_CHAIN_RPC_URL=https://demos-testnet-rpc.example.invalid
+DACS_CHAIN_NETWORK=demos-testnet
+DACS_EMBEDDED_WALLET_WRITES=testnet-held
+DACS_TP1_TRANSPORT_AUTHORITY=tp1-node
+DACS_INTENT_APPROVAL=on
+DACS_PORTAL_AUTO_ADVANCE=off
+```
+
+The bin then checks the node endpoint, opens one node connection and builds
+the app, which binds the SDK's approved TP-1 record once, within 10 s, before
+the server listens. Failures before the server listens print one line on
+stderr and exit with status 2, with no database file and no listener:
+
+| Failure | Line |
+| --- | --- |
+| a `loadConfig` refusal above | `configuration error: <message>` |
+| an endpoint or transport authority the client refuses | `startup error: tp1_local_binding_invalid` |
+| a browser TP-1 record copy that differs from the SDK's | `startup error: tp1_record_copy_drift` |
+| app preflight without a fee reader, wallet bridge or valid network | `configuration error: <message or name>` (`fee_ceiling_required`, `wallet_bridge_unavailable`, `invalid_configuration`) |
+
+Any other error keeps its stack and does not exit with status 2. A startup
+binding that times out, cannot reach the node, cannot read
+`participant-enrollment.json` or is not verified does not stop the server: it
+listens, `/health` shows `sdkPurchases.binding` as `{ state: 'refused', code }`,
+and every purchase action answers that code until a restart.
+
+The shipped bin, only with `on`, imports the recorder subpath once before it
+reads the configuration and passes it to `loadConfig` as `recorderNamespace`.
+A client without that subpath is refused as the missing part above
+(`sdk_part_missing: evidence-recorder createPurchaseEvidenceRecorder`); any
+other import error stops the bin with its own error. With `off` it imports
+nothing.
 
 With `off`, the app builds no purchase service, wallet relay, seller transport
 or listing verifier:
@@ -74,6 +154,9 @@ or listing verifier:
 - every purchase action answers `sdk_purchases_off`, and the portal's wallet
   report answers 503 `not_configured` with `details.reason` `sdk_purchases_off`;
 - `get_listing` answers `not_configured` with `details.reason` `sdk_purchases_off`;
+- with `DACS_INTENT_APPROVAL` on, the Agreement CREATE challenge, claim and pass
+  routes are mounted. A well-formed request answers 409 `sdk_purchases_off`, and
+  no relay capability is issued;
 - `/health` reports `sdkPurchases: { switch: "off", evidence: "unavailable" }`.
 
 Directory search, accounts, identity reads and identity actions work as usual.
@@ -82,6 +165,18 @@ Directory search, accounts, identity reads and identity actions work as usual.
 `loadConfig` refuses it) builds the switch-on composition in
 `src/sdk/switch-on.mjs`:
 
+- Before it opens the database it refuses to start with `fee_ceiling_required`
+  without a chain RPC or when the installed client exports no positive decimal
+  `PAID_WRITE_FEE_CEILING_OS`, `invalid_configuration` unless
+  `DACS_CHAIN_NETWORK` is the approved record's network, and
+  `wallet_bridge_unavailable` when the client has no
+  `@kynesyslabs/dacs-client/purchase/wallet-bridge` subpath.
+- Each buyer session's protocol purchases and purchase service take the same
+  synchronous `KILL` stop, that ceiling and the fee-capable public chain reader.
+  The session's protocol and each wallet bridge it builds take the app's one
+  wallet journal and the session's keyless source, which holds no key and reads
+  the node at its own pinned endpoint. No seller address is configured: the
+  client reads it from the verified Listing.
 - At startup it reads the participant enrollment file and binds the SDK's
   approved TP-1 identity record over the node at the root of
   `DACS_CHAIN_RPC_URL` (an `https` URL with no path, query or fragment), once,
@@ -96,20 +191,97 @@ Directory search, accounts, identity reads and identity actions work as usual.
   `tp1_authority_failed` when the node could not be read. The wallet report
   answers 503 `not_configured` with that code as `details.reason`. `/health`
   reports `binding: { state: "refused", code }`, or `{ state: "bound", recordId }`.
-- After a successful binding, purchase views still answer as with `off`. Each
-  buyer session (an account and one of its linked wallets) gets its own client
-  purchase objects, bound on its first purchase action; the client then holds
-  the action (`profile_not_admitted`, and 503 for the wallet report). A call for
-  a wallet its account does not own, or by a portal link whose handoff has
-  expired, answers `not_found` before any session. A session ends when its
-  wallet is unlinked.
+- After a successful binding, the purchase page and status tools can read
+  saved purchases. Status and evidence use a live buyer session if one
+  exists and otherwise share a read-only service.
+  Unlinking the wallet ends access to the page and verification. The account
+  can still read its own status.
+- New purchase links last seven days from creation. Save or print the report
+  before the link expires. Approval has its own, shorter deadline. Without a
+  live link, the page, `get_purchase_status` and `verify_deal` return
+  `not_found`. In `get_account_status`, purchases among the account's 20 most
+  recent operations still show their ID, last saved status, listing, amount
+  and update time. The transaction hash, receipt and delivery are unavailable.
+- ChatGPT's `verify_deal` only reads the saved purchase. A supplied hash must
+  match the recorded hash. The read-only service has no transfer reader, so
+  the observation is unavailable. It cannot confirm or settle a payment.
+- Preparing a purchase is open. `prepare` opens the buyer session, verifies the
+  Listing and saves one unpaid purchase with its approval link. It signs nothing
+  and asks no wallet and no seller. A purchase starts only when its session can
+  also pay for the delivery and check it: with an input missing, `prepare` answers
+  `sdk_part_missing`, `seller_commitment_unavailable` or
+  `seller_agent_unavailable` and saves nothing.
+- Everything after `prepare` is held: every other purchase action answers
+  `purchase_path_held` (409 on the portal, the wallet report included) before a
+  buyer session is built, the node is read or anything is written. So do the
+  challenge, claim and pass routes of a saved Agreement CREATE and the six
+  routes of the one-confirmation Start (`DACS_INTENT_APPROVAL`). The payment
+  lane read and the page's recheck are not held, because they only read: under
+  the hold the recheck reads the saved purchase without a buyer session. The
+  hold is a constant in `src/sdk/purchase-hold.mjs`; no setting opens it.
+- Behind the hold, a purchase action that can reach a seller passes one gate in
+  its buyer session. A step of a new order (the approval challenge, the
+  Agreement identity, plan and submit steps, and a recheck before the seller
+  commitment) first verifies the purchase's saved Listing again in that
+  session, then asks the session's policy how long a seller session may run: at
+  most until the approval deadline the purchase saved. A purchase that does not
+  match its saved row answers `seller_session_policy_invalid` (409), and one past
+  that deadline `session_key_expired` (409). A wallet report, cancel or recheck
+  of a purchase whose seller commitment is saved, and both completion calls,
+  skip both checks, so a payment can still be read back.
+- `POST /portal/api/purchase/:id/withdraw-approval` takes a purchase approval
+  back and answers `{ "withdrawn": true }`, also while the path is held. See
+  "Withdrawing an approval" in [SELLER-SESSION-DELEGATION.md](SELLER-SESSION-DELEGATION.md).
+- Behind the hold, `cancel_wallet_handoff` and `prepare_purchase` also free the
+  wallet of an ended purchase whose Agreement never reached it. `walletRelease`
+  names that purchase and the state; only `free` means that the wallet is free.
+- Behind the hold, `POST /portal/api/purchase/:id/decline` with the link's `token`
+  and `page` (`start` or `agreement`) ends a purchase whose Agreement request no
+  wallet fetched. A page that ran out does the same on its next read.
+- `verify_deal` and the page show a payment that is not proven as unknown.
+- A purchase needs the Agreement mode (`protocol: "dacs-sr2-wallet-agreement"`),
+  which `prepare_purchase` requires. A saved purchase without it answers
+  `agreement_mode_required` to every purchase action, with or without the hold.
+- A call for a wallet its account does not own, or by a portal link whose handoff
+  has expired, answers `not_found` before either refusal. Each buyer session (an
+  account and one of its linked wallets) gets its own client purchase objects,
+  bound on its first payment lane read, `prepare` or, behind the hold, other
+  purchase action or page recheck. A session ends when its wallet is unlinked or linked again, when
+  its binding or the node connection changes, or when the app closes.
+- Each buyer session has its own seller transport, made for that session's
+  binding only. It answers with a seller address and an approval reader only for
+  this buyer's own stored purchase, at the address in the Listing that this
+  action verified or, once the seller commitment is saved, in the Listing the
+  purchase kept. After the session ends it answers nothing. `prepare` sends
+  nothing through it, so under the hold no request reaches a seller. While the client
+  itself holds purchases, no session opens and the call answers
+  `profile_not_admitted`. If the client refuses only the seller transport that
+  way, the session opens without one: a payment lane read still answers, and
+  every purchase action and the wallet relay are refused.
+- A payment lane read with a live link may open the buyer session, also for a
+  purchase held after a restart, and only reads through it. The page's recheck
+  opens one only when neither the path nor the purchase is held, and only after
+  the recovery gate has reserved the purchase. It then passes the seller gate
+  above as a recheck, so before the seller commitment it answers that gate's
+  refusal in place of the saved status. `get_purchase_status` reports
+  `recoveryHeld: true` for a purchase held after a restart.
 - With `DACS_INTENT_APPROVAL` on, the Agreement CREATE delivery and its
-  challenge, claim and pass routes are mounted. They read `KILL` on every call.
-  The native wallet relay is not mounted: it needs a node wallet session, which
-  holds a buyer key.
+  challenge, claim and pass routes are mounted. They read `KILL` on every call,
+  before the hold.
+- The [native wallet relay](EMBEDDED-WALLET-SDK.md) uses the bound process
+  connection and the app's journal. A failed binding or a public origin other
+  than canonical HTTPS leaves the server running but refuses native requests.
+  Only a purchase action can enable a session for relay node reads. Opening
+  a session for a lane read or page recheck grants no relay access. While
+  the purchase path is held only readback can answer.
+  Lease release returns 403. Signed phases return 403 unless signed admission
+  was built over the registered keyless relay and the purchase path is open.
+  With the shipped switch value `off`, the native paths stay unmounted.
 
 Purchases with `on` need each seller enrolled in the data directory's
 participant enrollment file ([PARTICIPANT-ENROLLMENT.md](PARTICIPANT-ENROLLMENT.md)).
+This version needs a new, empty data directory. See Upgrade in
+[agreement-create-delivery.md](agreement-create-delivery.md) before you start one.
 
 With either value, the portal serves the browser's copy of the SDK's approved
 TP-1 identity record at `/portal/assets/tp1-identity-record.mjs`. Before it

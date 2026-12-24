@@ -3,7 +3,8 @@
  * options onto these variables). Defaults are the safe ones: testnet, writes
  * off, a small daily cap.
  */
-import { lstatSync, realpathSync } from 'node:fs';
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { lstatSync, readFileSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { demToOs } from './amount.js';
@@ -37,6 +38,11 @@ export interface Config {
   faucetAmountDem: number;
   /** Origin of the public DACS Directory the read-only discovery tools query. */
   directoryUrl: string;
+  /**
+   * Whether the discovery tools may be registered: always on testnet; on mainnet only with an
+   * explicit DACS_DIRECTORY_URL (the default Directory is testnet). Unset means true.
+   */
+  directoryConfigured?: boolean;
   /** Serve a local approval page (approval off the chat channel). */
   approvalPage: boolean;
   approvalBind: string;
@@ -168,6 +174,9 @@ export function loadConfig(e: NodeJS.ProcessEnv = process.env): Config {
   // never echo the value: it is operator input of any length
   if (walletMode !== undefined && walletMode !== 'purchase-only') throw new Error('DEMOS_WALLET_MODE must be unset or purchase-only');
 
+  // the default Directory is testnet: a mainnet setup gets discovery only from an explicit Directory
+  const directoryRaw = env(e, 'DACS_DIRECTORY_URL');
+
   return {
     purchaseOnly: walletMode === 'purchase-only',
     network,
@@ -189,7 +198,8 @@ export function loadConfig(e: NodeJS.ProcessEnv = process.env): Config {
     faucetApiUrl: env(e, 'DEMOS_FAUCET_API_URL') ?? 'https://faucet-api.invalid/api/request',
     faucetPageUrl: env(e, 'DEMOS_FAUCET_PAGE_URL') ?? 'https://faucet.invalid',
     faucetAmountDem: faucetAmount,
-    directoryUrl: directoryOrigin(env(e, 'DACS_DIRECTORY_URL') ?? DEFAULT_DIRECTORY_URL),
+    directoryUrl: directoryOrigin(directoryRaw ?? DEFAULT_DIRECTORY_URL),
+    directoryConfigured: network === 'testnet' || directoryRaw !== undefined,
     approvalPage,
     approvalBind,
     approvalPort,
@@ -199,16 +209,17 @@ export function loadConfig(e: NodeJS.ProcessEnv = process.env): Config {
 }
 
 /**
- * A `.purchase-only` marker beside the keystore fences it: beside the configured
- * path and, when that path is a symlink, beside its target too.
+ * A `.purchase-only` marker beside the keystore fences it, and so does another call's or server's
+ * `.purchase-lock`: beside the configured path and, when that path is a symlink, beside its target too.
  */
-function purchaseOnlyMarkerPaths(keystorePath: string): string[] {
-  const paths = [`${keystorePath}.purchase-only`];
+function purchaseOnlyMarkerPaths(keystorePath: string, suffix: '.purchase-only' | '.purchase-lock'): string[] {
+  const paths = [keystorePath + suffix];
   try {
     const real = realpathSync(keystorePath);
-    if (real !== keystorePath) paths.push(`${real}.purchase-only`);
-  } catch {
+    if (real !== keystorePath) paths.push(real + suffix);
+  } catch (e) {
     // missing or dangling keystore: the marker beside the configured path still counts
+    if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e;
   }
   return paths;
 }
@@ -224,15 +235,56 @@ export function markerPresent(p: string): boolean {
   }
 }
 
+/** The lock file the current call made with `withKeystoreLock`, and what it wrote there. No other call sees it. */
+export const ownKeystoreLock = new AsyncLocalStorage<{ path: string; content: string }>();
+
+/**
+ * What both servers say when the wallet lock is taken. A server at work and one that stopped leave the same file, so it covers both.
+ * A server that was started meanwhile has no write tools for its whole life, so `atStart` says that it needs a restart.
+ */
+export const walletInUse = (lock: string, atStart = false): string =>
+  (atStart
+    ? `this wallet was in use, or a server stopped while using it (${lock}), when this server started. ` +
+      'This server has no write tools until it is restarted: restart it and try again when that server has finished. '
+    : `this wallet is in use, or a server stopped while using it (${lock}). Try again when that server has finished. `) +
+  'If the file stays, stop both servers, check on the chain whether the last payment went out, then remove it.';
+
+/** The lock file that stops this call: any but its own, and its own one too once that was removed or replaced. */
+function blockingLock(paths: string[]): string | undefined {
+  const own = ownKeystoreLock.getStore();
+  // Compared by content: a linked folder gives one file two names.
+  const isOwn = (p: string): boolean => {
+    try {
+      return own !== undefined && readFileSync(p, 'utf8') === own.content;
+    } catch {
+      return false;
+    }
+  };
+  return paths.find((p) => markerPresent(p) && !isOwn(p)) ?? (own && !isOwn(own.path) ? own.path : undefined);
+}
+
 /**
  * Why writes may NOT run with this config, or null if they may.
  * Writes need: the explicit enable flag, a key source, and either a known
  * testnet RPC or, on mainnet only, the explicit mainnet opt-in (an unlisted
  * RPC could be mainnet).
+ * `atStart` is for the look that decides which tools a server has: it changes the text of a taken lock and nothing else.
  */
-export function writeBlocker(c: Config): string | null {
+export function writeBlocker(c: Config, atStart = false): string | null {
   if (c.purchaseOnly) return 'purchase-only wallet: legacy signing is disabled';
-  if (c.keystorePath && purchaseOnlyMarkerPaths(c.keystorePath).some(markerPresent)) return 'purchase-only wallet: legacy signing is disabled';
+  if (c.keystorePath) {
+    const marker = purchaseOnlyMarkerPaths(c.keystorePath, '.purchase-only').find(markerPresent);
+    if (marker) {
+      const base = marker.slice(0, -'.purchase-only'.length);
+      return `purchase-only wallet: legacy signing is disabled. If neither ${base}.purchase-initialized nor ${base}.purchases.json exists beside it, ` +
+        'no purchase wallet was ever opened with this keystore: a failed start left the marker, or you made it yourself. ' +
+        'Only the owner of the keystore may remove it, with both servers stopped.';
+    }
+    const lock = blockingLock(purchaseOnlyMarkerPaths(c.keystorePath, '.purchase-lock'));
+    if (lock) return walletInUse(lock, atStart);
+    // A start that saved its marker and then dropped its lock between these two looks shows only now. Start over for the marker's text.
+    if (purchaseOnlyMarkerPaths(c.keystorePath, '.purchase-only').some(markerPresent)) return writeBlocker(c, atStart);
+  }
   if (!c.writesEnabled) return 'writes are disabled (set DEMOS_MCP_ENABLE_WRITES=1)';
   // The mainnet opt-in never opens testnet writes on an unlisted RPC.
   if (!c.rpcIsKnownTestnet && (c.network === 'testnet' || !c.allowMainnet)) {

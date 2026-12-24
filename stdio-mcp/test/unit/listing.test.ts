@@ -10,6 +10,9 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { generateKeyPairSync } from 'node:crypto';
 import * as ed from '@noble/ed25519';
+import { Demos } from '@kynesyslabs/demosdk/websdk';
+import { DemosChain } from '../../src/chain.js';
+import { SecretGuard } from '../../src/secrets.js';
 import { harness, keypair, MockWallet } from '../helpers.js';
 import { signedEnvelope } from '../../alignment/index.mjs';
 import { bundleHash, listingHash, listingLogicalAddress, opaqueListingProgramName, verifyListing } from '../../src/dacs/listing.js';
@@ -129,6 +132,26 @@ const B = (over: any = {}) => ({
   offering: { title: 'Hourly weather', description: 'forecast', category: 'data.weather', tags: ['weather'], deliverable: { kind: 'attested-payload', payloadFormat: 'application/json' } },
   pricing: { kind: 'fixed', price: { amount: '1.25', currency: 'DEM' } },
   ...over,
+});
+
+test('the SDK wallet signs the default seller presentation first, then the approved listing', async (t) => {
+  t.mock.method(Demos.prototype, 'connect', async () => true);
+  t.mock.method(Demos.prototype, 'getNetworkInfo', async () => ({ forks: { osDenomination: { activated: true } } }));
+  const wallet = await new DemosChain('http://127.0.0.1:1', new SecretGuard()).openWallet(new Demos().newMnemonic(128));
+  const sign = t.mock.method(Demos.prototype, 'signMessage');
+  const h = await harness({}, { openWallet: async () => wallet });
+  const p = await h.call('demos_dacs_listing_prepare', B());
+  assert.equal(p.isError, false, p.text);
+  assert.equal(sign.mock.callCount(), 0);
+  const r = await h.call('demos_tx_submit', { prepared_id: p.json.prepared_id, confirmation_code: h.channel.last().code });
+  assert.equal(r.isError, false, r.text);
+  const messages = sign.mock.calls.map((call) => String(call.arguments[0]));
+  assert.equal(messages.length, 2);
+  assert.match(messages[0], /^dacs-bundle-presentation:v1:[0-9a-f]{64}$/);
+  assert.match(messages[1], /^dacs-listing:v1:[0-9a-f]{64}$/);
+  const v = await h.call('demos_dacs_listing_verify', { listing: r.json.signed_listing, revocation: 'absent' });
+  assert.equal(v.json.decision, 'accept', v.text);
+  await assert.rejects(wallet.signUtf8(messages[0] + '0'), /Refusing to sign/);
 });
 
 test('listing prepare -> off-chat approval of the exact hash -> signed listing verifies; receipt carries the card hash', async () => {

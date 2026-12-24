@@ -8,6 +8,8 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import express from 'express';
 import { createWalletExtensionProbeRouter } from '../src/portal/wallet-extension-probe.mjs';
+import { txSignatureText } from '../public/portal/embedded-wallet/tx-signature.mjs';
+import { verifyDemosTransactionSignature } from '../src/wallet/demos-transaction-signature.mjs';
 import * as checks from '../public/wallet-extension-probe/checks.mjs';
 import { createExtensionProbeAdapter } from '../public/wallet-extension-probe/adapter.mjs';
 import { nativeVector, storageVector, MESSAGE_VECTORS, PROBE_NONCE } from '../public/wallet-extension-probe/vectors.mjs';
@@ -17,6 +19,7 @@ import { createSdkWallet } from './helpers/wallet-extension-probe-sdk.mjs';
 const { checkSignedTransaction } = checks;
 const wallet = await createSdkWallet();
 const tx = () => nativeVector({ from: wallet.address, nonce: PROBE_NONCE, timestamp: 1234 });
+const osDenomination = { activated: false };
 const OTHER_CHAIN = { ...ACTIVE_NETWORK, chainId: 8 };
 const hashOf = (signed) => signed.hash;
 
@@ -37,7 +40,7 @@ test('active fork: a domain-aware extension\'s valid transaction signature is re
   assert.equal(record.ok, true, JSON.stringify(record.diffs));
 });
 
-test('active fork: the real SDK 4.0.20 signature over demos-tx:v1:<chainId>:<hash> is reported valid', async () => {
+test('active fork: the real SDK 4.0.35 signature over demos-tx:v1:<chainId>:<hash> is reported valid', async () => {
   wallet.useNetworkInfo(ACTIVE_NETWORK);
   try {
     const requested = tx(), signed = await wallet.sdkSign(requested, true);
@@ -73,16 +76,16 @@ test('inactive fork: the bare-hash control is reported valid, and the domain for
 
 const UNREADABLE = [
   ['null', null], ['undefined', undefined], ['a string', 'active'], ['an array', []], ['forks is true', { chainId: 7, forks: true }], ['forks is an array', { chainId: 7, forks: [] }],
-  ['the fork is not an object', { chainId: 7, forks: { signatureDomain: true } }],
-  ['the fork has no status', { chainId: 7, forks: { signatureDomain: {} } }],
-  ['the status is a string', { chainId: 7, forks: { signatureDomain: { activated: 'true' } } }],
-  ['the status is a number', { chainId: 7, forks: { signatureDomain: { activated: 1 } } }],
-  ['active with no chain id', { forks: { signatureDomain: { activated: true } } }],
-  ['active with a string chain id', { chainId: '7', forks: { signatureDomain: { activated: true } } }],
-  ['active with a negative chain id', { chainId: -1, forks: { signatureDomain: { activated: true } } }],
-  ['active with a fractional chain id', { chainId: 1.5, forks: { signatureDomain: { activated: true } } }],
-  ['active with an unsafe chain id', { chainId: 2 ** 53, forks: { signatureDomain: { activated: true } } }],
-  ['active with a NaN chain id', { chainId: NaN, forks: { signatureDomain: { activated: true } } }],
+  ['the fork is not an object', { chainId: 7, forks: { osDenomination, signatureDomain: true } }],
+  ['the fork has no status', { chainId: 7, forks: { osDenomination, signatureDomain: {} } }],
+  ['the status is a string', { chainId: 7, forks: { osDenomination, signatureDomain: { activated: 'true' } } }],
+  ['the status is a number', { chainId: 7, forks: { osDenomination, signatureDomain: { activated: 1 } } }],
+  ['active with no chain id', { forks: { osDenomination, signatureDomain: { activated: true } } }],
+  ['active with a string chain id', { chainId: '7', forks: { osDenomination, signatureDomain: { activated: true } } }],
+  ['active with a negative chain id', { chainId: -1, forks: { osDenomination, signatureDomain: { activated: true } } }],
+  ['active with a fractional chain id', { chainId: 1.5, forks: { osDenomination, signatureDomain: { activated: true } } }],
+  ['active with an unsafe chain id', { chainId: 2 ** 53, forks: { osDenomination, signatureDomain: { activated: true } } }],
+  ['active with a NaN chain id', { chainId: NaN, forks: { osDenomination, signatureDomain: { activated: true } } }],
 ];
 for (const [label, answer] of UNREADABLE) {
   test(`an unreadable network answer verifies nothing, whichever form was signed (${label})`, async () => {
@@ -168,7 +171,7 @@ transactionDomainCases('probe checks', async () => {
   const seen = new Set();
   return async (answer, form) => {
     const requested = tx();
-    const signedFor = { chainId: answer.chainId, forks: { signatureDomain: { activated: form === 'domain' } } };
+    const signedFor = { chainId: answer.chainId, forks: { osDenomination, signatureDomain: { activated: form === 'domain' } } };
     const signed = signedTransaction(wallet, requested, undefined, signedFor);
     const result = await checkSignedTransaction(requested, signed, wallet.address, answer, seen);
     const text = checks.txSignatureText(answer, signed.hash, seen);
@@ -177,11 +180,11 @@ transactionDomainCases('probe checks', async () => {
   };
 });
 
-for (const [label, later] of [['missing', { chainId: 1, forks: {} }], ['false', { chainId: 1, forks: { signatureDomain: { activated: false } } }], ['no forks member', { chainId: 1 }]]) {
+for (const [label, later] of [['missing', { chainId: 1, forks: { osDenomination } }], ['false', { chainId: 1, forks: { osDenomination, signatureDomain: { activated: false } } }], ['no forks member', { chainId: 1 }]]) {
   test(`probe adapter session: active chain 1 then ${label} refuses before the wallet is asked`, async () => {
-    let answer = { chainId: 1, forks: { signatureDomain: { activated: true } } };
+    let answer = { chainId: 1, forks: { osDenomination, signatureDomain: { activated: true } } };
     const fake = fakeExtension({ wallet, signTransaction: (requested) => ({ success: true, data: signedTransaction(wallet, requested, undefined,
-      { chainId: 1, forks: { signatureDomain: { activated: answer.forks?.signatureDomain?.activated === true } } }) }) });
+      { chainId: 1, forks: { osDenomination, signatureDomain: { activated: answer.forks?.signatureDomain?.activated === true } } }) }) });
     const adapter = await probe(fake.provider, { readNetwork: async () => answer });
     assert.equal((await adapter.signTransaction(tx())).signatureValid, true);
     answer = later;
@@ -190,11 +193,79 @@ for (const [label, later] of [['missing', { chainId: 1, forks: {} }], ['false', 
   });
 }
 
-test('probe adapter session: an answer with no forks member selects the bare hash', async () => {
-  const none = { chainId: 7 };
-  const fake = fakeExtension({ wallet, signTransaction: (requested) => ({ success: true, data: signedTransaction(wallet, requested, undefined, INACTIVE_NETWORK) }) });
-  const result = await (await probe(fake.provider, { readNetwork: async () => none })).signTransaction(tx());
-  assert.equal(result.signatureValid, true);
+const emptyAnswer = {};
+const noForks = { chainId: 1 };
+const malformed = [
+  { chainId: 1, forks: {} },
+  { chainId: 1, forks: null },
+  { chainId: 1, forks: Object.assign([], { osDenomination }) },
+  { chainId: 1, forks: Object.create({ osDenomination }) },
+  { chainId: 1, forks: { signatureDomain: { activated: true } } },
+  { chainId: 1, forks: { osDenomination: null } },
+  { chainId: 1, forks: { osDenomination: [] } },
+  { chainId: 1, forks: { osDenomination: Object.assign([], { activated: true }) } },
+  { chainId: 1, forks: { osDenomination: Object.create({ activated: true }) } },
+  ...[undefined, null, 'true', 1].map(activated => ({ chainId: 1, forks: { osDenomination: { activated } } })),
+];
+
+async function refuseBeforeSigning(answer) {
+  const fake = extension(INACTIVE_NETWORK);
+  let callsAtRead;
+  const adapter = await probe(fake.provider, { readNetwork: async () => {
+    callsAtRead = fake.calls.length;
+    return answer;
+  } });
+  const before = adapter.report().records;
+  await assert.rejects(adapter.signTransaction(tx()), { message: 'network_unavailable' });
+  assert.equal(typeof callsAtRead, 'number');
+  assert.deepEqual(fake.calls.slice(callsAtRead), [], 'no accounts or signTransaction call after the read');
+  assert.deepEqual(adapter.report().records, before, 'no record written');
+}
+
+test('a network answer of {} is refused before the wallet is asked to sign', async () => {
+  await refuseBeforeSigning(emptyAnswer);
+});
+
+test('a network answer with no forks member is refused before signing', async () => {
+  await refuseBeforeSigning(noForks);
+});
+
+test('a network answer whose osDenomination.activated is not a boolean is refused before signing', async () => {
+  for (const answer of malformed) await refuseBeforeSigning(answer);
+});
+
+test("an answer with a boolean osDenomination.activated keeps today's fork rule", () => {
+  const seen = new Set();
+  const forks = { osDenomination: { activated: true } };
+  const bare = { chainId: 7, forks };
+  assert.equal(txSignatureText(bare, 'hash', seen), 'hash');
+  assert.equal(txSignatureText(ACTIVE_NETWORK, 'hash', seen), 'demos-tx:v1:7:hash');
+  assert.equal(txSignatureText(bare, 'hash', seen), null);
+  assert.equal(txSignatureText(INACTIVE_NETWORK, 'hash', seen), null);
+});
+
+test("the shared reader and the server's transaction check refuse the same malformed answers", () => {
+  const hash = 'a'.repeat(64), signature = wallet.signHex(hash);
+  for (const networkInfo of [emptyAnswer, noForks, ...malformed]) {
+    const verdict = verifyDemosTransactionSignature({ networkInfo, hash, signature, publicKey: wallet.address });
+    assert.deepEqual([txSignatureText(networkInfo, hash), verdict], [null, 'unavailable']);
+  }
+});
+
+test('a malformed denomination is refused before reading the signature domain', () => {
+  const seen = new Set();
+  const forks = { osDenomination: {}, get signatureDomain() { return assert.fail('read signatureDomain'); } };
+  assert.equal(txSignatureText({ chainId: 7, forks }, 'hash', seen), null);
+  assert.equal(seen.size, 0);
+});
+
+test('a valid bare signature cannot make a malformed network answer pass the probe check', async () => {
+  const requested = tx(), signed = signedTransaction(wallet, requested, undefined, INACTIVE_NETWORK);
+  for (const answer of [emptyAnswer, noForks, ...malformed]) {
+    const result = await checkSignedTransaction(requested, signed, wallet.address, answer);
+    assert.equal(result.signatureValid, false);
+    assert.equal(result.ok, false);
+  }
 });
 
 test('probe serves the shared transaction rule as a browser module through its asset route', async () => {
@@ -204,8 +275,8 @@ test('probe serves the shared transaction rule as a browser module through its a
   assert.match(contentType, /javascript/);
   const { txSignatureText } = await import('data:text/javascript,' + encodeURIComponent(source));
   const seen = new Set();
-  assert.equal(txSignatureText({ chainId: 1, forks: {} }, 'hash', seen), 'hash');
-  assert.equal(txSignatureText({ chainId: 1, forks: { signatureDomain: { activated: true } } }, 'hash', seen), 'demos-tx:v1:1:hash');
-  assert.equal(txSignatureText({ chainId: 1, forks: {} }, 'hash', seen), null);
+  assert.equal(txSignatureText({ chainId: 1, forks: { osDenomination } }, 'hash', seen), 'hash');
+  assert.equal(txSignatureText({ chainId: 1, forks: { osDenomination, signatureDomain: { activated: true } } }, 'hash', seen), 'demos-tx:v1:1:hash');
+  assert.equal(txSignatureText({ chainId: 1, forks: { osDenomination } }, 'hash', seen), null);
   assert.deepEqual(await network({}, {}, route), [404, { error: 'not_found' }]);
 });

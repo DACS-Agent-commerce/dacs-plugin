@@ -73,8 +73,9 @@ export function storageLocator(seed) {
   return `stor-${createHash('sha256').update(seed).digest('hex').slice(0, 40)}`;
 }
 
-// Directory summary in the Community directory shape the plugin projects.
-export function directorySummary(listing, locator, observedAt = new Date().toISOString()) {
+// Directory summary in the Community directory row shape the client reads: `observedAt` in epoch milliseconds, and a
+// transaction readiness that is never assessed, since a directory row grants nothing by itself.
+export function directorySummary(listing, locator, observedAt = Date.now()) {
   return {
     listingId: listing.listingId,
     version: listing.listingVersion,
@@ -93,6 +94,7 @@ export function directorySummary(listing, locator, observedAt = new Date().toISO
     artifactProfile: 'dacs-v0.1',
     status: 'active',
     catalogObservedAt: observedAt,
+    transactionReadiness: { disposition: 'unassessed', reason: 'SIMULATED fixture directory: discovery hint only' },
     inspection: { artifactType: 'directory-service-profile', maturity: 'listed', href: '/offline-fixture' },
   };
 }

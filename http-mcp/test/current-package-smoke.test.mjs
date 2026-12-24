@@ -122,7 +122,7 @@ test('tarball receipt: npm-reported integrity/shasum and entry count equal the e
   t.diagnostic(JSON.stringify({ tarball: located.tgz, from: located.source, sha256: state.tgzSha256, integrity: packed.integrity, entries: entries.size, bundled: packed.bundled }));
 });
 
-test('source-bound inventory: every non-dependency entry is this checkout byte-for-byte, the set equals the files allowlist, nothing private ships', { skip }, () => {
+test('source-bound inventory: every non-dependency entry is this checkout byte-for-byte, the set equals the files allowlist, no forbidden path ships', { skip }, () => {
   const { entries, packed } = state;
   assert.ok(entries, 'receipt test must pass first');
   // Control for the comparison itself: one altered byte is reported, nothing else.
@@ -387,6 +387,7 @@ test('installed built-in wallet + browser broker: real Chrome trusted approval a
   const { startProtocolHarness, addSeller } = await import('./dacs-loopback-fixture.test.mjs');
   const { startAgreementChain } = await import('./helpers/offline-agreement-fixture.mjs');
   const { tool, linkedUser, portal, tokenFrom } = await import('./helpers/flows.mjs');
+  const { openWalletLink } = await import('./helpers/wallet-link.mjs');
   const { memoryAnchorJournal } = await import('./helpers/dacs-storage-anchor-wallet-fixture.mjs');
   const { installLoopbackOnlyGuard, externalAttempts } = await import('./helpers/embedded-wallet-flow-fixtures.mjs');
   const { launchTestChrome, openRecordedPage, createCleanupStack, freshPassword, uiCreate, uiUnlock, UI, assertNoSecrets } = await import('./helpers/embedded-wallet-fixtures.mjs');
@@ -413,7 +414,7 @@ test('installed built-in wallet + browser broker: real Chrome trusted approval a
   });
   const user = await linkedUser(h);
   const link = await tool(h, user, 'start_wallet_link');
-  await page.goto(link.linkUrl);
+  await openWalletLink(page, link);
   await page.getByRole('button', { name: 'Use the experimental embedded wallet' }).click();
   const wallet = page.locator('#embedded-wallet'), password = freshPassword();
   const address = await uiCreate(wallet, password);

@@ -17,6 +17,7 @@ import { CALLBACK_ORIGIN } from './harness.mjs';
 import { linkAccount } from './oauth.mjs';
 import { createEphemeralWallet } from '../fixtures/wallet.mjs';
 import { ok } from './overnight-acceptance-flows.mjs';
+import { openWalletLink } from './wallet-link.mjs';
 
 export const FULL_SCOPE = 'dacs.account.read dacs.agents.write dacs.purchases.write dacs.identities.write';
 export const password = () => `pw-${randomBytes(18).toString('base64url')}`;
@@ -203,8 +204,7 @@ export async function step(page, label, fn) {
 // Links the embedded wallet created in `page` to the MCP account through the
 // documented one-time wallet link page. Returns the embedded address.
 export async function linkEmbeddedWallet(h, page, user, pw) {
-  const { linkUrl } = await ok(h, user, 'start_wallet_link');
-  await page.goto(linkUrl);
+  await openWalletLink(page, await ok(h, user, 'start_wallet_link'));
   await useEmbedded(page);
   const hasUnlock = await walletRoot(page).getByRole('button', { name: /^unlock$/i }).count();
   const address = hasUnlock ? await unlock(page, pw) : await createInPortal(page, pw);

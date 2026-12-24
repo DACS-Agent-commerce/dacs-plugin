@@ -19,15 +19,24 @@ jobs:
 
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
+          node-version: "22.22.2"
+      # The SDK packages are not on the public registry, so they are packed from their own commit on the Node release that
+      # packs it, and shared with stdio-buyer.yml. The key covers the pin and both locks, so another pin never reuses these files.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/stdio-sdk-candidate
+          key: stdio-sdk-archives-${{ hashFiles('scripts/ci/sdk-archives.mjs', 'stdio-mcp/package-lock.json', 'stdio-mcp/buyer/package-lock.json') }}
+      - run: node scripts/ci/sdk-archives.mjs "$RUNNER_TEMP/stdio-sdk-candidate" "$RUNNER_TEMP/stdio-sdk-work"
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
           node-version: "22.23.3"
 
       # An SDK input that cannot be verified stops the job here, before any install.
-      - run: node scripts/ci/sdk-input.mjs --prepare stdio
-
-      - name: Install
-        run: |
-          npm ci --prefix stdio-mcp --ignore-scripts
-          npm ci --prefix tools/lint --ignore-scripts
+      - run: node scripts/ci/sdk-input.mjs --prepare stdio --candidate-dir "$RUNNER_TEMP/stdio-sdk-candidate"
+      - run: node scripts/ci/seed-sdk-cache.mjs stdio "$RUNNER_TEMP/stdio-sdk-candidate" "$RUNNER_TEMP/stdio-npm-cache"
+      - run: npm ci --prefix stdio-mcp --ignore-scripts --no-audit --no-fund --prefer-offline --cache "$RUNNER_TEMP/stdio-npm-cache"
+      - run: npm ci --prefix tools/lint --ignore-scripts
 
       - name: Lint
         run: npm run lint --prefix tools/lint

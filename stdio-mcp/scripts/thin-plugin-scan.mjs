@@ -4,7 +4,7 @@
 // createModuleScanner(context) returns scan(file). Everything it reads comes from
 // the context; there is no module-level state:
 //   ts            the TypeScript compiler module (parser)
-//   config        {primitives, forbiddenDirs?, registrationCalls?}
+//   config        {primitives, forbiddenDirs?, registrationCalls?}; registrationCalls is read by registrationPositions
 //   resolve       (spec, importer, mode) => {kind: 'builtin'|'local'|'package', file?, spec?, name?} | null
 //   exportOrigin  (file, name) => 'package' | other; optional, every export specifier is checked without it
 //   rel           absolute path => project-relative path used in reports
@@ -13,15 +13,36 @@
 // A local import is scanned through the same context, so one scan reaches its local graph.
 import fs from 'node:fs';
 
+const builtInCalls = ['registerTool', 'register'];
+const identifier = /^[\p{ID_Start}$_][\p{ID_Continue}$]*$/u;
+
+/**
+ * The calls that register a tool, as a Map of callee name => {at, strict}; `at` is the argument that holds the
+ * tool's name. The built-in calls and a string row read argument 0 and skip a name that is not a string literal.
+ * A {callee, nameArg: 0 | 1} row is strict: the scanner reports such a name as unverifiable.
+ * Returns null when `rows` is not a list, a row has another shape, a callee is not an identifier or is named
+ * twice, or an object row names a built-in call.
+ */
+export function registrationPositions(rows = []) {
+  if (!Array.isArray(rows)) return null;
+  const positions = new Map(builtInCalls.map(callee => [callee, {at: 0, strict: false}])), named = new Set();
+  for (const row of rows) {
+    const strict = typeof row !== 'string', callee = strict ? row?.callee : row;
+    if (strict && (Object.keys(row ?? {}).sort().join() !== 'callee,nameArg' || ![0, 1].includes(row.nameArg) || builtInCalls.includes(callee))) return null;
+    if (typeof callee !== 'string' || !identifier.test(callee) || named.has(callee)) return null;
+    named.add(callee);
+    positions.set(callee, {at: strict ? row.nameArg : 0, strict});
+  }
+  return positions;
+}
+
 export function createModuleScanner(context) {
   const {ts, config, resolve, rel, report, modules} = context ?? {};
   const exportOrigin = context?.exportOrigin ?? (() => 'unknown');
-  if (!ts || typeof resolve !== 'function' || typeof rel !== 'function' || !(modules instanceof Map) || !Array.isArray(config?.primitives)
+  const positions = registrationPositions(config?.registrationCalls);
+  if (!ts || typeof resolve !== 'function' || typeof rel !== 'function' || !(modules instanceof Map) || !Array.isArray(config?.primitives) || !positions
     || !['violation', 'unverifiable', 'waiver', 'edge'].every(k => typeof report?.[k] === 'function')) throw new Error('invalid scanner context');
   const flag = (sink, rule, file, line = 0, detail = '') => report[sink]({rule, file: rel(file), line, detail});
-  // A computed-key write is only an export or definition risk when it targets an export object
-  // or assigns a function/class under a name the primitive matcher cannot see. Ordinary data
-  // writes (f.days[day] = ..., out[k] = v) are not export surfaces.
   // Parentheses and type-only wrappers (as, !, <T>, satisfies) never change the value.
   const wrapper = x => ts.isParenthesizedExpression(x) || ts.isAsExpression(x) || ts.isNonNullExpression(x) || ts.isTypeAssertionExpression(x) || ts.isSatisfiesExpression(x);
   const unparen = x => { while (x && wrapper(x)) x = x.expression; return x; };
@@ -83,6 +104,9 @@ export function createModuleScanner(context) {
     if (ts.isSpreadElement(p)) return writtenByDestructuring(p.parent);
     return false;
   };
+  // A computed-key write is only an export or definition risk when it targets an export object
+  // or assigns a function/class under a name the primitive matcher cannot see. Ordinary data
+  // writes (f.days[day] = ..., out[k] = v) are not export surfaces.
   const computedDefinitionRisk = n => { const r = unparen(n.right); return exportTarget(n.left.expression) || ts.isFunctionLike(r) || ts.isClassExpression(r); };
 
   return function scan(file) {
@@ -129,7 +153,6 @@ export function createModuleScanner(context) {
       }
       return ids.find(i => i.text === text) ?? null;
     };
-    const inModuleStatement = n => { let d = n; while (d && !ts.isVariableDeclaration(d)) d = d.parent; return !!d && ts.isVariableDeclarationList(d.parent) && ts.isVariableStatement(d.parent.parent) && ts.isSourceFile(d.parent.parent.parent); };
     const resolveBinding = id => { for (let s = id.parent; s; s = s.parent) { const hit = declaredIn(s, id.text); if (hit) return hit; } return null; };
     // A computed-key write of a function passed by reference (api[k] = helper, api[k] = ns.helper)
     // hides the exported name exactly like a function expression does. Data bindings stay exempt.
@@ -335,7 +358,13 @@ export function createModuleScanner(context) {
           // The value a dynamic import or require() returns is not followed, so a waived dependency is unverifiable there.
           if (refNames.size && r?.kind === 'local' && depWaivers(n.arguments[0], n, mode)) flag('unverifiable', 'untracked-waived-import', file, lineOf(n), n.arguments[0].text);
         }
-        if (['registerTool', 'register', ...(config.registrationCalls ?? [])].includes(ts.isPropertyAccessExpression(n.expression) ? n.expression.name.text : n.expression.getText(ast)) && ts.isStringLiteralLike(n.arguments[0] ?? {})) result.registrations.push(n.arguments[0].text);
+        const calleeName = ts.isPropertyAccessExpression(n.expression) ? n.expression.name.text : n.expression.getText(ast), position = positions.get(calleeName);
+        if (position) {
+          // Behind a spread argument the written position is not the one the callee receives.
+          const toolName = n.arguments.slice(0, position.at).some(ts.isSpreadElement) ? undefined : n.arguments[position.at];
+          if (toolName && ts.isStringLiteralLike(toolName)) result.registrations.push(toolName.text);
+          else if (position.strict) flag('unverifiable', 'nonliteral-registration-name', file, lineOf(n), calleeName);
+        }
         if (['require.resolve', 'import.meta.resolve'].includes(n.expression.getText(ast))) flag('unverifiable', 'reflective-loader', file, lineOf(n));
         // A call through a non-literal key (x[k](), x['a' + 'b']()) can reach a readback member unseen.
         const callee = unparen(n.expression);
@@ -354,6 +383,11 @@ export function createModuleScanner(context) {
       if (ts.isFunctionDeclaration(n) || ts.isMethodDeclaration(n) || ts.isClassDeclaration(n) || ts.isVariableDeclaration(n) || (ts.isPropertyAssignment(n) && ts.isFunctionLike(unparen(n.initializer)))) primitive(n, n.name && (ts.isIdentifier(n.name) || ts.isStringLiteralLike(n.name)) ? n.name.text : ts.isComputedPropertyName(n.name ?? {}) && ts.isStringLiteralLike(unparen(n.name.expression)) ? unparen(n.name.expression).text : null);
       ts.forEachChild(n, walk);
     }; walk(ast);
+    // True only when the nearest VariableDeclaration at or above n (the walk does not stop at a function)
+    // sits in the declaration list of a VariableStatement whose parent is the source file: a top-level
+    // var, let or const statement, exported or not. A statement in a block or namespace, a for, for-in
+    // or for-of head, a catch-clause binding, or no VariableDeclaration above n gives false.
+    const inModuleStatement = n => { let d = n; while (d && !ts.isVariableDeclaration(d)) d = d.parent; return !!d && ts.isVariableDeclarationList(d.parent) && ts.isVariableStatement(d.parent.parent) && ts.isSourceFile(d.parent.parent.parent); };
     // A readback reference must sit inside a checked definition. Inside an unnamed function
     // (e.g. an inline tool callback) the function itself is checked; outside any function,
     // provenance cannot be established and the module is unverifiable.

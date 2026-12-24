@@ -1,0 +1,84 @@
+# Purchase readback after restart
+
+With SDK purchases on, the app reserves Start and Agreement CREATE delivery ids
+before the first action on an existing purchase. Preparing a purchase creates
+the operation without signing or sending. It does not reserve those ids.
+
+The app keeps one recovery row per admitted purchase in its database.
+It binds the account, wallet, wallet link challenge and startup binding.
+The binding covers the profile, approved record digest, endpoint and transport
+authority. Reconnecting to the same endpoint can change the connection id.
+The delivery id stays fixed. The Start id follows a successful delivery rebind.
+
+## What startup reads
+
+Startup holds every unfinished purchase before serving requests. It compares
+the saved context and ids, then reads local event summaries and the retained
+wallet journal lane. It never signs, sends, confirms or resumes the purchase.
+The log event `purchase_recovery_readback` describes local records only.
+Even a finished lane records only the presence of a receipt and an observation.
+
+An `active` row reserves the ids. A `recovering` row records the start of
+readback. A `recovered` row records its completion. Startup repeats readback
+for all three states. A `terminal` row is final and excluded from recovery.
+A paid purchase awaiting a countersignature still needs action. Settlement
+requires protocol terms, completion and buyer copy readback to become final.
+A cancelled purchase stays eligible for readback because payment may arrive late.
+
+## Holds
+
+A held purchase remains read-back-only, with four exceptions. A purchase whose payment
+the server verifies after the restart leaves the hold (see the last section). The unsent Agreement
+plan of an ended purchase is released when the server's delivery record proves
+that no wallet fetched it, also after a restart, and also after a changed wallet
+link while no payment was handed out. The buyer's No, or the end of its time,
+also ends an open held purchase when no wallet fetched its Agreement request.
+The buyer can also withdraw the approval of a held purchase, which only saves
+the withdrawal. None of these signs or sends anything. There is no operator
+release.
+While the constant purchase hold (`src/sdk/purchase-hold.mjs`) is set, purchase
+actions after `prepare`, payment relay grant issuance, and Agreement CREATE `claim` and `pass`
+refuse with `purchase_path_held` (409 on the portal) before `recovery_held`,
+unless an earlier check refuses (see `SWITCHES.md`), and signed native relay phases return 403 `relay_access_denied`
+(logging `purchase_path_held` as the phase refusal cause, or
+`native_wallet_binding_held` or `native_wallet_rpc_held` when signed admission
+did not start). Once the purchase path is open, purchase actions and
+Agreement CREATE `claim` and `pass` refuse a held purchase with `recovery_held`,
+while signed native relay phases (logging `recovery_held` as the phase refusal
+cause) and signed relay grants return 403 `relay_access_denied` instead. A hold's
+cause can be `recovery_readback_only`,
+`recovery_row_missing`, a startup binding failure, or a readback refusal.
+Changed details give `recovery_account_changed`, `recovery_wallet_changed`,
+`recovery_generation_changed`, `recovery_ids_changed` or `recovery_binding_changed`.
+A journal failure gives `recovery_readback_failed`. A stale revision gives
+`recovery_conflict`. Before gate installation, actions refuse with `recovery_gate_missing`.
+
+## A payment that may be out
+
+After startup the server reads the held purchases whose payment was handed out, in the background
+(`src/sdk/restart-readback.mjs`). This applies to `payment_handoff`, `broadcast_reported` and
+`payment_uncertain` with the hold cause `recovery_readback_only`. It reads the chain identity,
+the status, the transaction and the block. The client compares them with the signed copy in the
+wallet journal and decides on a copy of the purchase first.
+
+- A payment the client verifies is saved and ends that purchase's hold. The normal delivery path then
+  starts once for all servers on one data folder (the event `restart_delivery_started`). While the
+  constant purchase hold is set, or for a purchase that the stop file has paused, no delivery starts and no
+  such event is saved. The buyer's click on the purchase page goes on with a paused one.
+- While the stop file is present the check changes nothing. The purchase stays held until a later start
+  without the file.
+- A delivery that stops or fails after that event is not started again by a later start. The check on the
+  purchase page goes on with it, each time it is asked. Until the delivery is verified the page and the
+  chat say that the purchase is paid and its delivery is still open. The chat tools only read.
+- Every other answer, a missing signed copy or another open payment of the same wallet changes
+  nothing. The check signs and sends nothing, frees no wallet and never says that a purchase is unpaid.
+- A purchase that was already verified and still waits for its delivery leaves the hold with its saved
+  result, without a read of the node.
+- One start reads at most 20 purchases, the last changed first, each after a pause of one second, and
+  begins none after 60 seconds. The rest stays held until the next start and is counted in the log
+  event `purchase_restart_readback_left`. Closing the server ends the check.
+
+The log event `purchase_restart_readback` gives the outcome for each purchase. A purchase that is not
+verified stays held. Its retained payment record blocks every new purchase from the same wallet, and
+waiting for expiry does not release it. A new purchase from that wallet fails with
+`unresolved_payment`, including after another restart.

@@ -116,7 +116,7 @@ test('issue references: a number sign after a dotted repository of the organisat
   assert.equal(issueFindings('a.md', `https://github.com/${ORG}/${dotted}\n`, config).length, 1);
 });
 
-const LOCKFILE_PATHS = ['http-mcp/package-lock.json', 'stdio-mcp/package-lock.json', 'http-mcp/wallet-build/package-lock.json'];
+const LOCKFILE_PATHS = ['http-mcp/package-lock.json', 'stdio-mcp/package-lock.json', 'stdio-mcp/buyer/package-lock.json', 'http-mcp/wallet-build/package-lock.json'];
 const DEPRECATED_VALUE_SHA256 = {
   ics23: '73db8b1fb39b70e63f1b64d8d5a7d41f7873b8d4fa8a5455f8955bfae5d3829e', crypto: '1ae46a6eb64871e470bbe6cda47a9676f54ec6d7b8ada88c01f69da140130fb6',
   request: '2520e437d9b0330c48889295afc16ae18dfa95fecadaea9b1952ae79716c263c',
@@ -127,15 +127,18 @@ const lockfileRow = (lockfilePath, blob, name, line, value) => ({
   path: lockfilePath, blob, field: `packages["node_modules/${name}"].deprecated`, line, valueSha256: DEPRECATED_VALUE_SHA256[value], reason: DISPOSITION_REASON,
 });
 const LOCKFILE_DISPOSITIONS = [
-  lockfileRow(LOCKFILE_PATHS[0], 'bba5b4a7c1b09e31565b4e3000cf34e41fd1b495', '@confio/ics23', 1222, 'ics23'),
-  lockfileRow(LOCKFILE_PATHS[0], 'bba5b4a7c1b09e31565b4e3000cf34e41fd1b495', '@cosmjs/crypto', 1350, 'crypto'),
-  lockfileRow(LOCKFILE_PATHS[0], 'bba5b4a7c1b09e31565b4e3000cf34e41fd1b495', 'request', 16432, 'request'),
-  lockfileRow(LOCKFILE_PATHS[1], '0214468e7e282c0249daa85cf6c73881539dd534', '@confio/ics23', 1168, 'ics23'),
-  lockfileRow(LOCKFILE_PATHS[1], '0214468e7e282c0249daa85cf6c73881539dd534', '@cosmjs/crypto', 1296, 'crypto'),
-  lockfileRow(LOCKFILE_PATHS[1], '0214468e7e282c0249daa85cf6c73881539dd534', 'request', 15701, 'request'),
-  lockfileRow(LOCKFILE_PATHS[2], '942d2562fe409ad3ab0afe872e49cc9ad22e3392', '@confio/ics23', 1139, 'ics23'),
-  lockfileRow(LOCKFILE_PATHS[2], '942d2562fe409ad3ab0afe872e49cc9ad22e3392', '@cosmjs/crypto', 1267, 'crypto'),
-  lockfileRow(LOCKFILE_PATHS[2], '942d2562fe409ad3ab0afe872e49cc9ad22e3392', 'request', 15722, 'request'),
+  lockfileRow(LOCKFILE_PATHS[0], '18dabd4136a8e7ab4e491e7cf2fcd2c997427901', '@confio/ics23', 1225, 'ics23'),
+  lockfileRow(LOCKFILE_PATHS[0], '18dabd4136a8e7ab4e491e7cf2fcd2c997427901', '@cosmjs/crypto', 1280, 'crypto'),
+  lockfileRow(LOCKFILE_PATHS[0], '18dabd4136a8e7ab4e491e7cf2fcd2c997427901', 'request', 14834, 'request'),
+  lockfileRow(LOCKFILE_PATHS[1], 'f88678a486eed8270f1624659965f42dfe3bf980', '@confio/ics23', 1172, 'ics23'),
+  lockfileRow(LOCKFILE_PATHS[1], 'f88678a486eed8270f1624659965f42dfe3bf980', '@cosmjs/crypto', 1227, 'crypto'),
+  lockfileRow(LOCKFILE_PATHS[1], 'f88678a486eed8270f1624659965f42dfe3bf980', 'request', 15088, 'request'),
+  lockfileRow(LOCKFILE_PATHS[2], '9ce84739e008e20f9dd5447c0198cd37563d1901', '@confio/ics23', 1160, 'ics23'),
+  lockfileRow(LOCKFILE_PATHS[2], '9ce84739e008e20f9dd5447c0198cd37563d1901', '@cosmjs/crypto', 1215, 'crypto'),
+  lockfileRow(LOCKFILE_PATHS[2], '9ce84739e008e20f9dd5447c0198cd37563d1901', 'request', 14597, 'request'),
+  lockfileRow(LOCKFILE_PATHS[3], '7e19159aa6397edd67096b3cbcfdba11432b426b', '@confio/ics23', 1140, 'ics23'),
+  lockfileRow(LOCKFILE_PATHS[3], '7e19159aa6397edd67096b3cbcfdba11432b426b', '@cosmjs/crypto', 1195, 'crypto'),
+  lockfileRow(LOCKFILE_PATHS[3], '7e19159aa6397edd67096b3cbcfdba11432b426b', 'request', 14105, 'request'),
 ];
 
 function realLockfiles() {
@@ -148,9 +151,9 @@ function realLockfiles() {
 test('issue references: the upstream lockfile notices pass only their exact dispositions in the committed lockfiles', () => {
   assert.deepEqual(CONFIG.lockfileDispositions, LOCKFILE_DISPOSITIONS);
   const entries = realLockfiles();
-  assert.deepEqual(entries.map(({ oid }) => oid), [LOCKFILE_DISPOSITIONS[0].blob, LOCKFILE_DISPOSITIONS[3].blob, LOCKFILE_DISPOSITIONS[6].blob]);
+  assert.deepEqual(entries.map(({ oid }) => oid), [LOCKFILE_DISPOSITIONS[0].blob, LOCKFILE_DISPOSITIONS[3].blob, LOCKFILE_DISPOSITIONS[6].blob, LOCKFILE_DISPOSITIONS[9].blob]);
   assert.deepEqual(scanIssues({ entries, config: CONFIG, limits: LIMITS }), []);
-  assert.equal(scanIssues({ entries, config: { ...CONFIG, lockfileDispositions: [] }, limits: LIMITS }).length, 9);
+  assert.equal(scanIssues({ entries, config: { ...CONFIG, lockfileDispositions: [] }, limits: LIMITS }).length, 12);
   const changed = { path: 'other/package-lock.json', blob: 'c'.repeat(40), field: 'packages["node_modules/other"].deprecated', line: 2, valueSha256: 'd'.repeat(64) };
   LOCKFILE_DISPOSITIONS.forEach((row, index) => {
     for (const [name, value] of Object.entries(changed)) {

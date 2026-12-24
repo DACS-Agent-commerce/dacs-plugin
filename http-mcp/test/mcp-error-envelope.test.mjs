@@ -5,8 +5,9 @@ import assert from 'node:assert/strict';
 import { createMcpServerFactory } from '../src/mcp/server.mjs';
 import { decodeSellerDataEnvelope, sellerData, SELLER_DATA_MAX } from '../src/mcp/seller-content.mjs';
 import { OperationError } from '../src/operations.mjs';
+import { LISTING_VERIFICATION_OFF } from '../src/sdk/activation-seams.mjs';
 import { OutboundError } from '../src/util/http.mjs';
-import { outsideEnvelopes } from './helpers/model-report.mjs';
+import { outsideEnvelopes, renderedMessage } from './helpers/model-report.mjs';
 import { cases, config, ctx, logger, setup } from './fixtures/mcp-seller-content.mjs';
 
 // Exercise the tool boundary without sockets, a wallet or a chain connection.
@@ -32,12 +33,30 @@ for (const [index, message] of payloads.entries()) test(`tool error envelope pre
     const body = JSON.parse(result.content[0].text);
     assert.equal(result.isError, true);
     assert.equal(body.error, original.code);
-    assert.equal(decodeSellerDataEnvelope(body.message), message);
+    assert.equal(body.message, renderedMessage(message));
     assert.equal(decodeSellerDataEnvelope(body.details.protocol.lastAttempt.reason), message);
     assert.equal(outsideEnvelopes(result).includes('remote-marker'), false);
   }
   assert.equal(original.message, message, 'stored and portal error prose is unchanged');
   assert.equal(details.protocol.lastAttempt.reason, message);
+});
+
+test("each new purchase refusal has a fixed text with the next step in the tool and on the page, and an unknown code keeps the client's message", async (t) => {
+  const { services } = setup(), server = createMcpServerFactory({ config, services, logger })();
+  t.after(() => server.close());
+  for (const [code, step] of [['write-fee-cap', /Nothing was offered for signing by this step\. Try again when the network fee is lower\.$/],
+    ['payment_recovery_uncertain', /Do not pay again\. Check again later\.$/], ['a_code_of_a_later_client', null]]) {
+    const message = `TEST the client's own words for ${code}`, details = { protocol: { lastAttempt: { reason: payloads[1], step: 'native-evidence', outcome: 'held' } } };
+    for (const [name, method] of Object.entries(methods)) {
+      services.purchases[method] = () => { throw new OperationError(code, message, details); };
+      const result = await server._registeredTools[name].handler(cases[name], ctx), body = JSON.parse(result.content[0].text);
+      assert.deepEqual([result.isError, body.error], [true, code]);
+      if (step) assert.match(body.message, step, `${name} ${code}`);
+      else assert.equal(body.message, renderedMessage(message), `${name} ${code}`);
+      assert.equal(body.message.includes(message), step === null);
+      assert.equal(outsideEnvelopes(result).includes('remote-marker'), false, 'the details stay wrapped');
+    }
+  }
 });
 
 test('public discovery errors also envelope upstream and known-operation messages', async (t) => {
@@ -52,9 +71,23 @@ test('public discovery errors also envelope upstream and known-operation message
     if (name === 'search_agents') services.directory.search = () => { throw make(); };
     else services.verifier.verify = () => { throw make(); };
     const result = await server._registeredTools[name].handler(cases[name], ctx);
-    assert.equal(decodeSellerDataEnvelope(JSON.parse(result.content[0].text).message), expected);
+    assert.equal(JSON.parse(result.content[0].text).message, renderedMessage(expected));
     assert.equal(outsideEnvelopes(result).includes('remote-marker'), false);
   }
+});
+
+test('get_listing labels the disabled verifier message and preserves the refusal reason', async (t) => {
+  const { services } = setup();
+  services.verifier = LISTING_VERIFICATION_OFF;
+  const server = createMcpServerFactory({ config, services, logger })();
+  t.after(() => server.close());
+  const result = await server._registeredTools.get_listing.handler(cases.get_listing, ctx);
+  assert.equal(result.isError, true);
+  assert.deepEqual(JSON.parse(result.content[0].text), {
+    error: 'not_configured',
+    message: renderedMessage('listing verification is off while SDK purchases are off'),
+    details: { reason: 'sdk_purchases_off' },
+  });
 });
 
 test('long top-level error text is bounded and never reappears as an unwrapped summary', async (t) => {
@@ -64,8 +97,8 @@ test('long top-level error text is bounded and never reappears as an unwrapped s
   services.purchases.prepare = () => { throw new OperationError('delivery_unavailable', 'x'.repeat(SELLER_DATA_MAX + 1) + payloads[0]); };
   const result = await server._registeredTools.prepare_purchase.handler(cases.prepare_purchase, ctx);
   const body = JSON.parse(result.content[0].text);
-  assert.equal(body.message.truncated, true);
-  assert.throws(() => decodeSellerDataEnvelope(body.message));
+  assert.equal(typeof body.message, 'string');
+  assert.equal(body.message, renderedMessage('x'.repeat(SELLER_DATA_MAX)) + '\n[Seller data truncated]');
   assert.equal(outsideEnvelopes(result).includes('remote-marker'), false);
   assert.equal(JSON.stringify(result).includes('remote-marker'), false);
 });
@@ -79,7 +112,7 @@ test('funding errors use the same labelled message in text and structured conten
   services.purchases.prepare = () => { throw error; };
   const result = await server._registeredTools.prepare_purchase.handler(cases.prepare_purchase, ctx);
   assert.deepEqual(JSON.parse(result.content[0].text), { error: error.code, message: result.structuredContent.message });
-  assert.equal(decodeSellerDataEnvelope(result.structuredContent.message), payloads[0]);
+  assert.equal(result.structuredContent.message, renderedMessage(payloads[0]));
   assert.equal(outsideEnvelopes(result).includes('remote-marker'), false);
 });
 

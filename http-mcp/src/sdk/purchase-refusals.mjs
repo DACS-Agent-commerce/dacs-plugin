@@ -1,0 +1,45 @@
+// The fixed sentences for a purchase that is refused, ended or not proven, each with the buyer's next step.
+const REFUSALS = Object.freeze({
+  'write-fee-cap': 'The fees, gas and storage of this purchase would pass its limit, or could not be read. Nothing was offered for signing by this step. Try again when the network fee is lower.',
+  payment_recovery_uncertain: 'It is not known whether the payment was sent. Nothing was changed. Do not pay again. Check again later.',
+});
+// The outcome of a purchase that keeps its wallet locked is unknown, so none of these sentences sends the buyer to another wallet.
+const RELEASES = Object.freeze({
+  'may-have-been-sent': id => `Purchase ${id} may already have reached the wallet, so this wallet stays locked. Do not send it again.`,
+  'record-unreadable': id => `It cannot be read whether purchase ${id} reached the wallet, so this wallet stays locked. Do not approve ${id}. Ask again later.`,
+  'cannot-be-proven': id => `It cannot be proven that purchase ${id} was never handed out. This wallet stays locked. The owner can still move the DEM with a wallet app.`,
+  'held-by-another': id => `Purchase ${id} cannot be freed, because another open purchase also holds this wallet.`,
+  'try-again': id => `Freeing the wallet from purchase ${id} was not started. Ask again shortly.`,
+  uncertain: id => `It is not known whether the wallet was freed from purchase ${id}. Ask again; repeating is safe.`,
+});
+/** The states of a wallet release that a tool answer can hold. */
+export const WALLET_RELEASE_STATES = Object.freeze(['free', ...Object.keys(RELEASES)]);
+// The statuses with a payment that may have been sent. The client allows a cancel at the first and the last.
+export const PAYMENT_OPEN_STATUSES = Object.freeze(['payment_handoff', 'broadcast_reported', 'payment_uncertain']);
+
+/** Returns the fixed text of a purchase refusal code, or null for a code that keeps the client's message. */
+export const purchaseRefusalText = code => (Object.hasOwn(REFUSALS, code) ? REFUSALS[code] : null);
+
+/** Returns the sentence of a wallet release, or null when there is none to tell: no release, or a wallet that is free. */
+export const walletReleaseText = release => (release && RELEASES[release.state]?.(release.purchaseId)) ?? null;
+
+/** Returns the text of a payment that is not proven, or null when it is verified or the purchase has no open payment. */
+export function paymentStatusText({ status, outcome }) {
+  if (outcome === 'verified' || !PAYMENT_OPEN_STATUSES.includes(status)) return null;
+  return `Payment status: unknown. Do not pay again.${status === 'broadcast_reported' ? '' : ' You can ask to cancel; the cancel checks the wallet once more.'}`;
+}
+
+/** Returns the text of a purchase whose time to approve is over while a wallet may have its request. `place` shows the result. */
+export const outcomeUnknownText = (id, place = 'This page') => `The time to approve this purchase is over. It is not known whether your wallet signed or sent something for it. Do not start or pay it a second time. Keep your order number: ${id}. ${place} shows the result once the server finds it on the chain.`;
+
+/** Returns the text of a paid purchase without a verified delivery. Only the purchase page's check goes on with it; `place` names where. */
+export const deliveryOpenText = (id, { place = 'on this page', held = false } = {}) => `Paid: one node shows your payment on the chain. The delivery is still open. Do not pay again. Keep your order number: ${id}. ${held ? 'This server has paused deliveries.' : `Check again ${place} to go on with the delivery.`}`;
+
+/** Returns what an attempt to end a purchase did (endAgreement's answer), or null when it changed nothing worth telling. */
+export function purchaseEndedText({ state, page }) {
+  if (state === 'ended') return 'No transaction was signed and nothing was paid. This purchase has ended.';
+  if (state === 'record-unreadable') return `It cannot be read whether a wallet fetched the Agreement request. Nothing was ended, and this wallet stays locked. Do not approve it. Load this page again later.`;
+  if (state !== 'already-started') return null;
+  return page === 'start' ? 'The purchase already started. Nothing was ended. You can still say No on the Agreement page, as long as your wallet has not fetched the request.'
+    : `The purchase already started: a wallet fetched the Agreement request. This wallet stays locked. Do not approve it again.`;
+}

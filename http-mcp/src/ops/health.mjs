@@ -537,7 +537,7 @@ function failedTransfer(key,value,purchases,authority){
     const verdict=verify(authority.networkInfo,authority.activatedChains),info=authority.networkInfo;
     if(verdict==='unavailable')authority.unavailable.push({source:'node2-transport.sqlite',recordId:sha(key)});
     if(verdict!=='invalid')return false;
-    if(verify({chainId:info.chainId,forks:{signatureDomain:{activated:info.forks?.signatureDomain?.activated!==true}}},new Set())!=='valid')return true;
+    if(verify({chainId:info.chainId,forks:{osDenomination:info.forks.osDenomination,signatureDomain:{activated:info.forks?.signatureDomain?.activated!==true}}},new Set())!=='valid')return true;
     if(!authority.mismatch.some(row=>row.hash===tx.hash))authority.mismatch.push({hash:tx.hash,purchaseIds:[...purchases.values()].filter(p=>p.buyer===c.from&&p.scope.network===n.network&&p.scope.chainIdentity===n.chainIdentity).map(p=>p.purchaseId).sort()});
     return false;
   };

@@ -25,13 +25,13 @@ const ROOT_QUERY_MAX_BYTES = 1 << 20;
 
 /**
  * Every folder that belongs to the repository git finds from `repo`: `repo` itself, the git dir, the common git dir, the
- * worktree and every linked worktree. Git is run as the object read runs it (no GIT_ variable), so both name one repository.
+ * worktree and every linked worktree, except as in `docs/PUBLIC-GATE.md`. Git is run as the object read runs it (no GIT_ variable), so both name one repository.
  * The three git queries share the one `limits.gitDeadlineMs`: each gets the time the earlier ones left.
  * A query git refuses (not a repository, no work tree) adds nothing: git then refuses the run with its own cause. The
  * worktree list is the exception: once git has found the repository, a refused list (git older than 2.36 does not know
  * `-z`) throws GateInputError(git-refused), as the other worktrees cannot be known.
  */
-function repositoryRoots(repo, limits) {
+export function repositoryRoots(repo, limits) {
   const roots = new Set([repo]);
   const deadline = performance.now() + limits.gitDeadlineMs;
   let foundRepository = false;
@@ -99,7 +99,7 @@ function readList(file, { repo, limits, subject }) {
 /**
  * Reads the private list: one exact entry per line (CRLF, LF or CR ends a line), a leading byte-order mark, blank lines and
  * `#` comments ignored. Returns the entries. Throws GateInputError when the file is inside the repository `repo` names (its
- * worktrees and git dirs included, not only the `repo` folder), not a regular file,
+ * worktrees and git dirs included, not only the `repo` folder, except as in `docs/PUBLIC-GATE.md`), not a regular file,
  * unreadable, over a limit, not UTF-8, empty, or has an entry with leading or trailing whitespace.
  */
 export const readPrivateList = (file, { repo, limits }) => readList(file, { repo, limits, subject: 'private-list' }).entries;

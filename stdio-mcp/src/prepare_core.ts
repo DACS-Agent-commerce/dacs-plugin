@@ -2,7 +2,7 @@
  * Shared prepare checks. The full stdio server and the keyless surface both call these
  * so fee quotes, allow-lists, proof shapes, and offer builds cannot drift apart.
  */
-import type { ChainReader } from './chain.js';
+import { UNIT_UNKNOWN, type ChainReader } from './chain.js';
 import { demToOs, parseOs } from './amount.js';
 import { hasDuplicateMembers } from './dacs/verify.js';
 import { z } from 'zod';
@@ -11,6 +11,8 @@ import { buildListing, type ListingDoc } from './dacs/listing.js';
 
 export async function quoteFeeOs(chain: ChainReader): Promise<bigint> {
   const info = await chain.networkInfo();
+  // Every tool that prepares an on-chain amount needs this quote.
+  if (info.osDenominationActive === null) throw new Error(UNIT_UNKNOWN);
   return quoteFeeOsFromParams((info.params ?? null) as Record<string, unknown> | null);
 }
 

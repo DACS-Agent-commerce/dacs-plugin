@@ -42,6 +42,7 @@ export async function startSdkChainFixture({ osDenominationActivated = true, net
     broadcastRefuse: false, // broadcastTx answers {result:400}
     broadcastDropAfterApply: false, // applies the tx, then drops the connection (outcome unknown to the caller)
     broadcastDropBeforeApply: false, // drops the connection without applying
+    broadcastText: null, // applies the tx, then answers this text instead of JSON
     tweetMismatch: null, // getTweet answers this username instead
   };
   let clock = Math.floor(Date.now() / 1000);
@@ -96,9 +97,11 @@ export async function startSdkChainFixture({ osDenominationActivated = true, net
 
   function nodeCall(message, data) {
     switch (message) {
+      case 'getLastBlockNumber':
+        return blocks.length;
       case 'getNetworkInfo':
         if ('forks' in domain) return { chainId: domain.chainId, ...(domain.forks === undefined ? {} : { forks: domain.forks }) };
-        return { chainId: domain.chainId, forks: { osDenomination: { activated: osDenominationActivated },
+        return { chainId: domain.chainId, forks: { osDenomination: { activated: osDenominationActivated, activationHeight: 0 },
           ...('answer' in domain ? (domain.answer === undefined ? {} : { signatureDomain: domain.answer }) : { signatureDomain: { activated: domain.active } }) } };
       case 'getNetworkParameters':
         return { networkFee, rpcFee };
@@ -185,7 +188,7 @@ export async function startSdkChainFixture({ osDenominationActivated = true, net
         apply(tx);
         broadcasts.push({ hash: tx.hash, applied: true });
         if (faults.broadcastDropAfterApply) return req.socket.destroy();
-        return send(res, 200, { result: 200, response: JSON.stringify({ message: 'transaction accepted', hash: tx.hash }), require_reply: false, extra: null });
+        return send(res, 200, { result: 200, response: faults.broadcastText ?? JSON.stringify({ message: 'transaction accepted', hash: tx.hash }), require_reply: false, extra: null });
       }
       return send(res, 200, { result: 400, response: 'unknown execute', require_reply: false, extra: null });
     }

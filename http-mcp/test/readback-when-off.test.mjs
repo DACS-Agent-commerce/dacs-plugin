@@ -9,6 +9,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { canonicalize } from '@kynesyslabs/dacs';
+import { PAID_WRITE_FEE_CEILING_OS } from '@kynesyslabs/dacs-client';
 import { startHarness } from './helpers/harness.mjs';
 import { databaseRows } from './helpers/database-rows.mjs';
 import { linkedUser, tool } from './helpers/flows.mjs';
@@ -19,9 +20,16 @@ import { createLogger } from '../src/util/log.mjs';
 
 // The client purchase service's passive readers (named in its createPurchaseService documentation) and its other
 // members, every one a purchase action.
-const PASSIVE = ['status', 'portalOperation', 'portalEvidence', 'verifyDeal', 'planRunning'];
+const PASSIVE = ['status', 'portalOperation', 'portalEvidence', 'verifyDeal', 'planRunning', 'nativePaymentLaneRead'];
 const ACTIVE = ['prepare', 'issueApprovalChallenge', 'approve', 'prepareHandoff', 'nativePaymentLane', 'reportWalletResult', 'cancel',
-  'agreementIdentity', 'agreementPlan', 'agreementSubmit', 'completionRequest', 'completionCountersign', 'protocolRecheck'];
+  'agreementIdentity', 'agreementPlan', 'agreementSubmit', 'completionRequest', 'completionCountersign', 'protocolRecheck', 'retireUnsentAgreementPlan',
+  // The steps of the staged Start routes `delegation`, `presentation` and `context`.
+  'agreementDelegation', 'agreementIdentityAccept', 'agreementContextAccept'];
+// The two names the client's service does not have (switch-on-seller-session checks that on the installed client). The
+// plugin's own object refuses them in both switch positions, so renewing a seller session has a named refusal.
+const RENEWALS = ['sessionRenewal', 'sessionRenewalAccept'];
+// The two private steps that open a seller session. No object handed to routes or tools has them.
+const BEGIN_STEPS = ['agreementBeginRequest', 'agreementBeginAccept'];
 // Members of the client's protocol object, which the off composition does not hand on at all.
 const ABSENT = ['holdChainReadback', 'assertBuyerAccess', 'readIssued', 'readIssuedPayment', 'observeReportedPayment'];
 const PURCHASE = { operationId: 'pur_AAAAAAAAAAAAAAAA', token: 'handoff-token', accountId: 'acct_1' };
@@ -31,26 +39,28 @@ test('the object the off composition passes to routes and tools has exactly the 
   t.after(() => h.close());
   const { purchases } = h.app.services;
   assert.ok(Object.isFrozen(purchases));
-  assert.deepEqual(Object.keys(purchases).sort(), [...PASSIVE, ...ACTIVE].sort(), 'no member beyond the client service\'s own');
-  for (const name of ABSENT) assert.equal(purchases[name], undefined, name);
+  const members = [...PASSIVE, ...ACTIVE, ...RENEWALS].sort();
+  assert.deepEqual(Object.keys(purchases).sort(), members, 'no member beyond the client service\'s own and the two refused renewals');
+  for (const name of [...ABSENT, ...BEGIN_STEPS]) assert.equal(purchases[name], undefined, name);
 
   const before = databaseRows(h.app.db);
   for (const name of PASSIVE) {
     assert.throws(() => purchases[name](PURCHASE.operationId, PURCHASE.token), (error) => error.code === 'not_configured' && error.message === 'sdk_part_missing: P19', name);
   }
-  for (const name of ACTIVE) {
+  for (const name of [...ACTIVE, ...RENEWALS]) {
     for (let attempt = 0; attempt < 2; attempt += 1) {
       await assert.rejects(purchases[name](PURCHASE), (error) => error.code === 'sdk_purchases_off', `${name}, call ${attempt + 1}`);
     }
+    assert.equal(databaseRows(h.app.db), before, `${name}: its refusals changed no row`);
   }
   assert.equal(databaseRows(h.app.db), before, 'no refusal changed the database');
-  assert.deepEqual(Object.keys(purchases).sort(), [...PASSIVE, ...ACTIVE].sort(), 'refusing changes nothing on the object');
+  assert.deepEqual(Object.keys(purchases).sort(), members, 'refusing changes nothing on the object');
 });
 
 // The portal routes whose first call is a purchase action, and the Agreement CREATE effect routes with their exact members.
 const PORTAL_ACTIONS = ['challenge', 'approve', 'handoff', 'native-payment/lane', 'agreement/identity', 'agreement/plan', 'agreement/sign',
   'completion/request', 'completion/countersign'];
-const CREATE_ROUTES = { challenge: { start: 's', token: 't' }, claim: { challengeId: 'c', signature: 's', token: 't' }, pass: { hash: 'h', history: [], start: 's', token: 't' } };
+const CREATE_ROUTES = { challenge: { start: 's', token: 't' }, claim: { challengeId: 'c', feeCeilingOs: PAID_WRITE_FEE_CEILING_OS, signature: 's', token: 't' }, pass: { hash: 'h', history: [], start: 's', token: 't' } };
 
 /** Every effect route of the app at `origin` (public origin `publicOrigin`) answers 409 with exactly `code`, and nothing is written. */
 async function assertEffectRoutesRefuse({ origin, publicOrigin = origin, db, purchases }, code) {
@@ -79,7 +89,7 @@ test('with the switch on and the startup binding refused or timed out, every eff
   const { h } = await switchOnHarness(t, { node: tp1Node({ chainIdentity: FIXTURE_CHAIN }), env: { DACS_INTENT_APPROVAL: 'on' } });
   await assertEffectRoutesRefuse({ origin: h.origin, db: h.app.db, purchases: h.app.services.purchases }, 'tp1_connection_unverified');
   const user = await linkedUser(h);
-  const prepared = await tool(h, user, 'prepare_purchase', { listingId: 'fixture-report', version: 1, seller: user.wallet.claim, idempotencyKey: 'startup-refused' });
+  const prepared = await tool(h, user, 'prepare_purchase', { listingId: 'fixture-report', version: 1, seller: user.wallet.claim, idempotencyKey: 'startup-refused', protocol: 'dacs-sr2-wallet-agreement' });
   assert.equal(prepared.error, 'tp1_connection_unverified', prepared.message);
 
   // Timed out: the node never answers, and the 10 s deadline passes on a mock clock.
