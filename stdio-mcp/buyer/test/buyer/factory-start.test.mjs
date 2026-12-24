@@ -23,7 +23,7 @@ const { entropyToMnemonic } = await import('@scure/bip39');
 const { wordlist } = await import('@scure/bip39/wordlists/english.js');
 const { encryptMnemonic, writeKeystore } = await import('../../../dist/keystore.js');
 const { SpendLedger } = await import('../../dist/spend.js');
-const { DEC16_BLOCK_ONE_HASH } = await import('../../src/admission.mjs');
+const { BLOCK_ONE_HASH } = await import('../helpers/block-one.mjs');
 const { stepFeeCeilings } = await import('../../src/fee-ceilings.mjs');
 const { createPurchaseFactory, createPurchaseRuntime, listingPortFor } = await import('../../src/runtime.mjs');
 const { createPurchaseTools } = await import('../../src/buyer-adapter.mjs');
@@ -196,7 +196,7 @@ async function createFactoryWorld(t, {
       }
       if (n === '0') return reply(url, accepted({ number: 0, hash: TP1_APPROVED_IDENTITY_RECORD.chainIdentity }));
       if (n === 1 || n === 2) {
-        const hashes = [TP1_APPROVED_IDENTITY_RECORD.chainIdentity, DEC16_BLOCK_ONE_HASH, BLOCK_TWO_HASH];
+        const hashes = [TP1_APPROVED_IDENTITY_RECORD.chainIdentity, BLOCK_ONE_HASH, BLOCK_TWO_HASH];
         return reply(url, accepted({
           id: n + 1, number: n, hash: hashes[n], status: 'confirmed', proposer: '', next_proposer: '', validation_data: {}, attrs: {},
           content: {

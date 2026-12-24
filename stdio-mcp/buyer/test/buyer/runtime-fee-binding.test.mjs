@@ -6,7 +6,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import '../helpers/sdk-export-hook.mjs';
-import { DEC16_BLOCK_ONE_HASH, DEC16_TESTNET } from '../../src/admission.mjs';
+import { DEC16_TESTNET } from '../../src/admission.mjs';
+import { BLOCK_ONE_HASH } from '../helpers/block-one.mjs';
 import { trustedNode } from '../helpers/enrollment-proof-fixture.mjs';
 
 const { PAID_WRITE_FEE_CEILING_OS: INSTALLED, setPaidWriteFeeCeiling } = await import('../fixtures/sdk-export-client.mjs');
@@ -19,7 +20,7 @@ const rpcUrl = 'https://rpc.invalid/';
 function blockReply(number) {
   if (number === 0) return { result: 400, response: 'error', extra: 'Block number not provided', require_reply: false };
   if (number === '0') return { result: 200, require_reply: false, extra: '', response: { number: 0, hash: DEC16_TESTNET.chainIdentity } };
-  const hashes = [DEC16_TESTNET.chainIdentity, DEC16_BLOCK_ONE_HASH, BLOCK_TWO_HASH];
+  const hashes = [DEC16_TESTNET.chainIdentity, BLOCK_ONE_HASH, BLOCK_TWO_HASH];
   return {
     result: 200, require_reply: false, extra: '',
     response: {

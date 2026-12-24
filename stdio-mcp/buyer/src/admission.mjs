@@ -1,6 +1,6 @@
 // Read-only testnet identity checks for the buyer. This module has no wallet,
 // signer or broadcaster. The admission entry compares the approved record
-// (a constant below, never read from env or from the node) with what the
+// (the client's own, never read from env or from the node) with what the
 // configured Demos node reports, and refuses with `testnet_admission_refused`
 // on any difference. A mainnet or unknown chain reports a different block-one
 // predecessor and is refused inside the binder as `identity_mismatch`.
@@ -12,23 +12,17 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash, randomUUID } from 'node:crypto';
 import { types } from 'node:util';
+import { TP1_APPROVED_IDENTITY_RECORD } from '@kynesyslabs/dacs/wire';
 
 // ---------------------------------------------------------------------------
 // The network label alone cannot identify the approved testnet.
 // The chain identity is the hash of block zero. When the node does not
 // serve block zero, the documented fallback checks that hash against
 // the previousHash field in the content of confirmed block one.
-export const DEC16_TESTNET = Object.freeze({
-  network: 'demos-testnet',
-  chainIdentity: 'd59b54c2f70305e03d3a7e4d469f38295ffe4e4a62cb59b9f887057d0e5ca4bc',
-  pinVersion: 'dacs-demos-testnet-identity/2026-10-21',
-});
-export const DEC16_BLOCK_ONE_FALLBACK = Object.freeze({
-  blockZeroUnavailable: 'literal-error',
-  documentation: 'Demos testnet nodes do not serve block 0 (`getBlockByNumber` 0 returns 400). The chain identity is block 1\'s `content.previousHash`, checked against the approved DEC-16 record `dacs-demos-testnet-identity/2026-10-21`.',
-});
-/** Block one hash for test comparisons only. Admission uses its predecessor. */
-export const DEC16_BLOCK_ONE_HASH = '4a9b8c965fad45d7495b2a9dfd61d19f3d87ea67846696cabe7a2ea0930141e9';
+// Every value comes from the client's approved record. This file keeps no copy.
+const { network, chainIdentity, pinVersion, provenance: { documentation } } = TP1_APPROVED_IDENTITY_RECORD;
+export const DEC16_TESTNET = Object.freeze({ network, chainIdentity, pinVersion });
+export const DEC16_BLOCK_ONE_FALLBACK = Object.freeze({ blockZeroUnavailable: 'literal-error', documentation });
 export const ADMISSION_REFUSED = 'testnet_admission_refused';
 
 // ---------------------------------------------------------------------------

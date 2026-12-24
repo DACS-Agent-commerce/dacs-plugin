@@ -2,7 +2,8 @@
 // names gets an error and is kept in `unexpected`, and the test fails on it. A pass here says nothing about a live node or Directory.
 import { once } from 'node:events';
 import { createServer } from 'node:http';
-import { DEC16_BLOCK_ONE_HASH, DEC16_TESTNET } from '../../../src/admission.mjs';
+import { DEC16_TESTNET } from '../../../src/admission.mjs';
+import { BLOCK_ONE_HASH } from '../block-one.mjs';
 import { addressForClaim } from '../../../src/listing.mjs';
 import { LOCATOR, record, row, signedListing } from '../../buyer/fixtures/listing.mjs';
 
@@ -15,7 +16,7 @@ export const coords = Object.freeze({ listingId: listing.listingId, version: lis
 
 function block(number) {
   if (number === 0) return { ...NODE_ERROR, extra: 'Block number not provided' };
-  const hashes = [DEC16_TESTNET.chainIdentity, DEC16_BLOCK_ONE_HASH, BLOCK_TWO_HASH];
+  const hashes = [DEC16_TESTNET.chainIdentity, BLOCK_ONE_HASH, BLOCK_TWO_HASH];
   return { result: 200, require_reply: false, extra: '', response: { id: number + 1, number, hash: hashes[number], status: 'confirmed', proposer: '', next_proposer: '',
     validation_data: {}, attrs: {}, content: { previousHash: hashes[number - 1], timestamp: 1_792_496_197, ordered_transactions: [], encrypted_transactions_hashes: {},
       per_address_transactions: {}, web2data: {}, peerlist: [], l2ps_partecipating_nodes: {}, l2ps_banned_nodes: {}, native_tables_hashes: {} } } };

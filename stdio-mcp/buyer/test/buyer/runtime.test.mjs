@@ -9,11 +9,12 @@ import { TP1_APPROVED_IDENTITY_RECORD } from '@kynesyslabs/dacs/wire';
 import { loadConfig } from '../../dist/config.js';
 import { createPayeeAllowlist, createPurchaseFactory, createPurchaseRuntime, directoryOrigin, listingPortFor, resolutionPortsOf } from '../../src/runtime.mjs';
 import { stepFeeCeilings } from '../../src/fee-ceilings.mjs';
-import { ADMISSION_REFUSED, DEC16_TESTNET, DEC16_BLOCK_ONE_HASH, NetworkBindingError,
+import { ADMISSION_REFUSED, DEC16_TESTNET, NetworkBindingError,
   createTestnetAdmission, createTestnetReader } from '../../src/admission.mjs';
 import { createCloser } from '../../src/composition-close.mjs';
 import { createDirectoryClient, parseDirectoryOrigin } from '../../src/directory.mjs';
 import { createKeystoreWalletActions } from '../../src/wallet-seam.mjs';
+import { BLOCK_ONE_HASH } from '../helpers/block-one.mjs';
 import { trustedNode } from '../helpers/enrollment-proof-fixture.mjs';
 import { createProductionOpenerWorld, entry as openerEntry, stepWallet } from '../helpers/production-opener-world.mjs';
 
@@ -27,7 +28,7 @@ const FEE_CEILING_FN = () => ({ sessionCeilingOs: '18000000000', passCeilingOs: 
 function blockReply(number, previousHash) {
   if (number === 0) return { result: 400, response: 'error', extra: 'Block number not provided', require_reply: false };
   if (number === '0') return { result: 200, require_reply: false, extra: '', response: { number: 0, hash: previousHash } };
-  const hashes = [previousHash, DEC16_BLOCK_ONE_HASH, BLOCK_TWO_HASH];
+  const hashes = [previousHash, BLOCK_ONE_HASH, BLOCK_TWO_HASH];
   return {
     result: 200, require_reply: false, extra: '',
     response: {
@@ -1066,7 +1067,7 @@ test('on Node 20.19 the server starts and refuses a Listing without exposing the
     const { record, row } = await import('./test/buyer/fixtures/listing.mjs');
     const blockReply = n => n === 0 ? { result: 400, response: 'error', extra: 'Block number not provided', require_reply: false }
       : n === '0' ? { result: 200, require_reply: false, extra: '', response: { number: 0, hash: '${DEC16_TESTNET.chainIdentity}' } }
-      : { result: 200, require_reply: false, extra: '', response: { id: n + 1, number: n, hash: n === 1 ? '${DEC16_BLOCK_ONE_HASH}' : '${BLOCK_TWO_HASH}', status: 'confirmed', proposer: '', next_proposer: '', validation_data: {}, attrs: {}, content: { previousHash: n === 1 ? '${DEC16_TESTNET.chainIdentity}' : '${DEC16_BLOCK_ONE_HASH}', timestamp: 1792496197, ordered_transactions: [], encrypted_transactions_hashes: {}, per_address_transactions: {}, web2data: {}, peerlist: [], l2ps_partecipating_nodes: {}, l2ps_banned_nodes: {}, native_tables_hashes: {} } } };
+      : { result: 200, require_reply: false, extra: '', response: { id: n + 1, number: n, hash: n === 1 ? '${BLOCK_ONE_HASH}' : '${BLOCK_TWO_HASH}', status: 'confirmed', proposer: '', next_proposer: '', validation_data: {}, attrs: {}, content: { previousHash: n === 1 ? '${DEC16_TESTNET.chainIdentity}' : '${BLOCK_ONE_HASH}', timestamp: 1792496197, ordered_transactions: [], encrypted_transactions_hashes: {}, per_address_transactions: {}, web2data: {}, peerlist: [], l2ps_partecipating_nodes: {}, l2ps_banned_nodes: {}, native_tables_hashes: {} } } };
     let storageReads = 0, blockReads = 0;
     const fetchImpl = async (url, init) => {
       const target = String(url);
