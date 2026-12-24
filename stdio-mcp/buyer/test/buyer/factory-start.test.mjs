@@ -961,6 +961,30 @@ test('while the daily limit refuses, a repeated dacs_buy answers the saved view 
   });
 });
 
+test('while the daily limit refuses, a repeated dacs_buy shows the hold of the running factory', async t => {
+  const w = await createFactoryWorld(t), { purchaseId } = await (await w.factory.get()).adapter.buy(w.request), limitsFile = join(w.stateDir, 'limits.json');
+  await Promise.allSettled(w.visits);
+  await w.factory.close();
+  // The ledger gets an event that the purchase journal does not know. It frees nothing, and the next factory holds the purchase.
+  const ledger = w.budgetLedger(), [record] = ledger.keyedAll(), spent = ledger.spentToday();
+  ledger.settle(record.key, 'not-in-the-journal', record.remaining, { release: false });
+  assert.deepEqual([record.purchaseId, ledger.spentToday()], [purchaseId, spent]);
+  const saved = readFileSync(limitsFile, 'utf8'), zero = JSON.stringify({ ...JSON.parse(saved), dailyCapOs: '0' }) + '\n', call = await w.serverTools();
+  const effects = () => [w.links.length, { ...w.sigs }, w.node.confirms, w.node.broadcasts, w.seller.requests.length, w.budgetLedger().keyedAll()], done = effects();
+  const under = async (text, args) => {
+    if (text === null) rmSync(limitsFile); else writeFileSync(limitsFile, text);
+    try { return await call('dacs_buy', args); } finally { writeFileSync(limitsFile, saved); }
+  };
+  // Before the factory runs there is no hold to show.
+  const cold = (await under(zero, { purchaseId })).structuredContent;
+  assert.deepEqual([cold.purchaseId, cold.outcome.class], [purchaseId, 'unknown']);
+  assert.equal((await call('dacs_buy', w.request)).structuredContent.outcome.code, 'purchase_held_unmatched');
+  const { verified, ...held } = (await call('dacs_purchase_status', { purchaseId })).structuredContent;
+  assert.deepEqual([verified, held.outcome, held.next, held.message], [false, { class: 'held', code: 'purchase_held_unmatched', retry: 'none', transportInvoked: null }, 'none', OUTWARD_REFUSALS.purchase_held_unmatched]);
+  for (const text of [zero, null, '{broken']) for (const args of [w.request, { purchaseId }]) expectResult(await under(text, args), held);
+  assert.deepEqual(effects(), done);
+});
+
 test('with a count of zero purchases a day nobody is asked, and a count that becomes zero on the open page refuses the approved Start at its debit', async t => {
   const code = 'purchase_budget_cap_exceeded';
   for (const [when, pages, listed] of [['before', 0, { code, message: OUTWARD_REFUSALS[code] }], ['on the page', 1, { code }], ['never', 1]]) await t.test(when, async t => {
