@@ -33,14 +33,14 @@ const observerHooks = registerHooks({
     const gateLine = 'const sellerGate = createSellerActionGate({ ops, accounts, now, buyerFor, open, lookup });';
     const inputsLine = '...sellerSessionInputs({ db, accountId, wallet, admission, now, readVerifiedSeller }) };';
     const resolverLine = 'const delegatedCommandsFor = createDelegatedCommandsFor({ record, ops, accounts, isCurrent: key.current, readVerifiedSeller, isBuyerRecovery });';
-    const recordReturnLine = 'return Object.assign(record, { protocol, delegatedCommandsFor, transport, transportRefusal, service: heldService(createPurchaseService({ ...shared, admission, verifier, protocol, stopped, feeCeilingOs }), transportRefusal) });';
+    const recordReturnLine = 'return Object.assign(record, { protocol, delegatedCommandsFor, transport, transportRefusal, service: heldService(createPurchaseService({ ...shared, chain: sessionChain, admission, verifier, protocol, stopped, feeCeilingOs }), transportRefusal) });';
     for (const line of [gateLine, inputsLine, resolverLine, recordReturnLine]) {
       assert.equal(source.split(line).length, 2, `expected one observation site: ${line}`);
     }
     source = source.replace(gateLine, () => 'const sellerGate = globalThis.__sellerBeginObserver.recordGate(createSellerActionGate({ ops, accounts, now, buyerFor, open, lookup }));');
     source = source.replace(inputsLine, () => '...globalThis.__sellerBeginObserver.wrapInputs(wallet, sellerSessionInputs({ db, accountId, wallet, admission, now, readVerifiedSeller })) };');
     source = source.replace(resolverLine, () => 'const delegatedCommandsFor = globalThis.__sellerBeginObserver.wrapResolver(wallet, createDelegatedCommandsFor({ record, ops, accounts, isCurrent: key.current, readVerifiedSeller, isBuyerRecovery }));');
-    source = source.replace(recordReturnLine, () => 'return globalThis.__sellerBeginObserver.recordSession(Object.assign(record, { protocol, delegatedCommandsFor, transport, transportRefusal, service: heldService(createPurchaseService({ ...shared, admission, verifier, protocol, stopped, feeCeilingOs }), transportRefusal) }));');
+    source = source.replace(recordReturnLine, () => 'return globalThis.__sellerBeginObserver.recordSession(Object.assign(record, { protocol, delegatedCommandsFor, transport, transportRefusal, service: heldService(createPurchaseService({ ...shared, chain: sessionChain, admission, verifier, protocol, stopped, feeCeilingOs }), transportRefusal) }));');
     return { ...loaded, source };
   },
 });

@@ -419,15 +419,17 @@ test('the real protocol factory receives every held session input and the matchi
   assert.deepEqual([world.counters.sellerRequests, world.node.writes, captured.walletRequests, signatures.map((mock) => mock.callCount())], [0, [], [], [0, 0]]);
 });
 
-test("called directly with complete inputs, each session's own service holds all 14 purchase actions, and the client's service under that hold reaches no seller, node or wallet", async (t) => {
+test("called directly with complete inputs, each session's own service holds all 17 client purchase actions, and the client's service under that hold reaches no seller, node or wallet", async (t) => {
   const world = await sessionWorld(t), { ops } = world.h.app.services;
   const buyers = [await world.linkBuyer(), await world.linkBuyer()], signatures = buyers.map(({ user }) => t.mock.method(user.wallet, 'signHex').mock);
   const lookups = t.mock.method(dns, 'lookup', async () => { throw new Error('TEST-no-network'); }).mock;
   syncBuiltinESMExports();
   const effects = () => [world.counters.sellerRequests, lookups.callCount(), world.node.writes, world.captured.walletRequests, signatures.map((mock) => mock.callCount())], NONE = [0, 0, [], [], [0, 0]];
 
-  assert.equal(PURCHASE_SERVICE_ACTIVE.length, 14);
-  const expectedHeld = Object.fromEntries(PURCHASE_SERVICE_ACTIVE.map((action) => [action, action === 'prepare' ? 'resolved:agreement_pending' : 'refused:purchase_path_held']));
+  const clientActions = PURCHASE_SERVICE_ACTIVE.filter((name) => !SESSION_RENEWALS.includes(name));
+  assert.equal(PURCHASE_SERVICE_ACTIVE.length, 19);
+  assert.equal(clientActions.length, 17);
+  const expectedHeld = Object.fromEntries(clientActions.map((action) => [action, action === 'prepare' ? 'resolved:agreement_pending' : 'refused:purchase_path_held']));
   const expectedDirect = {
     prepare: 'resolved:agreement_pending',
     issueApprovalChallenge: 'refused:agreement_payment_held',
@@ -443,6 +445,9 @@ test("called directly with complete inputs, each session's own service holds all
     completionCountersign: 'refused:invalid_state',
     protocolRecheck: 'resolved:agreement_pending',
     retireUnsentAgreementPlan: 'refused:dacs_protocol_unavailable',
+    agreementDelegation: 'refused:network_identity_mismatch',
+    agreementIdentityAccept: 'refused:network_identity_mismatch',
+    agreementContextAccept: 'refused:network_identity_mismatch',
   };
   for (const buyer of buyers) {
     // The purchase to prepare again comes first: an account may hold only a few unpaid ones.
@@ -450,7 +455,7 @@ test("called directly with complete inputs, each session's own service holds all
     const record = world.recordOf(buyer), probe = world.save(buyer), cancellable = world.save(buyer);
     for (const [service, expected] of [[record.service, expectedHeld], [world.captured.services.get(record.protocol), expectedDirect]]) {
       const answers = {};
-      for (const action of PURCHASE_SERVICE_ACTIVE) {
+      for (const action of clientActions) {
         const { operation: { id }, handoffToken: token } = action === 'cancel' ? cancellable : probe;
         const args = {
           prepare: world.prepareArgs(buyer),
@@ -467,6 +472,9 @@ test("called directly with complete inputs, each session's own service holds all
           completionCountersign: { operationId: id, token, bundleSignature: '00'.repeat(64), anchorSignature: '00'.repeat(64) },
           protocolRecheck: { operationId: id, token },
           retireUnsentAgreementPlan: { accountId: buyer.accountId, operationId: id },
+          agreementDelegation: { operationId: id, token, delegationSignature: '00'.repeat(64) },
+          agreementIdentityAccept: { operationId: id, token, presentationSignature: '00'.repeat(64) },
+          agreementContextAccept: { operationId: id, token },
         }[action];
         try {
           const value = await service[action](args);
