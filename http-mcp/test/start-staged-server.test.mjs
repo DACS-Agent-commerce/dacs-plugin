@@ -507,9 +507,12 @@ test('saved wallet signatures cannot be supplied again', async (t) => {
 });
 
 test('a copy of the saved signature, as hex or base64url, is the same step and asks the seller nothing again', async (t) => {
+  // `takes` is the member in which the client step takes the signature. A presentation whose challenge the seller has not answered yet goes on
+  // with that question, and there the client step takes the saved signature as it was saved.
+  const presented = ({ buyerBundle }) => buyerBundle.presentation.signatures[0];
   const rows = [['begin', 'claim', 'buyerProofSignature', ({ sessionBegin }) => sessionBegin.body.buyerProof], ['delegation', 'challenge', 'delegationSignature', ({ sessionDelegation }) => sessionDelegation],
-    ['presentation', 'answer', 'signature', ({ buyerBundle }) => buyerBundle.presentation.signatures[0]], ['sign', 'signatures', 'agreementSignature', ({ signatures }) => signatures]];
-  for (const [stage, last, field, holder] of rows) for (const encoding of ['hex', 'base64url']) {
+    ['presentation', 'answer', 'signature', presented, 'presentationSignature'], ['presentation', 'capability', 'signature', presented, 'presentationSignature', ['challenge']], ['sign', 'signatures', 'agreementSignature', ({ signatures }) => signatures]];
+  for (const [stage, last, field, holder, takes = field, sends = []] of rows) for (const encoding of ['hex', 'base64url']) {
     const world = await stagedWorld(t), signature = Buffer.alloc(64, 7);
     // The open step still asks for the signature; an older request saves it meanwhile.
     await world.openStage(stage);
@@ -521,8 +524,8 @@ test('a copy of the saved signature, as hex or base64url, is the same step and a
     assert.deepEqual(refused(other), REFUSED, `${stage}: another signature`);
     const answer = await world.stage(stage, { [field]: signature.toString(encoding) });
     assert.equal(answer.status, 200, `${stage}: ${answer.text}`);
-    assert.deepEqual(world.sends, [], `${stage}: the seller is not asked again`);
-    assert.ok(world.calls.every(({ args }) => args[field] === undefined), `${stage}: the client step gets no second signature`);
+    assert.deepEqual(world.sends, sends, `${stage} at ${last}: the seller gets only what it has not answered yet`);
+    assert.deepEqual(world.calls.map(({ args }) => args[takes]).filter((taken) => taken !== undefined), sends.map(() => signature.toString('base64url')), `${stage} at ${last}: the client step gets no second signature`);
   }
 });
 

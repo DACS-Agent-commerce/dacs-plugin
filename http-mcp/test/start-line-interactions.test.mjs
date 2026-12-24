@@ -1165,6 +1165,17 @@ test('kept signature: one that never left the wallet goes out and once more afte
   assert.deepEqual([first.sent(at), page.sent(at).length, k.signed.length, k.kinds(at)], [[], 2, 2, SENT_TWICE_KINDS]);
 });
 
+test('kept signature: a new signature that the same Start makes after it is told as a new one when the server refuses it', async (t) => {
+  const k = await keptWorld(t), [begin, delegation] = KEPT_STEPS, page = await k.page({ net: (path, go) => (path === begin.route ? lost() : go()) });
+  await assert.rejects(page.run(), { outcomeUnknown: true });
+  page.net = (_path, go) => go();
+  k.w.before[delegation.action] = () => { throw new OperationError('write-fee-cap', 'over the limit'); };
+  const refusal = await page.run().then(() => null, (error) => error);
+  assert.deepEqual([page.sent(begin).length, new Set(page.sent(begin)).size, page.sent(delegation).length, k.signed.length, k.w.asked], [2, 1, 1, 2, ['begin']], 'the server took the kept signature and refused the new one');
+  assert.equal(refusal?.code, 'write-fee-cap');
+  assert.ok(refusal.message.endsWith(` ${WAY_OUT}`), refusal.message);
+});
+
 test('kept signature: of two tabs that both approved to send it once more, one sends it', async (t) => {
   const k = await keptWorld(t), at = KEPT_STEPS[0], open = later(), lose = (path, go) => (path === at.route ? lost() : go()), page = await k.page({ net: lose });
   await assert.rejects(page.run());
