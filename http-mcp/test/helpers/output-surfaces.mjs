@@ -13,6 +13,7 @@ import { contentHash } from '@kynesyslabs/dacs';
 import { DEVNET_NATIVE_BINDING_PATH, DEVNET_NATIVE_RPC_PATH, NotConfiguredError, SellerRefusedError, SellerUnavailableError } from '@kynesyslabs/dacs-client';
 import { LISTINGS_RESOURCE_URI, SIGNALS_LISTINGS_RESOURCE_URI, REPORT_STATUS_RESOURCE_URI, SHOWCASE_STATUS_RESOURCE_URI, STATUS_RESOURCE_URI } from '../../src/mcp/ui.mjs';
 import { createMcpServerFactory } from '../../src/mcp/server.mjs';
+import { createAgreementCreateEvidenceRouter } from '../../src/portal/agreement-create-evidence.mjs';
 import { createAgreementCreateRouter } from '../../src/portal/agreement-create-routes.mjs';
 import { createPortalRouter, linkProofCode, linkToken } from '../../src/portal/routes.mjs';
 import { createStartIntents } from '../../src/portal/start-intent.mjs';
@@ -748,7 +749,7 @@ async function compose(env, mounted) {
     router.drainPurchasePolls = async drain => { for (const routes of built) await routes.drainPurchasePolls(drain); };
     return router.use(built[0]);
   };
-  const harness = await startHarness({ env: { ...env, DACS_RATE_LIMIT_PER_MINUTE: '10000' }, appOptions: { routerFactories: { portal, agreementCreate: createAgreementCreateRouter } } });
+  const harness = await startHarness({ env: { ...env, DACS_RATE_LIMIT_PER_MINUTE: '10000' }, appOptions: { routerFactories: { portal, agreementCreate: createAgreementCreateRouter, evidence: createAgreementCreateEvidenceRouter } } });
   try {
     const { origin, config, app: { app, services: { ops, accounts, linkSecret } } } = harness;
     if (env.DACS_SHOWCASE_LEDGER) assert.equal(config.showcaseLedger, true);

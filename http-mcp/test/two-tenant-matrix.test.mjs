@@ -16,6 +16,8 @@ import { loadedOn, routedFetch, tp1Node } from './helpers/switch-on-world.mjs';
 import { START_ROUTES } from './helpers/start-routes.mjs';
 import { BINDING_PATH, RPC_PATH, nodeRead, openHeldTransport, readback, seedPurchase, startRelay, testClock } from './helpers/relay-world.mjs';
 import { ConfigError, loadConfig } from '../src/config.mjs';
+import { createAgreementCreateEvidenceRouter } from '../src/portal/agreement-create-evidence.mjs';
+import { createAgreementCreateRouter } from '../src/portal/agreement-create-routes.mjs';
 import { createPortalRouter } from '../src/portal/routes.mjs';
 import { createWalletRpcRouter } from '../src/portal/wallet-rpc.mjs';
 import { RELAY_ACCESS_HEADER, createRelayAccess } from '../src/wallet/relay-access.mjs';
@@ -329,7 +331,7 @@ test('the same idempotency key makes one purchase for each buyer, and each tenan
 async function directRelay(t) {
   let requestAccount;
   const clock = testClock(Date.now());
-  const h = await startHarness({ env: RATE, appOptions: { routerFactories: { portal(options) {
+  const h = await startHarness({ env: RATE, appOptions: { routerFactories: { agreementCreate: createAgreementCreateRouter, evidence: createAgreementCreateEvidenceRouter, portal(options) {
     ({ requestAccount } = options);
     // One more route, which sets a cookie of its own and then asks for the account.
     const router = createPortalRouter(options);

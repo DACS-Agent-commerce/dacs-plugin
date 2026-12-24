@@ -40,6 +40,7 @@ const { contentHash, signedBytes } = await import('@kynesyslabs/dacs');
 const { isPublicEndpoint } = await import('@kynesyslabs/dacs/wire');
 const { createApp } = await import('../src/app.mjs');
 const { PURCHASE_LIMITS, loadConfig } = await import('../src/config.mjs');
+const { createAgreementCreateEvidenceRouter } = await import('../src/portal/agreement-create-evidence.mjs');
 const { createAgreementCreateRouter } = await import('../src/portal/agreement-create-routes.mjs');
 const { readActivationSeams } = await import('../src/sdk/activation-seams.mjs');
 const { composeSdkPurchasesOn, preflightSwitchOn, prepareSwitchOnOwner } = await import('../src/sdk/switch-on.mjs');
@@ -637,7 +638,7 @@ async function failedStartup(t, { rejectRelay = false } = {}) {
   const failure = new Error('the portal router could not be built');
   await assert.rejects(createApp({ config, logger: createLogger({ level: 'debug', sink: (line) => logs.push(JSON.parse(line)) }),
     fetchImpl: routedFetch(tp1Node()), purchaseClientNamespace, recorderNamespace: installedRecorder,
-    routerFactories: { portal() { throw failure; }, agreementCreate: createAgreementCreateRouter } }), (error) => error === failure, 'the startup error is the one rethrown');
+    routerFactories: { portal() { throw failure; }, agreementCreate: createAgreementCreateRouter, evidence: createAgreementCreateEvidenceRouter } }), (error) => error === failure, 'the startup error is the one rethrown');
   closes.mock.restore();
   return { order, warnings: logs.filter(({ event }) => event === 'switch_on_close_failed').map(({ step, cause }) => [step, cause]) };
 }

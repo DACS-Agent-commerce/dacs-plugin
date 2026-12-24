@@ -56,6 +56,7 @@ const { endpointProofFor } = await import('../../src/sdk/seller-transport-inputs
 const { withWithdrawalGuard } = await import('../../src/sdk/approval-withdrawal.mjs');
 const { PURCHASE_SERVICE_ACTIVE } = await import('../../src/sdk/activation-seams.mjs');
 const { createPortalRouter } = await import('../../src/portal/routes.mjs');
+const { createAgreementCreateEvidenceRouter } = await import('../../src/portal/agreement-create-evidence.mjs');
 const { createAgreementCreateRouter } = await import('../../src/portal/agreement-create-routes.mjs');
 const { purchaseStore } = await import('../../src/store/database.mjs');
 const { PURPOSES } = await import('../../src/wallet/challenges.mjs');
@@ -120,7 +121,7 @@ export async function sellerComposition(t, { automaticRecheck = false } = {}) {
   const forbid = (name) => () => { world.forbidden.push(name); throw new Error(`TEST-forbidden ${name}`); };
 
   const facade = {};
-  const h = await startHarness({ env: automaticRecheck ? { DACS_PORTAL_AUTO_ADVANCE: 'on' } : {}, appOptions: { routerFactories: { agreementCreate: createAgreementCreateRouter,
+  const h = await startHarness({ env: automaticRecheck ? { DACS_PORTAL_AUTO_ADVANCE: 'on' } : {}, appOptions: { routerFactories: { agreementCreate: createAgreementCreateRouter, evidence: createAgreementCreateEvidenceRouter,
     portal: (inputs) => createPortalRouter(world.portalInputs = { ...inputs, now, purchases: facade }) } } });
   t.after(async () => {
     const errors = [];

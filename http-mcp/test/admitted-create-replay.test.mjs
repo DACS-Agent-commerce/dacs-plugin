@@ -6,12 +6,18 @@ import assert from 'node:assert/strict';
 import { rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { canonicalize } from '@kynesyslabs/dacs';
+import { TP1_APPROVED_IDENTITY_RECORD } from '@kynesyslabs/dacs/wire';
 import * as installedClient from '@kynesyslabs/dacs-client';
 
 const { admittedSessionWorld, measureBodies, postBrowserStage } = await import('./helpers/admitted-session.mjs');
 const { claimEvidence, finishedRecord, largeAgreement } = await import('./helpers/create-evidence-world.mjs');
 const { tokenFrom } = await import('./helpers/flows.mjs');
+const { startToDeliveryWorld } = await import('./helpers/start-to-delivery-world.mjs');
 const { FIXTURE_CHAIN } = await import('./helpers/switch-on-world.mjs');
+const { createAgreementCreateEvidenceRouter } = await import('../src/portal/agreement-create-evidence.mjs');
+const { createAgreementCreateRouter } = await import('../src/portal/agreement-create-routes.mjs');
+const { walletLane } = await import('../src/portal/agreement-create-lane.mjs');
+const { createPortalRouter } = await import('../src/portal/routes.mjs');
 const { PURCHASE_SERVICE_ACTIVE, SESSION_RENEWALS } = await import('../src/sdk/activation-seams.mjs');
 const { AGREEMENT_PROFILE } = await import('../src/sdk/purchase-hold.mjs');
 const { AGREEMENT_CREATE_FINISH_HEADROOM_BYTES: headroom, AGREEMENT_CREATE_JOURNAL_MAX_BYTES: maximum } = await import('../public/portal/agreement-create-limits.mjs');
@@ -22,6 +28,75 @@ async function claimedLargest(world) {
   const claimed = await claimEvidence({ h: world.h, clock: { now: Date.now }, ports: switchOn.createSwitchOnEvidencePorts({ journal }) }, { request, record, address });
   return { claimed, record, seed: { operationId: claimed.id, handoffToken: claimed.token, delivery: { journalCapability: claimed.capability } } };
 }
+
+/**
+ * A purchase of `w` whose wallet has fetched its CREATE request and signed nothing. `post(action, body)` calls its evidence routes, with
+ * the purchase's own token unless `token` is given; `nonces` lists the wallets whose nonce the node was asked for, and `node.nonce`,
+ * once set, is what it answers; `kept()` is the saved delivery and its events.
+ */
+async function fetchedRequest(w) {
+  const { db, services: { switchOn } } = w.h.app, order = await w.issued('first'), start = switchOn.starts.issue(w.purchase(order).operation, w.buyer.wallet);
+  const { body: { journalCapability } } = await w.step(order, 'agreement-create/claim', await w.signedClaim(order, start)), nonces = [], node = { nonce: null }, { fetch: answer } = w.node;
+  w.node.fetch = (input, init) => {
+    const { message, data } = JSON.parse(init.body).params?.[0] ?? {};
+    if (message !== 'getAddressNonce') return answer(input, init);
+    nonces.push(data.address);
+    return node.nonce === null ? answer(input, init) : Response.json({ result: 200, response: node.nonce, require_reply: false, extra: null });
+  };
+  const post = (action, { token = order.token, ...given } = {}) => w.step({ id: order.id, token }, `agreement-create/${action}`, { journal: journalCapability, ...given });
+  const kept = () => [db.prepare('SELECT * FROM agreement_create_deliveries').all(), db.prepare('SELECT * FROM agreement_create_events').all()];
+  return { order, node, nonces, post, kept, request: JSON.parse(Buffer.from(kept()[0][0].request_bytes)) };
+}
+
+test('the enabled app hands the evidence router the descriptor\'s shared references and opens no other journal', async (t) => {
+  const given = { portal: [], agreementCreate: [], evidence: [] }, captured = (name, factory) => (options) => { given[name].push(options); return factory(options); };
+  const routerFactories = { portal: captured('portal', createPortalRouter), agreementCreate: captured('agreementCreate', createAgreementCreateRouter), evidence: captured('evidence', createAgreementCreateEvidenceRouter) };
+  const w = await startToDeliveryWorld(t, { appOptions: { routerFactories } }), { services } = w.h.app, { switchOn, clientJournal: journal, accounts } = services;
+  const ports = switchOn.createSwitchOnEvidencePorts({ journal });
+  assert.equal(switchOn.createSwitchOnEvidencePorts({ journal }), ports);
+  assert.throws(() => switchOn.createSwitchOnEvidencePorts({ journal: { ...journal } }));
+  assert.ok(Object.isFrozen(ports));
+  assert.deepEqual(Object.keys(ports).sort(), ['chain', 'delivery', 'journal', 'purchases', 'readPurchase', 'recorder', 'starts']);
+  for (const [name, own] of Object.entries({ delivery: switchOn.delivery, starts: switchOn.starts, purchases: switchOn.purchases, journal })) assert.equal(ports[name], own, name);
+  assert.deepEqual(Object.values(given).map(({ length }) => length), [1, 1, 1]);
+  const [inputs] = given.evidence, [portal] = given.portal;
+  assert.deepEqual(Object.keys(inputs), ['delivery', 'journal', 'readPurchase', 'accounts', 'recorder', 'stopGuard', 'logger', 'now', 'readRetirementNonce']);
+  for (const name of ['delivery', 'journal', 'readPurchase', 'recorder']) assert.equal(inputs[name], ports[name], name);
+  assert.equal(inputs.accounts, accounts);
+  for (const name of ['stopGuard', 'logger', 'now']) assert.equal(inputs[name], portal[name], name);
+  assert.ok(typeof inputs.readRetirementNonce === 'function' && inputs.readRetirementNonce !== ports.chain && !Object.values(ports.chain).includes(inputs.readRetirementNonce));
+  assert.equal(services.clientJournalOpens, 1);
+
+  // The mounted routes: a read changes nothing, and the nonce is read for the retained request only once its caller is known.
+  const { order, nonces, post, kept, request: { network, transaction: { content: { chainIdentity } } } } = await fetchedRequest(w), before = kept();
+  const lane = walletLane({ network, chainIdentity, address: w.buyer.wallet });
+  const read = await post('journal', { op: 'get', lane });
+  assert.equal(read.status, 200, JSON.stringify(read.body));
+  assert.equal((await post('retire', { token: 'x'.repeat(order.token.length) })).status, 404);
+  assert.deepEqual([kept(), nonces], [before, []]);
+  const { status, body } = await post('retire');
+  assert.deepEqual([status, nonces], [200, [w.buyer.wallet]], JSON.stringify(body));
+});
+
+test('the enabled app closes a fetched request that was never signed only when the node of its own chain shows its nonce used', async (t) => {
+  const w = await startToDeliveryWorld(t), { node, nonces, post, kept, request } = await fetchedRequest(w), { wallet } = w.buyer, planned = request.transaction.content.nonce;
+  const retirements = () => kept()[1].filter(({ kind }) => kind === 'retirement').map(({ body }) => JSON.parse(body)), said = async () => (await post('retire')).body.retirement?.state;
+  assert.equal(request.network, TP1_APPROVED_IDENTITY_RECORD.network);
+  node.nonce = planned;
+  assert.equal(await said(), 'pending-retirement');
+  node.nonce = planned + 1;
+  const { fetch: ownChain } = w.node;
+  w.node.fetch = async (input, init) => {
+    const reply = await ownChain(input, init);
+    return JSON.parse(init.body).params?.[0]?.message === 'getBlockByNumber' ? Response.json(JSON.parse((await reply.text()).replaceAll(TP1_APPROVED_IDENTITY_RECORD.chainIdentity, 'ab'.repeat(32)))) : reply;
+  };
+  assert.equal(await said(), 'pending-retirement');
+  assert.deepEqual([nonces, retirements().map(({ state }) => state)], [[wallet], ['pending']]);
+  w.node.fetch = ownChain;
+  assert.equal(await said(), 'retired');
+  assert.equal(await said(), 'retired');
+  assert.deepEqual([nonces, retirements().map(({ state, proofs }) => [state, proofs?.nonce])], [[wallet, wallet], [['pending', undefined], ['retired', { planned, observed: planned + 1 }]]]);
+});
 
 const PAID_MEMBERS = PURCHASE_SERVICE_ACTIVE.filter((name) => name !== 'prepare' && !SESSION_RENEWALS.includes(name));
 const ENTERED = { code: 'client_entry_reached' };
