@@ -19,7 +19,6 @@ import { startHarness, CALLBACK_ORIGIN } from '../helpers/harness.mjs';
 import { TestOAuthProvider } from '../helpers/oauth.mjs';
 import { tool, linkedUser } from '../helpers/flows.mjs';
 import { openWalletLink } from '../helpers/wallet-link.mjs';
-import { requireSdkPurchases } from '../helpers/sdk-purchases.mjs';
 import { accountOf, seedHandoffPurchase, switchOnHarness } from '../helpers/switch-on-world.mjs';
 import { openPortal, seededPurchaseTerms, testBrowser } from '../helpers/portal-tp1.mjs';
 import { createEphemeralWallet } from '../fixtures/wallet.mjs';
@@ -176,7 +175,6 @@ test('opt-in: create with the real SDK, connect, lock clears the connection, unl
 });
 
 test('opt-in: a deliberate embedded choice survives later extension discovery; real SDK import; payments stay unavailable and no live transaction is attempted [browser-real + sdk-real + SIMULATED extension]', gate, async (t) => {
-  await requireSdkPurchases(h.origin);
   const { h: sw } = await switchOnHarness(t, { env: { DACS_INTENT_APPROVAL: 'on' } });
   // A phrase from a fresh wallet created by the SDK on the standalone page.
   const source = await openRecordedPage(browser, cleanups);

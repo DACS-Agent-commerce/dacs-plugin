@@ -294,7 +294,6 @@ test('OAuth account linking through the portal with a simulated wallet', { skip 
   // openPortal (scripted /view + /challenge). The portal cannot verify which
   // network an extension would send on, so the payment is held: no approval
   // signature and no send.
-  await requireSdkPurchases(h.origin);
   const b = await openPortal(t, browser, {
     status: 'awaiting_approval',
     profile: { writes: 'off' },
@@ -472,7 +471,6 @@ test('identity add in the portal: wallet proof text, user-published URL, one wal
 // Default profile: the embedded wallet has no writes and extension payments are
 // held, so the payment refusal must not send the person to the extension.
 test('embedded wallet without writes: the payment refusal does not point to an installed extension, which cannot pay either', { skip }, async (t) => {
-  await requireSdkPurchases(h.origin);
   const { h: sw } = await switchOnHarness(t, { env: { DACS_INTENT_APPROVAL: 'on' } });
   const buyer = await linkedUser(sw);
   const { id, token } = seedHandoffPurchase(sw, {

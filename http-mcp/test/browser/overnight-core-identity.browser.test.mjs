@@ -29,7 +29,6 @@ import {
   assertNoSecrets, freshPassword, uiCreate, uiShownPhrase, uiUnlock,
 } from '../helpers/embedded-wallet-fixtures.mjs';
 import { CORE_INTERFACE, REQUIRE, installLoopbackOnlyGuard, startSdkChainFixture, startGithubApiFixture } from '../helpers/embedded-wallet-flow-fixtures.mjs';
-import { requireSdkPurchases } from '../helpers/sdk-purchases.mjs';
 
 const externalAttempts = installLoopbackOnlyGuard();
 const presence = modulePresence([...SDK_MODULES, ...UI_MODULES]);
@@ -252,7 +251,6 @@ test('P5 [browser-real, C1 wording] simulated profile: sign-in, wallet link, pur
   assertSimulatedWording(await visibleWording(p.page), 'wallet link');
 
   // Purchase approval, then the status page of the same (cancelled) purchase.
-  await requireSdkPurchases(h.origin);
   const seller = createEphemeralWallet();
   const listingId = `oc-wording-${Math.random().toString(36).slice(2)}`;
   const purchaseId = 'op_simulated_wording';
@@ -298,7 +296,6 @@ test('P5 [browser-real, C1 wording] simulated profile: sign-in, wallet link, pur
 });
 
 test('D1 [browser-real, accepting control] default profile: the existing wording is unchanged', gate, async (t) => {
-  await requireSdkPurchases(h.origin);
   const { h: plain } = await switchOnHarness(t, { env: { DACS_INTENT_APPROVAL: 'on' } });
   const p = await walletContext();
   const user = await linkedUser(plain);

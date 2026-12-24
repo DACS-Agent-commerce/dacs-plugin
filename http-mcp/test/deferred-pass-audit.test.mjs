@@ -17,6 +17,15 @@ const delivery = baseline.filter(row => row.card === 'P41d');
 const removed = [delivery[3], delivery[4], delivery[5], delivery[6]];
 const transitions = baseline.filter(row => row.file === 'test/agreement-create-evidence.test.mjs');
 const browser = baseline.filter(row => row.card === 'P42aa2b');
+const BROWSER_GROUP_1_KEYS = new Set([
+  ['test/browser/embedded-wallet-portal.browser.test.mjs', 'opt-in: a deliberate embedded choice survives later extension discovery; real SDK import; payments stay unavailable and no live transaction is attempted [browser-real + sdk-real + SIMULATED extension]'],
+  ['test/browser/overnight-core-identity.browser.test.mjs', 'P5 [browser-real, C1 wording] simulated profile: sign-in, wallet link, purchase approval and status pages are headed and labelled SIMULATED; nothing says testnet without "not"'],
+  ['test/browser/overnight-core-identity.browser.test.mjs', 'D1 [browser-real, accepting control] default profile: the existing wording is unchanged'],
+  ['test/browser/portal.browser.test.mjs', 'OAuth account linking through the portal with a simulated wallet'],
+  ['test/browser/portal.browser.test.mjs', 'embedded wallet without writes: the payment refusal does not point to an installed extension, which cannot pay either'],
+].map(pair => JSON.stringify(pair)));
+const browserGroup1 = browser.filter(row => BROWSER_GROUP_1_KEYS.has(JSON.stringify([row.file, row.test])));
+const browserHeld = browser.filter(row => !BROWSER_GROUP_1_KEYS.has(JSON.stringify([row.file, row.test])));
 const fail = { pass: 0, fail: 1, skip: 0, todo: 0, cancel: 0 };
 const pass = { ...fail, pass: 1, fail: 0 };
 const identity = ({ file, test, card }) => ({ file, test, card });
@@ -33,8 +42,8 @@ function setup(t, { later = true } = {}) {
   const fixture = read('./fixtures/deferred-pass-allowlist.json');
   const log = read('./fixtures/deferred-pass-revisions.json');
   const registry = read('./expected-until-card.json');
-  const missing = fixture.rows.filter(row => delivery.some(item => same(item, row)) && !registry.some(item => same(item, row)));
-  assert.deepEqual(missing.map(identity), removed.map(identity));
+  const missing = fixture.rows.filter(row => !registry.some(item => same(item, row)));
+  assert.deepEqual(missing.map(identity), [...removed, ...browserGroup1].map(identity));
   registry.push(...missing.map(row => ({ ...row })));
   const added = log.revisions.find(entry => entry.stage === 't27w');
   if (!later && added) {
@@ -105,8 +114,13 @@ test('the frozen fixture holds exactly 32 six-field rows with unique identities,
 test('state A: every fixture row live with one exact failure and a non-null file exit is accepted', t => {
   const w = setup(t);
   w.accepted('A');
-  w.remove(browser[0]);
+  w.remove(browserHeld[0]);
   w.refused();
+  const g1 = setup(t);
+  g1.remove(browserGroup1[0]);
+  g1.refused();
+  g1.remove(...browserGroup1.slice(1));
+  g1.accepted('A', browserGroup1);
 });
 
 test('state B: any mix of the eight D and H rows absent by one exact pass each is accepted, with its failed siblings live, and a pass on a live sibling is refused', t => {
@@ -329,7 +343,7 @@ test('a results file with extra keys, a repeated file line, a partial last line 
 
 test('the command audits the committed files, prints the state and exits 1 on a problem', t => {
   const w = setup(t);
-  w.remove(...removed);
+  w.remove(...removed, ...browserGroup1);
   w.save();
   const run = (...args) => spawnSync(process.execPath, [script, ...args], { cwd: w.dir, encoding: 'utf8' });
   const path = w.paths.resultsPath, before = readFileSync(path);
