@@ -202,6 +202,8 @@ test('a repeat of an ended purchase whose first approval is saved, or may be, na
     'the wallet did not open and the release is not saved': { before(world) { world.on('adapter.walletFor', closedWallet); world.on('lane.releaseUnsentStart', refuse('purchase_journal_commit_uncertain')); } },
     'the reservation was refused after the approval': { held: [], before(world) { world.on('lane.reserveForPurchase', refuse('purchase_budget_cap_exceeded')); }, after: world => world.service.cancel({ accountId: world.accountId, operationId: world.newest().id }) },
     'the order page was declined': { answer: page => page.kind === 'start' ? 'approve' : 'deny', hasBody: true, code: 'ended_record_unknown' },
+    'the approval was moved to the archive and the journal keeps its reservation': { held: [], before(world) { world.on('adapter.walletFor', closedWallet); }, after(world) { world.on('journal.read', async run => ({ ...await run(), approvals: {} })); } },
+    'only the client still has the approval': { answer: page => page.kind === 'start' ? 'approve' : 'deny', hasBody: true, code: 'ended_record_unknown', after(world) { world.on('journal.read', async run => ({ ...await run(), approvals: {}, reservations: [] })); } },
     'the journal cannot be read either': { answer: () => 'deny', hasApproval: false, held: [], after(world) { world.on('journal.read', refuse('purchase_journal_unreadable')); } },
   })) await t.test(name, async sub => {
     const world = await createStartWorld(sub, { answer });
