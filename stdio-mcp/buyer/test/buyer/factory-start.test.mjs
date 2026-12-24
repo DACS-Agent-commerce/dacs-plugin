@@ -1233,3 +1233,36 @@ test('no buyer-held seller key, seed or handle is written anywhere after a scrip
     assert.deepEqual([found(all, capability), found(others, capability)], [['the capability'], []], `${when}: the capability is in the purchase store alone`);
   }
 });
+
+test('seller commands use the delegated transport during the current step and the plugin holds no seller key', async t => {
+  const { contextChallenge, context, state, proposals, commitments } = DACS_SELLER_HTTP_PATHS, commands = [contextChallenge, context, state, proposals, commitments];
+  const transport = () => parts.made.createSourceDemoSellerTransport.given[0];
+  /** Whether the boundary that the seller transport was given has a running pass here. Outside a pass it refuses before it looks at a request. */
+  const isInPass = () => { try { transport().effectBoundary.signerFor(); } catch (error) { return error.code !== 'purchase_composition_invalid'; } return true; };
+  await t.test('every command of a Start', async t => {
+    const w = await createFactoryWorld(t), names = ['begin', 'bootstrap', 'identity', ...commands], inPass = [];
+    for (const name of names) w.seller.before(name, () => { inPass.push(isInPass()); });
+    await buyOnce(w);
+    assert.deepEqual([...new Set(w.seller.requests)].sort(), names.sort(), 'the seller answered every command');
+    // The state is only read, so it may be asked for again.
+    assert.deepEqual([contextChallenge, context, proposals, commitments].map(name => w.seller.requests.filter(asked => asked === name).length), [1, 1, 1, 1]);
+    assert.deepEqual(inPass, w.seller.requests.map(() => true), 'each request went out in the pass of its step');
+    assert.equal(isInPass(), false, 'no pass is left');
+    // The transport takes no key and no signer of the seller.
+    assert.deepEqual(Object.keys(transport()).sort(), ['authority', 'binding', 'delegatedCommandsFor', 'effectBoundary', 'endpointProofFor', 'sessionPolicyFor']);
+    assert.deepEqual(Object.keys(transport().effectBoundary).sort(), ['signerFor', 'withSession']);
+    assert.throws(() => transport().endpointProofFor(), { code: 'endpoint_proof_unavailable' });
+  });
+  await t.test('a saved command after the factory closed', async t => {
+    const w = await createFactoryWorld(t);
+    w.seller.before(context, () => { throw new TypeError('fetch failed'); });
+    const { adapter } = await w.factory.get(), answer = await settle(adapter.buy(w.request));
+    await Promise.allSettled(w.visits);
+    assert.equal(answer.value?.outcome.class, 'unknown', inspect(answer));
+    const { service, readers } = parts.made.createBuyerAdapter.given[0], operationId = answer.value.purchaseId, given = { operationId, token: readers.token(operationId) }, asked = [...w.seller.requests], signed = { ...w.sigs };
+    assert.equal(asked.at(-1), context, 'the command went out and has no answer');
+    await w.factory.close();
+    assert.equal((await settle(service.agreementContextAccept(given))).code, 'writes_stopped');
+    assert.deepEqual([w.seller.requests, w.sigs], [asked, signed], 'nothing more was sent or signed');
+  });
+});
