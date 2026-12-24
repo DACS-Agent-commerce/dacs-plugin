@@ -309,6 +309,36 @@ test('stage 3 polls presentation 202 and context plan_in_progress unsigned at >=
   }
 });
 
+test('a Start that is dropped or runs out between two stage 3 requests sends no further request and signs nothing more', async () => {
+  for (const [stage, error, resumeKind, signatures] of [['presentation', 'context_attempt_pending', 'reuse-delegation', 1], ['context', 'plan_in_progress', 'pending-context', 0]]) {
+    // `late` is the time the page reads once the server has answered 202; the gate keeps its own clock.
+    for (const [label, change, field, text] of [
+      ['dropped', { wait: (w) => w.gate.finish() }, 'superseded', /replaced this one/],
+      ['run out', { wait: (w, fx) => { w.time = fx.intent.expiresAt; } }, 'expiry', /the approved purchase start expired/],
+      ['run out on the page clock', { late: (fx) => fx.intent.expiresAt }, 'expiry', /expired while waiting for (?:identity acceptance|context)/],
+    ]) {
+      const fx = await makeStagedFixture({ resumeKind }), name = `${stage}, ${label}`;
+      let answered = false;
+      const w = makeStagedWorld(fx, {
+        onStage: async (asked) => {
+          if (asked !== stage) return fx.answers[asked];
+          answered = true;
+          return { status: 202, json: { error, message: 'still waiting' } };
+        },
+      });
+      const err = await runStart({
+        ...w.runArgs(),
+        now: () => (answered && change.late ? change.late(fx) : w.time),
+        wait: async () => { change.wait?.(w, fx); },
+      }).then(() => null, (e) => e);
+      assert.deepEqual([err?.name, err?.field, err?.outcomeUnknown], ['IntentMismatch', field, true], name);
+      assert.match(err.message, text, name);
+      assert.deepEqual([w.posts.at(-1).stage, w.posts.filter((p) => p.stage === stage).length], [stage, 1], `${name}: no further request`);
+      assert.deepEqual([w.signed.length, w.stage5Calls.length, w.gate.active], [signatures, 0, false], `${name}: nothing more is signed`);
+    }
+  }
+});
+
 test('boundedJson validators check every route shape, decode 409 write-fee-cap and session_gone_reapprove, reject extra/forbidden fields and stay under 64 KiB', async () => {
   // 409 write-fee-cap at start, begin, delegation, presentation, context, sign.
   for (const failStage of ['start', 'begin', 'delegation', 'presentation', 'context', 'sign']) {
@@ -553,6 +583,27 @@ test('seller-text sanitization neutralizes control, format and bidi characters a
     const w = makeStagedWorld(fx);
     const err = await runStart(w.runArgs()).then(() => null, (e) => e);
     assert.equal(err.bootstrapCode, 'cdhello world <b>tag</b>');
+  }
+  // The waiting answers of stage 3: the first poll of the presentation, and the context request while the plan runs.
+  for (const [stage, error, resumeKind, waiting] of [['presentation', 'context_attempt_pending', 'reuse-delegation', 2], ['context', 'plan_in_progress', 'pending-context', 1]]) {
+    const fx = await makeStagedFixture({ resumeKind });
+    let asked = 0;
+    const w = makeStagedWorld(fx, {
+      onStage: async (name) => (name === stage && (asked += 1) <= waiting ? { status: 202, json: { error, message: `wt${hostile}` } } : fx.answers[name]),
+    });
+    await runStart(w.runArgs());
+    assert.deepEqual(w.logs.filter((l) => l.text.startsWith('wt')).map((l) => l.text), ['wthello world <b>tag</b>'], stage);
+  }
+  // A refusal of the step after the wallet signed it.
+  {
+    const fx = await makeStagedFixture({ resumeKind: 'accepted' });
+    const w = makeStagedWorld(fx, {
+      onStage: async (stage) => (stage === 'sign' ? { status: 409, json: { error: 'intent_refused', message: `rs${hostile}` } } : fx.answers[stage]),
+    });
+    const err = await runStart(w.runArgs()).then(() => null, (e) => e);
+    assert.equal(w.signed.length, 1);
+    assert.ok(err.message.startsWith('The server refused this step (intent_refused): rshello world <b>tag</b>. '), err.message);
+    assert.equal(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(err.message), false);
   }
 });
 

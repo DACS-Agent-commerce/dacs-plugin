@@ -474,6 +474,30 @@ test('3c: a Start page left open over a server restart signs nothing a second ti
   }
 });
 
+test('3d: a page loaded after a server restart shows a signed purchase whose request nobody fetched, and starts, asks and signs nothing by itself', async (t) => {
+  const w = await makeLiveRestartWorld(t), first = await loadPage(w);
+  await first.click('dacs-sign-agreement');
+  assert.equal(first.b.signed.length, 4, first.log());
+  first.close();
+  const row = w.row(), delivery = w.delivery, calls = [w.beginCalls, w.submitCalls];
+  assert.deepEqual([typeof row.state.protocol.signatures.agreement, delivery.state], ['string', 'issued'], 'as saved');
+
+  await w.restart();
+  const { status, body: view } = await postRoute(w, 'view');
+  assert.deepEqual([status, view.status, view.delivery, view.expiresAt], [200, 'agreement_pending', { id: delivery.id, state: 'issued' }, row.expiresAt], 'the saved delivery and deadline');
+  const b = attachBrowserToLiveWorld(w), h = mountOpenStartPage(w, b, view);
+  let starts = 0;
+  b.run = async () => { starts += 1; };
+  await h.start();
+  await flush();
+  assert.ok(h.document.getElementById('flow').text.includes('agreement-signing'), 'the page shows the saved step');
+  assert.deepEqual(h.requests.map(({ path }) => routeOf(w, path)), ['view'], 'the page only reads the purchase');
+  assert.deepEqual([starts, b.dialogs.length, b.signed.length, h.wallet.length], [0, 0, 0, 0], 'no Start, dialog, signature or wallet request');
+  assert.deepEqual([w.starts.current(w.id), w.beginCalls, w.submitCalls], [null, ...calls], 'no Start record and no client step');
+  assert.deepEqual([w.row(), w.delivery], [row, delivery], 'nothing is saved');
+  h.destroy?.();
+});
+
 test('4: follow one Start from the first page through all six routes to the signed Agreement and to a decline', async (t) => {
   // Path A: first page -> full 6-route Start -> signed Agreement (unfetched delivery) -> decline on Agreement page ends purchase and frees wallet.
   {
