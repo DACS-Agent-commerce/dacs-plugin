@@ -11,19 +11,21 @@ import { linkedUser, tool } from './helpers/flows.mjs';
 import { databaseRows } from './helpers/database-rows.mjs';
 import { AGREEMENT_PROFILE, NODE_ORIGIN, accountOf, observePurchases, postJson, prepareArgs, purchaseArgs, seedHandoffPurchase } from './helpers/switch-on-world.mjs';
 import { SAVED_PURCHASES, PORTAL_STEPS, STORED_PAYMENT, acceptingWorld, assertListingPayable, clientServiceMembers, verifiedListingWorld } from './helpers/purchase-hold-world.mjs';
-import { PURCHASE_SERVICE_ACTIVE, PURCHASE_SERVICE_PASSIVE } from '../src/sdk/activation-seams.mjs';
+import { PURCHASE_SERVICE_ACTIVE, PURCHASE_SERVICE_PASSIVE, SESSION_RENEWALS } from '../src/sdk/activation-seams.mjs';
 import { assertPurchasePathOpen } from '../src/sdk/purchase-hold.mjs';
+import { START_ROUTES, startBody } from './helpers/start-routes.mjs';
 
 const HELD = { code: 'purchase_path_held', message: 'the paid purchase path is held, so this purchase action is refused' };
 // Members of the client's service that this server hands to no route and no tool.
-const NOT_HANDED_ON = ['actionsAdmitted', 'agreementBeginAccept', 'agreementBeginRequest', 'agreementContextAccept', 'agreementDelegation',
-  'agreementIdentityAccept', 'verifyDealPassive'];
+const NOT_HANDED_ON = ['actionsAdmitted', 'agreementBeginAccept', 'agreementBeginRequest', 'verifyDealPassive'];
+// This server's own two actions, which the client does not have.
+const CLIENT_ACTIVE = PURCHASE_SERVICE_ACTIVE.filter((name) => !SESSION_RENEWALS.includes(name));
 const ON_SAVED = PURCHASE_SERVICE_ACTIVE.filter((name) => name !== 'prepare');
 
 test('every member of the client\'s purchase service is a passive reader, a purchase action or not handed on, and the server refuses each purchase action except prepare as held', async (t) => {
   const { h, node, observe } = await acceptingWorld(t);
   const members = clientServiceMembers(installedClient, h.app.db);
-  assert.deepEqual([...members].sort(), [...PURCHASE_SERVICE_PASSIVE, ...PURCHASE_SERVICE_ACTIVE, ...NOT_HANDED_ON].sort(),
+  assert.deepEqual([...members].sort(), [...PURCHASE_SERVICE_PASSIVE, ...CLIENT_ACTIVE, ...NOT_HANDED_ON].sort(),
     'a new member of the client\'s service must be listed as a passive reader, as a purchase action or as not handed on');
   const { purchases } = h.app.services;
   assert.deepEqual(Object.keys(purchases).sort(), [...PURCHASE_SERVICE_PASSIVE, ...PURCHASE_SERVICE_ACTIVE].sort(), 'the server hands on no other member');
@@ -132,10 +134,12 @@ for (const [kind, protocol, code] of SAVED_PURCHASES) {
     await h.restart();
     const reads = node.reads.length, check = observePurchases(h, node, origins);
     const answers = [];
-    for (const step of ['view', 'auto/recheck', 'protocol/recheck', 'intent/start', 'intent/plan', 'intent/sign', ...PORTAL_STEPS]) {
-      const answer = await postJson(h, `/portal/api/purchase/${purchase.id}/${step}`, { token: purchase.token, address: user.wallet.address, intent: 'intent', challengeId: 'challenge',
-        signature: 'signature', key: 'lane' }, { origin: h.origin });
+    for (const step of ['view', 'auto/recheck', 'protocol/recheck', ...START_ROUTES, ...PORTAL_STEPS]) {
+      const holder = { token: purchase.token, address: user.wallet.address };
+      const answer = await postJson(h, `/portal/api/purchase/${purchase.id}/${step}`, START_ROUTES.includes(step) ? startBody(step, holder)
+        : { ...holder, intent: 'intent', challengeId: 'challenge', signature: 'signature', key: 'lane' }, { origin: h.origin });
       assert.notEqual(answer.status, 200, step);
+      if (START_ROUTES.includes(step)) assert.deepEqual([answer.status, answer.body.error], [409, HELD.code], step);
       if (PORTAL_STEPS.includes(step)) assert.deepEqual([answer.status, answer.body.error], [409, code], step);
       answers.push(answer);
     }
@@ -166,7 +170,7 @@ test('ChatGPT server: a correct, verified testnet DEM Listing is still refused, 
     assert.deepEqual(origins.filter((origin) => ![NODE_ORIGIN, h.chain.url, h.directory.url].includes(origin)), [], 'no seller request');
     const prepared = { id: asked.operationId, token: h.app.services.ops.handoffTokenFor(asked.operationId) };
     const purchase = savePurchase({ accountId, wallet: user.wallet.address, status: 'payment_handoff' }), check = observePurchases(h, node, origins);
-    assert.deepEqual([PURCHASE_SERVICE_ACTIVE.length, ON_SAVED.length], [14, 13]);
+    assert.deepEqual([PURCHASE_SERVICE_ACTIVE.length, ON_SAVED.length], [19, 18]);
     for (const { id, token } of [prepared, purchase]) for (const name of ON_SAVED) {
       await assert.rejects(purchases[name]({ operationId: id, token }), HELD, name);
       check(0);

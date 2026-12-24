@@ -4,9 +4,11 @@
 // here, so the sessions are opened through the composition's own private `openRecord`.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
 import dns from 'node:dns/promises';
 import { registerHooks, syncBuiltinESMExports } from 'node:module';
-import { isDeepStrictEqual } from 'node:util';
+import { fileURLToPath } from 'node:url';
+import { isDeepStrictEqual, promisify } from 'node:util';
 
 await import('./helpers/purchase-admission-hook.mjs');
 const { setAdmission } = await import('./helpers/purchase-admission-double.mjs');
@@ -40,7 +42,7 @@ const installedClient = await import('@kynesyslabs/dacs-client');
 const { OperationError, PAID_WRITE_FEE_CEILING_OS } = installedClient;
 const { createDelegatedCommandsFor, sellerSessionParts } = await import(SWITCH_ON);
 const { endpointProofFor } = await import('../src/sdk/seller-transport-inputs.mjs');
-const { PURCHASE_SERVICE_ACTIVE, PURCHASE_SERVICE_PASSIVE } = await import('../src/sdk/activation-seams.mjs');
+const { PURCHASE_SERVICE_ACTIVE, PURCHASE_SERVICE_PASSIVE, SESSION_BEGIN_ACTIONS, SESSION_RENEWALS } = await import('../src/sdk/activation-seams.mjs');
 const { databaseRows } = await import('./helpers/database-rows.mjs');
 const { startHarness } = await import('./helpers/harness.mjs');
 const { AGREEMENT_PROFILE, tp1Node } = await import('./helpers/switch-on-world.mjs');
@@ -127,6 +129,12 @@ async function sessionWorld(t, options = {}) {
         termsHash: contentHash(terms), jobId: terms.protocol.jobId, expiresAt: terms.approvalExpiresAt, state });
     },
     row: ({ accountId, id }) => world.h.app.services.ops.get(accountId, id) });
+}
+
+/** The purchase actions and begin steps that a session's own `service` has as a function, and those it has no member for. */
+function sessionSteps(service) {
+  const steps = [...PURCHASE_SERVICE_ACTIVE, ...SESSION_BEGIN_ACTIONS];
+  return { present: steps.filter((name) => typeof service[name] === 'function'), absent: steps.filter((name) => !(name in service)) };
 }
 
 /** Asserts that `record`'s own resolver answers for the committed purchase `operation` and returns the answer. */
@@ -715,9 +723,12 @@ test('a session whose seller transport alone is not admitted opens without one f
 
   const args = { accountId, operationId, token, address: wallet, txHash: 'a'.repeat(64) }, notAdmitted = { code: 'profile_not_admitted' };
   await assert.rejects(purchases.prepare(world.prepareArgs(buyer)), notAdmitted);
-  for (const name of [...PURCHASE_SERVICE_ACTIVE, 'agreementBeginRequest', 'agreementBeginAccept']) {
+  const { present, absent } = sessionSteps(record.service);
+  assert.deepEqual(absent, SESSION_RENEWALS, 'the client has every step but the two renewals');
+  for (const name of present) {
     await assert.rejects(record.service[name](name === 'prepare' ? world.prepareArgs(buyer) : args), notAdmitted, name);
   }
+  for (const name of absent) await assert.rejects(purchases[name](args), { code: 'purchase_path_held' }, `${name}: the server's own member is refused too`);
   await assert.rejects(async () => record.service.verifyDeal({ ...args, attachOnly: true }), notAdmitted, 'the check that saves a result');
   assert.equal(seen.registries.at(-1).lookup(accountId, wallet, { forRelay: true }), null, 'the wallet relay gets no session');
   assert.equal(await switchOn.admittedBindingFor(world.readPurchase(operationId, token)), null, 'no Start gets its binding');
@@ -746,8 +757,12 @@ test('any other refusal of the seller transport, and any refusal of another sess
 
 test("called directly on the session's own service, every purchase action but prepare and both begin steps are held and change nothing", async (t) => {
   const world = await sessionWorld(t), { db } = world.h.app, held = {}, changed = [];
-  const steps = [...PURCHASE_SERVICE_ACTIVE, 'agreementBeginRequest', 'agreementBeginAccept'];
-  assert.equal(steps.length, 16);
+  const { present: steps, absent } = sessionSteps((await world.openRecord(await world.linkBuyer())).service);
+  // The client has no session renewal, so there is nothing to call on its service; this server's own members refuse both.
+  assert.deepEqual(absent, SESSION_RENEWALS);
+  assert.deepEqual(steps, ['prepare', 'issueApprovalChallenge', 'approve', 'prepareHandoff', 'nativePaymentLane', 'reportWalletResult', 'cancel', 'agreementIdentity', 'agreementPlan',
+    'agreementSubmit', 'completionRequest', 'completionCountersign', 'protocolRecheck', 'retireUnsentAgreementPlan', 'agreementDelegation', 'agreementIdentityAccept',
+    'agreementContextAccept', 'agreementBeginRequest', 'agreementBeginAccept']);
   // The client reaches a seller over its own connector, which looks the seller's host up first.
   const lookups = t.mock.method(dns, 'lookup', async () => { throw new Error('TEST-no-network'); }).mock;
   syncBuiltinESMExports();
@@ -945,4 +960,25 @@ test('admittedBindingFor refuses without opening a session after close while the
   assert.equal(ops.get(buyer.accountId, saved.operation.id)?.id, saved.operation.id, 'the database stays open after switchOn.close()');
   assert.equal(await switchOn.admittedBindingFor(operation), null, 'refused after close');
   assert.deepEqual([seen.opens, seen.builds], [opensBefore, buildsBefore], 'no session open or build after close');
+});
+
+const execFileAsync = promisify(execFile);
+
+test('each buyer uses only its own verified seller and approval reader for begin controls and approval guards', async () => {
+  const childPath = fileURLToPath(new URL('./helpers/switch-on-seller-begin-case.mjs', import.meta.url));
+  const childEnv = { ...process.env };
+  delete childEnv.NODE_TEST_CONTEXT;
+  const { stdout, stderr } = await execFileAsync(process.execPath, ['--test', '--test-reporter=tap', childPath], {
+    encoding: 'utf8',
+    timeout: 120_000,
+    env: childEnv,
+  });
+  assert.match(
+    stdout,
+    /ok 1 - each buyer uses only its own verified seller and approval reader for begin controls and approval guards/,
+    `child output missing expected pass:\n${stdout}\n${stderr}`,
+  );
+  assert.match(stdout, /# tests 1\b/, `child ran unexpected test count:\n${stdout}`);
+  assert.match(stdout, /# pass 1\b/, `child did not pass:\n${stdout}`);
+  assert.match(stdout, /# fail 0\b/, `child reported failures:\n${stdout}`);
 });

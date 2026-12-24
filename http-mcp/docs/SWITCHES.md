@@ -207,12 +207,12 @@ Directory search, accounts, identity reads and identity actions work as usual.
   and asks no wallet and no seller. A purchase starts only when its session can
   also pay for the delivery and check it: with an input missing, `prepare` answers
   `sdk_part_missing`, `seller_commitment_unavailable` or
-  `seller_agent_unavailable` and saves nothing. The one-confirmation Start
-  (`DACS_INTENT_APPROVAL`) refuses these purchases for now.
+  `seller_agent_unavailable` and saves nothing.
 - Everything after `prepare` is held: every other purchase action answers
   `purchase_path_held` (409 on the portal, the wallet report included) before a
   buyer session is built, the node is read or anything is written. So do the
-  challenge, claim and pass routes of a saved Agreement CREATE. The payment
+  challenge, claim and pass routes of a saved Agreement CREATE and the six
+  routes of the one-confirmation Start (`DACS_INTENT_APPROVAL`). The payment
   lane read and the page's recheck are not held, because they only read: under
   the hold the recheck reads the saved purchase without a buyer session. The
   hold is a constant in `src/sdk/purchase-hold.mjs`; no setting opens it.

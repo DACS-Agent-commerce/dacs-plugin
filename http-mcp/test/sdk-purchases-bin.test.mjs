@@ -18,6 +18,7 @@ import { linkedUser, tool } from './helpers/flows.mjs';
 import { databaseRows } from './helpers/database-rows.mjs';
 import { postJson, seedHandoffPurchase } from './helpers/switch-on-world.mjs';
 import { enabledBinEnv, spawnBin, startEnabledHttpsNode } from './helpers/enabled-https-node.mjs';
+import { START_ROUTES } from './helpers/start-routes.mjs';
 import { registrationArgs } from './helpers/count-client-calls.mjs';
 
 const BIN = fileURLToPath(new URL('../bin/dacs-chatgpt-plugin.mjs', import.meta.url));
@@ -28,7 +29,7 @@ const LISTENING = '"event":"listening"';
 const BINDING_REFUSED = '"event":"tp1_startup_binding_refused"';
 const BOUND = { switch: 'on', evidence: 'unavailable', binding: { state: 'bound', recordId: TP1_APPROVED_IDENTITY_RECORD.recordId } };
 // Portal routes that read the purchase before any action; with a refused startup binding they answer its bare code.
-const PASSIVE_FIRST_ROUTES = ['protocol/recheck', 'intent/start', 'intent/plan', 'intent/sign'];
+const PASSIVE_FIRST_ROUTES = ['protocol/recheck', ...START_ROUTES];
 const CREATE_ROUTES = (token) => ({ challenge: { start: 's', token }, claim: { challengeId: 'c', feeCeilingOs: PAID_WRITE_FEE_CEILING_OS, signature: 's', token }, pass: { hash: 'h', history: [], start: 's', token } });
 const INTENT_ROUTES = { DACS_INTENT_APPROVAL: 'on', DACS_PORTAL_AUTO_ADVANCE: 'off' };
 

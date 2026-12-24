@@ -71,7 +71,7 @@ const TERMS_MEMBERS = ['profile', 'operation', 'network', 'rail', 'domain', 'buy
   'deadline', 'deadlineSecAfterCommit', 'acceptanceModel'];
 const EVIDENCE_MEMBERS = ['listingMode', 'directoryMode', 'paymentMode', 'simulated', 'reportedTxHash', 'networkIdentity', 'commitment', 'receipt', 'next', 'actionable', 'protocol'];
 // Purchase routes whose handler reads the purchase through the passive reader before any purchase action.
-const PASSIVE_FIRST_ROUTES = ['protocol/recheck', 'intent/start', 'intent/plan', 'intent/sign'].map((route) => `/portal/api/purchase/:id/${route}`);
+const PASSIVE_FIRST_ROUTES = ['protocol/recheck', 'intent/start', 'intent/begin', 'intent/delegation', 'intent/presentation', 'intent/context', 'intent/sign'].map((route) => `/portal/api/purchase/:id/${route}`);
 // Ordinary purchase effect routes guarded before body parsing and authentication while writes are stopped.
 const GUARDED_EFFECT_ROUTES = ['challenge', 'approve', 'handoff', 'native-payment/lane',
   'agreement/identity', 'agreement/plan', 'agreement/sign',
@@ -169,8 +169,10 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
       throw error;
     }
   };
-  const api = (handler, { read = false } = {}) => async (req, res) => {
+  // `beforeRead(req)` runs before the purchase is read; what it throws is the answer.
+  const api = (handler, { read = false, beforeRead } = {}) => async (req, res) => {
     try {
+      beforeRead?.(req);
       const operation = req.path.startsWith('/portal/api/purchase/') ? actionPurchase(req) : null;
       // A refused read must leave no purchase or job details in the timeline.
       const received = operation && { purchaseId: operation.id, jobId: operation.terms.protocol?.jobId ?? null, timestampMs: now(),
@@ -186,7 +188,7 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
           }
         }
         // The intent routes (switch on only) start the same sign timers.
-        const kind=result.signRequest?.kind==='agreement'||result.plan?.needs?.agreementSignature?'Agreement':result.signRequest?.kind==='completed-bundle'?'completed-bundle':result.signRequest||result.start?.needs?.identitySignature||req.path.endsWith('/challenge')?'wallet-message':null;
+        const kind=result.signRequest?.kind==='agreement'||(result.agreement??result.start?.resume?.agreement)?.draft?'Agreement':result.signRequest?.kind==='completed-bundle'?'completed-bundle':result.signRequest||result.identity?.message||req.path.endsWith('/challenge')?'wallet-message':null;
         if(kind) {
           if(signTimes.size>=256)signTimes.delete(signTimes.keys().next().value);
           signTimes.set(`${req.params.id}:${kind}`,now());
@@ -379,13 +381,19 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
   const deliveryView = operationId => { const retained = createDelivery?.forOperation(operationId); return retained ? savedStateView(retained, ['id', 'state', 'feeCeilingOs', 'retirement']) : null; };
   const shownAs = ({ accountId, id: operationId }, status) => shownPurchase?.({ accountId, operationId, status }) ?? { status };
   const withDeliveryText = (evidence, id) => (evidence.protocol ? { ...evidence, protocol: { ...evidence.protocol, next: deliveryOpenText(id, { held: purchasePathHeld() }) } } : evidence);
-  const purchaseView = (operation, extra = {}, sellerIdentity = sellerIdentities?.cached(operation.terms.seller.claim), read = operation.status, { status, outcomeUnknown, deliveryOpen } = shownAs(operation, read)) => ({
+  // The purchase as the Start routes answer it: its own saved members under the shown status, with no passive result reader asked.
+  const answerView = (operation, extra = {}, sellerIdentity = sellerIdentities?.cached(operation.terms.seller.claim), { status } = shownAs(operation, operation.status)) => ({
     id: operation.id,
     status,
     terms: savedStateView(operation.terms, TERMS_MEMBERS),
     termsHash: operation.termsHash,
     delivery: deliveryView(operation.id),
     expiresAt: operation.expiresAt,
+    ...(config.sellerIdentities === 'on' ? { sellerName: savedField(operation.state?.sellerDisplayName), ...(sellerIdentity ? { sellerIdentity: savedField(sellerIdentity) } : {}) } : {}),
+    ...extra,
+  });
+  const purchaseView = (operation, extra = {}, sellerIdentity = sellerIdentities?.cached(operation.terms.seller.claim), read = operation.status, shown = shownAs(operation, read), { status, outcomeUnknown, deliveryOpen } = shown) => ({
+    ...answerView(operation, {}, sellerIdentity, shown),
     linkExpiresAt: operation.handoffExpiresAt ?? null,
     sellerSuspension: operation.state?.protocol?.sellerSuspension ? { id: operation.state.protocol.sellerSuspension.id, cause: operation.state.protocol.sellerSuspension.cause, at: operation.state.protocol.sellerSuspension.at } : null,
     writesSuspended: Boolean(stopGuard?.isSuspended(operation.id)),
@@ -396,7 +404,6 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
     ...(purchases.planRunning?.(operation) ? { planRunning: true } : {}),
     ...(endPurchase && status === 'agreement_pending' && !outcomeUnknown ? { canDecline: true } : {}),
     ...(config.portalAutoAdvance==='on'?{autoAdvance:{requiresSignature:!outcomeUnknown&&requiresSignature(operation)}}:{}),
-    ...(config.sellerIdentities === 'on' ? { sellerName: savedField(operation.state?.sellerDisplayName), ...(sellerIdentity ? { sellerIdentity: savedField(sellerIdentity) } : {}) } : {}),
     ...(config.showcaseLedger ? { showcaseProgress: savedField(showcaseProgress({ operation: { ...operation, status }, history: purchases.status(operation.accountId, operation.id).history, protocol: purchases.portalEvidence(operation).protocol, evidence: purchases.portalEvidence(operation) })) } : {}),
     ...extra,
   });
@@ -530,7 +537,7 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
   }));
 
   // One Start approval for the embedded wallet (switch on only).
-  startIntents?.mount(router, { api, json, purchaseView, address, ranOut });
+  startIntents?.mount(router, { api, json, answerView, address, ranOut });
 
   // ---- DACS protocol purchase steps (offline fixture builds only) ----
   // Each returns the exact messages the bound wallet signs next; the server
