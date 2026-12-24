@@ -134,6 +134,7 @@ export function makePurchase({id = newPurchaseId(), expiresAt = NOW + 10 * MINUT
 
 function keystore(dir) {
   const keystorePath = join(dir, 'keys', 'wallet');
+  if (fs.existsSync(keystorePath)) return keystorePath;
   fs.mkdirSync(join(dir, 'keys'));
   fs.mkdirSync(join(dir, 'state'));
   const phrase = entropyToMnemonic(new Uint8Array(32).fill(3), wordlist);
@@ -155,12 +156,13 @@ const unsignedTransaction = content => ({content: {...content, nonce: 1, timesta
  * Open a wallet, its journals and a guard. The caller moves time with `now` (the calendar) and `elapsed` (the process's own counter,
  * which starts at zero, so the two are never close), changes the node with `node`, and injects faults with `onFence`, `onUpdate`,
  * `onView`, `onPhase`, `onEgress`, `localReader`, `allowed` and `fsImpl`; `reset` clears them.
- * Everything is closed and removed through `t.after`.
+ * Everything is closed and removed through `t.after`. A given `dir` is not removed, and one that an earlier process used is opened as that
+ * process left it. Each process that shares a node then needs its own `run` number, because the node answers each signed request only once.
  */
-export async function createWorld(t, {wallet = true, fsImpl = fs, ports = {}} = {}) {
+export async function createWorld(t, {wallet = true, fsImpl = fs, ports = {}, dir: given, run = 0} = {}) {
   await createNodeWalletSession.prepareSdk();
   requireKeyCallProbe();
-  const dir = fs.mkdtempSync(join(tmpdir(), 'signer-')), keystorePath = keystore(dir), stateDir = join(dir, 'state');
+  const dir = given ?? fs.mkdtempSync(join(tmpdir(), 'signer-')), keystorePath = keystore(dir), stateDir = join(dir, 'state');
   const countsPath = process.env.SIGNER_COUNTS, kill = join(stateDir, 'KILL');
   const w = {grants: 0, decisions: 0, permits: 0, dir, keystorePath, operations: new Map(), journalFile: keystorePath + '.purchases.json',
     stop: () => fs.writeFileSync(kill, ''),
@@ -171,7 +173,7 @@ export async function createWorld(t, {wallet = true, fsImpl = fs, ports = {}} = 
       Object.assign(w, {now: NOW, elapsed: 0, allowed: null, onFence: null, onUpdate: null, onView: null, onPhase: null, onEgress: null, localReader: null});
     }};
   w.reset();
-  const closers = [() => fs.rmSync(dir, {recursive: true, force: true})];
+  const closers = given ? [] : [() => fs.rmSync(dir, {recursive: true, force: true})];
   t.after(async () => { for (const close of closers.reverse()) await close(); });
 
   const day = () => new Date(w.now);
@@ -257,7 +259,7 @@ export async function createWorld(t, {wallet = true, fsImpl = fs, ports = {}} = 
   };
   w.openWallet = async () => {
     // Every wallet here has the same key and the same fixed time, and the node answers each signed request only once.
-    const ahead = 10 * ++openedWallets;
+    const ahead = 100 * run + 10 * ++openedWallets;
     const wallets = openDurableWalletJournal({path: join(dir, 'wallet.sqlite'), mode: fs.existsSync(join(dir, 'wallet.sqlite')) ? 'open' : 'create'});
     const session = await openKeystoreWalletSession({
       owner: w.owner, journal: wallets, keystorePath, passphrase: PASSPHRASE, expectedAddress: BUYER_ADDRESS, approve: w.approve,
@@ -498,17 +500,28 @@ export async function refuses(w, code, action, {journal = true} = {}) {
 const helpers = new URL('../helpers/activation-hook.mjs', import.meta.url);
 const lockfile = new URL('../../package-lock.json', import.meta.url);
 
-/** Start one child of `file` with the activation hook and the key probe loaded first. `run(index)` runs one of its rows. */
-export async function startRows(file, activation) {
+/**
+ * Start a fixture node with a folder of its own. `start(args, stdio)` starts one child of `file` with the activation hook and the key probe
+ * loaded first, and `close()` stops the node and removes the folder.
+ */
+export async function startFixture(file, activation) {
   const dir = fs.mkdtempSync(join(tmpdir(), 'signer-rows-')), countsPath = join(dir, 'counts');
   const node = await createFixtureNode({identityRecord: TP1_APPROVED_IDENTITY_RECORD, countsPath});
   const probe = new URL('./key-call-probe.mjs', import.meta.url);
   const {integrity} = JSON.parse(fs.readFileSync(lockfile, 'utf8')).packages['node_modules/@kynesyslabs/demosdk'];
   for (const [name, value] of Object.entries({origin: node.origin, counts: countsPath, integrity})) probe.searchParams.set(name, value);
-  const child = spawn(process.execPath, ['--import', helpers.href, '--import', probe.href, fileURLToPath(file), 'rows'], {
-    stdio: ['ignore', 'inherit', 'inherit', 'ipc'],
-    env: {PATH: process.env.PATH, TMPDIR: tmpdir(), NODE_ENV: 'test', DACS_TEST_ACTIVATION_FIXTURE: activation, SIGNER_COUNTS: countsPath},
-  });
+  return {dir, countsPath,
+    start: (args, stdio) => spawn(process.execPath, ['--import', helpers.href, '--import', probe.href, fileURLToPath(file), ...args], {
+      stdio, env: {PATH: process.env.PATH, TMPDIR: tmpdir(), NODE_ENV: 'test', DACS_TEST_ACTIVATION_FIXTURE: activation, SIGNER_COUNTS: countsPath},
+    }),
+    async close() {
+      await node.close();
+      fs.rmSync(dir, {recursive: true, force: true});
+    }};
+}
+/** Start one child of `file` with the activation hook and the key probe loaded first. `run(index)` runs one of its rows. */
+export async function startRows(file, activation) {
+  const fixture = await startFixture(file, activation), child = fixture.start(['rows'], ['ignore', 'inherit', 'inherit', 'ipc']);
   const replies = [];
   const exited = new Promise(resolve => child.once('exit', status => resolve({error: `the row process ended with status ${status}`})));
   const next = () => new Promise(resolve => replies.push(resolve));
@@ -525,8 +538,7 @@ export async function startRows(file, activation) {
     async stop() {
       child.kill();
       await exited;
-      await node.close();
-      fs.rmSync(dir, {recursive: true, force: true});
+      await fixture.close();
     },
   };
 }

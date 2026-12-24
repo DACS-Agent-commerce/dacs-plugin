@@ -1423,6 +1423,62 @@ test('a changed network fee replaces an unsigned preview, and no other change of
   }
 });
 
+test('a preview from another connection replaces an unsigned payment, and a change of any approved field does not', async t => {
+  const other = '0x' + '77'.repeat(32);
+  /** A preview of the next block from another connection, with one more change. */
+  function previewed(change = () => {}, kind = 'payment') {
+    const example = reload(paidCase(kind)), details = example.request.content.content, summary = example.material.transactionSummary;
+    details.referenceBlock = 101;
+    for (const place of [details, summary ?? details]) place.networkBinding.connectionId = 'vector-conn-2';
+    change({example, details, summary, transaction: example.originalRequest.params[0].content});
+    return example;
+  }
+  const declared = members => ({details, summary}) => { for (const place of [details, summary]) Object.assign(place.networkBinding, members); };
+  const dearer = part => ({details: {debit}}) => { Object.assign(debit, {[part]: '9', totalDem: '10', totalOs: '10000000000'}); };
+  const groups = {
+    'the network': [declared({chainIdentity: 'cd'.repeat(32)}), declared({pinVersion: 'other'}), declared({endpoint: 'https://other.example.invalid/'}),
+      declared({transportAuthority: 'other'}), place => { declared({network: 'other'})(place); place.details.network = place.summary.network = 'other'; }],
+    'the wallet, the payee, the amount and the nonce': [
+      ({example, details, summary, transaction}) => { example.request.content.address = details.from = summary.from = transaction.from = other; },
+      ({details, summary, transaction}) => { details.to = summary.to = transaction.to = transaction.data[1].args[0] = other; },
+      ({details, summary, transaction}) => { details.amountOs = summary.amountOs = transaction.amount = transaction.data[1].args[1] = '2'; },
+      ({details, transaction}) => { details.nonce = details.observedNonce = transaction.nonce = 8; }],
+    'the fees': ['sdkGasDem', 'rpcFeeDem', 'additionalFeeDem'].map(dearer),
+    'the fee limit': [({example, details}) => { details.feeCeilingOs = example.material.feeCeilingOs = '17000000000'; }],
+    'the time of the transaction': [({transaction}) => { transaction.timestamp++; }],
+    'the purchase': [({example}) => { example.request.operationId = 'other'; }],
+    'the form of the connection ID': [...['', 7, null, 'a'.repeat(257), 'conn\n2'].map(connectionId => declared({connectionId})),
+      ({details, summary}) => { for (const place of [details, summary]) delete place.networkBinding.connectionId; }],
+  };
+  const {slot} = paidCase('payment'), replace = (example, name = slot) => s => replaceStaleIntent(s, {purchaseId, slot: name, kept: encode(example)});
+  async function kept(subtest, example = paidCase('payment')) {
+    const h = await journalCase(subtest);
+    await h.update(bind(example.approval));
+    await h.update(insert(example));
+    await h.reopen();
+    return h;
+  }
+  for (const [group, changes] of Object.entries(groups)) await t.test(`${group} must stay the same`, async subtest => {
+    const h = await kept(subtest);
+    for (const change of changes) await h.refuses(() => h.update(replace(previewed(change))), spent);
+  });
+  await t.test('an Agreement CREATE names no connection, so its declaration stays whole', async subtest => {
+    const example = paidCase('anchor-create'), h = await kept(subtest, example);
+    await h.refuses(() => h.update(replace(previewed(undefined, 'anchor-create'), example.slot)), spent);
+  });
+  for (const [name, change] of [
+    ['the connection alone may differ, and the new preview is claimed once', ({details}) => { details.referenceBlock = 100; }],
+    ['the connection and the block height may both differ, and the new preview is claimed once', () => {}],
+  ]) await t.test(name, async subtest => {
+    const h = await kept(subtest), before = slotOf(h.disk(), slot), claim = s => markIssued(s, {purchaseId, slot}), next = previewed(change);
+    await h.update(replace(next));
+    assert.deepEqual(slotOf(h.disk(), replacedSlot(slot, 1)), closedSlot(before));
+    verifyPaid(h.disk(), next);
+    await h.update(claim);
+    for (const action of [claim, replace(paidCase('payment'))]) await h.refuses(() => h.update(action), refusal('approval_write_issued'));
+  });
+});
+
 test('a write that may have been signed is never replaced, signed or sent again, also after a restart', async t => {
   for (const kind of paidKinds) for (const stop of ['claim', 'refusal', 'signature', 'lost', 'directory', 'missing state']) {
     const h = await journalCase(t), world = paidWorld(kind);
