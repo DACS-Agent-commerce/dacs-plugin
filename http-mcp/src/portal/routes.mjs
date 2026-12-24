@@ -502,7 +502,7 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
       // The sentences are about an Agreement that is not recorded yet, and a request no wallet fetched is not signed.
       if (operation.state?.protocol?.agreement) return '';
       if (createDelivery?.forOperation?.(operation.id)?.state === 'issued') return WITHDRAWN_UNFETCHED_REQUEST_TEXT;
-      return [createDelivery?.signedCreate?.(operation.id)?.mayBeSigned && WITHDRAWN_SIGNED_CREATE_TEXT,
+      return [createDelivery?.signedCreate?.(operation.id)?.mayBeSigned && !createDelivery.onlyBound?.(operation.id) && WITHDRAWN_SIGNED_CREATE_TEXT,
         createDelivery?.wasFetched?.(operation.id) && WITHDRAWN_FETCHED_REQUEST_TEXT].filter(Boolean).join(' ');
     });
     return { withdrawn: true, ...(note ? { note } : {}) };

@@ -35,10 +35,10 @@ export const outcomeUnknownText = (id, place = 'This page') => `The time to appr
 /** Returns the text of a paid purchase without a verified delivery. Only the purchase page's check goes on with it; `place` names where. */
 export const deliveryOpenText = (id, { place = 'on this page', held = false } = {}) => `Paid: one node shows your payment on the chain. The delivery is still open. Do not pay again. Keep your order number: ${id}. ${held ? 'This server has paused deliveries.' : `Check again ${place} to go on with the delivery.`}`;
 
-/** Fixed sentence when a withdrawal follows an Agreement transaction that the relay already admitted as signed, or whose lane state cannot be read. */
+/** Fixed sentence when a withdrawal follows the signature lease of an Agreement transaction, or when the relay's lane cannot be read. */
 export const WITHDRAWN_SIGNED_CREATE_TEXT = 'The order record may still be written and cost its storage and network fees; no payment follows.';
 /** Fixed sentence when a withdrawal follows a wallet's fetch of the Agreement request and no Agreement is recorded. */
-export const WITHDRAWN_FETCHED_REQUEST_TEXT = 'This purchase cannot go on, and the wallet that fetched its request stays locked for it.';
+export const WITHDRAWN_FETCHED_REQUEST_TEXT = 'This purchase cannot go on, and the wallet that fetched its request stays locked for it until its order record is found on the chain.';
 /** Fixed sentence when a withdrawal comes while the saved Agreement request was fetched by no wallet. */
 export const WITHDRAWN_UNFETCHED_REQUEST_TEXT = 'This purchase cannot go on. No wallet fetched its request. Check the purchase again, or say No on its page: that ends it and frees the wallet.';
 
