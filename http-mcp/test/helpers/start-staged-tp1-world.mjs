@@ -347,7 +347,7 @@ export async function makeRealWalletStagedWorld(t, { needsProof = true, resumeKi
 
 /** Builds one valid Agreement CREATE claim challenge for testing gate.signCreateClaim restoration. */
 export function makeServedClaim(fx, { time = now, ttl = 300_000, state = 'issued', origin = ORIGIN } = {}) {
-  const delivery = { id: fx.delivery.id, state, requestHash: sha256Hex('request'), feeCeilingOs: '4000000000' };
+  const delivery = { id: fx.delivery.id, state, requestHash: sha256Hex('request'), feeCeilingOs: '4000000000', retirement: null };
   const expiresAt = new Date(time + ttl).toISOString();
   const binding = {
     operation: fx.intent.purchase, 'terms-hash': fx.intent.termsHash, 'agreement-hash': fx.plan.agreementHash,

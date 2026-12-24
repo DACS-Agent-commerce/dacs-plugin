@@ -45,7 +45,7 @@ async function makeBeginFixture(input, { requestId = UUID_V4, scopeOverrides = {
 }
 
 function makeServedClaim(w, { ttl = 300_000, state = 'issued' } = {}) {
-  const delivery = { id: 'd'.repeat(22), state, requestHash: sha256Hex('request'), feeCeilingOs: '4000000000' };
+  const delivery = { id: 'd'.repeat(22), state, requestHash: sha256Hex('request'), feeCeilingOs: '4000000000', retirement: null };
   const expiresAt = new Date(w.time + ttl).toISOString();
   const binding = {
     operation: w.intent.purchase, 'terms-hash': w.intent.termsHash, 'agreement-hash': w.plan.agreementHash,
