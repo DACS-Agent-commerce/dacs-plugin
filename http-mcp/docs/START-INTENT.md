@@ -144,6 +144,13 @@ after a restart of the server a purchase whose first step is saved gets no new
 Start here. All six need the parts of a server with SDK purchases on and stop at
 the purchase hold before the purchase is read.
 
+Once the Agreement is signed and its CREATE request is saved, the request waits
+for the wallet to fetch it. Until then `sign` asked again and “Re-check DACS
+steps” only read the saved purchase and answer it: they sign, save and send
+nothing, and a pause stays. Both need a purchase that is open and in time and a
+saved request that is the one the purchase client claimed for it, held by no
+other Start. In every other case the purchase client decides.
+
 A purchase that met the stop file stays paused after the file is removed. Only
 the buyer's click on Start lifts the pause, once that Start is accepted. A Start
 that the page sends by itself and the five later routes answer
