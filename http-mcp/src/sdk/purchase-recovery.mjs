@@ -5,12 +5,12 @@ import { transaction } from '../store/database.mjs';
 import { sha256Hex } from '../util/ids.mjs';
 import { CLOSED_PURCHASE_STATUSES } from '../portal/agreement-create-delivery.mjs';
 import { createLaneView, walletLane } from '../portal/agreement-create-lane.mjs';
-import { PURCHASE_SERVICE_ACTIVE } from './activation-seams.mjs';
+import { PURCHASE_SERVICE_ACTIVE, SESSION_BEGIN_ACTIONS } from './activation-seams.mjs';
 
 /** The durable states of a purchase reservation, including the final write fence. */
 export const RECOVERY_STATES = Object.freeze(['active', 'recovering', 'recovered', 'terminal']);
 const ID_BYTES = 16, HISTORY_READ_LIMIT = 256, STAGE_LIMIT = 64, MAX_OPERATION_ID = 128;
-const GATED_EFFECTS = PURCHASE_SERVICE_ACTIVE.filter(name => name !== 'prepare');
+const GATED_EFFECTS = [...PURCHASE_SERVICE_ACTIVE.filter(name => name !== 'prepare'), ...SESSION_BEGIN_ACTIONS];
 const CLOSED_BUT_ACTIONABLE = ['settled_verified', 'cancelled'];
 const finalStatuses = [...CLOSED_PURCHASE_STATUSES].filter(status => !CLOSED_BUT_ACTIONABLE.includes(status));
 const fail = (code, cause) => { throw new OperationError(code, code, cause ? { cause } : undefined); };

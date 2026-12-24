@@ -6,6 +6,7 @@
 import express from 'express';
 import { canonicalize } from '@kynesyslabs/dacs';
 import { OperationError } from '../operations.mjs';
+import { WritesStopped } from '../stop-guard.mjs';
 import { CREATE_JOURNAL_HEADER, onlySigningStarted, retainedRetirementBinding, retirementStarted } from './agreement-create-delivery.mjs';
 import { createLaneView, walletLane } from './agreement-create-lane.mjs';
 import { authenticate, readCanonicalBody } from './agreement-create-routes.mjs';
@@ -50,21 +51,48 @@ async function readProof(readRetirementNonce, { network, chainIdentity, wallet, 
   return null;
 }
 
-async function retireRequest(delivery, row, { hash, history }, readRetirementNonce) {
+async function requireNoStoredResults(recorder, deliveryId) {
+  if (!recorder || typeof recorder.resultHistory !== 'function' || typeof deliveryId !== 'string' || !deliveryId) fail('readback_only');
+  let results;
+  try { results = await recorder.resultHistory(deliveryId); } catch { fail('readback_only'); }
+  if (!Array.isArray(results) || results.length > 0) fail('readback_only');
+}
+
+// Serializes the final result check and retirement commit with recorder writes on the same lane.
+async function underResultLock(journal, deliveryId, work) {
+  let entered = false;
+  try {
+    return await journal.withWalletLock(`purchase-evidence/${deliveryId}`, async () => {
+      entered = true;
+      return work();
+    });
+  } catch (error) {
+    if (entered || error?.code === 'journal-busy') throw error;
+    fail('readback_only');
+  }
+}
+
+async function retireRequest(delivery, journal, recorder, deliveryId, row, { hash, history }, readRetirementNonce) {
   const binding = retainedRetirementBinding(row);
   if (!binding) fail('evidence_conflict');
   const { network, chainIdentity, wallet } = binding;
   const lane = walletLane({ network, chainIdentity, address: wallet });
+  const retained = delivery.events(row.delivery_id);
+  const latest = retained.findLast(event => event.kind === 'retirement');
+  if (latest?.body?.state === 'retired') return delivery.retire({ operationId: row.operation_id, hash, history, lane, nonceProof: null });
   let nonceProof = null;
   // A nonce proof releases only a request whose signing never started; any other stays pending without a read.
-  if (hash === null && history.length === 0 && typeof readRetirementNonce === 'function') {
-    const retained = delivery.events(row.delivery_id);
-    const latest = retained.findLast(event => event.kind === 'retirement');
-    if (latest?.body.state !== 'retired' && !retirementStarted(retained) && !retained.some(event => ['browser-stage', 'pass'].includes(event.kind))) {
-      nonceProof = await readProof(readRetirementNonce, binding);
-    }
+  if (hash === null && history.length === 0 && typeof readRetirementNonce === 'function'
+    && !retirementStarted(retained) && !retained.some(event => ['browser-stage', 'pass'].includes(event.kind))) {
+    await requireNoStoredResults(recorder, deliveryId);
+    nonceProof = await readProof(readRetirementNonce, binding);
   }
-  return delivery.retire({ operationId: row.operation_id, hash, history, lane, nonceProof });
+  return underResultLock(journal, deliveryId, async () => {
+    if (delivery.events(row.delivery_id).findLast(event => event.kind === 'retirement')?.body?.state !== 'retired') {
+      await requireNoStoredResults(recorder, deliveryId);
+    }
+    return delivery.retire({ operationId: row.operation_id, hash, history, lane, nonceProof });
+  });
 }
 
 function validDebit(debit) {
@@ -108,17 +136,23 @@ async function project(view, delivery, deliveryId, current, record) {
   return view.get(lane);
 }
 
-function requireAuthority(delivery, row) {
+function requireAuthority(delivery, row, stopGuard) {
   const authority = delivery.effectAuthority(row.operation_id);
-  if (!authority.ok) fail(authority.reason);
+  if (!authority.ok) {
+    if (authority.reason === 'writes_stopped') {
+      stopGuard?.commitObservation({ operationId: row.operation_id, route: 'agreement-create/journal', cause: 'stopped' });
+      throw new WritesStopped('writes_stopped');
+    }
+    fail(authority.reason);
+  }
 }
 
-async function journalRequest(delivery, view, row, { lane, record }, now, checkRead) {
+async function journalRequest(delivery, view, row, { lane, record }, now, checkRead, stopGuard) {
   const request = JSON.parse(Buffer.from(row.request_bytes).toString('utf8'));
   if (lane !== walletLane({ network: request.network, chainIdentity: request.transaction.content.chainIdentity, address: row.wallet })) fail('not_found');
   if (record?.stage === started && !delivery.events(row.id).some(event => event.kind === 'browser-stage')) {
     checkFirst(record, lane, request);
-    requireAuthority(delivery, row);
+    requireAuthority(delivery, row, stopGuard);
   }
   return view.withWalletLock(lane, async () => {
     const history = delivery.events(row.id);
@@ -135,9 +169,10 @@ async function journalRequest(delivery, view, row, { lane, record }, now, checkR
     if (stages.length === 0) {
       checkFirst(record, lane, request);
       if (current !== undefined && !canReplace(current, record, delivery, row.id)) fail('evidence_conflict');
-      requireAuthority(delivery, row);
+      requireAuthority(delivery, row, stopGuard);
       const pass = history.findLast(event => event.kind === 'pass');
       if (!((pass?.body.expiresAt ?? row.claim_expires_at) > now())) fail('expired');
+      stopGuard?.afterAuthorization({ operationId: row.operation_id, route: 'agreement-create/journal', automatic: true });
     }
     const { stage, hash, nonce } = record;
     delivery.appendEvent({ deliveryId: row.id, kind: 'browser-stage', body: { stage, hash, nonce, lane, record } });
@@ -162,7 +197,7 @@ async function resultRequest(res, recorder, deliveryId, { hash, nonce, state }) 
 }
 
 /** Returns the passive CREATE router. Only the initial dispatch intent needs live effect authority. */
-export function createAgreementCreateEvidenceRouter({ delivery, journal, readPurchase, accounts, recorder = null,
+export function createAgreementCreateEvidenceRouter({ delivery, journal, readPurchase, accounts, recorder = null, stopGuard = null,
   logger = null, now = () => Date.now(), readRetirementNonce = null }) {
   const router = express.Router(), prefix = '/portal/api/purchase/:id/agreement-create';
   const view = journal && createLaneView({ journal });
@@ -179,9 +214,9 @@ export function createAgreementCreateEvidenceRouter({ delivery, journal, readPur
         return operation;
       };
       const operation = checkRead();
-      if (action === 'retire') return res.json({ retirement: await retireRequest(delivery, row, body, readRetirementNonce) });
+      if (action === 'retire') return res.json({ retirement: await retireRequest(delivery, journal, recorder, operation.terms?.protocol?.jobId, row, body, readRetirementNonce) });
       if (action === 'result') return resultRequest(res, recorder, operation.terms.protocol.jobId, body);
-      const answer = await journalRequest(delivery, view, row, body, now, checkRead);
+      const answer = await journalRequest(delivery, view, row, body, now, checkRead, stopGuard);
       if (body.op === 'get') checkRead();
       res.json(answer);
     });
@@ -196,7 +231,7 @@ export function createAgreementCreateEvidenceRouter({ delivery, journal, readPur
     if (error.code === 'journal-busy') return res.status(503).json({ error: 'journal_locked' });
     if (error instanceof OperationError) {
       const status = error.code === 'not_found' ? 404 : error.code === 'invalid_request' ? 400 : error.code === 'not_configured' ? 503 : 409;
-      return res.status(status).json({ error: error.code, message: status === 503 ? error.message : error.code });
+      return res.status(status).json({ error: error.code, message: status === 503 || error instanceof WritesStopped ? error.message : error.code });
     }
     logger?.error('agreement_create_error', { code: 'server_error', path: req.originalUrl.split('?')[0] });
     res.status(500).json({ error: 'server_error' });

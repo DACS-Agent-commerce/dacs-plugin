@@ -20,6 +20,7 @@ import { createEphemeralWallet } from './fixtures/wallet.mjs';
 import { ReportNode, reportDocument, reportProjection, rehash } from './helpers/purchased-report-dom.mjs';
 import { PURCHASED_REPORT_SCRIPT } from '../public/portal/purchased-report.mjs';
 import { renderShowcaseProgress } from '../public/portal/showcase-progress.mjs';
+import { sellerTextLine } from '../public/portal/seller-text.mjs';
 import { sellerIdentityPanel } from '../public/portal/seller-identity.mjs';
 import { sellerNamePanel } from '../public/portal/seller-name.mjs';
 import { installLoopbackOnlyGuard, externalAttempts } from './helpers/embedded-wallet-flow-fixtures.mjs';
@@ -174,7 +175,7 @@ test('portal render with both on: the identity panel stays in the Seller row and
   const slice = (from, to) => { const start = source.indexOf(from), end = source.indexOf(to, start); assert.ok(start >= 0 && end > start, from); return source.slice(start, end); };
   const dom = reportDocument();
   // ENDED: the statuses that remove a saved approval, none here.
-  const context = vm.createContext({ Node: ReportNode, document: dom.document, showcaseReportView: true, renderShowcaseProgress, sellerNamePanel, sellerIdentityPanel, ENDED: new Set(),
+  const context = vm.createContext({ Node: ReportNode, document: dom.document, showcaseReportView: true, renderShowcaseProgress, sellerTextLine, sellerNamePanel, sellerIdentityPanel, ENDED: new Set(),
     simulatedProfile: false, sim: (s) => s, simLabel: (s) => s, simulatedBanner: () => null, compact: (...nodes) => nodes.filter(Boolean),
     flow: (...nodes) => dom.app.replaceChildren(...nodes), modeText: (s) => s ?? 'TEST mode', action: () => new ReportNode('button'), recheckAction: () => new ReportNode('button') });
   vm.runInContext(`${slice('const el = (tag', 'const log = (')}${slice('const details = (', '// ---------------- wallet provider')}${slice('const LAYER_TEXT = {', 'async function purchaseFlow(')}${PURCHASED_REPORT_SCRIPT}${slice('  let lastSellerIdentity;', '  async function pay(view)')}`, context);

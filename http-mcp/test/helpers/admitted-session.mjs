@@ -46,15 +46,57 @@ export const DECLARATIONS = ['transportBinding', 'agreementContext', 'nativeDeli
 // Node messages the double answers; any other one is counted as an attempted write and refused.
 const NODE_READS = new Set(['getBlockByNumber', 'getNetworkParameters', 'getAddressInfo', 'searchStoragePrograms', 'getAddressNonce']);
 
-/** The verified result for `seller` over LISTING, as a listing verifier returns it. */
-export function verifiedListing(seller) {
-  return { transactable: true, listingId: LISTING.listingId, version: LISTING.listingVersion, seller, disposition: 'valid', checks: [], evidence: { chainMode: 'public-chain-read' }, contentHash: contentHash(LISTING),
-    anchor: 'fixture', price: { amount: '2.5', currency: 'DEM', amountOs: '2500000000' }, payee: SELLER.address, listing: LISTING };
+/** Converts a decimal DEM price string (up to 9 fractional digits) into decimal OS. */
+function demToOs(amount) {
+  const [whole, frac = ''] = String(amount).split('.');
+  assert.ok(/^\d+$/.test(whole) && /^\d{0,9}$/.test(frac), `invalid DEM amount: ${amount}`);
+  return String(BigInt(whole) * 1_000_000_000n + BigInt(frac.padEnd(9, '0')));
 }
 
-/** The world's listing verifier: it answers every asked seller with verifiedListing and records each request in `calls`. */
-export function fixtureVerifier(calls = []) {
-  return { calls, async verify(args) { calls.push(args); return verifiedListing(args.seller); } };
+/** The verified result for `offer` (`{ listing, seller, payee }`), as a listing verifier returns it. */
+export function verifiedOffer({ listing, seller, payee }) {
+  const { amount, currency } = listing.pricing.price;
+  return {
+    transactable: true,
+    listingId: listing.listingId,
+    version: listing.listingVersion,
+    seller,
+    disposition: 'valid',
+    checks: [],
+    evidence: { chainMode: 'public-chain-read' },
+    contentHash: contentHash(listing),
+    anchor: 'fixture',
+    price: { amount, currency, amountOs: demToOs(amount) },
+    payee,
+    listing,
+  };
+}
+
+/** The verified result for `seller` over LISTING, as a listing verifier returns it. */
+export function verifiedListing(seller) {
+  return verifiedOffer({ listing: LISTING, seller, payee: SELLER.address });
+}
+
+/** The world's listing verifier: it answers every asked seller with verifiedListing (or a registered offer) and records each request in `calls`. */
+export function fixtureVerifier(calls = [], { getOffer, hooks } = {}) {
+  return {
+    calls,
+    async verify(args) {
+      calls.push(args);
+      await hooks?.beforeVerify?.(args);
+      const offer = getOffer?.();
+      let result;
+      if (offer && args.listingId === offer.listing.listingId && args.version === offer.listing.listingVersion) {
+        result = args.seller === offer.seller
+          ? verifiedOffer(offer)
+          : { transactable: false, disposition: 'not-found', checks: [{ name: 'directory-summary', ok: false }] };
+      } else {
+        result = verifiedListing(args.seller);
+      }
+      await hooks?.afterVerify?.(args, result);
+      return result;
+    },
+  };
 }
 
 /** A listing verifier that accepts the fixture seller's Listing and no other, so a buyer session can be opened without saving a purchase. */
@@ -74,8 +116,8 @@ export function sessionProtocolClient(base, { listingInputs = false, recheck } =
   } };
 }
 
-function listingVerifierOption(value, calls) {
-  if (value === undefined) return { listingVerifierFactory: () => fixtureVerifier(calls) };
+function listingVerifierOption(value, calls, extra) {
+  if (value === undefined) return { listingVerifierFactory: () => fixtureVerifier(calls, extra) };
   if (value === null) return {};
   if (typeof value === 'function') return { listingVerifierFactory: value };
   throw new TypeError('listingVerifierFactory is a function, null or absent');
@@ -128,6 +170,7 @@ export async function admittedSessionWorld(t, { node = tp1Node(), settings = {},
   const captured = { protocols: [], passive: [], services: new Map(), serviceOptions: [], bridgeFors: [], sources: [], bridges: [], walletRequests: [], relays: [], recorders: [], native: [] };
   const hooks = {};
   const verifierCalls = [];
+  let registeredOffer = null;
   const { purchaseClientNamespace: base = installedClient, receiptsNamespace = installedReceipts, listingVerifierFactory, ...rest } = appOptions;
   const client = { ...recordedParts(base, NATIVE_FUNCTIONS.root, captured, hooks),
     createProtocolPurchases(options) {
@@ -188,7 +231,8 @@ export async function admittedSessionWorld(t, { node = tp1Node(), settings = {},
   const origins = [];
   worldNode(node);
   const h = await startHarness({ fetchImpl: routedFetch(node, origins), configure: switchedOn(settings), appOptions: { ...rest, purchaseClientNamespace: client,
-    nodeWalletNamespace: nodeWallet, receiptsNamespace: recordedParts(receiptsNamespace, NATIVE_FUNCTIONS.receipts, captured, hooks), walletBridgeNamespace, recorderNamespace, ...listingVerifierOption(listingVerifierFactory, verifierCalls) } });
+    nodeWalletNamespace: nodeWallet, receiptsNamespace: recordedParts(receiptsNamespace, NATIVE_FUNCTIONS.receipts, captured, hooks), walletBridgeNamespace, recorderNamespace,
+    ...listingVerifierOption(listingVerifierFactory, verifierCalls, { getOffer: () => registeredOffer, hooks }) } });
   const extraHandles = [];
   let closed = false;
   async function close() {
@@ -215,10 +259,15 @@ export async function admittedSessionWorld(t, { node = tp1Node(), settings = {},
       get walletRequests() { return captured.walletRequests.length; },
       get sellerRequests() { return origins.filter(origin => ![NODE_ORIGIN, h.chain.url, h.directory.url].includes(origin)).length; },
     },
-    /** Links one more buyer wallet to its own account; returns `{ user, accountId, wallet }`. */
+    /** Links one more buyer wallet to its own account; returns `{ user, accountId, wallet, signBuyerMessage }`. */
     async linkBuyer() {
       const user = await linkedUser(h);
-      return { user, accountId: accountOf(h, user), wallet: user.wallet.address };
+      return {
+        user,
+        accountId: accountOf(h, user),
+        wallet: user.wallet.address,
+        signBuyerMessage: (message) => user.wallet.signBytes(Buffer.from(message, 'utf8')).toString('base64url'),
+      };
     },
     /** The facade's prepare arguments for `buyer` and the fixture Listing in the Agreement mode; one buyer's default key is always the same. */
     prepareArgs(buyer, idempotencyKey = `open-${buyer.wallet}`) {
@@ -226,16 +275,35 @@ export async function admittedSessionWorld(t, { node = tp1Node(), settings = {},
         protocol: OFFLINE_AGREEMENT_MODE };
     },
     /**
-     * Opens `buyer`'s session by preparing its one purchase of the fixture Listing, or preparing that purchase again. Asserts
-     * the Agreement profile, every declaration and no seller or wallet request; resolves the session's captured parts with
-     * `prepared`, the purchase, and its `approvalUrl`.
+     * Opens `buyer`'s session by preparing its one purchase of the fixture Listing (or of a registered `offer`), or
+     * preparing that purchase again. Asserts the Agreement profile, every declaration and no seller or wallet request;
+     * resolves the session's captured parts with `prepared`, the purchase, and its `approvalUrl`.
      */
-    async openSession(buyer) {
+    async openSession(buyer, { offer, idempotencyKey } = {}) {
+      let args;
+      if (offer !== undefined) {
+        if (registeredOffer !== null) throw new Error('this test world already registered an offer');
+        if (!offer || typeof offer !== 'object' || !offer.listing || offer.listing.signature?.signer !== offer.seller) {
+          throw new TypeError('the offered Listing must be signed by its seller');
+        }
+        registeredOffer = offer;
+        args = {
+          accountId: buyer.accountId,
+          listingId: offer.listing.listingId,
+          version: offer.listing.listingVersion,
+          seller: offer.seller,
+          idempotencyKey: idempotencyKey ?? 'native-seller-begin',
+          walletAddress: buyer.wallet,
+          protocol: OFFLINE_AGREEMENT_MODE,
+        };
+      } else {
+        args = this.prepareArgs(buyer, idempotencyKey);
+      }
       const asked = () => [this.counters.sellerRequests, this.counters.walletRequests], before = captured.protocols.length, requests = asked();
-      const { operation: prepared, approvalUrl } = await h.app.services.purchases.prepare(this.prepareArgs(buyer));
+      const { operation: prepared, approvalUrl } = await h.app.services.purchases.prepare(args);
       if (captured.protocols.length > before) {
         const options = captured.protocols.at(-1), serviceOptions = captured.serviceOptions.at(-1);
-        sessions.set(buyer.wallet, { options, serviceOptions, service: captured.services.get(serviceOptions.protocol) });
+        sessions.set(buyer.wallet, { accountId: buyer.accountId, options, serviceOptions, service: captured.services.get(serviceOptions.protocol) });
       }
       const { protocol } = prepared.terms;
       assert.equal(protocol.profile, AGREEMENT_PROFILE);
@@ -243,8 +311,13 @@ export async function admittedSessionWorld(t, { node = tp1Node(), settings = {},
       assert.deepEqual(asked(), requests, 'preparing asked no seller and no wallet');
       return { ...sessionParts(sessions.get(buyer.wallet).options), prepared, approvalUrl };
     },
-    /** The client's purchase service of the session openSession opened for `wallet`. */
-    sessionService: (wallet) => sessions.get(wallet).service,
+    /** The client's purchase service of the session openSession opened for `(accountId, wallet)` or `(wallet)`. */
+    sessionService(first, second) {
+      const wallet = second === undefined ? first : second;
+      const entry = sessions.get(wallet);
+      if (!entry || (second !== undefined && entry.accountId !== first)) return undefined;
+      return entry.service;
+    },
     /**
      * The client's own purchase service over the options of `buyer`'s open session without the protocol inputs in `names`
      * (`buyerAccess` included) and with those in `replaced`. It passes none of this server's checks.
