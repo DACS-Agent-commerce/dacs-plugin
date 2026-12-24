@@ -282,9 +282,10 @@ export function createDemosNetworkBinder({ expected: input, reader, fallback = n
   async function observe(saved = undefined, recovery = false) {
     const deadline = performance.now() + timeoutMs;
     const previous = lastTurn;
-    const turn = Promise.withResolvers();
+    let endTurn;
+    const turn = new Promise((resolve) => { endTurn = resolve; });
     // A call that stops waiting must not let a later one pass the running one.
-    lastTurn = previous.then(() => turn.promise);
+    lastTurn = previous.then(() => turn);
     try {
       await bounded(() => previous, deadline);
       if (saved !== undefined) persisted(saved, { allowExpired: recovery });
@@ -321,7 +322,7 @@ export function createDemosNetworkBinder({ expected: input, reader, fallback = n
         bindingVersion: DEMOS_NETWORK_BINDING_VERSION, bindingId: id, ...expected,
         connectionId: connection.connectionId, source: Object.freeze(source), observedAt, expiresAt,
       });
-    } finally { turn.resolve(); }
+    } finally { endTurn(); }
   }
 
   return Object.freeze({
@@ -409,23 +410,24 @@ export function createTestnetReader({ rpcUrl, fetchImpl, now = () => Date.now(),
   async function post(body) {
     const controller = new AbortController();
     const { signal } = controller;
-    const deadline = Promise.withResolvers();
+    let endWait;
+    const deadline = new Promise((_, reject) => { endWait = reject; });
     const active = observation.getStore();
     const expire = () => {
       if (signal.aborted) return signal.reason;
       const error = Error('rpc_timeout');
-      deadline.reject(error);
+      endWait(error);
       controller.abort(error);
       return error;
     };
     if (active) active.expire = expire;
     const timer = setTimeout(expire, timeoutMs);
     try {
-      const response = await Promise.race([deadline.promise, fetchImpl(endpoint, {
+      const response = await Promise.race([deadline, fetchImpl(endpoint, {
         method: 'POST', body: JSON.stringify(body), cache: 'no-store', redirect: 'error', signal,
         headers: { 'content-type': 'application/json', accept: 'application/json' },
       })]);
-      return await Promise.race([deadline.promise, readBounded(response, endpoint, maxBytes, signal)]);
+      return await Promise.race([deadline, readBounded(response, endpoint, maxBytes, signal)]);
     } finally {
       clearTimeout(timer);
       // When both timers fire together the binder still needs the reader's cause.

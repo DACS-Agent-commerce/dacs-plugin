@@ -54,7 +54,7 @@ export function createStdioAuthoritySources({readOnlyVerifier, store, enrollment
   function evidenceFor(claim, sessionId) {
     if (sessionId === DACS_SELLER_DISCOVERY_FORMAT) return registered.get(claim) ?? null;
     const saved = store.findByJobId(sessionId);
-    if (saved?.terms.seller.claim !== claim) return null;
+    if (!saved || saved.terms.seller.claim !== claim) return null;
     const {accountId, terms: {buyer: {wallet}, protocol: {jobId}, listing}} = saved, pin = exactListingPin({...listing, seller: claim});
     return pin && {accountId, wallet, jobId, pin};
   }
@@ -80,7 +80,9 @@ export function createStdioAuthoritySources({readOnlyVerifier, store, enrollment
 
   return Object.freeze({
     listings: Object.freeze({isRegistered}),
-    purchases: Object.freeze({findByJobId: jobId => store.findByJobId(jobId)}),
+    purchases: Object.freeze({
+      findByJobId(jobId) { try { return store.findByJobId(jobId); } catch (error) { throw withoutText(error); } },
+    }),
     participantImplementations: Object.freeze({
       async entriesFor(claim, {sessionId, signal} = {}) {
         try { return await readEntries(claim, {sessionId, signal}); } catch (error) { throw withoutText(error); }

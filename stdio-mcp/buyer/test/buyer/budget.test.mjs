@@ -1,7 +1,8 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {fork, spawnSync} from 'node:child_process';
-import {existsSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync} from 'node:fs';
+import * as nodeFs from 'node:fs';
+import {existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, unlinkSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {once} from 'node:events';
@@ -103,6 +104,7 @@ const expired = {code: 'purchase_reservation_day_changed'};
 const unbound = {code: 'purchase_reservation_unbound'};
 const ownerRequired = {code: 'purchase_lane_owner_required'};
 const capRefused = {code: 'purchase_budget_cap_exceeded'};
+const lockRefused = {code: 'purchase_budget_locked_reconcile_before_retry'};
 const pay = binding('payment');
 const legacy = {priceOs: dem, storageFeeOs: 0n, networkFeeOs: 0n};
 
@@ -207,12 +209,6 @@ test("Mismatched intents, records, histories and bindings withhold only their pu
     rows => { rows.push({...rows[0], binding: pair}); },
     rows => { rows[0].key = rows[1].key; },
     (rows, w) => { w.next(); w.ledger.rollover(rows[0].key, 'unmatched'); },
-    (rows, w) => {
-      const file = JSON.parse(readFileSync(w.file));
-      file.keyedReservations.shift();
-      rows[0].binding = pair;
-      writeFileSync(w.file, JSON.stringify(file));
-    },
   ]) {
     const w = await wallet(t, 100n);
     await reserve(w);
@@ -225,6 +221,55 @@ test("Mismatched intents, records, histories and bindings withhold only their pu
       await assert.rejects(fresh.lane.rolloverIfDue(owner, move), withheld);
     });
     assert.deepEqual(w.bytes(), before);
+  }
+});
+
+test("A linked intent without its record withholds its purchase and every new debit, and the other purchase stays covered", async t => {
+  for (const bound of [true, false]) {
+    const w = await wallet(t, 200n);
+    for (const purchaseId of [order.purchaseId, 'other']) await reserve(w, {...order, purchaseId});
+    const file = JSON.parse(readFileSync(w.file));
+    file.keyedReservations.shift();
+    writeFileSync(w.file, JSON.stringify(file));
+    if (bound) await w.journal.update(doc => { doc.reservations[0].binding = {operationId: pay.operationId, reservedWriteId: pay.reservedWriteId}; });
+    const before = w.bytes(), fresh = w.reopen();
+    await run(fresh, async owner => {
+      await assertWithheld(fresh.lane, owner);
+      assert.equal(fresh.lane.coverage({...pay, purchaseId: 'other'}), undefined);
+      await assert.rejects(fresh.lane.rolloverIfDue(owner, move), withheld);
+      await fresh.lane.reserveForPurchase(owner, {...order, purchaseId: 'other'});
+      await assert.rejects(fresh.lane.reserveForPurchase(owner, {...order, purchaseId: 'new'}), withheld);
+    });
+    assert.deepEqual(w.bytes(), before);
+  }
+});
+
+test("A bound intent that was never linked shows an older ledger too when its record is missing", async t => {
+  const w = await wallet(t, 100n);
+  // Stopped after the second debit, before the link. The payment is bound all the same, because both debits are there.
+  cut(w, 'payment');
+  await run(w, owner => w.lane.bindReservedWrite(owner, pay));
+  assert.deepEqual((await w.journal.read()).reservations.map(r => [r.stage, r.state, !!r.binding]), [['anchor', 'open', false], ['payment', 'open', true]]);
+  const current = readFileSync(w.file, 'utf8'), older = JSON.parse(current);
+  older.keyedReservations.pop();
+  older.days['1970-01-01'] = String(20n * dem);
+  writeFileSync(w.file, JSON.stringify(older));
+  const before = w.bytes(), fresh = w.reopen();
+  await assert.rejects(reserve(fresh, {...order, purchaseId: 'other'}), {...withheld, step: 'older-ledger'});
+  assert.deepEqual(w.bytes(), before);
+  writeFileSync(w.file, current);
+  await reserve(fresh, {...order, purchaseId: 'other'});
+  assert.equal(fresh.ledger.spentToday(), 78n * dem);
+});
+
+test("A stop at any step of a reservation leaves room for another purchase", async t => {
+  for (const point of ['intents', 'anchor', 'payment', 'link', 'next-intents', 'next-move', 'next-done', 'next-payment']) {
+    const w = point.startsWith('next-') ? await stoppedYesterday(t, 100n) : await wallet(t, 100n);
+    cut(w, point);
+    const fresh = {...w, ...w.reopen()}, records = fresh.ledger.keyedAll(), spent = fresh.ledger.spentToday();
+    for (const row of (await fresh.journal.read()).reservations) assert.ok(row.state === 'open' || records.some(r => r.key === row.key), point);
+    await reserve(fresh, {...order, purchaseId: 'other'});
+    assert.equal(fresh.ledger.spentToday(), spent + 39n * dem, point);
   }
 });
 
@@ -248,6 +293,196 @@ test("A restart after the anchor withholds both stages until the payment matches
   const w = await wallet(t);
   cut(w, 'anchor');
   child(w, 'anchor-retry', null, 0);
+});
+
+const days = w => JSON.parse(readFileSync(w.file)).days;
+const spend = (w, amount) => w.ledger.reserve({...legacy, priceOs: amount * dem}, 'other');
+/** A purchase stopped after its first debit on a day that also holds 5 DEM of other spending. The next day has begun. */
+async function stoppedYesterday(t, cap) {
+  const w = await wallet(t, cap);
+  cut(w, 'anchor');
+  spend(w, 5n);
+  w.next();
+  return w;
+}
+/** Both debits are there once, on `day`, with `other` DEM beside them. The day the purchase began on holds its other spending alone. */
+async function assertOneDay(w, day, other = 0n) {
+  assert.deepEqual(w.ledger.keyedAll().map(r => [r.stage, r.day, r.remaining.networkFeeOs]), step.stages.map(s => [s, day, 18n * dem]));
+  assert.deepEqual(days(w), {'1970-01-01': String(5n * dem), [day]: String((39n + other) * dem)});
+  const {reservations, moves} = await w.journal.read();
+  assert.deepEqual([...reservations, ...moves].map(r => r.state), ['linked', 'linked', 'done']);
+  await run(w, () => { for (const stage of step.stages) assert.equal(w.lane.coverage(binding(stage)), undefined); });
+}
+
+test("A restart on the next day puts both debits of a purchase on that day", async t => {
+  const w = await stoppedYesterday(t, 45n);
+  spend(w, 6n);
+  const fresh = {...w, ...w.reopen()};
+  for (let i = 0; i < 2; i++) {
+    await reserve(fresh);
+    await assertOneDay(fresh, '1970-01-02', 6n);
+  }
+});
+
+test("A restart on the next day charges nothing when only one of the two debits fits", async t => {
+  const w = await stoppedYesterday(t, 100n);
+  spend(w, 7n);
+  w.ledger.setUserLimit(45n * dem);
+  const before = w.bytes(), fresh = {...w, ...w.reopen()};
+  await assert.rejects(reserve(fresh), {...capRefused,
+    message: "purchase needs 39 DEM but only 38 DEM of today's 45 DEM cap remains (DEMOS_DAILY_CAP_DEM)"});
+  assert.deepEqual(w.bytes(), before);
+  await run(fresh, owner => assertWithheld(fresh.lane, owner));
+  assert.deepEqual(fresh.ledger.keyedAll().map(r => [r.stage, r.day]), [['anchor', '1970-01-01']]);
+  w.ledger.setUserLimit(46n * dem);
+  await reserve(fresh);
+  await assertOneDay(fresh, '1970-01-02', 7n);
+});
+
+test("A second stop while a purchase moves to the next day keeps each debit once and on one day", async t => {
+  for (const point of ['next-intents', 'next-move', 'next-done', 'next-payment']) for (const later of [false, true]) {
+    const w = await stoppedYesterday(t, 39n);
+    cut(w, point);
+    if (later) w.next();
+    // With both debits made there is nothing left to move. The ordinary move takes them on together.
+    const both = point === 'next-payment', day = later && !both ? '1970-01-03' : '1970-01-02', fresh = {...w, ...w.reopen()};
+    if (!both) await run(fresh, owner => assertWithheld(fresh.lane, owner));
+    for (let i = 0; i < 2; i++) await reserve(fresh);
+    const records = fresh.ledger.keyedAll(), {[day]: held, '1970-01-01': other, ...rest} = days(w);
+    assert.deepEqual(records.map(r => r.day), [day, day], point);
+    assert.deepEqual([held, other], [String(39n * dem), String(5n * dem)]);
+    assert.ok(Object.values(rest).every(os => os === '0'));
+    const {moves} = await fresh.journal.read();
+    assert.deepEqual(moves.map(m => [m.moveId, m.state]), records[0].moves.map(m => [m.id, 'done']));
+    if (both && later) await roll(fresh);
+    await run(fresh, () => { for (const stage of step.stages) assert.equal(fresh.lane.coverage(binding(stage)), undefined); });
+  }
+});
+
+test("A purchase that moves to the next day is compared again after midnight and after other spending", async t => {
+  for (const other of [6n, 7n]) for (const midnight of [false, true]) {
+    const w = await stoppedYesterday(t, 45n), {updateUnderOwner} = w.journal;
+    let writes = 0;
+    // The first save of this call is the one of the move. The ledger has not taken it yet.
+    w.lane = createReservationLane({...w, journal: {...w.journal, async updateUnderOwner(...args) {
+      const saved = await updateUnderOwner(...args);
+      if (++writes === 1) { if (midnight) w.next(); spend(w, other); }
+      return saved;
+    }}});
+    const day = midnight ? '1970-01-03' : '1970-01-02';
+    if (other === 6n) {
+      await reserve(w);
+      await assertOneDay(w, day, other);
+      continue;
+    }
+    await assert.rejects(reserve(w), capRefused);
+    // After midnight both are compared again before the move. On the same day the first debit moves and the second is refused.
+    const [saved, ...none] = w.ledger.keyedAll();
+    assert.deepEqual([saved.day, none], [midnight ? '1970-01-01' : day, []]);
+    assert.equal(days(w)[day], String((midnight ? other : other + 20n) * dem));
+    w.next();
+    const fresh = {...w, ...w.reopen()};
+    await reserve(fresh);
+    assert.equal(new Set(fresh.ledger.keyedAll().map(r => r.day)).size, 1);
+    assert.equal(fresh.ledger.spentToday(), 39n * dem);
+    await run(fresh, () => fresh.lane.coverage(pay));
+  }
+});
+
+test("A move the ledger has taken stays when the rest of the purchase is refused", async t => {
+  for (const later of [false, true]) {
+    const w = await stoppedYesterday(t, 45n);
+    cut(w, 'next-move');
+    const fresh = {...w, ...w.reopen()}, {check} = fresh.ledger, id = 'restart:1970-01-02:anchor';
+    // The second check of the call runs with the move already saved by the stopped one.
+    let checks = 0, sent;
+    fresh.ledger.check = (...args) => { if (++checks === 2) sent = spend(w, 7n); return check.apply(fresh.ledger, args); };
+    const taken = () => JSON.parse(readFileSync(w.file)).keyedReservations, before = taken();
+    assert.deepEqual(before.map(r => [r.stage, r.day, r.moves.map(m => m.id)]), [['anchor', '1970-01-02', [id]]]);
+    await assert.rejects(reserve(fresh), capRefused);
+    assert.deepEqual(taken(), before);
+    const {reservations, moves} = await fresh.journal.read();
+    assert.deepEqual([reservations.map(r => [r.stage, r.state]), moves.map(m => [m.moveId, m.state])],
+      [[['anchor', 'open'], ['payment', 'closed-refused']], [[id, 'open']]]);
+    if (later) w.next(); else w.ledger.release(sent);
+    const again = {...w, ...w.reopen()};
+    for (let i = 0; i < 2; i++) await reserve(again);
+    const day = later ? '1970-01-03' : '1970-01-02', left = later ? {'1970-01-02': String(7n * dem)} : {};
+    assert.deepEqual(again.ledger.keyedAll().map(r => [r.stage, r.day]), step.stages.map(s => [s, day]));
+    assert.deepEqual(days(w), {'1970-01-01': String(5n * dem), ...left, [day]: String(39n * dem)});
+    assert.deepEqual((await again.journal.read()).moves.map(m => [m.moveId, m.state]), [id, ...later ? ['restart:1970-01-03:anchor'] : []].map(m => [m, 'done']));
+    await run(again, () => { for (const stage of step.stages) assert.equal(again.lane.coverage(binding(stage)), undefined); });
+  }
+});
+
+test("A missing debit is never charged to the past day of a debit that is already settled", async t => {
+  const w = await wallet(t, 100n), original = w.ledger.reserveKeyed.bind(w.ledger);
+  w.ledger.setUserLimit(39n * dem);
+  w.ledger.reserveKeyed = (key, ...args) => {
+    if (key === reservationKey(order.purchaseId, 'payment')) spend(w, 1n);
+    return original(key, ...args);
+  };
+  await assert.rejects(reserve(w), capRefused);
+  const fresh = {...w, ...w.reopen()};
+  fresh.lane = createReservationLane({...fresh, isVerifiedEvidence: () => true, currentHistorySeq: () => 1});
+  await run(fresh, async owner => {
+    await fresh.lane.bindReservedWrite(owner, binding('anchor'));
+    await fresh.lane.settleStage(owner, {purchaseId: order.purchaseId, stage: 'anchor', settlementId: 'paid',
+      outcome: {kind: 'executed', feeOs: dem}, historySeq: 1, expectedRevision: fresh.journal.liveView().revision});
+  });
+  assert.deepEqual(days(w), {'1970-01-01': String(4n * dem)});
+  w.next();
+  await reserve(fresh);
+  assert.deepEqual(days(w), {'1970-01-01': String(4n * dem), '1970-01-02': String(19n * dem)});
+  await run(fresh, () => assert.throws(() => fresh.lane.coverage(binding('anchor')), expired));
+});
+
+test("A purchase goes on while the ledger still holds the day of its first debit, also when that day takes no new debit", async t => {
+  const other = {...order, purchaseId: 'other'};
+  for (const [day, total, close] of [
+    // Another purchase moved off the day.
+    ['1970-01-02', 78n, async w => {
+      await reserve(w, other);
+      w.next();
+      await run(w, owner => w.lane.rolloverIfDue(owner, {...move, purchaseId: 'other'}));
+    }],
+    // A later day was removed. Days with a purchase on them stay.
+    ['1970-01-04', 44n, async w => {
+      w.next();
+      w.ledger.release(spend(w, 5n));
+      for (let i = 0; i < 2; i++) w.next();
+      spend(w, 5n);
+      assert.equal(JSON.parse(readFileSync(w.file)).prunedThrough, '1970-01-02');
+    }],
+  ]) {
+    const w = await wallet(t, 100n);
+    cut(w, 'anchor');
+    await close(w);
+    const fresh = {...w, ...w.reopen()};
+    for (let i = 0; i < 2; i++) await reserve(fresh);
+    const own = fresh.ledger.keyedAll().filter(r => r.purchaseId === order.purchaseId);
+    assert.deepEqual(own.map(r => [r.stage, r.day]), step.stages.map(s => [s, day]));
+    assert.deepEqual(days(w), {'1970-01-01': '0', [day]: String(total * dem)});
+    await run(fresh, () => { for (const stage of step.stages) assert.equal(fresh.lane.coverage(binding(stage)), undefined); });
+  }
+});
+
+test("A purchase stays as it was when the day of its first debit was removed or its ledger cannot be read", async t => {
+  const removeDay = text => {
+    const {days: {'1970-01-01': removed, ...left}, ...file} = JSON.parse(text);
+    assert.equal(removed, String(25n * dem));
+    return JSON.stringify({...file, version: 2, days: left, prunedThrough: '1970-01-01'});
+  };
+  for (const damage of [removeDay, text => text.slice(1)]) {
+    const w = await stoppedYesterday(t, 100n), saved = readFileSync(w.file, 'utf8');
+    writeFileSync(w.file, damage(saved));
+    const before = w.bytes(), fresh = {...w, ...w.reopen()};
+    await assert.rejects(reserve(fresh), {...withheld, step: 'spend-ledger'});
+    assert.deepEqual(w.bytes(), before);
+    writeFileSync(w.file, saved);
+    await reserve(fresh);
+    await assertOneDay(fresh, '1970-01-02');
+  }
 });
 
 test("A fresh process resumes unfinished moves by ID and closes recorded moves without repeating them", async t => {
@@ -436,6 +671,176 @@ test("A failed refusal write keeps the intent withheld until a matching retry", 
   await run(fresh, owner => assertWithheld(fresh.lane, owner));
   await reserve(fresh);
   assert.equal(fresh.ledger.spentToday(), 39n * dem);
+});
+
+test("A journal save of uncertain outcome in closeRefused keeps its own error", async t => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'uncertain-refusal-')));
+  t.after(() => rmSync(dir, {recursive: true, force: true}));
+  const keystorePath = join(dir, 'wallet');
+  writeFileSync(keystorePath, 'fixture');
+  const directories = new Set();
+  let inRefusal = false;
+  const fsImpl = {...nodeFs,
+    openSync(path, ...rest) {
+      const fd = nodeFs.openSync(path, ...rest);
+      if (path === dir) directories.add(fd); else directories.delete(fd);
+      return fd;
+    },
+    fsyncSync(fd) {
+      if (inRefusal && directories.has(fd)) throw Object.assign(new Error('directory sync failed'), {code: 'EIO'});
+      return nodeFs.fsyncSync(fd);
+    },
+  };
+  const clock = () => new Date(0);
+  const journal = createPurchaseJournal({keystorePath, fsImpl});
+  await journal.open();
+  const ledger = new SpendLedger(dir, 39n * dem, clock);
+  const original = ledger.reserveKeyed.bind(ledger);
+  ledger.reserveKeyed = (key, ...args) => {
+    ledger.reserve({...legacy, priceOs: 20n * dem}, 'other');
+    inRefusal = true;
+    return original(key, ...args);
+  };
+  const lane = createReservationLane({ledger, journal, clock});
+  await assert.rejects(journal.withLock(owner => lane.reserveForPurchase(owner, order)), {code: 'purchase_journal_commit_uncertain'});
+  assert.equal(inRefusal, true);
+  const saved = JSON.parse(readFileSync(keystorePath + '.purchases.json', 'utf8'));
+  assert.deepEqual(saved.reservations.map(r => [r.state, r.code]),
+    [['closed-refused', capRefused.code], ['closed-refused', capRefused.code]]);
+});
+
+test("A taken ledger lock leaves the journal unchanged across thirty retries, keeps open rows unchanged, and lets a late lock close", async t => {
+  const fastClock = () => {
+    const {now} = Date;
+    const mock = t.mock.method(Date, 'now', () => now() + 1000 * mock.mock.callCount());
+    return mock;
+  };
+  // Thirty tries on a fresh purchase leave the journal byte for byte the same; once cleared it reserves once.
+  {
+    const w = await wallet(t), mock = fastClock();
+    const before = w.bytes(), rev = (await w.journal.read()).revision;
+    writeFileSync(w.inner, '');
+    for (let i = 0; i < 30; i++) {
+      await assert.rejects(reserve(w), lockRefused);
+      assert.deepEqual(w.bytes(), before);
+      assert.equal((await w.journal.read()).revision, rev);
+    }
+    unlinkSync(w.inner);
+    mock.mock.restore();
+    await reserve(w);
+    assert.equal(w.ledger.spentToday(), 39n * dem);
+    assert.deepEqual((await w.journal.read()).reservations.map(r => r.state), ['linked', 'linked']);
+  }
+  // When the purchase already has open rows (two open rows or one open row after a refused payment), a taken lock changes nothing.
+  for (const point of ['intents', 'anchor']) {
+    const w = await wallet(t);
+    cut(w, point);
+    const before = w.bytes(), rev = (await w.journal.read()).revision, mock = fastClock();
+    writeFileSync(w.inner, '');
+    await assert.rejects(reserve(w), lockRefused);
+    assert.deepEqual(w.bytes(), before);
+    assert.equal((await w.journal.read()).revision, rev);
+    unlinkSync(w.inner);
+    mock.mock.restore();
+    await reserve(w);
+    assert.equal(w.ledger.spentToday(), 39n * dem);
+    assert.equal((await w.journal.read()).reservations.length, 2);
+  }
+  {
+    const w = await wallet(t), original = w.ledger.reserveKeyed.bind(w.ledger);
+    let blocker;
+    w.ledger.reserveKeyed = (key, ...args) => {
+      if (key === reservationKey(order.purchaseId, 'payment')) blocker = spend(w, 1n);
+      return original(key, ...args);
+    };
+    await assert.rejects(reserve(w), capRefused);
+    w.ledger.release(blocker);
+    const fresh = w.reopen(), before = w.bytes(), rev = (await fresh.journal.read()).revision, mock = fastClock();
+    writeFileSync(w.inner, '');
+    await assert.rejects(reserve(fresh), lockRefused);
+    assert.deepEqual(w.bytes(), before);
+    assert.equal((await fresh.journal.read()).revision, rev);
+    unlinkSync(w.inner);
+    mock.mock.restore();
+    await reserve(fresh);
+    assert.equal(fresh.ledger.spentToday(), 39n * dem);
+  }
+  // When the lock is taken only between the initial lock check and the debit, today's closing path stays.
+  {
+    const w = await wallet(t), original = w.ledger.reserveKeyed.bind(w.ledger), mock = fastClock();
+    w.ledger.reserveKeyed = (...args) => {
+      if (!existsSync(w.inner)) writeFileSync(w.inner, '');
+      return original(...args);
+    };
+    await assert.rejects(reserve(w), lockRefused);
+    assert.deepEqual((await w.journal.read()).reservations.map(r => [r.state, r.code]),
+      [['closed-refused', lockRefused.code], ['closed-refused', lockRefused.code]]);
+    unlinkSync(w.inner);
+    mock.mock.restore();
+    const fresh = w.reopen();
+    await reserve(fresh);
+    assert.equal(fresh.ledger.spentToday(), 39n * dem);
+    assert.equal((await fresh.journal.read()).reservations.filter(r => r.state === 'linked').length, 2);
+  }
+});
+
+test("An open row left alone after a refused second debit shows a missing or older ledger, while normal states do not", async t => {
+  const olderError = error => error.code === withheld.code && error.step === 'older-ledger' &&
+    /^the spend ledger is missing or older than the purchase journal and lacks a reserved purchase or a finished move; .* until the current ledger file is put back$/.test(error.message);
+  // Half-reserved after a refused second debit: anchor is open with its debit, payment is closed-refused.
+  for (const deleted of [false, true]) {
+    const w = await wallet(t, 45n), original = w.ledger.reserveKeyed.bind(w.ledger);
+    let blocker;
+    w.ledger.reserveKeyed = (key, ...args) => {
+      if (key === reservationKey(order.purchaseId, 'payment')) blocker = spend(w, 7n);
+      return original(key, ...args);
+    };
+    await assert.rejects(reserve(w), capRefused);
+    w.ledger.release(blocker);
+    assert.deepEqual((await w.journal.read()).reservations.map(r => [r.stage, r.state]),
+      [['anchor', 'open'], ['payment', 'closed-refused']]);
+    const current = readFileSync(w.file, 'utf8');
+    if (deleted) unlinkSync(w.file); else writeFileSync(w.file, JSON.stringify({version: 1, days: {}}));
+    const before = w.bytes(), fresh = w.reopen();
+    await assert.rejects(reserve(fresh, {...order, purchaseId: 'other'}), olderError);
+    await assert.rejects(reserve(fresh, order), olderError);
+    assert.deepEqual(w.bytes(), before);
+    writeFileSync(w.file, current);
+    const restored = w.reopen();
+    await assert.rejects(reserve(restored, {...order, purchaseId: 'other'}), capRefused);
+    await reserve(restored, order);
+    assert.equal(restored.ledger.spentToday(), 39n * dem);
+  }
+  // Normal states: with the current ledger a half-reserved purchase still allows another purchase that fits,
+  // and a purchase refused on its first debit (both closed-refused) allows another purchase too.
+  {
+    const w = await wallet(t, 100n), original = w.ledger.reserveKeyed.bind(w.ledger);
+    let blocker;
+    w.ledger.reserveKeyed = (key, ...args) => {
+      if (key === reservationKey(order.purchaseId, 'payment')) blocker = spend(w, 70n);
+      return original(key, ...args);
+    };
+    await assert.rejects(reserve(w), capRefused);
+    w.ledger.release(blocker);
+    const fresh = w.reopen();
+    await reserve(fresh, {...order, purchaseId: 'other'});
+    assert.equal(fresh.ledger.spentToday(), 59n * dem);
+    await reserve(fresh, order);
+    assert.equal(fresh.ledger.spentToday(), 78n * dem);
+  }
+  {
+    const w = await wallet(t, 100n), original = w.ledger.reserveKeyed.bind(w.ledger);
+    let blocker;
+    w.ledger.reserveKeyed = (key, ...args) => {
+      if (key === reservationKey(order.purchaseId, 'anchor')) blocker = spend(w, 90n);
+      return original(key, ...args);
+    };
+    await assert.rejects(reserve(w), capRefused);
+    w.ledger.release(blocker);
+    const fresh = w.reopen();
+    await reserve(fresh, {...order, purchaseId: 'other'});
+    assert.equal(fresh.ledger.spentToday(), 39n * dem);
+  }
 });
 
 test("An interrupted binding can be retried without changing the debit", async t => {

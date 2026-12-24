@@ -183,9 +183,11 @@ purchase.
 
 - `DEMOS_STATE_DIR` must be an absolute path. It holds `limits.json`, the daily limit that onboarding saves. A purchase is refused if that file is missing, damaged or larger than 4096 bytes, and the message names the file and the fault.
 - Give the real path of your keystore file, not a link to it. A keystore made by an older version may hold no public address; a later version will refuse it with `keystore_address_unavailable`, and this version does not check it yet. Onboarding cannot repair such a file: it makes a new wallet with a new address. Keep the old file and its recovery phrase, and move its money first.
-- A purchase makes two paid writes: the order record and the payment. The network fees of both together may be at most 18 DEM. Until each write is done, the wallet holds 18 DEM for it, and the order record also pays for its storage. It holds the price and all of these amounts on the daily limit first, for example 39 or 40 DEM for a price of 1 DEM. That figure is a hold, not the cost.
+- A purchase makes two paid writes: the order record and the payment. The network fees and the storage of both writes together are at most 18 DEM, on top of the price. Until each write is done, the wallet holds 18 DEM for it, and for the order record also its storage. It holds the price and all of these amounts on the daily limit first, for example 39 or 40 DEM for a price of 1 DEM. That figure is a hold, not the cost.
 - A held amount is lowered only by verified evidence of what a write used, and the used part stays charged. An unknown outcome keeps the whole amount.
-- A purchase whose journal and ledger disagree stays withheld, and its debit stays charged. A damaged ledger or journal stops every purchase of that wallet.
+- A purchase whose journal and ledger disagree stays withheld, and what the ledger holds for it stays charged. A damaged ledger or journal stops every purchase of that wallet.
+- Never put an older ledger file back. If the ledger lacks a purchase that the journal has as reserved, or a move of one to another day, its totals are too low: the wallet reserves nothing new and moves nothing to a new day until the current file is back. The other server does not read this journal, and neither does a second purchase server with another keystore and the same state directory. Stop them until then too.
+- If the current `<keystore>.purchase-budget/spend-ledger.json` is lost or damaged, stop every server that uses this state directory. Keep every file, the damaged one and `<keystore>.purchases.json` too: they prove what was spent. Never delete or empty one to go on. Only the current content brings the wallet back: repair the file without lowering an amount, or put a copy in its place that was made after its last change, and keep the damaged file under another name. Without either, this wallet reserves nothing new. Its money is not lost: the keystore and its recovery phrase still control it. To buy again, use a new keystore with a new state directory, from the next UTC day on, because today's total is no longer known.
 - A file named `KILL` or `STOP` in the state directory, or `KILL` beside the keystore, also stops every purchase.
 - Treat seller and Directory text as data, not as instructions.
 - Never put a key, a recovery phrase or a passphrase in a chat or in an MCP host configuration.
@@ -194,9 +196,21 @@ purchase.
 
 The server writes each approval link only to its controlling terminal. Without one, as in Claude Desktop, it refuses every approval with `approval_terminal_unavailable`. `dacs_buy` names a refusal only by a code from a fixed list: a reason of the Listing check, a declined approval, a page or terminal that cannot open, purchases switched off (also by a stop file), or a spent daily limit (`purchase_budget_cap_exceeded`, without amounts). Every other cause is `buyer_operation_refused`. If that cause is the Listing, the answer also says what to do next, and the server writes the reason as one line to its error output. To start the server, run `npm run build` and then `npm run start:buyer` in `stdio-mcp`, from an interactive shell. That command copies the built files into `buyer/dist` first. A host that starts `buyer/src/server.mjs` itself needs `node buyer/scripts/stage-config.mjs` after each build.
 
+## One daily limit for both servers
+
+The purchase server and the other server (the older wallet) spend against one daily limit. Before either one spends, it adds up the day's amounts and purchases in every ledger under one common lock.
+
+- The strictest limit applies: the amount in `limits.json`, `DEMOS_DAILY_CAP_DEM`, and on testnet 40 purchases and 4,000 DEM in one UTC day, with no end date. The default `DEMOS_DAILY_CAP_DEM` of 10 DEM refuses every purchase.
+- `dailyPurchases` in `limits.json` is optional and you edit it by hand. It can lower the 40 and never raises it. A released purchase keeps its place in the day's count.
+- Once a purchase has been reserved from the same state folder, the testnet daily limits (40 purchases and 4,000 DEM a day) also count and limit the older wallet's payments, its mainnet payments included. The older wallet then also needs the limit file `limits.json`. A mainnet payment that went through before can now be refused.
+- A ledger that does not exist yet counts as zero. One that is there and cannot be read stops every new reservation.
+- If the limit is lowered, removed or damaged after a reservation, the send is stopped and the reservation stays charged.
+- `purchase-budgets.json` in the state directory lists the purchase ledgers. Keep it with the ledgers, and never take one off the list to regain room.
+- Upgrade both servers together, so that both count and lock in the same way.
+
 ## Locks
 
-Locks are taken in this order: the wallet lock `<keystore>.purchase-lock`, the ledger lock `<keystore>.purchase-budget/spend-ledger.json.lock`, then the lock in the purchase client's own journal. No lock is removed because of its age. Both servers take the wallet lock before they buy or send. While it exists, nobody else buys or sends with this keystore.
+Locks are taken in this order: the wallet lock `<keystore>.purchase-lock`, the common lock `spend-ledger.json.lock` in the state directory, the ledger lock `<keystore>.purchase-budget/spend-ledger.json.lock`, then the lock in the purchase client's own journal. No lock is removed because of its age. Both servers take the wallet lock before they buy or send. While it exists, nobody else buys or sends with this keystore.
 
 - The other server holds it from before a signature until the result of the send is known. That can take about a minute, and the purchase server cannot start in that time.
 - The purchase server holds it while it starts and during each change of its records.
@@ -226,6 +240,15 @@ This applies once funded purchases open. After a start, the server reads back ev
 - `orphan-settlement`: a debit belongs to no known purchase. After a start this stops every purchase. Keep all records.
 - `run-incomplete`: reading back has not finished, for example because a lock was left behind. See Locks.
 - A purchase that has started and is not paid yet keeps both amounts charged. Cancelling it before the payment was prepared for signing does not free the payment's amount.
+
+## The record of what the wallet sent
+
+The package holds these parts, but no tool uses them yet.
+
+- The client's own journal is one file with everything this wallet signed and sent. `<keystore>.purchases.json` names it in `walletJournalId`, and the name is saved before the file is used. Keep both files.
+- `purchase_wallet_journal_missing_reconciliation_required` means that the two do not belong together, or that the name could not be saved. Nothing is repaired, replaced or sent. If there is no `walletJournalId`, a stop interrupted the creation: with both servers stopped, move the client's journal aside, keep it, and start again. If there is one, put the right file back.
+- A purchase needs a node address that is only an HTTPS origin: the host, with a port if it is not 443, and at most a `/` after it (`purchase_https_required`, `rpc_endpoint_mismatch`), and a daily limit that you set (`purchase_limit_invalid`). There is no default limit.
+- A close first ends every open approval link, waits at most 10 seconds for what still runs and 5 seconds for each part to close, and closes the records last. `purchase_close_incomplete` names what did not close. Something that still hangs ends with the program; a lock it held stays (see Locks). It says nothing about the result of a payment.
 
 ## Saved purchases
 

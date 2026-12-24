@@ -1,0 +1,164 @@
+// How a purchase composition ends. Every part it opened is registered here and closed once, in one fixed order: first what could start
+// something new, then what still runs, and the records last. Nothing here signs, sends or decides what became of a write.
+import {setTimeout as sleep} from 'node:timers/promises';
+import {types} from 'node:util';
+
+/** The longest `close()` waits for the passes that are running. */
+export const PURCHASE_CLOSE_DRAIN_MS = 10_000;
+/** The longest it waits for one part, or for the step sessions together. The journals and the store have no limit. */
+export const PURCHASE_CLOSE_PART_MS = 5_000;
+const EXIT_MS = 1_000, wait = (ms, signal) => sleep(ms, undefined, {signal});
+const FIRST = ['guard', 'page'], TRANSPORT = 'transportOwner', JOURNALS = ['durableJournal', 'purchaseJournal'], LAST = [...JOURNALS, 'store'];
+const FIXED = [...FIRST, TRANSPORT, ...LAST];
+/** How `trackPageApprovals` registers a page handle on the closer it is given. */
+const approvals = new WeakMap();
+
+const refusal = (code, details, cause) => Object.assign(new Error(code, cause && {cause}), {code}, details && {details});
+const invalid = field => refusal('purchase_composition_invalid', {field});
+
+/**
+ * Creates the closer of one composition. A malformed input throws purchase_composition_invalid with `details.field`, and once the close has
+ * begun `own`, `trackStep` and `enterPass` throw purchase_composition_closed. `exit(code)` is required from the caller so a library never ends
+ * a process that is not its own. `delay(ms, signal)` times the wait for the passes and `partDelay(ms, signal)` the close of a part or a step;
+ * one over its limit fails with purchase_close_timeout. A pass or a close that is still stuck a second after `close()` ends, and keeps the
+ * program running, ends with it through `exit(code)` with a non-zero exit code. The lock it holds then stays, as after a stop.
+ * - own(name, closeFn) registers a part under a new name, trackStep(handle) an open step session until the returned `release()`, and
+ *   enterPass() a running pass until the returned `leave()`.
+ * - close() returns the same promise each time. Before its first await it revokes every open approval link. Then it closes `guard` and `page`,
+ *   waits for the running passes, and closes `transportOwner`, the step sessions, every part with another name (newest first) and the
+ *   records. A journal that fails to close is tried once more. A failure stops nothing: the promise rejects at the end with
+ *   purchase_close_incomplete, `details.failed` and the cause.
+ * - unwind(error) is for a construction that failed. It closes everything newest first, never arms `exit`, and rejects with that same error.
+ */
+export function createCloser({delay = wait, partDelay = wait, exit} = {}) {
+  for (const [field, value] of Object.entries({delay, partDelay, exit})) if (typeof value !== 'function') throw invalid(field);
+  const parts = new Map(), steps = new Map(), passes = new Set(), links = new Set(), stuck = new Set(), failures = [];
+  let ending = null, lastPassLeft;
+  const requireOpen = () => { if (ending) throw refusal('purchase_composition_closed'); };
+
+  async function attempt(name, work, tries = 1) {
+    try { await work(); } catch (error) {
+      if (tries > 1) return attempt(name, work, tries - 1);
+      failures.push({name, error});
+    }
+  }
+  /** Waits for one close up to its limit. What takes longer goes on by itself, and nothing it holds is given back here. */
+  async function inTime(work) {
+    const timer = new AbortController(), closing = (async () => work())(), ended = () => { stuck.delete(closing); };
+    stuck.add(closing);
+    closing.then(ended, ended);
+    try {
+      await Promise.race([closing, partDelay(PURCHASE_CLOSE_PART_MS, timer.signal).then(() => { throw refusal('purchase_close_timeout'); })]);
+    } finally { timer.abort(); }
+  }
+  async function end(names) {
+    for (const name of names) if (parts.has(name))
+      await (LAST.includes(name) ? attempt(name, parts.get(name), JOURNALS.includes(name) ? 2 : 1) : attempt(name, () => inTime(parts.get(name))));
+  }
+  const endSteps = () => Promise.all([...steps.keys()].map(step => attempt('step', () => inTime(() => step.close()))));
+  async function drain() {
+    if (!passes.size) return;
+    const timer = new AbortController(), left = new Promise(resolve => { lastPassLeft = resolve; });
+    try {
+      await attempt('drain', () => Promise.race([left, delay(PURCHASE_CLOSE_DRAIN_MS, timer.signal).then(() => {
+        if (passes.size) throw refusal('purchase_close_timeout');
+      })]));
+    } finally { timer.abort(); }
+  }
+  /** Revokes one link at once. An answer that comes later cannot be waited for here, so it counts as a failure. */
+  function revoke(handle) {
+    const answer = handle.cancel();
+    if (typeof answer?.then !== 'function') return;
+    Promise.resolve(answer).catch(() => {});
+    throw invalid('cancel');
+  }
+  /** Begins the close once. The promise exists before anything else runs, so a part that closes again gets the same one. */
+  function begin(run, allowExit = false) {
+    if (ending) return ending;
+    let settle;
+    ending = new Promise(resolve => { settle = resolve; });
+    for (const handle of links) try { revoke(handle); } catch (error) { failures.push({name: 'approval', error}); }
+    settle(run().then(() => {
+      // This timer keeps nothing running. It fires only while something else does.
+      if (allowExit) setTimeout(() => { if (stuck.size || passes.size) exit(Number(process.exitCode) || 1); }, EXIT_MS).unref();
+      const errors = failures.map(({error}) => error), failed = failures.map(({name}) => name);
+      if (errors.length) throw refusal('purchase_close_incomplete', {failed}, errors.length > 1 ? new AggregateError(errors) : errors[0]);
+    }));
+    return ending;
+  }
+
+  const closer = Object.freeze({
+    own(name, closeFn) {
+      requireOpen();
+      if (typeof name !== 'string' || !name || parts.has(name)) throw invalid('name');
+      if (typeof closeFn !== 'function') throw invalid('closeFn');
+      parts.set(name, closeFn);
+    },
+    trackStep(handle) {
+      requireOpen();
+      if (typeof handle?.close !== 'function' || steps.has(handle)) throw invalid('handle');
+      const registration = {};
+      steps.set(handle, registration);
+      return () => { if (steps.get(handle) === registration) steps.delete(handle); };
+    },
+    enterPass() {
+      requireOpen();
+      const pass = {};
+      passes.add(pass);
+      return () => { if (passes.delete(pass) && !passes.size) lastPassLeft?.(); };
+    },
+    closing: () => ending !== null,
+    close: () => begin(async () => {
+      await end(FIRST);
+      await drain();
+      await end([TRANSPORT]);
+      await endSteps();
+      await end([...[...parts.keys()].filter(name => !FIXED.includes(name)).reverse(), ...LAST]);
+    }, true),
+    async unwind(error) {
+      await begin(async () => { await endSteps(); await end([...parts.keys()].reverse()); }).catch(() => {});
+      throw error;
+    },
+  });
+  approvals.set(closer, {links, requireOpen});
+  return closer;
+}
+
+/** The member of a page handle that is missing or has another form. An async cancel cannot revoke a link before the first await. */
+function faultOf({activate, cancel, decision, takeSelection}, isRenewal) {
+  if (typeof cancel !== 'function' || types.isAsyncFunction(cancel)) return 'cancel';
+  if (typeof activate !== 'function') return 'activate';
+  if (!types.isPromise(decision)) return 'decision';
+  return isRenewal && typeof takeSelection !== 'function' ? 'takeSelection' : undefined;
+}
+
+/**
+ * The approval page with every link it prepares registered on `closer`. Returns `{prepare}`, with `prepareReapproval` when the page has it.
+ * Both pass their input on unchanged. They hand out nothing once the close has begun (purchase_composition_closed) or when the page's handle
+ * is malformed (purchase_composition_invalid). An answered or cancelled link is let go; an approved renewal is held until its caller cancels
+ * it, because its selection can still be used.
+ */
+export function trackPageApprovals(page, closer) {
+  const {links, requireOpen} = approvals.get(closer) ?? {};
+  if (!links) throw invalid('closer');
+  if (typeof page?.prepare !== 'function') throw invalid('page');
+  function register(handle, isRenewal) {
+    try {
+      const field = faultOf(handle ?? {}, isRenewal);
+      if (field) throw invalid(field);
+      requireOpen();
+    } catch (error) {
+      // This link was never shown. It is revoked all the same, and the refusal does not wait for that.
+      if (typeof handle?.cancel === 'function') (async () => handle.cancel())().catch(() => {});
+      throw error;
+    }
+    links.add(handle);
+    const letGo = () => { links.delete(handle); };
+    handle.decision.then(answer => { if (!isRenewal || answer !== 'approved') letGo(); }, letGo);
+    return isRenewal ? {...handle, cancel() { handle.cancel(); letGo(); }} : handle;
+  }
+  const tracked = {async prepare(input) { requireOpen(); return register(await page.prepare(input), false); }};
+  if (typeof page.prepareReapproval === 'function')
+    tracked.prepareReapproval = async input => { requireOpen(); return register(await page.prepareReapproval(input), true); };
+  return Object.freeze(tracked);
+}

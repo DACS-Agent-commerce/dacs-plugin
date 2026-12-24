@@ -8,13 +8,14 @@
 // operator to reconcile and remove it.
 //
 // Version 3 document:
-//   { version: 3, revision: n, active: entryId | null, store?: { identity },
+//   { version: 3, revision: n, active: entryId | null, store?: { identity }, walletJournalId?: identity,
 //     entries:   { [entryId]: { payment: <state>, agreementAnchor: <state> } },
 //     reservations?: [...], moves?: [...], settlementIntents?: [...], approvals?: {...}, useIntents?: {...},
 //     approvalArchive?: <SHA-256> }
 //   <state> is one of approved, issued, done, failed. A wallet entry also holds termsHash, state,
 //   reservation, payee, amountOs and feeCeilingOs together. An entryId is the SDK's purchase ID, and
-//   `reservation` is that same ID. `store` names the wallet's SQLite purchase store (purchase-store.mjs).
+//   `reservation` is that same ID. `store` names the wallet's SQLite purchase store (purchase-store.mjs), and
+//   `walletJournalId` the wallet's record of what it sent (wallet-journal.mjs).
 // Approval maps have their own strict record validator. The journal schema checks all other keys.
 // Finished approvals move to `<realpath(keystore)>.purchase-approvals.json` (0600), which `approvalArchive` seals.
 // Nothing is deleted: the archive is written first, and the journal drops only what it reads back there.
@@ -63,6 +64,7 @@ export const JOURNAL_RECORD_SCHEMA = deepFreeze({fields: {
   revision: {kind: 'revision'},
   active: {kind: 'active'},
   store: {optional: true, fields: {identity: {kind: 'identity'}}},
+  walletJournalId: {kind: 'identity', optional: true},
   entries: {each: {
     fields: Object.fromEntries(TRANSMITTING_KEYS.map(key => [key, {kind: 'writeState'}])),
     group: {
@@ -300,12 +302,12 @@ const historyFull = (purchaseId, state, step) => journalError('purchase_history_
   {purchaseId, payment: paymentOf(state), message: fullText(purchaseId, state, step)});
 /** Compare other purchases at their closed sizes, even in an older journal already short of room. */
 function bytesWithout(document, id) {
-  const {entries, approvals = {}, useIntents = {}, reservations = [], moves = [], settlementIntents = [], store} = document;
+  const {entries, approvals = {}, useIntents = {}, reservations = [], moves = [], settlementIntents = [], store, walletJournalId} = document;
   const keys = ['anchor', 'payment'].map(stage => JSON.stringify([id, stage]));
   const drop = map => Object.fromEntries(Object.entries(map).filter(([key]) => key !== id));
   const closing = otherClosings(document, id);
   const section = jsonBytes({approvals: drop(approvals), useIntents: drop(useIntents)}) + closing.section;
-  const file = section + closing.other + jsonBytes([store, drop(entries), ...[reservations, moves, settlementIntents].map(rows => rows.filter(row => !keys.includes(row.key)))]);
+  const file = section + closing.other + jsonBytes([store, walletJournalId, drop(entries), ...[reservations, moves, settlementIntents].map(rows => rows.filter(row => !keys.includes(row.key)))]);
   return {section, file};
 }
 /** Other purchases and further renewals must leave enough room for the payment's result. */
@@ -318,8 +320,8 @@ function keepRoom(next, {id, others, round}) {
 
 /** Project the reservation lane's live fields without treating an unreadable operator log as an empty one. */
 export function laneView(document) {
-  const {revision, entries, reservations = [], moves = [], settlementIntents = []} = document;
-  const view = {revision, ...(document.store && {store: document.store}), entries, reservations, moves, settlementIntents};
+  const {revision, store, walletJournalId, entries, reservations = [], moves = [], settlementIntents = []} = document;
+  const view = {revision, ...(store && {store}), ...(walletJournalId && {walletJournalId}), entries, reservations, moves, settlementIntents};
   if (Object.hasOwn(document, 'resolutionAudit')) {
     try { view.resolutionAudit = document.resolutionAudit ?? null; } catch { view.resolutionAudit = null; }
   }
@@ -730,4 +732,24 @@ export function createPurchaseJournal({keystorePath, fsImpl = nodeFs}) {
   }
   return Object.freeze({open, read, update, withLock, updateUnderOwner, isLive, isInOwnerCallback, liveView, approvalView, updateApprovals,
     archiveApprovals, archivedApproval, releaseIssuedPayment});
+}
+
+const compositionInvalid = field => journalError('purchase_composition_invalid', undefined, {details: {field}});
+/** Answers `{id, revision}`: the identity this journal records of the wallet journal, undefined until there is one, and the journal's revision.
+ * Throws purchase_composition_invalid unless `owner` is live and inside its withLock callback, which needs an open journal. */
+export function readWalletJournalIdentity(journal, owner) {
+  if (!journal.isInOwnerCallback(owner)) throw compositionInvalid('owner');
+  const {walletJournalId: id, revision} = journal.liveView();
+  return {id, revision};
+}
+/** Records `id` as that identity, once, and resolves the recorded one. The same id again writes nothing. Refuses purchase_composition_invalid
+ * for a malformed id or owner, and purchase_wallet_journal_missing_reconciliation_required for another id or a save that failed. */
+export async function recordWalletJournalIdentity(journal, owner, id) {
+  if (!LEAVES.identity(id)) throw compositionInvalid('id');
+  const recorded = readWalletJournalIdentity(journal, owner), code = 'purchase_wallet_journal_missing_reconciliation_required';
+  if (recorded.id === id) return id;
+  if (recorded.id !== undefined) throw journalError(code);
+  try {
+    return (await journal.update(document => { document.walletJournalId = id; }, {expectedRevision: recorded.revision, owner})).walletJournalId;
+  } catch (cause) { throw journalError(code, cause); }
 }

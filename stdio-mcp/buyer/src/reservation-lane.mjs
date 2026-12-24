@@ -13,6 +13,8 @@ const BAD_REQUEST = 'purchase_settlement_invalid_request';
 const UNPROVEN = 'purchase_release_unproven';
 /** Settlement IDs with this prefix belong to the unsent Start release alone. */
 export const UNSENT = 'unsent:';
+/** Starts the ID of a move that a repeated reservation makes itself. The day follows it. */
+const RESTART = 'restart:';
 const TERMINAL = ['agreement_rejected', 'cancelled', 'expired'];
 const HELD = ['pending', 'unsigned-authorized', 'signed', 'signed-held', 'dispatch-withheld'];
 /** The members of each outcome kind besides `kind`. */
@@ -21,6 +23,9 @@ const OUTCOMES = {held: ['state'], unknown: [], executed: ['feeOs'], 'failed-unu
 const ZERO = {priceOs: 0n, networkFeeOs: 0n, storageFeeOs: 0n};
 const RETRY_LATER = 'purchase_budget_clock_behind_retry_later';
 const DAY_CHANGED = 'purchase_reservation_day_changed';
+const LOCKED = 'purchase_budget_locked_reconcile_before_retry';
+/** Refusals of a debit or a move that can pass on a later try. */
+const PASSING = [CAP, LOCKED, RETRY_LATER, DAY_CHANGED];
 const active = row => row.state === 'open' || row.state === 'linked';
 const validId = id => typeof id === 'string' && id.length > 0 && id.length <= MAX_ID_LENGTH;
 const count = n => Number.isSafeInteger(n) && n >= 0;
@@ -28,6 +33,12 @@ const plain = v => !!v && typeof v === 'object' && Object.getPrototypeOf(v) === 
 const sameParts = (row, parts, field = 'parts') => Object.entries(parts).every(([name, value]) => row[field][name] === String(value));
 const moved = (record, id) => record.moves.some(event => event.id === id);
 const sameMove = (a, b) => a.key === b.key && a.moveId === b.moveId;
+/** Whether the ledger took the settlement of this row. A row whose key, release or retained amounts do not match says nothing about them. */
+const reachedLedger = (records, row) => row.key === stageKey(row.purchaseId, row.stage) &&
+  records.some(r => r.key === row.key && r.settlements.some(event => event.id === row.settlementId &&
+    event.released === row.release && sameParts(row, event.retained, 'retained')));
+/** Whether this row belongs to the unsent Start release, which writes the prefix in both of its IDs. */
+const isUnsentRelease = row => row.intentId.startsWith(UNSENT) && row.settlementId.startsWith(UNSENT);
 
 function refuse(code = INVALID, cause) {
   throw Object.assign(new Error(code, {cause}), {code});
@@ -60,7 +71,7 @@ function provenUntaken(move, moves, record, intent) {
 }
 
 // A purchase can recover missing debits, unfinished moves or moves wrongly marked done. No exception grants coverage.
-// Every settled ledger event needs its `done` settlement intent; `settling` admits a matching open one for completion.
+// Every settled ledger event needs its `done` settlement intent, and every `done` intent its event; `settling` admits a matching open one for completion.
 function compare(view, records, purchaseId, {parts, moveId, settling} = {}) {
   const stages = {};
   const pending = [];
@@ -69,13 +80,17 @@ function compare(view, records, purchaseId, {parts, moveId, settling} = {}) {
   const rows = view.reservations.filter(r => r.purchaseId === purchaseId);
   const settled = view.settlementIntents.filter(i => i.purchaseId === purchaseId);
   if (rows.some(r => r.binding && !active(r))) withhold(null, 'binding on a closed reservation');
-  if (settled.some(i => i.state === 'open' && i.settlementId.startsWith(UNSENT) && !settling?.(i))) withhold(null, 'unsent release pending');
+  if (settled.some(i => i.state === 'open' && isUnsentRelease(i) && !settling?.(i))) withhold(null, 'unsent release pending');
+  // A settlement that was started and never reached the ledger holds the whole purchase for every caller. An unsent release finishes its own rows.
+  const unfinished = settled.find(i => i.state === 'open' && !isUnsentRelease(i) && !reachedLedger(records, i));
+  if (unfinished) withhold(unfinished.stage, 'settlement intent absent from history');
   for (const stage of STAGES) {
     const key = stageKey(purchaseId, stage);
     const record = records.find(r => r.key === key);
     const intents = rows.filter(r => active(r) && r.stage === stage);
     const [intent] = intents;
-    if (intent && parts && !sameParts(intent, parts[stage])) refuse(CONFLICT);
+    // A new try carries the amounts of the current reservation and of every refused one.
+    if (parts && rows.some(r => r.stage === stage && (r === intent || r.state === 'closed-refused') && !sameParts(r, parts[stage]))) refuse(CONFLICT);
     if (intents.length > 1 || (intent && (intent.key !== key || !validId(intent.intentId)))) withhold(stage, 'reservation intent mismatch');
     if (intent && view.reservations.some(r => r !== intent && r.intentId === intent.intentId)) withhold(stage, 'reservation intent mismatch');
     if (intent?.binding && (!record || !validBinding(stage, intent.binding) ||
@@ -91,6 +106,9 @@ function compare(view, records, purchaseId, {parts, moveId, settling} = {}) {
       if (!parts || intent.state !== 'open') withhold(stage, 'intent without record');
       missing = true;
     }
+    // A ledger older than the journal shows a settled stage as still reserved, and a done row under another key or values does not match it.
+    if (settled.some(i => i.stage === stage && i.state === 'done' && !reachedLedger(records, i)))
+      withhold(stage, 'settlement absent from history');
     const moves = view.moves.filter(m => m.key === key);
     const notTaken = moves.filter(m => !record || !moved(record, m.moveId));
     if (moves.some(m => !intent || m.stage !== stage) ||
@@ -137,7 +155,7 @@ function newIntent(purchaseId, stage, key, amounts) {
  */
 export function createReservationLane(options) {
   const {ledger, journal} = options;
-  for (const name of ['clock', 'isVerifiedEvidence', 'currentHistorySeq', 'readUnsentStart']) {
+  for (const name of ['clock', 'isVerifiedEvidence', 'currentHistorySeq', 'readUnsentStart', 'stopCheck']) {
     if ((name === 'clock' || Object.hasOwn(options, name)) && typeof options[name] !== 'function') refuse();
   }
   const registry = new Map();
@@ -158,11 +176,18 @@ export function createReservationLane(options) {
       edit(doc);
     });
   }
-  async function closeRefused(owner, stages, key, error) {
+  /**
+   * After a refused debit or move: closes the intent of each stage without a debit and, in the same save, takes back the
+   * move of the other stage that this reservation asked for. A move the ledger has taken stays. Then throws the refusal.
+   */
+  async function closeRefused(owner, stages, error, key) {
     try {
-      if (ledger.keyed(key)) refuse(WITHHELD, error);
-      const absent = Object.values(stages).filter(s => !ledger.keyed(s.key));
+      if (key && ledger.keyed(key)) refuse(WITHHELD, error);
+      const records = ledger.keyedAll(), own = Object.values(stages), absent = own.filter(s => !records.some(r => r.key === s.key));
+      const untaken = row => row.state === 'open' && row.moveId.startsWith(RESTART) && own.some(s => s.key === row.key) &&
+        records.some(r => r.key === row.key && !moved(r, row.moveId));
       await write(owner, doc => {
+        doc.moves = doc.moves.filter(row => !untaken(row));
         for (const row of doc.reservations) {
           if (row.state === 'open' && absent.some(s => s.intent.intentId === row.intentId && s.key === row.key)) {
             row.state = 'closed-refused';
@@ -187,7 +212,7 @@ export function createReservationLane(options) {
     const {purchaseId, priceOs, storageReserveOs} = inputs(request, 'purchaseId');
     if (typeof priceOs !== 'bigint' || priceOs <= 0n || typeof storageReserveOs !== 'bigint' || storageReserveOs < 0n) refuse();
     const parts = reservationParts(priceOs, storageReserveOs);
-    const {stages} = inspect(purchaseId, {parts});
+    const {stages, pending} = inspect(purchaseId, {parts});
     let day = todayFor(stages);
     const additions = [];
     let need = 0n;
@@ -199,9 +224,21 @@ export function createReservationLane(options) {
         additions.push(row.intent);
       }
     }
-    if (need) ledger.check(need, 'purchase', day);
+    // Both debits of a purchase are on one day. After a restart the saved one may be on an earlier day: it moves first, if both fit.
+    // It may leave a day that takes no new debit. A ledger that lost the day, or cannot be read, has refused in `inspect`.
+    const moveId = RESTART + day, due = need ? dueMoves(stages, moveId, day) : [];
+    checkFits(purchaseId, stages, due, day, need);
+    if (STAGES.some(s => stages[s].intent.state === 'open')) ledger.checkDebitLock();
     if (additions.length) await write(owner, doc => { doc.reservations.push(...additions); }, additions);
+    if (need && (due.length || pending.length)) {
+      try { await moveToToday(owner, {purchaseId, moveId}, {parts, need}); } catch (error) {
+        if (PASSING.includes(error.code)) return closeRefused(owner, stages, error);
+        throw error;
+      }
+    }
     requireOwner(owner);
+    // Midnight may have passed during the move. The missing debit joins the one that moved.
+    if (due.length) ({day} = ledger.keyed(due[0].key));
     /** Charges the day that was checked. After midnight the ledger writes nothing, and the new day is checked first. A second change refuses. */
     const debit = (key, amounts) => {
       const charge = () => ledger.reserveKeyed(key, amounts, 'purchase', day);
@@ -217,7 +254,8 @@ export function createReservationLane(options) {
         // An unlinked debit may be left from a call whose save failed. The ledger counts it once and saves it again.
         pair[stage] = stages[stage].intent.state === 'linked' ? record : debit(key, parts[stage]);
       } catch (error) {
-        if (error.code === CAP || error.code === CONFLICT) return closeRefused(owner, stages, key, error);
+        // A taken lock also refuses to save a debit again that is already there. That debit stays as it is.
+        if (PASSING.includes(error.code) || error.code === CONFLICT) return closeRefused(owner, stages, error, error.code === LOCKED ? undefined : key);
         throw error;
       }
     }
@@ -244,25 +282,51 @@ export function createReservationLane(options) {
     return due;
   }
   /**
+   * An intent is linked or bound, left open alone after a refused second debit, or a move marked done, only after the ledger is on disk,
+   * and no record is ever removed. One that the ledger lacks therefore shows a missing or older ledger file. Its totals are too low,
+   * so no debit is added and none moves to another day. A done move of `purchaseId` itself does not count here: `compare` decides whether
+   * that purchase may repair it.
+   */
+  function requireCurrentLedger(purchaseId) {
+    const records = ledger.keyedAll(), {reservations, moves} = journal.liveView(), own = STAGES.map(stage => stageKey(purchaseId, stage));
+    const lacks = (key, moveId) => !records.some(r => r.key === key && (!moveId || moved(r, moveId)));
+    const loneOpen = row => row.state === 'open' &&
+      !reservations.some(other => other.purchaseId === row.purchaseId && other.stage !== row.stage && active(other));
+    if (reservations.some(row => active(row) && (row.state === 'linked' || row.binding || loneOpen(row)) && lacks(row.key)) ||
+        moves.some(m => m.state === 'done' && !own.includes(m.key) && lacks(m.key, m.moveId))) {
+      throw Object.assign(new Error('the spend ledger is missing or older than the purchase journal and lacks a reserved purchase or a finished move; ' +
+        'nothing more can be reserved until the current ledger file is put back'), {code: WITHHELD, step: 'older-ledger'});
+    }
+  }
+  /** What moves, and `need` more, must fit `today` like a new purchase, in every counted ledger. A purchase that counts today keeps its place. */
+  function checkFits(purchaseId, stages, due, today, need = 0n) {
+    const held = due.flatMap(m => Object.values(stages[m.stage].record.remaining));
+    if (!due.length && !need) return;
+    requireCurrentLedger(purchaseId);
+    ledger.check(held.reduce((sum, amount) => sum + amount, need), 'purchase', today, purchaseId);
+  }
+  /**
    * Move a purchase charged to an earlier day to today. Only the ledger's record makes a move done: a saved move
    * the ledger never took is asked for again, or withdrawn if the stage is charged today. A saved move it did take
    * is marked done in the same commit that saves new rows, so a stop never leaves a stage with two open rows.
+   * With `parts` and `need`, the one debit of a purchase whose other debit is missing moves, if both fit today.
    */
-  async function rolloverIfDue(owner, request, repeat = false) {
+  async function moveToToday(owner, request, {parts, need, repeat = false} = {}) {
     requireOwner(owner);
     const {purchaseId, moveId} = inputs(request, 'purchaseId', 'moveId');
-    const {stages, pending, untaken} = inspect(purchaseId, {moveId});
+    const {stages, pending, untaken} = inspect(purchaseId, {parts, moveId});
     const today = todayFor(stages);
     const due = dueMoves(stages, moveId, today);
-    // What moves must fit today like a new purchase, in both ledgers, before a move is saved.
-    const held = due.flatMap(m => Object.values(stages[m.stage].record.remaining));
-    if (due.length) ledger.check(held.reduce((sum, amount) => sum + amount, 0n), 'purchase', today);
+    // Before a move is saved.
+    checkFits(purchaseId, stages, due, today, need);
     const withdrawn = untaken.filter(row => row.state === 'done' || !due.some(m => sameMove(m, row)));
     const added = due.filter(m => !pending.some(row => sameMove(row, m)));
     const taken = pending.filter(row => !untaken.includes(row));
     const markDone = (doc, done) => {
       for (const row of doc.moves) if (done.some(m => sameMove(m, row))) row.state = 'done';
     };
+    // The call that moved these may have failed to save the ledger. A move counts as done only once that is on disk.
+    if (taken.length) ledger.saveAgain();
     if (withdrawn.length || added.length || taken.length) await write(owner, doc => {
       doc.moves = doc.moves.filter(row => !withdrawn.some(m => sameMove(m, row)));
       markDone(doc, taken);
@@ -273,11 +337,12 @@ export function createReservationLane(options) {
       try { ledger.rollover(m.key, m.moveId, today); } catch (error) {
         if (error.code !== DAY_CHANGED || repeat) throw error;
         // Midnight passed and nothing has moved: check the new day before asking for the saved rows again. A second change refuses.
-        return rolloverIfDue(owner, request, true);
+        return moveToToday(owner, request, {parts, need, repeat: true});
       }
     }
     if (due.length) await write(owner, doc => markDone(doc, due));
   }
+  const rolloverIfDue = (owner, request) => moveToToday(owner, request);
 
   function coveredPair(purchaseId) {
     const {stages} = inspect(purchaseId);
@@ -289,6 +354,29 @@ export function createReservationLane(options) {
     const {purchaseId, stage} = inputs(request, 'purchaseId');
     if (!STAGES.includes(stage)) refuse();
     ledger.egressSnapshot(coveredPair(purchaseId)[stage].key, stage);
+  }
+  /**
+   * Resolves when a purchase that is already reserved may ask for its payment approval. Runs under the caller's live owner,
+   * takes no lock, reserves and writes nothing, and is no permission to pay. Terms, hash, fee and storage come from the
+   * durable operation. There is no `await` here, so nothing changes between the first check and the answer.
+   */
+  async function checkBudget(terms, feeCeiling, anchorCeilingOs, purchaseId, {owner, termsHash} = {}) {
+    requireOwner(owner);
+    if (!options.stopCheck || options.stopCheck()) refuse('funded_purchase_unavailable');
+    if (typeof anchorCeilingOs !== 'bigint' || anchorCeilingOs <= 0n) refuse('purchase_storage_reserve_required');
+    const amountOs = terms?.price?.amountOs;
+    if (typeof amountOs !== 'string' || !/^[1-9][0-9]*$/.test(amountOs)) refuse();
+    const parts = reservationParts(BigInt(amountOs), anchorCeilingOs);
+    if (feeCeiling !== String(parts.payment.networkFeeOs)) refuse('purchase_authority_refused');
+    const {entries, settlementIntents} = journal.liveView();
+    const entry = Object.hasOwn(entries, purchaseId) && entries[purchaseId];
+    const saved = {state: 'started', agreementAnchor: 'done', payment: 'approved', termsHash, amountOs, feeCeilingOs: feeCeiling,
+      payee: terms.seller?.payee, reservation: purchaseId};
+    const field = entry ? Object.keys(saved).find(name => entry[name] !== saved[name]) : 'record';
+    if (field) throw Object.assign(new Error(INVALID), {code: INVALID, field});
+    const {stages} = inspect(purchaseId, {parts});
+    if (!STAGES.every(stage => stages[stage].record) || settlementIntents.some(i => i.purchaseId === purchaseId && i.state === 'open')) refuse(WITHHELD);
+    ledger.checkPurchase(0n, 'purchase');
   }
   function registered(step, stage) {
     if (!step || !journal.isLive(step.owner) || !step.snapshots.has(stage)) refuse();
@@ -347,6 +435,8 @@ export function createReservationLane(options) {
   const markDone = (owner, rows) => journal.updateUnderOwner(owner, doc => {
     for (const i of doc.settlementIntents) if (rows.some(r => r.key === i.key && r.intentId === i.intentId)) i.state = 'done';
   });
+  /** Completes intents whose events the ledger already holds. The call that wrote them may have failed to save the ledger. */
+  const completeSaved = async (owner, rows) => { ledger.saveAgain(); await markDone(owner, rows); };
   /** Closes a refused settlement intent with the refusal's code; when that cannot be shown safe or written, the intent stays open. */
   async function closeIntent(owner, row, error) {
     try {
@@ -385,7 +475,7 @@ export function createReservationLane(options) {
     if (prior) {
       if (prior.state === 'open' && !record.settlements.some(e => e.id === settlementId)) refuse(WITHHELD);
       if (!sameParts(prior, retained, 'retained') || !prior.release) refuse('purchase_reservation_id_conflict');
-      if (prior.state === 'open') await markDone(owner, [prior]);
+      if (prior.state === 'open') await completeSaved(owner, [prior]);
       return record;
     }
     if (record.released) refuse('purchase_reservation_released');
@@ -414,7 +504,7 @@ export function createReservationLane(options) {
       try {
         compare(view, records, purchaseId, {settling: i => !i.settlementId.startsWith(UNSENT)});
         const open = view.settlementIntents.filter(i => i.purchaseId === purchaseId && i.state === 'open');
-        const lost = open.find(i => !records.some(r => r.key === i.key && r.settlements.some(e => e.id === i.settlementId)));
+        const lost = open.find(i => !reachedLedger(records, i));
         if (lost) withhold(lost.stage, 'settlement intent absent from history');
         completions.push(...open);
         matched.push(...records.filter(r => r.purchaseId === purchaseId));
@@ -423,7 +513,7 @@ export function createReservationLane(options) {
         unmatched.push(Object.freeze({purchaseId, stage: error.stage, reason: error.reason}));
       }
     }
-    if (completions.length) await markDone(owner, completions);
+    if (completions.length) await completeSaved(owner, completions);
     return Object.freeze({matched: Object.freeze(matched), unmatched: Object.freeze(unmatched)});
   }
 
@@ -483,7 +573,8 @@ export function createReservationLane(options) {
     if (rows[0].state === 'open') for (const n of [0, 1]) if (!events[n].length) ledger.settle(keys[n], ids[n], ZERO, {release: true});
     const [anchor, payment] = keys.map(key => ledger.keyed(key));
     if (![anchor, payment].every((r, n) => r.released && r.settlements.length === 1 && r.settlements[0].id === ids[n])) refuse(UNPROVEN);
-    if (rows[0].state === 'open') await markDone(owner, rows);
+    // With both events there from an earlier call, nothing above has saved the ledger.
+    if (rows[0].state === 'open') await (events.every(seen => seen.length) ? completeSaved : markDone)(owner, rows);
     return Object.freeze({anchor, payment});
   }
 
@@ -511,6 +602,6 @@ export function createReservationLane(options) {
     queue = result.catch(() => {});
     return result;
   };
-  return Object.freeze({reserveForPurchase, bindReservedWrite, rolloverIfDue, coverage, registerStep, egressAllowed, releasedStages,
+  return Object.freeze({reserveForPurchase, bindReservedWrite, rolloverIfDue, coverage, registerStep, egressAllowed, checkBudget, releasedStages,
     settleStage: queued(settleStage), releaseUnsentStart: queued(releaseUnsentStart), reconcileAtOpen: queued(reconcileAtOpen)});
 }
