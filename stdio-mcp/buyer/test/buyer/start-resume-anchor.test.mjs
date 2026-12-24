@@ -72,7 +72,7 @@ test('a used anchor slot needs the full retained request for live continuation a
 
   await t.test('at deadline with issued slot makes zero end calls', async t => {
     const w = await createStartWorld(t, { realReconciliation: true });
-    w.on('guard.finalCheck', (run, { phase }) => { if (phase === 'sign') throw coded('stop_after_claim'); return run(); });
+    w.on('guard.finalCheck', (run, { phase }) => { if (phase === 'broadcastTx') throw coded('stop_after_claim'); return run(); });
     const f = await finished(w, await w.buy());
     assert.equal((await w.saved(f.id)).writeState, 'issued');
     w.advance(Date.parse(f.operation.expiresAt) - w.clock.now() + 1000);
@@ -133,13 +133,13 @@ test('a prepared anchor asks on a new page and sends one CREATE while a recorded
 
   await t.test('anchorReopen with issued slot sends nothing', async t => {
     const world = await createStartWorld(t, { realReconciliation: true });
-    world.on('guard.finalCheck', (run, { phase }) => { if (phase === 'sign') throw coded('stop_after_claim'); return run(); });
+    world.on('guard.finalCheck', (run, { phase }) => { if (phase === 'broadcastTx') throw coded('stop_after_claim'); return run(); });
     const first = await finished(world, await world.buy());
-    assert.equal((await world.saved(first.id)).writeState, 'issued');
+    assert.deepEqual([(await world.saved(first.id)).writeState, sentOf(first.effects)], ['issued', { ...ONE_CREATE, broadcasts: 0 }]);
     const before = { pages: world.pages.length, permits: world.count('bridgeWallet.authorizePaidWrite'), claims: world.count('guard.claimPreparedWrite') };
     const held = await createStartResume(lastStartResumeParts())({ purchaseId: first.id, operationId: first.id, stage: 'anchorReopen', approval: 1 });
     assert.equal(held.status, 'agreement_pending');
-    assert.deepEqual([world.pages.length, world.count('bridgeWallet.authorizePaidWrite'), world.count('guard.claimPreparedWrite'), sentOf(world.effects())], [before.pages, before.permits, before.claims, NOTHING]);
+    assert.deepEqual([world.pages.length, world.count('bridgeWallet.authorizePaidWrite'), world.count('guard.claimPreparedWrite'), sentOf(world.effects())], [before.pages, before.permits, before.claims, sentOf(first.effects)]);
   });
 });
 

@@ -92,8 +92,10 @@ function blockingWrite({ entries, useIntents = {}, settlementIntents = [] }, exc
   for (const [stage, name] of Object.entries(SLOTS)) {
     const id = ids.find(each => {
       const slot = useIntents[each]?.[name];
-      // Only a slot saved as approved is not claimed yet. One without a state, or with another one, counts as claimed.
-      return entries[each]?.[MARKS[stage]] === 'issued' || (slot && slot.writeState !== 'approved' && !settled(each, stage));
+      // Only a slot saved as approved is not claimed yet. One without a state, or with another one, counts as claimed. An unsent order record
+      // is closed last, once its purchase has ended and the client gave the wallet back.
+      const isFree = slot?.writeState === 'approved' || (slot?.writeState === 'unsent' && slot.closed);
+      return entries[each]?.[MARKS[stage]] === 'issued' || (slot && !isFree && !settled(each, stage));
     });
     if (id) return { id, stage };
   }

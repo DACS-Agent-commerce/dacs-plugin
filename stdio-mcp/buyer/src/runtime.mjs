@@ -322,7 +322,7 @@ export function createPurchaseFactory(config, seams = {}) {
     if (closed) throw closedNow();
     const closer = createCloser({ exit: seams.exit ?? (code => process.exit(code)) }), attemptAbort = new AbortController(), closeSignal = attemptAbort.signal;
     activeCloser = closer; activeAbort = attemptAbort;
-    let unwinding = false, boundReaders = null, boundSavedPurchases = null, walletJournal = null, attachment = null, port = null;
+    let unwinding = false, boundReaders = null, boundSavedPurchases = null, walletJournal = null, attachment = null, port = null, reconciliation = null;
     clearForwarding = () => { boundReaders = null; boundSavedPurchases = null; if (port && attachment) portInternals.get(port).detach(attachment); };
     try {
       const address = readKeystoreAddress(config.keystorePath), keystoreRealPath = realpathSync(config.keystorePath), ownClaim = claimForAddress(address), accountId = `local:${address}`;
@@ -404,7 +404,8 @@ export function createPurchaseFactory(config, seams = {}) {
         sellerTransport: createSourceDemoSellerTransport({ authority, binding, effectBoundary: router, sessionPolicyFor,
           endpointProofFor: () => { throw new dacsClient.OperationError('endpoint_proof_unavailable', 'no seller endpoint proof is available'); },
           delegatedCommandsFor: makeDelegatedCommands({ db, accountId, address, ownClaim, binding: sdkAdmission.binding, closer, stopped, createDelegatedPurchaseApprovalReader: dacsClient.createDelegatedPurchaseApprovalReader }) }),
-        walletAgreement: Object.freeze({ rpcUrl, network: protocolNetwork, journal: durableJournal, sourceCapability, bridgeFor }), nativeAgreementPayment: sourceCapability,
+        walletAgreement: Object.freeze({ rpcUrl, network: protocolNetwork, journal: durableJournal, sourceCapability, bridgeFor,
+          readAgreementDelivery: request => reconciliation?.readAgreementDelivery(request) ?? { complete: false } }), nativeAgreementPayment: sourceCapability,
         nativePaymentEvidence: dacsClient.createNativePaymentEvidenceConsumer({ rpcUrl, sourceCapability: evidenceSourceCapability, fetchImpl: owner.fetchImpl, now: () => clock.now() }),
         nativeSellerCommitment: dacsClient.createDevnetNativeCommitmentCapability({ authority, binding }),
         demDeliveryContext: dacsClient.createDemDeliveryContextRouteCaller({ authority, binding }),
@@ -417,7 +418,7 @@ export function createPurchaseFactory(config, seams = {}) {
       const { service, protocol, readers } = builtService;
       for (const name of ['operation', 'operationByKey', 'history', 'token']) if (!isFn(readers?.[name])) throw invalid(`readers.${name}`);
       const recoveryReaders = createRecoveryReaders({ readers, durableJournal, walletIdentity: { network: owner.getContext().network, chainIdentity: config.expectedChainIdentity, address }, service, accountId, closeSignal });
-      const reconciliation = createReconciliation({ journal, ledger, lane, readers: forwardingReaders, settlementEvidence });
+      reconciliation = createReconciliation({ journal, ledger, lane, readers: forwardingReaders, settlementEvidence, service, accountId });
       await journal.withLock(async lockOwner => { boundReaders = recoveryReaders; await reconciliation.run(lockOwner); });
       const guard = createApprovalGuard({ journal, lane, guards, admission: nodeAdmission, clock, monotonic: () => performance.now(), binding, currentLocal: owner.currentLocal, readOperation: readers.operation, consumeApprovedSelection, assertPayeeAllowed });
       await ownResource(closer, 'guard', () => guard.close());

@@ -326,6 +326,8 @@ const ASKED = 'protocol_wallet_anchor_intent', NOT_ISSUED = 'protocol_wallet_anc
 const PLAN_KEPT = ['paid-write-permit-required', 'paid-write-callback-required', 'handoff-not-issued'];
 /** The refusals that leave an approval unused, after which the buyer is asked again with a fresh preview. */
 const ASK_AGAIN = ['paid_approval_stale', 'anchor_fee_changed'];
+/** The saved states of a claimed order record whose first request never started. */
+const UNSENT_CLAIM = ['claimed', 'unsent'];
 const ENDED = ['agreement_rejected', 'cancelled', 'expired'], UNPROVEN = 'purchase_release_unproven', MISMATCH = 'purchase_reservation_invalid';
 const START_STAGES = ['agreementBeginRequest', 'agreementBeginAccept', 'agreementIdentity', 'agreementDelegation', 'agreementIdentityAccept', 'agreementContextAccept', 'agreementPlan', 'agreementSubmit', 'anchorReopen'];
 const ORDER_RECORDED = 'The order is recorded on the network. Nothing is paid yet. The payment needs your approval on a page of its own.';
@@ -346,7 +348,7 @@ const unsentText = (code, ending) => {
  * resolves the view and throws when the step itself fails. A Start that cannot go on is ended, its approval closed and its reservation freed,
  * each only on proof that nothing of the CREATE was signed or sent. In every other case nothing is changed and the CREATE is only read back.
  */
-function createStart({ accountId, service, readers, guard, guards, lane, journal, binding, anchorPermit, savedPurchases, pages, mapPurchaseView, runStepFrame }) {
+function createStart({ accountId, service, readers, guard, guards, lane, reconciliation, journal, binding, anchorPermit, savedPurchases, pages, mapPurchaseView, runStepFrame }) {
   const isOver = purchaseId => ENDED.includes(readers.operation(purchaseId).status), codeOf = error => typeof error?.code === 'string' ? error.code : 'buyer_operation_refused';
   const slotOf = (owner, purchaseId) => journal.approvalView(owner).useIntents[purchaseId]?.[ANCHOR_SLOT], isStopped = stopGuard(() => guards.effectsStopped());
   const anchorEventsOf = purchaseId => (historyOf(readers, purchaseId) ?? refuse(UNPROVEN)).filter(({ type }) => type.startsWith('protocol_wallet_anchor_'));
@@ -398,6 +400,11 @@ function createStart({ accountId, service, readers, guard, guards, lane, journal
   async function endUnsentStart(owner, { purchaseId, operationId }) {
     const done = { ended: false, plan: 'none', reservation: 'none' };
     try {
+      // A claimed order record that was never sent has an ending of its own, which keeps both amounts reserved.
+      if (UNSENT_CLAIM.includes(slotOf(owner, purchaseId)?.writeState)) {
+        demand(await reconciliation.release(owner, purchaseId), UNPROVEN);
+        return Object.freeze({ ended: true, plan: 'retired', reservation: 'kept' });
+      }
       if (!isOver(purchaseId)) {
         requireUnsent(owner, purchaseId);
         // When the time is over, the client saves the expiry and then refuses the cancel. The saved status decides.
@@ -534,7 +541,13 @@ function createStart({ accountId, service, readers, guard, guards, lane, journal
           const failure = await step.runPass(number, () => ask('agreementSubmit')).then(() => null, error => error), { claim, refusal } = step.sendResult(), now = readers.operation(purchaseId);
           if (now.state.protocol.agreement?.anchorReceipt) return finish(owner, purchaseId, now);
           const reason = refusal ?? failure;
-          isOut = claim !== 'none' || slotOf(owner, purchaseId)?.writeState !== 'approved';
+          const { writeState } = slotOf(owner, purchaseId) ?? {}, isUnsent = UNSENT_CLAIM.includes(writeState);
+          isOut = !isUnsent && (claim !== 'none' || writeState !== 'approved');
+          if (isUnsent) {
+            // The saved order record says that its first request never started, so none is without its answer. The client may name no reason.
+            isUnanswered = false;
+            return settle(typeof reason?.code === 'string' ? reason : new OperationError('buyer_operation_refused', 'buyer_operation_refused'));
+          }
           if (isOut || isOver(purchaseId) || !ASK_AGAIN.includes(reason?.code)) return settle(reason);
           if (!await isUnused(step.captured())) {
             isOut = true;
@@ -603,7 +616,7 @@ export function createBuyerAdapter({ accountId, service, protocol, readers, getL
   const mapPurchaseView = createPurchaseViewMapper({ readers, guard, guards, clock, handoffTtlMs: PURCHASE_HANDOFF_TTL_MS, outcomeOf, heldStep: id => reconciliation.heldStep(id) });
   const pages = { page, terminal, guards, clock, showDecisionPage: showDecisionPage.bind({ page, terminal, guards, clock }) };
   const runStepFrame = createStepFrame({ readers, walletFor, guard, lane, reconciliation, journal, clock, gates });
-  const { start, startWork, endUnsentStart } = createStart({ accountId, service, readers, guard, guards, lane, journal, binding, anchorPermit, savedPurchases, pages, mapPurchaseView, runStepFrame });
+  const { start, startWork, endUnsentStart } = createStart({ accountId, service, readers, guard, guards, lane, reconciliation, journal, binding, anchorPermit, savedPurchases, pages, mapPurchaseView, runStepFrame });
   // eslint-disable-next-line no-unused-vars -- the function is not called yet
   const resumeStartStage = createStartResume({ runStepFrame, startWork, endUnsentStart, reconciliation, journal, readers, protocol, guard, lane, clock });
 

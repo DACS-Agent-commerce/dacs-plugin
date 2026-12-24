@@ -873,13 +873,15 @@ test('two runs for one purchase while the answer is missing give one payment', a
 
 test('every write a run can cause is on the list, and only a run releases a payment', async () => {
   const READ = 'read', calls = {'lane.settleStage': 'settlement', 'lane.reconcileAtOpen': 'settlement', 'journal.releaseIssuedPayment': 'release after its settlement', 'lane.coverage': READ,
-    'journal.liveView': READ, 'journal.isLive': READ, 'journal.approvalView': READ, 'journal.archivedApproval': READ, 'ledger.keyedAll': READ, 'ledger.release': 'takes the lock of the ledger and finds nothing to change'};
+    'journal.updateApprovals': 'the closing mark of an unsent order record, and its close', 'journal.liveView': READ, 'journal.isLive': READ, 'journal.approvalView': READ, 'journal.archivedApproval': READ, 'ledger.keyedAll': READ, 'ledger.release': 'takes the lock of the ledger and finds nothing to change'};
   const text = source('reconcile.mjs');
   assert.deepEqual([...new Set([...text.matchAll(/\b((?:lane|journal|ledger)\.\w+)\(/g)].map(([, name]) => name))].sort(), Object.keys(calls).sort());
   assert.deepEqual(text.match(/ledger\.release\([^)]*\)/g), ["ledger.release('')"]);
   assert.ok(text.indexOf('await lane.settleStage(') < text.indexOf('await journal.releaseIssuedPayment('));
   assert.deepEqual(Object.keys(reconcileModule).sort(), ['SETTLEMENT_RETRY_LIMIT', 'createReconciliation', 'createSettlementEvidence', 'withSettlementHistory']);
-  assert.doesNotMatch(text, /verifyDeal\b|\.prepare\(|\.approve\(|\.cancel\(|protocolRecheck|\bfetch\b/);
+  // Only the release of an unsent order record ends a purchase and lets the client give up its plan, each at one place.
+  assert.deepEqual(text.match(/\bservice\.\w+\(/g), ['service.cancel(', 'service.retireUnsentAgreementPlan(']);
+  assert.doesNotMatch(text.replace('service.cancel(', ''), /verifyDeal\b|\.prepare\(|\.approve\(|\.cancel\(|protocolRecheck|\bfetch\b/);
   const src = new URL('../../src/', import.meta.url);
   assert.deepEqual(readdirSync(src).filter(name => /releaseIssuedPayment/.test(readFileSync(new URL(name, src), 'utf8'))).sort(), ['journal.mjs', 'reconcile.mjs']);
 });
