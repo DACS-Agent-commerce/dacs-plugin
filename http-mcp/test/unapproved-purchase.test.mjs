@@ -65,7 +65,8 @@ test('an unapproved purchase is never paid by an automatic check, a repeated req
   const hash = await world.pay(first, 'included'), handedOut = paid();
   assert.deepEqual([handedOut.approvals.map(({ operation_id: id }) => id), handedOut.handouts.map(([id, , times]) => [id, times]), handedOut.transfers], [[first.id], [[first.id, 1]], [hash]]);
   assert.equal((await world.post(first, 'report', { txHash: hash })).body.status, 'settled_verified');
-  const settled = ({ commands, ...rest } = paid()) => rest, once = settled();
+  // Without the payment commands: the client may ask the seller for its one answer again.
+  const settled = () => { const { approvals, handouts, relays, transfers, forbidden } = paid(); return { approvals, handouts, relays, transfers, forbidden }; }, once = settled();
   assert.deepEqual([once.approvals, once.handouts, once.transfers], [handedOut.approvals, handedOut.handouts, [hash]]);
   await repeat(first, 'settled_verified', (name) => assert.deepEqual([world.row(first).status, settled()], ['settled_verified', once], name));
   await repeat(other, 'awaiting_approval', (name) => assert.deepEqual([world.row(other).status, settled()], ['awaiting_approval', once], name));

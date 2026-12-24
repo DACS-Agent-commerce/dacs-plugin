@@ -67,7 +67,7 @@ test('a payment whose answer is lost is shown as unknown, is never sent again an
   w.node.mode = 'drop-broadcast';
   const answer = await p.pay(order, { async approve() {
     const before = saved();
-    for (const _ of [1, 2]) assert.equal((await w.route(order, 'protocol/recheck')).body.status, 'payment_handoff');
+    for (const time of ['first', 'second']) assert.equal((await w.route(order, 'protocol/recheck')).body.status, 'payment_handoff', `${time} recheck`);
     assert.deepEqual(saved(), before, 'a recheck while the wallet asks its user changes nothing');
     return true;
   } });
@@ -206,9 +206,9 @@ test('reading the payment status while buying is off or the purchase is held cha
     const kept = async () => ({ saved: await w.saved(), recovery: w.recovery(order), left: left(w, p), asked: [p.requests().length, w.counters.walletRequests, w.counters.sellerRequests, w.captured.bridges.length] });
     const before = await kept();
     await assert.rejects(read('x'.repeat(order.token.length)), { code: 'not_found' });
-    for (const _ of [1, 2]) {
-      if (unread) await assert.rejects(read(), { message: 'request failed' });
-      else assert.deepEqual(await read(), { record: { readback: true, retained: record } });
+    for (const time of ['first', 'second']) {
+      if (unread) await assert.rejects(read(), { message: 'request failed' }, `${time} read`);
+      else assert.deepEqual(await read(), { record: { readback: true, retained: record } }, `${time} read`);
       const { status, body } = await w.route(order, 'native-payment/readback', { key });
       assert.deepEqual([status, body.error, body.record?.retained], unread ? [503, 'upstream_unavailable', undefined] : [200, undefined, record]);
       await assertShownUnknown(w, order, 'payment_handoff');
