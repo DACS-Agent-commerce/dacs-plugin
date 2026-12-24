@@ -30,6 +30,7 @@ const [
   { createFakeClock, createFakeLocks },
   { Demos, validateMnemonic },
   { saveRow },
+  recorderNamespace,
 ] = await Promise.all([
   import('@kynesyslabs/dacs'),
   import('@kynesyslabs/dacs/wire'),
@@ -52,13 +53,16 @@ const [
   import('./wallet-fence-doubles.mjs'),
   import('../../public/portal/embedded-wallet/demos-runtime.mjs'),
   import('./switch-on-world.mjs'),
+  import('@kynesyslabs/dacs-client/purchase/evidence-recorder'),
 ]);
 
 const portalDir = new URL('../../public/portal/', import.meta.url);
 const hookedSdkSource = applyIntentHooks(fileURLToPath(portalDir)).get('embedded-wallet/sdk-provider.mjs').body.toString()
   .replaceAll("from './", "from '" + new URL('embedded-wallet/', portalDir).href)
   .replaceAll("from '../", "from '" + portalDir.href);
-export const { createSdkWalletSession, EmbeddedWalletError } = await import('data:text/javascript;base64,' + Buffer.from(hookedSdkSource).toString('base64'));
+/** Where the wallet module that the server serves with intent approval on is loaded from here. */
+export const hookedProviderUrl = 'data:text/javascript;base64,' + Buffer.from(hookedSdkSource).toString('base64');
+export const { createSdkWalletSession, EmbeddedWalletError } = await import(hookedProviderUrl);
 
 const CHAIN = TP1_APPROVED_IDENTITY_RECORD.chainIdentity;
 const NETWORK = TP1_APPROVED_IDENTITY_RECORD.network;
@@ -170,8 +174,14 @@ export async function createDirectDriver(t, { clock = { now: () => Date.now() },
   const journalRequests = [];
   const relayRequests = [];
   const claimRequests = [];
-  async function exchange({ path, headers, body }, forward) {
-    const text = body.toString();
+  const purchaseRequests = [];
+  async function exchange(request, onward) {
+    const { path, headers, body } = request, text = body.toString();
+    const forward = async () => {
+      const answer = await onward();
+      if (path.startsWith('/portal/api/purchase/')) purchaseRequests.push({ path, headers, body: text, status: answer.status, answer: answer.body.toString() });
+      return answer;
+    };
     if (path.endsWith('/agreement-create/claim')) claimRequests.push({ path, body: text });
     if (path.endsWith('/agreement-create/journal')) {
       const { op, lane } = JSON.parse(text), answer = await forward();
@@ -180,14 +190,14 @@ export async function createDirectDriver(t, { clock = { now: () => Date.now() },
       return record ? { ...answer, body: JSON.stringify({ record: mutateJournalGet(record) }) } : answer;
     }
     if (!path.includes('/devnet-native-wallet-')) return forward();
-    const entry = { path, body: text };
+    const entry = { path, headers, body: text };
     relayRequests.push(entry);
     const answer = await relayAnswer({ text, node }, forward);
     entry.status = answer.status;
     if (answer.status !== 200) entry.errorBody = answer.body.toString();
     return answer;
   }
-  const { h, proxy } = await startHttpsApp(t, { node, now: clock.now, exchange }), publicOrigin = proxy.origin;
+  const { h, proxy } = await startHttpsApp(t, { node, now: clock.now, exchange, appOptions: { recorderNamespace } }), publicOrigin = proxy.origin;
   const mnemonic = new Demos().newMnemonic(256);
   const signer = new Demos();
   await signer.connectWallet(mnemonic, { algorithm: 'ed25519' });
@@ -246,9 +256,9 @@ export async function createDirectDriver(t, { clock = { now: () => Date.now() },
   const { db, services: { ops, switchOn, clientJournal } } = h.app;
   const ports = switchOn.createSwitchOnEvidencePorts({ journal: clientJournal });
 
-  // Seeds an agreement-signing purchase + approved Start + checked Agreement in the gate,
-  // and queues a delivery via the operation wallet (either directly or through the client bridge).
-  async function seedApproved({ jobId, agreementDraft, agreementArtifact, request, feeCeilingOs = PAID_WRITE_FEE_CEILING_OS, queueViaBridge = false, bridgeInput = null, bridge = null } = {}) {
+  // Seeds an agreement-signing purchase whose request waits for a wallet: queued by the operation wallet, either directly or
+  // through the client bridge. The server has a live Start for it, and no gate knows of it yet.
+  async function seedPurchase({ jobId, agreementDraft, agreementArtifact, request, feeCeilingOs = PAID_WRITE_FEE_CEILING_OS, queueViaBridge = false, bridgeInput = null, bridge = null } = {}) {
     const expiresAt = new Date(clock.now() + HOUR).toISOString();
     const buyerDid = `did:demos:agent:${address.slice(2)}`;
 
@@ -324,21 +334,27 @@ export async function createDirectDriver(t, { clock = { now: () => Date.now() },
       assert.equal(queued.error.code, 'outcome_unknown');
     }
 
-    // Issue live Start on server and approve it in the browser gate.
+    // Issue live Start on server.
     const liveStart = ports.starts.issue(ops.get(accountId, id), address);
     input.view.id = id;
     input.start.intent = { id: liveStart.id, expiresAt: new Date(liveStart.expiresAt).toISOString() };
     input.start.wallet = { plannedNonce: node.nonce + 1 };
+    return { id, token, liveStart, draft, plan, input, feeCeilingOs, bundle, generatedAt, vetRefs: { buyer: buyerVetRef, seller: sellerVetRef } };
+  }
+
+  // A seeded purchase whose Start is approved and whose Agreement is checked in this driver's gate.
+  async function seedApproved(options) {
+    const { id, token, liveStart, draft, plan, input, feeCeilingOs, bundle, generatedAt, vetRefs } = await seedPurchase(options);
     const intent = await buildIntent({ ...input, paidWriteFeeCeilingOs: feeCeilingOs });
     const startHandle = gate.beginStart(address);
     await gate.open(intent, { start: startHandle });
     gate.noteDelegation();
     gate.noteChallengeGeneratedAt(generatedAt);
     await gate.noteIdentity(bundle, { challengeNonce: bundle.sessionNonce });
-    await gate.checkVetRefs({ buyer: buyerVetRef, seller: sellerVetRef }, draft);
+    await gate.checkVetRefs(vetRefs, draft);
     await gate.noteAgreement(draft);
 
-    return { id, token, liveStart, draft, plan, view: input.view, start: input.start };
+    return { id, token, liveStart, draft, plan };
   }
 
   // The seeded purchase after the page claimed its delivery.
@@ -392,8 +408,8 @@ export async function createDirectDriver(t, { clock = { now: () => Date.now() },
   return {
     h, node, clock, publicOrigin, accountId, address, mnemonic, session, gate, ports, clientJournal, transportBinding,
     indexedDB, locks, fakeClock, DriverDemos,
-    journalRequests, relayRequests, claimRequests, signEvents, innerSignCalls,
-    seedApproved, seedAndClaim,
+    journalRequests, relayRequests, claimRequests, purchaseRequests, signEvents, innerSignCalls,
+    seedPurchase, seedApproved, seedAndClaim,
   };
 }
 

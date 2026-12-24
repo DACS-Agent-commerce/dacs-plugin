@@ -1320,7 +1320,7 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
     readPurchase, recorder });
   return Object.freeze({
     reserveEffectIds, installRecoveryGate, currentBindingDigest, ...createRecoveryReaders({ db, accounts }),
-    startupResult, owner, listings, purchases, starts, delivery, relayAccess,
+    startupResult, owner, listings, purchases, starts, delivery, relayAccess, signedLane,
     // What the check after a restart reads and saves with, or null without a startup binding. No protocol: no step can follow.
     restartParts: atStartup && Object.freeze({
       chain: createDemosChainReader({ rpcUrl: config.chain.rpcUrl, network: chain.network, timeoutMs: config.chain.timeoutMs, fetchImpl: owner.fetchImpl,

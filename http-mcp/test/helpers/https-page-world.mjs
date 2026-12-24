@@ -7,13 +7,14 @@ import { signInWallet } from './wallet-link.mjs';
 
 /**
  * Starts the app with its own routers, SDK purchases, intent approval and the testnet-tp1 wallet over `node`, behind a loopback
- * TLS proxy whose origin is the app's public origin. `exchange` is the proxy's. Returns `{ h, proxy }`, closed after the test.
+ * TLS proxy whose origin is the app's public origin. `exchange` is the proxy's, `appOptions` are further options of the app.
+ * Returns `{ h, proxy }`, closed after the test.
  */
-export async function startHttpsApp(t, { node, now, exchange }) {
+export async function startHttpsApp(t, { node, now, exchange, appOptions = {} }) {
   let h = null;
   const proxy = await startLoopbackHttpsProxy(() => h.origin, { exchange });
   t.after(() => proxy.close());
-  ({ h } = await switchOnHarness(t, { node, settings: { embeddedWallet: { writes: 'testnet-tp1' } }, appOptions: { now },
+  ({ h } = await switchOnHarness(t, { node, settings: { embeddedWallet: { writes: 'testnet-tp1' } }, appOptions: { now, ...appOptions },
     env: { DACS_PUBLIC_ORIGIN: proxy.origin, DACS_INTENT_APPROVAL: 'on', DACS_TRUST_PROXY: '1' } }));
   return { h, proxy };
 }
