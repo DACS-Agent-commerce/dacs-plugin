@@ -223,35 +223,39 @@ for (const auto of [false, true]) {
   });
 
   test(`${entry} page: a repeated payment shows the pause the page just read, while the wallet is asked, after its /report fails and when the wallet changes again`, async () => {
-    const ext = extensionWallet(), second = embeddedWallet();
-    let shown = null;
-    const right = embeddedWallet({ answer: async () => { shown = h.text(); return { success: true, data: { hash: HASH, nonce: 7 } }; } });
-    const h = openNative({ auto, onReport: () => ({ ok: false, status: 503, data: { message: 'TEST report failed' } }) });
-    await h.start();
-    await refuseOnce(h, CHANGES.at(-1)[1], { ext });
-    assert.ok(h.text().includes(CHANGED) && !h.text().includes(PAUSED), h.text());
-    h.state.pause = { id: 'TEST-pause' };
+    for (const changedAgain of [false, true]) {
+      const ext = extensionWallet(), second = embeddedWallet();
+      let shown = null;
+      const right = embeddedWallet({ answer: async () => { shown = h.text(); return { success: true, data: { hash: HASH, nonce: 7 } }; } });
+      const h = openNative({ auto, onReport: () => ({ ok: false, status: 503, data: { message: 'TEST report failed' } }) });
+      await h.start();
+      await refuseOnce(h, CHANGES.at(-1)[1], { ext });
+      assert.ok(h.text().includes(CHANGED) && !h.text().includes(PAUSED), h.text());
+      h.state.pause = { id: 'TEST-pause' };
 
-    setWallet(h, { provider: second.provider });
-    await refuseOnce(h, CHANGES.at(-1)[1], { ext });
-    assert.ok(h.text().includes(CHANGED) && h.text().includes(PAUSED), h.text());
-    assert.deepEqual(h.buttons(), [SEND_LABEL, RECHECK_LABEL]);
-    assert.deepEqual([...second.calls, ...ext.calls, ...h.reports()], []);
+      if (changedAgain) {
+        setWallet(h, { provider: second.provider });
+        await refuseOnce(h, CHANGES.at(-1)[1], { ext });
+        assert.ok(h.text().includes(CHANGED) && h.text().includes(PAUSED), h.text());
+        assert.deepEqual(h.buttons(), [SEND_LABEL, RECHECK_LABEL]);
+        assert.deepEqual([...second.calls, ...ext.calls, ...h.reports()], []);
+      }
 
-    setWallet(h, { provider: right.provider });
-    await h.click(SEND_LABEL);
-    assert.deepEqual(right.relayAccess, ['TEST-relay-cap']);
-    assert.deepEqual(right.calls.map((c) => c.method), ['sendTransaction']);
-    assert.deepEqual(h.reports(), [{ token: 'TEST', txHash: HASH }]);
-    for (const text of [shown, h.text()]) assert.ok(text.includes(PAUSED) && !text.includes(CHANGED), text);
-    assert.deepEqual(h.buttons(), [RECHECK_LABEL]);
+      setWallet(h, { provider: right.provider });
+      await h.click(SEND_LABEL);
+      assert.deepEqual(right.relayAccess, ['TEST-relay-cap']);
+      assert.deepEqual(right.calls.map((c) => c.method), ['sendTransaction']);
+      assert.deepEqual(h.reports(), [{ token: 'TEST', txHash: HASH }]);
+      for (const text of [shown, h.text()]) assert.ok(text.includes(PAUSED) && !text.includes(CHANGED), text);
+      assert.deepEqual(h.buttons(), [RECHECK_LABEL]);
 
-    // The click resumes the pause that the page read.
-    await h.click(RECHECK_LABEL);
-    assert.deepEqual(h.requests.filter((r) => r.path.endsWith('/protocol/recheck')).map((r) => ({ ...r.body })), [{ token: 'TEST', resume: true, resumeSuspensionId: 'TEST-pause' }]);
-    assert.equal(right.calls.length, 1);
-    assert.equal(h.handoffs(), 1);
-    if (auto) h.destroy();
+      // The click resumes the pause that the page read.
+      await h.click(RECHECK_LABEL);
+      assert.deepEqual(h.requests.filter((r) => r.path.endsWith('/protocol/recheck')).map((r) => ({ ...r.body })), [{ token: 'TEST', resume: true, resumeSuspensionId: 'TEST-pause' }]);
+      assert.equal(right.calls.length, 1);
+      assert.equal(h.handoffs(), 1);
+      if (auto) h.destroy();
+    }
   });
 
   test(`${entry} page: a settled purchase drops the kept payment, also when a later answer shows an earlier state`, async () => {
