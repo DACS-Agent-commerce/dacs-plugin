@@ -75,17 +75,18 @@ test('no purchase action takes the other buyer\'s token or wallet', async (t) =>
     const rows = () => h.app.db.prepare('SELECT operation_id, account_id, wallet FROM purchase_session_recovery').all().map((row) => ({ ...row }));
     assert.deepEqual(rows(), []);
     const send = async (action, address) => said(await act(h, mine.id, action, { token: mine.token, address }));
-    // The agreement step reserves the purchase's own recovery row before its service compares the wallet: that row names the
-    // owner alone, and a second request finds it.
-    const first = await send('agreement/identity', b.address);
-    assert.deepEqual(rows(), [{ operation_id: mine.id, account_id: a.accountId, wallet: a.address }]);
     for (const action of ['intent/start', 'agreement/identity']) {
-      // The session of the purchase's own buyer reads the node here; nothing is sent.
-      const sends = () => ({ ...counters(), relay: node.writes.length }), asked = (address) => withoutEffect(h, sends, action, () => send(action, address)), foreign = await asked(b.address);
+      // Refused before anything is saved and before the node is read.
+      const asked = (address) => withoutEffect(h, counters, action, () => send(action, address)), foreign = await asked(b.address);
       assert.deepEqual([foreign.status, foreign.body.error], [409, 'wrong_wallet'], action);
       assert.deepEqual(await asked(`0x${'ee'.repeat(32)}`), foreign, `${action}: a wallet of nobody`);
-      if (action === 'agreement/identity') assert.deepEqual(first, foreign);
     }
+    assert.deepEqual(rows(), []);
+    // The purchase's own wallet passes that check: its recovery row is saved, and nothing is sent.
+    const sends = node.writes.length, own = await send('agreement/identity', a.address);
+    assert.notEqual(own.body.error, 'wrong_wallet');
+    assert.deepEqual(rows(), [{ operation_id: mine.id, account_id: a.accountId, wallet: a.address }]);
+    assert.equal(node.writes.length, sends);
   });
 
   await t.test('no later Start route takes the other buyer\'s Start', async () => {
