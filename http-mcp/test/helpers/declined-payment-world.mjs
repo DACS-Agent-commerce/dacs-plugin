@@ -48,7 +48,10 @@ export async function declinedPaymentWorld(t, { beside = null } = {}) {
   };
   const buyer = await world.linkBuyer(), { accountId, user: { wallet } } = buyer, { address } = wallet;
   const services = () => h.app.services, sdk = () => services().switchOn, portal = () => sdk().routeInputs.portal;
-  const requests = buyerRequests({ wallet: () => wallet, clock: { now: () => Date.now() }, origin: () => h.origin, publicOrigin: h.config.publicOrigin });
+  const unsigned = buyerRequests({ wallet: () => wallet, clock: { now: () => Date.now() }, origin: () => h.origin, publicOrigin: h.config.publicOrigin });
+  // Each relay request carries the buyer's own sign-in, as from the buyer's page.
+  const signedIn = () => ({ ...unsigned.header(), authorization: `Bearer ${buyer.user.token()}` });
+  const requests = { ...unsigned, post: (path, body, options) => unsigned.post(path, body, { headers: signedIn(), ...options }) };
   const counts = { dialogs: 0, signatures: 0 }, relayed = [];
   async function post(path, body, options) {
     const { status, body: answer } = await requests.post(path, body, options);
@@ -164,6 +167,8 @@ export async function declinedPaymentWorld(t, { beside = null } = {}) {
     coordinates: ({ id }) => services().coordinates.get(id),
     /** The page's report that the wallet stopped with `code`. */
     report: (order, code) => portalPost(order, 'report', { walletError: `TEST ${code}`, walletErrorCode: code }),
+    /** The page's report of the payment's hash. */
+    reportHash: (order, txHash) => portalPost(order, 'report', { txHash }),
     recheck: (order) => portalPost(order, 'protocol/recheck'),
     /** The status the buyer's client reads. */
     async readStatus({ id }) {

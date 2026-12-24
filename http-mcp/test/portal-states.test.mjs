@@ -7,7 +7,8 @@ import assert from 'node:assert/strict';
 import { startHarness } from './helpers/harness.mjs';
 import { linkedUser, tool, toolRaw, portal, seedSellerListing, approvePurchase, reportPurchase, tokenFrom } from './helpers/flows.mjs';
 import { createEphemeralWallet } from './fixtures/wallet.mjs';
-import { linkToken } from '../src/portal/routes.mjs';
+import { linkProofCode, linkToken } from '../src/portal/routes.mjs';
+import { linkSession } from './helpers/wallet-link.mjs';
 import { OperationError } from '../src/operations.mjs';
 import { purchasePhase, signatureKind } from '../src/portal/purchase-auto-advance.mjs';
 import * as intents from '../public/portal-intent/intent.mjs';
@@ -288,22 +289,23 @@ test("rejecting the start dialog and the Agreement page's No call the decline ro
 
 test('F3: link status is truthful for valid, used, expired and invalid links', async () => {
   const u = await linkedUser(h);
-  const link = (await tool(h, u, 'start_wallet_link')).linkUrl;
-  const f = new URLSearchParams(new URL(link).hash.slice(1));
-  const body = { accountId: f.get('a'), expires: Number(f.get('e')), nonce: f.get('n'), token: f.get('t') };
-  const valid = await portal(h, '/portal/api/link/view', body);
+  const link = await tool(h, u, 'start_wallet_link');
+  const { body, post, view: valid } = await linkSession(h.origin, link);
   assert.equal(valid.state, 'valid');
   assert.equal(valid.accountId, body.accountId);
   const w = createEphemeralWallet();
-  const c = await portal(h, '/portal/api/link/challenge', { ...body, address: w.address });
-  assert.equal((await portal(h, '/portal/api/link/complete', { ...body, challengeId: c.challengeId, signature: w.signHex(c.message) })).status, 200);
-  const used = await portal(h, '/portal/api/link/view', body);
+  const { body: c } = await post('/portal/api/link/challenge', { address: w.address });
+  assert.equal((await post('/portal/api/link/complete', { challengeId: c.challengeId, signature: w.signHex(c.message) })).status, 200);
+  const { proofCode } = link, invalid = { status: 404, error: 'not_found', message: 'wallet link is invalid or expired' };
+  const used = await portal(h, '/portal/api/link/view', { ...body, proofCode });
   assert.deepEqual(used, { status: 200, state: 'used' }, 'no account or expiry is echoed for a used link');
-  assert.equal((await portal(h, '/portal/api/link/view', { ...body, token: 'x'.repeat(43) })).state, 'invalid');
-  assert.equal((await portal(h, '/portal/api/link/view', {})).state, 'invalid');
+  assert.deepEqual(await portal(h, '/portal/api/link/view', { ...body, proofCode, token: 'x'.repeat(43) }), invalid);
+  assert.deepEqual(await portal(h, '/portal/api/link/view', { ...body, proofCode: '0'.repeat(32) }), invalid, 'a used link says so only to its own code');
+  assert.deepEqual(await portal(h, '/portal/api/link/view', {}), invalid);
   const past = Date.now() - 1000;
   const nonce = 'A'.repeat(22);
-  const expired = await portal(h, '/portal/api/link/view', { accountId: body.accountId, expires: past, nonce, token: linkToken(h.app.services.linkSecret, body.accountId, past, nonce) });
+  const expired = await portal(h, '/portal/api/link/view', { accountId: body.accountId, expires: past, nonce, token: linkToken(h.app.services.linkSecret, body.accountId, past, nonce),
+    proofCode: linkProofCode(h.app.services.linkSecret, body.accountId, past, nonce) });
   assert.equal(expired.state, 'expired');
   assert.equal(expired.accountId, undefined);
 });

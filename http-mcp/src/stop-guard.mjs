@@ -98,6 +98,11 @@ export function createStopGuard({ stopped, db, dataDir, now = () => Date.now(), 
       kept() { if (suspended) commitObservation({ operationId, route, cause: 'resume_refused' }); },
     });
   }
+  /** For work without a request: true while stopped or paused. A stop met here is kept as a pause. Call it outside a transaction. */
+  function isPaused({ operationId, route }) {
+    if (stoppedNow()) { commitObservation({ operationId, route, cause: 'stopped' }); return true; }
+    return isSuspended(operationId);
+  }
   const noteObserved = ({ operationId, cause = 'seller_stopped', route = 'sdk' }) => commitObservation({ operationId, route, cause });
   function middleware({ formatError } = {}) {
     return (req, res, next) => {
@@ -126,5 +131,5 @@ export function createStopGuard({ stopped, db, dataDir, now = () => Date.now(), 
       return { writes: stoppedFlag ? 'stopped' : 'open', suspension: { acknowledged: false, since: null, purchases: 0 } };
     }
   }
-  return Object.freeze({ stoppedNow, rawStopped, isSuspended, assertEffect: afterAuthorization, middleware, afterAuthorization, beginResume, checkEffect, commitObservation, noteObserved, status, start });
+  return Object.freeze({ stoppedNow, rawStopped, isSuspended, isPaused, assertEffect: afterAuthorization, middleware, afterAuthorization, beginResume, checkEffect, commitObservation, noteObserved, status, start });
 }

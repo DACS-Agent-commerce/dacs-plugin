@@ -4,7 +4,8 @@ import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { Client, StreamableHTTPClientTransport, auth } from '@modelcontextprotocol/client';
 import { startHarness } from './helpers/harness.mjs';
-import { TestOAuthProvider, CookieJar } from './helpers/oauth.mjs';
+import { TestOAuthProvider } from './helpers/oauth.mjs';
+import { linkFields, linkSession } from './helpers/wallet-link.mjs';
 import { startTestIssuer } from './fixtures/test-issuer.mjs';
 import { createEphemeralWallet } from './fixtures/wallet.mjs';
 
@@ -66,17 +67,21 @@ test('wallet linking in external mode goes through a signed one-use portal chall
   const provider = await linkExternal('carol');
   const wallet = createEphemeralWallet();
   const link = (await call(provider, 'start_wallet_link')).structuredContent;
-  const fragment = new URLSearchParams(new URL(link.linkUrl).hash.slice(1));
-  const body = { accountId: fragment.get('a'), expires: Number(fragment.get('e')), nonce: fragment.get('n'), token: fragment.get('t') };
-  const post = async (path, extra) => {
-    const r = await fetch(`${h.origin}${path}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ...body, ...extra }) });
-    return { status: r.status, data: await r.json() };
+  // The link alone answers like an unknown one on each route; its code opens it.
+  const closed = { status: 404, body: { error: 'not_found', message: 'wallet link is invalid or expired' } };
+  const bare = async (path, extra) => {
+    const r = await fetch(`${h.origin}${path}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ...linkFields(link.linkUrl), ...extra }) });
+    return { status: r.status, body: await r.json() };
   };
-  const challenge = (await post('/portal/api/link/challenge', { address: wallet.address })).data;
+  for (const [route, extra] of [['view', {}], ['challenge', { address: wallet.address }], ['complete', { challengeId: 'x', signature: 'x' }]]) {
+    assert.deepEqual(await bare(`/portal/api/link/${route}`, extra), closed, route);
+  }
+  const { post } = await linkSession(h.origin, link);
+  const challenge = (await post('/portal/api/link/challenge', { address: wallet.address })).body;
   assert.match(challenge.message, /purpose: link-wallet/);
   const done = await post('/portal/api/link/complete', { challengeId: challenge.challengeId, signature: wallet.signHex(challenge.message) });
   assert.equal(done.status, 200);
-  assert.equal(done.data.address, wallet.address);
+  assert.equal(done.body.address, wallet.address);
   const replay = await post('/portal/api/link/complete', { challengeId: challenge.challengeId, signature: wallet.signHex(challenge.message) });
   assert.equal(replay.status, 404, 'a used wallet link cannot be replayed');
   const reuse = await post('/portal/api/link/challenge', { address: createEphemeralWallet().address });
@@ -91,13 +96,11 @@ test('wallet linking in external mode goes through a signed one-use portal chall
   // The same wallet cannot be linked to a second account.
   const dave = await linkExternal('dave');
   const link2 = (await call(dave, 'start_wallet_link')).structuredContent;
-  const f2 = new URLSearchParams(new URL(link2.linkUrl).hash.slice(1));
-  const body2 = { accountId: f2.get('a'), expires: Number(f2.get('e')), nonce: f2.get('n'), token: f2.get('t') };
-  const c2 = await (await fetch(`${h.origin}/portal/api/link/challenge`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ...body2, address: wallet.address }) })).json();
-  const r2 = await fetch(`${h.origin}/portal/api/link/complete`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ...body2, challengeId: c2.challengeId, signature: wallet.signHex(c2.message) }) });
+  const second = await linkSession(h.origin, link2);
+  const c2 = (await second.post('/portal/api/link/challenge', { address: wallet.address })).body;
+  const r2 = await second.post('/portal/api/link/complete', { challengeId: c2.challengeId, signature: wallet.signHex(c2.message) });
   assert.equal(r2.status, 409);
-  assert.equal((await r2.json()).error, 'wallet_linked_elsewhere');
-  void CookieJar;
+  assert.equal(r2.body.error, 'wallet_linked_elsewhere');
 });
 
 test('external tokens with the wrong audience are refused', async () => {

@@ -14,7 +14,7 @@ import { showcaseProgressForModel } from './showcase-model.mjs';
 import { IDENTITY_NOTE, IDENTITY_KINDS, IDENTITY_READ_LIMITS, IDENTITY_WRITE_SCOPE, REQUIRED_LIVE_CHECKS } from '../identities.mjs';
 import { sellerIdentityText } from '../seller-identities.mjs';
 import { GITHUB_VET_STATUS, GITHUB_DISPLAY_ONLY_PREFIX } from '../identity-signals/github.mjs';
-import { linkToken } from '../portal/routes.mjs';
+import { linkProofCode, linkToken } from '../portal/routes.mjs';
 import { AGREEMENT_MODE, purchasePathHeld } from '../sdk/purchase-hold.mjs';
 import { PAYMENT_OPEN_STATUSES, WALLET_RELEASE_STATES, deliveryOpenText, outcomeUnknownText, paymentStatusText, walletReleaseText } from '../sdk/purchase-refusals.mjs';
 import { lastAnchorEvent, stoppedByLock, walletHolder } from '../sdk/unsent-agreement.mjs';
@@ -399,9 +399,9 @@ export function createMcpServerFactory({ config, services, logger, showcaseLiveP
 
     server.registerTool('start_wallet_link', {
       title: 'Link another wallet',
-      description: 'Use this when the user wants to link (another) Demos wallet to their DACS account. Returns a portal link where the user signs a one-time challenge in their wallet.',
+      description: 'Use this when the user wants to link (another) Demos wallet to their DACS account. Returns a portal link where the user signs a one-time challenge in their wallet, and a separate link code. Show the user both; the page asks for the code. Never put the code into a link.',
       inputSchema: z.object({}).strict(),
-      outputSchema: z.object({ linkUrl: z.string(), expiresAt: z.string() }),
+      outputSchema: z.object({ linkUrl: z.string(), expiresAt: z.string(), proofCode: z.string().describe('One-time code the user types into the linked page; never part of a link') }),
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: false, openWorldHint: false },
       _meta: { securitySchemes: [{ type: 'oauth2', scopes: [SCOPES.PURCHASES_WRITE] }, { type: 'oauth2', scopes: [SCOPES.AGENTS_WRITE] }] },
     }, guard('start_wallet_link', async (_args, ctx) => {
@@ -411,7 +411,10 @@ export function createMcpServerFactory({ config, services, logger, showcaseLiveP
       const nonce = randomBytes(16).toString('base64url');
       const token = linkToken(services.linkSecret, account.id, expires, nonce);
       const linkUrl = `${config.publicOrigin}/portal/link#a=${encodeURIComponent(account.id)}&e=${expires}&n=${nonce}&t=${token}`;
-      return ok({ linkUrl, expiresAt: new Date(expires).toISOString() }, `Open this one-time link to sign with your wallet (valid 10 minutes): ${linkUrl}`);
+      // The link page takes the link only together with this code, so a link that leaks alone opens nothing.
+      const proofCode = linkProofCode(services.linkSecret, account.id, expires, nonce);
+      return ok({ linkUrl, expiresAt: new Date(expires).toISOString(), proofCode },
+        `Open this one-time link to sign with your wallet (valid 10 minutes): ${linkUrl} The page asks for this link code: ${proofCode}. Type it there and never put it in a link.`);
     }));
 
     // ---------------- seller onboarding ----------------

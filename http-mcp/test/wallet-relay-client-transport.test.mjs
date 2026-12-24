@@ -36,7 +36,11 @@ test('the relay is built on the client\'s public native transport and imports no
       assert.throws(() => createWalletRpcRouter({ config, nativeTransport, relayAccess }), TypeError);
     }
     assert.throws(() => createWalletRpcRouter({ config, nativeTransport: held.transport }), TypeError, 'relay access is required');
-    assert.doesNotThrow(() => createWalletRpcRouter({ config, nativeTransport: held.transport, relayAccess }));
+    const proof = { requestAccount: async () => null, operations: { get: () => null }, accounts: { walletOwner: () => null } };
+    assert.doesNotThrow(() => createWalletRpcRouter({ config, nativeTransport: held.transport, relayAccess, ...proof }));
+    for (const name of Object.keys(proof)) {
+      assert.throws(() => createWalletRpcRouter({ config, nativeTransport: held.transport, relayAccess, ...proof, [name]: undefined }), TypeError, `${name} is required`);
+    }
   } finally {
     db.close();
   }
