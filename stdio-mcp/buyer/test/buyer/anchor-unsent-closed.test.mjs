@@ -118,6 +118,28 @@ test('a start that stops at any save of its release is followed by one that fini
   });
 });
 
+test('a claimed order record stays held while the wallet history shows a request, or while its ledger does not agree', async t => {
+  const seed = await killedAt(t, { name: 'guard.claimPreparedWrite', when: 'after' });
+  await t.test('the wallet history shows a request', async t => {
+    const records = [{ artifactHash: 'a'.repeat(64), passId: 'p1', state: 'confirm-started', kind: 'create' }], home = copyHome(t, seed), file = `${home}/wallet.purchases.json`, text = readFileSync(file, 'utf8');
+    const world = await reopen(t, home, { historyPort: (id, stage, work) => work({ records, readChecked: async () => records }) }), { id } = world.newest();
+    assert.deepEqual(await standing(world, id), stillHeld({ writeState: 'claimed', heldStep: 'anchor-readback-unavailable' }));
+    // Only a release lets the client give up a plan that it handed over.
+    assert.deepEqual(world.reconciliation.readAgreementDelivery({ operationId: id }), { complete: false });
+    assert.notEqual((await settle(world.service.retireUnsentAgreementPlan({ accountId: world.options.accountId, operationId: id }))).code, null);
+    assert.deepEqual([readFileSync(file, 'utf8'), world.history(id).filter(type => type === 'protocol_wallet_anchor_not_issued').length], [text, 1]);
+    await assertBlocksNext(world, id);
+    await world.close();
+  });
+  await t.test('the ledger does not agree', async t => {
+    const home = copyHome(t, seed), world = await reopen(t, home, { skipReconcileRun: true }), { id } = world.newest(), file = `${home}/wallet.purchases.json`, text = readFileSync(file, 'utf8');
+    world.ledger.settle(world.ledger.keyedAll().find(({ stage }) => stage === 'anchor').key, 'TEST-lost', { priceOs: 0n, networkFeeOs: 0n, storageFeeOs: 0n }, { release: true });
+    assert.equal(await world.journal.withLock(owner => world.reconciliation.release(owner, id)), false);
+    assert.deepEqual([readFileSync(file, 'utf8'), (await standing(world, id)).status], [text, 'agreement_pending']);
+    await assertBlocksNext(world, id);
+  });
+});
+
 test('a claim that an earlier version saved, or one without a state, stays held, and a newer journal is refused', async t => {
   const seed = await killedAt(t, { name: 'guard.claimPreparedWrite', when: 'after' });
   const changed = change => {

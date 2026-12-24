@@ -2,7 +2,8 @@
 // settled as executed only on the chain's answer for that exact transaction, and a write as revoked only when the client cancelled the
 // purchase and the wallet's history shows that no request for the signed bytes was ever started. For an order record a history without any
 // record shows that only while neither the client nor the journal says that it was handed over. Any other answer keeps the full amount
-// charged and the payment `issued`. Nothing here signs, sends, resends or asks a seller, and no lapse of time decides anything.
+// charged and the payment `issued`. Nothing here signs, sends, resends or asks a seller, and no lapse of time decides anything. `release`
+// ends a purchase whose order record is saved as claimed and not as issued: its first request never started, and from then on none can.
 import {isDeepStrictEqual} from 'node:util';
 import {agreementRequestHash} from '@kynesyslabs/dacs-client';
 import {classifyDispatchHistory} from '@kynesyslabs/dacs-client/wallet/effect-history';
@@ -41,6 +42,8 @@ const ofStage = (records, stage) => records.filter(({kind}) => kind !== OTHER_KI
 /** Whether a stage's records may mean that its bytes were sent. Each signed artifact is judged alone: two of them may share a pass ID. */
 const mayBeSent = (records, stage) => Object.values(Object.groupBy(ofStage(records, stage), ({artifactHash}) => artifactHash))
   .some(group => classifyDispatchHistory(group).status !== 'never-transmitted');
+/** Whether no request for a stage's bytes was ever started. Stricter than the client, which also calls bytes unsent that a node was asked to confirm. */
+const onlySigned = (records, stage) => ofStage(records, stage).every(({state}) => state === 'signed');
 /**
  * Whether an anchor's CREATE may be out although `records`, the wallet's history of this purchase, has none of it. The wallet files a write
  * under the ID of the pass that sent it, and an older copy of its journal lacks the later records. So once the client or the journal claimed
@@ -135,8 +138,7 @@ export function createSettlementEvidence({readers, journal, ledger} = {}) {
         && history.every(({seq}, index) => seq === index + 1) && history.findLast(({type}) => type !== INTENT_DROPPED)?.type === 'cancelled'
         // A write the journal calls issued or done was sent, also when the wallet's history does not show it.
         && !['issued', 'done'].includes(writeState(view, purchaseId, stage))
-        // Stricter than the client, which also calls bytes unsent that a node was asked to confirm: here nothing but `signed` counts.
-        && ofStage(records, stage).every(({state}) => state === 'signed')
+        && onlySigned(records, stage)
         && !mayBeUnrecorded(journal, owner, operation, purchaseId, stage, records);
       if (!proven) throw refusal(UNPROVEN);
       return register({kind: 'revoked', bindingClosedRevision: view.revision, clientOperation: 'cancelled'}, binding);
@@ -225,8 +227,7 @@ export function createReconciliation({journal, ledger, lane, readers, settlement
     if (!saved() || saved().closed) return saved()?.writeState === 'unsent';
     if (!service || !operation || operation.state?.protocol?.agreement || !agrees(purchaseId)) return false;
     if (saved().writeState === 'claimed') {
-      const isSent = await withSettlementHistory(settlementEvidence, owner, purchaseId, 'anchor', async ({readChecked}) => mayBeSent(await readChecked(), 'anchor'));
-      if (isSent) return false;
+      if (!await withSettlementHistory(settlementEvidence, owner, purchaseId, 'anchor', async ({readChecked}) => onlySigned(await readChecked(), 'anchor'))) return false;
       // The save reads the journal again. From here on no signed bytes of this order record can be sent, whatever stops next.
       await save(section => endClaim(section, {purchaseId, slot: ANCHOR_SLOT, writeState: 'unsent'}));
     }
@@ -243,7 +244,7 @@ export function createReconciliation({journal, ledger, lane, readers, settlement
     const records = await readChecked(), view = journal.liveView(), historySeq = settlementEvidence.currentHistorySeq();
     const claim = stage === 'anchor' && unsentClaim(journal, owner, purchaseId);
     // Its amount stays charged, so nothing is settled here. It holds the wallet until `release` has closed it.
-    if (claim) return claim.closed && claim.writeState === 'unsent' && !mayBeSent(records, stage) ? null : ANCHOR_OPEN;
+    if (claim) return claim.closed && claim.writeState === 'unsent' && onlySigned(records, stage) ? null : ANCHOR_OPEN;
     const operation = readers.operation(purchaseId), binding = bindingOf(view, purchaseId, stage), record = ledger.keyedAll().find(row => own(purchaseId)(row) && row.stage === stage);
     const issued = writeState(view, purchaseId, stage) === 'issued';
     const sent = issued || mayBeSent(records, stage) || (stage === 'payment' && paymentIssued(operation, readers.history(purchaseId)))
