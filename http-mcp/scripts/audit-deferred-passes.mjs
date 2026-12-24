@@ -8,6 +8,13 @@ const FROZEN_ALLOWLIST_SHA256 = 'dfb9254115c5ad0ebaae92bea8ba7f0703b3fc154bba3d6
 const E_STAGES = ['r', 't27w', 'held'];
 const SEGMENT = new Set(['P41d', 'P41dr', 'P41d2', 'P41d2a', 'P41d2b', 'P41d2br', 'P41d3',
   'P41d4', 'P41d4r', 'P41d4ra', 'P41d4rb', 'P41d5', 'P42aa2b']);
+const BROWSER_GROUP_1 = new Set([
+  ['test/browser/embedded-wallet-portal.browser.test.mjs', 'opt-in: a deliberate embedded choice survives later extension discovery; real SDK import; payments stay unavailable and no live transaction is attempted [browser-real + sdk-real + SIMULATED extension]'],
+  ['test/browser/overnight-core-identity.browser.test.mjs', 'P5 [browser-real, C1 wording] simulated profile: sign-in, wallet link, purchase approval and status pages are headed and labelled SIMULATED; nothing says testnet without "not"'],
+  ['test/browser/overnight-core-identity.browser.test.mjs', 'D1 [browser-real, accepting control] default profile: the existing wording is unchanged'],
+  ['test/browser/portal.browser.test.mjs', 'OAuth account linking through the portal with a simulated wallet'],
+  ['test/browser/portal.browser.test.mjs', 'embedded wallet without writes: the payment refusal does not point to an installed extension, which cannot pay either'],
+].map(([file, test]) => JSON.stringify([file, test])));
 const MIB = 1024 ** 2, MAX_RESULTS = 64 * MIB, MAX_LINE = 8 * MIB, MAX_FILES = 5000;
 const COUNTS = ['pass', 'fail', 'skip', 'todo', 'cancel'];
 const FIELDS = ['file', 'test', 'expect', 'card', 'issue', 'reason'];
@@ -67,7 +74,10 @@ function replay(fixturePath, revisionsPath) {
     rows.set(key(row), { row, group });
   }
   for (const row of readList(frozen, 'rows', FROZEN_ALLOWLIST_SHA256)) {
-    add(row, row.card === 'P42aa2b' ? 'browser' : (row.card === 'P41d' ? 'dh:' : 'e:') + row.file);
+    const group = row.card === 'P42aa2b'
+      ? (BROWSER_GROUP_1.has(key(row)) ? 'browser:group1' : 'browser')
+      : (row.card === 'P41d' ? 'dh:' : 'e:') + row.file;
+    add(row, group);
   }
   for (const entry of readList(revisionsPath, 'revisions')) {
     const fields = ['kind', 'file', 'test', 'card', 'old', 'new', 'reason'];
@@ -97,7 +107,7 @@ function replay(fixturePath, revisionsPath) {
 // Only a still-listed failure in this file can explain a nonzero exit during partial removal.
 function provedExit(line, group, registry) {
   if (line.exit === 0) return true;
-  if (line.exit !== 1 || !group.startsWith('dh:')) return false;
+  if (line.exit !== 1 || (!group.startsWith('dh:') && group !== 'browser:group1')) return false;
   let failed = false;
   for (const [test, counts] of Object.entries(line.events)) {
     if (!counts.fail && !counts.cancel) continue;
