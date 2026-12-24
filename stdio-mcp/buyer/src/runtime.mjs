@@ -4,7 +4,7 @@ import { isAbsolute } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { DACS_SELLER_DISCOVERY_FORMAT, TP1_APPROVED_IDENTITY_RECORD } from '@kynesyslabs/dacs/wire';
 import { OS_PER_DEM } from '../dist/amount.js';
-import { loadConfig, normalizeAddress } from '../dist/config.js';
+import { loadConfig, normalizeAddress, readPassphrase } from '../dist/config.js';
 import { ADMISSION_REFUSED, createTestnetAdmission, createTestnetReader } from './admission.mjs';
 import { createDirectoryClient, exactListingPin, parseDirectoryOrigin } from './directory.mjs';
 import { PAYEE } from './payee.mjs';
@@ -20,6 +20,8 @@ const isPlain = v => isObject(v) && !Array.isArray(v) && [Object.prototype, null
 const refusal = (code, details, cause) => Object.assign(new Error(code, cause === undefined ? undefined : { cause }), { code }, details && { details });
 const invalid = (field, cause) => refusal('purchase_composition_invalid', Object.freeze({ field }), cause), closedNow = cause => refusal('purchase_composition_closed', undefined, cause);
 const requireAll = checks => { for (const [field, ok] of Object.entries(checks)) if (!ok) throw invalid(field); };
+/** The password of the keystore, by the rules of the other server. The refusal has no cause, because a cause can name the file. */
+const passphraseOf = config => { try { return readPassphrase(config); } catch { throw refusal('keystore_passphrase_unavailable'); } };
 
 function env(value) {
   if (typeof value !== 'string') return undefined;
@@ -103,7 +105,7 @@ export async function createPurchaseRuntime(e = process.env, {
   }
   const admission = call(createTestnetAdmission, undefined, {rpcUrl, fetchImpl, now, reader});
   const purchaseConfig = mergePurchaseConfig({
-    stateDir: config.stateDir, keystorePath: config.keystorePath, keystorePassphrase: config.keystorePassphrase, walletMode: 'keystore',
+    stateDir: config.stateDir, keystorePath: config.keystorePath, keystorePassphrase: config.keystorePassphrase, keystorePassphraseFile: config.keystorePassphraseFile, walletMode: 'keystore',
     network: config.network, directoryOrigin: origin, chainRpcUrl: rpcUrl, expectedChainIdentity: TP1_APPROVED_IDENTITY_RECORD.chainIdentity,
     ...(env(e.DEMOS_DAILY_CAP_DEM) !== undefined && { dailyCapOs: config.dailyCapOs }),
     recipientAllowlist: config.recipientAllowlist === null ? null : Object.freeze([...config.recipientAllowlist]), writesEnabled: config.writesEnabled,
@@ -417,7 +419,7 @@ export function createPurchaseFactory(config, seams = {}) {
       await ownResource(closer, 'guard', () => guard.close());
       const rawPage = createPageApproval({ now: () => clock.now() }); await ownResource(closer, 'page', () => rawPage.close());
       const wrappedPage = trackPageApprovals(seams.stopWithClient && seams.disconnect ? seams.stopWithClient(rawPage, seams.disconnect.signal) : rawPage, closer);
-      const openStepSession = createStepSessionOpener({ owner, durableJournal, keystore: { path: keystoreRealPath, passphrase: config.keystorePassphrase, address },
+      const openStepSession = createStepSessionOpener({ owner, durableJournal, keystore: { path: keystoreRealPath, passphrase: () => passphraseOf(config), address },
         chain: { identityRecord: TP1_APPROVED_IDENTITY_RECORD, ...internal.portSources }, stopped, clock, closer: openerCloser, router, stepFeeCeilings: seams.stepFeeCeilings, readOperation: readers.operation });
       const walletFor = createWalletFor({ lane, guard, openStepSession }), terminal = seams.terminal ?? (await import('./approval-terminal.mjs')).createApprovalTerminal();
       const getListing = seams.getListing ?? (await Promise.all([import('./chain-reader.mjs'), import('./listing.mjs')]).then(([{ createChainReader }, { createListingVerifier }]) =>

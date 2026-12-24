@@ -133,7 +133,7 @@ export function createStepSessionRig(t, { clock, guards, home, seller = SELLER, 
     await assertTp1Binding(binding, owner.currentLocal());
     assert.deepEqual(lookups, { jobs: [], claims: [] }, 'the connection alone was checked');
     return { keystorePath, expectedAddress, binding, currentLocal: owner.currentLocal, purchase, jobId: JOB_ID, seller, lookups,
-      opening: { owner, durableJournal, keystore: { path: keystorePath, passphrase: PASSPHRASE, address: expectedAddress }, chain, node } };
+      opening: { owner, durableJournal, keystore: { path: keystorePath, passphrase: () => PASSPHRASE, address: expectedAddress }, chain, node } };
   }
   let prepared = null, counting = null, captured = null, signatures = 0, keystoreEntries = 0, lastView = null, current = null;
   const prepare = () => prepared ??= prepareOnce();

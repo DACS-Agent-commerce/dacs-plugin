@@ -4,7 +4,7 @@
  * off, a small daily cap.
  */
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { lstatSync, readFileSync, realpathSync } from 'node:fs';
+import { existsSync, lstatSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { demToOs } from './amount.js';
@@ -206,6 +206,26 @@ export function loadConfig(e: NodeJS.ProcessEnv = process.env): Config {
     approvalPublicUrl,
     codeFallback,
   };
+}
+
+export function assertPrivateFile(path: string, what: string): void {
+  const st = statSync(path);
+  if (!st.isFile()) throw new Error(`${what} is not a regular file`);
+  if (process.platform !== 'win32' && (st.mode & 0o077) !== 0) {
+    throw new Error(`${what} must not be readable by group/others (chmod 600 ${path})`);
+  }
+}
+
+/** The keystore's passphrase, for both servers: the setting, then `session`, then the private file. An error can name the file. */
+export function readPassphrase(cfg: Pick<Config, 'keystorePassphrase' | 'keystorePassphraseFile'>, session?: string | null): string {
+  let pass = cfg.keystorePassphrase ?? session ?? undefined;
+  if (!pass && cfg.keystorePassphraseFile && existsSync(cfg.keystorePassphraseFile)) {
+    assertPrivateFile(cfg.keystorePassphraseFile, 'keystore passphrase file');
+    // the file holds the passphrase plus one trailing newline; onboarding refuses passphrases with edge whitespace
+    pass = readFileSync(cfg.keystorePassphraseFile, 'utf8').replace(/\r?\n$/, '');
+  }
+  if (!pass) throw new Error('the keystore needs a passphrase (DEMOS_KEYSTORE_PASSPHRASE or DEMOS_KEYSTORE_PASSPHRASE_FILE)');
+  return pass;
 }
 
 /**

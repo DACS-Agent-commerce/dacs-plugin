@@ -700,7 +700,7 @@ test('dacs_buy gives every listed reason exactly and no other code of this serve
   const codes = new Set(sources.flatMap(url => [...readFileSync(url, 'utf8').matchAll(/['"`]([a-z]+(?:_[a-z0-9]+)+)['"`]/g)].map(match => match[1])));
   for (const code of ['purchase_in_progress', 'purchase_journal_conflict', 'purchase_budget_reconciliation_required',
     'listing_mismatch', 'listing_revoked', 'payee_mismatch', ...shown]) assert.ok(codes.has(code), code);
-  const stepSafe = new Set(['purchase_held_unmatched', 'purchase_ledger_outdated', 'purchase_payee_not_allowed', 'purchase_wallet_blocked']);
+  const stepSafe = new Set(['keystore_passphrase_unavailable', 'purchase_held_unmatched', 'purchase_ledger_outdated', 'purchase_payee_not_allowed', 'purchase_wallet_blocked']);
   for (const code of codes) {
     const listed = Object.hasOwn(OUTWARD_REFUSALS, code) && code !== 'purchase_ledger_outdated';
     const expected = listed ? { code, ...(OUTWARD_REFUSALS[code] !== null && stepSafe.has(code) && { message: OUTWARD_REFUSALS[code] }) } : closed;
