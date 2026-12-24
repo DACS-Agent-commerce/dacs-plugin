@@ -22,6 +22,16 @@ import { TEST_FEE_LIMIT } from './fee-limits.mjs';
 export const hashOf = (value) => createHash('sha256').update(value).digest('hex');
 export const SIGNED_HASH = 'd3'.repeat(32);
 export const signedHistory = [{ seq: 1, kind: 'signed', passId: 'approval' }];
+/** What the wallet saves before it uses its key, alone and with the `signed` of the same pass after it. */
+export const startedHistory = [{ seq: 1, kind: 'signing-started', passId: 'approval' }];
+export const openedHistory = [...startedHistory, { seq: 2, kind: 'signed', passId: 'approval' }];
+/** Histories that open in an order no wallet writes. */
+export const MISORDERED_HISTORIES = [
+  ['signed', 'signing-started'], ['signing-started', 'signing-started', 'signed'], ['signing-started', 'signed', 'signed'],
+  ['signing-started', 'signed-held', 'signed'], ['signing-started', 'signed-held'], ['signing-started', 'confirm-started'], ['signing-started', 'observed'],
+].map(kinds => kinds.map((kind, index) => ({ seq: index + 1, kind, passId: 'approval', ...(['signed-held', 'confirm-started'].includes(kind) && { stage: 'confirm' }) }))).concat([
+  [startedHistory[0], { ...openedHistory[1], passId: 'another' }], [{ ...startedHistory[0], stage: 'signing' }, openedHistory[1]],
+]);
 
 /** The fixture chain's network fee including gas, in OS. */
 export const WORLD_NETWORK_FEE_OS = 2_000_000_000n;

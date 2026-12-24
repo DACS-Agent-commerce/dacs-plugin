@@ -114,13 +114,13 @@ function countingBridges() {
  * A switch-on composition the test builds itself over the world's database and stores, with no recovery gate and no
  * journal bound. `protocols` lists the options of each session protocol it builds.
  */
-async function directDescriptor(t, world, { config = world.h.config, preparedOwner = null, fetchImpl = routedFetch(world.node, world.origins), walletBridgeNamespace } = {}) {
+async function directDescriptor(t, world, { config = world.h.config, preparedOwner = null, fetchImpl = routedFetch(world.node, world.origins), walletBridgeNamespace, chain = world.h.app.services.chain } = {}) {
   const protocols = [];
   const purchaseClientNamespace = { ...installedClient, createProtocolPurchases(options) {
     if (options.passiveOnly !== true) protocols.push(options);
     return installedClient.createProtocolPurchases(options);
   } };
-  const { db, services: { accounts, ops, coordinates, challenges, directory, chain } } = world.h.app;
+  const { db, services: { accounts, ops, coordinates, challenges, directory } } = world.h.app;
   const composed = await composeSdkPurchasesOn({ config, db, accounts, ops, coordinates, challenges, directory, chain, fetchImpl, now: () => Date.now(), logger: quiet,
     stopped: () => false, preflight: await preflightSwitchOn({ config, walletBridgeNamespace }), preparedOwner, nodeWalletNamespace: world.nodeWalletNamespace,
     purchaseClientNamespace });
@@ -336,7 +336,9 @@ test("the session protocol reaches the node at the source's own pinned endpoint 
   const preparedOwner = prepareSwitchOnOwner({ config, fetchImpl });
   config.chain.rpcUrl = `${NODE_ORIGIN}/`;
   const { built, walletBridgeNamespace } = countingBridges();
-  const { composed, protocols } = await directDescriptor(t, world, { config, preparedOwner, fetchImpl, walletBridgeNamespace });
+  // The process reader is on the owner's host too: a session never joins two nodes.
+  const chain = { ...world.h.app.services.chain, rpcOrigin: new URL(ALIAS).origin };
+  const { composed, protocols } = await directDescriptor(t, world, { config, preparedOwner, fetchImpl, walletBridgeNamespace, chain });
   assert.equal(composed.startupResult.ok, true);
   composed.createSwitchOnEvidencePorts({ journal: scratchJournal(t) });
   await assert.rejects(composed.purchases.prepare(world.prepareArgs(buyer)), prepareRefused);

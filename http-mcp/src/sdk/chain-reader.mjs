@@ -20,24 +20,33 @@ const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
 const UNSIGNED_SDK_HEADERS = Object.freeze({ identity: 'ed25519:', signature: '', timestamp: '' });
 const SIMULATED = 'simulated-fixture';
 const PUBLIC_READ = 'public-chain-read';
+export { PUBLIC_READ, SIMULATED, SIMULATION_HEADER };
 // The reads the client's public reader offers; a native chainReader() offers them too.
 const CHAIN_READS = Object.freeze(['readStorageProgram', 'getAddressBalance', 'getTransactionFees', 'networkIdentity', 'getAddressNonce',
   'observePurchaseTransfer', 'observeTransfer', 'getTransaction', 'findTransferAtNonce']);
 
-function delegatedReads(chainReads) {
+function delegatedReads(chainReads, assertCurrent) {
   if (chainReads === null) return {};
   const reads = {};
   for (const name of CHAIN_READS) {
     if (typeof chainReads[name] !== 'function') throw new TypeError(`the chain reads passed in have no ${name}`);
-    reads[name] = (...args) => chainReads[name](...args);
+    reads[name] = async (...args) => { assertCurrent(); return chainReads[name](...args); };
   }
+  // A native reader names its comparison with the signed copy in `sourceDisposition`, and leaves it out when it has no copy.
+  const observe = reads.observePurchaseTransfer;
+  reads.observePurchaseTransfer = async (...args) => {
+    const seen = await observe(...args);
+    return seen?.status === 'included' && !Object.hasOwn(seen, 'sourceDisposition') ? { status: 'unavailable', reason: 'no signed copy to compare with' } : seen;
+  };
   return reads;
 }
 
 /**
  * Creates the Demos chain reader for identity reads, with the reads of
  * `chainReads` (the client's public reader or a native transport's
- * chainReader()) when one is passed.
+ * chainReader()) when one is passed. `assertCurrent` runs before each read,
+ * `evidenceMode` included, and throws once the reader's session has ended. An
+ * included transfer without `sourceDisposition` is answered `unavailable`.
  *
  * Returns a frozen object: `network`, `rpcOrigin`, `pinnedIdentity` and
  * `observer` (from `chainReads`, else null), `evidenceMode`
@@ -50,9 +59,9 @@ function delegatedReads(chainReads) {
  *
  * Throws TypeError when `chainReads` lacks one of the public reads.
  */
-export function createDemosChainReader({ rpcUrl, network, timeoutMs = DEFAULT_TIMEOUT_MS, fetchImpl = globalThis.fetch, chainReads = null }) {
+export function createDemosChainReader({ rpcUrl, network, timeoutMs = DEFAULT_TIMEOUT_MS, fetchImpl = globalThis.fetch, chainReads = null, assertCurrent = () => {} }) {
   const endpoint = new URL(rpcUrl);
-  const reads = delegatedReads(chainReads);
+  const reads = delegatedReads(chainReads, assertCurrent);
   const loopback = LOOPBACK_HOSTS.has(endpoint.hostname);
   let markedSimulated = false;
 
@@ -63,6 +72,7 @@ export function createDemosChainReader({ rpcUrl, network, timeoutMs = DEFAULT_TI
   };
 
   async function getIdentities(address, { timeoutMs: readTimeoutMs = timeoutMs } = {}) {
+    assertCurrent();
     const envelope = await fetchBoundedJson(endpoint, {
       fetchImpl: observingFetch,
       method: 'POST',
@@ -90,6 +100,7 @@ export function createDemosChainReader({ rpcUrl, network, timeoutMs = DEFAULT_TI
     pinnedIdentity: chainReads?.pinnedIdentity ?? null,
     observer: chainReads?.observer ?? null,
     get evidenceMode() {
+      assertCurrent();
       return markedSimulated || (loopback && chainReads?.evidenceMode === SIMULATED) ? SIMULATED : PUBLIC_READ;
     },
     getIdentities,

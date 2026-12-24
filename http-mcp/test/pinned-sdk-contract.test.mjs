@@ -256,7 +256,9 @@ test('the final admitted pin exposes one 18 DEM fee ceiling to both purchase fac
     assert.equal(options.feeCeilingOs, client.PAID_WRITE_FEE_CEILING_OS);
     assert.equal(options.stopped, built[0][1].stopped);
     assert.equal(options.stopped(), false);
-    assert.equal(options.chain, h.app.services.chain);
+    assert.equal(options.chain, built[0][1].chain, "the session's one chain reader");
+    assert.notEqual(options.chain, h.app.services.chain, "not the process's shared reader");
+    for (const name of ['network', 'rpcOrigin', 'pinnedIdentity']) assert.equal(options.chain[name], h.app.services.chain[name], name);
     assert.equal(typeof options.chain.getTransactionFees, 'function');
   }
   assert.equal((await openInstalledPurchases(t)).opened.service.actionsAdmitted, true);
