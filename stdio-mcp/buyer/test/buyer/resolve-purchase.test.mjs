@@ -2,9 +2,9 @@
 // The wallet, journal, ledger, lane, evidence and reconciliation are the shipped ones on files in a temporary folder. The terminal, the clock,
 // the settings and the chain's answer are scripted. Two tests use a real terminal of their own. No key, network or node.
 import assert from 'node:assert/strict';
-import {execFile, spawn} from 'node:child_process';
+import {execFile, execFileSync, spawn} from 'node:child_process';
 import {once} from 'node:events';
-import {existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readSync, realpathSync, rmSync, unlinkSync, writeFileSync, writeSync} from 'node:fs';
+import {closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readSync, realpathSync, rmSync, unlinkSync, writeFileSync, writeSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test as nodeTest} from 'node:test';
@@ -12,7 +12,7 @@ import {fileURLToPath} from 'node:url';
 import {promisify} from 'node:util';
 import {createApprovalTerminal} from '../../src/approval-terminal.mjs';
 
-const self = fileURLToPath(import.meta.url), isChild = ['terminal', 'pty-exec', 'kill-run'].includes(process.argv[2]);
+const self = fileURLToPath(import.meta.url), isChild = ['terminal', 'pty-exec', 'kill-run', 'pty-prompt', 'terminal-live'].includes(process.argv[2]);
 const test = isChild ? () => {} : nodeTest;
 // The fixture comes first: its loader hooks have to be there before anything loads the client.
 const {ceiling, CONFIRM_REFUSED, dem, DISPATCH_WITHHELD, PRICE, purchaseId, SENT, STORAGE, withSettlementHistory, world} = isChild ? {} : await import('./reconcile-fixture.mjs');
@@ -22,7 +22,8 @@ const {stepFeeCeilings} = isChild ? {} : await import('../../src/fee-ceilings.mj
 const {createPurchaseFactory, createPurchaseRuntime, resolutionPortsOf} = isChild ? {} : await import('../../src/runtime.mjs');
 const {DEC16_BLOCK_ONE_HASH, DEC16_TESTNET} = isChild ? {} : await import('../../src/admission.mjs');
 const {trustedNode} = isChild ? {} : await import('../helpers/enrollment-proof-fixture.mjs');
-const {readTerminalLine, resolvePurchase} = await import('../../src/resolve-purchase.mjs');
+const rpMod = await import('../../src/resolve-purchase.mjs');
+const {readTerminalLine, resolvePurchase, discardTerminalInput} = rpMod;
 const ENTRY = fileURLToPath(new URL('../../src/resolve-purchase.mjs', import.meta.url));
 const NAME = 'Ann Example', AT = '2026-12-24T09:00:00.000Z', LATER = '2026-12-24T11:30:00.000Z', CONFIG = Object.freeze({config: 'one'});
 const UNAVAILABLE = 'approval_terminal_unavailable', UNMATCHED = 'unmatched-reservation', ANCHOR_OPEN = 'anchor-readback-unavailable';
@@ -44,7 +45,7 @@ async function atTerminal({id, args = [id], lines = [], until}) {
   const operation = {id, status: 'awaiting_approval', state: {protocol: {stage: 'agreement-anchored'}}}, record = {key: keyOf(id, 'payment'), purchaseId: id, stage: 'payment',
     day: '2026-12-24', parts, remaining: parts, released: false, revision: 3, settlements: [], moves: []};
   if (master) for (const line of lines) writeSync(master, line);
-  const answer = await resolvePurchase({args, clock: {now: () => Date.parse(AT)}, terminal: {...createApprovalTerminal(), readTerminalLine},
+  const answer = await resolvePurchase({args, clock: {now: () => Date.parse(AT)}, terminal: {...createApprovalTerminal(), discardTerminalInput, readTerminalLine},
     loadSettings: async () => { events.push('settings'); return CONFIG; },
     createColdStatus: () => async () => { events.push('status'); return {purchaseId: id, status: operation.status, stage: operation.state.protocol.stage}; },
     openPorts: async () => {
@@ -139,7 +140,7 @@ async function killRun({stateDir, keystorePath, id, cut, at, lines}) {
   };
   const answer = await resolvePurchase({
     args: [id], clock,
-    terminal: {acquire: () => ({write: s => shown.push(s), close() {}}), readTerminalLine: () => waiting.shift() ?? null},
+    terminal: {acquire: () => ({write: s => shown.push(s), close() {}}), discardTerminalInput() {}, readTerminalLine: () => waiting.shift() ?? null},
     loadSettings: async () => purchaseConfig,
     createColdStatus: coldStatus,
     async openPorts(cfg) {
@@ -166,9 +167,80 @@ async function killRun({stateDir, keystorePath, id, cut, at, lines}) {
   process.exitCode = answer === 'resolved' ? 0 : 1;
 }
 
+/** Reads the exact POSIX termios state string of `/dev/tty` via `stty -g`. */
+function ttyMode() {
+  const fd = openSync('/dev/tty', 'r');
+  try { return execFileSync('stty', ['-g'], {stdio: [fd, 'pipe', 'pipe'], encoding: 'utf8'}).trim(); } finally { closeSync(fd); }
+}
+
+/** Child running `resolvePurchase` on the controlling `/dev/tty`, optionally injecting an error during input discard. */
+async function terminalLive({id, failDiscard = false}) {
+  const calls = [], parts = {priceOs: 1_500_000_000n, networkFeeOs: 1n, storageFeeOs: 0n};
+  const operation = {id, status: 'awaiting_approval', state: {protocol: {stage: 'agreement-anchored'}}};
+  const record = {key: keyOf(id, 'payment'), purchaseId: id, stage: 'payment', day: '2026-12-24', parts, remaining: parts, released: false, revision: 3, settlements: [], moves: []};
+  const discard = failDiscard && discardTerminalInput
+    ? () => discardTerminalInput({readSync: () => { throw Object.assign(Error('forced tty read failure'), {code: 'EIO'}); }})
+    : discardTerminalInput;
+  const answer = await resolvePurchase({
+    args: [id], clock: {now: () => Date.parse(AT)},
+    terminal: {...createApprovalTerminal(), ...(discard && {discardTerminalInput: discard}), readTerminalLine},
+    loadSettings: async () => CONFIG,
+    createColdStatus: () => async () => ({purchaseId: id, status: operation.status, stage: operation.state.protocol.stage}),
+    openPorts: async () => ({
+      heldStep: () => UNMATCHED, readers: {operation: () => operation, history: () => []}, ledger: {keyedAll: () => [record]},
+      settlementEvidence: {}, withSettlementHistory: assert.fail,
+      journal: {withLock: work => work({}), liveView: () => ({revision: 1, entries: {}, reservations: [], moves: [], settlementIntents: [], resolutionAudit: []})},
+      lane: {async resolveMismatch(owner, request) { calls.push(request); }}, async close() {},
+    }),
+  });
+  console.log(JSON.stringify({answer, calls: calls.map(({kind, proof}) => [kind, proof.operatorId, proof.assertedAt, proof.stage])}));
+  process.exitCode = answer === 'resolved' ? 0 : 1;
+}
+
+/**
+ * Interactive PTY controller launched via `pty-launcher.py`: records `stty -g` before and after, runs `terminal-live`,
+ * sends `beforeStart` bytes before spawning and each `{waitFor, send}` step after its exact prompt appears on `/dev/tty`.
+ */
+async function ptyPrompt({id, beforeStart = [], steps = [], failDiscard = false}) {
+  const {ReadStream} = await import('node:tty');
+  const master = Number(process.env.DEMO_MASTER), modeBefore = ttyMode();
+  const masterStream = new ReadStream(master);
+  let shown = '', stdout = '', stderr = '', stepIndex = 0;
+  for (const chunk of beforeStart) writeSync(master, chunk);
+  const advance = () => {
+    while (stepIndex < steps.length && shown.includes(steps[stepIndex].waitFor)) {
+      const {send} = steps[stepIndex++];
+      if (send) writeSync(master, send);
+    }
+  };
+  masterStream.on('data', chunk => { shown += chunk.toString('utf8'); advance(); });
+  masterStream.on('error', () => {});
+  const childProc = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', self, 'terminal-live', JSON.stringify({id, failDiscard})], {
+    env: {PATH: process.env.PATH}, stdio: ['pipe', 'pipe', 'pipe'],
+  });
+  childProc.stdout.on('data', chunk => { stdout += chunk; });
+  childProc.stderr.on('data', chunk => { stderr += chunk; });
+  childProc.stdin.end();
+  const [code, signal] = await once(childProc, 'close');
+  await new Promise(resolve => setTimeout(resolve, 25));
+  const modeAfter = ttyMode();
+  process.stdout.write(JSON.stringify({code, signal, stdout, stderr, shown, modeBefore, modeAfter}) + '\n', () => process.exit(0));
+}
+
+/** Runs `ptyPrompt` in a child with a private controlling terminal via `pty-launcher.py`. */
+async function runPtyPrompt(spec) {
+  const launcher = fileURLToPath(new URL('../helpers/pty-launcher.py', import.meta.url));
+  const {stdout} = await promisify(execFile)('python3', [launcher, process.execPath, '--disable-warning=ExperimentalWarning', self, 'pty-prompt', JSON.stringify(spec)], {
+    env: {PATH: process.env.PATH}, timeout: 60_000,
+  });
+  return JSON.parse(stdout);
+}
+
 if (process.argv[2] === 'terminal') await atTerminal(JSON.parse(process.argv[3]));
 if (process.argv[2] === 'pty-exec') await ptyExec(JSON.parse(process.argv[3]));
 if (process.argv[2] === 'kill-run') await killRun(JSON.parse(process.argv[3]));
+if (process.argv[2] === 'pty-prompt') await ptyPrompt(JSON.parse(process.argv[3]));
+if (process.argv[2] === 'terminal-live') await terminalLive(JSON.parse(process.argv[3]));
 
 const parts = (priceOs, networkFeeOs, storageFeeOs) => ({priceOs, networkFeeOs, storageFeeOs});
 const text = amounts => Object.fromEntries(Object.entries(amounts).map(([name, amount]) => [name, String(amount)]));
@@ -188,7 +260,7 @@ async function command(w, id, {lines = [NAME, id], args = [id], at = AT, ports: 
   console.error = (...words) => run.errors.push(words.join(' '));
   try {
     run.answer = await resolvePurchase({args, clock: {now: () => Date.parse(at)},
-      terminal: {acquire() { run.events.push('acquire'); return lease; }, async readTerminalLine() {
+      terminal: {acquire() { run.events.push('acquire'); return lease; }, discardTerminalInput() { run.events.push('clear'); }, async readTerminalLine() {
         run.events.push('read');
         run.atPrompt.push({shown: run.shown, bytes: w.bytes(), isLocked: existsSync(lock)});
         const line = waiting.shift();
@@ -270,7 +342,7 @@ test('a person sees a settlement that never reached the ledger, confirms it, and
   const theirs = () => [w.entry(other), w.intents(other), w.record(other, 'anchor'), w.record(other, 'payment')], before = theirs();
   const run = await command(w, id);
   assert.equal(run.answer, 'resolved');
-  assert.deepEqual(run.events, ['acquire', 'settings', 'status', 'write', 'open', 'write', 'write', 'read', 'write', 'read', 'write', 'close', 'release']);
+  assert.deepEqual(run.events, ['acquire', 'settings', 'status', 'write', 'open', 'write', 'clear', 'write', 'read', 'clear', 'write', 'read', 'write', 'close', 'release']);
   assert.equal(run.shownAtOpen, NOTICE + '\n');
   // The whole screen is there before the first question.
   for (const fact of [`Purchase: ${id}`, `Saved status: ${w.readers.operation(id).status}`, 'Part: Payment to the seller', `Reserved for this part: price 1.5 DEM, network fee ${ceiling / dem} DEM, storage 0 DEM. It counts on ${day}.`,
@@ -557,14 +629,14 @@ test("without a person's terminal the command refuses and reads nothing", async 
     const {answer, events, calls, shown} = JSON.parse(stdout);
     assert.deepEqual([code, answer, events, calls, shown.startsWith('purchase_id_invalid: '), stderr], [1, 'stopped', [], [], true, ''], args.join());
   }
-  // A terminal and a person.
-  const good = await child({id, lines: [`${NAME}\n`, `${id}\n`], until: 'any remaining hold.'}), {answer, events, calls, shown} = JSON.parse(good.stdout);
-  assert.deepEqual([good.code, good.stderr, answer, events], [0, '', 'resolved', ['settings', 'status', 'open', 'close']]);
-  assert.deepEqual(calls.map(({kind, proof}) => [kind, proof.operatorId, proof.assertedAt, proof.stage]), [['link-ledger-only', NAME, AT, 'payment']]);
-  assert.ok(shown.includes(NOTICE) && shown.includes(repaired('Payment to the seller', id)));
+  // A terminal and a person typing after each question.
+  const good = await runPtyPrompt({id, steps: [{waitFor: ASKS_NAME, send: `${NAME}\n`}, {waitFor: QUESTION, send: `${id}\n`}]});
+  const goodOut = JSON.parse(good.stdout);
+  assert.deepEqual([good.code, good.stderr, goodOut.answer, goodOut.calls], [0, '', 'resolved', [['link-ledger-only', NAME, AT, 'payment']]]);
+  assert.ok(good.shown.includes(NOTICE) && good.shown.includes(repaired('Payment to the seller', id)));
   // The end of the input after the right letters is no line.
-  const ended = await child({id, lines: [`${NAME}\n`, `${id}\x04\x04`], until: 'made no repair.'});
-  assert.deepEqual([ended.code, JSON.parse(ended.stdout).answer, JSON.parse(ended.stdout).calls], [1, 'stopped', []]);
+  const ended = await runPtyPrompt({id, steps: [{waitFor: ASKS_NAME, send: `${NAME}\n`}, {waitFor: QUESTION, send: `${id}\x04\x04`}]});
+  assert.deepEqual([ended.code, JSON.parse(ended.stdout)], [1, {answer: 'stopped', calls: []}]);
   await t.test('a terminal that fails later stops the questions and the call', async t => {
     const {w, id: held} = await lostPayment(t), broken = Object.assign(Error(UNAVAILABLE), {code: UNAVAILABLE}), fails = part => shown => { if (shown.includes(part)) throw broken; };
     w.answer = () => w.verified(held);
@@ -599,10 +671,10 @@ test('no tool and no other module can start the command', async () => {
   assert.deepEqual([...own.matchAll(/from '([^']+)'/g)].map(match => match[1]).sort(), [
     '../dist/amount.js', '../dist/spend.js', './approval-terminal.mjs', './cold-status.mjs', './fee-ceilings.mjs',
     './outcomes.mjs', './purchase-id.mjs', './purchase-store.mjs', './reservation-lane.mjs', './runtime.mjs',
-    '@kynesyslabs/dacs-client/wallet/effect-history', 'node:fs', 'node:url', 'node:util',
+    '@kynesyslabs/dacs-client/wallet/effect-history', 'node:fs', 'node:tty', 'node:url', 'node:util',
   ]);
   assert.doesNotMatch(own, /import\(|stdin|DEMOS_KEYSTORE_PASSPHRASE|openKeystoreWalletSession|createStepSessionOpener|step-wallet|wallet-for|\.\.\.process\.env|Object\.(?:keys|entries|values)\(process\.env/i);
-  assert.deepEqual(Object.keys(await import('../../src/resolve-purchase.mjs')).sort(), ['readTerminalLine', 'resolvePurchase']);
+  assert.deepEqual(Object.keys(await import('../../src/resolve-purchase.mjs')).sort(), ['discardTerminalInput', 'readTerminalLine', 'resolvePurchase']);
   assert.deepEqual([...source('server.mjs').match(/dacs_\w+/g)].filter((name, index, all) => all.indexOf(name) === index).sort(), ['dacs_buy', 'dacs_get_listing', 'dacs_purchase_status', 'dacs_search']);
   const stdioPkg = JSON.parse(readFileSync(new URL('../../../package.json', import.meta.url), 'utf8'));
   assert.deepEqual([stdioPkg.scripts['preresolve:purchase'], stdioPkg.scripts['resolve:purchase']], ['node buyer/scripts/stage-config.mjs', 'node buyer/src/resolve-purchase.mjs']);
@@ -859,7 +931,7 @@ test('the command resolves mismatched purchases over the real purchase factory a
     const waiting = [NAME, id], shown = [], cfgForRun = Object.freeze({...purchaseConfig});
     const answer = await resolvePurchase({
       args: [id], clock,
-      terminal: {acquire: () => ({write: s => shown.push(s), close() {}}), readTerminalLine: () => waiting.shift() ?? null},
+      terminal: {acquire: () => ({write: s => shown.push(s), close() {}}), discardTerminalInput() {}, readTerminalLine: () => waiting.shift() ?? null},
       loadSettings: async () => cfgForRun,
       createColdStatus,
       async openPorts(cfg) {
@@ -890,4 +962,84 @@ test('the command resolves mismatched purchases over the real purchase factory a
   const finalAudit = await finalPorts.journal.withLock(() => finalPorts.journal.liveView().resolutionAudit);
   assert.deepEqual(finalAudit.map(({purchaseId: pid, kind, state, operatorId, assertedAt}) => [pid, kind, state, operatorId, assertedAt]),
     [[linkedId, 'link-ledger-only', 'done', NAME, AT], [abandonId, 'abandoned-no-write', 'done', NAME, AT]]);
+});
+
+test('only what is typed after each question counts on a real terminal, and the terminal mode is restored', async t => {
+  const id = purchaseId('tty');
+
+  await t.test('full purchase ID with Enter typed before the question, then bare Enter or EOF: stopped, no repair', async () => {
+    for (const tail of ['\n', '\x04\x04']) {
+      const res = await runPtyPrompt({id, steps: [{waitFor: ASKS_NAME, send: `${NAME}\n${id}\n`}, {waitFor: QUESTION, send: tail}]});
+      assert.equal(res.modeAfter, res.modeBefore, 'terminal mode restored');
+      assert.deepEqual([res.code, JSON.parse(res.stdout)], [1, {answer: 'stopped', calls: []}], JSON.stringify(tail));
+    }
+  });
+
+  await t.test('purchase ID without Enter typed before the question, then bare Enter: stopped, no repair', async () => {
+    const res = await runPtyPrompt({id, steps: [{waitFor: ASKS_NAME, send: `${NAME}\n${id}`}, {waitFor: QUESTION, send: '\n'}]});
+    assert.equal(res.modeAfter, res.modeBefore, 'terminal mode restored');
+    assert.deepEqual([res.code, JSON.parse(res.stdout)], [1, {answer: 'stopped', calls: []}]);
+  });
+
+  await t.test('both answers typed ahead before the first question at once: stopped, no repair', async () => {
+    const res = await runPtyPrompt({id, beforeStart: [`${NAME}\n${id}\n`], steps: [{waitFor: ASKS_NAME, send: '\n'}]});
+    assert.equal(res.modeAfter, res.modeBefore, 'terminal mode restored');
+    assert.deepEqual([res.code, JSON.parse(res.stdout)], [1, {answer: 'stopped', calls: []}]);
+  });
+
+  await t.test('name and purchase ID typed after their questions: repaired once and mode restored', async () => {
+    const res = await runPtyPrompt({id, steps: [{waitFor: ASKS_NAME, send: `${NAME}\n`}, {waitFor: QUESTION, send: `${id}\n`}]});
+    assert.equal(res.modeAfter, res.modeBefore, 'terminal mode restored');
+    assert.deepEqual([res.code, res.stderr, JSON.parse(res.stdout)], [0, '', {answer: 'resolved', calls: [['link-ledger-only', NAME, AT, 'payment']]}]);
+  });
+
+  await t.test('a terminal whose input cannot be cleared refuses approval_terminal_unavailable, asks nothing, and restores mode on error', async () => {
+    assert.equal(typeof discardTerminalInput, 'function', 'discardTerminalInput must be exported');
+    const errRes = await runPtyPrompt({id, failDiscard: true});
+    assert.equal(errRes.modeAfter, errRes.modeBefore, 'terminal mode restored after error');
+    assert.deepEqual([errRes.code, JSON.parse(errRes.stdout)], [1, {answer: 'stopped', calls: []}]);
+    assert.ok(errRes.stderr.startsWith(`${UNAVAILABLE}: `), errRes.stderr);
+    assert.ok(!errRes.shown.includes(ASKS_NAME) && !errRes.shown.includes(QUESTION), errRes.shown);
+
+    // Direct unit checks of discardTerminalInput: non-TTY, setRawMode failure, mid-drain read failure, restore failure, close failure.
+    const refusal = {code: UNAVAILABLE, message: UNAVAILABLE};
+    const stub = (overrides = {}) => {
+      const log = [];
+      const opts = {
+        openSync: (...a) => { log.push(['open', a[0]]); return 9; },
+        isatty: fd => { log.push(['isatty', fd]); return true; },
+        createReadStream: fd => { log.push(['stream', fd]); return {setRawMode: m => log.push(['raw', m]), destroy: () => log.push(['destroy'])}; },
+        readSync: () => { log.push(['read']); throw Object.assign(Error('again'), {code: 'EAGAIN'}); },
+        closeSync: fd => log.push(['close', fd]),
+        ...overrides,
+      };
+      return {log, opts};
+    };
+    const ok = stub();
+    discardTerminalInput(ok.opts);
+    assert.deepEqual(ok.log, [['open', '/dev/tty'], ['isatty', 9], ['stream', 9], ['raw', true], ['read'], ['raw', false], ['destroy'], ['close', 9]]);
+
+    const notTty = stub({isatty: () => false});
+    assert.throws(() => discardTerminalInput(notTty.opts), refusal);
+    assert.deepEqual(notTty.log, [['open', '/dev/tty'], ['close', 9]]);
+
+    const readFail = stub({readSync: () => { throw Object.assign(Error('io'), {code: 'EIO'}); }});
+    assert.throws(() => discardTerminalInput(readFail.opts), refusal);
+    assert.deepEqual(readFail.log, [['open', '/dev/tty'], ['isatty', 9], ['stream', 9], ['raw', true], ['raw', false], ['destroy'], ['close', 9]]);
+
+    const rawFail = stub({createReadStream: () => ({setRawMode: () => { throw Error('raw'); }, destroy: () => rawFail.log.push(['destroy'])})});
+    assert.throws(() => discardTerminalInput(rawFail.opts), refusal);
+    assert.deepEqual(rawFail.log, [['open', '/dev/tty'], ['isatty', 9], ['destroy'], ['close', 9]]);
+
+    const restoreFail = stub({createReadStream: () => ({setRawMode: m => { restoreFail.log.push(['raw', m]); if (!m) throw Error('restore'); }, destroy: () => restoreFail.log.push(['destroy'])})});
+    assert.throws(() => discardTerminalInput(restoreFail.opts), refusal);
+    assert.deepEqual(restoreFail.log, [['open', '/dev/tty'], ['isatty', 9], ['raw', true], ['read'], ['raw', false], ['destroy'], ['close', 9]]);
+
+    // Without discardTerminalInput on the injected terminal, resolvePurchase asks nothing and refuses approval_terminal_unavailable.
+    const {w, id: held} = await lostPayment(t);
+    w.answer = () => w.verified(held);
+    const missingClear = await command(w, held, {terminal: {discardTerminalInput: undefined}});
+    noCall(missingClear, 'missing clear', {asked: 0});
+    assert.ok(missingClear.errors[0].startsWith(`${UNAVAILABLE}: `) && !missingClear.shown.includes(ASKS_NAME), missingClear.shown);
+  });
 });

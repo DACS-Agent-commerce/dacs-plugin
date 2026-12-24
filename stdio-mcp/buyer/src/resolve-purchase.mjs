@@ -3,6 +3,7 @@
 // once. Which part, which repair and which amounts follow from the records alone. Nothing here signs, sends, reserves or raises anything,
 // and an answer that is missing, changed or unclear repairs nothing.
 import * as fs from 'node:fs';
+import * as tty from 'node:tty';
 import {pathToFileURL} from 'node:url';
 import {isDeepStrictEqual} from 'node:util';
 import {classifyDispatchHistory} from '@kynesyslabs/dacs-client/wallet/effect-history';
@@ -64,6 +65,42 @@ async function orEnd(work, text, answer) {
 function atTerminal(work) {
   try { return work(); } catch (cause) { throw Object.assign(new Error(UNAVAILABLE, {cause}), {code: UNAVAILABLE}); }
 }
+/**
+ * Drops everything currently waiting at the controlling terminal without waiting, taking it briefly out of line mode so partial lines
+ * without Enter are also discarded, and restores the former terminal mode before returning or throwing. Throws approval_terminal_unavailable
+ * if the terminal cannot be switched, drained, restored or closed.
+ */
+export function discardTerminalInput({
+  openSync = fs.openSync, readSync = fs.readSync, closeSync = fs.closeSync,
+  isatty = tty.isatty, createReadStream = fd => new tty.ReadStream(fd),
+} = {}) {
+  const flags = fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK ?? 0);
+  const fd = atTerminal(() => openSync('/dev/tty', flags));
+  let stream = null, raw = false;
+  try {
+    atTerminal(() => {
+      if (!isatty(fd)) throw Error('not a tty');
+      stream = createReadStream(fd);
+      stream.setRawMode(true);
+      raw = true;
+      const bytes = Buffer.alloc(1024);
+      for (;;) {
+        try { if (readSync(fd, bytes, 0, bytes.length, null) === 0) break; } catch (error) {
+          if (error?.code === 'EINTR') continue;
+          if (error?.code === 'EAGAIN' || error?.code === 'EWOULDBLOCK') break;
+          throw error;
+        }
+      }
+    });
+  } finally {
+    let failed;
+    if (raw) try { stream.setRawMode(false); } catch (error) { failed = error; }
+    if (stream) try { stream.destroy(); } catch (error) { failed ??= error; }
+    try { closeSync(fd); } catch (error) { failed ??= error; }
+    if (failed) atTerminal(() => { throw failed; });
+  }
+}
+
 /**
  * Reads one line that a person types at the controlling terminal and returns it without its end, or null for a line that is no answer: over
  * 256 bytes, ended by the end of the input, not UTF-8 or with a control character. It takes no byte after the line. Terminal I/O that fails
@@ -219,7 +256,13 @@ function requestOf({purchaseId, kind, stage, key, row, record, settlement, retai
 export async function resolvePurchase({args, terminal, clock, loadSettings, createColdStatus, openPorts}) {
   let lease, ports, answer, hasCalled = false;
   try { lease = terminal.acquire(); } catch { console.error(`${UNAVAILABLE}: ${TEXT.noTerminal}`); return 'stopped'; }
-  const say = text => lease.write(text + '\n'), ask = question => { say(question); return terminal.readTerminalLine(); };
+  const say = text => lease.write(text + '\n'), ask = async question => {
+    try { await terminal.discardTerminalInput(); } catch (cause) {
+      throw cause?.code === UNAVAILABLE ? cause : Object.assign(new Error(UNAVAILABLE, {cause}), {code: UNAVAILABLE});
+    }
+    say(question);
+    return terminal.readTerminalLine();
+  };
 
   async function steps() {
     if (args?.length !== 1 || !isPurchaseId(args[0])) throw new Ending(`purchase_id_invalid: ${TEXT.argument}`);
@@ -304,7 +347,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const clock = {now: Date.now};
   const answer = await resolvePurchase({
     args: process.argv.slice(2),
-    terminal: {...createApprovalTerminal(), readTerminalLine},
+    terminal: {...createApprovalTerminal(), discardTerminalInput, readTerminalLine},
     clock,
     loadSettings: () => loadProductionSettings(process.env),
     createColdStatus,
