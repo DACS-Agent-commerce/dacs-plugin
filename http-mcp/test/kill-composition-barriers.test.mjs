@@ -112,6 +112,7 @@ test('the raw stop callback reaches delivery, the pinned SDK factories, guard an
   }
   assert.equal(app.services.switchOn.delivery.gate(), 'writes_stopped', 'delivery gate sees KILL');
   assert.equal(captured.portal.stopGuard.stoppedNow(), true, 'stopGuard uses the same stop check');
+  assert.equal(captured.agreementCreate.stopGuard, captured.portal.stopGuard, 'agreementCreate router receives the same stopGuard by identity');
 
   // Latching the stopGuard does not change rawStop or the async browser reader.
   app.db.exec('PRAGMA query_only = ON');

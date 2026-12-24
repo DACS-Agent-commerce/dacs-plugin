@@ -22,7 +22,14 @@ import { createLogger } from '../src/util/log.mjs';
 // members, every one a purchase action.
 const PASSIVE = ['status', 'portalOperation', 'portalEvidence', 'verifyDeal', 'planRunning', 'nativePaymentLaneRead'];
 const ACTIVE = ['prepare', 'issueApprovalChallenge', 'approve', 'prepareHandoff', 'nativePaymentLane', 'reportWalletResult', 'cancel',
-  'agreementIdentity', 'agreementPlan', 'agreementSubmit', 'completionRequest', 'completionCountersign', 'protocolRecheck', 'retireUnsentAgreementPlan'];
+  'agreementIdentity', 'agreementPlan', 'agreementSubmit', 'completionRequest', 'completionCountersign', 'protocolRecheck', 'retireUnsentAgreementPlan',
+  // The steps of the staged Start routes `delegation`, `presentation` and `context`.
+  'agreementDelegation', 'agreementIdentityAccept', 'agreementContextAccept'];
+// The two names the client's service does not have (switch-on-seller-session checks that on the installed client). The
+// plugin's own object refuses them in both switch positions, so renewing a seller session has a named refusal.
+const RENEWALS = ['sessionRenewal', 'sessionRenewalAccept'];
+// The two private steps that open a seller session. No object handed to routes or tools has them.
+const BEGIN_STEPS = ['agreementBeginRequest', 'agreementBeginAccept'];
 // Members of the client's protocol object, which the off composition does not hand on at all.
 const ABSENT = ['holdChainReadback', 'assertBuyerAccess', 'readIssued', 'readIssuedPayment', 'observeReportedPayment'];
 const PURCHASE = { operationId: 'pur_AAAAAAAAAAAAAAAA', token: 'handoff-token', accountId: 'acct_1' };
@@ -32,20 +39,22 @@ test('the object the off composition passes to routes and tools has exactly the 
   t.after(() => h.close());
   const { purchases } = h.app.services;
   assert.ok(Object.isFrozen(purchases));
-  assert.deepEqual(Object.keys(purchases).sort(), [...PASSIVE, ...ACTIVE].sort(), 'no member beyond the client service\'s own');
-  for (const name of ABSENT) assert.equal(purchases[name], undefined, name);
+  const members = [...PASSIVE, ...ACTIVE, ...RENEWALS].sort();
+  assert.deepEqual(Object.keys(purchases).sort(), members, 'no member beyond the client service\'s own and the two refused renewals');
+  for (const name of [...ABSENT, ...BEGIN_STEPS]) assert.equal(purchases[name], undefined, name);
 
   const before = databaseRows(h.app.db);
   for (const name of PASSIVE) {
     assert.throws(() => purchases[name](PURCHASE.operationId, PURCHASE.token), (error) => error.code === 'not_configured' && error.message === 'sdk_part_missing: P19', name);
   }
-  for (const name of ACTIVE) {
+  for (const name of [...ACTIVE, ...RENEWALS]) {
     for (let attempt = 0; attempt < 2; attempt += 1) {
       await assert.rejects(purchases[name](PURCHASE), (error) => error.code === 'sdk_purchases_off', `${name}, call ${attempt + 1}`);
     }
+    assert.equal(databaseRows(h.app.db), before, `${name}: its refusals changed no row`);
   }
   assert.equal(databaseRows(h.app.db), before, 'no refusal changed the database');
-  assert.deepEqual(Object.keys(purchases).sort(), [...PASSIVE, ...ACTIVE].sort(), 'refusing changes nothing on the object');
+  assert.deepEqual(Object.keys(purchases).sort(), members, 'refusing changes nothing on the object');
 });
 
 // The portal routes whose first call is a purchase action, and the Agreement CREATE effect routes with their exact members.

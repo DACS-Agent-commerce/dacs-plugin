@@ -39,9 +39,9 @@ without changing the intent format, but no buyer Vet write is enabled yet.
 The page passes on what it knows of SDK purchases. While that is unknown, it
 starts nothing and refuses step-by-step signing with `profile_unknown`. A page
 known to have no SDK purchases keeps the step-by-step approvals, except for an
-SDK purchase, which it refuses with `sdk_purchase_start_only`. The start
-sequence does not pass on the testnet fee limit yet, so a testnet Start
-refuses with `fee` before its dialog.
+SDK purchase, which it refuses with `sdk_purchase_start_only`. A testnet Start
+passes on the server's fee limit for the whole purchase; without a valid one the
+page refuses the Start before its dialog.
 
 The wallet hash-checks the signed Listing supplied at Start against the
 approved Listing pin and verifies its one ed25519 signature by the seller.
@@ -114,8 +114,12 @@ exactly these inside the one CREATE request: the two source ones and
 request is one-shot: a second invocation is refused, so the allowance never
 restarts.
 After an interruption before the Agreement CREATE reaches the wallet, the
-buyer starts again: the new Start is a new record and a new approval, and it
-may sign the same messages again. A stopped CREATE is different: the broker
+buyer starts again: the new Start is a new record and a new approval. Off
+testnet it may sign the same messages again. On testnet it goes on from the
+steps the server saved and never signs a message again that the wallet has a
+record of. If the server still asks for such a step, it did not keep that
+signature: the page says so, and the buyer ends this purchase and prepares a new
+one. A stopped CREATE is different: the broker
 has already handed it to the wallet, and the broker records any wallet
 refusal at that point as final. The wallet reports it with the reason it
 stopped (`superseded`, `expiry` or `wallet`; "Nothing was sent"), and the
@@ -126,8 +130,21 @@ requires the session module's source-phase marker; without it the portal keeps
 per-step approvals. Existing write
 recovery remains readback-only.
 
-The new `/intent/{start,plan,sign}` routes require a current Start record. The
-original `/agreement/*` routes retain their original admission checks. Server
+Six routes under `/portal/api/purchase/:id/intent/` take a TP-1 purchase from
+its Start to the signed Agreement: `start`, `begin`, `delegation`,
+`presentation`, `context` and `sign`. Every other profile is refused with
+`intent_unsupported`. `start` answers what the wallet checks and the first step
+that is still open; the others need the current Start record with that step open,
+take at most one wallet signature and answer from the saved purchase. One request
+runs per purchase at a time, and the server sends none again by itself. A signed
+`presentation` answers within eight seconds, with 202 while the seller's answer
+is still awaited. A Start whose answer was lost is not repeated: a new Start reads
+the saved steps and goes on from the last one. The records live in memory, so
+after a restart of the server a purchase whose first step is saved gets no new
+Start here. All six need the parts of a server with SDK purchases on and stop at
+the purchase hold before the purchase is read.
+
+The original `/agreement/*` routes retain their original admission checks. Server
 Start generations are allocated before awaits, and linkage is rechecked before
 issuance. Planned nonces still use the configured chain reader; a difference
 from the wallet's pinned relay causes safe refusal and requires a new purchase

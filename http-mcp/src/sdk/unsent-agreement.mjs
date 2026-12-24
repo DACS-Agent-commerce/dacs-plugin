@@ -75,12 +75,12 @@ export function shownPurchase({ ops, delivery, accountId, operationId, status, n
 /**
  * Ends one purchase whose request no wallet fetched, in one write transaction, so a signature, a stored request or a fetch of the
  * same moment goes wholly before or after it. `why` is `start` or `agreement` for a buyer's No on that page, or `expired`.
- * Returns `{ state, page, buyerSigned }`; every state but `ended` wrote nothing. Throws only what the purchase's own store throws.
+ * Returns `{ state, page }`; every state but `ended` wrote nothing. Throws only what the purchase's own store throws.
  */
 export function endAgreement({ db, ops, delivery, accountId, operationId, why, now }) {
   return transaction(db, () => {
     const operation = ops.get(accountId, operationId), protocol = operation?.state.protocol;
-    const answer = (state, page = why) => ({ state, page, buyerSigned: Boolean(protocol?.sessionDelegation?.signature || protocol?.sessionBegin?.body || protocol?.buyerBundle || protocol?.signatures) });
+    const answer = (state, page = why) => ({ state, page });
     const pending = operation?.status === 'agreement_pending';
     if (!operation || isAnchored(operation) || !(pending || ENDED.has(operation.status))) return answer('not-pending');
     const fetched = fetchState(delivery, { accountId, operationId });

@@ -42,8 +42,7 @@ const legacy = {
   // An immediate native refusal says plainly that nothing was sent only when this tab's wallet record proves it.
   // Step-by-step signing refuses an unknown wallet profile and SDK purchase terms, the wallet waits for the boot profile read, and it is told what the page knows.
   // The buyer's first Re-check click sends explicit resume and any retained suspension id; follow-up polls stay automatic.
-  // The wallet link page asks for the link's separate code, and a wallet call the relay refuses names the browser to use.
-  'portal.js': '09f90af6d781f59b3414e6495ccd603e643ccf4d14ce648a27cc5790d0619a28',
+  'portal.js': 'c9a231f3abbb9818b9c0b8107e1ee001cca416d4ab67ddfdf9c32ed9c81c4922',
   'portal.css': '89a42fa639c0cdd45a5fdd51ec33a4a9fcb218f2017e8528615c263687d3cb49',
 };
 

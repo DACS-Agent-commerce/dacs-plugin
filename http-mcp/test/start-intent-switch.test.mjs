@@ -13,6 +13,7 @@ import { INTENT_HOOKS, INTENT_HOOK_ASSETS, applyIntentHooks } from '../src/porta
 import { startHarness } from './helpers/harness.mjs';
 import { createEphemeralWallet } from './fixtures/wallet.mjs';
 import { linkAccount } from './helpers/oauth.mjs';
+import { START_ROUTES } from './helpers/start-routes.mjs';
 import { covers } from '../public/portal-intent/start.mjs';
 
 const PUBLIC = fileURLToPath(new URL('../public/portal/', import.meta.url));
@@ -73,7 +74,8 @@ test('switch off: the intent assets and routes do not exist (same answers as any
     assert.equal((await get(on, `/portal/assets/intent/${name}`)).status, 200, `${name} is served when on`);
   }
   const missingRoute = await post(off, '/portal/api/purchase/pur_x/no-such-step', {});
-  for (const step of ['intent/start', 'intent/plan', 'intent/sign']) {
+  assert.deepEqual(await post(on, '/portal/api/purchase/pur_x/intent/plan', {}), await post(on, '/portal/api/purchase/pur_x/no-such-step', {}), 'no plan step in either mode');
+  for (const step of START_ROUTES) {
     assert.deepEqual(await post(off, `/portal/api/purchase/pur_x/${step}`, {}), missingRoute, step);
     assert.notEqual((await post(on, `/portal/api/purchase/pur_x/${step}`, {})).body, missingRoute.body, `${step} exists when on`);
   }

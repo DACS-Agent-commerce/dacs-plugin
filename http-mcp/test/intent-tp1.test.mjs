@@ -222,7 +222,7 @@ test("checkAgreementCreate called directly with a non-zero spentOs and content t
 test("the page refuses an Agreement CREATE that leaves no room for the payment by one OS, before anything is signed, and its text says the limit covers the whole purchase", async () => {
   const tp1 = await build(), dialog = portal.describeIntent(tp1);
   assert.match(dialog, /limit for this whole purchase, the Agreement record and the payment together, with fees, gas and storage: 18 DEM\. The price is paid on top\./i);
-  assert.match(dialog, /^Reject ends this purchase\.$/m);
+  assert.match(dialog, /^Reject signs nothing in this step and asks to end this purchase\. If that doesn't work, the purchase runs out by itself\.$/m);
   // 1 DEM of storage and a fee of 8.5 DEM; the payment's fee is taken as the same 8.5 DEM, so the sum is exactly the 18 DEM limit.
   const full = { ...debit, networkFeeDem: '5.5', transactionFeeOs: '8500000000', totalOs: '9500000000', totalDem: '9.5' };
   const oneOver = { ...full, storageFeeOs: '1000000001', storageFeeDem: '1.000000001', totalOs: '9500000001', totalDem: '9.500000001' };

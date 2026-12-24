@@ -13,7 +13,6 @@ const { toolRaw } = await import('./helpers/flows.mjs');
 const { sha256Hex } = await import('../src/util/ids.mjs');
 
 const PAST = -1;
-const NOTHING_SIGNED = 'Nothing was signed and nothing was paid. This purchase has ended.';
 const NO_TRANSACTION = 'No transaction was signed and nothing was paid. This purchase has ended.';
 const STARTED = 'The purchase already started. Nothing was ended. You can still say No on the Agreement page, as long as your wallet has not fetched the request.';
 const FETCHED = 'The purchase already started: a wallet fetched the Agreement request. This wallet stays locked. Do not approve it again.';
@@ -34,7 +33,7 @@ const sign = (w, { operationId, token, signature }) => clientOf(w).agreementSubm
 
 test('saying No on the start page or on the Agreement page ends the purchase and frees the wallet when nobody fetched the request', async t => {
   const w = await releaseWorld(t), buyer = await w.linkBuyer();
-  const legs = [['start', NOTHING_SIGNED, () => openPurchase(w, buyer, { planned: false })], ['start', NOTHING_SIGNED, () => openPurchase(w, buyer, { signed: false })],
+  const legs = [['start', NO_TRANSACTION, () => openPurchase(w, buyer, { planned: false })], ['start', NO_TRANSACTION, () => openPurchase(w, buyer, { signed: false })],
     ['agreement', NO_TRANSACTION, () => strandedAgreement(w, buyer)], ['agreement', NO_TRANSACTION, () => strandedAgreement(w, buyer, { read: null })]];
   for (const [page, text, seed] of legs) {
     const purchase = await seed(), before = await w.saved();

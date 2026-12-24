@@ -7,6 +7,8 @@
 import './helpers/lift-purchase-hold.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 
 const { DEVNET_AGREEMENT_KIND, DEVNET_AGREEMENT_PROFILE } = await import('@kynesyslabs/dacs-client');
 const { TP1_APPROVED_IDENTITY_RECORD } = await import('@kynesyslabs/dacs/wire');
@@ -14,6 +16,7 @@ const { act, post, routeInventory, said, twoTenants, withoutEffect } = await imp
 const { LISTING, SELLER, admittedSessionWorld } = await import('./helpers/admitted-session.mjs');
 const { TEST_FEE_LIMIT } = await import('./helpers/fee-limits.mjs');
 const { START_ROUTES } = await import('./helpers/start-routes.mjs');
+const { makeStagedFixture, UUID_V4 } = await import('./helpers/start-staged-tp1-world.mjs');
 const { signInPage } = await import('./helpers/wallet-link.mjs');
 const { RELAY_ACCESS_HEADER } = await import('../src/wallet/relay-access.mjs');
 const { RPC_PATH, BINDING_PATH } = await import('./helpers/relay-world.mjs');
@@ -62,12 +65,20 @@ test('no purchase action takes the other buyer\'s token or wallet', async (t) =>
 
   await t.test('every mounted action answers a foreign purchase as an unknown one', async () => {
     const mounted = actions(h);
-    assert.ok(mounted.length >= 24, `${mounted.length} actions`);
+    assert.ok(mounted.length >= 27, `${mounted.length} actions`);
     for (const action of mounted) {
-      const asked = (id) => withoutEffect(h, counters, action, async () => said(await act(h, id, action, { token: yours.token, address: b.address })));
-      const foreign = await asked(mine.id);
+      const asked = (id, given) => withoutEffect(h, counters, action, async () => said(await act(h, id, action, { address: b.address, ...given })));
+      const foreign = await asked(mine.id, { token: yours.token });
       assert.deepEqual([foreign.status, foreign.body.error], [404, 'not_found'], action);
-      assert.deepEqual(await asked(UNKNOWN), foreign, `${action}: an unknown purchase`);
+      assert.deepEqual(await asked(UNKNOWN, { token: yours.token }), foreign, `${action}: an unknown purchase`);
+      const bare = await asked(mine.id, {});
+      if (action.startsWith('agreement-create/')) {
+        assert.deepEqual([bare.status, bare.body.error], [400, 'invalid_request'], `${action}: no token`);
+        assert.deepEqual(await asked(UNKNOWN, {}), bare, `${action}: unknown purchase with no token`);
+      } else if (action.startsWith('intent/')) {
+        assert.deepEqual([bare.status, bare.body.error], [409, 'intent_refused'], `${action}: no token`);
+        assert.deepEqual(await asked(UNKNOWN, {}), bare, `${action}: unknown purchase with no token`);
+      } else assert.deepEqual(bare, foreign, `${action}: no token`);
     }
   });
 
@@ -75,13 +86,27 @@ test('no purchase action takes the other buyer\'s token or wallet', async (t) =>
     const rows = () => h.app.db.prepare('SELECT operation_id, account_id, wallet FROM purchase_session_recovery').all().map((row) => ({ ...row }));
     assert.deepEqual(rows(), []);
     const send = async (action, address) => said(await act(h, mine.id, action, { token: mine.token, address }));
-    // This purchase has no staged Start, so that route refuses it for every wallet.
-    for (const [action, code] of [['intent/start', 'intent_unsupported'], ['agreement/identity', 'wrong_wallet'], ['challenge', 'wrong_wallet']]) {
+    for (const [action, code] of [['intent/start', 'wrong_wallet'], ['agreement/identity', 'wrong_wallet'], ['challenge', 'wrong_wallet']]) {
       // Refused before anything is saved and before the node is read.
       const asked = (address) => withoutEffect(h, counters, action, () => send(action, address)), foreign = await asked(b.address);
       assert.deepEqual([foreign.status, foreign.body.error], [409, code], action);
       assert.deepEqual(await asked(`0x${'ee'.repeat(32)}`), foreign, `${action}: a wallet of nobody`);
     }
+    // The five later Start routes reject an extra wallet field and refuse any call once the purchase's wallet left its account.
+    const laterStart = START_ROUTES.filter((route) => route !== 'intent/start'), ownStart = startOf(h, a, mine);
+    for (const action of laterStart) {
+      const extraWallet = await withoutEffect(h, counters, `${action} extra wallet`, async () => said(await post(h, `/portal/api/purchase/${mine.id}/${action}`, { token: mine.token, intent: ownStart.id, address: b.address }, { origin: h.config.publicOrigin })));
+      assert.deepEqual([extraWallet.status, extraWallet.body.error], [409, 'intent_refused'], `${action}: another wallet field`);
+    }
+    const moveWallet = h.app.db.prepare('UPDATE wallets SET account_id = ? WHERE address = ?');
+    moveWallet.run(b.accountId, a.address);
+    try {
+      for (const action of START_ROUTES) {
+        const moved = await withoutEffect(h, counters, `${action} moved wallet`, async () => said(await act(h, mine.id, action, { token: mine.token, address: a.address, start: ownStart.id })));
+        assert.deepEqual([moved.status, moved.body.error], [404, 'not_found'], `${action}: wallet moved to another account`);
+        assert.deepEqual(await withoutEffect(h, counters, `${action} unknown`, async () => said(await act(h, UNKNOWN, action, { token: mine.token, address: a.address, start: ownStart.id }))), moved, `${action}: moved wallet matches unknown`);
+      }
+    } finally { moveWallet.run(a.accountId, a.address); }
     assert.deepEqual(rows(), []);
     // The purchase's own wallet passes that check: its recovery row is saved, and nothing is sent.
     const sends = node.writes.length, own = await send('agreement/identity', a.address);
@@ -92,20 +117,113 @@ test('no purchase action takes the other buyer\'s token or wallet', async (t) =>
 
   await t.test('no later Start route takes the other buyer\'s Start', async () => {
     const [first, second] = [startOf(h, a, mine), startOf(h, b, yours)], later = START_ROUTES.filter((route) => route !== 'intent/start');
-    assert.equal(later.length, 2);
+    assert.equal(later.length, 5);
     for (const action of later) {
       const asked = (purchase, start) => withoutEffect(h, counters, action, async () => said(await act(h, purchase.id, action, { token: purchase.token, start })));
       const unknown = await asked(yours, UNKNOWN_START);
       assert.deepEqual([unknown.status, unknown.body.error], [409, 'intent_refused'], action);
+      assert.match(unknown.body.message, /^this purchase start is unknown or was replaced\./, action);
       assert.deepEqual(await asked(yours, first.id), unknown, `${action}: the other buyer's Start on the own purchase`);
       assert.deepEqual(await asked(mine, second.id), unknown, `${action}: the own Start on the other purchase`);
       // Together with a request of its owner the answers stay the same.
       const [own, foreign] = await Promise.all([act(h, mine.id, action, { token: mine.token, start: first.id }), act(h, yours.id, action, { token: yours.token, start: first.id })]);
       assert.deepEqual(said(foreign), unknown, `${action}: beside the owner's request`);
       // The owner's Start is known: its purchase is at another step.
-      assert.equal(own.status, 409, action);
-      assert.notEqual(own.body.error, 'intent_refused', action);
+      assert.deepEqual([own.status, own.body.error], [409, 'intent_refused'], action);
+      assert.match(own.body.message, /^this step is not open for this purchase start\./, action);
     }
+  });
+
+  await t.test('while writes are stopped none of the six Start routes saves a Start record or reserves a recovery row', async (t) => {
+    const fx = await makeStagedFixture({ resumeKind: 'begin', needsProof: true });
+    const tp1Terms = structuredClone(fx.input.view.terms);
+    tp1Terms.buyer = { accountId: a.accountId, wallet: a.address };
+    tp1Terms.protocol.profile = 'dacs-chatgpt-plugin/sr2-wallet-agreement/v1';
+    const buyerDid = `did:demos:agent:${a.address.slice(2)}`;
+    const scope = { ...fx.scope, buyer: buyerDid, jobId: tp1Terms.protocol.jobId };
+    const challengeScope = { buyer: buyerDid, seller: tp1Terms.seller.claim, jobId: tp1Terms.protocol.jobId, listingPin: scope.listingPin, generatedAt: fx.generatedAt };
+    const proofPayload = JSON.parse(fx.proofMessage.slice('dacs-session-begin:v1:'.length));
+    const claimDid = `did:demos:agent:${fx.delegation.payload.sessionPublicKey}`;
+    const created = h.app.services.ops.createIdempotent({
+      accountId: a.accountId, kind: 'purchase', idempotencyKey: 'start-stopped-tp1', request: { key: 'start-stopped-tp1' }, status: 'agreement_pending',
+      terms: tp1Terms, termsHash: fx.input.view.termsHash, jobId: tp1Terms.protocol.jobId,
+      state: { protocol: { stage: 'identity', listing: fx.input.start.listing } },
+      expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+    });
+    const p = { id: created.operation.id, token: created.handoffToken };
+    const recRows = () => h.app.db.prepare('SELECT operation_id FROM purchase_session_recovery WHERE operation_id = ?').all(p.id);
+    const killPath = join(h.dataDir, 'KILL');
+    t.after(() => rmSync(killPath, { force: true }));
+    const saveProto = (patch) => {
+      const cur = h.app.services.ops.get(a.accountId, p.id);
+      h.app.db.prepare('UPDATE operations SET state = ? WHERE id = ?').run(JSON.stringify({ ...cur.state, protocol: { ...cur.state.protocol, ...patch } }), p.id);
+    };
+    const issueForStage = async (patch) => {
+      rmSync(killPath, { force: true });
+      saveProto(patch);
+      const opened = await post(h, `/portal/api/purchase/${p.id}/intent/start`, { token: p.token, address: a.address, buyerClick: true }, { origin: h.config.publicOrigin });
+      assert.equal(opened.status, 200, JSON.stringify(opened.body));
+      h.app.db.prepare('DELETE FROM purchase_session_recovery WHERE operation_id = ?').run(p.id);
+      writeFileSync(killPath, '');
+      return opened.body.start.intent.id;
+    };
+
+    const beginSaved = { sessionBegin: { requestId: UUID_V4, scope, challengeScope, proofPayload, buyerProofMessage: fx.proofMessage } };
+    const beginClaimed = { sessionBegin: { ...beginSaved.sessionBegin, claim: claimDid, body: { requestId: UUID_V4, scope, challengeScope, buyerProof: { payload: proofPayload, signature: 'sig' } } } };
+    const draftSaved = { ...beginClaimed, sessionDelegation: { payload: { ...fx.delegation.payload, buyer: buyerDid, seller: tp1Terms.seller.claim, jobId: tp1Terms.protocol.jobId, listingPin: scope.listingPin } }, delegationMessage: fx.delegation.message };
+    const presSaved = { ...draftSaved, sessionDelegation: { ...draftSaved.sessionDelegation, signature: 'del-sig' }, challenge: fx.challenge, challengeScope, identity: { bundle: fx.bundle, message: fx.identityMessage }, buyerBundle: { ...fx.bundle, presentation: { kind: 'per-claim', signatures: [{ ref: buyerDid, signature: 'pres-sig' }] } } };
+    const ctxSaved = { ...presSaved, contextChallenge: { answer: { sessionNonce: fx.challenge.sessionNonce, expiresAt: fx.challenge.expiresAt } } };
+    const signSaved = { ...ctxSaved, contextAcceptance: { requestId: 'ctx-1', resolved: { disposition: 'present' } }, planned: { plan: fx.plan, draft: fx.draft } };
+
+    await t.test('intent/start (fresh and resumed)', async () => {
+      // A first Start of this run, which ends at the unverified Listing; saved steps go on only for a purchase that started in this run.
+      const first = await act(h, p.id, 'intent/start', { token: p.token, address: a.address });
+      assert.deepEqual([first.status, h.app.services.switchOn.starts.current(p.id)], [409, null], JSON.stringify(first.body));
+      h.app.db.prepare('DELETE FROM purchase_session_recovery WHERE operation_id = ?').run(p.id);
+      writeFileSync(killPath, '');
+      const fresh = await act(h, p.id, 'intent/start', { token: p.token, address: a.address });
+      assert.deepEqual([fresh.status, fresh.body.error], [409, 'writes_stopped'], 'intent/start fresh under KILL');
+      assert.deepEqual(recRows(), [], 'intent/start fresh under KILL writes no recovery row');
+      saveProto(beginSaved);
+      const resumed = await act(h, p.id, 'intent/start', { token: p.token, address: a.address });
+      assert.deepEqual([resumed.status, resumed.body.error], [409, 'writes_stopped'], 'intent/start resumed under KILL');
+      assert.equal(h.app.services.switchOn.starts.current(p.id), null, 'intent/start resumed under KILL issues no Start record');
+    });
+
+    await t.test('intent/begin', async () => {
+      const beginStart = await issueForStage(beginClaimed);
+      const beginRes = await post(h, `/portal/api/purchase/${p.id}/intent/begin`, { token: p.token, intent: beginStart }, { origin: h.config.publicOrigin });
+      assert.deepEqual(recRows(), [], 'intent/begin under KILL writes no recovery row');
+      assert.deepEqual([beginRes.status, beginRes.body.error], [409, 'writes_stopped'], 'intent/begin under KILL');
+    });
+
+    await t.test('intent/delegation', async () => {
+      const delStart = await issueForStage(draftSaved);
+      const delRes = await act(h, p.id, 'intent/delegation', { token: p.token, start: delStart });
+      assert.deepEqual(recRows(), [], 'intent/delegation under KILL writes no recovery row');
+      assert.deepEqual([delRes.status, delRes.body.error], [409, 'writes_stopped'], 'intent/delegation under KILL');
+    });
+
+    await t.test('intent/presentation', async () => {
+      const presStart = await issueForStage(presSaved);
+      const presRes = await post(h, `/portal/api/purchase/${p.id}/intent/presentation`, { token: p.token, intent: presStart }, { origin: h.config.publicOrigin });
+      assert.deepEqual(recRows(), [], 'intent/presentation under KILL writes no recovery row');
+      assert.deepEqual([presRes.status, presRes.body.error], [409, 'writes_stopped'], 'intent/presentation under KILL');
+    });
+
+    await t.test('intent/context', async () => {
+      const ctxStart = await issueForStage(ctxSaved);
+      const ctxRes = await act(h, p.id, 'intent/context', { token: p.token, start: ctxStart });
+      assert.deepEqual(recRows(), [], 'intent/context under KILL writes no recovery row');
+      assert.deepEqual([ctxRes.status, ctxRes.body.error], [409, 'writes_stopped'], 'intent/context under KILL');
+    });
+
+    await t.test('intent/sign', async () => {
+      const signStart = await issueForStage(signSaved);
+      const signRes = await act(h, p.id, 'intent/sign', { token: p.token, start: signStart });
+      assert.deepEqual(recRows(), [], 'intent/sign under KILL writes no recovery row');
+      assert.deepEqual([signRes.status, signRes.body.error], [409, 'writes_stopped'], 'intent/sign under KILL');
+    });
   });
 });
 

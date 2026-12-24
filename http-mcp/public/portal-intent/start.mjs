@@ -1,4 +1,4 @@
-// Portal entry for the one Start approval (DACS_INTENT_APPROVAL=on only; the
+// Portal entry for the staged Start approval (DACS_INTENT_APPROVAL=on only; the
 // server mounts /portal/assets/intent/ only then). portal.js loads it on
 // purchase pages when the person picks the embedded wallet.
 //
@@ -19,6 +19,8 @@ let gate = null; // the gate of the newest embedded wallet session
 let sourcePhaseFence = false; // the session module carries the switch-on hook
 let durable = false; // the signature journal's storage opened
 let sdkPurchases = false; // what the page knows of SDK purchases: true, false, or null while unknown
+let boundedJson = null;
+let sellerTextLine = null;
 // Other tabs of this origin: a Start opened in one ends any Start for the
 // same wallet in the others (gate.mjs peerStarted).
 const CHANNEL = 'dacs-chatgpt-plugin/start-intent';
@@ -39,11 +41,15 @@ async function chooseStore({ createIndexedDbVaultStore, createMemoryVaultStore }
 
 export async function openEmbeddedWallet(root, { onPublicState, onProviderReady, transactionTransport, anchorJournal, sdk = false } = {}) {
   sdkPurchases = sdk;
-  const [{ sessionFactory }, ui, { checkSellerSessionDelegation, sameWireProfile, TP1_IDENTITY_RECORD }] = await Promise.all([
+  const [{ sessionFactory }, ui, { checkSellerSessionDelegation, sameWireProfile, TP1_IDENTITY_RECORD }, http, text] = await Promise.all([
     import('/portal/assets/embedded-wallet-bridge.mjs'),
     import('/portal/assets/embedded-wallet/ui.mjs'),
     import('/portal/assets/seller-session-delegation.mjs'),
+    import('/portal/assets/embedded-wallet/bounded-http.mjs'),
+    import('/portal/assets/seller-text.mjs'),
   ]);
+  boundedJson = http.boundedJson;
+  sellerTextLine = text.sellerTextLine;
   const vaultStore = await chooseStore(ui);
   durable = await claimSignature.available();
   const factory = async ({ approve }) => {
@@ -74,7 +80,7 @@ export function covers({ provider, terms }) {
   return provider?.isDacsEmbeddedWallet === true && !provider.isLocked() && gate !== null && gate.fencesSdk && durable && profile !== null && (profile.kind !== 'devnet' || sourcePhaseFence);
 }
 
-export function run({ id, token, address, provider, broker, api, log, recheck }) {
+export function run({ id, token, address, api, log, recheck }) {
   if (!gate) throw new Error('unlock the embedded wallet first');
-  return runStart({ id, token, address, gate, api, origin: location.origin, broker, provider, recheck, log, sdk: sdkPurchases });
+  return runStart({ id, token, address, gate, api, origin: location.origin, sdk: sdkPurchases, boundedJson, sellerTextLine, recheck, log });
 }

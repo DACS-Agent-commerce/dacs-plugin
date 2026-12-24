@@ -17,11 +17,9 @@ export function createSessionBoundary({ address, pin, readStopped, liveness, inn
   const store = createDurableRecordStore({ indexedDB, locks });
   let fence;
   const walletFence = () => fence ??= createWalletFence({ walletId: address, locks, clock });
+  // A transaction holds its lane's lock from before its first wait, then the wallet's lock inside it; the wallet's lock
+  // is released first. So a tab can tell whether another one works on the same lane before any record is saved.
   const laneFence = (lane) => createWalletFence({ walletId: `${address}:${lane}`, locks, clock });
-  // A transaction holds the wallet's lock and, inside it, one named after its lane; the lane's is released first. So a
-  // tab can ask whether another one works on the same lane, whatever else the wallet is busy with.
-  const transactionFence = (lane) => ({ owns: walletFence().owns, get connectionGeneration() { return walletFence().connectionGeneration; },
-    run: (operationId, work) => walletFence().run(operationId, (capability) => laneFence(lane).run(operationId, () => work(capability))) });
   // Whether another tab works on this lane now. A browser that cannot tell counts as yes.
   async function laneHeld(lane) {
     try { return await laneFence(lane).held(); } catch { return true; }
@@ -96,7 +94,7 @@ export function createSessionBoundary({ address, pin, readStopped, liveness, inn
         }
       },
     };
-    const pass = createDurableEffectBoundary({ indexedDB, locks, clock, fence: transaction ? transactionFence(lane) : walletFence(), checks, newPassId: passId && (() => passId) });
+    const pass = createDurableEffectBoundary({ indexedDB, locks, clock, fence: walletFence(), checks, newPassId: passId && (() => passId) });
     if (transaction) {
       function underFence(work, handle) {
         const hold = handle === undefined ? undefined : passHoldFor(handle, operationId);
@@ -118,10 +116,13 @@ export function createSessionBoundary({ address, pin, readStopped, liveness, inn
         } finally { step = null; }
       }) });
       const own = tail = { checks, revision: identity.approvalRevision, digest: checks.connectionDigest() };
-      return pass.runPass({ ...identity, lane, approvedHash, prepare: prepare && (() => callback('sign', prepare)), sign: handle => callback('sign', async () => {
-        const signed = await sign(handle, journalLock);
-        signedText = JSON.stringify(signed) ?? '';
-      }), stages: [stage('confirm', beforeConfirm, confirm), stage('broadcast', beforeBroadcast, broadcast)] }).finally(() => { if (tail === own) tail = null; });
+      try {
+        return await laneFence(lane).run(operationId, () => pass.runPass({ ...identity, lane, approvedHash,
+          prepare: prepare && (() => callback('sign', prepare)), sign: handle => callback('sign', async () => {
+            const signed = await sign(handle, journalLock);
+            signedText = JSON.stringify(signed) ?? '';
+          }), stages: [stage('confirm', beforeConfirm, confirm), stage('broadcast', beforeBroadcast, broadcast)] }));
+      } finally { if (tail === own) tail = null; }
     }
     // A submission still open at the deadline ends its stage unknown and frees the wallet. Its late answer is dropped.
     const request = { ...identity, lane, stages: [{ name: 'dispatch', send: (handle, signed) =>
