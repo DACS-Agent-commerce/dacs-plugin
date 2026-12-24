@@ -52,7 +52,7 @@ Two small pieces are adapted from other sources.
   - docs and configuration: `http-mcp/README.md` (its "Provenance" section), `http-mcp/docs/CHATGPT-DEVELOPER-MODE.md`, `DEPLOYMENT-CHECKLIST.md`, `OFFLINE-TESTER.md`, `OVERNIGHT-CORE.md`, `OVERNIGHT-UI.md` and `TESTER-DASHBOARD.md` (all under `http-mcp/docs/`), and `http-mcp/.env.example` (the directory origin setting).
 - The `validateListingArtifact` wiring is adapted from an earlier demo, which was our own code.
 
-Files: 1098 (verbatim 370, edited 242, changed here 123, added 363).
+Files: 1099 (verbatim 369, edited 242, changed here 124, added 364).
 
 | Path | Blob | Disposition |
 | --- | --- | --- |
@@ -1096,7 +1096,7 @@ Files: 1098 (verbatim 370, edited 242, changed here 123, added 363).
 | `stdio-mcp/src/dacs/sig.ts` | `6e4bfe1c5d5ae41bf9ca4b5bd76024548e3dcacc` | changed here after a verbatim import: adds isUsableKey; domain signatures are checked only for a canonical key that is not of small order |
 | `stdio-mcp/src/dacs/verify.ts` | `626d37f81ed38a73086de24e4b8ce95620c88b5c` | verbatim |
 | `stdio-mcp/src/execution_read.ts` | `232b08256151916af12012e9f38384638256c66b` | added: the broadcast execution read, posted to the configured RPC with a byte cap before decoding, a deadline and redirects refused |
-| `stdio-mcp/src/http_transport.ts` | `316faaa22aeb893f8f83bb167f4752ffe895dcfc` | verbatim |
+| `stdio-mcp/src/http_transport.ts` | `3a7e185c70c5fdf678ee5fdb47c01402fa0e54a3` | changed here after a verbatim import: constructs per-request MCP resources inside the error handler and closes only resources that exist |
 | `stdio-mcp/src/index.ts` | `a42dd4419b3255f7c8a14c0fd99dc49741689049` | verbatim; changed here: the start-up line says that a server started while the wallet lock is taken must be restarted |
 | `stdio-mcp/src/json.ts` | `07614f5b83300adf9f896d073bd1dd71d39fd422` | verbatim |
 | `stdio-mcp/src/keyless.ts` | `f0391f4b3c7202dc35e54c6f104c58b1d417ff04` | verbatim |
@@ -1137,6 +1137,7 @@ Files: 1098 (verbatim 370, edited 242, changed here 123, added 363).
 | `stdio-mcp/test/unit/workflow-pins.test.ts` | `b26d61061a24bfd5812d1e0d79d7a0eb0f19bc5d` | edited: header comment: internal identifiers removed; skip message and comment reworded; then changed here: the skip wording says "without the workflow file"; then changed here: lists the cache action's pin and counts each action's uses |
 | `stdio-mcp/test/unit/workflow-settings.test.ts` | `53ca9a24bca7c12542f96f51d85810adca55d30a` | edited: header comment: internal identifiers removed; skip message and comment reworded; then changed here: the shared-input path filters and the SDK input validation step are expected, with two refusal cases; then changed here: the `npm run test:thin-plugin` step and its script are expected, with a refusal case for dropping the step; then changed here: checks the SDK archive steps, and CI claims against the lint and buyer workflows; then changed here: the push filter names main and phase0-completion, with a refusal case for every branch; then changed here: expects the seed script; then changed here: expects the floor test command |
 | `stdio-mcp/test/unit/buyer-docs.test.ts` | `0115a319d26671be33f98da1cd23784511f56179` | added: checks the links, commands and tool table of the buyer guide; then changed here: check all heading levels and `docs/thin-plugin.md` links, and check guide SDK and wallet library versions against `package.json` |
+| `stdio-mcp/test/unit/http-transport-failure.test.ts` | `e2c95172274cddbdb4f4cdc612dde0eda5143f08` | added: constructor failures return and end the 500 reply; cleanup covers partial construction, connect/request failures and success |
 | `stdio-mcp/tsconfig.json` | `3cf94395ce469d74d6c8ba7abcb763df04e51863` | verbatim |
 | `test/ci/carry-state.test.mjs` | `c485c97276f95617ca9aed75ff3bcd58696f1f43` | added: tests of the public-content gate and of the carried-file inventory; then changed here: SDK startup with purchases off |
 | `test/ci/claude-install.test.mjs` | `beae889edc2a3426d946f7929442f24bd25e7b3a` | added: tests of the root marketplace, the plugin manifest and the `/demos-find` command |
