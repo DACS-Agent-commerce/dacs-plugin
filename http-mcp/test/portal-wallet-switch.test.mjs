@@ -155,7 +155,7 @@ for (const auto of [false, true]) {
     assert.match(h.text(), /changed/i);
     assert.match(h.text(), /no wallet was asked/i);
     assert.ok(h.text().includes(BUYER), h.text());
-    assert.doesNotMatch(h.text(), /delivered to the wallet once/);
+    assert.doesNotMatch(h.text(), /stays held/);
     assert.ok(h.buttons().includes(SEND_LABEL), JSON.stringify(h.buttons()));
 
     // Clicking while still on the extension refuses and keeps the payment button available.
@@ -330,6 +330,8 @@ for (const auto of [false, true]) {
     await reloaded.start();
     assert.ok(!reloaded.buttons().includes(SEND_LABEL), JSON.stringify(reloaded.buttons()));
     assert.equal(reloadedWallet.calls.length, 0);
+    assert.equal(reloaded.handoffs(), 0);
+    assert.match(reloaded.text(), auto ? /The purchase stays held meanwhile, and the payment will not be given out again/ : /The purchase stays held, and the payment will not be given out again\. Do not pay again/);
 
     // If another tab writes a payment note during tab1's refusal, tab1 drops the payment button at once.
     shared.setItem('dacs:payment:TEST', JSON.stringify({ nonce: 7, txHash: null }));

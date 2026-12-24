@@ -44,7 +44,7 @@ const legacy = {
   // The buyer's first Re-check click sends explicit resume and any retained suspension id; follow-up polls stay automatic.
   // The wallet link page asks for the link's separate code, and a wallet call the relay refuses names the browser to use.
   // Before a payment or delayed purchase signature, the page compares the wallet object, address and payment network with the ones it checked, and keeps an unasked handed-over payment in memory so the buyer can continue with the right wallet.
-  'portal.js': '21aa6f8470a2394625c3dd068ebc6ace834331f3596338de56b01ff2dfdafeb1',
+  'portal.js': '3480ee4ca27b4234ff7a0d5b4934e82a24de1d10f65851a0133aef8b517c5a5f',
   'portal.css': '89a42fa639c0cdd45a5fdd51ec33a4a9fcb218f2017e8528615c263687d3cb49',
 };
 

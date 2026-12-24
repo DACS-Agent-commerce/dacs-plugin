@@ -1026,7 +1026,7 @@ async function purchaseFlow(id) {
     } else if (keptPayment) {
       nodes.push(el('p', { class: 'warn', role: 'alert' }, keptPayment.reason), action(simLabel('Send payment from wallet'), retryKept));
     } else if (view.status === 'payment_handoff' && ev.protocol?.nativePayment) {
-      nodes.push(el('p', {}, 'The native payment was delivered to the wallet once. This operation is readback-only; use verify_deal with the wallet transaction hash. No resend is offered.'));
+      nodes.push(el('p', {}, 'This payment was given to the purchase page once, and this page cannot tell whether a wallet sent it. The purchase stays held, and the payment will not be given out again. Do not pay again. If your wallet shows a transaction hash, use verify_deal with it to check the payment.'));
     } else if (view.status === 'approved' || view.status === 'payment_handoff') {
       nodes.push(action(simLabel('Send payment from wallet'), async () => {
         needWallet({ writes: 'payment' });
