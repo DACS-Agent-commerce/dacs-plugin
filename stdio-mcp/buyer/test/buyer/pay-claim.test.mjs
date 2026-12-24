@@ -262,6 +262,10 @@ test('without the wallet\'s own records, or with a change in them or in the purc
     },
     'the wallet journal has a new record': world => stopIn(world, () => world.durableJournal.put('test/other-record', { stage: 'unknown' })),
     'a transfer is still claimed': world => stopIn(world, () => world.durableJournal.put('devnet/transfer-claims/test', { claims: [{ leaseId: 'left' }] })),
+    'a transfer was already claimed before this claim': world => {
+      world.on('guard.claimPreparedWrite', async run => { await world.durableJournal.put('devnet/transfer-claims/test', { claims: [{ leaseId: 'left' }] }); return run(); });
+      stopIn(world, () => {});
+    },
     'the wallet lane is held by another holder': world => {
       let release;
       stopIn(world, async () => {
