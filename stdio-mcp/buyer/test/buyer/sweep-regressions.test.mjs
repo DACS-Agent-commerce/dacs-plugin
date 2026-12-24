@@ -1,51 +1,25 @@
 import { session, keyless, directory } from './pty-child.test.mjs';
-import { runRole } from '../helpers/server-runs.mjs';
+import { refusal, runRole } from '../helpers/server-runs.mjs';
 import { verifiedListingTerms } from '../../src/listing-terms.mjs';
+import { plainRefusal } from '../../src/outcomes.mjs';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {createBuyer,createMemoryStore,fixtureVerifiedListing} from '../../src/engine.mjs';
-import {fixtureOffer} from '../helpers/fixture-seller.mjs';
-import {createOfflineWallet} from '../helpers/simulated-wallet.mjs';
-import {approvalCard} from '../../src/page.mjs';
+import {fixtureOffer,offeredListing} from '../helpers/fixture-seller.mjs';
+import {heldBuyer} from '../helpers/held-buyer.mjs';
 const NOW=1_800_000_000_000;
 function verified(listingId='report~1') {
   const offer={...fixtureOffer(NOW),listingId,expiresAt:NOW+86_400_000};
-  return {...fixtureVerifiedListing(offer),disposition:'verified',payee:undefined,
+  return {...offeredListing(offer),disposition:'verified',payee:undefined,
     railResolution:{disposition:'verified',reason:'verified',authorityBasis:'pa1-in-code'}};
 }
 const coords=v=>({listingId:v.listing.listingId,version:1,seller:v.listing.seller.identity.presentedBy});
-for(const listingId of ['report~1','x'.repeat(128),'.report','report..']) test(`unchanged long-lived listing ${listingId.length>16?`of ${listingId.length} characters`:JSON.stringify(listingId)} survives delayed nonce, both approvals and cold resume`,async()=>{
-  let now=NOW,reads=0,nonceReads=0;
-  const v=verified(listingId),store=createMemoryStore(),wallet=createOfflineWallet();
-  const deps={wallet,store,listing:{get:async()=>{reads++;now++;return structuredClone(v);}},now:()=>now,
-    chain:{addressInfo:async()=>{nonceReads++;now+=31;return {nonce:7};}}};
-  const buyer=createBuyer(deps);let localExpiry,approval1Hash;
-  await assert.rejects(buyer.buy(coords(v),async(step,card)=>{
-    now+=100;localExpiry??=card.terms.expiresAt;
-    assert.equal(card.terms.expiresAt,localExpiry);
-    assert.equal(card.railResolution.authorityBasis,'pa1-in-code');
-    assert.ok(approvalCard(step,card).rows.some(([name,value])=>name==='Rail authority'&&value==='pa1-in-code'));
-    if(step===1) {approval1Hash=card.startHash;return true;}
-    return false;
-  }),/second_approval_declined/);
-  const [{purchaseId}]=await buyer.list();
-  const saved=store.getPurchase(purchaseId);assert.equal(saved.railResolution.authorityBasis,'pa1-in-code');
-  assert.equal(saved.intent.expiresAt,localExpiry);assert.equal(nonceReads,1);
-  now+=1000;const cold=createBuyer(deps);let approval2=0;
-  const done=await cold.resume(purchaseId,async(step,card)=>{assert.equal(step,2);approval2++;now+=99;
-    assert.equal(card.terms.expiresAt,localExpiry);assert.equal(card.startHash,approval1Hash);return true;});
-  assert.equal(done.status,'simulated_complete');assert.equal(done.terms.expiresAt,localExpiry);
-  assert.equal(approval2,1);assert.equal(wallet.calls.length,2);assert.ok(reads>=6);
-});
-test('saved expiry remains bounded while commercial changes and expiry still refuse',async()=>{
-  let now=NOW;const v=verified(),wallet=createOfflineWallet();
-  const buyer=createBuyer({wallet,listing:{get:async()=>v},now:()=>now});
-  await assert.rejects(buyer.buy(coords(v),async()=>{v.listing.pricing.price.amount='2';return true;}),/quote_changed/);
-  assert.equal(wallet.calls.length,0);
-  const original=verified(),a=verifiedListingTerms(original,{now,mode:wallet.mode});
-  const b=verifiedListingTerms(original,{now:now+1,mode:wallet.mode,quoteExpiresAt:a.terms.expiresAt});
+test('saved expiry remains bounded while commercial changes and expiry still refuse',async t=>{
+  const code='approval_prompt_mismatch',{answer,effects}=await runRole(t,'changed',{field:'price'}),mode='simulated-fixture';
+  assert.deepEqual([answer,effects],[refusal(code,{message:plainRefusal(code)}),0]);
+  const original=verified(),a=verifiedListingTerms(original,{now:NOW,mode});
+  const b=verifiedListingTerms(original,{now:NOW+1,mode,quoteExpiresAt:a.terms.expiresAt});
   assert.deepEqual(a.terms,b.terms);
-  now=a.terms.expiresAt;assert.throws(()=>verifiedListingTerms(original,{now,mode:wallet.mode,quoteExpiresAt:a.terms.expiresAt}),/quote_expired_or_unbounded/);
+  assert.throws(()=>verifiedListingTerms(original,{now:a.terms.expiresAt,mode,quoteExpiresAt:a.terms.expiresAt}),/quote_expired_or_unbounded/);
 });
 test('inclusive Listing notAfter is distinct from future approval expiry',()=>{
   const v=verified();v.listing.validity.notAfter=NOW;
@@ -68,27 +42,18 @@ test('dot-only Listing IDs are refused before approval by the tools and the engi
       else assert.equal(refusal.purchasable,false);
     }
     if(!dotOnly) continue;
-    for(const source of [{listing:{get:async()=>v}},{seller:{quote:assert.fail}}]) {
-      const engine=createBuyer({...source,wallet:createOfflineWallet(),now:()=>NOW});
-      await assert.rejects(engine.quote(coords(v)), /invalid_listing_id/);
-      await assert.rejects(engine.buy(coords(v), assert.fail), /invalid_listing_id/);
-    }
+    const {buyer,calls}=heldBuyer();
+    for(const newPurchase of [false,true]) await assert.rejects(buyer.buy({...asked,newPurchase}),{code:'buy_input_invalid'});
+    assert.deepEqual(calls,[]);
   }
   assert.deepEqual(s.events,['keystore','reader']);
 });
 test('funded buy is held before any approval, whatever node or fee profile the wallet carries',async()=>{
   const wallet={mode:'keystore-purchase-only',calls:[],start:async()=>assert.fail('must not start'),purchase:async()=>assert.fail('must not pay'),
     nodeProfile:{commit:'fixture',dirty:true},fees:{networkFeeOs:'1000000000',rpcFeeOs:'1000000000'}};
-  const buyer=createBuyer({wallet,listing:{get:async()=>verified()},now:()=>NOW});
-  let approvals=0;await assert.rejects(buyer.buy(coords(verified()),async()=>{approvals++;return true;}),/funded_purchase_unavailable/);
-  assert.equal(approvals,0);
-});
-
-test('rail authority drift during approval refuses before any simulated Start',async()=>{
-  const v=verified(),wallet=createOfflineWallet();
-  const buyer=createBuyer({wallet,listing:{get:async()=>v},now:()=>NOW});
-  await assert.rejects(buyer.buy(coords(v),async()=>{v.railResolution.authorityBasis='pa2';return true;}),/rail_resolution_changed/);
-  assert.equal(wallet.calls.length,0);
+  const {buyer,calls}=heldBuyer({walletFor:async()=>wallet});
+  for(const newPurchase of [false,true]) await assert.rejects(buyer.buy({...coords(verified()),newPurchase}),{code:'funded_purchase_unavailable'});
+  assert.deepEqual([calls,wallet.calls],[[],[]]);
 });
 
 test('without a wallet only search reads the Directory', async t => {

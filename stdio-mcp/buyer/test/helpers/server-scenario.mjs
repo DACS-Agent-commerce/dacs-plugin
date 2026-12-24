@@ -3,14 +3,14 @@
 import assert from 'node:assert/strict';
 import { rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { OperationError, PAID_WRITE_FEE_CEILING_OS } from '@kynesyslabs/dacs-client';
+import { networkIdentityLabel, OperationError, PAID_WRITE_FEE_CEILING_OS } from '@kynesyslabs/dacs-client';
 import { canonicalize, contentHash } from '@kynesyslabs/dacs/canonical';
 import { createGuards } from '../../src/guards.mjs';
 import { PURCHASE_JOURNAL_MAX_BYTES } from '../../src/journal.mjs';
 import { fillTo } from '../buyer/approval-archive-child.mjs';
 import { setup } from '../buyer/fixtures/listing.mjs';
 import { afterPrepare } from './approval-scenario.mjs';
-import { claimWrites, DEM, MINUTE, newest, person, settle, statusOf } from './buyer-world.mjs';
+import { claimWrites, DEM, MINUTE, newest, person, settle, statusOf, textOf } from './buyer-world.mjs';
 import { openServer } from './registered-server.mjs';
 
 const NEW = { new_purchase: true }, OTHER = 'another-report';
@@ -80,6 +80,19 @@ const roles = {
     await claimWrites(world.fixture.journal, id, ['1:anchor-create', '2:payment'], world.fixture.clock.now());
     for (const more of [NEW, { listingId: OTHER }]) rows.push(await s.buy(more));
     return { id, rows, own: await s.buy(), effects: s.b.effects() };
+  },
+
+  /** The first page as a browser reads it, the person's yes, and a second yes to the same link. */
+  async browser(world) {
+    const seen = {}, s = await openServer(world, { async answer(link) {
+      const page = await fetch(link);
+      Object.assign(seen, { policy: page.headers.get('referrer-policy'), text: textOf(await page.text()), before: s.b.effects() });
+      const visit = await person.approve(link);
+      seen.again = await person.approve(link).then(({ reply }) => reply, () => null);
+      return visit;
+    } }), { answer } = await s.buy(NEW), [{ reply }] = await Promise.all(s.b.visits), [{ card }] = s.b.cards;
+    const { state, terms } = newest(world), { buyerProofMessage: message } = state.protocol.sessionBegin;
+    return { answer, reply, ...seen, links: s.b.links.length, rows: [...card.rows, ...card.untrusted].map(row => row.map(part => textOf(part))), message, price: terms.price.amount, payee: terms.seller.payee, network: networkIdentityLabel(terms.domain), effects: s.b.effects() };
   },
 
   /** Every way in which the first page ends without a yes, or cannot be shown. */

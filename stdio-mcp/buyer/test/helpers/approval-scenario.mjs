@@ -233,7 +233,7 @@ const roles = {
     const need = 2_500_000_000n + 2n * BigInt(PAID_WRITE_FEE_CEILING_OS), rows = [], put = text => file => writeFileSync(file, text), limit = { version: 1, dailyCapOs: '1', setAt: '2026-01-01T00:00:00.000Z' };
     const spent = (file, { totalsFile }) => { mkdirSync(dirname(totalsFile), { recursive: true }); writeFileSync(totalsFile, '{"version":1'); };
     for (const [name, limitOs, change] of [['missing', DEM, file => rmSync(file)], ['malformed', DEM, put('{"version":1')], ['another version', DEM, put(JSON.stringify({ ...limit, version: 2 }))], ['an unknown member', DEM, put(JSON.stringify({ ...limit, more: 1 }))],
-      ['too large', DEM, put(' '.repeat(5000))], ['a folder', DEM, file => { rmSync(file); mkdirSync(file); }], ['exceeded', need - 1n], ['nothing left', 0n], ['enough', need], ['damaged record', need, spent]]) {
+      ['too large', DEM, put(JSON.stringify(limit) + ' '.repeat(5000))], ['a folder', DEM, file => { rmSync(file); mkdirSync(file); }], ['exceeded', need - 1n], ['nothing left', 0n], ['enough', need], ['damaged record', need, spent]]) {
       const b = openBuyer(world, { limitOs }), tools = createPurchaseTools(b.buyer);
       change?.(b.limitFile, b);
       const before = b.totals(), { prompts, operations, listing } = b.touched(), { code, message } = await settle(b.buyer.buy({ ...b.request, ...more })), touched = b.touched();
