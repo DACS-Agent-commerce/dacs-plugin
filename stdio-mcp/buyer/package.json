@@ -41,6 +41,7 @@
     "src/daily-limit.mjs",
     "src/directory.mjs",
     "src/enrollment-source.mjs",
+    "src/entry-events.mjs",
     "src/fee-ceilings.mjs",
     "src/fees.mjs",
     "src/guards.mjs",
