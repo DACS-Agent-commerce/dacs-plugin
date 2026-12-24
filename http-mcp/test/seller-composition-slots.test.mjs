@@ -92,7 +92,8 @@ test("authenticated buyer actions use that buyer's verified listing and shared g
     world.forget();
     const answer = await world.post(order, 'agreement/identity', { address });
     assert.equal(answer.status, 200);
-    assert.equal(world.trace.shift(), 'read', 'the page authenticates the link before the action');
+    // Two local database reads: the route's stop file check reads the purchase of the link before the page authenticates the link.
+    assert.deepEqual(world.trace.splice(0, 2), ['read', 'read'], 'the page authenticates the link before the action');
     const { args, result } = assertGated('agreementIdentity');
     assert.deepEqual(args, { ...order.args, address });
     assert.equal(answer.body.signRequest.delegation.message, result.delegation.message);
@@ -196,7 +197,7 @@ test("authenticated buyer actions use that buyer's verified listing and shared g
         world.forget();
         if (through === 'facade') return settle(facade.issueApprovalChallenge(args));
         const { status, body } = await world.post(order, 'challenge', { address });
-        world.trace.shift();
+        world.trace.splice(0, 2); // The two reads of the link, as above.
         return status === 200 ? { result: body } : { error: { code: body.error } };
       };
       for (const [fault, code] of [[{ sale: () => world.saleOf({ transactable: false }) }, 'listing_not_transactable'], [{ policy: () => START }, 'session_key_expired']]) {
@@ -489,6 +490,19 @@ test('seller action preflight stops at the purchase approval deadline', async (t
     const answer = await world.post(order, 'report', { txHash: hash });
     assert.deepEqual([answer.status, answer.body.status], [200, 'settled_verified']);
     assertContinued(order, 'reportWalletResult', hash);
+  });
+
+  await t.test('a payment reported as unknown with its hash waits for the chain and tells the seller nothing, then settles once the chain shows it', async () => {
+    const order = await orderAt('handedOff'), hash = await world.pay(order);
+    const reported = await world.post(order, 'report', { walletError: `The payment may have been sent as transaction ${hash}.`, walletErrorCode: 'outcome_unknown', txHash: hash });
+    const waiting = world.coordinates.get(order.id);
+    assert.deepEqual([reported.status, reported.body.status, waiting.reportedTxHash, waiting.verifiedAt], [200, 'broadcast_reported', hash, null]);
+    assert.deepEqual(world.sends, []);
+    world.transfers.get(hash).state = 'included';
+    world.forget();
+    const answer = await world.post(order, 'protocol/recheck');
+    assert.deepEqual([answer.status, answer.body.status], [200, 'settled_verified']);
+    assertContinued(order, 'protocolRecheck', hash);
   });
 
   await t.test('a cancel that finds the payment landed continues it once and cancels nothing', async () => {

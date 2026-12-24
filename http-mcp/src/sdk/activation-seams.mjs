@@ -36,11 +36,16 @@ const NAMED_PARTS = Object.freeze([
 ].map(Object.freeze));
 // The passive readers refuse while purchases are off, the startup binding failed or the client lacks the reader.
 const PASSIVE_READER = Object.freeze({ part: 'P19' });
+// Two calls that would renew a seller session under an earlier approval. The client has neither and a running server refuses both.
+export const SESSION_RENEWALS = Object.freeze(['sessionRenewal', 'sessionRenewalAccept']);
 // The client purchase service's passive readers, as its createPurchaseService documentation lists them, and its
 // other members, each a purchase action.
 export const PURCHASE_SERVICE_PASSIVE = Object.freeze(['status', 'portalOperation', 'portalEvidence', 'verifyDeal', 'planRunning', 'nativePaymentLaneRead']);
 export const PURCHASE_SERVICE_ACTIVE = Object.freeze(['prepare', 'issueApprovalChallenge', 'approve', 'prepareHandoff', 'nativePaymentLane',
-  'reportWalletResult', 'cancel', 'agreementIdentity', 'agreementPlan', 'agreementSubmit', 'completionRequest', 'completionCountersign', 'protocolRecheck', 'retireUnsentAgreementPlan']);
+  'reportWalletResult', 'cancel', 'agreementIdentity', 'agreementPlan', 'agreementSubmit', 'completionRequest', 'completionCountersign', 'protocolRecheck', 'retireUnsentAgreementPlan',
+  'agreementDelegation', 'agreementIdentityAccept', 'agreementContextAccept', ...SESSION_RENEWALS]);
+// The two private steps that open a seller session. They reserve like a purchase action and are no member of the service.
+export const SESSION_BEGIN_ACTIONS = Object.freeze(['agreementBeginRequest', 'agreementBeginAccept']);
 
 /**
  * The root supplies the fee ceiling and four of the native session functions. Other factories belong to their own subpaths.

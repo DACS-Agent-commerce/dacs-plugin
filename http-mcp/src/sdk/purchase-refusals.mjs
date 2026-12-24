@@ -32,9 +32,12 @@ export function paymentStatusText({ status, outcome }) {
 /** Returns the text of a purchase whose time to approve is over while a wallet may have its request. `place` shows the result. */
 export const outcomeUnknownText = (id, place = 'This page') => `The time to approve this purchase is over. It is not known whether your wallet signed or sent something for it. Do not start or pay it a second time. Keep your order number: ${id}. ${place} shows the result once the server finds it on the chain.`;
 
+/** Returns the text of a paid purchase without a verified delivery. Only the purchase page's check goes on with it; `place` names where. */
+export const deliveryOpenText = (id, { place = 'on this page', held = false } = {}) => `Paid: one node shows your payment on the chain. The delivery is still open. Do not pay again. Keep your order number: ${id}. ${held ? 'This server has paused deliveries.' : `Check again ${place} to go on with the delivery.`}`;
+
 /** Returns what an attempt to end a purchase did (endAgreement's answer), or null when it changed nothing worth telling. */
-export function purchaseEndedText({ state, page, buyerSigned }) {
-  if (state === 'ended') return `${buyerSigned ? 'No transaction' : 'Nothing'} was signed and nothing was paid. This purchase has ended.`;
+export function purchaseEndedText({ state, page }) {
+  if (state === 'ended') return 'No transaction was signed and nothing was paid. This purchase has ended.';
   if (state === 'record-unreadable') return `It cannot be read whether a wallet fetched the Agreement request. Nothing was ended, and this wallet stays locked. Do not approve it. Load this page again later.`;
   if (state !== 'already-started') return null;
   return page === 'start' ? 'The purchase already started. Nothing was ended. You can still say No on the Agreement page, as long as your wallet has not fetched the request.'

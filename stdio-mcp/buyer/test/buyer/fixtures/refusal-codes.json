@@ -674,6 +674,14 @@
       ]
     },
     {
+      "file": "buyer/src/purchase-gates.mjs",
+      "pattern": "'pur_' + String",
+      "reason": "an unused purchase ID, not a code",
+      "values": [
+        "pur_0000000000000000"
+      ]
+    },
+    {
       "file": "buyer/src/tools-discovery.mjs",
       "pattern": "'directory_' + name",
       "values": [

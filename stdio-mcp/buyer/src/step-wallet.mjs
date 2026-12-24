@@ -103,8 +103,9 @@ function limitsOf({stepFeeCeilings, readOperation}, {purchaseId, operationId, pr
  * - A missing or malformed input throws purchase_composition_invalid with `details.field` before the keystore is read. So does a payment step
  *   without its saved purchase, and a fee limit above the installed one. A refusal of the client passes unchanged.
  * - `keystore.passphrase()` is asked once for each wallet, after every other check, and its answer is not kept. What it throws passes unchanged.
- * - runStep(work, {feeCeilingOs}) runs `work` in one pass, alone on the connection and at most PURCHASE_PASS_WINDOW_MS after it got it, under
- *   the step's fee limit or a lower one. Right before each signature and each send the chain, the stop and the step's two checks are asked again.
+ * - runStep(work, {feeCeilingOs}) runs `work` in one pass, alone on the connection, under the step's fee limit or a lower one. After
+ *   PURCHASE_PASS_WINDOW_MS a pass signs and sends nothing more. Right before each signature and each send the chain, the stop and the step's two
+ *   checks are asked again.
  * - close() resolves once the session has closed, and is one close however often it is called. Later passes, and an opening or a pass while the
  *   purchase closes, refuse purchase_composition_closed.
  * An approved renewal of the operation is let go on every way out of its step once `openStepSession` runs; the caller still cancels an

@@ -1,0 +1,501 @@
+// Mounted /report passive recording under KILL, during SDK stop-seam races, while suspended
+// (including across restart), refusal status codes, absent adapter refusal, and explicit paid resume
+// verifying the newest recorded transaction hash through verifyDeal.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import http from 'node:http';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import express from 'express';
+import { contentHash } from '@kynesyslabs/dacs';
+import { OperationError } from '@kynesyslabs/dacs-client';
+import { openDatabase } from '../src/store/database.mjs';
+import { createAccountService } from '../src/accounts.mjs';
+import { createOperationStore } from '../src/operations.mjs';
+import { createChallengeService } from '../src/wallet/challenges.mjs';
+import { createStopFileCheck, createStopFileCheckSync } from '../src/stop-file.mjs';
+import { createStopGuard } from '../src/stop-guard.mjs';
+import { createPortalRouter } from '../src/portal/routes.mjs';
+import { createPurchaseReportRecorder } from '../src/portal/purchase-report-evidence.mjs';
+import { createLogger } from '../src/util/log.mjs';
+import { linkedUser } from './helpers/flows.mjs';
+import { postJson, purchaseArgs, switchOnHarness } from './helpers/switch-on-world.mjs';
+import { BUYER, HOUR, PUBLIC_ORIGIN } from './helpers/relay-world.mjs';
+import { matchingPayment } from './helpers/approved-record.mjs';
+import { portalHarness, tabStorage } from './helpers/portal-auto-harness.mjs';
+
+const SILENT_LOGGER = createLogger({ level: 'error', sink: () => {} });
+const HASH_1 = '1'.repeat(64);
+const HASH_2 = '2'.repeat(64);
+
+function listenApp(app) {
+  const server = http.createServer(app);
+  return new Promise((resolve) => server.listen(0, '127.0.0.1', () => {
+    resolve({
+      origin: `http://127.0.0.1:${server.address().port}`,
+      close: () => new Promise((done) => { server.close(done); server.closeAllConnections?.(); }),
+    });
+  }));
+}
+
+async function postJsonRaw(origin, path, body) {
+  const response = await fetch(`${origin}${path}`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  return { status: response.status, body: await response.json() };
+}
+
+function reportWorld(t, { withRecorder = true, activeReport, verifyDealImpl, protocolRecheckImpl, portalAutoAdvance = 'off', domain = { mode: 'public-chain-read' } } = {}) {
+  const dataDir = mkdtempSync(join(tmpdir(), 'dacs-kill-report-'));
+  t.after(() => rmSync(dataDir, { recursive: true, force: true }));
+  const db = openDatabase(join(dataDir, 'state.db'));
+  t.after(() => { if (db.isOpen) db.close(); });
+  const now = () => Date.now();
+  const accounts = createAccountService({ db, builtinIssuer: 'builtin', now });
+  const ops = createOperationStore({ db, handoffSecret: 'r'.repeat(40), now });
+  const challenges = createChallengeService({ db, origin: PUBLIC_ORIGIN, ttlSeconds: 300, now });
+  const stopSync = createStopFileCheckSync({ dataDir, logger: SILENT_LOGGER });
+  const stopGuard = createStopGuard({ stopped: stopSync, db, dataDir, now, logger: SILENT_LOGGER });
+  stopGuard.start();
+  const account = accounts.resolveFromToken({ issuer: 'external', subject: 'buyer-report' });
+  const ch = challenges.issue({ purpose: 'link-wallet', address: BUYER, accountId: account.id, binding: { a: '1' } });
+  db.prepare('INSERT INTO wallets (address, account_id, scheme, linked_at, link_challenge_id) VALUES (?, ?, ?, ?, ?)')
+    .run(BUYER, account.id, 'ed25519', new Date(now()).toISOString(), ch.challengeId);
+
+  const tokens = new WeakMap(), held = new Set();
+  const calls = [];
+  const baseTerms = {
+    profile: 'dacs-chatgpt-plugin/fixed-price-dem-purchase/v1', operation: 'purchase',
+    network: 'demos-testnet', rail: 'demos-native:DEM', domain,
+    buyer: { accountId: account.id, wallet: BUYER },
+    seller: { claim: 'did:demos:agent:' + 'c'.repeat(64), payee: '0x' + 'd'.repeat(64) },
+    listing: { listingId: 'item-1', version: 1, contentHash: HASH_1, anchor: null },
+    price: { amount: '1', amountOs: '1000000000' },
+    preparedAt: new Date(now()).toISOString(),
+    approvalExpiresAt: new Date(now() + HOUR).toISOString(),
+    protocol: { profile: 'dacs-chatgpt-plugin/sr2-wallet-agreement/v1', jobId: 'job-r1' },
+  };
+  const seed = (key, status = 'payment_handoff', protocol = {}) => {
+    const { operation, handoffToken } = ops.createIdempotent({
+      accountId: account.id, kind: 'purchase', idempotencyKey: key, request: { key },
+      status, terms: baseTerms, termsHash: contentHash(baseTerms), expiresAt: new Date(now() + HOUR).toISOString(),
+      state: { protocol: { stage: 'payment-handoff', ...protocol } },
+    });
+    return { id: operation.id, token: handoffToken, accountId: account.id };
+  };
+
+  // Facade enforces identity-tracked portalEvidence, just like the enabled switch-on facade.
+  const purchases = {
+    portalOperation(operationId, token) {
+      const op = ops.getByHandoff(operationId, token);
+      if (!op || op.kind !== 'purchase') throw new OperationError('not_found', 'operation not found');
+      tokens.set(op, token);
+      return op;
+    },
+    portalEvidence(snapshot) {
+      if (!tokens.has(snapshot)) throw new OperationError('not_found', 'snapshot not from facade');
+      return { paymentMode: 'native', reportedTxHash: snapshot.state?.reportedTxHash ?? null, protocol: snapshot.state?.protocol ?? { stage: 'payment-handoff' },
+        ...(snapshot.status === 'settled_verified' ? { receipt: { txHash: snapshot.state.reportedTxHash, verifiedAt: snapshot.updatedAt } } : {}) };
+    },
+    // The native payment is handed out once, as the terms name it.
+    async prepareHandoff({ operationId, token }) {
+      db.prepare("UPDATE operations SET status = 'payment_handoff' WHERE id = ? AND status = 'approved'").run(operationId);
+      return { operation: purchases.portalOperation(operationId, token), payload: matchingPayment(baseTerms, BUYER, { nonce: 7 }) };
+    },
+    planRunning(snapshot) {
+      if (!tokens.has(snapshot)) throw new OperationError('not_found', 'snapshot not from facade');
+      return false;
+    },
+    status(accountId, id) {
+      return { operation: purchases.portalOperation(id, ops.handoffTokenFor(id)), history: ops.history(id), recoveryHeld: held.has(id) };
+    },
+    async reportWalletResult(args) {
+      calls.push(['reportWalletResult', args]);
+      if (activeReport) return activeReport(args);
+      return { operation: purchases.portalOperation(args.operationId, args.token), verification: { outcome: 'verified' } };
+    },
+    async verifyDeal(args) {
+      calls.push(['verifyDeal', args]);
+      if (verifyDealImpl) return verifyDealImpl(args, purchases, ops, db);
+      const op = ops.get(args.accountId, args.operationId);
+      tokens.set(op, ops.handoffTokenFor(op.id));
+      return { operation: op, verification: { outcome: 'verified', txHash: args.txHash } };
+    },
+    async protocolRecheck(args) {
+      calls.push(['protocolRecheck', args]);
+      if (protocolRecheckImpl) return protocolRecheckImpl(args);
+      return { operation: purchases.portalOperation(args.operationId, args.token), verification: null };
+    },
+  };
+  const purchaseReportRecorder = withRecorder ? createPurchaseReportRecorder({ db, ops, now }) : null;
+  const config = {
+    publicOrigin: PUBLIC_ORIGIN, dataDir, portalAutoAdvance, intentApproval: 'off',
+    showcaseWalkthrough: 'off', showcaseReportView: false, showcaseLedger: false, sellerIdentities: 'off',
+    embeddedWallet: { writes: 'off' }, identityWrites: 'held',
+  };
+  const router = createPortalRouter({
+    config, db, authServer: null, accounts, challenges, purchases,
+    identityActions: {}, sellerIdentities: null, linkSecret: 'l'.repeat(40),
+    logger: SILENT_LOGGER, authenticateProbeBearer: null, chain: null, now,
+    stopped: createStopFileCheck({ dataDir, logger: SILENT_LOGGER }),
+    stopSync, stopGuard, purchaseReportRecorder,
+  });
+  const app = express();
+  app.use(router);
+  return { dataDir, db, ops, purchases, stopGuard, calls, seed, app, held };
+}
+
+test('/report records passively under KILL on the enabled app without active continuation, handles SDK stop-seam races, maps refusal codes, and refuses when recorder is absent', async (t) => {
+  // Mounted on real createApp(on): portalOperation returns the facade's operation so purchaseView never answers 404.
+  const { h } = await switchOnHarness(t);
+  const user = await linkedUser(h);
+  const { operation: op1, handoffToken: tok1 } = h.app.services.ops.createIdempotent({ ...purchaseArgs(h, user, { key: 't17-report' }), status: 'payment_handoff' });
+  const p = { id: op1.id, token: tok1 };
+  writeFileSync(join(h.dataDir, 'KILL'), '');
+
+  const stoppedRes = await postJson(h, `/portal/api/purchase/${p.id}/report`, { token: p.token, txHash: HASH_1 });
+  assert.equal(stoppedRes.status, 200);
+  assert.equal(stoppedRes.body.id, p.id);
+  assert.equal(stoppedRes.body.verification, null);
+  assert.equal(stoppedRes.body.walletReports.length, 1);
+  assert.equal(stoppedRes.body.walletReports[0].txHash, HASH_1);
+  assert.equal(stoppedRes.body.status, 'payment_handoff');
+
+  // Refusal mappings: invalid_report -> 400, not_found -> 404, evidence_limit -> 409.
+  const badHash = await postJson(h, `/portal/api/purchase/${p.id}/report`, { token: p.token, txHash: 'not-hex' });
+  assert.equal(badHash.status, 400);
+  assert.equal(badHash.body.error, 'invalid_report');
+
+  const badToken = await postJson(h, `/portal/api/purchase/${p.id}/report`, { token: 'x'.repeat(43), txHash: HASH_1 });
+  assert.equal(badToken.status, 404);
+  assert.equal(badToken.body.error, 'not_found');
+
+  for (let i = 2; i <= 8; i++) {
+    const r = await postJson(h, `/portal/api/purchase/${p.id}/report`, { token: p.token, txHash: String(i).repeat(64) });
+    assert.equal(r.status, 200);
+  }
+  const ninth = await postJson(h, `/portal/api/purchase/${p.id}/report`, { token: p.token, txHash: '9'.repeat(64) });
+  assert.equal(ninth.status, 409);
+  assert.equal(ninth.body.error, 'evidence_limit');
+
+  // SDK stop-seam refusal during active call: falls back once to passive recorder without retrying active reporter.
+  for (const code of ['writes_stopped', 'stop_check_failed', 'stop_check_invalid', 'stop_check_timeout']) {
+    const raceWorld = reportWorld(t, {
+      activeReport: async () => { throw new OperationError(code, `sdk ${code}`); },
+    });
+    const server = await listenApp(raceWorld.app);
+    t.after(() => server.close());
+    const pr = raceWorld.seed(`race-${code}`, 'payment_uncertain');
+    const res = await postJsonRaw(server.origin, `/portal/api/purchase/${pr.id}/report`, { token: pr.token, txHash: HASH_1 });
+    assert.equal(res.status, 200, code);
+    assert.equal(res.body.verification, null, code);
+    assert.equal(res.body.walletReports[0].txHash, HASH_1, code);
+    assert.equal(raceWorld.calls.length, 1, `${code}: active reporter called once, never retried`);
+    assert.equal(raceWorld.stopGuard.isSuspended(pr.id), true, `${code}: suspension committed`);
+  }
+
+  // Absent adapter answers 503 not_configured (purchase_report_recorder_missing) without calling active reporter.
+  const noRec = reportWorld(t, { withRecorder: false });
+  const noRecServer = await listenApp(noRec.app);
+  t.after(() => noRecServer.close());
+  const pNo = noRec.seed('no-recorder', 'broadcast_reported');
+  writeFileSync(join(noRec.dataDir, 'KILL'), '');
+  const missingRes = await postJsonRaw(noRecServer.origin, `/portal/api/purchase/${pNo.id}/report`, { token: pNo.token, txHash: HASH_1 });
+  assert.equal(missingRes.status, 503);
+  assert.equal(missingRes.body.error, 'not_configured');
+  assert.equal(missingRes.body.details.reason, 'purchase_report_recorder_missing');
+  assert.deepEqual(noRec.calls, [], 'active reporter is never a fallback');
+});
+
+test('/report records passively for a suspended purchase after KILL removal and restart, refuses non-reportable status, and explicit paid resume verifies the newest recorded hash via verifyDeal', async (t) => {
+  const world = reportWorld(t, {
+    verifyDealImpl: async (args, _purchases, ops, db) => {
+      db.prepare("UPDATE operations SET status = 'settled_verified', state = json_set(state, '$.reportedTxHash', ?) WHERE id = ?").run(args.txHash, args.operationId);
+      // Register through portalOperation so facade identity holds.
+      const facadeOp = world.purchases.portalOperation(args.operationId, ops.handoffTokenFor(args.operationId));
+      return { operation: facadeOp, verification: { outcome: 'verified', txHash: args.txHash } };
+    },
+  });
+  const server = await listenApp(world.app);
+  t.after(() => server.close());
+
+  // Non-reportable status keeps 400 invalid_report and writes nothing.
+  const nonReportable = world.seed('non-reportable', 'awaiting_approval');
+  writeFileSync(join(world.dataDir, 'KILL'), '');
+  const badStatus = await postJsonRaw(server.origin, `/portal/api/purchase/${nonReportable.id}/report`, { token: nonReportable.token, txHash: HASH_1 });
+  assert.equal(badStatus.status, 400);
+  assert.equal(badStatus.body.error, 'invalid_report');
+  assert.deepEqual(world.db.prepare('SELECT * FROM purchase_wallet_reports WHERE operation_id = ?').all(nonReportable.id), []);
+
+  // Suspend a payment_handoff purchase under KILL, remove KILL, then record two reports while suspended.
+  const p = world.seed('suspended-report', 'payment_handoff');
+  assert.equal((await postJsonRaw(server.origin, `/portal/api/purchase/${p.id}/protocol/recheck`, { token: p.token })).body.error, 'writes_stopped');
+  rmSync(join(world.dataDir, 'KILL'));
+
+  const firstRep = await postJsonRaw(server.origin, `/portal/api/purchase/${p.id}/report`, { token: p.token, txHash: HASH_1 });
+  assert.equal(firstRep.status, 200);
+  assert.equal(firstRep.body.verification, null);
+  assert.equal(firstRep.body.walletReports.length, 1);
+  assert.equal(firstRep.body.status, 'payment_handoff');
+  assert.equal(world.stopGuard.isSuspended(p.id), true, 'report leaves suspension row');
+  assert.deepEqual(world.calls, [], 'zero active calls for suspended report');
+
+  // Record a second newer hash.
+  const secondRep = await postJsonRaw(server.origin, `/portal/api/purchase/${p.id}/report`, { token: p.token, txHash: HASH_2 });
+  assert.equal(secondRep.status, 200);
+  assert.equal(secondRep.body.walletReports.length, 2);
+
+  // Automatic poll stays suspended and never calls verifyDeal.
+  const pollRes = await postJsonRaw(server.origin, `/portal/api/purchase/${p.id}/protocol/recheck`, { token: p.token });
+  assert.equal(pollRes.status, 409);
+  assert.equal(pollRes.body.error, 'writes_suspended');
+  assert.deepEqual(world.calls, []);
+
+  // Clean restart durability check on a separate suspended purchase with report.
+  const { h } = await switchOnHarness(t);
+  const user = await linkedUser(h);
+  const { operation: opR, handoffToken: tokR } = h.app.services.ops.createIdempotent({ ...purchaseArgs(h, user, { key: 't18-restart' }), status: 'payment_uncertain' });
+  const pRestart = { id: opR.id, token: tokR };
+  writeFileSync(join(h.dataDir, 'KILL'), '');
+  const beforeRestart = await postJson(h, `/portal/api/purchase/${pRestart.id}/report`, { token: pRestart.token, txHash: HASH_1 });
+  assert.equal(beforeRestart.status, 200);
+  rmSync(join(h.dataDir, 'KILL'));
+  await h.restart();
+  const automatic = await postJson(h, `/portal/api/purchase/${pRestart.id}/protocol/recheck`, { token: pRestart.token });
+  assert.deepEqual([automatic.status, automatic.body.error], [409, 'writes_suspended'], 'an automatic call refuses after the restart');
+  const afterRestart = await postJson(h, `/portal/api/purchase/${pRestart.id}/report`, { token: pRestart.token, txHash: HASH_2 });
+  assert.equal(afterRestart.status, 200);
+  assert.equal(afterRestart.body.verification, null);
+  assert.deepEqual(afterRestart.body.walletReports.map((r) => r.txHash), [HASH_1, HASH_2]);
+  assert.equal(afterRestart.body.status, 'payment_uncertain');
+
+  // Explicit buyer resume click reaches verifyDeal with the newest recorded hash (HASH_2) instead of protocolRecheck.
+  const resumeRes = await postJsonRaw(server.origin, `/portal/api/purchase/${p.id}/protocol/recheck`, { token: p.token, resume: true });
+  assert.equal(resumeRes.status, 200);
+  assert.equal(resumeRes.body.status, 'settled_verified');
+  assert.equal(resumeRes.body.verification.outcome, 'verified');
+  assert.equal(world.calls.length, 1);
+  assert.equal(world.calls[0][0], 'verifyDeal');
+  assert.equal(world.calls[0][1].txHash, HASH_2, 'newest recorded hash reaches verifyDeal');
+  assert.equal(world.calls[0][1].attachOnly, true);
+});
+
+const CHAIN = 'b'.repeat(64);
+const PINNED = { profile: 'testnet-tp1', evidenceMode: 'testnet-tp1-pinned', network: 'demos-testnet', chainIdentity: CHAIN, methods: ['sendTransaction'] };
+const LAYERS = { transfer: 'not-observed', dacsPurchase: 'not-evidenced', service: 'not-delivered', completedCopies: 'not-exchanged', humanAcceptance: 'not-recorded' };
+const RECHECK = 'Re-check DACS steps';
+const PAGES = [['plain', 'off'], ['auto-advance', 'on']];
+
+// The mounted router with a purchase that carries a native payment, and `open()`: the shipped page over HTTP to that router.
+async function pageWorld(t, portalAutoAdvance, page, { beforeVerify = async () => {}, ...impl } = {}) {
+  const world = reportWorld(t, {
+    portalAutoAdvance, domain: { mode: 'public-chain-read', network: PINNED.network, chainIdentity: CHAIN }, ...impl,
+    verifyDealImpl: async (args, purchases, ops, db) => {
+      await beforeVerify(args);
+      // As the client does: only a call that may attach the hash it names settles the purchase.
+      const settles = args.attachOnly === true && args.txHash !== undefined;
+      if (settles) db.prepare("UPDATE operations SET status = 'settled_verified', state = json_set(state, '$.reportedTxHash', ?) WHERE id = ?").run(args.txHash, args.operationId);
+      return { operation: purchases.portalOperation(args.operationId, ops.handoffTokenFor(args.operationId)),
+        verification: { outcome: settles ? 'verified' : args.attachOnly ? 'not_broadcast' : 'readback_only' } };
+    },
+  });
+  const server = await listenApp(world.app), kill = join(world.dataDir, 'KILL');
+  t.after(() => server.close());
+  async function open(p, { noted = false, onSend = () => {}, reply = { success: true, data: { hash: HASH_1 } } } = {}) {
+    const { status, terms, termsHash } = world.ops.get(p.accountId, p.id), sent = [], shared = tabStorage();
+    if (noted) shared.setItem(`dacs:payment:${p.id}`, JSON.stringify({ nonce: 7, txHash: HASH_1 }));
+    const h = portalHarness({ status }, null, { page, shared, token: p.token, profile: PINNED, fixture: { id: p.id, terms, termsHash, address: BUYER },
+      transport: (path, options) => { sent.push([path.split('/').slice(5).join('/'), JSON.parse(options.body)]); return fetch(`${server.origin}${path}`, options); } });
+    h.context.fakeProvider.request = async (request) => {
+      h.wallet.push(request);
+      if (request.method === 'readEffectHistory') return { success: true, data: { lane: request.params[0].lane, hash: null, records: [] } };
+      onSend();
+      return reply;
+    };
+    t.after(() => h.destroy());
+    const flow = h.document.getElementById('flow'), buttons = () => flow.querySelectorAll('button');
+    await h.start();
+    return { h, sent, text: () => flow.text, labels: () => buttons().map((button) => button.text),
+      click: (label) => buttons().find((button) => button.text === label).fire('click') };
+  }
+  const post = (p, route, body = {}) => postJsonRaw(server.origin, `/portal/api/purchase/${p.id}/${route}`, { token: p.token, ...body });
+  return { world, open, post, stop: () => writeFileSync(kill, ''), go: () => rmSync(kill), seed: (key, status) => world.seed(key, status, { nativePayment: {}, layers: LAYERS }) };
+}
+
+for (const [page, portalAutoAdvance] of PAGES) {
+  test(`${page} page: a payment reported while the stop file is there is verified after the removal by one click, and by nothing before it`, async (t) => {
+    const w = await pageWorld(t, portalAutoAdvance, page), p = w.seed('page-resume', 'approved');
+    const { h, sent, text, labels, click } = await w.open(p, { onSend: w.stop });
+    await click('Send payment from wallet');
+    assert.deepEqual(sent.at(-1), ['report', { token: p.token, txHash: HASH_1 }]);
+    assert.deepEqual(w.world.db.prepare('SELECT tx_hash FROM purchase_wallet_reports WHERE operation_id = ?').all(p.id).map((row) => row.tx_hash), [HASH_1]);
+    assert.ok(text().includes('Payment outcome unknown'), 'the payment is noted on the page');
+    assert.deepEqual(labels(), [RECHECK], 'one click is offered beside the noted payment');
+
+    // Under the stop a click only learns that writes are stopped, and after the removal time alone resumes nothing.
+    await click(RECHECK);
+    assert.deepEqual(w.world.ops.get(p.accountId, p.id).status, 'payment_handoff');
+    w.go();
+    const before = sent.length;
+    for (let i = 0; i < 4; i++) await h.clock.advance(10000);
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    assert.ok(sent.slice(before).every(([route, body]) => ['auto/recheck', 'view'].includes(route) && body.resume === undefined), JSON.stringify(sent));
+    assert.equal(w.world.calls.some(([, args]) => args.attachOnly), false, 'nothing resumes without a click');
+    assert.equal(w.world.stopGuard.isSuspended(p.id), true);
+    assert.deepEqual(labels(), [RECHECK]);
+
+    await click(RECHECK);
+    assert.deepEqual(sent.filter(([, body]) => body.resume).at(-1), ['protocol/recheck', { token: p.token, resume: true }]);
+    assert.deepEqual(w.world.calls.filter(([, args]) => args.attachOnly).map(([name, args]) => [name, args.txHash]), [['verifyDeal', HASH_1]]);
+    assert.equal(w.world.ops.get(p.accountId, p.id).status, 'settled_verified');
+    assert.ok(text().includes('settled_verified') && text().includes(HASH_1), text());
+    assert.equal(w.world.stopGuard.isSuspended(p.id), false);
+    assert.equal(h.wallet.length, 1, 'the wallet was asked for one payment');
+  });
+
+  test(`${page} page: each native payment status offers the resuming click only while its row is there, also beside a noted payment`, async (t) => {
+    const w = await pageWorld(t, portalAutoAdvance, page), auto = page === 'auto-advance';
+    for (const status of ['payment_handoff', 'payment_uncertain', 'broadcast_reported']) for (const noted of [false, true]) {
+      const label = `${status} noted=${noted}`, open = w.seed(`open-${label}`, status), paused = w.seed(`paused-${label}`, status);
+      // Without a row the default page has no click, and the automatic page keeps its Re-check, which only reads.
+      const plain = await w.open(open, { noted });
+      assert.deepEqual(plain.labels(), auto ? [RECHECK] : [], label);
+      assert.ok(!plain.text().includes('was paused while writes were stopped'), label);
+      if (auto) {
+        await plain.click(RECHECK);
+        assert.deepEqual(plain.sent.at(-1), ['auto/recheck', { token: open.token }], label);
+      }
+      w.stop();
+      assert.equal((await w.post(paused, 'report', { txHash: HASH_2 })).status, 200, label);
+      w.go();
+      const shown = await w.open(paused, { noted });
+      assert.deepEqual(shown.labels(), [RECHECK], label);
+      assert.ok(shown.text().includes('was paused while writes were stopped'), label);
+      w.world.calls.length = 0;
+      await shown.click(RECHECK);
+      assert.deepEqual([shown.sent.at(-1), w.world.calls.length, w.world.ops.get(paused.accountId, paused.id).status],
+        [['protocol/recheck', { token: paused.token, resume: true }], 1, 'settled_verified'], label);
+    }
+  });
+}
+
+test('an automatic check that met the stop only reads, also when the stop goes away while it waits, and a click meanwhile starts its own work', async (t) => {
+  let release;
+  const waiting = new Promise((resolve) => { release = resolve; });
+  const w = await pageWorld(t, 'on', 'auto-advance', { beforeVerify: () => waiting }), p = w.seed('auto-read', 'payment_handoff');
+  w.stop();
+  const first = await w.post(p, 'auto/recheck', { txHash: HASH_1 });
+  assert.deepEqual([first.status, first.body.poll?.pending, first.body.writesSuspended], [200, true, true]);
+  assert.equal(w.world.db.prepare('SELECT route FROM stop_suspensions WHERE operation_id = ?').get(p.id).route, 'auto/recheck', 'the automatic check writes the row itself');
+  w.go();
+  assert.equal((await w.post(p, 'protocol/recheck', { resume: true })).status, 200);
+  release();
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.deepEqual(w.world.calls[0], ['verifyDeal', { accountId: p.accountId, operationId: p.id }], 'nothing to attach is handed to the client');
+  assert.equal(w.world.ops.get(p.accountId, p.id).status, 'payment_handoff', 'the check that met the stop continued nothing');
+  assert.deepEqual(w.world.calls.slice(1).map(([name]) => name), ['protocolRecheck'], 'the click ran its own work');
+});
+
+test('the suspended row goes only when the client took the resumed call: a refusal, a failure, an older result, a held purchase or a new stop leaves it, and the next report is still saved', async (t) => {
+  let recheck, verify;
+  const world = reportWorld(t, { protocolRecheckImpl: (args) => recheck(args), verifyDealImpl: (args) => verify(args) });
+  const server = await listenApp(world.app), kill = join(world.dataDir, 'KILL');
+  t.after(() => server.close());
+  const post = (p, route, body = {}) => postJsonRaw(server.origin, `/portal/api/purchase/${p.id}/${route}`, { token: p.token, ...body });
+  const click = (p) => post(p, 'protocol/recheck', { resume: true }), poll = (p) => post(p, 'protocol/recheck');
+  const rowOf = (p) => world.db.prepare('SELECT * FROM stop_suspensions WHERE operation_id = ?').get(p.id);
+  const done = (args) => ({ operation: world.purchases.portalOperation(args.operationId, args.token), verification: null });
+  const settled = () => new Promise((resolve) => setTimeout(resolve, 50));
+  // Holds a client call until `open()`.
+  const gate = () => { let open; const opened = new Promise((resolve) => { open = resolve; }); return { opened, open }; };
+  async function stopAt(p) {
+    writeFileSync(kill, '');
+    assert.equal((await poll(p)).body.error, 'writes_stopped');
+    rmSync(kill);
+  }
+  async function suspended(key) { const p = world.seed(key, 'payment_uncertain'); await stopAt(p); return p; }
+  async function savesReport(p, label) {
+    const active = () => world.calls.filter(([name]) => name === 'reportWalletResult').length, before = active();
+    const { status, body } = await post(p, 'report', { txHash: HASH_1 });
+    assert.deepEqual([status, body.walletReports?.map((report) => report.txHash), active()], [200, [HASH_1], before], label);
+  }
+
+  await t.test('a refusal at once never touches the row', async () => {
+    const p = await suspended('refused'), row = rowOf(p);
+    let during;
+    recheck = async () => { during = rowOf(p); throw new OperationError('recovery_held', 'TEST held'); };
+    const refused = await click(p);
+    assert.deepEqual([refused.status, refused.body.error], [409, 'recovery_held']);
+    assert.deepEqual([during, rowOf(p)], [row, row], 'the row is there while the client decides and after it refused');
+    await savesReport(p, 'refused');
+  });
+
+  await t.test('a refusal after a pending answer brings the row back, and the waiting page gets that refusal', async () => {
+    const p = await suspended('late'), held = gate();
+    recheck = async () => { await held.opened; throw new OperationError('listing_not_transactable', 'TEST refused later'); };
+    assert.equal((await click(p)).body.poll.pending, true);
+    assert.equal(rowOf(p), undefined);
+    held.open(); await settled();
+    assert.equal(rowOf(p)?.cause, 'resume_refused');
+    assert.equal((await poll(p)).body.error, 'listing_not_transactable');
+    assert.equal((await poll(p)).body.error, 'writes_suspended', 'no automatic check starts work of its own');
+    await savesReport(p, 'late');
+  });
+
+  await t.test('an older result answers the click without removing the row', async () => {
+    const p = world.seed('older', 'payment_uncertain'), held = gate();
+    recheck = async (args) => { await held.opened; return done(args); };
+    assert.equal((await poll(p)).body.poll.pending, true);
+    await stopAt(p);
+    const row = rowOf(p), joined = await click(p);
+    assert.deepEqual([joined.body.poll.pending, joined.body.writesSuspended, rowOf(p)], [true, true, row], 'work from before the stop is still running');
+    held.open(); await settled();
+    const older = await click(p);
+    assert.deepEqual([older.status, older.body.writesSuspended, rowOf(p)], [200, true, row], 'its result is kept for the next poll');
+    const own = await click(p);
+    assert.deepEqual([own.status, own.body.writesSuspended, rowOf(p)], [200, false, undefined], 'the next click runs its own call');
+  });
+
+  await t.test('a purchase held for readback keeps its row, also while its read is slow', async () => {
+    const p = await suspended('held'), row = rowOf(p), held = gate();
+    await savesReport(p, 'held');
+    world.held.add(p.id);
+    verify = async (args) => { await held.opened; return { operation: world.purchases.portalOperation(args.operationId, p.token), verification: { outcome: 'readback_only' } }; };
+    assert.deepEqual([(await click(p)).body.poll.pending, rowOf(p)], [true, row]);
+    held.open(); await settled();
+    assert.deepEqual([(await click(p)).body.verification, rowOf(p)], [{ outcome: 'readback_only' }, row]);
+    await savesReport(p, 'held');
+  });
+
+  await t.test('a stop recorded while the client works stays recorded after its success', async () => {
+    const p = await suspended('again'), held = gate();
+    recheck = async (args) => { await held.opened; return done(args); };
+    assert.equal((await click(p)).body.poll.pending, true);
+    await stopAt(p);
+    held.open(); await settled();
+    assert.equal(rowOf(p)?.cause, 'stopped');
+  });
+
+  await t.test('a stop that no other check saw keeps the row when the client succeeds', async () => {
+    const p = await suspended('unseen'), row = rowOf(p);
+    recheck = async (args) => { writeFileSync(kill, ''); return done(args); };
+    assert.equal((await click(p)).status, 200);
+    rmSync(kill);
+    assert.deepEqual(rowOf(p), row);
+  });
+});
+
+for (const [page, portalAutoAdvance] of PAGES) {
+  test(`${page} page: a wallet refusal reported while the stop file is there never names cancelled terms as the reason`, async (t) => {
+    const w = await pageWorld(t, portalAutoAdvance, page), p = w.seed('page-refusal', 'approved');
+    const { sent, text, labels, click } = await w.open(p, { onSend: w.stop, reply: { success: false, data: null, error: { code: 'user_rejected', message: 'TEST rejected' } } });
+    await click('Send payment from wallet');
+    assert.equal(sent.at(-1)[0], 'report');
+    assert.ok(text().includes(`Nothing was sent. Nothing was paid. You can ask to cancel this purchase. Keep your order number: ${p.id}.`), text());
+    assert.ok(!text().includes('same terms as a cancelled payment'), text());
+    assert.deepEqual(labels(), [RECHECK]);
+  });
+}

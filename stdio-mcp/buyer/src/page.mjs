@@ -176,9 +176,10 @@ export const anchorCreateCard = input => paidWriteCard('anchor-create', input);
 export const paymentWriteCard = input => paidWriteCard('payment', input);
 
 /**
- * The card for a fresh preview of a write whose earlier approval was not used: `previous` with what changed, then all of `card`. Only while
- * nothing was signed or sent may a caller show it. Both cards come from the builders above, for the same write of the same purchase, and may
- * differ only as the guard's refresh allows. Anything else, the same preview included, throws approval_card_invalid.
+ * The card for a fresh preview of a write whose earlier approval was not used: `previous` with what changed, then all of `card`. A caller
+ * may show the card only for a payment whose saved state is `approved`, read under the same lock owner (and only while an anchor CREATE's
+ * saved state is `approved`). Both cards come from the builders above, for the same write of the same purchase, and may differ only as the
+ * guard's refresh allows. Anything else, the same preview included, throws approval_card_invalid.
  */
 export const renewedApprovalCard = (previous, card) => checkedCard(() => {
   const before = paidCards.get(previous), after = paidCards.get(card), old = before.preview.content, fresh = after.preview.content;
@@ -188,9 +189,9 @@ export const renewedApprovalCard = (previous, card) => checkedCard(() => {
   const connectionChanged = old.networkBinding.connectionId !== fresh.networkBinding.connectionId;
   const blockChanged = old.referenceBlock !== fresh.referenceBlock;
   const reason = costsChanged ? 'The network fee changed. Nothing was sent. Please check the new amount.'
-    : connectionChanged && blockChanged ? 'The connection changed and the network moved on before your earlier approval was used. Nothing was signed or sent.'
-    : connectionChanged ? 'The connection changed before your earlier approval was used. Nothing was signed or sent.'
-    : 'The network moved on before your earlier approval was used. Nothing was signed or sent.';
+    : connectionChanged && blockChanged ? 'The connection changed and the network moved on before your earlier approval was used. This payment was not signed or sent.'
+    : connectionChanged ? 'The connection changed before your earlier approval was used. This payment was not signed or sent.'
+    : 'The network moved on before your earlier approval was used. This payment was not signed or sent.';
   const rows = [['Why this page opened again', `${reason} This is a new approval. The earlier one no longer counts.`],
     ['Earlier block height', String(old.referenceBlock)], ['Block height now', String(fresh.referenceBlock)],
     ...(costsChanged ? [['Earlier total with fees', `${old.debit.totalDem} DEM`], ['Total with fees now', `${fresh.debit.totalDem} DEM`]] : []), ...card.rows];

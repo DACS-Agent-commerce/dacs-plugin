@@ -1000,7 +1000,7 @@ test('verified purchase, status, diagnostic and delivery outputs envelope nested
   for (const recCode of ['seller_delegation_expiring', 'seller_delegation_expired', 'seller_delegation_invalid']) {
     const map = createPurchaseViewMapper({
       readers: { history: () => [{ seq: 1, at: '', type: 'created', data: {} }, { seq: 2, at: '', type: 'buyer_test_dispatch', data: {} }, { seq: 3, at: '', type: 'seller_request_failed', data: { code: recCode } }] },
-      guard: { reapproval: () => null }, guards: { effectsStoppedReason: () => null }, clock: { now: () => now }, handoffTtlMs: PURCHASE_HANDOFF_TTL_MS, outcomeOf,
+      guard: { reapproval: () => null }, guards: { effectsStoppedReason: () => null }, clock: { now: () => now }, handoffTtlMs: PURCHASE_HANDOFF_TTL_MS, outcomeOf, heldStep: () => null,
     });
     const clientErr = recCode === 'seller_delegation_invalid' ? new OperationError(recCode, hostile) : undefined;
     nextView = map(makeOp(), clientErr ? { clientResult: clientErr } : undefined);

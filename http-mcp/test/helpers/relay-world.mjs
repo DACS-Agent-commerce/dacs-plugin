@@ -16,6 +16,8 @@ import { createNodeTransportOwner, createNodeWalletSession } from '@kynesyslabs/
 import { openDurableWalletJournal } from '@kynesyslabs/dacs-client/wallet/durable-journal';
 import { createWalletRpcRouter } from '../../src/portal/wallet-rpc.mjs';
 import { RELAY_ACCESS_HEADER, createRelayAccess } from '../../src/wallet/relay-access.mjs';
+import { createAccountService } from '../../src/accounts.mjs';
+import { createOperationStore } from '../../src/operations.mjs';
 
 export const PUBLIC_ORIGIN = 'https://plugin.test';
 export const BUYER = `0x${'b1'.repeat(32)}`;
@@ -48,10 +50,14 @@ export function bridgeReads(_url, call) {
   if (call.message === 'getAddressNonce') return { result: 200, response: 0 };
 }
 
-/** Adds an account and a purchase in its payment handoff, bound to `wallet`, with its handoff open until `handoffExpiresAt`. */
-export function seedPurchase(db, { operationId, accountId = 'acct-relay', wallet = BUYER, handoffExpiresAt = START + HOUR }) {
+/**
+ * Adds an account, its `wallet` linked under `linkId`, and a purchase in its payment handoff bound to that wallet, with its
+ * handoff open until `handoffExpiresAt`. A wallet that is linked already keeps its link.
+ */
+export function seedPurchase(db, { operationId, accountId = 'acct-relay', wallet = BUYER, handoffExpiresAt = START + HOUR, linkId = 'linked-' + wallet }) {
   const at = new Date(START).toISOString(), until = new Date(handoffExpiresAt).toISOString();
   db.prepare("INSERT OR IGNORE INTO accounts (id, auth_issuer, auth_subject, created_at) VALUES (?, 'wallet', ?, ?)").run(accountId, accountId, at);
+  db.prepare("INSERT OR IGNORE INTO wallets VALUES (?, ?, 'ed25519', ?, ?)").run(wallet, accountId, at, linkId);
   db.prepare(`INSERT INTO operations (id, account_id, kind, idempotency_key, request_hash, status, terms, terms_hash, handoff_token_hash, handoff_expires_at, expires_at, created_at, updated_at)
     VALUES (?, ?, 'purchase', ?, 'request', 'payment_handoff', ?, 'terms', ?, ?, ?, ?, ?)`)
     .run(operationId, accountId, operationId, JSON.stringify({ buyer: { accountId, wallet } }), createHash('sha256').update(operationId).digest('hex'), until, until, at, at);
@@ -111,15 +117,17 @@ export function recordingLogger() {
 }
 
 /**
- * Mounts the native relay on loopback, composed with `config` (by default only the public origin).
+ * Mounts the native relay on loopback, composed with `config` (by default only the public origin). `requestAccount` stands for
+ * the caller's own sign-in: by default every request is signed in as the seeded account.
  * `post(path, body, capability)` sends the capability in the relay header when given.
  */
 export async function startRelay({ db, transport, nativeTransportFor, nativeProfile, clock, logger = recordingLogger(), relayAccess = createRelayAccess({ db, now: clock.now }),
-  config = { publicOrigin: PUBLIC_ORIGIN } }) {
+  config = { publicOrigin: PUBLIC_ORIGIN }, requestAccount = async () => 'acct-relay' }) {
   const app = express();
   const requestTargets = [];
   app.use((req, _res, next) => { requestTargets.push(req.originalUrl); next(); });
-  app.use(createWalletRpcRouter({ config, logger, nativeTransport: transport, nativeTransportFor, nativeProfile, relayAccess }));
+  app.use(createWalletRpcRouter({ config, logger, nativeTransport: transport, nativeTransportFor, nativeProfile, relayAccess,
+    requestAccount, operations: createOperationStore({ db, handoffSecret: 'TEST-only-relay'.repeat(3), now: clock.now }), accounts: createAccountService({ db }) }));
   const server = http.createServer(app);
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   const origin = `http://127.0.0.1:${server.address().port}`;
@@ -207,10 +215,15 @@ export async function retainCreate(h, operationId, { wallet, retained, stage }, 
 
 /**
  * Builds an enabled app over one scripted node. Each bind goes through the normal buyer session producer, so the test
- * must lift the purchase hold first (lift-purchase-hold.mjs).
+ * must lift the purchase hold first (lift-purchase-hold.mjs). `account` stands for the caller's sign-in, for purchases whose
+ * wallet has no key: each request is signed in as `w.signedIn.account`. With `account: null` the app's own check decides.
  */
-export async function mountedRelay(t, { appOptions = {}, env = {}, node, settings } = {}) {
+export async function mountedRelay(t, { appOptions = {}, env = {}, node, settings, account = 'buyer' } = {}) {
   const { switchOnHarness, tp1Node } = await import('./switch-on-world.mjs');
+  const { createPortalRouter } = await import('../../src/portal/routes.mjs');
+  const signedIn = { account }, { portal = createPortalRouter, ...factories } = appOptions.routerFactories ?? {};
+  const routerFactories = account === null ? appOptions.routerFactories
+    : { ...factories, portal: (options) => portal({ ...options, requestAccount: async () => signedIn.account }) };
   const clock = testClock(), logger = recordingLogger(), sends = [];
   node ??= tp1Node();
   const authority = node.fetch;
@@ -224,11 +237,11 @@ export async function mountedRelay(t, { appOptions = {}, env = {}, node, setting
     return node.reply?.(message, init) ?? Response.json({ result: 200, response: replies[message], require_reply: false, extra: null });
   };
   const { h, origins } = await switchOnHarness(t, { node, settings, env: { DACS_PUBLIC_ORIGIN: 'https://127.0.0.1:9443', ...env },
-    appOptions: { logger, now: clock.now, ...appOptions } });
+    appOptions: { logger, now: clock.now, ...appOptions, ...(routerFactories && { routerFactories }) } });
   const sdk = () => h.app.services.switchOn;
   const mint = (operationId, phases) => sdk().relayAccess.mint({ operationId, phases }).capability;
   function purchase(operationId, wallet = BUYER, accountId = 'buyer') {
-    seedPurchase(h.app.db, { operationId, wallet, accountId });
+    seedPurchase(h.app.db, { operationId, wallet, accountId, linkId: operationId });
     h.app.services.accounts.linkWallet({ accountId, address: wallet, challengeId: operationId });
     return mint(operationId, ['rpc', 'readback', 'release', 'bind', 'signature']);
   }
@@ -238,6 +251,6 @@ export async function mountedRelay(t, { appOptions = {}, env = {}, node, setting
     return { status: response.status, body: await response.json().catch(() => null) };
   }
   t.after(() => assert.deepEqual(sends, []));
-  return { h, sdk, node, clock, origins, logger, mint, purchase, post,
+  return { h, sdk, node, clock, origins, logger, mint, purchase, post, signedIn,
     bind: (operationId, accountId = 'buyer') => sdk().purchases.prepare({ operationId, accountId, protocol: 'dacs-sr2-wallet-agreement' }) };
 }

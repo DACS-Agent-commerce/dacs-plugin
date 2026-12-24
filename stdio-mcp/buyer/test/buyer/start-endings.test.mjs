@@ -1,6 +1,7 @@
 // How a purchase start ends on a seller refusal or declined anchor page, and issued or unknown anchor states that keep both stages held.
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { OUTWARD_REFUSALS } from '../../src/seller-output.mjs';
 import { anchorPages, assertHeld, assertSaysKept, assertUnsent, atDispatch, BOTH, coded, finished, NOTHING, REFUSAL, runStart, sentOf } from '../helpers/start-checks.mjs';
 
 const each = async (t, arms) => { for (const [name, arm] of Object.entries(arms)) await t.test(name, arm); };
@@ -77,6 +78,35 @@ test('a step that fails while it closes says that the amount is kept, and only w
       const run = await runStart(t, { before(world) { refuseBegin(world); world.on('journal.withLock', async run => { const result = await run(); if (world.count('lane.releaseUnsentStart')) throw coded('lock_close_failed'); return result; }); } });
       assert.deepEqual([run.answer.code, run.saved.held], [null, []], run.answer.message);
       assert.doesNotMatch(run.view.message ?? '', /still counts/);
+    },
+  });
+});
+
+test('a purchase whose records do not match is shown as held at each end of its Start, and both reserved stages stay held', async t => {
+  const unmatched = world => world.on('reconciliation.heldStep', () => 'unmatched-reservation');
+  const assertHold = ({ answer, view, id, saved }) => {
+    assert.deepEqual([answer.code, view?.outcome, view?.next, view?.message], [null, { class: 'held', code: 'purchase_held_unmatched', retry: 'none', transportInvoked: null }, 'none', OUTWARD_REFUSALS.purchase_held_unmatched], answer.message);
+    assert.deepEqual([view.purchaseId, saved.held], [id, BOTH]);
+  };
+  await each(t, {
+    async 'a declined page, with both amounts kept'(t) {
+      const run = await runStart(t, { onAnchor: () => 'deny', before: unmatched });
+      assertHold(run);
+      assert.deepEqual([run.view.diagnostics, sentOf(run.effects)], [{ ended: true, plan: 'retired', reservation: 'purchase_release_unproven' }, NOTHING]);
+    },
+    async 'a seller refusal, which ends and frees nothing here'(t) {
+      const run = await runStart(t, { before(world) { refuseBegin(world); unmatched(world); } });
+      assertHold(run);
+      assert.deepEqual([run.world.count('service.cancel'), run.world.count('guard.closeBinding'), run.world.count('lane.releaseUnsentStart'), run.saved.approval1.closed === true, sentOf(run.effects)], [0, 0, 0, false, NOTHING]);
+    },
+    async 'a CREATE that was issued'(t) {
+      const run = await runStart(t, { before(world) { unmatched(world); atDispatch(world, () => { throw coded('approval_declined'); }); } });
+      assertHold(run);
+      assert.equal(run.saved.writeState, 'issued');
+    },
+    async 'a step that fails while it closes'(t) {
+      const run = await runStart(t, { before(world) { unmatched(world); world.on('guard.beginStep', run => { const step = run(); return { ...step, end() { step.end(); throw coded('step_close_failed'); } }; }); } });
+      assertHold(run);
     },
   });
 });

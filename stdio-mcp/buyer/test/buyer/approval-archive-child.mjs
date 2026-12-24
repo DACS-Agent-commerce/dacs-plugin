@@ -69,9 +69,10 @@ export const completed = (change = {}) => ({status: 'settled_verified', terms: {
 /** Take the approval records of a purchase with Approval 1 to their end through the shipped transitions. */
 export async function useUp(journal, owner, id, options, beforeClose = async () => {}) {
   const writes = ['anchor-create', 'payment'].map(kind => paidRequest(id, kind));
+  const issued = options?.issued ?? writes.map(({slot}) => slot);
   await journal.updateApprovals(owner, section => writes.reduce((next, write) => addIntent(next, {purchaseId: id, slot: write.slot, kept: keptRequest(write)}),
     addBinding(section, {purchaseId: id, approval: 2, binding: approvalsOf(id, options).approval2})));
-  await journal.updateApprovals(owner, section => writes.reduce((next, {slot}) => markIssued(next, {purchaseId: id, slot}), section));
+  if (issued.length) await journal.updateApprovals(owner, section => issued.reduce((next, slot) => markIssued(next, {purchaseId: id, slot}), section));
   await beforeClose();
   const closedRevision = journal.liveView().revision + 1;
   await journal.updateApprovals(owner, section => [1, 2].reduce((next, approval) => closeSlots(next, {purchaseId: id, approval, closedRevision}), section));
@@ -83,16 +84,23 @@ export const release = (ledger, id, stage) => {
   return ledger.settle(key, `${id}:${stage}`, ledger.keyed(key).remaining, {release: true});
 };
 
+/** Bind and settle one reserved stage through the lane so the journal records its done releasing settlement. */
+async function settleThroughLane(w, owner, purchaseId, stage) {
+  await w.lane.bindReservedWrite(owner, {purchaseId, operationId: purchaseId, stage,
+    reservedWriteId: stage === 'anchor' ? 'create-' + purchaseId : `dem-transfer:${purchaseId}:7`});
+  await w.settle(owner, purchaseId, stage);
+}
+
 /**
- * Record, reserve, use, release and close one purchase. `stages` are the ones released, by `settle` or right in the ledger. The guard
+ * Record, reserve, use, release and close one purchase. `stages` are the ones released, by `settle` or through the lane. The guard
  * records Approval 1 without the padding, because it takes no new text that long.
  */
-export async function finish(w, owner, id, {padding = 0, stages = STAGES, reserve = true, settle, operation = completed()} = {}) {
-  const options = {now: w.now, padding};
+export async function finish(w, owner, id, {padding = 0, stages = STAGES, reserve = true, settle, issued, operation = completed()} = {}) {
+  const options = {now: w.now, padding, ...(issued !== undefined && {issued})};
   await w.guard.recordApproval1(owner, approvalsOf(id, {now: w.now}).approval1);
   if (reserve) await w.lane.reserveForPurchase(owner, {purchaseId: id, priceOs: DEM, storageReserveOs: 2n * DEM});
   await useUp(w.journal, owner, id, options, async () => {
-    if (reserve) for (const stage of stages) await (settle ? settle(owner, id, stage) : release(w.ledger, id, stage));
+    if (reserve) for (const stage of stages) await (settle ? settle(owner, id, stage) : settleThroughLane(w, owner, id, stage));
   });
   if (operation) w.operations.set(id, operation);
 }

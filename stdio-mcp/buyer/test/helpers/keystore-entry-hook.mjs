@@ -6,7 +6,7 @@ import { registerHooks } from 'node:module';
  * session that finished closing. A test may set `opened()` and `closing()`, which are awaited once the client has opened and before a session closes,
  * and `asking(phase)`, which runs right before a pass asks its authority for the signature or a send.
  */
-export const entry = { calls: [], compositions: [], passes: [], closed: [], opened: null, closing: null, asking: null };
+export const entry = { calls: [], compositions: [], passes: [], closed: [], opened: null, closing: null, asking: null, wallet: null };
 
 /** Calls the client's entry and answers its own composition, with the same wallet object, around which passes and closes are noted. */
 export async function observed(open, options) {
@@ -15,6 +15,7 @@ export async function observed(open, options) {
   entry.compositions.push(composition);
   await entry.opened?.();
   return Object.freeze({ ...composition,
+    wallet: entry.wallet ? entry.wallet(composition.wallet) : composition.wallet,
     effectPass(pass) {
       entry.passes.push(pass);
       return composition.effectPass({ ...pass, refreshAuthority(asked) { entry.asking?.(asked.phase); return pass.refreshAuthority(asked); } });

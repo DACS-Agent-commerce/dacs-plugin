@@ -164,7 +164,7 @@ test('a status read answers while the wallet lock is held, here and in another p
   assert.deepEqual(rowsOf(w), before);
 });
 
-test('a status read creates no file, and files that do not belong together refuse with their own code', async t => {
+test("a status read creates no file except SQLite's own -wal and -shm, and files that do not belong together refuse with their own code", async t => {
   const w = await savedWorld(t), other = await savedWorld(t), id = (await prepare(w, 'one')).id;
   w.close();
   other.close();
@@ -293,7 +293,7 @@ test('any number of status reads leaves a held purchase held, with its debit and
   assert.deepEqual(heldView.outcome, {class: 'held', code: 'purchase_held_unmatched', retry: 'none', transportInvoked: null});
   assert.equal(heldView.next, 'none');
   assert.equal(heldView.verified, false);
-  assert.equal(heldView.message, 'This purchase is held, because the records about it on this computer do not match. Nothing more is signed or sent for it, and its reserved amount stays reserved. It cannot be resolved by hand yet.');
+  assert.equal(heldView.message, 'This purchase is held, because the records about it on this computer do not match. Nothing more is signed or sent for it, and any amount still reserved for it stays reserved. It cannot be resolved by hand yet. Do not buy it again.');
   await read();
   assert.deepEqual(facts(), held);
 });

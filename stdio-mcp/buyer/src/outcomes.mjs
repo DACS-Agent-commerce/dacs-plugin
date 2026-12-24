@@ -14,7 +14,8 @@ const ANSWERS = Object.freeze({
 });
 /** Whether `given` carries one of the client's ten answer classes. An error, a caller's words and an unknown class do not. */
 export const isClientAnswer = given => typeof given?.answerClass === 'string' && Object.hasOwn(ANSWERS, given.answerClass);
-const REFUSED = 'buyer_operation_refused', STOPPED = 'writes_stopped', REAPPROVE = 'session_gone_reapprove';
+const REFUSED = 'buyer_operation_refused', STOPPED = 'writes_stopped', REAPPROVE = 'session_gone_reapprove', HELD_UNMATCHED = 'purchase_held_unmatched';
+const isHeldUnmatched = given => given?.code === 'purchase_reconciliation_incomplete' && given?.step === 'unmatched-reservation' && !isSellerAnswer(given);
 const STOPS = [STOPPED, 'stop_check_failed', 'stop_check_invalid', 'stop_check_timeout'];
 const DELEGATION_ENDS = ['seller_delegation_expiring', 'seller_delegation_expiring_payment_unresolved', 'seller_delegation_expired'];
 // The client's own words for why an answer is missing or a purchase is suspended. No other word becomes a cause.
@@ -54,7 +55,7 @@ export function outcomeOf(given, { earlierAttempts, context } = {}) {
   const code = codeOf(answer ? { code: given.code } : given), transportInvoked = answer ? answer[2] : isUnsent ? false : null;
   const outcome = (cls, itsCode, retry, more) => Object.freeze({ class: cls, code: itsCode, ...more, retry, transportInvoked });
 
-  if (heldStep === 'unmatched-reservation') return Object.freeze({ class: 'held', code: 'purchase_held_unmatched', retry: 'none', transportInvoked: null });
+  if (heldStep === 'unmatched-reservation' || isHeldUnmatched(given)) return Object.freeze({ class: 'held', code: HELD_UNMATCHED, retry: 'none', transportInvoked: null });
   if (recordedSuspension) {
     const cause = CAUSES.find(known => known === recordedSuspension.cause);
     return outcome('suspended', STOPS.includes(cause) ? STOPPED : cause ?? 'operation_suspended', 'resume', cause && { cause });
@@ -117,6 +118,7 @@ const isOutward = code => Object.hasOwn(OUTWARD_REFUSALS, code);
 export function toolRefusal(error) {
   try {
     if (isSellerAnswer(error)) return { code: REFUSED };
+    if (isHeldUnmatched(error)) return { code: HELD_UNMATCHED, message: plainRefusal(HELD_UNMATCHED) };
     const { details } = error, code = codeOf(error);
     if (!(error instanceof OperationError || isOutward(code))) return { code: REFUSED };
     const gateText = gateRefusalText(error), fixed = gateText ? null : fixedRefusalText(code, error), message = gateText ?? fixed;

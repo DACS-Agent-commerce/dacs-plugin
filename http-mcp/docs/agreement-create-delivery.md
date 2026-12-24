@@ -95,12 +95,18 @@ For a claimed delivery, post canonical JSON with `token`, `hash` and `history` t
 `/portal/api/purchase/:id/agreement-create/retire` with the same journal header
 and linked wallet. The limit is 64 KiB. A possible dispatch requires readback.
 A signed request stays `pending-retirement` because the reader cannot prove
-the transaction absent. For a never-signed request send a null hash and empty
-history. With no browser stage or pass, the app reads the wallet nonce on the
-retained request's pinned testnet. Only a nonce above the planned value closes
+the transaction absent. A history opens with `signed`, or with `signing-started` and then
+`signed` of the same pass. One that holds only `signing-started` comes with a null hash and
+stays pending too. For a never-signed request send a null hash and empty
+history. With no browser stage, pass or stored wallet result, the app reads the
+wallet nonce on the retained request's pinned testnet. Any stored wallet result,
+missing recorder or unreadable journal refuses retirement with `readback_only`
+and writes no event; if the result lock cannot be taken in time, the route
+answers `journal_locked` (503). Only a nonce above the planned value closes
 the delivery. A failed read leaves it pending. Retry the same request to check again.
 
 The response gives `retirement.state`. Both `pending-retirement` and `retired`
 block new browser stages and recovery passes. Reads and result reports remain
-available. A retry after `retired` returns that state without another nonce read.
+available. A retry after `retired` returns that state without another nonce read
+or result check, even after a late result report.
 The client wallet fence remains. A new CREATE on that wallet can still be refused.

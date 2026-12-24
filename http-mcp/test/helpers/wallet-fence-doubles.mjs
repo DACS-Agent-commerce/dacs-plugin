@@ -44,26 +44,46 @@ export function createFakeClock() {
 
 // navigator.locks.request for exclusive locks: FIFO, held until the callback's promise settles, abortable while
 // queued. `ignoreAbort` models a grant that races the abort and still reaches the callback. `failWith` makes
-// every request reject with that error.
+// every request reject with that error. `tab()` gives one tab's view of the same locks; its `close()` frees what that
+// tab holds and drops what it waits for, as a browser does for a closed tab.
 export function createFakeLocks() {
   const queues = new Map();
-  const locks = { requests: 0, ignoreAbort: false, failWith: undefined, request };
+  const locks = { requests: 0, ignoreAbort: false, failWith: undefined, request: (...args) => request(undefined, ...args), tab };
 
   function grantNext(name, queue) {
-    if (queue.held || queue.waiters.length === 0) return;
+    if (queue.holder || queue.waiters.length === 0) return;
     const waiter = queue.waiters.shift();
-    queue.held = true;
-    const finish = (settleWaiter) => (value) => { queue.held = false; settleWaiter(value); grantNext(name, queue); };
+    queue.holder = waiter;
+    const finish = (settleWaiter) => (value) => {
+      if (queue.holder !== waiter) return;
+      queue.holder = null;
+      settleWaiter(value);
+      grantNext(name, queue);
+    };
     Promise.resolve().then(() => waiter.callback({ name })).then(finish(waiter.resolve), finish(waiter.reject));
   }
 
-  function request(name, options, callback) {
+  function tab() {
+    const owner = {};
+    return { request: (...args) => request(owner, ...args), close() {
+      for (const [name, queue] of queues) {
+        queue.waiters = queue.waiters.filter((waiter) => waiter.owner !== owner);
+        if (queue.holder?.owner === owner) queue.holder = null;
+        grantNext(name, queue);
+      }
+    } };
+  }
+
+  function request(owner, name, options, callback) {
     locks.requests += 1;
     if (locks.failWith !== undefined) return Promise.reject(locks.failWith);
-    const queue = queues.get(name) ?? { held: false, waiters: [] };
+    const queue = queues.get(name) ?? { holder: null, waiters: [] };
     queues.set(name, queue);
+    if (options?.ifAvailable && (queue.holder || queue.waiters.length > 0)) {
+      return Promise.resolve().then(() => callback(null));
+    }
     return new Promise((resolve, reject) => {
-      const waiter = { callback, resolve, reject };
+      const waiter = { owner, callback, resolve, reject };
       queue.waiters.push(waiter);
       options.signal?.addEventListener('abort', () => {
         const index = queue.waiters.indexOf(waiter);

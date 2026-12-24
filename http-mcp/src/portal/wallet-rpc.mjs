@@ -56,6 +56,25 @@ const RESPONSE_LIMIT = 4 * 1024 * 1024;
 // The wallet phases that need signed admission: the two signing phases and the claim of a confirmed hash for broadcast.
 const SIGNED_BINDING_PHASES = new Set(['bind', 'signature', 'broadcast']);
 const PLAIN_CODE = /^[a-z0-9_]{1,64}$/;
+const WRITES_STOPPED = Object.freeze({ error: 'writes_stopped', message: 'writes are stopped while the stop file is present; readback stays available' });
+
+// The relay's own stop, before a request is admitted. A stop met later, on the way to the node, keeps the answer that the outcome is unknown.
+class RelayStopped extends Error {
+  constructor() { super(WRITES_STOPPED.message); this.code = WRITES_STOPPED.error; }
+}
+
+function validateStoppedNow(stoppedNow) {
+  if (stoppedNow === null) return () => false;
+  if (typeof stoppedNow !== 'function' || Object.prototype.toString.call(stoppedNow) === '[object AsyncFunction]') {
+    throw new TypeError('stoppedNow must be a synchronous function');
+  }
+  const check = () => { try { return stoppedNow() !== false; } catch { return true; } };
+  let first;
+  try { first = stoppedNow(); } catch { return check; }
+  if (typeof first?.then === 'function') Promise.resolve(first).catch(() => {});
+  if (typeof first !== 'boolean') throw new TypeError('stoppedNow must return a boolean synchronously');
+  return check;
+}
 
 const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 
@@ -82,6 +101,7 @@ const authHeaders = (req) => {
 // A confirmation or broadcast already taken for its grant is the one refusal with a code of its own, as its first request may
 // have reached the node.
 function relayFailure(res, error, unknown) {
+  if (error instanceof RelayStopped) return res.status(409).json(WRITES_STOPPED);
   if (error instanceof RelayAccessError && error.causeCode === ALREADY_FORWARDED) {
     return res.status(error.httpStatus).json({ error: ALREADY_FORWARDED, message: 'this request was already taken for this grant; read back, never resend' });
   }
@@ -129,7 +149,12 @@ function embeddedProfileAnswer(config) {
 // failures are never 502/503/504, never retried, and never logged with a capability.
 // With a resolver, as the app mounts it, it also answers the embedded-wallet profile route; with a fixed transport, only
 // for the testnet pin (tp1ProfileAnswer).
-function createNativeRelayRouter({ config, logger, nativeTransport, nativeTransportFor, nativeProfile, relayAccess, signedAdmission, signedTransport }) {
+//
+// Every capability call also needs the request's own account proof (`requestAccount`), and that account must be the
+// capability's: the owner of its purchase and of the wallet the purchase is bound to. The proof is read before the queue, at the
+// turn, before the transport is called and before the answer leaves. A missing, failed or foreign proof is the capability's own
+// refusal.
+function createNativeRelayRouter({ config, logger, nativeTransport, nativeTransportFor, nativeProfile, relayAccess, requestAccount, operations, accounts, signedAdmission, signedTransport, isStopped = () => false }) {
   if (nativeTransport !== null && (nativeTransportFor !== null || !isDevnetAgreementTransport(nativeTransport))) {
     throw new TypeError('the native wallet relay requires one registered transport or one resolver');
   }
@@ -137,6 +162,9 @@ function createNativeRelayRouter({ config, logger, nativeTransport, nativeTransp
     throw new TypeError('the signed relay requires the resolver and the registered transport');
   }
   if (!relayAccess) throw new TypeError('the native wallet relay requires relayAccess');
+  if ([requestAccount, operations?.get, accounts?.walletOwner].some((part) => typeof part !== 'function')) {
+    throw new TypeError('the native wallet relay requires requestAccount, operations and accounts');
+  }
   const router = express.Router();
   const profile = nativeTransportFor ? embeddedProfileAnswer(config) : tp1ProfileAnswer(config);
   if (profile) router.post(PROFILE_PATH, (_req, res) => res.json(profile));
@@ -155,22 +183,41 @@ function createNativeRelayRouter({ config, logger, nativeTransport, nativeTransp
     tail.then(() => { if (queues.get(operationId) === tail) queues.delete(operationId); });
     return run;
   }
-  function relayed(req, { wallet, phase, hash }, call) {
+  // The account that the request's own proof names now, or null.
+  const provenAccount = async (req, res) => { try { return await requestAccount(req, res); } catch { return null; } };
+  // `access` when `account` is its account and still owns its purchase and the wallet that purchase is bound to.
+  function ownedBy(account, access) {
+    if (account === null || access.accountId !== account) throw new RelayAccessError();
+    const operation = operations.get(access.accountId, access.operationId);
+    if (operation?.kind !== 'purchase' || operation.terms?.buyer?.wallet !== access.wallet || accounts.walletOwner(access.wallet) !== access.accountId) throw new RelayAccessError();
+    return access;
+  }
+  function sameAccess(access, first) {
+    if (access.operationId !== first.operationId || access.accountId !== first.accountId || access.wallet !== first.wallet) throw new RelayAccessError();
+    return access;
+  }
+  // What `work` gives once `check` has passed after it; a failed check drops the result or the error.
+  async function checkedAfter(work, check) {
+    try { return await work(); } finally { await check(); }
+  }
+  async function relayed(req, res, { wallet, phase, hash }, call) {
     const admit = () => {
       const access = relayAccess.admit({ presented: presented(req), wallet, phase });
       if (phase === 'rpc' && !access.live) throw new RelayAccessError();
       return access;
     };
-    const first = admit();
+    // A fresh proof, then the capability and the stores in the same tick.
+    const confirm = async () => ownedBy(await provenAccount(req, res), admit());
+    const first = await confirm(), again = async () => sameAccess(await confirm(), first);
     return inQueue(first.operationId, async () => {
-      const access = admit();
-      if (access.operationId !== first.operationId || access.accountId !== first.accountId || access.wallet !== first.wallet) throw new RelayAccessError();
-      if (nativeTransport) return call(nativeTransport);
+      const access = await again();
+      if (nativeTransport) return checkedAfter(() => call(nativeTransport), again);
       if (!nativeProfile) throw new RelayAccessError();
       const request = { phase, hash, admit };
       try {
         const view = await nativeTransportFor(access, request);
         if (!isDevnetAgreementTransport(view)) throw new RelayAccessError();
+        await again();
         request.check();
         try { return await call(view); }
         finally {
@@ -179,14 +226,17 @@ function createNativeRelayRouter({ config, logger, nativeTransport, nativeTransp
         }
       } finally {
         await request.close?.();
+        await again();
         request.check?.();
       }
     });
   }
-  // A signed call: the hold, the exact Origin and a live capability before the queue; the capability again, then admission
-  // once at the turn (it burns the authentication), then `send` in the same tick. Every refusal is RelayAccessError.
-  function signedRelayed(req, { wallet, phase }, admitSigned, send) {
+  // A signed call: the hold, the exact Origin, the account proof and a live capability before the queue; the proof and the
+  // capability again, then admission once at the turn (it burns the authentication), then `send` in the same tick. Every refusal
+  // before the send is RelayAccessError. A proof lost after it drops the answer and leaves the outcome unknown, never refused.
+  async function signedRelayed(req, res, { wallet, phase }, admitSigned, send) {
     if (purchasePathHeld()) throw Object.assign(new RelayAccessError(), { causeCode: 'purchase_path_held' });
+    if (isStopped()) throw new RelayStopped();
     if (req.get('origin') !== config.publicOrigin) throw new RelayAccessError();
     const headers = { identity: req.get('identity'), timestamp: req.get('timestamp'), signature: req.get('signature') };
     const admit = () => {
@@ -194,12 +244,15 @@ function createNativeRelayRouter({ config, logger, nativeTransport, nativeTransp
       if (!access.live) throw new RelayAccessError();
       return access;
     };
-    const first = admit();
-    return inQueue(first.operationId, () => {
-      const access = admit();
-      if (access.operationId !== first.operationId || access.accountId !== first.accountId || access.wallet !== first.wallet) throw new RelayAccessError();
+    const first = ownedBy(await provenAccount(req, res), admit());
+    return inQueue(first.operationId, async () => {
+      const account = await provenAccount(req, res);
+      if (isStopped()) throw new RelayStopped();
+      const access = sameAccess(ownedBy(account, admit()), first);
       const { requestHash } = admitSigned({ access, rawBody: req.rawBody, body: req.body, headers });
-      return send({ access, headers, requestHash });
+      return checkedAfter(() => send({ access, headers, requestHash }), async () => {
+        if (await provenAccount(req, res) !== access.accountId) throw Object.assign(new Error('the account proof ended before the answer'), { code: 'account_proof_ended' });
+      });
     });
   }
   // The lease of a signature answer is recorded before the answer leaves; a refused record drops the answer.
@@ -228,7 +281,7 @@ function createNativeRelayRouter({ config, logger, nativeTransport, nativeTransp
     const { phase, address, hash } = body;
     if (signedAdmission && SIGNED_BINDING_PHASES.has(phase)) {
       try {
-        return res.json(await signedRelayed(req, { wallet: address, phase }, signedAdmission.admitBinding, signedBinding(body)));
+        return res.json(await signedRelayed(req, res, { wallet: address, phase }, signedAdmission.admitBinding, signedBinding(body)));
       } catch (error) {
         signedRefused(phase, error);
         return relayFailure(res, error, () => ({ error: 'network_binding_unavailable', message: 'native transport binding failed or its outcome is unknown; nothing is retried' }));
@@ -238,7 +291,7 @@ function createNativeRelayRouter({ config, logger, nativeTransport, nativeTransp
       // A broadcast claim can authorize a send. Like bind and signature it requires signed admission.
       if (phase !== 'readback' && !(nativeTransport && phase === 'release')) throw new RelayAccessError();
       if (nativeTransportFor && (typeof address !== 'string' || Object.keys(body).length !== 3)) throw new RelayAccessError();
-      return res.json(await relayed(req, { wallet: address, phase, hash }, view => phase === 'readback'
+      return res.json(await relayed(req, res, { wallet: address, phase, hash }, view => phase === 'readback'
         ? view.binding({ phase, address, hash }) : view.walletBinding(body, authHeaders(req))));
     } catch (error) {
       logger?.info('native_wallet_binding_held', { code: error.code ?? 'unavailable' });
@@ -250,7 +303,7 @@ function createNativeRelayRouter({ config, logger, nativeTransport, nativeTransp
     const method = relayedCall(req.body);
     if (signedAdmission && method?.startsWith('execute:')) {
       try {
-        return res.json(await signedRelayed(req, { wallet: null, phase: 'rpc' }, signedAdmission.admitExecute, signedExecute(req.body)));
+        return res.json(await signedRelayed(req, res, { wallet: null, phase: 'rpc' }, signedAdmission.admitExecute, signedExecute(req.body)));
       } catch (error) {
         signedRefused(method.slice('execute:'.length), error);
         return relayFailure(res, error, executeUnknown);
@@ -260,7 +313,7 @@ function createNativeRelayRouter({ config, logger, nativeTransport, nativeTransp
       if (!method?.startsWith('nodeCall:') || method === 'nodeCall:getTweet') throw new RelayAccessError();
       const wallet = method === 'nodeCall:getAddressNonce' ? req.body.params[0].data?.address : null;
       if (method === 'nodeCall:getAddressNonce' && typeof wallet !== 'string') throw new RelayAccessError();
-      return res.json(await relayed(req, { wallet, phase: 'rpc' }, view => view.rpc(req.body, authHeaders(req))));
+      return res.json(await relayed(req, res, { wallet, phase: 'rpc' }, view => view.rpc(req.body, authHeaders(req))));
     } catch (error) {
       logger?.info('native_wallet_rpc_held', { code: error.code ?? 'unavailable' });
       return relayFailure(res, error, executeUnknown);
@@ -273,16 +326,20 @@ function createNativeRelayRouter({ config, logger, nativeTransport, nativeTransp
  * Returns one native router with a per-session resolver, separate native profile and embedded-wallet profile
  * route, or with a fixed registered transport and that route only for the testnet pin. With the resolver,
  * `signedAdmission` and `signedTransport` (the registered transport admission checks)
- * together turn on the signed phases; with both null they stay refused. Throws TypeError for conflicting transports,
- * missing access, only one of the two signed options, signed options without the resolver, or an unregistered signedTransport.
+ * together turn on the signed phases; with both null they stay refused. Either native router also takes
+ * `requestAccount(req, res)` (resolves the request's own existing account or null), the operation store and the account service.
+ * Throws TypeError for conflicting transports, missing access or one of those three, only one of the two signed options,
+ * signed options without the resolver, or an unregistered signedTransport.
  * Without a transport the embedded wallet keeps its profile route and configured simulated or held routes.
  */
 export function createWalletRpcRouter({ config, fetchImpl = globalThis.fetch, logger, offlineAgreementBroker = null,
-  nativeTransport = null, nativeTransportFor = null, relayAccess = null, nativeProfile = null, signedAdmission = null, signedTransport = null }) {
+  nativeTransport = null, nativeTransportFor = null, relayAccess = null, nativeProfile = null, requestAccount = null, operations = null, accounts = null,
+  signedAdmission = null, signedTransport = null, stoppedNow = null }) {
+  const isStopped = validateStoppedNow(stoppedNow);
   if ((signedAdmission === null) !== (signedTransport === null)) throw new TypeError('signed relay needs both signedAdmission and signedTransport');
   if (signedTransport !== null && nativeTransport === null && nativeTransportFor === null) throw new TypeError('the signed relay requires the native wallet relay');
   if (nativeTransport !== null || nativeTransportFor !== null) {
-    return createNativeRelayRouter({ config, logger, nativeTransport, nativeTransportFor, relayAccess, nativeProfile, signedAdmission, signedTransport });
+    return createNativeRelayRouter({ config, logger, nativeTransport, nativeTransportFor, relayAccess, nativeProfile, requestAccount, operations, accounts, signedAdmission, signedTransport, isStopped });
   }
   const router = express.Router();
   const enabled = config.embeddedWallet?.writes === 'simulated-loopback' && Boolean(config.chain);
@@ -327,6 +384,10 @@ export function createWalletRpcRouter({ config, fetchImpl = globalThis.fetch, lo
   router.post(WALLET_RPC_PATH, json, async (req, res) => {
     const kind = relayedCall(req.body);
     if (!kind) return res.status(403).json({ result: 403, response: 'not relayed', require_reply: false, extra: null });
+    if (kind.startsWith('execute:') && isStopped()) {
+      logger?.warn('wallet_rpc_writes_stopped', { call: kind });
+      return res.status(409).json(WRITES_STOPPED);
+    }
     if (kind.startsWith('execute:') && !fixtureObserved) {
       return res.status(409).json({ result: 409, response: 'not_simulated: the configured chain has not been observed as a simulated fixture', require_reply: false, extra: null });
     }

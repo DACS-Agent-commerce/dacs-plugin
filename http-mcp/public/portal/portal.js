@@ -18,6 +18,7 @@ import { sellerNamePanel } from './seller-name.mjs';
 import { sellerIdentityPanel } from './seller-identity.mjs';
 import { checkSellerSessionDelegation, describeSellerSessionDelegation } from './seller-session-delegation.mjs';
 import { renderPurchasedReport } from './purchased-report.mjs';
+import { sellerTextLine } from './seller-text.mjs';
 
 const showcaseReportView = document.body.dataset.showcaseReportView === '1';
 
@@ -32,7 +33,7 @@ const el = (tag, props = {}, ...children) => {
   for (const child of children) node.append(child instanceof Node ? child : document.createTextNode(String(child ?? '')));
   return node;
 };
-const log = (message, cls = '') => $('log').append(el('p', { class: cls }, `${new Date().toLocaleTimeString()} ${message}`));
+const log = (message, cls = '') => $('log').append(el('p', { class: cls }, `${new Date().toLocaleTimeString()} ${sellerTextLine(message)}`));
 
 // SIMULATED offline profile: the server's embedded-wallet profile reports a
 // local fixture chain (simulated-loopback). Page headings, the title and the
@@ -88,10 +89,13 @@ function discoverProvider() {
   });
 }
 
+// The server's wallet relay serves only the browser whose sign-in owns the purchase.
+const OTHER_BROWSER = 'Open this purchase in the browser where you signed in. This browser cannot use your wallet for it.';
 // The wallet's structured code (e.g. payment_cancelled) goes with its error.
 function envelopeError(res) {
   if (res && typeof res === 'object' && res.success === false) {
-    throw Object.assign(new Error(res.error?.message || 'wallet rejected the request'),{code:res.error?.code});
+    const code = res.error?.code;
+    throw Object.assign(new Error(code === 'relay_access_denied' ? OTHER_BROWSER : res.error?.message || 'wallet rejected the request'),{code});
   }
 }
 
@@ -205,13 +209,26 @@ async function embeddedTransport() {
   };
 }
 
+const TP1_BOOT_KEYS = ['authorityUrl', 'bindingUrl', 'chainIdentity', 'network', 'pinVersion', 'profile', 'rpcUrl', 'writes'];
 // Read once at boot, before any flow renders.
 function detectSimulatedProfile() {
   profileRead = (async () => {
     const profile = await api('/portal/api/embedded-wallet/profile');
-    if (profile?.writes === 'off' || profile?.writes === 'simulated-loopback') pageSdk = false;
-    else if (profile?.writes === 'testnet-tp1') pageSdk = null;
-    else throw new Error('The server’s embedded wallet settings were not recognized, so no wallet was opened.');
+    if (profile?.writes === 'off' && profile?.testnet?.profile === 'held' && typeof profile.testnet.network === 'string' && profile.testnet.network) pageSdk = null;
+    else if (profile?.writes === 'off' || profile?.writes === 'simulated-loopback') pageSdk = false;
+    else if (profile?.writes === 'testnet-tp1') {
+      const exact = typeof profile === 'object' && !Array.isArray(profile)
+        && Reflect.ownKeys(profile).length === TP1_BOOT_KEYS.length && TP1_BOOT_KEYS.every((k) => Object.hasOwn(profile, k));
+      if (exact) {
+        const projected = Object.fromEntries(Object.entries(profile).filter(([k]) => k !== 'writes'));
+        try {
+          const { readTp1Transport } = await import('/portal/assets/embedded-wallet/tp1-pin.mjs');
+          pageSdk = readTp1Transport(projected, location.origin).tp1 === true ? true : null;
+        } catch {
+          pageSdk = null;
+        }
+      } else pageSdk = null;
+    } else throw new Error('The server’s embedded wallet settings were not recognized, so no wallet was opened.');
     simulatedProfile = profile.writes === 'simulated-loopback' && profile.evidenceMode === 'simulated-fixture';
     if (!simulatedProfile) return;
     const title = 'DACS wallet portal — SIMULATED offline fixture';
@@ -335,8 +352,8 @@ const UNKNOWN_OUTCOME = {
 
 // The pinned wallet answers these before it signs anything.
 const NOTHING_SIGNED = new Set(['user_rejected', 'held_for_review']);
-// A wallet that was locked, signed something else or could not save never proves that nothing was sent.
-const NEVER_PROVES = /^(?:locked|payload_mismatch)$|^eb_/;
+// A wallet that was locked, signed something else, timed out waiting or could not save never proves that nothing was sent.
+const NEVER_PROVES = /^(?:locked|payload_mismatch|tp1_fence_timeout)$|^eb_/;
 const senderFor = (proof) => (tx, options) => walletSend(tx, { ...options, proof });
 async function emptyHistory(wallet, lane) {
   try {
@@ -427,10 +444,13 @@ async function api(path, body) {
 // the old 70 s long-poll bound, inside a tunnel's 100 s response limit) and
 // returns the latest view marked deadlineReached. Polls only read: the
 // server runs one workflow per purchase, and nothing is resent.
-async function recheckPurchase(id, token, { onPending = null, deadlineMs = 90000, now = () => Date.now() } = {}) {
+async function recheckPurchase(id, token, { onPending = null, deadlineMs = 90000, now = () => Date.now(), resume = false, resumeSuspensionId } = {}) {
   const deadline = now() + deadlineMs;
+  let first = true;
   for (;;) {
-    const view = await api(`/portal/api/purchase/${id}/protocol/recheck`, { token });
+    const body = first && resume ? { token, resume: true, ...(resumeSuspensionId ? { resumeSuspensionId } : {}) } : { token };
+    first = false;
+    const view = await api(`/portal/api/purchase/${id}/protocol/recheck`, body);
     if (!view.poll?.pending) return view;
     if (now() >= deadline) return { ...view, poll: { ...view.poll, deadlineReached: true } };
     onPending?.(view);
@@ -484,6 +504,7 @@ function action(label, fn, { cls = 'primary', step, secondary = false, id } = {}
       await fn();
     } catch (error) {
       log(error.message, 'bad');
+      if (typeof error?.bootstrapCode === 'string' && error.bootstrapCode) log(`Bootstrap code: ${sellerTextLine(error.bootstrapCode)}`, 'bad');
     } finally {
       busy = false;
       // Re-enable only buttons still on the page; a re-render replaces them.
@@ -535,7 +556,8 @@ async function linkFlow() {
   // The fragment is stripped from the address bar on first load, so keep the
   // link for this tab to render its true state after a reload.
   let body = null;
-  if (fragment.get('n')) {
+  const opened = Boolean(fragment.get('n'));
+  if (opened) {
     body = { accountId: fragment.get('a'), expires: Number(fragment.get('e')), nonce: fragment.get('n'), token: fragment.get('t') };
     sessionStorage.setItem('dacs:link', JSON.stringify(body));
   } else {
@@ -547,21 +569,41 @@ async function linkFlow() {
   }
   const ended = (title, text) => flow(el('h2', {}, sim(title)), el('p', {}, text));
   if (!body) return ended('Wallet link unavailable', 'This page was opened without a complete link. Ask ChatGPT for a new wallet link (start_wallet_link).');
-  const state = await api('/portal/api/link/view', body);
-  if (state.state === 'used') return ended('Wallet link already used', 'This one-time link has already linked a wallet. Ask ChatGPT for a new link to add another wallet.');
-  if (state.state === 'expired') return ended('Wallet link expired', `This link expired at ${new Date(state.expiresAt).toLocaleString()}. Ask ChatGPT for a new link.`);
-  if (state.state !== 'valid') return ended('Wallet link invalid', 'This link is not valid. Ask ChatGPT for a new wallet link.');
+  const show = (state) => {
+    if (state.state === 'used') return ended('Wallet link already used', 'This one-time link has already linked a wallet. Ask ChatGPT for a new link to add another wallet.');
+    if (state.state === 'expired') return ended('Wallet link expired', `This link expired at ${new Date(state.expiresAt).toLocaleString()}. Ask ChatGPT for a new link.`);
+    return flow(
+      el('h2', {}, sim('Link a wallet to your account')),
+      details([['Account', state.accountId], ['Wallets on this account', state.accountWallets], ['Link expires', new Date(state.expiresAt).toLocaleString()]]),
+      el('p', { class: 'muted' }, 'Only continue if you started this from your own ChatGPT conversation. This link works once.'),
+      action(simLabel('Sign and link'), async () => {
+        needWallet();
+        const challenge = await api('/portal/api/link/challenge', { ...body, address });
+        const signature = await walletSign(challenge.message);
+        const done = await api('/portal/api/link/complete', { ...body, challengeId: challenge.challengeId, signature });
+        log(done.alreadyLinked ? 'This wallet was already linked.' : `Linked ${done.address}.`, 'ok');
+        ended('Wallet linked', 'This one-time link is now used. You can return to ChatGPT.');
+      }),
+    );
+  };
+  // Without a code the server answers only a browser that gave this link's code before; null asks for the code.
+  const viewLink = (proof) => api('/portal/api/link/view', { ...body, ...proof }).catch((error) => {
+    if (error.code !== 'not_found') throw error;
+    return null;
+  });
+  const known = opened ? null : await viewLink();
+  if (known) return show(known);
+  // The code goes only into this one request: never into the address, the tab's storage or a log.
+  const code = el('input', { id: 'link-code', type: 'text', autocomplete: 'off', autocapitalize: 'none', spellcheck: 'false' });
   flow(
     el('h2', {}, sim('Link a wallet to your account')),
-    details([['Account', state.accountId], ['Wallets on this account', state.accountWallets], ['Link expires', new Date(state.expiresAt).toLocaleString()]]),
-    el('p', { class: 'muted' }, 'Only continue if you started this from your own ChatGPT conversation. This link works once.'),
-    action(simLabel('Sign and link'), async () => {
-      needWallet();
-      const challenge = await api('/portal/api/link/challenge', { ...body, address });
-      const signature = await walletSign(challenge.message);
-      const done = await api('/portal/api/link/complete', { ...body, challengeId: challenge.challengeId, signature });
-      log(done.alreadyLinked ? 'This wallet was already linked.' : `Linked ${done.address}.`, 'ok');
-      ended('Wallet linked', 'This one-time link is now used. You can return to ChatGPT.');
+    el('p', {}, 'Enter the link code that ChatGPT showed with this link.'),
+    el('label', { for: 'link-code' }, 'Link code'),
+    code,
+    action('Continue', async () => {
+      const state = await viewLink({ proofCode: code.value.trim().toLowerCase() });
+      if (!state) throw new Error('This link and code do not match. Check the code, or ask ChatGPT for a new link.');
+      show(state);
     }),
   );
 }
@@ -586,7 +628,7 @@ const EVIDENCE_TEXT = {
 };
 function deliveryEvidenceText(delivery) {
   const text = EVIDENCE_TEXT[delivery?.evidencePublication] ?? 'Unknown';
-  return delivery?.evidenceHold?.reason ? `${text} (${delivery.evidenceHold.reason})` : text;
+  return delivery?.evidenceHold?.reason ? `${text} (${sellerTextLine(delivery.evidenceHold.reason)})` : text;
 }
 // Complete-profile stage ledger: achieved (simulated) and held stages apart.
 const DEVNET_STAGE_TEXT = { 'achieved-simulated': 'Achieved (SIMULATED loopback fixture only)', pending: 'Not reached yet', stopped: 'Stopped' };
@@ -624,9 +666,9 @@ function protocolNodes(p, showNext = true, sourceBinding = null) {
     el('p', { id: 'dacs-limits', class: 'warn', role: 'note' }, sourceBinding ? 'Explicit source-pinned native Agreement and DEM transport; mixed SIMULATED seller commitment. Single-node inclusion is not consensus finality. Vet, claims, delivery and completion remain held. Source capability is not supplied live authority or independent review.' : 'Offline fixture only: anchors are a SIMULATED substrate, DACS-2 vetting is not performed, and finality is not independently established.'),
     p.devnet ? devnetNodes(p.devnet) : null,
     p.lastAttempt && p.lastAttempt.outcome !== 'verified' && p.lastAttempt.outcome !== 'anchored' && p.lastAttempt.outcome !== 'accepted' && p.lastAttempt.outcome !== 'ready'
-      ? el('p', { class: 'muted' }, `Last DACS step: ${p.lastAttempt.step} ${p.lastAttempt.outcome}${p.lastAttempt.reason ? ` (${p.lastAttempt.reason})` : ''}`)
+      ? el('p', { class: 'muted' }, `Last DACS step: ${p.lastAttempt.step} ${p.lastAttempt.outcome}${p.lastAttempt.reason ? ` (${sellerTextLine(p.lastAttempt.reason)})` : ''}`)
       : null,
-    showNext && p.next ? el('p', {}, p.next) : null,
+    showNext && p.next ? el('p', {}, sellerTextLine(p.next)) : null,
   ].filter(Boolean);
 }
 
@@ -760,9 +802,12 @@ async function purchaseFlow(id) {
   // Show each new pending view while the server is still checking; actions
   // stay locked until polling ends. At the deadline the latest view stays
   // on screen with its Re-check action.
+  let lastSuspensionId = null, explicitRecheck = false;
   async function recheckUntilSettled() {
+    const resume = explicitRecheck;
+    explicitRecheck = false;
     let shown = '';
-    const view = await recheckPurchase(id, token, { onPending: (pending) => {
+    const view = await recheckPurchase(id, token, { resume, resumeSuspensionId: lastSuspensionId, onPending: (pending) => {
       const next = JSON.stringify({ ...pending, poll: undefined });
       if (next === shown) return;
       shown = next;
@@ -772,7 +817,10 @@ async function purchaseFlow(id) {
     if (view.poll?.deadlineReached) log('Still checking the DACS steps. Nothing was resent; the server keeps checking. Use “Re-check DACS steps” to look again.', 'warn');
     return view;
   }
-  const recheckAction = () => action('Re-check DACS steps', async () => render(await recheckUntilSettled()), { cls: 'secondary', id: 'dacs-recheck' });
+  const recheckAction = () => action('Re-check DACS steps', async () => {
+    explicitRecheck = true;
+    try { render(await recheckUntilSettled()); } finally { explicitRecheck = false; }
+  }, { cls: 'secondary', id: 'dacs-recheck' });
   // Reads the wallet's own record of a payment this page got no answer for. Nothing is signed or sent.
   async function checkPayment(nonce) {
     needWallet();
@@ -821,6 +869,7 @@ async function purchaseFlow(id) {
     ];
   };
   const render = (view) => {
+    lastSuspensionId = view.sellerSuspension?.id ?? null;
     if (view.sellerIdentity) lastSellerIdentity = view.sellerIdentity;
     else if (lastSellerIdentity) view = { ...view, sellerIdentity: lastSellerIdentity };
     if (ENDED.has(view.status)) approvedPayments.remove(id);
@@ -828,7 +877,7 @@ async function purchaseFlow(id) {
     if (typeof unsent === 'object') {
       lastView = view;
       const outcome = view.verification?.outcome;
-      if (unsent && !unsent.ended && (paymentNotes.read(id) || ev.reportedTxHash || (view.status !== unsent.status && view.status !== 'cancelled') || (outcome != null && !UNSENT_OUTCOMES.has(outcome)))) unsent = { ended: true };
+      if (unsent && !unsent.ended && (paymentNotes.read(id) || ev.reportedTxHash || ev.outcomeUnknown || (view.status !== unsent.status && view.status !== 'cancelled') || (outcome != null && !UNSENT_OUTCOMES.has(outcome)))) unsent = { ended: true };
       else if (unsent && !unsent.ended && view.status === 'cancelled') unsent.status = 'cancelled';
     }
     const t = view.terms;
@@ -900,6 +949,8 @@ async function purchaseFlow(id) {
     const note = noteless.includes(view.status) ? null : paymentNotes.read(id);
     if (note) nodes.push(...paymentWarning(note));
     if (proven) nodes.push(el('p', { class: 'warn', role: 'alert' }, unsentText(view.status)));
+    // A native payment paused by a stop is checked further only when the buyer asks for it.
+    const resumable = view.writesSuspended === true && !ev.outcomeUnknown && !!ev.protocol?.nativePayment && UNKNOWN_STATUSES.has(view.status);
     if (ev.outcomeUnknown) nodes.push(el('p', { class: 'warn', role: 'alert' }, ev.next), recheckAction()); else
     if (view.status === 'agreement_pending') {
       const agreementOnly = ev.protocol?.limits?.payment === 'held';
@@ -969,6 +1020,7 @@ async function purchaseFlow(id) {
       nodes.push(el('p', {}, ev.next ?? 'Nothing more to do here. Check status in ChatGPT.'));
       if (view.verification?.outcome && !view.paymentStatus) nodes.push(el('p', { class: 'muted' }, `Verification: ${view.verification.outcome}`));
     }
+    if (resumable) nodes.push(el('p', {}, 'Checking this payment was paused while writes were stopped. Use “Re-check DACS steps” to continue. No payment is sent again.'), recheckAction());
     const statusText = view.paymentStatus || (typeof unsent === 'object' && unsent?.ended && UNKNOWN_STATUSES.has(view.status) ? 'Payment status: unknown. Do not pay again.' : null);
     for (const text of [view.ended?.text, proven ? null : statusText]) if (text) nodes.push(el('p', { role: 'status' }, text));
     flow(...compact(...nodes));
@@ -1028,7 +1080,8 @@ async function purchaseFlow(id) {
         if (proof.empty && !reported.evidence?.reportedTxHash && ['payment_handoff', 'payment_uncertain', 'cancelled'].includes(reported.status)) {
           if (server && !proof.local && proof.pending?.()) paymentNotes.clear(id);
           if ((proof.local || server) && !paymentNotes.read(id))
-            unsent = { kind: handoff && reported.verification === null ? 'terms' : 'wallet', status: reported.status };
+            // A report kept while writes are stopped or paused has no verification either, and says nothing about the terms.
+            unsent = { kind: handoff && reported.verification === null && !reported.walletReports ? 'terms' : 'wallet', status: reported.status };
         }
         render(reported);
         if (unsent && !unsent.ended) return;
@@ -1040,6 +1093,8 @@ async function purchaseFlow(id) {
     const reported = await api(`/portal/api/purchase/${id}/report`, { token, txHash });
     log(`Wallet result reported${reported.paymentStatus ? `. ${reported.paymentStatus}` : `; verification: ${reported.verification?.outcome ?? 'pending'}.`}`, reported.status === 'settled_verified' ? 'ok' : '');
     render(reported);
+    // The server saved the hash and still reads the payment: this check joins that read and sends nothing.
+    if (reported.poll?.pending) render(await recheckUntilSettled());
   }
   window.addEventListener('storage', (event) => {
     if (unsent && !unsent.ended && lastView && event.key === `dacs:payment:${id}` && (!event.storageArea || event.storageArea === localStorage)) render(lastView);

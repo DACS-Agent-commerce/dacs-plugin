@@ -242,7 +242,7 @@ export async function createStartWorld(t, { home, startAt = START, answer = () =
   doubles.change = (name, made) => made;
   const { service, protocol } = built, savedPurchases = traced('savedPurchases', opened.savedPurchases);
   const laneKey = nativeWalletLaneKey(record, address);
-  let reconciliation = { requireReconciled() {} }, settlementEvidence = null;
+  let reconciliation = { requireReconciled() {}, heldStep: () => null }, settlementEvidence = null;
   if (realReconciliation) {
     const evidenceReaders = {
       operation: id => readers.operation(id),

@@ -25,6 +25,15 @@ const refused = code => ({ success: false, error: { code } });
 // The text of a positive whole number of OS, at most 19 digits. The browser's readFeeLimit has the same rule.
 const FEE_LIMIT = /^[1-9][0-9]{0,18}$/;
 
+// A wallet saves `signing-started` before it uses its key, and then `signed` in the same pass. An older history opens with `signed`.
+const signedAt = history => (history[0]?.kind === 'signing-started' ? 1 : 0);
+/** Whether a history says only that signing started: no signed bytes were saved, so it comes without a transaction hash. */
+export const onlySigningStarted = history => history.length === 1 && history[0]?.kind === 'signing-started';
+const EMPTY_HISTORY_DIGEST = sha256Hex(canonicalize([]));
+/** Whether a retained retirement event already named a signature or a non-empty history. */
+export const retirementStarted = retained => retained.some(({ kind, body }) => kind === 'retirement' && body.state !== 'retired'
+  && (body.hash !== null || body.historyDigest !== EMPTY_HISTORY_DIGEST));
+
 // What a shape-checked presented history proves about dispatch. The server holds its own reading of the wallet's
 // dispatch-history rule (the wallet's browser module is never loaded here); the test table keeps the two equal.
 // Each intent is its own attempt, an outcome answers only the intent before it, and an outcome with no open intent
@@ -44,7 +53,7 @@ function dispatchVerdict(history) {
   }
   const sent = stage => attempts.some(attempt => attempt.stage === stage && attempt.phase !== 'withheld');
   const unknown = attempts.some(attempt => attempt.stage === 'confirm' && ['started', 'unknown'].includes(attempt.phase));
-  return { signed: history[0]?.kind === 'signed', neverDispatched: !observed && !sent('dispatch') && !sent('broadcast'), confirmation: unknown ? 'unknown' : 'known' };
+  return { signed: history[signedAt(history)]?.kind === 'signed', neverDispatched: !observed && !sent('dispatch') && !sent('broadcast'), confirmation: unknown ? 'unknown' : 'known' };
 }
 
 // Whether the server's own retained browser stages leave a dispatch or broadcast attempt unproven. Every retained
@@ -69,10 +78,12 @@ function historyShapeValid(history) {
   return Array.isArray(history) && history.length <= HISTORY_LIMIT
     && !history.some((record, index) => !record || record.seq !== index + 1 || typeof record.passId !== 'string' || !record.passId
       || typeof record.kind !== 'string' || (record.stage !== undefined && typeof record.stage !== 'string')
-      || Object.keys(record).some(key => !['seq', 'kind', 'stage', 'passId'].includes(key)) || (record.kind === 'signed' && index !== 0)
-      || !/^(signed|signed-held|observed|(?:dispatch|confirm|broadcast)-(?:started|acknowledged|unknown|withheld))$/.test(record.kind)
+      || Object.keys(record).some(key => !['seq', 'kind', 'stage', 'passId'].includes(key))
+      || (record.kind === 'signing-started' && index !== 0) || (record.kind === 'signed' && index !== signedAt(history))
+      || (index === 1 && signedAt(history) === 1 && (record.kind !== 'signed' || record.passId !== history[0].passId))
+      || !/^(signing-started|signed|signed-held|observed|(?:dispatch|confirm|broadcast)-(?:started|acknowledged|unknown|withheld))$/.test(record.kind)
       || (record.kind === 'signed-held' ? !['dispatch', 'confirm', 'broadcast'].includes(record.stage)
-        : record.kind.includes('-') ? record.stage !== record.kind.split('-')[0] : record.stage !== undefined));
+        : record.kind.includes('-') && record.kind !== 'signing-started' ? record.stage !== record.kind.split('-')[0] : record.stage !== undefined));
 }
 
 function unknownConfirmation(retained) {
@@ -153,11 +164,12 @@ export function createAgreementCreateDelivery({ db, starts, gates, now = () => D
       : !live(operation, start) || (pass?.body.expiresAt ?? row.claim_expires_at) <= now() ? 'expired' : null;
     return reason ? { ok: false, reason } : { ok: true };
   }
-  function bindStart({ operationId, start }) {
+  function bindStart({ operationId, start, beforeBind = null }) {
     try {
       return transaction(db, () => {
         const row = stored.get(operationId), operation = purchase.get(operationId);
         if (!row || row.state !== 'issued' || closed(operation) || !live(operation, start)) return false;
+        beforeBind?.();
         if (!rebind.run(start.id, String(expiry(operation, start)), operationId, row.start_record_id).changes) return false;
         gates.followStart?.(operationId, start.id);
         return true;
@@ -281,6 +293,8 @@ export function createAgreementCreateDelivery({ db, starts, gates, now = () => D
       if (retained.some(({ kind, body }) => kind === 'browser-stage' && body.stage === 'broadcast-accepted')
         || retainedAttemptOpen(retained, hash) || unknownConfirmation(retained)
         || retained.some(({ kind, body }) => ['browser-stage', 'pass'].includes(kind) && (hash === null || body.hash !== hash))
+        || (retirementStarted(retained) && ((hash === null && history.length === 0)
+          || retained.some(({ kind, body }) => kind === 'retirement' && body.hash !== null && body.hash !== hash)))
         || (hash !== null && !safeSignedHistory(history))) fail('readback_only');
 
       const { planned } = binding;
@@ -295,7 +309,7 @@ export function createAgreementCreateDelivery({ db, starts, gates, now = () => D
     });
   }
 
-  function appendPass({ operationId, start, hash, history, mintRelay }) {
+  function appendPass({ operationId, start, hash, history, mintRelay, beforeAppend = null }) {
     requireOpen(operationId);
     return transaction(db, () => {
       // A lane that signed through the relay is read back only: no pass, no capability.
@@ -312,6 +326,7 @@ export function createAgreementCreateDelivery({ db, starts, gates, now = () => D
       if (retainedAttemptOpen(retained, hash)) fail('broadcast_unproven');
       if (unknownConfirmation(retained) || !safeSignedHistory(history)) fail('readback_only');
       if (retained.filter(event => event.kind === 'pass').length >= CREATE_PASS_LIMIT) fail('pass_limit');
+      beforeAppend?.();
       const expiresAt = expiry(operation, start);
       const seq = append(row.delivery_id, 'pass', { startRecordId: start.id, expiresAt, hash, withheldDigest: sha256Hex(canonicalize(history)) });
       return { seq, expiresAt, relayAccess: mintRelay() };

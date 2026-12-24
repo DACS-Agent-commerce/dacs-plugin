@@ -14,9 +14,9 @@ import { showcaseProgressForModel } from './showcase-model.mjs';
 import { IDENTITY_NOTE, IDENTITY_KINDS, IDENTITY_READ_LIMITS, IDENTITY_WRITE_SCOPE, REQUIRED_LIVE_CHECKS } from '../identities.mjs';
 import { sellerIdentityText } from '../seller-identities.mjs';
 import { GITHUB_VET_STATUS, GITHUB_DISPLAY_ONLY_PREFIX } from '../identity-signals/github.mjs';
-import { linkToken } from '../portal/routes.mjs';
-import { AGREEMENT_MODE } from '../sdk/purchase-hold.mjs';
-import { PAYMENT_OPEN_STATUSES, WALLET_RELEASE_STATES, outcomeUnknownText, paymentStatusText, walletReleaseText } from '../sdk/purchase-refusals.mjs';
+import { linkProofCode, linkToken } from '../portal/routes.mjs';
+import { AGREEMENT_MODE, purchasePathHeld } from '../sdk/purchase-hold.mjs';
+import { PAYMENT_OPEN_STATUSES, WALLET_RELEASE_STATES, deliveryOpenText, outcomeUnknownText, paymentStatusText, walletReleaseText } from '../sdk/purchase-refusals.mjs';
 import { lastAnchorEvent, stoppedByLock, walletHolder } from '../sdk/unsent-agreement.mjs';
 import { uiResources, SHOWCASE_STATUS_RESOURCE_URI, uiHtml, LISTINGS_RESOURCE_URI, SIGNALS_LISTINGS_RESOURCE_URI, STATUS_RESOURCE_URI, REPORT_STATUS_RESOURCE_URI } from './ui.mjs';
 import { registerShowcaseStart } from './showcase-start.mjs';
@@ -399,9 +399,9 @@ export function createMcpServerFactory({ config, services, logger, showcaseLiveP
 
     server.registerTool('start_wallet_link', {
       title: 'Link another wallet',
-      description: 'Use this when the user wants to link (another) Demos wallet to their DACS account. Returns a portal link where the user signs a one-time challenge in their wallet.',
+      description: 'Use this when the user wants to link (another) Demos wallet to their DACS account. Returns a portal link where the user signs a one-time challenge in their wallet, and a separate link code. Show the user both; the page asks for the code. Never put the code into a link.',
       inputSchema: z.object({}).strict(),
-      outputSchema: z.object({ linkUrl: z.string(), expiresAt: z.string() }),
+      outputSchema: z.object({ linkUrl: z.string(), expiresAt: z.string(), proofCode: z.string().describe('One-time code the user types into the linked page; never part of a link') }),
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: false, openWorldHint: false },
       _meta: { securitySchemes: [{ type: 'oauth2', scopes: [SCOPES.PURCHASES_WRITE] }, { type: 'oauth2', scopes: [SCOPES.AGENTS_WRITE] }] },
     }, guard('start_wallet_link', async (_args, ctx) => {
@@ -411,7 +411,10 @@ export function createMcpServerFactory({ config, services, logger, showcaseLiveP
       const nonce = randomBytes(16).toString('base64url');
       const token = linkToken(services.linkSecret, account.id, expires, nonce);
       const linkUrl = `${config.publicOrigin}/portal/link#a=${encodeURIComponent(account.id)}&e=${expires}&n=${nonce}&t=${token}`;
-      return ok({ linkUrl, expiresAt: new Date(expires).toISOString() }, `Open this one-time link to sign with your wallet (valid 10 minutes): ${linkUrl}`);
+      // The link page takes the link only together with this code, so a link that leaks alone opens nothing.
+      const proofCode = linkProofCode(services.linkSecret, account.id, expires, nonce);
+      return ok({ linkUrl, expiresAt: new Date(expires).toISOString(), proofCode },
+        `Open this one-time link to sign with your wallet (valid 10 minutes): ${linkUrl} The page asks for this link code: ${proofCode}. Type it there and never put it in a link.`);
     }));
 
     // ---------------- seller onboarding ----------------
@@ -427,9 +430,11 @@ export function createMcpServerFactory({ config, services, logger, showcaseLiveP
       ...(config.showcaseLedger ? { showcaseProgress: z.record(z.string(), z.unknown()) } : {}),
       protocol: z.record(z.string(), z.unknown()).optional().describe('DACS protocol purchases only: stage and separately reported layers (transfer, dacsPurchase, service, completedCopies, humanAcceptance) with limits'),
     });
-    // The status the purchase page shows too. `told` replaces the next step of one that ran out while a wallet may have its request.
+    // The status the purchase page shows too. `told` replaces the next step of one that ran out while a wallet may have its request,
+    // and of a paid one whose delivery is open: no tool here goes on with a delivery.
     const shownAs = ({ accountId, id, status }, shown = services.shownPurchase?.({ accountId, operationId: id, status })) => ({ status, ...shown,
-      told: shown?.outcomeUnknown ? { next: outcomeUnknownText(id, 'The purchase page') } : null });
+      told: shown?.outcomeUnknown ? { next: outcomeUnknownText(id, 'The purchase page') }
+        : shown?.deliveryOpen ? { next: deliveryOpenText(id, { place: 'on the purchase page', held: purchasePathHeld() }) } : null });
     const summarize = (operation, approvalUrl, chainMode, { status, told } = shownAs(operation)) => ({
       operationId: operation.id, status, next: told?.next ?? purchaseNext(operation, chainMode), approvalUrl,
       linkExpiresAt: operation.handoffExpiresAt ?? null,

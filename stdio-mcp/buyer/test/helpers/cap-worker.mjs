@@ -44,6 +44,7 @@ export async function capWriter(t, w, kind, {hold, cap = 100n * 1_000_000_000n, 
 
 /**
  * Builds the shipped buyer adapter over one test wallet's real journal, ledger, lane and purchase store for status reads.
+ * `heldStep` answers from the lane's own inventory, read once here under the journal lock, by the rule of a full reconciliation run.
  * Any port that `status` does not need calls `unexpected(name)` when touched.
  */
 export async function statusBuyer({wallet, store, keystorePath, now, unexpected}) {
@@ -58,6 +59,8 @@ export async function statusBuyer({wallet, store, keystorePath, now, unexpected}
     },
   });
   const clock = {now: () => now().getTime()};
+  const {unmatched} = await wallet.journal.withLock(owner => wallet.lane.reconcileAtOpen(owner));
+  const heldStep = id => unmatched.some(row => row.purchaseId === id) ? 'unmatched-reservation' : null;
   const {address} = JSON.parse(fs.readFileSync(keystorePath, 'utf8'));
   const {secret: handoffSecret} = store.db.prepare('SELECT handoff_secret AS secret FROM stdio_store_identity').get();
   const {accountId} = createLocalPurchaseAccount({db: store.db, store: store.store, wallet: address, now: clock.now});
@@ -76,7 +79,7 @@ export async function statusBuyer({wallet, store, keystorePath, now, unexpected}
     walletFor: unexpected('walletFor'),
     guard: port('guard', ['beginStep', 'reapproval']),
     lane: forbidCalls('lane', wallet.lane),
-    reconciliation: port('reconciliation', ['requireReconciled', 'run']),
+    reconciliation: Object.freeze({...port('reconciliation', ['requireReconciled', 'run']), heldStep}),
     journal: forbidCalls('journal', wallet.journal),
     page: port('page', ['prepare']),
     terminal: port('terminal', ['acquire']),

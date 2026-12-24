@@ -110,7 +110,7 @@ export function openBuyer(world, { answer = person.approve, terminalFault, wrapH
   const budgetDir = join(storeDir, 'budget'), limitDir = join(storeDir, 'state'), day = () => new Date(clock.now()), ledger = new SpendLedger(budgetDir, 10_000n * DEM, day, limitDir);
   if (limitOs !== null) new SpendLedger(limitDir, 10_000n * DEM, day).setUserLimit(limitOs);
   const inputs = { accountId, service, protocol, readers: { ...readers, operationByKey(key) { seen.byKey++; return readers.operationByKey(key); } }, async getListing(request) { seen.listing++; return readListing(request); },
-    walletFor: never('wallet'), guard: { beginStep: never('step'), reapproval: () => null }, lane: { coverage: never('lane'), registerStep: never('lane') }, reconciliation: { requireReconciled() { throw new OperationError('start_reached', 'start_reached'); } },
+    walletFor: never('wallet'), guard: { beginStep: never('step'), reapproval: () => null }, lane: { coverage: never('lane'), registerStep: never('lane') }, reconciliation: { requireReconciled() { throw new OperationError('start_reached', 'start_reached'); }, heldStep: () => null },
     anchorPermit: { withStep: never('step') }, savedPurchases: { savePurchase: never('lane'), getPurchase: never('lane'), saveCharge: never('lane'), getCharge: never('lane') }, binding: {}, journal, page, terminal, guards, verifier: options.verifier, mode: 'keystore', clock, assertPayeeAllowed, ledger, ...ports };
   const operations = () => world.db.prepare('SELECT count(*) AS n FROM operations').get().n, saved = (...types) => world.db.prepare(`SELECT count(*) AS n FROM operation_events WHERE type IN (${types.map(() => '?')})`).get(...types).n;
   const totalsFile = join(budgetDir, 'spend-ledger.json'), totals = () => { try { return readFileSync(totalsFile, 'utf8'); } catch (error) { return error.code; } };
@@ -151,7 +151,7 @@ const STEPS = { start: { stages: ['anchor'], approval: 1 }, pay: { stages: ['pay
  */
 export function openFrame({ readers, service, fixture: { journal, clock } }, { inputs: { assertPayeeAllowed } }) {
   const calls = [], note = (name, answer) => () => { calls.push(name); return answer; };
-  const run = createStepFrame({ readers, journal, clock, gates: createPurchaseGates({ service, journal, assertPayeeAllowed }), reconciliation: { requireReconciled() {} },
+  const run = createStepFrame({ readers, journal, clock, gates: createPurchaseGates({ service, journal, assertPayeeAllowed }), reconciliation: { requireReconciled() {}, heldStep: () => null },
     lane: { coverage: note('coverage'), registerStep: note('register', { release: note('release'), stillCovers() {} }) }, guard: { beginStep: note('guard', { end: note('end') }) }, walletFor: note('wallet', { close: note('close') }) });
   return async (purchaseId, kind, more) => {
     calls.length = 0;

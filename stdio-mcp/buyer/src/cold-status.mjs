@@ -21,8 +21,8 @@ const realPathOf = keystorePath => { try { return realpathSync(keystorePath); } 
  * `labels.verification`, whatever the node address is. `heldStep(purchaseId)` is a synchronous lookup that answers the step that holds the
  * purchase, or null; it is handed to the view mapper as it is. Rejects with a `code`: runtime_unsupported, purchase_id_invalid,
  * keystore_address_unavailable, purchase_not_found, or a refusal of openSavedPurchases. A purchase without a readable history refuses
- * purchase_store_unavailable. Callers must have `heldStep` read a live factory without calling `get()`. The mapper shows a purchase whose
- * records do not match as `purchase_held_unmatched`.
+ * purchase_store_unavailable. Callers must have `heldStep` read a live factory without calling `get()`: `createPurchaseViewMapper` asks it
+ * while it builds the view, and shows a purchase whose records do not match as `purchase_held_unmatched`.
  */
 export function createColdStatus(config, heldStep) {
   if (typeof heldStep !== 'function') refuse('buyer_operation_refused');

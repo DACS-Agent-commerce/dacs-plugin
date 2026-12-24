@@ -178,5 +178,14 @@ export function createWalletFence({ locks, walletId, clock = SYSTEM_CLOCK, timeo
     return step;
   }
 
-  return { run, release, owns, replaceConnection, get connectionGeneration() { return connectionGeneration; } };
+  // Non-blocking lock probe: returns whether another section holds the lock without waiting or holding one.
+  async function held() {
+    try {
+      return await locks.request(lockName, { mode: 'exclusive', ifAvailable: true }, (lock) => lock === null);
+    } catch {
+      return true;
+    }
+  }
+
+  return { run, release, owns, held, replaceConnection, get connectionGeneration() { return connectionGeneration; } };
 }

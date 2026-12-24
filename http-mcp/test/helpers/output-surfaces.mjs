@@ -13,7 +13,8 @@ import { contentHash } from '@kynesyslabs/dacs';
 import { DEVNET_NATIVE_BINDING_PATH, DEVNET_NATIVE_RPC_PATH, NotConfiguredError, SellerRefusedError, SellerUnavailableError } from '@kynesyslabs/dacs-client';
 import { LISTINGS_RESOURCE_URI, SIGNALS_LISTINGS_RESOURCE_URI, REPORT_STATUS_RESOURCE_URI, SHOWCASE_STATUS_RESOURCE_URI, STATUS_RESOURCE_URI } from '../../src/mcp/ui.mjs';
 import { createMcpServerFactory } from '../../src/mcp/server.mjs';
-import { createPortalRouter, linkToken } from '../../src/portal/routes.mjs';
+import { createAgreementCreateRouter } from '../../src/portal/agreement-create-routes.mjs';
+import { createPortalRouter, linkProofCode, linkToken } from '../../src/portal/routes.mjs';
 import { createStartIntents } from '../../src/portal/start-intent.mjs';
 import { IDENTITY_READ_LIMITS } from '../../src/identities.mjs';
 import { GITHUB_VET_STATUS } from '../../src/identity-signals/github.mjs';
@@ -25,7 +26,10 @@ import { sellerData } from '../../src/mcp/seller-content.mjs';
 import { setup, ctx, logger, cases } from '../fixtures/mcp-seller-content.mjs';
 import { createEphemeralWallet } from '../fixtures/wallet.mjs';
 import { startHarness } from './harness.mjs';
-import { TestOAuthProvider, beginAuthorizationInBrowser } from './oauth.mjs';
+import { CookieJar, TestOAuthProvider, beginAuthorizationInBrowser } from './oauth.mjs';
+// The Start routes answer behind the purchase hold only: import this fixture first and the present file after it.
+import { stagedWorld } from './staged-start-world.mjs';
+import { START_ROUTES } from './start-routes.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const require = createRequire(new URL('../../package.json', import.meta.url));
@@ -86,11 +90,11 @@ export const purchasePath = '/portal/api/purchase/:id';
 const probe = '/portal/wallet-extension-probe', rpc = '/portal/api/wallet-rpc';
 const authorize = '/portal/authorize/:uid/api/', link = '/portal/api/link/', identityPath = '/portal/api/identity/:id/';
 const purchase = purchasePath + '/';
-const purchaseKeys = 'id status terms termsHash delivery expiresAt linkExpiresAt evidence';
+const purchaseKeys = 'id status terms termsHash delivery expiresAt linkExpiresAt sellerSuspension writesSuspended evidence';
 const optional = 'planRunning canDecline autoAdvance sellerName sellerIdentity showcaseProgress';
 // The members that one purchase route adds only to some of its answers.
 const endings = ['ended', 'walletRelease'], handoffs = ['paymentFeeCeilingOs', 'relayAccess', 'refusal'];
-const sometimes = { view: endings, decline: endings, approve: handoffs, handoff: handoffs, report: ['paymentStatus'], 'protocol/recheck': ['paymentStatus'] };
+const sometimes = { view: endings, decline: endings, approve: handoffs, handoff: handoffs, report: ['paymentStatus', 'walletReports', 'poll'], 'protocol/recheck': ['paymentStatus', 'verification'] };
 const release = 'walletRelease.state walletRelease.purchaseId';
 const words = text => text.split(' ').filter(Boolean);
 const expand = (prefix, fields) => words(fields).map(key => prefix + key);
@@ -119,7 +123,7 @@ const tools = {
   get_account_status: ['accountId wallets agents purchases authMode'],
   get_identities: ['accountId wallets operations readLimits.source readLimits.authority readLimits.freshness readLimits.projection note identityActions.capability identityActions.scope identityActions.requiredLiveChecks[]'],
   start_identity_action: ['id status walletAddress portalUrl note'],
-  start_wallet_link: ['linkUrl expiresAt'],
+  start_wallet_link: ['linkUrl expiresAt proofCode'],
   cancel_wallet_handoff: ['operationId status cancelled', release],
   prepare_purchase: ['created', release, ...modelIdentity.map(key => 'sellerIdentity.' + key)],
   get_purchase_status: ['approval expectedNonce reportedTxHash settlement history history[].at history[].type history[].seq history[].data.status historyTruncated recoveryHeld'],
@@ -137,25 +141,36 @@ const json = {
 for (const action of words('view connected proof request report cancel')) {
   json[identityPath + action] = 'id status statusHelp terms.username proofUrl username expiresAt evidenceMode walletOutcome history' + (action === 'request' ? ' walletRequest.message' : '');
 }
+const listingPin = 'listingPin.listingId listingPin.version listingPin.contentHash', anchored = 'anchor.kind anchor.locator contentHash';
+const delegationFields = prefix => [prefix + 'message', ...expand(prefix + 'payload.', `version kind buyer sessionPublicKey seller jobId notBefore expiresAt profile.id profile.revision profile.base profile.chainIdentity profile.pinVersion ${listingPin}`)];
+const bundleFields = prefix => expand(prefix, 'name bundleVersion presentedBy presentedAt sessionNonce claims[].ref');
+const plannedFields = prefix => [...bundleFields(prefix + 'identity.bundle.'), prefix + 'challengeScope.generatedAt', ...expand(prefix + 'context.vetRefs.buyer.', anchored), ...expand(prefix + 'context.vetRefs.seller.', anchored),
+  ...expand(prefix + 'agreement.draft.', 'title jobId generatedAt terms.price parties[].role parties[].primaryClaim'), ...expand(prefix + 'agreement.draft.parties[].vetRecordRef.', anchored)];
 const extras = {
-  view: 'ended.state ended.text ' + release, decline: 'ended.state ended.text ' + release, challenge: 'message challengeId expiresAt address', 'withdraw-approval': 'withdrawn', 'native-payment/lane': 'state',
-  approve: 'payload payload.message paymentFeeCeilingOs relayAccess refusal.code refusal.approvalValid refusal.message refusal.retryRead',
+  view: 'ended.state ended.text ' + release, decline: 'ended.state ended.text ' + release, challenge: 'message challengeId expiresAt address', 'withdraw-approval': 'withdrawn', 'native-payment/lane': 'state', 'native-payment/readback': 'record.readback record.retained.stage record.retained.hash record.retained.nonce',
+  approve: 'payload payload.message paymentFeeCeilingOs relayAccess.capability relayAccess.expiresAt refusal.code refusal.approvalValid refusal.message refusal.retryRead',
   'auto/recheck': [readback, 'verification.chainMode verification.authority verification.termsMatch verification.observation',
     ...observation, ...diagnostics, 'poll.pending poll.afterMs'].join(' '),
-  report: 'verification.outcome verification.chainMode paymentStatus',
+  report: 'verification.outcome verification.chainMode paymentStatus walletReports poll.pending poll.afterMs',
   'agreement/identity': 'signRequest.kind signRequest.message signRequest.delegation',
   'agreement/plan': 'signRequest.kind signRequest.message', 'agreement/sign': '',
-  'completion/request': 'signRequest.kind signRequest.message', 'completion/countersign': '', 'protocol/recheck': 'poll.pending poll.afterMs paymentStatus',
-  'intent/start': 'start.intent.id start.intent.expiresAt start.listing.title start.agreement.generatedAt start.identity.bundle.name start.delegation start.needs.identitySignature start.needs.delegationSignature start.wallet',
-  'intent/plan': 'plan.draft.title plan.needs.agreementSignature', 'intent/sign': '',
+  'completion/request': 'signRequest.kind signRequest.message', 'completion/countersign': '', 'protocol/recheck': 'poll.pending poll.afterMs paymentStatus verification',
+  'intent/start': ['start.intent.id start.intent.expiresAt start.listing.title start.wallet.plannedNonce paidWriteFeeCeilingOs start.delegation', ...delegationFields('start.delegation.'),
+    'start.resume start.resume.kind start.resume.message start.resume.needsProof start.resume.next start.resume.code start.resume.freshPurchase start.resume.delivery.id start.resume.delivery.state',
+    ...expand('start.resume.scope.', `buyer seller jobId contextScopeHash agreementHash route expiresAt ${listingPin}`), 'start.resume.challenge.sessionNonce', ...plannedFields('start.resume.')].join(' '),
+  'intent/begin': delegationFields('delegation.').join(' '),
+  'intent/delegation': ['challenge.sessionNonce challenge.expiresAt challengeScope.generatedAt identity.message', ...bundleFields('identity.bundle.')].join(' '),
+  'intent/presentation': 'next challengeScope.generatedAt', 'intent/context': plannedFields('').join(' '), 'intent/sign': '',
 };
 extras.handoff = extras.approve;
-const purchaseFields = [...ledger, 'id status termsHash delivery delivery.id delivery.state delivery.feeCeilingOs expiresAt linkExpiresAt planRunning canDecline autoAdvance.requiresSignature sellerName evidence.paymentMode',
-  ...sellerFields.map(key => 'sellerIdentity.' + key), ...expand('terms.', terms), ...expand('evidence.protocol.', protocol),
+// The purchase as the Start routes answer it, and the members every other purchase route adds.
+const answerFields = ['id status termsHash delivery delivery.id delivery.state delivery.feeCeilingOs expiresAt sellerName', ...sellerFields.map(key => 'sellerIdentity.' + key), ...expand('terms.', terms)];
+const stagedTerms = expand('terms.', 'profile buyer.accountId protocol.wireProfile.id protocol.wireProfile.revision protocol.wireProfile.base protocol.wireProfile.chainIdentity protocol.wireProfile.pinVersion protocol.sellerTransport.profile protocol.sellerTransport.delegation');
+const purchaseFields = [...answerFields, ...ledger, 'linkExpiresAt sellerSuspension sellerSuspension.id sellerSuspension.cause sellerSuspension.at writesSuspended planRunning canDecline autoAdvance.requiresSignature evidence.paymentMode', ...expand('evidence.protocol.', protocol),
   'evidence.protocol.delivery.report.kind evidence.protocol.delivery.report.title evidence.protocol.delivery.report.body[]'];
 // Purchase routes that answer without the purchase itself: with what the client returned, or, for the withdrawal, with a member of their own.
-const fromClient = ['challenge', 'native-payment/lane'], standalone = [...fromClient, 'withdraw-approval'];
-for (const [action, fields] of Object.entries(extras)) json[purchase + action] = [...(standalone.includes(action) ? [] : purchaseFields), fields].join(' ');
+const fromClient = ['challenge', 'native-payment/lane'], standalone = [...fromClient, 'withdraw-approval', 'native-payment/readback', 'intent/begin', 'intent/delegation', 'intent/presentation', 'intent/context'];
+for (const [action, fields] of Object.entries(extras)) json[purchase + action] = [...(standalone.includes(action) ? [] : START_ROUTES.includes(action) ? [...answerFields, ...stagedTerms] : purchaseFields), fields].join(' ');
 const routeKey = ({ method, path }) => method + ' ' + path;
 const outside = /(?:^message$|^content.*|\.text|\.title|\.message|\.value|\.name|\.url|\.body\[\]|\.clientName|\.redirectOrigin|\.scope|\.description|\.username|\.proofUrl|\.sellerName|\.reason|\.verification\.observation\.(?:kind|code)|\.profile)$/;
 function row(id, kind, paths, drive, route) {
@@ -190,7 +205,7 @@ export const SURFACES = [
   ...[rpc, DEVNET_NATIVE_RPC_PATH].map(path => route('GET', path, 'relay')),
   ...[rpc, rpc + '/github-user', DEVNET_NATIVE_RPC_PATH, DEVNET_NATIVE_BINDING_PATH, '/portal/api/devnet-native-wallet-profile', '/portal/api/embedded-wallet/profile'].map(path => route('POST', path, 'relay')),
   ...['/', '/assets/tx-signature.mjs', '/nonce/:address', '/network'].map(path => route('GET', probe + path, 'relay')), route('USE', probe + '/assets', 'asset'),
-  ...words('challenge claim pass').map(action => route('POST', purchase + 'agreement-create/' + action, 'json')),
+  ...words('challenge claim pass resume').map(action => route('POST', purchase + 'agreement-create/' + action, 'json')),
 ];
 
 const binding = 'purchase startup binding', authority = 'testnet wallet pin';
@@ -203,12 +218,12 @@ export const PENDING_P46B = [
   { ...later('/portal/api/embedded-wallet/profile', authority), branch: 'testnet-tp1', field: 'testnet-tp1', ...switchOnly },
   ...words('journal result retire').map(action => later(purchase + 'agreement-create/' + action, action === 'retire' ? 'delivery retirement' : 'delivery evidence')),
   ...Object.keys(extras).filter(key => !standalone.includes(key)).map(key => ({ ...later(purchase + key, 'delivery retirement'), field: 'answer.delivery.retirement' })),
-  ...words('protocol/recheck intent/start intent/plan intent/sign').map(key => ({ ...later(purchase + key, binding), branch: 'startup', field: 'startup', ...switchOnly })),
+  ...['protocol/recheck', ...START_ROUTES].map(key => ({ ...later(purchase + key, binding), branch: 'startup', field: 'startup', ...switchOnly })),
   { ...later('/health', binding, 'GET'), field: 'answer.sdkPurchases.binding', ...switchOnly },
 ];
 const notMounted = new Map([
   [probe, 'walletExtensionProbe'], [rpc, 'simulated-loopback'], ['/portal/showcase', 'showcaseWalkthrough'],
-  ['/portal/api/devnet-native-', 'native wallet transport'], [purchase + 'agreement-create/', 'sdkPurchases'], [purchase + 'decline', 'sdkPurchases'],
+  ['/portal/api/devnet-native-', 'native wallet transport'], [purchase + 'decline', 'sdkPurchases'],
 ]);
 const mounts = new WeakMap();
 function walkRoutes(router, found, prefix = '') {
@@ -242,7 +257,7 @@ function shapeScanner(files) {
     if (ts.isVariableDeclaration(node) && node.initializer && ts.isArrowFunction(node.initializer)) producers.set(node.name.text, node.initializer);
   });
   const calls = new Map([['challenges.issue', 'issue'], ['accounts.linkWallet', 'linkWallet'], ['identityActions.portalView', 'portalView'],
-    ['purchaseView', 'purchaseView'], ['identityView', 'identityView'], ['handoffAnswer', 'handoffAnswer'],
+    ['purchaseView', 'purchaseView'], ['answerView', 'answerView'], ['advance', 'advance'], ['identityView', 'identityView'], ['handoffAnswer', 'handoffAnswer'],
     ['endBy', 'endBy'], ['ranOut', 'ranOut'], ['paymentStatus', 'paymentStatus']]);
   // The value of a constant that the same function declares, or undefined.
   function constant(node) {
@@ -271,13 +286,15 @@ function shapeScanner(files) {
     if (ts.isCallExpression(node)) {
       const name = node.expression.getText();
       if (name === 'transaction') return returns(node.arguments[1], bindings);
+      if (name === 'staged') return returns(node.arguments[2], bindings);
       if (name === 'purchases.issueApprovalChallenge' || name === 'purchases.nativePaymentLane') return [['sdk']];
       if (name.endsWith('.json')) return shapes(node.arguments[0], bindings);
       const producer = producers.get(calls.get(name));
       if (producer) {
         const env = new Map(bindings);
         producer.parameters.forEach((parameter, i) => {
-          if (parameter.name.text === 'extra') env.set('extra', shapes(node.arguments[i] ?? parameter.initializer, bindings));
+          const given = parameter.name.text;
+          if (given === 'extra' || (given === 'answer' && name === 'advance')) env.set(given, shapes(node.arguments[i] ?? parameter.initializer, bindings));
         });
         return returns(producer, env);
       }
@@ -347,7 +364,7 @@ function scan(found) {
       unresolved(expr);
     }
     visit(file, node => {
-      if (ts.isVariableDeclaration(node) && node.name.text === 'PASSIVE_FIRST_ROUTES') {
+      if (ts.isVariableDeclaration(node) && ['PASSIVE_FIRST_ROUTES', 'GUARDED_EFFECT_ROUTES', 'GUARDED_START_ROUTES'].includes(node.name.text)) {
         const map = node.initializer, fn = map.arguments[0];
         for (const action of paths(map.expression.expression)) found.add('POST ' + paths(fn.body, new Map([[fn.parameters[0].name.text, action]]))[0]);
       }
@@ -355,7 +372,7 @@ function scan(found) {
       const match = /^(?:app|router)\.(get|post|put|delete|all|use)$/.exec(node.expression.getText());
       if (!match) return;
       const [first] = node.arguments, method = match[1].toUpperCase();
-      if (first.getText() === 'PASSIVE_FIRST_ROUTES') return;
+      if (['PASSIVE_FIRST_ROUTES', 'GUARDED_EFFECT_ROUTES', 'GUARDED_START_ROUTES'].includes(first.getText())) return;
       if (method === 'USE') {
         if (first.getText().includes('res.status(404).json')) found.add('USE *');
         if (node.arguments.length === 1 || ['limiter', 'WALLET_EXTENSION_PROBE_PATH', 'prefix'].includes(node.arguments[1].getText()) || ['WALLET_EXTENSION_PROBE_PATH', 'prefix'].includes(first.getText())) return;
@@ -374,27 +391,34 @@ function scan(found) {
   for (const [key, handler] of handlers) check(key, handler);
 }
 
-// Key combinations in the source that no request can get: a relay capability comes only with a payload and a refusal only without one,
-// automatic advance is refused together with Start approval, and its recheck route is mounted only with it. A payment's fee limit comes only
+// Kept wallet reports, and the verification of a recheck that read a kept report, are answered only around a stop file, which these fixtures
+// do not have. A report's `poll` comes only while its payment read outlasts one poll, and these fixtures answer that read at once
+// (purchase-decline-release.test.mjs has one that waits). The other key combinations are ones no request can get: a relay capability comes only with a payload and a refusal only without one,
+// and the automatic recheck route is mounted only with automatic advance. A payment's fee limit comes only
 // with a payload too, and a purchase that can still be declined has no payment to tell about.
 const cannotAnswer = (action, keys) => (keys.includes('refusal') && (keys.includes('relayAccess') || keys.includes('paymentFeeCeilingOs')))
   || (keys.includes('canDecline') && keys.includes('paymentStatus'))
-  || (action.startsWith('intent/') && keys.includes('autoAdvance')) || (action === 'auto/recheck' && !keys.includes('autoAdvance'));
-/** The return shapes of a route in source order, and those of them that no request can get. */
+  || (action === 'report' && (keys.includes('walletReports') || keys.includes('poll')))
+  || (action === 'protocol/recheck' && keys.includes('verification'))
+  || (action === 'auto/recheck' && !keys.includes('autoAdvance'));
+/** The return shapes of a route in source order, and those of them that no request of these fixtures can get. */
 function branches(path) {
   const keys = new Set(words(json[path]).map(field => field.split('.')[0].replace('[]', ''))), all = labels => ({ branches: labels, unreachable: [] });
-  if (path === link + 'view') return all(['200-state', '200-state-1', '200-state-2', '200-expiresAt,state', branch(keys)]);
+  if (path === link + 'view') return all(['200-state', '200-expiresAt,state', branch(keys)]);
   if (path === link + 'complete') return all([branch(keys), branch(keys) + '-1']);
   if (path === authorize + 'view') return all([branch(keys), branch([...keys].filter(key => key !== 'clientNote'))]);
   if (!path.startsWith(purchase)) return all([branch(keys)]);
   const action = path.slice(purchase.length);
   if (standalone.includes(action)) return all([fromClient.includes(action) ? '200-sdk' : branch(keys)]);
+  const sellers = [[], ['sellerName'], ['sellerName', 'sellerIdentity']];
+  if (START_ROUTES.includes(action)) return all(combine([[...keys].filter(key => !words(optional).includes(key))], sellers).map(answer => branch(answer)));
   let answers = [words(purchaseKeys)];
   for (const option of words('planRunning canDecline autoAdvance showcaseProgress')) answers = combine(answers, [[], [option]]);
-  answers = combine(answers, [[], ['sellerName'], ['sellerName', 'sellerIdentity']]);
+  answers = combine(answers, sellers);
   const some = sometimes[action] ?? [];
   answers = combine(answers, [[...keys].filter(key => !words(purchaseKeys + ' ' + optional).includes(key) && !some.includes(key))]);
   for (const option of some) answers = combine(answers, [[], [option]]);
+  if (action === 'report') answers = answers.filter(keys => !(keys.includes('walletReports') && (keys.includes('paymentStatus') || keys.includes('poll'))));
   const labels = answers.map(keys => branch(keys));
   return { branches: labels, unreachable: answers.filter(keys => cannotAnswer(action, keys)).map(keys => branch(keys)) };
 }
@@ -405,7 +429,7 @@ function leaves(value, path = '') {
   return Object.entries(value).flatMap(([key, child]) => leaves(child, Array.isArray(value) ? path + '[]' : path ? path + '.' + key : key));
 }
 /** The fields that hold a number the server has set and checked itself, each with its only allowed form. Outside text never fits it. */
-const checkedNumbers = { 'answer.delivery.feeCeilingOs': /^[1-9][0-9]{0,18}$/, 'answer.paymentFeeCeilingOs': /^[1-9][0-9]{0,18}$/ };
+const checkedNumbers = { 'answer.delivery.feeCeilingOs': /^[1-9][0-9]{0,18}$/, 'answer.paymentFeeCeilingOs': /^[1-9][0-9]{0,18}$/, 'answer.paidWriteFeeCeilingOs': /^[1-9][0-9]{0,18}$/ };
 /** Refuses every leaf of `body` that the row `id` does not list, and a checked number that is anything else. */
 export function classify(discovered, id, body, prefix) {
   const row = SURFACES.find(item => item.id === id);
@@ -495,6 +519,40 @@ async function errorAnswers(call, purchases, discovered) {
   }
 }
 
+const isStart = path => START_ROUTES.includes(path.slice(purchase.length));
+// One canonical body for each CREATE route. With purchases off these routes answer a well-formed request with a refusal only.
+const createPath = purchase + 'agreement-create/', createBodies = { challenge: { start: 'start', token: 'token' },
+  claim: { challengeId: 'challenge', feeCeilingOs: '1', signature: 'signature', token: 'token' }, pass: { hash: 'a'.repeat(64), history: [], start: 'start', token: 'token' }, resume: { start: 'start', token: 'token' } };
+/** Runs a purchase through the six Start routes with each form of the seller's name, and starts it again after every step and after its end. */
+async function driveStart({ identity, discovered, ...world }) {
+  const text = HOSTILE.instruction;
+  for (const [sellerIdentities, cached] of [['off', identity], ['on', identity], ['on', null]]) {
+    const closing = [], staged = await stagedWorld({ after: close => closing.push(close) }, { config: { sellerIdentities }, routerOptions: { sellerIdentities: { cached: () => cached } } });
+    try {
+      const see = (action, { status, body }) => {
+        const id = 'portal:POST ' + purchase + 'intent/' + action;
+        assert.equal(status, 200, action + ' ' + (body.error ?? ''));
+        classify(discovered, id, body, 'answer');
+        reach(world, id, { keys: Object.keys(body), status });
+      };
+      staged.write({ state: JSON.stringify({ sellerDisplayName: text, protocol: { stage: 'identity', listing: { title: text } } }) });
+      // The outside text that the client saves with the identity request and the Agreement draft.
+      staged.points['saved:challenge'] = () => { const { identity: { bundle, ...rest } } = staged.protocol(); staged.write({ protocol: { identity: { ...rest, bundle: { ...bundle, name: text } } } }); };
+      staged.points['saved:planned'] = () => { const { planned } = staged.protocol(); staged.write({ protocol: { planned: { ...planned, draft: { ...planned.draft, title: text } } } }); };
+      for (const action of ['begin', 'delegation', 'presentation', 'context', 'sign']) {
+        see('start', await staged.start());
+        if (action === 'presentation') see('delegation', await staged.stage('delegation'));
+        see(action, await staged.stage(action, staged.signed[action]()));
+      }
+      see('start', await staged.start());
+      staged.delivery = { ...staged.delivery, state: 'claimed' };
+      see('start', await staged.start());
+      staged.write({ protocol: { bootstrapEnd: { kind: 'failed-bootstrap', code: 'seller_rate_limited' } }, status: 'agreement_rejected' });
+      see('start', await staged.start());
+    } finally { for (const close of closing.reverse()) await close(); }
+  }
+}
+
 async function drive(world, services, wallet, harness) {
   const { config, call, request, origin, operation, discovered } = world;
   operation.handoffExpiresAt = world.ops.get(operation.accountId, operation.id).handoffExpiresAt;
@@ -545,12 +603,18 @@ async function drive(world, services, wallet, harness) {
       assert.equal(response.status, 200, url);
       assert.ok(!response.headers.get('content-type').includes('json') && (await response.text()).length > 0);
     }
-    if (type !== 'json' || path.startsWith(authorize) || path.startsWith(link)) continue;
+    if (type !== 'json' || path.startsWith(authorize) || path.startsWith(link) || isStart(path)) continue;
+    if (path.startsWith(createPath)) {
+      const refused = await request(path, createBodies[path.slice(createPath.length)], 409);
+      assert.equal(refused.error, 'sdk_purchases_off', path);
+      classify(discovered, 'portal:error-body', refused, 'error');
+      continue;
+    }
     const body = await row.drive(world);
-    if (body.start) world.intent = body.start.intent.id;
     classify(discovered, row.id, body, 'answer');
     reach(world, row.id, world.fixture.answer);
   }
+  if (config.intentApproval === 'on') await driveStart(world);
   if (config.intentApproval === 'off' && config.portalAutoAdvance === 'off') {
     const scope = 'dacs.account.read', provider = new TestOAuthProvider({ scope });
     assert.equal(await auth(provider, { serverUrl: harness.mcpUrl, scope }), 'REDIRECT');
@@ -560,7 +624,9 @@ async function drive(world, services, wallet, harness) {
       reach(world, 'portal:POST ' + authorize + name, { keys: Object.keys(world.consent.get(name)) });
     }
     const accountId = operation.accountId, nonce = 'n'.repeat(22), expires = Date.now() + 600000;
-    const credentials = end => ({ accountId, nonce, expires: end, token: linkToken(harness.app.services.linkSecret, accountId, end, nonce) });
+    const { linkSecret } = harness.app.services;
+    const credentials = (end, named = nonce) => ({ accountId, nonce: named, expires: end, token: linkToken(linkSecret, accountId, end, named) });
+    const coded = (end, named = nonce) => ({ ...credentials(end, named), proofCode: linkProofCode(linkSecret, accountId, end, named) });
     const check = async (action, params, expected = {}, label) => {
       const body = await request(link + action, params);
       classify(discovered, 'portal:POST ' + link + action, body, 'answer');
@@ -572,31 +638,30 @@ async function drive(world, services, wallet, harness) {
       const issued = await check('challenge', { ...linked, address: signer.address });
       await check('complete', { ...linked, challengeId: issued.challengeId, signature: signer.signHex(issued.message) }, { alreadyLinked }, label);
     };
-    await check('view', {}, { state: 'invalid' });
-    await check('view', { ...credentials(expires), token: '' }, { state: 'invalid' }, '200-state-1');
-    await check('view', credentials(1), { state: 'expired' });
-    await check('view', credentials(expires), { state: 'valid' });
+    await check('view', coded(1), { state: 'expired' });
+    await check('view', coded(expires), { state: 'valid' });
     const second = 'm'.repeat(22), another = createEphemeralWallet();
     await complete(wallet, credentials(expires), true);
-    await complete(another, { ...credentials(expires), nonce: second, token: linkToken(harness.app.services.linkSecret, accountId, expires, second) }, false, '200-address,alreadyLinked,linked-1');
-    await check('view', credentials(expires), { state: 'used' }, '200-state-2');
+    await check('view', coded(expires, second), { state: 'valid' });
+    await complete(another, credentials(expires, second), false, '200-address,alreadyLinked,linked-1');
+    await check('view', coded(expires), { state: 'used' });
   }
 }
 
 /** Request every purchase route once in each combination of the optional answer members that its composition allows. */
 async function driveShapes(world) {
-  const { config, fixture, identity, discovered } = world, intent = config.intentApproval === 'on';
-  const rows = SURFACES.filter(row => row.branches && row.route.path.startsWith(purchase) && !standalone.includes(row.route.path.slice(purchase.length)));
+  const { fixture, identity, discovered } = world;
+  const rows = SURFACES.filter(row => row.branches && row.route.path.startsWith(purchase) && !isStart(row.route.path) && !standalone.includes(row.route.path.slice(purchase.length)));
   const { operation, result } = world, saved = { status: operation.status, expiresAt: operation.expiresAt }, { verification } = result;
   const unproven = { outcome: 'absent', chainMode: 'simulated-fixture' };
   try {
-    for (const portalAutoAdvance of intent ? ['off'] : ['off', 'on']) for (const showcaseLedger of [false, true]) for (const sellerIdentities of ['off', 'on']) for (const relay of [false, true]) {
+    for (const portalAutoAdvance of ['off', 'on']) for (const showcaseLedger of [false, true]) for (const sellerIdentities of ['off', 'on']) for (const relay of [false, true]) {
       fixture.useRouter({ portalAutoAdvance, showcaseLedger, sellerIdentities }, relay);
       for (const planRunning of [false, true]) for (const canDecline of [false, true]) for (const cached of sellerIdentities === 'on' ? [identity, null] : [identity]) {
         Object.assign(fixture, { planRunning, identity: cached });
         for (const row of rows) {
           const action = row.route.path.slice(purchase.length), handsOff = ['approve', 'handoff'].includes(action);
-          if (action.startsWith('intent/') !== intent || (action === 'auto/recheck' && portalAutoAdvance === 'off') || (relay && !handsOff)) continue;
+          if ((action === 'auto/recheck' && portalAutoAdvance === 'off') || (relay && !handsOff)) continue;
           const variants = handsOff ? [{ payload: { message: HOSTILE.instruction } }, { payload: { message: HOSTILE.instruction }, paymentFeeCeilingOs: '1' }, { payload: null, refused: 'payment_terms_cancelled' }]
             : sometimes[action] === endings ? ['not-pending', 'ended'].flatMap(state => [null, { state: state === 'ended' ? 'try-again' : 'free', purchaseId: operation.id }].map(walletRelease => ({ ended: { state, page: 'agreement', buyerSigned: false }, walletRelease })))
               : sometimes[action] && !canDecline ? [null, { verification: unproven, status: 'payment_handoff' }] : [null];
@@ -608,7 +673,6 @@ async function driveShapes(world) {
             Object.assign(operation, saved, { status: canDecline ? 'agreement_pending' : variant?.ended ? 'cancelled' : variant?.status ?? saved.status },
               variant?.ended ? { expiresAt: new Date(0).toISOString() } : {});
             const body = await row.drive(world);
-            if (body.start) world.intent = body.start.intent.id;
             classify(discovered, row.id, body, 'answer');
             reach(world, row.id, fixture.answer);
           }
@@ -639,6 +703,7 @@ async function compose(env, mounted) {
   const portalEvidence = () => ({ protocol, paymentMode: 'simulated-fixture' });
   const purchases = { ...services.purchases, portalEvidence, planRunning: () => fixture.planRunning,
     issueApprovalChallenge: () => ({ message: text }), nativePaymentLane: () => ({ state: 'held' }),
+    nativePaymentLaneRead: async () => ({ record: { readback: true, retained: { stage: 'broadcast-accepted', hash: 'a'.repeat(64), nonce: 1 } } }),
     approve: () => ({ operation, ...(fixture.handoff ?? { payload: null, refused: 'payment_terms_cancelled' }) }), prepareHandoff: () => ({ operation, ...(fixture.handoff ?? { payload: { message: text } }) }),
     reportWalletResult: async () => result, agreementIdentity: () => ({ operation, message: text }),
     agreementPlan: () => ({ operation, request: { message: text } }), agreementSubmit: () => result,
@@ -666,13 +731,13 @@ async function compose(env, mounted) {
     const built = [build()];
     // The same router with other switches; relayAccess is present when a server has the payment relay.
     fixture.useRouter = (switches, relay) => {
-      built.push(fixture.router = build({ config: { ...options.config, ...switches }, relayAccess: relay ? { mint: () => 'fixture' } : null,
+      built.push(fixture.router = build({ config: { ...options.config, ...switches }, relayAccess: relay ? { mint: () => ({ capability: 'fixture', expiresAt: 'fixture' }) } : null,
         endPurchase: async () => fixture.ending }));
     };
     router.drainPurchasePolls = async drain => { for (const routes of built) await routes.drainPurchasePolls(drain); };
     return router.use(built[0]);
   };
-  const harness = await startHarness({ env: { ...env, DACS_RATE_LIMIT_PER_MINUTE: '10000' }, appOptions: { routerFactories: { portal } } });
+  const harness = await startHarness({ env: { ...env, DACS_RATE_LIMIT_PER_MINUTE: '10000' }, appOptions: { routerFactories: { portal, agreementCreate: createAgreementCreateRouter } } });
   try {
     const { origin, config, app: { app, services: { ops, accounts, linkSecret } } } = harness;
     if (env.DACS_SHOWCASE_LEDGER) assert.equal(config.showcaseLedger, true);
@@ -681,7 +746,6 @@ async function compose(env, mounted) {
     operation.state.sellerDisplayName = text;
     operation.terms.domain = { mode: 'simulated-fixture' };
     operation.terms.protocol = { jobId: '0'.repeat(26), profile: FIXTURE_PROFILE };
-    Object.assign(operation.state.protocol, { identity: { bundle: { name: text } }, listing: { title: text }, planned: { draft: { title: text } } });
     const stored = ops.createIdempotent({ ...operation, kind: 'purchase', accountId, request: {}, idempotencyKey: 'fixture', expiresAt: new Date(Date.now() + 600000).toISOString() });
     Object.assign(operation, { id: stored.operation.id, accountId, expiresAt: stored.operation.expiresAt });
     result.history = ops.history(operation.id);
@@ -704,11 +768,14 @@ async function compose(env, mounted) {
       if (!error && purchaseTools.includes(name)) tools[name].outputSchema.parse(answer.structuredContent);
       return answer;
     };
+    // The wallet link's cookie, kept as the page's browser keeps it.
+    const jar = new CookieJar();
     const request = async (path, params, status = 200) => {
       const url = path.replace(':id', operation.id);
-      const response = await fetch(origin + url, { method: 'POST', headers: { origin, connection: 'close', 'content-type': 'application/json' },
-        body: JSON.stringify(params ?? { token: stored.handoffToken, address: wallet.address, intent: world.intent, page: 'agreement' }) });
+      const response = await fetch(origin + url, { method: 'POST', headers: { origin, connection: 'close', 'content-type': 'application/json', cookie: jar.header(origin + url) },
+        body: JSON.stringify(params ?? { token: stored.handoffToken, address: wallet.address, page: 'agreement' }) });
       const body = await response.json();
+      jar.store(response);
       assert.equal(response.status, status, url + ' ' + (body.error ?? ''));
       return body;
     };

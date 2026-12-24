@@ -67,9 +67,10 @@ import { createSignedLaneReader, createSignedRelayAdmission } from '../wallet/si
 import { CLOSED_PURCHASE_STATUSES, createAgreementCreateDelivery } from '../portal/agreement-create-delivery.mjs';
 import { bindingDigestOf, createRecoveryReaders, createRecoveryRows, validRecoveryId } from './purchase-recovery.mjs';
 import { createStartIntents } from '../portal/start-intent.mjs';
-import { PURCHASE_SERVICE_ACTIVE, PURCHASE_SERVICE_PASSIVE, createPurchasesOff, readActivationSeams } from './activation-seams.mjs';
+import { PURCHASE_SERVICE_ACTIVE, PURCHASE_SERVICE_PASSIVE, SESSION_BEGIN_ACTIONS, SESSION_RENEWALS, createPurchasesOff, readActivationSeams } from './activation-seams.mjs';
 import { loadParticipantEnrollment } from './participant-enrollment.mjs';
 import { assertAgreementMode, assertPurchasePathOpen, purchasePathHeld } from './purchase-hold.mjs';
+import { SIMULATED, SIMULATION_HEADER, createDemosChainReader } from './chain-reader.mjs';
 import { checkNativeInputs, createNativeSessionCapabilities } from './native-session-capabilities.mjs';
 import { createSessionWalletParts } from './session-wallet-parts.mjs';
 import { anchorStands, endAgreement, lastAnchorEvent, releaseUnsentAgreement, shownPurchase, withWalletRelease } from './unsent-agreement.mjs';
@@ -82,14 +83,14 @@ const TP1_CODE = /^tp1_[a-z0-9_]{1,59}$/;
 const LOCAL_BINDING_INVALID = 'tp1_local_binding_invalid';
 // Node connections prepared before createApp, each with the configuration object it was prepared for.
 const preparedOwners = new WeakMap();
+// Node connections with an answer marked simulated; the native source's own reader does not see that mark.
+const simulatedOwners = new WeakSet();
 // The operation fields a wallet bridge is bound to; the client reads each from every operation.
 const BINDING_FIELDS = Object.freeze(['id', 'accountId', 'wallet', 'jobId']);
 // The two steps that approve or hand out a payment, which a withdrawn purchase refuses.
 const WITHDRAWABLE_ACTIONS = new Set(['approve', 'prepareHandoff']);
-// The two private steps that open a seller session. Neither is a facade member.
-const BEGIN_ACTIONS = Object.freeze(['agreementBeginRequest', 'agreementBeginAccept']);
 // The steps of an order up to its seller commitment, the begin steps and the Start flow's own steps included.
-const ORDER_ACTIONS = new Set([...BEGIN_ACTIONS, 'issueApprovalChallenge', 'agreementIdentity', 'agreementPlan', 'agreementSubmit',
+const ORDER_ACTIONS = new Set([...SESSION_BEGIN_ACTIONS, 'issueApprovalChallenge', 'agreementIdentity', 'agreementPlan', 'agreementSubmit',
   'agreementDelegation', 'agreementIdentityAccept', 'agreementContextAccept']);
 const COMPLETION_ACTIONS = new Set(['completionRequest', 'completionCountersign']);
 // These continue a paid purchase once its seller commitment is saved; before it, a recheck continues the order.
@@ -223,10 +224,11 @@ export function tp1EndpointFromConfig(config) {
  * with the client's refusal as its cause, for an invalid endpoint or
  * DACS_TP1_TRANSPORT_AUTHORITY.
  */
-export function prepareSwitchOnOwner({ config, fetchImpl }) {
+export function prepareSwitchOnOwner({ config, fetchImpl = globalThis.fetch }) {
   let owner;
+  const observed = (response) => { if (response.headers.get(SIMULATION_HEADER)) simulatedOwners.add(owner); return response; };
   try {
-    owner = createNodeTransportOwner({ endpoint: tp1EndpointFromConfig(config), transportAuthority: config.tp1TransportAuthority, fetchImpl });
+    owner = createNodeTransportOwner({ endpoint: tp1EndpointFromConfig(config), transportAuthority: config.tp1TransportAuthority, fetchImpl: async (...request) => observed(await fetchImpl(...request)) });
   } catch (error) {
     throw new OperationError(LOCAL_BINDING_INVALID, 'the TP-1 node connection settings are invalid', undefined, { cause: error });
   }
@@ -252,6 +254,21 @@ function ownerFor(handle, config, fetchImpl) {
   const { owner } = preparedOwners.get(taken);
   preparedOwners.delete(taken);
   return owner;
+}
+
+/**
+ * Returns one buyer session's chain reader: the reads of the process reader `chain`, and for a transfer and its body those of
+ * the session's own `sourceCapability`, which compares an included payment with the signed copy in the wallet journal. Only these
+ * wait for the node connection, which any wallet's signature holds until its broadcast or for up to 30 seconds. Throws
+ * tp1_local_binding_changed when the source's pins are not the node, network and chain of the process reader `chain`. Every read
+ * refuses not_found once the session `key` is not current.
+ */
+function sessionChainReader({ chain, owner, sourceCapability, key, timeoutMs }) {
+  const { endpoint, network, chainIdentity } = sourceCapability.pins;
+  if (!isDeepStrictEqual([new URL(endpoint).origin, network, chainIdentity], [chain.rpcOrigin, chain.network, chain.pinnedIdentity])) throw bindingChanged();
+  const { observeTransfer, observePurchaseTransfer, getTransaction } = sourceCapability.chainReader();
+  const chainReads = { ...chain, observeTransfer, observePurchaseTransfer, getTransaction, get evidenceMode() { return simulatedOwners.has(owner) ? SIMULATED : chain.evidenceMode; } };
+  return createDemosChainReader({ rpcUrl: endpoint, network, timeoutMs, fetchImpl: owner.fetchImpl, chainReads, assertCurrent() { if (!key.current()) throw notFound(); } });
 }
 
 /** Resolves what `work()` resolves, rejecting OperationError tp1_authority_timeout after the deadline; the first result wins. */
@@ -559,7 +576,7 @@ function createSellerActionGate({ ops, accounts, now, buyerFor, open, lookup }) 
 }
 
 function assertBeginAction(action) {
-  if (!BEGIN_ACTIONS.includes(action)) throw new TypeError(`${action} does not begin a seller session`);
+  if (!SESSION_BEGIN_ACTIONS.includes(action)) throw new TypeError(`${action} does not begin a seller session`);
 }
 
 const isSyncFunction = (value) => typeof value === 'function' && Object.prototype.toString.call(value) !== '[object AsyncFunction]';
@@ -829,7 +846,7 @@ export function clientLaneReader(signedLane) {
  * `preflight` is preflightSwitchOn's result; `stopped` the synchronous KILL
  * stop. Each buyer session's protocol purchases and purchase service, from
  * `purchaseClientNamespace` (the installed client root by default), take that
- * one `stopped`, the preflight's `feeCeilingOs` and `chain`. The protocol's
+ * one `stopped`, the preflight's `feeCeilingOs` and its own chain reader. The protocol's
  * wallet agreement and every bridge it selects get the journal the evidence
  * ports bound and the session's keyless source capability, built over the
  * same `owner`, `stopped` and `feeCeilingOs`; a session refuses
@@ -844,7 +861,7 @@ export function clientLaneReader(signedLane) {
  * getTransactionFees. Never rejects for a failed binding; otherwise rejects
  * only with a database error.
  */
-export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordinates, challenges, directory, chain, fetchImpl, now, logger, stopped, preflight,
+export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordinates, challenges, directory, chain, fetchImpl, now, logger, stopped, stoppedNow = null, preflight,
   held = new Map(), purchaseClientNamespace = installedClient, preparedOwner = null, recorderNamespace = null, nodeWalletNamespace, receiptsNamespace, listingVerifierFactory = createListingVerifier }) {
   // Both purchase factories compare each paid write's network fee with the ceiling, so the chain reader must read it.
   if (typeof chain?.getTransactionFees !== 'function') throw feeCeilingRequired('the chain reader does not read the network fee');
@@ -939,6 +956,7 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
       const { admission, verifier: listingVerifier } = objectsFor(binding, key);
       const parts = await walletParts.partsFor({ session: key.session, admission }), { journal, sourceCapability, rpcUrl, network } = parts;
       if (!key.current()) throw notFound();
+      const sessionChain = sessionChainReader({ chain, owner, sourceCapability, key, timeoutMs: config.chain.timeoutMs });
       const token = await admitSession(admission, key);
       // A new purchase needs portalEvidence to return its approval link. Keep the
       // client's admission, stop and Listing checks, but refuse before funding
@@ -980,9 +998,9 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
       };
       const dacsProtocol = { walletAgreement: { bridgeFor, rpcUrl, network, journal, sourceCapability, readAgreementDelivery: delivery.releaseRecord }, ...made, signedLane: clientLaneReader(sessionLane) };
       checkNativeInputs({ session: key.session, made, dacsProtocol });
-      const protocol = buildProtocolForBuyer({ accountId, wallet, admission, stopped, chain, feeCeilingOs, db, store: purchaseStore, ops, coordinates, now, fetchImpl,
+      const protocol = buildProtocolForBuyer({ accountId, wallet, admission, stopped, chain: sessionChain, feeCeilingOs, db, store: purchaseStore, ops, coordinates, now, fetchImpl,
         buyerAccess, receiptFeeCeilings, buyerMandateCapOs, dacsProtocol, listingVerifier: verifier, service: TP1_SERVICES[0] });
-      return Object.assign(record, { protocol, delegatedCommandsFor, transport, transportRefusal, service: heldService(createPurchaseService({ ...shared, admission, verifier, protocol, stopped, feeCeilingOs }), transportRefusal) });
+      return Object.assign(record, { protocol, delegatedCommandsFor, transport, transportRefusal, service: heldService(createPurchaseService({ ...shared, chain: sessionChain, admission, verifier, protocol, stopped, feeCeilingOs }), transportRefusal) });
     }),
   });
   const buyerFor = buyerResolver({ ops, accounts, now });
@@ -1035,8 +1053,13 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
   }
   function admitAction(name, args) {
     const { accountId, wallet } = admitBuyer(name, args);
+    // Another wallet than the purchase's own is refused before anything is saved or read.
+    if (name !== 'prepare' && args.address !== undefined && args.address !== wallet) {
+      throw new OperationError('wrong_wallet', 'connect the wallet bound to this purchase');
+    }
     // Behind the hold, so a held server reserves nothing.
     if (name !== 'prepare') {
+      if ((stoppedNow ?? stopped)?.()) throw new OperationError('writes_stopped', 'host stop refused: writes_stopped');
       admitEffect({ operationId: args.operationId, accountId, wallet, effect: name });
     }
     return { accountId, wallet };
@@ -1048,7 +1071,7 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
     return WITHDRAWABLE_ACTIONS.has(name) ? withWithdrawalGuard({ db, accountId: buyer.accountId, operationId: args.operationId, invoke }) : invoke();
   };
   const end = args => endAgreement({ ...args, db, ops, delivery, now });
-  const release = buyer => releaseUnsentAgreement({ ...buyer, act, end, delivery, ops, now, pathHeld: purchasePathHeld });
+  const release = buyer => releaseUnsentAgreement({ ...buyer, act, end, delivery, ops, now, pathHeld: purchasePathHeld, stopped: () => (stoppedNow ?? stopped)?.() });
   async function actAndRelease(name, args) {
     const buyer = admitAction(name, args);
     await open(buyer.accountId, buyer.wallet, { forRelay: true });
@@ -1066,6 +1089,10 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
   // Every member that is not a passive reader is a purchase action; one that can reach a seller passes the gate.
   for (const name of PURCHASE_SERVICE_ACTIVE) {
     facade[name] = async (args) => {
+      if (SESSION_RENEWALS.includes(name)) {
+        admitAction(name, args);
+        throw new OperationError('session_gone_reapprove', 'a seller session is never renewed under an earlier approval; prepare the purchase again');
+      }
       const result = await (['cancel', 'prepare'].includes(name) ? actAndRelease : act)(name, args);
       // This member needs action admission but returns only a wallet lane read.
       if (name === 'nativePaymentLane') buyerFor(args);
@@ -1078,17 +1105,22 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
   }
   const purchases = Object.freeze(facade);
   // A seller session's two begin steps for the buyer `accountId` and `wallet`, behind the same admission as a purchase
-  // action; throws TypeError for any other action and not_found when the purchase is another buyer's.
+  // action; throws TypeError for any other action, not_found when the purchase is another buyer's, and writes_stopped when
+  // the stop check answers true, all before anything is reserved.
   async function dispatchBuyerBegin({ accountId, wallet, action, args }) {
     assertBeginAction(action);
-    const buyer = admitAction(action, args);
+    const buyer = admitBuyer(action, args);
     if (buyer.accountId !== accountId || buyer.wallet !== wallet) throw notFound();
+    if ((stoppedNow ?? stopped)?.()) throw new OperationError('writes_stopped', 'host stop refused: writes_stopped');
+    admitEffect({ operationId: args.operationId, accountId, wallet, effect: action });
     return sellerGate.dispatchBuyerBegin({ accountId, wallet, action, args });
   }
   // The slot takes only the verifier and admission of a session this facade opened.
   const buildProtocolForBuyer = createProtocolSlot({ createProtocolPurchases, sessionOf: sellerGate.sessionOf });
   sellerSessionParts.set(purchases, Object.freeze({ dispatchBuyerBegin, buildProtocolForBuyer, effectBoundary }));
-  const starts = createStartIntents({ purchases, accounts, chain, now, reservedStartId: id => rows.get(id)?.start_id ?? null });
+  // A Start reads and selects through this composition alone; after a failed startup binding it has no purchase to read.
+  const starts = createStartIntents({ purchases, accounts, chain, now, reservedStartId: id => rows.get(id)?.start_id ?? null,
+    readPurchase: startupResult.ok ? readPurchase : null, admittedBindingFor, paidWriteFeeCeilingOs: feeCeilingOs });
   const relayAccess = createRelayAccess({ db, now });
   const recoveryHeld = id => held.has(id);
   const signedLane = createSignedLaneReader({ db });
@@ -1259,6 +1291,10 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
   return Object.freeze({
     reserveEffectIds, installRecoveryGate, currentBindingDigest, ...createRecoveryReaders({ db, accounts }),
     startupResult, owner, listings, purchases, starts, delivery, relayAccess,
+    // What the check after a restart reads and saves with, or null without a startup binding. No protocol: no step can follow.
+    restartParts: atStartup && Object.freeze({ chain, pathHeld: purchasePathHeld,
+      openSource: async () => (await nativeParts.keylessEvidenceSource({ admission: atStartup.admission, owner, journal: boundJournal, stopped, feeCeilingOs })).evidenceSourceCapability,
+      verifyDealOver: (stores) => createPurchaseService({ ...shared, ...stores, ...atStartup, stopped, feeCeilingOs }).verifyDeal }),
     bindingState: startupResult.ok ? { state: 'bound', recordId: TP1_APPROVED_IDENTITY_RECORD.recordId } : { state: 'refused', code: startupResult.failureCode },
     verifier: atStartup?.verifier ?? Object.freeze({ verify: async () => { throw refused(); } }),
     startupRefusal: (operationId, token) => (!startupResult.ok && ops.getByHandoff(operationId, token) ? refused() : null),

@@ -20,6 +20,7 @@ import { transaction } from '../../src/store/database.mjs';
 import { RELAY_ACCESS_HEADER, RELAY_PHASES, RelayAccessError } from '../../src/wallet/relay-access.mjs';
 import { createSignedLaneReader, createSignedRelayAdmission } from '../../src/wallet/signed-relay-admission.mjs';
 import { deliveryWorld } from './create-delivery-world.mjs';
+import { nodeTook } from './node-broadcast-answer.mjs';
 import { BINDING_PATH, HOUR, OTHER_WALLET as PAYEE, PUBLIC_ORIGIN, RPC_PATH, START, recordingLogger, testClock } from './relay-world.mjs';
 
 // The client's payload digest a signature request names; the package does not export it.
@@ -34,7 +35,7 @@ const edit = (type, operation, account, amount) => ({ type, operation, isRollbac
 const zeroFee = { network_fee: 0, rpc_fee: 0, additional_fee: 0, rpc_address: null };
 
 // A node double answering the relay's reads and recording each confirm and broadcast; `mode` drops an answer after the
-// send, and a set `during(name)` runs before each answer.
+// send, a set `during(name)` runs before each answer, and a set `answer(tx)` may answer a broadcast in place of the acceptance.
 export function signedNode() {
   const node = { calls: [], confirms: [], broadcasts: [], applied: new Map(), nonce: 0, mode: 'accept' };
   node.fetch = async (url, init) => {
@@ -64,7 +65,7 @@ export function signedNode() {
     const tx = call.data.response.data.transaction;
     node.broadcasts.push(tx); node.applied.set(tx.hash, tx); node.nonce = tx.content.nonce;
     if (node.mode === 'drop-broadcast') throw new Error('the broadcast answer was lost');
-    return ok({ message: 'accepted' });
+    return Response.json(node.answer?.(tx) ?? nodeTook(tx));
   };
   return node;
 }
@@ -92,11 +93,12 @@ export function buyerRequests({ wallet, clock, origin: target, publicOrigin, sen
 }
 
 /** Opens the world for a new buyer wallet or the given one, its router without signed options if `signed` is false; `restart()` reopens it all over the same files. `post(path,
- * body, { capability, headers, origin })` calls the router with fresh wallet authentication from `header(address, at)`; `state` holds the stop flag and verdict. */
+ * body, { capability, headers, origin })` calls the router with fresh wallet authentication from `header(address, at)`; `state` holds the stop flag, how often the router
+ * `asked` for it, the verdict and `account`, the account each request is signed in as. */
 export async function signedWorld(t, { signed = true, wallet } = {}) {
   // The relay checks RPC authentication against the wall clock, so the test clock starts there and moves only by hand.
   const dir = mkdtempSync(join(tmpdir(), 'signed-relay-')), clock = testClock(Date.now()), node = signedNode(), logger = recordingLogger();
-  const state = { stopped: false, verdict: null, opened: [], headers: [] }, stopped = () => state.stopped;
+  const state = { stopped: false, asked: 0, verdict: null, account: 'acct-relay', opened: [], headers: [] }, stopped = () => state.stopped;
   let w;
   const closeAll = async () => { for (const close of state.opened.splice(0).reverse()) await close(); };
   t.after(async () => { await closeAll(); rmSync(dir, { recursive: true, force: true }); });
@@ -129,7 +131,8 @@ export async function signedWorld(t, { signed = true, wallet } = {}) {
       return view;
     }
     const server = http.createServer(express().use(createWalletRpcRouter({ config: { publicOrigin: PUBLIC_ORIGIN }, logger, relayAccess: delivery.relayAccess,
-      nativeProfile: {}, nativeTransportFor, signedAdmission: signed ? admission : null, signedTransport: signed ? nativeTransport : null })));
+      requestAccount: async () => state.account, operations: delivery.ops, accounts: delivery.accounts, nativeProfile: {}, nativeTransportFor, signedAdmission: signed ? admission : null, signedTransport: signed ? nativeTransport : null,
+      stoppedNow: () => { state.asked += 1; return stopped(); } })));
     await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
     state.opened.push(() => owner.close(), () => delivery.close(), () => journal.close(), () => nativeTransport.close(),
       () => new Promise(resolve => { server.close(resolve); server.closeAllConnections(); }));
@@ -267,6 +270,7 @@ export async function routes(t, s, { admission = s.w.admission, payload = { tran
   w.purchases.prepareHandoff = async () => ({ operation: w.load(), payload });
   const server = http.createServer(express().use(createAgreementCreateRouter({ ...w, signedAdmission: admission, config, now: w.clock.now }))
     .use(createPortalRouter({ config, db: w.db, purchases: w.purchases, logger: recordingLogger(), relayAccess: w.relayAccess, createDelivery: w.delivery,
+      requestAccount: async () => s.state.account, operations: w.ops, accounts: w.accounts,
       timeline: { record() {} }, nativeTransportFor: async () => { throw new RelayAccessError(); }, nativeProfile: {}, signedAdmission: admission, signedTransport: w.nativeTransport })));
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   t.after(() => new Promise(resolve => { server.close(resolve); server.closeAllConnections(); }));

@@ -21,6 +21,7 @@ import { auth } from '@modelcontextprotocol/client';
 import { TestOAuthProvider } from '../helpers/oauth.mjs';
 import { createEphemeralWallet } from '../fixtures/wallet.mjs';
 import { linkedUser, tool, seedSellerListing } from '../helpers/flows.mjs';
+import { openWalletLink } from '../helpers/wallet-link.mjs';
 import {
   SDK_MODULES, UI_MODULES, UI, modulePresence, chromeSkipReason, launchTestChrome, openRecordedPage, createCleanupStack,
   assertNoSecrets, freshPassword, uiCreate, uiShownPhrase, uiUnlock,
@@ -82,7 +83,7 @@ async function approveDialog(p) {
 
 async function createAndLink(p, user) {
   const password = freshPassword();
-  await p.page.goto((await tool(h, user, 'start_wallet_link')).linkUrl);
+  await openWalletLink(p.page, await tool(h, user, 'start_wallet_link'));
   await useEmbedded(p);
   const address = await uiCreate(p.wallet, password);
   const phrase = await uiShownPhrase(p.wallet);
@@ -244,7 +245,7 @@ test('P5 [browser-real, C1 wording] simulated profile: sign-in, wallet link, pur
 
   // Wallet link page.
   const user = await linkedUser(h, `${WRITE} dacs.purchases.write`);
-  await p.page.goto((await tool(h, user, 'start_wallet_link')).linkUrl);
+  await openWalletLink(p.page, await tool(h, user, 'start_wallet_link'));
   await p.page.getByText('Link a wallet to your account').waitFor({ timeout: 15000 });
   assertSimulatedWording(await visibleWording(p.page), 'wallet link');
 

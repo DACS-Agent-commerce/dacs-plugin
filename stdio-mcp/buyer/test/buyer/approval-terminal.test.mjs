@@ -42,7 +42,7 @@ test("an unavailable controlling terminal refuses before approval registration a
   let opens = 0, registrations = 0, walletCalls = 0;
   const terminal = createApprovalTerminal({ openSync() { opens++; throw cause; }, closeSync: assert.fail });
   assert.throws(() => terminal.acquire(), refused(cause));
-  const buyer = { buy() { terminal.acquire(); registrations++; walletCalls++; }, status: assert.fail };
+  const buyer = { buy() { terminal.acquire(); registrations++; walletCalls++; }, resume: assert.fail, status: assert.fail };
   const register = t.mock.method(McpServer.prototype, 'registerTool');
   const server = createBuyerServer({ buyer, terminal, projectListing: assert.fail });
   const buy = register.mock.calls.find(call => call.arguments[0] === 'dacs_buy').arguments[2];

@@ -77,8 +77,8 @@ async function refusesAgain(w) {
     for (const call of [w.refresh, w.claim, w.record]) await refuses(w, SPENT, () => call(owner, fresh));
   });
 }
-async function fileAppears(path) {
-  while (!fs.existsSync(path)) await wait(20);
+async function fileAppears(path, signal) {
+  while (!fs.existsSync(path)) await wait(20, undefined, {signal});
 }
 
 /** What one process does. The answer goes back to the parent as JSON. `stop(answer)` ends the process right there, with its lock still held. */
@@ -100,12 +100,13 @@ const PHASES = {
       // The kept preview belongs to a connection that is gone, so no way leads from it to a claim.
       for (const call of [w.claim, w.refresh]) await refuses(w, SPENT, () => call(owner, old));
       const run = await refreshed(w, owner, input, height);
+      assert.match(renewedApprovalCard(cardOf(run.kept), cardOf(run.shown)).headline, /^New approval needed: PAY 1 DEM/);
       assert.equal(run.shown.content.content.networkBinding.connectionId, ownConnection(w));
       if (stopAfter === 'refresh') await stop(savedSlots(w));
       const sent = await claimed(w, owner, run);
       if (stopAfter === 'claim') await stop(run.shown);
       await sendsOnce(w, sent);
-      return {shown: run.shown, slots: savedSlots(w)};
+      return {shown: run.shown, slots: savedSlots(w), claims: w.trace.filter(step => step === 'claim').length, decisions: w.decisions};
     });
   },
   /** A write that may be out is only read back. */
@@ -113,6 +114,7 @@ const PHASES = {
     const {operationId, content, originalRequest} = shown;
     assert.deepEqual(await w.guard.retained(PAYMENT), {operationId, content, originalRequest, writeState: 'issued'});
     await refusesAgain(w);
+    return {claims: w.trace.filter(step => step === 'claim').length};
   },
   /** Refuse every other payment than the approved one, on the page too, and then take the approved one. */
   async compare(w) {
@@ -250,6 +252,31 @@ const PHASES = {
     });
     return {shown, slots: paymentStates(savedSlots(w))};
   },
+  /** A claim refused before its save leaves the payment approved; in this step or on this connection it cannot refresh or claim again. */
+  async claimRefused(w) {
+    await pay(w, async (owner, input) => {
+      const run = await refreshed(w, owner, input, 2);
+      await w.permit(run.view);
+      w.onFence = () => { throw Object.assign(new Error('fence_failed'), {code: 'fence_failed'}); };
+      await refuses(w, 'fence_failed', () => w.claim(owner, run.shown));
+      w.onFence = null;
+      assert.throws(() => w.guard.finalCheck({phase: 'sign'}), {code: 'approval_write_unclaimed'});
+      await refuses(w, 'approval_write_issued', () => w.claim(owner, run.shown));
+      w.node({height: 3});
+      const sameStepFresh = w.decide(await w.preview({...input, originalRequest: run.kept.originalRequest}));
+      await refuses(w, 'approval_write_issued', () => w.refresh(owner, sameStepFresh));
+    });
+    await pay(w, async (owner, input) => {
+      const kept = await w.guard.retained(input);
+      assert.equal(kept.writeState, 'approved');
+      assert.equal(kept.content.content.networkBinding.connectionId, ownConnection(w));
+      w.node({height: 4});
+      const sameConnFresh = w.decide(await w.preview({...input, originalRequest: kept.originalRequest}));
+      await refuses(w, SPENT, () => w.refresh(owner, sameConnFresh));
+      await refuses(w, SPENT, () => w.claim(owner, sameConnFresh));
+    });
+    return {claims: w.trace.filter(step => step === 'claim').length, slots: savedSlots(w)};
+  },
 };
 
 /** In the child: open the files, run one phase and write down its answer. */
@@ -270,19 +297,22 @@ async function runPhase(name, {dir, run, ...options}) {
 let fixture, approved, runs = 0;
 /** Start one process for `name` over the files in `dir`. */
 function start(name, dir, options) {
-  const run = ++runs, child = fixture.start(['phase', name, JSON.stringify({dir, run, ...options})], ['ignore', 'inherit', 'inherit']);
-  const ended = once(child, 'exit').then(([status, signal]) => {
-    assert.ok(status === 0 || signal === 'SIGKILL', `the process for "${name}" ended with status ${status}`);
+  const run = ++runs, child = fixture.start(['phase', name, JSON.stringify({dir, run, ...options})], ['ignore', 'inherit', 'pipe']);
+  let errors = '';
+  child.stderr.setEncoding('utf8').on('data', text => { errors += text; });
+  const ended = once(child, 'close').then(([status, signal]) => {
+    assert.ok(status === 0 || signal === 'SIGKILL', `the process for "${name}" ended with status ${status}\n${errors.slice(-3000)}`);
     const path = join(dir, `answer-${run}`);
     return {signal, answer: fs.existsSync(path) ? JSON.parse(fs.readFileSync(path, 'utf8')) : undefined};
   });
   return {child, ended};
 }
 const phase = async (name, dir, options) => (await start(name, dir, options).ended).answer;
-/** A new folder with everything that the first process left. */
+/** A new folder with everything that the first process left. A copied folder gets the mode of the umask, and the wallet opens only a private one. */
 function restarted(name) {
   const dir = join(fixture.dir, name);
   fs.cpSync(approved, dir, {recursive: true});
+  for (const name of ['', ...fs.readdirSync(approved, {recursive: true})]) fs.chmodSync(join(dir, name), fs.statSync(join(approved, name)).mode & 0o777);
   return dir;
 }
 /** A stopped process also leaves its lock. Every later one is refused until a person removes it. */
@@ -340,9 +370,9 @@ if (process.argv[2] === 'phase') {
   });
 
   test('a second server on the same keystore is refused while the first one pays, and finds the payment issued afterwards', async t => {
-    const dir = restarted('servers'), before = sends(), second = start('second', dir);
-    t.after(() => second.child.kill());
-    await Promise.race([fileAppears(join(dir, 'ready')), second.ended]);
+    const dir = restarted('servers'), before = sends(), second = start('second', dir), waiting = new AbortController();
+    t.after(() => { waiting.abort(); second.child.kill(); });
+    await Promise.race([fileAppears(join(dir, 'ready'), waiting.signal), second.ended]);
     const first = start('first', dir);
     t.after(() => first.child.kill());
     await Promise.all([first.ended, second.ended]);
@@ -379,5 +409,21 @@ if (process.argv[2] === 'phase') {
     assert.equal(sends(), beforeSend);
     await phase('readBack', sendDir, {shown});
     assert.equal(sends(), beforeSend);
+  });
+
+  test('a claim refused before its save gets a new approval in a new process and is paid once', async () => {
+    const dir = restarted('claim-refused'), before = sends();
+    const first = await phase('claimRefused', dir);
+    assert.equal(first.claims, 0);
+    assert.deepEqual(paymentStates(first.slots), {[SLOT]: 'approved', [renewedSlot(1)]: 'approved'});
+    assert.equal(sends(), before);
+    const second = await phase('pay', dir, {height: 5});
+    assert.equal(second.claims, 1);
+    assert.equal(second.decisions, 1);
+    assert.deepEqual(paymentStates(second.slots), {[SLOT]: 'issued', [renewedSlot(1)]: 'approved', [renewedSlot(2)]: 'approved'});
+    assert.equal(sends(), before + 1);
+    const third = await phase('readBack', dir, {shown: second.shown});
+    assert.equal(first.claims + second.claims + third.claims, 1);
+    assert.equal(sends(), before + 1);
   });
 }

@@ -1,12 +1,22 @@
 // What an answer, a refusal or a saved purchase means for the buyer. The purchases here are plain objects and the history is a list:
 // nothing is opened, signed or sent. The view tests use the real mapper.
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createInterface } from 'node:readline';
 import test from 'node:test';
 import { OperationError, PURCHASE_STATUS_HELP, SellerRefusedError, SellerTlsUnusableError, SellerUnavailableError } from '@kynesyslabs/dacs-client';
-import { createPurchaseViewMapper } from '../../src/buyer-adapter.mjs';
+import { SpendLedger } from '../../../dist/spend.js';
+import { createPurchaseViewMapper, createStepFrame } from '../../src/buyer-adapter.mjs';
+import { createPurchaseJournal } from '../../src/journal.mjs';
 import { earlierAttemptsOf, endingOf, limitRefusal, OUTCOME_CLASSES, outcomeOf, plainRefusal, toolRefusal } from '../../src/outcomes.mjs';
-import { walletBlockedText } from '../../src/purchase-gates.mjs';
+import { createPurchaseGates, walletBlockedText } from '../../src/purchase-gates.mjs';
 import { PURCHASE_HANDOFF_TTL_MS } from '../../src/purchase-store.mjs';
+import { createReconciliation, createSettlementEvidence } from '../../src/reconcile.mjs';
+import { createReservationLane } from '../../src/reservation-lane.mjs';
 import { markRefusalProof } from '../../src/seller-output.mjs';
 
 const NOW = 1_900_000_000_000, id = 'pur_' + '1'.repeat(16), STOP_CODES = ['writes_stopped', 'stop_check_failed', 'stop_check_invalid', 'stop_check_timeout'];
@@ -17,12 +27,12 @@ const outcome = (given, earlierAttempts = none, context) => outcomeOf(given, { e
 const START = ['created', 'agreement_pending', 'protocol_seller_session_begin_requested'];
 
 /** A saved purchase and the real mapper over it. `renewal` is what the approval guard knows about a renewed approval. */
-function saved({ status = 'agreement_pending', protocol = {}, history = events('created'), createdAt = NOW - 1000, expiresAt = NOW + 60_000, renewal, stopReason = null } = {}) {
+function saved({ status = 'agreement_pending', protocol = {}, history = events('created'), createdAt = NOW - 1000, expiresAt = NOW + 60_000, renewal, stopReason = null, heldStep = () => null } = {}) {
   const operation = { id, status, createdAt: new Date(createdAt).toISOString(), expiresAt: new Date(expiresAt).toISOString(),
     terms: { protocol: {}, domain: { chainIdentity: 'TEST-chain' } }, state: { protocol: { stage: 'identity', ...protocol } } };
   const readers = { history: () => { if (history instanceof Error) throw history; return history; } };
   const guard = { reapproval() { if (renewal === undefined) throw Error('no live owner'); return renewal; } };
-  const map = createPurchaseViewMapper({ readers, guard, guards: { effectsStoppedReason: () => stopReason }, clock: { now: () => NOW }, handoffTtlMs: PURCHASE_HANDOFF_TTL_MS, outcomeOf });
+  const map = createPurchaseViewMapper({ readers, guard, guards: { effectsStoppedReason: () => stopReason }, clock: { now: () => NOW }, handoffTtlMs: PURCHASE_HANDOFF_TTL_MS, outcomeOf, heldStep });
   return { operation, view: input => map(operation, input) };
 }
 
@@ -284,9 +294,169 @@ test('each plain refusal has its text and no raw error', () => {
   assert.equal(saved().view({ clientResult: Object.assign(seller, { message: 'the seller wrote this' }) }).message, null);
 });
 
-test('a purchase held because its records do not match gets its own code and text', () => {
-  const expectedText = 'This purchase is held, because the records about it on this computer do not match. Nothing more is signed or sent for it, and its reserved amount stays reserved. It cannot be resolved by hand yet.';
-  assert.equal(plainRefusal('purchase_held_unmatched'), expectedText);
+const HELD_TEXT = 'This purchase is held, because the records about it on this computer do not match. '
+  + 'Nothing more is signed or sent for it, and any amount still reserved for it stays reserved. It cannot be resolved by hand yet. Do not buy it again.';
+const GATE_STEPS = ['run-incomplete', 'orphan-settlement', 'unmatched-reservation', 'retry-exhausted',
+  'payment-readback-unavailable', 'anchor-readback-unavailable', 'purchase-id-invalid'];
+
+/** Kill a child right after it writes an open payment settlement row for `purchaseId` and before the ledger call. */
+async function killOpenSettlement(t, { keystorePath, budgetDir, stateDir, purchaseId, nowMs = NOW }) {
+  const source = `
+    import { SpendLedger } from ${JSON.stringify(new URL('../../../dist/spend.js', import.meta.url).href)};
+    import { createPurchaseJournal } from ${JSON.stringify(new URL('../../src/journal.mjs', import.meta.url).href)};
+    import { createReservationLane } from ${JSON.stringify(new URL('../../src/reservation-lane.mjs', import.meta.url).href)};
+    const [keystorePath, budgetDir, stateDir, purchaseId, time] = process.argv.slice(1);
+    const clock = () => new Date(Number(time)), journal = createPurchaseJournal({ keystorePath });
+    const ledger = new SpendLedger(budgetDir, 1000n * 1_000_000_000n, clock, stateDir);
+    let stopped = false;
+    const lane = createReservationLane({ ledger, clock, stopCheck: () => false, currentHistorySeq: () => 5, isVerifiedEvidence: () => true,
+      journal: { ...journal, async updateUnderOwner(owner, mutator) {
+        const result = await journal.updateUnderOwner(owner, mutator);
+        if (!stopped) { stopped = true; process.stdout.write('written\\n'); await new Promise(resolve => setTimeout(resolve, 60_000)); }
+        return result;
+      } } });
+    await journal.withLock(owner => lane.settleStage(owner, { purchaseId, stage: 'payment', settlementId: 'paid-' + purchaseId,
+      outcome: { kind: 'executed', feeOs: 1_000_000_000n }, historySeq: 5, expectedRevision: journal.liveView().revision }));
+  `;
+  const child = spawn(process.execPath, ['--input-type=module', '-e', source, keystorePath, budgetDir, stateDir, purchaseId, String(nowMs)], { stdio: ['ignore', 'pipe', 'inherit'] });
+  t.after(() => { if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL'); });
+  const ended = once(child, 'exit');
+  const [line] = await Promise.race([once(createInterface(child.stdout), 'line'), ended.then(() => { throw Error('the settlement child ended before writing'); })]);
+  assert.equal(line, 'written');
+  child.kill('SIGKILL');
+  assert.deepEqual(await ended, [null, 'SIGKILL']);
+  unlinkSync(keystorePath + '.purchase-lock');
+}
+
+test('a purchase held because its records do not match gets its own code and text', async t => {
+  const heldRow = { class: 'held', code: 'purchase_held_unmatched', retry: 'none', transportInvoked: null };
+  assert.equal(plainRefusal('purchase_held_unmatched'), HELD_TEXT);
+  assert.doesNotMatch(HELD_TEXT, /nothing was (signed or )?paid/i);
+
+  const gateError = (step, message = 'the seller wrote unmatched-reservation') => Object.assign(new Error(message), { code: 'purchase_reconciliation_incomplete', step });
+  for (const step of GATE_STEPS) {
+    const error = gateError(step);
+    for (const earlier of [none, some]) {
+      assert.deepEqual(outcomeOf(error, { earlierAttempts: earlier }),
+        step === 'unmatched-reservation' ? heldRow : { class: 'unknown', code: 'purchase_reconciliation_incomplete', retry: 'resume', transportInvoked: null }, step);
+    }
+    assert.deepEqual(toolRefusal(error), step === 'unmatched-reservation' ? { code: 'purchase_held_unmatched', message: HELD_TEXT } : { code: 'purchase_reconciliation_incomplete' }, step);
+  }
+  assert.ok(Object.isFrozen(outcomeOf(gateError('unmatched-reservation'), { earlierAttempts: none })));
+
+  // Another code with the same step, a message naming the step alone, and a hostile step getter are not mapped.
+  for (const unmapped of [
+    Object.assign(new Error('x'), { code: 'another_code', step: 'unmatched-reservation' }),
+    Object.assign(new OperationError('another_code', 'x'), { step: 'unmatched-reservation' }),
+    Object.assign(new Error('unmatched-reservation'), { code: 'purchase_reconciliation_incomplete' }),
+    new Error('purchase_reconciliation_incomplete unmatched-reservation'),
+  ]) {
+    assert.notEqual(outcomeOf(unmapped, { earlierAttempts: none }).code, 'purchase_held_unmatched');
+    assert.notEqual(outcomeOf(unmapped, { earlierAttempts: some }).code, 'purchase_held_unmatched');
+    assert.notEqual(toolRefusal(unmapped).code, 'purchase_held_unmatched');
+  }
+  const hostile = { code: 'purchase_reconciliation_incomplete', get step() { throw Error('hostile'); } };
+  assert.deepEqual(toolRefusal(hostile), { code: 'buyer_operation_refused' });
+
+  // The hold wins over a recorded suspension, stop reason and closed re-approval.
+  const suspended = { recordedSuspension: { id: 'TEST', cause: 'seller_stopped', path: '/', at: '' }, stopReason: 'kill', reapprovalRequired: true, reapprovalClosed: true };
+  assert.deepEqual(outcomeOf(gateError('unmatched-reservation'), { earlierAttempts: some, context: suspended }), heldRow);
+  const view = saved({ protocol: { sellerSuspension: suspended.recordedSuspension }, history: events(...START, 'seller_suspended') }).view({ clientResult: gateError('unmatched-reservation') });
+  assert.deepEqual([view.outcome, view.next, view.message], [heldRow, 'none', HELD_TEXT]);
+
+  // A held purchase with retained session_gone_reapprove has no next step, also not re-approve.
+  const lost = [...events(...START, 'protocol_seller_session_begin_signed'), { seq: 5, at: '', type: 'seller_request_failed', data: { code: 'session_gone_reapprove' } }];
+  for (const [label, heldStep, input] of [
+    ['durable held view with session_gone_reapprove', () => 'unmatched-reservation', undefined],
+    ['held gate refusal with session_gone_reapprove', () => null, { clientResult: gateError('unmatched-reservation') }],
+  ]) {
+    const heldView = saved({ history: lost, heldStep }).view(input);
+    assert.deepEqual([heldView.outcome, heldView.next, heldView.message], [heldRow, 'none', HELD_TEXT], label);
+  }
+
+  // A step's own answer does not hide the hold. The fixed text of a caller stays.
+  const heldDurable = saved({ heldStep: () => 'unmatched-reservation' });
+  const stepOk = heldDurable.view({ clientResult: { answerClass: 'result' }, historyMark: 0 });
+  assert.deepEqual([stepOk.outcome, stepOk.next, stepOk.message], [heldRow, 'none', HELD_TEXT]);
+  const stepCaller = heldDurable.view({ clientResult: { code: 'unavailable', message: 'A fixed text.' } });
+  assert.deepEqual([stepCaller.outcome, stepCaller.next, stepCaller.message], [heldRow, 'none', 'A fixed text.']);
+  const stepStopped = heldDurable.view({ clientResult: local('writes_stopped') });
+  assert.deepEqual([stepStopped.outcome, stepStopped.next, stepStopped.message], [heldRow, 'none', HELD_TEXT]);
+
+  // Words of a seller never make a hold: not the code and step of the gate, and not the code of the hold itself.
+  const sellers = Object.assign(new SellerRefusedError('purchase_reconciliation_incomplete', 'the seller wrote this', 409), { step: 'unmatched-reservation' });
+  assert.deepEqual([outcomeOf(sellers, { earlierAttempts: none }).code, toolRefusal(sellers)], ['purchase_reconciliation_incomplete', { code: 'buyer_operation_refused' }]);
+  const claimed = saved().view({ clientResult: { answerClass: 'held', code: 'purchase_held_unmatched' }, historyMark: 1 });
+  assert.deepEqual([claimed.outcome.transportInvoked, claimed.message], [true, null]);
+
+  // Real reconciliation after a full run on killed A and matched B, through a real step frame.
+  const DEM = 1_000_000_000n, dir = mkdtempSync(join(tmpdir(), 'outcomes-held-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const keystorePath = join(dir, 'wallet'), budgetDir = keystorePath + '.purchase-budget', stateDir = join(dir, 'state');
+  writeFileSync(keystorePath, 'fixture');
+  mkdirSync(budgetDir);
+  mkdirSync(stateDir);
+  const clock = () => new Date(NOW), A = 'pur_' + 'a'.repeat(16), B = 'pur_' + 'b'.repeat(16), payee = '0x' + 'a'.repeat(64);
+  new SpendLedger(stateDir, 1000n * DEM, clock).setUserLimit(1000n * DEM);
+  const setupJournal = createPurchaseJournal({ keystorePath });
+  await setupJournal.open();
+  const setupLedger = new SpendLedger(budgetDir, 1000n * DEM, clock, stateDir);
+  const setupLane = createReservationLane({ ledger: setupLedger, journal: setupJournal, clock, stopCheck: () => false, currentHistorySeq: () => 5, isVerifiedEvidence: () => true });
+  await setupJournal.withLock(async owner => {
+    for (const pid of [A, B]) {
+      await setupLane.reserveForPurchase(owner, { purchaseId: pid, priceOs: DEM, storageReserveOs: 2n * DEM });
+      await setupLane.bindReservedWrite(owner, { purchaseId: pid, stage: 'anchor', operationId: pid, reservedWriteId: 'a'.repeat(64) });
+      await setupLane.bindReservedWrite(owner, { purchaseId: pid, stage: 'payment', operationId: pid, reservedWriteId: `dem-transfer:${pid}:7` });
+    }
+  });
+  const ledgerBefore = readFileSync(join(budgetDir, 'spend-ledger.json'));
+  await killOpenSettlement(t, { keystorePath, budgetDir, stateDir, purchaseId: A });
+  assert.deepEqual(readFileSync(join(budgetDir, 'spend-ledger.json')), ledgerBefore);
+
+  const journal = createPurchaseJournal({ keystorePath }), ledger = new SpendLedger(budgetDir, 1000n * DEM, clock, stateDir);
+  const opOf = pid => ({ id: pid, status: 'awaiting_approval', createdAt: new Date(NOW - 1000).toISOString(), expiresAt: new Date(NOW + 60_000).toISOString(),
+    terms: { protocol: { profile: 'dacs-chatgpt-plugin/sr2-wallet-agreement/v1' }, seller: { payee }, price: { amount: '1', amountOs: String(DEM) }, domain: { chainIdentity: 'TEST-chain' } },
+    state: { protocol: { stage: 'payment' } } });
+  const recReaders = { operation: opOf, history: () => events(...START), withEffectHistory: async (_, __, work) => work({ readChecked: async () => [] }),
+    passiveVerification: async () => { throw Error('node read'); } };
+  const settlementEvidence = createSettlementEvidence({ readers: recReaders, journal, ledger });
+  const lane = createReservationLane({ ledger, journal, clock, stopCheck: () => false,
+    currentHistorySeq: settlementEvidence.currentHistorySeq, isVerifiedEvidence: settlementEvidence.isVerifiedEvidence });
+  const reconciliation = createReconciliation({ journal, ledger, lane, readers: recReaders, settlementEvidence });
+  await journal.withLock(owner => reconciliation.run(owner));
+  assert.deepEqual([reconciliation.heldStep(A), reconciliation.heldStep(B)], ['unmatched-reservation', null]);
+
+  const trace = [], counts = { pages: 0, keys: 0, signatures: 0, sends: 0 };
+  const runStep = createStepFrame({
+    journal, clock: { now: () => NOW },
+    gates: createPurchaseGates({ service: { prepare() {}, cancel() {} }, journal, assertPayeeAllowed: () => {} }),
+    reconciliation: { requireReconciled(pid) { trace.push(['reconcile', pid]); return reconciliation.requireReconciled(pid); } },
+    readers: { operation: opOf, history(pid) { trace.push(['history', pid]); return events(...START); }, token: () => 'token' },
+    lane: { coverage(input) { trace.push(['coverage', input.stage]); return lane.coverage(input); },
+      registerStep(owner, input) { trace.push(['register', input.purchaseId]); return lane.registerStep(owner, input); } },
+    guard: { beginStep() { trace.push(['guard']); return { end() { trace.push(['end']); } }; } },
+    async walletFor() { counts.keys++; trace.push(['wallet']); return { close() { trace.push(['close']); } }; },
+  });
+  const stepFor = pid => ({
+    purchaseId: pid, operationId: `step-${pid}`, priceOs: DEM, stages: ['payment'], deadlineAt: NOW + 60_000, approval: 2,
+    preflight({ deadlineAt }) { trace.push(['preflight', pid]); return { deadlineAt }; },
+    async record({ operation }) { trace.push(['record', pid]); return { operation }; },
+    async work() { counts.pages++; counts.signatures++; counts.sends++; trace.push(['work', pid]); return 'worked'; },
+  });
+
+  let caught;
+  try { await runStep(stepFor(A)); } catch (error) { caught = error; }
+  assert.ok(caught, 'held purchase A must be refused by the step frame');
+  assert.deepEqual(trace, [['reconcile', A]]);
+  assert.deepEqual(counts, { pages: 0, keys: 0, signatures: 0, sends: 0 });
+  assert.deepEqual(outcomeOf(caught, { earlierAttempts: none }), heldRow);
+  assert.deepEqual(outcomeOf(caught, { earlierAttempts: some }), heldRow);
+  assert.deepEqual(toolRefusal(caught), { code: 'purchase_held_unmatched', message: HELD_TEXT });
+
+  // Matched B passes the gate and reaches the history mark and work.
+  trace.length = 0;
+  assert.equal(await runStep(stepFor(B)), 'worked');
+  assert.deepEqual(trace.slice(0, 4), [['reconcile', B], ['history', B], ['preflight', B], ['record', B]]);
 
   // Direct outcomeOf check.
   assert.deepEqual(
@@ -313,7 +483,7 @@ test('a purchase held because its records do not match gets its own code and tex
   const held = map(operation);
   assert.deepEqual(held.outcome, { class: 'held', code: 'purchase_held_unmatched', retry: 'none', transportInvoked: null });
   assert.equal(held.next, 'none');
-  assert.equal(held.message, expectedText);
+  assert.equal(held.message, HELD_TEXT);
 
   // Another step name does not map to purchase_held_unmatched.
   currentStep = 'anchor-readback-unavailable';
