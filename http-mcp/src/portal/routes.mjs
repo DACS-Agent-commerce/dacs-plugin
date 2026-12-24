@@ -409,6 +409,8 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
   };
   const deliveryView = operationId => { const retained = createDelivery?.forOperation(operationId); return retained ? savedStateView(retained, ['id', 'state', 'feeCeilingOs', 'retirement']) : null; };
   const shownAs = ({ accountId, id: operationId }, status) => shownPurchase?.({ accountId, operationId, status }) ?? { status };
+  // Whether the purchase is over and nothing about it is open. One whose outcome is unknown keeps its pause.
+  const isEnded = operation => hasEnded(operation) && !shownAs(operation, operation.status).outcomeUnknown;
   const withNext = (evidence, next) => (evidence.protocol ? { ...evidence, protocol: { ...evidence.protocol, next } } : evidence);
   // The purchase as the Start routes answer it: its own saved members under the shown status, with no passive result reader asked.
   const answerView = (operation, extra = {}, sellerIdentity = sellerIdentities?.cached(operation.terms.seller.claim), { status } = shownAs(operation, operation.status)) => ({
@@ -483,7 +485,7 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
     const resume = stopGuard?.beginResume({ operationId: operation.id, route: 'decline' });
     const answer = await endBy(operation, page), after = read();
     // The saved purchase decides, not the answer: a No that ended nothing or whose outcome is unknown leaves the pause.
-    if (hasEnded(after) && !shownAs(after, after.status).outcomeUnknown) resume?.taken();
+    if (isEnded(after)) resume?.taken();
     return purchaseView(after, answer);
   }));
   router.post('/portal/api/purchase/:id/challenge', json, api(async (req) => {
@@ -644,7 +646,7 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
   router.post('/portal/api/purchase/:id/agreement/sign', json, api(async (req) => {
     const resume = resumeExplicit(req, 'agreement/sign');
     const r = await askClient(id(req), () => purchases.agreementSubmit({ operationId: id(req), token: token(req), agreementSignature: req.body?.agreementSignature === undefined ? undefined : sig(req.body.agreementSignature), anchorSignature: req.body?.anchorSignature === undefined ? undefined : sig(req.body.anchorSignature) }), () => savedOnly(req), () => meetStop(id(req), 'agreement/sign', resume));
-    if (r.verification) resume?.kept(); else resume?.taken();
+    if (r.verification && !isEnded(r.operation)) resume?.kept(); else resume?.taken();
     return purchaseView(r.operation);
   }));
   router.post('/portal/api/purchase/:id/completion/request', json, api(async (req) => {
@@ -682,13 +684,13 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
       return askClient(operation.id, () => purchases.protocolRecheck({ operationId: operation.id, token: token(req), ...(isResume && givenId ? { resumeSuspensionId: givenId } : {}) }), () => savedOnly(req),
         () => { meetStop(operation.id, 'protocol/recheck', resume); resuming = isResume; });
     };
-    // The click's own call. The suspended row goes only when the client took it: a refusal, a failure or a mere read leaves the row.
+    // The click's own call. The suspended row goes only when the client took it or the purchase ended: a refusal, a failure or a mere read leaves the row.
     // A click that is refused before its turn, or gave up its wait, took nothing and has nothing to put back.
     const resumed = async () => {
       let took = false;
       try {
         const result = await check();
-        took = result.verification?.outcome !== 'readback_only' && !purchases.status?.(operation.accountId, operation.id).recoveryHeld;
+        took = (result.verification?.outcome !== 'readback_only' || isEnded(result.operation)) && !purchases.status?.(operation.accountId, operation.id).recoveryHeld;
         return result;
       } finally { if (took) resume?.taken(); else if (resuming) resume?.kept(); resuming = false; }
     };

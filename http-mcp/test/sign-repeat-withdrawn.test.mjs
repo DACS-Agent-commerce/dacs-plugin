@@ -66,6 +66,22 @@ test('the stop file and a saved pause leave a withdrawn purchase as it is, and a
   assert.deepEqual([w.ended, await w.planStage()], [['withdrawn'], 'denied-unsigned']);
 });
 
+for (const [name, click, over] of [
+  ['clicked re-check', w => w.recheck({ resume: true }), view => assert.deepEqual([view.http, view.status, view.writesSuspended], [200, 'cancelled', false])],
+  ['step-by-step sign', w => w.post('agreement/sign'), view => assert.deepEqual([view.http, view.status, view.writesSuspended], [200, 'cancelled', false])],
+  ['clicked Start', w => w.post('intent/start', { address: w.buyer.address, buyerClick: true }), ({ http, error, message }) => assert.deepEqual([http, error, message], [409, ...OVER])],
+]) test(`a ${name} that ends a paused, withdrawn purchase lifts its pause`, async t => {
+  const w = await installedStart(t);
+  await w.clickStart();
+  await withdraw(w);
+  w.stopFile.create();
+  assert.equal((await w.recheck()).error, 'writes_stopped');
+  w.stopFile.remove();
+  assert.equal(w.paused(), true);
+  over(await click(w));
+  assert.deepEqual([w.purchase.status(), w.ended, w.paused(), await w.planStage()], ['cancelled', ['withdrawn'], false, 'denied-unsigned']);
+});
+
 test('a clicked Start itself ends a withdrawn purchase that no wallet fetched, and opens no new Start', async t => {
   const w = await installedStart(t);
   await w.clickStart();
