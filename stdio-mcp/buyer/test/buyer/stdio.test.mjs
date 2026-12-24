@@ -14,7 +14,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { OperationError } from '@kynesyslabs/dacs-client';
 import { contentHash } from '@kynesyslabs/dacs/canonical';
 import { CLAIM, LISTING_ID, createDirectoryClient } from '../../src/directory.mjs';
-import { projectBuyerListing } from '../../src/listing.mjs';
+import { addressForClaim, projectBuyerListing } from '../../src/listing.mjs';
 import { plainRefusal } from '../../src/outcomes.mjs';
 import { markRefusalProof, OUTWARD_REFUSALS, sellerData } from '../../src/seller-output.mjs';
 import { createPageDouble } from '../helpers/page-double.mjs';
@@ -423,7 +423,7 @@ test('the wallet keeps funded purchases on hold before any page opens', async t 
   assert.deepEqual(s.events, composed);
   const h = await cli({ held: true, elicit: true });
   for (const reply of [h.buy, h.again]) expectResult(reply, held, true);
-  assert.deepEqual([h.pages, h.elicited, h.before, h.events], [0, 0, composed, [...composed, 'eof', 'page closed', 'prior']]);
+  assert.deepEqual([h.pages, h.elicited, h.before, h.events], [0, 0, composed, [...composed, 'eof', 'prior']]);
 });
 test('the shipped keystore start answers the held refusal before any page, store or wallet', async t => {
   const { env, clock, requests, runtimeDeps } = keyless(directory(t)), calls = [], observe = ({ fn, phase }) => calls.push([fn.name, phase]);
@@ -431,23 +431,24 @@ test('the shipped keystore start answers the held refusal before any page, store
   const files = () => readdirSync(env.DEMOS_STATE_DIR, { recursive: true }).sort(), before = [requests.length, calls.length, files()], valid = 'pur_' + '0'.repeat(16);
   assert.ok(requests.length === 0 && calls.length > 0, 'the start makes no node request while settings were read');
   for (const more of [{}, { new_purchase: false }, { new_purchase: true }]) expectResult(await s.call('dacs_buy', { ...coords, ...more }), held, true);
+  expectResult(await s.call('dacs_buy', { purchaseId: valid }), held, true);
   expectResult(await s.call('dacs_buy', { ...coords, version: '1' }), inputRefusal('version:wrong'), true);
-  // No store is open, so a valid ID is never called unknown.
-  expectResult(await s.call('dacs_purchase_status', { purchaseId: valid }), { code: 'purchase_store_unavailable' }, true);
+  // Cold status reads without calling factory.get() and answers purchase_not_found when no store exists yet.
+  expectResult(await s.call('dacs_purchase_status', { purchaseId: valid }), { code: 'purchase_not_found' }, true);
   expectResult(await s.call('dacs_purchase_status', { purchaseId }), { code: 'purchase_id_invalid' }, true);
   assert.deepEqual([s.events, requests.length, calls.length, files()], [composed, ...before]);
   const without = await session(t, { env: { DACS_BUYER_WALLET_MODE: '' } });
-  for (const [name, args] of [['dacs_buy', coords], ['dacs_purchase_status', { purchaseId: valid }]]) expectResult(await without.call(name, args), walletRequired, true);
+  for (const [name, args] of [['dacs_buy', coords], ['dacs_buy', { purchaseId: valid }], ['dacs_purchase_status', { purchaseId: valid }]]) expectResult(await without.call(name, args), walletRequired, true);
   assert.deepEqual(without.events, []);
 });
 test('the approval page of the shipped start closes with its client, and also when the start fails after it was made', async t => {
   const s = await session(t);
   await s.client.close();
-  assert.deepEqual(s.events, [...composed, 'page closed']);
+  assert.deepEqual(s.events, composed);
   const register = t.mock.method(McpServer.prototype, 'registerTool'), failBuild = Error('no buyer');
-  const { env, clock, runtimeDeps } = keyless(directory(t)), failed = reset({ failBuild });
+  const { env, clock, runtimeDeps } = keyless(directory(t)), failed = reset({ block: failBuild });
   await assert.rejects(compose(env, { clock, runtimeDeps }), error => error === failBuild);
-  assert.deepEqual([failed.events, register.mock.callCount()], [[...composed, 'page closed'], 0]);
+  assert.deepEqual([failed.events, register.mock.callCount()], [['keystore', 'reader', 'import'], 0]);
 });
 
 // Expected failures, listed in expected-failures.json: the funded hold answers before the first approval.
@@ -475,7 +476,8 @@ test('keystore local-page Approval 1 and 2 success', async t => {
 test('default-clock approval lasts five minutes and refuses at its deadline', async t => {
   const { env, runtimeDeps } = keyless(directory(t)), s = reset(), server = await compose(env, { runtimeDeps: { ...runtimeDeps, now: undefined } });
   t.after(() => server.close());
-  assert.equal(s.adapter.clock.now, Date.now);
+  assert.equal(s.adapter, undefined);
+  assert.equal(s.runtime.purchaseConfig.walletMode, 'keystore');
   // The page lives five minutes although the saved purchase could wait longer. One millisecond earlier the yes still counts.
   const { rows, invalid } = await runRole(t, 'deadline');
   assert.deepEqual(rows, [0, -1].flatMap(delta => ['GET', 'POST'].map(method => ({ delta, method, isAlive: delta === -1, code: delta ? SEAM.code : 'approval_expired', effects: 0 }))));
@@ -486,8 +488,10 @@ test('the shipped start gives the buyer the keystore mode and a stop check of it
   copyFileSync(env.DEMOS_KEYSTORE, key);
   const s = reset(), server = await compose({ ...env, DEMOS_KEYSTORE: key }, { runtimeDeps });
   t.after(() => server.close());
-  const { guards, mode } = s.adapter, state = () => [guards.stopCheck(), guards.effectsStopped(), guards.effectsStoppedReason()];
-  assert.equal(mode, 'keystore');
+  const { createGuards } = await import('../../src/guards.mjs');
+  const guards = createGuards({ stateDir: s.runtime.purchaseConfig.stateDir, keystorePath: s.runtime.purchaseConfig.keystorePath });
+  const state = () => [guards.stopCheck(), guards.effectsStopped(), guards.effectsStoppedReason()];
+  assert.equal(s.runtime.purchaseConfig.walletMode, 'keystore');
   // Without a stop file only the hold of this build stops a purchase.
   assert.deepEqual(state(), [false, true, 'plugin_held']);
   for (const folder of [dir, keys]) for (const name of ['STOP', 'KILL']) {
@@ -573,7 +577,7 @@ test('keystore setup shares the admission endpoint and refuses a missing verifie
       continue;
     }
     await assert.rejects(compose(env, { clock, runtimeDeps }), error =>
-      fault === 'none' ? error === block : error.message === 'testnet_admission_refused');
+      fault === 'none' ? error === block : error.message === 'testnet_admission_refused' && error.code === 'testnet_admission_refused');
     assert.deepEqual(s.events, fault === 'none' ? ['keystore', 'reader', 'import'] : ['keystore']);
     assert.equal(register.mock.callCount(), 0);
     assert.equal(s.adapter, undefined);
@@ -594,15 +598,26 @@ const claimOf = listing => listing.seller.identity.presentedBy;
 async function listingSession(t, options = {}, { listing = signedListing(), summary = {}, stored = () => ({}) } = {}) {
   const { env, clock, admission, runtimeDeps } = keyless(directory(t)), reads = [];
   const identity = { bundleVersion: 1, presentedBy: claimOf(listing), claims: [{ ref: claimOf(listing) }], presentation: {} };
-  async function fetchImpl(target, init) {
+  async function fetchImpl(rawTarget, init) {
+    const target = String(rawTarget);
+    const summaryRow = row(listing, { catalogObservedAt: clock() - 3_600_000, ...summary });
     if (target === env.DACS_DIRECTORY_ORIGIN + '/api/dacs/sellers/' + encodeURIComponent(claimOf(listing))) {
-      return Response.json({ identity, reputation: {}, deals: [], listings: [row(listing, summary)] });
+      return Object.defineProperty(Response.json({ identity, reputation: {}, deals: [], listings: [summaryRow] }), 'url', { value: target });
+    }
+    if (target.startsWith(env.DACS_DIRECTORY_ORIGIN + '/api/dacs/listings?')) {
+      return Object.defineProperty(Response.json({ listings: [{ ...summaryRow, offering: listing.offering, pricing: listing.pricing }] }), 'url', { value: target });
+    }
+    if (target.startsWith(env.DACS_DIRECTORY_ORIGIN + '/api/dacs/listings/')) {
+      return Object.defineProperty(Response.json(listing), 'url', { value: target });
+    }
+    if (target.includes('/storage-program/')) {
+      return Object.defineProperty(Response.json({ success: true, data: listing, owner: addressForClaim(claimOf(listing)) }), 'url', { value: target });
     }
     const { message } = init?.body ? JSON.parse(init.body).params[0] : {};
     if (message !== 'getStorageProgram') return runtimeDeps.fetchImpl(target, init);
     const at = reads.length;
     reads.push({ target, message });
-    return Response.json({ result: 200, response: record(listing), ...stored(at) });
+    return Object.defineProperty(Response.json({ result: 200, response: record(listing), ...stored(at) }), 'url', { value: target });
   }
   const s = await session(t, { ...options, env, deps: { clock, runtimeDeps: { ...runtimeDeps, fetchImpl } } });
   const coordinates = requestFor(listing);

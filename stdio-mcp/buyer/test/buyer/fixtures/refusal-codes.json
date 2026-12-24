@@ -609,16 +609,6 @@
   ],
   "later": [
     {
-      "code": "purchase_allowlist_invalid",
-      "file": "buyer/src/server.mjs",
-      "test": "a payee outside the allowed list is refused and both checks are the same function"
-    },
-    {
-      "code": "purchase_held_unmatched",
-      "file": "buyer/src/outcomes.mjs",
-      "test": "a purchase held because its records do not match gets its own code and text"
-    },
-    {
       "code": "purchase_wallet_locked_reconcile_before_retry",
       "file": "buyer/src/wallet-seam.mjs",
       "test": "a locked wallet stops a new payment before signing or sending"
@@ -701,11 +691,6 @@
     }
   ],
   "messageOnly": [
-    {
-      "file": "buyer/src/server.mjs",
-      "code": "testnet_admission_refused",
-      "reason": "Checks runtime inputs at server start and never reaches a tool call."
-    },
     {
       "file": "buyer/src/chain-reader.mjs",
       "code": "testnet_admission_refused",

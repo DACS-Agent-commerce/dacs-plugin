@@ -281,7 +281,7 @@ test('dacs_buy with the purchase ID alone continues via resume, refuses bad or m
   const latched = Object.freeze({
     async buy() { factoryBuilt++; return dummyView; },
     async resume(arg) { factoryBuilt++; return adapter.resume(arg); },
-    async status(id) { return dummyView; },
+    async status() { return dummyView; },
   });
   const latchedCall = await connectTools(t, createBuyerServer({
     buyer: latched, directoryClient: { async search() { return { listings: [] }; } },

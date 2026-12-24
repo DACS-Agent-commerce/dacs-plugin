@@ -97,7 +97,7 @@ export function directory(t) {
 /** Use a local block pair and an address-only keystore. Reject unexpected reads. */
 export function keyless(dir, mismatch) {
   const key = join(dir, 'wallet.json');
-  fs.writeFileSync(key, JSON.stringify({ address: '0x' + 'b'.repeat(64) }));
+  fs.writeFileSync(key, JSON.stringify({ version: 1, address: '0x' + 'b'.repeat(64) }));
   const env = { DACS_BUYER_WALLET_MODE: 'keystore', DEMOS_STATE_DIR: dir, DEMOS_KEYSTORE: key,
     DEMOS_MCP_ENABLE_WRITES: '1', DEMOS_WALLET_MODE: 'purchase-only', DEMOS_NETWORK: 'testnet',
     DEMOS_RPC_URL: RPC, DACS_DIRECTORY_ORIGIN: DIRECTORY };

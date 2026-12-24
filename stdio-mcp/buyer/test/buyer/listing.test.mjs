@@ -9,7 +9,7 @@ import {privateKeyFromSeed, signedBytes} from '@kynesyslabs/dacs/crypto';
 import {identityBundleHash} from '@kynesyslabs/dacs/identity';
 import {chainCoords} from '../helpers/approval-child.mjs';
 import {refusal, runRole, SEAM} from '../helpers/server-runs.mjs';
-import {createListingVerifier, projectBuyerListing, purchaseGate, verifyComponent} from '../../src/listing.mjs';
+import {addressForClaim, createListingVerifier, projectBuyerListing, purchaseGate, verifyComponent} from '../../src/listing.mjs';
 import {protocolSupport} from '../../src/protocol-contract.mjs';
 import {registerDiscoveryTools} from '../../src/tools-discovery.mjs';
 import {sellerData, toToolResult} from '../../src/seller-output.mjs';
@@ -45,18 +45,31 @@ function discoveryTools({directory, chain, walletMode}) {
  * false, the simulated wallet stands in for the keystore actions. The shipped start never shows a Listing as for sale, so a case
  * about a Listing that is for sale asks for the reader's own result with `raw`.
  */
-async function connect(t, listing, {summary = row(listing), records = {[LOCATOR]: record(listing)}, headers = {}, simulated = true, raw = false} = {}) {
+async function connect(t, listing, {summary, records = {[LOCATOR]: record(listing)}, headers = {}, simulated = true, raw = false} = {}) {
   const {env, clock, runtimeDeps} = keyless(stateDirectory(t)), reads = [];
-  const claim = summary.seller.primaryClaim;
-  async function fetchImpl(url, init) {
+  const rowSummary = summary ?? row(listing, {catalogObservedAt: clock() - 3_600_000});
+  const claim = rowSummary.seller.primaryClaim;
+  async function fetchImpl(rawUrl, init) {
+    const url = String(rawUrl);
     if (url === origin + '/api/dacs/sellers/' + encodeURIComponent(claim)) {
       const identity = {bundleVersion: 1, presentedBy: claim, claims: [{ref: claim}], presentation: {}};
-      return Response.json({identity, reputation: {ignored: true}, deals: [], listings: [summary]}, {headers});
+      return Object.defineProperty(Response.json({identity, reputation: {ignored: true}, deals: [], listings: [rowSummary]}, {headers}), 'url', {value: url});
+    }
+    if (url.startsWith(origin + '/api/dacs/listings?')) {
+      return Object.defineProperty(Response.json({listings: [{...rowSummary, offering: listing.offering, pricing: listing.pricing}]}, {headers}), 'url', {value: url});
+    }
+    if (url.startsWith(origin + '/api/dacs/listings/')) {
+      return Object.defineProperty(Response.json(listing, {headers}), 'url', {value: url});
+    }
+    if (url.includes('/storage-program/')) {
+      const loc = url.split('/storage-program/')[1], rec = records[loc];
+      const data = typeof rec?.data === 'string' ? JSON.parse(rec.data) : rec?.data;
+      return Object.defineProperty(Response.json(data ? {success: true, data, owner: addressForClaim(claim)} : {success: false}), 'url', {value: url});
     }
     const {message, data} = JSON.parse(init.body).params[0];
     if (message === 'getStorageProgram') {
       reads.push(data.storageAddress);
-      return Response.json({result: 200, response: records[data.storageAddress] ?? null});
+      return Object.defineProperty(Response.json({result: 200, response: records[data.storageAddress] ?? null}), 'url', {value: url});
     }
     return runtimeDeps.fetchImpl(url, init);
   }

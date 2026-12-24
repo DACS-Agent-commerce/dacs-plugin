@@ -121,7 +121,7 @@ const REAPPROVE = 'session_gone_reapprove';
  * `{code, message}`, the view says what it means. `historyMark` is the history length right before that request. Without it the view says only
  * what the saved purchase proves, and never that something was refused. A `message` is the caller's own fixed text, never an error's.
  */
-export function createPurchaseViewMapper({ readers, guard, guards, clock, handoffTtlMs, outcomeOf }) {
+export function createPurchaseViewMapper({ readers, guard, guards, clock, handoffTtlMs, outcomeOf, heldStep }) {
   return function mapPurchaseView(operation, { historyMark, clientResult } = {}) {
     const { id: purchaseId, status, createdAt } = operation, protocol = operation.state?.protocol ?? {}, history = historyOf(readers, purchaseId);
     const whole = earlierAttemptsOf(history), isUntouched = !whole.possibleDispatch, isAgreeing = status === 'agreement_pending';
@@ -140,7 +140,7 @@ export function createPurchaseViewMapper({ readers, guard, guards, clock, handof
     const answered = outcomeOf(clientResult ?? { code: reapprovalRequired && !reapprovalClosed ? undefined : retained }, {
       earlierAttempts: isLocal && !isUntouched ? whole : earlierAttemptsOf(history, historyMark),
       context: { knownPurchase: true, handoffExpired: Number.isSafeInteger(handoffEnd) && clock.now() >= handoffEnd, recordedSuspension: protocol.sellerSuspension,
-        reapprovalRequired, reapprovalClosed, stopReason: clientResult && guards.effectsStoppedReason() },
+        reapprovalRequired, reapprovalClosed, stopReason: clientResult && guards.effectsStoppedReason(), heldStep: typeof heldStep === 'function' ? heldStep(purchaseId) : null },
     });
     const kept = (cls, code, retry, transportInvoked = isUntouched ? false : null) => Object.freeze({ class: cls, code, retry, transportInvoked });
     const savedOutcome = () => {
@@ -149,8 +149,8 @@ export function createPurchaseViewMapper({ readers, guard, guards, clock, handof
       if (answered.class === 'readback-only') return answered;
       return kept(isAgreeing && isUntouched && approvalDeadlineMs(operation) > clock.now() ? 'progress' : 'unknown', isAgreeing ? 'purchase_in_progress' : status, 'resume');
     };
-    const ending = clientResult && answered.code === 'writes_stopped' ? null : endingOf(operation, history);
-    const outcome = ending ? kept('readback-only', ending.code, 'none') : clientResult ? answered : savedOutcome();
+    const isUnmatched = answered.code === 'purchase_held_unmatched', ending = isUnmatched || (clientResult && answered.code === 'writes_stopped') ? null : endingOf(operation, history);
+    const outcome = isUnmatched ? answered : ending ? kept('readback-only', ending.code, 'none') : clientResult ? answered : savedOutcome();
     const isUnpaidOrder = ending?.code === 'order_recorded_never_paid', labels = purchaseLabels(operation);
     const given = clientResult instanceof Error ? undefined : clientResult?.message;
     const approval1Approved = Boolean(protocol.sessionBegin?.body || protocol.sessionDelegation || protocol.planned);
@@ -161,7 +161,7 @@ export function createPurchaseViewMapper({ readers, guard, guards, clock, handof
         2: protocol.nativePaymentLaneIssued === true ? 'approved' : status === 'awaiting_approval' ? 'open' : 'none' }),
       labels: isUnpaidOrder ? Object.freeze({ ...labels, status: ending.text }) : labels,
       next: outcome.retry !== 'resume' ? 'none' : reapprovalClosed && outcome.class !== 'suspended' ? 're-approve' : 'resume',
-      message: typeof given === 'string' ? given : ending?.text ?? (canCarry ? toolRefusal(clientResult).message : null) ?? null,
+      message: typeof given === 'string' ? given : isUnmatched ? plainRefusal('purchase_held_unmatched') : ending?.text ?? (canCarry ? toolRefusal(clientResult).message : null) ?? null,
     });
     return canCarry && !ending && typeof given !== 'string' ? carryRefusalProof(view, clientResult) : view;
   };
@@ -571,7 +571,7 @@ export function createBuyerAdapter({ accountId, service, protocol, readers, getL
     anchorPermit?.withStep, savedPurchases?.savePurchase, savedPurchases?.getPurchase, savedPurchases?.saveCharge, savedPurchases?.getCharge);
   demand(isObject(binding), 'buyer_operation_refused');
   const gates = createPurchaseGates({ service, journal, assertPayeeAllowed });
-  const mapPurchaseView = createPurchaseViewMapper({ readers, guard, guards, clock, handoffTtlMs: PURCHASE_HANDOFF_TTL_MS, outcomeOf });
+  const mapPurchaseView = createPurchaseViewMapper({ readers, guard, guards, clock, handoffTtlMs: PURCHASE_HANDOFF_TTL_MS, outcomeOf, heldStep: id => reconciliation?.heldStep?.(id) ?? null });
   const pages = { page, terminal, guards, clock, showDecisionPage: showDecisionPage.bind({ page, terminal, guards, clock }) };
   const runStepFrame = createStepFrame({ readers, walletFor, guard, lane, reconciliation, journal, clock, gates });
   const { start, startWork, endUnsentStart } = createStart({ accountId, service, readers, guard, guards, lane, journal, binding, anchorPermit, savedPurchases, pages, mapPurchaseView, runStepFrame });

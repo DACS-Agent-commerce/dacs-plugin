@@ -154,10 +154,10 @@ function makeMatchingOpenJobs(db, accountId, jobLookup, operationIsOver) {
   };
 }
 
-/** Shared lazy display and purchase verification port, keyed by the server's config object. */
-export function listingPortFor(config, seams = {}) {
+const DISPLAY_SOURCES = Object.freeze({ listings: Object.freeze({ isRegistered() { throw invalid('listings'); } }), purchases: Object.freeze({ findByJobId() { throw invalid('purchases'); } }), participantImplementations: Object.freeze({ entriesFor() { throw invalid('participantImplementations'); } }) });
+function createListingPort(config, seams, display) {
   if (!isObject(config)) throw invalid('config');
-  if (listingPorts.has(config)) return listingPorts.get(config);
+  if (!display && listingPorts.has(config)) return listingPorts.get(config);
   if (!isObject(seams)) throw invalid('seams');
   const fetchImpl = seams.fetchImpl === undefined ? globalThis.fetch : seams.fetchImpl, directoryFetchImpl = seams.directoryFetchImpl === undefined ? fetchImpl : seams.directoryFetchImpl;
   const chainFetchImpl = seams.chainFetchImpl === undefined ? fetchImpl : seams.chainFetchImpl, clock = seams.clock === undefined ? { now: Date.now } : seams.clock;
@@ -205,15 +205,15 @@ export function listingPortFor(config, seams = {}) {
     const createdOwner = nodeWallet.createNodeTransportOwner({ endpoint, transportAuthority: TRANSPORT_AUTHORITY, fetchImpl, chainIdentity: snap.chainIdentity });
     owner = createdOwner;
     try {
-      const claim = () => currentAtt?.ownClaim ?? null, authority = nodeWallet.createNodeAuthorityCapability({ owner: createdOwner, claim });
-      const sdkRead = dacsClient.createAuthorityReader({ authority, identityRecord: TP1_APPROVED_IDENTITY_RECORD, claim, ...portSources });
-      const readAuthority = scope => authorityScope.run({ sessionId: scope?.sessionId ?? null, attachment: currentAtt }, () => sdkRead(scope));
+      const claim = display ? () => null : () => currentAtt?.ownClaim ?? null, authority = nodeWallet.createNodeAuthorityCapability({ owner: createdOwner, claim });
+      const sdkRead = dacsClient.createAuthorityReader({ authority, identityRecord: TP1_APPROVED_IDENTITY_RECORD, claim, ...(display ? DISPLAY_SOURCES : portSources) });
+      const readAuthority = display ? sdkRead : scope => authorityScope.run({ sessionId: scope?.sessionId ?? null, attachment: currentAtt }, () => sdkRead(scope));
       const binding = await bindStdioTestnet({ local: createdOwner.currentLocal(), readAuthority });
       if (closed) throw closedNow();
       const directory = dacsClient.createDirectoryClient({ origin: snap.directoryOrigin, fetchImpl: directoryFetchImpl });
       const chain = demosSub.createDemosPublicChainReader({ rpcUrl: endpoint, network: snap.network, pinnedIdentity: snap.chainIdentity, fetchImpl: chainFetchImpl });
       const rawVerifier = dacsClient.createListingVerifier({ directory, chain, now: () => clock.now(), admission: { binding, currentLocal: createdOwner.currentLocal } });
-      const verifier = Object.freeze({ async verify(request) {
+      const verifier = display ? rawVerifier : Object.freeze({ async verify(request) {
         const isDisplay = displayScope.getStore() === true, att = isDisplay ? null : currentAtt, verdict = await rawVerifier.verify(request);
         const coords = Array.isArray(verdict?.checks) ? verdict.checks.filter(c => c?.name === 'directory-coordinates-match') : [];
         if (!isDisplay && att && currentAtt === att && att.open && !att.closeSignal.aborted && request?.fresh !== false && verdict?.transactable === true
@@ -233,11 +233,14 @@ export function listingPortFor(config, seams = {}) {
     close: () => closePromise ??= (closed = true, currentAtt && (currentAtt.open = false, currentAtt = null),
       (async () => { if (pending) await pending.catch(() => {}); const target = owner; owner = null; if (target) await target.close(); })()),
   });
+  if (display) return port;
   portInternals.set(port, { portSources, runDisplay: work => displayScope.run(true, work),
     attach(att) { currentAtt = att; }, detach(att) { if (currentAtt === att) { att.open = false; currentAtt = null; } } });
   listingPorts.set(config, port);
   return port;
 }
+export const listingPortFor = (config, seams = {}) => createListingPort(config, seams, false);
+export const createDisplayListingVerifier = (config, seams = {}) => createListingPort(config, seams, true);
 
 function makeDelegatedCommands({ db, accountId, address, ownClaim, binding, closer, stopped, createDelegatedPurchaseApprovalReader }) {
   const selectRow = db.prepare("SELECT id, terms, terms_hash, withdrawn_at FROM operations WHERE id = ? AND account_id = ? AND kind = 'purchase'");

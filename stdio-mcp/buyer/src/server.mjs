@@ -5,7 +5,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 import { OperationError } from '@kynesyslabs/dacs-client';
 import { createDirectoryClient } from './directory.mjs';
-import { isSellerAnswer, noteRefusal, toToolError, toToolResult, validDirectoryDiagnostic } from './seller-output.mjs';
+import { isSellerAnswer, markRefusalProof, noteRefusal, toToolError, toToolResult, validDirectoryDiagnostic } from './seller-output.mjs';
 import { checkedInput, coordinates, InvalidInput, registerDiscoveryTools } from './tools-discovery.mjs';
 
 /** The complete set of tools offered by the buyer server. */
@@ -139,7 +139,7 @@ export function watchClientClose({ server: protocol }, controller) {
 async function verifiedInputs(runtime, now) {
   const { admission, rpcUrl, fetchImpl, directory, config } = runtime;
   if (typeof admission?.admit !== 'function' || typeof fetchImpl !== 'function' ||
-      typeof rpcUrl !== 'string' || rpcUrl !== config.rpcUrl) throw Error('testnet_admission_refused');
+      typeof rpcUrl !== 'string' || rpcUrl !== config.rpcUrl) throw Object.assign(Error('testnet_admission_refused'), { code: 'testnet_admission_refused' });
   const { createChainReader } = await import('./chain-reader.mjs');
   const chain = createChainReader({ admission, rpcUrl, fetchImpl });
   const { createListingVerifier } = await import('./listing.mjs');
@@ -160,18 +160,40 @@ export async function createBuyerServerFromEnv(env, options = {}) {
     return createServer({ directoryClient, getListing }, noModeHandler(), noModeHandler());
   }
   const { terminal = createApprovalTerminal(), runtimeDeps, clock = Date.now } = options;
-  const { createPurchaseRuntime } = await import('./runtime.mjs');
+  const { createPurchaseRuntime, createPurchaseFactory, createDisplayListingVerifier, createPayeeAllowlist } = await import('./runtime.mjs');
   const runtime = await createPurchaseRuntime(env, runtimeDeps);
   const { directory, verifier } = await verifiedInputs(runtime, clock);
-  const { stateDir, keystorePath } = runtime.config, { getListing } = verifier, disconnect = new AbortController();
-  const { createBuyerAdapter, unboundPurchasePorts } = await import('./buyer-adapter.mjs');
-  const { createPageApproval } = await import('./page.mjs'), { createGuards } = await import('./guards.mjs');
-  const page = stopWithClient(createPageApproval({ now: clock }), disconnect.signal);
-  disconnect.signal.addEventListener('abort', () => void page.close(), { once: true });
+  const { purchaseConfig, fetchImpl } = runtime, { getListing } = verifier, disconnect = new AbortController();
+  const seams = { terminal, getListing, clock: { now: clock }, disconnect, stopWithClient, fetchImpl, directoryFetchImpl: fetchImpl, chainFetchImpl: fetchImpl };
+  let factory, display, coldStatus;
+  const checkClosed = () => { if (disconnect.signal.aborted) throw Error('purchase_composition_closed'); };
+  const runPurchase = async call => {
+    const [{ requirePurchaseRuntime }, { STDIO_PURCHASE_ACTIVATION }, { assertPurchaseRpcEndpoint }, { assertDailyLimit }, { createGuards }] = await Promise.all([
+      import('./runtime-floor.mjs'), import('./activation.mjs'), import('./rpc-binding.mjs'), import('./daily-limit.mjs'), import('./guards.mjs')]);
+    try { requirePurchaseRuntime(); } catch (cause) { throw markRefusalProof(Object.assign(Error(cause.message, { cause }), { code: 'runtime_unsupported' }), 'before-approval'); }
+    if (STDIO_PURCHASE_ACTIVATION !== 'testnet-tp1') throw new OperationError('funded_purchase_unavailable', 'funded_purchase_unavailable');
+    assertPurchaseRpcEndpoint(purchaseConfig.chainRpcUrl, { network: purchaseConfig.network });
+    assertDailyLimit(purchaseConfig, clock());
+    try { createPayeeAllowlist(purchaseConfig.recipientAllowlist); } catch { throw new OperationError('purchase_allowlist_invalid', 'purchase_allowlist_invalid'); }
+    if (createGuards({ stateDir: purchaseConfig.stateDir, keystorePath: purchaseConfig.keystorePath }).stopCheck()) throw new OperationError('writes_stopped', 'writes_stopped');
+    const { stepFeeCeilings } = factory ? {} : await import('./fee-ceilings.mjs');
+    factory ??= createPurchaseFactory(purchaseConfig, { ...seams, stepFeeCeilings });
+    if (disconnect.signal.aborted) void factory.close();
+    return call((await factory.get()).adapter);
+  };
+  const buyer = Object.freeze({ buy: coords => runPurchase(a => a.buy(coords)), resume: input => runPurchase(a => a.resume(input)),
+    status: async id => (coldStatus ??= (await import('./cold-status.mjs')).createColdStatus(purchaseConfig, pid => factory?.heldStep(pid) ?? null))(id) });
+  const projectListing = async (result, request) => {
+    const [{ projectBuyerListing }, { STDIO_PURCHASE_ACTIVATION }] = await Promise.all([import('./listing.mjs'), import('./activation.mjs')]);
+    return projectBuyerListing(result, { request, activation: STDIO_PURCHASE_ACTIVATION, mode: 'keystore', verifier: { async verify(asked) {
+      checkClosed(); const ready = await (display ??= createDisplayListingVerifier(purchaseConfig, seams)).ready().catch(() => { throw Error('display verifier unavailable'); });
+      checkClosed(); const verdict = await ready.verifier.verify(asked); checkClosed(); return verdict;
+    } } });
+  };
+  disconnect.signal.addEventListener('abort', () => { void factory?.close(); void display?.close(); }, { once: true });
   try {
-    const guards = createGuards({ stateDir, keystorePath });
-    const buyer = createBuyerAdapter({ ...unboundPurchasePorts(), getListing, page, terminal, guards, mode: 'keystore', clock: { now: clock } });
-    const registered = createBuyerServer({ buyer, directoryClient: directory, getListing, projectListing: neverForSale });
+    const registered = createBuyerServer({ buyer, directoryClient: directory, getListing, projectListing }), closeServer = registered.close.bind(registered);
+    registered.close = async () => { disconnect.abort(); await Promise.all([closeServer(), factory?.close(), display?.close()]); };
     watchClientClose(registered, disconnect);
     return registered;
   } catch (error) {
@@ -179,10 +201,6 @@ export async function createBuyerServerFromEnv(env, options = {}) {
     throw error;
   }
 }
-
-/** Shows a Listing as not for sale. It keeps the reader's own reasons and can only take an offer away. */
-const neverForSale = async result => ({ ...result, purchasable: false, fundedPurchaseAvailable: false,
-  purchaseReason: result.purchaseReason ?? 'funded_purchase_unavailable' });
 
 async function main() {
   const registered = await createBuyerServerFromEnv(process.env);

@@ -47,13 +47,14 @@ export function earlierAttemptsOf(history, historyMark) {
  */
 export function outcomeOf(given, { earlierAttempts, context } = {}) {
   const hasEarlier = earlierAttempts?.possibleDispatch !== false || earlierAttempts.retainedWork !== false;
-  const { knownPurchase, handoffExpired, recordedSuspension, reapprovalRequired, reapprovalClosed, stopReason } = context ?? {};
+  const { knownPurchase, handoffExpired, recordedSuspension, reapprovalRequired, reapprovalClosed, stopReason, heldStep } = context ?? {};
   const answer = isClientAnswer(given) ? ANSWERS[given.answerClass] : null;
   // The client's own refusal, without a class, was raised on this computer.
   const isUnsent = given instanceof OperationError && given.answerClass === undefined && !hasEarlier;
   const code = codeOf(answer ? { code: given.code } : given), transportInvoked = answer ? answer[2] : isUnsent ? false : null;
   const outcome = (cls, itsCode, retry, more) => Object.freeze({ class: cls, code: itsCode, ...more, retry, transportInvoked });
 
+  if (heldStep === 'unmatched-reservation') return Object.freeze({ class: 'held', code: 'purchase_held_unmatched', retry: 'none', transportInvoked: null });
   if (recordedSuspension) {
     const cause = CAUSES.find(known => known === recordedSuspension.cause);
     return outcome('suspended', STOPS.includes(cause) ? STOPPED : cause ?? 'operation_suspended', 'resume', cause && { cause });

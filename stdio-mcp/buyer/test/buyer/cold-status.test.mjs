@@ -281,13 +281,19 @@ test('any number of status reads leaves a held purchase held, with its debit and
   const read = async () => { for (let time = 0; time < 10; time++) assert.deepEqual((({verified, purchaseId: shown}) => [verified, shown])(await status(id)), [false, id]); };
   const before = structuredClone(facts());
   assert.equal(before[3], null);
+  assert.notEqual((await status(id)).outcome.code, 'purchase_held_unmatched');
   await read();
   assert.deepEqual(facts(), before);
 
   await w.run();
   const held = structuredClone(facts());
-  assert.equal(typeof held[3], 'string');
+  assert.equal(held[3], 'unmatched-reservation');
   assert.deepEqual([held[4], held[5]], [held[3], ['open', 'open']]);
+  const heldView = await status(id);
+  assert.deepEqual(heldView.outcome, {class: 'held', code: 'purchase_held_unmatched', retry: 'none', transportInvoked: null});
+  assert.equal(heldView.next, 'none');
+  assert.equal(heldView.verified, false);
+  assert.equal(heldView.message, 'This purchase is held, because the records about it on this computer do not match. Nothing more is signed or sent for it, and its reserved amount stays reserved. It cannot be resolved by hand yet.');
   await read();
   assert.deepEqual(facts(), held);
 });

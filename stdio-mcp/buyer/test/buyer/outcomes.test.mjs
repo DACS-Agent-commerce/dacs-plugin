@@ -279,3 +279,43 @@ test('each plain refusal has its text and no raw error', () => {
   assert.equal(saved().view({ clientResult: { code: 'unavailable', message: 'A fixed text.' } }).message, 'A fixed text.');
   assert.equal(saved().view({ clientResult: Object.assign(seller, { message: 'the seller wrote this' }) }).message, null);
 });
+
+test('a purchase held because its records do not match gets its own code and text', () => {
+  const expectedText = 'This purchase is held, because the records about it on this computer do not match. Nothing more is signed or sent for it, and its reserved amount stays reserved. It cannot be resolved by hand yet.';
+  assert.equal(plainRefusal('purchase_held_unmatched'), expectedText);
+
+  // Direct outcomeOf check.
+  assert.deepEqual(
+    outcomeOf({ code: 'agreement_pending' }, { earlierAttempts: { possibleDispatch: false, retainedWork: false }, context: { heldStep: 'unmatched-reservation' } }),
+    { class: 'held', code: 'purchase_held_unmatched', retry: 'none', transportInvoked: null },
+  );
+
+  // Live heldStep lookup in createPurchaseViewMapper: before hold -> held -> after close.
+  let currentStep = null;
+  const operation = {
+    id, status: 'awaiting_approval', createdAt: new Date(10_000).toISOString(), expiresAt: new Date(60_000).toISOString(),
+    terms: { domain: { chainIdentity: 'b'.repeat(64) } }, state: { protocol: { stage: 'agreement-anchored', planned: {} } },
+  };
+  const map = createPurchaseViewMapper({
+    readers: { operation: () => operation, history: () => [{ seq: 1, type: 'created', data: {} }] },
+    guard: {}, guards: { effectsStoppedReason: () => null }, clock: { now: () => 20_000 },
+    handoffTtlMs: 86_400_000, outcomeOf, heldStep: asked => (asked === id ? currentStep : null),
+  });
+  const before = map(operation);
+  assert.notEqual(before.outcome.code, 'purchase_held_unmatched');
+  assert.equal(before.message, null);
+
+  currentStep = 'unmatched-reservation';
+  const held = map(operation);
+  assert.deepEqual(held.outcome, { class: 'held', code: 'purchase_held_unmatched', retry: 'none', transportInvoked: null });
+  assert.equal(held.next, 'none');
+  assert.equal(held.message, expectedText);
+
+  // Another step name does not map to purchase_held_unmatched.
+  currentStep = 'anchor-readback-unavailable';
+  assert.notEqual(map(operation).outcome.code, 'purchase_held_unmatched');
+
+  // After close, heldStep returns null and the view maps normally again.
+  currentStep = null;
+  assert.deepEqual(map(operation), before);
+});
