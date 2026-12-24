@@ -1080,12 +1080,13 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
   }
   const purchases = Object.freeze(facade);
   // A seller session's two begin steps for the buyer `accountId` and `wallet`, behind the same admission as a purchase
-  // action; throws TypeError for any other action, and not_found before anything is reserved when the purchase is another
-  // buyer's.
+  // action; throws TypeError for any other action, not_found when the purchase is another buyer's, and writes_stopped when
+  // the stop check answers true, all before anything is reserved.
   async function dispatchBuyerBegin({ accountId, wallet, action, args }) {
     assertBeginAction(action);
     const buyer = admitBuyer(action, args);
     if (buyer.accountId !== accountId || buyer.wallet !== wallet) throw notFound();
+    if (stopped?.()) throw new OperationError('writes_stopped', 'host stop refused: writes_stopped');
     admitEffect({ operationId: args.operationId, accountId, wallet, effect: action });
     return sellerGate.dispatchBuyerBegin({ accountId, wallet, action, args });
   }

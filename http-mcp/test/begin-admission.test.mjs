@@ -150,17 +150,31 @@ test('the begin step of a purchase Start', async (t) => {
     assert.equal(own.row().state, 'active');
   });
 
-  await t.test('with the stop file set neither step runs, and the client keeps a purchase stopped at its accept suspended after that', async () => {
-    const own = await order(), later = await order(), signature = await own.sign((await own.request()).message), before = asked(), stop = join(h.dataDir, 'KILL');
+  await t.test('with the stop file set neither step reserves or writes over the real route, and both purchases go on through accept once the file is gone', async () => {
+    const own = await order(), later = await order(), stop = join(h.dataDir, 'KILL'), { switchOn } = h.app.services;
+    const first = await own.post('start', { address: own.wallet }), { intent } = first.body.start;
+    assert.deepEqual([first.status, first.body.error], [200, undefined]);
+    const signature = await own.sign(first.body.start.resume.message);
+    const before = asked(), saved = await everything();
     writeFileSync(stop, '');
     try {
-      for (const work of [own.accept(signature), later.request()]) assert.equal((await refusalOf(work)).code, 'writes_stopped');
+      const stoppedStart = await later.post('start', { address: later.wallet });
+      assert.deepEqual([stoppedStart.status, stoppedStart.body.error, switchOn.starts.current(later.id)], [409, 'writes_stopped', null], 'first step refused over the route');
+      const stoppedBegin = await own.post('begin', { intent: intent.id, buyerProofSignature: signature });
+      assert.deepEqual([stoppedBegin.status, stoppedBegin.body.error], [409, 'writes_stopped'], 'second step refused over the route');
+      assert.equal((await refusalOf(later.request({ accountId: own.accountId }))).code, 'not_found', 'buyer comparison still precedes the stop check');
     } finally { rmSync(stop); }
-    assert.deepEqual([own.saved().body, own.saved().claim, later.saved()], [undefined, undefined, undefined], 'no signature and no message was saved');
-    assert.equal(h.app.services.ops.get(own.accountId, own.id).state.protocol.sellerSuspension.cause, 'writes_stopped');
-    assert.equal((await refusalOf(own.accept(signature))).code, 'invalid_state');
-    assert.deepEqual(asked(before), NOTHING);
-    assert.equal((await later.request()).message, later.saved().buyerProofMessage, 'a purchase the stop did not reach at its accept goes on');
+    assert.deepEqual([later.row(), later.saved(), own.saved().body, own.saved().claim], [undefined, undefined, undefined, undefined], 'nothing was reserved or saved while stopped');
+    assert.deepEqual([h.app.services.ops.get(own.accountId, own.id).state.protocol.sellerSuspension, h.app.services.ops.get(later.accountId, later.id).state.protocol.sellerSuspension], [undefined, undefined], 'no suspension was saved');
+    assert.deepEqual([await everything(), asked(before)], [saved, NOTHING], 'no row in any table, no journal entry and no seller or wallet request');
+
+    const ownAccepted = await own.post('begin', { intent: intent.id, buyerProofSignature: signature });
+    assert.deepEqual([ownAccepted.status, ownAccepted.body.error, own.saved().claim], [200, undefined, seller.delegatedClaim], 'the purchase stopped at its second step goes on through accept');
+    const laterStarted = await later.post('start', { address: later.wallet });
+    assert.deepEqual([laterStarted.status, laterStarted.body.error], [200, undefined], 'the purchase stopped at its first step starts once the stop is gone');
+    const laterSig = await later.sign(laterStarted.body.start.resume.message);
+    const laterAccepted = await later.post('begin', { intent: laterStarted.body.start.intent.id, buyerProofSignature: laterSig });
+    assert.deepEqual([laterAccepted.status, laterAccepted.body.error, later.saved().claim], [200, undefined, seller.delegatedClaim], 'the purchase stopped at its first step goes on through accept');
   });
 
   await t.test('after a restart every begin call is refused, whatever was saved before it, and nothing is signed, sent or reserved', async () => {
