@@ -1736,8 +1736,10 @@ test('through the real server a purchase without a usable daily limit gives its 
     jobs: cases.map(({ env }) => ({ env, calls: [['dacs_buy', coords], ['dacs_buy', { purchaseId }], ['dacs_purchase_status', { purchaseId }]] })) });
   for (const [index, { name, code, status, isAsked, hasText, h, env, before }] of cases.entries()) await t.test(name, () => {
     const buys = results[index].slice(0, 2), [saved] = results[index].slice(2), text = hasText && OUTWARD_REFUSALS[code];
-    for (const { answer, opened, databases, requests, links } of buys) {
-      expectResult(answer, text ? { code, message: text } : { code }, true);
+    for (const [at, { answer, opened, databases, requests, links }] of buys.entries()) {
+      // The second request names a purchase that this wallet has not saved: a limit refusal is the code alone. Without a keystore nothing is looked up.
+      const hasSentence = text && (at === 0 || code === 'keystore_address_unavailable');
+      expectResult(answer, hasSentence ? { code, message: text } : { code }, true);
       assert.deepEqual([requests > 0, databases, links, opened.includes(env.DEMOS_KEYSTORE)], [isAsked, [], 0, isAsked]);
     }
     // A saved purchase is still looked up, whatever the limit is.
