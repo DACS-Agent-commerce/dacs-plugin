@@ -27,10 +27,10 @@ const allowed = {
   // Its loader functions are in listing-floor-loader.mjs, which this Node runs in a thread of its own.
   'test/floor/listing-reader-floor.test.mjs': {replaces: 'nothing: three imports of the server are noted and run', names: [], preloads: []},
   // It watches what the factory builds, and the factory as the server makes it. Every real function runs.
-  'test/helpers/construction-observer-hook.mjs': {replaces: 'nothing: it notes the calls of eight functions of the purchase factory and of the factory itself',
+  'test/helpers/construction-observer-hook.mjs': {replaces: 'nothing: it notes the calls of nine functions of the purchase factory and of the factory itself',
     names: ['*?of=*', '../../*', '../fixtures/construction-observed.mjs', './', './buyer-adapter.mjs', './enrollment-source.mjs', './keystore-address.mjs',
-      './purchase-store.mjs', './reconcile.mjs', './runtime.mjs', './wallet-for.mjs', 'buildPurchaseService', 'createAnchorPermitPort', 'createBuyerAdapter',
-      'createPurchaseFactory', 'createReconciliation', 'createWalletFor', 'openPurchaseStore', 'openStdioEnrollmentSource', 'readKeystoreAddress', 'src/runtime.mjs',
+      './purchase-store.mjs', './reconcile.mjs', './runtime.mjs', './step-wallet.mjs', './wallet-for.mjs', 'buildPurchaseService', 'createAnchorPermitPort', 'createBuyerAdapter',
+      'createPurchaseFactory', 'createReconciliation', 'createStepSessionOpener', 'createWalletFor', 'openPurchaseStore', 'openStdioEnrollmentSource', 'readKeystoreAddress', 'src/runtime.mjs',
       'src/server.mjs'], preloads: []},
   // It loads the runtime a second time, for one refusal. The runtime of every other test keeps the installed client.
   'test/helpers/enrollment-missing-hook.mjs': {replaces: "the client's enrollment module by one without its reader, for a second copy of the purchase runtime only",

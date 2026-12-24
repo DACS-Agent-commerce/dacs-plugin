@@ -6,5 +6,5 @@ const of = new URL(import.meta.url).searchParams.get('of');
 export const {
   openPurchaseStore, buildPurchaseService, createAuthorityJobLookup, createAnchorPermitPort, createBuyerAdapter, createReconciliation, createSettlementEvidence,
   withSettlementHistory, readKeystoreAddress, createWalletFor, openStdioEnrollmentSource, createPurchaseFactory, createPurchaseRuntime, createDisplayListingVerifier,
-  createPayeeAllowlist,
+  createPayeeAllowlist, createStepBoundaryRouter, createStepSessionOpener, stepBridgeFor,
 } = observedExports(of, await import(new URL(`../../src/${of}`, import.meta.url)));

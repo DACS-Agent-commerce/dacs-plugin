@@ -16,7 +16,7 @@ const WATCHED = {
   'src/runtime.mjs': {
     './purchase-store.mjs': ['openPurchaseStore', 'buildPurchaseService'], './buyer-adapter.mjs': ['createAnchorPermitPort', 'createBuyerAdapter'],
     './reconcile.mjs': ['createReconciliation'], './keystore-address.mjs': ['readKeystoreAddress'], './wallet-for.mjs': ['createWalletFor'],
-    './enrollment-source.mjs': ['openStdioEnrollmentSource'],
+    './enrollment-source.mjs': ['openStdioEnrollmentSource'], './step-wallet.mjs': ['createStepSessionOpener'],
   },
   'src/server.mjs': { './runtime.mjs': ['createPurchaseFactory'] },
 };

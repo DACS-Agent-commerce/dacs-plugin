@@ -1472,18 +1472,24 @@ test('invalid enrollment or saved job evidence stops at its first failed check',
   const { readers } = await w.factory.get(), [{ value: { accountId, service } }] = construction.named('buildPurchaseService');
   const { operation: { id } } = await service.prepare({ accountId, ...w.request, idempotencyKey: 'TEST-own-job', protocol: OFFLINE_AGREEMENT_MODE }), { jobId } = readers.operation(id).terms.protocol;
   const { binding, owner } = await listingPortFor(w.purchaseConfig).ready(), participants = [`did:demos:agent:${w.address.slice('0x'.length)}`, SELLER.claim];
-  /** Ask the factory's own authority for both parties, and count the readers that opened and closed for it and the proofs that the node gave. */
-  async function admit(sessionId) {
+  /** Settles `work`, and counts the readers that opened and closed for it and the proofs that the node gave. */
+  async function count(work) {
     const [opened, closed, proofs] = [construction.named('openEnrollmentReader').length, construction.named('closeEnrollmentReader').length, asked.node.filter(message => message === PROOF).length];
-    const { code } = await settle(wire.assertTp1Authority(binding, owner.currentLocal(), participants, sessionId));
-    return [code, construction.named('openEnrollmentReader').length - opened, construction.named('closeEnrollmentReader').length - closed, asked.node.filter(message => message === PROOF).length - proofs];
+    const { code, value } = await settle(work);
+    return [code ?? value, construction.named('openEnrollmentReader').length - opened, construction.named('closeEnrollmentReader').length - closed, asked.node.filter(message => message === PROOF).length - proofs];
   }
-  const NOBODY = ['tp1_participant_profile_mismatch', 0, 0, 0];
-  assert.deepEqual([await admit(undefined), await admit('job_unknown')], [NOBODY, NOBODY], 'without the job of a saved purchase nobody is asked');
+  /** Asks the factory's own authority for both parties of one job. */
+  const admit = sessionId => count(wire.assertTp1Authority(binding, owner.currentLocal(), participants, sessionId));
+  // The last character of a well-formed job ID is another one here, so the ID is well-formed too and names no saved purchase.
+  const NOBODY = ['tp1_participant_profile_mismatch', 0, 0, 0], unknownJob = `${jobId.slice(0, -1)}${jobId.endsWith('0') ? '1' : '0'}`;
+  assert.deepEqual([await admit(undefined), await admit(unknownJob)], [NOBODY, NOBODY], 'without the job of a saved purchase nobody is asked');
+  // The wire refuses a check without a job itself, so the factory's reader of enrollments is asked here as well, outside of any check.
+  const [{ args: [{ chain }] }] = construction.named('createStepSessionOpener');
+  assert.deepEqual(await count(chain.participantImplementations.entriesFor(SELLER.claim)), [[], 0, 0, 0], 'a read that belongs to no job names nobody');
   hasWrongKey = true;
   assert.deepEqual(await admit(jobId), ['enrollment_unverified', 1, 1, 1], 'the answer of another key is refused');
   hasWrongKey = false;
-  assert.deepEqual(await admit(jobId), [null, 1, 1, 1], 'the answer of the pinned key is accepted');
+  assert.deepEqual(await admit(jobId), [undefined, 1, 1, 1], 'the answer of the pinned key is accepted');
 
   assert.deepEqual({ ...effects(), nodeRequests: undefined, directoryRequests: undefined }, spent);
   // The journal leaves `reservations` out while there is none.
