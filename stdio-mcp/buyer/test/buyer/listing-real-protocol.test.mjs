@@ -83,6 +83,7 @@ const allowed = {
   // The child notes what the server loads without a wallet mode. The other preload answers one Directory search.
   'test/buyer/stdio.test.mjs': {replaces: 'nothing itself: one child lists the modules the server loads, another gets a local fetch',
     names: [], preloads: ['preload']},
+  'test/buyer/refusal-codes.test.mjs': {replaces: 'nothing itself: one child lists the modules the server loads', names: [], preloads: []},
   // It appends one call to two files of the wallet SDK and returns every other module as it was loaded.
   'test/buyer/key-call-probe.mjs': {replaces: "the key entries of the wallet SDK's two signing classes, to count their calls",
     names: ['/@kynesyslabs/demosdk/build/', 'Cryptography', 'Demos', 'encryption/Cryptography.js', 'utf8', 'websdk/demosclass.js'],

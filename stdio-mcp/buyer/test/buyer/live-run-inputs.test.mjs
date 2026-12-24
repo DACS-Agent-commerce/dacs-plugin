@@ -9,6 +9,7 @@ import {fileURLToPath} from 'node:url';
 import {
   checkoutRefusals, childEnvironment, childRefusals, git, listingRefusals, readSettings, withChild,
 } from '../live/testnet-purchase.mjs';
+import {toToolResult} from '../../src/seller-output.mjs';
 import {archiveProblems, copyNew, installProblems, lockedArchives, purchaseProblems} from '../live/scripted-node-purchase.mjs';
 
 const PACKAGES = ['@kynesyslabs/dacs', '@kynesyslabs/dacs-client', '@kynesyslabs/dacs-node'];
@@ -81,12 +82,21 @@ test('the live purchase script refuses a changed checkout, other archives, an ac
   for (const [change, refusal] of changes) assert.deepEqual(childRefusals({...ready, ...change}, settings), [refusal]);
 
   const listing = {verified: true, price: {currency: 'DEM', amountOs: '1000000000'}, payee: {address: settings.payee}};
-  assert.deepEqual(listingRefusals(listing, settings), []);
-  const price = 'the price is not a DEM price of at most 1 DEM';
+  const answer = shown => JSON.parse(toToolResult('dacs_get_listing', shown).content[0].text);
+  assert.deepEqual(listingRefusals(answer(listing), settings), []);
+  const price = 'the price is not a DEM price of at most 1 DEM', whole = answer(listing);
+  // A value that the plugin did not put into a block, and one that it cut, does not count.
+  const everything = ['the Listing is not verified', price, 'the payee is not the one in the settings'];
+  assert.deepEqual(listingRefusals(listing, settings), everything);
+  assert.deepEqual(listingRefusals({...whole, verified: {...whole.verified, truncated: true}}, settings), everything.slice(0, 1));
+  const block = whole.payee.text;
+  for (const text of [`${block}\n`, block.replace('<DACS_', '<OTHER_'), block.replace('</DACS_', '</OTHER_')]) {
+    assert.deepEqual(listingRefusals({...whole, payee: {...whole.payee, text}}, settings), everything.slice(2));
+  }
   for (const [change, refusal] of [[{verified: false}, 'the Listing is not verified'], [{price: undefined}, price],
     [{price: {currency: 'DEM', amountOs: '1000000001'}}, price], [{price: {currency: 'USDC', amountOs: '1'}}, price],
     [{payee: {address: `0x${'c3'.repeat(32)}`}}, 'the payee is not the one in the settings']]) {
-    assert.deepEqual(listingRefusals({...listing, ...change}, settings), [refusal]);
+    assert.deepEqual(listingRefusals(answer({...listing, ...change}), settings), [refusal]);
   }
 });
 
