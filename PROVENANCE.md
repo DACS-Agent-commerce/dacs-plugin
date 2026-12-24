@@ -52,7 +52,7 @@ Two small pieces are adapted from other sources.
   - docs and configuration: `http-mcp/README.md` (its "Provenance" section), `http-mcp/docs/CHATGPT-DEVELOPER-MODE.md`, `DEPLOYMENT-CHECKLIST.md`, `OFFLINE-TESTER.md`, `OVERNIGHT-CORE.md`, `OVERNIGHT-UI.md` and `TESTER-DASHBOARD.md` (all under `http-mcp/docs/`), and `http-mcp/.env.example` (the directory origin setting).
 - The `validateListingArtifact` wiring is adapted from an earlier demo, which was our own code.
 
-Files: 1052 (verbatim 388, edited 242, changed here 105, added 317).
+Files: 1061 (verbatim 388, edited 242, changed here 105, added 326).
 
 | Path | Blob | Disposition |
 | --- | --- | --- |
@@ -240,6 +240,14 @@ Files: 1052 (verbatim 388, edited 242, changed here 105, added 317).
 | `stdio-mcp/buyer/test/buyer/start-page-timeout.test.mjs` | `f9a49a3a138b0321c202a8ea5efe69e4e13b5e03` | added: tests of closed and timed-out anchor pages during a purchase start, split by topic from start-endings.test.mjs |
 | `stdio-mcp/buyer/test/buyer/start-pay-record.test.mjs` | `343cf9b4762c80bebbf1b13918a997f6cef7b735` | added: tests of saving the Pay record after authenticated anchor readback, split by topic from start.test.mjs |
 | `stdio-mcp/buyer/test/buyer/start-readback.test.mjs` | `bc436362cc939829b874cbbdba5d787e1e917521` | added: tests of anchor readback verification and post-send failure states across restarts, split by topic from start.test.mjs |
+| `stdio-mcp/buyer/test/buyer/start-resume-anchor.test.mjs` | `51474c94606cb252af2a2bd20be6c28ab389ec9f` | added: tests of used anchor slots, anchor reopen and resuming after a closed anchor page |
+| `stdio-mcp/buyer/test/buyer/start-resume-cleanup.test.mjs` | `db85f94757626df53f485d9d6f4a545dbf859454` | added: tests of terminal unsent-start release and restart cleanup deadlines and wallet-record proofs |
+| `stdio-mcp/buyer/test/buyer/start-resume-crashes.test.mjs` | `8f8055e816610046bc321f02182affdbe7906ab5` | added: tests of crash recovery at each step of ending an unsent start and finishing a half-released pair |
+| `stdio-mcp/buyer/test/buyer/start-resume-guard.test.mjs` | `91378f84369a513e59675d51cfd9bc043390bdd9` | added: tests of the adapter start-recovery boundary, argument refusals and finished-start restart readback |
+| `stdio-mcp/buyer/test/buyer/start-resume-live.test.mjs` | `7625312d55fe809a073dfcd5417c227779f247a7` | added: tests of failed bind recovery, interrupted start resume vs restart readback, seller-held replay and invalid-slot refusals |
+| `stdio-mcp/buyer/test/buyer/start-resume-race.test.mjs` | `9c817e0e5131b1def6b72f31180d18719b72de12` | added: tests of concurrent unsent-start resumes in one or two processes |
+| `stdio-mcp/buyer/test/buyer/start-resume-retire.test.mjs` | `8aae7e8b8b84598ef1eab3a6758ba3e11e398683` | added: tests of unsent agreement plan retirement and second-purchase continuation on the same wallet |
+| `stdio-mcp/buyer/test/buyer/start-resume-stages.test.mjs` | `408f240ba940cb21d600d21b84e4f21ac93fa6ae` | added: tests of continuing a purchase start from each stage entry without repeating earlier calls |
 | `stdio-mcp/buyer/test/buyer/start.test.mjs` | `b27f083699a4796db1ef6272a0e9993a4718c2e8` | added: tests of the purchase start exchange, refusals, endings, readback verification and payment record saving; then changed here: split endings, readback and Pay-record topics into separate files to keep each file well under 300 s |
 | `stdio-mcp/buyer/test/buyer/step-wallet.test.mjs` | `82f6ab57b0efdf23bac7ad698485fe7b8a9c78f9` | added: tests of the wallet of a step over the real guard, lane, journals and client, with one payment to a scripted node; then changed here: pass `exit` to `createCloser` and cover close during fence wait, failed close renewal release and rejected `stepFeeCeilings` |
 | `stdio-mcp/buyer/test/buyer/wallet-for.test.mjs` | `605d5b901e2cb3f7b6d3c410fe5431b447e0e2b2` | added: tests of the wallet opening of a step over the real frame, guard, lane and wallet session; then changed here: cover empty stages on approvals 1 and 2, non-void check returns, unknown phases, voided selections and synchronous checks on a paid write |
@@ -1010,10 +1018,11 @@ Files: 1052 (verbatim 388, edited 242, changed here 105, added 317).
 | `stdio-mcp/buyer/test/helpers/purchase-doubles.mjs` | `753e5e5e5c4bcee2783b2ed1a353645b0cc23805` | added: replaces the seller's connector and two chain readbacks inside the installed client, in a test process only |
 | `stdio-mcp/buyer/test/helpers/scenario-fixture.mjs` | `117809dbe6e12dae9d4f97768accb80b83a35b4f` | added: one test wallet folder and the child processes that work on it |
 | `stdio-mcp/buyer/test/helpers/start-checks.mjs` | `6b1dd3ebbf73843003c8335ffb135787bef42206` | added: one run of a purchase start and what its two endings must leave behind |
-| `stdio-mcp/buyer/test/helpers/start-child.mjs` | `deb6f5cd768dad6ecf54c558aac2609a2eca3e6a` | added: a purchase start in a process of its own that a test can stop |
+| `stdio-mcp/buyer/test/helpers/start-child.mjs` | `2e38e484fd98c5b12479a5adec21a0092c6bfdd7` | added: a purchase start in a process of its own that a test can stop; then changed here: supports running start recovery calls and stopping at ledger settlement steps |
 | `stdio-mcp/buyer/test/helpers/start-client.mjs` | `c22566729c1ebcbf8570cbc854a81e2e1897ca03` | added: loads the installed client for the purchase start tests with its calls observed |
+| `stdio-mcp/buyer/test/helpers/start-resume-parts.mjs` | `29b84f642a35d10da1a5c853973ac57d6eed4fbb` | added: observes the parts passed by the buyer adapter to the start recovery factory |
 | `stdio-mcp/buyer/test/helpers/start-seller.mjs` | `7bf6b04bc42a8638ce253fc91fa6f59af81ca71e` | added: a seller for tests that signs each answer of the purchase exchange |
-| `stdio-mcp/buyer/test/helpers/start-world.mjs` | `0117735664085406a4c2662cb65c7de528befc9b` | added: one purchase start over the installed client, store, journal, ledger, lane, guard and page, with every call counted |
+| `stdio-mcp/buyer/test/helpers/start-world.mjs` | `38c72009d3fe9b78a1dc02a0540837f87150e501` | added: one purchase start over the installed client, store, journal, ledger, lane, guard and page, with every call counted; then changed here: passes the protocol port and supports real reconciliation in restart tests |
 | `stdio-mcp/buyer/test/helpers/step-session.mjs` | `2259a2f30b78b03f5bb3bbf6ab5eed15d0a3a254` | added: the installed wallet session over a scripted node, with signatures and sends counted, for tests of one step; then changed here: the scripted node answers whole purchases, and a test can change one answer |
 | `stdio-mcp/buyer/test/helpers/terminal-server.mjs` | `8dde132fa18a9816c9d2177b317ec251a09e609b` | added: a stdio server on a real terminal |
 | `stdio-mcp/buyer/test/helpers/tool-client.mjs` | `89360602708f95257c809b5d003faf1f8773468b` | added: calls the tools of an unconnected server in this process and notes how each was registered |
