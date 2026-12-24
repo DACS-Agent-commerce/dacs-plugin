@@ -33,19 +33,22 @@ export const assertSaysKept = ({ message }) => assert.ok(message?.endsWith(KEPT)
 
 const ENDING = ['service.cancel', 'service.retireUnsentAgreementPlan', 'guard.closeBinding', 'lane.releaseUnsentStart'];
 /**
- * The Start ended, and nothing of its CREATE was signed or sent: the purchase is over, Approval 1 is closed, and the lane was asked once for
- * both stages. The lane frees a Start only when its history shows no attempt at a CREATE at all. After an attempt that never left, it keeps
- * both stages reserved and the view says so.
+ * The Start ended, and nothing of its CREATE was signed or sent: the purchase is over, Approval 1 is closed, and the lane was asked once and
+ * freed both stages. `attempted`: the client asked for the CREATE, so its plan is retired too. `isKept`: the lane refused, so both stages stay
+ * reserved and the view says so.
  */
-export function assertUnsent({ world, view, saved, effects, answer }, code, { status = 'cancelled', attempted = true } = {}) {
+export function assertUnsent({ world, view, saved, effects, answer }, code, { status = 'cancelled', attempted = true, isKept = false } = {}) {
   assert.deepEqual([view?.outcome.class, view?.outcome.code, view?.status, view?.next], ['refused', code, status, 'none'], answer.message);
   assert.deepEqual(sentOf(effects), NOTHING);
   assert.deepEqual(ENDING.map(world.count), [1, attempted ? 1 : 0, 1, 1]);
   assert.equal(saved.approval1.closed, true);
-  assert.deepEqual([saved.held, view.diagnostics], attempted ? [BOTH, { ended: true, plan: 'retired', reservation: 'purchase_release_unproven' }] : [[], { ended: true, plan: 'none', reservation: 'released' }]);
+  assert.deepEqual([saved.held, view.diagnostics], [isKept ? BOTH : [], { ended: true, plan: attempted ? 'retired' : 'none', reservation: isKept ? 'purchase_release_unproven' : 'released' }]);
+  assert.deepEqual(saved.debits.map(({ settlements }) => settlements.length), isKept ? [0, 0] : [1, 1]);
   assert.deepEqual([saved.entry, saved.record], [null, null]);
-  if (attempted) assertSaysKept(view); else assert.doesNotMatch(view.message, /still counts/);
+  if (isKept) assertSaysKept(view); else assert.doesNotMatch(view.message, /still counts/);
 }
+/** The lane refuses to free the stages of a Start, as it does without the proof that nothing was given out. */
+export const refuseRelease = world => world.on('lane.releaseUnsentStart', async () => { throw coded('purchase_release_unproven'); });
 /**
  * The CREATE may have left: nothing ends, closes or frees this purchase, it is not started again, and Pay finds no record. `isRejected`: the
  * client itself ended the purchase, because its wallet refused the claimed CREATE before the signature. What is reserved stays held then too,

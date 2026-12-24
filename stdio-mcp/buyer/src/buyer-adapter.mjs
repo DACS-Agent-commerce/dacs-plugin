@@ -11,6 +11,7 @@ import { anchorCreateCard, assertShownText, pageAnswer, pageFailure, paidWriteLi
 import { createPurchaseGates, purchaseInput } from './purchase-gates.mjs';
 import { isPurchaseId } from './purchase-id.mjs';
 import { PURCHASE_FINISHED_STATUSES, PURCHASE_HANDOFF_TTL_MS, PURCHASE_SERVICE_MEMBERS } from './purchase-store.mjs';
+import { noneGivenOut } from './reservation-lane.mjs';
 import { carryRefusalProof, isSellerAnswer, markRefusalProof } from './seller-output.mjs';
 import { createStartResume } from './start-resume.mjs';
 
@@ -378,16 +379,10 @@ function createStart({ accountId, service, readers, guard, guards, lane, journal
 
   /** Throw unless everything saved proves that no CREATE of this purchase was issued and that nothing of its payment began. */
   function requireUnsent(owner, purchaseId) {
-    const { walletAnchor, agreement } = readers.operation(purchaseId).state.protocol, slot = slotOf(owner, purchaseId), asked = [];
+    const { walletAnchor, agreement } = readers.operation(purchaseId).state.protocol, slot = slotOf(owner, purchaseId);
     demand(!walletAnchor && !agreement && (!slot || slot.writeState === 'approved') && !journal.approvalView(owner).approvals[purchaseId]?.[2]
       && !journal.liveView().reservations.some(row => row.purchaseId === purchaseId && row.stage === 'payment' && row.binding), UNPROVEN);
-    demand(historyOf(readers, purchaseId)?.every(({ seq }, i) => seq === i + 1), UNPROVEN);
-    for (const { type, data: { logicalAddress, agreementHash } } of anchorEventsOf(purchaseId)) {
-      const scope = `${logicalAddress} ${agreementHash}`, at = asked.indexOf(scope);
-      if (type === ASKED) asked.push(scope);
-      else if (type === NOT_ISSUED) { demand(at >= 0, UNPROVEN); asked.splice(at, 1); } else demand(type === RELEASE_REFUSED, UNPROVEN);
-    }
-    demand(!asked.length, UNPROVEN);
+    demand(noneGivenOut(historyOf(readers, purchaseId)), UNPROVEN);
   }
   /**
    * End a Start that sent nothing: proof, cancel, retire the wallet's unused plan, proof again, close Approval 1, free both stages. Each step
