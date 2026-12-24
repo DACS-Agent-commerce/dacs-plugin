@@ -83,6 +83,13 @@ const RANDOM_ID = /^[A-Za-z0-9_-]{22}$/;
 const ACCOUNT_ID = /^acct_[A-Za-z0-9_-]{16}$/;
 const PURCHASE_ID = /^pur_[A-Za-z0-9_-]{16}$/;
 const SELLER_CLAIM_PREFIX = 'did:demos:agent:';
+const SESSION_BEGIN_PREFIX = 'dacs-session-begin:v1:';
+const SESSION_BEGIN_KEYS = Object.freeze(['buyer', 'expiresAt', 'jobId', 'listingPin', 'requestId', 'scopeHash', 'seller']);
+const SESSION_BEGIN_LISTING_KEYS = Object.freeze(['contentHash', 'listingId', 'version']);
+const SESSION_BEGIN_UUID_V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+const SESSION_BEGIN_JOB_ID = /^[0-7][0-9A-HJKMNP-TV-Z]{25}$/;
+const SESSION_BEGIN_LISTING_ID = /^(?!\.+$)[A-Za-z0-9._~-]{1,128}$/;
+const SESSION_BEGIN_DID = new RegExp(`^${SELLER_CLAIM_PREFIX}[0-9a-f]{64}$`);
 // A challenge's `binding` lists each field in the order the server sorts them,
 // with the form of its value: a pattern, or a function that writes the only
 // value allowed from the message's other fields.
@@ -1205,6 +1212,25 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
       && validChallengeSuffix(...lines.slice(binding.length));
   }
 
+  function isSessionBeginProof(message, address) {
+    if (!message.startsWith(`${SESSION_BEGIN_PREFIX}{`)) return false;
+    let body;
+    try { body = JSON.parse(message.slice(SESSION_BEGIN_PREFIX.length)); } catch { return false; }
+    if (!isPlainObject(body) || Object.keys(body).length !== SESSION_BEGIN_KEYS.length || !SESSION_BEGIN_KEYS.every((k) => Object.hasOwn(body, k))) return false;
+    const pin = body.listingPin;
+    if (!isPlainObject(pin) || Object.keys(pin).length !== SESSION_BEGIN_LISTING_KEYS.length || !SESSION_BEGIN_LISTING_KEYS.every((k) => Object.hasOwn(pin, k))) return false;
+    const buyer = `${SELLER_CLAIM_PREFIX}${address.slice(2)}`;
+    return body.buyer === buyer && typeof body.seller === 'string' && SESSION_BEGIN_DID.test(body.seller) && body.seller !== buyer
+      && typeof body.jobId === 'string' && SESSION_BEGIN_JOB_ID.test(body.jobId)
+      && typeof body.requestId === 'string' && SESSION_BEGIN_UUID_V4.test(body.requestId)
+      && typeof body.scopeHash === 'string' && HASH.test(body.scopeHash)
+      && Number.isSafeInteger(body.expiresAt) && body.expiresAt >= 0
+      && typeof pin.listingId === 'string' && SESSION_BEGIN_LISTING_ID.test(pin.listingId)
+      && Number.isSafeInteger(pin.version) && pin.version >= 1
+      && typeof pin.contentHash === 'string' && HASH.test(pin.contentHash)
+      && `${SESSION_BEGIN_PREFIX}${canonicalValue(body)}` === message;
+  }
+
   async function sign(params, effect) {
     const message = Array.isArray(params) ? params[0] : undefined;
     if (!Array.isArray(params) || params.length !== 1 || typeof message !== 'string') {
@@ -1218,6 +1244,7 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
     // Only the approved DACS protocol formats need the upstream raw signing option.
     const raw = /^dacs-(?:bundle-presentation|payee-bound-agreement|listing|evidence|composite|finality-commitment):v1:[0-9a-f]{64}$/.test(message)
       || message.startsWith('dacs-seller-http:v1:delegation:{')
+      || isSessionBeginProof(message, live.address)
       || message.startsWith('dacs-chatgpt-plugin/fixture-sr2-write/v1:dacs3:agreement:')
       || isPortalLogin(message, live.address)
       || isPortalLink(message, live.address)

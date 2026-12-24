@@ -26,6 +26,7 @@ import {Node,fakeDocument,fakeClock} from './portal-auto-dom.mjs';
 import {approvedPayment,approvedTerms,createApprovedPayments,matchApproved,matchTerms} from '../../public/portal/approved-payment.mjs';
 import {renderShowcaseProgress} from '../../public/portal/showcase-progress.mjs';
 import {createPaymentNotes,neverLeftWallet} from '../../public/portal/payment-notes.mjs';
+import {sellerTextLine} from '../../public/portal/seller-text.mjs';
 // The report renderer runs in the VM, so it builds on this page's document.
 import {PURCHASED_REPORT_SCRIPT} from '../../public/portal/purchased-report.mjs';
 
@@ -69,7 +70,7 @@ export function portalHarness(initial,answer,{storage=tabStorage(),shared=tabSto
     return path.endsWith('/challenge')&&response.data?.challengeId&&response.data.message===undefined?{...response,data:{...response.data,message:approvalMessage(approved)}}:response;
   };
   const scripted=async(path,options)=>{requests.push({path,body:JSON.parse(options.body),deadline:options.signal});const response=path.endsWith('/view')?{ok:true,data:enrich(initial)}:await answered(path,JSON.parse(options.body));return{ok:response.ok,status:response.status??200,json:async()=>{if(response.brokenJson)throw new SyntaxError('TEST truncated result');return response.data;}};};
-  const context=vm.createContext({Node,document,renderShowcaseProgress,createPaymentNotes,neverLeftWallet,approvedPayment,approvedTerms,createApprovedPayments,matchApproved,matchTerms,navigator:{locks},createPurchaseAutoAdvance:options=>createPurchaseAutoAdvance({...options,...clock}),createPurchaseWalletIdle:options=>createPurchaseWalletIdle({...options,...clock,document}),
+  const context=vm.createContext({Node,document,renderShowcaseProgress,createPaymentNotes,neverLeftWallet,approvedPayment,approvedTerms,createApprovedPayments,matchApproved,matchTerms,sellerTextLine,navigator:{locks},createPurchaseAutoAdvance:options=>createPurchaseAutoAdvance({...options,...clock}),createPurchaseWalletIdle:options=>createPurchaseWalletIdle({...options,...clock,document}),
     window:win,location:{pathname:`/portal/purchase/${id}`,hash:`#t=${token}`},history:{replaceState(){}},sessionStorage:storage,localStorage:shared,URLSearchParams,URL,AbortSignal,Date,setTimeout,clearTimeout,
     fetch:transport??scripted});
   vm.runInContext(PURCHASED_REPORT_SCRIPT,context);
