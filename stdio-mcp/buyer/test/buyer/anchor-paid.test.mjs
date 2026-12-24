@@ -6,7 +6,10 @@ import { anchorPages, assertUnsent, coded, ONE_CREATE, runStart, sentOf } from '
 import { CEILING_OS, DEM, settle } from '../helpers/start-world.mjs';
 
 const { CREATE_STORAGE_RESERVE_OS } = await import('@kynesyslabs/dacs-client'), { canonicalize, sha256Hex } = await import('@kynesyslabs/dacs');
-const { createAnchorPermitPort } = await import('../../src/buyer-adapter.mjs');
+const { createAnchorPermitPort, createStepFrame } = await import('../../src/buyer-adapter.mjs');
+// The shipped opener over a real keystore. The hook in this helper has to come before the step wallet, which nothing above loads.
+const { createProductionOpenerWorld, entry, stepWallet } = await import('../helpers/production-opener-world.mjs');
+const { createCloser } = await import('../../src/composition-close.mjs'), { createWalletFor } = await import('../../src/wallet-for.mjs'), { PURCHASE } = await import('../helpers/wallet-for-world.mjs');
 const os = text => BigInt(text), hashOf = value => sha256Hex(canonicalize(value)), isDeepFrozen = value => value === null || typeof value !== 'object' || (Object.isFrozen(value) && Object.values(value).every(isDeepFrozen));
 /** The limit of a CREATE while the network fee is `fee` DEM and the RPC fee is 0: 18 DEM less the storage reserve and the fee of the payment. */
 const limitAt = fee => String(os(CEILING_OS) - os(CREATE_STORAGE_RESERVE_OS) - (1n + BigInt(fee)) * DEM);
@@ -230,4 +233,55 @@ test('the permit port captures one exact CREATE, gives one permit for it and kee
         assert.equal((await settle(f.port.withStep({ ...f.scope, ...more }, assert.fail))).code, REFUSED, Object.keys(more)[0]);
     });
   });
+});
+
+/** The step frame over the shipped opener, wired to the bridge as the factory wires it. `views` has what the opener returned. */
+async function openerFrame(t) {
+  const closer = createCloser({ exit: () => assert.fail('unexpected exit') }), base = stepWallet.createStepBoundaryRouter(), views = [];
+  const draft = { signerFor: base.signerFor, withSession: base.withSession, trackStep: composition => closer.trackStep(composition), closing: () => closer.closing() }, bridge = stepWallet.stepBridgeFor(draft);
+  const world = await createProductionOpenerWorld(t, { inputs: { closer: { ...closer, trackStep: draft.trackStep }, router: { signerFor: base.signerFor, withSession: draft.withSession } } });
+  const { guard, lane, journal, clock, readOperation, priceOs } = world;
+  const walletFor = createWalletFor({ guard, lane, async openStepSession(...given) { views.push(await world.open(...given)); return views.at(-1); } });
+  const frame = createStepFrame({ walletFor, guard, lane, journal, clock, readers: { operation: readOperation, history: () => [], token: () => 'TEST-handoff-token' },
+    reconciliation: { requireReconciled() {} }, gates: { agreement() {}, payee() {}, async freeFor() {} } });
+  await journal.withLock(owner => world.openApproval1(owner, world.binding1(PURCHASE)));
+  const run = work => frame({ purchaseId: PURCHASE, operationId: PURCHASE, priceOs, stages: ['anchor'], deadlineAt: clock.now() + 10_000, approval: 1, record: async () => ({ operation: readOperation(PURCHASE) }), work });
+  return { world, bridge, views, run };
+}
+
+test('the Start frame keeps the opener view and the bridge send uses its anchorJournal view with one-use paid approval', async t => {
+  const { world, bridge, views, run } = await openerFrame(t), PAID = ['request', 'preparePaidWrite', 'authorizePaidWrite'], asked = [];
+  const { payee } = world.readOperation(PURCHASE), amount = String(world.priceOs), codeOf = ({ success, error }) => [success, error?.code];
+  const request = { method: 'sendTransaction', params: [{ content: { type: 'native', from: world.address, to: payee, amount, data: ['native', { nativeOperation: 'send', args: [payee, amount] }], nonce: world.node.nonce + 1,
+    timestamp: world.clock.now(), transaction_fee: { network_fee: 0, rpc_fee: 0, additional_fee: 0, rpc_address: null } }, signature: null, hash: '', status: '', blockNumber: null }] };
+  let kept = { stage: 'broadcast-unknown' };
+  const anchorJournal = { async get(key) { asked.push(['get', key]); return kept; }, async put(...given) { asked.push(['put', ...given]); }, async withWalletLock(key, work) { asked.push(['lock', key]); return work(); } };
+  await run(async ({ wallet }) => {
+    const [{ wallet: own }] = entry.compositions;
+    assert.deepEqual([entry.compositions.length, views.length, wallet === views[0]], [1, 1, true]);
+    for (const name of PAID) assert.ok(typeof wallet[name] === 'function' && wallet[name] === own[name], name);
+
+    const [bridged, ...unpermitted] = await wallet.runStep(async () => {
+      const view = bridge.bridgeWalletFactory({ anchorJournal });
+      return [view, codeOf(await wallet.request(request)), codeOf(await view.request(request)), codeOf(await view.request(request, { paidApproval: Object.freeze({}) }))];
+    });
+    assert.deepEqual(unpermitted, Array(3).fill([false, 'paid_approval_required']));
+    for (const name of PAID) assert.ok(typeof bridged[name] === 'function' && bridged[name] !== own[name], name);
+
+    // The journal that the bridge gave holds an unfinished CREATE. The bridge's view asks it before it prepares another one, and the opener's never does.
+    const create = { method: 'sendTransaction', params: [{ kind: 'TEST-create' }] }, limit = { feeCeilingOs: world.LIMIT }, ownAnswer = await settle(wallet.preparePaidWrite(create, limit));
+    assert.deepEqual([typeof ownAnswer.code, ownAnswer.code === 'outcome_unknown', asked], ['string', false, []]);
+    await assert.rejects(bridged.preparePaidWrite(create, limit), { code: 'outcome_unknown' });
+    assert.deepEqual(asked.map(([name]) => name), ['lock', 'get']);
+    // A permit is good for the view that prepared the write, and once. The send asks the same journal, which has nothing open now.
+    kept = null;
+    asked.length = 0;
+    const { prepared, content } = await bridged.preparePaidWrite(request, limit);
+    const paidApproval = await bridged.authorizePaidWrite(prepared, content);
+    const answers = await wallet.runStep(async () => [codeOf(await wallet.request(request, { paidApproval })), codeOf(await bridged.request(request, { paidApproval })), codeOf(await bridged.request(request, { paidApproval }))]);
+    // Nobody claimed this write in the guard, so the one request that the permit let through still stops before the key.
+    assert.deepEqual(answers, [[false, 'paid_approval_mismatch'], [false, 'approval_write_unclaimed'], [false, 'paid_approval_used']]);
+    assert.ok(asked.some(([name]) => name === 'get') && asked.every(([name]) => name !== 'put'), JSON.stringify(asked));
+  });
+  assert.deepEqual(world.counts(), { opened: 1, signatures: 0, confirms: 0, broadcasts: 0 });
 });

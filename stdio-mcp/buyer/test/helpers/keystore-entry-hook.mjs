@@ -4,9 +4,10 @@ import { registerHooks } from 'node:module';
 /**
  * `calls` has the options of each opening, `compositions` what the client answered, `passes` the options of each effect pass and `closed` each
  * session that finished closing. A test may set `opened()` and `closing()`, which are awaited once the client has opened and before a session closes,
- * and `asking(phase)`, which runs right before a pass asks its authority for the signature or a send.
+ * and `asking(phase)`, which runs right before a pass asks its authority for the signature or a send. `running` is the number of the pass whose
+ * work runs now, counted in `passes`, or 0. `view(view, options)` may give back another wallet view for one that `walletFactory(options)` made.
  */
-export const entry = { calls: [], compositions: [], passes: [], closed: [], opened: null, closing: null, asking: null, wallet: null };
+export const entry = { calls: [], compositions: [], passes: [], closed: [], running: 0, opened: null, closing: null, asking: null, wallet: null, view: null };
 
 /** Calls the client's entry and answers its own composition, with the same wallet object, around which passes and closes are noted. */
 export async function observed(open, options) {
@@ -16,6 +17,11 @@ export async function observed(open, options) {
   await entry.opened?.();
   return Object.freeze({ ...composition,
     wallet: entry.wallet ? entry.wallet(composition.wallet) : composition.wallet,
+    walletFactory(options) { const view = composition.walletFactory(options); return entry.view ? entry.view(view, options) : view; },
+    runInEffectPass(pass, work) {
+      const number = entry.passes.length;
+      return composition.runInEffectPass(pass, async () => { entry.running = number; try { return await work(); } finally { entry.running = 0; } });
+    },
     effectPass(pass) {
       entry.passes.push(pass);
       return composition.effectPass({ ...pass, refreshAuthority(asked) { entry.asking?.(asked.phase); return pass.refreshAuthority(asked); } });
