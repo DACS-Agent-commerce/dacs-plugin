@@ -10,7 +10,7 @@ import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import express from 'express';
-import { OperationError } from '@kynesyslabs/dacs-client';
+import { OperationError, SellerRefusedError } from '@kynesyslabs/dacs-client';
 import { contentHash } from '@kynesyslabs/dacs';
 import { openDatabase } from '../src/store/database.mjs';
 import { createAccountService } from '../src/accounts.mjs';
@@ -910,5 +910,43 @@ test('a No lifts a pause only when the purchase is saved as ended with a known o
     const res = await postRaw(server.origin, `/portal/api/purchase/${p.id}/decline`, { token: p.token, page: 'agreement' });
     assert.deepEqual([res.status, res.body.ended?.state, world.ops.get(p.accountId, p.id).status], [200, ended, after], label);
     assert.deepEqual([world.stopGuard.isSuspended(p.id), res.body.writesSuspended], [stays, stays], label);
+  }
+});
+
+// Each explicit route with a body it accepts and the client method it calls.
+const CLIENT_CALLS = [
+  ['challenge', 'issueApprovalChallenge', { address: BUYER }], ['approve', 'approve', { challengeId: 'c1', signature: 'sig' }], ['handoff', 'prepareHandoff', {}],
+  ['native-payment/lane', 'nativePaymentLane', { key: 'lane' }],
+  ['agreement/identity', 'agreementIdentity', { address: BUYER }], ['agreement/plan', 'agreementPlan', { signature: 'sig' }], ['agreement/sign', 'agreementSubmit', { agreementSignature: 'sig' }],
+  ['completion/request', 'completionRequest', {}], ['completion/countersign', 'completionCountersign', { bundleSignature: 'sig' }],
+];
+
+test('a request of the buyer whose client call meets the stop saves the pause on each explicit route, and no other refusal or token does', async (t) => {
+  let thrown = null;
+  const refuse = async () => { throw thrown; };
+  const world = makeMountedPortal(t, { purchasesOverride: Object.fromEntries(CLIENT_CALLS.map(([, method]) => [method, refuse])) });
+  const server = await listenApp(world.app), p = world.seed('stop-in-the-call');
+  t.after(() => server.close());
+  const rows = () => world.db.prepare('SELECT operation_id, route, cause FROM stop_suspensions').all().map((row) => ({ ...row }));
+  for (const [route, , body] of CLIENT_CALLS) {
+    const send = (token) => postRaw(server.origin, `/portal/api/purchase/${p.id}/${route}`, { token, ...body }, { origin: PUBLIC_ORIGIN });
+    for (const code of ['writes_stopped', 'stop_check_failed', 'stop_check_invalid', 'stop_check_timeout']) {
+      world.db.prepare('DELETE FROM stop_suspensions').run();
+      thrown = new OperationError(code, 'TEST');
+      assert.deepEqual([(await send('x'.repeat(43))).status, rows()], [404, []], `${route} ${code}: a foreign token`);
+      const res = await send(p.token);
+      assert.deepEqual([res.status, res.body.error], [409, code], `${route} ${code}`);
+      assert.deepEqual(rows(), [{ operation_id: p.id, route, cause: code }], `${route} ${code}: one pause`);
+    }
+    const auto = await postRaw(server.origin, `/portal/api/purchase/${p.id}/protocol/recheck`, { token: p.token });
+    assert.deepEqual([auto.status, auto.body.error], [409, 'writes_suspended'], `${route}: an automatic check waits for a click`);
+
+    // Another refusal, also a seller's own with the same code, is no stop of this server.
+    world.db.prepare('DELETE FROM stop_suspensions').run();
+    for (const [error, answered] of [[new OperationError('purchase_path_held', 'TEST'), 'purchase_path_held'], [new SellerRefusedError('writes_stopped', 'TEST', 409), 'seller_refused']]) {
+      thrown = error;
+      const res = await send(p.token);
+      assert.deepEqual([res.status, res.body.error, rows()], [409, answered, []], `${route}: ${answered}`);
+    }
   }
 });

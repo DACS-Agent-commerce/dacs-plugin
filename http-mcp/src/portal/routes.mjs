@@ -212,6 +212,8 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
       }
       res.json(result);
     } catch (error) {
+      // A click whose client call met the stop saves the pause, like a Start. A seller's own refusal with such a code is no stop of this server.
+      if (req.clicked && SDK_STOP_CODES.has(error?.code) && !(error instanceof SellerRefusedError)) stopGuard.commitObservation({ ...req.clicked, cause: error.code });
       const status = errorStatus(error);
       if (status === 500) logger.error('portal_error', { path: req.path, message: error.message });
       const body = errorBody(error, status);
@@ -247,7 +249,10 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
   const resumeExplicit = (req, route) => {
     if (!stopGuard) return null;
     const operation = actionPurchase(req);
-    return operation ? stopGuard.beginResume({ operationId: operation.id, route }) : null;
+    if (!operation) return null;
+    const clicked = { operationId: operation.id, route }, resume = stopGuard.beginResume(clicked);
+    req.clicked = clicked;
+    return resume;
   };
   async function observeSdkSuspension(operationId, tok, route, work) {
     const inspect = () => {
