@@ -161,7 +161,7 @@ test('a status read answers while the wallet lock is held, here and in another p
   assert.deepEqual(rowsOf(w), before);
 });
 
-test('a status read creates no file, and files that do not belong together refuse with their own code', async t => {
+test("a status read creates no file except SQLite's own -wal and -shm, and files that do not belong together refuse with their own code", async t => {
   const w = await savedWorld(t), other = await savedWorld(t), id = (await prepare(w, 'one')).id;
   w.close();
   other.close();

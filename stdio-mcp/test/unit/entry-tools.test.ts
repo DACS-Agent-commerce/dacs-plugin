@@ -16,7 +16,7 @@ import { pathToFileURL } from 'node:url';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
-import { loadConfig } from '../../src/config.js';
+import { loadConfig, writeBlocker } from '../../src/config.js';
 
 const ENTRY_PATH = join(import.meta.dirname, '../../src/index.ts');
 const TSX_LOADER = pathToFileURL(createRequire(import.meta.url).resolve('tsx')).href;
@@ -58,6 +58,34 @@ const EXPECTED_STDIO_TOOLS = [
   'demos_storage_read',
   'demos_tx_get',
 ] as const;
+
+const EXPECTED_STDIO_WRITE_TOOLS = [
+  ...EXPECTED_STDIO_TOOLS,
+  'demos_dacs_accept_prepare',
+  'demos_dacs_create_offer_prepare',
+  'demos_dacs_listing_prepare',
+  'demos_identity_attest_prepare',
+  'demos_identity_proof_payload',
+  'demos_onboard_check_proof',
+  'demos_onboard_create_wallet',
+  'demos_onboard_fund',
+  'demos_onboard_set_limit',
+  'demos_onboard_test_payment',
+  'demos_tx_cancel',
+  'demos_tx_prepare',
+  'demos_tx_submit',
+].sort();
+
+// KNOWN_TESTNET_HOSTS is empty in this release (testnet-write-guard.test.ts), so the mainnet
+// opt-in with the repository's non-routable fixture URLs is the config where the entry passes
+// writeBlocker and registers write tools past server.ts:590 without touching the network.
+const WRITES_ON_ENV: Record<string, string> = {
+  DEMOS_MCP_ENABLE_WRITES: '1',
+  DEMOS_NETWORK: 'mainnet',
+  DEMOS_ALLOW_MAINNET: '1',
+  DEMOS_RPC_URL: 'https://rpc.example',
+  DACS_DIRECTORY_URL: 'https://directory.invalid',
+};
 
 const EXPECTED_HTTP_TOOLS = [
   'demos_alignment_heartbeat',
@@ -145,12 +173,12 @@ function assertEntryTools(actual: readonly string[], expected: readonly string[]
   );
 }
 
-async function listStdioTools(combo: ModeCombo): Promise<string[]> {
+async function listStdioTools(combo: ModeCombo, extra?: Record<string, string>): Promise<string[]> {
   const stateDir = mkdtempSync(join(tmpdir(), 'entry-tools-stdio-'));
   const transport = new StdioClientTransport({
     command: process.execPath,
     args: ['--import', TSX_LOADER, ENTRY_PATH],
-    env: childEnv(stateDir, combo.walletMode, combo.buyerWalletMode),
+    env: childEnv(stateDir, combo.walletMode, combo.buyerWalletMode, extra),
     stderr: 'pipe',
   });
   let stderr = '';
@@ -258,6 +286,30 @@ test('plugin entry over stdio registers the exact expected tools and no buyer to
   );
 });
 
+test('plugin entry over stdio with writes enabled registers the exact expected write tools and no buyer tools', { timeout: 180_000 }, async () => {
+  const probeDir = mkdtempSync(join(tmpdir(), 'entry-tools-writes-probe-'));
+  let combos: ModeCombo[];
+  try {
+    combos = acceptedCombinations(probeDir).filter((combo) =>
+      writeBlocker(loadConfig(childEnv(probeDir, combo.walletMode, combo.buyerWalletMode, WRITES_ON_ENV)), true) === null,
+    );
+  } finally {
+    rmSync(probeDir, { recursive: true, force: true });
+  }
+  assert.deepEqual(
+    combos.map((c) => [c.walletMode, c.buyerWalletMode]),
+    [
+      [undefined, undefined],
+      [undefined, 'off'],
+      [undefined, 'keystore'],
+    ],
+  );
+  await runPooled(combos, 3, async (combo) => {
+    const names = await listStdioTools(combo, WRITES_ON_ENV);
+    assertEntryTools(names, EXPECTED_STDIO_WRITE_TOOLS, `stdio writes on (${combo.label})`);
+  });
+});
+
 test('plugin entry over keyless http registers the exact expected tools and no buyer tools in every accepted mode combination', { timeout: 180_000 }, async () => {
   const probeDir = mkdtempSync(join(tmpdir(), 'entry-tools-probe-'));
   let combos: ModeCombo[];
@@ -276,8 +328,9 @@ test('plugin entry over keyless http registers the exact expected tools and no b
 test('tool-list check turns red for any buyer tool, missing tool, unexpected tool, or duplicate', () => {
   for (const tool of BUYER_TOOLS) {
     assert.equal((EXPECTED_STDIO_TOOLS as readonly string[]).includes(tool), false, tool);
+    assert.equal((EXPECTED_STDIO_WRITE_TOOLS as readonly string[]).includes(tool), false, tool);
     assert.equal((EXPECTED_HTTP_TOOLS as readonly string[]).includes(tool), false, tool);
-    for (const sample of [[...EXPECTED_STDIO_TOOLS, tool], [tool]]) {
+    for (const sample of [[...EXPECTED_STDIO_TOOLS, tool], [...EXPECTED_STDIO_WRITE_TOOLS, tool], [tool]]) {
       assert.throws(
         () => assertEntryTools(sample, EXPECTED_STDIO_TOOLS, 'control'),
         (err: unknown) =>
@@ -290,6 +343,7 @@ test('tool-list check turns red for any buyer tool, missing tool, unexpected too
 
   for (const [surface, expected] of [
     ['stdio', EXPECTED_STDIO_TOOLS],
+    ['stdio-writes', EXPECTED_STDIO_WRITE_TOOLS],
     ['http', EXPECTED_HTTP_TOOLS],
   ] as const) {
     assert.throws(

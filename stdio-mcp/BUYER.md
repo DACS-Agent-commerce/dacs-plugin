@@ -274,8 +274,8 @@ The package holds these parts, but no tool uses them yet.
 The package holds this part, but no tool uses it yet.
 
 - Each approved step opens your keystore once, for that step alone, and the wallet closes with the step. Every input and fee limit is checked before the keystore is read; `purchase_composition_invalid` names the one that is missing or wrong.
-- The wallet works in passes of at most 10 seconds, alone on the connection to the node, at or below the step's fee limit. Right before each signature and each send it checks the chain, the stop file, the approval and the reservation again.
-- While a purchase closes, no wallet opens and no pass starts (`purchase_composition_closed`). An approved renewal ends with its step. It cannot be used a second time.
+- The wallet works in passes, alone on the connection to the node, at or below the step's fee limit. After 10 seconds a pass signs and sends nothing more. Right before each signature and each send it checks the chain, the stop file, the approval and the reservation again.
+- While a purchase closes, no wallet opens and no pass starts (`purchase_composition_closed`). The choice on the page ends with its step. The saved approval ends when it expires or is closed.
 
 ## Saved purchases
 
