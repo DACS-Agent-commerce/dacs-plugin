@@ -7,6 +7,7 @@ import { tabStorage } from './portal-auto-harness.mjs';
 
 const { network, chainIdentity, pinVersion } = TP1_IDENTITY_RECORD;
 const RAIL = 'demos-native:DEM';
+const AGREEMENT_PROFILE = 'dacs-chatgpt-plugin/sr2-wallet-agreement/v1';
 const PRICED = { rail: RAIL, seller: { claim: 'did:demos:agent:' + '71'.repeat(32), payee: '0x' + '71'.repeat(32) }, price: { amount: '2.5', amountOs: '2500000000' } };
 const pageOrigin = 'http://127.0.0.1:8080';
 const assets = new URL('../../public/portal/', import.meta.url);
@@ -28,6 +29,16 @@ export function seededPurchaseTerms(h, { seller, listingId = 'fixture-report', v
   };
 }
 
+/** The `evidence.protocol` of a purchase at its first step, with the exact fields that the server gives one with a transport source. */
+const protocolEvidence = ({ profile, jobId }) => ({
+  profile, jobId, stage: 'identity', revision: 0, next: 'example',
+  agreement: null, commitment: null, claim: null, paymentEvidence: null, delivery: null, bundle: null,
+  layers: { transfer: 'not-observed', dacsPurchase: 'not-evidenced', service: 'not-delivered', completedCopies: 'not-exchanged', humanAcceptance: 'not-recorded' },
+  limits: Object.fromEntries(['substrate', 'wallet', 'vet', 'railRegistry', 'commitment', 'payment', 'bundleFinalization', 'finality', 'humanAcceptance', 'agreementAnchor']
+    .map((name) => [name, 'example'])),
+  lastAttempt: null, historical: true,
+});
+
 /** Scripted `POST /portal/api/purchase/:id/view` answer carrying the exact fields of the server's `purchaseView`. */
 export function scriptedPurchaseView({ id = 'example', status = 'awaiting_approval', termsHash = 'terms', terms = {}, evidence = {},
   expiresAt = '2026-01-01T01:00:00.000Z', linkExpiresAt = '2026-01-01T01:00:00.000Z', delivery = null, sellerSuspension = null, writesSuspended = false } = {}) {
@@ -46,7 +57,7 @@ export function scriptedPurchaseView({ id = 'example', status = 'awaiting_approv
     price: { ...PRICED.price, ...terms.price },
     preparedAt: terms.preparedAt ?? '2026-01-01T00:00:00.000Z',
     approvalExpiresAt: terms.approvalExpiresAt ?? expiresAt,
-    ...(terms.protocol ? { protocol: terms.protocol } : {}),
+    ...(terms.protocol ? { protocol: { profile: AGREEMENT_PROFILE, jobId: null, ...terms.protocol } } : {}),
   };
   const builtEvidence = {
     listingMode: 'public-chain-read',
@@ -59,9 +70,38 @@ export function scriptedPurchaseView({ id = 'example', status = 'awaiting_approv
     receipt: null,
     next: null,
     actionable: status === 'awaiting_approval' || status === 'approved',
+    ...(builtTerms.protocol ? { protocol: protocolEvidence(builtTerms.protocol) } : {}),
     ...evidence,
   };
   return { id, status, terms: builtTerms, termsHash, delivery, expiresAt, linkExpiresAt, sellerSuspension, writesSuspended, evidence: builtEvidence };
+}
+
+/** The `terms` and `evidence` of a purchase prepared on the simulated fixture network, for `scriptedPurchaseView` and `openPortal`. */
+export function simulatedPurchase({ seller, listingId, price, amountOs, commitment = null }) {
+  return {
+    terms: {
+      domain: { mode: 'simulated-fixture', chainIdentity: null },
+      seller: { claim: seller.claim, payee: seller.address },
+      listing: { listingId, version: 1, contentHash: 'a'.repeat(64), anchor: null },
+      price: { amount: price, amountOs },
+    },
+    evidence: {
+      listingMode: 'simulated-fixture',
+      directoryMode: 'simulated-fixture',
+      simulated: true,
+      networkIdentity: 'SIMULATED fixture (no real chain identity)',
+      commitment,
+    },
+  };
+}
+
+/** Answers `POST /view` of purchase `id` on `origin` with a simulated purchase of `wallet`, in the status that `status()` returns. */
+export async function routeSimulatedPurchaseView(page, { origin, id, status, wallet, ...purchase }) {
+  const { terms, evidence } = simulatedPurchase(purchase);
+  await page.route(`${origin}/portal/api/purchase/${id}/view`, (route) => {
+    if (route.request().method() !== 'POST') return route.fallback();
+    return route.fulfill({ json: scriptedPurchaseView({ id, status: status(), terms: { ...terms, buyer: { accountId: 'acc_simulated', wallet } }, evidence }) });
+  });
 }
 
 /** Scripted `POST /portal/api/purchase/:id/challenge` answer carrying the exact fields of `challenges.issue`. */
@@ -147,7 +187,8 @@ export async function openPortal(t, browser, { bin, flow = 'purchase', status = 
   const { page, requests, consoleErrors } = await openRecordedPage(browser, cleanups);
   page.setDefaultTimeout(5000);
   const origin = bin ?? pageOrigin;
-  const approvedDomain = { mode: 'public-chain-read', network, rail: RAIL, chainIdentity };
+  // In the key order of the scripted view: the page compares two approvals as JSON text.
+  const approvedDomain = { network, rail: RAIL, mode: 'public-chain-read', chainIdentity };
   const view = flow === 'purchase'
     ? scriptedPurchaseView({
         id: 'example',
@@ -162,8 +203,12 @@ export async function openPortal(t, browser, { bin, flow = 'purchase', status = 
         evidence: evidenceOverrides,
       })
     : flow === 'authorize'
-      ? { prompt: 'login', clientName: 'example', redirectOrigin: origin, resource: origin + '/mcp', scopes: [], resourceScopes: [] }
-      : { id: 'example', status, terms: { action: 'add', kind: 'github', wallet: '', network }, evidenceMode: 'public-chain-read', username: null, statusHelp: '' };
+      ? { prompt: 'login', clientName: 'example', redirectOrigin: origin, resource: origin + '/mcp',
+          scopes: [{ scope: 'dacs.account.read', description: 'example' }], resourceScopes: ['dacs.account.read'] }
+      : { id: 'example', status, statusHelp: '', terms: { action: 'add', kind: 'github', wallet: '', network, username: null }, proofUrl: null, username: null,
+          expiresAt: '2026-01-01T00:30:00.000Z', evidenceMode: 'public-chain-read', walletOutcome: null,
+          history: [['created', { status: 'prepared' }], ['awaiting_wallet', { reason: 'portal opened' }], ['awaiting_public_proof', { connected: '' }]]
+            .map(([type, data], i) => ({ seq: i + 1, at: '2026-01-01T00:00:00.000Z', type, data })) };
   const terms = view.terms;
   const headers = [];
   const extCalls = [];

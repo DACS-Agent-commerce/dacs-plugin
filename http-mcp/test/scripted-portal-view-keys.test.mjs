@@ -1,26 +1,64 @@
-// Non-browser contract test: every scripted portal `/view` and `/challenge`
-// answer used by browser tests carries the exact field keys returned by the
-// real server for the same purchase status, so a server response shape change
-// fails this test immediately.
+// Non-browser contract test: the scripted `/view` and `/challenge` answers
+// that browser tests put before the page carry, at every level, the exact
+// field keys of the real server's answers for the same status, so a server
+// response shape change fails this test immediately. The scripted answers are
+// read from the routes that the browser helpers register, without a browser.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createEphemeralWallet } from './fixtures/wallet.mjs';
-import { linkedUser, tool } from './helpers/flows.mjs';
+import { linkedUser, tokenFrom, tool } from './helpers/flows.mjs';
+import { startHarness } from './helpers/harness.mjs';
+import { linkAccount } from './helpers/oauth.mjs';
 import { linkSession } from './helpers/wallet-link.mjs';
-import { scriptedPurchaseChallenge, scriptedPurchaseView, seededPurchaseTerms } from './helpers/portal-tp1.mjs';
+import { openPortal, routeSimulatedPurchaseView, seededPurchaseTerms, simulatedPurchase } from './helpers/portal-tp1.mjs';
 import { AGREEMENT_PROFILE, accountOf, postJson, seedHandoffPurchase, switchOnHarness } from './helpers/switch-on-world.mjs';
-import { approvalMessage } from './helpers/approved-record.mjs';
 import { PURPOSES } from '../src/wallet/challenges.mjs';
+import { approvedPayment } from '../public/portal/approved-payment.mjs';
 
-const keysOf = (value) => Object.keys(value).sort();
+const PAGE = 'http://127.0.0.1:8080', PURCHASE = PAGE + '/portal/api/purchase/example/';
+const SOURCE = 'devnet-agreement-transport/v1';
 
-function assertSamePurchaseViewKeys(scripted, real, label) {
-  assert.deepEqual(keysOf(scripted), keysOf(real), `${label}: top-level /view keys`);
-  assert.deepEqual(keysOf(scripted.terms), keysOf(real.terms), `${label}: terms keys`);
-  for (const field of ['domain', 'buyer', 'seller', 'listing', 'price']) {
-    assert.deepEqual(keysOf(scripted.terms[field]), keysOf(real.terms[field]), `${label}: terms.${field} keys`);
-  }
-  assert.deepEqual(keysOf(scripted.evidence), keysOf(real.evidence), `${label}: evidence keys`);
+/** The keys at every level: those of an object and of each different element of a list. */
+function shape(value) {
+  if (Array.isArray(value)) return [...new Map(value.map((item) => [JSON.stringify(shape(item)), shape(item)])).values()];
+  if (value === null || typeof value !== 'object') return 'value';
+  return Object.fromEntries(Object.keys(value).sort().map((name) => [name, shape(value[name])]));
+}
+const assertSameKeys = (scripted, real, label) => assert.deepEqual(shape(scripted), shape(real), `${label}: keys at every level`);
+
+/**
+ * A browser stand-in that loads no page. `ask` returns the answer of the routes that were registered on it, as the page would
+ * read it, and `stored` holds what was saved in the page's storage. Its wallet has the given address.
+ */
+function silentBrowser(address) {
+  const routes = [], stored = new Map();
+  const element = new Proxy({ page: () => page, count: async () => 1, innerText: async () => address }, {
+    get: (known, name) => (name === 'then' ? undefined : known[name] ?? (() => element)),
+  });
+  const page = {
+    on() {}, setDefaultTimeout() {}, async exposeFunction() {}, async addInitScript() {}, async goto() {}, async waitForFunction() {},
+    async evaluate(_work, entry) { if (Array.isArray(entry)) stored.set(...entry); },
+    async route(url, handler) { routes.push({ url, handler }); },
+    locator: () => element,
+    getByRole: () => element,
+  };
+  const context = { newPage: async () => page, close: async () => {} };
+  return { browser: { newContext: async () => context }, page, stored,
+    async ask(url) {
+      let answer;
+      await routes.findLast((route) => route.url === '**/*' || route.url === url).handler({
+        request: () => ({ url: () => url, method: () => 'POST', headers: () => ({}) }),
+        fulfill: async ({ json }) => { answer = JSON.stringify(json); },
+      });
+      return JSON.parse(answer);
+    } };
+}
+
+/** What `openPortal` with these options answers to the page's request for `url`. */
+async function opened(t, address, options, url) {
+  const { browser, ask } = silentBrowser(address);
+  await openPortal(t, browser, options);
+  return ask(url);
 }
 
 test('scripted purchase /view answers match the real server keys for each status', async (t) => {
@@ -30,96 +68,88 @@ test('scripted purchase /view answers match the real server keys for each status
   const accountId = accountOf(h, buyer);
   const wallet = buyer.wallet.address;
   const baseTerms = seededPurchaseTerms(h, { seller, listingId: 'key-check', price: '4', amountOs: '4000000000' });
+  const realView = async (key, purchase) => {
+    const { id, token } = seedHandoffPurchase(h, { accountId, wallet, key, terms: baseTerms, ...purchase });
+    const res = await postJson(h, `/portal/api/purchase/${id}/view`, { token });
+    assert.equal(res.status, 200, `${key}: real /view status`);
+    assert.equal(res.body.status, purchase.status);
+    return res.body;
+  };
 
   const realByStatus = new Map();
   for (const status of ['awaiting_approval', 'approved', 'cancelled']) {
-    const { id, token } = seedHandoffPurchase(h, { accountId, wallet, key: `view-${status}`, status, protocol: null, terms: baseTerms });
-    const res = await postJson(h, `/portal/api/purchase/${id}/view`, { token });
-    assert.equal(res.status, 200, `${status}: real /view status`);
-    assert.equal(res.body.status, status);
-    realByStatus.set(status, res.body);
+    realByStatus.set(status, await realView(`view-${status}`, { status, protocol: null }));
   }
 
-  // openPortal defaults (awaiting_approval and approved)
   for (const status of ['awaiting_approval', 'approved']) {
-    assertSamePurchaseViewKeys(scriptedPurchaseView({ status }), realByStatus.get(status), `openPortal ${status}`);
+    assertSameKeys(await opened(t, wallet, { status }, PURCHASE + 'view'), realByStatus.get(status), `openPortal ${status}`);
   }
 
-  // P5 simulated-profile scripted views (awaiting_approval then cancelled)
-  for (const status of ['awaiting_approval', 'cancelled']) {
-    const p5View = scriptedPurchaseView({
-      id: 'op_simulated_wording',
-      status,
-      terms: {
-        network: 'demos-testnet',
-        domain: { network: 'demos-testnet', rail: 'demos-native:DEM', mode: 'simulated-fixture', chainIdentity: null },
-        buyer: { accountId, wallet },
-        seller: { claim: seller.claim, payee: seller.address },
-        listing: { listingId: 'oc-wording', version: 1, contentHash: 'a'.repeat(64), anchor: null },
-        price: { amount: '3', amountOs: '3000000000' },
-      },
-      evidence: {
-        listingMode: 'simulated-fixture',
-        directoryMode: 'simulated-fixture',
-        simulated: true,
-        networkIdentity: 'SIMULATED fixture (no real chain identity)',
-      },
-    });
-    assertSamePurchaseViewKeys(p5View, realByStatus.get(status), `P5 ${status}`);
+  // The route of the simulated-profile wording test, before and after its status changes.
+  let status = 'awaiting_approval';
+  const simulated = silentBrowser(wallet), id = 'op_simulated_wording';
+  await routeSimulatedPurchaseView(simulated.page, { origin: h.origin, id, status: () => status, wallet, seller, listingId: 'oc-wording', price: '3', amountOs: '3000000000' });
+  for (status of ['awaiting_approval', 'cancelled']) {
+    const view = await simulated.ask(`${h.origin}/portal/api/purchase/${id}/view`);
+    assert.equal(view.status, status);
+    assertSameKeys(view, realByStatus.get(status), `simulated profile ${status}`);
   }
 
-  // OAuth purchase-page UI scripted view (awaiting_approval with simulated evidence)
-  const oauthView = scriptedPurchaseView({
-    status: 'awaiting_approval',
-    terms: {
-      domain: { mode: 'simulated-fixture', chainIdentity: null },
-      buyer: { accountId, wallet },
-      seller: { claim: seller.claim, payee: seller.address },
-      listing: { listingId: 'browser-report', version: 1, contentHash: 'a'.repeat(64), anchor: null },
-      price: { amount: '4', amountOs: '4000000000' },
-    },
-    evidence: {
-      listingMode: 'simulated-fixture',
-      directoryMode: 'simulated-fixture',
-      simulated: true,
-      networkIdentity: 'SIMULATED fixture (no real chain identity)',
-      commitment: 'c'.repeat(64),
-    },
-  });
-  assertSamePurchaseViewKeys(oauthView, realByStatus.get('awaiting_approval'), 'OAuth awaiting_approval');
+  // The page of the OAuth test, whose wallet is an extension.
+  assertSameKeys(await opened(t, wallet, { status: 'awaiting_approval', extension: buyer.wallet,
+    ...simulatedPurchase({ seller, listingId: 'browser-report', price: '4', amountOs: '4000000000', commitment: 'c'.repeat(64) }) }, PURCHASE + 'view'),
+  realByStatus.get('awaiting_approval'), 'OAuth awaiting_approval');
 
-  // openPortal with terms.protocol present matches a real server /view with protocol terms
-  const withProtocol = seedHandoffPurchase(h, { accountId, wallet, key: 'view-protocol', status: 'approved', protocol: { profile: AGREEMENT_PROFILE, jobId: null }, terms: baseTerms });
-  const realProtocolRes = await postJson(h, `/portal/api/purchase/${withProtocol.id}/view`, { token: withProtocol.token });
-  assert.equal(realProtocolRes.status, 200);
-  const scriptedProtocolView = scriptedPurchaseView({
-    status: 'approved',
-    terms: { protocol: { transportBinding: { source: 'devnet-agreement-transport/v1' } } },
-  });
-  assert.deepEqual(keysOf(scriptedProtocolView.terms), keysOf(realProtocolRes.body.terms), 'openPortal with protocol: terms keys');
+  // An Agreement purchase with a transport source. The server repeats its saved protocol terms and builds `evidence.protocol` from its saved progress.
+  const agreement = await realView('view-protocol', { status: 'approved', protocol: { profile: AGREEMENT_PROFILE, jobId: null, transportBinding: { source: SOURCE } },
+    state: { protocol: { stage: 'identity', attempts: [] } } });
+  assert.equal(agreement.evidence.protocol.stage, 'identity');
+  assertSameKeys(await opened(t, wallet, { source: SOURCE }, PURCHASE + 'view'), agreement, 'openPortal with a transport source');
+});
+
+test('scripted sign-in and identity /view answers match the real server keys', async (t) => {
+  const h = await startHarness({ env: { DACS_IDENTITY_WRITES: 'simulated-fixture-only' } });
+  t.after(() => h.close());
+  const wallet = createEphemeralWallet(), { address } = wallet;
+  const { callback } = await linkAccount({ harness: h, wallet });
+  const signIn = { flow: 'authorize' }, signInApi = PAGE + '/portal/authorize/example/api/';
+  assertSameKeys(await opened(t, address, signIn, signInApi + 'view'), callback.view, 'sign-in');
+  assertSameKeys(await opened(t, address, signIn, signInApi + 'challenge'), callback.challenge, 'sign-in /challenge');
+
+  const user = await linkedUser(h, 'dacs.account.read dacs.identities.write');
+  const start = await tool(h, user, 'start_identity_action', { idempotencyKey: 'scripted-identity-keys', action: 'add', kind: 'github' });
+  const token = tokenFrom(start.portalUrl), api = `/portal/api/identity/${start.operationId}/`;
+  await postJson(h, api + 'view', { token });
+  assert.equal((await postJson(h, api + 'connected', { token, address: user.wallet.address })).status, 200);
+  const real = await postJson(h, api + 'view', { token });
+  const scripted = await opened(t, address, { flow: 'identity', status: 'awaiting_public_proof' }, PAGE + '/portal/api/identity/example/view');
+  assert.deepEqual([real.status, real.body.status], [200, scripted.status]);
+  assertSameKeys(scripted, real.body, 'identity awaiting_public_proof');
+});
+
+test('the approval that openPortal saves is the record the page makes of the scripted answers', async (t) => {
+  const { address } = createEphemeralWallet();
+  const { browser, ask, stored } = silentBrowser(address);
+  await openPortal(t, browser, { status: 'awaiting_approval', approval: true });
+  const { id, terms, termsHash } = await ask(PURCHASE + 'view'), { message } = await ask(PURCHASE + 'challenge');
+  // The page compares an earlier approval with the new one as JSON text, so the order of the keys counts too.
+  assert.equal(stored.get('dacs:approved:example'), JSON.stringify(approvedPayment({ id, terms, termsHash, address, message })));
 });
 
 test('scripted purchase /challenge answer matches the real server challenge keys', async (t) => {
   const { h } = await switchOnHarness(t, { env: { DACS_INTENT_APPROVAL: 'on' } });
   const buyer = await linkedUser(h);
-  const accountId = accountOf(h, buyer);
   const wallet = buyer.wallet.address;
+  const scripted = await opened(t, wallet, { status: 'awaiting_approval' }, PURCHASE + 'challenge');
 
-  const view = scriptedPurchaseView({ status: 'awaiting_approval', terms: { buyer: { accountId, wallet } } });
-  const scripted = scriptedPurchaseChallenge({
-    challengeId: 'example',
-    address: wallet,
-    message: approvalMessage({ id: view.id, terms: view.terms, termsHash: view.termsHash, address: wallet }),
-  });
-
-  // Real approval challenge emitted by the server's challenge service (returned by /portal/api/purchase/:id/challenge).
+  // The purchase route itself refuses while it is held. Its answer is what the server's challenge service issues here.
   const realApproval = h.app.services.challenges.issue({
     purpose: PURPOSES.APPROVE_PURCHASE,
     address: wallet,
-    accountId,
-    binding: { operation: 'op_key_check', 'terms-hash': view.termsHash },
+    accountId: accountOf(h, buyer),
+    binding: { operation: 'op_key_check', 'terms-hash': 'terms' },
   });
-  assert.deepEqual(keysOf(scripted), keysOf(realApproval), 'scripted /challenge keys match challenges.issue');
+  assertSameKeys(scripted, realApproval, 'scripted /challenge and challenges.issue');
 
   // Real HTTP JSON answer from a live challenge route on the same server.
   const link = await tool(h, buyer, 'start_wallet_link');
@@ -127,7 +157,7 @@ test('scripted purchase /challenge answer matches the real server challenge keys
   const extra = createEphemeralWallet();
   const httpChallenge = await post('/portal/api/link/challenge', { address: extra.address });
   assert.equal(httpChallenge.status, 200, JSON.stringify(httpChallenge.body));
-  assert.deepEqual(keysOf(scripted), keysOf(httpChallenge.body), 'scripted /challenge keys match live HTTP challenge response');
+  assertSameKeys(scripted, httpChallenge.body, 'scripted /challenge and the live wallet-link challenge');
 });
 
 test('seeded awaiting_approval purchase with protocol null answers /view and get_purchase_status on switchOnHarness', async (t) => {

@@ -23,7 +23,7 @@ import { createEphemeralWallet } from '../fixtures/wallet.mjs';
 import { linkedUser, tool } from '../helpers/flows.mjs';
 import { openWalletLink } from '../helpers/wallet-link.mjs';
 import { accountOf, seedHandoffPurchase, switchOnHarness } from '../helpers/switch-on-world.mjs';
-import { scriptedPurchaseView, seededPurchaseTerms } from '../helpers/portal-tp1.mjs';
+import { routeSimulatedPurchaseView, seededPurchaseTerms } from '../helpers/portal-tp1.mjs';
 import {
   SDK_MODULES, UI_MODULES, UI, modulePresence, chromeSkipReason, launchTestChrome, openRecordedPage, createCleanupStack,
   assertNoSecrets, freshPassword, uiCreate, uiShownPhrase, uiUnlock,
@@ -255,29 +255,8 @@ test('P5 [browser-real, C1 wording] simulated profile: sign-in, wallet link, pur
   const listingId = `oc-wording-${Math.random().toString(36).slice(2)}`;
   const purchaseId = 'op_simulated_wording';
   let viewStatus = 'awaiting_approval';
-  await p.page.route(`${h.origin}/portal/api/purchase/${purchaseId}/view`, (route) => {
-    if (route.request().method() !== 'POST') return route.fallback();
-    return route.fulfill({
-      json: scriptedPurchaseView({
-        id: purchaseId,
-        status: viewStatus,
-        terms: {
-          network: 'demos-testnet',
-          domain: { network: 'demos-testnet', rail: 'demos-native:DEM', mode: 'simulated-fixture', chainIdentity: null },
-          buyer: { accountId: 'acc_simulated', wallet: user.wallet.address },
-          seller: { claim: seller.claim, payee: seller.address },
-          listing: { listingId, version: 1, contentHash: 'a'.repeat(64), anchor: null },
-          price: { amount: '3', amountOs: '3000000000' },
-        },
-        evidence: {
-          listingMode: 'simulated-fixture',
-          directoryMode: 'simulated-fixture',
-          simulated: true,
-          networkIdentity: 'SIMULATED fixture (no real chain identity)',
-        },
-      }),
-    });
-  });
+  await routeSimulatedPurchaseView(p.page, { origin: h.origin, id: purchaseId, status: () => viewStatus, wallet: user.wallet.address,
+    seller, listingId, price: '3', amountOs: '3000000000' });
   await p.page.goto(`${h.origin}/portal/purchase/${purchaseId}#t=simulated-token`);
   await p.page.getByRole('heading', { name: 'Approve simulated DEM purchase' }).waitFor({ timeout: 15000 });
   const approval = await visibleWording(p.page);

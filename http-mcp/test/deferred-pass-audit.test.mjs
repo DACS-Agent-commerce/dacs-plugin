@@ -385,6 +385,20 @@ test('an absent D or H row whose file exits 1 is accepted only when every failin
   w.refused(first);
 });
 
+test('the five removed browser rows are refused while a file of theirs exits 1 with an unlisted failure, or exits 2', t => {
+  const w = setup(t);
+  w.remove(...browserGroup1);
+  w.accepted('A', browserGroup1);
+  const row = browserGroup1.find(item => item.file === 'test/browser/portal.browser.test.mjs');
+  const line = w.lines.get(row.file);
+  assert.equal(line.exit, 1);
+  line.events.unlisted = fail;
+  w.refused(row);
+  delete line.events.unlisted;
+  line.exit = 2;
+  w.refused(row);
+});
+
 test('a held-stage row is added by revision, grouped with the E-cohort and removed with its file group in state E, and a stage outside the three listed is refused', t => {
   const w = setup(t);
   const held = w.add('held', transitions[0].file, 'a pending hold');

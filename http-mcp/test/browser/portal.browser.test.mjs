@@ -17,7 +17,7 @@ import { openWalletLink } from '../helpers/wallet-link.mjs';
 import { createEphemeralWallet } from '../fixtures/wallet.mjs';
 import { requireSdkPurchases } from '../helpers/sdk-purchases.mjs';
 import { accountOf, seedHandoffPurchase, switchOnHarness } from '../helpers/switch-on-world.mjs';
-import { openPortal, seededPurchaseTerms } from '../helpers/portal-tp1.mjs';
+import { openPortal, seededPurchaseTerms, simulatedPurchase } from '../helpers/portal-tp1.mjs';
 
 const CHROME = process.env.DACS_TEST_CHROME || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
 const skip = !existsSync(CHROME) && `Chrome not found at ${CHROME}`;
@@ -299,19 +299,7 @@ test('OAuth account linking through the portal with a simulated wallet', { skip 
     profile: { writes: 'off' },
     extension: wallet,
     token: 'oauth-handoff-token',
-    terms: {
-      domain: { mode: 'simulated-fixture', chainIdentity: null },
-      seller: { claim: seller.claim, payee: seller.address },
-      listing: { listingId: 'browser-report', version: 1, contentHash: 'a'.repeat(64), anchor: null },
-      price: { amount: '4', amountOs: '4000000000' },
-    },
-    evidence: {
-      listingMode: 'simulated-fixture',
-      directoryMode: 'simulated-fixture',
-      simulated: true,
-      networkIdentity: 'SIMULATED fixture (no real chain identity)',
-      commitment: 'c'.repeat(64),
-    },
+    ...simulatedPurchase({ seller, listingId: 'browser-report', price: '4', amountOs: '4000000000', commitment: 'c'.repeat(64) }),
   });
   await b.page.getByText('Approve DEM testnet purchase').waitFor();
   await b.page.getByText('4 DEM (4000000000 OS)').waitFor();
@@ -493,7 +481,10 @@ test('embedded wallet without writes: the payment refusal does not point to an i
   assert.match(text, /Payments from an installed wallet extension are held as well/);
   assert.doesNotMatch(text, /Use the Demos wallet extension/);
   assert.deepEqual(b.calls, [], 'no wallet was asked for anything');
-  assert.equal((await tool(sw, buyer, 'get_purchase_status', { operationId: id })).status, 'awaiting_approval');
+  const status = await tool(sw, buyer, 'get_purchase_status', { operationId: id });
+  assert.equal(status.status, 'awaiting_approval');
+  assert.equal(status.approval, null);
+  assert.equal(status.reportedTxHash, null);
   assert.deepEqual(b.consoleErrors, []);
   await b.context.close();
 });
