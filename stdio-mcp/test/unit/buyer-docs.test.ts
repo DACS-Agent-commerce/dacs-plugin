@@ -98,6 +98,14 @@ test('buyer guide status precedes install and start instructions and keeps walle
   }
 });
 
+test('buyer guide says what is left for the payment and what a changed network fee does', () => {
+  const [, section = ''] = read(GUIDE).split('\n## Limits and cost\n'), limits = section.split('\n## ')[0]!;
+  for (const sentence of [
+    'What the order record uses of these 18 DEM is no longer there for the payment.',
+    'If the network fee changes after you approved the order record and before it is sent, nothing is sent by itself: a new page shows the new amount, and only a new approval sends it.',
+  ]) assert.ok(limits.includes(sentence), sentence);
+});
+
 test('buyer signing seam is present in the checker document and design note and linked files are packed', () => {
   assert.ok(headings(read(CHECKER_GUIDE)).includes(SEAM_HEADING));
   assert.ok(headings(read(DESIGN_NOTE)).includes(SEAM_HEADING));
