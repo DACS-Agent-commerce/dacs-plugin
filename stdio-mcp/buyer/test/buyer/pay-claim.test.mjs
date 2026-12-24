@@ -129,7 +129,7 @@ test('a failure between the claim and the signature takes the claim back, and th
     world.stop(null);
     world.on('reconciliation.heldStep', (run, id) => id === anchored.id ? 'unmatched-reservation' : run());
     const before = await world.journal.read(), cancels = world.count('service.cancel'), refused = await world.buy('second-report', { newPurchase: true });
-    assert.deepEqual([refused.code, refused.details.operationId, world.count('service.cancel') - cancels], ['unresolved_payment', anchored.id, 0]);
+    assert.deepEqual([refused.code, refused.details?.operationId, world.count('service.cancel') - cancels], ['unresolved_payment', anchored.id, 0]);
     assert.deepEqual(await world.journal.read(), before);
     await assertEnding(world, anchored.id, OPEN);
   });
@@ -183,6 +183,33 @@ test('a new block between the claim and the signature takes a fresh permit under
     const res = await world.pay(anchored);
     assert.equal(res.value?.status, 'settled_verified', res.message);
     assert.deepEqual([payPages(world).length, claimsAtPage, world.node.broadcasts], [2, 1, 1]);
+  });
+});
+
+test('a preview that is not newer than the claim that was taken back ends the purchase with a sentence', async t => {
+  /** The block of the first request is gone again when the next preview is made. */
+  async function payAtSameHeight(t, prepare = () => {}) {
+    const { world, anchored } = await open(t), seen = watchWithdrawal(world, anchored.id);
+    inRequest(world, () => { world.node.height++; }, () => { world.node.height--; });
+    prepare(world);
+    const res = await world.pay(anchored);
+    assert.equal(res.code, null, res.message);
+    assert.deepEqual([res.value.outcome.cause, payPages(world).length, world.count('guard.claimPreparedWrite')], ['approval_write_spent', 1, 2]);
+    assert.match(String(res.value.message), /^The payment was not signed or sent\./);
+    return { world, id: anchored.id, seen };
+  }
+  await t.test('the client cancels it, and the wallet can buy again', async t => {
+    const { world, id, seen } = await payAtSameHeight(t);
+    await assertTakenBack(world, id, seen, ENDED);
+    world.on('wallet.request', null);
+    await assertBuysAgain(world, id);
+  });
+  await t.test('the client cannot cancel it now, and the next purchase ends it', async t => {
+    const { world, id, seen } = await payAtSameHeight(t, world => { world.on('service.cancel', () => { throw coded('cancel_lost'); }); });
+    await assertTakenBack(world, id, seen, OPEN);
+    world.on('service.cancel', null);
+    world.on('wallet.request', null);
+    await assertBuysAgain(world, id);
   });
 });
 

@@ -326,7 +326,7 @@ export function createPayDriver({
             } catch (error) { return boundDecisionRefused(owner, purchaseId, operationId, codeOf(error), markHistory); }
           } };
 
-          let sendAnswer, sendError, claimDone, preSendView, failure;
+          let sendAnswer, sendError, claimDone, preSendView, failure, isSpent = false;
           const claimAndSend = () => wallet.runStep(async () => {
             requireLive(owner, purchaseId, capped, isStopped);
             try { await guard.claimPreparedWrite(owner, { purchaseId, ...PAY_WRITE, operationId }); claimDone = true; } catch (error) {
@@ -334,6 +334,8 @@ export function createPayDriver({
               if (['approval_write_issued', 'purchase_journal_commit_uncertain'].includes(error?.code) || paySlot(owner, purchaseId)?.writeState === 'issued') {
                 claimDone = true; failure = error; preSendView = mapPurchaseView(readers.operation(purchaseId), { historyMark: markHistory(), clientResult: error }); return;
               }
+              // No claim stands, and the saved preview cannot be claimed again.
+              if (error?.code === 'approval_write_spent') { isSpent = true; return; }
               throw error;
             }
             const op = readers.operation(purchaseId), { terms: t } = op;
@@ -365,6 +367,7 @@ export function createPayDriver({
             sendAnswer = sendError = preSendView = failure = null;
             claimDone = false;
             await claimAndSend();
+            if (isSpent) return boundDecisionRefused(owner, purchaseId, operationId, 'approval_write_spent', markHistory);
             // The wallet pass is over here, so nothing of this request can reach the key any more.
             const refused = failure ?? sendError ?? (sendAnswer?.success === true ? null : sendAnswer?.error ?? {}), refusal = codeOf(refused);
             isOpen = claimDone && refused !== null && await claimWithdrawn(owner, { purchaseId, ...PAY_WRITE, operationId, refusal });
