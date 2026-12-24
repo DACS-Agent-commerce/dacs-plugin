@@ -62,7 +62,8 @@ const reachedLedger = (records, row) => row.key === stageKey(row.purchaseId, row
 /** Whether this row belongs to the unsent Start release, which writes the prefix in both of its IDs. */
 const isUnsentRelease = row => row.intentId.startsWith(UNSENT) && row.settlementId.startsWith(UNSENT);
 
-const ANCHOR_EVENT = 'protocol_wallet_anchor_', filled = v => typeof v === 'string' && v.length > 0;
+const ASKED = 'protocol_wallet_anchor_intent', NOT_ISSUED = 'protocol_wallet_anchor_not_issued', RELEASE_REFUSED = 'protocol_wallet_anchor_release_refused';
+const filled = v => typeof v === 'string' && v.length > 0;
 /**
  * Whether a purchase's whole history proves that no order record was given out: it has no gap, and every order record that the client asked
  * for has its own later record of that, for the same address and Agreement hash. A refused release of the plan says nothing either way.
@@ -73,11 +74,11 @@ export function noneGivenOut(history) {
   return Array.isArray(history) && history.every((event, n) => {
     const {seq, type, data} = event ?? {};
     if (seq !== n + 1 || !filled(type)) return false;
-    if (!type.startsWith(ANCHOR_EVENT) || type === ANCHOR_EVENT + 'release_refused') return true;
+    if (!type.startsWith('protocol_wallet_anchor_') || type === RELEASE_REFUSED) return true;
     if (!filled(data?.logicalAddress) || !filled(data.agreementHash)) return false;
     const scope = JSON.stringify([data.logicalAddress, data.agreementHash]), at = open.indexOf(scope);
-    if (type === ANCHOR_EVENT + 'intent') return open.push(scope) > 0;
-    return type === ANCHOR_EVENT + 'not_issued' && at >= 0 && open.splice(at, 1).length === 1;
+    if (type === ASKED) return open.push(scope) > 0;
+    return type === NOT_ISSUED && at >= 0 && open.splice(at, 1).length === 1;
   }) && open.length === 0;
 }
 
