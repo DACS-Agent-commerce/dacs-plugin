@@ -50,7 +50,8 @@ const legacy = {
   // Log unknown-outcome wallet error before follow-up, end unsent proof on refused /report, draw Re-check at deadline and after stop refusal, and keep non-DACS pending poll.
   // A payment handed out while the wallet changed is kept for the right wallet, a retry reads the purchase first, and each request of the Agreement broker compares the wallet.
   // A repeated payment shows the purchase as it was just read, and a settled purchase drops the kept payment.
-  'portal.js': '143a36f9a996d35b9383af6e8133dd320d779f3511c068d5535b3db856eb256c',
+  // A click on a kept payment goes on only while the purchase it just read and drew still keeps that payment.
+  'portal.js': '688cd90f8216c50017a394ae226b8ed314f560e6da903db5176add305a1598b0',
   'portal.css': '89a42fa639c0cdd45a5fdd51ec33a4a9fcb218f2017e8528615c263687d3cb49',
 };
 
