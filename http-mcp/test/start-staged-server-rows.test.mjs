@@ -331,11 +331,13 @@ test('each stage route refuses a replaced, expired, closed, relinked or re-terme
       const world = await stagedWorld(t), record = await world.openStage(stage), gate = world.hold(`${action}:end`), late = own(world, stage);
       await gate.reached;
       const made = world.calls.length;
-      await change(world);
+      // While a `sign` request runs, a newer Start is refused and replaces nothing.
+      const newer = await change(world), stays = name === 'a newer Start' && stage === 'sign';
       const current = world.record();
-      assert.equal(current === record, name !== 'a newer Start', `${action}: ${name}`);
+      assert.equal(current === record, stays || name !== 'a newer Start', `${action}: ${name}`);
       gate.release();
-      assert.deepEqual(refused(await late), REFUSED, `${action}: ${name} during`);
+      if (stays) assert.deepEqual([...refused(newer), newer.body.message, (await late).status], [...REFUSED, 'An earlier step of this purchase is still being finished. This request signed and sent nothing. Try again shortly.', 200]);
+      else assert.deepEqual(refused(await late), REFUSED, `${action}: ${name} during`);
       assert.deepEqual([world.record(), world.actions().slice(made).filter((made) => made !== 'agreementBeginRequest')], [current, []], `${action}: ${name} during`);
     }
     for (const point of ['agreementBeginRequest:end', 'nonce']) {

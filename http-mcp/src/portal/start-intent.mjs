@@ -21,7 +21,8 @@
 // that is open. A step is refused when its record is unknown, replaced by a
 // newer Start, expired, at another step, or when the purchase, its account,
 // wallet or terms changed; the same is checked again when its client call
-// returns, so a late result moves nothing. The newest Start to arrive wins. One
+// returns, so a late result moves nothing. The newest Start to arrive wins, but
+// none is taken while a `sign` request of the purchase runs. One
 // staged request runs per purchase at a time, and none is sent again by itself:
 // the saved purchase decides what a new request still has to do.
 //
