@@ -9,6 +9,7 @@ import { canonicalize, sha256Hex } from '@kynesyslabs/dacs';
 import { agreementRequestHash, DEVNET_AGREEMENT_KIND, DEVNET_AGREEMENT_PROFILE, OperationError } from '@kynesyslabs/dacs-client';
 import { walletLane } from './agreement-create-lane.mjs';
 import { signedStageMatchesRetained } from './signed-stage-proof.mjs';
+import { APPROVAL_WITHDRAWN, isWithdrawn } from '../sdk/approval-withdrawal.mjs';
 import { transaction } from '../store/database.mjs';
 
 /** Maximum recovery passes retained for one delivery. */
@@ -149,7 +150,7 @@ export function createAgreementCreateDelivery({ db, starts, gates, now = () => D
     const row = stored.get(operationId), operation = purchase.get(operationId);
     const pass = row && events(row.delivery_id).findLast(event => event.kind === 'pass');
     const start = row && starts.get(pass?.body.startRecordId ?? row.start_record_id);
-    const reason = row?.state !== 'claimed' ? 'not_claimed' : closed(operation) ? 'closed'
+    const reason = isWithdrawn(operation) ? APPROVAL_WITHDRAWN : row?.state !== 'claimed' ? 'not_claimed' : closed(operation) ? 'closed'
       : !live(operation, start) || (pass?.body.expiresAt ?? row.claim_expires_at) <= now() ? 'expired' : null;
     return reason ? { ok: false, reason } : { ok: true };
   }
@@ -157,6 +158,7 @@ export function createAgreementCreateDelivery({ db, starts, gates, now = () => D
     try {
       return transaction(db, () => {
         const row = stored.get(operationId), operation = purchase.get(operationId);
+        if (isWithdrawn(operation)) fail(APPROVAL_WITHDRAWN);
         if (!row || row.state !== 'issued' || closed(operation) || !live(operation, start)) return false;
         if (!rebind.run(start.id, String(expiry(operation, start)), operationId, row.start_record_id).changes) return false;
         gates.followStart?.(operationId, start.id);
@@ -191,6 +193,7 @@ export function createAgreementCreateDelivery({ db, starts, gates, now = () => D
       const terms = operation && JSON.parse(operation.terms);
       if (!operation || operation.job_id !== value.jobId || value.owner !== `did:demos:agent:${terms.buyer.wallet.slice(2)}`
         || value.network !== terms.network || closed(operation) || !(Date.parse(operation.handoff_expires_at) > now())) return refused('delivery_unbound');
+      if (isWithdrawn(operation)) return refused(APPROVAL_WITHDRAWN);
       if (stored.get(operation.id)) return refused('outcome_unknown');
       if (JSON.parse(operation.state).protocol?.stage !== 'agreement-signing') return refused('delivery_unbound');
       const deliveryId = gates.deliveryIdFor ? gates.deliveryIdFor(operation.id) : random(16).toString('base64url');
@@ -203,6 +206,7 @@ export function createAgreementCreateDelivery({ db, starts, gates, now = () => D
     requireOpen(operationId);
     return transaction(db, () => {
       const row = stored.get(operationId), operation = purchase.get(operationId);
+      if (isWithdrawn(operation)) fail(APPROVAL_WITHDRAWN);
       if (!row) fail('delivery_missing');
       const state = closed(operation) ? 'closed' : row.state === 'claimed' ? 'claimed'
         : !live(operation, start) || row.start_record_id !== start.id || row.claim_expires_at <= now() ? 'expired' : null;
@@ -298,9 +302,10 @@ export function createAgreementCreateDelivery({ db, starts, gates, now = () => D
   function appendPass({ operationId, start, hash, history, mintRelay }) {
     requireOpen(operationId);
     return transaction(db, () => {
+      const row = stored.get(operationId), operation = purchase.get(operationId);
+      if (isWithdrawn(operation)) fail(APPROVAL_WITHDRAWN);
       // A lane that signed through the relay is read back only: no pass, no capability.
       if (signedLane?.({ operationId, kind: 'create' }) === 'signed') fail('signed_relay_recovery_unavailable');
-      const row = stored.get(operationId), operation = purchase.get(operationId);
       if (row?.state !== 'claimed') fail('not_claimed');
       if (closed(operation)) fail('closed');
       if (!live(operation, start)) fail('start_not_live');

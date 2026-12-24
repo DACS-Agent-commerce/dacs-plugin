@@ -1,6 +1,7 @@
 import { canonicalize, sha256Hex } from '@kynesyslabs/dacs';
 import { AGREEMENT_CREATE_JOURNAL_MAX_BYTES, AGREEMENT_CREATE_JOURNAL_WRAPPER_BYTES } from '../../public/portal/agreement-create-limits.mjs';
 import { transaction } from '../store/database.mjs';
+import { APPROVAL_WITHDRAWN, isWithdrawn } from '../sdk/approval-withdrawal.mjs';
 import { ALREADY_FORWARDED, handoffExpiry, RelayAccessError } from './relay-access.mjs';
 import {
   authenticateWallet, checkSizes, checkTransfer, compareCreate, comparePayment, readBindingBody, readSignedTransaction, sameWallet,
@@ -122,6 +123,7 @@ export function createSignedRelayAdmission({ db, relayAccess, accounts, delivery
 
   // Grant issuance and each subsequent authority check read the same approved rows.
   function paymentRows(operation, wallet, at) {
+    requireRelay(!isWithdrawn(operation), APPROVAL_WITHDRAWN);
     const row = coordinates.get(operation.id), approved = approval.get(operation.id);
     const { seller, price } = JSON.parse(operation.terms);
     const expiry = handoffExpiry(operation.handoff_expires_at);
@@ -133,6 +135,7 @@ export function createSignedRelayAdmission({ db, relayAccess, accounts, delivery
   }
 
   function createRows(operation, wallet, at) {
+    requireRelay(!isWithdrawn(operation), APPROVAL_WITHDRAWN);
     const row = deliveries.get(operation.id);
     requireRelay(row?.state === 'claimed', 'signed_relay_not_claimed');
     const expiry = claimExpiry(row.claim_expires_at);
