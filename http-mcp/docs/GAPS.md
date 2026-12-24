@@ -50,6 +50,9 @@ request and never got a lease (`purchase-recovery.md`). These stay held after a 
   no longer the saved one, and nothing here reads what used it.
 - **A payment for which the client saved a cancellation of its own before the grant was
   closed.** The closing action takes such an entry only on a closed grant.
+- **A payment that failed on the chain.** After a restart its lease, its reported hash and its
+  record in the wallet journal keep it held (`recovery_held`), so only a cancel in the server
+  that handed it out ends it.
 
 ## The close of a signed payment in the running server
 
@@ -78,12 +81,12 @@ and keeps its wallet:
   took its number.** The proof is the close of its grant, and nothing closes it in the
   running server (see above). After a restart the payer nonce is no longer the saved one, so
   it stays held.
-- **A payment that failed on the chain.** The proof is a saved check of the failed payment
-  (`payment_failure_checked`), and nothing writes it yet. What is missing is a check that the
-  failed transaction is the one this payment was signed as. The status of such a purchase
-  names `cancel_wallet_handoff` as the next step; that cancel gives the held answer. After a
-  restart its reported hash, its lease and its record in the wallet journal keep it held
-  (`recovery_held`).
+- **A payment on which the hash of another failed transaction was reported.** The proof for a
+  payment that failed on the chain is its own transaction: read back as failed, and the one
+  that the payment's grant confirmed. The grant saves that hash once. A payment that this
+  server broadcast settles when it lands and its own hash is reported. One that was confirmed
+  and not broadcast stays held, also when it is on the chain: the server keeps the signed copy
+  that a settlement compares with only when it broadcasts.
 
 ## A purchase whose wallet was linked again
 
