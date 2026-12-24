@@ -63,7 +63,7 @@ import { purchaseStore, transaction } from '../store/database.mjs';
 import { claimForAddress } from '../wallet/demos-signature.mjs';
 import { PURPOSES } from '../wallet/challenges.mjs';
 import { createRelayAccess, handoffExpiry, RelayAccessError } from '../wallet/relay-access.mjs';
-import { createPaymentClose, createSignedLaneReader, createSignedRelayAdmission } from '../wallet/signed-relay-admission.mjs';
+import { createPaymentClose, createSignedLaneReader, createSignedRelayAdmission, hasPayGrant } from '../wallet/signed-relay-admission.mjs';
 import { createHandoutMarks } from '../wallet/payment-handout-mark.mjs';
 import { CLOSED_PURCHASE_STATUSES, createAgreementCreateDelivery } from '../portal/agreement-create-delivery.mjs';
 import { bindingDigestOf, createRecoveryReaders, createRecoveryRows, validRecoveryId } from './purchase-recovery.mjs';
@@ -1097,7 +1097,7 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
   // A handout that still waits for its grant gets none from here on, so the cancel frees no wallet whose payment is on its way.
   // When this cannot be saved the client still decides, and the store ends no payment without a grant whose mark is open.
   function closeHandout(operationId) {
-    try { handoutMarks.close(operationId); }
+    try { transaction(db, () => { if (!hasPayGrant(db, operationId)) handoutMarks.close(operationId); }); }
     catch (error) { logger.warn('payment_handout_close_failed', { operationId, cause: error?.code ?? 'unknown' }); }
   }
   async function actAndRelease(name, args) {

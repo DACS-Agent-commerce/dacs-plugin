@@ -58,6 +58,9 @@ function payGrant(db, operationId) {
   return db.prepare("SELECT 1 FROM signed_relay_grants WHERE operation_id=? AND kind='pay' AND lane_stage='unsigned'").get(operationId);
 }
 
+/** Whether a purchase has a payment grant, signed or not. Database errors throw. */
+export const hasPayGrant = (db, operationId) => Boolean(db.prepare("SELECT 1 FROM signed_relay_grants WHERE operation_id=? AND kind='pay'").get(operationId));
+
 /**
  * Returns the durable signed state reader. A payment handed out without a grant is 'unsigned' when its saved history shows
  * that no page got it (payment-handout-mark.mjs), else 'unknown'. Invalid lane arguments and database errors throw.
@@ -321,7 +324,7 @@ export function createSignedRelayAdmission({ db, relayAccess, accounts, delivery
       record = object(proof) ? paymentProofs.get(proof) : null;
       requireRelay(record && record.operationId === operationId && record.used === false);
       // Only for a payment that is handed out and has no grant, after this proof's own open mark.
-      requireRelay(marks.grantable(operationId, record.markId), 'signed_relay_recovery_unavailable');
+      requireRelay(!hasPayGrant(db, operationId) && marks.grantable(operationId, record.markId), 'signed_relay_recovery_unavailable');
     } else {
       requireRelay(lane === 'unsigned', 'signed_relay_recovery_unavailable');
     }

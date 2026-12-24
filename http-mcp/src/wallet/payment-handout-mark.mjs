@@ -20,8 +20,6 @@ export function paymentHandedOut(db, operationId) {
   );
 }
 
-const hasPayGrant = (db, operationId) => Boolean(db.prepare("SELECT 1 FROM signed_relay_grants WHERE operation_id=? AND kind='pay'").get(operationId));
-
 function eventsOf(db, operationId) {
   const rows = db.prepare(`SELECT seq, type, json_extract(data, '$.markId') AS markId FROM operation_events
     WHERE operation_id=? AND type IN ('${MARKED}','${UNGRANTED}','${CLOSED}','${HANDED}') ORDER BY seq`).all(operationId);
@@ -39,7 +37,10 @@ export function handoutMarked(db, operationId) {
     && Boolean(db.prepare('SELECT 1 FROM write_coordinates WHERE operation_id=?').get(operationId));
 }
 
-/** Creates the synchronous writers and the grant's check over the purchase events. Database errors throw. */
+/**
+ * Creates the synchronous writers and the grant's check over the purchase events. They read no grant: whoever calls
+ * `grantable` or `close` has found that the payment has none. Database errors throw.
+ */
 export function createHandoutMarks({ db, now }) {
   const insert = db.prepare(`INSERT INTO operation_events (operation_id, seq, at, type, data)
     SELECT ?, COALESCE(MAX(seq), 0) + 1, ?, ?, ? FROM operation_events WHERE operation_id = ?`);
@@ -66,16 +67,16 @@ export function createHandoutMarks({ db, now }) {
       save(operationId, UNGRANTED);
       return true;
     }),
-    /** Whether the handed-out payment has no grant yet and the mark `markId` came before its handout and is not closed. */
+    /** Whether the mark `markId` came before the one handout of this payment and is not closed. */
     grantable(operationId, markId) {
-      if (typeof markId !== 'string' || hasPayGrant(db, operationId)) return false;
+      if (typeof markId !== 'string') return false;
       const { marked, closed, handed } = eventsOf(db, operationId), mark = marked.find(row => row.markId === markId);
       return Boolean(mark) && handed.length === 1 && mark.seq < handed[0].seq && closed.every(({ seq }) => seq < mark.seq);
     },
-    /** Closes the marks saved so far when the payment has no grant. The database refuses a grant for a closed mark. */
+    /** Closes the marks saved so far. The database refuses a grant for a closed mark. */
     close: operationId => transaction(db, () => {
       const { marked, closed } = eventsOf(db, operationId), last = marked.at(-1);
-      if (!last || hasPayGrant(db, operationId) || closed.some(({ seq }) => seq > last.seq)) return;
+      if (!last || closed.some(({ seq }) => seq > last.seq)) return;
       save(operationId, CLOSED);
     }),
   });
