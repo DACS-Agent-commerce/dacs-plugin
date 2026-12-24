@@ -837,10 +837,19 @@ async function purchaseFlow(id) {
   // stay locked until polling ends. At the deadline the latest view stays
   // on screen with its Re-check action.
   const STOP_REFUSALS = new Set(['writes_stopped', 'writes_suspended', 'stop_check_failed', 'stop_check_invalid', 'stop_check_timeout']);
-  // A refusal by the stop or a saved pause carries no view. The saved state is drawn, so the next click resumes.
-  const refreshIfStopped = async (error) => {
-    if (!STOP_REFUSALS.has(error?.code)) return;
-    try { render(await api(`/portal/api/purchase/${id}/view`, { token })); } catch { /* Keep the stop refusal. */ }
+  // The payment may already be out, in another tab or an earlier page.
+  const GIVEN_OUT_REFUSALS = new Set(['signed_relay_recovery_unavailable', 'native_payment_already_issued']);
+  // These refusals carry no view, so the saved state is drawn.
+  const refreshOn = (codes) => async (error) => {
+    if (!codes.has(error?.code)) return;
+    try { render(await api(`/portal/api/purchase/${id}/view`, { token })); } catch { /* Keep the refusal. */ }
+  };
+  // After a stop or a saved pause the next click resumes. A payment that may be out is not offered again.
+  const refreshIfStopped = refreshOn(STOP_REFUSALS), refreshIfGivenOut = refreshOn(GIVEN_OUT_REFUSALS);
+  // Asks the server for the payment of an approved purchase, by the route `action`.
+  const askPayment = async (action, body) => {
+    try { return await api(`/portal/api/purchase/${id}/${action}`, { token, ...body }); }
+    catch (error) { await refreshIfGivenOut(error); throw error; }
   };
   let lastSuspensionId = null, writesSuspended = false, explicitRecheck = false;
   let recheckShown = false; // Whether the drawn page has the Re-check button. Texts name it only then.
@@ -1090,7 +1099,7 @@ async function purchaseFlow(id) {
         };
         const post = async (signature) => {
           approvedPayments.save(id, approved);
-          const next = await api(`/portal/api/purchase/${id}/approve`, { token, challengeId: challenge.challengeId, signature });
+          const next = await askPayment('approve', { challengeId: challenge.challengeId, signature });
           current = false;
           return next;
         };
@@ -1111,7 +1120,7 @@ async function purchaseFlow(id) {
         // A handoff gives a native payment out only once, so the approval and the wallet's network are checked before it.
         try { approvedRecord(); } catch (error) { refuse(error.message); }
         const checked = provider, checkedAddress = address;
-        const next = await api(`/portal/api/purchase/${id}/handoff`, { token });
+        const next = await askPayment('handoff');
         await payHanded(next, checked, checkedAddress);
       }));
     } else {

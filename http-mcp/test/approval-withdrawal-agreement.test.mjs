@@ -161,7 +161,7 @@ test('a grant refused for a withdrawal or a signed lane becomes a purchase refus
   assert.deepEqual([answer.code, answer.cause], ['approval_withdrawn', withdrawn]);
   const signed = signedGrantRefusal(refusedFor('signed_relay_recovery_unavailable'));
   assert.ok(signed instanceof OperationError);
-  assert.equal(signed.code, 'signed_relay_recovery_unavailable');
+  assert.deepEqual([signed.code, signed.message], ['signed_relay_recovery_unavailable', 'This purchase may already have signed, so it gets no new relay access. Do not pay again. Check its status.']);
   for (const other of [refusedFor('recovery_held'), new RelayAccessError(), Object.create({ causeCode: 'approval_withdrawn' }), new Error('approval_withdrawn'), null, undefined]) {
     assert.equal(signedGrantRefusal(other), other);
   }

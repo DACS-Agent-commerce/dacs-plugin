@@ -12,5 +12,5 @@ export function signedGrantRefusal(error) {
   if (!Object.hasOwn(Object(error), 'causeCode')) return error;
   if (error.causeCode === APPROVAL_WITHDRAWN) return approvalWithdrawnError(error);
   if (error.causeCode !== SIGNED_LANE) return error;
-  return new OperationError(SIGNED_LANE, 'this purchase already signed through the relay, so no new relay access is issued; read back its outcome');
+  return new OperationError(SIGNED_LANE, 'This purchase may already have signed, so it gets no new relay access. Do not pay again. Check its status.');
 }

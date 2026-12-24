@@ -922,3 +922,50 @@ test('staged Start hooked page keeps the same proven-unsent, unclear-refusal and
   assert.deepEqual(hashlessUnknown.buttons(), ['Check this payment in your wallet', 'Re-check DACS steps']);
   assert.deepEqual(JSON.parse(hashlessUnknown.shared.getItem('dacs:payment:TEST')), { nonce: 7, txHash: null });
 });
+
+for (const auto of [false, true]) {
+  test(`${auto ? 'automatic' : 'default'} page: a payment that the server refuses because it may already be out draws the saved purchase again and offers no payment`, async () => {
+    const SEND = 'Send payment from wallet', APPROVE = 'Approve exact terms', NOT_KNOWN = 'TEST it is not known whether this payment was sent.';
+    const HELD = auto ? 'the payment will not be given out again' : 'This payment was given to the purchase page once';
+    // Another tab went on with the purchase: this page still shows the button of an earlier state.
+    const secondTab = ({ initial, route, code, after }) => {
+      const server = { view: { status: initial, ...NATIVE }, unread: false }, message = `TEST ${code}`;
+      const h = portalHarness({ get status() { return server.view.status; }, get evidence() { if (server.unread) throw new Error('TEST read failed'); return server.view.evidence; } }, async (path, _body, enrich) => {
+        if (path.endsWith('/challenge')) return { ok: true, data: { challengeId: 'TEST-challenge', expiresAt: new Date(Date.now() + 60_000).toISOString() } };
+        if (path.endsWith(route)) {
+          if (after) server.view = after; else server.unread = true;
+          return { ok: false, status: 409, data: { error: code, message } };
+        }
+        return { ok: true, data: enrich(server.view) };
+      }, { auto, domain: DOMAIN, profile: PINNED });
+      const flow = h.document.getElementById('flow');
+      return Object.assign(h, { message, text: () => flow.text, log: () => h.document.getElementById('log').text, buttons: () => flow.querySelectorAll('button').map((button) => button.text),
+        click: (label) => flow.querySelectorAll('button').find((button) => button.text === label).fire('click'), views: () => h.requests.filter(({ path }) => path.endsWith('/view')).length });
+    };
+    const GIVEN = { status: 'payment_handoff', ...NATIVE }, UNSURE = { status: 'payment_handoff', evidence: { ...NATIVE.evidence, outcomeUnknown: true, next: NOT_KNOWN } };
+    for (const code of ['signed_relay_recovery_unavailable', 'native_payment_already_issued']) {
+      for (const [initial, label, route] of [['approved', SEND, '/handoff'], ['awaiting_approval', APPROVE, '/approve']]) {
+        for (const [after, expected] of [[GIVEN, HELD], [UNSURE, NOT_KNOWN], [null, null]]) {
+          const h = secondTab({ initial, route, code, after }), name = JSON.stringify([code, route, expected]);
+          await h.start();
+          assert.ok(h.buttons().includes(label), name);
+          const views = h.views();
+          await h.click(label);
+          // The automatic page answers this conflict with a check of its own and says so.
+          const told = auto && code === 'native_payment_already_issued' ? 'Checking purchase state. Nothing is signed or resent.' : h.message;
+          assert.ok(h.log().includes(told), `${name}: ${h.log()}`);
+          assert.equal(h.views(), views + 1, name);
+          assert.equal(h.wallet.filter(({ method }) => method === 'sendTransaction').length, 0, name);
+          if (after === null) continue; // Nothing new could be read, so the page keeps what it showed and the reason.
+          assert.ok(h.text().includes(expected), `${name}: ${h.text()}`);
+          assert.deepEqual(h.buttons().filter((button) => [SEND, APPROVE].includes(button)), [], name);
+          assert.doesNotMatch(h.text() + h.log(), /Nothing was sent|Nothing was paid/, name);
+        }
+      }
+    }
+    // Any other refusal keeps the page as it is.
+    const other = secondTab({ initial: 'approved', route: '/handoff', code: 'recovery_held', after: GIVEN }), views = (await other.start(), other.views());
+    await other.click(SEND);
+    assert.deepEqual([other.views(), other.buttons().includes(SEND)], [views, true]);
+  });
+}
