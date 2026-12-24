@@ -368,9 +368,10 @@ test('the real protocol factory receives every held session input and the matchi
     assert.equal(options.buyerAccess.assertWallet(buyer.wallet), undefined);
     assert.throws(() => options.buyerAccess.assertWallet(buyers[1 - index].wallet), { code: 'buyer_access_closed' });
 
-    assert.deepEqual(Reflect.ownKeys(dacsProtocol).sort(), [...NATIVE, 'signedLane', 'walletAgreement']);
+    assert.deepEqual(Reflect.ownKeys(dacsProtocol).sort(), ['closePayment', ...NATIVE, 'signedLane', 'walletAgreement']);
     assert.equal(dacsProtocol.signedLane({ operationId: prepared.id, kind: 'native' }), 'unsigned');
     assert.throws(() => dacsProtocol.signedLane({ operationId: prepared.id, kind: 'pay' }), { name: 'TypeError', message: 'signed_lane_kind_unknown' });
+    assert.equal(typeof dacsProtocol.closePayment, 'function');
     const { walletAgreement } = dacsProtocol, { sourceCapability } = captured.sources[index];
     assert.deepEqual(Object.keys(walletAgreement).sort(), ['bridgeFor', 'journal', 'network', 'readAgreementDelivery', 'rpcUrl', 'sourceCapability']);
     assert.deepEqual([walletAgreement.journal === clientJournal, walletAgreement.sourceCapability === sourceCapability, walletAgreement.rpcUrl, walletAgreement.network],
@@ -391,16 +392,24 @@ test('the real protocol factory receives every held session input and the matchi
     for (const { delegatedCommandsFor } of [record, record.transport]) assert.equal(delegatedCommandsFor(prepared), undefined);
   }
   const [one, two] = captured.protocols, [boundary, other] = seen.boundaries.map(({ result }) => result);
-  for (const name of [...NATIVE, 'signedLane']) assert.notEqual(one.dacsProtocol[name], two.dacsProtocol[name], `${name} is not shared`);
+  for (const name of [...NATIVE, 'signedLane', 'closePayment']) assert.notEqual(one.dacsProtocol[name], two.dacsProtocol[name], `${name} is not shared`);
   const { operation: sameAccountOtherWallet } = ops.createIdempotent({ accountId: buyers[0].accountId, kind: 'purchase', subjectId: 'other',
     idempotencyKey: 'TEST-other-wallet', request: {}, status: 'agreement_pending', terms: { buyer: { accountId: buyers[0].accountId, wallet: buyers[1].wallet } },
     termsHash: 'ab'.repeat(32), state: {}, expiresAt: '2099-01-01T00:00:00.000Z' });
+  const closing = (operationId, { accountId, wallet }) => ({ step: 'close', operationId, accountId, payer: wallet, network: chain.network, chainIdentity: chain.pinnedIdentity,
+    payloadHash: 'e5'.repeat(32), payloadDigest: 'f6'.repeat(32), nonceFence: 0, ownEntry: null });
   for (const [index, protocol] of [one, two].entries()) {
+    const { closePayment } = protocol.dacsProtocol, own = buyers[index], other = buyers[1 - index];
+    assert.throws(() => closePayment(closing(orders[index], own)), { code: 'payment_close_refused' }, 'an own purchase reaches the closing action, which finds no payment');
+    // A purchase of another session is not found, whichever buyer the question names.
+    for (const named of [own, other]) assert.throws(() => closePayment(closing(orders[1 - index], named)), { code: 'not_found' });
+    for (const input of [closing('pur_none', own), closing(undefined, own), undefined]) assert.throws(() => closePayment(input), { code: 'not_found' });
     assert.equal(protocol.dacsProtocol.signedLane({ operationId: orders[index], kind: 'native' }), 'unsigned');
     assert.throws(() => protocol.dacsProtocol.signedLane({ operationId: orders[1 - index], kind: 'native' }), { code: 'not_found' });
     assert.throws(() => protocol.dacsProtocol.signedLane({ operationId: 'pur_none', kind: 'native' }), { code: 'not_found' });
   }
   assert.throws(() => one.dacsProtocol.signedLane({ operationId: sameAccountOtherWallet.id, kind: 'native' }), { code: 'not_found' });
+  assert.throws(() => one.dacsProtocol.closePayment(closing(sameAccountOtherWallet.id, { ...buyers[0], wallet: buyers[1].wallet })), { code: 'not_found' }, "the same account's other wallet");
   assert.notEqual(one.chain, two.chain, 'the chain reader is not shared');
   assert.notEqual(boundary, other);
   for (const effects of [boundary, other]) assert.deepEqual([Object.keys(effects), Object.isFrozen(effects)], [['signerFor'], true]);

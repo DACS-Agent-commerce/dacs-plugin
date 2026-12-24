@@ -158,7 +158,7 @@ function requireAuthority(delivery, row, stopGuard) {
   const authority = delivery.effectAuthority(row.operation_id);
   if (!authority.ok) {
     if (authority.reason === 'writes_stopped') {
-      stopGuard?.commitObservation({ operationId: row.operation_id, route: 'agreement-create/journal', cause: 'stopped' });
+      stopGuard.commitObservation({ operationId: row.operation_id, route: 'agreement-create/journal', cause: 'stopped' });
       throw new WritesStopped('writes_stopped');
     }
     fail(authority.reason);
@@ -193,7 +193,7 @@ async function journalRequest(delivery, view, row, { lane, record }, now, checkR
       requireAuthority(delivery, row, stopGuard);
       const pass = history.findLast(event => event.kind === 'pass');
       if (!((pass?.body.expiresAt ?? row.claim_expires_at) > now())) fail('expired');
-      stopGuard?.afterAuthorization({ operationId: row.operation_id, route: 'agreement-create/journal', automatic: true });
+      stopGuard.afterAuthorization({ operationId: row.operation_id, route: 'agreement-create/journal', automatic: true });
     }
     const { stage, hash, nonce } = record;
     delivery.appendEvent({ deliveryId: row.id, kind: 'browser-stage', body: { stage, hash, nonce, lane, record } });
@@ -217,9 +217,15 @@ async function resultRequest(res, recorder, deliveryId, { hash, nonce, state }) 
   }
 }
 
-/** Returns the passive CREATE router. Only the initial dispatch intent needs live effect authority. */
-export function createAgreementCreateEvidenceRouter({ delivery, journal, readPurchase, accounts, recorder = null, stopGuard = null,
+/**
+ * Returns the passive CREATE router. Only the initial dispatch intent needs live effect authority. `stopGuard` is required: it refuses
+ * that first write of a paused purchase, so a composition without one ends at start.
+ */
+export function createAgreementCreateEvidenceRouter({ delivery, journal, readPurchase, accounts, recorder = null, stopGuard,
   logger = null, now = () => Date.now(), readRetirementNonce = null }) {
+  if (typeof stopGuard?.afterAuthorization !== 'function' || typeof stopGuard.commitObservation !== 'function') {
+    throw new TypeError('the evidence router requires a stop guard');
+  }
   const router = express.Router(), prefix = '/portal/api/purchase/:id/agreement-create';
   const view = journal && createLaneView({ journal });
   function mount(action, limit) {

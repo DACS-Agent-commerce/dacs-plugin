@@ -28,10 +28,11 @@ import { createStopStateRouter } from './stop-state.mjs';
 import { WritesStopped, createStopOwner } from '../stop-guard.mjs';
 import { createRateLimiter } from '../util/rate-limit.mjs';
 import { createWalletRpcRouter } from './wallet-rpc.mjs';
-import { signedGrantRefusal } from './signed-grant-refusal.mjs';
-import { assertPurchasePathOpen, purchasePathHeld } from '../sdk/purchase-hold.mjs';
+import { paymentAccessRefused, signedGrantRefusal } from './signed-grant-refusal.mjs';
+import { assertAgreementMode, assertPurchasePathOpen, purchasePathHeld } from '../sdk/purchase-hold.mjs';
 import { createApprovalWithdrawal } from '../sdk/approval-withdrawal.mjs';
-import { WITHDRAWN_SIGNED_CREATE_TEXT, deliveryOpenText, earlierVersionText, outcomeUnknownText, paymentStatusText, purchaseEndedText, purchaseRefusalText, walletReleaseText, withdrawnFetchedText, withdrawnUnfetchedText } from '../sdk/purchase-refusals.mjs';
+import { createHandoutMarks } from '../wallet/payment-handout-mark.mjs';
+import { WITHDRAWN_SIGNED_CREATE_TEXT, deliveryOpenText, earlierVersionText, outcomeUnknownText, paymentOutcomeUnknownText, paymentStatusText, purchaseEndedText, purchaseRefusalText, walletReleaseText, withdrawnFetchedText, withdrawnUnfetchedText } from '../sdk/purchase-refusals.mjs';
 import { hasEnded, hasRunOut } from '../sdk/unsent-agreement.mjs';
 import { createStartIntents } from './start-intent.mjs';
 import { intentHookedAssets, validateIntentAssets } from './intent-hooks.mjs';
@@ -424,7 +425,7 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
     ...(config.sellerIdentities === 'on' ? { sellerName: savedField(operation.state?.sellerDisplayName), ...(sellerIdentity ? { sellerIdentity: savedField(sellerIdentity) } : {}) } : {}),
     ...extra,
   });
-  const purchaseView = (operation, extra = {}, sellerIdentity = sellerIdentities?.cached(operation.terms.seller.claim), read = operation.status, shown = shownAs(operation, read), { status, outcomeUnknown, deliveryOpen, earlierVersion } = shown,
+  const purchaseView = (operation, extra = {}, sellerIdentity = sellerIdentities?.cached(operation.terms.seller.claim), read = operation.status, shown = shownAs(operation, read), { status, outcomeUnknown, paymentUnknown, deliveryOpen, earlierVersion } = shown,
     told = earlierVersion ? earlierVersionText({ held: purchasePathHeld() }) : deliveryOpen ? deliveryOpenText(operation.id, { held: purchasePathHeld() }) : null) => ({
     ...answerView(operation, {}, sellerIdentity, shown),
     linkExpiresAt: operation.handoffExpiresAt ?? null,
@@ -432,7 +433,7 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
     writesSuspended: Boolean(stopGuard?.isSuspended(operation.id)),
     // Only the report view shows the delivered report, so only then is it sent whole.
     evidence: { ...(config.showcaseReportView === true ? savedEvidenceView : savedStateView)(told ? withNext(purchases.portalEvidence(operation), told) : purchases.portalEvidence(operation), EVIDENCE_MEMBERS),
-      ...(outcomeUnknown ? { outcomeUnknown, next: `${earlierVersion ? `${told} ` : ''}${outcomeUnknownText(operation.id)}` } : {}) },
+      ...(outcomeUnknown ? { outcomeUnknown, next: `${earlierVersion ? `${told} ` : ''}${(paymentUnknown ? paymentOutcomeUnknownText : outcomeUnknownText)(operation.id)}` } : {}) },
     // Only while this process runs the purchase's Agreement plan step.
     ...(purchases.planRunning?.(operation) ? { planRunning: true } : {}),
     ...(endPurchase && status === 'agreement_pending' && !outcomeUnknown ? { canDecline: true } : {}),
@@ -525,39 +526,70 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
     });
     return { withdrawn: true, ...(note ? { note } : {}) };
   }));
+  const handoutMarks = createHandoutMarks({ db, now });
+  // Before calling the client, ask signed admission for an in-process single-use proof that this purchase has no handoff
+  // without a grant. It saves the mark that its grant names later; a signed or unknown lane refuses here before the client
+  // runs. Without signed admission a server with SDK purchases on gives no payment out: it refuses a purchase that it can read
+  // here, and leaves any other one to the client call, whose own refusal then is the answer, a failed startup binding's included.
+  const withoutAccess = !signedAdmission && config.sdkPurchases === 'on';
+  const assertPaymentAccess = () => {
+    if (withoutAccess) throw new OperationError('not_configured', 'this server cannot give payment access to a wallet, so it gives no payment out', { part: 'signedAdmission' });
+  };
+  const paymentProof = (req, name) => {
+    if (!signedAdmission) {
+      if (withoutAccess && actionPurchase(req)) assertPaymentAccess();
+      return null;
+    }
+    const operation = actionPurchase(req);
+    if (endPurchase) assertAgreementMode(name, { operation });
+    assertPurchasePathOpen();
+    // The client hands nothing out before the approval step, so a purchase that is only prepared keeps its history.
+    if (operation?.status === 'agreement_pending') return null;
+    try {
+      return signedAdmission.preparePaymentGrant({ operationId: req.params.id });
+    } catch (error) { throw signedGrantRefusal(error); }
+  };
   // With signed admission, the capability and its payment grant commit together while the purchase path is open; a lane
   // that already signed gets neither and answers signed_relay_recovery_unavailable.
-  const paymentRelay = (operationId) => {
-    if (!signedAdmission) return relayAccess.mint({ operationId, phases: RELAY_PHASES });
+  const paymentRelay = (operationId, proof) => {
+    assertPaymentAccess();
+    // Before a payment leaves without a grant, save that no mark speaks for it any more.
+    if (!signedAdmission) return transaction(db, () => {
+      if (!handoutMarks.ungranted(operationId)) throw paymentAccessRefused();
+      return relayAccess?.mint({ operationId, phases: RELAY_PHASES });
+    });
     assertPurchasePathOpen();
     try {
       return transaction(db, () => {
         const relay = relayAccess.mint({ operationId, phases: RELAY_PHASES });
-        signedAdmission.grantPayment({ operationId, relay });
+        signedAdmission.grantPayment({ operationId, relay, proof });
         return relay;
       });
     } catch (error) { throw signedGrantRefusal(error); }
   };
   // A payload comes with a relay capability for this purchase; a refusal code with this plugin's explanation of it.
-  const handoffAnswer = (req, result) => ({
-    payload: result.payload,
-    ...(result.payload && result.paymentFeeCeilingOs !== undefined ? { paymentFeeCeilingOs: result.paymentFeeCeilingOs } : {}),
-    ...(result.payload && relayAccess ? { relayAccess: paymentRelay(req.params.id) } : {}),
-    ...(!result.payload && result.refused ? { refusal: handoffRefusal(result.refused) } : {}),
-  });
+  const handoffAnswer = (req, result, proof) => {
+    const relay = result.payload ? paymentRelay(req.params.id, proof) : null;
+    return {
+      payload: result.payload,
+      ...(result.payload && result.paymentFeeCeilingOs !== undefined ? { paymentFeeCeilingOs: result.paymentFeeCeilingOs } : {}),
+      ...(relay ? { relayAccess: relay } : {}),
+      ...(!result.payload && result.refused ? { refusal: handoffRefusal(result.refused) } : {}),
+    };
+  };
   // The client refuses a handoff in its answer too, without a throw: nothing was offered then, and the pause stays.
   const wasTaken = ({ payload, refused }) => Boolean(payload || !refused);
   router.post('/portal/api/purchase/:id/approve', json, api(async (req) => {
-    const resume = resumeExplicit(req, 'approve');
+    const resume = resumeExplicit(req, 'approve'), proof = paymentProof(req, 'approve');
     const result = await purchases.approve({ operationId: req.params.id, token: req.body?.token, challengeId: String(req.body?.challengeId ?? ''), signature: String(req.body?.signature ?? '') });
-    const extra = handoffAnswer(req, result);
+    const extra = handoffAnswer(req, result, proof);
     if (wasTaken(result)) resume?.taken();
     return purchaseView(result.operation, extra);
   }));
   router.post('/portal/api/purchase/:id/handoff', json, api(async (req) => {
-    const resume = resumeExplicit(req, 'handoff');
+    const resume = resumeExplicit(req, 'handoff'), proof = paymentProof(req, 'prepareHandoff');
     const result = await purchases.prepareHandoff({ operationId: req.params.id, token: req.body?.token });
-    const extra = handoffAnswer(req, result);
+    const extra = handoffAnswer(req, result, proof);
     if (wasTaken(result)) resume?.taken();
     return purchaseView(result.operation, extra);
   }));

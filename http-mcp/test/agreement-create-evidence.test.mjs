@@ -16,7 +16,8 @@ const { opsHealth } = await import('../src/ops/health.mjs');
 const { createLaneView, walletLane } = await import('../src/portal/agreement-create-lane.mjs');
 const { AGREEMENT_CREATE_JOURNAL_MAX_BYTES: maximum, AGREEMENT_CREATE_FINISH_HEADROOM_BYTES: headroom,
   AGREEMENT_CREATE_JOURNAL_WRAPPER_BYTES: wrapper, AGREEMENT_CREATE_RESULT_MAX_BYTES: resultLimit } = await import('../public/portal/agreement-create-limits.mjs');
-const { party, signedAgreement, signingNode, issueCreate, seedNeverSigned, retireSpy, claimEvidence, evidenceApp, mountEvidence, largeAgreement, wideSignedEnvelope, finishedRecord } = await import('./helpers/create-evidence-world.mjs');
+const { party, signedAgreement, signingNode, issueCreate, seedNeverSigned, retireSpy, claimEvidence, evidenceApp, mountEvidence, openStopGuard, largeAgreement, wideSignedEnvelope, finishedRecord } = await import('./helpers/create-evidence-world.mjs');
+const { createAgreementCreateEvidenceRouter } = await import('../src/portal/agreement-create-evidence.mjs');
 const { rethrowProtocolUnavailable, deliveryWorld, serveDelivery, MISORDERED_HISTORIES, SIGNED_HASH, openedHistory, signedHistory, startedHistory, hashOf, installedProtocol, composedProtocol, installedBridge, limitKeepingFactory, recordWalletCalls } = await import('./helpers/create-delivery-world.mjs');
 const { HOUR, bridgeReads, openHeldTransport } = await import('./helpers/relay-world.mjs');
 const { clientAction } = await import('./helpers/switch-on-world.mjs');
@@ -42,6 +43,16 @@ async function world(t) {
   const app = await evidenceApp(t);
   return { ...app, w: await claimEvidence(app) };
 }
+
+test('the evidence router is built only with a stop guard that checks and records a pause', async t => {
+  const { ports, h } = await evidenceApp(t);
+  const options = { ...ports, accounts: h.app.services.accounts };
+  for (const stopGuard of [undefined, null, {}, { afterAuthorization() {} }, { commitObservation() {} }]) {
+    assert.throws(() => createAgreementCreateEvidenceRouter({ ...options, stopGuard }), { name: 'TypeError', message: 'the evidence router requires a stop guard' });
+  }
+  assert.throws(() => createAgreementCreateEvidenceRouter(options), { name: 'TypeError', message: 'the evidence router requires a stop guard' });
+  assert.equal(typeof createAgreementCreateEvidenceRouter({ ...options, stopGuard: openStopGuard() }), 'function');
+});
 
 test('expiry and closure preserve empty reads and matching broadcast acceptance', async t => {
   for (const reason of ['expired', 'closed']) {

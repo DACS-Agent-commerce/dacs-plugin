@@ -13,7 +13,7 @@ DACS here means Demos Agent Commerce Standards. It is not related to other softw
 | `.claude-plugin/` | Claude Code marketplace file at the repository root; it lists the `demos` plugin from `stdio-mcp/` |
 | `scripts/`, `test/`, [`docs/`](docs/) | Repository tooling: the public-content gate, the CI helpers and their tests |
 | [`tools/lint/`](tools/lint/) | Linter: ESLint with bug-finding rules only, kept apart from the plugins so it never ships in their packages; see [`tools/lint/README.md`](tools/lint/README.md) |
-| `.github/workflows/` | CI: `public-gate`, `http-mcp tests`, `stdio-mcp` and `lint` |
+| `.github/workflows/` | CI: `public-gate`, `http-mcp tests`, `stdio-mcp`, `stdio-buyer`, `lint`, `import-check` and, started by hand, `buyer-archives` |
 
 Each plugin directory is a separate Node package with its own README, setup steps and
 tests. `tools/lint/` is a separate Node package too, with its own README and lockfile;
@@ -69,12 +69,12 @@ whether the row is delivered or still pending.
 | Root gate, lib and CI tests | `npm test` at the root | `sdk-input --prepare root`, `npm ci` at the root, gitleaks through the bounded installer | 22.23.3 | `public-gate.yml` | P54a3ac | delivered |
 | http-mcp, browser files included | `npm run test:ci` in `http-mcp` | pack the pinned SDK source, `sdk-input --prepare http-mcp` against its archives, then `npm ci --omit=optional` with the seeded cache in `http-mcp` and `npm ci` in `http-mcp/wallet-build` | 22.23.3 in the pinned container | `http-mcp-tests.yml` | P54b1c | delivered |
 | stdio typecheck and unit tests | `npm run typecheck`, `npm test` in `stdio-mcp` | pack the pinned source, validate with `sdk-input --prepare stdio`, seed a fresh cache and install in `stdio-mcp` | 20.19.0 and 22.23.3 | `stdio-mcp.yml` | P54b2 | delivered |
-| Checker regression suite | `node --test test/thin-plugin.test.mjs` in `stdio-mcp`, when present | run-owned preparation: stdio's root (and the buyer root) installed and `npm run build` | 22.23.3 | `import-check.yml` | P54c2 | pending: P54c2 |
-| W-6 import check, both plugins | `node scripts/ci/import-check.mjs` with `prepare --plugin <name>` and `check --plugin <name>` for `http-mcp` and `stdio`, then `finalize` | per plugin: `sdk-input`, materialization, fresh installs and, for stdio, the build | 22.23.3 | `import-check.yml` | P54c1a, P54c1b, P54c2 | pending: P54c2 |
-| Buyer execution suite | `node --test --test-concurrency=1 buyer/test/buyer/*.test.mjs` in `stdio-mcp`, when present | `sdk-input --prepare buyer`, then stdio's root and the buyer root installed and `npm run build` in stdio | 22.23.3 | `import-check.yml`, buyer job | P54c2 | pending: P54c2 |
-| Buyer runtime refusal on the floor | the buyer's refusal tests only, once they exist | `sdk-input --prepare buyer`, install both stdio and buyer roots, and `npm run build` in stdio on the floor leg before refusal tests only | 20.19.0 | `import-check.yml`, buyer-floor job | P54c2 | pending: P54c2 |
+| Checker regression suite | `node --test test/thin-plugin.test.mjs` in `stdio-mcp`, when present | run-owned preparation: stdio's root (and the buyer root) installed and `npm run build` | 22.23.3 | `import-check.yml` | P54c2c | pending: P54c2c |
+| W-6 import check, both plugins | `node scripts/ci/import-check.mjs` with `prepare --plugin <name>` and `check --plugin <name>` for `http-mcp` and `stdio`, then `finalize` | pack the pinned SDK source; then per plugin: `sdk-input` against its archives, materialization, fresh installs and, for stdio, the build | 22.23.3 | `import-check.yml` | P54c1a, P54c1b, P54c2c | pending: P54c2c |
+| Buyer execution suite | `npm run test:buyer:expected` in `stdio-mcp`, when present | `sdk-input --prepare buyer`, then stdio's root and the buyer root installed and `npm run build` in stdio | 22.23.3 | `buyer-archives.yml`, job `buyer` (started by hand) | P54c2d | pending: P54c2d |
+| Buyer runtime refusal on the floor | the buyer's refusal tests only, once they exist | `sdk-input --prepare buyer`, install both stdio and buyer roots, and `npm run build` in stdio on the floor leg before refusal tests only | 20.19.0 | `buyer-archives.yml`, job `buyer-floor` (started by hand) | P49e | pending: P49e |
 
-A pending row is never credited. `npm run test:all` runs the matrix in order for
+A pending row is never credited and starts nothing. `npm run test:all` runs the matrix in order for
 our own runs while the repository is private: it validates each delivered row's
 SDK input, then runs its commands, and prints `test-all: <suite>: <result>` for
 every row. It runs every suite with `CI=true`, as Actions does, so suites that
@@ -83,8 +83,19 @@ is unverifiable, else 0. A row is unverifiable when its suite is absent, its SDK
 input is unavailable, its job runs on a Node major version this run is not on
 (so the stdio row is always unverifiable here: run its commands by hand on the
 other Node version and record that run), or it is pending. It stops the
-suite it is running when interrupted. It installs nothing: run the preparation
-commands of the matrix first.
+suite it is running when interrupted. For the root, http-mcp and stdio rows it
+installs nothing: run the preparation commands of the matrix first.
+
+The checker, import-check and buyer rows have runners of their own, which stay
+unused while those rows are pending. The first two share one new folder outside
+the checkout, where the import check prepares both plugins. The buyer runner
+needs the approval record of the SDK archives in `DACS_BUYER_APPROVAL_RECORD`:
+it checks the record against both locks and the pinned owner approvals, downloads
+and verifies the approved archives under a shared deadline without executing
+archive code, seeds only those verified SDK archives before
+`npm ci --prefer-offline`, and replaces `node_modules` in `stdio-mcp` and
+`stdio-mcp/buyer` and `dist` in `stdio-mcp`. Any refusal or verification failure
+stops the runner before npm.
 
 Two things come from the environment. The root tests need the pinned gitleaks:
 set `GITLEAKS_BIN` to the binary the bounded installer placed, or put it on
@@ -164,6 +175,31 @@ archives with `sdk-input`, seeds a fresh npm cache and installs from it. Type
 checking, unit tests, thin-plugin tests and the build follow. The lint job
 prepares the same archives, installs and lints. The buyer tests, including the
 installed archive checks, run only in `stdio-buyer.yml`.
+
+`import-check.yml` runs on every pull request and push. It shares that archive
+cache and checks `http-mcp/` and `stdio-mcp/` (with `stdio-mcp/buyer/` when
+present) in `candidate` mode: a tree written from the commit's Git objects, no
+metadata changes, and those archives. The core, client and node archives it
+installs were packed from the pinned SDK commit and checked against the locks;
+they were not downloaded from the registry. demosdk is the registry's own
+package, checked the same way. A missing or different archive stops the check
+before it installs a plugin. Known findings are listed in
+`scripts/ci/import-check-known-findings.json` and compared by
+`scripts/ci/import-check-known.mjs`. An entry names the plugin, the file, the
+rule, the imported or defined name or the exact piece of code, the count and the
+reason, and never a line number. The job exits 0 when every finding matches
+that list (printing `known findings: N, not release-ready`, with notices for
+vanished entries or lower counts outside `main`), 1 for any new finding, higher
+count, or (with `--exact` on `main`) vanished entry or lower count, and 2 for
+anything that did not finish.
+
+`buyer-archives.yml` holds the jobs `buyer archives` and `buyer-floor`. Both
+check the approval record against the locks and pinned owner approvals, download
+and verify the SDK archives, install and build. `buyer archives` then runs the
+buyer tests; `buyer-floor` has no refusal tests yet and always ends with exit 2.
+The approval record covers the three DACS packages (core, client and node); the
+fourth package, demosdk, is compared with the lock file only. The workflow starts
+only by hand (`workflow_dispatch`).
 
 ## State of this repository
 

@@ -507,9 +507,12 @@ test('saved wallet signatures cannot be supplied again', async (t) => {
 });
 
 test('a copy of the saved signature, as hex or base64url, is the same step and asks the seller nothing again', async (t) => {
+  // `takes` is the member in which the client step takes the signature. A presentation whose challenge the seller has not answered yet goes on
+  // with that question, and there the client step takes the saved signature as it was saved.
+  const presented = ({ buyerBundle }) => buyerBundle.presentation.signatures[0];
   const rows = [['begin', 'claim', 'buyerProofSignature', ({ sessionBegin }) => sessionBegin.body.buyerProof], ['delegation', 'challenge', 'delegationSignature', ({ sessionDelegation }) => sessionDelegation],
-    ['presentation', 'answer', 'signature', ({ buyerBundle }) => buyerBundle.presentation.signatures[0]], ['sign', 'signatures', 'agreementSignature', ({ signatures }) => signatures]];
-  for (const [stage, last, field, holder] of rows) for (const encoding of ['hex', 'base64url']) {
+    ['presentation', 'answer', 'signature', presented, 'presentationSignature'], ['presentation', 'capability', 'signature', presented, 'presentationSignature', ['challenge']], ['sign', 'signatures', 'agreementSignature', ({ signatures }) => signatures]];
+  for (const [stage, last, field, holder, takes = field, sends = []] of rows) for (const encoding of ['hex', 'base64url']) {
     const world = await stagedWorld(t), signature = Buffer.alloc(64, 7);
     // The open step still asks for the signature; an older request saves it meanwhile.
     await world.openStage(stage);
@@ -521,8 +524,8 @@ test('a copy of the saved signature, as hex or base64url, is the same step and a
     assert.deepEqual(refused(other), REFUSED, `${stage}: another signature`);
     const answer = await world.stage(stage, { [field]: signature.toString(encoding) });
     assert.equal(answer.status, 200, `${stage}: ${answer.text}`);
-    assert.deepEqual(world.sends, [], `${stage}: the seller is not asked again`);
-    assert.ok(world.calls.every(({ args }) => args[field] === undefined), `${stage}: the client step gets no second signature`);
+    assert.deepEqual(world.sends, sends, `${stage} at ${last}: the seller gets only what it has not answered yet`);
+    assert.deepEqual(world.calls.map(({ args }) => args[takes]).filter((taken) => taken !== undefined), sends.map(() => signature.toString('base64url')), `${stage} at ${last}: the client step gets no second signature`);
   }
 });
 
@@ -547,7 +550,11 @@ test('a restart cannot authorize a different seller key', async (t) => {
 });
 
 test('a late begin failure cannot advance a replaced Start', async (t) => {
-  const changes = { replacement: async (world) => { delete world.points['agreementBeginAccept:entry']; await world.start(); }, expiry: async (world) => { world.clock.at += 11 * MINUTE; }, unlink: async (world) => world.unlink() };
+  // Only a Start of a purchase that is over replaces one whose begin request runs.
+  const over = { status: 'agreement_rejected', protocol: { stage: 'bootstrap-failed', bootstrapEnd: { kind: 'failed-bootstrap', code: 'seller_rate_limited' } } };
+  const changes = { replacement: async (world) => { world.write(over); assert.equal((await world.start()).status, 200); },
+    'a refused Start': async (world) => { const record = world.record(); assert.deepEqual(refused(await world.start()), REFUSED); assert.equal(world.record(), record); },
+    expiry: async (world) => { world.clock.at += 11 * MINUTE; }, unlink: async (world) => world.unlink() };
   for (const [name, change] of Object.entries(changes)) {
     const world = await stagedWorld(t);
     await world.openStage('begin');
@@ -558,8 +565,9 @@ test('a late begin failure cannot advance a replaced Start', async (t) => {
     await change(world);
     const current = world.record();
     gate.release();
-    assert.deepEqual(refused(await late), REFUSED, name);
+    assert.deepEqual(refused(await late), name === 'a refused Start' ? [409, 'session_refused'] : REFUSED, name);
     assert.deepEqual([world.actions(), world.record(), world.protocol().sessionDelegation], [['agreementBeginAccept'], current, undefined], name);
+    if (name === 'a refused Start') continue;
 
     const other = await stagedWorld(t), held = other.hold('agreementBeginRequest:entry'), wait = other.points['agreementBeginRequest:entry'];
     other.points['agreementBeginRequest:entry'] = async () => { await wait(); throw refusal('session_refused'); };

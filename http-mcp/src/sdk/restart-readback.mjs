@@ -9,6 +9,7 @@ import { createOperationStore, OperationError } from '../operations.mjs';
 import { walletLane } from '../portal/agreement-create-lane.mjs';
 import { hasSignedRelayGrant, openDatabase, transaction } from '../store/database.mjs';
 import { createRecoveryRows, rowMissing } from './purchase-recovery.mjs';
+import { createRestartPaymentCancel, PAYMENT_CANCEL_REASON, paymentIsOut } from './restart-payment-cancel.mjs';
 
 /** For one start: how many purchases are read, the pause before each, and the time after which no further one is begun. */
 export const RESTART_BOUNDS = Object.freeze({ purchases: 20, pauseMs: 1_000, totalMs: 60_000 });
@@ -330,8 +331,12 @@ const agreementLock = (operationId) => `plugin/agreement/${operationId}`;
  * The wallet journal is read, and the purchase is cancelled, under the purchase's own Agreement lock of the journal. The client holds
  * that lock for a whole submission and reads the purchase again under it. A plan is therefore written before this read, which sees
  * it, or not at all, since the submission then finds the purchase cancelled.
+ *
+ * With `closePayment` and `payerNonce`, a purchase whose payment was handed out is cancelled too when that payment stopped before
+ * signing (restart-payment-cancel.mjs). Without them it refuses, as any purchase later than prepared.
  */
-export function createRestartCancel({ db, ops, accounts, held, starts, journalOf, currentBindingDigest, stopped, now }) {
+export function createRestartCancel({ db, ops, accounts, held, starts, journalOf, currentBindingDigest, stopped, now, closePayment, payerNonce }) {
+  const cancelPayment = closePayment && payerNonce ? createRestartPaymentCancel({ db, ops, closePayment, payerNonce }) : null;
   const pausedRow = db.prepare("SELECT 1 FROM stop_suspensions WHERE operation_id IN (?, '*') LIMIT 1");
   const rawOp = db.prepare("SELECT status, terms, state, withdrawn_at FROM operations WHERE id = ? AND account_id = ? AND kind = 'purchase'");
   const recoveryRow = db.prepare('SELECT * FROM purchase_session_recovery WHERE operation_id = ?');
@@ -349,7 +354,8 @@ export function createRestartCancel({ db, ops, accounts, held, starts, journalOf
     const journal = journalOf?.();
     if (!journal) refuse('the wallet journal is missing');
 
-    function cancelUnder(entries) {
+    // The purchase and its unchanged recovery row, as every cancel after a restart needs them.
+    function read() {
       if (stopped()) throw new OperationError('writes_stopped', 'writes are stopped, so this purchase was not cancelled');
       if (pausedRow.get(operationId)) throw new OperationError('writes_suspended', 'writes for this purchase are suspended, so it was not cancelled');
       if (accounts.walletOwner(wallet) !== accountId) throw new OperationError('not_found', 'operation not found');
@@ -364,15 +370,30 @@ export function createRestartCancel({ db, ops, accounts, held, starts, journalOf
       if (!rec) throw rowMissing();
       if (rec.account_id !== accountId || rec.wallet !== wallet || rec.binding_generation !== accounts.walletLinkGeneration(wallet)
         || rec.startup_binding_digest !== currentBindingDigest()) refuse('the saved recovery context changed');
+      if (row.status !== 'cancelled' && rec.state !== 'recovered') refuse(`the recovery row is ${rec.state}`);
+      return { row, events, terms, state, rec };
+    }
+    // Ends the purchase, kills any saved approval and ends the recovery row, in the caller's transaction.
+    function end(status, reason, message) {
+      const at = now();
+      if (!Number.isSafeInteger(at)) refuse('the server clock is unreadable');
+      const iso = new Date(at).toISOString();
+      ops.transition(operationId, status, 'cancelled', { data: { reason } });
+      withdraw.run(iso, operationId);
+      finishRecovery.run(iso, operationId);
+      return { operation: ops.get(accountId, operationId), cancelled: true, message };
+    }
+
+    function cancelUnder(entries) {
+      const { row, events, terms, state, rec } = read();
       if (row.status === 'cancelled') {
-        // Only the record this function wrote: its reason, the withdrawn approval and the ended recovery row.
-        const { type, data } = events.at(-1) ?? {};
-        if (type !== 'cancelled' || data !== JSON.stringify({ reason: CANCEL_REASON }) || !row.withdrawn_at || rec.state !== 'terminal') {
+        // Only the record this function wrote: one of its reasons, the withdrawn approval and the ended recovery row.
+        const { type, data } = events.at(-1) ?? {}, own = [CANCEL_REASON, PAYMENT_CANCEL_REASON].some((reason) => data === JSON.stringify({ reason }));
+        if (type !== 'cancelled' || !own || !row.withdrawn_at || rec.state !== 'terminal') {
           throw new OperationError('recovery_held', 'this purchase is already cancelled, but not by this cancel, so its hold stays', { cause });
         }
         return { operation: ops.get(accountId, operationId), cancelled: true };
       }
-      if (rec.state !== 'recovered') refuse(`the recovery row is ${rec.state}`);
       const { jobId } = terms.protocol, p = state.protocol;
       if (typeof jobId !== 'string' || !jobId) refuse('the job id of this purchase is unknown');
       if (entries.some((entry) => [jobId, operationId].some((id) => JSON.stringify(entry).includes(id)))) refuse('a wallet journal record exists for this purchase');
@@ -383,18 +404,16 @@ export function createRestartCancel({ db, ops, accounts, held, starts, journalOf
       for (const [stmt, detail] of blockingRows) if (stmt.get(operationId)) refuse(detail);
       if (hasSignedRelayGrant(db, operationId)) refuse('a signed relay grant exists for this purchase');
       if (events.length !== 1 || events[0].type !== 'created') refuse('the saved history is not that of a prepared purchase');
-      const at = now();
-      if (!Number.isSafeInteger(at)) refuse('the server clock is unreadable');
-      const iso = new Date(at).toISOString();
-      ops.transition(operationId, row.status, 'cancelled', { data: { reason: CANCEL_REASON } });
-      withdraw.run(iso, operationId);
-      finishRecovery.run(iso, operationId);
-      return { operation: ops.get(accountId, operationId), cancelled: true, message: `Cancelled ${operationId}. Nothing was signed, claimed, issued or sent.` };
+      return end(row.status, CANCEL_REASON, `Cancelled ${operationId}. Nothing was signed, claimed, issued or sent.`);
     }
 
     let result;
     try {
       await journal.withWalletLock(agreementLock(operationId), async () => {
+        if (cancelPayment && paymentIsOut(rawOp.get(operationId, accountId)?.status)) {
+          await cancelPayment({ accountId, operationId, wallet, journal, read, end, refuse, done: (saved) => { result = saved; } });
+          return;
+        }
         const entries = await journal.entries().catch(() => refuse('the wallet journal is unreadable'));
         result = transaction(db, () => cancelUnder(entries));
       });

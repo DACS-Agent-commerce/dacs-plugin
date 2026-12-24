@@ -24,6 +24,6 @@ export function effectFor(intent, purpose, { revision, submit, live, again = fal
     purpose,
     approval() { try { return live() === true ? true : 'approval_consumed'; } catch { return 'approval_consumed'; } },
     submit,
-    ...(again && { again }),
+    ...(again && { again: true }),
   });
 }

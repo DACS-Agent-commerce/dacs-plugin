@@ -127,8 +127,11 @@ tabs; a send that was held back does not count. The server takes a copy of a
 signature it saved meanwhile as the same step, also when it saved it while the
 `sign` step waited. A payment, an Agreement CREATE and its claim are never sent
 again this way. A Start that may not send the kept signature says that the server
-did not have it when this Start began, and after two sends also that it went out
-twice. Nothing was paid, the wallet can sign for other purchases, and the buyer
+did not have it when this Start began, and after two sends also that it may have
+gone out twice. When the server refuses a send, the page says that this Start does
+not send the signature again, and after its last send that no further Start in this
+browser signs or sends it.
+Nothing was paid, the wallet can sign for other purchases, and the buyer
 ends this purchase and prepares a new one. Wallet records that cannot be read or
 do not match this Start are an unknown outcome, and so is a send that another tab
 made first. Any 5xx answer after a
@@ -149,7 +152,12 @@ its Start to the signed Agreement: `start`, `begin`, `delegation`,
 `intent_unsupported`. `start` answers what the wallet checks and the first step
 that is still open; the others need the current Start record with that step open,
 take at most one wallet signature and answer from the saved purchase. One request
-runs per purchase at a time, and the server sends none again by itself. A signed
+runs per purchase at a time, and the server sends none again by itself. While a
+`begin`, `delegation` or `sign` request of the purchase still runs, a new `start`
+is refused with the advice to try again shortly: the wallet is asked for nothing,
+the older Start and a pause stay, and the next `start` after that request goes on.
+A purchase that is over, because it ended or a wallet fetched its CREATE request,
+is not refused this way: `start` answers how it ended or its recovery. A signed
 `presentation` answers within eight seconds, with 202 while the seller's answer
 is still awaited. A Start whose answer was lost is not repeated: a new Start reads
 the saved steps and goes on from the last one. The records live in memory, so

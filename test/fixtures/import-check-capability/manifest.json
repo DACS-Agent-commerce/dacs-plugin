@@ -1,0 +1,19 @@
+{
+  "schemaVersion": 1,
+  "files": {
+    "src/tool.mjs": "25cd1be925398509dae2bfd69e0a76a121cec5061efcce3ab4a0a08dd0b3868a",
+    "src/app.mjs": "d5684c6907babe396d7ea0bc5593187b77d43a6ab68f1289ce193c099d609501",
+    "src/app-forbidden.mjs": "271db8d094c37afaeb005eb10e0ee3aaeefb2644cf314d25e05f7655b674c99d",
+    "src/dacs/blocked.mjs": "2ca91ef6494d18a47e7a90676da8f397804d11845d6a42b0470a8a5f61bca240"
+  },
+  "config": {
+    "dependencyRoots": [{ "path": "." }],
+    "forbiddenDirs": ["src/dacs/"],
+    "registrationCalls": [{ "callee": "registerAppTool", "nameArg": 1 }],
+    "scanOnlyRoots": ["src/app.mjs"],
+    "entries": [
+      { "name": "probe_app", "modules": [{ "file": "src/tool.mjs", "registration": "probe_app" }] },
+      { "name": "probe_plain", "modules": [{ "file": "src/tool.mjs", "registration": "probe_plain" }] }
+    ]
+  }
+}

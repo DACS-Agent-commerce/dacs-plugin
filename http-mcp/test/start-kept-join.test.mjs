@@ -59,11 +59,22 @@ test('a kept Agreement signature that waited meets a stop file and saves the pau
   assert.deepEqual([w.submits, saved(w), w.saved(), w.paused()], [[], undefined, [], true]);
 });
 
+test('a Start while a kept Agreement signature waits is refused, ends nothing and frees nothing, and the signature is saved after the wait', async t => {
+  const k = await keptAgreement(t), { w, signature } = k, record = w.record(), before = JSON.stringify(w.purchase.read());
+  const answer = await afterWait(k, async () => {
+    const { http, error, message } = await start(w);
+    assert.deepEqual([http, error, message], [409, 'intent_refused', 'An earlier step of this purchase is still being finished. This request signed and sent nothing. Try again shortly.']);
+    assert.deepEqual([w.record(), JSON.stringify(w.purchase.read()), w.ended, w.saved(), w.paused()], [record, before, [], [], false]);
+  });
+  assert.deepEqual([answer.http, given(w), typeof saved(w), w.saved().length, w.agreements.length], [200, [signature], 'string', 1, 1]);
+});
+
 test('a withdrawal ends the purchase before a kept Agreement signature reaches the client', async t => {
-  const withdraw = async w => assert.equal((await w.post('withdraw-approval')).withdrawn, true);
-  for (const [name, act] of [['before the Start', async k => { await withdraw(k.w); return start(k.w); }], ['during the wait', k => afterWait(k, () => withdraw(k.w))]]) await t.test(name, async t => {
+  const withdraw = async w => assert.equal((await w.post('withdraw-approval')).withdrawn, true), ENDED = 'This purchase has ended. Open the saved purchase to see where it stands.';
+  const byStart = async k => { await withdraw(k.w); const answer = await start(k.w); assert.equal(answer.message, ENDED); return answer; };
+  for (const [name, act] of [['before the Start', byStart], ['during the wait', k => afterWait(k, () => withdraw(k.w))], ['at a Start during the wait', k => afterWait(k, () => byStart(k))]]) await t.test(name, async t => {
     const k = await keptAgreement(t), { error, message } = await act(k);
-    assert.deepEqual([error, message], ['intent_refused', 'This purchase has ended. Open the saved purchase to see where it stands.']);
+    assert.deepEqual([error, message], ['intent_refused', ENDED]);
     assert.deepEqual([k.w.submits, saved(k.w), k.w.saved(), k.w.purchase.status(), k.w.ended], [[], undefined, [], 'cancelled', ['withdrawn']]);
     assert.equal((await k.send()).error, 'intent_refused');
     assert.deepEqual(k.w.submits, []);

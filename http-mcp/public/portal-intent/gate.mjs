@@ -63,7 +63,7 @@ const SEND_AGAIN = ['signed', 'signed-held', 'dispatch-withheld', 'dispatch-star
 const LANE_ROOM = 62;
 // A message goes out at most twice in all, counted in the wallet's own records. The wallet counts again under its lock.
 const MESSAGE_SENDS = 2;
-const SENT_TWICE = 'Your wallet already sent its signature for this step twice, but the server did not have it when this start began. The wallet does not sign or send it again, so this start cannot go on. Nothing was paid. End this purchase and prepare a new one.';
+const SENT_TWICE = 'Your wallet may have sent its signature for this step twice, but the server did not have it when this start began. The wallet does not sign or send it again, so this start cannot go on. Nothing was paid. End this purchase and prepare a new one.';
 const NOT_KEPT = 'Your wallet already signed this step once, but the server did not have the signature when this start began. The wallet does not sign or send it again, so this start cannot go on. Nothing was paid. End this purchase and prepare a new one.';
 const HEX64 = /^[0-9a-f]{64}$/;
 const UUID_V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
@@ -181,7 +181,7 @@ export function createIntentGate({ approve, checkDelegation = null, sameWireProf
   }
 
   // Resolves false for an empty lane. `step`: the step the server asks for now. With the wallet's own record of it, the server did
-  // not keep that signature: resolves true when this Start may send it once more, else throws, as for any other record.
+  // not keep that signature: resolves `again`, or `last` for its last send, when this Start may send it once more, else throws, as for any other record.
   async function readLane(lane, operationId, rev, hash, step) {
     const answer = await session.request({ method: 'readEffectHistory', params: [{ lane }] });
     if (answer?.success !== true || !plain(answer.data)) throw unknownMismatch('step', operationId, 'wallet signature history could not be read');
@@ -191,7 +191,7 @@ export function createIntentGate({ approve, checkDelegation = null, sameWireProf
       if (START_STEPS.includes(step) && h.records.some((record) => record?.kind === 'signed')) {
         const count = (kind) => h.records.filter((record) => record?.kind === kind).length, sent = count('dispatch-started') - count('dispatch-withheld');
         // `holder`: a purchase start opened without the token of a Start sends none.
-        if (sent < MESSAGE_SENDS && holder && resentIn !== holder && SEND_AGAIN.includes(h.records.at(-1).kind) && h.records.length <= LANE_ROOM) return true;
+        if (sent < MESSAGE_SENDS && holder && resentIn !== holder && SEND_AGAIN.includes(h.records.at(-1).kind) && h.records.length <= LANE_ROOM) return sent + 1 < MESSAGE_SENDS ? 'again' : 'last';
         throw Object.assign(new IntentMismatch('step', sent < MESSAGE_SENDS ? NOT_KEPT : SENT_TWICE, { prefix: '' }), { signatureNotKept: true });
       }
       throw unknownMismatch('step', operationId, 'this message already has a wallet record');

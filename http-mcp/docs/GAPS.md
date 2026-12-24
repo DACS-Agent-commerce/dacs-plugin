@@ -1,0 +1,89 @@
+# Known gaps
+
+## A payment handed out without a grant
+
+A native payment is handed out in three steps, each saved in a transaction of its own:
+
+1. The server saves the event `payment_handout_marked` with a fresh id, only while the
+   payment is not handed out yet.
+2. The client saves the payment coordinates, the status `payment_handoff` and the event
+   `payment_handoff`, once per purchase.
+3. The server saves the relay capability together with the payment grant, for the
+   payment that was marked with this id. Only then does the page get the payment.
+
+A server with SDK purchases on that has no signed relay admission gives no payment out: it
+answers `not_configured` before the client is asked. Any other server without that admission
+saves no mark and no grant. Before it gives out a payment that an earlier run marked, it saves
+`payment_handout_ungranted`, so that mark does not count any more. It gives nothing out once
+the mark is closed.
+
+| Saved | The signed lane reader says | What frees the wallet |
+| --- | --- | --- |
+| Mark, handout, grant | `unsigned` until a wallet request signs, then `signed` | The buyer's cancel, by the rules for a grant |
+| Mark, handout, no grant | `unsigned`: no page got the payment | The buyer's cancel in the running server. It saves `payment_handout_closed` first, and the store then refuses a grant |
+| Handout without a mark or after `payment_handout_ungranted`, no grant | `unknown` | Nothing here |
+
+What is still missing:
+
+- **A handout without a mark stays held for good.** It blocks this wallet's next purchase
+  (`unresolved_payment`). Cancel, wallet report and a second `/approve` or `/handoff` do
+  not free the wallet, end the purchase or issue a new capability or payment grant. The
+  purchase page and the chat status show the outcome as unknown, never state that nothing
+  was paid, and offer no action to pay again.
+- **Another version of the server does not know the marks.** It never reads or writes
+  them, because it does not open this database: the store holds triggers that name them,
+  and a version with another schema refuses the file at startup with
+  `purchase_state_schema_mismatch` and leaves it unchanged. There is no migration, in
+  either direction.
+
+## Payments that a cancel after a restart does not end
+
+The cancel after a restart ends a payment only when its one grant was signed by a wallet
+request and never got a lease (`purchase-recovery.md`). These stay held after a restart:
+
+- **A payment without a grant**, also one with a mark, **and a grant that no wallet
+  request signed.** In the running server the buyer's cancel can end both.
+- **A payment with a claim in the wallet journal**, also when the claim has ended and no
+  lease was saved. The client removes an ended claim only when it writes the next one of
+  this wallet, which stays held.
+- **A payment whose wallet has sent another transaction since.** The payer nonce is then
+  no longer the saved one, and nothing here reads what used it.
+- **A payment for which the client saved a cancellation of its own before the grant was
+  closed.** The closing action takes such an entry only on a closed grant.
+
+## The close of a signed payment in the running server
+
+The server hands each buyer session's purchase client a closing action, `closePayment`, that
+finds only that session's own purchases. The installed
+client does not call it yet, so while the server runs, a cancel of a payment that a wallet
+request signed answers `payment_uncertain` and the wallet stays held until a restart. What
+is missing is in the client:
+
+- its cancel does not ask for the close when the lane reader answers `signed`;
+- its wallet source has no cancellation that depends on that close, so the cancel after a
+  restart writes no entry of its own in the wallet journal. The closed grant alone keeps
+  this server from asking for a signature or sending the payment;
+- it does not check the close again and record `payment_close_checked` in its own status
+  transaction. The store refuses its cancellation of such a payment without that event;
+- a client package with these three has to be installed.
+
+## A purchase whose wallet was linked again
+
+A purchase keeps the wallet link it was prepared under. After a new link of the same wallet every
+action on it refuses with `recovery_generation_changed`, the Agreement CREATE routes included. Only
+the release of an ended purchase's unsent Agreement passes (`purchase-recovery.md`), and status and
+evidence stay readable. The server has no route that unlinks a wallet. What is missing:
+
+- **Cancelling a purchase that never reached the wallet.** It ends with its approval window; an
+  approved one keeps the account's and the wallet's one open purchase.
+- **Checking the delivery of a paid purchase.** Its recheck refuses like every other action.
+
+## Texts for an unknown outcome
+
+Text shown to the buyer on the purchase page for an unknown outcome:
+
+> It is not known whether your wallet signed or sent this payment. Do not start or pay it a second time. Keep your order number: `<id>`. This page shows the result once the server finds it on the chain.
+
+Text shown to the buyer in chat status tools (`get_purchase_status`, `verify_deal`):
+
+> It is not known whether your wallet signed or sent this payment. Do not start or pay it a second time. Keep your order number: `<id>`. The purchase page shows the result once the server finds it on the chain.

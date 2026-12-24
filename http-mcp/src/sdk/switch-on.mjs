@@ -63,7 +63,8 @@ import { purchaseStore, transaction } from '../store/database.mjs';
 import { claimForAddress } from '../wallet/demos-signature.mjs';
 import { PURPOSES } from '../wallet/challenges.mjs';
 import { createRelayAccess, handoffExpiry, RelayAccessError } from '../wallet/relay-access.mjs';
-import { createSignedLaneReader, createSignedRelayAdmission } from '../wallet/signed-relay-admission.mjs';
+import { createPaymentClose, createSignedLaneReader, createSignedRelayAdmission, hasPayGrant } from '../wallet/signed-relay-admission.mjs';
+import { createHandoutMarks } from '../wallet/payment-handout-mark.mjs';
 import { CLOSED_PURCHASE_STATUSES, createAgreementCreateDelivery } from '../portal/agreement-create-delivery.mjs';
 import { bindingDigestOf, createRecoveryReaders, createRecoveryRows, validRecoveryId } from './purchase-recovery.mjs';
 import { createStartIntents } from '../portal/start-intent.mjs';
@@ -843,7 +844,8 @@ export function clientLaneReader(signedLane) {
  * `recorderNamespace` the evidence recorder's subpath namespace, or null;
  * `nodeWalletNamespace` and `receiptsNamespace` the node-wallet and receipt subpath namespaces
  * the keyless sources and native inputs are made from (the installed ones when undefined);
- * `listingVerifierFactory` replaces the client's createListingVerifier.
+ * `listingVerifierFactory` replaces the client's createListingVerifier, and `paymentCloseFactory` createPaymentClose: when it
+ * throws, every purchase action rejects not_configured.
  * `preflight` is preflightSwitchOn's result; `stopped` the synchronous KILL
  * stop. Each buyer session's protocol purchases and purchase service, from
  * `purchaseClientNamespace` (the installed client root by default), take that
@@ -863,7 +865,8 @@ export function clientLaneReader(signedLane) {
  * only with a database error.
  */
 export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordinates, challenges, directory, chain, fetchImpl, now, logger, stopped, stoppedNow = null, preflight,
-  held = new Map(), purchaseClientNamespace = installedClient, preparedOwner = null, recorderNamespace = null, nodeWalletNamespace, receiptsNamespace, listingVerifierFactory = createListingVerifier }) {
+  held = new Map(), purchaseClientNamespace = installedClient, preparedOwner = null, recorderNamespace = null, nodeWalletNamespace, receiptsNamespace, listingVerifierFactory = createListingVerifier,
+  paymentCloseFactory = createPaymentClose }) {
   // Both purchase factories compare each paid write's network fee with the ceiling, so the chain reader must read it.
   if (typeof chain?.getTransactionFees !== 'function') throw feeCeilingRequired('the chain reader does not read the network fee');
   const { feeCeilingOs, createPurchaseWalletBridge } = preflight;
@@ -1001,12 +1004,20 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
       // One protocol per session, built with the service's own stop, ceiling and chain over the session's own inputs. Without
       // its delivery inputs the client would prepare a purchase whose delivery nobody can check, so they are checked here.
       const made = { ...native, sellerTransport: transport };
-      const sessionLane = (query) => {
-        const operation = typeof query.operationId === 'string' ? ops.get(accountId, query.operationId) : null;
+      const ownPurchase = (id) => {
+        const operation = typeof id === 'string' ? ops.get(accountId, id) : null;
         if (operation?.kind !== 'purchase' || operation.accountId !== accountId || operation.terms?.buyer?.wallet !== wallet) throw notFound();
+      };
+      const sessionLane = (query) => {
+        ownPurchase(query.operationId);
         return signedLane(query);
       };
-      const dacsProtocol = { walletAgreement: { bridgeFor, rpcUrl, network, journal, sourceCapability, readAgreementDelivery: delivery.releaseRecord }, ...made, signedLane: clientLaneReader(sessionLane) };
+      // The closing action compares the account and the payer it is given with the purchase, so this session closes only its own payments.
+      const sessionClose = Object.freeze((input) => {
+        ownPurchase(input?.operationId);
+        return closePayment(input);
+      });
+      const dacsProtocol = { walletAgreement: { bridgeFor, rpcUrl, network, journal, sourceCapability, readAgreementDelivery: delivery.releaseRecord }, closePayment: closePayment && sessionClose, ...made, signedLane: clientLaneReader(sessionLane) };
       checkNativeInputs({ session: key.session, made, dacsProtocol });
       const protocol = buildProtocolForBuyer({ accountId, wallet, admission, stopped, chain: sessionChain, feeCeilingOs, db, store: purchaseStore, ops, coordinates, now, fetchImpl,
         buyerAccess, receiptFeeCeilings, buyerMandateCapOs, dacsProtocol, listingVerifier: verifier, service: TP1_SERVICES[0] });
@@ -1053,6 +1064,7 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
   // call. Returns the buyer the action acts for.
   function admitBuyer(name, args) {
     if (!startupResult.ok) throw refused();
+    if (!closePayment) throw new OperationError('not_configured', 'this server cannot close a stopped payment, so no purchase can start', { part: 'closePayment' });
     if (name !== 'prepare' && !validRecoveryId(args?.operationId)) {
       throw new OperationError('invalid_request', 'a purchase id is required');
     }
@@ -1080,11 +1092,18 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
     const buyer = admitAction(name, args), invoke = () => sellerGate.dispatchBuyerAction({ ...buyer, action: name, args });
     return WITHDRAWABLE_ACTIONS.has(name) ? withWithdrawalGuard({ db, accountId: buyer.accountId, operationId: args.operationId, invoke }) : invoke();
   };
-  const end = args => endAgreement({ ...args, db, ops, delivery, now });
+  const end = args => endAgreement({ ...args, db, ops, delivery, signedLane, now });
   const release = buyer => releaseUnsentAgreement({ ...buyer, act, end, delivery, ops, now, pathHeld: purchasePathHeld, stopped: () => (stoppedNow ?? stopped)?.() });
+  // A handout that still waits for its grant gets none from here on, so the cancel frees no wallet whose payment is on its way.
+  // When this cannot be saved the client still decides, and the store ends no payment without a grant whose mark is open.
+  function closeHandout(operationId) {
+    try { transaction(db, () => { if (!hasPayGrant(db, operationId)) handoutMarks.close(operationId); }); }
+    catch (error) { logger.warn('payment_handout_close_failed', { operationId, cause: error?.code ?? 'unknown' }); }
+  }
   async function actAndRelease(name, args) {
     const buyer = admitAction(name, args);
     await open(buyer.accountId, buyer.wallet, { forRelay: true });
+    if (name === 'cancel') closeHandout(args.operationId);
     return withWalletRelease(name, () => sellerGate.dispatchBuyerAction({ ...buyer, action: name, args }), () => release(buyer));
   }
   /**
@@ -1150,13 +1169,24 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
   // A Start reads and selects through this composition alone; after a failed startup binding it has no purchase to read.
   const starts = createStartIntents({ purchases, accounts, chain, now, reservedStartId: id => rows.get(id)?.start_id ?? null,
     readPurchase: startupResult.ok ? readPurchase : null, admittedBindingFor, paidWriteFeeCeilingOs: feeCeilingOs, endWithdrawn: id => delivery.endWithdrawn(id) });
-  const cancelHeld = createRestartCancel({ db, ops, accounts, held, starts, journalOf: () => boundJournal, currentBindingDigest, stopped: () => (stoppedNow ?? stopped)?.(), now });
+  const cancelHeld = createRestartCancel({ db, ops, accounts, held, starts, journalOf: () => boundJournal, currentBindingDigest, stopped: () => (stoppedNow ?? stopped)?.(), now,
+    // Built below. Without it every purchase action is refused before this cancel (admitBuyer).
+    closePayment: () => closePayment, payerNonce: wallet => chain.getAddressNonce(wallet) });
   const relayAccess = createRelayAccess({ db, now });
   const recoveryHeld = id => held.has(id);
-  const signedLane = createSignedLaneReader({ db });
+  const signedLane = createSignedLaneReader({ db }), handoutMarks = createHandoutMarks({ db, now });
+  // Each session's client gets this one action for that session's own purchases. Without it every purchase action is refused (admitBuyer).
+  let closePayment = null;
+  try {
+    const made = paymentCloseFactory({ db, accounts, recovery: rows, binding: currentBindingDigest, signedLane, now, log: logger });
+    if (typeof made !== 'function') throw new TypeError('payment_close_missing');
+    closePayment = made;
+  } catch (error) {
+    logger.warn('payment_close_unavailable', { cause: error?.code ?? error?.name ?? 'unknown' });
+  }
   const delivery = createAgreementCreateDelivery({ db, starts, now, signedLane, gates: {
     purchasesOn: () => true, stopped, bindingCause: () => startupResult.failureCode, pathHeld: purchasePathHeld,
-    recoveryHeld, followStart: rows.followStart, endPurchase,
+    recoveryHeld, linkCurrent: id => rows.linkCurrent(id, accounts), followStart: rows.followStart, endPurchase,
     deliveryIdFor(id) {
       const row = rows.get(id);
       if (!row) throw new OperationError('recovery_row_missing', 'delivery requires a purchase reservation');
@@ -1336,7 +1366,7 @@ export async function composeSdkPurchasesOn({ config, db, accounts, ops, coordin
     endPurchase,
     // `held` says whether the purchase is on hold, `earlierVersion` that it is so for its missing recovery row, except one whose payment is verified.
     shownPurchase({ accountId, operationId, status }) {
-      const shown = { ...shownPurchase({ ops, delivery, accountId, operationId, status, now }), held: held.has(operationId) };
+      const shown = { ...shownPurchase({ ops, delivery, signedLane, accountId, operationId, status, now }), held: held.has(operationId) };
       return held.get(operationId) === 'recovery_row_missing' && status !== 'settled_verified' ? { ...shown, earlierVersion: true } : shown;
     },
     /**
