@@ -104,6 +104,9 @@ const allowed = {
     names: ['*?part=*', './approval-guard.mjs', './buyer-adapter.mjs', './page.mjs', './purchase-store.mjs', './step-wallet.mjs', './wallet-for.mjs',
       './wallet-journal.mjs', './wallet-seam.mjs', '/buyer/src/runtime.mjs', '?part=', 'buildPurchaseService', 'createApprovalGuard', 'createBuyerAdapter',
       'createKeystoreWalletActions', 'createPageApproval', 'createRecoveryReaders', 'createStepSessionOpener', 'createWalletFor', 'module'], preloads: []},
+  // Only a child of the network record's test loads it.
+  'test/helpers/pin-record-hook.mjs': {replaces: "the client's approved network record, for the buyer's two readers of it",
+    names: ['../../src/admission.mjs', '../../src/guards.mjs', '../fixtures/pin-*.mjs', '@kynesyslabs/dacs/wire'], preloads: []},
   // It appends one call to two files of the wallet SDK and returns every other module as it was loaded.
   'test/buyer/key-call-probe.mjs': {replaces: "the key entries of the wallet SDK's two signing classes, to count their calls",
     names: ['/@kynesyslabs/demosdk/build/', 'Cryptography', 'Demos', 'encryption/Cryptography.js', 'utf8', 'websdk/demosclass.js'],
