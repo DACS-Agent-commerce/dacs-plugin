@@ -21,7 +21,13 @@ function targetOf([first, second]) {
   if (given !== null && typeof given === 'object') return given.path || `${given.host ?? 'localhost'}:${given.port}`;
   return Number.isNaN(Number(given)) ? given : `${typeof second === 'string' ? second : 'localhost'}:${given}`;
 }
-Socket.prototype.connect = function (...given) { return this.destroy(refused(targetOf(given))); };
+/** Fails as a real connection does: after the call has returned, so that the caller's listeners are in place, and with writes waiting until then. */
+Socket.prototype.connect = function (...given) {
+  const error = refused(targetOf(given));
+  this.connecting = true;
+  setImmediate(() => this.destroy(error));
+  return this;
+};
 for (const [name, start] of [['connect', 0], ['send', 1]]) {
   dgram.Socket.prototype[name] = function (...given) {
     const rest = given.slice(start), host = rest.find(value => typeof value === 'string') ?? 'localhost';

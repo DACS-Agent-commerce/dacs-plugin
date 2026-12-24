@@ -1,17 +1,22 @@
 // Checks the loader that starts the two real entries for a test: its options, the private folder, the terminal, and that nothing stays behind.
 import assert from 'node:assert/strict';
-import {mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
+import {lstatSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
-import {join} from 'node:path';
+import {dirname, join} from 'node:path';
 import {test} from 'node:test';
 import {fileURLToPath} from 'node:url';
+import {STDIO_PURCHASE_ACTIVATION} from '../../src/activation.mjs';
+import {TOOL_NAMES} from '../../src/server.mjs';
 import {createPageDriver as pageDriver} from '../helpers/page-driver.mjs';
+import {readBuyerTestCounts, readBuyerTestEvents} from '../helpers/test-counts.mjs';
 import {createPageDriver, entryEnvironment, NODE_URL, preloadOptions, scenarioOf, startEntry, startUnderTerminal} from './entry-fixture-loader.mjs';
 
 const probe = fileURLToPath(new URL('../helpers/terminal-probe.mjs', import.meta.url));
+const ZERO = {artifactSignatures: 0, rpcAuthenticatedRequests: 0, dispatches: {confirm: 0, broadcast: 0}, unexpectedRequests: []};
 // The standalone entry reads its node address from DEMOS_RPC_URL.
 const HELD = Object.freeze({entry: 'standalone', activation: 'held', identity: 'testnet', directoryScenario: 'supported', dailyCapDem: 200, stop: 'none', stateDir: 'directory',
   legacyRpcOnly: true, preloadFault: 'none'});
+const unavailable = {message: 'approval unavailable'};
 
 /** Lets the loader work in a folder of this test. Returns its path. */
 function workFolder(t) {
@@ -40,6 +45,10 @@ function nothingLeft(folder) {
 /** Runs the work on each item, two at a time. */
 async function inPairs(items, work) {
   for (let at = 0; at < items.length; at += 2) await Promise.all(items.slice(at, at + 2).map(work));
+}
+async function withEntry(options, work) {
+  const entry = await startEntry({...HELD, ...options});
+  try { return await work(entry); } finally { await entry.close(); }
 }
 const programEnv = env => Object.fromEntries(Object.entries(env).filter(([name]) => !name.startsWith('NODE_CHANNEL_')));
 
@@ -119,4 +128,83 @@ test('a program that stays is ended by force, and one whose launcher is gone is 
   for (const program of [staying, lost]) isGone(await program.started);
   await assert.rejects(startUnderTerminal({command: '/no/such/program', args: [], env}).started, /the program did not start/);
   assert.equal(children(), '');
+});
+
+test('each stop option puts one marker in place once the entry runs', async t => {
+  const folder = workFolder(t), places = {'state-kill': 'state/KILL', 'state-stop': 'state/STOP', 'keystore-kill': 'keys/KILL'};
+  await inPairs(['none', ...Object.keys(places)], stop => withEntry({stop}, ({countsPath, client}) => {
+    const found = Object.values(places).filter(place => lstatSync(join(dirname(countsPath), place), {throwIfNoEntry: false})?.isFile());
+    assert.deepEqual(found, stop === 'none' ? [] : [places[stop]]);
+    assert.equal(client.initializeResult.serverInfo.name, 'dacs-stdio-buyer');
+  }));
+  nothingLeft(folder);
+});
+
+test('each state folder option is in place after the start, and the first folder is kept aside', async t => {
+  const folder = workFolder(t);
+  await inPairs(['directory', 'missing', 'file', 'symlink'], stateDir => withEntry({stateDir}, ({countsPath, client}) => {
+    const at = name => join(dirname(countsPath), name), found = lstatSync(at('state'), {throwIfNoEntry: false}), moved = lstatSync(at('state-moved'), {throwIfNoEntry: false});
+    const kind = !found ? 'missing' : found.isDirectory() ? 'directory' : found.isFile() ? 'file' : found.isSymbolicLink() ? 'symlink' : 'other';
+    assert.equal(kind, stateDir);
+    if (stateDir === 'directory') assert.equal(moved, undefined); else assert.equal(moved.isDirectory(), true);
+    if (stateDir === 'symlink') {
+      const target = lstatSync(readlinkSync(at('state')));
+      assert.deepEqual([readlinkSync(at('state')), target.isDirectory(), target.mode & 0o777], [at('state-target'), true, 0o700]);
+    }
+    assert.ok(client.initializeResult.capabilities.tools);
+  }));
+  nothingLeft(folder);
+});
+
+test('the standalone entry starts, lists its tools and refuses a held purchase before any page', async t => {
+  const folder = workFolder(t);
+  await inPairs(['held', 'testnet-tp1'], activation => withEntry({activation}, async ({client, countsPath, page, close}) => {
+    const root = dirname(countsPath), {listingPin: {listingId, version}, seller} = JSON.parse(readFileSync(join(root, 'scenario.json'), 'utf8'));
+    assert.equal(client.initializeResult.serverInfo.name, 'dacs-stdio-buyer');
+    assert.deepEqual((await client.listTools()).tools.map(({name}) => name), TOOL_NAMES);
+    assert.deepEqual(runningIn(root).map(programEnv), [entryEnvironment({...HELD, activation}, root)]);
+    await assert.rejects(page.approve(1), unavailable, 'no purchase was asked for');
+    if (activation === 'held') {
+      const answer = await client.callTool({name: 'dacs_buy', arguments: {listingId, version, seller}});
+      assert.deepEqual([answer.isError, answer.structuredContent], [true, {code: 'funded_purchase_unavailable'}]);
+      await assert.rejects(page.approve(1), unavailable, 'the purchase is over');
+    }
+    assert.deepEqual([page.seen, page.approved], [0, []]);
+    assert.deepEqual(readBuyerTestCounts(countsPath), ZERO);
+    assert.deepEqual(readBuyerTestEvents(countsPath), {armed: {network: true, staging: false, seller: true}, events: []});
+    const ends = [close(), close()];
+    assert.equal(ends[0], ends[1]);
+    await ends[0];
+    await assert.rejects(client.listTools(), {message: 'the test entry is closed'});
+    await assert.rejects(page.approve(1), unavailable);
+  }));
+  nothingLeft(folder);
+});
+
+test('the plugin entry starts and lists its tools, and the purchase tools are not among them yet', async t => {
+  const folder = workFolder(t);
+  await inPairs([['held', true], ['testnet-tp1', false]], ([activation, legacyRpcOnly]) => withEntry({entry: 'plugin', activation, legacyRpcOnly}, async ({client, countsPath, page}) => {
+    const names = (await client.listTools()).tools.map(({name}) => name);
+    assert.equal(client.initializeResult.serverInfo.name, 'demos-mcp');
+    assert.ok(names.includes('demos_network_info'));
+    assert.deepEqual(TOOL_NAMES.filter(name => names.includes(name)), []);
+    assert.deepEqual([page.seen, readBuyerTestCounts(countsPath), readBuyerTestEvents(countsPath)], [0, ZERO, {armed: {network: true, staging: true, seller: false}, events: []}]);
+  }));
+  nothingLeft(folder);
+});
+
+test('a start whose activation is missing or another one is refused, and leaves nothing behind', async t => {
+  const folder = workFolder(t), cases = ['standalone', 'plugin'].flatMap(entry => ['held', 'testnet-tp1'].flatMap(activation => ['drop-node-options', 'swap-activation'].map(preloadFault => ({entry, activation, preloadFault}))));
+  await inPairs(cases, async options => {
+    const error = await startEntry({...HELD, ...options}).then(() => assert.fail('it started'), refused => refused);
+    assert.deepEqual([error.message, error.cleanup], ['the activation read back is not the one asked for', undefined]);
+  });
+  nothingLeft(folder);
+  assert.equal(STDIO_PURCHASE_ACTIVATION, 'held');
+});
+
+test('the standalone entry does not start with the chain address alone, and leaves nothing behind', async t => {
+  const folder = workFolder(t), error = await startEntry({...HELD, legacyRpcOnly: false}).then(() => assert.fail('it started'), refused => refused);
+  assert.deepEqual([error.message, error.cleanup], ['the test entry ended at its start with 1: Buyer startup refused', undefined]);
+  nothingLeft(folder);
 });

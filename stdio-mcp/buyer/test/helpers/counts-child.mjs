@@ -15,7 +15,11 @@ import {bindTp1Profile, TP1_APPROVED_IDENTITY_RECORD} from '@kynesyslabs/dacs/wi
 import {createDirectoryClient} from '@kynesyslabs/dacs-client';
 import {createNodeTransportOwner} from '@kynesyslabs/dacs-client/node-wallet';
 import {openDurableWalletJournal} from '@kynesyslabs/dacs-client/wallet/durable-journal';
+import {createTestnetAdmission} from '../../src/admission.mjs';
+import {createChainReader} from '../../src/chain-reader.mjs';
+import {createDirectoryClient as createBuyerDirectory} from '../../src/directory.mjs';
 import {openStdioEnrollmentSource} from '../../src/enrollment-source.mjs';
+import {createListingVerifier} from '../../src/listing.mjs';
 import {readBuyerTestCounts} from './test-counts.mjs';
 
 const {DACS_BUYER_TEST_COUNTS: countsPath, DACS_BUYER_TEST_DIRECTORY: scenarioPath, DACS_CHAIN_RPC_URL: endpoint, DACS_DIRECTORY_ORIGIN: origin} = process.env;
@@ -122,6 +126,19 @@ const actions = {
     const hash = sha256(JSON.stringify(content)), transaction = {hash, content, signature: {type: 'ed25519', data: signed(hash)}};
     const data = stage === 'confirmTx' ? transaction : {result: 200, response: {data: {valid: true, transaction}}};
     return post({method: 'execute', params: [{extra: stage, data}]}, stamped ? {identity, timestamp: stamp, signature: signed(stamp)} : {});
+  },
+  /** Asks the buyer's own admission whether this node is the approved network. */
+  async admit() {
+    const admission = createTestnetAdmission({rpcUrl: endpoint, fetchImpl: globalThis.fetch});
+    return admission.admit().then(() => true, ({message, code}) => ({message, code}));
+  },
+  /** Reads the scenario's Listing as the buyer does, through the Directory and the chain. */
+  async listing() {
+    const {seller, listingPin: {listingId, version}} = scenario, fetchImpl = globalThis.fetch, rpcUrl = endpoint;
+    const chain = createChainReader({admission: createTestnetAdmission({rpcUrl, fetchImpl}), rpcUrl, fetchImpl});
+    const {verified, purchasable, reason, purchaseReason, price} = await createListingVerifier({directory: createBuyerDirectory({origin, fetchImpl}), chain, now: Date.now, walletMode: 'keystore'})
+      .getListing({listingId, version, seller});
+    return {verified, purchasable, reason, purchaseReason, price};
   },
   directory: async () => (await createDirectoryClient({origin}).search({})).listings,
   /** Signs a text through the gate, as an ordinary message unless another lane or kind is given. */
