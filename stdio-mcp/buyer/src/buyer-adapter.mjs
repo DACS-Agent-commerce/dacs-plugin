@@ -32,6 +32,18 @@ function decisionDeadlineMs(expiresAt, clock) {
 }
 /** The saved end of the time to answer, in milliseconds, or NaN. */
 const approvalDeadlineMs = ({ expiresAt }) => typeof expiresAt === 'string' ? Date.parse(expiresAt) : NaN;
+/** The Agreement's own deadline in milliseconds, or NaN when not present yet. */
+function agreementDeadlineMs(operation) {
+  const p = operation?.state?.protocol;
+  const d = p?.agreement?.artifact?.terms?.deadline ?? p?.planned?.draft?.terms?.deadline
+    ?? (Number.isSafeInteger(p?.challengeScope?.generatedAt) && Number.isSafeInteger(p?.listing?.terms?.deadlineSecAfterCommit)
+      ? p.challengeScope.generatedAt + p.listing.terms.deadlineSecAfterCommit * 1000 : NaN);
+  return Number.isSafeInteger(d) && d > 0 ? d : NaN;
+}
+const stepDeadlineOf = operation => {
+  const a = approvalDeadlineMs(operation), g = agreementDeadlineMs(operation);
+  return Number.isSafeInteger(g) ? Math.min(a, g) : a;
+};
 
 const isPairs = rows => Array.isArray(rows) && rows.every(row => Array.isArray(row) && row.length === 2 && row.every(part => typeof part === 'string'));
 const isCard = card => typeof card?.headline === 'string' && typeof card.digest === 'string' && isPairs(card.rows) && (card.untrusted === undefined || isPairs(card.untrusted));
@@ -332,7 +344,7 @@ const unsentText = (code, ending) => {
  * resolves the view and throws when the step itself fails. A Start that cannot go on is ended, its approval closed and its reservation freed,
  * each only on proof that nothing of the CREATE was signed or sent. In every other case nothing is changed and the CREATE is only read back.
  */
-function createStart({ accountId, service, readers, guard, guards, lane, journal, binding, anchorPermit, savedPurchases, pages, mapPurchaseView, runStepFrame }) {
+function createStart({ accountId, service, readers, guard, guards, lane, journal, binding, anchorPermit, savedPurchases, pages, mapPurchaseView, runStepFrame, clock }) {
   const isOver = purchaseId => ENDED.includes(readers.operation(purchaseId).status), codeOf = error => typeof error?.code === 'string' ? error.code : 'buyer_operation_refused';
   const slotOf = (owner, purchaseId) => journal.approvalView(owner).useIntents[purchaseId]?.[ANCHOR_SLOT], isStopped = stopGuard(() => guards.effectsStopped());
   const anchorEventsOf = purchaseId => (historyOf(readers, purchaseId) ?? refuse(UNPROVEN)).filter(({ type }) => type.startsWith('protocol_wallet_anchor_'));
@@ -437,6 +449,7 @@ function createStart({ accountId, service, readers, guard, guards, lane, journal
       }
       async function sign(kind, message, kept, material) {
         demand(message === kept, 'approval_prompt_mismatch');
+        demand(clock.now() < stepDeadlineOf(readers.operation(purchaseId)), 'approval_expired');
         await guard.expect(owner, { ...scope, kind, walletRequest: { method: 'sign', address, message }, material });
         const { success, data } = await wallet.request({ method: 'sign', params: [message] });
         demand(success === true && data?.address === address && data.signature, 'wallet_signature_refused');
@@ -504,10 +517,12 @@ function createStart({ accountId, service, readers, guard, guards, lane, journal
         for (let number = 2, card = null; ; number++) {
           const captured = step.captured();
           if (!captured || isOver(purchaseId)) return settle(step.sendResult().refusal);
+          const stepLimit = stepDeadlineOf(readers.operation(purchaseId));
+          demand(clock.now() < stepLimit, 'approval_expired');
           const feeCeilingOs = step.feeCeilingOs(), { content, prepared } = await step.paidMembers().preparePaidWrite(captured, { feeCeilingOs });
           const fresh = anchorCreateCard({ purchaseId, operationId, content, feeCeilingOs, chargedOs: '0' });
           card = card ? renewedApprovalCard(card, fresh) : fresh;
-          const answer = await pages.showDecisionPage({ card, expiresAt: approvalDeadlineMs(operation) })
+          const answer = await pages.showDecisionPage({ card, expiresAt: stepLimit })
             .catch(error => ({ approval_expired: 'expired', buyer_operation_refused: 'closed' })[error?.code] ?? Promise.reject(error));
           if (answer === 'closed') return { clientResult: { code: 'buyer_operation_refused', message: PAGE_CLOSED }, historyMark: mark };
           demand(answer === 'approved', answer === 'declined' ? 'approval_declined' : 'approval_expired');
@@ -543,7 +558,7 @@ function createStart({ accountId, service, readers, guard, guards, lane, journal
     const { id: purchaseId, terms: { price: { amountOs } } } = operation, scope = { purchaseId, operationId: purchaseId };
     demand(isAmount(amountOs), MISMATCH);
     let ending = null;
-    const { isUnsent, clientResult, historyMark, refusal } = await runStepFrame({ ...scope, priceOs: BigInt(amountOs), stages: ['anchor'], deadlineAt: approvalDeadlineMs(operation), approval: 1,
+    const { isUnsent, clientResult, historyMark, refusal } = await runStepFrame({ ...scope, priceOs: BigInt(amountOs), stages: ['anchor'], deadlineAt: stepDeadlineOf(operation), approval: 1,
       record: recordFor(purchaseId, BigInt(amountOs)), work: startWork({ ...scope, approval: 1, stage: 'agreementBeginRequest' }),
       async afterCleanup({ owner, result }) { if (result.isUnsent) ending = await endUnsentStart(owner, scope); } });
     const view = mapPurchaseView(readers.operation(purchaseId), { historyMark, clientResult: isUnsent && clientResult ? { code: clientResult.code } : clientResult });
@@ -565,7 +580,7 @@ const beforeSigning = error => markLocal(error, 'before-signing');
 /**
  * The buyer's `{buy, resume, status, diagnostics}` over ports that it does not build. `ledger` is the wallet's own spending ledger, which is
  * only read, `anchorPermit` the permit port that the client's wallet bridge uses too, `savedPurchases` the purchase store and `binding` the
- * approved network record. An approved `buy` goes on until the order record is verified on the network. It never asks for the payment.
+ * approved network record. An approved `buy` records the Agreement on the network and then continues into the payment step.
  */
 export function createBuyerAdapter({ accountId, service, protocol, readers, getListing, walletFor, guard, lane, reconciliation, journal, page, terminal, guards, verifier, mode, clock, assertPayeeAllowed, ledger, anchorPermit, savedPurchases, binding }) {
   needFunctions(getListing, walletFor, assertPayeeAllowed, readers?.operation, readers?.operationByKey, readers?.history, readers?.token, ledger?.checkPurchase,
@@ -575,7 +590,7 @@ export function createBuyerAdapter({ accountId, service, protocol, readers, getL
   const mapPurchaseView = createPurchaseViewMapper({ readers, guard, guards, clock, handoffTtlMs: PURCHASE_HANDOFF_TTL_MS, outcomeOf });
   const pages = { page, terminal, guards, clock, showDecisionPage: showDecisionPage.bind({ page, terminal, guards, clock }) };
   const runStepFrame = createStepFrame({ readers, walletFor, guard, lane, reconciliation, journal, clock, gates });
-  const { start, startWork, endUnsentStart } = createStart({ accountId, service, readers, guard, guards, lane, journal, binding, anchorPermit, savedPurchases, pages, mapPurchaseView, runStepFrame });
+  const { start, startWork, endUnsentStart } = createStart({ accountId, service, readers, guard, guards, lane, journal, binding, anchorPermit, savedPurchases, pages, mapPurchaseView, runStepFrame, clock });
   const resumeStartStage = createStartResume({ runStepFrame, startWork, endUnsentStart, reconciliation, journal, readers, protocol, guard, lane, clock });
   const asking = new Set(), isStopped = stopGuard(() => guards.effectsStopped());
   function moveIdFor(purchaseId) {
@@ -608,7 +623,6 @@ export function createBuyerAdapter({ accountId, service, protocol, readers, getL
     return result && typeof result === 'object' && Object.hasOwn(result, 'view') ? result.view : result;
   }
   const payDriver = createPayDriver({ runStepFrame: payFrame, resumeStartStage, mapPurchaseView, service, protocol, readers, savedPurchases, lane, guard, gates, journal, page: { showDecisionPage: args => pages.showDecisionPage(args) }, clock, outcomeOf });
-  void payDriver;
 
   /** Throw unless the Listing, read and checked now, is the requested one and for sale. */
   async function requirePurchasable(request) {
@@ -708,7 +722,12 @@ export function createBuyerAdapter({ accountId, service, protocol, readers, getL
       if (answer !== 'approved') return endPurchase(id, answer === 'declined' ? 'approval_declined' : 'approval_expired');
       // Approval 1 was given: nothing after this point may get a before-approval or before-signing mark.
       try {
-        return await start(readers.operation(id));
+        const started = await start(readers.operation(id));
+        const after = readers.operation(id);
+        if (started.outcome.class === 'progress' && after?.status === 'awaiting_approval' && after.state?.protocol?.agreement?.anchorReceipt && after.state?.protocol?.sellerReceipt) {
+          return await payDriver.pay({ purchaseId: id, operationId: id, priceOs: BigInt(after.terms.price.amountOs), deadlineAt: approvalDeadlineMs(after) });
+        }
+        return started;
       } catch (error) {
         if (earlierAttemptsOf(historyOf(readers, id)?.filter(({ type }) => type !== 'cancelled')).possibleDispatch) return mapPurchaseView(readers.operation(id), { clientResult: error });
         throw error;

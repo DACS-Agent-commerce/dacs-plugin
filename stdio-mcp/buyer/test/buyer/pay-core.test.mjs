@@ -533,3 +533,142 @@ test('P49b3a2r-37g: real lane.checkBudget accepts Start saved record and refuses
     err => err.code === 'purchase_reservation_invalid' && err.field === 'reservation',
   );
 });
+
+test('Commit 4: buy() automatically continues from finished Start into Pay to settled_verified', async t => {
+  const world = await createPayWorld(t);
+  const res = await world.buy();
+  assert.equal(res.code, null, res.message);
+  assert.equal(res.value.status, 'settled_verified');
+  assert.deepEqual(world.pages.map(p => p.kind), ['start', 'anchor', 'pay-approval', 'payment']);
+  assert.equal(world.node.broadcasts, 2, 'CREATE plus one DEM payment broadcast');
+  const saved = await world.saved(res.value.purchaseId);
+  assert.equal(saved.approval1.closed, true);
+  assert.equal(saved.approval2.closed, false);
+  assert.equal(saved.slots['2:payment'].writeState, 'issued');
+});
+
+test('33w-14: lane.checkBudget verifies savedPurchases store row and refuses missing, divergent, malformed or unavailable store', async t => {
+  const tpl = await getTpl(t);
+  const { world, anchored } = await openFromTemplate(t, tpl);
+  const op = anchored.operation;
+  const savedBefore = await world.saved(anchored.id);
+  const anchorRes = savedBefore.reservations.find(r => r.stage === 'anchor');
+  const storageOs = BigInt(anchorRes.parts.storageFeeOs);
+  const original = savedBefore.record;
+
+  // Missing row in store refuses purchase_reservation_invalid (field=record) with zero pages/sends.
+  world.on('savedPurchases.getPurchase', async () => null);
+  await assert.rejects(
+    world.journal.withLock(owner => world.lane.checkBudget(op.terms, CEILING_OS, storageOs, anchored.id, { owner, termsHash: op.termsHash })),
+    err => err.code === 'purchase_reservation_invalid' && err.field === 'record',
+  );
+  const resMissing = await world.pay(anchored);
+  assert.equal(resMissing.code, 'purchase_reservation_invalid');
+  assert.equal(payPages(world).length, 0);
+
+  // Each of the 8 fields mutated independently in store row refuses with field=<name>.
+  const mutations = [
+    ['state', 'completed'], ['agreementAnchor', 'failed'], ['payment', 'failed'],
+    ['termsHash', '0'.repeat(64)], ['amountOs', '999'], ['feeCeilingOs', '1000000000'],
+    ['payee', '0x' + 'b'.repeat(64)], ['reservation', 'pur_ZZZZZZZZZZZZZZZZ'],
+  ];
+  for (const [field, bad] of mutations) {
+    world.on('savedPurchases.getPurchase', async () => ({ ...original, [field]: bad }));
+    await assert.rejects(
+      world.journal.withLock(owner => world.lane.checkBudget(op.terms, CEILING_OS, storageOs, anchored.id, { owner, termsHash: op.termsHash })),
+      err => err.code === 'purchase_reservation_invalid' && err.field === field,
+      `store mutation on ${field}`,
+    );
+  }
+
+  // Malformed store row refuses purchase_record_refused.
+  world.on('savedPurchases.getPurchase', async () => { throw coded('purchase_record_refused'); });
+  await assert.rejects(
+    world.journal.withLock(owner => world.lane.checkBudget(op.terms, CEILING_OS, storageOs, anchored.id, { owner, termsHash: op.termsHash })),
+    err => err.code === 'purchase_record_refused',
+  );
+
+  // Unavailable store refuses purchase_store_unavailable.
+  world.on('savedPurchases.getPurchase', async () => { throw new Error('sqlite unavailable'); });
+  await assert.rejects(
+    world.journal.withLock(owner => world.lane.checkBudget(op.terms, CEILING_OS, storageOs, anchored.id, { owner, termsHash: op.termsHash })),
+    err => err.code === 'purchase_store_unavailable',
+  );
+  world.on('savedPurchases.getPurchase', null);
+});
+
+test('Agreement terms.deadline: no wallet call after deadline in Start (pre-call and directly before wallet call)', async t => {
+  await t.test('past Agreement deadline before Start wallet calls', async t => {
+    const world = await createPayWorld(t, {
+      deadlineSecAfterCommit: 5,
+      answer(page) {
+        if (page.kind === 'start') world.advance(6_000);
+        return 'approve';
+      },
+    });
+    const res = await world.buy();
+    assert.ok(res.code !== null || res.value?.outcome?.class !== 'progress', 'Start must refuse after Agreement deadline');
+    assert.equal(world.effects().messages, 0, 'zero wallet sign calls after Agreement deadline');
+    assert.equal(world.node.broadcasts, 0, 'zero broadcasts after Agreement deadline');
+  });
+
+  await t.test('crosses Agreement deadline directly before Start anchor send wallet call', async t => {
+    const world = await createPayWorld(t, {
+      deadlineSecAfterCommit: 400,
+      capDelegationToDeadline: true,
+    });
+    let advanced = false;
+    world.on('guard.claimPreparedWrite', async (run, owner, input) => {
+      const out = await run();
+      if (input.kind === 'anchor-create' && !advanced) {
+        advanced = true;
+        world.advance(405_000);
+      }
+      return out;
+    });
+    const res = await world.buy();
+    assert.ok(advanced, 'Start reached anchor claim directly before wallet send');
+    assert.ok(res.code !== null || res.value?.status !== 'settled_verified');
+    assert.equal(world.node.broadcasts, 0, 'zero CREATE broadcasts when Agreement deadline passes before send');
+  });
+});
+
+test('Agreement terms.deadline: no wallet call after deadline in Pay (pre-Pay and directly before payment send)', async t => {
+  const withShortDeadline = (world, id, ms) => {
+    const op = world.readers.operation(id);
+    const deadline = world.clock.now() + ms;
+    const protocol = structuredClone(op.state.protocol);
+    if (protocol.planned?.draft?.terms) protocol.planned.draft.terms.deadline = deadline;
+    if (protocol.agreement?.artifact?.terms) protocol.agreement.artifact.terms.deadline = deadline;
+    world.ops.transition(id, op.status, op.status, { state: { protocol } });
+  };
+
+  await t.test('past Agreement deadline before Pay begins', async t => {
+    const tpl = await getTpl(t);
+    const { world, anchored } = await openFromTemplate(t, tpl);
+    withShortDeadline(world, anchored.id, 5_000);
+    const beforeMsgs = world.effects().messages, beforeBcasts = world.node.broadcasts;
+    // Advance past 5s Agreement deadline while 15m approval window and delegation are still open.
+    world.advance(6_000);
+    const res = await world.pay(anchored);
+    assert.equal(res.code, 'approval_expired');
+    assert.equal(world.effects().messages, beforeMsgs, 'zero Pay wallet sign calls after Agreement deadline');
+    assert.equal(world.node.broadcasts, beforeBcasts, 'zero Pay broadcasts after Agreement deadline');
+    assert.equal(payPages(world).length, 0);
+  });
+
+  await t.test('crosses Agreement deadline directly before Pay wallet send', async t => {
+    const tpl = await getTpl(t);
+    const { world, anchored } = await openFromTemplate(t, tpl);
+    withShortDeadline(world, anchored.id, 5_000);
+    const beforeBcasts = world.node.broadcasts;
+    world.on('guard.claimPreparedWrite', async (run, owner, input) => {
+      const out = await run();
+      if (input.kind === 'payment') world.advance(6_000);
+      return out;
+    });
+    const res = await world.pay(anchored);
+    assert.notEqual(res.value?.status, 'settled_verified');
+    assert.equal(world.node.broadcasts, beforeBcasts, 'zero payment broadcasts when Agreement deadline passes directly before wallet.request');
+  });
+});

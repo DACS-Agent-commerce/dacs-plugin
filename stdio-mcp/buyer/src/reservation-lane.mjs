@@ -374,6 +374,15 @@ export function createReservationLane(options) {
       payee: terms.seller?.payee, reservation: purchaseId};
     const field = entry ? Object.keys(saved).find(name => entry[name] !== saved[name]) : 'record';
     if (field) throw Object.assign(new Error(INVALID), {code: INVALID, field});
+    if (options.purchaseStore) {
+      let row;
+      try { row = await options.purchaseStore.getPurchase(purchaseId, {owner}); } catch (error) {
+        if (error?.code === 'purchase_record_refused' || error?.code === 'purchase_store_unavailable') throw error;
+        throw Object.assign(new Error('purchase_store_unavailable', {cause: error}), {code: 'purchase_store_unavailable'});
+      }
+      const storeField = row ? Object.keys(saved).find(name => row[name] !== saved[name]) : 'record';
+      if (storeField) throw Object.assign(new Error(INVALID), {code: INVALID, field: storeField});
+    }
     const {stages} = inspect(purchaseId, {parts});
     if (!STAGES.every(stage => stages[stage].record) || settlementIntents.some(i => i.purchaseId === purchaseId && i.state === 'open')) refuse(WITHHELD);
     ledger.checkPurchase(0n, 'purchase');

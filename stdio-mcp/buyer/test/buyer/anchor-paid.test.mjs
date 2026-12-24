@@ -28,7 +28,7 @@ test('the anchor CREATE preview runs outside the effect pass and no permit exist
       world.on('bridgeWallet.preparePaidWrite', async run => { const active = seen.active, made = await run(); seen.previews.push({ active, ...made }); return made; });
       world.on(PERMIT, async run => { const permit = await run(); seen.permits.push(permit); return permit; });
     } }), { world, view, operation, saved } = run, [page] = anchorPages(world), [{ active, content }] = seen.previews;
-    assert.deepEqual([view?.status, view?.outcome.class, seen.previews.length, active], ['awaiting_approval', 'progress', 1, 0], run.answer.message);
+    assert.deepEqual([view?.status, view?.outcome.code, seen.previews.length, active], ['awaiting_approval', 'start_only_cut', 1, 0], run.answer.message);
     assert.deepEqual(world.names('page.prepare', 'savedPurchases.saveCharge', 'guard.recordPreparedWrite', 'savedPurchases.getCharge', PERMIT, CLAIM, 'bridgeWallet.request'),
       ['page.prepare', 'page.prepare', CHARGE, RECORD, 'savedPurchases.getCharge', PERMIT, CLAIM, 'bridgeWallet.request']);
     // The page showed the whole frozen preview, its block height included, and names the limit of this write.

@@ -242,7 +242,13 @@ export async function createStartWorld(t, { home, startAt = START, answer = () =
   doubles.change = (name, made) => made;
   const { service, protocol } = built, savedPurchases = traced('savedPurchases', opened.savedPurchases);
   const laneKey = nativeWalletLaneKey(record, address);
-  let reconciliation = { requireReconciled() {} }, settlementEvidence = null;
+  let inStartWorldBuy = false;
+  const cutPayEntry = id => {
+    if (!inStartWorldBuy) return;
+    const op = readers.operation(id);
+    if (op?.status === 'awaiting_approval' && op.state?.protocol?.sellerReceipt) throw new OperationError('start_only_cut', 'start_only_cut');
+  };
+  let reconciliation = { requireReconciled(id) { cutPayEntry(id); } }, settlementEvidence = null;
   if (realReconciliation) {
     const evidenceReaders = {
       operation: id => readers.operation(id),
@@ -253,7 +259,11 @@ export async function createStartWorld(t, { home, startAt = START, answer = () =
       passiveVerification: passivePort ?? (async () => { throw new OperationError('unavailable', 'unavailable'); }),
     };
     settlementEvidence = createSettlementEvidence({ readers: evidenceReaders, journal, ledger });
-    reconciliation = createReconciliation({ journal, ledger, lane, readers: evidenceReaders, settlementEvidence });
+    const rawRec = createReconciliation({ journal, ledger, lane, readers: evidenceReaders, settlementEvidence });
+    reconciliation = {
+      ...rawRec,
+      requireReconciled(id) { cutPayEntry(id); return rawRec.requireReconciled(id); },
+    };
     if (!skipReconcileRun) await journal.withLock(owner => reconciliation.run(owner));
   }
   const options = { accountId: built.accountId, service, protocol: traced('protocol', protocol), readers: traced('readers', readers), getListing, walletFor: tracedWalletFor, guard, lane,
@@ -284,7 +294,10 @@ export async function createStartWorld(t, { home, startAt = START, answer = () =
     on: (name, handler) => handler ? handlers.set(name, handler) : handlers.delete(name),
     count: name => events.filter(event => event.name === name).length,
     argsOf: name => events.filter(event => event.name === name).map(({ args }) => args),
-    buy: (listingId, more) => settle(world.buyer.buy(requestOf(listingId, more))),
+    buy: (listingId, more) => {
+      inStartWorldBuy = true;
+      return settle(world.buyer.buy(requestOf(listingId, more))).finally(() => { inStartWorldBuy = false; });
+    },
     /** The purchase that was saved last. */
     newest: () => { const row = opened.db.prepare('SELECT id FROM operations ORDER BY rowid DESC LIMIT 1').get(); return row ? readers.operation(row.id) : null; },
     history: id => readers.history(id).map(({ type }) => type),

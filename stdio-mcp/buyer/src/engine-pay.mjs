@@ -25,10 +25,18 @@ const deepFreeze = value => {
 const withCause = (view, cause, message) => Object.freeze({ ...view, outcome: Object.freeze({ ...view.outcome, cause }), ...(message !== undefined ? { message } : {}) });
 class ShortCircuit { constructor(view) { this.view = view; } }
 
+function agreementDeadlineMs(operation) {
+  const p = operation?.state?.protocol;
+  const d = p?.agreement?.artifact?.terms?.deadline ?? p?.planned?.draft?.terms?.deadline;
+  return Number.isSafeInteger(d) && d > 0 ? d : NaN;
+}
+
 function payPreflight({ operation, deadlineAt, now }) {
   const expiresAt = operation?.state?.protocol?.sessionDelegation?.payload?.expiresAt;
   if (!Number.isSafeInteger(expiresAt) || expiresAt <= 0 || now >= expiresAt) refuse('seller_delegation_expired');
-  return { deadlineAt: Math.min(deadlineAt, expiresAt) };
+  const termsDeadline = agreementDeadlineMs(operation);
+  if (Number.isSafeInteger(termsDeadline) && now >= termsDeadline) refuse('approval_expired');
+  return { deadlineAt: Math.min(deadlineAt, expiresAt, Number.isSafeInteger(termsDeadline) ? termsDeadline : Infinity) };
 }
 
 function readPaymentLimit(operation) {
@@ -281,6 +289,7 @@ export function createPayDriver({
               const material = { transactionSummary: { from: details.from, to: details.to, amountOs: details.amountOs, network: details.network, networkBinding: details.networkBinding }, feeCeilingOs: limitOs };
               const writeInput = { purchaseId, ...PAY_WRITE, operationId, content: preview.content, material, originalRequest: request };
               await (round === 1 ? guard.recordPreparedWrite(owner, writeInput) : guard.refreshPreparedWrite(owner, writeInput));
+              requireLive(owner, purchaseId, capped, isStopped);
               try { permit = await wallet.authorizePaidWrite(preview.prepared, preview.content); approvedPreview = preview; break; } catch (authErr) {
                 if (authErr?.code === 'paid_approval_stale' && round < MAX_PAYMENT_PAGES) {
                   if (journal.approvalView(owner).useIntents[purchaseId]?.[PAY_SLOT]?.writeState !== 'approved') return mapPurchaseView(readers.operation(purchaseId));

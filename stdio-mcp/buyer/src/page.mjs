@@ -187,7 +187,8 @@ export const renewedApprovalCard = (previous, card) => checkedCard(() => {
   const costsChanged = old.debit.totalOs !== fresh.debit.totalOs || old.feeCeilingOs !== fresh.feeCeilingOs;
   const connectionChanged = old.networkBinding.connectionId !== fresh.networkBinding.connectionId;
   const blockChanged = old.referenceBlock !== fresh.referenceBlock;
-  const reason = costsChanged ? 'The network fee changed. Nothing was sent. Please check the new amount.'
+  const reason = costsChanged
+    ? (after.kind === 'payment' ? 'The network fee changed. This payment was not signed or sent. Please check the new amount.' : 'The network fee changed. Nothing was sent. Please check the new amount.')
     : connectionChanged && blockChanged ? 'The connection changed and the network moved on before your earlier approval was used. Nothing was signed or sent.'
     : connectionChanged ? 'The connection changed before your earlier approval was used. Nothing was signed or sent.'
     : 'The network moved on before your earlier approval was used. Nothing was signed or sent.';

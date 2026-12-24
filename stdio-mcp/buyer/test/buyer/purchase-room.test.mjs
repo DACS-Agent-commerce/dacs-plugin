@@ -385,7 +385,7 @@ row('Approval 2 accepts Approval 1 closed by a finished Start and refuses every 
     const w2 = await createWorld(t, {
       wallet: false, dir: w.dir,
       ports: mode === 'opThrows'
-        ? {readOperation: pid => { if (++opCalls >= 2) throw new Error('op unreadable'); return operation; }}
+        ? {readOperation: () => { if (++opCalls >= 2) throw new Error('op unreadable'); return operation; }}
         : {},
     });
     w2.operations.set(id, operation);

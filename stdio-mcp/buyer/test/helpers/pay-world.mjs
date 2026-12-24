@@ -126,7 +126,7 @@ function kindOfCard(card) {
 export async function createPayWorld(t, {
   home, startAt = START, answer = () => 'approve', limitOs = 1000n * DEM, ports = () => ({}),
   sellerPaymentAnswer = null, mandateCapOs = null, feeCeilingOs = CEILING_OS,
-  receiptFeeCeilings = null, allowAnchorHold = false,
+  receiptFeeCeilings = null, allowAnchorHold = false, deadlineSecAfterCommit, capDelegationToDeadline = false,
 } = {}) {
   const dir = home ?? realpathSync(mkdtempSync(join(tmpdir(), 'pay-world-'))), began = performance.now(), listings = new Map();
   let offset = 0, stopReason = null, readers = null, isClosed = false;
@@ -157,7 +157,7 @@ export async function createPayWorld(t, {
   t.mock.method(globalThis, 'fetch', (input, init) => new URL(input?.url ?? input).origin === new URL(ENDPOINT).origin ? node.fetch(input, init) : nativeFetch(input, init));
 
   const listingOf = listingId => {
-    if (!listings.has(listingId)) listings.set(listingId, signedListing(SELLER, { listingId, origin: SELLER_ORIGIN, now: START }));
+    if (!listings.has(listingId)) listings.set(listingId, signedListing(SELLER, { listingId, origin: SELLER_ORIGIN, now: START, deadlineSecAfterCommit }));
     return listings.get(listingId);
   };
   listingOf(LISTING_ID);
@@ -209,7 +209,11 @@ export async function createPayWorld(t, {
   const nativePaymentEvidence = createNativePaymentEvidenceConsumer({ rpcUrl, sourceCapability: evidenceSource, fetchImpl: node.fetch, now: clock.now });
   const buyerAccess = { assertWallet(wallet) { if (wallet !== address) throw new OperationError('buyer_access_closed', 'another wallet'); } };
   const sellerTransport = createSourceDemoSellerTransport({
-    authority: AUTHORITY, binding, sessionPolicyFor: ({ terms }) => ({ expiresAt: Date.parse(terms.approvalExpiresAt) }),
+    authority: AUTHORITY, binding,
+    sessionPolicyFor: ({ terms }) => {
+      const a = Date.parse(terms.approvalExpiresAt);
+      return { expiresAt: capDelegationToDeadline && deadlineSecAfterCommit !== undefined ? Math.min(a, clock.now() + deadlineSecAfterCommit * 1000) : a };
+    },
     endpointProofFor: never('an endpoint proof'), effectBoundary,
     delegatedCommandsFor: () => ({
       endpoint: SELLER_ORIGIN,
@@ -310,8 +314,10 @@ export async function createPayWorld(t, {
     passiveVerification: (id, stage) => verifyDealPassive({ service: rawService ?? service, accountId: built.accountId, operationId: id, stage }),
   };
   const settlementEvidence = createSettlementEvidence({ readers: reconcilePorts, journal, ledger });
+  const savedPurchases = traced('savedPurchases', opened.savedPurchases);
   const lane = traced('lane', createReservationLane({
     ledger, journal, clock: day, stopCheck: () => stopReason !== null,
+    purchaseStore: savedPurchases,
     isVerifiedEvidence: settlementEvidence.isVerifiedEvidence,
     currentHistorySeq: settlementEvidence.currentHistorySeq,
     readUnsentStart(owner, purchaseId) {
@@ -375,7 +381,6 @@ export async function createPayWorld(t, {
   const { getListing } = traced('host', { getListing: async request => ({ verified: true, purchasable: true, coordinates: request, contentHash: contentHash(listingOf(request.listingId)), railResolution: { disposition: 'verified', ...rail } }) });
   doubles.change = (name, made) => made;
 
-  const savedPurchases = traced('savedPurchases', opened.savedPurchases);
   const options = {
     accountId: built.accountId, service, protocol: traced('protocol', protocol), readers: traced('readers', readers),
     getListing, walletFor: tracedWalletFor, guard, lane, reconciliation, journal: traced('journal', journal),
@@ -417,7 +422,17 @@ export async function createPayWorld(t, {
     newest: () => { const row = opened.db.prepare('SELECT id FROM operations ORDER BY rowid DESC LIMIT 1').get(); return row ? readers.operation(row.id) : null; },
     history: id => readers.history(id).map(({ type }) => type),
     async startAnchored(listingId = LISTING_ID, more = {}) {
-      const startRes = await world.buy(listingId, more);
+      let seen = 0;
+      const prev = handlers.get('reconciliation.requireReconciled');
+      handlers.set('reconciliation.requireReconciled', (run, id) => {
+        if (++seen === 2) throw new OperationError('start_only_cut', 'start_only_cut');
+        return prev ? prev(run, id) : run();
+      });
+      let startRes;
+      try { startRes = await world.buy(listingId, more); } finally {
+        if (prev) handlers.set('reconciliation.requireReconciled', prev);
+        else handlers.delete('reconciliation.requireReconciled');
+      }
       const op = world.newest();
       return { startRes, id: op?.id ?? null, operation: op, priceOs: op ? BigInt(op.terms.price.amountOs) : null, deadlineAt: op ? Date.parse(op.expiresAt) : null };
     },

@@ -49,7 +49,7 @@ test('a declined or expired order-record reservation ends with its budget day an
     assert.deepEqual(recon.unmatched, []);
 
     const nextDay = await finished(world, await world.buy('next-day-report'));
-    assert.deepEqual([nextDay.answer.code, nextDay.view?.status, nextDay.view?.outcome.class], [null, 'awaiting_approval', 'progress']);
+    assert.deepEqual([nextDay.answer.code, nextDay.view?.status, nextDay.view?.outcome.code], [null, 'awaiting_approval', 'start_only_cut']);
     assert.deepEqual([nextDay.saved.held, world.ledger.spentToday()], [BOTH, ONE_PURCHASE_OS]);
     const day1After = world.ledger.keyedAll().filter(row => row.purchaseId === first.id);
     assert.deepEqual(day1After.map(row => [row.stage, row.day, row.moves.length]).sort(), [['anchor', day1, 0], ['payment', day1, 0]]);
