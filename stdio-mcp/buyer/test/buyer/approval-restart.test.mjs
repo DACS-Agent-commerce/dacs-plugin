@@ -9,7 +9,7 @@ import {after, before, test} from 'node:test';
 import {setTimeout as wait} from 'node:timers/promises';
 import {createTestnetReader} from '../../src/admission.mjs';
 import {paymentWriteCard, renewedApprovalCard} from '../../src/page.mjs';
-import {CREATE_COST, createWorld, DEM, makePurchase, MINUTE, NOW, refuses, sendsOnce, startFixture} from './signer-world.mjs';
+import {CREATE_COST, createWorld, DEM, makePurchase, MINUTE, NOW, refuses, sendsOnce, startFixture, stopsAt} from './signer-world.mjs';
 
 const SPENT = 'approval_write_spent', CHANGED = 'approval_binding_changed', LOCKED = 'journal_locked';
 const OTHER = '0x' + '7'.repeat(64);
@@ -195,6 +195,61 @@ const PHASES = {
     });
     return paymentStates(savedSlots(w));
   },
+  /** A kept payment after a restart passes the owner check, refuses its refresh when the clocks move apart during the wait, and goes on once in a new step. */
+  async clocksFence(w) {
+    await w.journal.withLock(async owner => {
+      await refuses(w, 'purchase_lane_owner_required', () => w.guard.requireOpenApproval({purchaseId: purchase.id, approval: 2}));
+      assert.equal(w.guard.requireOpenApproval({purchaseId: purchase.id, approval: 2}, owner), undefined);
+    });
+    for (const gap of [6_000, -6_000]) {
+      await pay(w, async (owner, input) => {
+        const kept = await w.guard.retained(input);
+        w.node({height: 2});
+        const fresh = w.decide(await w.preview({...input, originalRequest: kept.originalRequest}));
+        w.onFence = () => { w.now = NOW + gap; };
+        await refuses(w, 'unavailable', () => w.refresh(owner, fresh));
+        assert.deepEqual(paymentStates(savedSlots(w)), {[SLOT]: 'approved'});
+        assert.equal((await w.guard.retained(input)).content.content.networkBinding.connectionId, kept.content.content.networkBinding.connectionId);
+        w.reset();
+        for (const call of [w.refresh, w.claim]) await refuses(w, 'unavailable', () => call(owner, fresh));
+      });
+      w.reset();
+    }
+    await pay(w, async (owner, input) => {
+      await sendsOnce(w, await claimed(w, owner, await refreshed(w, owner, input, 2)));
+    });
+    return paymentStates(savedSlots(w));
+  },
+  /** A gap that opens during the save of a renewed payment stops that step and its process, while a later process can still refresh it. */
+  async clocksSave(w) {
+    let fresh;
+    await pay(w, async (owner, input) => {
+      const kept = await w.guard.retained(input);
+      w.node({height: 2});
+      fresh = w.decide(await w.preview({...input, originalRequest: kept.originalRequest}));
+      w.onUpdate = () => { w.now = NOW + 6_000; };
+      await refuses(w, 'unavailable', () => w.refresh(owner, fresh), {journal: false});
+      w.reset();
+      await refuses(w, 'unavailable', () => w.claim(owner, fresh));
+      for (const phase of ['sign', 'confirmTx', 'broadcastTx']) await refuses(w, 'approval_write_unclaimed', () => w.guard.finalCheck({phase}));
+    });
+    await pay(w, async owner => {
+      for (const call of [w.refresh, w.claim]) await refuses(w, SPENT, () => call(owner, fresh));
+    });
+    return paymentStates(savedSlots(w));
+  },
+  /** After a post-restart refresh and claim, a clock gap stops the send and stays refused when the clocks return. */
+  async clocksBeforeSend(w) {
+    let shown;
+    await pay(w, async (owner, input) => {
+      const run = await refreshed(w, owner, input, 2), sent = await claimed(w, owner, run);
+      shown = run.shown;
+      await stopsAt(w, sent, 'sign', 'unavailable', () => { w.now = NOW - 6_000; });
+      w.reset();
+      for (const phase of ['sign', 'confirmTx', 'broadcastTx']) await refuses(w, 'unavailable', () => w.guard.finalCheck({phase}));
+    });
+    return {shown, slots: paymentStates(savedSlots(w))};
+  },
 };
 
 /** In the child: open the files, run one phase and write down its answer. */
@@ -304,5 +359,25 @@ if (process.argv[2] === 'phase') {
     const before = sends();
     assert.deepEqual(await phase('claimTried', restarted('claim-tried')), {[SLOT]: 'approved', [renewedSlot(1)]: 'approved'});
     assert.equal(sends(), before);
+  });
+
+  test('a kept payment renewed after a restart refuses when the two clocks move apart, and sends once only in a fresh step', async () => {
+    const fenceDir = restarted('clocks-fence'), beforeFence = sends();
+    assert.deepEqual(await phase('clocksFence', fenceDir), {[SLOT]: 'issued', [renewedSlot(1)]: 'approved'});
+    assert.equal(sends(), beforeFence + 1);
+
+    const saveDir = restarted('clocks-save'), beforeSave = sends();
+    assert.deepEqual(await phase('clocksSave', saveDir), {[SLOT]: 'approved', [renewedSlot(1)]: 'approved'});
+    assert.equal(sends(), beforeSave);
+    const {slots} = await phase('pay', saveDir, {height: 3});
+    assert.deepEqual(paymentStates(slots), {[SLOT]: 'issued', [renewedSlot(1)]: 'approved', [renewedSlot(2)]: 'approved'});
+    assert.equal(sends(), beforeSave + 1);
+
+    const sendDir = restarted('clocks-send'), beforeSend = sends();
+    const {shown, slots: sendSlots} = await phase('clocksBeforeSend', sendDir);
+    assert.deepEqual(sendSlots, {[SLOT]: 'issued', [renewedSlot(1)]: 'approved'});
+    assert.equal(sends(), beforeSend);
+    await phase('readBack', sendDir, {shown});
+    assert.equal(sends(), beforeSend);
   });
 }
