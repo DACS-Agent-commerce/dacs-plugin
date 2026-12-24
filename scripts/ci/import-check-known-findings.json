@@ -1131,8 +1131,8 @@
       "plugin": "stdio-mcp",
       "file": "buyer/src/approval-records.mjs",
       "kind": "computed-member",
-      "detail": "[slot]: {...current, writeState: 'issued'}",
-      "count": 1,
+      "detail": "[slot]: {...current, writeState}",
+      "count": 2,
       "reason": "new journal section with the record or slot of one purchase replaced; the value is data"
     },
     {
@@ -1340,7 +1340,7 @@
       "file": "buyer/src/approval-records.mjs",
       "kind": "computed-member-read",
       "detail": "slots[slot]",
-      "count": 3,
+      "count": 4,
       "reason": "saved approval, slot or member of a journal section, compared or copied by its own names; the value is data"
     },
     {
@@ -1348,7 +1348,7 @@
       "file": "buyer/src/approval-records.mjs",
       "kind": "computed-member-read",
       "detail": "useIntents[id]",
-      "count": 4,
+      "count": 5,
       "reason": "saved approval, slot or member of a journal section, compared or copied by its own names; the value is data"
     },
     {
@@ -1366,6 +1366,14 @@
       "detail": "value[name]",
       "count": 1,
       "reason": "saved approval, slot or member of a journal section, compared or copied by its own names; the value is data"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/buyer-adapter.mjs",
+      "kind": "computed-member-call",
+      "detail": "KEPT_REFUSALS[name]?.(saved())",
+      "count": 1,
+      "reason": "reads the saved refusal of a client step with a function from the fixed table KEPT_REFUSALS"
     },
     {
       "plugin": "stdio-mcp",
@@ -1396,7 +1404,7 @@
       "file": "buyer/src/buyer-adapter.mjs",
       "kind": "computed-member-read",
       "detail": "UNSENT_TEXTS[code]",
-      "count": 1,
+      "count": 2,
       "reason": "text or value taken from the fixed table UNSENT_TEXTS, after a check that it has the code"
     },
     {
@@ -1683,6 +1691,14 @@
       "plugin": "stdio-mcp",
       "file": "buyer/src/reconcile.mjs",
       "kind": "computed-member-read",
+      "detail": "(Object.hasOwn(approvals, purchaseId) ? useIntents[purchaseId] : journal.archivedApproval(owner, purchaseId)?.useIntents)?.[ANCHOR_SLOT]",
+      "count": 1,
+      "reason": "saved row of one purchase, looked up by its purchase id; the value is data read from the journal"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/reconcile.mjs",
+      "kind": "computed-member-read",
       "detail": "entries[purchaseId]?.[stage === 'payment' ? 'payment' : 'agreementAnchor']",
       "count": 1,
       "reason": "saved row of one purchase, looked up by its purchase id; the value is data read from the journal"
@@ -1702,6 +1718,22 @@
       "detail": "OUTCOMES[outcome.kind]",
       "count": 1,
       "reason": "member list of an outcome from the fixed table OUTCOMES, after a check that it has the kind"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/reservation-lane.mjs",
+      "kind": "computed-member-read",
+      "detail": "RES_PROOFS[kind]",
+      "count": 1,
+      "reason": "member list of a proof from the fixed table RES_PROOFS, after a check that it has the kind"
+    },
+    {
+      "plugin": "stdio-mcp",
+      "file": "buyer/src/reservation-lane.mjs",
+      "kind": "computed-member-read",
+      "detail": "STAGES[n]",
+      "count": 1,
+      "reason": "name of one of the two paid stages, by its position"
     },
     {
       "plugin": "stdio-mcp",

@@ -21,7 +21,7 @@ import {
 const MATRIX_HEADER = '| Suite | Command | Prepared by | Runtime | Actions job | Owner card | Stage |';
 /** The card that later delivers each pending row. A pending row may name a workflow that exists, but only under this owner. */
 const PENDING_OWNERS = {
-  'Checker regression suite': 'P54c2c', 'W-6 import check, both plugins': 'P54c2c', 'Buyer execution suite': 'P54c2d', 'Buyer runtime refusal on the floor': 'P49e',
+  'Checker regression suite': 'P50', 'W-6 import check, both plugins': 'P50', 'Buyer execution suite': 'P54c2d', 'Buyer runtime refusal on the floor': 'P49e',
 };
 const PENDING_SUITES = Object.keys(PENDING_OWNERS);
 const [CHECKER, IMPORTS, BUYER, FLOOR] = PENDING_SUITES;
@@ -37,8 +37,8 @@ const DIRECT_SUITES = ['Root gate, lib and CI tests', 'http-mcp, browser files i
 const IMPORT_ROWS_DELIVERED = false;
 /** The README lines of the two import rows once they are delivered. */
 const DELIVERED_LINES = {
-  [CHECKER]: `| ${CHECKER} | \`npm run test:thin-plugin\` in \`stdio-mcp\` | \`node scripts/ci/import-check.mjs prepare --plugin stdio\` validates SDK input, installs and builds in the prepared tree at \`<runRoot>/stdio/preparation/source/stdio-mcp\` | 22.23.3 | \`import-check.yml\`, job \`import-check\` | P54c2c | delivered |`,
-  [IMPORTS]: `| ${IMPORTS} | ${IMPORT_ROWS[1].commands.map((command) => `\`${command}\``).join(', ')} at the root | \`import-check\` validates SDK input before installs for \`http-mcp\` and \`stdio-mcp\` in separate prepared trees and builds stdio | 22.23.3 | \`import-check.yml\`, job \`import-check\` | P54c2c | delivered |`,
+  [CHECKER]: `| ${CHECKER} | \`npm run test:thin-plugin\` in \`stdio-mcp\` | \`node scripts/ci/import-check.mjs prepare --plugin stdio\` validates SDK input, installs and builds in the prepared tree at \`<runRoot>/stdio/preparation/source/stdio-mcp\` | 22.23.3 | \`import-check.yml\`, job \`import-check\` | P50 | delivered |`,
+  [IMPORTS]: `| ${IMPORTS} | ${IMPORT_ROWS[1].commands.map((command) => `\`${command}\``).join(', ')} at the root | \`import-check\` validates SDK input before installs for \`http-mcp\` and \`stdio-mcp\` in separate prepared trees and builds stdio | 22.23.3 | \`import-check.yml\`, job \`import-check\` | P50 | delivered |`,
 };
 const COLUMNS = ['suite', 'command', 'prepared', 'runtime', 'job', 'owner', 'stage'];
 const VERSION = /\d+\.\d+\.\d+/g;
@@ -305,8 +305,10 @@ test('intermediate stage: the README\'s delivered rows equal the commands, prepa
     ['a delivered row\'s root', editLine(text, '`http-mcp-tests.yml`', 'in `http-mcp`', 'in `stdio-mcp`')],
     ['a delivered row\'s preparation target', editLine(text, '`stdio-mcp.yml`', 'sdk-input --prepare stdio', 'sdk-input --prepare root')],
     ['the buyer row with its owner before this one', editLine(text, 'Buyer execution suite', '| P54c2d | pending: P54c2d', '| P54c2c | pending: P54c2c')],
+    ['the checker row with its owner before this one', editLine(text, 'Checker regression suite', '| P50 | pending: P50', '| P54c2c | pending: P54c2c')],
+    ['the import row with its owner before this one', editLine(text, 'W-6 import check', ', P50 | pending: P50', ', P54c2c | pending: P54c2c')],
     ['the buyer row with the floor job', editLine(text, 'Buyer execution suite', 'job `buyer`', 'job `buyer-floor`')],
-    ['a pending row with another owner', editLine(text, 'Checker regression suite', 'pending: P54c2c', 'pending: P54a1')],
+    ['a pending row with another owner', editLine(text, 'Checker regression suite', 'pending: P50', 'pending: P54a1')],
     ['the buyer-floor build on the floor leg', editLine(text, 'Buyer runtime refusal', 'on the floor leg before refusal tests only', 'on every leg')],
   ];
   for (const [what, mutated] of MUTATIONS) {
@@ -383,11 +385,12 @@ test('with the import-check and buyer workflows present each pending row keeps i
       assert.equal(row.stage, stageOf(suite));
       assert.equal(MATRIX.find((entry) => entry.suite === suite).pending, PENDING_OWNERS[suite]);
     }
+    assert.deepEqual(matrixRows(text).filter(({ suite }) => PENDING_SUITES.includes(suite)).map(({ owner }) => owner), ['P50', 'P54c1a, P54c1b, P50', 'P54c2d', 'P49e']);
   });
 
   for (const suite of PENDING_SUITES) {
     const own = PENDING_OWNERS[suite];
-    const other = own === 'P49e' ? 'P54c2c' : 'P49e';
+    const other = own === 'P49e' ? 'P50' : 'P49e';
     for (const [label, change] of [
       ['its earlier owner', ending(null, 'pending: P54c2')], ['the other later owner in the stage', ending(null, `pending: ${other}`)], ['the other later owner in both cells', ending(other, `pending: ${other}`)],
       ['the owner cell of the other', ending(other, stageOf(suite))], ['no owner', ending('', stageOf(suite))], ['a delivered mark', ending(null, 'delivered')],
@@ -870,7 +873,7 @@ test('the buyer path verifies approved bytes, installs both roots, builds and ru
     const fixture = makeBuyerRunnerFixture();
     const result = await run(REAL_NPM, ['run', 'test:all', '--silent'], { cwd: fixture.projectRoot, env: buyerEnvironment(fixture) });
     assert.deepEqual(resultsOf(result.stdout), [
-      ...DIRECT_SUITES.slice(0, 2).map((suite) => `${suite}: pass`), `${DIRECT_SUITES[2]}: unverifiable (runtime-20.19.0-not-run)`, `${CHECKER}: unverifiable (pending-P54c2c)`, `${IMPORTS}: unverifiable (pending-P54c2c)`,
+      ...DIRECT_SUITES.slice(0, 2).map((suite) => `${suite}: pass`), `${DIRECT_SUITES[2]}: unverifiable (runtime-20.19.0-not-run)`, `${CHECKER}: unverifiable (pending-P50)`, `${IMPORTS}: unverifiable (pending-P50)`,
       `${BUYER}: unverifiable (pending-P54c2d)`, `${FLOOR}: unverifiable (pending-P49e)`,
     ]);
     assert.deepEqual([result.status, orderOf(fixture), leftBehind(fixture)], [2, [], []]);
@@ -1293,7 +1296,7 @@ test('the buyer runner with the real verifier: an approval covers only what it n
     /** What the committed `test:all` must do: every row's exact line, exit 2 and nothing started for the buyer row. */
     const assertUncredited = ({ status, lines, calls }) => {
       assert.deepEqual(lines, [
-        ...DIRECT_SUITES.slice(0, 2).map((suite) => `${suite}: pass`), `${DIRECT_SUITES[2]}: unverifiable (runtime-20.19.0-not-run)`, `${CHECKER}: unverifiable (pending-P54c2c)`, `${IMPORTS}: unverifiable (pending-P54c2c)`,
+        ...DIRECT_SUITES.slice(0, 2).map((suite) => `${suite}: pass`), `${DIRECT_SUITES[2]}: unverifiable (runtime-20.19.0-not-run)`, `${CHECKER}: unverifiable (pending-P50)`, `${IMPORTS}: unverifiable (pending-P50)`,
         `${BUYER}: unverifiable (pending-P54c2d)`, `${FLOOR}: unverifiable (pending-P49e)`,
       ]);
       assert.deepEqual([status, calls], [2, [[], [], [], []]]);

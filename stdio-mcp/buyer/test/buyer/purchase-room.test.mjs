@@ -33,7 +33,7 @@ function freeForResult(w, id, bound) {
 }
 /** The plain message for a full history, with what is known of the payment. */
 const messageOf = (id, payment, start = false) => `The purchase history is full. The payment of purchase ${id} ${payment}. ` +
-  (start ? 'Finish or close other purchases, then start again.' : payment === NOT_SENT ? 'Close this purchase and start a new one.' :
+  (start ? 'Finish or close other purchases, then start again. A purchase that ended before its order record was sent makes room once the day of its reservation is over (UTC).' : payment === NOT_SENT ? 'Close this purchase and start a new one.' :
     "Resume this purchase to finish it: that moves finished purchases to the archive and reads this payment's result back. It never signs or sends again.");
 const AGAIN = id => `The purchase history is full. The payment of purchase ${id} was not sent. Finish or close other purchases, then approve the payment again.`;
 const NOT_SENT = 'was not sent', UNKNOWN = 'may have been sent, and its result is not known yet';

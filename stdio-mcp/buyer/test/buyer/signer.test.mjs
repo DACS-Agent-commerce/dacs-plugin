@@ -16,7 +16,7 @@ import {createPurchaseJournal, PURCHASE_JOURNAL_MAX_BYTES} from '../../src/journ
 import {anchorCreateCard, consumeApprovedSelection, createPageApproval, paymentWriteCard, renewedApprovalCard} from '../../src/page.mjs';
 import {approvalsOf, completed, filesOf, fillTo, finish, idOf} from './approval-archive-child.mjs';
 import {
-  BUYER_ADDRESS, CREATE_COST, createWorld, DEM, everyPaid, makePurchase, MESSAGE_KINDS, MIDNIGHT, MINUTE, newPurchaseId, NOW, PAID_KINDS, paidStep,
+  BUYER_ADDRESS, claimedAs, CREATE_COST, createWorld, DEM, everyPaid, makePurchase, MESSAGE_KINDS, MIDNIGHT, MINUTE, newPurchaseId, NOW, PAID_KINDS, paidStep,
   rebuildSaved, refuses, sendsOnce, serveRows, signedCreate, START_KINDS, startRows, stopsAt,
 } from './signer-world.mjs';
 
@@ -1413,14 +1413,26 @@ const savesRefuse = (t, faults, {journal, ...options} = {}) => everySave(t, asyn
   if (journal === false) await refuses(w, save === 'claim' ? ISSUED : SPENT, () => w.claim(owner, {purchaseId, approval, kind, operationId}));
   await refusesPhases(w, UNCLAIMED);
 }, {...options, faults});
-const refusesPhases = async (w, code) => { for (const phase of PHASES) await refuses(w, code, () => w.guard.finalCheck({phase})); };
+/**
+ * The final check refuses every phase with `code`. For the claimed `input` of an order record, a phase that its saved state does not allow may
+ * be refused for that instead, and while no request of it has started, none can start either.
+ */
+const refusesPhases = async (w, code, input) => {
+  const state = input && input.kind !== 'payment' ? savedMarks(w, input).slot : null;
+  for (const phase of PHASES) {
+    const check = () => w.guard.finalCheck({phase}), isAllowed = !state || (phase === 'sign') === (state === 'claimed');
+    await refuses(w, isAllowed || await codeOf(check) !== UNCLAIMED ? code : UNCLAIMED, check);
+    if (state === 'claimed' && phase !== 'sign') await refuses(w, code, () => w.guard.startSending({phase}));
+  }
+};
+const codeOf = async call => { try { await call(); return null; } catch (error) { return error.code; } };
 /** Claim a write for each `[kind, phase]`, stop its send at that phase with `change`, and require the same refusal of every other phase. */
 async function stopsSends(t, code, change, places, purchase, step) {
   for (const [kind, phase] of places) await paidStep(await createWorld(t), kind, async scope => {
     const {w, owner, input} = scope;
     await stopsAt(w, await w.runPaid(owner, input), phase, code, async () => {
-      await change(scope);
-      await refusesPhases(w, code);
+      await change({...scope, phase});
+      await refusesPhases(w, code, input);
     });
   }, {purchase: makePurchase(purchase), ...step});
 }
@@ -1634,8 +1646,8 @@ const GAPS = [6_000, -6_000];
 
 row('a sleep whose clock was set back by another amount signs and sends nothing at any paid step', async t => {
   const places = PAID_KINDS.flatMap(kind => PHASES.map(phase => [kind, phase]));
-  for (const gap of GAPS) await stopsSends(t, 'unavailable', ({w, input}) => {
-    assert.equal(savedMarks(w, input).slot, 'issued');
+  for (const gap of GAPS) await stopsSends(t, 'unavailable', ({w, input, kind, phase}) => {
+    assert.equal(savedMarks(w, input).slot, phase === 'broadcastTx' ? 'issued' : claimedAs(kind));
     w.now = NOW + gap;
   }, places);
 });
@@ -1656,10 +1668,10 @@ row('a sleep whose clock was set back by another amount during a wait saves and 
 row('a gap between the clocks that opens during a save stops the step after it, and nothing is signed or sent', async t => {
   for (const gap of GAPS) {
     const sleep = w => { w.onUpdate = () => { w.now = NOW + gap; }; };
-    await everySave(t, async ({w, input, save, attempt}) => {
+    await everySave(t, async ({w, kind, input, save, attempt}) => {
       sleep(w);
       await refuses(w, 'unavailable', attempt, {journal: false});
-      assert.equal(savedMarks(w, input).slot, save === 'claim' ? 'issued' : 'approved');
+      assert.equal(savedMarks(w, input).slot, save === 'claim' ? claimedAs(kind) : 'approved');
       await refusesPhases(w, UNCLAIMED);
     });
     const w = await createWorld(t);
@@ -1681,9 +1693,9 @@ row('a clock correction of five seconds goes through and one millisecond more do
 });
 
 row('a step refused because its clocks moved apart stays refused when they come together again', async t => {
-  for (const gap of GAPS) await stopsSends(t, 'unavailable', async ({w}) => {
+  for (const gap of GAPS) await stopsSends(t, 'unavailable', async ({w, input}) => {
     w.now = NOW + gap;
-    await refusesPhases(w, 'unavailable');
+    await refusesPhases(w, 'unavailable', input);
     // The same refusals follow, and the wallet's own check gets one too.
     w.now = NOW;
   }, [['anchor-create', 'broadcastTx'], ['payment', 'confirmTx']]);
@@ -1749,9 +1761,9 @@ row('a step refuses when a clock cannot be read or the monotonic counter runs ba
     await paidStep(paidWorld, kind, async ({owner, input}) => {
       await stopsAt(paidWorld, await paidWorld.runPaid(owner, input), phase, 'unavailable', async () => {
         paidWorld.elapsed = 9_999;
-        await refusesPhases(paidWorld, 'unavailable');
+        await refusesPhases(paidWorld, 'unavailable', input);
         paidWorld.elapsed = 10_000;
-        await refusesPhases(paidWorld, 'unavailable');
+        await refusesPhases(paidWorld, 'unavailable', input);
       });
     }, {purchase: makePurchase()});
   }
@@ -1891,11 +1903,11 @@ row('any other save during the fence read, or between the claim and any later ph
     assert.deepEqual({...savedMarks(w, input), revision: null}, {revision: null, active: null, entry, slot}, save);
   });
   // The other save may also land right after the claim's own, before the claim is read back.
-  await everyPaid(t, async ({w, owner, input}) => {
+  await everyPaid(t, async ({w, owner, kind, input}) => {
     const {shown} = await w.runPaid(owner, input, 'permit');
     w.onUpdate = () => { w.onUpdate = null; return writeElsewhere(w, owner); };
     await refuses(w, CONFLICT, () => w.claim(owner, shown), {journal: false});
-    assert.equal(savedMarks(w, input).slot, 'issued');
+    assert.equal(savedMarks(w, input).slot, claimedAs(kind));
     await refusesPhases(w, UNCLAIMED);
   });
   await stopsSends(t, UNCLAIMED, ({w, owner}) => writeElsewhere(w, owner), [['anchor-create', 'confirmTx'], ...EVERY_PAYMENT_PHASE]);
@@ -2117,20 +2129,20 @@ row('a kept paid request holds no key, node login, permit, preview handle or loc
 row('a failed file sync or an uncertain commit of a paid write, of its fresh preview or of its claim gives no result, permit, signature or send', async t => {
   for (const [fault, code] of Object.entries(SYNC_FAULTS)) {
     const {state, fsImpl} = failingFs(), done = [];
-    await everySave(t, async ({w, purchase, input, save, attempt}) => {
+    await everySave(t, async ({w, purchase, kind, input, save, attempt}) => {
       const before = savedMarks(w, input);
       state.armed = fault;
       await refuses(w, code, attempt, {journal: fault !== 'directory'});
       assert.equal(state.armed, null);
       // Whether the file or only its directory was not synced decides which of the two states is found again.
       const written = {revision: before.revision + 1, active: save === 'claim' && input.approval === 2 ? purchase.id : null,
-        entry: save === 'claim' && before.entry ? 'issued' : before.entry, slot: save === 'claim' ? 'issued' : 'approved'};
+        entry: save === 'claim' && before.entry ? 'issued' : before.entry, slot: save === 'claim' ? claimedAs(kind) : 'approved'};
       const expected = fault === 'directory' ? written : before;
       assert.deepEqual(savedMarks(w, input), expected);
       if (fault === 'directory') await assert.rejects(attempt, {code}, 'an uncertain save ends the use of this lock owner');
       else if (save === 'claim') await refuses(w, ISSUED, attempt);
       else await attempt();
-      done.push({w, input, writeState: save === 'claim' && fault === 'directory' ? 'issued' : 'approved'});
+      done.push({w, input, writeState: save === 'claim' && fault === 'directory' ? claimedAs(kind) : 'approved'});
     }, {world: {fsImpl}});
     assert.equal(done.length, PAID_KINDS.length * SAVES.length);
     for (const w of new Set(done.map(({w}) => w))) await w.reopen();
@@ -2368,23 +2380,30 @@ row('A Start approval does not approve the payment', async t => {
   });
 });
 
-row("finalCheck in a fresh Start step checks the step's approval at every phase, as before", async t => {
-  await everyPaid(t, async ({w, owner, input, handle}) => {
+row("finalCheck in a fresh Start step checks the step's approval at every phase that the saved write allows", async t => {
+  await everyPaid(t, async ({w, owner, kind, input, handle}) => {
     const {shown, permit} = await w.runPaid(owner, input, 'permit');
     await refusesPhases(w, UNCLAIMED);
     await w.claim(owner, shown);
-    for (const phase of PHASES) assert.equal(w.guard.finalCheck({phase}), undefined);
-    await refuses(w, UNKNOWN, () => w.guard.finalCheck({phase: 'other'}));
-    for (const [code, change] of [['approval_expired', () => { w.now = NOW + 10 * MINUTE; }], ['writes_stopped', w.stop], ['unavailable', () => { w.elapsed = LATE - NOW; }],
-      ['purchase_reservation_day_changed', () => { w.now = MIDNIGHT; }], [NOT_ALLOWED, () => { w.allowed = new Set([OTHER_PAYEE]); }],
-      ['tp1_local_binding_changed', () => { w.localReader = () => { throw new Error('closed'); }; }]]) {
-      change();
-      await refusesPhases(w, code);
-      w.reset();
-    }
+    const checksPhases = async allowed => {
+      for (const phase of PHASES) {
+        if (allowed.includes(phase)) assert.equal(w.guard.finalCheck({phase}), undefined);
+        else await refuses(w, UNCLAIMED, () => w.guard.finalCheck({phase}));
+      }
+      await refuses(w, UNKNOWN, () => w.guard.finalCheck({phase: 'other'}));
+      for (const [code, change] of [['approval_expired', () => { w.now = NOW + 10 * MINUTE; }], ['writes_stopped', w.stop], ['unavailable', () => { w.elapsed = LATE - NOW; }],
+        ['purchase_reservation_day_changed', () => { w.now = MIDNIGHT; }], [NOT_ALLOWED, () => { w.allowed = new Set([OTHER_PAYEE]); }],
+        ['tp1_local_binding_changed', () => { w.localReader = () => { throw new Error('closed'); }; }]]) {
+        change();
+        await refusesPhases(w, code, input);
+        w.reset();
+      }
+    };
+    await checksPhases(kind === 'payment' ? PHASES : ['sign']);
     await sendsOnce(w, {shown, permit});
+    if (kind !== 'payment') await checksPhases(PHASES.slice(1));
     handle.release();
-    await refusesPhases(w, UNCOVERED);
+    await refusesPhases(w, UNCOVERED, input);
     await w.guard.closeBinding(owner, input);
     await refusesPhases(w, 'approval_binding_closed');
   }, () => ({deadlineAt: LATE}));
@@ -2487,19 +2506,19 @@ const failedSend = async (w, {shown, permit}, code, used) => {
 };
 /** Every way a claimed write can stop: what happens after the permit, and the write state found later. */
 const INTERRUPTIONS = {
-  'before its claim': {last: 'permit', writeState: 'approved', stop() {}},
-  'after its claim': {stop() {}},
-  'by a new block': {async stop(w, run) { w.node({height: 2}); await failedSend(w, run, 'paid_approval_mismatch', [0, 0]); }},
+  'before its claim': {last: 'permit', writeState: () => 'approved', stop() {}},
+  'after its claim': {writeState: claimedAs, stop() {}},
+  'by a new block': {writeState: claimedAs, async stop(w, run) { w.node({height: 2}); await failedSend(w, run, 'paid_approval_mismatch', [0, 0]); }},
   'after its signature': {async stop(w, run) { w.node({unavailable: 'confirmTx'}); await failedSend(w, run, 'upstream_unavailable', [1, 0]); }},
   'after its send': {async stop(w, run) { w.node({unavailable: 'broadcastTx'}); await failedSend(w, run, 'outcome_unknown', [1, 1]); }},
-  'by an uncertain claim': {last: 'permit', async stop(w, {shown}, owner, state) {
+  'by an uncertain claim': {last: 'permit', writeState: claimedAs, async stop(w, {shown}, owner, state) {
     state.armed = 'directory';
     await refuses(w, SYNC_FAULTS.directory, () => w.claim(owner, shown), {journal: false});
   }, uncertain: true},
 };
 
 row('A write that may have been signed is only read back', async t => {
-  for (const {last, writeState = 'issued', uncertain, stop} of Object.values(INTERRUPTIONS)) for (const kind of PAID_KINDS) {
+  for (const {last, writeState = () => 'issued', uncertain, stop} of Object.values(INTERRUPTIONS)) for (const kind of PAID_KINDS) {
     const {state, fsImpl} = failingFs(), w = await createWorld(t, {fsImpl}), purchase = makePurchase();
     let shown;
     await paidStep(w, kind, async ({owner, input}) => {
@@ -2512,13 +2531,13 @@ row('A write that may have been signed is only read back', async t => {
       await refuses(w, SPENT, () => w.record(owner, shown));
     }, {purchase});
     w.reset();
-    await onlyReadsBack(w, purchase, shown, writeState);
+    await onlyReadsBack(w, purchase, shown, writeState(kind));
     await w.reopen();
-    await onlyReadsBack(w, purchase, shown, writeState);
+    await onlyReadsBack(w, purchase, shown, writeState(kind));
   }
 });
 
-row('a stop right after the save of a claim leaves every mark of it issued together, and a stop right before leaves none', async t => {
+row('a stop right after the save of a claim leaves every mark of it together, and a stop right before leaves none', async t => {
   const images = [], stopped = Object.assign(new Error('stopped'), {code: 'stopped'});
   let copyFiles = null;
   const fsImpl = {...fs, renameSync(from, to) { copyFiles?.('before'); fs.renameSync(from, to); copyFiles?.('after'); }};
@@ -2530,7 +2549,7 @@ row('a stop right after the save of a claim leaves every mark of it issued toget
         const directory = join(w.dir, `image-${images.length}`), taken = moment === 'after';
         fs.cpSync(join(w.dir, 'keys'), directory, {recursive: true});
         images.push({keystorePath: join(directory, 'wallet'), input: {purchaseId: purchase.id, approval: input.approval, kind},
-          expected: {revision: taken ? revision + 1 : revision, slot: taken ? 'issued' : 'approved', entry: isPayment ? taken ? 'issued' : 'approved' : null,
+          expected: {revision: taken ? revision + 1 : revision, slot: taken ? claimedAs(kind) : 'approved', entry: isPayment ? taken ? 'issued' : 'approved' : null,
             active: isPayment && taken ? purchase.id : null}});
       };
       w.onUpdate = () => { throw stopped; };

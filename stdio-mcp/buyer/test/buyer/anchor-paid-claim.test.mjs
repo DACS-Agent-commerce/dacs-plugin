@@ -1,7 +1,7 @@
 // Claiming the anchor CREATE after the permit and before the wallet request, and staying readback-only from then on.
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { assertHeld, assertUnsent, atDispatch, coded, NOTHING, ONE_CREATE, runStart, sentOf } from '../helpers/start-checks.mjs';
+import { assertHeld, assertReleased, assertUnsent, atDispatch, coded, NOTHING, ONE_CREATE, runStart, sentOf } from '../helpers/start-checks.mjs';
 
 const PERMIT = 'bridgeWallet.authorizePaidWrite', CLAIM = 'guard.claimPreparedWrite', RECORD = 'guard.recordPreparedWrite', REFRESH = 'guard.refreshPreparedWrite', CHARGE = 'savedPurchases.saveCharge';
 /** How often each step of the paid write ran. */
@@ -10,8 +10,9 @@ const NO_STEP = { pages: 0, charges: 0, records: 0, refreshes: 0, permits: 0, cl
 /** Each arm of a table as a test of its own, in a world of its own. */
 const each = async (t, arms) => { for (const [name, arm] of Object.entries(arms)) await t.test(name, arm); };
 
-test('the anchor write is claimed after the permit and before the wallet request, and is only read back from then on', async t => {
+test('the anchor write is claimed after the permit and before the wallet request, and is only read back once its first request can start', async t => {
   const held = (run, steps = {}, sent = NOTHING, more) => { assertHeld(run, more); assert.deepEqual([stepsOf(run.world), sentOf(run.effects)], [{ ...ONCE, ...steps }, sent]); };
+  const released = (run, steps, more) => { assertReleased(run, more); assert.deepEqual(stepsOf(run.world), { ...ONCE, ...steps }); };
   /** The node takes the CREATE and its answer is lost. `isListed` says whether the node shows it when it is asked. */
   const lost = isListed => world => {
     world.node.mode = 'lost';
@@ -20,22 +21,23 @@ test('the anchor write is claimed after the permit and before the wallet request
   /** The node took one CREATE. The client was asked for it twice, to capture it and to send it, and its one preview was not repeated. */
   const isAskedOnce = world => assert.deepEqual([world.node.included.length, world.count('service.agreementSubmit'), world.count('bridgeWallet.preparePaidWrite')], [1, 2, 1]);
   await each(t, {
-    async 'the slot reads issued when the wallet is asked'(t) {
+    async 'the slot reads claimed when the wallet is asked and issued at its first request'(t) {
       const order = [], run = await runStart(t, { before(world) {
         const slot = async () => (await world.guard.retained({ purchaseId: world.newest().id, approval: 1, kind: 'anchor-create' })).writeState;
         world.on(PERMIT, async run => { order.push(['permit', await slot()]); return run(); });
         world.on(CLAIM, async run => { order.push(['claim', await slot()]); return run(); });
         atDispatch(world, async () => { order.push(['request', await slot()]); });
+        world.node.onCall = async ({ extra }) => { if (extra) order.push([extra, await slot()]); };
       } });
-      assert.deepEqual([run.view?.status, order, sentOf(run.effects)], ['awaiting_approval', [['permit', 'approved'], ['claim', 'approved'], ['request', 'issued']], ONE_CREATE]);
+      assert.deepEqual([run.view?.status, order, sentOf(run.effects)], ['awaiting_approval', [['permit', 'approved'], ['claim', 'approved'], ['request', 'claimed'], ['confirmTx', 'issued'], ['broadcastTx', 'issued']], ONE_CREATE]);
     },
     async 'the claim is saved and its answer is lost'(t) {
-      held(await runStart(t, { before(world) { world.on(CLAIM, async run => { await run(); throw coded('purchase_journal_commit_uncertain'); }); } }), { requests: 0 });
+      released(await runStart(t, { before(world) { world.on(CLAIM, async run => { await run(); throw coded('purchase_journal_commit_uncertain'); }); } }), { requests: 0 }, { code: 'purchase_journal_commit_uncertain' });
     },
     async 'a failure between the claim and the request'(t) {
-      held(await runStart(t, { before(world) { atDispatch(world, () => { throw coded('wallet_gone'); }); } }), { requests: 0 });
+      released(await runStart(t, { before(world) { atDispatch(world, () => { throw coded('wallet_gone'); }); } }), { requests: 0 }, { code: 'buyer_operation_refused' });
     },
-    async 'a block arrives after the claim'(t) { held(await runStart(t, { before(world) { atDispatch(world, () => { world.node.height++; }); } }), {}, NOTHING, { isRejected: true }); },
+    async 'a block arrives after the claim'(t) { released(await runStart(t, { before(world) { atDispatch(world, () => { world.node.height++; }); } }), {}, { status: 'agreement_rejected' }); },
     async 'the answer of the send is lost and the node does not show it'(t) {
       const run = await runStart(t, { before: lost(false) });
       held(run, {}, ONE_CREATE);

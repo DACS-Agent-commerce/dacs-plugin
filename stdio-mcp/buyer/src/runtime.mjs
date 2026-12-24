@@ -14,7 +14,7 @@ import { markRefusalProof } from './seller-output.mjs';
 const FIXED_TEXT_SERVICE = Object.freeze({ kind: 'fixed-text' }), TRANSPORT_AUTHORITY = 'dacs-stdio-buyer';
 const AUTHORITY_RE = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,159}$/, OWNER_FEE_LIMIT_OS = 18n * OS_PER_DEM, DAILY_CAP_CEILING_OS = 4_000n * OS_PER_DEM;
 const OVERRIDE_KEYS = ['chainRpcUrl', 'trustedNode', 'approvalOrigin', 'recipientAllowlist'];
-const listingPorts = new WeakMap(), portInternals = new WeakMap(), displayScope = new AsyncLocalStorage(), authorityScope = new AsyncLocalStorage();
+const listingPorts = new WeakMap(), portInternals = new WeakMap(), resolutionPorts = new WeakMap(), displayScope = new AsyncLocalStorage(), authorityScope = new AsyncLocalStorage();
 const isFn = v => typeof v === 'function', isObject = v => v !== null && typeof v === 'object', isText = v => typeof v === 'string' && v.length > 0;
 const isPlain = v => isObject(v) && !Array.isArray(v) && [Object.prototype, null].includes(Object.getPrototypeOf(v));
 const refusal = (code, details, cause) => Object.assign(new Error(code, cause === undefined ? undefined : { cause }), { code }, details && { details });
@@ -293,11 +293,19 @@ function makeDelegatedCommands({ db, accountId, address, ownClaim, binding, clos
 
 const ownResource = async (closer, name, closeFn) => { try { closer.own(name, closeFn); } catch (error) { await Promise.resolve().then(closeFn).catch(() => {}); throw error; } };
 
+/** Returns the private recovery and lane ports for an exact factory publication, or refuses purchase_composition_invalid. */
+export function resolutionPortsOf(published) {
+  if (!isObject(published) || !resolutionPorts.has(published)) throw invalid('published');
+  return resolutionPorts.get(published);
+}
+
 /**
  * Lazy purchase factory: builds no purchase authority until `get()`, shares pending construction, and closes every resource in order.
  * - `seams.disconnect` and `seams.stopWithClient` are required: a client that leaves stops every later step and ends an open approval page.
  * - A closed factory also closes the Listing port of this settings object, for good. A second factory with the same object refuses with
  *   purchase_composition_closed, so give it a copy of the settings.
+ * - `seams.recordsOnly` is true only for the repair of saved records. The factory then opens without the keystore's password, and every
+ *   later step that needs the password still refuses.
  */
 export function createPurchaseFactory(config, seams = {}) {
   let published = null, pending = null, closed = false, closePromise = null, activeCloser = null, activeAbort = null, activePort = null, clearForwarding = null;
@@ -310,7 +318,7 @@ export function createPurchaseFactory(config, seams = {}) {
     const directoryFetchImpl = seams.directoryFetchImpl === undefined ? fetchImpl : seams.directoryFetchImpl, chainFetchImpl = seams.chainFetchImpl === undefined ? fetchImpl : seams.chainFetchImpl;
     requireAll({ clock: isFn(clock?.now), fetchImpl: isFn(fetchImpl), directoryFetchImpl: isFn(directoryFetchImpl), chainFetchImpl: isFn(chainFetchImpl),
       terminal: seams.terminal === undefined || isFn(seams.terminal?.acquire), getListing: seams.getListing === undefined || isFn(seams.getListing),
-      disconnect: seams.disconnect?.signal instanceof AbortSignal, stopWithClient: isFn(seams.stopWithClient), exit: seams.exit === undefined || isFn(seams.exit) });
+      disconnect: seams.disconnect?.signal instanceof AbortSignal, stopWithClient: isFn(seams.stopWithClient), recordsOnly: [undefined, true].includes(seams.recordsOnly), exit: seams.exit === undefined || isFn(seams.exit) });
     const [{ assertPurchaseRpcEndpoint }, { assertDailyLimit }] = await Promise.all([import('./rpc-binding.mjs'), import('./daily-limit.mjs')]);
     const endpoint = assertPurchaseRpcEndpoint(config.chainRpcUrl, { network: config.network });
     assertDailyLimit({ stateDir: config.stateDir, keystorePath: config.keystorePath, dailyCapOs: config.dailyCapOs }, () => new Date(clock.now()));
@@ -324,12 +332,12 @@ export function createPurchaseFactory(config, seams = {}) {
     if (config.writesEnabled !== true) throw refusal('purchase_configuration_refused', Object.freeze({ field: 'writesEnabled' }));
     if (!isFn(seams.stepFeeCeilings)) throw invalid('stepFeeCeilings');
     if ((await import('./guards.mjs')).createGuards({ stateDir: config.stateDir, keystorePath: config.keystorePath }).stopCheck()) throw refusal('writes_stopped');
-    passphraseOf(config);
+    if (!seams.recordsOnly) passphraseOf(config);
     const capOs = config.dailyCapOs < DAILY_CAP_CEILING_OS ? config.dailyCapOs : DAILY_CAP_CEILING_OS, buyerMandateCapOs = capOs.toString();
     if (closed) throw closedNow();
     const [{ createCloser, trackPageApprovals }, { readKeystoreAddress }, { claimForAddress }, { createKeystoreWalletActions },
       { openPurchaseStore, buildPurchaseService, createAuthorityJobLookup }, { readWalletJournalIdentity, recordWalletJournalIdentity },
-      { openWalletJournal, createRecoveryReaders }, { createSettlementEvidence, createReconciliation, withSettlementHistory },
+      { openWalletJournal, createRecoveryReaders, createWalletRecords }, { createSettlementEvidence, createReconciliation, withSettlementHistory },
       { openStdioEnrollmentSource }, { createStdioAuthoritySources }, { operationIsOver }, dacsClient, nodeWallet, demosSub, { createReadOnlyListingVerifier }] = await Promise.all([
       import('./composition-close.mjs'), import('./keystore-address.mjs'), import('./listing-terms.mjs'), import('./wallet-seam.mjs'),
       import('./purchase-store.mjs'), import('./journal.mjs'), import('./wallet-journal.mjs'), import('./reconcile.mjs'),
@@ -338,7 +346,7 @@ export function createPurchaseFactory(config, seams = {}) {
     if (closed) throw closedNow();
     const closer = createCloser({ exit: seams.exit ?? (code => process.exit(code)) }), attemptAbort = new AbortController(), closeSignal = attemptAbort.signal;
     activeCloser = closer; activeAbort = attemptAbort;
-    let unwinding = false, boundReaders = null, boundSavedPurchases = null, walletJournal = null, attachment = null, port = null;
+    let unwinding = false, boundReaders = null, boundSavedPurchases = null, walletJournal = null, attachment = null, port = null, reconciliation = null;
     clearForwarding = () => { boundReaders = null; boundSavedPurchases = null; if (port && attachment) portInternals.get(port).detach(attachment); };
     try {
       const address = readKeystoreAddress(config.keystorePath), keystoreRealPath = realpathSync(config.keystorePath), ownClaim = claimForAddress(address), accountId = `local:${address}`;
@@ -420,7 +428,8 @@ export function createPurchaseFactory(config, seams = {}) {
         sellerTransport: createSourceDemoSellerTransport({ authority, binding, effectBoundary: router, sessionPolicyFor,
           endpointProofFor: () => { throw new dacsClient.OperationError('endpoint_proof_unavailable', 'no seller endpoint proof is available'); },
           delegatedCommandsFor: makeDelegatedCommands({ db, accountId, address, ownClaim, binding: sdkAdmission.binding, closer, stopped, createDelegatedPurchaseApprovalReader: dacsClient.createDelegatedPurchaseApprovalReader }) }),
-        walletAgreement: Object.freeze({ rpcUrl, network: protocolNetwork, journal: durableJournal, sourceCapability, bridgeFor }), nativeAgreementPayment: sourceCapability,
+        walletAgreement: Object.freeze({ rpcUrl, network: protocolNetwork, journal: durableJournal, sourceCapability, bridgeFor,
+          readAgreementDelivery: request => reconciliation?.readAgreementDelivery(request) ?? { complete: false } }), nativeAgreementPayment: sourceCapability,
         nativePaymentEvidence: dacsClient.createNativePaymentEvidenceConsumer({ rpcUrl, sourceCapability: evidenceSourceCapability, fetchImpl: owner.fetchImpl, now: () => clock.now() }),
         nativeSellerCommitment: dacsClient.createDevnetNativeCommitmentCapability({ authority, binding }),
         demDeliveryContext: dacsClient.createDemDeliveryContextRouteCaller({ authority, binding }),
@@ -430,10 +439,11 @@ export function createPurchaseFactory(config, seams = {}) {
         config: Object.freeze({ demAmountEncoding: 'os-string', publicOrigin: config.approvalOrigin }), dacsProtocol, buyerAccess, clock, feeCeilingOs,
         receiptFeeCeilings: Object.freeze({ payFeeCeilingOs: feeCeilingOs, anchorFeeCeilingOs: feeCeilingOs }), buyerMandateCapOs });
       if (builtService.accountId !== accountId) throw invalid('accountId');
-      const { service, protocol, readers } = builtService;
+      const { service, protocol, readers, purchasesOf } = builtService;
       for (const name of ['operation', 'operationByKey', 'history', 'token']) if (!isFn(readers?.[name])) throw invalid(`readers.${name}`);
-      const recoveryReaders = createRecoveryReaders({ readers, durableJournal, walletIdentity: { network: owner.getContext().network, chainIdentity: config.expectedChainIdentity, address }, service, accountId, closeSignal });
-      const reconciliation = createReconciliation({ journal, ledger, lane, readers: forwardingReaders, settlementEvidence });
+      const walletIdentity = { network: owner.getContext().network, chainIdentity: config.expectedChainIdentity, address };
+      const recoveryReaders = createRecoveryReaders({ readers, durableJournal, walletIdentity, service, accountId, closeSignal });
+      reconciliation = createReconciliation({ journal, ledger, lane, readers: forwardingReaders, settlementEvidence, service, accountId, walletRecords: createWalletRecords({ durableJournal, walletIdentity }), stopped });
       await journal.withLock(async lockOwner => { boundReaders = recoveryReaders; await reconciliation.run(lockOwner); });
       const guard = createApprovalGuard({ journal, lane, guards, admission: nodeAdmission, clock, monotonic: () => performance.now(), binding, currentLocal: owner.currentLocal, readOperation: readers.operation, consumeApprovedSelection, assertPayeeAllowed });
       await ownResource(closer, 'guard', () => guard.close());
@@ -444,11 +454,11 @@ export function createPurchaseFactory(config, seams = {}) {
       const walletFor = createWalletFor({ lane, guard, openStepSession }), terminal = seams.terminal ?? (await import('./approval-terminal.mjs')).createApprovalTerminal();
       const getListing = seams.getListing ?? (await Promise.all([import('./chain-reader.mjs'), import('./listing.mjs')]).then(([{ createChainReader }, { createListingVerifier }]) =>
         createListingVerifier({ directory: createDirectoryClient({ origin: config.directoryOrigin, fetchImpl: directoryFetchImpl }), chain: createChainReader({ admission: nodeAdmission, rpcUrl: endpoint, fetchImpl: chainFetchImpl }), now: () => clock.now(), walletMode: 'keystore' }).getListing));
-      const adapter = createBuyerAdapter({ accountId, service, protocol, readers, getListing, walletFor, guard, lane, reconciliation, journal, page: wrappedPage, terminal, guards, verifier, mode: config.walletMode, clock, assertPayeeAllowed, ledger, anchorPermit, savedPurchases, binding, requirePassword: () => { passphraseOf(config); } });
+      const adapter = createBuyerAdapter({ accountId, service, protocol, readers, getListing, walletFor, guard, lane, reconciliation, journal, page: wrappedPage, terminal, guards, verifier, mode: config.walletMode, clock, assertPayeeAllowed, ledger, anchorPermit, savedPurchases, binding, purchasesOf, requirePassword: () => { passphraseOf(config); } });
       const resolution = Object.freeze({ journal, ledger, lane, settlementEvidence, readers: recoveryReaders, withSettlementHistory: (o, id, stage, work) => withSettlementHistory(settlementEvidence, o, id, stage, work) });
-      void resolution;
       if (closed || closer.closing()) throw closedNow();
       published = Object.freeze({ adapter, reconciliation, readers });
+      resolutionPorts.set(published, resolution);
       return published;
     } catch (error) { unwinding = true; clearForwarding(); attemptAbort.abort(); await closer.unwind(error); }
   }

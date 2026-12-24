@@ -175,4 +175,31 @@ test('a missing full request, changed parts or closed approval refuses before wa
     assert.equal(res.code, 'approval_binding_closed');
     assert.deepEqual([world.count('adapter.walletFor'), world.seller.requests.length, sentOf(world.effects())], [walletBefore, sellerBefore, NOTHING]);
   });
+
+  await t.test('purchase ended between the two locks refuses invalid_state before wallet and seller work', async t => {
+    const world = await createStartWorld(t, { realReconciliation: true });
+    world.on('service.agreementIdentity', () => { world.stop('pause'); throw coded('writes_stopped'); });
+    const first = await finished(world, await world.buy());
+    world.stop(null);
+    const id = first.id;
+    const parts = lastStartResumeParts();
+    let locks = 0;
+    const wrapped = createStartResume({
+      ...parts,
+      runStepFrame: input => parts.runStepFrame({
+        ...input,
+        async record(ctx) {
+          if (++locks === 1) {
+            await world.service.cancel({ accountId: world.accountId, operationId: id });
+            return input.record({ ...ctx, operation: world.readers.operation(id) });
+          }
+          return input.record(ctx);
+        },
+      }),
+    });
+    const reqOpenBefore = world.count('guard.requireOpenApproval'), reserveBefore = world.count('lane.reserveForPurchase'), walletBefore = world.count('adapter.walletFor'), sellerBefore = world.seller.requests.length;
+    const res = await settle(wrapped({ purchaseId: id, operationId: id, stage: 'agreementIdentity', approval: 1 }));
+    assert.equal(res.code, 'invalid_state');
+    assert.deepEqual([world.count('guard.requireOpenApproval'), world.count('lane.reserveForPurchase'), world.count('adapter.walletFor'), world.seller.requests.length, sentOf(world.effects())], [reqOpenBefore, reserveBefore, walletBefore, sellerBefore, NOTHING]);
+  });
 });

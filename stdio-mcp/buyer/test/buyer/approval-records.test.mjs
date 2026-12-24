@@ -1044,7 +1044,7 @@ test('approval transitions are checked on every journal write path', async t => 
     for (const transition of [1, undefined]) await h.refuses(() => h.journal.updateApprovals(owner, transition), transitionError);
     await h.refuses(() => save(null), transitionError);
     await h.refuses(() => h.journal.update(() => {}), refusal('journal_update_not_locked'));
-    assert.deepEqual(Object.keys(h.journal.liveView()).sort(), ['entries', 'moves', 'reservations', 'revision', 'settlementIntents']);
+    assert.deepEqual(Object.keys(h.journal.liveView()).sort(), ['entries', 'moves', 'reservations', 'resolutionAudit', 'revision', 'settlementIntents']);
     await save(insert(renewal));
     assert.deepEqual(await save(insert(example)), {revision: 5, unchanged: false});
     const bytes = h.bytes();
@@ -1528,6 +1528,50 @@ test('a write that may have been signed is never replaced, signed or sent again,
     assert.deepEqual(world.counts, counts);
     await h.update(close(approval, h.disk().revision + 1));
     for (const action of actions(slot)) await h.refuses(() => h.update(action), closed);
+  }
+});
+
+test('the claim of an order record is a saved state of its own, which ends once, as issued or as unsent', async t => {
+  const {endClaim} = records, unclaimed = refusal('approval_write_unclaimed'), issued = refusal('approval_write_issued');
+  const order = paidCase('anchor-create'), {slot} = order, claimAs = writeState => s => markIssued(s, {purchaseId, slot, writeState});
+  const end = writeState => s => endClaim(s, {purchaseId, slot, writeState});
+  /** Every other state that a writer could put in place of the saved one is refused. */
+  const refusesStates = async (h, states) => { for (const state of states) await h.raw(doc => { slotOf(doc, slot).writeState = state; }); };
+  for (const last of ['issued', 'unsent']) {
+    const h = await journalCase(t);
+    await h.update(bind(1));
+    await h.refuses(() => h.update(end(last)), unclaimed);
+    await h.update(insert(order));
+    await h.refuses(() => h.update(end(last)), unclaimed);
+    await refusesStates(h, ['unsent']);
+    await h.update(claimAs('claimed'));
+    const {request, ...kept} = readSlot(sections(await h.reopen()), order);
+    assert.equal(kept.writeState, 'claimed');
+    assert.deepEqual([request, kept.originalRequest], [order.request, order.originalRequest]);
+    // No second claim and no other preview takes the place of a claimed one.
+    for (const action of [claimAs('claimed'), claimAs('issued'), s => replaceStaleIntent(s, {purchaseId, slot, kept: encode(order)})]) await h.refuses(() => h.update(action), issued);
+    await refusesStates(h, ['approved']);
+    await h.raw(doc => { delete slotOf(doc, slot).writeState; });
+    await h.update(end(last));
+    assert.equal(readSlot(sections(await h.reopen()), order).writeState, last);
+    for (const next of ['issued', 'unsent']) await h.refuses(() => h.update(end(next)), unclaimed);
+    await h.refuses(() => h.update(claimAs('claimed')), issued);
+    await refusesStates(h, ['approved', 'claimed', last === 'issued' ? 'unsent' : 'issued']);
+    await h.update(close(1, h.disk().revision + 1));
+    const {writeState, closed: isClosed, request: body} = slotOf(await h.reopen(), slot);
+    assert.deepEqual([writeState, isClosed, body], [last, true, undefined]);
+    await h.refuses(() => h.update(end('unsent')), unclaimed);
+  }
+  // A payment is saved as issued with its claim, and a replaced preview was never claimed.
+  const h = await journalCase(t), payment = paidCase('payment');
+  await h.update(bind(2));
+  await h.update(insert(payment));
+  await h.refuses(() => h.update(s => markIssued(s, {purchaseId, slot: payment.slot, writeState: 'claimed'})), invalid);
+  for (const state of ['claimed', 'unsent']) {
+    await h.malformed(doc => { slotOf(doc, payment.slot).writeState = state; });
+    const section = sectionOf(order), open = section.useIntents[purchaseId][slot];
+    section.useIntents[purchaseId][replacedSlot(slot, 1)] = {...closedSlot(open), writeState: state};
+    assert.throws(() => validateApprovalSection(section), invalid);
   }
 });
 

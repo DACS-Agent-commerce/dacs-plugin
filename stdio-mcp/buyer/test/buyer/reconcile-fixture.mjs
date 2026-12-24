@@ -16,7 +16,7 @@ export {HOUR, client, fullEntry, purchaseId};
 export const {createReconciliation, createSettlementEvidence, SETTLEMENT_RETRY_LIMIT, withSettlementHistory} = await import('../../src/reconcile.mjs');
 const {createKeystoreWalletActions} = await import('../../src/wallet-seam.mjs');
 const {SpendLedger} = await import('../../dist/spend.js');
-const {addBinding, addIntent, closeSlots, keptRequest, markIssued, movedApprovals} = await import('../../src/approval-records.mjs');
+const {addBinding, addIntent, closeSlots, endClaim, keptRequest, markIssued, movedApprovals} = await import('../../src/approval-records.mjs');
 const {approvalsOf, leaveRoom, paidRequest} = await import('./approval-archive-child.mjs');
 const {openDurableWalletJournal, walletLaneKey} = await import('@kynesyslabs/dacs-client/wallet/durable-journal');
 const {nativeWalletLaneKey} = await import('@kynesyslabs/dacs-client/wallet/effect-history');
@@ -118,14 +118,15 @@ export async function world(t, {cap = 500n, nonceSlotProof} = {}) {
         data: {logicalAddress, agreementHash, reason: protocol.walletAnchorClaimed ? 'request-not-fetched' : 'handoff-not-issued'}});
     },
     /**
-     * The journal's own record of the CREATE, made by the shipped transitions up to `last`: 'approved', 'issued', 'closed' or 'archived'.
+     * The journal's own record of the CREATE, made by the shipped transitions up to `last`: 'approved', 'claimed', 'unsent', 'issued', 'closed' or 'archived'.
      * 'stateless' is a claim whose record names no state. The journal reads it as issued, and no transition writes it.
      * The approval guard archives a purchase only after its stages were released, so 'archived' stands for a ledger put back from a copy.
      */
     async keepSlot(id, last) {
-      const slot = '1:anchor-create', selector = {purchaseId: id, slot}, change = transition => w.locked(owner => w.journal.updateApprovals(owner, transition));
+      const CLAIMS = ['claimed', 'unsent'], slot = '1:anchor-create', selector = {purchaseId: id, slot}, change = transition => w.locked(owner => w.journal.updateApprovals(owner, transition));
       await change(section => addIntent(addBinding(section, {purchaseId: id, approval: 1, binding: approvalsOf(id).approval1}), {...selector, kept: keptRequest(paidRequest(id, 'anchor-create'))}));
-      if (last !== 'approved') await change(section => markIssued(section, selector));
+      if (last !== 'approved') await change(section => markIssued(section, {...selector, ...(CLAIMS.includes(last) && {writeState: 'claimed'})}));
+      if (last === 'unsent') await change(section => endClaim(section, {...selector, writeState: last}));
       if (last === 'stateless') {
         const document = w.saved();
         delete document.useIntents[id][slot].writeState;
