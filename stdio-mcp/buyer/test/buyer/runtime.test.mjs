@@ -1727,6 +1727,7 @@ test('through the real server a purchase without a usable daily limit gives its 
   } });
   add('a damaged spend file beside the target of the link', 'purchase_limit_invalid', linked('target'));
   add('no keystore', 'keystore_address_unavailable', { change: h => { rmSync(h.key); }, status: 'keystore_address_unavailable' });
+  add('no keystore setting and no wallet yet', 'keystore_address_unavailable', { settings: { DEMOS_KEYSTORE: undefined }, status: 'keystore_address_unavailable' });
   add('a damaged spend file beside the link', 'keystore_address_unavailable', { ...linked('link'), hasText: false });
   // The controls pass the limit, read the keystore's address and ask the node, which does not answer here.
   for (const cap of ['10', '4000']) add(`limit setting ${cap}`, 'testnet_admission_refused', { isAsked: true, settings: { DEMOS_DAILY_CAP_DEM: cap } });

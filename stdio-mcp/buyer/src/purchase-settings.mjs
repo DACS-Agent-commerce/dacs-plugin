@@ -44,14 +44,10 @@ function readPlainOwn(obj, allowed) {
 
 function snapshotAllowlist(value) {
   if (value === null || value === undefined) return value;
+  if (!Array.isArray(value)) throw configError();
   assertNoFunctions(value);
-  if (typeof value === 'object') {
-    for (const key of Reflect.ownKeys(value)) {
-      if (Array.isArray(value) && key === 'length') continue;
-      if (!ownData(value, key)) throw configError();
-    }
-  }
-  return Array.isArray(value) ? Object.freeze(Array.from({length: value.length}, (_, i) => ownData(value, i)?.value)) : value;
+  for (const key of Reflect.ownKeys(value)) if (!ownData(value, key)) throw configError();
+  return Object.freeze(Array.from({length: value.length}, (_, i) => ownData(value, i)?.value));
 }
 
 function snapshotTrustedNode(pin, {rejectFunctions = true} = {}) {

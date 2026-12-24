@@ -174,6 +174,11 @@ test('purchaseToolsConfig freezes valid active and no-mode plain data and refuse
   const getterList = [];
   Object.defineProperty(getterList, 0, {enumerable: true, get() { reads++; return PAYEE_A; }});
   assert.equal(thrown(() => purchaseToolsConfig(validActiveConfig({recipientAllowlist: getterList}))).code, 'purchase_config_invalid');
+  // An address list is absent, null or a list. Anything else refuses, so the config never holds the caller's own object.
+  for (const recipientAllowlist of [{0: PAYEE_A}, {}, {length: 1, 0: PAYEE_A}, PAYEE_A, '', 0, 7, true, false, new Set([PAYEE_A])]) {
+    assert.equal(thrown(() => purchaseToolsConfig(validActiveConfig({recipientAllowlist}))).code, 'purchase_config_invalid', String(recipientAllowlist));
+  }
+  for (const recipientAllowlist of [null, undefined, []]) assert.deepEqual(purchaseToolsConfig(validActiveConfig({recipientAllowlist})).recipientAllowlist, recipientAllowlist);
   // Accessor inside trustedNode does not invoke getter during registration and leaves trustedNode absent.
   const getterPin = {chainIdentity: APPROVED_CHAIN};
   Object.defineProperty(getterPin, 'publicKey', {enumerable: true, get() { reads++; return trustedNode.publicKey; }});
@@ -405,6 +410,7 @@ test('checkTrustedNode accepts only a valid reviewed pin and refuses every inval
     [{chainIdentity: APPROVED_CHAIN, publicKey: 'A'.repeat(43)}, APPROVED_CHAIN],
     [{chainIdentity: FOREIGN_CHAIN, publicKey: trustedNode.publicKey}, APPROVED_CHAIN],
     [{...trustedNode}, FOREIGN_CHAIN],
+    [{chainIdentity: FOREIGN_CHAIN, publicKey: trustedNode.publicKey}, FOREIGN_CHAIN],
     [{...trustedNode, extra: 'x'}, APPROVED_CHAIN],
     [{...trustedNode, [Symbol('k')]: 'x'}, APPROVED_CHAIN],
     [{chainIdentity: APPROVED_CHAIN, publicKey: 12345}, APPROVED_CHAIN],
