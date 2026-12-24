@@ -508,6 +508,13 @@ test('a second check that got no answer from the chain shows the Listing as not 
     'other content': {contentHash: 'c'.repeat(64)}, 'no content hash': {contentHash: undefined}})) await assert.rejects(project(change), {code: 'listing_mismatch'}, name);
 });
 
+test('a second check that passes the Listing without an answer from the chain never shows it for sale', async () => {
+  const {result, request} = await candidate(), double = createListingVerifierDouble(admitted(request, result));
+  const project = chainAnswered => projectBuyerListing(result, {request, activation: 'testnet-tp1', mode: 'keystore', verifier: {verify: async asked => ({...await double.verify(asked), transactable: true, chainAnswered})}});
+  assert.deepEqual([(await project(true)).purchasable, (await project(true)).fundedPurchaseAvailable], [true, true]);
+  assert.deepEqual(await project(false), {...result, purchasable: false, fundedPurchaseAvailable: false, reason: 'listing_read_unavailable', purchaseReason: 'listing_read_unavailable'});
+});
+
 test('a supported Listing is a raw purchase candidate with the simulated or the keystore wallet mode and with no other', async () => {
   for (const walletMode of ['simulated-fixture', 'keystore']) assert.equal((await candidate(walletMode)).result.purchasable, true, walletMode);
   for (const walletMode of [null, 'keystore-purchase-only', 'other', ['keystore']]) {

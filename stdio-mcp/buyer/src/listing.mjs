@@ -330,7 +330,7 @@ export async function projectBuyerListing(result, { request: { listingId, versio
   const matches = Array.isArray(checks) ? checks.filter(check => check?.name === 'directory-coordinates-match') : [];
   const isSame = matches.length > 0 && matches.every(check => check.ok === true) && typeof checkedHash === 'string' && checkedHash === result.contentHash;
   // Without the chain's answer nothing shows that the Listing changed.
-  if (isSame && transactable !== true && chainAnswered === false) return { ...shown, reason: 'listing_read_unavailable', purchaseReason: 'listing_read_unavailable' };
+  if (isSame && chainAnswered === false) return { ...shown, reason: 'listing_read_unavailable', purchaseReason: 'listing_read_unavailable' };
   if (transactable !== true || !isSame || listing?.listingId !== listingId
     || listing.listingVersion !== version || listing.seller?.identity?.presentedBy !== seller) {
     throw new OperationError('listing_mismatch', 'the checked Listing is not the requested one');

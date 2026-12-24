@@ -159,7 +159,9 @@ passes verification returns `verified` with the value `true` (wrapped, see
 [Seller text in tool results](#seller-text-in-tool-results)), `fundedPurchaseAvailable: false`,
 `purchasable: false`, and `purchaseReason: 'funded_purchase_unavailable'`. When the node
 gives no answer to the last check of a Listing, the Listing is shown as not for sale
-with the reason `listing_read_unavailable`. Ask again later.
+with the reason `listing_read_unavailable`. When it already gives no answer while that
+check is being set up, the call answers `buyer_operation_refused`. Ask again later in
+both cases.
 
 ## Two approvals
 
@@ -311,7 +313,7 @@ If a tool answer cannot be projected safely within the whole-result bound, the t
 Outward refusal codes use the member `code` and fall into five groups by what you can do:
 
 - **Change the request or Listing:** `buy_input_invalid`, `purchase_id_invalid`, `listing_mismatch`, `listing_not_transactable`, `profile_not_admitted`, `terms_changed`, `self_purchase`, `idempotency_conflict`.
-- **Check setup and limits:** `runtime_unsupported` (see Settings for the supported Node setup), `rpc_endpoint_mismatch`, `purchase_https_required`, `purchase_limit_invalid`, `purchase_limit_missing`, `purchase_limit_damaged`, `purchase_budget_cap_exceeded`, `purchase_payee_not_allowed`, `purchase_allowlist_invalid`, `directory_origin_required`, `keystore_address_unavailable`, `keystore_passphrase_unavailable` (the password setting is missing, or its file is missing, empty, unreadable or open to others), `funded_purchase_unavailable`, `testnet_admission_refused`, `writes_stopped`.
+- **Check setup and limits:** `runtime_unsupported` (see Install for the supported Node setup), `rpc_endpoint_mismatch`, `purchase_https_required`, `purchase_limit_invalid`, `purchase_limit_missing`, `purchase_limit_damaged`, `purchase_budget_cap_exceeded`, `purchase_payee_not_allowed`, `purchase_allowlist_invalid`, `directory_origin_required`, `keystore_address_unavailable`, `keystore_passphrase_unavailable` (the password setting is missing, or its file is missing, empty, unreadable or open to others), `funded_purchase_unavailable`, `testnet_admission_refused`, `writes_stopped`.
 - **Wait for the seller or an earlier purchase:** `purchase_in_progress`, `purchase_wallet_blocked`, `purchase_reconciliation_incomplete`, `purchase_wallet_locked_reconcile_before_retry`, `purchase_budget_clock_behind_retry_later`, `seller_agent_unavailable`, `seller_not_ready`, `seller_delegation_expiring`, `seller_delegation_invalid`.
 - **Retry or check the approval question:** `approval_terminal_unavailable`, `approval_expired`, `approval_declined`, `approval_not_given`, `approval_expiry_invalid`, `approval_deadline_passed`, `approval_card_invalid`, `approval_prompt_mismatch`, `approval_binding_invalid`, `approval_material_invalid`, `approval_record_full`, `purchase_charge_cap`.
 - **Check saved records:** `purchase_not_found`, `purchase_store_unavailable`, `purchase_store_missing_reconciliation_required`, `purchase_journal_missing_reconciliation_required`, `purchase_journal_unreadable`, `purchase_reservation_invalid`, `agreement_mode_required`, `purchase_held_unmatched`, `purchase_ledger_outdated`, `purchase_budget_reconciliation_required`.

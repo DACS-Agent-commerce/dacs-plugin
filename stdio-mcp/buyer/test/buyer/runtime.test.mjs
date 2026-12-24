@@ -1271,14 +1271,15 @@ test('registered status follows live heldStep before publication, on unmatched h
   assert.equal(r.closedByServer, 2, 'the end of the connection and the close of the server each close the factory');
 });
 
-/** A child whose purchase factory is a stand-in with this `close`. The client leaves after a purchase call, or `early`: while that call still loads. */
-async function clientLeaves(h, { early = false, fails = false } = {}) {
+/** A child whose purchase factory is a stand-in with this `close`. The client leaves after a purchase call, or `early`: while that call still loads.
+ * With `display` the stand-in is the checker of a shown Listing, and the client leaves after it asked for one. */
+async function clientLeaves(h, { early = false, fails = false, display = false } = {}) {
   const coords = { listingId: 'report', version: 1, seller: 'did:demos:agent:' + 'c'.repeat(64) };
   const child = `
     import { registerHooks } from 'node:module';
     import { Client } from '@modelcontextprotocol/sdk/client/index.js';
     import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
-    const { env, coords, early, fails, trustedNode, approvalOrigin } = JSON.parse(process.argv[1]);
+    const { env, coords, early, fails, display, trustedNode, approvalOrigin } = JSON.parse(process.argv[1]);
     const at = name => new URL('./src/' + name, import.meta.url).href, loading = Promise.withResolvers(), gate = Promise.withResolvers();
     const seen = { creates: 0, closes: 0 };
     globalThis.__LEAVE__ = { gate: gate.promise, create() {
@@ -1286,26 +1287,28 @@ async function clientLeaves(h, { early = false, fails = false } = {}) {
       let closed = false;
       return { heldStep: () => null, built: () => !closed,
         async get() { if (closed) throw Object.assign(Error('closed'), { code: 'purchase_composition_closed' }); return { adapter: { async buy() { throw Object.assign(Error('stopped here'), { code: 'writes_stopped' }); }, async resume() {} } }; },
+        async ready() { return { verifier: { async verify() { throw Object.assign(Error('profile_not_admitted'), { code: 'profile_not_admitted' }); } } }; },
         async close() { seen.closes++; closed = true; if (fails) throw Object.assign(Error('PRIVATE_MESSAGE', { cause: Error('PRIVATE_PATH /somewhere/buyer.keystore') }), { code: 'purchase_close_incomplete' }); } };
     } };
     registerHooks({
       resolve(spec, ctx, next) {
-        if (ctx.parentURL === at('server.mjs') && ['./runtime.mjs', './fee-ceilings.mjs'].includes(spec)) return { url: at(spec.slice(2)) + '?stand-in', shortCircuit: true };
+        if (ctx.parentURL === at('server.mjs') && ['./runtime.mjs', './fee-ceilings.mjs', ...(display ? ['./listing.mjs'] : [])].includes(spec)) return { url: at(spec.slice(2)) + '?stand-in', shortCircuit: true };
         return next(spec, ctx);
       },
       load(url, ctx, next) {
         if (!url.endsWith('?stand-in')) return next(url, ctx);
         const real = JSON.stringify(url.replace('?stand-in', ''));
         if (url.includes('fee-ceilings')) { loading.resolve(); return { format: 'module', shortCircuit: true, source: 'await globalThis.__LEAVE__.gate; export * from ' + real }; }
-        return { format: 'module', shortCircuit: true, source: 'export * from ' + real + '; export const createPurchaseFactory = () => globalThis.__LEAVE__.create();' };
+        if (url.includes('listing')) return { format: 'module', shortCircuit: true, source: 'export * from ' + real + '; export const createListingVerifier = () => ({ getListing: async () => ({ verified: true, purchasable: true }) });' };
+        return { format: 'module', shortCircuit: true, source: 'export * from ' + real + '; export const ' + (display ? 'createDisplayListingVerifier' : 'createPurchaseFactory') + ' = () => globalThis.__LEAVE__.create();' };
       },
     });
     const { createBuyerServerFromEnv } = await import('./src/server.mjs');
     const server = await createBuyerServerFromEnv(env, { runtimeDeps: { fetchImpl: async () => { throw Error('unexpected fetch'); }, purchaseConfig: { trustedNode, approvalOrigin } } });
     const [a, b] = InMemoryTransport.createLinkedPair(), client = new Client({ name: 't', version: '1' });
     await server.connect(a); await client.connect(b);
-    const asked = client.callTool({ name: 'dacs_buy', arguments: coords }).then(({ structuredContent }) => structuredContent.code, () => 'gone');
-    await loading.promise;
+    const asked = client.callTool({ name: display ? 'dacs_get_listing' : 'dacs_buy', arguments: coords }).then(({ structuredContent }) => structuredContent.code ?? structuredContent.purchasable, () => 'gone');
+    if (!display) await loading.promise;
     if (!early) { gate.resolve(); seen.answer = await asked; }
     await client.close();
     seen.before = seen.closes;
@@ -1315,7 +1318,7 @@ async function clientLeaves(h, { early = false, fails = false } = {}) {
     await new Promise(resolve => setImmediate(resolve));
     process.stdout.write(JSON.stringify(seen));
   `;
-  return promisify(execFile)(process.execPath, ['--import', new URL('../helpers/activation-hook.mjs', import.meta.url).href, '--input-type=module', '-e', child, JSON.stringify({ env: h.env, coords, early, fails, trustedNode, approvalOrigin })],
+  return promisify(execFile)(process.execPath, ['--import', new URL('../helpers/activation-hook.mjs', import.meta.url).href, '--input-type=module', '-e', child, JSON.stringify({ env: h.env, coords, early, fails, display, trustedNode, approvalOrigin })],
     { cwd: new URL('../..', import.meta.url), env: { ...process.env, NODE_ENV: 'test', DACS_TEST_ACTIVATION_FIXTURE: 'testnet-tp1' }, timeout: 60_000 }).then(({ stdout, stderr }) => ({ exit: 0, stdout, stderr }), ({ code, stdout, stderr }) => ({ exit: code, stdout, stderr }));
 }
 
@@ -1333,6 +1336,16 @@ test('a factory made for a client that has left is closed at once, and a close t
     assert.equal(bad.exit, 1, name);
     assert.deepEqual(JSON.parse(bad.stdout), seen, name);
   }
+});
+
+test('a checker of shown Listings is closed when the client leaves, and a close that fails leaves only its code and the exit code', async t => {
+  const h = setup(t), [good, bad] = await Promise.all([false, true].map(fails => clientLeaves(h, { display: true, fails }))), seen = { creates: 1, closes: 1, answer: false, before: 1 };
+  assert.deepEqual([good.exit, JSON.parse(good.stdout)], [0, seen], good.stderr);
+  assert.doesNotMatch(good.stderr, /dacs-buyer/);
+
+  assert.equal(bad.stderr.includes('PRIVATE'), false, bad.stderr);
+  assert.deepEqual(bad.stderr.split('\n').filter(line => line.includes('dacs-buyer') || line.includes('close')), ['dacs-buyer close: purchase_close_incomplete']);
+  assert.deepEqual([bad.exit, JSON.parse(bad.stdout)], [1, seen]);
 });
 
 test('outside the Node versions of the purchase store dacs_buy refuses before the node is asked or a file is written', async t => {
