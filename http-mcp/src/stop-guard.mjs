@@ -1,0 +1,135 @@
+// Stop-file effect guard and durable per-purchase suspension records.
+// Split into pre-authorization `middleware` (refuses while stopped and writes a row
+// only for an existing purchase) and post-authorization `afterAuthorization` (refuses
+// automatic retries while suspended and clears a purchase's row on explicit actions).
+// `beginResume` is the explicit resume: its row goes only once the client has taken the call.
+// Inside an effect transaction callers use `checkEffect` and commit outside via `commitObservation`.
+import { closeSync, constants, lstatSync, openSync, unlinkSync } from 'node:fs';
+import { join } from 'node:path';
+import { OperationError } from './operations.mjs';
+import { transaction } from './store/database.mjs';
+
+const MARKER_NAME = 'KILL.unrecorded';
+const MESSAGES = Object.freeze({
+  writes_stopped: 'writes are stopped while the stop file is present; readback stays available',
+  writes_suspended: 'this purchase was paused while writes were stopped; open it and continue',
+});
+
+export class WritesStopped extends OperationError {
+  constructor(code = 'writes_stopped', details) {
+    super(code, MESSAGES[code] ?? MESSAGES.writes_stopped, details);
+  }
+}
+
+export function createStopGuard({ stopped, db, dataDir, now = () => Date.now(), logger }) {
+  if (typeof stopped !== 'function') throw new TypeError('stop guard requires a synchronous stopped callback');
+  const markerPath = join(dataDir, MARKER_NAME);
+  let unrecorded = false, stopsSeen = 0;
+  const purchaseExists = db.prepare("SELECT 1 AS present FROM operations WHERE id = ? AND kind = 'purchase'");
+  const allPurchases = db.prepare("SELECT id FROM operations WHERE kind = 'purchase'");
+  const hasRow = db.prepare('SELECT 1 AS present FROM stop_suspensions WHERE operation_id = ?');
+  const insertRow = db.prepare(`INSERT INTO stop_suspensions (operation_id, observed_at, cause, route)
+    VALUES (?, ?, ?, ?) ON CONFLICT(operation_id) DO NOTHING`);
+  const deleteRow = db.prepare('DELETE FROM stop_suspensions WHERE operation_id = ?');
+  const summary = db.prepare(`SELECT MIN(observed_at) AS since,
+    SUM(CASE WHEN operation_id = '*' THEN 0 ELSE 1 END) AS purchases FROM stop_suspensions`);
+  const isoNow = () => new Date(now()).toISOString();
+
+  function rawStopped() {
+    try { if (stopped() === false) return false; } catch { /* An unreadable stop counts as a stop. */ }
+    stopsSeen++;
+    return true;
+  }
+  const stoppedNow = () => unrecorded || rawStopped();
+  function markerPresent() {
+    try { lstatSync(markerPath); return true; } catch (error) { return error?.code !== 'ENOENT'; }
+  }
+  function writeMarker() {
+    try { closeSync(openSync(markerPath, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY, 0o600)); }
+    catch (error) { if (error?.code !== 'EEXIST') logger?.error?.('stop_suspension_marker_failed', { path: markerPath, code: error?.code ?? 'unknown' }); }
+  }
+  function clearMarker() {
+    try { unlinkSync(markerPath); }
+    catch (error) { if (error?.code !== 'ENOENT') logger?.warn?.('stop_suspension_marker_clear_failed', { path: markerPath, code: error?.code ?? 'unknown' }); }
+  }
+  function failCommit(error) {
+    unrecorded = true;
+    writeMarker();
+    logger?.error?.('stop_suspension_commit_failed', { code: error?.code ?? 'unknown' });
+    return false;
+  }
+  function commitRows(rows) {
+    try {
+      transaction(db, () => { for (const row of rows) insertRow.run(...row); });
+      if (unrecorded) { unrecorded = false; clearMarker(); }
+      return true;
+    } catch (error) { return failCommit(error); }
+  }
+  function commitObservation({ operationId, route = 'unknown', cause = 'stopped' } = {}) {
+    const at = isoNow();
+    let exists, existingIds = null;
+    try {
+      exists = Boolean(operationId && purchaseExists.get(operationId));
+      if (unrecorded) existingIds = allPurchases.all().map((r) => r.id);
+    } catch (error) { return failCommit(error); }
+    if (existingIds) return commitRows([['*', at, cause, route], ...existingIds.map((id) => [id, at, cause, route])]) && exists;
+    return exists ? commitRows([[operationId, at, cause, route]]) : false;
+  }
+  const isSuspended = (operationId) => Boolean(operationId && hasRow.get(operationId));
+  function checkEffect({ operationId, route = 'unknown', automatic = false, keepRow = false }) {
+    if (stoppedNow()) throw new WritesStopped('writes_stopped', { operationId, route });
+    if (automatic) { if (isSuspended(operationId)) throw new WritesStopped('writes_suspended', { operationId, route }); return; }
+    if (operationId && !keepRow) deleteRow.run(operationId);
+  }
+  function afterAuthorization({ operationId, route = 'unknown', automatic = false, keepRow = false }) {
+    try { checkEffect({ operationId, route, automatic, keepRow }); }
+    catch (error) {
+      if (error instanceof WritesStopped && error.code === 'writes_stopped') commitObservation({ operationId, route, cause: 'stopped' });
+      throw error;
+    }
+  }
+  // Refuses while stopped and leaves the row. `taken()` removes it, unless a stop was seen since; `kept()` has it there again
+  // after a refusal, a failure or a call that only read. Neither writes anything for a purchase that was not suspended.
+  function beginResume({ operationId, route }) {
+    afterAuthorization({ operationId, route, keepRow: true });
+    const suspended = isSuspended(operationId), seen = stopsSeen;
+    return Object.freeze({
+      taken() { if (suspended && !stoppedNow() && stopsSeen === seen) deleteRow.run(operationId); },
+      kept() { if (suspended) commitObservation({ operationId, route, cause: 'resume_refused' }); },
+    });
+  }
+  /** For work without a request: true while stopped or paused. A stop met here is kept as a pause. Call it outside a transaction. */
+  function isPaused({ operationId, route }) {
+    if (stoppedNow()) { commitObservation({ operationId, route, cause: 'stopped' }); return true; }
+    return isSuspended(operationId);
+  }
+  const noteObserved = ({ operationId, cause = 'seller_stopped', route = 'sdk' }) => commitObservation({ operationId, route, cause });
+  function middleware({ formatError } = {}) {
+    return (req, res, next) => {
+      if (!stoppedNow()) return next();
+      const route = req.path.startsWith('/portal/api/purchase/') ? req.path.split('/').slice(5).join('/') : req.path;
+      commitObservation({ operationId: req.params?.id ?? null, route, cause: 'stopped' });
+      const error = new WritesStopped('writes_stopped');
+      const { status, body } = formatError ? formatError(error) : { status: 409, body: { error: error.code, message: error.message } };
+      return res.status(status).json(body);
+    };
+  }
+  function start() {
+    const hadMarker = markerPresent();
+    if (!hadMarker && !rawStopped()) return;
+    const at = isoNow(), cause = hadMarker ? 'unrecorded_stop' : 'stopped_at_start';
+    let ids;
+    try { ids = allPurchases.all().map((r) => r.id); } catch (error) { failCommit(error); return; }
+    if (commitRows([['*', at, cause, 'startup'], ...ids.map((id) => [id, at, cause, 'startup'])]) && hadMarker) clearMarker();
+  }
+  function status() {
+    const stoppedFlag = stoppedNow();
+    try {
+      const row = summary.get();
+      return { writes: stoppedFlag ? 'stopped' : 'open', suspension: { acknowledged: !unrecorded, since: row?.since ?? null, purchases: Number(row?.purchases ?? 0) } };
+    } catch {
+      return { writes: stoppedFlag ? 'stopped' : 'open', suspension: { acknowledged: false, since: null, purchases: 0 } };
+    }
+  }
+  return Object.freeze({ stoppedNow, rawStopped, isSuspended, isPaused, assertEffect: afterAuthorization, middleware, afterAuthorization, beginResume, checkEffect, commitObservation, noteObserved, status, start });
+}

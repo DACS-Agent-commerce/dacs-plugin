@@ -51,13 +51,15 @@ import { TP1_IDENTITY_RECORD_DIGEST } from '../public/portal/tp1-identity-record
 import { openDatabase } from './store/database.mjs';
 import { createAccountService } from './accounts.mjs';
 import { createChallengeService } from './wallet/challenges.mjs';
-import { createOperationStore } from './operations.mjs';
+import { OperationError, createOperationStore } from './operations.mjs';
 import { createDemosChainReader } from './sdk/chain-reader.mjs';
 import { createPurchasesOff, LISTING_VERIFICATION_OFF } from './sdk/activation-seams.mjs';
 import { createRecoveryGate, createRecoveryRows, recoverAtStartup, watchClosings } from './sdk/purchase-recovery.mjs';
 import { createRestartCheck, startRestartReadback } from './sdk/restart-readback.mjs';
 import { composeSdkPurchasesOn, preflightSwitchOn, releasePreparedOwner } from './sdk/switch-on.mjs';
 import { createStopFileCheck, createStopFileCheckSync } from './stop-file.mjs';
+import { createStopGuard } from './stop-guard.mjs';
+import { createPurchaseReportRecorder } from './portal/purchase-report-evidence.mjs';
 import { createAgreementCreateRouter } from './portal/agreement-create-routes.mjs';
 import { TP1_AUTHORITY_MAX_AGE_MS, createTp1AuthorityRouter, createTp1ProcessReader } from './portal/tp1-authority.mjs';
 import { createStartIntents } from './portal/start-intent.mjs';
@@ -191,11 +193,14 @@ async function assembleApp(options, cleanup) {
     ? createDemosPublicChainReader({ rpcUrl: config.chain.rpcUrl, network: 'testnet', pinnedIdentity: TP1_APPROVED_IDENTITY_RECORD.chainIdentity, timeoutMs: config.chain.timeoutMs, fetchImpl })
     : null;
   const chain = config.chain ? createDemosChainReader({ ...config.chain, fetchImpl, chainReads }) : null;
-  // The CREATE delivery's write stop reads the KILL file at each call.
+  // One raw synchronous KILL check shared by delivery, both SDK factories, stop guard and wallet relay.
+  const stopSync = createStopFileCheckSync({ dataDir: config.dataDir, logger });
+  const stopGuard = createStopGuard({ stopped: stopSync, db, dataDir: config.dataDir, now, logger });
+  const purchaseReportRecorder = createPurchaseReportRecorder({ db, ops, now });
   const held = new Map();
   const sdk = config.sdkPurchases === 'on'
     ? await composeSdkPurchasesOn({ held, config, db, accounts, ops, coordinates, challenges, directory, chain, fetchImpl, now, logger, preparedOwner, recorderNamespace,
-      nodeWalletNamespace, receiptsNamespace, listingVerifierFactory, stopped: createStopFileCheckSync({ dataDir: config.dataDir, logger }), preflight, purchaseClientNamespace })
+      nodeWalletNamespace, receiptsNamespace, listingVerifierFactory, stopped: stopSync, preflight, purchaseClientNamespace })
     : null;
   if (sdk) cleanup.closeSdk = () => sdk.close();
   let clientJournal = null, clientJournalOpens = 0;
@@ -208,6 +213,7 @@ async function assembleApp(options, cleanup) {
     sdk.installRecoveryGate({ beforeAdmittedEffect: createRecoveryGate({ descriptor: sdk, held, provenUnfetched: sdk.delivery.provenUnfetched }) });
     cleanup.stopWatching = watchClosings({ ops, rows: createRecoveryRows({ db, now }), logger });
   }
+  stopGuard.start();
   const verifier = sdk?.verifier ?? LISTING_VERIFICATION_OFF;
   const purchases = sdk?.purchases ?? createPurchasesOff();
   const intents = config.intentApproval === 'on';
@@ -251,6 +257,28 @@ async function assembleApp(options, cleanup) {
     bearer_methods_supported: ['header'],
     resource_name: 'DACS testnet commerce',
   };
+  const authenticateBearer = async (header) => verifyBearerToken(header, { verifier: await getVerifier(), resourceMetadataUrl: prmUrl });
+  // The existing account that the request's own proof names: a live built-in sign-in, a verified bearer, or both of one account.
+  // Null with neither. Rejects not_found for a bearer that fails or names no account, and for two accounts. Each call reads the
+  // stores again, keeps nothing and writes no row. The answer's cookies stay as they were: the session lookup may clear a stale one.
+  async function requestAccount(req, res) {
+    const cookies = res.getHeader('set-cookie'), named = new Set();
+    try {
+      if (req.headers.authorization !== undefined) {
+        const { extra } = await authenticateBearer(req.headers.authorization).catch(() => ({}));
+        named.add(accounts.existingFromToken(extra)?.id);
+      }
+      if (authServer) {
+        const session = await authServer.provider.Session.get(authServer.provider.createContext(req, res));
+        if (session.accountId) named.add(accounts.getAccount(session.accountId)?.id);
+      }
+    } finally {
+      if (cookies === undefined) res.removeHeader('set-cookie');
+      else res.setHeader('set-cookie', cookies);
+    }
+    if (named.has(undefined) || named.size > 1) throw new OperationError('not_found', 'account not found');
+    return [...named][0] ?? null;
+  }
 
   const services = { accounts, ops, directory, verifier, purchases, agents, identities, identityActions, sellerIdentities, linkSecret, shownPurchase: sdk?.shownPurchase ?? null };
   const factory = createMcpServerFactory({ config, services, logger });
@@ -274,8 +302,11 @@ async function assembleApp(options, cleanup) {
     } catch {
       database = 'error';
     }
+    const stop = stopGuard.status();
     res.status(database === 'ok' ? 200 : 503).json({
       status: database === 'ok' ? 'ok' : 'degraded',
+      writes: stop.writes,
+      suspension: { acknowledged: stop.suspension.acknowledged, since: stop.suspension.since },
       server: SERVER_INFO,
       mcp: config.mcpUrl,
       authMode: config.authMode,
@@ -368,7 +399,8 @@ async function assembleApp(options, cleanup) {
     routeInputs = Object.freeze({
       portal: Object.freeze({ config, db, authServer, accounts, challenges, purchases, identityActions, sellerIdentities, linkSecret, logger,
         stopped: createStopFileCheck({ dataDir: config.dataDir, logger }),
-        authenticateProbeBearer: async (header) => verifyBearerToken(header, { verifier: await getVerifier(), resourceMetadataUrl: prmUrl }), chain, fetchImpl, now,
+        stopSync, stopGuard, purchaseReportRecorder,
+        authenticateProbeBearer: authenticateBearer, requestAccount, operations: ops, chain, fetchImpl, now,
         ...native, timeline: purchaseSteps, startIntents, createDelivery, relayAccess: sdk?.relayAccess ?? null, startupRefusal: sdk?.startupRefusal ?? null,
         endPurchase: sdk?.endPurchase ?? null, shownPurchase: sdk?.shownPurchase ?? null }),
       agreementCreate: createDelivery
@@ -404,7 +436,7 @@ async function assembleApp(options, cleanup) {
     const header = req.headers.authorization;
     if (!header) return next();
     try {
-      req.auth = await verifyBearerToken(header, { verifier: await getVerifier(), resourceMetadataUrl: prmUrl });
+      req.auth = await authenticateBearer(header);
       return next();
     } catch (error) {
       logger.info('mcp_bearer_refused', { reason: String(error?.message ?? 'invalid').slice(0, 160) });
@@ -427,7 +459,8 @@ async function assembleApp(options, cleanup) {
   if (sdk?.restartParts) {
     const deliver = (args) => purchases.verifyDeal({ ...args, attachOnly: true })
       .catch((error) => logger.warn('purchase_restart_delivery_failed', { operationId: args.operationId, cause: error?.code ?? 'unknown' }));
-    cleanup.stopRestartReadback = startRestartReadback({ ...createRestartCheck({ parts: sdk.restartParts, db, ops, coordinates, journal: clientJournal, held, deliver, now }), logger, now });
+    cleanup.stopRestartReadback = startRestartReadback({ ...createRestartCheck({ parts: sdk.restartParts, db, ops, coordinates, journal: clientJournal, held, deliver, now,
+      paused: (id) => stopGuard.isPaused({ operationId: id, route: 'restart-readback' }) }), logger, now });
   }
 
   const close = () => closeApp(cleanup);

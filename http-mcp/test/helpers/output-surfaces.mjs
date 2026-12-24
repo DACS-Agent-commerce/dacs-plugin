@@ -13,7 +13,7 @@ import { contentHash } from '@kynesyslabs/dacs';
 import { DEVNET_NATIVE_BINDING_PATH, DEVNET_NATIVE_RPC_PATH, NotConfiguredError, SellerRefusedError, SellerUnavailableError } from '@kynesyslabs/dacs-client';
 import { LISTINGS_RESOURCE_URI, SIGNALS_LISTINGS_RESOURCE_URI, REPORT_STATUS_RESOURCE_URI, SHOWCASE_STATUS_RESOURCE_URI, STATUS_RESOURCE_URI } from '../../src/mcp/ui.mjs';
 import { createMcpServerFactory } from '../../src/mcp/server.mjs';
-import { createPortalRouter, linkToken } from '../../src/portal/routes.mjs';
+import { createPortalRouter, linkProofCode, linkToken } from '../../src/portal/routes.mjs';
 import { createStartIntents } from '../../src/portal/start-intent.mjs';
 import { IDENTITY_READ_LIMITS } from '../../src/identities.mjs';
 import { GITHUB_VET_STATUS } from '../../src/identity-signals/github.mjs';
@@ -25,7 +25,7 @@ import { sellerData } from '../../src/mcp/seller-content.mjs';
 import { setup, ctx, logger, cases } from '../fixtures/mcp-seller-content.mjs';
 import { createEphemeralWallet } from '../fixtures/wallet.mjs';
 import { startHarness } from './harness.mjs';
-import { TestOAuthProvider, beginAuthorizationInBrowser } from './oauth.mjs';
+import { CookieJar, TestOAuthProvider, beginAuthorizationInBrowser } from './oauth.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const require = createRequire(new URL('../../package.json', import.meta.url));
@@ -86,11 +86,11 @@ export const purchasePath = '/portal/api/purchase/:id';
 const probe = '/portal/wallet-extension-probe', rpc = '/portal/api/wallet-rpc';
 const authorize = '/portal/authorize/:uid/api/', link = '/portal/api/link/', identityPath = '/portal/api/identity/:id/';
 const purchase = purchasePath + '/';
-const purchaseKeys = 'id status terms termsHash delivery expiresAt linkExpiresAt evidence';
+const purchaseKeys = 'id status terms termsHash delivery expiresAt linkExpiresAt sellerSuspension writesSuspended evidence';
 const optional = 'planRunning canDecline autoAdvance sellerName sellerIdentity showcaseProgress';
 // The members that one purchase route adds only to some of its answers.
 const endings = ['ended', 'walletRelease'], handoffs = ['paymentFeeCeilingOs', 'relayAccess', 'refusal'];
-const sometimes = { view: endings, decline: endings, approve: handoffs, handoff: handoffs, report: ['paymentStatus'], 'protocol/recheck': ['paymentStatus'] };
+const sometimes = { view: endings, decline: endings, approve: handoffs, handoff: handoffs, report: ['paymentStatus', 'walletReports', 'poll'], 'protocol/recheck': ['paymentStatus', 'verification'] };
 const release = 'walletRelease.state walletRelease.purchaseId';
 const words = text => text.split(' ').filter(Boolean);
 const expand = (prefix, fields) => words(fields).map(key => prefix + key);
@@ -119,7 +119,7 @@ const tools = {
   get_account_status: ['accountId wallets agents purchases authMode'],
   get_identities: ['accountId wallets operations readLimits.source readLimits.authority readLimits.freshness readLimits.projection note identityActions.capability identityActions.scope identityActions.requiredLiveChecks[]'],
   start_identity_action: ['id status walletAddress portalUrl note'],
-  start_wallet_link: ['linkUrl expiresAt'],
+  start_wallet_link: ['linkUrl expiresAt proofCode'],
   cancel_wallet_handoff: ['operationId status cancelled', release],
   prepare_purchase: ['created', release, ...modelIdentity.map(key => 'sellerIdentity.' + key)],
   get_purchase_status: ['approval expectedNonce reportedTxHash settlement history history[].at history[].type history[].seq history[].data.status historyTruncated recoveryHeld'],
@@ -138,23 +138,23 @@ for (const action of words('view connected proof request report cancel')) {
   json[identityPath + action] = 'id status statusHelp terms.username proofUrl username expiresAt evidenceMode walletOutcome history' + (action === 'request' ? ' walletRequest.message' : '');
 }
 const extras = {
-  view: 'ended.state ended.text ' + release, decline: 'ended.state ended.text ' + release, challenge: 'message challengeId expiresAt address', 'withdraw-approval': 'withdrawn', 'native-payment/lane': 'state',
+  view: 'ended.state ended.text ' + release, decline: 'ended.state ended.text ' + release, challenge: 'message challengeId expiresAt address', 'withdraw-approval': 'withdrawn', 'native-payment/lane': 'state', 'native-payment/readback': 'record.readback record.retained.stage record.retained.hash record.retained.nonce',
   approve: 'payload payload.message paymentFeeCeilingOs relayAccess refusal.code refusal.approvalValid refusal.message refusal.retryRead',
   'auto/recheck': [readback, 'verification.chainMode verification.authority verification.termsMatch verification.observation',
     ...observation, ...diagnostics, 'poll.pending poll.afterMs'].join(' '),
-  report: 'verification.outcome verification.chainMode paymentStatus',
+  report: 'verification.outcome verification.chainMode paymentStatus walletReports poll.pending poll.afterMs',
   'agreement/identity': 'signRequest.kind signRequest.message signRequest.delegation',
   'agreement/plan': 'signRequest.kind signRequest.message', 'agreement/sign': '',
-  'completion/request': 'signRequest.kind signRequest.message', 'completion/countersign': '', 'protocol/recheck': 'poll.pending poll.afterMs paymentStatus',
+  'completion/request': 'signRequest.kind signRequest.message', 'completion/countersign': '', 'protocol/recheck': 'poll.pending poll.afterMs paymentStatus verification',
   'intent/start': 'start.intent.id start.intent.expiresAt start.listing.title start.agreement.generatedAt start.identity.bundle.name start.delegation start.needs.identitySignature start.needs.delegationSignature start.wallet',
   'intent/plan': 'plan.draft.title plan.needs.agreementSignature', 'intent/sign': '',
 };
 extras.handoff = extras.approve;
-const purchaseFields = [...ledger, 'id status termsHash delivery delivery.id delivery.state delivery.feeCeilingOs expiresAt linkExpiresAt planRunning canDecline autoAdvance.requiresSignature sellerName evidence.paymentMode',
+const purchaseFields = [...ledger, 'id status termsHash delivery delivery.id delivery.state delivery.feeCeilingOs expiresAt linkExpiresAt sellerSuspension sellerSuspension.id sellerSuspension.cause sellerSuspension.at writesSuspended planRunning canDecline autoAdvance.requiresSignature sellerName evidence.paymentMode',
   ...sellerFields.map(key => 'sellerIdentity.' + key), ...expand('terms.', terms), ...expand('evidence.protocol.', protocol),
   'evidence.protocol.delivery.report.kind evidence.protocol.delivery.report.title evidence.protocol.delivery.report.body[]'];
 // Purchase routes that answer without the purchase itself: with what the client returned, or, for the withdrawal, with a member of their own.
-const fromClient = ['challenge', 'native-payment/lane'], standalone = [...fromClient, 'withdraw-approval'];
+const fromClient = ['challenge', 'native-payment/lane'], standalone = [...fromClient, 'withdraw-approval', 'native-payment/readback'];
 for (const [action, fields] of Object.entries(extras)) json[purchase + action] = [...(standalone.includes(action) ? [] : purchaseFields), fields].join(' ');
 const routeKey = ({ method, path }) => method + ' ' + path;
 const outside = /(?:^message$|^content.*|\.text|\.title|\.message|\.value|\.name|\.url|\.body\[\]|\.clientName|\.redirectOrigin|\.scope|\.description|\.username|\.proofUrl|\.sellerName|\.reason|\.verification\.observation\.(?:kind|code)|\.profile)$/;
@@ -347,7 +347,7 @@ function scan(found) {
       unresolved(expr);
     }
     visit(file, node => {
-      if (ts.isVariableDeclaration(node) && node.name.text === 'PASSIVE_FIRST_ROUTES') {
+      if (ts.isVariableDeclaration(node) && ['PASSIVE_FIRST_ROUTES', 'GUARDED_EFFECT_ROUTES'].includes(node.name.text)) {
         const map = node.initializer, fn = map.arguments[0];
         for (const action of paths(map.expression.expression)) found.add('POST ' + paths(fn.body, new Map([[fn.parameters[0].name.text, action]]))[0]);
       }
@@ -355,7 +355,7 @@ function scan(found) {
       const match = /^(?:app|router)\.(get|post|put|delete|all|use)$/.exec(node.expression.getText());
       if (!match) return;
       const [first] = node.arguments, method = match[1].toUpperCase();
-      if (first.getText() === 'PASSIVE_FIRST_ROUTES') return;
+      if (['PASSIVE_FIRST_ROUTES', 'GUARDED_EFFECT_ROUTES'].includes(first.getText())) return;
       if (method === 'USE') {
         if (first.getText().includes('res.status(404).json')) found.add('USE *');
         if (node.arguments.length === 1 || ['limiter', 'WALLET_EXTENSION_PROBE_PATH', 'prefix'].includes(node.arguments[1].getText()) || ['WALLET_EXTENSION_PROBE_PATH', 'prefix'].includes(first.getText())) return;
@@ -374,16 +374,20 @@ function scan(found) {
   for (const [key, handler] of handlers) check(key, handler);
 }
 
-// Key combinations in the source that no request can get: a relay capability comes only with a payload and a refusal only without one,
+// Kept wallet reports, and the verification of a recheck that read a kept report, are answered only around a stop file, which these fixtures
+// do not have. A report's `poll` comes only while its payment read outlasts one poll, and these fixtures answer that read at once
+// (purchase-decline-release.test.mjs has one that waits). The other key combinations are ones no request can get: a relay capability comes only with a payload and a refusal only without one,
 // automatic advance is refused together with Start approval, and its recheck route is mounted only with it. A payment's fee limit comes only
 // with a payload too, and a purchase that can still be declined has no payment to tell about.
 const cannotAnswer = (action, keys) => (keys.includes('refusal') && (keys.includes('relayAccess') || keys.includes('paymentFeeCeilingOs')))
   || (keys.includes('canDecline') && keys.includes('paymentStatus'))
+  || (action === 'report' && (keys.includes('walletReports') || keys.includes('poll')))
+  || (action === 'protocol/recheck' && keys.includes('verification'))
   || (action.startsWith('intent/') && keys.includes('autoAdvance')) || (action === 'auto/recheck' && !keys.includes('autoAdvance'));
-/** The return shapes of a route in source order, and those of them that no request can get. */
+/** The return shapes of a route in source order, and those of them that no request of these fixtures can get. */
 function branches(path) {
   const keys = new Set(words(json[path]).map(field => field.split('.')[0].replace('[]', ''))), all = labels => ({ branches: labels, unreachable: [] });
-  if (path === link + 'view') return all(['200-state', '200-state-1', '200-state-2', '200-expiresAt,state', branch(keys)]);
+  if (path === link + 'view') return all(['200-state', '200-expiresAt,state', branch(keys)]);
   if (path === link + 'complete') return all([branch(keys), branch(keys) + '-1']);
   if (path === authorize + 'view') return all([branch(keys), branch([...keys].filter(key => key !== 'clientNote'))]);
   if (!path.startsWith(purchase)) return all([branch(keys)]);
@@ -395,6 +399,7 @@ function branches(path) {
   const some = sometimes[action] ?? [];
   answers = combine(answers, [[...keys].filter(key => !words(purchaseKeys + ' ' + optional).includes(key) && !some.includes(key))]);
   for (const option of some) answers = combine(answers, [[], [option]]);
+  if (action === 'report') answers = answers.filter(keys => !(keys.includes('walletReports') && (keys.includes('paymentStatus') || keys.includes('poll'))));
   const labels = answers.map(keys => branch(keys));
   return { branches: labels, unreachable: answers.filter(keys => cannotAnswer(action, keys)).map(keys => branch(keys)) };
 }
@@ -560,7 +565,9 @@ async function drive(world, services, wallet, harness) {
       reach(world, 'portal:POST ' + authorize + name, { keys: Object.keys(world.consent.get(name)) });
     }
     const accountId = operation.accountId, nonce = 'n'.repeat(22), expires = Date.now() + 600000;
-    const credentials = end => ({ accountId, nonce, expires: end, token: linkToken(harness.app.services.linkSecret, accountId, end, nonce) });
+    const { linkSecret } = harness.app.services;
+    const credentials = (end, named = nonce) => ({ accountId, nonce: named, expires: end, token: linkToken(linkSecret, accountId, end, named) });
+    const coded = (end, named = nonce) => ({ ...credentials(end, named), proofCode: linkProofCode(linkSecret, accountId, end, named) });
     const check = async (action, params, expected = {}, label) => {
       const body = await request(link + action, params);
       classify(discovered, 'portal:POST ' + link + action, body, 'answer');
@@ -572,14 +579,13 @@ async function drive(world, services, wallet, harness) {
       const issued = await check('challenge', { ...linked, address: signer.address });
       await check('complete', { ...linked, challengeId: issued.challengeId, signature: signer.signHex(issued.message) }, { alreadyLinked }, label);
     };
-    await check('view', {}, { state: 'invalid' });
-    await check('view', { ...credentials(expires), token: '' }, { state: 'invalid' }, '200-state-1');
-    await check('view', credentials(1), { state: 'expired' });
-    await check('view', credentials(expires), { state: 'valid' });
+    await check('view', coded(1), { state: 'expired' });
+    await check('view', coded(expires), { state: 'valid' });
     const second = 'm'.repeat(22), another = createEphemeralWallet();
     await complete(wallet, credentials(expires), true);
-    await complete(another, { ...credentials(expires), nonce: second, token: linkToken(harness.app.services.linkSecret, accountId, expires, second) }, false, '200-address,alreadyLinked,linked-1');
-    await check('view', credentials(expires), { state: 'used' }, '200-state-2');
+    await check('view', coded(expires, second), { state: 'valid' });
+    await complete(another, credentials(expires, second), false, '200-address,alreadyLinked,linked-1');
+    await check('view', coded(expires), { state: 'used' });
   }
 }
 
@@ -639,6 +645,7 @@ async function compose(env, mounted) {
   const portalEvidence = () => ({ protocol, paymentMode: 'simulated-fixture' });
   const purchases = { ...services.purchases, portalEvidence, planRunning: () => fixture.planRunning,
     issueApprovalChallenge: () => ({ message: text }), nativePaymentLane: () => ({ state: 'held' }),
+    nativePaymentLaneRead: async () => ({ record: { readback: true, retained: { stage: 'broadcast-accepted', hash: 'a'.repeat(64), nonce: 1 } } }),
     approve: () => ({ operation, ...(fixture.handoff ?? { payload: null, refused: 'payment_terms_cancelled' }) }), prepareHandoff: () => ({ operation, ...(fixture.handoff ?? { payload: { message: text } }) }),
     reportWalletResult: async () => result, agreementIdentity: () => ({ operation, message: text }),
     agreementPlan: () => ({ operation, request: { message: text } }), agreementSubmit: () => result,
@@ -704,11 +711,14 @@ async function compose(env, mounted) {
       if (!error && purchaseTools.includes(name)) tools[name].outputSchema.parse(answer.structuredContent);
       return answer;
     };
+    // The wallet link's cookie, kept as the page's browser keeps it.
+    const jar = new CookieJar();
     const request = async (path, params, status = 200) => {
       const url = path.replace(':id', operation.id);
-      const response = await fetch(origin + url, { method: 'POST', headers: { origin, connection: 'close', 'content-type': 'application/json' },
+      const response = await fetch(origin + url, { method: 'POST', headers: { origin, connection: 'close', 'content-type': 'application/json', cookie: jar.header(origin + url) },
         body: JSON.stringify(params ?? { token: stored.handoffToken, address: wallet.address, intent: world.intent, page: 'agreement' }) });
       const body = await response.json();
+      jar.store(response);
       assert.equal(response.status, status, url + ' ' + (body.error ?? ''));
       return body;
     };

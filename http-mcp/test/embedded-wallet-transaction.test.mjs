@@ -16,6 +16,7 @@ import { pathToFileURL } from 'node:url';
 import { loadConfig, ConfigError } from '../src/config.mjs';
 import { startHarness } from './helpers/harness.mjs';
 import { tool, seedSellerListing, linkedUser } from './helpers/flows.mjs';
+import { linkOverHttp } from './helpers/wallet-link.mjs';
 import { createEphemeralWallet } from './fixtures/wallet.mjs';
 import { createSdkWalletSession } from '../public/portal/embedded-wallet/sdk-provider.mjs';
 import { startSdkChainFixture } from './helpers/embedded-wallet-transaction-chain.mjs';
@@ -108,12 +109,8 @@ async function embedded(decide = () => true, DemosCtor = sdk.Demos) {
 // Links the embedded wallet to the user's account through the portal link API,
 // signing the server challenge with the real SDK session.
 async function linkEmbedded(user, wallet) {
-  const link = new URL((await tool(h, user, 'start_wallet_link')).linkUrl);
-  const f = new URLSearchParams(link.hash.slice(1));
-  const body = { accountId: f.get('a'), expires: Number(f.get('e')), nonce: f.get('n'), token: f.get('t') };
-  const challenge = await post(h.origin, '/portal/api/link/challenge', { ...body, address: wallet.address });
-  const signed = await wallet.session.request({ method: 'sign', params: [challenge.body.message] });
-  const done = await post(h.origin, '/portal/api/link/complete', { ...body, challengeId: challenge.body.challengeId, signature: signed.data.signature });
+  const signer = { address: wallet.address, signHex: async (message) => (await wallet.session.request({ method: 'sign', params: [message] })).data.signature };
+  const done = await linkOverHttp(h.origin, await tool(h, user, 'start_wallet_link'), signer);
   assert.equal(done.status, 200, JSON.stringify(done.body));
   assert.equal(done.body.address, wallet.address);
 }
