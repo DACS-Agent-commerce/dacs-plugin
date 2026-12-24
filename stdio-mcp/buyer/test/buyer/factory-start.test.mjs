@@ -1133,3 +1133,46 @@ test('the new purchase check calls the same wrapped verifier instance the protoc
   assert.ok(noted.length > 0);
   for (const pin of noted) assert.deepEqual(pin, pinOf(w.offers[0]));
 });
+
+test('each enrollment reader closes once', async t => {
+  const opened = [];
+  let atOpen = null, atProof = null;
+  const w = await createFactoryWorld(t, { enroll: () => atProof?.(), around: { openStdioEnrollmentSource(make, given) {
+    const source = make(given);
+    return { async openEnrollmentReader(...asked) {
+      await atOpen?.();
+      const reader = await source.openEnrollmentReader(...asked), seen = { claim: asked[0], closed: 0 };
+      opened.push(seen);
+      return { entriesFor: (...args) => reader.entriesFor(...args), close() { seen.closed++; return reader.close(); } };
+    } };
+  } } });
+  await w.factory.get();
+  const { verifier, binding, owner } = await w.port.ready();
+  await verifier.verify({ ...w.request, fresh: true });
+  assert.deepEqual(opened, [], 'no reader is open without a question about a seller');
+  const discover = async () => (await settle((async () => assertTp1Authority(binding, owner.currentLocal(), [SELLER.claim], DACS_SELLER_DISCOVERY_FORMAT))())).code;
+  const closedOnce = (count, name) => assert.deepEqual(opened.splice(0), Array(count).fill({ claim: SELLER.claim, closed: 1 }), name);
+
+  assert.deepEqual(await Promise.all([discover(), discover()]), [null, null]);
+  closedOnce(2, 'a read that succeeds');
+  atProof = () => ({ wrongKey: true });
+  assert.equal(await discover(), 'enrollment_unverified');
+  closedOnce(1, 'a proof that fails');
+
+  // The factory closes while one reader is being opened and another one reads.
+  const gates = { open: Promise.withResolvers(), proof: Promise.withResolvers() }, reached = { open: Promise.withResolvers(), proof: Promise.withResolvers() };
+  atProof = () => { reached.proof.resolve(); return gates.proof.promise; };
+  const reading = discover();
+  await reached.proof.promise;
+  atOpen = () => { reached.open.resolve(); return gates.open.promise; };
+  const opening = discover();
+  await reached.open.promise;
+  const closing = w.factory.close();
+  gates.open.resolve();
+  gates.proof.resolve();
+  const answers = await Promise.all([reading, opening, closing]);
+  assert.ok(answers.slice(0, 2).every(code => code !== null), 'a factory that closes admits nobody');
+  closedOnce(2, 'a factory that closes');
+  assert.notEqual(await discover(), null);
+  assert.deepEqual(opened, [], 'a closed factory opens no reader');
+});
