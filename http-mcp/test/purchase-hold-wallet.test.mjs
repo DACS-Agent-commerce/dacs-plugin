@@ -6,6 +6,7 @@ import { DEVNET_AGREEMENT_KIND, DEVNET_AGREEMENT_PROFILE } from '@kynesyslabs/da
 import { createIntentGate } from '../public/portal-intent/gate.mjs';
 import { DEVNET_SOURCE } from '../public/portal-intent/intent.mjs';
 import { runStart } from '../public/portal-intent/start-flow.mjs';
+import { sellerTextLine } from '../public/portal/seller-text.mjs';
 import { RELAY_ACCESS_HEADER, RELAY_PHASES } from '../src/wallet/relay-access.mjs';
 import { startHarness } from './helpers/harness.mjs';
 import { linkedUser } from './helpers/flows.mjs';
@@ -69,7 +70,11 @@ test('embedded wallet: a correct, verified testnet DEM Listing is still refused,
       if (status !== 200) throw Object.assign(new Error(answer.message), { code: answer.error });
       return answer;
     };
-    await assert.rejects(runStart({ id, token, address, gate, api, origin: h.origin }), { code: HELD });
+    const boundedJson = async (path, options) => {
+      const { status, body: json } = await postJson(h, path, JSON.parse(options.body), { origin: h.origin });
+      return { status, json };
+    };
+    await assert.rejects(runStart({ id, token, address, gate, api, origin: h.origin, sdk: true, boundedJson, sellerTextLine }), { code: HELD });
     check(0);
     for (const [route, body] of [['agreement/identity', { token, address }], ['agreement-create/claim', { token, challengeId: 'challenge', signature: 'signature', ...TEST_FEE_LIMIT }], ['handoff', { token }]]) {
       const { status, body: answer } = await postJson(h, `${page}/${route}`, body, { origin: h.origin });

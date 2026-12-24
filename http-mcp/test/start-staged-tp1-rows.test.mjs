@@ -243,6 +243,7 @@ test('boundedJson validators check every route shape, decode 409 write-fee-cap a
     ['forbidden showcaseProgress', (s) => ({ ...s, showcaseProgress: {} })],
     ['unreachable resign-delegation', (s) => ({ ...s, start: { ...s.start, resume: { kind: 'resign-delegation', next: null } } })],
     ['non-null delegation on failed', (s) => ({ ...s, start: { ...s.start, resume: { kind: 'failed', code: 'x', freshPurchase: true } } })],
+    ['null plannedNonce on live Start', (s) => ({ ...s, start: { ...s.start, wallet: { plannedNonce: null } } })],
     ['bad fee string', (s) => ({ ...s, paidWriteFeeCeilingOs: '0' })],
   ];
   for (const [label, mutate] of badStartCases) {
@@ -252,6 +253,48 @@ test('boundedJson validators check every route shape, decode 409 write-fee-cap a
     });
     await assert.rejects(runStart(w.runArgs()), { code: 'bounded_shape' }, label);
     assert.equal(w.dialogs.length, 0, label);
+  }
+
+  // Real server sends wallet: { plannedNonce: null } for failed and create-recovery Starts.
+  for (const resumeKind of ['failed-fresh', 'failed-vet', 'create-recovery']) {
+    const fx = await makeStagedFixture({ resumeKind });
+    const w = makeStagedWorld(fx, {
+      onStage: async () => ({ status: 200, json: { ...structuredClone(fx.answers.start.json), start: { ...structuredClone(fx.answers.start.json.start), wallet: { plannedNonce: null } } } }),
+    });
+    if (resumeKind.startsWith('failed-')) {
+      await assert.rejects(runStart(w.runArgs()), { name: 'IntentMismatch', field: 'bootstrap' });
+    } else {
+      await runStart(w.runArgs());
+      assert.equal(w.stage5Calls.length, 1);
+      assert.equal(w.stage5Calls[0].recovery, true);
+    }
+    assert.deepEqual([w.dialogs.length, w.signed.length], [0, 0]);
+  }
+
+  // Real server hyphenated SellerUnavailableError causes decode cleanly; arbitrary hyphenated causes remain refused.
+  for (const cause of ['response-auth', 'status-4xx', 'status-5xx', 'client-sign']) {
+    const fx = await makeStagedFixture({ resumeKind: 'reuse-delegation' });
+    const w = makeStagedWorld(fx, {
+      onStage: async () => ({ status: 503, json: { error: 'seller_unavailable', message: 'the seller did not answer', cause } }),
+    });
+    await assert.rejects(runStart(w.runArgs()), { code: 'seller_unavailable', cause });
+  }
+  {
+    const fx = await makeStagedFixture({ resumeKind: 'reuse-delegation' });
+    const w = makeStagedWorld(fx, {
+      onStage: async () => ({ status: 503, json: { error: 'seller_unavailable', message: 'the seller did not answer', cause: 'bad-cause' } }),
+    });
+    await assert.rejects(runStart(w.runArgs()), { code: 'bounded_shape' });
+  }
+
+  // Non-agreement_pending live Start answer refuses before step 2 dialog or "Nothing was paid" refusal.
+  {
+    const fx = await makeStagedFixture({ resumeKind: 'reuse-delegation' });
+    const w = makeStagedWorld(fx, {
+      onStage: async () => ({ status: 200, json: { ...structuredClone(fx.answers.start.json), status: 'payment_handoff' } }),
+    });
+    await assert.rejects(runStart(w.runArgs()), { name: 'IntentMismatch', field: 'purchase' });
+    assert.deepEqual([w.dialogs.length, w.signed.length], [0, 0]);
   }
 
   // Malformed 409 error code rejected before next stage.
@@ -433,9 +476,9 @@ test('mounted page sets sdk: true only for exact approved 8-member TP-1 boot ans
     assert.deepEqual(opened.map((o) => o.sdk), [true]);
   }
 
-  // Invalid / malformed / held / absent / wrong-origin / extra-key / fixture-chain answers -> pageSdk === null, zero approvals/signatures.
+  // Invalid / malformed / unrecognized-held / absent / wrong-origin / extra-key / fixture-chain answers -> pageSdk === null, zero approvals/signatures.
   const badProfiles = [
-    ['held', { ok: true, data: { writes: 'off-held', testnet: { profile: 'held', network: 'demos-testnet' } } }, true],
+    ['unrecognized held', { ok: true, data: { writes: 'off-held', testnet: { profile: 'held', network: 'demos-testnet' } } }, false],
     ['missing/failed', { ok: false, status: 500, data: {} }, false],
     ['empty object', { ok: true, data: {} }, false],
     ['extra key on tp1', { ok: true, data: { ...validTp1, extra: 1 } }, true],

@@ -9,6 +9,7 @@ const DEADLINE_SIGNED_MS = 10_000;
 const DEADLINE_UNSIGNED_STAGE3_MS = 65_000;
 const POLL_INTERVAL_MS = 2_000;
 const CODE = /^[a-z0-9_]{1,64}$/;
+const SELLER_UNAVAILABLE_CAUSES = new Set(['response-auth', 'status-4xx', 'status-5xx', 'client-sign']);
 const POSITIVE_OS = /^[1-9][0-9]*$/;
 const ERROR_KEYS = new Set(['error', 'message', 'cause', 'details', 'buyerFunding']);
 const FORBIDDEN_VIEW_KEYS = ['evidence', 'planRunning', 'autoAdvance', 'showcaseProgress'];
@@ -20,6 +21,7 @@ const exactKeys = (v, keys) => plain(v) && Object.keys(v).length === keys.length
 const safeInt = (v) => Number.isSafeInteger(v) && !Object.is(v, -0);
 const canonicalIso = (v) => typeof v === 'string' && Number.isFinite(Date.parse(v)) && new Date(Date.parse(v)).toISOString() === v;
 const isCode = (v, feeCap) => typeof v === 'string' && ((feeCap && v === 'write-fee-cap') || CODE.test(v));
+const isCause = (v) => isCode(v, false) || SELLER_UNAVAILABLE_CAUSES.has(v);
 const isErrorStatus = (s) => Number.isInteger(s) && s >= 400 && s < 600;
 const isDelegationPair = (d) => exactKeys(d, ['payload', 'message']) && plain(d.payload) && typeof d.message === 'string' && d.message.length > 0;
 const isDelivery = (d) => plain(d) && typeof d.id === 'string' && typeof d.state === 'string';
@@ -30,7 +32,7 @@ const isBundleWrap = (b) => exactKeys(b, ['bundle']) && plain(b.bundle);
 
 function isErrorBody(json) {
   return plain(json) && Object.keys(json).every((k) => ERROR_KEYS.has(k)) && isCode(json.error, true) && typeof json.message === 'string'
-    && (json.cause === undefined || isCode(json.cause, false))
+    && (json.cause === undefined || isCause(json.cause))
     && (json.details === undefined || plain(json.details)) && (json.buyerFunding === undefined || plain(json.buyerFunding));
 }
 
@@ -62,9 +64,12 @@ const acceptStart = (json, { status } = {}) => {
   if (isErrorStatus(status)) return isErrorBody(json);
   if (status !== 200 || !isStartView(json, ['start', 'paidWriteFeeCeilingOs']) || typeof json.paidWriteFeeCeilingOs !== 'string' || !POSITIVE_OS.test(json.paidWriteFeeCeilingOs)) return false;
   const s = json.start;
+  const over = s?.resume?.kind === 'failed' || s?.resume?.kind === 'create-recovery';
+  const walletOk = plain(s?.wallet) && (Object.keys(s.wallet).length === 0
+    || (exactKeys(s.wallet, ['plannedNonce']) && ((over && s.wallet.plannedNonce === null) || (safeInt(s.wallet.plannedNonce) && s.wallet.plannedNonce >= 0))));
   return exactKeys(s, ['intent', 'listing', 'delegation', 'wallet', 'resume'])
     && exactKeys(s.intent, ['id', 'expiresAt']) && typeof s.intent.id === 'string' && canonicalIso(s.intent.expiresAt)
-    && plain(s.listing) && plain(s.wallet) && (Object.keys(s.wallet).length === 0 || (exactKeys(s.wallet, ['plannedNonce']) && safeInt(s.wallet.plannedNonce) && s.wallet.plannedNonce >= 0))
+    && plain(s.listing) && walletOk
     && isValidResume(s.resume, s.delegation);
 };
 const acceptBegin = (json, { status } = {}) => (isErrorStatus(status) ? isErrorBody(json) : status === 200 && exactKeys(json, ['delegation']) && isDelegationPair(json.delegation));
@@ -84,7 +89,7 @@ const acceptSign = (json, { status } = {}) => (isErrorStatus(status) ? isErrorBo
 function decodeError(status, json, sellerTextLine) {
   const clean = sellerTextLine(json.message || `request failed (${status})`);
   if (json.error === 'session_gone_reapprove') return Object.assign(new Error('The seller session ended or changed. Prepare a new unpaid purchase and approve both its session request proof and start again.'), { code: 'session_gone_reapprove', status });
-  if (json.error === 'write-fee-cap') return Object.assign(new Error(`Fee ceiling exceeded: ${clean}`), { code: 'write-fee-cap', status });
+  if (json.error === 'write-fee-cap') return Object.assign(new Error(clean), { code: 'write-fee-cap', status });
   return Object.assign(new Error(clean), { code: json.error, status, ...(json.cause ? { cause: sellerTextLine(json.cause) } : {}) });
 }
 
@@ -166,6 +171,7 @@ export async function runStart({
     }
     if (resume?.kind === 'create-recovery') return stage5 ? await stage5({ id, token, address, gate, api, origin, view: started, start: started.start, recovery: true }) : started;
     if (resume?.kind === 'resign-delegation') throw new IntentMismatch('delegation', 'resigning a delegation for an existing purchase is not supported');
+    if (started.status !== 'agreement_pending') throw new IntentMismatch('purchase', 'this purchase is no longer awaiting an Agreement');
 
     let startData = started.start;
     if (resume?.kind === 'begin') {

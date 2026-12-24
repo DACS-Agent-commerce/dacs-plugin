@@ -170,7 +170,7 @@ test('noteIdentity refuses a second bundle after a signed, failed or noted prese
   const held = later(), asked = later();
   const failed = await started('open', { claimSignature: async () => { asked.resolve(); await held.promise; } });
   await failed.gate.checkChallenge(failed.challenge, failed.bundle);
-  const pending = assert.rejects(failed.gate.signIdentity(failed.bundle), mismatch('expiry'));
+  const pending = assert.rejects(failed.gate.signIdentity(failed.bundle, { message: failed.idMessage, submit: okSubmit }), mismatch('expiry'));
   await asked.promise;
   failed.time = failed.challenge.expiresAt;
   held.resolve();
