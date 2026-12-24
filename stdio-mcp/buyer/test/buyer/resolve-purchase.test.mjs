@@ -32,6 +32,8 @@ const NOTICE = 'Opening runs the same checks as starting the app. It can finish 
 const UNCLEAR = 'The records give no clear answer. I cannot offer a repair.', CANNOT = 'This command cannot repair these records. Keep all files and ask for help.';
 const CHANGED = 'Something changed or could not be read again. I did not apply this repair. Start the command again.';
 const UNCONFIRMED = 'I cannot confirm the result. Check the records again before another attempt.';
+const STOPPING = 'Stopping after this step.', INTERRUPTED = 'I cannot confirm the result of this repair. You can safely start this command again: it reads the records first.';
+const CUT = 'This step did not end in time, and I cannot confirm its result. The wallet lock may be left behind. Follow "Locks" in BUYER.md before you start again.';
 const QUESTION = 'To confirm exactly this, type the purchase ID. Press Enter to stop.', ASKS_NAME = 'Type your name for the record. Press Enter to stop.';
 const repaired = (part, id) => `Repaired ${part} for ${id}. Restart the app to check the whole purchase and any remaining hold.`;
 const keyOf = (id, stage) => JSON.stringify([id, stage]), stopped = () => { throw Error('stopped here'); };
@@ -236,8 +238,24 @@ async function runPtyPrompt(spec) {
   return JSON.parse(stdout);
 }
 
-/** Child runner for real-signal tests over the real journal, wallet lock, ledger and reservation lane. */
-async function signalRun({dir, keystorePath, id, moment, at, lines = [], useTty = false}) {
+/**
+ * Child runner for real-signal tests over the real journal, wallet lock, ledger and reservation lane. It prints READY and waits at `moment`,
+ * for good with `hangs`. At a moment that ends in `-end` it sends itself `sig` as the last thing the step does. Each line of the command goes
+ * to stdout at once as SAYS, also when `closedWindow` makes the terminal fail from the pause on, and EXIT names the timers and how long the
+ * one with `stopMs` waited.
+ */
+async function signalRun({dir, keystorePath, id, moment, at, lines = [], useTty = false, sig, stopMs, hangs = false, failsWith, closedWindow = false}) {
+  const timers = [], {setTimeout: startTimer} = globalThis;
+  globalThis.setTimeout = (work, ms, ...rest) => {
+    const entry = {ms, from: performance.now(), hasRef: null}, timer = startTimer(work, ms, ...rest);
+    timers.push(entry);
+    queueMicrotask(() => { entry.hasRef = timer.hasRef(); });
+    return timer;
+  };
+  process.on('exit', () => {
+    const own = timers.find(({ms}) => ms === stopMs);
+    writeSync(1, 'EXIT:' + JSON.stringify({timers: timers.map(({ms, hasRef}) => [ms, hasRef]), waited: own ? performance.now() - own.from : null}) + '\n');
+  });
   const {SpendLedger} = await import('../../../dist/spend.js');
   const {createPurchaseJournal} = await import('../../src/journal.mjs');
   const {createReservationLane} = await import('../../src/reservation-lane.mjs');
@@ -254,16 +272,30 @@ async function signalRun({dir, keystorePath, id, moment, at, lines = [], useTty 
       && bound?.operationId === expectedBinding.operationId && bound?.stage === expectedBinding.stage && bound?.reservedWriteId === expectedBinding.reservedWriteId,
   });
   const operation = {id, status: 'payment_uncertain', state: {protocol: {stage: 'payment-handoff'}}};
+  let isClosed = false;
   const pauseForSignal = async () => {
+    isClosed = closedWindow;
     process.stdout.write('READY\n');
+    if (hangs) {
+      setInterval(() => {}, 1000);
+      await new Promise(() => {});
+    }
     await once(process.stdin, 'data');
   };
-  let historyCalls = 0, updateCalls = 0;
+  let historyCalls = 0, updateCalls = 0, passes = 0;
   const wrappedJournal = {...journal, async updateUnderOwner(owner, mutator) {
     const res = await journal.updateUnderOwner(owner, mutator);
     updateCalls++;
-    if (moment === 'second-lock-repair' && updateCalls === 1) await pauseForSignal();
+    if (moment === 'second-lock-repair' && updateCalls === 1) {
+      await pauseForSignal();
+      if (failsWith) throw Object.assign(Error('forced failure'), {code: failsWith});
+    }
     return res;
+  }};
+  const countedJournal = {...journal, async withLock(work) {
+    const pass = ++passes, result = await journal.withLock(work);
+    if (moment === ['first-lock-end', 'second-lock-end'][pass - 1]) process.kill(process.pid, sig);
+    return result;
   }};
   const laneWithHook = createReservationLane({
     ledger, journal: wrappedJournal, clock: dateClock, currentHistorySeq: () => 5,
@@ -273,17 +305,22 @@ async function signalRun({dir, keystorePath, id, moment, at, lines = [], useTty 
   const waiting = [...lines], shown = [];
   const terminal = useTty
     ? {...createApprovalTerminal(), discardTerminalInput, readTerminalLine}
-    : {acquire: () => ({write: s => shown.push(s), close() {}}), discardTerminalInput() {}, readTerminalLine: () => waiting.shift() ?? null};
+    : {acquire: () => ({write(s) {
+      process.stdout.write('SAYS:' + JSON.stringify(s) + '\n');
+      if (isClosed) throw Object.assign(Error(UNAVAILABLE), {code: UNAVAILABLE});
+      shown.push(s);
+    }, close() {}}), discardTerminalInput() {}, readTerminalLine: () => waiting.shift() ?? null};
   const answer = await resolvePurchase({
-    args: [id], clock, terminal,
+    args: [id], clock, terminal, ...(stopMs && {stopMs}),
     loadSettings: async () => CONFIG,
     createColdStatus: () => async () => ({purchaseId: id, status: operation.status, stage: operation.state.protocol.stage}),
     async openPorts() {
       await journal.open();
       if (moment === 'open') await journal.withLock(pauseForSignal);
+      if (moment === 'open-end') process.kill(process.pid, sig);
       return {
         heldStep: () => UNMATCHED,
-        journal,
+        journal: countedJournal,
         ledger,
         lane: moment === 'second-lock-repair' ? laneWithHook : lane,
         readers: {
@@ -304,7 +341,7 @@ async function signalRun({dir, keystorePath, id, moment, at, lines = [], useTty 
       };
     },
   });
-  process.stdout.write('RESULT:' + JSON.stringify({answer, shown: shown.join('')}) + '\n');
+  process.stdout.write('RESULT:' + JSON.stringify({answer, passes, shown: shown.join('')}) + '\n');
   process.exitCode = answer === 'resolved' ? 0 : 1;
 }
 
@@ -1171,10 +1208,10 @@ test('only what is typed after each question counts on a real terminal, and the 
   });
 });
 
-test('real signals are caught while opening and during locked passes, leave no lock and no partial repair, and are not caught at the questions', async t => {
+/** Wallet files with a started settlement, and the child process that runs the command over them and gets a real signal. */
+async function signalWorld(t) {
   const {SpendLedger} = await import('../../../dist/spend.js');
   const {createPurchaseJournal} = await import('../../src/journal.mjs');
-  const launcher = fileURLToPath(new URL('../helpers/pty-launcher.py', import.meta.url));
   const id = purchaseId('sig'), address = '0x' + 'b'.repeat(64);
   const key = keyOf(id, 'payment'), settlementId = `${id}:payment:2:executed`, payParts = parts(PRICE, ceiling, 0n);
 
@@ -1198,34 +1235,53 @@ test('real signals are caught while opening and during locked passes, leave no l
     return {dir, keystorePath, journalPath, lockPath, ledgerPath, beforeJournal: readFileSync(journalPath, 'utf8'), beforeLedger: readFileSync(ledgerPath, 'utf8')};
   }
 
-  async function runSignalChild(fix, {moment, sig, lines = [NAME, id]}) {
-    const proc = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', self, 'signal-run', JSON.stringify({dir: fix.dir, keystorePath: fix.keystorePath, id, moment, at: AT, lines})], {
+  /**
+   * Sends `sig` when the child waits at `moment` and lets it go on once it has answered the signal or ended. With `hangs` the child never goes
+   * on and gets the signals of `again` too. At a moment that ends in `-end` the child sends `sig` itself. No child outlives 20 seconds.
+   */
+  async function runSignalChild(fix, {moment, sig, again = [], lines = [NAME, id], ...more}) {
+    const proc = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', self, 'signal-run', JSON.stringify({dir: fix.dir, keystorePath: fix.keystorePath, id, moment, sig, at: AT, lines, ...more})], {
       env: {PATH: process.env.PATH}, stdio: ['pipe', 'pipe', 'pipe'],
     });
     t.after(() => { if (proc.exitCode === null && proc.signalCode === null) proc.kill('SIGKILL'); });
     let stdout = '', stderr = '';
     proc.stderr.on('data', chunk => { stderr += chunk; });
     proc.stdin.on('error', () => {});
-    const closed = once(proc, 'close');
-    await Promise.race([
-      new Promise(resolve => {
-        const onData = chunk => { stdout += chunk; if (stdout.includes('READY\n')) { proc.stdout.off('data', onData); resolve(); } };
-        proc.stdout.on('data', onData);
-      }),
-      closed.then(([code, signal]) => assert.fail(`child ended before READY (${code}/${signal}): ${stderr}`)),
-    ]);
+    const limit = setTimeout(() => proc.kill('SIGKILL'), 20_000), closed = once(proc, 'close').finally(() => clearTimeout(limit));
     proc.stdout.on('data', chunk => { stdout += chunk; });
-    const lockedWhenSent = existsSync(fix.lockPath);
-    proc.kill(sig);
-    await new Promise(resolve => setTimeout(resolve, 50));
-    if (proc.exitCode === null && proc.signalCode === null) proc.stdin.end('go\n');
-    const [code, signal] = await closed;
-    const match = /RESULT:(\{.*\})\n/.exec(stdout);
-    return {code, signal, stderr, lockedWhenSent, lockedAfter: existsSync(fix.lockPath), result: match ? JSON.parse(match[1]) : null};
+    const printed = async text => { while (!stdout.includes(text)) await once(proc.stdout, 'data'); };
+    let lockedWhenSent = null;
+    if (!moment.endsWith('-end')) {
+      await Promise.race([printed('READY\n'), closed.then(([code, signal]) => assert.fail(`child ended before READY (${code}/${signal}): ${stderr}`))]);
+      lockedWhenSent = existsSync(fix.lockPath);
+      proc.kill(sig);
+      await Promise.race([printed(`SAYS:${JSON.stringify(STOPPING + '\n')}\n`), closed]);
+      for (const next of again) proc.kill(next);
+      if (!more.hangs && proc.exitCode === null && proc.signalCode === null) proc.stdin.end('go\n');
+    }
+    const [code, signal] = await closed, found = name => [...stdout.matchAll(new RegExp(`^${name}:(.*)$`, 'gm'))].map(([, value]) => JSON.parse(value));
+    return {code, signal, stderr, pid: proc.pid, lockedWhenSent, lockedAfter: existsSync(fix.lockPath), said: found('SAYS').map(line => line.trimEnd()), exit: found('EXIT')[0] ?? null, result: found('RESULT')[0] ?? null};
   }
+  /** The wallet lock can be taken again by a new process. */
+  async function canLock(fix) {
+    const next = createPurchaseJournal({keystorePath: fix.keystorePath});
+    await next.open();
+    await next.withLock(() => {});
+  }
+  /** Both files read as after one whole repair. */
+  function assertWholeRepair(fix, name) {
+    const journal = JSON.parse(readFileSync(fix.journalPath, 'utf8')), ledger = JSON.parse(readFileSync(fix.ledgerPath, 'utf8'));
+    assert.deepEqual([journal.resolutionAudit.map(a => a.state), journal.settlementIntents.map(s => s.state), ledger.keyedReservations[0].settlements.length], [['done'], ['done'], 1], name);
+  }
+  return {id, seedWallet, runSignalChild, canLock, assertWholeRepair};
+}
 
-  // 1. Signals during opening, first locked pass, and second locked pass before resolveMismatch: no lock stays, nothing more written, journal unchanged, exit != 0.
-  for (const [moment, sig] of [['open', 'SIGINT'], ['first-lock', 'SIGHUP'], ['second-lock-reread', 'SIGTERM']]) {
+test('real signals are caught while opening and during locked passes, leave no lock and no partial repair, and are not caught at the questions', async t => {
+  const {id, seedWallet, runSignalChild, canLock, assertWholeRepair} = await signalWorld(t);
+  const launcher = fileURLToPath(new URL('../helpers/pty-launcher.py', import.meta.url));
+
+  // 1. Signals during opening, first locked pass, and second locked pass before resolveMismatch: no lock stays, no later pass starts, nothing more written, journal unchanged, exit != 0.
+  for (const [moment, sig, passes] of [['open', 'SIGINT', 0], ['first-lock', 'SIGHUP', 1], ['second-lock-reread', 'SIGTERM', 2]]) {
     const fix = await seedWallet(moment);
     const res = await runSignalChild(fix, {moment, sig});
     assert.deepEqual([res.lockedWhenSent, res.lockedAfter, res.signal], [true, false, null], `${moment} (${sig}): ${res.stderr}`);
@@ -1234,10 +1290,11 @@ test('real signals are caught while opening and during locked passes, leave no l
     assert.equal(readFileSync(fix.ledgerPath, 'utf8'), fix.beforeLedger, `${moment}: ledger unchanged`);
     assert.ok(!res.result?.shown.includes('Repaired'), `${moment}: must not report repaired`);
     if (moment !== 'second-lock-reread') assert.ok(!res.result?.shown.includes(ASKS_NAME), `${moment}: must not prompt after signal`);
+    assert.deepEqual([res.result?.answer, res.result?.passes, res.said.at(-1)], ['stopped', passes, STOPPING], moment);
+    // Without a set time the end is forced after 30 seconds, and that timer keeps no process alive.
+    assert.deepEqual(res.exit.timers.filter(([ms]) => ms >= 1000), [[30_000, false]], moment);
     // A subsequent open + lock succeeds without journal_locked.
-    const next = createPurchaseJournal({keystorePath: fix.keystorePath});
-    await next.open();
-    await next.withLock(() => {});
+    await canLock(fix);
   }
 
   // 2. Signal during the second locked pass after resolveMismatch started: lock is released, journal finishes the whole repair (never left pending), nothing more written, exit != 0.
@@ -1247,14 +1304,8 @@ test('real signals are caught while opening and during locked passes, leave no l
     assert.deepEqual([res.lockedWhenSent, res.lockedAfter, res.signal], [true, false, null], res.stderr);
     assert.notEqual(res.code, 0, 'interrupted repair must exit non-zero');
     assert.ok(!res.result?.shown.includes('Repaired'), 'interrupted repair must write nothing more');
-    const afterJournal = JSON.parse(readFileSync(fix.journalPath, 'utf8'));
-    const afterLedger = JSON.parse(readFileSync(fix.ledgerPath, 'utf8'));
-    assert.deepEqual(afterJournal.resolutionAudit.map(a => a.state), ['done'], 'journal reads as after one whole repair, never pending');
-    assert.deepEqual(afterJournal.settlementIntents.map(s => s.state), ['done']);
-    assert.equal(afterLedger.keyedReservations[0].settlements.length, 1);
-    const next = createPurchaseJournal({keystorePath: fix.keystorePath});
-    await next.open();
-    await next.withLock(() => {});
+    assertWholeRepair(fix, 'journal reads as after one whole repair, never pending');
+    await canLock(fix);
   }
 
   // 3. Signal at the questions on a real terminal: nothing is caught, process stops immediately by the signal, no lock file exists.
@@ -1268,4 +1319,53 @@ test('real signals are caught while opening and during locked passes, leave no l
     assert.equal(readFileSync(fix.journalPath, 'utf8'), fix.beforeJournal);
     assert.equal(readFileSync(fix.ledgerPath, 'utf8'), fix.beforeLedger);
   }
+});
+
+test('a step that hangs after a signal is ended in time with code 1, and the guide\'s way out for a left lock fits', async t => {
+  const {seedWallet, runSignalChild, canLock} = await signalWorld(t), stopMs = 500;
+  for (const [moment, sig, again] of [['open', 'SIGINT', ['SIGINT']], ['first-lock', 'SIGHUP', ['SIGTERM', 'SIGHUP']], ['second-lock-reread', 'SIGTERM', ['SIGINT']], ['second-lock-repair', 'SIGINT', ['SIGINT', 'SIGTERM']]]) {
+    const fix = await seedWallet(moment), res = await runSignalChild(fix, {moment, sig, again, stopMs, hangs: true});
+    assert.deepEqual([res.code, res.signal, res.result], [1, null, null], `${moment}: ${res.stderr}`);
+    // The later signals neither ended it at once nor started a second timer.
+    assert.ok(res.exit.waited >= stopMs - 5, `${moment}: ended after ${res.exit.waited} ms`);
+    assert.deepEqual(res.exit.timers.filter(([ms]) => ms === stopMs), [[stopMs, false]], moment);
+    assert.deepEqual([res.said.filter(line => line === STOPPING).length, res.said.at(-1)], [1, CUT], moment);
+    // As after a kill: the lock names the process that is gone, refuses until the person removes it, and is the only thing in the way.
+    assert.deepEqual([res.lockedWhenSent, res.lockedAfter, JSON.parse(readFileSync(fix.lockPath, 'utf8')).pid], [true, true, res.pid], moment);
+    await assert.rejects(canLock(fix), {code: 'journal_locked'}, moment);
+    unlinkSync(fix.lockPath);
+    await canLock(fix);
+    assert.equal(readFileSync(fix.ledgerPath, 'utf8'), fix.beforeLedger, `${moment}: ledger unchanged`);
+  }
+});
+
+test('a signal in the last moment of the opening or of a pass still stops the command', async t => {
+  const {seedWallet, runSignalChild, canLock, assertWholeRepair} = await signalWorld(t);
+  for (const [moment, sig, passes] of [['open-end', 'SIGINT', 0], ['first-lock-end', 'SIGTERM', 1], ['second-lock-end', 'SIGHUP', 2]]) {
+    const fix = await seedWallet(moment), res = await runSignalChild(fix, {moment, sig}), isRepaired = moment === 'second-lock-end';
+    assert.deepEqual([res.code, res.signal, res.lockedAfter, res.result?.answer, res.result?.passes], [1, null, false, isRepaired ? 'check-again' : 'stopped', passes], `${moment}: ${res.stderr}`);
+    assert.equal(res.result?.shown.includes(ASKS_NAME), isRepaired, moment);
+    assert.deepEqual(res.said.slice(isRepaired ? -2 : -1), isRepaired ? [STOPPING, INTERRUPTED] : [STOPPING], moment);
+    if (isRepaired) assertWholeRepair(fix, moment);
+    else assert.deepEqual([readFileSync(fix.journalPath, 'utf8'), readFileSync(fix.ledgerPath, 'utf8')], [fix.beforeJournal, fix.beforeLedger], moment);
+    await canLock(fix);
+  }
+});
+
+test('after a signal during the repair the person is told that the result is not confirmed, and a closed window stops nothing', async t => {
+  const {seedWallet, runSignalChild, canLock, assertWholeRepair} = await signalWorld(t), moment = 'second-lock-repair', code = 'purchase_journal_commit_uncertain';
+  const whole = await seedWallet('told'), told = await runSignalChild(whole, {moment, sig: 'SIGINT'});
+  assert.deepEqual([told.code, told.signal, told.lockedAfter, told.result?.answer, told.said.slice(-2)], [1, null, false, 'check-again', [STOPPING, INTERRUPTED]], told.stderr);
+  assertWholeRepair(whole, 'told');
+
+  const failed = await seedWallet('code'), withCode = await runSignalChild(failed, {moment, sig: 'SIGTERM', failsWith: code});
+  assert.deepEqual([withCode.code, withCode.signal, withCode.lockedAfter, withCode.result?.answer, withCode.said.slice(-2)], [1, null, false, 'check-again', [STOPPING, `${INTERRUPTED} (${code})`]], withCode.stderr);
+  await canLock(failed);
+
+  // The terminal fails from the signal on. The step is still finished, the lock is given back and nothing is thrown.
+  const closed = await seedWallet('window'), unseen = await runSignalChild(closed, {moment, sig: 'SIGHUP', closedWindow: true});
+  assert.deepEqual([unseen.code, unseen.signal, unseen.lockedAfter, unseen.result?.answer], [1, null, false, 'check-again'], unseen.stderr);
+  assert.equal(unseen.stderr, `${UNAVAILABLE}: ${UNCONFIRMED}\n`);
+  assertWholeRepair(closed, 'window');
+  await canLock(closed);
 });

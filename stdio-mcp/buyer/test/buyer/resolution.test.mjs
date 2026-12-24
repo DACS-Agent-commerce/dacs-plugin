@@ -1000,3 +1000,12 @@ test('giving up an order record beside an open payment row allows other purchase
   await assert.rejects(run(wAnchor, owner => wAnchor.lane.reserveForPurchase(owner, order(purchase('f')))),
     err => err.code === 'purchase_budget_reconciliation_required' && err.step === 'older-ledger');
 });
+
+test('an open payment row beside a refused order record still needs its ledger record', async t => {
+  const w = await world(t);
+  await cutReservationBeforeDebit(w, PURCHASE, false);
+  await edit(w, doc => { doc.reservations.find(r => r.purchaseId === PURCHASE && r.stage === 'anchor').state = 'closed-refused'; });
+  assert.deepEqual([w.saved().reservations.map(r => [r.stage, r.state]), w.ledger.keyedAll()], [[['anchor', 'closed-refused'], ['payment', 'open']], []]);
+  await assert.rejects(run(w, owner => w.lane.reserveForPurchase(owner, order(OTHER))),
+    err => err.code === 'purchase_budget_reconciliation_required' && err.step === 'older-ledger');
+});

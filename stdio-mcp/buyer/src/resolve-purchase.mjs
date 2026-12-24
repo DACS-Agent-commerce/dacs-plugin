@@ -18,7 +18,7 @@ import {paymentIssued} from './purchase-store.mjs';
 import {UNSENT} from './reservation-lane.mjs';
 import {createPurchaseFactory, createPurchaseRuntime, resolutionPortsOf} from './runtime.mjs';
 
-const UNAVAILABLE = 'approval_terminal_unavailable', UNMATCHED = 'unmatched-reservation', SIGNALS = ['SIGINT', 'SIGTERM', 'SIGHUP'];
+const UNAVAILABLE = 'approval_terminal_unavailable', UNMATCHED = 'unmatched-reservation', SIGNALS = ['SIGINT', 'SIGTERM', 'SIGHUP'], STOP_MS = 30_000;
 const LINE_BYTES = 256, LINE_END = 10, NAME_LENGTH = 128, CONTROLS = /[\x00-\x1f\x7f-\x9f]/;
 /** The parts of a purchase in the order in which they are looked at. */
 const PARTS = {anchor: 'Order record', payment: 'Payment to the seller'};
@@ -44,6 +44,9 @@ const TEXT = {
   noId: 'The purchase ID was not typed. This command made no repair.',
   changed: 'Something changed or could not be read again. I did not apply this repair. Start the command again.',
   unconfirmed: 'I cannot confirm the result. Check the records again before another attempt.',
+  stopping: 'Stopping after this step.',
+  interrupted: 'I cannot confirm the result of this repair. You can safely start this command again: it reads the records first.',
+  cut: 'This step did not end in time, and I cannot confirm its result. The wallet lock may be left behind. Follow "Locks" in BUYER.md before you start again.',
 };
 const SAYS = {
   [REPLAY]: 'A settlement was started for this part, but the spending file does not show it.',
@@ -252,9 +255,11 @@ function requestOf({purchaseId, kind, stage, key, row, record, settlement, retai
  * - openPorts answers `{heldStep, journal, ledger, lane, settlementEvidence, readers, withSettlementHistory, close}`, all of one wallet. When it
  *   rejects it has closed what it opened.
  * The questions are asked with no lock held. What the person read is read again under a new lock, and only the same facts are repaired.
+ * A signal during the opening or a locked pass lets that step end and starts nothing new. If the command has not ended `stopMs` after the
+ * first signal, the process ends with code 1, and like a killed one it leaves the locks it holds. Only tests give `stopMs`.
  */
-export async function resolvePurchase({args, terminal, clock, loadSettings, createColdStatus, openPorts}) {
-  let lease, ports, answer, hasCalled = false, interrupted = false;
+export async function resolvePurchase({args, terminal, clock, loadSettings, createColdStatus, openPorts, stopMs = STOP_MS}) {
+  let lease, ports, answer, cutTimer, hasCalled = false, interrupted = false;
   try { lease = terminal.acquire(); } catch { console.error(`${UNAVAILABLE}: ${TEXT.noTerminal}`); return 'stopped'; }
   const say = text => lease.write(text + '\n'), ask = async question => {
     try { await terminal.discardTerminalInput(); } catch (cause) {
@@ -263,10 +268,20 @@ export async function resolvePurchase({args, terminal, clock, loadSettings, crea
     say(question);
     return terminal.readTerminalLine();
   };
+  // Outside the steps nothing catches what a closed window throws.
+  const trySay = text => { try { say(text); } catch {} };
+  // One key press can arrive twice, so a later signal changes nothing.
+  function onSignal() {
+    if (interrupted) return;
+    interrupted = true;
+    cutTimer = setTimeout(() => { trySay(TEXT.cut); process.exit(1); }, stopMs).unref();
+    trySay(TEXT.stopping);
+  }
   async function deferSignals(work) {
-    const onSignal = () => { interrupted = true; };
     for (const signal of SIGNALS) process.on(signal, onSignal);
     try { return await work(); } finally {
+      // Node delivers a signal between two turns. One that came during the last turn of the step still counts.
+      for (let turn = 0; turn < 2; turn++) await new Promise(setImmediate);
       for (const signal of SIGNALS) process.off(signal, onSignal);
     }
   }
@@ -294,10 +309,12 @@ export async function resolvePurchase({args, terminal, clock, loadSettings, crea
         await ports.lane.resolveMismatch(owner, requestOf(reading, assertion, outcome));
       })));
     } catch (error) {
-      if (interrupted) return hasCalled ? 'check-again' : 'stopped';
-      throw hasCalled ? new Ending(withCode(TEXT.unconfirmed, error), 'check-again') : new Ending(withCode(TEXT.changed, error));
+      if (hasCalled) throw new Ending(withCode(interrupted ? TEXT.interrupted : TEXT.unconfirmed, error), 'check-again');
+      if (interrupted) return 'stopped';
+      throw new Ending(withCode(TEXT.changed, error));
     }
-    if (interrupted) return hasCalled ? 'check-again' : 'stopped';
+    if (interrupted && hasCalled) throw new Ending(TEXT.interrupted, 'check-again');
+    if (interrupted) return 'stopped';
     say(`Repaired ${PARTS[shown.stage]} for ${purchaseId}. Restart the app to check the whole purchase and any remaining hold.`);
     return 'resolved';
   }
@@ -308,13 +325,14 @@ export async function resolvePurchase({args, terminal, clock, loadSettings, crea
     try { answer = await steps(); } catch (error) {
       if (!(error instanceof Ending)) throw error;
       ({answer} = error);
-      if (!interrupted) say(error.message);
+      if (!interrupted || hasCalled) say(error.message);
     }
   });
   const untold = failures.length;
   await attempt(() => ports?.close());
   const isUncertain = hasCalled || answer === 'check-again' || failures.length > untold;
   await attempt(() => lease.close());
+  clearTimeout(cutTimer);
   if (!failures.length) return answer;
   const {code} = failures[0], text = isUncertain ? TEXT.unconfirmed : TEXT.terminalFailed;
   console.error(code === UNAVAILABLE ? `${code}: ${text}` : text);

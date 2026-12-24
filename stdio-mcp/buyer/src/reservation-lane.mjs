@@ -329,7 +329,8 @@ export function createReservationLane(options) {
    * An intent is linked or bound, left open alone after a refused second debit, or a move marked done, only after the ledger is on disk,
    * and no record is ever removed. One that the ledger lacks therefore shows a missing or older ledger file. Its totals are too low,
    * so no debit is added and none moves to another day. A done move of `purchaseId` itself does not count here: `compare` decides whether
-   * that purchase may repair it.
+   * that purchase may repair it. The one exception for a row left open alone is an unbound payment beside an order record that a person gave
+   * up as never written: the order record is debited first, so neither had a debit. Beside a refused order record the payment still counts.
    */
   function requireCurrentLedger(purchaseId) {
     const records = ledger.keyedAll(), {reservations, moves} = journal.liveView(), own = STAGES.map(stage => stageKey(purchaseId, stage));
