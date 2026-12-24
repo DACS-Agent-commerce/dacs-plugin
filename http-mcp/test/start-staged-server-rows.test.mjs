@@ -16,6 +16,7 @@ const { createAgreementCreateRouter } = await import('../src/portal/agreement-cr
 const { tp1WireProfile } = await import('../public/portal/tp1-profile.mjs');
 const { createChallengeService } = await import('../src/wallet/challenges.mjs');
 const { createRelayAccess } = await import('../src/wallet/relay-access.mjs');
+const { createSignedLaneReader } = await import('../src/wallet/signed-relay-admission.mjs');
 const { startHarness } = await import('./helpers/harness.mjs');
 const { linkedUser } = await import('./helpers/flows.mjs');
 const { accountOf, loadedOn, openClientService, postJson, routedFetch, seedHandoffPurchase, tp1Node } = await import('./helpers/switch-on-world.mjs');
@@ -116,7 +117,7 @@ test('the base pass route accepts a Start record marked for recovery and refuses
   const world = await stagedWorld(t), now = () => world.clock.at;
   await world.start();
   world.saveThrough('signatures');
-  const delivery = createAgreementCreateDelivery({ db: world.db, starts: world.starts, now, gates: { purchasesOn: () => true, stopped: () => false, bindingCause: () => null, pathHeld: () => false } });
+  const delivery = createAgreementCreateDelivery({ db: world.db, starts: world.starts, now, signedLane: createSignedLaneReader({ db: world.db }), gates: { purchasesOn: () => true, stopped: () => false, bindingCause: () => null, pathHeld: () => false } });
   const relayAccess = createRelayAccess({ db: world.db, now }), mintRelay = () => relayAccess.mint({ operationId: world.id, phases: ['rpc'], expiresAt: world.record().expiresAt });
   Object.defineProperty(world, 'delivery', { get: () => delivery.forOperation(world.id) });
   await delivery.walletFactoryFor(world.id)({ anchorJournal: null }).request({ method: 'sendTransaction', params: [{ kind: DEVNET_AGREEMENT_KIND, profile: DEVNET_AGREEMENT_PROFILE, network: world.row().terms.network, owner: world.wallet.claim,

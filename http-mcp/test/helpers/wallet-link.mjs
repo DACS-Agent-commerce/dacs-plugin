@@ -45,18 +45,26 @@ export async function openWalletLink(page, { linkUrl, proofCode }) {
 }
 
 /**
- * Signs `wallet` ({ address, signHex }) in at the app's own authorization server and gives a Playwright `context` that sign-in.
- * Returns the wallet's account. Call it after the wallet is linked or seeded, since an unknown wallet gets a new account, and
- * before the first snapshot of the rows.
+ * Signs `wallet` ({ address, signHex }) in at the app's own authorization server. Returns `{ accountId, jar }`: the wallet's account
+ * and the cookies of that sign-in. An unknown wallet gets a new account.
+ */
+export async function signInWallet(h, wallet) {
+  const scope = 'dacs.account.read', provider = new TestOAuthProvider({ scope }), jar = new CookieJar(), fetchImpl = publicFetch(h);
+  assert.equal(await auth(provider, { serverUrl: h.config.mcpUrl, scope, fetchFn: fetchImpl }), 'REDIRECT');
+  await completeAuthorizationInBrowser({ authorizationUrl: provider.authorizationUrl, wallet, origin: h.config.publicOrigin, jar, fetchImpl });
+  return { accountId: h.app.services.accounts.walletOwner(wallet.address), jar };
+}
+
+/**
+ * Gives a Playwright `context` the sign-in of `wallet` (signInWallet) and returns the wallet's account. Call it after the wallet
+ * is linked or seeded, since an unknown wallet gets a new account, and before the first snapshot of the rows.
  */
 export async function signInPage(context, h, wallet) {
-  const scope = 'dacs.account.read', provider = new TestOAuthProvider({ scope }), jar = new CookieJar(), fetchImpl = publicFetch(h), origin = h.config.publicOrigin;
-  assert.equal(await auth(provider, { serverUrl: h.config.mcpUrl, scope, fetchFn: fetchImpl }), 'REDIRECT');
-  await completeAuthorizationInBrowser({ authorizationUrl: provider.authorizationUrl, wallet, origin, jar, fetchImpl });
+  const { accountId, jar } = await signInWallet(h, wallet), origin = h.config.publicOrigin;
   const held = new Map([...jar.cookies.values()].map(({ name, value }) => [name, value]));
   await context.addCookies(['_session', '_session.sig'].map((name) => {
     assert.ok(held.get(name), `the sign-in sets ${name}`);
     return { name, value: held.get(name), url: origin, httpOnly: true, secure: origin.startsWith('https:'), sameSite: 'Lax' };
   }));
-  return h.app.services.accounts.walletOwner(wallet.address);
+  return accountId;
 }

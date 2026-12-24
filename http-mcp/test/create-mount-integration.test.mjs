@@ -26,6 +26,7 @@ import { createEnabledApp } from '../src/sdk/enabled-bin-startup.mjs';
 import { prepareSwitchOnOwner } from '../src/sdk/switch-on.mjs';
 import { createLogger } from '../src/util/log.mjs';
 import { RELAY_ACCESS_HEADER } from '../src/wallet/relay-access.mjs';
+import { createSignedLaneReader } from '../src/wallet/signed-relay-admission.mjs';
 import { createEphemeralWallet } from './fixtures/wallet.mjs';
 import { admittedSessionWorld } from './helpers/admitted-session.mjs';
 import { databaseRows } from './helpers/database-rows.mjs';
@@ -164,7 +165,7 @@ async function retainedOffApp(t) {
   const purchase = seedHandoffPurchase(h, { accountId, wallet, jobId, status: 'agreement_pending', terms: { network: 'testnet' }, state: { protocol: { stage: 'agreement-signing' } } });
   const { db, services: { ops, switchOn: { starts }, clientJournal } } = h.app;
   const gates = { purchasesOn: () => true, stopped: () => false, bindingCause: () => null, pathHeld: () => false };
-  const delivery = createAgreementCreateDelivery({ db, starts, gates });
+  const delivery = createAgreementCreateDelivery({ db, starts, gates, signedLane: createSignedLaneReader({ db }) });
   const request = { kind: DEVNET_AGREEMENT_KIND, profile: DEVNET_AGREEMENT_PROFILE, artifactKind: 'Agreement', network: 'testnet', owner: `did:demos:agent:${wallet.slice(2)}`,
     jobId, logicalAddress: 'agreement', contentHash: 'content', envelopeHash: 'envelope', transaction: { content: ['exact request'] } };
   const answer = await delivery.walletFactoryFor(purchase.id)().request({ method: 'sendTransaction', params: [request] }, TEST_FEE_LIMIT);
@@ -257,6 +258,7 @@ test("the enabled CREATE mount receives the descriptor's Start, delivery and rel
   assert.ok(create.starts === switchOn.starts, 'the descriptor\'s Start');
   assert.ok(create.delivery === switchOn.delivery, 'the descriptor\'s delivery');
   assert.ok(create.relayAccess === switchOn.relayAccess, 'the descriptor\'s relay');
+  assert.ok(portal.journal && portal.journal === h.app.services.clientJournal, 'the portal reads the one wallet journal');
   assertShared(portal, create);
   assertSubstitutesRefused(portal, create);
 });

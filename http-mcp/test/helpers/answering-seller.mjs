@@ -30,10 +30,10 @@ const digest = value => sha256Hex(canonicalize(value));
 // JSON escapes a quote, so each one costs two bytes, and more again in every string that holds the JSON.
 const quotes = room => '"'.repeat(Math.floor(room / 2)) + 'x'.repeat(room % 2);
 
-/** What each side derives the Agreement from. The seller calls this with its own Listing, not with the buyer's proposal. */
-export function agreementInput({ listing, buyerBundle, jobId, generatedAt, vetNote = '' }) {
+/** What each side derives the Agreement from. The seller calls this with its own Listing, not with the buyer's proposal. With `signedVet` the Vet references name the seller as their signer. */
+export function agreementInput({ listing, buyerBundle, jobId, generatedAt, vetNote = '', signedVet = false }) {
   const { identity } = listing.seller;
-  const vetRecordRef = claim => ({ anchor: { kind: 'storage-program', locator: compositeVerificationAddress(jobId, claim) + vetNote }, contentHash: sha256Hex('TEST-no-vet-record') });
+  const vetRecordRef = claim => ({ anchor: { kind: 'storage-program', locator: compositeVerificationAddress(jobId, claim) + vetNote }, contentHash: sha256Hex('TEST-no-vet-record'), ...(signedVet ? { signer: identity.presentedBy } : {}) });
   return { jobId, verifiedListing: { disposition: 'verified', listing, pin: pinOf(listing) }, selectedRail: RAIL, generatedAt,
     buyer: { identityBundle: buyerBundle, vetRecordRef: vetRecordRef(buyerBundle.presentedBy) },
     seller: { identityBundle: identity, vetRecordRef: vetRecordRef(identity.presentedBy) },
@@ -50,13 +50,14 @@ function assertPresented(bundle) {
  * `node` the storage node that holds the buyer's Agreement and gets the seller's commitment. `agreementBytes` is the size of each
  * signed Agreement, by default the size its terms need. `price` is the Listing's price in DEM, by default the fixture's, and
  * `limits` the buyer's limits its receipt reserves. `answer` serves `serveSeller`, `inputFor` returns what an Agreement is
- * derived from, and `openSession` returns what a purchase saves when its buyer opens a session with this seller.
+ * derived from, and `openSession` returns what a purchase saves when its buyer opens a session with this seller. `signedVet` is as
+ * for `agreementInput`.
  */
-export function createAnsweringSeller({ held, clock, node, agreementBytes, price, limits = BUYER_LIMITS }) {
+export function createAnsweringSeller({ held, clock, node, agreementBytes, price, limits = BUYER_LIMITS, signedVet = false }) {
   const wallet = createEphemeralWallet(), { claim } = wallet, { binding, currentLocal } = held.admission, now = clock.now();
   const { schemaUrl, vetNote } = agreementBytes ? agreementPadding(wallet, now, agreementBytes) : {};
   const listing = fixtureListing(wallet, { now, publicEndpoint: SELLER_ENDPOINT, schemaUrl, ...(price ? { price } : {}) }), listingPin = pinOf(listing);
-  const inputFor = (buyerBundle, jobId, generatedAt) => agreementInput({ listing, buyerBundle, jobId, generatedAt, vetNote });
+  const inputFor = (buyerBundle, jobId, generatedAt) => agreementInput({ listing, buyerBundle, jobId, generatedAt, vetNote, signedVet });
   const sessions = new Map(), commands = [];
 
   async function openSession({ buyer, jobId }) {

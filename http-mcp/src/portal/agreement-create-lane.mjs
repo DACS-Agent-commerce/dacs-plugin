@@ -1,6 +1,23 @@
+import { canonicalize } from '@kynesyslabs/dacs';
+
 /** The client identifies a wallet lane by this ordered JSON tuple. */
 export function walletLane({ network, chainIdentity, address }) {
   return JSON.stringify([network, chainIdentity, address]);
+}
+
+/** Encodes `value` canonically except `preserve` (a plain object whose key order is kept and must survive JSON.parse). */
+export function canonicalWithPreserved(value, preserve) {
+  if (!preserve || typeof preserve !== 'object' || Array.isArray(preserve)) return canonicalize(value);
+  canonicalize(preserve);
+  const exact = JSON.stringify(preserve);
+  if (typeof exact !== 'string' || JSON.stringify(JSON.parse(exact)) !== exact) throw new TypeError('non-roundtripping key order');
+  const walk = (v) => {
+    if (v === preserve) return exact;
+    if (v === null || typeof v !== 'object') return canonicalize(v);
+    if (Array.isArray(v)) return '[' + v.map(walk).join(',') + ']';
+    return '{' + Object.keys(v).sort().map((k) => JSON.stringify(k) + ':' + walk(v[k])).join(',') + '}';
+  };
+  return walk(value);
 }
 
 const walletKey = lane => 'sr2/wallet/' + lane;

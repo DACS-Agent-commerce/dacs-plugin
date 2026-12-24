@@ -318,7 +318,7 @@ test('a CREATE request, its challenge and its journal belong to one buyer', asyn
     assert.deepEqual(await readOwn(), { status: 200, body: { record: null } }, 'the own journal is still readable');
     // The old Start is gone for everyone, and what could act is held for the owner.
     for (const [purchase, start] of [[mine, own.start], [mine, other.start], [mine, UNKNOWN_START]]) await refused(purchase.id, 'agreement-create/challenge', { token: purchase.token, start }, 'start_not_live', 409);
-    for (const action of ['agreement/identity', 'agreement/plan', 'agreement/sign', 'completion/request', 'handoff']) {
+    for (const action of ['agreement/identity', 'agreement/plan', 'agreement/sign', 'protocol/recheck', 'completion/request', 'handoff']) {
       const answer = await withoutEffect(h, counters, action, () => act(h, mine.id, action, { token: mine.token, address: a.address }));
       assert.deepEqual([answer.status, answer.body.error], [409, 'recovery_held'], action);
     }
