@@ -578,7 +578,7 @@ Files: 1044 (verbatim 374, edited 242, changed here 119, added 309).
 | `http-mcp/test/helpers/current-broker-interactions.mjs` | `2926448f6d3377e2de395be177a6bd71aa9ba92e` | verbatim |
 | `http-mcp/test/helpers/dacs-storage-anchor-wallet-fixture.mjs` | `3cf0a03c7e07b1b45648546f6749bfdefce362ff` | changed here after a verbatim import: the simulated node answers `getLastBlockNumber`, with the height and activation height a test sets |
 | `http-mcp/test/helpers/decline-race-child.mjs` | `bf271b7d77686b4fa40e1d7cd02e96da85e1d542` | added: the second process of the race between No and the fetch |
-| `http-mcp/test/helpers/declined-payment-world.mjs` | `83dd3693f8bd5785d65def75a91edb5019fb6a76` | added: one buyer's purchases from the payment handoff on, over the enabled app |
+| `http-mcp/test/helpers/declined-payment-world.mjs` | `85bb77ebe7b2ea7a54ee57795b00feb972ab3f69` | added: one buyer's purchases from the payment handoff on, over the enabled app |
 | `http-mcp/test/helpers/devnet-agreement-transport-flow.mjs` | `a49879d76bdd034101f29e777aa2f18859967e2e` | verbatim |
 | `http-mcp/test/helpers/devnet-agreement-transport-harness.mjs` | `914e4bc7544d69a2c3db3a539a3591a6409edc8a` | verbatim |
 | `http-mcp/test/helpers/devnet-agreement-transport-repeat.mjs` | `ccae92ecda1e6b7b506f5d930e4acab475cc90f7` | verbatim |
