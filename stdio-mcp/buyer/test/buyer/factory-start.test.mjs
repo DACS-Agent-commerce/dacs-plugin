@@ -1454,14 +1454,16 @@ test("a signature inside the step's deadline goes through and one after it refus
     await buyOnce(w);
     assert.equal(w.sigs.messages - w.sigs.logins, 4);
   });
-  // The step ends thirty minutes after the purchase was prepared.
-  for (const [name, { ms, at, signed }] of Object.entries({
+  // The step ends thirty minutes after the purchase was prepared. `counted` moves the counter that no one can set.
+  for (const [name, { ms, at, counted = 0, signed }] of Object.entries({
     'the calendar passes the deadline between two signatures': { ms: 31 * 60_000, at: 'expect', signed: 1 },
     'the calendar passes the deadline while the node answers': { ms: 31 * 60_000, at: 'answered', signed: 1 },
     'the calendar goes back between two signatures': { ms: -10_000, at: 'expect', signed: 1 },
+    'the calendar stands still while the counter goes on': { ms: -6_000, at: 'expect', counted: 6_000, signed: 1 },
   })) await t.test(name, async t => {
-    const refused = [];
+    const refused = [], { now } = performance;
     let isMoved = false;
+    t.mock.method(performance, 'now', () => now.call(performance) + (isMoved ? counted : 0));
     const w = await createFactoryWorld(t, { around: aroundGuard({ refused, seen(check) { if (check === at && w.sigs.messages === signed && !isMoved) { isMoved = true; w.later(ms); } } }) });
     await settle((await w.factory.get()).adapter.buy(w.request));
     await Promise.allSettled(w.visits);

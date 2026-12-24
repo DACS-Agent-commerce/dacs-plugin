@@ -532,6 +532,9 @@ test('the largest journal records reopen whole and an extra byte leaves them unc
   await t.test('256 KiB in each of 128 records, for the wallet and for its history', async t => {
     const w = await sendWorld(t), first = await w.open(), rows = new Map(['native/', 'eb/'].flatMap(space => Array.from({length: 128}, (_, i) => [`${space}${i}/`.padEnd(512, 'k'), record(`the end of ${space}${i}`, 262_097)])));
     assert.ok([...rows].every(([key, value]) => Buffer.byteLength(key) === 512 && sizeOf(value) === 262_144));
+    // In a journal with room for it, only its own length refuses a value.
+    await assert.rejects(first.put('native/longer', record('longer', 262_098)), {code: 'journal-capacity'});
+    assert.deepEqual(await first.entries(), []);
     for (const [key, value] of rows) await first.put(key, value);
     first.close();
     /** Every record as it was written, read one by one and together. A difference is too long to print. */
