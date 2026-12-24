@@ -162,8 +162,11 @@ function matchesBase(retained, signed, wallet, create) {
     if (signed.custom_charges !== null) return false;
     added.push('custom_charges');
   }
-  const retainedKeys = record(retained) && Object.hasOwn(retained, 'reference_block') ? [...keys, 'reference_block'] : keys;
+  const retainedKeys = [...keys,
+    ...(record(retained) && create && Object.hasOwn(retained, 'from_ed25519_address') ? ['from_ed25519_address'] : []),
+    ...(record(retained) && Object.hasOwn(retained, 'reference_block') ? ['reference_block'] : [])];
   if (!exact(retained, retainedKeys) || !exact(signed, [...keys, ...added]) || !heightMatches(retained, signed)) return false;
+  if (create && Object.hasOwn(retained, 'from_ed25519_address') && !sameWallet(retained.from_ed25519_address, wallet)) return false;
   const fee = retained.transaction_fee;
   return feeShape(fee) && fee.network_fee === 0 && fee.rpc_fee === 0 && fee.additional_fee === 0
     && sameWallet(retained.from, wallet) && sameWallet(signed.from, wallet) && sameWallet(signed.from_ed25519_address, wallet)

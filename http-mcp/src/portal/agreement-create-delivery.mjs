@@ -7,7 +7,7 @@
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { canonicalize, sha256Hex } from '@kynesyslabs/dacs';
 import { agreementRequestHash, DEVNET_AGREEMENT_KIND, DEVNET_AGREEMENT_PROFILE, OperationError } from '@kynesyslabs/dacs-client';
-import { walletLane } from './agreement-create-lane.mjs';
+import { canonicalWithPreserved, walletLane } from './agreement-create-lane.mjs';
 import { signedStageMatchesRetained } from './signed-stage-proof.mjs';
 import { transaction } from '../store/database.mjs';
 
@@ -136,7 +136,8 @@ export function createAgreementCreateDelivery({ db, starts, gates, now = () => D
   const events = deliveryId => eventRows.all(deliveryId).map(row => ({ seq: row.seq, kind: row.kind, body: JSON.parse(row.body), createdAt: row.created_at }));
   function append(deliveryId, kind, body) {
     const seq = (db.prepare('SELECT max(seq) AS seq FROM agreement_create_events WHERE delivery_id = ?').get(deliveryId).seq ?? 0) + 1;
-    eventInsert.run(deliveryId, seq, kind, canonicalize(body), new Date(now()).toISOString());
+    const preserve = kind === 'browser-stage' ? body?.record?.signedTransaction?.content : null;
+    eventInsert.run(deliveryId, seq, kind, canonicalWithPreserved(body, preserve), new Date(now()).toISOString());
     return seq;
   }
   // The purchase path is held unless its gate answers exactly false.

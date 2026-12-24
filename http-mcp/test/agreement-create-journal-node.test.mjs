@@ -91,13 +91,17 @@ const NETWORK = TP1_APPROVED_IDENTITY_RECORD.network;
 const REPLY_MAX_BYTES = AGREEMENT_CREATE_JOURNAL_MAX_BYTES + AGREEMENT_CREATE_FINISH_HEADROOM_BYTES + 26;
 const TEST_PHRASE = Array(11).fill('abandon').concat('about').join(' ');
 
-// Reorders every object's own keys in reverse at all depths so JSON.stringify differs while canonicalValue matches.
-function reverseKeys(value) {
-  if (Array.isArray(value)) return value.map(reverseKeys);
-  if (value !== null && typeof value === 'object') {
-    return Object.fromEntries(Object.keys(value).reverse().map((k) => [k, reverseKeys(value[k])]));
-  }
-  return value;
+// Reorders top-level and nested object keys in reverse except `signedTransaction.content`,
+// which must keep its signed key order so hash and signature remain valid over the readback.
+function reverseKeys(value, keep = false) {
+  if (keep || value === null || typeof value !== 'object') return value;
+  if (Array.isArray(value)) return value.map((item) => reverseKeys(item, false));
+  return Object.fromEntries(Object.keys(value).reverse().map((k) => [
+    k,
+    k === 'signedTransaction' && value[k] && typeof value[k] === 'object'
+      ? Object.fromEntries(Object.keys(value[k]).reverse().map((sk) => [sk, reverseKeys(value[k][sk], sk === 'content')]))
+      : reverseKeys(value[k], false),
+  ]));
 }
 
 // Scripted TP-1 node answering reads, confirmTx, broadcastTx, inclusion status and storage-program readback.
@@ -1178,9 +1182,8 @@ test('pre-sign size check, adapter over-limit check, reply cap, and full install
     const reqText = new TextDecoder('utf-8', { fatal: true }).decode(Buffer.from(claimed.request, 'base64'));
     assert.equal(sha256Hex(reqText), claimed.delivery.requestHash);
 
-    // Run real browser wallet pass using bound adapter.
-    // Note: demos-sr2-adapter.mjs checks sha256Hex(JSON.stringify(c)) === signed.hash after canonical journal storage,
-    // so the signing runtime below orders tx.content canonically before hashing and signing (matching create-evidence-world.mjs).
+    // Test helper subclass: sorts tx.content canonically before hashing and signing.
+    // Unsorted real Demos.sign() key-order coverage is in test/agreement-create-signed-form.test.mjs.
     const CanonicalDemos = class extends d.DriverDemos {
       async sign(tx, opts) {
         const origSign = this.crypto.sign.bind(this.crypto);

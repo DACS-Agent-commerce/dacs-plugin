@@ -18,8 +18,9 @@ export function createAgreementCreateJournal({ purchaseId, token, journalCapabil
   };
   async function post(op, lane, record) {
     requireLane(lane);
+    const preserve = op === 'put' && plain(record?.signedTransaction?.content) ? new Set([record.signedTransaction.content]) : undefined;
     let body;
-    try { body = canonicalValue(op === 'put' ? { token, op, lane, record } : { token, op, lane }); }
+    try { body = canonicalValue(op === 'put' ? { token, op, lane, record } : { token, op, lane }, preserve); }
     catch { throw fail('journal_error', 'the purchase journal request could not be serialized'); }
     if (utf8Length(body) > AGREEMENT_CREATE_JOURNAL_MAX_BYTES) throw fail('journal_envelope_too_large', 'the purchase journal request exceeds the maximum size');
     const accept = (json, { status } = {}) => {

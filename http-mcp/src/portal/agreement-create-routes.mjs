@@ -4,18 +4,20 @@ import { OperationError } from '../operations.mjs';
 import { ChallengeError, PURPOSES } from '../wallet/challenges.mjs';
 import { RELAY_PHASES, RelayAccessError } from '../wallet/relay-access.mjs';
 import { CREATE_JOURNAL_HEADER } from './agreement-create-delivery.mjs';
+import { canonicalWithPreserved } from './agreement-create-lane.mjs';
 import { signedGrantRefusal } from './signed-grant-refusal.mjs';
 
 const BODY_LIMIT = 64 * 1024;
 const fail = code => { throw new OperationError(code, code); };
 
-/** Returns the canonical object or throws invalid_request before any state read. */
-export function readCanonicalBody(req, members) {
+/** Returns the canonical object (optionally keeping one object's round-tripping key order) or throws invalid_request. */
+export function readCanonicalBody(req, members, preserve) {
   try {
     const body = JSON.parse(req.body.toString('utf8'));
     const keys = typeof members === 'function' ? members(body) : members;
+    const encoded = preserve ? canonicalWithPreserved(body, preserve(body)) : canonicalize(body);
     if (body && typeof body === 'object' && !Array.isArray(body) && Object.keys(body).length === keys.length
-      && keys.every(key => Object.hasOwn(body, key)) && Buffer.from(canonicalize(body)).equals(req.body)) return body;
+      && keys.every(key => Object.hasOwn(body, key)) && Buffer.from(encoded).equals(req.body)) return body;
   } catch { /* Malformed JSON or a value outside the canonical domain. */ }
   fail('invalid_request');
 }

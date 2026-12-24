@@ -1530,6 +1530,8 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
         check(content) {
           if (chainView(network, chainIdentity) !== view) return 'payload_mismatch';
           if (!matches(content) || !consent.matches(content) || !heightFixesUnit(network, content.reference_block)) return false;
+          const contentText = JSON.stringify(content);
+          if (typeof contentText !== 'string' || JSON.stringify(JSON.parse(contentText)) !== contentText) return 'payload_mismatch';
           const candidate = { ...tx, signature: signatureShape };
           if (utf8Length(JSON.stringify(candidate)) > maxSignedBytes) return 'eb_signed_bytes_invalid';
           return checkEnvelope ? checkEnvelope(candidate) : true;
@@ -1806,6 +1808,10 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
       if (demos.rpc_url !== transport.rpcUrl || !matches(signed?.content) || !await anchorSignatureMatches(signed, address, answer, activatedChains, transport.tp1)) {
         throw new EmbeddedWalletError('payload_mismatch', 'the signed anchor differs from the approved scope, CREATE, network or debit; nothing was sent');
       }
+      const signedContentText = JSON.stringify(signed?.content);
+      if (typeof signedContentText !== 'string' || JSON.stringify(JSON.parse(signedContentText)) !== signedContentText) {
+        throw new EmbeddedWalletError('payload_mismatch', 'the signed anchor content cannot survive JSON round trip; nothing was sent');
+      }
       originalSignedBytes = JSON.stringify(signed);
       if (pin) {
         await pinnedView(await readNetwork(demos, started), view);
@@ -1843,7 +1849,10 @@ export function createSdkWalletSession({ DemosCtor, IdentitiesCtor, approve, tra
       if (usingBound) await storeLock(lane, () => storePut(lane, issued), liveSendStep());
       else await storePut(lane, issued);
       const retained = usingBound ? await storeLock(lane, () => storeGet(lane), liveSendStep()) : await storeGet(lane);
-      if (retained === undefined || canonicalValue(retained) !== canonicalValue(issued)) throw new EmbeddedWalletError('journal_error', 'the issued anchor was not retained exactly; nothing was sent');
+      if (retained === undefined || canonicalValue(retained) !== canonicalValue(issued)
+        || JSON.stringify(retained.signedTransaction?.content) !== JSON.stringify(issued.signedTransaction.content)) {
+        throw new EmbeddedWalletError('journal_error', 'the issued anchor was not retained exactly; nothing was sent');
+      }
       stillCurrent(started);
     };
     const broadcast = async () => {
