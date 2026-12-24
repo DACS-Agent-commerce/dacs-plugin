@@ -857,6 +857,14 @@ function savedRows(t, w) {
       db.prepare(`INSERT INTO accounts (${Object.keys(row)}) VALUES (${Object.keys(row).map(() => '?')})`).run(...Object.values(row));
       return id;
     },
+    /** Saves an approval of a purchase, by its own wallet and of its own terms unless `change` says otherwise, and answers a function that takes it away. */
+    addApproval(id, change) {
+      const { terms, terms_hash } = read(id), row = { id: 'approval', operation_id: id, challenge_id: 'none', signer_address: JSON.parse(terms).buyer.wallet, terms_hash, signature: 'none', approved_at: 'none', ...change };
+      db.exec('PRAGMA foreign_keys = OFF');
+      db.prepare(`INSERT INTO approvals (${Object.keys(row)}) VALUES (${Object.keys(row).map(() => '?')})`).run(...Object.values(row));
+      return () => db.prepare('DELETE FROM approvals WHERE id = ?').run(row.id);
+    },
+    lastId: () => db.prepare('SELECT id FROM operations ORDER BY rowid DESC LIMIT 1').get().id,
   };
 }
 /** Asks the factory's own reader whether this wallet and the seller may act in a job. Answers null, or the code of the refusal. */
@@ -1264,5 +1272,51 @@ test('seller commands use the delegated transport during the current step and th
     await w.factory.close();
     assert.equal((await settle(service.agreementContextAccept(given))).code, 'writes_stopped');
     assert.deepEqual([w.seller.requests, w.sigs], [asked, signed], 'nothing more was sent or signed');
+  });
+});
+
+test('a seller request reads the current approval at each stop check', async t => {
+  const { contextChallenge } = DACS_SELLER_HTTP_PATHS, transport = () => parts.made.createSourceDemoSellerTransport.given[0];
+  const withdraw = row => { row.withdrawn_at = new Date(START).toISOString(); }, cancel = row => { row.status = 'cancelled'; };
+  await t.test('what both readers answer', async t => {
+    const w = await createFactoryWorld(t), { id } = await buyOnce(w), rows = savedRows(t, w), { readers } = await w.factory.get(), other = '0x' + 'c'.repeat(64);
+    // The begin request is asked about only while the Agreement is pending.
+    rows.change(id, row => { row.status = 'agreement_pending'; });
+    const { approval } = transport().delegatedCommandsFor(readers.operation(id)), both = (asked = id) => [approval.readBeginState(asked), approval.read(asked)];
+    const stopFile = join(w.stateDir, 'STOP'), isCurrent = name => assert.deepEqual(both().map(({ current }) => current), [true, true], name);
+    isCurrent('the approval of this purchase');
+    for (const [name, [code, begin]] of Object.entries({
+      withdrawn: ['approval_withdrawn', () => rows.change(id, withdraw)],
+      'withdrawn and cancelled': ['approval_withdrawn', () => rows.change(id, row => { withdraw(row); cancel(row); })],
+      'withdrawn and of another wallet': ['approval_withdrawn', () => rows.change(id, row => { withdraw(row); row.terms.buyer.wallet = other; })],
+      cancelled: ['approval_terminal', () => rows.change(id, cancel)],
+      'of another account': ['approval_missing', () => rows.change(id, row => { row.account_id = rows.addAccount('local:' + other); })],
+      'of another wallet': ['approval_unreadable', () => rows.change(id, row => { row.terms.buyer.wallet = other; })],
+      'with an approval by another wallet': ['approval_unreadable', () => rows.addApproval(id, { signer_address: other })],
+      'with an approval of other terms': ['approval_unreadable', () => rows.addApproval(id, { terms_hash: 'f'.repeat(64) })],
+      'while a stop file is there': ['approval_unreadable', () => { writeFileSync(stopFile, ''); return () => rmSync(stopFile); }],
+    })) {
+      const end = begin();
+      assert.deepEqual(both(), Array(2).fill({ current: false, code }), name);
+      end();
+      isCurrent(name + ', and no longer');
+    }
+    assert.deepEqual(both(id.slice(0, -1) + (id.endsWith('A') ? 'B' : 'A')), Array(2).fill({ current: false, code: 'approval_missing' }), 'another purchase');
+    await w.factory.close();
+    assert.deepEqual(both(), Array(2).fill({ current: false, code: 'approval_unreadable' }), 'a closed factory');
+  });
+  for (const [name, { change, code, isAtPage }] of Object.entries({
+    'withdrawn before the first request': { change: withdraw, code: 'approval_withdrawn', isAtPage: true },
+    'withdrawn between two commands': { change: withdraw, code: 'approval_withdrawn' },
+    'cancelled between two commands': { change: cancel, code: 'cancelled_unpaid' },
+  })) await t.test(name, async t => {
+    const end = () => { const rows = savedRows(t, w); rows.change(rows.lastId(), change); };
+    const w = await createFactoryWorld(t, { answer: () => { if (isAtPage) end(); return 'approve'; } });
+    if (!isAtPage) w.seller.before(contextChallenge, end);
+    const { adapter } = await w.factory.get(), answer = await settle(adapter.buy(w.request));
+    await Promise.allSettled(w.visits);
+    assert.equal(answer.value?.outcome.code, code, inspect(answer));
+    assert.deepEqual(w.seller.requests, isAtPage ? [] : ['begin', 'bootstrap', 'identity', contextChallenge], 'nothing more is sent to the seller');
+    assert.deepEqual([w.sigs, w.node.broadcasts], [{ messages: isAtPage ? 1 : 3, logins: 0, transactions: 0 }, 0], 'and nothing more is signed');
   });
 });
