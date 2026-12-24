@@ -57,14 +57,14 @@ export function createRestartCheck({ parts: { chain, openSource, verifyDealOver,
   }
 
   // Ends this hold. True for the one start, of all servers on this database, that is to start the delivery.
-  const release = (operationId) => transaction(db, () => {
+  const release = (operationId) => { const pausedNow = paused(operationId); return transaction(db, () => {
     const { state, revision } = rows.get(operationId);
     if (!['recovered', 'active'].includes(state)) return null;
     if (state === 'recovered') rows.advance(operationId, 'active', revision);
-    if (pathHeld() || paused(operationId) || ops.history(operationId).some(({ type }) => type === DELIVERY_STARTED)) return false;
+    if (pathHeld() || pausedNow || ops.history(operationId).some(({ type }) => type === DELIVERY_STARTED)) return false;
     ops.record(operationId, DELIVERY_STARTED, {});
     return true;
-  });
+  }); };
 
   async function check({ operationId, accountId, wallet }, signal) {
     const { reportedTxHash, verifiedAt } = coordinates.get(operationId);

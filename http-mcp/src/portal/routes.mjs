@@ -442,9 +442,9 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
     const text = [unknown ? null : purchaseEndedText(ended), walletReleaseText(walletRelease)].filter(Boolean).join(' ');
     return { ...(text ? { ended: { state: ended.state, text } } : {}), ...(walletRelease ? { walletRelease } : {}) };
   };
-  // The page of a purchase that ran out or ended frees its wallet without a click. A refusal never changes the page's own answer.
+  // The page of a purchase that ran out or ended frees its wallet without a click, unless that purchase is paused. A refusal never changes the page's own answer.
   const ranOut = async (operation) => {
-    if (!endPurchase || !hasRunOut(operation, now) || stopGuard?.stoppedNow()) return {};
+    if (!endPurchase || !hasRunOut(operation, now) || stopGuard?.stoppedNow() || stopGuard?.isSuspended(operation.id)) return {};
     try { return await endBy(operation, 'expired'); } catch { return {}; }
   };
   router.post('/portal/api/purchase/:id/view', json, readApi(async (req) => {
@@ -533,16 +533,14 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
   };
   // A reported hash is saved before its payment is read, and that read waits while another wallet's signature holds the node
   // connection. Once the hash is saved the page gets its answer after one poll, and its check joins the same work. Until then,
-  // and for a report without a hash, the answer waits for the work itself.
+  // for a report without a hash, and while another check of this purchase runs, the answer waits for the work itself.
   const reportAnswer = async ({ params, body }, work) => {
     if (!body?.txHash) return work();
-    const key = purchasePoll.has(params.id) ? Symbol(params.id) : params.id, named = String(body.txHash).toLowerCase().replace(/^0x/, '');
+    const named = String(body.txHash).toLowerCase().replace(/^0x/, '');
     const current = () => { try { return purchases.portalOperation(params.id, body.token); } catch { return null; } };
-    for (;;) {
-      const { result, pending } = await purchasePoll.poll(key, work, current);
-      if (!pending) return result;
-      if (result && purchases.portalEvidence(result).reportedTxHash === named) return { operation: result, verification: { outcome: 'unavailable' }, poll: { pending: true, afterMs: 1000 } };
-    }
+    const saved = (operation) => Boolean(operation) && purchases.portalEvidence(operation).reportedTxHash === named;
+    const { result, pending } = await purchasePoll.report(params.id, work, current, saved);
+    return pending ? { operation: result, verification: { outcome: 'unavailable' }, poll: { pending: true, afterMs: 1000 } } : result;
   };
   router.post('/portal/api/purchase/:id/report', json, api(async (req) => {
     const operation = stopGuard ? actionPurchase(req) : null;

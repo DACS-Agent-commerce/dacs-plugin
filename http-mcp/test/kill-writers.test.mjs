@@ -668,6 +668,16 @@ test('native direct-fixture readback stays available under KILL and held execute
   }
 });
 
+test('work without a request that meets a stop keeps it as a pause of that purchase', (t) => {
+  let stopped = true;
+  const { stopGuard, seed } = makeMountedPortal(t, { stopCallback: () => stopped });
+  const met = seed('met-a-stop', { status: 'agreement_pending' }), other = seed('met-none', { status: 'agreement_pending' });
+  const paused = ({ id }) => stopGuard.isPaused({ operationId: id, route: 'restart-readback' });
+  assert.equal(paused(met), true);
+  stopped = false;
+  assert.deepEqual([paused(met), stopGuard.isSuspended(met.id), paused(other)], [true, true, false]);
+});
+
 test('a stop met after the door ends no purchase by decline, and a view under a stop never ends a purchase that ran out', async (t) => {
   const ended = [];
   let stops = [];
@@ -686,5 +696,8 @@ test('a stop met after the door ends no purchase by decline, and a view under a 
   assert.deepEqual([late.status, late.body.error, ended, world.stopGuard.isSuspended(p.id)], [409, 'writes_stopped', [], true]);
   assert.deepEqual([(await view()).status, ended], [200, []]);
   stops = [];
+  world.stopGuard.commitObservation({ operationId: out.id, route: 'view' });
+  assert.deepEqual([(await view()).status, ended, world.stopGuard.isSuspended(out.id)], [200, [], true], 'the stop is over, the pause is not');
+  world.stopGuard.beginResume({ operationId: out.id, route: 'view' }).taken();
   assert.deepEqual([(await view()).status, (await decline()).status, ended], [200, 200, ['expired', 'start']]);
 });

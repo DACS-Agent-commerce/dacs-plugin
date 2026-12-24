@@ -35,23 +35,39 @@ export function createPurchasePoll({ waitMs = PURCHASE_POLL_WAIT_MS, keepMs = PU
     if (entries.get(id) === entry) entries.delete(id);
     return deliver(entry.outcome);
   }
+  async function poll(id, work, current) {
+    sweep();
+    const retained = entries.get(id);
+    if (retained?.outcome) return consume(id, retained);
+    const entry = retained ?? start(id, work);
+    let timer;
+    try {
+      const settled = await Promise.race([
+        entry.task.then(() => true),
+        new Promise((resolve) => { timer = setTimer(() => resolve(false), waitMs); }),
+      ]);
+      return settled ? consume(id, entry) : { result: current(), pending: true };
+    } finally { clearTimer(timer); }
+  }
+  /**
+   * One `work` that saves something first and then goes on, such as a reported payment. Once `saved(result)` is true it is
+   * answered like a poll, but only while the next poll of `id` joins this very work. An older outcome that nobody collected is
+   * dropped, and while another workflow of `id` runs, this one has its own entry and is answered when it is done.
+   */
+  async function report(id, work, current, saved) {
+    const dropOutcome = () => { if (entries.get(id)?.outcome) entries.delete(id); };
+    dropOutcome();
+    const joinable = !entries.has(id), key = joinable ? id : Symbol(id);
+    try {
+      for (;;) {
+        const answer = await poll(key, work, current);
+        if (!answer.pending || (joinable && saved(answer.result))) return answer;
+      }
+    } finally { if (!joinable) dropOutcome(); }
+  }
   return {
-    /** Whether a workflow of `id` runs or keeps an outcome nobody collected, so a poll of it would not start its own work. */
-    has(id) { sweep(); return entries.has(id); },
-    async poll(id, work, current) {
-      sweep();
-      const retained = entries.get(id);
-      if (retained?.outcome) return consume(id, retained);
-      const entry = retained ?? start(id, work);
-      let timer;
-      try {
-        const settled = await Promise.race([
-          entry.task.then(() => true),
-          new Promise((resolve) => { timer = setTimer(() => resolve(false), waitMs); }),
-        ]);
-        return settled ? consume(id, entry) : { result: current(), pending: true };
-      } finally { clearTimer(timer); }
-    },
+    poll,
+    report,
     // Wait for in-flight workflows, but never longer than `timeoutMs`; a
     // timed-out drain leaves them running exactly as a shutdown without a
     // drain would. Resolves true when everything settled in time.
