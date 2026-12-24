@@ -382,6 +382,17 @@ test('the relay answers writes_stopped only when it admitted nothing, and a stop
   }
 });
 
+test('a stop that appears before the body is read refuses the confirmation at its turn with nothing admitted', async t => {
+  for (const kind of ['create', 'pay']) {
+    const { s, f } = await leased(t, kind), admitted = () => s.w.db.prepare('SELECT count(*) AS n FROM signed_relay_auth').get().n;
+    const before = [admitted(), ...effects(s)], asked = s.state.asked;
+    // The first read of the account comes after the stop was asked and before the body is read.
+    Object.defineProperty(s.state, 'account', { get() { s.state.stopped = true; return 'acct-relay'; } });
+    assert.deepEqual([await f.steps.confirm(f.tx), admitted(), ...effects(s)], [writesStopped, ...before], kind);
+    assert.equal(s.state.asked, asked + 2, `${kind}: the stop is asked before the body is read and at the turn`);
+  }
+});
+
 test('signed relay persists only credential hashes and logs no credential or signed body', async t => {
   const s = await signedWorld(t), create = await sendCreate(s), refused = await create.steps.claim(create.leaseId, create.tx.hash);
   const dump = s.w.db.prepare("SELECT name FROM sqlite_master WHERE type='table'").all().map(({ name }) => JSON.stringify(s.w.db.prepare(`SELECT * FROM "${name}"`).all(),

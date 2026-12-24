@@ -741,3 +741,18 @@ export async function checkAgreementCreate(intent, content, { agreementHash, spe
   if (spentOs + total > BigInt(intent.fees.totalOs)) refuse('fee', 'the wallet writes would exceed the approved total fee ceiling');
   return { chargedOs: total };
 }
+
+const RECOVERY_MESSAGES = Object.freeze({
+  readback_only: "The state of this purchase's Agreement creation has not been verified. Nothing was signed or sent now.",
+  'signed-held': 'The signed request to create this Agreement has no recorded broadcast. Nothing was signed or sent now.',
+  'broadcast-unknown': 'It is unclear whether the signed request to create this Agreement reached the network. Nothing was signed or sent now.',
+  'pending-retirement': 'The request to create this Agreement is awaiting retirement. Nothing was signed or sent now.',
+  retired: 'The request to create this Agreement has been retired. Nothing was signed or sent now.',
+});
+
+/** Fixed plain-language message for a recovery dialog answer, plus a code line when present. */
+export function describeRecovery(answer) {
+  const message = Object.hasOwn(RECOVERY_MESSAGES, answer?.answer) ? RECOVERY_MESSAGES[answer.answer] : null;
+  if (!message) throw new TypeError('describeRecovery needs a known recovery answer');
+  return typeof answer.code === 'string' && answer.code.length > 0 ? `${message}\nCode: ${answer.code}` : message;
+}

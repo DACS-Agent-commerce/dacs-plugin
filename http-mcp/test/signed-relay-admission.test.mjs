@@ -7,7 +7,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { canonicalize } from '@kynesyslabs/dacs';
 import * as clientNamespace from '@kynesyslabs/dacs-client';
-import { AGREEMENT_CREATE_JOURNAL_MAX_BYTES as maximum, AGREEMENT_CREATE_JOURNAL_WRAPPER_BYTES as wrapper } from '../public/portal/agreement-create-limits.mjs';
+import { AGREEMENT_CREATE_JOURNAL_MAX_BYTES as maximum, AGREEMENT_CREATE_JOURNAL_WRAPPER_BYTES as wrapper,
+  AGREEMENT_CREATE_RELAY_RPC_MAX_BYTES as createRpcLimit } from '../public/portal/agreement-create-limits.mjs';
 import { createSdkWalletSession } from '../public/portal/embedded-wallet/sdk-provider.mjs';
 import { createAgreementCreateDelivery, CREATE_JOURNAL_HEADER } from '../src/portal/agreement-create-delivery.mjs';
 import { createStartIntents } from '../src/portal/start-intent.mjs';
@@ -684,8 +685,8 @@ test('a signed create transaction larger than the request limit is refused befor
     assert.equal(c.grant().confirmed_hash, null);
   } finally { hook.deregister(); }
   for (const phase of [confirm, broadcast]) {
-    const body = pad(phase(tx), 65536);
-    assert.equal(bytes(body), 65536);
+    const body = pad(phase(tx), createRpcLimit);
+    assert.equal(bytes(body), createRpcLimit);
     c.refuse({ ...body, padding: body.padding + 'x' }, 'body_too_large');
     c.send(body);
     if (phase === confirm) c.send(c.claim(tx.hash));
@@ -840,7 +841,7 @@ test('a payment is refused when its agreement transaction cannot be read back', 
   rollback(w, () => p.send(confirm(p.tx)));
   for (const sql of ["DELETE FROM signed_relay_auth; DELETE FROM signed_relay_grants WHERE kind='create'",
     "UPDATE signed_relay_grants SET confirmed_hash=null WHERE kind='create'",
-    "UPDATE signed_relay_grants SET confirmed_canonical_hash=null WHERE kind='create'", 'DELETE FROM agreement_create_deliveries']) {
+    "UPDATE signed_relay_grants SET confirmed_canonical_hash=null WHERE kind='create'", 'DROP TRIGGER agreement_create_deliveries_no_delete; DELETE FROM agreement_create_deliveries']) {
     rollback(w, () => { w.db.exec(sql); missing(); });
   }
   w.db.exec('DELETE FROM agreement_create_events');
@@ -862,7 +863,8 @@ test('a payment is refused when its agreement transaction cannot be read back', 
     method: 'POST', headers: { 'content-type': 'application/json', [CREATE_JOURNAL_HEADER]: c.journalCapability },
     body: canonicalize({ token: operationId, op: 'put', lane: record.lane, record }),
   });
-  assert.equal(response.status, 200);
+  assert.equal(response.status, 409);
+  c.append(record);
   assert.deepEqual(w.delivery.events(w.row().delivery_id)[0].body.record, record);
   assert.equal(record.approved.debit.totalOs, '0');
   missing();

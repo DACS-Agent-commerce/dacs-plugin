@@ -6,10 +6,11 @@ import { createOperationStore } from '../../src/operations.mjs';
 import { createAgreementCreateDelivery } from '../../src/portal/agreement-create-delivery.mjs';
 import { createStartIntents } from '../../src/portal/start-intent.mjs';
 import { openDatabase } from '../../src/store/database.mjs';
+import { createSignedLaneReader } from '../../src/wallet/signed-relay-admission.mjs';
 
 const db = openDatabase(process.argv[2]), accounts = createAccountService({ db, builtinIssuer: 'https://test.invalid' });
 const ops = createOperationStore({ db, handoffSecret: 'TEST-'.repeat(8) }), starts = createStartIntents({ purchases: null, accounts });
-const delivery = createAgreementCreateDelivery({ db, starts, gates: { purchasesOn: () => true, stopped: () => false, bindingCause: () => null, pathHeld: () => false } });
+const delivery = createAgreementCreateDelivery({ db, starts, signedLane: createSignedLaneReader({ db }), gates: { purchasesOn: () => true, stopped: () => false, bindingCause: () => null, pathHeld: () => false } });
 let bound = null;
 
 process.on('message', ({ bind, claimAt }) => {

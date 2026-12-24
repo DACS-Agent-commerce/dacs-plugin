@@ -118,7 +118,7 @@ function unusedPurchaseId({ active, entries = {}, approvals = {}, useIntents = {
  * Whether a validated journal has room for the records of one more purchase, in its approval section and as a whole.
  * Purchases that `archivableStages` allows to move to the archive are left out of `approvals` and `useIntents`, and the
  * seal that a move leaves behind is counted, while their IDs stay in the `used` set. The gate does not read the ledger
- * or purchase store to ask `isOver`; the first approval makes that exact check before anything is signed or requested to sign.
+ * or purchase store to ask `isOver`; the first approval makes that exact check after the Start page is answered, before anything is signed.
  */
 export function approvalRecordHasRoom(snapshot) {
   const id = unusedPurchaseId(snapshot);

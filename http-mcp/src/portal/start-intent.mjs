@@ -177,7 +177,8 @@ export function createStartIntents({ purchases, accounts, chain = null, reserved
   }
 
   // `answerView(operation, extra, sellerIdentity?)` is the purchase as a Start answers it. `ranOut(operation)` ends a purchase that ran out and frees its wallet.
-  function mount(router, { api, json, answerView, address, ranOut = async () => {}, stopGuard = null }) {
+  // `askClient(operationId, ask, readBack)` resolves `ask()`, the client's Agreement step, or `readBack()` while the saved CREATE request is with the wallet.
+  function mount(router, { api, json, answerView, address, ranOut = async () => {}, askClient = (operationId, ask) => ask(), stopGuard = null }) {
     // Of the six routes only a clicked `start` lifts a pause; the later ones refuse a paused purchase, also with a fresh signature.
     // With `automatic` false only the stop is asked: before a replaced or late request is refused, so that it saves the pause too.
     const guard = (operationId, action, automatic = true) => { stopGuard?.afterAuthorization({ operationId, route: `intent/${action}`, automatic }); };
@@ -191,7 +192,9 @@ export function createStartIntents({ purchases, accounts, chain = null, reserved
     }
     // What a new Start classifies: an ended purchase, an ended session or an Agreement the wallet already took.
     function stillOpen(operation) {
-      if (saved(operation).bootstrapEnd || CLOSED_PURCHASE_STATUSES.has(operation.status) || deliveryOf(operation)?.state === 'claimed') throw refused('the purchase ended or moved on');
+      const ended = CLOSED_PURCHASE_STATUSES.has(operation.status), claimed = deliveryOf(operation)?.state === 'claimed';
+      if (ended && !claimed) throw new OperationError('intent_refused', 'This purchase has ended. Open the saved purchase to see where it stands.');
+      if (saved(operation).bootstrapEnd || ended || claimed) throw refused('the purchase ended or moved on');
       if (operation.status === 'agreement_pending' && !(Date.parse(operation.expiresAt) > Math.max(now(), Date.now()))) throw timeOver();
       return operation;
     }
@@ -356,11 +359,12 @@ export function createStartIntents({ purchases, accounts, chain = null, reserved
     }), checks('context')));
 
     router.post('/portal/api/purchase/:id/intent/sign', json, api((req) => staged(req, 'sign', async (step) => {
-      const { plan } = step.read();
+      const kept = step.read(), { plan } = kept;
       step.need(['accepted', 'signed'].includes(plan?.kind));
       step.signs(plan.kind === 'accepted');
       step.guard();
-      const { row, plan: reached } = await step.call('agreementSubmit', step.given);
+      // While the saved request is with the wallet, the saved purchase is the answer and the client is not asked.
+      const { row, plan: reached } = await askClient(kept.row.id, () => step.call('agreementSubmit', step.given), () => kept);
       step.need(reached?.kind === 'signed');
       return advance(step.record, {}, answerView(row));
     }), checks('sign')));

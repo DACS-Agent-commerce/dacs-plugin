@@ -12,7 +12,7 @@ import { promisify } from 'node:util';
 import { CREATE_STORAGE_RESERVE_OS, OperationError, PAID_WRITE_FEE_CEILING_OS } from '@kynesyslabs/dacs-client';
 import { addBinding, addIntent, closeSlots, keptRequest, largestRest, markIssued, MAX_APPROVAL_SECTION_BYTES } from '../../src/approval-records.mjs';
 import { assertDailyLimit } from '../../src/daily-limit.mjs';
-import { createPurchaseJournal, PURCHASE_JOURNAL_MAX_BYTES, purchaseRoom, requireRoom } from '../../src/journal.mjs';
+import { archivableStages, createPurchaseJournal, PURCHASE_JOURNAL_MAX_BYTES, purchaseRoom, requireRoom } from '../../src/journal.mjs';
 import { approvalRecordHasRoom, createPurchaseGates, gateRefusalText, purchaseInput, walletBlockedText } from '../../src/purchase-gates.mjs';
 import { assertPurchaseRpcEndpoint } from '../../src/rpc-binding.mjs';
 import * as sellerClient from '../../src/seller-client.mjs';
@@ -454,19 +454,49 @@ test('a full approval record refuses before a new purchase and a blocked wallet 
         });
       },
       'open day move': async (w, id) => {
-        await w.journal.withLock(owner => finish(w, owner, id, { settle: w.settle }));
+        const finished = idOf(11);
+        await w.journal.withLock(async owner => {
+          await finish(w, owner, id, { settle: w.settle });
+          await finish(w, owner, finished, { settle: w.settle });
+        });
         await w.journal.update(doc => {
           (doc.moves ??= []).push({ stage: 'payment', key: JSON.stringify([id, 'payment']), moveId: 'm1:payment', state: 'open' });
         });
+        const snap = await w.journal.read();
+        const section = sectionOf(snap), without = {
+          approvals: Object.fromEntries(Object.entries(section.approvals).filter(([k]) => k !== finished)),
+          useIntents: Object.fromEntries(Object.entries(section.useIntents).filter(([k]) => k !== finished)),
+        };
+        return { movable: finished, short: bytesOf(section) - bytesOf(without) + 1 };
       },
       'open settlement': async (w, id) => {
-        await w.journal.withLock(owner => finish(w, owner, id, { settle: w.settle }));
+        const finished = idOf(11);
+        await w.journal.withLock(async owner => {
+          await finish(w, owner, id, { settle: w.settle });
+          await finish(w, owner, finished, { settle: w.settle });
+        });
         await w.journal.update(doc => {
           doc.settlementIntents.push(settled(id, 'payment', 'open'));
         });
+        const snap = await w.journal.read();
+        const section = sectionOf(snap), without = {
+          approvals: Object.fromEntries(Object.entries(section.approvals).filter(([k]) => k !== finished)),
+          useIntents: Object.fromEntries(Object.entries(section.useIntents).filter(([k]) => k !== finished)),
+        };
+        return { movable: finished, short: bytesOf(section) - bytesOf(without) + 1 };
       },
       'linked reservation without settlement': async (w, id) => {
-        await w.journal.withLock(owner => finish(w, owner, id, { stages: ['anchor'], issued: ['1:anchor-create'], settle: w.settle, operation: { status: 'cancelled' } }));
+        const finished = idOf(11);
+        await w.journal.withLock(async owner => {
+          await finish(w, owner, id, { stages: ['anchor'], issued: ['1:anchor-create'], settle: w.settle, operation: { status: 'cancelled' } });
+          await finish(w, owner, finished, { settle: w.settle });
+        });
+        const snap = await w.journal.read();
+        const section = sectionOf(snap), without = {
+          approvals: Object.fromEntries(Object.entries(section.approvals).filter(([k]) => k !== finished)),
+          useIntents: Object.fromEntries(Object.entries(section.useIntents).filter(([k]) => k !== finished)),
+        };
+        return { movable: finished, short: bytesOf(section) - bytesOf(without) + 1 };
       },
       'linked reservation with non-releasing settlement': async (w, id) => {
         await w.journal.withLock(owner => finish(w, owner, id, { stages: ['anchor'], issued: ['1:anchor-create'], settle: w.settle, operation: { status: 'cancelled' } }));
@@ -485,9 +515,11 @@ test('a full approval record refuses before a new purchase and a blocked wallet 
       const dir = mkdtempSync(join(tmpdir(), 'purchase-gates-kept-'));
       st.after(() => rmSync(dir, { recursive: true, force: true }));
       const w = await openWorld(dir), target = idOf(10);
-      await prepareCase(w, target);
-      await w.journal.withLock(owner => leaveRoom(w.journal, owner, idOf(99), { bound: 'section', short: 1 }));
+      const { movable = null, short = 1 } = await prepareCase(w, target) ?? {};
+      await w.journal.withLock(owner => leaveRoom(w.journal, owner, idOf(99), { bound: 'section', short }));
       const before = dirBytes(dir), snapshot = await w.journal.read();
+      assert.equal(archivableStages(snapshot, target, idOf(99)), null, name);
+      if (movable) assert.notEqual(archivableStages(snapshot, movable, idOf(99)), null, `${name}: finished purchase stays movable`);
       assert.equal(approvalRecordHasRoom(snapshot), false, name);
       if (name === 'issued payment entry') assert.equal(approvalRecordHasRoom({ ...snapshot, active: null }), false, 'issued alone without active');
       else assert.equal((await rejected(gatesOver(w.journal).beforeNew())).code, 'approval_record_full', name);

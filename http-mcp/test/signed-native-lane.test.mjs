@@ -220,6 +220,6 @@ async function awaitsEachAssociation(t) {
   }
   // With no CREATE delivery at all, the payment is still associated by its own signed confirmation.
   s.w.delivery.hasReadbackHash = associated;
-  s.w.db.exec('DELETE FROM agreement_create_events; DELETE FROM agreement_create_deliveries');
+  s.w.db.exec('DROP TRIGGER agreement_create_deliveries_no_delete; DELETE FROM agreement_create_events; DELETE FROM agreement_create_deliveries');
   assert.deepEqual([(await p.steps.readback(p.tx.hash)).status, s.node.confirms.length + s.node.broadcasts.length], [200, sent]);
 }
