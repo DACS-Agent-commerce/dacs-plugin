@@ -60,7 +60,7 @@ test('the inventory lists every retained surface that can carry outside text and
     [routes, 'delivery: deliveryView(operation.id)', "sellerNote: 'outside', delivery: deliveryView(operation.id)", 'portal:POST ' + purchasePath + '/view#answer.sellerNote'],
     [routes, '{poll:{pending:polled.pending,afterMs:1000},', '{echo:req.body.echo,poll:{pending:polled.pending,afterMs:1000},', 'portal:POST ' + purchasePath + '/protocol/recheck#answer.echo'],
     [routes, '...body, ...(error.details', '...body, echo: error.message, ...(error.details', 'portal:error-body#error.echo'],
-    [routes, 'return purchaseView(current, ended, identity, purchases.status(current.accountId, current.id).operation.status);', 'if (req.body.echo) return res.status(202).json({ echo: req.body.echo }); return purchaseView(current, ended, identity, purchases.status(current.accountId, current.id).operation.status);', 'branch:POST ' + purchasePath + '/view#202-echo'],
+    [routes, 'return purchaseView(current, { ...ended, ...unsent }, identity, read.operation.status);', 'if (req.body.echo) return res.status(202).json({ echo: req.body.echo }); return purchaseView(current, { ...ended, ...unsent }, identity, read.operation.status);', 'branch:POST ' + purchasePath + '/view#202-echo'],
     ['src/portal/start-intent.mjs', '{ delegation: draftOf(p) });', '{ echo: p, delegation: draftOf(p) });', 'portal:POST ' + purchasePath + '/intent/begin#answer.echo'],
   ]) await checkMirror([{ file, find, replace }], diagnostic);
 });

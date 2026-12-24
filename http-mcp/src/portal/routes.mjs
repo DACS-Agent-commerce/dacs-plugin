@@ -486,8 +486,8 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
     const current = purchases.portalOperation(req.params.id, req.body?.token);
     // The saved row keeps its status until an action saves the expiry. The page is given the client's status read, which
     // shows a purchase past its approval window as expired.
-    const read = purchases.status(current.accountId, current.id);
-    return purchaseView(current, { ...ended, ...notSent(current, read) }, identity, read.operation.status);
+    const read = purchases.status(current.accountId, current.id), unsent = notSent(current, read);
+    return purchaseView(current, { ...ended, ...unsent }, identity, read.operation.status);
   }));
   // The buyer's No, before any wallet fetched the Agreement request. It signs nothing, so the link's token alone allows it.
   if (endPurchase) router.post('/portal/api/purchase/:id/decline', stopMiddleware, json, api(async (req) => {
@@ -625,8 +625,13 @@ export function createPortalRouter({ config, db, authServer, accounts, challenge
         else throw error;
       }
     }
-    if (passiveOp) return purchaseView(passiveOp, { verification: null, walletReports: recordPassiveReport(passiveOp, req), ...notSent(passiveOp) });
-    return purchaseView(result.operation, { verification: result.verification, ...(result.poll ? { poll: result.poll } : {}), ...paymentStatus(result), ...notSent(result.operation) });
+    if (passiveOp) {
+      // This report can name a hash itself, so it is kept first.
+      const walletReports = recordPassiveReport(passiveOp, req), unsent = notSent(passiveOp);
+      return purchaseView(passiveOp, { verification: null, walletReports, ...unsent });
+    }
+    const unsent = notSent(result.operation);
+    return purchaseView(result.operation, { verification: result.verification, ...(result.poll ? { poll: result.poll } : {}), ...paymentStatus(result), ...unsent });
   }));
 
   // One Start approval for the embedded wallet (switch on only).
