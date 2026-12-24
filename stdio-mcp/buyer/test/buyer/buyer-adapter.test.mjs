@@ -355,6 +355,17 @@ test('a repeat after Approval 1 was declined or expired returns the first purcha
   assert.deepEqual(fresh, { code: 'start_reached', created: 1, isNew: true });
 });
 
+test('a repeat of an expired or a cancelled purchase whose records do not match shows the hold, as its status does', async t => {
+  const { rows, effects } = await only(t, 'endedAndHeld');
+  assert.deepEqual([Object.keys(rows), effects], [['expired', 'cancelled'], 0]);
+  for (const [status, { isSame, before, again, touched, asStatus }] of Object.entries(rows)) {
+    const { purchaseId } = before, ended = { purchaseId, status, class: 'refused', ...NOT_GIVEN, retry: 'explicit-new', transportInvoked: false, next: 'none' };
+    assert.deepEqual([isSame, before], [true, ended], status);
+    assert.deepEqual(again, { purchaseId, status, class: 'held', code: 'purchase_held_unmatched', retry: 'none', transportInvoked: null, next: 'none', message: plainRefusal('purchase_held_unmatched') }, status);
+    assert.deepEqual([touched, asStatus], [{ byKey: 1 }, true], status);
+  }
+});
+
 test('the composed account id reaches prepare and cancel, and a different or missing account id fails', async t => {
   const [{ rows, isOwn }, declined] = await Promise.all([only(t, 'accounts'), only(t, 'unanswered', { how: 'declined' })]);
   assert.deepEqual(rows, Array(2).fill({ isRefused: true, operations: 0, cards: 0, effects: 0 }));

@@ -107,9 +107,12 @@
     {
       "reason": "Journal, lock, reservation, budget and settlement internals",
       "codes": [
+        "anchor_issued",
         "anchor_nonce_unavailable",
         "anchor_write_invalid",
         "anchor_write_unsaved",
+        "deadline_invalid",
+        "deadline_not_passed",
         "eb_ack_not_persisted",
         "eb_explicit_resume_required",
         "eb_fence_release_failed",
@@ -197,6 +200,7 @@
         "purchase_start_limit",
         "purchase_storage_reserve_required",
         "purchase_wallet_journal_missing_reconciliation_required",
+        "read_issued_failed",
         "receipt_fee_ceilings_invalid",
         "recovery_not_resendable",
         "reservation_parts_invalid",
@@ -208,6 +212,7 @@
         "signer_reservation_uncertain",
         "signer_retirement_unfinished",
         "signer_settlement_failed",
+        "status_not_unsent",
         "storage_fee_over_max",
         "transaction_result_pending",
         "transfer_mismatch",
@@ -221,6 +226,7 @@
         "wallet_auth_required",
         "wallet_auth_stale",
         "wallet_settlement_evidence_invalid",
+        "wallet_source_unavailable",
         "write-fee-cap"
       ]
     },
@@ -258,6 +264,7 @@
         "approval_text_too_long",
         "approval_transition_invalid",
         "approval_unreadable",
+        "approval_view_unreadable",
         "approval_withdrawn",
         "approval_write_issued",
         "approval_write_unclaimed",

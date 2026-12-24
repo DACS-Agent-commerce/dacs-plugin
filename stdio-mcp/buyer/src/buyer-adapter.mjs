@@ -624,11 +624,13 @@ export function createBuyerAdapter({ accountId, service, protocol, readers, getL
     return answer;
   }
 
-  /** The view of a purchase that ended without a yes, or null when its history or state shows more than the first approval. */
+  /** The view of a purchase that ended without a yes, or null when its history or state shows more than the first approval or its records do not match. */
   function unansweredView(operation, code, retry) {
+    const view = mapPurchaseView(operation);
+    if (view.outcome.code === 'purchase_held_unmatched') return null;
     const history = historyOf(readers, operation.id)?.filter(({ type }) => !['cancelled', 'expired'].includes(type)), kept = operation.state.protocol;
     if (earlierAttemptsOf(history).possibleDispatch || kept.sessionBegin?.body || kept.sessionDelegation || kept.planned || kept.walletAnchor) return null;
-    return markRefusalProof(Object.freeze({ ...mapPurchaseView(operation), outcome: Object.freeze({ class: 'refused', code, retry, transportInvoked: false }), next: 'none', message: plainRefusal(code) }), 'before-signing');
+    return markRefusalProof(Object.freeze({ ...view, outcome: Object.freeze({ class: 'refused', code, retry, transportInvoked: false }), next: 'none', message: plainRefusal(code) }), 'before-signing');
   }
   /** Cancel a purchase that got no yes. The saved purchase then says whether it ended; the client saves an expiry before it refuses the cancel. */
   async function endPurchase(operationId, code) {

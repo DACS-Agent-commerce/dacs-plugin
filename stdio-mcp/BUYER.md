@@ -23,11 +23,11 @@ real path of the keystore file, after any symlink. CI runs `npm run build`,
   With a purchase-only testnet configuration, a canonical HTTPS
   `DACS_DIRECTORY_ORIGIN`, and a canonical HTTPS `DEMOS_RPC_URL` serving the pinned
   testnet, the server starts. `dacs_search` queries the Directory and
-  `dacs_get_listing` checks anchored Listings on chain. This version doesn't open
-  the purchase store yet, so `dacs_purchase_status` refuses a valid `pur_...` ID
-  with `purchase_store_unavailable`, a malformed string ID with
-  `purchase_id_invalid`, and a missing, empty or extra-field request with
-  `buyer_operation_refused`. On a startup refusal the server prints only
+  `dacs_get_listing` checks anchored Listings on chain. `dacs_purchase_status` opens
+  the saved purchase store read-only and answers a valid `pur_...` ID with the
+  purchase's view, or with `purchase_not_found` when it isn't saved. It refuses a
+  malformed string ID with `purchase_id_invalid`, and a missing, empty or
+  extra-field request with `buyer_operation_refused`. On a startup refusal the server prints only
   `Buyer startup refused` to stderr, with no error code, and exits with code `1`.
   It adds a message when `<keystore>.purchase-lock` is taken, when the folder of the
   keystore must be writable because the lock can't be made there, or when
@@ -44,9 +44,10 @@ real path of the keystore file, after any symlink. CI runs `npm run build`,
 ## Install
 
 Use Node.js `^22.22.2 || ^24.15.0` (`buyer/.nvmrc` pins `22.23.3`), which the
-purchase store will need. The package installs on `^20.19.0 || >=22.12.0`, but outside
-`^22.13.0 || >=23.4.0` keystore mode refuses to start (printing no error code) before
-it reads state or a keystore.
+purchase store and the check of a supported Listing need. The package installs on
+`^20.19.0 || >=22.12.0`, and keystore mode starts there too, but outside the first range
+`dacs_get_listing` refuses every supported Listing with `buyer_operation_refused`, and both
+purchase tools answer `runtime_unsupported` before they open or write a file.
 
 Both `stdio-mcp/package.json` and `stdio-mcp/buyer/package.json` pin
 `@kynesyslabs/dacs`, `@kynesyslabs/dacs-client`, and `@kynesyslabs/dacs-node` to
@@ -141,7 +142,7 @@ their link there.
 | `dacs_search` | Searches Directory discovery hints (`query`, `category`, `seller`, `limit` 1–50, `cursor`). Read-only |
 | `dacs_get_listing` | Checks one Listing (`listingId`, `version`, `seller`) against the Directory and chain storage. Read-only |
 | `dacs_buy` | Takes `listingId`, `version`, `seller`, and optional boolean `new_purchase` (default `false`), or `purchaseId` alone to continue one purchase; checks input (`buy_input_invalid` or `purchase_id_invalid`) and refuses with `funded_purchase_unavailable` in keystore mode |
-| `dacs_purchase_status` | Reads one purchase by `purchaseId` (`purchaseId`, `status`, `outcome`, `stage`, `approvals`, `labels`, `next`, `message`); refuses valid IDs with `purchase_store_unavailable` and malformed string IDs with `purchase_id_invalid` in this version. Read-only |
+| `dacs_purchase_status` | Reads one purchase by `purchaseId` (`purchaseId`, `status`, `outcome`, `stage`, `approvals`, `labels`, `next`, `message`) from the saved records; answers `purchase_not_found` for an ID that isn't saved and `purchase_id_invalid` for a malformed string ID. Read-only |
 
 To continue one purchase, call `dacs_buy` with its `purchaseId` alone, and only
 when the person asks for it. Do not continue a held purchase before the time
@@ -154,7 +155,9 @@ written by sellers. Pass one result's `listingId`, `version`, and `seller` to
 `dacs_get_listing` to check the anchored Listing on chain. A supported Listing that
 passes verification returns `verified` with the value `true` (wrapped, see
 [Seller text in tool results](#seller-text-in-tool-results)), `fundedPurchaseAvailable: false`,
-`purchasable: false`, and `purchaseReason: 'funded_purchase_unavailable'`.
+`purchasable: false`, and `purchaseReason: 'funded_purchase_unavailable'`. When the
+node gives no answer to the last check of a Listing, the Listing is shown as not for
+sale with the reason `listing_read_unavailable`. Ask again later.
 
 ## Two approvals
 
@@ -186,10 +189,13 @@ in `DEMOS_STATE_DIR` or beside `<keystore>` refuses them.
 
 `dacs_purchase_status` reads one purchase by its `purchaseId` and returns a
 purchase view (`purchaseId`, `status`, `outcome`, `stage`, `approvals`, `labels`,
-`next`, `message`). It asks for no approval and sends nothing. In this version the
-server doesn't open the purchase store yet, so a valid `pur_...` ID answers
-`purchase_store_unavailable`, a malformed string ID answers `purchase_id_invalid`,
-and a missing, empty or extra-field request answers `buyer_operation_refused`.
+`next`, `message`). It asks for no approval and sends nothing. It opens the saved
+store read-only and never asks the node, so each view says that it is not verified.
+A valid `pur_...` ID that isn't saved answers `purchase_not_found`, a malformed
+string ID answers `purchase_id_invalid`, and a missing, empty or extra-field request
+answers `buyer_operation_refused`. A purchase whose journal and ledger disagree shows
+`purchase_held_unmatched` only once the first `dacs_buy` after a start has opened the
+purchase records; before that, and after a close, status shows the plain saved view.
 Error refusals from `dacs_buy` return `{ code, ... }` with no `purchaseId` (except
 `purchase_wallet_blocked`, which names `blockingPurchaseId`); a declined or expired
 first approval, or a repeat of an existing purchase, returns a purchase view with
@@ -220,7 +226,7 @@ this server resumes or settles an unknown purchase (`resume` refuses with
 
 ## Terminal
 
-The server writes each approval link only to its controlling terminal. Without one, as in Claude Desktop, it refuses every approval with `approval_terminal_unavailable`. Both purchase tools return error refusals as `code` (not `error`), with no raw error text or seller text: `buy_input_invalid` (naming missing, wrong or unknown fields, never their values), `funded_purchase_unavailable` when purchases are switched off (then this answer comes before every other one except `buy_input_invalid`, also with a stop file), `writes_stopped` when a stop file is present (or `buyer_operation_refused` if an approval page is already open, then `writes_stopped` on the next call), `listing_not_transactable` for a non-purchasable Listing (`dacs_get_listing` gives the exact reason; `dacs_buy` adds no hint), `listing_mismatch` or `profile_not_admitted` from the Listing check, `purchase_limit_missing`, `purchase_limit_damaged` or `purchase_budget_cap_exceeded` for the daily limit (without file paths or amounts), a spend ledger that is missing or older than the journal (`purchase_ledger_outdated`), `purchase_wallet_blocked` (with `blockingPurchaseId`), `approval_terminal_unavailable`, and other closed purchase refusal codes; a page that cannot open or any other cause answers `buyer_operation_refused`. A declined or expired first approval returns a purchase view (`outcome.class: 'refused'`, `approval_declined` or `approval_expired`, and `approval_not_given` on repeat). Each error that `dacs_buy` or `dacs_purchase_status` meets also leaves one line in the server's error output: the tool, the code and the step, and nothing else of the error. A code that a seller sent is written as `unrecognized`. To start the server, run `npm run build` and then `npm run start:buyer` in `stdio-mcp`, from an interactive shell. That command copies the built files into `buyer/dist` first. A host that starts `buyer/src/server.mjs` itself needs `node buyer/scripts/stage-config.mjs` after each build.
+The server writes each approval link only to its controlling terminal. Without one, as in Claude Desktop, it refuses every approval with `approval_terminal_unavailable`. Both purchase tools return error refusals as `code` (not `error`), with no raw error text or seller text: `buy_input_invalid` (naming missing, wrong or unknown fields, never their values), `funded_purchase_unavailable` when purchases are switched off (then this answer comes before every other one except `buy_input_invalid`, `purchase_id_invalid` and `runtime_unsupported`, also with a stop file), `writes_stopped` when a stop file is present (or `buyer_operation_refused` if an approval page is already open, then `writes_stopped` on the next call), `listing_not_transactable` for a non-purchasable Listing (`dacs_get_listing` gives the exact reason; `dacs_buy` adds no hint), `listing_mismatch` or `profile_not_admitted` from the Listing check, `purchase_limit_missing`, `purchase_limit_damaged` or `purchase_budget_cap_exceeded` for the daily limit (without file paths or amounts), a spend ledger that is missing or older than the journal (`purchase_ledger_outdated`), `purchase_wallet_blocked` (with `blockingPurchaseId`), `approval_terminal_unavailable`, and other closed purchase refusal codes; a page that cannot open or any other cause answers `buyer_operation_refused`. A declined or expired first approval returns a purchase view (`outcome.class: 'refused'`, `approval_declined` or `approval_expired`, and `approval_not_given` on repeat). Each error that `dacs_buy` or `dacs_purchase_status` meets also leaves one line in the server's error output: the tool, the code and the step, and nothing else of the error. A code that a seller sent is written as `unrecognized`. To start the server, run `npm run build` and then `npm run start:buyer` in `stdio-mcp`, from an interactive shell. That command copies the built files into `buyer/dist` first. A host that starts `buyer/src/server.mjs` itself needs `node buyer/scripts/stage-config.mjs` after each build.
 
 ## One daily limit for both servers
 
@@ -286,7 +292,7 @@ The package holds this part, but no tool uses it yet.
 
 ## Saved purchases
 
-This version doesn't open the purchase store yet. The first three points say what holds once it does.
+In this version only `dacs_purchase_status` opens the purchase store, read-only. The first three points say what holds once purchases open.
 
 - Purchases are saved in `<keystore>.purchases.sqlite`. The server creates this file once, and `<keystore>.purchases.json` names it. It holds a secret that opens purchases, so let nobody else read it. It is one of the records to keep under Locks. Move or copy the two files only together and with the server stopped.
 - `purchase_store_missing_reconciliation_required` means that the two files do not belong together. The server does not repair this and refuses until you do. If `<keystore>.purchases.json` has no `store` entry, a stop interrupted the creation: with both servers stopped, move `<keystore>.purchases.sqlite` aside, keep it, and start again. If it has one, put the right file back.

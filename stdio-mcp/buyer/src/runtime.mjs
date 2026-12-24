@@ -228,15 +228,16 @@ function createListingPort(config, seams, display) {
       return Object.freeze({ owner: createdOwner, binding, reader: readAuthority, verifier, endpoint });
     } catch (error) { owner = null; await Promise.resolve(createdOwner.close()).catch(() => {}); throw error; }
   }
+  // A refused setting stays refused, because the settings are read once at the start. Any other failure may pass, so the next request tries again.
   const withRestartNote = error => {
-    if (!(error instanceof Error) || error.code === 'purchase_composition_closed' || error.message.includes('restart the server')) return error;
+    if (!(error instanceof Error) || error.code !== 'purchase_composition_invalid' || error.message.includes('restart the server')) return error;
     const message = `${error.message}; restart the server to retry`;
     try { error.message = message; return error; } catch {
       return Object.assign(new Error(message, { cause: error }), error.code !== undefined && { code: error.code }, error.details !== undefined && { details: error.details });
     }
   };
   const port = Object.freeze({
-    ready: () => (closed ? Promise.reject(closedNow()) : (pending ??= init().catch(error => { throw withRestartNote(error); }))),
+    ready: () => (closed ? Promise.reject(closedNow()) : (pending ??= init().catch(error => { pending = null; throw withRestartNote(error); }))),
     close: () => closePromise ??= (closed = true, currentAtt && (currentAtt.open = false, currentAtt = null),
       (async () => { if (pending) await pending.catch(() => {}); const target = owner; owner = null; if (target) await target.close(); })()),
   });

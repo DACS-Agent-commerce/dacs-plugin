@@ -708,6 +708,53 @@ test('listingPortFor shares one port per config object, validates transport inpu
   assert.deepEqual(h.requests, []);
 });
 
+test('a failed node read ends only its own attempt: the display port and the purchase port try again and keep the first success', async t => {
+  const h = setup(t), cfg = await h.factoryConfig(), reads = () => h.requests.splice(0).length;
+  const { createDisplayListingVerifier } = await import('../../src/runtime.mjs');
+  for (const [name, open] of [['display', createDisplayListingVerifier], ['purchase', listingPortFor]]) {
+    const port = open({ ...cfg }, h.factorySeams());
+    h.node.failure = new TypeError('fetch failed');
+    const down = [port.ready(), port.ready()];
+    assert.equal(down[0], down[1], `${name}: two requests at the same moment share one attempt`);
+    const refusal = await down[0].then(() => assert.fail('a dead node was accepted'), error => error);
+    assert.doesNotMatch(refusal.message, /restart the server/i, `${name}: a later request tries again, so no restart is asked for`);
+    const spent = reads();
+    assert.ok(spent > 0, name);
+    await assert.rejects(port.ready());
+    assert.equal(reads(), spent, `${name}: a request after a failure asks the node again, once`);
+
+    h.node.failure = null;
+    const up = [port.ready(), port.ready()];
+    assert.equal(up[0], up[1], `${name}: two requests after the failure share one attempt too`);
+    const ready = await up[0];
+    assert.ok(reads() > 0, name);
+    assert.equal(await port.ready(), ready);
+    assert.equal(reads(), 0, `${name}: a success is made once and used from then on`);
+    await port.close();
+    await assert.rejects(port.ready(), { code: 'purchase_composition_closed' }, name);
+  }
+});
+
+test('a purchase factory whose port met a dead node is built by the next get()', async t => {
+  const h = setup(t), cfg = await h.factoryConfig();
+  let isDown = true, refused = 0;
+  // The admission and the wallet files come first. Only the port reads the node after the wallet journal is there.
+  const fetchImpl = async (url, init) => {
+    if (isDown && existsSync(h.key + '.wallet-journal.sqlite')) { refused++; throw new TypeError('fetch failed'); }
+    return h.options.fetchImpl(url, init);
+  };
+  const factory = createPurchaseFactory(cfg, h.factorySeams({ fetchImpl, directoryFetchImpl: fetchImpl, chainFetchImpl: fetchImpl }));
+  await assert.rejects(factory.get());
+  assert.ok(refused > 0, 'the port met the dead node');
+  assert.equal(factory.built(), false);
+  isDown = false;
+  const built = await factory.get();
+  assert.equal(factory.built(), true);
+  assert.equal(await factory.get(), built);
+  await factory.close();
+  assert.equal(readdirSync(h.dir).includes('buyer.keystore.purchase-lock'), false);
+});
+
 // --- Server composition, dedicated display checker, pre-get gates, cold status, and Node 20.19 floor tests ---
 
 function listingNodeAndDirFetch(listing, { rpc = rpcUrl, dirOrigin = origin, previousHash = DEC16_TESTNET.chainIdentity, now = () => 1_700_000_000_000, onReq, detailFail } = {}) {
@@ -817,6 +864,55 @@ test('server startup builds no purchase or display component, display uses its o
   }
 });
 
+/** A second copy of the server that notes which port its runtime module hands out. The ports themselves are the real ones. */
+async function serverNotingPorts(t) {
+  const { registerHooks } = await import('node:module'), runtimeUrl = new URL('../../src/runtime.mjs', import.meta.url).href, seen = [];
+  globalThis.__NOTE_PORT__ = (name, open, args) => { seen.push(name); return open(...args); };
+  const hook = registerHooks({
+    resolve: (spec, ctx, next) => ctx.parentURL?.endsWith('/src/server.mjs?noting-ports') && spec === './runtime.mjs' ? { url: runtimeUrl + '?noting-ports', shortCircuit: true } : next(spec, ctx),
+    load: (url, ctx, next) => url !== runtimeUrl + '?noting-ports' ? next(url, ctx) : { format: 'module', shortCircuit: true, source: `
+      import * as real from '${runtimeUrl}';
+      export * from '${runtimeUrl}';
+      export const createDisplayListingVerifier = (...args) => globalThis.__NOTE_PORT__('display', real.createDisplayListingVerifier, args);
+      export const listingPortFor = (...args) => globalThis.__NOTE_PORT__('purchase', real.listingPortFor, args);` },
+  });
+  t.after(() => { hook.deregister(); delete globalThis.__NOTE_PORT__; });
+  return { ...await import('../../src/server.mjs?noting-ports'), seen };
+}
+
+test('through the server a dead node blocks only the call that met it, an unread chain has its own reason, and only the display checker is used', async t => {
+  const h = setup(t), clock = () => 1_700_000_000_000, { createBuyerServerFromEnv, seen } = await serverNotingPorts(t);
+  const { signedListing } = await import('./fixtures/listing.mjs'), { connectTools, expectResult } = await import('../helpers/tool-client.mjs');
+  const listing = signedListing({ validity: { notBefore: 1_600_000_000_000, notAfter: 4_000_000_000_000 } });
+  const coords = { listingId: listing.listingId, version: 1, seller: listing.seller.identity.presentedBy };
+  let fault = 'node', isRead = false, blocks = 0, unread = 0;
+  const answer = listingNodeAndDirFetch(listing), fetchImpl = async (url, init) => {
+    const message = init?.body && JSON.parse(init.body).params[0].message;
+    // The Listing reader has read the chain. What asks for a block after that is the display checker being made.
+    if (message === 'getStorageProgram') isRead = true;
+    if (message === 'getBlockByNumber') { blocks++; if (fault === 'node' && isRead) throw new TypeError('fetch failed'); }
+    if (fault === 'chain' && String(url).includes('/storage-program/')) { unread++; throw new TypeError('fetch failed'); }
+    return answer(url, init);
+  };
+  const server = await createBuyerServerFromEnv(h.env, { clock, runtimeDeps: { fetchImpl, now: clock, purchaseConfig: { trustedNode, approvalOrigin } } });
+  const call = await connectTools(t, server), show = async () => { blocks = 0; const shown = await call('dacs_get_listing', coords); return { shown, blocks }; };
+  const reasons = ({ shown: { isError, structuredContent: { purchasable, fundedPurchaseAvailable, reason, purchaseReason } } }) => ({ isError: isError ?? false, purchasable, fundedPurchaseAvailable, reason, purchaseReason });
+  const usual = { isError: false, purchasable: false, fundedPurchaseAvailable: false, reason: undefined, purchaseReason: 'funded_purchase_unavailable' };
+
+  expectResult((await show()).shown, { code: 'buyer_operation_refused' }, true);
+  fault = null;
+  const second = await show(), third = await show();
+  for (const shown of [second, third]) assert.deepEqual(reasons(shown), usual);
+  assert.ok(third.blocks < second.blocks, 'the checker that was made for the second call serves the third');
+
+  fault = 'chain';
+  assert.deepEqual(reasons(await show()), { ...usual, reason: 'listing_read_unavailable', purchaseReason: 'listing_read_unavailable' });
+  assert.ok(unread > 0, 'the second check met the unread chain');
+  fault = null;
+  assert.deepEqual(reasons(await show()), usual);
+  assert.deepEqual(seen, ['display'], 'one display checker, and never the port of the purchase');
+});
+
 test('server verifiedInputs attaches testnet_admission_refused code and pre-get gates run in order for Listing and purchaseId forms', async t => {
   const h = setup(t);
   const { signedListing } = await import('./fixtures/listing.mjs');
@@ -908,6 +1004,15 @@ test('server verifiedInputs attaches testnet_admission_refused code and pre-get 
     out.stopId = (await sStop.call('dacs_buy', { purchaseId: validId })).structuredContent.code;
     out.stopReqs = nodeReqs;
     await sStop.close();
+
+    // With two faults the earlier gate answers: HTTPS, then the limit, then the allowlist, then the stop file, which is there in every case.
+    out.order = [];
+    for (const [cap, pc] of [['', { chainRpcUrl: 'http://127.0.0.1:53550/' }], ['', { recipientAllowlist: ['not-an-address'] }], [env.DEMOS_DAILY_CAP_DEM, { recipientAllowlist: ['not-an-address'] }], [env.DEMOS_DAILY_CAP_DEM, {}]]) {
+      const s = await open({ ...env, DEMOS_DAILY_CAP_DEM: cap }, pc);
+      out.order.push([(await s.call('dacs_buy', coords)).structuredContent.code, (await s.call('dacs_buy', { purchaseId: validId })).structuredContent.code]);
+      await s.close();
+    }
+    out.orderReqs = nodeReqs;
     rmSync(join(dir, 'STOP'));
 
     // 6. Wrong chain identity at node -> testnet_admission_refused in both MCP representations, zero journal/store files.
@@ -928,6 +1033,7 @@ test('server verifiedInputs attaches testnet_admission_refused code and pre-get 
   assert.deepEqual([res.capListing, res.capId, res.capReqs], ['purchase_limit_invalid', 'purchase_limit_invalid', 0]);
   assert.deepEqual([res.allowListing, res.allowId, res.allowReqs], ['purchase_allowlist_invalid', 'purchase_allowlist_invalid', 0]);
   assert.deepEqual([res.stopListing, res.stopId, res.stopReqs], ['writes_stopped', 'writes_stopped', 0]);
+  assert.deepEqual([res.order, res.orderReqs], [['purchase_https_required', 'purchase_limit_invalid', 'purchase_allowlist_invalid', 'writes_stopped'].map(code => [code, code]), 0]);
   assert.deepEqual(res.nodeRes, { isError: true, structured: { code: 'testnet_admission_refused' }, text: { code: 'testnet_admission_refused' } });
   assert.deepEqual(res.filesAfterNode, ['buyer.keystore']);
 });
@@ -992,7 +1098,10 @@ test('on Node 20.19 the server starts and refuses a Listing without exposing the
     assert.deepEqual(res.content, [{ type: 'text', text: '{"code":"buyer_operation_refused"}' }]);
   }
   assert.equal(r.storageReads, 2, 'each Listing call does its own raw read');
-  assert.equal(r.blockReads, r.blockAfterFirst + 2, 'single display verifier constructor attempt (only 2 raw-reader admission reads on second call)');
+  // A checker that could not be made is not kept, so the second call asks the node exactly as much as the first: one attempt for each call.
+  // That a checker which was made is used from then on is shown by the tests of the two ports and of the dead node above.
+  assert.ok(r.blockAfterFirst > 2, 'the first call read the chain and tried to make the display checker');
+  assert.equal(r.blockReads, 2 * r.blockAfterFirst, 'one attempt to make the display checker for each call');
   assert.equal(r.buyList.isError, true);
   assert.equal(r.buyList.structuredContent.code, 'runtime_unsupported');
   assert.equal(r.buyId.isError, true);
@@ -1117,12 +1226,13 @@ test('registered status follows live heldStep before publication, on unmatched h
     // 5. After closing the factory with the server delegate retained, status maps normally again (verified: false) without calling get().
     await createdFactory.close();
     const afterClose = await call('dacs_purchase_status', { purchaseId: heldId });
-    const getAfterClose = getCalls;
+    const getAfterClose = getCalls, closedByTest = closeCalls;
     await server.close();
+    const closedByServer = closeCalls - closedByTest;
     await client.close();
     hook.deregister();
     process.stdout.write(JSON.stringify({
-      before: before.structuredContent, beforeCounts, factoryCreates, getCalls, closeCalls, seamsOk,
+      before: before.structuredContent, beforeCounts, factoryCreates, getCalls, closedByServer, seamsOk,
       buy1Ok: !buy1.isError, buy2Ok: !buy2.isError, resumedOk: !resumed.isError, adapterCalls,
       during: during.structuredContent, afterClose: afterClose.structuredContent, getBeforeDuring, getAfterDuring, getAfterClose,
     }));
@@ -1153,7 +1263,110 @@ test('registered status follows live heldStep before publication, on unmatched h
   assert.equal(r.afterClose.verified, false);
   assert.notEqual(r.afterClose.outcome.code, 'purchase_held_unmatched');
   assert.equal(r.afterClose.message, null);
-  assert.ok(r.closeCalls >= 1);
+  assert.equal(r.closedByServer, 2, 'the end of the connection and the close of the server each close the factory');
+});
+
+/** A child whose purchase factory is a stand-in with this `close`. The client leaves after a purchase call, or `early`: while that call still loads. */
+async function clientLeaves(h, { early = false, fails = false } = {}) {
+  const coords = { listingId: 'report', version: 1, seller: 'did:demos:agent:' + 'c'.repeat(64) };
+  const child = `
+    import { registerHooks } from 'node:module';
+    import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+    import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
+    const { env, coords, early, fails, trustedNode, approvalOrigin } = JSON.parse(process.argv[1]);
+    const at = name => new URL('./src/' + name, import.meta.url).href, loading = Promise.withResolvers(), gate = Promise.withResolvers();
+    const seen = { creates: 0, closes: 0 };
+    globalThis.__LEAVE__ = { gate: gate.promise, create() {
+      seen.creates++;
+      let closed = false;
+      return { heldStep: () => null, built: () => !closed,
+        async get() { if (closed) throw Object.assign(Error('closed'), { code: 'purchase_composition_closed' }); return { adapter: { async buy() { throw Object.assign(Error('stopped here'), { code: 'writes_stopped' }); }, async resume() {} } }; },
+        async close() { seen.closes++; closed = true; if (fails) throw Object.assign(Error('PRIVATE_MESSAGE', { cause: Error('PRIVATE_PATH /somewhere/buyer.keystore') }), { code: 'purchase_close_incomplete' }); } };
+    } };
+    registerHooks({
+      resolve(spec, ctx, next) {
+        if (ctx.parentURL === at('server.mjs') && ['./runtime.mjs', './fee-ceilings.mjs'].includes(spec)) return { url: at(spec.slice(2)) + '?stand-in', shortCircuit: true };
+        return next(spec, ctx);
+      },
+      load(url, ctx, next) {
+        if (!url.endsWith('?stand-in')) return next(url, ctx);
+        const real = JSON.stringify(url.replace('?stand-in', ''));
+        if (url.includes('fee-ceilings')) { loading.resolve(); return { format: 'module', shortCircuit: true, source: 'await globalThis.__LEAVE__.gate; export * from ' + real }; }
+        return { format: 'module', shortCircuit: true, source: 'export * from ' + real + '; export const createPurchaseFactory = () => globalThis.__LEAVE__.create();' };
+      },
+    });
+    const { createBuyerServerFromEnv } = await import('./src/server.mjs');
+    const server = await createBuyerServerFromEnv(env, { runtimeDeps: { fetchImpl: async () => { throw Error('unexpected fetch'); }, purchaseConfig: { trustedNode, approvalOrigin } } });
+    const [a, b] = InMemoryTransport.createLinkedPair(), client = new Client({ name: 't', version: '1' });
+    await server.connect(a); await client.connect(b);
+    const asked = client.callTool({ name: 'dacs_buy', arguments: coords }).then(({ structuredContent }) => structuredContent.code, () => 'gone');
+    await loading.promise;
+    if (!early) { gate.resolve(); seen.answer = await asked; }
+    await client.close();
+    seen.before = seen.closes;
+    gate.resolve();
+    seen.answer = await asked;
+    for (let left = 200; left && !seen.closes; left--) await new Promise(resolve => setTimeout(resolve, 10));
+    await new Promise(resolve => setImmediate(resolve));
+    process.stdout.write(JSON.stringify(seen));
+  `;
+  return promisify(execFile)(process.execPath, ['--import', new URL('../helpers/activation-hook.mjs', import.meta.url).href, '--input-type=module', '-e', child, JSON.stringify({ env: h.env, coords, early, fails, trustedNode, approvalOrigin })],
+    { cwd: new URL('../..', import.meta.url), env: { ...process.env, NODE_ENV: 'test', DACS_TEST_ACTIVATION_FIXTURE: 'testnet-tp1' }, timeout: 60_000 }).then(({ stdout, stderr }) => ({ exit: 0, stdout, stderr }), ({ code, stdout, stderr }) => ({ exit: code, stdout, stderr }));
+}
+
+test('a factory made for a client that has left is closed at once, and a close that fails leaves only its code and the exit code', async t => {
+  const h = setup(t);
+  for (const early of [false, true]) {
+    const good = await clientLeaves(h, { early }), bad = await clientLeaves(h, { early, fails: true }), name = early ? 'left while the call was loading' : 'left after the call';
+    const seen = { creates: 1, closes: 1, answer: early ? 'gone' : 'writes_stopped', before: early ? 0 : 1 };
+    assert.equal(good.exit, 0, `${name}: ${good.stderr}`);
+    assert.deepEqual(JSON.parse(good.stdout), seen, name);
+    assert.doesNotMatch(good.stderr, /purchase_close_incomplete/, name);
+
+    assert.equal(bad.stderr.includes('PRIVATE'), false, `${name}: ${bad.stderr}`);
+    assert.deepEqual(bad.stderr.split('\n').filter(line => line.includes('close')).filter(line => !line.includes('dacs_buy')), ['dacs-buyer close: purchase_close_incomplete'], name);
+    assert.equal(bad.exit, 1, name);
+    assert.deepEqual(JSON.parse(bad.stdout), seen, name);
+  }
+});
+
+test('outside the Node versions of the purchase store dacs_buy refuses before the node is asked or a file is written', async t => {
+  const h = setup(t), { plainRefusal } = await import('../../src/outcomes.mjs'), purchaseId = 'pur_' + 'a'.repeat(16);
+  const coords = { listingId: 'report', version: 1, seller: 'did:demos:agent:' + 'c'.repeat(64) };
+  const child = `
+    import { readdirSync, rmSync, writeFileSync } from 'node:fs';
+    import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+    import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
+    import { createBuyerServerFromEnv } from './src/server.mjs';
+    const { env, forms, versions, blocks, trustedNode, approvalOrigin } = JSON.parse(process.argv[1]), rows = [];
+    let asked = 0;
+    const fetchImpl = async (url, init) => { asked++; return Object.defineProperty(Response.json(blocks[JSON.parse(init.body).params[0].data?.blockNumber] ?? {}), 'url', { value: String(url) }); };
+    for (const [version, isStopped] of versions) {
+      if (isStopped) writeFileSync(env.DEMOS_STATE_DIR + '/STOP', '');
+      Object.defineProperty(process, 'version', { value: 'v' + version, configurable: true });
+      Object.defineProperty(process.versions, 'node', { value: version, configurable: true });
+      const server = await createBuyerServerFromEnv(env, { clock: () => 1700000000000, runtimeDeps: { fetchImpl, now: () => 1700000000000, purchaseConfig: { trustedNode, approvalOrigin } } });
+      const [a, b] = InMemoryTransport.createLinkedPair(), client = new Client({ name: 't', version: '1' });
+      await server.connect(a); await client.connect(b);
+      const answers = [];
+      for (const form of forms) answers.push((await client.callTool({ name: 'dacs_buy', arguments: form })).structuredContent);
+      await client.close(); await server.close();
+      if (isStopped) rmSync(env.DEMOS_STATE_DIR + '/STOP');
+      rows.push({ version, answers, asked, files: readdirSync(env.DEMOS_STATE_DIR) });
+    }
+    process.stdout.write(JSON.stringify(rows));
+  `;
+  const older = ['20.19.0', '22.12.9', '22.13.0', '22.22.1', '23.4.0', '24.0.0', '24.14.9', '25.0.0', '26.1.0'], current = ['22.22.2', '24.15.0'];
+  const { stdout } = await promisify(execFile)(process.execPath, ['--import', new URL('../helpers/activation-hook.mjs', import.meta.url).href, '--input-type=module', '-e', child, JSON.stringify({
+    env: h.env, forms: [coords, { purchaseId }], versions: [...older.map(version => [version, false]), ...current.map(version => [version, true])], trustedNode, approvalOrigin,
+    blocks: [0, 1, 2].map(number => blockReply(number, DEC16_TESTNET.chainIdentity)),
+  })], { cwd: new URL('../..', import.meta.url), env: { ...process.env, NODE_ENV: 'test', DACS_TEST_ACTIVATION_FIXTURE: 'testnet-tp1' }, timeout: 60_000 });
+  const rows = JSON.parse(stdout);
+  // The sentence leaves only with the mark that it was refused before any approval.
+  const refused = { code: 'runtime_unsupported', message: plainRefusal('runtime_unsupported') };
+  for (const version of older) assert.deepEqual(rows.find(row => row.version === version), { version, answers: [refused, refused], asked: 0, files: ['buyer.keystore'] }, version);
+  // The control: a supported version passes this gate and meets the stop file, the last gate.
+  for (const version of current) assert.deepEqual(rows.find(row => row.version === version), { version, answers: [{ code: 'writes_stopped' }, { code: 'writes_stopped' }], asked: 0, files: ['buyer.keystore'] }, version);
 });
 
 test('close during the window before activePort is set still closes the shared transport port', async t => {

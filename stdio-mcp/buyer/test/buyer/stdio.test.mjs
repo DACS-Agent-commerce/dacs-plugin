@@ -441,7 +441,7 @@ test('the shipped keystore start answers the held refusal before any page, store
   for (const [name, args] of [['dacs_buy', coords], ['dacs_buy', { purchaseId: valid }], ['dacs_purchase_status', { purchaseId: valid }]]) expectResult(await without.call(name, args), walletRequired, true);
   assert.deepEqual(without.events, []);
 });
-test('the approval page of the shipped start closes with its client, and also when the start fails after it was made', async t => {
+test('the shipped start makes nothing more when its client leaves, and a start that fails registers no tool', async t => {
   const s = await session(t);
   await s.client.close();
   assert.deepEqual(s.events, composed);

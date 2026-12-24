@@ -497,6 +497,17 @@ test('a missing or failed coordinate check, or a changed listing id, version, se
   assert.equal((await projectBuyerListing(shown, {...options, verifier: createListingVerifierDouble(admitted(request, result))})).purchasable, true);
 });
 
+test('a second check that got no answer from the chain shows the Listing as not for sale with its own reason, and hides no other fault', async () => {
+  const {result, request} = await candidate(), project = change => {
+    const double = createListingVerifierDouble(admitted(request, result)), verifier = {verify: async asked => ({...await double.verify(asked), transactable: false, chainAnswered: false, listing: undefined, ...change})};
+    return projectBuyerListing(result, {request, activation: 'testnet-tp1', mode: 'keystore', verifier});
+  };
+  assert.deepEqual(await project(), {...result, purchasable: false, fundedPurchaseAvailable: false, reason: 'listing_read_unavailable', purchaseReason: 'listing_read_unavailable'});
+  const failed = [{name: 'directory-coordinates-match', ok: false}];
+  for (const [name, change] of Object.entries({'the chain answered': {chainAnswered: true}, 'no word about the chain': {chainAnswered: undefined}, 'other coordinates': {checks: failed}, 'no checks': {checks: undefined},
+    'other content': {contentHash: 'c'.repeat(64)}, 'no content hash': {contentHash: undefined}})) await assert.rejects(project(change), {code: 'listing_mismatch'}, name);
+});
+
 test('a supported Listing is a raw purchase candidate with the simulated or the keystore wallet mode and with no other', async () => {
   for (const walletMode of ['simulated-fixture', 'keystore']) assert.equal((await candidate(walletMode)).result.purchasable, true, walletMode);
   for (const walletMode of [null, 'keystore-purchase-only', 'other', ['keystore']]) {

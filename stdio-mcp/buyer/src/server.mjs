@@ -5,7 +5,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 import { OperationError } from '@kynesyslabs/dacs-client';
 import { createDirectoryClient } from './directory.mjs';
-import { isSellerAnswer, markRefusalProof, noteRefusal, toToolError, toToolResult, validDirectoryDiagnostic } from './seller-output.mjs';
+import { isSellerAnswer, noteRefusal, toToolError, toToolResult, validDirectoryDiagnostic } from './seller-output.mjs';
 import { checkedInput, coordinates, InvalidInput, registerDiscoveryTools } from './tools-discovery.mjs';
 
 /** The complete set of tools offered by the buyer server. */
@@ -167,10 +167,12 @@ export async function createBuyerServerFromEnv(env, options = {}) {
   const seams = { terminal, getListing, clock: { now: clock }, disconnect, stopWithClient, fetchImpl, directoryFetchImpl: fetchImpl, chainFetchImpl: fetchImpl };
   let factory, display, coldStatus;
   const checkClosed = () => { if (disconnect.signal.aborted) throw Error('purchase_composition_closed'); };
+  /** Close a part after the client has left. Nobody waits for it, so a failure leaves its code on stderr and an exit code. */
+  const closeBehind = part => { part?.close().catch(error => { noteRefusal('close', error); process.exitCode = 1; }); };
   const runPurchase = async call => {
-    const [{ requirePurchaseRuntime }, { STDIO_PURCHASE_ACTIVATION }, { assertPurchaseRpcEndpoint }, { assertDailyLimit }, { createGuards }] = await Promise.all([
-      import('./runtime-floor.mjs'), import('./activation.mjs'), import('./rpc-binding.mjs'), import('./daily-limit.mjs'), import('./guards.mjs')]);
-    try { requirePurchaseRuntime(); } catch (cause) { throw markRefusalProof(Object.assign(Error(cause.message, { cause }), { code: 'runtime_unsupported' }), 'before-approval'); }
+    const [{ assertPurchaseRuntime }, { STDIO_PURCHASE_ACTIVATION }, { assertPurchaseRpcEndpoint }, { assertDailyLimit }, { createGuards }] = await Promise.all([
+      import('./purchase-store.mjs'), import('./activation.mjs'), import('./rpc-binding.mjs'), import('./daily-limit.mjs'), import('./guards.mjs')]);
+    assertPurchaseRuntime();
     if (STDIO_PURCHASE_ACTIVATION !== 'testnet-tp1') throw new OperationError('funded_purchase_unavailable', 'funded_purchase_unavailable');
     assertPurchaseRpcEndpoint(purchaseConfig.chainRpcUrl, { network: purchaseConfig.network });
     assertDailyLimit(purchaseConfig, clock());
@@ -178,7 +180,7 @@ export async function createBuyerServerFromEnv(env, options = {}) {
     if (createGuards({ stateDir: purchaseConfig.stateDir, keystorePath: purchaseConfig.keystorePath }).stopCheck()) throw new OperationError('writes_stopped', 'writes_stopped');
     const { stepFeeCeilings } = factory ? {} : await import('./fee-ceilings.mjs');
     factory ??= createPurchaseFactory(purchaseConfig, { ...seams, stepFeeCeilings });
-    if (disconnect.signal.aborted) void factory.close();
+    if (disconnect.signal.aborted) closeBehind(factory);
     return call((await factory.get()).adapter);
   };
   const buyer = Object.freeze({ buy: coords => runPurchase(a => a.buy(coords)), resume: input => runPurchase(a => a.resume(input)),
@@ -190,7 +192,7 @@ export async function createBuyerServerFromEnv(env, options = {}) {
       checkClosed(); const verdict = await ready.verifier.verify(asked); checkClosed(); return verdict;
     } } });
   };
-  disconnect.signal.addEventListener('abort', () => { void factory?.close(); void display?.close(); }, { once: true });
+  disconnect.signal.addEventListener('abort', () => { closeBehind(factory); closeBehind(display); }, { once: true });
   try {
     const registered = createBuyerServer({ buyer, directoryClient: directory, getListing, projectListing }), closeServer = registered.close.bind(registered);
     registered.close = async () => { disconnect.abort(); await Promise.all([closeServer(), factory?.close(), display?.close()]); };
