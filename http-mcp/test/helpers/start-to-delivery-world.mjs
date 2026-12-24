@@ -8,8 +8,9 @@
 // Import ./lift-purchase-hold.mjs before this module.
 import assert from 'node:assert/strict';
 import { createPrivateKey, sign } from 'node:crypto';
-import { canonicalize } from '@kynesyslabs/dacs';
+import { canonicalize, logicalToStorageProgramName } from '@kynesyslabs/dacs';
 import { TP1_APPROVED_IDENTITY_RECORD } from '@kynesyslabs/dacs/wire';
+import { walletLane, walletLaneKey } from '@kynesyslabs/dacs-client/wallet/durable-journal';
 import './tp1-messages.mjs';
 import { databaseRows } from './database-rows.mjs';
 import { declinedPaymentWorld } from './declined-payment-world.mjs';
@@ -18,6 +19,8 @@ import { post, tenant } from './two-tenants.mjs';
 
 // Loaded after tp1-messages.mjs has given the runtime its page globals.
 const { Demos } = await import('../../public/portal/embedded-wallet/demos-runtime.mjs');
+// The client exports no subpath for its retained payment proof, so it is loaded by file next to the package entry.
+const { purchaseCommitment, sellerCommitmentWitness } = await import(new URL('./dacs/retained-native-lane-proof.mjs', import.meta.resolve('@kynesyslabs/dacs-client')));
 const PKCS8_ED25519 = Buffer.from('302e020100300506032b657004220420', 'hex');
 const STATUS_TOOLS = ['get_purchase_status', 'verify_deal'];
 // The wallet relay answers a page at an https origin only, so the app listens as behind its TLS proxy, with the testnet wallet and
@@ -34,6 +37,15 @@ async function phraseWallet() {
   const signBytes = (bytes) => sign(null, Buffer.from(bytes), key);
   return { mnemonic, wallet: { address, claim: `did:demos:agent:${address.slice(2)}`, publicKeyRaw: Buffer.from(address.slice(2), 'hex'),
     signBytes, signHex: (message) => `0x${signBytes(Buffer.from(message, 'utf8')).toString('hex')}` } };
+}
+
+// The Agreement receipt the client saves once it has read the CREATE `hash` back from the chain.
+function agreementReceipt({ chainIdentity, writer, hash, nonce }) {
+  const contentHash = 'e'.repeat(64), proof = { proofVersion: '1', chainIdentity, writer, operation: 'create', signedTransactionHash: hash, finalityProofHash: 'f'.repeat(64),
+    nativeRead: { programName: logicalToStorageProgramName('agreement'), valueHash: contentHash, observedAt: 1 } };
+  return { receiptVersion: '1', substrate: 'demos', finalityProfile: 'demos-bft-confirmed-native-read', state: 'finalized', observationDisposition: 'established', logicalAddress: 'agreement',
+    nativeAddress: 'stor-fixture', contentHash, transactionRef: { kind: 'demos-storage-program', value: hash }, writer: `did:demos:agent:${writer.slice(2)}`, nonce: String(nonce), observedAt: 1,
+    blockRef: { id: 'block', height: '1', timestamp: 1 }, evidence: { kind: 'demos-bft-write-proof-v1', value: Buffer.from(canonicalize(proof)).toString('base64url') } };
 }
 
 /** Starts the world at an https public origin with one linked buyer. `settings` are further configuration keys of the app. */
@@ -90,6 +102,24 @@ export async function startToDeliveryWorld(t, { settings } = {}) {
       return reported;
     },
     recovery: ({ id }) => recoveryRow(h, id),
+    /**
+     * Saves beside a handed-out payment what the client's own handoff leaves there: the seller's commitment, the receipt of the
+     * Agreement's CREATE, the one-time wallet guard and the CREATE on the wallet's lane. Resolves `{ key, record }` of that lane.
+     */
+    async retainLane({ id }) {
+      const { ops, coordinates, clientJournal } = h.app.services, { terms, state } = ops.get(buyer.accountId, id), { payee } = terms.seller, { chainIdentity } = terms.domain;
+      const { hash, content: { nonce } } = [...node.applied.values()].find(({ content }) => content.from === buyer.wallet && content.type !== 'native');
+      const at = new Date().toISOString(), commitment = { signer: terms.seller.claim, contentHash: 'd'.repeat(64), committedAt: at, verifiedAt: at };
+      const agreement = { terms: { payee, price: { amountOs: terms.price.amountOs } }, anchorReceipt: agreementReceipt({ chainIdentity, writer: buyer.wallet, hash, nonce }) };
+      Object.assign(state.protocol, { stage: 'seller-committed', nativePaymentLaneIssued: true, commitment, agreement });
+      h.app.db.prepare('UPDATE operations SET state = ? WHERE id = ?').run(JSON.stringify(state), id);
+      const { payloadHash, nonceFence, expectedNonce } = coordinates.get(id);
+      ops.record(id, 'payment_handoff', { recheck: state.preparedVerification.evidence.chainMode, commitment: purchaseCommitment(ops.get(buyer.accountId, id)), sellerCommitmentWitness: sellerCommitmentWitness(commitment), payloadHash, nonceFence, expectedNonce });
+      ops.record(id, 'protocol_native_wallet_guard_issued', { createHash: hash, createNonce: nonce });
+      const key = walletLane({ network: terms.network, chainIdentity, address: buyer.wallet }), record = { stage: 'broadcast-accepted', hash, nonce };
+      await clientJournal.put(walletLaneKey(key), record);
+      return { key, record };
+    },
     /** The saved purchase with its payment coordinates, and the types of its recorded events in order. */
     purchase: ({ id }) => ({ operation: h.app.services.ops.get(buyer.accountId, id), coordinates: h.app.services.coordinates.get(id) }),
     history: ({ id }) => h.app.services.ops.history(id).map(({ type }) => type),

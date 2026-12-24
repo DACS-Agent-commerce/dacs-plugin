@@ -4,6 +4,8 @@
 import './helpers/lift-purchase-hold.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 
 const { startToDeliveryWorld } = await import('./helpers/start-to-delivery-world.mjs');
 const { pageWallet } = await import('./helpers/page-wallet.mjs');
@@ -119,6 +121,79 @@ test('a restart after the payment left the wallet keeps one transfer and settles
     assert.equal((await w.route(order, 'protocol/recheck')).body.status, 'settled_verified');
     assert.equal(w.coordinates(order).reportedTxHash, hash);
     assert.deepEqual(left(w, p), sentOnce(hash));
+  });
+});
+
+test('reading the payment status while buying is off or the purchase is held changes nothing and answers unknown when it cannot be read', async (t) => {
+  const setups = {
+    'the stop file is there': { arrange: (w) => writeFileSync(join(w.h.dataDir, 'KILL'), '') },
+    'the purchase is held after a restart': { arrange: (w) => w.restartApp() },
+    'the node cannot be read': { arrange: (w) => { w.node.fetch = async () => { throw new TypeError('TEST the node does not answer'); }; }, unread: true },
+  };
+  for (const [name, { arrange, unread }] of Object.entries(setups)) await t.test(name, async (t) => {
+    const { w, p, order } = await world(t);
+    w.node.mode = 'drop-broadcast';
+    const { hash } = (await p.pay(order)).data;
+    w.node.mode = 'accept';
+    w.node.applied.delete(hash);
+    const { key, record } = await w.retainLane(order);
+    await arrange(w);
+    const { purchases } = w.h.app.services, read = (token = order.token) => purchases.nativePaymentLaneRead({ operationId: order.id, token, key });
+    const kept = async () => ({ saved: await w.saved(), recovery: w.recovery(order), left: left(w, p), asked: [p.requests().length, w.counters.walletRequests, w.counters.sellerRequests, w.captured.bridges.length] });
+    const before = await kept();
+    await assert.rejects(read('x'.repeat(order.token.length)), { code: 'not_found' });
+    for (const _ of [1, 2]) {
+      if (unread) await assert.rejects(read(), { message: 'request failed' });
+      else assert.deepEqual(await read(), { record: { readback: true, retained: record } });
+      const { status, body } = await w.route(order, 'native-payment/readback', { key });
+      assert.deepEqual([status, body.error, body.record?.retained], unread ? [503, 'upstream_unavailable', undefined] : [200, undefined, record]);
+      await assertShownUnknown(w, order, 'payment_handoff');
+    }
+    assert.deepEqual(await kept(), before);
+  });
+});
+
+test('a payment withheld before its send can be cancelled, and an uncertain one stays locked with nothing changed', async (t) => {
+  await t.test('stopped before its send', async (t) => {
+    const { w, p, order } = await world(t), { fetch } = w.node;
+    // The buyer approves, and the wallet then cannot check the network it is about to sign for.
+    const answer = await p.pay(order, { approve() { w.node.fetch = async () => { throw new TypeError('TEST the node does not answer'); }; return true; } });
+    w.node.fetch = fetch;
+    const stopped = left(w, p);
+    assert.deepEqual([answer.success, answer.data.hash, stopped], [false, undefined, { ...NOTHING_SENT, dialogs: 1 }]);
+    assert.equal((await p.report(order, answer)).status, 'payment_handoff');
+    assert.equal((await w.route(order, 'protocol/recheck')).body.status, 'payment_handoff');
+    const { cancelled, status } = await w.cancelTool(order);
+    assert.deepEqual([cancelled, status, left(w, p)], [true, 'cancelled', stopped]);
+    assert.equal((await w.prepare('next')).operation.status, 'agreement_pending', 'the wallet is free for the next purchase');
+  });
+  await t.test('its send cannot be proven', async (t) => {
+    const { w, p, order } = await world(t);
+    await p.pay(order, { stopAfter: 'signature' });
+    const stopped = left(w, p);
+    const unproven = async () => {
+      const before = await w.saved(), { status, body } = await w.route(order, 'protocol/recheck');
+      assert.deepEqual([status, body.error], [409, 'payment_recovery_uncertain']);
+      assert.deepEqual(await w.saved(), before, 'the recheck changes no row and no journal entry');
+      await assert.rejects(w.prepare('next'), unresolved(order));
+    };
+    await unproven();
+    const { coordinates } = w.purchase(order), first = await w.cancelTool(order);
+    assert.deepEqual([first.cancelled, first.status, w.coordinates(order)], [false, 'payment_uncertain', coordinates]);
+    const locked = async () => {
+      const before = await w.saved(), { cancelled, status } = await w.cancelTool(order);
+      assert.deepEqual([cancelled, status], [false, 'payment_uncertain']);
+      assert.deepEqual(await w.saved(), before, 'a further cancel changes no row and no journal entry');
+      await unproven();
+    };
+    await locked();
+    // The claim of the signature lease runs out with time. The relay's own record of the lease stays, and holds the wallet alone.
+    const { clientJournal } = w.h.app.services, [key, lease] = (await clientJournal.entries()).find(([name]) => name.startsWith('devnet/transfer-claims/'));
+    assert.equal(lease.claims.length, 1);
+    await clientJournal.put(key, { ...lease, claims: lease.claims.map((claim) => ({ ...claim, expiresAt: new Date(0).toISOString() })) });
+    await locked();
+    await assertShownUnknown(w, order, 'payment_uncertain');
+    assert.deepEqual(left(w, p), stopped);
   });
 });
 
