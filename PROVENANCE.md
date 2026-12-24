@@ -52,7 +52,7 @@ Two small pieces are adapted from other sources.
   - docs and configuration: `http-mcp/README.md` (its "Provenance" section), `http-mcp/docs/CHATGPT-DEVELOPER-MODE.md`, `DEPLOYMENT-CHECKLIST.md`, `OFFLINE-TESTER.md`, `OVERNIGHT-CORE.md`, `OVERNIGHT-UI.md` and `TESTER-DASHBOARD.md` (all under `http-mcp/docs/`), and `http-mcp/.env.example` (the directory origin setting).
 - The `validateListingArtifact` wiring is adapted from an earlier demo, which was our own code.
 
-Files: 1145 (verbatim 366, edited 242, changed here 127, added 410).
+Files: 1148 (verbatim 366, edited 242, changed here 127, added 413).
 
 | Path | Blob | Disposition |
 | --- | --- | --- |
@@ -224,7 +224,9 @@ Files: 1145 (verbatim 366, edited 242, changed here 127, added 410).
 | `http-mcp/test/helpers/native-session-seller-case.mjs` | `4fdfe811e695f6166fabf4e5f86204369a9b9ead` | added: isolated child test verifying signed-offer prepare, internal connector scoping and pre-dispatch resolver isolation |
 | `http-mcp/test/helpers/node-broadcast-answer.mjs` | `002bec4c5dac3f16a48c98bf01f286c3cbcfbf38` | added: the node's answers to a broadcast, for the wallet and relay tests |
 | `http-mcp/test/helpers/output-surfaces.mjs` | `f8f9c565d3df515a29b844f2d88f222a621233da` | added: the inventory of outputs that can carry seller text; then changed here: lists the link code of start_wallet_link; then added: untrusted output surface inventory and route-shape scanner; then changed here: show both withdrawal answers over any mounted delivery; then changed here: show the withdrawal answer with both fixed sentences; then changed here: show the withdrawal answer that names the end of the lock; then changed here: the withdrawal text for a fetched request |
+| `http-mcp/test/helpers/live-start-world.mjs` | `3586be0eee6a7ff00fb3fc1ac24ab963ee20e040` | added: the shared boot of the app with SDK purchases and intent approval on, over a node double and loopback fixtures, and what it records |
 | `http-mcp/test/helpers/paid-readback-world.mjs` | `6c07c1d78d7871acaa030ffe3d813ec3fafdf989` | added: a buyer session with a broadcast payment, its saved signed copy and a scripted node; then changed here: it can restart the app and start a second one on the same data folder |
+| `http-mcp/test/helpers/recorded-start-intents.mjs` | `1b1e5b61cc47739e3f5c61689fee254aee4c7509` | added: the Start module with its factory recorded, which the shared boot puts in place while the app loads |
 | `http-mcp/test/helpers/relay-world.mjs` | `30f4dd8af59311276085dace9dd683cc33d3600c` | added: the native wallet relay over an app database, for tests; then changed here: each relay request names its signed-in account |
 | `http-mcp/test/helpers/seller-connector-scope.mjs` | `118a42c0cdfc1a784e3a87698fbba07e95e274c0` | added: scoped module resolution hook that injects loopback dependencies into the installed client's internal seller HTTPS connector |
 | `http-mcp/test/helpers/signed-app-world.mjs` | `ba7dfc5fc2276ea01ef453c8c76a0ba2d91f0e4e` | added: the enabled app over a scripted node, for the signed relay tests; then changed here: each relay request names its signed-in account; then changed here: a seeded purchase gets its recovery row from the function prepare uses |
@@ -765,6 +767,7 @@ Files: 1145 (verbatim 366, edited 242, changed here 127, added 410).
 | `http-mcp/test/known-failures.json` | `6bbaf16ddb3eb917d8265035332806335e4b1b8c` | edited: the reason text says the entry does not apply in this repository; then changed here: carry-over entries for 67 more test files (53, then 14); then changed here: the entry for the probe routes test's switch-off case is removed, because the case passes with the re-pinned `portal.js` digest; then changed here: one entry follows the new name of its test; then changed here: entries whose cases pass with SDK 4.0.34 or the pinned client are removed. The current version refreshes only the quoted transaction signature module in the existing asset comparison |
 | `http-mcp/test/legacy-publication-cancel.test.mjs` | `a8b549ac765fab7fba49b8bbc250b7a3a55581c7` | changed here after a verbatim import: explicit Agreement mode when starting a purchase |
 | `http-mcp/test/listing-http-unavailable.test.mjs` | `f43c769cf92b4767fbeaa5b312a4fb48ad3ca739` | verbatim |
+| `http-mcp/test/live-admitted-start-http.test.mjs` | `e16eca471e07fe69ce37c9700dfde394da4f8fff` | added: checks the shared boot of the app with SDK purchases and intent approval on: what is there before any buyer, what a restart keeps and that a refused boot leaves nothing open |
 | `http-mcp/test/log-redaction.test.mjs` | `018668e4f002f953f73628b9fffc65ba2c57d63e` | added: check log fields and portal request redaction |
 | `http-mcp/test/loopback-test-tls.test.mjs` | `aa3c5624eb24b6db6232aaf669c371ce0463629b` | verbatim |
 | `http-mcp/test/mcp-error-envelope.test.mjs` | `080afcc8535abef5885d70e9dd3aec078ef1ba41` | changed here after a verbatim import: labels for disabled listing verification; then changed here: fixed texts of purchase refusals |
