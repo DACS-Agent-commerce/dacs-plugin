@@ -315,6 +315,8 @@ export function createStartIntents({ purchases, accounts, chain = null, reserved
       const resume = buyerClick === true ? stopGuard?.beginResume({ operationId: operation.id, route: 'intent/start' }) : (guard(operation.id, 'start'), null);
       if (!over && await endWithdrawn?.(id)) { resume?.taken(); stillOpen(own()); }
       if (!over) unsuspended(operation);
+      // The older `sign` request may still save its signature, and until it ends the server takes no other one. So this Start asks the wallet for nothing and replaces no Start.
+      if (!over && flights.get(id)?.record.stage === 'sign') throw new OperationError('intent_refused', 'An earlier step of this purchase is still being finished. This request signed and sent nothing. Try again shortly.');
       arrive(id);
       const first = issue(operation, operation.terms.buyer.wallet);
       try {

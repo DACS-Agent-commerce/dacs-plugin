@@ -32,7 +32,9 @@ const { sellerTextLine } = await import('../public/portal/seller-text.mjs');
 const { createIntentGate } = await import('../public/portal-intent/gate.mjs');
 const { runStart } = await import('../public/portal-intent/start-flow.mjs');
 const { createOperationStore, OperationError } = await import('../src/operations.mjs');
+const { createAgreementCreateDelivery } = await import('../src/portal/agreement-create-delivery.mjs');
 const { createPortalRouter } = await import('../src/portal/routes.mjs');
+const { createSignedLaneReader } = await import('../src/wallet/signed-relay-admission.mjs');
 const { createStartIntents } = await import('../src/portal/start-intent.mjs');
 const { createStopFileCheckSync } = await import('../src/stop-file.mjs');
 const { createStopGuard } = await import('../src/stop-guard.mjs');
@@ -59,7 +61,8 @@ const later = () => { let resolve; const promise = new Promise((done) => { resol
 const hexOf = (bytes) => Buffer.from(bytes).toString('hex');
 const emptyHistory = (lane) => ({ success: true, data: { lane, identity: null, hash: null, records: [] } });
 
-async function makeLiveRestartWorld(t, { stopBeforeBegin = false, withStopGuard = false, buyerAddress = null } = {}) {
+// With `askWaitMs` the calls of a purchase wait for each other in the server's own delivery store, for at most that long.
+async function makeLiveRestartWorld(t, { stopBeforeBegin = false, withStopGuard = false, buyerAddress = null, askWaitMs = null } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'dacs-start-line-'));
   const fx = await makeStagedFixture({ resumeKind: 'begin', needsProof: true, buyerAddress });
   const wallet = fx.input.wallet;
@@ -194,11 +197,13 @@ async function makeLiveRestartWorld(t, { stopBeforeBegin = false, withStopGuard 
     const stopSync = withStopGuard ? createStopFileCheckSync({ dataDir: dir, logger }) : null;
     w.stopGuard = withStopGuard ? createStopGuard({ stopped: stopSync, db, dataDir: dir, now: () => clock.at, logger }) : null;
     w.stopGuard?.start();
+    const queue = askWaitMs && createAgreementCreateDelivery({ db, starts: w.starts, signedLane: createSignedLaneReader({ db }), now: () => clock.at, askWaitMs,
+      gates: { purchasesOn: () => true, bindingCause: () => null, stopped: () => existsSync(w.killPath), pathHeld: () => false } });
     const router = createPortalRouter({
       config: { publicOrigin: 'https://portal.example', intentApproval: 'on', portalAutoAdvance: 'off' },
       db, accounts, purchases, now: () => clock.at,
       logger, stopSync, stopGuard: w.stopGuard,
-      createDelivery: { forOperation: () => w.delivery },
+      createDelivery: { forOperation: () => w.delivery, ...(queue && { askClient: queue.askClient }) },
       shownPurchase: ({ accountId: a, operationId, status }) => shownPurchase({
         ops,
         delivery: deliveryPort,
@@ -228,14 +233,17 @@ async function makeLiveRestartWorld(t, { stopBeforeBegin = false, withStopGuard 
   await open();
   db.prepare("INSERT INTO accounts (id, auth_issuer, auth_subject, created_at) VALUES (?, 'wallet', ?, ?)").run(accountId, accountId, new Date(clock.at).toISOString());
   db.prepare("INSERT INTO wallets VALUES (?, ?, 'ed25519', ?, 'link-challenge')").run(wallet, accountId, new Date(clock.at).toISOString());
-  const created = ops.createIdempotent({
-    accountId, kind: 'purchase', idempotencyKey: 'start-line-interaction', request: {}, status: 'agreement_pending',
-    terms: fx.input.view.terms, termsHash: fx.input.view.termsHash, jobId: fx.scope.jobId,
-    state: { protocol: { stage: 'identity', listing: fx.input.start.listing } },
-    expiresAt: fx.input.view.expiresAt,
-  });
-  w.id = created.operation.id;
-  w.token = created.handoffToken;
+  /** Saves a purchase with the same terms; the world is about the one that `w.id` and `w.token` name. */
+  w.addPurchase = (idempotencyKey, jobId) => {
+    const { operation, handoffToken } = ops.createIdempotent({
+      accountId, kind: 'purchase', idempotencyKey, request: {}, status: 'agreement_pending',
+      terms: fx.input.view.terms, termsHash: fx.input.view.termsHash, jobId,
+      state: { protocol: { stage: 'identity', listing: fx.input.start.listing } },
+      expiresAt: fx.input.view.expiresAt,
+    });
+    return { id: operation.id, token: handoffToken };
+  };
+  Object.assign(w, w.addPurchase('start-line-interaction', fx.scope.jobId));
   w.restart = async () => { await shut(); await open(); };
   w.postStart = async () => {
     const res = await fetch(`${w.origin}/portal/api/purchase/${w.id}/intent/start`, {
@@ -1006,8 +1014,96 @@ for (const at of KEPT_STEPS) {
   });
 }
 
-// The later identity request waits for its own delegation answer, so these three are the steps an older request can still save meanwhile.
-for (const at of KEPT_STEPS.filter(({ step }) => step !== 'identity')) {
+const STEP_RUNNING = 'An earlier step of this purchase is still being finished. This request signed and sent nothing. Try again shortly.';
+
+/**
+ * A re-check of the purchase runs in one tab. The Start of a second tab, `first`, sends its Agreement signature, that `sign` request waits on the
+ * server for the re-check, and the page gives up. `older` resolves with the answer of that request, `recheck` ends the re-check, and `limit`
+ * ends the server's own limit of the wait. `heldBack(tab)` clicks Start in `tab` and checks that this asks the wallet for nothing and changes nothing.
+ */
+async function waitingSign(t, options = {}) {
+  const askWaitMs = 29_999, k = await keptWorld(t, { askWaitMs, ...options }), { w } = k, at = KEPT_STEPS[3], begun = later(), recheck = later(), waits = later(), older = later();
+  let limit;
+  const timer = globalThis.setTimeout;
+  t.mock.method(globalThis, 'setTimeout', (run, ms, ...given) => {
+    if (ms !== askWaitMs) return timer(run, ms, ...given);
+    limit = () => run(...given);
+    waits.resolve();
+    return undefined;
+  });
+  w.before.protocolRecheck = () => { begun.resolve(); return recheck.promise; };
+  postRoute(w, 'protocol/recheck').catch(() => {});
+  await begun.promise;
+  const first = await k.page({ net: (path, go) => { if (path !== at.route) return go(); go().then(older.resolve, older.resolve); return waits.promise.then(lost); } });
+  await assert.rejects(first.run(), { outcomeUnknown: true });
+  const facts = () => [first.sent(at).length, k.signed.length, k.kinds(at), w.starts.current(w.id), JSON.stringify(w.row()), w.asked.includes(at.step)], before = facts();
+  assert.deepEqual(before.slice(0, 3), [1, 4, FIRST_SEND]);
+  async function heldBack(tab) {
+    const seen = [tab.dialogs.length, tab.posts.length];
+    await assert.rejects(tab.run(), { code: 'intent_refused', status: 409, message: STEP_RUNNING });
+    assert.deepEqual([tab.dialogs.length, tab.posts.slice(seen[1]).map(({ route }) => route), facts()], [seen[0], ['start'], before]);
+  }
+  return { k, w, at, first, older: older.promise, recheck: recheck.resolve, limit: () => limit(), heldBack };
+}
+
+for (const [name, status, end] of [
+  ['failed', 409, () => { throw new OperationError('write-fee-cap', 'over the limit'); }],
+  ['threw', 500, () => { throw new Error('TEST broken'); }],
+  ['ran out of its wait', 409, null],
+  ['succeeded late', 200, () => {}],
+]) {
+  test(`kept agreement signature: a Start is refused before the wallet is asked while the older sign request runs, and the next one goes on once that request ${name}`, async (t) => {
+    const s = await waitingSign(t), { k, w, at, first } = s, next = await k.page();
+    for (const tab of [first, next]) await s.heldBack(tab);
+    if (end) {
+      const inside = later(), go = later();
+      w.before[at.action] = async () => { delete w.before[at.action]; inside.resolve(); await go.promise; end(); };
+      s.recheck();
+      await inside.promise;
+      await s.heldBack(next);
+      go.resolve();
+    } else s.limit();
+    const answer = await s.older;
+    assert.deepEqual([answer.status, (await answer.json()).error], [status, { failed: 'write-fee-cap', threw: 'server_error', 'ran out of its wait': 'purchase_busy' }[name]]);
+    s.recheck();
+    k.finished(await next.run());
+    assert.deepEqual([next.sent(at), k.kinds(at)], status === 200 ? [[], FIRST_SEND] : [first.sent(at), SENT_AGAIN]);
+  });
+}
+
+test('kept agreement signature: while the older sign request runs, a stop and a pause are told first, and the refused Start lifts no pause', async (t) => {
+  const s = await waitingSign(t, { withStopGuard: true }), { k, w, at, first } = s, page = await k.page();
+  w.installKill();
+  await assert.rejects(page.run(), { code: 'writes_stopped' });
+  w.removeKill();
+  assert.equal((await w.postStart()).body.error, 'writes_suspended', 'a Start without a click');
+  w.write({ protocol: { sellerSuspension: { id: '5d1f0f5e-0000-4000-8000-000000000001', cause: 'writes_stopped', path: '/dacs/v1/sessions/begin', at: new Date(w.clock.at).toISOString() } } });
+  await assert.rejects(page.run(), { code: 'seller_suspended' });
+  w.write({ protocol: { sellerSuspension: undefined } });
+  const pause = w.suspendRows();
+  assert.equal(pause.length, 1);
+  await s.heldBack(page);
+  assert.deepEqual(w.suspendRows(), pause);
+  s.recheck();
+  assert.equal((await (await s.older).json()).error, 'writes_suspended');
+  k.finished(await page.run());
+  assert.deepEqual([w.suspendRows(), page.sent(at), k.kinds(at)], [[], first.sent(at), SENT_AGAIN]);
+});
+
+test('kept agreement signature: the older sign request of one purchase holds back no Start of another one', async (t) => {
+  const s = await waitingSign(t), { k, w } = s, own = { id: w.id, token: w.token };
+  Object.assign(w, w.addPurchase('another', 'another-job'));
+  const other = await w.postStart();
+  assert.deepEqual([other.status, other.body.start?.resume.kind], [200, 'begin']);
+  Object.assign(w, own);
+  await s.heldBack(await k.page());
+  s.recheck();
+  assert.equal((await s.older).status, 200);
+});
+
+// The later identity request waits for its own delegation answer, and no Start opens while a `sign` request runs, so these two are the steps an
+// older request can still save meanwhile.
+for (const at of KEPT_STEPS.filter(({ step }) => !['identity', 'agreement'].includes(step))) {
   test(`kept ${at.step} signature: a copy of the one the server saved meanwhile is the same step, and the seller is asked once`, async (t) => {
     const k = await keptWorld(t), reached = later(), go = later(), done = later();
     k.w.before[at.action] = async () => { delete k.w.before[at.action]; reached.resolve(); await go.promise; };

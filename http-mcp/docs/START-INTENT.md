@@ -149,7 +149,10 @@ its Start to the signed Agreement: `start`, `begin`, `delegation`,
 `intent_unsupported`. `start` answers what the wallet checks and the first step
 that is still open; the others need the current Start record with that step open,
 take at most one wallet signature and answer from the saved purchase. One request
-runs per purchase at a time, and the server sends none again by itself. A signed
+runs per purchase at a time, and the server sends none again by itself. While a
+`sign` request of the purchase still runs, a new `start` is refused with the
+advice to try again shortly: the wallet is asked for nothing, the older Start and
+a pause stay, and the next `start` after that request goes on. A signed
 `presentation` answers within eight seconds, with 202 while the seller's answer
 is still awaited. A Start whose answer was lost is not repeated: a new Start reads
 the saved steps and goes on from the last one. The records live in memory, so
