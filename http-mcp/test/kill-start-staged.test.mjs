@@ -566,6 +566,53 @@ test('C6: late KILL during held Start awaits stops next step and publication, co
   }
 });
 
+test('C6: a stop file that appears at any later check of a staged Start route and stays refuses the request, which asks nothing further and saves one pause', async (t) => {
+  // One request of `stage` with its stop checks counted. The stop file appears at check number `at`; 0 leaves it out.
+  const request = async (stage, at = 0) => {
+    let armed = false, checks = 0, atStop = null;
+    const asked = () => [s.world.actions(), s.world.selected.length, s.world.nonces.length];
+    const s = await stopStagedWorld(t, {
+      stopWrap: (raw, dir) => () => { if (armed && (checks += 1) === at) { writeFileSync(join(dir, 'KILL'), ''); atStop = asked(); } return raw(); },
+    });
+    const record = stage === 'start' ? null : await s.world.openStage(stage);
+    armed = true;
+    const answer = await (stage === 'start' ? s.world.start({ buyerClick: true }) : s.world.stage(stage, s.world.signed[stage]()));
+    armed = false;
+    return { world: s.world, suspendRow: s.suspendRow, answer, checks, atStop, asked: asked(), record };
+  };
+  for (const stage of ROUTES) {
+    const dry = await request(stage);
+    assert.equal(dry.answer.status, 200, `${stage}: ${dry.answer.text}`);
+    assert.ok(dry.checks >= 4, `${stage}: ${dry.checks} checks`);
+    for (let at = 2; at <= dry.checks; at += 1) {
+      const { world, suspendRow, answer, atStop, asked, record } = await request(stage, at), label = `${stage}, check ${at} of ${dry.checks}`;
+      assert.deepEqual(refused(answer), STOPPED, label);
+      assert.deepEqual(asked, atStop, `${label}: no client step, session or nonce read after the stop`);
+      assert.deepEqual(Object.keys(answer.body).filter((name) => !['error', 'message', 'details'].includes(name)), [], `${label}: nothing to sign is given out`);
+      assert.deepEqual([suspendRow().length, world.record()], [1, record], `${label}: one pause, and no step opens`);
+    }
+  }
+});
+
+test('C2: an ended purchase and changed terms refuse each staged Start route while the purchase is paused, and the pause stays', async (t) => {
+  for (const [name, change] of [['an ended purchase', { status: 'cancelled' }], ['changed terms', { terms_hash: 'ab'.repeat(32) }]]) {
+    for (const [stage] of LATER_ROUTES) {
+      const s = await stopStagedWorld(t), record = await s.world.openStage(stage), body = s.world.signed[stage]();
+      await s.suspendPurchase(stage);
+      s.world.write(change);
+      assert.deepEqual(refused(await s.world.stage(stage, body)), REFUSED, `${stage}: ${name}`);
+      s.world.quiet();
+      assert.deepEqual([s.suspendRow().length, s.world.record()], [1, record], `${stage}: ${name}`);
+    }
+    // A clicked Start meets the change when it reads the purchase again after its first wait.
+    const s = await stopStagedWorld(t);
+    await s.suspendPurchase('start');
+    s.world.points.selector = () => s.world.write(change);
+    assert.deepEqual(refused(await s.world.start({ buyerClick: true })), REFUSED, `start: ${name}`);
+    assert.deepEqual([s.world.actions(), s.world.nonces, s.suspendRow().length, s.world.record()], [[], [], 1, null], `start: ${name}`);
+  }
+});
+
 test('a clicked Start removes a saved pause only when accepted, and keeps it on refusal or mid-request stop', async (t) => {
   // 1. intent/start with buyerClick: true: refused by client error during prepareStart keeps pause row; accepted removes it.
   {
