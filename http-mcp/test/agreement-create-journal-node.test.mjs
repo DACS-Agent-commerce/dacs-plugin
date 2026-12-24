@@ -696,6 +696,12 @@ test('lane validation, repeat useLane, status mapping, bind lifecycle, nested lo
   }
   assert.equal(workRan, 0);
 
+  // A live step gets the lane, the work and its own handle.
+  const handle = {}, stepLock = async (lane, work, given) => ({ lane, worked: await work(), given });
+  const underStep = await adapter.withWalletLock(laneA, () => 'done', { handle, journalLock: stepLock });
+  assert.deepEqual([underStep.lane, underStep.worked], [laneA, 'done']);
+  assert.strictEqual(underStep.given, handle);
+
   // Status mapping: 503 journal_locked, 409 evidence_conflict, swapped/malformed -> journal_error.
   for (const [status, body, expectedCode] of [
     [503, { error: 'journal_locked', message: 'secret server detail' }, 'journal_locked'],
@@ -1082,6 +1088,7 @@ test('pre-sign size check, adapter over-limit check, reply cap, and full install
   const testLane = walletLane({ network: NETWORK, chainIdentity: CHAIN, address: '0x' + '11'.repeat(32) });
   checkAdapter.useLane(testLane);
   await checkAdapter.get(testLane);
+  assert.equal(REPLY_MAX_BYTES, 541_421);
   assert.equal(recordedMaxBytes, REPLY_MAX_BYTES, 'reply maxBytes must equal the full journal reply cap of 541,421 bytes');
   assert.equal(httpCalls, 1);
 
