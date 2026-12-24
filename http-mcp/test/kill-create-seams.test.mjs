@@ -106,11 +106,12 @@ test('T1 & C2: CREATE routes refuse writes_stopped before parsing under KILL, wr
 
   // Late stop at delivery.gate() (before authenticate) saves no pause for a wrong token or unknown purchase, and saves one for the owner token.
   {
-    let count = 0;
+    let armed = false, count = 0;
     const late = await serveCreateWithStop(t, {
-      stopWrap: (raw, dir) => () => { count += 1; if (count === 2) writeFileSync(join(dir, 'KILL'), ''); return raw(); },
+      stopWrap: (raw, dir) => () => { if (armed) { count += 1; if (count === 2) writeFileSync(join(dir, 'KILL'), ''); } return raw(); },
     });
     await late.w.send();
+    armed = true;
     const foreign = await late.post('challenge', { token: 'wrong', start: 's' });
     assert.equal(foreign.status, 409);
     assert.equal(foreign.body.error, 'writes_stopped');
