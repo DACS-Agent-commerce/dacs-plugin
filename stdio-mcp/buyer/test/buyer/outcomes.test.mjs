@@ -493,3 +493,20 @@ test('a purchase held because its records do not match gets its own code and tex
   currentStep = null;
   assert.deepEqual(map(operation), before);
 });
+
+test('an open purchase never answers retry explicit-new and maps it to resume with next resume', () => {
+  const cases = [
+    ['not-sent', new SellerTlsUnusableError('private'), { class: 'not-started', code: 'seller_tls_unusable', cause: 'tls', transportInvoked: false }],
+    ['not-started', { answerClass: 'not-started', code: 'seller_not_ready' }, { class: 'not-started', code: 'seller_not_ready', transportInvoked: true }],
+    ['failed-bootstrap', { answerClass: 'failed-bootstrap', code: 'seller_not_ready' }, { class: 'refused', code: 'seller_not_ready', transportInvoked: true }],
+  ];
+  for (const [name, given, expected] of cases) {
+    assert.deepEqual(outcome(given, none, { purchaseEnded: false }), { ...expected, retry: 'resume' }, `${name} open in outcomeOf`);
+    assert.deepEqual(outcome(given, none, { purchaseEnded: true }), { ...expected, retry: 'explicit-new' }, `${name} ended in outcomeOf`);
+    const openView = saved({ status: 'agreement_pending', history: events(...START) }).view({ clientResult: given, historyMark: 3 });
+    assert.deepEqual([openView.outcome, openView.next], [{ ...expected, retry: 'resume' }, 'resume'], `${name} open view`);
+    const endedView = saved({ status: 'agreement_rejected', history: events(...START) }).view({ clientResult: given, historyMark: 3 });
+    assert.deepEqual([endedView.outcome, endedView.next], [{ ...expected, retry: 'explicit-new' }, 'none'], `${name} ended view`);
+  }
+  assert.equal(outcome({ answerClass: 'not-started', code: 'seller_not_ready' }, some).retry, 'resume');
+});
