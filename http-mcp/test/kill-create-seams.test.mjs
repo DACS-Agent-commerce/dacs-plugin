@@ -25,16 +25,18 @@ const { createLogger } = await import('../src/util/log.mjs');
 const { deliveryWorld, SIGNED_HASH, signedHistory } = await import('./helpers/create-delivery-world.mjs');
 const { claimEvidence, evidenceApp, mountEvidence } = await import('./helpers/create-evidence-world.mjs');
 const { PUBLIC_ORIGIN } = await import('./helpers/relay-world.mjs');
+const { issuedCreate, lane, signedWorld } = await import('./helpers/signed-relay-world.mjs');
 
 const HERE = fileURLToPath(new URL('.', import.meta.url));
 const SILENT_LOGGER = createLogger({ level: 'error', sink: () => {} });
 
-async function serveCreateWithStop(t, { stopWrap = null, dbPath = null } = {}) {
-  const dataDir = mkdtempSync(join(tmpdir(), 'dacs-kill-create-'));
-  t.after(() => rmSync(dataDir, { recursive: true, force: true }));
+// With `world`, a signedWorld, the routes use its database, its folder's stop file and its signed admission; it closes itself.
+async function serveCreateWithStop(t, { stopWrap = null, dbPath = null, world = null } = {}) {
+  const dataDir = world?.dir ?? mkdtempSync(join(tmpdir(), 'dacs-kill-create-'));
+  if (!world) t.after(() => rmSync(dataDir, { recursive: true, force: true }));
   const path = dbPath ?? join(dataDir, 'state.db');
-  const w = deliveryWorld({ path });
-  t.after(() => w.close());
+  const w = world?.w ?? deliveryWorld({ path });
+  if (!world) t.after(() => w.close());
   const rawStop = createStopFileCheckSync({ dataDir, logger: SILENT_LOGGER });
   const stopped = stopWrap ? stopWrap(rawStop, dataDir) : rawStop;
   w.gates.stopped = stopped;
@@ -42,7 +44,7 @@ async function serveCreateWithStop(t, { stopWrap = null, dbPath = null } = {}) {
   stopGuard.start();
 
   const app = express();
-  app.use(createAgreementCreateRouter({ ...w, stopGuard, logger: SILENT_LOGGER, now: w.clock.now }));
+  app.use(createAgreementCreateRouter({ ...w, signedAdmission: w.admission, stopGuard, logger: SILENT_LOGGER, now: w.clock.now }));
   const server = http.createServer(app);
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   t.after(() => new Promise((resolve) => { server.close(resolve); server.closeAllConnections?.(); }));
@@ -540,6 +542,76 @@ test('C6: late KILL at check N=2..K rolls back CREATE challenge, claim, pass, jo
     assert.equal(retry.status, 409);
     assert.equal(retry.body.error, 'writes_suspended');
   }
+});
+
+test('a stop right after the CREATE delivery is saved refuses the wallet fetch, a later stop refuses each signed relay phase, and the same delivery ends in one confirmation and one broadcast', { timeout: 60_000 }, async (t) => {
+  const s = await signedWorld(t, { stopFile: true });
+  const { w, killPath, post, rows } = await serveCreateWithStop(t, { world: s });
+  const all = (sql) => w.db.prepare(sql).all().map((row) => ({ ...row }));
+  const deliveries = () => all('SELECT delivery_id, state FROM agreement_create_deliveries');
+  const grants = () => all('SELECT * FROM signed_relay_grants');
+  const admitted = () => all('SELECT phase FROM signed_relay_auth ORDER BY rowid').map(({ phase }) => phase);
+  const atNode = () => [s.node.confirms.length, s.node.broadcasts.length];
+  const stop = () => writeFileSync(killPath, '');
+  const refused = { status: 409, body: { error: 'writes_stopped', message: 'writes are stopped while the stop file is present; readback stays available' } };
+
+  // The delivery is saved, then the stop file appears: the wallet can fetch nothing and the purchase is paused once.
+  const { start, content } = await issuedCreate(s, { bind: false, saved: stop });
+  const [{ delivery_id: id }] = deliveries();
+  const fetches = [['challenge', { token: 'purchase', start: start.id }], ['claim', { token: 'purchase', challengeId: 'none', signature: 'A'.repeat(86), feeCeilingOs: w.delivery.forOperation('purchase').feeCeilingOs }]];
+  for (const [action, body] of fetches) assert.deepEqual(await post(action, body), refused, `${action} under the stop`);
+  assert.deepEqual(deliveries(), [{ delivery_id: id, state: 'issued' }], 'the delivery stays issued');
+  assert.deepEqual(all('SELECT id, consumed_at FROM challenges'), [], 'no challenge is issued or used up');
+  assert.deepEqual(grants(), [], 'no relay grant exists');
+  assert.deepEqual(rows().map(({ cause, route }) => [cause, route]), [['stopped', 'agreement-create/challenge']], 'one pause is saved');
+
+  // The stop file goes: the buyer's own challenge lifts the pause, and one claim takes the delivery with its grant.
+  rmSync(killPath);
+  assert.equal(rows().length, 1, 'the pause outlives the stop file');
+  const { claimed } = await claimThroughRouter(post, w, start);
+  assert.deepEqual([claimed.body.delivery.id, claimed.body.delivery.state, rows()], [id, 'claimed', []]);
+  const again = await post('claim', fetches[1][1]);
+  assert.deepEqual(again, { status: 200, body: { delivery: { id, state: 'claimed' } } }, 'a second claim gives no second capability');
+  assert.deepEqual(grants().map(({ kind, lane_stage: stage }) => [kind, stage]), [['create', 'unsigned']], 'one relay grant exists');
+  assert.equal(all('SELECT id FROM challenges WHERE consumed_at IS NOT NULL').length, 1, 'one challenge is used up');
+
+  // At the door the relay refuses before it reads the account's sign-in, so each read of the account is counted.
+  let signIns = 0;
+  Object.defineProperty(s.state, 'account', { get() { signIns += 1; return 'acct-relay'; } });
+  const steps = lane(s, claimed.body.relayAccess), tx = s.signTx(content);
+  async function stoppedAtDoor(sends) {
+    const before = [signIns, admitted(), grants(), atNode(), s.node.calls.length];
+    stop();
+    for (const [phase, send] of Object.entries(sends)) {
+      assert.deepEqual(await send(), refused, `${phase} under the stop`);
+      assert.deepEqual([signIns, admitted(), grants(), atNode(), s.node.calls.length], before, `${phase} is refused at the door`);
+    }
+    rmSync(killPath);
+  }
+
+  // The stop file is back before the relay is used, then before the confirmation, the claim of the broadcast and the broadcast.
+  await stoppedAtDoor({ bind: () => steps.bind(), signature: () => steps.signature('binding'), confirmTx: () => steps.confirm(tx),
+    broadcast: () => steps.claim('a'.repeat(32), tx.hash), broadcastTx: () => steps.broadcast({ result: 200 }) });
+  assert.deepEqual([admitted(), atNode()], [[], [0, 0]]);
+  const leaseId = await steps.lease();
+  await stoppedAtDoor({ confirmTx: () => steps.confirm(tx) });
+  assert.deepEqual(atNode(), [0, 0]);
+  const confirmed = await steps.confirm(tx);
+  assert.equal(confirmed.status, 200, JSON.stringify(confirmed.body));
+  await stoppedAtDoor({ broadcast: () => steps.claim(leaseId, tx.hash), broadcastTx: () => steps.broadcast(confirmed.body) });
+  const taken = await steps.claim(leaseId, tx.hash);
+  assert.equal(taken.status, 200, JSON.stringify(taken.body));
+  await stoppedAtDoor({ broadcastTx: () => steps.broadcast(confirmed.body) });
+  assert.deepEqual(atNode(), [1, 0]);
+  const sent = await steps.broadcast(confirmed.body);
+  assert.equal(sent.status, 200, JSON.stringify(sent.body));
+
+  // The same purchase, delivery and grant reached the end: each phase admitted once, one confirmation and one broadcast.
+  assert.deepEqual([s.node.confirms, s.node.broadcasts], [[tx], [tx]]);
+  assert.deepEqual(admitted(), ['bind', 'signature', 'confirmTx', 'broadcast', 'broadcastTx']);
+  assert.deepEqual(deliveries(), [{ delivery_id: id, state: 'claimed' }], 'no second delivery');
+  assert.deepEqual(grants().map((grant) => [grant.operation_id, grant.lane_stage, grant.confirmed_hash]), [['purchase', 'signed', tx.hash]], 'no second grant');
+  assert.deepEqual(rows(), []);
 });
 
 test('T13-T16: SDK paid-send stop barrier refuses active steps via raw stop callback and rejects async stop functions', async () => {
