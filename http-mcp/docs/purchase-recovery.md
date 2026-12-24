@@ -27,7 +27,8 @@ A cancelled purchase stays eligible for readback because payment may arrive late
 
 ## Holds
 
-A held purchase remains read-back-only, with three exceptions. The unsent Agreement
+A held purchase remains read-back-only, with four exceptions. A purchase whose payment
+the server verifies after the restart leaves the hold (see the last section). The unsent Agreement
 plan of an ended purchase is released when the server's delivery record proves
 that no wallet fetched it, also after a restart, and also after a changed wallet
 link while no payment was handed out. The buyer's No, or the end of its time,
@@ -52,8 +53,26 @@ Changed details give `recovery_account_changed`, `recovery_wallet_changed`,
 A journal failure gives `recovery_readback_failed`. A stale revision gives
 `recovery_conflict`. Before gate installation, actions refuse with `recovery_gate_missing`.
 
-After a restart, a purchase waiting for a payment result never resolves by itself.
-Its retained payment record blocks every new purchase from the same wallet, and a transfer that landed remains unverified.
-Waiting for expiry does not release it. This applies to `payment_handoff`,
-`broadcast_reported` and `payment_uncertain`. A new purchase from that wallet
-fails with `unresolved_payment`, including after another restart.
+## A payment that may be out
+
+After startup the server reads the held purchases whose payment was handed out, in the background
+(`src/sdk/restart-readback.mjs`). This applies to `payment_handoff`, `broadcast_reported` and
+`payment_uncertain` with the hold cause `recovery_readback_only`. It reads the chain identity,
+the status, the transaction and the block. The client compares them with the signed copy in the
+wallet journal and decides on a copy of the purchase first.
+
+- A payment the client verifies is saved and ends that purchase's hold. The normal delivery path then
+  starts once for all servers on one data folder (the event `restart_delivery_started`). While the
+  constant purchase hold is set, no delivery starts and no such event is saved.
+- Every other answer, a missing signed copy or another open payment of the same wallet changes
+  nothing. The check signs and sends nothing, frees no wallet and never says that a purchase is unpaid.
+- A purchase that was already verified and still waits for its delivery leaves the hold with its saved
+  result, without a read of the node.
+- One start reads at most 20 purchases, the last changed first, each after a pause of one second, and
+  begins none after 60 seconds. The rest stays held until the next start and is counted in the log
+  event `purchase_restart_readback_left`. Closing the server ends the check.
+
+The log event `purchase_restart_readback` gives the outcome for each purchase. A purchase that is not
+verified stays held. Its retained payment record blocks every new purchase from the same wallet, and
+waiting for expiry does not release it. A new purchase from that wallet fails with
+`unresolved_payment`, including after another restart.
